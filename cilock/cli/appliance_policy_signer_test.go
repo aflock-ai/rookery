@@ -46,7 +46,8 @@ import (
 // embedded trust -> applyEmbedded -> verify.go's policy-signer options ->
 // policysig.
 
-const applianceSigner = "appliance-policy-signer.json"
+// Signer documents are named by their path from this package's directory.
+var applianceSigner = filepath.Join("..", "..", "..", "..", "deploy", "dist", "appliance-policy-signer.json")
 
 const applianceReleaseWorkflow = "https://github.com/testifysec/judge/.github/workflows/cd.yml"
 
@@ -73,20 +74,33 @@ func gaReleaseIdentity(ref string) releaseIdentity {
 	}
 }
 
-// readPolicySigner loads a committed deploy/dist signer document the way the
-// release bakes it: the comment key dropped, the roots added. Its
-// policy_signers and policy_timestamp_roots go into the Trust verbatim; the
-// decoder refuses unknown keys exactly as embeddedtrust.parse does.
-func readPolicySigner(t *testing.T, name string, fulcioPEM, tsaPEM []byte) *embeddedtrust.Trust {
+// readPolicySigner loads a committed signer document the way the release
+// bakes it: the comment key dropped, the roots added under the names the
+// document itself uses. Its policy_signers and policy_timestamp_roots go into
+// the Trust verbatim; the decoder refuses unknown keys exactly as
+// embeddedtrust.parse does.
+func readPolicySigner(t *testing.T, path string, fulcioPEM, tsaPEM []byte) *embeddedtrust.Trust {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "deploy", "dist", name))
+	body, err := os.ReadFile(path) //nolint:gosec // a committed fixture path
 	require.NoError(t, err)
 	var doc map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(body, &doc))
 	delete(doc, "_comment")
+	var names struct {
+		Signers []struct {
+			CertConstraint struct {
+				Roots []string `json:"roots"`
+			} `json:"certConstraint"`
+		} `json:"policy_signers"`
+		TSA []string `json:"policy_timestamp_roots"`
+	}
+	require.NoError(t, json.Unmarshal(body, &names))
+	require.Len(t, names.Signers, 1)
+	require.Len(t, names.Signers[0].CertConstraint.Roots, 1)
+	require.Len(t, names.TSA, 1)
 	roots, err := json.Marshal([]embeddedtrust.Root{
-		{Name: "testifysec-fulcio", Kind: embeddedtrust.KindFulcioRoot, PEM: string(fulcioPEM)},
-		{Name: "testifysec-tsa", Kind: embeddedtrust.KindTSARoot, PEM: string(tsaPEM)},
+		{Name: names.Signers[0].CertConstraint.Roots[0], Kind: embeddedtrust.KindFulcioRoot, PEM: string(fulcioPEM)},
+		{Name: names.TSA[0], Kind: embeddedtrust.KindTSARoot, PEM: string(tsaPEM)},
 	})
 	require.NoError(t, err)
 	doc["roots"] = roots

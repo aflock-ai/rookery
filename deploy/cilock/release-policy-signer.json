@@ -1,0 +1,23 @@
+{
+  "_comment": "Who may sign the cilock release policy: the policy_signers and policy_timestamp_roots that .github/workflows/release.yml compiles into every cilock it builds, with the platform Fulcio and TSA roots (platform-fulcio-root.pem, platform-tsa-root.pem) added at bake time. The identity is release.yml at a v* tag of aflock-ai/rookery. A Fulcio GitHub Actions cert has an empty subject CommonName, so the URI must pin identity concretely for cilock to relax the CN; with uris [\"*\"] a release's cilock refuses its own policy, as testifysec/judge's v4.6.1 appliance did. Graded by cilock/cli/release_policy_signer_test.go.",
+  "policy_signers": [
+    {
+      "type": "root",
+      "certConstraint": {
+        "commonname": "",
+        "dnsnames": [],
+        "emails": [],
+        "organizations": [],
+        "uris": ["https://github.com/aflock-ai/rookery/.github/workflows/release.yml@refs/tags/v*"],
+        "roots": ["testifysec-platform-fulcio"],
+        "extensions": {
+          "Issuer": "https://token.actions.githubusercontent.com",
+          "SourceRepositoryURI": "https://github.com/aflock-ai/rookery",
+          "SourceRepositoryRef": "refs/tags/v*",
+          "BuildConfigURI": "https://github.com/aflock-ai/rookery/.github/workflows/release.yml@*"
+        }
+      }
+    }
+  ],
+  "policy_timestamp_roots": ["testifysec-platform-tsa"]
+}

@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ import (
 // so it would refuse its own policy the way v4.6.1's appliance did. The helpers
 // are the appliance test's.
 
-const selfHostMinimalSigner = "self-host-minimal-policy-signer.json"
+var selfHostMinimalSigner = filepath.Join("..", "..", "..", "..", "deploy", "dist", "self-host-minimal-policy-signer.json")
 
 func selfHostMinimalIdentity(ref string) releaseIdentity {
 	return releaseIdentity{

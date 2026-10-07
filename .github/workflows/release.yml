@@ -84,27 +84,19 @@ jobs:
       - name: Bake platform policy trust into the release cilock
         run: |
           set -euo pipefail
+          # The signer identity lives in deploy/cilock/release-policy-signer.json,
+          # where cilock/cli/release_policy_signer_test.go verifies this
+          # release's own signature against it; only the roots are added here.
           jq -n \
             --rawfile fulcio deploy/cilock/platform-fulcio-root.pem \
             --rawfile tsa    deploy/cilock/platform-tsa-root.pem \
+            --slurpfile signer deploy/cilock/release-policy-signer.json \
             '{
               roots: [
                 {name:"testifysec-platform-fulcio", kind:"FULCIO_ROOT", pem:$fulcio},
                 {name:"testifysec-platform-tsa",    kind:"TSA_ROOT",    pem:$tsa}
-              ],
-              policy_signers: [
-                {type:"root", certConstraint:{
-                  commonname:"", dnsnames:[], emails:[], organizations:[],
-                  uris:["*"], roots:["testifysec-platform-fulcio"],
-                  extensions:{
-                    Issuer:"https://token.actions.githubusercontent.com",
-                    SourceRepositoryURI:"https://github.com/aflock-ai/rookery",
-                    BuildConfigURI:"https://github.com/aflock-ai/rookery/.github/workflows/release.yml@*"
-                  }
-                }}
-              ],
-              policy_timestamp_roots: ["testifysec-platform-tsa"]
-            }' > cilock/internal/embeddedtrust/trust.json
+              ]
+            } + ($signer[0] | del(._comment))' > cilock/internal/embeddedtrust/trust.json
           echo "baked trust.json ($(wc -c < cilock/internal/embeddedtrust/trust.json) bytes)"
 
       # Dogfood: self-attest each release build with the cilock we are RELEASING.
