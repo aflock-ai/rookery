@@ -46,6 +46,8 @@ import (
 // embedded trust -> applyEmbedded -> verify.go's policy-signer options ->
 // policysig.
 
+const applianceSigner = "appliance-policy-signer.json"
+
 const applianceReleaseWorkflow = "https://github.com/testifysec/judge/.github/workflows/cd.yml"
 
 // releaseIdentity is the Fulcio identity GitHub Actions gets for a workflow
@@ -71,13 +73,13 @@ func gaReleaseIdentity(ref string) releaseIdentity {
 	}
 }
 
-// readApplianceSigner loads the committed signer document the way
-// seed-appliance.sh renders it: the comment key dropped, the roots added. Its
+// readPolicySigner loads a committed deploy/dist signer document the way the
+// release bakes it: the comment key dropped, the roots added. Its
 // policy_signers and policy_timestamp_roots go into the Trust verbatim; the
 // decoder refuses unknown keys exactly as embeddedtrust.parse does.
-func readApplianceSigner(t *testing.T, fulcioPEM, tsaPEM []byte) *embeddedtrust.Trust {
+func readPolicySigner(t *testing.T, name string, fulcioPEM, tsaPEM []byte) *embeddedtrust.Trust {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "deploy", "dist", "appliance-policy-signer.json"))
+	body, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "deploy", "dist", name))
 	require.NoError(t, err)
 	var doc map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(body, &doc))
@@ -144,14 +146,14 @@ func releaseLeaf(t *testing.T, id releaseIdentity, root *x509.Certificate, rootK
 // verifyAsShippedCilock signs a policy as id and runs `cilock verify` the way
 // seed-appliance-bundle does: --policy, --attestations, --platform-url ”,
 // archivista off, no --policy-* flag, so the embedded signer applies.
-func verifyAsShippedCilock(t *testing.T, id releaseIdentity) error {
+func verifyAsShippedCilock(t *testing.T, signerFile string, id releaseIdentity) error {
 	t.Helper()
 	sandboxVerifyEnv(t)
 	root, rootKey, rootPEM := trustTestCert(t, "sigstore-intermediate", nil, nil)
 	tsa := newTestTSA(t, time.Now(), nil, nil)
 	srv := httptest.NewServer(tsa.handler(t, time.Time{}))
 	t.Cleanup(srv.Close)
-	trust := readApplianceSigner(t, rootPEM, certPEM(t, tsa.Root))
+	trust := readPolicySigner(t, signerFile, rootPEM, certPEM(t, tsa.Root))
 	swapEmbeddedTrustLoader(t, func() (*embeddedtrust.Trust, error) { return trust, nil })
 
 	leaf, leafKey := releaseLeaf(t, id, root, rootKey)
@@ -203,7 +205,7 @@ func signerIdentityRefused(err error) bool {
 func TestApplianceSigner_AdmitsTheGAReleaseIdentity(t *testing.T) {
 	for _, ref := range []string{"refs/tags/v4.6.1", "refs/tags/v4.6.2", "refs/tags/v10.0.0"} {
 		t.Run(ref, func(t *testing.T) {
-			err := verifyAsShippedCilock(t, gaReleaseIdentity(ref))
+			err := verifyAsShippedCilock(t, applianceSigner, gaReleaseIdentity(ref))
 			require.False(t, signerIdentityRefused(err),
 				"the appliance's own release signature was refused by its own cilock: %v", err)
 			require.EqualError(t, err, "failed to verify policy: policy verification failed",
@@ -227,7 +229,7 @@ func TestApplianceSigner_RefusesEveryOtherIdentity(t *testing.T) {
 	}
 	for name, id := range cases {
 		t.Run(name, func(t *testing.T) {
-			err := verifyAsShippedCilock(t, id)
+			err := verifyAsShippedCilock(t, applianceSigner, id)
 			require.True(t, signerIdentityRefused(err),
 				"a policy signed by %s (%s) was not refused at the signer check: %v", id.workflowURI(), id.issuer, err)
 		})
@@ -239,7 +241,7 @@ func TestApplianceSigner_RefusesEveryOtherIdentity(t *testing.T) {
 // which is what lets policysig relax the CommonName a Fulcio leaf never has.
 func TestApplianceSigner_PinsTheURIDimension(t *testing.T) {
 	_, _, rootPEM := trustTestCert(t, "root", nil, nil)
-	cc := readApplianceSigner(t, rootPEM, rootPEM).PolicySigners[0].CertConstraint
+	cc := readPolicySigner(t, applianceSigner, rootPEM, rootPEM).PolicySigners[0].CertConstraint
 	require.NotEmpty(t, cc.URIs)
 	for _, u := range cc.URIs {
 		require.True(t, strings.HasPrefix(u, applianceReleaseWorkflow+"@"),
