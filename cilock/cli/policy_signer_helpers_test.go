@@ -29,27 +29,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The appliance release (testifysec/judge cd.yml, seed-appliance-bundle) bakes
-// the policy signer in deploy/dist/appliance-policy-signer.json into the cilock
-// it ships, then verifies every archive offline with that cilock. On v4.6.1
-// (run 37671967734) every verify failed with "the signer identity matched no
-// configured policy verifier" for the release's own signature, because the
-// baked signer had commonname "" and uris ["*"]: a Fulcio GitHub Actions cert
-// has an empty CommonName, and policysig relaxes an empty CN constraint only
-// when a URI or email list pins identity concretely
-// (attestation/policysig/policysig.go effectivePolicySignerCommonName), so the
-// empty CN failed closed in attestation/policy/constraints.go
-// checkCertConstraintGlob.
+// Helpers for testing a release's baked policy signer (a committed signer
+// document compiled into cilock's embedded trust) against the identity that
+// signs the release's policy. They drive runVerify through the embedded-trust
+// seam, so the path under test is the shipped one: embedded trust ->
+// applyEmbedded -> verify.go's policy-signer options -> policysig.
 //
-// These tests drive runVerify through the embedded-trust seam with the
-// committed signer document, so the path under test is the shipped one:
-// embedded trust -> applyEmbedded -> verify.go's policy-signer options ->
-// policysig.
-
-// Signer documents are named by their path from this package's directory.
-var applianceSigner = filepath.Join("..", "..", "..", "..", "deploy", "dist", "appliance-policy-signer.json")
-
-const applianceReleaseWorkflow = "https://github.com/testifysec/judge/.github/workflows/cd.yml"
+// Background: testifysec/judge's v4.6.1 appliance baked a signer with
+// commonname "" and uris ["*"] and refused its own release signature (run
+// 37671967734). A Fulcio GitHub Actions cert has an empty CommonName, and
+// policysig relaxes an empty CN constraint only when a URI or email list pins
+// identity concretely (attestation/policysig/policysig.go
+// effectivePolicySignerCommonName).
 
 // releaseIdentity is the Fulcio identity GitHub Actions gets for a workflow
 // run: the SAN URI is the workflow at the ref, and the extensions carry the
@@ -63,15 +54,6 @@ type releaseIdentity struct {
 
 func (id releaseIdentity) workflowURI() string {
 	return id.repo + "/" + id.workflow + "@" + id.ref
-}
-
-func gaReleaseIdentity(ref string) releaseIdentity {
-	return releaseIdentity{
-		repo:     "https://github.com/testifysec/judge",
-		workflow: ".github/workflows/cd.yml",
-		ref:      ref,
-		issuer:   "https://token.actions.githubusercontent.com",
-	}
 }
 
 // readPolicySigner loads a committed signer document the way the release
@@ -209,56 +191,4 @@ func verifyAsShippedCilock(t *testing.T, signerFile string, id releaseIdentity) 
 func signerIdentityRefused(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "failed to verify policy signature") &&
 		strings.Contains(err.Error(), "signer identity matched no configured policy verifier")
-}
-
-// TestApplianceSigner_AdmitsTheGAReleaseIdentity is the v4.6.1 failure: the
-// release's own signature, cd.yml@refs/tags/vX.Y.Z on a GA tag, must clear
-// the policy-signer check of the cilock that release ships. Past that check
-// the run evaluates the policy's step against evidence this test deliberately
-// does not supply, so the one acceptable error is the step verdict.
-func TestApplianceSigner_AdmitsTheGAReleaseIdentity(t *testing.T) {
-	for _, ref := range []string{"refs/tags/v4.6.1", "refs/tags/v4.6.2", "refs/tags/v10.0.0"} {
-		t.Run(ref, func(t *testing.T) {
-			err := verifyAsShippedCilock(t, applianceSigner, gaReleaseIdentity(ref))
-			require.False(t, signerIdentityRefused(err),
-				"the appliance's own release signature was refused by its own cilock: %v", err)
-			require.EqualError(t, err, "failed to verify policy: policy verification failed",
-				"verify must get past the policy signature and fail only on the absent evidence")
-		})
-	}
-}
-
-// TestApplianceSigner_RefusesEveryOtherIdentity holds the pin on each
-// dimension it admits: a cert that differs from the release identity in any
-// one of workflow, ref, repository or issuer is refused. Each case changes
-// the SAN and the extensions together, as Fulcio would.
-func TestApplianceSigner_RefusesEveryOtherIdentity(t *testing.T) {
-	ga := gaReleaseIdentity("refs/tags/v4.6.1")
-	cases := map[string]releaseIdentity{
-		"another workflow in the repo": {repo: ga.repo, workflow: ".github/workflows/ci.yml", ref: ga.ref, issuer: ga.issuer},
-		"cd.yml on a branch":           {repo: ga.repo, workflow: ga.workflow, ref: "refs/heads/main", issuer: ga.issuer},
-		"cd.yml on a non-v tag":        {repo: ga.repo, workflow: ga.workflow, ref: "refs/tags/hardener-v4.6.1", issuer: ga.issuer},
-		"cd.yml in a fork":             {repo: "https://github.com/attacker/judge", workflow: ga.workflow, ref: ga.ref, issuer: ga.issuer},
-		"another OIDC issuer":          {repo: ga.repo, workflow: ga.workflow, ref: ga.ref, issuer: "https://gitlab.com"},
-	}
-	for name, id := range cases {
-		t.Run(name, func(t *testing.T) {
-			err := verifyAsShippedCilock(t, applianceSigner, id)
-			require.True(t, signerIdentityRefused(err),
-				"a policy signed by %s (%s) was not refused at the signer check: %v", id.workflowURI(), id.issuer, err)
-		})
-	}
-}
-
-// TestApplianceSigner_PinsTheURIDimension keeps the committed signer from
-// regressing to a wildcard SAN: the URI list must name the release workflow,
-// which is what lets policysig relax the CommonName a Fulcio leaf never has.
-func TestApplianceSigner_PinsTheURIDimension(t *testing.T) {
-	_, _, rootPEM := trustTestCert(t, "root", nil, nil)
-	cc := readPolicySigner(t, applianceSigner, rootPEM, rootPEM).PolicySigners[0].CertConstraint
-	require.NotEmpty(t, cc.URIs)
-	for _, u := range cc.URIs {
-		require.True(t, strings.HasPrefix(u, applianceReleaseWorkflow+"@"),
-			"policy signer uri %q does not name the release workflow %s", u, applianceReleaseWorkflow)
-	}
 }
