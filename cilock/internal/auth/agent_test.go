@@ -49,7 +49,7 @@ func TestAgentStoreRoundTripIsSeparateFromTheHumanSession(t *testing.T) {
 	assert.NotEqual(t, humanPath, agentPath, "the agent credential must not share a file with the human session")
 	info, err := os.Stat(agentPath)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	requirePrivateFile(t, info)
 
 	// The human session lookup must not see the agent credential: an agent
 	// credential is never resolvable as a login, in either direction.

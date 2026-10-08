@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -12,13 +13,38 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
-// isolateConfig points os.UserConfigDir at a temp dir (HOME on macOS,
-// XDG_CONFIG_HOME on Linux) so the test never touches the real store.
+// isolateConfig points os.UserConfigDir and os.UserHomeDir at a temp dir so the
+// test never touches the real store.
 func isolateConfig(t *testing.T) {
 	t.Helper()
-	dir := t.TempDir()
+	isolateHome(t, t.TempDir())
+}
+
+// isolateHome redirects every variable the standard library reads for the home
+// and config directories: HOME (macOS, Linux), XDG_CONFIG_HOME (Linux), and on
+// Windows USERPROFILE (os.UserHomeDir) and AppData (os.UserConfigDir), which
+// neither of the first two reach. Missing the Windows pair leaves every test
+// sharing the runner's real profile and each other's state (#11662).
+func isolateHome(t *testing.T, dir string) {
+	t.Helper()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("AppData", filepath.Join(dir, "AppData", "Roaming"))
+	t.Setenv("LocalAppData", filepath.Join(dir, "AppData", "Local"))
+}
+
+// requirePrivateFile asserts a credential file is owner-only. Windows reports
+// 0666 for every writable file: the permission bits are not an access control
+// there (the profile directory's ACL is), so the only honest assertion is that
+// the file exists and is regular.
+func requirePrivateFile(t *testing.T, info os.FileInfo) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		require.True(t, info.Mode().IsRegular())
+		return
+	}
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }
 
 func TestNormalizeURL(t *testing.T) {
@@ -48,7 +74,7 @@ func TestStoreRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	info, err := os.Stat(path)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	requirePrivateFile(t, info)
 
 	removed, err := Delete("https://p.example.com/")
 	require.NoError(t, err)

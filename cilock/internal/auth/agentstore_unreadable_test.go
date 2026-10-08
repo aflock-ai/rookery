@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -42,6 +43,9 @@ func TestSigningRefusesAnAgentStoreItCannotRead(t *testing.T) {
 			isolateConfig(t)
 			if tc.mode == 0 && os.Geteuid() == 0 {
 				t.Skip("root reads a 0000 file")
+			}
+			if tc.mode == 0 && runtime.GOOS == "windows" {
+				t.Skip("Windows has no mode-000 file: chmod only toggles the read-only attribute, so the file stays readable")
 			}
 			srv, humanExchanged := agentAndHumanPlatform(t, "spiffe://p/tenant/t-1/agent/a-1", true)
 			seedHumanSession(t, srv.URL)

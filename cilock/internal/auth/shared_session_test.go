@@ -22,9 +22,7 @@ import (
 // clean.
 func enableSharedSession(t *testing.T) {
 	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	isolateHome(t, t.TempDir())
 	t.Setenv("JUDGE_DISABLE_KEYRING", "")
 	t.Setenv(sharedSessionEnvVar, "1")
 	keyring.MockInit()
@@ -161,9 +159,7 @@ func TestSharedSession_LegacyFallbackResolvesUnmigrated(t *testing.T) {
 // TestSharedSession_DisabledUsesLegacyStore confirms the flag is reversible: with
 // it off, Save/Lookup use the legacy cleartext store and never touch the keyring.
 func TestSharedSession_DisabledUsesLegacyStore(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	isolateHome(t, t.TempDir())
 	t.Setenv(sharedSessionEnvVar, "") // off
 
 	require.NoError(t, Save(Credential{PlatformURL: "https://p.example.com", Token: "legacy", ExpiresAt: time.Now().Add(time.Hour)}))

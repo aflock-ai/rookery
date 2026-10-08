@@ -43,7 +43,7 @@ func TestMigrateIsExplicitAndIdempotent(t *testing.T) {
 	assert.Equal(t, 2, diskVersion(t, path))
 	info, err := os.Stat(path)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	requirePrivateFile(t, info)
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
 	migrated, err = MigrateAgentStore()

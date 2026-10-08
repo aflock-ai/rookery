@@ -5,11 +5,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+// The mode check is the only thing that distinguishes a private state directory
+// from a public one on Unix; on Windows the bits are not an access control and
+// must not make the variable unusable (#11662).
+func TestPrivateDirectoryMode(t *testing.T) {
+	for mode, privateOnUnix := range map[os.FileMode]bool{
+		os.ModeDir | 0o700: true,
+		os.ModeDir | 0o750: false,
+		os.ModeDir | 0o755: false,
+		os.ModeDir | 0o770: false,
+		os.ModeDir | 0o500: false,
+		os.ModeDir | 0o777: false,
+	} {
+		want := privateOnUnix || runtime.GOOS == "windows"
+		require.Equal(t, want, privateDirectoryMode(mode), "mode %v", mode)
+	}
+}
 
 func privateStateDirectory(t *testing.T) string {
 	t.Helper()
@@ -58,7 +77,7 @@ func TestExplicitStateDirectoryStoresOnlyDedicatedCredentials(t *testing.T) {
 	for _, file := range []string{path, agentPath} {
 		info, err := os.Stat(file)
 		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		requirePrivateFile(t, info)
 	}
 	other := privateStateDirectory(t)
 	t.Setenv("CILOCK_STATE_DIR", other)
@@ -96,7 +115,13 @@ func TestExplicitStateDirectoryRefusesInvalidPathsWithoutFallback(t *testing.T) 
 	require.NoError(t, os.WriteFile(file, []byte("not a directory"), 0o600))
 	link := filepath.Join(root, "link")
 	require.NoError(t, os.Symlink(root, link))
-	for _, value := range []string{"", "relative", root + "\n", root + "\t", public, file, link, filepath.Join(link, "child"), filepath.Join(root, "missing")} {
+	values := []string{"", "relative", root + "\n", root + "\t", public, file, link, filepath.Join(link, "child"), filepath.Join(root, "missing")}
+	if runtime.GOOS == "windows" {
+		// Windows directories always report 0777, so a "public" mode cannot be
+		// told from a private one by the mode bits (#11662).
+		values = slices.DeleteFunc(values, func(v string) bool { return v == public })
+	}
+	for _, value := range values {
 		t.Run(filepath.Base(value), func(t *testing.T) {
 			t.Setenv("CILOCK_STATE_DIR", value)
 			t.Setenv("JUDGE_SHARED_SESSION", "true")

@@ -76,7 +76,7 @@ func TestStoreMigratesBothV1SlotsWithoutChangingCredentials(t *testing.T) {
 	assert.JSONEq(t, "2", string(disk["version"]))
 	info, err := os.Stat(path)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	requirePrivateFile(t, info)
 	require.NoError(t, SaveAgent(v2Credential("third")))
 	s, err = loadAgents()
 	require.NoError(t, err)

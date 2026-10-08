@@ -7,7 +7,6 @@ package auth
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -336,18 +335,18 @@ func TestResolveExpiredCilock_DeclaresCilockCaps(t *testing.T) {
 }
 
 // TestProviderError_Propagates proves resolveWith surfaces a provider's I/O error
-// rather than treating it as a miss. We force load() to fail by planting a regular
-// FILE where the "cilock" credential DIRECTORY is expected, so reading
-// credentials.json under it errors with ENOTDIR (a non-IsNotExist error) — works
-// regardless of where StorePath resolves on this platform.
+// rather than treating it as a miss. We force load() to fail by planting a
+// DIRECTORY where credentials.json is expected, so reading it errors (EISDIR on
+// Unix, "Incorrect function" on Windows), neither of which is IsNotExist. The
+// earlier spelling planted a FILE where the "cilock" directory goes and relied on
+// ENOTDIR; Windows reports that as ERROR_PATH_NOT_FOUND, which Go maps to
+// IsNotExist, so it was a miss there and the test could not hold (#11662).
 func TestProviderError_Propagates(t *testing.T) {
 	isolateConfig(t)
 
 	path, err := StorePath()
 	require.NoError(t, err)
-	cilockDir := filepath.Dir(path) // .../cilock — make it a FILE, not a dir.
-	require.NoError(t, os.MkdirAll(filepath.Dir(cilockDir), 0o700))
-	require.NoError(t, os.WriteFile(cilockDir, []byte("x"), 0o600))
+	require.NoError(t, os.MkdirAll(path, 0o700)) // credentials.json is a directory
 
 	res, err := Resolve("https://p.example.com", ForBearer)
 	require.Error(t, err, "a real store I/O error must propagate, not be swallowed as a miss")
