@@ -322,7 +322,12 @@ cilock git configure --global
 
 Read the exact Pushgate delivery record for a Git ref and commit. With no flags,
 CI/lock discovers the current branch, `HEAD` commit, selected platform, and the
-configured Pushgate Git remote. The platform discovery document pins the trusted
+configured Pushgate Git remote. When git maps the branch to a different remote
+ref on that remote (its push destination or its upstream, at `HEAD`), status
+asks about that ref and says which mapping it used. Nothing else is inferred:
+after an ad-hoc push such as `git push pushgate HEAD:refs/heads/other`, a
+`not_found` names the ref it looked up; pass `--ref refs/heads/other` to ask
+about the pushed ref. The platform discovery document pins the trusted
 Pushgate origin; the request uses the matched remote's repository-scoped
 credential and refuses redirects rather than forwarding that credential.
 

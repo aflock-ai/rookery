@@ -88,6 +88,11 @@ type pushgateStatusOptions struct {
 	timeout      time.Duration
 	pollInterval time.Duration
 	json         bool
+
+	// Set by resolvePushgateStatusTarget: the ref actually looked up, and the
+	// remote-tracking ref it came from when that is not the current branch.
+	lookedUpRef string
+	refSource   string
 }
 
 // pushgateStatusReportedError means the terminal status was already written to
@@ -140,7 +145,10 @@ func pushgateStatusCmd() *cobra.Command {
 		Long: `Read the exact ` + pushgateDisplayName + ` delivery record for a Git ref and commit.
 
 By default CI/lock discovers the current branch, HEAD commit, selected platform,
-and configured Pushgate Git remote. A checked-out tag or any other detached HEAD
+and configured Pushgate Git remote. When git maps the branch to a different
+remote ref (its push destination or upstream on that remote, at HEAD), status
+asks about that ref and says so; nothing else is inferred. A not_found names
+the ref it looked up: pass --ref to ask about another. A checked-out tag or any other detached HEAD
 has no branch to discover, so it needs an explicit --ref. Use --wait to remain
 attached until Git-provider delivery finishes or the timeout expires. This
 command is read-only.`,
@@ -171,7 +179,7 @@ command is read-only.`,
 	// nothing else. A checked-out tag is a detached HEAD, so it needs --ref --
 	// promising to infer one would be a claim this cannot keep, and guessing
 	// among the several tags that may point at one commit would be worse.
-	f.StringVar(&o.ref, "ref", "", "Fully-qualified Git ref (default: current branch; a tag or detached HEAD needs --ref)")
+	f.StringVar(&o.ref, "ref", "", "Fully-qualified Git ref (default: where git maps the current branch on the Pushgate remote, else the current branch; a tag or detached HEAD needs --ref)")
 	f.StringVar(&o.commit, "commit", "", "Exact lowercase 40-character commit (default: HEAD)")
 	f.BoolVar(&o.wait, "wait", false, "Wait until the push is delivered or reaches a terminal failure")
 	f.DurationVar(&o.timeout, "timeout", defaultPushgateWaitTimeout, "Maximum time to wait for delivery")
@@ -224,6 +232,11 @@ func reportFinalPushgateStatus(cmd *cobra.Command, status *pushgateDeliveryStatu
 	if err := writePushgateStatus(cmd.OutOrStdout(), status, o.json); err != nil {
 		return err
 	}
+	if !o.json {
+		if err := writePushgateRefNotes(cmd.OutOrStdout(), status, o); err != nil {
+			return err
+		}
+	}
 	if o.wait && status.State != pushgateStateDelivered {
 		return &pushgateStatusReportedError{state: status.State}
 	}
@@ -258,25 +271,10 @@ func waitForNextPushgatePoll(ctx context.Context, interval time.Duration) error 
 }
 
 func resolvePushgateStatusTarget(ctx context.Context, o *pushgateStatusOptions) (ref, commit, endpoint, username, password string, err error) {
-	ref = strings.TrimSpace(o.ref)
-	if ref == "" {
-		ref, err = runPushgateGit(ctx, "symbolic-ref", "--quiet", "HEAD")
-		if err != nil {
-			return "", "", "", "", "", errors.New("detached HEAD: pass --ref with the exact pushed ref")
-		}
-	}
-	if !validPushgateRef(ref) {
-		return "", "", "", "", "", errors.New("--ref must be a fully-qualified refs/heads/* or refs/tags/* ref")
-	}
-	commit = strings.TrimSpace(o.commit)
-	if commit == "" {
-		commit, err = runPushgateGit(ctx, "rev-parse", "HEAD^{commit}")
-		if err != nil {
-			return "", "", "", "", "", errors.New("could not resolve HEAD; pass --commit")
-		}
-	}
-	if !validPushgateCommit(commit) {
-		return "", "", "", "", "", errors.New("--commit must be an exact lowercase 40-character commit")
+	explicitRef := strings.TrimSpace(o.ref)
+	localRef, commit, err := resolveLocalRefAndCommit(ctx, explicitRef, strings.TrimSpace(o.commit))
+	if err != nil {
+		return "", "", "", "", "", err
 	}
 
 	platformURL := o.platformURL
@@ -293,10 +291,15 @@ func resolvePushgateStatusTarget(ctx context.Context, o *pushgateStatusOptions) 
 	if err != nil {
 		return "", "", "", "", "", errors.New("could not discover the Pushgate origin from the selected platform")
 	}
-	remoteURL, err := resolvePushgateRemote(ctx, o.remote, ref, trustedOrigin)
+	remoteName, remoteURL, err := resolvePushgateRemote(ctx, o.remote, localRef, trustedOrigin)
 	if err != nil {
 		return "", "", "", "", "", err
 	}
+	ref = explicitRef
+	if ref == "" {
+		ref, o.refSource = resolvePushedRef(ctx, remoteName, localRef, commit)
+	}
+	o.lookedUpRef = ref
 	endpoint, username, password, err = parsePushgateRemote(remoteURL, trustedOrigin)
 	if err != nil {
 		return "", "", "", "", "", err
@@ -304,40 +307,160 @@ func resolvePushgateStatusTarget(ctx context.Context, o *pushgateStatusOptions) 
 	return ref, commit, endpoint, username, password, nil
 }
 
-func resolvePushgateRemote(ctx context.Context, explicit, ref, trustedOrigin string) (string, error) {
+// resolvePushedRef picks the remote ref the commit was PUSHED to when the
+// caller passed no --ref (#11683). The current branch's name is not that ref
+// whenever the branch pushes somewhere else, and asking about the wrong ref
+// reads as "Pushgate has no record".
+//
+// Only GIT'S OWN MAPPING is used: where the branch pushes
+// (%(push:remoteref)) and what it tracks (%(upstream:remoteref)), on this
+// remote, and only when the local tracking ref git names holds the commit.
+// Nothing is inferred beyond that. Reimplementing git's refspec semantics to
+// map arbitrary tracking refs back to remote refs leaked a new corner in each
+// of four review rounds (#11689), so a push git cannot attribute to this
+// branch -- `git push pushgate HEAD:refs/heads/other` with no matching
+// config -- keeps the current branch, and the not_found message names the ref
+// it looked up and suggests --ref.
+//
+// It runs only when HEAD is on a branch; a detached HEAD still needs --ref.
+//
+// source names the tracking ref a non-default answer came from, so the output
+// can say why it asked about a ref other than the current branch.
+func resolvePushedRef(ctx context.Context, remote, localRef, commit string) (ref, source string) {
+	if remote == "" || !validRemoteName(remote) {
+		return localRef, ""
+	}
+	atCommit, ok := trackingRefsAtCommit(ctx, commit)
+	if !ok {
+		return localRef, ""
+	}
+	for _, d := range gitBranchDestinations(ctx, localRef) {
+		if d.remote != remote || !atCommit[d.tracking] || !strings.HasPrefix(d.remoteRef, "refs/heads/") || !validPushgateRef(d.remoteRef) {
+			continue
+		}
+		if d.remoteRef == localRef {
+			return localRef, ""
+		}
+		return d.remoteRef, d.tracking + " (" + d.label + ")"
+	}
+	return localRef, ""
+}
+
+// branchDestination is one remote ref git maps the current branch to.
+type branchDestination struct{ remote, tracking, remoteRef, label string }
+
+// gitBranchDestinations asks git where the branch pushes and what it tracks:
+// %(push:remotename), %(push) (the local tracking ref) and %(push:remoteref),
+// then the same for %(upstream). Empty fields (no push destination, no
+// upstream, an older git) yield nothing.
+func gitBranchDestinations(ctx context.Context, localRef string) []branchDestination {
+	if !strings.HasPrefix(localRef, "refs/heads/") {
+		return nil
+	}
+	out, err := runPushgateGit(ctx, "for-each-ref",
+		"--format=%(push:remotename):%(push):%(push:remoteref):%(upstream:remotename):%(upstream):%(upstream:remoteref)", localRef)
+	if err != nil {
+		return nil
+	}
+	// ':' cannot appear in a ref name, so it separates the six fields.
+	f := strings.Split(strings.TrimSpace(out), ":")
+	if len(f) != 6 {
+		return nil
+	}
+	var dests []branchDestination
+	if f[0] != "" && f[1] != "" && f[2] != "" {
+		dests = append(dests, branchDestination{f[0], f[1], f[2], "where git pushes this branch"})
+	}
+	if f[3] != "" && f[4] != "" && f[5] != "" {
+		dests = append(dests, branchDestination{f[3], f[4], f[5], "the branch's upstream"})
+	}
+	return dests
+}
+
+// trackingRefsAtCommit lists the refs under refs/remotes/ that point at commit.
+// Symbolic refs (a remote's HEAD) are skipped: no refspec maps them.
+func trackingRefsAtCommit(ctx context.Context, commit string) (map[string]bool, bool) {
+	out, err := runPushgateGit(ctx, "for-each-ref", "--points-at", commit, "--format=%(refname) %(symref)", "refs/remotes/")
+	if err != nil {
+		return nil, false
+	}
+	at := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		name, symref, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if name != "" && symref == "" {
+			at[name] = true
+		}
+	}
+	return at, true
+}
+
+// resolveLocalRefAndCommit validates an explicit --ref or discovers the current
+// branch, then resolves the commit. A detached HEAD (a checked-out tag,
+// typically) is refused here, before anything else runs: a tag's commit is
+// often also a branch tip, so inferring a ref from remote-tracking refs would
+// name a branch for a tag push.
+func resolveLocalRefAndCommit(ctx context.Context, explicitRef, commit string) (string, string, error) {
+	if explicitRef != "" && !validPushgateRef(explicitRef) {
+		return "", "", errors.New("--ref must be a fully-qualified refs/heads/* or refs/tags/* ref")
+	}
+	localRef := explicitRef
+	if localRef == "" {
+		branch, err := runPushgateGit(ctx, "symbolic-ref", "--quiet", "HEAD")
+		if err != nil {
+			return "", "", errors.New("detached HEAD: pass --ref with the exact pushed ref")
+		}
+		localRef = strings.TrimSpace(branch)
+		if !validPushgateRef(localRef) {
+			return "", "", errors.New("--ref must be a fully-qualified refs/heads/* or refs/tags/* ref")
+		}
+	}
+	if commit == "" {
+		head, err := runPushgateGit(ctx, "rev-parse", "HEAD^{commit}")
+		if err != nil {
+			return "", "", errors.New("could not resolve HEAD; pass --commit")
+		}
+		commit = head
+	}
+	if !validPushgateCommit(commit) {
+		return "", "", errors.New("--commit must be an exact lowercase 40-character commit")
+	}
+	return localRef, commit, nil
+}
+
+func resolvePushgateRemote(ctx context.Context, explicit, ref, trustedOrigin string) (name, rawURL string, err error) {
 	if explicit != "" {
 		if !validRemoteName(explicit) {
-			return "", errors.New("--remote must be a Git remote name")
+			return "", "", errors.New("--remote must be a Git remote name")
 		}
 		u, err := runPushgateGit(ctx, "remote", "get-url", "--push", explicit)
 		if err != nil {
-			return "", errors.New("the requested Git remote has no push URL")
+			return "", "", errors.New("the requested Git remote has no push URL")
 		}
-		return u, nil
+		return explicit, u, nil
 	}
 	candidates := pushgateRemoteCandidates(ctx, ref)
 	seen := map[string]bool{}
-	var matches []string
-	for _, name := range candidates {
-		if !validRemoteName(name) || seen[name] {
+	var matchNames, matches []string
+	for _, candidate := range candidates {
+		if !validRemoteName(candidate) || seen[candidate] {
 			continue
 		}
-		seen[name] = true
-		rawURL, err := runPushgateGit(ctx, "remote", "get-url", "--push", name)
+		seen[candidate] = true
+		u, err := runPushgateGit(ctx, "remote", "get-url", "--push", candidate)
 		if err != nil {
 			continue
 		}
-		if _, _, _, err = parsePushgateRemote(rawURL, trustedOrigin); err == nil {
-			matches = append(matches, rawURL)
+		if _, _, _, err = parsePushgateRemote(u, trustedOrigin); err == nil {
+			matchNames, matches = append(matchNames, candidate), append(matches, u)
 		}
 	}
 	if len(matches) == 0 {
-		return "", errors.New("no Git remote matches the Pushgate origin advertised by the selected platform")
+		return "", "", errors.New("no Git remote matches the Pushgate origin advertised by the selected platform")
 	}
 	if len(matches) > 1 {
-		return "", errors.New("multiple Pushgate Git remotes found; select one with --remote")
+		return "", "", errors.New("multiple Pushgate Git remotes found; select one with --remote")
 	}
-	return matches[0], nil
+	return matchNames[0], matches[0], nil
 }
 
 // pushgateRemoteCandidates lists the Git remotes worth testing against the
@@ -576,6 +699,29 @@ func validStatusText(value *string, limit int) bool {
 		}
 	}
 	return true
+}
+
+// writePushgateRefNotes says which ref was asked about when it is not the
+// obvious one, and turns a not_found into a question about the ref rather than
+// a bare state (#11683): "no record" usually means "you asked about a
+// different ref than the one you pushed".
+func writePushgateRefNotes(w io.Writer, status *pushgateDeliveryStatus, o *pushgateStatusOptions) error {
+	ref := o.lookedUpRef
+	if ref == "" {
+		ref = status.Ref
+	}
+	if o.refSource != "" {
+		if _, err := fmt.Fprintf(w, "  ref from:  remote-tracking ref %s; pass --ref to ask about another\n", o.refSource); err != nil {
+			return err
+		}
+	}
+	if status.State == pushgateStateNotFound {
+		if _, err := fmt.Fprintf(w, "  hint:      no %s record of %s at %s yet; if the push went to another ref, "+
+			"pass it with --ref (for example --ref refs/heads/<branch>)\n", pushgateDisplayName, ref, status.Commit); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func writePushgateStatus(w io.Writer, status *pushgateDeliveryStatus, jsonOut bool) error {
