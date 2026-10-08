@@ -79,11 +79,11 @@ def Ess.identifiesSigner : Ess → Bool
 
 /-- As built now (both fixes): the ESS attribute must name the signer, and
     the signer's keyUsage, when present, must permit signing. -/
--- cite: attestation/timestamp/tsp.go:278-306 sha256:e8c158c268bc68cd
--- cite: attestation/timestamp/tsp.go:225-261 sha256:c20af25cd73b9869
--- cite: attestation/timestamp/tsp.go:327-329 sha256:d19295fa2e418a39
--- cite: attestation/timestamp/tsp.go:351-374 sha256:03d2f29ca3058550
--- cite: attestation/timestamp/tsp.go:377-399 sha256:9c0e7cd843e8b125
+-- cite: attestation/timestamp/tsp.go:358-386 sha256:e8c158c268bc68cd
+-- cite: attestation/timestamp/tsp.go:305-341 sha256:c20af25cd73b9869
+-- cite: attestation/timestamp/tsp.go:407-409 sha256:d19295fa2e418a39
+-- cite: attestation/timestamp/tsp.go:431-454 sha256:03d2f29ca3058550
+-- cite: attestation/timestamp/tsp.go:457-479 sha256:9c0e7cd843e8b125
 -- cite: attestation/timestamp/ess.go:81-184 sha256:55587e9d92d7a389
 -- cite: attestation/cryptoutil/x509_keyusage.go:27-54 sha256:8c93d0ffdb62bcf4
 def tspVerifyReq (anchors : List Nat) (tok : Token) (now : Time) : Option Time :=

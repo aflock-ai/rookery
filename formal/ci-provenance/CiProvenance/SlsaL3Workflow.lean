@@ -33,13 +33,13 @@ token verified against a key set the build chose, gets the default id (#9839).
 At verify time a builder.id that names a workflow identity must equal a
 satisfying signer's Build Signer URI (`BuilderIdentity.lean`):
 `l3Accept` trusts neither: it reads the builder from the certificate.
--- cite: plugins/attestors/slsa/slsa.go:48-66 sha256:cafdcc34f00aea32c42a3d4f0c15c39198e08bc192e0cf9c8f75d74b30bc6494
--- cite: plugins/attestors/slsa/slsa.go:117-157 sha256:bda6cb4c7344ca2c03ea6bd46aa957d973deed83af67c3e906295db26a4cbb5b
+-- cite: plugins/attestors/slsa/slsa.go:49-67 sha256:cafdcc34f00aea32c42a3d4f0c15c39198e08bc192e0cf9c8f75d74b30bc6494
+-- cite: plugins/attestors/slsa/slsa.go:113-153 sha256:bda6cb4c7344ca2c03ea6bd46aa957d973deed83af67c3e906295db26a4cbb5b
 Policy functionaries can already constrain Fulcio extensions; an empty field
 allows every value, and a field containing a glob metacharacter is matched as
 a glob:
 -- cite: attestation/policy/constraints.go:109-116 sha256:208a832ff24c03297e7d791ec31ee1f2efa73d9ea1d6f0c8ce23af7f9878beae
--- cite: attestation/policy/constraints.go:346-353 sha256:9dbd6b15aae6492a30ef0b4324fa51cfdfe95a344410a4b9634430422e4be58f
+-- cite: attestation/policy/constraints.go:357-364 sha256:9dbd6b15aae6492a30ef0b4324fa51cfdfe95a344410a4b9634430422e4be58f
 `cilock verify --slsa-level 3` bypasses that matcher. Its decision function is
 `Accept` (and `linked`), which compares every field with exact string
 equality; `TriggerAllowed` is `Event.allowed`. `TestL3AcceptMatchesLeanModel`

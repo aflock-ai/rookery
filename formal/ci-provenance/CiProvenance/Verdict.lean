@@ -5,7 +5,7 @@ The one Go decision the ALPS 0.1 producer makes: what the walk of cilock's
 process ancestry concluded. It is computed only from what the walk observed:
 -- cite: plugins/attestors/alps-evidence/verdict.go:81-89 sha256:593a3cc392121e3f50e06125699eb3bc8a532759fb7e59866e82fbced93c9b15
 and every field it reports is graded by how it was learned, never promoted:
--- cite: plugins/attestors/alps-evidence/predicate.go:132-151 sha256:994d4a7c53abeb79e5a988afe4740602f01eb4f2992218e86f29183151e29c14
+-- cite: plugins/attestors/alps-evidence/predicate.go:143-162 sha256:994d4a7c53abeb79e5a988afe4740602f01eb4f2992218e86f29183151e29c14
 The self-description forgery threat is explicitly not mitigated:
 -- see (monorepo, outside this tree): docs/design/alps-attribution-containment-tracks.md:127-127
 

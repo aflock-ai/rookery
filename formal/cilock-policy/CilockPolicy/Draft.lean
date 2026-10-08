@@ -38,8 +38,8 @@ inductive JV where
   A template draft marks every place only the author can judge with a string
   that starts with `__FILL__`. The validator walks the whole decoded document
   and reports each such string by JSON path; any report fails the draft.
-  -- cite: cilock/internal/policy/validate.go:205 sha256:7bb4cfebebf6fc6a7904ab8d0b2ca9f2b93e672e9ab8e127c4469627d672f377
-  -- cite: cilock/internal/policy/validate.go:211-259 sha256:cb913295bffc34af49cc2a4f6b6074630c5e51c50b6c9f226a14d79e4b10b5be
+  -- cite: cilock/internal/policy/validate.go:274 sha256:7bb4cfebebf6fc6a7904ab8d0b2ca9f2b93e672e9ab8e127c4469627d672f377
+  -- cite: cilock/internal/policy/validate.go:280-328 sha256:cb913295bffc34af49cc2a4f6b6074630c5e51c50b6c9f226a14d79e4b10b5be
 -/
 
 def fillMarker : String := "__FILL__"

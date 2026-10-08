@@ -34,8 +34,8 @@ def CertConstraint.isSet (cc : CertConstraint) : Bool := cc != {}
 
 /-- Functionary (`step.go`). `type` is kept because the policy carries it,
     but Functionary.Validate never reads it (`step.go`).
-    -- cite: attestation/policy/step.go:185-189 sha256:251824ce2b22fae1d014c8b22c100a52ffc12333f578412ee09f2525d2c473ad
-    -- cite: attestation/policy/step.go:562-597 sha256:0be8c018de52408f0de33beca61fbfe26205cd40a30256af8907a9cef64a529c
+    -- cite: attestation/policy/step.go:203-207 sha256:251824ce2b22fae1d014c8b22c100a52ffc12333f578412ee09f2525d2c473ad
+    -- cite: attestation/policy/step.go:583-618 sha256:0be8c018de52408f0de33beca61fbfe26205cd40a30256af8907a9cef64a529c
     -/
 structure Functionary where
   type      : String := "root"
@@ -45,7 +45,7 @@ deriving DecidableEq, Repr
 
 /-- One required attestation. `gate` names the opaque Rego+AI bundle
     (`step.go`); its semantics is a model parameter.
-    -- cite: attestation/policy/step.go:283-287 sha256:e5a7ca0bacf2e8bc2d6cdb93e579d2eacd4b25db87bf0283aadde46f3de646ca
+    -- cite: attestation/policy/step.go:301-305 sha256:e5a7ca0bacf2e8bc2d6cdb93e579d2eacd4b25db87bf0283aadde46f3de646ca
     -/
 structure AttReq where
   type : String
@@ -63,8 +63,8 @@ deriving DecidableEq, Repr
   RequiredArtifacts (#9946) is not modelled: every step here has none, which
   the engine treats as no requirement.
   -- cite: attestation/policy/step.go:39-131 sha256:31a9a038355fd2113a8dc0647700982901eb16d766ef1e4de62934e933ca26b0
-  -- cite: cilock/internal/policy/validate.go:349-352 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
-  -- cite: attestation/policy/policy.go:496 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
+  -- cite: cilock/internal/policy/validate.go:497-500 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
+  -- cite: attestation/policy/policy.go:502 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
 -/
 structure Step where
   name             : String
@@ -76,7 +76,7 @@ structure Step where
   /-- Globs naming materials this step may consume without an upstream
       producer. Read only by the artifact pass (`untrackedOk`, Verify.lean),
       and only when `Options.enforceUntracked` holds (#9815).
-  -- cite: attestation/policy/step.go:77 sha256:9461a2d8c0ca10919d3d7fff039c7e47493a76f35cb49ecef582e8ca96fed3ef
+  -- cite: attestation/policy/step.go:82 sha256:9461a2d8c0ca10919d3d7fff039c7e47493a76f35cb49ecef582e8ca96fed3ef
   -/
   allowedUntracked : List String := []
   tsc              : Option TsConstraint := none
@@ -100,7 +100,7 @@ deriving DecidableEq, Repr
 /-- Policy (`policy.go`). Steps are listed in the engine's topological
     order (`policy.go`); see `stepsOrdered`.
     -- cite: attestation/policy/policy.go:48-66 sha256:06c10496148ae4114e880433e54a5fb80ea4b77e0e4c79ef14eb2f56887fdc1c
-    -- cite: attestation/policy/policy.go:603-659 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
+    -- cite: attestation/policy/policy.go:609-665 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
     -/
 structure Policy where
   expires   : Time
@@ -110,7 +110,7 @@ structure Policy where
   steps     : List Step
   externals : List External := []
   /-- Decoded from a v0.2 envelope (payloadVersion, `policy.go`).
-  -- cite: attestation/policy/policy.go:62 sha256:abe59f66ce355085caa8307e04b434b483c683f1d6c82d0ee852d543f5d72ae7
+  -- cite: attestation/policy/policy.go:65 sha256:abe59f66ce355085caa8307e04b434b483c683f1d6c82d0ee852d543f5d72ae7
   -/
   v02       : Bool := false
 deriving DecidableEq, Repr
@@ -135,7 +135,7 @@ def Hardening.le (g h : Hardening) : Prop :=
   (g.keyIdCC → h.keyIdCC) ∧ (g.emptyField → h.emptyField) ∧ (g.nameCoherence → h.nameCoherence)
 
 /-- verifyOptions (`policy.go`) plus the verify clock.
-  -- cite: attestation/policy/policy.go:196-228 sha256:6bf1a97f300c93d260f955e0aa8c1e3ef6e750f8c7a34d66e5048ccd31cdf755
+  -- cite: attestation/policy/policy.go:199-231 sha256:6bf1a97f300c93d260f955e0aa8c1e3ef6e750f8c7a34d66e5048ccd31cdf755
 -/
 structure Options where
   now       : Time

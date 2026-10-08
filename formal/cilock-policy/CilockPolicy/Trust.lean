@@ -254,7 +254,7 @@ def sigVerifier (p : Policy) (s : Sig) : Option Verifier :=
 
 /-- The passing verifiers of an envelope (`verified.go`). Empty means the
     envelope failed (`verify.go`).
-    -- cite: attestation/source/verified.go:540-555 sha256:52b1160fd086e3743db92574b528d3dd59ea861a41e4c8e26c2a1ed27cfee04b
+    -- cite: attestation/source/verified.go:586-601 sha256:52b1160fd086e3743db92574b528d3dd59ea861a41e4c8e26c2a1ed27cfee04b
     -- cite: attestation/dsse/verify.go:388-394 sha256:8b97154d98585f3d23fc71c6e1b36a164353eae2f587647b17e0bd5e90b9f5c0
     -/
 def verifiers (p : Policy) (e : Envelope) : List Verifier := e.sigs.filterMap (sigVerifier p)

@@ -79,7 +79,7 @@ def firstDeniedAny : List ErrTree → Option (List String)
     | none => firstDeniedAny es
 end
 
--- cite: cilock/cli/verify_verdict.go:377-382 sha256:b5a6db351c122bf6fe62d1162dd0b0946baeadde40f557f6db5bfdea749148f5
+-- cite: cilock/cli/verify_verdict.go:410-415 sha256:b5a6db351c122bf6fe62d1162dd0b0946baeadde40f557f6db5bfdea749148f5
 /-- The exit code of `cilock verify -p`: 0 pass, 1 denial, 2 no verdict. A
 failed verify always carries an error. -/
 def exitCode : Option ErrTree → Nat
@@ -152,7 +152,7 @@ theorem step_refusal_exits_two (policyOk : Bool) (steps : List Gate.StepSummary)
 
 /-! ## Reading stepResults -/
 
--- cite: attestation/slsa/verificationsummary.go:48-64 sha256:d58fff02454d3c8ec83c3d4596958de3a33afde9144b7ce9d61bc0de291c160f
+-- cite: attestation/slsa/verificationsummary.go:74-90 sha256:d58fff02454d3c8ec83c3d4596958de3a33afde9144b7ce9d61bc0de291c160f
 structure Rejection where
   reference : String
   collection : String

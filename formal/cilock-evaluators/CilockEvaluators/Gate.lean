@@ -1,8 +1,8 @@
 -- cite: attestation/policy/step.go:913-1071 sha256:ee3a2d9b35e1259474f5bd848eed51af0e43c123e99a77dadbb2542278aa2f2e
--- cite: attestation/policy/policy.go:1813-1963 sha256:253974a2ed336723aff34d27c8700e3bbbe22f2e0a343470f714efbe521718ae
--- cite: attestation/policy/policy.go:1960-2001 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
--- cite: attestation/policy/step.go:549-554 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
--- cite: attestation/policy/policy.go:667-791 sha256:6ccc053d2d2728df1af6732cf03ae543d5b447cae59fa992ebea02ddba01fbc9
+-- cite: attestation/policy/policy.go:1816-1966 sha256:253974a2ed336723aff34d27c8700e3bbbe22f2e0a343470f714efbe521718ae
+-- cite: attestation/policy/policy.go:1980-2021 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
+-- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
+-- cite: attestation/policy/policy.go:670-794 sha256:6ccc053d2d2728df1af6732cf03ae543d5b447cae59fa992ebea02ddba01fbc9
 /-
   CilockEvaluators.Gate: how evaluator verdicts combine.
 
@@ -33,7 +33,7 @@ structure Attestor where
   type : String
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/step.go:946-951 sha256:324819cb96f168941ea7d83daabc3d4763e6ffef6233447119460c4a998a3b43
+-- cite: attestation/policy/step.go:954-959 sha256:324819cb96f168941ea7d83daabc3d4763e6ffef6233447119460c4a998a3b43
 /-- A functionary-authorised collection as the gate receives it. `errors` is
 `collection.Errors` non-empty (step.go). -/
 structure Collection where
@@ -42,7 +42,7 @@ structure Collection where
   attestors : List Attestor
   deriving DecidableEq, Repr
 
--- cite: attestation/policy/step.go:296-300 sha256:e5a7ca0bacf2e8bc2d6cdb93e579d2eacd4b25db87bf0283aadde46f3de646ca
+-- cite: attestation/policy/step.go:301-305 sha256:e5a7ca0bacf2e8bc2d6cdb93e579d2eacd4b25db87bf0283aadde46f3de646ca
 /-- One required attestation of a step (`Attestation`, step.go). -/
 structure Expected where
   type : String
@@ -98,10 +98,10 @@ def anyRefused (ev : Evaluators) (c : Collection) (s : Step) : Bool :=
 
 -- cite: attestation/policy/step.go:913-1071 sha256:ee3a2d9b35e1259474f5bd848eed51af0e43c123e99a77dadbb2542278aa2f2e
 -- cite: attestation/policy/regorefusal.go:32-44 sha256:93d80ba472d31d6108b51b5208b745b9172ce7a943358feca21eed76028dd87f
--- cite: attestation/policy/step.go:919-922 sha256:2e634f1aa948679a297ead28197c9e38d1f45a71bc5784800b0b355fde847122
--- cite: attestation/policy/step.go:936-944 sha256:89df68265d5e72f6745d75a94e8a3cf7832c739989594eb18f5ca7b84f31c08d
--- cite: attestation/policy/step.go:946-951 sha256:324819cb96f168941ea7d83daabc3d4763e6ffef6233447119460c4a998a3b43
--- cite: attestation/policy/step.go:974-982 sha256:5b1c9fe372bf6b19bdc15ca4eec5bb76c8b202999b85531065ff93a166476120
+-- cite: attestation/policy/step.go:927-930 sha256:2e634f1aa948679a297ead28197c9e38d1f45a71bc5784800b0b355fde847122
+-- cite: attestation/policy/step.go:944-952 sha256:89df68265d5e72f6745d75a94e8a3cf7832c739989594eb18f5ca7b84f31c08d
+-- cite: attestation/policy/step.go:954-959 sha256:324819cb96f168941ea7d83daabc3d4763e6ffef6233447119460c4a998a3b43
+-- cite: attestation/policy/step.go:993-1001 sha256:5b1c9fe372bf6b19bdc15ca4eec5bb76c8b202999b85531065ff93a166476120
 -- cite: attestation/policy/step.go:956-1035 sha256:f6123d4b0da234e8212b75bf65bee3fdf85331958dc1b67b551ae73c3f6f2ec7
 /-- `gateOneContext` (step.go):
 * exact step-name match, else skipped (step.go);
@@ -187,14 +187,14 @@ timestampConstraint is decided by `Nested.externalLatest` instead
 
 /-- One candidate envelope for an external, as the external gate sees it. -/
 structure Envelope where
-  -- cite: attestation/policy/policy.go:1813 sha256:a66860576a2118541df86481df475f9f83f3a31cc93666bfcc6fd6cba3e4cc33
+  -- cite: attestation/policy/policy.go:1825 sha256:a66860576a2118541df86481df475f9f83f3a31cc93666bfcc6fd6cba3e4cc33
   /-- The source reported envelope errors and no verifier (policy.go). -/
   sigErrors : Bool
-  -- cite: attestation/policy/policy.go:1813-1824 sha256:f100b55459c88dd720341e0520bbfce7ea9953388dbc3c2b1340ff49ff4c60f0
+  -- cite: attestation/policy/policy.go:1825-1836 sha256:f100b55459c88dd720341e0520bbfce7ea9953388dbc3c2b1340ff49ff4c60f0
   /-- Those errors say the signed subjects do not name the requested
   subject (`ErrExternalSubjectNotRequested`, policy.go). -/
   subjectUnbound : Bool
-  -- cite: attestation/policy/policy.go:1826-1851 sha256:5d0c386d102568a6e4015a47a487a115b455350b07ac33251b0e060a3cbf0526
+  -- cite: attestation/policy/policy.go:1838-1863 sha256:5d0c386d102568a6e4015a47a487a115b455350b07ac33251b0e060a3cbf0526
   /-- The envelope is not about this external's commit: some external of its
   predicate type declares a `commitSubject` and the signed payload does not
   match THIS external's declaration (`MatchExternalSubjects`), or a commit
@@ -202,7 +202,7 @@ structure Envelope where
   that order, right after the signature check, and both make the candidate
   unbound (policy.go). -/
   commitUnbound : Bool
-  -- cite: attestation/policy/policy.go:1855-1874 sha256:a46c3c23147ac4f2955d6b34fb5a93de938f8e3c84db8f5a40b5a44f8ac66b3a
+  -- cite: attestation/policy/policy.go:1867-1886 sha256:a46c3c23147ac4f2955d6b34fb5a93de938f8e3c84db8f5a40b5a44f8ac66b3a
   /-- Some verifier matched some functionary (policy.go). -/
   signerAllowed : Bool
   hasAttestor : Bool
@@ -245,8 +245,8 @@ theorem env_rego_deadline_refuses (e : Envelope) (hs : e.sigErrors = false)
     (hr : e.regoV = .refused) : envGate e = .rejected true := by
   simp [envGate, hs, hc, ha, hat, hr]
 
--- cite: attestation/policy/policy.go:1955-2001 sha256:1e6932d747251682ee2597d3e8eedbf3681482b57fab66b900550f42af858ab4
--- cite: attestation/policy/step.go:549-554 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
+-- cite: attestation/policy/policy.go:1975-2021 sha256:1e6932d747251682ee2597d3e8eedbf3681482b57fab66b900550f42af858ab4
+-- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
 /-- What one external yields (policy.go, step.go). -/
 inductive ExtOutcome where
   /-- required and nothing bound was found: `ErrMissingExternalAttestation`. -/
@@ -299,7 +299,7 @@ theorem external_pass_has_witness (required : Bool) (envs : List Envelope) (r : 
       rw [heo]
       cases o <;> simp_all [isPassed]
 
--- cite: attestation/policy/policy.go:667-791 sha256:6ccc053d2d2728df1af6732cf03ae543d5b447cae59fa992ebea02ddba01fbc9
+-- cite: attestation/policy/policy.go:670-794 sha256:6ccc053d2d2728df1af6732cf03ae543d5b447cae59fa992ebea02ddba01fbc9
 /-! ## Aggregation (`VerifyWithExternals`, policy.go) -/
 
 /-- A step's result as the aggregation reads it. `analyze` is
@@ -339,23 +339,23 @@ def extRefused : ExtOutcome → Bool
   | .result false true => true
   | _ => false
 
--- cite: attestation/policy/policy.go:668-700 sha256:27f001d6875f02cd73cb841431156637b283c92056cad3d25d59d510ea8650a3
+-- cite: attestation/policy/policy.go:671-703 sha256:27f001d6875f02cd73cb841431156637b283c92056cad3d25d59d510ea8650a3
 /-- `policyOk` covers everything before evaluation: options, expiry,
 `Validate`, `checkStepAbout`, trust bundles (policy.go). -/
 def verify (policyOk : Bool) (steps : List StepSummary) (exts : List ExtOutcome) : VerifyOutcome :=
   if !policyOk then .failed false
-  -- cite: attestation/policy/policy.go:710-716 sha256:7b1b49f34a123318a43cca7eb3be5635269f821434f706cafbf4c1ca7bc6113f
+  -- cite: attestation/policy/policy.go:713-719 sha256:7b1b49f34a123318a43cca7eb3be5635269f821434f706cafbf4c1ca7bc6113f
   else if exts.any isExtErr then .failed false                                   -- policy.go
   else if steps.any (fun s => !s.hasPassed && s.refusal) || exts.any extRefused
-    -- cite: attestation/policy/policy.go:729-731 sha256:933f639fffb9e3fe1432919165b72b194ac14b5f681f816c01cd4f471a7e76ed
-    -- cite: attestation/policy/policy.go:762-791 sha256:cfee072d06f1ff6ddf0165b79bb2d570d5a311aadd37c14c29a8bb7bfb4800cf
+    -- cite: attestation/policy/policy.go:732-734 sha256:933f639fffb9e3fe1432919165b72b194ac14b5f681f816c01cd4f471a7e76ed
+    -- cite: attestation/policy/policy.go:765-794 sha256:cfee072d06f1ff6ddf0165b79bb2d570d5a311aadd37c14c29a8bb7bfb4800cf
     -- cite: attestation/policy/regorefusal.go:32-44 sha256:93d80ba472d31d6108b51b5208b745b9172ce7a943358feca21eed76028dd87f
     then .failed true                                                            -- policy.go
   else .accepted (steps.all StepSummary.analyze && exts.all extAnalyze &&
-      -- cite: attestation/policy/policy.go:740-759 sha256:693fa1ad33c7238fb5ebc6a4cd223d39c6f35f4fadab72b083a34c3a52778283
+      -- cite: attestation/policy/policy.go:743-762 sha256:693fa1ad33c7238fb5ebc6a4cd223d39c6f35f4fadab72b083a34c3a52778283
       (!steps.isEmpty || exts.any extVerified))                                  -- policy.go
 
--- cite: attestation/policy/policy.go:740-759 sha256:693fa1ad33c7238fb5ebc6a4cd223d39c6f35f4fadab72b083a34c3a52778283
+-- cite: attestation/policy/policy.go:743-762 sha256:693fa1ad33c7238fb5ebc6a4cd223d39c6f35f4fadab72b083a34c3a52778283
 /-- A completed passing verdict needs every step to analyze true, every
 external to analyze true, and at least one real obligation (no vacuous pass,
 GHSA-rgp5-33mp-jhfm, policy.go). -/

@@ -302,10 +302,10 @@ def externalRead (x : External) : Option Decoded :=
     Since #10068 the decoder also refuses an empty predicateType and a
     digest-less subject even when the search asked for them, so here too the
     model admits a superset of what the code admits. -/
--- cite: attestation/source/verified.go:616-626 sha256:ad934402e8b55a3f
--- cite: attestation/source/verified.go:640-667 sha256:f82b27affca1964fbbc1744dd334ae34e7acdff8f07108136722f5b190492710
--- cite: attestation/source/verified.go:684-713 sha256:6d4c58f0e8917e9c
--- cite: attestation/source/declared_commit_subject.go:125-148 sha256:9c08d16a936fd03f
+-- cite: attestation/source/verified.go:668-678 sha256:ad934402e8b55a3f
+-- cite: attestation/source/verified.go:692-719 sha256:f82b27affca1964fbbc1744dd334ae34e7acdff8f07108136722f5b190492710
+-- cite: attestation/source/verified.go:746-775 sha256:6d4c58f0e8917e9c
+-- cite: attestation/source/declared_commit_subject.go:126-149 sha256:9c08d16a936fd03f
 -- cite: attestation/source/source.go:188-249 sha256:d1b7dee0b27e59f1a9ff4fef74ab30f882260b830dc9beac3636f4691fda4c53
 def externalReadReq (x : External) : Option Decoded :=
   if supportedPayloadType x.env.payloadType = false then none
