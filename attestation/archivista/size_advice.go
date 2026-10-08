@@ -10,27 +10,30 @@ import (
 	"unicode"
 )
 
-// largeEnvelopeBytes is where an envelope stops being routine.
+// largeEnvelopeBytes is where an envelope stops being routine, and where this
+// file starts talking about size at all.
 //
-// The number is not a guess and not a round number chosen for looks: it is the
-// pushgate's own envelope read cap, defined twice and deliberately mirrored —
-// MAX_RESPONSE_BYTES in jade/factory/edge/git/evidence.js and maxEnvelopeBytes
-// in jade/factory/edge/git/bodylimit.go, both 4 MiB. Envelope JSON is served
-// from Archivista, which makes it tenant-controlled, and the verification work
-// it demands (JSON decode, base64, per-signature crypto) is proportional to
-// the bytes accepted — so the cap is a DoS bound on attacker-controlled input,
-// not a performance tuning knob.
-//
-// Past it the envelope cannot be read by the pushgate's EDGE FALLBACK
-// verification path. It says nothing about the platform-verdict path, which is
-// how a push is normally evaluated, and nothing about whether the upload will
-// succeed. Those are three separate things and this threshold only speaks to
-// the middle one; the message keeps them apart.
-//
-// Warning at this size is still right for uploads, because the size that
-// forfeits the fallback is also comfortably past the size that starts costing
-// real upload time.
+// It is the point at which size starts to cost something, not a limit anywhere
+// in the upload path. The limits that exist are archivistaUploadCapBytes (the
+// only size at which an upload is refused) and the push-evaluation cost
+// described in writeSizeConsequences. Nothing at the edge reads evidence
+// envelopes (the platform verdict is the single path;
+// jade/factory/edge/git/evidence.js says so at its head), so this is not a
+// pushgate read cap. The number equals the edge's read constants (maxEnvelopeBytes,
+// MAX_RESPONSE_BYTES), which jade/factory/edge/git/envelopecaps_test.go holds
+// equal; it is also where a statement over cilock's own 4 MiB signing limit
+// begins, so an envelope this size is the first one an operator has to think about.
 const largeEnvelopeBytes = 4 << 20
+
+// archivistaUploadCapBytes is the largest upload body Archivista accepts: 413
+// above it. It is envelopecap.MaxBytes in
+// judge-api/internal/archivista/pkg/envelopecap, the one bound every platform
+// reader of a stored envelope shares. This module is public and cannot import
+// that internal package, so the value is copied here, and
+// jade/factory/edge/git/envelopecaps_test.go holds the copy to the original.
+// The platform can be configured lower or higher with MAX_ATTESTATION_SIZE_BYTES,
+// so the message says "by default".
+const archivistaUploadCapBytes = 200 << 20
 
 // humanBytes renders a byte count the way an operator reads one. Uploads are
 // reported in raw bytes elsewhere in this file because those lines are grepped
@@ -109,12 +112,21 @@ func sizeAdvice(size int) string {
 }
 
 func writeSizeConsequences(b *strings.Builder, size int) {
-	fmt.Fprintf(b, "the envelope is %s. Two separate consequences, and they are not the same problem:\n",
-		humanBytes(size))
+	fmt.Fprintf(b, "the envelope is %s. What that costs, and where the limits actually are:\n", humanBytes(size))
 	b.WriteString("  - it uploads slowly, which is the usual reason this retry budget runs out;\n")
-	fmt.Fprintf(b, "  - it is over the %s the pushgate will read of one envelope, so it cannot be "+
-		"verified by the edge fallback path (the platform verdict path is unaffected).\n",
-		humanBytes(largeEnvelopeBytes))
+	if size > archivistaUploadCapBytes {
+		fmt.Fprintf(b, "  - it is over the %s Archivista accepts in one upload by default, so the platform "+
+			"refuses it (413) however many times it is retried;\n", humanBytes(archivistaUploadCapBytes))
+	} else {
+		fmt.Fprintf(b, "  - Archivista accepts an upload up to %s by default (413 above that), so size alone "+
+			"is not what is failing it at %s;\n", humanBytes(archivistaUploadCapBytes), humanBytes(size))
+	}
+	b.WriteString("  - the platform's push evaluation downloads and parses every envelope on a commit, " +
+		"about 0.4 s per MB under a 25 s edge timeout, so a few envelopes this size on one commit slow " +
+		"every push gate that reads it;\n")
+	b.WriteString("  - the material attestor's per-file inventory is nearly all of the bytes in an " +
+		"envelope this large (measured on one repository: 99.7% of a 4.95 MiB envelope, against 414 bytes " +
+		"for product), so narrowing what the product attestor records barely moves the size.\n")
 }
 
 // sizeAdviceMeasured is the FAILURE-PATH form: size, plus the measured contents

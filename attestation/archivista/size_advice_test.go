@@ -64,10 +64,38 @@ func TestSizeAdvice_NamesSizeCauseAndRemedy(t *testing.T) {
 		t.Errorf("the guessing arm must not prescribe the product exclude glob: it cannot move a "+
 			"material-dominated envelope, which is the common case; got:\n%s", got)
 	}
-	// It must cite the 4 MiB evidence-edge cap, which is the real cliff:
-	// past it the envelope stops being readable by the edge evaluator.
-	if !strings.Contains(got, "4.0 MiB") {
-		t.Errorf("advice must cite the 4 MiB evidence-edge read cap; got:\n%s", got)
+	// It must state the limit that exists (Archivista's upload cap) and not the
+	// one that does not (an edge read cap: nothing at the edge reads envelopes).
+	if !strings.Contains(got, "200.0 MiB") {
+		t.Errorf("advice must cite Archivista's 200 MiB upload cap; got:\n%s", got)
+	}
+	if strings.Contains(got, "edge fallback") || strings.Contains(got, "pushgate will read") {
+		t.Errorf("advice must not cite an edge read cap that no longer exists; got:\n%s", got)
+	}
+}
+
+// Over Archivista's cap the upload cannot succeed, and the message says so
+// instead of calling it slow.
+func TestSizeAdvice_OverTheUploadCapSaysItWillBeRefused(t *testing.T) {
+	got := sizeAdvice(archivistaUploadCapBytes + 1)
+	if !strings.Contains(got, "413") || !strings.Contains(got, "refuses it") {
+		t.Errorf("an envelope over the cap must be named as refused; got:\n%s", got)
+	}
+	under := sizeAdvice(archivistaUploadCapBytes - 1)
+	if strings.Contains(under, "refuses it") {
+		t.Errorf("an envelope under the cap must not be called refused; got:\n%s", under)
+	}
+}
+
+// The advice never tells an operator to drop the product attestor: product is
+// the record of what the run produced, and material, not product, is the bulk.
+func TestSizeAdvice_NeverRecommendsDroppingProduct(t *testing.T) {
+	for _, size := range []int{largeEnvelopeBytes, 18 << 20, archivistaUploadCapBytes + 1} {
+		for _, got := range []string{sizeAdvice(size), sizeAdviceMeasured(size, nil)} {
+			if strings.Contains(got, "no-default-attestor") {
+				t.Errorf("size %d: advice recommends dropping an attestor; got:\n%s", size, got)
+			}
+		}
 	}
 }
 

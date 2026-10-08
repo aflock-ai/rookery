@@ -457,9 +457,18 @@ func TestSizeAdvice_ReportsPerAttestorBreakdown(t *testing.T) {
 	if !strings.Contains(got, "34.0 MiB") {
 		t.Errorf("advice must still name the envelope size; got:\n%s", got)
 	}
-	// The 4 MiB edge-fallback cap and the platform-verdict separation survive.
-	if !strings.Contains(got, "4.0 MiB") || !strings.Contains(got, "platform verdict path is unaffected") {
-		t.Errorf("the three-way consequence separation must be preserved; got:\n%s", got)
+	// The real limits: Archivista's upload cap, the push-evaluation cost, and
+	// that material is the bulk. The edge fallback no longer reads envelopes,
+	// so no consequence may be stated about it.
+	for _, want := range []string{"200.0 MiB", "413", "0.4 s per MB", "material attestor", "99.7%"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("advice missing %q; got:\n%s", want, got)
+		}
+	}
+	for _, stale := range []string{"edge fallback", "pushgate will read", "cannot be verified"} {
+		if strings.Contains(got, stale) {
+			t.Errorf("advice still states %q, which is false since the edge reads no envelopes; got:\n%s", stale, got)
+		}
 	}
 }
 
