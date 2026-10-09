@@ -1,6 +1,6 @@
 {
   "generated_from": "registry+detector.yaml",
-  "attestor_count": 154,
+  "attestor_count": 156,
   "attestors": [
     {
       "name": "alps-evidence",
@@ -4450,6 +4450,75 @@
       "detection": {
         "pre": {
           "env_set": "TEKTON_RESOURCES"
+        }
+      }
+    },
+    {
+      "name": "terraform-test",
+      "category": [
+        "unit-test"
+      ],
+      "upstream": {
+        "name": "Terraform",
+        "source": "https://developer.hashicorp.com/terraform/cli/commands/test",
+        "license": "BUSL-1.1",
+        "vendor": "HashiCorp (IBM)"
+      },
+      "emits_formats": [
+        "test-results"
+      ],
+      "detection_only": true,
+      "registered": false,
+      "has_contract": false,
+      "applies_when": {
+        "pre": "any_of(argv_prefix:[terraform test], argv_regex:^(\\S*/)?terraform -chdir=\\S+ test( |$))"
+      },
+      "detection": {
+        "pre": {
+          "any_of": [
+            {
+              "argv_prefix": [
+                "terraform",
+                "test"
+              ]
+            },
+            {
+              "argv_regex": "^(\\S*/)?terraform -chdir=\\S+ test( |$)"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "terraform-validate",
+      "category": [
+        "manifest-validate"
+      ],
+      "upstream": {
+        "name": "Terraform",
+        "source": "https://developer.hashicorp.com/terraform/cli/commands/validate",
+        "license": "BUSL-1.1",
+        "vendor": "HashiCorp (IBM)"
+      },
+      "detection_only": true,
+      "registered": false,
+      "has_contract": false,
+      "applies_when": {
+        "pre": "any_of(argv_prefix:[terraform validate], argv_regex:^(\\S*/)?terraform -chdir=\\S+ validate( |$))"
+      },
+      "detection": {
+        "pre": {
+          "any_of": [
+            {
+              "argv_prefix": [
+                "terraform",
+                "validate"
+              ]
+            },
+            {
+              "argv_regex": "^(\\S*/)?terraform -chdir=\\S+ validate( |$)"
+            }
+          ]
         }
       }
     },

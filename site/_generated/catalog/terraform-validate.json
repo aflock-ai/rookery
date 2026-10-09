@@ -1,0 +1,49 @@
+{
+  "name": "terraform-validate",
+  "source": "catalog-only",
+  "description": "terraform validate: Terraform's configuration and provider-schema validation.",
+  "title": "terraform-validate",
+  "sidebarPosition": null,
+  "examplesRepo": null,
+  "categories": [
+    "manifest-validate"
+  ],
+  "primaryCategory": "manifest-validate",
+  "upstream": {
+    "name": "Terraform",
+    "source": "https://developer.hashicorp.com/terraform/cli/commands/validate",
+    "license": "BUSL-1.1",
+    "vendor": "HashiCorp (IBM)"
+  },
+  "gates": [
+    "pre"
+  ],
+  "recommendedTrace": "off",
+  "triggers": [
+    {
+      "gate": "pre",
+      "kind": "argv_prefix",
+      "value": "terraform validate"
+    },
+    {
+      "gate": "pre",
+      "kind": "argv_regex",
+      "value": "^(\\S*/)?terraform -chdir=\\S+ validate( |$)"
+    }
+  ],
+  "emitsFormats": [],
+  "emittedBy": [],
+  "warnings": [],
+  "llmHints": {
+    "on_match": "terraform validate observed. It checks against the initialized providers' schemas and writes no report, so the command-run exit code is the evidence. It also rejects configuration a scanner may silently skip: trivy config reports zero results for a .tf file it cannot parse."
+  },
+  "predicateType": null,
+  "runType": null,
+  "defaultOn": false,
+  "runExample": "cilock run -- terraform validate .",
+  "detectionCommand": "cilock plan --format=json -- terraform validate [...]",
+  "positiveSetup": "Invoke cilock with argv starting \"terraform validate\"",
+  "negativeSetup": "Invoke cilock with unrelated argv (e.g. `echo unrelated`)",
+  "docSections": [],
+  "hasDoc": false
+}

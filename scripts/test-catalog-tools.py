@@ -260,6 +260,27 @@ def make_cmake(fix: Path):
     (fix / "main.c").write_text("int main(void) { return 0; }\n")
 
 
+def make_terraform_module_tests(fix: Path):
+    # Provider-free (terraform_data is built in), so neither init nor the
+    # tests reach a registry. Two files and three run blocks: the JUnit has
+    # one <testsuite> per file and one <testcase> per run.
+    (fix / "main.tf").write_text(
+        'variable "name" {\n  type = string\n}\n'
+        'resource "terraform_data" "x" {\n  input = var.name\n}\n'
+    )
+    tests = fix / "tests"
+    tests.mkdir(exist_ok=True)
+    (tests / "a.tftest.hcl").write_text(
+        'run "first" {\n  command = plan\n  variables {\n    name = "a"\n  }\n'
+        '  assert {\n    condition     = terraform_data.x.input == "a"\n'
+        '    error_message = "input"\n  }\n}\n'
+        'run "second" {\n  command = plan\n  variables {\n    name = "b"\n  }\n}\n'
+    )
+    (tests / "b.tftest.hcl").write_text(
+        'run "only" {\n  command = plan\n  variables {\n    name = "c"\n  }\n}\n'
+    )
+
+
 def make_npm_empty_pkg(fix: Path):
     # No dependencies: `npm install` writes a lockfile without the registry.
     (fix / "package.json").write_text(json.dumps({
@@ -705,6 +726,14 @@ RECIPES: list[Recipe] = [
            attestors=["sarif"], allow_nonzero=True,
            invoke=args_only(["cppcheck", "--error-exitcode=1", "--output-format=sarif",
                              "--output-file=cppcheck.sarif", "bounds.c"])),
+    # -junit-xml needs Terraform 1.11 or newer on PATH.
+    Recipe(name="terraform-test", need="terraform", category="artifact-scan",
+           fixture=make_terraform_module_tests, expect_uris=[URI_COMMANDRUN, URI_TEST],
+           attestors=["test-results"],
+           invoke=args_only(["terraform", "test", "-no-color", "-junit-xml=junit.xml"])),
+    Recipe(name="terraform-validate", need="terraform", category="artifact-scan",
+           fixture=make_terraform_module_tests, expect_uris=[URI_COMMANDRUN],
+           invoke=args_only(["terraform", "validate", "-no-color"])),
     # IaC misconfiguration scan with the checks embedded in the binary (no
     # bundle download); its SARIF goes through the sarif attestor.
     Recipe(name="trivy-config", need="trivy", category="artifact-scan",

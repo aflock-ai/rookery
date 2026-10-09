@@ -1,6 +1,6 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 153,
+  "count": 155,
   "withDoc": 61,
   "emittedBy": {
     "sbom": [
@@ -43,7 +43,8 @@
       "jest",
       "mocha",
       "node-test",
-      "pytest"
+      "pytest",
+      "terraform-test"
     ],
     "vex": [
       "vexctl"
@@ -1800,6 +1801,34 @@
       ],
       "primaryCategory": "ci-context",
       "description": "Tekton Pipelines — Kubernetes-native CI/CD (CDF).",
+      "emitsFormats": [],
+      "predicateType": null,
+      "runType": null,
+      "hasDoc": false
+    },
+    {
+      "name": "terraform-test",
+      "source": "catalog-only",
+      "categories": [
+        "unit-test"
+      ],
+      "primaryCategory": "unit-test",
+      "description": "terraform test: Terraform's native module test runner (run blocks, mock providers).",
+      "emitsFormats": [
+        "test-results"
+      ],
+      "predicateType": null,
+      "runType": null,
+      "hasDoc": false
+    },
+    {
+      "name": "terraform-validate",
+      "source": "catalog-only",
+      "categories": [
+        "manifest-validate"
+      ],
+      "primaryCategory": "manifest-validate",
+      "description": "terraform validate: Terraform's configuration and provider-schema validation.",
       "emitsFormats": [],
       "predicateType": null,
       "runType": null,

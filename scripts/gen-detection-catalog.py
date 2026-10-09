@@ -818,6 +818,32 @@ ENTRIES: list[tuple[str, dict]] = [
         match=dict(argv_prefix=["node", "--test"]),
         on_match="Node test runner observed. --test-reporter=junit --test-reporter-destination=junit.xml writes nested JUnit XML, captured by test-results at every suite level."
     )),
+    ("terraform-test", dict(
+        desc="terraform test: Terraform's native module test runner (run blocks, mock providers).",
+        categories=["unit-test"],
+        upstream=dict(name="Terraform", source="https://developer.hashicorp.com/terraform/cli/commands/test",
+                      license="BUSL-1.1", vendor="HashiCorp (IBM)"),
+        emits_formats=["test-results"],
+        # `terraform -chdir=<dir> test` runs one module from the repository
+        # root; Terraform spells -chdir only with `=`, and argv_prefix is
+        # positional, so it needs a form of its own.
+        match=dict(any_of=[
+            dict(argv_prefix=["terraform", "test"]),
+            dict(argv_regex=r"^(\S*/)?terraform -chdir=\S+ test( |$)"),
+        ]),
+        on_match="terraform test observed. -junit-xml=junit.xml (Terraform 1.11+) writes one testcase per run block, captured by test-results; a run that never started because its file failed first is counted as an error. mock_provider still loads the provider's schema, so init must have installed it."
+    )),
+    ("terraform-validate", dict(
+        desc="terraform validate: Terraform's configuration and provider-schema validation.",
+        categories=["manifest-validate"],
+        upstream=dict(name="Terraform", source="https://developer.hashicorp.com/terraform/cli/commands/validate",
+                      license="BUSL-1.1", vendor="HashiCorp (IBM)"),
+        match=dict(any_of=[
+            dict(argv_prefix=["terraform", "validate"]),
+            dict(argv_regex=r"^(\S*/)?terraform -chdir=\S+ validate( |$)"),
+        ]),
+        on_match="terraform validate observed. It checks against the initialized providers' schemas and writes no report, so the command-run exit code is the evidence. It also rejects configuration a scanner may silently skip: trivy config reports zero results for a .tf file it cannot parse."
+    )),
     ("npm-sbom", dict(
         desc="npm sbom: npm's built-in SBOM generator (CycloneDX or SPDX) for the installed dependency tree.",
         categories=["sbom-generate"],

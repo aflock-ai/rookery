@@ -43,7 +43,8 @@
     "jest",
     "mocha",
     "node-test",
-    "pytest"
+    "pytest",
+    "terraform-test"
   ],
   "warnings": [],
   "llmHints": {

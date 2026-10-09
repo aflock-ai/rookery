@@ -1,0 +1,51 @@
+{
+  "name": "terraform-test",
+  "source": "catalog-only",
+  "description": "terraform test: Terraform's native module test runner (run blocks, mock providers).",
+  "title": "terraform-test",
+  "sidebarPosition": null,
+  "examplesRepo": null,
+  "categories": [
+    "unit-test"
+  ],
+  "primaryCategory": "unit-test",
+  "upstream": {
+    "name": "Terraform",
+    "source": "https://developer.hashicorp.com/terraform/cli/commands/test",
+    "license": "BUSL-1.1",
+    "vendor": "HashiCorp (IBM)"
+  },
+  "gates": [
+    "pre"
+  ],
+  "recommendedTrace": "off",
+  "triggers": [
+    {
+      "gate": "pre",
+      "kind": "argv_prefix",
+      "value": "terraform test"
+    },
+    {
+      "gate": "pre",
+      "kind": "argv_regex",
+      "value": "^(\\S*/)?terraform -chdir=\\S+ test( |$)"
+    }
+  ],
+  "emitsFormats": [
+    "test-results"
+  ],
+  "emittedBy": [],
+  "warnings": [],
+  "llmHints": {
+    "on_match": "terraform test observed. -junit-xml=junit.xml (Terraform 1.11+) writes one testcase per run block, captured by test-results; a run that never started because its file failed first is counted as an error. mock_provider still loads the provider's schema, so init must have installed it."
+  },
+  "predicateType": null,
+  "runType": null,
+  "defaultOn": false,
+  "runExample": "cilock run -- terraform test .",
+  "detectionCommand": "cilock plan --format=json -- terraform test [...]",
+  "positiveSetup": "Invoke cilock with argv starting \"terraform test\"",
+  "negativeSetup": "Invoke cilock with unrelated argv (e.g. `echo unrelated`)",
+  "docSections": [],
+  "hasDoc": false
+}
