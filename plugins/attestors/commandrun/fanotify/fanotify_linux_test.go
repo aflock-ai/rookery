@@ -20,13 +20,21 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/internal/hosttracing"
 )
 
 // skipIfNoFanotify skips when the test environment can't run
 // fanotify (no CAP_SYS_ADMIN, kernel doesn't support, mount type
 // rejects mark).
+//
+// It first skips on a shared host: New marks the WHOLE filesystem under path
+// plus globalCoveragePaths with FAN_OPEN_PERM, which hooks every process on
+// the box (#11877). The strand tests mark a private tmpfs instead and do not
+// need this.
 func skipIfNoFanotify(t *testing.T, path string) {
 	t.Helper()
+	hosttracing.SkipUnlessIsolated(t)
 	if err := Probe(path); err != nil {
 		t.Skipf("fanotify unavailable: %v", err)
 	}
@@ -65,6 +73,7 @@ func TestProbe_AvailableUnderSudo(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("fanotify needs CAP_SYS_ADMIN; run under sudo")
 	}
+	hosttracing.SkipUnlessIsolated(t)
 	dir := t.TempDir()
 	if err := Probe(dir); err != nil {
 		t.Fatalf("Probe should succeed under root on tmpfs/ext4: %v", err)

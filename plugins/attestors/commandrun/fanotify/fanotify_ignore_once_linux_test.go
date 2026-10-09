@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/internal/hosttracing"
 )
 
 // buildGroup starts a long-lived process-group leader and scopes the
@@ -78,6 +80,7 @@ func TestIgnoreOnce_SuppressesRepeatOpenPerm(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("requires root for fanotify")
 	}
+	hosttracing.SkipUnlessIsolated(t) // New marks whole filesystems (#11877)
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0o755)
 	skipIfNoFanotify(t, dir)
@@ -131,6 +134,7 @@ func TestIgnoreOnce_DisabledStillRehashes(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("requires root for fanotify")
 	}
+	hosttracing.SkipUnlessIsolated(t) // New marks whole filesystems (#11877)
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0o755)
 	skipIfNoFanotify(t, dir)
