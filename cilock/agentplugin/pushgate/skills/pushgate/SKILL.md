@@ -71,13 +71,22 @@ cilock is older than this skill. Tell the human; do not improvise a substitute.
    `pushgate-challenge: {...}`. Parse that JSON, not the prose above it.
    - `evaluated: false`: the platform never judged you. **Push the same commit
      again.** Do not re-run cilock and do not amend.
-   - `evaluated: true`: run each `missing_evidence[].command` for the named
-     `commit`, then push. A `command` of `null` is not a pass. Check `type`.
+   - `evaluated: true`: do **every** `missing_evidence` entry, then push once.
+     Each entry names its own `commit` (and `refs`); run its command with that
+     commit checked out. Two policies can ask for the same step name: those
+     are two entries, so run both. A `command` of `null` is not a pass. Check
+     `type`.
+   - `warnings[]`: failures in warn mode. They did not refuse the push.
+     Nothing in them is required.
+   - `complete: false`: the list was cut for size and `missing_evidence_omitted`
+     more exist. Do the listed entries, push, and expect the next refusal to
+     name the rest. Tell your human.
    - `release-step-failed`: the step's evidence exists but a rule refused it.
      Fix the cause, record the step again, and push **the same commit**.
      Make a new commit only if the commit's own contents cause the failure;
      an environment or command problem is fixed by re-recording the step.
    - `retry_without_changes: false`: pushing unchanged returns the same answer.
+     It describes only what refused the push; a warning never makes it false.
    - The same refusal again after you followed its remedy: stop and show your
      human the full message.
 
