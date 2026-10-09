@@ -705,6 +705,18 @@ RECIPES: list[Recipe] = [
            attestors=["sarif"], allow_nonzero=True,
            invoke=args_only(["cppcheck", "--error-exitcode=1", "--output-format=sarif",
                              "--output-file=cppcheck.sarif", "bounds.c"])),
+    # IaC misconfiguration scan with the checks embedded in the binary (no
+    # bundle download); its SARIF goes through the sarif attestor.
+    Recipe(name="trivy-config", need="trivy", category="artifact-scan",
+           fixture=make_terraform, expect_uris=[URI_COMMANDRUN, URI_SARIF],
+           attestors=["sarif"],
+           invoke=args_only(["trivy", "config", "--skip-check-update", "--format", "sarif",
+                             "--output", "trivy-config.sarif", "."])),
+    # TFLint prints SARIF to stdout only.
+    Recipe(name="tflint-sarif", need="tflint", category="artifact-scan",
+           fixture=make_terraform, expect_uris=[URI_COMMANDRUN, URI_SARIF],
+           allow_nonzero=True, attestors=["sarif"],
+           invoke=args_only(["sh", "-c", "tflint --format=sarif > tflint.sarif"])),
     Recipe(name="npm-sbom", need="npm", category="artifact-scan",
            fixture=make_npm_empty_pkg,
            expect_uris=[URI_COMMANDRUN, URI_SBOM_CYCLONEDX],
