@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ const (
 	defaultPushgateWaitTimeout = 15 * time.Minute
 	defaultPushgatePoll        = 5 * time.Second
 	maxPushgateStatusBody      = 64 << 10
+	pushgateCredentialTimeout  = 30 * time.Second
 )
 
 // Pushgate delivery states, exactly as the delivery-status endpoint reports
@@ -59,6 +61,21 @@ var (
 			return "", errors.New("git metadata is unavailable")
 		}
 		return strings.TrimSpace(string(out)), nil
+	}
+	// runPushgateGitCredential runs one non-interactive `git credential`
+	// command with stdin. Its output carries a credential, so neither the
+	// output nor git's stderr may reach an error.
+	runPushgateGitCredential = func(ctx context.Context, stdin string, args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, pushgateCredentialTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "git", args...) //nolint:gosec // executable is fixed; the URL in the arguments was validated and carries no userinfo.
+		cmd.Stdin = strings.NewReader(stdin)
+		cmd.Env = pushgateCredentialEnv(os.Environ())
+		out, err := cmd.Output()
+		if err != nil {
+			return "", errors.New("git credential is unavailable")
+		}
+		return string(out), nil
 	}
 	discoverPushgateOrigin = func(platformURL string) (string, error) {
 		disc, err := platformconfig.Discover(platformURL)
@@ -300,11 +317,20 @@ func resolvePushgateStatusTarget(ctx context.Context, o *pushgateStatusOptions) 
 		ref, o.refSource = resolvePushedRef(ctx, remoteName, localRef, commit)
 	}
 	o.lookedUpRef = ref
-	endpoint, username, password, err = parsePushgateRemote(remoteURL, trustedOrigin)
+	remote, err := parsePushgateRemote(remoteURL, trustedOrigin)
 	if err != nil {
 		return "", "", "", "", "", err
 	}
-	return ref, commit, endpoint, username, password, nil
+	username, password = remote.username, remote.password
+	if password == "" {
+		// The origin and path checks above ran on the URL alone; only now, for
+		// a remote known to be this Pushgate repository, is a credential read.
+		username, password, err = readPushgateCredential(ctx, remote.repoURL)
+		if err != nil {
+			return "", "", "", "", "", err
+		}
+	}
+	return ref, commit, remote.endpoint, username, password, nil
 }
 
 // resolvePushedRef picks the remote ref the commit was PUSHED to when the
@@ -450,7 +476,7 @@ func resolvePushgateRemote(ctx context.Context, explicit, ref, trustedOrigin str
 		if err != nil {
 			continue
 		}
-		if _, _, _, err = parsePushgateRemote(u, trustedOrigin); err == nil {
+		if _, err = parsePushgateRemote(u, trustedOrigin); err == nil {
 			matchNames, matches = append(matchNames, candidate), append(matches, u)
 		}
 	}
@@ -535,27 +561,144 @@ func validPushgateRepoPath(u *url.URL) bool {
 		len(parts) == 4 && parts[0] == "r" && strings.HasSuffix(parts[3], ".git")
 }
 
-func parsePushgateRemote(raw, trustedOrigin string) (endpoint, username, password string, err error) {
+// pushgateRemote is a Git remote that names a repository on the trusted
+// Pushgate origin. It carries the credential as URL userinfo (the shape every
+// checkout set up before `cilock pushgate connect` has) or carries none, and
+// then the credential comes from the repository-scoped Git credential helper.
+type pushgateRemote struct {
+	endpoint string // the delivery-status URL, never with userinfo
+	repoURL  string // the repository URL, never with userinfo
+	username string // from userinfo; empty when the remote carries none
+	password string
+}
+
+func parsePushgateRemote(raw, trustedOrigin string) (pushgateRemote, error) {
 	trusted, err := parseTrustedPushgateOrigin(trustedOrigin)
 	if err != nil {
-		return "", "", "", err
+		return pushgateRemote{}, err
 	}
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" || !platformconfig.SameOrigin(u.String(), trusted.String()) {
-		return "", "", "", errors.New("the selected Git remote does not match the platform's discovered Pushgate origin")
+		return pushgateRemote{}, errors.New("the selected Git remote does not match the platform's discovered Pushgate origin")
 	}
-	if !validPushgateRepoPath(u) || u.RawQuery != "" || u.Fragment != "" || u.User == nil {
-		return "", "", "", errors.New("the selected Git remote is not a credentialed Pushgate repository URL")
+	if !validPushgateRepoPath(u) || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return pushgateRemote{}, errors.New("the selected Git remote is not a Pushgate repository URL")
 	}
-	username = u.User.Username()
-	password, _ = u.User.Password()
-	if username == "" && password == "" {
-		return "", "", "", errors.New("the selected Pushgate remote has no repository credential")
+	var r pushgateRemote
+	if u.User != nil {
+		r.username = u.User.Username()
+		r.password, _ = u.User.Password()
+		if r.username == "" && r.password == "" {
+			return pushgateRemote{}, errors.New("the selected Pushgate remote has no repository credential")
+		}
 	}
 	u.User = nil
+	r.repoURL = u.String()
 	u.Path = strings.TrimSuffix(u.Path, "/") + "/delivery-status"
 	u.RawPath = ""
-	return u.String(), username, password, nil
+	r.endpoint = u.String()
+	return r, nil
+}
+
+var errNoPushgateCredential = errors.New("no repository credential for the Pushgate remote")
+
+// readPushgateCredential reads the credential for exactly repoURL through
+// `git credential fill`, using only the helpers configured for that exact URL.
+//
+// Plain fill is not path-exact: with no scoped config it falls through to the
+// ambient helpers (osxkeychain), and a host-keyed copy of some other
+// repository's credential answers. So the helper list is read from the exact
+// `credential.<repoURL>.helper` key, it must begin with the empty reset, and
+// it is replayed at command scope, which git reads last, behind a second
+// reset. No ambient helper can answer, wherever it is configured. Only fill is
+// ever run; status never approves or rejects.
+func readPushgateCredential(ctx context.Context, repoURL string) (username, password string, err error) {
+	want, err := url.Parse(repoURL)
+	if err != nil {
+		return "", "", errNoPushgateCredential
+	}
+	raw, err := runPushgateGit(ctx, "config", "--null", "--get-all", "credential."+repoURL+".helper")
+	if err != nil {
+		return "", "", errNoPushgateCredential
+	}
+	// --null terminates every value with NUL, so an empty value (the reset)
+	// survives where a newline-separated, trimmed read would drop it.
+	values := strings.Split(raw, "\x00")
+	if values[len(values)-1] == "" {
+		values = values[:len(values)-1]
+	}
+	helpers := scopedPushgateHelpers(values)
+	if len(helpers) == 0 {
+		return "", "", errNoPushgateCredential
+	}
+	out, err := runPushgateGitCredential(ctx, "url="+repoURL+"\n\n", pushgateCredentialFillArgs(repoURL, helpers)...)
+	if err != nil {
+		return "", "", errNoPushgateCredential
+	}
+	username, password, ok := parsePushgateCredentialFill(out, want)
+	if !ok {
+		return "", "", errNoPushgateCredential
+	}
+	return username, password, nil
+}
+
+// scopedPushgateHelpers returns the helpers git would run for the exact URL
+// key, or nil unless the key's first value is the empty reset. A helper named
+// for this URL ahead of the reset sits in a scope git reads earlier (the
+// user's own config), which is not where setup puts the scoped lines.
+func scopedPushgateHelpers(values []string) []string {
+	if len(values) == 0 || values[0] != "" {
+		return nil
+	}
+	var helpers []string
+	for _, v := range values {
+		if v == "" {
+			helpers = nil // git's own rule: an empty value clears the list
+			continue
+		}
+		helpers = append(helpers, v)
+	}
+	return helpers
+}
+
+func pushgateCredentialFillArgs(repoURL string, helpers []string) []string {
+	key := "credential." + repoURL + ".helper"
+	args := []string{"-c", "credential.useHttpPath=true", "-c", key + "="}
+	for _, h := range helpers {
+		args = append(args, "-c", key+"="+h)
+	}
+	return append(args, "credential", "fill")
+}
+
+// pushgateCredentialEnv makes fill non-interactive. GIT_TERMINAL_PROMPT=0
+// alone is not enough: git tries GIT_ASKPASS, core.askPass and SSH_ASKPASS
+// before the terminal, and a set-but-empty GIT_ASKPASS stops at the first.
+func pushgateCredentialEnv(environ []string) []string {
+	env := make([]string, 0, len(environ)+2)
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, "GIT_TERMINAL_PROMPT=") || strings.HasPrefix(kv, "GIT_ASKPASS=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=")
+}
+
+// parsePushgateCredentialFill reads fill's output and accepts it only when the
+// protocol, host and path it reports are the ones asked for: a helper may
+// rewrite them, and an answer for another URL is not this repository's.
+func parsePushgateCredentialFill(out string, want *url.URL) (username, password string, ok bool) {
+	fields := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, found := strings.Cut(line, "="); found {
+			fields[k] = v
+		}
+	}
+	if fields["protocol"] != want.Scheme || fields["host"] != want.Host ||
+		fields["path"] != strings.TrimPrefix(want.Path, "/") || fields["password"] == "" {
+		return "", "", false
+	}
+	return fields["username"], fields["password"], true
 }
 
 func fetchPushgateStatus(ctx context.Context, endpoint, username, password, ref, commit string) (*pushgateDeliveryStatus, error) {

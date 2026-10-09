@@ -126,7 +126,16 @@ cilock pushgate status --wait --timeout 20m --json
 
 CI/lock infers the current ref, `HEAD`, and remote. It discovers the trusted
 Pushgate origin from the selected TestifySec platform and refuses to send the
-repository credential when the remote origin does not match. `--wait` exits
+repository credential when the remote origin does not match.
+
+The remote may carry the credential as URL userinfo (older setups) or carry
+none. For a credential-less remote, status reads the credential with
+`git credential fill`, using only the helpers configured for the exact
+repository URL (`credential.<url>.helper`, whose first value must be the empty
+reset). It replays that list at command scope behind a second reset with
+`useHttpPath` on, so an ambient helper such as `osxkeychain` never answers. It
+never prompts, never approves or rejects a credential, and with no scoped
+helper it reports "no repository credential" and sends nothing. `--wait` exits
 successfully only after delivery; refusal, conflict, failed delivery, unknown
 ledger state, and timeout return non-zero.
 

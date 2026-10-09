@@ -56,23 +56,45 @@ func TestPushgateStatusExplicitPlatformWithoutHumanLogin(t *testing.T) {
 }
 
 func TestParsePushgateRemoteRequiresDiscoveredOrigin(t *testing.T) {
-	endpoint, user, password, err := parsePushgateRemote(
+	remote, err := parsePushgateRemote(
 		"https://pushgate:secret@edge.example/gh/acme/api.git",
 		"https://edge.example",
 	)
 	require.NoError(t, err)
-	require.Equal(t, "https://edge.example/gh/acme/api.git/delivery-status", endpoint)
-	require.Equal(t, "pushgate", user)
-	require.Equal(t, "secret", password)
-	require.NotContains(t, endpoint, "secret")
+	require.Equal(t, "https://edge.example/gh/acme/api.git/delivery-status", remote.endpoint)
+	require.Equal(t, "https://edge.example/gh/acme/api.git", remote.repoURL)
+	require.Equal(t, "pushgate", remote.username)
+	require.Equal(t, "secret", remote.password)
+	require.NotContains(t, remote.endpoint, "secret")
+	require.NotContains(t, remote.repoURL, "secret")
 
-	_, _, _, err = parsePushgateRemote(
+	// A credential-less remote is a Pushgate remote; its credential comes from
+	// the scoped helper.
+	remote, err = parsePushgateRemote("https://edge.example/gh/acme/api.git", "https://edge.example")
+	require.NoError(t, err)
+	require.Empty(t, remote.username+remote.password)
+	require.Equal(t, "https://edge.example/gh/acme/api.git", remote.repoURL)
+
+	for _, raw := range []string{
 		"https://pushgate:secret@attacker.example/gh/acme/api.git",
-		"https://edge.example",
-	)
-	require.ErrorContains(t, err, "does not match")
+		"https://attacker.example/gh/acme/api.git",
+		"http://edge.example/gh/acme/api.git",
+		"https://edge.example:8443/gh/acme/api.git",
+	} {
+		_, err = parsePushgateRemote(raw, "https://edge.example")
+		require.ErrorContains(t, err, "does not match", raw)
+	}
+	for _, raw := range []string{
+		"https://edge.example/gh/acme/api.git?x=1",
+		"https://edge.example/gh/acme/api.git?",
+		"https://edge.example/gh/acme/api.git#f",
+		"https://edge.example/other/acme/api.git",
+	} {
+		_, err = parsePushgateRemote(raw, "https://edge.example")
+		require.ErrorContains(t, err, "not a Pushgate repository URL", raw)
+	}
 
-	_, _, _, err = parsePushgateRemote(
+	_, err = parsePushgateRemote(
 		"https://pushgate:secret@edge.example/gh/acme/api.git",
 		"https://edge.example/path",
 	)
