@@ -33,15 +33,25 @@ cilock policy from-bundles -k build-key.pub build.bundle.json -o policy.json   #
 jq '.steps.build | {types: [.attestations[].type], signer: .functionaries}' policy.json
 ```
 
-**2. Keyless evidence only: trust the CA, not the leaf.** For a certificate signer, `from-bundles` records the evidence's own leaf certificate as the trust root. That policy verifies only the file it came from, and it trusts whatever certificate that file carries. Replace it with the certificate authority and timestamp authority you mean to trust:
+**2. Keyless evidence only: trust the CA, not the leaf.** For a certificate signer, `from-bundles` records the evidence's own leaf certificate as the trust root. That policy verifies only the file it came from, and it trusts whatever certificate that file carries. Replace it with the certificate authority and timestamp authority that signed your evidence. Use the pair that matches how the evidence was signed, never a mix.
+
+TestifySec Platform roots, for evidence signed by the platform Fulcio and timestamped by the platform TSA. That covers every keyless section below except the public Sigstore alternative. They are published beside each CI/lock release:
 
 ```bash
-# Public Sigstore
+curl -fsS https://cilock.dev/dl/v4.6.2/fulcio-roots.pem -o ca.pem
+curl -fsS https://cilock.dev/dl/v4.6.2/tsa-chain.pem -o tsa.pem
+```
+
+Public Sigstore roots, only for evidence you signed with the [public Sigstore alternative](#public-sigstore-alternative):
+
+```bash
 curl -fsS https://fulcio.sigstore.dev/api/v1/rootCert -o ca.pem
 curl -fsS https://timestamp.sigstore.dev/api/v1/timestamp/certchain -o tsa.pem
-# ...or the TestifySec Platform, published beside each CI/lock release
-curl -fsS https://cilock.dev/dl/v4.5.0/fulcio-roots.pem -o ca.pem
-curl -fsS https://cilock.dev/dl/v4.5.0/tsa-chain.pem -o tsa.pem
+```
+
+Then turn the chain into policy roots:
+
+```bash
 
 # A PEM chain as a policy root: the self-signed certificate is the root,
 # the others are intermediates.
@@ -149,18 +159,37 @@ The PowerShell recipe is in [Installation](../getting-started/installation#2-pre
 
 Covers GitLab.com hosted runners, Buildkite hosted agents, CircleCI cloud and pods on EKS, GKE or AKS. Levels: SLSA Build L0, L1 and ALPS 0. Build L2 depends on the environment; the support matrix has the verdict for each.
 
-These platforms issue a workload OIDC token that the **public Sigstore** Fulcio accepts, and this section signs against public Sigstore. The TestifySec Platform Fulcio also accepts GitLab.com, Buildkite and CircleCI identities, but this page does not document that setup yet, so ALPS 1 is [planned](../reference/support-matrix#sm-planned-platform-fulcio-ci) here. For public Sigstore, each job requests a token with audience `sigstore` and passes it in.
+On GitLab.com, Buildkite and CircleCI, CI/lock signs keyless against the TestifySec Platform Fulcio with the job's own OIDC token and timestamps against the platform TSA. You pass no signer flags. The support matrix still lists ALPS 1 for these three as [planned](../reference/support-matrix#sm-planned-platform-fulcio-ci), and this page does not claim it. Kubernetes has no identity the platform Fulcio accepts, so pods use the [public Sigstore alternative](#public-sigstore-alternative).
 
-**Prerequisites:** `cilock` on the worker ([Installation](../getting-started/installation)), and a token with audience `sigstore`:
+**Prerequisites:** `cilock` on the worker ([Installation](../getting-started/installation)), the job's OIDC token with audience `sigstore`, and no `cilock login` session or enrolled agent on the worker. Either of those would sign as itself instead of as the job.
+
+| Platform | How CI/lock gets the token | Signer identity (`uris`) in the certificate |
+|---|---|---|
+| GitLab.com | the job declares `id_tokens: { SIGSTORE_ID_TOKEN: { aud: sigstore } }`; without it, CI/lock refuses the run before the build | `https://gitlab.com/<group>/<project>//.gitlab-ci.yml@refs/heads/<branch>` |
+| Buildkite | CI/lock runs `buildkite-agent oidc request-token --audience sigstore` | `https://buildkite.com/<org>/<pipeline>` |
+| CircleCI | CI/lock runs `circleci run oidc get --claims '{"aud":"sigstore"}'` | `https://circleci.com/api/v2/projects/<project-id>/pipeline-definitions/<definition-id>` |
+
+Then run the build under CI/lock:
+
+```bash
+cilock run --step build -a environment,git,slsa \
+  -o build.bundle.json -- go build -o myapp ./
+```
+
+On GitLab, add `gitlab` to the `-a` list so the provenance names the pipeline. This signs and writes `build.bundle.json`. It does not upload the evidence: storing it in the platform needs its own upload identity ([Store attestations](./store-attestations-in-archivista)). Self-managed GitLab is not covered here; the platform Fulcio accepts only `https://gitlab.com` tokens, so use [a signing key](#key-signed).
+
+**Verify** with the verification at the top of the page, using the TestifySec Platform roots in step 2. The signer must be a `root` functionary pinned to the identity in the table and to the issuer (`https://gitlab.com`, `https://agent.buildkite.com`, or your CircleCI organization's `https://oidc.circleci.com/org/<org-id>`). Once supported, every Build L2 cell here rests on interpretation I1. On CircleCI the certificate does not say whether a cloud machine or a self-hosted runner ran the job.
+
+### Alternative: public Sigstore {#public-sigstore-alternative}
+
+Use this for Kubernetes, or when your verifiers trust only the public Sigstore roots. It signs and timestamps entirely in the public Sigstore trust domain: `--platform-url ""` turns off every platform default (Fulcio, TSA, evidence upload and the platform attestor), and the run names its own Fulcio and TSA. Pass the token in yourself:
 
 | Platform | How the job gets the token | Signer identity (`uris`) in the certificate |
 |---|---|---|
-| GitLab.com | `id_tokens: { SIGSTORE_ID_TOKEN: { aud: sigstore } }` on the job, then `$SIGSTORE_ID_TOKEN` | `https://gitlab.com/<group>/<project>//.gitlab-ci.yml@refs/heads/<branch>` |
-| Buildkite | `buildkite-agent oidc request-token --audience sigstore` | `https://buildkite.com/<org>/<pipeline>` |
-| CircleCI | `circleci run oidc get --claims '{"aud":"sigstore"}'` | `https://circleci.com/api/v2/projects/<project-id>/pipeline-definitions/<definition-id>` |
+| GitLab.com | `id_tokens: { SIGSTORE_ID_TOKEN: { aud: sigstore } }` on the job, then `$SIGSTORE_ID_TOKEN` | as above |
+| Buildkite | `buildkite-agent oidc request-token --audience sigstore` | as above |
+| CircleCI | `circleci run oidc get --claims '{"aud":"sigstore"}'` | as above |
 | Kubernetes | a projected service-account token with `audience: sigstore`, read from its mount path | `https://kubernetes.io/namespaces/<namespace>/serviceaccounts/<name>` |
-
-Then run the build under CI/lock, signing against public Sigstore:
 
 ```bash
 cilock run --step build -a environment,git,slsa \
@@ -172,9 +201,7 @@ cilock run --step build -a environment,git,slsa \
   -o build.bundle.json -- go build -o myapp ./
 ```
 
-On GitLab, add `gitlab` to the `-a` list so the provenance names the pipeline. On Kubernetes, use `--signer-fulcio-token-path` with the token's mount path instead of `--signer-fulcio-token`.
-
-**Verify** with the verification at the top of the page, using the public Sigstore roots in step 2. The signer must be a `root` functionary pinned to the identity in the table and to the issuer (`https://gitlab.com`, `https://agent.buildkite.com`, your CircleCI organization's `https://oidc.circleci.com/org/<org-id>`, or your cluster's issuer). Once supported, every Build L2 cell here rests on interpretation I1, and the Kubernetes cell also on I2. On CircleCI the certificate does not say whether a cloud machine or a self-hosted runner ran the job.
+On Kubernetes, use `--signer-fulcio-token-path` with the token's mount path instead of `--signer-fulcio-token`. **Verify** with the public Sigstore roots in step 2, and pin the issuer as above (on Kubernetes, your cluster's issuer). Evidence signed this way is not under the TestifySec Platform CA, so it cannot reach ALPS 1. The Kubernetes Build L2 cell, once supported, also rests on interpretation I2.
 
 ## Any CI with a signing key {#key-signed}
 

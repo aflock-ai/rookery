@@ -56,7 +56,9 @@ This is the actual policy used in [`attestor-compliance-examples/43-trivy-attack
 
 ### What to do instead of trivy-action
 
-The cleanest defense against the trivy-action compromise isn't to "pin trivy-action better", it's to stop using trivy-action and wrap the trivy CLI itself with `cilock run`. This is exactly what trivy-action does internally, but with full attestation capture and no third-party action in the critical path:
+The cleanest defense against the trivy-action compromise isn't to "pin trivy-action better", it's to stop using trivy-action and wrap the trivy CLI itself with `cilock run`. This is exactly what trivy-action does internally, but with full attestation capture and no third-party action in the critical path.
+
+**Prerequisites:** `cilock` on the runner ([Installation](../getting-started/installation)), a job with `permissions: { id-token: write, contents: read }`, and a repository connected to your TestifySec Platform tenant. With no signer flags, CI/lock signs keyless against the TestifySec Platform Fulcio with the job's GitHub OIDC token, timestamps against the platform TSA, and uploads the evidence to the platform under the job's own identity. If the platform refuses the upload, the run fails with the evidence kept on disk. To keep the evidence only as a file, add `--enable-archivista=false`.
 
 ```yaml
 - name: Build image to scan
@@ -69,21 +71,16 @@ The cleanest defense against the trivy-action compromise isn't to "pin trivy-act
 
 - name: Trivy scan wrapped with cilock
   run: |
-    cilock run \
-      --step trivy-scan \
-      --attestations secretscan \
-      --attestations environment \
-      --attestations git \
-      --signer-fulcio-url https://fulcio.sigstore.dev \
-      --signer-fulcio-oidc-issuer https://token.actions.githubusercontent.com \
-      --signer-fulcio-oidc-client-id sigstore \
-      --timestamp-servers https://timestamp.sigstore.dev/api/v1/timestamp \
+    cilock run --step trivy-scan \
+      --attestations secretscan,environment,git \
       --outfile trivy-attestation.json \
       -- trivy image --format sarif --output trivy-results.sarif \
-            --severity CRITICAL,HIGH example-api:test
+           --severity CRITICAL,HIGH example-api:test
 ```
 
-You get the same trivy scan, plus signed attestations of what trivy actually did, plus secretscan running over its output, and zero exposure to a future trivy-action tag rewrite. Pattern verified from the `wrap-real-trivy` job in [`43-trivy-attack-detection/.github/workflows/protected.yml`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection/.github/workflows/protected.yml).
+To sign in the public Sigstore trust domain instead, add `--platform-url ""` (no platform Fulcio, TSA or upload) together with `--signer-fulcio-url https://fulcio.sigstore.dev --signer-fulcio-use-http=false --timestamp-servers https://timestamp.sigstore.dev/api/v1/timestamp`, and verify against the public Sigstore roots. On GitHub Actions CI/lock still fetches the job's token for that Fulcio itself.
+
+You get the same trivy scan, plus signed attestations of what trivy actually did, plus secretscan running over its output, and zero exposure to a future trivy-action tag rewrite. The wrapping pattern comes from the `wrap-real-trivy` job in [`43-trivy-attack-detection/.github/workflows/protected.yml`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection/.github/workflows/protected.yml).
 
 For PyPI/npm/maven dependencies, the equivalent is a hash-pinned lock file:
 
