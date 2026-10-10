@@ -204,7 +204,7 @@ Standalone `linkerd check` and `linkerd viz edges` give you JSON outputs with no
   "step": [
     {"@type": "HowToStep", "name": "Install Linkerd + viz extension", "text": "linkerd install --crds | kubectl apply -f -; linkerd install | kubectl apply -f -; linkerd viz install | kubectl apply -f -"},
     {"@type": "HowToStep", "name": "Generate a signing key", "text": "openssl genpkey -algorithm ed25519 -out key.pem"},
-    {"@type": "HowToStep", "name": "Build cilock with the linkerd-check attestor", "text": "rookery-builder --preset all"},
+    {"@type": "HowToStep", "name": "Confirm cilock has the linkerd-check attestor", "text": "cilock attestors list (linkerd-check is in the default binary)"},
     {"@type": "HowToStep", "name": "Capture under cilock", "text": "LINKERD_CLUSTER_NAME=<your-cluster> cilock run --step linkerd-mesh-check --signer-file-key-path key.pem --outfile attestation.json --attestations linkerd-check,environment,git --enable-archivista=false -- sh -c 'linkerd check -o json > linkerd-check.json; linkerd viz edges deploy -A -o json > linkerd-edges.json'"},
     {"@type": "HowToStep", "name": "Author the mTLS-required Rego policy", "text": "package linkerd_mtls; deny[msg] { input.edges_summary.insecure > 0; msg := sprintf(\"linkerd reports %d insecure edge(s)\", [input.edges_summary.insecure]) }"},
     {"@type": "HowToStep", "name": "Verify", "text": "cilock verify -p policy-signed.json -k cilock.pub -a attestation.json -s sha256:<materials-root> -s sha256:<products-root> — passes when all edges are mTLS-secured, denies when any edge is insecure."}

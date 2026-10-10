@@ -21,7 +21,7 @@ CI/lock supports nine signer providers. This guide is the decision tree, pick th
 | HashiCorp Vault user with the Transit engine | **`vault-transit`** | builder opt-in |
 | HashiCorp Vault user, simple key-stored mode | **`vault`** | builder opt-in |
 
-The **default `cilock` binary** ships only `file` and `fulcio` — the two signers that cover most teams' needs while keeping the binary small. The remaining seven (including `debug-signer`) are opt-in via [`rookery-builder`](./build-a-custom-cilock):
+The **default `cilock` binary** ships `file`, `fulcio` and `piv`, the three signers that cover most teams' needs while keeping the binary small. The remaining seven (including `debug-signer`) are opt-in via [`rookery-builder`](./build-a-custom-cilock):
 
 ```bash
 rookery-builder --preset cicd \

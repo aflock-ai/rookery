@@ -34,7 +34,7 @@ You don't migrate **to** CI/lock, you add it **alongside** what you already run.
 
 ## How does CI/lock relate to Witness?
 
-[Witness](https://witness.dev) originated at TestifySec and was donated to the CNCF in-toto ecosystem. CI/lock is a witness-compatible CI attestation CLI: the prebuilt binary ships every attestor and two signers (`file`, `fulcio`); the other seven signers (`debug-signer`, `kms/{aws,gcp,azure}`, `spiffe`, `vault`, `vault-transit`) are opt-in via the builder. CI/lock registers legacy `witness.dev` type aliases on startup, so:
+[Witness](https://witness.dev) originated at TestifySec and was donated to the CNCF in-toto ecosystem. CI/lock is a witness-compatible CI attestation CLI: the prebuilt binary ships every attestor except `sinkhole-flows` and `vsa`, and three signers (`file`, `fulcio`, `piv`); the other seven signers (`debug-signer`, `kms/{aws,gcp,azure}`, `spiffe`, `vault`, `vault-transit`) are opt-in via the builder. CI/lock registers legacy `witness.dev` type aliases on startup, so:
 
 - CI/lock can verify attestations produced by witness.
 - Witness can verify attestations produced by CI/lock.
@@ -104,7 +104,7 @@ Yes. The `cilock` binary is built with Go's `fips140=on` debug flag, so the FIPS
       "name": "How does CI/lock relate to Witness?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Witness originated at TestifySec and was donated to the CNCF in-toto ecosystem. CI/lock is a witness-compatible CI attestation CLI: the prebuilt binary ships every attestor and two signers (file, fulcio); the other seven signers (debug-signer, kms/{aws,gcp,azure}, spiffe, vault, vault-transit) are opt-in via the builder. CI/lock registers legacy witness.dev type aliases on startup, so: CI/lock can verify attestations produced by witness. Witness can verify attestations produced by CI/lock. If you're coming from witness, the mental model, attestors, collections, functionaries, signed-DSSE policies, embedded Rego, carries over directly."
+        "text": "Witness originated at TestifySec and was donated to the CNCF in-toto ecosystem. CI/lock is a witness-compatible CI attestation CLI: the prebuilt binary ships every attestor except `sinkhole-flows` and `vsa`, and three signers (file, fulcio, piv); the other seven signers (debug-signer, kms/{aws,gcp,azure}, spiffe, vault, vault-transit) are opt-in via the builder. CI/lock registers legacy witness.dev type aliases on startup, so: CI/lock can verify attestations produced by witness. Witness can verify attestations produced by CI/lock. If you're coming from witness, the mental model, attestors, collections, functionaries, signed-DSSE policies, embedded Rego, carries over directly."
       }
     },
     {

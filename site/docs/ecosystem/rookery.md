@@ -13,7 +13,7 @@ sidebar_position: 1
 |---|---|
 | `attestation/` | Core attestation library (minimal deps), DSSE handling, in-toto statement assembly, the attestor/signer interfaces, factory registration, Archivista client, type-alias registry. |
 | `plugins/attestors/` | Each attestor as its own Go module (40 attestors today). |
-| `plugins/signers/` | Each signer as its own Go module. Default binary ships `file`, `fulcio`; the remaining seven (`debug-signer`, `kms/{aws,azure,gcp}`, `spiffe`, `vault`, `vault-transit`) are opt-in via [`rookery-builder`](../guides/build-a-custom-cilock). |
+| `plugins/signers/` | Each signer as its own Go module. Default binary ships `file`, `fulcio`, `piv`; the remaining seven (`debug-signer`, `kms/{aws,azure,gcp}`, `spiffe`, `vault`, `vault-transit`) are opt-in via [`rookery-builder`](../guides/build-a-custom-cilock). |
 | `presets/` | Convenience modules that blank-import curated plugin sets — `all`, `cicd`, `minimal`. |
 | `builder/` | `rookery-builder` — generates a real `cilock` binary with a custom plugin set from a manifest or CLI flags. Output binary is a drop-in CI/lock with the full `run`/`verify`/`sign` surface. Also supports branded distribution via `--customer`/`--tenant` ldflag injection. See [Build a custom CI/lock](../guides/build-a-custom-cilock). |
 | `cilock/` | The `cilock` CLI binary; `cmd/cilock/main.go` blank-imports the cilock-default plugin set (every attestor + `file` + `fulcio`). |
@@ -40,7 +40,7 @@ Each module can be released independently, so a fix to the `git` attestor doesn'
 
 Because CI/lock is just `main.go` with a curated set of blank imports, you can build **your own `cilock` binary** with a different mix of attestors or signers — for example, adding `kms/aws` for an AWS-native pipeline, dropping cloud signers entirely for an air-gapped build, or adding `inspec`, `kube-bench`, `nessus`, `oscap`, or `prowler` for compliance-heavy environments. The [`rookery-builder`](../guides/build-a-custom-cilock) generates a real CI/lock with your chosen plugins; the [release pipeline](https://github.com/aflock-ai/rookery/blob/main/.github/workflows/release.yml) is the template for a full multi-arch signed release build.
 
-The **default `cilock` binary** ships every attestor and two signers (`file`, `fulcio`). The remaining seven signers (`debug-signer`, `kms/aws`, `kms/gcp`, `kms/azure`, `spiffe`, `vault`, `vault-transit`) are opt-in via `rookery-builder --with <signer-module>`. This keeps the prebuilt binary's transitive dependency tree about 600 Go packages smaller.
+The **default `cilock` binary** ships every attestor except `sinkhole-flows` and `vsa`, and three signers (`file`, `fulcio`, `piv`). The remaining seven signers (`debug-signer`, `kms/aws`, `kms/gcp`, `kms/azure`, `spiffe`, `vault`, `vault-transit`) are opt-in via `rookery-builder --with <signer-module>`. This keeps the prebuilt binary's transitive dependency tree about 600 Go packages smaller.
 
 ## Presets
 

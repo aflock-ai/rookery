@@ -47,9 +47,9 @@ The Windows build has no `omnitrail` attestor (it is not supported on Windows) a
 Every binary is covered by the signed `build` and `source-git` attestations published beside it. OS code signing differs by platform. Linux binaries also carry a keyless Sigstore signature (`.cosign.bundle`). The macOS binaries are not signed with an Apple Developer ID or notarized, and the Windows binary has no Authenticode signature; [Verify the `cilock` binary](./verify-the-cilock-binary#macos-and-windows-binaries-are-not-os-signed) shows how to check them.
 
 :::info Default binary signer set
-The prebuilt `cilock` binary includes **`file`** and **`fulcio`** (keyless). That's it for the default release — two signers covering the two real production use cases: a private key file you own, or a keyless ephemeral identity certificate issued by the **TestifySec platform's Fulcio** from your CI's OIDC token. The cloud-broker signers (`kms/aws`, `kms/gcp`, `kms/azure`, `spiffe`, `vault`, `vault-transit`) and the test-only `debug-signer` are **not** in the default — they're opt-in via [`rookery-builder`](../guides/build-a-custom-cilock).
+The prebuilt `cilock` binary includes **`file`**, **`fulcio`** (keyless) and **`piv`**. That's it for the default release: three signers, for a private key file you own, a keyless ephemeral identity certificate issued by the **TestifySec platform's Fulcio** from your CI's OIDC token, or a key held on a PIV smart card such as a YubiKey. The cloud-broker signers (`kms/aws`, `kms/gcp`, `kms/azure`, `spiffe`, `vault`, `vault-transit`) and the test-only `debug-signer` are **not** in the default — they're opt-in via [`rookery-builder`](../guides/build-a-custom-cilock).
 
-This is deliberate. The release binary is the one users verify; shipping debug helpers or cloud-broker clients in it would mean more code to trust and more code to verify, for use cases the default user doesn't need. Same CI/lock, smaller attack surface. The default binary still ships every attestor.
+This is deliberate. The release binary is the one users verify; shipping debug helpers or cloud-broker clients in it would mean more code to trust and more code to verify, for use cases the default user doesn't need. Same CI/lock, smaller attack surface. The default binary ships every attestor except `sinkhole-flows` and `vsa`, which are builder opt-in.
 :::
 
 ### Quick install
@@ -196,7 +196,7 @@ GOWORK=off CGO_ENABLED=0 go build -trimpath -o cilock ./cmd/cilock/
 
 `GOWORK=off` is required because the default Go workspace is set up for monorepo development; `CGO_ENABLED=0` produces a static binary matching the released artifacts.
 
-This rebuilds the **default** binary (file + fulcio signers, every attestor). To compose a binary with a different plugin set, use the [`rookery-builder`](../guides/build-a-custom-cilock) — it generates a real CI/lock with whatever attestors and signers you specify. The release pipeline (`.github/workflows/release.yml`) is the canonical template for a full multi-arch signed release build.
+This rebuilds the **default** binary (the `file`, `fulcio` and `piv` signers and the default attestor set). To compose a binary with a different plugin set, use the [`rookery-builder`](../guides/build-a-custom-cilock) — it generates a real CI/lock with whatever attestors and signers you specify. The release pipeline (`.github/workflows/release.yml`) is the canonical template for a full multi-arch signed release build.
 
 ## Verifying your install
 

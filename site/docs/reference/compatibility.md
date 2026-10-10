@@ -52,12 +52,13 @@ Tested integrations from the cilock-action ecosystem:
 
 ## Signers
 
-The default `cilock` binary blank-imports two signer providers — `file` and `fulcio` (verified from `cilock/cmd/cilock/main.go`):
+The default `cilock` binary blank-imports three signer providers, `file`, `fulcio` and `piv` (verified from `cilock/cmd/cilock/main.go`):
 
 | Signer | Module | In default binary? |
 |---|---|---|
 | Sigstore Fulcio | `plugins/signers/fulcio` | ✅ default |
 | File (PEM) | `plugins/signers/file` | ✅ default |
+| PIV smart card (YubiKey, slot 9c) | `plugins/signers/piv` | ✅ default |
 | KMS (`--signer-kms-ref`: `awskms://`, `gcpkms://`, `azurekms://`, `hashivault://`) | `plugins/signers/kms/{aws,gcp,azure}` | ⚙️ flag present, provider opt-in |
 | debug-signer | `plugins/signers/debug-signer` | builder opt-in |
 | SPIFFE/SPIRE | `plugins/signers/spiffe` | builder opt-in |

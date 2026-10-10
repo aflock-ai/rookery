@@ -6,8 +6,8 @@ sidebar_position: 19
 
 # `Falco` integration
 
-:::caution Not in the default binary
-The `falco` attestor exists in [rookery](https://github.com/aflock-ai/rookery) but is **not compiled into the default `cilock` binary** — `cilock attestors list` won't show it. To use it, build a custom binary that includes the plugin with [rookery-builder](../guides/build-a-custom-cilock). The flows below assume such a build.
+:::note In the default binary
+The `falco` attestor is linked into the default `cilock` binary (cilock 4.6.2 and later): `cilock attestors list` shows it. It reads a Falco event file from the step's products; when there is none, the attestor fails with `no falco event file found in products`.
 :::
 
 [Falco](https://falco.org) is the de-facto open-source runtime-security engine for Kubernetes — it loads a kernel eBPF probe (or the legacy module driver) and fires structured events whenever a rule matches a syscall, container behavior, or Kubernetes audit event. Under CI/lock, the rookery **native `falco` attestor** ingests Falco's line-delimited JSON event output and produces a signed in-toto attestation linked to the host environment, the git commit, the literal capture argv, and per-rule + per-priority aggregations.
@@ -34,10 +34,6 @@ This is the recipe exercised in [`tool-falco-events`](https://github.com/aflock-
 The `sh -c` wrapper is necessary because `kubectl logs` writes to stdout — the shell redirect routes that stream to `falco-events.jsonl` so the `product/v0.3` Merkle tree can hash it. The `command-run/v0.2` predicate records the full `sh -c` argv; this is **not** the cp antipattern (you're not making a copy of a file written outside CI/lock's view, you're routing a streaming-only tool's stdout into a file). The grep filters out Falco's startup banner so only event lines are captured.
 
 `FALCO_CLUSTER_NAME` is the only env var the falco attestor reads — it stamps the captured envelope's `falco.cluster` field so policies can branch on which cluster the events came from. If unset, the field is empty but the attestation still signs.
-
-:::note Availability
-The `falco` attestor is **available today via `rookery-builder --preset all`** ([guide](../guides/build-a-custom-cilock.md)). It will land in the canonical default `cilock` binary once [rookery#147](https://github.com/aflock-ai/rookery/pull/147) merges.
-:::
 
 ## What gets captured
 
@@ -137,7 +133,7 @@ Yes. Wrap `sh -c 'kubectl logs daemonset/falco -n <ns> --tail=N | grep "\"rule\"
 
 ### Does this require the canonical `cilock` binary?
 
-The `falco` attestor is on `presets/all` today — build via `rookery-builder --preset all` and the resulting binary has it. It will land in the canonical default `cilock` binary once [rookery#147](https://github.com/aflock-ai/rookery/pull/147) merges. The attestor itself is stable; only the canonical-main registration is pending.
+No custom build is needed: the `falco` attestor is in the default `cilock` binary (cilock 4.6.2 and later).
 
 ### How do I gate a release on Falco priority counts?
 
@@ -149,14 +145,13 @@ Falco events have a richer schema than SARIF's locations-and-rules model — eve
 
 ### How does this differ from running Falco standalone?
 
-Standalone Falco emits a JSON event stream with no provenance — nothing binds it to a release, a cluster, a capture window, or a policy. CI/lock adds five predicates around the same events: `git/v0.1` (the commit), `environment/v0.1` (the host running the capture step), `material/v0.3` (the working tree), `command-run/v0.2` (the exact `sh -c` argv + exit code), and `product/v0.3` (the events file's content hash). The Falco events themselves are unchanged — same JSON, same downstream pipeline — but the surrounding evidence is now signed and policy-checkable.
+Standalone Falco emits a JSON event stream with no provenance — nothing binds it to a release, a cluster, a capture window, or a policy. CI/lock adds five predicates around the same events: `git/v0.1` (the commit), `environment/v0.1` (the host running the capture step), `material/v0.3` (the working tree), `command-run/v0.2` (the exact `sh -c` argv + exit code), and `product/v0.3` (the events file's content hash). The Falco events themselves are unchanged (same JSON, same downstream pipeline), but the surrounding evidence is now signed and policy-checkable.
 
 ## See also
 
 - `falco` attestor — the underlying ingestion path
 - [Validated example: tool-falco-events](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-falco-events) — real EKS-cluster capture + raw events + raw envelope + reproduce script
 - [Falco project](https://falco.org) — upstream
-- [rookery#147](https://github.com/aflock-ai/rookery/pull/147) — canonical-main registration PR
 - [Tools index](./)
 
 <script type="application/ld+json" dangerouslySetInnerHTML={{__html: JSON.stringify({
@@ -173,7 +168,7 @@ Standalone Falco emits a JSON event stream with no provenance — nothing binds 
   "step": [
     {"@type": "HowToStep", "name": "Install Falco in your cluster", "text": "helm install falco falcosecurity/falco --set tty=true --set json_output=true --set falco.json_output=true --set falco.json_include_output_property=true --set driver.kind=modern-bpf"},
     {"@type": "HowToStep", "name": "Generate a signing key", "text": "openssl genpkey -algorithm ed25519 -out key.pem"},
-    {"@type": "HowToStep", "name": "Build cilock with the falco attestor", "text": "rookery-builder --preset all (or wait for rookery#147 to merge into canonical main)"},
+    {"@type": "HowToStep", "name": "Confirm cilock has the falco attestor", "text": "cilock attestors list (falco is in the default binary, cilock 4.6.2 and later)"},
     {"@type": "HowToStep", "name": "Capture events under cilock", "text": "FALCO_CLUSTER_NAME=<your-cluster> cilock run --step falco-capture --signer-file-key-path key.pem --outfile attestation.json --attestations falco,environment,git --enable-archivista=false -- sh -c 'kubectl logs daemonset/falco -n <ns> --tail=500 | grep \"\\\"rule\\\"\" > falco-events.jsonl'"},
     {"@type": "HowToStep", "name": "Validate the envelope", "text": "jq -r '.payload' attestation.json | base64 -d | jq '.predicate.attestations | map(.type)' — six predicate types including https://aflock.ai/attestations/falco/v0.1 should be present."}
   ]

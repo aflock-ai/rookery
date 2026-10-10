@@ -7,7 +7,7 @@ examples_repo: 18-kube-bench
 
 Captures Aqua Security `kube-bench` CIS Kubernetes Benchmark results by scanning the step's products for a JSON report and recording a per-check pass / fail / warn summary.
 
-Enable in a custom build with `--with github.com/aflock-ai/rookery/plugins/attestors/kube-bench`.
+It is in the default `cilock` binary: select it with `--attestations kube-bench` (or `-a kube-bench`).
 
 ## What it captures
 
