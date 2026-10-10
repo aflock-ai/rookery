@@ -39,15 +39,18 @@ If `cilock --help` doesn't show the `--signer-<name>-*` flags you need, you're o
 Is the workload running in CI with an OIDC token available?
 ├── Yes → Is it inside a SPIFFE/SPIRE mesh?
 │        ├── Yes → spiffe
-│        └── No  → fulcio  (default for GitHub Actions, GitLab CI)
-└── No  → Is it inside a cloud you already have KMS in?
-         ├── AWS  → kms/aws
-         ├── GCP  → kms/gcp
-         ├── Azure → kms/azure
-         └── No → Are you using HashiCorp Vault?
-                  ├── Yes, with Transit engine → vault-transit
-                  ├── Yes, key-stored          → vault
-                  └── No → file (and consider whether you should be in CI at all)
+│        └── No  → fulcio via the TestifySec Platform (the default: no signer flags)
+└── No  → Is it a developer workstation?
+         ├── Yes → fulcio via the TestifySec Platform, as an enrolled agent
+         │         (`cilock enroll agent`) or as you (`cilock login`)
+         └── No → Is it inside a cloud you already have KMS in?
+                  ├── AWS  → kms/aws
+                  ├── GCP  → kms/gcp
+                  ├── Azure → kms/azure
+                  └── No → Are you using HashiCorp Vault?
+                           ├── Yes, with Transit engine → vault-transit
+                           ├── Yes, key-stored          → vault
+                           └── No → file (and consider whether you should be in CI at all)
 ```
 
 ## Why prefer keyless?
@@ -60,20 +63,40 @@ If you can do keyless, do keyless.
 
 ## Fulcio specifics
 
-The Sigstore CA. Most teams using GitHub Actions or GitLab CI should pick this.
+Keyless signing through the TestifySec Platform is the default. With no signer flags, `cilock run` signs against the platform's Fulcio CA (`https://platform.testifysec.com/fulcio`) and timestamps against its TSA (`https://platform.testifysec.com/api/v1/timestamp`):
+
+```bash
+cilock run --step build -- go build -o myapp ./
+```
+
+Which identity signs depends on what the machine has, in this order:
+
+| The machine has | It signs as | Prerequisite |
+|---|---|---|
+| An enrolled agent | the agent principal | a person approves `cilock enroll agent` in the browser; the agent cannot complete it |
+| A `cilock login` session | the signed-in person's session | `cilock login` on that machine |
+| A CI job identity | the CI workload | GitHub Actions: `permissions: { id-token: write }`. GitLab.com, Buildkite, CircleCI: see [per CI platform](#keyless-signing-per-ci-platform) |
+
+With none of these, the run stops before the wrapped command starts: `not signed in to https://platform.testifysec.com; run 'cilock login' first, or pass -k/--signer-file-key-path for a local key (or --offline to skip platform signing)`. Keep the three identities apart: an agent that will run `cilock run` should be enrolled, not left signing under a person's `cilock login`.
+
+Signing is not storage. Whether the evidence is also uploaded to the platform depends on the identity; see [Store attestations](./store-attestations-in-archivista). For a self-hosted TestifySec Platform, add `--platform-url` with your platform's URL; the CA, TSA and evidence store are derived from it.
+
+For the GitHub Action, see the [CI quickstart](../getting-started/quickstart-ci).
+
+### Alternative: public Sigstore or your own Fulcio {#public-sigstore-alternative}
+
+To sign in another trust domain, leave the platform completely and name the CA and TSA yourself. `--platform-url ""` turns off the platform's Fulcio, TSA, evidence upload and platform attestor; naming only a Fulcio would keep the platform TSA and upload.
 
 ```bash
 cilock run --step build \
-  --signer-fulcio-url "$FULCIO_URL" \
-  --signer-fulcio-oidc-issuer "https://token.actions.githubusercontent.com" \
-  --signer-fulcio-oidc-client-id sigstore \
-  --signer-fulcio-token "$OIDC_TOKEN" \
-  ...
+  --platform-url "" \
+  --signer-fulcio-url https://fulcio.sigstore.dev \
+  --signer-fulcio-use-http=false \
+  --timestamp-servers https://timestamp.sigstore.dev/api/v1/timestamp \
+  -o build.bundle.json -- go build -o myapp ./
 ```
 
-In GitHub Actions, the `cilock-action` defaults all of this for you when `enable-sigstore: true` (the action's default). You only need `permissions: { id-token: write }` on the workflow.
-
-For self-hosted Fulcio, set `--signer-fulcio-url` to your instance. The client defaults to HTTP/REST (`--signer-fulcio-use-http=true`); set `--signer-fulcio-use-http=false` to switch to gRPC.
+On GitHub Actions the Fulcio signer fetches the job's token itself; elsewhere pass it with `--signer-fulcio-token` or `--signer-fulcio-token-path`. Verify this evidence against the public Sigstore roots, never the platform's. For your own Fulcio, set `--signer-fulcio-url` to your instance. The client defaults to HTTP/REST (`--signer-fulcio-use-http=true`); set `--signer-fulcio-use-http=false` to switch to gRPC.
 
 ### Keyless signing per CI platform
 
@@ -90,13 +113,13 @@ A Fulcio CA issues a certificate only for an OIDC issuer it maps to an identity.
 | Jenkins, Azure DevOps | none mapped | **no** | no | not applicable |
 | AWS CodeBuild | no workload OIDC token | **no** | no | not applicable |
 
-CI/lock gets the job's OIDC token by itself on all four, with the audience `sigstore` (a token with another audience is refused). With `--platform-url` and no other signer flag, it signs keyless against the platform Fulcio:
+CI/lock gets the job's OIDC token by itself on all four, with the audience `sigstore` (a token with another audience is refused). With no signer flag, it signs keyless against the platform Fulcio:
 
 - **GitLab.com:** the job must declare the token. CI/lock reads `$SIGSTORE_ID_TOKEN`, the name GitLab's Sigstore example uses; name another variable with `--signer-fulcio-token-env`. If the variable is empty, CI/lock stops and says how to declare it.
 - **Buildkite:** CI/lock runs `buildkite-agent oidc request-token --audience sigstore`.
 - **CircleCI:** CI/lock runs `circleci run oidc get --claims '{"aud":"sigstore"}'`. It does not use `$CIRCLE_OIDC_TOKEN` or `$CIRCLE_OIDC_TOKEN_V2`: their audience is your organization ID, which Fulcio refuses.
 
-CI/lock reads the token in its own process when it signs, after the wrapped command ends. `--signer-fulcio-token` and `--signer-fulcio-token-path` still take precedence. Uploading to the platform Archivista still needs `cilock login` on these CIs.
+CI/lock reads the token in its own process when it signs, after the wrapped command ends. `--signer-fulcio-token` and `--signer-fulcio-token-path` still take precedence. These runs sign; they do not upload. On GitLab.com, a job that also declares an ID token with audience `https://platform.testifysec.com/archivista` uploads under the job's identity (see [Store attestations](./store-attestations-in-archivista)). On Buildkite and CircleCI, uploading to the platform still needs `cilock login`.
 
 ```yaml
 # GitLab.com (.gitlab-ci.yml)
@@ -105,15 +128,15 @@ build:
     SIGSTORE_ID_TOKEN:
       aud: sigstore
   script:
-    - cilock run --step build --platform-url https://platform.testifysec.com -- make build
+    - cilock run --step build -- make build
 ```
 
 ```bash
 # Buildkite (command step) or CircleCI (job step)
-cilock run --step build --platform-url https://platform.testifysec.com -- make build
+cilock run --step build -- make build
 ```
 
-To use public Sigstore instead, replace `--platform-url` with `--signer-fulcio-url https://fulcio.sigstore.dev --signer-fulcio-use-http=false`.
+To use public Sigstore instead, use the complete flag set in the [alternative above](#public-sigstore-alternative). Replacing only the Fulcio URL would leave the platform TSA and upload in place.
 
 What the certificate identifies differs per CI. Pin the fields that exist. A constraint on a field that the certificate does not carry fails.
 

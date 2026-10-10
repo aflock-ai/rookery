@@ -15,21 +15,44 @@ Workflow artifacts (GitHub Actions / GitLab job artifacts) are fine for the firs
 - **Searchable history:** query by subject digest, predicate type, identity, or time window.
 - **Long retention:** outlive your CI platform's artifact lifetime (typically 30–90 days).
 
-## Two auth models
+## The TestifySec Platform evidence store (default)
 
-CI/lock supports two ways to authenticate to Archivista:
+The TestifySec Platform runs Archivista at `<platform-url>/archivista`, so `https://platform.testifysec.com/archivista` for the hosted platform. `cilock run` derives that address and uploads to it by default whenever it has a platform identity that may upload. Each identity uploads with its own credential, never with its signing token:
+
+| Identity | Uploads by default? | Credential |
+|---|---|---|
+| Enrolled agent | yes; the run fails if the platform issues no upload token | the agent's own upload token |
+| `cilock login` session | yes | the session |
+| GitHub Actions job (`id-token: write`, repository connected to your tenant) | yes | a job token for audience `<platform-url>/archivista`, which CI/lock mints and refreshes itself |
+| GitLab.com job | only if the job declares an ID token with audience `<platform-url>/archivista` (for example `CILOCK_ARCHIVISTA_ID_TOKEN`) | that token |
+| Buildkite or CircleCI job | no; it signs only, unless the worker has `cilock login` | the session |
+
+The three audiences stay separate: Fulcio signing uses `sigstore`, `cilock login` uses `<platform-url>/login`, and upload uses `<platform-url>/archivista`.
+
+In an authorized GitHub Actions job, the whole recipe is:
+
+```bash
+cilock run --step build -- go build ./cmd/myapp
+```
+
+It signs keyless as the workflow, timestamps against the platform TSA, and uploads. If the platform refuses the upload, the run fails with `upload to <platform> rejected ... the attestation was signed but not stored`, and keeps the signed envelope on disk. To keep the evidence only as a file, pass `--enable-archivista=false`; an explicit value always wins. For a self-hosted platform, add `--platform-url` with your platform's URL.
+
+## Self-hosted Archivista
+
+CI/lock also uploads to a standalone Archivista you run yourself:
 
 | Model | When to pick it |
 |---|---|
 | **Static API key** | Self-hosted Archivista with a long-lived service account; quick setup. |
 | **OIDC (audience-bound)** | CI workflows with a short-lived OIDC token; no static credentials in the pipeline. |
 
-The wire-level details below are taken from Cole's [`test-staging-cilock.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/test-staging-cilock.yaml) reference.
+### API key (raw CLI)
 
-## Pattern 1: API key (raw CLI)
+`--platform-url ""` keeps the TestifySec Platform's TSA and upload out of this run, so the evidence goes only where you point it.
 
 ```bash
 cilock run --step build \
+  --platform-url "" \
   --enable-archivista \
   --archivista-server "$ARCHIVISTA_URL" \
   --archivista-headers "Authorization: $ARCHIVISTA_API_KEY" \
@@ -40,11 +63,9 @@ cilock run --step build \
 
 The `--archivista-headers` flag accepts arbitrary HTTP headers in `Header: value` form, which is how the API key gets forwarded.
 
-For TestifySec-hosted Archivista, the URL pattern follows `<platform-url>/archivista` (so `https://web.platform.testifysec.com/archivista`).
+## The GitHub Action
 
-## Pattern 2: OIDC (cilock-action default)
-
-When using `aflock-ai/cilock-action`, Archivista upload uses OIDC by default, no static API key in the workflow. The action requests a fresh OIDC token whose audience matches the Archivista server URL:
+When using `aflock-ai/cilock-action`, Archivista upload uses OIDC by default, no static API key in the workflow:
 
 ```yaml
 - name: build
@@ -57,39 +78,17 @@ When using `aflock-ai/cilock-action`, Archivista upload uses OIDC by default, no
     # enable-archivista: true is the default
 ```
 
-For the raw CLI inside a GitHub Actions step, fetch the OIDC token explicitly:
-
-```yaml
-- name: get oidc token
-  id: oidc
-  uses: actions/github-script@v7
-  with:
-    script: return await core.getIDToken("sigstore")
-    result-encoding: string
-
-- name: build
-  run: |
-    cilock run --step build \
-      --enable-archivista \
-      --archivista-server "$PLATFORM_URL/archivista" \
-      --archivista-oidc \
-      --archivista-audience "$PLATFORM_URL/archivista" \
-      --signer-fulcio-token "${{ steps.oidc.outputs.result }}" \
-      ...
-      -- go build ./cmd/myapp
-```
-
-OIDC tokens are short-lived. **Fetch a fresh token before each step:** the dropbox-clone reference does this with a separate `actions/github-script@v7` step in front of every `cilock run`.
+For the raw CLI in a GitHub Actions step, no token step is needed: use the recipe [above](#the-testifysec-platform-evidence-store-default).
 
 ## Useful flags
 
 | Flag | Purpose |
 |---|---|
-| `--enable-archivista` | Enable the Archivista sink. |
+| `--enable-archivista` | Enable the Archivista sink. Turned on by default when CI/lock has a platform identity that may upload (table above); `--enable-archivista=false` always wins. |
 | `--archivista-server <url>` | Archivista server URL. Derived from `--platform-url` if omitted. |
 | `--archivista-headers <h>` | Add an HTTP header (e.g. `Authorization: <token>`). Repeatable. |
-| `--archivista-oidc` | Use OIDC auth instead of headers. |
-| `--archivista-audience <aud>` | Audience claim for the OIDC token (typically the Archivista URL itself). |
+| `--archivista-oidc` | Use OIDC auth instead of headers. On by default in GitHub Actions. |
+| `--archivista-audience <aud>` | Audience claim for the OIDC token. For the platform it is derived as `<platform-url>/archivista`; for another server it is that server's URL. |
 
 All verified from `rookery/cilock/internal/options/run.go`.
 
@@ -198,7 +197,7 @@ For the full schema, self-hosting setup, and the legacy ER diagram, see [`in-tot
 
 | Symptom | Likely cause |
 |---|---|
-| `archivista upload failed: 401` | OIDC token expired between fetch and use, or audience mismatch. Refresh the token before each step and confirm `--archivista-audience` matches the Archivista URL. |
-| `archivista upload failed: 403` | API key doesn't have write permission for that Archivista instance. |
-| Upload silently skipped | `--enable-archivista` not passed, or the platform-url default is set to a non-Archivista platform. |
+| `upload to <platform> rejected ... the attestation was signed but not stored` | The platform refused the credential: an expired or wrong-audience token, a revoked or unenrolled identity, or a repository the platform has not been told to trust. The signed envelope is kept on disk. |
+| `archivista upload failed: 403` | API key doesn't have write permission for that self-hosted Archivista instance. |
+| No upload and no error | The run had no identity that uploads: a Buildkite or CircleCI job without `cilock login`, a GitLab job with no ID token for `<platform-url>/archivista`, `--platform-url ""` or `--offline`, or an explicit `--enable-archivista=false`. |
 | Successful run but no GitOID printed | Check stderr, successful uploads log `Stored in archivista as <gitoid>`. |
