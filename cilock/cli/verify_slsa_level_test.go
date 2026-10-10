@@ -46,9 +46,18 @@ import (
 
 const slsaTestPin = "0123456789abcdef0123456789abcdef01234567"
 
+// slsaTestClock is where these tests read the time for the fake TSA. A
+// FakeTimestamper writes its T to the second and verifies only that same
+// second, so signing and verifying must use ONE T: two time.Now() calls a
+// second boundary apart fail with "mismatched time". That happened on a loaded
+// mint worker. TestSLSAFakeTSASurvivesASecondBoundary steps this clock.
+var slsaTestClock = time.Now
+
 type slsaTestCA struct {
 	cert *x509.Certificate
 	key  *ecdsa.PrivateKey
+	// tsa is the one time the fake TSA stamps and accepts for this CA's tests.
+	tsa time.Time
 }
 
 func newSLSATestCA(t *testing.T) slsaTestCA {
@@ -70,7 +79,7 @@ func newSLSATestCA(t *testing.T) slsaTestCA {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return slsaTestCA{cert: cert, key: key}
+	return slsaTestCA{cert: cert, key: key, tsa: slsaTestClock()}
 }
 
 // signGitHub signs payload with a leaf carrying the Fulcio extensions GitHub's
@@ -107,7 +116,7 @@ func (ca slsaTestCA) signGitHub(t *testing.T, jobWorkflowRef, jobWorkflowSha, ev
 		t.Fatal(err)
 	}
 	env, err := dsse.Sign(intoto.PayloadType, bytes.NewReader(payload), dsse.SignWithSigners(signer),
-		dsse.SignWithTimestampers(timestamp.FakeTimestamper{T: time.Now()}))
+		dsse.SignWithTimestampers(timestamp.FakeTimestamper{T: ca.tsa}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +184,7 @@ func withSLSATestTrust(t *testing.T, ca slsaTestCA) {
 		out := make([]l3.Trust, 0, len(roots))
 		for _, r := range roots {
 			out = append(out, l3.Trust{Root: r, Options: []dsse.VerificationOption{
-				dsse.VerifyWithRoots(ca.cert), dsse.VerifyWithTimestampVerifiers(timestamp.FakeTimestamper{T: time.Now()}),
+				dsse.VerifyWithRoots(ca.cert), dsse.VerifyWithTimestampVerifiers(timestamp.FakeTimestamper{T: ca.tsa}),
 			}})
 		}
 		return out, nil
@@ -320,7 +329,7 @@ func TestVerifySLSALevel3RefusesKeySignedFakeL3(t *testing.T) {
 	slsaLevelTrusts = func(_ *options.VerifyOptions, roots []l3.Root) ([]l3.Trust, error) {
 		return []l3.Trust{{Root: l3.RootPlatform, Options: []dsse.VerificationOption{
 			dsse.VerifyWithRoots(ca.cert), dsse.VerifyWithVerifiers(verifier),
-			dsse.VerifyWithTimestampVerifiers(timestamp.FakeTimestamper{T: time.Now()}),
+			dsse.VerifyWithTimestampVerifiers(timestamp.FakeTimestamper{T: ca.tsa}),
 		}}}, nil
 	}
 	t.Cleanup(func() { slsaLevelTrusts = orig })
@@ -417,4 +426,15 @@ func TestSLSALevelTrustsRequireRootsAndTimestamps(t *testing.T) {
 	if err != nil || len(trusts) != 2 || trusts[1].Root != l3.RootPublicSigstore {
 		t.Fatalf("both roots: %v %v", trusts, err)
 	}
+}
+
+// A second boundary between signing and verifying must not matter: every
+// read of the clock here lands 1.5s after the last, so any fake-TSA time read
+// separately for signing and for verifying is a different second.
+func TestSLSAFakeTSASurvivesASecondBoundary(t *testing.T) {
+	orig := slsaTestClock
+	base, n := time.Now(), 0
+	slsaTestClock = func() time.Time { n++; return base.Add(time.Duration(n) * 1500 * time.Millisecond) }
+	t.Cleanup(func() { slsaTestClock = orig })
+	TestVerifySLSALevel3AcceptsHonestProvenance(t)
 }
