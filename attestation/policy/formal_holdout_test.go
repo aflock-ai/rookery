@@ -120,6 +120,9 @@ func TestFormalHoldout_ReleasePolicy(t *testing.T) {
 	f := pol.Steps["release-build"].Functionaries[0]
 	uri := "https://github.com/aflock-ai/rookery/.github/workflows/release.yml@refs/tags/v1.2.3"
 	ext := ghExt("https://github.com/aflock-ai/rookery", uri, "refs/tags/v1.2.3", "github-hosted")
+	// A real GitHub Actions leaf carries the repository's immutable id, and the
+	// shipped policy pins it beside the URI (#11829).
+	ext.SourceRepositoryIdentifier = "1155066111"
 	// Holdout.lean release_prediction_after_9866: the shipped policy sets
 	// dnsnames/emails/organizations to "*", so it is admitted under enforce
 	// and under warn.

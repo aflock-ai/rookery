@@ -47,6 +47,7 @@ import (
 // same facts. Each field mirrors the v4.6.1 signing certificate.
 type releaseIdentity struct {
 	repo     string // https://github.com/<owner>/<repo>
+	repoID   string // GitHub's immutable repository id; Fulcio renders it as SourceRepositoryIdentifier
 	workflow string // path under the repo, e.g. .github/workflows/cd.yml
 	ref      string // refs/tags/v4.6.1
 	issuer   string
@@ -108,6 +109,7 @@ func releaseLeaf(t *testing.T, id releaseIdentity, root *x509.Certificate, rootK
 		BuildSignerURI:                      id.workflowURI(),
 		RunnerEnvironment:                   "self-hosted",
 		SourceRepositoryURI:                 id.repo,
+		SourceRepositoryIdentifier:          id.repoID,
 		SourceRepositoryRef:                 id.ref,
 		BuildConfigURI:                      id.workflowURI(),
 		BuildTrigger:                        "push",

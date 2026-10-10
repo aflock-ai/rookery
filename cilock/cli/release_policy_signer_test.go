@@ -22,6 +22,7 @@ var rookeryReleaseSigner = filepath.Join("..", "..", "deploy", "cilock", "releas
 func rookeryReleaseIdentity(ref string) releaseIdentity {
 	return releaseIdentity{
 		repo:     "https://github.com/aflock-ai/rookery",
+		repoID:   "1155066111", // gh api repos/aflock-ai/rookery --jq .id
 		workflow: ".github/workflows/release.yml",
 		ref:      ref,
 		issuer:   "https://token.actions.githubusercontent.com",
@@ -43,11 +44,16 @@ func TestRookeryReleaseSigner_AdmitsItsReleaseIdentity(t *testing.T) {
 func TestRookeryReleaseSigner_RefusesEveryOtherIdentity(t *testing.T) {
 	ga := rookeryReleaseIdentity("refs/tags/v1.0.0")
 	cases := map[string]releaseIdentity{
-		"another workflow":    {repo: ga.repo, workflow: ".github/workflows/release-other.yml", ref: ga.ref, issuer: ga.issuer},
-		"a branch":            {repo: ga.repo, workflow: ga.workflow, ref: "refs/heads/main", issuer: ga.issuer},
-		"a non-v tag":         {repo: ga.repo, workflow: ga.workflow, ref: "refs/tags/nightly", issuer: ga.issuer},
-		"a fork":              {repo: "https://github.com/attacker/rookery", workflow: ga.workflow, ref: ga.ref, issuer: ga.issuer},
-		"another OIDC issuer": {repo: ga.repo, workflow: ga.workflow, ref: ga.ref, issuer: "https://gitlab.com"},
+		"another workflow":    {repo: ga.repo, repoID: ga.repoID, workflow: ".github/workflows/release-other.yml", ref: ga.ref, issuer: ga.issuer},
+		"a branch":            {repo: ga.repo, repoID: ga.repoID, workflow: ga.workflow, ref: "refs/heads/main", issuer: ga.issuer},
+		"a non-v tag":         {repo: ga.repo, repoID: ga.repoID, workflow: ga.workflow, ref: "refs/tags/nightly", issuer: ga.issuer},
+		"a fork":              {repo: "https://github.com/attacker/rookery", repoID: "999999999", workflow: ga.workflow, ref: ga.ref, issuer: ga.issuer},
+		"another OIDC issuer": {repo: ga.repo, repoID: ga.repoID, workflow: ga.workflow, ref: ga.ref, issuer: "https://gitlab.com"},
+		// #11829: the repository deleted and recreated under the same
+		// owner/name keeps the URI and the workflow path but gets a new id.
+		"a recreated repository": {repo: ga.repo, repoID: "1155066112", workflow: ga.workflow, ref: ga.ref, issuer: ga.issuer},
+		// A leaf with no repository id at all must not pass the pin either.
+		"no repository id": {repo: ga.repo, workflow: ga.workflow, ref: ga.ref, issuer: ga.issuer},
 	}
 	for name, id := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -59,6 +59,7 @@
             "extensions": {
               "Issuer": "https://token.actions.githubusercontent.com",
               "SourceRepositoryURI": "https://github.com/aflock-ai/rookery",
+              "SourceRepositoryIdentifier": "1155066111",
               "BuildConfigURI": "https://github.com/aflock-ai/rookery/.github/workflows/release.yml@*"
             }
           }

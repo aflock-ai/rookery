@@ -51,16 +51,18 @@ type releaseSignerExt struct {
 	Ref         string `json:"ref"`
 	BuildConfig string `json:"build_config"`
 	Runner      string `json:"runner"`
+	RepoID      string `json:"repo_id"`
 	Admit       bool   `json:"admit"`
 }
 
 func (e releaseSignerExt) fulcio() certificate.Extensions {
 	return certificate.Extensions{
-		Issuer:              e.Issuer,
-		SourceRepositoryURI: e.Repo,
-		SourceRepositoryRef: e.Ref,
-		BuildConfigURI:      e.BuildConfig,
-		RunnerEnvironment:   e.Runner,
+		Issuer:                     e.Issuer,
+		SourceRepositoryURI:        e.Repo,
+		SourceRepositoryIdentifier: e.RepoID,
+		SourceRepositoryRef:        e.Ref,
+		BuildConfigURI:             e.BuildConfig,
+		RunnerEnvironment:          e.Runner,
 	}
 }
 
@@ -134,7 +136,7 @@ func TestFormalDifferentialReleaseSigner(t *testing.T) {
 		}
 	}
 	// Release/Vectors.lean cases_length: a truncated file must not pass.
-	require.Equal(t, 271, n)
+	require.Equal(t, 349, n)
 	require.Positive(t, admitted)
 	t.Logf("formal:differential: cases=%d admitted=%d", n, admitted)
 }
