@@ -189,6 +189,14 @@
   color: var(--ifm-color-emphasis-700);
 }
 
+/* Where each defense stops (#11965): read as part of the claim, not a footnote. */
+.threatLimit {
+  display: block;
+  margin-top: 0.3rem;
+  font-size: 0.78rem;
+  color: var(--ifm-color-emphasis-700);
+}
+
 /* Receipts. */
 .receipts {
   margin-top: 1.5rem;

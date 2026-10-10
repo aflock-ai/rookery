@@ -81,38 +81,47 @@ function Check(): React.ReactElement {
   );
 }
 
-// The supply-chain attacks this provenance materially defends against, framed for
-// a buyer who has read the news (SolarWinds, XZ, Codecov, npm/PyPI typosquats).
+// What this provenance addresses, framed against attacks a buyer has read
+// about, and where each defense stops. Every claim is bounded to the trust
+// model (#11965): signing shows who signed and when, digests show what was
+// recorded, and the release policy shows those records passed before publish.
+// None of it shows that the build host was honest or that the code is good.
 const DEFENDS = [
   {
-    title: 'Build-server tampering',
-    ex: 'SolarWinds / SUNBURST',
-    how: 'Every build step is captured in a signed attestation — a tampered build can’t produce a matching one.',
+    title: 'Build tampering after the fact',
+    ex: 'SolarWinds-style altered builds',
+    how: 'The source checkout and the build each record a signed attestation under the release workflow’s identity, and the release policy checks them before publish. A binary altered afterwards no longer matches its evidence.',
+    limit: 'The evidence records what the release runner did. A runner that is itself compromised can sign a record of a bad build, so this exposes tampering after the fact; it does not make the build host trustworthy.',
   },
   {
-    title: 'Stolen signing keys',
-    ex: 'long-lived key exfiltration',
-    how: 'Keyless signing — short-lived Fulcio certificates bound to the release workflow’s identity. There is no key to steal.',
+    title: 'Stolen long-lived signing keys',
+    ex: 'exfiltrated release keys',
+    how: 'Releases are signed with short-lived certificates that the platform’s Fulcio issues to the release workflow’s OIDC identity, so no long-lived signing key is kept anywhere to steal.',
+    limit: 'Whoever can run the release workflow can obtain a certificate while it runs, so the workflow’s own access controls still matter.',
   },
   {
-    title: 'Backdated / forged signatures',
-    ex: 'replay after cert expiry',
-    how: 'An RFC 3161 timestamp anchors the signature to build time, so it verifies long after the 10-minute cert expires.',
+    title: 'Backdated signatures',
+    ex: 'signing after a certificate expired',
+    how: 'An RFC 3161 timestamp records when each signature existed, so it still verifies after the short-lived certificate expires, and a later signature cannot pass as an earlier one.',
+    limit: 'The timestamp shows when something was signed, not that what was signed is good.',
   },
   {
-    title: 'Source & dependency swaps',
-    ex: 'XZ backdoor, dependency confusion',
-    how: 'The exact source commit and every input are pinned by cryptographic digest in the provenance.',
+    title: 'Swapped source or inputs',
+    ex: 'a different commit or dependency than claimed',
+    how: 'The source commit and the build’s inputs are recorded by cryptographic digest, so a binary built from something else does not match its provenance.',
+    limit: 'Provenance records what was built. It cannot tell a malicious commit or dependency, as in the XZ backdoor, from a good one.',
   },
   {
     title: 'Unverified artifacts shipping',
-    ex: 'Codecov-style poisoned uploads',
-    how: 'The release is gated against a signed policy before publish — nothing unverified ever reaches cilock.dev.',
+    ex: 'a poisoned upload published by mistake',
+    how: 'The release pipeline verifies each binary against the signed release policy and publishes only the binaries that pass, each with a verification summary.',
+    limit: 'The policy checks the steps it names. It is a gate on the release process, not an independent review of the code.',
   },
   {
-    title: 'Silent substitution at rest',
-    ex: 'CDN / mirror tampering',
-    how: 'The binary, envelopes, and policy are all SHA-256 pinned; re-verify offline anytime with cilock verify.',
+    title: 'Substitution at rest',
+    ex: 'CDN or mirror tampering',
+    how: 'The binary, its attestations and the policy are pinned by SHA-256, and cilock verify re-checks them offline against the published trust roots. A swapped file fails that check.',
+    limit: 'The check only protects you if you run it: an unverified download is only as trustworthy as the server it came from.',
   },
 ];
 
@@ -188,8 +197,10 @@ export default function TrustCenter({
         <div>
           <h2 className={styles.title}>Supply Chain Trust Center</h2>
           <p className={styles.subtitle}>
-            Every byte of <code>{version}</code> is cryptographically accounted for, from source commit
-            to the file you download. Verified, not asserted.
+            Each step of <code>{version}</code>, from source commit to the file you download, is recorded
+            in signed evidence you can check yourself with the receipts below. The evidence shows what
+            the release pipeline did and that it passed the release policy; it is not a review of the
+            code.
           </p>
         </div>
         <span className={styles.envBadge} data-env={verEnv}>
@@ -228,7 +239,7 @@ export default function TrustCenter({
       )}
 
       <div className={styles.defends}>
-        <div className={styles.defendsHead}>What this protects you from</div>
+        <div className={styles.defendsHead}>What this evidence addresses, and where it stops</div>
         <div className={styles.defendsGrid}>
           {DEFENDS.map((d) => (
             <div key={d.title} className={styles.threat}>
@@ -238,6 +249,9 @@ export default function TrustCenter({
               </div>
               <span className={styles.threatEx}>{d.ex}</span>
               <span className={styles.threatHow}>{d.how}</span>
+              <span className={styles.threatLimit}>
+                <strong>Limit:</strong> {d.limit}
+              </span>
             </div>
           ))}
         </div>

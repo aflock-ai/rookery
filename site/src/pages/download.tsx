@@ -60,7 +60,7 @@ const RELEASE_RECAPS: Record<string, string> = {
   'v3.5.1':
     'Sharper supply-chain guarantees: terminal output is now sanitized against ' +
     'injection, and every binary is verified against a signed release policy before ' +
-    'it can publish — failing closed on any tamper or misconfiguration. Safer ' +
+    'it can publish, failing closed when its evidence does not satisfy the policy. Safer ' +
     'binaries, more reliable releases, fully verifiable offline.',
 };
 
@@ -533,7 +533,8 @@ function DownloadInner(): React.ReactElement {
         />
         <p className={styles.muted} style={{marginTop: '0.6rem'}}>
           Release candidates are signed by the TestifySec <strong>staging</strong> platform; stable
-          releases are signed by <strong>production</strong> keys. The <code>--platform-url</code>{' '}
+          releases are signed by the <strong>production</strong> platform, with short-lived certificates
+          rather than long-lived keys. The <code>--platform-url</code>{' '}
           above is the <strong>{verEnv}</strong> platform that signed this release.
         </p>
         <div className={styles.verifyBox} style={{marginTop: '1rem'}}>
@@ -542,8 +543,13 @@ function DownloadInner(): React.ReactElement {
             <li>The binary was built by the official TestifySec release pipeline — the workflow's identity is bound into the signing certificate.</li>
             <li>Signed by the <strong>TestifySec {verEnv} Platform Fulcio</strong>, chained to its Platform Root CA.</li>
             <li>Countersigned by an <strong>RFC 3161 TSA</strong> — the short-lived signing cert verifies as valid at signing time, long after it expires.</li>
-            <li>It's the exact artifact the publish gate verified — nothing unverified ever reaches cilock.dev.</li>
+            <li>It's byte for byte the artifact the publish gate verified against the signed release policy.</li>
           </ul>
+          <p className={styles.muted} style={{marginTop: '0.75rem', marginBottom: 0}}>
+            <strong>What it doesn't prove:</strong> that the code is free of defects, or that the release
+            runner was uncompromised. It shows who built the binary, from what, and that the release passed its
+            policy.
+          </p>
           <p className={styles.muted} style={{marginTop: '0.75rem', marginBottom: 0}}>
             No <code>cilock</code> yet, or want an independent check?{' '}
             <Link to="https://testifysec.com/docs/cilock/getting-started/verify-the-cilock-binary">
