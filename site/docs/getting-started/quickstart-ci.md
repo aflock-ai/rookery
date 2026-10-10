@@ -139,7 +139,7 @@ This page only **produces** evidence. Turning that evidence into a deploy gate (
 
 - [Getting Started](./first-attestation) for the local sign + verify loop with `cilock verify`.
 - [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks) for the OPA Rego policy pattern that catches the Trivy and LiteLLM playbooks.
-- [Verify in a release gate](../guides/verify-in-a-release-gate) for the CI gate pattern (when written).
+- [Verify in a release gate](../guides/verify-in-a-release-gate) for the CI gate pattern.
 
 ## Where to go next
 
