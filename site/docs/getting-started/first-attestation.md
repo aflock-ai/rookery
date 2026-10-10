@@ -119,9 +119,12 @@ cat build.attestation.json | jq -r .payload | base64 -d | jq '.predicate.name, (
 #   "https://aflock.ai/attestations/git/v0.1",
 #   "https://aflock.ai/attestations/material/v0.3",
 #   "https://aflock.ai/attestations/command-run/v0.2",
-#   "https://aflock.ai/attestations/product/v0.3"
+#   "https://aflock.ai/attestations/product/v0.3",
+#   "https://aflock.ai/attestations/go-build/v0.1"
 # ]
 ```
+
+The last one, `go-build`, was not asked for: CI/lock recognised the wrapped `go build` and recorded what it built. That is also why `build.attestation.json.detection.json` and `myapp.gobuild.json` appeared beside the attestation.
 
 To see the JSON schema of any specific attestor:
 
@@ -160,20 +163,26 @@ For the full policy schema (multi-step pipelines, Rego rules per attestor, certi
 
 ## 5. Fill in the key ID and public key
 
-The policy needs the SHA-256 hash of the public key (the keyid) and the base64-encoded PEM. Linux uses `sha256sum`, macOS uses `shasum -a 256`. The substitution pattern below is portable across both.
+The policy needs the key's ID and the base64-encoded PEM. `cilock keyid show` prints the ID exactly as `cilock verify` computes it, on Linux and macOS alike, with no `sha256sum` or `shasum` needed. The block checks the result before it touches the policy: an empty key ID would produce a policy that trusts no key.
 
 ```bash
-# Compute the keyid and base64-encoded public key
-KEYID=$(shasum -a 256 testpub.pem 2>/dev/null | awk '{print $1}') \
-  || KEYID=$(sha256sum testpub.pem | awk '{print $1}')
+# The key ID cilock uses for this key, and the base64-encoded public key
+KEYID=$(cilock keyid show testpub.pem | awk '{print $1}')
 PUBB64=$(base64 < testpub.pem | tr -d '\n')
 
-# Substitute both placeholders. Writing to a temp file avoids the
-# GNU vs BSD sed -i incompatibility.
-sed -e "s/{{PUBLIC_KEY_ID}}/${KEYID}/g" \
-    -e "s|{{B64_PUBLIC_KEY}}|${PUBB64}|g" \
-    policy.json > policy.json.tmp && mv policy.json.tmp policy.json
+# Substitute both placeholders only if the key ID is 64 hex characters.
+# Writing to a temp file avoids the GNU vs BSD sed -i incompatibility.
+if printf '%s' "$KEYID" | grep -Eq '^[0-9a-f]{64}$' && [ -n "$PUBB64" ]; then
+  sed -e "s/{{PUBLIC_KEY_ID}}/${KEYID}/g" \
+      -e "s|{{B64_PUBLIC_KEY}}|${PUBB64}|g" \
+      policy.json > policy.json.tmp && mv policy.json.tmp policy.json
+  echo "policy.json now trusts key $KEYID"
+else
+  echo "Could not read the key ID. Check that 'cilock version' works, then run this block again." >&2
+fi
 ```
+
+The key ID is also what `jq '.signatures[0].keyid' build.attestation.json` showed in step 3: the build was signed with this key, and the policy now trusts it.
 
 ## 6. Sign the policy
 
@@ -213,17 +222,13 @@ cilock verify \
 | `--artifactfile` | `-f` | The artifact whose subject digest is being verified, CI/lock checks this digest appears in the attestation. |
 | `--publickey` | `-k` | Public key that signed the policy (not the attestation). |
 
-On success:
+On success the exit code is `0` and the result line reads (the digest is your binary's):
 
 ```
-[verified-source] envelope build.attestation verifier kid=... error=<nil>
-level=info msg="Verification succeeded"
-level=info msg="Evidence:"
-level=info msg="Step: build"
-level=info msg="0: build.attestation.json"
+verified: sha256:<64 hex digits> bound to step "build" subject "go-build/v0.1/binary:myapp"
 ```
 
-Exit code is `0`. Any other exit code indicates a failure (mismatched key, missing required attestation, denied Rego rule, etc.).
+A `standards:` report follows it. It lists the most a verifier could grant this evidence (here: no SLSA level, and ALPS-0 because a key file, not a platform identity, signed it) and what would raise each level. Those are ceilings, not verified levels. Any other exit code is a failure (an untrusted key, a missing required attestation, a denied Rego rule).
 
 To verify a directory as a subject instead of a file:
 
@@ -231,14 +236,34 @@ To verify a directory as a subject instead of a file:
 cilock verify --directory-path build/output -p policy-signed.json -a build.attestation.json -k testpub.pem
 ```
 
-## 8. Common failures
+## 8. See a denial
 
-- **`signature verification failed`:** the policy doesn't trust the key that signed the attestation. Add the public key to `publickeys` and reference it in the step's `functionaries`.
-- **`unable to find collection for step X`:** the `--step` value in `cilock run` doesn't match a key in `policy.steps`.
+A policy is only worth something if it says no. Sign the same build with a second key that the policy does not trust, and verify it:
+
+```bash
+openssl genpkey -algorithm ed25519 -outform PEM -out otherkey.pem
+cilock run --step build --signer-file-key-path otherkey.pem \
+  --outfile untrusted.attestation.json --platform-url "" -- go build -o myapp ./
+cilock verify -p policy-signed.json -a untrusted.attestation.json -f myapp -k testpub.pem --platform-url ""
+```
+
+`cilock verify` exits `1`, and the reason names the key it was looking for:
+
+```
+collection rejected: "build", Reason: "no verifiers present to validate against collection verifiers
+failed to verify envelope: no valid signatures for the provided verifiers found for keyids: <your testpub.pem key ID>
+```
+
+The build, the policy and the binary are the same as in step 7. Only the signer changed, and that is the reason it was refused.
+
+## 9. Common failures
+
+- **`no valid signatures for the provided verifiers found for keyids`:** the policy does not trust the key that signed the attestation (step 8). Add the public key to `publickeys` and reference it in the step's `functionaries`.
+- **`no collection passed verification for step X`:** no attestation for step X passed: it was not passed to `-a`, it was signed by an untrusted key, or it was recorded under another `--step` name than the one in `policy.steps`.
 - **`missing required attestation`:** the policy lists an attestation type that wasn't produced. Add the attestor to `-a` in your `cilock run`.
 - **`deny: <message>`:** an embedded Rego rule denied the attestation. The message comes from the rule's `deny[msg]` output.
 
-## 9. Where to next
+## 10. Where to next
 
 You've just run the full attestation loop: build, sign, write policy, verify. From here:
 
