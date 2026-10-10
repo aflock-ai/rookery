@@ -7,7 +7,7 @@ sidebar_position: 41
 
 Generic JSON-ingestion attestor: reads a JSON file **the wrapped command produced**, canonicalizes it (RFC 8785 JCS) for a stable digest, selects in-toto subjects with an RFC 9535 JSONPath subset, and emits a signed envelope keyed on those subjects.
 
-It is not a general import for JSON you already hold. It signs bytes cilock watched a command write during the run, so the signature says who ran that command and what it wrote, not who originally produced the data. See [What the signature proves](#what-the-signature-proves).
+It is not a general import for JSON you already hold. It records bytes a command wrote during the run, so the signed claim covers that run and what it wrote, not who originally produced the data. See [What the signature proves](#what-the-signature-proves).
 
 | | |
 |---|---|
@@ -41,8 +41,8 @@ Use it to **recapture**: run the command that fetches or produces the JSON under
 
 ## What the signature proves
 
-- **Proves:** the run's signer observed the wrapped command write this file, the file's JCS-canonical bytes hash to `dataDigest`, and the selected identity values are exactly the listed subjects. The source file is re-digested before it is read, so a file swapped mid-run is refused.
-- **Does not prove:** that the data is true, complete, or came from the system it claims to describe. The signer is whoever ran `cilock`, not the upstream API or tool. If the upstream source signs its own output, keep and verify that signature separately; this attestor does not carry it forward.
+- **Proves:** the holder of the signing credential signed cilock's claim that the wrapped command wrote this file, that its JCS-canonical bytes hash to `dataDigest`, and that the selected identity values are exactly the listed subjects. Whether that credential belongs to the person or system that ran the command depends on how you issue it: a shared file key proves less than a keyless CI identity. The source file is re-digested before it is read, so a file swapped mid-run is refused.
+- **Does not prove:** that the data is true, complete, or came from the system it claims to describe. The signer is the credential `cilock` signed with, not the upstream API or tool. If the upstream source signs its own output, keep and verify that signature separately; this attestor does not carry it forward.
 - **Does not cover** a file that existed before the run. A `--attestor-structured-data-data-file` that is not a product of this run is refused with `configured data-file "<path>" not in product list`. Copying a pre-existing file inside the run makes it a product, but then the attestation records only the copy, not the file's earlier history.
 
 ## Flags
