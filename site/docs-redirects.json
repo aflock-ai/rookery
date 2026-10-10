@@ -118,6 +118,7 @@
   "/tools/trivy": "/docs/cilock/tools/trivy",
   "/tools/zap": "/docs/cilock/tools/zap",
   "/tools/zarf": "/docs/cilock/tools/zarf",
+  "/tutorials/agent-on-laptop-rings-on-worker": "/docs/cilock/tutorials/agent-on-laptop-rings-on-worker",
   "/tutorials/audit-evidence-bundle": "/docs/cilock/tutorials/audit-evidence-bundle",
   "/tutorials/defending-against-supply-chain-attacks": "/docs/cilock/tutorials/defending-against-supply-chain-attacks",
   "/tutorials/github-actions-pipeline": "/docs/cilock/tutorials/github-actions-pipeline",
