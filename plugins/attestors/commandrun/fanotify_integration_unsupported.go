@@ -32,8 +32,8 @@ type fanotifyStatsStub struct {
 	IgnoreMarkErrors uint64
 }
 
-func (s *fanotifySession) stop() (map[string][32]byte, map[string][32]byte, fanotifyStatsStub) {
-	return nil, nil, fanotifyStatsStub{}
+func (s *fanotifySession) stop() (map[string][32]byte, map[string][32]byte, map[string]bool, fanotifyStatsStub) {
+	return nil, nil, nil, fanotifyStatsStub{}
 }
 
 // setBuildPgid is a no-op on non-Linux (no fanotify session exists).

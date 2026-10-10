@@ -1620,6 +1620,12 @@ type CommandRun struct {
 	// hashed at close, independent of the lossy eBPF write-tap. TraceOutputs
 	// emits these as products with zero-drop content.
 	fanotifyProductDigests map[string][32]byte
+	// fanotifyUnresolvedProducts holds written paths whose close-write
+	// digest no longer describes the file at harvest (a later write was not
+	// hashed, or the file changed after its last hash). TraceOutputs emits
+	// them WITHOUT a digest so the product attestor hashes the surviving
+	// bytes, instead of signing an earlier version's digest (#12244).
+	fanotifyUnresolvedProducts map[string]bool
 	// fsVerityState holds opportunistic fs-verity sealing state.
 	// Probed at trace start; per-product seal calls during finalize
 	// consult Available to skip the ioctl on unsupported FS.
@@ -2194,6 +2200,13 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			Digest: map[string]string{"sha256": fmt.Sprintf("%x", raw[:])},
 			Source: "fanotify-close-write",
 		}
+	}
+	// A written file whose close-write digest went stale carries NO digest,
+	// overriding the write-tap and survivor entries too: the product attestor
+	// then hashes the bytes that survive, so the claim binds to the file as
+	// it is at the end, never to an intermediate version.
+	for path := range rc.fanotifyUnresolvedProducts {
+		out[path] = attestation.CaptureEntry{Digest: nil, Source: "fanotify-close-write-unresolved"}
 	}
 
 	return out
@@ -2797,7 +2810,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.ebpfConsumer = nil
 		}
 		if r.fanotifySession != nil {
-			_, _, _ = r.fanotifySession.stop()
+			_, _, _, _ = r.fanotifySession.stop()
 			r.fanotifySession = nil
 		}
 		return err
@@ -2844,7 +2857,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// Drain + merge fanotify digests (if enabled). Done BEFORE
 		// summary build so Diagnostics see the merged count.
 		if r.fanotifySession != nil {
-			fanDigests, fanCloseWrite, fanStats := r.fanotifySession.stop()
+			fanDigests, fanCloseWrite, fanUnresolved, fanStats := r.fanotifySession.stop()
 			r.fanotifySession = nil
 			merged, only, writeOpenClaimed := mergeFanotifyDigests(r.Processes, fanDigests)
 			r.fanotifyDigestsMerged = uint64(merged)
@@ -2855,6 +2868,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			// captured without the lossy eBPF write-tap. TraceOutputs emits
 			// these as products.
 			r.fanotifyProductDigests = fanCloseWrite
+			r.fanotifyUnresolvedProducts = fanUnresolved
 			r.fanotifyEventsHashed = fanStats.EventsHashed
 			r.fanotifyTimeouts = fanStats.HandlerTimeouts
 			r.fanotifyQueueOverflows = fanStats.QueueOverflows

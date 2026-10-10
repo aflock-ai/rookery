@@ -144,17 +144,27 @@ func maybeStartFanotify(workingDir string, skipHash func(string) bool) (*fanotif
 
 // stop drains the handler and harvests its digests. Safe to call on
 // nil session (the typical disabled case).
-func (s *fanotifySession) stop() (openDigests map[string][32]byte, closeWriteDigests map[string][32]byte, stats fanotify.Stats) {
+//
+// The harvest comes AFTER the handler goroutine and its workers have
+// finished (Run drains what the kernel had queued, and its workers finish
+// every dispatched event before it returns) and after the fanotify fd is
+// closed, because confirming the close-write digests re-reads the files.
+// Harvesting first raced the build's final close-writes and could ship an
+// earlier close-write digest as the final product (#12244).
+//
+// closeWriteUnresolved names written files whose event-time digest does not
+// match their bytes now; the caller hashes them at attestation time.
+func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]byte, closeWriteUnresolved map[string]bool, stats fanotify.Stats) {
 	if s == nil {
-		return nil, nil, fanotify.Stats{}
+		return nil, nil, nil, fanotify.Stats{}
 	}
 	s.cancel()
-	openDigests = s.h.Digests()
-	closeWriteDigests = s.h.CloseWriteDigests()
-	stats = s.h.GetStats()
-	_ = s.h.Close()
 	s.wg.Wait()
-	return openDigests, closeWriteDigests, stats
+	_ = s.h.Close()
+	openDigests = s.h.Digests()
+	closeWriteDigests, closeWriteUnresolved = s.h.FinalCloseWriteDigests()
+	stats = s.h.GetStats()
+	return openDigests, closeWriteDigests, closeWriteUnresolved, stats
 }
 
 // mergeFanotifyDigests folds fanotify-captured (path → SHA-256) into

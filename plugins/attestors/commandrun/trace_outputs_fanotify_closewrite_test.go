@@ -9,9 +9,12 @@
 package commandrun
 
 import (
+	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"testing"
+
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 )
 
 // TestTraceOutputs_FanotifyCloseWriteIsAuthoritativeProduct verifies that
@@ -42,5 +45,35 @@ func TestTraceOutputs_FanotifyCloseWriteIsAuthoritativeProduct(t *testing.T) {
 	got := entry.Digest["sha256"]
 	if got != wantHex {
 		t.Fatalf("close-write product digest = %q, want %q (final content hash)", got, wantHex)
+	}
+}
+
+// TestTraceOutputs_UnresolvedCloseWriteCarriesNoDigest: a written file whose
+// close-write digest went stale (#12244) must reach the product attestor with
+// NO digest, overriding the write-tap entry as well, so the surviving bytes
+// are hashed. Emitting any captured digest here would bind the product to an
+// intermediate version of the file.
+func TestTraceOutputs_UnresolvedCloseWriteCarriesNoDigest(t *testing.T) {
+	const p = "/work/lib.a"
+	header := sha256.Sum256([]byte("!<arch>\n"))
+	rc := &CommandRun{
+		traceeWorkdir:              "/work",
+		fanotifyUnresolvedProducts: map[string]bool{p: true},
+		Processes: []ProcessInfo{{
+			WrittenDigests: map[string]cryptoutil.DigestSet{
+				p: {cryptoutil.DigestValue{Hash: crypto.SHA256}: hex.EncodeToString(header[:])},
+			},
+		}},
+	}
+
+	entry, ok := rc.TraceOutputs()[p]
+	if !ok {
+		t.Fatalf("unresolved written file dropped from the product set")
+	}
+	if entry.Digest != nil {
+		t.Fatalf("unresolved written file carries digest %v; want nil so its final bytes are hashed", entry.Digest)
+	}
+	if entry.Source != "fanotify-close-write-unresolved" {
+		t.Fatalf("source = %q", entry.Source)
 	}
 }

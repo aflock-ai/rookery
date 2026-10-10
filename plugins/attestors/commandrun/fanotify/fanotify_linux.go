@@ -489,6 +489,7 @@ func (h *Handler) Run(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
+			h.drainQueued(buf, work)
 			return nil
 		default:
 		}
@@ -519,6 +520,36 @@ func (h *Handler) Run(ctx context.Context) error {
 		// Parse + dispatch events to worker pool. Reader stays fast;
 		// workers do the hashing in parallel.
 		h.processBatchToWorkers(buf[:n], work)
+	}
+}
+
+// drainBudget bounds drainQueued.
+const drainBudget = time.Second
+
+// drainQueued dispatches events the kernel had already queued when the run
+// was cancelled. Cancellation comes after the wrapped build exited, so its
+// last FAN_CLOSE_WRITE notifications are sitting in the queue. Bounded
+// because the marks are host-global and the queue may never go quiet; the
+// digests are confirmed against the files at harvest whatever this misses.
+func (h *Handler) drainQueued(buf []byte, work chan<- unix.FanotifyEventMetadata) {
+	deadline := time.Now().Add(drainBudget)
+	pollFds := []unix.PollFd{{Fd: int32(h.fd), Events: unix.POLLIN}}
+	for time.Now().Before(deadline) {
+		n, err := unix.Poll(pollFds, 0)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil || n == 0 || pollFds[0].Revents&unix.POLLIN == 0 {
+			return
+		}
+		m, err := unix.Read(h.fd, buf)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return
+		}
+		h.processBatchToWorkers(buf[:m], work)
 	}
 }
 
@@ -917,17 +948,67 @@ func (h *Handler) Digests() map[string][32]byte {
 	return out
 }
 
-// CloseWriteDigests returns a snapshot of paths → SHA-256 of their FINAL
-// written content, captured at FAN_CLOSE_WRITE. These are PRODUCTS (outputs
-// the tracee wrote and closed), distinct from Digests() (open-time reads).
+// CloseWriteDigests returns the confirmed half of FinalCloseWriteDigests.
 func (h *Handler) CloseWriteDigests() map[string][32]byte {
+	d, _ := h.FinalCloseWriteDigests()
+	return d
+}
+
+// FinalCloseWriteDigests returns paths → SHA-256 of their FINAL written
+// content, captured at FAN_CLOSE_WRITE. These are PRODUCTS (outputs the
+// tracee wrote and closed), distinct from Digests() (open-time reads).
+//
+// A cached digest is only the content at the last close-write the handler
+// managed to hash. A later write whose close-write was skipped (sender
+// exited before the event was read, so its process group cannot be proven),
+// failed to hash, or was never read leaves it describing earlier bytes
+// (#12244). Neither the sender's pid nor the file's stat proves otherwise: a
+// pid number is reused, and a same-size rewrite within one timestamp tick
+// keeps every stat field. So each digest is confirmed by re-hashing the
+// file: it is returned only when the bytes there now hash to it, and every
+// other cached path comes back in unresolved, for the caller to hash at
+// attestation time.
+//
+// The re-hash opens each file, which on a live handler raises a permission
+// event nobody will answer. While the fanotify fd is open nothing is
+// confirmed: every path is returned unresolved.
+func (h *Handler) FinalCloseWriteDigests() (confirmed map[string][32]byte, unresolved map[string]bool) {
 	h.digestMu.Lock()
-	defer h.digestMu.Unlock()
-	out := make(map[string][32]byte, len(h.closeWriteDigests))
+	cached := make(map[string][32]byte, len(h.closeWriteDigests))
 	for k, v := range h.closeWriteDigests {
-		out[k] = v
+		cached[k] = v
 	}
-	return out
+	h.digestMu.Unlock()
+
+	live := h.fd > 0 && !h.closed.Load()
+	confirmed = make(map[string][32]byte, len(cached))
+	unresolved = make(map[string]bool)
+	for path, d := range cached {
+		if !live {
+			if now, ok := hashRegularFile(path); ok && now == d {
+				confirmed[path] = d
+				continue
+			}
+		}
+		unresolved[path] = true
+	}
+	return confirmed, unresolved
+}
+
+// hashRegularFile hashes the regular file at path, never following a final
+// symlink and never blocking on a FIFO. ok is false if it cannot.
+func hashRegularFile(path string) (digest [32]byte, ok bool) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return digest, false
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return digest, false
+	}
+	digest, _, err = hashFD(fd)
+	return digest, err == nil
 }
 
 // GetStats returns a snapshot of operational counters.
