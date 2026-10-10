@@ -1382,7 +1382,9 @@ type DarwinTraceDiagnostics struct {
 	// machine-wide and every other sandboxed process on the Mac narrates its
 	// own traffic, so this pile is normally large and is normally other
 	// people's connections — which is exactly why they must not be counted as
-	// this build's egress.
+	// this build's egress. A run whose profile asked for no network reports
+	// (networkObserved false) puts EVERY network report here: its own
+	// processes cannot emit one, so all of them are some other sandbox's.
 	NetworkReportsUnattributed uint64 `json:"networkReportsUnattributed,omitempty"`
 
 	// NetworkReportsUnprovenOwnership counts network reports whose OWNERSHIP

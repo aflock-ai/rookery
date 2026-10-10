@@ -32,6 +32,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -342,6 +343,8 @@ func (rc *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) (
 		facts:    snap.facts,
 		digests:  snap.digests,
 		swept:    snap.unobserved,
+		// The profile the build actually ran under, not the package default.
+		networkUnreported: !strings.Contains(sess.profileForRun(), networkReportRule),
 	}
 	diag := &DarwinTraceDiagnostics{
 		ExecDigestBinding: execDigestBindingCollectorOpen,
@@ -1402,6 +1405,13 @@ type darwinTreeInput struct {
 	canaries map[int]bool
 	facts    map[int]procFacts
 	digests  map[pinID]cryptoutil.DigestSet
+	// networkUnreported is set when the profile this build ran under did NOT
+	// ask for network reports. Nothing in the build's tree can then produce
+	// one: a sandboxed process cannot apply a nested profile (sandbox_apply
+	// is refused, which is also what the readiness canary relies on), so
+	// every network report in the stream belongs to some other sandbox on the
+	// host. See buildDarwinTree.
+	networkUnreported bool
 	// swept are the descendants the exit sweep found that never reported.
 	// They account for forks whose child produced no report of its own.
 	swept map[int]procFacts
@@ -1460,6 +1470,23 @@ func buildDarwinTree(in darwinTreeInput, diag *DarwinTraceDiagnostics) []Process
 		// retired — is somebody else's, and it takes the unproven-ownership
 		// path, which records the egress rather than hiding it. Over-inclusion
 		// there fails toward NON-hermetic, the safe direction.
+		// With no network rule in the build's profile, the unproven-ownership
+		// path below has nothing to protect. That path attributes a network
+		// report from a pid whose facts vanished to the root, because the pid
+		// MIGHT be a short-lived child of this build. Here it cannot be: the
+		// build's processes emit no network reports at all. What arrives is
+		// another sandbox's traffic, most often a concurrent session's network
+		// canary that exited and was reaped before this session polled it.
+		// Without this check, a run on a busy host signed 7 such "connections"
+		// that its own build never made (#12212).
+		// Dropping them cannot make an unwatched build read as hermetic:
+		// networkObserved is false in this mode, so the verdict is withheld.
+		if in.networkUnreported && isNetworkOp(ev.op) {
+			if !ev.canary {
+				diag.NetworkReportsUnattributed++
+			}
+			continue
+		}
 		if isNetworkOp(ev.op) && ev.canary {
 			// PROVEN to be one of our own probes when it arrived (the pid was
 			// registered AND still held the incarnation we registered), so it
