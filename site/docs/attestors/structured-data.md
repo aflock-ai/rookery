@@ -5,7 +5,9 @@ sidebar_position: 41
 
 # `structured-data` attestor
 
-Generic JSON-ingestion attestor: reads a recipe-pointed JSON product, canonicalizes it (RFC 8785 JCS) for a stable digest, selects in-toto subjects with an RFC 9535 JSONPath subset, and emits a signed envelope keyed on those subjects.
+Generic JSON-ingestion attestor: reads a JSON file **the wrapped command produced**, canonicalizes it (RFC 8785 JCS) for a stable digest, selects in-toto subjects with an RFC 9535 JSONPath subset, and emits a signed envelope keyed on those subjects.
+
+It is not a general import for JSON you already hold. It signs bytes cilock watched a command write during the run, so the signature says who ran that command and what it wrote, not who originally produced the data. See [What the signature proves](#what-the-signature-proves).
 
 | | |
 |---|---|
@@ -35,17 +37,25 @@ The `Predicate` struct defines the signed payload:
 
 When you have JSON evidence from a source that doesn't have a dedicated attestor (Kratos admin-API responses, Splunk saved-search results, Snyk project exports, custom compliance API outputs) and shipping a bespoke attestor would be overkill. The combination of JCS canonicalization plus JSONPath subject selection lets policy join across attestations on stable identity values rather than file hashes.
 
+Use it to **recapture**: run the command that fetches or produces the JSON under `cilock run`, so the attestation records that run. If the source has a dedicated attestor (for example [`sarif`](./sarif.mdx) or [`sbom`](./sbom.mdx)), prefer that: it understands the format instead of treating it as opaque JSON.
+
+## What the signature proves
+
+- **Proves:** the run's signer observed the wrapped command write this file, the file's JCS-canonical bytes hash to `dataDigest`, and the selected identity values are exactly the listed subjects. The source file is re-digested before it is read, so a file swapped mid-run is refused.
+- **Does not prove:** that the data is true, complete, or came from the system it claims to describe. The signer is whoever ran `cilock`, not the upstream API or tool. If the upstream source signs its own output, keep and verify that signature separately; this attestor does not carry it forward.
+- **Does not cover** a file that existed before the run. A `--attestor-structured-data-data-file` that is not a product of this run is refused with `configured data-file "<path>" not in product list`. Copying a pre-existing file inside the run makes it a product, but then the attestation records only the copy, not the file's earlier history.
+
 ## Flags
 
-Configuration is supplied via package-level `With*` ConfigOptions (typically wired by a recipe):
+Each option is a `cilock run` flag (listed under `cilock run --help-advanced`) and a package-level `With*` ConfigOption for recipes and embedders:
 
-| Option | Required | Purpose |
-|---|---|---|
-| `WithDataFile(path)` | No | Explicit product path to attest over. If unset, the first product with a JSON MIME wins. |
-| `WithSubjectQuery(jsonpath)` | **Yes** | RFC 9535 JSONPath expression selecting subject identity values. `Attest` errors if empty. |
-| `WithSubjectPrefix(prefix)` | No | String prepended to each subject key. |
-| `WithDataType(label)` | No | Recipe-defined label written into `dataType`. |
-| `WithEmbedData(bool)` | No | When true, include the canonical bytes in `predicate.data`. Default false — only the digest is recorded. |
+| Flag | Option | Required | Purpose |
+|---|---|---|---|
+| `--attestor-structured-data-data-file` | `WithDataFile(path)` | No | Product path to attest over. It must be a product of this run. If unset, the first product with a JSON MIME type wins. |
+| `--attestor-structured-data-subject-query` | `WithSubjectQuery(jsonpath)` | **Yes** | RFC 9535 JSONPath expression selecting subject identity values. `Attest` errors if empty. |
+| `--attestor-structured-data-subject-prefix` | `WithSubjectPrefix(prefix)` | No | String prepended to each subject key. |
+| `--attestor-structured-data-data-type` | `WithDataType(label)` | No | Free-form label written into `dataType`. |
+| `--attestor-structured-data-embed-data` | `WithEmbedData(bool)` | No | When true, include the canonical bytes in `predicate.data`. Default false, so only the digest is recorded. |
 
 ## Output shape
 
@@ -68,6 +78,7 @@ Configuration is supplied via package-level `With*` ConfigOptions (typically wir
 
 ## Gotchas
 
+- **Products only.** `resolveDataFile` looks only at this run's products: an explicit data file that is not one is refused, and without one the first JSON product is used. With several JSON products, name the one you mean.
 - **JSON only.** `resolveDataFile` matches products by `strings.Contains(p.MimeType, "json")`. YAML, XML, and plain-text products are not picked up — pre-convert to JSON in the recipe.
 - **Subject identity is the path's *value*, not the path.** Subjects are keyed `subjectPrefix + stringifyIdentity(value)` with `digest = sha256(identity-string)`. This matches the convention shared with `prowler`, `aws-config`, `asff`, and `steampipe` so cross-attestation graph joins work.
 - **Only scalar matches become subjects.** Strings, JSON numbers (whole numbers render as integers, never scientific notation), and booleans (`"true"`/`"false"`) are kept. Maps, arrays, and nulls are logged at debug and dropped.
@@ -78,7 +89,21 @@ Configuration is supplied via package-level `With*` ConfigOptions (typically wir
 
 ## CLI example
 
-See the constraint summary + reproduction recipe at [https://github.com/aflock-ai/attestor-compliance-examples/tree/main/32-structured-data](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/32-structured-data). This attestor is currently blocked or doc-only — the linked example explains why and shows the recipe to validate once the constraint is removed.
+Fetch the data inside the run so the file is one of its products, then select subjects from it. Offline, with a local signing key:
+
+```bash
+cilock run --step kratos-identities --platform-url "" -k key.pem \
+  -a structured-data \
+  --attestor-structured-data-subject-query '$.identities[*].id' \
+  --attestor-structured-data-subject-prefix 'kratos:identity:' \
+  --attestor-structured-data-data-type 'kratos.identities.v1' \
+  -o identities.att.json \
+  -- sh -c 'curl -fsS "$KRATOS_ADMIN/admin/identities" | jq "{identities: .}" > identities.json'
+```
+
+The structured-data envelope is exported on its own, beside the collection, as `identities.att.json-structured-data.json`. Its subjects are `kratos:identity:<id>` for each id the query selects. Drop `--platform-url ""` and `-k` to sign keylessly through the platform instead.
+
+This was run with the released cilock 4.6.2: a two-identity file produced two `kratos:identity:` subjects and a `dataDigest` over the canonical bytes, and the same flags pointed at a file created before the run were refused with `configured data-file "identities.json" not in product list`.
 
 ## See also
 
