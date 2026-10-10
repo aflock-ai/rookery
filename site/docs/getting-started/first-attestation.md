@@ -62,7 +62,7 @@ cilock run \
 | Flag | Short | What it does |
 |---|---|---|
 | `--step` | `-s` | Names the step in the supply-chain lifecycle. Required, the policy verifier matches collections by step name. |
-| `--signer-file-key-path` | `-k` | Path to a local PEM private key. For keyless Sigstore signing in CI, use `--signer-fulcio-url`, `--signer-fulcio-oidc-issuer`, etc. (see [signing and identity](../concepts/signing-and-identity)). |
+| `--signer-file-key-path` | `-k` | Path to a local PEM private key, for this offline tutorial. Outside it, drop the key and `--platform-url ""`: with no signer flags, `cilock run` signs keyless through the TestifySec Platform (see [Choose a signer](../guides/choose-a-signer#fulcio-specifics)). |
 | `--outfile` | `-o` | Where to write the signed envelope. Omit to write to stdout. |
 | `--platform-url ""` | | Opts out of the hosted platform for this local tutorial. This keeps the command fully offline even if you previously ran `cilock login`. |
 | `--workingdir` | `-d` | Directory the wrapped command runs in. Defaults to the current directory. |

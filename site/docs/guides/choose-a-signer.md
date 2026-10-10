@@ -11,8 +11,10 @@ CI/lock supports nine signer providers. This guide is the decision tree, pick th
 
 | Environment | Pick this | Ships in default binary? |
 |---|---|---|
-| Hosted CI with OIDC (GitHub Actions, GitLab.com, Buildkite, CircleCI; see [per CI platform](#keyless-signing-per-ci-platform)) | **`fulcio`** (Sigstore keyless) | ✅ default |
-| Local dev / smoke tests / CI without OIDC | **`file`** | ✅ default |
+| Hosted CI with OIDC (GitHub Actions, GitLab.com, Buildkite, CircleCI; see [per CI platform](#keyless-signing-per-ci-platform)) | **`fulcio`** keyless through the TestifySec Platform: no signer flags ([Fulcio specifics](#fulcio-specifics)) | ✅ default |
+| Developer workstation | **`fulcio`** keyless through the TestifySec Platform, as an enrolled agent (`cilock enroll agent`) or as you (`cilock login`) | ✅ default |
+| Public Sigstore or your own Fulcio instead of the platform | **`fulcio`** with the [complete alternative flag set](#public-sigstore-alternative) | ✅ default |
+| Offline scratch work / no identity available | **`file`**, with `--platform-url ""` (alternative; not for production releases) | ✅ default |
 | Internal CI/lock development | **`debug-signer`** | builder opt-in |
 | Workloads inside a SPIFFE/SPIRE service mesh | **`spiffe`** | builder opt-in |
 | AWS-native, want an HSM-backed identity | **`kms/aws`** | builder opt-in |
