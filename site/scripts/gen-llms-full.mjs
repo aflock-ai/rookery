@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// gen-llms-full.mjs — postbuild hook that assembles /llms-full.txt from the docs
+// gen-llms-full.mjs — a build step that assembles /llms-full.txt from the docs
 // sources, following the llmstxt.org convention (title, summary, then the full
 // content of each doc under a source header).
 //
 // Why postbuild and not static/: static/ is copied verbatim into build/ DURING
 // `docusaurus build`, so a file written to static/ after the build has already
-// been copied would be missed. Writing directly into build/ in the `postbuild`
-// npm hook — the same contract strip-build-nul.mjs uses — guarantees the file
+// been copied would be missed. Writing directly into build/ as a step of the
+// build command (package.json "build", after strip-build-nul.mjs; not an npm
+// postbuild hook, which pnpm skips) guarantees the file
 // lands at the site root (/llms-full.txt) on every regen, including the
 // cilock.dev deploy. build/ is gitignored and regenerated, so this cannot drift.
 //
