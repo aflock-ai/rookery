@@ -10,11 +10,14 @@ sidebar_position: 2
 The CI/lock GitHub Action wraps a command (or another GitHub Action) and produces signed attestations. It downloads its own variant of the `cilock` binary at runtime from the cilock-action releases.
 
 ```yaml
-- uses: aflock-ai/cilock-action@v1.0.4   # pin to an exact tag or commit SHA
+- uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: build
     command: "go build -o myapp ./cmd/myapp"
+    platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
 ```
+
+**Name the destination.** With `enable-archivista` at its default (`true`), the action signs through the Fulcio derived from `platform-url` and uploads the evidence to that platform's Archivista. If you omit `platform-url`, both default to the hosted platform, `https://platform.testifysec.com`. Set it explicitly to the origin your administrator approved for this repository: the hosted platform, or your private or self-hosted deployment, with the tenant and product already set up there. See the [GitHub Actions tutorial](../tutorials/github-actions-pipeline) for a preflight step that refuses to run without it.
 
 **Latest release:** [`v1.0.4`](https://github.com/aflock-ai/cilock-action/releases/tag/v1.0.4) — bundles a CI/lock built from rookery `main` with `govulncheck`, `inclusion-proof`, `secretscan`, `slsa`, and the [PR #153 atomic-rename trace fix](https://github.com/aflock-ai/rookery/pull/153). Pin to the exact tag (or commit SHA) — never a moving major-version ref.
 
@@ -24,14 +27,14 @@ CI/lock's policy language lets you declare relationships between attested steps.
 
 ```yaml
 # Step 1 — vendor
-- uses: aflock-ai/cilock-action@v1.0.4
+- uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: vendor-deps        # ← policy declares this step
     command: go mod vendor
     outfile: dist/vendor.attestation.json
 
 # Step 2 — build, references step 1 via artifactsFrom in your policy
-- uses: aflock-ai/cilock-action@v1.0.4
+- uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: app-build
     command: go build -mod=vendor -o app ./cmd/app
@@ -87,7 +90,7 @@ One of `command` or `action-ref` is required.
 
 | Input | Default | Description |
 |---|---|---|
-| `platform-url` | `https://platform.testifysec.com` | All service URLs are derived from this. Self-hosted customers override. |
+| `platform-url` | `https://platform.testifysec.com` | All service URLs are derived from this, including where evidence is uploaded. Set it explicitly to your administrator-approved origin; the default sends evidence to the hosted platform. |
 
 ### Archivista
 

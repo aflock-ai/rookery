@@ -18,13 +18,26 @@ The patterns below are taken from Cole's reference implementation at [github.com
 
 Both are post-product attestors, they run after the wrapped command finishes and inspect the products it produced. So **the trick is making sure the SBOM/SARIF file lands in the products glob.**
 
+Both attestors parse whatever matching file is in the step's products. Neither one checks which program wrote that file. What a step's evidence establishes depends on how the report got there:
+
+| Evidence | What it establishes | What it does not establish |
+|---|---|---|
+| `command-run/v0.2` | The argv and exit code of the process CI/lock started for this step. | Anything about programs that ran before the step or outside it. |
+| `product/v0.3` | The digest of each file the step produced. | Who or what wrote those bytes. |
+| `sbom` / `sarif` | The file parsed as an SBOM or SARIF document; its digest and contents, including the tool name the document *claims*. | That the named tool produced it. `tool.driver.name` is a field in the file, not an observation. |
+| The DSSE signature | The signer produced this collection at the recorded time. | The origin of a report the step copied in. |
+
+So a report counts as **observed scanner execution** only when the scanner itself is the command CI/lock wrapped in that step, and your policy checks that step's `command-run` argv. A report produced elsewhere and copied into a step is an **imported report**: the evidence shows it was present and well-formed when it was collected, nothing more. If you need execution provenance for an imported report, require independently verifiable provenance from the system that produced it (its own signed attestation), not just the copy.
+
+The snippets below show only the inputs that matter for each pattern. In a real workflow, also set `platform-url` to your administrator-approved origin on every step, as the [GitHub Actions tutorial](./github-actions-pipeline) does. Without it, cilock-action signs and uploads to the hosted platform by default.
+
 ## Pattern 1: SBOM from a Go build with syft
 
 Use two CI/lock steps — build then SBOM — so each tool's argv lands in its own `command-run/v0.2` attestation, and the SBOM step's `material/v0.3` Merkle root captures the build artifact as input to the SBOM:
 
 ```yaml
 - name: build
-  uses: aflock-ai/cilock-action@v1.0.4
+  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   env:
     CGO_ENABLED: "0"
   with:
@@ -34,7 +47,7 @@ Use two CI/lock steps — build then SBOM — so each tool's argv lands in its o
     cilock-args: --attestor-product-include-glob "bin/*"
 
 - name: sbom
-  uses: aflock-ai/cilock-action@v1.0.4
+  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: sbom
     command: syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json
@@ -56,7 +69,7 @@ Same shape, different attestor. The trick is letting the SAST tool fail without 
 
 ```yaml
 - name: sast
-  uses: aflock-ai/cilock-action@v1.0.4
+  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: sast
     command: gosec -no-fail -fmt=sarif -out=gosec-results.sarif ./...
@@ -72,7 +85,7 @@ Adapting for other SAST tools — each has a comparable "don't fail on findings"
 |---|---|
 | **gosec** | `gosec -no-fail -fmt=sarif -out=results.sarif ./...` |
 | **Semgrep** | `semgrep --config p/security-audit --sarif --output=results.sarif .` |
-| **CodeQL** | Run `github/codeql-action/analyze` outside CI/lock first (it writes `results.sarif`); then a separate `cilock run --step codeql -- sh -c 'cat results.sarif > codeql.sarif'` captures the SARIF as a product. Yes the `sh -c` is a workaround — file [an action FR upstream](https://github.com/github/codeql-action) for native CI/lock support. |
+| **CodeQL** | Wrap the CodeQL CLI so the analysis is the observed command: one step runs `codeql database create codeql-db --language=go`, and a second runs `codeql database analyze codeql-db --format=sarif-latest --output=codeql.sarif` (add your query suite). Do **not** capture a report that `github/codeql-action/analyze` already wrote outside CI/lock and present it as a scan: that evidence shows only that an imported file was collected (see the table above). |
 | **Trivy fs** | `trivy fs --format sarif --output results.sarif .` |
 | **Checkov** | `checkov -d . -s -o sarif --output-file-path .` (writes `results_sarif.sarif`; `-s` is the soft-fail flag) |
 
@@ -82,7 +95,7 @@ For OCI images, generate the SBOM from the saved image tarball alongside the bui
 
 ```yaml
 - name: docker-build
-  uses: aflock-ai/cilock-action@v1.0.4
+  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: docker-build
     command: docker buildx build --metadata-file docker-metadata.json -t myapp:test -o type=docker,dest=image.tar .
@@ -90,7 +103,7 @@ For OCI images, generate the SBOM from the saved image tarball alongside the bui
     cilock-args: --attestor-product-include-glob "{docker-metadata.json,image.tar}"
 
 - name: docker-sbom
-  uses: aflock-ai/cilock-action@v1.0.4
+  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: docker-sbom
     command: syft image.tar -o cyclonedx-json=image-bom.cdx.json
@@ -131,9 +144,11 @@ The whole point is making absence a build-blocker. A policy fragment that requir
 
 If the build step ran but the SBOM file wasn't produced (or wasn't captured by the product glob), there's no `sbom` attestation in the collection and `cilock verify` fails the step.
 
+Requiring the attestation types proves presence, not origin. To require that the `sast` step's report came from the scanner running in that step, add a Rego rule on its `command-run` attestation that checks the argv (for example, that `input.cmd[0]` is the scanner you expect), so a step that merely copied a report in does not satisfy the policy.
+
 ## A subtle but important distinction
 
-`sarif` proves a SAST tool **ran** and captures its findings. It does not prove the tool **passed** with zero findings. To enforce "no high-severity findings," combine the SARIF attestor with an OPA Rego rule:
+On its own, `sarif` shows that a well-formed SARIF report was among the step's products, and it captures that report's findings. It shows a SAST tool **ran** only when the scanner was the step's wrapped command and your policy checks that step's `command-run` argv; for an imported report, see [what each attestation establishes](#what-each-attestor-does). Either way, it does not prove the tool **passed** with zero findings. To enforce "no high-severity findings," combine the SARIF attestor with an OPA Rego rule:
 
 ```rego
 package sast.results
