@@ -114,7 +114,7 @@ By default, `secretscan` records findings as evidence but does not fail the buil
 
 ```bash
 cilock run --step build \
-  --attestations "environment git github secretscan" \
+  --attestations environment,git,github,secretscan \
   --attestor-secretscan-fail-on-detection \
   -- make build
 ```
@@ -179,7 +179,7 @@ Trace overhead measured by Cole on an `npm install` workload: roughly **36% (5.1
 
 ```bash
 cilock run --step build --trace \
-  --attestations "environment git github" \
+  --attestations environment,git,github \
   -- npm install
 ```
 

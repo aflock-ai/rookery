@@ -102,7 +102,7 @@ The `policyverify` attestor is a *verify-type* attestor; it does not run in `cil
 
 ```bash
 cilock run --step promote-verify \
-  --attestations "environment git github" \
+  --attestations environment,git,github \
   --signer-fulcio-token "$OIDC" \
   -o promote-verify.attestation.json \
   -- cilock verify \
