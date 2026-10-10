@@ -56,8 +56,20 @@ function Player({
       });
     });
 
+    // asciinema-player's elapsed/remaining timer is a focusable role="textbox"
+    // with no accessible name. It mounts once the recording loads, so name it
+    // whenever the player's DOM changes.
+    const root = ref.current;
+    const nameTimer = () =>
+      root?.querySelectorAll('.ap-timer:not([aria-label])').forEach((el) =>
+        el.setAttribute('aria-label', 'Playback time, elapsed and remaining'),
+      );
+    const observer = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(nameTimer);
+    if (root) observer?.observe(root, {childList: true, subtree: true});
+
     return () => {
       disposed = true;
+      observer?.disconnect();
       player?.dispose();
     };
     // `expanded` is a dependency on purpose: asciinema-player computes its font

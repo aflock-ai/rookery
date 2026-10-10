@@ -48,7 +48,7 @@ function InstallCmd(): React.ReactElement {
 
 function FromWitnessInner(): React.ReactElement {
   return (
-    <div className={dl.wrap}>
+    <main className={dl.wrap}>
       <Heading as="h1" className={dl.title}>
         From the team that built Witness.
       </Heading>
@@ -141,7 +141,7 @@ function FromWitnessInner(): React.ReactElement {
       <p className={styles.optics}>
         Witness is an open-source project within in-toto. CI/lock adds TestifySec’s enterprise attestation tooling. See the Witness compatibility guide before migrating.
       </p>
-    </div>
+    </main>
   );
 }
 

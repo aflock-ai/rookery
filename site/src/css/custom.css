@@ -67,3 +67,26 @@
   background: var(--ifm-color-primary);
   text-decoration: none;
 }
+
+/* ── Reflow floor for the custom pages (#11965) ─────────────────────────────
+   A <pre> keeps each line whole, so its min-content width is its longest line.
+   Two layouts then let that width set the page's:
+   1. Docusaurus's .main-wrapper is a column flexbox, and a page container
+      centred with `margin: 0 auto` is sized to fit-content, which never drops
+      below its min-content. /download/ grew to 960px and /from-witness/ to
+      597px on a 320-390px phone.
+   2. A grid track of `1fr` is minmax(auto, 1fr): the server-rendered home hero
+      grew to its terminal <pre>, 752px at 320px.
+   The page container takes the viewport's width, and a <pre> contributes no
+   intrinsic width, so it fills its column and scrolls its own long lines.
+   :where() keeps the specificity at zero so any page's own rule still wins.
+   Checked by `npm run check:layout` (scripts/check-layout.mjs). */
+:where(.main-wrapper > *) {
+  width: 100%;
+  min-width: 0;
+}
+
+:where(.main-wrapper pre) {
+  contain: inline-size;
+  max-width: 100%;
+}

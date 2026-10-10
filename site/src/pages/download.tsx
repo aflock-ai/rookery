@@ -318,7 +318,7 @@ function DownloadInner(): React.ReactElement {
   const dlBase = ver ? `/dl/${ver.version}` : '/dl';
 
   return (
-    <div className={styles.wrap}>
+    <main className={styles.wrap}>
       <Heading as="h1" className={styles.title}>
         Download CI/lock
       </Heading>
@@ -632,7 +632,7 @@ function DownloadInner(): React.ReactElement {
           <span className={styles.dot} /> Live manifest · updated {manifest.updated}
         </p>
       )}
-    </div>
+    </main>
   );
 }
 
