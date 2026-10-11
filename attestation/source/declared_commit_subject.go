@@ -160,9 +160,9 @@ func matchSignedExternalSubjects(payload []byte, subjectDigests []string, opts P
 func MatchExternalSubjects(payload []byte, subjectDigests []string, predicateType, commitSubject string) error {
 	opts := PredicateSearchOptions{}
 	if commitSubject != "" {
-		opts.CommitSubjects = map[string][]string{predicateType: {commitSubject}}
-		if alt := attestation.LegacyAlternate(predicateType); alt != "" {
-			opts.CommitSubjects[alt] = []string{commitSubject}
+		opts.CommitSubjects = map[string][]string{}
+		for _, spelling := range attestation.EquivalentTypes(predicateType) {
+			opts.CommitSubjects[spelling] = []string{commitSubject}
 		}
 	}
 	return matchSignedExternalSubjects(payload, subjectDigests, opts)

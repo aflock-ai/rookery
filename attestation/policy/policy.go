@@ -1009,7 +1009,12 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 			// input is the raw attestor JSON (backward compat). Built BEFORE
 			// the search: its inputs (resultsByStep + externalResults) cannot
 			// change while this step's candidates are fetched.
-			stepCtx := buildStepRegoContext(step, regoContextResults(step, resultsByStep, override, used), externalResults)
+			stepCtx, ambiguous := buildStepRegoContextChecked(step, regoContextResults(step, resultsByStep, override, used), externalResults)
+			if ambiguous != nil {
+				// Refuse rather than evaluate a context that hides a body
+				// (#11397): failing closed here is the only safe answer.
+				return nil, nil, ambiguous
+			}
 			// Gate verdicts replay across fixed-point rounds while this step's
 			// context is unchanged (gateMemo); vo itself when no memo is set.
 			gateVO := vo.withStepGate(step.Name, stepCtx)

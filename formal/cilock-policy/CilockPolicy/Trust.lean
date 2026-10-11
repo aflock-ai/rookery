@@ -282,7 +282,7 @@ def tscOk (tsc : Option TsConstraint) (times : List Time) (now : Time) : Bool :=
       c.maxAge.all fun m => decide (e ≤ now + maxClockSkew) && decide (now - e ≤ m)
 
 /-! ## Functionary triage (`policy.go`)
-  -- cite: attestation/policy/policy.go:2174-2269 sha256:ca2b3ee27a663d31432e679d359ba069d4e8aede5fbb4325b5ff868fbdb0c141
+  -- cite: attestation/policy/policy.go:2179-2274 sha256:ca2b3ee27a663d31432e679d359ba069d4e8aede5fbb4325b5ff868fbdb0c141
   -- cite: attestation/policy/tsa_time.go:36-50 sha256:1fc88b3a0d1ac34db8a3f50cf1444e7b6d565790a3c3a2156bc805ac9c2dd9a5
 -/
 

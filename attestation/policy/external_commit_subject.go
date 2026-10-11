@@ -52,11 +52,7 @@ func externalCommitSubjects(externals map[string]ExternalAttestation) map[string
 // externalPredicateTypes is the type an external declares plus its legacy
 // alternate spelling, if any (e.g. SLSA provenance "v1.0" and "v1").
 func externalPredicateTypes(predicateType string) []string {
-	types := []string{predicateType}
-	if alt := attestation.LegacyAlternate(predicateType); alt != "" {
-		types = append(types, alt)
-	}
-	return types
+	return attestation.EquivalentTypes(predicateType)
 }
 
 // searchExternal searches one predicate type in every spelling. With no

@@ -20,8 +20,8 @@
   * The search is the whole evidence list; the source's own filtering can only
     drop candidates and is re-checked by VerifiedSource (`verified.go`).
   -- cite: attestation/policy/policy.go:670-763 sha256:1c0fa9d05d664e9dccb0ac5453619a38fb9f5776e8809caad447fbd8e67fad27
-  -- cite: attestation/policy/policy.go:1012 sha256:3c4ad285bf16007f3ad8d88adef106e95609d49f88b1c8358a1d292a39b17cde
-  -- cite: attestation/policy/policy.go:1154 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
+  -- cite: attestation/policy/policy.go:1012 sha256:62092955d6e52ac3eb770c12e61cbf2ee74df798b1d942dc364fb0df5d021b92
+  -- cite: attestation/policy/policy.go:1159 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
   -- cite: attestation/policy/policy.go:609-665 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
   -- cite: cilock/internal/policy/validate.go:497-500 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
   -- cite: attestation/policy/policy.go:502 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
@@ -125,7 +125,7 @@ def commitOk (o : Options) (c : Collection) : Bool :=
   | some k => !(gitHashes c).isEmpty && (gitHashes c).all fun h => lower h == lower k
 
 /-! ## Rego context and the gate (`step.go`)
-  -- cite: attestation/policy/step.go:645-1071 sha256:737e47aee5e7fd8f4251f588f6777d40f52912f8bd7cb1604e6b8e8363647700
+  -- cite: attestation/policy/step.go:639-1169 sha256:63bb42c58057a707a5e7f5f37a1b9884c948b1cef9f6f86d52590416161633df
 -/
 
 /-- What Rego sees besides the attestor: input.steps (dependency name ->
@@ -143,7 +143,7 @@ abbrev RegoExt := Nat → Collection → Bool
 /-- gateOneContext + gateBound: exact name, commit binding, a non-empty
     requirement list, every required type present, and EVERY attestor of that
     type passing its gate (no last-writer-wins, `step.go`).
-    -- cite: attestation/policy/step.go:943-1035 sha256:8520bea44bb8e0453489db239dde30984bb2f15b724f86002916bbdb298b2ee1
+    -- cite: attestation/policy/step.go:1046-1133 sha256:9b4d37e309319ba112a2d166c8a371cba03e274414e4f5edd3205f00ff568429
     -/
 def gate (rego : Rego) (o : Options) (s : Step) (ctx : Ctx) (c : Collection) : Bool :=
   c.name == s.name && commitOk o c && !s.atts.isEmpty &&
@@ -154,7 +154,7 @@ def gate (rego : Rego) (o : Options) (s : Step) (ctx : Ctx) (c : Collection) : B
 /-- Everything a candidate must satisfy before the gate: the search's name
     filter (`policy.go`), DSSE + the signed-subject guard
     (`verified.go`) and functionary triage.
-    -- cite: attestation/policy/policy.go:1323 sha256:48fc7d8f69112af5d78747179bd96e7fba9d32bda32b7bf300bb8db09e22a94f
+    -- cite: attestation/policy/policy.go:1328 sha256:48fc7d8f69112af5d78747179bd96e7fba9d32bda32b7bf300bb8db09e22a94f
     -- cite: attestation/source/verified.go:554-652 sha256:84d0dc156f758dce85275bd42c904677571fdf7d38d720764f265529b950e835
     -/
 def authorized (h : Hardening) (p : Policy) (o : Options) (s : Step) (e : Envelope) : Bool :=
@@ -189,9 +189,11 @@ def State.get (st : State) (n : String) : List Envelope := (st.lookup n).getD []
 
 /-- buildStepRegoContext (`step.go`): if every dependency has a passed
     collection, each dependency's collections; otherwise an empty map (Rego
-    still runs, `step.go`).
-    -- cite: attestation/policy/step.go:757-785 sha256:736a4b92255e9b790d8c3f61dd2a1bf887f81a1d160d0ea34e24cae1868ae0ad
-    -- cite: attestation/policy/step.go:765-772 sha256:fa97f4055ea2ac4963deae674ba78c917d80fe438481248c3e012bdfe9d44e53
+    still runs, `step.go`). Not modelled: a passed collection carrying
+    different bodies under two spellings of a renamed type makes the engine
+    refuse verification instead (#11397); the model has one spelling per type.
+    -- cite: attestation/policy/step.go:838-888 sha256:8b5b571b670d70d43402f01dfc104c9ba7af489fde115566088cf6216c10ba8e
+    -- cite: attestation/policy/step.go:871-888 sha256:7c0b8632150078cbaf00342300154a4ae6c5cbd446908551c4dc4ae33623eaec
     -/
 def stepsCtx (s : Step) (st : State) : List (String × List Collection) :=
   if s.attestationsFrom.all fun d => !(st.get d).isEmpty then
@@ -209,7 +211,7 @@ def extCtx (s : Step) (α : Assign) : List (String × Collection) :=
     read from the results accumulated so far, i.e. BEFORE pruning. The step
     loop cited below is the one #9860 turned into the round loop: its first
     round is this phase (`fix9813Loop` with `prev = none`).
-    -- cite: attestation/policy/policy.go:994-1149 sha256:e5695bc78bae9bf145b0785a3813c440afe983f60b80a539405e38abe3588bfc
+    -- cite: attestation/policy/policy.go:994-1154 sha256:a5592e2b596df9759d78477e326359a41041d28f40122d1cf53793c0e94100e7
     -/
 def phaseAsBuilt (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (α : Assign) : State :=
@@ -222,7 +224,7 @@ def phaseFrom (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List
   p.steps.map fun s => (s.name, passedFor rego h p o E s ⟨stepsCtx s prev, extCtx s α⟩)
 
 /-! ## Artifact chain (`policy.go`)
-  -- cite: attestation/policy/policy.go:2292-2728 sha256:cb53e3f3292a17600d2bf486d315b0306880c13b44ce7de4e4681c75e47793c0
+  -- cite: attestation/policy/policy.go:2297-2733 sha256:cb53e3f3292a17600d2bf486d315b0306880c13b44ce7de4e4681c75e47793c0
 -/
 
 /-- Digest size in bytes for recognized algorithms (hashNames, `digestset.go`).
@@ -256,7 +258,7 @@ def artifacts (c : Collection) : List (String × DigestSet) := c.products ++ c.m
 /-- compareArtifacts (`policy.go`): shared paths must be Equal; a
     material path the upstream never produced is SKIPPED; a non-empty material
     set needs at least one shared path.
-    -- cite: attestation/policy/policy.go:2685-2728 sha256:8158138dbef9f186b5755cd96dd3b766480dac8752e26865c207a9f3c58029d0
+    -- cite: attestation/policy/policy.go:2690-2733 sha256:8158138dbef9f186b5755cd96dd3b766480dac8752e26865c207a9f3c58029d0
     -/
 def compareOk (mats arts : List (String × DigestSet)) : Bool :=
   let shared := mats.filter fun m => (arts.lookup m.1).isSome
@@ -264,7 +266,7 @@ def compareOk (mats arts : List (String × DigestSet)) : Bool :=
 
 /-- One artifactsFrom edge from downstream `c` to upstream `u`
     (verifyCollectionArtifacts, `policy.go`).
-    -- cite: attestation/policy/policy.go:2573-2680 sha256:d65fbdb53f7349c6755adf6504f172b536360aead7db4b3102821201d5b6fc67
+    -- cite: attestation/policy/policy.go:2578-2685 sha256:d65fbdb53f7349c6755adf6504f172b536360aead7db4b3102821201d5b6fc67
     -/
 def edgeOk (o : Options) (c u : Collection) : Bool :=
   c.leavesOk && u.leavesOk && (!c.materials.isEmpty || c.inlineMaterials) &&
@@ -443,7 +445,7 @@ def prunePass (p : Policy) (o : Options) (st : State) : State :=
 def size (st : State) : Nat := (st.map (·.2.length)).sum
 
 /-- convergeArtifactPruning (`policy.go`): fuel = total passed + 1.
-  -- cite: attestation/policy/policy.go:2382-2393 sha256:8f50b83a85041e230acea69e5bb2f10c068a469528ab0c58b97588a9b2fe2d7c
+  -- cite: attestation/policy/policy.go:2387-2398 sha256:8f50b83a85041e230acea69e5bb2f10c068a469528ab0c58b97588a9b2fe2d7c
 -/
 def pruneLoop (p : Policy) (o : Options) : Nat → State → State
   | 0, st => st
@@ -454,7 +456,7 @@ def pruneLoop (p : Policy) (o : Options) : Nat → State → State
 def prune (p : Policy) (o : Options) (st : State) : State := pruneLoop p o (size st + 1) st
 
 /-! ## Externals (`policy.go`)
-  -- cite: attestation/policy/policy.go:1772-2024 sha256:59499b38698ad9cdf93a34b51296d20fd48a29f2e42c7472ea2242ad9bd84bcc
+  -- cite: attestation/policy/policy.go:1777-2029 sha256:59499b38698ad9cdf93a34b51296d20fd48a29f2e42c7472ea2242ad9bd84bcc
 -/
 
 /-- An external candidate is bound when DSSE passes... the substitution guard
@@ -476,7 +478,7 @@ def extCandidates (p : Policy) (o : Options) (E : List Envelope) (x : External) 
 /-- Analyze plus the two error returns (`policy.go`): a required
     external needs a passed envelope; an optional one may be absent but not
     present-and-rejected.
-    -- cite: attestation/policy/policy.go:1980-2021 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
+    -- cite: attestation/policy/policy.go:1985-2026 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
     -/
 def externalOk (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (x : External) : Bool :=

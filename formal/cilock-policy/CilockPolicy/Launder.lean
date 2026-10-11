@@ -13,9 +13,9 @@
   Reproduced against the Go engine on d023787f95, before the fix, with the
   same shape (lazy_fixtures_test.go helpers): control FAIL, with the rejected
   scan PASS, the scan recorded as "mismatched digests for app.bin".
-  -- cite: attestation/policy/policy.go:1012 sha256:3c4ad285bf16007f3ad8d88adef106e95609d49f88b1c8358a1d292a39b17cde
-  -- cite: attestation/policy/step.go:757-785 sha256:736a4b92255e9b790d8c3f61dd2a1bf887f81a1d160d0ea34e24cae1868ae0ad
-  -- cite: attestation/policy/policy.go:1154 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
+  -- cite: attestation/policy/policy.go:1012 sha256:62092955d6e52ac3eb770c12e61cbf2ee74df798b1d942dc364fb0df5d021b92
+  -- cite: attestation/policy/step.go:838-888 sha256:8b5b571b670d70d43402f01dfc104c9ba7af489fde115566088cf6216c10ba8e
+  -- cite: attestation/policy/policy.go:1159 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
 -/
 import CilockPolicy.Fixtures
 

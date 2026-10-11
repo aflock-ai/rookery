@@ -19,7 +19,7 @@ environment too:
 -- cite: plugins/signers/fulcio/fulcio.go:301-310 sha256:65e0e25b096b1f251676a72d48b77dcbe12af624d4dd6ba24f77a51811082054
 and runs the tenant's build step as a child with no `Env` set, so the child
 inherits that environment, token-request credential included:
--- cite: plugins/attestors/commandrun/commandrun.go:2640-2641 sha256:7e44ad486ef3ea87e769e144d2133f9624838d1a0ab8325427c5a3c420c75e46
+-- cite: plugins/attestors/commandrun/commandrun.go:2642-2643 sha256:7e44ad486ef3ea87e769e144d2133f9624838d1a0ab8325427c5a3c420c75e46
 Protecting the in-memory signing key does not change that: the build step
 does not need CI/lock's key when it can mint its own leaf for the same identity.
 -- cite: cilock/internal/keyguard/keyguard.go:7-13 sha256:6775c1d82f440150c325efd8cbe1d84f2331bda53dbad0ea26bac416af4eff95

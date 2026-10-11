@@ -125,12 +125,10 @@ func (s *MemorySource) LoadEnvelope(reference string, env dsse.Envelope) error {
 	s.subjectDigestsByReference[reference] = subDigestIndex
 	attestationIndex := make(map[string]struct{})
 	for _, att := range collEnv.Collection.Attestations {
-		attType := att.Type
-		attestationIndex[attType] = struct{}{}
-		// Also index the alternate URI so that policies using either
-		// witness.dev or aflock.ai URIs can find the attestation.
-		if alt := attestation.LegacyAlternate(attType); alt != "" {
-			attestationIndex[alt] = struct{}{}
+		// Index every spelling of the type (a witness.dev alias, a renamed
+		// type, #11397) so a policy naming any of them finds the attestation.
+		for _, spelling := range attestation.EquivalentTypes(att.Type) {
+			attestationIndex[spelling] = struct{}{}
 		}
 	}
 

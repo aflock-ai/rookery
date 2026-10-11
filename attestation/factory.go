@@ -192,9 +192,12 @@ func RegisterAttestationWithTypes(name string, predicateTypes []string, _ RunTyp
 func FactoryByType(uri string) (registry.FactoryFunc[Attestor], bool) {
 	registrationEntry, ok := attestationsByType[uri]
 	if !ok {
-		// Try legacy alias resolution
-		if resolved, hasAlias := legacyAliases[uri]; hasAlias {
-			registrationEntry, ok = attestationsByType[resolved]
+		// Every spelling of the type (a witness.dev alias, a renamed type):
+		// decoding then works whichever spelling the attestor registers.
+		for _, member := range EquivalentTypes(uri)[1:] {
+			if registrationEntry, ok = attestationsByType[member]; ok {
+				break
+			}
 		}
 	}
 	return registrationEntry.Factory, ok

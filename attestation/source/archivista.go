@@ -224,7 +224,10 @@ func (s *ArchivistaSource) SearchStream(ctx context.Context, collectionName stri
 	gitoids, err := s.client.SearchGitoids(ctx, archivista.SearchGitoidVariables{
 		CollectionName: collectionName,
 		SubjectDigests: cryptoutil.SubjectDigestValues(subjectDigests),
-		Attestations:   attestations,
+		// typeIn is an ANY filter: widen it to every spelling of each type,
+		// so a step naming secretscan finds a collection carrying only
+		// cred-leak and the reverse (#11397). The step still decides.
+		Attestations:   attestation.ExpandRenamedTypes(attestations),
 		ExcludeGitoids: excludeGitoids,
 	})
 	if err != nil {

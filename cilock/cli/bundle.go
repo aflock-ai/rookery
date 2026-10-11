@@ -241,8 +241,8 @@ func writeEnvelopeSummaries(b *strings.Builder, mani bundle.Manifest, envs []dss
 		signers := manifestKeyIDs(mani, i)
 
 		canonical := predicateType
-		if alt := attestation.LegacyAlternate(predicateType); alt != "" {
-			canonical = alt + " (legacy: " + predicateType + ")"
+		if resolved := attestation.ResolveLegacyType(predicateType); resolved != predicateType {
+			canonical = resolved + " (legacy: " + predicateType + ")"
 		}
 
 		parts := []string{"predicate=" + canonical}

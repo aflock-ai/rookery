@@ -252,9 +252,8 @@ func describeIneligibleCollection(cvr source.CollectionVerificationResult, suppl
 	present := make(map[string]struct{}, 2*len(cvr.Collection.Attestations))
 	has := make([]string, 0, len(cvr.Collection.Attestations))
 	for _, att := range cvr.Collection.Attestations {
-		present[att.Type] = struct{}{}
-		if alt := attestation.LegacyAlternate(att.Type); alt != "" {
-			present[alt] = struct{}{}
+		for _, spelling := range attestation.EquivalentTypes(att.Type) {
+			present[spelling] = struct{}{}
 		}
 		has = append(has, shortAttestationType(att.Type))
 	}

@@ -1,5 +1,7 @@
 package attestation
 
+import "sort"
+
 // legacyAliases maps legacy predicate type URIs (witness.dev, witness.testifysec.com)
 // to their current aflock.ai equivalents. This ensures old attestation JSON stored
 // in Archivista can still be deserialized by rookery.
@@ -48,13 +50,61 @@ func init() {
 	}
 }
 
-// ResolveLegacyType returns the current URI for a legacy type, or the
-// original type if no alias exists. This is a pure lookup — no registration needed.
+// renamedTypes maps a predicate type an attestor used to emit to the type it
+// emits under its new name (#11397, docs/design/rename-secretscan-to-cred-leak.md
+// section 4.2). Both sides are compared as whole strings: no prefix, origin,
+// name or version rule. Exactly one entry; TestRenamedTypesIsExactlyOnePair
+// pins it.
+//
+// The alias is permanent in the verifier: evidence and policies signed with
+// the old type never change, so removing it would turn every pre-rename
+// collection into a missing attestation.
+var renamedTypes = map[string]string{ //nolint:gosec // G101: attestation type URIs, not credentials
+	"https://aflock.ai/attestations/secretscan/v0.1": "https://aflock.ai/attestations/cred-leak/v0.1",
+}
+
+// ResolveLegacyType returns the canonical URI for a type: a witness.dev
+// spelling resolves to its aflock.ai type, and a renamed type to its new
+// name, each by at most one exact lookup. Any other type is returned as is.
+// This is a pure lookup — no registration needed.
 func ResolveLegacyType(uri string) string {
 	if current, ok := legacyAliases[uri]; ok {
-		return current
+		uri = current
+	}
+	if renamed, ok := renamedTypes[uri]; ok {
+		uri = renamed
 	}
 	return uri
+}
+
+// EquivalentTypes returns every type string the verifier reads as the same
+// attestation type as uri, with uri first: uri itself, plus every spelling
+// that ResolveLegacyType maps to the same canonical type. For a type outside
+// both alias tables it is exactly {uri}. Callers that match or search stored
+// type strings use it so that a policy and a collection naming different
+// spellings of one type still meet, and no other type does.
+func EquivalentTypes(uri string) []string {
+	canonical := ResolveLegacyType(uri)
+	members := map[string]struct{}{canonical: {}}
+	for legacy := range legacyAliases {
+		if ResolveLegacyType(legacy) == canonical {
+			members[legacy] = struct{}{}
+		}
+	}
+	for old := range renamedTypes {
+		if ResolveLegacyType(old) == canonical {
+			members[old] = struct{}{}
+		}
+	}
+	delete(members, uri)
+	rest := make([]string, 0, len(members))
+	for m := range members {
+		rest = append(rest, m)
+	}
+	sort.Strings(rest)
+	out := make([]string, 0, 1+len(rest))
+	out = append(out, uri)
+	return append(out, rest...)
 }
 
 // LegacyAlternate returns the "other" form of a type URI. For witness.dev URIs
@@ -70,11 +120,65 @@ func LegacyAlternate(uri string) string {
 	return ""
 }
 
+// RenamedSpellings returns every spelling of uri when uri belongs to a renamed
+// type's class (EquivalentTypes, uri first), and exactly {uri} otherwise.
+// The cross-step Rego context keys each body under these, so a module that
+// reads input.steps.<step>["<old type>"] still sees evidence signed under the
+// new type: an undefined key there would make a deny rule silently pass. The
+// witness.dev pairs are deliberately left as they are today.
+func RenamedSpellings(uri string) []string {
+	canonical := ResolveLegacyType(uri)
+	for _, renamed := range renamedTypes {
+		if renamed == canonical {
+			return EquivalentTypes(uri)
+		}
+	}
+	return []string{uri}
+}
+
+// ExpandRenamedTypes returns types with every spelling of each renamed type
+// added (RenamedSpellings), in order and without duplicates. Other types,
+// including the witness.dev pairs, pass through unchanged. It is for ANY-of
+// type filters (an Archivista typeIn, an ent TypeIn): extra members of a class
+// only widen the candidate set, and the policy step still decides. Never use
+// it for an AND list.
+func ExpandRenamedTypes(types []string) []string {
+	seen := make(map[string]struct{}, len(types))
+	out := make([]string, 0, len(types))
+	for _, t := range types {
+		for _, spelling := range RenamedSpellings(t) {
+			if _, ok := seen[spelling]; !ok {
+				seen[spelling] = struct{}{}
+				out = append(out, spelling)
+			}
+		}
+	}
+	return out
+}
+
 // RegisterLegacyAliases registers all known legacy predicate type URIs as aliases
 // for their current equivalents. This must be called after all attestor plugins
 // have been imported and registered via init().
 func RegisterLegacyAliases() {
 	for legacy, current := range legacyAliases {
 		RegisterLegacyAlias(legacy, current)
+	}
+	// A renamed type's class can be registered under either spelling (the
+	// attestor registers the old type until it flips to the new one), so
+	// register every member to whichever member is registered. Without this
+	// the witness.dev spelling would be dropped on the day the attestor stops
+	// registering the old type.
+	for old := range renamedTypes {
+		class := EquivalentTypes(old)
+		for _, member := range class {
+			if entry, ok := attestationsByType[member]; ok {
+				for _, other := range class {
+					if _, has := attestationsByType[other]; !has {
+						attestationsByType[other] = entry
+					}
+				}
+				break
+			}
+		}
 	}
 }
