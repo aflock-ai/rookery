@@ -487,6 +487,20 @@ ENTRIES: list[tuple[str, dict]] = [
         recommended_trace="light",
         on_match="apko build observed. The sbom attestor captures the SPDX SBOM apko generates for the image."
     )),
+    # ===== BUILDKIT CLIENT (validated end-to-end against a rootless buildkitd;
+    # see test-catalog-tools.py `buildctl`) =====
+    ("buildctl", dict(
+        desc="buildctl: the BuildKit client. `buildctl build` drives a buildkitd daemon (local, rootless or a sidecar) to build an OCI image from a Dockerfile.",
+        categories=["image-build"],
+        upstream=dict(name="BuildKit", source="https://github.com/moby/buildkit",
+                      license="Apache-2.0", vendor="Moby project / Docker, Inc."),
+        # The image lands wherever --output sends it; the two evidence paths
+        # both come from flags the user chooses, so neither is assumed.
+        emits_formats=["docker", "oci"],
+        match=dict(argv_prefix=["buildctl", "build"]),
+        recommended_trace="full",
+        on_match="buildctl build observed. --metadata-file <f>.json writes containerimage.digest, which the docker attestor records as imagedigest:<sha256> (the manifest digest a registry reports); --output type=docker,dest=<f>.tar writes a docker-archive whose manifest.json the oci attestor reads (imageid = config digest, per-layer diffids). type=oci archives carry no manifest.json, so the oci attestor skips them."
+    )),
     ("melange", dict(
         desc="melange — builds apk packages from declarative YAML pipelines (Chainguard); emits an SBOM per package.",
         categories=["build"],

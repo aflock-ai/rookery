@@ -1,0 +1,47 @@
+{
+  "name": "buildctl",
+  "source": "catalog-only",
+  "description": "buildctl: the BuildKit client. `buildctl build` drives a buildkitd daemon (local, rootless or a sidecar) to build an OCI image from a Dockerfile.",
+  "title": "buildctl",
+  "sidebarPosition": null,
+  "examplesRepo": null,
+  "categories": [
+    "image-build"
+  ],
+  "primaryCategory": "image-build",
+  "upstream": {
+    "name": "BuildKit",
+    "source": "https://github.com/moby/buildkit",
+    "license": "Apache-2.0",
+    "vendor": "Moby project / Docker, Inc."
+  },
+  "gates": [
+    "pre"
+  ],
+  "recommendedTrace": "full",
+  "triggers": [
+    {
+      "gate": "pre",
+      "kind": "argv_prefix",
+      "value": "buildctl build"
+    }
+  ],
+  "emitsFormats": [
+    "docker",
+    "oci"
+  ],
+  "emittedBy": [],
+  "warnings": [],
+  "llmHints": {
+    "on_match": "buildctl build observed. --metadata-file <f>.json writes containerimage.digest, which the docker attestor records as imagedigest:<sha256> (the manifest digest a registry reports); --output type=docker,dest=<f>.tar writes a docker-archive whose manifest.json the oci attestor reads (imageid = config digest, per-layer diffids). type=oci archives carry no manifest.json, so the oci attestor skips them."
+  },
+  "predicateType": null,
+  "runType": null,
+  "defaultOn": false,
+  "runExample": "cilock run -- buildctl build .",
+  "detectionCommand": "cilock plan --format=json -- buildctl build [...]",
+  "positiveSetup": "Invoke cilock with argv starting \"buildctl build\"",
+  "negativeSetup": "Invoke cilock with unrelated argv (e.g. `echo unrelated`)",
+  "docSections": [],
+  "hasDoc": false
+}

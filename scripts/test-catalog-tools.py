@@ -65,6 +65,7 @@ URI_GOVULN = "https://aflock.ai/attestations/govulncheck/v0.1"
 URI_GIT = "https://aflock.ai/attestations/git/v0.1"
 URI_GITHUBAC = "https://aflock.ai/attestations/githubaction/v0.1"
 URI_DOCKER = "https://aflock.ai/attestations/docker/v0.1"
+URI_OCI = "https://aflock.ai/attestations/oci/v0.1"
 URI_PIP = "https://aflock.ai/attestations/pip-install/v0.1"
 URI_LOCKFILES = "https://aflock.ai/attestations/lockfiles/v0.1"
 URI_TEST = "https://aflock.ai/attestations/test-results/v0.1"
@@ -436,6 +437,12 @@ def make_zarf_pkg(fix: Path):
 
 # ---- Invocation builders ----
 
+def make_dockerfile_scratch(fix: Path) -> None:
+    # FROM scratch needs no base image, so the recipe runs offline.
+    (fix / "hello.txt").write_text("hello from buildctl\n")
+    (fix / "Dockerfile").write_text("FROM scratch\nCOPY hello.txt /hello.txt\n")
+
+
 def args_only(parts: list[str]):
     """Helper: returns a Recipe invoker with no env / cwd override."""
     def inner(fix: Path):
@@ -454,6 +461,25 @@ def with_env(parts: list[str], env: dict):
 
 RECIPES: list[Recipe] = [
     # --- SBOM tools ---
+    # buildctl needs a reachable buildkitd (BUILDKIT_HOST); without one the
+    # recipe fails, it never passes vacuously. The docker attestor must find
+    # containerimage.digest in the metadata file and the oci attestor must
+    # parse the docker-archive's manifest.json.
+    # hadolint prints SARIF to stdout, so the recipe redirects it the way the
+    # catalog's llm_hint says; the sarif attestor must parse the file.
+    Recipe(name="hadolint", need="hadolint", category="artifact-scan",
+           fixture=make_dockerfile_scratch,
+           expect_uris=[URI_COMMANDRUN, URI_SARIF],
+           attestors=["sarif"],
+           invoke=args_only(["sh", "-c", "hadolint --format sarif Dockerfile > hadolint.sarif"])),
+    Recipe(name="buildctl", need="buildctl", category="build",
+           fixture=make_dockerfile_scratch,
+           expect_uris=[URI_COMMANDRUN, URI_DOCKER, URI_OCI],
+           attestors=["docker", "oci"],
+           invoke=args_only(["buildctl", "build", "--frontend", "dockerfile.v0",
+                             "--local", "context=.", "--local", "dockerfile=.",
+                             "--output", "type=docker,name=catalog/buildctl:test,dest=image.tar",
+                             "--metadata-file", "metadata.json"])),
     Recipe(name="syft", need="syft", category="artifact-scan",
            fixture=make_go_mod,
            expect_uris=[URI_COMMANDRUN, [URI_SBOM_SPDX, URI_SBOM_CYCLONEDX]],

@@ -53,7 +53,9 @@
     }
   ],
   "emitsFormats": [],
-  "emittedBy": [],
+  "emittedBy": [
+    "buildctl"
+  ],
   "warnings": [
     {
       "code": "DOCKER_NO_PROVENANCE",

@@ -83,7 +83,9 @@
     }
   ],
   "emitsFormats": [],
-  "emittedBy": [],
+  "emittedBy": [
+    "buildctl"
+  ],
   "warnings": [],
   "llmHints": {
     "on_match": "OCI image / artifact captured (image refs, manifest digest, layer materials)."

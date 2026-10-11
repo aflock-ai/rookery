@@ -1,6 +1,6 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 155,
+  "count": 156,
   "withDoc": 61,
   "emittedBy": {
     "sbom": [
@@ -35,6 +35,12 @@
       "tfsec",
       "trivy",
       "zap"
+    ],
+    "docker": [
+      "buildctl"
+    ],
+    "oci": [
+      "buildctl"
     ],
     "test-results": [
       "ctest",
@@ -325,6 +331,22 @@
       "description": "Kubernetes SIGs `bom` — SBOM tool for Kubernetes releases (SPDX).",
       "emitsFormats": [
         "sbom"
+      ],
+      "predicateType": null,
+      "runType": null,
+      "hasDoc": false
+    },
+    {
+      "name": "buildctl",
+      "source": "catalog-only",
+      "categories": [
+        "image-build"
+      ],
+      "primaryCategory": "image-build",
+      "description": "buildctl: the BuildKit client. `buildctl build` drives a buildkitd daemon (local, rootless or a sidecar) to build an OCI image from a Dockerfile.",
+      "emitsFormats": [
+        "docker",
+        "oci"
       ],
       "predicateType": null,
       "runType": null,
