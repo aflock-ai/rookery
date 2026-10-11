@@ -70,10 +70,11 @@ The `--signer-kms-ref` **flag** is present in the default binary, but no KMS **p
 
 [RFC 3161](https://datatracker.ietf.org/doc/html/rfc3161) compatible TSAs. Tested against:
 
-- **Sigstore TSA** (Sigstore-operated public TSA, the cilock-action default)
+- **The platform TSA** (derived from `platform-url`; the cilock-action default when `timestamp-servers` is not set)
+- **Sigstore TSA** (Sigstore-operated public TSA)
 - Self-hosted TSAs reachable over HTTPS
 
-URL pattern: TSAs are passed via `--timestamp-servers <url>` (repeatable) or under `run.timestamp-servers` in the config file.
+URL pattern: TSAs are passed via `--timestamp-servers <url>` (repeatable; `-t`). There is no config file: it was [removed](./configuration#no-config-file-removed), so flags (or the action's `timestamp-servers` input) are the only way to set them.
 
 ## Evidence storage
 

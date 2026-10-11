@@ -24,11 +24,12 @@ The top-level field is `products`, keyed by the image's SHA256 digest (without t
 
 When your pipeline builds container images with `docker buildx build --metadata-file <path>` and that JSON file lands in the products. Pair with [`oci`](./oci) when you also `docker save` a tarball, or with `slsa` for SLSA-shaped consumers.
 
+Wrap the build itself, so `command-run` records the buildx argv and the metadata file it writes lands in `product`. A metadata file written by a build outside the step and then captured by a no-op command is only an imported file: nothing in the evidence shows how it was produced. `material`, `product` and `command-run` always run, so don't list them in `--attestations`:
+
 ```bash
-docker buildx build --metadata-file dist/metadata.json -t myapp:dev .
 cilock run --step image \
-  --attestations command-run,material,product,docker \
-  -- echo "image built"
+  --attestations environment,git,docker \
+  -- docker buildx build --metadata-file dist/metadata.json -t myapp:dev .
 ```
 
 ## Flags

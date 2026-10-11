@@ -88,6 +88,8 @@ The verification result *is itself useful evidence*. CI/lock has two patterns fo
 **1. The built-in `policyverify` attestor.** `cilock verify` already runs an attestor named `policyverify` (predicate type `https://slsa.dev/verification_summary/v1`, the SLSA Verification Summary Attestation). When `--enable-archivista` is set, the resulting VSA is pushed to Archivista alongside the other collections, with the same key/identity that signed the inputs. No extra wrapping is needed.
 
 ```bash
+# Envelope files, comma-separated (the flag is a StringSlice; spaces do not split)
+ATTESTATIONS=build.attestation.json,sbom.attestation.json
 cilock verify \
   --policy ./policy-signed.json --publickey ./policy-pubkey.pem \
   --attestations "$ATTESTATIONS" \

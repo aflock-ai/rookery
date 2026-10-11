@@ -189,6 +189,10 @@ The `shim/index.js` Node entry point downloads the variant binary from `https://
 
 ## SLSA Build L3: the provenance workflow
 
+:::caution Availability — read before you run this
+The verifier half ships: `cilock verify --slsa-level` is in cilock v4.6.0 and later. The builder half does not, yet: `provenance.yml` is on cilock-action's `main` branch but in no cilock-action release (the latest release, v3.0.8, does not contain it). Pinning an unreleased `main` commit is a development setup, not a supported release. The [standards guidance](./standards-guidance) lists L3 as planned for the same reason.
+:::
+
 When cilock runs inside your build job, the provenance it signs can reach SLSA Build L2 at most. The job's own steps could forge it. For L3, add a second job. It calls the reusable `provenance.yml` workflow, runs none of your code, and signs SLSA v1 provenance with its own Fulcio identity:
 
 ```yaml
@@ -220,9 +224,6 @@ cilock verify ./dist/app --slsa-level 3 \
 - the artifact is among the subjects, and a build collection from the same run, repository and commit carries it.
 
 `--format json` lists each requirement that failed. The VSA states `SLSA_BUILD_LEVEL_3` only on a pass. Add `--slsa-roots public-sigstore` with `--slsa-public-sigstore-ca-roots` and `--slsa-public-sigstore-timestamp-servers` to accept public Sigstore signatures.
-
-Status: this needs a cilock-action commit that contains `provenance.yml` and a cilock release that has `--slsa-level`. Neither is published yet.
-
 ## Worked examples
 
 The action ships example workflows in [`examples/github/`](https://github.com/aflock-ai/cilock-action/tree/main/examples/github):

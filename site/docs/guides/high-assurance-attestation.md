@@ -22,7 +22,8 @@ and what each guarantee means.
     # --capture-mode trace:ebpf requires the eBPF backend (fails loudly if unavailable);
     # --require-zero-drops rejects the attestation if any drops occurred.
     cilock-args: "--capture-mode trace:ebpf --require-zero-drops"
-    attestations: "environment git github product sbom command-run"
+    # material, product and command-run always run; list only the others.
+    attestations: "environment git github sbom"
     command: ./build.sh
 ```
 

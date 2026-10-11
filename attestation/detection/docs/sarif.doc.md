@@ -21,13 +21,15 @@ The `report` field is a `json.RawMessage`, not a typed SARIF struct. The previou
 
 ## When to use
 
-After a SAST scan, container scan, or any tool that emits SARIF as a product. Pair with `product` so the SARIF file is also recorded as a subject:
+After a SAST scan, container scan, or any tool that emits SARIF as a product. Wrap the scanner itself, so its argv is the step's `command-run` and the report it writes lands in `product`. `material`, `product` and `command-run` always run; do not list them in `--attestations` (`cilock run` skips `command-run` there with a warning). `--attestations` replaces the default set, so name the defaults you still want:
 
 ```bash
 cilock run --step sast \
-  --attestations command-run,material,product,sarif \
+  --attestations environment,git,sarif \
   -- semgrep --config=auto --sarif --output=sast.sarif .
 ```
+
+The `sarif` attestor parses whatever SARIF file is among the step's products; it does not check which program wrote it. Evidence that the scan ran comes from `command-run`, so a policy that relies on it should also check that step's argv.
 
 ## Policy gotcha
 

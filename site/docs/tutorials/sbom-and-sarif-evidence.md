@@ -59,7 +59,7 @@ What happens:
 
 1. **build step:** material attestor records source-file digests. `go build` runs as CI/lock's direct child — its argv is recorded by `command-run/v0.2`. `bin/myapp` lands in `product/v0.3` as a Merkle leaf.
 2. **sbom step:** material attestor digests the working tree *after* build, so `bin/myapp` is captured as the SBOM step's input. `syft` runs as CI/lock's direct child. The CycloneDX SBOM lands in `product/v0.3`; the `sbom` attestor parses it and emits a `https://cyclonedx.org/bom` predicate.
-3. A release-gate Rego policy can now verify that the SBOM was generated against the exact binary the build step produced — the SBOM step's `material/v0.3.merkleRoot` must contain the same digest as the build step's `product/v0.3.merkleRoot` for `bin/myapp`. See [verify-in-a-release-gate](../guides/verify-in-a-release-gate) for the worked policy.
+3. A policy can now require that the SBOM was generated against the exact binary the build step produced: the `sbom` step declares `artifactsFrom: ["build"]` and `requiredArtifacts: ["bin/myapp"]`, so verification compares the SBOM step's recorded `bin/myapp` with the build step's product, file by file. The [policy below](#verifying-sbom-and-sarif-presence-in-policy) does this.
 
 Don't chain `go build && syft` inside a single `bash -c` — that collapses two tools into one `command-run` attestation, drops the build's product-vs-SBOM-material cross-step link, and breaks the supply-chain BackRef graph CI/lock is meant to produce.
 
@@ -115,7 +115,7 @@ Each step gets its own signed attestation: `docker-build` carries the buildx met
 
 ## Verifying SBOM and SARIF presence in policy
 
-The whole point is making absence a build-blocker. A policy fragment that requires both:
+The whole point is making absence a build-blocker. Each requirement goes on the step that produces the evidence: the SBOM comes from the `sbom` step, not `build`. The `sbom` attestor reports the document's own type, `https://cyclonedx.org/bom` for CycloneDX (`https://spdx.dev/Document` for SPDX), so that is the type the policy requires. A policy fragment that requires both, and links the SBOM to the build:
 
 ```json
 {
@@ -125,8 +125,17 @@ The whole point is making absence a build-blocker. A policy fragment that requir
       "attestations": [
         { "type": "https://aflock.ai/attestations/material/v0.3" },
         { "type": "https://aflock.ai/attestations/command-run/v0.2" },
-        { "type": "https://aflock.ai/attestations/product/v0.3" },
-        { "type": "https://aflock.ai/attestations/sbom/v0.1" }
+        { "type": "https://aflock.ai/attestations/product/v0.3" }
+      ],
+      "functionaries": [{ "type": "publickey", "publickeyid": "<your-key>" }]
+    },
+    "sbom": {
+      "name": "sbom",
+      "artifactsFrom": ["build"],
+      "requiredArtifacts": ["bin/myapp"],
+      "attestations": [
+        { "type": "https://aflock.ai/attestations/command-run/v0.2" },
+        { "type": "https://cyclonedx.org/bom" }
       ],
       "functionaries": [{ "type": "publickey", "publickeyid": "<your-key>" }]
     },
@@ -142,7 +151,27 @@ The whole point is making absence a build-blocker. A policy fragment that requir
 }
 ```
 
-If the build step ran but the SBOM file wasn't produced (or wasn't captured by the product glob), there's no `sbom` attestation in the collection and `cilock verify` fails the step.
+`artifactsFrom` is strict: every file the `sbom` step read must be a product or material of `build` with the same digest. Three things keep a real pipeline inside that rule (tested with cilock v4.6.2 on the direct CLI):
+
+- **Keep evidence out of the working tree.** Write each step's `--outfile` (the action's `outfile:`) outside the checkout, for example under `$RUNNER_TEMP`. Otherwise the build's attestation file is an untracked input of the next step, and verification refuses it.
+- **Retain the file inventory.** The comparison needs each step's full material inventory. Pass `--material-manifest` to each `cilock run` (with the action, add it to `cilock-args`). Without it, verification stops with `required file inventory is unavailable: material details were omitted`.
+- **Name every step's evidence and artifact at verify time.** Verify needs a collection for every step the policy lists. So pass all three envelopes, point it at the binary, and pass the digests of the SBOM and the SARIF so the `sbom` and `sast` collections are found too:
+
+  ```bash
+  cilock verify -p policy-signed.json -k policy-pub.pem \
+    -a build.json -a sbom.json -a sast.json \
+    -f bin/myapp \
+    --subjects sha256:$(shasum -a 256 bin/bom.cdx.json | cut -d' ' -f1) \
+    --subjects sha256:$(shasum -a 256 gosec-results.sarif | cut -d' ' -f1)
+  ```
+
+Tested with cilock v4.6.2 against the three-step policy above:
+
+- The command passes and binds `bin/myapp` to the `build` and `sbom` steps.
+- If the SBOM step scanned a different binary, it fails with `mismatched digests for bin/myapp`.
+- Leaving out the `sast` envelope fails with `no collection passed verification for step sast`.
+
+If the `sbom` step ran but the SBOM file wasn't produced (or wasn't captured by the product glob), its collection has no `https://cyclonedx.org/bom` attestation and `cilock verify` fails the step.
 
 Requiring the attestation types proves presence, not origin. To require that the `sast` step's report came from the scanner running in that step, add a Rego rule on its `command-run` attestation that checks the argv (for example, that `input.cmd[0]` is the scanner you expect), so a step that merely copied a report in does not satisfy the policy.
 

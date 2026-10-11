@@ -15,7 +15,7 @@ Two verification paths, pick the level of rigor you want. **Path 2 is strictly s
 
 ```bash
 # OS: linux|darwin   ARCH: amd64|arm64
-VERSION=v4.1.3
+VERSION=v4.6.2
 OS=darwin
 ARCH=arm64
 ARCHIVE="cilock-${VERSION#v}-${OS}-${ARCH}.tar.gz"
@@ -45,7 +45,7 @@ An independent, pre-execution cosign verification of `install.sh` itself is plan
 **For auditors and anyone who wants proof of who built the binary and how.** Every release publishes its evidence beside the binary: the **build** and **source-git** DSSE envelopes and the platform-signed **release policy**. A trusted, release-built `cilock` checks the whole chain fully offline, anchored on the platform trust roots **embedded in the verifier at build time** — nothing fetched below acts as a trust anchor:
 
 ```bash
-VERSION=4.1.3
+VERSION=4.6.2
 PLAT=darwin-arm64
 BASE="https://cilock.dev/dl/v${VERSION}"
 

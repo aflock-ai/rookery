@@ -90,7 +90,7 @@
     {
       "slug": "when-to-use",
       "title": "When to use",
-      "markdown": "## When to use\n\nWhen your pipeline builds container images with `docker buildx build --metadata-file <path>` and that JSON file lands in the products. Pair with [`oci`](./oci) when you also `docker save` a tarball, or with `slsa` for SLSA-shaped consumers.\n\n```bash\ndocker buildx build --metadata-file dist/metadata.json -t myapp:dev .\ncilock run --step image \\\n  --attestations command-run,material,product,docker \\\n  -- echo \"image built\"\n```"
+      "markdown": "## When to use\n\nWhen your pipeline builds container images with `docker buildx build --metadata-file <path>` and that JSON file lands in the products. Pair with [`oci`](./oci) when you also `docker save` a tarball, or with `slsa` for SLSA-shaped consumers.\n\nWrap the build itself, so `command-run` records the buildx argv and the metadata file it writes lands in `product`. A metadata file written by a build outside the step and then captured by a no-op command is only an imported file: nothing in the evidence shows how it was produced. `material`, `product` and `command-run` always run, so don't list them in `--attestations`:\n\n```bash\ncilock run --step image \\\n  --attestations environment,git,docker \\\n  -- docker buildx build --metadata-file dist/metadata.json -t myapp:dev .\n```"
     },
     {
       "slug": "flags",
