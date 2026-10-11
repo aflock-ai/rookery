@@ -193,7 +193,7 @@ curl -X POST "$ARCHIVISTA_URL/v1/query" \
 
 For the full schema, self-hosting setup, and the legacy ER diagram, see [`in-toto/archivista`](https://github.com/in-toto/archivista) and the upstream [`cmd/Readme.md`](https://github.com/in-toto/archivista/blob/main/cmd/Readme.md).
 
-## Troubleshooting
+## Troubleshooting evidence upload {#troubleshooting}
 
 | Symptom | Likely cause |
 |---|---|
