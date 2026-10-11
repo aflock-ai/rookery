@@ -62,7 +62,7 @@ The script runs on Linux and macOS; on Windows, use the [manual download](#manua
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `CILOCK_VERSION` | latest stable | Pin a version, e.g. `v4.4.0`. Required for pre-releases — they don't move `latest`. |
+| `CILOCK_VERSION` | latest stable | Pin a version, e.g. `v4.6.2`. Required for pre-releases — they don't move `latest`. |
 | `CILOCK_BIN_DIR` | `/usr/local/bin` if writable, else `$HOME/.local/bin` | Install directory. |
 | `CILOCK_DIST_BASE` | `https://cilock.dev` | Override the distribution origin. |
 
@@ -82,7 +82,7 @@ Each release publishes, under `https://cilock.dev/dl/<version>/`:
 
 ```bash
 # OS: linux|darwin   ARCH: amd64|arm64
-VERSION=v4.4.0
+VERSION=v4.6.2
 OS=linux
 ARCH=amd64
 ARCHIVE="cilock-${VERSION#v}-${OS}-${ARCH}.tar.gz"
@@ -111,7 +111,7 @@ Windows ships as a `.zip` holding `cilock.exe`, and the install script does not 
 ```powershell
 & {
   $ErrorActionPreference = 'Stop'
-  $VERSION = "4.5.0"
+  $VERSION = "4.6.2"
   $ARCHIVE = "cilock-$VERSION-windows-amd64.zip"
   $BASE = "https://cilock.dev/dl/v$VERSION"
   Invoke-WebRequest "$BASE/$ARCHIVE" -OutFile $ARCHIVE -UseBasicParsing
@@ -128,7 +128,7 @@ Windows ships as a `.zip` holding `cilock.exe`, and the install script does not 
 }
 ```
 
-The recipe is one block, so the first failure stops all of it. A pasted line-by-line recipe would carry on past a failed checksum, and `Expand-Archive` does not overwrite a `cilock.exe` that is already there. If a `cilock-4.5.0` directory is left from an earlier run, the recipe refuses to reuse it; delete it and run the recipe again.
+The recipe is one block, so the first failure stops all of it. A pasted line-by-line recipe would carry on past a failed checksum, and `Expand-Archive` does not overwrite a `cilock.exe` that is already there. If a `cilock-4.6.2` directory is left from an earlier run, the recipe refuses to reuse it; delete it and run the recipe again.
 
 `cilock.exe` has no Authenticode signature. Path 2 of [Verify the `cilock` binary](./verify-the-cilock-binary#macos-and-windows-binaries-are-not-os-signed) checks its provenance.
 :::
