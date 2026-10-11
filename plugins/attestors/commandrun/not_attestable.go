@@ -34,6 +34,18 @@ var ErrNotAttestable = errors.New("this run is not attestable")
 // refusal. errors.Is(err, ErrNotAttestable) still holds for it.
 var ErrPIDCounterWrapped = errors.New("the kernel's pid counter wrapped while the command ran")
 
+// ErrUndecidedStrangers narrows a refusal to one cause: it rests ONLY on
+// processes whose ownership could not be decided. They are not kernel-proven
+// descendants of the command, but they were not proven strangers either. On a
+// shared machine they are almost always another build's short-lived
+// processes, gone before their ancestry could be read. The trace is right to
+// refuse, because it cannot show they were not the build's. But the refusal
+// is a fact about what ran BESIDE the command, and a re-run on a quieter
+// moment reproduces the evidence. A refusal that names any kernel-proven
+// descendant does not carry this cause. errors.Is(err, ErrNotAttestable)
+// still holds for it.
+var ErrUndecidedStrangers = errors.New("the refusal rests only on processes whose ownership could not be decided")
+
 // notAttestableError keeps the refusal's own message byte-for-byte and adds
 // the sentinel identity for errors.Is. Unwrap exposes any wrapped cause so
 // errors.Is and errors.As keep walking past it.

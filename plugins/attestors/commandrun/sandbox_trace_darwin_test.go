@@ -33,7 +33,21 @@ import (
 // traceScript runs a real command through the whole attestor with tracing on
 // and returns the resulting CommandRun. Nothing is mocked: this is
 // sandbox-exec, the live unified log, and the real kernel report channel.
+//
+// A refusal caused ONLY by undecided strangers (ErrUndecidedStrangers) is
+// about what else ran on the machine, not about the command. A shared mint
+// worker running other builds' traces produces it under churn: three tests
+// failed that way on 2026-10-10/11. Such a run is retried a bounded number of
+// times, each attempt logged. Every other refusal returns at once, and so
+// does the last undecided one, so a tracer that refuses this command every
+// time still fails the test.
 func traceScript(t *testing.T, cmd []string) (*CommandRun, error) {
+	t.Helper()
+	return retryUndecidedStrangers(t, undecidedAttempts, func() (*CommandRun, error) { return traceScriptAttempt(t, cmd) })
+}
+
+// traceScriptAttempt is one traced run, with no retry.
+func traceScriptAttempt(t *testing.T, cmd []string) (*CommandRun, error) {
 	t.Helper()
 	actx, err := attestation.NewContext(
 		"darwin-sandbox-trace-test",
@@ -46,6 +60,27 @@ func traceScript(t *testing.T, cmd []string) (*CommandRun, error) {
 	rc := New(WithCommand(cmd), WithTracing(true), WithSilent(true))
 	err = rc.Attest(actx)
 	skipIfUntestable(t, err)
+	return rc, err
+}
+
+// undecidedAttempts bounds the retries of a refusal caused only by undecided
+// strangers.
+const undecidedAttempts = 4
+
+// retryUndecidedStrangers runs trace up to attempts times while its refusal
+// is ErrUndecidedStrangers, and returns the first other outcome, or the last
+// undecided refusal.
+func retryUndecidedStrangers(t testing.TB, attempts int, trace func() (*CommandRun, error)) (*CommandRun, error) {
+	t.Helper()
+	var rc *CommandRun
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		rc, err = trace()
+		if !errors.Is(err, ErrUndecidedStrangers) {
+			return rc, err
+		}
+		t.Logf("trace attempt %d/%d refused on undecided strangers (fail-closed, foreign churn): %v", attempt, attempts, err)
+	}
 	return rc, err
 }
 

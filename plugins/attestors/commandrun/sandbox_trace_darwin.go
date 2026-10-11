@@ -496,7 +496,14 @@ type sandboxSession struct {
 	events     []sandboxEvent
 	facts      map[int]procFacts
 	lastInTree time.Time
-	unparsed   uint64
+	// lastProvenInTree is when a report last came from a kernel-proven
+	// member of the build (the root or a linked descendant), and
+	// drainBarrierAt is when the drain's barrier was observed. A drain that
+	// times out with no proven report after its barrier was held open only
+	// by undecided processes (ErrUndecidedStrangers).
+	lastProvenInTree time.Time
+	drainBarrierAt   time.Time
+	unparsed         uint64
 	// unattributable counts kernel sandbox reports that neither grammar
 	// could read a pid out of. Not a count to publish and move on from:
 	// harvest refuses the trace on it, because such a report may be this
@@ -1336,15 +1343,18 @@ func (s *sandboxSession) record(ev sandboxEvent) {
 func (s *sandboxSession) noteActivity(pid int) {
 	if s.rootPid == 0 {
 		s.lastInTree = time.Now()
+		s.lastProvenInTree = s.lastInTree
 		return
 	}
 	f := s.facts[pid]
 	switch {
 	case pid == s.rootPid || s.ourPids[pid]:
 		s.lastInTree = time.Now()
+		s.lastProvenInTree = s.lastInTree
 	case f.ok && (f.ppid == s.rootPid || s.ourPids[f.ppid]):
 		s.ourPids[pid] = true
 		s.lastInTree = time.Now()
+		s.lastProvenInTree = s.lastInTree
 	case !f.ok && !s.isCanaryPid(pid):
 		s.lastInTree = time.Now()
 	case f.ok && !s.isCanaryPid(pid) && startedAfter(f, s.rootFacts) && !s.provenStranger(pid):
@@ -2159,6 +2169,7 @@ func (s *sandboxSession) noteDrainBarrier() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastInTree = time.Now()
+	s.drainBarrierAt = s.lastInTree
 }
 
 // awaitQuiet waits for the possibly-ours report stream to go quiet, failing
@@ -2173,9 +2184,18 @@ func (s *sandboxSession) awaitQuiet(deadline time.Time) error {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	return notAttestablef("macOS process tracing: reports attributable to this build were still arriving %s after "+
+	msg := fmt.Sprintf("macOS process tracing: reports attributable to this build were still arriving %s after "+
 		"the command exited and its process group was reaped — something the command started is still acting, "+
 		"so the process tree cannot be captured completely and this run is not attestable", drainDeadline)
+	s.mu.Lock()
+	undecidedOnly := !s.drainBarrierAt.IsZero() && s.lastProvenInTree.Before(s.drainBarrierAt)
+	s.mu.Unlock()
+	if undecidedOnly {
+		// No report after the barrier came from a proven member: what held
+		// the window open was undecided processes alone. Still a refusal.
+		return notAttestableFor(ErrUndecidedStrangers, msg)
+	}
+	return notAttestable(msg)
 }
 
 // shutdown stops the collector and releases every pinned fd. Safe to call

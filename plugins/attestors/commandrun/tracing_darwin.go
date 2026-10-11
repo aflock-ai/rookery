@@ -304,10 +304,7 @@ func (rc *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) (
 		}
 	}
 	if detached := detachedMembersAtExit(bothSnapshots, possiblyOurs, rootPid, rootPgid); len(detached) > 0 {
-		return nil, notAttestablef("macOS process tracing: %d process(es) this trace could not rule out as the "+
-			"command's (pids %v) had left its process group before it exited — the group reap cannot reach them, "+
-			"so they could act after the report stream was drained and be gone before anything could check, and "+
-			"this run is not attestable", len(detached), detached)
+		return nil, detachedRefusal(detached, members)
 	}
 	survivors, err := survivingDarwinMembers(rootPid, members, snap.facts)
 	if err != nil {
@@ -1106,6 +1103,24 @@ func keysOf(m map[int]procFacts) map[int]bool {
 		out[pid] = true
 	}
 	return out
+}
+
+// detachedRefusal is the refusal for processes that left the command's
+// process group before it exited. When none of them is a kernel-proven
+// member of the build (every one came from the undecided buckets), the cause
+// is ErrUndecidedStrangers. One proven member among them and it is not.
+// Either way the run is refused.
+func detachedRefusal(detached []int, proven map[int]bool) error {
+	msg := fmt.Sprintf("macOS process tracing: %d process(es) this trace could not rule out as the "+
+		"command's (pids %v) had left its process group before it exited — the group reap cannot reach them, "+
+		"so they could act after the report stream was drained and be gone before anything could check, and "+
+		"this run is not attestable", len(detached), detached)
+	for _, pid := range detached {
+		if proven[pid] {
+			return notAttestable(msg)
+		}
+	}
+	return notAttestableFor(ErrUndecidedStrangers, msg)
 }
 
 // detachedMembersAtExit lists processes that had LEFT the root's process group
