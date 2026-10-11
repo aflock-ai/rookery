@@ -1378,7 +1378,9 @@ type DarwinTraceDiagnostics struct {
 
 	// NetworkReportsUnattributed counts network reports DROPPED because the
 	// reporting process was PROVEN foreign: its kernel facts were read and
-	// its parent chain does not reach this build's root. The stream is
+	// its parent chain does not reach this build's root, or the report does
+	// not carry this run's tag and so was narrated under another sandbox's
+	// profile (macOS forbids a second profile inside this run's). The stream is
 	// machine-wide and every other sandboxed process on the Mac narrates its
 	// own traffic, so this pile is normally large and is normally other
 	// people's connections — which is exactly why they must not be counted as

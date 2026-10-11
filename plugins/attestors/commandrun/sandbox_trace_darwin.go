@@ -65,7 +65,9 @@ package commandrun
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -124,6 +126,60 @@ var (
 //	Sandbox: Python(58360) allow network-bind    /private/tmp/docker.sock
 //	Sandbox: Python(44431) allow network-inbound local:*:57793
 const networkReportRule = `(allow network* (with report))`
+
+// reportTagPrefix starts the message a run's network rule asks the kernel to
+// append to every network report it narrates. The kernel adds it on its own
+// line after the report, so a run's own reports end "\n<prefix><tag>":
+//
+//	Sandbox: nc(36658) allow network-outbound remote:*:54568
+//	cilock-run:3f2a…
+//
+// The stream is machine-wide. A network report from a pid whose kernel facts
+// are gone cannot be attributed by ancestry, and on a shared worker most such
+// reports are other runs' short-lived probes (#12212). macOS refuses to let a sandboxed process apply a second
+// profile (`deny(1) forbidden-sandbox-reinit`, measured), so every process in
+// this run's tree narrates its network operations under THIS rule and carries
+// THIS tag. A network report without it did not come from this run's sandbox.
+const reportTagPrefix = "cilock-run:"
+
+// taggedNetworkRule is networkReportRule with the run's tag as its message.
+func taggedNetworkRule(tag string) string {
+	return `(allow network* (with report) (with message "` + reportTagPrefix + tag + `"))`
+}
+
+// splitReportTag removes a trailing tag line from a NETWORK report message.
+// Only a final, single line starting with reportTagPrefix is a tag, and only
+// when what precedes it reads as a network report: the tag lives on the
+// network rule alone, so the kernel never appends one to an exec, fork or
+// file-read report. Those reports name paths, and a path may itself end
+// "\ncilock-run:...". Stripping that would delete real pathname bytes before
+// the parser, and an exec of "/tmp/a\ncilock-run:x" would be signed as an
+// exec of "/tmp/a". Left whole, such a line keeps its newline and takes the
+// unparseable path, as any path with a newline does. Anything else after a
+// newline is likewise left alone for the parser to judge.
+func splitReportTag(msg string) (body, tag string, tagged bool) {
+	i := strings.LastIndex(msg, "\n"+reportTagPrefix)
+	if i < 0 {
+		return msg, "", false
+	}
+	rest := msg[i+1+len(reportTagPrefix):]
+	if rest == "" || strings.ContainsAny(rest, "\n\r") {
+		return msg, "", false
+	}
+	if ev, ok := parseSandboxReport(msg[:i]); !ok || !isNetworkOp(ev.op) {
+		return msg, "", false
+	}
+	return msg[:i], rest, true
+}
+
+// newReportTag is a fresh, unguessable per-run tag.
+func newReportTag() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
 
 // networkProbePath is the binary the network canary uses. A base-system tool
 // on every macOS this backend supports; if it is missing the capability is
@@ -271,6 +327,10 @@ type sandboxEvent struct {
 	// reports under it belong to some new process, and skipping them "as the
 	// canary" would hand a fork-heavy build a blessed pid to hide execs under.
 	canary bool
+	// ownTag means the report ended with THIS run's tag (see reportTagPrefix):
+	// the kernel narrated it under this run's network rule, so it came from
+	// inside this run's sandbox whatever its pid's facts say.
+	ownTag bool
 }
 
 // pinID identifies one pinned image inode within a session. Zero means NO PIN:
@@ -407,7 +467,10 @@ func (b *syncBuffer) String() string {
 
 // sandboxSession owns the out-of-sandbox log collector for one traced command.
 type sandboxSession struct {
-	profile     string
+	profile string
+	// reportTag is this run's network report tag (reportTagPrefix). Empty
+	// only in unit-test sessions built without startSandboxSession.
+	reportTag   string
 	readCapture *darwinReadCapture
 	collector   *exec.Cmd
 	stdout      io.ReadCloser
@@ -600,10 +663,15 @@ func startSandboxSession(configs ...darwinReadConfig) (*sandboxSession, error) {
 	if err != nil {
 		return nil, err
 	}
+	tag, err := newReportTag()
+	if err != nil {
+		return nil, fmt.Errorf("macOS process tracing: run tag: %w", err)
+	}
 	// #nosec G204 -- every element is a package constant (the pinned sudo and
 	// log paths, the fixed predicate); nothing is caller- or env-controlled.
 	col := exec.Command(launch.argv[0], launch.argv[1:]...)
 	s := &sandboxSession{
+		reportTag:         tag,
 		readerDone:        make(chan struct{}),
 		facts:             make(map[int]procFacts, 256),
 		pinned:            make(map[imageIdentity]pinnedImage, 64),
@@ -1142,6 +1210,14 @@ func (s *sandboxSession) read() {
 			s.mu.Unlock()
 			continue
 		}
+		// A network report ends with the reporting run's tag on its own line.
+		// It is stripped (from network reports only, see splitReportTag)
+		// before anything reads the report, so the grammar
+		// below sees the kernel's line exactly as before, and whether it was
+		// THIS run's tag travels with the event.
+		msg, tag, tagged := splitReportTag(rec.EventMessage)
+		rec.EventMessage = msg
+		ownTag := tagged && s.reportTag != "" && tag == s.reportTag
 		// Only a line SHAPED like a sandbox report is a candidate for the
 		// provenance check: the log predicate is a sender-name match, and an
 		// ordinary framework log line from a user process is not a forgery
@@ -1193,6 +1269,7 @@ func (s *sandboxSession) read() {
 			continue
 		}
 		ev.timestamp = rec.Timestamp
+		ev.ownTag = ownTag
 		if ev.op == opFileRead && s.readCapture == nil {
 			continue
 		}

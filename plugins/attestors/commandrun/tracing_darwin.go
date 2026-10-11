@@ -32,7 +32,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -344,7 +343,10 @@ func (rc *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) (
 		digests:  snap.digests,
 		swept:    snap.unobserved,
 		// The profile the build actually ran under, not the package default.
-		networkUnreported: !strings.Contains(sess.profileForRun(), networkReportRule),
+		networkUnreported: !sess.profileReportsNetwork(),
+		// Every profile this session applies goes through profileForRun,
+		// which tags the network rule with the session's tag.
+		ownNetworkTagged: sess.reportTag != "",
 	}
 	diag := &DarwinTraceDiagnostics{
 		ExecDigestBinding: execDigestBindingCollectorOpen,
@@ -1415,6 +1417,11 @@ type darwinTreeInput struct {
 	// swept are the descendants the exit sweep found that never reported.
 	// They account for forks whose child produced no report of its own.
 	swept map[int]procFacts
+	// ownNetworkTagged means the run applied a profile whose network rule (if
+	// any) tags every report with the run's tag. Then a network report without
+	// that tag is proven foreign even when its pid's facts are gone: no process
+	// in the run's tree can report under any other profile.
+	ownNetworkTagged bool
 }
 
 // buildDarwinTree turns attributed reports into ProcessInfo records.
@@ -1527,6 +1534,13 @@ func buildDarwinTree(in darwinTreeInput, diag *DarwinTraceDiagnostics) []Process
 			case ev.op == opFileRead && !in.facts[ev.pid].ok:
 				diag.UnprovenFileReadReports++
 			case isNetworkOp(ev.op) && in.facts[ev.pid].ok:
+				diag.NetworkReportsUnattributed++
+			case isNetworkOp(ev.op) && in.ownNetworkTagged && !ev.ownTag:
+				// Facts gone, but the report lacks this run's tag, so it was
+				// narrated under another sandbox's profile: proven foreign
+				// (#12212). Only an untagged-by-us report takes this branch;
+				// one carrying our tag is ours and still fails toward
+				// non-hermetic below.
 				diag.NetworkReportsUnattributed++
 			case isNetworkOp(ev.op):
 				recordUnprovenNetwork(byPID, &order, in.rootPid, ev, diag)

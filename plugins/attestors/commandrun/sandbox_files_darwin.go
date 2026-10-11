@@ -84,11 +84,30 @@ func (s *sandboxSession) configureReadCapture(configs []darwinReadConfig) error 
 	return nil
 }
 
-func (s *sandboxSession) profileForRun() string {
+// baseProfile is this run's profile before its network rule is tagged.
+func (s *sandboxSession) baseProfile() string {
 	if s.profile != "" {
 		return s.profile
 	}
 	return sandboxProfile
+}
+
+// profileReportsNetwork reports whether the profile this run applies asks for
+// network reports. It reads the base profile, because profileForRun rewrites
+// networkReportRule into its tagged form.
+func (s *sandboxSession) profileReportsNetwork() bool {
+	return strings.Contains(s.baseProfile(), networkReportRule)
+}
+
+// profileForRun is the profile this run applies: the observation profile with
+// its network rule carrying this run's report tag (see reportTagPrefix). A
+// profile without the network rule stays without it.
+func (s *sandboxSession) profileForRun() string {
+	p := s.baseProfile()
+	if s.reportTag != "" {
+		p = strings.Replace(p, networkReportRule, taggedNetworkRule(s.reportTag), 1)
+	}
+	return p
 }
 
 func (s *sandboxSession) closeReadCapture() {
