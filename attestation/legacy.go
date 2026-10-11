@@ -63,6 +63,17 @@ var renamedTypes = map[string]string{ //nolint:gosec // G101: attestation type U
 	"https://aflock.ai/attestations/secretscan/v0.1": "https://aflock.ai/attestations/cred-leak/v0.1",
 }
 
+// RenamedTypes returns a copy of the rename table (old type -> new type), for
+// evaluators outside this package that keep their own copy and test it
+// against this one (judge-api/pkg/pushpolicy, the Pushgate edge).
+func RenamedTypes() map[string]string {
+	out := make(map[string]string, len(renamedTypes))
+	for k, v := range renamedTypes {
+		out[k] = v
+	}
+	return out
+}
+
 // ResolveLegacyType returns the canonical URI for a type: a witness.dev
 // spelling resolves to its aflock.ai type, and a renamed type to its new
 // name, each by at most one exact lookup. Any other type is returned as is.
