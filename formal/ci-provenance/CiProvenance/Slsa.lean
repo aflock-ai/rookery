@@ -93,9 +93,11 @@ def deriveSlsa (p : ProvEvidence) : Slsa :=
   else .l3
 
 /-- The shortcut: a workflow-bound leaf on an ephemeral hosted runner is L3.
-This is the reasoning the "SLSA Level 3 in 75 minutes" post first published,
-kept struck through beside its 2026-09-29 correction:
--- cite: site/blog/2026-06-08-slsa-level-3-in-75-minutes/index.md:39-39 sha256:d2a771288eeeca191a42b1d0caf396d4e1a0d05513557e49e3b8b0b5c1459d71
+This is the reasoning the "SLSA Level 3 in 75 minutes" post first published
+and corrected on 2026-09-29. The post now lives at testifysec.com/blog, outside
+this repository, so the citation is the support matrix's statement of why an
+inline signer stops short of L3:
+-- cite: site/docs/reference/support-matrix.mdx:18-18 sha256:0b77fd0d4b802b1d1ebb6d11fd79b2c62b6f67b2cc3ac902daa3869ee640cbd9
 -/
 def deriveSlsaNaive (p : ProvEvidence) : Slsa :=
   if !p.present then .none

@@ -1,20 +1,12 @@
 import documentationRoutes from '../../docs-redirects.json';
+import { movedDestination } from './redirect-map';
 
 // The map comes from TestifySec's docs-import manifest. Keep a copy here so the
 // public CI/lock subtree can deploy independently of the platform repository.
 const routes: Readonly<Record<string, string>> = documentationRoutes;
 
 export function documentationDestination(source: URL): URL | null {
-  const path = source.pathname.replace(/\/index(?:\.html)?\/?$/, '')
-    .replace(/\.html$/, '').replace(/\/$/, '');
-  const target = path === '/docs' ? '/docs/cilock' :
-    Object.hasOwn(routes, path) ? routes[path] : null;
-  if (!target) return null;
-
-  const destination = new URL(target, 'https://testifysec.com');
-  destination.search = source.search;
-  destination.hash = source.hash;
-  return destination;
+  return movedDestination(routes, source);
 }
 
 export function redirectDocumentation(request: Request): Response | null {

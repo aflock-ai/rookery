@@ -2,6 +2,8 @@
 
 import {themes as prismThemes} from 'prism-react-renderer';
 import path from 'node:path';
+import documentationRoutes from './docs-redirects.json';
+import {movedRoute} from './functions/_lib/redirect-map.ts';
 
 /** Webpack alias so MDX/TSX can `import data from '@catalog/<name>.json'`. */
 function catalogAliasPlugin() {
@@ -238,6 +240,9 @@ const config = {
 
   url: 'https://cilock.dev',
   baseUrl: '/',
+  // Cloudflare Pages serves each page at /route/ and 308s /route, so canonical
+  // and sitemap URLs carry the slash to name the page that actually answers.
+  trailingSlash: true,
 
   headTags: [
     {
@@ -300,19 +305,16 @@ const config = {
           sidebarPath: './sidebars.js',
           routeBasePath: '/',
         },
-        blog: {
-          path: 'blog',
-          routeBasePath: 'blog',
-          blogTitle: 'CI/lock blog',
-          blogDescription:
-            'Notes on supply-chain security, signed builds, and shipping safely with AI coding agents.',
-          showReadingTime: true,
-          blogSidebarTitle: 'All posts',
-          blogSidebarCount: 'ALL',
-          postsPerPage: 10,
-          feedOptions: {type: ['rss', 'atom'], title: 'CI/lock blog'},
-          onInlineAuthors: 'ignore',
-          onUntruncatedBlogPosts: 'ignore',
+        // The blog lives at testifysec.com/blog; functions/_lib/redirect-map.ts
+        // sends every old /blog permalink to its central copy (judge#11965).
+        blog: false,
+        // Docs pages redirect to testifysec.com too. List only what this site
+        // still serves, at the trailing-slash form Pages answers with a 200.
+        sitemap: {
+          createSitemapItems: async ({defaultCreateSitemapItems, ...params}) =>
+            (await defaultCreateSitemapItems(params)).filter(
+              (item) => movedRoute(documentationRoutes, new URL(item.url).pathname) === null,
+            ),
         },
         theme: {
           customCss: './src/css/custom.css',
@@ -343,15 +345,15 @@ const config = {
           srcDark: 'img/logo-dark.svg',
         },
         items: [
-          {href: 'https://testifysec.com/docs/cilock', position: 'left', label: 'Docs'},
+          {href: 'https://www.testifysec.com/docs/cilock/', position: 'left', label: 'Docs'},
           {
-            href: 'https://testifysec.com/docs/cilock/tools',
+            href: 'https://www.testifysec.com/docs/cilock/tools/',
             position: 'left',
             label: 'Supported Tools',
           },
-          {href: 'https://testifysec.com/blog', position: 'left', label: 'Blog'},
+          {href: 'https://www.testifysec.com/blog/', position: 'left', label: 'Blog'},
           {
-            href: 'https://testifysec.com/docs/cilock/reference/cli',
+            href: 'https://www.testifysec.com/docs/cilock/reference/cli/',
             position: 'left',
             label: 'Reference',
           },
@@ -362,7 +364,7 @@ const config = {
             className: 'navbar-download-cta',
           },
           {
-            href: 'https://testifysec.com/product',
+            href: 'https://www.testifysec.com/product/',
             position: 'right',
             label: 'Platform',
           },
@@ -380,19 +382,19 @@ const config = {
           {
             title: 'Docs',
             items: [
-              {label: 'Intro', href: 'https://testifysec.com/docs/cilock/intro'},
-              {label: 'Get Started', href: 'https://testifysec.com/docs/cilock/getting-started/installation'},
-              {label: 'Supported Tools', href: 'https://testifysec.com/docs/cilock/tools'},
-              {label: 'CLI Reference', href: 'https://testifysec.com/docs/cilock/reference/cli'},
-              {label: 'FAQ', href: 'https://testifysec.com/docs/cilock/faq'},
+              {label: 'Intro', href: 'https://www.testifysec.com/docs/cilock/intro/'},
+              {label: 'Get Started', href: 'https://www.testifysec.com/docs/cilock/getting-started/installation/'},
+              {label: 'Supported Tools', href: 'https://www.testifysec.com/docs/cilock/tools/'},
+              {label: 'CLI Reference', href: 'https://www.testifysec.com/docs/cilock/reference/cli/'},
+              {label: 'FAQ', href: 'https://www.testifysec.com/docs/cilock/faq/'},
             ],
           },
           {
             title: 'Ecosystem',
             items: [
-              {label: 'TestifySec Platform', href: 'https://testifysec.com/product'},
+              {label: 'TestifySec Platform', href: 'https://www.testifysec.com/product/'},
               {label: 'Pushgate', href: 'https://pushgate.dev/'},
-              {label: 'All documentation', href: 'https://testifysec.com/docs'},
+              {label: 'All documentation', href: 'https://www.testifysec.com/docs/'},
               {label: 'aflock', href: 'https://aflock.ai'},
               {label: 'Rookery', href: 'https://github.com/aflock-ai/rookery'},
               {label: 'Witness', href: 'https://witness.dev'},
@@ -407,7 +409,7 @@ const config = {
                 label: 'Discussions',
                 href: 'https://github.com/orgs/aflock-ai/discussions',
               },
-              {label: 'TestifySec', href: 'https://testifysec.com'},
+              {label: 'TestifySec', href: 'https://www.testifysec.com/'},
             ],
           },
         ],
