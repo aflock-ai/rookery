@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"sync"
 	"time"
 
@@ -263,6 +264,11 @@ type AttestationContext struct {
 	dirHashGlobCompiled []glob.Glob
 	hashes              []cryptoutil.DigestValue
 	completedAttestors  []CompletedAttestor
+	// stageSlots holds, for each attestor completed in the running stage,
+	// its position in that stage's input list, in completion order. A stage
+	// runs its attestors concurrently, so RunAttestors uses it to put the
+	// stage's completions back in input order once the stage ends.
+	stageSlots          []int
 	products            map[string]Product
 	materials           map[string]cryptoutil.DigestSet
 	stepName            string
@@ -352,14 +358,21 @@ func (ctx *AttestationContext) RunAttestors() error {
 
 		var wg sync.WaitGroup
 
-		for _, att := range attestors[k] {
+		ctx.mutex.Lock()
+		stageStart := len(ctx.completedAttestors)
+		ctx.stageSlots = ctx.stageSlots[:0]
+		ctx.mutex.Unlock()
+		for slot, att := range attestors[k] {
 			wg.Add(1)
-			go func(att Attestor) {
+			go func(slot int, att Attestor) {
 				defer wg.Done()
-				ctx.runAttestor(att)
-			}(att)
+				ctx.runAttestor(slot, att)
+			}(slot, att)
 		}
 		wg.Wait()
+		ctx.mutex.Lock()
+		ctx.orderStage(stageStart)
+		ctx.mutex.Unlock()
 		log.Infof("Completed %s attestors stage...", k.String())
 	}
 
@@ -395,7 +408,31 @@ type Finalizer interface {
 	Finalize(ctx *AttestationContext) error
 }
 
-func (ctx *AttestationContext) runAttestor(attestor Attestor) {
+// orderStage puts the attestors the stage that began at stageStart completed
+// back in the order the stage was given them. Without it a collection lists a
+// stage's attestors in completion order, which varies run to run: git and
+// environment, both prematerial, swapped places between runs of the same
+// command. Callers hold ctx.mutex.
+func (ctx *AttestationContext) orderStage(stageStart int) {
+	done := ctx.completedAttestors[stageStart:]
+	if len(done) != len(ctx.stageSlots) {
+		return // something outside runAttestor appended; keep completion order
+	}
+	type entry struct {
+		slot int
+		c    CompletedAttestor
+	}
+	entries := make([]entry, len(done))
+	for i := range done {
+		entries[i] = entry{ctx.stageSlots[i], done[i]}
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].slot < entries[j].slot })
+	for i := range entries {
+		done[i] = entries[i].c
+	}
+}
+
+func (ctx *AttestationContext) runAttestor(slot int, attestor Attestor) {
 	log.Infof("Starting %v attestor...", attestor.Name())
 
 	startTime := time.Now()
@@ -415,6 +452,7 @@ func (ctx *AttestationContext) runAttestor(attestor Attestor) {
 			EndTime:   time.Now(),
 			Error:     err,
 		})
+		ctx.stageSlots = append(ctx.stageSlots, slot)
 		ctx.mutex.Unlock()
 		return
 	}
@@ -425,6 +463,7 @@ func (ctx *AttestationContext) runAttestor(attestor Attestor) {
 		StartTime: startTime,
 		EndTime:   time.Now(),
 	})
+	ctx.stageSlots = append(ctx.stageSlots, slot)
 	ctx.mutex.Unlock()
 
 	if materialer, ok := attestor.(Materialer); ok {
