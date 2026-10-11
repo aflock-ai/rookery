@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -357,7 +358,7 @@ func TestSecurity_R3_211_VerifyConcurrentSafety(t *testing.T) {
 // TestSecurity_R3_212_TimestampConcurrentSafety runs concurrent Timestamp
 // calls to verify no shared mutable state between calls.
 func TestSecurity_R3_212_TimestampConcurrentSafety(t *testing.T) {
-	ts := NewTimestamper(TimestampWithUrl("https://192.0.2.1:9999/nonexistent"))
+	ts := NewTimestamper(TimestampWithUrl(closedLoopbackTSA(t) + "/nonexistent"))
 
 	const goroutines = 20
 	var wg sync.WaitGroup
@@ -526,7 +527,7 @@ func TestSecurity_R3_219_VerifyHashAlgorithmFromToken(t *testing.T) {
 // TestSecurity_R3_220_LargePayloadToTimestamp tests that a very large
 // payload can be timestamped without the client itself crashing.
 func TestSecurity_R3_220_LargePayloadToTimestamp(t *testing.T) {
-	ts := NewTimestamper(TimestampWithUrl("https://192.0.2.1:9999/ts"))
+	ts := NewTimestamper(TimestampWithUrl(closedLoopbackTSA(t) + "/ts"))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -550,10 +551,13 @@ func TestSecurity_R3_221_HTTPServerRejected(t *testing.T) {
 // TestSecurity_R3_222_CRLFInjectionInURL tests that URLs with CRLF
 // characters are rejected by the HTTP stack.
 func TestSecurity_R3_222_CRLFInjectionInURL(t *testing.T) {
+	// A closed loopback port, not example.com: the percent-encoded form is a
+	// valid URL, so its request is really sent (#12318).
+	base := closedLoopbackTSA(t)
 	injectionURLs := []string{
-		"https://example.com/ts\r\nHost: evil.com",
-		"https://example.com/ts\nX-Injected: true",
-		"https://example.com/ts%0d%0aHost: evil.com",
+		base + "/ts\r\nHost: evil.com",
+		base + "/ts\nX-Injected: true",
+		base + "/ts%0d%0aHost: evil.com",
 	}
 
 	for _, rawURL := range injectionURLs {
@@ -593,3 +597,16 @@ func TestSecurity_R3_224_VerifyLargeSignedData(t *testing.T) {
 // ==========================================================================
 
 // zeroReader and newZeroReader are defined in tsp_adversarial2_test.go.
+
+// closedLoopbackTSA returns an https base URL on a loopback port nothing
+// listens on, so a request to it fails at once without leaving the host.
+// It replaces 192.0.2.1:9999, which the egress guard caught being dialled
+// (#12318): an unreachable address is still a request to the network.
+func closedLoopbackTSA(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	return "https://" + addr
+}

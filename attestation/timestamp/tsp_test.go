@@ -25,35 +25,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// otherCA is an unrelated root: a token from the test TSA must not verify
+// against it.
 const (
-	tsaUrl = "https://timestamp.sigstore.dev/api/v1/timestamp"
-	tsaCA  = `-----BEGIN CERTIFICATE-----
-MIICEDCCAZagAwIBAgIUOhNULwyQYe68wUMvy4qOiyojiwwwCgYIKoZIzj0EAwMw
-OTEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MSAwHgYDVQQDExdzaWdzdG9yZS10c2Et
-c2VsZnNpZ25lZDAeFw0yNTA0MDgwNjU5NDNaFw0zNTA0MDYwNjU5NDNaMC4xFTAT
-BgNVBAoTDHNpZ3N0b3JlLmRldjEVMBMGA1UEAxMMc2lnc3RvcmUtdHNhMHYwEAYH
-KoZIzj0CAQYFK4EEACIDYgAE4ra2Z8hKNig2T9kFjCAToGG30jky+WQv3BzL+mKv
-h1SKNR/UwuwsfNCg4sryoYAd8E6isovVA3M4aoNdm9QDi50Z8nTEyvqgfDPtTIwX
-ItfiW/AFf1V7uwkbkAoj0xxco2owaDAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0OBBYE
-FIn9eUOHz9BlRsMCRscsc1t9tOsDMB8GA1UdIwQYMBaAFJjsAe9/u1H/1JUeb4qI
-mFMHic6/MBYGA1UdJQEB/wQMMAoGCCsGAQUFBwMIMAoGCCqGSM49BAMDA2gAMGUC
-MDtpsV/6KaO0qyF/UMsX2aSUXKQFdoGTptQGc0ftq1csulHPGG6dsmyMNd3JB+G3
-EQIxAOajvBcjpJmKb4Nv+2Taoj8Uc5+b6ih6FXCCKraSqupe07zqswMcXJTe1cEx
-vHvvlw==
------END CERTIFICATE-----
------BEGIN CERTIFICATE-----
-MIIB9zCCAXygAwIBAgIUV7f0GLDOoEzIh8LXSW80OJiUp14wCgYIKoZIzj0EAwMw
-OTEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MSAwHgYDVQQDExdzaWdzdG9yZS10c2Et
-c2VsZnNpZ25lZDAeFw0yNTA0MDgwNjU5NDNaFw0zNTA0MDYwNjU5NDNaMDkxFTAT
-BgNVBAoTDHNpZ3N0b3JlLmRldjEgMB4GA1UEAxMXc2lnc3RvcmUtdHNhLXNlbGZz
-aWduZWQwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAQUQNtfRT/ou3YATa6wB/kKTe70
-cfJwyRIBovMnt8RcJph/COE82uyS6FmppLLL1VBPGcPfpQPYJNXzWwi8icwhKQ6W
-/Qe2h3oebBb2FHpwNJDqo+TMaC/tdfkv/ElJB72jRTBDMA4GA1UdDwEB/wQEAwIB
-BjASBgNVHRMBAf8ECDAGAQH/AgEAMB0GA1UdDgQWBBSY7AHvf7tR/9SVHm+KiJhT
-B4nOvzAKBggqhkjOPQQDAwNpADBmAjEAwGEGrfGZR1cen1R8/DTVMI943LssZmJR
-tDp/i7SfGHmGRP6gRbuj9vOK3b67Z0QQAjEAuT2H673LQEaHTcyQSZrkp4mX7Wwk
-mF+sVbkYY5mXN+RMH13KUEHHOqASaemYWK/E
------END CERTIFICATE-----`
 	otherCA = `-----BEGIN CERTIFICATE-----
 MIIEuzCCA6OgAwIBAgIBAjANBgkqhkiG9w0BAQUFADBiMQswCQYDVQQGEwJVUzET
 MBEGA1UEChMKQXBwbGUgSW5jLjEmMCQGA1UECxMdQXBwbGUgQ2VydGlmaWNhdGlv
@@ -84,13 +58,16 @@ UKqK1drk/NAJBzewdXUh
 -----END CERTIFICATE-----`
 )
 
+// TestTSP round-trips a token through an RFC 3161 responder on loopback. It
+// used to POST to timestamp.sigstore.dev, so the ring depended on a live public
+// TSA (#12318); the in-process responder signs with a real timeStamping leaf.
 func TestTSP(t *testing.T) {
-	ts := NewTimestamper(TimestampWithUrl(tsaUrl))
+	tsa := newBindingTSA(t, nil)
+	ts := tsa.timestamper()
 	payload := []byte("some data to timestamp")
 	resp, err := ts.Timestamp(context.Background(), bytes.NewReader(payload))
 	require.NoError(t, err)
-	cert, err := cryptoutil.TryParseCertificate([]byte(tsaCA))
-	require.NoError(t, err)
+	cert := tsa.caCert
 	otherCert, err := cryptoutil.TryParseCertificate([]byte(otherCA))
 	require.NoError(t, err)
 	v := NewVerifier(VerifyWithCerts([]*x509.Certificate{cert}))

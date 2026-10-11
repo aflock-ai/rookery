@@ -83,6 +83,7 @@ func TestAttest(t *testing.T) {
 	})
 
 	t.Run("in CodeBuild environment", func(t *testing.T) {
+		isolateAWSCredentials(t)
 		// Set mock env vars
 		os.Setenv(envCodeBuildBuildID, "project:build-id-123")
 		os.Setenv(envCodeBuildBuildARN, "arn:aws:codebuild:us-west-2:123456789012:build/project:build-id-123")
@@ -135,6 +136,7 @@ func TestProjectNameFromARN(t *testing.T) {
 // CODEBUILD_PROJECT_NAME (only CODEBUILD_PROJECT_ARN); without the ARN fallback
 // the project subject would never fire on a genuine build.
 func TestAttestProjectNameFromARN(t *testing.T) {
+	isolateAWSCredentials(t)
 	t.Setenv(envCodeBuildBuildID, "cilock-aws-codebuild-fixture:263b0282")
 	t.Setenv(envCodeBuildProjectARN, "arn:aws:codebuild:us-east-1:898769392027:project/cilock-aws-codebuild-fixture")
 	// Explicitly ensure CODEBUILD_PROJECT_NAME is unset, mirroring the real env.

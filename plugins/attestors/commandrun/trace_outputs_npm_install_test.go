@@ -23,9 +23,11 @@ import (
 )
 
 // TestTraceOutputs_NpmInstall_ManyProducts exercises the stat-fallback
-// + pre-state snapshot at REAL scale: actually run `npm install
-// express` in a temp workdir, then synthesise a CommandRun whose
-// FileOps.Writes covers every file npm just created. Validates:
+// + pre-state snapshot at REAL scale: actually run `npm install` in a
+// temp workdir, then synthesise a CommandRun whose FileOps.Writes covers
+// every file npm just created. The package installed is a local tarball
+// (packed by npmPackFixture) installed with --offline, so the test never
+// reaches the npm registry (#12318). Validates:
 //
 //   - snapshotPrePaths handles a fresh-but-non-empty workdir (init+lock)
 //   - TraceOutputs returns a product for every npm-created file
@@ -47,8 +49,9 @@ func TestTraceOutputs_NpmInstall_ManyProducts(t *testing.T) {
 
 	// Step 1: npm init creates package.json. This file PRE-EXISTS when
 	// we later run `npm install`, so it should appear in prePaths.
-	initCmd := exec.Command(npmPath, "init", "-y")
+	initCmd := exec.Command(npmPath, "init", "-y", "--offline")
 	initCmd.Dir = workdir
+	initCmd.Env = npmOfflineEnv(filepath.Join(t.TempDir(), ".npm-cache"))
 	if out, err := initCmd.CombinedOutput(); err != nil {
 		t.Fatalf("npm init failed: %v\n%s", err, out)
 	}
@@ -70,11 +73,10 @@ func TestTraceOutputs_NpmInstall_ManyProducts(t *testing.T) {
 	// package-lock.json, modifies package.json (the build overwrites
 	// it — that's the rare overwrite case we should detect).
 	time.Sleep(20 * time.Millisecond) // ensure mtime separation
-	installCmd := exec.Command(npmPath, "install", "express", "--no-audit", "--no-fund", "--no-progress")
+	tarball := npmPackFixture(t, npmPath)
+	installCmd := exec.Command(npmPath, "install", tarball, "--offline", "--no-audit", "--no-fund", "--no-progress")
 	installCmd.Dir = workdir
-	installCmd.Env = append(os.Environ(),
-		"npm_config_cache="+filepath.Join(workdir, ".npm-cache"),
-	)
+	installCmd.Env = npmOfflineEnv(filepath.Join(workdir, ".npm-cache"))
 	installStart := time.Now()
 	if out, err := installCmd.CombinedOutput(); err != nil {
 		t.Fatalf("npm install failed: %v\n%s", err, out)
@@ -106,7 +108,7 @@ func TestTraceOutputs_NpmInstall_ManyProducts(t *testing.T) {
 	})
 	t.Logf("npm install wrote %d files to workdir (excluding .npm-cache)", len(writes))
 	if len(writes) < 50 {
-		t.Fatalf("expected >=50 files from npm install express, got %d", len(writes))
+		t.Fatalf("expected >=50 files from npm install, got %d", len(writes))
 	}
 
 	// Step 5: synthesise a CommandRun with no WrittenDigests (write-tap
@@ -179,6 +181,56 @@ func TestTraceOutputs_NpmInstall_ManyProducts(t *testing.T) {
 
 	t.Logf("✓ npm install attested via stat-fallback: %d total entries (%d clean, %d overwrite)",
 		len(out), bySource["trace-pathhash"], bySource["trace-pathhash-overwrite"])
+}
+
+// npmFixtureFiles is how many source files the packed fixture carries,
+// enough that the install writes well over the 50 products asserted.
+const npmFixtureFiles = 80
+
+// npmPackFixture builds a package named "express" with npmFixtureFiles
+// files across nested directories, outside the workdir, and returns the
+// tarball `npm pack` made of it. Packing reads only local files.
+func npmPackFixture(t *testing.T, npmPath string) string {
+	t.Helper()
+	src := t.TempDir()
+	manifest := `{"name":"express","version":"0.0.0-fixture","description":"local fixture for #12318","license":"MIT"}`
+	if err := os.WriteFile(filepath.Join(src, "package.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write fixture manifest: %v", err)
+	}
+	for i := 0; i < npmFixtureFiles; i++ {
+		dir := filepath.Join(src, "lib", fmt.Sprintf("part%02d", i%8))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir fixture dir: %v", err)
+		}
+		body := fmt.Sprintf("module.exports = %d;\n", i)
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("m%03d.js", i)), []byte(body), 0o600); err != nil {
+			t.Fatalf("write fixture file: %v", err)
+		}
+	}
+	dest := t.TempDir()
+	packCmd := exec.Command(npmPath, "pack", src, "--pack-destination", dest, "--offline")
+	packCmd.Dir = dest
+	packCmd.Env = npmOfflineEnv(filepath.Join(dest, ".npm-cache"))
+	if out, err := packCmd.CombinedOutput(); err != nil {
+		t.Fatalf("npm pack failed: %v\n%s", err, out)
+	}
+	tarball := filepath.Join(dest, "express-0.0.0-fixture.tgz")
+	if _, err := os.Stat(tarball); err != nil {
+		t.Fatalf("npm pack produced no tarball: %v", err)
+	}
+	return tarball
+}
+
+// npmOfflineEnv is the environment every npm call in this test runs with:
+// its own cache, offline, and no update notifier. With --offline on install
+// alone, the egress guard still caught a request to registry.npmjs.org
+// (#12318); the notifier's version check is the one npm makes unasked.
+func npmOfflineEnv(cache string) []string {
+	return append(os.Environ(),
+		"npm_config_cache="+cache,
+		"npm_config_update_notifier=false",
+		"npm_config_offline=true",
+	)
 }
 
 func keysOfSet(m map[string]struct{}) []string {

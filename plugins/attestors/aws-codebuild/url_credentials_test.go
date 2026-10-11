@@ -36,14 +36,7 @@ import (
 // attestor already redacts it from the same variable.
 func TestAttestRedactsSourceRepoCredentials(t *testing.T) {
 	const secret = "ghp_codebuild-url-token-1234"
-	// Keep the build-details lookup off any real AWS account on the machine.
-	missing := t.TempDir() + "/missing"
-	t.Setenv("AWS_CONFIG_FILE", missing)
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", missing)
-	t.Setenv("AWS_PROFILE", "")
-	t.Setenv("AWS_ACCESS_KEY_ID", "")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
-	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	isolateAWSCredentials(t)
 	t.Setenv(envCodeBuildBuildID, "project:build-id-123")
 	t.Setenv(envCodeBuildSourceRepo, "https://"+secret+"@github.com/example/repo.git")
 
@@ -85,4 +78,22 @@ func TestBuildDetailsErrorCarriesNoURLCredential(t *testing.T) {
 			assert.NotContains(t, e.Error(), "p14secret", "endpoint %s", endpoint)
 		}
 	}
+}
+
+// isolateAWSCredentials keeps the build-details lookup off any real AWS
+// account on the machine and off the network: no shared config or
+// credentials, no static keys, and no EC2 instance-metadata fallback. With
+// none of them the SDK fails to find credentials locally instead of asking
+// 169.254.169.254, which the egress guard caught (#12318). Call it before
+// New(), which loads the configuration.
+func isolateAWSCredentials(t *testing.T) {
+	t.Helper()
+	missing := t.TempDir() + "/missing"
+	t.Setenv("AWS_CONFIG_FILE", missing)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", missing)
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 }

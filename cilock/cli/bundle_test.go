@@ -30,6 +30,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/gitoid"
 	"github.com/aflock-ai/rookery/attestation/intoto"
+	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -274,15 +275,26 @@ func envelopeWithSubjectDigests(t *testing.T, digests []string) dsse.Envelope {
 // demanded a URL and then 401ed against the platform, for a command whose
 // sibling commands authenticate automatically.
 func TestBundleCreate_DefaultsToPlatformArchivista(t *testing.T) {
+	// The compiled default platform is a stand-in here, so the test proves the
+	// default is followed without reaching the hosted platform (#12318).
+	isolateCLIConfig(t)
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"dsses": map[string]any{"edges": []any{}}}})
+	}))
+	defer srv.Close()
+	saved := platformconfig.DefaultPlatformURL
+	platformconfig.DefaultPlatformURL = srv.URL
+	t.Cleanup(func() { platformconfig.DefaultPlatformURL = saved })
+
 	cmd := BundleCmd()
 	cmd.SetArgs([]string{"create", "--output", filepath.Join(t.TempDir(), "b.tgz"), "--subject", "sha256:" + strings.Repeat("a", 64)})
 	err := cmd.Execute()
-	// The fetch against the real default platform fails in a unit test — the
-	// property under test is only that the missing flag is no longer refused
-	// up front.
 	if err != nil {
 		require.NotContains(t, err.Error(), "--archivista-url is required")
 	}
+	require.Positive(t, hits, "with no --archivista-url, bundle create must ask the default platform's Archivista")
 }
 
 // The login-session bearer must reach the platform's own Archivista and must

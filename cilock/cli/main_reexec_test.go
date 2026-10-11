@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"github.com/aflock-ai/rookery/attestation/egressguard"
 )
 
 // cliReexecEnv makes this test binary act as `cilock` when it is started
@@ -38,5 +40,8 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	// Every test runs behind the egress guard: a request to any non-loopback
+	// host is refused and named, and the package fails even when the test
+	// that made it passed (#12318).
+	os.Exit(egressguard.Run(m))
 }

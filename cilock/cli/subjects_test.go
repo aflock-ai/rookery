@@ -156,6 +156,7 @@ func TestRunFlag_SubjectsAppearInStatement(t *testing.T) {
 	// run in a tmpdir which isn't a git repo, and git would fail the run.
 	err := executeCmd(
 		"run",
+		"--offline", // no hosted TSA default: a ring test must not reach the platform (#12318)
 		"--step", "prowler-scan",
 		"--signer-file-key-path", keyPath,
 		"--outfile", outfile,
@@ -213,6 +214,7 @@ func TestRunFlag_SubjectsAreAdditive(t *testing.T) {
 
 	err := executeCmd(
 		"run",
+		"--offline", // no hosted TSA default: a ring test must not reach the platform (#12318)
 		"--step", "build",
 		"--signer-file-key-path", keyPath,
 		"--outfile", outfile,
@@ -247,6 +249,7 @@ func TestRunFlag_NoSubjectsFlag_BackwardCompat(t *testing.T) {
 
 	err := executeCmd(
 		"run",
+		"--offline", // no hosted TSA default: a ring test must not reach the platform (#12318)
 		"--step", "build",
 		"--signer-file-key-path", keyPath,
 		"--outfile", outfile,
@@ -271,6 +274,7 @@ func TestRunFlag_InvalidSubjects_Fails(t *testing.T) {
 
 	err := executeCmd(
 		"run",
+		"--offline", // no hosted TSA default: a ring test must not reach the platform (#12318)
 		"--step", "build",
 		"--signer-file-key-path", keyPath,
 		"--outfile", outfile,

@@ -15,6 +15,9 @@
 package options
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -23,6 +26,19 @@ import (
 	_ "github.com/aflock-ai/rookery/plugins/signers/file"
 	_ "github.com/aflock-ai/rookery/plugins/signers/fulcio"
 )
+
+// ambientOIDCStub serves the GitHub Actions OIDC token-request endpoint from
+// loopback, so a test that models an ambient CI identity never dials a real
+// host (#12318). It returns the URL for ACTIONS_ID_TOKEN_REQUEST_URL.
+func ambientOIDCStub(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"value": "ambient-workflow-oidc"})
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/req"
+}
 
 // clearAmbientOIDC removes the GitHub Actions OIDC env vars so a test runner that
 // happens to be inside Actions doesn't accidentally satisfy the CI stand-down
@@ -147,7 +163,7 @@ func TestPreflightIdentity_StandsDown(t *testing.T) {
 	t.Run("ambient CI workflow OIDC signs keyless, no login needed", func(t *testing.T) {
 		isolateCredentialStore(t)
 		// Ambient GitHub Actions OIDC identity present.
-		t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://token.example/req")
+		t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", ambientOIDCStub(t))
 		t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "bearer-xyz")
 		cmd, ro := newRunCmd(t)
 		if err := cmd.ParseFlags([]string{"--platform-url", "https://platform.example.com"}); err != nil {
@@ -162,9 +178,12 @@ func TestPreflightIdentity_StandsDown(t *testing.T) {
 	t.Run("logged-in session is not gated", func(t *testing.T) {
 		isolateCredentialStore(t)
 		clearAmbientOIDC(t)
-		resolveSeedCredential(t, "https://platform.example.com")
+		// The session's keyless exchange is answered from loopback (#12318).
+		srv := resolveSignTokenStub(t)
+		t.Cleanup(srv.Close)
+		resolveSeedCredential(t, srv.URL)
 		cmd, ro := newRunCmd(t)
-		if err := cmd.ParseFlags([]string{"--platform-url", "https://platform.example.com"}); err != nil {
+		if err := cmd.ParseFlags([]string{"--platform-url", srv.URL}); err != nil {
 			t.Fatalf("ParseFlags: %v", err)
 		}
 		ro.ResolvePlatformDefaults(cmd)

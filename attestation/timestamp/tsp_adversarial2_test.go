@@ -205,13 +205,13 @@ func TestAdversarial_Timestamp_NilReader(t *testing.T) {
 
 // TestAdversarial_Timestamp_EmptyReader tests Timestamp with an empty reader.
 func TestAdversarial_Timestamp_EmptyReader(t *testing.T) {
-	ts := NewTimestamper(TimestampWithUrl("https://192.0.2.1:9999/ts"))
+	ts := NewTimestamper(TimestampWithUrl(closedLoopbackTSA(t) + "/ts"))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
 	// Empty reader should still create a valid timestamp request.
-	// It will fail on network, not on request creation.
+	// It will fail on the closed port, not on request creation.
 	_, err := ts.Timestamp(ctx, bytes.NewReader([]byte{}))
 	require.Error(t, err, "should fail on network, not request creation")
 }

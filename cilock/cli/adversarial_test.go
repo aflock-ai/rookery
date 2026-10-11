@@ -25,6 +25,8 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,7 +126,7 @@ func TestRunMissingStepFlag(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := generateTestKey(t, dir)
 
-	err := executeCmd("run", "--signer-file-key-path", keyPath, "--", "echo", "hello")
+	err := executeCmd("run", "--offline", "--signer-file-key-path", keyPath, "--", "echo", "hello")
 	require.Error(t, err, "run without --step must fail")
 }
 
@@ -138,7 +140,7 @@ func TestRunMissingSignerFlag(t *testing.T) {
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	t.Setenv("APPDATA", dir)
-	err := executeCmd("run", "--step", "test-step", "--", "echo", "hello")
+	err := executeCmd("run", "--offline", "--step", "test-step", "--", "echo", "hello")
 	require.Error(t, err, "run without any signer must fail")
 }
 
@@ -197,7 +199,7 @@ func TestVerifyMissingSubjectAndArtifact(t *testing.T) {
 // ==========================================================================
 
 func TestRunNonExistentKeyFile(t *testing.T) {
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", "/nonexistent/key.pem", "--", "echo", "hello")
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", "/nonexistent/key.pem", "--", "echo", "hello")
 	require.Error(t, err, "run with non-existent key file must fail")
 }
 
@@ -261,7 +263,7 @@ func TestRunCorruptedKeyFile(t *testing.T) {
 	badKey := filepath.Join(dir, "bad.pem")
 	writeFile(t, badKey, "THIS IS NOT A PEM KEY")
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", badKey, "--", "echo", "hello")
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", badKey, "--", "echo", "hello")
 	require.Error(t, err, "run with corrupted key must fail")
 }
 
@@ -270,7 +272,7 @@ func TestRunEmptyKeyFile(t *testing.T) {
 	emptyKey := filepath.Join(dir, "empty.pem")
 	writeFile(t, emptyKey, "")
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", emptyKey, "--", "echo", "hello")
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", emptyKey, "--", "echo", "hello")
 	require.Error(t, err, "run with empty key file must fail")
 }
 
@@ -281,7 +283,7 @@ func TestRunBinaryGarbageKeyFile(t *testing.T) {
 	_, _ = rand.Read(garbage)
 	require.NoError(t, os.WriteFile(garbageKey, garbage, 0600))
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", garbageKey, "--", "echo", "hello")
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", garbageKey, "--", "echo", "hello")
 	require.Error(t, err, "run with binary garbage key must fail")
 }
 
@@ -301,7 +303,7 @@ AIFMtspKg0IJANH+kFSETbLGvKZr3QcCIAbh/VCbGPQ2MY3IJdE9k7j+SIRT1BBk
 XDmqRkfVVmwf
 -----END CERTIFICATE-----`)
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", certPEM, "--", "echo", "hello")
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", certPEM, "--", "echo", "hello")
 	require.Error(t, err, "run with certificate PEM instead of key must fail")
 }
 
@@ -338,7 +340,7 @@ func TestRunInvalidAttestorName(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := generateTestKey(t, dir)
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 		"--attestations", "nonexistent-attestor-xyz", "--", "echo", "hello")
 	require.Error(t, err, "run with non-existent attestor name must fail")
 }
@@ -347,7 +349,7 @@ func TestRunMultipleInvalidAttestors(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := generateTestKey(t, dir)
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 		"--attestations", "fake1,fake2,fake3", "--", "echo", "hello")
 	require.Error(t, err, "run with multiple non-existent attestors must fail")
 }
@@ -356,7 +358,7 @@ func TestRunAttestorNameWithPathTraversal(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := generateTestKey(t, dir)
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 		"--attestations", "../../../etc/passwd", "--", "echo", "hello")
 	require.Error(t, err, "run with path traversal as attestor name must fail")
 }
@@ -367,7 +369,7 @@ func TestRunAttestorNameEmpty(t *testing.T) {
 
 	// Empty attestor name -- should either be ignored or error, never panic.
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+		_ = executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 			"--attestations", "", "--", "echo", "hello")
 	})
 }
@@ -410,7 +412,7 @@ func TestRunEmptyStepName(t *testing.T) {
 	// Passing --step "" is valid flag syntax but semantically dubious.
 	// The important thing: it must not panic.
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "", "--signer-file-key-path", keyPath, "--", "echo", "hello")
+		_ = executeCmd("run", "--offline", "--step", "", "--signer-file-key-path", keyPath, "--", "echo", "hello")
 	})
 }
 
@@ -420,7 +422,7 @@ func TestRunEmptyOutfilePath(t *testing.T) {
 
 	// Empty --outfile defaults to stdout via loadOutfile.
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+		_ = executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 			"--outfile", "", "--", "echo", "hello")
 	})
 }
@@ -449,14 +451,14 @@ func TestRunVeryLongStepName(t *testing.T) {
 	longName := strings.Repeat("A", 10000)
 
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", longName, "--signer-file-key-path", keyPath, "--", "echo", "hello")
+		_ = executeCmd("run", "--offline", "--step", longName, "--signer-file-key-path", keyPath, "--", "echo", "hello")
 	})
 }
 
 func TestRunVeryLongKeyPath(t *testing.T) {
 	longPath := "/" + strings.Repeat("a/", 5000) + "key.pem"
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", longPath, "--", "echo", "hello")
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", longPath, "--", "echo", "hello")
 	require.Error(t, err, "run with impossibly long key path must fail")
 }
 
@@ -465,7 +467,7 @@ func TestRunVeryLongAttestorName(t *testing.T) {
 	keyPath := generateTestKey(t, dir)
 	longAttestor := strings.Repeat("x", 10000)
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 		"--attestations", longAttestor, "--", "echo", "hello")
 	require.Error(t, err, "run with absurdly long attestor name must fail")
 }
@@ -497,7 +499,7 @@ func TestRunCompletelyBogusHash(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := generateTestKey(t, dir)
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 		"--hashes", "notahash", "--", "echo", "hello")
 	require.Error(t, err, "run with completely bogus hash algorithm must fail")
 }
@@ -508,7 +510,7 @@ func TestRunEmptyHash(t *testing.T) {
 
 	// Empty hash string should be rejected.
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+		_ = executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 			"--hashes", "", "--", "echo", "hello")
 	})
 }
@@ -521,7 +523,7 @@ func TestRunInvalidDirHashGlob(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := generateTestKey(t, dir)
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 		"--dirhash-glob", "[invalid-glob", "--", "echo", "hello")
 	require.Error(t, err, "run with invalid glob pattern must fail")
 }
@@ -651,7 +653,7 @@ func TestUnknownSubcommand(t *testing.T) {
 }
 
 func TestRunUnknownFlag(t *testing.T) {
-	err := executeCmd("run", "--nonexistent-flag", "value")
+	err := executeCmd("run", "--offline", "--nonexistent-flag", "value")
 	require.Error(t, err, "unknown flag must fail")
 }
 
@@ -769,7 +771,7 @@ func TestRunInvalidTimestampServerURL(t *testing.T) {
 
 	// Invalid URL as timestamp server -- must not panic.
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+		_ = executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 			"--timestamp-servers", "not-a-url", "--", "echo", "hello")
 	})
 }
@@ -829,7 +831,7 @@ func TestRunECKeyAccepted(t *testing.T) {
 
 	// EC key should be accepted and must not panic.
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "test", "--signer-file-key-path", ecKeyPath,
+		_ = executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", ecKeyPath,
 			"--", "echo", "hello")
 	})
 }
@@ -873,7 +875,7 @@ func TestRunStepNameWithEnvVarSyntax(t *testing.T) {
 	// Step name containing shell variable syntax -- Go does not expand
 	// these, but verify there is no panic.
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "${PATH}", "--signer-file-key-path", keyPath, "--", "echo", "hello")
+		_ = executeCmd("run", "--offline", "--step", "${PATH}", "--signer-file-key-path", keyPath, "--", "echo", "hello")
 	})
 }
 
@@ -882,7 +884,7 @@ func TestRunStepNameWithBackticks(t *testing.T) {
 	keyPath := generateTestKey(t, dir)
 
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "`whoami`", "--signer-file-key-path", keyPath, "--", "echo", "hello")
+		_ = executeCmd("run", "--offline", "--step", "`whoami`", "--signer-file-key-path", keyPath, "--", "echo", "hello")
 	})
 }
 
@@ -891,7 +893,7 @@ func TestRunWorkingDirInjection(t *testing.T) {
 	keyPath := generateTestKey(t, dir)
 
 	// Working dir with command injection attempt.
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 		"--workingdir", "/tmp; rm -rf /", "--", "echo", "hello")
 	require.Error(t, err, "working dir with shell metacharacters must fail")
 }
@@ -901,7 +903,7 @@ func TestRunStepNameWithNullByte(t *testing.T) {
 	keyPath := generateTestKey(t, dir)
 
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "test\x00injected", "--signer-file-key-path", keyPath, "--", "echo", "hello")
+		_ = executeCmd("run", "--offline", "--step", "test\x00injected", "--signer-file-key-path", keyPath, "--", "echo", "hello")
 	})
 }
 
@@ -914,7 +916,7 @@ func TestRunEnvSensitiveKeyFlags(t *testing.T) {
 	keyPath := generateTestKey(t, dir)
 
 	// These flags must be recognized even if the command fails later.
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 		"--env-filter-sensitive-vars",
 		"--env-add-sensitive-key", "MY_SECRET",
 		"--env-allow-sensitive-key", "HOME",
@@ -929,7 +931,7 @@ func TestRunEnvDisableDefaultSensitiveVars(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := generateTestKey(t, dir)
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 		"--env-disable-default-sensitive-vars",
 		"--", "echo", "hello")
 	if err != nil {
@@ -1034,7 +1036,7 @@ func TestVerifyDuplicateAttestationPaths(t *testing.T) {
 func TestRunDebugSignerNoKeyFile(t *testing.T) {
 	// The debug signer generates an ephemeral key, so no --signer-file-key-path
 	// is needed. This exercises a completely different code path.
-	err := executeCmd("run", "--step", "test", "--signer-debug-enabled", "--", "echo", "hello")
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-debug-enabled", "--", "echo", "hello")
 	// This may fail because of git/working dir issues, but the signer should
 	// load successfully.
 	if err != nil {
@@ -1051,7 +1053,7 @@ func TestRunDebugSignerWithFileSignerConflict(t *testing.T) {
 
 	// Providing both debug signer and file signer should trigger the
 	// "only one signer is supported" error.
-	err := executeCmd("run", "--step", "test",
+	err := executeCmd("run", "--offline", "--step", "test",
 		"--signer-debug-enabled",
 		"--signer-file-key-path", keyPath,
 		"--", "echo", "hello")
@@ -1188,7 +1190,7 @@ func TestRunNonExistentWorkingDir(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := generateTestKey(t, dir)
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 		"--workingdir", "/nonexistent/dir/that/does/not/exist", "--", "echo", "hello")
 	require.Error(t, err, "run with non-existent working directory must fail")
 }
@@ -1219,7 +1221,7 @@ func TestRunOutfileUnwritableLocation(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := generateTestKey(t, dir)
 
-	err := executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+	err := executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 		"--outfile", "/nonexistent/dir/output.json", "--", "echo", "hello")
 	require.Error(t, err, "run with unwritable outfile location must fail")
 }
@@ -1282,7 +1284,7 @@ func TestAdversarial_OutfilePathTraversal(t *testing.T) {
 
 	// This should either error or write to the resolved path -- must not panic.
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+		_ = executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 			"--outfile", traversalOutfile, "--", "echo", "hello")
 	})
 }
@@ -1304,7 +1306,7 @@ func TestAdversarial_OutfileSymlinkResolution(t *testing.T) {
 	// The outfile follows symlinks, so the file is created in targetDir.
 	// This demonstrates loadOutfile does not resolve/reject symlinks.
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
+		_ = executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
 			"--outfile", outfile, "--", "echo", "hello")
 	})
 }
@@ -1523,10 +1525,17 @@ func TestAdversarial_TimestampServerSSRF(t *testing.T) {
 	dir := t.TempDir()
 	keyPath := generateTestKey(t, dir)
 
-	// Point timestamp server to cloud metadata endpoint.
+	// Point the timestamp server at an internal address. A loopback listener
+	// stands in for the metadata service, so the probe exercises the same
+	// "internal URL accepted" path without dialing 169.254.169.254, which on a
+	// cloud runner is a real endpoint (#12318).
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer internal.Close()
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath,
-			"--timestamp-servers", "http://169.254.169.254/latest/meta-data/",
+		_ = executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath,
+			"--timestamp-servers", internal.URL+"/latest/meta-data/",
 			"--", "echo", "hello")
 	})
 	t.Log("FINDING SEC-8: --timestamp-servers accepts internal/metadata URLs without restriction")
@@ -1552,7 +1561,7 @@ MIIBogIBAAJBALMnPDKiKv/fFHHl8QXRC6fSvX+1noNViePJKt7OjNmz
 -----END RSA PRIVATE KEY-----
 SECRET_TOKEN=super_secret_value_12345`)
 
-	_, stderr, err := executeCmdOutput("run", "--step", "test",
+	_, stderr, err := executeCmdOutput("run", "--offline", "--step", "test",
 		"--signer-file-key-path", badKey, "--", "echo", "hello")
 	require.Error(t, err)
 
@@ -1569,7 +1578,7 @@ func TestAdversarial_ErrorMessageDoesNotLeakFullPath(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(secretPath), 0755))
 	writeFile(t, secretPath, "not a real key")
 
-	_, _, err := executeCmdOutput("run", "--step", "test",
+	_, _, err := executeCmdOutput("run", "--offline", "--step", "test",
 		"--signer-file-key-path", secretPath, "--", "echo", "hello")
 	require.Error(t, err)
 
@@ -1774,7 +1783,7 @@ func TestAdversarial_RunWithEmptyCommand(t *testing.T) {
 
 	// Args after "--" are empty.
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath, "--")
+		_ = executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath, "--")
 	})
 }
 
@@ -1784,7 +1793,7 @@ func TestAdversarial_RunWithNoSeparator(t *testing.T) {
 
 	// No "--" separator, no command.
 	assert.NotPanics(t, func() {
-		_ = executeCmd("run", "--step", "test", "--signer-file-key-path", keyPath)
+		_ = executeCmd("run", "--offline", "--step", "test", "--signer-file-key-path", keyPath)
 	})
 }
 

@@ -23,7 +23,7 @@ func TestResolvePlatformDefaults_AmbientPlatformBinding(t *testing.T) {
 	// GitHub Actions OIDC identity is present and --archivista-oidc auto-enables.
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://token.example/req")
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", ambientOIDCStub(t))
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "bearer-xyz")
 	_ = os.Unsetenv(platformURLEnv)
 	t.Cleanup(func() { _ = os.Unsetenv(platformURLEnv) })

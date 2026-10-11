@@ -70,15 +70,19 @@ func TestForeignSandboxedEgressIsNotThisBuilds(t *testing.T) {
 	// The build itself touches no network at all.
 	script := writeScript(t, "#!/bin/sh\n/bin/sleep 3\n")
 	// Under this much foreign churn the tracer may refuse to attest because
-	// one stranger's ancestry could not be decided before it vanished. That
-	// refusal fails closed and is not what this test is about, so it is
-	// retried; any other error, or any foreign record in an attested run,
-	// still fails.
+	// a stranger's ancestry could not be decided before it vanished: either
+	// at the snapshot ("could not rule out as the command's"), or in the
+	// drain, where a report from a pid whose facts were already gone keeps
+	// the quiet clock running ("were still arriving"). Both refusals fail
+	// closed and are not what this test is about, so they are retried; any
+	// other error, or any foreign record in an attested run, still fails.
+	// The drain refusal failed 2 of 5 full-package runs on a darwin worker
+	// before it was retried here (#12318).
 	var rc *CommandRun
 	var err error
-	for attempt := 1; attempt <= 3; attempt++ {
+	for attempt := 1; attempt <= 5; attempt++ {
 		rc, err = traceScript(t, []string{"/bin/sh", script})
-		if err == nil || !strings.Contains(err.Error(), "could not rule out as the command's") {
+		if err == nil || !undecidableStrangerRefusal(err) {
 			break
 		}
 		t.Logf("attempt %d refused (fail-closed, undecidable stranger): %v", attempt, err)
@@ -107,6 +111,14 @@ func TestForeignSandboxedEgressIsNotThisBuilds(t *testing.T) {
 		t.Errorf("NetworkReportsUnprovenOwnership = %d: foreign untagged reports were treated as possibly this build's",
 			d.NetworkReportsUnprovenOwnership)
 	}
+}
+
+// undecidableStrangerRefusal reports whether err is one of the tracer's
+// fail-closed refusals to attest because a stranger could not be decided.
+func undecidableStrangerRefusal(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "could not rule out as the command's") ||
+		strings.Contains(msg, "reports attributable to this build were still arriving")
 }
 
 // foreignCanaryPair is what another cilock run's network canary does on the

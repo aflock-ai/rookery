@@ -217,8 +217,10 @@ func TestDarwinTraceHermeticCommandRecordsNoEgress(t *testing.T) {
 func TestDarwinResolverNoiseIsNotEgress(t *testing.T) {
 	// Resolves a name that cannot resolve, then exits 0 — so the resolver is
 	// exercised and no data connection is ever made. Works with no internet.
+	// --noproxy: a proxy in the environment (the egress guard's, or the
+	// developer's) would replace the lookup with a connect to the proxy.
 	rc, err := traceScript(t, []string{"/bin/sh", "-c",
-		"/usr/bin/curl -s -o /dev/null --max-time 5 http://cilock-does-not-resolve.invalid/ ; exit 0"})
+		"/usr/bin/curl --noproxy '*' -s -o /dev/null --max-time 5 http://cilock-does-not-resolve.invalid/ ; exit 0"})
 	if err != nil {
 		t.Fatalf("Attest: %v", err)
 	}

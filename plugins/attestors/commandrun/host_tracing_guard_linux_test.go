@@ -6,6 +6,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/egressguard"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/fanotify"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/internal/hosttracing"
 )
@@ -22,11 +23,14 @@ import (
 //
 // A test that saves and restores these variables restores the refusal, not
 // the real probe.
+//
+// The tests also run behind the egress guard (#12318); on other platforms
+// egress_guard_main_other_test.go installs it.
 func TestMain(m *testing.M) {
 	if ok, why := hosttracing.Isolated(); !ok {
 		refuseHostGlobalTracing(why)
 	}
-	os.Exit(m.Run())
+	os.Exit(egressguard.Run(m))
 }
 
 func refuseHostGlobalTracing(why string) {

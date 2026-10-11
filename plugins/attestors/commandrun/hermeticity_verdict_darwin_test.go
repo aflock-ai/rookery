@@ -315,8 +315,10 @@ func TestCilockCallsAMacOSNoOpHermetic(t *testing.T) {
 // err: the build is non-hermetic, the entry says WHY, and a policy that
 // accepts resolution can waive that labelled entry with its eyes open.
 func TestCilockCountsResolutionAsUnobservedEgress(t *testing.T) {
+	// --noproxy: a proxy in the environment (the egress guard's, or the
+	// developer's) would replace the lookup with a connect to the proxy.
 	v := runCilockTraced(t, "/bin/sh", "-c",
-		"/usr/bin/curl -s -o /dev/null --max-time 5 http://cilock-does-not-resolve.invalid/ ; exit 0")
+		"/usr/bin/curl --noproxy '*' -s -o /dev/null --max-time 5 http://cilock-does-not-resolve.invalid/ ; exit 0")
 	if v.Hermetic {
 		t.Errorf("a build that performed name resolution was called HERMETIC; egress=%v. "+
 			"An observed outbound operation with no describable destination must count, or "+

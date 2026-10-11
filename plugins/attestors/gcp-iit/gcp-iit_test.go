@@ -15,6 +15,7 @@
 package gcpiit
 
 import (
+	"net"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -199,7 +200,14 @@ func TestParseJWTProjectInfo(t *testing.T) {
 }
 
 func TestAttestFailsOutsideGCP(t *testing.T) {
-	// Attest should fail when not running on GCP (can't reach metadata server)
+	// Attest should fail when not running on GCP (can't reach metadata server).
+	// The unreachable server is a loopback port nothing listens on, not the
+	// real metadata.google.internal, which the egress guard caught (#12318).
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Setenv("GCE_METADATA_HOST", ln.Addr().String())
+	require.NoError(t, ln.Close())
+
 	a := New()
 	ctx, err := attestation.NewContext("test", []attestation.Attestor{})
 	require.NoError(t, err)

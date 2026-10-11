@@ -17,6 +17,7 @@ package testkit
 import (
 	"crypto"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,6 +83,40 @@ func WithCommandRun(b CommandRunBuilder) RunOption {
 	return func(c *runConfig) { c.commandRun = b }
 }
 
+// isolateCloudIdentity keeps a replay off the cloud metadata services and off
+// any real cloud account on the machine. An env-mode replay of a cloud
+// attestor (aws-codebuild's best-effort BatchGetBuilds) otherwise walks the
+// SDK credential chain to the EC2 instance-metadata service at
+// 169.254.169.254, which the egress guard caught (#12318); with real
+// credentials ambient it would call the account's API. The metadata endpoints
+// point at a loopback port nothing listens on, so the lookup fails at once on
+// this host. An http-mock fixture repoints them at its stub afterwards, and a
+// fixture's own setup.env is applied later still, so either can override.
+func isolateCloudIdentity(t *testing.T) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve a closed loopback port: %v", err)
+	}
+	closed := "http://" + ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close the loopback port: %v", err)
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	for k, v := range map[string]string{
+		metadataEndpointEnv:           closed,
+		"GCE_METADATA_HOST":           strings.TrimPrefix(closed, "http://"),
+		"AWS_CONFIG_FILE":             missing,
+		"AWS_SHARED_CREDENTIALS_FILE": missing,
+		"AWS_PROFILE":                 "",
+		"AWS_ACCESS_KEY_ID":           "",
+		"AWS_SECRET_ACCESS_KEY":       "",
+		"AWS_SESSION_TOKEN":           "",
+	} {
+		t.Setenv(k, v)
+	}
+}
+
 // RunAttestorWithFixture drives the attestor named by the fixture against the
 // fixture's recorded input, hermetically (no real tool, no network), and
 // returns the observable Result. The driver is polymorphic over the fixture's
@@ -99,6 +134,7 @@ func RunAttestorWithFixture(t *testing.T, fx *Fixture, opts ...RunOption) *Resul
 	// runner. Cleared here, BEFORE the fixture's own setup.env is applied, so
 	// a fixture that deliberately wants the variable can still set it.
 	t.Setenv("GITHUB_BASE_REF", "")
+	isolateCloudIdentity(t)
 	cfg := &runConfig{mime: fx.MimeType}
 	for _, o := range opts {
 		o(cfg)
