@@ -73,7 +73,7 @@ func TestTraceOutputs_NpmInstall_ManyProducts(t *testing.T) {
 	// package-lock.json, modifies package.json (the build overwrites
 	// it — that's the rare overwrite case we should detect).
 	time.Sleep(20 * time.Millisecond) // ensure mtime separation
-	tarball := npmPackFixture(t, npmPath)
+	tarball := npmPackFixture(t, npmPath, "express")
 	installCmd := exec.Command(npmPath, "install", tarball, "--offline", "--no-audit", "--no-fund", "--no-progress")
 	installCmd.Dir = workdir
 	installCmd.Env = npmOfflineEnv(filepath.Join(workdir, ".npm-cache"))
@@ -187,13 +187,13 @@ func TestTraceOutputs_NpmInstall_ManyProducts(t *testing.T) {
 // enough that the install writes well over the 50 products asserted.
 const npmFixtureFiles = 80
 
-// npmPackFixture builds a package named "express" with npmFixtureFiles
-// files across nested directories, outside the workdir, and returns the
-// tarball `npm pack` made of it. Packing reads only local files.
-func npmPackFixture(t *testing.T, npmPath string) string {
+// npmPackFixture builds a package called name with npmFixtureFiles files
+// across nested directories, outside the workdir, and returns the tarball
+// `npm pack` made of it. Packing reads only local files.
+func npmPackFixture(t *testing.T, npmPath, name string) string {
 	t.Helper()
 	src := t.TempDir()
-	manifest := `{"name":"express","version":"0.0.0-fixture","description":"local fixture for #12318","license":"MIT"}`
+	manifest := fmt.Sprintf(`{"name":%q,"version":"0.0.0-fixture","description":"local fixture for #12318","license":"MIT"}`, name)
 	if err := os.WriteFile(filepath.Join(src, "package.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatalf("write fixture manifest: %v", err)
 	}
@@ -214,7 +214,7 @@ func npmPackFixture(t *testing.T, npmPath string) string {
 	if out, err := packCmd.CombinedOutput(); err != nil {
 		t.Fatalf("npm pack failed: %v\n%s", err, out)
 	}
-	tarball := filepath.Join(dest, "express-0.0.0-fixture.tgz")
+	tarball := filepath.Join(dest, name+"-0.0.0-fixture.tgz")
 	if _, err := os.Stat(tarball); err != nil {
 		t.Fatalf("npm pack produced no tarball: %v", err)
 	}

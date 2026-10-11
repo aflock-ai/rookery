@@ -38,8 +38,11 @@
 package commandrun
 
 import (
+	"archive/zip"
 	"context"
 	"crypto"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -686,10 +689,11 @@ func TestCrossLang_Python_PipInstall(t *testing.T) {
 		"PIP_DISABLE_PIP_VERSION_CHECK", "1",
 		"PIP_NO_INPUT", "1",
 	}
+	// A local wheel and --no-index: the test never reaches PyPI (#12318).
+	wheel := pipFixtureWheel(t)
 	cap := runCrossLang(t, dir,
-		[]string{"pip3", "install", "--target", filepath.Join(dir, "vendor"),
-			"--no-deps", "--no-build-isolation",
-			"charset-normalizer"},
+		[]string{"pip3", "install", "--no-index", "--target", filepath.Join(dir, "vendor"),
+			"--no-deps", "--no-build-isolation", wheel},
 		env,
 	)
 	// pip writes many files under vendor/charset_normalizer/. Match
@@ -707,7 +711,9 @@ func TestCrossLang_Python_PipInstall(t *testing.T) {
 	t.Logf("OK: %s", cap.summarize())
 }
 
-// TestCrossLang_Node_NpmInstall drives `npm install lodash`. Verifies
+// TestCrossLang_Node_NpmInstall drives `npm install` of a locally packed
+// package named lodash, --offline, so the test never reaches the npm
+// registry (#12318). Verifies
 // the node_modules/ tree appears in products and the .cache directory
 // is classified as cacheArtifacts.
 func TestCrossLang_Node_NpmInstall(t *testing.T) {
@@ -715,6 +721,11 @@ func TestCrossLang_Node_NpmInstall(t *testing.T) {
 		t.Skip("e2e test")
 	}
 	requireToolchain(t, "npm")
+	npmPath, err := exec.LookPath("npm")
+	if err != nil {
+		t.Skipf("npm not on PATH: %v", err)
+	}
+	tarball := npmPackFixture(t, npmPath, "lodash")
 
 	dir := freshWorkspace(t, "node")
 	pkg := []byte(`{"name":"xlang-test","version":"0.0.1","private":true}` + "\n")
@@ -726,9 +737,11 @@ func TestCrossLang_Node_NpmInstall(t *testing.T) {
 		"NPM_CONFIG_CACHE", filepath.Join(dir, ".npmcache"),
 		"NPM_CONFIG_FUND", "false",
 		"NPM_CONFIG_AUDIT", "false",
+		"NPM_CONFIG_OFFLINE", "true",
+		"NPM_CONFIG_UPDATE_NOTIFIER", "false",
 	}
 	cap := runCrossLang(t, dir,
-		[]string{"npm", "install", "--no-package-lock", "--no-save", "lodash"},
+		[]string{"npm", "install", "--no-package-lock", "--no-save", "--offline", tarball},
 		env,
 	)
 	found := false
@@ -742,4 +755,95 @@ func TestCrossLang_Node_NpmInstall(t *testing.T) {
 		t.Logf("npm products didn't include lodash/* — may indicate network skip")
 	}
 	t.Logf("OK: %s", cap.summarize())
+}
+
+// pipFixtureWheel writes a pure-Python wheel for a package called
+// charset-normalizer (module charset_normalizer) and returns its path. It is
+// built here with archive/zip, with a RECORD carrying each file's digest, so
+// installing it needs no index, no build backend and no network (#12318).
+func pipFixtureWheel(t *testing.T) string {
+	t.Helper()
+	const distInfo = "charset_normalizer-0.0.0.dist-info/"
+	files := []struct{ name, body string }{
+		{"charset_normalizer/__init__.py", "__version__ = \"0.0.0\"\n"},
+		{"charset_normalizer/api.py", "def from_bytes(b):\n    return b\n"},
+		{distInfo + "METADATA", "Metadata-Version: 2.1\nName: charset-normalizer\nVersion: 0.0.0\n"},
+		{distInfo + "WHEEL", "Wheel-Version: 1.0\nGenerator: rookery-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"},
+	}
+	path := filepath.Join(t.TempDir(), "charset_normalizer-0.0.0-py3-none-any.whl")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create wheel: %v", err)
+	}
+	zw := zip.NewWriter(f)
+	var record strings.Builder
+	for _, file := range files {
+		w, err := zw.Create(file.name)
+		if err != nil {
+			t.Fatalf("add %s to wheel: %v", file.name, err)
+		}
+		if _, err := w.Write([]byte(file.body)); err != nil {
+			t.Fatalf("write %s to wheel: %v", file.name, err)
+		}
+		sum := sha256.Sum256([]byte(file.body))
+		fmt.Fprintf(&record, "%s,sha256=%s,%d\n", file.name, base64.RawURLEncoding.EncodeToString(sum[:]), len(file.body))
+	}
+	record.WriteString(distInfo + "RECORD,,\n")
+	w, err := zw.Create(distInfo + "RECORD")
+	if err != nil {
+		t.Fatalf("add RECORD to wheel: %v", err)
+	}
+	if _, err := w.Write([]byte(record.String())); err != nil {
+		t.Fatalf("write RECORD: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close wheel: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close wheel file: %v", err)
+	}
+	return path
+}
+
+// TestCrossLangFixturesInstallOffline installs the pip and npm fixtures the
+// cross-language tests trace, untraced, so it runs where eBPF does not. The
+// package's egress guard fails the run if either install reaches a registry
+// (#12318); each must also land the files the traced tests look for.
+func TestCrossLangFixturesInstallOffline(t *testing.T) {
+	t.Run("pip", func(t *testing.T) {
+		pip, err := exec.LookPath("pip3")
+		if err != nil {
+			t.Skip("pip3 not on PATH")
+		}
+		target := filepath.Join(t.TempDir(), "vendor")
+		cmd := exec.Command(pip, "install", "--no-index", "--no-deps", "--target", target, pipFixtureWheel(t))
+		cmd.Env = append(os.Environ(), "PIP_DISABLE_PIP_VERSION_CHECK=1", "PIP_NO_INPUT=1",
+			"PIP_CACHE_DIR="+filepath.Join(t.TempDir(), "pipcache"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("pip install of the fixture wheel failed: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(target, "charset_normalizer", "__init__.py")); err != nil {
+			t.Fatalf("the fixture wheel did not install charset_normalizer: %v", err)
+		}
+	})
+	t.Run("npm", func(t *testing.T) {
+		npm, err := exec.LookPath("npm")
+		if err != nil {
+			t.Skip("npm not on PATH")
+		}
+		tarball := npmPackFixture(t, npm, "lodash")
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"xlang-test","version":"0.0.1","private":true}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(npm, "install", "--no-package-lock", "--no-save", "--offline", tarball)
+		cmd.Dir = dir
+		cmd.Env = npmOfflineEnv(filepath.Join(dir, ".npmcache"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("npm install of the fixture tarball failed: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "node_modules", "lodash", "package.json")); err != nil {
+			t.Fatalf("the fixture tarball did not install lodash: %v", err)
+		}
+	})
 }
