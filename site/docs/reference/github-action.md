@@ -21,7 +21,20 @@ The CI/lock GitHub Action wraps a command (or another GitHub Action) and produce
 
 **Latest release:** [`v1.0.4`](https://github.com/aflock-ai/cilock-action/releases/tag/v1.0.4) — bundles a CI/lock built from rookery `main` with `govulncheck`, `inclusion-proof`, `secretscan`, `slsa`, and the [PR #153 atomic-rename trace fix](https://github.com/aflock-ai/rookery/pull/153). Pin to the exact tag (or commit SHA) — never a moving major-version ref.
 
+### What v1.0.4 evidence cannot do
+
+v1.0.4 was built from an older rookery, and its evidence does not pass every verification these docs teach:
+
+- **It records `command-run/v0.1`.** The policies in these docs require `https://aflock.ai/attestations/command-run/v0.2`, and verification refuses a v1.0.4 envelope against them (`missing required attestation .../command-run/v0.2`). A policy for v1.0.4 evidence has to name `command-run/v0.1`.
+- **Its products and materials carry no file list.** They appear only as Merkle `tree:` subjects, so `cilock verify -f <artifact>` and an `artifactsFrom` chain cannot pass on its evidence.
+- **`cilock-args` is mostly dropped.** It applies only the `--attestor-secretscan-*` flags. `--attestor-product-include-glob`, `--trace`, `--capture-mode`, `--require-zero-drops` and `--material-manifest` are silently ignored, and so is the `product-include-glob` input.
+- **An empty `platform-url` means the hosted platform.** `platform-url: ${{ vars.X }}` with `X` unset signs and uploads to `https://platform.testifysec.com`.
+
+For a step that needs artifact (`-f`) or cross-step (`artifactsFrom`) verification, run the plain CLI (`cilock run`) until a release built from current source is published. The action's current source records `command-run/v0.2` and inline file lists. It applies the product globs, and it refuses `cilock-args`, an empty `platform-url` and the other inputs it would drop. That source is not released yet, so the pin above stays v1.0.4.
+
 ## Multi-step chain via `step` names
+
+This section needs a release newer than v1.0.4 (see above). With v1.0.4, chain the steps with the plain CLI.
 
 CI/lock's policy language lets you declare relationships between attested steps. By giving each `cilock-action` invocation a distinct `step:` name and declaring `artifactsFrom` in the verification policy, the verifier enforces that step N's materials match step N-1's products byte-for-byte. This is how CI/lock's own release pipeline chains `vendor-cilock-deps` → `release-build` — see [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary).
 
@@ -74,13 +87,13 @@ One of `command` or `action-ref` is required.
 |---|---|---|
 | `version` | matches action tag | cilock-action release version to download. |
 | `cilock-binary-url` | (none) | Custom URL for a pre-built `cilock` binary. |
-| `cilock-args` | (none) | Additional raw args passed through to CI/lock. |
+| `cilock-args` | (none) | v1.0.4 applies only the `--attestor-secretscan-*` flags and silently drops the rest. Current source refuses the input. Use the dedicated inputs instead. |
 
 ### Attestation
 
 | Input | Default | Description |
 |---|---|---|
-| `attestations` | `environment git github` | Space-separated attestor list (the shim translates to the comma-separated form the `cilock` CLI expects). |
+| `attestations` | `environment git github` | Space-separated attestor list (the shim translates to the comma-separated form the `cilock` CLI expects). v1.0.4 reads `environment,git` as one unknown attestor; current source also accepts commas. |
 | `outfile` | (none) | Output file for signed envelope. |
 | `workingdir` | (none) | Working directory. |
 | `trace` | `false` | Enable command tracing. |
