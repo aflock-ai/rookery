@@ -19,25 +19,18 @@ package ebpf
 
 import (
 	"bytes"
-	"errors"
 	"testing"
 
 	cebpf "github.com/cilium/ebpf"
-	"golang.org/x/sys/unix"
 )
 
-// TestEmbeddedObjectParsesAndLoads checks the committed openat_kprobe.bpf.o
-// as the consumer uses it. The ELF must parse into a collection that carries
-// the drop-counter map the userspace side reads (#12493); that part needs no
-// privilege. Then the programs are handed to the verifier: a rejection is a
-// failure, because a rebuilt object that does not load is a tracer that
-// silently falls back. Only a missing capability or a CO-RE mismatch with
-// this kernel's BTF is a skip.
-func TestEmbeddedObjectParsesAndLoads(t *testing.T) {
-	spec, err := cebpf.LoadCollectionSpecFromReader(bytes.NewReader(bpfObjBytes))
-	if err != nil {
-		t.Fatalf("embedded object does not parse: %v", err)
-	}
+// TestEmbeddedObjectParses checks the committed openat_kprobe.bpf.o as the
+// consumer reads it, with no privilege: the ELF must parse into a collection
+// that carries the drop-counter map userspace reads (#12493), the events ring
+// and programs. Handing it to the verifier needs CAP_BPF and a kernel, so that
+// half lives in the merge-queue ring (embedded_object_load_mq_linux_test.go).
+func TestEmbeddedObjectParses(t *testing.T) {
+	spec := embeddedObjectSpec(t)
 	if spec.Maps["ringbuf_drops"] == nil {
 		t.Fatal("embedded object has no ringbuf_drops map; the drop counters userspace reads are gone")
 	}
@@ -47,17 +40,13 @@ func TestEmbeddedObjectParsesAndLoads(t *testing.T) {
 	if len(spec.Programs) == 0 {
 		t.Fatal("embedded object has no programs")
 	}
+}
 
-	coll, err := cebpf.NewCollection(spec)
+func embeddedObjectSpec(t *testing.T) *cebpf.CollectionSpec {
+	t.Helper()
+	spec, err := cebpf.LoadCollectionSpecFromReader(bytes.NewReader(bpfObjBytes))
 	if err != nil {
-		switch {
-		case errors.Is(err, unix.EPERM), errors.Is(err, unix.EACCES), errors.Is(err, cebpf.ErrNotSupported):
-			t.Skipf("cannot load BPF programs here: %v", err)
-		case looksLikeCOREFailure(err):
-			t.Skipf("embedded object does not relocate against this kernel's BTF (the consumer rebuilds in that case): %v", err)
-		}
-		t.Fatalf("verifier rejected the embedded object: %s", verboseErr(err))
+		t.Fatalf("embedded object does not parse: %v", err)
 	}
-	coll.Close()
-	t.Logf("verifier accepted %d programs", len(spec.Programs))
+	return spec
 }
