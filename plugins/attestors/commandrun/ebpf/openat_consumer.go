@@ -682,9 +682,13 @@ func (c *Consumer) RingbufCapacityBytes() int {
 // all CPUs since program load. Non-zero values mean the ring buffer
 // filled and events were lost — userspace can use this to surface
 // "your attestation is incomplete" warnings to the operator.
+//
+// A consumer with no counter map has no measurement to report, and
+// says so: a zero here is the one answer that means "the trace is
+// complete", so it is never returned for a ring that was not read.
 func (c *Consumer) RingbufDrops() (openatDrops, readTapDrops uint64, err error) {
 	if c == nil || c.ringbufDrops == nil {
-		return 0, 0, nil
+		return 0, 0, errors.New("ringbuf_drops map unavailable: drops were not measured")
 	}
 	ncpu, err := ebpf.PossibleCPU()
 	if err != nil {
@@ -1063,6 +1067,12 @@ func archKprobeNames() ([]string, []string) {
 // Exactly one of (*Event).Openat, .Execve, .FileOp, .Security is
 // non-nil on a successful return.
 func (c *Consumer) Read() (*Event, error) {
+	// reader is nil only on a consumer Open never finished; Close leaves it
+	// set (see Close) so this check cannot race with a concurrent Close.
+	// A Read after Close returns os.ErrClosed from the reader itself.
+	if c == nil || c.reader == nil {
+		return nil, os.ErrClosed
+	}
 	// Reuse the same Record struct + RawSample backing buffer across
 	// calls — cilium/ebpf's ReadInto fills the existing slice rather
 	// than allocating fresh. Single-consumer guarantee (one dispatcher
@@ -1369,9 +1379,14 @@ func (c *Consumer) Close() error {
 		_ = l.Close()
 	}
 	c.links = nil
+	// The reader pointer stays set: Read, Flush and the size probes run on
+	// other goroutines while Close runs (the tracer closes the consumer from
+	// its shutdown path when a flush fails), so clearing the field here would
+	// race with their nil checks. A closed ringbuf.Reader answers every call
+	// with os.ErrClosed, and its Close is idempotent, which is the behaviour
+	// those callers want.
 	if c.reader != nil {
 		_ = c.reader.Close()
-		c.reader = nil
 	}
 	if c.coll != nil {
 		c.coll.Close()

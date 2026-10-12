@@ -302,29 +302,18 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	var readerWG sync.WaitGroup
 	// Main events reader: openat / execve / fileOps / security /
 	// write / network / close. NEVER allowed to starve.
+	// drainRequested flips before Flush so the reader can tell the drain
+	// sentinel it asked for from a collector that stopped under the build.
+	// readerErr is written once by the reader goroutine and read after
+	// consumerWG.Wait(): readerWG.Done → the closer's readerWG.Wait →
+	// close(evCh) → the dispatcher's range ends → consumerWG.Done, so the
+	// read is ordered after the write.
+	var drainRequested atomic.Bool
+	var readerErr error
 	readerWG.Add(1)
 	go func() {
 		defer readerWG.Done()
-		for {
-			ev, err := consumer.Read()
-			if err != nil {
-				if ebpf.IsFlushedError(err) || errors.Is(err, os.ErrClosed) {
-					return
-				}
-				select {
-				case <-stopCh:
-					return
-				default:
-				}
-				log.Debugf("(ebpf) events-ringbuf read transient error (skipping): %v", err)
-				continue
-			}
-			select {
-			case evCh <- ev:
-			case <-stopCh:
-				return
-			}
-		}
+		readerErr = readCollectorEvents(consumer, evCh, stopCh, &drainRequested)
 	}()
 	// (The read-tap reader was removed — the read-tap is gone; fanotify is
 	// the authoritative content source. Only the main events reader feeds
@@ -689,46 +678,42 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// returns ringbuf.ErrFlushed once the buffer is drained. The
 	// consumer goroutine exits on that sentinel.
 	waitErr := c.Wait()
-	// Disable the kernel-side filter first so no new events are
-	// generated. The kernel side stops adding to the ring; userspace
-	// drains what's left.
-	_ = consumer.DisableFilter()
-	_ = consumer.Flush()
-	consumerWG.Wait()
+	// Disable the kernel-side filter first so no new events are generated,
+	// flush so userspace drains what is left, then read the drop counters
+	// BEFORE closing the consumer (Close releases the underlying maps). Every
+	// failure on that path is kept in collectorErr (#12494).
+	oDrops, rDrops, collectorErr := shutdownCollector(consumer, &drainRequested, consumerWG.Wait)
 	close(stopCh) // unblock any inflight evCh send (defensive)
 	hasherWG.Wait()
 
-	// Surface ringbuf drop counters BEFORE closing the consumer
-	// (Close releases the underlying maps). A non-zero drop count
-	// means the attestation has gaps — log loud so operators can
-	// see they need to bump ringbuf size or reduce concurrency.
-	//
-	// V2 Phase 5: ALSO record into TraceSummary.Diagnostics so the
-	// counters survive in the attestation itself. Operators verifying
-	// a stored attestation can read these without re-running the
-	// build; AI agents can flag "incomplete" attestations from a
-	// summary read alone.
-	if oDrops, rDrops, dErr := consumer.RingbufDrops(); dErr == nil {
-		// Stash on CommandRun for buildTraceSummary to consume after
-		// the trace returns. Direct r.Summary assignment doesn't work
-		// here because Summary is built AFTER trace() returns; any
-		// write here would be clobbered.
-		r.ringbufDropOpenat = oDrops
-		r.ringbufDropReadTap = rDrops
-		r.fallbackHashFailures = fallbackFailures.Load()
-		r.hashSilentByDigest = hashSilentByDigest.Load()
-		r.hashSilentByDedup = hashSilentByDedup.Load()
-		r.cacheReadsSkipped = cacheReadsSkipped.Load()
-		if oDrops > 0 || rDrops > 0 {
-			log.Errorf("(ebpf) RINGBUF DROPS — attestation has gaps: openat=%d read_tap=%d  "+
-				"bump ringbuf size or reduce build parallelism",
-				oDrops, rDrops)
-			fmt.Fprintf(os.Stderr,
-				"cilock-ebpf: WARNING: ringbuf dropped openat=%d read_tap=%d events; attestation incomplete\n",
-				oDrops, rDrops)
-		} else {
-			log.Debugf("(ebpf) ringbuf drops: openat=0 read_tap=0 — full capture")
-		}
+	// Stash the diagnostics on CommandRun for buildTraceSummary to consume
+	// after the trace returns (Summary is built AFTER trace() returns; a
+	// direct r.Summary write here would be clobbered). They are recorded
+	// whatever the counter query said: the numbers are what was measured,
+	// and a failed measurement is reported as a health error below, never
+	// hidden behind a zero. A non-zero drop count means the attestation
+	// has gaps — log loud so operators can see they need to bump ringbuf
+	// size or reduce concurrency.
+	r.ringbufDropOpenat = oDrops
+	r.ringbufDropReadTap = rDrops
+	r.fallbackHashFailures = fallbackFailures.Load()
+	r.hashSilentByDigest = hashSilentByDigest.Load()
+	r.hashSilentByDedup = hashSilentByDedup.Load()
+	r.cacheReadsSkipped = cacheReadsSkipped.Load()
+	switch {
+	case oDrops > 0 || rDrops > 0:
+		log.Errorf("(ebpf) RINGBUF DROPS — attestation has gaps: openat=%d read_tap=%d  "+
+			"bump ringbuf size or reduce build parallelism",
+			oDrops, rDrops)
+		fmt.Fprintf(os.Stderr,
+			"cilock-ebpf: WARNING: ringbuf dropped openat=%d read_tap=%d events; attestation incomplete\n",
+			oDrops, rDrops)
+	case collectorErr == nil && readerErr == nil:
+		log.Debugf("(ebpf) ringbuf drops: openat=0 read_tap=0 — full capture")
+	}
+	health := errors.Join(readerErr, collectorErr)
+	if health != nil {
+		log.Errorf("(ebpf) collector unhealthy — the trace did not observe the whole build: %v", health)
 	}
 
 	_ = consumer.Close()
@@ -741,7 +726,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			pInfo := pctx.getProcInfo(pctx.parentPid)
 			pInfo.ExitCode = r.ExitCode
 		} else {
-			return nil, fmt.Errorf("wait tracee: %w", waitErr)
+			return nil, errors.Join(fmt.Errorf("wait tracee: %w", waitErr), health)
 		}
 	} else {
 		r.ExitCode = 0
@@ -759,10 +744,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			hashedTotal.Load(), suspectTotal.Load(), errorTotal.Load())
 	}
 
-	if pctx.exitCode != 0 {
-		return pctx.procInfoArray(), &exitStatusError{Code: pctx.exitCode}
-	}
-	return pctx.procInfoArray(), nil
+	return pctx.procInfoArray(), collectorOutcome(health, pctx.exitCode)
 }
 
 // digestSetsEqual returns true when two DigestSets carry the same
