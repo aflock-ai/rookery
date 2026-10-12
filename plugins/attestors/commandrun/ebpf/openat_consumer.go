@@ -681,7 +681,12 @@ func (c *Consumer) RingbufCapacityBytes() int {
 // RingbufDrops returns (openat_drops, read_tap_drops) summed across
 // all CPUs since program load. Non-zero values mean the ring buffer
 // filled and events were lost — userspace can use this to surface
-// "your attestation is incomplete" warnings to the operator.
+// "your attestation is incomplete" warnings to the operator. The
+// first counter keeps its original name but covers every emission on
+// the classification ring (openat, execve, file mutation, security,
+// write, network, DNS): each site counts its own failed output, so a
+// zero here means no classification event was lost, not only no
+// openat.
 //
 // A consumer with no counter map has no measurement to report, and
 // says so: a zero here is the one answer that means "the trace is

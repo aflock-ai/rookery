@@ -206,9 +206,14 @@ struct {
 
 // Drop counters — every bpf_ringbuf_output that returns < 0 is
 // counted here. Userspace can read this to surface drop rates.
-// Index 0 = openat-class drops (small), Index 1 = read_chunk
-// drops (large 16KB records). Separating them tells us whether
-// to bump ringbuf size or split the producer/consumer.
+// Index 0 = every drop on the classification `events` ring (openat,
+// execve, file mutation, security, write, network, DNS — the bucket
+// keeps its original "openat" name), Index 1 = read_chunk drops
+// (large 16KB records). Separating them tells us whether to bump
+// ringbuf size or split the producer/consumer. Every emission site
+// on the events ring must count its failure; a Go ratchet
+// (../ringbuf_output_accounting_test.go) reads this file and
+// refuses a bpf_ringbuf_output whose return value is discarded.
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
     __uint(max_entries, 2);
@@ -752,7 +757,8 @@ emit_execve(const char *filename)
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
     (void)bpf_probe_read_user_str(ev->filename, MAX_PATH, filename);
 
-    bpf_ringbuf_output(&events, ev, sizeof(struct execve_event), 0);
+    if (bpf_ringbuf_output(&events, ev, sizeof(struct execve_event), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
 }
 
 SEC("kprobe/__arm64_sys_execve")
@@ -792,7 +798,8 @@ emit_unlinkat(const char *pathname, __u32 flags)
     (void)bpf_probe_read_user_str(ev->path,  MAX_PATH, pathname);
     ev->path2[0] = '\0';
 
-    bpf_ringbuf_output(&events, ev, sizeof(struct file_mutation_event), 0);
+    if (bpf_ringbuf_output(&events, ev, sizeof(struct file_mutation_event), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
 }
 
 SEC("kprobe/__arm64_sys_unlinkat")
@@ -834,7 +841,8 @@ emit_renameat2(const char *oldpath, const char *newpath, __u32 flags)
     (void)bpf_probe_read_user_str(ev->path,  MAX_PATH, oldpath);
     (void)bpf_probe_read_user_str(ev->path2, MAX_PATH, newpath);
 
-    bpf_ringbuf_output(&events, ev, sizeof(struct file_mutation_event), 0);
+    if (bpf_ringbuf_output(&events, ev, sizeof(struct file_mutation_event), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
 }
 
 SEC("kprobe/__arm64_sys_renameat2")
@@ -902,7 +910,8 @@ emit_fchmodat(const char *pathname, __u32 mode)
     (void)bpf_probe_read_user_str(ev->path,  MAX_PATH, pathname);
     ev->path2[0] = '\0';
 
-    bpf_ringbuf_output(&events, ev, sizeof(struct file_mutation_event), 0);
+    if (bpf_ringbuf_output(&events, ev, sizeof(struct file_mutation_event), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
 }
 
 SEC("kprobe/__arm64_sys_fchmodat")
@@ -940,7 +949,8 @@ emit_security(__u32 syscall_nr,
     ev.args[2] = arg2;
     ev.args[3] = arg3;
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
-    bpf_ringbuf_output(&events, &ev, sizeof(ev), 0);
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
 }
 
 // Cilock-internal event tags. Userspace dispatches on these (not on
@@ -1142,7 +1152,8 @@ emit_write(int fd, __u64 bytes)
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     ev.fd = fd;
     ev.bytes = bytes;
-    bpf_ringbuf_output(&events, &ev, sizeof(ev), 0);
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
 }
 
 // write / pwrite64 kprobes emit the write-DETECTION event (emit_write,
@@ -1192,7 +1203,8 @@ emit_socket(int family, int type, int protocol)
     ev.family = family;
     ev.type = type;
     ev.protocol = protocol;
-    bpf_ringbuf_output(&events, &ev, sizeof(ev), 0);
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
 }
 
 static __always_inline void
@@ -1211,7 +1223,8 @@ emit_connect_or_bind(__u32 evt, int fd, const void *addr_user, __u64 addr_len)
         // First 2 bytes of sockaddr are sa_family (sa_family_t = u16).
         ev.family = ((__u32)(__u8)ev.addr[0]) | (((__u32)(__u8)ev.addr[1]) << 8);
     }
-    bpf_ringbuf_output(&events, &ev, sizeof(ev), 0);
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
 }
 
 SEC("kprobe/__arm64_sys_socket")
@@ -1302,7 +1315,8 @@ emit_connect_ret(int fd, long ret)
     // Carry return code in `family` slot. Negative values are errno;
     // 0 is success; positive is non-standard but recorded literally.
     ev.family = (__u32)(__s32)ret;
-    bpf_ringbuf_output(&events, &ev, sizeof(ev), 0);
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
 }
 
 SEC("kretprobe/__arm64_sys_connect")
@@ -1389,7 +1403,8 @@ emit_dns_query(struct sock *sk, struct msghdr *msg)
     addr_buf[3] = (char)(dport & 0xff);
     __builtin_memcpy(addr_buf + 4, &daddr, 4);
     __builtin_memcpy(ev.addr, addr_buf, sizeof(addr_buf));
-    bpf_ringbuf_output(&events, &ev, sizeof(ev), 0);
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
 }
 
 SEC("kprobe/udp_sendmsg")
