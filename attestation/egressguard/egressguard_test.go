@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,15 +52,21 @@ func TestGuardRefusesAndNamesAnExternalHost(t *testing.T) {
 
 // TestInstallPointsTheProxyEnvironmentAtTheGuard: after install, every proxy
 // variable a client or child process reads names the guard, and NO_PROXY
-// exempts nothing beyond loopback.
+// exempts loopback only. No module host is exempt, whatever GOPROXY and
+// GOSUMDB say: a process-wide host exemption let the test process and every
+// child reach those hosts unreported, and a module proxy may redirect a
+// download to a host no list names (#12445).
 func TestInstallPointsTheProxyEnvironmentAtTheGuard(t *testing.T) {
-	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"} {
+	for _, k := range proxyVars {
 		t.Setenv(k, "unrelated.example:3128") // restored after the test
 	}
+	t.Setenv("GOPROXY", "https://proxy.example.test,direct")
+	t.Setenv("GOSUMDB", "sum.example.test")
 	g, err := start()
 	require.NoError(t, err)
 	defer func() { _ = g.ln.Close() }()
 	g.install()
+	t.Cleanup(func() { beforeMu.Lock(); before = nil; beforeMu.Unlock() })
 
 	want := "http://" + g.ln.Addr().String()
 	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
@@ -68,4 +75,42 @@ func TestInstallPointsTheProxyEnvironmentAtTheGuard(t *testing.T) {
 	for _, k := range []string{"NO_PROXY", "no_proxy"} {
 		assert.Equal(t, loopbackNoProxy, os.Getenv(k), k)
 	}
+}
+
+// TestSetupEnvIsTheEnvironmentBeforeTheGuard: a toolchain setup command gets
+// the proxy environment exactly as it was before install (a value that was
+// set comes back, one that was unset stays unset), nothing in it names the
+// guard, and every other variable passes through. That is what lets a test's
+// `go build` fill the module cache from any host, redirects included, while
+// the test itself stays guarded.
+func TestSetupEnvIsTheEnvironmentBeforeTheGuard(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://corp-proxy.example:3128")
+	t.Setenv("NO_PROXY", "corp.example")
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+		t.Setenv(k, "")
+		require.NoError(t, os.Unsetenv(k))
+	}
+	t.Setenv("EGRESSGUARD_UNRELATED", "kept")
+	g, err := start()
+	require.NoError(t, err)
+	defer func() { _ = g.ln.Close() }()
+	g.install()
+	t.Cleanup(func() { beforeMu.Lock(); before = nil; beforeMu.Unlock() })
+
+	got := map[string]string{}
+	for _, kv := range SetupEnv() {
+		k, v, _ := strings.Cut(kv, "=")
+		got[k] = v
+		assert.NotContains(t, v, g.ln.Addr().String(), "%s names the guard", k)
+	}
+	assert.Equal(t, "http://corp-proxy.example:3128", got["HTTPS_PROXY"])
+	assert.Equal(t, "corp.example", got["NO_PROXY"])
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+		_, set := got[k]
+		assert.False(t, set, "%s was unset before the guard and must stay unset", k)
+	}
+	assert.Equal(t, "kept", got["EGRESSGUARD_UNRELATED"])
+
+	// The process itself is still guarded.
+	assert.Equal(t, "http://"+g.ln.Addr().String(), os.Getenv("HTTPS_PROXY"))
 }

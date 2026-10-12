@@ -21,6 +21,14 @@
 // After the run, the binary fails and names every host a test tried to reach,
 // even when the test that made the request passed.
 //
+// The one sanctioned exception is toolchain setup: a test that builds a binary
+// with `go build` before it runs it may need the module cache filled, which is
+// the toolchain's traffic, not the test's. Such a child takes SetupEnv(), the
+// environment as it was before the guard, for that command alone. Nothing is
+// exempted process-wide, so the test and every other child stay guarded
+// whatever host the toolchain's fetches go to (a module proxy can redirect a
+// download to another host, so a host list is not the boundary, #12445).
+//
 // It lives in the attestation module so every rookery module can install it.
 // It is test infrastructure: nothing outside a TestMain may call it.
 package egressguard
@@ -42,6 +50,16 @@ type guard struct {
 	mu    sync.Mutex
 	hosts map[string]struct{}
 }
+
+// proxyVars are the variables install overwrites.
+var proxyVars = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"}
+
+// before holds each proxy variable as it was when install ran, for SetupEnv.
+// A nil entry means the variable was unset.
+var (
+	beforeMu sync.Mutex
+	before   map[string]*string
+)
 
 // Run installs the guard, runs the tests and returns the exit code: the tests'
 // own code, or 1 when they passed but something tried to leave the host.
@@ -124,8 +142,21 @@ func isLoopbackHost(hostport string) bool {
 
 // install points the process's proxy environment at the guard. It must run
 // before the first request, because http.ProxyFromEnvironment reads the
-// environment once. Child processes inherit it.
+// environment once. Child processes inherit it. It first records the values it
+// replaces, for SetupEnv.
 func (g *guard) install() {
+	saved := make(map[string]*string, len(proxyVars))
+	for _, k := range proxyVars {
+		if v, ok := os.LookupEnv(k); ok {
+			saved[k] = &v
+		} else {
+			saved[k] = nil
+		}
+	}
+	beforeMu.Lock()
+	before = saved
+	beforeMu.Unlock()
+
 	proxy := "http://" + g.ln.Addr().String()
 	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
 		_ = os.Setenv(k, proxy)
@@ -136,6 +167,35 @@ func (g *guard) install() {
 	for _, k := range []string{"NO_PROXY", "no_proxy"} {
 		_ = os.Setenv(k, loopbackNoProxy)
 	}
+}
+
+// SetupEnv returns the current environment with every proxy variable put back
+// as it was before the guard was installed: the environment for a toolchain
+// setup command, such as the `go build` a test runs to produce the binary it
+// then exercises. Give it to that command only (cmd.Env); everything the test
+// itself does, and every other child, stays behind the guard. Without an
+// installed guard it returns os.Environ() unchanged.
+func SetupEnv() []string {
+	beforeMu.Lock()
+	saved := before
+	beforeMu.Unlock()
+	env := os.Environ()
+	if saved == nil {
+		return env
+	}
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if _, managed := saved[k]; !managed {
+			out = append(out, kv)
+		}
+	}
+	for _, k := range proxyVars {
+		if v := saved[k]; v != nil {
+			out = append(out, k+"="+*v)
+		}
+	}
+	return out
 }
 
 func (g *guard) report() string {

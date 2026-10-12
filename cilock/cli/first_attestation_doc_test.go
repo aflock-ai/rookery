@@ -23,6 +23,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/aflock-ai/rookery/attestation/egressguard"
 )
 
 // "Your first attestation" is the page a new reader copies from, block by
@@ -116,6 +118,11 @@ func TestFirstAttestationPageRunsAsWritten(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "cilock")
 	build := exec.Command("go", "build", "-o", bin, "./cmd/cilock")
 	build.Dir = ".."
+	// Building the binary under test is toolchain setup, not the test: on a
+	// cold module cache it fetches modules, from hosts a module proxy chooses
+	// (redirects included). It alone runs outside the egress guard (#12445);
+	// the walkthrough below does not.
+	build.Env = egressguard.SetupEnv()
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build cilock: %v\n%s", err, out)
 	}
