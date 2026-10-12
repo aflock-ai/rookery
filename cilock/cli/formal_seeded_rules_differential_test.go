@@ -52,6 +52,8 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/policy"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aflock-ai/rookery/cilock/internal/leanbuild"
 )
 
 // seededRulesModel is the Lean project the oracle is built from. A path
@@ -68,16 +70,9 @@ func seededOracle(t *testing.T) string {
 	// Always run the incremental build: lake rebuilds only what changed, and
 	// reusing an existing binary would compare the code against whatever
 	// model was built last rather than the model in the tree.
-	lake, err := exec.LookPath("lake")
-	if err != nil {
-		t.Skip("`lake` not on PATH, so the Lean oracle cannot be rebuilt from the current model; install elan")
-	}
-	build := exec.Command(lake, "build", "cilock-evaluators-oracle")
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("lake build cilock-evaluators-oracle: %v\n%s", err, out)
-	}
-	return filepath.Join(dir, ".lake", "build", "bin", "cilock-evaluators-oracle")
+	// Built under a lock, and a private copy returned, so a concurrent build
+	// of the same model cannot touch what this test executes (leanbuild).
+	return leanbuild.Build(t, dir, "cilock-evaluators-oracle")
 }
 
 func seededEnvInt(name string, def int) int {

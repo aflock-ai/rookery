@@ -29,6 +29,8 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/cijobtoken"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
+
+	"github.com/aflock-ai/rookery/cilock/internal/leanbuild"
 )
 
 // formal:differential cilock-ci TestSigningRouteMatchesLeanModel
@@ -196,17 +198,9 @@ func leanCIEvaluator(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(dir, ".lake", "build", "bin", "cilock-ci-eval")
-	lake, err := exec.LookPath("lake")
-	if err != nil {
-		t.Skip("Lean evaluator not built and `lake` not on PATH; install elan to run the differential test")
-	}
-	build := exec.Command(lake, "build", "cilock-ci-eval")
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("lake build cilock-ci-eval: %v\n%s", err, out)
-	}
-	return bin
+	// A private copy, built under a lock: cilock/cli builds the same target
+	// concurrently (leanbuild).
+	return leanbuild.Build(t, dir, "cilock-ci-eval")
 }
 
 func runLeanCIEvaluator(t *testing.T, bin string, input []byte) [][]byte {
