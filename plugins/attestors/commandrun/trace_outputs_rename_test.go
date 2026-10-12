@@ -70,14 +70,17 @@ func TestTraceOutputs_AtomicRenameProducesProduct(t *testing.T) {
 					},
 				},
 				FileOps: &FileActivity{
+					// The dispatcher stamps each write and rename as it
+					// observes them; the carry across the rename needs the
+					// write to precede the rename (#12497).
 					Writes: []FileWrite{
-						{Path: "/tmp/go-buildXXX/exe/a.out", Bytes: len(productBytes)},
+						{Path: "/tmp/go-buildXXX/exe/a.out", Bytes: len(productBytes), Timestamp: "2026-10-12T01:00:00.001Z"},
 					},
 					Renames: []FileRename{
 						// Kernel records the new path AS-GIVEN; go
 						// passes the -o argument so the rename target
 						// is RELATIVE to the tracee's cwd.
-						{OldPath: "/tmp/go-buildXXX/exe/a.out", NewPath: "bin/gh"},
+						{OldPath: "/tmp/go-buildXXX/exe/a.out", NewPath: "bin/gh", Timestamp: "2026-10-12T01:00:00.002Z"},
 					},
 				},
 			},
@@ -100,13 +103,17 @@ func TestTraceOutputs_AtomicRenameProducesProduct(t *testing.T) {
 			productPath, keys(out))
 	}
 	if got.Digest == nil {
-		t.Fatalf("product %q has nil digest — write-tap digest didn't transfer through rename", productPath)
+		t.Fatalf("product %q has nil digest — the renamed product was not hashed from disk", productPath)
 	}
 	if sha, ok := got.Digest["sha256"]; !ok || sha != wantHex {
 		t.Fatalf("product digest mismatch: got %v want sha256=%s", got.Digest, wantHex)
 	}
-	if got.Source != "trace-write-tap" {
-		t.Errorf("expected Source=trace-write-tap (kernel-rooted), got %q", got.Source)
+	// No digest travels across a rename (#12497): the trace cannot show,
+	// in every process order, that the temp's write-tap digest is of the
+	// bytes the rename moved, so the renamed product binds to the bytes
+	// on disk through the path-hash fallback.
+	if got.Source != "trace-pathhash" {
+		t.Errorf("expected Source=trace-pathhash (renamed product hashed from disk), got %q", got.Source)
 	}
 }
 

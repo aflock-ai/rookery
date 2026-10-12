@@ -2021,7 +2021,14 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// over each write at the moment bytes leave the tracee, so this
 	// digest is race-free against post-build deletes, renames, and
 	// cwd changes — UNLIKE post-hoc os.Stat + pathHashIfExists.
-	writtenDigests := make(map[string]cryptoutil.DigestSet, 256)
+	//
+	// WrittenDigests holds one digest per path per process and nothing
+	// that orders two processes' writes to the same path, so when two
+	// processes disagree no digest from this map may stand for the path
+	// (#12497): the product then binds to the bytes that survive, via the
+	// path-hash fallback below. Agreeing digests are kept. A disagreement
+	// is final, so a later rename carry cannot reinstate one side of it.
+	claims := newWriteTapClaims(len(rc.Processes) * 8)
 	writePaths := make(map[string]bool, 256)
 	for i := range rc.Processes {
 		for path, ds := range rc.Processes[i].WrittenDigests {
@@ -2029,7 +2036,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 				continue
 			}
 			p := resolvePath(path)
-			writtenDigests[p] = ds
+			claims.add(p, ds)
 			writePaths[p] = true
 		}
 		fo := rc.Processes[i].FileOps
@@ -2041,25 +2048,32 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 				writePaths[resolvePath(w.Path)] = true
 			}
 		}
-		// Renames: the new path's content IS the old path's last-write
-		// digest (rename moves bytes unchanged). Carry the in-kernel
-		// digest across the rename so atomic-rename builds (Go, Cargo,
-		// GCC -o) get a real digest on the final product path instead
-		// of a witness-only entry.
+	}
+	// Renames: the destination is a write path (the build produced it),
+	// but no digest travels across a rename. The trace does not order a
+	// rename against the writes to its source, or against other renames,
+	// in a way that survives every process order, so the write-tap digest
+	// of the source cannot be shown to describe the bytes the rename
+	// moved. The destination is marked disputed: whatever it claimed from
+	// its own write may describe bytes the rename replaced, and the
+	// path-hash fallback below binds the product to the bytes that
+	// survive. The cost is the kernel-rooted digest on renamed outputs
+	// (write temp, rename into place), which come back as trace-pathhash.
+	for i := range rc.Processes {
+		fo := rc.Processes[i].FileOps
+		if fo == nil {
+			continue
+		}
 		for _, r := range fo.Renames {
 			if r.NewPath == "" {
 				continue
 			}
 			newP := resolvePath(r.NewPath)
 			writePaths[newP] = true
-			if r.OldPath != "" {
-				oldP := resolvePath(r.OldPath)
-				if ds, ok := writtenDigests[oldP]; ok {
-					writtenDigests[newP] = ds
-				}
-			}
+			claims.dispute(newP)
 		}
 	}
+	writtenDigests := claims.digests()
 
 	out := make(map[string]attestation.CaptureEntry, len(writePaths))
 	for p := range writePaths {
