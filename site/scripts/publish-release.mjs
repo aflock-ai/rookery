@@ -4,7 +4,7 @@
  *
  * Given a local directory of release artifacts and a version, this script:
  *   1. Uploads the artifacts to the R2 bucket (default cilock-dist) under
- *      <version>/<file>, via the S3 API (rclone) or wrangler.
+ *      <version>/<file>, via the S3 API (rclone).
  *   2. Writes/updates manifest.json with the new version. Only when the version
  *      becomes "latest" (not a pre-release, and >= the live manifest.latest by
  *      semver) does it move the "latest" pointer and promote the version-agnostic
@@ -42,18 +42,18 @@
  *                       when it is not a pre-release and >= the live latest;
  *                       --latest refuses otherwise; --no-latest to skip).
  *   --dry-run           Plan only; perform no R2 writes.
- *   --remote / --local  wrangler r2 target (default: --remote).
+ *   --remote / --local  accepted for compatibility; ignored.
  *
- * R2 credentials (env): R2_S3_ACCESS_KEY_ID / R2_S3_SECRET_ACCESS_KEY /
- *   R2_S3_ENDPOINT (preferred, rclone S3), or CLOUDFLARE_ACCOUNT_ID /
- *   CLOUDFLARE_API_TOKEN (wrangler fallback).
+ * R2 credentials (env, required): R2_S3_ACCESS_KEY_ID / R2_S3_SECRET_ACCESS_KEY /
+ *   R2_S3_ENDPOINT. Objects upload with rclone; manifest.json is read and
+ *   written through the S3 API directly so its write can be conditional
+ *   (#12622). The wrangler fallback is gone: it cannot make that write
+ *   conditional.
  */
 
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createHash, createHmac } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MANIFEST_KEY = 'manifest.json';
@@ -364,14 +364,11 @@ if (opts.dryRun) {
 
 // --- Stage 3: upload --------------------------------------------------------
 
-console.log(`\n== Stage 3: UPLOAD (${opts.target}) ==`);
+console.log('\n== Stage 3: UPLOAD ==');
 
-// Upload backend. R2 "Object Read & Write" tokens are S3 credentials — they do
-// NOT carry the "Workers R2 Storage" permission that `wrangler r2 object put`
-// (Cloudflare REST API) requires, so wrangler 403s with them. When S3 creds are
-// present we upload via the S3 API with rclone (--s3-no-check-bucket: the token
-// can write objects but not create/inspect the bucket); otherwise fall back to
-// wrangler for a Workers-R2-Storage Bearer token.
+// Upload backend: the S3 API. R2 "Object Read & Write" tokens are S3
+// credentials; objects go up with rclone (--s3-no-check-bucket: the token can
+// write objects but not create/inspect the bucket).
 const s3 = {
   // .trim(): a secret set via an interactive `gh secret set` prompt can pick up
   // a trailing newline, which corrupts the SigV4 signature and yields an opaque
@@ -391,32 +388,48 @@ const rcloneEnv = useS3
       RCLONE_CONFIG_R2_ENDPOINT: s3.endpoint,
     }
   : null;
-console.log(`   upload backend: ${useS3 ? 'rclone (S3 API)' : 'wrangler (Cloudflare REST)'}`);
+console.log('   upload backend: rclone (S3 API); manifest: S3 API, conditional');
 
 function r2Put(localPath, key) {
-  const status = useS3
-    ? run('rclone', ['copyto', '--s3-no-check-bucket', localPath, `R2:${opts.bucket}/${key}`], { env: rcloneEnv })
-    : run('wrangler', ['r2', 'object', 'put', `${opts.bucket}/${key}`, '--file', localPath, opts.target]);
+  const status = run('rclone', ['copyto', '--s3-no-check-bucket', localPath, `R2:${opts.bucket}/${key}`], { env: rcloneEnv });
   if (status !== 0) die(`upload failed for ${key} (exit ${status}) — bucket may be partially updated; re-run to converge.`);
 }
 
-// r2Get downloads an object to localPath. It returns the child's exit code and
-// whether the failure was the object being absent: rclone's "not found" exits
-// (3 directory, 4 file), or wrangler's "The specified key does not exist."
-// (exit 1, the same code as every other failure, so it is read from the output).
-function r2Get(key, localPath) {
-  if (useS3) {
-    const status = run('rclone', ['copyto', '--s3-no-check-bucket', `R2:${opts.bucket}/${key}`, localPath], { env: rcloneEnv });
-    return { status, missing: status === 3 || status === 4 };
+// The manifest is a read-modify-write, so it goes through the S3 API directly
+// with a conditional PUT (If-Match on the ETag read in 3a, If-None-Match: * on
+// a first publish). Two publishers that read the same manifest cannot both
+// write: the second gets 412 and refuses, instead of dropping the first's
+// version (#12622). Neither `rclone copyto` nor `wrangler r2 object put` can
+// send those headers, so a publish without the S3 credentials refuses before
+// it uploads anything.
+if (!useS3) die('the manifest needs a conditional write through the R2 S3 API; set R2_S3_ACCESS_KEY_ID, R2_S3_SECRET_ACCESS_KEY and R2_S3_ENDPOINT');
+
+const hmac = (key, data) => createHmac('sha256', key).update(data).digest();
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+
+// s3Request signs one path-style request with SigV4 (region "auto", as R2
+// expects) and returns { status, etag, body }. Network errors refuse.
+async function s3Request(method, key, { body = Buffer.alloc(0), headers = {} } = {}) {
+  const base = new URL(s3.endpoint);
+  const path = `/${[opts.bucket, ...key.split('/')].map(encodeURIComponent).join('/')}`;
+  const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '');
+  const day = amzDate.slice(0, 8);
+  const payloadHash = sha256(body);
+  const signed = { host: base.host, 'x-amz-content-sha256': payloadHash, 'x-amz-date': amzDate };
+  const names = Object.keys(signed).sort();
+  const canonical = [method, path, '', ...names.map((n) => `${n}:${signed[n]}`), '', names.join(';'), payloadHash].join('\n');
+  const scope = `${day}/auto/s3/aws4_request`;
+  const toSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256(canonical)].join('\n');
+  const kSigning = ['auto', 's3', 'aws4_request'].reduce((k, part) => hmac(k, part), hmac(`AWS4${s3.secret}`, day));
+  const signature = createHmac('sha256', kSigning).update(toSign).digest('hex');
+  const auth = `AWS4-HMAC-SHA256 Credential=${s3.keyId}/${scope}, SignedHeaders=${names.join(';')}, Signature=${signature}`;
+  let res;
+  try {
+    res = await fetch(new URL(path, base), { method, body: method === 'PUT' ? body : undefined, headers: { ...signed, ...headers, authorization: auth } });
+  } catch (e) {
+    die(`${method} ${key} failed: ${e.message}`);
   }
-  const args = ['r2', 'object', 'get', `${opts.bucket}/${key}`, '--file', localPath, opts.target];
-  console.log(`+ wrangler ${args.join(' ')}`);
-  const r = spawnSync('wrangler', args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe'] });
-  if (r.error) die(`failed to run wrangler: ${r.error.message}`);
-  process.stdout.write(r.stdout ?? '');
-  process.stderr.write(r.stderr ?? '');
-  const status = r.status ?? 1;
-  return { status, missing: status !== 0 && /The specified key does not exist/.test(`${r.stdout}${r.stderr}`) };
+  return { status: res.status, etag: res.headers.get('etag'), body: Buffer.from(await res.arrayBuffer()) };
 }
 
 // 3a. read the live manifest BEFORE any write: the latest decision depends on
@@ -424,16 +437,18 @@ function r2Get(key, localPath) {
 // a manifest that does not parse, refuses rather than start fresh, which would
 // drop history and let a lower version take latest.
 console.log('\n== Stage 3a: MANIFEST (read) ==');
-const tmp = mkdtempSync(join(tmpdir(), 'cilock-pub-'));
-const localManifest = join(tmp, MANIFEST_KEY);
 let manifest = { schema: 1, latest: '', versions: [] };
-const got = r2Get(MANIFEST_KEY, localManifest);
-if (got.status === 0) {
-  try { manifest = JSON.parse(readFileSync(localManifest, 'utf8')); } catch (e) { die(`existing ${MANIFEST_KEY} is unparseable (${e.message}); refusing to overwrite it`); }
-} else if (got.missing) {
+// readETag is the version stage 4 may replace (null: there was none).
+let readETag = null;
+const got = await s3Request('GET', MANIFEST_KEY);
+if (got.status === 200) {
+  if (!got.etag) die(`${MANIFEST_KEY} came back with no ETag; refusing a write it could not make conditional`);
+  readETag = got.etag;
+  try { manifest = JSON.parse(got.body.toString('utf8')); } catch (e) { die(`existing ${MANIFEST_KEY} is unparseable (${e.message}); refusing to overwrite it`); }
+} else if (got.status === 404) {
   console.log('   no existing manifest; creating a new one');
 } else {
-  die(`could not read ${MANIFEST_KEY} (exit ${got.status}); refusing to publish without the current latest`);
+  die(`could not read ${MANIFEST_KEY} (HTTP ${got.status}); refusing to publish without the current latest`);
 }
 if (manifest.latest && compareSemver(manifest.latest, manifest.latest) === null) die(`manifest.latest ${JSON.stringify(manifest.latest)} is not semver; refusing to compare against it`);
 const promoteLatest = decideLatest(opts.version, opts.latest, manifest.latest);
@@ -441,15 +456,11 @@ const promoteLatest = decideLatest(opts.version, opts.latest, manifest.latest);
 // 3b. versioned objects
 for (const name of allFiles) r2Put(join(opts.dir, name), `${opts.version}/${name}`);
 
-// 3c. root promotions (installer + policy), only for the new latest: these
-// root keys are what the cilock.dev install one-liner runs.
-if (promoteLatest) {
-  for (const [name, key] of Object.entries(rootPromotions)) {
-    if (allFiles.includes(name)) r2Put(join(opts.dir, name), key);
-  }
-}
-
-// 4. merge + write the manifest, keeping history.
+// 4. merge + write the manifest, keeping history. It goes BEFORE the root
+// promotions: a failure between the two then leaves the old root installer with
+// a manifest that already lists the new version (the installer reads the
+// manifest, so that pairing works), never a new installer with an old manifest.
+// A re-run converges the root files (#12622).
 console.log('\n== Stage 4: MANIFEST (write) ==');
 if (manifest.schema !== 1) manifest.schema = 1;
 if (!Array.isArray(manifest.versions)) manifest.versions = [];
@@ -460,8 +471,24 @@ manifest.versions.unshift(newVersion);
 if (promoteLatest) manifest.latest = opts.version;
 manifest.updated = new Date().toISOString();
 
-writeFileSync(localManifest, JSON.stringify(manifest, null, 2));
-r2Put(localManifest, MANIFEST_KEY);
+// Conditional on the version read in 3a: a manifest another publish wrote in
+// between answers 412 and nothing is overwritten.
+const put = await s3Request('PUT', MANIFEST_KEY, {
+  body: Buffer.from(JSON.stringify(manifest, null, 2)),
+  headers: { 'content-type': 'application/json', ...(readETag ? { 'if-match': readETag } : { 'if-none-match': '*' }) },
+});
+if (put.status === 412) {
+  die(`${MANIFEST_KEY} changed since it was read (another publish ran concurrently); refusing to overwrite it. Re-run to merge ${opts.version} into the current manifest.`);
+}
+if (put.status !== 200) die(`writing ${MANIFEST_KEY} failed (HTTP ${put.status}) — versioned objects are uploaded; re-run to converge.`);
+
+// 5. root promotions (installer + policy), only for the new latest: these
+// root keys are what the cilock.dev install one-liner runs.
+if (promoteLatest) {
+  for (const [name, key] of Object.entries(rootPromotions)) {
+    if (allFiles.includes(name)) r2Put(join(opts.dir, name), key);
+  }
+}
 
 console.log(`\nDONE. Published ${opts.version} (${allFiles.length} files). manifest.latest=${manifest.latest}.`);
 console.log(`Verify the live manifest:  curl -fsSL https://cilock.dev/manifest.json | jq .`);

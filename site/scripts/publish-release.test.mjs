@@ -1,11 +1,12 @@
 // jade:ring local
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
 
 const inventoryType = 'https://aflock.ai/attestations/file-inventory/v0.1';
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
@@ -182,55 +183,74 @@ test('manifest entry records the release commit; a missing or malformed --commit
 });
 
 // The real upload path, end to end, against a directory standing in for the
-// bucket: a fake `rclone copyto SRC DST` on PATH reads `R2:cilock-dist/<key>`
-// from it and writes uploads into it (#12606, #12609).
+// bucket. Objects go through a fake `rclone copyto SRC DST` on PATH that writes
+// `R2:cilock-dist/<key>` into it; manifest.json goes through a fake S3 endpoint
+// served from this process over the same directory, honouring If-Match and
+// If-None-Match the way R2 does (#12606, #12609, #12622).
 const FAKE_RCLONE = [
   '#!/bin/sh',
   'src=$3 dst=$4',
-  'case "$src" in',
-  '  R2:*) key=${src#R2:cilock-dist/}',
-  '        [ -n "$FAKE_R2_GET_EXIT" ] && exit "$FAKE_R2_GET_EXIT"',
-  '        [ -f "$FAKE_R2/$key" ] || exit 3',
-  '        cp "$FAKE_R2/$key" "$dst" ;;',
-  '  *) key=${dst#R2:cilock-dist/}',
-  '     mkdir -p "$(dirname "$FAKE_R2/$key")" && cp "$src" "$FAKE_R2/$key" ;;',
-  'esac',
+  'key=${dst#R2:cilock-dist/}',
+  '[ "$key" = "$FAKE_R2_PUT_FAIL" ] && exit 1',
+  'mkdir -p "$(dirname "$FAKE_R2/$key")" && cp "$src" "$FAKE_R2/$key"',
   '',
 ].join('\n');
 
-// The wrangler fallback (no S3 credentials): `wrangler r2 object get|put
-// cilock-dist/<key> --file PATH --remote`. A missing key exits 1 with the
-// message wrangler prints, the same exit code as any other failure.
-const FAKE_WRANGLER = [
-  '#!/bin/sh',
-  'key=${4#cilock-dist/}',
-  'case "$3" in',
-  '  get) [ -n "$FAKE_R2_GET_EXIT" ] && { echo "X [ERROR] A request to the Cloudflare API failed." >&2; exit "$FAKE_R2_GET_EXIT"; }',
-  '       [ -f "$FAKE_R2/$key" ] || { echo "X [ERROR] The specified key does not exist." >&2; exit 1; }',
-  '       cp "$FAKE_R2/$key" "$6" ;;',
-  '  put) mkdir -p "$(dirname "$FAKE_R2/$key")" && cp "$6" "$FAKE_R2/$key" ;;',
-  'esac',
-  '',
-].join('\n');
+const etagOf = (bytes) => `"${createHash('md5').update(bytes).digest('hex')}"`;
+
+// fakeS3 serves GET/PUT /cilock-dist/<key> from bucket. opts.getStatus forces a
+// read failure; opts.race rewrites manifest.json right after the publisher's
+// read, as a concurrent publisher would.
+function fakeS3(bucket, opts = {}) {
+  let raced = false;
+  const server = createServer((req, res) => {
+    const key = decodeURIComponent(new URL(req.url, 'http://x').pathname.replace(/^\/cilock-dist\//, ''));
+    const file = join(bucket, key);
+    const current = existsSync(file) ? readFileSync(file) : null;
+    if (!/^AWS4-HMAC-SHA256 Credential=k\/\d{8}\/auto\/s3\/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/.test(req.headers.authorization ?? '')) {
+      res.writeHead(403).end();
+      return;
+    }
+    if (req.method === 'GET') {
+      if (opts.getStatus) { res.writeHead(opts.getStatus).end(); return; }
+      if (current) res.writeHead(200, { etag: etagOf(current) }).end(current);
+      else res.writeHead(404).end();
+      if (key === 'manifest.json' && opts.race && !raced) { raced = true; writeFileSync(file, opts.race); }
+      return;
+    }
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const ifMatch = req.headers['if-match'];
+      const ifNoneMatch = req.headers['if-none-match'];
+      if ((ifMatch && (!current || etagOf(current) !== ifMatch)) || (ifNoneMatch === '*' && current)) {
+        res.writeHead(412).end();
+        return;
+      }
+      mkdirSync(join(file, '..'), { recursive: true });
+      writeFileSync(file, Buffer.concat(chunks));
+      res.writeHead(200, { etag: etagOf(Buffer.concat(chunks)) }).end();
+    });
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
 
 // latest === null starts from an empty bucket (first publication).
-function bucketHarness(latest, backend = 'rclone') {
+function bucketHarness(latest) {
   const root = mkdtempSync(join(tmpdir(), 'release-bucket-'));
   const bucket = join(root, 'bucket');
   const bin = join(root, 'bin');
   mkdirSync(join(bucket, 'policy'), { recursive: true });
   mkdirSync(bin);
   writeFileSync(join(bin, 'rclone'), FAKE_RCLONE, { mode: 0o755 });
-  writeFileSync(join(bin, 'wrangler'), FAKE_WRANGLER, { mode: 0o755 });
-  const creds = backend === 'rclone'
-    ? { R2_S3_ACCESS_KEY_ID: 'k', R2_S3_SECRET_ACCESS_KEY: 's', R2_S3_ENDPOINT: 'https://r2.invalid' }
-    : { R2_S3_ACCESS_KEY_ID: '', R2_S3_SECRET_ACCESS_KEY: '', R2_S3_ENDPOINT: '' };
   if (latest !== null) {
     writeFileSync(join(bucket, 'install.sh'), `installer of ${latest}`);
     writeFileSync(join(bucket, 'policy', 'release-policy.json'), `policy of ${latest}`);
     writeFileSync(join(bucket, 'manifest.json'), JSON.stringify({ schema: 1, latest, versions: [{ version: latest }] }));
   }
-  const publish = (version, extra = [], env = {}) => {
+  // publish runs the real script as a child so this process stays free to
+  // serve the fake S3 endpoint. s3 options go to fakeS3; env to the child.
+  const publish = async (version, extra = [], env = {}, s3opts = {}) => {
     const dir = join(root, version);
     mkdirSync(dir);
     const prefix = `cilock-${version.slice(1)}-linux-amd64`;
@@ -240,12 +260,29 @@ function bucketHarness(latest, backend = 'rclone') {
     for (const step of ['source-git', 'build']) {
       writeFileSync(join(dir, `${prefix}.${step}.att.json`), envelope({ predicate: { attestations: [] } }));
     }
-    const r = spawnSync(process.execPath, [new URL('./publish-release.mjs', import.meta.url).pathname, '--dir', dir, '--version', version, '--commit', COMMIT, ...extra], {
-      encoding: 'utf8',
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_R2: bucket, ...creds, ...env },
-    });
-    rmSync(dir, { recursive: true, force: true });
-    return r;
+    const server = await fakeS3(bucket, s3opts);
+    try {
+      const child = spawn(process.execPath, [new URL('./publish-release.mjs', import.meta.url).pathname, '--dir', dir, '--version', version, '--commit', COMMIT, ...extra], {
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          FAKE_R2: bucket,
+          R2_S3_ACCESS_KEY_ID: 'k',
+          R2_S3_SECRET_ACCESS_KEY: 's',
+          R2_S3_ENDPOINT: `http://127.0.0.1:${server.address().port}`,
+          ...env,
+        },
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stderr.on('data', (d) => { stderr += d; });
+      const status = await new Promise((resolve) => child.on('close', resolve));
+      return { status, stdout, stderr };
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   };
   const path = (key) => join(bucket, key);
   const read = (key) => (existsSync(path(key)) ? readFileSync(path(key), 'utf8') : null);
@@ -253,12 +290,12 @@ function bucketHarness(latest, backend = 'rclone') {
   return { publish, path, read, manifest, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-test('an rc publish lands under its version and never replaces the root installer, policy or latest', () => {
+test('an rc publish lands under its version and never replaces the root installer, policy or latest', async () => {
   const b = bucketHarness('v1.2.3');
   try {
     // The fan-out passes --no-latest for an rc; the default must be just as safe.
     for (const [version, extra] of [['v1.3.0-rc.1', ['--no-latest']], ['v1.3.0-rc.2', []]]) {
-      const r = b.publish(version, extra);
+      const r = await b.publish(version, extra);
       assert.equal(r.status, 0, r.stderr);
       assert.equal(b.read('install.sh'), 'installer of v1.2.3', `${version} replaced the root install.sh`);
       assert.equal(b.read('policy/release-policy.json'), 'policy of v1.2.3', `${version} replaced the root policy`);
@@ -266,7 +303,7 @@ test('an rc publish lands under its version and never replaces the root installe
       assert.equal(b.manifest().latest, 'v1.2.3');
       assert.ok(b.manifest().versions.some((v) => v.version === version), 'an rc must stay listed for CILOCK_VERSION installs');
     }
-    const forced = b.publish('v1.3.0-rc.3', ['--latest']);
+    const forced = await b.publish('v1.3.0-rc.3', ['--latest']);
     assert.notEqual(forced.status, 0, '--latest on a pre-release must refuse, not promote');
     assert.equal(b.read('install.sh'), 'installer of v1.2.3');
   } finally {
@@ -274,11 +311,11 @@ test('an rc publish lands under its version and never replaces the root installe
   }
 });
 
-test('latest and the root files move only forward by semver', () => {
+test('latest and the root files move only forward by semver', async () => {
   const b = bucketHarness('v1.2.3');
   try {
     for (const [older, extra] of [['v1.2.2', []], ['v0.9.9', []], ['v1.2.1', ['--latest']]]) {
-      const r = b.publish(older, extra);
+      const r = await b.publish(older, extra);
       if (extra.length) assert.notEqual(r.status, 0, `--latest on lower ${older} must refuse`);
       else assert.equal(r.status, 0, r.stderr);
       assert.equal(b.manifest().latest, 'v1.2.3', `${older} moved latest backwards`);
@@ -287,10 +324,10 @@ test('latest and the root files move only forward by semver', () => {
     }
     // A re-drive of the current latest converges the root files to it.
     writeFileSync(b.path('install.sh'), 'stale');
-    assert.equal(b.publish('v1.2.3').status, 0);
+    assert.equal((await b.publish('v1.2.3')).status, 0);
     assert.equal(b.read('install.sh'), 'installer of v1.2.3');
     // Numeric, not lexical: 1.10.0 > 1.9.0 > 1.2.3.
-    for (const newer of ['v1.10.0', 'v1.9.0']) assert.equal(b.publish(newer).status, 0);
+    for (const newer of ['v1.10.0', 'v1.9.0']) assert.equal((await b.publish(newer)).status, 0);
     assert.equal(b.manifest().latest, 'v1.10.0');
     assert.equal(b.read('install.sh'), 'installer of v1.10.0');
     assert.equal(b.read('policy/release-policy.json'), 'policy of v1.10.0');
@@ -299,10 +336,10 @@ test('latest and the root files move only forward by semver', () => {
   }
 });
 
-test('a ga release outranks an rc of the same version as latest', () => {
+test('a ga release outranks an rc of the same version as latest', async () => {
   const b = bucketHarness('v2.0.0-rc.1');
   try {
-    assert.equal(b.publish('v2.0.0').status, 0);
+    assert.equal((await b.publish('v2.0.0')).status, 0);
     assert.equal(b.manifest().latest, 'v2.0.0');
     assert.equal(b.read('install.sh'), 'installer of v2.0.0');
   } finally {
@@ -310,47 +347,79 @@ test('a ga release outranks an rc of the same version as latest', () => {
   }
 });
 
-test('first publication into an empty bucket creates the manifest and root files on either backend', () => {
-  for (const backend of ['rclone', 'wrangler']) {
-    const b = bucketHarness(null, backend);
+test('first publication into an empty bucket creates the manifest and root files', async () => {
+  const b = bucketHarness(null);
+  try {
+    const r = await b.publish('v1.0.0');
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(b.manifest().latest, 'v1.0.0');
+    assert.equal(b.read('install.sh'), 'installer of v1.0.0');
+    assert.equal(b.read('policy/release-policy.json'), 'policy of v1.0.0');
+  } finally {
+    b.cleanup();
+  }
+  // An rc into an empty bucket is listed but takes no latest and no root files.
+  const rc = bucketHarness(null);
+  try {
+    assert.equal((await rc.publish('v1.0.0-rc.1')).status, 0);
+    assert.equal(rc.manifest().latest, '');
+    assert.equal(rc.read('install.sh'), null);
+    assert.ok(rc.manifest().versions.some((v) => v.version === 'v1.0.0-rc.1'));
+  } finally {
+    rc.cleanup();
+  }
+});
+
+test('a manifest that cannot be read refuses before any upload instead of starting fresh', async () => {
+  for (const [label, setup, s3opts] of [
+    ['read error', () => ({}), { getStatus: 500 }],
+    ['unparseable', (b) => { writeFileSync(b.path('manifest.json'), '{not json'); return {}; }],
+    ['unparseable latest', (b) => { writeFileSync(b.path('manifest.json'), JSON.stringify({ schema: 1, latest: 'banana', versions: [] })); return {}; }],
+    // Without the S3 credentials the manifest write cannot be conditional.
+    ['no S3 credentials', () => ({ R2_S3_ACCESS_KEY_ID: '', R2_S3_SECRET_ACCESS_KEY: '', R2_S3_ENDPOINT: '' })],
+  ]) {
+    const b = bucketHarness('v1.2.3');
     try {
-      const r = b.publish('v1.0.0');
-      assert.equal(r.status, 0, `${backend}: ${r.stderr}`);
-      assert.equal(b.manifest().latest, 'v1.0.0', backend);
-      assert.equal(b.read('install.sh'), 'installer of v1.0.0', backend);
-      assert.equal(b.read('policy/release-policy.json'), 'policy of v1.0.0', backend);
+      const env = setup(b);
+      const before = b.read('manifest.json');
+      const r = await b.publish('v1.2.4', [], env, s3opts);
+      assert.notEqual(r.status, 0, `${label}: publisher went ahead`);
+      assert.equal(b.read('install.sh'), 'installer of v1.2.3', `${label}: root install.sh replaced`);
+      assert.equal(b.read('v1.2.4/install.sh'), null, `${label}: uploaded before reading the manifest`);
+      assert.equal(b.read('manifest.json'), before, `${label}: manifest overwritten`);
     } finally {
       b.cleanup();
     }
   }
-  // An rc into an empty bucket is listed but takes no latest and no root files.
-  const b = bucketHarness(null);
+});
+
+test('the manifest is written before the root installer, so a failed promotion never pairs a new installer with an old manifest (#12622)', async () => {
+  const b = bucketHarness('v1.2.3');
   try {
-    assert.equal(b.publish('v1.0.0-rc.1').status, 0);
-    assert.equal(b.manifest().latest, '');
-    assert.equal(b.read('install.sh'), null);
-    assert.ok(b.manifest().versions.some((v) => v.version === 'v1.0.0-rc.1'));
+    const r = await b.publish('v1.2.4', [], { FAKE_R2_PUT_FAIL: 'install.sh' });
+    assert.notEqual(r.status, 0, 'a failed upload must fail the publish');
+    assert.equal(b.read('install.sh'), 'installer of v1.2.3');
+    assert.equal(b.manifest().latest, 'v1.2.4', 'the manifest must already name the version the root files are moving to');
+    // A re-run converges the root files.
+    assert.equal((await b.publish('v1.2.4')).status, 0);
+    assert.equal(b.read('install.sh'), 'installer of v1.2.4');
   } finally {
     b.cleanup();
   }
 });
 
-test('a manifest that cannot be read refuses before any upload instead of starting fresh', () => {
-  for (const [label, setup, backend] of [
-    ['wrangler read error', () => ({ FAKE_R2_GET_EXIT: '1' }), 'wrangler'],
-    ['read error', () => ({ FAKE_R2_GET_EXIT: '1' })],
-    ['unparseable', (b) => { writeFileSync(b.path('manifest.json'), '{not json'); return {}; }],
-    ['unparseable latest', (b) => { writeFileSync(b.path('manifest.json'), JSON.stringify({ schema: 1, latest: 'banana', versions: [] })); return {}; }],
-  ]) {
-    const b = bucketHarness('v1.2.3', backend);
+test('a manifest another publish wrote after it was read is never overwritten (#12622)', async () => {
+  // The concurrent write lands after the publisher's only read and before its
+  // write: only a conditional write can refuse it.
+  for (const [label, latest] of [['existing manifest', 'v1.2.3'], ['first publication', null]]) {
+    const b = bucketHarness(latest);
     try {
-      const env = setup(b);
-      const before = b.read('manifest.json');
-      const r = b.publish('v1.2.4', [], env);
-      assert.notEqual(r.status, 0, `${label}: publisher went ahead`);
-      assert.equal(b.read('install.sh'), 'installer of v1.2.3', `${label}: root install.sh replaced`);
-      assert.equal(b.read('v1.2.4/install.sh'), null, `${label}: uploaded before reading the manifest`);
-      assert.equal(b.read('manifest.json'), before, `${label}: manifest overwritten`);
+      const theirs = JSON.stringify({ schema: 1, latest: 'v1.2.3', versions: [{ version: 'v1.3.0-rc.1' }, { version: 'v1.2.3' }] });
+      const r = await b.publish('v1.2.4', [], {}, { race: theirs });
+      assert.notEqual(r.status, 0, `${label}: the publisher wrote over a manifest it did not read`);
+      assert.match(r.stderr, /changed since it was read/);
+      assert.equal(b.read('manifest.json'), theirs, `${label}: the concurrent publish lost its version`);
+      assert.equal(b.read('install.sh'), latest ? `installer of ${latest}` : null, `${label}: root files moved without a manifest naming them`);
     } finally {
       b.cleanup();
     }
