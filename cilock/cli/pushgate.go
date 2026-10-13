@@ -151,6 +151,7 @@ const pushgateDisplayName = "Pushgate.dev"
 func PushgateCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: pushgateCommandName, Short: "Inspect delivery of pushes accepted by " + pushgateDisplayName}
 	cmd.AddCommand(pushgateStatusCmd())
+	cmd.AddCommand(pushgateCredentialCmd())
 	return cmd
 }
 

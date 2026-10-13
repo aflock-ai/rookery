@@ -27,6 +27,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock doctor` | Read-only preflight: is the environment sane to attest + upload against the platform? |
 | `cilock git configure` | Configure Git commit and tag signing through CI/lock's standard X.509 signing protocol. |
 | `cilock pushgate status` | Show whether the exact current ref and commit were accepted and delivered by Pushgate. |
+| `cilock pushgate credential` | Git credential helper for the Pushgate push credential; git runs it, for exactly one repository URL. |
 | `cilock run [cmd]` | Run a command and record signed attestations about its execution. |
 | `cilock attest` | Record attestations without wrapping a command (sugar for `run -- true`; for consultative/at-rest attestors). |
 | `cilock attest vex` | Author a signed OpenVEX document from a triage decision (validated against the spec before it is signed). |
@@ -355,6 +356,29 @@ cilock pushgate status --wait
 
 # Agent-friendly output with an explicit wait budget
 cilock pushgate status --wait --timeout 20m --json
+```
+
+## `cilock pushgate credential`
+
+Git's credential helper for the Pushgate push credential. It keeps the
+credential out of the remote URL, Git config and process arguments: the
+credential lives in CI/lock's state directory (`pushgate-credentials.json`,
+owner-only), keyed by the exact repository URL it was issued for. You do not
+run it by hand. It is configured for one repository URL, with
+`credential.useHttpPath`, and git runs it.
+
+| Operation | What it does |
+|---|---|
+| `get` | Prints the credential only when the protocol, host, port and path git sends all equal a stored repository. Anything else, including a request with no path, prints nothing, so git reports an ordinary authentication failure. |
+| `store`, `erase` | Read git's request and change nothing. Only redeeming a setup link writes the store; git sends `erase` after every failed authentication, and that must not delete a working credential. |
+
+A store that anyone but its owner can read is refused, for reading and for
+writing; restore owner-only permissions (`0600`).
+
+```bash
+# What git runs; shown for reference
+printf 'protocol=https\nhost=pushgate.dev\npath=gh/acme/api.git\n\n' \
+  | cilock pushgate credential get
 ```
 
 ## `cilock run [cmd]`

@@ -53,7 +53,7 @@ func cilockStateDirectory() (string, error) {
 // checks (absolute, canonical, a real directory and not a symlink) still apply,
 // and checkStateDirectoryACL verifies the DACL in the mode's place (#11672).
 func privateDirectoryMode(mode os.FileMode) bool {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == goosWindows {
 		return true
 	}
 	return mode.Perm()&0o077 == 0 && mode.Perm()&0o700 == 0o700
