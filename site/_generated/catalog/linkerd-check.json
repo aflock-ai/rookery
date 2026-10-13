@@ -94,7 +94,7 @@
     {
       "slug": "see-also",
       "title": "See also",
-      "markdown": "## See also\n\n- [`linkerd-check` attestor](../attestors/linkerd-check) — the underlying ingestion path\n- [Validated example: tool-linkerd-check](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-linkerd-check) — real EKS-cluster capture + raw envelopes + mTLS-required Rego (positive + negative)\n- [Linkerd project](https://linkerd.io) — upstream\n- [`linkerd check` CLI reference](https://linkerd.io/2-edge/reference/cli/check/)\n- [`linkerd viz` CLI reference](https://linkerd.io/2-edge/reference/cli/viz/)\n- [Tools index](./)"
+      "markdown": "## See also\n\n- [Validated example: tool-linkerd-check](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-linkerd-check) — real EKS-cluster capture + raw envelopes + mTLS-required Rego (positive + negative)\n- [Linkerd project](https://linkerd.io) — upstream\n- [`linkerd check` CLI reference](https://linkerd.io/2-edge/reference/cli/check/)\n- [`linkerd viz` CLI reference](https://linkerd.io/2-edge/reference/cli/viz/)\n- [Tools index](./index.md)"
     }
   ],
   "hasDoc": true

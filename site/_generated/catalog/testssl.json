@@ -80,7 +80,7 @@
     {
       "slug": "see-also",
       "title": "See also",
-      "markdown": "## See also\n\n- [`sarif` attestor](../attestors/sarif) — the underlying ingestion path\n- [Validated example: tool-testssl-sarif](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-testssl-sarif) — four real scans (cilock.aflock.ai, aflock.ai, platform.testifysec.com, testifysec-demo ELB) + raw JSON + raw envelopes + reproduce script\n- [testssl.sh project](https://testssl.sh) — upstream\n- [Tools index](./)"
+      "markdown": "## See also\n\n- [`sarif` attestor](../attestors/sarif) — the underlying ingestion path\n- [Validated example: tool-testssl-sarif](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-testssl-sarif) — four real scans (cilock.aflock.ai, aflock.ai, platform.testifysec.com, testifysec-demo ELB) + raw JSON + raw envelopes + reproduce script\n- [testssl.sh project](https://testssl.sh) — upstream\n- [Tools index](./index.md)"
     }
   ],
   "hasDoc": true

@@ -123,4 +123,4 @@ Yes. The SARIF cilock captures is byte-identical to what `codeql database analyz
 - [Validated example: tool-codeql-sarif](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-codeql-sarif) — fixture, raw SARIF, raw envelope, reproduce script
 - [GitHub CodeQL CLI manual](https://docs.github.com/en/code-security/codeql-cli) — upstream
 - [github/codeql-cli-binaries releases](https://github.com/github/codeql-cli-binaries/releases) — install
-- [Tools index](./)
+- [Tools index](./index.md)

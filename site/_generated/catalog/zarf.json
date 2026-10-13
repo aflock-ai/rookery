@@ -84,7 +84,7 @@
     {
       "slug": "see-also",
       "title": "See also",
-      "markdown": "## See also\n\n- [`command-run` attestor](../attestors/command-run) — records the literal zarf argv + exit code\n- [`product` attestor](../attestors/product) — how the `zarf-package-*.tar.zst` tarball lands in the Merkle tree\n- [`material` attestor](../attestors/material) — snapshots `zarf.yaml` + sources before the build\n- [`syft` tool](./syft) — generate a cilock-parsed CycloneDX/SPDX SBOM of the built package\n- [Zarf on GitHub](https://github.com/zarf-dev/zarf) — upstream project\n- [Zarf documentation](https://docs.zarf.dev/) — package schema, `zarf package create` reference\n- [Tools index](./)"
+      "markdown": "## See also\n\n- [`command-run` attestor](../attestors/command-run) — records the literal zarf argv + exit code\n- [`product` attestor](../attestors/product) — how the `zarf-package-*.tar.zst` tarball lands in the Merkle tree\n- [`material` attestor](../attestors/material) — snapshots `zarf.yaml` + sources before the build\n- [`syft` tool](./syft) — generate a cilock-parsed CycloneDX/SPDX SBOM of the built package\n- [Zarf on GitHub](https://github.com/zarf-dev/zarf) — upstream project\n- [Zarf documentation](https://docs.zarf.dev/) — package schema, `zarf package create` reference\n- [Tools index](./index.md)"
     }
   ],
   "hasDoc": true

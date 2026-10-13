@@ -28,7 +28,7 @@ function resolveTarget(target, fileDir) {
 }
 
 export function normalizeLinks(body, fileDir) {
-  return body.replace(/\[([^\]]+)\]\((\.\.?\/[^)\s]+)\)/g, (m, label, target) => {
+  return body.replace(/\[([^\]]+)\]\((\.\.?\/[^)\s]*)\)/g, (m, label, target) => {
     const fixed = resolveTarget(target, fileDir);
     if (fixed === null) return m; // leave external/anchor
     if (fixed === false) return label; // strip dead link, keep text

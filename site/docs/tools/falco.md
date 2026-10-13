@@ -152,7 +152,7 @@ Standalone Falco emits a JSON event stream with no provenance — nothing binds 
 - `falco` attestor — the underlying ingestion path
 - [Validated example: tool-falco-events](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-falco-events) — real EKS-cluster capture + raw events + raw envelope + reproduce script
 - [Falco project](https://falco.org) — upstream
-- [Tools index](./)
+- [Tools index](./index.md)
 
 <script type="application/ld+json" dangerouslySetInnerHTML={{__html: JSON.stringify({
   "@context": "https://schema.org",

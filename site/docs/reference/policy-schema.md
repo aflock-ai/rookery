@@ -11,7 +11,7 @@ A CI/lock policy is a signed DSSE document that declares which attestation colle
 
 ## DSSE wrapper
 
-Policies are JSON documents wrapped in a [DSSE](../concepts/dsse-and-in-toto) envelope and signed with `cilock sign`. CI/lock accepts two `payloadType` values for the same schema:
+Policies are JSON documents wrapped in a [DSSE](../concepts/dsse-and-in-toto.md) envelope and signed with `cilock sign`. CI/lock accepts two `payloadType` values for the same schema:
 
 ```
 https://aflock.ai/policy/v0.1                  # current canonical
@@ -28,7 +28,7 @@ The default of `cilock sign --datatype` is the legacy witness type for backward 
 | `roots` | object | Trusted X.509 root certificates. Keys are the root certificate's Key ID (sha256 of the cert), values are a `root` object. Used for X.509 functionaries. |
 | `publickeys` | object | Trusted public keys. Keys are the public key's Key ID (sha256 of the key, or KMS reference URI), values are a `publickey` object. |
 | `steps` | object | Expected steps that must appear to satisfy the policy. Keys are step names (must match `cilock run --step <name>`), values are a `step` object. |
-| `timestampauthorities` | object | Trusted X.509 roots for [RFC 3161](../concepts/timestamping) timestamp authorities. Same shape as `roots`. |
+| `timestampauthorities` | object | Trusted X.509 roots for [RFC 3161](../concepts/timestamping.md) timestamp authorities. Same shape as `roots`. |
 | `externalAttestations` | object | Bare-predicate DSSE envelopes verified as first-class policy evidence (SLSA provenance, VSAs, cosign attestations, inclusion-proofs). Keys are local names referenced by `Step.externalFrom`, values are an `externalAttestation` object. See [§externalAttestation](#externalattestation-object). |
 
 ## `root` object
@@ -110,7 +110,7 @@ Every attribute must match the certificate exactly. A certificate must satisfy a
 
 | Key | Type | Description |
 |---|---|---|
-| `type` | string | Attestation predicate type URL. Cilock-native types use `https://aflock.ai/attestations/<name>/v0.1`; legacy witness types `https://witness.dev/attestations/<name>/v0.1` are also accepted via aliases. SBOM attestations use the native CycloneDX (`https://cyclonedx.org/bom`) or SPDX (`https://spdx.dev/Document`) URI. See [attestor catalog](./attestor-catalog). |
+| `type` | string | Attestation predicate type URL. Cilock-native types use `https://aflock.ai/attestations/<name>/v0.1`; legacy witness types `https://witness.dev/attestations/<name>/v0.1` are also accepted via aliases. SBOM attestations use the native CycloneDX (`https://cyclonedx.org/bom`) or SPDX (`https://spdx.dev/Document`) URI. See [attestor catalog](./attestor-catalog.md). |
 | `regopolicies` | array&lt;`regopolicy`&gt; | OPA Rego policies that will be run against the attestation. **All must pass.** |
 | `aipolicies` | array&lt;`aipolicy`&gt; | AI-evaluated policies that will be run against the attestation predicate. In the generative form, each policy sends the predicate body to the AI server configured via `--ai-server-url` and expects `\{"status":"PASS","reason":"..."\}` back; in the typed `decision` form the model answers a constrained question and the policy derives the verdict. **All must return `PASS`.** Names must be unique within this attestation. See [§aipolicy](#aipolicy-object). |
 
@@ -543,7 +543,7 @@ The full worked example — including the build/scan steps and the `cilock verif
 
 ## See also
 
-- [Policy verification](../concepts/policy-verification) — the verification model
-- [The spine of the graph](../concepts/the-spine-of-the-graph) — how cross-step links resolve via subject digests
-- [Verify in a release gate](../guides/verify-in-a-release-gate) — practical recipes
+- [Policy verification](../concepts/policy-verification.md) — the verification model
+- [The spine of the graph](../concepts/the-spine-of-the-graph.md) — how cross-step links resolve via subject digests
+- [Verify in a release gate](../guides/verify-in-a-release-gate.md) — practical recipes
 - [witness/docs/concepts/policy.md](https://github.com/in-toto/witness/blob/main/docs/concepts/policy.md) — upstream reference (CI/lock mirrors)

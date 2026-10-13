@@ -146,4 +146,4 @@ Yes — write a Rego policy over the captured SARIF predicate. The `sarif/v0.1` 
 - [Verify in a release gate](../guides/verify-in-a-release-gate) — Rego over the captured SARIF
 - [Validated example: tool-govulncheck-sarif](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-govulncheck-sarif) — the upstream README this page mirrors
 - [`golang/vuln` on GitHub](https://github.com/golang/vuln) — upstream govulncheck source
-- [Tools index](./)
+- [Tools index](./index.md)

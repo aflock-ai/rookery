@@ -393,11 +393,11 @@ Only **one signer** is supported per `run` invocation (enforced in `cilock/cli/s
 
 | Flag | Short | Default | Description |
 |---|---|---|---|
-| `--step <name>` | `-s` | inferred | Step category. Optional — when omitted, [inferred from the wrapped command](../concepts/step-categories). Must be a value from the step lexicon. |
-| `--attestations <list>` | `-a` | `environment,git,platform` | **Comma-separated** attestors (`product` + `material` are always recorded). Passing `-a` disables [auto-detection](../concepts/auto-detection-and-defaults) (set becomes exact) unless `--workload auto`. |
+| `--step <name>` | `-s` | inferred | Step category. Optional — when omitted, [inferred from the wrapped command](../concepts/step-categories.md). Must be a value from the step lexicon. |
+| `--attestations <list>` | `-a` | `environment,git,platform` | **Comma-separated** attestors (`product` + `material` are always recorded). Passing `-a` disables [auto-detection](../concepts/auto-detection-and-defaults.md) (set becomes exact) unless `--workload auto`. |
 | `--workingdir <dir>` | `-d` | current dir | Working directory for material/product capture. |
 | `--outfile <path>` | `-o` | stdout | Path for the signed DSSE envelope. |
-| `--trace` | `-r` | `false` | Enable syscall tracing (Linux). Backend is ptrace+seccomp or eBPF — see [capture modes](../concepts/capture-modes). No-op on non-Linux. |
+| `--trace` | `-r` | `false` | Enable syscall tracing (Linux). Backend is ptrace+seccomp or eBPF — see [capture modes](../concepts/capture-modes.md). No-op on non-Linux. |
 | `--ignore-command-exit-code` | (none) | `false` | Exit 0 from cilock even when the wrapped command exits non-zero. The exit code is recorded and signed in `command-run/v0.2` either way (and the envelope is written and uploaded either way), so a policy rule on `input.exitcode` can deny the run; without the flag a non-zero exit also fails `cilock run` itself. Useful for tools that signal findings via exit code (e.g. `oscap` exits 2, scanners exit 1). |
 | `--hashes <list>` | (none) | `sha256` | Hash algorithms used in digests (comma-separated). |
 | `--max-attestation-bytes <size>` | (none) | `4MiB` | Largest in-toto statement CI/lock will sign, as plain bytes (`4194304`) or with a unit (`4MiB`, `512KiB`, `4MB` — binary units are 1024-based, `KB`/`MB`/`GB` are 1000-based). A statement over this is refused **before** it is signed, written or uploaded, and the error names the total, the limit and the five largest attestors with a remedy for each. Also settable via `CILOCK_MAX_ATTESTATION_BYTES` (the flag wins). `0` disables the limit and warns once on stderr. See [why 4 MiB](#why-the-attestation-size-limit-is-4-mib). |
@@ -418,10 +418,10 @@ Only **one signer** is supported per `run` invocation (enforced in `cilock/cli/s
 
 | Flag | Default | Description |
 |---|---|---|
-| `--capture-mode <mode>` | `auto` | Where material/product digests come from: `auto` (trace if `--trace`, else walk), `walk`, `trace` (requires `--trace`), `ima`. See [capture modes](../concepts/capture-modes). |
+| `--capture-mode <mode>` | `auto` | Where material/product digests come from: `auto` (trace if `--trace`, else walk), `walk`, `trace` (requires `--trace`), `ima`. See [capture modes](../concepts/capture-modes.md). |
 | `--hardening <profile>` | `standard` | Integrity profile: `off`, `standard` (fanotify on, fs-verity opportunistic), `strict` (fanotify + fs-verity required, drops fail). |
 | `--require-zero-drops` | from `--hardening` | Fail the run if the trace dropped any event. `strict` ⇒ `true`. |
-| `--workload <mode>` | `auto` | Attestor selection. `auto` detects (only when `-a` absent, unless forced); `manual` uses `-a`/defaults exactly. See [auto-detection](../concepts/auto-detection-and-defaults). |
+| `--workload <mode>` | `auto` | Attestor selection. `auto` detects (only when `-a` absent, unless forced); `manual` uses `-a`/defaults exactly. See [auto-detection](../concepts/auto-detection-and-defaults.md). |
 | `--validate-only` | `false` | Run pre-flight workload + tool checks, print the planned attestor set, exit without running the command. |
 | `--no-default-attestor <name>` | (none) | Drop an always-on attestor (`product`, `material`). Repeatable. |
 | `--material-manifest` | `false` | Publish the material attestor's per-file leaves as a detached companion envelope (`<outfile>-material-manifest.json`), stored before the collection when Archivista upload is on. The predicate records `manifestUploaded` and the manifest's content digest either way. The Merkle root is signed regardless — this changes only where the proof material lives. |
@@ -443,9 +443,9 @@ CI/lock loads signers based on which `--signer-*-*` flags are set. The **default
 - **`fulcio`:** `--signer-fulcio-url`, `--signer-fulcio-oidc-issuer`, `--signer-fulcio-oidc-client-id`, `--signer-fulcio-oidc-redirect-url`, `--signer-fulcio-token`, `--signer-fulcio-token-path`, `--signer-fulcio-token-env` (GitLab id_tokens variable, default `SIGSTORE_ID_TOKEN`), `--signer-fulcio-use-http` (default `true`)
 - **`kms`:** `--signer-kms-ref` (key reference URI, e.g. `awskms://`, `gcpkms://`, `azurekms://`, `hashivault://`), `--signer-kms-hashType` (default `sha256`), `--signer-kms-keyVersion`
 
-Additional providers (`spiffe`, `vault`, and per-cloud KMS broker clients with their extra sub-flags) are **not** compiled into the default release binary; add them via a custom build — see [build a custom CI/lock](../guides/build-a-custom-cilock). Run `cilock run --help-advanced` to see the exact signer flags your binary exposes.
+Additional providers (`spiffe`, `vault`, and per-cloud KMS broker clients with their extra sub-flags) are **not** compiled into the default release binary; add them via a custom build — see [build a custom CI/lock](../guides/build-a-custom-cilock.md). Run `cilock run --help-advanced` to see the exact signer flags your binary exposes.
 
-For the full URI conventions, see [signing & identity](../concepts/signing-and-identity).
+For the full URI conventions, see [signing & identity](../concepts/signing-and-identity.md).
 
 ## `cilock plan`
 
@@ -530,7 +530,7 @@ consent.
 
 > Verifies an **artifact (subject)** against a signed policy. You name the subject — an artifact file (`-f`) or a digest such as `sha256:$DIGEST` (`-s`) — and CI/lock uses the supplied **attestations as the evidence** that validates it. You verify the thing, not the attestation.
 
-Because v0.3 product/material attestations [inline their Merkle leaves](../attestors/product) by default, `cilock verify <artifact> -p policy -a <attestations>` resolves the artifact's digest to its signed tree with **no separate inclusion-proof envelope** — the inclusion-proof bridge maps the artifact's sha256 to the `tree:products` root directly from the signed attestation's inline leaves.
+Because v0.3 product/material attestations [inline their Merkle leaves](../attestors/product.mdx) by default, `cilock verify <artifact> -p policy -a <attestations>` resolves the artifact's digest to its signed tree with **no separate inclusion-proof envelope** — the inclusion-proof bridge maps the artifact's sha256 to the `tree:products` root directly from the signed attestation's inline leaves.
 
 **Policy-signer trust.** A build can embed its policy trust anchors (policy CA root, TSA root, signer functionary) at compile time, so `cilock verify <artifact> -p policy -a <attestations>` needs no `--policy-*` flags; verify prints the trust anchors it uses. The canonical binary ships **empty** embedded trust (`{}`), so you supply trust per dimension via `-k`/`--publickey` (key) or `--policy-ca-roots` + the Fulcio constraint flags below. Flags override embedded trust; verify **fails closed** when neither a flag nor embedded trust is present for a required dimension.
 
@@ -913,7 +913,7 @@ Prints a box-drawn table of every attestor compiled into the binary:
 
 Run types are lowercase strings: `prematerial`, `material`, `execute`, `product`, `postproduct`, `verify`.
 
-Markers: `(always run)` means the attestor runs on every `cilock run`; `(default)` means it's enabled by default and you don't need to pass it via `--attestations`. The full catalog is in the [attestor catalog](./attestor-catalog).
+Markers: `(always run)` means the attestor runs on every `cilock run`; `(default)` means it's enabled by default and you don't need to pass it via `--attestations`. The full catalog is in the [attestor catalog](./attestor-catalog.md).
 
 ## `cilock attestors schema <name>`
 
@@ -1033,7 +1033,7 @@ cilock policy input tests.json --attestor command-run
 
 ## `cilock tools`
 
-> The catalog of detectors cilock knows how to auto-fire (the same source [cilock.dev's tool pages](../tools/) render from). `list` enumerates them, `show` prints one tool's full record, `test-plan` emits a validation plan.
+> The catalog of detectors cilock knows how to auto-fire (the same source [cilock.dev's tool pages](../tools/index.md) render from). `list` enumerates them, `show` prints one tool's full record, `test-plan` emits a validation plan.
 
 ### `cilock tools list`
 
@@ -1178,7 +1178,7 @@ Prints `cilock <version>`. The version string is injected at build time via `-ld
 
 ## `cilock license`
 
-Prints the license under which this binary is distributed, plus any branded-distribution metadata baked in at build time. The **stock `cilock` CLI** is **Apache 2.0**, so a stock binary shows the Apache 2.0 statement. Binaries produced by the [`rookery-builder`](../guides/build-a-custom-cilock) link the same CLI and likewise print the Apache 2.0 statement (the builder's own distribution terms are covered under [licensing](../ecosystem/rookery#licensing)). Custom binaries built with `--customer X --tenant Y` additionally show:
+Prints the license under which this binary is distributed, plus any branded-distribution metadata baked in at build time. The **stock `cilock` CLI** is **Apache 2.0**, so a stock binary shows the Apache 2.0 statement. Binaries produced by the [`rookery-builder`](../guides/build-a-custom-cilock.md) link the same CLI and likewise print the Apache 2.0 statement (the builder's own distribution terms are covered under [licensing](../ecosystem/rookery.md#licensing)). Custom binaries built with `--customer X --tenant Y` additionally show:
 
 ```
 Built for: X
@@ -1189,4 +1189,4 @@ The CustomerID and TenantID are injected via `-ldflags="-X 'github.com/aflock-ai
 
 ## Configuration
 
-CI/lock is **args-only**: there is no config file. CLI flags (highest precedence), a small set of `CILOCK_*` env vars, and built-in defaults are the entire configuration surface. See [Configuration](./configuration) for the override hierarchy. (The legacy `.witness.yaml` config file inherited from the witness lineage was removed deliberately — a config file in a cloned repo could silently override security-critical flags.)
+CI/lock is **args-only**: there is no config file. CLI flags (highest precedence), a small set of `CILOCK_*` env vars, and built-in defaults are the entire configuration surface. See [Configuration](./configuration.md) for the override hierarchy. (The legacy `.witness.yaml` config file inherited from the witness lineage was removed deliberately — a config file in a cloned repo could silently override security-critical flags.)

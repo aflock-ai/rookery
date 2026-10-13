@@ -144,7 +144,7 @@ Prowler exits `3` whenever any check fails — that's its default "I found somet
 - [Validated example: `tool-prowler-ocsf`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-prowler-ocsf) — the upstream README this page mirrors
 - [Older example: `28-prowler/`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/28-prowler) — multi-step verify-recipe policy over the same predicate
 - [Prowler upstream](https://github.com/prowler-cloud/prowler) — upstream tool homepage
-- [Tools index](./)
+- [Tools index](./index.md)
 
 <script type="application/ld+json" dangerouslySetInnerHTML={{__html: JSON.stringify({
   "@context": "https://schema.org",

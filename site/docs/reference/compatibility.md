@@ -27,7 +27,7 @@ The official rookery release pipeline produces static binaries for:
 | macOS (Darwin) | amd64, arm64 | All attestors except `--trace` (ptrace is Linux-only) |
 | Windows | amd64 | Shipped as a `.zip` since v3.2.0. No `omnitrail` attestor (not supported on Windows) and no `--trace` backend. |
 
-macOS and Windows binaries are not OS code-signed (no Apple Developer ID or notarization, no Authenticode); see [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary#macos-and-windows-binaries-are-not-os-signed).
+macOS and Windows binaries are not OS code-signed (no Apple Developer ID or notarization, no Authenticode); see [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary.md#macos-and-windows-binaries-are-not-os-signed).
 
 ## Container image
 
@@ -64,7 +64,7 @@ The default `cilock` binary blank-imports three signer providers, `file`, `fulci
 | SPIFFE/SPIRE | `plugins/signers/spiffe` | builder opt-in |
 | HashiCorp Vault | `plugins/signers/vault`, `vault-transit` | builder opt-in |
 
-The `--signer-kms-ref` **flag** is present in the default binary, but no KMS **provider** is compiled in — passing it errors with `no kms provider found` until you build a variant that imports `plugins/signers/kms/{aws,gcp,azure}`. The other "builder opt-in" signers likewise exist as Go modules in rookery but aren't blank-imported by default. Add the import to `cilock/cmd/cilock/main.go` (or use `rookery-builder --with …`) and rebuild — see [build a custom CI/lock](../guides/build-a-custom-cilock).
+The `--signer-kms-ref` **flag** is present in the default binary, but no KMS **provider** is compiled in — passing it errors with `no kms provider found` until you build a variant that imports `plugins/signers/kms/{aws,gcp,azure}`. The other "builder opt-in" signers likewise exist as Go modules in rookery but aren't blank-imported by default. Add the import to `cilock/cmd/cilock/main.go` (or use `rookery-builder --with …`) and rebuild — see [build a custom CI/lock](../guides/build-a-custom-cilock.md).
 
 ## Timestamp authorities
 
@@ -74,7 +74,7 @@ The `--signer-kms-ref` **flag** is present in the default binary, but no KMS **p
 - **Sigstore TSA** (Sigstore-operated public TSA)
 - Self-hosted TSAs reachable over HTTPS
 
-URL pattern: TSAs are passed via `--timestamp-servers <url>` (repeatable; `-t`). There is no config file: it was [removed](./configuration#no-config-file-removed), so flags (or the action's `timestamp-servers` input) are the only way to set them.
+URL pattern: TSAs are passed via `--timestamp-servers <url>` (repeatable; `-t`). There is no config file: it was [removed](./configuration.md#no-config-file-removed), so flags (or the action's `timestamp-servers` input) are the only way to set them.
 
 ## Evidence storage
 
@@ -109,7 +109,7 @@ CI/lock shares witness's DSSE + in-toto envelope format, but interop is **asymme
 
 | Dependency | Pin to |
 |---|---|
-| `aflock-ai/cilock-action` in workflows | A commit SHA (not a floating tag like `@v1`), see the [defending-against-supply-chain-attacks](../tutorials/defending-against-supply-chain-attacks) tutorial for why. |
+| `aflock-ai/cilock-action` in workflows | A commit SHA (not a floating tag like `@v1`), see the [defending-against-supply-chain-attacks](../tutorials/defending-against-supply-chain-attacks.md) tutorial for why. |
 | `cilock` binary | A specific release version, not `:latest`, in any production-bound workflow. |
 | Custom binaries built via the rookery builder | Pin every plugin module to a path-prefixed tag. |
 

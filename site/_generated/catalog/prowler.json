@@ -99,7 +99,7 @@
     {
       "slug": "see-also",
       "title": "See also",
-      "markdown": "## See also\n\n- [Validated example: `tool-prowler-ocsf`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-prowler-ocsf) — the upstream README this page mirrors\n- [Older example: `28-prowler/`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/28-prowler) — multi-step verify-recipe policy over the same predicate\n- [Prowler upstream](https://github.com/prowler-cloud/prowler) — upstream tool homepage\n- [`aws-config`](./aws-config), [`asff`](./asff)\n- [Tools index](./)"
+      "markdown": "## See also\n\n- [Validated example: `tool-prowler-ocsf`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-prowler-ocsf) — the upstream README this page mirrors\n- [Older example: `28-prowler/`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/28-prowler) — multi-step verify-recipe policy over the same predicate\n- [Prowler upstream](https://github.com/prowler-cloud/prowler) — upstream tool homepage\n- [`aws-config`](./aws-config), [`asff`](./asff)\n- [Tools index](./index.md)"
     }
   ],
   "hasDoc": true

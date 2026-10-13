@@ -188,7 +188,7 @@ Standalone `linkerd check` and `linkerd viz edges` give you JSON outputs with no
 - [Linkerd project](https://linkerd.io) — upstream
 - [`linkerd check` CLI reference](https://linkerd.io/2-edge/reference/cli/check/)
 - [`linkerd viz` CLI reference](https://linkerd.io/2-edge/reference/cli/viz/)
-- [Tools index](./)
+- [Tools index](./index.md)
 
 <script type="application/ld+json" dangerouslySetInnerHTML={{__html: JSON.stringify({
   "@context": "https://schema.org",

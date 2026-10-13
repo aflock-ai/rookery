@@ -80,7 +80,7 @@
     {
       "slug": "see-also",
       "title": "See also",
-      "markdown": "## See also\n\n- [`sarif` attestor](../attestors/sarif) — the underlying ingestion path\n- [Validated example: tool-codeql-sarif](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-codeql-sarif) — fixture, raw SARIF, raw envelope, reproduce script\n- [GitHub CodeQL CLI manual](https://docs.github.com/en/code-security/codeql-cli) — upstream\n- [github/codeql-cli-binaries releases](https://github.com/github/codeql-cli-binaries/releases) — install\n- [Tools index](./)"
+      "markdown": "## See also\n\n- [`sarif` attestor](../attestors/sarif) — the underlying ingestion path\n- [Validated example: tool-codeql-sarif](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-codeql-sarif) — fixture, raw SARIF, raw envelope, reproduce script\n- [GitHub CodeQL CLI manual](https://docs.github.com/en/code-security/codeql-cli) — upstream\n- [github/codeql-cli-binaries releases](https://github.com/github/codeql-cli-binaries/releases) — install\n- [Tools index](./index.md)"
     }
   ],
   "hasDoc": true

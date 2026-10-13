@@ -20,7 +20,7 @@ CI/lock is **args-only**: CLI flags are the primary — and almost only — conf
 Earlier releases inherited a `.witness.yaml` YAML config file (with a `--config, -c` override flag) from the witness lineage. That surface was **removed deliberately**:
 
 - The default path was CWD-relative, so a malicious cloned repository could ship a `.witness.yaml` that **silently overrode security-critical flags** — `archivista-server`, `enable-archivista`, `signer-file-key-path`, `policy-ca-roots` — redirecting evidence or verification trust anchors without the operator noticing.
-- Two sources of truth for "what flags drove this run" complicated audit: the [`configuration` attestor](../attestors/configuration) now captures exactly the CLI surface, with nothing hidden in a file.
+- Two sources of truth for "what flags drove this run" complicated audit: the [`configuration` attestor](../attestors/configuration.mdx) now captures exactly the CLI surface, with nothing hidden in a file.
 
 If you previously used a config file, move the values onto the command line (or generate the command line in your CI templating). `--config` / `-c` no longer parse; invocations passing them fail fast with an unknown-flag error.
 
@@ -41,8 +41,8 @@ cilock run --step test  --platform-url "$PLATFORM_URL" -- go test ./...
 
 Shared values live in your CI system's variables (`$PLATFORM_URL` above), not in a file cilock reads implicitly.
 
-For the full set of flags supported under each subcommand, see the [CLI reference](./cli):
+For the full set of flags supported under each subcommand, see the [CLI reference](./cli.md):
 
-- All `run` flags → [`cilock run`](./cli#cilock-run-cmd)
-- All `sign` flags → [`cilock sign`](./cli#cilock-sign-file)
-- All `verify` flags → [`cilock verify`](./cli#cilock-verify)
+- All `run` flags → [`cilock run`](./cli.md#cilock-run-cmd)
+- All `sign` flags → [`cilock sign`](./cli.md#cilock-sign-file)
+- All `verify` flags → [`cilock verify`](./cli.md#cilock-verify)

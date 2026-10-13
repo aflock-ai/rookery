@@ -203,4 +203,4 @@ Prowler exits `3` whenever any check fails — that's its default "I found somet
 - [Older example: `28-prowler/`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/28-prowler) — multi-step verify-recipe policy over the same predicate
 - [Prowler upstream](https://github.com/prowler-cloud/prowler) — upstream tool homepage
 - [`aws-config`](./aws-config), [`asff`](./asff)
-- [Tools index](./)
+- [Tools index](./index.md)

@@ -151,4 +151,4 @@ Standalone ZAP gives you a SARIF file with no provenance — nothing binds it to
 - [OWASP ZAP project](https://www.zaproxy.org/) — upstream
 - [ZAP automation framework reference](https://www.zaproxy.org/docs/automate/automation-framework/) — plan-YAML schema
 - [`zaproxy/zap-stable` on Docker Hub](https://hub.docker.com/r/zaproxy/zap-stable) — the container used here
-- [Tools index](./)
+- [Tools index](./index.md)

@@ -80,7 +80,7 @@
     {
       "slug": "see-also",
       "title": "See also",
-      "markdown": "## See also\n\n- [`sarif` attestor](../attestors/sarif) — the underlying ingestion path\n- [Validated example: tool-zap-sarif](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-zap-sarif) — fixture, raw SARIF, raw envelope, reproduce script\n- [OWASP ZAP project](https://www.zaproxy.org/) — upstream\n- [ZAP automation framework reference](https://www.zaproxy.org/docs/automate/automation-framework/) — plan-YAML schema\n- [`zaproxy/zap-stable` on Docker Hub](https://hub.docker.com/r/zaproxy/zap-stable) — the container used here\n- [Tools index](./)"
+      "markdown": "## See also\n\n- [`sarif` attestor](../attestors/sarif) — the underlying ingestion path\n- [Validated example: tool-zap-sarif](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-zap-sarif) — fixture, raw SARIF, raw envelope, reproduce script\n- [OWASP ZAP project](https://www.zaproxy.org/) — upstream\n- [ZAP automation framework reference](https://www.zaproxy.org/docs/automate/automation-framework/) — plan-YAML schema\n- [`zaproxy/zap-stable` on Docker Hub](https://hub.docker.com/r/zaproxy/zap-stable) — the container used here\n- [Tools index](./index.md)"
     }
   ],
   "hasDoc": true

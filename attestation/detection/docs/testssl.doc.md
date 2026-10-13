@@ -126,4 +126,4 @@ testssl.sh exits 246 when it can't negotiate any TLS protocol with the target. I
 - [`sarif` attestor](../attestors/sarif) — the underlying ingestion path
 - [Validated example: tool-testssl-sarif](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-testssl-sarif) — four real scans (cilock.aflock.ai, aflock.ai, platform.testifysec.com, testifysec-demo ELB) + raw JSON + raw envelopes + reproduce script
 - [testssl.sh project](https://testssl.sh) — upstream
-- [Tools index](./)
+- [Tools index](./index.md)

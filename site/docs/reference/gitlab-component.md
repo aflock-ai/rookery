@@ -30,7 +30,7 @@ Defaults below match `cilock-action/gitlab/cilock.gitlab-ci.yml`. Variables set 
 |---|---|---|
 | `CILOCK_STEP` | (required) | Step name for the attestation. |
 | `CILOCK_COMMAND` | (required) | Shell command to run. |
-| `CILOCK_VERSION` | `v1` | cilock-action release version to download. **Known issue:** the floating `v1` tag does not exist as a real release; override to a pinned version like `v1.0.1`. See the [GitLab tutorial](../tutorials/gitlab-ci-pipeline) for the `.cilock-fixed` workaround. |
+| `CILOCK_VERSION` | `v1` | cilock-action release version to download. **Known issue:** the floating `v1` tag does not exist as a real release; override to a pinned version like `v1.0.1`. See the [GitLab tutorial](../tutorials/gitlab-ci-pipeline.md) for the `.cilock-fixed` workaround. |
 | `CILOCK_ATTESTATIONS` | `environment git gitlab` | Space-separated attestor list (the `cilock-action` shim translates this to the comma-separated form `cilock` expects). |
 | `CILOCK_ENABLE_ARCHIVISTA` | `true` | Store attestations in Archivista. |
 | `CILOCK_ARCHIVISTA_SERVER` | `https://web.platform.testifysec.com` | Archivista server URL. |
@@ -71,4 +71,4 @@ The template ships worked examples in [`examples/gitlab/`](https://github.com/af
 - `basic.gitlab-ci.yml`, minimum two-stage build + test
 - `pipeline.gitlab-ci.yml`, multi-step pipeline with file-based signing and a downstream verify stage
 
-The full end-to-end walkthrough lives in the [GitLab CI tutorial](../tutorials/gitlab-ci-pipeline).
+The full end-to-end walkthrough lives in the [GitLab CI tutorial](../tutorials/gitlab-ci-pipeline.md).

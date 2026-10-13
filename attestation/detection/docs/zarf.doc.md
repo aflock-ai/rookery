@@ -72,4 +72,4 @@ Zarf is licensed **Apache-2.0** and is **not** a CNCF project. It is community-g
 - [`syft` tool](./syft) — generate a cilock-parsed CycloneDX/SPDX SBOM of the built package
 - [Zarf on GitHub](https://github.com/zarf-dev/zarf) — upstream project
 - [Zarf documentation](https://docs.zarf.dev/) — package schema, `zarf package create` reference
-- [Tools index](./)
+- [Tools index](./index.md)

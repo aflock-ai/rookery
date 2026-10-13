@@ -17,7 +17,7 @@ The CI/lock GitHub Action wraps a command (or another GitHub Action) and produce
     platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
 ```
 
-**Name the destination.** With `enable-archivista` at its default (`true`), the action signs through the Fulcio derived from `platform-url` and uploads the evidence to that platform's Archivista. If you omit `platform-url`, both default to the hosted platform, `https://platform.testifysec.com`. Set it explicitly to the origin your administrator approved for this repository: the hosted platform, or your private or self-hosted deployment, with the tenant and product already set up there. See the [GitHub Actions tutorial](../tutorials/github-actions-pipeline) for a preflight step that refuses to run without it.
+**Name the destination.** With `enable-archivista` at its default (`true`), the action signs through the Fulcio derived from `platform-url` and uploads the evidence to that platform's Archivista. If you omit `platform-url`, both default to the hosted platform, `https://platform.testifysec.com`. Set it explicitly to the origin your administrator approved for this repository: the hosted platform, or your private or self-hosted deployment, with the tenant and product already set up there. See the [GitHub Actions tutorial](../tutorials/github-actions-pipeline.md) for a preflight step that refuses to run without it.
 
 **Latest release:** [`v1.0.4`](https://github.com/aflock-ai/cilock-action/releases/tag/v1.0.4) — bundles a CI/lock built from rookery `main` with `govulncheck`, `inclusion-proof`, `secretscan`, `slsa`, and the [PR #153 atomic-rename trace fix](https://github.com/aflock-ai/rookery/pull/153). Pin to the exact tag (or commit SHA) — never a moving major-version ref.
 
@@ -36,7 +36,7 @@ For a step that needs artifact (`-f`) or cross-step (`artifactsFrom`) verificati
 
 This section needs a release newer than v1.0.4 (see above). With v1.0.4, chain the steps with the plain CLI.
 
-CI/lock's policy language lets you declare relationships between attested steps. By giving each `cilock-action` invocation a distinct `step:` name and declaring `artifactsFrom` in the verification policy, the verifier enforces that step N's materials match step N-1's products byte-for-byte. This is how CI/lock's own release pipeline chains `vendor-cilock-deps` → `release-build` — see [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary).
+CI/lock's policy language lets you declare relationships between attested steps. By giving each `cilock-action` invocation a distinct `step:` name and declaring `artifactsFrom` in the verification policy, the verifier enforces that step N's materials match step N-1's products byte-for-byte. This is how CI/lock's own release pipeline chains `vendor-cilock-deps` → `release-build` — see [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary.md).
 
 ```yaml
 # Step 1 — vendor
@@ -180,7 +180,7 @@ Derived from `platform-url` if not explicitly set.
 
 | Input | Default | Description |
 |---|---|---|
-| `builder-manifest` | (none) | Path to a [rookery-builder](../ecosystem/rookery) manifest for a custom binary. |
+| `builder-manifest` | (none) | Path to a [rookery-builder](../ecosystem/rookery.md) manifest for a custom binary. |
 | `builder-preset` | (none) | Builder preset: `minimal`, `cicd`, `all`. |
 
 ## Outputs
@@ -203,7 +203,7 @@ The `shim/index.js` Node entry point downloads the variant binary from `https://
 ## SLSA Build L3: the provenance workflow
 
 :::caution Availability — read before you run this
-The verifier half ships: `cilock verify --slsa-level` is in cilock v4.6.0 and later. The builder half does not, yet: `provenance.yml` is on cilock-action's `main` branch but in no cilock-action release (the latest release, v3.0.8, does not contain it). Pinning an unreleased `main` commit is a development setup, not a supported release. The [standards guidance](./standards-guidance) lists L3 as planned for the same reason.
+The verifier half ships: `cilock verify --slsa-level` is in cilock v4.6.0 and later. The builder half does not, yet: `provenance.yml` is on cilock-action's `main` branch but in no cilock-action release (the latest release, v3.0.8, does not contain it). Pinning an unreleased `main` commit is a development setup, not a supported release. The [standards guidance](./standards-guidance.md) lists L3 as planned for the same reason.
 :::
 
 When cilock runs inside your build job, the provenance it signs can reach SLSA Build L2 at most. The job's own steps could forge it. For L3, add a second job. It calls the reusable `provenance.yml` workflow, runs none of your code, and signs SLSA v1 provenance with its own Fulcio identity:
@@ -245,4 +245,4 @@ The action ships example workflows in [`examples/github/`](https://github.com/af
 - Wrapping a shell command
 - Multi-step pipeline with downstream verification
 
-The full end-to-end walkthrough lives in the [GitHub Actions tutorial](../tutorials/github-actions-pipeline).
+The full end-to-end walkthrough lives in the [GitHub Actions tutorial](../tutorials/github-actions-pipeline.md).

@@ -190,12 +190,11 @@ Standalone `linkerd check` and `linkerd viz edges` give you JSON outputs with no
 
 ## See also
 
-- [`linkerd-check` attestor](../attestors/linkerd-check.mdx) — the underlying ingestion path
 - [Validated example: tool-linkerd-check](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-linkerd-check) — real EKS-cluster capture + raw envelopes + mTLS-required Rego (positive + negative)
 - [Linkerd project](https://linkerd.io) — upstream
 - [`linkerd check` CLI reference](https://linkerd.io/2-edge/reference/cli/check/)
 - [`linkerd viz` CLI reference](https://linkerd.io/2-edge/reference/cli/viz/)
-- [Tools index](./)
+- [Tools index](./index.md)
 
 <script type="application/ld+json" dangerouslySetInnerHTML={{__html: "{\"@context\":\"https://schema.org\",\"@type\":\"TechArticle\",\"headline\":\"Linkerd — cilock attestor\",\"description\":\"Capture Linkerd service-mesh state under cilock — the native linkerd-check attestor parses `linkerd check -o json` plus optional `linkerd viz edges -o json` into a signed v0.3 attestation with per-category check rollup and per-edge mTLS booleans, gated by Rego for release-time mTLS enforcement.\",\"url\":\"https://cilock.dev/attestors/linkerd-check\"}"}} />
 

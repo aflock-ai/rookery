@@ -12,11 +12,11 @@ the error messages don't make obvious: **trusting the wrong platform's roots whe
 the Common Names happen to match.**
 
 If you only need to *connect and run*, start with
-[Connect to the platform](../getting-started/connect-to-the-platform). This page is
+[Connect to the platform](../getting-started/connect-to-the-platform.md). This page is
 the reference for *why* that works and *what* you are trusting. For the conceptual
 threat model (what CI/lock does and does not protect against), see
-[Trust model](../concepts/trust-model); for signer identities, see
-[Signing & identity](../concepts/signing-and-identity).
+[Trust model](../concepts/trust-model.md); for signer identities, see
+[Signing & identity](../concepts/signing-and-identity.md).
 
 ## One root, two CAs
 
@@ -95,7 +95,7 @@ request is a workload principal. The platform Fulcio also accepts GitLab.com,
 Buildkite and CircleCI workload identities, and `cilock run --platform-url` fetches the
 job's token on those too. On Kubernetes, sign keyless against public Sigstore, and on
 other CI sign with a key. See the
-[support matrix](./support-matrix) for the level each environment reaches.
+[support matrix](./support-matrix.mdx) for the level each environment reaches.
 
 On a workstation, an agent signs as itself: `cilock enroll agent` mints a
 time-bound agent principal with its own SPIFFE ID after a person approves it at AAL2
@@ -220,9 +220,9 @@ and re-sign any signed policy against that platform.
 
 ## See also
 
-- [Connect to the platform](../getting-started/connect-to-the-platform) — `cilock login`, `cilock use`, `cilock doctor`, `cilock trust`.
-- [Trust model](../concepts/trust-model) — what CI/lock protects against (and what it doesn't).
-- [Signing & identity](../concepts/signing-and-identity) — signer providers and how functionaries are matched.
-- [Timestamping](../concepts/timestamping) — verifying expired-certificate signatures.
-- [Policy schema](./policy-schema) — `roots`, `timestampauthorities`, functionaries, Rego.
-- [CLI reference](./cli) — `cilock login`, `cilock verify`, `cilock sign` flags.
+- [Connect to the platform](../getting-started/connect-to-the-platform.md) — `cilock login`, `cilock use`, `cilock doctor`, `cilock trust`.
+- [Trust model](../concepts/trust-model.md) — what CI/lock protects against (and what it doesn't).
+- [Signing & identity](../concepts/signing-and-identity.md) — signer providers and how functionaries are matched.
+- [Timestamping](../concepts/timestamping.md) — verifying expired-certificate signatures.
+- [Policy schema](./policy-schema.md) — `roots`, `timestampauthorities`, functionaries, Rego.
+- [CLI reference](./cli.md) — `cilock login`, `cilock verify`, `cilock sign` flags.

@@ -191,7 +191,7 @@ Pair this attestor with [`policyverify`](./policyverify) to gate promotion on `f
 
 ### Does cilock support Chef InSpec?
 
-Yes. Cilock invokes the upstream `inspec` binary unchanged and captures its JSON reporter output via the native [`inspec` attestor](../attestors/inspec), which emits a `https://aflock.ai/attestations/inspec/v0.1` predicate. No InSpec fork, no plugin install — InSpec is treated as a normal tool that happens to write a documented JSON schema cilock knows how to parse.
+Yes. Cilock invokes the upstream `inspec` binary unchanged and captures its JSON reporter output via the native `inspec` attestor, which emits a `https://aflock.ai/attestations/inspec/v0.1` predicate. No InSpec fork, no plugin install — InSpec is treated as a normal tool that happens to write a documented JSON schema cilock knows how to parse.
 
 ### Which targets can InSpec scan under cilock?
 

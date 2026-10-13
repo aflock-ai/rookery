@@ -5,7 +5,7 @@ sidebar_position: 3
 examples_repo: tool-grype-sarif
 ---
 
-Grype accepts container images, directories, archives, and pre-existing Syft SBOMs as scan targets. A native Grype attestor is in development (tracked in the [tools catalog](./)); today the supported route is the [`sarif`](../attestors/sarif) attestor.
+Grype accepts container images, directories, archives, and pre-existing Syft SBOMs as scan targets. A native Grype attestor is in development (tracked in the [tools catalog](./index.md)); today the supported route is the [`sarif`](../attestors/sarif) attestor.
 
 ## You already know how to run Grype. Here's what cilock adds.
 
@@ -134,5 +134,5 @@ See the [`sarif` attestor reference](../attestors/sarif) for the full predicate 
 - [`sarif` attestor reference](../attestors/sarif) — predicate schema, Rego patterns, the `.report` wrapper
 - [`product/v0.3` attestor](../attestors/product) — how Grype's SARIF gets captured as a real product
 - [`command-run/v0.2` attestor](../attestors/command-run) — how the literal `grype` argv is recorded
-- [Tools index](./) — full catalog of validated tool integrations
+- [Tools index](./index.md) — full catalog of validated tool integrations
 - [`tool-grype-sarif` validated example](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-grype-sarif) — the upstream example this page mirrors

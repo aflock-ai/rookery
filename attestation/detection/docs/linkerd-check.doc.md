@@ -182,9 +182,8 @@ Standalone `linkerd check` and `linkerd viz edges` give you JSON outputs with no
 
 ## See also
 
-- [`linkerd-check` attestor](../attestors/linkerd-check) — the underlying ingestion path
 - [Validated example: tool-linkerd-check](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-linkerd-check) — real EKS-cluster capture + raw envelopes + mTLS-required Rego (positive + negative)
 - [Linkerd project](https://linkerd.io) — upstream
 - [`linkerd check` CLI reference](https://linkerd.io/2-edge/reference/cli/check/)
 - [`linkerd viz` CLI reference](https://linkerd.io/2-edge/reference/cli/viz/)
-- [Tools index](./)
+- [Tools index](./index.md)

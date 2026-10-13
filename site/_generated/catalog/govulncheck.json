@@ -99,7 +99,7 @@
     {
       "slug": "see-also",
       "title": "See also",
-      "markdown": "## See also\n\n- [`sarif` attestor](../attestors/sarif) — the underlying ingestion path\n- [Verify in a release gate](../guides/verify-in-a-release-gate) — Rego over the captured SARIF\n- [Validated example: tool-govulncheck-sarif](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-govulncheck-sarif) — the upstream README this page mirrors\n- [`golang/vuln` on GitHub](https://github.com/golang/vuln) — upstream govulncheck source\n- [Tools index](./)"
+      "markdown": "## See also\n\n- [`sarif` attestor](../attestors/sarif) — the underlying ingestion path\n- [Verify in a release gate](../guides/verify-in-a-release-gate) — Rego over the captured SARIF\n- [Validated example: tool-govulncheck-sarif](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-govulncheck-sarif) — the upstream README this page mirrors\n- [`golang/vuln` on GitHub](https://github.com/golang/vuln) — upstream govulncheck source\n- [Tools index](./index.md)"
     }
   ],
   "hasDoc": true
