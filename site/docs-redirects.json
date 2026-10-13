@@ -123,6 +123,7 @@
   "/tutorials/defending-against-supply-chain-attacks": "/docs/cilock/tutorials/defending-against-supply-chain-attacks",
   "/tutorials/github-actions-pipeline": "/docs/cilock/tutorials/github-actions-pipeline",
   "/tutorials/gitlab-ci-pipeline": "/docs/cilock/tutorials/gitlab-ci-pipeline",
+  "/tutorials/jenkins-pipeline": "/docs/cilock/tutorials/jenkins-pipeline",
   "/tutorials/release-promotion-gate": "/docs/cilock/tutorials/release-promotion-gate",
   "/tutorials/sbom-and-sarif-evidence": "/docs/cilock/tutorials/sbom-and-sarif-evidence",
   "/tutorials/sign-and-verify-container": "/docs/cilock/tutorials/sign-and-verify-container",
