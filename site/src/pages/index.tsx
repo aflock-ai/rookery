@@ -150,7 +150,7 @@ function ConnectedProducts() {
         </div>
         <p className={styles.familyFootnote}>
           Platform capabilities, deployment options, and pricing live on{" "}
-          <Link to="https://testifysec.com/product">testifysec.com</Link>. Find technical guides for
+          <Link to="https://testifysec.com/product/">testifysec.com</Link>. Find technical guides for
           all three products in the <Link to="https://testifysec.com/docs">documentation hub</Link>.
         </p>
       </div>

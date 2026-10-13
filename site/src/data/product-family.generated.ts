@@ -26,7 +26,7 @@ export const productFamily = {
       "icon": "platform",
       "job": "Manage gates. Reuse the evidence.",
       "description": "Manage repository gates and connect technical test results to compliance controls.",
-      "href": "https://testifysec.com/product",
+      "href": "https://testifysec.com/product/",
       "cta": "Explore the platform"
     }
   ]
