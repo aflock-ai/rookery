@@ -19,6 +19,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/egressguard"
@@ -40,8 +41,78 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// No test sees the machine's credential store unless it sets one itself:
+	// an ambient session (a remote mint streams the lane's into the worker's
+	// default store) made cilock call the platform and send telemetry.
+	home, err := isolateCredentialStore()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "isolate credential store:", err)
+		os.Exit(1)
+	}
 	// Every test runs behind the egress guard: a request to any non-loopback
 	// host is refused and named, and the package fails even when the test
 	// that made it passed (#12318).
-	os.Exit(egressguard.Run(m))
+	code := egressguard.Run(m)
+	_ = os.RemoveAll(home)
+	os.Exit(code)
+}
+
+// isolatedHome is the HOME every test in this package starts with.
+var isolatedHome string
+
+func isolateCredentialStore() (string, error) {
+	home, err := os.MkdirTemp("", "cilock-cli-test-home-")
+	if err != nil {
+		return "", err
+	}
+	isolatedHome = home
+	// Go's caches default to paths under HOME. Pin them where they were, so a
+	// test's child go build keeps the warm module cache (#12445) instead of
+	// fetching into the new HOME through the egress guard.
+	if err := pinGoCaches(); err != nil {
+		return home, err
+	}
+	if err := os.Setenv("HOME", home); err != nil {
+		return home, err
+	}
+	if err := os.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config")); err != nil {
+		return home, err
+	}
+	return home, os.Unsetenv("CILOCK_STATE_DIR")
+}
+
+// pinGoCaches sets GOPATH, GOMODCACHE and GOCACHE to the values the go
+// command resolves under the current HOME, where they are not already set,
+// and does the same for the Lean toolchain (ELAN_HOME) and the user cache
+// directory: the formal differential tests run `lake`, and elan, left to
+// resolve $HOME/.elan under the isolated HOME, found no toolchain and tried
+// to download one through the egress guard.
+func pinGoCaches() error {
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return err
+	}
+	gopath := os.Getenv("GOPATH")
+	if gopath == "" {
+		gopath = filepath.Join(userHome, "go")
+	}
+	for k, v := range map[string]string{
+		"GOPATH":         gopath,
+		"GOMODCACHE":     filepath.Join(gopath, "pkg", "mod"),
+		"GOCACHE":        filepath.Join(cache, "go-build"),
+		"ELAN_HOME":      filepath.Join(userHome, ".elan"),
+		"XDG_CACHE_HOME": cache,
+	} {
+		if os.Getenv(k) != "" {
+			continue
+		}
+		if err := os.Setenv(k, v); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -21,7 +21,13 @@
 // for processes outside the tracee tree are dropped before any path
 // copy or ring-buffer write — keeping in-kernel work bounded.
 
-#include "vmlinux.h"
+// Angle brackets on purpose: a quoted include searches this file's own
+// directory first, so the committed arm64 vmlinux.h beside this file would
+// win over the -I the x86 build passes and silently produce an x86 object
+// against arm64 types. With <>, the build's include path alone picks the
+// header (Makefile: -I. for arm64, -Ix86 for x86; the runtime rebuild and
+// bpf-lint point -isystem/-I at a freshly dumped host header).
+#include <vmlinux.h>
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
@@ -1470,7 +1476,10 @@ int BPF_PROG(fentry_security_file_open, struct file *file)
     if (!v) return 0;
     __builtin_memset(v, 0, sizeof(*v));
 
-    long n = bpf_d_path(&file->f_path, v->path, CLOSE_PATH_LEN);
+    // Newer kernels declare struct file's f_path const; libbpf's helper
+    // prototype takes a non-const struct path *. The cast keeps the
+    // -Werror build compiling against both (it failed on 7.0 x86 BTF).
+    long n = bpf_d_path((struct path *)&file->f_path, v->path, CLOSE_PATH_LEN);
     if (n <= 0 || n > CLOSE_PATH_LEN) return 0;
     v->path_len = (__u32)n;
 

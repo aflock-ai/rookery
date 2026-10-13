@@ -27,6 +27,7 @@ import (
 // The tests also run behind the egress guard (#12318); on other platforms
 // egress_guard_main_other_test.go installs it.
 func TestMain(m *testing.M) {
+	disableTelemetryForTests()
 	if ok, why := hosttracing.Isolated(); !ok {
 		refuseHostGlobalTracing(why)
 	}

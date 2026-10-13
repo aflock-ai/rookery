@@ -16,5 +16,6 @@ import (
 // is refused and named, and the package fails (#12318). On linux the
 // host-tracing TestMain in host_tracing_guard_linux_test.go installs it.
 func TestMain(m *testing.M) {
+	disableTelemetryForTests()
 	os.Exit(egressguard.Run(m))
 }

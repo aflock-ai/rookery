@@ -8,26 +8,25 @@
 #     openat_kprobe.bpf.c, run `make bpf-build` to regenerate the committed
 #     .o the SAME way CI verifies it — otherwise CI fails on drift.
 #
-# CANONICAL ARCH IS PINNED (NOT derived from `uname -m`).
-#   The committed artifact targets a single, fixed arch so it is byte-identical
-#   no matter who/where builds it. `-target bpf` codegen is host-arch
-#   independent (an amd64 host and an arm64 host produce the identical object),
-#   so pinning the arch define is sufficient for a deterministic artifact.
+# ONE COMMITTED OBJECT PER ARCH, EACH FROM A COMMITTED HEADER.
+#   openat_kprobe.bpf.o      arm64, built against ./vmlinux.h (arm64 BTF dump)
+#   openat_kprobe_x86.bpf.o  x86,   built against ./x86/vmlinux.h (x86_64 BTF dump)
+#   The Go package embeds the object for GOARCH (bpf_object_*.go). Each is
+#   byte-identical wherever it is built: `-target bpf` codegen is host-arch
+#   independent, and the only arch inputs are the -D__TARGET_ARCH_* define and
+#   which committed header is on the include path.
 #
-#   We pin arm64 (BPF_CANONICAL_ARCH ?= arm64) because:
-#     - The committed vmlinux.h is an arm64 BTF dump, and __TARGET_ARCH_x86
-#       cannot compile against it (libbpf's PT_REGS_PARM*_CORE_SYSCALL macros
-#       expand to x86 register members `di`/`si`/... which do not exist in the
-#       arm64 `struct pt_regs`). An x86-pinned artifact would require committing
-#       a second, large, distro-coupled x86 vmlinux.h — extra provenance and
-#       maintenance surface for no functional gain.
-#     - The runtime rebuild path (../rebuild_linux.go) rebuilds against the
-#       ACTUAL host kernel's freshly-dumped, arch-matched BTF on CO-RE failure,
-#       so amd64 hosts already produce a host-correct object at load time. The
-#       committed embed is only the fallback; pinning it arm64 keeps today's
-#       behavior (amd64 hosts rebuild, arm64 hosts use the embed directly).
-#   To re-pin to x86 in the future: set BPF_CANONICAL_ARCH=x86 AND replace the
-#   committed vmlinux.h with an x86_64 BTF dump (see the `vmlinux` target).
+#   Until 2026-10-12 only the arm64 object was committed, on the theory that
+#   amd64 hosts rebuild against their own kernel at load time
+#   (../rebuild_linux.go). Measured on an x86 Ubuntu 24.04 / 7.0 kernel host,
+#   that theory failed twice: without clang the rebuild cannot run, and with
+#   clang the source did not compile against 7.0's BTF (const f_path). Either
+#   way an amd64 host silently fell back to ptrace, the ~2x slower tracer. The
+#   x86 object removes the toolchain dependency and the per-run compile; the
+#   runtime rebuild stays as the fallback for a kernel the object cannot load on.
+#
+#   The source includes <vmlinux.h> (angle brackets) so -I alone selects the
+#   header; a quoted include would always find ./vmlinux.h (arm64) first.
 #
 # Build requirements:
 #   - clang 14+ (we use 18 in CI)
@@ -48,46 +47,60 @@
 CLANG ?= clang
 BPF_TARGET ?= bpf
 
-# Pinned canonical arch for the COMMITTED artifact. Deliberately NOT
-# `uname -m` — the committed .o must be deterministic regardless of host arch.
-BPF_CANONICAL_ARCH ?= arm64
-
-# Canonical flags for the committed artifact. Host-arch independent: the only
-# arch input is the pinned -D__TARGET_ARCH_$(BPF_CANONICAL_ARCH), and the
-# include path is just `-I.` (libbpf-dev installs bpf_helpers.h on the default
-# search path on modern distros). This is byte-reproducible across amd64/arm64
-# build hosts and is exactly what the CI bpf-build gate verifies.
+# Canonical flags shared by both committed objects. Host-arch independent:
+# each object adds only its -D__TARGET_ARCH_* and its header directory
+# (libbpf-dev installs bpf_helpers.h on the default search path). This is
+# byte-reproducible across amd64/arm64 build hosts and is exactly what the CI
+# bpf-build gate verifies.
 CFLAGS ?= \
 	-g -O2 -Wall -Werror \
 	-target $(BPF_TARGET) \
-	-D__TARGET_ARCH_$(BPF_CANONICAL_ARCH) \
 	-ffile-prefix-map=$(CURDIR)=. \
-	-fdebug-compilation-dir=. \
-	-I.
+	-fdebug-compilation-dir=.
 
 OBJ := openat_kprobe.bpf.o
+OBJ_X86 := openat_kprobe_x86.bpf.o
+OBJS := $(OBJ) $(OBJ_X86)
 SRC := openat_kprobe.bpf.c
 
-.PHONY: all bpf-build clean vmlinux
+.PHONY: all bpf-build clean vmlinux vmlinux-x86
 
-all: $(OBJ)
+all: $(OBJS)
 
 # bpf-build: regenerate the committed canonical artifact. This is the local
 # entrypoint a contributor runs after editing openat_kprobe.bpf.c, and it is
 # byte-identical to what CI rebuilds and diffs. `-B` forces a rebuild even when
 # make thinks the .o is up to date, so the committed bytes are always refreshed.
 bpf-build:
-	$(MAKE) -B $(OBJ)
+	$(MAKE) -B $(OBJS)
 
 $(OBJ): $(SRC) vmlinux.h
-	$(CLANG) $(CFLAGS) -c $< -o $@
+	$(CLANG) $(CFLAGS) -D__TARGET_ARCH_arm64 -I. -c $< -o $@
 
-# Regenerate vmlinux.h from the host kernel's BTF. Only do this on an
-# intentional refresh — different kernels produce byte-different files, and
-# the arch must match BPF_CANONICAL_ARCH (currently arm64) or the canonical
-# build will not compile. After refreshing, re-run `make bpf-build`.
+# -isystem, not -I: the 7.0 x86 dump carries empty forward declarations
+# ("struct ns_tree;") that -Wall -Werror rejects in a regular header. As a
+# system header its warnings are suppressed while -Werror still gates our
+# source, the same rule the runtime rebuild applies (../rebuild_linux.go).
+$(OBJ_X86): $(SRC) x86/vmlinux.h
+	$(CLANG) $(CFLAGS) -D__TARGET_ARCH_x86 -isystem x86 -c $< -o $@
+
+# Regenerate a header from the host kernel's BTF. Only do this on an
+# intentional refresh — different kernels produce byte-different files, and the
+# host arch must match the header (vmlinux on an arm64 host, vmlinux-x86 on an
+# x86_64 host). After refreshing, re-run `make bpf-build`.
+#
+# x86/vmlinux.h is REDUCED (min_vmlinux.py): only the types openat_kprobe.bpf.c
+# uses, from a 7.0.0-1014-aws (Ubuntu 24.04) host's BTF, 2026-10-12. About
+# 1,800 lines instead of 169,000, so a change to it is a diff a reviewer can
+# read. Every field access is a CO-RE relocation resolved against the running
+# kernel at load, so nothing outside those types matters. A change to the
+# program that names a new kernel type needs the header regenerated; the
+# compile fails until it is.
 vmlinux:
 	bpftool btf dump file /sys/kernel/btf/vmlinux format c > vmlinux.h
 
+vmlinux-x86:
+	python3 min_vmlinux.py --arch x86 --out x86/vmlinux.h
+
 clean:
-	rm -f $(OBJ)
+	rm -f $(OBJS)

@@ -33,7 +33,7 @@ vet: ## Run go vet on all modules
 bpf-lint: ## Compile-lint the eBPF object source (clang -Wall -Werror); needs clang+bpftool+BTF
 	@./scripts/bpf-lint.sh
 
-bpf-build: ## Regenerate the committed canonical eBPF object (pinned arch); CI byte-verifies this
+bpf-build: ## Regenerate the committed eBPF objects (arm64 + x86); CI byte-verifies them
 	@$(MAKE) -C $(BPF_DIR) bpf-build
 
 vulncheck: ## Run govulncheck for known vulnerabilities

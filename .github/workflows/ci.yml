@@ -144,30 +144,34 @@ jobs:
       - name: Regenerate canonical eBPF object
         run: make bpf-build
 
-      - name: Verify committed eBPF object is not stale (byte-for-byte)
+      - name: Verify committed eBPF objects are not stale (byte-for-byte)
         run: |
           set -euo pipefail
-          OBJ=plugins/attestors/commandrun/ebpf/bpf/openat_kprobe.bpf.o
-          if ! git diff --exit-code -- "$OBJ"; then
-            echo "::error::$OBJ drifted from a clean canonical rebuild." \
-              "Run 'make bpf-build' and commit the regenerated object" \
-              "(it is a generated artifact — never hand-build it)."
-            exit 1
-          fi
-          echo "committed eBPF object matches the canonical rebuild (sha: $(sha256sum "$OBJ" | cut -d' ' -f1))"
+          for OBJ in plugins/attestors/commandrun/ebpf/bpf/openat_kprobe.bpf.o \
+                     plugins/attestors/commandrun/ebpf/bpf/openat_kprobe_x86.bpf.o; do
+            if ! git diff --exit-code -- "$OBJ"; then
+              echo "::error::$OBJ drifted from a clean canonical rebuild." \
+                "Run 'make bpf-build' and commit the regenerated objects" \
+                "(they are generated artifacts — never hand-build them)."
+              exit 1
+            fi
+            echo "$OBJ matches the canonical rebuild (sha: $(sha256sum "$OBJ" | cut -d' ' -f1))"
+          done
 
-      - name: Verify freshly-built eBPF object leaks no build paths
+      - name: Verify freshly-built eBPF objects leak no build paths
         run: |
           set -euo pipefail
-          OBJ=plugins/attestors/commandrun/ebpf/bpf/openat_kprobe.bpf.o
-          # Only the bare relative source filename "openat_kprobe.bpf.c" is
-          # allowed. Any absolute/home build path (a dev's /Users or /home
-          # tree, the CI /work dir, etc.) baked into the object is a leak.
-          if strings "$OBJ" | grep -nE '/Users|/home|/root|/work|nkennedy|/private/var'; then
-            echo "::error::$OBJ contains a leaked build path (see matches above)."
-            exit 1
-          fi
-          echo "no build-path leaks in the canonical eBPF object"
+          for OBJ in plugins/attestors/commandrun/ebpf/bpf/openat_kprobe.bpf.o \
+                     plugins/attestors/commandrun/ebpf/bpf/openat_kprobe_x86.bpf.o; do
+            # Only the bare relative source filename "openat_kprobe.bpf.c" is
+            # allowed. Any absolute/home build path (a dev's /Users or /home
+            # tree, the CI /work dir, etc.) baked into the object is a leak.
+            if strings "$OBJ" | grep -nE '/Users|/home|/root|/work|nkennedy|/private/var'; then
+              echo "::error::$OBJ contains a leaked build path (see matches above)."
+              exit 1
+            fi
+            echo "no build-path leaks in $OBJ"
+          done
 
   # ── Build ───────────────────────────────────────────────────────────
   build:

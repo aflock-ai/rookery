@@ -289,14 +289,14 @@ type SecurityEvent struct {
 	Args      [4]uint64
 }
 
-//go:embed bpf/openat_kprobe.bpf.o
-var bpfObjBytes []byte
+// bpfObjBytes is the committed object for this GOARCH: bpf_object_amd64.go
+// embeds bpf/openat_kprobe_x86.bpf.o, bpf_object_other.go the arm64 one.
 
 // Embed the BPF source too so we can rebuild on the target kernel if
-// the pre-built .bpf.o fails CO-RE. The checked-in .bpf.o is built
-// against whatever vmlinux.h the maintainer had locally (typically
-// macOS-arm64 via colima), which fails on x86_64 GHA hosted runners.
-// The rebuild path needs clang + bpftool + libbpf-dev on PATH;
+// the pre-built object for this arch fails CO-RE (a kernel whose BTF the
+// committed header cannot relocate against). Since 2026-10-12 amd64 has
+// its own committed object, so an x86 host no longer depends on this
+// path. The rebuild needs clang + bpftool + libbpf-dev on PATH;
 // cilock-action's shim installs them on first run.
 //
 //go:embed bpf/openat_kprobe.bpf.c
