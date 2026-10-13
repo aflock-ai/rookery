@@ -5,9 +5,10 @@
  * Given a local directory of release artifacts and a version, this script:
  *   1. Uploads the artifacts to the R2 bucket (default cilock-dist) under
  *      <version>/<file>, via the S3 API (rclone) or wrangler.
- *   2. Promotes version-agnostic files (install.sh{,.sig,.cert}, the release
- *      policy) to canonical root keys, and writes/updates manifest.json with the
- *      new version + a "latest" pointer.
+ *   2. Writes/updates manifest.json with the new version. Only when the version
+ *      becomes "latest" (not a pre-release, and >= the live manifest.latest by
+ *      semver) does it move the "latest" pointer and promote the version-agnostic
+ *      files (install.sh{,.sig,.cert}, the release policy) to canonical root keys.
  *   3. Writes a per-version `verification` block into manifest.json indexing the
  *      OFFLINE-verification material the release publishes alongside the binaries
  *      (the signed policy, the Fulcio CA + Root CA `fulcio-roots.pem`, the TSA
@@ -37,8 +38,9 @@
  *   --bucket <name>     R2 bucket (default: cilock-dist).
  *   --policy <file>     Release policy file in --dir to publish (default:
  *                       release-policy.json). Uploaded to policy/<file>.
- *   --latest            Mark this version "latest" (default: true for a higher
- *                       semver; --no-latest to skip; pre-releases default to no).
+ *   --latest            Require this version to become "latest" (default: it does
+ *                       when it is not a pre-release and >= the live latest;
+ *                       --latest refuses otherwise; --no-latest to skip).
  *   --dry-run           Plan only; perform no R2 writes.
  *   --remote / --local  wrangler r2 target (default: --remote).
  *
@@ -179,6 +181,40 @@ function isPrerelease(version) {
   return version.includes('-');
 }
 
+/** Semver precedence of two `[v]X.Y.Z[-pre]` strings: <0, 0, >0; null if either is not semver. */
+function compareSemver(a, b) {
+  const parse = (s) => /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$/.exec(s ?? '');
+  const x = parse(a), y = parse(b);
+  if (!x || !y) return null;
+  for (let i = 1; i <= 3; i++) if (Number(x[i]) !== Number(y[i])) return Number(x[i]) - Number(y[i]);
+  if (!x[4] || !y[4]) return (x[4] ? -1 : 0) - (y[4] ? -1 : 0); // a release outranks its pre-releases
+  const p = x[4].split('.'), q = y[4].split('.');
+  for (let i = 0; i < Math.max(p.length, q.length); i++) {
+    if (p[i] === undefined || q[i] === undefined) return p[i] === undefined ? -1 : 1;
+    const pn = /^\d+$/.test(p[i]), qn = /^\d+$/.test(q[i]);
+    if (pn && qn && Number(p[i]) !== Number(q[i])) return Number(p[i]) - Number(q[i]);
+    if (pn !== qn) return pn ? -1 : 1;
+    if (!pn && p[i] !== q[i]) return p[i] < q[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+// decideLatest: may this publish move manifest.latest and the bucket-ROOT
+// install.sh + policy? Only a release that is not a pre-release and is at least
+// the current latest by semver (equal = a re-drive converging its own root
+// files). An rc or a lower version still lands under <version>/ and in
+// manifest.versions, so `CILOCK_VERSION=<it>` installs keep working (#12606,
+// #12609). An explicit --latest that cannot be honoured refuses.
+function decideLatest(version, flag, currentLatest) {
+  if (flag === false) return false;
+  let why = null;
+  if (isPrerelease(version)) why = 'is a pre-release';
+  else if (currentLatest && compareSemver(version, currentLatest) < 0) why = `is lower than manifest.latest=${currentLatest}`;
+  if (why && flag === true) die(`--latest refused: ${version} ${why}`);
+  if (why) console.log(`   latest:        not promoted — ${version} ${why}`);
+  return !why;
+}
+
 // buildVerification assembles the per-version `verification` block that lets a
 // downloader run `cilock verify --platform-url ""` FULLY OFFLINE — no platform,
 // tenant, or Archivista access. It references the published trust material and
@@ -262,7 +298,7 @@ const opts = parseArgs(process.argv.slice(2));
 if (!opts.dir) die('--dir is required');
 if (!opts.version) die('--version is required');
 if (!existsSync(opts.dir) || !statSync(opts.dir).isDirectory()) die(`--dir not a directory: ${opts.dir}`);
-if (!/^v?\d+\.\d+/.test(opts.version)) die(`--version does not look like a version: ${opts.version}`);
+if (compareSemver(opts.version, opts.version) === null) die(`--version is not a [v]X.Y.Z[-pre] semver: ${opts.version}`);
 // 4.5.0 verifies source checks from the commit, so a downloader's verify command
 // needs the full commit next to the binary; `cilock version` prints only 8 chars.
 if (!/^[0-9a-f]{40}$/.test(opts.commit ?? '')) die(`--commit must be the release's full 40-hex lowercase commit, got: ${JSON.stringify(opts.commit ?? null)}`);
@@ -310,16 +346,14 @@ const newVersion = { version: opts.version, commit: opts.commit, released: new D
 // only `latest` + per-file sha256) ignores it. Omitted entirely when absent.
 if (verification) newVersion.verification = verification;
 
-// Decide "latest": explicit flag wins; otherwise promote unless it's a pre-release.
-const promoteLatest = opts.latest === undefined ? !isPrerelease(opts.version) : opts.latest;
 
 const attestedBinaries = verification?.attestations?.length ?? 0;
 console.log(`   version:       ${opts.version}`);
 console.log(`   commit:        ${opts.commit}`);
 console.log(`   files:         ${allFiles.length} -> ${opts.version}/<file>`);
-console.log(`   root promote:  ${Object.entries(rootPromotions).filter(([k]) => allFiles.includes(k)).map(([k, v]) => `${k}->${v}`).join(', ') || '(none present)'}`);
+console.log(`   root promote (if latest):  ${Object.entries(rootPromotions).filter(([k]) => allFiles.includes(k)).map(([k, v]) => `${k}->${v}`).join(', ') || '(none present)'}`);
 console.log(`   verification:  ${verification ? `policy=${verification.policy ?? '-'} fulcioRoots=${verification.fulcioRoots ? 'yes' : 'no'} tsaChain=${verification.tsaChain ? 'yes' : 'no'} attestedBinaries=${attestedBinaries}` : '(none — no trust/envelopes in --dir)'}`);
-console.log(`   latest:        ${promoteLatest ? `YES (manifest.latest=${opts.version})` : 'no (pre-release or --no-latest)'}`);
+console.log(`   latest:        ${opts.latest === false || isPrerelease(opts.version) ? 'no (pre-release or --no-latest)' : 'if >= the live manifest.latest (decided before upload)'}`);
 
 if (opts.dryRun) {
   console.log('\n--dry-run: stopping before any R2 write.');
@@ -366,33 +400,57 @@ function r2Put(localPath, key) {
   if (status !== 0) die(`upload failed for ${key} (exit ${status}) — bucket may be partially updated; re-run to converge.`);
 }
 
-// r2Get downloads an object to localPath; returns the child exit code (non-zero
-// when the object is absent — used to detect "no existing manifest").
+// r2Get downloads an object to localPath. It returns the child's exit code and
+// whether the failure was the object being absent: rclone's "not found" exits
+// (3 directory, 4 file), or wrangler's "The specified key does not exist."
+// (exit 1, the same code as every other failure, so it is read from the output).
 function r2Get(key, localPath) {
-  return useS3
-    ? run('rclone', ['copyto', '--s3-no-check-bucket', `R2:${opts.bucket}/${key}`, localPath], { env: rcloneEnv })
-    : run('wrangler', ['r2', 'object', 'get', `${opts.bucket}/${key}`, '--file', localPath, opts.target]);
+  if (useS3) {
+    const status = run('rclone', ['copyto', '--s3-no-check-bucket', `R2:${opts.bucket}/${key}`, localPath], { env: rcloneEnv });
+    return { status, missing: status === 3 || status === 4 };
+  }
+  const args = ['r2', 'object', 'get', `${opts.bucket}/${key}`, '--file', localPath, opts.target];
+  console.log(`+ wrangler ${args.join(' ')}`);
+  const r = spawnSync('wrangler', args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe'] });
+  if (r.error) die(`failed to run wrangler: ${r.error.message}`);
+  process.stdout.write(r.stdout ?? '');
+  process.stderr.write(r.stderr ?? '');
+  const status = r.status ?? 1;
+  return { status, missing: status !== 0 && /The specified key does not exist/.test(`${r.stdout}${r.stderr}`) };
 }
 
-// 3a. versioned objects
-for (const name of allFiles) r2Put(join(opts.dir, name), `${opts.version}/${name}`);
-
-// 3b. root promotions (installer + policy)
-for (const [name, key] of Object.entries(rootPromotions)) {
-  if (allFiles.includes(name)) r2Put(join(opts.dir, name), key);
-}
-
-// 3c. merge + write the manifest. Pull the existing one first so we don't lose history.
-console.log('\n== Stage 4: MANIFEST ==');
+// 3a. read the live manifest BEFORE any write: the latest decision depends on
+// it. Only an absent manifest means a first publish; any other read failure, or
+// a manifest that does not parse, refuses rather than start fresh, which would
+// drop history and let a lower version take latest.
+console.log('\n== Stage 3a: MANIFEST (read) ==');
 const tmp = mkdtempSync(join(tmpdir(), 'cilock-pub-'));
 const localManifest = join(tmp, MANIFEST_KEY);
 let manifest = { schema: 1, latest: '', versions: [] };
-const getStatus = r2Get(MANIFEST_KEY, localManifest);
-if (getStatus === 0 && existsSync(localManifest)) {
-  try { manifest = JSON.parse(readFileSync(localManifest, 'utf8')); } catch { console.log('   existing manifest unparseable; starting fresh'); }
-} else {
+const got = r2Get(MANIFEST_KEY, localManifest);
+if (got.status === 0) {
+  try { manifest = JSON.parse(readFileSync(localManifest, 'utf8')); } catch (e) { die(`existing ${MANIFEST_KEY} is unparseable (${e.message}); refusing to overwrite it`); }
+} else if (got.missing) {
   console.log('   no existing manifest; creating a new one');
+} else {
+  die(`could not read ${MANIFEST_KEY} (exit ${got.status}); refusing to publish without the current latest`);
 }
+if (manifest.latest && compareSemver(manifest.latest, manifest.latest) === null) die(`manifest.latest ${JSON.stringify(manifest.latest)} is not semver; refusing to compare against it`);
+const promoteLatest = decideLatest(opts.version, opts.latest, manifest.latest);
+
+// 3b. versioned objects
+for (const name of allFiles) r2Put(join(opts.dir, name), `${opts.version}/${name}`);
+
+// 3c. root promotions (installer + policy), only for the new latest: these
+// root keys are what the cilock.dev install one-liner runs.
+if (promoteLatest) {
+  for (const [name, key] of Object.entries(rootPromotions)) {
+    if (allFiles.includes(name)) r2Put(join(opts.dir, name), key);
+  }
+}
+
+// 4. merge + write the manifest, keeping history.
+console.log('\n== Stage 4: MANIFEST (write) ==');
 if (manifest.schema !== 1) manifest.schema = 1;
 if (!Array.isArray(manifest.versions)) manifest.versions = [];
 
@@ -400,7 +458,6 @@ if (!Array.isArray(manifest.versions)) manifest.versions = [];
 manifest.versions = manifest.versions.filter((v) => v.version !== opts.version);
 manifest.versions.unshift(newVersion);
 if (promoteLatest) manifest.latest = opts.version;
-if (!manifest.latest) manifest.latest = opts.version; // first publish
 manifest.updated = new Date().toISOString();
 
 writeFileSync(localManifest, JSON.stringify(manifest, null, 2));
