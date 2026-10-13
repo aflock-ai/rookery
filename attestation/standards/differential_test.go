@@ -25,6 +25,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/aflock-ai/rookery/attestation/internal/leanbuild"
 )
 
 // formal:differential ci-provenance TestCeilingMatchesLeanModel
@@ -156,22 +158,14 @@ func leanEvaluator(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(dir, ".lake", "build", "bin", "ciprov-eval")
 	// Always run the incremental build: reusing an existing binary would
 	// compare the code against whatever model was built last.
 	if _, err := os.Stat(dir); err != nil {
 		t.Skip("Lean model formal/ci-provenance not in this tree; set CIPROV_EVAL to run the differential test")
 	}
-	lake, err := exec.LookPath("lake")
-	if err != nil {
-		t.Skip("Lean evaluator not built and `lake` not on PATH; install elan to run the differential test")
-	}
-	build := exec.Command(lake, "build", "ciprov-eval")
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("lake build ciprov-eval: %v\n%s", err, out)
-	}
-	return bin
+	// A private copy, built under a lock: policy and slsa/l3 build the same
+	// target in the same .lake (#12822).
+	return leanbuild.Build(t, dir, "ciprov-eval", "Lean evaluator not built and `lake` not on PATH; install elan to run the differential test")
 }
 
 func runLeanEvaluator(t *testing.T, bin string, input []byte) [][]byte {

@@ -27,6 +27,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aflock-ai/rookery/attestation/internal/leanbuild"
 )
 
 // formal:differential cilock-ci TestSelectMatchesLeanModel
@@ -195,19 +197,10 @@ func leanEvaluator(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(dir, ".lake", "build", "bin", "cilock-ci-eval")
-	lake, err := exec.LookPath("lake")
-	if err != nil {
-		t.Skip("Lean evaluator not built and `lake` not on PATH; install elan to run the differential test")
-	}
 	// Always build: lake is a no-op when the model is unchanged, and a stale
-	// binary would compare the code against an old model.
-	build := exec.Command(lake, "build", "cilock-ci-eval")
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("lake build cilock-ci-eval: %v\n%s", err, out)
-	}
-	return bin
+	// binary would compare the code against an old model. A private copy,
+	// built under the lock cilock's tests also take (#12822).
+	return leanbuild.Build(t, dir, "cilock-ci-eval", "Lean evaluator not built and `lake` not on PATH; install elan to run the differential test")
 }
 
 func runLeanEvaluator(t *testing.T, bin string, input []byte) [][]byte {

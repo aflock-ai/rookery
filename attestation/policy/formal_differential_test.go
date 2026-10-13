@@ -60,6 +60,8 @@ import (
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aflock-ai/rookery/attestation/internal/leanbuild"
 )
 
 const diffUnit = 10_000_000_000 // the Lean model's 1.0
@@ -79,16 +81,7 @@ func diffOracle(t *testing.T) string {
 	// Always run the incremental build: lake rebuilds only what changed, and
 	// reusing an existing binary would compare the code against whatever
 	// model was built last rather than the model in the tree.
-	lake, err := exec.LookPath("lake")
-	if err != nil {
-		t.Skip("`lake` not on PATH, so the Lean oracle cannot be rebuilt from the current model; install elan, or set CILOCK_EVALUATORS_ORACLE")
-	}
-	build := exec.Command(lake, "build", "cilock-evaluators-oracle")
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("lake build cilock-evaluators-oracle: %v\n%s", err, out)
-	}
-	return filepath.Join(dir, ".lake", "build", "bin", "cilock-evaluators-oracle")
+	return leanbuild.Build(t, dir, "cilock-evaluators-oracle", "`lake` not on PATH, so the Lean oracle cannot be rebuilt from the current model; install elan, or set CILOCK_EVALUATORS_ORACLE")
 }
 
 func diffEnvInt(name string, def int) int {

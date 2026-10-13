@@ -24,6 +24,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/aflock-ai/rookery/attestation/internal/leanbuild"
 )
 
 // formal:differential cilock-ci TestBindingMatchesLeanModel
@@ -85,16 +87,8 @@ func TestBindingMatchesLeanModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(dir, ".lake", "build", "bin", "cilock-ci-eval")
-	if lake, lerr := exec.LookPath("lake"); lerr == nil {
-		b := exec.Command(lake, "build", "cilock-ci-eval")
-		b.Dir = dir
-		if out, berr := b.CombinedOutput(); berr != nil {
-			t.Fatalf("lake build: %v\n%s", berr, out)
-		}
-	} else {
-		t.Skip("Lean evaluator not built and `lake` not on PATH")
-	}
+	// A private copy, built under the lock cilock's tests also take (#12822).
+	bin := leanbuild.Build(t, dir, "cilock-ci-eval", "Lean evaluator not built and `lake` not on PATH")
 	rng := rand.New(rand.NewSource(20260929)) //nolint:gosec // deterministic cases
 	type tc struct {
 		vs       []Version

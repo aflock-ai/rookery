@@ -46,6 +46,8 @@ import (
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/stretchr/testify/require"
+
+	"github.com/aflock-ai/rookery/attestation/internal/leanbuild"
 )
 
 // ciProvenanceModel is the Lean project the oracle is built from; a path
@@ -59,16 +61,9 @@ func ciprovOracle(t *testing.T) string {
 	// Always run the incremental build: lake rebuilds only what changed, and
 	// reusing an existing binary would compare the code against whatever
 	// model was built last rather than the model in the tree.
-	lake, err := exec.LookPath("lake")
-	if err != nil {
-		t.Skip("`lake` not on PATH, so the Lean oracle cannot be rebuilt from the current model; install elan")
-	}
-	build := exec.Command(lake, "build", "ciprov-eval")
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("lake build ciprov-eval: %v\n%s", err, out)
-	}
-	return filepath.Join(dir, ".lake", "build", "bin", "ciprov-eval")
+	// A private copy, built under a lock: slsa/l3 and standards build the same
+	// target in the same .lake (#12822).
+	return leanbuild.Build(t, dir, "ciprov-eval", "`lake` not on PATH, so the Lean oracle cannot be rebuilt from the current model; install elan")
 }
 
 type builderIdentityCase struct {

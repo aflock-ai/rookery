@@ -43,6 +43,8 @@ import (
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/source"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/aflock-ai/rookery/attestation/internal/leanbuild"
 )
 
 // formal:differential cilock-policy TestFormalDifferential
@@ -568,17 +570,10 @@ func diffCommitSubjectCases(k string, step diffStep) []diffCase {
 // diffLeanRun builds the oracle and runs it once on the given JSON input.
 func diffLeanRun(t *testing.T, in []byte, args ...string) []string {
 	t.Helper()
-	lake, err := exec.LookPath("lake")
-	if err != nil {
-		t.Skip("lake not on PATH; the differential test needs the Lean toolchain")
-	}
 	dir := filepath.Join("..", "..", "formal", "cilock-policy")
-	build := exec.Command(lake, "build", "cilock-policy-eval")
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("lake build cilock-policy-eval: %v\n%s", err, out)
-	}
-	run := exec.Command(filepath.Join(dir, ".lake", "build", "bin", "cilock-policy-eval"), args...)
+	// A private copy, built under the lock cilock's tests also take (#12822).
+	bin := leanbuild.Build(t, dir, "cilock-policy-eval", "lake not on PATH; the differential test needs the Lean toolchain")
+	run := exec.Command(bin, args...)
 	run.Stdin = bytes.NewReader(in)
 	out, err := run.Output()
 	if err != nil {
