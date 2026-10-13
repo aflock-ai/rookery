@@ -13,6 +13,7 @@
 
 import { authedEmail } from '../_lib/access';
 import { pseudonym, readerId } from '../_lib/pseudonym';
+import { INTERNAL_PATH_SQL } from '../_lib/beacon';
 
 interface Env { DB?: D1Database }
 
@@ -29,7 +30,7 @@ const NETWORKS = new Set(['residential', 'datacenter', 'apple_relay', 'cgnat', '
 
 // cl_vids that have ever reached a /dash* route => TestifySec internal (all-time, not
 // range-scoped, so the tag is stable). Used as a subquery in the segment filter.
-const INTERNAL_SET = `(SELECT visitor_id FROM visits WHERE path LIKE '/dash%' AND visitor_id<>'')`;
+const INTERNAL_SET = `(SELECT visitor_id FROM visits WHERE ${INTERNAL_PATH_SQL} AND visitor_id<>'')`;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -55,7 +56,7 @@ function filt(
       case 'bots': sql += ` AND bot_class<>'human'`; break;
       case 'all': break;
       case 'external':
-      default: sql += ` AND bot_class='human' AND path NOT LIKE '/dash%' AND visitor_id NOT IN ${INTERNAL_SET}`; break;
+      default: sql += ` AND bot_class='human' AND NOT ${INTERNAL_PATH_SQL} AND visitor_id NOT IN ${INTERNAL_SET}`; break;
     }
   }
   if (!skip.network && network) { sql += ` AND network_class=?`; params.push(network); }

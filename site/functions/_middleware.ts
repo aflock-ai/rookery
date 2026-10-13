@@ -20,6 +20,7 @@
 
 import { redirectDocumentation } from './_lib/docs-redirects';
 import { type Cf, classifyNetwork, classifyBot, tlsFp, mayTrack, readCookie } from './_lib/signals';
+import { UA_MAX, URLISH_MAX, boundedId, boundedText, trackingCookie } from './_lib/beacon';
 
 interface Env {
   ANALYTICS?: AnalyticsEngineDataset;
@@ -47,11 +48,11 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   if (mayTrack(cf, cookieHeader)) {
-    let vid = readCookie(cookieHeader, 'cl_vid');
+    let vid = boundedId(readCookie(cookieHeader, 'cl_vid'));
     const returning = !!vid;
     if (!vid) vid = crypto.randomUUID();
 
-    let sid = readCookie(cookieHeader, 'cl_sid');
+    let sid = boundedId(readCookie(cookieHeader, 'cl_sid'));
     const newSession = !sid;
     if (!sid) sid = crypto.randomUUID();
 
@@ -78,9 +79,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       bot_class: botClass,
       tls_fp: fp,
       bot_score: cf.botManagement?.score ?? null, // Enterprise-only; null otherwise
-      path: url.pathname,
-      referer: req.headers.get('referer') || null,
-      user_agent: ua || null,
+      path: boundedText(url.pathname, URLISH_MAX),
+      referer: boundedText(req.headers.get('referer'), URLISH_MAX) || null,
+      user_agent: boundedText(ua, UA_MAX) || null,
     };
 
     console.log(`VISIT ${JSON.stringify(visit)}`);
@@ -88,7 +89,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     if (context.env.ANALYTICS) {
       context.env.ANALYTICS.writeDataPoint({
         blobs: ['pageload', visit.path, visit.visitor_id, visit.session_id, visit.country || '',
-          visit.region || '', visit.as_org || '', networkClass, botClass, fp, visit.referer || '', ua],
+          visit.region || '', visit.as_org || '', networkClass, botClass, fp, visit.referer || '', visit.user_agent || ''],
         doubles: [visit.asn || 0, visit.returning, visit.bot_score ?? -1],
         indexes: [visit.path.slice(0, 96)],
       });
@@ -108,9 +109,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       );
     }
 
-    headers.append('Set-Cookie', `cl_vid=${vid}; Path=/; Max-Age=63072000; SameSite=Lax`);
+    headers.append('Set-Cookie', trackingCookie('cl_vid', vid, 63072000));
     if (newSession) {
-      headers.append('Set-Cookie', `cl_sid=${sid}; Path=/; Max-Age=1800; SameSite=Lax`);
+      headers.append('Set-Cookie', trackingCookie('cl_sid', sid, 1800));
     }
   }
 

@@ -12,6 +12,7 @@
  */
 
 import { type Cf, classifyNetwork, classifyBot, tlsFp, mayTrack, readCookie } from '../_lib/signals';
+import { BEACON_MAX_BYTES, UA_MAX, beaconFromAllowedOrigin, boundedId, boundedText, readBoundedBody } from '../_lib/beacon';
 
 interface Env {
   ANALYTICS?: AnalyticsEngineDataset;
@@ -23,21 +24,30 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const cf = (req as Request & { cf?: Cf }).cf || {};
   const cookieHeader = req.headers.get('cookie');
 
+  // Only our own pages may write through a visitor's browser (#12624).
+  if (!beaconFromAllowedOrigin(req)) return new Response(null, { status: 204 });
+
   // Server-side consent gate (the client already gated, this is belt-and-suspenders).
   if (!mayTrack(cf, cookieHeader)) return new Response(null, { status: 204 });
 
+  // Read at most BEACON_MAX_BYTES bytes; a larger body is not our client's
+  // and is never buffered whole (readBoundedBody cancels the stream).
   let ev: Record<string, unknown> = {};
-  try { ev = await req.json(); } catch { return new Response(null, { status: 204 }); }
+  try {
+    const body = await readBoundedBody(req, BEACON_MAX_BYTES);
+    if (body === null) return new Response(null, { status: 204 });
+    ev = JSON.parse(body);
+  } catch { return new Response(null, { status: 204 }); }
+  if (!ev || typeof ev !== 'object') return new Response(null, { status: 204 });
 
-  const ua = req.headers.get('user-agent') || '';
+  const rawUa = req.headers.get('user-agent') || '';
+  const ua = boundedText(rawUa, UA_MAX);
   const hasClientHints = !!req.headers.get('sec-ch-ua');
   const ip = req.headers.get('cf-connecting-ip') || '';
   const networkClass = classifyNetwork(cf, ip);
-  // A request that executed our JS beacon is almost certainly human.
-  const botClass = ((): string => {
-    const c = classifyBot(cf, ua, hasClientHints, networkClass);
-    return c === 'suspected_bot' ? 'human' : c; // beacon execution overrides the heuristic
-  })();
+  // Store the classifier's answer as is. Running our script is cheap for a
+  // headless browser, so it is not evidence of a human (#12624).
+  const botClass = classifyBot(cf, rawUa, hasClientHints, networkClass);
 
   const type = String(ev.t || 'pv').slice(0, 12);
   // `query` doubles as the detail field: the search text for type=search, or the
@@ -48,8 +58,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     query: type === 'search' ? String(ev.q || '').slice(0, 80)
       : (type === 'click' || type === 'copy') ? String(ev.d || '').slice(0, 200) : '',
     referer: String(ev.r || '').slice(0, 256),
-    visitor_id: readCookie(cookieHeader, 'cl_vid') || '',
-    session_id: readCookie(cookieHeader, 'cl_sid') || '',
+    visitor_id: boundedId(readCookie(cookieHeader, 'cl_vid')),
+    session_id: boundedId(readCookie(cookieHeader, 'cl_sid')),
     country: cf.country || '',
     region: cf.regionCode || '',
     as_org: cf.asOrganization || '',

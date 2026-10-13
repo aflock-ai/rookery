@@ -9,6 +9,7 @@
 
 import { authedEmail } from '../_lib/access';
 import { pseudonym, readerId } from '../_lib/pseudonym';
+import { isInternalPath } from '../_lib/beacon';
 
 interface Env { DB?: D1Database }
 type Row = Record<string, unknown>;
@@ -68,7 +69,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
             FROM events WHERE visitor_id=? ORDER BY ts`, vid),
   ]);
 
-  const isInternal = visits.some((v) => String(v.path || '').startsWith('/dash'));
+  const isInternal = visits.some((v) => isInternalPath(String(v.path || '')));
   const lastVisit = visits[visits.length - 1] || {};
   const isBot = String(lastVisit.bot_class || 'human') !== 'human';
 
