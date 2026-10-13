@@ -129,6 +129,9 @@ The directory is credential state, not a general filesystem or network sandbox.`
 	cmd.AddCommand(GitCmd())
 	cmd.AddCommand(PushgateCmd())
 	cmd.AddCommand(SkillCmd())
+	if experimentalDaemonEnabled() {
+		cmd.AddCommand(DaemonCmd())
+	}
 	return cmd
 }
 

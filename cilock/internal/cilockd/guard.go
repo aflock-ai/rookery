@@ -13,9 +13,10 @@
 // limitations under the License.
 
 // Package cilockd is the experimental cilockd daemon skeleton: the loopback
-// listener and the request guard in front of every route. Design:
-// docs/design/cilockd/cilockd.md (§4.1, §4.5, §11.2). No CLI reaches it yet,
-// and nothing here identifies a caller; the kernel connection-table lookup
+// listener, the request guard in front of every route, and the systemd unit
+// it renders. Design: docs/design/cilockd/cilockd.md (§4.1, §4.5, §11.2).
+// Only `cilock daemon`, registered when CILOCK_EXPERIMENTAL_DAEMON=1, reaches
+// it. Nothing here identifies a caller; the kernel connection-table lookup
 // (§3) is a later Phase 1 change.
 package cilockd
 

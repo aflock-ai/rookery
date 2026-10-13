@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -179,6 +180,9 @@ func TestGuardRefusesMissingOrWrongProtocol(t *testing.T) {
 // host even when the Host header is ours, and Go's server takes the request
 // line's authority. The guard must see that one.
 func TestGuardRefusesAbsoluteFormRebinding(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("cilockd is linux and darwin only; bind refuses other platforms")
+	}
 	ln, err := bind(context.Background(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

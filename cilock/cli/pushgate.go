@@ -158,7 +158,7 @@ func PushgateCmd() *cobra.Command {
 func pushgateStatusCmd() *cobra.Command {
 	o := &pushgateStatusOptions{}
 	cmd := &cobra.Command{
-		Use:   "status",
+		Use:   statusUse,
 		Short: "Show whether the current commit was accepted and delivered",
 		Long: `Read the exact ` + pushgateDisplayName + ` delivery record for a Git ref and commit.
 

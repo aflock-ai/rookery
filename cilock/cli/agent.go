@@ -263,7 +263,7 @@ func AgentStatusCmd() *cobra.Command {
 	var platformURL string
 	var jsonOutput bool
 	cmd := &cobra.Command{
-		Use:   "status",
+		Use:   statusUse,
 		Short: "Show the agent principal this machine would sign as",
 		Example: "  # Which agent would sign on this machine, and until when\n" +
 			"  cilock agent status\n" +
