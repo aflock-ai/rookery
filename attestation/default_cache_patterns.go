@@ -42,16 +42,15 @@ import "os"
 // inspection. Glob matching is intentionally cheap so this runs
 // on every product candidate during attestation finalization.
 func DefaultCachePatterns() map[string]struct{} {
-	return map[string]struct{}{
-		// ─── Generic OS temp + cache roots ───
-		"/tmp/**":                  {}, // Linux/BSD scratch
-		"/var/tmp/**":              {}, // Linux long-lived temp
-		"/proc/**":                 {}, // kernel procfs — runtime state, never a build material
-		"/sys/**":                  {}, // kernel sysfs — runtime state, never a build material
-		"/var/folders/**":          {}, // macOS TMPDIR root (per-user)
-		"**/.cache/**":             {}, // XDG cache spec (~/.cache, project-local .cache)
-		"**/Library/Caches/**":     {}, // macOS user caches
-		"**/AppData/Local/Temp/**": {}, // Windows TEMP
+	out := map[string]struct{}{
+		// ─── Generic OS cache roots ───
+		// (The generic TEMP roots live in TempRootCachePatterns and are
+		// merged in below; they are the only patterns the wrapped
+		// command's own workdir is exempt from.)
+		"/proc/**":             {}, // kernel procfs: runtime state, never a build material
+		"/sys/**":              {}, // kernel sysfs: runtime state, never a build material
+		"**/.cache/**":         {}, // XDG cache spec (~/.cache, project-local .cache)
+		"**/Library/Caches/**": {}, // macOS user caches
 		"**/AppData/Local/Microsoft/Windows/INetCache/**": {}, // IE/Edge
 
 		// ─── Go ───
@@ -158,6 +157,32 @@ func DefaultCachePatterns() map[string]struct{} {
 		"**/*.lock-info": {},
 		"**/.DS_Store":   {}, // macOS finder metadata
 	}
+	for p := range TempRootCachePatterns() {
+		out[p] = struct{}{}
+	}
+	return out
+}
+
+// TempRootCachePatterns is the subset of DefaultCachePatterns that
+// names a generic OS temp root rather than a tool's cache layout.
+// They are a different kind of claim: "/tmp/**" says nothing about
+// what a file IS, only where it sits, and a build that runs FROM a
+// mktemp -d checkout (or from macOS $TMPDIR, or a CI runner that
+// clones into /tmp) sits there too. ResolveCachePatternSet keeps
+// these in their own class so the matcher can suspend them for the
+// wrapped command's own workdir subtree; the tool-cache patterns
+// (**/__pycache__/**, **/go-build*/**, ...) still apply inside it.
+//
+// Measured 2026-10-13: a traced c-make build in /var/tmp/... signed
+// with 0 products / 77 materials against 302 / 681 for the same
+// build under /home, with nothing warning.
+func TempRootCachePatterns() map[string]struct{} {
+	return map[string]struct{}{
+		"/tmp/**":                  {}, // Linux/BSD scratch
+		"/var/tmp/**":              {}, // Linux long-lived temp
+		"/var/folders/**":          {}, // macOS TMPDIR root (per-user)
+		"**/AppData/Local/Temp/**": {}, // Windows TEMP
+	}
 }
 
 // SystemCachePathsFromEnv probes the runtime environment for
@@ -182,12 +207,31 @@ func DefaultCachePatterns() map[string]struct{} {
 // Coverage rationale: include only env vars whose semantics are
 // unambiguously "cache" or "temp" — not e.g. GOPATH (source root,
 // not cache) or M2_HOME (Maven install location, not cache).
-//
-//nolint:funlen // explicit enumeration is the entire point
 func SystemCachePathsFromEnv() []string {
+	return systemCachePathsFromEnv(func(bool) bool { return true })
+}
+
+// systemTempRootPathsFromEnv returns only the env-derived patterns
+// that name a generic temp root (TMPDIR, TMP, TEMP). On macOS $TMPDIR
+// is /var/folders/.../T, so a t.TempDir()-style workdir is covered by
+// this pattern as well as the hardcoded /var/folders/** default; both
+// belong to the temp-root class. See TempRootCachePatterns.
+func systemTempRootPathsFromEnv() []string {
+	return systemCachePathsFromEnv(func(tempRoot bool) bool { return tempRoot })
+}
+
+// systemToolCachePathsFromEnv returns the env-derived patterns that
+// name a tool cache (GOCACHE, PIP_CACHE_DIR, ...): unconditional cache.
+func systemToolCachePathsFromEnv() []string {
+	return systemCachePathsFromEnv(func(tempRoot bool) bool { return !tempRoot })
+}
+
+//nolint:funlen // explicit enumeration is the entire point
+func systemCachePathsFromEnv(keep func(tempRoot bool) bool) []string {
 	type envEntry struct {
-		key    string
-		suffix string // appended after env value (e.g., "/cache/**" for sub-cache)
+		key      string
+		suffix   string // appended after env value (e.g., "/cache/**" for sub-cache)
+		tempRoot bool   // generic temp root: suspended inside the wrapped command's workdir
 	}
 	// suffixWholeTree marks an env var whose ENTIRE directory is cache, as
 	// opposed to the entries below that point at one cache subdirectory of an
@@ -195,52 +239,55 @@ func SystemCachePathsFromEnv() []string {
 	const suffixWholeTree = "/**"
 	entries := []envEntry{
 		// ─── Generic POSIX / XDG ───
-		{"XDG_CACHE_HOME", suffixWholeTree},
-		{"XDG_RUNTIME_DIR", suffixWholeTree},
-		{"TMPDIR", suffixWholeTree},
-		{"TMP", suffixWholeTree}, // Windows
-		{"TEMP", suffixWholeTree},
+		{"XDG_CACHE_HOME", suffixWholeTree, false},
+		{"XDG_RUNTIME_DIR", suffixWholeTree, false},
+		{"TMPDIR", suffixWholeTree, true},
+		{"TMP", suffixWholeTree, true}, // Windows
+		{"TEMP", suffixWholeTree, true},
 
 		// ─── Go ───
-		{"GOCACHE", suffixWholeTree},
-		{"GOMODCACHE", suffixWholeTree}, // whole module cache is build-internal: download cache + extracted source
-		{"GOTMPDIR", suffixWholeTree},
+		{"GOCACHE", suffixWholeTree, false},
+		{"GOMODCACHE", suffixWholeTree, false}, // whole module cache is build-internal: download cache + extracted source
+		{"GOTMPDIR", suffixWholeTree, false},
 
 		// ─── Rust / Cargo ───
-		{"CARGO_HOME", "/registry/cache/**"},
-		{"CARGO_HOME", "/registry/src/**"},
-		{"CARGO_TARGET_DIR", suffixWholeTree},
+		{"CARGO_HOME", "/registry/cache/**", false},
+		{"CARGO_HOME", "/registry/src/**", false},
+		{"CARGO_TARGET_DIR", suffixWholeTree, false},
 
 		// ─── Python ───
-		{"PIP_CACHE_DIR", suffixWholeTree},
-		{"PYTHONPYCACHEPREFIX", suffixWholeTree},
-		{"POETRY_CACHE_DIR", suffixWholeTree},
+		{"PIP_CACHE_DIR", suffixWholeTree, false},
+		{"PYTHONPYCACHEPREFIX", suffixWholeTree, false},
+		{"POETRY_CACHE_DIR", suffixWholeTree, false},
 
 		// ─── Node.js ecosystem ───
-		{"NPM_CONFIG_CACHE", suffixWholeTree},
-		{"YARN_CACHE_FOLDER", suffixWholeTree},
-		{"PNPM_HOME", "/store/**"},
-		{"BUN_INSTALL_CACHE_DIR", suffixWholeTree},
+		{"NPM_CONFIG_CACHE", suffixWholeTree, false},
+		{"YARN_CACHE_FOLDER", suffixWholeTree, false},
+		{"PNPM_HOME", "/store/**", false},
+		{"BUN_INSTALL_CACHE_DIR", suffixWholeTree, false},
 
 		// ─── Java / Gradle ───
-		{"GRADLE_USER_HOME", "/caches/**"},
-		{"GRADLE_USER_HOME", "/daemon/**"},
+		{"GRADLE_USER_HOME", "/caches/**", false},
+		{"GRADLE_USER_HOME", "/daemon/**", false},
 
 		// ─── C / C++ ───
-		{"CCACHE_DIR", suffixWholeTree},
-		{"SCCACHE_DIR", suffixWholeTree},
+		{"CCACHE_DIR", suffixWholeTree, false},
+		{"SCCACHE_DIR", suffixWholeTree, false},
 
 		// ─── Container / image build ───
-		{"DOCKER_BUILDKIT_CACHE_DIR", suffixWholeTree},
-		{"BUILDAH_CACHE_DIR", suffixWholeTree},
+		{"DOCKER_BUILDKIT_CACHE_DIR", suffixWholeTree, false},
+		{"BUILDAH_CACHE_DIR", suffixWholeTree, false},
 
 		// ─── Ruby ───
-		{"BUNDLE_CACHE_PATH", suffixWholeTree},
-		{"GEM_HOME", "/cache/**"},
+		{"BUNDLE_CACHE_PATH", suffixWholeTree, false},
+		{"GEM_HOME", "/cache/**", false},
 	}
 	seen := make(map[string]bool, len(entries))
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {
+		if !keep(e.tempRoot) {
+			continue
+		}
 		v := getEnvForCachePath(e.key)
 		if v == "" || v == "/" {
 			continue

@@ -243,6 +243,15 @@ type Attestor struct {
 	// signing.
 	droppedByClassification int
 
+	// cacheExcluded is the subset of droppedByClassification the
+	// cache patterns removed (classifyCache, as opposed to the
+	// operator's own globs), with cacheExcludedByPattern naming the
+	// pattern that fired for each. Attest warns from these when no
+	// product survives; commandrun.Finalize copies them into the
+	// trace summary's diagnostics so a verifier sees the count.
+	cacheExcluded          int
+	cacheExcludedByPattern map[string]int
+
 	// requireExistsAtExit (default true) is the "product = surviving
 	// deliverable" gate. When true, files the tracee wrote but that
 	// no longer exist when the attestor runs are NOT recorded as
@@ -617,9 +626,37 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 		// otherwise drop. Doing classification in commandrun (where
 		// product globs are out of reach) deprived the user of any
 		// way to override.
+		// Resolve relative trace paths against workingDir. ctx.WorkingDir()
+		// may be empty when the caller didn't pass one explicitly (common
+		// from cilock-action with no `workingdir:` input); fall back to
+		// the process cwd, which is what the tracee inherited.
+		workdir := ctx.WorkingDir()
+		if workdir == "" {
+			if cwd, err := os.Getwd(); err == nil {
+				workdir = cwd
+			}
+		}
+		// The matcher knows the workdir so the generic temp-root
+		// patterns (/tmp/**, /var/tmp/**, /var/folders/**, $TMPDIR/**)
+		// stand down inside it: a build run from a mktemp -d checkout
+		// is not writing cache just because the checkout is in /tmp.
+		// Tool-cache patterns (**/go-build*/**, **/__pycache__/**, ...)
+		// still apply in-tree, and an operator --cache-add-pattern is
+		// unconditional. Without this a traced build in /var/tmp signed
+		// 0 products where the same build under /home signed 302.
+		// The exemption is a prefix test on absolute trace paths, so the
+		// matcher needs the workdir absolute even when the operator gave
+		// --workingdir relative. Kept separate from workdir above, which
+		// also keys relative products and must stay as given.
+		matcherWorkdir := workdir
+		if matcherWorkdir != "" && !filepath.IsAbs(matcherWorkdir) {
+			if cwd, err := os.Getwd(); err == nil {
+				matcherWorkdir = cwd + "/" + matcherWorkdir
+			}
+		}
 		cachePatternOpts := ctx.CachePatterns()
-		patterns := attestation.ResolveCachePatterns(cachePatternOpts)
-		cacheMatcher, perrs := attestation.NewCachePathMatcher(patterns)
+		cacheMatcher, perrs := attestation.NewWorkdirCachePathMatcher(
+			attestation.ResolveCachePatternSet(cachePatternOpts), matcherWorkdir)
 		for _, perr := range perrs {
 			// Soft failure: a bad pattern doesn't block attestation,
 			// just gets logged. Operator sees it and fixes.
@@ -648,16 +685,8 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 		raw := probe.TraceOutputs()
 		filtered := make(map[string]attestation.CaptureEntry, len(raw))
 		dropped := 0
-		// Resolve relative trace paths against workingDir. ctx.WorkingDir()
-		// may be empty when the caller didn't pass one explicitly (common
-		// from cilock-action with no `workingdir:` input); fall back to
-		// the process cwd, which is what the tracee inherited.
-		workdir := ctx.WorkingDir()
-		if workdir == "" {
-			if cwd, err := os.Getwd(); err == nil {
-				workdir = cwd
-			}
-		}
+		cacheExcluded := 0
+		cacheByPattern := make(map[string]int)
 		for path, entry := range raw {
 			// Trace records mix absolute and relative paths. atomic-
 			// rename builds (Go, Cargo, GCC -o) write to a temp
@@ -684,12 +713,21 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 				// detect, digest hash, exists-at-exit stat) sees the
 				// real path.
 				filtered[resolved] = entry
-			case classifyCache, classifyDrop:
+			case classifyCache:
+				dropped++
+				cacheExcluded++
+				if pattern, ok := cacheMatcher.MatchedPattern(resolved); ok {
+					cacheByPattern[pattern]++
+				}
+			case classifyDrop:
 				dropped++
 			}
 		}
 		a.products = fromCaptureEntries(filtered, a.requireExistsAtExit)
 		a.droppedByClassification = dropped
+		a.cacheExcluded = cacheExcluded
+		a.cacheExcludedByPattern = cacheByPattern
+		a.warnIfCacheRemovedEveryProduct(workdir)
 		return a.buildTree()
 	}
 
@@ -951,6 +989,47 @@ func (a *Attestor) VerifyInlineLeaves() error {
 // operators don't ship a signed-but-empty envelope without realising
 // their build output went to a default cache location.
 func (a *Attestor) DroppedByClassification() int { return a.droppedByClassification }
+
+// CacheExcludedProducts returns how many traced writes the cache
+// patterns removed from the product set, and the count per pattern
+// that fired. Zero / nil outside trace mode. commandrun.Finalize
+// reads this (through an interface, to avoid an import cycle) into
+// TraceDiagnostics so the signed summary carries the count.
+func (a *Attestor) CacheExcludedProducts() (int, map[string]int) {
+	return a.cacheExcluded, a.cacheExcludedByPattern
+}
+
+// warnIfCacheRemovedEveryProduct fires only when the cache patterns
+// removed EVERY candidate and nothing survived. A ratio threshold was
+// considered and rejected: on a healthy CMake build CMakeFiles/**
+// outnumbers the binaries 100:1 in-tree, and a Go build's GOCACHE
+// writes dwarf its one output, so "90% excluded" is the normal shape
+// of a good attestation. Zero survivors with a non-zero cache count
+// is the one unambiguous signal, and it is exactly the measured
+// failure (0 products in /var/tmp vs 302 under /home).
+func (a *Attestor) warnIfCacheRemovedEveryProduct(workdir string) {
+	if a.cacheExcluded == 0 || len(a.products) > 0 {
+		return
+	}
+	names := make([]string, 0, len(a.cacheExcludedByPattern))
+	for p := range a.cacheExcludedByPattern {
+		names = append(names, p)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		ci, cj := a.cacheExcludedByPattern[names[i]], a.cacheExcludedByPattern[names[j]]
+		if ci != cj {
+			return ci > cj
+		}
+		return names[i] < names[j]
+	})
+	parts := make([]string, 0, len(names))
+	for _, p := range names {
+		parts = append(parts, fmt.Sprintf("%s (%d)", p, a.cacheExcludedByPattern[p]))
+	}
+	log.Warnf("product: cache classification removed all %d traced write(s); no product survived.", a.cacheExcluded)
+	log.Warnf("product: patterns that matched: %s", strings.Join(parts, ", "))
+	log.Warnf("product: keep them with --cache-allow-pattern '<pattern>' or --cache-allow-pattern '%s/**', or drop the built-ins with --cache-disable-defaults.", workdir)
+}
 
 // Subjects returns the single tree:products subject. If the product set
 // is empty the subject is still emitted, with the digest set to the

@@ -1142,6 +1142,16 @@ type TraceDiagnostics struct {
 	// is working as intended, not a sign of lost data.
 	CacheReadsSkipped uint64 `json:"cacheReadsSkipped,omitempty"`
 
+	// ProductsExcludedAsCache is the count of traced writes the product
+	// attestor's cache patterns removed from the product set, with
+	// ProductsExcludedByPattern naming the pattern that fired for each.
+	// A verifier reading products=0 next to a non-zero count here knows
+	// the build DID write files and classification took them, rather
+	// than the build having produced nothing. Copied from the product
+	// attestor in Finalize.
+	ProductsExcludedAsCache   uint64            `json:"productsExcludedAsCache,omitempty"`
+	ProductsExcludedByPattern map[string]uint64 `json:"productsExcludedByPattern,omitempty"`
+
 	// FanotifyCacheSkips is the same idea for the fanotify gate: opens
 	// the synchronous handler released without hashing because the path
 	// classified as cache/temp. Reduces handler latency → fewer
@@ -1968,7 +1978,33 @@ func (rc *CommandRun) Finalize(ctx *attestation.AttestationContext) error {
 	rc.Summary.Totals.Intermediates = len(inters)
 	rc.Summary.Totals.Products = len(prods)
 	rc.Summary.Totals.CacheArtifacts = len(cache)
+	rc.recordProductCacheExclusions(ctx)
 	return nil
+}
+
+// recordProductCacheExclusions copies the product attestor's "removed
+// as cache" counters into Diagnostics. Found by interface rather than
+// type: the product package imports this one, so the reverse import
+// would be a cycle.
+func (rc *CommandRun) recordProductCacheExclusions(ctx *attestation.AttestationContext) {
+	for _, completed := range ctx.CompletedAttestors() {
+		p, ok := completed.Attestor.(interface {
+			CacheExcludedProducts() (int, map[string]int)
+		})
+		if !ok {
+			continue
+		}
+		n, byPattern := p.CacheExcludedProducts()
+		if n == 0 {
+			return
+		}
+		rc.Summary.Diagnostics.ProductsExcludedAsCache = uint64(n)
+		rc.Summary.Diagnostics.ProductsExcludedByPattern = make(map[string]uint64, len(byPattern))
+		for pattern, count := range byPattern {
+			rc.Summary.Diagnostics.ProductsExcludedByPattern[pattern] = uint64(count)
+		}
+		return
+	}
 }
 
 // TraceOutputs implements attestation.CaptureProbe. Returns ONE entry
@@ -2787,8 +2823,14 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// hashing build-internal cache (Go module cache, GOCACHE, /tmp)
 		// — the dominant open volume on cold builds and the main drop /
 		// overhead source.
+		// Pinned to the tracee's workdir (c.Dir) so the generic temp-root
+		// patterns do not classify the build's own tree when it runs from
+		// /tmp, /var/tmp or macOS $TMPDIR: otherwise the hasher skips every
+		// in-tree read and the materials vanish along with the products
+		// (measured: 77 materials in /var/tmp vs 681 under /home).
 		if r.cacheMatcher == nil {
-			if m, _ := attestation.NewCachePathMatcher(attestation.ResolveCachePatterns(ctx.CachePatterns())); m != nil {
+			if m, _ := attestation.NewWorkdirCachePathMatcher(
+				attestation.ResolveCachePatternSet(ctx.CachePatterns()), c.Dir); m != nil {
 				r.cacheMatcher = m
 			}
 		}
