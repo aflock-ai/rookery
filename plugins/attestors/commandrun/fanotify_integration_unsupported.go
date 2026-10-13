@@ -36,6 +36,9 @@ func (s *fanotifySession) stop() (map[string][32]byte, map[string][32]byte, map[
 	return nil, nil, nil, fanotifyStatsStub{}
 }
 
+// leaveMountNS is a no-op on non-Linux (no fanotify session exists).
+func (s *fanotifySession) leaveMountNS() error { return nil }
+
 // setBuildPgid is a no-op on non-Linux (no fanotify session exists).
 func (s *fanotifySession) setBuildPgid(pid int) {}
 

@@ -230,10 +230,10 @@ type Handler struct {
 	// group leader via Setpgid, so its pgid == its pid; descendants inherit
 	// it). handleOne hashes ONLY opens by processes in this group — the build
 	// and its children. Every OTHER opener is released immediately without a
-	// blocking hash, because our marks are host-global (FAN_MARK_FILESYSTEM on
-	// /, /usr, ...) and therefore intercept opens by unrelated processes too:
-	// the CI runner that launched cilock, sibling build containers sharing
-	// this filesystem's superblock, host daemons. Blocking THOSE (even briefly,
+	// blocking hash, because the marked mounts can be reached by processes
+	// outside the build (one that setns'd into the build's mount namespace;
+	// before mount-scoped marks, every process on the superblock: the CI
+	// runner that launched cilock, sibling containers, host daemons). Blocking THOSE (even briefly,
 	// to hash) perturbs their process lifecycle — most consequentially the
 	// GitHub Actions runner, which relies on a prompt SIGCHLD/reap of its step
 	// shell; a fanotify-stalled open in its reaper path makes .NET's
@@ -243,36 +243,24 @@ type Handler struct {
 	buildPgid atomic.Int64
 }
 
-// New opens a fanotify fd and registers a mark on the given mount
-// (or path-based fallback). Returns Handler ready to Run, or an
-// error describing why fanotify isn't available (the caller should
-// fall back to BPF-only).
+// New opens a fanotify group and marks, with FAN_MARK_MOUNT only, the mount
+// holding markPath (the build workspace; required) and each of mounts
+// (best-effort). Returns an error describing why fanotify isn't available
+// when it cannot; the caller falls back to BPF-only.
 //
-// CAP_SYS_ADMIN is required; without it FanotifyInit returns EPERM
-// and the caller must cope.
+// CAP_SYS_ADMIN is required; without it FanotifyInit returns EPERM.
 //
-// markPath is the primary path (typically the build workingdir).
-// Additional paths whose filesystems the build is likely to read
-// from — system libs, the Go/Rust/Python toolchains under
-// /opt/hostedtoolcache on GHA, the user's $HOME, /usr, /lib — are
-// marked automatically. Without these extra marks fanotify only
-// sees opens on the workingdir's filesystem (tmpfs in our typical
-// smoke), and any /opt/hostedtoolcache read counts as an unhashed
-// open. Smoke run 26421741975 hit this on hello-go: 10 unhashed
-// opens, all in /opt/hostedtoolcache/go/.../bin/go and friends.
-//
-// FAN_MARK_FILESYSTEM dedupes per-filesystem — marking 5 paths
-// that all live on / is a single in-kernel filesystem-mark.
-// globalCoveragePaths are the whole-filesystem marks New() adds beyond the
-// build workspace, so the trace also captures toolchain reads (libc, the
-// compiler) that live outside the build dir. It is a package var ONLY so the
-// strand regression test can scope marks to a dedicated tmpfs mount (a
-// FAN_MARK_FILESYSTEM on '/' plus a deliberately-blocking hash would wedge
-// every process in the test container, not just the test's child). Production
-// never reassigns it.
-var globalCoveragePaths = []string{"/", "/usr", "/opt", "/home", "/tmp"}
-
-func New(markPath string) (*Handler, error) {
+// The marks are mount marks, never filesystem marks. A FAN_OPEN_PERM
+// filesystem mark hooks every opener on the superblock, host-wide: sshd, the
+// CI runner, the strace writing this process's own trace. When this process
+// stops answering (ptrace-stopped, SIGSTOP, a wedged handler) every open on
+// the host blocks, which froze an EC2 box under `strace -ff -- cilock run`.
+// The caller instead marks the mounts of a private mount namespace that only
+// the build runs in (enterBuildMountNS in package commandrun), so a stall
+// blocks the build and nothing else. Paths resolve in the calling thread's
+// mount namespace; call New from that thread. See
+// docs/design/fanotify-mount-scoped-marks.md.
+func New(markPath string, mounts ...string) (*Handler, error) {
 	if markPath == "" {
 		return nil, errors.New("fanotify: empty markPath")
 	}
@@ -297,26 +285,9 @@ func New(markPath string) (*Handler, error) {
 	// digests no longer depend on the lossy eBPF write-tap.
 	mask := uint64(unix.FAN_OPEN_PERM | unix.FAN_CLOSE_WRITE)
 
-	// Coverage paths. The first one must succeed (it's the build's
-	// own workspace — if we can't watch that, the whole layer is
-	// useless). Subsequent paths are best-effort; a missing path
-	// (e.g., /opt/hostedtoolcache on non-GHA) is fine to skip.
-	primary := []string{markPath}
-	extra := globalCoveragePaths
-
-	if err := markFilesystemOrMount(fd, mask, primary[0]); err != nil {
+	if err := markMounts(fd, mask, markPath, mounts); err != nil {
 		_ = unix.Close(fd)
-		return nil, fmt.Errorf("fanotify primary mark on %q: %w", primary[0], err)
-	}
-	for _, p := range extra {
-		if p == markPath {
-			continue
-		}
-		var st unix.Stat_t
-		if statErr := unix.Stat(p, &st); statErr != nil {
-			continue // path doesn't exist on this system
-		}
-		_ = markFilesystemOrMount(fd, mask, p) // best-effort
+		return nil, err
 	}
 
 	h := &Handler{
@@ -400,19 +371,24 @@ func defaultMaxDigestsFromEnv() int {
 	return n
 }
 
-// markFilesystemOrMount tries FAN_MARK_FILESYSTEM first (covers the
-// whole filesystem the path lives on — single in-kernel mark covers
-// every file regardless of where the build wanders), falls back to
-// FAN_MARK_MOUNT if FILESYSTEM isn't accepted on this kernel/FS
-// combination (e.g. virtiofs, some overlayfs configurations).
-func markFilesystemOrMount(fd int, mask uint64, path string) error {
-	fsFlags := uint(unix.FAN_MARK_ADD | unix.FAN_MARK_FILESYSTEM)
-	if err := unix.FanotifyMark(fd, fsFlags, mask, unix.AT_FDCWD, path); err == nil {
-		return nil
+// fanotifyMark is the kernel mark call; a variable so tests can record the
+// flags without marking anything.
+var fanotifyMark = unix.FanotifyMark
+
+// markMounts places a FAN_MARK_MOUNT mark on the mount holding primary, which
+// must succeed, then on each of mounts, best-effort: a mount the kernel will
+// not mark is skipped and reads through it surface as eBPF gaps. There is no
+// fallback to FAN_MARK_FILESYSTEM; see New.
+func markMounts(fd int, mask uint64, primary string, mounts []string) error {
+	flags := uint(unix.FAN_MARK_ADD | unix.FAN_MARK_MOUNT)
+	if err := fanotifyMark(fd, flags, mask, unix.AT_FDCWD, primary); err != nil {
+		return fmt.Errorf("fanotify mount mark on %q: %w", primary, err)
 	}
-	mntFlags := uint(unix.FAN_MARK_ADD | unix.FAN_MARK_MOUNT)
-	if err := unix.FanotifyMark(fd, mntFlags, mask, unix.AT_FDCWD, path); err != nil {
-		return fmt.Errorf("FanotifyMark on %q: %w", path, err)
+	for _, m := range mounts {
+		if m == primary {
+			continue
+		}
+		_ = fanotifyMark(fd, flags, mask, unix.AT_FDCWD, m)
 	}
 	return nil
 }
@@ -428,13 +404,10 @@ func Probe(markPath string) error {
 		return fmt.Errorf("FanotifyInit: %w (CAP_SYS_ADMIN required)", err)
 	}
 	defer func() { _ = unix.Close(fd) }()
-	// Try the mark to ensure the mount supports it. FILESYSTEM is
-	// the desired mode; if that fails, try MOUNT.
-	mask := uint64(unix.FAN_OPEN_PERM)
-	if err := unix.FanotifyMark(fd, uint(unix.FAN_MARK_ADD|unix.FAN_MARK_FILESYSTEM), mask, unix.AT_FDCWD, markPath); err != nil {
-		if err2 := unix.FanotifyMark(fd, uint(unix.FAN_MARK_ADD|unix.FAN_MARK_MOUNT), mask, unix.AT_FDCWD, markPath); err2 != nil {
-			return fmt.Errorf("FanotifyMark FILESYSTEM=%v MOUNT=%v", err, err2)
-		}
+	// A mount mark only, as in New: the group is closed on return, but a
+	// filesystem mark would hook every opener on the superblock meanwhile.
+	if err := fanotifyMark(fd, uint(unix.FAN_MARK_ADD|unix.FAN_MARK_MOUNT), uint64(unix.FAN_OPEN_PERM), unix.AT_FDCWD, markPath); err != nil {
+		return fmt.Errorf("FanotifyMark MOUNT: %w", err)
 	}
 	return nil
 }
@@ -529,7 +502,7 @@ const drainBudget = time.Second
 // drainQueued dispatches events the kernel had already queued when the run
 // was cancelled. Cancellation comes after the wrapped build exited, so its
 // last FAN_CLOSE_WRITE notifications are sitting in the queue. Bounded
-// because the marks are host-global and the queue may never go quiet; the
+// because a daemon the build left behind may keep the queue busy; the
 // digests are confirmed against the files at harvest whatever this misses.
 func (h *Handler) drainQueued(buf []byte, work chan<- unix.FanotifyEventMetadata) {
 	deadline := time.Now().Add(drainBudget)
@@ -638,7 +611,8 @@ func (h *Handler) handleOne(meta *unix.FanotifyEventMetadata) {
 	}
 
 	// Build-scope gate. Only the wrapped build's own process tree produces
-	// materials/products we must hash. Our marks are host-global, so without
+	// materials/products we must hash. Our marks can be reached by other
+	// processes (see the buildPgid field), so without
 	// this we ALSO intercept (and, by hashing, briefly BLOCK) every other
 	// process's opens — above all the CI runner that launched us. Stalling a
 	// foreign opener perturbs its lifecycle: the GitHub Actions runner relies

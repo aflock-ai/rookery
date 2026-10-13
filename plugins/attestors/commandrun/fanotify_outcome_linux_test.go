@@ -25,11 +25,13 @@ import (
 
 func forceFanotifyUnavailable(t *testing.T) {
 	t.Helper()
-	prev := fanotifyProbe
+	prev, prevNS := fanotifyProbe, enterMountNS
 	fanotifyProbe = func(string) error {
 		return errors.New("FanotifyInit: operation not permitted (CAP_SYS_ADMIN required)")
 	}
-	t.Cleanup(func() { fanotifyProbe = prev })
+	// A fake namespace, so the probe is what fails; nothing is unshared.
+	enterMountNS = func() ([]string, func() error, error) { return nil, func() error { return nil }, nil }
+	t.Cleanup(func() { fanotifyProbe, enterMountNS = prev, prevNS })
 }
 
 // --hardening standard seeds CILOCK_FANOTIFY=auto: an unprivileged host must

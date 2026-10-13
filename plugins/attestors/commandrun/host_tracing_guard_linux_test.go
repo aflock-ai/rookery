@@ -40,14 +40,15 @@ func refuseHostGlobalTracing(why string) {
 		return ebpfProbeResult{bpfSyscallExists: true, progLoadError: reason, euid: os.Geteuid()}
 	}
 	fanotifyProbe = func(string) error { return fmt.Errorf("%s", reason) }
-	fanotifyNew = func(string) (*fanotify.Handler, error) { return nil, fmt.Errorf("%s", reason) }
+	fanotifyNew = func(string, ...string) (*fanotify.Handler, error) { return nil, fmt.Errorf("%s", reason) }
+	enterMountNS = func() ([]string, func() error, error) { return nil, nil, fmt.Errorf("%s", reason) }
 }
 
 // The refusal reaches every arming entry point: eBPF is unavailable to an
 // explicit request and to auto mode, and fanotify neither probes nor starts.
 func TestRefuseHostGlobalTracingCoversEveryEntryPoint(t *testing.T) {
-	prevE, prevP, prevN := ebpfProbe, fanotifyProbe, fanotifyNew
-	t.Cleanup(func() { ebpfProbe, fanotifyProbe, fanotifyNew = prevE, prevP, prevN })
+	prevE, prevP, prevN, prevNS := ebpfProbe, fanotifyProbe, fanotifyNew, enterMountNS
+	t.Cleanup(func() { ebpfProbe, fanotifyProbe, fanotifyNew, enterMountNS = prevE, prevP, prevN, prevNS })
 	refuseHostGlobalTracing("test")
 
 	t.Setenv(EnvVarTraceMode, "ebpf")

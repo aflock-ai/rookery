@@ -2849,6 +2849,10 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		}
 		r.fanotifySession = fanSession
 		r.fanotifyOutcome = fanOutcome
+		// An early return below must not leave this goroutine's thread in
+		// the build's mount namespace; the normal path leaves right after
+		// the fork.
+		defer func() { _ = fanSession.leaveMountNS() }()
 		if fanOutcome.State == fanotifyUnavailable {
 			// --hardening standard (the default) degrades here instead of
 			// refusing; say so where the operator will see it, and the
@@ -2891,7 +2895,17 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 
 	// Held from the fork until the trace is over (see pinTracerThread).
 	defer pinTracerThread(c)()
-	if err := startWithoutCollector(c, r.fanotifySession != nil); err != nil {
+	startErr := startWithoutCollector(c, r.fanotifySession != nil)
+	// The child has inherited the build mount namespace (or never started);
+	// this thread goes back to the host's. If it cannot, its root or working
+	// directory may not be cilock's, so the run stops here rather than collect
+	// evidence through it.
+	if leaveErr := r.fanotifySession.leaveMountNS(); leaveErr != nil && startErr == nil {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+		startErr = fmt.Errorf("restoring cilock's namespace after starting the build: %w", leaveErr)
+	}
+	if err := startErr; err != nil {
 		// If eBPF was pre-opened but Start failed, release the consumer.
 		if r.ebpfConsumer != nil {
 			_ = r.ebpfConsumer.Close()

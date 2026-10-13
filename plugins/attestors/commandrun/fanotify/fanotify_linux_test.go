@@ -28,10 +28,10 @@ import (
 // fanotify (no CAP_SYS_ADMIN, kernel doesn't support, mount type
 // rejects mark).
 //
-// It first skips on a shared host: New marks the WHOLE filesystem under path
-// plus globalCoveragePaths with FAN_OPEN_PERM, which hooks every process on
-// the box (#11877). The strand tests mark a private tmpfs instead and do not
-// need this.
+// It first skips on a shared host: New(path) mount-marks the host mount
+// holding path with FAN_OPEN_PERM, which hooks every process opening through
+// that mount (#11877). The strand tests mark a private tmpfs instead and do
+// not need this.
 func skipIfNoFanotify(t *testing.T, path string) {
 	t.Helper()
 	hosttracing.SkipUnlessIsolated(t)

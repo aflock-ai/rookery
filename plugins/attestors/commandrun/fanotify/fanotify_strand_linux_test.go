@@ -94,12 +94,8 @@ func TestHandler_ReleasesOpenerWhenHashBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Scope marks to ONLY the tmpfs: drop the global '/','/usr',... coverage so
-	// the strand can't reach processes outside the test.
-	origPaths := globalCoveragePaths
-	globalCoveragePaths = nil
-	t.Cleanup(func() { globalCoveragePaths = origPaths })
-
+	// New marks only the tmpfs mount, so the strand can't reach processes
+	// outside the test.
 	h, err := New(mnt)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -196,10 +192,6 @@ func TestHandler_ForeignOpenerReleasedWithoutHash(t *testing.T) {
 	if err := os.WriteFile(file, []byte("material-content"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	origPaths := globalCoveragePaths
-	globalCoveragePaths = nil
-	t.Cleanup(func() { globalCoveragePaths = origPaths })
 
 	h, err := New(mnt)
 	if err != nil {

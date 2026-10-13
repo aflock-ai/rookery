@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -42,6 +43,19 @@ type fanotifySession struct {
 	h      *fanotify.Handler
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+	// leaveNS moves the arming thread out of the build's mount namespace.
+	leaveNS func() error
+}
+
+// leaveMountNS is called on runCmd's goroutine once the build is forked (it
+// has inherited the namespace) or the run is abandoned. Idempotent and
+// nil-safe. An error means this thread's namespace, root or working directory
+// could not be restored, so cilock must not go on reading files from it.
+func (s *fanotifySession) leaveMountNS() error {
+	if s != nil && s.leaveNS != nil {
+		return s.leaveNS()
+	}
+	return nil
 }
 
 // setBuildPgid scopes the handler's blocking hash to the build's own process
@@ -97,7 +111,27 @@ func maybeStartFanotify(workingDir string, skipHash func(string) bool) (*fanotif
 	}
 	required := mode == "1" || mode == "on"
 
+	// The marks go on the mounts of a namespace only the build will run in.
+	// Without one the only marks left are host-wide, which is the freeze, so
+	// fanotify is unavailable rather than armed host-wide.
+	mounts, leave, err := enterMountNS()
+	if err != nil {
+		// A setup failure whose cleanup also failed leaves this thread in
+		// the build namespace or under its root: stop, in every mode.
+		if errors.Is(err, errThreadNotRestored) {
+			return nil, fanotifyOutcome{}, err
+		}
+		if required {
+			return nil, fanotifyOutcome{}, &fanotifyUnavailableError{cause: err}
+		}
+		log.Debugf("(fanotify) no private mount namespace (auto-mode, continuing without it): %v", err)
+		return nil, fanotifyOutcome{State: fanotifyUnavailable, Reason: err.Error()}, nil
+	}
+
 	if err := fanotifyProbe(workingDir); err != nil {
+		if lerr := leave(); lerr != nil {
+			return nil, fanotifyOutcome{}, fmt.Errorf("leaving the build mount namespace: %w", lerr)
+		}
 		if required {
 			return nil, fanotifyOutcome{}, &fanotifyUnavailableError{cause: err}
 		}
@@ -105,8 +139,11 @@ func maybeStartFanotify(workingDir string, skipHash func(string) bool) (*fanotif
 		return nil, fanotifyOutcome{State: fanotifyUnavailable, Reason: err.Error()}, nil
 	}
 
-	h, err := fanotifyNew(workingDir)
+	h, err := fanotifyNew(workingDir, mounts...)
 	if err != nil {
+		if lerr := leave(); lerr != nil {
+			return nil, fanotifyOutcome{}, fmt.Errorf("leaving the build mount namespace: %w", lerr)
+		}
 		if required {
 			return nil, fanotifyOutcome{}, &fanotifyUnavailableError{cause: err}
 		}
@@ -119,7 +156,7 @@ func maybeStartFanotify(workingDir string, skipHash func(string) bool) (*fanotif
 	h.SkipHash = skipHash
 
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &fanotifySession{h: h, cancel: cancel}
+	s := &fanotifySession{h: h, cancel: cancel, leaveNS: leave}
 	s.wg.Add(1)
 	ready := make(chan struct{})
 	go func() {
