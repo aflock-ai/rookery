@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/cilock/internal/leanbuild"
 )
 
 // Differential test: the authoring-validator rules in the Lean model
@@ -43,21 +44,15 @@ var (
 
 func draftLeanRun(t *testing.T, cases []json.RawMessage, args ...string) []string {
 	t.Helper()
-	lake, err := exec.LookPath("lake")
-	if err != nil {
-		t.Skip("lake not on PATH; the differential test needs the Lean toolchain")
-	}
 	dir := filepath.Join("..", "..", "..", "formal", "cilock-policy")
-	build := exec.Command(lake, "build", "cilock-policy-eval")
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("lake build cilock-policy-eval: %v\n%s", err, out)
-	}
+	// A private copy, built under a lock (leanbuild): another package of this
+	// module may build in the same .lake at the same time.
+	bin := leanbuild.Build(t, dir, "cilock-policy-eval")
 	in, err := json.Marshal(cases)
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := exec.Command(filepath.Join(dir, ".lake", "build", "bin", "cilock-policy-eval"), args...)
+	run := exec.Command(bin, args...)
 	run.Stdin = bytes.NewReader(in)
 	out, err := run.Output()
 	if err != nil {

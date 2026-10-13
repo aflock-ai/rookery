@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/cilock/cli"
+	"github.com/aflock-ai/rookery/cilock/internal/leanbuild"
 )
 
 // formal:differential cilock-ci TestAutomodeCIContextMatchesLeanModel
@@ -42,16 +43,9 @@ func TestAutomodeCIContextMatchesLeanModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(dir, ".lake", "build", "bin", "cilock-ci-eval")
-	if lake, lerr := exec.LookPath("lake"); lerr == nil {
-		build := exec.Command(lake, "build", "cilock-ci-eval")
-		build.Dir = dir
-		if out, berr := build.CombinedOutput(); berr != nil {
-			t.Fatalf("lake build cilock-ci-eval: %v\n%s", berr, out)
-		}
-	} else {
-		t.Skip("Lean evaluator not built and `lake` not on PATH; install elan to run the differential test")
-	}
+	// A private copy, built under a lock: cilock/cli and cilock/internal/options
+	// build the same target in the same .lake at the same time (#12822).
+	bin := leanbuild.Build(t, dir, "cilock-ci-eval")
 
 	rng := rand.New(rand.NewSource(20260929)) //nolint:gosec // deterministic test cases
 	values := []string{"true", "true", "false", "1", ""}
