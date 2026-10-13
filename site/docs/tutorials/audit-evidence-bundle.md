@@ -93,7 +93,7 @@ The auditor doesn't want to grep through DSSE envelopes. They want a table:
 | Auditor question | Evidence file | How to inspect |
 |---|---|---|
 | Show me the SBOM for this release. | `pipeline/build.attestation.json` | `jq -r .payload < $f \| base64 -d \| jq '.predicate.attestations[] \| select(.type \| test("cyclonedx")) \| .attestation'` |
-| Prove the SAST scanner ran before this build. | `pipeline/sast.attestation.json`, `pipeline/gosec-results.sarif` | `jq ...` |
+| Show that the SAST scanner ran in CI before this build. | `pipeline/sast.attestation.json`: its `command-run` attestation records the scanner as the step's observed command; `pipeline/gosec-results.sarif` is that step's product and on its own shows only that a report was collected (see [SBOM and SARIF evidence](./sbom-and-sarif-evidence#what-each-attestor-does)) | `jq -r .payload < $f \| base64 -d \| jq '.predicate.attestations[] \| select(.type \| test("command-run")) \| .attestation.cmd'` |
 | Prove the image in production matches what was built. | `container/build.attestation.json` `oci` predicate's `imageid` | `jq ...` |
 | Show that policy gated the release. | `verify-report.txt` (line: `Verification succeeded / Evidence: Step: build`) | `cat verify-report.txt` |
 | Prove this bundle hasn't been edited since release. | `audit-bundle.attestation.json` (materials' digests) | `jq ...` |

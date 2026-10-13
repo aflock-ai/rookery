@@ -60,11 +60,12 @@ permissions:
   id-token: write
   contents: read
 steps:
-  - uses: aflock-ai/cilock-action@v1.0.4   # pin to a 40-character commit SHA
+  - uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
     with:
       step: build
       command: "<your build command>"
       attestations: environment git github slsa
+      platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
 ```
 
 Docs: https://cilock.dev/getting-started/quickstart-ci

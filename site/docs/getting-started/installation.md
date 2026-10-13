@@ -145,9 +145,10 @@ permissions:
   contents: read
 
 steps:
-  - uses: aflock-ai/cilock-action@v1.0.4   # example tag; use a reviewed full commit SHA for an immutable reference
+  - uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4, a reviewed full commit SHA; the tag is a comment
     with:
       step: build
+      platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
       command: "go build -o myapp ./cmd/myapp"
       attestations: environment git github product sbom secretscan govulncheck slsa
       enable-sigstore: "true"

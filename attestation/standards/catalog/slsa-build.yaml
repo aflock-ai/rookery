@@ -95,16 +95,22 @@ steps:
       with CI/lock 4.5.0 or earlier, or on Kubernetes, sign keyless against public Sigstore
       Fulcio.
     docs: https://cilock.dev/getting-started/quickstart-ci
+    uses: aflock-ai/cilock-action
+    # The v1.0.4 release commit. A tag can be re-pointed after the reader
+    # reviewed the recipe; the snippet carries the commit and names the tag in
+    # a comment (#12071 F03). Update the pin and the comment together.
+    pin: d39bb9b17e392520f9e7eef17cf355c027a5c283
     snippet: |
       permissions:
         id-token: write
         contents: read
       steps:
-        - uses: aflock-ai/cilock-action@v1.0.4   # pin to a 40-character commit SHA
+        - uses: aflock-ai/cilock-action@{{pin}} # v1.0.4
           with:
             step: build
             command: "<your build command>"
             attestations: environment git github slsa
+            platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
   - id: slsa-hosted-runner-gitlab
     target_level: L2
     status: available

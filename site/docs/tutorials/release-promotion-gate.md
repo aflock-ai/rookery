@@ -129,25 +129,30 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          # syft v1.54.1 needs Go 1.26.8 or later to install.
+          go-version: "1.26"
 
+      # A pinned syft, installed through the Go module proxy and checksum
+      # database rather than a script fetched from a moving branch.
       - name: Install syft
-        run: curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin
+        run: go install github.com/anchore/syft/cmd/syft@v1.54.1
 
       - name: build
-        uses: aflock-ai/cilock-action@v1.0.4
+        uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
         env:
           CGO_ENABLED: "0"
         with:
           step: build
+          platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
           command: go build -o bin/myapp ./cmd/myapp
           attestations: environment git github
           cilock-args: --attestor-product-include-glob "bin/*"
 
       - name: sbom
-        uses: aflock-ai/cilock-action@v1.0.4
+        uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
         with:
           step: sbom
+          platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
           command: syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json
           attestations: environment git github sbom
           cilock-args: --attestor-product-include-glob "bin/*"

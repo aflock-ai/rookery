@@ -134,11 +134,12 @@ if currentDepth < a.maxDecodeLayers {
 Add it to your pipeline by passing `secretscan` in `attestations` and the fail-closed flag:
 
 ```yaml
-- uses: aflock-ai/cilock-action@v1.0.4
+- uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: install
     command: pip install -r requirements.txt
     attestations: environment git github secretscan
+    platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
     cilock-args: --attestor-secretscan-fail-on-detection
 ```
 
@@ -180,11 +181,12 @@ A legitimate `pip install` does not read `/.ssh/`, `/.aws/`, and `/.kube/config`
 Enable it on the steps where third-party code actually runs:
 
 ```yaml
-- uses: aflock-ai/cilock-action@v1.0.4
+- uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: install
     command: pip install -r requirements.txt
     attestations: environment git github
+    platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
     cilock-args: --trace
 ```
 

@@ -62,7 +62,7 @@
       "status": "available",
       "why": "SLSA Build L2 needs provenance signed by the platform's workload identity, not a key or a person's session.",
       "action": "Sign keyless with your CI's workload OIDC identity. GitHub Actions works with the platform Fulcio or public Sigstore (grant `id-token: write` and use cilock-action). gitlab.com, Buildkite hosted and CircleCI cloud work with the platform Fulcio from the CI/lock release after 4.5.0, which fetches their job token itself (on gitlab.com declare an `id_tokens` entry with audience `sigstore`); with CI/lock 4.5.0 or earlier, and on Kubernetes, sign through public Sigstore Fulcio.",
-      "snippet": "permissions:\n  id-token: write\n  contents: read\nsteps:\n  - uses: aflock-ai/cilock-action@v1.0.4   # pin to a 40-character commit SHA\n    with:\n      step: build\n      command: \"\u003cyour build command\u003e\"\n      attestations: environment git github slsa\n",
+      "snippet": "permissions:\n  id-token: write\n  contents: read\nsteps:\n  - uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4\n    with:\n      step: build\n      command: \"\u003cyour build command\u003e\"\n      attestations: environment git github slsa\n      platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin\n",
       "docs": "https://cilock.dev/getting-started/quickstart-ci"
     },
     {

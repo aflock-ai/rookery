@@ -69,7 +69,7 @@ When using `aflock-ai/cilock-action`, Archivista upload uses OIDC by default, no
 
 ```yaml
 - name: build
-  uses: aflock-ai/cilock-action@v1.0.4
+  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: build
     command: go build ./cmd/myapp
@@ -99,10 +99,11 @@ Each successful upload returns a **GitOID** that uniquely identifies the stored 
 ```yaml
 - name: build
   id: build
-  uses: aflock-ai/cilock-action@v1.0.4
+  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: build
     command: go build ./cmd/myapp
+    platform-url: ${{ env.PLATFORM_URL }}
 
 - name: Print evidence GitOID
   run: echo "Stored at ${{ steps.build.outputs.git_oid }}"

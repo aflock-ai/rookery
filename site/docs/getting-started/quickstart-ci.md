@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: aflock-ai/cilock-action@v1.0.4
+      - uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
         with:
           step: build
           command: "go build -o myapp ./"
@@ -86,7 +86,7 @@ jq -r '.signatures[0].certificate' build.attestation.json | base64 -d \
 If you want the cert to chain to the **Sigstore public-good root** (so any standard cosign + Sigstore trust root can verify it without depending on TestifySec infrastructure), override the Fulcio + TSA endpoints:
 
 ```yaml
-- uses: aflock-ai/cilock-action@v1.0.4
+- uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: build
     command: "go build -o myapp ./"
@@ -109,7 +109,7 @@ The resulting cert's `Issuer` becomes `O=sigstore.dev, CN=sigstore-intermediate`
 To match the SHA-pinning + content-detection + behavioral-detection story from the [intro](../intro), add `secretscan` (content), `sbom` (provenance), or `sarif` (SAST output) per step:
 
 ```yaml
-- uses: aflock-ai/cilock-action@v1.0.4
+- uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: sast
     command: "gosec -fmt=sarif -out=gosec-results.sarif ./..."
@@ -118,7 +118,7 @@ To match the SHA-pinning + content-detection + behavioral-detection story from t
     enable-archivista: false
     outfile: sast.attestation.json
 
-- uses: aflock-ai/cilock-action@v1.0.4
+- uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   with:
     step: build
     command: "go build -o bin/myapp ./cmd/myapp"

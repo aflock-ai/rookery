@@ -238,8 +238,14 @@ function renderStandards() {
       out.push(`#### \`${st.id}\` (to ${st.target_level}, ${st.status})`, '', esc(st.why), '', `**Action:** ${esc(st.action)}`, '');
       if (st.command) out.push('```bash', st.command, '```', '');
       if (st.snippet) {
+        // The page shows what `cilock run` prints: an available step's snippet
+        // with its pin substituted (Step.RenderedSnippet in
+        // attestation/standards/catalog.go). A planned step keeps the
+        // placeholder, as the CLI withholds the snippet until the pin exists.
+        let snippet = st.snippet.replace(/\n$/, '');
+        if (st.status === 'available' && /^[0-9a-f]{40}$/.test(st.pin || '')) snippet = snippet.replaceAll('{{pin}}', st.pin);
         if (st.status !== 'available') out.push('Not yet published. Run and verify output withhold this snippet until it ships:', '');
-        out.push('```yaml', st.snippet.replace(/\n$/, ''), '```', '');
+        out.push('```yaml', snippet, '```', '');
       }
       if (st.docs) out.push(`Docs: ${st.docs}`, '');
     }
