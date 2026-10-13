@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -32,6 +33,11 @@ import (
 // compiled into this binary. Tests swap it (restoring with t.Cleanup, never in
 // parallel) to hand verify roots without a baked trust.json.
 var loadEmbeddedTrust = embeddedtrust.Load
+
+// errDiscoveredTrustOutsideEmbedded is the refusal when a release build's
+// embedded trust is in force and platform discovery serves a certificate the
+// build does not embed (#12613).
+var errDiscoveredTrustOutsideEmbedded = errors.New("platform discovery serves policy trust this build does not embed")
 
 // embeddedPolicyTrust is the compiled-in policy trust with its roots parsed
 // once, so the caller's "is there any trust at all" precheck and the trust
@@ -87,6 +93,12 @@ type policySignatureTrust struct {
 // bundle, the --policy-timestamp-servers files, the discovered TSA chain, and
 // embedded trust for any dimension the flags left empty.
 //
+// Where embedded trust fills a dimension, discovery may not widen it (#12613):
+// the embedded roots pin the release signer, and a root that discovery adds
+// could mint a leaf for that signer's identity. A discovered bundle inside the
+// embedded set (a release build talking to the platform it was baked from) is
+// redundant and dropped; anything outside it is refused by name.
+//
 // applyEmbeddedSigner decides whether the embedded policy-signer identity is
 // written into vo's --policy-* identity fields. Policy verification passes true
 // when no identity flag was set. A caller verifying a signature that is not the
@@ -96,19 +108,62 @@ func resolvePolicySignatureTrust(vo *options.VerifyOptions, emb *embeddedPolicyT
 	if err := st.addCAFiles(vo); err != nil {
 		return st, err
 	}
-	if err := st.addDiscoveredCA(vo.PolicyCARootsPEM); err != nil {
+	if emb != nil && len(vo.PolicyCARootPaths) == 0 && len(emb.fulcioRoots) > 0 {
+		if err := requireWithinEmbedded(vo.PolicyCARootsPEM, emb.fulcioRoots, "CA bundle", "--policy-ca-roots"); err != nil {
+			return st, err
+		}
+	} else if err := st.addDiscoveredCA(vo.PolicyCARootsPEM); err != nil {
 		return st, err
 	}
 	if err := st.addTimestampFiles(vo.PolicyTimestampServers); err != nil {
 		return st, err
 	}
-	if err := st.addDiscoveredTSA(vo.PolicyTSAChainPEM); err != nil {
+	if emb != nil && len(vo.PolicyTimestampServers) == 0 && len(emb.tsaRoots) > 0 {
+		if err := requireWithinEmbedded(vo.PolicyTSAChainPEM, emb.tsaRoots, "TSA chain", "--policy-timestamp-servers"); err != nil {
+			return st, err
+		}
+	} else if err := st.addDiscoveredTSA(vo.PolicyTSAChainPEM); err != nil {
 		return st, err
 	}
 	if err := st.applyEmbedded(vo, emb, applyEmbeddedSigner); err != nil {
 		return st, err
 	}
 	return st, nil
+}
+
+// requireWithinEmbedded refuses a discovered bundle holding any certificate
+// (root or intermediate, compared by DER) that is not in the embedded set.
+func requireWithinEmbedded(bundle []byte, embedded []*x509.Certificate, what, flag string) error {
+	for rest := bundle; len(rest) > 0; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != pemTypeCertificate {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return fmt.Errorf("failed to parse platform-discovered %s certificate: %w", what, err)
+		}
+		if !trustContains(embedded, cert) {
+			return fmt.Errorf("%w: the discovered %s holds %q, which is not in this build's embedded trust; "+
+				"refusing to widen it. If this platform is not the one the build was released for, pass "+
+				"--no-embedded-trust to use the platform's bundle under its first-use pin, or %s to supply trust out-of-band",
+				errDiscoveredTrustOutsideEmbedded, what, cert.Subject.String(), flag)
+		}
+	}
+	return nil
+}
+
+func trustContains(certs []*x509.Certificate, want *x509.Certificate) bool {
+	for _, c := range certs {
+		if c.Equal(want) {
+			return true
+		}
+	}
+	return false
 }
 
 // addCAFiles loads --policy-ca-roots and --policy-ca-intermediates.

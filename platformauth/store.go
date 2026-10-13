@@ -273,6 +273,12 @@ func (s *Store) Save(c Credential) error {
 	if err != nil {
 		return err
 	}
+	if prev, ok := m.Credentials[c.PlatformURL]; ok && c.TrustBundleSPKI == "" {
+		// A login builds a fresh credential that never saw the GHSA #5988 pin;
+		// dropping it here would reset verify to first use on every login
+		// (#12614). Delete stays the explicit reset.
+		c.TrustBundleSPKI = prev.TrustBundleSPKI
+	}
 	m.Credentials[c.PlatformURL] = c
 	m.CurrentPlatform = c.PlatformURL
 	return s.save(m)
