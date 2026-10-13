@@ -718,8 +718,18 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// BEFORE closing the consumer (Close releases the underlying maps). Every
 	// failure on that path is kept in collectorErr (#12494).
 	oDrops, rDrops, collectorErr := shutdownCollector(consumer, &drainRequested, consumerWG.Wait)
-	close(stopCh) // unblock any inflight evCh send (defensive)
+	// shutdownCollector returns only after the dispatcher has finished
+	// (awaitReader), so captureCh is closed and the capture and hasher pools
+	// end by channel closure alone: every queued open reaches the hasher.
+	// stopCh must not close before they have. A capture worker selects
+	// between handing its open on and stopCh, and with stopCh closed Go picks
+	// either at random: closing it here used to drop a random share of the
+	// opens still queued, with no counter and no gap. Those are the build's
+	// LAST opens, e.g. the final link's crtendS.o, libgcc.a and crtn.o, which
+	// tracebench's correctness harness found missing from 1 to 3 of 5 c-make
+	// receipts on 2026-10-13.
 	hasherWG.Wait()
+	close(stopCh) // nothing is left to unblock; releases the reader's select for good measure
 
 	// Stash the diagnostics on CommandRun for buildTraceSummary to consume
 	// after the trace returns (Summary is built AFTER trace() returns; a
