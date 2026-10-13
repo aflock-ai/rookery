@@ -113,6 +113,17 @@ func TestPushgateCredentialGetAnswersABracketedIPv6Host(t *testing.T) {
 	require.Error(t, err, "a bracketed host is an authority, not a host")
 }
 
+// A repository name may contain consecutive dots; only a traversal segment
+// is refused.
+func TestPushgateCredentialKeyAllowsDotsInANameButNotTraversal(t *testing.T) {
+	_, err := auth.PushgateCredentialKey("https", "pushgate.dev", "", "gh/acme/api..v2.git")
+	require.NoError(t, err)
+	for _, p := range []string{"gh/acme/../api.git", "gh/./acme/api.git", "gh//acme/api.git", "gh/acme/.."} {
+		_, err := auth.PushgateCredentialKey("https", "pushgate.dev", "", p)
+		require.Error(t, err, p)
+	}
+}
+
 // The explicit default port is the same repository: git sends host without
 // a port for 443, and a URL may spell it out.
 func TestPushgateCredentialGetTreatsTheDefaultPortAsTheSameRepository(t *testing.T) {

@@ -78,8 +78,15 @@ func PushgateCredentialKey(scheme, host, port, path string) (string, error) {
 		port = map[string]string{schemeHTTPS: "443", schemeHTTP: "80"}[scheme]
 	}
 	path = strings.TrimPrefix(path, "/")
-	if path == "" || strings.ContainsAny(path, "?#") || strings.Contains(path, "..") {
+	if path == "" || strings.ContainsAny(path, "?#") {
 		return "", errors.New("invalid path")
+	}
+	// Refuse traversal SEGMENTS, not dots: GitHub allows a repository named
+	// "api..v2", and refusing it would spend a single-use link for nothing.
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", errors.New("invalid path")
+		}
 	}
 	return scheme + "://" + net.JoinHostPort(strings.ToLower(host), port) + "/" + path, nil
 }
