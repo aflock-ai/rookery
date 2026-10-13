@@ -108,23 +108,42 @@ export function versionFromKey(key: string): string | null {
   return /^v?\d+\.\d+/.test(seg) ? seg : null;
 }
 
-let manifestCache: { at: number; manifest: Manifest } | null = null;
+// Keyed on the bucket binding as well as time, so a cached manifest is only ever
+// answered for the bucket it was read from.
+let manifestCache: { at: number; bucket: R2Bucket; manifest: Manifest } | null = null;
 const MANIFEST_TTL_MS = 30_000;
 
 /** Load + parse the manifest from R2, with a short in-isolate cache. */
 export async function loadManifest(env: Env): Promise<Manifest | null> {
   if (!env.DIST) return null;
   const now = Date.now();
-  if (manifestCache && now - manifestCache.at < MANIFEST_TTL_MS) return manifestCache.manifest;
+  if (manifestCache && manifestCache.bucket === env.DIST && now - manifestCache.at < MANIFEST_TTL_MS) {
+    return manifestCache.manifest;
+  }
   const obj = await env.DIST.get(MANIFEST_KEY);
   if (!obj) return null;
   try {
     const manifest = (await obj.json()) as Manifest;
-    manifestCache = { at: now, manifest };
+    manifestCache = { at: now, bucket: env.DIST, manifest };
     return manifest;
   } catch {
     return null;
   }
+}
+
+/**
+ * True when `key` is exactly "<version>/<name>" and the manifest lists <name>
+ * under <version>. The publisher records every versioned upload in the manifest
+ * (scripts/publish-release.mjs, Stage 2/3), so this is the set of objects that
+ * were published; anything else in the bucket was not (judge#12621).
+ */
+export function manifestLists(manifest: Manifest, key: string): boolean {
+  const slash = key.indexOf('/');
+  if (slash <= 0) return false;
+  const version = key.slice(0, slash);
+  const name = key.slice(slash + 1);
+  const entry = Array.isArray(manifest.versions) ? manifest.versions.find((v) => v?.version === version) : undefined;
+  return !!entry && Array.isArray(entry.files) && entry.files.some((f) => f?.name === name);
 }
 
 /**
@@ -145,19 +164,6 @@ export function manifestResponse(manifest: Manifest, method: string): Response {
       'access-control-allow-origin': '*',
     },
   });
-}
-
-/**
- * Resolve a request path's tail into a concrete R2 key.
- *   resolveKey("v1.2.0/cilock-...tar.gz")  -> "v1.2.0/cilock-...tar.gz"
- *   resolveKey("latest/cilock-...tar.gz")  -> "<manifest.latest>/cilock-...tar.gz"
- * Returns null when "latest" is requested but no manifest/latest pointer exists.
- */
-export async function resolveKey(env: Env, tail: string): Promise<string | null> {
-  if (!tail.startsWith('latest/')) return tail;
-  const manifest = await loadManifest(env);
-  if (!manifest?.latest) return null;
-  return `${manifest.latest}/${tail.slice('latest/'.length)}`;
 }
 
 /**
@@ -240,13 +246,14 @@ export async function signHubEvent(secret: string, body: string, nowSeconds?: nu
  * Serve a single, version-agnostic file straight from the R2 root (no manifest
  * resolution, no download event). Used by the /install.sh{,.sig,.cert} routes and
  * the /policy/* routes. 404 when the object is absent.
+ *
+ * Every one of these keys is overwritten when a release is promoted to latest,
+ * so none may be cached immutably (judge#12620): a cache revalidates against the
+ * ETag after five minutes.
  */
-export async function serveRootObject(
-  env: Env,
-  method: string,
-  key: string,
-  opts: { cacheControl: string },
-): Promise<Response> {
+export const ROOT_CACHE_CONTROL = 'public, max-age=300, must-revalidate';
+
+export async function serveRootObject(env: Env, method: string, key: string): Promise<Response> {
   if (!env.DIST) return new Response('Distribution not configured', { status: 503 });
   if (method !== 'GET' && method !== 'HEAD') {
     return new Response('Method Not Allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
@@ -260,7 +267,7 @@ export async function serveRootObject(
   if (!headers.has('content-type')) headers.set('content-type', contentTypeFor(name));
   headers.set('etag', (obj as R2Object).httpEtag);
   if (typeof (obj as R2Object).size === 'number') headers.set('content-length', String((obj as R2Object).size));
-  headers.set('cache-control', opts.cacheControl);
+  headers.set('cache-control', ROOT_CACHE_CONTROL);
   headers.set('x-content-type-options', 'nosniff');
 
   if (method === 'HEAD') return new Response(null, { status: 200, headers });
@@ -268,8 +275,8 @@ export async function serveRootObject(
 }
 
 /**
- * Stream an R2 object as an HTTP response with correct headers. Used by all three
- * distribution functions. `immutable` enables long-lived caching for versioned paths.
+ * Stream an R2 object as an HTTP response with correct headers. Used by
+ * serveDownload. `immutable` enables long-lived caching for versioned paths.
  */
 export function r2Response(obj: R2ObjectBody, name: string, opts: { immutable: boolean }): Response {
   const headers = new Headers();
@@ -287,4 +294,65 @@ export function r2Response(obj: R2ObjectBody, name: string, opts: { immutable: b
   );
   headers.set('x-content-type-options', 'nosniff');
   return new Response(obj.body, { status: 200, headers });
+}
+
+/**
+ * GET/HEAD /dl/<version>/<file>, /dl/latest/<file> and /dl/manifest.json: the body
+ * of functions/dl/[[path]].ts, kept here so node --test can drive it.
+ *
+ * A file is served only when the manifest lists it under that version
+ * (manifestLists). The manifest is read once per request (and cached per isolate
+ * by loadManifest), and that same read resolves latest/. A manifest that cannot
+ * be read is a 503, never a fall-through to the bucket.
+ */
+export async function serveDownload(context: {
+  request: Request;
+  env: Env;
+  waitUntil: (p: Promise<unknown>) => void;
+}): Promise<Response> {
+  const { request, env } = context;
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method Not Allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+  }
+  if (!env.DIST) return new Response('Distribution not configured', { status: 503 });
+
+  const url = new URL(request.url);
+  // Everything after "/dl/".
+  const tail = url.pathname.replace(/^\/dl\//, '').replace(/^\/+/, '');
+  if (!tail || tail.endsWith('/')) return new Response('Not Found', { status: 404 });
+
+  const manifest = await loadManifest(env);
+  // The manifest is served here too, but it isn't a "download": no event.
+  if (tail === MANIFEST_KEY) {
+    if (!manifest) return new Response('Not Found', { status: 404 });
+    return manifestResponse(manifest, request.method);
+  }
+  if (!manifest) return new Response('Release manifest unavailable', { status: 503 });
+
+  const isLatest = tail.startsWith('latest/');
+  if (isLatest && !manifest.latest) return new Response('Not Found', { status: 404 });
+  const key = isLatest ? `${manifest.latest}/${tail.slice('latest/'.length)}` : tail;
+  if (!manifestLists(manifest, key)) return new Response('Not Found', { status: 404 });
+
+  const obj = request.method === 'HEAD' ? await env.DIST.head(key) : await env.DIST.get(key);
+  if (!obj) return new Response('Not Found', { status: 404 });
+
+  const name = key.split('/').pop() || key;
+
+  if (request.method === 'HEAD') {
+    const headers = new Headers();
+    (obj as R2Object).writeHttpMetadata(headers);
+    if (!headers.has('content-type')) headers.set('content-type', contentTypeFor(name));
+    headers.set('etag', (obj as R2Object).httpEtag);
+    if (typeof (obj as R2Object).size === 'number') headers.set('content-length', String((obj as R2Object).size));
+    // latest/ resolves to a moving target, so it must not be cached immutably.
+    headers.set('cache-control', isLatest ? 'public, max-age=300' : 'public, max-age=31536000, immutable');
+    return new Response(null, { status: 200, headers });
+  }
+
+  // Best-effort, non-blocking. `path` is the request path so the dashboard can
+  // group by what users actually hit (latest/... vs the concrete version).
+  logDownload(context, { path: url.pathname, asset: key, version: versionFromKey(key) });
+
+  return r2Response(obj as R2ObjectBody, name, { immutable: !isLatest });
 }

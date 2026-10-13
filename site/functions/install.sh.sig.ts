@@ -11,6 +11,4 @@
 import { type Env, serveRootObject } from './_lib/dist';
 
 export const onRequest: PagesFunction<Env> = (context) =>
-  serveRootObject(context.env, context.request.method, 'install.sh.sig', {
-    cacheControl: 'public, max-age=300',
-  });
+  serveRootObject(context.env, context.request.method, 'install.sh.sig');

@@ -6,12 +6,10 @@
  * The companion detached signature and signing cert live at /install.sh.sig and
  * /install.sh.cert (sibling route files). The installer is version-agnostic (it
  * resolves the latest release at runtime via /dl/latest/...), so it's served with a
- * short cache, not immutable.
+ * five-minute revalidating cache (ROOT_CACHE_CONTROL in _lib/dist.ts).
  */
 
 import { type Env, serveRootObject } from './_lib/dist';
 
 export const onRequest: PagesFunction<Env> = (context) =>
-  serveRootObject(context.env, context.request.method, 'install.sh', {
-    cacheControl: 'public, max-age=300',
-  });
+  serveRootObject(context.env, context.request.method, 'install.sh');

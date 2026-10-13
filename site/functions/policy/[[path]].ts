@@ -5,8 +5,9 @@
  *
  * install.sh and `cilock verify` reference cilock.dev/policy/release-policy.json as
  * the trust anchor for release artifacts. This root key is the current signed
- * policy (overwritten each release with the same prod-signed policy); an
- * immutable per-version copy ships at /dl/<version>/release-policy.json.
+ * policy (overwritten each release with the same prod-signed policy), so it is
+ * served with a five-minute revalidating cache and an ETag (judge#12620); the
+ * per-version copy ships at /dl/<version>/release-policy.json.
  *
  * Path traversal is rejected: only a single flat segment under /policy/ is allowed.
  */
@@ -20,7 +21,5 @@ export const onRequest: PagesFunction<Env> = (context) => {
   if (!file || file.includes('/') || file.includes('..')) {
     return new Response('Not Found', { status: 404 });
   }
-  return serveRootObject(context.env, context.request.method, `policy/${file}`, {
-    cacheControl: 'public, max-age=31536000, immutable',
-  });
+  return serveRootObject(context.env, context.request.method, `policy/${file}`);
 };
