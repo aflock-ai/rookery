@@ -1051,6 +1051,27 @@ type TraceDiagnostics struct {
 	// "file removed before hash" on a temp file) or worth investigating.
 	UnhashedOpensTotal uint64 `json:"unhashedOpensTotal,omitempty"`
 
+	// ExecCmdlinesUnread counts execs whose argv the kernel did not
+	// deliver (#12594): the entry-kprobe fallback on a kernel without BTF
+	// tracepoints, or a failed read. A cmdline shown for such an exec came
+	// from /proc afterwards. ExecCmdlinesTruncated counts execs whose argv
+	// was longer than the 128 KiB kernel-side buffer; the recorded line is
+	// the prefix that fit. Each is a coverage gap.
+	ExecCmdlinesUnread    uint64 `json:"execCmdlinesUnread,omitempty"`
+	ExecCmdlinesTruncated uint64 `json:"execCmdlinesTruncated,omitempty"`
+
+	// PoolHashesDeferredToFanotify counts captured opens the eBPF hasher
+	// pool did not hash because fanotify already held the path's digest,
+	// which overwrites the pool's at merge anyway.
+	PoolHashesDeferredToFanotify uint64 `json:"poolHashesDeferredToFanotify,omitempty"`
+
+	// EventsRejectedByUserspace counts events the kernel's ancestry filter
+	// emitted and the userspace watched set discarded because the event's
+	// parent pid had not been seen yet; ExecsRejectedByUserspace is the exec
+	// subset. Each discarded event is evidence the trace does not contain.
+	EventsRejectedByUserspace uint64 `json:"eventsRejectedByUserspace,omitempty"`
+	ExecsRejectedByUserspace  uint64 `json:"execsRejectedByUserspace,omitempty"`
+
 	// HashFailureSilentDrops counts hash failures that did NOT
 	// produce an UnhashedOpens entry. Two sub-cases (both counted):
 	//   - same path was already cleanly hashed in the same process
@@ -1583,6 +1604,15 @@ type CommandRun struct {
 	// zero on the ptrace path (no ringbuf).
 	ringbufDropOpenat  uint64
 	ringbufDropReadTap uint64
+	// execCmdlinesUnread / execCmdlinesTruncated: command lines the
+	// kernel did not deliver whole at exec (#12594). poolHashesDeferred:
+	// captured opens left to fanotify's digest instead of hashed again.
+	// eBPF path only; zero on ptrace.
+	execCmdlinesUnread    uint64
+	execCmdlinesTruncated uint64
+	poolHashesDeferred    uint64
+	eventsRejected        uint64
+	execsRejected         uint64
 
 	// fanotifySession holds the active fanotify integrity-gate
 	// handler when CILOCK_FANOTIFY enables it. nil on the BPF-only
@@ -2923,6 +2953,11 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.UnhashedOpensTotal = unhashedTotal
 			r.Summary.Diagnostics.HashFailureSilentDrops = r.hashSilentByDigest + r.hashSilentByDedup
 			r.Summary.Diagnostics.CacheReadsSkipped = r.cacheReadsSkipped
+			r.Summary.Diagnostics.ExecCmdlinesUnread = r.execCmdlinesUnread
+			r.Summary.Diagnostics.ExecCmdlinesTruncated = r.execCmdlinesTruncated
+			r.Summary.Diagnostics.PoolHashesDeferredToFanotify = r.poolHashesDeferred
+			r.Summary.Diagnostics.EventsRejectedByUserspace = r.eventsRejected
+			r.Summary.Diagnostics.ExecsRejectedByUserspace = r.execsRejected
 			// macOS sandbox-report counters, including the size of the
 			// discard pile. Nil (and absent from the wire) everywhere else.
 			r.Summary.Diagnostics.Darwin = r.darwinTraceDiag

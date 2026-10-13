@@ -277,6 +277,18 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// cacheReadsSkipped: read opens released without hashing because the path
 	// classified as build-internal cache/temp (pctx.cacheMatcher).
 	var cacheReadsSkipped atomic.Uint64
+	// poolHashesDeferred: captured opens the pool did not hash because
+	// fanotify already held the path's digest (see fanotifyHoldsDigest).
+	var poolHashesDeferred atomic.Uint64
+	// eventsRejected / execsRejected: events the kernel's ancestry filter
+	// emitted and the userspace watched set then discarded because their
+	// parent pid had not been seen yet (watchedSet.matchAndAdd). Counted so
+	// the receipt says how many it lost instead of losing them silently.
+	var eventsRejected, execsRejected atomic.Uint64
+	var fanHolder fanotifyDigestHolder
+	if r.fanotifySession != nil && r.fanotifySession.h != nil {
+		fanHolder = r.fanotifySession.h
+	}
 	// hashSilentByDigest / hashSilentByDedup decompose fallbackFailures:
 	// "caught it elsewhere" vs "already recorded this gap".
 	var hashSilentByDigest, hashSilentByDedup atomic.Uint64
@@ -338,6 +350,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			switch {
 			case ev.Openat != nil:
 				if !watched.matchAndAdd(ev.Openat.PID, ev.Openat.TGID, ev.Openat.PPID) {
+					eventsRejected.Add(1)
 					continue
 				}
 				matchedTotal.Add(1)
@@ -393,12 +406,15 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				}
 			case ev.Execve != nil:
 				if !watched.matchAndAdd(ev.Execve.PID, ev.Execve.TGID, ev.Execve.PPID) {
+					eventsRejected.Add(1)
+					execsRejected.Add(1)
 					continue
 				}
 				otherTotal.Add(1)
 				recordEBPFExecve(pctx, ev.Execve)
 			case ev.FileOp != nil:
 				if !watched.matchAndAdd(ev.FileOp.PID, ev.FileOp.TGID, ev.FileOp.PPID) {
+					eventsRejected.Add(1)
 					continue
 				}
 				otherTotal.Add(1)
@@ -419,6 +435,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				recordEBPFFileOp(pctx, ev.FileOp)
 			case ev.Security != nil:
 				if !watched.matchAndAdd(ev.Security.PID, ev.Security.TGID, ev.Security.PPID) {
+					eventsRejected.Add(1)
 					continue
 				}
 				otherTotal.Add(1)
@@ -439,6 +456,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				recordEBPFSecurity(pctx, secEv, resolvedPaths)
 			case ev.Write != nil:
 				if !watched.matchAndAdd(ev.Write.PID, ev.Write.TGID, ev.Write.PPID) {
+					eventsRejected.Add(1)
 					continue
 				}
 				otherTotal.Add(1)
@@ -457,6 +475,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				recordEBPFWrite(pctx, ev.Write, writePath)
 			case ev.Net != nil:
 				if !watched.matchAndAdd(ev.Net.PID, ev.Net.TGID, ev.Net.PPID) {
+					eventsRejected.Add(1)
 					continue
 				}
 				otherTotal.Add(1)
@@ -615,6 +634,22 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 					})
 					continue
 				}
+				// fanotify hashed this path at open-permission time, before
+				// the tracee's open returned, and its digest overwrites
+				// anything hashed here at merge. Hashing it again is the
+				// cost that dominated a traced C build (72% of CPU, see
+				// pool_hash_skip_linux_test.go). Record the open for the
+				// merge to fill, as the no-fd branch does, and release the
+				// captured fd. A path fanotify does not hold falls through
+				// and is hashed here, as before.
+				if openatHashDisabled && fanotifyHoldsDigest(fanHolder, ev.Path) {
+					if ph.file != nil {
+						_ = ph.file.Close()
+					}
+					poolHashesDeferred.Add(1)
+					recordEBPFOpenat(pctx, ev, fanotifyAuthoritativeResult(ev.Path))
+					continue
+				}
 				// There is no per-trace digest memo to consult here, and
 				// reintroducing one is the change a reviewer should
 				// refuse: every key it could use is a stat field a
@@ -696,6 +731,16 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// size or reduce concurrency.
 	r.ringbufDropOpenat = oDrops
 	r.ringbufDropReadTap = rDrops
+	pctx.mu.Lock()
+	r.execCmdlinesUnread = pctx.execCmdlinesUnread
+	r.execCmdlinesTruncated = pctx.execCmdlinesTruncated
+	pctx.mu.Unlock()
+	r.poolHashesDeferred = poolHashesDeferred.Load()
+	r.eventsRejected = eventsRejected.Load()
+	r.execsRejected = execsRejected.Load()
+	if n := eventsRejected.Load(); n > 0 {
+		fmt.Fprintf(os.Stderr, "cilock-ebpf: %d events (%d execs) discarded by the userspace watched set\n", n, execsRejected.Load())
+	}
 	r.fallbackHashFailures = fallbackFailures.Load()
 	r.hashSilentByDigest = hashSilentByDigest.Load()
 	r.hashSilentByDedup = hashSilentByDedup.Load()
@@ -984,19 +1029,35 @@ func isCreateOrTrunc(flags uint32) bool {
 	return flags&(oCreat|oTrunc|oAppend) != 0
 }
 
-// recordEBPFExecve handles an EVT_EXECVE event from the BPF kprobe.
-// Same semantics as the ptrace SYS_EXECVE handler: stat+digest the
-// new program, snapshot /proc/<pid>/{cmdline,environ,status,exe}.
-// Userspace reads /proc as quickly as it can after the BPF event
-// fires; very-short-lived processes may still have exited.
+// recordEBPFExecve handles an EVT_EXECVE event. Since #12594 the event comes
+// from tp_btf/sched_process_exec, after the exec succeeded, and carries the
+// new image's comm and argv from the kernel, so the command line never
+// depends on a /proc read racing a process that may already have exited.
+// A second exec on a pid is a second image: the first record is kept as
+// replaced, as the ptrace backend does. /proc is still read, best effort,
+// for status and environ.
+//
+// An event flagged ArgvUnread (the entry-kprobe fallback on a kernel
+// without BTF tracepoints, or a failed read) is counted as a gap; /proc may
+// still supply a line for it afterwards, and the count says that line was
+// not the kernel's.
 func recordEBPFExecve(pctx *ptraceContext, ev *ebpf.ExecveEvent) {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 
-	procInfo := pctx.getProcInfo(int(ev.PID))
+	procInfo := pctx.recordForExec(int(ev.PID))
 	procInfo.ParentPID = int(ev.PPID)
-	if procInfo.Comm == "" {
+	if ev.Comm != "" {
 		procInfo.Comm = ev.Comm
+	}
+	switch {
+	case ev.ArgvUnread:
+		pctx.execCmdlinesUnread++
+	default:
+		procInfo.Cmdline = procCmdline(string(ev.Argv))
+		if ev.ArgvTruncated {
+			pctx.execCmdlinesTruncated++
+		}
 	}
 
 	// Every execve replaces the pid's image, so digests a previous event on
@@ -1045,6 +1106,29 @@ func recordEBPFExecve(pctx *ptraceContext, ev *ebpf.ExecveEvent) {
 	// the field.
 	if procInfo.ExeDigest == nil && procInfo.ProgramDigest != nil {
 		procInfo.setExeDigest(procInfo.ProgramDigest, ExeDigestSourcePathHash, ExeDigestDowngradeNotKernelBound)
+	}
+}
+
+// fanotifyDigestHolder is what the hasher pool asks before hashing an open
+// itself: the fanotify handler, when a session is active.
+type fanotifyDigestHolder interface {
+	HasDigest(path string) bool
+}
+
+// fanotifyHoldsDigest reports whether fanotify already holds an open-time
+// digest for path. With no session it is always false, so the pool hashes.
+func fanotifyHoldsDigest(h fanotifyDigestHolder, path string) bool {
+	return h != nil && h.HasDigest(path)
+}
+
+// fanotifyAuthoritativeResult is the record for an open the pool left to
+// fanotify: an UnhashedOpen naming fanotify, which mergeFanotifyDigests
+// promotes to an OpenedFiles entry carrying fanotify's digest.
+func fanotifyAuthoritativeResult(path string) ebpf.HashResult {
+	return ebpf.HashResult{
+		Path:   path,
+		Status: ebpf.TOCTOUError,
+		Reason: "fanotify-authoritative: eBPF openat content hash skipped (fanotify holds the digest)",
 	}
 }
 

@@ -313,8 +313,28 @@ func TestEBPF_E2E_ReadTapDigestMatchesContent(t *testing.T) {
 // This mirrors the production case where the build user owns the
 // workspace; here we have to fix up after the test harness creates
 // dirs as root.
+// workspaceToLoosen returns the directory makeTraceeWorkspaceAccessible may
+// change, and false for anything outside a subtree of the temp dir. Callers
+// pass argv[0], which can be a system binary (/bin/sh): walking /bin on a
+// merged-/usr host follows the /bin -> usr/bin link, so chown and chmod would
+// land on /usr/bin itself.
+func workspaceToLoosen(binPath string) (string, bool) {
+	if !filepath.IsAbs(binPath) {
+		return "", false
+	}
+	dir := filepath.Clean(filepath.Dir(binPath))
+	rel, err := filepath.Rel(filepath.Clean(os.TempDir()), dir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	return dir, true
+}
+
 func makeTraceeWorkspaceAccessible(binPath string) {
-	leafDir := filepath.Dir(binPath)
+	leafDir, ok := workspaceToLoosen(binPath)
+	if !ok {
+		return
+	}
 	for cur := leafDir; cur != "" && cur != "/tmp" && cur != "/" && cur != "."; cur = filepath.Dir(cur) {
 		_ = os.Chmod(cur, 0o755)
 	}
@@ -348,6 +368,13 @@ func makeTraceeWorkspaceAccessible(binPath string) {
 // runUnderEBPF builds + runs a CommandRun with the given argv under
 // the eBPF tracer, returns the captured ProcessInfo.
 func runUnderEBPF(t *testing.T, argv []string) []ProcessInfo {
+	t.Helper()
+	return runUnderEBPFRun(t, argv).Processes
+}
+
+// runUnderEBPFRun is runUnderEBPF returning the CommandRun, for tests that
+// assert on the trace's own counters as well as its processes.
+func runUnderEBPFRun(t *testing.T, argv []string) *CommandRun {
 	t.Helper()
 	// When running under sudo (required for BPF caps), Phase 0
 	// privilege-drop downgrades the tracee to SUDO_UID. If argv[0]
@@ -385,7 +412,7 @@ func runUnderEBPF(t *testing.T, argv []string) []ProcessInfo {
 	if err := rc.Attest(actx); err != nil {
 		t.Logf("Attest returned (may be expected on exit!=0): %v", err)
 	}
-	return rc.Processes
+	return rc
 }
 
 func summarizeOpenedFiles(procs []ProcessInfo) string {

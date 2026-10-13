@@ -98,8 +98,23 @@ const (
 	//             + size_at_open(8) + mtime_ns(8) + comm(16) + path(4096) = 4176
 	openatEventSize = cilockHdrSize + 4 + 4 + 4 + 4 + 8 + 8 + taskCommLen + maxPath
 
-	// execve_event: hdr(32) + comm(16) + filename(4096) = 4144
-	execveEventSize = cilockHdrSize + taskCommLen + maxPath
+	// execve_event: hdr(32) + comm(16) + argv_len(4) + flags(4) + filename(4096)
+	// = 4152 fixed bytes, then argv_len bytes of argv. The kernel emits the
+	// record at its actual length (#12594), so execveEventSize is the
+	// minimum, not the maximum.
+	execveEventSize = cilockHdrSize + taskCommLen + 4 + 4 + maxPath
+	// execArgvMax is MAX_ARG_STRLEN, the kernel-side argv buffer.
+	execArgvMax = 131072
+
+	// execve_event.flags (#12594).
+	execFlagArgvTruncated = 1 // argv longer than the buffer; what fits was copied
+	execFlagArgvUnread    = 2 // argv not delivered by the kernel; Argv is empty
+	execFlagFromEntry     = 4 // emitted by the syscall-entry kprobe fallback, not the tracepoint
+
+	// execTracepointProgram records execs at tp_btf/sched_process_exec,
+	// after the exec succeeded, with argv from the new mm. When it attaches,
+	// the kprobe_execve_* entry probes are not attached.
+	execTracepointProgram = "tp_btf_sched_process_exec"
 
 	// file_mutation_event: hdr(32) + mode(4) + flags(4) + pad(8)
 	//                    + comm(16) + path(4096) + path2(4096) = 8256
@@ -260,6 +275,17 @@ type ExecveEvent struct {
 	EventHeader
 	Comm     string
 	Filename string
+	// Argv is the new image's argv as the kernel holds it, NUL-separated
+	// like /proc/<pid>/cmdline, read at sched_process_exec (#12594).
+	Argv []byte
+	// ArgvTruncated: argv was longer than the kernel-side buffer; Argv is
+	// the prefix that fit. ArgvUnread: the kernel delivered no argv (an
+	// entry-kprobe fallback event, or the read failed); Argv is empty and
+	// the consumer counts the gap. FromEntry: the event came from the
+	// syscall-entry kprobe, so it may describe an exec that then failed.
+	ArgvTruncated bool
+	ArgvUnread    bool
+	FromEntry     bool
 }
 
 // FileOpEvent covers SYS_UNLINKAT, SYS_RENAMEAT2, SYS_FCHMODAT. The
@@ -359,6 +385,9 @@ func Open() (*Consumer, error) {
 	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(bpfBytes))
 	if err != nil {
 		return nil, fmt.Errorf("load BPF spec: %w", err)
+	}
+	if err := sizeExecScratch(spec); err != nil {
+		return nil, err
 	}
 
 	// The read-tap is permanently off (its content path is removed), so
@@ -460,6 +489,9 @@ func Open() (*Consumer, error) {
 		if srerr != nil {
 			return nil, fmt.Errorf("rebuilt BPF object failed to load: %w", srerr)
 		}
+		if err := sizeExecScratch(spec2); err != nil {
+			return nil, err
+		}
 		if kverErr == nil {
 			for _, ps := range spec2.Programs {
 				if ps.Type == ebpf.Kprobe {
@@ -524,6 +556,23 @@ func Open() (*Consumer, error) {
 		}
 	}
 
+	// Execs: tp_btf/sched_process_exec fires after a successful exec with
+	// argv from the new mm (#12594). The syscall-entry kprobes are attached
+	// only when it cannot be, and their events say so, so the receipt
+	// counts every command line the kernel did not deliver.
+	execTracepointAttached := false
+	if execProg, ok := coll.Programs[execTracepointProgram]; ok {
+		l, err := link.AttachTracing(link.TracingOptions{Program: execProg})
+		if err == nil {
+			c.links = append(c.links, l)
+			execTracepointAttached = true
+		} else {
+			fmt.Fprintf(os.Stderr,
+				"cilock-ebpf: tp_btf/sched_process_exec attach failed (%s); falling back to the execve entry kprobe, so command lines are read from /proc and counted as unread\n",
+				verboseErr(err))
+		}
+	}
+
 	progNames, kprobeSyms := archKprobeNames()
 	attachFailed := 0
 	openatAttached := 0
@@ -532,6 +581,9 @@ func Open() (*Consumer, error) {
 		// attached — both firing would double-set the watched-bit and
 		// double-emit any propagation side effects.
 		if fentryAttached && progName == "kprobe_wake_up_new_task" {
+			continue
+		}
+		if execTracepointAttached && strings.HasPrefix(progName, "kprobe_execve_") {
 			continue
 		}
 		prog, ok := coll.Programs[progName]
@@ -934,6 +986,23 @@ func unameKernelVersionCode() (uint32, error) {
 // Each kprobe attach is best-effort: if a kernel symbol isn't present
 // on this kernel (kernel modules, CONFIG_*=n disables, etc.), we skip
 // that one and continue. We log at debug level.
+// sizeExecScratch gives the exec_scratch array one slot per possible CPU.
+// The exec programs key it by bpf_get_smp_processor_id(); the object ships
+// with one entry because the CPU count is only known here. A spec without
+// the map (an older object) is left alone.
+func sizeExecScratch(spec *ebpf.CollectionSpec) error {
+	m, ok := spec.Maps["exec_scratch"]
+	if !ok {
+		return nil
+	}
+	n, err := ebpf.PossibleCPU()
+	if err != nil {
+		return fmt.Errorf("size exec_scratch: possible CPUs: %w", err)
+	}
+	m.MaxEntries = uint32(n) //nolint:gosec // CPU count fits u32
+	return nil
+}
+
 func archKprobeNames() ([]string, []string) {
 	switch runtime.GOARCH {
 	case "amd64":
@@ -1169,13 +1238,27 @@ func decodeExecveEvent(raw []byte) (*ExecveEvent, error) {
 		return nil, fmt.Errorf("execve event too short: %d < %d", len(raw), execveEventSize)
 	}
 	h := decodeEventHeader(raw)
-	// hdr is 32 bytes (24 declared + 8 trailing pad to next 8-byte alignment? actually 32 due to _pad1)
-	const commOff = 32
-	const fileOff = commOff + taskCommLen
+	const commOff = cilockHdrSize
+	const argvLenOff = commOff + taskCommLen
+	const flagsOff = argvLenOff + 4
+	const fileOff = flagsOff + 4
+	const argvOff = fileOff + maxPath
+	argvLen := int(binary.LittleEndian.Uint32(raw[argvLenOff:]))
+	if argvLen > execArgvMax {
+		argvLen = execArgvMax // never trust a length past the buffer
+	}
+	if argvLen > len(raw)-argvOff {
+		argvLen = len(raw) - argvOff // nor past the record
+	}
+	flags := binary.LittleEndian.Uint32(raw[flagsOff:])
 	ev := &ExecveEvent{
-		EventHeader: h,
-		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
-		Filename:    readCStr(raw[fileOff : fileOff+maxPath]),
+		EventHeader:   h,
+		Comm:          readCStr(raw[commOff : commOff+taskCommLen]),
+		Filename:      readCStr(raw[fileOff : fileOff+maxPath]),
+		Argv:          append([]byte(nil), raw[argvOff:argvOff+argvLen]...),
+		ArgvTruncated: flags&execFlagArgvTruncated != 0,
+		ArgvUnread:    flags&execFlagArgvUnread != 0,
+		FromEntry:     flags&execFlagFromEntry != 0,
 	}
 	return ev, nil
 }

@@ -126,10 +126,29 @@ struct {
 // program path; userspace hashes that + /proc/<pid>/exe (current
 // binary symlink). Both are best-effort — see enrichFromProc in Go.
 // Total: 24 + 16 + 4096 = 4136 bytes
+// Exec event. Emitted by tp_btf/sched_process_exec once per SUCCESSFUL exec,
+// in the new image's context, with argv copied from the new mm (#12594):
+// userspace used to read /proc/<pid>/cmdline after the fact, and a process
+// that lived a millisecond was gone by then, so the receipt lost the line
+// and said nothing. The syscall-entry kprobes remain as the fallback for a
+// kernel without BTF tracepoints; they emit this layout with argv_len 0 and
+// EXEC_ARGV_UNREAD | EXEC_FROM_ENTRY set, so the gap is counted.
+// Fixed part: 32 (hdr) + 16 (comm) + 4 + 4 + 4096 = 4152 bytes, then argv_len
+// bytes of argv. The record is emitted at its actual length, so a short
+// command line costs the ring buffer what it is, not the 128 KiB maximum.
+// 128 KiB is MAX_ARG_STRLEN, the kernel's limit on one argument; a longer
+// argv is copied up to it and flagged.
+#define EXEC_ARGV_MAX 131072
+#define EXEC_ARGV_TRUNCATED 1  // argv longer than the buffer; what fits was copied
+#define EXEC_ARGV_UNREAD    2  // argv not delivered by the kernel; argv_len is 0
+#define EXEC_FROM_ENTRY     4  // emitted by the entry kprobe, not the tracepoint
 struct execve_event {
     struct cilock_evt_hdr hdr;
     char comm[TASK_COMM_LEN];
+    __u32 argv_len;
+    __u32 flags;
     char filename[MAX_PATH];
+    char argv[EXEC_ARGV_MAX]; // NUL-separated, as /proc/<pid>/cmdline
 };
 
 // File mutation: unlinkat, renameat2, fchmodat all share this layout.
@@ -396,6 +415,15 @@ emit_filter(__u32 *out_pid, __u32 *out_tgid, __u32 *out_ppid)
     __u64 pid_tgid = bpf_get_current_pid_tgid();
     __u32 cur_pid  = (__u32)(pid_tgid & 0xffffffff);
     __u32 cur_tgid = (__u32)(pid_tgid >> 32);
+
+    // cilock itself is the observer, never the build. root_parent_tgid holds
+    // cilock's kernel-global tgid (BootstrapRoot); the tracee and every
+    // descendant has a tgid of its own. Without this the hasher's own opens
+    // (reading the files it measures) were emitted and then discarded in
+    // userspace: about ten thousand events per go build, all cilock's.
+    __u32 *self_tgid = bpf_map_lookup_elem(&root_parent_tgid, &zero);
+    if (self_tgid && *self_tgid != 0 && cur_tgid == *self_tgid)
+        return 0;
 
     __u32 cur_ppid = 0;
     struct task_struct *t = (struct task_struct *)bpf_get_current_task();
@@ -746,6 +774,34 @@ int BPF_KRETPROBE(kretprobe_openat2_x64, long ret)
 // argv[0] is the filename the caller passed. The actual loaded binary
 // is /proc/<pid>/exe which userspace reads on receipt of this event.
 
+// Exec scratch, one slot per CPU, keyed by bpf_get_smp_processor_id(). A
+// per-CPU array value is capped at 32 KiB, too small for argv, so this is a
+// plain array whose max_entries userspace sets to the possible-CPU count
+// before load (openat_consumer.go). An exec on a CPU past the array is
+// counted as a drop, never silently lost.
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct execve_event);
+} exec_scratch SEC(".maps");
+
+#define EXEC_FIXED_SIZE __builtin_offsetof(struct execve_event, argv)
+
+static __always_inline struct execve_event *
+exec_slot(void)
+{
+    __u32 cpu = bpf_get_smp_processor_id();
+    struct execve_event *ev = bpf_map_lookup_elem(&exec_scratch, &cpu);
+    if (!ev)
+        bump_drop(DROP_BUCKET_OPENAT);
+    return ev;
+}
+
+// Fallback for a kernel without BTF tracepoints: the entry kprobe sees only
+// the filename the caller passed. argv is not read here (at entry /proc and
+// the mm still describe the OLD image), so the event says ARGV_UNREAD and
+// userspace counts the gap.
 static __always_inline void
 emit_execve(const char *filename)
 {
@@ -753,18 +809,73 @@ emit_execve(const char *filename)
     __u32 cur_pid, cur_tgid, cur_ppid;
     if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
 
-    __u32 z = 0;
-    struct file_mutation_event *scratch_ev = bpf_map_lookup_elem(&scratch, &z);
-    if (!scratch_ev) return;
-    struct execve_event *ev = (struct execve_event *)scratch_ev;
+    struct execve_event *ev = exec_slot();
+    if (!ev) return;
 
-    __builtin_memset(ev, 0, sizeof(struct execve_event) - MAX_PATH);
+    __builtin_memset(ev, 0, __builtin_offsetof(struct execve_event, filename));
     fill_hdr(&ev->hdr, EVT_EXECVE, cur_pid, cur_tgid, cur_ppid);
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
+    ev->flags = EXEC_ARGV_UNREAD | EXEC_FROM_ENTRY;
     (void)bpf_probe_read_user_str(ev->filename, MAX_PATH, filename);
 
-    if (bpf_ringbuf_output(&events, ev, sizeof(struct execve_event), 0) < 0)
+    if (bpf_ringbuf_output(&events, ev, EXEC_FIXED_SIZE, 0) < 0)
         bump_drop(DROP_BUCKET_OPENAT);
+}
+
+// Fires after a SUCCESSFUL exec, in the new task's context: comm is the new
+// image's, bprm->filename is what execve was asked to run, and the new mm's
+// arg_start..arg_end is argv exactly as /proc/<pid>/cmdline would show it.
+// A failed execve never gets here, and a second exec on the same pid is a
+// second event. The ancestry filter is the same one every other event uses.
+SEC("tp_btf/sched_process_exec")
+int BPF_PROG(tp_btf_sched_process_exec, struct task_struct *p, pid_t old_pid,
+             struct linux_binprm *bprm)
+{
+    __u32 cur_pid, cur_tgid, cur_ppid;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return 0;
+
+    struct execve_event *ev = exec_slot();
+    if (!ev) return 0;
+
+    __builtin_memset(ev, 0, __builtin_offsetof(struct execve_event, filename));
+    fill_hdr(&ev->hdr, EVT_EXECVE, cur_pid, cur_tgid, cur_ppid);
+    bpf_get_current_comm(ev->comm, sizeof(ev->comm));
+
+    ev->filename[0] = 0;
+    const char *fn = BPF_CORE_READ(bprm, filename);
+    if (fn)
+        (void)bpf_probe_read_kernel_str(ev->filename, MAX_PATH, fn);
+
+    __u32 flags = 0, len = 0;
+    struct mm_struct *mm = BPF_CORE_READ(p, mm);
+    __u64 start = 0, end = 0;
+    if (mm) {
+        start = BPF_CORE_READ(mm, arg_start);
+        end   = BPF_CORE_READ(mm, arg_end);
+    }
+    if (!mm || end <= start) {
+        flags |= EXEC_ARGV_UNREAD;
+    } else {
+        __u64 n = end - start;
+        if (n > EXEC_ARGV_MAX - 1) {
+            n = EXEC_ARGV_MAX - 1;
+            flags |= EXEC_ARGV_TRUNCATED;
+        }
+        len = (__u32)n & (EXEC_ARGV_MAX - 1);
+        if (bpf_probe_read_user(ev->argv, len, (const void *)start) < 0) {
+            flags |= EXEC_ARGV_UNREAD;
+            len = 0;
+        }
+    }
+    ev->argv_len = len;
+    ev->flags = flags;
+
+    __u64 out = EXEC_FIXED_SIZE + (len & (EXEC_ARGV_MAX - 1));
+    if (out > sizeof(struct execve_event))
+        out = sizeof(struct execve_event);
+    if (bpf_ringbuf_output(&events, ev, out, 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
+    return 0;
 }
 
 SEC("kprobe/__arm64_sys_execve")

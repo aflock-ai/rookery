@@ -105,6 +105,13 @@ type ptraceContext struct {
 	// --require-zero-drops) and a coverage gap; never fatal.
 	syscallStopsLost uint64
 
+	// eBPF only (#12594): execs whose argv the kernel did not deliver, and
+	// execs whose argv was longer than the kernel-side buffer. Each becomes
+	// a coverage gap. The ptrace backend reads argv at the exec stop, with
+	// the tracee held, so it never counts here.
+	execCmdlinesUnread    uint64
+	execCmdlinesTruncated uint64
+
 	// mu guards the processes map and the ProcessInfo entries within
 	// it. Required for the eBPF tracing path, where multiple hash
 	// workers update process state concurrently. Uncontended in the

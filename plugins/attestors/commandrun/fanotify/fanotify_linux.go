@@ -948,6 +948,20 @@ func (h *Handler) Digests() map[string][32]byte {
 	return out
 }
 
+// HasDigest reports whether an open-time digest for path has been captured.
+// One map lookup under the digest lock: the eBPF hasher pool asks this for
+// every captured open, to leave the hashing to this handler when it already
+// did it. Nil-safe.
+func (h *Handler) HasDigest(path string) bool {
+	if h == nil {
+		return false
+	}
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	_, ok := h.digests[path]
+	return ok
+}
+
 // CloseWriteDigests returns the confirmed half of FinalCloseWriteDigests.
 func (h *Handler) CloseWriteDigests() map[string][32]byte {
 	d, _ := h.FinalCloseWriteDigests()

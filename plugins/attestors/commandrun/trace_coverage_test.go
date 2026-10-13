@@ -211,3 +211,30 @@ func TestTraceCoverageSurvivesV02Wire(t *testing.T) {
 		t.Fatalf("coverage did not survive the wire: %s", b)
 	}
 }
+
+// TestDeriveTraceCoverage_UserspaceRejectionsAreAGap: an event the kernel
+// emitted and userspace discarded is evidence the trace does not contain, so
+// coverage cannot stay complete (Codex review of #12785).
+func TestDeriveTraceCoverage_UserspaceRejectionsAreAGap(t *testing.T) {
+	c := deriveTraceCoverage(traceCoverageInput{
+		Backend:     TraceBackendEBPF,
+		Fanotify:    fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{EventsRejectedByUserspace: 3, ExecsRejectedByUserspace: 1},
+	})
+	if c.Complete {
+		t.Fatal("coverage is complete although 3 events were discarded")
+	}
+	var got *TraceGap
+	for i := range c.Gaps {
+		if c.Gaps[i].Kind == GapEventsRejected {
+			got = &c.Gaps[i]
+		}
+	}
+	if got == nil || got.Count != 3 {
+		t.Fatalf("gap %s = %+v, want count 3", GapEventsRejected, got)
+	}
+	clean := deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF, Fanotify: fanotifyOutcome{State: fanotifyActive}})
+	if !clean.Complete {
+		t.Fatalf("no rejections must keep coverage complete: %+v", clean.Gaps)
+	}
+}

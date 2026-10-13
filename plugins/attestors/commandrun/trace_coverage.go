@@ -47,6 +47,12 @@ const (
 	GapOpensUnhashed        = "opens-unhashed"
 	GapSyscallsUntraced     = "syscalls-untraced"
 	GapSyscallStopsLost     = "syscall-stops-lost"
+	GapExecCmdlinesUnread   = "exec-cmdlines-unread"
+	// GapEventsRejected: events the kernel emitted that the userspace watched
+	// set discarded (their parent pid had not been seen yet). Each one is
+	// evidence the trace does not contain.
+	GapEventsRejected        = "events-rejected-by-userspace"
+	GapExecCmdlinesTruncated = "exec-cmdlines-truncated"
 
 	// macOS sandbox-report backend.
 	GapDiagnosticsMissing       = "diagnostics-missing"
@@ -139,6 +145,13 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"fanotify events timed out, overflowed the kernel queue, or exceeded the digest cap")
 		addCount(GapOpensUnhashed, d.UnhashedOpensTotal,
 			"opens recorded without a content digest (see processes[].unhashedOpens for reasons)")
+		addCount(GapExecCmdlinesUnread, d.ExecCmdlinesUnread,
+			"execs whose argv the kernel did not deliver; any cmdline recorded for them was read from /proc afterwards and may be absent or the previous image's")
+		addCount(GapExecCmdlinesTruncated, d.ExecCmdlinesTruncated,
+			"execs whose argv exceeded the kernel-side buffer (MAX_ARG_STRLEN, 128 KiB); the recorded cmdline is the prefix that fit")
+		addCount(GapEventsRejected, d.EventsRejectedByUserspace,
+			fmt.Sprintf("events the kernel delivered that userspace discarded because their parent was not yet known "+
+				"(%d of them execs); they are not in the trace", d.ExecsRejectedByUserspace))
 		if in.Backend == TraceBackendPtrace {
 			add(GapSyscallsUntraced, 0, ptraceUntracedSyscalls)
 			addCount(GapSyscallStopsLost, d.PtraceSyscallStopsLost,
