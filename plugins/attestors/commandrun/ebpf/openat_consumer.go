@@ -33,11 +33,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -1380,9 +1382,11 @@ func (c *Consumer) Close() error {
 	if c == nil {
 		return nil
 	}
-	for _, l := range c.links {
-		_ = l.Close()
+	closers := make([]io.Closer, len(c.links))
+	for i, l := range c.links {
+		closers[i] = l
 	}
+	closeAll(closers)
 	c.links = nil
 	// The reader pointer stays set: Read, Flush and the size probes run on
 	// other goroutines while Close runs (the tracer closes the consumer from
@@ -1398,6 +1402,25 @@ func (c *Consumer) Close() error {
 		c.coll = nil
 	}
 	return nil
+}
+
+// closeAll closes every closer at once and returns when all are closed.
+// Detaching a kprobe waits out a kernel synchronization period (about 30 ms
+// each on 7.0.0-1014-aws); detached one after another, the 37 kprobes cost
+// every traced step about 1.2 s after the build had exited. The detaches are
+// independent, so running them together lets the waits overlap. Close calls
+// this only after the collector has stopped and the ring buffer is drained,
+// so no event depends on a link that is still being detached.
+func closeAll(closers []io.Closer) {
+	var wg sync.WaitGroup
+	for _, c := range closers {
+		wg.Add(1)
+		go func(c io.Closer) {
+			defer wg.Done()
+			_ = c.Close()
+		}(c)
+	}
+	wg.Wait()
 }
 
 // decodeOpenatEvent parses the raw ring-buffer bytes per the layout
