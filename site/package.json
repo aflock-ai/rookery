@@ -11,7 +11,7 @@
     "check:layout": "node scripts/check-layout.mjs",
     "publish:release": "node scripts/publish-release.mjs",
     "start": "docusaurus start",
-    "build": "docusaurus build && node scripts/strip-build-nul.mjs && node scripts/gen-llms-full.mjs",
+    "build": "docusaurus build && node scripts/check-build-nul.mjs && node scripts/gen-llms-full.mjs",
     "swizzle": "docusaurus swizzle",
     "deploy": "docusaurus deploy",
     "clear": "docusaurus clear",
@@ -23,17 +23,19 @@
     "@docusaurus/core": "3.10.1",
     "@docusaurus/preset-classic": "3.10.1",
     "@docusaurus/theme-mermaid": "3.10.1",
-    "@easyops-cn/docusaurus-search-local": "^0.45.0",
+    "@easyops-cn/docusaurus-search-local": "^0.47.0",
     "@mdx-js/react": "^3.0.0",
     "asciinema-player": "^3.15.1",
     "clsx": "^2.0.0",
     "prism-react-renderer": "^2.3.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0"
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
   },
   "devDependencies": {
     "@docusaurus/module-type-aliases": "3.10.1",
-    "@docusaurus/types": "3.10.1"
+    "@docusaurus/types": "3.10.1",
+    "postcss-selector-parser": "^7.1.6",
+    "search-insights": "^2.17.3"
   },
   "overrides": {
     "@babel/core": "7.29.6",

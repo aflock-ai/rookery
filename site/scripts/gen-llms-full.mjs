@@ -6,7 +6,7 @@
 // Why postbuild and not static/: static/ is copied verbatim into build/ DURING
 // `docusaurus build`, so a file written to static/ after the build has already
 // been copied would be missed. Writing directly into build/ as a step of the
-// build command (package.json "build", after strip-build-nul.mjs; not an npm
+// build command (package.json "build", after check-build-nul.mjs; not an npm
 // postbuild hook, which pnpm skips) guarantees the file
 // lands at the site root (/llms-full.txt) on every regen, including the
 // cilock.dev deploy. build/ is gitignored and regenerated, so this cannot drift.

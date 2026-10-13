@@ -1,25 +1,30 @@
 #!/usr/bin/env node
 // ssr-nul-repro.mjs: the #12125 reproduction, against this site's own react
-// and react-dom. It renders a page with a 3-byte character (U+2014) slid
-// across React's 2048-byte view edge, streams it the way Docusaurus's static
-// render does (renderToPipeableStream), and checks that removing React's view
-// tail (strip-build-nul.mjs) gives exactly the bytes renderToString gives. On
-// react-dom 18.3.1 the stream carries NULs at two of the offsets; on a writer
-// without the bug it carries none, and the check still holds.
+// and react-dom. It renders a page with a multi-byte character slid across
+// React's 2048-byte view edge, streams it the way Docusaurus's static render
+// does (renderToPipeableStream), and requires the stream to carry no NUL and
+// to equal renderToString's bytes exactly.
+//
+// react-dom 18.3.1's streaming writer encodes into a zero-filled 2048-byte
+// view; when TextEncoder.encodeInto stops because the next character does not
+// fit, it flushes the whole view instead of view.subarray(0, written), so 1 to
+// 3 NUL bytes go out before that character. React 19 flushes the subarray.
+// This check fails on any react-dom with that writer, so a lockfile that
+// drifts back to 18 is caught before a build ships NULs.
 //
 // Run by the docs-site check after `npm ci` (jade/cmd/test_ring_homes.go).
 
 import {Writable} from 'node:stream';
 import React from 'react';
 import {renderToPipeableStream, renderToString} from 'react-dom/server';
-import {stripViewTail} from './strip-build-nul.mjs';
 
-const WIDE = String.fromCharCode(0x2014);
+// 2-, 3- and 4-byte UTF-8: U+00E9, U+2014, U+1F4C4.
+const WIDE = [0xe9, 0x2014, 0x1f4c4].map((cp) => String.fromCodePoint(cp));
 
-function page(pad) {
+function page(pad, wide) {
   const spans = [];
   for (let i = 0; i < 17; i++) spans.push(React.createElement('span', {key: i}, 'x'.repeat(100)));
-  return React.createElement('div', null, ...spans, React.createElement('p', null, `${'y'.repeat(pad)} type ${WIDE} build`));
+  return React.createElement('div', null, ...spans, React.createElement('p', null, `${'y'.repeat(pad)} type ${wide} build`));
 }
 
 function stream(el) {
@@ -36,19 +41,21 @@ function stream(el) {
   });
 }
 
-const withNul = [];
-const wrong = [];
-for (let pad = 0; pad < 300; pad++) {
-  const streamed = await stream(page(pad));
-  const at = streamed.indexOf(0);
-  if (at !== -1) withNul.push(`pad ${pad} at ${at}`);
-  const r = stripViewTail(streamed);
-  const want = Buffer.from(renderToString(page(pad)));
-  if (r.stray.length || !r.out.equals(want)) wrong.push(pad);
+const bad = [];
+let total = 0;
+for (const wide of WIDE) {
+  const cp = `U+${wide.codePointAt(0).toString(16).toUpperCase()}`;
+  for (let pad = 0; pad < 300; pad++) {
+    total++;
+    const streamed = await stream(page(pad, wide));
+    const want = Buffer.from(renderToString(page(pad, wide)));
+    const at = streamed.indexOf(0);
+    if (at !== -1) bad.push(`${cp} pad ${pad}: NUL at byte ${at}`);
+    else if (!streamed.equals(want)) bad.push(`${cp} pad ${pad}: stream differs from renderToString`);
+  }
 }
-console.log(`[ssr-nul-repro] react-dom ${React.version}: ${withNul.length} of 300 streamed pages carried NUL (${withNul.join(', ') || 'none'}); ` +
-  `${300 - wrong.length} of 300 match renderToString after the strip.`);
-if (wrong.length) {
-  console.error(`[ssr-nul-repro] stripping React's view tail does not reproduce renderToString for pad ${wrong.join(', ')}`);
+console.log(`[ssr-nul-repro] react-dom ${React.version}: ${total - bad.length} of ${total} streamed pages are NUL-free and equal renderToString.`);
+if (bad.length) {
+  console.error(`[ssr-nul-repro] the streaming SSR writer corrupts output (#12125), ${bad.length} page(s):\n  ${bad.slice(0, 10).join('\n  ')}`);
   process.exit(1);
 }
