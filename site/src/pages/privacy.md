@@ -45,6 +45,11 @@ If you withdraw consent, the next page you load expires `cl_vid` and `cl_sid`.
   page views and clicks on calls to action, docs and install links, tied to a random
   journey id (`ts_jid`) and the campaign that brought you, with no form values, search
   text or fingerprint.
+- Named interaction events (page view, install command copied, download or
+  `install.sh` link clicked, docs and outbound link opened, scroll depth, time on
+  page, repeated clicks, script error type). Each carries only a category, such as
+  the operating system, the install method or a page path, and never what you type,
+  search for or copy.
 
 **Advertising (third party, Google Ads):**
 

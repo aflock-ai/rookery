@@ -174,11 +174,15 @@ gtag('config', '${AW_ID}', { send_page_view: false });`,
   function loadGtag() {
     var s = document.createElement('script'); s.async = true; s.src = 'https://www.googletagmanager.com/gtag/js?id=${AW_ID}'; document.head.appendChild(s);
   }
+  // The shared dataLayer event taxonomy (static/js/measurement-events.js).
+  function loadEvents() {
+    var s = document.createElement('script'); s.async = true; s.src = '/js/measurement-events.js'; document.head.appendChild(s);
+  }
   var started = false;
   function enable() {
     if (started) return;
     started = true;
-    gtagUpdateGranted(); loadGtag(); loadFactors(); startBeacon(); gtagPageView();
+    gtagUpdateGranted(); loadGtag(); loadEvents(); loadFactors(); startBeacon(); gtagPageView();
   }
   // The choice is the one testifysec.com records: runtime.mjs writes
   // ts_measurement and fires testify:measurement-choice when the visitor picks.

@@ -238,13 +238,13 @@ test('a grant on the page loads the tags once', () => {
   const p = pageScript();
   p.choose(true);
   p.choose(true);
-  assert.deepEqual(p.loaded, ['https://www.googletagmanager.com/gtag/js?id=AW-1', '/t/f.js']);
+  assert.deepEqual(p.loaded, ['https://www.googletagmanager.com/gtag/js?id=AW-1', '/js/measurement-events.js', '/t/f.js']);
   assert.deepEqual(consentUpdates(p), ['granted']);
 });
 
 test('withdrawing a grant revokes Google consent and reloads the page', () => {
   const p = pageScript({ cookie: 'ts_measurement=granted' });
-  assert.equal(p.loaded.length, 2);
+  assert.equal(p.loaded.length, 3);
   p.choose(false);
   assert.deepEqual(consentUpdates(p), ['granted', 'denied']);
   assert.equal(p.reloads(), 1);
