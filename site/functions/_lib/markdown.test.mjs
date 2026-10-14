@@ -41,6 +41,15 @@ test('every path carries agent discovery Link headers', () => {
 	assert.match(link, /<\/llms\.txt>; rel="describedby"; type="text\/plain"/);
 	assert.match(link, /<https:\/\/www\.testifysec\.com\/docs\/cilock\/>; rel="service-doc"/);
 	assert.match(link, /<\/sitemap\.xml>; rel="sitemap"/);
+	// An explicit Link in _headers replaces the preload Link Pages would
+	// generate from the page's <link rel="preload"> tags (Early Hints), so the
+	// line has to carry those too. These are the navbar and product-family
+	// logos every page preloads.
+	for (const path of ['/img/logo.svg', '/img/logo-dark.svg', '/img/product-logos/cilock.svg',
+		'/img/product-logos/pushgate.svg', '/img/product-logos/platform.svg']) {
+		assert.ok(link.includes(`<${path}>; rel="preload"; as=image`), `${path} preload`);
+	}
+	assert.equal(all.split('\n').filter((line) => /^\s+Link:/.test(line)).length, 1, 'one Link line, not two that override each other');
 });
 
 test('the homepage converts with its hero headline and without chrome', () => {
