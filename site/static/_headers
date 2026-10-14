@@ -21,6 +21,7 @@
 
 # Security headers for all paths
 /*
+  Link: </llms.txt>; rel="describedby"; type="text/plain", <https://www.testifysec.com/docs/cilock/>; rel="service-doc", </sitemap.xml>; rel="sitemap"; type="application/xml"
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
