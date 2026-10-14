@@ -284,32 +284,41 @@ func (s *ArchivistaSource) SearchStream(ctx context.Context, collectionName stri
 		// failed batch — the next search must be able to retry the run.
 		return yieldErr
 	}
+	// A download the caller's cancellation cut short came back as a skip,
+	// indistinguishable from a bad candidate. Committing the batch would mark
+	// gitoids seen that were never read, so every retry would exclude them
+	// and a cancelled search would pass for an empty one (#12837). Refuse it
+	// and commit nothing.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// A PROBE leaves the source exactly as it found it: it matched every
 	// collection for the step name, so recording them would feed the
 	// exclusion above and permanently suppress that step's legitimate
 	// evidence from every later depth (#7592).
-	if probe {
-		return nil
+	if !probe {
+		s.commitCollectionBatch(fingerprint, processedGitoids)
 	}
+	return nil
+}
 
-	// Only mark gitoids as seen after ALL were successfully processed.
-	// This prevents partial updates that break retry semantics: if a
-	// download fails mid-batch, no gitoids are excluded on the next search.
-	// They are marked in the COLLECTION set only: a predicate-type search
-	// over the same envelope is a different query and must still find it.
+// commitCollectionBatch marks a fully processed batch seen, in one critical
+// section. Only a batch where ALL candidates were processed reaches it, which
+// keeps retry semantics all-or-nothing: a failed or cancelled batch excludes
+// nothing on the next search. The gitoids go in the COLLECTION set only: a
+// predicate-type search over the same envelope is a different query and must
+// still find it. The memo follows the same rule: a batch that reached this
+// point marked every candidate seen, so its identical repeat is provably empty
+// and the query can be skipped.
+func (s *ArchivistaSource) commitCollectionBatch(fingerprint string, processedGitoids []string) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.seenCollectionGitoids = append(s.seenCollectionGitoids, processedGitoids...)
-	// The memo follows the same all-or-nothing rule: a batch that reached
-	// this point marked every candidate seen, so its identical repeat is
-	// provably empty and the query can be skipped.
 	if s.completedSearches == nil {
 		s.completedSearches = make(map[string]struct{})
 	}
 	s.completedSearches[fingerprint] = struct{}{}
-	s.mu.Unlock()
-
-	return nil
 }
 
 // searchFingerprint canonicalizes a search's inputs into an INJECTIVE
@@ -435,6 +444,10 @@ func (s *ArchivistaSource) SearchByPredicateType(ctx context.Context, predicateT
 
 		envelopes = append(envelopes, se)
 		processedGitoids = append(processedGitoids, gitoid)
+	}
+	// Same rule as SearchStream: a cancelled search marks nothing seen (#12837).
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	if !probe {

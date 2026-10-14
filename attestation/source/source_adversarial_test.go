@@ -954,7 +954,12 @@ func TestAdversarial_ArchivistaSource_ContextCancelledDuringDownload(t *testing.
 	env := makeTestEnvelope(t, "step1", map[string]string{"sha256": auditSubjectDigest})
 	envJSON, _ := json.Marshal(env)
 
-	queryHandled := make(chan struct{})
+	// The gitoid-2 handler cancels the search itself, so the cancel always
+	// lands mid-download. Cancelling once the query was written (the old
+	// shape) usually landed while the client still read the query, and
+	// reached the download path only on a fast runner (#12837).
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/query":
@@ -970,14 +975,14 @@ func TestAdversarial_ArchivistaSource_ContextCancelledDuringDownload(t *testing.
 			}
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(resp)
-			close(queryHandled) // signal that query has been served
 
 		case r.URL.Path == "/download/gitoid-1":
 			w.Header().Set("Content-Type", "application/json")
 			w.Write(envJSON)
 
 		case r.URL.Path == "/download/gitoid-2":
-			// Block indefinitely to simulate a slow download
+			// Cancel mid-download, then block until the request dies.
+			cancel()
 			<-r.Context().Done()
 		}
 	}))
@@ -985,14 +990,6 @@ func TestAdversarial_ArchivistaSource_ContextCancelledDuringDownload(t *testing.
 
 	client := archivista.New(srv.URL)
 	source := NewArchivistaSource(client)
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	// Cancel context after query is handled but during download phase
-	go func() {
-		<-queryHandled
-		cancel()
-	}()
 
 	_, err := source.Search(ctx, "step1", []string{auditSubjectDigest}, nil)
 	if err == nil {
