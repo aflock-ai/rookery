@@ -6,6 +6,14 @@ const JOURNEYS = new Set(['agent-code','platform-teams','technical-controls','pr
 const PRODUCTS = new Set(['platform','cilock','pushgate','appliance','unassigned']);
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const TOKEN = /^[a-zA-Z0-9][a-zA-Z0-9_.~-]{0,127}$/;
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+/** The header verbatim when it is one literal IPv4 or IPv6 address, else ''. */
+export function literalIP(value: string | null): string {
+ if(!value)return '';
+ if(IPV4.test(value))return value;
+ if(!/^[0-9a-fA-F:.]{2,45}$/.test(value)||!value.includes(':'))return '';
+ try{new URL(`http://[${value}]/`);return value}catch{return ''}
+}
 async function capped(response: Request | Response, limit: number): Promise<string> {
  const reader=response.body?.getReader();if(!reader)return '';
  const parts:Uint8Array[]=[];let length=0;
@@ -28,6 +36,11 @@ export async function journeyRelay(request:Request, env:JourneyEnv, property:str
  if(!Number.isFinite(occurred)||occurred>Date.now()+300000||occurred<Date.now()-86400000)return reply(400);
  const wire:Record<string,unknown>={schema:input.schema,event_id:input.event_id,journey_id:input.journey_id,property,type:input.type,journey:input.journey,product:input.product,path:input.path,occurred_at:input.occurred_at,consent_version:1};
  for(const key of ['first_campaign','last_campaign','utm_source','utm_medium','utm_content']){const value=input[key];if(value!==''&&value!==undefined&&(typeof value!=='string'||!TOKEN.test(value)))return reply(400);wire[key]=value||'';}
+ // The visitor's address as Cloudflare's edge saw it, inside the signed body so
+ // salespot can tell internal traffic (it never stores it). Only CF-Connecting-IP:
+ // never X-Forwarded-For, X-Real-IP, True-Client-IP or the browser's JSON, which
+ // the explicit field list above already drops. Absent or not one literal: no key.
+ const clientIP=literalIP(request.headers.get('cf-connecting-ip'));if(clientIP)wire.client_ip=clientIP;
  const body=JSON.stringify(wire),ts=Math.floor(Date.now()/1000),encoder=new TextEncoder();
  const key=await crypto.subtle.importKey('raw',encoder.encode(env.SALESPOT_JOURNEY_HMAC_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);
  const signature=[...new Uint8Array(await crypto.subtle.sign('HMAC',key,encoder.encode(`${ts}.${body}`)))].map(x=>x.toString(16).padStart(2,'0')).join('');
