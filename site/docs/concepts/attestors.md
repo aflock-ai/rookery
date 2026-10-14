@@ -25,18 +25,18 @@ This ordering is what makes evidence cohesive: materials are captured before the
 
 ## Attestors in the `cilock` binary
 
-The `cilock` binary registers **30+ attestors** by default. The exact set depends on the binary version; run `cilock attestors list` to see what's compiled into yours, or browse the [attestor catalog](../reference/attestor-catalog) for predicate types and lifecycle phases. They cover four broad categories — every attestor name below links to its dedicated reference page:
+The `cilock` binary registers **30+ attestors** by default. The exact set depends on the binary version; run `cilock attestors list` to see what's compiled into yours, or browse the [attestor catalog](../reference/attestor-catalog.md) for predicate types and lifecycle phases. They cover four broad categories — every attestor name below links to its dedicated reference page:
 
-- **Source & build context:** [`git`](../attestors/git), [`command-run`](../attestors/command-run), [`material`](../attestors/material), [`product`](../attestors/product), [`environment`](../attestors/environment), [`configuration`](../attestors/configuration), [`link`](../attestors/link), [`lockfiles`](../attestors/lockfiles)
-- **CI platform identity:** [`github-action`](../attestors/github-action), [`github`](../attestors/github), [`githubwebhook`](../attestors/githubwebhook), [`gitlab`](../attestors/gitlab), [`jenkins`](../attestors/jenkins), [`jwt`](../attestors/jwt)
-- **Cloud identity & infrastructure:** [`aws`](../attestors/aws), [`aws-codebuild`](../attestors/aws-codebuild), [`gcp-iit`](../attestors/gcp-iit), [`docker`](../attestors/docker), [`oci`](../attestors/oci), [`k8smanifest`](../attestors/k8smanifest)
-- **Security & compliance evidence:** [`sbom`](../attestors/sbom), [`sarif`](../attestors/sarif), [`slsa`](../attestors/slsa), [`secretscan`](../attestors/secretscan), [`vex`](../attestors/vex), [`omnitrail`](../attestors/omnitrail), [`system-packages`](../attestors/system-packages), [`policyverify`](../attestors/policyverify), [`maven`](../attestors/maven)
+- **Source & build context:** [`git`](../attestors/git.mdx), [`command-run`](../attestors/command-run.mdx), [`material`](../attestors/material.mdx), [`product`](../attestors/product.mdx), [`environment`](../attestors/environment.mdx), [`configuration`](../attestors/configuration.mdx), [`link`](../attestors/link.mdx), [`lockfiles`](../attestors/lockfiles.mdx)
+- **CI platform identity:** [`github-action`](../attestors/github-action.mdx), [`github`](../attestors/github.mdx), [`githubwebhook`](../attestors/githubwebhook.mdx), [`gitlab`](../attestors/gitlab.mdx), [`jenkins`](../attestors/jenkins.mdx), [`jwt`](../attestors/jwt.mdx)
+- **Cloud identity & infrastructure:** [`aws`](../attestors/aws.mdx), [`aws-codebuild`](../attestors/aws-codebuild.mdx), [`gcp-iit`](../attestors/gcp-iit.mdx), [`docker`](../attestors/docker.mdx), [`oci`](../attestors/oci.mdx), [`k8smanifest`](../attestors/k8smanifest.mdx)
+- **Security & compliance evidence:** [`sbom`](../attestors/sbom.mdx), [`sarif`](../attestors/sarif.mdx), [`slsa`](../attestors/slsa.mdx), [`secretscan`](../attestors/secretscan.mdx), [`vex`](../attestors/vex.mdx), [`omnitrail`](../attestors/omnitrail.mdx), [`system-packages`](../attestors/system-packages.mdx), [`policyverify`](../attestors/policyverify.mdx), [`maven`](../attestors/maven.mdx)
 
-The `Name()` value (what you pass via `--attestations`) uses hyphens (`command-run`, `github-action`, `aws`) even when the Go package directory uses concatenated form (`commandrun/`, `githubaction/`, `aws-iid/`). The [attestor catalog](../reference/attestor-catalog#naming-gotchas) lists the package-vs-Name() mapping.
+The `Name()` value (what you pass via `--attestations`) uses hyphens (`command-run`, `github-action`, `aws`) even when the Go package directory uses concatenated form (`commandrun/`, `githubaction/`, `aws-iid/`). The [attestor catalog](../reference/attestor-catalog.md#naming-gotchas) lists the package-vs-Name() mapping.
 
-Per-attestor field schemas, flags, and gotchas are documented on each attestor's individual page (linked above) — those are the source-of-truth pages, generated from the actual Go struct definitions. The [attestor catalog](../reference/attestor-catalog) is the comparative overview.
+Per-attestor field schemas, flags, and gotchas are documented on each attestor's individual page (linked above) — those are the source-of-truth pages, generated from the actual Go struct definitions. The [attestor catalog](../reference/attestor-catalog.md) is the comparative overview.
 
-The wider [rookery](../ecosystem/rookery) monorepo contains additional attestors that aren't enabled in the default `cilock` binary but can be included via a builder opt-in (see [Build from source](../guides/build-a-custom-cilock)): [`sinkhole-flows`](../attestors/sinkhole-flows) and [`vsa`](../attestors/vsa).
+The wider [rookery](../ecosystem/rookery.md) monorepo contains additional attestors that aren't enabled in the default `cilock` binary but can be included via a builder opt-in (see [Build from source](../guides/build-a-custom-cilock.md)): [`sinkhole-flows`](../attestors/sinkhole-flows.md) and [`vsa`](../attestors/vsa.md).
 
 ## What to capture
 
@@ -59,7 +59,7 @@ Once the foundation is stable, add:
 - SBOM generation (`sbom`)
 - SARIF or security scan results (`sarif`)
 - Container or OCI metadata (`oci`, `docker`)
-- Timestamping (configured via signer, see [timestamping](./timestamping))
+- Timestamping (configured via signer, see [timestamping](./timestamping.md))
 
 ### When maturity grows
 
@@ -78,7 +78,7 @@ Attestations are only as secure as the data that feeds them. Where possible, att
 
 ## `secretscan` attestor
 
-The `secretscan` attestor is a `PostProductRunType` attestor that runs [Gitleaks](https://github.com/gitleaks/gitleaks) pattern detection over product files, prior attestations (which include stdout/stderr captured by `command-run`), and the values of sensitive environment variables. Because it runs post-product, it covers everything that finished before it but does not scan concurrent post-product attestors. It is one of the three layers in CI/lock's [defense model](./trust-model#the-three-layer-defense).
+The `secretscan` attestor is a `PostProductRunType` attestor that runs [Gitleaks](https://github.com/gitleaks/gitleaks) pattern detection over product files, prior attestations (which include stdout/stderr captured by `command-run`), and the values of sensitive environment variables. Because it runs post-product, it covers everything that finished before it but does not scan concurrent post-product attestors. It is one of the three layers in CI/lock's [defense model](./trust-model.md#the-three-layer-defense).
 
 ### Recursive multi-layer decoding
 
@@ -121,7 +121,7 @@ cilock run --step build \
 
 ## Process tracing (`--trace`)
 
-Process tracing is the third layer of CI/lock's defense model. On Linux, it intercepts syscalls during the wrapped command's execution and records every file each process opens, plus suspicious syscalls (`ptrace`, `memfd_create`, `mount`, `clone`). The tracer backend is **eBPF where the kernel supports it, falling back to ptrace+seccomp otherwise** (see [How CI/lock captures files](./capture-modes) for backend selection).
+Process tracing is the third layer of CI/lock's defense model. On Linux, it intercepts syscalls during the wrapped command's execution and records every file each process opens, plus suspicious syscalls (`ptrace`, `memfd_create`, `mount`, `clone`). The tracer backend is **eBPF where the kernel supports it, falling back to ptrace+seccomp otherwise** (see [How CI/lock captures files](./capture-modes.md) for backend selection).
 
 ### How it works
 
@@ -185,4 +185,4 @@ cilock run --step build --trace \
 
 ## Custom attestors
 
-When the built-in set doesn't cover what you need, you can write your own. See [Add a custom attestor](../guides/add-a-custom-attestor).
+When the built-in set doesn't cover what you need, you can write your own. See [Add a custom attestor](../guides/add-a-custom-attestor.md).

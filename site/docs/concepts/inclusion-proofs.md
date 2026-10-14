@@ -71,7 +71,7 @@ The proof length is 3 = `⌈log₂(7)⌉`. The RFC includes hex-encoded test vec
 
 This is the trap. An inclusion proof in isolation says "given this root, this leaf hash is at this index." It does not say the root is genuine. An attacker can build an entirely separate Merkle tree containing whatever leaf they want and emit a valid-looking proof. The verifier still has to be sure the *root* came from the right place.
 
-In CI/lock, the root comes from a product attestation — a signed in-toto Statement whose single subject is `tree:products` with the Merkle root as its digest. Since v0.3 [product/material attestations inline their leaves by default](../attestors/product), the verifier reads the leaf set straight from that one signed attestation: it matches the artifact's digest to a leaf and folds it through the inline tree to the signed root — no separate inclusion-proof attestation needed. A standalone inclusion-proof attestation is the *selective-disclosure* form (or for builds that suppressed inline leaves); when one is used, the verifier's contract is:
+In CI/lock, the root comes from a product attestation — a signed in-toto Statement whose single subject is `tree:products` with the Merkle root as its digest. Since v0.3 [product/material attestations inline their leaves by default](../attestors/product.mdx), the verifier reads the leaf set straight from that one signed attestation: it matches the artifact's digest to a leaf and folds it through the inline tree to the signed root — no separate inclusion-proof attestation needed. A standalone inclusion-proof attestation is the *selective-disclosure* form (or for builds that suppressed inline leaves); when one is used, the verifier's contract is:
 
 1. Verify the DSSE signature on the product attestation. Reject if the signer is not a trusted functionary per the policy.
 2. Verify the DSSE signature on the inclusion-proof attestation. Same trust check.
@@ -91,7 +91,7 @@ CI/lock product/material trees are per-build snapshots, not append-only logs, so
 
 The [draft-ietf-cose-merkle-tree-proofs-18](https://datatracker.ietf.org/doc/html/draft-ietf-cose-merkle-tree-proofs-18) spec defines a CBOR wire format for RFC 9162 inclusion proofs, with `alg = 1` reserved for `RFC9162_SHA256`. CI/lock's inclusion-proof predicate uses the same underlying hash construction, so the bytes that CI/lock signs are convertible to the SCITT CBOR encoding without re-hashing. The [draft-ietf-scitt-architecture-22](https://datatracker.ietf.org/doc/html/draft-ietf-scitt-architecture) spec wraps such proofs into "receipts" issued by a transparency service.
 
-CI/lock does not ship SCITT receipts today. We are bytewise compatible with the underlying primitives so a future SCITT bridge is a wire-format translation rather than a re-hash. See [SCITT relationship](./scitt-relationship) for the full forward-look.
+CI/lock does not ship SCITT receipts today. We are bytewise compatible with the underlying primitives so a future SCITT bridge is a wire-format translation rather than a re-hash. See [SCITT relationship](./scitt-relationship.md) for the full forward-look.
 
 ## References
 

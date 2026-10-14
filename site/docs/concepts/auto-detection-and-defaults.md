@@ -35,7 +35,7 @@ So a bare `cilock run -- go build ./...` already yields environment + git + comm
 
 The rule in one sentence: **detection runs by default only when you don't pass `-a`; passing `-a` means "this exact set" unless you also say `--workload auto`.** This is so `cilock run -a sarif -- …` means what you wrote, while the zero-config path stays smart.
 
-Detection rules live in the catalog (`detector.yaml` per tool), so the set of things CI/lock can auto-attach is exactly what [`cilock tools list`](../tools) shows. See [the detector catalog](../tools) for every rule, and [step categories](./step-categories) for how a detected tool also infers `--step`.
+Detection rules live in the catalog (`detector.yaml` per tool), so the set of things CI/lock can auto-attach is exactly what [`cilock tools list`](../tools/index.md) shows. See [the detector catalog](../tools/index.md) for every rule, and [step categories](./step-categories.md) for how a detected tool also infers `--step`.
 
 ## `--validate-only`: dry-run the plan
 
@@ -49,7 +49,7 @@ It performs the pre-flight workload + tool-availability checks, prints the plann
 
 ## See also
 
-- [How CI/lock captures files](./capture-modes) — walk vs trace vs fanotify (separate from *which* attestors run)
-- [Step categories](./step-categories) — the lexicon and `--step` inference
-- [Tools / detector catalog](../tools) — every auto-detection rule
-- [CLI reference](../reference/cli) — `--workload`, `--validate-only`, `--no-default-attestor`
+- [How CI/lock captures files](./capture-modes.md) — walk vs trace vs fanotify (separate from *which* attestors run)
+- [Step categories](./step-categories.md) — the lexicon and `--step` inference
+- [Tools / detector catalog](../tools/index.md) — every auto-detection rule
+- [CLI reference](../reference/cli.md) — `--workload`, `--validate-only`, `--no-default-attestor`

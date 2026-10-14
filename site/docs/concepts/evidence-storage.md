@@ -24,7 +24,7 @@ A single `cilock` run can use both built-in sinks at once, file output for the C
 
 [Archivista](https://github.com/in-toto/archivista) is a searchable evidence store for signed attestations. Think of it as a queryable database for build provenance, instead of grep-ing CI logs to answer "did the SBOM step actually run for release v1.4.7?", you query Archivista by subject digest or workflow run and get the structured envelope back. It scales well past what workflow-artifact storage can handle, and verifiers (release gates, admission controllers, audit jobs) can fetch from it directly.
 
-For setup, see [Store attestations in Archivista](../guides/store-attestations-in-archivista). For broader ecosystem context, see [ecosystem → Archivista](../ecosystem/archivista).
+For setup, see [Store attestations in Archivista](../guides/store-attestations-in-archivista.md). For broader ecosystem context, see [ecosystem → Archivista](../ecosystem/archivista.md).
 
 ## Picking a sink
 

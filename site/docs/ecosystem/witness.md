@@ -30,12 +30,12 @@ From the witness project itself:
 - Keyless signing with Sigstore (Fulcio) and SPIFFE/SPIRE.
 - RFC 3161 timestamp authority support.
 - Process tracing and process tampering prevention (experimental).
-- Attestation storage with [Archivista](./archivista).
+- Attestation storage with [Archivista](./archivista.md).
 - Integrations with GitLab, GitHub, AWS, and GCP.
 
 ## How CI/lock relates
 
-CI/lock is built on the same attestation core that powers witness, both live in the [rookery](./rookery) monorepo and share the `attestation/` library plus the full set of attestor and signer plugins.
+CI/lock is built on the same attestation core that powers witness, both live in the [rookery](./rookery.md) monorepo and share the `attestation/` library plus the full set of attestor and signer plugins.
 
 What CI/lock adds:
 
@@ -59,7 +59,7 @@ If you're coming from witness:
 - The CLI surface (`run`, `sign`, `verify`) maps directly.
 - Attestation envelopes you produced with witness will verify under CI/lock without modification.
 - Policies signed under witness, the DSSE payload type is `https://witness.testifysec.com/policy/v0.1`, work with CI/lock.
-- The full attestor set is the same; CI/lock's binary registers a CI-focused subset by default. If you depended on an attestor not in CI/lock's default list (e.g. `inspec`, `kube-bench`, `nessus`, `oscap`, `prowler`, `vsa`), build a custom binary using the [rookery builder](./rookery).
+- The full attestor set is the same; CI/lock's binary registers a CI-focused subset by default. If you depended on an attestor not in CI/lock's default list (e.g. `inspec`, `kube-bench`, `nessus`, `oscap`, `prowler`, `vsa`), build a custom binary using the [rookery builder](./rookery.md).
 
 ## Upstream
 

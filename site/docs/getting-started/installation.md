@@ -30,7 +30,7 @@ brew upgrade cilock
 
 Covers macOS (Intel + Apple Silicon) and Linux (x86_64 + arm64); Homebrew pins each download by SHA-256, and the tap formula is auto-bumped by the release pipeline.
 
-For cryptographic provenance verification of the binary, see [Verify the `cilock` binary](./verify-the-cilock-binary).
+For cryptographic provenance verification of the binary, see [Verify the `cilock` binary](./verify-the-cilock-binary.md).
 
 ## 2. Prebuilt binary
 
@@ -44,10 +44,10 @@ Binaries are distributed from **[cilock.dev](https://cilock.dev)** — every dow
 
 The Windows build has no `omnitrail` attestor (it is not supported on Windows) and no `--trace` backend.
 
-Every binary is covered by the signed `build` and `source-git` attestations published beside it. OS code signing differs by platform. Linux binaries also carry a keyless Sigstore signature (`.cosign.bundle`). The macOS binaries are not signed with an Apple Developer ID or notarized, and the Windows binary has no Authenticode signature; [Verify the `cilock` binary](./verify-the-cilock-binary#macos-and-windows-binaries-are-not-os-signed) shows how to check them.
+Every binary is covered by the signed `build` and `source-git` attestations published beside it. OS code signing differs by platform. Linux binaries also carry a keyless Sigstore signature (`.cosign.bundle`). The macOS binaries are not signed with an Apple Developer ID or notarized, and the Windows binary has no Authenticode signature; [Verify the `cilock` binary](./verify-the-cilock-binary.md#macos-and-windows-binaries-are-not-os-signed) shows how to check them.
 
 :::info Default binary signer set
-The prebuilt `cilock` binary includes **`file`**, **`fulcio`** (keyless) and **`piv`**. That's it for the default release: three signers, for a private key file you own, a keyless ephemeral identity certificate issued by the **TestifySec platform's Fulcio** from your CI's OIDC token, or a key held on a PIV smart card such as a YubiKey. The cloud-broker signers (`kms/aws`, `kms/gcp`, `kms/azure`, `spiffe`, `vault`, `vault-transit`) and the test-only `debug-signer` are **not** in the default — they're opt-in via [`rookery-builder`](../guides/build-a-custom-cilock).
+The prebuilt `cilock` binary includes **`file`**, **`fulcio`** (keyless) and **`piv`**. That's it for the default release: three signers, for a private key file you own, a keyless ephemeral identity certificate issued by the **TestifySec platform's Fulcio** from your CI's OIDC token, or a key held on a PIV smart card such as a YubiKey. The cloud-broker signers (`kms/aws`, `kms/gcp`, `kms/azure`, `spiffe`, `vault`, `vault-transit`) and the test-only `debug-signer` are **not** in the default — they're opt-in via [`rookery-builder`](../guides/build-a-custom-cilock.md).
 
 This is deliberate. The release binary is the one users verify; shipping debug helpers or cloud-broker clients in it would mean more code to trust and more code to verify, for use cases the default user doesn't need. Same CI/lock, smaller attack surface. The default binary ships every attestor except `sinkhole-flows` and `vsa`, which are builder opt-in.
 :::
@@ -130,10 +130,10 @@ Windows ships as a `.zip` holding `cilock.exe`, and the install script does not 
 
 The recipe is one block, so the first failure stops all of it. A pasted line-by-line recipe would carry on past a failed checksum, and `Expand-Archive` does not overwrite a `cilock.exe` that is already there. If a `cilock-4.6.2` directory is left from an earlier run, the recipe refuses to reuse it; delete it and run the recipe again.
 
-`cilock.exe` has no Authenticode signature. Path 2 of [Verify the `cilock` binary](./verify-the-cilock-binary#macos-and-windows-binaries-are-not-os-signed) checks its provenance.
+`cilock.exe` has no Authenticode signature. Path 2 of [Verify the `cilock` binary](./verify-the-cilock-binary.md#macos-and-windows-binaries-are-not-os-signed) checks its provenance.
 :::
 
-The SHA-256 check proves the bytes match the published checksums. To **cryptographically verify** the binary against the TestifySec platform signing identity — flagless `cilock verify` against the signed release policy + the per-platform attestation — see [Verify the `cilock` binary](./verify-the-cilock-binary).
+The SHA-256 check proves the bytes match the published checksums. To **cryptographically verify** the binary against the TestifySec platform signing identity — flagless `cilock verify` against the signed release policy + the per-platform attestation — see [Verify the `cilock` binary](./verify-the-cilock-binary.md).
 
 ## 3. GitHub Action
 
@@ -160,7 +160,7 @@ steps:
 
 **Dogfood pattern:** CI/lock's own release pipeline uses this Action twice per platform — once to attest `go mod vendor` (step name `vendor-cilock-deps`), once to attest `go build -mod=vendor` (step name `release-build`). The policy declares `release-build.artifactsFrom = ["vendor-cilock-deps"]`, so the build's materials are checked digest-for-digest against the vendor's products. You can apply the same source→vendor→build chain pattern to your own releases — see [`.github/workflows/release.yml`](https://github.com/aflock-ai/rookery/blob/main/.github/workflows/release.yml) for the canonical example.
 
-For a real five-step pipeline (lint, SAST, test, build+SBOM, docker build), see [`testifysec/dropbox-clone/.github/workflows/cilock-action-oidc.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/cilock-action-oidc.yaml). See the [GitHub Action reference](../reference/github-action) for the full input list.
+For a real five-step pipeline (lint, SAST, test, build+SBOM, docker build), see [`testifysec/dropbox-clone/.github/workflows/cilock-action-oidc.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/cilock-action-oidc.yaml). See the [GitHub Action reference](../reference/github-action.md) for the full input list.
 
 ## 4. GitLab CI template
 
@@ -177,7 +177,7 @@ build:
     CILOCK_COMMAND: "go build -o myapp ./cmd/myapp"
 ```
 
-See the [GitLab component reference](../reference/gitlab-component) for the full variable list.
+See the [GitLab component reference](../reference/gitlab-component.md) for the full variable list.
 
 <span id="4-build-from-source" />
 <span id="5-build-from-source" />
@@ -186,7 +186,7 @@ See the [GitLab component reference](../reference/gitlab-component) for the full
 
 ## 5. Build from source
 
-The `cilock` binary lives in the [rookery monorepo](../ecosystem/rookery) at `cilock/cmd/cilock/main.go`. You'll need [Go 1.26+](https://go.dev/dl/).
+The `cilock` binary lives in the [rookery monorepo](../ecosystem/rookery.md) at `cilock/cmd/cilock/main.go`. You'll need [Go 1.26+](https://go.dev/dl/).
 
 ```bash
 git clone https://github.com/aflock-ai/rookery
@@ -197,7 +197,7 @@ GOWORK=off CGO_ENABLED=0 go build -trimpath -o cilock ./cmd/cilock/
 
 `GOWORK=off` is required because the default Go workspace is set up for monorepo development; `CGO_ENABLED=0` produces a static binary matching the released artifacts.
 
-This rebuilds the **default** binary (the `file`, `fulcio` and `piv` signers and the default attestor set). To compose a binary with a different plugin set, use the [`rookery-builder`](../guides/build-a-custom-cilock) — it generates a real CI/lock with whatever attestors and signers you specify. The release pipeline (`.github/workflows/release.yml`) is the canonical template for a full multi-arch signed release build.
+This rebuilds the **default** binary (the `file`, `fulcio` and `piv` signers and the default attestor set). To compose a binary with a different plugin set, use the [`rookery-builder`](../guides/build-a-custom-cilock.md) — it generates a real CI/lock with whatever attestors and signers you specify. The release pipeline (`.github/workflows/release.yml`) is the canonical template for a full multi-arch signed release build.
 
 ## Verifying your install
 
@@ -208,4 +208,4 @@ cilock version
 cilock attestors list
 ```
 
-The `attestors list` output shows every attestor compiled into the binary, plus markers for which are always-run (`material`, `product`, `command-run`) and which are enabled by default. See [Getting Started](./first-attestation) to actually run it.
+The `attestors list` output shows every attestor compiled into the binary, plus markers for which are always-run (`material`, `product`, `command-run`) and which are enabled by default. See [Getting Started](./first-attestation.md) to actually run it.

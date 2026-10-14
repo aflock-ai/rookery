@@ -7,7 +7,7 @@ sidebar_position: 5
 
 The fastest path from a vanilla GitHub Actions workflow to signed evidence. This page shows one copy-pasteable workflow that produces a signed attestation around a single build step, then points to the dropbox-clone reference for the fuller multi-step pattern.
 
-If you want the local equivalent first (build, sign, write a policy, verify, all on your laptop), see [Getting Started](./first-attestation).
+If you want the local equivalent first (build, sign, write a policy, verify, all on your laptop), see [Getting Started](./first-attestation.md).
 
 ## Prerequisites
 
@@ -70,7 +70,7 @@ On each run, cilock-action wraps `go build` and records:
 | `git` (default) | commit SHA, tree hash, branch, snapshot of `git status`. |
 | `github` (default) | GitHub Actions runner context: workflow ref, run id, event, actor, repo. |
 
-The envelope is signed with a Sigstore Fulcio certificate issued from the workflow's GitHub OIDC token. With the above config it's written to `build.attestation.json` and uploaded as a workflow artifact named `build-attestation`, you can download it from the Actions run and inspect locally with the same `jq` commands from [Getting Started](./first-attestation#3-view-the-attestation).
+The envelope is signed with a Sigstore Fulcio certificate issued from the workflow's GitHub OIDC token. With the above config it's written to `build.attestation.json` and uploaded as a workflow artifact named `build-attestation`, you can download it from the Actions run and inspect locally with the same `jq` commands from [Getting Started](./first-attestation.md#3-view-the-attestation).
 
 By default, the cert chains to the **TestifySec Platform Fulcio CA** because the action's `platform-url` default is `https://platform.testifysec.com`, that's the Fulcio that issues the cert. Verifying its identity:
 
@@ -106,7 +106,7 @@ The resulting cert's `Issuer` becomes `O=sigstore.dev, CN=sigstore-intermediate`
 
 ## Adding security attestors
 
-To match the SHA-pinning + content-detection + behavioral-detection story from the [intro](../intro), add `secretscan` (content), `sbom` (provenance), or `sarif` (SAST output) per step:
+To match the SHA-pinning + content-detection + behavioral-detection story from the [intro](../intro.md), add `secretscan` (content), `sbom` (provenance), or `sarif` (SAST output) per step:
 
 ```yaml
 - uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
@@ -127,7 +127,7 @@ To match the SHA-pinning + content-detection + behavioral-detection story from t
     outfile: build.attestation.json
 ```
 
-The `attestations` input accepts a **space-separated list** (the action splits before passing to the `cilock` CLI). The direct CLI uses `-a name -a name2` or `-a name1,name2`, see [Getting Started](./first-attestation#what-gets-recorded).
+The `attestations` input accepts a **space-separated list** (the action splits before passing to the `cilock` CLI). The direct CLI uses `-a name -a name2` or `-a name1,name2`, see [Getting Started](./first-attestation.md#what-gets-recorded).
 
 ## Multi-step pipeline
 
@@ -137,12 +137,12 @@ For a real five-step pipeline (lint, SAST, test, build+SBOM, docker build), the 
 
 This page only **produces** evidence. Turning that evidence into a deploy gate (verify against a signed policy before publishing) is one more step. See:
 
-- [Getting Started](./first-attestation) for the local sign + verify loop with `cilock verify`.
-- [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks) for the OPA Rego policy pattern that catches the Trivy and LiteLLM playbooks.
-- [Verify in a release gate](../guides/verify-in-a-release-gate) for the CI gate pattern.
+- [Getting Started](./first-attestation.md) for the local sign + verify loop with `cilock verify`.
+- [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks.md) for the OPA Rego policy pattern that catches the Trivy and LiteLLM playbooks.
+- [Verify in a release gate](../guides/verify-in-a-release-gate.md) for the CI gate pattern.
 
 ## Where to go next
 
-- Full platform walkthroughs: [GitHub Actions end-to-end](../tutorials/github-actions-pipeline) and [GitLab CI end-to-end](../tutorials/gitlab-ci-pipeline).
-- Pick a signer: [Choose a signer](../guides/choose-a-signer).
-- Browse all cilock-action inputs: [GitHub Action reference](../reference/github-action).
+- Full platform walkthroughs: [GitHub Actions end-to-end](../tutorials/github-actions-pipeline.md) and [GitLab CI end-to-end](../tutorials/gitlab-ci-pipeline.md).
+- Pick a signer: [Choose a signer](../guides/choose-a-signer.md).
+- Browse all cilock-action inputs: [GitHub Action reference](../reference/github-action.md).

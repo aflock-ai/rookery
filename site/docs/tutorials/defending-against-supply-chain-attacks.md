@@ -58,7 +58,7 @@ This is the actual policy used in [`attestor-compliance-examples/43-trivy-attack
 
 The cleanest defense against the trivy-action compromise isn't to "pin trivy-action better", it's to stop using trivy-action and wrap the trivy CLI itself with `cilock run`. This is exactly what trivy-action does internally, but with full attestation capture and no third-party action in the critical path.
 
-**Prerequisites:** `cilock` on the runner ([Installation](../getting-started/installation)), a job with `permissions: { id-token: write, contents: read }`, and a repository connected to your TestifySec Platform tenant. With no signer flags, CI/lock signs keyless against the TestifySec Platform Fulcio with the job's GitHub OIDC token, timestamps against the platform TSA, and uploads the evidence to the platform under the job's own identity. If the platform refuses the upload, the run fails with the evidence kept on disk. To keep the evidence only as a file, add `--enable-archivista=false`.
+**Prerequisites:** `cilock` on the runner ([Installation](../getting-started/installation.md)), a job with `permissions: { id-token: write, contents: read }`, and a repository connected to your TestifySec Platform tenant. With no signer flags, CI/lock signs keyless against the TestifySec Platform Fulcio with the job's GitHub OIDC token, timestamps against the platform TSA, and uploads the evidence to the platform under the job's own identity. If the platform refuses the upload, the run fails with the evidence kept on disk. To keep the evidence only as a file, add `--enable-archivista=false`.
 
 ```yaml
 - name: Build image to scan
@@ -110,7 +110,7 @@ import base64; exec(base64.b64decode(base64.b64decode(
 
 A grep for `AWS_ACCESS_KEY` against the `.pth` file finds nothing. A grep against the first base64 decode also finds nothing, the inner content is *also* base64. The credential patterns only become visible at depth 2.
 
-CI/lock's [`secretscan`](../concepts/attestors#secretscan-attestor) attestor recursively decodes through encoded content (default 3 layers, configurable via `--attestor-secretscan-max-decode-layers`) and runs Gitleaks pattern matching at every depth:
+CI/lock's [`secretscan`](../concepts/attestors.md#secretscan-attestor) attestor recursively decodes through encoded content (default 3 layers, configurable via `--attestor-secretscan-max-decode-layers`) and runs Gitleaks pattern matching at every depth:
 
 ```go
 // rookery/plugins/attestors/secretscan/scanner.go
@@ -230,7 +230,7 @@ This is **not audit logging**. It's cryptographic proof of what ran, when it ran
 
 ## What this doesn't cover
 
-CI/lock is detection-and-policy, not real-time prevention. Read the [trust model](../concepts/trust-model#detection-vs-real-time-prevention) page for the honest version of what each layer can and can't catch. The headline limitations:
+CI/lock is detection-and-policy, not real-time prevention. Read the [trust model](../concepts/trust-model.md#detection-vs-real-time-prevention) page for the honest version of what each layer can and can't catch. The headline limitations:
 
 - **Detection is post-execution.** Exfiltration during a step has already happened by the time policy runs. CI/lock blocks the *release* of the affected artifact and produces forensic evidence, Layer 1 is what reduces the chance of the malicious step running at all.
 - **Network egress is observed, not blocked.** `--trace` records every connection (destination IP, port, TLS SNI) as evidence and policy can fail the build on a bad destination, but CI/lock doesn't block traffic in flight — an inline egress proxy like [StepSecurity Harden-Runner](https://github.com/step-security/harden-runner) does.

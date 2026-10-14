@@ -10,7 +10,7 @@ Every `cilock` run records a **step** — the kind of supply-chain activity the 
 
 ## You usually don't pass `--step`
 
-When you omit `--step`, CI/lock **infers it** from the wrapped command via the same catalog detectors that drive [auto-detection](./auto-detection-and-defaults). `cilock run -- go build ./...` infers `--step=build`; `cilock run -- trivy fs .` infers `vulnerability-scan`. Inference uses **command-intent matches only** (argv predicates) — it ignores ambient signals like a `.git/` directory, so the step reflects what you *ran*, not what happens to be on disk.
+When you omit `--step`, CI/lock **infers it** from the wrapped command via the same catalog detectors that drive [auto-detection](./auto-detection-and-defaults.md). `cilock run -- go build ./...` infers `--step=build`; `cilock run -- trivy fs .` infers `vulnerability-scan`. Inference uses **command-intent matches only** (argv predicates) — it ignores ambient signals like a `.git/` directory, so the step reflects what you *ran*, not what happens to be on disk.
 
 Two failure modes are reported with stable, machine-readable codes (human text + JSON via `--diagnose`):
 
@@ -46,6 +46,6 @@ A free-text step field fragments into `build`, `Build`, `go-build`, `compile`, �
 
 ## See also
 
-- [Auto-detection and defaults](./auto-detection-and-defaults) — the same detectors choose attestors
-- [Tools / detector catalog](../tools) — each tool's category
-- [Policy verification](./policy-verification) — gating on `step`
+- [Auto-detection and defaults](./auto-detection-and-defaults.md) — the same detectors choose attestors
+- [Tools / detector catalog](../tools/index.md) — each tool's category
+- [Policy verification](./policy-verification.md) — gating on `step`

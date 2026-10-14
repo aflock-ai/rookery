@@ -29,7 +29,7 @@ Both attestors parse whatever matching file is in the step's products. Neither o
 
 So a report counts as **observed scanner execution** only when the scanner itself is the command CI/lock wrapped in that step, and your policy checks that step's `command-run` argv. A report produced elsewhere and copied into a step is an **imported report**: the evidence shows it was present and well-formed when it was collected, nothing more. If you need execution provenance for an imported report, require independently verifiable provenance from the system that produced it (its own signed attestation), not just the copy.
 
-The snippets below show only the inputs that matter for each pattern. In a real workflow, also set `platform-url` to your administrator-approved origin on every step, as the [GitHub Actions tutorial](./github-actions-pipeline) does. Without it, cilock-action signs and uploads to the hosted platform by default.
+The snippets below show only the inputs that matter for each pattern. In a real workflow, also set `platform-url` to your administrator-approved origin on every step, as the [GitHub Actions tutorial](./github-actions-pipeline.md) does. Without it, cilock-action signs and uploads to the hosted platform by default.
 
 ## Pattern 1: SBOM from a Go build with syft
 
@@ -77,7 +77,7 @@ Same shape, different attestor. The trick is letting the SAST tool fail without 
     cilock-args: --attestor-product-include-glob "*.sarif"
 ```
 
-The `-no-fail` flag tells gosec to return 0 even when it finds issues — without it, CI/lock's `command-run/v0.2` attestor records a failed step and downstream attestors skip. The SARIF still carries the findings; the policy gate is the Rego over the captured SARIF, not the tool's exit code. (See [tools/gosec](../tools/gosec) for the full per-tool walkthrough.)
+The `-no-fail` flag tells gosec to return 0 even when it finds issues — without it, CI/lock's `command-run/v0.2` attestor records a failed step and downstream attestors skip. The SARIF still carries the findings; the policy gate is the Rego over the captured SARIF, not the tool's exit code. (See [tools/gosec](../tools/gosec.mdx) for the full per-tool walkthrough.)
 
 Adapting for other SAST tools — each has a comparable "don't fail on findings" flag so CI/lock's argv stays clean:
 
@@ -199,4 +199,4 @@ Embed the base64-encoded module under `regopolicies` for the `sarif` attestation
 
 - [SBOM attestor schema upstream](https://github.com/in-toto/witness/blob/main/docs/attestors/sbom.md)
 - [SARIF attestor schema upstream](https://github.com/in-toto/witness/blob/main/docs/attestors/sarif.md)
-- [GitHub Actions tutorial](./github-actions-pipeline), full 5-step pipeline using these patterns
+- [GitHub Actions tutorial](./github-actions-pipeline.md), full 5-step pipeline using these patterns

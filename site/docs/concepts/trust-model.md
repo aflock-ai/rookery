@@ -38,7 +38,7 @@ CI/lock catches supply-chain attacks at three independent layers. An attacker ha
 | **2. Content detection** | `secretscan` attestor with recursive base64/hex/URL decoding (default depth 3) + Gitleaks patterns | Encoded credential exfiltration in stdout/stderr/products (LiteLLM `.pth` payload, base64 stealer scripts) |
 | **3. Behavioral detection** | `--trace` (Linux; eBPF where supported, else ptrace+seccomp) records `openedfiles` per process; OPA Rego on filesystem patterns | Covert credential harvesting that writes only to files (real TeamPCP stealer pattern) |
 
-For a full walkthrough of how each layer stops specific real-world attacks, see [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks).
+For a full walkthrough of how each layer stops specific real-world attacks, see [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks.md).
 
 ## Threats addressed
 

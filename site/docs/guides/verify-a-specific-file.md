@@ -15,7 +15,7 @@ To verify a single file you need three things:
 2. A signed policy that names the trusted functionaries (build identities) and the attestation steps the build is expected to have produced.
 3. Access to the build's attestations — either as local files, in a bundle, or via an Archivista evidence store.
 
-**The default case needs nothing extra.** Since v0.3 product/material attestations [inline their Merkle leaves](../attestors/product), the **product attestation alone** already binds your file's digest to the signed `tree:products` root. The verifier matches your digest against a leaf and confirms it against the signed root — no separate inclusion-proof envelope:
+**The default case needs nothing extra.** Since v0.3 product/material attestations [inline their Merkle leaves](../attestors/product.mdx), the **product attestation alone** already binds your file's digest to the signed `tree:products` root. The verifier matches your digest against a leaf and confirms it against the signed root — no separate inclusion-proof envelope:
 
 - A **product attestation** (`https://aflock.ai/attestations/product/v0.3`) whose subject is `tree:products` and whose predicate carries the inline `leaves`.
 
@@ -56,7 +56,7 @@ The full set of flags is available via `cilock verify --help`.
 
 ## What the verifier does, step by step
 
-The verifier walks a subject-digest BFS (see [the spine of the graph](../concepts/the-spine-of-the-graph)). For a single-file verification, the walk is:
+The verifier walks a subject-digest BFS (see [the spine of the graph](../concepts/the-spine-of-the-graph.md)). For a single-file verification, the walk is:
 
 1. **Seed.** The verifier starts with the file digest the user supplied.
 
@@ -84,7 +84,7 @@ The verifier never returns "success but with caveats." Any non-zero exit code is
 
 ## Recording the verification result
 
-`cilock verify` automatically runs its built-in `policyverify` attestor, which emits a [SLSA Verification Summary Attestation](../attestors/policyverify) (VSA) describing the verify result. Use `--vsa-outfile` to write that VSA to disk on both pass and fail — a failed VSA is still useful evidence that the gate was run.
+`cilock verify` automatically runs its built-in `policyverify` attestor, which emits a [SLSA Verification Summary Attestation](../attestors/policyverify.mdx) (VSA) describing the verify result. Use `--vsa-outfile` to write that VSA to disk on both pass and fail — a failed VSA is still useful evidence that the gate was run.
 
 ```bash
 cilock verify \
@@ -99,6 +99,6 @@ The signer flags are required if you want the VSA itself signed; without them th
 
 ## See also
 
-- [Inclusion proofs](../concepts/inclusion-proofs) — the underlying primitive
-- [The spine of the graph](../concepts/the-spine-of-the-graph) — why the BFS finds the right attestations
-- [Verify in a release gate](./verify-in-a-release-gate) — wiring this into CI
+- [Inclusion proofs](../concepts/inclusion-proofs.md) — the underlying primitive
+- [The spine of the graph](../concepts/the-spine-of-the-graph.md) — why the BFS finds the right attestations
+- [Verify in a release gate](./verify-in-a-release-gate.md) — wiring this into CI

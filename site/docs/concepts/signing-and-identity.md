@@ -14,11 +14,11 @@ The verifier's question is always:
 
 ## Signers in the `cilock` binary
 
-Ten signer providers exist as Go modules in rookery. The default prebuilt `cilock` binary ships three of them (`file`, `fulcio`, `piv`); the other seven are opt-in via [`rookery-builder`](../guides/build-a-custom-cilock).
+Ten signer providers exist as Go modules in rookery. The default prebuilt `cilock` binary ships three of them (`file`, `fulcio`, `piv`); the other seven are opt-in via [`rookery-builder`](../guides/build-a-custom-cilock.md).
 
 | Signer | Type | In default binary? | When to pick it |
 |---|---|---|---|
-| **`fulcio`** | Keyless (Sigstore) | ✅ default | The default: with no signer flags, `cilock run` signs against the TestifySec Platform's Fulcio CA and TSA as an enrolled agent, a `cilock login` session, or a CI job whose OIDC issuer the platform maps (GitHub Actions, GitLab.com, Buildkite, CircleCI; [per CI platform](../guides/choose-a-signer#keyless-signing-per-ci-platform)). Public Sigstore is a [labelled alternative](../guides/choose-a-signer#public-sigstore-alternative). |
+| **`fulcio`** | Keyless (Sigstore) | ✅ default | The default: with no signer flags, `cilock run` signs against the TestifySec Platform's Fulcio CA and TSA as an enrolled agent, a `cilock login` session, or a CI job whose OIDC issuer the platform maps (GitHub Actions, GitLab.com, Buildkite, CircleCI; [per CI platform](../guides/choose-a-signer.md#keyless-signing-per-ci-platform)). Public Sigstore is a [labelled alternative](../guides/choose-a-signer.md#public-sigstore-alternative). |
 | **`file`** | Local key file | ✅ default | Local development, CI without OIDC. Not recommended for production releases. |
 | **`piv`** | Hardware token (PIV smart card / YubiKey) | ✅ default | Signing with a key held on a PIV hardware token. |
 | **`debug-signer`** | Debug | builder opt-in | Development and integration testing. |
@@ -29,9 +29,9 @@ Ten signer providers exist as Go modules in rookery. The default prebuilt `ciloc
 | **`vault`** | HashiCorp Vault | builder opt-in | Vault-issued signing keys. |
 | **`vault-transit`** | HashiCorp Vault Transit engine | builder opt-in | Centralized signing-as-a-service via Vault Transit. |
 
-The slim default keeps the prebuilt binary's transitive dependency tree about 600 Go packages smaller. To enable a builder-opt-in signer, run `rookery-builder --preset cicd --with github.com/aflock-ai/rookery/plugins/signers/<name>` — see [Build a custom CI/lock](../guides/build-a-custom-cilock).
+The slim default keeps the prebuilt binary's transitive dependency tree about 600 Go packages smaller. To enable a builder-opt-in signer, run `rookery-builder --preset cicd --with github.com/aflock-ai/rookery/plugins/signers/<name>` — see [Build a custom CI/lock](../guides/build-a-custom-cilock.md).
 
-For the full decision tree, see [Choose a signer](../guides/choose-a-signer).
+For the full decision tree, see [Choose a signer](../guides/choose-a-signer.md).
 
 ## Keyless signing: Fulcio and SPIFFE
 
@@ -69,4 +69,4 @@ When `cilock verify` runs against a policy, it checks identity by asking:
 - Does the signer's certificate or public key match a trusted functionary for this step?
 - For X.509 functionaries: do the certificate constraints (commonname, dnsnames, emails, organizations, SPIFFE URIs, trusted roots) match?
 
-For long-term integrity, verifying a years-old signature whose certificate has long since expired, see [Timestamping](./timestamping).
+For long-term integrity, verifying a years-old signature whose certificate has long since expired, see [Timestamping](./timestamping.md).

@@ -5,7 +5,7 @@ sidebar_position: 3
 
 # Verify in a release gate
 
-This guide is the operational counterpart to the [release promotion gate tutorial](../tutorials/release-promotion-gate). The tutorial shows you a worked example. This guide covers the design decisions you'll hit when wiring it into a real production environment.
+This guide is the operational counterpart to the [release promotion gate tutorial](../tutorials/release-promotion-gate.md). The tutorial shows you a worked example. This guide covers the design decisions you'll hit when wiring it into a real production environment.
 
 ## Where to put the gate
 
@@ -41,7 +41,7 @@ Exit code 0 = pass, anything else = fail.
 Two flag traps worth knowing:
 
 - `--attestations` is comma-separated (cobra `StringSlice`), not space-separated. Multiple files on one flag must be joined with commas, or you pass `-a` repeatedly.
-- `--artifactfile bin/myapp` (or the flagless positional shorthand, `cilock verify bin/myapp`) is the right way to name the subject even when the gate runs in a different job than the build. cilock computes the file's sha256 and the verifier's inclusion-proof bridge resolves that digest against the build's signed `tree:products`/`tree:materials` Merkle root from its inlined leaves — so it matches whether the artifact reached this job as a *product* of the build step or as a *material* carried forward via `needs:`/`dependencies:`. **Do not** anchor the match on `--subjects sha1:$COMMIT` instead: sha1-commit anchoring was rejected (chosen-prefix collision, CVE-2026-22703) because an attacker can craft a second artifact that shares a trusted build's git-commit sha1 subject, so a signature vouching for the legitimate build would also validate the attacker's substitute with no key of their own. When the artifact file genuinely isn't available in the gate job, pull a `sha256:<hex>` subject out of the already-fetched attestation instead (see the [GitLab CI tutorial](../tutorials/gitlab-ci-pipeline) for that shape end-to-end) — never fall back to the commit hash.
+- `--artifactfile bin/myapp` (or the flagless positional shorthand, `cilock verify bin/myapp`) is the right way to name the subject even when the gate runs in a different job than the build. cilock computes the file's sha256 and the verifier's inclusion-proof bridge resolves that digest against the build's signed `tree:products`/`tree:materials` Merkle root from its inlined leaves — so it matches whether the artifact reached this job as a *product* of the build step or as a *material* carried forward via `needs:`/`dependencies:`. **Do not** anchor the match on `--subjects sha1:$COMMIT` instead: sha1-commit anchoring was rejected (chosen-prefix collision, CVE-2026-22703) because an attacker can craft a second artifact that shares a trusted build's git-commit sha1 subject, so a signature vouching for the legitimate build would also validate the attacker's substitute with no key of their own. When the artifact file genuinely isn't available in the gate job, pull a `sha256:<hex>` subject out of the already-fetched attestation instead (see the [GitLab CI tutorial](../tutorials/gitlab-ci-pipeline.md) for that shape end-to-end) — never fall back to the commit hash.
 
 ## Soft-fail vs fail-closed
 
@@ -67,13 +67,13 @@ Fix: tighten or relax specific Rego rules with concrete exit criteria. **Don't**
 
 Symptoms: the gate passes everything, including builds that obviously shouldn't ship.
 
-Fix: this usually means a missing required attestation type or a missing `regopolicy` rule. The [SBOM and SARIF tutorial](../tutorials/sbom-and-sarif-evidence) covers requiring evidence presence; the [policy schema](../reference/policy-schema) covers Rego enforcement.
+Fix: this usually means a missing required attestation type or a missing `regopolicy` rule. The [SBOM and SARIF tutorial](../tutorials/sbom-and-sarif-evidence.md) covers requiring evidence presence; the [policy schema](../reference/policy-schema.md) covers Rego enforcement.
 
 ### When evidence isn't available
 
 Symptoms: the verifier reports "no collections found for subject X."
 
-Fix: either the build didn't produce the evidence (check the build workflow), or it didn't make it into Archivista (check the upload step). The [store-attestations-in-archivista guide](./store-attestations-in-archivista) has the troubleshooting table.
+Fix: either the build didn't produce the evidence (check the build workflow), or it didn't make it into Archivista (check the upload step). The [store-attestations-in-archivista guide](./store-attestations-in-archivista.md) has the troubleshooting table.
 
 ### When verification is slow
 
@@ -129,7 +129,7 @@ Almost every production policy should constrain `functionaries` by identity. Com
 
 (Note: the raw GitHub Actions OIDC token's `sub` claim `repo:<org>/<repo>:ref:refs/heads/main` is a different format from the Fulcio cert URI. The token claim is what AWS/GCP/Azure trust policies for federated identity match against; the cert URI is what CI/lock's `certConstraint.uris` matches. They reference the same build, in two different shapes.)
 
-The [signing & identity](../concepts/signing-and-identity#what-the-verifier-checks) page has the full list of certificate-constraint fields.
+The [signing & identity](../concepts/signing-and-identity.md#what-the-verifier-checks) page has the full list of certificate-constraint fields.
 
 ## Operational checklist
 
@@ -145,6 +145,6 @@ Before turning fail-closed on:
 
 ## See also
 
-- [Release promotion gate tutorial](../tutorials/release-promotion-gate), the worked example
-- [Policy schema reference](../reference/policy-schema), the full policy document format
-- [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks), what the gate is defending against
+- [Release promotion gate tutorial](../tutorials/release-promotion-gate.md), the worked example
+- [Policy schema reference](../reference/policy-schema.md), the full policy document format
+- [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks.md), what the gate is defending against

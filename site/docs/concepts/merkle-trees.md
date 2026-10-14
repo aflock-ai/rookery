@@ -57,7 +57,7 @@ This is the visceral reason to read the RFC carefully before implementing one of
 
 A Merkle tree is the *data structure*. By itself it commits to a fixed snapshot of inputs. Two derived proof types make it useful as a transparency primitive:
 
-- An **inclusion proof** lets a verifier confirm "this leaf is in this tree" by following a short path of sibling hashes up to the root. See [inclusion proofs](./inclusion-proofs).
+- An **inclusion proof** lets a verifier confirm "this leaf is in this tree" by following a short path of sibling hashes up to the root. See [inclusion proofs](./inclusion-proofs.md).
 - A **consistency proof** lets a verifier confirm "the tree of size N is a prefix of the tree of size M (M > N)" — i.e. the log is append-only, no historical entry has been edited or deleted. Sigstore's Rekor and Google's Certificate Transparency logs both rely on consistency proofs to detect log forks.
 
 CI/lock v0.3 ships inclusion proofs as a standalone primitive; consistency proofs are not in the first cut because the product/material trees are per-build snapshots rather than an append-only log. The mental model still needs both — readers who learn inclusion proofs without learning what consistency proofs do will get confused when they read about Rekor or Sigstore. Stacklok's ["Decoding Rekor"](https://stacklok.com/blog/decoding-rekor-understanding-sigstores-transparency-log) is the cleanest walkthrough of the two together.
@@ -66,7 +66,7 @@ CI/lock v0.3 ships inclusion proofs as a standalone primitive; consistency proof
 
 The product v0.3 attestor computes the Merkle root over the per-file digest list of products written during a `cilock run` step. That root is the single in-toto subject of the product attestation, so the *subject* stays fixed-size no matter the file count. The predicate also carries the per-file `leaves` inline (the sole trust path in v0.3), so per-file provability comes straight from the product attestation — a verifier matches a file digest to a leaf and folds it to the signed root with nothing else. Inline DSSE-signed leaves are always present; off-envelope chain sidecars are not part of the current design.
 
-See [the spine of the graph](./the-spine-of-the-graph) for how inclusion-proof attestations slot into CI/lock's existing subject-digest discovery.
+See [the spine of the graph](./the-spine-of-the-graph.md) for how inclusion-proof attestations slot into CI/lock's existing subject-digest discovery.
 
 ## Models we deliberately followed
 

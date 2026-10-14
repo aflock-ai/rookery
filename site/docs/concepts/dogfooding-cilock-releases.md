@@ -12,7 +12,7 @@ This page is the architecture-level walkthrough of how the CI/lock
 release pipeline turns a git commit into a signed binary that you can
 verify byte-for-byte against the same evidence we used to publish it.
 The companion page [Verify the CI/lock
-binary](../getting-started/verify-the-cilock-binary) is the operator's
+binary](../getting-started/verify-the-cilock-binary.md) is the operator's
 side of the same story — the exact commands to run.
 
 ## The principle
@@ -175,7 +175,7 @@ can verify. The same envelope satisfies all three.
 
 Three paths of increasing rigor, all leveraging the same evidence
 chain. The exact commands live in
-[Verify the `cilock` binary](../getting-started/verify-the-cilock-binary).
+[Verify the `cilock` binary](../getting-started/verify-the-cilock-binary.md).
 
 1. **30 seconds (Path 1):** `curl … install.sh && cosign verify-blob …
    && bash install.sh`. The signed install script does the rest.
@@ -228,14 +228,14 @@ into one YAML file. Steal it.
 
 ## Related reading
 
-- [Trust model](./trust-model) — what CI/lock attests to and what's out
+- [Trust model](./trust-model.md) — what CI/lock attests to and what's out
   of scope.
-- [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks)
+- [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks.md)
   — the same three-layer defense applied to tj-actions, Trivy, and
   LiteLLM compromises.
-- [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary)
+- [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary.md)
   — operator-side commands for the three verification paths.
-- [Policy verification](./policy-verification) — how CI/lock evaluates
+- [Policy verification](./policy-verification.md) — how CI/lock evaluates
   Rego against signed envelopes.
-- [The spine of the graph](./the-spine-of-the-graph) — how subject
+- [The spine of the graph](./the-spine-of-the-graph.md) — how subject
   digests connect attestations into a verifiable DAG.

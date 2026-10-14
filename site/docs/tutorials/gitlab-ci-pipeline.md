@@ -5,7 +5,7 @@ sidebar_position: 3
 
 # GitLab CI: from build to verified release
 
-This tutorial wires CI/lock into a GitLab pipeline using the reusable template at `aflock-ai/cilock-action/gitlab/cilock.gitlab-ci.yml`. The shape mirrors the [GitHub Actions tutorial](./github-actions-pipeline), same five-step pattern, same attestation outputs, with `CILOCK_*` variables instead of action `with:` inputs.
+This tutorial wires CI/lock into a GitLab pipeline using the reusable template at `aflock-ai/cilock-action/gitlab/cilock.gitlab-ci.yml`. The shape mirrors the [GitHub Actions tutorial](./github-actions-pipeline.md), same five-step pattern, same attestation outputs, with `CILOCK_*` variables instead of action `with:` inputs.
 
 ## What you'll build
 
@@ -200,7 +200,7 @@ Sourced from [`cilock-action/gitlab/README.md`](https://github.com/aflock-ai/cil
 | `CILOCK_TRACE` | `false` | Enable Linux behavioral capture (eBPF where available, else ptrace+seccomp). |
 | `CILOCK_HASHES` | `sha256` | Hash algorithms. |
 
-For the full reference, see the [GitLab component reference](../reference/gitlab-component).
+For the full reference, see the [GitLab component reference](../reference/gitlab-component.md).
 
 ## Differences from the GitHub Actions pipeline
 
@@ -215,5 +215,5 @@ For the full reference, see the [GitLab component reference](../reference/gitlab
 ## Going further
 
 - The defaults assume **file-based signing**. For Sigstore keyless signing in GitLab, set `CILOCK_ENABLE_SIGSTORE: "true"` and configure `id_tokens:` in your job.
-- For policy enforcement, the verify stage above is what gates promotion. See [Verify in a release gate](../guides/verify-in-a-release-gate).
-- For the threat-model walkthrough that motivates this whole shape, see [Defending against supply-chain attacks](./defending-against-supply-chain-attacks).
+- For policy enforcement, the verify stage above is what gates promotion. See [Verify in a release gate](../guides/verify-in-a-release-gate.md).
+- For the threat-model walkthrough that motivates this whole shape, see [Defending against supply-chain attacks](./defending-against-supply-chain-attacks.md).

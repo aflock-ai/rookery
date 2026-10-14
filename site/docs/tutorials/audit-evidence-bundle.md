@@ -9,15 +9,15 @@ An auditor asks: *"Show me proof that release v1.4.2 was built from main, ran th
 
 The answer should not be "let me forward you some Slack screenshots." It should be a single signed archive: every CI/lock attestation produced by the release pipeline, plus the policy that gated promotion, plus the verification report, plus a manifest telling the auditor which file answers which question. This tutorial walks through producing exactly that.
 
-Everything below composes primitives already exercised in [the supply-chain defense tutorial](./defending-against-supply-chain-attacks), [the five-step GitHub Actions pipeline](./github-actions-pipeline), [the container signing tutorial](./sign-and-verify-container), and [the release promotion gate](./release-promotion-gate). No new CI/lock features. Just careful packaging.
+Everything below composes primitives already exercised in [the supply-chain defense tutorial](./defending-against-supply-chain-attacks.md), [the five-step GitHub Actions pipeline](./github-actions-pipeline.md), [the container signing tutorial](./sign-and-verify-container.md), and [the release promotion gate](./release-promotion-gate.md). No new CI/lock features. Just careful packaging.
 
 ## What goes in the bundle
 
 | Section | What's in it | Comes from |
 |---|---|---|
-| `pipeline/` | The 5 per-step DSSE envelopes plus their products (SARIF, SBOM, binary) | The [5-step pipeline run](./github-actions-pipeline) |
-| `container/` | The docker-build attestation (with `docker`, `oci`, `sbom` predicates), the OCI tarball, the image SBOM | The [container signing run](./sign-and-verify-container) |
-| `gate/` | The build attestation that was the input to `cilock verify`, plus its companion public key | The [release-promotion-gate run](./release-promotion-gate) |
+| `pipeline/` | The 5 per-step DSSE envelopes plus their products (SARIF, SBOM, binary) | The [5-step pipeline run](./github-actions-pipeline.md) |
+| `container/` | The docker-build attestation (with `docker`, `oci`, `sbom` predicates), the OCI tarball, the image SBOM | The [container signing run](./sign-and-verify-container.md) |
+| `gate/` | The build attestation that was the input to `cilock verify`, plus its companion public key | The [release-promotion-gate run](./release-promotion-gate.md) |
 | `policy/` | The signed policy + the public key needed to verify the policy itself | Whatever you used at promotion time |
 | `verify-report.txt` | Captured stdout/stderr of a fresh `cilock verify` run against the included attestations | Re-run at bundle-creation time |
 | `MANIFEST.md` | The auditor-question table from below | Generated |
@@ -93,7 +93,7 @@ The auditor doesn't want to grep through DSSE envelopes. They want a table:
 | Auditor question | Evidence file | How to inspect |
 |---|---|---|
 | Show me the SBOM for this release. | `pipeline/build.attestation.json` | `jq -r .payload < $f \| base64 -d \| jq '.predicate.attestations[] \| select(.type \| test("cyclonedx")) \| .attestation'` |
-| Show that the SAST scanner ran in CI before this build. | `pipeline/sast.attestation.json`: its `command-run` attestation records the scanner as the step's observed command; `pipeline/gosec-results.sarif` is that step's product and on its own shows only that a report was collected (see [SBOM and SARIF evidence](./sbom-and-sarif-evidence#what-each-attestor-does)) | `jq -r .payload < $f \| base64 -d \| jq '.predicate.attestations[] \| select(.type \| test("command-run")) \| .attestation.cmd'` |
+| Show that the SAST scanner ran in CI before this build. | `pipeline/sast.attestation.json`: its `command-run` attestation records the scanner as the step's observed command; `pipeline/gosec-results.sarif` is that step's product and on its own shows only that a report was collected (see [SBOM and SARIF evidence](./sbom-and-sarif-evidence.md#what-each-attestor-does)) | `jq -r .payload < $f \| base64 -d \| jq '.predicate.attestations[] \| select(.type \| test("command-run")) \| .attestation.cmd'` |
 | Prove the image in production matches what was built. | `container/build.attestation.json` `oci` predicate's `imageid` | `jq ...` |
 | Show that policy gated the release. | `verify-report.txt` (line: `Verification succeeded / Evidence: Step: build`) | `cat verify-report.txt` |
 | Prove this bundle hasn't been edited since release. | `audit-bundle.attestation.json` (materials' digests) | `jq ...` |
@@ -161,15 +161,15 @@ Two checks: the bundle's contents match what the notary attestation recorded (`s
 |---|---|---|
 | What source built this release? | `pipeline/build.attestation.json` subject `commithash:...` | `git` |
 | Who triggered the build? | The Fulcio cert's `URI:` SAN inside the DSSE envelope | (cert chain) |
-| Were any actions unpinned? | The github-action attestor's `actionref` and `refpinned` fields, per [tutorial 1](./defending-against-supply-chain-attacks) | `github-action` |
+| Were any actions unpinned? | The github-action attestor's `actionref` and `refpinned` fields, per [tutorial 1](./defending-against-supply-chain-attacks.md) | `github-action` |
 | Did the SAST scanner run? | `pipeline/sast.attestation.json` | `sarif` |
 | What did the SAST scanner find? | `pipeline/gosec-results.sarif` | (raw SARIF) |
 | Is there a signed SBOM? | `pipeline/build.attestation.json` predicate | `https://cyclonedx.org/bom` |
-| Is the image in production the one that was built? | `container/build.attestation.json` `oci` predicate's `imageid` cross-checks the registry manifest's `.config.digest`; see [tutorial 4](./sign-and-verify-container) | `oci` |
+| Is the image in production the one that was built? | `container/build.attestation.json` `oci` predicate's `imageid` cross-checks the registry manifest's `.config.digest`; see [tutorial 4](./sign-and-verify-container.md) | `oci` |
 | Was the cosign signature valid? | `container/cosign-verify.txt` (output of `cosign verify`) | (cosign) |
 | Did policy gate the promotion? | `verify-report.txt` containing `Verification succeeded / Evidence: Step: build` | (`cilock` verify output) |
-| Was any secret leaked through stdout? | Each step's `secretscan` predicate (if enabled); see [tutorial 1](./defending-against-supply-chain-attacks) | `secretscan` |
-| Did anything covertly read credentials from disk? | Each step's `command-run` predicate's `processes[].openedfiles` (if `--trace` was on); see [tutorial 1](./defending-against-supply-chain-attacks) | `command-run` |
+| Was any secret leaked through stdout? | Each step's `secretscan` predicate (if enabled); see [tutorial 1](./defending-against-supply-chain-attacks.md) | `secretscan` |
+| Did anything covertly read credentials from disk? | Each step's `command-run` predicate's `processes[].openedfiles` (if `--trace` was on); see [tutorial 1](./defending-against-supply-chain-attacks.md) | `command-run` |
 | Has the evidence been edited since release? | `audit-bundle.attestation.json` materials' digests vs. `sha256sum` of bundle contents | `material` |
 
 Treat this table as the contract. If you add a new attestor in CI, add a row here so an auditor knows where to find its answer.
@@ -178,10 +178,10 @@ Treat this table as the contract. If you add a new attestor in CI, add a row her
 
 - **Not a substitute for retention policy.** GitHub Actions artifacts default to 90 days. If you want the bundle available 5 years later, push it to durable object storage (S3, GCS) at release time and record the upload as a separate `cilock run` step so the upload itself is attested.
 - **Not a substitute for Archivista.** Archivista is the supply-chain-native attestation store; an evidence bundle is what you hand an auditor who doesn't speak GraphQL. Both can coexist; pull the bundle's contents from Archivista at release time.
-- **Not free of the upstream limitations.** Detection is post-execution, trace is Linux-only, network egress isn't recorded. See the [trust model page](../concepts/trust-model) for the honest list.
+- **Not free of the upstream limitations.** Detection is post-execution, trace is Linux-only, network egress isn't recorded. See the [trust model page](../concepts/trust-model.md) for the honest list.
 
 ## Further reading
 
-- [Verify in a release gate](../guides/verify-in-a-release-gate), the operational guidance for soft-fail vs. fail-closed and where in your CD the bundle creation step belongs.
+- [Verify in a release gate](../guides/verify-in-a-release-gate.md), the operational guidance for soft-fail vs. fail-closed and where in your CD the bundle creation step belongs.
 - [NIST SP 800-204D](https://csrc.nist.gov/pubs/sp/800/204/d/final), the standard that calls out signed pipeline attestations as a first-class control. Frederick Kautz of TestifySec is a co-author.
 - Cole's blog [Preventing the Claude Code Leak with Attestation Policies](https://testifysec.com/blog/preventing-claude-code-leak-attestation-policies) walks through the same wrap-attest-policy-verify loop against the March 2026 Claude Code source map incident; the policy enforcement pattern is identical, just over one step instead of a release-wide bundle.

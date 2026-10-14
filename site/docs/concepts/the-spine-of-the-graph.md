@@ -35,7 +35,7 @@ That is the spine of the graph. Subjects that are *not* in BackRefs are still se
 
 ## How inclusion proofs join the spine
 
-Since v0.3, product/material attestations [inline their per-file `leaves` in the signed predicate](../attestors/product), so the common per-file path needs no standalone inclusion-proof attestation at all — the verifier folds a file digest to the signed root straight from the product attestation. Inline DSSE-signed leaves are the sole trust path in v0.3; off-envelope chain sidecars are not part of the current design. The graph walk below documents the subject-digest BFS path, which also handles any standalone inclusion-proof attestation supplied for backward compatibility with pre-v0.3 evidence, with no special-case code.
+Since v0.3, product/material attestations [inline their per-file `leaves` in the signed predicate](../attestors/product.mdx), so the common per-file path needs no standalone inclusion-proof attestation at all — the verifier folds a file digest to the signed root straight from the product attestation. Inline DSSE-signed leaves are the sole trust path in v0.3; off-envelope chain sidecars are not part of the current design. The graph walk below documents the subject-digest BFS path, which also handles any standalone inclusion-proof attestation supplied for backward compatibility with pre-v0.3 evidence, with no special-case code.
 
 An inclusion-proof attestation's predicate names a Merkle root; its subject is the per-file digest. We want the verifier, starting from a file digest, to:
 
@@ -89,7 +89,7 @@ v0.3 is the only producer. For verification, a single `LegacyDecoder` covers bot
 
 ## Cross-references
 
-- [Policy verification](./policy-verification) — what the BFS is in service of
-- [Inclusion proofs](./inclusion-proofs) — the proof primitive being used
-- [Product attestor v0.3](../attestors/product) — the attestation type whose subject becomes the BackRef target
-- [Inclusion-proof attestor](../attestors/inclusion-proof) — the attestation type whose subject is the file digest
+- [Policy verification](./policy-verification.md) — what the BFS is in service of
+- [Inclusion proofs](./inclusion-proofs.md) — the proof primitive being used
+- [Product attestor v0.3](../attestors/product.mdx) — the attestation type whose subject becomes the BackRef target
+- [Inclusion-proof attestor](../attestors/inclusion-proof.mdx) — the attestation type whose subject is the file digest

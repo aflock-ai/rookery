@@ -19,7 +19,7 @@ The policy is itself a signed DSSE document. The DSSE `payloadType` is `https://
 | `roots` | Trusted X.509 root certificates. Attestations signed by certs chained to these roots are trusted. |
 | `publickeys` | Trusted public keys (incl. KMS reference URIs). Attestations signed by these keys are trusted. |
 | `steps` | Map of step name → step definition (functionaries, expected attestations, `artifactsFrom`). |
-| `timestampauthorities` | Trusted X.509 roots for [RFC 3161](./timestamping) timestamp authorities. |
+| `timestampauthorities` | Trusted X.509 roots for [RFC 3161](./timestamping.md) timestamp authorities. |
 
 ### Inside a step
 
@@ -67,6 +67,6 @@ This is what turns "the build command must have exited 0" or "the SBOM must cont
 
 ## Soft fail vs. fail closed
 
-Policy verification is most useful when teams **fail closed:** a missing SBOM blocks the deploy. But for the first weeks of adoption, you may want to fail soft (warn, alert, but don't block) while you learn what the pipelines actually produce. The [trust model](./trust-model) page covers this transition.
+Policy verification is most useful when teams **fail closed:** a missing SBOM blocks the deploy. But for the first weeks of adoption, you may want to fail soft (warn, alert, but don't block) while you learn what the pipelines actually produce. The [trust model](./trust-model.md) page covers this transition.
 
-For schema details and a full example policy, see the [policy schema reference](../reference/policy-schema). For a worked end-to-end example, see [Verify in a release gate](../guides/verify-in-a-release-gate).
+For schema details and a full example policy, see the [policy schema reference](../reference/policy-schema.md). For a worked end-to-end example, see [Verify in a release gate](../guides/verify-in-a-release-gate.md).

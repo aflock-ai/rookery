@@ -5,7 +5,7 @@ sidebar_position: 4
 
 # Add a custom attestor
 
-When the [30+ attestors in the default `cilock` binary](../reference/attestor-catalog) don't capture what you need, write your own. This guide walks through the rookery `attestation.Attestor` interface, the lifecycle hooks, and how to ship a custom attestor as a Go module that downstream binaries can blank-import.
+When the [30+ attestors in the default `cilock` binary](../reference/attestor-catalog.md) don't capture what you need, write your own. This guide walks through the rookery `attestation.Attestor` interface, the lifecycle hooks, and how to ship a custom attestor as a Go module that downstream binaries can blank-import.
 
 ## The interface
 
@@ -185,7 +185,7 @@ The simplest path is to fork `cilock/cmd/cilock/main.go`, add your import, and b
 
 ### Option B: The rookery builder
 
-The [rookery builder](../ecosystem/rookery) generates custom binaries from a manifest that lists which attestors and signers to include. The cilock-action exposes this via the `builder-manifest` and `builder-preset` inputs.
+The [rookery builder](../ecosystem/rookery.md) generates custom binaries from a manifest that lists which attestors and signers to include. The cilock-action exposes this via the `builder-manifest` and `builder-preset` inputs.
 
 ## Schema generation
 
@@ -222,6 +222,6 @@ The rookery `attestation` package ships test helpers for attestor lifecycle test
 
 ## See also
 
-- [Attestor concept](../concepts/attestors), lifecycle and what attestors do
-- [Attestor catalog](../reference/attestor-catalog), the attestors already in the default binary; check whether your need is already covered
+- [Attestor concept](../concepts/attestors.md), lifecycle and what attestors do
+- [Attestor catalog](../reference/attestor-catalog.md), the attestors already in the default binary; check whether your need is already covered
 - [Witness attestor concept docs](https://github.com/in-toto/witness/blob/main/docs/concepts/attestor.md), the upstream reference CI/lock's interface descends from

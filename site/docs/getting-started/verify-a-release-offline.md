@@ -42,7 +42,7 @@ a compromised origin would simply publish roots matching its forged evidence.
 The recipe below instead anchors on the roots embedded in your trusted verifier.
 
 The machine-readable index of all of this is the per-version `verification` block in
-[`/dl/manifest.json`](https://cilock.dev/manifest.json):
+[`/dl/manifest.json`](https://cilock.dev/dl/manifest.json):
 
 ```json
 {
@@ -163,5 +163,5 @@ having an account. The proof is self-contained.
 ## See also
 
 - [Download CI/lock](/download) — the binaries + a copy-paste offline command generated from the live manifest
-- [Verify the `cilock` binary](./verify-the-cilock-binary) — the online + container verification paths
-- [Verify in a release gate](../guides/verify-in-a-release-gate) — apply the same pattern to your own artifacts
+- [Verify the `cilock` binary](./verify-the-cilock-binary.md) — the online + container verification paths
+- [Verify in a release gate](../guides/verify-in-a-release-gate.md) — apply the same pattern to your own artifacts

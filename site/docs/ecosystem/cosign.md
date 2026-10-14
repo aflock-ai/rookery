@@ -203,7 +203,7 @@ If you have a use case for fetching Rekor entries during cilock verification, pl
 
 ## See also
 
-- [DSSE and in-toto](../concepts/dsse-and-in-toto) — the shared wire format
-- [Policy verification](../concepts/policy-verification) — how cilock evaluates policies
+- [DSSE and in-toto](../concepts/dsse-and-in-toto.md) — the shared wire format
+- [Policy verification](../concepts/policy-verification.md) — how cilock evaluates policies
 - [`interop-cosign-dsse` example](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/interop-cosign-dsse) — the validated workflow this page documents
 - [rookery#39](https://github.com/aflock-ai/rookery/issues/39) — `externalAttestations` design and roadmap

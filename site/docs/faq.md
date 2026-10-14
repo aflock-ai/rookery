@@ -39,15 +39,15 @@ You don't migrate **to** CI/lock, you add it **alongside** what you already run.
 - CI/lock can verify attestations produced by witness.
 - Witness can verify attestations produced by CI/lock.
 
-If you're coming from witness, the mental model, attestors, collections, functionaries, signed-DSSE policies, embedded Rego, carries over directly. See [ecosystem → Witness](./ecosystem/witness) for migration notes.
+If you're coming from witness, the mental model, attestors, collections, functionaries, signed-DSSE policies, embedded Rego, carries over directly. See [ecosystem → Witness](./ecosystem/witness.md) for migration notes.
 
 ## Where does the TestifySec platform fit?
 
-The TestifySec platform is a larger compliance and evidence product. CI/lock is one of the **evidence-producing clients** that can feed it. You can use CI/lock without the platform, but if you need workflow, dashboards, and reporting on top of attestations, the platform is the path. See [ecosystem → TestifySec Platform](./ecosystem/testifysec-platform).
+The TestifySec platform is a larger compliance and evidence product. CI/lock is one of the **evidence-producing clients** that can feed it. You can use CI/lock without the platform, but if you need workflow, dashboards, and reporting on top of attestations, the platform is the path. See [ecosystem → TestifySec Platform](./ecosystem/testifysec-platform.md).
 
 ## Can I use CI/lock without Archivista?
 
-Yes. The simplest setup writes attestations to a file and surfaces them as a CI workflow artifact. [Archivista](./ecosystem/archivista) becomes valuable when you need cross-team search, long-term retention, or verifiers that fetch evidence without rerunning CI.
+Yes. The simplest setup writes attestations to a file and surfaces them as a CI workflow artifact. [Archivista](./ecosystem/archivista.md) becomes valuable when you need cross-team search, long-term retention, or verifiers that fetch evidence without rerunning CI.
 
 ## Self-hosted vs. hosted Fulcio/TSA: which should I pick?
 
@@ -57,11 +57,11 @@ For most teams: start with the **public Sigstore** Fulcio + TSA. They're free an
 - Custom CA / identity provider
 - Stricter audit logging on the CA itself
 
-See [Choose a signer](./guides/choose-a-signer) for the full decision tree.
+See [Choose a signer](./guides/choose-a-signer.md) for the full decision tree.
 
 ## Does CI/lock support FIPS-validated cryptography?
 
-Yes. The `cilock` binary is built with Go's `fips140=on` debug flag, so the FIPS 140 mode is on by default, no separate FIPS build required. See [trust model](./concepts/trust-model#fips-mode).
+Yes. The `cilock` binary is built with Go's `fips140=on` debug flag, so the FIPS 140 mode is on by default, no separate FIPS build required. See [trust model](./concepts/trust-model.md#fips-mode).
 
 <script type="application/ld+json" dangerouslySetInnerHTML={{__html: JSON.stringify({
   "@context": "https://schema.org",

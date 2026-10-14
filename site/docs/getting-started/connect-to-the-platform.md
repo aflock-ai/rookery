@@ -5,7 +5,7 @@ sidebar_position: 4
 
 # Connect to the platform
 
-[Your first attestation](./first-attestation) signed and verified evidence entirely on your laptop with a local key. That's the whole loop, offline. **Connecting to the TestifySec platform** adds three things a local key can't:
+[Your first attestation](./first-attestation.md) signed and verified evidence entirely on your laptop with a local key. That's the whole loop, offline. **Connecting to the TestifySec platform** adds three things a local key can't:
 
 - **Keyless signing** — sign against the platform's Fulcio with your identity, no key file to manage or leak.
 - **Storage + sharing** — attestations upload to the platform's Archivista, so policy verification, dashboards, and teammates can find them by the artifact's digest.
@@ -15,7 +15,7 @@ The one thing to understand: **signing needs no login, but _uploading_ does.** T
 
 ## 0. Start where the first page ended
 
-Work in the same `demo-cilock` directory. From [Your first attestation](./first-attestation) you keep:
+Work in the same `demo-cilock` directory. From [Your first attestation](./first-attestation.md) you keep:
 
 - `main.go`, `go.mod` and the built `myapp`: the build this page attests again.
 - `testkey.pem` and `testpub.pem`: a local scratch key. It stays useful for offline checks, but nothing on this page trusts it.
@@ -181,12 +181,12 @@ cilock login --allow-trust
 cilock trust github your-org/your-repo
 ```
 
-`cilock trust` creates an **OIDC federated credential** (never a stored secret): it tells the platform to trust attestations signed by that repo's GitHub Actions OIDC identity, for the same `${platform}/archivista` audience `cilock run` uploads to. After that, a workflow can upload keylessly with `enable-archivista: true` — which is exactly the step the [CI quickstart](./quickstart-ci) leaves off until you're connected.
+`cilock trust` creates an **OIDC federated credential** (never a stored secret): it tells the platform to trust attestations signed by that repo's GitHub Actions OIDC identity, for the same `${platform}/archivista` audience `cilock run` uploads to. After that, a workflow can upload keylessly with `enable-archivista: true` — which is exactly the step the [CI quickstart](./quickstart-ci.md) leaves off until you're connected.
 
-Providers are `github` and `gitlab` (add `--host` for GHES / self-hosted GitLab, or `--issuer` + `--subject` for any other OIDC provider). See [`cilock trust`](../reference/cli#cilock-trust) for the full flag set.
+Providers are `github` and `gitlab` (add `--host` for GHES / self-hosted GitLab, or `--issuer` + `--subject` for any other OIDC provider). See [`cilock trust`](../reference/cli.md#cilock-trust) for the full flag set.
 
 ## Where to next
 
-- Wire it into a pipeline end-to-end with the [CI quickstart](./quickstart-ci) — now you can flip `enable-archivista: true`.
-- For the per-command details, see the [CLI reference](../reference/cli) (`login`, `use`, `whoami`, `doctor`, `trust`, `run`, `verify`).
-- To author the policies your uploaded evidence is verified against, see the [policy schema](../reference/policy-schema).
+- Wire it into a pipeline end-to-end with the [CI quickstart](./quickstart-ci.md) — now you can flip `enable-archivista: true`.
+- For the per-command details, see the [CLI reference](../reference/cli.md) (`login`, `use`, `whoami`, `doctor`, `trust`, `run`, `verify`).
+- To author the policies your uploaded evidence is verified against, see the [policy schema](../reference/policy-schema.md).

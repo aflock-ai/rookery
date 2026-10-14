@@ -6,7 +6,7 @@ sidebar_position: 6
 
 # How CI/lock captures files
 
-The [`material`](../attestors/material) and [`product`](../attestors/product) attestors don't decide *how* the file set is gathered — they commit a Merkle root over whatever set the **capture pipeline** hands them. `--capture-mode` picks where that set comes from:
+The [`material`](../attestors/material.mdx) and [`product`](../attestors/product.mdx) attestors don't decide *how* the file set is gathered — they commit a Merkle root over whatever set the **capture pipeline** hands them. `--capture-mode` picks where that set comes from:
 
 | `--capture-mode` | Source | Platform |
 |---|---|---|
@@ -52,4 +52,4 @@ fanotify is enabled by `--hardening standard` (the default) and required by `--h
 - **CI on Linux, accurate input/output attribution:** add `--trace`. `--capture-mode auto` uses tracing when available (eBPF if the kernel allows, else ptrace+seccomp) and falls back to the walk otherwise.
 - **Release-grade, fail-closed:** `--hardening strict --trace` requires fanotify + fs-verity and fails on any dropped event (`--require-zero-drops`).
 
-See the [`material`](../attestors/material) and [`product`](../attestors/product) attestor pages for the predicate each emits, and the [CLI reference](../reference/cli) for every capture flag.
+See the [`material`](../attestors/material.mdx) and [`product`](../attestors/product.mdx) attestor pages for the predicate each emits, and the [CLI reference](../reference/cli.md) for every capture flag.

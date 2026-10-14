@@ -23,7 +23,7 @@ CI/lock supports nine signer providers. This guide is the decision tree, pick th
 | HashiCorp Vault user with the Transit engine | **`vault-transit`** | builder opt-in |
 | HashiCorp Vault user, simple key-stored mode | **`vault`** | builder opt-in |
 
-The **default `cilock` binary** ships `file`, `fulcio` and `piv`, the three signers that cover most teams' needs while keeping the binary small. The remaining seven (including `debug-signer`) are opt-in via [`rookery-builder`](./build-a-custom-cilock):
+The **default `cilock` binary** ships `file`, `fulcio` and `piv`, the three signers that cover most teams' needs while keeping the binary small. The remaining seven (including `debug-signer`) are opt-in via [`rookery-builder`](./build-a-custom-cilock.md):
 
 ```bash
 rookery-builder --preset cicd \
@@ -81,9 +81,9 @@ Which identity signs depends on what the machine has, in this order:
 
 With none of these, the run stops before the wrapped command starts: `not signed in to https://platform.testifysec.com; run 'cilock login' first, or pass -k/--signer-file-key-path for a local key (or --offline to skip platform signing)`. Keep the three identities apart: an agent that will run `cilock run` should be enrolled, not left signing under a person's `cilock login`.
 
-Signing is not storage. Whether the evidence is also uploaded to the platform depends on the identity; see [Store attestations](./store-attestations-in-archivista). For a self-hosted TestifySec Platform, add `--platform-url` with your platform's URL; the CA, TSA and evidence store are derived from it.
+Signing is not storage. Whether the evidence is also uploaded to the platform depends on the identity; see [Store attestations](./store-attestations-in-archivista.md). For a self-hosted TestifySec Platform, add `--platform-url` with your platform's URL; the CA, TSA and evidence store are derived from it.
 
-For the GitHub Action, see the [CI quickstart](../getting-started/quickstart-ci).
+For the GitHub Action, see the [CI quickstart](../getting-started/quickstart-ci.md).
 
 ### Alternative: public Sigstore or your own Fulcio {#public-sigstore-alternative}
 
@@ -121,7 +121,7 @@ CI/lock gets the job's OIDC token by itself on all four, with the audience `sigs
 - **Buildkite:** CI/lock runs `buildkite-agent oidc request-token --audience sigstore`.
 - **CircleCI:** CI/lock runs `circleci run oidc get --claims '{"aud":"sigstore"}'`. It does not use `$CIRCLE_OIDC_TOKEN` or `$CIRCLE_OIDC_TOKEN_V2`: their audience is your organization ID, which Fulcio refuses.
 
-CI/lock reads the token in its own process when it signs, after the wrapped command ends. `--signer-fulcio-token` and `--signer-fulcio-token-path` still take precedence. These runs sign; they do not upload. On GitLab.com, a job that also declares an ID token with audience `https://platform.testifysec.com/archivista` uploads under the job's identity (see [Store attestations](./store-attestations-in-archivista)). On Buildkite and CircleCI, uploading to the platform still needs `cilock login`.
+CI/lock reads the token in its own process when it signs, after the wrapped command ends. `--signer-fulcio-token` and `--signer-fulcio-token-path` still take precedence. These runs sign; they do not upload. On GitLab.com, a job that also declares an ID token with audience `https://platform.testifysec.com/archivista` uploads under the job's identity (see [Store attestations](./store-attestations-in-archivista.md)). On Buildkite and CircleCI, uploading to the platform still needs `cilock login`.
 
 ```yaml
 # GitLab.com (.gitlab-ci.yml)
@@ -197,7 +197,7 @@ cilock run --step build \
   ...
 ```
 
-Authentication uses each cloud provider's standard credential resolution, no extra `cilock` config needed. For full flag detail (custom endpoints, profile selection, etc.) see [signing & identity](../concepts/signing-and-identity#kms-signers-uri-scheme).
+Authentication uses each cloud provider's standard credential resolution, no extra `cilock` config needed. For full flag detail (custom endpoints, profile selection, etc.) see [signing & identity](../concepts/signing-and-identity.md#kms-signers-uri-scheme).
 
 For air-gapped verification where the KMS service isn't reachable from the verifier, embed the base64-encoded PEM public key directly in the policy alongside the `publickeyid` URI.
 
@@ -276,6 +276,6 @@ For the five shared providers, the Witness docs are an authoritative reference; 
 
 ## See also
 
-- [Signing & identity concept](../concepts/signing-and-identity), full mental model
-- [Choose a signer for the GitHub Actions tutorial](../tutorials/github-actions-pipeline)
+- [Signing & identity concept](../concepts/signing-and-identity.md), full mental model
+- [Choose a signer for the GitHub Actions tutorial](../tutorials/github-actions-pipeline.md)
 - [Witness KMS signer docs](https://github.com/in-toto/witness/blob/main/docs/signers/kms.md), schema-compatible upstream reference for the shared `file`, `fulcio`, `spiffe`, `vault`, `kms/{aws,gcp}` providers

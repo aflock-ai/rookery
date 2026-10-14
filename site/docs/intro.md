@@ -8,7 +8,7 @@ sidebar_position: 1
 
 **CI/lock is a pipeline observer for CI/CD.** It wraps each pipeline step, records cryptographic evidence of what actually executed, and verifies that evidence against signed policy before any artifact ships.
 
-CI/lock builds on [Witness](https://witness.dev) (originated at TestifySec, donated to the CNCF in-toto ecosystem) and verifies Witness-produced attestations directly — though CI/lock's own Merkle-tree, inclusion-proof, and tracing evidence goes beyond what Witness can validate ([details](./ecosystem/witness#interop-direction-precisely)). It implements the "pipeline observer" pattern recommended in the CNCF Software Supply Chain Best Practices v2 guide and the strategies in [NIST SP 800-204D](https://csrc.nist.gov/pubs/sp/800/204/d/final) (*Strategies for the Integration of Software Supply Chain Security in DevSecOps CI/CD Pipelines*; TestifySec contributed to this work).
+CI/lock builds on [Witness](https://witness.dev) (originated at TestifySec, donated to the CNCF in-toto ecosystem) and verifies Witness-produced attestations directly — though CI/lock's own Merkle-tree, inclusion-proof, and tracing evidence goes beyond what Witness can validate ([details](./ecosystem/witness.md#interop-direction-precisely)). It implements the "pipeline observer" pattern recommended in the CNCF Software Supply Chain Best Practices v2 guide and the strategies in [NIST SP 800-204D](https://csrc.nist.gov/pubs/sp/800/204/d/final) (*Strategies for the Integration of Software Supply Chain Security in DevSecOps CI/CD Pipelines*; TestifySec contributed to this work).
 
 ## What it is
 
@@ -20,14 +20,14 @@ CI/lock builds on [Witness](https://witness.dev) (originated at TestifySec, dona
 
 ## What can you do with CI/lock?
 
-- **Promote releases with confidence:** only ship artifacts when you can verify they came from the expected branch, workflow, build command, and signing identity. → [Release promotion gate](./tutorials/release-promotion-gate)
-- **Prove security checks actually ran:** record signed evidence that tests, SAST, SBOM generation, or secret scanning were executed for a given release candidate. → [SBOM and SARIF evidence](./tutorials/sbom-and-sarif-evidence)
-- **Reduce audit reconstruction work:** instead of collecting screenshots and CI logs by hand, present structured evidence tied to specific artifacts and releases. → [Store attestations in Archivista](./guides/store-attestations-in-archivista)
-- **Make pipeline guardrails machine-checkable:** turn "our release process requires X, Y, and Z" into policy verification instead of relying on reviewers to remember every rule. → [Policy verification](./concepts/policy-verification)
-- **Standardize provenance across CI systems:** capture similar evidence from GitHub Actions, GitLab CI, or other environments without redesigning your trust model each time. → [GitHub Actions](./tutorials/github-actions-pipeline) · [GitLab CI](./tutorials/gitlab-ci-pipeline)
-- **Link artifacts back to source and pipeline context:** answer the operational question behind many incidents and audits. What exactly produced this binary, image, or package? → [Attestations](./concepts/attestations)
-- **Capture runtime + cluster integrity, not just build evidence:** wrap [Falco](./tools/falco) for Kubernetes runtime detections, [Linkerd](./tools/linkerd) for service-mesh mTLS state, or [kube-bench](./attestors/kube-bench) for CIS benchmarks; the same DSSE + in-toto envelope shape that wraps a `go build` also wraps a live-cluster scan, so release-gate Rego works the same way at every stage.
-- **Continuous compliance scans:** [Prowler](./tools/prowler) for multi-cloud CSPM, [OpenSCAP](./tools/oscap) / [InSpec](./tools/inspec) for STIG and benchmark compliance, [testssl.sh](./tools/testssl) for FIPS 140 TLS evidence — auditors verify signed envelopes instead of re-running anything.
+- **Promote releases with confidence:** only ship artifacts when you can verify they came from the expected branch, workflow, build command, and signing identity. → [Release promotion gate](./tutorials/release-promotion-gate.md)
+- **Prove security checks actually ran:** record signed evidence that tests, SAST, SBOM generation, or secret scanning were executed for a given release candidate. → [SBOM and SARIF evidence](./tutorials/sbom-and-sarif-evidence.md)
+- **Reduce audit reconstruction work:** instead of collecting screenshots and CI logs by hand, present structured evidence tied to specific artifacts and releases. → [Store attestations in Archivista](./guides/store-attestations-in-archivista.md)
+- **Make pipeline guardrails machine-checkable:** turn "our release process requires X, Y, and Z" into policy verification instead of relying on reviewers to remember every rule. → [Policy verification](./concepts/policy-verification.md)
+- **Standardize provenance across CI systems:** capture similar evidence from GitHub Actions, GitLab CI, or other environments without redesigning your trust model each time. → [GitHub Actions](./tutorials/github-actions-pipeline.md) · [GitLab CI](./tutorials/gitlab-ci-pipeline.md)
+- **Link artifacts back to source and pipeline context:** answer the operational question behind many incidents and audits. What exactly produced this binary, image, or package? → [Attestations](./concepts/attestations.md)
+- **Capture runtime + cluster integrity, not just build evidence:** wrap [Falco](./tools/falco.md) for Kubernetes runtime detections, [Linkerd](./tools/linkerd.md) for service-mesh mTLS state, or [kube-bench](./attestors/kube-bench.mdx) for CIS benchmarks; the same DSSE + in-toto envelope shape that wraps a `go build` also wraps a live-cluster scan, so release-gate Rego works the same way at every stage.
+- **Continuous compliance scans:** [Prowler](./tools/prowler.md) for multi-cloud CSPM, [OpenSCAP](./tools/oscap.md) / [InSpec](./tools/inspec.md) for STIG and benchmark compliance, [testssl.sh](./tools/testssl.mdx) for FIPS 140 TLS evidence — auditors verify signed envelopes instead of re-running anything.
 
 ## Why CI/lock exists
 
@@ -80,7 +80,7 @@ deny[msg] {
 
 ### Layer 2: Content detection (catch credential leakage)
 
-If prevention fails (a trusted source is compromised, a human overrides a check), CI/lock's [`secretscan`](./concepts/attestors#secretscan-attestor) attestor catches credential patterns in the command output. It runs Gitleaks pattern detection on stdout and **recursively decodes** base64, hex, and URL-encoded content through multiple layers. The default decode depth is **3 layers** (configurable via `--attestor-secretscan-max-decode-layers`).
+If prevention fails (a trusted source is compromised, a human overrides a check), CI/lock's [`secretscan`](./concepts/attestors.md#secretscan-attestor) attestor catches credential patterns in the command output. It runs Gitleaks pattern detection on stdout and **recursively decodes** base64, hex, and URL-encoded content through multiple layers. The default decode depth is **3 layers** (configurable via `--attestor-secretscan-max-decode-layers`).
 
 ![secretscan: Gitleaks patterns, recursive decode, env-var matching, encoded-secret detection. Each layer catches what the previous one missed](/img/layer2-content-detection.png)
 
@@ -115,7 +115,7 @@ deny contains msg if {
 
 These are the exact Rego rules used in the [`attestor-compliance-examples/43-trivy-attack-detection`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection) repo to catch the covert variant of the TeamPCP credential stealer. Trace overhead measured on an `npm install` workload: roughly 36% (5.1s → 6.9s).
 
-For a full walkthrough of how these layers stop the Trivy and LiteLLM attacks, see [Defending against supply-chain attacks](./tutorials/defending-against-supply-chain-attacks).
+For a full walkthrough of how these layers stop the Trivy and LiteLLM attacks, see [Defending against supply-chain attacks](./tutorials/defending-against-supply-chain-attacks.md).
 
 ## Without CI/lock vs. with CI/lock
 
@@ -144,14 +144,14 @@ CI/lock is **forensic and policy-driven, not a runtime IPS**. It produces signed
 - **Network egress is observed, not blocked.** The `trace` attestor captures every `connect`, `sendto`, and `bind` syscall — destination IP, port, address family, DNS lookups, and TLS SNI hostname extracted from the ClientHello — and policy can fail the build on a bad destination. It does not actively block in-flight traffic the way an inline egress proxy ([StepSecurity Harden-Runner](https://github.com/step-security/harden-runner), eBPF-based runtime agents) would.
 - **`--trace` is Linux-only and opt-in.** Without it, behavioral detection at the syscall layer is off. Covert file-based attacks may evade content scanning alone.
 - **Novel exfiltration techniques can evade pattern matching at the content layer.** Behavioral detection (filesystem + network patterns from ptrace) covers many of these; both layers together catch most known playbooks.
-- **CI/lock is not a continuous runtime agent.** It produces signed *point-in-time captures* of production state via wrapped scans — [Falco](./tools/falco) event windows, [Linkerd](./tools/linkerd) mesh + mTLS snapshots, [Prowler](./tools/prowler) CSPM, [kube-bench](./attestors/kube-bench), [testssl.sh](./tools/testssl) — not real-time enforcement on developer laptops or production servers. Continuous runtime enforcement is the role of tools like Falco itself, eBPF agents, or service-mesh sidecars; CI/lock wraps *their* output into signed, policy-checkable evidence.
+- **CI/lock is not a continuous runtime agent.** It produces signed *point-in-time captures* of production state via wrapped scans — [Falco](./tools/falco.md) event windows, [Linkerd](./tools/linkerd.md) mesh + mTLS snapshots, [Prowler](./tools/prowler.md) CSPM, [kube-bench](./attestors/kube-bench.mdx), [testssl.sh](./tools/testssl.mdx) — not real-time enforcement on developer laptops or production servers. Continuous runtime enforcement is the role of tools like Falco itself, eBPF agents, or service-mesh sidecars; CI/lock wraps *their* output into signed, policy-checkable evidence.
 
 ## How it works
 
 1. **CI/lock wraps a step.** You run a build, test, scan, or packaging command through CI/lock, often in CI but sometimes locally. Each invocation is named via `--step` and represents one step in the supply-chain lifecycle.
 2. **Attestors collect facts.** Plugins gather facts in five lifecycle phases (pre-material → material → execute → product → post-product): git state, CI metadata, environment details, file digests of inputs and outputs, SBOMs, SARIF, and more.
-3. **Evidence is bundled and signed.** The run's attestations are bundled into a [Collection](./concepts/attestations) and wrapped in a DSSE envelope, then cryptographically signed.
-4. **Evidence is stored or shipped.** The signed result can be saved as a file, pushed into [Archivista](./ecosystem/archivista), attached to an OCI image, or attached to downstream release workflows.
+3. **Evidence is bundled and signed.** The run's attestations are bundled into a [Collection](./concepts/attestations.md) and wrapped in a DSSE envelope, then cryptographically signed.
+4. **Evidence is stored or shipped.** The signed result can be saved as a file, pushed into [Archivista](./ecosystem/archivista.md), attached to an OCI image, or attached to downstream release workflows.
 5. **Policies verify the release story.** A verifier checks the evidence against a signed policy that lists required attestations, trusted functionaries, and embedded OPA Rego rules.
 
 ## Media
@@ -164,6 +164,6 @@ More context on CI/lock and the supply-chain landscape it addresses:
 
 ## Where to next
 
-- Want the threat-model walkthrough? Read [Defending against supply-chain attacks](./tutorials/defending-against-supply-chain-attacks).
-- Ready to try it? Jump to [Get Started → Installation](./getting-started/installation) or the [GitHub Actions tutorial](./tutorials/github-actions-pipeline).
-- Coming from witness? See [ecosystem → Witness](./ecosystem/witness) for the interop story.
+- Want the threat-model walkthrough? Read [Defending against supply-chain attacks](./tutorials/defending-against-supply-chain-attacks.md).
+- Ready to try it? Jump to [Get Started → Installation](./getting-started/installation.md) or the [GitHub Actions tutorial](./tutorials/github-actions-pipeline.md).
+- Coming from witness? See [ecosystem → Witness](./ecosystem/witness.md) for the interop story.

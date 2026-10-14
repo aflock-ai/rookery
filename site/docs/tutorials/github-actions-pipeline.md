@@ -188,10 +188,10 @@ Each step produces a signed DSSE envelope containing an in-toto Collection. With
 
 ## Adding a verification gate
 
-To make this enforce policy (not just observe), add a separate job that runs `cilock verify` against a signed policy after all attested steps complete. See [Verify in a release gate](../guides/verify-in-a-release-gate) for the gate pattern.
+To make this enforce policy (not just observe), add a separate job that runs `cilock verify` against a signed policy after all attested steps complete. See [Verify in a release gate](../guides/verify-in-a-release-gate.md) for the gate pattern.
 
 ## Going further
 
 - **Need the raw CLI?** Cole's [`test-staging-cilock.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/test-staging-cilock.yaml) shows the same five-step pipeline using `cilock run` directly instead of the action, useful for understanding what the action does under the hood. **It is a development recipe:** it uploads to a TestifySec staging environment. Read it for the commands; do not copy its destination into a production workflow.
 - **Two-pipeline architecture.** The repo also splits CI (`ci.yaml`, PR-triggered, `contents: read`) from CD (`deploy.yaml`, push-triggered, full AWS credentials via OIDC federation). This is the "two pipelines, two trust boundaries" pattern; CI/lock is the proof that the boundary holds.
-- **Defending against real attacks.** See [Defending against supply-chain attacks](./defending-against-supply-chain-attacks) for how the layers above stop the Trivy and LiteLLM compromises.
+- **Defending against real attacks.** See [Defending against supply-chain attacks](./defending-against-supply-chain-attacks.md) for how the layers above stop the Trivy and LiteLLM compromises.

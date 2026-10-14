@@ -41,7 +41,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 
 Because CI/lock outputs DSSE-wrapped in-toto attestations, the evidence works with:
 
-- **Witness:** CI/lock verifies witness-produced evidence directly (legacy witness.dev type aliases are registered on startup). The reverse is partial — witness can read CI/lock's shared base attestors but **not** its Merkle-tree `product`/`material`, inclusion-proof, or trace evidence. See [the interop comparison](../ecosystem/witness#interop-direction-precisely).
+- **Witness:** CI/lock verifies witness-produced evidence directly (legacy witness.dev type aliases are registered on startup). The reverse is partial — witness can read CI/lock's shared base attestors but **not** its Merkle-tree `product`/`material`, inclusion-proof, or trace evidence. See [the interop comparison](../ecosystem/witness.md#interop-direction-precisely).
 - **Sigstore** verification stacks
 - **Kubernetes** admission controllers (e.g. Sigstore policy-controller)
 - **Tekton Chains** and other CI provenance tooling
@@ -51,9 +51,9 @@ The base envelope is portable: a consumer that implements the same predicate typ
 
 ## Next
 
-- [Signing & identity](./signing-and-identity) — how the envelope gets signed and who the functionary is.
-- [The spine of the graph](./the-spine-of-the-graph) — how these envelopes link into a verifiable evidence graph.
-- [Policy verification](./policy-verification) — how a signed policy checks the collected attestations at a release gate.
+- [Signing & identity](./signing-and-identity.md) — how the envelope gets signed and who the functionary is.
+- [The spine of the graph](./the-spine-of-the-graph.md) — how these envelopes link into a verifiable evidence graph.
+- [Policy verification](./policy-verification.md) — how a signed policy checks the collected attestations at a release gate.
 
 ## Upstream specs
 

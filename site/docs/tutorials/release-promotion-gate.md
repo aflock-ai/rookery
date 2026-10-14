@@ -7,7 +7,7 @@ sidebar_position: 6
 
 This tutorial wires a real release-promotion gate: a build pipeline produces signed attestations, and a separate promotion workflow refuses to deploy until `cilock verify` proves the build met policy. It's the operational answer to *"how do we make sure no one ships a release that skipped the SBOM step?"*
 
-For the broader operational guide on gate design (soft-fail vs. fail-closed, where to put the gate, recording the verification result), see [Verify in a release gate](../guides/verify-in-a-release-gate).
+For the broader operational guide on gate design (soft-fail vs. fail-closed, where to put the gate, recording the verification result), see [Verify in a release gate](../guides/verify-in-a-release-gate.md).
 
 ## What you'll build
 
@@ -287,7 +287,7 @@ CI/lock makes the early-week iteration cheap because the same evidence and polic
 
 ## What gets verified
 
-`cilock verify` runs the [five-step verification process](../concepts/policy-verification#the-verification-process):
+`cilock verify` runs the [five-step verification process](../concepts/policy-verification.md#the-verification-process):
 
 1. Each collection's signature is valid against the policy's `publickeys` / `roots`.
 2. The signer matches a trusted functionary for the `build` step.
@@ -303,4 +303,4 @@ If any of these fail, the build doesn't promote.
 - **Recording the verification itself.** Wrap the `cilock verify` step in another `cilock run --step verify-promote` so the verification *itself* becomes a signed attestation. Useful for audit chains.
 - **Admission controllers instead of CI gates.** The same policy can be evaluated by a Kubernetes admission controller (e.g. Sigstore policy-controller adapted to in-toto). The verify job above is the CI-side equivalent.
 
-For the operational guide that goes deeper on these decisions, see [Verify in a release gate](../guides/verify-in-a-release-gate).
+For the operational guide that goes deeper on these decisions, see [Verify in a release gate](../guides/verify-in-a-release-gate.md).

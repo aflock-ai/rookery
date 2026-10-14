@@ -71,7 +71,7 @@ TRUSTED_CILOCK=/path/to/a/cilock/you/already/trust   # e.g. a prior install
 
 The per-version `verification` block in [`/dl/manifest.json`](https://cilock.dev/dl/manifest.json) is the machine-readable index of every file above.
 
-For the fully air-gapped variant of this flow — including verifying with **no network at all** after one download — see [Verify a release offline](./verify-a-release-offline).
+For the fully air-gapped variant of this flow — including verifying with **no network at all** after one download — see [Verify a release offline](./verify-a-release-offline.md).
 
 ## macOS and Windows binaries are not OS-signed
 
@@ -79,7 +79,7 @@ Each Linux binary is published with a `.cosign.bundle`: a keyless signature over
 
 On macOS, neither binary is signed with an Apple Developer ID or notarized. The Apple Silicon binary carries only the ad-hoc signature the Go linker adds, and the Intel binary has no signature at all, so Gatekeeper's assessment (`spctl --assess --type execute`) rejects both. On Windows, `cilock.exe` has no Authenticode signature, so Windows cannot tie it to a publisher.
 
-The release attestations do not depend on OS signing. Every platform publishes its own `build` and `source-git` envelopes, and the release pipeline verifies each binary against the signed release policy before it uploads it. So both checks on this page work on every platform. For Path 1 on Windows, use the PowerShell recipe under [Manual download](./installation#manual-download). For Path 2, extract `cilock.exe` from the zip and pass it as the subject, with the `windows-amd64` envelopes; the verifier can run on any OS, as long as it is a `cilock` you already trust.
+The release attestations do not depend on OS signing. Every platform publishes its own `build` and `source-git` envelopes, and the release pipeline verifies each binary against the signed release policy before it uploads it. So both checks on this page work on every platform. For Path 1 on Windows, use the PowerShell recipe under [Manual download](./installation.md#manual-download). For Path 2, extract `cilock.exe` from the zip and pass it as the subject, with the `windows-amd64` envelopes; the verifier can run on any OS, as long as it is a `cilock` you already trust.
 
 **Browser downloads on macOS.** Gatekeeper evaluates files that carry the `com.apple.quarantine` attribute. Browsers set it. `curl` does not, which is why the install script and the `curl` recipes on this page run without a Gatekeeper prompt. If you downloaded the archive in a browser and macOS refuses to open `cilock`, run Path 1 and Path 2 first. Once both pass, clear the attribute:
 

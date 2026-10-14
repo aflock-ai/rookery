@@ -14,7 +14,7 @@ This quick tutorial will walk you through a simple example of how CI/lock can be
 - [jq](https://jqlang.github.io/jq/)
 - [base64](https://www.gnu.org/software/coreutils/manual/html_node/base64-invocation.html) (part of GNU coreutils on Linux, builtin on macOS)
 
-You will also need to have CI/lock installed, which can be achieved by following the [Installation](./installation) guide. Confirm with `cilock version` before continuing.
+You will also need to have CI/lock installed, which can be achieved by following the [Installation](./installation.md) guide. Confirm with `cilock version` before continuing.
 
 A 30-second sample project to follow along:
 
@@ -33,7 +33,7 @@ go mod init github.com/aflock-ai/demo-cilock
 
 ## 1. Create a keypair
 
-For a local walkthrough we sign with a file-based ed25519 key. (In CI you almost always switch to keyless Sigstore signing, covered in the [CI quickstart](./quickstart-ci).)
+For a local walkthrough we sign with a file-based ed25519 key. (In CI you almost always switch to keyless Sigstore signing, covered in the [CI quickstart](./quickstart-ci.md).)
 
 ```bash
 openssl genpkey -algorithm ed25519 -outform PEM -out testkey.pem
@@ -62,7 +62,7 @@ cilock run \
 | Flag | Short | What it does |
 |---|---|---|
 | `--step` | `-s` | Names the step in the supply-chain lifecycle. Required, the policy verifier matches collections by step name. |
-| `--signer-file-key-path` | `-k` | Path to a local PEM private key, for this offline tutorial. Outside it, drop the key and `--platform-url ""`: with no signer flags, `cilock run` signs keyless through the TestifySec Platform (see [Choose a signer](../guides/choose-a-signer#fulcio-specifics)). |
+| `--signer-file-key-path` | `-k` | Path to a local PEM private key, for this offline tutorial. Outside it, drop the key and `--platform-url ""`: with no signer flags, `cilock run` signs keyless through the TestifySec Platform (see [Choose a signer](../guides/choose-a-signer.md#fulcio-specifics)). |
 | `--outfile` | `-o` | Where to write the signed envelope. Omit to write to stdout. |
 | `--platform-url ""` | | Opts out of the hosted platform for this local tutorial. This keeps the command fully offline even if you previously ran `cilock login`. |
 | `--workingdir` | `-d` | Directory the wrapped command runs in. Defaults to the current directory. |
@@ -93,7 +93,7 @@ A space-separated string inside quotes (`-a "environment git"`) does not work, C
 
 ## 3. View the attestation
 
-The output is a [DSSE](../concepts/dsse-and-in-toto) envelope wrapping an in-toto Collection. Quick top-level inspection:
+The output is a [DSSE](../concepts/dsse-and-in-toto.md) envelope wrapping an in-toto Collection. Quick top-level inspection:
 
 ```bash
 jq '.payloadType, .signatures[0].keyid' build.attestation.json
@@ -159,7 +159,7 @@ The policy lists which attestations each step must produce and which keys are tr
 }
 ```
 
-For the full policy schema (multi-step pipelines, Rego rules per attestor, certificate functionaries, timestamp roots) see the [policy schema reference](../reference/policy-schema). CI/lock attestation type URIs use the `https://aflock.ai/attestations/<name>/v0.1` form, the same shape witness uses but on the `aflock.ai` namespace. Both ecosystems can verify the other's collections through the [witness compat shim](../ecosystem/witness#migration-notes).
+For the full policy schema (multi-step pipelines, Rego rules per attestor, certificate functionaries, timestamp roots) see the [policy schema reference](../reference/policy-schema.md). CI/lock attestation type URIs use the `https://aflock.ai/attestations/<name>/v0.1` form, the same shape witness uses but on the `aflock.ai` namespace. Both ecosystems can verify the other's collections through the [witness compat shim](../ecosystem/witness.md#migration-notes).
 
 ## 5. Fill in the key ID and public key
 
@@ -267,7 +267,7 @@ The build, the policy and the binary are the same as in step 7. Only the signer 
 
 You've just run the full attestation loop: build, sign, write policy, verify. From here:
 
-- For real CI usage with keyless Sigstore signing, jump to the [5-minute CI quickstart](./quickstart-ci) or pick your platform: [GitHub Actions](../tutorials/github-actions-pipeline) and [GitLab CI](../tutorials/gitlab-ci-pipeline).
-- To learn the full policy schema (multi-step pipelines, Rego rules, certificate functionaries, timestamp roots) see [policy schema](../reference/policy-schema).
-- For the deeper Rego-policy walkthrough that catches the Trivy and LiteLLM playbooks, see [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks).
-- For the broader supply-chain motivation, see Cole Kennedy's [Preventing the Claude Code Leak with Attestation Policies](https://testifysec.com/blog/preventing-claude-code-leak-attestation-policies) and the [intro](../intro).
+- For real CI usage with keyless Sigstore signing, jump to the [5-minute CI quickstart](./quickstart-ci.md) or pick your platform: [GitHub Actions](../tutorials/github-actions-pipeline.md) and [GitLab CI](../tutorials/gitlab-ci-pipeline.md).
+- To learn the full policy schema (multi-step pipelines, Rego rules, certificate functionaries, timestamp roots) see [policy schema](../reference/policy-schema.md).
+- For the deeper Rego-policy walkthrough that catches the Trivy and LiteLLM playbooks, see [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks.md).
+- For the broader supply-chain motivation, see Cole Kennedy's [Preventing the Claude Code Leak with Attestation Policies](https://testifysec.com/blog/preventing-claude-code-leak-attestation-policies) and the [intro](../intro.md).

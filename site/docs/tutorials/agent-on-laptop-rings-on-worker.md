@@ -164,7 +164,7 @@ example is `MATCH commit/* … FROM merge-pull-request-250`.
 
 `attestationsFrom` lifts Bob's collections into Carl's Rego input as
 `input.steps["push-metadata"].collections` (see the
-[policy schema](../reference/policy-schema)). The `matched` rule is the MATCH; the
+[policy schema](../reference/policy-schema.md)). The `matched` rule is the MATCH; the
 deny on `not matched` is the REQUIRE and DISALLOW; the deny on a dirty tree is what
 makes "the tests ran on this commit" true.
 

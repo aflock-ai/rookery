@@ -8,7 +8,7 @@ sidebar_position: 2
 [Archivista](https://github.com/in-toto/archivista) is the open-source, **self-hosted** evidence store CI/lock integrates with — a searchable system for keeping signed build evidence instead of burying it in CI logs. You run and operate it yourself.
 
 :::tip Don't want to run a datastore?
-The [TestifySec platform free tier](./testifysec-platform) is the managed alternative — the same signed evidence plus AI-powered search, with nothing to host. Reach for self-hosted Archivista when you specifically need to own the datastore (strict data residency, fully air-gapped self-operation, deep customization).
+The [TestifySec platform free tier](./testifysec-platform.md) is the managed alternative — the same signed evidence plus AI-powered search, with nothing to host. Reach for self-hosted Archivista when you specifically need to own the datastore (strict data residency, fully air-gapped self-operation, deep customization).
 :::
 
 ## What Archivista provides
@@ -38,11 +38,11 @@ Archivista solves all four with one server-side store.
 | Option | When to pick it |
 |---|---|
 | **Self-hosted** | Most teams. Container image, MySQL or Postgres backing store, S3-compatible object store for the envelopes themselves, ships with a Helm chart for Kubernetes deployment. |
-| **Hosted by a vendor** (e.g. as part of the [TestifySec platform](./testifysec-platform)) | When you want operational responsibility off your plate and need the broader platform feature set. |
+| **Hosted by a vendor** (e.g. as part of the [TestifySec platform](./testifysec-platform.md)) | When you want operational responsibility off your plate and need the broader platform feature set. |
 
 ## How CI/lock writes to Archivista
 
-The Archivista sink is a built-in CI/lock output. Once configured, signed attestations are pushed to your Archivista instance at signing time. See [Store attestations in Archivista](../guides/store-attestations-in-archivista) for setup.
+The Archivista sink is a built-in CI/lock output. Once configured, signed attestations are pushed to your Archivista instance at signing time. See [Store attestations in Archivista](../guides/store-attestations-in-archivista.md) for setup.
 
 ## Upstream
 

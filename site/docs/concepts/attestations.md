@@ -37,10 +37,10 @@ Logs are useful, but they are not equivalent to portable, signed, structured evi
 A pipeline log lives inside one CI tool's UI. An attestation can be:
 
 - Attached to a container image in an OCI registry
-- Pushed into an evidence store like [Archivista](../ecosystem/archivista)
+- Pushed into an evidence store like [Archivista](../ecosystem/archivista.md)
 - Bundled with a release artifact
 - Forwarded to a downstream verification gate
 
 That portability is what makes attestations the right substrate for policy verification, audit, and cross-system trust.
 
-For envelope and predicate format details, see [DSSE & in-toto](./dsse-and-in-toto).
+For envelope and predicate format details, see [DSSE & in-toto](./dsse-and-in-toto.md).

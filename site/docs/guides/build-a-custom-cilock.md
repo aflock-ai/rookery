@@ -296,7 +296,7 @@ Once built, the generated binary is fully static (CGO disabled) and has no runti
 
 ## See also
 
-- [Installation](../getting-started/installation) — the prebuilt-binary path
-- [Choose a signer](./choose-a-signer) — which signers ship by default vs require a custom build
-- [Rookery ecosystem](../ecosystem/rookery) — the monorepo layout
+- [Installation](../getting-started/installation.md) — the prebuilt-binary path
+- [Choose a signer](./choose-a-signer.md) — which signers ship by default vs require a custom build
+- [Rookery ecosystem](../ecosystem/rookery.md) — the monorepo layout
 - [rookery-builder source](https://github.com/aflock-ai/rookery/tree/main/builder)

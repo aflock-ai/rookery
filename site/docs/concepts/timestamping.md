@@ -43,6 +43,6 @@ This is what makes CI/lock evidence **archive-quality** rather than only useful 
 
 ## See also
 
-- [Signing & identity](./signing-and-identity) — the keys and certificates a timestamp anchors in time.
-- [Trust model](./trust-model) — where long-term, timestamped evidence fits in CI/lock's threat model.
-- [Policy verification](./policy-verification) — how verification checks the signing certificate against the timestamped time, not the current time.
+- [Signing & identity](./signing-and-identity.md) — the keys and certificates a timestamp anchors in time.
+- [Trust model](./trust-model.md) — where long-term, timestamped evidence fits in CI/lock's threat model.
+- [Policy verification](./policy-verification.md) — how verification checks the signing certificate against the timestamped time, not the current time.
