@@ -23,21 +23,22 @@ export type Cf = {
   botManagement?: { score?: number; verifiedBot?: boolean; corporateProxy?: boolean };
 };
 
-// Regions requiring prior consent. Keep in sync with docusaurus.config.js.
-export const REGULATED = new Set([
-  'AT','BE','BG','HR','CY','CZ','DK','EE','FI','FR','DE','GR','HU','IE','IT','LV','LT',
-  'LU','MT','NL','PL','PT','RO','SK','SI','ES','SE','IS','LI','NO','GB','CH','BR','ZA','KR','JP','IN',
-]);
-
 export function readCookie(header: string | null, name: string): string | undefined {
   if (!header) return undefined;
   return header.split('; ').find((c) => c.startsWith(`${name}=`))?.split('=')[1];
 }
 
-/** Geo-gated consent check, mirrored on client + server. */
-export function mayTrack(cf: Cf, cookieHeader: string | null): boolean {
-  const regulated = !cf.country || REGULATED.has(cf.country);
-  return !regulated || readCookie(cookieHeader, 'cl_consent') === 'granted';
+/**
+ * Measurement needs an explicit grant, in every country: the
+ * ts_measurement=granted choice cookie that static/marketing/runtime.mjs writes
+ * when the visitor picks "Allow measurement". Same cookie and rule as the
+ * testifysec.com journey relay. Global Privacy Control or Do Not Track
+ * overrides a stored grant. The older cl_consent cookie is not read: it was
+ * set without asking outside a list of regulated countries.
+ */
+export function mayMeasure(req: Request): boolean {
+  if (req.headers.get('sec-gpc') === '1' || req.headers.get('dnt') === '1') return false;
+  return /(?:^|;\s*)ts_measurement=granted(?:;|$)/.test(req.headers.get('cookie') || '');
 }
 
 const DATACENTER = ['amazon','aws','google cloud','googleusercontent','microsoft','azure','digitalocean','ovh','hetzner','linode','vultr','oracle','fastly','akamai','scaleway','leaseweb','contabo','choopa','alibaba','tencent','m247','datacamp','hostroyale'];

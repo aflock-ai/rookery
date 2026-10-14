@@ -12,14 +12,16 @@
  *   2. writes to Workers Analytics Engine if the ANALYTICS binding is present,
  *   3. writes a row to D1 if the DB binding is present.
  *
- * First-party cookies (ours, no third party): cl_vid (2y, repeat visitors),
- * cl_sid (30m, session), cf_country (1h geo hint). All tracking cookies + capture
- * are CONSENT-GATED in regulated regions (see _lib/signals.mayTrack). cf_country
- * (a transient geo hint, not tracking) is the only thing ever set pre-consent.
+ * First-party cookies (ours, no third party): cl_vid (2y, repeat visitors) and
+ * cl_sid (30m, session). Both, and the capture itself, wait for an explicit
+ * grant in every country (_lib/signals.mayMeasure). Without one this sets no
+ * cookie at all and expires any cl_vid/cl_sid the visitor already carries. Only
+ * text/html responses are touched, so /install.sh, /dl/* and the manifests pass
+ * through exactly as the route produced them (_lib/consent.test.mjs).
  */
 
 import { redirectDocumentation } from './_lib/docs-redirects';
-import { type Cf, classifyNetwork, classifyBot, tlsFp, mayTrack, readCookie } from './_lib/signals';
+import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie } from './_lib/signals';
 import { UA_MAX, URLISH_MAX, boundedId, boundedText, trackingCookie } from './_lib/beacon';
 
 interface Env {
@@ -42,12 +44,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
   const headers = new Headers(response.headers);
 
-  // cf_country is a transient geo hint (not tracking) — always set so the client banner can decide.
-  if (cf.country) {
-    headers.append('Set-Cookie', `cf_country=${cf.country}; Path=/; Max-Age=3600; SameSite=Lax`);
-  }
-
-  if (mayTrack(cf, cookieHeader)) {
+  if (!mayMeasure(req)) {
+    // A decline, or a grant withdrawn by GPC/DNT, leaves no id behind. The ids
+    // are HttpOnly, so the page script cannot clear them itself.
+    const stale = ['cl_vid', 'cl_sid'].filter((name) => readCookie(cookieHeader, name) !== undefined);
+    if (stale.length === 0) return response;
+    for (const name of stale) headers.append('Set-Cookie', trackingCookie(name, '', 0));
+  } else {
     let vid = boundedId(readCookie(cookieHeader, 'cl_vid'));
     const returning = !!vid;
     if (!vid) vid = crypto.randomUUID();

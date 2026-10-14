@@ -1,0 +1,259 @@
+// jade:ring local
+// node --test: cilock.dev sets no measurement cookie and records nothing until
+// the visitor grants measurement, with the same choice cookie testifysec.com
+// uses (ts_measurement, written by static/marketing/runtime.mjs). The install
+// path is never touched by that choice.
+//
+// The edge modules import their siblings without an extension (the Pages
+// bundler resolves them), so a loader hook resolves those to .ts and serves the
+// one JSON import as a module. Everything below runs the real route code.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { register } from 'node:module';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const HOOKS = `
+import { readFileSync } from 'node:fs';
+export async function resolve(specifier, context, next) {
+  const last = specifier.split('/').pop();
+  if (/^\\.\\.?\\//.test(specifier) && !last.includes('.')) return next(specifier + '.ts', context);
+  return next(specifier, context);
+}
+export async function load(url, context, next) {
+  if (url.startsWith('file:') && url.endsWith('.json')) {
+    return { format: 'module', shortCircuit: true, source: 'export default ' + readFileSync(new URL(url), 'utf8') };
+  }
+  return next(url, context);
+}`;
+register('data:text/javascript,' + encodeURIComponent(HOOKS));
+
+const { onRequest: middleware } = await import('../_middleware.ts');
+const { onRequestPost: beacon } = await import('../cl/e.ts');
+const { onRequest: installRoute } = await import('../install.sh.ts');
+const { onRequest: manifestRoute } = await import('../manifest.json.ts');
+const { onRequest: dlRoute } = await import('../dl/[[path]].ts');
+
+const VID = '0b7f8a52-1c1e-4c43-9a40-5a8f9b2f6c11';
+const SID = '6f3d1e0a-7b2c-4d8e-9f10-2a3b4c5d6e7f';
+
+function request(path, { cookie, country = 'US', headers = {}, method = 'GET', body } = {}) {
+  const h = new Headers(headers);
+  if (cookie) h.set('cookie', cookie);
+  const req = new Request(`https://cilock.dev${path}`, { method, headers: h, body });
+  Object.defineProperty(req, 'cf', { value: country ? { country } : {} });
+  return req;
+}
+
+function recorder() {
+  const writes = [];
+  return {
+    writes,
+    env: {
+      ANALYTICS: { writeDataPoint: (p) => writes.push(p) },
+      DB: { prepare: () => ({ bind: () => ({ run: async () => { writes.push('db'); } }) }) },
+    },
+  };
+}
+
+async function page(opts) {
+  const rec = recorder();
+  const res = await middleware({
+    request: request('/download/', opts),
+    env: rec.env,
+    waitUntil() {},
+    next: async () => new Response('<!doctype html><title>x</title>', { headers: { 'content-type': 'text/html; charset=utf-8' } }),
+  });
+  return { res, cookies: res.headers.getSetCookie(), writes: rec.writes };
+}
+
+const named = (cookies, name) => cookies.filter((c) => c.startsWith(name + '='));
+
+for (const country of ['US', 'DE', '']) {
+  test(`a first visit from ${country || 'an unknown country'} with no choice sets no cookie and records nothing`, async () => {
+    const { cookies, writes } = await page({ country });
+    assert.deepEqual(cookies, []);
+    assert.deepEqual(writes, []);
+  });
+}
+
+test('the old geo auto-grant (cl_consent=granted with no ts_measurement) is not consent', async () => {
+  const { cookies, writes } = await page({ cookie: 'cl_consent=granted' });
+  assert.deepEqual(named(cookies, 'cl_vid'), []);
+  assert.deepEqual(named(cookies, 'cl_sid'), []);
+  assert.deepEqual(writes, []);
+});
+
+test('a granted visit gets cl_vid (2 years) and cl_sid (30 minutes) and is recorded', async () => {
+  const { cookies, writes } = await page({ cookie: 'ts_measurement=granted', country: 'DE' });
+  const [vid] = named(cookies, 'cl_vid');
+  const [sid] = named(cookies, 'cl_sid');
+  assert.match(vid ?? '', /^cl_vid=[0-9a-f-]{36}; Path=\/; Max-Age=63072000; SameSite=Lax; Secure; HttpOnly$/);
+  assert.match(sid ?? '', /^cl_sid=[0-9a-f-]{36}; Path=\/; Max-Age=1800; SameSite=Lax; Secure; HttpOnly$/);
+  assert.ok(writes.length > 0, 'a granted page view is recorded');
+});
+
+test('a granted returning visitor keeps the ids it already has', async () => {
+  const { cookies } = await page({ cookie: `ts_measurement=granted; cl_vid=${VID}; cl_sid=${SID}` });
+  assert.deepEqual(named(cookies, 'cl_vid'), [`cl_vid=${VID}; Path=/; Max-Age=63072000; SameSite=Lax; Secure; HttpOnly`]);
+  assert.deepEqual(named(cookies, 'cl_sid'), []);
+});
+
+for (const [label, headers] of [['Sec-GPC', { 'sec-gpc': '1' }], ['DNT', { dnt: '1' }]]) {
+  test(`${label} overrides a stored grant, as on testifysec.com`, async () => {
+    const { cookies, writes } = await page({ cookie: 'ts_measurement=granted', headers });
+    assert.deepEqual(cookies, []);
+    assert.deepEqual(writes, []);
+  });
+}
+
+test('a decline is remembered by the choice cookie alone and expires ids set before it', async () => {
+  const { cookies, writes } = await page({ cookie: `ts_measurement=denied; cl_vid=${VID}; cl_sid=${SID}` });
+  assert.deepEqual(cookies.sort(), [
+    'cl_sid=; Path=/; Max-Age=0; SameSite=Lax; Secure; HttpOnly',
+    'cl_vid=; Path=/; Max-Age=0; SameSite=Lax; Secure; HttpOnly',
+  ]);
+  assert.deepEqual(writes, []);
+});
+
+test('the page beacon records nothing without a grant', async () => {
+  for (const cookie of [undefined, 'cl_consent=granted', 'ts_measurement=denied', `cl_vid=${VID}`]) {
+    const rec = recorder();
+    const res = await beacon({
+      request: request('/cl/e', { cookie, method: 'POST', headers: { origin: 'https://cilock.dev' }, body: '{"t":"pv","p":"/"}' }),
+      env: rec.env,
+      waitUntil() {},
+    });
+    assert.equal(res.status, 204, String(cookie));
+    assert.deepEqual(rec.writes, [], String(cookie));
+  }
+  const rec = recorder();
+  await beacon({
+    request: request('/cl/e', { cookie: 'ts_measurement=granted', method: 'POST', headers: { origin: 'https://cilock.dev' }, body: '{"t":"pv","p":"/"}' }),
+    env: rec.env,
+    waitUntil() {},
+  });
+  assert.ok(rec.writes.length > 0, 'a granted beacon is recorded');
+});
+
+// The install path: curl https://cilock.dev/install.sh | sh, /dl/* and the
+// manifest must answer the same bytes whatever consent cookie rides along.
+const manifest = {
+  schema: 1,
+  latest: 'v1.2.0',
+  versions: [{ version: 'v1.2.0', files: [{ name: 'cilock-1.2.0-linux-amd64.tar.gz', sha256: 'a'.repeat(64) }] }],
+};
+const objects = {
+  'manifest.json': JSON.stringify(manifest),
+  'install.sh': '#!/bin/sh\necho install\n',
+  'v1.2.0/cilock-1.2.0-linux-amd64.tar.gz': 'tarball-bytes',
+};
+function bucket() {
+  const lookup = async (key) => (key in objects ? {
+    key, size: objects[key].length, httpEtag: `"etag-${key}"`, body: objects[key],
+    writeHttpMetadata() {}, async json() { return JSON.parse(objects[key]); },
+  } : null);
+  return { get: lookup, head: lookup };
+}
+
+async function snapshot(res) {
+  const headers = [...res.headers.entries()].sort();
+  return { status: res.status, headers, body: Buffer.from(await res.arrayBuffer()).toString('base64') };
+}
+
+const INSTALL_PATHS = [
+  ['/install.sh', installRoute],
+  ['/manifest.json', manifestRoute],
+  ['/dl/manifest.json', dlRoute],
+  ['/dl/latest/cilock-1.2.0-linux-amd64.tar.gz', dlRoute],
+  ['/dl/v1.2.0/cilock-1.2.0-linux-amd64.tar.gz', dlRoute],
+];
+const COOKIES = [undefined, 'ts_measurement=granted', 'ts_measurement=denied', `ts_measurement=granted; cl_vid=${VID}; cl_sid=${SID}`, `ts_measurement=denied; cl_vid=${VID}`];
+
+for (const [path, route] of INSTALL_PATHS) {
+  for (const method of ['GET', 'HEAD']) {
+    test(`${method} ${path} is byte-identical with and without any consent cookie`, async () => {
+      const env = { DIST: bucket() };
+      const direct = await snapshot(await route({ request: request(path, { method }), env, waitUntil() {} }));
+      assert.equal(direct.status, 200, path);
+      for (const cookie of COOKIES) {
+        const ctx = { request: request(path, { method, cookie }), env, waitUntil() {} };
+        const res = await middleware({ ...ctx, next: () => route(ctx) });
+        assert.deepEqual(await snapshot(res), direct, `${path} with ${cookie}`);
+      }
+    });
+  }
+}
+
+// The page side of the same choice: the consent script docusaurus.config.js
+// injects, run under node:vm over a fake DOM that records every script it
+// loads. It must load no tag or tracker before a grant, and a withdrawal after
+// a grant must revoke Google consent and reload so nothing keeps running.
+const config = readFileSync(new URL('../../docusaurus.config.js', import.meta.url), 'utf8');
+const consentScript = [...config.matchAll(/innerHTML: `([\s\S]*?)`,/g)][1][1]
+  .replace(/\$\{FACTORS_TOKEN\}/g, 'token').replace(/\$\{AW_ID\}/g, 'AW-1').replace(/\\\\/g, '\\');
+
+function pageScript({ cookie = '', gpc = false } = {}) {
+  const loaded = [], listeners = {}, gtag = [], cookies = [];
+  let reloads = 0;
+  const node = () => ({ appendChild() {}, set src(v) { loaded.push(v); } });
+  const ctx = {
+    document: {
+      get cookie() { return cookie; }, set cookie(v) { cookies.push(v); },
+      createElement: node, head: { appendChild() {} }, body: { appendChild() {}, scrollHeight: 1 },
+      addEventListener() {}, visibilityState: 'visible', referrer: '',
+    },
+    navigator: { globalPrivacyControl: gpc, sendBeacon: () => true },
+    location: { pathname: '/', search: '', reload: () => { reloads++; } },
+    history: { pushState() {}, replaceState() {} },
+    URLSearchParams, CustomEvent: function () {}, performance: { now: () => 0 },
+    innerWidth: 1, innerHeight: 1, scrollY: 0,
+    gtag: (...a) => gtag.push(a),
+  };
+  ctx.window = ctx;
+  ctx.addEventListener = (name, fn) => { (listeners[name] ||= []).push(fn); };
+  ctx.dispatchEvent = () => {};
+  vm.createContext(ctx);
+  vm.runInContext(consentScript, ctx);
+  const choose = (granted) => (listeners['testify:measurement-choice'] || []).forEach((fn) => fn({ detail: { granted } }));
+  return { loaded, gtag, cookies, choose, reloads: () => reloads };
+}
+const consentUpdates = (p) => p.gtag.filter((a) => a[0] === 'consent' && a[1] === 'update').map((a) => a[2].ad_storage);
+
+for (const [label, opts] of [
+  ['no choice', {}],
+  ['a decline', { cookie: 'ts_measurement=denied' }],
+  ['the old auto-grant cookie', { cookie: 'cl_consent=granted' }],
+  ['a grant under GPC', { cookie: 'ts_measurement=granted', gpc: true }],
+]) {
+  test(`with ${label} the page loads no tag or tracker`, () => {
+    const p = pageScript(opts);
+    assert.deepEqual(p.loaded, []);
+    assert.deepEqual(consentUpdates(p), []);
+  });
+}
+
+test('a grant on the page loads the tags once', () => {
+  const p = pageScript();
+  p.choose(true);
+  p.choose(true);
+  assert.deepEqual(p.loaded, ['https://www.googletagmanager.com/gtag/js?id=AW-1', '/t/f.js']);
+  assert.deepEqual(consentUpdates(p), ['granted']);
+});
+
+test('withdrawing a grant revokes Google consent and reloads the page', () => {
+  const p = pageScript({ cookie: 'ts_measurement=granted' });
+  assert.equal(p.loaded.length, 2);
+  p.choose(false);
+  assert.deepEqual(consentUpdates(p), ['granted', 'denied']);
+  assert.equal(p.reloads(), 1);
+  assert.ok(p.cookies.includes('cl_camp=; Path=/; Max-Age=0; SameSite=Lax'));
+});
+
+test('a decline before anything started needs no reload', () => {
+  const p = pageScript();
+  p.choose(false);
+  assert.equal(p.reloads(), 0);
+  assert.deepEqual(p.loaded, []);
+});

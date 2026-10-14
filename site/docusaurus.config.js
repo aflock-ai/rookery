@@ -21,34 +21,26 @@ function catalogAliasPlugin() {
 
 /**
  * Injects the Factors.ai first-party tracker (faitracker bootstrap + `/t/f.js`,
- * both served first-party by the Pages Function in functions/t/) behind a
- * geo-gated consent check:
- *   - Non-regulated regions: silent auto-grant, tracker loads immediately, no banner.
- *   - Regulated regions (EU/EEA/UK/CH/BR/ZA/KR/JP/IN, or unknown geo): show a banner
- *     and load NOTHING until the visitor accepts. Decline = nothing loads.
- * Geo comes from the cf_country cookie set by functions/_middleware.ts.
- * The same gate governs the first-party cl_vid/cl_sid cookies server-side.
+ * both served first-party by the Pages Function in functions/t/), the Google Ads
+ * tag and the first-party beacon, all behind the measurement choice testifysec.com
+ * uses. static/marketing/runtime.mjs (generated from site/marketing/ by
+ * site/marketing/sync.cjs) shows the banner and writes ts_measurement=granted or
+ * denied. NOTHING below loads, and the edge sets no cl_vid/cl_sid
+ * (functions/_lib/signals.mayMeasure), until the visitor picks "Allow
+ * measurement", in every country. GPC or Do Not Track counts as a decline.
  * Token defaults to the shared Factors project; override with FACTORS_TOKEN at build.
- * NOTE: keep REGULATED below in sync with functions/_middleware.ts.
  */
 const FACTORS_TOKEN = process.env.FACTORS_TOKEN || 'gsvbg9jxleama3xv2kewqbvjkeqfchqx';
-// Google Ads tag id + the consent-regulated country set. REGULATED is the single
-// source of truth shared by the Consent Mode v2 head default AND the consent-banner
-// IIFE below (and, manually, functions/_lib/signals.ts) — keep all in parity.
 const AW_ID = 'AW-16567715897';
-const REGULATED = ['AT','BE','BG','HR','CY','CZ','DK','EE','FI','FR','DE','GR','HU','IE','IT','LV','LT','LU','MT','NL','PL','PT','RO','SK','SI','ES','SE','IS','LI','NO','GB','CH','BR','ZA','KR','JP','IN'];
 function factorsPlugin() {
   return {
     name: 'factors-ai',
     injectHtmlTags() {
       return {
-        // Google Ads via Consent Mode v2 (Advanced). The default state is set in
-        // <head> BEFORE gtag.js so it applies to the very first hit: in REGULATED
-        // regions everything ad/analytics defaults to DENIED (cookieless modeling
-        // pings only, no click-ids via ads_data_redaction); everywhere else it
-        // defaults to GRANTED (matches the banner's non-regulated auto-enable). The
-        // consent IIFE below flips DENIED→GRANTED on "Accept". send_page_view:false
-        // — page_views are sent from route() so SPA navigations count once each.
+        // Google Ads via Consent Mode v2. Everything defaults to DENIED and gtag.js
+        // itself is fetched only after a grant (loadGtag below), so a visitor who
+        // never chooses sends Google nothing. send_page_view:false: page_views are
+        // sent from route() so SPA navigations count once each.
         headTags: [
           {
             tagName: 'script',
@@ -58,13 +50,7 @@ function gtag(){dataLayer.push(arguments);}
 gtag('consent', 'default', {
   ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied',
   analytics_storage: 'denied', functionality_storage: 'denied',
-  personalization_storage: 'denied', security_storage: 'granted',
-  wait_for_update: 500, region: ${JSON.stringify(REGULATED)}
-});
-gtag('consent', 'default', {
-  ad_storage: 'granted', ad_user_data: 'granted', ad_personalization: 'granted',
-  analytics_storage: 'granted', functionality_storage: 'granted',
-  personalization_storage: 'granted', security_storage: 'granted'
+  personalization_storage: 'denied', security_storage: 'granted'
 });
 gtag('set', 'ads_data_redaction', true);
 gtag('set', 'url_passthrough', true);
@@ -73,19 +59,10 @@ gtag('config', '${AW_ID}', { send_page_view: false });`,
           },
           {
             tagName: 'script',
-            attributes: {async: true, src: `https://www.googletagmanager.com/gtag/js?id=${AW_ID}`},
+            attributes: {type: 'module', src: '/marketing/runtime.mjs'},
           },
         ],
         postBodyTags: [
-          {
-            tagName: 'style',
-            innerHTML: `#cl-consent{position:fixed;left:0;right:0;bottom:0;z-index:1000;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem;padding:.85rem 1.25rem;background:var(--ifm-background-surface-color,#fff);border-top:1px solid var(--ifm-color-emphasis-300,#ddd);box-shadow:0 -2px 12px rgba(0,0,0,.12);font-size:.9rem}
-#cl-consent .cl-consent-msg{margin:0;flex:1 1 320px}
-#cl-consent .cl-consent-btns{display:flex;gap:.5rem;flex-shrink:0}
-#cl-consent .cl-consent-btn{cursor:pointer;border-radius:6px;padding:.45rem .9rem;font-size:.85rem;font-weight:600;border:1px solid var(--ifm-color-emphasis-300,#ccc)}
-#cl-consent .cl-consent-decline{background:transparent;color:var(--ifm-font-color-base,#333)}
-#cl-consent .cl-consent-accept{background:var(--ifm-color-primary,#2563eb);color:#fff;border-color:transparent}`,
-          },
           {
             tagName: 'script',
             // EVERYTHING BELOW UNTIL THE CLOSING BACKTICK IS ONE TEMPLATE LITERAL, so a
@@ -96,11 +73,8 @@ gtag('config', '${AW_ID}', { send_page_view: false });`,
             // comments with ' or nothing at all. Same for ${...}, which interpolates.
             innerHTML: `(function () {
   var TOKEN = '${FACTORS_TOKEN}';
-  var REGULATED = ${JSON.stringify(REGULATED)};
   function getCookie(n) { var p = ('; ' + document.cookie).split('; ' + n + '='); return p.length === 2 ? p.pop().split(';')[0] : ''; }
-  function setConsent(v) { document.cookie = 'cl_consent=' + v + '; Path=/; Max-Age=15552000; SameSite=Lax'; }
-  // Consent Mode v2: promote ad/analytics signals to granted (fired only on the
-  // consent-granted path — Accept, returning granted visitor, or non-regulated).
+  // Consent Mode v2: promote ad/analytics signals to granted, on the granted path only.
   function gtagUpdateGranted() {
     if (typeof gtag !== 'function') return;
     gtag('consent', 'update', { ad_storage: 'granted', ad_user_data: 'granted', ad_personalization: 'granted', analytics_storage: 'granted', functionality_storage: 'granted', personalization_storage: 'granted' });
@@ -197,32 +171,32 @@ gtag('config', '${AW_ID}', { send_page_view: false });`,
     document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden' && !sent) { sent = true; send('eng'); } });
     send('pv');
   }
-  function enable() { loadFactors(); startBeacon(); }
-  function dismiss() { var b = document.getElementById('cl-consent'); if (b && b.parentNode) b.parentNode.removeChild(b); }
-  function accept() { setConsent('granted'); dismiss(); enable(); gtagUpdateGranted(); gtagPageView(); }
-  function decline() { setConsent('denied'); dismiss(); }
-  function banner() {
-    if (document.getElementById('cl-consent')) return;
-    var bar = document.createElement('div'); bar.id = 'cl-consent';
-    var msg = document.createElement('p'); msg.className = 'cl-consent-msg';
-    msg.appendChild(document.createTextNode('We use cookies to understand site traffic and improve the docs. '));
-    var a = document.createElement('a'); a.href = '/privacy'; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Privacy Policy';
-    msg.appendChild(a);
-    var grp = document.createElement('div'); grp.className = 'cl-consent-btns';
-    var no = document.createElement('button'); no.type = 'button'; no.textContent = 'Necessary only'; no.className = 'cl-consent-btn cl-consent-decline'; no.onclick = decline;
-    var yes = document.createElement('button'); yes.type = 'button'; yes.textContent = 'Accept'; yes.className = 'cl-consent-btn cl-consent-accept'; yes.onclick = accept;
-    grp.appendChild(no); grp.appendChild(yes); bar.appendChild(msg); bar.appendChild(grp);
-    document.body.appendChild(bar);
+  function loadGtag() {
+    var s = document.createElement('script'); s.async = true; s.src = 'https://www.googletagmanager.com/gtag/js?id=${AW_ID}'; document.head.appendChild(s);
   }
-  var consent = getCookie('cl_consent');
-  var params = new URLSearchParams(location.search);
-  var zone = (params.get('consent_zone') || '').toUpperCase();
-  var country = zone || getCookie('cf_country');
-  var regulated = !country || REGULATED.indexOf(country) >= 0;
-  if (consent === 'granted') { enable(); gtagUpdateGranted(); gtagPageView(); }
-  else if (consent === 'denied') { /* respect denial; the denied Consent Mode default stands (cookieless modeling only) */ }
-  else if (!regulated) { setConsent('granted'); enable(); gtagUpdateGranted(); gtagPageView(); }
-  else { banner(); }
+  var started = false;
+  function enable() {
+    if (started) return;
+    started = true;
+    gtagUpdateGranted(); loadGtag(); loadFactors(); startBeacon(); gtagPageView();
+  }
+  // The choice is the one testifysec.com records: runtime.mjs writes
+  // ts_measurement and fires testify:measurement-choice when the visitor picks.
+  // GPC or Do Not Track wins over a stored grant, as it does there.
+  function privacy() { return navigator.globalPrivacyControl === true || navigator.doNotTrack === '1'; }
+  function forget() { document.cookie = 'cl_camp=; Path=/; Max-Age=0; SameSite=Lax'; }
+  // A withdrawal after measurement started: tell Google first, then reload, so
+  // Factors and the beacon stop with the page and the edge expires cl_vid and
+  // cl_sid on the fresh load (they are HttpOnly; this script cannot).
+  function withdraw() {
+    forget();
+    if (!started) return;
+    if (typeof gtag === 'function') gtag('consent', 'update', { ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied', analytics_storage: 'denied', functionality_storage: 'denied', personalization_storage: 'denied' });
+    location.reload();
+  }
+  if (getCookie('ts_measurement') === 'granted' && !privacy()) enable();
+  else forget();
+  window.addEventListener('testify:measurement-choice', function (ev) { if (ev.detail && ev.detail.granted) enable(); else withdraw(); });
 })();`,
           },
         ],

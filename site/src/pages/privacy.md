@@ -5,7 +5,7 @@ description: How the CI/lock documentation site collects and uses data.
 
 # Privacy Policy
 
-_Last updated: 28 May 2026_
+_Last updated: 13 October 2026_
 
 This site (`cilock.dev`, the CI/lock documentation, operated by TestifySec, Inc.)
 uses first-party analytics and a B2B visitor-identification service to understand how
@@ -17,11 +17,18 @@ what we collect, why, and your choices.
 
 ## Consent
 
-In regions where prior consent is legally required (the EU/EEA, UK, Switzerland,
-Brazil, and others), **none of the analytics or identification below runs until you
-accept** via the cookie banner. Choosing "Necessary only" — or being outside those
-regions — is handled as described in [Cookies](#cookies). You can withdraw consent at
-any time by clearing this site's cookies.
+Wherever you are, **none of the analytics, identification or advertising tags below
+runs, and we set none of their cookies, until you choose "Allow measurement"** in the
+banner. Before you choose, and after "Necessary only", the only cookie we set is the one
+that remembers your choice. A browser that sends Global Privacy Control or Do Not
+Track is treated as "Necessary only", even after an earlier "Allow measurement".
+
+Downloads, `install.sh`, the release manifest and the signed release files work the
+same whether or not you consent. We count downloads in aggregate (version, platform,
+country) without any cookie or visitor id.
+
+To change your choice, clear this site's cookies and reload: the banner comes back.
+If you withdraw consent, the next page you load expires `cl_vid` and `cl_sid`.
 
 ## What we collect
 
@@ -34,6 +41,15 @@ any time by clearing this site's cookies.
 - Server-side request signals: IP address, approximate location (country/region/city),
   network operator / ASN, browser and device (user-agent, client hints), and a derived
   TLS fingerprint used for bot filtering.
+- Journey events shared with TestifySec's other sites (testifysec.com, pushgate.dev):
+  page views and clicks on calls to action, docs and install links, tied to a random
+  journey id (`ts_jid`) and the campaign that brought you, with no form values, search
+  text or fingerprint.
+
+**Advertising (third party, Google Ads):**
+
+- The Google Ads tag loads only after "Allow measurement", for page views and
+  remarketing reach.
 
 **B2B account identification (third party — Factors.ai):**
 
@@ -53,23 +69,28 @@ and we do not attempt to identify individuals or obtain personal email addresses
 
 ## Legal bases (GDPR/UK GDPR)
 
-- **Consent** for the analytics cookies and Factors identification in regulated regions.
+- **Consent** for the analytics cookies, journey events, advertising tag and Factors
+  identification.
 - **Legitimate interest** for aggregate, security, and bot-filtering processing.
 
 ## Cookies {#cookies}
 
-| Cookie | Purpose | Lifetime | Party |
-|---|---|---|---|
-| `cl_consent` | Records your consent choice | 180 days | First-party |
-| `cf_country` | Country hint to decide if a banner is required | 1 hour | First-party |
-| `cl_vid` | Returning-visitor analytics | 2 years | First-party |
-| `cl_sid` | Session analytics | 30 minutes | First-party |
-| `_fuid` | Factors.ai account identification | per Factors | First-party (Factors) |
+| Cookie | Purpose | Set when | Lifetime | Party |
+|---|---|---|---|---|
+| `ts_measurement` | Remembers your choice (`granted` or `denied`); strictly necessary | You choose in the banner | 180 days | First-party |
+| `cl_consent` | Older copy of the same choice, kept for compatibility | You choose in the banner | 180 days | First-party |
+| `cl_vid` | Returning-visitor analytics | After "Allow measurement" | 2 years | First-party |
+| `cl_sid` | Session analytics | After "Allow measurement" | 30 minutes | First-party |
+| `ts_jid` | Cross-site journey id (also kept in local storage as `ts_journey`) | After "Allow measurement" | 90 days | First-party |
+| `cl_camp` | Campaign that first brought you here | After "Allow measurement" | 90 days | First-party |
+| `_fuid` | Factors.ai account identification | After "Allow measurement" | per Factors | First-party (Factors) |
+
+Google Ads sets its own cookies only after "Allow measurement".
 
 ## Sharing
 
-Data is processed by **Cloudflare** (hosting/edge) and **Factors.ai** (account
-identification) as our processors/providers. We do not sell personal information.
+Data is processed by **Cloudflare** (hosting/edge), **Factors.ai** (account
+identification) and **Google** (advertising) as our processors/providers. We do not sell personal information.
 
 ## Your rights & contact
 

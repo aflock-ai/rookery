@@ -43,11 +43,13 @@ function boot(){
   if(consented){initialize()}else{storage.remove('ts_journey');setCookie('ts_jid','',0);state={property,consented:false,journey_id:'',attribution:null};}
   // Optional advertising destinations stay controlled by the same user choice.
   try{window.zaraz?.consent?.setAll(consented)}catch{}
+  // Page scripts outside this module (cilock.dev's beacon and tags) start on this.
+  window.dispatchEvent(new CustomEvent('testify:measurement-choice',{detail:{granted:consented}}));
  }
  function banner(){
   if(document.getElementById('ts-consent'))return;
   const bar=document.createElement('aside');bar.id='ts-consent';bar.setAttribute('aria-label','Measurement preferences');
-  bar.innerHTML='<p>May we measure how you use our sites? This helps us improve the products and documentation. <a href="https://testifysec.com/privacy-policy/">Privacy</a></p><div><button type="button" data-choice="no">Necessary only</button><button type="button" data-choice="yes">Allow measurement</button></div>';
+  bar.innerHTML='<p>May we measure how you use our sites? This helps us improve the products and documentation. <a href="'+(property==='cilock.dev'?'/privacy/':'https://testifysec.com/privacy-policy/')+'">Privacy</a></p><div><button type="button" data-choice="no">Necessary only</button><button type="button" data-choice="yes">Allow measurement</button></div>';
   const style=document.createElement('style');style.textContent='#ts-consent{position:fixed;z-index:10000;left:16px;right:16px;bottom:16px;max-width:1050px;margin:auto;padding:18px 20px;background:#fff;color:#172033;border:1px solid #d9dfe7;border-radius:12px;box-shadow:0 8px 40px #0f172a26;display:flex;align-items:center;gap:20px;font:14px/1.5 system-ui,sans-serif}#ts-consent p{margin:0;flex:1}#ts-consent a{color:#000066;text-decoration:underline}#ts-consent>div{display:flex;gap:8px;flex-wrap:wrap}#ts-consent button{font:600 13px system-ui;border:1px solid #bac5d4;border-radius:6px;padding:12px;min-height:44px;background:white;color:#172033;cursor:pointer}#ts-consent button[data-choice=yes]{background:#ffa624;border-color:#ffa624}#ts-consent button:focus-visible{outline:3px solid #000066;outline-offset:2px}@media(max-width:650px){#ts-consent{flex-direction:column;align-items:stretch;gap:12px;left:8px;right:8px;bottom:8px}}';
   bar.prepend(style);bar.querySelectorAll('button').forEach(button=>button.addEventListener('click',()=>choice(button.dataset.choice==='yes')));document.body.append(bar);
  }

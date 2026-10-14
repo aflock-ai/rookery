@@ -8,10 +8,10 @@
  * fallback so it works before bindings are wired.
  *
  * Consent: the client only fires this when allowed, but we re-check server-side
- * (defense in depth) — regulated geo without cl_consent=granted => 204, no write.
+ * (defense in depth): no ts_measurement=granted, or GPC/DNT => 204, no write.
  */
 
-import { type Cf, classifyNetwork, classifyBot, tlsFp, mayTrack, readCookie } from '../_lib/signals';
+import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie } from '../_lib/signals';
 import { BEACON_MAX_BYTES, UA_MAX, beaconFromAllowedOrigin, boundedId, boundedText, readBoundedBody } from '../_lib/beacon';
 
 interface Env {
@@ -28,7 +28,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   if (!beaconFromAllowedOrigin(req)) return new Response(null, { status: 204 });
 
   // Server-side consent gate (the client already gated, this is belt-and-suspenders).
-  if (!mayTrack(cf, cookieHeader)) return new Response(null, { status: 204 });
+  if (!mayMeasure(req)) return new Response(null, { status: 204 });
 
   // Read at most BEACON_MAX_BYTES bytes; a larger body is not our client's
   // and is never buffered whole (readBoundedBody cancels the stream).
