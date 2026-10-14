@@ -40,7 +40,7 @@ var (
 // user-supplied --signer-fulcio-url is left alone. Returns whether it selected
 // the signer.
 func selectAmbientCIFulcio(cmd *cobra.Command, fulcioURL string, getenv func(string) string) bool {
-	if fulcioURL == "" || !fulciosigner.AmbientCIDetected(getenv) || nonFulcioSignerSelected(cmd) {
+	if fulcioURL == "" || !fulciosigner.AmbientCIDetected(getenv) || localSignerReplacesKeyless(cmd) {
 		return false
 	}
 	f := cmd.Flags().Lookup("signer-fulcio-url")
@@ -92,7 +92,7 @@ func ciFulcioToken(cmd *cobra.Command, audience string) (string, error) {
 func (ro *RunOptions) signingInputsFor(cmd *cobra.Command) signingInputs {
 	in := signingInputs{
 		PlatformDisabled: (cmd.Flags().Changed("platform-url") || ro.Offline) && ro.PlatformURL == "",
-		LocalSigner:      nonFulcioSignerSelected(cmd),
+		LocalSigner:      localSignerReplacesKeyless(cmd),
 		// A token cilock installed itself (the CI identity) is not the
 		// operator's: that case is the CI route below.
 		ExplicitToken: explicitFulcioTokenSource(cmd) && !ro.signerWorkflowIdentity,

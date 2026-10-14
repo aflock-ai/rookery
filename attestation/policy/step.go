@@ -41,9 +41,16 @@ type Step struct {
 	// Title and Description say in plain language what this step's evidence is for. Documentation
 	// only: verification never reads them. The author's signature covers them with the rules, so a
 	// countersigner approves the words and the rules together.
-	Title            string        `json:"title,omitempty" jsonschema:"title=Title,description=Plain-language name of this step (documentation only)"`
-	Description      string        `json:"description,omitempty" jsonschema:"title=Description,description=Plain-language account of what this step's evidence is for (documentation only)"`
-	Functionaries    []Functionary `json:"functionaries" jsonschema:"title=Functionaries,description=Authorized signers whose attestations are accepted for this step"`
+	Title         string        `json:"title,omitempty" jsonschema:"title=Title,description=Plain-language name of this step (documentation only)"`
+	Description   string        `json:"description,omitempty" jsonschema:"title=Description,description=Plain-language account of what this step's evidence is for (documentation only)"`
+	Functionaries []Functionary `json:"functionaries" jsonschema:"title=Functionaries,description=Authorized signers whose attestations are accepted for this step"`
+	// Threshold is how many DISTINCT functionaries must each have signed the
+	// same collection envelope, each with its own key. 0 (omitted) and 1 keep
+	// the original rule: any one functionary. A value above 1 turns the list
+	// into N-of-M; set it to len(Functionaries) to require every listed signer.
+	// One key fills at most one slot, however many key IDs, certificates or
+	// functionary entries it matches. See checkThreshold.
+	Threshold        int           `json:"threshold,omitempty" jsonschema:"title=Threshold,description=Number of distinct functionaries that must each sign the same collection with their own key. Omit or set 1 for any one functionary; set it to the number of functionaries to require all of them,minimum=0"`
 	Attestations     []Attestation `json:"attestations" jsonschema:"title=Attestations,description=Required attestation types and their associated policies"`
 	ArtifactsFrom    []string      `json:"artifactsFrom,omitempty" jsonschema:"title=Artifacts From,description=Other step names whose products must match this step's materials"`
 	AttestationsFrom []string      `json:"attestationsFrom,omitempty" jsonschema:"title=Attestations From,description=Other step names whose attestation data is accessible during Rego evaluation"`

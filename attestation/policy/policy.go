@@ -436,6 +436,10 @@ func (p Policy) validateStepShape(name string, step Step) error {
 		return fmt.Errorf("step %q: %w", name, err)
 	}
 
+	if err := validateThreshold(step); err != nil {
+		return fmt.Errorf("step %q: %w", name, err)
+	}
+
 	// Reject malformed AllowedUntracked globs at load time (#9815) so a typo
 	// cannot silently match nothing (strict) or be discovered only at verify.
 	if _, err := compileAllowedUntracked(step.AllowedUntracked); err != nil {
@@ -2282,6 +2286,9 @@ func (step Step) triageOne(statement source.CollectionVerificationResult, trustB
 	}
 
 	if reason := step.triageTrustedCollection(statement); reason != nil {
+		return statement, &RejectedCollection{Collection: compactRejected(statement), Reason: reason}
+	}
+	if reason := step.checkThreshold(statement, trustBundles, time.Now()); reason != nil {
 		return statement, &RejectedCollection{Collection: compactRejected(statement), Reason: reason}
 	}
 	return statement, nil

@@ -95,7 +95,8 @@ func fulcioSignerNeedsToken(cmd *cobra.Command) bool {
 	// supported"), so attaching an ambient/session fulcio token here would select a
 	// SECOND signer and fail the build — the regression Codex flagged on a CI job
 	// that runs `cilock sign -k key.pem` with id-token: write present.
-	if nonFulcioSignerSelected(cmd) {
+	// --countersign is the explicit request for both, so the token still flows.
+	if localSignerReplacesKeyless(cmd) {
 		return false
 	}
 	for _, name := range []string{"signer-fulcio-token", "signer-fulcio-token-path", "signer-fulcio-oidc-issuer"} {
@@ -502,6 +503,10 @@ type RunOptions struct {
 	// explicit, greppable intent rather than an inference. ResolvePlatformDefaults
 	// honours it by clearing PlatformURL before any derivation.
 	Offline bool
+
+	// Countersign signs with every configured signer (--countersign); see
+	// CountersignFlag.
+	Countersign bool
 
 	// resolved* fields are populated by ResolvePlatformDefaults from the
 	// logged-in credential and platform derivation so the post-run summary
@@ -958,7 +963,9 @@ func (ro *RunOptions) PreflightIdentity(cmd *cobra.Command) error {
 	}
 	// A non-fulcio local/KMS/SPIFFE/vault signer was explicitly chosen, or the
 	// operator brought their own Fulcio token — signing has a path either way.
-	if nonFulcioSignerSelected(cmd) || explicitFulcioTokenSource(cmd) {
+	// Under --countersign the local key does not stand the keyless identity
+	// down, so the identity gate still applies to it.
+	if localSignerReplacesKeyless(cmd) || explicitFulcioTokenSource(cmd) {
 		return nil
 	}
 	// Everything else is decideSigningRoute: a bearer session exchanges at the
@@ -1221,6 +1228,7 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 			"--timestamp-servers (timestamper), and --archivista-server (attestation storage). Pass "+
 			"--platform-url \"\" to run fully offline. Additional key/signer providers can be compiled in — "+
 			"see https://github.com/aflock-ai/rookery/blob/main/docs/signers.md")
+	AddCountersignFlag(cmd, &ro.Countersign)
 	cmd.Flags().BoolVar(&ro.Offline, "offline", false,
 		"Run with no platform integration — a clear alias for --platform-url \"\". Drops the hosted "+
 			"Fulcio/TSA/Archivista defaults and skips the session lookup; signing continues with the "+

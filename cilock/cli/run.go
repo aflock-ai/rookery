@@ -840,12 +840,8 @@ func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFl
 	if ro.UploadInventories && !ro.ArchivistaOptions.Enable {
 		return fmt.Errorf("--upload-inventories requires --enable-archivista")
 	}
-	if len(signers) > 1 {
-		return onlyOneSignerError()
-	}
-
-	if len(signers) == 0 {
-		return fmt.Errorf("no signers found")
+	if err := checkSignerCount(len(signers), ro.Countersign); err != nil {
+		return err
 	}
 	if w := stepNameWarning(ro.StepName); w != "" {
 		log.Warnf("%s", w)

@@ -19,6 +19,8 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -270,7 +272,9 @@ func loadSigners(ctx context.Context, so options.SignerOptions, ko options.KMSSi
 		o(&cfg)
 	}
 	signers := make([]cryptoutil.Signer, 0)
-	for signerProvider := range signerProviders {
+	// Sorted, so a --countersign envelope lists its signatures in the same
+	// order on every run instead of Go's random map order.
+	for _, signerProvider := range slices.Sorted(maps.Keys(signerProviders)) {
 		setters := so[signerProvider]
 		sp, err := signer.NewSignerProvider(signerProvider, setters...)
 		if err != nil {

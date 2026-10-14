@@ -46,6 +46,8 @@ import (
 // provider end to end; only the CA is fake.
 type fakeFulcio struct {
 	URL string
+	// CA issues every leaf, so a test can trust it as a policy root.
+	CA *x509.Certificate
 
 	mu       sync.Mutex
 	requests []fakeFulcioRequest
@@ -87,7 +89,7 @@ func newFakeFulcioShaped(t *testing.T, observe func() bool, shape func(leaf *x50
 	require.NoError(t, err)
 	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
 
-	f := &fakeFulcio{}
+	f := &fakeFulcio{CA: caCert}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/signingCert" {
 			http.NotFound(w, r)

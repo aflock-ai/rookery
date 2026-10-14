@@ -387,7 +387,7 @@ printf 'protocol=https\nhost=pushgate.dev\npath=gh/acme/api.git\n\n' \
 
 Always-run attestors (cannot be omitted): `material`, `product`, and (when args are provided) `command-run`. Trying to pass `command-run` via `--attestations` is rejected.
 
-Only **one signer** is supported per `run` invocation (enforced in `cilock/cli/signer_error.go`).
+By default a `run` signs with **one signer** (enforced in `cilock/cli/signer_error.go`). An explicit `--signer-*` key replaces the platform keyless identity that a login or CI job would otherwise supply. Pass `--countersign` to sign the same envelope with every configured signer instead; see [Countersign an attestation](../guides/countersign-an-attestation.md).
 
 ### Common flags
 
@@ -409,6 +409,7 @@ Only **one signer** is supported per `run` invocation (enforced in `cilock/cli/s
 | `--archivista-oidc` | (none) | `false` | Use GitHub Actions OIDC for Archivista auth (auto-enabled in GitHub Actions). |
 | `--archivista-audience <aud>` | (none) | Archivista server URL | OIDC audience claim. |
 | `--platform-url <url>` | (none) | `https://platform.testifysec.com` | TestifySec platform URL; archivista, fulcio, and TSA URLs are derived from it if unset. |
+| `--countersign` | (none) | `false` | Sign with every configured signer. With a login or CI identity the platform keyless certificate signs and each `--signer-*` key (for example `--signer-kms-ref`) adds a countersignature. Each signature gets its own timestamps. Fails before the command runs if fewer than two signers resolve, or if no identity is available for the keyless signature. |
 | `--env-filter-sensitive-vars` | (none) | `false` | Remove sensitive env vars from output rather than obfuscating. |
 | `--env-add-sensitive-key <key>` | (none) | (none) | Add a name or glob (e.g. `*TOKEN*`) to the sensitive env list (repeatable). |
 | `--env-allow-sensitive-key <key>` | (none) | (none) | Whitelist a specific key from the sensitive list. |
@@ -469,7 +470,7 @@ cilock plan --format json -- docker build -t app .
 
 > Signs a file with the provided key source and outputs the signed file to the specified destination.
 
-Wraps an arbitrary file in a DSSE envelope. Used most commonly to sign a policy document before distribution. Same signer-selection model as `run`. Only one signer per invocation.
+Wraps an arbitrary file in a DSSE envelope. Used most commonly to sign a policy document before distribution. Same signer-selection model as `run`: one signer unless you pass `--countersign`.
 
 | Flag | Short | Default | Description |
 |---|---|---|---|
@@ -479,6 +480,7 @@ Wraps an arbitrary file in a DSSE envelope. Used most commonly to sign a policy 
 | `--max-attestation-bytes <size>` | (none) | `4MiB` | Largest input `sign` will wrap, measured on the bytes read from `--infile` — for `sign` the input *is* the payload, so nothing is framed around it. Refused before a signer is loaded, so an oversized file fails even with no key configured. Same grammar, env var and `0` opt-out as [`run`](#cilock-run-cmd). |
 | `--platform-url <url>` | (none) | `https://platform.testifysec.com` | Platform whose session is exchanged for a keyless Fulcio certificate. Pass `""` to sign with `--signer-*` only. |
 | `--offline` | (none) | `false` | Alias for `--platform-url ""`, the same opt-out `run` and `verify` take: no session lookup, no keyless exchange, no platform TSA. Needs a local signer (`-k` or a `--signer-kms-*`/`--signer-vault-*`/`--signer-spiffe-*` provider); without one the command says so instead of failing with "no signers found". |
+| `--countersign` | (none) | `false` | Sign with every configured signer, as on `run`. |
 
 ### Why the attestation size limit is 4 MiB
 
@@ -551,7 +553,7 @@ Because v0.3 product/material attestations [inline their Merkle leaves](../attes
 | `--verifier-kms-*` | (none) | Same shape as `--signer-kms-*`, used when the policy's public key is referenced by a KMS URI. |
 | `--offline` | (none) | Alias for `--platform-url ""`: fully offline verify. |
 | `--format <fmt>` | (none) | `text` (default) or `json`, which also emits one machine-readable verdict object on stdout. An unknown value is an error. `-o` is a **deprecated** alias for `--format` on this command only (it prints a notice); on every other command `-o` is an output path. |
-| `--vsa-outfile <path>` | (none) | Write the Verification Summary Attestation to a file. This, not `-o`, is where verify writes a file. |
+| `--vsa-outfile <path>` | (none) | Write the Verification Summary Attestation to a file. This, not `-o`, is where verify writes a file. Every `--signer-*` provider you pass signs the VSA, so two providers give a countersigned VSA; with none it is written unsigned. |
 
 Full verifier flag list is in [`cilock/internal/options/verify.go`](https://github.com/aflock-ai/rookery/blob/main/cilock/internal/options/verify.go).
 

@@ -93,3 +93,34 @@ func TestVerifyRawKeyCarriesVerifiedTimestamps(t *testing.T) {
 	require.NoError(t, err, "an unverifiable token must not fail a valid raw-key signature")
 	require.Empty(t, checked[0].VerifiedTimestamps)
 }
+
+// TestSignTimestampsEverySignature: a countersigned envelope carries one
+// signature per signer and each signature gets its own RFC3161 token, so a
+// policy that requires several signers can check every signer's time.
+func TestSignTimestampsEverySignature(t *testing.T) {
+	first, firstVerifier, err := createTestKey()
+	require.NoError(t, err)
+	second, secondVerifier, err := createTestKey()
+	require.NoError(t, err)
+
+	ts := timestamp.FakeTimestamper{T: time.Now().Truncate(time.Second)}
+	env, err := Sign("test", bytes.NewReader([]byte("countersigned")),
+		SignWithSigners(first, second), SignWithTimestampers(ts))
+	require.NoError(t, err)
+	require.Len(t, env.Signatures, 2)
+	for i, sig := range env.Signatures {
+		require.Len(t, sig.Timestamps, 1, "signature %d must carry its own timestamp", i)
+	}
+	assert.NotEqual(t, env.Signatures[0].KeyID, env.Signatures[1].KeyID)
+
+	checked, err := env.Verify(VerifyWithVerifiers(firstVerifier, secondVerifier), VerifyWithTimestampVerifiers(ts), VerifyWithThreshold(2))
+	require.NoError(t, err)
+	stamped := 0
+	for _, c := range checked {
+		if c.Error == nil {
+			require.Len(t, c.VerifiedTimestamps, 1)
+			stamped++
+		}
+	}
+	assert.Equal(t, 2, stamped)
+}

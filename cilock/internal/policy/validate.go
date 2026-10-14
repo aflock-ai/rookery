@@ -165,6 +165,7 @@ type policyStep struct {
 	ArtifactsFrom    []string      `json:"artifactsFrom,omitempty"`
 	AttestationsFrom []string      `json:"attestationsFrom,omitempty"`
 	About            string        `json:"about,omitempty"`
+	Threshold        int           `json:"threshold,omitempty"`
 }
 
 type functionary struct {
@@ -492,6 +493,14 @@ func validateExpiration(policy *policyDocument, result *ValidationResult) {
 	}
 }
 
+// validateStepThreshold refuses a threshold no collection could meet.
+func validateStepThreshold(stepName string, step policyStep, result *ValidationResult) {
+	if step.Threshold < 0 || step.Threshold > len(step.Functionaries) {
+		result.Errors = append(result.Errors, fmt.Sprintf("Step '%s': threshold %d must be between 0 and the number of functionaries (%d)", stepName, step.Threshold, len(step.Functionaries)))
+		result.Valid = false
+	}
+}
+
 func validateSteps(policy *policyDocument, result *ValidationResult) { //nolint:gocognit,gocyclo
 	for stepName, step := range policy.Steps {
 		if step.Name != stepName {
@@ -508,6 +517,7 @@ func validateSteps(policy *policyDocument, result *ValidationResult) { //nolint:
 			result.Errors = append(result.Errors, fmt.Sprintf("Step '%s': must define at least one attestation", stepName))
 			result.Valid = false
 		}
+		validateStepThreshold(stepName, step, result)
 
 		for i, functionary := range step.Functionaries {
 			if functionary.Type != functionaryTypePublicKey && functionary.Type != "root" {

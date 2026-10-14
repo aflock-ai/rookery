@@ -4,7 +4,7 @@
   documentation fields (Policy.description, Step.title/description,
   RegoPolicy.checks), which verification never reads.
   -- cite: attestation/policy/policy.go:48-66 sha256:06c10496148ae4114e880433e54a5fb80ea4b77e0e4c79ef14eb2f56887fdc1c
-  -- cite: attestation/policy/step.go:39-131 sha256:31a9a038355fd2113a8dc0647700982901eb16d766ef1e4de62934e933ca26b0
+  -- cite: attestation/policy/step.go:39-138 sha256:2fe9a9d1fba70b0d7cec266a554b9e84509e43bdca551e85d36c375271d496d8
 -/
 import CilockPolicy.Types
 
@@ -61,8 +61,10 @@ deriving DecidableEq, Repr
 
 /-- Step (`step.go`). The map key is taken to equal `name` (`validate.go`; the engine refuses a mismatch under EnforceStepNameCoherence, `policy.go`).
   RequiredArtifacts (#9946) is not modelled: every step here has none, which
-  the engine treats as no requirement.
-  -- cite: attestation/policy/step.go:39-131 sha256:31a9a038355fd2113a8dc0647700982901eb16d766ef1e4de62934e933ca26b0
+  the engine treats as no requirement. Threshold is not modelled either: every
+  step here leaves it at 0, the any-one-functionary rule `triage` (Trust.lean)
+  states; a threshold above 1 only rejects more (checkThreshold, threshold.go).
+  -- cite: attestation/policy/step.go:39-138 sha256:2fe9a9d1fba70b0d7cec266a554b9e84509e43bdca551e85d36c375271d496d8
   -- cite: cilock/internal/policy/validate.go:497-500 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
   -- cite: attestation/policy/policy.go:502 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
 -/

@@ -33,6 +33,9 @@ type SignOptions struct {
 	// (--max-attestation-bytes, CILOCK_MAX_ATTESTATION_BYTES, default 4 MiB;
 	// 0 = unlimited). RunE resolves the precedence into this field.
 	MaxAttestationBytes ByteSize
+	// Countersign signs with every configured signer (--countersign); see
+	// CountersignFlag.
+	Countersign bool
 	// Offline is a clear alias for --platform-url "": sign with the configured
 	// --signer-* key only, no session lookup, no keyless exchange, no platform
 	// TSA. Mirrors RunOptions.Offline and VerifyOptions.Offline so a script
@@ -62,6 +65,7 @@ func (so *SignOptions) AddFlags(cmd *cobra.Command) {
 			"no keyless exchange, no platform timestamp; requires a local signer such as -k/--signer-file-key-path.")
 
 	AddMaxAttestationBytesFlag(cmd, &so.MaxAttestationBytes)
+	AddCountersignFlag(cmd, &so.Countersign)
 
 	cmd.MarkFlagsRequiredTogether(RequiredSignFlags...)
 }
@@ -124,8 +128,10 @@ func (so *SignOptions) ResolvePlatformDefaults(cmd *cobra.Command) {
 
 	// Timestamp servers: add the platform TSA only when actually doing a keyless
 	// platform signature. A purely local `cilock sign -k` should not get a platform
-	// TSA appended. Explicit --timestamp-servers wins.
-	if fulcioSignerSelected(cmd) && !nonFulcioSignerSelected(cmd) && len(so.TimestampServers) == 0 {
+	// TSA appended. Explicit --timestamp-servers wins. Under --countersign the
+	// keyless signature is on the envelope, so it is timestamped, and so is
+	// every countersignature beside it.
+	if fulcioSignerSelected(cmd) && !localSignerReplacesKeyless(cmd) && len(so.TimestampServers) == 0 {
 		so.TimestampServers = []string{pc.TSA}
 	}
 }
@@ -147,7 +153,7 @@ func (so *SignOptions) ResolvePlatformDefaults(cmd *cobra.Command) {
 // run_keyless_refresher_sweep_test.go pins this split and fails if a new call
 // site appears in neither category.
 func (so *SignOptions) applyKeylessPlatformSigner(cmd *cobra.Command, pc platformconfig.PlatformConfig) {
-	if nonFulcioSignerSelected(cmd) {
+	if localSignerReplacesKeyless(cmd) {
 		return
 	}
 

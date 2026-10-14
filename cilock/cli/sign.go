@@ -274,12 +274,8 @@ func signBytes(_ context.Context, so options.SignOptions, data []byte, signers .
 	if err := checkAttestationSize(data, so.DataType, int(so.MaxAttestationBytes)); err != nil {
 		return err
 	}
-	if len(signers) > 1 {
-		return onlyOneSignerError()
-	}
-
-	if len(signers) == 0 {
-		return fmt.Errorf("no signers found")
+	if err := checkSignerCount(len(signers), so.Countersign); err != nil {
+		return err
 	}
 
 	timestampers := []timestamp.Timestamper{}
@@ -293,5 +289,5 @@ func signBytes(_ context.Context, so options.SignOptions, data []byte, signers .
 	}
 	defer closeOutfile(outFile)
 
-	return workflow.Sign(bytes.NewReader(data), so.DataType, outFile, dsse.SignWithSigners(signers[0]), dsse.SignWithTimestampers(timestampers...))
+	return workflow.Sign(bytes.NewReader(data), so.DataType, outFile, dsse.SignWithSigners(signers...), dsse.SignWithTimestampers(timestampers...))
 }
