@@ -62,7 +62,7 @@ TRUSTED_CILOCK=/path/to/a/cilock/you/already/trust   # e.g. a prior install
   --policy release-policy.json \
   --attestations "cilock-${VERSION}-${PLAT}.build.att.json" \
   --attestations "cilock-${VERSION}-${PLAT}.source-git.att.json" \
-  --platform-url ""
+  --offline
 ```
 
 **What this proves:** the policy signature chains to the TestifySec Platform Root CA with a valid RFC 3161 timestamp; the `build` and `source-git` envelopes were signed by the release workflow's keyless identity; and the binary you extracted is the exact subject those envelopes attest.

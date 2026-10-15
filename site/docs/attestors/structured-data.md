@@ -92,7 +92,7 @@ Each option is a `cilock run` flag (listed under `cilock run --help-advanced`) a
 Fetch the data inside the run so the file is one of its products, then select subjects from it. Offline, with a local signing key:
 
 ```bash
-cilock run --step kratos-identities --platform-url "" -k key.pem \
+cilock run --step kratos-identities --offline -k key.pem \
   -a structured-data \
   --attestor-structured-data-subject-query '$.identities[*].id' \
   --attestor-structured-data-subject-prefix 'kratos:identity:' \
@@ -101,7 +101,7 @@ cilock run --step kratos-identities --platform-url "" -k key.pem \
   -- sh -c 'curl -fsS "$KRATOS_ADMIN/admin/identities" | jq "{identities: .}" > identities.json'
 ```
 
-The structured-data envelope is exported on its own, beside the collection, as `identities.att.json-structured-data.json`. Its subjects are `kratos:identity:<id>` for each id the query selects. Drop `--platform-url ""` and `-k` to sign keylessly through the platform instead.
+The structured-data envelope is exported on its own, beside the collection, as `identities.att.json-structured-data.json`. Its subjects are `kratos:identity:<id>` for each id the query selects. Drop `--offline` and `-k` to sign keylessly through the platform instead.
 
 This was run with the released cilock 4.6.2: a two-identity file produced two `kratos:identity:` subjects and a `dataDigest` over the canonical bytes, and the same flags pointed at a file created before the run were refused with `configured data-file "identities.json" not in product list`.
 

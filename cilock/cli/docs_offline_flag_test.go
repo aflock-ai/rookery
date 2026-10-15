@@ -1,0 +1,81 @@
+// jade:ring local
+// Copyright 2026 The Rookery Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cli
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// docsEmptyPlatformURL matches an empty --platform-url in any spelling a
+// reader could copy: an empty pair of double or single quotes after a space
+// or "=", and a bare "--platform-url=".
+var docsEmptyPlatformURL = regexp.MustCompile(`--platform-url(?:\s+(?:""|'')|=(?:""|''|\s|$))`)
+
+// The published docs ask for offline with --offline, never with an empty
+// --platform-url (#12072 §B). The two behave the same for run, sign and
+// verify (options/run.go, sign.go and verify.go clear PlatformURL on
+// --offline), but the empty string is opaque, and for login, whoami, use and
+// doctor an empty URL falls back to the hosted default instead of meaning "no
+// platform". A reader who learns the empty-string idiom on one page carries it
+// to a command where it does the opposite.
+func TestPublishedDocsSpellOfflineAsTheFlag(t *testing.T) {
+	const root = "../../site/docs"
+	var hits []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || (filepath.Ext(path) != ".md" && filepath.Ext(path) != ".mdx") {
+			return nil
+		}
+		b, err := os.ReadFile(path) //nolint:gosec // walking the repository's own docs tree
+		if err != nil {
+			return err
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			if docsEmptyPlatformURL.MatchString(line) {
+				hits = append(hits, fmt.Sprintf("%s:%d", strings.TrimPrefix(path, root+"/"), i+1))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	if len(hits) > 0 {
+		t.Fatalf("%d published doc line(s) spell offline as an empty --platform-url; use --offline:\n  %s",
+			len(hits), strings.Join(hits, "\n  "))
+	}
+}
+
+func TestDocsEmptyPlatformURLMatchesEverySpelling(t *testing.T) {
+	for _, s := range []string{`--platform-url ""`, `--platform-url ''`, `--platform-url=""`, `--platform-url=''`, `x --platform-url= -k k`, `--platform-url=`} {
+		if !docsEmptyPlatformURL.MatchString(s) {
+			t.Errorf("not matched: %s", s)
+		}
+	}
+	for _, s := range []string{`--platform-url "$PLATFORM"`, `--platform-url https://p.example`, `--platform-url=https://p.example`, `--offline`} {
+		if docsEmptyPlatformURL.MatchString(s) {
+			t.Errorf("matched a non-empty or offline spelling: %s", s)
+		}
+	}
+}

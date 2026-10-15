@@ -91,7 +91,7 @@ trusted one the root flags drop away.
 
 ## Step 2 — run the offline verify
 
-The key flag is `--platform-url ""`. It tells `cilock` to skip **all** platform
+The key flag is `--offline`. It tells `cilock` to skip **all** platform
 access — no discovery doc, no Archivista lookup, no platform-derived timestamp
 verifier. The downloaded files supply only the **evidence**; the trust anchors
 are the platform Fulcio + TSA roots **embedded in your trusted verifier** at
@@ -103,7 +103,7 @@ TRUSTED_CILOCK=/path/to/a/cilock/you/already/trust   # a prior install — never
   --attestations cilock-${VERSION}-${PLAT}.source-git.att.json,cilock-${VERSION}-${PLAT}.build.att.json \
   --policy-emails colek42@gmail.com \
   --policy-fulcio-oidc-issuer https://platform.testifysec.com/fulcio/oidc \
-  --platform-url ""
+  --offline
 ```
 
 What each flag does:
@@ -114,7 +114,7 @@ What each flag does:
 | `-a` / `--attestations` | the two per-step DSSE envelopes (comma-separated — one file per envelope) |
 | `--policy-emails` | pins the keyless policy-signer identity so a policy signed by some other Fulcio cert can't be substituted |
 | `--policy-fulcio-oidc-issuer` | the platform Fulcio OIDC issuer that minted the signer cert |
-| `--platform-url ""` | **opt out of all platform access** — this is what makes it offline |
+| `--offline` | **opt out of all platform access** — this is what makes it offline |
 
 A passing run exits `0` and prints `Verification succeeded`. Branch on the **exit
 code**, never on grepped output:
@@ -125,7 +125,7 @@ if "$TRUSTED_CILOCK" verify ./cilock -p release-policy.json \
      --attestations "${STEM}.source-git.att.json,${STEM}.build.att.json" \
      --policy-emails colek42@gmail.com \
      --policy-fulcio-oidc-issuer https://platform.testifysec.com/fulcio/oidc \
-     --platform-url ""; then
+     --offline; then
   echo "release verified offline"
 else
   echo "VERIFY FAILED — do not run this binary" >&2
@@ -133,8 +133,9 @@ else
 fi
 ```
 
-> Prefer `--offline` if you like a named flag — it's an exact alias for
-> `--platform-url ""`.
+> `--offline` names the opt-out. An empty `--platform-url` does the same for
+> `verify`, but it is easy to lose in a script, and on `cilock login` an empty
+> URL means the hosted default, not "no platform".
 
 ## What this proves
 

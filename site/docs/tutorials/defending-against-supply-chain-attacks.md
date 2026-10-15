@@ -78,7 +78,7 @@ The cleanest defense against the trivy-action compromise isn't to "pin trivy-act
            --severity CRITICAL,HIGH example-api:test
 ```
 
-To sign in the public Sigstore trust domain instead, add `--platform-url ""` (no platform Fulcio, TSA or upload) together with `--signer-fulcio-url https://fulcio.sigstore.dev --signer-fulcio-use-http=false --timestamp-servers https://timestamp.sigstore.dev/api/v1/timestamp`, and verify against the public Sigstore roots. On GitHub Actions CI/lock still fetches the job's token for that Fulcio itself.
+To sign in the public Sigstore trust domain instead, add `--offline` (no platform Fulcio, TSA or upload) together with `--signer-fulcio-url https://fulcio.sigstore.dev --signer-fulcio-use-http=false --timestamp-servers https://timestamp.sigstore.dev/api/v1/timestamp`, and verify against the public Sigstore roots. On GitHub Actions CI/lock still fetches the job's token for that Fulcio itself.
 
 You get the same trivy scan, plus signed attestations of what trivy actually did, plus secretscan running over its output, and zero exposure to a future trivy-action tag rewrite. The wrapping pattern comes from the `wrap-real-trivy` job in [`43-trivy-attack-detection/.github/workflows/protected.yml`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection/.github/workflows/protected.yml).
 

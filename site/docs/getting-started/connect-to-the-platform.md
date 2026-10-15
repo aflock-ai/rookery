@@ -21,17 +21,19 @@ Work in the same `demo-cilock` directory. From [Your first attestation](./first-
 - `testkey.pem` and `testpub.pem`: a local scratch key. It stays useful for offline checks, but nothing on this page trusts it.
 - `build.attestation.json`, `policy.json` and `policy-signed.json`: the local loop's evidence and policy. They trust only `testpub.pem`, so they cannot accept keyless evidence. This page writes a new policy beside them and does not change them.
 
-Set the platform you are connecting to, and check it before you use it:
+Set the platform you are connecting to, and check it before you use it. Paste this into the shell you will use for the rest of the page:
 
 ```bash
 PLATFORM=https://platform.testifysec.com   # or your self-hosted platform's https:// URL
 case "$PLATFORM" in
   https://?*) echo "platform: $PLATFORM" ;;
-  *) echo "PLATFORM is not an https:// URL. With an empty value, --platform-url \"\$PLATFORM\" turns the platform off and every command below runs offline." >&2 ;;
+  *) echo "PLATFORM is not an https:// URL: '$PLATFORM'. Stopping before any command below runs." >&2; exit 2 ;;
 esac
 ```
 
-The check matters because the first page used `--platform-url ""` on purpose: an empty platform URL means "no platform". An unset `PLATFORM` would silently do the same here.
+If the value is wrong, the check exits that shell, so no later command can run against the wrong platform. Open a new terminal, fix the URL and paste the block again. The check only proves the value looks like an `https://` origin, not that it is a platform your organization approved.
+
+Every command below passes `--platform-url "$PLATFORM"`. Keep it on each one. Without it, `login`, `whoami`, `use`, `doctor` and `trust` talk to the hosted platform, not a self-hosted one you logged in to. With an empty value, `run`, `sign` and `verify` turn the platform off, as `--offline` did on the first page.
 
 ## 1. Log in
 
@@ -63,10 +65,10 @@ If you belong to more than one tenant or want attestations under a different pro
 
 ```bash
 # Pick or create a tenant/product interactively
-cilock use
+cilock use --platform-url "$PLATFORM"
 
 # Or bind a known product directly (no browser)
-cilock use --product-id <uuid> --product-name acme-web
+cilock use --platform-url "$PLATFORM" --product-id <uuid> --product-name acme-web
 ```
 
 `cilock run` then scopes every attestation to that product without re-prompting.
@@ -76,7 +78,7 @@ cilock use --product-id <uuid> --product-name acme-web
 Before a multi-minute build, confirm signing **and** upload will actually work — instead of discovering a misconfiguration afterward:
 
 ```bash
-cilock doctor
+cilock doctor --platform-url "$PLATFORM"
 ```
 
 It prints a green/red checklist: logged in? platform reachable? Fulcio / TSA / Archivista resolved? upload authorized? Pass `--json` for a machine-readable report (`report.ok`) an agent can gate on.
@@ -177,8 +179,8 @@ Your laptop session can't sign for a CI job — but you don't want a long-lived 
 
 ```bash
 # Re-authenticate with the trust opt-in, then trust the repo's Actions
-cilock login --allow-trust
-cilock trust github your-org/your-repo
+cilock login --platform-url "$PLATFORM" --allow-trust
+cilock trust github your-org/your-repo --platform-url "$PLATFORM"
 ```
 
 `cilock trust` creates an **OIDC federated credential** (never a stored secret): it tells the platform to trust attestations signed by that repo's GitHub Actions OIDC identity, for the same `${platform}/archivista` audience `cilock run` uploads to. After that, a workflow can upload keylessly with `enable-archivista: true` — which is exactly the step the [CI quickstart](./quickstart-ci.md) leaves off until you're connected.

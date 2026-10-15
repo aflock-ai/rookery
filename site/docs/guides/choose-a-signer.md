@@ -14,7 +14,7 @@ CI/lock supports nine signer providers. This guide is the decision tree, pick th
 | Hosted CI with OIDC (GitHub Actions, GitLab.com, Buildkite, CircleCI; see [per CI platform](#keyless-signing-per-ci-platform)) | **`fulcio`** keyless through the TestifySec Platform: no signer flags ([Fulcio specifics](#fulcio-specifics)) | ✅ default |
 | Developer workstation | **`fulcio`** keyless through the TestifySec Platform, as an enrolled agent (`cilock enroll agent`) or as you (`cilock login`) | ✅ default |
 | Public Sigstore or your own Fulcio instead of the platform | **`fulcio`** with the [complete alternative flag set](#public-sigstore-alternative) | ✅ default |
-| Offline scratch work / no identity available | **`file`**, with `--platform-url ""` (alternative; not for production releases) | ✅ default |
+| Offline scratch work / no identity available | **`file`**, with `--offline` (alternative; not for production releases) | ✅ default |
 | Internal CI/lock development | **`debug-signer`** | builder opt-in |
 | Workloads inside a SPIFFE/SPIRE service mesh | **`spiffe`** | builder opt-in |
 | AWS-native, want an HSM-backed identity | **`kms/aws`** | builder opt-in |
@@ -89,11 +89,11 @@ For the GitHub Action, see the [CI quickstart](../getting-started/quickstart-ci.
 
 ### Alternative: public Sigstore or your own Fulcio {#public-sigstore-alternative}
 
-To sign in another trust domain, leave the platform completely and name the CA and TSA yourself. `--platform-url ""` turns off the platform's Fulcio, TSA, evidence upload and platform attestor; naming only a Fulcio would keep the platform TSA and upload.
+To sign in another trust domain, leave the platform completely and name the CA and TSA yourself. `--offline` turns off the platform's Fulcio, TSA, evidence upload and platform attestor; naming only a Fulcio would keep the platform TSA and upload.
 
 ```bash
 cilock run --step build \
-  --platform-url "" \
+  --offline \
   --signer-fulcio-url https://fulcio.sigstore.dev \
   --signer-fulcio-use-http=false \
   --timestamp-servers https://timestamp.sigstore.dev/api/v1/timestamp \

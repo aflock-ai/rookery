@@ -9,7 +9,7 @@ CI/lock is **args-only**: CLI flags are the primary — and almost only — conf
 
 | Layer | Source | Notes |
 |---|---|---|
-| 1 | **CLI flag** (per-invocation) | Highest precedence. An explicitly-passed flag wins over everything, including an empty value — `--platform-url=""` means "no platform", not "use the default". |
+| 1 | **CLI flag** (per-invocation) | Highest precedence. An explicitly-passed flag wins over everything, including an empty value: for `run`, `sign` and `verify` an empty `--platform-url` means "no platform", not "use the default" (`--offline` says the same by name). `login`, `whoami`, `use` and `doctor` read an empty URL as the default platform. |
 | 2 | **Env var** (`CILOCK_*`) | A small set of low-level feature toggles (see below). |
 | 3 | **Built-in default** | Compiled-in fallback. |
 

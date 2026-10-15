@@ -480,7 +480,7 @@ Wraps an arbitrary file in a DSSE envelope. Used most commonly to sign a policy 
 | `--datatype <uri>` | `-t` | `https://witness.testifysec.com/policy/v0.1` | DSSE `payloadType`. Default is the witness policy type for backward compatibility; CI/lock also accepts `https://aflock.ai/policy/v0.1`. |
 | `--max-attestation-bytes <size>` | (none) | `4MiB` | Largest input `sign` will wrap, measured on the bytes read from `--infile` — for `sign` the input *is* the payload, so nothing is framed around it. Refused before a signer is loaded, so an oversized file fails even with no key configured. Same grammar, env var and `0` opt-out as [`run`](#cilock-run-cmd). |
 | `--platform-url <url>` | (none) | `https://platform.testifysec.com` | Platform whose session is exchanged for a keyless Fulcio certificate. Pass `""` to sign with `--signer-*` only. |
-| `--offline` | (none) | `false` | Alias for `--platform-url ""`, the same opt-out `run` and `verify` take: no session lookup, no keyless exchange, no platform TSA. Needs a local signer (`-k` or a `--signer-kms-*`/`--signer-vault-*`/`--signer-spiffe-*` provider); without one the command says so instead of failing with "no signers found". |
+| `--offline` | (none) | `false` | Same as an empty `--platform-url`, and the same opt-out `run` and `verify` take: no session lookup, no keyless exchange, no platform TSA. Needs a local signer (`-k` or a `--signer-kms-*`/`--signer-vault-*`/`--signer-spiffe-*` provider); without one the command says so instead of failing with "no signers found". |
 | `--countersign` | (none) | `false` | Sign with every configured signer, as on `run`. |
 
 ### Why the attestation size limit is 4 MiB
@@ -552,7 +552,7 @@ Because v0.3 product/material attestations [inline their Merkle leaves](../attes
 | `--policy-fulcio-oidc-issuer`, `--policy-fulcio-build-trigger`, `--policy-fulcio-build-config-uri`, `--policy-fulcio-runner-environment`, `--policy-fulcio-run-invocation-uri`, `--policy-fulcio-source-repository-{ref,identifier,digest}` | (none) | Fulcio cert-constraint fields pinning a **keyless** policy signer — e.g. `--policy-fulcio-build-config-uri https://github.com/org/repo/.github/workflows/release.yml@*` pins which workflow may sign a trusted policy without pinning the ref; `--policy-fulcio-runner-environment github-hosted`. |
 | `--policy-timestamp-servers <list>` | (none) | Trusted TSA CA cert paths for verifying timestamped policies. |
 | `--verifier-kms-*` | (none) | Same shape as `--signer-kms-*`, used when the policy's public key is referenced by a KMS URI. |
-| `--offline` | (none) | Alias for `--platform-url ""`: fully offline verify. |
+| `--offline` | (none) | Same as an empty `--platform-url`: fully offline verify. |
 | `--format <fmt>` | (none) | `text` (default) or `json`, which also emits one machine-readable verdict object on stdout. An unknown value is an error. `-o` is a **deprecated** alias for `--format` on this command only (it prints a notice); on every other command `-o` is an output path. |
 | `--vsa-outfile <path>` | (none) | Write the Verification Summary Attestation to a file. This, not `-o`, is where verify writes a file. Every `--signer-*` provider you pass signs the VSA, so two providers give a countersigned VSA; with none it is written unsigned. Every VSA subject (`-f`, `--directory-path`, each `--subjects` digest) must be a subject or root-verified product of a passed step; a digest the evidence does not produce, or only consumes as a material, fails the verify and no VSA is written. |
 
@@ -619,7 +619,7 @@ Print a bundle's manifest and a per-envelope summary.
 ```bash
 cilock bundle inspect evidence.tar.gz
 # then verify offline against it:
-cilock verify ./app -p policy.signed.json -k pub.pem --bundle evidence.tar.gz --platform-url ""
+cilock verify ./app -p policy.signed.json -k pub.pem --bundle evidence.tar.gz --offline
 ```
 
 ## `cilock fetch <gitoid>`

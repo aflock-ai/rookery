@@ -19,7 +19,7 @@ This is a **detection-only** catalog entry: cilock recognizes zarf by argv (`zar
 
 ## Validated invocation
 
-The command below is validated end-to-end against a file-only package (no container images, no cluster, no network) so it runs anywhere. `--platform-url ""` runs fully offline (local key, no hosted Fulcio/TSA); drop it and pass `cilock login` credentials to sign keyless against the platform. Don't wrap zarf in `bash -c` — cilock invokes zarf directly so the captured argv, the product Merkle root, and the ptrace trace all refer to the real zarf process.
+The command below is validated end-to-end against a file-only package (no container images, no cluster, no network) so it runs anywhere. `--offline` runs fully offline (local key, no hosted Fulcio/TSA); drop it and pass `cilock login` credentials to sign keyless against the platform. Don't wrap zarf in `bash -c` — cilock invokes zarf directly so the captured argv, the product Merkle root, and the ptrace trace all refer to the real zarf process.
 
 ```bash
 # zarf.yaml declares one file-only component:
@@ -34,7 +34,7 @@ cilock run --step build \
   --signer-file-key-path key.pem \
   --outfile attestation.json \
   --attestations environment \
-  --platform-url "" \
+  --offline \
   -- zarf package create . --confirm -o . --sbom-out sboms --no-color
 ```
 

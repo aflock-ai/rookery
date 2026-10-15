@@ -40,7 +40,7 @@ A build that fails still fails the same way under every option: the developer se
 
 - Two environment variables on the agent: `CILOCK_KEY`, the path to `build-machine.key`, and `CILOCK_EVIDENCE`, a directory receipts are written to.
 
-The examples sign with a local key and no platform (`--platform-url ""`), so nothing leaves the agent. To sign keylessly or store receipts centrally instead, see [Choose a signer](/guides/choose-a-signer) and [Store attestations in Archivista](/guides/store-attestations-in-archivista).
+The examples sign with a local key and no platform (`--offline`), so nothing leaves the agent. To sign keylessly or store receipts centrally instead, see [Choose a signer](/guides/choose-a-signer) and [Store attestations in Archivista](/guides/store-attestations-in-archivista).
 
 `--trace` records every program the build starts. On a kernel where cilock can load its eBPF programs it traces in the kernel; otherwise it uses ptrace. Either way the receipt says which.
 
@@ -56,7 +56,7 @@ pipeline {
     stages {
         stage('Build') {
             steps {
-                sh 'cilock run --step build --trace -k "$CILOCK_KEY" --platform-url "" -a environment -l error -o "$CILOCK_EVIDENCE/$JOB_BASE_NAME-$BUILD_NUMBER-build.json" -- python3 build.py "$REPO_URL"'
+                sh 'cilock run --step build --trace -k "$CILOCK_KEY" --offline -a environment -l error -o "$CILOCK_EVIDENCE/$JOB_BASE_NAME-$BUILD_NUMBER-build.json" -- python3 build.py "$REPO_URL"'
             }
         }
     }
@@ -107,7 +107,7 @@ if [ "${CILOCK_SKIP:-0}" = 1 ] || ! command -v cilock >/dev/null 2>&1; then
 fi
 step=$(printf '%s' "${CILOCK_STEP:-${STAGE_NAME:-sh}}" | tr 'A-Z ' 'a-z-' | tr -cd 'a-z0-9-')
 out="$CILOCK_EVIDENCE/${JOB_BASE_NAME:-job}-${BUILD_NUMBER:-0}-$step-$$.json"
-exec cilock run --step "$step" --trace -k "$CILOCK_KEY" --platform-url "" -a environment -l error -o "$out" -- /bin/sh "$@"
+exec cilock run --step "$step" --trace -k "$CILOCK_KEY" --offline -a environment -l error -o "$out" -- /bin/sh "$@"
 ```
 
 The hook is controller-wide, and it covers `sh` steps only: `bat` and `powershell` steps need their own wrapper. It is a good way to start observing pipelines before deciding which steps a policy should cover.
@@ -173,7 +173,7 @@ The release check takes the artifact, the signed policy, the policy key, and the
 
 ```bash
 cilock verify app.jar \
-  -p policy.signed.json -k signing-team.pub --platform-url "" \
+  -p policy.signed.json -k signing-team.pub --offline \
   -a "$CILOCK_EVIDENCE/app-12-build.json" \
   -a "$CILOCK_EVIDENCE/app-12-build.json-product-inventory.json"
 ```

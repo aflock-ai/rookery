@@ -80,8 +80,8 @@ jq --argjson ca "$(pem_to_root ca.pem)" --argjson tsa "$(pem_to_root tsa.pem)" \
 ```bash
 openssl genpkey -algorithm ed25519 -out policy-key.pem
 openssl pkey -in policy-key.pem -pubout -out policy-key.pub
-cilock sign -f policy.json -o policy.signed.json --signer-file-key-path policy-key.pem --platform-url ""
-cilock verify -f myapp -p policy.signed.json -k policy-key.pub -a build.bundle.json --platform-url ""
+cilock sign -f policy.json -o policy.signed.json --signer-file-key-path policy-key.pem --offline
+cilock verify -f myapp -p policy.signed.json -k policy-key.pub -a build.bundle.json --offline
 ```
 
 `cilock verify` exits 0 only when every requirement holds.
@@ -182,7 +182,7 @@ On GitLab, add `gitlab` to the `-a` list so the provenance names the pipeline. T
 
 ### Alternative: public Sigstore {#public-sigstore-alternative}
 
-Use this for Kubernetes, or when your verifiers trust only the public Sigstore roots. It signs and timestamps entirely in the public Sigstore trust domain: `--platform-url ""` turns off every platform default (Fulcio, TSA, evidence upload and the platform attestor), and the run names its own Fulcio and TSA. Pass the token in yourself:
+Use this for Kubernetes, or when your verifiers trust only the public Sigstore roots. It signs and timestamps entirely in the public Sigstore trust domain: `--offline` turns off every platform default (Fulcio, TSA, evidence upload and the platform attestor), and the run names its own Fulcio and TSA. Pass the token in yourself:
 
 | Platform | How the job gets the token | Signer identity (`uris`) in the certificate |
 |---|---|---|
@@ -193,7 +193,7 @@ Use this for Kubernetes, or when your verifiers trust only the public Sigstore r
 
 ```bash
 cilock run --step build -a environment,git,slsa \
-  --platform-url "" \
+  --offline \
   --signer-fulcio-url https://fulcio.sigstore.dev \
   --signer-fulcio-use-http=false \
   --signer-fulcio-token "$SIGSTORE_ID_TOKEN" \
@@ -213,7 +213,7 @@ None of these has an OIDC identity that a Fulcio accepts today, so Build L2 is n
 
 ```bash
 cilock run --step build -a environment,git,slsa \
-  --platform-url "" \
+  --offline \
   --signer-file-key-path "$BUILD_KEY_PATH" \
   -o build.bundle.json -- go build -o myapp ./
 ```

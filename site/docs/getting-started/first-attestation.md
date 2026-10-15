@@ -55,16 +55,16 @@ cilock run \
   --step build \
   --signer-file-key-path testkey.pem \
   --outfile build.attestation.json \
-  --platform-url "" \
+  --offline \
   -- go build -o myapp ./
 ```
 
 | Flag | Short | What it does |
 |---|---|---|
 | `--step` | `-s` | Names the step in the supply-chain lifecycle. Required, the policy verifier matches collections by step name. |
-| `--signer-file-key-path` | `-k` | Path to a local PEM private key, for this offline tutorial. Outside it, drop the key and `--platform-url ""`: with no signer flags, `cilock run` signs keyless through the TestifySec Platform (see [Choose a signer](../guides/choose-a-signer.md#fulcio-specifics)). |
+| `--signer-file-key-path` | `-k` | Path to a local PEM private key, for this offline tutorial. Outside it, drop the key and `--offline`: with no signer flags, `cilock run` signs keyless through the TestifySec Platform (see [Choose a signer](../guides/choose-a-signer.md#fulcio-specifics)). |
 | `--outfile` | `-o` | Where to write the signed envelope. Omit to write to stdout. |
-| `--platform-url ""` | | Opts out of the hosted platform for this local tutorial. This keeps the command fully offline even if you previously ran `cilock login`. |
+| `--offline` | | Opts out of the hosted platform for this local tutorial. This keeps the command fully offline even if you previously ran `cilock login`. |
 | `--workingdir` | `-d` | Directory the wrapped command runs in. Defaults to the current directory. |
 | `--attestations` | `-a` | Attestors to record. Pass once per attestor (`-a environment -a git`) or comma-separated (`-a environment,git`). Defaults to `[environment, git, platform]`. See note below. |
 | `-- <cmd>` | | Everything after `--` is the command CI/lock wraps. |
@@ -81,7 +81,7 @@ Three more are recorded **by default** when `-a` is omitted:
 
 - **`environment`:** os, hostname, username, env vars (sensitive ones filtered).
 - **`git`:** commit SHA, tree hash, branch, and a snapshot of `git status`.
-- **`platform`:** binds the attestation to your hosted-platform tenant/product. Recorded only when a platform session exists (after `cilock login`); it silently skips when there is none — which is why it does not appear in the output below, since this tutorial passes `--platform-url ""`.
+- **`platform`:** binds the attestation to your hosted-platform tenant/product. Recorded only when a platform session exists (after `cilock login`); it silently skips when there is none — which is why it does not appear in the output below, since this tutorial passes `--offline`.
 
 Run `cilock attestors list` to see the full set with `(always run)` and `(default)` markers.
 
@@ -193,13 +193,13 @@ cilock sign \
   -f policy.json \
   -o policy-signed.json \
   --signer-file-key-path testkey.pem \
-  --platform-url ""
+  --offline
 ```
 
 In a real setup, the policy signing key would be a separate, more strictly controlled key than the per-step attestation key. We reuse `testkey.pem` here for brevity.
 
 :::tip Logged in already?
-`cilock login` enables the hosted platform's keyless Fulcio signer for commands that do not choose another signer. In this tutorial the local file key is intentional, so keep `--platform-url ""` on the local signing commands. You can also run `cilock logout` before following the offline walkthrough.
+`cilock login` enables the hosted platform's keyless Fulcio signer for commands that do not choose another signer. In this tutorial the local file key is intentional, so keep `--offline` on the local signing commands. You can also run `cilock logout` before following the offline walkthrough.
 :::
 
 ## 7. Verify the build meets the policy
@@ -212,7 +212,7 @@ cilock verify \
   -a build.attestation.json \
   -f myapp \
   -k testpub.pem \
-  --platform-url ""
+  --offline
 ```
 
 | Flag | Short | What it does |
@@ -243,8 +243,8 @@ A policy is only worth something if it says no. Sign the same build with a secon
 ```bash
 openssl genpkey -algorithm ed25519 -outform PEM -out otherkey.pem
 cilock run --step build --signer-file-key-path otherkey.pem \
-  --outfile untrusted.attestation.json --platform-url "" -- go build -o myapp ./
-cilock verify -p policy-signed.json -a untrusted.attestation.json -f myapp -k testpub.pem --platform-url ""
+  --outfile untrusted.attestation.json --offline -- go build -o myapp ./
+cilock verify -p policy-signed.json -a untrusted.attestation.json -f myapp -k testpub.pem --offline
 ```
 
 `cilock verify` exits `1`, and the reason names the key it was looking for:

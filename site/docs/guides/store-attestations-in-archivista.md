@@ -48,11 +48,11 @@ CI/lock also uploads to a standalone Archivista you run yourself:
 
 ### API key (raw CLI)
 
-`--platform-url ""` keeps the TestifySec Platform's TSA and upload out of this run, so the evidence goes only where you point it.
+`--offline` keeps the TestifySec Platform's TSA and upload out of this run, so the evidence goes only where you point it.
 
 ```bash
 cilock run --step build \
-  --platform-url "" \
+  --offline \
   --enable-archivista \
   --archivista-server "$ARCHIVISTA_URL" \
   --archivista-headers "Authorization: $ARCHIVISTA_API_KEY" \
@@ -200,5 +200,5 @@ For the full schema, self-hosting setup, and the legacy ER diagram, see [`in-tot
 |---|---|
 | `upload to <platform> rejected ... the attestation was signed but not stored` | The platform refused the credential: an expired or wrong-audience token, a revoked or unenrolled identity, or a repository the platform has not been told to trust. The signed envelope is kept on disk. |
 | `archivista upload failed: 403` | API key doesn't have write permission for that self-hosted Archivista instance. |
-| No upload and no error | The run had no identity that uploads: a Buildkite or CircleCI job without `cilock login`, a GitLab job with no ID token for `<platform-url>/archivista`, `--platform-url ""` or `--offline`, or an explicit `--enable-archivista=false`. |
+| No upload and no error | The run had no identity that uploads: a Buildkite or CircleCI job without `cilock login`, a GitLab job with no ID token for `<platform-url>/archivista`, `--offline` (or an empty `--platform-url`), or an explicit `--enable-archivista=false`. |
 | Successful run but no GitOID printed | Check stderr, successful uploads log `Stored in archivista as <gitoid>`. |

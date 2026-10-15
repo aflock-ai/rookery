@@ -654,7 +654,7 @@ RECIPES: list[Recipe] = [
     # file-only zarf.yaml (no images / cluster / network). Validated offline:
     #   - attestors=["environment"] pins an explicit set so the run does not
     #     drag in the git attestor (the fixture is not a git repo).
-    #   - --platform-url "" runs fully offline (no hosted TSA to block signing).
+    #   - --offline runs fully offline (no hosted TSA to block signing).
     # The zarf tarball + zarf.yaml are captured as product/material; command-run
     # records the literal zarf argv. No SBOM attestor: zarf writes syft-json
     # SBOMs, which cilock's sbom attestor does not ingest (it wants
@@ -663,7 +663,7 @@ RECIPES: list[Recipe] = [
            fixture=make_zarf_pkg,
            expect_uris=[URI_COMMANDRUN, URI_MATERIAL, URI_PRODUCT],
            attestors=["environment"],
-           cilock_flags=["--platform-url", ""],
+           cilock_flags=["--offline"],
            invoke=args_only(["zarf", "package", "create", ".", "--confirm",
                              "-o", ".", "--sbom-out", "sboms", "--no-color"])),
 

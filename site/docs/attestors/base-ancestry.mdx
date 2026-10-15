@@ -101,7 +101,7 @@ ephemeral key, once per state you want to see:
 cd subtrees/rookery/cilock && GOWORK=off go build -o /tmp/cilock ./cmd/cilock
 openssl genpkey -algorithm ed25519 -out /tmp/key.pem
 cd /path/to/a/clone && git fetch origin main
-/tmp/cilock run --step base-ancestry-check --workload manual --platform-url '' \
+/tmp/cilock run --step base-ancestry-check --workload manual --offline \
   --signer-file-key-path /tmp/key.pem --enable-archivista=false \
   --attestations git,base-ancestry --attestor-base-ancestry-base-ref main \
   --outfile /tmp/attestation.json -- true

@@ -23,9 +23,11 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -39,8 +41,12 @@ import (
 // verification need a signed-in platform session, so they are not run here.
 // What can be checked offline is:
 //
-//   - the PLATFORM check accepts an https:// origin and refuses an empty one,
-//     which would otherwise make every `--platform-url "$PLATFORM"` run offline;
+//   - the PLATFORM check accepts an https:// origin, and on anything else exits
+//     nonzero before the page's next command runs: an empty value would turn
+//     `run`/`sign`/`verify` offline and send `login`/`use`/`doctor` to the
+//     hosted default;
+//   - every cilock command names `--platform-url "$PLATFORM"`, so a
+//     self-hosted reader never mixes their platform with the hosted default;
 //   - policy-platform.json, with an email and a platform filled in as the page
 //     fills them, trusts exactly that person under the platform's Fulcio
 //     issuer, is a policy `cilock policy draft` hydrates (both sentinels empty
@@ -70,32 +76,91 @@ func connectPlatformBlocks(t *testing.T) []connectBlock {
 }
 
 func TestConnectPlatformPageChecksPLATFORM(t *testing.T) {
-	var guard string
-	for _, b := range connectPlatformBlocks(t) {
+	blocks := connectPlatformBlocks(t)
+	guardAt := -1
+	for i, b := range blocks {
 		if b.lang == "bash" && strings.Contains(b.body, "PLATFORM=") && strings.Contains(b.body, "case ") {
-			guard = b.body
+			guardAt = i
+			break
 		}
 	}
-	if guard == "" {
-		t.Fatal("the page no longer sets and checks PLATFORM before using it")
+	if guardAt < 0 || guardAt+1 >= len(blocks) {
+		t.Fatal("the page no longer sets and checks PLATFORM before a command that uses it")
 	}
-	run := func(value string) string {
+	guard, next := blocks[guardAt].body, blocks[guardAt+1].body
+	if !strings.Contains(next, "cilock ") {
+		t.Fatalf("the block after the PLATFORM check runs no cilock command; update this test:\n%s", next)
+	}
+
+	// A stub cilock records every call, so the test sees whether the page's
+	// next command ran and which platform it was given.
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + calls + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "cilock"), []byte(stub), 0o755); err != nil { //nolint:gosec // the stub must be executable
+		t.Fatal(err)
+	}
+	run := func(value string) (out, reached string, err error) {
 		body := strings.Replace(guard, "PLATFORM=https://platform.testifysec.com", "PLATFORM="+value, 1)
 		if body == guard {
 			t.Fatal("the PLATFORM block's assignment changed; update this test")
 		}
-		out, err := exec.Command("bash", "-c", body).CombinedOutput()
-		if err != nil {
-			t.Fatalf("the PLATFORM block failed to run: %v\n%s", err, out)
+		_ = os.Remove(calls)
+		cmd := exec.Command("bash", "-c", body+"\n"+next)
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		b, err := cmd.CombinedOutput()
+		r, _ := os.ReadFile(calls)
+		return string(b), string(r), err
+	}
+
+	out, reached, err := run("https://platform.example.test")
+	if err != nil || !strings.Contains(out, "platform: https://platform.example.test") {
+		t.Fatalf("an https origin was not accepted (err=%v):\n%s", err, out)
+	}
+	if !strings.Contains(reached, "--platform-url https://platform.example.test") {
+		t.Fatalf("with a valid PLATFORM the next command did not run against it; cilock saw:\n%s", reached)
+	}
+	for _, bad := range []string{`""`, "http://platform.example.test", "platform.example.test", "https://"} {
+		out, reached, err := run(bad)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() == 0 {
+			t.Errorf("PLATFORM=%s: the check did not exit nonzero (err=%v):\n%s", bad, err, out)
 		}
-		return string(out)
+		if reached != "" {
+			t.Errorf("PLATFORM=%s: the check failed but the next command still ran: cilock %s", bad, reached)
+		}
+		if !strings.Contains(out, "is not an https:// URL") {
+			t.Errorf("PLATFORM=%s: the check did not say why:\n%s", bad, out)
+		}
 	}
-	if out := run("https://platform.example.test"); !strings.Contains(out, "platform: https://platform.example.test") {
-		t.Fatalf("an https origin was not accepted:\n%s", out)
+}
+
+// Every cilock command on the page names the platform it targets. login,
+// whoami, use, doctor and trust fall back to the compiled-in hosted default
+// when --platform-url is omitted, so a bare `cilock use` after a self-hosted
+// login inspects or changes a different session from the one just created.
+func TestConnectPlatformPageNamesThePlatformOnEveryCommand(t *testing.T) {
+	cilockCmd := regexp.MustCompile(`(?:^|[\s$(])cilock\s+([a-z][a-z-]*)`)
+	seen := map[string]bool{}
+	for _, b := range connectPlatformBlocks(t) {
+		if b.lang != "bash" {
+			continue
+		}
+		for _, line := range strings.Split(strings.ReplaceAll(b.body, "\\\n", " "), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			for _, m := range cilockCmd.FindAllStringSubmatch(line, -1) {
+				seen[m[1]] = true
+				if !strings.Contains(line, `--platform-url "$PLATFORM"`) {
+					t.Errorf("`cilock %s` does not pass --platform-url \"$PLATFORM\": %s", m[1], strings.TrimSpace(line))
+				}
+			}
+		}
 	}
-	for _, bad := range []string{`""`, "http://platform.example.test", "platform.example.test"} {
-		if out := run(bad); !strings.Contains(out, "is not an https:// URL") {
-			t.Fatalf("PLATFORM=%s was not refused:\n%s", bad, out)
+	for _, sub := range []string{"login", "whoami", "use", "doctor", "run", "sign", "verify", "trust"} {
+		if !seen[sub] {
+			t.Errorf("the page no longer runs `cilock %s`; update this test", sub)
 		}
 	}
 }
