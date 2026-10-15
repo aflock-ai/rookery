@@ -31,6 +31,8 @@ rookery-builder --preset cicd \
   --output ./cilock
 ```
 
+The `cicd` preset carries only the CI-provenance attestors. If your steps use build-tool attestors such as `maven` or `docker`, add them with `--with` or use `--preset all` (see [Presets](./build-a-custom-cilock.md#presets)).
+
 Same source, same flag names, same wire format — just compiled in only when you ask for them. The slim default dropped the prebuilt binary's transitive dependency tree by roughly 600 Go packages.
 
 If `cilock --help` doesn't show the `--signer-<name>-*` flags you need, you're on the default binary and need to build a variant that includes the signer.

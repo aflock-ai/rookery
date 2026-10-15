@@ -166,13 +166,21 @@ CLI plugin forms:
 
 Presets:
   minimal    commandrun, environment, git, material, product + file signer
-  cicd       minimal + github, gitlab, slsa
+  cicd       minimal + github, gitlab, slsa (CI provenance only)
+             cicd has no build-tool or registry attestors: maven, docker,
+             gradle and the rest are NOT in it, although the stock cilock
+             binary ships them. Add each with --with, or use --preset all.
+             Check a build with: ./cilock attestors list
   all        all attestors + all signers
 
 Examples:
   rookery-builder --manifest build.yaml
   rookery-builder --local --preset minimal
   rookery-builder --preset cicd --with github.com/org/custom-plugin@v1.0.0
+  rookery-builder --preset cicd \
+    --with github.com/aflock-ai/rookery/plugins/attestors/maven \
+    --with github.com/aflock-ai/rookery/plugins/attestors/docker \
+    --with github.com/aflock-ai/rookery/plugins/signers/kms/aws
 
 Only plugins you select are compiled into the binary.
 No unused dependencies are included.

@@ -47,10 +47,10 @@ The **default `cilock` binary** ships every attestor except `sinkhole-flows` and
 The `presets/` modules are the easiest way to grab a curated set without writing imports yourself:
 
 - `presets/all` — every attestor and signer in rookery
-- `presets/cicd` — the CI/CD-relevant subset (attestors + `file` signer)
+- `presets/cicd` — the CI/CD-relevant subset (attestors + `file` signer). This Go module is not the builder's `--preset cicd`, which is smaller: `minimal` plus `github`, `gitlab` and `slsa`, with no build-tool attestors such as `maven` or `docker` (see [Presets](../guides/build-a-custom-cilock.md#presets))
 - `presets/minimal` — `commandrun`, `environment`, `git`, `material`, `product` + `file` signer
 
-The builder accepts a preset name (`--preset cicd`) and then layers `--with <module>` flags on top, so the typical "I need cicd plus KMS" build is one command.
+The builder accepts a preset name (`--preset cicd`) and then layers `--with <module>` flags on top, so the typical "I need cicd plus KMS" build is one command. Add every attestor your steps name that the preset lacks, and check the result with `cilock attestors list`.
 
 ## Licensing
 

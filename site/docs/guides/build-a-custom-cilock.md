@@ -165,6 +165,8 @@ rookery-builder \
 ./cilock attestors list  # confirms the manifest's attestor set
 ```
 
+`cicd` has no build-tool attestors (see [Presets](#presets)). If your steps name `-a maven`, `-a docker` or another attestor outside the preset, add it with `--with` or use `--preset all`, which already includes `kms/aws`.
+
 This verifies that the selected CLI and plugins compiled. It does not establish Pushgate compatibility; Pushgate still requires the evidence contract above.
 
 ## Presets
@@ -172,13 +174,24 @@ This verifies that the selected CLI and plugins compiled. It does not establish 
 | Preset | What it includes |
 |---|---|
 | `minimal` | `commandrun`, `environment`, `git`, `material`, `product` + `file` signer |
-| `cicd` | `minimal` + `github`, `gitlab`, `slsa` |
+| `cicd` | `minimal` + `github`, `gitlab`, `slsa`. CI provenance only: no build-tool or registry attestors (`maven`, `docker` and the like) |
 | `all` | The builder's broad curated attestor set + all signer modules listed by the builder |
 
 ```bash
 rookery-builder --preset minimal --output ./cilock-min
 rookery-builder --preset cicd    --output ./cilock-cicd
 rookery-builder --preset all     --output ./cilock-everything
+```
+
+The presets are not the stock `cilock` binary. The stock binary ships nearly every attestor; `cicd` has only the CI-provenance set above (plus what `slsa` pulls in: `jenkins`, `oci`, `jwt`, `aws-codebuild`). A step that runs `-a maven` or `-a docker` fails on a `cicd` build, because that attestor is not compiled in. Add the attestors your steps name with `--with`, or start from `all`:
+
+```bash
+rookery-builder --preset cicd \
+  --with github.com/aflock-ai/rookery/plugins/attestors/maven \
+  --with github.com/aflock-ai/rookery/plugins/attestors/docker \
+  --with github.com/aflock-ai/rookery/plugins/signers/kms/aws \
+  --output ./cilock
+./cilock attestors list   # confirm every attestor your pipeline's -a flags name is listed
 ```
 
 ## Adding plugins with `--with`
