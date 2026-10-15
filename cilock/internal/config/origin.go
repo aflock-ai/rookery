@@ -45,12 +45,25 @@ func SameOrigin(a, b string) bool {
 // a non-public IP literal (loopback, link-local, private). It exists because a
 // bearer-bearing client follows 30x by default — a redirect to attacker.tld or
 // 169.254.169.254 would resend the Authorization header and request body. Set
-// this on every client that carries the session bearer.
+// this on every client that carries the session bearer, and on every fetch of
+// trust material (discovery, the TSA chain).
+//
+// Origin is scheme, host and port compared as written: a redirect from
+// https://h:8443 to https://h:443, to https://:443, or to http://h:8443 is
+// refused. A target carrying userinfo is refused (the client would turn it into
+// a Basic credential), and the hop count is capped because a custom
+// CheckRedirect replaces net/http's default ten-redirect limit.
 func SameOriginRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) == 0 {
 		return nil
 	}
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("refusing redirect: stopped after %d redirects", maxRedirects)
+	}
 	orig := via[0].URL
+	if req.URL.User != nil {
+		return fmt.Errorf("refusing redirect to %s://%s carrying userinfo", req.URL.Scheme, req.URL.Host)
+	}
 	if !platformauth.SameSchemeHost(req.URL.Scheme, req.URL.Host, orig.Scheme, orig.Host) {
 		return fmt.Errorf("refusing cross-origin redirect from %s://%s to %s://%s (bearer would leak)",
 			orig.Scheme, orig.Host, req.URL.Scheme, req.URL.Host)
@@ -60,6 +73,10 @@ func SameOriginRedirect(req *http.Request, via []*http.Request) error {
 	}
 	return nil
 }
+
+// maxRedirects matches net/http's default limit, which a custom CheckRedirect
+// otherwise disables.
+const maxRedirects = 10
 
 // isPublicRedirectHost reports whether host is acceptable as a redirect target.
 // A hostname (non-IP) is allowed — DNS resolution is the transport's concern and

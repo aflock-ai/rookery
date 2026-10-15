@@ -37,7 +37,14 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) == 0 {
 		return nil
 	}
+	// A custom CheckRedirect replaces net/http's default ten-hop limit.
+	if len(via) >= 10 {
+		return fmt.Errorf("refusing redirect: stopped after %d redirects", len(via))
+	}
 	orig := via[0].URL
+	if req.URL.User != nil {
+		return fmt.Errorf("refusing redirect to %s://%s carrying userinfo", req.URL.Scheme, req.URL.Host)
+	}
 	if !asciiEqualFold(req.URL.Scheme, orig.Scheme) || !asciiEqualFold(req.URL.Host, orig.Host) {
 		return fmt.Errorf("refusing cross-origin redirect from %s://%s to %s://%s (bearer would leak)",
 			orig.Scheme, orig.Host, req.URL.Scheme, req.URL.Host)

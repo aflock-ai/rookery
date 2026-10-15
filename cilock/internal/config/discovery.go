@@ -22,6 +22,10 @@ import (
 // discoveryPath is the well-known discovery endpoint, served unauthenticated.
 const discoveryPath = "/.well-known/judge-configuration"
 
+// discoveryTransport is the round tripper Discover uses; nil means
+// http.DefaultTransport. Tests set it to trust an httptest TLS certificate.
+var discoveryTransport http.RoundTripper
+
 // SigningDiscovery is the signing/trust half of the discovery document.
 type SigningDiscovery struct {
 	FulcioURL        string `json:"fulcio_url"`
@@ -65,7 +69,9 @@ func Discover(platformURL string) (*Discovery, error) {
 	}
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	// The document is trust material: a redirect must not move the fetch off the
+	// origin the caller named, nor downgrade it to http (#12618).
+	client := &http.Client{Timeout: 15 * time.Second, Transport: discoveryTransport, CheckRedirect: SameOriginRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch discovery: %w", err)
