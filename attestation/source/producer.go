@@ -22,6 +22,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/dsse"
 )
 
 // ProducerLeaf is one file a consumer step recorded as a material: the path it
@@ -47,27 +48,33 @@ type ProducerSubjectFinder interface {
 }
 
 // ProducerSubjects implements ProducerSubjectFinder over the loaded envelopes.
-// A collection counts only when its inline leaves rebuild to their signed roots,
-// so a leaf list that does not match its own commitment answers nothing.
+// Each candidate is decoded afresh from its envelope and its detached product
+// inventory, when it has one, is resolved through this source and held to the
+// signed reference and root (Collection.ResolveInventories). A collection
+// counts only when its leaves rebuild to their signed roots, so a leaf list or
+// inventory that does not match its own commitment answers nothing.
 func (s *MemorySource) ProducerSubjects(ctx context.Context, collectionName string, leaves []ProducerLeaf) ([]string, error) {
 	if len(leaves) == 0 {
 		return nil, nil
 	}
-	want := producerLeafSet(leaves)
-
+	// Snapshot under the lock: the inventory lookup below searches this same
+	// source and takes the lock itself.
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	seen := map[string]struct{}{}
+	candidates := make([]CollectionEnvelope, 0, len(s.referencesByCollectionName[collectionName]))
 	for _, ref := range s.referencesByCollectionName[collectionName] {
+		if env, ok := s.envelopesByReference[ref]; ok {
+			candidates = append(candidates, env)
+		}
+	}
+	s.mu.RUnlock()
+
+	lookup := InventoryLookup(ctx, s)
+	seen := map[string]struct{}{}
+	for _, env := range candidates {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		env, ok := s.envelopesByReference[ref]
-		if !ok {
-			continue
-		}
-		for _, seed := range producingSubjects(&env.Collection, want) {
+		for _, seed := range ProducingSubjectsOf(env.Reference, env.Envelope, leaves, lookup) {
 			seen[seed] = struct{}{}
 		}
 	}
@@ -77,6 +84,22 @@ func (s *MemorySource) ProducerSubjects(ctx context.Context, collectionName stri
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// ProducingSubjectsOf decodes one collection envelope afresh, resolves its
+// detached inventories through lookup (each held to the signed reference and
+// tree root), and returns the sha256 subject seeds of whatever in it produced
+// one of the leaves. Anything that does not decode, resolve or rebuild answers
+// nothing: the result is a search hint, so a miss can only cause a false FAIL.
+func ProducingSubjectsOf(reference string, env dsse.Envelope, leaves []ProducerLeaf, lookup func(string) ([]byte, bool)) []string {
+	ce, err := EnvelopeToCollectionEnvelope(reference, env)
+	if err != nil {
+		return nil
+	}
+	if err := ce.Collection.ResolveInventories(lookup, ""); err != nil {
+		return nil
+	}
+	return producingSubjects(&ce, producerLeafSet(leaves))
 }
 
 // ProducerSubjects forwards to the wrapped source. A wrapped source without the
@@ -133,26 +156,38 @@ func producerLeafSet(leaves []ProducerLeaf) map[string]struct{} {
 	return want
 }
 
-// producingSubjects returns the sha256 subject seeds of every attestation in c
-// that produced one of the wanted leaves. The collection's inline leaves must
-// rebuild to their signed roots first.
-func producingSubjects(c *attestation.Collection, want map[string]struct{}) []string {
+// producingSubjects returns the sha256 subject seeds of every attestation in
+// the collection that produced one of the wanted leaves. The collection's
+// inline leaves must rebuild to their signed roots first. An attestor that
+// produced a leaf but names no subjects of its own (a raw product decoded
+// without the plugin, whose files came from a detached inventory) is
+// identified by the statement's `<type>/tree:products` subject.
+func producingSubjects(ce *CollectionEnvelope, want map[string]struct{}) []string {
+	c := &ce.Collection
 	if c.VerifyInlineLeaves() != nil {
 		return nil
 	}
 	var out []string
+	add := func(v string) {
+		if v != "" {
+			out = append(out, cryptoutil.SubjectDigestKey("sha256", strings.ToLower(v)))
+		}
+	}
 	for _, att := range c.Attestations {
 		producer, ok := att.Attestation.(attestation.Producer)
 		if !ok || !producedAny(producer, want) {
 			continue
 		}
-		subjecter, ok := att.Attestation.(attestation.Subjecter)
-		if !ok {
+		if subjecter, ok := att.Attestation.(attestation.Subjecter); ok {
+			for _, ds := range subjecter.Subjects() {
+				add(ds[cryptoutil.DigestValue{Hash: crypto.SHA256}])
+			}
 			continue
 		}
-		for _, ds := range subjecter.Subjects() {
-			if v, ok := ds[cryptoutil.DigestValue{Hash: crypto.SHA256}]; ok && v != "" {
-				out = append(out, cryptoutil.SubjectDigestKey("sha256", strings.ToLower(v)))
+		treeSubject := attestation.ResolveLegacyType(att.Type) + "/tree:products"
+		for _, sub := range ce.Statement.Subject {
+			if sub.Name == treeSubject {
+				add(sub.Digest["sha256"])
 			}
 		}
 	}

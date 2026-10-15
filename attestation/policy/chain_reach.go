@@ -275,6 +275,12 @@ func producedAConsumedFile(vo *verifyOptions, consumer Step, kc, pc PassedCollec
 	if err != nil || producer.VerifyInlineLeaves() != nil {
 		return false
 	}
+	// A detached product inventory (forced by duplicate content or size) is
+	// resolved the way the artifact compare resolves it, and held to the same
+	// signed reference and root.
+	if producer.ResolveInventories(inventoryLookup(vo), "product") != nil {
+		return false
+	}
 	for _, att := range producer.Attestations {
 		p, ok := att.Attestation.(attestation.Producer)
 		if !ok {
