@@ -77,75 +77,45 @@ type PublicKey struct {
 	Key   []byte `json:"key" jsonschema:"title=Key,description=PEM-encoded public key material"`
 }
 
-// PublicKeyVerifiers returns verifiers for each of the policy's embedded public keys grouped by the key's ID
-func (p Policy) PublicKeyVerifiers(ko map[string][]func(signer.SignerProvider) (signer.SignerProvider, error)) (map[string]cryptoutil.Verifier, error) { //nolint:gocognit,gocyclo
+// PublicKeyVerifiers returns verifiers for each of the policy's embedded public keys grouped by the key's ID.
+//
+// A key whose ID is a KMS URI is verified against the PEM the policy embeds
+// whenever it embeds one, offline: the policy is signed, so its PEM is the
+// trust anchor, and verification never needs the KMS. Only a KMS key with no
+// embedded PEM is verified through the KMS provider. Before, a reachable KMS
+// provider (one `cilock verify --signer-kms-ref` sets up to sign the VSA) took
+// precedence over the PEM, and every signature check went to the KMS Verify
+// API, which a least-privilege signer role is not granted.
+func (p Policy) PublicKeyVerifiers(ko map[string][]func(signer.SignerProvider) (signer.SignerProvider, error)) (map[string]cryptoutil.Verifier, error) {
 	verifiers := make(map[string]cryptoutil.Verifier)
-	var err error
-
 	for _, key := range p.PublicKeys {
-		var verifier cryptoutil.Verifier
-		isKMSKey := false
-		for _, prefix := range kms.SupportedProviders() {
-			if strings.HasPrefix(key.KeyID, prefix) { //nolint:nestif
-				isKMSKey = true
-				ksp := kms.New(kms.WithRef(key.KeyID), kms.WithHash("SHA256"))
-				var vp signer.SignerProvider
-				for _, opt := range ksp.Options {
-					pn := opt.ProviderName()
-					for _, setter := range ko[pn] {
-						vp, err = setter(ksp)
-						if err != nil {
-							continue
-						}
-					}
-				}
-
-				if vp != nil {
-					var ok bool
-					ksp, ok = vp.(*kms.KMSSignerProvider)
-					if !ok {
-						return nil, fmt.Errorf("provided verifier provider is not a KMS verifier provider")
-					}
-				}
-
-				verifier, err = ksp.Verifier(context.TODO())
-				if err != nil {
-					// Security: when the KMS provider is unavailable (offline/air-gapped
-					// environments), fall back to the embedded public key if present.
-					// Without this fallback, offline verification is impossible even
-					// when the policy embeds the public key material. (Port of
-					// go-witness PR #649 / Issue #648.)
-					if len(key.Key) > 0 {
-						log.Debugf("KMS verifier unavailable for %s, falling back to embedded key: %v", key.KeyID, err)
-						verifier = nil // clear so we fall through to embedded key path
-					} else {
-						return nil, fmt.Errorf("failed to create kms verifier: %w", err)
-					}
-				}
-
-			}
-		}
-
-		if verifier == nil {
+		isKMSKey := isKMSKeyID(key.KeyID)
+		var (
+			verifier cryptoutil.Verifier
+			err      error
+		)
+		if isKMSKey && len(key.Key) == 0 {
+			verifier, err = kmsVerifier(key.KeyID, ko)
+		} else {
 			verifier, err = cryptoutil.NewVerifierFromReader(bytes.NewReader(key.Key))
-			if err != nil {
-				return nil, err
-			}
 		}
-
-		keyID, err := verifier.KeyID()
 		if err != nil {
 			return nil, err
 		}
 
-		// Security: when a KMS key has an embedded fallback, the computed key ID
-		// (a hash of the public key bytes) will never match the KMS URI stored in
-		// key.KeyID. We use the policy's key.KeyID directly so functionary matching
-		// works correctly. For non-KMS keys, verify that the computed ID matches.
-		if !isKMSKey && keyID != key.KeyID {
-			return nil, ErrKeyIDMismatch{
-				Expected: key.KeyID,
-				Actual:   keyID,
+		// A KMS key is named by its URI, which a hash of the public key bytes
+		// never equals, so it keeps the policy's key ID and functionary
+		// matching works. Any other key must be named by its own hash.
+		if !isKMSKey {
+			keyID, err := verifier.KeyID()
+			if err != nil {
+				return nil, err
+			}
+			if keyID != key.KeyID {
+				return nil, ErrKeyIDMismatch{
+					Expected: key.KeyID,
+					Actual:   keyID,
+				}
 			}
 		}
 
@@ -153,6 +123,43 @@ func (p Policy) PublicKeyVerifiers(ko map[string][]func(signer.SignerProvider) (
 	}
 
 	return verifiers, nil
+}
+
+// isKMSKeyID reports whether keyID is a reference a registered KMS provider
+// serves (awskms://, gcpkms://, ...).
+func isKMSKeyID(keyID string) bool {
+	for _, prefix := range kms.SupportedProviders() {
+		if strings.HasPrefix(keyID, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// kmsVerifier builds a verifier for ref through its KMS provider, applying
+// the provider options in ko.
+func kmsVerifier(ref string, ko map[string][]func(signer.SignerProvider) (signer.SignerProvider, error)) (cryptoutil.Verifier, error) {
+	ksp := kms.New(kms.WithRef(ref), kms.WithHash("SHA256"))
+	var vp signer.SignerProvider
+	for _, opt := range ksp.Options {
+		for _, setter := range ko[opt.ProviderName()] {
+			if p, err := setter(ksp); err == nil {
+				vp = p
+			}
+		}
+	}
+	if vp != nil {
+		var ok bool
+		ksp, ok = vp.(*kms.KMSSignerProvider)
+		if !ok {
+			return nil, fmt.Errorf("provided verifier provider is not a KMS verifier provider")
+		}
+	}
+	verifier, err := ksp.Verifier(context.TODO())
+	if err != nil {
+		return nil, fmt.Errorf("failed to create kms verifier: %w", err)
+	}
+	return verifier, nil
 }
 
 type TrustBundle struct {
