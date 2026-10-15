@@ -115,7 +115,7 @@ func (vo *verifyOptions) withChainedSeeds(step string) *verifyOptions {
 // reached is exactly the one artifact pruning would remove.
 //
 // A source error is returned, never read as "no producer".
-func (p Policy) deriveChainedSeeds(ctx context.Context, vo *verifyOptions, resultsByStep map[string]StepResult) (map[string][]string, error) {
+func (p Policy) deriveChainedSeeds(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, resultsByStep map[string]StepResult) (map[string][]string, error) {
 	finder, ok := vo.verifiedSource.(source.ProducerSubjectFinder)
 	if !ok || !source.CanFindProducers(vo.verifiedSource) {
 		return nil, nil
@@ -127,21 +127,84 @@ func (p Policy) deriveChainedSeeds(ctx context.Context, vo *verifyOptions, resul
 		if len(step.ArtifactsFrom) == 0 {
 			continue
 		}
-		leaves := consumerLeaves(vo, step, resultsByStep[step.Name].Passed)
+		seeding, err := p.seedingConsumers(ctx, vo, trustBundles, step, resultsByStep[step.Name].Passed)
+		if err != nil {
+			return nil, err
+		}
+		leaves := consumerLeaves(vo, step, seeding)
 		if len(leaves) == 0 {
 			continue
 		}
-		for _, producer := range step.ArtifactsFrom {
-			seeds, err := finder.ProducerSubjects(ctx, producer, leaves)
-			if err != nil {
-				return nil, fmt.Errorf("%w: finding producers of step %q for step %q: %w", ErrEvidenceUnavailable, producer, step.Name, err)
-			}
-			for _, seed := range seeds {
-				if _, caller := callerSeeds[cryptoutil.NormalizeSubjectSeed(seed)]; !caller {
-					out[producer] = append(out[producer], seed)
-				}
+		if err := addProducerSeeds(ctx, finder, step, leaves, callerSeeds, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// addProducerSeeds asks the source for the producers, in each step the
+// consumer names in artifactsFrom, of the consumer's material leaves, and adds
+// every seed the caller did not already supply.
+func addProducerSeeds(ctx context.Context, finder source.ProducerSubjectFinder, step Step, leaves []source.ProducerLeaf, callerSeeds map[string]struct{}, out map[string][]string) error {
+	for _, producer := range step.ArtifactsFrom {
+		seeds, err := finder.ProducerSubjects(ctx, producer, leaves)
+		if err != nil {
+			return fmt.Errorf("%w: finding producers of step %q for step %q: %w", ErrEvidenceUnavailable, producer, step.Name, err)
+		}
+		for _, seed := range seeds {
+			if _, caller := callerSeeds[cryptoutil.NormalizeSubjectSeed(seed)]; !caller {
+				out[producer] = append(out[producer], seed)
 			}
 		}
+	}
+	return nil
+}
+
+// seedingConsumers is the set whose materials name producer seeds: the step's
+// gate-passed collections, plus its tentative consumers when its gate reads
+// another step's record (3.2a).
+func (p Policy) seedingConsumers(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, step Step, passed []PassedCollection) ([]PassedCollection, error) {
+	if len(step.AttestationsFrom) == 0 {
+		return passed, nil
+	}
+	tentative, err := p.tentativeConsumers(ctx, vo, trustBundles, step)
+	if err != nil {
+		return nil, err
+	}
+	return append(append([]PassedCollection(nil), passed...), tentative...), nil
+}
+
+// tentativeConsumers returns the collections of a consumer step whose own gate
+// may depend on its producer (F34): the step reads another step's record
+// through attestationsFrom, so a consumer that would pass once its producer is
+// reached fails its gate on the hop before, and a consumer that fails its gate
+// seeds nothing. These are the step's candidates for its own seeds that verify
+// cryptographically, are signed by one of the step's functionaries and, under
+// a commit binding, are the evaluated commit's evidence. Their gate (attestation
+// types, Rego, AI) has NOT been run, so they are used for one thing only: to
+// name producer seeds. They never pass a step, never reach Rego and never sign
+// anything; a producer they reach is searched and gated in full, and dropped
+// by the orphan rule unless a consumer that passed its own gate accepts it.
+func (p Policy) tentativeConsumers(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, step Step) ([]PassedCollection, error) {
+	stepVO := vo.withChainedSeeds(step.Name)
+	if len(stepVO.subjectDigests) == 0 {
+		return nil, nil
+	}
+	types := make([]string, 0, len(step.Attestations))
+	for _, a := range step.Attestations {
+		types = append(types, a.Type)
+	}
+	candidates, err := vo.verifiedSource.Search(ctx, step.Name, stepVO.subjectDigests, types)
+	if err != nil {
+		return nil, fmt.Errorf("%w: searching step %q for tentative consumers: %w", ErrEvidenceUnavailable, step.Name, err)
+	}
+	authorized := step.checkFunctionaries(candidates, trustBundles).Passed
+	out := make([]PassedCollection, 0, len(authorized))
+	for _, pc := range authorized {
+		if vo.commitBinding != "" && checkCommitBinding(step.Name, pc.Collection, vo.commitBinding) != nil {
+			continue
+		}
+		out = append(out, pc)
 	}
 	return out, nil
 }

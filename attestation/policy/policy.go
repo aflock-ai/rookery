@@ -1201,7 +1201,7 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 
 	// Derived from the gate results before artifact pruning: a consumer whose
 	// producer was never reached is exactly what pruning would remove.
-	derived, err := p.deriveChainedSeeds(ctx, vo, resultsByStep)
+	derived, err := p.deriveChainedSeeds(ctx, vo, trustBundles, resultsByStep)
 	if err != nil {
 		return nil, nil, nil, err
 	}
