@@ -30,6 +30,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/testkit/leanbuild"
 	"github.com/stretchr/testify/require"
 )
 
@@ -319,18 +320,10 @@ func semgrepLeanEvaluator(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "formal", "semgrep-attestor"))
 	require.NoError(t, err)
-	lake, err := exec.LookPath("lake")
-	if err != nil {
-		t.Skip("`lake` not on PATH; install elan to run the differential test")
-	}
 	// Always build: lake is incremental, and a stale binary would compare the
-	// Go against an older model.
-	build := exec.Command(lake, "build", "semgrep-eval")
-	build.Dir = dir
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("lake build semgrep-eval: %v\n%s", err, out)
-	}
-	return filepath.Join(dir, ".lake", "build", "bin", "semgrep-eval")
+	// Go against an older model. A private copy, built under the shared lock
+	// (#12742).
+	return leanbuild.Build(t, dir, "semgrep-eval", "`lake` not on PATH; install elan to run the differential test")
 }
 
 func runSemgrepLeanEvaluator(t *testing.T, bin string, input []byte) [][]byte {

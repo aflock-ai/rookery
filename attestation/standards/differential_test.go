@@ -26,7 +26,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/aflock-ai/rookery/attestation/internal/leanbuild"
+	"github.com/aflock-ai/rookery/attestation/testkit/leanbuild"
 )
 
 // formal:differential ci-provenance TestCeilingMatchesLeanModel

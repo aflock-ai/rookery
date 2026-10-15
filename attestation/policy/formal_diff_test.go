@@ -45,7 +45,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/source"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/aflock-ai/rookery/attestation/internal/leanbuild"
+	"github.com/aflock-ai/rookery/attestation/testkit/leanbuild"
 )
 
 // formal:differential cilock-policy TestFormalDifferential

@@ -61,7 +61,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/stretchr/testify/require"
 
-	"github.com/aflock-ai/rookery/attestation/internal/leanbuild"
+	"github.com/aflock-ai/rookery/attestation/testkit/leanbuild"
 )
 
 const diffUnit = 10_000_000_000 // the Lean model's 1.0

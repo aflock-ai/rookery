@@ -17,23 +17,27 @@ import (
 // "lake".
 var lakeExec = regexp.MustCompile(`exec\.Command(Context)?\((ctx,\s*)?(lake\b|"lake")`)
 
-// TestOnlyLeanbuildRunsLake: every test in the attestation module that builds a Lean
-// evaluator goes through Build. A ring runs this module's and cilock's
-// packages at the same time, and one unlocked `lake build` beside a locked one still races
-// the shared .lake: a clang crash mid-compile, or an exec of a binary another
-// build has just removed (#12822; #12408's mint failed 2/2 on it).
+// TestOnlyLeanbuildRunsLake: every test in rookery that builds a Lean
+// evaluator goes through a leanbuild.Build, this one or cilock's. A ring runs
+// several rookery modules' suites at the same time, and one unlocked `lake
+// build` beside a locked one still races the shared .lake: a clang crash
+// mid-compile, or an exec of a binary another build has just removed (#12822;
+// #12408's mint failed 2/2 on it). The attestor plugin modules were outside
+// the walk until #12742.
 func TestOnlyLeanbuildRunsLake(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
-		t.Fatalf("%s is not the attestation module root: %v", root, err)
+	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
+		t.Fatalf("%s is not the rookery root: %v", root, err)
 	}
 	self, err := filepath.Abs(".")
 	if err != nil {
 		t.Fatal(err)
 	}
+	cilockBuilder := filepath.Join(root, "cilock", "internal", "leanbuild")
+	walked := map[string]bool{}
 	var offenders []string
 	scanned := 0
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -41,7 +45,7 @@ func TestOnlyLeanbuildRunsLake(t *testing.T) {
 			return err
 		}
 		if d.IsDir() {
-			if path == self || d.Name() == "testdata" || strings.HasPrefix(d.Name(), ".") && path != root {
+			if path == self || path == cilockBuilder || d.Name() == "testdata" || d.Name() == "node_modules" || strings.HasPrefix(d.Name(), ".") && path != root {
 				return filepath.SkipDir
 			}
 			return nil
@@ -49,6 +53,8 @@ func TestOnlyLeanbuildRunsLake(t *testing.T) {
 		if !strings.HasSuffix(path, ".go") {
 			return nil
 		}
+		rel, _ := filepath.Rel(root, path)
+		walked[strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]] = true
 		src, err := os.ReadFile(filepath.Clean(path))
 		if err != nil {
 			return err
@@ -56,7 +62,6 @@ func TestOnlyLeanbuildRunsLake(t *testing.T) {
 		scanned++
 		for i, line := range strings.Split(string(src), "\n") {
 			if lakeExec.MatchString(line) {
-				rel, _ := filepath.Rel(root, path)
 				offenders = append(offenders, rel+":"+strconv.Itoa(i+1)+": "+strings.TrimSpace(line))
 			}
 		}
@@ -66,7 +71,12 @@ func TestOnlyLeanbuildRunsLake(t *testing.T) {
 		t.Fatal(err)
 	}
 	if scanned < 50 {
-		t.Fatalf("scanned only %d Go files under %s; the walk is not seeing the module", scanned, root)
+		t.Fatalf("scanned only %d Go files under %s; the walk is not seeing rookery", scanned, root)
+	}
+	for _, top := range []string{"attestation", "cilock", "plugins"} {
+		if !walked[top] {
+			t.Fatalf("the walk saw no Go file under %s/%s", root, top)
+		}
 	}
 	for _, o := range offenders {
 		t.Errorf("runs lake outside leanbuild.Build (unlocked, shared binary): %s", o)

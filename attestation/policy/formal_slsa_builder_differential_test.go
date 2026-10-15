@@ -47,7 +47,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/stretchr/testify/require"
 
-	"github.com/aflock-ai/rookery/attestation/internal/leanbuild"
+	"github.com/aflock-ai/rookery/attestation/testkit/leanbuild"
 )
 
 // ciProvenanceModel is the Lean project the oracle is built from; a path

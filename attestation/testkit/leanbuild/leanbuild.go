@@ -17,7 +17,10 @@
 //
 // Build holds the lock across `lake build` and a copy of the binary into the
 // test's temp directory, and returns the copy, so no build can touch what the
-// test executes. Only tests may import it.
+// test executes. Only tests may import it. It sits under testkit, not
+// internal, so the attestor plugin modules (alps-evidence, slsa and semgrep
+// build formal/ci-provenance and formal/semgrep-attestor) take the lock too
+// (#12742).
 package leanbuild
 
 import (
