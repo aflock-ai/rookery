@@ -52,6 +52,37 @@ test('every path carries agent discovery Link headers', () => {
 	assert.equal(all.split('\n').filter((line) => /^\s+Link:/.test(line)).length, 1, 'one Link line, not two that override each other');
 });
 
+// judge#12625: cilock.dev served no HSTS and no CSP. HSTS ships without
+// preload (preload is a browser-list submission that is slow to undo), and the
+// CSP ships report-only first so a source it misses breaks nothing.
+test('every path carries HSTS without preload and a report-only CSP', () => {
+	const all = read('static/_headers').split(/\n(?=\S)/).find((block) => /^\/\*\n/.test(block));
+	const header = (name) => {
+		const lines = all.split('\n').filter((line) => new RegExp(`^\\s+${name}:`, 'i').test(line));
+		assert.equal(lines.length, 1, `exactly one ${name} line in the /* block`);
+		return lines[0].replace(/^\s+[^:]+:\s*/, '');
+	};
+	assert.equal(header('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains');
+	assert.equal(all.split('\n').filter((line) => /^\s+Content-Security-Policy:/i.test(line)).length, 0,
+		'no enforcing CSP until the report-only one has run clean');
+	const csp = Object.fromEntries(header('Content-Security-Policy-Report-Only').split(';').map((d) => d.trim()).filter(Boolean)
+		.map((d) => { const [name, ...src] = d.split(/\s+/); return [name, src]; }));
+	assert.deepEqual(csp['default-src'], ["'self'"]);
+	for (const [name, want] of Object.entries({ 'object-src': ["'none'"], 'base-uri': ["'none'"], 'frame-ancestors': ["'none'"] })) {
+		assert.deepEqual(csp[name], want, name);
+	}
+	// What the built pages need: Docusaurus's inline theme script plus the
+	// inline gtag/Factors bootstrap (docusaurus.config.js factorsPlugin), the
+	// asciinema-player's WebAssembly terminal, and gtag.js after a grant.
+	for (const src of ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'", 'https://www.googletagmanager.com']) {
+		assert.ok(csp['script-src'].includes(src), `script-src ${src}`);
+	}
+	assert.ok(!csp['script-src'].includes("'unsafe-eval'"), 'no unsafe-eval');
+	for (const name of Object.keys(csp)) {
+		assert.ok(!csp[name].includes('*'), `${name} has no bare wildcard`);
+	}
+});
+
 test('the homepage converts with its hero headline and without chrome', () => {
 	assert.ok(pageContent(HOME).startsWith('<header class="hero">'));
 	const md = htmlToMarkdown(HOME, 'https://cilock.dev/');

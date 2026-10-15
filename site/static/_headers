@@ -23,9 +23,17 @@
 # The Link line replaces the preload Link Pages would generate from each
 # page's <link rel="preload"> tags (Early Hints), so it repeats those logos
 # after the agent-discovery links (llms.txt, docs, sitemap).
+# HSTS has no preload: preload is a browser-list submission, slow to undo
+# (judge#12625). The CSP is report-only until it has run clean; its sources
+# are the inline theme and gtag/Factors scripts (docusaurus.config.js), the
+# asciinema-player's WebAssembly terminal, and Google's documented hosts for a
+# Google Ads tag, loaded only after a measurement grant. Pages does not apply
+# this file to Pages Functions responses (/install.sh, /dl/*, /dash).
 /*
   Link: </llms.txt>; rel="describedby"; type="text/plain", <https://www.testifysec.com/docs/cilock/>; rel="service-doc", </sitemap.xml>; rel="sitemap"; type="application/xml", </img/logo.svg>; rel="preload"; as=image, </img/logo-dark.svg>; rel="preload"; as=image, </img/product-logos/cilock.svg>; rel="preload"; as=image, </img/product-logos/pushgate.svg>; rel="preload"; as=image, </img/product-logos/platform.svg>; rel="preload"; as=image
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: geolocation=(), microphone=(), camera=()
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://www.googletagmanager.com https://www.googleadservices.com https://www.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://www.googletagmanager.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://pagead2.googlesyndication.com https://www.google.com; font-src 'self'; connect-src 'self' https://www.googletagmanager.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://pagead2.googlesyndication.com https://www.google.com https://ad.doubleclick.net; frame-src https://www.googletagmanager.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
