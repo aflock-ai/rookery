@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -80,6 +81,98 @@ func requireArtifactBinding(qualified string, results map[string]policy.StepResu
 		return fmt.Errorf("artifact %s is not bound by any verified step: artifact inclusion requires a matching verified file inventory; details are omitted, unavailable, invalid, or do not contain the artifact", qualified)
 	}
 	return fmt.Errorf("artifact %s is not bound by any verified step: no passed collection names it as a subject or a root-verified product/material leaf, so the policy passed on evidence about something else", qualified)
+}
+
+// requireVSASubjectBindings refuses to sign a VSA about a subject the verified
+// evidence does not cover. A VSA states that each of its subjects passed the
+// policy, so every subject must be a subject, or a root-verified product
+// leaf, of a passed step. A digest that a passed step only CONSUMED (a
+// material) is not enough: the policy judged what was done with it, not how
+// it was made.
+//
+// --subjects digests are search seeds, and a plain verify keeps them so (an
+// unbound one gets the "did NOT match" note). With --vsa-outfile they also
+// become the VSA's subjects, and an unbound one used to be signed PASSED:
+// `-f app.war --subjects sha256:<anything>` vouched for <anything>.
+func requireVSASubjectBindings(subjects map[string]cryptoutil.DigestSet, results map[string]policy.StepResult, manifests manifestIndex, lookup func(string) ([]byte, bool)) error {
+	bound := map[string]bool{}
+	for _, result := range results {
+		for _, pc := range result.Passed {
+			if err := addProducedDigests(bound, pc, manifests, lookup); err != nil {
+				return err
+			}
+		}
+	}
+	var unbound []string
+	for _, ds := range subjects {
+		qualified, err := qualifiedDigests(ds)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(qualified, func(d string) bool { return bound[d] }) {
+			unbound = append(unbound, strings.Join(qualified, "/"))
+		}
+	}
+	if len(unbound) == 0 {
+		return nil
+	}
+	sort.Strings(unbound)
+	return fmt.Errorf("refusing to sign a VSA for %s: no passed step names it as a subject or a root-verified product, so the verified evidence says nothing about it; drop it from --subjects, or verify the evidence that produced it", strings.Join(unbound, ", "))
+}
+
+// addProducedDigests adds to bound, as algorithm:hex, every top-level subject
+// of one passed collection and, when its leaves provably fold to the signed
+// root, every product leaf. Material leaves are left out on purpose.
+func addProducedDigests(bound map[string]bool, pc policy.PassedCollection, manifests manifestIndex, lookup func(string) ([]byte, bool)) error {
+	for _, subj := range pc.Collection.Statement.Subject {
+		for algorithm, h := range subj.Digest {
+			bound[algorithm+":"+h] = true
+		}
+	}
+	coll, err := pc.HydratedCollection()
+	if err != nil {
+		return err
+	}
+	loadCollectionInventories(coll, manifests, lookup)
+	if !leavesFoldToRoot(&coll, manifests) {
+		return nil // no provable product leaves; only the top-level subjects bind
+	}
+	for _, a := range coll.Attestations {
+		producer, ok := a.Attestation.(attestation.Producer)
+		if !ok {
+			continue
+		}
+		for _, product := range producer.Products() {
+			if h := suppliedSHA256(product.Digest); h != "" {
+				bound["sha256:"+h] = true
+			}
+		}
+	}
+	return nil
+}
+
+// leavesFoldToRoot reports whether coll's product and material leaves are
+// held and provably reconstruct its signed Merkle root, the condition under
+// which a leaf is a binding (see appendCollectionBindings).
+func leavesFoldToRoot(coll *attestation.Collection, manifests manifestIndex) bool {
+	if coll.ManifestsPending() && coll.HydrateManifests(manifests.lookup) != nil {
+		return false
+	}
+	return coll.ResolveInventories(manifests.lookup, "") == nil && coll.VerifyInlineLeaves() == nil
+}
+
+// qualifiedDigests returns a digest set as sorted algorithm:hex strings.
+func qualifiedDigests(ds cryptoutil.DigestSet) ([]string, error) {
+	names, err := ds.ToNameMap()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(names))
+	for algorithm, h := range names {
+		out = append(out, algorithm+":"+h)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func loadCollectionInventories(coll attestation.Collection, manifests manifestIndex, lookup func(string) ([]byte, bool)) bool {

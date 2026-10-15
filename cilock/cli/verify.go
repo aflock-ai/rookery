@@ -461,7 +461,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	if verifyErr == nil {
 		// Every artifact the operator pointed at (file or directory) must be
 		// bound by a passed step. --subjects digests are search seeds and keep
-		// their informational "did NOT match" note.
+		// their informational "did NOT match" note, unless a VSA is signed.
 		var artifacts []string
 		if artifactFileDigestHex != "" {
 			artifacts = append(artifacts, "sha256:"+artifactFileDigestHex)
@@ -475,6 +475,12 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 				break
 			}
 		}
+		verifyErr = artifactBindingErr
+	}
+	// Every subject the VSA would name must be one the evidence covers,
+	// --subjects digests included (Adobe POC finding F17).
+	if verifyErr == nil && vo.VSAOutFilePath != "" {
+		artifactBindingErr = requireVSASubjectBindings(vsaSubjects, verifiedEvidence.StepResults, materialManifests, inventoryLookup)
 		verifyErr = artifactBindingErr
 	}
 
