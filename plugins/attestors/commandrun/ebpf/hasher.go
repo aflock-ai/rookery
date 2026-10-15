@@ -38,6 +38,7 @@ import (
 	"syscall"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"golang.org/x/sys/unix"
 )
 
 // TOCTOUStatus classifies the result of a hash relative to file
@@ -236,6 +237,75 @@ func CaptureFileForLaterHash(pid uint32, fd int32) (*os.File, error) {
 		return nil, nil
 	}
 	return f, nil
+}
+
+// CapturedIsOpened reports whether f, a descriptor captured from
+// /proc/<pid>/fd/<fd>, is the file ev's openat opened. The capture happens
+// after the openat returned; if the tracee closed that fd and opened another
+// file on the same number meanwhile, f is the other file, and hashing it
+// would sign its content under ev.Path. The kernel record's identity
+// (inode, device, file type) is compared with f's fstat, and its inode
+// generation with f's FS_IOC_GETVERSION.
+//
+// Device, inode and type alone do not tell a recycled inode apart: the tracee
+// can unlink and close A, then open B on the same fd number after the
+// filesystem gave B A's freed inode number. The generation changes on reuse
+// (ext4, xfs and btrfs assign a new one). A filesystem that reports no
+// generation (tmpfs, overlayfs, procfs) leaves the capture unverifiable, and
+// it is refused like any mismatch.
+//
+// Any mismatch is refused, on every filesystem. overlayfs may report a stat
+// identity that is not the one file->f_inode carries; a weaker comparison
+// there (type plus size) would accept an equal-size file reused on the same
+// fd and sign its content under the first path (Codex, #12832), which is the
+// bug this check exists to stop. A refused capture costs only the read-time
+// binding: the caller falls back to hashing by path, as for a failed capture,
+// and fanotify, where it sees the open, still supplies the content digest. A
+// record with no kernel identity cannot vouch for anything and is refused the
+// same way.
+func CapturedIsOpened(ev *OpenatEvent, f *os.File) bool {
+	if ev.Ino == 0 && ev.Mode == 0 {
+		return false
+	}
+	st, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	if ev.Mode&unix.S_IFMT != uint32(sys.Mode)&unix.S_IFMT { //nolint:unconvert // Stat_t.Mode width differs across GOARCH
+		return false
+	}
+	dev := uint64(sys.Dev)                                                          //nolint:unconvert // Stat_t.Dev width differs across GOARCH
+	if uint64(sys.Ino) != ev.Ino || unix.Major(dev)<<20|unix.Minor(dev) != ev.Dev { //nolint:unconvert // Stat_t.Ino width differs across GOARCH
+		return false
+	}
+	gen, ok := inodeGeneration(f)
+	return ok && gen == ev.Gen
+}
+
+// fsIocGetVersion is FS_IOC_GETVERSION, _IOR('v', 1, long), which x/sys/unix
+// does not define. FS_IOC_GETFLAGS is _IOR('f', 1, long): the same direction,
+// size and number on every architecture, so only the type byte differs.
+const fsIocGetVersion = unix.FS_IOC_GETFLAGS&^0xff00 | 'v'<<8
+
+// inodeGeneration is f's inode generation (i_generation), and false when the
+// filesystem does not report one.
+func inodeGeneration(f *os.File) (uint32, bool) {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return 0, false
+	}
+	var gen uint32
+	var ierr error
+	if err := rc.Control(func(fd uintptr) {
+		gen, ierr = unix.IoctlGetUint32(int(fd), fsIocGetVersion) //nolint:gosec // a descriptor fits an int
+	}); err != nil || ierr != nil {
+		return 0, false
+	}
+	return gen, true
 }
 
 // HashCapturedFile hashes a previously-captured os.File (from

@@ -31,7 +31,7 @@
 //
 // Future:
 //   - kretprobe-based stat-at-open capture in the BPF program
-//     (currently SizeAtOpen/MtimeNs are zero; we stat in userspace)
+//     (SizeAtOpen and the file's identity come from the kernel; see CapturedIsOpened)
 //   - PID-tree filtering in BPF map to drop non-tracee events
 //   - capture for the other syscalls handleSyscall covers
 
@@ -499,7 +499,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		captureWorkers = 16
 	}
 	var captureWG sync.WaitGroup
-	var captureAttempts, captureSucceeded atomic.Uint64
+	var captureAttempts, captureSucceeded, captureIdentityRefused atomic.Uint64
 	for i := 0; i < captureWorkers; i++ {
 		captureWG.Add(1)
 		go func() {
@@ -513,11 +513,22 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				if ev.FD >= 0 && !ev.IsWriteOnly() && !ev.IsPathOnly() {
 					captureAttempts.Add(1)
 					if f, err := ebpf.CaptureFileForLaterHash(ev.PID, ev.FD); err == nil && f != nil {
-						ph.file = f
-						if st, ferr := f.Stat(); ferr == nil {
-							ph.stat = st
+						// The tracee may have closed this fd and opened
+						// another file on the same number since the openat
+						// returned. A descriptor the kernel record does not
+						// identify is released, and the hasher falls back to
+						// the path as for a failed capture: the path's
+						// content, or nothing, never another file's.
+						if !ebpf.CapturedIsOpened(ev, f) {
+							_ = f.Close()
+							captureIdentityRefused.Add(1)
+						} else {
+							ph.file = f
+							if st, ferr := f.Stat(); ferr == nil {
+								ph.stat = st
+							}
+							captureSucceeded.Add(1)
 						}
-						captureSucceeded.Add(1)
 					}
 				}
 				select {
@@ -788,10 +799,10 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	}
 	pctx.exitCode = r.ExitCode
 
-	log.Debugf("(ebpf) trace complete: read=%d matched=%d other=%d hashed=%d toctou-suspect=%d errors=%d capture-attempts=%d capture-succeeded=%d",
+	log.Debugf("(ebpf) trace complete: read=%d matched=%d other=%d hashed=%d toctou-suspect=%d errors=%d capture-attempts=%d capture-succeeded=%d capture-identity-refused=%d",
 		readTotal.Load(), matchedTotal.Load(), otherTotal.Load(),
 		hashedTotal.Load(), suspectTotal.Load(), errorTotal.Load(),
-		captureAttempts.Load(), captureSucceeded.Load())
+		captureAttempts.Load(), captureSucceeded.Load(), captureIdentityRefused.Load())
 	if v := os.Getenv("CILOCK_DIAGNOSE"); v == "1" {
 		fmt.Fprintf(os.Stderr,
 			"cilock-ebpf: parentPid=%d read=%d matched=%d other=%d hashed=%d suspect=%d errors=%d\n",

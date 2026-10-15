@@ -95,8 +95,9 @@ const (
 	cilockHdrSize = 32
 
 	// openat_event: hdr(32) + dirfd(4) + path_len(4) + flags(4) + pad(4)
-	//             + size_at_open(8) + mtime_ns(8) + comm(16) + path(4096) = 4176
-	openatEventSize = cilockHdrSize + 4 + 4 + 4 + 4 + 8 + 8 + taskCommLen + maxPath
+	//             + size_at_open(8) + ino(8) + dev(4) + mode(4) + gen(4) + pad(4)
+	//             + comm(16) + path(4096) = 4192
+	openatEventSize = cilockHdrSize + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + 4 + taskCommLen + maxPath
 
 	// execve_event: hdr(32) + comm(16) + argv_len(4) + flags(4) + filename(4096)
 	// = 4152 fixed bytes, then argv_len bytes of argv. The kernel emits the
@@ -234,9 +235,16 @@ type OpenatEvent struct {
 	PathLen     uint32
 	Flags       uint32 // openat() flags: O_RDONLY/O_WRONLY/O_CREAT/...
 	SizeAtOpen  uint64
-	MtimeNs     uint64
-	Comm        string
-	Path        string
+	// Ino, Dev (kernel MKDEV encoding), Mode and Gen (the inode's
+	// i_generation, which changes when an inode number is reused) identify
+	// the opened file at openat return; all zero when the kernel could not
+	// read it. See CapturedIsOpened.
+	Ino  uint64
+	Dev  uint32
+	Mode uint32
+	Gen  uint32
+	Comm string
+	Path string
 }
 
 // O_* flag constants matching <fcntl.h>. Mode bits in the openat flags
@@ -1514,15 +1522,18 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 	}
 	h := decodeEventHeader(raw)
 	// After hdr (32 bytes): dirfd(4) fd(4) path_len(4) flags(4)
-	// size_at_open(8) mtime_ns(8) comm(16) path(4096).
+	// size_at_open(8) ino(8) dev(4) mode(4) gen(4) pad(4) comm(16) path(4096).
 	const dirfdOff = cilockHdrSize        // 32
 	const fdOff = dirfdOff + 4            // 36
 	const pathLenOff = fdOff + 4          // 40
 	const flagsOff = pathLenOff + 4       // 44
 	const sizeOff = flagsOff + 4          // 48
-	const mtimeOff = sizeOff + 8          // 56
-	const commOff = mtimeOff + 8          // 64
-	const pathOff = commOff + taskCommLen // 80
+	const inoOff = sizeOff + 8            // 56
+	const devOff = inoOff + 8             // 64
+	const modeOff = devOff + 4            // 68
+	const genOff = modeOff + 4            // 72
+	const commOff = genOff + 8            // 80, past gen and pad
+	const pathOff = commOff + taskCommLen // 96
 	ev := &OpenatEvent{
 		TimestampNs: h.TimestampNs,
 		PID:         h.PID,
@@ -1533,7 +1544,10 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 		PathLen:     binary.LittleEndian.Uint32(raw[pathLenOff:]),
 		Flags:       binary.LittleEndian.Uint32(raw[flagsOff:]),
 		SizeAtOpen:  binary.LittleEndian.Uint64(raw[sizeOff:]),
-		MtimeNs:     binary.LittleEndian.Uint64(raw[mtimeOff:]),
+		Ino:         binary.LittleEndian.Uint64(raw[inoOff:]),
+		Dev:         binary.LittleEndian.Uint32(raw[devOff:]),
+		Mode:        binary.LittleEndian.Uint32(raw[modeOff:]),
+		Gen:         binary.LittleEndian.Uint32(raw[genOff:]),
 		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
 		Path:        readCStr(raw[pathOff : pathOff+maxPath]),
 	}

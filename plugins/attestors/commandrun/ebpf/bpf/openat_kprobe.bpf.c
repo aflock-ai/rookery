@@ -78,7 +78,16 @@ struct cilock_evt_hdr {
 // openat event. Header layout matches every other event for uniform
 // userspace dispatch on event_type.
 // Total: 32 (hdr) + 4 (dirfd) + 4 (fd) + 4 (path_len) + 4 (flags)
-//      + 8 (size_at_open) + 8 (mtime_ns) + 16 (comm) + 4096 (path) = 4176
+//      + 8 (size_at_open) + 8 (ino) + 4 (dev) + 4 (mode) + 4 (gen) + 4 (pad)
+//      + 16 (comm) + 4096 (path) = 4192
+//
+// ino/dev/mode/gen are the opened file's identity at openat return. Userspace
+// later reopens /proc/<pid>/fd/<fd> to hash it; by then the tracee may have
+// closed that fd and opened another file on the same number, and only the
+// identity tells the two apart. dev is the kernel's s_dev (MKDEV encoding).
+// gen is i_generation: an inode number an unlink freed can be reused for the
+// next file created, and the generation is what changes. All are 0 when the
+// file could not be read here. pad keeps the size free of implicit padding.
 //
 // `flags` captures the openat() flags arg (O_RDONLY/O_WRONLY/O_CREAT/...).
 // `fd` is the kernel-returned file descriptor (>=0 on success, -errno
@@ -93,7 +102,11 @@ struct openat_event {
     __u32 path_len;
     __u32 flags;
     __u64 size_at_open;
-    __u64 mtime_ns;
+    __u64 ino;
+    __u32 dev;
+    __u32 mode;
+    __u32 gen;
+    __u32 pad;
     char  comm[TASK_COMM_LEN];
     char  path[MAX_PATH];
 };
@@ -604,7 +617,11 @@ stash_openat_args(int dirfd, const char *pathname, __u32 flags)
     s->fd           = 0; // placeholder; kretprobe fills in
     s->flags        = flags;
     s->size_at_open = 0;
-    s->mtime_ns     = 0;
+    s->ino          = 0;
+    s->dev          = 0;
+    s->mode         = 0;
+    s->gen          = 0;
+    s->pad          = 0;
     bpf_get_current_comm(s->comm, sizeof(s->comm));
     long n = bpf_probe_read_user_str(s->path, MAX_PATH, pathname);
     if (n > 0) s->path_len = (__u32)n;
@@ -645,9 +662,10 @@ emit_openat_ret(long ret)
                         struct inode *inode = BPF_CORE_READ(file, f_inode);
                         if (inode) {
                             ev->size_at_open = (__u64)BPF_CORE_READ(inode, i_size);
-                            // mtime layout varies across kernels; skip
-                            // for V1.4 — userspace doesn't need it yet
-                            // (full-read check uses size only).
+                            ev->ino          = (__u64)BPF_CORE_READ(inode, i_ino);
+                            ev->mode         = (__u32)BPF_CORE_READ(inode, i_mode);
+                            ev->dev          = (__u32)BPF_CORE_READ(inode, i_sb, s_dev);
+                            ev->gen          = (__u32)BPF_CORE_READ(inode, i_generation);
                         }
                         // Absolute-path resolution via bpf_d_path()
                         // was tried in a V2 draft but the helper is
