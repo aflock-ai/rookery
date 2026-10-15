@@ -41,6 +41,33 @@ When `cilock verify` encounters a timestamped envelope, it:
 
 This is what makes CI/lock evidence **archive-quality** rather than only useful while certificates are still fresh.
 
+## Requiring a timestamp
+
+A policy does not require a timestamp unless a step says so. What happens to evidence with no timestamp depends on the functionary:
+
+| Functionary | Signature with no verified timestamp |
+|---|---|
+| `root` (an X.509 certificate, such as a Fulcio leaf) | Rejected. The verifier needs a trusted signing time to check the certificate, and it does not fall back to the current time. |
+| `publickey` (a file or KMS key) | **Accepted**, unless the step has a `timestampConstraint`. Listing your TSA under `timestampauthorities` only decides which timestamps are trusted when one is present. |
+
+So a policy that signs with a key and lists your TSA still passes a record that was never timestamped. To make the timestamp mandatory, add a `timestampConstraint` to every step:
+
+```json
+"steps": {
+  "build": {
+    "name": "build",
+    "functionaries": [{"type": "publickey", "publickeyid": "<key id>"}],
+    "attestations": [{"type": "https://aflock.ai/attestations/material/v0.3"}],
+    "timestampConstraint": {"maxAge": "720h"}
+  }
+}
+```
+
+- `maxAge` requires a verified timestamp and rejects one older than the duration at verification time.
+- To require a timestamp with no age limit, set only `notBefore` to an early instant, for example `{"notBefore": "1970-01-01T00:00:00Z"}`. At least one of `notBefore`, `notAfter` and `maxAge` must be set.
+
+A step with a constraint rejects an untimestamped collection with `untimestamped evidence cannot satisfy a time constraint (fail-closed)`. The time checked is the RFC 3161 time on a signature that matched one of the step's functionaries, verified against the policy's `timestampauthorities`, never a time the signer wrote into its payload. See [`timestampConstraint`](../reference/policy-schema.md) in the policy reference.
+
 ## See also
 
 - [Signing & identity](./signing-and-identity.md) — the keys and certificates a timestamp anchors in time.
