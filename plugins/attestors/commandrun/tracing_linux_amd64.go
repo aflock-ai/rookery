@@ -38,3 +38,8 @@ func getSyscallArgs(regs unix.PtraceRegs) []uintptr {
 func getNativeUint(n int) uint64 {
 	return uint64(n) //nolint:gosec
 }
+
+// getSyscallReturn is the syscall's return value at a syscall-exit stop.
+func getSyscallReturn(regs unix.PtraceRegs) int64 {
+	return int64(regs.Rax) //nolint:gosec // the kernel's signed return in an unsigned register
+}

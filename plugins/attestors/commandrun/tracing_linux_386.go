@@ -38,3 +38,8 @@ func getSyscallArgs(regs unix.PtraceRegs) []uintptr {
 func getNativeUint(n int) uint32 {
 	return uint32(n)
 }
+
+// getSyscallReturn is the syscall's return value at a syscall-exit stop.
+func getSyscallReturn(regs unix.PtraceRegs) int64 {
+	return int64(regs.Eax)
+}

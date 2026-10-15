@@ -24,6 +24,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -67,6 +68,10 @@ type ptraceContext struct {
 	// or not. A tid whose stop the loop consumed and never resumed is
 	// reported no more, so killTracees can only reach it through this set.
 	seen map[int]bool
+	// pendingOpens holds an openat's arguments from its entry stop until its
+	// exit stop, per tid: the open is recorded at exit, through the
+	// descriptor the kernel returned (see handleOpenatExit).
+	pendingOpens map[int]pendingOpen
 
 	// fsVerityState is the opportunistic fs-verity sealing state for
 	// the trace. Set by runCmd before tracing starts when
@@ -767,13 +772,124 @@ func (p *ptraceContext) nextSyscall(pid int) error {
 		return err
 	}
 
-	if msg == unix.PTRACE_EVENTMSG_SYSCALL_ENTRY {
+	switch msg {
+	case unix.PTRACE_EVENTMSG_SYSCALL_ENTRY:
 		if err := p.handleSyscall(pid, regs); err != nil {
 			return err
+		}
+	case unix.PTRACE_EVENTMSG_SYSCALL_EXIT:
+		if getSyscallId(regs) == unix.SYS_OPENAT {
+			p.handleOpenatExit(pid, regs)
 		}
 	}
 
 	return nil
+}
+
+// pendingOpen is an openat's arguments, read at its entry stop.
+type pendingOpen struct {
+	path  string
+	dirfd int32
+	flags int
+}
+
+// handleOpenatExit records an openat at its exit stop. The tracee is stopped,
+// so /proc/<pid>/fd/<ret> is the descriptor the kernel just returned: its
+// content is the file the build opened, after any O_TRUNC, and a failed open
+// records nothing (the eBPF backend's contract too). The path is the one the
+// build named, made absolute against the tracee's own cwd or the openat dirfd.
+//
+// This used to happen at ENTRY by reopening the path string from cilock's
+// side: the dirfd was ignored and a relative path resolved against cilock's
+// cwd, so `cd sub && cat x.h` was signed with the workdir's x.h (found from
+// the tracer-parity model, 2026-10-13).
+func (p *ptraceContext) handleOpenatExit(pid int, regs unix.PtraceRegs) {
+	po, ok := p.pendingOpens[pid]
+	if !ok {
+		return
+	}
+	delete(p.pendingOpens, pid)
+	ret := getSyscallReturn(regs)
+	if ret < 0 {
+		return
+	}
+	p.recordOpenAt(pid, po, ret)
+}
+
+// recordOpenAt records a successful openat whose descriptor ret the stopped
+// tracee pid now holds.
+func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
+	fdLink := fmt.Sprintf("/proc/%d/fd/%d", pid, ret)
+	file := resolveTraceePath(pid, po.dirfd, po.path, fdLink)
+	procInfo := p.getProcInfo(pid)
+	// Per-process short-circuit: if this process has already recorded a
+	// digest for this exact path, skip the hash. `go build`'s compile and link
+	// processes each re-open the same stdlib files dozens of times. A nil entry
+	// (an earlier O_PATH, write-only or unreadable open) is not skipped: a later
+	// open that reads the file must still record what it read.
+	prev, seen := procInfo.OpenedFiles[file]
+	if prev != nil {
+		return
+	}
+	if po.flags&unix.O_ACCMODE == unix.O_WRONLY || po.flags&unix.O_PATH != 0 {
+		// The build's own write, or a reference with no read: there is no
+		// content the build read. Recorded as opened, without a digest.
+		if !seen {
+			procInfo.OpenedFiles[file] = nil
+		}
+		return
+	}
+	digestSet, ok := p.digestForPath(fdLink)
+	if !ok {
+		// Not a regular file, unreadable, or changed across the read: opened,
+		// no digest (digestForPath's contract).
+		procInfo.OpenedFiles[file] = nil
+		return
+	}
+	procInfo.OpenedFiles[file] = digestSet
+}
+
+// resolveTraceePath makes an openat path absolute the way the kernel resolved
+// it for the tracee: against its cwd for AT_FDCWD, against the directory the
+// dirfd refers to otherwise. When either link cannot be read, the returned
+// descriptor's own link names the file.
+//
+// A path with a `..` component is never resolved lexically: after a symlink,
+// `..` climbs out of the link's TARGET, so filepath.Clean or Join would name
+// a different file than the one opened (link/../input is other/input, not
+// ./input, when link points into other/). The descriptor names it instead.
+func resolveTraceePath(pid int, dirfd int32, path, fdLink string) string {
+	if hasDotDot(path) {
+		if real, err := os.Readlink(fdLink); err == nil && filepath.IsAbs(real) {
+			return real
+		}
+		// Unresolvable: keep the name the build gave, never a lexical guess.
+		return path
+	}
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	base := fmt.Sprintf("/proc/%d/cwd", pid)
+	if dirfd != unix.AT_FDCWD {
+		base = fmt.Sprintf("/proc/%d/fd/%d", pid, dirfd)
+	}
+	if dir, err := os.Readlink(base); err == nil && filepath.IsAbs(dir) {
+		return filepath.Join(dir, path)
+	}
+	if real, err := os.Readlink(fdLink); err == nil && filepath.IsAbs(real) {
+		return real
+	}
+	return path
+}
+
+// hasDotDot reports whether any component of path is "..".
+func hasDotDot(path string) bool {
+	for _, c := range strings.Split(path, "/") {
+		if c == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //nolint:gocognit,gocyclo,funlen
@@ -809,35 +925,17 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		p.keepExecPath(pid, program)
 
 	case unix.SYS_OPENAT:
+		// Entry only remembers the arguments; the open is recorded at its
+		// exit stop, through the descriptor the kernel returned
+		// (handleOpenatExit).
 		file, err := p.readSyscallReg(pid, argArray[1], MAX_PATH_LEN)
 		if err != nil {
 			return err
 		}
-
-		procInfo := p.getProcInfo(pid)
-		// Per-process short-circuit: if this process has already opened
-		// this exact path, skip the stat+hash. `go build`'s compile and
-		// link processes each re-open the same stdlib files dozens of
-		// times — recording the second-onward opens adds nothing.
-		if _, seen := procInfo.OpenedFiles[file]; seen {
-			return nil
+		if p.pendingOpens == nil {
+			p.pendingOpens = make(map[int]pendingOpen)
 		}
-
-		// Hashed on every first-open-per-process. Files that several
-		// traced processes open in parallel (compile workers in `go
-		// build`'s graph) are therefore hashed several times; the
-		// per-process short-circuit above is the only de-duplication
-		// left, because it keys on "this process already recorded this
-		// path" rather than on any claim about the file's contents.
-		digestSet, ok := p.digestForPath(file)
-		if !ok {
-			// Best-effort: a missing/unreadable file still records as
-			// "opened" with nil digest so the --trace product filter can
-			// see it. This matches the original PathError behavior.
-			procInfo.OpenedFiles[file] = nil
-			return nil
-		}
-		procInfo.OpenedFiles[file] = digestSet
+		p.pendingOpens[pid] = pendingOpen{path: file, dirfd: int32(argArray[0]), flags: int(argArray[2])} //nolint:gosec // syscall argument registers: an int dirfd and int flags
 
 	case unix.SYS_SOCKET:
 		procInfo := p.getProcInfo(pid)
