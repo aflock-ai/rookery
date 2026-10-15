@@ -14,6 +14,7 @@
 import { authedEmail } from '../_lib/access';
 import { pseudonym, readerId } from '../_lib/pseudonym';
 import { INTERNAL_PATH_SQL } from '../_lib/beacon';
+import { rememberReaders } from '../_lib/store';
 
 interface Env { DB?: D1Database }
 
@@ -231,6 +232,11 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
 
   const visitors = Number(summary?.visitors || 0);
   const returningV = Number(summary?.returning_v || 0);
+
+  // Record rid -> cl_vid for every reader linked below, so /dash/journey resolves a
+  // rid by key. A failure here only leaves those links unresolved.
+  await rememberReaders(db, [...returners, ...recent].map((r) => [readerId(r.visitor_id), String(r.visitor_id || '')]), Date.now())
+    .catch((e) => console.log(`READERS_ERR ${String(e)}`));
 
   return json({
     generatedAt: Date.now(),

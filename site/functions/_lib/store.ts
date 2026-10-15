@@ -1,0 +1,134 @@
+/**
+ * Bounds on the cilock.dev analytics store (judge#12624): a per-address write
+ * limit on /cl/e, a retention window on every table, and an indexed rid lookup
+ * for the journey view. No relative imports: the node --test runner loads this
+ * file directly.
+ *
+ * Pages Functions have neither the Workers rate-limit binding Pushgate uses
+ * (jade/factory/edge/git/ratelimit.js) nor cron triggers, so both bounds live in
+ * the D1 database the site already writes.
+ */
+
+/** Raw rows older than this are deleted. The dashboard's longest range is 90d. */
+export const RETENTION_MS = 90 * 86400e3;
+
+/** /cl/e writes accepted per client address per window. */
+export const BEACON_LIMIT = 120;
+export const BEACON_WINDOW_MS = 60_000;
+
+/** Rows deleted per statement, statements per table per run, and run spacing. */
+export const PRUNE_BATCH = 500;
+export const PRUNE_MAX_BATCHES = 20;
+export const PRUNE_EVERY_MS = 3600e3;
+
+/**
+ * Tables this module owns. schema.sql carries the same statements
+ * (store.test.mjs holds them equal); they are also created on first use, because
+ * no deploy step applies schema.sql to the production database.
+ */
+export const STORE_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS beacon_rate (k TEXT NOT NULL, win INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (k, win))`,
+  `CREATE INDEX IF NOT EXISTS idx_beacon_rate_win ON beacon_rate(win)`,
+  `CREATE TABLE IF NOT EXISTS readers (rid TEXT PRIMARY KEY, visitor_id TEXT NOT NULL, seen_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_readers_seen ON readers(seen_at)`,
+  `CREATE TABLE IF NOT EXISTS maintenance (job TEXT PRIMARY KEY, next_at INTEGER NOT NULL)`,
+];
+
+async function withStore<T>(db: D1Database, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (!/no such table/i.test(String(e))) throw e;
+    await db.batch(STORE_SCHEMA.map((s) => db.prepare(s)));
+    return fn();
+  }
+}
+
+/**
+ * Counts one /cl/e write against the caller's address and says whether it is
+ * within BEACON_LIMIT for the current window. The address is CF-Connecting-IP,
+ * which Cloudflare's edge sets; no client-settable header is read. It is stored
+ * only as a digest. A database error refuses the write.
+ */
+export async function beaconAllowed(db: D1Database | undefined, req: Request, now: number): Promise<boolean> {
+  if (!db) return false;
+  const ip = req.headers.get('cf-connecting-ip') || 'unknown';
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip)));
+  const k = [...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const win = Math.floor(now / BEACON_WINDOW_MS);
+  try {
+    const row = await withStore(db, () => db.prepare(
+      `INSERT INTO beacon_rate (k, win, n) VALUES (?, ?, 1)
+       ON CONFLICT (k, win) DO UPDATE SET n = n + 1 RETURNING n`,
+    ).bind(k, win).first<{ n: number }>());
+    return Number(row?.n) >= 1 && Number(row?.n) <= BEACON_LIMIT;
+  } catch (e) {
+    console.log(`BEACON_RATE_ERR ${String(e)}`);
+    return false;
+  }
+}
+
+/** Records rid -> cl_vid for each visitor the dashboard is about to link to. */
+export async function rememberReaders(db: D1Database, pairs: [string, string][], now: number): Promise<void> {
+  const fresh = pairs.filter(([rid, vid]) => rid && vid);
+  if (fresh.length === 0) return;
+  await withStore(db, () => db.batch(fresh.map(([rid, vid]) => db.prepare(
+    `INSERT INTO readers (rid, visitor_id, seen_at) VALUES (?, ?, ?)
+     ON CONFLICT (rid) DO UPDATE SET visitor_id = excluded.visitor_id, seen_at = excluded.seen_at`,
+  ).bind(rid, vid, now))));
+}
+
+/** The cl_vid behind a rid the dashboard handed out, by primary key, or ''. */
+export async function resolveReader(db: D1Database, rid: string): Promise<string> {
+  const row = await withStore(db, () =>
+    db.prepare(`SELECT visitor_id FROM readers WHERE rid = ?`).bind(rid).first<{ visitor_id: string }>());
+  return row ? String(row.visitor_id) : '';
+}
+
+const PRUNE_TARGETS: { table: string; column: string; cutoff: (now: number) => number }[] = [
+  { table: 'visits', column: 'ts', cutoff: (now) => now - RETENTION_MS },
+  { table: 'events', column: 'ts', cutoff: (now) => now - RETENTION_MS },
+  { table: 'readers', column: 'seen_at', cutoff: (now) => now - RETENTION_MS },
+  { table: 'beacon_rate', column: 'win', cutoff: (now) => Math.floor(now / BEACON_WINDOW_MS) - 1 },
+];
+
+/**
+ * The retention job. At most one run per PRUNE_EVERY_MS across every isolate:
+ * a run starts only by moving maintenance.next_at forward, and only one caller
+ * can move it. Each table is deleted in batches of `batch` rows by indexed
+ * column, at most `maxBatches` per table, so a backlog drains over several runs.
+ * Returns the rows deleted, or -1 when another run holds the slot.
+ */
+export async function pruneExpired(
+  db: D1Database, now: number,
+  { batch = PRUNE_BATCH, maxBatches = PRUNE_MAX_BATCHES } = {},
+): Promise<number> {
+  const claim = await withStore(db, () => db.prepare(
+    `INSERT INTO maintenance (job, next_at) VALUES ('retention', ?)
+     ON CONFLICT (job) DO UPDATE SET next_at = excluded.next_at WHERE maintenance.next_at <= ?`,
+  ).bind(now + PRUNE_EVERY_MS, now).run());
+  if (claim.meta.changes !== 1) return -1;
+  let deleted = 0;
+  for (const { table, column, cutoff } of PRUNE_TARGETS) {
+    for (let i = 0; i < maxBatches; i++) {
+      const r = await db.prepare(
+        `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${column} < ? LIMIT ?)`,
+      ).bind(cutoff(now), batch).run();
+      deleted += r.meta.changes;
+      if (r.meta.changes < batch) break;
+    }
+  }
+  return deleted;
+}
+
+let nextPruneCheck = 0;
+
+/** Starts the retention job from a request, at most once an hour per isolate. Never throws. */
+export function maybePrune(db: D1Database | undefined, now: number): Promise<void> | null {
+  if (!db || now < nextPruneCheck) return null;
+  nextPruneCheck = now + PRUNE_EVERY_MS;
+  return pruneExpired(db, now).then(
+    (n) => { if (n > 0) console.log(`RETENTION_PRUNED ${n}`); },
+    (e) => console.log(`RETENTION_ERR ${String(e)}`),
+  );
+}

@@ -52,7 +52,7 @@ function recorder() {
     writes,
     env: {
       ANALYTICS: { writeDataPoint: (p) => writes.push(p) },
-      DB: { prepare: () => ({ bind: () => ({ run: async () => { writes.push('db'); } }) }) },
+      DB: { prepare: () => ({ bind: () => ({ run: async () => { writes.push('db'); }, first: async () => ({ n: 1 }) }) }) },
     },
   };
 }
@@ -135,6 +135,40 @@ test('the page beacon records nothing without a grant', async () => {
     waitUntil() {},
   });
   assert.ok(rec.writes.length > 0, 'a granted beacon is recorded');
+});
+
+test('the page beacon refuses the write past the per-address limit (#12624)', async () => {
+  const { BEACON_LIMIT } = await import('./store.ts');
+  const { DatabaseSync } = await import('node:sqlite');
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(readFileSync(new URL('../../schema.sql', import.meta.url), 'utf8'));
+  const stmt = (sql, args = []) => ({
+    bind: (...a) => stmt(sql, a),
+    first: async () => sqlite.prepare(sql).get(...args) ?? null,
+    run: async () => ({ meta: { changes: Number(sqlite.prepare(sql).run(...args).changes) } }),
+  });
+  const env = { DB: { prepare: (sql) => stmt(sql) } };
+  const pending = [];
+  const post = (i) => beacon({
+    request: request('/cl/e', {
+      cookie: 'ts_measurement=granted', method: 'POST', body: '{"t":"pv","p":"/"}',
+      headers: { origin: 'https://cilock.dev', 'cf-connecting-ip': '203.0.113.9', 'x-forwarded-for': `198.51.100.${i % 250}` },
+    }),
+    env,
+    waitUntil(p) { pending.push(p); },
+  });
+  // One frozen instant, so the writes cannot straddle a window boundary.
+  const realNow = Date.now;
+  const frozen = realNow();
+  Date.now = () => frozen;
+  try {
+    for (let i = 0; i < BEACON_LIMIT; i++) assert.equal((await post(i)).status, 204, `write ${i + 1}`);
+    assert.equal((await post(BEACON_LIMIT)).status, 429);
+  } finally {
+    Date.now = realNow;
+  }
+  await Promise.all(pending);
+  assert.equal(Number(sqlite.prepare('SELECT COUNT(*) c FROM events').get().c), BEACON_LIMIT);
 });
 
 // The install path: curl https://cilock.dev/install.sh | sh, /dl/* and the

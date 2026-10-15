@@ -1,0 +1,128 @@
+// jade:ring local
+// node --test: the cilock.dev analytics store's bounds (judge#12624). Before
+// this, /cl/e took any number of writes from one address, no row was ever
+// deleted, and /dash/journey hashed every distinct visitor on each request.
+// A fake D1 runs the real statements on node:sqlite.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+
+import {
+  BEACON_LIMIT, BEACON_WINDOW_MS, PRUNE_EVERY_MS, RETENTION_MS, STORE_SCHEMA,
+  beaconAllowed, pruneExpired, rememberReaders, resolveReader,
+} from './store.ts';
+import { readerId } from './pseudonym.ts';
+
+const SCHEMA = readFileSync(new URL('../../schema.sql', import.meta.url), 'utf8');
+
+// D1's statement surface over node:sqlite. `log` records every statement and
+// how many rows it handed back.
+function d1(sqlite = new DatabaseSync(':memory:')) {
+  const log = [];
+  const stmt = (sql, args = []) => ({
+    bind: (...a) => stmt(sql, a),
+    async all() { const results = sqlite.prepare(sql).all(...args); log.push({ sql, rows: results.length }); return { results }; },
+    async first() { const row = sqlite.prepare(sql).get(...args); log.push({ sql, rows: row ? 1 : 0 }); return row ?? null; },
+    async run() { const r = sqlite.prepare(sql).run(...args); log.push({ sql, rows: 0 }); return { meta: { changes: Number(r.changes) } }; },
+  });
+  return { sqlite, log, prepare: (sql) => stmt(sql), async batch(list) { const out = []; for (const s of list) out.push(await s.run()); return out; } };
+}
+
+function seeded() {
+  const db = d1();
+  db.sqlite.exec(SCHEMA);
+  return db;
+}
+
+const post = (ip, headers = {}) => new Request('https://cilock.dev/cl/e', {
+  method: 'POST', headers: { origin: 'https://cilock.dev', ...(ip ? { 'cf-connecting-ip': ip } : {}), ...headers },
+});
+
+test('schema.sql declares every table the store creates on first use', () => {
+  for (const s of STORE_SCHEMA) assert.ok(SCHEMA.includes(s + ';'), s);
+});
+
+test(`write ${BEACON_LIMIT + 1} from one address in one window is refused`, async () => {
+  const db = seeded();
+  const t = 1_700_000_000_000;
+  for (let i = 0; i < BEACON_LIMIT; i++) {
+    assert.equal(await beaconAllowed(db, post('203.0.113.9', { 'x-forwarded-for': `198.51.100.${i % 250}` }), t + i), true, `write ${i + 1}`);
+  }
+  assert.equal(await beaconAllowed(db, post('203.0.113.9', { 'x-forwarded-for': '198.51.100.250' }), t + BEACON_LIMIT), false);
+  // Another address has its own count; the next window starts over.
+  assert.equal(await beaconAllowed(db, post('203.0.113.10'), t + BEACON_LIMIT), true);
+  assert.equal(await beaconAllowed(db, post('203.0.113.9'), t + BEACON_WINDOW_MS), true);
+});
+
+test('the raw address is not stored', async () => {
+  const db = seeded();
+  await beaconAllowed(db, post('203.0.113.9'), 0);
+  const [row] = db.sqlite.prepare('SELECT k FROM beacon_rate').all();
+  assert.ok(!String(row.k).includes('203.0.113.9'));
+});
+
+test('a request Cloudflare could not attribute shares one bucket', async () => {
+  const db = seeded();
+  for (let i = 0; i < BEACON_LIMIT; i++) await beaconAllowed(db, post(undefined, { 'x-forwarded-for': `10.0.0.${i % 250}` }), 0);
+  assert.equal(await beaconAllowed(db, post(undefined, { 'x-forwarded-for': '10.9.9.9' }), 0), false);
+});
+
+test('the limiter creates its table on an existing database, and refuses on error or no database', async () => {
+  assert.equal(await beaconAllowed(d1(), post('203.0.113.9'), 0), true);
+  const broken = { prepare: () => { throw new Error('D1_ERROR: database unavailable'); } };
+  assert.equal(await beaconAllowed(broken, post('203.0.113.9'), 0), false);
+  assert.equal(await beaconAllowed(undefined, post('203.0.113.9'), 0), false);
+});
+
+test('retention deletes only rows past the window, in bounded batches, once per interval', async () => {
+  const db = seeded();
+  const now = 1_800_000_000_000;
+  const old = now - RETENTION_MS - 1;
+  // Inside the window even for the run an interval later.
+  const young = now - RETENTION_MS + PRUNE_EVERY_MS + 1;
+  const ins = db.sqlite.prepare('INSERT INTO visits (ts, visitor_id, path) VALUES (?, ?, ?)');
+  const ev = db.sqlite.prepare('INSERT INTO events (ts, visitor_id, path) VALUES (?, ?, ?)');
+  for (let i = 0; i < 37; i++) { ins.run(old - i, `v${i}`, '/'); ev.run(old - i, `v${i}`, '/'); }
+  for (let i = 0; i < 5; i++) { ins.run(young + i, `y${i}`, '/'); ev.run(young + i, `y${i}`, '/'); }
+  const count = (t) => Number(db.sqlite.prepare(`SELECT COUNT(*) c FROM ${t}`).get().c);
+
+  // Two batches of ten per table per run: a backlog takes several runs.
+  assert.equal(await pruneExpired(db, now, { batch: 10, maxBatches: 2 }), 40);
+  assert.equal(count('visits'), 42 - 20);
+  assert.equal(await pruneExpired(db, now + 1, { batch: 10, maxBatches: 2 }), -1, 'a second run inside the interval does nothing');
+
+  assert.ok(await pruneExpired(db, now + PRUNE_EVERY_MS, { batch: 10, maxBatches: 100 }) > 0);
+  assert.equal(count('visits'), 5);
+  assert.equal(count('events'), 5);
+  for (const { sql } of db.log.filter((l) => l.sql.startsWith('DELETE'))) assert.match(sql, /< \? LIMIT \?\)$/);
+});
+
+test('retention clears spent rate windows and stale reader links', async () => {
+  const db = seeded();
+  const now = 1_800_000_000_000;
+  await beaconAllowed(db, post('203.0.113.9'), now - 5 * BEACON_WINDOW_MS);
+  await beaconAllowed(db, post('203.0.113.9'), now);
+  await rememberReaders(db, [['aaaaaaaaaaaaaaaa', 'old']], now - RETENTION_MS - 1);
+  await rememberReaders(db, [['bbbbbbbbbbbbbbbb', 'new']], now);
+  await pruneExpired(db, now);
+  assert.equal(Number(db.sqlite.prepare('SELECT COUNT(*) c FROM beacon_rate').get().c), 1);
+  assert.equal(await resolveReader(db, 'aaaaaaaaaaaaaaaa'), '');
+  assert.equal(await resolveReader(db, 'bbbbbbbbbbbbbbbb'), 'new');
+});
+
+test('the journey resolves a rid by key, not by scanning every visitor', async () => {
+  const db = seeded();
+  const ins = db.sqlite.prepare('INSERT INTO visits (ts, visitor_id, path) VALUES (?, ?, ?)');
+  const vids = Array.from({ length: 3000 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+  for (const v of vids) ins.run(1, v, '/');
+  // The dashboard links to at most 55 readers a response; it records those.
+  const listed = vids.slice(2900);
+  await rememberReaders(db, listed.map((v) => [readerId(v), v]), 2);
+  db.log.length = 0;
+  for (const v of listed) assert.equal(await resolveReader(db, readerId(v)), v);
+  assert.ok(db.log.every((l) => l.rows <= 1), 'no statement returned more than one row');
+  // A visitor the dashboard never linked to is not found, rather than searched for.
+  assert.equal(await resolveReader(db, readerId(vids[0])), '');
+});

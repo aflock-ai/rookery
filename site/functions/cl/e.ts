@@ -4,8 +4,8 @@
  * The client beacon (injected in docusaurus.config.js) sends small JSON events:
  *   { t:'pv'|'eng'|'search', p:path, r:referer, ms:dwell, sd:scrollDepth, vw,vh, q?:query }
  * cl_vid/cl_sid cookies ride along automatically. We enrich with cf signals and
- * write to Workers Analytics Engine (binding ANALYTICS) — with a log + optional D1
- * fallback so it works before bindings are wired.
+ * write to Workers Analytics Engine (binding ANALYTICS) and D1. The per-address
+ * write limit is counted in D1 (_lib/store.ts), so the DB binding is required.
  *
  * Consent: the client only fires this when allowed, but we re-check server-side
  * (defense in depth): no ts_measurement=granted, or GPC/DNT => 204, no write.
@@ -13,6 +13,7 @@
 
 import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie } from '../_lib/signals';
 import { BEACON_MAX_BYTES, UA_MAX, beaconFromAllowedOrigin, boundedId, boundedText, readBoundedBody } from '../_lib/beacon';
+import { beaconAllowed } from '../_lib/store';
 
 interface Env {
   ANALYTICS?: AnalyticsEngineDataset;
@@ -29,6 +30,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
   // Server-side consent gate (the client already gated, this is belt-and-suspenders).
   if (!mayMeasure(req)) return new Response(null, { status: 204 });
+
+  // Per-address write limit (#12624). It is counted in D1, so with no database
+  // or a failing one nothing is written.
+  if (!(await beaconAllowed(context.env.DB, req, Date.now()))) {
+    return new Response(null, { status: 429, headers: { 'Retry-After': '60', 'Cache-Control': 'no-store' } });
+  }
 
   // Read at most BEACON_MAX_BYTES bytes; a larger body is not our client's
   // and is never buffered whole (readBoundedBody cancels the stream).

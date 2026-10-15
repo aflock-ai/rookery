@@ -10,6 +10,7 @@
 import { authedEmail } from '../_lib/access';
 import { pseudonym, readerId } from '../_lib/pseudonym';
 import { isInternalPath } from '../_lib/beacon';
+import { resolveReader } from '../_lib/store';
 
 interface Env { DB?: D1Database }
 type Row = Record<string, unknown>;
@@ -55,12 +56,11 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   const rows = (sql: string, ...p: unknown[]) =>
     db.prepare(sql).bind(...p).all().then((r) => r.results as Row[]).catch(() => [] as Row[]);
 
-  // Resolve rid -> cl_vid by recomputing the digest over the candidate set. Low volume
-  // makes the scan fine; add a stored hash column if the visitor table ever gets large.
-  const cands = await rows(`SELECT DISTINCT visitor_id FROM visits WHERE visitor_id<>''`);
+  // Resolve rid -> cl_vid by key. /dash/api records the mapping for every reader it
+  // links to, so this never hashes the whole visitor set (#12624).
   let vid = '';
-  for (const c of cands) { if (readerId(c.visitor_id) === rid) { vid = String(c.visitor_id); break; } }
-  if (!vid) return json({ rid, found: false });
+  try { vid = await resolveReader(db, rid); } catch { return json({ error: 'reader lookup failed' }, 503); }
+  if (!vid || readerId(vid) !== rid) return json({ rid, found: false });
 
   const [visits, events] = await Promise.all([
     rows(`SELECT ts, session_id, path, referer, ip, asn, network_class, bot_class, country, region, city, as_org, user_agent

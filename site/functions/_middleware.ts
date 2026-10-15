@@ -23,6 +23,7 @@
 import { redirectDocumentation } from './_lib/docs-redirects';
 import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie } from './_lib/signals';
 import { UA_MAX, URLISH_MAX, boundedId, boundedText, trackingCookie } from './_lib/beacon';
+import { maybePrune } from './_lib/store';
 
 interface Env {
   ANALYTICS?: AnalyticsEngineDataset;
@@ -110,6 +111,10 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           .run()
           .catch((e) => console.log(`VISIT_DB_ERR ${String(e)}`))
       );
+      // Retention (#12624): Pages has no cron trigger, so page loads start the job;
+      // it runs at most once an hour across isolates.
+      const prune = maybePrune(context.env.DB, visit.ts);
+      if (prune) context.waitUntil(prune);
     }
 
     headers.append('Set-Cookie', trackingCookie('cl_vid', vid, 63072000));

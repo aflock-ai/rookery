@@ -1,7 +1,7 @@
 -- D1 schema for the edge capture sidecar (functions/_middleware.ts) and the
 -- behavioral beacon (functions/cl/e.ts). D1 is OPTIONAL — both functions also
 -- write to Workers Analytics Engine (binding ANALYTICS) and always log; D1 is the
--- exact, long-retention store (Workers Analytics Engine keeps only ~3 months).
+-- exact store, kept 90 days (see the retention note at the end of this file).
 -- Apply:  wrangler d1 execute cilock-analytics --remote --file=schema.sql
 
 -- Full page loads (entry points), captured server-side by the middleware.
@@ -55,3 +55,17 @@ CREATE INDEX IF NOT EXISTS idx_events_visitor ON events(visitor_id);
 CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id);
 CREATE INDEX IF NOT EXISTS idx_events_type    ON events(type);
 CREATE INDEX IF NOT EXISTS idx_events_path    ON events(path);
+
+-- Bounds on the store (functions/_lib/store.ts, judge#12624). store.ts also
+-- creates these on first use; store.test.mjs holds the two spellings equal.
+-- Retention: rows in visits, events and readers older than 90 days (the
+-- dashboard's longest range) are deleted in batches, at most once an hour.
+-- Per-address /cl/e write counts, one row per hashed CF-Connecting-IP per minute.
+CREATE TABLE IF NOT EXISTS beacon_rate (k TEXT NOT NULL, win INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (k, win));
+CREATE INDEX IF NOT EXISTS idx_beacon_rate_win ON beacon_rate(win);
+-- rid -> cl_vid for every reader the dashboard links to, so /dash/journey
+-- resolves a rid by key instead of hashing every visitor.
+CREATE TABLE IF NOT EXISTS readers (rid TEXT PRIMARY KEY, visitor_id TEXT NOT NULL, seen_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_readers_seen ON readers(seen_at);
+-- The retention job's slot: a run starts only by moving next_at forward.
+CREATE TABLE IF NOT EXISTS maintenance (job TEXT PRIMARY KEY, next_at INTEGER NOT NULL);
