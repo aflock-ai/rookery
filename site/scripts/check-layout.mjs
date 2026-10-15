@@ -1,8 +1,16 @@
 #!/usr/bin/env node
 // check-layout: lays the BUILT site (build/) out in headless Chrome at phone
 // and tablet widths, light and dark, and fails when a page is wider than the
-// viewport, has no <main> landmark, or has a form control with no accessible
-// name. Run after `npm run build`: `npm run check:layout [buildDir]`.
+// viewport, has no <main> landmark, has a form control with no accessible
+// name, or has a keyboard stop with no visible focus indicator. Run after
+// `npm run build`: `npm run check:layout [buildDir]`.
+//
+// Keyboard focus (WCAG 2.4.7): the check presses Tab until focus leaves the
+// page, and every element focus lands on must be visible and must look
+// different from how it looked before anything was focused: an outline, or a
+// changed box-shadow, border, background or underline. A text colour change
+// alone does not count. Real key presses, so :focus-visible applies as it
+// does for a keyboard user.
 //
 // The browser never touches a network. Every request it makes is answered over
 // the DevTools Fetch domain from the build directory, and /dl/manifest.json from
@@ -31,6 +39,9 @@ const SCHEMES = ['light', 'dark'];
 // 'hydrated' is the page after React mounts; 'server-rendered' blocks the JS
 // bundles, so it is the HTML a crawler, a no-JS reader and every first paint get.
 const MODES = [{ label: 'hydrated', script: true }, { label: 'server-rendered', script: false }];
+// More Tab presses than this without focus leaving the page is a trap (or a
+// page that outgrew the cap): a failure either way, never a partial pass.
+const MAX_TAB_STOPS = 400;
 const NAMED_ROLES = new Set(['textbox', 'searchbox', 'slider', 'combobox', 'spinbutton', 'checkbox', 'radio', 'switch', 'listbox']);
 
 const TYPES = {
@@ -137,6 +148,8 @@ export async function openTab(endpoint, buildDir, manifest, { width, scheme, scr
 	await page('Page.enable');
 	await page('Runtime.enable');
 	await page('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: width < 768 });
+	// A background tab has no focused window, and :focus-visible never matches.
+	await page('Emulation.setFocusEmulationEnabled', { enabled: true });
 	await page('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
 	const evaluate = async (fn, ...args) => {
 		const r = await page('Runtime.evaluate', { expression: `(${fn})(...${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true });
@@ -166,6 +179,19 @@ export async function openTab(endpoint, buildDir, manifest, { width, scheme, scr
 			const { nodes } = await page('Accessibility.getFullAXTree');
 			return nodes.filter((n) => !n.ignored && NAMED_ROLES.has(n.role?.value) && !String(n.name?.value || '').trim())
 				.map((n) => `${n.role.value} (backend node ${n.backendDOMNodeId})`);
+		},
+		// focusStops presses Tab until focus leaves the page or comes back to
+		// a stop it already visited, and returns what each stop looked like.
+		async focusStops() {
+			await evaluate(focusBaseline);
+			const stops = [];
+			for (let i = 0; i <= MAX_TAB_STOPS; i++) {
+				for (const type of ['rawKeyDown', 'keyUp']) await page('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+				const stop = await evaluate(focusStop);
+				if (stop.done) return { stops, complete: true };
+				stops.push(stop);
+			}
+			return { stops, complete: false };
 		},
 		async describeNode(backendNodeId) {
 			const { object } = await page('DOM.resolveNode', { backendNodeId });
@@ -214,6 +240,54 @@ function measure() {
 	};
 }
 
+// focusBaseline runs in the page before the first Tab: it freezes
+// transitions (so a style read is the end state, not a frame of it) and
+// records how every element looks with nothing focused.
+function focusBaseline() {
+	const style = document.createElement('style');
+	style.textContent = '*,*::before,*::after{transition:none!important;animation:none!important}';
+	document.head.append(style);
+	document.activeElement?.blur?.();
+	const props = ['outlineStyle', 'outlineWidth', 'outlineColor', 'boxShadow', 'borderTopColor', 'borderRightColor', 'borderBottomColor',
+		'borderLeftColor', 'borderTopWidth', 'borderBottomWidth', 'backgroundColor', 'textDecorationLine'];
+	const look = (el) => { const cs = getComputedStyle(el); return Object.fromEntries(props.map((k) => [k, cs[k]])); };
+	window.__focusLook = look;
+	window.__focusBase = new Map([...document.querySelectorAll('*')].map((el) => [el, look(el)]));
+	window.__focusSeen = new Set();
+	return true;
+}
+
+// focusStop runs in the page after each Tab. It returns { done } when focus
+// has left the page or wrapped, otherwise the element and what is wrong.
+function focusStop() {
+	let el = document.activeElement;
+	while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+	if (!el || el === document.body || el === document.documentElement || window.__focusSeen.has(el)) return { done: true };
+	window.__focusSeen.add(el);
+	const text = (el.getAttribute('aria-label') || el.textContent || el.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+	const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2) : [];
+	const what = `<${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${cls.map((c) => '.' + c).join('')}>${text ? ` "${text}"` : ''}`;
+	const r = el.getBoundingClientRect();
+	let visible = r.width >= 1 && r.height >= 1 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+	// An ancestor that clips its overflow and does not overlap the element
+	// hides it (a collapsed menu still in the tab order).
+	for (let a = el.parentElement; visible && a; a = a.parentElement) {
+		if (getComputedStyle(a).overflow === 'visible') continue;
+		const ar = a.getBoundingClientRect();
+		if (ar.right <= r.left || ar.left >= r.right || ar.bottom <= r.top || ar.top >= r.bottom) visible = false;
+	}
+	if (!visible) return { what, problem: 'focus lands on an element that is not visible' };
+	const now = window.__focusLook(el);
+	const base = window.__focusBase.get(el) || {};
+	const transparent = (c) => /^(transparent|rgba\(.*,\s*0\))$/.test(c);
+	const outline = now.outlineStyle !== 'none' && parseFloat(now.outlineWidth) > 0 && !transparent(now.outlineColor)
+		&& (now.outlineStyle !== base.outlineStyle || now.outlineWidth !== base.outlineWidth || now.outlineColor !== base.outlineColor);
+	const changed = ['boxShadow', 'borderTopColor', 'borderRightColor', 'borderBottomColor', 'borderLeftColor', 'borderTopWidth', 'borderBottomWidth',
+		'backgroundColor', 'textDecorationLine'].filter((k) => now[k] !== base[k]);
+	if (!outline && !changed.length) return { what, problem: 'no visible focus indicator' };
+	return { what };
+}
+
 async function main() {
 	const buildDir = resolve(process.argv[2] || join(SITE, 'build'));
 	if (!existsSync(join(buildDir, 'index.html'))) { console.error(`check-layout: no built site at ${buildDir}; run npm run build first`); return 2; }
@@ -238,9 +312,15 @@ async function main() {
 						const id = Number(/backend node (\d+)/.exec(c)[1]);
 						problems.push(`no accessible name: ${c.replace(/ \(backend.*/, '')} ${await tab.describeNode(id).catch(() => '')}`);
 					}
+					const focus = await tab.focusStops();
+					const unseen = focus.stops.filter((s) => s.problem);
+					for (const s of unseen.slice(0, 8)) problems.push(`${s.problem}: ${s.what}`);
+					if (unseen.length > 8) problems.push(`...and ${unseen.length - 8} more keyboard stops`);
+					if (!focus.complete) problems.push(`focus did not leave the page after ${MAX_TAB_STOPS} Tab presses`);
+					if (!focus.stops.length) problems.push('no element on the page takes keyboard focus');
 					const tag = `${route} @${width}px ${scheme} ${mode.label}`;
 					if (problems.length) { failures++; console.log(`FAIL ${tag}\n  ${problems.join('\n  ')}`); }
-					else console.log(`ok   ${tag} (width ${m.scrollWidth}/${m.vw})`);
+					else console.log(`ok   ${tag} (width ${m.scrollWidth}/${m.vw}, ${focus.stops.length} focus stops)`);
 				}
 			} finally { await tab.close(); }
 		}

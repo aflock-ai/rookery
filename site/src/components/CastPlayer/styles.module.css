@@ -14,6 +14,15 @@
   border-radius: 12px;
 }
 
+/* asciinema-player makes its terminal a Tab stop (it takes the keyboard
+   shortcuts) and removes its outline, so a keyboard user lands there with no
+   indicator. Draw one inside the box: the player clips its overflow. The
+   terminal is dark in both themes, so the dark theme's primary. */
+.castPlayer :global(.ap-term-text:focus-visible) {
+  outline: 2px solid #6fa3f7;
+  outline-offset: -2px;
+}
+
 /* The native fullscreen button's exit path mangles the page layout; hide it and
    use our own width-fill expand instead. */
 .castPlayer :global(.ap-fullscreen-button) {
