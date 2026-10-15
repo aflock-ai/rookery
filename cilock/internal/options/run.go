@@ -1028,7 +1028,10 @@ func (ro *RunOptions) enforcePlatformBinding(platformDisabled bool) error {
 	}
 	pc := platformconfig.Derive(platformURL)
 
-	bearer, selector, ok := ro.bindingCredentials(platformURL, pc)
+	bearer, selector, ok, err := ro.bindingCredentials(platformURL, pc)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		// Not platform-authenticated → nothing to bind; the attestor soft-skips.
 		return nil
@@ -1036,7 +1039,11 @@ func (ro *RunOptions) enforcePlatformBinding(platformDisabled bool) error {
 
 	binding, err := bindingResolveFn(platformURL, bearer, selector)
 	if err != nil {
-		return classifyBindingGateError(platformURL, err)
+		tenantOnly, ok := ro.agentTenantOnlyBinding(err)
+		if !ok {
+			return classifyBindingGateError(platformURL, err)
+		}
+		binding = tenantOnly
 	}
 
 	// Success: thread the resolved binding to the platform attestor (ambient
@@ -1062,9 +1069,26 @@ func (ro *RunOptions) enforcePlatformBinding(platformDisabled bool) error {
 //     check) → a freshly-minted login-audience OIDC token, with any workflow
 //     marker's bound product as selector.
 //   - Neither → (”, ”, false): not authenticated.
-func (ro *RunOptions) bindingCredentials(platformURL string, pc platformconfig.PlatformConfig) (bearer, selector string, ok bool) {
-	if cred, err := auth.Lookup(platformURL); err == nil && cred != nil && cred.Token != "" {
-		return cred.Token, cred.ProductID, true
+//
+// An enrolled agent principal in effect comes FIRST and is final: the
+// exchange's upload token (attestation:upload, the agent's own identity) is
+// the bearer, with no selector, and the human stores are never consulted.
+// Falling through to auth.Lookup there sent whatever the human stores held --
+// on 2026-10-15 a read-only jctl token behind an expired cilock session -- so
+// the binding ran as the human and resolve-binding answered 403. An agent with
+// no upload token is an error: "not authenticated, skip the binding" would be
+// the human's absence standing in for the agent's failure.
+func (ro *RunOptions) bindingCredentials(platformURL string, pc platformconfig.PlatformConfig) (bearer, selector string, ok bool, err error) {
+	if p := ro.agentPrincipal; p != nil {
+		if p.uploadToken == "" {
+			return "", "", false, fmt.Errorf("platform binding failed: the platform issued no upload token for agent %s, "+
+				"so the product binding cannot be resolved as the agent; re-enroll the agent, or pass --no-product-binding "+
+				"to attest without a product binding", p.spiffeID)
+		}
+		return p.uploadToken, "", true, nil
+	}
+	if cred, lookupErr := auth.Lookup(platformURL); lookupErr == nil && cred != nil && cred.Token != "" {
+		return cred.Token, cred.ProductID, true, nil
 	}
 	// Ambient path: only when the run actually targets the platform's own
 	// Archivista (ResolvePlatformDefaults set CILOCK_PLATFORM_URL after its
@@ -1072,20 +1096,39 @@ func (ro *RunOptions) bindingCredentials(platformURL string, pc platformconfig.P
 	// on its own, but here it only selects the login audience for a token we mint
 	// ourselves — the platform still authenticates the OIDC token server-side.
 	if auth.WorkflowOIDCAvailable() && os.Getenv(platformURLEnv) != "" {
-		token, err := bindingMintLoginTokenFn(pc.OIDCLoginAudience)
-		if err != nil {
+		token, mintErr := bindingMintLoginTokenFn(pc.OIDCLoginAudience)
+		if mintErr != nil {
 			// Can't mint a login token → treat as not-authenticated for binding
 			// (the run still proceeds; ambient upload auth is separate).
-			log.Warnf("product binding skipped: could not mint a login-audience OIDC token: %v", err)
-			return "", "", false
+			log.Warnf("product binding skipped: could not mint a login-audience OIDC token: %v", mintErr)
+			return "", "", false, nil
 		}
 		sel := ""
 		if cred, _ := auth.LookupAny(platformURL); cred != nil {
 			sel = cred.ProductID
 		}
-		return token, sel, true
+		return token, sel, true, nil
 	}
-	return "", "", false
+	return "", "", false, nil
+}
+
+// agentTenantOnlyBinding accepts the platform's tenant-only answer as the
+// binding when an agent principal made the request. An agent principal is
+// tenant-scoped and carries no product, so resolve-binding verifies its upload
+// token and answers with the tenant alone. Before the agent bound with its own
+// token, an agent-only machine (the remote mint worker) never called
+// resolve-binding at all, so refusing this answer would fail every agent mint
+// that used to pass. Only an exactly-empty product counts: a non-UUID product
+// the platform sent is still an error, and a human credential with no bound
+// product keeps failing closed.
+func (ro *RunOptions) agentTenantOnlyBinding(err error) (platformauth.Binding, bool) {
+	var noProduct *platformauth.NoProductBoundError
+	if ro.agentPrincipal == nil || !errors.As(err, &noProduct) || noProduct.ProductID != "" {
+		return platformauth.Binding{}, false
+	}
+	log.Infof("platform binding: agent %s is bound to tenant %s with no product (agent principals carry none)",
+		ro.agentPrincipal.spiffeID, noProduct.TenantID)
+	return platformauth.Binding{TenantID: noProduct.TenantID}, true
 }
 
 // classifyBindingGateError decides whether a binding-exchange error hard-fails
