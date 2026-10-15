@@ -21,6 +21,11 @@
 // user's GitHub token). The cross-property join key is the authenticated user's
 // Email.
 //
+// An ENROLLED AGENT for the platform sends nothing either: the agent outranks
+// the human session, so the human's bearer must not speak for it, and no
+// agent token belongs on an endpoint that does not verify it. See
+// agentMayBeInEffect.
+//
 // AMBIENT GitHub Actions OIDC (keyless CI) is a deliberate exception: cilock IS
 // interacting with a platform, but `cilock login` in CI stores only a workflow-
 // identity marker with no bearer, and the only platform-acceptable credential is
@@ -115,6 +120,10 @@ func Report(commandName, version, outcome string) {
 		platformURL = config.DefaultPlatformURL
 	}
 
+	if agentMayBeInEffect(platformURL) {
+		return
+	}
+
 	cred, err := auth.Lookup(platformURL)
 	if err != nil || cred == nil || cred.Token == "" {
 		// No usable bearer token for the resolved platform. This covers three
@@ -147,6 +156,36 @@ func Report(commandName, version, outcome string) {
 		account = cred.TenantID
 	}
 	postEvent(cred.Token, account, cred.Email, commandName, version, outcome)
+}
+
+// agentMayBeInEffect reports whether an enrolled agent principal (active or
+// pending) exists for platformURL, or whether the agent store could not be
+// read. Either way Report sends nothing (#12941).
+//
+// An agent outranks the human session for every run against its platform
+// (`cilock agent status`), so the human's bearer, and the jctl read-through
+// behind an expired session, must not stand in for it here. Nor is there an
+// agent bearer to send instead. The hub only checks that SOME bearer is
+// present and verifies none of them (functions/cli/t.ts, TODO(platform-auth)),
+// and the agent's only bearers are its refresh credential, which goes to the
+// credential exchange and nowhere else, and the short-lived upload and signing
+// tokens that exchange mints. Handing a live attestation:upload token to an
+// endpoint that does not verify it would trade a human-token leak for an
+// agent-token leak. Without a bearer the hub answers 401, so no event is sent.
+//
+// The check reads the local store only. auth.ResolveAgentCredential would
+// also redeem a pending credential over the network, a side effect a 2-second
+// best-effort telemetry call must not trigger, and its answer could not change
+// the outcome: active or pending, an agent means no event. A store that cannot
+// be read is treated as an agent, because "could not tell" falling through to
+// the human stores is the leak this closes.
+func agentMayBeInEffect(platformURL string) bool {
+	active, err := auth.LookupAgent(platformURL)
+	if err != nil || active != nil {
+		return true
+	}
+	pending, err := auth.LookupPendingAgent(platformURL)
+	return err != nil || pending != nil
 }
 
 // postEvent builds and sends a single usage event. The bearer travels ONLY in
