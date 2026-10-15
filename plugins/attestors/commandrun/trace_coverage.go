@@ -75,6 +75,7 @@ const (
 	GapExecsUndigested          = "execs-undigested"
 	GapNetworkReportsUnproven   = "network-reports-unproven"
 	GapPIDReuse                 = "pid-reuse"
+	GapReportsCoalesced         = "reports-coalesced"
 	GapForkReportsUnmatched     = "fork-reports-unmatched"
 )
 
@@ -199,6 +200,9 @@ func deriveDarwinCoverage(dd *DarwinTraceDiagnostics, add, addCount func(string,
 	addCount(GapExecsUndigested, dd.AttributedExecsUndigested, "in-tree execs without an image digest")
 	addCount(GapNetworkReportsUnproven, dd.NetworkReportsUnprovenOwnership, "network reports whose ownership could not be decided")
 	addCount(GapPIDReuse, dd.PidReuseDetected, "pids that changed incarnation during the run")
+	addCount(GapReportsCoalesced, dd.CoalescedDuplicates, "identical kernel reports the logging layer folded into one; "+
+		"when they span distinct pids (a fork or exec storm of the same image) the folded occurrences' individual "+
+		"process identity (pid, parent, per-exec digest) is not recoverable, so those processes are not in the tree")
 	if dd.ForkReports > dd.ObservedChildren {
 		add(GapForkReportsUnmatched, dd.ForkReports-dd.ObservedChildren,
 			"fork reports exceed the children observed; some children left no other trace")

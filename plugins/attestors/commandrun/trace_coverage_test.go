@@ -166,6 +166,20 @@ func TestDeriveTraceCoverage_Darwin(t *testing.T) {
 	if _, ok := k2[GapFileReadsUnobserved]; ok {
 		t.Error("file reads were observed; unobserved gap must not appear")
 	}
+	if _, ok := k[GapReportsCoalesced]; ok {
+		t.Errorf("no report was folded; reports-coalesced must not appear: %+v", c.Gaps)
+	}
+
+	// Reports the kernel folded into one line are processes the tree cannot
+	// hold (their pid, parent and digest are gone before delivery). Recording
+	// the fold count only in diagnostics would let the run read as complete
+	// over work it never saw, so the count must reach coverage as a gap.
+	d3 := *d
+	d3.CoalescedDuplicates = 33
+	k3 := gapKinds(deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendDarwinSandbox, Diagnostics: TraceDiagnostics{Darwin: &d3}}))
+	if k3[GapReportsCoalesced].Count != 33 {
+		t.Errorf("reports-coalesced = %+v, want count 33", k3[GapReportsCoalesced])
+	}
 
 	// No darwin block at all: fail closed.
 	c3 := deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendDarwinSandbox})
