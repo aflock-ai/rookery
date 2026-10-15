@@ -42,6 +42,7 @@ namespace CilockPolicy
 #print axioms no_laundering
 -- V1, V2
 #print axioms listOk_nonvacuous
+#print axioms listOk_empty_needs_pin
 #print axioms fValidate_enforce
 #print axioms fValidate_mono
 #print axioms triage_mono

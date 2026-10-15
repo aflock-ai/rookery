@@ -142,6 +142,24 @@ func (cc CertConstraint) IsSet() bool {
 	return !reflect.DeepEqual(cc, CertConstraint{})
 }
 
+// pinsIdentity reports whether the constraint names the signer on some field:
+// a common name other than "" or the AllowAllConstraint, or a SAN list holding
+// a non-empty value and no AllowAllConstraint. Roots, extensions, policy OIDs
+// and the assurance level do not count; none of them says who signed. It
+// decides whether an empty SAN list may stand for "this SAN is absent" under
+// RejectEmptyConstraintEmptyField (see resolveEmptyConstraint).
+func (cc CertConstraint) pinsIdentity() bool {
+	if cc.CommonName != "" && cc.CommonName != AllowAllConstraint {
+		return true
+	}
+	for _, l := range [][]string{cc.DNSNames, cc.Emails, cc.Organizations, cc.URIs} {
+		if !hasAllowAll(l) && len(dropEmpty(l)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (cc CertConstraint) Check(verifier *cryptoutil.X509Verifier, trustBundles map[string]TrustBundle) error {
 	cert := verifier.Certificate()
 
@@ -154,19 +172,20 @@ func (cc CertConstraint) Check(verifier *cryptoutil.X509Verifier, trustBundles m
 		return ErrConstraintCheckFailed{[]error{err}}
 	}
 
-	if err := checkCertConstraint("dns name", cc.DNSNames, cert.DNSNames); err != nil {
+	pinned := cc.pinsIdentity()
+	if err := checkSANConstraint("dns name", cc.DNSNames, cert.DNSNames, pinned); err != nil {
 		return ErrConstraintCheckFailed{[]error{err}}
 	}
 
-	if err := checkCertConstraint("email", cc.Emails, cert.EmailAddresses); err != nil {
+	if err := checkSANConstraint("email", cc.Emails, cert.EmailAddresses, pinned); err != nil {
 		return ErrConstraintCheckFailed{[]error{err}}
 	}
 
-	if err := checkCertConstraint("organization", cc.Organizations, cert.Subject.Organization); err != nil {
+	if err := checkSANConstraint("organization", cc.Organizations, cert.Subject.Organization, pinned); err != nil {
 		return ErrConstraintCheckFailed{[]error{err}}
 	}
 
-	if err := checkCertConstraint("uri", cc.URIs, urisToStrings(cert.URIs)); err != nil {
+	if err := checkSANConstraint("uri", cc.URIs, urisToStrings(cert.URIs), pinned); err != nil {
 		return ErrConstraintCheckFailed{[]error{err}}
 	}
 
@@ -465,17 +484,22 @@ func checkCertConstraintGlob(attribute, constraint, value string) error {
 // resolveEmptyConstraint handles the len(constraints)==0 case for a SAN attribute
 // (after empty-string normalization). An empty list-constraint forbids ALL present
 // values, so a cert that presents one is rejected. An empty constraint against an
-// empty cert field is a no-op match (R3_181, #6266): benign alone, but combined
-// with permissive roots (Roots=["*"]) it makes identity verification vacuous. By
-// default that no-op match passes with a loud WARN (behavior unchanged); opting in
-// to HardeningOptions.RejectEmptyConstraintEmptyField fails it closed instead.
-func resolveEmptyConstraint(attribute string, values []string) error {
+// empty cert field is a no-op match (R3_181, #6266): when the same constraint pins
+// the signer on another field (pinned) it is exactly what the author asked for,
+// "this SAN must be absent", and passes. When nothing pins, it makes identity
+// verification vacuous: by default it passes with a loud WARN, and
+// HardeningOptions.RejectEmptyConstraintEmptyField fails it closed instead
+// (docs/design/cert-constraint-empty-san-means-absent.md).
+func resolveEmptyConstraint(attribute string, values []string, pinned bool) error {
 	if len(values) > 0 {
 		// An empty list-constraint forbids ALL of this SAN type, so a cert that
 		// presents one is rejected. Name the value(s) and the fix — a null/empty
 		// constraint reads like "allow any" but does the opposite.
 		return fmt.Errorf("cert presents %s %+q but the policy's %s constraint is empty, which forbids all; add the value to the functionary's certConstraint %s list (or %q to allow any)",
 			attribute, values, attribute, attribute, AllowAllConstraint)
+	}
+	if pinned {
+		return nil
 	}
 	if Hardening().RejectEmptyConstraintEmptyField {
 		// Enforce (opt-in): fail closed rather than accept a vacuous match.
@@ -488,7 +512,15 @@ func resolveEmptyConstraint(attribute string, values []string) error {
 	return nil
 }
 
+// checkCertConstraint checks one SAN list on its own, as if nothing else in the
+// constraint pinned the signer (the strict reading of an empty list).
 func checkCertConstraint(attribute string, constraints, values []string) error {
+	return checkSANConstraint(attribute, constraints, values, false)
+}
+
+// checkSANConstraint checks one SAN list. pinned is CertConstraint.pinsIdentity
+// for the constraint the list belongs to.
+func checkSANConstraint(attribute string, constraints, values []string, pinned bool) error {
 	// Honor the AllowAllConstraint ("*") at ANY position, not only when it is the
 	// sole element (F13/F18, #5746). A list like ["admin@x", "*"] means "allow any
 	// value"; "*" must not be treated as a literal cert value to match.
@@ -512,7 +544,7 @@ func checkCertConstraint(attribute string, constraints, values []string) error {
 	values = dropEmpty(values)
 
 	if len(constraints) == 0 {
-		return resolveEmptyConstraint(attribute, values)
+		return resolveEmptyConstraint(attribute, values, pinned)
 	}
 
 	// Split constraints into EXACT (no glob metachar) and GLOB. Exact constraints

@@ -38,7 +38,7 @@ abbrev DigestSet := List (String × String)
 /-- The X.509 leaf as the constraint check reads it (`constraints.go`).
     `chainsTo` abstracts chain building: the policy roots this leaf verifies to
     (cryptoutil.X509Verifier.BelongsToRoot).
-    -- cite: attestation/policy/constraints.go:145-190 sha256:183fc0354ea2bb41336c83080f215dee10de7b5cca93bdd396a9309d59ad34ee
+    -- cite: attestation/policy/constraints.go:163-209 sha256:6948e6aefeabe0f4a48e65dbc83652559f49fd3c1822fe81785baad2d345aa71
     -/
 structure Cert where
   keyId      : KeyId

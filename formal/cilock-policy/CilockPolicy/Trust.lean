@@ -45,7 +45,7 @@ def glob (pat v : List Char) : Bool := globMatch (pat.length + v.length + 1) pat
 def certGlob (pat v : List Char) : Bool := (!v.isEmpty || pat == ['*']) && glob pat v
 
 /-! ## Certificate constraint (`constraints.go`)
-  -- cite: attestation/policy/constraints.go:145-679 sha256:4853bb3e81731025f4ad7028adb82e70fbfcacdfeb310428c965707571ed1d84
+  -- cite: attestation/policy/constraints.go:145-711 sha256:77f495e335eade52d8b387a87c18b614f3881a05137f570d107a0498d272a00a
 -/
 
 /-- checkCertConstraintGlob (`constraints.go`): `*` any, empty fails
@@ -88,20 +88,20 @@ def assignGlobs : List (String × Bool) → List String → Bool
     | some gs' => assignGlobs gs' vs
 
 /-- resolveEmptyConstraint (`constraints.go`).
-  -- cite: attestation/policy/constraints.go:472-489 sha256:56d27dee260a63b4792b44a14166aaca2629413e84084a18a1654823ce23a63a
+  -- cite: attestation/policy/constraints.go:493-513 sha256:2b7fff0e3870d8c267a011ced0d10b1dce0869d8995dd4b966350f43a92e384a
 -/
-def emptyConstraintOk (h : Hardening) (vals : List String) : Bool :=
-  vals.isEmpty && !h.emptyField
+def emptyConstraintOk (h : Hardening) (pinned : Bool) (vals : List String) : Bool :=
+  vals.isEmpty && (pinned || !h.emptyField)
 
 /-- checkCertConstraint (`constraints.go`).
-  -- cite: attestation/policy/constraints.go:491-564 sha256:c5773bccc0dabcdd9daa6afb0b247210595bed16f8981a790d150e1717aa346e
+  -- cite: attestation/policy/constraints.go:517-596 sha256:ea7f89c880f3e10419805ca17f42a8d5d1675f3b11aaa5381cb017eaefaace43
 -/
-def listOk (h : Hardening) (cons vals : List String) : Bool :=
+def listOk (h : Hardening) (pinned : Bool) (cons vals : List String) : Bool :=
   if cons.contains "*" then true
   else
     let cs := cons.filter (· != "")
     let vs := vals.filter (· != "")
-    if cs.isEmpty then emptyConstraintOk h vs
+    if cs.isEmpty then emptyConstraintOk h pinned vs
     else
       match consume (cs.filter (fun c => !isGlob c)) vs with
       | none => false
@@ -162,12 +162,22 @@ def leafRank : List String → Nat
 def meetsMin (min : String) (acr : List String) : Bool :=
   min == "" || (minRank min != 0 && leafRank acr != 0 && decide (minRank min ≤ leafRank acr))
 
+/-- A SAN list that names the signer: a non-empty value and no `*`. -/
+def sanPins (cons : List String) : Bool := !cons.contains "*" && !(cons.filter (· != "")).isEmpty
+
+/-- CertConstraint.pinsIdentity (`constraints.go`): the constraint names the
+    signer on the common name or on some SAN list.
+  -- cite: attestation/policy/constraints.go:151-161 sha256:42860e754f4ed62b0626ec72981e8ebf18a739cbb259b9b52430172fcce3579e
+-/
+def ccPins (cc : CertConstraint) : Bool :=
+  (cc.cn != "" && cc.cn != "*") || sanPins cc.dns || sanPins cc.emails || sanPins cc.orgs || sanPins cc.uris
+
 /-- CertConstraint.Check (`constraints.go`), in the Go order.
-  -- cite: attestation/policy/constraints.go:145-190 sha256:183fc0354ea2bb41336c83080f215dee10de7b5cca93bdd396a9309d59ad34ee
+  -- cite: attestation/policy/constraints.go:163-209 sha256:6948e6aefeabe0f4a48e65dbc83652559f49fd3c1822fe81785baad2d345aa71
 -/
 def ccCheck (h : Hardening) (policyRoots : List RootId) (cc : CertConstraint) (c : Cert) : Bool :=
-  cnOk cc.cn c.cn && listOk h cc.dns c.dns && listOk h cc.emails c.emails &&
-  listOk h cc.orgs c.orgs && listOk h cc.uris c.uris && rootsOk policyRoots cc.roots c &&
+  cnOk cc.cn c.cn && listOk h (ccPins cc) cc.dns c.dns && listOk h (ccPins cc) cc.emails c.emails &&
+  listOk h (ccPins cc) cc.orgs c.orgs && listOk h (ccPins cc) cc.uris c.uris && rootsOk policyRoots cc.roots c &&
   cc.exts.all (extOk c) && cc.oids.all c.policyOids.contains && meetsMin cc.minAssurance c.acr
 
 /-- The x509 arm of Functionary.Validate (`step.go`).

@@ -56,12 +56,12 @@ theorem assignGlobs_covers :
       · have := assignGlobs_covers gs' vs h v hv'
         rwa [heq] at this
 
-/-- V1, per field. Under RejectEmptyConstraintEmptyField a list constraint is
-    satisfied only by an explicit `"*"`, or by a NON-EMPTY constraint list that
-    covers every non-empty certificate value (exact entry or glob). There is
-    no implicit wildcard. -/
+/-- V1, per field. Under RejectEmptyConstraintEmptyField, in a constraint that
+    names no signer on another field, a list constraint is satisfied only by an
+    explicit `"*"`, or by a NON-EMPTY constraint list that covers every non-empty
+    certificate value (exact entry or glob). There is no implicit wildcard. -/
 theorem listOk_nonvacuous {h : Hardening} (hE : h.emptyField = true) {cons vals : List String}
-    (hok : listOk h cons vals = true) :
+    (hok : listOk h false cons vals = true) :
     cons.contains "*" = true ∨
     ((cons.filter (· != "")) ≠ [] ∧
       ∀ v ∈ vals, v ≠ "" → v ∈ cons ∨ ∃ g ∈ cons, isGlob g = true ∧ glob (lower g) (lower v) = true) := by
@@ -114,8 +114,19 @@ theorem fValidate_enforce {roots : List RootId} {f : Functionary} {cred : Cred}
 
 /-! ## V2: hardening is monotone at the functionary level -/
 
-theorem listOk_mono {g h : Hardening} (hle : Hardening.le g h) {cons vals : List String}
-    (hok : listOk h cons vals = true) : listOk g cons vals = true := by
+/-- The one case an empty list passes under RejectEmptyConstraintEmptyField:
+    the certificate has no value for the field, and the constraint names the
+    signer elsewhere (docs/design/cert-constraint-empty-san-means-absent.md). -/
+theorem listOk_empty_needs_pin {h : Hardening} (hE : h.emptyField = true) {p : Bool}
+    {cons vals : List String} (hstar : cons.contains "*" = false) (hcs : cons.filter (· != "") = [])
+    (hok : listOk h p cons vals = true) : p = true ∧ vals.filter (· != "") = [] := by
+  unfold listOk at hok
+  simp only [hstar, hcs, Bool.false_eq_true, ite_false, List.isEmpty_nil, ite_true,
+    emptyConstraintOk, hE, Bool.not_true, Bool.or_false, Bool.and_eq_true, List.isEmpty_iff] at hok
+  exact ⟨hok.2, hok.1⟩
+
+theorem listOk_mono {g h : Hardening} (hle : Hardening.le g h) {p : Bool} {cons vals : List String}
+    (hok : listOk h p cons vals = true) : listOk g p cons vals = true := by
   unfold listOk at hok ⊢
   split
   · rfl
@@ -124,11 +135,15 @@ theorem listOk_mono {g h : Hardening} (hle : Hardening.le g h) {cons vals : List
     simp only at hok ⊢
     split
     · rename_i he
-      simp only [he, ite_true, emptyConstraintOk, Bool.and_eq_true, Bool.not_eq_true'] at hok ⊢
+      simp only [he, ite_true, emptyConstraintOk, Bool.and_eq_true, Bool.or_eq_true,
+        Bool.not_eq_true'] at hok ⊢
       refine ⟨hok.1, ?_⟩
-      cases hg : g.emptyField
-      · rfl
-      · have := hle.2.1 hg; rw [this] at hok; cases hok.2
+      rcases hok.2 with hp | hh
+      · exact Or.inl hp
+      · right
+        cases hg : g.emptyField
+        · rfl
+        · have := hle.2.1 hg; rw [this] at hh; cases hh
     · rename_i he
       simpa [he] using hok
 

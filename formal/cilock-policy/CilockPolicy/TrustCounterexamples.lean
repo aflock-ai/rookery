@@ -58,6 +58,18 @@ theorem r3_181_off_admits : fValidate .warn ["fulcio"] emptyLists (.cert bareCer
 theorem r3_181_on_refuses : fValidate .enforce ["fulcio"] emptyLists (.cert bareCert) = false := by decide
 theorem r3_181_static_valid : staticRootValid ["fulcio"] emptyLists = true := by decide
 
+/-- F-P11 (docs/design/cert-constraint-empty-san-means-absent.md). A
+    functionary that names the signer by URI and leaves every other list
+    empty: under enforce it admits the job's certificate, which carries no
+    email, and refuses one that carries an email. -/
+def jobURI : String := "https://ci.example/job/build/"
+def uriPinned : Functionary := { type := "root", cc := { cn := "*", uris := [jobURI], roots := ["fulcio"] } }
+def jobCert : Cert := { attackerCert with emails := [], uris := [jobURI] }
+
+theorem fp11_pinned_empty_admits : fValidate .enforce ["fulcio"] uriPinned (.cert jobCert) = true := by decide
+theorem fp11_pinned_empty_forbids_email :
+    fValidate .enforce ["fulcio"] uriPinned (.cert { jobCert with emails := ["person@example.com"] }) = false := by decide
+
 /-- R3_184 (EnforceCertConstraintOnKeyIDMatch). A functionary pinning key `kx`
     AND a certificate identity: with the flag OFF the identity is ignored on
     a key-id match (`step.go`). The holder of `kx` can sign under any
@@ -75,8 +87,8 @@ theorem r3_184_on_refuses : fValidate .enforce ["fulcio"] pinned (.cert otherIde
 
 def certA : Cert := { bareCert with keyId := "a", cn := "a" }
 def certB : Cert := { attackerCert with keyId := "b", cn := "b" }
-/-- `fA` leaves its lists empty (admitted only with the flag OFF); `fB` is complete. -/
-def fA : Functionary := { type := "root", cc := { cn := "a", roots := ["fulcio"] } }
+/-- `fA` leaves its lists empty and names no signer (admitted only with the flag OFF); `fB` is complete. -/
+def fA : Functionary := { type := "root", cc := { cn := "*", roots := ["fulcio"] } }
 def fB : Functionary := { type := "root", cc := starCC "b" }
 def tsPol : Policy := { expires := 1000, roots := ["fulcio"], tsas := ["tsa"], keys := [], steps := [] }
 def tsStep : Step :=
