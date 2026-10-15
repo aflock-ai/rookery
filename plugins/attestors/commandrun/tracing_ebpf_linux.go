@@ -680,10 +680,12 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				if ph.file != nil {
 					res = ebpf.HashCapturedFile(ev.Path, ph.file, ph.stat, pctx.hash)
 				} else {
-					// Capture failed — fall back to the original
-					// stat-then-open path. Only happens when /proc
-					// was already gone at capture time (extremely
-					// fast-exit).
+					// No captured fd: the capture failed (/proc already
+					// gone), was not attempted, or CapturedIsOpened refused
+					// it. HashOpenatEvent reopens the fd only if it is still
+					// the file the openat opened (the same identity check),
+					// and otherwise hashes the path, so a refused capture is
+					// never hashed through the reopened fd.
 					res = ebpf.HashOpenatEvent(ev, pctx.hash)
 				}
 				hashedTotal.Add(1)

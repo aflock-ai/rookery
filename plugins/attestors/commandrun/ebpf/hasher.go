@@ -428,7 +428,7 @@ func HashOpenatEvent(ev *OpenatEvent, hashFuncs []cryptoutil.DigestValue) HashRe
 func HashOpenatEventWithMode(ev *OpenatEvent, hashFuncs []cryptoutil.DigestValue, pathOnly bool) HashResult {
 	if !pathOnly && ev.FD >= 0 {
 		fdPath := fmt.Sprintf("/proc/%d/fd/%d", ev.PID, ev.FD)
-		if res, ok := hashViaProcFD(fdPath, ev.Path, hashFuncs); ok {
+		if res, ok := hashViaProcFD(fdPath, ev, hashFuncs); ok {
 			return res
 		}
 	}
@@ -444,7 +444,16 @@ func HashOpenatEventWithMode(ev *OpenatEvent, hashFuncs []cryptoutil.DigestValue
 // fd's stat). This catches the case where the tracee writes to its
 // own fd while we hash — kernel page cache changes, our hash sees
 // inconsistent state.
-func hashViaProcFD(fdPath, origPath string, hashFuncs []cryptoutil.DigestValue) (HashResult, bool) {
+//
+// The reopened descriptor is hashed only if CapturedIsOpened says it is
+// the file ev's openat opened. The fd number may have been closed and
+// reused for another file since the openat returned; without the check
+// that file's content was signed under ev.Path (#12832 follow-up: a
+// capture the pool refused was hashed here anyway). An unidentified
+// descriptor reports (zero, false), and the caller hashes the path, which
+// names ev.Path's own file.
+func hashViaProcFD(fdPath string, ev *OpenatEvent, hashFuncs []cryptoutil.DigestValue) (HashResult, bool) {
+	origPath := ev.Path
 	r := HashResult{Path: origPath}
 
 	// stat-before via the original path (for TOCTOU comparison).
@@ -479,6 +488,10 @@ func hashViaProcFD(fdPath, origPath string, hashFuncs []cryptoutil.DigestValue) 
 
 	f, err := os.Open(fdPath) //nolint:gosec // G304: /proc/<pid>/fd/<fd>, by-design read
 	if err != nil {
+		return HashResult{}, false
+	}
+	if !CapturedIsOpened(ev, f) {
+		_ = f.Close()
 		return HashResult{}, false
 	}
 	// CRITICAL: fd-reuse defense. The BPF openat event captured

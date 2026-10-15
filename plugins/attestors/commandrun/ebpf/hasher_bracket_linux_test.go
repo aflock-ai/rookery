@@ -169,7 +169,10 @@ func TestHashers_StableCarriesADigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = fd.Close() }()
-	ev := &OpenatEvent{PID: uint32(os.Getpid()), FD: int32(fd.Fd()), Path: path}
+	// The event must identify the descriptor, or HashOpenatEvent refuses the
+	// reopened fd and this would quietly test the path hash instead.
+	ev := openedAs(t, path)
+	ev.PID, ev.FD = uint32(os.Getpid()), int32(fd.Fd())
 	viaFD := HashOpenatEvent(ev, hashFuncs(t))
 	requireStableCarriesADigest(t, "HashOpenatEvent", viaFD)
 	if viaFD.Status != TOCTOUStable {
