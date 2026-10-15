@@ -25,11 +25,15 @@ import (
 	"io"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/aflock-ai/rookery/attestation/signer/kms"
+	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // A KMS whose Verify API refuses every call, as AWS does for a signer role
@@ -100,4 +104,74 @@ func TestPublicKeyVerifiersUseEmbeddedKeyOverKMS(t *testing.T) {
 	require.NoError(t, err)
 	require.Error(t, verifiers[ref].Verify(bytes.NewReader(body), sig))
 	require.Equal(t, int64(1), remoteVerifies.Load())
+}
+
+// kmsNamedPolicy is a one-step policy whose functionary and publickeys entry
+// name the key by the KMS URI ref, embedding pem as that key's material.
+func kmsNamedPolicy(ref string, pem []byte) Policy {
+	return Policy{
+		Expires:    metav1.Time{Time: time.Now().Add(time.Hour)},
+		PublicKeys: map[string]PublicKey{ref: {KeyID: ref, Key: pem}},
+		Steps: map[string]Step{"build": {
+			Name:          "build",
+			Attestations:  []Attestation{{Type: chainType}},
+			Functionaries: []Functionary{{Type: "publickey", PublicKeyID: ref}},
+		}},
+	}
+}
+
+// kmsNamedVerify runs the cilock verify pipeline end to end: the verifiers come
+// from the policy's own publickeys (as cilock builds them), signatures are
+// checked by a VerifiedSource, and Policy.Verify matches functionaries.
+func kmsNamedVerify(t *testing.T, pol Policy, corpus []source.CollectionEnvelope, seed string) (bool, map[string]StepResult) {
+	t.Helper()
+	byID, err := pol.PublicKeyVerifiers(nil)
+	require.NoError(t, err)
+	verifiers := make([]cryptoutil.Verifier, 0, len(byID))
+	for _, v := range byID {
+		verifiers = append(verifiers, v)
+	}
+	mem := source.NewMemorySource()
+	for _, e := range corpus {
+		require.NoError(t, mem.LoadEnvelope(e.Reference, e.Envelope))
+	}
+	vs := source.NewVerifiedSource(mem, dsse.VerifyWithVerifiers(verifiers...))
+	pass, results, err := pol.Verify(context.Background(), WithVerifiedSource(vs), WithSubjectDigests([]string{seed}))
+	require.NoError(t, err)
+	return pass, results
+}
+
+// F21 regression (#12929): verifying a KMS-named key against its embedded PEM
+// made the verifier report the PEM's hash as its key ID, so the functionary
+// naming the KMS URI never matched and a good build failed policy verify with
+// "is not a public key verifier or a x509 verifier". The KMS-named key must
+// match its functionary, and must still be checked against the embedded PEM
+// only: a policy embedding a different key under the same URI refuses.
+func TestKMSNamedEmbeddedKeyFunctionaryMatch(t *testing.T) {
+	const ref = "fakekms-f21-functionary:///alias/adobe-provenance-poc"
+	var providerBuilt atomic.Int64
+	kms.AddProvider("fakekms-f21-functionary://", fakeKMSOptions{}, func(context.Context, *kms.KMSSignerProvider) (cryptoutil.Signer, error) {
+		providerBuilt.Add(1)
+		return nil, errors.New("verification must not reach the KMS")
+	})
+
+	signedBy := newInvFixture(t)
+	corpus := []source.CollectionEnvelope{
+		chainColl(t, signedBy, "build-1", "build", chRootB1, nil, map[string]string{"target/app.war": chWAR}),
+	}
+
+	t.Run("right PEM passes", func(t *testing.T) {
+		pass, results := kmsNamedVerify(t, kmsNamedPolicy(ref, []byte(signedBy.pubPEM)), corpus, chRootB1)
+		require.True(t, pass, "a build signed by the KMS key the policy embeds must pass: %v", results["build"].Error())
+		require.Equal(t, []string{"build-1"}, chainPassedRefs(results["build"]))
+	})
+
+	t.Run("wrong PEM under the right KMS URI refuses", func(t *testing.T) {
+		other := newInvFixture(t)
+		pass, results := kmsNamedVerify(t, kmsNamedPolicy(ref, []byte(other.pubPEM)), corpus, chRootB1)
+		require.False(t, pass, "the KMS URI alone must never vouch for a signature the embedded key did not make")
+		require.Empty(t, results["build"].Passed)
+	})
+
+	require.Zero(t, providerBuilt.Load(), "verification reached for the KMS although the policy embeds the key")
 }

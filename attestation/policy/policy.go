@@ -104,8 +104,9 @@ func (p Policy) PublicKeyVerifiers(ko map[string][]func(signer.SignerProvider) (
 		}
 
 		// A KMS key is named by its URI, which a hash of the public key bytes
-		// never equals, so it keeps the policy's key ID and functionary
-		// matching works. Any other key must be named by its own hash.
+		// never equals, so its verifier reports the policy's key ID and the
+		// functionaries naming the URI match it (the KMS provider's verifier
+		// already reports its URI). Any other key must be named by its own hash.
 		if !isKMSKey {
 			keyID, err := verifier.KeyID()
 			if err != nil {
@@ -117,6 +118,8 @@ func (p Policy) PublicKeyVerifiers(ko map[string][]func(signer.SignerProvider) (
 					Actual:   keyID,
 				}
 			}
+		} else if len(key.Key) > 0 {
+			verifier = kmsNamedVerifier{Verifier: verifier, keyID: key.KeyID}
 		}
 
 		verifiers[key.KeyID] = verifier
@@ -124,6 +127,17 @@ func (p Policy) PublicKeyVerifiers(ko map[string][]func(signer.SignerProvider) (
 
 	return verifiers, nil
 }
+
+// kmsNamedVerifier verifies against a KMS-named key's embedded PEM and reports
+// the KMS URI as its key ID. Verify and Bytes are the PEM's, so a signature the
+// embedded key did not make never passes, and threshold counting, which reads
+// the key material through Bytes, still sees the one real key.
+type kmsNamedVerifier struct {
+	cryptoutil.Verifier
+	keyID string
+}
+
+func (v kmsNamedVerifier) KeyID() (string, error) { return v.keyID, nil }
 
 // isKMSKeyID reports whether keyID is a reference a registered KMS provider
 // serves (awskms://, gcpkms://, ...).
