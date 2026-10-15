@@ -252,7 +252,7 @@ func (vo *VerifyOptions) ResolvePlatformDefaults(cmd *cobra.Command) error { //n
 	if !cmd.Flags().Changed("enable-archivista") && !cmd.Flags().Changed("enable-archivist") {
 		vo.ArchivistaOptions.Enable = true
 	}
-	if !hasAuthorizationHeader(vo.ArchivistaOptions.Headers) && sameOrigin(vo.ArchivistaOptions.Url, pc.Archivista) {
+	if !vo.ArchivistaOptions.hasExplicitAuthorization() && sameOrigin(vo.ArchivistaOptions.Url, pc.Archivista) {
 		vo.ArchivistaOptions.Headers = append(vo.ArchivistaOptions.Headers, "Authorization: Bearer "+cred.Token)
 	}
 

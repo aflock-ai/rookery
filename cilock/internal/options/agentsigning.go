@@ -220,7 +220,7 @@ func (ro *RunOptions) applyAgentCredential(cmd *cobra.Command, cred auth.AgentCr
 	if explicitOff {
 		return nil
 	}
-	if !hasAuthorizationHeader(ro.ArchivistaOptions.Headers) && sameOrigin(ro.ArchivistaOptions.Url, pc.Archivista) {
+	if !ro.ArchivistaOptions.hasExplicitAuthorization() && sameOrigin(ro.ArchivistaOptions.Url, pc.Archivista) {
 		if principal.uploadToken == "" {
 			return fmt.Errorf("the platform at %s minted a signing token for agent %s but no upload token, so this run's evidence could not reach it; "+
 				"the platform must issue agent upload tokens (no JWT signer configured?), or pass --enable-archivista=false to sign without uploading",

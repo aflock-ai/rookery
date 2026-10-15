@@ -1181,7 +1181,7 @@ func (ro *RunOptions) applyPlatformCredential(cmd *cobra.Command, cred *auth.Cre
 	// and only for a session credential — a workflow-identity marker carries no
 	// stored token (its Archivista auth comes from --archivista-oidc, auto-enabled
 	// in GitHub Actions).
-	if cred.Token != "" && !hasAuthorizationHeader(ro.ArchivistaOptions.Headers) && sameOrigin(ro.ArchivistaOptions.Url, pc.Archivista) {
+	if cred.Token != "" && !ro.ArchivistaOptions.hasExplicitAuthorization() && sameOrigin(ro.ArchivistaOptions.Url, pc.Archivista) {
 		ro.ArchivistaOptions.Headers = append(ro.ArchivistaOptions.Headers, "Authorization: Bearer "+cred.Token)
 	}
 
@@ -1414,6 +1414,10 @@ type ArchivistaOptions struct {
 	OIDC     bool   // Enable OIDC auth — fetch GitHub Actions OIDC token as Bearer
 	Audience string // OIDC audience (defaults to archivista server URL)
 
+	// TokenPath names a file holding the Archivista bearer
+	// (--archivista-token-path). See archivista_token_path.go.
+	TokenPath string
+
 	// AuthTokenSource supplies the Archivista bearer PER REQUEST instead of
 	// freezing one into Headers. Set by an identity path whose credential is
 	// RENEWED after option resolution — today the enrolled agent principal,
@@ -1496,6 +1500,9 @@ func (o *ArchivistaOptions) AddFlags(cmd *cobra.Command) {
 	}
 
 	cmd.Flags().StringArrayVar(&o.Headers, "archivista-headers", []string{}, "Headers to provide to the Archivista client when making requests")
+	cmd.Flags().StringVar(&o.TokenPath, archivistaTokenPathFlag, "",
+		"File holding the Archivista bearer token (e.g. a platform API credential), sent as Authorization: Bearer. "+
+			"Keeps the credential off the command line; refused together with an Authorization header in --archivista-headers")
 
 	defaultRetry := archivista.DefaultRetryPolicy()
 	cmd.Flags().IntVar(&o.UploadRetries, "archivista-upload-retries", defaultRetry.MaxAttempts-1,
@@ -1515,14 +1522,29 @@ func (o *ArchivistaOptions) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&o.Audience, "archivista-audience", "", "OIDC audience for Archivista token (defaults to archivista server URL)")
 }
 
+// staticHeaders parses --archivista-headers and adds the --archivista-token-path
+// bearer.
+func (o *ArchivistaOptions) staticHeaders() (http.Header, error) {
+	headers := http.Header{}
+	for _, hString := range o.Headers {
+		hParts := strings.SplitN(hString, ":", 2)
+		if len(hParts) != 2 {
+			return nil, fmt.Errorf("could not parse value %v as http header", hString)
+		}
+		headers.Set(strings.TrimSpace(hParts[0]), strings.TrimSpace(hParts[1]))
+	}
+	if err := o.applyTokenFile(headers); err != nil {
+		return nil, err
+	}
+	return headers, nil
+}
+
 // Client creates an Archivista client from the current options.
 // Returns (nil, nil) if archivista is not enabled.
 func (o *ArchivistaOptions) Client() (*archivista.Client, error) {
 	if !o.Enable {
 		return nil, nil
 	}
-
-	headers := http.Header{}
 
 	opts := make([]archivista.Option, 0)
 
@@ -1579,14 +1601,10 @@ func (o *ArchivistaOptions) Client() (*archivista.Client, error) {
 	// Static headers (can override OIDC if both set — explicit headers win: an
 	// explicit Authorization header suppresses the token source per the
 	// archivista client's WithAuthTokenSource contract)
-	for _, hString := range o.Headers {
-		hParts := strings.SplitN(hString, ":", 2)
-		if len(hParts) != 2 {
-			return nil, fmt.Errorf("could not parse value %v as http header", hString)
-		}
-		headers.Set(strings.TrimSpace(hParts[0]), strings.TrimSpace(hParts[1]))
+	headers, err := o.staticHeaders()
+	if err != nil {
+		return nil, err
 	}
-
 	if len(headers) > 0 {
 		opts = append(opts, archivista.WithHeaders(headers))
 	}
