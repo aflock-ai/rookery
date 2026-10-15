@@ -7,6 +7,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -31,7 +32,99 @@ func stubEnrollCeremony(t *testing.T, cred *auth.AgentCredential, ceremonyErr er
 		return cred, ceremonyErr
 	}
 	t.Cleanup(func() { browserEnroll = prev })
+	pinEnrollEnv(t, map[string]string{}, "darwin")
 	return &got
+}
+
+// pinEnrollEnv fixes what useDeviceFlow reads, so the flow a test drives does
+// not depend on whether its runner is an SSH session with no display.
+func pinEnrollEnv(t *testing.T, env map[string]string, goos string) {
+	t.Helper()
+	prevEnv, prevOS := enrollGetenv, enrollGOOS
+	enrollGetenv = func(k string) string { return env[k] }
+	enrollGOOS = goos
+	t.Cleanup(func() { enrollGetenv, enrollGOOS = prevEnv, prevOS })
+}
+
+func stubDeviceCeremony(t *testing.T, res *auth.DeviceEnrollResult, ceremonyErr error) *auth.EnrollParams {
+	t.Helper()
+	var got auth.EnrollParams
+	prev := deviceEnroll
+	deviceEnroll = func(_ context.Context, _ string, p auth.EnrollParams, prompt auth.DevicePrompt) (*auth.DeviceEnrollResult, error) {
+		got = p
+		prompt("WXYZ-2345", "https://platform.example.com/auth/agent-enroll", "https://platform.example.com/auth/agent-enroll?user_code=WXYZ-2345")
+		return res, ceremonyErr
+	}
+	t.Cleanup(func() { deviceEnroll = prev })
+	return &got
+}
+
+func TestUseDeviceFlow(t *testing.T) {
+	cases := []struct {
+		name           string
+		env            map[string]string
+		goos           string
+		changed, value bool
+		want           bool
+	}{
+		{name: "mac desktop keeps the loopback", goos: "darwin", want: false},
+		{name: "linux desktop keeps the loopback", env: map[string]string{"DISPLAY": ":0"}, goos: "linux", want: false},
+		{name: "wayland desktop keeps the loopback", env: map[string]string{"WAYLAND_DISPLAY": "wayland-0"}, goos: "linux", want: false},
+		{name: "linux with no display", goos: "linux", want: true},
+		{name: "freebsd with no display", goos: "freebsd", want: true},
+		{name: "BROWSER=none", env: map[string]string{"BROWSER": "none"}, goos: "darwin", want: true},
+		{name: "ssh session on a mac", env: map[string]string{"SSH_CONNECTION": "100.1.1.1 5 100.1.1.2 22"}, goos: "darwin", want: true},
+		{name: "ssh tty with X forwarding", env: map[string]string{"SSH_TTY": "/dev/ttys001", "DISPLAY": "localhost:10"}, goos: "linux", want: true},
+		{name: "--device=false beats ssh", env: map[string]string{"SSH_CONNECTION": "x"}, goos: "linux", changed: true, value: false, want: false},
+		{name: "--device beats a desktop", goos: "darwin", changed: true, value: true, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			getenv := func(k string) string { return tc.env[k] }
+			assert.Equal(t, tc.want, useDeviceFlow(getenv, tc.goos, tc.changed, tc.value))
+		})
+	}
+}
+
+func TestEnrollAgentDeviceFlowPrintsTheCodeAndWhoApproved(t *testing.T) {
+	isolateAgentConfig(t)
+	pinEnrollEnv(t, map[string]string{"SSH_CONNECTION": "x"}, "linux")
+	params := stubDeviceCeremony(t, &auth.DeviceEnrollResult{
+		Cred:       &auth.AgentCredential{PlatformURL: "https://platform.example.com", TenantID: "t-1", AgentID: "a-1"},
+		TenantName: "Acme", ApproverEmail: "human@example.com",
+	}, nil)
+	calls := stubActivation(t, nil)
+
+	var out bytes.Buffer
+	cmd := EnrollAgentCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--platform-url", "https://platform.example.com", "--tenant", "11111111-1111-1111-1111-11111111AAAA", "--repo", "o/r"})
+	require.NoError(t, cmd.Execute())
+
+	assert.Equal(t, "11111111-1111-1111-1111-11111111aaaa", params.Tenant)
+	assert.Equal(t, "o/r", params.Repo)
+	assert.Equal(t, 1, *calls, "the device flow activates before claiming success, like the loopback")
+	assert.Contains(t, out.String(), "To enroll this agent, open https://platform.example.com/auth/agent-enroll on any device and enter the code:\n\n    WXYZ-2345\n\n")
+	assert.Contains(t, out.String(), "  tenant name: Acme\n")
+	assert.Contains(t, out.String(), "  approved by: human@example.com\n")
+}
+
+func TestEnrollAgentTenantNeedsTheDeviceFlowAndAUUID(t *testing.T) {
+	isolateAgentConfig(t)
+	stubEnrollCeremony(t, nil, errors.New("the loopback must not run"))
+	stubDeviceCeremony(t, nil, errors.New("the device flow must not run"))
+
+	cmd := EnrollAgentCmd()
+	cmd.SetArgs([]string{"--platform-url", "https://platform.example.com", "--tenant", "11111111-1111-1111-1111-111111111111"})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "device flow only")
+
+	cmd = EnrollAgentCmd()
+	cmd.SetArgs([]string{"--platform-url", "https://platform.example.com", "--device", "--tenant", "acme"})
+	err = cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not a tenant UUID")
 }
 
 func stubActivation(t *testing.T, err error) *int {

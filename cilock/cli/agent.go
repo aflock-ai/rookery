@@ -8,6 +8,9 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
+	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -51,8 +54,35 @@ func AgentCmd() *cobra.Command {
 // when — are executed by tests without either.
 var (
 	browserEnroll         = auth.BrowserEnroll
+	deviceEnroll          = auth.DeviceEnroll
 	activateEnrolledAgent = auth.ActivateEnrolledAgent
+	// What useDeviceFlow reads, so a test pins the environment instead of
+	// inheriting whether its runner is an SSH session with no display.
+	enrollGetenv = os.Getenv
+	enrollGOOS   = runtime.GOOS
 )
+
+// uuidPattern admits the canonical 8-4-4-4-12 hex form of a tenant id.
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// useDeviceFlow decides between the loopback and the device ceremony. An
+// explicit --device wins either way. Otherwise the device flow is chosen when
+// no local browser can plausibly complete the loopback: BROWSER=none, an SSH
+// session (an opener would at best open a window on a screen nobody watches),
+// or a Unix machine with neither X11 nor Wayland.
+func useDeviceFlow(getenv func(string) string, goos string, changed, value bool) bool {
+	if changed {
+		return value
+	}
+	if getenv("BROWSER") == "none" || getenv("SSH_CONNECTION") != "" || getenv("SSH_TTY") != "" {
+		return true
+	}
+	switch goos {
+	case "linux", "freebsd", "openbsd", "netbsd":
+		return getenv("DISPLAY") == "" && getenv("WAYLAND_DISPLAY") == ""
+	}
+	return false
+}
 
 // The platform's bounds on a principal's lifetime (judge-api's
 // createAgentPrincipal refuses the same). Checked here too so a value the
@@ -74,38 +104,49 @@ func EnrollCmd() *cobra.Command {
 	return cmd
 }
 
+// enrollAgentLong is the help text of `cilock enroll agent`.
+const enrollAgentLong = "Enroll an agent principal for this machine in one ceremony.\n\n" +
+	"A browser window opens on the platform's enrollment page. Your human signs in,\n" +
+	"reviews what is being minted — name, tenant, repository scope, lifetime —\n" +
+	"steps up to AAL2 (their passkey / second factor — required afresh for every\n" +
+	"ceremony, not once per session), and confirms. The passkey locks in exactly\n" +
+	"what was reviewed: the platform refuses anything else on that ceremony. It\n" +
+	"then mints the principal\n" +
+	"inside that very session and hands the one-time credential straight back to this\n" +
+	"command, which stores it 0600 in the agent store and then redeems it with the\n" +
+	"platform. Only that first exchange ACTIVATES the principal: a ceremony whose\n" +
+	"credential never arrives leaves nothing the platform will ever accept.\n\n" +
+	"The identity is TIME-BOUND. It stops signing at the lifetime the human confirmed\n" +
+	"(eight hours by default, seven days at most) and cannot be extended; a new\n" +
+	"ceremony mints a new principal. Nothing is pasted, nothing is printed, and\n" +
+	"afterwards `cilock run` signs as the agent, never as the human.\n\n" +
+	"An agent may run this command; it cannot complete it. The mutation only executes\n" +
+	"behind a human session whose assurance level the PLATFORM observed, so there is\n" +
+	"no flag, environment variable, or input that substitutes for the person.\n\n" +
+	"On a machine with no local browser (a mint worker reached over SSH) use --device:\n" +
+	"cilock prints a short code and a URL, your human approves on any device, and cilock\n" +
+	"polls the platform for the sealed credential; nothing listens on a local port. It is\n" +
+	"chosen automatically over SSH, with BROWSER=none, or on Linux with no display.\n" +
+	"--tenant then refuses an approval into any other organization."
+
 // EnrollAgentCmd runs the whole enrollment ceremony in one command: a browser
 // opens, a human signs in and approves at AAL2, the minted credential lands in
 // the agent store without ever being displayed, and the command REDEEMS it
 // with the platform before it reports success.
 func EnrollAgentCmd() *cobra.Command {
-	var platformURL, displayName, repo string
+	var platformURL, displayName, repo, tenant string
 	var ttl time.Duration
+	var deviceFlag bool
 	cmd := &cobra.Command{
 		Use:   agentCommandName,
 		Short: "Enroll this machine's agent identity — a human approves in the browser",
-		Long: "Enroll an agent principal for this machine in one ceremony.\n\n" +
-			"A browser window opens on the platform's enrollment page. Your human signs in,\n" +
-			"reviews what is being minted — name, tenant, repository scope, lifetime —\n" +
-			"steps up to AAL2 (their passkey / second factor — required afresh for every\n" +
-			"ceremony, not once per session), and confirms. The passkey locks in exactly\n" +
-			"what was reviewed: the platform refuses anything else on that ceremony. It\n" +
-			"then mints the principal\n" +
-			"inside that very session and hands the one-time credential straight back to this\n" +
-			"command, which stores it 0600 in the agent store and then redeems it with the\n" +
-			"platform. Only that first exchange ACTIVATES the principal: a ceremony whose\n" +
-			"credential never arrives leaves nothing the platform will ever accept.\n\n" +
-			"The identity is TIME-BOUND. It stops signing at the lifetime the human confirmed\n" +
-			"(eight hours by default, seven days at most) and cannot be extended; a new\n" +
-			"ceremony mints a new principal. Nothing is pasted, nothing is printed, and\n" +
-			"afterwards `cilock run` signs as the agent, never as the human.\n\n" +
-			"An agent may run this command; it cannot complete it. The mutation only executes\n" +
-			"behind a human session whose assurance level the PLATFORM observed, so there is\n" +
-			"no flag, environment variable, or input that substitutes for the person.",
+		Long:  enrollAgentLong,
 		Example: "  # Enroll for a working day, with a browser approval by your human\n" +
 			"  cilock enroll agent\n\n" +
 			"  # Pre-fill the label, repository scope and lifetime shown on the approve page\n" +
-			"  cilock enroll agent --name claude-on-coles-mbp --repo testifysec/judge --ttl 4h",
+			"  cilock enroll agent --name claude-on-coles-mbp --repo testifysec/judge --ttl 4h\n\n" +
+			"  # On a headless or SSH-reached mint worker: print a code, approve on your laptop\n" +
+			"  cilock enroll agent --device --tenant <tenant-uuid> --repo testifysec/judge",
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -127,10 +168,13 @@ func EnrollAgentCmd() *cobra.Command {
 			// beside whatever this machine already signs with — never over it.
 			// A working identity is superseded only by one the platform has
 			// redeemed.
-			cred, err := browserEnroll(url, auth.EnrollParams{DisplayName: displayName, Repo: repo, TTL: ttl})
+			device := useDeviceFlow(enrollGetenv, enrollGOOS, cmd.Flags().Changed("device"), deviceFlag)
+			params := auth.EnrollParams{DisplayName: displayName, Repo: repo, TTL: ttl, Tenant: strings.ToLower(tenant)}
+			res, err := runEnrollCeremony(cmd, url, params, device)
 			if err != nil {
 				return err
 			}
+			cred := res.Cred
 			// REDEEM BEFORE CLAIMING. The platform created the principal pending;
 			// this exchange is what activates it, and only then is the delivered
 			// credential promoted to the one this machine signs with. A refusal
@@ -148,6 +192,7 @@ func EnrollAgentCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			_, _ = fmt.Fprintf(out, "Enrolled. Agent principal for %s\n", auth.NormalizeURL(url))
 			_, _ = fmt.Fprintf(out, "  tenant: %s\n  agent:  %s\n  spiffe: %s\n", cred.TenantID, cred.AgentID, activated.SPIFFEID)
+			writeEnrollApprover(out, res)
 			// Read back from the store, as status reads it, and only if the
 			// store still holds THIS principal; a lookup failure reads unknown,
 			// because a report never fails an enrollment that succeeded.
@@ -169,7 +214,43 @@ func EnrollAgentCmd() *cobra.Command {
 	cmd.Flags().StringVar(&displayName, "name", "", "Pre-fill the principal's display label on the approve page")
 	cmd.Flags().StringVar(&repo, "repo", "", "Pre-select a repository scope on the approve page (owner/name)")
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "Pre-select the principal's lifetime on the approve page (15m to 168h; the platform defaults to 8h)")
+	cmd.Flags().BoolVar(&deviceFlag, "device", false, "Approve from another device: print a code instead of opening a local browser (default: on over SSH, with BROWSER=none, or with no display)")
+	cmd.Flags().StringVar(&tenant, "tenant", "", "Device flow only: refuse an approval into any organization but this tenant UUID")
 	return cmd
+}
+
+// writeEnrollApprover names who approved and into which organization. The
+// device flow is approved on another machine, so an enrollment the human did
+// not make shows up here, not later. The loopback result carries neither.
+func writeEnrollApprover(out io.Writer, res *auth.DeviceEnrollResult) {
+	if res.TenantName != "" {
+		_, _ = fmt.Fprintf(out, "  tenant name: %s\n", res.TenantName)
+	}
+	if res.ApproverEmail != "" {
+		_, _ = fmt.Fprintf(out, "  approved by: %s\n", res.ApproverEmail)
+	}
+}
+
+// runEnrollCeremony runs the device or the loopback ceremony and returns what
+// it delivered. --tenant is a device-flow constraint and must be a UUID.
+func runEnrollCeremony(cmd *cobra.Command, url string, params auth.EnrollParams, device bool) (*auth.DeviceEnrollResult, error) {
+	if params.Tenant != "" && !device {
+		return nil, fmt.Errorf("--tenant binds the organization on the device flow only; add --device")
+	}
+	if params.Tenant != "" && !uuidPattern.MatchString(params.Tenant) {
+		return nil, fmt.Errorf("--tenant %q is not a tenant UUID", params.Tenant)
+	}
+	if !device {
+		cred, err := browserEnroll(url, params)
+		if err != nil {
+			return nil, err
+		}
+		return &auth.DeviceEnrollResult{Cred: cred}, nil
+	}
+	return deviceEnroll(cmd.Context(), url, params, func(userCode, uri, complete string) {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "To enroll this agent, open %s on any device and enter the code:\n\n    %s\n\nOr open %s\n"+
+			"Your human signs in, reviews what is being enrolled, and confirms with their passkey.\n", uri, userCode, complete)
+	})
 }
 
 // AgentEnrollCmd is the pre-rename spelling, `cilock agent enroll`. Kept so a

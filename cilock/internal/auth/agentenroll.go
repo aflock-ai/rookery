@@ -36,6 +36,10 @@ type EnrollParams struct {
 	// means "the page's default". A hint like the others: the human sees the
 	// choice and can change it, and the server clamps whatever arrives.
 	TTL time.Duration
+	// Tenant binds the organization on the device flow only: the platform
+	// refuses a delivery from any other tenant, and so does DeviceEnroll.
+	// Unlike the hints above it is a constraint, not a pre-fill.
+	Tenant string
 }
 
 // BrowserEnroll runs the agent-enrollment ceremony: it opens the platform's

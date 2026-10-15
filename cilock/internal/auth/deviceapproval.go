@@ -183,73 +183,90 @@ func requestDeviceApproval(ctx context.Context, base string, req ApprovalRequest
 	if dc.DeviceCode == "" || dc.UserCode == "" {
 		return nil, errors.New("the platform returned an approval with no code")
 	}
-	if dc.Interval <= 0 {
-		dc.Interval = 5
-	}
 	return &dc, nil
 }
 
-// pollDeviceApproval waits for the human. authorization_pending is the normal
-// answer and is not an error; slow_down widens the interval per RFC 8628 §3.5;
-// every other OAuth error is terminal, because re-polling a denied or expired
-// code cannot start succeeding.
+// deviceIntervalUnit is what one RFC 8628 interval second means. A test
+// shrinks it so a poll loop runs in milliseconds; nothing else changes it.
+var deviceIntervalUnit = time.Second
+
+// pollDeviceApproval waits for the human and decodes the approved credential.
 func pollDeviceApproval(ctx context.Context, base, clientID string, dc *deviceCodeResponse, timeout time.Duration) (*ApprovalResult, error) {
+	var result *ApprovalResult
+	err := pollDevice(ctx, base, clientID, dc, timeout, func(raw []byte) error {
+		var tr deviceTokenResponse
+		if err := json.Unmarshal(raw, &tr); err != nil {
+			return fmt.Errorf("decode the approved credential: %w", err)
+		}
+		if tr.AccessToken == "" {
+			return errors.New("the platform approved the request but returned no credential")
+		}
+		result = &ApprovalResult{
+			Token: tr.AccessToken, TenantID: tr.TenantID, TenantName: tr.TenantName,
+			Scopes: strings.Fields(tr.Scope), ExpiresIn: tr.ExpiresIn,
+		}
+		return nil
+	})
+	return result, err
+}
+
+// pollDevice is the RFC 8628 §3.4/§3.5 poll every device ceremony shares.
+// authorization_pending is the normal answer and is not an error; slow_down
+// widens the interval by 5 seconds for this and every later request (§3.5);
+// every other OAuth error is terminal, because re-polling a denied, expired or
+// redeemed code cannot start succeeding. A 200 body goes to decode, whose
+// error is terminal too. dc.Interval is in seconds, 5 when absent (§3.2).
+func pollDevice(ctx context.Context, base, clientID string, dc *deviceCodeResponse, timeout time.Duration, decode func([]byte) error) error {
 	body, err := json.Marshal(map[string]string{
 		"grant_type":  deviceGrantType,
 		"device_code": dc.DeviceCode,
 		"client_id":   clientID,
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	interval := time.Duration(dc.Interval) * time.Second
+	seconds := dc.Interval
+	if seconds <= 0 {
+		seconds = 5
+	}
+	interval := time.Duration(seconds) * deviceIntervalUnit
 	deadline := time.Now().Add(timeout)
 	for {
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("no approval within %s — the ceremony expired; run the command again when your human is ready", timeout)
+			return fmt.Errorf("no approval within %s: the ceremony expired; run the command again when your human is ready", timeout)
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		case <-time.After(interval):
 		}
-		result, wait, err := pollDeviceApprovalOnce(ctx, base+deviceTokenPath, body)
+		raw, wait, err := pollDeviceOnce(ctx, base+deviceTokenPath, body)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if result != nil {
-			return result, nil
+		if raw != nil {
+			return decode(raw)
 		}
 		interval += wait
 	}
 }
 
-// pollDeviceApprovalOnce is one poll. It returns the credential once the human
-// has approved, or how much longer to wait before asking again.
+// pollDeviceOnce is one poll. It returns the 200 body once the human has
+// approved, or how much longer to wait before asking again.
 //
-// The three outcomes are deliberately distinct. A CREDENTIAL ends the wait. An
+// The three outcomes are deliberately distinct. A BODY ends the wait. An
 // ERROR ends it too, and only for reasons re-polling cannot fix: a denial, an
-// expiry, an unreadable answer. Everything else — a pending approval, a
-// transient network failure — is (nil, wait, nil), because a human is in the
-// middle of a ceremony and the deadline in the caller is what ends it, not one
-// failed request.
-func pollDeviceApprovalOnce(ctx context.Context, url string, body []byte) (*ApprovalResult, time.Duration, error) {
+// expiry, a redeemed code, an unreadable answer. Everything else (a pending
+// approval, a transient network failure) is (nil, wait, nil), because a
+// human is in the middle of a ceremony and the deadline in the caller is what
+// ends it, not one failed request.
+func pollDeviceOnce(ctx context.Context, url string, body []byte) ([]byte, time.Duration, error) {
 	raw, status, err := postDeviceJSON(ctx, url, body)
 	if err != nil {
 		return nil, 0, nil //nolint:nilerr // a transient request failure is not an outcome: the human is mid-ceremony and the caller's deadline ends the wait
 	}
 	if status == http.StatusOK {
-		var tr deviceTokenResponse
-		if err := json.Unmarshal(raw, &tr); err != nil {
-			return nil, 0, fmt.Errorf("decode the approved credential: %w", err)
-		}
-		if tr.AccessToken == "" {
-			return nil, 0, errors.New("the platform approved the request but returned no credential")
-		}
-		return &ApprovalResult{
-			Token: tr.AccessToken, TenantID: tr.TenantID, TenantName: tr.TenantName,
-			Scopes: strings.Fields(tr.Scope), ExpiresIn: tr.ExpiresIn,
-		}, 0, nil
+		return raw, 0, nil
 	}
 	var oe deviceOAuthError
 	if json.Unmarshal(raw, &oe) != nil || oe.Code == "" {
@@ -260,7 +277,7 @@ func pollDeviceApprovalOnce(ctx context.Context, url string, body []byte) (*Appr
 		return nil, 0, nil
 	case "slow_down":
 		// RFC 8628 §3.5: five more seconds between requests, permanently.
-		return nil, 5 * time.Second, nil
+		return nil, 5 * deviceIntervalUnit, nil
 	case "access_denied":
 		return nil, 0, ErrApprovalDenied
 	default:
