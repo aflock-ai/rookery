@@ -204,8 +204,12 @@ func trustBundlesFromRoots(roots map[string]Root) (map[string]TrustBundle, error
 type VerifyOption func(*verifyOptions)
 
 type verifyOptions struct {
-	verifiedSource      source.VerifiedSourcer
-	subjectDigests      []string
+	verifiedSource source.VerifiedSourcer
+	subjectDigests []string
+	// chainedSeeds holds, per step, the seeds derived from consumers' verified
+	// materials (chain_reach.go). Never part of subjectDigests: those are the
+	// caller's, and only they may become VSA subjects.
+	chainedSeeds        map[string][]string
 	maxSubjectFanout    int
 	aiServerURL         string
 	aiProvider          AiProvider
@@ -859,19 +863,33 @@ func (p Policy) verifySteps(ctx context.Context, vo *verifyOptions, trustBundles
 		memoized.gateMemo = newGateMemo()
 		vo = &memoized
 	}
+	// Chained reach (chain_reach.go): each hop re-runs verification with the
+	// seeds the previous hops derived from verified consumer materials. A
+	// verify that derives nothing runs exactly one hop.
+	return runChainHops(maxChainHops, func(chained map[string][]string) (map[string]StepResult, map[string][]string, error) {
+		hopVO := *vo
+		hopVO.chainedSeeds = chained
+		return p.verifyStepsFixedPoint(ctx, &hopVO, trustBundles, externalResults)
+	})
+}
+
+// verifyStepsFixedPoint runs verifyStepsRound to the attestationsFrom fixed
+// point and returns the converged results with the chained seeds the last
+// round derived.
+func (p Policy) verifyStepsFixedPoint(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, externalResults map[string]ExternalResult) (map[string]StepResult, map[string][]string, error) {
 	var override map[string][]PassedCollection // nil: the first round reads the live results
 	maxRounds := len(p.Steps) + 1
 	for round := 1; ; round++ {
-		results, used, err := p.verifyStepsRound(ctx, vo, trustBundles, externalResults, override)
+		results, used, derived, err := p.verifyStepsRound(ctx, vo, trustBundles, externalResults, override)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		next, converged := convergedRegoContext(used, results)
 		if converged {
-			return results, nil
+			return results, derived, nil
 		}
 		if round >= maxRounds {
-			return nil, ErrAttestationsFromNotConverged{Rounds: round}
+			return nil, nil, ErrAttestationsFromNotConverged{Rounds: round}
 		}
 		override = next
 	}
@@ -959,14 +977,14 @@ func regoContextResults(step Step, resultsByStep map[string]StepResult, override
 // would be a real finding — check the reported partner before re-suppressing.
 //
 //nolint:dupl // the only clone of this body is lazy_frozen_oracle_test.go's
-func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, externalResults map[string]ExternalResult, override map[string][]PassedCollection) (map[string]StepResult, map[string][]PassedCollection, error) { //nolint:gocognit,gocyclo,funlen // loop body mixes search / functionary / context-build / demand-valve replay on shared per-pass state; splitting would require threading state through extra parameters
+func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, externalResults map[string]ExternalResult, override map[string][]PassedCollection) (map[string]StepResult, map[string][]PassedCollection, map[string][]string, error) { //nolint:gocognit,gocyclo,funlen // loop body mixes search / functionary / context-build / demand-valve replay on shared per-pass state; splitting would require threading state through extra parameters
 	// Validate that all artifactsFrom references point to steps defined in the policy.
 	// This catches configuration errors early rather than producing confusing
 	// "failed to verify artifacts" errors during the artifact comparison phase.
 	for stepName, step := range p.Steps {
 		for _, ref := range step.ArtifactsFrom {
 			if _, ok := p.Steps[ref]; !ok {
-				return nil, nil, fmt.Errorf("step %q references unknown step %q in artifactsFrom", stepName, ref)
+				return nil, nil, nil, fmt.Errorf("step %q references unknown step %q in artifactsFrom", stepName, ref)
 			}
 		}
 	}
@@ -982,7 +1000,7 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 	// AttestationsFrom dependencies, enabling cross-step context.
 	stepOrder, err := p.topologicalSort()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	resultsByStep := make(map[string]StepResult)
@@ -1024,11 +1042,11 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 			if ambiguous != nil {
 				// Refuse rather than evaluate a context that hides a body
 				// (#11397): failing closed here is the only safe answer.
-				return nil, nil, ambiguous
+				return nil, nil, nil, ambiguous
 			}
 			// Gate verdicts replay across fixed-point rounds while this step's
 			// context is unchanged (gateMemo); vo itself when no memo is set.
-			gateVO := vo.withStepGate(step.Name, stepCtx)
+			gateVO := vo.withChainedSeeds(step.Name).withStepGate(step.Name, stepCtx)
 
 			var stepResult StepResult
 			//nolint:nestif // the streamed-vs-batch dispatch is two parallel arms by design; hoisting either arm would separate it from the fallback it must stay verdict-identical to
@@ -1039,7 +1057,7 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 				// materializing the full matching set before evaluation.
 				streamed, candidates, truncated, serr := p.verifyStepStreamed(ctx, streamer, step, gateVO, trustBundles, stepCtx, attestationsByStep[stepName], lazyEligible && valve.lazyAllowedFor(stepName))
 				if serr != nil {
-					return nil, nil, serr
+					return nil, nil, nil, serr
 				}
 				stepResult = streamed
 				if truncated {
@@ -1053,7 +1071,7 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 					// and nothing else in this iteration has work to do,
 					// since a zero-candidate stream leaves stepResult with no
 					// Passed and no Rejected entries to merge or expand from.
-					if diag := diagnoseEmptyResultOnce(ctx, vo.verifiedSource, stepName, resultsByStep[stepName], vo.subjectDigests, attestationsByStep[stepName]); diag != nil {
+					if diag := diagnoseEmptyResultOnce(ctx, vo.verifiedSource, stepName, resultsByStep[stepName], gateVO.subjectDigests, attestationsByStep[stepName]); diag != nil {
 						placeholder := source.CollectionVerificationResult{Errors: []error{diag}}
 						if _, rejected := step.triageOne(placeholder, trustBundles); rejected != nil {
 							stepResult.Rejected = append(stepResult.Rejected, *rejected)
@@ -1062,9 +1080,9 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 				}
 			} else {
 				// Use search to get all the attestations that match the supplied step name and subjects
-				collections, err := vo.verifiedSource.Search(ctx, stepName, vo.subjectDigests, attestationsByStep[stepName])
+				collections, err := vo.verifiedSource.Search(ctx, stepName, gateVO.subjectDigests, attestationsByStep[stepName])
 				if err != nil {
-					return nil, nil, fmt.Errorf("%w: searching step %q: %w", ErrEvidenceUnavailable, stepName, err)
+					return nil, nil, nil, fmt.Errorf("%w: searching step %q: %w", ErrEvidenceUnavailable, stepName, err)
 				}
 
 				if len(collections) == 0 {
@@ -1080,7 +1098,7 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 					// information — see diagnoseEmptyResultOnce (#7572).
 					// Nothing below can act on an empty collection set, so
 					// skip the rest of the iteration.
-					diag := diagnoseEmptyResultOnce(ctx, vo.verifiedSource, stepName, resultsByStep[stepName], vo.subjectDigests, attestationsByStep[stepName])
+					diag := diagnoseEmptyResultOnce(ctx, vo.verifiedSource, stepName, resultsByStep[stepName], gateVO.subjectDigests, attestationsByStep[stepName])
 					if diag == nil {
 						continue
 					}
@@ -1100,7 +1118,7 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 				// legitimate evidence. False-reject-only; see filterHubOnlyPassed.
 				var hubRejected []RejectedCollection
 				if vo.maxSubjectFanout > 0 {
-					functionaryCheckResults.Passed, hubRejected = filterHubOnlyPassed(functionaryCheckResults.Passed, vo.subjectDigests, vo.maxSubjectFanout, vo.commitBinding)
+					functionaryCheckResults.Passed, hubRejected = filterHubOnlyPassed(functionaryCheckResults.Passed, gateVO.subjectDigests, vo.maxSubjectFanout, vo.commitBinding)
 				}
 
 				passedCollections := make([]source.CollectionVerificationResult, len(functionaryCheckResults.Passed))
@@ -1167,20 +1185,28 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 		break
 	}
 
+	// Derived from the gate results before artifact pruning: a consumer whose
+	// producer was never reached is exactly what pruning would remove.
+	derived, err := p.deriveChainedSeeds(ctx, vo, resultsByStep)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
 	resultsByStep, err = p.verifyArtifacts(ctx, vo, resultsByStep)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to verify artifacts: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to verify artifacts: %w", err)
 	}
+	p.pruneChainOrphans(ctx, vo, resultsByStep)
 
 	// A policy is invalid when it declares nothing to verify — no steps AND no
 	// external attestations. External-attestations-only policies (e.g. VSA-chain
 	// gates) are valid after #39; they're verified in verifyExternalAttestations
 	// which runs before this function returns control.
 	if len(resultsByStep) == 0 && len(p.ExternalAttestations) == 0 {
-		return nil, nil, fmt.Errorf("policy has no steps or external attestations to verify")
+		return nil, nil, nil, fmt.Errorf("policy has no steps or external attestations to verify")
 	}
 
-	return resultsByStep, used, nil
+	return resultsByStep, used, derived, nil
 }
 
 // streamedVerdict labels the outcome recorded for one functionary-AUTHORIZED

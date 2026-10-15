@@ -132,6 +132,29 @@ func TestProducerSubjects_VerifiedSourceForwards(t *testing.T) {
 	assert.Empty(t, got)
 }
 
+func TestProducerSubjects_MultiSourceUnionsAndFailsWhole(t *testing.T) {
+	ctx := context.Background()
+	a, b := NewMemorySource(), NewMemorySource()
+	loadProducerCollection(t, a, "build-a", "build", testDigestA, false, map[string]string{"app.war": testDigestC})
+	loadProducerCollection(t, b, "build-b", "build", testDigestB, false, map[string]string{"app.war": testDigestC})
+	loadProducerCollection(t, b, "build-a-copy", "build", testDigestA, false, map[string]string{"app.war": testDigestC})
+	leaf := []ProducerLeaf{{Path: "app.war", SHA256: testDigestC}}
+
+	got, err := NewMultiSource(a, searchOnlySource{}, b).ProducerSubjects(ctx, "build", leaf)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sha256:" + testDigestA, "sha256:" + testDigestB}, got, "union of the members that can answer, deduplicated")
+
+	got, err = NewMultiSource(a, failingProducerSource{}).ProducerSubjects(ctx, "build", leaf)
+	require.Error(t, err, "a member's error after another member answered must not return a partial set")
+	assert.Empty(t, got)
+}
+
+type failingProducerSource struct{ searchOnlySource }
+
+func (failingProducerSource) ProducerSubjects(context.Context, string, []ProducerLeaf) ([]string, error) {
+	return nil, errors.New("index unavailable")
+}
+
 type searchOnlySource struct{}
 
 func (searchOnlySource) Search(context.Context, string, []string, []string) ([]CollectionEnvelope, error) {

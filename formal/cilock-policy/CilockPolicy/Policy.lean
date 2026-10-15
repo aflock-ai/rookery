@@ -137,7 +137,7 @@ def Hardening.le (g h : Hardening) : Prop :=
   (g.keyIdCC → h.keyIdCC) ∧ (g.emptyField → h.emptyField) ∧ (g.nameCoherence → h.nameCoherence)
 
 /-- verifyOptions (`policy.go`) plus the verify clock.
-  -- cite: attestation/policy/policy.go:199-231 sha256:6bf1a97f300c93d260f955e0aa8c1e3ef6e750f8c7a34d66e5048ccd31cdf755
+  -- cite: attestation/policy/policy.go:206-242 sha256:0b938bfcde52cfb532011b94b615ef4a5b16874ec8f1b6d1767fc888e09ee6bf
 -/
 structure Options where
   now       : Time

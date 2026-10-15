@@ -211,7 +211,12 @@ def extCtx (s : Step) (α : Assign) : List (String × Collection) :=
     read from the results accumulated so far, i.e. BEFORE pruning. The step
     loop cited below is the one #9860 turned into the round loop: its first
     round is this phase (`fix9813Loop` with `prev = none`).
-    -- cite: attestation/policy/policy.go:994-1154 sha256:a5592e2b596df9759d78477e326359a41041d28f40122d1cf53793c0e94100e7
+    Chained reach (`chain_reach.go`, docs/design/verify-by-artifact-chain.md)
+    is NOT modelled: `o.seeds` here is the hop with no chained seeds, which is
+    every verify whose source cannot name producers or whose policy declares
+    no artifactsFrom. A later hop searches a step with extra seeds derived
+    from verified consumer materials.
+    -- cite: attestation/policy/policy.go:1032-1192 sha256:36d7f4adb168b8d59fe5f91cc82bc7a2eaca2d7520722f110e3425ffcc7b2324
     -/
 def phaseAsBuilt (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (α : Assign) : State :=
@@ -507,7 +512,7 @@ def assignments (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (
     refuses an artifactsFrom cycle now (#9860); that check is `unionAcyclic`,
     applied by `verifyShipped`, so `validate` alone is the pre-#9860 one.
     -- cite: attestation/policy/policy.go:494-582 sha256:808f541fabf44796016402e509198be4ddbd61ef82d8131cc27ab9dfc638b46e
-    -- cite: attestation/policy/policy.go:955-961 sha256:255ab63a4966e38d992c6598f90df38f44e6ddd5c056271ba929d06bbf21c22a
+    -- cite: attestation/policy/policy.go:993-999 sha256:33c52bcceab9fb6550e56898a1dd4c8f868985b22fa8f60d39a281598806d5e7
     -- cite: attestation/policy/decode.go:152-173 sha256:b1bdf78ab77e9be7b918cf7657a02c7dd0cc6775385d65b517a3b176ca69daab
     -/
 def validSteps : List String → List Step → Bool
