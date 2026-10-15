@@ -30,6 +30,9 @@ You can use:
 - A public Sigstore-operated TSA (default for keyless workflows when the cilock-action defaults are accepted)
 - The TestifySec platform TSA (derived from `--platform-url`)
 - Your own internal TSA, for environments that can't reach the public one
+- A commercial TSA such as DigiCert's
+
+TSA URLs must use HTTPS unless the host is local or on a private network. Some public TSAs answer RFC 3161 only over plain HTTP (DigiCert's `http://timestamp.digicert.com` refuses port 443). For those, pass `--timestamp-allow-http` (on `cilock verify`, `--vsa-timestamp-allow-http`). That loosens the transport and nothing else: CI/lock still checks the token's signature and that it answers this request's digest and nonce, so an attacker on the network can block a timestamp but cannot forge one. The digest being timestamped does travel in the clear.
 
 ## Verification with timestamps
 

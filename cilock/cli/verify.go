@@ -510,7 +510,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	}
 	if vo.VSAOutFilePath != "" && artifactBindingErr == nil && verdictReached {
 		verifiedEvidence.VerificationSummary.ResourceURI = resourceURI
-		if writeErr := writeVSAOutfile(vo.VSAOutFilePath, vsaSubjects, verifiedEvidence, signers, vo.VSATimestampServers); writeErr != nil {
+		if writeErr := writeVSAOutfile(vo.VSAOutFilePath, vsaSubjects, verifiedEvidence, signers, newTimestampers(vo.VSATimestampServers, vo.VSATimestampAllowHTTP)); writeErr != nil {
 			// Prefer reporting the verification failure (the more important
 			// signal) but always surface the write failure as well so it is
 			// never silently swallowed.
@@ -697,7 +697,7 @@ func certFingerprint(c *x509.Certificate) string {
 // The statement's subjects are the artifacts verified (#9836): a VSA consumer
 // matches it to an artifact by digest. The input attestations stay in the
 // predicate's inputAttestations.
-func writeVSAOutfile(path string, subjects map[string]cryptoutil.DigestSet, evidence workflow.VerifyResult, signers []cryptoutil.Signer, timestampServers []string) error {
+func writeVSAOutfile(path string, subjects map[string]cryptoutil.DigestSet, evidence workflow.VerifyResult, signers []cryptoutil.Signer, timestampers []timestamp.Timestamper) error {
 	if len(subjects) == 0 {
 		return fmt.Errorf("the VSA names no artifact: verify an artifact or pass --subjects to write --vsa-outfile")
 	}
@@ -709,13 +709,13 @@ func writeVSAOutfile(path string, subjects map[string]cryptoutil.DigestSet, evid
 	if err != nil {
 		return fmt.Errorf("failed to marshal VSA predicate: %w", err)
 	}
-	return writeVSAStatement(path, predicateBytes, subjects, signers, timestampServers)
+	return writeVSAStatement(path, predicateBytes, subjects, signers, timestampers)
 }
 
 // writeVSAStatement wraps a VSA predicate in an in-toto statement over
 // subjects and writes it to path: a signed DSSE envelope with signers, or the
 // unsigned statement (with a warning) without.
-func writeVSAStatement(path string, predicateBytes []byte, subjects map[string]cryptoutil.DigestSet, signers []cryptoutil.Signer, timestampServers []string) error {
+func writeVSAStatement(path string, predicateBytes []byte, subjects map[string]cryptoutil.DigestSet, signers []cryptoutil.Signer, timestampers []timestamp.Timestamper) error {
 	if len(signers) == 0 {
 		log.Warn("VSA written without a signer — downstream policies that require a functionary-signed VSA will reject this file. Pass --signer-* flags to produce a signed DSSE envelope.")
 		stmt, sErr := intoto.NewStatementV1(slsa.VerificationSummaryPredicate, predicateBytes, subjects)
@@ -730,11 +730,6 @@ func writeVSAStatement(path string, predicateBytes []byte, subjects map[string]c
 			return fmt.Errorf("failed to write VSA outfile: %w", wErr)
 		}
 		return nil
-	}
-
-	timestampers := make([]timestamp.Timestamper, 0, len(timestampServers))
-	for _, url := range timestampServers {
-		timestampers = append(timestampers, timestamp.NewTimestamper(timestamp.TimestampWithUrl(url)))
 	}
 
 	stmt, err := intoto.NewStatementV1(slsa.VerificationSummaryPredicate, predicateBytes, subjects)

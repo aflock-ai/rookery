@@ -301,5 +301,5 @@ func writeSLSALevelVSA(cmd *cobra.Command, vo options.VerifyOptions, pol l3.Poli
 		}
 		vsaSubjects[s] = ds
 	}
-	return writeVSAStatement(vo.VSAOutFilePath, predicate, vsaSubjects, signers, vo.VSATimestampServers)
+	return writeVSAStatement(vo.VSAOutFilePath, predicate, vsaSubjects, signers, newTimestampers(vo.VSATimestampServers, vo.VSATimestampAllowHTTP))
 }

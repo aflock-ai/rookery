@@ -26,7 +26,6 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	witnesspolicy "github.com/aflock-ai/rookery/attestation/policy"
-	"github.com/aflock-ai/rookery/attestation/timestamp"
 	"github.com/aflock-ai/rookery/attestation/workflow"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
@@ -278,10 +277,7 @@ func signBytes(_ context.Context, so options.SignOptions, data []byte, signers .
 		return err
 	}
 
-	timestampers := []timestamp.Timestamper{}
-	for _, url := range so.TimestampServers {
-		timestampers = append(timestampers, timestamp.NewTimestamper(timestamp.TimestampWithUrl(url)))
-	}
+	timestampers := newTimestampers(so.TimestampServers, so.TimestampAllowHTTP)
 
 	outFile, err := loadOutfile(so.OutFilePath)
 	if err != nil {

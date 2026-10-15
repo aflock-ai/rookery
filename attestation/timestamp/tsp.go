@@ -26,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -37,6 +38,7 @@ type TSPTimestamper struct {
 	url                string
 	hash               crypto.Hash
 	requestCertificate bool
+	allowInsecureHTTP  bool
 }
 
 type TSPTimestamperOption func(*TSPTimestamper)
@@ -50,6 +52,39 @@ func TimestampWithUrl(rawURL string) TSPTimestamperOption {
 	return func(t *TSPTimestamper) {
 		t.url = rawURL
 	}
+}
+
+// TimestampWithAllowInsecureHTTP lets the TSA URL use plain http:// for any
+// host, not only local and private ones. Some public TSAs (DigiCert's
+// timestamp.digicert.com) answer RFC 3161 on HTTP only. Only the transport is
+// loosened: the response is still CMS-verified and bound to this request's
+// imprint and nonce, so an on-path attacker can drop or delay the request but
+// cannot forge a token. What it does expose is the artifact digest being
+// timestamped, which an observer of the network can then read.
+func TimestampWithAllowInsecureHTTP(allow bool) TSPTimestamperOption {
+	return func(t *TSPTimestamper) {
+		t.allowInsecureHTTP = allow
+	}
+}
+
+// validateTSAURL is validateURL with the TimestampWithAllowInsecureHTTP opt-in
+// applied: when allowHTTP is set, any http:// or https:// URL with a host is
+// accepted; every other scheme is still refused.
+func validateTSAURL(rawURL string, allowHTTP bool) error {
+	if !allowHTTP {
+		return validateURL(rawURL)
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid timestamp authority URL: %w", err)
+	}
+	if s := strings.ToLower(u.Scheme); s != "http" && s != "https" {
+		return fmt.Errorf("timestamp authority URL must use HTTP or HTTPS, got %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("timestamp authority URL has no host")
+	}
+	return nil
 }
 
 // validateURL checks that the timestamp authority URL is well-formed and uses HTTPS.
@@ -112,7 +147,7 @@ func NewTimestamper(opts ...TSPTimestamperOption) TSPTimestamper {
 }
 
 func (t TSPTimestamper) Timestamp(ctx context.Context, r io.Reader) ([]byte, error) {
-	if err := validateURL(t.url); err != nil {
+	if err := validateTSAURL(t.url, t.allowInsecureHTTP); err != nil {
 		return nil, err
 	}
 

@@ -43,7 +43,6 @@ import (
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/aflock-ai/rookery/attestation/standards"
-	"github.com/aflock-ai/rookery/attestation/timestamp"
 	"github.com/aflock-ai/rookery/attestation/workflow"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/config"
@@ -847,10 +846,7 @@ func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFl
 		log.Warnf("%s", w)
 	}
 
-	timestampers := []timestamp.Timestamper{}
-	for _, url := range ro.TimestampServers {
-		timestampers = append(timestampers, timestamp.NewTimestamper(timestamp.TimestampWithUrl(url)))
-	}
+	timestampers := newTimestampers(ro.TimestampServers, ro.TimestampAllowHTTP)
 
 	// Keep generic constructors legacy and create fresh instances per run.
 	// Compiled representation options are applied after registry setters below.

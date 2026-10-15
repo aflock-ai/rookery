@@ -28,6 +28,7 @@ type SignOptions struct {
 	OutFilePath              string
 	InFilePath               string
 	TimestampServers         []string
+	TimestampAllowHTTP       bool   // --timestamp-allow-http, see RunOptions.TimestampAllowHTTP
 	PlatformURL              string // TestifySec platform URL — derives fulcio + tsa URLs for keyless signing
 	// MaxAttestationBytes is the largest input `cilock sign` will sign
 	// (--max-attestation-bytes, CILOCK_MAX_ATTESTATION_BYTES, default 4 MiB;
@@ -55,6 +56,7 @@ func (so *SignOptions) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVarP(&so.OutFilePath, "outfile", "o", "", "File to write signed data. Defaults to stdout")
 	cmd.Flags().StringVarP(&so.InFilePath, "infile", "f", "", "Witness policy file to sign")
 	cmd.Flags().StringSliceVar(&so.TimestampServers, "timestamp-servers", []string{}, "Timestamp Authority Servers to use when signing envelope")
+	cmd.Flags().BoolVar(&so.TimestampAllowHTTP, "timestamp-allow-http", false, timestampAllowHTTPUsage)
 	cmd.Flags().StringVar(&so.PlatformURL, "platform-url", platformconfig.DefaultPlatformURL,
 		"TestifySec platform URL — derives the Fulcio and TSA URLs for keyless signing "+
 			"(default "+platformconfig.DefaultPlatformURL+"). Run 'cilock login' first to sign a "+

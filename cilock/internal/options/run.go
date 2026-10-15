@@ -414,6 +414,10 @@ type RunOptions struct {
 	// their cilock config in CI.
 	ValidateOnly     bool
 	TimestampServers []string
+	// TimestampAllowHTTP permits plain http:// --timestamp-servers on any host
+	// (--timestamp-allow-http), for TSAs such as DigiCert's that serve RFC 3161
+	// over HTTP only.
+	TimestampAllowHTTP bool
 	// Subjects holds raw --subjects flag values. Each entry is either a bare
 	// subject name (e.g. "product:<uuid>") — in which case a sha256 digest of
 	// the name is synthesised — or a "name=<alg>:<hex>" form that supplies an
@@ -1318,6 +1322,7 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 			"attestor set + warnings, then exit without running the user command. "+
 			"Use to dry-run a cilock config in CI before committing it.")
 	cmd.Flags().StringSliceVarP(&ro.TimestampServers, "timestamp-servers", "t", []string{}, "Timestamp Authority Servers to use when signing envelope")
+	cmd.Flags().BoolVar(&ro.TimestampAllowHTTP, "timestamp-allow-http", false, timestampAllowHTTPUsage)
 
 	cmd.Flags().StringVar(&ro.OutputFormat, "output-format", "text",
 		"How to report the run result. 'text' (default) prints a human-readable, "+

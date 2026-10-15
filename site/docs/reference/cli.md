@@ -402,7 +402,8 @@ By default a `run` signs with **one signer** (enforced in `cilock/cli/signer_err
 | `--hashes <list>` | (none) | `sha256` | Hash algorithms used in digests (comma-separated). |
 | `--max-attestation-bytes <size>` | (none) | `4MiB` | Largest in-toto statement CI/lock will sign, as plain bytes (`4194304`) or with a unit (`4MiB`, `512KiB`, `4MB` — binary units are 1024-based, `KB`/`MB`/`GB` are 1000-based). A statement over this is refused **before** it is signed, written or uploaded, and the error names the total, the limit and the five largest attestors with a remedy for each. Also settable via `CILOCK_MAX_ATTESTATION_BYTES` (the flag wins). `0` disables the limit and warns once on stderr. See [why 4 MiB](#why-the-attestation-size-limit-is-4-mib). |
 | `--dirhash-glob <list>` | (none) | (none) | Globs for which directories should be hashed as a single unit. |
-| `--timestamp-servers <list>` | `-t` | (none) | RFC 3161 TSA URLs (comma-separated; repeatable). |
+| `--timestamp-servers <list>` | `-t` | (none) | RFC 3161 TSA URLs (comma-separated; repeatable). Must be `https://`, except for local and private hosts. |
+| `--timestamp-allow-http` | (none) | `false` | Allow plain `http://` TSA URLs on any host, for TSAs that serve RFC 3161 over HTTP only (DigiCert: `http://timestamp.digicert.com`). The token is still verified against the request; the digest being timestamped is visible on the network. Also on `cilock sign`; `cilock verify` has `--vsa-timestamp-allow-http` for `--vsa-timestamp-servers`. |
 | `--enable-archivista` | (none) | `false` | Push the signed envelope to Archivista. |
 | `--archivista-server <url>` | (none) | `https://platform.testifysec.com/archivista` | Archivista server URL (derived from `--platform-url` if not explicitly set). |
 | `--archivista-headers <h>` | (none) | (none) | Repeatable `Authorization: ...` headers for Archivista. |

@@ -49,6 +49,7 @@ type VerifyOptions struct {
 	AdditionalSubjects         []string
 	VSAOutFilePath             string
 	VSATimestampServers        []string
+	VSATimestampAllowHTTP      bool // --vsa-timestamp-allow-http, see RunOptions.TimestampAllowHTTP
 	PolicyFulcioCertExtensions certificate.Extensions
 	PolicyCARootPaths          []string
 	PolicyCAIntermediatePaths  []string
@@ -413,6 +414,7 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 		"Write the Verification Summary Attestation (VSA) DSSE envelope to this path. Written on both pass and fail — downstream policies can still inspect a FAILED VSA. Requires signer flags for a signed DSSE; without a signer, emits the unsigned in-toto Statement JSON.")
 	cmd.Flags().StringSliceVar(&vo.VSATimestampServers, "vsa-timestamp-servers", []string{},
 		"Timestamp Authority Servers to use when signing the VSA envelope emitted via --vsa-outfile")
+	cmd.Flags().BoolVar(&vo.VSATimestampAllowHTTP, "vsa-timestamp-allow-http", false, timestampAllowHTTPUsage)
 	cmd.Flags().StringSliceVarP(&vo.AttestationFilePaths, "attestations", "a", []string{}, "Attestation files to test against the policy")
 	cmd.Flags().StringSliceVar(&vo.BundlePaths, "bundle", []string{},
 		"Attestation bundle file(s) to load envelopes from (tar.gz format produced by `cilock bundle create` or `--output-bundle`). Combines additively with --attestations and Archivista lookups.")
