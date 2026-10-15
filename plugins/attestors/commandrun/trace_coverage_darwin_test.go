@@ -62,7 +62,10 @@ func TestDarwinTraceStatesItsCoverage(t *testing.T) {
 	for _, g := range cov.Gaps {
 		kinds[g.Kind] = true
 	}
-	for _, want := range []string{GapExecSuccessUnconfirmed, GapExecDigestUnbound, GapFileReadsUnobserved} {
+	// File reads are observed by default now, so a healthy trace declares the
+	// SCOPED gap (reads seen only under the workspace, digests not consumed
+	// bytes) rather than the unobserved one.
+	for _, want := range []string{GapExecSuccessUnconfirmed, GapExecDigestUnbound, GapFileReadsScoped} {
 		if !kinds[want] {
 			t.Errorf("coverage gaps %+v missing %q", cov.Gaps, want)
 		}

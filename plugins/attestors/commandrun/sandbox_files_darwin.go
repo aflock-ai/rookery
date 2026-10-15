@@ -41,17 +41,32 @@ const (
 	maxReadCaptureAttempts = 256
 )
 
+// maxReadDigestAttempts bounds the digest-only path. It is far higher than the
+// content cap because a digest retains nothing, so the only cost is the read
+// itself, and a real build reads thousands of workspace inputs whose digests
+// are the materials this backend exists to record. A variable so a test can
+// shrink it.
+var maxReadDigestAttempts = 1 << 16
+
 type darwinReadConfig struct {
 	workdir string
+	// enabled turns on workspace file-read observation. Default when tracing:
+	// reads are recorded as paths plus a stat-bracketed sha256 digest so the
+	// build's inputs become materials without opting in.
 	enabled bool
+	// captureContent additionally retains the bytes as text (the
+	// --trace-file-content opt-in). Off by default: the digest is the material
+	// evidence, the text is only a convenience and it inflates the attestation.
+	captureContent bool
 }
 
 type darwinReadCapture struct {
-	root      *os.Root
-	workdir   string
-	proven    bool
-	remaining int64
-	attempts  int
+	root           *os.Root
+	workdir        string
+	proven         bool
+	captureContent bool
+	remaining      int64
+	attempts       int
 }
 
 func (s *sandboxSession) configureReadCapture(configs []darwinReadConfig) error {
@@ -79,7 +94,7 @@ func (s *sandboxSession) configureReadCapture(configs []darwinReadConfig) error 
 	if err != nil {
 		return fmt.Errorf("macOS read capture: open workspace: %w", err)
 	}
-	s.readCapture = &darwinReadCapture{root: root, workdir: dir, remaining: maxReadCaptureBytes}
+	s.readCapture = &darwinReadCapture{root: root, workdir: dir, captureContent: configs[0].captureContent, remaining: maxReadCaptureBytes}
 	s.profile += fileReadReportRule(dir)
 	return nil
 }
@@ -169,7 +184,82 @@ func (s *sandboxSession) captureReadEvent(ev sandboxEvent) *FileSnapshot {
 	return s.readCapture.snapshot(ev.detail)
 }
 
+// snapshot records a read as a stat-bracketed digest by default, and only
+// retains the bytes as text when --trace-file-content asked for it. The digest
+// is the material evidence; the text is the opt-in convenience.
 func (c *darwinReadCapture) snapshot(path string) *FileSnapshot {
+	if !c.captureContent {
+		return c.snapshotDigest(path)
+	}
+	return c.snapshotContent(path)
+}
+
+// snapshotDigest hashes the bytes at the reported path WITHOUT retaining them.
+// Identity is collector-open, not consumed-byte: os.Root confines all symlink
+// traversal (unlike the exec-image path, which follows symlinks), and the
+// read is bracketed by a before/after stat so a file changed under the read is
+// refused a digest rather than hashed inconsistently. A regular file of any
+// size up to maxImageBytes is digested. The 64 KiB and text limits are about
+// retaining CONTENT, which this path does not do, so a binary material (an
+// object file, an archive) gets a digest where the content path would skip it.
+func (c *darwinReadCapture) snapshotDigest(path string) *FileSnapshot {
+	result := &FileSnapshot{}
+	if !filepath.IsAbs(path) {
+		result.Status = "path-unresolved"
+		return result
+	}
+	rel, err := filepath.Rel(c.workdir, filepath.Clean(path))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		result.Status = "outside-workspace"
+		return result
+	}
+	if c.attempts >= maxReadDigestAttempts {
+		result.Status = "capture-budget-exceeded"
+		return result
+	}
+	c.attempts++
+	f, err := c.root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		result.Status = readSnapshotOpenStatus(err)
+		return result
+	}
+	defer func() { _ = f.Close() }()
+	before, err := f.Stat()
+	if err != nil {
+		result.Status = "stat-failed"
+		return result
+	}
+	if !before.Mode().IsRegular() {
+		result.Status = "not-regular"
+		return result
+	}
+	result.SizeBytes = before.Size()
+	if before.Size() > maxImageBytes {
+		result.Status = "oversize"
+		return result
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, maxImageBytes+1))
+	if err != nil {
+		result.Status = "read-failed"
+		return result
+	}
+	if n > maxImageBytes {
+		result.Status = "oversize"
+		return result
+	}
+	after, err := f.Stat()
+	if err != nil || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) || n != before.Size() {
+		result.Status = "changed-during-capture"
+		return result
+	}
+	sum := h.Sum(nil)
+	result.Digest = cryptoutil.DigestSet{{Hash: crypto.SHA256}: hex.EncodeToString(sum)}
+	result.Status = "digest-at-collector-open"
+	return result
+}
+
+func (c *darwinReadCapture) snapshotContent(path string) *FileSnapshot {
 	result := &FileSnapshot{}
 	if !filepath.IsAbs(path) {
 		result.Status = "path-unresolved"

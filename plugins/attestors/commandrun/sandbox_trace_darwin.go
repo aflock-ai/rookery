@@ -186,6 +186,10 @@ func newReportTag() (string, error) {
 // reported unavailable rather than assumed.
 var networkProbePath = "/usr/bin/nc"
 
+// runReadCanary proves the file-read report channel at session start. A
+// variable so a test can make the canary fail without a broken kernel.
+var runReadCanary = (*sandboxSession).readCanary
+
 // sandboxProfileReportsNetwork reports whether the profile THIS RUN applied
 // actually asked for network reports. Read from the profile string rather than
 // hardcoded, so the attestation's networkObserved flag cannot drift away from
@@ -716,9 +720,20 @@ func startSandboxSession(configs ...darwinReadConfig) (*sandboxSession, error) {
 	// are proven separately. See networkCanary.
 	s.networkCanary()
 	if s.readCapture != nil {
-		if err := s.readCanary(); err != nil {
-			s.shutdown()
-			return nil, err
+		if err := runReadCanary(s); err != nil {
+			if s.readCapture.captureContent {
+				// The operator explicitly asked for file content, so a channel
+				// that cannot prove it delivers file-read reports is a failure
+				// to surface, not to paper over.
+				s.shutdown()
+				return nil, err
+			}
+			// Reads are on by DEFAULT, so an unproven read channel must not fail
+			// the whole trace: keep capturing best-effort and leave
+			// FileReadsObserved false, which declares the gap rather than
+			// refusing a build whose process tree is still fully observable.
+			log.Debugf("(sandbox-trace) file-read delivery not proven; recording workspace reads best-effort, "+
+				"fileReadsObserved stays false: %v", err)
 		}
 	}
 	return s, nil

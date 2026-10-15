@@ -177,9 +177,11 @@ func deriveDarwinCoverage(dd *DarwinTraceDiagnostics, add, addCount func(string,
 	add(GapExecDigestUnbound, 0, "exec digests are read from the path when the collector opens it ("+
 		orUnstated(dd.ExecDigestBinding)+"), not from the image the kernel loaded")
 	if dd.FileReadsObserved {
-		add(GapFileReadsScoped, 0, "file reads are observed only under "+orUnstated(dd.FileContentScope))
+		add(GapFileReadsScoped, 0, "file reads are observed only under "+orUnstated(dd.FileContentScope)+
+			" (digests by default; --trace-file-content adds the retained text)")
 	} else {
-		add(GapFileReadsUnobserved, 0, "file reads were not observed (enable with --trace-file-content)")
+		add(GapFileReadsUnobserved, 0, "workspace file-read delivery was not proven, so reads are recorded "+
+			"best-effort and not claimed as complete")
 	}
 	addCount(GapFileReadsUnproven, dd.UnprovenFileReadReports, "file-read reports whose ownership could not be proven")
 	if !dd.NetworkObserved {

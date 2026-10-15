@@ -63,7 +63,14 @@ func enableTracing(c *exec.Cmd, captureFiles ...bool) {
 		c.Err = err
 		return
 	}
-	sess, err := startSandboxSession(darwinReadConfig{workdir: c.Dir, enabled: len(captureFiles) > 0 && captureFiles[0]})
+	// File reads are observed by DEFAULT when tracing, recorded as paths plus a
+	// stat-bracketed sha256 on the read event. captureFiles (the
+	// --trace-file-content opt-in) only adds the retained text on top.
+	sess, err := startSandboxSession(darwinReadConfig{
+		workdir:        c.Dir,
+		enabled:        true,
+		captureContent: len(captureFiles) > 0 && captureFiles[0],
+	})
 	if err != nil {
 		c.Err = err
 		return
@@ -1586,10 +1593,24 @@ func buildDarwinTree(in darwinTreeInput, diag *DarwinTraceDiagnostics) []Process
 		switch {
 		case ev.op == opFileRead:
 			diag.FileReadReports++
-			p.SyscallEvents = append(p.SyscallEvents, SyscallEvent{
+			sev := SyscallEvent{
 				Syscall: opFileRead, Path: ev.detail, Timestamp: ev.timestamp,
 				Outcome: execOutcomePermittedNotConfirmed, FileAtCollectorOpen: ev.fileSnapshot,
-			})
+			}
+			// The default-on read digest (stat-bracketed, os.Root-confined) is
+			// recorded ON THE EVENT as PathDigestAtCollectorOpen, the field whose
+			// name states the weaker claim: the bytes at this path WHEN THE
+			// COLLECTOR READ IT, not the bytes the tracee consumed. It is
+			// deliberately NOT written into OpenedFiles: that generic map is read
+			// as consumed-byte proof by the material inventory and by
+			// bindScriptsToTrace (which would upgrade a script read to
+			// ScriptBindingVerified), and a read of a path replaced mid-run would
+			// then be signed as a verified input it never was.
+			if ev.fileSnapshot != nil && len(ev.fileSnapshot.Digest) > 0 {
+				sev.PathDigestAtCollectorOpen = ev.fileSnapshot.Digest
+				sev.DigestSource = "collector-open-path-hash"
+			}
+			p.SyscallEvents = append(p.SyscallEvents, sev)
 		case ev.op == opFork:
 			diag.ForkReports++
 		case isNetworkOp(ev.op):
@@ -1847,10 +1868,13 @@ func recordDarwinExec(p *ProcessInfo, ev *sandboxEvent, digests map[pinID]crypto
 	// states what it binds and a policy can decide what an observation of a
 	// path is worth.
 	//
-	// SCOPE, and a verifier MUST read it this way: on this backend
-	// OpenedFiles contains exec'd images and NOTHING ELSE. The sandbox report
-	// channel is not asked for file reads here, so the absence of a path is
-	// not evidence the command did not read it.
+	// SCOPE, and a verifier MUST read it this way: on this backend OpenedFiles
+	// is EMPTY. Exec'd images are measured on their events (above), and the
+	// default-on file-read digests are measured on the read events as
+	// PathDigestAtCollectorOpen, not here: a collector-open digest in this
+	// generic map would be consumed as consumed-byte proof by the material
+	// inventory and by bindScriptsToTrace, which this channel cannot support.
+	// The absence of a path is not evidence the command did not read it.
 	//
 	// OpenedFiles is keyed by PATH, so a pid that exec'd one path twice over
 	// different bytes leaves the LAST measurement here. Every measurement

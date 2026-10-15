@@ -50,7 +50,8 @@ func TestDarwinReadSnapshotBoundaries(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	s := &sandboxSession{}
-	require.NoError(t, s.configureReadCapture([]darwinReadConfig{{enabled: true, workdir: dir}}))
+	// captureContent: this test exercises the retained-text path (--trace-file-content).
+	require.NoError(t, s.configureReadCapture([]darwinReadConfig{{enabled: true, captureContent: true, workdir: dir}}))
 	defer s.closeReadCapture()
 	c := s.readCapture
 	body := "echo synthetic\n"
@@ -79,6 +80,68 @@ func TestDarwinReadSnapshotBoundaries(t *testing.T) {
 	c.remaining = 1
 	require.Equal(t, "size-or-budget-exceeded", c.snapshot(p).Status)
 	require.Equal(t, "capture-budget-exceeded", c.snapshot(p).Status)
+}
+
+// By default (no --trace-file-content) a workspace read is recorded as a
+// stat-bracketed digest with NO retained text, and a binary file gets a
+// digest where the content path would have skipped it as non-text.
+func TestDarwinReadSnapshotDigestOnlyDefault(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	s := &sandboxSession{}
+	require.NoError(t, s.configureReadCapture([]darwinReadConfig{{enabled: true, workdir: dir}}))
+	defer s.closeReadCapture()
+	require.False(t, s.readCapture.captureContent)
+	c := s.readCapture
+
+	body := []byte("echo material\n")
+	p := filepath.Join(dir, "input.sh")
+	require.NoError(t, os.WriteFile(p, body, 0600))
+	got := c.snapshot(p)
+	require.Equal(t, "digest-at-collector-open", got.Status)
+	require.Empty(t, got.Content, "default mode must not retain text")
+	sum := sha256.Sum256(body)
+	require.Equal(t, hex.EncodeToString(sum[:]), got.Digest[cryptoutil.DigestValue{Hash: crypto.SHA256}])
+
+	// A binary object file is a material too: digest it, do not skip it.
+	bin := filepath.Join(dir, "obj.o")
+	blob := []byte{0, 1, 2, 0, 255, 7}
+	require.NoError(t, os.WriteFile(bin, blob, 0600))
+	gotBin := c.snapshot(bin)
+	require.Equal(t, "digest-at-collector-open", gotBin.Status)
+	bsum := sha256.Sum256(blob)
+	require.Equal(t, hex.EncodeToString(bsum[:]), gotBin.Digest[cryptoutil.DigestValue{Hash: crypto.SHA256}])
+
+	// Scope and open errors still hold in digest mode.
+	require.Equal(t, "outside-workspace", c.snapshot(filepath.Join(dir, "..", "elsewhere")).Status)
+	require.Equal(t, "missing-at-capture", c.snapshot(filepath.Join(dir, "absent")).Status)
+	require.Equal(t, "not-regular", c.snapshot(dir).Status)
+}
+
+// A read event whose snapshot carries a digest records it ON THE EVENT as
+// PathDigestAtCollectorOpen with a source label, and does NOT put it in
+// OpenedFiles: that generic map is consumed as consumed-byte proof by the
+// material inventory and bindScriptsToTrace, which a collector-open read
+// cannot support. One without a digest leaves the event bare, so a gap never
+// reads as a measurement.
+func TestDarwinReadDigestRecordedOnEventNotOpenedFiles(t *testing.T) {
+	t.Parallel()
+	withDigest := sandboxEvent{pid: 10, op: opFileRead, detail: "/workspace/input.h",
+		fileSnapshot: &FileSnapshot{Status: "digest-at-collector-open",
+			Digest: cryptoutil.DigestSet{{Hash: crypto.SHA256}: "abc123"}}}
+	diag := &DarwinTraceDiagnostics{}
+	procs := buildDarwinTree(darwinTreeInput{rootPid: 10, events: []sandboxEvent{withDigest}, members: map[int]bool{10: true}}, diag)
+	require.Len(t, procs, 1)
+	require.Empty(t, procs[0].OpenedFiles, "a collector-open read digest must not enter the consumed-byte materials map")
+	require.Equal(t, "abc123", procs[0].SyscallEvents[0].PathDigestAtCollectorOpen[cryptoutil.DigestValue{Hash: crypto.SHA256}])
+	require.Equal(t, "collector-open-path-hash", procs[0].SyscallEvents[0].DigestSource)
+
+	noDigest := sandboxEvent{pid: 10, op: opFileRead, detail: "/workspace/x",
+		fileSnapshot: &FileSnapshot{Status: "changed-during-capture"}}
+	diag2 := &DarwinTraceDiagnostics{}
+	procs2 := buildDarwinTree(darwinTreeInput{rootPid: 10, events: []sandboxEvent{noDigest}, members: map[int]bool{10: true}}, diag2)
+	require.Empty(t, procs2[0].OpenedFiles)
+	require.Nil(t, procs2[0].SyscallEvents[0].PathDigestAtCollectorOpen)
 }
 
 func TestDarwinFileReadDoesNotBecomeExecOrVerifiedInput(t *testing.T) {
@@ -182,7 +245,12 @@ func TestDarwinReadCaptureLiveReplacementNeverClaimsConsumedBytes(t *testing.T) 
 			if ev.Syscall == opFileRead && ev.Path == target {
 				seen = true
 				require.Equal(t, execOutcomePermittedNotConfirmed, ev.Outcome)
-				require.Empty(t, ev.PathDigestAtCollectorOpen)
+				// A read digest MAY be recorded (it becomes a material), but it
+				// is collector-open, never a consumed-byte claim: the source is
+				// labelled as such and the snapshot is never marked verified.
+				if len(ev.PathDigestAtCollectorOpen) > 0 {
+					require.NotEmpty(t, ev.DigestSource, "a read digest must carry a source label, never an unlabelled claim")
+				}
 				if ev.FileAtCollectorOpen != nil {
 					require.NotEqual(t, "verified", ev.FileAtCollectorOpen.Status)
 				}
