@@ -22,6 +22,7 @@ import (
 	"encoding/asn1"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/assurance"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,7 +35,7 @@ func leafWith(values ...string) *x509.Certificate {
 		} else {
 			der, _ = asn1.MarshalWithParams(v, "utf8")
 		}
-		cert.Extensions = append(cert.Extensions, pkix.Extension{Id: oidAuthenticatorAssuranceLevel, Value: der})
+		cert.Extensions = append(cert.Extensions, pkix.Extension{Id: assurance.OID, Value: der})
 	}
 	return cert
 }
@@ -56,7 +57,7 @@ func TestMinAssuranceRejectsNonUTF8StringTags(t *testing.T) {
 	for _, params := range []string{"printable", "ia5"} {
 		der, err := asn1.MarshalWithParams("aal3", params)
 		require.NoError(t, err)
-		cert := &x509.Certificate{Extensions: []pkix.Extension{{Id: oidAuthenticatorAssuranceLevel, Value: der}}}
+		cert := &x509.Certificate{Extensions: []pkix.Extension{{Id: assurance.OID, Value: der}}}
 		require.Equal(t, 0, leafAssuranceRank(cert), params)
 		require.Error(t, checkMinAssurance("aal2", cert), params)
 	}

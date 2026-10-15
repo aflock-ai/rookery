@@ -16,9 +16,9 @@ package policy
 
 import (
 	"crypto/x509"
-	"encoding/asn1"
 	"fmt"
-	"unicode/utf8"
+
+	"github.com/aflock-ai/rookery/attestation/assurance"
 )
 
 // Signer assurance, modeled in formal/cilock-policy (Trust.lean meetsMin,
@@ -29,42 +29,17 @@ import (
 // "a person, at AAL2" needs the same reading, or an agent's leaf (which has no such
 // extension) and a person's are indistinguishable to the functionary.
 
-var oidAuthenticatorAssuranceLevel = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 100}
-
-var assuranceLevels = map[string]int{
-	"urn:testifysec:params:acr:nist-800-63b:aal1": 1,
-	"urn:testifysec:params:acr:nist-800-63b:aal2": 2,
-	"urn:testifysec:params:acr:nist-800-63b:aal3": 3,
-	"aal1": 1, "aal2": 2, "aal3": 3,
-}
-
 var minAssuranceRanks = map[string]int{"aal1": 1, "aal2": 2, "aal3": 3}
 
 // leafAssuranceRank is the leaf's level as a rank, or 0 when the extension is
 // absent, repeated, not a UTF8String, or an unknown value (leafRank in the model).
+// The reading is assurance.Level, the one parser every reader shares (#12619).
 func leafAssuranceRank(cert *x509.Certificate) int {
-	rank, seen := 0, 0
-	for _, ext := range cert.Extensions {
-		if !ext.Id.Equal(oidAuthenticatorAssuranceLevel) {
-			continue
-		}
-		seen++
-		// Decode as a raw value and check the tag: asn1 decodes any universal
-		// string type (PrintableString, IA5String, ...) into a Go string even
-		// with the "utf8" param, and only a UTF8String counts.
-		var raw asn1.RawValue
-		rest, err := asn1.Unmarshal(ext.Value, &raw)
-		if err != nil || len(rest) != 0 || raw.Class != asn1.ClassUniversal ||
-			raw.Tag != asn1.TagUTF8String || raw.IsCompound || !utf8.Valid(raw.Bytes) {
-			rank = 0
-			continue
-		}
-		rank = assuranceLevels[string(raw.Bytes)]
-	}
-	if seen != 1 {
+	level, err := assurance.Level(cert.Extensions)
+	if err != nil {
 		return 0
 	}
-	return rank
+	return minAssuranceRanks[level]
 }
 
 // checkMinAssurance enforces CertConstraint.MinAssuranceLevel (meetsMin in the model).

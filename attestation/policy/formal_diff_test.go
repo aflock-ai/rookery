@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/assurance"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/source"
@@ -878,7 +879,7 @@ func TestFormalDifferentialAssurance(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cert.Extensions = append(cert.Extensions, pkix.Extension{Id: oidAuthenticatorAssuranceLevel, Value: der})
+			cert.Extensions = append(cert.Extensions, pkix.Extension{Id: assurance.OID, Value: der})
 		}
 		got := checkMinAssurance(c.Min, cert) == nil
 		if got {

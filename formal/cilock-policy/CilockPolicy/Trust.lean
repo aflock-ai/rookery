@@ -128,8 +128,8 @@ def extOk (c : Cert) (fc : String × String) : Bool :=
 
 /-- The level an assurance-extension value names: the URNs the platform mints
     and the legacy bare form, exact match only (case and spelling variants
-    name nothing).
-    -- cite: attestation/policy/assurance.go:34-41 sha256:a237b22da881f2c323e396f58b1cb2d95746c5916a38dba1efb60113108d9826
+    name nothing). The table lives in the shared parser (#12619).
+    -- cite: attestation/assurance/assurance.go:34-48 sha256:eb066393d3f549b6e50f4ccf2b88c6434ef76c8e20cd286dfa09d13223e88c5e
     -/
 def aalRank : String → Nat
   | "urn:testifysec:params:acr:nist-800-63b:aal1" => 1
@@ -148,8 +148,10 @@ def minRank : String → Nat
   | _ => 0
 
 /-- leafAssuranceRank: exactly one occurrence, of a known value; otherwise 0
-    (no level).
-    -- cite: attestation/policy/assurance.go:43-68 sha256:13d9eac329891fbc324e54e1920ecf0ba7b39b6c0ab3cac8c658270c14b60bc1
+    (no level). The policy engine maps assurance.Level's error to 0; Level
+    refuses a repeat, a non-UTF8String, an empty value and an unknown one.
+    -- cite: attestation/policy/assurance.go:32-43 sha256:3ed5f9897dfe58a04ba5da4bc6e651bbe00612d28e2ee2748243ec980b2fe10a
+    -- cite: attestation/assurance/assurance.go:64-100 sha256:e790c6d3329c0f46ad2febed27555411feb7e10765f220e432673f0ac9f16e0b
     -/
 def leafRank : List String → Nat
   | [v] => aalRank v
