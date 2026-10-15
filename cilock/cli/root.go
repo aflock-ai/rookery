@@ -196,7 +196,7 @@ func preRoot(cmd *cobra.Command, ro *options.RootOptions, logger *logrusLogger, 
 		log.Debugf("keyguard: process hardened (dumpable=%v yama=%d)", st.Dumpable, st.YamaPtraceScope)
 	}
 
-	if err := logger.SetLevel(ro.LogLevel); err != nil {
+	if err := logger.SetLevel(effectiveLogLevel(cmd, ro.LogLevel)); err != nil {
 		return fmt.Errorf("invalid log level: %w", err)
 	}
 
@@ -224,6 +224,25 @@ func preRoot(cmd *cobra.Command, ro *options.RootOptions, logger *logrusLogger, 
 	}
 
 	return nil
+}
+
+// effectiveLogLevel lowers the default log level for a command whose run
+// summary is short or none (#12581): the per-stage progress lines are most of
+// what those modes exist to quiet. An explicit --log-level always wins, and an
+// invalid --summary is left to the command's own PreRunE to refuse.
+func effectiveLogLevel(cmd *cobra.Command, level string) string {
+	if cmd.Root().PersistentFlags().Changed("log-level") {
+		return level
+	}
+	f := cmd.Flags().Lookup(options.SummaryFlag)
+	if f == nil {
+		return level
+	}
+	mode, err := options.ResolveSummaryMode(f.Value.String(), f.Changed, os.Getenv)
+	if err != nil {
+		return level
+	}
+	return mode.DefaultLogLevel(level)
 }
 
 func postRoot(ro *options.RootOptions, logger *logrusLogger, cpuProfileFile *os.File) {

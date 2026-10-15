@@ -1122,7 +1122,10 @@ func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFl
 	// assessment of the producer and build platform; ALPS levels require an
 	// independent verifier of identity and boundary evidence. This local producer
 	// summary records observations and leaves both levels unassigned.
-	runFailed := storageErr != nil || classifyAttestorRunError(runErr) != nil ||
+	// Classify once: classifyAttestorRunError logs the soft and fatal legs, so
+	// a second call printed every "Warnings:" block twice.
+	attestorErr := classifyAttestorRunError(runErr)
+	runFailed := storageErr != nil || attestorErr != nil ||
 		(summary.WrappedCommand != nil && summary.WrappedCommand.ExitCode != 0)
 	summary.ComputeStandardsAssessment(runFailed)
 	// The ceiling and next steps: what this run's observed shape could support
@@ -1134,7 +1137,6 @@ func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFl
 	// summary so a CI job can consume it. nil when nothing declared an
 	// expectation — an empty report would falsely read as "capture verified".
 	summary.Capture = captureReport
-	summary.WriteHuman(os.Stderr)
 	// Non-upload warning: when a platform is configured (--platform-url set)
 	// and signing succeeded but Archivista upload was never enabled, the signed
 	// attestation lives only on the operator's disk — it was NOT stored on the
@@ -1142,14 +1144,16 @@ func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFl
 	// a silent surprise for a first-run operator who passed --platform-url
 	// expecting end-to-end platform integration. Call it out with the one flag
 	// that fixes it.
+	//
+	// Upload is auto-enabled whenever a platform identity is present, so this
+	// fires only when there is no usable identity (e.g. a local-key run with no
+	// `cilock login`) or upload was explicitly disabled — don't prescribe a flag
+	// that may not be the fix.
+	notUploaded := ""
 	if shouldWarnNotUploaded(ro.PlatformURL, ro.ArchivistaOptions.Enable, runFailed, ro.OutputJSON()) {
-		// Upload is auto-enabled whenever a platform identity is present, so this
-		// fires only when there is no usable identity (e.g. a local-key run with no
-		// `cilock login`) or upload was explicitly disabled — don't prescribe a flag
-		// that may not be the fix.
-		fmt.Fprintln(os.Stderr, "warning: signed locally; not uploaded to the platform. To store attestations there, "+
-			notUploadedHint(os.Getenv, ro.PlatformURL))
+		notUploaded = notUploadedHint(os.Getenv, ro.PlatformURL)
 	}
+	writeRunReport(os.Stderr, ro.SummaryMode, summary, runFailed, notUploaded)
 	if ro.OutputJSON() {
 		if err := summary.WriteJSON(os.Stdout); err != nil {
 			// Don't mask a successful run on a summary-marshal error, but make
@@ -1163,7 +1167,27 @@ func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFl
 	// SBOM file, etc.) are demoted to warnings and the process exits 0;
 	// only contract violations (signer failure, tracing unsupported,
 	// command exit, etc.) propagate to exit 1. See finding #221.
-	return errors.Join(storageErr, classifyAttestorRunError(runErr))
+	return errors.Join(storageErr, attestorErr)
+}
+
+// writeRunReport prints the human run report in the --summary mode (#12581).
+// It shapes only this report on stderr: the short line carries the
+// not-uploaded remedy itself, and none stays silent unless the run failed.
+// An unresolved mode (a caller that bypassed PreRunE) prints the full report.
+func writeRunReport(w io.Writer, mode options.SummaryMode, summary *options.RunSummary, runFailed bool, notUploaded string) {
+	switch mode {
+	case options.SummaryShort:
+		summary.WriteShort(w, runFailed, notUploaded)
+	case options.SummaryNone:
+		if runFailed {
+			summary.WriteShort(w, runFailed, "")
+		}
+	default:
+		summary.WriteHuman(w)
+		if notUploaded != "" {
+			_, _ = fmt.Fprintln(w, "warning: signed locally; not uploaded to the platform. To store attestations there, "+notUploaded)
+		}
+	}
 }
 
 // inventoryCompanionKinds are the fileinventory kinds a compact run may write
@@ -1354,7 +1378,9 @@ func persistRunResults(ctx context.Context, ro *options.RunOptions, results []wo
 			return err
 		}
 		ro.OutFilePath = filepath.Join(runDir, "attestation.json")
-		fmt.Fprintf(os.Stderr, "cilock evidence directory: %q\n", runDir)
+		if ro.SummaryMode != options.SummaryShort && ro.SummaryMode != options.SummaryNone {
+			fmt.Fprintf(os.Stderr, "cilock evidence directory: %q\n", runDir)
+		}
 	}
 
 	paths := make([]string, len(results))

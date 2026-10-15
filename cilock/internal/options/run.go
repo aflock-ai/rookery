@@ -478,6 +478,11 @@ type RunOptions struct {
 	// cilock gets a clean tool-result instead of grepping logr text.
 	OutputFormat string
 
+	// Summary is the raw --summary value; SummaryMode is what it resolved to
+	// (flag, then CILOCK_SUMMARY, then the CI-aware default) in PreRunE.
+	Summary     string
+	SummaryMode SummaryMode
+
 	// NoProductBinding opts a platform-authenticated run out of the fail-closed
 	// product-binding gate, so a legitimate authenticated-but-no-product run (an
 	// org-level attestation not tied to a product) can proceed. Fail-closed by
@@ -1375,6 +1380,7 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 			"subjects, attestors:[{name,status}], wrapped_command:{exit_code}, ...} to "+
 			"stdout — logr and the human summary stay on stderr, and the wrapped command's "+
 			"own output is redirected to stderr so stdout carries ONLY the JSON object.")
+	cmd.Flags().StringVar(&ro.Summary, SummaryFlag, "", SummaryFlagUsage)
 	var jsonShorthand bool
 	cmd.Flags().BoolVar(&jsonShorthand, "json", false, "Shorthand for --output-format json (structured run result on stdout).")
 	// Resolve --json into OutputFormat at parse time. PreRunE composes with
@@ -1388,6 +1394,11 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 		if jsonShorthand && !c.Flags().Changed("output-format") {
 			ro.OutputFormat = "json"
 		}
+		mode, err := ResolveSummaryMode(ro.Summary, c.Flags().Changed(SummaryFlag), os.Getenv)
+		if err != nil {
+			return err
+		}
+		ro.SummaryMode = mode
 		if prev != nil {
 			return prev(c, args)
 		}
