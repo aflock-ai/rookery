@@ -25,6 +25,9 @@ Fields on `VerificationSummary`:
 - `policy` — `ResourceDescriptor` (`uri`, `digest`) referencing the policy that was evaluated.
 - `inputAttestations[]` — `ResourceDescriptor` entries (`uri`, `digest`) for each attestation considered.
 - `verificationResult` — `"PASSED"` or `"FAILED"` (the only two values defined in the package).
+- `stepResults[]`: the per-step extension that `cilock verify` writes (`step`, `passed[]`, `rejected[]`), decoded when present.
+
+The decoder has no `resourceUri` or `verifiedLevels` field, so those two SLSA VSA v1 fields, which `cilock verify` emits, are dropped on decode and a policy cannot read them through this attestor.
 
 `ResourceDescriptor` shape: `{ uri string, digest cryptoutil.DigestSet }`.
 
@@ -60,6 +63,7 @@ None. The attestor has no flag surface; it is selected by predicate-type lookup,
 - **Verify-only.** `RunType` is `attestation.VerifyRunType`. The factory is not selectable inside `cilock run` and `Attest()` is a no-op — it never produces an attestation by itself.
 - **Decoder, not emitter.** To emit a VSA from a verify run, use [`policyverify`](./policyverify.mdx). The `vsa` package exists so external VSAs can flow into downstream policies as typed input.
 - **PredicateType is the only routing key.** Registration uses the SLSA VSA v1 URI; bare-predicate DSSEs with any other type will not be routed to this factory.
+- **It shares that URI with `policyverify`.** Both register `https://slsa.dev/verification_summary/v1`, and the type lookup keeps one entry per URI: the attestor registered last wins (`attestation/factory.go`, `RegisterAttestation`). The default binary has no `vsa`, so there the lookup always returns `policyverify`. In a builder binary that adds `vsa`, which decoder you get depends on package init order.
 - **Field names match the SLSA spec, not the wrapper.** Custom `MarshalJSON`/`UnmarshalJSON` flatten the embedded `Predicate` field out of the JSON, so policies should reference `verifier`, `verificationResult`, etc. directly — not `predicate.verifier`.
 
 ## CLI example

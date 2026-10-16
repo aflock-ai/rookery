@@ -19,16 +19,18 @@ Emits a SLSA Verification Summary Attestation (VSA) recording the outcome of a `
 
 The attestor embeds `slsa.VerificationSummary` and serializes per the SLSA VSA v1 spec:
 
-- `verifier.id` — hard-coded to `"aflock"`. Identifies who produced the VSA.
-- `timeVerified` — wall-clock timestamp captured when `Attest` finishes verification.
-- `policy.uri` — set to the policy predicate type constant (`policy.PolicyPredicate`); the policy's content identity is in `policy.digest`.
-- `policy.digest` — digest set computed from the policy DSSE envelope payload (the canonical policy bytes that were signature-verified).
-- `inputAttestations[]` — for every policy step, each passing collection's `Reference` URI plus a computed digest. When verification *fails*, rejected collections are also included so downstream consumers can see what was considered.
-- `verificationResult` — `"PASSED"` or `"FAILED"`, derived from the policy engine's `accepted` return value.
+- `verifier.id`: the fixed URI `https://aflock.ai/cilock/verify/policy@v1`. It names the kind of verifier, not who ran it.
+- `timeVerified`: wall-clock timestamp captured when `Attest` finishes verification.
+- `resourceUri`: the verified artifact: the first subject's `sha256:<hex>`, or its first digest by name when it has no sha256. Empty when verify ran with no artifact subject.
+- `policy.uri`: the policy's payload type: `https://aflock.ai/policy/v0.1` for a v0.1 or legacy witness policy, `https://aflock.ai/policy/v0.2` for a v0.2 policy. The policy's content identity is in `policy.digest`.
+- `policy.digest`: digest set computed from the policy DSSE envelope payload (the canonical policy bytes that were signature-verified).
+- `inputAttestations[]`: for every policy step, each passing collection's `Reference` URI plus a computed digest. When verification *fails*, rejected collections are also included so downstream consumers can see what was considered.
+- `verificationResult`: `"PASSED"` or `"FAILED"`, derived from the policy engine's `accepted` return value.
+- `verifiedLevels`: `["SLSA_BUILD_LEVEL_UNEVALUATED"]` on a pass, since a policy check assesses no SLSA level, and `["FAILED"]` on a failure.
 
-Additional fields outside the SLSA predicate:
+One field outside the SLSA predicate, written by `cilock verify`:
 
-- `denyReasons[]` — per-collection rejection records (`reference`, `collection_name`, `message`).
+- `stepResults[]`: one entry per policy step, sorted by step name: `step`, `passed[]` (collection references) and `rejected[]` (`reference`, `collection`, `reason`, plus `denies[]` with the Rego deny messages when the rejection was a policy denial). Read deny messages here.
 
 Subjects emitted by the attestor (via the `Subjecter` interface):
 
@@ -47,17 +49,21 @@ None. The attestor is configured programmatically by `cilock verify` via setter 
 
 ```json
 {
-  "verifier": { "id": "aflock" },
+  "verifier": { "id": "https://aflock.ai/cilock/verify/policy@v1" },
   "timeVerified": "2026-05-21T12:34:56Z",
+  "resourceUri": "sha256:...",
   "policy": {
-    "uri": "https://witness.dev/attestations/policy/v0.1",
+    "uri": "https://aflock.ai/policy/v0.1",
     "digest": { "sha256": "..." }
   },
   "inputAttestations": [
     { "uri": "...", "digest": { "sha256": "..." } }
   ],
   "verificationResult": "PASSED",
-  "denyReasons": []
+  "verifiedLevels": ["SLSA_BUILD_LEVEL_UNEVALUATED"],
+  "stepResults": [
+    { "step": "build", "passed": ["..."], "rejected": [] }
+  ]
 }
 ```
 
@@ -65,7 +71,7 @@ None. The attestor is configured programmatically by `cilock verify` via setter 
 
 - **Verify-type only.** `RunType` is `attestation.VerifyRunType`, so this attestor cannot be selected inside `cilock run`. It is wired in automatically by `cilock verify`.
 - **Policy identity, not policy contents.** The VSA records the policy envelope digest plus the predicate-type URI in `policy.uri` — it does not embed the policy body. Consumers must dereference the digest against their policy store.
-- **Verifier ID is fixed.** The `verifier.id` is hard-coded to `"aflock"`; it does not reflect the signing identity or hostname of the verifier.
+- **Verifier ID is fixed.** The `verifier.id` is always `https://aflock.ai/cilock/verify/policy@v1`; it does not reflect the signing identity or hostname of the verifier. The envelope's signature says who verified.
 - **Rejected attestations only listed on failure.** When `verificationResult == "PASSED"`, `inputAttestations` contains only the passing collections that satisfied each step.
 - **Policy signature is verified first.** If the policy envelope signature fails to verify, `Attest` returns an error before any VSA is produced — no failed VSA is emitted for signature-level failures.
 

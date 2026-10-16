@@ -51,7 +51,7 @@ Each option is a `cilock run` flag (listed under `cilock run --help-advanced`) a
 
 | Flag | Option | Required | Purpose |
 |---|---|---|---|
-| `--attestor-structured-data-data-file` | `WithDataFile(path)` | No | Product path to attest over. It must be a product of this run. If unset, the first product with a JSON MIME type wins. |
+| `--attestor-structured-data-data-file` | `WithDataFile(path)` | No | Product path to attest over. It must be a product of this run. If unset, one product with a JSON MIME type is picked, and with several of them which one is not defined. |
 | `--attestor-structured-data-subject-query` | `WithSubjectQuery(jsonpath)` | **Yes** | RFC 9535 JSONPath expression selecting subject identity values. `Attest` errors if empty. |
 | `--attestor-structured-data-subject-prefix` | `WithSubjectPrefix(prefix)` | No | String prepended to each subject key. |
 | `--attestor-structured-data-data-type` | `WithDataType(label)` | No | Free-form label written into `dataType`. |
@@ -59,26 +59,32 @@ Each option is a `cilock run` flag (listed under `cilock run --help-advanced`) a
 
 ## Output shape
 
+The fields sit under a top-level `predicate` object:
+
 ```json
 {
-  "dataType": "kratos.identities.v1",
-  "collectedAt": "2026-05-21T14:02:11Z",
-  "subjectQuery": "$.identities[*].id",
-  "subjectPrefix": "kratos:identity:",
-  "subjectCount": 3,
-  "dataDigest": "9f2c…",
-  "subjectDigests": {
-    "kratos:identity:abc-123": "ba78…",
-    "kratos:identity:def-456": "1d44…"
-  },
-  "sourceFile": "kratos-identities.json",
-  "sourceDigest": { "sha256": "…" }
+  "predicate": {
+    "dataType": "kratos.identities.v1",
+    "collectedAt": "2026-05-21T14:02:11Z",
+    "subjectQuery": "$.identities[*].id",
+    "subjectPrefix": "kratos:identity:",
+    "subjectCount": 3,
+    "dataDigest": "9f2c…",
+    "subjectDigests": {
+      "kratos:identity:abc-123": "ba78…",
+      "kratos:identity:def-456": "1d44…"
+    },
+    "sourceFile": "kratos-identities.json",
+    "sourceDigest": { "sha256": "…" }
+  }
 }
 ```
 
+A Rego rule reads them as `input.predicate.dataDigest`, `input.predicate.subjectDigests`, and so on.
+
 ## Gotchas
 
-- **Products only.** `resolveDataFile` looks only at this run's products: an explicit data file that is not one is refused, and without one the first JSON product is used. With several JSON products, name the one you mean.
+- **Products only.** `resolveDataFile` looks only at this run's products: an explicit data file that is not one is refused. Without one, the attestor ranges over the product map, whose order Go randomizes, and takes the first JSON product it meets. With several JSON products, name the one you mean.
 - **JSON only.** `resolveDataFile` matches products by `strings.Contains(p.MimeType, "json")`. YAML, XML, and plain-text products are not picked up — pre-convert to JSON in the recipe.
 - **Subject identity is the path's *value*, not the path.** Subjects are keyed `subjectPrefix + stringifyIdentity(value)` with `digest = sha256(identity-string)`. This matches the convention shared with `prowler`, `aws-config`, `asff`, and `steampipe` so cross-attestation graph joins work.
 - **Only scalar matches become subjects.** Strings, JSON numbers (whole numbers render as integers, never scientific notation), and booleans (`"true"`/`"false"`) are kept. Maps, arrays, and nulls are logged at debug and dropped.

@@ -18,7 +18,7 @@ Attaches HTTP(S) flow data captured by a mitmproxy sidecar — request/response 
 
 The attestor reads JSON Lines from `/flows/out.jsonl` (a bind mount from the host sinkhole/flows directory written by a mitmproxy addon sidecar) and emits a predicate with these fields:
 
-- `scanId` — value of the `PIPW_SCAN_ID` env var; flows are filtered to this id so concurrent scans sharing one sidecar stay attributable.
+- `scanId` — value of the `PIPW_SCAN_ID` env var. When it is set, flows are filtered to this id so concurrent scans sharing one sidecar stay attributable; when it is unset, every flow in the file is kept.
 - `packageName`, `packageVersion` — from `PIPW_PACKAGE_NAME` / `PIPW_PACKAGE_VERSION`; used to emit a `pip://NAME@VERSION` subject byte-identical to `pip-install`'s for subject-digest joins in Archivista.
 - `summary` — aggregate counters: `totalFlows`, `uniqueHosts`, `uniqueSnis`, `schemeCounts`, `statusCounts`, `totalBytesOut`, `totalBytesIn`, `flowsPath`, `flowsFileSha256` (sha256 of the raw `out.jsonl`).
 - `flows[]` — each entry has `scanId`, `timestamp`, `event` (`"http"` or `"tls_clienthello"`), `sni`, `alpnProtocols`, `method`, `scheme`, `host`, `port`, `path`, `httpVersion`, `requestHeaders`, `requestBody`, `responseStatus`, `responseReason`, `responseHeaders`, `responseBody`.
@@ -83,7 +83,7 @@ None. Behavior is driven by environment variables: `PIPW_SCAN_ID`, `PIPW_PACKAGE
 
 - Requires a cooperating mitmproxy sidecar addon writing JSONL to `/flows/out.jsonl`. Without that sidecar (and the `pipw_sinkhole` Docker network routing traffic through it), the attestation will simply be empty.
 - The scanner buffer is sized to 32 MB per line so large captured bodies (the addon caps body size at 4 MB but base64 + JSON envelope can push a single entry past 8 MB on disk) don't trip a `bufio.Scanner` "token too long" error.
-- Lines that fail to parse, or whose `scan_id` does not match the current `PIPW_SCAN_ID`, are silently skipped — concurrent scans sharing one sidecar do not cross-contaminate.
+- Lines that fail to parse are silently skipped. With `PIPW_SCAN_ID` set, so are lines whose `scan_id` does not match it, which keeps concurrent scans sharing one sidecar apart. Without it, nothing is filtered, so set it whenever a sidecar is shared.
 - The `pip://NAME@VERSION` subject is intentionally byte-identical to the one `pip-install` emits (digest of `"NAME==VERSION"`). Changing either side breaks the Archivista subject-digest join.
 
 ## CLI example

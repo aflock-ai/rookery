@@ -66,7 +66,7 @@ The `test-results/v0.1` predicate:
 | `reportFile` | string | product path of the report |
 | `reportDigest` | digest set | the report file's digest |
 
-Subjects: `test-suite:<name>` for each top-level suite and `test-failure:<fqName>` for each failed case, both as SHA-256 of the identifier string.
+Subjects: `test-suite:<name>` for each top-level suite and `test-failure:<fqName>` for each failed case in `failedTests`, both as SHA-256 of the identifier string. Failure subjects come from the capped list, so a run with more than 50 failures has subjects for the first 50 only.
 
 ## Rego input shape
 

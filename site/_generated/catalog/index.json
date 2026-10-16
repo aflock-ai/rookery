@@ -1670,7 +1670,7 @@
         "sbom-generate"
       ],
       "primaryCategory": "sbom-generate",
-      "description": "The cilock sbom attestor picks up SPDX-JSON or CycloneDX-JSON files from the product set, stores each document byte-preservingly, and signs it into in-toto evidence under the SBOM's native predicate type.",
+      "description": "The cilock sbom attestor picks up SPDX-JSON or CycloneDX-JSON files from the product set, stores each document with one added format field, and signs it into in-toto evidence under the SBOM's native predicate type.",
       "emitsFormats": [],
       "predicateType": "https://spdx.dev/Document",
       "runType": "postproduct",

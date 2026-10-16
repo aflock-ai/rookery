@@ -73,10 +73,10 @@ With no flags, selection is implicit: the first product that decodes into a vali
 
 ## Gotchas
 
-- **Detection is unmarshal-probing, not MIME-based.** The attestor calls `json.Unmarshal` against every product in turn and picks the first that parses into `openvex.VEX`. There is no content-type check, file-extension filter, or `@context` validation — any JSON whose top-level shape happens to fit (e.g. a document with a `statements` array) will be accepted. Keep VEX files distinct in the product set.
-- **`Attest` returns `no VEX file found` if no product decodes.** Add the VEX file to the step's products (e.g. via the `product` attestor's path config) or the step will fail.
+- **Detection is content-based, not MIME-based.** The attestor tries every product in sorted path order, decodes it, and keeps the first one that passes OpenVEX validation, `@context` included. There is no content-type check or file-extension filter. If a step produces two valid VEX documents, the one whose path sorts first wins.
+- **`Attest` fails when no product is a valid VEX document.** It returns `no valid VEX file found: <path>: <reason>` when a candidate decoded but failed validation, naming the last such file and why. Add the VEX file to the step's products or the step will fail.
 - **Digest mismatches are skipped, not fatal.** If `CalculateDigestSetFromFile` disagrees with the recorded product digest, the file is logged at debug and skipped — no error is surfaced unless every candidate fails.
-- **Inlined types, not the upstream library.** Documents are decoded against the rookery-internal `openvex` package, which is byte-compatible with OpenVEX 0.2.0 but does not call upstream `Validate` / `Matches`. Schema drift in newer OpenVEX versions will silently lose unknown fields.
+- **Inlined types, not the upstream library.** Documents are decoded against the rookery-internal `openvex` package, which is byte-compatible with OpenVEX 0.2.0 and carries its own `Validate` in place of the upstream library's. Schema drift in newer OpenVEX versions will silently lose unknown fields.
 - **Timestamps re-serialize to RFC3339 UTC.** `VEX.MarshalJSON` strips sub-second precision and forces UTC. Round-tripping a document through the attestor produces a canonical form, not a byte-identical copy of the input.
 
 ## CLI example
