@@ -31,3 +31,7 @@ in response is not edited.
   policy for a Go test step from `cilock policy guide`, then `cilock policy
   prove` shows a passing run is admitted and a failing run, a faked command
   and an empty test suite are refused.
+- **[Triage scanner findings with signed VEX](./vex-triage.mdx)**: Claude
+  checks that none of a module's govulncheck findings reach the code, signs an
+  OpenVEX statement for each with `cilock attest vex`, and shows the policy
+  refusing the release when one statement is missing.
