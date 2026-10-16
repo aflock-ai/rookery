@@ -22,6 +22,8 @@ package archivista
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -128,6 +130,27 @@ func WithHTTPClient(hc *http.Client) Option {
 		if hc != nil {
 			c.client = hc
 		}
+	}
+}
+
+// WithRootCAs verifies the server's certificate against pool instead of the
+// system roots, for a server on a private CA (an appliance uploading to its own
+// Archivista). Verification stays on; a nil pool changes nothing. The client is
+// copied, so its timeout and redirect policy survive and a client handed in
+// through WithHTTPClient is never mutated.
+func WithRootCAs(pool *x509.CertPool) Option {
+	return func(c *Client) {
+		if pool == nil {
+			return
+		}
+		t := &http.Transport{Proxy: http.ProxyFromEnvironment}
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+			t = dt.Clone()
+		}
+		t.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+		hc := *c.client
+		hc.Transport = t
+		c.client = &hc
 	}
 }
 
