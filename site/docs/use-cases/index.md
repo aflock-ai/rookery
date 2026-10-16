@@ -35,3 +35,7 @@ in response is not edited.
   checks that none of a module's govulncheck findings reach the code, signs an
   OpenVEX statement for each with `cilock attest vex`, and shows the policy
   refusing the release when one statement is missing.
+- **[Ship the binary you built and tested](./ship-what-you-built.mdx)**: Claude
+  records a Go build and its tests, chains them with `artifactsFrom` in a signed
+  policy, and shows a swapped binary and a source edit between build and test
+  are both refused.
