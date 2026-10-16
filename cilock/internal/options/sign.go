@@ -138,6 +138,17 @@ func (so *SignOptions) ResolvePlatformDefaults(cmd *cobra.Command) {
 	}
 }
 
+// agentMayBeEnrolled reports an active, pending or expired agent for
+// platformURL, or an agent store that cannot be read.
+func agentMayBeEnrolled(platformURL string) bool {
+	active, err := auth.LookupAgent(platformURL)
+	if err != nil || active != nil {
+		return true
+	}
+	pending, err := auth.LookupPendingAgent(platformURL)
+	return err != nil || pending != nil
+}
+
 // applyKeylessPlatformSigner selects the platform's keyless fulcio signer from an
 // ambient/stored login, unless an explicit non-fulcio signer (--signer-file-key-path
 // / KMS / SPIFFE / vault) was chosen — that wins over ambient/stored login. Early
@@ -156,6 +167,13 @@ func (so *SignOptions) ResolvePlatformDefaults(cmd *cobra.Command) {
 // site appears in neither category.
 func (so *SignOptions) applyKeylessPlatformSigner(cmd *cobra.Command, pc platformconfig.PlatformConfig) {
 	if localSignerReplacesKeyless(cmd) {
+		return
+	}
+	// An agent enrolled for this platform (or an unreadable agent store) means
+	// the human stores are not this machine's signing identity (#12941).
+	// cli/sign.go refuses before reaching here; this keeps the exchange below
+	// from ever running for any other caller. No token, so no keyless signer.
+	if agentMayBeEnrolled(so.PlatformURL) {
 		return
 	}
 

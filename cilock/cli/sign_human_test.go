@@ -85,7 +85,7 @@ func TestSignHumanSelectsThePlatformBrowserFlow(t *testing.T) {
 	assert.Empty(t, cmd.Flags().Lookup("signer-fulcio-token").Value.String(), "the human flow never takes a stored token")
 	assert.Equal(t, []string{signHumanPlatform + "/api/v1/timestamp"}, so.TimestampServers,
 		"the certificate is short-lived; the signature needs the platform TSA to verify later")
-	assert.NoError(t, refuseAgentPolicySigning(cmd, *so, []byte(`{"expires":"2030-01-01T00:00:00Z","steps":{}}`)))
+	assert.NoError(t, refuseAgentStoredSessionSigning(cmd, *so, []byte(`{"expires":"2030-01-01T00:00:00Z","steps":{}}`)))
 }
 
 func TestSignHumanRefusesAConflictingSigner(t *testing.T) {

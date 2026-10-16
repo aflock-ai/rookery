@@ -131,7 +131,7 @@ func (p *prover) record(step, kind string, attestors []string, traced bool, argv
 // signScratch writes the scratch copy of the draft, whose functionaries name
 // the throwaway key and whose platform trust entries are dropped, and signs
 // it with that key. This is the documented offline proof path: an explicit
-// -k signer is never the enrolled agent (sign.go refuseAgentPolicySigning).
+// -k signer is never the enrolled agent (sign.go refuseAgentStoredSessionSigning).
 func (p *prover) signScratch(doc draftDoc, keyID string, pubPEM []byte) (string, error) {
 	raw, err := encodeDraft(doc)
 	if err != nil {

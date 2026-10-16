@@ -83,7 +83,7 @@ func newSignCmd() (*cobra.Command, *options.SignOptions) {
 			if err := refuseUndecodableV02Policy(so.DataType, data); err != nil {
 				return err
 			}
-			if err := refuseAgentPolicySigning(cmd, *so, data); err != nil {
+			if err := refuseAgentStoredSessionSigning(cmd, *so, data); err != nil {
 				return err
 			}
 			limit, err := resolveMaxAttestationBytes(cmd, so.MaxAttestationBytes)
@@ -119,7 +119,7 @@ func newSignCmd() (*cobra.Command, *options.SignOptions) {
 	so.AddFlags(cmd)
 	cmd.Flags().Bool(humanFlag, false,
 		"Sign as yourself through the platform's browser login (keyless Fulcio, platform TSA), never with a stored or agent credential. "+
-			"Use it to sign a policy on a machine where an agent is enrolled.")
+			"Use it to sign anything on a machine where an agent is enrolled.")
 	return cmd, so
 }
 
@@ -188,29 +188,39 @@ func refuseOfflineWithoutLocalSigner(cmd *cobra.Command, so options.SignOptions)
 	return fmt.Errorf("--offline needs a local signer: pass -k/--signer-file-key-path <key> (or a --signer-kms-*/--signer-vault-*/--signer-spiffe-* provider); keyless signing exchanges a platform session for a Fulcio certificate, which is what --offline opts out of")
 }
 
-// refuseAgentPolicySigning classifies the exact bytes that will be signed. It
-// must never re-read the path: the caller signs `data`, not whatever the path
-// holds by the time the signer runs.
-func refuseAgentPolicySigning(cmd *cobra.Command, so options.SignOptions, data []byte) error {
-	if !isWitnessPolicyInput(data, so.DataType) {
-		return nil
-	}
+// refuseAgentStoredSessionSigning refuses `cilock sign` on a machine with an agent
+// enrolled for the target platform (active, pending or expired), or whose
+// agent store cannot be read, unless the caller chose who signs. It covers
+// every input, not only policies (#12941): with no explicit signer the keyless
+// path would exchange whatever the HUMAN stores hold at /oauth/sign-token (a
+// stored session, or the jctl token behind an expired one), which is a
+// stored-session signature the contract forbids on an agent's machine. The
+// human signs with a touch instead (--human); an agent never signs through
+// `cilock sign`. It runs before any platform call.
+func refuseAgentStoredSessionSigning(cmd *cobra.Command, so options.SignOptions, data []byte) error {
 	// Any explicitly selected signer wins over platform identity resolution.
-	// In particular, -k is the offline proof path used by the validator harness.
+	// In particular, -k is the offline proof path used by the validator harness,
+	// and --human sets the OIDC issuer, which counts as explicit.
 	if explicitSignerIdentity(cmd) || so.PlatformURL == "" {
 		return nil
 	}
-	active, err := auth.LookupAgent(so.PlatformURL)
-	if err != nil {
-		return fmt.Errorf("resolve enrolled agent before policy signing: %w", err)
+	what := "this file"
+	if isWitnessPolicyInput(data, so.DataType) {
+		what = "this policy"
 	}
-	pending, err := auth.LookupPendingAgent(so.PlatformURL)
-	if err != nil {
-		return fmt.Errorf("resolve pending agent before policy signing: %w", err)
+	remedy := fmt.Sprintf("A human signs it with a browser login: cilock sign --human -f %s -o <signed.json>", so.InFilePath)
+	platform := auth.NormalizeURL(so.PlatformURL)
+	agent, err := auth.LookupAgent(so.PlatformURL)
+	if err == nil && agent == nil {
+		agent, err = auth.LookupPendingAgent(so.PlatformURL)
 	}
-	if active != nil || pending != nil {
-		return fmt.Errorf("humans sign policies, agents sign attestations: this policy would use the enrolled agent for %s. "+
-			"A human signs it with a browser login: cilock sign --human -f %s -o <signed.json>", auth.NormalizeURL(so.PlatformURL), so.InFilePath)
+	if err != nil {
+		return fmt.Errorf("humans sign policies, agents sign attestations: the enrolled agent store for %s cannot be read (%v), "+
+			"so cilock will not sign %s with a stored session. %s", platform, err, what, remedy)
+	}
+	if agent != nil {
+		return fmt.Errorf("humans sign policies, agents sign attestations: agent %s (tenant %s) is enrolled for %s, "+
+			"so cilock will not sign %s with a stored session. %s", agent.AgentID, agent.TenantID, platform, what, remedy)
 	}
 	return nil
 }
