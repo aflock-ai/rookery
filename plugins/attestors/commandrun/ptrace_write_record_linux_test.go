@@ -50,6 +50,22 @@ func writeRecorded(rc *CommandRun, path string) bool {
 	return false
 }
 
+// writeRecords counts the writes recorded for path.
+func writeRecords(rc *CommandRun, path string) int {
+	alt, _ := filepath.EvalSymlinks(path)
+	n := 0
+	for i := range rc.Processes {
+		if fo := rc.Processes[i].FileOps; fo != nil {
+			for _, w := range fo.Writes {
+				if w.Path == path || (alt != "" && w.Path == alt) {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
 func writtenPaths(rc *CommandRun) []string {
 	var out []string
 	for i := range rc.Processes {
@@ -115,9 +131,10 @@ func TestPtraceRecordsTheWritesOfEveryCommonWriter(t *testing.T) {
 
 // writeSyscallsCSource writes to each of its argument files through a
 // different syscall. Every file is opened O_RDWR with no O_CREAT, O_TRUNC or
-// O_APPEND, so the open alone grants no write the tracer would record: the
-// record can only come from the syscall that moved the bytes. "fd1" is moved
-// onto stdout first, the shape of `cmd > f` and dd.
+// O_APPEND. That open is write intent and records one write (an O_RDWR
+// descriptor can change the file through a mapping); the syscall that moved
+// the bytes must record a second. "fd1" is moved onto stdout first, the shape
+// of `cmd > f` and dd.
 //
 // The last three cover the open side: an mmap writer that never calls
 // write(2) (ld, gold), O_RDONLY|O_TRUNC (Linux truncates), and a process
@@ -210,8 +227,14 @@ func TestPtraceRecordsAWriteThroughEverySyscallThatWrites(t *testing.T) {
 	// nothing) fails runPtraceOnly.
 	rc := runPtraceOnly(t, dir, argv)
 	for _, n := range names {
-		if p := filepath.Join(dir, n+".out"); !writeRecorded(rc, p) {
+		p := filepath.Join(dir, n+".out")
+		if !writeRecorded(rc, p) {
 			t.Errorf("%s: no write recorded for %s; writes=%v", n, p, writtenPaths(rc))
+		}
+		// Beyond the open's own record, the syscall must have recorded its
+		// write (mmap and O_RDONLY|O_TRUNC have only the open).
+		if n != "mmap" && n != "rdonly-trunc" && writeRecords(rc, p) < 2 {
+			t.Errorf("%s: only the open's write is recorded for %s, not the syscall's; writes=%v", n, p, writtenPaths(rc))
 		}
 	}
 	if !writeRecorded(rc, in) {

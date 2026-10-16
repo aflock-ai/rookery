@@ -868,17 +868,16 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 }
 
 // openGrantsWrite reports whether openat flags let the opener change the
-// file: write access, or O_CREAT or O_TRUNC in any access mode (Linux
-// truncates on O_RDONLY|O_TRUNC). O_PATH opens nothing. This is the eBPF
-// backend's write-intent rule (recordEBPFOpenatNoHash) applied to every
-// access mode; O_RDWR alone is a read until a write syscall says otherwise.
+// file: write access (O_WRONLY or O_RDWR), or O_CREAT or O_TRUNC in any
+// access mode (Linux truncates on O_RDONLY|O_TRUNC). O_PATH opens nothing.
+// O_RDWR alone counts: a shared writable mapping of the descriptor changes
+// the file with no write syscall, so the open is the only trace of it. The
+// eBPF backend uses the same rule (isWriteIntentFlags).
 func openGrantsWrite(flags int) bool {
 	if flags&unix.O_PATH != 0 {
 		return false
 	}
-	acc := flags & unix.O_ACCMODE
-	return acc == unix.O_WRONLY || flags&(unix.O_CREAT|unix.O_TRUNC) != 0 ||
-		(acc == unix.O_RDWR && flags&unix.O_APPEND != 0)
+	return flags&unix.O_ACCMODE != unix.O_RDONLY || flags&(unix.O_CREAT|unix.O_TRUNC) != 0
 }
 
 // isRegularFile reports whether path (a /proc/<pid>/fd/<n> link, which stat

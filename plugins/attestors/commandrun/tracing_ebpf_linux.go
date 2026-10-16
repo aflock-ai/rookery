@@ -1009,7 +1009,7 @@ func recordEBPFOpenatNoHash(pctx *ptraceContext, ev *ebpf.OpenatEvent) {
 	// through write(2)), so record the OPEN as a synthetic write event
 	// here. Without this, products written via mmap disappear from the
 	// trace.
-	if ev.IsWriteOnly() || isCreateOrTrunc(ev.Flags) {
+	if !ev.IsPathOnly() && isWriteIntentFlags(ev.Flags) {
 		if procInfo.FileOps == nil {
 			procInfo.FileOps = &FileActivity{}
 		}
@@ -1030,6 +1030,15 @@ func recordEBPFOpenatNoHash(pctx *ptraceContext, ev *ebpf.OpenatEvent) {
 			})
 		}
 	}
+}
+
+// isWriteIntentFlags reports openat flags that can change the file: write
+// access (O_WRONLY, or O_RDWR, which can write through a shared mapping with
+// no write syscall), or create, truncate or append. The ptrace backend uses
+// the same rule (openGrantsWrite).
+func isWriteIntentFlags(flags uint32) bool {
+	const oAccmode, oRdonly = 0o3, 0o0
+	return flags&oAccmode != oRdonly || isCreateOrTrunc(flags)
 }
 
 // isCreateOrTrunc returns true for openat flags that imply the tracee
