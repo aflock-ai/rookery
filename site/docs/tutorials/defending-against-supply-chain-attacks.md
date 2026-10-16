@@ -131,19 +131,19 @@ if currentDepth < a.maxDecodeLayers {
 }
 ```
 
-Add it to your pipeline by passing `secretscan` in `attestations` and the fail-closed flag:
+Add it to your pipeline with the `secretscan` attestor and its fail-closed flag. The action has no input for that flag and refuses `cilock-args`, so run the CLI for this step:
 
 ```yaml
-- uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
-  with:
-    step: install
-    command: pip install -r requirements.txt
-    attestations: environment git github secretscan
-    platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
-    cilock-args: --attestor-secretscan-fail-on-detection
+- name: install
+  run: |
+    cilock run --step install \
+      --platform-url "${{ vars.CILOCK_PLATFORM_URL }}" \
+      -a environment,git,github,secretscan \
+      --attestor-secretscan-fail-on-detection \
+      -- pip install -r requirements.txt
 ```
 
-When Cole's team reproduced the TeamPCP credential harvesting pattern in CI with `secretscan` enabled, the result was 4 findings (`github-pat` and `private-key` at depth 0, plus duplicates at depth 1 from the decoded stealer output) and the build was blocked.
+When TestifySec reproduced the TeamPCP credential harvesting pattern in CI with `secretscan` enabled, the result was 4 findings (`github-pat` and `private-key` at depth 0, plus duplicates at depth 1 from the decoded stealer output) and the build was blocked.
 
 ## Layer 3: Behavioral detection: catch what the attacker does
 
@@ -187,10 +187,10 @@ Enable it on the steps where third-party code actually runs:
     command: pip install -r requirements.txt
     attestations: environment git github
     platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
-    cilock-args: --trace
+    trace: "true"
 ```
 
-Trace adds roughly **36% overhead** on an `npm install` workload (5.1s → 6.9s in Cole's measurements), so enable it selectively rather than universally.
+Trace adds roughly **36% overhead** on an `npm install` workload (5.1s → 6.9s in TestifySec's measurements), so enable it selectively rather than universally.
 
 ## With and without CI/lock
 
@@ -239,7 +239,7 @@ CI/lock is detection-and-policy, not real-time prevention. Read the [trust model
 
 ## Further reading
 
-Cole's TestifySec blog posts on the underlying attacks:
+TestifySec blog posts on the underlying attacks:
 
 - [The One Architecture Decision That Protects Your High-Value Secrets](https://testifysec.com/blog/ci-cd-isolation-protecting-secrets), CI/CD isolation, the two-pipeline pattern, and how CI/lock provides the proof layer.
 - [75 Poisoned Tags and Nobody Noticed](https://testifysec.com/blog/cilock-action-supply-chain-attacks), the Trivy attack and the three-layer defense, with reproductions in a live GitHub Actions pipeline.

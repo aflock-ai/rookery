@@ -146,7 +146,7 @@ jobs:
           platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
           command: go build -o bin/myapp ./cmd/myapp
           attestations: environment git github
-          cilock-args: --attestor-product-include-glob "bin/*"
+          product-include-glob: "bin/*"
 
       - name: sbom
         uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
@@ -155,7 +155,7 @@ jobs:
           platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
           command: syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json
           attestations: environment git github sbom
-          cilock-args: --attestor-product-include-glob "bin/*"
+          product-include-glob: "bin/*"
 
       - name: Build and push image
         uses: docker/build-push-action@v5

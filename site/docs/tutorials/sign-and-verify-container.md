@@ -39,7 +39,7 @@ The build step uses cilock-action with the `docker` and `oci` attestors so the r
     platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
     command: docker buildx build --metadata-file docker-metadata.json -t ghcr.io/${{ github.repository }}:${{ github.sha }} -o type=docker,dest=image.tar .
     attestations: environment git github docker oci
-    cilock-args: --attestor-product-include-glob "{docker-metadata.json,image.tar}"
+    product-include-glob: "{docker-metadata.json,image.tar}"
 
 - name: docker-sbom
   uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
@@ -48,7 +48,7 @@ The build step uses cilock-action with the `docker` and `oci` attestors so the r
     platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
     command: syft image.tar -o cyclonedx-json=image-bom.cdx.json
     attestations: environment git github sbom
-    cilock-args: --attestor-product-include-glob "image-bom.cdx.json"
+    product-include-glob: "image-bom.cdx.json"
 ```
 
 Each step gets its own signed attestation: `docker-build` carries the buildx metadata + the OCI image content (via the `docker` and `oci` attestors); `docker-sbom` carries the SBOM with the image tarball as material — so a release-gate policy can verify the SBOM was generated against the image that buildx actually produced.

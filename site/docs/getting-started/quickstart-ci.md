@@ -114,7 +114,7 @@ To match the SHA-pinning + content-detection + behavioral-detection story from t
     step: sast
     command: "gosec -fmt=sarif -out=gosec-results.sarif ./..."
     attestations: environment git github sarif
-    cilock-args: --attestor-product-include-glob "*.sarif"
+    product-include-glob: "*.sarif"
     enable-archivista: false
     outfile: sast.attestation.json
 
