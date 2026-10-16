@@ -192,7 +192,7 @@ func addPushSubjects(payload map[string]any, toHash map[string]string, subjects 
 
 	for _, commit := range commits {
 		toHash[fmt.Sprintf("commit:%v:author:username:%v", commit.Id, commit.Author.Username)] = commit.Author.Username
-		toHash[fmt.Sprintf("commit:%v:author:email:%v", commit.Id, commit.Author.Username)] = commit.Author.Email
+		toHash[fmt.Sprintf("commit:%v:author:email:%v", commit.Id, commit.Author.Email)] = commit.Author.Email
 		subjects[fmt.Sprintf("commit:%v", commit.Id)] = cryptoutil.DigestSet{
 			cryptoutil.DigestValue{Hash: crypto.SHA1, GitOID: false}: commit.Id,
 		}

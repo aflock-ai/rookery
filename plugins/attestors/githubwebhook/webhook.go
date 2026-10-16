@@ -166,7 +166,7 @@ func CommitsFromPayload(payload map[string]any) ([]Commit, error) {
 	for _, c := range commitsData {
 		commitData, ok := c.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("commit data is unexpected type: %T", cd)
+			return nil, fmt.Errorf("commit data is unexpected type: %T", c)
 		}
 
 		commit := Commit{}
