@@ -28,7 +28,36 @@ For repeated infrastructure config (Archivista URL, Fulcio, TSA), prefer `--plat
 
 ## Environment variables
 
-CI/lock does not expose a general `CILOCK_*` env var prefix mirroring its CLI flags — flags are the primary interface. A few low-level feature toggles **are** read from the environment, though: `CILOCK_FANOTIFY` and `CILOCK_FSVERITY` force those capture features on/off (and win over `--hardening`), `CILOCK_TRACE_MODE` selects the tracing backend, `CILOCK_FANOTIFY_MAX_DIGESTS` caps the digest map, and `--diagnose` (or `CILOCK_DIAGNOSE`) enables verbose internals. Separately, the `cilock-action` GitHub Action uses `CILOCK_*` env vars internally to pass values *to* CI/lock — that's an action-layer convention, not a CLI-flag prefix.
+CI/lock does not expose a general `CILOCK_*` env var prefix mirroring its CLI flags — flags are the primary interface. A few low-level feature toggles **are** read from the environment, though: `CILOCK_FANOTIFY` and `CILOCK_FSVERITY` force those capture features on/off (and win over `--hardening`), `CILOCK_TRACE_MODE` selects the tracing backend, `CILOCK_FANOTIFY_MAX_DIGESTS` caps the digest map, and `--diagnose` (or `CILOCK_DIAGNOSE`) enables verbose internals, and `CILOCK_SUMMARY` sets the [run summary mode](#run-summary) for `run` and `attest`. Separately, the `cilock-action` GitHub Action uses `CILOCK_*` env vars internally to pass values *to* CI/lock — that's an action-layer convention, not a CLI-flag prefix.
+
+## Run summary {#run-summary}
+
+`cilock run` and `cilock attest` print a human summary of the run on stderr. `--summary` sets how much of it you get:
+
+| Mode | What prints on stderr |
+|---|---|
+| `full` | The whole summary: step, signer, storage, every attestor's status, the command exit and the [standards guidance](./standards-guidance.md). |
+| `short` | One line: the step, `ok` or `FAILED`, the command exit, any failed attestor, the signer, the stored gitoid or outfile, and the tracer. A second line appears only when the trace is partial, naming its gaps. |
+| `none` | Nothing when the run succeeds. A failed run prints the `short` line, and errors print as usual. |
+
+The mode resolves in this order:
+
+1. `--summary`, when passed.
+2. `CILOCK_SUMMARY`, when set. Set it once in a shared CI library or shell hook instead of editing each invocation.
+3. `short` when cilock detects CI, `full` otherwise. CI means `CI` is set to anything other than `false` or `0`, or one of `JENKINS_URL`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TF_BUILD`, `TEAMCITY_VERSION`, `CODEBUILD_BUILD_ID`, `BITBUCKET_BUILD_NUMBER` or `TRAVIS` is set.
+
+An empty value from either source selects the default in step 3. A value other than `full`, `short` or `none` (case-insensitive) fails the run rather than falling back.
+
+`short` and `none` also lower the default `--log-level` to `warn` and `error`, which drops cilock's per-stage `info` progress lines. An explicit `--log-level` always wins.
+
+The mode changes only cilock's own report. The wrapped command's stdout and stderr, the signed evidence, and the `--json` result on stdout (always the full summary) are the same in every mode.
+
+```bash
+# A CI job's log carries one cilock line per step by default. To see the level guidance:
+cilock run --summary full --step build -- make build
+# Or for every step in the job:
+export CILOCK_SUMMARY=full
+```
 
 ## Example: standardized CI invocations
 

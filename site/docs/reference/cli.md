@@ -58,7 +58,7 @@ These persistent flags are accepted on every subcommand:
 
 | Flag | Default | Notes |
 |---|---|---|
-| `--log-level, -l <level>` | `info` | One of `debug`, `info`, `warn`, `error`. |
+| `--log-level, -l <level>` | `info` | One of `debug`, `info`, `warn`, `error`. On `run` and `attest` the default drops to `warn` under `--summary short` and `error` under `--summary none`; an explicit `--log-level` wins. |
 | `--debug-cpu-profile-file <path>` | (none) | Write a CPU pprof profile to this path. Profiling enabled when non-empty. |
 | `--debug-mem-profile-file <path>` | (none) | Write a heap pprof profile to this path. Profiling enabled when non-empty. |
 | `--policy-hardening <mode>` | `enforce` | Policy-verification hardening: `enforce` rejects dangerous policy configurations; `warn` downgrades them to loud warnings. Also settable via `CILOCK_POLICY_HARDENING`. |
@@ -397,6 +397,7 @@ By default a `run` signs with **one signer** (enforced in `cilock/cli/signer_err
 | `--attestations <list>` | `-a` | `environment,git,platform` | **Comma-separated** attestors (`product` + `material` are always recorded). Passing `-a` disables [auto-detection](../concepts/auto-detection-and-defaults.md) (set becomes exact) unless `--workload auto`. |
 | `--workingdir <dir>` | `-d` | current dir | Working directory for material/product capture. |
 | `--outfile <path>` | `-o` | stdout | Path for the signed DSSE envelope. |
+| `--summary <mode>` | (none) | `short` in CI, else `full` | How much run summary to print on stderr: `full`, `short` (one line) or `none` (nothing on success; a failure still prints the short line). Also settable via `CILOCK_SUMMARY` (the flag wins). The wrapped command's output, the signed evidence and the `--json` result are never affected. See [Run summary](./configuration.md#run-summary). |
 | `--trace` | `-r` | `false` | Enable syscall tracing (Linux). Backend is ptrace+seccomp or eBPF — see [capture modes](../concepts/capture-modes.md). No-op on non-Linux. |
 | `--ignore-command-exit-code` | (none) | `false` | Exit 0 from cilock even when the wrapped command exits non-zero. The exit code is recorded and signed in `command-run/v0.2` either way (and the envelope is written and uploaded either way), so a policy rule on `input.exitcode` can deny the run; without the flag a non-zero exit also fails `cilock run` itself. Useful for tools that signal findings via exit code (e.g. `oscap` exits 2, scanners exit 1). |
 | `--hashes <list>` | (none) | `sha256` | Hash algorithms used in digests (comma-separated). |

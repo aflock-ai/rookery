@@ -10,7 +10,7 @@ Each Supported cell in the [support matrix](../reference/support-matrix.mdx) lin
 
 ## What proves a level {#what-proves-a-level}
 
-CI/lock records and signs evidence. It does not assign a level; its run summary says so. A verifier assigns the level, and in CI/lock the verifier is a signed policy that `cilock verify` evaluates. The policy proves a level when it requires these things:
+CI/lock records and signs evidence. It does not assign a level; its full run summary says so. In CI the summary is one line by default, so pass `--summary full` (or set `CILOCK_SUMMARY=full`) to see that guidance; see [Run summary](../reference/configuration.md#run-summary). A verifier assigns the level, and in CI/lock the verifier is a signed policy that `cilock verify` evaluates. The policy proves a level when it requires these things:
 
 | Level | The policy requires |
 |---|---|
