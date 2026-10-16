@@ -578,7 +578,9 @@ func parsePushgateRemote(raw, trustedOrigin string) (pushgateRemote, error) {
 	if err != nil {
 		return pushgateRemote{}, err
 	}
-	u, err := url.Parse(strings.TrimSpace(raw))
+	// A remote `cilock pushgate connect` configured carries the transport
+	// prefix; the repository URL is the rest.
+	u, err := url.Parse(stripPushgateTransport(raw))
 	if err != nil || u.Host == "" || !platformconfig.SameOrigin(u.String(), trusted.String()) {
 		return pushgateRemote{}, errors.New("the selected Git remote does not match the platform's discovered Pushgate origin")
 	}
@@ -617,6 +619,17 @@ func readPushgateCredential(ctx context.Context, repoURL string) (username, pass
 	want, err := url.Parse(repoURL)
 	if err != nil {
 		return "", "", errNoPushgateCredential
+	}
+	// A credential `cilock pushgate connect` redeemed is in cilock's own store,
+	// keyed by exactly this URL, and no git config names a helper for it.
+	if key, err := auth.PushgateCredentialKeyFromURL(repoURL); err == nil {
+		stored, err := auth.LookupPushgateCredential(key)
+		if err != nil {
+			return "", "", errNoPushgateCredential
+		}
+		if stored != nil && stored.Password != "" {
+			return stored.Username, stored.Password, nil
+		}
 	}
 	raw, err := runPushgateGit(ctx, "config", "--null", "--get-all", "credential."+repoURL+".helper")
 	if err != nil {

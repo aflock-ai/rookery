@@ -136,6 +136,12 @@ The directory is credential state, not a general filesystem or network sandbox.`
 }
 
 func Execute() {
+	// git starts a remote helper by name (git-remote-pushgate <remote> <url>)
+	// and speaks its protocol on stdout: dispatch before Cobra, update checks,
+	// logging or telemetry can write there.
+	if IsPushgateTransportInvocation(os.Args[0]) {
+		os.Exit(RunPushgateTransport(os.Args[1:], os.Stderr))
+	}
 	// Best-effort new-version check: runs concurrently with the command and
 	// reports (stderr only) after the real output. It can neither prompt nor
 	// change the exit code — see internal/updatecheck.

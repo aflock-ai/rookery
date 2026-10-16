@@ -34,6 +34,11 @@ import (
 const cliReexecEnv = "CILOCK_CLI_TEST_REEXEC"
 
 func TestMain(m *testing.M) {
+	// A test that pushes through the transport links this binary as
+	// git-remote-pushgate, the way the installers link cilock.
+	if IsPushgateTransportInvocation(os.Args[0]) {
+		os.Exit(RunPushgateTransport(os.Args[1:], os.Stderr))
+	}
 	if os.Getenv(cliReexecEnv) == "1" {
 		if err := New().Execute(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
