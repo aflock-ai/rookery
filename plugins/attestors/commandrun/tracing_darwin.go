@@ -76,6 +76,19 @@ func enableTracing(c *exec.Cmd, captureFiles ...bool) {
 		return
 	}
 	sess.noteArgv0Normalized(argv0Normalized(c))
+	// The session the root will be born into, read from cilock BEFORE the
+	// fork. Reading it from the root afterwards raced the root's own exit:
+	// a command that finishes before trace() runs is a zombie, getsid on a
+	// zombie is ESRCH (measured on macOS 14.8; kern.proc.pid still returns its
+	// row), and every such run was refused. See inheritedSid.
+	sid, err := sidOf(0)
+	if err != nil {
+		sess.shutdown()
+		c.Err = fmt.Errorf("macOS process tracing: cilock's own session id could not be read (%v); the exit sweep "+
+			"for unreported descendants keys on the session the command inherits, so it is not traced", err)
+		return
+	}
+	sess.inheritedSid = sid
 	sess.wrap(c)
 	darwinSessions.Store(c, sess)
 	// The delay is read HERE, on the caller's goroutine, and handed to the
@@ -191,11 +204,13 @@ func (rc *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) (
 
 	rootPid := c.Process.Pid
 	rootPgid := observeRootPgid(rootPid)
-	rootSid, err := sidOf(rootPid)
-	if err != nil {
+	// Read before the fork (enableTracing), not from the root here: a root
+	// that already exited is a zombie, and getsid on a zombie is ESRCH.
+	rootSid := sess.inheritedSid
+	if rootSid <= 0 {
 		_ = c.Wait()
-		return nil, notAttestablef("macOS process tracing: the root's session id could not be read (%v); the exit sweep for "+
-			"unreported descendants keys on it, so this run is not attestable", err)
+		return nil, notAttestable("macOS process tracing: the session the command inherited was never recorded; the " +
+			"exit sweep for unreported descendants keys on it, so this run is not attestable")
 	}
 	// Publish the root to the collector so the drain's quiet detection can
 	// tell this build's reports from the machine-wide noise.
@@ -333,10 +348,11 @@ func (rc *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) (
 		return nil, err
 	}
 	if len(orphans) > 0 {
-		return nil, notAttestablef("macOS process tracing: %d process(es) that appeared after the command started and "+
-			"were reparented to launchd are still running after it exited (pids %v) — whether they are the "+
-			"command's own detached descendants cannot be decided from here, and a process that may be the "+
-			"build's can keep acting after the evidence is signed, so this run is not attestable", len(orphans), orphans)
+		return nil, undecidedUnlessProven(orphans, members, snap.unobserved, fmt.Sprintf("macOS process tracing: %d "+
+			"process(es) that appeared after the command started and were reparented to launchd are still running "+
+			"after it exited (pids %v) — whether they are the command's own detached descendants cannot be decided "+
+			"from here, and a process that may be the build's can keep acting after the evidence is signed, so this "+
+			"run is not attestable", len(orphans), orphans))
 	}
 	in := darwinTreeInput{
 		rootPid:  rootPid,
@@ -893,10 +909,10 @@ func refuseLateDescendants(rootPid, rootPgid, rootSid int, sess *sandboxSession,
 		return err
 	}
 	if len(loose) > 0 {
-		return notAttestablef("macOS process tracing: %d process(es) (pids %v) reported during the run, are still "+
-			"running, and their parent chain no longer reaches the command — detached or orphaned behind an "+
-			"intermediate that exited — so a process this trace cannot rule out as the build's can rewrite what "+
-			"was just measured, and this run is not attestable", len(loose), loose)
+		return undecidedUnlessProven(loose, freshMembers, nil, fmt.Sprintf("macOS process tracing: %d process(es) (pids %v) "+
+			"reported during the run, are still running, and their parent chain no longer reaches the command — "+
+			"detached or orphaned behind an intermediate that exited — so a process this trace cannot rule out as "+
+			"the build's can rewrite what was just measured, and this run is not attestable", len(loose), loose))
 	}
 	if len(stragglers) > 0 {
 		return notAttestablef("macOS process tracing: %d descendant(s) (pids %v) were still running when the evidence "+
@@ -904,10 +920,10 @@ func refuseLateDescendants(rootPid, rootPgid, rootSid int, sess *sandboxSession,
 			"of this build's could act after it is signed and this run is not attestable", len(stragglers), stragglers)
 	}
 	if len(live) > 0 {
-		return notAttestablef("macOS process tracing: %d process(es) appeared after the command's exit was swept and are "+
-			"still running (pids %v) — a member that forked a successor and exited while the evidence was being "+
-			"built leaves a process able to rewrite what was just measured, so this run is not attestable",
-			len(live), live)
+		return undecidedUnlessProven(live, freshMembers, late, fmt.Sprintf("macOS process tracing: %d process(es) appeared "+
+			"after the command's exit was swept and are still running (pids %v) — a member that forked a successor "+
+			"and exited while the evidence was being built leaves a process able to rewrite what was just measured, "+
+			"so this run is not attestable", len(live), live))
 	}
 	return nil
 }
@@ -1007,8 +1023,19 @@ func sweepUnobservedDescendants(rootPid, rootPgid, rootSid int, rootUID uint32, 
 		// A pid that vanished between the table read and this call is not a
 		// live descendant; any other failure (EPERM for another user's
 		// process) means it is not ours to read, and not ours.
+		//
+		// rootSid is the session the root was BORN into, read from cilock
+		// before the fork, because the root may be a zombie by now and getsid
+		// on a zombie is ESRCH. The root can leave that session only by
+		// setsid, and setsid names the new session after its caller: rootPid.
+		// That pid is the root's (alive or a zombie, never reaped) for the
+		// whole window this sweep judges, so a session numbered rootPid is
+		// the root's own, or an older session whose leader's pid was reused,
+		// and sweeping that stranger in only refuses. Matching both covers
+		// every session the root can have been in, whenever it changed,
+		// which the old single read of the root could not.
 		if p.facts.ppid == launchdPid && p.uid == rootUID {
-			if s, err := sid(p.pid); err == nil && rootSid > 0 && s == rootSid {
+			if s, err := sid(p.pid); err == nil && ((rootSid > 0 && s == rootSid) || s == rootPid) {
 				out[p.pid] = p.facts
 				continue
 			}
@@ -1123,6 +1150,36 @@ func detachedRefusal(detached []int, proven map[int]bool) error {
 		"so they could act after the report stream was drained and be gone before anything could check, and "+
 		"this run is not attestable", len(detached), detached)
 	for _, pid := range detached {
+		if proven[pid] {
+			return notAttestable(msg)
+		}
+	}
+	return notAttestableFor(ErrUndecidedStrangers, msg)
+}
+
+// undecidedUnlessProven is the refusal for live processes the trace could
+// not rule out as the build's. Its cause is ErrUndecidedStrangers unless one
+// of them is kernel-proven ours: a proven member, or a swept row whose
+// kernel-read parent chain runs through other swept rows to a member. A sweep
+// row admitted on the root's group, its session or a tree image name is
+// undecided, and on a shared worker it is usually another build's process
+// (#13308). Either way the run is refused; the cause only says what the
+// refusal rests on, as detachedRefusal does for the detach check.
+func undecidedUnlessProven(pids []int, members map[int]bool, swept map[int]procFacts, msg string) error {
+	proven := maps.Clone(members)
+	if proven == nil {
+		proven = map[int]bool{}
+	}
+	for changed := true; changed; {
+		changed = false
+		for pid, f := range swept {
+			if !proven[pid] && f.ok && proven[f.ppid] {
+				proven[pid] = true
+				changed = true
+			}
+		}
+	}
+	for _, pid := range pids {
 		if proven[pid] {
 			return notAttestable(msg)
 		}

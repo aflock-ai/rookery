@@ -596,6 +596,14 @@ type sandboxSession struct {
 	// alive; the exit sweep compares launchd's orphans against it after the
 	// root is gone from the table.
 	rootUID uint32
+	// inheritedSid is cilock's own session id, read before the command is
+	// started. The root inherits it at fork (configureProcessReaping asks for
+	// a new process group, never a new session), so it is the root's session
+	// without asking the root, which may already have exited: getsid answers
+	// ESRCH for a zombie. The only other session the root can ever be in is
+	// the one setsid would give it, whose id is its own pid, and the sweep
+	// matches that too.
+	inheritedSid int
 	// unobserved is what the process-table sweep found at exit: descendants
 	// that never reported (see sweepUnobservedDescendants).
 	unobserved map[int]procFacts
