@@ -16,6 +16,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -23,6 +24,11 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"github.com/aflock-ai/rookery/cilock/internal/options"
 )
 
 // docsEmptyPlatformURL matches an empty --platform-url in any spelling a
@@ -78,4 +84,38 @@ func TestDocsEmptyPlatformURLMatchesEverySpelling(t *testing.T) {
 			t.Errorf("matched a non-empty or offline spelling: %s", s)
 		}
 	}
+}
+
+// The CLI's own help is documentation too, and the one an agent reads first:
+// a recorded Claude Code session copied `--platform-url ""` straight out of
+// `cilock run --help`. Every command's long help, examples and flag usage, and
+// the errors that tell the reader how to go offline, must recommend --offline.
+// The only place the empty spelling may appear is where --offline says what it
+// is an alias for.
+func TestCLIHelpSpellsOfflineAsTheFlag(t *testing.T) {
+	alias := regexp.MustCompile(`alias for --platform-url ""`)
+	check := func(where, text string) {
+		t.Helper()
+		if docsEmptyPlatformURL.MatchString(alias.ReplaceAllString(text, "")) {
+			t.Errorf("%s recommends an empty --platform-url; recommend --offline", where)
+		}
+	}
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		check("`"+c.CommandPath()+"` long help", c.Long)
+		check("`"+c.CommandPath()+"` examples", c.Example)
+		c.Flags().VisitAll(func(f *pflag.Flag) {
+			check("`"+c.CommandPath()+" --"+f.Name+"` usage", f.Usage)
+		})
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(New())
+	check("the signer-count error", onlyOneSignerError().Error())
+	_, err := resolveBoundPolicyRef(context.Background(), &options.VerifyOptions{})
+	if err == nil {
+		t.Fatal("resolveBoundPolicyRef with no platform returned no error")
+	}
+	check("the no-policy error", err.Error())
 }

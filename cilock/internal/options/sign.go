@@ -61,7 +61,7 @@ func (so *SignOptions) AddFlags(cmd *cobra.Command) {
 		"TestifySec platform URL — derives the Fulcio and TSA URLs for keyless signing "+
 			"(default "+platformconfig.DefaultPlatformURL+"). Run 'cilock login' first to sign a "+
 			"policy keyless as yourself; the stored session is exchanged for a short-lived Fulcio "+
-			"certificate. Pass --platform-url \"\" to opt out (sign with --signer-* only, no platform).")
+			"certificate. Pass --offline to opt out (sign with --signer-* only, no platform).")
 	cmd.Flags().BoolVar(&so.Offline, "offline", false,
 		"Sign with no platform integration — a clear alias for --platform-url \"\". No session lookup, "+
 			"no keyless exchange, no platform timestamp; requires a local signer such as -k/--signer-file-key-path.")

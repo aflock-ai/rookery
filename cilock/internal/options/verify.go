@@ -392,7 +392,7 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 	vo.KMSVerifierProviderOptions.AddFlags(cmd)
 	cmd.Flags().StringVar(&vo.PlatformURL, "platform-url", platformconfig.DefaultPlatformURL,
 		"TestifySec platform URL (derives archivista + TSA URLs the same way `cilock run` does). "+
-			"Pass --platform-url \"\" to opt out (fully offline verify — no archivista lookup, "+
+			"Pass --offline to opt out (fully offline verify — no archivista lookup, "+
 			"no platform-derived TSA verifier).")
 	cmd.Flags().BoolVar(&vo.Offline, "offline", false,
 		"Fully offline verify — a clear alias for --platform-url \"\". No Archivista lookup, no platform "+

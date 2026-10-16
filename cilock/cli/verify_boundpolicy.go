@@ -40,7 +40,7 @@ import (
 // reaches this path (the caller gates on vo.PolicyFilePath == "").
 func resolveBoundPolicyRef(ctx context.Context, vo *options.VerifyOptions) (string, error) {
 	if vo.PlatformURL == "" {
-		return "", fmt.Errorf("no policy given: pass -p/--policy, or drop --platform-url \"\" so the session's platform-bound policy can be resolved")
+		return "", fmt.Errorf("no policy given: pass -p/--policy, or drop --offline (or an empty --platform-url) so the session's platform-bound policy can be resolved")
 	}
 	resolved, err := auth.Resolve(vo.PlatformURL, auth.ForBearer)
 	if err != nil || resolved == nil || resolved.Credential == nil || resolved.Token == "" {

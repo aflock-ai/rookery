@@ -1278,7 +1278,7 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 			"(default "+platformconfig.DefaultPlatformURL+"). Run 'cilock login' to authenticate to the "+
 			"hosted platform, or bring your own infrastructure by overriding --signer-* (key provider), "+
 			"--timestamp-servers (timestamper), and --archivista-server (attestation storage). Pass "+
-			"--platform-url \"\" to run fully offline. Additional key/signer providers can be compiled in — "+
+			"--offline to run fully offline. Additional key/signer providers can be compiled in — "+
 			"see https://github.com/aflock-ai/rookery/blob/main/docs/signers.md")
 	AddCountersignFlag(cmd, &ro.Countersign)
 	cmd.Flags().BoolVar(&ro.Offline, "offline", false,

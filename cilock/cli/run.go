@@ -606,7 +606,7 @@ Platform & trust:
   authenticate to the hosted platform. To bring your own infrastructure instead,
   override the providers individually: --signer-* selects a key provider,
   --timestamp-servers a timestamper, and --archivista-server attestation
-  storage. Pass --platform-url "" to run fully offline (no platform, no TSA).
+  storage. Pass --offline to run fully offline (no platform, no TSA).
   Additional key/signer providers can be compiled in; see
   https://github.com/aflock-ai/rookery/blob/main/docs/signers.md.
 

@@ -12,7 +12,7 @@ import (
 
 func onlyOneSignerError() error {
 	return errors.New("only one signer is supported; choose one --signer-* source, or pass --countersign to sign with all of them. " +
-		"If this happened after `cilock login` while using a local key, pass --platform-url \"\" " +
+		"If this happened after `cilock login` while using a local key, pass --offline " +
 		"for a fully offline command or run `cilock logout` before retrying")
 }
 

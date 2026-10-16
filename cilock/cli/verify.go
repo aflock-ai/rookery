@@ -90,7 +90,7 @@ func VerifyCmd() *cobra.Command {
   cilock verify --envelope ./approval.json
 
   # Fully offline verify from a bundle (no platform lookup)
-  cilock verify -p policy.json -k policy-pub.pem --bundle evidence.tar.gz --platform-url ""
+  cilock verify -p policy.json -k policy-pub.pem --bundle evidence.tar.gz --offline
 
   # Gate on the EXIT CODE, never on grepped output:
   if cilock verify ./app -p policy.json.signed; then echo deploy; else echo blocked; fi
@@ -558,7 +558,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		verdict, code := classifyVerifyFailure(verifyErr)
 		if verdict == VerdictError {
 			if vo.PlatformDisabled && vo.ArchivistaOptions.Enable && strings.Contains(verifyErr.Error(), "401") {
-				log.Error("Archivista refused the request (401): --platform-url \"\" (or --offline) turns off the platform session, so nothing authenticates the evidence lookup. Drop --platform-url \"\" to use your `cilock login` session, or point --archivista-server at a store that needs no credentials.")
+				log.Error("Archivista refused the request (401): --offline (or an empty --platform-url) turns off the platform session, so nothing authenticates the evidence lookup. Drop it to use your `cilock login` session, or point --archivista-server at a store that needs no credentials.")
 			}
 		}
 		if vo.OutputJSON() {
