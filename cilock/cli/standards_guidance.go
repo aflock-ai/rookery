@@ -107,12 +107,14 @@ func runObservation(s *options.RunSummary, env envelopeFacts, runFailed bool, ge
 	o.Principal = runPrincipal(s, leaf, hasLeaf, env.runSigner)
 	gha := getenv("GITHUB_ACTIONS") == envTrue
 	// The leaf is the authority on the runner; the GitHub job environment is a
-	// fallback only for a workflow signature whose leaf carries no
-	// runner-environment at all. A human's or a key's signature is not the
-	// runner's, whatever the job environment says.
+	// fallback only for a GitHub workflow signature whose leaf carries no
+	// runner-environment at all (or the run's own certificate-less workflow
+	// signature). A human's or a key's signature is not the runner's, and
+	// neither is another provider's or a tenant CI issuer's: GitHub's
+	// variables say nothing about where a Jenkins or GitLab job ran.
 	o.HostedRunner = standards.IsProviderHostedRunner(leaf.RunnerEnvironment) ||
-		(o.Principal == standards.PrincipalWorkflow && leaf.RunnerEnvironment == "" && gha &&
-			getenv("RUNNER_ENVIRONMENT") == standards.RunnerGitHubHosted)
+		(o.Principal == standards.PrincipalWorkflow && (!hasLeaf || leaf.CI == standards.CIGitHub) &&
+			leaf.RunnerEnvironment == "" && gha && getenv("RUNNER_ENVIRONMENT") == standards.RunnerGitHubHosted)
 	o.TrustedBuilder = leaf.IsTrustedBuilder()
 	o.CIPlatform = leaf.CI
 	if o.CIPlatform == "" {

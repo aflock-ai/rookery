@@ -17,6 +17,7 @@ package standards
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"net/url"
 	"strings"
 
 	"github.com/sigstore/fulcio/pkg/certificate"
@@ -76,14 +77,16 @@ func CIFromIssuer(iss string) string {
 }
 
 // LeafFromCertificate reads the Fulcio extensions and SANs of a signing leaf.
-// A certificate without a SPIFFE URI, a workflow issuer or an email is
-// PrincipalUnknown: it is never promoted to an issued principal.
+// A certificate without a SPIFFE URI, a workflow issuer, the tenant CI issuer
+// shape or an email is PrincipalUnknown: it is never promoted to an issued
+// principal.
 func LeafFromCertificate(c *x509.Certificate) Leaf {
 	var l Leaf
 	if c == nil {
 		return l
 	}
-	if exts, err := certificate.ParseExtensions(c.Extensions); err == nil {
+	exts, err := certificate.ParseExtensions(c.Extensions)
+	if err == nil {
 		l.Issuer = exts.Issuer
 		l.BuildSignerURI = exts.BuildSignerURI
 		l.RunnerEnvironment = exts.RunnerEnvironment
@@ -92,7 +95,7 @@ func LeafFromCertificate(c *x509.Certificate) Leaf {
 	switch {
 	case hasSPIFFE(c):
 		l.Principal = PrincipalAgent
-	case l.CI != "":
+	case l.CI != "", isTenantCIJob(c, l, exts.RunInvocationURI):
 		l.Principal = PrincipalWorkflow
 	case len(c.EmailAddresses) > 0:
 		l.Principal = PrincipalHuman
@@ -112,6 +115,61 @@ func LeafFromPEM(raw []byte) (Leaf, bool) {
 		return Leaf{}, false
 	}
 	return LeafFromCertificate(c), true
+}
+
+// isTenantCIJob reports whether a leaf has exactly the shape the platform
+// Fulcio issues for a tenant-registered CI issuer (Jenkins today,
+// judge-api/pkg/fulcioca/tenant_ci_issuer.go): an https issuer, the job URL
+// as the only SAN and as the Build Signer URI, a Run Invocation URI that is a
+// numbered build of that job, no email and no runner environment.
+//
+// The shape names a CI workflow; it does not prove the platform issued the
+// leaf or that a tenant registered the issuer. Neither do the SaaS issuers
+// above: principalIssued is false for every signer, and verify only reaches
+// this leaf after the policy's roots and certificate constraints (issuer, URI)
+// admitted it. Because the platform never stamps a runner environment here,
+// the leaf can never reach a hosted-runner SLSA ceiling as a workflow, so
+// naming it changes the summary's words and never a level.
+func isTenantCIJob(c *x509.Certificate, l Leaf, runInvocationURI string) bool {
+	if len(c.EmailAddresses) > 0 || l.RunnerEnvironment != "" || len(c.URIs) != 1 {
+		return false
+	}
+	job := l.BuildSignerURI
+	return isURL(l.Issuer, "https") && c.URIs[0].String() == job && strings.HasSuffix(job, "/") &&
+		isURL(job, "https", "http") && isBuildOf(runInvocationURI, job)
+}
+
+// isURL reports whether s parses as an absolute URL with a host and one of
+// the given schemes.
+func isURL(s string, schemes ...string) bool {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	for _, sc := range schemes {
+		if u.Scheme == sc {
+			return true
+		}
+	}
+	return false
+}
+
+// isBuildOf reports whether build is job followed by a build number and "/".
+func isBuildOf(build, job string) bool {
+	n, ok := strings.CutPrefix(build, job)
+	if !ok {
+		return false
+	}
+	n, ok = strings.CutSuffix(n, "/")
+	if !ok || n == "" {
+		return false
+	}
+	for _, r := range n {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func hasSPIFFE(c *x509.Certificate) bool {
