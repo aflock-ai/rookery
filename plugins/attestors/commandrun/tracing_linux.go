@@ -830,6 +830,16 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	fdLink := fmt.Sprintf("/proc/%d/fd/%d", pid, ret)
 	file := resolveTraceePath(pid, po.dirfd, po.path, fdLink)
 	procInfo := p.getProcInfo(pid)
+	// An open that grants a write is recorded as a write, whatever the
+	// process does with the descriptor afterwards: the shell and dd move it
+	// onto fd 1, cp copies into it with copy_file_range, ld writes through
+	// an mmap of it, and O_TRUNC destroys the content with no write at all.
+	// Recorded before the per-process short-circuit below, so a file the
+	// process read and then reopened to overwrite is still a write (#13336).
+	if openGrantsWrite(po.flags) && isRegularFile(fdLink) {
+		p.ensureFileOps(procInfo)
+		recordWriteOnce(procInfo.FileOps, file)
+	}
 	// Per-process short-circuit: if this process has already recorded a
 	// digest for this exact path, skip the hash. `go build`'s compile and link
 	// processes each re-open the same stdlib files dozens of times. A nil entry
@@ -855,6 +865,43 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		return
 	}
 	procInfo.OpenedFiles[file] = digestSet
+}
+
+// openGrantsWrite reports whether openat flags let the opener change the
+// file: write access, or O_CREAT or O_TRUNC in any access mode (Linux
+// truncates on O_RDONLY|O_TRUNC). O_PATH opens nothing. This is the eBPF
+// backend's write-intent rule (recordEBPFOpenatNoHash) applied to every
+// access mode; O_RDWR alone is a read until a write syscall says otherwise.
+func openGrantsWrite(flags int) bool {
+	if flags&unix.O_PATH != 0 {
+		return false
+	}
+	acc := flags & unix.O_ACCMODE
+	return acc == unix.O_WRONLY || flags&(unix.O_CREAT|unix.O_TRUNC) != 0 ||
+		(acc == unix.O_RDWR && flags&unix.O_APPEND != 0)
+}
+
+// isRegularFile reports whether path (a /proc/<pid>/fd/<n> link, which stat
+// follows to the open file) is a regular file. A terminal, /dev/null or a
+// FIFO opened for writing is not a file the build wrote.
+func isRegularFile(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// recordWriteOnce records a write to path with no byte count unless the
+// process already has a write to it, as the eBPF backend's write-intent
+// record does.
+func recordWriteOnce(fo *FileActivity, path string) {
+	for _, w := range fo.Writes {
+		if w.Path == path {
+			return
+		}
+	}
+	fo.Writes = append(fo.Writes, FileWrite{
+		Path:      path,
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	})
 }
 
 // resolveTraceePath makes an openat path absolute the way the kernel resolved
@@ -1034,9 +1081,9 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 
 	// --- File mutation syscalls ---
 
-	case unix.SYS_WRITE, 18: // 18 = SYS_PWRITE64 on amd64
+	case unix.SYS_WRITE, unix.SYS_PWRITE64:
 		fd := int(argArray[0])
-		byteCount := int(argArray[2])
+		byteCount := int(argArray[2]) //nolint:gosec // syscall count register
 
 		// TLS SNI extraction: if this fd has a pending TLS connect, peek at
 		// the write buffer for a ClientHello and extract the SNI hostname.
@@ -1054,21 +1101,24 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 				}
 			}
 		}
-
-		// Track writes by resolving fd to path via /proc/pid/fd/N
-		// Only track writes to real files (skip stdout/stderr/pipes: fd 0,1,2)
-		if fd > 2 && byteCount > 0 {
-			path := p.resolveFD(pid, fd)
-			if path != "" && !strings.HasPrefix(path, "pipe:") && !strings.HasPrefix(path, "socket:") && !strings.HasPrefix(path, "anon_inode:") {
-				procInfo := p.getProcInfo(pid)
-				p.ensureFileOps(procInfo)
-				procInfo.FileOps.Writes = append(procInfo.FileOps.Writes, FileWrite{
-					Path:      path,
-					Bytes:     byteCount,
-					Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
-				})
-			}
+		if byteCount > 0 {
+			p.recordFDWrite(pid, fd, byteCount)
 		}
+
+	case unix.SYS_WRITEV, unix.SYS_PWRITEV, unix.SYS_PWRITEV2:
+		// The byte count is the sum of an iovec array in tracee memory; it is
+		// recorded as unknown (0) rather than read.
+		p.recordFDWrite(pid, int(argArray[0]), 0)
+
+	case unix.SYS_SENDFILE:
+		// sendfile(out_fd, in_fd, offset, count)
+		p.recordFDWrite(pid, int(argArray[0]), int(argArray[3])) //nolint:gosec // syscall count register
+
+	case unix.SYS_SPLICE, unix.SYS_COPY_FILE_RANGE:
+		// splice(fd_in, off_in, fd_out, off_out, len, flags) and
+		// copy_file_range with the same layout: the bytes never pass
+		// through a write(2). coreutils cp copies this way.
+		p.recordFDWrite(pid, int(argArray[2]), int(argArray[4])) //nolint:gosec // syscall count register
 
 	case unix.SYS_RENAMEAT2:
 		// renameat2(olddirfd, oldpath, newdirfd, newpath, flags)
@@ -1360,6 +1410,31 @@ func (p *ptraceContext) ensureFileOps(procInfo *ProcessInfo) {
 	if procInfo.FileOps == nil {
 		procInfo.FileOps = &FileActivity{}
 	}
+}
+
+// recordFDWrite records a write of n bytes (0: unknown) through fd. A pipe,
+// socket or anonymous inode is not a file. fd 0-2 count when they are a
+// regular file: `cmd > f` and dd put the file there, and a child inherits
+// it; a terminal or /dev/null there is not a file the build wrote. Other fds
+// keep the earlier rule, which records device files too.
+func (p *ptraceContext) recordFDWrite(pid, fd, n int) {
+	if fd < 0 {
+		return
+	}
+	path := p.resolveFD(pid, fd)
+	if path == "" || strings.HasPrefix(path, "pipe:") || strings.HasPrefix(path, "socket:") || strings.HasPrefix(path, "anon_inode:") {
+		return
+	}
+	if fd <= 2 && !isRegularFile(fmt.Sprintf("/proc/%d/fd/%d", pid, fd)) {
+		return
+	}
+	procInfo := p.getProcInfo(pid)
+	p.ensureFileOps(procInfo)
+	procInfo.FileOps.Writes = append(procInfo.FileOps.Writes, FileWrite{
+		Path:      path,
+		Bytes:     n,
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	})
 }
 
 // resolveFD resolves a file descriptor to a path via /proc/pid/fd/N.
