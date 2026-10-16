@@ -6,10 +6,12 @@ sidebar_position: 0
 
 # Use cases
 
-Each use case below is a **real, unedited [Claude Code](https://claude.com/claude-code) session** in which a
-developer asks Claude to do supply-chain work and Claude runs the real `cilock`
-CLI to do it. The recordings are replayed as selectable terminal text (not
-video), so you can read every command and every result.
+Each use case below is a **real, unedited [Claude Code](https://claude.com/claude-code) session** in which
+Claude is given a supply-chain task and runs the real `cilock` CLI to do it.
+The recordings are replayed as selectable terminal text (not video), so you
+can read every command and every result. Where a page says so, TestifySec
+wrote the prompts and any permission approvals; what Claude and `cilock` did
+in response is not edited.
 
 - **[Rebuild a compromised package](./litellm-supply-chain.mdx)** — LiteLLM was
   backdoored on PyPI, so build it yourself from a forked source under eBPF, verify

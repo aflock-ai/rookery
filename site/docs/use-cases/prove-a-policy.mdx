@@ -23,11 +23,16 @@ prints the rules for it, and `cilock policy prove` records real runs of your
 step, including a deliberately failing one, and verifies them against your
 draft.
 
-In this session a developer asks Claude to write a policy for a small Go
+In this session the prompt asks Claude to write a policy for a small Go
 repository: admit the test step only when the tests really ran and passed, and
 prove it locally before a human signs it. Claude has no Pushgate enrollment on
-this machine, so it writes the draft by hand. In a second turn the developer
-asks for a local ed25519 key as the signer.
+this machine, so it writes the draft by hand. A second prompt asks for a local
+ed25519 key as the signer.
+
+:::note How this was recorded
+TestifySec wrote both prompts and sent them into the session. Claude Code and
+`cilock` ran unedited, and the recording was not changed afterwards.
+:::
 
 <CastPlayer
   src="/img/policy-prove.cast"
