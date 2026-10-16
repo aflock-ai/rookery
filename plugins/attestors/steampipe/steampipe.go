@@ -342,7 +342,8 @@ func readVerifiedProduct(
 	path string,
 	p attestation.Product,
 ) (cryptoutil.DigestSet, []byte, bool) {
-	newDigest, err := cryptoutil.CalculateDigestSetFromFile(path, ctx.Hashes())
+	resolved := ctx.ResolvePath(path)
+	newDigest, err := cryptoutil.CalculateDigestSetFromFile(resolved, ctx.Hashes())
 	if err != nil {
 		log.Debugf("(attestation/steampipe) digest %s: %v", path, err)
 		return nil, nil, false
@@ -351,7 +352,7 @@ func readVerifiedProduct(
 		log.Debugf("(attestation/steampipe) digest mismatch for %s — concurrent write?", path)
 		return nil, nil, false
 	}
-	f, err := os.Open(path) //nolint:gosec // G304: path from attestation context products
+	f, err := os.Open(resolved) //nolint:gosec // G304: path from attestation context products
 	if err != nil {
 		log.Debugf("(attestation/steampipe) open %s: %v", path, err)
 		return nil, nil, false

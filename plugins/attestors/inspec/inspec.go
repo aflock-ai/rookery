@@ -175,7 +175,8 @@ func isAcceptedMimeType(mime string) bool {
 }
 
 func (a *Attestor) tryParseReport(ctx *attestation.AttestationContext, path string, product attestation.Product) (inspecReport, error) {
-	newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(path, ctx.Hashes())
+	resolved := ctx.ResolvePath(path)
+	newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(resolved, ctx.Hashes())
 	if err != nil {
 		log.Debugf("(attestation/inspec) error calculating digest set from file %s: %v", path, err)
 		return inspecReport{}, err
@@ -190,7 +191,7 @@ func (a *Attestor) tryParseReport(ctx *attestation.AttestationContext, path stri
 		return inspecReport{}, fmt.Errorf("digest mismatch")
 	}
 
-	f, err := os.Open(path) //nolint:gosec // G304: path from attestation context products
+	f, err := os.Open(resolved) //nolint:gosec // G304: path from attestation context products
 	if err != nil {
 		log.Debugf("(attestation/inspec) error opening file %s: %v", path, err)
 		return inspecReport{}, err

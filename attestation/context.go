@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -499,6 +500,17 @@ func (ctx *AttestationContext) CompletedAttestors() []CompletedAttestor {
 
 func (ctx *AttestationContext) WorkingDir() string {
 	return ctx.workingDir
+}
+
+// ResolvePath returns the on-disk path for p, a product key or another path
+// relative to the working directory: p joined to WorkingDir(), or p unchanged
+// when it is absolute. cilock never chdirs into --workingdir, so opening a
+// relative product key as-is resolves it against the process cwd instead.
+func (ctx *AttestationContext) ResolvePath(p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(ctx.workingDir, p)
 }
 
 func (ctx *AttestationContext) Hashes() []cryptoutil.DigestValue {
