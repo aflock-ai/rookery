@@ -281,8 +281,8 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// fanotify already held the path's digest (see fanotifyHoldsDigest).
 	var poolHashesDeferred atomic.Uint64
 	// eventsRejected / execsRejected: events the kernel's ancestry filter
-	// emitted and the userspace watched set then discarded because their
-	// parent pid had not been seen yet (watchedSet.matchAndAdd). Counted so
+	// emitted whose ancestry never reached the userspace watched set, even
+	// after they were held for their parent (eventAdmission). Counted so
 	// the receipt says how many it lost instead of losing them silently.
 	var eventsRejected, execsRejected atomic.Uint64
 	var fanHolder fanotifyDigestHolder
@@ -343,16 +343,11 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		defer consumerWG.Done()
 		defer close(captureCh)
 
-		for ev := range evCh {
-			readTotal.Add(1)
-
-			// Dispatch on event type.
+		// dispatch records one admitted event (see eventAdmission). It
+		// reports false when the trace is stopping.
+		dispatch := func(ev *ebpf.Event) bool {
 			switch {
 			case ev.Openat != nil:
-				if !watched.matchAndAdd(ev.Openat.PID, ev.Openat.TGID, ev.Openat.PPID) {
-					eventsRejected.Add(1)
-					continue
-				}
 				matchedTotal.Add(1)
 				// Resolve relative paths to absolute via /proc/<pid>/cwd
 				// while the tracee is still alive. cc1/javac/many tools
@@ -402,21 +397,12 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				select {
 				case captureCh <- ph:
 				case <-stopCh:
-					return
+					return false
 				}
 			case ev.Execve != nil:
-				if !watched.matchAndAdd(ev.Execve.PID, ev.Execve.TGID, ev.Execve.PPID) {
-					eventsRejected.Add(1)
-					execsRejected.Add(1)
-					continue
-				}
 				otherTotal.Add(1)
 				recordEBPFExecve(pctx, ev.Execve)
 			case ev.FileOp != nil:
-				if !watched.matchAndAdd(ev.FileOp.PID, ev.FileOp.TGID, ev.FileOp.PPID) {
-					eventsRejected.Add(1)
-					continue
-				}
 				otherTotal.Add(1)
 				// Resolve relative Path/Path2 to absolute via the
 				// tracee's cwd. Go's linker uses an atomic-rename
@@ -434,10 +420,6 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				}
 				recordEBPFFileOp(pctx, ev.FileOp)
 			case ev.Security != nil:
-				if !watched.matchAndAdd(ev.Security.PID, ev.Security.TGID, ev.Security.PPID) {
-					eventsRejected.Add(1)
-					continue
-				}
 				otherTotal.Add(1)
 				// Resolve any fd-bearing syscalls' paths from the
 				// in-flight openPaths table so SyscallEvent.Path /
@@ -455,10 +437,6 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				})
 				recordEBPFSecurity(pctx, secEv, resolvedPaths)
 			case ev.Write != nil:
-				if !watched.matchAndAdd(ev.Write.PID, ev.Write.TGID, ev.Write.PPID) {
-					eventsRejected.Add(1)
-					continue
-				}
 				otherTotal.Add(1)
 				// Resolve fd → path from openPaths (the in-flight
 				// (pid, fd) → openat info table). Falls back to
@@ -474,14 +452,28 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				}
 				recordEBPFWrite(pctx, ev.Write, writePath)
 			case ev.Net != nil:
-				if !watched.matchAndAdd(ev.Net.PID, ev.Net.TGID, ev.Net.PPID) {
-					eventsRejected.Add(1)
-					continue
-				}
 				otherTotal.Add(1)
 				recordEBPFNet(pctx, ev.Net)
 			}
+			return true
 		}
+		procRoot := ""
+		if hostPidNamespace(watched.rootParent) {
+			procRoot = "/proc"
+		}
+		adm := newEventAdmission(watched, procRoot)
+		defer func() {
+			adm.rejectHeld() // a stopped trace never replays what it held
+			eventsRejected.Add(adm.rejected)
+			execsRejected.Add(adm.execsRejected)
+		}()
+		for ev := range evCh {
+			readTotal.Add(1)
+			if !adm.admit(ev, dispatch) {
+				return
+			}
+		}
+		adm.flush(dispatch)
 	}()
 
 	// Capture pool: pulls events from captureCh and opens
