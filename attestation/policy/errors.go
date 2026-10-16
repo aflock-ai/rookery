@@ -73,10 +73,22 @@ func (e ErrCollectionValidationFailed) Unwrap() []error { return e.Reasons }
 
 type ErrNoPassedCollections struct {
 	Step string
+	// ProducerLookupUnavailable is set when another step names this one in
+	// artifactsFrom and some source the verify searched cannot look up
+	// producers by material (source.FindsAllProducers). The step could then be
+	// reached only through a caller seed, so "no passed collections" may mean
+	// "never looked", not "never recorded" (#13343).
+	ProducerLookupUnavailable bool
 }
 
 func (e ErrNoPassedCollections) Error() string {
-	return fmt.Sprintf("failed to verify artifacts for step %s: no passed collections present", e.Step)
+	msg := fmt.Sprintf("failed to verify artifacts for step %s: no passed collections present", e.Step)
+	if e.ProducerLookupUnavailable {
+		msg += fmt.Sprintf("; a consumer step names %s in artifactsFrom, but the evidence source cannot look up the producers "+
+			"of a consumer's materials (an Archivista server has no such query), so %s was searched only by the subjects "+
+			"supplied: pass a subject of the %s record, or verify with the record files given as --attestations", e.Step, e.Step, e.Step)
+	}
+	return msg
 }
 
 type ErrNoCollections struct {

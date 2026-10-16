@@ -142,6 +142,17 @@ func (p Policy) deriveChainedSeeds(ctx context.Context, vo *verifyOptions, trust
 	return out, nil
 }
 
+// isArtifactsFromProducer reports whether some step names step in artifactsFrom,
+// which is the only way chained reach can reach it.
+func (p Policy) isArtifactsFromProducer(step string) bool {
+	for _, s := range p.Steps {
+		if slices.Contains(s.ArtifactsFrom, step) {
+			return true
+		}
+	}
+	return false
+}
+
 // addProducerSeeds asks the source for the producers, in each step the
 // consumer names in artifactsFrom, of the consumer's material leaves, and adds
 // every seed the caller did not already supply.

@@ -2364,6 +2364,7 @@ func (p Policy) verifyArtifacts(ctx context.Context, vo *verifyOptions, resultsB
 	// The order comes from sortedStepNames — a name sort, not topologicalSort;
 	// see that function for why.
 	stepNames := p.sortedStepNames()
+	lookupUnavailable := vo.verifiedSource != nil && !source.FindsAllProducers(vo.verifiedSource)
 
 	// Steps that arrived with nothing to check. Recorded ONCE, before the fixed
 	// point, so the "no passed collections present" message stays reserved for
@@ -2379,7 +2380,10 @@ func (p Policy) verifyArtifacts(ctx context.Context, vo *verifyOptions, resultsB
 		if !ok {
 			return nil, fmt.Errorf("failed to find step %s in step results map", step.Name)
 		}
-		result.Rejected = append(result.Rejected, RejectedCollection{Reason: ErrNoPassedCollections{Step: step.Name}})
+		result.Rejected = append(result.Rejected, RejectedCollection{Reason: ErrNoPassedCollections{
+			Step:                      step.Name,
+			ProducerLookupUnavailable: lookupUnavailable && p.isArtifactsFromProducer(step.Name),
+		}})
 		resultsByStep[step.Name] = result
 	}
 

@@ -148,6 +148,28 @@ func CanFindProducers(src any) bool {
 	return ok
 }
 
+// FindsAllProducers reports whether every source src searches can answer
+// ProducerSubjects. CanFindProducers is true for any MultiSource, because the
+// MultiSource answers for its capable members and skips the rest; online
+// cilock verify is MultiSource(MemorySource, ArchivistaSource), so a member
+// that cannot look producers up went unnoticed (#13343). This looks through
+// VerifiedSource and into every MultiSource member.
+func FindsAllProducers(src any) bool {
+	switch s := src.(type) {
+	case *VerifiedSource:
+		return FindsAllProducers(s.source)
+	case *MultiSource:
+		for _, member := range s.sources {
+			if !FindsAllProducers(member) {
+				return false
+			}
+		}
+		return true
+	}
+	_, ok := src.(ProducerSubjectFinder)
+	return ok
+}
+
 func producerLeafSet(leaves []ProducerLeaf) map[string]struct{} {
 	want := make(map[string]struct{}, len(leaves))
 	for _, l := range leaves {

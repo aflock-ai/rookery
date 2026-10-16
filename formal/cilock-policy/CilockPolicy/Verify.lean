@@ -229,7 +229,7 @@ def phaseFrom (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List
   p.steps.map fun s => (s.name, passedFor rego h p o E s ⟨stepsCtx s prev, extCtx s α⟩)
 
 /-! ## Artifact chain (`policy.go`)
-  -- cite: attestation/policy/policy.go:2297-2733 sha256:cb53e3f3292a17600d2bf486d315b0306880c13b44ce7de4e4681c75e47793c0
+  -- cite: attestation/policy/policy.go:2351-2791 sha256:fb9b018a2fd7fff6593539d670a754937be5b7e33b6a728e00fbf154d97278ae
 -/
 
 /-- Digest size in bytes for recognized algorithms (hashNames, `digestset.go`).
