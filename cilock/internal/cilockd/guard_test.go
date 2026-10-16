@@ -85,7 +85,7 @@ func requireNoCORS(t *testing.T, h http.Header) {
 	}
 }
 
-func TestGuardAdmitsTheConfiguredClient(t *testing.T) {
+func TestCD27_GuardAdmitsTheConfiguredClient(t *testing.T) {
 	for _, mods := range [][]reqMod{
 		nil,
 		{setHost("localhost:7717")},
@@ -108,7 +108,7 @@ func TestGuardAdmitsTheConfiguredClient(t *testing.T) {
 
 // DNS rebinding: the page's name resolves to 127.0.0.1, so only Host says
 // whose name the browser thinks it is talking to.
-func TestGuardRefusesForeignHost(t *testing.T) {
+func TestCD27_GuardRefusesForeignHost(t *testing.T) {
 	for _, h := range []string{
 		"evil.example:7717", "evil.example", "", "127.0.0.1", "localhost", "[::1]",
 		"localhost.:7717", "LOCALHOST:7717", "Localhost:7717", "127.0.0.2:7717", "127.1:7717",
@@ -122,7 +122,7 @@ func TestGuardRefusesForeignHost(t *testing.T) {
 	}
 }
 
-func TestGuardRefusesForeignOrigin(t *testing.T) {
+func TestCD27_GuardRefusesForeignOrigin(t *testing.T) {
 	for _, o := range [][]string{
 		{"https://evil.example"}, {"http://evil.example:7717"}, {"null"}, {""},
 		{"https://127.0.0.1:7717"}, {"http://127.0.0.1"}, {"http://localhost"}, {"http://[::1]"},
@@ -141,7 +141,7 @@ func TestGuardRefusesForeignOrigin(t *testing.T) {
 
 // The CORS simple-request content types are exactly what a cross-site page
 // can POST without a preflight; none may reach a handler.
-func TestGuardRefusesNonJSONBody(t *testing.T) {
+func TestCD27_GuardRefusesNonJSONBody(t *testing.T) {
 	for _, ct := range [][]string{
 		{"text/plain"}, {"text/plain;charset=UTF-8"}, {"application/x-www-form-urlencoded"},
 		{"multipart/form-data; boundary=x"}, {}, {""}, {"application/jsonx"}, {"application/json-seq"},
@@ -161,7 +161,7 @@ func TestGuardRefusesNonJSONBody(t *testing.T) {
 	}
 }
 
-func TestGuardRefusesMissingOrWrongProtocol(t *testing.T) {
+func TestCD20_GuardRefusesMissingOrWrongProtocol(t *testing.T) {
 	for _, v := range [][]string{nil, {""}, {"0"}, {"2"}, {"01"}, {"1.0"}, {"1, 1"}, {"1", "1"}, {"1", "2"}} {
 		t.Run(strings.Join(v, "|"), func(t *testing.T) {
 			for _, p := range []string{"/git/sign-commit", "/", "/mcp/", "//mcp", "/MCP", "/enroll/begin"} {
@@ -179,7 +179,7 @@ func TestGuardRefusesMissingOrWrongProtocol(t *testing.T) {
 // Over a real socket: an absolute-form request line names the rebinding
 // host even when the Host header is ours, and Go's server takes the request
 // line's authority. The guard must see that one.
-func TestGuardRefusesAbsoluteFormRebinding(t *testing.T) {
+func TestCD27_GuardRefusesAbsoluteFormRebinding(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("cilockd is linux and darwin only; bind refuses other platforms")
 	}

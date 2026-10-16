@@ -105,7 +105,8 @@ func daemonStatusCmd() *cobra.Command {
 }
 
 // daemonServeCmd is what the unit runs. Phase 1 skeleton: every request passes
-// the guard and then gets 404, because no route exists yet.
+// the guard; then GET /mcp is 405, POST /mcp answers only the status stub, and
+// every other route is 404 (cilockd.Handler).
 func daemonServeCmd() *cobra.Command {
 	var listen string
 	cmd := &cobra.Command{
@@ -126,7 +127,7 @@ func daemonServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			srv := &http.Server{Handler: cilockd.Guard(http.NotFoundHandler()), ReadHeaderTimeout: 10 * time.Second}
+			srv := &http.Server{Handler: cilockd.Handler(), ReadHeaderTimeout: 10 * time.Second}
 			go func() {
 				<-ctx.Done()
 				_ = srv.Close()

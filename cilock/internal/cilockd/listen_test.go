@@ -26,7 +26,7 @@ import (
 	"testing"
 )
 
-func TestListenRefusesEveryAddressButTheOne(t *testing.T) {
+func TestCD20_ListenRefusesEveryAddressButTheOne(t *testing.T) {
 	for _, a := range []string{
 		"0.0.0.0:7717", ":7717", "[::]:7717", "[::1]:7717", "localhost:7717", "127.0.0.2:7717",
 		"127.0.0.1:7718", "127.0.0.1:0", "127.0.0.1", "127.0.0.1:07717", "10.0.0.1:7717", "",
