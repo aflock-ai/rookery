@@ -62,6 +62,7 @@ TRUSTED_CILOCK=/path/to/a/cilock/you/already/trust   # e.g. a prior install
   --policy release-policy.json \
   --attestations "cilock-${VERSION}-${PLAT}.build.att.json" \
   --attestations "cilock-${VERSION}-${PLAT}.source-git.att.json" \
+  -s sha1:a24dda66cf64b0a2394a70e36b32b7b369ec5ecc \
   --offline
 ```
 
@@ -90,5 +91,6 @@ xattr -d com.apple.quarantine ./cilock
 ## Troubleshooting
 
 - **`policy signature` / `TSA verify` failures** — you are probably holding the retired `release-v1.policy.json` from an old instruction. The current signed policy is only ever `https://cilock.dev/policy/release-policy.json`.
+- **`no passed collections present` for `source-git`**: pass the release commit with `-s sha1:<commit>` (`commit` for this version in [`/dl/manifest.json`](https://cilock.dev/dl/manifest.json)). The `source-git` step attests the commit, not the binary.
 - **`no attestations satisfied step`** — both envelopes are required: the policy declares a `source-git` step *and* a `build` step.
 - **Checksum mismatch in Path 1** — stop; re-download once, and if it persists do not run the binary.

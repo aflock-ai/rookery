@@ -46,18 +46,18 @@ The machine-readable index of all of this is the per-version `verification` bloc
 
 ```json
 {
-  "version": "v3.0.0",
+  "version": "v4.6.2",
   "verification": {
     "policy": "policy/release-policy.json",
-    "fulcioRoots": "v3.0.0/fulcio-roots.pem",
-    "tsaChain": "v3.0.0/tsa-chain.pem",
+    "fulcioRoots": "v4.6.2/fulcio-roots.pem",
+    "tsaChain": "v4.6.2/tsa-chain.pem",
     "attestations": [
       {
-        "binary": "cilock-3.0.0-linux-amd64.tar.gz",
+        "binary": "cilock-4.6.2-linux-amd64.tar.gz",
         "os": "linux", "arch": "amd64",
         "envelopes": [
-          {"step": "source-git", "file": "v3.0.0/cilock-3.0.0-linux-amd64.source-git.att.json", "sha256": "…"},
-          {"step": "build",      "file": "v3.0.0/cilock-3.0.0-linux-amd64.build.att.json",      "sha256": "…"}
+          {"step": "source-git", "file": "v4.6.2/cilock-4.6.2-linux-amd64.source-git.att.json", "sha256": "…"},
+          {"step": "build",      "file": "v4.6.2/cilock-4.6.2-linux-amd64.build.att.json",      "sha256": "…"}
         ]
       }
     ]
@@ -67,10 +67,10 @@ The machine-readable index of all of this is the per-version `verification` bloc
 
 ## Step 1 — download the binary + verification material
 
-Pick your version and platform. For `v3.0.0` on `linux-amd64`:
+Pick your version and platform. For `v4.6.2` on `linux-amd64`:
 
 ```bash
-VERSION=3.0.0
+VERSION=4.6.2
 PLAT=linux-amd64
 BASE="https://cilock.dev/dl/v${VERSION}"
 
@@ -103,6 +103,7 @@ TRUSTED_CILOCK=/path/to/a/cilock/you/already/trust   # a prior install — never
   --attestations cilock-${VERSION}-${PLAT}.source-git.att.json,cilock-${VERSION}-${PLAT}.build.att.json \
   --policy-emails colek42@gmail.com \
   --policy-fulcio-oidc-issuer https://platform.testifysec.com/fulcio/oidc \
+  -s sha1:a24dda66cf64b0a2394a70e36b32b7b369ec5ecc \
   --offline
 ```
 
@@ -114,6 +115,7 @@ What each flag does:
 | `-a` / `--attestations` | the two per-step DSSE envelopes (comma-separated — one file per envelope) |
 | `--policy-emails` | pins the keyless policy-signer identity so a policy signed by some other Fulcio cert can't be substituted |
 | `--policy-fulcio-oidc-issuer` | the platform Fulcio OIDC issuer that minted the signer cert |
+| `-s sha1:<commit>` | the release commit (`commit` for this version in `/dl/manifest.json`). The `source-git` step attests the commit, not the binary, so without it that step fails with `no passed collections present` |
 | `--offline` | **opt out of all platform access** — this is what makes it offline |
 
 A passing run exits `0` and prints `Verification succeeded`. Branch on the **exit
@@ -125,6 +127,7 @@ if "$TRUSTED_CILOCK" verify ./cilock -p release-policy.json \
      --attestations "${STEM}.source-git.att.json,${STEM}.build.att.json" \
      --policy-emails colek42@gmail.com \
      --policy-fulcio-oidc-issuer https://platform.testifysec.com/fulcio/oidc \
+     -s sha1:a24dda66cf64b0a2394a70e36b32b7b369ec5ecc \
      --offline; then
   echo "release verified offline"
 else

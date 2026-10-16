@@ -200,10 +200,14 @@ jobs:
 
       - name: Install cilock
         run: |
-          VERSION=v1.1.0
-          curl -sSfL "https://github.com/aflock-ai/rookery/releases/download/${VERSION}/cilock-${VERSION#v}-linux-amd64.tar.gz" \
-            -o cilock.tar.gz
-          tar xzf cilock.tar.gz
+          VERSION=v4.6.2
+          ARCHIVE="cilock-${VERSION#v}-linux-amd64.tar.gz"
+          curl -fsSLO "https://cilock.dev/dl/${VERSION}/${ARCHIVE}"
+          curl -fsSLO "https://cilock.dev/dl/${VERSION}/${ARCHIVE}.sha256"
+          # Check only the archive's line of the sidecar; a mismatch stops the job.
+          grep " ${ARCHIVE}\$" "${ARCHIVE}.sha256" > "${ARCHIVE}.line"
+          sha256sum --strict -c "${ARCHIVE}.line"
+          tar xzf "${ARCHIVE}" cilock
           sudo install -m 0755 cilock /usr/local/bin/cilock
 
       - name: Fetch attestations from Archivista
