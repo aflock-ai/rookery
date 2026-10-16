@@ -1,7 +1,7 @@
 // jade:ring local
 // node --test: cilock.dev's consent-gated page scripts, run in node:vm over a
 // small fake DOM. The consent script in docusaurus.config.js must load no tag,
-// tracker or event script before ts_measurement=granted, and
+// tracker or event script until runtime.mjs announces measurement, and
 // static/js/measurement-events.js must emit the shared taxonomy with enum and
 // id params only.
 
@@ -94,7 +94,7 @@ for (const [label, opts] of [
   ['the old auto-grant cookie', { cookie: 'cl_consent=granted' }],
   ['a grant under GPC', { cookie: 'ts_measurement=granted', gpc: true }],
 ]) {
-  test(`with ${label} the consent script loads no tag, tracker or event script`, () => {
+  test(`with ${label} and no decision from the runtime, the consent script loads no tag, tracker or event script`, () => {
     const b = browser(opts);
     vm.runInContext(consent, b.ctx);
     assert.deepEqual(b.loaded, []);
@@ -102,10 +102,11 @@ for (const [label, opts] of [
   });
 }
 
-test('a grant loads the event script, and a grant made on the page loads it then', () => {
-  const b = browser({ cookie: 'ts_measurement=granted' });
-  vm.runInContext(consent, b.ctx);
-  assert.ok(b.loaded.includes('/js/measurement-events.js'));
+test('the runtime\'s decision loads the event script once, and a decline loads nothing', () => {
+  const declined = browser({ cookie: 'ts_measurement=granted' });
+  vm.runInContext(consent, declined.ctx);
+  declined.fire('window:testify:measurement-choice', { detail: { granted: false } });
+  assert.deepEqual(declined.loaded, [], 'the cookie alone starts nothing: runtime.mjs decides');
   const later = browser();
   vm.runInContext(consent, later.ctx);
   later.fire('window:testify:measurement-choice', { detail: { granted: true } });

@@ -24,10 +24,11 @@ function catalogAliasPlugin() {
  * both served first-party by the Pages Function in functions/t/), the Google Ads
  * tag and the first-party beacon, all behind the measurement choice testifysec.com
  * uses. static/marketing/runtime.mjs (generated from site/marketing/ by
- * site/marketing/sync.cjs) shows the banner and writes ts_measurement=granted or
- * denied. NOTHING below loads, and the edge sets no cl_vid/cl_sid
- * (functions/_lib/signals.mayMeasure), until the visitor picks "Allow
- * measurement", in every country. GPC or Do Not Track counts as a decline.
+ * site/marketing/sync.cjs) applies the shared consent rule (consent.mjs): in
+ * the EU/EEA, UK and Switzerland, or with no known country, NOTHING below loads,
+ * and the edge sets no cl_vid/cl_sid (functions/_lib/signals.mayMeasure), until
+ * the visitor picks "Allow measurement". Elsewhere it starts unless the visitor
+ * declined, or is a US visitor sending Global Privacy Control.
  * Token defaults to the shared Factors project; override with FACTORS_TOKEN at build.
  */
 const FACTORS_TOKEN = process.env.FACTORS_TOKEN || 'gsvbg9jxleama3xv2kewqbvjkeqfchqx';
@@ -184,10 +185,10 @@ gtag('config', '${AW_ID}', { send_page_view: false });`,
     started = true;
     gtagUpdateGranted(); loadGtag(); loadEvents(); loadFactors(); startBeacon(); gtagPageView();
   }
-  // The choice is the one testifysec.com records: runtime.mjs writes
-  // ts_measurement and fires testify:measurement-choice when the visitor picks.
-  // GPC or Do Not Track wins over a stored grant, as it does there.
-  function privacy() { return navigator.globalPrivacyControl === true || navigator.doNotTrack === '1'; }
+  // This script decides nothing itself. runtime.mjs applies the shared consent
+  // rule (static/marketing/consent.mjs: region, stored choice, GPC) and fires
+  // testify:measurement-choice once when it boots and again when the visitor
+  // picks. Without the runtime nothing here starts.
   function forget() { document.cookie = 'cl_camp=; Path=/; Max-Age=0; SameSite=Lax'; }
   // A withdrawal after measurement started: tell Google first, then reload, so
   // Factors and the beacon stop with the page and the edge expires cl_vid and
@@ -198,8 +199,6 @@ gtag('config', '${AW_ID}', { send_page_view: false });`,
     if (typeof gtag === 'function') gtag('consent', 'update', { ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied', analytics_storage: 'denied', functionality_storage: 'denied', personalization_storage: 'denied' });
     location.reload();
   }
-  if (getCookie('ts_measurement') === 'granted' && !privacy()) enable();
-  else forget();
   window.addEventListener('testify:measurement-choice', function (ev) { if (ev.detail && ev.detail.granted) enable(); else withdraw(); });
 })();`,
           },

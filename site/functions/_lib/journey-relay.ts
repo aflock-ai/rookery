@@ -1,5 +1,6 @@
 // Generated from site/marketing/relay.ts.
 /** Shared same-origin relay. A property-specific key signs only browser observations. */
+import {decide,sellsOrShares} from './consent.mjs';
 export interface JourneyEnv { SALESPOT_JOURNEY_HMAC_KEY?: string }
 const TYPES = new Set(['page_view','cta_click','docs_open','install_click','form_start','form_success_view','demo_start','demo_complete','content_engaged']);
 const JOURNEYS = new Set(['agent-code','platform-teams','technical-controls','private-deployment','developer-start','unassigned']);
@@ -28,7 +29,11 @@ export async function journeyRelay(request:Request, env:JourneyEnv, property:str
  const origin=request.headers.get('origin'),site=request.headers.get('sec-fetch-site');
  if(origin&&origin!==url.origin||site&&site!=='same-origin'&&site!=='none')return reply(403);
  // Browser choice, not identity. A forged choice cannot grant product authority.
- if(!/(?:^|;\s*)ts_measurement=granted(?:;|$)/.test(request.headers.get('cookie')||'')||request.headers.get('sec-gpc')==='1')return reply(403);
+ // The consent rule every property applies (consent.mjs), on the country the
+ // edge observed for this request; no country is the opt-in case.
+ const choice=(request.headers.get('cookie')||'').match(/(?:^|;\s*)ts_measurement=(granted|denied)(?:;|$)/)?.[1];
+ const country=(request as Request&{cf?:{country?:string}}).cf?.country;
+ if(!decide({country,choice,gpc:request.headers.get('sec-gpc')==='1',sellsOrShares:sellsOrShares(property)}).measure)return reply(403);
  if(!env.SALESPOT_JOURNEY_HMAC_KEY)return reply(503);
  let input:Record<string,unknown>;try{input=JSON.parse(await capped(request,8192));if(!input||Array.isArray(input))return reply(400)}catch{return reply(400)}
  if(input.schema!=='testifysec.webjourney.v1'||typeof input.event_id!=='string'||!UUID.test(input.event_id)||typeof input.journey_id!=='string'||!UUID.test(input.journey_id)||!TYPES.has(String(input.type))||!JOURNEYS.has(String(input.journey))||!PRODUCTS.has(String(input.product))||typeof input.path!=='string'||!/^\/[a-zA-Z0-9/_-]{0,250}$/.test(input.path)||input.consent_version!==1)return reply(400);

@@ -1,4 +1,5 @@
 import {campaignFromURL,updateAttribution,routeContext,handoffURL,readHandoff,eventFor,PROPERTY_HOSTS} from './model.mjs';
+import {decide,sellsOrShares} from './consent.mjs';
 // A single lightweight implementation shared by all three public properties.
 // Local previews never contact production analytics.
 const property=location.hostname.replace(/^www\./,'');
@@ -6,9 +7,26 @@ if (PROPERTY_HOSTS.includes(location.hostname) && !window.testifyJourney) boot()
 function boot(){
  const cookie=name=>document.cookie.split('; ').find(c=>c.startsWith(name+'='))?.slice(name.length+1)||'';
  const setCookie=(name,value,age)=>{document.cookie=`${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${age}; SameSite=Lax; Secure`;};
- const privacy=()=>navigator.globalPrivacyControl===true||navigator.doNotTrack==='1';
+ // The shared consent rule (consent.mjs) on the edge's country, which the site's
+ // edge sets as cf_country on this page's own response, so it is known before
+ // anything here runs. No country is the opt-in case.
+ const decision=()=>decide({country:cookie('cf_country'),choice:cookie('ts_measurement'),gpc:navigator.globalPrivacyControl===true,sellsOrShares:sellsOrShares(property)});
  const storage={get(key){try{return JSON.parse(localStorage.getItem(key)||'null')}catch{return null}},set(key,value){try{localStorage.setItem(key,JSON.stringify(value))}catch{}},remove(key){try{localStorage.removeItem(key)}catch{}}};
- let consented=cookie('ts_measurement')==='granted'&&!privacy();
+ // testifysec.com's earlier banner kept "Necessary only" in Zaraz's own consent
+ // (the zaraz-consent cookie). An explicit denial there
+ // is a stored choice and carries over. A grant there may have been set without
+ // asking (that banner auto-granted outside its list), so it does not.
+ const hadChoice=Boolean(cookie('ts_measurement'));
+ // Once this runtime has written Zaraz's consent itself (ts_zaraz), what Zaraz
+ // holds is a decision, not the visitor's answer, and is never read as one.
+ const zarazDenied=purposes=>{const all=purposes&&typeof purposes==='object'?Object.values(purposes):[];return all.length>0&&all.every(granted=>granted===false)};
+ // Only the persisted cookie is an answer: Zaraz's API reports every purpose
+ // false by default for a visitor who never chose, which is not a refusal.
+ const legacyDenied=()=>{if(cookie('ts_zaraz')==='1')return false;try{return zarazDenied(JSON.parse(decodeURIComponent(cookie('zaraz-consent'))))}catch{return false}};
+ const setZaraz=granted=>{try{if(typeof window.zaraz?.consent?.setAll!=='function')return;window.zaraz.consent.setAll(granted);window.zaraz.consent.sendQueuedEvents?.();setCookie('ts_zaraz','1',180*86400)}catch{}};
+ if(!hadChoice&&legacyDenied())setCookie('ts_measurement','denied',180*86400);
+ const first=decision();
+ let consented=first.measure;
  let state={property,consented,journey_id:'',attribution:null};
  let lastPath='',sent=new Set(),context=routeContext(property,location.pathname),pendingURL=location.href;
  const types=new Set(['page_view','cta_click','docs_open','install_click','form_start','form_success_view','demo_start','demo_complete','content_engaged']);
@@ -24,7 +42,7 @@ function boot(){
  }
  function cleanHandoff(){if(new URL(location.href).searchParams.has('_tsj')){const url=new URL(location.href);url.searchParams.delete('_tsj');history.replaceState(history.state,'',url.pathname+url.search+url.hash)}}
  function send(type){
-  if(!state.consented||privacy()||!types.has(type))return;
+  if(!state.consented||!types.has(type))return;
   const key=context.path+':'+type;if(sent.has(key)&&type!=='cta_click')return;sent.add(key);
   const event=eventFor(state,type,context,crypto.randomUUID());
   // A finite event schema, with no DOM text, form values, clipboard content,
@@ -38,13 +56,33 @@ function boot(){
   const path=location.pathname;if(path===lastPath)return;lastPath=path;context=routeContext(property,path);sent=new Set();send('page_view');
  }
  function choice(granted){
-  consented=granted&&!privacy();setCookie('ts_measurement',consented?'granted':'denied',180*86400);setCookie('cl_consent',consented?'granted':'denied',180*86400);
+  setCookie('ts_measurement',granted?'granted':'denied',180*86400);setCookie('cl_consent',granted?'granted':'denied',180*86400);
+  const now=decision();consented=now.measure;
   state.consented=consented;document.getElementById('ts-consent')?.remove();
   if(consented){initialize()}else{storage.remove('ts_journey');setCookie('ts_jid','',0);state={property,consented:false,journey_id:'',attribution:null};}
-  // Optional advertising destinations stay controlled by the same user choice.
-  try{window.zaraz?.consent?.setAll(consented)}catch{}
+  if(now.showChoicesLink)choicesLink();
+  if(now.gpcNotice)gpcNotice();
+  announce();
+ }
+ function announce(){
+  // Optional advertising destinations stay controlled by the same decision.
+  setZaraz(consented);
   // Page scripts outside this module (cilock.dev's beacon and tags) start on this.
   window.dispatchEvent(new CustomEvent('testify:measurement-choice',{detail:{granted:consented}}));
+ }
+ // Where a framework mandates a way to change the choice (decide's
+ // showChoicesLink), a persistent link back to the banner, in the page footer.
+ function choicesLink(){
+  if(document.getElementById('ts-choices'))return;
+  const link=document.createElement('button');link.type='button';link.id='ts-choices';link.textContent='Your Privacy Choices';
+  link.style.cssText='font:inherit;color:inherit;background:none;border:0;padding:0;margin:0 0 0 1em;text-decoration:underline;cursor:pointer';
+  link.addEventListener('click',banner);(document.querySelector('footer')||document.body).append(link);
+ }
+ // Where a GPC opt-out was honored and the law asks that it show (decide's gpcNotice).
+ function gpcNotice(){
+  if(document.getElementById('ts-gpc'))return;
+  const note=document.createElement('span');note.id='ts-gpc';note.textContent='Opt-out request honored (Global Privacy Control)';
+  note.style.cssText='margin:0 0 0 1em';(document.querySelector('footer')||document.body).append(note);
  }
  function banner(){
   if(document.getElementById('ts-consent'))return;
@@ -53,7 +91,9 @@ function boot(){
   const style=document.createElement('style');style.textContent='#ts-consent{position:fixed;z-index:10000;left:16px;right:16px;bottom:16px;max-width:1050px;margin:auto;padding:18px 20px;background:#fff;color:#172033;border:1px solid #d9dfe7;border-radius:12px;box-shadow:0 8px 40px #0f172a26;display:flex;align-items:center;gap:20px;font:14px/1.5 system-ui,sans-serif}#ts-consent p{margin:0;flex:1}#ts-consent a{color:#000066;text-decoration:underline}#ts-consent>div{display:flex;gap:8px;flex-wrap:wrap}#ts-consent button{font:600 13px system-ui;border:1px solid #bac5d4;border-radius:6px;padding:12px;min-height:44px;background:white;color:#172033;cursor:pointer}#ts-consent button[data-choice=yes]{background:#ffa624;border-color:#ffa624}#ts-consent button:focus-visible{outline:3px solid #000066;outline-offset:2px}@media(max-width:650px){#ts-consent{flex-direction:column;align-items:stretch;gap:12px;left:8px;right:8px;bottom:8px}}';
   bar.prepend(style);bar.querySelectorAll('button').forEach(button=>button.addEventListener('click',()=>choice(button.dataset.choice==='yes')));document.body.append(bar);
  }
- window.testifyJourney={track:send,page,preferences:banner,attribution:()=>state.consented?state.attribution?.last||{}:{}};
+ window.testifyJourney={track:send,page,preferences:banner,measuring:()=>consented,attribution:()=>state.consented?state.attribution?.last||{}:{}};
+ // Zaraz (testifysec.com) loads on its own clock: apply the decision when its consent API is ready too.
+ document.addEventListener('zarazConsentAPIReady',()=>setZaraz(consented));
  document.addEventListener('click',event=>{
   const element=event.target instanceof Element?event.target:null;
   const link=element?.closest('a[href]');const marked=element?.closest('[data-journey-event]');
@@ -69,7 +109,11 @@ function boot(){
  window.addEventListener('popstate',page);
  document.addEventListener('testify:measurement-settings',banner);
  cleanHandoff();
- if(consented)initialize();else if(!cookie('ts_measurement')&&!privacy())banner();
+ if(consented)initialize();
+ announce();
+ if(first.showBanner)banner();
+ if(first.showChoicesLink)choicesLink();
+ if(first.gpcNotice)gpcNotice();
  // Remove obsolete local campaign stores so the form cannot pick up stale
  // attribution from the retired tracker. Does not touch CRM or customer data.
  try{sessionStorage.removeItem('current_attribution')}catch{}

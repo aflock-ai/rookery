@@ -1,0 +1,83 @@
+// The one measurement-consent rule every TestifySec property applies.
+// site/marketing/sync.cjs copies this file to every site; never edit a copy.
+//
+// The rule is the legal minimum per region, as an engineering default and not
+// legal advice; confirm the list with counsel.
+//
+// OPT_IN_COUNTRIES are the places where analytics measurement needs opt-in
+// consent first (the ePrivacy cookie rule and GDPR in the EU/EEA, PECR and UK
+// GDPR in the UK, the FADP in Switzerland). The EU's outermost regions and
+// Aland have their own ISO codes in Cloudflare's geolocation, so they are named
+// too. The UK Crown Dependencies (GG, JE, IM) and Gibraltar (GI) are not.
+export const OPT_IN_COUNTRIES = Object.freeze([
+ // EU member states
+ 'AT','BE','BG','HR','CY','CZ','DK','EE','FI','FR','DE','GR','HU','IE','IT','LV','LT','LU','MT','NL','PL','PT','RO','SK','SI','ES','SE',
+ // EU outermost regions and Aland, geolocated under their own codes
+ 'AX','GF','GP','MQ','RE','YT','MF',
+ // EEA outside the EU
+ 'IS','LI','NO',
+ // United Kingdom and Switzerland
+ 'GB','CH',
+]);
+const OPT_IN = new Set(OPT_IN_COUNTRIES);
+
+// Cloudflare's codes for "no country": XX is unknown, T1 is Tor.
+const NO_COUNTRY = new Set(['XX', 'T1']);
+
+// Each property's sellsOrShares input, by host. A property sells or shares when
+// its measurement reaches a third party in a way that could be a CCPA sale or
+// share: cilock.dev loads the Google Ads tag and Factors.ai
+// (subtrees/rookery/site/docusaurus.config.js, loadGtag and loadFactors), and
+// testifysec.com loads Factors.ai and Zaraz destinations (site/website/index.html).
+// pushgate.dev sends only to its own relay and salespot (site/marketing/relay.ts),
+// and the platform app loads no analytics. A host missing here counts as one
+// that does (fail closed).
+export const SELLS_OR_SHARES = Object.freeze({'testifysec.com': true, 'cilock.dev': true, 'pushgate.dev': false, 'platform.testifysec.com': false});
+export const sellsOrShares = host => SELLS_OR_SHARES[String(host || '').replace(/^www\./, '')] !== false;
+
+// geoOf is the region class of the edge's country: 'eea', 'uk', 'ch', 'us',
+// 'other', or 'unknown' for no usable code (dev, no cf object, a proxy, XX, T1).
+// Only the edge's own country is read; a page reads it from the cf_country
+// cookie the edge writes on that page's response.
+export function geoOf(country) {
+ const code = typeof country === 'string' ? country.trim().toUpperCase() : '';
+ if (!/^[A-Z]{2}$/.test(code) || NO_COUNTRY.has(code)) return 'unknown';
+ if (code === 'GB') return 'uk';
+ if (code === 'CH') return 'ch';
+ if (code === 'US') return 'us';
+ return OPT_IN.has(code) ? 'eea' : 'other';
+}
+
+// decide is the whole decision, and pure: the same inputs always give the same
+// answer, with no clock, DOM or request read inside it. It is the rule the Lean
+// model formal/site-consent proves, and its vectors test it row by row.
+//
+// inputs.country       the visitor's ISO 3166-1 alpha-2 code from the edge, or
+//                      anything else for "not known"
+// inputs.choice        the stored choice: 'granted', 'denied', or anything else
+//                      for "none yet"
+// inputs.gpc           the browser sends Global Privacy Control
+// inputs.sellsOrShares the property's own input (sellsOrShares above)
+//
+// showBanner      ask for consent: an opt-in region (EU/EEA, UK, Switzerland, or
+//                 an unknown country, fail closed) with no stored choice.
+// measure         measurement may run now.
+// showChoicesLink a persistent way to change the choice where a framework
+//                 mandates one: withdrawal in an opt-in region (GDPR Art. 7(3)),
+//                 and the opt-out link for a US visitor on a property that sells
+//                 or shares (CCPA).
+// gpcNotice       show that a GPC opt-out was honored (11 CCR 7025(c)(6)).
+//
+// A stored choice wins in every region, except that GPC opts a US visitor (or
+// one whose country is unknown, who may be in the US) out of a property that
+// sells or shares, overriding a grant. GPC is read nowhere else, and Do Not
+// Track is not read at all.
+export function decide(inputs) {
+ const geo = geoOf(inputs?.country);
+ const optIn = geo === 'eea' || geo === 'uk' || geo === 'ch' || geo === 'unknown';
+ const sells = inputs?.sellsOrShares === true;
+ const choice = inputs?.choice === 'granted' || inputs?.choice === 'denied' ? inputs.choice : '';
+ const gpcOptOut = inputs?.gpc === true && sells && (geo === 'us' || geo === 'unknown');
+ const measure = (choice === 'granted' || (choice === '' && !optIn)) && !gpcOptOut;
+ return {showBanner: optIn && choice === '', measure, showChoicesLink: optIn || (geo === 'us' && sells), gpcNotice: gpcOptOut};
+}

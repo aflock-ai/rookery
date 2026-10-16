@@ -13,15 +13,18 @@
  *   3. writes a row to D1 if the DB binding is present.
  *
  * First-party cookies (ours, no third party): cl_vid (2y, repeat visitors) and
- * cl_sid (30m, session). Both, and the capture itself, wait for an explicit
- * grant in every country (_lib/signals.mayMeasure). Without one this sets no
- * cookie at all and expires any cl_vid/cl_sid the visitor already carries. Only
+ * cl_sid (30m, session). Both, and the capture itself, follow the shared
+ * consent rule (_lib/signals.mayMeasure): a grant first in the opt-in region or
+ * with no country, on by default elsewhere. Where it says no, this sets no
+ * tracking cookie and expires any cl_vid/cl_sid the visitor already carries.
+ * Every HTML response carries cf_country, the country the page decides on
+ * (expired when Cloudflare names none). Only
  * text/html responses are touched, so /install.sh, /dl/* and the manifests pass
  * through exactly as the route produced them (_lib/consent.test.mjs).
  */
 
 import { redirectDocumentation } from './_lib/docs-redirects';
-import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie } from './_lib/signals';
+import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie, countryCookie } from './_lib/signals';
 import { UA_MAX, URLISH_MAX, boundedId, boundedText, trackingCookie } from './_lib/beacon';
 import { maybePrune } from './_lib/store';
 
@@ -44,12 +47,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   const cookieHeader = req.headers.get('cookie');
 
   const headers = new Headers(response.headers);
+  // The page's consent decision needs the edge's country before it runs.
+  headers.append('Set-Cookie', countryCookie(req));
 
   if (!mayMeasure(req)) {
-    // A decline, or a grant withdrawn by GPC/DNT, leaves no id behind. The ids
-    // are HttpOnly, so the page script cannot clear them itself.
+    // A decline, or no grant where one is required, leaves no id behind. The
+    // ids are HttpOnly, so the page script cannot clear them itself.
     const stale = ['cl_vid', 'cl_sid'].filter((name) => readCookie(cookieHeader, name) !== undefined);
-    if (stale.length === 0) return response;
     for (const name of stale) headers.append('Set-Cookie', trackingCookie(name, '', 0));
   } else {
     let vid = boundedId(readCookie(cookieHeader, 'cl_vid'));

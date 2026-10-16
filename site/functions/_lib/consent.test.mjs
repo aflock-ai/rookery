@@ -1,8 +1,10 @@
 // jade:ring local
-// node --test: cilock.dev sets no measurement cookie and records nothing until
-// the visitor grants measurement, with the same choice cookie testifysec.com
-// uses (ts_measurement, written by static/marketing/runtime.mjs). The install
-// path is never touched by that choice.
+// node --test: cilock.dev's edge applies the shared consent rule
+// (_lib/consent.mjs): in the opt-in region, or with no country, it sets no
+// measurement cookie and records nothing until the visitor grants measurement
+// (ts_measurement, written by static/marketing/runtime.mjs); elsewhere it
+// measures unless the visitor declined or is a US visitor sending GPC. The
+// install path is never touched by any of it.
 //
 // The edge modules import their siblings without an extension (the Pages
 // bundler resolves them), so a loader hook resolves those to .ts and serves the
@@ -70,16 +72,27 @@ async function page(opts) {
 
 const named = (cookies, name) => cookies.filter((c) => c.startsWith(name + '='));
 
-for (const country of ['US', 'DE', '']) {
-  test(`a first visit from ${country || 'an unknown country'} with no choice sets no cookie and records nothing`, async () => {
+const countryCookie = (c) => `cf_country=${c}; Path=/; Max-Age=3600; SameSite=Lax; Secure`;
+
+for (const country of ['DE', 'GB', 'CH', 'XX', '']) {
+  test(`a first visit from ${country || 'an unknown country'} (opt-in) with no choice sets only the country and records nothing`, async () => {
     const { cookies, writes } = await page({ country });
-    assert.deepEqual(cookies, []);
+    // No country from the edge expires any older one: it cannot decide this page.
+    assert.deepEqual(cookies, [/^[A-Z]{2}$/.test(country) ? countryCookie(country) : 'cf_country=; Path=/; Max-Age=0; SameSite=Lax; Secure']);
     assert.deepEqual(writes, []);
   });
 }
 
+test('a first visit from outside the opt-in region is measured with no choice', async () => {
+  const { cookies, writes } = await page({ country: 'US' });
+  assert.ok(cookies.includes(countryCookie('US')));
+  assert.equal(named(cookies, 'cl_vid').length, 1);
+  assert.equal(named(cookies, 'cl_sid').length, 1);
+  assert.ok(writes.length > 0);
+});
+
 test('the old geo auto-grant (cl_consent=granted with no ts_measurement) is not consent', async () => {
-  const { cookies, writes } = await page({ cookie: 'cl_consent=granted' });
+  const { cookies, writes } = await page({ cookie: 'cl_consent=granted', country: 'DE' });
   assert.deepEqual(named(cookies, 'cl_vid'), []);
   assert.deepEqual(named(cookies, 'cl_sid'), []);
   assert.deepEqual(writes, []);
@@ -100,28 +113,39 @@ test('a granted returning visitor keeps the ids it already has', async () => {
   assert.deepEqual(named(cookies, 'cl_sid'), []);
 });
 
-for (const [label, headers] of [['Sec-GPC', { 'sec-gpc': '1' }], ['DNT', { dnt: '1' }]]) {
-  test(`${label} overrides a stored grant, as on testifysec.com`, async () => {
-    const { cookies, writes } = await page({ cookie: 'ts_measurement=granted', headers });
-    assert.deepEqual(cookies, []);
-    assert.deepEqual(writes, []);
-  });
-}
-
-test('a decline is remembered by the choice cookie alone and expires ids set before it', async () => {
-  const { cookies, writes } = await page({ cookie: `ts_measurement=denied; cl_vid=${VID}; cl_sid=${SID}` });
-  assert.deepEqual(cookies.sort(), [
-    'cl_sid=; Path=/; Max-Age=0; SameSite=Lax; Secure; HttpOnly',
-    'cl_vid=; Path=/; Max-Age=0; SameSite=Lax; Secure; HttpOnly',
-  ]);
-  assert.deepEqual(writes, []);
+test('Sec-GPC from a US visitor overrides a stored grant (cilock.dev sells or shares)', async () => {
+  for (const cookie of [undefined, 'ts_measurement=granted']) {
+    const { cookies, writes } = await page({ cookie, headers: { 'sec-gpc': '1' } });
+    assert.deepEqual(cookies, [countryCookie('US')], String(cookie));
+    assert.deepEqual(writes, [], String(cookie));
+  }
 });
 
-test('the page beacon records nothing without a grant', async () => {
-  for (const cookie of [undefined, 'cl_consent=granted', 'ts_measurement=denied', `cl_vid=${VID}`]) {
+test('Sec-GPC outside the US, and DNT anywhere, change nothing', async () => {
+  for (const [country, headers] of [['DE', { 'sec-gpc': '1' }], ['US', { dnt: '1' }]]) {
+    const { cookies, writes } = await page({ cookie: 'ts_measurement=granted', country, headers });
+    assert.equal(named(cookies, 'cl_vid').length, 1, country);
+    assert.ok(writes.length > 0, country);
+  }
+});
+
+test('a decline is remembered by the choice cookie alone and expires ids set before it, in every region', async () => {
+  for (const country of ['US', 'DE']) {
+    const { cookies, writes } = await page({ cookie: `ts_measurement=denied; cl_vid=${VID}; cl_sid=${SID}`, country });
+    assert.deepEqual(cookies.sort(), [
+      countryCookie(country),
+      'cl_sid=; Path=/; Max-Age=0; SameSite=Lax; Secure; HttpOnly',
+      'cl_vid=; Path=/; Max-Age=0; SameSite=Lax; Secure; HttpOnly',
+    ].sort());
+    assert.deepEqual(writes, []);
+  }
+});
+
+test('the page beacon records nothing without a grant in the opt-in region, nor after a decline anywhere', async () => {
+  for (const [cookie, country] of [[undefined, 'DE'], ['cl_consent=granted', 'DE'], ['ts_measurement=denied', 'DE'], [`cl_vid=${VID}`, ''], ['ts_measurement=denied', 'US']]) {
     const rec = recorder();
     const res = await beacon({
-      request: request('/cl/e', { cookie, method: 'POST', headers: { origin: 'https://cilock.dev' }, body: '{"t":"pv","p":"/"}' }),
+      request: request('/cl/e', { cookie, country, method: 'POST', headers: { origin: 'https://cilock.dev' }, body: '{"t":"pv","p":"/"}' }),
       env: rec.env,
       waitUntil() {},
     });
@@ -259,9 +283,9 @@ for (const [label, opts] of [
   ['no choice', {}],
   ['a decline', { cookie: 'ts_measurement=denied' }],
   ['the old auto-grant cookie', { cookie: 'cl_consent=granted' }],
-  ['a grant under GPC', { cookie: 'ts_measurement=granted', gpc: true }],
+  ['a stored grant', { cookie: 'ts_measurement=granted' }],
 ]) {
-  test(`with ${label} the page loads no tag or tracker`, () => {
+  test(`with ${label} and no decision from runtime.mjs, the page loads no tag or tracker`, () => {
     const p = pageScript(opts);
     assert.deepEqual(p.loaded, []);
     assert.deepEqual(consentUpdates(p), []);
@@ -278,6 +302,7 @@ test('a grant on the page loads the tags once', () => {
 
 test('withdrawing a grant revokes Google consent and reloads the page', () => {
   const p = pageScript({ cookie: 'ts_measurement=granted' });
+  p.choose(true);
   assert.equal(p.loaded.length, 3);
   p.choose(false);
   assert.deepEqual(consentUpdates(p), ['granted', 'denied']);

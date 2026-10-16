@@ -8,6 +8,8 @@
  * if present but never require them.
  */
 
+import { decide, sellsOrShares } from './consent.mjs';
+
 export type Cf = {
   asn?: number;
   asOrganization?: string;
@@ -29,16 +31,29 @@ export function readCookie(header: string | null, name: string): string | undefi
 }
 
 /**
- * Measurement needs an explicit grant, in every country: the
- * ts_measurement=granted choice cookie that static/marketing/runtime.mjs writes
- * when the visitor picks "Allow measurement". Same cookie and rule as the
- * testifysec.com journey relay. Global Privacy Control or Do Not Track
- * overrides a stored grant. The older cl_consent cookie is not read: it was
- * set without asking outside a list of regulated countries.
+ * The consent rule every TestifySec property applies (consent.mjs, generated
+ * from site/marketing/consent.mjs), on the country Cloudflare observed for this
+ * request: in the opt-in region (or with no country) only the stored
+ * ts_measurement=granted choice that static/marketing/runtime.mjs writes;
+ * elsewhere measurement is on unless the visitor declined, or is a US visitor
+ * sending Global Privacy Control (cilock.dev's Google Ads and Factors tags make
+ * it a property that sells or shares). Do Not Track is not read. The older
+ * cl_consent cookie is not read either.
  */
 export function mayMeasure(req: Request): boolean {
-  if (req.headers.get('sec-gpc') === '1' || req.headers.get('dnt') === '1') return false;
-  return /(?:^|;\s*)ts_measurement=granted(?:;|$)/.test(req.headers.get('cookie') || '');
+  const choice = /(?:^|;\s*)ts_measurement=(granted|denied)(?:;|$)/.exec(req.headers.get('cookie') || '')?.[1];
+  const country = (req as Request & { cf?: Cf }).cf?.country;
+  return decide({ country, choice, gpc: req.headers.get('sec-gpc') === '1', sellsOrShares: sellsOrShares('cilock.dev') }).measure;
+}
+
+/** The edge's country for the page's consent decision (runtime.mjs reads it),
+ *  written on every page: not a tracking cookie. When Cloudflare names no
+ *  country it is expired, so an older value cannot decide for this request. */
+export function countryCookie(req: Request): string {
+  const country = (req as Request & { cf?: Cf }).cf?.country || '';
+  return /^[A-Z0-9]{2}$/.test(country)
+    ? `cf_country=${country}; Path=/; Max-Age=3600; SameSite=Lax; Secure`
+    : 'cf_country=; Path=/; Max-Age=0; SameSite=Lax; Secure';
 }
 
 const DATACENTER = ['amazon','aws','google cloud','googleusercontent','microsoft','azure','digitalocean','ovh','hetzner','linode','vultr','oracle','fastly','akamai','scaleway','leaseweb','contabo','choopa','alibaba','tencent','m247','datacamp','hostroyale'];
