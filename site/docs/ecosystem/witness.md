@@ -59,7 +59,7 @@ If you're coming from witness:
 - The CLI surface (`run`, `sign`, `verify`) maps directly.
 - Attestation envelopes you produced with witness will verify under CI/lock without modification.
 - Policies signed under witness, the DSSE payload type is `https://witness.testifysec.com/policy/v0.1`, work with CI/lock.
-- The full attestor set is the same; CI/lock's binary registers a CI-focused subset by default. If you depended on an attestor not in CI/lock's default list (e.g. `inspec`, `kube-bench`, `nessus`, `oscap`, `prowler`, `vsa`), build a custom binary using the [rookery builder](./rookery.md).
+- The full attestor set is the same; CI/lock's binary registers a CI-focused subset by default. If you depended on an attestor not in CI/lock's default list (`sinkhole-flows` or `vsa`), build a custom binary using the [rookery builder](./rookery.md).
 
 ## Upstream
 
