@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Laptop-side driver for tracebench. Everything heavy runs on the benchmark host, never here.
+#   tb build NAME [ROOKERY_DIR]          sync a rookery source tree to the host, build ~/bin/cilock-NAME there
+#   tb push                              copy this harness to the host
+#   tb compare BASE CAND [ROUNDS] [ONLY] train suite: is cilock-CAND faster than cilock-BASE, with no evidence lost?
+#   tb aa NAME [ROUNDS]                  A/A check: NAME against a copy of itself must come out NO-CHANGE
+#   tb profile NAME WORKLOAD             CPU profile of one traced run of a training workload
+#   tb knockout NAME WORKLOAD [ROUNDS]    diagnosis: wall time with fanotify / probe groups switched off
+#   tb bpfstats NAME WORKLOAD            kernel time per BPF program during one traced run (diagnosis)
+#   tb holdout BASE CAND [ROUNDS]        holdout suite (lives only on the host). For the human, not the loop.
+# $TRACEBENCH_TRACER=ebpf|ptrace picks the tracer for compare/holdout (fixed for both sides).
+# $TB_SUITE=customer runs compare/profile/knockout on workloads/customer instead of train (report only).
+# Host: $TRACEBENCH_HOST (ubuntu@IP), key ~/.ssh/tracebench-ed25519, optional $TRACEBENCH_JUMP. Results in ./results/.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOST=${TRACEBENCH_HOST:?set TRACEBENCH_HOST=ubuntu@<ip>}
+KEY=${TRACEBENCH_KEY:-$HOME/.ssh/tracebench-ed25519}
+# The harness runs as root on the host (eBPF). Linux only: a macOS tracer needs its own measurement.
+SUDO=${TB_SUDO-sudo}
+JUMP=${TRACEBENCH_JUMP:-}   # optional ssh jump host, e.g. a box whose egress IP the security group admits
+# One persistent connection that every ssh, rsync and scp call reuses. A burst of short SSH connections to one
+# address looks like a scan to intrusion prevention on the way out (it blocked this host on 2026-10-12).
+MUX=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm-tracebench-%C" -o ControlPersist=30m)
+SSH=(ssh -n -o BatchMode=yes -o StrictHostKeyChecking=accept-new "${MUX[@]}" ${JUMP:+-J "$JUMP"} -i "$KEY" "$HOST")
+RSYNC=(rsync -az --delete -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new ${MUX[*]} ${JUMP:+-J $JUMP} -i $KEY")
+SUITE=tracebench/workloads/${TB_SUITE:-train}
+mkdir -p "$HERE/results"
+
+push() { "${RSYNC[@]}" --exclude results --exclude __pycache__ "$HERE/" "$HOST:tracebench/"; }
+# Each invocation writes its report to its own remote file, so a run that fails before writing one can never
+# publish an earlier run's verdict under the new name. fetch copies the report only if this run produced it.
+REMOTE_OUT=/tmp/tb-$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM.json
+fetch() {
+    if scp -q "${MUX[@]}" ${JUMP:+-J "$JUMP"} -i "$KEY" "$HOST:$REMOTE_OUT" "$1" 2>/dev/null; then
+        echo "result: $1"
+        "${SSH[@]}" "$SUDO rm -f $REMOTE_OUT" || true
+    else
+        echo "no report: this run did not produce one (see the output above)" >&2
+    fi
+}
+
+case "${1:-}" in
+build)
+    name=$2; src=${3:-$(cd "$HERE/../.." && pwd)}
+    "${SSH[@]}" "mkdir -p src/$name"
+    "${RSYNC[@]}" --exclude /site --exclude '*.test' "$src/" "$HOST:src/$name/"
+    "${SSH[@]}" "set -e; export PATH=/usr/local/go/bin:\$PATH; cd src/$name; mkdir -p ~/bin
+        go build -trimpath -gcflags=all=-dwarf=false -o ~/bin/cilock-$name ./cilock/cmd/cilock; sha256sum ~/bin/cilock-$name"
+    ;;
+push) push ;;
+compare)
+    push
+    out="results/$(date -u +%Y%m%dT%H%M%SZ)-${TB_SUITE:-train}-$2-vs-$3.json"
+    "${SSH[@]}" "$SUDO python3 tracebench/tracebench.py compare --base bin/cilock-$2 --cand bin/cilock-$3 \
+        --suite $SUITE --rounds ${4:-7} ${5:+--only $5} ${TRACEBENCH_TRACER:+--tracer $TRACEBENCH_TRACER} --out $REMOTE_OUT; rc=\$?; \
+        $SUDO chmod 644 $REMOTE_OUT 2>/dev/null; exit \$rc" && rc=0 || rc=$?
+    fetch "$HERE/$out"; exit $rc
+    ;;
+aa)
+    "${SSH[@]}" "cp bin/cilock-$2 bin/cilock-$2-aa"
+    exec "$0" compare "$2" "$2-aa" "${3:-7}"
+    ;;
+profile)
+    push
+    # TB_REMOTE_ENV="CILOCK_X=1 TB_STDERR=1" passes debug settings to the run and shows its stderr.
+    "${SSH[@]}" "export PATH=/usr/local/go/bin:\$PATH ${TB_REMOTE_ENV:-}; $SUDO ${SUDO:+-E} env PATH=\$PATH python3 tracebench/tracebench.py profile \
+        --bin bin/cilock-$2 --suite $SUITE --workload $3"
+    ;;
+knockout)
+    push
+    "${SSH[@]}" "$SUDO python3 tracebench/tracebench.py knockout --bin bin/cilock-$2 --suite $SUITE \
+        --workload $3 --rounds ${4:-5}"
+    ;;
+bpfstats)
+    push
+    "${SSH[@]}" "$SUDO python3 tracebench/tracebench.py bpfstats --bin bin/cilock-$2 --suite $SUITE --workload $3"
+    ;;
+holdout)
+    push
+    "${SSH[@]}" "test -d holdout || { echo 'no ~/holdout suite on the host'; exit 2; }
+        $SUDO python3 tracebench/tracebench.py compare --base bin/cilock-$2 --cand bin/cilock-$3 \
+        --suite holdout --rounds ${4:-7} ${TRACEBENCH_TRACER:+--tracer $TRACEBENCH_TRACER} --out $REMOTE_OUT; rc=\$?; $SUDO chmod 644 $REMOTE_OUT 2>/dev/null; exit \$rc" && rc=0 || rc=$?
+    fetch "$HERE/results/$(date -u +%Y%m%dT%H%M%SZ)-HOLDOUT-$2-vs-$3.json"; exit $rc
+    ;;
+*) sed -n '2,9p' "$0"; exit 2 ;;
+esac
