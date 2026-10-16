@@ -94,7 +94,7 @@ type CommandRunAttestor interface {
 func init() {
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
 		return New()
-	})
+	}, keepArgConfigOption())
 }
 
 type Option func(*CommandRun)
@@ -1544,6 +1544,13 @@ type CommandRun struct {
 	// inheritCIOIDC is WithInheritCIOIDCCredentials: the explicit opt-out.
 	inheritCIOIDC bool
 
+	// keepArgs is --attestor-command-run-keep-arg: the argv elements the
+	// URL-userinfo scrub leaves as they are, sorted and deduplicated
+	// (keep_arg.go). argvKept is the signed record of it, carried in the v0.2
+	// `_meta.argvKept` block like childEnv.
+	keepArgs []string
+	argvKept *V02ArgvKept
+
 	silent        bool
 	materials     map[string]cryptoutil.DigestSet
 	enableTracing bool
@@ -1744,8 +1751,12 @@ type ebpfConsumerIface interface {
 	RootGlobalTgid() uint32
 }
 
+// Schema describes the signed bytes: MarshalJSON emits the v0.2 wire shape
+// (V02Predicate, _meta first), so that is what is described (v02Schema).
+// Reflecting the internal CommandRun described a document the producer never
+// emits: no _meta, and a non-omitempty cmd.
 func (a *CommandRun) Schema() *jsonschema.Schema {
-	return jsonschema.Reflect(&a)
+	return v02Schema()
 }
 
 func (rc *CommandRun) Attest(ctx *attestation.AttestationContext) error {
@@ -1878,6 +1889,7 @@ func (rc *CommandRun) UnmarshalJSON(data []byte) error {
 	rc.Program = decoded.Program
 	rc.keyGuard = decoded.keyGuard
 	rc.childEnv = decoded.childEnv
+	rc.argvKept = decoded.argvKept
 	return nil
 }
 
@@ -3120,8 +3132,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	// stdout/stderr scrubbed. (Environ is the other env-derived field, but ToV02
 	// deliberately DROPS it, so it never reaches the signed bytes — see
 	// v2_marshal.go.)
-	redactArgv(r.Cmd)
-	redactProcessCmdlines(r.Processes)
+	r.redactRecordedCommand()
 	return err
 }
 
@@ -3153,7 +3164,7 @@ func (r *CommandRun) exitOutcome(code int, cause error) error {
 	if r.ignoreExitCode {
 		return nil
 	}
-	verdict := attestation.NewDetectionError(fmt.Sprintf("command %sexited with status %d", commandForMessage(r.Cmd), code))
+	verdict := attestation.NewDetectionError(fmt.Sprintf("command %sexited with status %d", commandForMessage(r.Cmd, r.keepArgs), code))
 	if cause == nil {
 		return verdict
 	}
@@ -3169,12 +3180,12 @@ const maxCommandInMessage = 120
 // message is logged and printed, so the argv is masked the way the signed
 // predicate's cmd is (redactArgv), on a copy: r.Cmd is redacted for the
 // marshal later, in one place.
-func commandForMessage(argv []string) string {
+func commandForMessage(argv, keepArgs []string) string {
 	if len(argv) == 0 {
 		return ""
 	}
 	masked := append([]string(nil), argv...)
-	redactArgv(masked)
+	redactArgvKeeping(masked, keepArgs)
 	parts := make([]string, len(masked))
 	for i, a := range masked {
 		parts[i] = shellWordForMessage(a)
@@ -3356,9 +3367,7 @@ func redactOutput(s string) string {
 // An element that is a URL is read whole (redact.URLCredentialsInArg), so a
 // WHATWG userinfo with a space in it ("http://u:my pw@proxy:3128") goes too.
 func redactArgv(argv []string) {
-	for i := range argv {
-		argv[i] = redact.URLCredentialsInArg(redactSensitiveEnvValues(argv[i]))
-	}
+	redactArgvKeeping(argv, nil)
 }
 
 // redactProcessCmdlines masks sensitive env-var values out of every traced

@@ -119,13 +119,18 @@ type V02KeyGuard struct {
 // predicate body's first byte. Empty when the document is emitted via plain
 // json.Marshal.
 type V02Meta struct {
-	Version      string              `json:"version"` // "v0.2"
-	CaptureMode  string              `json:"captureMode,omitempty"`
-	TraceBackend string              `json:"traceBackend,omitempty"`
-	KeyGuard     *V02KeyGuard        `json:"keyGuard,omitempty"`
-	ChildEnv     *V02ChildEnv        `json:"childEnv,omitempty"`
-	Counts       V02MetaCounts       `json:"counts"`
-	Sections     map[string][2]int64 `json:"sections,omitempty"`
+	Version      string       `json:"version"` // "v0.2"
+	CaptureMode  string       `json:"captureMode,omitempty"`
+	TraceBackend string       `json:"traceBackend,omitempty"`
+	KeyGuard     *V02KeyGuard `json:"keyGuard,omitempty"`
+	ChildEnv     *V02ChildEnv `json:"childEnv,omitempty"`
+	// ArgvKept records --attestor-command-run-keep-arg (keep_arg.go). Additive
+	// under v0.2: absent unless the operator declared a string, so the bytes
+	// of every other record are unchanged and an older decoder ignores it
+	// (docs/design/commandrun-keep-arg.md, option A).
+	ArgvKept *V02ArgvKept        `json:"argvKept,omitempty"`
+	Counts   V02MetaCounts       `json:"counts"`
+	Sections map[string][2]int64 `json:"sections,omitempty"`
 }
 
 // V02MetaCounts surfaces the cardinality of each interned table so agents
@@ -387,7 +392,7 @@ func (rc *CommandRun) ToV02() *V02Predicate {
 	}
 
 	v02 := &V02Predicate{
-		Meta:     V02Meta{Version: "v0.2", KeyGuard: rc.keyGuard, ChildEnv: rc.childEnv},
+		Meta:     V02Meta{Version: "v0.2", KeyGuard: rc.keyGuard, ChildEnv: rc.childEnv, ArgvKept: rc.argvKept},
 		Cmd:      rc.Cmd,
 		ExitCode: rc.ExitCode,
 		Stdout:   rc.Stdout,
@@ -554,6 +559,7 @@ func FromV02(p *V02Predicate) *CommandRun {
 	rc.Summary = p.Summary
 	rc.keyGuard = p.Meta.KeyGuard
 	rc.childEnv = p.Meta.ChildEnv
+	rc.argvKept = p.Meta.ArgvKept
 
 	de := v02Deinterner{p: p}
 	rc.Processes = make([]ProcessInfo, 0, len(p.Processes))

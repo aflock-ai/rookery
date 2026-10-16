@@ -892,7 +892,7 @@ func TestMeasureExecutedImage_UnmeasurableExecLeavesNoLabelledDigest(t *testing.
 // schema, so a field the schema does not describe is a field a verifier may
 // legitimately reject.
 //
-// Today Schema() is jsonschema.Reflect over the live struct, so the labels
+// Today Schema() is jsonschema.Reflect over the v0.2 wire struct, so the labels
 // are carried automatically and this test passes for free. That is exactly
 // why it is worth writing down. The failure mode is not someone forgetting to
 // add a field -- it is someone replacing the reflected schema with a
@@ -910,8 +910,11 @@ func TestPredicateSchemaAdvertisesTheExeDigestLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The JSON tags as they appear on the wire in ProcessInfo.
-	for _, field := range []string{"exedigestSource", "exedigestDowngradeReason"} {
+	// The JSON tags as they appear on the wire: V02Process, which is what
+	// Schema() reflects and what every signed v0.2 predicate carries. The
+	// internal ProcessInfo spells them exedigestSource/exedigestDowngradeReason,
+	// and those names never reach the signed bytes.
+	for _, field := range []string{"exeDigestSource", "exeDigestDowngrade"} {
 		if !bytes.Contains(raw, []byte(`"`+field+`"`)) {
 			t.Fatalf("the predicate schema does not describe %q. Policy verification targets the "+
 				"versioned schema, so a label the schema omits is one a verifier may reject -- and on a "+

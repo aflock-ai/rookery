@@ -58,7 +58,15 @@ Always — it's the spine of every `cilock run`. `--trace` turns the attestor fr
 
 | `--trace-file-content` | — | `false` | With tracing on macOS, records bounded workspace text snapshots from file-access reports. Requires explicit opt-in. |
 
-There are no `--attestor-commandrun-*` flags — `commandrun.init()` registers with no `registry.Configurer` options.
+| `--attestor-command-run-keep-arg` | — | none | Repeatable. An exact argv element the URL-userinfo scrub leaves as it is in the signed `cmd`, for an argument shaped like `user:password@host` that is not a credential, such as the Maven goal `codex:getLatestBuild@secretStoreBuild`. Each value is one whole element, matched byte for byte; commas are part of the value. |
+
+**Keeping an argv element.** The argv scrub redacts any element shaped like a proxy credential, because shape cannot tell which program reads it, so `mvn clean codex:getLatestBuild@secretStoreBuild` is signed as `mvn clean ******@secretStoreBuild`. Declare the element to keep it:
+
+```bash
+cilock run --attestor-command-run-keep-arg 'codex:getLatestBuild@secretStoreBuild' -- mvn -B clean codex:getLatestBuild@secretStoreBuild install
+```
+
+Only an element equal to a declared string skips the scrub. A longer element that contains it (`-Dgoal=codex:...`) or a near-miss is redacted as before. Sensitive environment values are masked first, so a declaration cannot sign a secret from the environment. The traced `cmdlines[]` table and stdout/stderr keep their redaction. The record carries the declaration in `_meta.argvKept`: `declared` (sorted), `cmdIndexes` (the `cmd` indexes kept that would otherwise have been redacted) and `cmdlines: "redacted"`. It is absent when nothing was declared, and the predicate type stays `command-run/v0.2`. A policy can refuse any relaxation with `not input._meta.argvKept`. Do not declare a credential: it is already in your pipeline config, and declaring it signs it.
 
 ## Output shape
 

@@ -61,6 +61,10 @@ type ConfigOption[T any, TOption Option] struct {
 	description string
 	defaultVal  TOption
 	setter      func(T, TOption) (T, error)
+	// verbatim marks a []string option whose every flag occurrence is one
+	// value, byte for byte (pflag StringArray). Without it the CLI binds
+	// StringSlice, which reads each occurrence as a CSV record.
+	verbatim bool
 }
 
 func (co *ConfigOption[T, TOption]) Name() string {
@@ -85,6 +89,12 @@ func (co *ConfigOption[T, TOption]) Description() string {
 
 func (co *ConfigOption[T, TOption]) Setter() func(T, TOption) (T, error) {
 	return co.setter
+}
+
+// Verbatim reports whether a []string option takes each flag occurrence as
+// one value, unsplit (StringArrayConfigOption). False for every other option.
+func (co *ConfigOption[T, TOption]) Verbatim() bool {
+	return co.verbatim
 }
 
 func IntConfigOption[T any](name, description string, defaultVal int, setter func(T, int) (T, error)) *ConfigOption[T, int] {
@@ -112,6 +122,18 @@ func StringSliceConfigOption[T any](name, description string, defaultVal []strin
 		defaultVal:  defaultVal,
 		setter:      setter,
 	}
+}
+
+// StringArrayConfigOption is a []string option whose values are taken
+// verbatim: each occurrence of the flag is one element, and a comma or a
+// double quote in it is a byte of the value. StringSliceConfigOption splits
+// every occurrence as CSV, so an exact-match option such as command-run's
+// keep-arg could never hold "-Dmodules=a,b" (docs/design/commandrun-keep-arg.md,
+// "Multi-value parsing").
+func StringArrayConfigOption[T any](name, description string, defaultVal []string, setter func(T, []string) (T, error)) *ConfigOption[T, []string] {
+	o := StringSliceConfigOption(name, description, defaultVal, setter)
+	o.verbatim = true
+	return o
 }
 
 func BoolConfigOption[T any](name, description string, defaultVal bool, setter func(T, bool) (T, error)) *ConfigOption[T, bool] {

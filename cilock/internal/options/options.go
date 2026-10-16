@@ -63,7 +63,13 @@ func addFlags[T any](prefix string, regName string, options []registry.Configure
 
 		case *registry.ConfigOption[T, []string]:
 			{
-				val := cmd.Flags().StringSlice(name, optT.DefaultVal(), opt.Description())
+				// A verbatim option takes each occurrence whole; StringSlice
+				// would split "-Dmodules=a,b" as CSV.
+				bind := cmd.Flags().StringSlice
+				if optT.Verbatim() {
+					bind = cmd.Flags().StringArray
+				}
+				val := bind(name, optT.DefaultVal(), opt.Description())
 				optSettersMap[regName] = append(optSettersMap[regName], func(a T) (T, error) {
 					return optT.Setter()(a, *val)
 				})
