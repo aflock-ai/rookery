@@ -132,5 +132,6 @@
   "/use-cases/compliance-gate": "/docs/cilock/use-cases/compliance-gate",
   "/use-cases/credential-harvester": "/docs/cilock/use-cases/credential-harvester",
   "/use-cases/litellm-supply-chain": "/docs/cilock/use-cases/litellm-supply-chain",
+  "/use-cases/prove-a-policy": "/docs/cilock/use-cases/prove-a-policy",
   "/use-cases/release-gates": "/docs/cilock/use-cases/release-gates"
 }

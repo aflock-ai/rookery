@@ -25,3 +25,7 @@ video), so you can read every command and every result.
 - **[Release gates](./release-gates.mdx)** — verifying a signed attestation
   against a Witness policy: one build that passes the gate, and one that the
   gate blocks.
+- **[Write a policy and prove it](./prove-a-policy.mdx)**: Claude writes a
+  policy for a Go test step from `cilock policy guide`, then `cilock policy
+  prove` shows a passing run is admitted and a failing run, a faked command
+  and an empty test suite are refused.
