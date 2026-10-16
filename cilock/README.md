@@ -483,8 +483,8 @@ cilock sign -k cosign.key -f policy.json -o policy.signed.json --offline
 -o, --outfile string                File to write signed data; defaults to stdout
     --platform-url string          Hosted platform URL; pass "" for local/offline signing
     --offline                       Alias for --platform-url "": no session lookup, no keyless
-                                    exchange, no platform TSA; needs a local signer (-k or a
-                                    --signer-kms-*/--signer-vault-*/--signer-spiffe-* provider)
+                                    exchange, no platform TSA; needs a local signer such as
+                                    -k/--signer-file-key-path
 -t, --datatype string               URI for the data type being signed
                                     (default "https://witness.testifysec.com/policy/v0.1")
     --max-attestation-bytes bytes   Largest input cilock will sign (default 4MiB)

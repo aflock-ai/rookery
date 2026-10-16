@@ -27,7 +27,7 @@ const CountersignFlag = "countersign"
 
 const countersignUsage = "Sign the envelope with every configured signer instead of exactly one. " +
 	"With --platform-url and a login or CI identity, the platform keyless certificate signs and each " +
-	"--signer-* key (for example --signer-kms-ref) adds its own countersignature; two --signer-* " +
+	"--signer-* key (for example -k/--signer-file-key-path) adds its own countersignature; two --signer-* " +
 	"providers both sign as well. Every signature gets its own timestamps. Fails if fewer than two signers resolve."
 
 // AddCountersignFlag registers --countersign on cmd.

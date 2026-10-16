@@ -22,10 +22,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
+	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	witnesspolicy "github.com/aflock-ai/rookery/attestation/policy"
+	"github.com/aflock-ai/rookery/attestation/signer"
+	"github.com/aflock-ai/rookery/attestation/signer/kms"
 	"github.com/aflock-ai/rookery/attestation/workflow"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
@@ -185,7 +189,44 @@ func refuseOfflineWithoutLocalSigner(cmd *cobra.Command, so options.SignOptions)
 	if !so.Offline || len(providersFromFlags("signer", cmd.Flags())) > 0 {
 		return nil
 	}
-	return fmt.Errorf("--offline needs a local signer: pass -k/--signer-file-key-path <key> (or a --signer-kms-*/--signer-vault-*/--signer-spiffe-* provider); keyless signing exchanges a platform session for a Fulcio certificate, which is what --offline opts out of")
+	var providers []string
+	for _, e := range signer.RegistryEntries() {
+		providers = append(providers, e.Name)
+	}
+	return fmt.Errorf("--offline needs a local signer: %s; keyless signing exchanges a platform session for a Fulcio certificate, which is what --offline opts out of",
+		localSignerHint(providers, len(kms.SupportedProviders())))
+}
+
+// localSignerHint names the local signers an offline command can use, from
+// the signer providers this binary registered: the same registry the
+// --signer-* flags are built from, so the hint never names a flag the binary
+// lacks. vault and spiffe are builder opt-ins, so the default cilock has
+// neither. kms is registered in every build, but a kms ref only resolves
+// through a linked KMS backend, so it is suggested only when one is.
+func localSignerHint(providers []string, kmsBackends int) string {
+	hasFile := false
+	var others []string
+	for _, name := range providers {
+		switch {
+		case name == signerProviderFulcio:
+		case name == "file":
+			hasFile = true
+		case name == "kms" && kmsBackends == 0:
+		default:
+			others = append(others, "--signer-"+name+"-*")
+		}
+	}
+	sort.Strings(others)
+	switch {
+	case hasFile && len(others) > 0:
+		return "pass -k/--signer-file-key-path <key> (or a " + strings.Join(others, "/") + " provider)"
+	case hasFile:
+		return "pass -k/--signer-file-key-path <key>"
+	case len(others) > 0:
+		return "pass a " + strings.Join(others, "/") + " provider"
+	default:
+		return "this cilock build links no local signer"
+	}
 }
 
 // refuseAgentStoredSessionSigning refuses `cilock sign` on a machine with an agent

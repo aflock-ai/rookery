@@ -411,7 +411,7 @@ By default a `run` signs with **one signer** (enforced in `cilock/cli/signer_err
 | `--archivista-oidc` | (none) | `false` | Use GitHub Actions OIDC for Archivista auth (auto-enabled in GitHub Actions). |
 | `--archivista-audience <aud>` | (none) | Archivista server URL | OIDC audience claim. |
 | `--platform-url <url>` | (none) | `https://platform.testifysec.com` | TestifySec platform URL; archivista, fulcio, and TSA URLs are derived from it if unset. |
-| `--countersign` | (none) | `false` | Sign with every configured signer. With a login or CI identity the platform keyless certificate signs and each `--signer-*` key (for example `--signer-kms-ref`) adds a countersignature. Each signature gets its own timestamps. Fails before the command runs if fewer than two signers resolve, or if no identity is available for the keyless signature. |
+| `--countersign` | (none) | `false` | Sign with every configured signer. With a login or CI identity the platform keyless certificate signs and each `--signer-*` key (for example `-k`) adds a countersignature. Each signature gets its own timestamps. Fails before the command runs if fewer than two signers resolve, or if no identity is available for the keyless signature. |
 | `--env-filter-sensitive-vars` | (none) | `false` | Remove sensitive env vars from output rather than obfuscating. |
 | `--env-add-sensitive-key <key>` | (none) | (none) | Add a name or glob (e.g. `*TOKEN*`) to the sensitive env list (repeatable). |
 | `--env-allow-sensitive-key <key>` | (none) | (none) | Whitelist a specific key from the sensitive list. |
@@ -481,7 +481,7 @@ Wraps an arbitrary file in a DSSE envelope. Used most commonly to sign a policy 
 | `--datatype <uri>` | `-t` | `https://witness.testifysec.com/policy/v0.1` | DSSE `payloadType`. Default is the witness policy type for backward compatibility; CI/lock also accepts `https://aflock.ai/policy/v0.1`. |
 | `--max-attestation-bytes <size>` | (none) | `4MiB` | Largest input `sign` will wrap, measured on the bytes read from `--infile` — for `sign` the input *is* the payload, so nothing is framed around it. Refused before a signer is loaded, so an oversized file fails even with no key configured. Same grammar, env var and `0` opt-out as [`run`](#cilock-run-cmd). |
 | `--platform-url <url>` | (none) | `https://platform.testifysec.com` | Platform whose session is exchanged for a keyless Fulcio certificate. Pass `""` to sign with `--signer-*` only. |
-| `--offline` | (none) | `false` | Same as an empty `--platform-url`, and the same opt-out `run` and `verify` take: no session lookup, no keyless exchange, no platform TSA. Needs a local signer (`-k` or a `--signer-kms-*`/`--signer-vault-*`/`--signer-spiffe-*` provider); without one the command says so instead of failing with "no signers found". |
+| `--offline` | (none) | `false` | Same as an empty `--platform-url`, and the same opt-out `run` and `verify` take: no session lookup, no keyless exchange, no platform TSA. Needs a local signer (`-k`, or another `--signer-*` provider this build links: `--signer-piv-*` in the default binary); without one the command says so, naming only the signers the binary links, instead of failing with "no signers found". |
 | `--countersign` | (none) | `false` | Sign with every configured signer, as on `run`. |
 
 ### Why the attestation size limit is 4 MiB
