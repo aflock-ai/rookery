@@ -13,7 +13,7 @@ A ceiling is the highest level this evidence could support. It is not a verified
 
 ## SLSA Build
 
-Specification: [SLSA v1.2 Build track](https://slsa.dev/spec/v1.2/levels)
+Specification: [SLSA v1.2 Build track](https://slsa.dev/spec/v1.2/build-track-basics)
 
 | Level | Status | Requires | How cilock observes it |
 |---|---|---|---|

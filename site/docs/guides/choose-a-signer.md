@@ -5,7 +5,7 @@ sidebar_position: 1
 
 # How to choose a signer
 
-CI/lock supports nine signer providers. This guide is the decision tree, pick the path that matches your environment, then jump to the relevant config detail.
+CI/lock supports ten signer providers. This guide is the decision tree, pick the path that matches your environment, then jump to the relevant config detail.
 
 ## TL;DR
 
@@ -27,11 +27,12 @@ The **default `cilock` binary** ships `file`, `fulcio` and `piv`, the three sign
 
 ```bash
 rookery-builder --preset cicd \
+  --with github.com/aflock-ai/rookery/plugins/signers/fulcio \
   --with github.com/aflock-ai/rookery/plugins/signers/kms/aws \
   --output ./cilock
 ```
 
-The `cicd` preset carries only the CI-provenance attestors. If your steps use build-tool attestors such as `maven` or `docker`, add them with `--with` or use `--preset all` (see [Presets](./build-a-custom-cilock.md#presets)).
+The `cicd` preset carries only the CI-provenance attestors and the `file` signer, so the command adds `fulcio` back to keep keyless signing. If your steps use build-tool attestors such as `maven` or `docker`, add them with `--with` or use `--preset all` (see [Presets](./build-a-custom-cilock.md#presets)).
 
 Same source, same flag names, same wire format — just compiled in only when you ask for them. The slim default dropped the prebuilt binary's transitive dependency tree by roughly 600 Go packages.
 
@@ -256,11 +257,11 @@ Different steps can use different signers, the verifier resolves each step's col
 | `policy-sign` | `kms/aws` (long-lived) | Policy is signed once at policy-publish time, away from CI |
 | `release-promotion` | `kms/aws` (long-lived) | Promotion gate runs as a service account, not a CI workflow |
 
-Only one signer is supported **per `cilock run` invocation** (verified from `cilock/internal/cmd/run.go`). To use multiple signers, run CI/lock multiple times.
+By default one signer signs each envelope. Pass `--countersign` to sign the same envelope with every configured signer: with a platform session or CI identity, the platform keyless certificate signs and each `--signer-*` key adds its own signature, each with its own timestamps (`cilock/internal/options/countersign.go`). See [countersign an attestation](./countersign-an-attestation.md).
 
 ## Parity with Witness
 
-The CI/lock signer surface is a **superset** of the upstream Witness signer surface; everything Witness supports, CI/lock supports with the same flag namespaces. CI/lock adds three:
+The CI/lock signer surface is a **superset** of the upstream Witness signer surface; everything Witness supports, CI/lock supports with the same flag namespaces. CI/lock adds two:
 
 | Provider | Witness | CI/lock | Notes |
 |---|---|---|---|
@@ -270,11 +271,12 @@ The CI/lock signer surface is a **superset** of the upstream Witness signer surf
 | `vault` (PKI engine) | ✓ | ✓ | Identical. |
 | `kms/aws` | ✓ | ✓ | Identical. |
 | `kms/gcp` | ✓ | ✓ | Identical. |
-| `kms/azure` | (none) | ✓ | Cilock-only. |
-| `vault-transit` (`kms/hashivault`) | (none) | ✓ | Cilock-only; uses Vault's Transit engine instead of PKI. |
+| `kms/azure` | ✓ | ✓ | Identical. |
+| `vault-transit` (`kms/hashivault`) | ✓ | ✓ | Uses Vault's Transit engine instead of PKI. |
+| `piv` | (none) | ✓ | Cilock-only; signs with a key on a PIV token such as a YubiKey. In the default binary. |
 | `debug-signer` | (none) | ✓ | Cilock-only; ephemeral keypair for development. |
 
-For the five shared providers, the Witness docs are an authoritative reference; CI/lock's wire format and flag names are identical.
+For the eight shared providers, the Witness docs are an authoritative reference; CI/lock's wire format and flag names are identical.
 
 ## See also
 

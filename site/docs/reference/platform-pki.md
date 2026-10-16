@@ -54,19 +54,26 @@ curl -fsSL "$PLATFORM_URL/.well-known/judge-configuration" | jq .
 
 ```jsonc
 {
-  "archivista_url":   "https://platform.testifysec.com/archivista",
-  "fulcio_grpc_addr": "[::]:5554",
-  "graphql_url":      "https://platform.testifysec.com/query",
-  "tsa_url":          "https://platform.testifysec.com/api/v1/timestamp",
+  "archivista_url":      "https://platform.testifysec.com/archivista",
+  "binding_url":         "https://platform.testifysec.com/api/auth/resolve-binding",
+  "fulcio_grpc_addr":    "[::]:5554",
+  "graphql_url":         "https://platform.testifysec.com/query",
+  "oauth": {
+    "device_authorization_endpoint": "https://platform.testifysec.com/oauth/device/code",
+    "token_endpoint":                "https://platform.testifysec.com/oauth/device/token"
+  },
+  "oidc_login_audience": "https://platform.testifysec.com/login",
+  "pushgate_url":        "https://pushgate.dev",
   "signing": {
-    "assurance_level":    "aal1",
-    "fulcio_oidc_issuer": "https://platform.testifysec.com/fulcio/oidc",
-    "fulcio_url":         "https://platform.testifysec.com",
-    "oidc_audience":      "sigstore",
-    "trust_bundle_pem":   "-----BEGIN CERTIFICATE-----…",   // Fulcio CA + Root CA
-    "trust_bundle_url":   "https://platform.testifysec.com/api/v1/fulcio/trustbundle",
-    "tsa_cert_chain_url": "https://platform.testifysec.com/api/v1/timestamp/certchain"
-  }
+    "fulcio_agent_oidc_issuer": "https://platform.testifysec.com/fulcio/oidc/agent",
+    "fulcio_oidc_issuer":       "https://platform.testifysec.com/fulcio/oidc",
+    "fulcio_url":               "https://platform.testifysec.com/fulcio",
+    "oidc_audience":            "sigstore",
+    "trust_bundle_pem":         "-----BEGIN CERTIFICATE-----…",   // Fulcio CA + Root CA
+    "trust_bundle_url":         "https://platform.testifysec.com/api/v1/fulcio/trustbundle",
+    "tsa_cert_chain_url":       "https://platform.testifysec.com/api/v1/timestamp/certchain"
+  },
+  "tsa_url":             "https://platform.testifysec.com/api/v1/timestamp"
 }
 ```
 

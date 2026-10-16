@@ -174,7 +174,7 @@ This verifies that the selected CLI and plugins compiled. It does not establish 
 | Preset | What it includes |
 |---|---|
 | `minimal` | `commandrun`, `environment`, `git`, `material`, `product` + `file` signer |
-| `cicd` | `minimal` + `github`, `gitlab`, `slsa`. CI provenance only: no build-tool or registry attestors (`maven`, `docker` and the like) |
+| `cicd` | `minimal` + `github`, `gitlab`, `slsa`. CI provenance only: no build-tool or registry attestors (`maven`, `docker` and the like), and no `fulcio` signer, so a `cicd` binary cannot sign keyless until you add `--with github.com/aflock-ai/rookery/plugins/signers/fulcio` |
 | `all` | The builder's broad curated attestor set + all signer modules listed by the builder |
 
 ```bash
@@ -189,6 +189,7 @@ The presets are not the stock `cilock` binary. The stock binary ships nearly eve
 rookery-builder --preset cicd \
   --with github.com/aflock-ai/rookery/plugins/attestors/maven \
   --with github.com/aflock-ai/rookery/plugins/attestors/docker \
+  --with github.com/aflock-ai/rookery/plugins/signers/fulcio \
   --with github.com/aflock-ai/rookery/plugins/signers/kms/aws \
   --output ./cilock
 ./cilock attestors list   # confirm every attestor your pipeline's -a flags name is listed
@@ -305,7 +306,7 @@ The builder needs network access during `go build` to fetch modules. For air-gap
 1. Run with `GOPROXY=https://your-mirror.internal`.
 2. Or use a manifest with `path:` entries pointing at a vendored rookery tree.
 
-Once built, the generated binary is fully static (CGO disabled) and has no runtime network dependencies for the signers themselves — only those that talk to network APIs (`fulcio`, `kms/*`, `vault*`, `archivista`).
+Once built, the generated binary has no runtime network dependencies for the signers themselves — only those that talk to network APIs (`fulcio`, `kms/*`, `vault*`, `archivista`).
 
 ## See also
 

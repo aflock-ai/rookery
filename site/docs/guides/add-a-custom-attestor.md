@@ -50,7 +50,7 @@ type Exporter interface {
 
 Most custom attestors only need `Subjecter`. The others are for attestors that participate in the material/product diff machinery (`Materialer`, `Producer`) or that should be emitted as standalone attestations alongside the collection (`Exporter`, `MultiExporter`).
 
-A real attestor declares all four interfaces with compile-time checks (from `rookery/plugins/attestors/git/git.go`):
+A real attestor declares the interfaces it implements with compile-time checks; `git` declares three (from `rookery/plugins/attestors/git/git.go`):
 
 ```go
 var (
@@ -169,7 +169,7 @@ package main
 
 import (
     "github.com/aflock-ai/rookery/attestation"
-    "github.com/aflock-ai/rookery/cilock/internal/cmd"
+    "github.com/aflock-ai/rookery/cilock/cli"
 
     // ...all the standard cilock attestors and signers...
     _ "example.com/cilock-attestor-license/license"
@@ -177,7 +177,7 @@ import (
 
 func main() {
     attestation.RegisterLegacyAliases()
-    cmd.Execute()
+    cli.Execute()
 }
 ```
 
@@ -189,7 +189,7 @@ The [rookery builder](../ecosystem/rookery.md) generates custom binaries from a 
 
 ## Schema generation
 
-Your attestor's struct fields are serialized to JSON in the attestation. CI/lock generates a JSON Schema from the struct via `cilock attestors schema <name>` (verified from `rookery/cilock/internal/cmd/attestors.go`). Use struct tags to control field names and required/optional status:
+Your attestor's struct fields are serialized to JSON in the attestation. CI/lock generates a JSON Schema from the struct via `cilock attestors schema <name>` (`rookery/cilock/cli/attestors.go`). Use struct tags to control field names and required/optional status:
 
 ```go
 type Attestor struct {

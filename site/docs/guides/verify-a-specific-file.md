@@ -70,15 +70,14 @@ The verifier walks a subject-digest BFS (see [the spine of the graph](../concept
 
 ## When verification fails
 
-Five common failure modes and what they mean:
+Four failure modes specific to file verification, and what they mean. A signature the policy does not trust fails the same way it does for any verify; see [First attestation, common failures](../getting-started/first-attestation.md#9-common-failures).
 
 | Failure | Cause |
 |---|---|
-| `no collections found for subject <digest>` | No product/material attestation lists that digest as an inline leaf, and no inclusion-proof attestation has it as a subject. Usual cause: the attestation set you passed is incomplete. |
-| `inclusion proof: root mismatch` | The audit path does not reconstruct the claimed root. The proof was tampered with, was for a different tree, or was generated against a different RFC 6962 implementation than the verifier expects. |
-| `inclusion proof: fileDigest does not match subject digest` | The proof verifies in isolation but the predicate's `fileDigest` does not match the file the user asked the verifier to check. Symptom of [CVE-2026-22703](https://nvd.nist.gov/vuln/detail/CVE-2026-22703) if the verifier had skipped this check. |
-| `attestation signature invalid` | DSSE signature did not verify against the policy's trusted functionaries. The signer is wrong, the policy is wrong, or the envelope was modified after signing. |
-| `step <name> rego policy: deny` | The Rego policy block on a specific step returned a deny. Check the deny message — usually a missing SBOM, a failing SARIF rule, or a constraint on the git commit. |
+| `no collection passed verification for step <name>` | Nothing for that step verified. The attestation was not loaded, a collection loaded but its signature or functionary check failed (the "collection rejected" lines above it name why), or the file is committed in a Merkle tree and the inventory or inclusion proof that bridges it was not passed (`attestation/policy/errors.go`, `ErrNoCollections`). |
+| `supplied artifact digest(s) [...] not present in any subject of step "<name>" collection` | The collection verified, but the file's digest is not one of its subjects. Usually the file changed after it was attested, or it is a Merkle-tree member and needs its inclusion proof (`ErrSubjectDigestMismatch`). |
+| `inclusion-proof: predicate's claimed treeRoot does not match expected root` | The proof names a different tree root than the collection it is checked against. The proof is for another tree, or it was tampered with (`plugins/attestors/inclusion-proof/inclusion_proof.go`). |
+| `policy was denied due to: ...` | A step's Rego policy returned a deny. The text after the colon is the deny message: usually a missing SBOM, a failing SARIF rule, or a constraint on the git commit. |
 
 The verifier never returns "success but with caveats." Any non-zero exit code is a real failure.
 

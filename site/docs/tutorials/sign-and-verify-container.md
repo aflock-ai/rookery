@@ -161,4 +161,4 @@ deny contains msg if {
 
 - [Release promotion gate](./release-promotion-gate.md), wraps this in a build → verify → promote workflow
 - [SBOM and SARIF evidence](./sbom-and-sarif-evidence.md), patterns for the SBOM step here
-- [Cosign documentation](https://docs.sigstore.dev/cosign/overview/), for the cosign side of the workflow
+- [Cosign documentation](https://docs.sigstore.dev/cosign/), for the cosign side of the workflow

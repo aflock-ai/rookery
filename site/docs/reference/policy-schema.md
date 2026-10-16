@@ -11,14 +11,15 @@ A CI/lock policy is a signed DSSE document that declares which attestation colle
 
 ## DSSE wrapper
 
-Policies are JSON documents wrapped in a [DSSE](../concepts/dsse-and-in-toto.md) envelope and signed with `cilock sign`. CI/lock accepts two `payloadType` values for the same schema:
+Policies are JSON documents wrapped in a [DSSE](../concepts/dsse-and-in-toto.md) envelope and signed with `cilock sign`. CI/lock accepts three `payloadType` values:
 
 ```
-https://aflock.ai/policy/v0.1                  # current canonical
-https://witness.testifysec.com/policy/v0.1     # legacy (still accepted; default for `cilock sign --datatype`)
+https://aflock.ai/policy/v0.1                  # current canonical; default for `cilock sign --datatype`
+https://witness.testifysec.com/policy/v0.1     # legacy witness alias of v0.1 (still accepted)
+https://aflock.ai/policy/v0.2                  # v0.1 plus a step-level `about` field; strict decoding
 ```
 
-The default of `cilock sign --datatype` is the legacy witness type for backward compatibility; witness-signed policies verify under CI/lock unchanged. Both constants live at `rookery/attestation/policy/policy.go` (`PolicyPredicate`, `LegacyPolicyPredicate`); CI/lock's verifier accepts either in `rookery/cilock/internal/policy/validate.go`.
+`cilock sign` picks `https://aflock.ai/policy/v0.2` on its own when any step declares `about`, and keeps v0.1 otherwise; witness-signed policies verify under CI/lock unchanged. A v0.2 policy is decoded strictly: an unknown field anywhere is refused. A v0.1 policy ignores unknown fields, so a misspelled key is silently dropped (#13103). The constants live in `rookery/attestation/policy/policy.go` (`PolicyPredicate`, `LegacyPolicyPredicate`) and `about.go` (`PolicyPredicateV02`); CI/lock's verifier is `rookery/cilock/internal/policy/validate.go`.
 
 ## Top-level `policy` object
 
@@ -56,7 +57,7 @@ The default of `cilock sign --datatype` is the legacy witness type for backward 
 | `artifactsFrom` | array&lt;string&gt; | Names of upstream steps. The materials of this step must match the products of every step listed here — chain-of-custody verification across the supply chain (per-file digest, evaluated independently of Rego). |
 | `allowedUntracked` | array&lt;string&gt; | Only meaningful with `artifactsFrom`. Glob patterns (gobwas/glob syntax, `/` separator: `*` and `?` stay within one segment, `**` crosses segments; the literals on either side of `**` never overlap, so `vendor/**/x.go` does not match `vendor/x.go`; a run of three or more `*` is `**`, and `{}` or an empty alternative such as `{,.exe}` matches the empty string; a pattern that does not compile, such as an unclosed `{`, makes the whole policy invalid, never a pattern that matches nothing) for material paths this step may consume without an upstream step having produced them. Patterns match the path exactly as the material attestor recorded it: relative to the working directory in walk mode, absolute in trace mode. The path is lexically cleaned first. Empty means strict: every material must be an upstream product or material with a matching digest. `cilock verify` (`--policy-hardening=enforce`, the default) and the Judge platform enforce this through `policy.EnforcedHardening()`. An embedder that never calls `policy.SetHardening` only logs a warning. A pattern never excuses a digest mismatch on a path the upstream step did produce. Every entry is a hole in the chain of custody, so keep the list narrow. |
 | `requiredArtifacts` | array&lt;string&gt; | Only valid with `artifactsFrom`. Glob patterns (gobwas/glob, `/` separator). Each must match a material path that an accepted `artifactsFrom` step also recorded, so its digest was compared. Without it, `artifactsFrom` is satisfied by any one shared path, such as a system library. Use it to pin the artifact the step exists to consume, e.g. `/tmp/build/cilock{,.exe}` for a signing step. Record that artifact under the upstream path with `--attestor-material-bind RECORDED_PATH=FILE`. An absent match fails closed. |
-| `attestationsFrom` | array&lt;string&gt; | Names of other steps whose collected attestations are lifted into this step's Rego evaluation context as `input.steps.<step>.<predicateType>`. Use when a step's Rego rule must reference data produced by a sibling step (e.g. a release-gate rule that reads the SBOM emitted in the `scan` step). |
+| `attestationsFrom` | array&lt;string&gt; | Names of other steps whose collected attestations are lifted into this step's Rego evaluation context as `input.steps.<step>.collections[]` (see [Rego input](#what-input-looks-like)). Use when a step's Rego rule must reference data produced by a sibling step (e.g. a release-gate rule that reads the SBOM emitted in the `scan` step). |
 | `externalFrom` | array&lt;string&gt; | Names of bare-predicate envelopes declared in the top-level `externalAttestations` map. Each referenced predicate is lifted into the step's Rego context as `input.external.<name>`. Use when a policy must reference DSSE envelopes whose predicate is *not* wrapped in a CI/lock `Collection` — SLSA provenance, VSAs, cosign attestations, inclusion-proofs (the inclusion-proof attestor is a bare predicate and **must** be wired this way, not via `step.attestations`). |
 | `timestampConstraint` | object | Time requirement on the step's evidence, judged against the RFC 3161 TSA time verified on a signature that matched one of the step's functionaries, never a time the signer wrote into its payload. `notBefore` and `notAfter` (RFC 3339 instants) bound the earliest such time; `maxAge` (a Go duration such as `168h`) rejects evidence older than that at verification. A collection with no verified TSA time fails any constraint that is set. For a deadline *between* two steps (evidence B signed within N days of evidence A), compare `tsaTime` values in Rego instead; see "Verified signing times" below. **Without this key, a step does not require a timestamp.** A collection signed by a `publickey` functionary with no timestamp at all passes, even when the policy lists `timestampauthorities`. To require a verified timestamp, set `timestampConstraint` on every step: `maxAge` requires one and bounds its age; `notBefore` set to an early instant such as `"1970-01-01T00:00:00Z"` requires one with no age limit. See [Requiring a timestamp](../concepts/timestamping.md#requiring-a-timestamp). |
 
@@ -70,7 +71,7 @@ The default of `cilock sign --datatype` is the legacy witness type for backward 
 
 ## `certConstraint` object
 
-Every attribute must match the certificate exactly. A certificate must satisfy at least one constraint to pass. `*` is allowed as a wildcard if it's the only element in the array.
+A certificate passes only if it satisfies every constraint in the object; a failed one rejects it (`attestation/policy/constraints.go`, `CertConstraint.Check`). `*` anywhere in a list allows any value for that attribute.
 
 | Key | Type | Description |
 |---|---|---|
@@ -80,6 +81,9 @@ Every attribute must match the certificate exactly. A certificate must satisfy a
 | `organizations` | array&lt;string&gt; | Required Organization fields on the subject. |
 | `uris` | array&lt;string&gt; | Required URI SANs, including SPIFFE IDs. |
 | `roots` | array&lt;string&gt; | Trust roots (Key IDs from policy `roots`) the cert must chain to. |
+| `extensions` | object | Fulcio certificate extensions to match, keyed by the Go field names of Fulcio's `certificate.Extensions` (`Issuer`, `SourceRepositoryURI`, `BuildSignerURI`, …). Values support glob patterns. Key matching ignores case but not underscores. |
+| `requiredpolicyoids` | array&lt;string&gt; | certificatePolicies OIDs (dotted decimal) the leaf must carry; every listed OID must be present. |
+| `minassurancelevel` | string | Minimum authenticator assurance level (`aal1`, `aal2`, `aal3`) the platform Fulcio recorded in the certificate. |
 
 ### Wildcard constraint (allow any cert from a trusted root)
 
@@ -398,7 +402,7 @@ Every rule below fails **closed**, and all of them are checked before any AI req
 8. `name` is non-empty and unique within its `attestation`.
 
 :::caution Decision policies are not evaluated yet
-The typed shape is accepted, validated and signed, but no backend answers a constrained question today. A policy carrying `decision` is **refused** at verification time with `no provider configured for decision policies` — it is never silently treated as a pass. Only the generative `prompt` form is evaluated by the shipped Ollama-compatible provider.
+The typed shape is accepted, validated and signed. The `cilock` CLI configures no decision provider, so with the CLI a policy carrying `decision` is **refused** at verification time with `no provider configured for decision policies` — it is never silently treated as a pass. Only the generative `prompt` form is evaluated by the shipped Ollama-compatible provider.
 :::
 
 ## Verification process
@@ -411,7 +415,7 @@ The typed shape is accepted, validated and signed, but no backend answers a cons
 4. **Verify materials/products consistency:** the materials of each step must match the products of any step in `artifactsFrom`. (Per-file digest match, independent of Rego.) Under enforcement, a material that no `artifactsFrom` step produced must match an `allowedUntracked` glob.
 5. **Lift cross-step + external evidence into Rego context.** For a step with neither `attestationsFrom` nor `externalFrom`, each Rego policy's `input` is the attestor it is attached to, unwrapped. For a step that declares either list, `input` becomes:
    - `input.attestation`: the step's own attestor (the one the policy is attached to), as a single object.
-   - `input.steps.<step>.<predicateType>`: every attestor from each step named in `attestationsFrom`.
+   - `input.steps.<step>.collections[]`: every passed collection of each step named in `attestationsFrom` (the deprecated `input.steps.<step>.<predicateType>` holds the first collection only).
    - `input.external.<name>`: the predicate body of each envelope named in `externalFrom` (not the surrounding Statement); absent when the envelope was skipped or missing.
 
    See [What `input` looks like](#what-input-looks-like) for both shapes with runnable examples.

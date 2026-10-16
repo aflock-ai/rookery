@@ -23,10 +23,11 @@ evidence** of every control check, verifiable without re-running anything. In th
 session a GRC engineer asks Claude to prove a system meets its **CIS Ubuntu 24.04
 Level 1** baseline before release.
 
-There's a catch: the compliance scanners (OpenSCAP, InSpec, kube-bench, …) aren't in
-the default `cilock`. So this team composed a custom **`cilock-grc`** with the
-[rookery builder](../ecosystem/rookery.md) that includes the
-[`oscap`](../attestors/oscap.mdx) attestor. You build the tool you need.
+The default `cilock` already includes the compliance attestors (`oscap`, `inspec`,
+`kube-bench`, `prowler`, `steampipe`). This team went further and composed a trimmed
+**`cilock-grc`** with the [rookery builder](../ecosystem/rookery.md) that carries the
+[`oscap`](../attestors/oscap.mdx) attestor and the GRC family and little else. The
+stock binary runs every command below the same way.
 
 <CastPlayer
   src="/img/grc-compliance.cast"
@@ -84,7 +85,7 @@ compile into your binary:
   generated report is the durable audit record of exactly what was checked.
 
 :::note Build the tool you need
-The default CI/lock ships a lean attestor set. The
-[rookery builder](../ecosystem/rookery.md) composes a binary with exactly the
-attestors you require — here, the GRC compliance scanners.
+The default CI/lock ships every attestor except `sinkhole-flows` and `vsa`. The
+[rookery builder](../ecosystem/rookery.md) composes a smaller binary with exactly the
+attestors you require: here, the GRC compliance scanners.
 :::

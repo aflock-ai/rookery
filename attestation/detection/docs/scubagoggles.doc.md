@@ -2,7 +2,6 @@
 title: ScubaGoggles
 description: "Capture a Google Workspace tenant's raw configuration with CISA ScubaGoggles under cilock — the provider settings become a signed scubagoggles/v0.1 attestation that your own Rego policy evaluates. Facts in the evidence, verdict in the policy."
 sidebar_position: 60
-examples_repo: tool-scubagoggles-gws
 ---
 
 ScubaGoggles is CISA's SCuBA Secure Configuration Baseline assessment tool for Google Workspace (the GWS counterpart to ScubaGear for M365). Under cilock we use it as a **collector**: it pulls the tenant's actual configuration via the Google Admin SDK, and the `scubagoggles` attestor signs that **raw configuration** as evidence. It deliberately does **not** sign ScubaGoggles' own Pass/Fail verdict — the compliance decision lives in *your* policy (Rego evaluated by `policyverify`), not baked into the attestation.
@@ -20,7 +19,7 @@ cilock run --step gws-assessment \
   -- scubagoggles gws -b commoncontrols -c credentials.json -o ./out --quiet
 ```
 
-This is the exact line validated end-to-end in [`tool-scubagoggles-gws`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-scubagoggles-gws) — don't paraphrase it.
+Keep `scubagoggles` as the wrapped command itself: the attestor's detector matches on that argv (`plugins/attestors/scubagoggles/detector.yaml`), and a shell wrapper would hide the real tool from `command-run`.
 
 ScubaGoggles is a **Python package** (`pip install scubagoggles`), not a standalone binary, and it has two prerequisites cilock does **not** provide:
 
@@ -86,7 +85,7 @@ jq -r '.payload' attestation.json | base64 -d \
 
 ## Deciding the verdict (your policy)
 
-Because the attestation is facts, a Rego policy decides compliance. The example ships a TestifySec-authored, deny-based Common Controls policy that reads `input.predicate.config` directly (see [`tool-scubagoggles-gws`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/tool-scubagoggles-gws)):
+Because the attestation is facts, a Rego policy decides compliance. Here is a deny-based Common Controls policy that reads `input.predicate.config` directly:
 
 ```rego
 package gws_commoncontrols

@@ -14,7 +14,7 @@ schema: cilock.standards-catalog/v1
 standard: slsa_build
 title: SLSA Build
 spec: SLSA v1.2 Build track
-spec_url: https://slsa.dev/spec/v1.2/levels
+spec_url: https://slsa.dev/spec/v1.2/build-track-basics
 levels:
   - level: L1
     status: available

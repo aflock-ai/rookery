@@ -52,7 +52,7 @@ deny[msg] {
 }
 ```
 
-This is the actual policy used in [`attestor-compliance-examples/43-trivy-attack-detection`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection/policy-source-restrict.rego), where the `verify-source-policy` job confirms it denies `actions/setup-node@v4` (allowed source, but unpinned tag).
+This is the actual policy used in [`attestor-compliance-examples/43-trivy-attack-detection`](https://github.com/aflock-ai/attestor-compliance-examples/blob/main/43-trivy-attack-detection/policy-source-restrict.rego), where the `verify-source-policy` job confirms it denies `actions/setup-node@v4` (allowed source, but unpinned tag).
 
 ### What to do instead of trivy-action
 
@@ -80,7 +80,7 @@ The cleanest defense against the trivy-action compromise isn't to "pin trivy-act
 
 To sign in the public Sigstore trust domain instead, add `--offline` (no platform Fulcio, TSA or upload) together with `--signer-fulcio-url https://fulcio.sigstore.dev --signer-fulcio-use-http=false --timestamp-servers https://timestamp.sigstore.dev/api/v1/timestamp`, and verify against the public Sigstore roots. On GitHub Actions CI/lock still fetches the job's token for that Fulcio itself.
 
-You get the same trivy scan, plus signed attestations of what trivy actually did, plus secretscan running over its output, and zero exposure to a future trivy-action tag rewrite. The wrapping pattern comes from the `wrap-real-trivy` job in [`43-trivy-attack-detection/.github/workflows/protected.yml`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection/.github/workflows/protected.yml).
+You get the same trivy scan, plus signed attestations of what trivy actually did, plus secretscan running over its output, and zero exposure to a future trivy-action tag rewrite. The wrapping pattern comes from the `wrap-real-trivy` job in [`43-trivy-attack-detection/protected-workflow.yml`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection/protected-workflow.yml).
 
 For PyPI/npm/maven dependencies, the equivalent is a hash-pinned lock file:
 
@@ -174,7 +174,7 @@ deny contains msg if {
 }
 ```
 
-These are the actual rules from [`43-trivy-attack-detection/policy-trace-behavioral.rego`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection/policy-trace-behavioral.rego). The `verify-trace-behavioral` job in that repo's workflow confirms they fire against a covert attack that writes harvested credentials to `/tmp/runner_collected_<pid>.txt` and reads `/proc/self/environ`, exactly the TeamPCP fingerprint.
+These are the actual rules from [`43-trivy-attack-detection/policy-trace-behavioral.rego`](https://github.com/aflock-ai/attestor-compliance-examples/blob/main/43-trivy-attack-detection/policy-trace-behavioral.rego). The `verify-trace-behavioral` job in that repo's workflow confirms they fire against a covert attack that writes harvested credentials to `/tmp/runner_collected_<pid>.txt` and reads `/proc/self/environ`, exactly the TeamPCP fingerprint.
 
 A legitimate `pip install` does not read `/.ssh/`, `/.aws/`, and `/.kube/config`. A legitimate test runner does not write to `/tmp/runner_collected_*`. The behavioral signature has essentially zero false-positive rate inside a typical CI step.
 
