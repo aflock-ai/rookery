@@ -40,6 +40,9 @@ import (
 // is proven to come from outside this run's sandbox, because macOS forbids a
 // sandboxed process from applying a second profile.
 func TestForeignSandboxedEgressIsNotThisBuilds(t *testing.T) {
+	// The churn below is a stranger to every other commandrun run on this
+	// Mac; take the host first (host_churn_lock_darwin_test.go).
+	holdHostForChurn(t)
 	port := listenLoopback(t)
 
 	stop := make(chan struct{})

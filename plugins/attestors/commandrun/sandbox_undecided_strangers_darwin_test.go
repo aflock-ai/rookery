@@ -146,6 +146,9 @@ func TestTraceUnderForeignChurnRefusesOnlyOnUndecidedStrangers(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns foreign process churn for several seconds")
 	}
+	// The churn below is a stranger to every other commandrun run on this
+	// Mac; take the host first (host_churn_lock_darwin_test.go).
+	holdHostForChurn(t)
 	port := listenLoopback(t)
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
