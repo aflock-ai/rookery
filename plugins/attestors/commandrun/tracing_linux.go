@@ -122,6 +122,14 @@ type ptraceContext struct {
 	execCmdlinesUnread    uint64
 	execCmdlinesTruncated uint64
 
+	// stopQueue holds the reports nextStop has taken from the kernel and not
+	// yet handed to the loop; stopHead is the next one to hand out.
+	stopQueue []stopReport
+	stopHead  int
+	// instantWaits counts the blocking waits in a row that found a report
+	// pending (nextStop).
+	instantWaits int
+
 	// mu guards the processes map and the ProcessInfo entries within
 	// it. Required for the eBPF tracing path, where multiple hash
 	// workers update process state concurrently. Uncontended in the
@@ -535,7 +543,7 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 	}
 
 	for {
-		pid, err := unix.Wait4(-1, &status, unix.WALL, nil)
+		pid, err := p.nextStop(&status)
 		if err != nil {
 			return err
 		}
@@ -599,6 +607,83 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 			log.Debugf("(tracing) got error from ptrace syscall: %v", err)
 		}
 	}
+}
+
+// stopReport is one wait4 report, held until its turn.
+type stopReport struct {
+	pid    int
+	status unix.WaitStatus
+}
+
+// maxStopBatch bounds one drain so a runaway producer cannot grow the queue
+// without limit. It is far above any real thread count; a round that hits it
+// still serves everything it holds before the next drain.
+const maxStopBatch = 1 << 14
+
+// stopWaitSlept is how long a blocking wait4 takes when it had to sleep for a
+// report; one that found a report already pending returns in about a
+// microsecond. A wait4 that took at least this long is taken to have slept.
+const stopWaitSlept = 10 * time.Microsecond
+
+// drainAfterInstantWaits is how many waits in a row must find a report pending
+// before nextStop starts draining. A saturated tracer sees one on every wait.
+const drainAfterInstantWaits = 4
+
+// nextStop returns the next tracee report, status through the pointer.
+//
+// wait4(-1) hands back the FIRST tracee with a report pending in the kernel's
+// per-tracer list, and the kernel adds each new tracee at the HEAD of that list
+// (ptrace_link). A tracer that resumes a thread and calls wait4 again therefore
+// sees the thread it just resumed again, if it has stopped again meanwhile,
+// before any thread behind it in the list. With enough threads that stop faster
+// than one tracer serves them (a 64-CPU JVM runs 43 GC workers, each in a loop
+// of 1 ms timed futex waits, about 85,000 stops a second against a tracer that
+// serves about the same), the newest threads monopolise the tracer and the
+// oldest are never served. The JVM's VM thread, mid-way through waking those
+// workers, sat in ptrace-stop for good and the build never finished.
+//
+// So the tracer takes every report that is pending now, resuming none of them,
+// and serves them all before it waits again. A thread appears at most once in
+// a round, because it cannot report again until it is resumed; so every
+// thread that had a report pending when the round began is served within it.
+func (p *ptraceContext) nextStop(status *unix.WaitStatus) (int, error) {
+	if p.stopHead < len(p.stopQueue) {
+		r := p.stopQueue[p.stopHead]
+		p.stopHead++
+		*status = r.status
+		return r.pid, nil
+	}
+	p.stopQueue, p.stopHead = p.stopQueue[:0], 0
+	begun := time.Now()
+	pid, err := unix.Wait4(-1, status, unix.WALL, nil)
+	if err != nil {
+		return 0, err
+	}
+	if time.Since(begun) >= stopWaitSlept {
+		// The tracer slept, so nothing was waiting behind this report.
+		p.instantWaits = 0
+		return pid, nil
+	}
+	// A wait4 that finds a report already pending returns at once. One such
+	// wait is common and harmless; starvation needs them back to back, the
+	// tracer never catching up. Draining costs a wait4 that usually finds
+	// nothing, so it starts only once the tracer has been behind for a run
+	// of waits, not on every stop.
+	if p.instantWaits++; p.instantWaits < drainAfterInstantWaits {
+		return pid, nil
+	}
+	for len(p.stopQueue) < maxStopBatch {
+		var st unix.WaitStatus
+		next, err := unix.Wait4(-1, &st, unix.WALL|unix.WNOHANG, nil)
+		if err != nil || next == 0 {
+			// Nothing more pending. An error here (ECHILD) is not lost: the
+			// next blocking wait reports it.
+			break
+		}
+		p.markSeen(next)
+		p.stopQueue = append(p.stopQueue, stopReport{next, st})
+	}
+	return pid, nil
 }
 
 // handleSyscallStop processes one syscall stop. A stop whose registers or
