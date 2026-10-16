@@ -103,9 +103,9 @@ def ins (k : Key) (acc : List Key) : List Key := if k ∈ acc then acc else acc 
 
 /-- The key a certificate signature contributes, if it passes. -/
 -- cite: attestation/dsse/verify.go:216-217 sha256:77839f1e0c0abea4
--- cite: attestation/dsse/verify.go:250-257 sha256:ec0b2f2eaf2dfcb9
+-- cite: attestation/dsse/verify.go:249-256 sha256:1cc28699ade467c3
 -- cite: attestation/dsse/verify.go:276-278 sha256:5046a86c8fe59934
--- cite: attestation/dsse/verify.go:308-326 sha256:15cc852dff7d9627
+-- cite: attestation/dsse/verify.go:307-325 sha256:9403f9d04d5b74d2
 -- cite: attestation/dsse/verify.go:344-350 sha256:600eebabb9690009
 -- cite: attestation/dsse/verify.go:402-411 sha256:b15fcde6aaa288b5
 -- cite: attestation/cryptoutil/x509.go:65-113 sha256:4b32c08e843dc66d

@@ -29,6 +29,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/intoto"
+	"github.com/aflock-ai/rookery/attestation/log"
 )
 
 // payloadMatchesSubjects reports whether the in-toto statement encoded in the
@@ -557,7 +558,7 @@ func (s *VerifiedSource) verifyCandidate(toVerify CollectionEnvelope, subjectDig
 	toVerify.PayloadDigests = nil
 	envelopeVerifiers, err := toVerify.Envelope.Verify(s.verifyOpts...)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[verified-source] envelope %s signature verification FAILED: %v\n", toVerify.Reference, err)
+		log.Debugf("[verified-source] envelope %s signature verification FAILED: %v", toVerify.Reference, err)
 		s.recordPayloadDigests(&toVerify)
 		releaseEnvelopeBytes(&toVerify)
 		toVerify.Statement.Predicate = nil
@@ -577,9 +578,9 @@ func (s *VerifiedSource) verifyCandidate(toVerify CollectionEnvelope, subjectDig
 			}
 		}
 		if cv.Error == nil {
-			fmt.Fprintf(os.Stderr, "[verified-source] envelope %s signature OK (verifier kid=%s)\n", truncLogField(toVerify.Reference), kid)
+			log.Debugf("[verified-source] envelope %s signature OK (verifier kid=%s)", truncLogField(toVerify.Reference), kid)
 		} else {
-			fmt.Fprintf(os.Stderr, "[verified-source] envelope %s signature rejected (verifier kid=%s): %v\n", truncLogField(toVerify.Reference), kid, cv.Error)
+			log.Debugf("[verified-source] envelope %s signature rejected (verifier kid=%s): %v", truncLogField(toVerify.Reference), kid, cv.Error)
 		}
 	}
 
@@ -609,7 +610,7 @@ func (s *VerifiedSource) verifyCandidate(toVerify CollectionEnvelope, subjectDig
 		// the requested artifact. Read from Envelope.Payload, never the
 		// source-populated Statement field (which can differ from what was
 		// signed). Fail closed on a malformed payload.
-		fmt.Fprintf(os.Stderr, "[verified-source] envelope %s REJECTED: signed subject does not match requested artifact digest(s) (artifact-substitution guard)\n", truncLogField(toVerify.Reference))
+		log.Debugf("[verified-source] envelope %s REJECTED: signed subject does not match requested artifact digest(s) (artifact-substitution guard)", truncLogField(toVerify.Reference))
 		// The prefix is matched by callers (judge-api nocommitevidence); the
 		// rest is for the operator (#7710): which digests this signed
 		// collection DOES attest, and the remedy when a step deliberately
@@ -620,7 +621,7 @@ func (s *VerifiedSource) verifyCandidate(toVerify CollectionEnvelope, subjectDig
 		passedVerifiers = nil
 		timestampsByKeyID = nil
 	} else if decoded, derr := EnvelopeToCollectionEnvelope(toVerify.Reference, toVerify.Envelope); derr != nil {
-		fmt.Fprintf(os.Stderr, "[verified-source] envelope %s REJECTED: signed payload does not decode as a collection: %v\n", truncLogField(toVerify.Reference), derr)
+		log.Debugf("[verified-source] envelope %s REJECTED: signed payload does not decode as a collection: %v", truncLogField(toVerify.Reference), derr)
 		Errors = append(Errors, fmt.Errorf("decode signed payload: %w", derr))
 		passedVerifiers = nil
 		timestampsByKeyID = nil

@@ -222,7 +222,7 @@ def policySignerOk (h : Hardening) (policyRoots : List RootId) (minAssurance : S
   an SCT that verifies. That check is modelled, and differentially tested, in
   formal/signing-trust (`x509VerifyCT_iff`); here it is part of what
   `chainsTo` reports.
-  -- cite: attestation/dsse/verify.go:161-400 sha256:befeb8071affb2e53fe3e11ab58d1033509b124c75430f8f4707c3da65402c9f
+  -- cite: attestation/dsse/verify.go:160-399 sha256:de65f2a0b4d4e86b860767ce5edccdbc75a755b13e0035d12fd8bf63b51a82ef
 -/
 
 /-- A verifier that passed: the credential and its TSA-verified times. -/
@@ -234,7 +234,7 @@ deriving DecidableEq, Repr
 /-- The TSA-verified times of a certificate signature: a token that verified
     against a policy TSA, at a time inside the certificate's validity window
     (verifyX509Time at tsTime, `verify.go`).
-    -- cite: attestation/dsse/verify.go:308-350 sha256:76acc0a3d62f2f89467d37392ce0e0cb8a82476f8988e68df3b148e10b40a82c
+    -- cite: attestation/dsse/verify.go:307-349 sha256:7629dfc727e389aacc655610ec9e08769dd69496651c8929226541ac4876c115
     -/
 def certTimes (p : Policy) (c : Cert) (s : Sig) : List Time :=
   (s.tokens.filter fun t => t.ok && p.tsas.contains t.tsa && decide (c.notBefore ≤ t.time) &&
@@ -255,7 +255,7 @@ def keyTimes (p : Policy) (s : Sig) : List Time :=
     (`verify.go`); otherwise the chain must reach a policy root and
     some token must verify at a time the certificate was valid.
     -- cite: attestation/dsse/verify.go:367-385 sha256:b0ad7fbb93586661e5104258c0a5de161455164383b8126c826d6c9a0b55f7cb
-    -- cite: attestation/dsse/verify.go:250-275 sha256:42896d9716400dac32e61653dda6bb1b0ecdcd95d0f8625e574a3a5744229beb
+    -- cite: attestation/dsse/verify.go:249-274 sha256:16db005dff7abf4f120e4fcc563eaa04368d0e515fe2cd67c6c762f9e607c2cf
     -/
 def sigVerifier (p : Policy) (s : Sig) : Option Verifier :=
   match s.cred with

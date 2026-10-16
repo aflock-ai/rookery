@@ -22,7 +22,6 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -171,7 +170,7 @@ func (e Envelope) Verify(opts ...VerificationOption) ([]CheckedVerifier, error) 
 		return nil, ErrInvalidThreshold(options.threshold)
 	}
 
-	fmt.Fprintf(os.Stderr, "[dsse-verify] roots=%d intermediates=%d verifiers=%d timestampVerifiers=%d sigs=%d\n",
+	log.Debugf("[dsse-verify] roots=%d intermediates=%d verifiers=%d timestampVerifiers=%d sigs=%d",
 		len(options.roots), len(options.intermediates), len(options.verifiers), len(options.timestampVerifiers), len(e.Signatures))
 
 	pae := preauthEncode(e.PayloadType, e.Payload)
@@ -251,7 +250,7 @@ func (e Envelope) Verify(opts ...VerificationOption) ([]CheckedVerifier, error) 
 					// Emit the artifact issuer + trusted-root key fingerprints so a
 					// same-CN/different-key mismatch is visible in debug output on
 					// the no-timestamp path too.
-					fmt.Fprintf(os.Stderr, "[dsse-verify] cert subject=%q issuer=%q issuerKey=%s trustedRootKeys=%s\n",
+					log.Debugf("[dsse-verify] cert subject=%q issuer=%q issuerKey=%s trustedRootKeys=%s",
 						cert.Subject.CommonName, cert.Issuer.CommonName,
 						chainIssuerFingerprint(artifactIssuerChain), trustedRootFingerprints(options.roots))
 					if !options.allowCurrentTimeFallback {
@@ -264,7 +263,7 @@ func (e Envelope) Verify(opts ...VerificationOption) ([]CheckedVerifier, error) 
 						// signature does NOT count toward the threshold. Record it as
 						// a failed verifier (non-nil, for KeyID + nil-safety) so the
 						// reason surfaces on the verified==0 ErrNoMatchingSigs path.
-						fmt.Fprintf(os.Stderr, "[dsse-verify] cert signature rejected: no trusted timestamp verifier and current-time fallback not enabled\n")
+						log.Debugf("[dsse-verify] cert signature rejected: no trusted timestamp verifier and current-time fallback not enabled")
 						// Preserve the same-CN/different-key trust diagnostic on this
 						// failure path too (diagnostic-only; never flips a verdict).
 						recordMismatch(detectTrustNameKeyMismatch(artifactIssuerChain, policyTrusted, false))
@@ -302,14 +301,14 @@ func (e Envelope) Verify(opts ...VerificationOption) ([]CheckedVerifier, error) 
 					// Surface the artifact issuer's key fingerprint and the
 					// trusted-root key fingerprint(s) so a same-CN/different-key
 					// mismatch is visible even in raw debug output.
-					fmt.Fprintf(os.Stderr, "[dsse-verify] cert subject=%q issuer=%q notAfter=%s sigTimestamps=%d issuerKey=%s trustedRootKeys=%s\n",
+					log.Debugf("[dsse-verify] cert subject=%q issuer=%q notAfter=%s sigTimestamps=%d issuerKey=%s trustedRootKeys=%s",
 						cert.Subject.CommonName, cert.Issuer.CommonName, cert.NotAfter.Format(time.RFC3339), len(sig.Timestamps),
 						chainIssuerFingerprint(artifactIssuerChain), trustedRootFingerprints(options.roots))
 					for _, timestampVerifier := range options.timestampVerifiers {
 						for _, sigTimestamp := range sig.Timestamps {
 							tsTime, err := timestampVerifier.Verify(context.TODO(), bytes.NewReader(sigTimestamp.Data), bytes.NewReader(sig.Signature))
 							if err != nil {
-								fmt.Fprintf(os.Stderr, "[dsse-verify] TSA verify FAILED: %v\n", err)
+								log.Debugf("[dsse-verify] TSA verify FAILED: %v", err)
 								// The timestamp failed to verify. If the TSA token's
 								// signing chain shares a CN with the policy's trusted
 								// TSA roots but uses a different key, that is the
@@ -317,7 +316,7 @@ func (e Envelope) Verify(opts ...VerificationOption) ([]CheckedVerifier, error) 
 								recordMismatch(detectTimestampMismatch(sigTimestamp.Data, timestampVerifier))
 								continue
 							}
-							fmt.Fprintf(os.Stderr, "[dsse-verify] TSA verified, timestamp=%s\n", tsTime.Format(time.RFC3339))
+							log.Debugf("[dsse-verify] TSA verified, timestamp=%s", tsTime.Format(time.RFC3339))
 
 							if verifier, err := verifyX509Time(cert, sigIntermediates, options.roots, pae, sig.Signature, tsTime, options.ctTrustRoots); err == nil {
 								// NOTE: do we not want to save all the passed verifiers?
