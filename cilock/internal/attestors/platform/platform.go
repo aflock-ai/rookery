@@ -46,6 +46,9 @@ func New() *pubplatform.Attestor {
 // resolveSessionBinding produces the ephemeral platform binding the attestor
 // stamps, from cilock's own credential sources:
 //
+//   - An enrolled agent principal signing this run (config.AgentPrincipal) is
+//     final: the binding is the run-entry gate's answer for the agent, or a
+//     skip. No human store is read (agentBinding).
 //   - A stored `cilock login` session (auth.Lookup, bearer-only) supplies the
 //     full tenant/product binding.
 //   - Failing that, an ambient CI workflow OIDC identity — signalled by `cilock
@@ -60,6 +63,14 @@ func resolveSessionBinding() (pubplatform.Binding, error) {
 	platformURL := rawPlatformURL
 	if platformURL == "" {
 		platformURL = config.DefaultPlatformURL
+	}
+
+	// An enrolled agent signs this run: bind from the gate's answer alone and
+	// never read a human store (#12941). Checked before auth.Lookup, whose
+	// session and jctl read-through would otherwise stamp the human's email,
+	// tenant and product into the agent's predicate.
+	if agentURL, ok := config.AgentPrincipal(); ok {
+		return agentBinding(agentURL, platformURL)
 	}
 
 	cred, err := auth.Lookup(platformURL)
@@ -103,6 +114,35 @@ func resolveSessionBinding() (pubplatform.Binding, error) {
 	}
 
 	return pubplatform.Binding{}, attestation.NewSoftError("no platform session, skipping platform binding (" + noSessionHint() + ")")
+}
+
+// agentBinding is the binding for a run an enrolled agent signs: the tenant
+// (and any product) the run-entry gate resolved with the agent's own upload
+// token, never an email, and never anything from the human credential stores.
+// The platform answers an agent tenant-only, so today that is the tenant alone.
+// No gate answer for the URL being bound (--no-product-binding, a soft-skipped
+// gate, or a marker for another platform) skips the attestor rather than
+// falling through to the human session.
+func agentBinding(agentURL, platformURL string) (pubplatform.Binding, error) {
+	bound := auth.NormalizeURL(platformURL)
+	if agentURL != bound {
+		return pubplatform.Binding{}, attestation.NewSoftError(fmt.Sprintf(
+			"an enrolled agent signs this run for %s, not %s: skipping platform binding (an agent run never binds from the human credential stores)",
+			agentURL, bound))
+	}
+	rb, ok := config.ResolvedBinding(bound)
+	if !ok || rb.TenantID == "" {
+		return pubplatform.Binding{}, attestation.NewSoftError(fmt.Sprintf(
+			"an enrolled agent signs this run and the binding gate resolved no tenant for %s: skipping platform binding (an agent run never binds from the human credential stores)",
+			bound))
+	}
+	return pubplatform.Binding{
+		PlatformURL: bound,
+		TenantID:    rb.TenantID,
+		TenantName:  rb.TenantName,
+		ProductID:   rb.ProductID,
+		ProductName: rb.ProductName,
+	}, nil
 }
 
 // noSessionHint says how to give the run a platform identity, in the syntax

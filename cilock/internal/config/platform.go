@@ -59,6 +59,33 @@ func TrustedPlatformBinding() (string, bool) {
 	return trustedPlatformBinding, trustedPlatformBinding != ""
 }
 
+// agentPrincipalPlatform records the platform an enrolled agent principal signs
+// this process's run for (#12941). The platform attestor reads it to bind from
+// the run-entry gate's answer alone and never from the human credential
+// stores. Like trustedPlatformBinding it is in-process only: CILOCK_PLATFORM_URL
+// is inheritable, so the environment can never say "an agent is in effect".
+var (
+	agentPrincipalPlatform   string
+	agentPrincipalPlatformMu sync.RWMutex
+)
+
+// MarkAgentPrincipal records that an enrolled agent principal signs this run
+// for platformURL. Set only after the agent exchange succeeded
+// (RunOptions.applyAgentCredential). An empty URL clears it (test cleanup).
+func MarkAgentPrincipal(platformURL string) {
+	agentPrincipalPlatformMu.Lock()
+	defer agentPrincipalPlatformMu.Unlock()
+	agentPrincipalPlatform = strings.TrimRight(strings.TrimSpace(platformURL), "/")
+}
+
+// AgentPrincipal reports the platform an enrolled agent signs this run for, and
+// whether an agent principal is in effect at all.
+func AgentPrincipal() (string, bool) {
+	agentPrincipalPlatformMu.RLock()
+	defer agentPrincipalPlatformMu.RUnlock()
+	return agentPrincipalPlatform, agentPrincipalPlatform != ""
+}
+
 // PlatformConfig holds derived service URLs from a single platform URL.
 type PlatformConfig struct {
 	PlatformURL  string

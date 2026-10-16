@@ -215,6 +215,9 @@ func (ro *RunOptions) applyAgentCredential(cmd *cobra.Command, cred auth.AgentCr
 	ro.platformPrincipal = &platformPrincipal{Kind: "agent", Name: principal.spiffeID}
 	ro.refreshFulcioToken = refresh
 	_ = os.Setenv(platformURLEnv, auth.NormalizeURL(ro.PlatformURL))
+	// Tell the platform attestor, in process, that the agent signs: it then
+	// binds from the gate's answer and never from the human stores (#12941).
+	platformconfig.MarkAgentPrincipal(auth.NormalizeURL(ro.PlatformURL))
 
 	explicitOff := (cmd.Flags().Changed("enable-archivista") || cmd.Flags().Changed("enable-archivist")) && !ro.ArchivistaOptions.Enable
 	if explicitOff {

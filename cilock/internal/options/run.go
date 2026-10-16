@@ -674,6 +674,9 @@ func (ro *RunOptions) applyActivePlatformDefault(cmd *cobra.Command) {
 }
 
 func (ro *RunOptions) ResolvePlatformDefaults(cmd *cobra.Command) {
+	// The agent marker describes THIS resolution; one left by an earlier run in
+	// the same process (in-process CLI tests) must not carry over (#12941).
+	platformconfig.MarkAgentPrincipal("")
 	// Resolve consent against the final store setting, including explicit store
 	// opt-outs with a configured platform. Explicit upload requests still fail
 	// the run gate without a store instead of being silently ignored.
