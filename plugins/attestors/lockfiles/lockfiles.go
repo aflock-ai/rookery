@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/invopop/jsonschema"
@@ -112,23 +113,32 @@ func lockfilePatterns() []string {
 // Attest captures the contents of common lockfiles.
 //
 // Three modes based on SearchPaths:
-//   - Empty (default): search current directory only (backward compatible)
-//   - "recursive": recursively search the entire tree, ignoring dependency dirs
+//   - Empty (default): search the working directory only
+//   - "recursive": recursively search the working tree, ignoring dependency dirs
 //   - Colon-separated paths: search only the specified directories
+//
+// Relative search paths and the recorded filenames are relative to
+// ctx.WorkingDir(). cilock never chdirs into --workingdir, so resolving them
+// against the process cwd recorded the lockfiles of whatever directory cilock
+// was launched from instead of the step's tree.
 func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	patterns := lockfilePatterns()
 	a.Lockfiles = []LockfileInfo{}
+	root := ctx.WorkingDir()
+	if root == "" {
+		root = "."
+	}
 
 	if a.SearchPaths == "" {
-		return a.searchInDirectory(".", patterns)
+		return a.searchInDirectory(root, ".", patterns)
 	}
 
 	if a.SearchPaths == "recursive" {
-		return a.searchRecursive(".", patterns)
+		return a.searchRecursive(root, patterns)
 	}
 
 	for _, dir := range parseSearchPaths(a.SearchPaths) {
-		if err := a.searchInDirectory(dir, patterns); err != nil {
+		if err := a.searchInDirectory(root, dir, patterns); err != nil {
 			return err
 		}
 	}
@@ -150,16 +160,30 @@ func parseSearchPaths(paths string) []string {
 	return result
 }
 
-// searchInDirectory searches a single directory for lockfile patterns.
-func (a *Attestor) searchInDirectory(dir string, patterns []string) error {
+// searchInDirectory searches a single directory for lockfile patterns. A
+// relative dir is resolved against root and its matches are recorded relative
+// to root; an absolute dir is searched and recorded as given.
+func (a *Attestor) searchInDirectory(root, dir string, patterns []string) error {
 	for _, pattern := range patterns {
 		searchPattern := filepath.Join(dir, pattern)
+		if !filepath.IsAbs(dir) {
+			// Quote root so a working directory containing glob
+			// metacharacters is matched literally; dir keeps its
+			// glob semantics.
+			searchPattern = filepath.Join(globQuote(root), searchPattern)
+		}
 		matches, err := filepath.Glob(searchPattern)
 		if err != nil {
 			return fmt.Errorf("error searching for %s: %w", searchPattern, err)
 		}
 		for _, match := range matches {
-			if err := a.addLockfile(match); err != nil {
+			name := match
+			if !filepath.IsAbs(dir) {
+				if rel, err := filepath.Rel(root, match); err == nil {
+					name = rel
+				}
+			}
+			if err := a.addLockfile(match, name); err != nil {
 				return err
 			}
 		}
@@ -167,7 +191,32 @@ func (a *Attestor) searchInDirectory(dir string, patterns []string) error {
 	return nil
 }
 
-// searchRecursive walks the directory tree looking for lockfiles, skipping ignored dirs.
+// globQuote makes s match itself literally under filepath.Match. Each of
+// `*`, `?` and `[` becomes a one-rune character class (`[*]`, `[?]`, `[[]`),
+// which means the same thing on every OS. Backslash escaping is not an option
+// for those: on Windows `\` is the path separator and Match has no escape
+// character, so an unquoted `ws[1]` would match a sibling `ws1`. Outside
+// Windows a literal `\` in a name is itself a metacharacter and is escaped;
+// on Windows it is a separator and passes through.
+func globQuote(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '*' || r == '?' || r == '[':
+			b.WriteByte('[')
+			b.WriteRune(r)
+			b.WriteByte(']')
+		case r == '\\' && runtime.GOOS != "windows":
+			b.WriteString(`\\`)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// searchRecursive walks the tree under root looking for lockfiles, skipping
+// ignored dirs, and records each match relative to root.
 func (a *Attestor) searchRecursive(root string, patterns []string) error {
 	patternSet := make(map[string]bool, len(patterns))
 	for _, p := range patterns {
@@ -181,21 +230,26 @@ func (a *Attestor) searchRecursive(root string, patterns []string) error {
 
 		if info.IsDir() {
 			name := info.Name()
-			if ignoredDirs[name] || (name != "." && strings.HasPrefix(name, ".")) {
+			if path != root && (ignoredDirs[name] || strings.HasPrefix(name, ".")) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 
 		if patternSet[info.Name()] {
-			return a.addLockfile(path)
+			name, err := filepath.Rel(root, path)
+			if err != nil {
+				return fmt.Errorf("error relativizing %s: %w", path, err)
+			}
+			return a.addLockfile(path, name)
 		}
 		return nil
 	})
 }
 
-// addLockfile reads a lockfile, computes its digest, and appends it to the attestor.
-func (a *Attestor) addLockfile(path string) error {
+// addLockfile reads the lockfile at path, computes its digest, and appends it
+// to the attestor under name.
+func (a *Attestor) addLockfile(path, name string) error {
 	content, err := os.ReadFile(path) //nolint:gosec // G304: lockfile path from attestation context
 	if err != nil {
 		return fmt.Errorf("error reading %s: %w", path, err)
@@ -209,7 +263,7 @@ func (a *Attestor) addLockfile(path string) error {
 	}
 
 	a.Lockfiles = append(a.Lockfiles, LockfileInfo{
-		Filename: path,
+		Filename: name,
 		Content:  string(content),
 		Digest:   digest,
 	})

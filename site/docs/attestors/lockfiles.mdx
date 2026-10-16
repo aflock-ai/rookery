@@ -19,7 +19,7 @@ Captures the contents and SHA-256 digest of common package-manager lockfiles fou
 
 The attestor records a list of `lockfiles`. Each entry has three fields:
 
-- `filename` — the path at which the lockfile was found.
+- `filename` — the path at which the lockfile was found, relative to the working directory (an absolute search path is recorded as given).
 - `content` — the raw file contents as a string.
 - `digest` — a `DigestSet` containing the SHA-256 of the file bytes.
 
@@ -43,9 +43,9 @@ The following lockfile filenames are matched exactly (no globbing of the basenam
 
 Search behavior is controlled by the `WITNESS_LOCKFILES_SEARCH_PATHS` environment variable, read at attestor construction:
 
-- Unset / empty (default): searches the current directory only.
-- `recursive`: walks the entire tree, skipping `node_modules`, `vendor`, `.git`, `.svn`, `.hg`, `__pycache__`, `venv`, `.venv`, `target`, `build`, `dist`, and any directory whose name begins with `.`.
-- A list using the OS path-list separator (colon on Unix): searches each listed directory non-recursively.
+- Unset / empty (default): searches the working directory (`--workingdir`, else the current directory) only.
+- `recursive`: walks the working tree, skipping `node_modules`, `vendor`, `.git`, `.svn`, `.hg`, `__pycache__`, `venv`, `.venv`, `target`, `build`, `dist`, and any directory whose name begins with `.`.
+- A list using the OS path-list separator (colon on Unix): searches each listed directory non-recursively. Relative directories are resolved against the working directory.
 
 ## When to use
 
