@@ -109,7 +109,7 @@ func TestDetachedOrphanStillRunningRefusesTheTrace(t *testing.T) {
 		"\"$m\" </dev/null >/dev/null 2>&1\n"+
 		"while [ ! -f \"$m\" ]; do /bin/sleep 0.01; done\n"+
 		"exit 0\n")
-	_, err := traceScript(t, []string{"/bin/sh", script})
+	_, err := traceScriptAttempt(t, []string{"/bin/sh", script}) // one attempt: an undecided refusal is the expected outcome here, never one to retry
 	if err == nil {
 		t.Fatal("a detached, still-running child was signed away")
 	}

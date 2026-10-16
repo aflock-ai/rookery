@@ -41,6 +41,10 @@ import (
 // times, each attempt logged. Every other refusal returns at once, and so
 // does the last undecided one, so a tracer that refuses this command every
 // time still fails the test.
+//
+// A test that expects the trace to REFUSE calls traceScriptAttempt instead.
+// For it an undecided refusal is the answer, not churn, and retrying it only
+// re-rolls the run until one attempt loses a race (#13279).
 func traceScript(t *testing.T, cmd []string) (*CommandRun, error) {
 	t.Helper()
 	return retryUndecidedStrangers(t, undecidedAttempts, func() (*CommandRun, error) { return traceScriptAttempt(t, cmd) })

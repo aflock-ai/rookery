@@ -18,8 +18,12 @@ package commandrun
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -97,60 +101,164 @@ func TestAliasedArgv0IsRefused(t *testing.T) {
 // the child ever reached the report channel; the sweep sees it hanging off
 // the live member, and the trace refuses rather than sign around it.
 func TestForkOnlyDescendantStillRunningRefusesTheTrace(t *testing.T) {
-	if _, err := exec.LookPath("perl"); err != nil {
-		t.Skip("perl not available")
-	}
-	// The root stays alive long enough for the fork to happen — a real build
-	// is still working when its helper forks; a shell that exits in a
-	// millisecond has its whole group reaped before perl even starts.
-	script := writeScript(t, "#!/bin/sh\n"+
-		"/usr/bin/perl -e 'use POSIX; my $p=fork(); if ($p==0) { POSIX::setpgid(0,0); sleep 4; exit 0 } sleep 4' "+
-		"</dev/null >/dev/null 2>&1 &\n"+
-		"/bin/sleep 0.5\n"+
-		"exit 0\n")
-	_, err := traceScript(t, []string{"/bin/sh", script})
+	ours, err := traceEscapedOrphan(t, "my $p=fork(); if ($p==0) { POSIX::setpgid(0,0); mark($m, $$); sleep 4; exit 0 } sleep 4", true)
 	if err == nil {
 		t.Fatal("a fork-only descendant that outlived the command was signed away")
 	}
-	// ANY refusal to attest is the right one, and which fires is a race: the
-	// detached-at-exit check, the survivor check, and -- after twelve hours of
-	// test processes on one box -- the pid-counter-wrap check all fire here.
-	// Enumerating their wordings made this fail on a correct refusal it had
-	// not anticipated. What it exists to prove is that the trace is REFUSED
-	// rather than signed with the orphan absent, so it asks for the decision
-	// (ErrNotAttestable) and not the cause. A setup failure that never traced
-	// carries no sentinel and still fails this.
-	if !errors.Is(err, ErrNotAttestable) {
-		t.Fatalf("the trace was refused, but not as a refusal to attest (a setup failure would look like this): %v", err)
-	}
+	assertRefusalIsOurs(t, err, ours)
 }
 
 // The double-fork: a member forks a child that setsids and forks again, then
 // every ancestor exits; the grandchild hangs off launchd in a fresh session
 // and produced no report. It still runs the tree's image, has no terminal
-// and is this user — the sweep's last signal — and the trace refuses.
+// and is this user (the sweep's last signal), and the trace refuses.
 func TestDoubleForkedSetsidOrphanRefusesTheTrace(t *testing.T) {
-	if _, err := exec.LookPath("perl"); err != nil {
-		t.Skip("perl not available")
-	}
-	script := writeScript(t, "#!/bin/sh\n"+
-		"/usr/bin/perl -e 'use POSIX; if (fork()==0) { POSIX::setsid(); if (fork()==0) { sleep 4; exit 0 } exit 0 } exit 0' "+
-		"</dev/null >/dev/null 2>&1\n"+
-		"/bin/sleep 0.5\n"+
-		"exit 0\n")
-	_, err := traceScript(t, []string{"/bin/sh", script})
+	ours, err := traceEscapedOrphan(t, "if (fork()==0) { POSIX::setsid(); mark(\"$m.child\", $$); "+
+		"if (fork()==0) { mark($m, $$); sleep 4; exit 0 } exit 0 } exit 0", false)
 	if err == nil {
 		t.Fatal("a double-forked, setsid'd orphan that outlived the command was signed away")
 	}
-	// ANY refusal to attest is the right one, and which fires is a race: the
-	// detached-at-exit check, the survivor check, and -- after twelve hours of
-	// test processes on one box -- the pid-counter-wrap check all fire here.
-	// Enumerating their wordings made this fail on a correct refusal it had
-	// not anticipated. What it exists to prove is that the trace is REFUSED
-	// rather than signed with the orphan absent, so it asks for the decision
-	// (ErrNotAttestable) and not the cause. A setup failure that never traced
-	// carries no sentinel and still fails this.
+	assertRefusalIsOurs(t, err, ours)
+}
+
+// traceEscapedOrphan traces ONE run of a shell that starts perl running body
+// and does not exit until the escaped process has said it is up, and returns
+// the pids the test's own processes recorded with the trace's outcome.
+//
+// The handshake is what makes the run about the orphan. The old scripts
+// slept half a second and hoped: on a loaded worker the forked child had not
+// yet reached setsid/setpgid when the root exited, the group reap killed it,
+// no orphan ever existed, and the trace signed a run in which nothing
+// escaped. That is the right answer, and the test called it "signed away"
+// (#13279). body calls mark(path, pid) once the process has escaped; $m is
+// the marker the shell waits for.
+//
+// ONE attempt, never traceScript's retry. A refusal resting on undecided
+// processes is exactly what an orphan off launchd produces, so retrying it
+// threw away the correct outcome and re-rolled the race until one run lost it.
+func traceEscapedOrphan(t *testing.T, body string, background bool) ([]int, error) {
+	t.Helper()
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Skip("perl not available")
+	}
+	m := filepath.Join(t.TempDir(), "orphan")
+	amp := ""
+	if background {
+		amp = " &"
+	}
+	// The escaped process drops the root's stdio: holding the tracer's stdout
+	// pipe would keep exec.Cmd.Wait blocked until it exits. The rename makes
+	// the marker appear whole, so the shell never reads half a pid.
+	script := writeScript(t, "#!/bin/sh\n"+
+		"m='"+m+"'\n"+
+		"/usr/bin/perl -e 'use POSIX; sub mark { my ($f, $p) = @_; open(F, \">\", \"$f.tmp\") or exit 1; "+
+		"print F $p; close F; rename(\"$f.tmp\", $f) } my $m=$ARGV[0]; "+body+"' \"$m\" </dev/null >/dev/null 2>&1"+amp+"\n"+
+		"i=0\n"+
+		"while [ ! -s \"$m\" ]; do i=$((i+1)); [ $i -gt 1000 ] && exit 3; /bin/sleep 0.01; done\n"+
+		"exit 0\n")
+	_, err := traceScriptAttempt(t, []string{"/bin/sh", script})
+	ours := recordedPIDs(t, m, m+".child")
+	if len(ours) == 0 {
+		t.Fatalf("setup: the escaped process never came up, so this run says nothing about the trace: %v", err)
+	}
+	return ours, err
+}
+
+// recordedPIDs reads the pids the test's processes wrote, skipping a marker
+// that does not exist (the fork-only body writes only one).
+func recordedPIDs(t *testing.T, paths ...string) []int {
+	t.Helper()
+	var out []int
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read marker %s: %v", p, err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil {
+			t.Fatalf("marker %s holds %q, not a pid", p, b)
+		}
+		out = append(out, pid)
+	}
+	return out
+}
+
+// refusalPIDsRe finds the pid list a detach or survivor refusal names.
+var refusalPIDsRe = regexp.MustCompile(`pids \[([0-9 ]*)\]`)
+
+// assertRefusalIsOurs passes only a refusal to attest that is about THIS
+// test's processes.
+//
+// ANY refusal to attest is the right one, and which fires is a race: the
+// detached-at-exit check, the survivor check, the drain, and -- after twelve
+// hours of test processes on one box -- the pid-counter-wrap check (skipped
+// as untestable) all fire here. Enumerating their wordings made this fail on
+// a correct refusal it had not anticipated, so the decision is asked for
+// (ErrNotAttestable) and not the cause. A setup failure that never traced
+// carries no sentinel and still fails this.
+//
+// But on a shared worker another run's orphan looks exactly like this one
+// (same image, no terminal, same user, off launchd), and the sweep rightly
+// takes it in. A refusal that names only strangers' pids would pass this
+// test while the trace missed the orphan it was written about. So when the
+// refusal names pids, one of them must be ours. A refusal that names none
+// (the drain) is accepted on the sentinel alone.
+func assertRefusalIsOurs(t *testing.T, err error, ours []int) {
+	t.Helper()
+	if why := refusalIsOurs(err, ours); why != "" {
+		t.Fatalf("%s: %v", why, err)
+	}
+}
+
+// refusalIsOurs is assertRefusalIsOurs as a value: "" when err is a refusal
+// about one of ours, otherwise why it is not.
+func refusalIsOurs(err error, ours []int) string {
 	if !errors.Is(err, ErrNotAttestable) {
-		t.Fatalf("the trace was refused, but not as a refusal to attest (a setup failure would look like this): %v", err)
+		return "the trace was refused, but not as a refusal to attest (a setup failure would look like this)"
+	}
+	lists := refusalPIDsRe.FindAllStringSubmatch(err.Error(), -1)
+	if len(lists) == 0 {
+		return ""
+	}
+	for _, l := range lists {
+		for _, f := range strings.Fields(l[1]) {
+			for _, pid := range ours {
+				if f == strconv.Itoa(pid) {
+					return ""
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("the refusal names only processes this test did not start (ours: %v); it was refused "+
+		"for someone else's orphan and says nothing about this one", ours)
+}
+
+// The negative control for the isolation above: a refusal naming only a
+// stranger's pid is not a pass, one naming ours beside a stranger's is, and
+// one that names no pids rests on the sentinel.
+func TestRefusalAboutOnlyStrangersIsNotOurs(t *testing.T) {
+	t.Parallel()
+	ours := []int{4242, 4243}
+	detach := func(pids string) error {
+		return notAttestableFor(ErrUndecidedStrangers, "macOS process tracing: 1 process(es) this trace could not "+
+			"rule out as the command's (pids ["+pids+"]) had left its process group before it exited")
+	}
+	if why := refusalIsOurs(detach("9001"), ours); why == "" {
+		t.Fatal("a refusal naming only a stranger's orphan passed as this test's")
+	}
+	if why := refusalIsOurs(detach("424"), ours); why == "" {
+		t.Fatal("a pid that merely shares a prefix with ours passed as ours")
+	}
+	if why := refusalIsOurs(detach("9001 4243"), ours); why != "" {
+		t.Fatalf("a refusal naming ours beside a stranger's was rejected: %s", why)
+	}
+	if why := refusalIsOurs(notAttestable("reports were still arriving"), ours); why != "" {
+		t.Fatalf("a refusal that names no pids was rejected: %s", why)
+	}
+	if why := refusalIsOurs(errors.New("sandbox-exec is not usable (pids [4242])"), ours); why == "" {
+		t.Fatal("a setup failure passed as a refusal to attest")
 	}
 }
