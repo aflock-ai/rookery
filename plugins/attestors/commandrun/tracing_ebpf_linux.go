@@ -852,7 +852,7 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 	defer pctx.mu.Unlock()
 	outcome := recordOutcomeNone
 
-	procInfo := pctx.getProcInfo(int(ev.PID))
+	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
 	// Retry /proc enrichment if any of {Environ, Cmdline, ExeDigest}
 	// is still empty. Execve kprobe fires BEFORE kernel completes
 	// the exec, so /proc is stale at execve-event-time for short
@@ -996,7 +996,7 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 func recordEBPFOpenatNoHash(pctx *ptraceContext, ev *ebpf.OpenatEvent) {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
-	procInfo := pctx.getProcInfo(int(ev.PID))
+	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
 	if procInfo.Comm == "" {
 		procInfo.Comm = ev.Comm
 	}
@@ -1155,13 +1155,24 @@ func fanotifyAuthoritativeResult(path string) ebpf.HashResult {
 	}
 }
 
+// processOf is the record key for an event: the thread group (the process),
+// not the thread. Keyed by the kernel tid, every JVM thread became a
+// "process" of its own and the writes Maven made were filed under them, not
+// under java (#13338). An event with no tgid keeps its pid.
+func processOf(pid, tgid uint32) int {
+	if tgid != 0 {
+		return int(tgid)
+	}
+	return int(pid)
+}
+
 // recordEBPFFileOp handles EVT_UNLINKAT, EVT_RENAMEAT, EVT_FCHMODAT.
 // Mirrors the ptrace handlers in tracing_linux.go.
 func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 
-	procInfo := pctx.getProcInfo(int(ev.PID))
+	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
 	if procInfo.Comm == "" {
 		procInfo.Comm = ev.Comm
 	}
@@ -1263,7 +1274,7 @@ func recordEBPFSecurity(pctx *ptraceContext, ev *ebpf.SecurityEvent, paths fdRes
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 
-	procInfo := pctx.getProcInfo(int(ev.PID))
+	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
 	if procInfo.Comm == "" {
 		procInfo.Comm = ev.Comm
 	}
@@ -1490,7 +1501,7 @@ func recordEBPFWrite(pctx *ptraceContext, ev *ebpf.WriteEvent, preResolvedPath s
 
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
-	procInfo := pctx.getProcInfo(int(ev.PID))
+	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
 	if procInfo.Comm == "" {
 		procInfo.Comm = ev.Comm
 	}
@@ -1520,7 +1531,7 @@ func resolveProcFD(pid, fd int) string {
 func recordEBPFNet(pctx *ptraceContext, ev *ebpf.NetEvent) {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
-	procInfo := pctx.getProcInfo(int(ev.PID))
+	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
 	if procInfo.Comm == "" {
 		procInfo.Comm = ev.Comm
 	}

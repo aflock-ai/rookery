@@ -68,6 +68,11 @@ type ptraceContext struct {
 	// or not. A tid whose stop the loop consumed and never resumed is
 	// reported no more, so killTracees can only reach it through this set.
 	seen map[int]bool
+	// threadGroup maps a tid the loop has seen to its thread group (the
+	// process), read from /proc/<tid>/status at the tid's first report.
+	// Records are kept per process: a thread files its activity under its
+	// thread group, never under a record of its own (#13338).
+	threadGroup map[int]int
 	// pendingOpens holds an openat's arguments from its entry stop until its
 	// exit stop, per tid: the open is recorded at exit, through the
 	// descriptor the kernel returned (see handleOpenatExit).
@@ -535,6 +540,7 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 			return err
 		}
 		p.markSeen(pid)
+		p.noteThreadGroup(pid)
 		if ptraceLoopFault != nil {
 			if err := ptraceLoopFault(pid, p.tracedPids()); err != nil {
 				return err
@@ -546,8 +552,9 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 		// the CommandRun-struct level; per-child exits were silently
 		// dropped along with the subsequent (failing) PtraceSyscall.
 		if status.Exited() {
-			pInfo := p.getProcInfo(pid)
-			pInfo.ExitCode = status.ExitStatus()
+			if p.isThreadGroupLeader(pid) {
+				p.getProcInfo(pid).ExitCode = status.ExitStatus()
+			}
 			if pid == p.parentPid {
 				p.exitCode = status.ExitStatus()
 				return nil
@@ -556,9 +563,10 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 			continue
 		}
 		if status.Signaled() {
-			pInfo := p.getProcInfo(pid)
-			// shell convention: 128 + signal number for signal-killed
-			pInfo.ExitCode = 128 + int(status.Signal())
+			if p.isThreadGroupLeader(pid) {
+				// shell convention: 128 + signal number for signal-killed
+				p.getProcInfo(pid).ExitCode = 128 + int(status.Signal())
+			}
 			if pid == p.parentPid {
 				p.exitCode = 128 + int(status.Signal())
 				return nil
@@ -1495,7 +1503,12 @@ func socketTypeName(sockType int) string {
 	}
 }
 
+// getProcInfo returns the record of the process pid belongs to: a thread's
+// activity is its thread group's.
 func (ctx *ptraceContext) getProcInfo(pid int) *ProcessInfo {
+	if tgid, ok := ctx.threadGroup[pid]; ok {
+		pid = tgid
+	}
 	procInfo, ok := ctx.processes[pid]
 	if !ok {
 		procInfo = &ProcessInfo{
@@ -1567,6 +1580,35 @@ func (p *ptraceContext) markReaped(tid int) {
 		p.reaped = make(map[int]bool)
 	}
 	p.reaped[tid] = true
+	// The id is free for reuse; a new task under it is looked up afresh.
+	delete(p.threadGroup, tid)
+}
+
+// noteThreadGroup records, at a tid's first report, the thread group it
+// belongs to. The tid is stopped or exiting, so /proc/<tid>/status is still
+// there. A tid whose group cannot be read is taken as its own process, which
+// is what every record was before threads were folded in.
+func (p *ptraceContext) noteThreadGroup(tid int) {
+	if _, ok := p.threadGroup[tid]; ok {
+		return
+	}
+	if p.threadGroup == nil {
+		p.threadGroup = make(map[int]int)
+	}
+	tgid := tid
+	if status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", tid)); err == nil { //nolint:gosec // G304: a tracee's /proc status
+		if v, err := getTgidFromStatus(status); err == nil && v > 0 {
+			tgid = v
+		}
+	}
+	p.threadGroup[tid] = tgid
+}
+
+// isThreadGroupLeader reports whether tid is its process's leader, so its
+// exit is the process's. A non-leader thread's exit is not.
+func (p *ptraceContext) isThreadGroupLeader(tid int) bool {
+	tgid, ok := p.threadGroup[tid]
+	return !ok || tgid == tid
 }
 
 // ptraceLoopFault, when set, runs after every wait in runTrace's loop with the
@@ -1685,6 +1727,16 @@ func tracerPidOf(pid int) int {
 		}
 	}
 	return -1
+}
+
+// getTgidFromStatus reads the "Tgid:" line of a /proc/<tid>/status file.
+func getTgidFromStatus(status []byte) (int, error) {
+	for _, line := range strings.Split(string(status), "\n") {
+		if v, ok := strings.CutPrefix(line, "Tgid:"); ok {
+			return strconv.Atoi(strings.TrimSpace(v))
+		}
+	}
+	return 0, fmt.Errorf("no Tgid line in status")
 }
 
 func getPPIDFromStatus(status []byte) (int, error) {
