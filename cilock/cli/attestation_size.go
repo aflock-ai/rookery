@@ -111,10 +111,46 @@ func formatStatementTooLarge(e *workflow.StatementTooLargeError) error {
 	for i, c := range e.Contributors {
 		fmt.Fprintf(&b, "\n    %10s  %s", humanByteCount(c.Bytes), shortPredicateName(c.Type))
 		if i == 0 || e.Bytes <= 0 || float64(c.Bytes)/float64(e.Bytes) >= remedyShare {
-			fmt.Fprintf(&b, "\n      %s", remedyFor(c.Type))
+			fmt.Fprintf(&b, "\n      %s", remedyForContributor(c))
 		}
 	}
 	return fmt.Errorf("%s", b.String())
+}
+
+// remedyForContributor is remedyFor refined by what filled the contributor.
+// command-run is a process tree in one build and a stdout stream in another,
+// and redirecting stdout does nothing for the first: a 17 MiB busybox build
+// had 21 KB of stdout and 5,865 process records.
+func remedyForContributor(c workflow.StatementContributor) string {
+	if attestorFamily(c.Type) != commandrun.Name || len(c.Fields) == 0 {
+		return remedyFor(c.Type)
+	}
+	top := c.Fields[0]
+	if top.Name == "stdout" || top.Name == "stderr" {
+		return remedyFor(c.Type)
+	}
+	var b strings.Builder
+	if top.Name == "processes" {
+		fmt.Fprintf(&b, "command-run's process tree is the bulk: %s", humanByteCount(top.Bytes))
+		if top.Count >= 0 {
+			fmt.Fprintf(&b, " across %s processes", commaBytes(top.Count))
+		}
+	} else {
+		fmt.Fprintf(&b, "command-run's largest field is %q: %s", top.Name, humanByteCount(top.Bytes))
+		if top.Count >= 0 {
+			fmt.Fprintf(&b, " in %s entries", commaBytes(top.Count))
+		}
+	}
+	for _, f := range c.Fields[1:] {
+		if float64(f.Bytes)/float64(c.Bytes) >= remedyShare {
+			fmt.Fprintf(&b, "; %s %s", f.Name, humanByteCount(f.Bytes))
+		}
+	}
+	fmt.Fprintf(&b, ". It records every process the command ran with the files each opened, so it grows with the "+
+		"build's process and file count, and no flag narrows it. Split the build into several `cilock run` steps "+
+		"(one per module or phase), or raise --%s if the evidence store can take it (0 disables the limit)",
+		options.MaxAttestationBytesFlag)
+	return b.String()
 }
 
 // remedyFor is the one line cilock can say about shrinking a given

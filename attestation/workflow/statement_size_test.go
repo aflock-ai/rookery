@@ -275,3 +275,40 @@ func TestCheckStatementSize(t *testing.T) {
 	require.Equal(t, 100, tooLarge.Bytes)
 	require.Equal(t, 99, tooLarge.Limit)
 }
+
+// A contributor's share is not enough to act on: command-run at 17 MiB is a
+// process tree in one build and a stdout stream in another, and the remedies
+// are unrelated. The refusal carries the largest top-level fields of each
+// contributor, with an entry count for the ones that are lists.
+func TestStatementContributorsNameTheirLargestFields(t *testing.T) {
+	procs := make([]map[string]any, 50)
+	for i := range procs {
+		procs[i] = map[string]any{"processid": i, "openedFiles": []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}}
+	}
+	cr, err := json.Marshal(map[string]any{
+		"cmd":       []string{"make"},
+		"stdout":    "ok",
+		"processes": procs,
+		"cmdlines":  []string{"gcc -c a.c", "gcc -c b.c"},
+	})
+	require.NoError(t, err)
+	collection, err := json.Marshal(map[string]any{"attestations": []map[string]any{
+		{"type": "https://aflock.ai/attestations/command-run/v0.2", "attestation": json.RawMessage(cr)},
+	}})
+	require.NoError(t, err)
+	stmt, err := json.Marshal(map[string]any{"predicateType": "https://aflock.ai/attestations/attestation-collection/v0.1", "predicate": json.RawMessage(collection)})
+	require.NoError(t, err)
+
+	got := StatementContributors(stmt)
+	require.Len(t, got, 1)
+	require.NotEmpty(t, got[0].Fields)
+	require.Equal(t, "processes", got[0].Fields[0].Name, "largest field first")
+	require.Equal(t, 50, got[0].Fields[0].Count, "a list field reports its entry count")
+	require.Greater(t, got[0].Fields[0].Bytes, got[0].Fields[1].Bytes)
+	require.LessOrEqual(t, len(got[0].Fields), MaxContributorFields)
+	for _, f := range got[0].Fields {
+		if f.Name == "stdout" {
+			require.Equal(t, -1, f.Count, "a non-list field has no count")
+		}
+	}
+}

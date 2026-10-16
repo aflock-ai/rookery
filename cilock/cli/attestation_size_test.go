@@ -337,3 +337,49 @@ func oversizedCollectionStatement(t *testing.T, n int) []byte {
 	require.NoError(t, err)
 	return stmt
 }
+
+// The command-run remedy depends on what filled it. Redirecting stdout is
+// right when stdout is the bulk and useless when the bulk is the process tree
+// (a 17 MiB busybox build had 21 KB of stdout and 5,865 process records).
+func TestFormatStatementTooLargeNamesTheProcessTreeWhenThatIsTheBulk(t *testing.T) {
+	e := &workflow.StatementTooLargeError{
+		PredicateType: attestation.CollectionType,
+		Bytes:         18_050_318,
+		Limit:         4 << 20,
+		Contributors: []workflow.StatementContributor{{
+			Type:  commandrun.Type,
+			Bytes: 18_049_000,
+			Fields: []workflow.StatementField{
+				{Name: "processes", Bytes: 13_990_014, Count: 5865},
+				{Name: "cmdlines", Bytes: 3_412_666, Count: -1},
+				{Name: "stdout", Bytes: 21_369, Count: -1},
+			},
+		}},
+	}
+	msg := formatStatementTooLarge(e).Error()
+
+	require.Contains(t, msg, "process tree")
+	require.Contains(t, msg, "13.3 MiB", "the field's size")
+	require.Contains(t, msg, "5,865 processes", "how many records it holds")
+	require.NotContains(t, msg, "redirect the noisy stream", "stdout is 21 KB; redirecting it cannot help")
+	require.Contains(t, msg, "--"+options.MaxAttestationBytesFlag)
+}
+
+func TestFormatStatementTooLargeStillSaysRedirectWhenStdoutIsTheBulk(t *testing.T) {
+	e := &workflow.StatementTooLargeError{
+		PredicateType: attestation.CollectionType,
+		Bytes:         9_000_000,
+		Limit:         4 << 20,
+		Contributors: []workflow.StatementContributor{{
+			Type:  commandrun.Type,
+			Bytes: 9_000_000,
+			Fields: []workflow.StatementField{
+				{Name: "stdout", Bytes: 8_900_000, Count: -1},
+				{Name: "processes", Bytes: 60_000, Count: 12},
+			},
+		}},
+	}
+	msg := formatStatementTooLarge(e).Error()
+	require.Contains(t, msg, "redirect the noisy stream")
+	require.NotContains(t, msg, "process tree")
+}

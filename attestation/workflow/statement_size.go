@@ -64,6 +64,51 @@ func RunWithMaxStatementBytes(n int) RunOption {
 type StatementContributor struct {
 	Type  string
 	Bytes int
+	// Fields are the largest top-level fields of the contributor's JSON,
+	// largest first, at most MaxContributorFields. Empty when the
+	// contributor is not a JSON object.
+	Fields []StatementField
+}
+
+// MaxContributorFields bounds StatementContributor.Fields.
+const MaxContributorFields = 3
+
+// StatementField is one top-level field of a contributor. Count is the entry
+// count when the field is a JSON list, -1 otherwise.
+type StatementField struct {
+	Name  string
+	Bytes int
+	Count int
+}
+
+// contributorFields measures the top-level fields of one attestor's JSON.
+// It runs only once a statement has already been refused.
+func contributorFields(attestation json.RawMessage) []StatementField {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(attestation, &obj); err != nil || len(obj) == 0 {
+		return nil
+	}
+	fields := make([]StatementField, 0, len(obj))
+	for name, raw := range obj {
+		f := StatementField{Name: name, Bytes: len(raw), Count: -1}
+		if len(raw) > 0 && raw[0] == '[' {
+			var list []json.RawMessage
+			if json.Unmarshal(raw, &list) == nil {
+				f.Count = len(list)
+			}
+		}
+		fields = append(fields, f)
+	}
+	sort.Slice(fields, func(i, j int) bool {
+		if fields[i].Bytes != fields[j].Bytes {
+			return fields[i].Bytes > fields[j].Bytes
+		}
+		return fields[i].Name < fields[j].Name
+	})
+	if len(fields) > MaxContributorFields {
+		fields = fields[:MaxContributorFields]
+	}
+	return fields
 }
 
 // StatementTooLargeError is returned instead of a signed envelope when a
@@ -131,7 +176,9 @@ func StatementContributors(stmtJSON []byte) []StatementContributor {
 	}
 	contributors := make([]StatementContributor, 0, len(collection.Attestations))
 	for _, entry := range collection.Attestations {
-		contributors = append(contributors, StatementContributor{Type: entry.Type, Bytes: len(entry.Attestation)})
+		contributors = append(contributors, StatementContributor{
+			Type: entry.Type, Bytes: len(entry.Attestation), Fields: contributorFields(entry.Attestation),
+		})
 	}
 	// Largest first; ties broken by type so the order is stable across runs.
 	sort.SliceStable(contributors, func(i, j int) bool {
