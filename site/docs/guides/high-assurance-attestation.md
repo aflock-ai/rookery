@@ -13,18 +13,25 @@ and what each guarantee means.
 
 ## Quick start (release-grade)
 
+cilock-action has no inputs for `--capture-mode` or `--require-zero-drops`, refuses `cilock-args`, and does not run CI/lock under `sudo`, so fanotify cannot get the capability it needs there. Run the `cilock` CLI directly in a `run:` step instead. Hosted GitHub Actions runners allow passwordless `sudo`:
+
 ```yaml
-- uses: aflock-ai/cilock-action@v1.0.4
+- name: build (release-grade)
   env:
     CILOCK_FANOTIFY: "1"          # require synchronous file capture
     CILOCK_FSVERITY: "auto"       # opportunistic Merkle seal on products
-  with:
+    CILOCK_PLATFORM_URL: ${{ vars.CILOCK_PLATFORM_URL }}
+  run: |
     # --capture-mode trace:ebpf requires the eBPF backend (fails loudly if unavailable);
-    # --require-zero-drops rejects the attestation if any drops occurred.
-    cilock-args: "--capture-mode trace:ebpf --require-zero-drops"
+    # --require-zero-drops rejects the attestation if any hard drop occurred.
     # material, product and command-run always run; list only the others.
-    attestations: "environment git github sbom"
-    command: ./build.sh
+    # -E keeps the GITHUB_* and ACTIONS_ID_TOKEN_* variables the attestors and keyless signing read.
+    sudo -E \
+      "$(command -v cilock)" run --step build --trace \
+      --capture-mode trace:ebpf --require-zero-drops \
+      -a environment,git,github,sbom \
+      --platform-url "$CILOCK_PLATFORM_URL" \
+      -o "$RUNNER_TEMP/build.json" -- ./build.sh
 ```
 
 The build will run measurably slower (a typical 60% overhead on small
@@ -34,9 +41,10 @@ workloads, less on builds dominated by compile time). In exchange you get:
   mount is hashed synchronously by the kernel-blocking fanotify handler.
 - **Kernel-rooted product digests** when fs-verity is available on the
   filesystem. The kernel refuses to read corrupted blocks downstream.
-- **Fail-closed verification** — if ANY drop / timeout / queue overflow /
-  unhashed open occurred at end-of-trace, the attestation is rejected
-  with a structured error.
+- **Fail-closed verification**: if any hard drop, fanotify timeout,
+  queue overflow, digest-cap hit or fs-verity seal failure occurred by
+  end-of-trace, the attestation is rejected with a structured error.
+  Unhashed opens are recorded per file, not gated.
 - **Tracee privilege drop** — the build process runs as the invoker's
   user (via SUDO_UID), not root, even though CI/lock retains the
   capabilities it needs for kernel observation.
@@ -51,8 +59,10 @@ workloads, less on builds dominated by compile time). In exchange you get:
 | `0` / `off` | Disabled (recorded as coverage gap `fanotify-disabled`). `--hardening off` sets this. |
 | `1` / `on` | REQUIRE fanotify. Error if probe fails (e.g., CAP_SYS_ADMIN missing). `--hardening strict` sets this. |
 
-**Capabilities:** CAP_SYS_ADMIN required. cilock-action's sudo path
-provides this automatically on hosted GitHub Actions runners.
+**Capabilities:** CAP_SYS_ADMIN required. cilock-action does not run
+CI/lock under `sudo` and does not provide it. Run the `cilock` CLI under
+`sudo`, as in the quick start; the tracee then drops back to the invoking
+user through `SUDO_UID`.
 
 **Filesystem support:** ext4, xfs, btrfs (most production filesystems).
 Probes both `FAN_MARK_FILESYSTEM` and `FAN_MARK_MOUNT`; one of them
@@ -76,22 +86,24 @@ otherwise.
 ### `--require-zero-drops` (CLI flag) / `WithRequireZeroDrops()` (API)
 
 When set, the attestor returns a `ZeroDropsError` instead of
-emitting the attestation if ANY of the following counters are
-non-zero at end-of-trace:
+emitting the attestation if any of the following counters in
+`summary.diagnostics` is non-zero at end-of-trace:
 
 | counter | meaning |
 |---------|---------|
-| `bpfOpenatDrops` | BPF ringbuf dropped openat events |
-| `bpfReadtapDrops` | BPF ringbuf dropped read-tap chunks |
+| `ringbufOpenatDrops` | BPF ringbuf dropped openat events |
+| `ringbufReadTapDrops` | BPF ringbuf dropped read-tap chunks |
+| `ptraceSyscallStopsLost` | ptrace syscall stops whose registers could not be read |
 | `fanotifyTimeouts` | Handler took longer than 2s; kernel default-allowed |
 | `fanotifyQueueOverflows` | Kernel emitted FAN_Q_OVERFLOW |
-| `fanotifyCapHit` | Per-trace 200K digest cap reached |
-| `unhashedOpens` | Files observed open but couldn't be hashed |
-| `fallbackHashFailures` | Aggregate hash failures |
-| `fsverityFailures` | Kernel ioctl returned error |
+| `fanotifyDigestsCapHit` | Per-trace 200K digest cap reached |
+| `fsVeritySealFailures` | Kernel ioctl returned error |
 
-PartialReadFallbacks is explicitly NOT counted — partial reads are
-correct behavior (the openat-time path-hash remains authoritative).
+`unhashedOpensTotal` and `fallbackHashFailures` are recorded but not
+gated: each unhashed open is listed with its path and reason, so a
+verifier policy can decide on it. `partialReadFallbacks` is not counted
+either, because the openat-time path hash stays authoritative. Gate on
+the soft counters in Rego if your release needs them at zero.
 
 ## Diagnostic surface
 

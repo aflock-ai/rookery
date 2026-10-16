@@ -158,7 +158,7 @@ steps:
 
 `attestations` defaults to `environment git github` when omitted. The example uses a version tag, which can move. For an immutable action reference, review and pin the full 40-character commit SHA. An exact version tag is not equivalent to a SHA pin. See [GitHub's guidance](https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions).
 
-**Dogfood pattern:** CI/lock's own release pipeline uses this Action twice per platform — once to attest `go mod vendor` (step name `vendor-cilock-deps`), once to attest `go build -mod=vendor` (step name `release-build`). The policy declares `release-build.artifactsFrom = ["vendor-cilock-deps"]`, so the build's materials are checked digest-for-digest against the vendor's products. You can apply the same source→vendor→build chain pattern to your own releases — see [`.github/workflows/release.yml`](https://github.com/aflock-ai/rookery/blob/main/.github/workflows/release.yml) for the canonical example.
+**Dogfood pattern:** CI/lock's own release pipeline attests each platform binary with the `cilock` CLI rather than this Action: `cilock run --step release-build-<os>-<arch> --platform-url <platform> -- go build ...`, signed keyless with the workflow's identity. See [`.github/workflows/release.yml`](https://github.com/aflock-ai/rookery/blob/main/.github/workflows/release.yml).
 
 For a real five-step pipeline (lint, SAST, test, build+SBOM, docker build), see [`testifysec/dropbox-clone/.github/workflows/cilock-action-oidc.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/cilock-action-oidc.yaml). See the [GitHub Action reference](../reference/github-action.md) for the full input list.
 
@@ -168,11 +168,14 @@ For GitLab CI, include the reusable template:
 
 ```yaml
 include:
-  - remote: 'https://raw.githubusercontent.com/aflock-ai/cilock-action/v1/gitlab/cilock.gitlab-ci.yml'
+  - remote: 'https://raw.githubusercontent.com/aflock-ai/cilock-action/v4.6.2/gitlab/cilock.gitlab-ci.yml'
 
 build:
   extends: .cilock
   variables:
+    # Required: an https:// directory holding <version>/cilock-action_linux_<arch>.tar.gz
+    # and <version>/checksums.txt. The job stops without it.
+    CILOCK_ACTION_BASE_URL: "https://mirror.example.internal/cilock-action"
     CILOCK_STEP: build
     CILOCK_COMMAND: "go build -o myapp ./cmd/myapp"
 ```

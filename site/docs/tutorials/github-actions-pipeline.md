@@ -1,16 +1,16 @@
 ---
 title: Generate & verify SLSA provenance in GitHub Actions
-description: Wrap a GitHub Actions pipeline with CI/lock to produce signed, keyless (Fulcio + GitHub OIDC) in-toto attestations for every build step, timestamped with Sigstore TSA and uploaded to Archivista — SLSA-aligned CI/CD provenance end to end.
+description: Wrap a GitHub Actions pipeline with CI/lock to produce signed, keyless (Fulcio + GitHub OIDC) in-toto attestations for every build step, timestamped by the platform TSA and uploaded to Archivista — SLSA-aligned CI/CD provenance end to end.
 sidebar_position: 2
 ---
 
 # GitHub Actions: from build to verified release
 
-This tutorial walks through a full attested CI pipeline using `aflock-ai/cilock-action`, five steps (lint, SAST, test, build, docker-build) each producing signed in-toto attestations via OIDC. The pattern below is taken directly from Cole's reference implementation at [github.com/testifysec/dropbox-clone](https://github.com/testifysec/dropbox-clone).
+This tutorial walks through a full attested CI pipeline using `aflock-ai/cilock-action`, six steps (lint, SAST, test, build, SBOM, docker-build) each producing signed in-toto attestations via OIDC. The pattern below follows TestifySec's reference implementation at [github.com/testifysec/dropbox-clone](https://github.com/testifysec/dropbox-clone).
 
 ## What you'll build
 
-A pipeline where every step is wrapped by cilock-action and produces a signed attestation. All signing is keyless (Fulcio + GitHub OIDC), all attestations are timestamped (Sigstore TSA), and all evidence is uploaded to Archivista using OIDC for auth, no static API keys.
+A pipeline where every step is wrapped by cilock-action and produces a signed attestation. All signing is keyless (Fulcio + GitHub OIDC), all attestations are timestamped by the platform's TSA (`<platform-url>/api/v1/timestamp`), and all evidence is uploaded to Archivista using OIDC for auth, no static API keys.
 
 ## Prerequisites
 
@@ -33,9 +33,9 @@ permissions:
   contents: read
 ```
 
-This is the same minimum set Cole uses in [`cilock-action-oidc.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/cilock-action-oidc.yaml).
+This is the same minimum set TestifySec uses in [`cilock-action-oidc.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/cilock-action-oidc.yaml).
 
-## Step 2: The five-step attested pipeline
+## Step 2: The six-step attested pipeline
 
 ```yaml
 name: cilock-action OIDC attestations
@@ -103,7 +103,7 @@ jobs:
           command: gosec -no-fail -fmt=sarif -out=gosec-results.sarif ./...
           attestations: environment git github sarif
           platform-url: ${{ vars.CILOCK_PLATFORM_URL }}
-          cilock-args: --attestor-product-include-glob "*.sarif"
+          product-include-glob: "*.sarif"
 
       # 3. Tests
       - name: test
@@ -126,13 +126,13 @@ jobs:
           command: go build -o bin/myapp ./cmd/myapp
           attestations: environment git github
           platform-url: ${{ vars.CILOCK_PLATFORM_URL }}
-          cilock-args: --attestor-product-include-glob "bin/*"
+          product-include-glob: "bin/*"
 
       # 5. SBOM the build's output — separate cilock step so syft's argv
       #    is its own command-run, the build artifact is recorded as
       #    material/v0.3 (because cilock hashes the working tree before
-      #    syft runs), and the SBOM lands in product/v0.3. The release-
-      #    gate Rego in step 7 verifies the SBOM's targeted file digest
+      #    syft runs), and the SBOM lands in product/v0.3. A release-gate
+      #    Rego policy can then check that the SBOM's targeted file digest
       #    matches the build step's product.
       - name: sbom
         uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
@@ -141,9 +141,9 @@ jobs:
           command: syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json
           attestations: environment git github sbom
           platform-url: ${{ vars.CILOCK_PLATFORM_URL }}
-          cilock-args: --attestor-product-include-glob "bin/*"
+          product-include-glob: "bin/*"
 
-      # 5. Container build
+      # 6. Container build
       - name: docker-build
         uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
         with:
@@ -151,7 +151,7 @@ jobs:
           command: docker buildx build --metadata-file docker-metadata.json -t myapp:test --load .
           attestations: environment git github docker
           platform-url: ${{ vars.CILOCK_PLATFORM_URL }}
-          cilock-args: --attestor-product-include-glob "docker-metadata.json"
+          product-include-glob: "docker-metadata.json"
 ```
 
 Every `uses:` is pinned to a full commit SHA, with the release tag in a comment, and each tool is installed at a fixed version. A tag or `@latest` can be moved after you review the workflow; a commit SHA cannot.
@@ -163,7 +163,8 @@ Every `uses:` is pinned to a full commit SHA, with the release tag in a comment,
 | `lint` | `secretscan` | Cheap to run on a no-op command, catches credentials accidentally echoed during real lint output. |
 | `sast` | `sarif` | The output is a SARIF file; the SARIF attestor parses it into structured findings inside the attestation. |
 | `test` | (none) | Test runs primarily need command-run + git + CI context. |
-| `build` | `sbom` | Build produces the binary that's also the SBOM target, one CI/lock invocation captures both. |
+| `build` | (none) | command-run records the compiler's argv, and `bin/myapp` lands in the product attestation. |
+| `sbom` | `sbom` | A separate step, so syft's argv is its own command-run and the build output is recorded as a material before syft reads it. |
 | `docker-build` | `docker` | The docker attestor parses the buildx metadata file and records image digests. |
 
 `environment`, `git`, and `github` are passed to every step, this gives you the source commit, runner identity, and CI context on every attestation, so verification policy can match identity claims per step.
@@ -192,6 +193,6 @@ To make this enforce policy (not just observe), add a separate job that runs `ci
 
 ## Going further
 
-- **Need the raw CLI?** Cole's [`test-staging-cilock.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/test-staging-cilock.yaml) shows the same five-step pipeline using `cilock run` directly instead of the action, useful for understanding what the action does under the hood. **It is a development recipe:** it uploads to a TestifySec staging environment. Read it for the commands; do not copy its destination into a production workflow.
+- **Need the raw CLI?** TestifySec's [`test-staging-cilock.yaml`](https://github.com/testifysec/dropbox-clone/blob/main/.github/workflows/test-staging-cilock.yaml) shows a similar pipeline using `cilock run` directly instead of the action, useful for understanding what the action does under the hood. **It is a development recipe:** it uploads to a TestifySec staging environment. Read it for the commands; do not copy its destination into a production workflow.
 - **Two-pipeline architecture.** The repo also splits CI (`ci.yaml`, PR-triggered, `contents: read`) from CD (`deploy.yaml`, push-triggered, full AWS credentials via OIDC federation). This is the "two pipelines, two trust boundaries" pattern; CI/lock is the proof that the boundary holds.
 - **Defending against real attacks.** See [Defending against supply-chain attacks](./defending-against-supply-chain-attacks.md) for how the layers above stop the Trivy and LiteLLM compromises.

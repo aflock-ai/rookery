@@ -5,7 +5,7 @@ sidebar_position: 3
 
 # GitLab CI: from build to verified release
 
-This tutorial wires CI/lock into a GitLab pipeline using the reusable template at `aflock-ai/cilock-action/gitlab/cilock.gitlab-ci.yml`. The shape mirrors the [GitHub Actions tutorial](./github-actions-pipeline.md), same five-step pattern, same attestation outputs, with `CILOCK_*` variables instead of action `with:` inputs.
+This tutorial wires CI/lock into a GitLab pipeline using the reusable template at `aflock-ai/cilock-action/gitlab/cilock.gitlab-ci.yml`. The shape mirrors the [GitHub Actions tutorial](./github-actions-pipeline.md), same build, SBOM and container steps, same attestation outputs, with `CILOCK_*` variables instead of action `with:` inputs.
 
 ## What you'll build
 
@@ -48,10 +48,15 @@ Observed on GitLab CE 19.4.1 with a self-managed appliance: `cilock login` bound
 
 ```yaml
 include:
-  - remote: 'https://raw.githubusercontent.com/aflock-ai/cilock-action/v1/gitlab/cilock.gitlab-ci.yml'
+  - remote: 'https://raw.githubusercontent.com/aflock-ai/cilock-action/v4.6.2/gitlab/cilock.gitlab-ci.yml'
+
+variables:
+  CILOCK_ACTION_BASE_URL: "https://mirror.example.internal/cilock-action"
 ```
 
-This pulls in the `.cilock` job template that downstream jobs `extends:`.
+This pulls in the `.cilock` job template that downstream jobs `extends:`. Pin the include to a tag: the older `v1` ref serves a previous template that downloads from a release path that does not exist.
+
+`CILOCK_ACTION_BASE_URL` is required. The template has no public default, and every job stops before it runs if the variable is not an `https://` URL. It names a directory holding `<version>/cilock-action_linux_<arch>.tar.gz` and `<version>/checksums.txt`; the template checks the tarball against `checksums.txt` before it installs it. `CILOCK_VERSION` (default `latest`) is the directory name under that URL. The template sets it, and `CILOCK_TIMESTAMP_SERVERS`, in `.cilock`'s own `variables:`, which outrank a top-level `variables:` block, so pin a full release tag in each job's `variables:` (or as a project CI/CD variable). `CILOCK_ACTION_BASE_URL` is not set by the template, so a top-level value reaches every job. A GitHub release has the same layout under `https://github.com/aflock-ai/cilock-action/releases/download`.
 
 ## Step 2: A multi-stage attested pipeline
 
@@ -59,7 +64,7 @@ Adapted from `cilock-action/examples/gitlab/pipeline.gitlab-ci.yml` and the GitL
 
 ```yaml
 include:
-  - remote: 'https://raw.githubusercontent.com/aflock-ai/cilock-action/v1/gitlab/cilock.gitlab-ci.yml'
+  - remote: 'https://raw.githubusercontent.com/aflock-ai/cilock-action/v4.6.2/gitlab/cilock.gitlab-ci.yml'
 
 stages:
   - lint
@@ -69,6 +74,7 @@ stages:
   - verify
 
 variables:
+  CILOCK_ACTION_BASE_URL: "https://mirror.example.internal/cilock-action"
   # File-signer setup (replace with KMS or Sigstore for production)
   CILOCK_KEY: "${CI_PROJECT_DIR}/signing-key.pem"
 
@@ -80,10 +86,10 @@ lint:
     CILOCK_STEP: lint
     CILOCK_COMMAND: "golangci-lint run ./..."
     CILOCK_ATTESTATIONS: "environment git gitlab secretscan"
-    CILOCK_OUTFILE: attestation-lint
+    CILOCK_OUTFILE: attestation-lint.json
   artifacts:
     paths:
-      - attestation-lint*.json
+      - attestation-lint.json
     reports:
       dotenv: cilock.env
 
@@ -95,10 +101,10 @@ test:
   variables:
     CILOCK_STEP: test
     CILOCK_COMMAND: "go test -count=1 -v ./..."
-    CILOCK_OUTFILE: attestation-test
+    CILOCK_OUTFILE: attestation-test.json
   artifacts:
     paths:
-      - attestation-test*.json
+      - attestation-test.json
     reports:
       dotenv: cilock.env
 
@@ -112,12 +118,12 @@ build:
     CILOCK_STEP: build
     CILOCK_COMMAND: "go build -o bin/myapp ./cmd/myapp"
     CILOCK_ATTESTATIONS: "environment git gitlab"
-    CILOCK_OUTFILE: attestation-build
+    CILOCK_OUTFILE: attestation-build.json
     CGO_ENABLED: "0"
   artifacts:
     paths:
       - bin/
-      - attestation-build*.json
+      - attestation-build.json
     reports:
       dotenv: cilock.env
 
@@ -133,11 +139,11 @@ sbom:
     CILOCK_STEP: sbom
     CILOCK_COMMAND: "syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json"
     CILOCK_ATTESTATIONS: "environment git gitlab sbom"
-    CILOCK_OUTFILE: attestation-sbom
+    CILOCK_OUTFILE: attestation-sbom.json
   artifacts:
     paths:
       - bin/
-      - attestation-sbom*.json
+      - attestation-sbom.json
     reports:
       dotenv: cilock.env
 
@@ -150,10 +156,10 @@ publish:
     CILOCK_STEP: docker-build
     CILOCK_COMMAND: "docker buildx build --metadata-file docker-metadata.json -t myapp:test --load ."
     CILOCK_ATTESTATIONS: "environment git gitlab docker"
-    CILOCK_OUTFILE: attestation-publish
+    CILOCK_OUTFILE: attestation-publish.json
   artifacts:
     paths:
-      - attestation-publish*.json
+      - attestation-publish.json
       - docker-metadata.json
     reports:
       dotenv: cilock.env
@@ -184,19 +190,21 @@ Earlier versions of this tutorial anchored the match on `--subjects "sha1:$CI_CO
 
 ## Configurable `CILOCK_*` variables
 
-Sourced from [`cilock-action/gitlab/README.md`](https://github.com/aflock-ai/cilock-action/blob/main/gitlab/README.md):
+Sourced from [`cilock-action/gitlab/README.md`](https://github.com/aflock-ai/cilock-action/blob/main/gitlab/README.md) and the template's own `variables:` block:
 
 | Variable | Default | Notes |
 |---|---|---|
 | `CILOCK_STEP` | required | Step name; matches `policy.steps.<name>`. |
 | `CILOCK_COMMAND` | required | Shell command to wrap. |
-| `CILOCK_VERSION` | `v1` | cilock-action release version. |
+| `CILOCK_ACTION_BASE_URL` | required | `https://` directory holding `<version>/cilock-action_<os>_<arch>.tar.gz` and `<version>/checksums.txt`. The job stops without it. |
+| `CILOCK_VERSION` | `latest` | Release directory under `CILOCK_ACTION_BASE_URL`. Pin a full release tag. |
 | `CILOCK_ATTESTATIONS` | `environment git gitlab` | Space-separated attestor list. |
 | `CILOCK_ENABLE_ARCHIVISTA` | `true` | Push to Archivista. |
 | `CILOCK_ARCHIVISTA_SERVER` | `https://web.platform.testifysec.com` | Archivista URL. |
+| `CILOCK_TIMESTAMP_SERVERS` | `https://tsa.platform.testifysec.com/api/v1/timestamp` | Set by the template, so it replaces the `<platform-url>/api/v1/timestamp` default. Set it to your platform's `<platform-url>/api/v1/timestamp` rather than relying on the template value. |
 | `CILOCK_ENABLE_SIGSTORE` | `false` | Off by default, most GitLab teams use file or KMS signing. Set `true` to use Sigstore Fulcio. |
 | `CILOCK_KEY` | (none) | Path to signing key (file signer). |
-| `CILOCK_OUTFILE` | (none) | Output path prefix for the signed envelope. |
+| `CILOCK_OUTFILE` | (none) | Exact path the signed envelope is written to; no suffix or extension is added. Unset prints the envelope to the job log. |
 | `CILOCK_TRACE` | `false` | Enable Linux behavioral capture (eBPF where available, else ptrace+seccomp). |
 | `CILOCK_HASHES` | `sha256` | Hash algorithms. |
 
@@ -208,7 +216,7 @@ For the full reference, see the [GitLab component reference](../reference/gitlab
 |---|---|---|
 | Default attestations | `environment git github` | `environment git gitlab` |
 | Default `enable-sigstore` | `true` | `false` |
-| Wrapping another tool | `action-ref:` input | Not supported, call commands directly |
+| Wrapping another tool | `action-ref:` input | `CILOCK_ACTION_REF` runs a GitHub Action, but no variable sets its inputs; call commands directly |
 | OIDC | GH `id-token` permission | GitLab `id_tokens:` (one per audience; `CI_JOB_JWT_V2` was removed in GitLab 17) |
 | Inter-step evidence | Action outputs (`git_oid`, `attestation_file`) | `cilock.env` dotenv artifact via `dependencies`/`needs` |
 

@@ -5,42 +5,57 @@ sidebar_position: 3
 
 # CI/lock GitLab CI template reference
 
-> Source of truth: [`cilock-action/gitlab/cilock.gitlab-ci.yml`](https://github.com/aflock-ai/cilock-action/blob/main/gitlab/cilock.gitlab-ci.yml) and [`cilock-action/gitlab/README.md`](https://github.com/aflock-ai/cilock-action/blob/main/gitlab/README.md).
+> Source of truth: [`cilock-action/gitlab/cilock.gitlab-ci.yml`](https://github.com/aflock-ai/cilock-action/blob/main/gitlab/cilock.gitlab-ci.yml), [`cilock-action/gitlab/cilock-platform.gitlab-ci.yml`](https://github.com/aflock-ai/cilock-action/blob/main/gitlab/cilock-platform.gitlab-ci.yml) and [`cilock-action/gitlab/README.md`](https://github.com/aflock-ai/cilock-action/blob/main/gitlab/README.md).
 
-CI/lock for GitLab CI is shipped as a **reusable GitLab CI template** rather than a packaged component. Include the template and extend `.cilock`:
+CI/lock for GitLab CI ships as two reusable templates. Both define a `.cilock` hidden job to extend:
+
+- `cilock.gitlab-ci.yml` downloads the `cilock-action` binary from a mirror you name and runs `CILOCK_COMMAND` under it. It is configured with `CILOCK_*` variables (this page, first).
+- `cilock-platform.gitlab-ci.yml` takes `spec: inputs:`, installs `cilock` from your platform, and signs and uploads with the job's own ID tokens. See [Platform template](#platform-template-cilock-platformgitlab-ciyml).
 
 ```yaml
 include:
-  - remote: 'https://raw.githubusercontent.com/aflock-ai/cilock-action/v1/gitlab/cilock.gitlab-ci.yml'
+  - remote: 'https://raw.githubusercontent.com/aflock-ai/cilock-action/v4.6.2/gitlab/cilock.gitlab-ci.yml'
 
 build:
   extends: .cilock
   variables:
+    CILOCK_ACTION_BASE_URL: "https://mirror.example.internal/cilock-action"
     CILOCK_STEP: build
     CILOCK_COMMAND: "go build -o myapp ./cmd/myapp"
 ```
 
-All configuration is via `CILOCK_*` environment variables.
+Pin the include to a tag. The older `v1` ref serves a previous template that downloads from a release path that does not exist.
 
 ## Variables
 
-Defaults below match `cilock-action/gitlab/cilock.gitlab-ci.yml`. Variables set as `.cilock` job-level defaults take precedence over workflow-level `variables:` blocks (GitLab CI precedence rule), so override them inside `.cilock-fixed` or per-job `variables:` rather than at the top of the file.
+Defaults below match `cilock-action/gitlab/cilock.gitlab-ci.yml`. Variables set as `.cilock` job-level defaults take precedence over workflow-level `variables:` blocks (GitLab CI precedence rule), so override them in per-job `variables:` (or as project CI/CD variables) rather than at the top of the file.
 
 | Variable | Default | Description |
 |---|---|---|
 | `CILOCK_STEP` | (required) | Step name for the attestation. |
 | `CILOCK_COMMAND` | (required) | Shell command to run. |
-| `CILOCK_VERSION` | `v1` | cilock-action release version to download. **Known issue:** the floating `v1` tag does not exist as a real release; override to a pinned version like `v1.0.1`. See the [GitLab tutorial](../tutorials/gitlab-ci-pipeline.md) for the `.cilock-fixed` workaround. |
+| `CILOCK_ACTION_BASE_URL` | (required, no default) | `https://` directory holding `<version>/cilock-action_<os>_<arch>.tar.gz` and `<version>/checksums.txt`. The job stops before it runs without it. A GitHub release has this layout under `https://github.com/aflock-ai/cilock-action/releases/download`. |
+| `CILOCK_VERSION` | `latest` | Directory under `CILOCK_ACTION_BASE_URL` to download from. Pin a full release tag. |
+| `CILOCK_ACTION_REF` | (none) | Run and attest a GitHub Action (`owner/repo@ref`) instead of `CILOCK_COMMAND`. No variable sets the action's inputs. |
 | `CILOCK_ATTESTATIONS` | `environment git gitlab` | Space-separated attestor list (the `cilock-action` shim translates this to the comma-separated form `cilock` expects). |
 | `CILOCK_ENABLE_ARCHIVISTA` | `true` | Store attestations in Archivista. |
+| `CILOCK_PLATFORM_URL` | `https://platform.testifysec.com` | Platform origin. cilock-action derives Archivista (`/archivista`), Fulcio and the TSA (`/api/v1/timestamp`) from it, but this template sets `CILOCK_ARCHIVISTA_SERVER` and `CILOCK_TIMESTAMP_SERVERS` itself, so those two do not follow it unless you set them too. Set but empty is refused. |
+| `CILOCK_PRODUCT` | (none) | Product to bind the evidence to. `CILOCK_PLATFORM_BINDING: skip` opts out of binding. |
 | `CILOCK_ARCHIVISTA_SERVER` | `https://web.platform.testifysec.com` | Archivista server URL. |
-| `CILOCK_TIMESTAMP_SERVERS` | `https://tsa.platform.testifysec.com/api/v1/timestamp` | RFC 3161 timestamp authority URL. |
-| `CILOCK_PRODUCT_INCLUDE_GLOB` | `*` | Glob for product file inclusion. |
+| `CILOCK_TIMESTAMP_SERVERS` | `https://tsa.platform.testifysec.com/api/v1/timestamp` | RFC 3161 timestamp authority URLs, space-separated. This is the value the template sets. Set it to your platform's `<platform-url>/api/v1/timestamp` rather than relying on it. |
+| `CILOCK_PRODUCT_INCLUDE_GLOB` | `*` | Glob for product file inclusion. `CILOCK_PRODUCT_EXCLUDE_GLOB` excludes. |
 | `CILOCK_HASHES` | `sha256` | Hash algorithms. |
-| `CILOCK_ENABLE_SIGSTORE` | (unset; falls through to cilock-action default `true`) | Enable Sigstore/Fulcio signing. The GitLab template does not set this explicitly, so the cilock-action shim's default applies. Most GitLab setups override to `false` and use file or KMS signing because GitLab's OIDC audience flow differs from GitHub's. |
-| `CILOCK_KEY` | (none) | Path to signing key (file signer). |
-| `CILOCK_OUTFILE` | (none) | Output file for signed envelope. |
+| `CILOCK_ENABLE_SIGSTORE` | `false` | Enable Sigstore/Fulcio signing. The template does not set it; cilock-action's GitLab parser defaults it to `false`. `CILOCK_FULCIO_URL`, `CILOCK_FULCIO_OIDC_ISSUER`, `CILOCK_FULCIO_OIDC_CLIENT_ID` (default `sigstore`) and `CILOCK_FULCIO_TOKEN` configure it. |
+| `CILOCK_KEY` | (none) | Path to signing key (file signer). `CILOCK_CERTIFICATE` and `CILOCK_INTERMEDIATES` (comma-separated) add a certificate chain. |
+| `CILOCK_KMS_REF` | (none) | KMS signer reference. `CILOCK_KMS_AWS_PROFILE` and `CILOCK_KMS_GCP_CREDENTIALS_FILE` configure it. `CILOCK_VAULT_URL` and `CILOCK_VAULT_TOKEN` select Vault. |
+| `CILOCK_OUTFILE` | (none) | Exact path the signed envelope is written to; no suffix or extension is added. Unset prints the envelope to the job log. |
+| `CILOCK_WORKINGDIR` | (none) | Directory the command runs in. `CILOCK_GIT_ALLOW_SUBDIRECTORY: "true"` allows one below the repository root. |
+| `CILOCK_SUBJECTS` | (none) | Extra subjects, one per line. |
 | `CILOCK_TRACE` | `false` | Enable command tracing. |
+| `CILOCK_SCRIPT_CAPTURE` | `content` | How much of an executed script to record: `off`, `identity` or `content`. |
+| `CILOCK_ENV_FILTER_SENSITIVE_VARS`, `CILOCK_ENV_ADD_SENSITIVE_KEY` | (none) | Environment attestor filtering. |
+| `CILOCK_INHERIT_CI_OIDC_CREDENTIALS` | `false` | Let the wrapped command or action inherit the CI OIDC token credentials. Off because a step holding them can obtain a signing certificate for the identity cilock signs with. |
+| `CILOCK_ARGS` | (refused) | Not supported. cilock-action applies no raw cilock flags, so any value fails the job. Use the matching variable, or run the `cilock` CLI. |
 
 ## Outputs
 
@@ -61,8 +76,32 @@ This is how subsequent stages (e.g. a verify stage) can reference the GitOID or 
 | Default attestations | `environment git github` | `environment git gitlab` |
 | Default `enable-sigstore` | `true` | `false` |
 | Configuration | Action `with:` inputs | `CILOCK_*` variables |
-| Wrapping another tool's UI | `action-ref:` input | Not applicable (call commands directly) |
+| Wrapping another tool | `action-ref:` input | `CILOCK_ACTION_REF`, with no variable for the action's inputs |
 | OIDC | GitHub `id-token` permission | GitLab `id_tokens:` (`CI_JOB_JWT_V2` was removed in GitLab 17) |
+
+## Platform template (`cilock-platform.gitlab-ci.yml`)
+
+This template installs `cilock` itself, not `cilock-action`, from `<platform_url>/api/tools`, checks its sha256, and defines a `cilock` shell function that adds `--platform-url` to `run`, `attest`, `sign`, `verify`, `login`, `whoami` and `trust`. The `.cilock` job declares three ID tokens: `SIGSTORE_ID_TOKEN` (audience `sigstore`), `CILOCK_ARCHIVISTA_ID_TOKEN` (`<platform_url>/archivista`) and `CILOCK_LOGIN_ID_TOKEN` (`<platform_url>/login`). Jobs write plain `cilock` commands in `script:`.
+
+```yaml
+include:
+  - remote: 'https://raw.githubusercontent.com/aflock-ai/cilock-action/v4.6.2/gitlab/cilock-platform.gitlab-ci.yml'
+    inputs:
+      platform_url: https://platform.example.com
+
+build:
+  extends: .cilock
+  script:
+    - cilock run --step build -- make
+```
+
+| Input | Default | Description |
+|---|---|---|
+| `platform_url` | (required) | Platform origin the job signs against and uploads to. No trailing slash. |
+| `cilock_sha256` | `""` | sha256 of the `cilock` binary to accept. Empty takes the hash the platform lists for the runner's architecture. |
+| `image` | `curlimages/curl:8.10.1` | Job image. Needs `curl`, `sha256sum` and a POSIX shell. A job's own `image:` overrides it. |
+
+A tenant admin first trusts the project: `cilock trust gitlab <group>/<project> --host <gitlab-host> --platform-url <platform_url>`. A job that defines its own `before_script` replaces the template's, so call the setup from it with `!reference [.cilock, before_script]`.
 
 ## Example pipelines
 

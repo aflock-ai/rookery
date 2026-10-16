@@ -7,7 +7,7 @@ sidebar_position: 5
 
 This tutorial wires two of the highest-value security attestors (`sbom` and `sarif`) into your CI pipeline. The goal isn't just to *generate* SBOMs and security findings, it's to make their existence **provable**, so a release-gate policy can enforce "this artifact must have a signed SBOM and SARIF attached, or it doesn't ship."
 
-The patterns below are taken from Cole's reference implementation at [github.com/testifysec/dropbox-clone](https://github.com/testifysec/dropbox-clone).
+The patterns below follow TestifySec's reference implementation at [github.com/testifysec/dropbox-clone](https://github.com/testifysec/dropbox-clone).
 
 ## What each attestor does
 
@@ -44,7 +44,7 @@ Use two CI/lock steps — build then SBOM — so each tool's argv lands in its o
     step: build
     command: go build -o bin/myapp ./cmd/myapp
     attestations: environment git github
-    cilock-args: --attestor-product-include-glob "bin/*"
+    product-include-glob: "bin/*"
 
 - name: sbom
   uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
@@ -52,7 +52,7 @@ Use two CI/lock steps — build then SBOM — so each tool's argv lands in its o
     step: sbom
     command: syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json
     attestations: environment git github sbom
-    cilock-args: --attestor-product-include-glob "bin/*"
+    product-include-glob: "bin/*"
 ```
 
 What happens:
@@ -74,7 +74,7 @@ Same shape, different attestor. The trick is letting the SAST tool fail without 
     step: sast
     command: gosec -no-fail -fmt=sarif -out=gosec-results.sarif ./...
     attestations: environment git github sarif
-    cilock-args: --attestor-product-include-glob "*.sarif"
+    product-include-glob: "*.sarif"
 ```
 
 The `-no-fail` flag tells gosec to return 0 even when it finds issues — without it, CI/lock's `command-run/v0.2` attestor records a failed step and downstream attestors skip. The SARIF still carries the findings; the policy gate is the Rego over the captured SARIF, not the tool's exit code. (See [tools/gosec](../tools/gosec.mdx) for the full per-tool walkthrough.)
@@ -100,7 +100,7 @@ For OCI images, generate the SBOM from the saved image tarball alongside the bui
     step: docker-build
     command: docker buildx build --metadata-file docker-metadata.json -t myapp:test -o type=docker,dest=image.tar .
     attestations: environment git github docker oci
-    cilock-args: --attestor-product-include-glob "{docker-metadata.json,image.tar}"
+    product-include-glob: "{docker-metadata.json,image.tar}"
 
 - name: docker-sbom
   uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
@@ -108,7 +108,7 @@ For OCI images, generate the SBOM from the saved image tarball alongside the bui
     step: docker-sbom
     command: syft image.tar -o cyclonedx-json=image-bom.cdx.json
     attestations: environment git github sbom
-    cilock-args: --attestor-product-include-glob "image-bom.cdx.json"
+    product-include-glob: "image-bom.cdx.json"
 ```
 
 Each step gets its own signed attestation: `docker-build` carries the buildx metadata, the OCI image (via the `oci` attestor), and the image tarball as a product; `docker-sbom` carries the SBOM with the image tarball as material — so a release-gate policy can verify the SBOM was generated against the image that buildx actually produced.
@@ -154,7 +154,7 @@ The whole point is making absence a build-blocker. Each requirement goes on the 
 `artifactsFrom` is strict: every file the `sbom` step read must be a product or material of `build` with the same digest. Three things keep a real pipeline inside that rule (tested with cilock v4.6.2 on the direct CLI):
 
 - **Keep evidence out of the working tree.** Write each step's `--outfile` (the action's `outfile:`) outside the checkout, for example under `$RUNNER_TEMP`. Otherwise the build's attestation file is an untracked input of the next step, and verification refuses it.
-- **Retain the file inventory.** The comparison needs each step's full material inventory. Pass `--material-manifest` to each `cilock run` (with the action, add it to `cilock-args`). Without it, verification stops with `required file inventory is unavailable: material details were omitted`.
+- **Retain the file inventory.** The comparison needs each step's full material inventory. Pass `--material-manifest` to each `cilock run`. The action has no input for this flag and refuses `cilock-args`, so run these steps with the CLI directly, for example `cilock run --step build --material-manifest --attestor-product-include-glob "bin/*" -o "$RUNNER_TEMP/build.json" -- go build -o bin/myapp ./cmd/myapp`. Without it, verification stops with `required file inventory is unavailable: material details were omitted`.
 - **Name every step's evidence and artifact at verify time.** Verify needs a collection for every step the policy lists. So pass all three envelopes, point it at the binary, and pass the digests of the SBOM and the SARIF so the `sbom` and `sast` collections are found too:
 
   ```bash
@@ -199,4 +199,4 @@ Embed the base64-encoded module under `regopolicies` for the `sarif` attestation
 
 - [SBOM attestor schema upstream](https://github.com/in-toto/witness/blob/main/docs/attestors/sbom.md)
 - [SARIF attestor schema upstream](https://github.com/in-toto/witness/blob/main/docs/attestors/sarif.md)
-- [GitHub Actions tutorial](./github-actions-pipeline.md), full 5-step pipeline using these patterns
+- [GitHub Actions tutorial](./github-actions-pipeline.md), full six-step pipeline using these patterns
