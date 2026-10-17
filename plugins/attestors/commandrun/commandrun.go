@@ -1135,6 +1135,17 @@ type TraceDiagnostics struct {
 	// PtraceDescendantsUnconfirmed counts processes the ptrace backend
 	// killed after the command exited but could not confirm dead.
 	PtraceDescendantsUnconfirmed uint64 `json:"ptraceDescendantsUnconfirmed,omitempty"`
+	// PtraceNameRaces counts opens whose path, as the tracee's memory held it
+	// when the tracer read it, named a different file than the one the kernel
+	// opened: the tracee rewrote the string between the read and the kernel's
+	// own read (#13423). The tracer records the name taken from the kernel's
+	// side, and each one is a tamper attempt a policy can refuse.
+	// PtraceNamesUnproven counts recorded names that could not be proven: an
+	// open whose file was gone or whose descriptor could be replaced, and
+	// every rename and unlink (recorded under the name read at entry, which
+	// ptrace cannot prove the kernel used).
+	PtraceNameRaces     uint64 `json:"ptraceNameRaces,omitempty"`
+	PtraceNamesUnproven uint64 `json:"ptraceNamesUnproven,omitempty"`
 
 	// FanotifyAvailable reports whether the fanotify integrity gate
 	// was active for this trace. true = every open under the workspace
@@ -1774,6 +1785,11 @@ type CommandRun struct {
 	ptraceDescendantsKilled uint64
 	// ptraceDescendantsUnconfirmed: diagnostics.ptraceDescendantsUnconfirmed.
 	ptraceDescendantsUnconfirmed uint64
+
+	// ptraceNameRaces and ptraceNamesUnproven are copied from the ptrace tracer
+	// after the trace; surfaced as diagnostics.ptraceNameRaces / ...Unproven.
+	ptraceNameRaces     uint64
+	ptraceNamesUnproven uint64
 
 	// fanotifyOutcome records whether the fanotify gate ran and, if not,
 	// why. Feeds summary.coverage.
@@ -3233,6 +3249,8 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.PtracePathsResolvedAtEntry = r.ptracePathsResolvedAtEntry
 			r.Summary.Diagnostics.PtraceDescendantsKilled = r.ptraceDescendantsKilled
 			r.Summary.Diagnostics.PtraceDescendantsUnconfirmed = r.ptraceDescendantsUnconfirmed
+			r.Summary.Diagnostics.PtraceNameRaces = r.ptraceNameRaces
+			r.Summary.Diagnostics.PtraceNamesUnproven = r.ptraceNamesUnproven
 			// Coverage is derived LAST, from the diagnostics just
 			// assembled, so it can never disagree with them.
 			r.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{

@@ -52,4 +52,5 @@ const (
 	sysUnlink = unix.SYS_UNLINK
 	sysRmdir  = unix.SYS_RMDIR
 	sysChmod  = unix.SYS_CHMOD
+	sysDup2   = unix.SYS_DUP2
 )

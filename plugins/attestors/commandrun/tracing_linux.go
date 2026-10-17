@@ -134,6 +134,19 @@ type ptraceContext struct {
 	// survivorsUnconfirmed counts processes killSurvivors could not confirm
 	// dead; a coverage gap.
 	survivorsUnconfirmed uint64
+	// nameRaces counts opens whose entry-time path named another file than
+	// the kernel opened; namesUnproven the recorded names that could not be
+	// proven. See ptrace_name_verify_linux.go (#13423).
+	nameRaces     uint64
+	namesUnproven uint64
+	nameEvents    int
+	// pendingPathOps holds a rename's or unlink's names from its entry stop until its
+	// exit stop: it is recorded there, and only if the kernel succeeded.
+	pendingPathOps map[int]pendingPathOp
+	// fdMutations holds, per task, the descriptors a dup2, dup3, close or
+	// close_range it has entered and not yet left can replace or free
+	// (noteFDMutation).
+	fdMutations map[int]fdRange
 
 	// eBPF only (#12594): execs whose argv the kernel did not deliver, and
 	// execs whose argv was longer than the kernel-side buffer. Each becomes
@@ -556,6 +569,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	err := pctx.runTrace()
 	r.ptraceSyscallStopsLost = pctx.syscallStopsLost
 	r.ptracePathsResolvedAtEntry = pctx.pathsResolvedAtEntry
+	r.ptraceNameRaces, r.ptraceNamesUnproven = pctx.nameRaces, pctx.namesUnproven
 	if err != nil {
 		// runCmd waits on the child next. A tracee left in ptrace-stop
 		// would hold that wait forever, and a half-traced build is no
@@ -1034,12 +1048,22 @@ func (p *ptraceContext) nextSyscall(pid int) error {
 			return err
 		}
 	case unix.PTRACE_EVENTMSG_SYSCALL_EXIT:
-		if getSyscallId(regs) == unix.SYS_OPENAT {
-			p.handleOpenatExit(pid, regs)
-		}
+		p.handleSyscallExit(pid, regs)
 	}
 
 	return nil
+}
+
+// handleSyscallExit handles a syscall-exit stop.
+func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
+	switch getSyscallId(regs) {
+	case unix.SYS_OPENAT:
+		p.handleOpenatExit(pid, regs)
+	case unix.SYS_RENAMEAT2, unix.SYS_RENAMEAT, sysRename, unix.SYS_UNLINKAT, sysUnlink, sysRmdir:
+		p.handlePathOpExit(pid, regs)
+	case unix.SYS_DUP3, sysDup2, unix.SYS_CLOSE, unix.SYS_CLOSE_RANGE:
+		delete(p.fdMutations, pid)
+	}
 }
 
 // pendingOpen is an openat's arguments, read at its entry stop.
@@ -1047,6 +1071,9 @@ type pendingOpen struct {
 	path  string
 	dirfd int32
 	flags int
+	// churn: descriptors another task sharing this descriptor table could
+	// replace or free between this open's entry and exit (fdChurned).
+	churn []fdRange
 }
 
 // handleOpenatExit records an openat at its exit stop. The tracee is stopped,
@@ -1076,7 +1103,7 @@ func (p *ptraceContext) handleOpenatExit(pid int, regs unix.PtraceRegs) {
 // tracee pid now holds.
 func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	fdLink := fmt.Sprintf("/proc/%d/fd/%d", pid, ret)
-	file := resolveTraceePath(pid, po.dirfd, po.path, fdLink)
+	file := p.openName(pid, po, ret, fdLink)
 	procInfo := p.getProcInfo(pid)
 	// An open that grants a write is recorded as a write, whatever the
 	// process does with the descriptor afterwards: the shell and dd move it
@@ -1462,7 +1489,13 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		if p.pendingOpens == nil {
 			p.pendingOpens = make(map[int]pendingOpen)
 		}
-		p.pendingOpens[pid] = pendingOpen{path: file, dirfd: int32(argArray[0]), flags: int(argArray[2])} //nolint:gosec // syscall argument registers: an int dirfd and int flags
+		p.pendingOpens[pid] = pendingOpen{path: file, dirfd: int32(argArray[0]), flags: int(argArray[2]), //nolint:gosec // syscall argument registers: an int dirfd and int flags
+			churn: p.fdMutationsInFlight(pid)}
+
+	case unix.SYS_CLOSE:
+		p.noteFDMutation(pid, fdRange{lo: fdArg(argArray[0]), hi: fdArg(argArray[0])})
+	case unix.SYS_CLOSE_RANGE:
+		p.noteFDMutation(pid, fdRange{lo: fdArg(argArray[0]), hi: fdArg(argArray[1])})
 
 	case unix.SYS_SOCKET:
 		procInfo := p.getProcInfo(pid)
@@ -1597,9 +1630,13 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		// and so what `sed -i` uses to put its temp file over the target.
 		p.recordRename(pid, unix.AT_FDCWD, argArray[0], unix.AT_FDCWD, argArray[1])
 
-	case unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2:
-		// renameat(olddirfd, oldpath, newdirfd, newpath[, flags])
-		p.recordRename(pid, int32(argArray[0]), argArray[1], int32(argArray[2]), argArray[3])
+	case unix.SYS_RENAMEAT:
+		// renameat(olddirfd, oldpath, newdirfd, newpath)
+		p.recordRename(pid, int32(argArray[0]), argArray[1], int32(argArray[2]), argArray[3]) //nolint:gosec // dirfd registers hold an int
+
+	case unix.SYS_RENAMEAT2:
+		// renameat2(olddirfd, oldpath, newdirfd, newpath, flags)
+		p.recordRename(pid, int32(argArray[0]), argArray[1], int32(argArray[2]), argArray[3]) //nolint:gosec // dirfd registers hold an int
 
 	case sysUnlink, sysRmdir:
 		p.recordDelete(pid, unix.AT_FDCWD, argArray[0])
@@ -1709,7 +1746,10 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 
 	// --- Tier 1 additions from security research ---
 
-	case unix.SYS_DUP3, 33: // 33 = SYS_DUP2 on amd64 (not defined on arm64)
+	case unix.SYS_DUP3, sysDup2:
+		// newfd is replaced: an open whose descriptor it is cannot be named
+		// from that descriptor (noteFDMutation).
+		p.noteFDMutation(pid, fdRange{lo: fdArg(argArray[1]), hi: fdArg(argArray[1])})
 		// dup2(oldfd, newfd) — critical for reverse shell detection
 		// Pattern: socket→connect→dup2(sockfd,0)→dup2(sockfd,1)→dup2(sockfd,2)→execve("/bin/sh")
 		oldFD := int(argArray[0])
@@ -2401,17 +2441,19 @@ func (p *ptraceContext) atPathResolved(pid int, dirfd int32, path string, emptyP
 
 func (p *ptraceContext) recordRename(pid int, oldDirfd int32, oldAddr uintptr, newDirfd int32, newAddr uintptr) {
 	oldPath, ok1 := p.readAtPath(pid, oldDirfd, oldAddr, false, p.walkAtPath)
-	newPath, ok2 := p.readAtPath(pid, newDirfd, newAddr, false, p.walkAtPath)
+	rawNew, err := p.readSyscallReg(pid, newAddr, MAX_PATH_LEN)
+	if err != nil || rawNew == "" {
+		p.syscallStopsLost++
+		return
+	}
+	newPath, ok2 := p.atPathResolved(pid, newDirfd, rawNew, false, p.walkAtPath)
 	if !ok1 || !ok2 {
 		return
 	}
-	procInfo := p.getProcInfo(pid)
-	p.ensureFileOps(procInfo)
-	procInfo.FileOps.Renames = append(procInfo.FileOps.Renames, FileRename{
-		OldPath:   oldPath,
-		NewPath:   newPath,
-		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
-	})
+	// Recorded at the exit stop (handlePathOpExit), once the kernel has said
+	// whether it happened and the destination can be checked against the
+	// source (#13423).
+	p.keepRename(pid, oldPath, newDirfd, rawNew, newPath)
 }
 
 func (p *ptraceContext) recordDelete(pid int, dirfd int32, addr uintptr) {
@@ -2419,12 +2461,9 @@ func (p *ptraceContext) recordDelete(pid int, dirfd int32, addr uintptr) {
 	if !ok {
 		return
 	}
-	procInfo := p.getProcInfo(pid)
-	p.ensureFileOps(procInfo)
-	procInfo.FileOps.Deletes = append(procInfo.FileOps.Deletes, FileDelete{
-		Path:      path,
-		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
-	})
+	// Recorded at the exit stop (handlePathOpExit), once the kernel has said
+	// whether it happened (#13423).
+	p.keepDelete(pid, path)
 }
 
 func (p *ptraceContext) recordPermChange(pid int, path string, mode uint32) {
@@ -2673,6 +2712,8 @@ func (p *ptraceContext) markReaped(tid int) {
 	p.reaped[tid] = true
 	// The id is free for reuse; a new task under it is looked up afresh.
 	delete(p.threadGroup, tid)
+	delete(p.fdMutations, tid)
+	delete(p.pendingPathOps, tid)
 }
 
 // noteThreadGroup records, at a tid's first report, the thread group it

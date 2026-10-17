@@ -1,0 +1,320 @@
+// Copyright 2026 The Rookery Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build linux
+
+package commandrun
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// openNameWalkGate, when set by a test, runs between openName's first reading
+// of the name and its walk, where a sibling can change the cwd.
+var openNameWalkGate func()
+
+// ptraceVerifyNames switches the name verification on. Tests turn it off to
+// show that the race tests can fail; production never does.
+var ptraceVerifyNames = true
+
+// Names are recorded from the kernel's side (#13423).
+//
+// A path the tracer reads out of the tracee's memory at syscall entry is a
+// claim: the kernel reads the same bytes again, and another thread of the
+// tracee can rewrite them in between. Recording the string put a file the
+// kernel never touched into the signed record (219 to 732 of 1500 racing
+// operations, measured on openat with an absolute path, openat with a relative
+// path against a sibling chdir, and renameat2).
+//
+// So a name is only recorded once the kernel's own result agrees with it.
+//
+//   - openat: the descriptor the kernel returned is the file. The name the
+//     build gave is kept when it names that file (the string equals the
+//     descriptor's path, or stats to the same inode, or its parent directory
+//     resolves to the descriptor's parent). When it does not, the descriptor's
+//     path is recorded instead, the attempt is counted (diagnostics
+//     ptraceNameRaces, coverage gap path-name-race) and an event names both.
+//     A file gone by the time it is checked cannot be compared; that is counted
+//     as unproven and the name kept.
+//   - renameat2: recorded at the exit stop, and only if the kernel succeeded.
+//     The destination must be the object that was at the source when the call
+//     began (same device and inode); otherwise nothing is recorded as a
+//     rename and the attempt is counted the same way.
+//
+// Residual: a tracee that can also retarget a symlink at the instant of the
+// inode comparison can make a false name verify. The record then names a path
+// that resolved to the right file when it was checked; the symlink case has
+// always been "the name the build gave".
+
+// maxNameRaceEvents bounds the events kept for name races. The counter is not
+// bounded, so a tracee racing a million times cannot grow the record.
+const maxNameRaceEvents = 64
+
+func (p *ptraceContext) noteNameEvent(pid int, syscall, detail string) {
+	if p.nameEvents >= maxNameRaceEvents {
+		return
+	}
+	p.nameEvents++
+	rec := p.getProcInfo(pid)
+	rec.SyscallEvents = append(rec.SyscallEvents, SyscallEvent{
+		Syscall:   syscall,
+		Detail:    detail,
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+}
+
+// openName returns the name an open is recorded under. po is the entry-time
+// view, fdLink is /proc/<pid>/fd/<ret>, and the tracee is stopped at the exit
+// stop, so fdLink (/proc/<pid>/fd/<fd>) is the file the kernel opened unless a
+// task sharing the descriptor table replaced fd since (pendingOpen.churn).
+func (p *ptraceContext) openName(pid int, po pendingOpen, fd int64, fdLink string) string {
+	named := resolveTraceePath(pid, po.dirfd, po.path, fdLink)
+	if !ptraceVerifyNames {
+		return named
+	}
+	// The descriptor names the file the kernel opened only while nothing
+	// else could have replaced it. The calling thread is stopped; a task
+	// sharing its descriptor table is not, and a dup2 onto the new descriptor
+	// (after a dup that keeps the opened file) makes the link name whatever
+	// the sibling chose, the entry-time path included (third review of
+	// #13462).
+	if po.fdChurned(fd) {
+		p.namesUnproven++
+		p.noteNameEvent(pid, "openat", fmt.Sprintf("unproven open: a task sharing the descriptor table replaced or freed the descriptor while the open of %q ran; its file cannot be named from the descriptor", po.path))
+		return named
+	}
+	target, err := os.Readlink(fdLink)
+	if err != nil {
+		p.namesUnproven++ // the tracee is gone: nothing to compare against
+		return named
+	}
+	if !filepath.IsAbs(target) {
+		// Not a path ("pipe:[N]", "socket:[N]", "anon_inode:..."): the kernel
+		// opened an object with no name, so nothing checks the one read at
+		// entry, which a sibling may have rewritten to /proc/self/fd/<pipe>
+		// (eighth review of #13462). Kept as read, and counted.
+		p.namesUnproven++
+		return named
+	}
+	deleted := strings.HasSuffix(target, " (deleted)")
+	if !deleted && target == named {
+		return named
+	}
+	if deleted {
+		p.namesUnproven++ // unlinked since the open: its path cannot be compared
+		return named
+	}
+	if fi, err := os.Stat(fdLink); err == nil {
+		if ni, err := os.Stat(named); err == nil && os.SameFile(fi, ni) {
+			return named
+		}
+	}
+	// A directory symlink in the parent (merged /usr, a symlinked workspace)
+	// makes the strings differ while the file is the same.
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(named)); err == nil && filepath.Join(dir, filepath.Base(named)) == target {
+		return named
+	}
+	// Walked as the kernel walks it for the tracee: /proc/self and
+	// /proc/thread-self are the tracee's, not cilock's, so "/proc/self/maps"
+	// and "/proc/<tgid>/maps" are one file (every Go program reads these at
+	// start; a race flagged here would mark every such build tampered).
+	//
+	// The walk reads the cwd again, so it is not the same reading as named:
+	// a sibling can move the cwd to /B before named is taken and back to /A
+	// before the walk, and the walk then validates /A/f while named says
+	// /B/f (seventh review of #13462). What is returned is the name that was
+	// validated, never one that was not.
+	if g := openNameWalkGate; g != nil {
+		g()
+	}
+	if walked, ok := resolveAtPath(pid, po.dirfd, po.path, false); ok && walked != "" {
+		if walked == target {
+			return walked
+		}
+		if fi, err := os.Stat(fdLink); err == nil {
+			if wi, err := os.Stat(walked); err == nil && os.SameFile(fi, wi) {
+				return walked
+			}
+		}
+	}
+	p.nameRaces++
+	p.noteNameEvent(pid, "openat", fmt.Sprintf("name race: the path read from the tracee at syscall entry (%q, resolved to %q) is not the file the kernel opened; recorded as %q", po.path, named, target))
+	return target
+}
+
+// fdRange is the descriptors, lo to hi inclusive, a dup2 or dup3 (its newfd),
+// close or close_range can replace or free.
+type fdRange struct{ lo, hi uint64 }
+
+func (r fdRange) has(fd int64) bool { return fd >= 0 && uint64(fd) >= r.lo && uint64(fd) <= r.hi }
+
+// fdArg is a descriptor argument as the kernel reads it. dup2, dup3, close
+// and close_range take unsigned int descriptors, so the kernel drops a
+// register's upper 32 bits: dup2(src, 1<<32|n) replaces n, and a range kept
+// in all 64 bits would miss it (fourth review of #13462).
+func fdArg(reg uintptr) uint64 { return uint64(uint32(reg)) } //nolint:gosec // G115: the truncation is the kernel's ABI
+
+// maxChurnRanges bounds the ranges one pending open keeps. An open that
+// blocks (a FIFO) while a sibling closes descriptors in a loop would
+// otherwise grow without limit; past the bound every descriptor counts as
+// one a sibling could have replaced, so the open is unproven, never trusted.
+const maxChurnRanges = 64
+
+// allFDs is every descriptor a task can hold.
+var allFDs = fdRange{lo: 0, hi: math.MaxUint32}
+
+// addChurn records r against po, collapsing to allFDs past maxChurnRanges.
+func (po *pendingOpen) addChurn(r fdRange) {
+	if len(po.churn) >= maxChurnRanges {
+		po.churn = []fdRange{allFDs}
+		return
+	}
+	po.churn = append(po.churn, r)
+}
+
+func (po pendingOpen) fdChurned(fd int64) bool {
+	for _, r := range po.churn {
+		if r.has(fd) {
+			return true
+		}
+	}
+	return false
+}
+
+// noteFDMutation runs at the entry stop of a dup2, dup3, close or close_range
+// by tid. Until its exit stop the call may run at any moment, so every open in
+// flight in a task sharing tid's descriptor table is marked: if the kernel
+// hands that open a descriptor in r, the descriptor may no longer be the file
+// opened by the time the exit stop reads it. A descriptor outside every such
+// range cannot change: it is occupied, so only these calls can replace it,
+// and a call the tracer has not yet resumed from its entry stop has not run.
+// io_uring's close is not a syscall stop and is outside this, as io_uring is
+// outside the ptrace backend (GapSyscallsUntraced).
+func (p *ptraceContext) noteFDMutation(tid int, r fdRange) {
+	if p.fdMutations == nil {
+		p.fdMutations = make(map[int]fdRange)
+	}
+	p.fdMutations[tid] = r
+	for other, po := range p.pendingOpens {
+		if other != tid && p.sharesFDTable(other, tid) {
+			po.addChurn(r)
+			p.pendingOpens[other] = po
+		}
+	}
+}
+
+// fdMutationsInFlight is, for an open entering in tid, the descriptor
+// mutations already entered and not yet left by tasks sharing its table: one
+// of them can run after the open installs its descriptor.
+func (p *ptraceContext) fdMutationsInFlight(tid int) []fdRange {
+	var po pendingOpen
+	for other, r := range p.fdMutations {
+		if other != tid && p.sharesFDTable(tid, other) {
+			po.addChurn(r) // the same bound as later additions
+		}
+	}
+	return po.churn
+}
+
+// sharesFDTable reports whether tasks a and b use one descriptor table:
+// threads of one process do, and so does a clone with CLONE_FILES, which
+// kcmp(KCMP_FILES) tells. A kcmp that fails is taken as shared.
+func (p *ptraceContext) sharesFDTable(a, b int) bool {
+	if ga, ok := p.threadGroup[a]; ok {
+		if gb, ok := p.threadGroup[b]; ok && ga == gb {
+			return true
+		}
+	}
+	const kcmpFiles = 2
+	r, _, e := unix.Syscall6(unix.SYS_KCMP, uintptr(a), uintptr(b), kcmpFiles, 0, 0, 0)
+	return e != 0 || r == 0
+}
+
+// pendingPathOp is a rename or unlink held from its entry stop to its exit
+// stop, where it is recorded only if the kernel performed it, under the names
+// read and resolved for the tracee at entry.
+//
+// Those names are recorded but not proven. The kernel reads the argument
+// again after the tracer does, and nothing the tracer can observe rules out
+// a rewrite in between: another thread, a CLONE_VM child, a MAP_SHARED page
+// written from another process, or a CLONE_FS sibling changing the cwd under
+// a relative path (reviews of #13462). Every one is counted in
+// path-name-unproven. The eBPF backend, which reads the kernel's own
+// identity, is the proof path (docs/design/planned/trace-file-op-name-contract.md).
+type pendingPathOp struct {
+	syscall        string
+	absOld, absNew string // resolved at entry
+	rawNew         string // the destination as the tracee gave it
+	newDirFD       int32
+}
+
+// keepPathOp files op for pid until its exit stop.
+func (p *ptraceContext) keepPathOp(pid int, op pendingPathOp) {
+	if p.pendingPathOps == nil {
+		p.pendingPathOps = make(map[int]pendingPathOp)
+	}
+	p.pendingPathOps[pid] = op
+}
+
+// keepRename remembers a rename until its exit stop says whether it worked.
+func (p *ptraceContext) keepRename(pid int, absOld string, newDirfd int32, rawNew, absNew string) {
+	p.keepPathOp(pid, pendingPathOp{syscall: "rename", absOld: absOld, absNew: absNew, rawNew: rawNew, newDirFD: newDirfd})
+}
+
+// keepDelete remembers an unlink or rmdir until its exit stop.
+func (p *ptraceContext) keepDelete(pid int, abs string) {
+	p.keepPathOp(pid, pendingPathOp{syscall: "unlink", absOld: abs})
+}
+
+// handlePathOpExit records a rename or unlink at its exit stop. A call the
+// kernel refused records nothing. One it performed is recorded under the
+// names read at entry, and counted unproven (#13423).
+func (p *ptraceContext) handlePathOpExit(pid int, regs unix.PtraceRegs) {
+	op, ok := p.pendingPathOps[pid]
+	if !ok {
+		return
+	}
+	delete(p.pendingPathOps, pid)
+	if getSyscallReturn(regs) < 0 {
+		return
+	}
+	procInfo := p.getProcInfo(pid)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	p.ensureFileOps(procInfo)
+	switch op.syscall {
+	case "rename":
+		absNew := op.absNew
+		// Resolve again now that the destination exists: its parent may have
+		// been created by the same build after the entry read.
+		if r, ok := resolveAtPath(pid, op.newDirFD, op.rawNew, false); ok && r != "" {
+			absNew = r
+		}
+		if ptraceVerifyNames {
+			p.namesUnproven++
+		}
+		procInfo.FileOps.Renames = append(procInfo.FileOps.Renames, FileRename{OldPath: op.absOld, NewPath: absNew, Timestamp: now})
+	case "unlink":
+		if ptraceVerifyNames {
+			p.namesUnproven++
+		}
+		procInfo.FileOps.Deletes = append(procInfo.FileOps.Deletes, FileDelete{Path: op.absOld, Timestamp: now})
+	}
+}

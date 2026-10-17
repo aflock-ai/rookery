@@ -60,11 +60,20 @@ func TestCapabilityReadWithoutProcIsNotReportedAbsent(t *testing.T) {
 		failure string
 	}
 	done := make(chan result, 1)
-	go func() {
+	var start, isolated func()
+	start = func() { go isolated() }
+	isolated = func() {
 		// The goroutine keeps its thread locked and never unlocks it, so the
 		// private mount namespace dies with the thread instead of leaking
-		// into the rest of the test binary.
+		// into the rest of the test binary. Never the thread-group leader:
+		// Go cannot end that thread, so it would stay parked in the private
+		// namespace with /proc hidden, and every later read of
+		// /proc/<pid>/cwd, root or fd (the leader's) would see it.
 		runtime.LockOSThread()
+		if unix.Gettid() == unix.Getpid() {
+			start() // stay parked here; the next goroutine lands elsewhere
+			return
+		}
 		if err := unix.Unshare(unix.CLONE_NEWNS); err != nil {
 			done <- result{skip: "cannot unshare the mount namespace: " + err.Error()}
 			return
@@ -92,7 +101,8 @@ func TestCapabilityReadWithoutProcIsNotReportedAbsent(t *testing.T) {
 			return
 		}
 		done <- result{file: raw}
-	}()
+	}
+	start()
 	r := <-done
 	if r.skip != "" {
 		t.Skip("precondition: " + r.skip)

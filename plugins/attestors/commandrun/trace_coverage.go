@@ -54,7 +54,15 @@ const (
 	// GapDescendantsUnconfirmed: processes the ptrace backend killed after
 	// the command exited but could not confirm dead.
 	GapDescendantsUnconfirmed = "descendants-unconfirmed-dead"
-	GapExecCmdlinesUnread     = "exec-cmdlines-unread"
+	// GapPathNameRace: the tracee rewrote a path between the tracer's read
+	// and the kernel's, so the string it first held named another file. The
+	// record carries the name from the kernel's side; the count is how many
+	// times it happened (#13423).
+	GapPathNameRace = "path-name-race"
+	// GapPathNameUnproven: a recorded path could not be checked against the
+	// file the kernel acted on.
+	GapPathNameUnproven   = "path-name-unproven"
+	GapExecCmdlinesUnread = "exec-cmdlines-unread"
 	// GapEventsRejected: events the kernel emitted that the userspace watched
 	// set discarded (their parent pid had not been seen yet). Each one is
 	// evidence the trace does not contain.
@@ -162,6 +170,10 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 				"(%d of them execs); they are not in the trace", d.ExecsRejectedByUserspace))
 		if in.Backend == TraceBackendPtrace {
 			add(GapSyscallsUntraced, 0, ptraceUntracedSyscalls)
+			addCount(GapPathNameRace, d.PtraceNameRaces,
+				"opens whose path, as read from the tracee's memory, named a different file than the kernel opened: the tracee rewrote it in between. The record carries the name from the kernel's side; each one is a tamper attempt")
+			addCount(GapPathNameUnproven, d.PtraceNamesUnproven,
+				"recorded path names that could not be proven to be the kernel's: an open whose file was gone, or whose descriptor a task sharing the table could replace; and every rename and unlink, recorded under the name read at entry, which ptrace cannot prove the kernel used")
 			addCount(GapSyscallStopsLost, d.PtraceSyscallStopsLost,
 				"syscall stops whose registers or arguments could not be read (process killed while stopped)")
 			addCount(GapPathResolvedAtEntry, d.PtracePathsResolvedAtEntry,

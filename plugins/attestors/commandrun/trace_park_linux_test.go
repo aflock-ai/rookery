@@ -757,9 +757,10 @@ func TestEarlierOpenWinsWhateverFinishesFirst(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "input.h")
 	// The two descriptors stand for the two contents the path had at the two
-	// opens. They are two settled files (a rename would stamp a fresh ctime
-	// and put a settle wait in the way); both opens are recorded under the
-	// same absolute path, which is what names the record's entry.
+	// opens: the replacement is renamed over the path between them, so each
+	// open's descriptor is the file its path named when it was recorded (the
+	// tracer checks that, #13423), and both opens are recorded under the same
+	// absolute path, which is what names the record's entry.
 	replaced := filepath.Join(dir, "input.h.replaced")
 	first, second := []byte("the first content\n"), []byte("the replacement content\n")
 	for p, body := range map[string][]byte{path: first, replaced: second} {
@@ -773,11 +774,6 @@ func TestEarlierOpenWinsWhateverFinishesFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = fa.Close() }()
-	fb, err := os.Open(replaced) //nolint:gosec // test file
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = fb.Close() }()
 
 	// The first open's hash is held until the second has been applied.
 	var calls atomic.Int32
@@ -810,6 +806,16 @@ func TestEarlierOpenWinsWhateverFinishesFirst(t *testing.T) {
 	for i := 0; i < 400 && calls.Load() < 1; i++ {
 		time.Sleep(5 * time.Millisecond)
 	}
+	// The file is replaced, and has settled, before the second open.
+	if err := os.Rename(replaced, path); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(ebpf.SettleWindow + 20*time.Millisecond)
+	fb, err := os.Open(path) //nolint:gosec // test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fb.Close() }()
 	pctx.recordOpenAt(sibling, pendingOpen{path: path, dirfd: unix.AT_FDCWD, flags: unix.O_RDONLY}, int64(fb.Fd()))
 	pctx.parkedNow(sibling, 0)
 	// Let the second finish and be applied first.
