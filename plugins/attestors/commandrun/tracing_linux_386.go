@@ -43,3 +43,12 @@ func getNativeUint(n int) uint32 {
 func getSyscallReturn(regs unix.PtraceRegs) int64 {
 	return int64(regs.Eax)
 }
+
+// The legacy path syscalls rename, unlink, rmdir and chmod exist on this
+// architecture; handleSyscall records them like their *at forms.
+const (
+	sysRename = unix.SYS_RENAME
+	sysUnlink = unix.SYS_UNLINK
+	sysRmdir  = unix.SYS_RMDIR
+	sysChmod  = unix.SYS_CHMOD
+)

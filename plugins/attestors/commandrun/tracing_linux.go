@@ -1204,45 +1204,47 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		// through a write(2). coreutils cp copies this way.
 		p.recordFDWrite(pid, int(argArray[2]), int(argArray[4])) //nolint:gosec // syscall count register
 
-	case unix.SYS_RENAMEAT2:
-		// renameat2(olddirfd, oldpath, newdirfd, newpath, flags)
-		oldPath, err1 := p.readSyscallReg(pid, argArray[1], MAX_PATH_LEN)
-		newPath, err2 := p.readSyscallReg(pid, argArray[3], MAX_PATH_LEN)
-		if err1 == nil && err2 == nil {
-			procInfo := p.getProcInfo(pid)
-			p.ensureFileOps(procInfo)
-			procInfo.FileOps.Renames = append(procInfo.FileOps.Renames, FileRename{
-				OldPath:   oldPath,
-				NewPath:   newPath,
-				Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
-			})
-		}
+	case sysRename:
+		// rename(oldpath, newpath): what glibc's rename() calls on amd64,
+		// and so what `sed -i` uses to put its temp file over the target.
+		p.recordRename(pid, unix.AT_FDCWD, argArray[0], unix.AT_FDCWD, argArray[1])
+
+	case unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2:
+		// renameat(olddirfd, oldpath, newdirfd, newpath[, flags])
+		p.recordRename(pid, int32(argArray[0]), argArray[1], int32(argArray[2]), argArray[3])
+
+	case sysUnlink, sysRmdir:
+		p.recordDelete(pid, unix.AT_FDCWD, argArray[0])
 
 	case unix.SYS_UNLINKAT:
 		// unlinkat(dirfd, pathname, flags)
-		path, err := p.readSyscallReg(pid, argArray[1], MAX_PATH_LEN)
-		if err == nil {
-			procInfo := p.getProcInfo(pid)
-			p.ensureFileOps(procInfo)
-			procInfo.FileOps.Deletes = append(procInfo.FileOps.Deletes, FileDelete{
-				Path:      path,
-				Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
-			})
+		p.recordDelete(pid, int32(argArray[0]), argArray[1])
+
+	case sysChmod:
+		// chmod(pathname, mode)
+		if path, ok := p.readAtPath(pid, unix.AT_FDCWD, argArray[0], false); ok {
+			p.recordPermChange(pid, path, uint32(argArray[1]))
+		}
+
+	case unix.SYS_FCHMOD:
+		// fchmod(fd, mode): the file is the one the descriptor refers to.
+		if path, ok := p.atPathResolved(pid, int32(argArray[0]), "", true); ok {
+			p.recordPermChange(pid, path, uint32(argArray[1]))
 		}
 
 	case unix.SYS_FCHMODAT:
-		// fchmodat(dirfd, pathname, mode, flags)
-		path, err := p.readSyscallReg(pid, argArray[1], MAX_PATH_LEN)
-		if err == nil {
-			mode := uint32(argArray[2])
-			procInfo := p.getProcInfo(pid)
-			p.ensureFileOps(procInfo)
-			procInfo.FileOps.PermChanges = append(procInfo.FileOps.PermChanges, FilePermChange{
-				Path:      path,
-				Mode:      mode,
-				SetExec:   mode&0111 != 0, // any execute bit set
-				Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
-			})
+		// fchmodat(dirfd, pathname, mode): the syscall takes no flags.
+		if path, ok := p.readAtPath(pid, int32(argArray[0]), argArray[1], false); ok {
+			p.recordPermChange(pid, path, uint32(argArray[2]))
+		}
+
+	case unix.SYS_FCHMODAT2:
+		// fchmodat2(dirfd, pathname, mode, flags): with AT_EMPTY_PATH and an
+		// empty pathname it changes the file dirfd refers to (what glibc's
+		// fchmodat(fd, "", mode, AT_EMPTY_PATH) issues).
+		emptyPath := argArray[3]&unix.AT_EMPTY_PATH != 0
+		if path, ok := p.readAtPath(pid, int32(argArray[0]), argArray[1], emptyPath); ok {
+			p.recordPermChange(pid, path, uint32(argArray[2]))
 		}
 
 	// --- Security-sensitive syscalls ---
@@ -1517,6 +1519,112 @@ func (p *ptraceContext) recordFDWrite(pid, fd, n int) {
 	procInfo.FileOps.Writes = append(procInfo.FileOps.Writes, FileWrite{
 		Path:      path,
 		Bytes:     n,
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+}
+
+// resolveAtPath makes a path argument of an *at syscall absolute the way the
+// kernel will resolve it for the stopped tracee: against the directory dirfd
+// refers to, or its cwd for AT_FDCWD (#13337: `cd src && mv a b` was
+// recorded as a -> b, and a path rule on src/ could not see it). With
+// emptyPath (AT_EMPTY_PATH, or fchmod) an empty path names the file dirfd
+// itself refers to. A path with a `..` component is joined but never cleaned:
+// after a symlink, `..` climbs out of the link's target, so a lexical Clean
+// could name another file.
+//
+// ok is false when the base could not be read; the returned path is then the
+// one the build gave, which may be relative or empty.
+func resolveAtPath(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
+	if filepath.IsAbs(path) {
+		if hasDotDot(path) {
+			return path, true
+		}
+		return filepath.Clean(path), true
+	}
+	base := fmt.Sprintf("/proc/%d/cwd", pid)
+	if dirfd != unix.AT_FDCWD {
+		base = fmt.Sprintf("/proc/%d/fd/%d", pid, dirfd)
+	}
+	dir, err := os.Readlink(base)
+	if err != nil || !filepath.IsAbs(dir) {
+		return path, false
+	}
+	switch {
+	case path == "" && emptyPath:
+		return dir, true
+	case hasDotDot(path):
+		return strings.TrimSuffix(dir, "/") + "/" + path, true
+	default:
+		return filepath.Join(dir, path), true
+	}
+}
+
+// readAtPath reads a path argument from the tracee and resolves it. ok is
+// false only when there is nothing to record: the argument could not be read
+// (counted as a lost stop), or it is empty without AT_EMPTY_PATH, which the
+// kernel refuses with ENOENT.
+func (p *ptraceContext) readAtPath(pid int, dirfd int32, addr uintptr, emptyPath bool) (string, bool) {
+	path, err := p.readSyscallReg(pid, addr, MAX_PATH_LEN)
+	if err != nil {
+		p.syscallStopsLost++
+		return "", false
+	}
+	if path == "" && !emptyPath {
+		return "", false
+	}
+	return p.atPathResolved(pid, dirfd, path, emptyPath)
+}
+
+// atPathResolved resolves path and records the op under the name the build
+// gave when the tracee's cwd or dirfd could not be read. That record cannot
+// be placed, so it is counted as a lost stop: the trace's coverage then says
+// it is incomplete instead of a relative path passing for a resolved one.
+func (p *ptraceContext) atPathResolved(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
+	resolved, ok := resolveAtPath(pid, dirfd, path, emptyPath)
+	if !ok {
+		p.syscallStopsLost++
+		if resolved == "" {
+			return "", false
+		}
+	}
+	return resolved, true
+}
+
+func (p *ptraceContext) recordRename(pid int, oldDirfd int32, oldAddr uintptr, newDirfd int32, newAddr uintptr) {
+	oldPath, ok1 := p.readAtPath(pid, oldDirfd, oldAddr, false)
+	newPath, ok2 := p.readAtPath(pid, newDirfd, newAddr, false)
+	if !ok1 || !ok2 {
+		return
+	}
+	procInfo := p.getProcInfo(pid)
+	p.ensureFileOps(procInfo)
+	procInfo.FileOps.Renames = append(procInfo.FileOps.Renames, FileRename{
+		OldPath:   oldPath,
+		NewPath:   newPath,
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+}
+
+func (p *ptraceContext) recordDelete(pid int, dirfd int32, addr uintptr) {
+	path, ok := p.readAtPath(pid, dirfd, addr, false)
+	if !ok {
+		return
+	}
+	procInfo := p.getProcInfo(pid)
+	p.ensureFileOps(procInfo)
+	procInfo.FileOps.Deletes = append(procInfo.FileOps.Deletes, FileDelete{
+		Path:      path,
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+}
+
+func (p *ptraceContext) recordPermChange(pid int, path string, mode uint32) {
+	procInfo := p.getProcInfo(pid)
+	p.ensureFileOps(procInfo)
+	procInfo.FileOps.PermChanges = append(procInfo.FileOps.PermChanges, FilePermChange{
+		Path:      path,
+		Mode:      mode,
+		SetExec:   mode&0o111 != 0, // any execute bit set
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 	})
 }
