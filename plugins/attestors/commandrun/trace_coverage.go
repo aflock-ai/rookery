@@ -47,6 +47,10 @@ const (
 	GapOpensUnhashed        = "opens-unhashed"
 	GapSyscallsUntraced     = "syscalls-untraced"
 	GapSyscallStopsLost     = "syscall-stops-lost"
+	// GapPathResolvedAtEntry: rename and unlink names the ptrace tracer
+	// resolved through a symlink or `..` at the entry stop, bound to the
+	// filesystem as it was then.
+	GapPathResolvedAtEntry = "path-resolved-at-entry"
 	// GapDescendantsUnconfirmed: processes the ptrace backend killed after
 	// the command exited but could not confirm dead.
 	GapDescendantsUnconfirmed = "descendants-unconfirmed-dead"
@@ -160,6 +164,8 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			add(GapSyscallsUntraced, 0, ptraceUntracedSyscalls)
 			addCount(GapSyscallStopsLost, d.PtraceSyscallStopsLost,
 				"syscall stops whose registers or arguments could not be read (process killed while stopped)")
+			addCount(GapPathResolvedAtEntry, d.PtracePathsResolvedAtEntry,
+				"rename and unlink names resolved through a symlink or `..` when the call began; another process can change that path before the kernel walks it, so they name what it reached then")
 			addCount(GapDescendantsUnconfirmed, d.PtraceDescendantsUnconfirmed,
 				"processes the command left running were killed but not confirmed dead; one may act after the trace")
 		}

@@ -1120,6 +1120,12 @@ type TraceDiagnostics struct {
 	// --require-zero-drops.
 	PtraceSyscallStopsLost uint64 `json:"ptraceSyscallStopsLost,omitempty"`
 
+	// PtracePathsResolvedAtEntry counts rename and unlink names the ptrace
+	// tracer resolved through a symlink, a procfs link or `..` at the entry
+	// stop: they name what that path reached then, and another process can
+	// change the filesystem before the kernel walks it (#13337, #13474).
+	PtracePathsResolvedAtEntry uint64 `json:"ptracePathsResolvedAtEntry,omitempty"`
+
 	// PtraceDescendantsKilled counts processes of the traced tree still
 	// running when the command exited. The ptrace backend kills them so none
 	// acts after the trace: everything each one did until then is in the
@@ -1762,6 +1768,8 @@ type CommandRun struct {
 	// ptraceSyscallStopsLost is copied from the ptrace tracer after the
 	// trace; surfaced as diagnostics.ptraceSyscallStopsLost.
 	ptraceSyscallStopsLost uint64
+	// ptracePathsResolvedAtEntry: diagnostics.ptracePathsResolvedAtEntry.
+	ptracePathsResolvedAtEntry uint64
 	// ptraceDescendantsKilled: diagnostics.ptraceDescendantsKilled.
 	ptraceDescendantsKilled uint64
 	// ptraceDescendantsUnconfirmed: diagnostics.ptraceDescendantsUnconfirmed.
@@ -3222,6 +3230,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 				r.Summary.Diagnostics.FsVeritySealFailures = r.fsVerityState.SealFailures.Load()
 			}
 			r.Summary.Diagnostics.PtraceSyscallStopsLost = r.ptraceSyscallStopsLost
+			r.Summary.Diagnostics.PtracePathsResolvedAtEntry = r.ptracePathsResolvedAtEntry
 			r.Summary.Diagnostics.PtraceDescendantsKilled = r.ptraceDescendantsKilled
 			r.Summary.Diagnostics.PtraceDescendantsUnconfirmed = r.ptraceDescendantsUnconfirmed
 			// Coverage is derived LAST, from the diagnostics just

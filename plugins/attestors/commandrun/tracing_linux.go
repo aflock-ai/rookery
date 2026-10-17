@@ -125,6 +125,11 @@ type ptraceContext struct {
 	// diagnostics.ptraceSyscallStopsLost (a hard drop for
 	// --require-zero-drops) and a coverage gap; never fatal.
 	syscallStopsLost uint64
+	// pathsResolvedAtEntry counts rename and unlink names the walk placed
+	// somewhere the lexical join does not (it followed a symlink, a procfs
+	// link or `..`): bound to the filesystem as the entry stop saw it, which
+	// any process can change before the kernel walks the same path.
+	pathsResolvedAtEntry uint64
 
 	// survivorsUnconfirmed counts processes killSurvivors could not confirm
 	// dead; a coverage gap.
@@ -550,6 +555,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 
 	err := pctx.runTrace()
 	r.ptraceSyscallStopsLost = pctx.syscallStopsLost
+	r.ptracePathsResolvedAtEntry = pctx.pathsResolvedAtEntry
 	if err != nil {
 		// runCmd waits on the child next. A tracee left in ptrace-stop
 		// would hold that wait forever, and a half-traced build is no
@@ -1602,21 +1608,26 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		// unlinkat(dirfd, pathname, flags)
 		p.recordDelete(pid, int32(argArray[0]), argArray[1])
 
+	// chmod, fchmod, fchmodat and fchmodat2 keep the name the build gave,
+	// made absolute lexically (lexicalAtPath), as before #13474: the
+	// user-space walk could not be made to name chmod's target reliably
+	// (nine review rounds on #13474, eight of them chmod). A kernel-side walk
+	// is the follow-up.
 	case sysChmod:
 		// chmod(pathname, mode)
-		if path, ok := p.readAtPath(pid, unix.AT_FDCWD, argArray[0], false); ok {
+		if path, ok := p.readAtPath(pid, unix.AT_FDCWD, argArray[0], false, lexicalAtPath); ok {
 			p.recordPermChange(pid, path, uint32(argArray[1]))
 		}
 
 	case unix.SYS_FCHMOD:
 		// fchmod(fd, mode): the file is the one the descriptor refers to.
-		if path, ok := p.atPathResolved(pid, int32(argArray[0]), "", true); ok {
+		if path, ok := p.atPathResolved(pid, int32(argArray[0]), "", true, lexicalAtPath); ok {
 			p.recordPermChange(pid, path, uint32(argArray[1]))
 		}
 
 	case unix.SYS_FCHMODAT:
 		// fchmodat(dirfd, pathname, mode): the syscall takes no flags.
-		if path, ok := p.readAtPath(pid, int32(argArray[0]), argArray[1], false); ok {
+		if path, ok := p.readAtPath(pid, int32(argArray[0]), argArray[1], false, lexicalAtPath); ok {
 			p.recordPermChange(pid, path, uint32(argArray[2]))
 		}
 
@@ -1625,7 +1636,7 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		// empty pathname it changes the file dirfd refers to (what glibc's
 		// fchmodat(fd, "", mode, AT_EMPTY_PATH) issues).
 		emptyPath := argArray[3]&unix.AT_EMPTY_PATH != 0
-		if path, ok := p.readAtPath(pid, int32(argArray[0]), argArray[1], emptyPath); ok {
+		if path, ok := p.readAtPath(pid, int32(argArray[0]), argArray[1], emptyPath, lexicalAtPath); ok {
 			p.recordPermChange(pid, path, uint32(argArray[2]))
 		}
 
@@ -1989,24 +2000,56 @@ func (p *ptraceContext) recordFDWrite(pid, fd, n int) {
 // refers to, or its cwd for AT_FDCWD (#13337: `cd src && mv a b` was
 // recorded as a -> b, and a path rule on src/ could not see it). With
 // emptyPath (AT_EMPTY_PATH, or fchmod) an empty path names the file dirfd
-// itself refers to. A path with a `..` component is joined but never cleaned:
-// after a symlink, `..` climbs out of the link's target, so a lexical Clean
-// could name another file.
+// itself refers to.
 //
-// ok is false when the base could not be read; the returned path is then the
-// one the build gave, which may be relative or empty.
+// rename and unlink act on the last component itself, so only the parent is
+// resolved, through the filesystem as the kernel walks it for the tracee
+// (resolveForTracee): every symlink and `..` in it, with alias -> src making
+// alias/a name src/a, and the last component kept (a symlink named last stays
+// the link). When the parent cannot be walked (it does not exist, so the syscall fails) the path is
+// joined lexically, and one with `..` is joined but never cleaned: after a
+// symlink, `..` climbs out of the link's target.
+//
+// Every lookup goes through the tracee's own mounts (traceeView). ok is false
+// when the base could not be read, the tracee's view cannot be reproduced
+// (another root or pid namespace), or the walk reached a procfs link whose
+// target cannot be named; the returned path is then the one the build gave, which
+// may be relative or empty.
 func resolveAtPath(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
+	view, ok := traceeView(pid)
+	if !ok {
+		return path, false
+	}
+	dir := ""
+	if !filepath.IsAbs(path) {
+		// The base is read, not walked as a link, so reaching it does not
+		// spend the pathname's 40-link budget: the kernel starts the walk AT
+		// that directory.
+		d, ok := readMagicLink(view, traceeBase(pid, dirfd))
+		if !ok {
+			return path, false
+		}
+		dir = d
+	}
+	if path == "" && emptyPath {
+		return dir, true
+	}
+	return resolveName(pid, view, dir, path)
+}
+
+// lexicalAtPath is how chmod's path is made absolute: joined with the
+// tracee's cwd or dirfd as the /proc link reads, the last component and
+// every symlink kept as named, and a path with `..` joined but never
+// cleaned. It claims no more than that: the name the build gave, placed.
+// ok is false when the base could not be read.
+func lexicalAtPath(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
 	if filepath.IsAbs(path) {
 		if hasDotDot(path) {
 			return path, true
 		}
 		return filepath.Clean(path), true
 	}
-	base := fmt.Sprintf("/proc/%d/cwd", pid)
-	if dirfd != unix.AT_FDCWD {
-		base = fmt.Sprintf("/proc/%d/fd/%d", pid, dirfd)
-	}
-	dir, err := os.Readlink(base)
+	dir, err := os.Readlink(traceeBase(pid, dirfd))
 	if err != nil || !filepath.IsAbs(dir) {
 		return path, false
 	}
@@ -2020,11 +2063,316 @@ func resolveAtPath(pid int, dirfd int32, path string, emptyPath bool) (string, b
 	}
 }
 
+// walkAtPath is resolveAtPath for a rename or unlink, counting the name in
+// pathsResolvedAtEntry when the walk placed it somewhere the lexical join
+// does not. Such a name is the filesystem as the entry stop saw it: another
+// process can swap a symlink in the parent before the kernel walks it (review
+// round 10 on #13474), so the trace says it holds names bound to that state.
+func (p *ptraceContext) walkAtPath(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
+	resolved, ok := resolveAtPath(pid, dirfd, path, emptyPath)
+	if ok {
+		if lex, lok := lexicalAtPath(pid, dirfd, path, emptyPath); !lok || filepath.Clean(lex) != resolved {
+			p.pathsResolvedAtEntry++
+		}
+	}
+	return resolved, ok
+}
+
+// atResolver makes an *at path argument absolute: walkAtPath for rename
+// and unlink, lexicalAtPath for chmod.
+type atResolver func(pid int, dirfd int32, path string, emptyPath bool) (string, bool)
+
+// traceeView is the prefix through which this walker sees the filesystem the
+// kernel walks for the tracee: "" when the tracee shares cilock's mount
+// namespace, else /proc/<pid>/root, the tracee's root in its own mount
+// namespace, so every lookup through it crosses the tracee's mounts, not
+// cilock's (a build in its own namespace, as the fanotify gate runs it, can
+// bind-mount over a directory cilock sees unchanged). Names stay the tracee's.
+//
+// ok is false, and nothing is placed, when the tracee's root is not cilock's
+// (chroot, pivot_root: the tracee's "/tmp" is not the record's /tmp), when its
+// pid namespace differs (its /proc/self is not the number cilock knows it
+// by), or when any of it cannot be read.
+//
+// The shortcut "" needs the tracee's root to be cilock's root directory ON
+// cilock's root mount, not only the same directory: a tracee in cilock's
+// mount namespace can chroot into a non-recursive bind mount of "/", whose
+// root is that very directory without the mounts under it. Such a tracee's
+// names are cilock's, but its lookups are walked through its own root.
+func traceeView(pid int) (string, bool) {
+	same := func(a, b string) bool {
+		x, err := os.Stat(a)
+		if err != nil {
+			return false
+		}
+		y, err := os.Stat(b)
+		return err == nil && os.SameFile(x, y)
+	}
+	proc := fmt.Sprintf("/proc/%d", pid)
+	root, ok := statMount(proc + "/root")
+	if !ok {
+		return "", false
+	}
+	ours, ok := statMount("/")
+	if !ok || root.dev != ours.dev || root.ino != ours.ino || !same(proc+"/ns/pid", "/proc/self/ns/pid") {
+		return "", false
+	}
+	if root.mnt == ours.mnt && same(proc+"/ns/mnt", "/proc/self/ns/mnt") {
+		return "", true
+	}
+	return proc + "/root", true
+}
+
+// walkResult is how a resolveForTracee walk ended.
+type walkResult int
+
+const (
+	walkResolved   walkResult = iota
+	walkFailed                // a component does not exist: the syscall fails too
+	walkUnnameable            // a procfs magic link whose target has no reliable name
+)
+
+// readMagicLink reads a procfs magic link and returns its target only when
+// that text still names the object the link refers to. The text is display
+// only: an unlinked file reads "/tmp/a (deleted)", and a different file can
+// be created at exactly that name, so the name is checked against the object
+// itself (stat follows the magic link to it) before it is believed. The text
+// is a name in the tracee's view (traceeView), so it is looked up there.
+//
+// The object must also sit on the same mount the name reaches. A magic link
+// carries its object's mount, and the kernel walks whatever follows it
+// through that mount's namespace: /proc/<pid>/root of a process in another
+// mount namespace, or a descriptor opened there, stats to the very directory
+// the tracee's name does, yet the mounts under it are another namespace's.
+// A mount belongs to one namespace, so an equal mount id means the rest of
+// the walk crosses the mounts the tracee sees. A kernel that cannot report
+// the mount id (before 5.8) places nothing through a magic link.
+func readMagicLink(view, link string) (string, bool) {
+	target, err := os.Readlink(link)
+	if err != nil || !filepath.IsAbs(target) {
+		return "", false
+	}
+	obj, ok := statMount(link)
+	if !ok {
+		return "", false
+	}
+	named, ok := statMount(view + target)
+	if !ok || obj != named {
+		return "", false
+	}
+	return target, true
+}
+
+// mountedObject is a file's identity together with the mount it was reached on.
+type mountedObject struct {
+	dev, ino, mnt uint64
+}
+
+// statMount stats path, following every link, and reports the object and its
+// mount id; false when the kernel does not report the mount id.
+func statMount(path string) (mountedObject, bool) {
+	var st unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_INO|unix.STATX_MNT_ID, &st); err != nil ||
+		st.Mask&unix.STATX_INO == 0 || st.Mask&unix.STATX_MNT_ID == 0 {
+		return mountedObject{}, false
+	}
+	return mountedObject{dev: unix.Mkdev(st.Dev_major, st.Dev_minor), ino: st.Ino, mnt: st.Mnt_id}, true
+}
+
+// resolveName resolves path's parent for the tracee and keeps its last
+// component; dir is the base for a relative path ("" for an absolute one).
+// false means the parent runs through a procfs link whose target cannot be
+// reliably named, and the returned path is the one the build gave.
+func resolveName(pid int, view, dir, path string) (string, bool) {
+	// A trailing slash ("dir/") names the same last component; without
+	// trimming, Split would see no name and skip the walk.
+	trimmed := strings.TrimRight(path, "/")
+	if trimmed == "" && filepath.IsAbs(path) {
+		return "/", true
+	}
+	parent, name := filepath.Split(trimmed)
+	if name == "." || name == ".." {
+		// A last "." or ".." is walked, never acted on by name: chmod of
+		// "alias/." changes the directory alias resolves to, even with
+		// AT_SYMLINK_NOFOLLOW, and a rename or unlink of it fails.
+		switch real, w := resolveForTracee(pid, view, joinBase(dir, trimmed)); w {
+		case walkResolved:
+			return real, true
+		case walkUnnameable:
+			return path, false
+		}
+	} else if name != "" {
+		switch real, w := resolveForTracee(pid, view, joinBase(dir, parent)); w {
+		case walkResolved:
+			return filepath.Join(real, name), true
+		case walkUnnameable:
+			return path, false
+		}
+	}
+	switch {
+	case dir == "" && hasDotDot(path):
+		return path, true
+	case dir == "":
+		return filepath.Clean(path), true
+	case hasDotDot(path):
+		return strings.TrimSuffix(dir, "/") + "/" + path, true
+	default:
+		return filepath.Join(dir, path), true
+	}
+}
+
+func joinBase(dir, p string) string {
+	if dir == "" {
+		return p
+	}
+	return dir + "/" + p
+}
+
+// traceeBase is the /proc link naming the directory a relative path is
+// resolved against: the tracee's cwd for AT_FDCWD, else its dirfd.
+func traceeBase(pid int, dirfd int32) string {
+	if dirfd == unix.AT_FDCWD {
+		return fmt.Sprintf("/proc/%d/cwd", pid)
+	}
+	return fmt.Sprintf("/proc/%d/fd/%d", pid, dirfd)
+}
+
+// maxTraceeLinks bounds the symlinks one resolution follows (the kernel's
+// MAXSYMLINKS is 40).
+const maxTraceeLinks = 40
+
+// procfsKind is what procfsAt found a directory to be.
+type procfsKind int
+
+const (
+	notProcfs   procfsKind = iota
+	procfsOurs             // the procfs instance cilock's /proc is, wherever it is mounted
+	procfsOther            // another procfs instance (its pids may be another namespace's), or unreadable
+)
+
+// procfsAt says whether dir is on procfs, by filesystem type rather than by
+// path (the tracee can mount procfs anywhere), whether it is the instance
+// cilock's /proc is (same device), and whether dir is that procfs's root
+// (inode 1), the only directory with self and thread-self in it. A directory
+// that cannot be inspected is procfsOther, so nothing is placed through it.
+func procfsAt(dir string) (procfsKind, bool) {
+	var fs unix.Statfs_t
+	if err := unix.Statfs(dir, &fs); err != nil {
+		return procfsOther, false
+	}
+	if fs.Type != unix.PROC_SUPER_MAGIC {
+		return notProcfs, false
+	}
+	var st, ours unix.Stat_t
+	if unix.Stat(dir, &st) != nil || unix.Stat("/proc", &ours) != nil || st.Dev != ours.Dev {
+		return procfsOther, false
+	}
+	return procfsOurs, st.Ino == 1
+}
+
+// resolveForTracee resolves every symlink and `..` in the absolute path p as
+// the kernel would for the tracee pid (a tid at a ptrace stop), and reports
+// false when it cannot. It is filepath.EvalSymlinks with one difference that
+// matters: the tracer reading /proc/self (or /proc/thread-self, or /dev/fd,
+// which links to it) gets ITS OWN entry, so those components are resolved as
+// the tracee's: /proc/self is its process (tgid), /proc/thread-self its
+// thread. EvalSymlinks would sign /proc/self/cwd/a under cilock's cwd.
+func resolveForTracee(pid int, view, p string) (string, walkResult) {
+	if !filepath.IsAbs(p) {
+		return "", walkFailed
+	}
+	tid := strconv.Itoa(pid)
+	self := ""
+	selfID := func() string {
+		if self == "" {
+			self = tid
+			if status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil { //nolint:gosec // G304: a tracee's /proc status
+				if tgid, err := getTgidFromStatus(status); err == nil && tgid > 0 {
+					self = strconv.Itoa(tgid)
+				}
+			}
+		}
+		return self
+	}
+	dest := "/"
+	links := 0
+	rest := p
+	for rest != "" {
+		var c string
+		c, rest, _ = strings.Cut(rest, "/")
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			dest = filepath.Dir(dest)
+			continue
+		}
+		if c == "self" || c == "thread-self" {
+			// Known by what the directory is, not by its name: procfs
+			// mounted at /altproc has a self too.
+			switch kind, root := procfsAt(view + dest); {
+			case kind == procfsOther:
+				return "", walkUnnameable
+			case kind == procfsOurs && root && c == "self":
+				c = selfID()
+			case kind == procfsOurs && root:
+				c, rest = selfID(), "task/"+tid+"/"+rest
+			}
+		}
+		next := filepath.Join(dest, c)
+		fi, err := os.Lstat(view + next)
+		if err != nil {
+			return "", walkFailed
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			dest = next
+			continue
+		}
+		if links++; links > maxTraceeLinks {
+			return "", walkFailed
+		}
+		target, err := os.Readlink(view + next)
+		if err != nil {
+			return "", walkFailed
+		}
+		switch kind, atRoot := procfsAt(view + dest); {
+		case kind == procfsOther:
+			return "", walkUnnameable
+		case kind == procfsOurs && filepath.IsAbs(target):
+			// A procfs link with an absolute target is a magic link
+			// (fd/N, cwd, root, exe, map_files/<range>, ...): the kernel
+			// jumps to the object itself and the text is only a display
+			// name. Believe it only when it still names that object, or
+			// the op cannot be placed.
+			named, ok := readMagicLink(view, view+next)
+			if !ok {
+				return "", walkUnnameable
+			}
+			dest = named
+			continue
+		case kind == procfsOurs && !atRoot:
+			// Every symlink below procfs's root is a magic link, and one
+			// whose object has no path reads as relative text: "pipe:[123]",
+			// "socket:[...]", "anon_inode:[eventfd]", "net:[...]". Walked as
+			// a name it fails, and the op would fall back to the lexical
+			// /proc/<pid>/fd/N with nothing marking it unplaced (review
+			// round 8 on #13474). Only the links at procfs's root (mounts ->
+			// self/mounts, net -> self/net) are ordinary ones.
+			return "", walkUnnameable
+		}
+		if filepath.IsAbs(target) {
+			dest = "/"
+		}
+		rest = target + "/" + rest
+	}
+	return dest, walkResolved
+}
+
 // readAtPath reads a path argument from the tracee and resolves it. ok is
 // false only when there is nothing to record: the argument could not be read
 // (counted as a lost stop), or it is empty without AT_EMPTY_PATH, which the
 // kernel refuses with ENOENT.
-func (p *ptraceContext) readAtPath(pid int, dirfd int32, addr uintptr, emptyPath bool) (string, bool) {
+func (p *ptraceContext) readAtPath(pid int, dirfd int32, addr uintptr, emptyPath bool, resolve atResolver) (string, bool) {
 	path, err := p.readSyscallReg(pid, addr, MAX_PATH_LEN)
 	if err != nil {
 		p.syscallStopsLost++
@@ -2033,15 +2381,15 @@ func (p *ptraceContext) readAtPath(pid int, dirfd int32, addr uintptr, emptyPath
 	if path == "" && !emptyPath {
 		return "", false
 	}
-	return p.atPathResolved(pid, dirfd, path, emptyPath)
+	return p.atPathResolved(pid, dirfd, path, emptyPath, resolve)
 }
 
 // atPathResolved resolves path and records the op under the name the build
 // gave when the tracee's cwd or dirfd could not be read. That record cannot
 // be placed, so it is counted as a lost stop: the trace's coverage then says
 // it is incomplete instead of a relative path passing for a resolved one.
-func (p *ptraceContext) atPathResolved(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
-	resolved, ok := resolveAtPath(pid, dirfd, path, emptyPath)
+func (p *ptraceContext) atPathResolved(pid int, dirfd int32, path string, emptyPath bool, resolve atResolver) (string, bool) {
+	resolved, ok := resolve(pid, dirfd, path, emptyPath)
 	if !ok {
 		p.syscallStopsLost++
 		if resolved == "" {
@@ -2052,8 +2400,8 @@ func (p *ptraceContext) atPathResolved(pid int, dirfd int32, path string, emptyP
 }
 
 func (p *ptraceContext) recordRename(pid int, oldDirfd int32, oldAddr uintptr, newDirfd int32, newAddr uintptr) {
-	oldPath, ok1 := p.readAtPath(pid, oldDirfd, oldAddr, false)
-	newPath, ok2 := p.readAtPath(pid, newDirfd, newAddr, false)
+	oldPath, ok1 := p.readAtPath(pid, oldDirfd, oldAddr, false, p.walkAtPath)
+	newPath, ok2 := p.readAtPath(pid, newDirfd, newAddr, false, p.walkAtPath)
 	if !ok1 || !ok2 {
 		return
 	}
@@ -2067,7 +2415,7 @@ func (p *ptraceContext) recordRename(pid int, oldDirfd int32, oldAddr uintptr, n
 }
 
 func (p *ptraceContext) recordDelete(pid int, dirfd int32, addr uintptr) {
-	path, ok := p.readAtPath(pid, dirfd, addr, false)
+	path, ok := p.readAtPath(pid, dirfd, addr, false, p.walkAtPath)
 	if !ok {
 		return
 	}

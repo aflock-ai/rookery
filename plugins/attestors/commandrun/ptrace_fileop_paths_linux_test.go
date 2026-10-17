@@ -277,10 +277,15 @@ func TestResolveAtPathReportsAnUnreadableBase(t *testing.T) {
 			t.Errorf("resolveAtPath(gone, %d, %q, %v) = %q, ok; want unresolved", tc.dirfd, tc.path, tc.emptyPath, got)
 		}
 	}
-	if got, ok := resolveAtPath(gone, unix.AT_FDCWD, "/abs/x", false); !ok || got != "/abs/x" {
-		t.Errorf("an absolute path needs no base: got %q, %v", got, ok)
+	// An absolute path still needs the process's root (it may be chrooted),
+	// so a process that is gone cannot place one: the name is kept, unplaced.
+	if got, ok := resolveAtPath(gone, unix.AT_FDCWD, "/abs/x", false); ok || got != "/abs/x" {
+		t.Errorf("absolute path for a process whose root cannot be read: got %q, %v; want the name, unplaced", got, ok)
 	}
 	self := os.Getpid()
+	if got, ok := resolveAtPath(self, unix.AT_FDCWD, "/abs/x", false); !ok || got != "/abs/x" {
+		t.Errorf("absolute path under cilock's own root: got %q, %v", got, ok)
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
