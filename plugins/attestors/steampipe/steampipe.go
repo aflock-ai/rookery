@@ -158,18 +158,23 @@ type QueryFrontmatter struct {
 	Severity string   `json:"severity,omitempty" yaml:"severity,omitempty"`
 }
 
-// QueryResult is one steampipe query execution captured by the attestor.
-// Rows is omitted from the predicate when truncated for envelope size —
-// only the digest survives, but that's enough to verify the bytes.
+// QueryResult is one steampipe JSON output captured by the attestor. The
+// attestor reads output a recipe already produced; it does not run the query.
 type QueryResult struct {
 	Frontmatter QueryFrontmatter `json:"frontmatter"`
 	SQL         string           `json:"sql"`
-	RanAt       time.Time        `json:"ranAt"`
-	Duration    string           `json:"duration"`
-	RowCount    int              `json:"rowCount"`
-	ResultHash  string           `json:"resultHash"`
-	Rows        json.RawMessage  `json:"rows,omitempty"`
-	Error       string           `json:"error,omitempty"`
+	// RanAt is when the attestor read the output, not when the query ran.
+	RanAt time.Time `json:"ranAt"`
+	// Duration is never measured (the attestor does not run the query) and is
+	// always empty. It stays in the shape so existing v0.1 predicates and
+	// policies that name it are unchanged.
+	Duration   string          `json:"duration"`
+	RowCount   int             `json:"rowCount"`
+	ResultHash string          `json:"resultHash"`
+	Rows       json.RawMessage `json:"rows,omitempty"`
+	// Error is never set by this attestor: an output it cannot read or parse
+	// is skipped, not recorded.
+	Error string `json:"error,omitempty"`
 }
 
 // Predicate is the signed envelope's payload — version-pinned steampipe info
@@ -184,12 +189,6 @@ type Predicate struct {
 
 type Attestor struct {
 	Predicate Predicate `json:"predicate"`
-
-	// Configuration set by recipes. queryPackPath points at a directory of
-	// .sql files with YAML frontmatter; the attestor reads each, runs it
-	// against steampipe, and accumulates results.
-	queryPackPath   string
-	maxRowsPerQuery int
 
 	// frontmatter + sql are injected by the recipe driver (cilock) after it
 	// parses the .sql comment block. The attestor cannot do that itself —
@@ -214,10 +213,9 @@ type Attestor struct {
 
 func New() *Attestor {
 	return &Attestor{
-		subjects:        map[string]cryptoutil.DigestSet{},
-		materials:       map[string]cryptoutil.DigestSet{},
-		maxRowsPerQuery: 500,
-		export:          defaultExport,
+		subjects:  map[string]cryptoutil.DigestSet{},
+		materials: map[string]cryptoutil.DigestSet{},
+		export:    defaultExport,
 	}
 }
 
@@ -420,9 +418,6 @@ func parseSteampipeOutput(body []byte) (parsedQuery, bool) {
 	}
 	return parsedQuery{}, false
 }
-
-func WithQueryPackPath(p string) func(*Attestor) { return func(a *Attestor) { a.queryPackPath = p } }
-func WithMaxRowsPerQuery(n int) func(*Attestor)  { return func(a *Attestor) { a.maxRowsPerQuery = n } }
 
 // WithExport sets whether the predicate self-exports to a sidecar (true) or
 // embeds in the signed collection (false). Wired to --attestor-steampipe-export.
