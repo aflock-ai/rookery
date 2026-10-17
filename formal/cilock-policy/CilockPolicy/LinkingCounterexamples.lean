@@ -108,7 +108,7 @@ def injected : Envelope :=
     `allowedUntracked` excuses it, and `*` stays inside one path segment.
     -- cite: attestation/policy/step.go:75-82 sha256:556edead02680ff85bcbf7b05ca1fdd18be3f2f29bd7026bf3d3f40c3615b742
     -- cite: attestation/policy/allowed_untracked.go:143-162 sha256:fd50a952b4fd8d99f65804bca12b9c6b4c03b3e360e70b4691a25edfadfc9606
-    -- cite: attestation/policy/policy.go:2681-2683 sha256:93112d8f7b6e5a90b7d93151f030f13f2f75ed13bbc40f22787a289769c61b85
+    -- cite: attestation/policy/policy.go:2754-2756 sha256:93112d8f7b6e5a90b7d93151f030f13f2f75ed13bbc40f22787a289769c61b85
     -/
 def allowPol (g : String) : Policy :=
   basePolicy [srcStep, { buildStep with allowedUntracked := [g] }]

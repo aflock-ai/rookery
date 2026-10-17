@@ -229,7 +229,7 @@ def phaseFrom (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List
   p.steps.map fun s => (s.name, passedFor rego h p o E s ⟨stepsCtx s prev, extCtx s α⟩)
 
 /-! ## Artifact chain (`policy.go`)
-  -- cite: attestation/policy/policy.go:2351-2791 sha256:fb9b018a2fd7fff6593539d670a754937be5b7e33b6a728e00fbf154d97278ae
+  -- cite: attestation/policy/policy.go:2364-2806 sha256:92a4844b22a930bddbe40d32c7862c273ea3613aed768996750b6b10c0983bc8
 -/
 
 /-- Digest size in bytes for recognized algorithms (hashNames, `digestset.go`).
@@ -271,7 +271,11 @@ def compareOk (mats arts : List (String × DigestSet)) : Bool :=
 
 /-- One artifactsFrom edge from downstream `c` to upstream `u`
     (verifyCollectionArtifacts, `policy.go`).
-    -- cite: attestation/policy/policy.go:2578-2685 sha256:d65fbdb53f7349c6755adf6504f172b536360aead7db4b3102821201d5b6fc67
+    Signed read conflicts (material/v0.4, `material_conflicts.go`) are not
+    modelled: a `Collection` here carries none, and on such collections the
+    engine's extra conflict checks (compareEdge, checkConflictsThenRequired)
+    never fire, so this is the conflict-free projection of the edge.
+    -- cite: attestation/policy/policy.go:2649-2758 sha256:4d6ee5e242dd95a1f1824369514d50cf6df3e76e2848fa592bd255d69556abd7
     -/
 def edgeOk (o : Options) (c u : Collection) : Bool :=
   c.leavesOk && u.leavesOk && (!c.materials.isEmpty || c.inlineMaterials) &&

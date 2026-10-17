@@ -108,6 +108,10 @@ const (
 	// supported verify-only via the LegacyDecoder in legacy.go.
 	Type = "https://aflock.ai/attestations/material/v0.3"
 
+	// TypeV04 is decoded, never produced yet: the same body plus signed read
+	// conflicts (docs/design/planned/trace-material-read-conflicts.md, 8.1).
+	TypeV04 = attestation.MaterialTypeV04
+
 	// RunType is unchanged from v0.1: the attestor still records the
 	// state of the working directory before the build step runs.
 	RunType = attestation.MaterialRunType
@@ -172,7 +176,7 @@ func init() {
 	// registered under the canonical "material" name. The verify-only
 	// v0.1 decoder lives in legacy.go and registers separately under
 	// the "material-v0.1" name + .../material/v0.1 predicate URI.
-	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
+	attestation.RegisterAttestationWithTypes(Name, []string{Type, TypeV04}, RunType, func() attestation.Attestor {
 		return New()
 	}, configOptions()...)
 	detection.Register(Name, detectorYAML)
@@ -264,6 +268,16 @@ type Attestor struct {
 	// digests, taken in the material phase (see bind.go, #9946).
 	bindings []binding                       `json:"-"`
 	bound    map[string]cryptoutil.DigestSet `json:"-"`
+
+	// conflicts are the signed read conflicts of a decoded predicate: paths
+	// the step read with several contents, which have no leaf. Validated on
+	// decode; the producer does not set them yet (#13477 step 3).
+	conflicts []attestation.MaterialConflict
+}
+
+// MaterialConflicts implements attestation.MaterialConflicter.
+func (a *Attestor) MaterialConflicts() map[string][]cryptoutil.DigestSet {
+	return attestation.MaterialConflictMap(a.conflicts)
 }
 
 // MaterialLeaf is one (path, file-digest, leaf-hash) triple. The leaf
@@ -611,6 +625,7 @@ func (a *Attestor) MarshalJSON() ([]byte, error) {
 		Manifest:           a.Manifest,
 		Leaves:             leaves,
 		Inventory:          a.Inventory,
+		Conflicts:          a.conflicts,
 	})
 }
 
@@ -634,6 +649,11 @@ type predicate struct {
 	Manifest           *ManifestRef             `json:"manifest,omitempty"`
 	Leaves             *[]MaterialLeaf          `json:"leaves,omitempty"`
 	Inventory          *fileinventory.Reference `json:"inventory,omitempty"`
+
+	// Conflicts is material/v0.4's signed list of paths read with several
+	// contents. Honoured on either type URI: it can only make a verifier
+	// refuse more.
+	Conflicts []attestation.MaterialConflict `json:"conflicts,omitempty"`
 }
 
 // UnmarshalJSON reads the four exported scalar fields. Materials and
@@ -641,6 +661,9 @@ type predicate struct {
 func (a *Attestor) UnmarshalJSON(data []byte) error {
 	aux := predicate{}
 	if err := fileinventory.DecodeParent(data, "material", &aux); err != nil {
+		return err
+	}
+	if err := attestation.ValidateMaterialConflicts(aux.Conflicts); err != nil {
 		return err
 	}
 	// Reset EVERYTHING before installing the new predicate. An Attestor may be
@@ -662,6 +685,7 @@ func (a *Attestor) UnmarshalJSON(data []byte) error {
 	a.ManifestUploaded = aux.ManifestUploaded
 	a.Manifest = aux.Manifest
 	a.Inventory = aux.Inventory
+	a.conflicts = aux.Conflicts
 
 	// Restore inline leaves and rehydrate the materials map so a verifier
 	// loading this attestation from JSON can match artifactsFrom edges by

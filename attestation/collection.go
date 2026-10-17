@@ -194,10 +194,15 @@ func (r *RawAttestation) MarshalJSON() ([]byte, error) { return r.data, nil }
 // The embedded raw marshaler preserves the parent's signed representation.
 type rawInventoryAttestation struct {
 	*RawAttestation
-	root    string
-	size    uint64
-	ref     *fileinventory.Reference
-	entries []fileinventory.Entry
+	root      string
+	size      uint64
+	ref       *fileinventory.Reference
+	entries   []fileinventory.Entry
+	conflicts []MaterialConflict
+}
+
+func (r *rawInventoryAttestation) MaterialConflicts() map[string][]cryptoutil.DigestSet {
+	return MaterialConflictMap(r.conflicts)
 }
 
 func (r *rawInventoryAttestation) InventoryReference() *fileinventory.Reference { return r.ref }
@@ -235,7 +240,7 @@ func withRawInventory(a Attestor) (Attestor, error) {
 	}
 	kind := ""
 	switch ResolveLegacyType(r.Type()) {
-	case "https://aflock.ai/attestations/material/v0.3":
+	case "https://aflock.ai/attestations/material/v0.3", MaterialTypeV04:
 		kind = string(MaterialRunType)
 	case "https://aflock.ai/attestations/product/v0.3":
 		kind = string(ProductRunType)
@@ -262,7 +267,15 @@ func withRawInventory(a Attestor) (Attestor, error) {
 	if err := fileinventory.DecodeParent(r.data, kind, &p); err != nil {
 		return nil, err
 	}
-	return &rawInventoryAttestation{RawAttestation: r, root: p.MerkleRoot, size: p.TreeSize, ref: p.Inventory}, nil
+	var conflicts []MaterialConflict
+	if kind == string(MaterialRunType) {
+		cs, err := decodeMaterialConflicts(r.data)
+		if err != nil {
+			return nil, err
+		}
+		conflicts = cs
+	}
+	return &rawInventoryAttestation{RawAttestation: r, root: p.MerkleRoot, size: p.TreeSize, ref: p.Inventory, conflicts: conflicts}, nil
 }
 
 func NewCollection(name string, attestors []CompletedAttestor) Collection {

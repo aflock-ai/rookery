@@ -2717,7 +2717,9 @@ func verifyCollectionArtifacts(_ context.Context, vo *verifyOptions, step Step, 
 			}
 
 			arts := upstream.Artifacts()
-			if err := compareArtifacts(mats, arts); err != nil {
+			// compareEdge refuses signed read conflicts (material/v0.4)
+			// before compareArtifacts compares the leaves.
+			if err := compareEdge(downstream.MaterialConflicts(), mats, arts); err != nil {
 				collection.Warnings = append(collection.Warnings, fmt.Sprintf("failed to verify artifacts for step %s: %v", step.Name, err))
 				reasons = append(reasons, err.Error())
 				continue
@@ -2752,7 +2754,7 @@ func verifyCollectionArtifacts(_ context.Context, vo *verifyOptions, step Step, 
 	if err := checkAllowedUntracked(step, mats, covered); err != nil {
 		return err
 	}
-	return checkRequiredArtifacts(step, mats, covered)
+	return checkConflictsThenRequired(step, downstream.MaterialConflicts(), mats, covered)
 }
 
 // The empty-collection diagnostic (diagnoseEmptyCollectionResult and its

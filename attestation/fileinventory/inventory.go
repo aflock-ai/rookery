@@ -377,6 +377,12 @@ func Verify(ref *Reference, body []byte, kind, root string, treeSize uint64) ([]
 	return entries, nil
 }
 
+// parentOptionalFields are the keys a compact parent of each kind may carry
+// beside its commitment. A material parent may sign read conflicts: they ride
+// the parent, never the inventory blob, so a verifier that resolves no
+// inventory still sees them (trace-material-read-conflicts.md, 4.4 and 8.2).
+var parentOptionalFields = map[string][]string{"material": {"conflicts"}}
+
 // DecodeParent preserves legacy decoding but makes the new representation closed
 // and unambiguous. dst must be the material or product predicate, not its attestor.
 func DecodeParent(data []byte, kind string, dst any) error {
@@ -391,7 +397,7 @@ func DecodeParent(data []byte, kind string, dst any) error {
 	if !modern {
 		return json.Unmarshal(data, dst)
 	}
-	fields, err := object(data, []string{"merkleRoot", "treeSize", "hashAlgorithm", "construction", "inventory"}, nil)
+	fields, err := object(data, []string{"merkleRoot", "treeSize", "hashAlgorithm", "construction", "inventory"}, parentOptionalFields[kind])
 	if err != nil {
 		return err
 	}

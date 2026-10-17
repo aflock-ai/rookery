@@ -1,0 +1,139 @@
+// Copyright 2026 The Rookery Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package attestation
+
+import (
+	"crypto"
+	"encoding/json"
+	"fmt"
+
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/fileinventory"
+)
+
+// MaterialTypeV04 is the material predicate that may carry signed read
+// conflicts (docs/design/planned/trace-material-read-conflicts.md, section 8).
+// Verifiers decode it; producers still emit material/v0.3.
+const MaterialTypeV04 = "https://aflock.ai/attestations/material/v0.4"
+
+// MaterialConflict is one path a step read with more than one content. It is
+// not a material: the path has no leaf, and every content read is listed.
+type MaterialConflict struct {
+	Path        string   `json:"path"`
+	FileDigests []string `json:"fileDigests"`
+	Source      string   `json:"source,omitempty"`
+}
+
+// MaterialConflicter is implemented by attestations that sign read conflicts.
+type MaterialConflicter interface {
+	MaterialConflicts() map[string][]cryptoutil.DigestSet
+}
+
+// ValidateMaterialConflicts refuses a conflict list no conformant producer
+// writes. Each rule closes a reading that would let a conflict go unseen: an
+// empty path matches nothing, one digest is a material rather than a conflict,
+// a duplicate path collapses two entries into one, and an unsorted or
+// duplicated digest list has more than one signed spelling.
+func ValidateMaterialConflicts(cs []MaterialConflict) error {
+	seen := make(map[string]struct{}, len(cs))
+	total := 0
+	for _, c := range cs {
+		if c.Path == "" {
+			return fmt.Errorf("material conflicts: empty path")
+		}
+		if _, dup := seen[c.Path]; dup {
+			return fmt.Errorf("material conflicts: duplicate path %q", c.Path)
+		}
+		seen[c.Path] = struct{}{}
+		if len(c.FileDigests) < 2 {
+			return fmt.Errorf("material conflicts: %q lists %d digest(s); a conflict needs at least two", c.Path, len(c.FileDigests))
+		}
+		total += len(c.FileDigests)
+		if total > fileinventory.MaxEntries {
+			return fmt.Errorf("material conflicts: more than %d digests", fileinventory.MaxEntries)
+		}
+		for i, d := range c.FileDigests {
+			if !lowerHexSHA256(d) {
+				return fmt.Errorf("material conflicts: %q digest %q is not a lowercase hex sha256", c.Path, d)
+			}
+			if i > 0 && c.FileDigests[i-1] >= d {
+				return fmt.Errorf("material conflicts: %q digests are not strictly sorted", c.Path)
+			}
+		}
+	}
+	return nil
+}
+
+// MaterialConflictMap is the verifier's view of a validated conflict list.
+func MaterialConflictMap(cs []MaterialConflict) map[string][]cryptoutil.DigestSet {
+	if len(cs) == 0 {
+		return nil
+	}
+	out := make(map[string][]cryptoutil.DigestSet, len(cs))
+	for _, c := range cs {
+		ds := make([]cryptoutil.DigestSet, 0, len(c.FileDigests))
+		for _, d := range c.FileDigests {
+			ds = append(ds, cryptoutil.DigestSet{{Hash: crypto.SHA256}: d})
+		}
+		out[c.Path] = ds
+	}
+	return out
+}
+
+// decodeMaterialConflicts reads and validates the optional "conflicts" key of
+// a material parent predicate.
+func decodeMaterialConflicts(data []byte) ([]MaterialConflict, error) {
+	var p struct {
+		Conflicts []MaterialConflict `json:"conflicts"`
+	}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return nil, err
+	}
+	if err := ValidateMaterialConflicts(p.Conflicts); err != nil {
+		return nil, err
+	}
+	return p.Conflicts, nil
+}
+
+func lowerHexSHA256(d string) bool {
+	if len(d) != 64 {
+		return false
+	}
+	for _, c := range d {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// MaterialConflicts aggregates the read conflicts every attestation in the
+// collection signed. A path conflicted in any attestation is conflicted.
+func (c *Collection) MaterialConflicts() map[string][]cryptoutil.DigestSet {
+	var out map[string][]cryptoutil.DigestSet
+	for _, a := range c.Attestations {
+		mc, ok := a.Attestation.(MaterialConflicter)
+		if !ok {
+			continue
+		}
+		for p, ds := range mc.MaterialConflicts() {
+			if out == nil {
+				out = make(map[string][]cryptoutil.DigestSet)
+			}
+			out[p] = append(out[p], ds...)
+		}
+	}
+	return out
+}

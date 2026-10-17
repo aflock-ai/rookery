@@ -222,6 +222,20 @@ func (e ErrMismatchArtifact) Error() string {
 	return fmt.Sprintf("mismatched digests for %v", e.Path)
 }
 
+// ErrConflictingMaterial is returned when a step signed that it read an
+// artifact's path with more than one content (material/v0.4 conflicts). A step
+// that read two contents of an artifact did not consume the artifact, so the
+// edge fails even when one of the contents equals it.
+type ErrConflictingMaterial struct {
+	Path      string
+	Materials []cryptoutil.DigestSet
+	Artifact  cryptoutil.DigestSet
+}
+
+func (e ErrConflictingMaterial) Error() string {
+	return fmt.Sprintf("conflicting materials for %v: the step read it with %d different contents", e.Path, len(e.Materials))
+}
+
 // ErrNoArtifactOverlap is returned when an artifactsFrom comparison finds no
 // path in common between a step's materials and the referenced step's
 // artifacts. Nothing actually flowed between the steps, so the edge would

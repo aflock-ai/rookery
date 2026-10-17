@@ -662,6 +662,13 @@
     {
       "name": "material",
       "predicate_type": "https://aflock.ai/attestations/material/v0.3",
+      "predicate_types": [
+        "https://aflock.ai/attestations/material/v0.3"
+      ],
+      "registered_types": [
+        "https://aflock.ai/attestations/material/v0.3",
+        "https://aflock.ai/attestations/material/v0.4"
+      ],
       "companions": [
         "https://aflock.ai/attestations/file-inventory/v0.1",
         "https://aflock.ai/attestations/material-manifest/v0.1"
