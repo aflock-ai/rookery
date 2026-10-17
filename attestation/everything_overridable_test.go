@@ -327,7 +327,8 @@ func hasOverride(t *testing.T, d defaultDecl) bool {
 			strings.Contains(s, "registry.StringConfigOption(") ||
 			strings.Contains(s, "registry.BoolConfigOption(") ||
 			strings.Contains(s, "registry.IntConfigOption(") ||
-			strings.Contains(s, "registry.StringSliceConfigOption(") {
+			strings.Contains(s, "registry.StringSliceConfigOption(") ||
+			strings.Contains(s, "registry.StringArrayConfigOption(") {
 			return true
 		}
 	}

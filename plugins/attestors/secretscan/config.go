@@ -209,60 +209,46 @@ func baseConfigOptions() []registry.Configurer { //nolint:funlen // one entry pe
 			},
 		),
 
-		// Option: Allowlist regex patterns (can be specified multiple times)
-		registry.StringConfigOption(
+		// Option: Allowlist regex patterns. Verbatim and repeatable, so every repeated
+		// flag is kept and a comma inside a regex does not split it.
+		registry.StringArrayConfigOption(
 			"allowlist-regex",
 			"Regex pattern for content to ignore (can be specified multiple times)",
-			"",
-			func(a attestation.Attestor, regexPattern string) (attestation.Attestor, error) {
-				secretscanAttestor, ok := a.(*Attestor)
-				if !ok {
-					return a, fmt.Errorf("unexpected attestor type: %T is not a secretscan attestor", a)
-				}
-
-				if regexPattern == "" {
-					return secretscanAttestor, nil
-				}
-
-				// Initialize allowList if it doesn't exist
-				if secretscanAttestor.allowList == nil {
-					secretscanAttestor.allowList = &AllowList{
-						Description: "Secretscan allowlist",
-					}
-				}
-
-				// Add regex to allowlist
-				secretscanAttestor.allowList.Regexes = append(secretscanAttestor.allowList.Regexes, regexPattern)
-				return secretscanAttestor, nil
+			nil,
+			func(a attestation.Attestor, patterns []string) (attestation.Attestor, error) {
+				return appendAllowList(a, patterns, func(l *AllowList, v string) { l.Regexes = append(l.Regexes, v) })
 			},
 		),
 
-		// Option: Allowlist stop words (can be specified multiple times)
-		registry.StringConfigOption(
+		// Option: Allowlist stop words, repeatable like allowlist-regex.
+		registry.StringArrayConfigOption(
 			"allowlist-stopword",
 			"Specific string to ignore (can be specified multiple times)",
-			"",
-			func(a attestation.Attestor, stopWord string) (attestation.Attestor, error) {
-				secretscanAttestor, ok := a.(*Attestor)
-				if !ok {
-					return a, fmt.Errorf("unexpected attestor type: %T is not a secretscan attestor", a)
-				}
-
-				if stopWord == "" {
-					return secretscanAttestor, nil
-				}
-
-				// Initialize allowList if it doesn't exist
-				if secretscanAttestor.allowList == nil {
-					secretscanAttestor.allowList = &AllowList{
-						Description: "Secretscan allowlist",
-					}
-				}
-
-				// Add stop word to allowlist
-				secretscanAttestor.allowList.StopWords = append(secretscanAttestor.allowList.StopWords, stopWord)
-				return secretscanAttestor, nil
+			nil,
+			func(a attestation.Attestor, stopWords []string) (attestation.Attestor, error) {
+				return appendAllowList(a, stopWords, func(l *AllowList, v string) { l.StopWords = append(l.StopWords, v) })
 			},
 		),
 	}
+}
+
+// appendAllowList adds each non-empty value to the attestor's allowlist,
+// creating the allowlist on first use.
+func appendAllowList(a attestation.Attestor, values []string, add func(*AllowList, string)) (attestation.Attestor, error) {
+	secretscanAttestor, ok := a.(*Attestor)
+	if !ok {
+		return a, fmt.Errorf("unexpected attestor type: %T is not a secretscan attestor", a)
+	}
+	for _, v := range values {
+		if v == "" {
+			continue
+		}
+		if secretscanAttestor.allowList == nil {
+			secretscanAttestor.allowList = &AllowList{
+				Description: "Secretscan allowlist",
+			}
+		}
+		add(secretscanAttestor.allowList, v)
+	}
+	return secretscanAttestor, nil
 }
