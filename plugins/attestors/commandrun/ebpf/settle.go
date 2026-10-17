@@ -62,6 +62,10 @@ var SettleSleeps atomic.Int64
 // The value is a whole coarse-clock window rather than a bare tick so the
 // margin does not depend on the kernel's CONFIG_HZ (10 ms at HZ=100, 4 ms at
 // HZ=250, 1 ms at HZ=1000; consecutive writes measured ~2 ms apart on 6.8).
+//
+// It is the CEILING. SettleForRead waits the window for the file's own
+// filesystem (settle_window_linux.go): twice the ctime step measured there,
+// never more than this, and exactly this wherever the step cannot be measured.
 const SettleWindow = 50 * time.Millisecond
 
 // settleAttempts bounds the wait. A file being rewritten in a loop never
@@ -78,6 +82,17 @@ const settleAttempts = 6
 // churn (a chmod loop) moves ctime too. What is established is the inability
 // to settle, which is enough to refuse and not enough to describe.
 var ErrWillNotSettle = errors.New("file still being written after settle attempts; its ctime keeps moving, so a read of it cannot be compared against a settled identity")
+
+// EffectiveSettleWindow is the window SettleForRead waits on the file behind f:
+// the ceiling SettleWindow, or less where the file's filesystem was measured.
+// The first call for a filesystem pays for its measurement.
+func EffectiveSettleWindow(f *os.File) (time.Duration, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return settleWindowFor(f, fi), nil
+}
 
 // SettleForRead blocks until the descriptor's ctime is older than
 // SettleWindow and returns the fstat taken at that point. That fstat is the
@@ -99,7 +114,12 @@ func SettleForRead(f *os.File) (os.FileInfo, error) {
 			// caller's bracket cannot be evaluated either.
 			return fi, nil
 		}
-		wait := SettleWindow - at.Sub(ctime)
+		age := at.Sub(ctime)
+		if age >= SettleWindow {
+			return fi, nil // older than the ceiling: no probe, no wait
+		}
+		window := settleWindowFor(f, fi)
+		wait := window - age
 		if wait <= 0 {
 			return fi, nil
 		}
@@ -109,8 +129,8 @@ func SettleForRead(f *os.File) (os.FileInfo, error) {
 		// A ctime in the future (clock skew, granularity) yields a wait
 		// longer than the window; clamp so a skewed stamp cannot stall the
 		// trace for an unbounded time.
-		if wait > SettleWindow {
-			wait = SettleWindow
+		if wait > window {
+			wait = window
 		}
 		SettleSleeps.Add(1)
 		SettleSleptNs.Add(int64(wait))

@@ -294,6 +294,18 @@ func TestDigestBinding_ImmediateRewriteIsRehashed(t *testing.T) {
 // would have dropped every just-written material from the evidence.
 func TestDigestForPath_YoungFileIsWaitedOutNotDropped(t *testing.T) {
 	dir := t.TempDir()
+	// Measure the filesystem's settle window first, on a throwaway file: the
+	// measurement is longer than a short window and would otherwise age the
+	// fixture past the wait this test sets out to observe.
+	prime, err := os.CreateTemp(dir, "prime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, err := ebpf.EffectiveSettleWindow(prime)
+	_ = prime.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(dir, "just-written")
 	content := []byte("written a moment ago\n")
 	if err := os.WriteFile(path, content, 0o755); err != nil {
@@ -323,12 +335,12 @@ func TestDigestForPath_YoungFileIsWaitedOutNotDropped(t *testing.T) {
 	// Assert against the wait that was actually owed. A flat 1 ms would fail
 	// on a fixture that had only 0.5 ms left to run, which is a real outcome
 	// on a loaded machine and not a missing wait.
-	owed := ebpf.SettleWindow - age
+	owed := window - age
 	if owed < 2*time.Millisecond {
 		t.Skipf("skipping the wait assertion: the fixture was %v old when the call began, leaving only %v to wait out (the digest above was still checked)", age, owed)
 	}
 	if elapsed < owed/2 {
-		t.Fatalf("returned in %v for a file %v old; at least %v of the %v window was still owed", elapsed, age, owed, ebpf.SettleWindow)
+		t.Fatalf("returned in %v for a file %v old; at least %v of the %v window was still owed", elapsed, age, owed, window)
 	}
 }
 

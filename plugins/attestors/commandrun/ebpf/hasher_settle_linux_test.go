@@ -43,7 +43,9 @@ func ctimeOf(t *testing.T, fi os.FileInfo) time.Time {
 // return a stat that is younger than that -- however young the file is when
 // it is called.
 func TestSettleForRead_WaitsOutAYoungFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "just-written")
+	dir := t.TempDir()
+	window := primedWindow(t, dir)
+	path := filepath.Join(dir, "just-written")
 	if err := os.WriteFile(path, []byte("brand new bytes\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +62,7 @@ func TestSettleForRead_WaitsOutAYoungFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	age := time.Since(ctimeOf(t, fi))
-	if age >= SettleWindow {
+	if age >= window {
 		t.Skipf("skipping: the fixture aged %v before the test could start, so the wait could not be staged", age)
 	}
 
@@ -69,12 +71,12 @@ func TestSettleForRead_WaitsOutAYoungFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("an undisturbed young file must settle, not fail: %v", err)
 	}
-	if got := time.Since(ctimeOf(t, settled)); got < SettleWindow {
-		t.Fatalf("SettleForRead returned a stat only %v old; a bracket built on it cannot see a write inside the tick (need >= %v)", got, SettleWindow)
+	if got := time.Since(ctimeOf(t, settled)); got < window {
+		t.Fatalf("SettleForRead returned a stat only %v old; a bracket built on it cannot see a write inside the tick (need >= %v, this filesystem's window)", got, window)
 	}
-	owed := SettleWindow - age
+	owed := window - age
 	if elapsed := time.Since(start); owed >= 2*time.Millisecond && elapsed < owed/2 {
-		t.Fatalf("returned in %v for a file %v old; at least %v of the %v window was still owed", elapsed, age, owed, SettleWindow)
+		t.Fatalf("returned in %v for a file %v old; at least %v of the %v window was still owed", elapsed, age, owed, window)
 	}
 }
 
@@ -209,7 +211,9 @@ func TestHashers_YoungFileIsHashedNotDropped(t *testing.T) {
 		}},
 	} {
 		t.Run(producer.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "fresh")
+			dir := t.TempDir()
+			window := primedWindow(t, dir)
+			path := filepath.Join(dir, "fresh")
 			if err := os.WriteFile(path, content, 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -256,12 +260,12 @@ func TestHashers_YoungFileIsHashedNotDropped(t *testing.T) {
 			// Assert against the wait that was actually owed. A flat 1 ms
 			// would fail on a fixture with only 0.5 ms left to run, which is
 			// a real outcome on a loaded machine and not a missing wait.
-			owed := SettleWindow - age
+			owed := window - age
 			if owed < 2*time.Millisecond {
 				t.Skipf("skipping the wait assertion: the fixture was %v old when the call began, leaving only %v to wait out (the digest above was still checked)", age, owed)
 			}
 			if elapsed < owed/2 {
-				t.Fatalf("returned in %v for a file %v old; at least %v of the %v window was still owed", elapsed, age, owed, SettleWindow)
+				t.Fatalf("returned in %v for a file %v old; at least %v of the %v window was still owed", elapsed, age, owed, window)
 			}
 		})
 	}
@@ -289,4 +293,27 @@ func sameDigestSet(got, want cryptoutil.DigestSet) bool {
 		}
 	}
 	return true
+}
+
+// primedWindow measures dir's filesystem once, on a throwaway file, and returns
+// the window SettleForRead will wait there. A test that stages a young file
+// calls it first: the measurement takes longer than a short window, so doing it
+// inside the staged call would age the fixture past what it set out to test.
+func primedWindow(t *testing.T, dir string) time.Duration {
+	t.Helper()
+	probe := filepath.Join(dir, "prime")
+	if err := os.WriteFile(probe, []byte("prime"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	w, err := EffectiveSettleWindow(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(probe)
+	return w
 }
