@@ -895,6 +895,7 @@ func (p Policy) verifySteps(ctx context.Context, vo *verifyOptions, trustBundles
 // so the first round may use it as handed in.
 func (p Policy) verifyStepsFixedPoint(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, externalResults map[string]ExternalResult, firstHop bool) (map[string]StepResult, map[string][]string, error) {
 	var override map[string][]PassedCollection // nil: the first round reads the live results
+	history := rejectionHistory{}              // earlier rounds' reasons, for the converged round's rejections (#13583)
 	maxRounds := len(p.Steps) + 1
 	for round := 1; ; round++ {
 		// Every round starts from empty results, so it must read what a fresh
@@ -910,11 +911,13 @@ func (p Policy) verifyStepsFixedPoint(ctx context.Context, vo *verifyOptions, tr
 		}
 		next, converged := convergedRegoContext(used, results)
 		if converged {
+			history.annotate(results)
 			return results, derived, nil
 		}
 		if round >= maxRounds {
 			return nil, nil, ErrAttestationsFromNotConverged{Rounds: round}
 		}
+		history.record(results)
 		override = next
 	}
 }
