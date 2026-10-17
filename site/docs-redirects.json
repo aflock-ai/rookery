@@ -86,6 +86,7 @@
   "/guides/choose-a-signer": "/docs/cilock/guides/choose-a-signer",
   "/guides/countersign-an-attestation": "/docs/cilock/guides/countersign-an-attestation",
   "/guides/high-assurance-attestation": "/docs/cilock/guides/high-assurance-attestation",
+  "/guides/jenkins-job-identity": "/docs/cilock/guides/jenkins-job-identity",
   "/guides/reach-a-supported-level": "/docs/cilock/guides/reach-a-supported-level",
   "/guides/store-attestations-in-archivista": "/docs/cilock/guides/store-attestations-in-archivista",
   "/guides/verify-a-specific-file": "/docs/cilock/guides/verify-a-specific-file",

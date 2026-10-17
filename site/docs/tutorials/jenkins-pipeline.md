@@ -40,7 +40,7 @@ A build that fails still fails the same way under every option: the developer se
 
 - Two environment variables on the agent: `CILOCK_KEY`, the path to `build-machine.key`, and `CILOCK_EVIDENCE`, a directory receipts are written to.
 
-The examples sign with a local key and no platform (`--offline`), so nothing leaves the agent. To sign keylessly or store receipts centrally instead, see [Choose a signer](/guides/choose-a-signer) and [Store attestations in Archivista](/guides/store-attestations-in-archivista).
+The examples sign with a local key and no platform (`--offline`), so nothing leaves the agent. To sign keylessly or store receipts centrally instead, see [Choose a signer](/guides/choose-a-signer) and [Store attestations in Archivista](/guides/store-attestations-in-archivista). To sign as the job itself on the TestifySec Platform, with no key in Jenkins, see [Sign Jenkins builds as the job](/guides/jenkins-job-identity).
 
 `--trace` records every program the build starts. On a kernel where cilock can load its eBPF programs it traces in the kernel; otherwise it uses ptrace. Either way the receipt says which.
 
