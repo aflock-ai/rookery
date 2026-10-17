@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -198,4 +199,35 @@ func (s *statusWatch) result() (int, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.status, s.ctype, s.seen
+}
+
+// CheckEnvelope applies the §2.2 rule other attach targets share: an in-toto
+// DSSE envelope, signed, whose statement names d. It returns the predicate
+// type.
+func CheckEnvelope(env dsse.Envelope, d name.Digest) (string, error) { return checkEnvelope(env, d) }
+
+// VerdictTime is the order --replace gives a VSA (8c rule 3, 8e): its signed
+// timeVerified, cross-checked against the envelope's RFC 3161 tokens. Other
+// attach targets order by it so every route supersedes the same way.
+type VerdictTime struct{ v verdictTime }
+
+// Supersedes reports whether a VSA at a may remove, or make stale, one at b.
+func (a VerdictTime) Supersedes(b VerdictTime) bool { return a.v.supersedes(b.v) }
+
+// Time is the signed timeVerified.
+func (a VerdictTime) Time() time.Time { return a.v.tv }
+
+// SignedTime reads the VerdictTime of a VSA already attached. One whose time
+// cannot be trusted comes back unorderable, which supersedes nothing, rather
+// than as an error.
+func SignedTime(env dsse.Envelope, predicateType string) (VerdictTime, error) {
+	v, err := signedTime(env, predicateType)
+	return VerdictTime{v}, err
+}
+
+// MineTime is SignedTime for the VSA being attached with --replace, with
+// Attach's refusals: it must be orderable.
+func MineTime(env dsse.Envelope, predicateType string) (VerdictTime, error) {
+	v, err := mineTime(env, predicateType)
+	return VerdictTime{v}, err
 }
