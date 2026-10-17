@@ -70,6 +70,10 @@ type ptraceContext struct {
 	// or not. A tid whose stop the loop consumed and never resumed is
 	// reported no more, so killTracees can only reach it through this set.
 	seen map[int]bool
+	// digestIdentity holds, per record, the identity of the file each
+	// OpenedFiles digest was taken from, so a re-open is re-hashed only
+	// when the file changed (recheckReopen).
+	digestIdentity map[*ProcessInfo]map[string]fileIdentity
 	// threadGroup maps a tid the loop has seen to its thread group (the
 	// process), read from /proc/<tid>/status at the tid's first report.
 	// Records are kept per process: a thread files its activity under its
@@ -103,6 +107,11 @@ type ptraceContext struct {
 	// invisible to a bracket that is not settled. Tests use it to mutate the
 	// world mid-measurement; production leaves it nil.
 	testDuringHashedRead func()
+	// testAfterHashedRead, when set, runs after the hash bracket has closed
+	// and before the digest is returned: the window a write has to land in
+	// to be cached as the digest's identity by a stat taken after the hash.
+	// Production leaves it nil.
+	testAfterHashedRead func()
 
 	// pendingExec holds the program path each thread passed to execve, read
 	// at syscall ENTRY (the only point the argument is in the tracee's
@@ -145,6 +154,11 @@ type ptraceContext struct {
 	// EARLIEST open's digest, as hashing inline did.
 	openSeq       uint64
 	openDigestSeq map[*ProcessInfo]map[string]uint64
+	// openFailed holds, per record and path, the latest open whose hash
+	// produced no digest and is not yet reported: whether it is a second
+	// read (a TOCTOU-suspect) depends on an earlier open's hash, which may
+	// finish after it (finishOpen).
+	openFailed map[*ProcessInfo]map[string]openFailure
 
 	// stats is the tracer thread's profile, nil unless CILOCK_PTRACE_STATS
 	// names a file (tracing_stats_linux.go).
@@ -217,19 +231,21 @@ type ptraceContext struct {
 // attestor produces is ever served from a previous read. It is NOT a claim
 // that every openat is hashed. Both trace backends keep a per-process
 // short-circuit -- a path a process has already recorded is not recorded
-// again (see handleSyscall's SYS_OPENAT arm and recordEBPFOpenat) -- so a
-// second open of the same path by the same process is skipped rather than
-// answered from a memo. That is pre-existing, it is a decision about what to
-// RECORD rather than a cache of what was measured, and it is deliberately
-// not changed here: hashing every repeat open of every path costs far more
-// than the measurement above, and recordEBPFOpenat already keeps the FIRST
-// digest and raises a SyscallEvent when a later read of a path disagrees.
+// again (see recordOpenAt and recordEBPFOpenat) -- so a second open of the
+// same path by the same process is not recorded as a second digest. That is
+// a decision about what to RECORD rather than a cache of what was measured:
+// hashing every repeat open of every path costs far more than the
+// measurement above. Both backends keep the FIRST digest and raise a
+// SyscallEvent when a later read of a path disagrees. Here a repeat open is
+// hashed again whenever the file's identity differs from the one the first
+// digest's bracket validated (recheckReopen), so the identity decides only
+// whether to look again, never what was read (#13339).
 
 // digestOpenFile is digestOpenFileStat with this trace's hash set and its
 // test hook. The measurement itself lives in file_hashing.go, where the program
 // record (program_record.go) uses the same bracket on every platform.
 func (p *ptraceContext) digestOpenFile(f *os.File) (cryptoutil.DigestSet, error) {
-	d, _, err := digestOpenFileStat(f, p.hash, p.testDuringHashedRead)
+	d, _, _, err := p.digestFileWithIdentity(f)
 	return d, err
 }
 
@@ -248,20 +264,46 @@ func (p *ptraceContext) digestOpenFile(f *os.File) (cryptoutil.DigestSet, error)
 // Concurrent access (eBPF path): the hasher pool calls this from multiple
 // worker goroutines. It holds no shared state, so it needs no lock.
 func (p *ptraceContext) digestForPath(path string) (cryptoutil.DigestSet, bool) {
+	d, _, _, err := p.digestWithIdentity(path)
+	return d, err == nil
+}
+
+// digestWithIdentity is digestForPath that also returns the identity of the
+// state the digest was taken from (digestFileWithIdentity). A non-nil err
+// says why no digest was taken (unreadable, not a regular file, changed
+// across the read).
+func (p *ptraceContext) digestWithIdentity(path string) (d cryptoutil.DigestSet, id fileIdentity, idOK bool, err error) {
 	if p.stats != nil {
 		t0 := time.Now()
 		defer func() { p.stats.addHash(time.Since(t0), 0) }()
 	}
 	f, err := openForHashing(path)
 	if err != nil {
-		return nil, false
+		return nil, fileIdentity{}, false, err
 	}
 	defer func() { _ = f.Close() }()
-	d, err := p.digestOpenFile(f)
+	return p.digestFileWithIdentity(f)
+}
+
+// digestFileWithIdentity hashes f and returns, with the digest, the
+// identity of the state it was taken from: the post-read fstat of the
+// hashed descriptor, which the bracket has just compared equal to the
+// pre-read one. A caller that caches an identity for a digest must cache
+// this one. A stat taken after the hash returns describes whatever the file
+// is by then, and a write landing in between would be cached as the
+// identity of bytes it replaced. idOK is false when the stat carries no
+// comparable identity; the digest still stands, but nothing may be cached
+// for it.
+func (p *ptraceContext) digestFileWithIdentity(f *os.File) (d cryptoutil.DigestSet, id fileIdentity, idOK bool, err error) {
+	d, after, err := digestOpenFileStat(f, p.hash, p.testDuringHashedRead)
 	if err != nil {
-		return nil, false
+		return nil, fileIdentity{}, false, err
 	}
-	return d, true
+	if p.testAfterHashedRead != nil {
+		p.testAfterHashedRead()
+	}
+	id, idOK = identityFromInfo(after)
+	return d, id, idOK, nil
 }
 
 // traceModeNamePtrace is the CILOCK_TRACE_MODE value selecting ptrace.
@@ -1041,20 +1083,25 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		recordWriteOnce(procInfo.FileOps, file)
 	}
 	// Per-process short-circuit: if this process has already recorded a
-	// digest for this exact path, skip the hash. `go build`'s compile and link
-	// processes each re-open the same stdlib files dozens of times. A nil entry
-	// (an earlier O_PATH, write-only or unreadable open) is not skipped: a later
-	// open that reads the file must still record what it read.
+	// digest for this exact path, and the file still has the identity it had
+	// then, skip the hash. `go build`'s compile and link processes each
+	// re-open the same stdlib files dozens of times. A nil entry (an earlier
+	// O_PATH, write-only or unreadable open) is not skipped: a later open
+	// that reads the file must still record what it read.
 	prev, seen := procInfo.OpenedFiles[file]
-	if prev != nil {
-		return
-	}
 	if po.flags&unix.O_ACCMODE == unix.O_WRONLY || po.flags&unix.O_PATH != 0 {
 		// The build's own write, or a reference with no read: there is no
-		// content the build read. Recorded as opened, without a digest.
+		// content the build read. Recorded as opened, without a digest; a
+		// digest an earlier read took stands. Such an open is never a second
+		// read to compare with the first: hashing it would call a file the
+		// build read and then rewrote (O_WRONLY|O_TRUNC) a mutation.
 		if !seen {
 			procInfo.OpenedFiles[file] = nil
 		}
+		return
+	}
+	if prev != nil {
+		p.recheckReopen(procInfo, file, fdLink, prev)
 		return
 	}
 	// Pin the descriptor the open returned NOW, on this thread, with the
@@ -1064,7 +1111,7 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	f, err := openForHashing(fdLink)
 	if err != nil {
 		p.openSeq++
-		p.finishOpen(procInfo, file, p.openSeq, nil, false)
+		p.finishOpen(procInfo, file, p.openSeq, openResult{})
 		return
 	}
 	// The tracee is held for all of the hash; whether the tracer thread waits
@@ -1080,11 +1127,13 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		if p.stats != nil {
 			t0 = time.Now()
 		}
-		d, err := p.digestOpenFile(f)
+		var r openResult
+		r.d, r.id, r.idOK, r.err = p.digestFileWithIdentity(f)
+		r.ok = r.err == nil
 		if p.stats != nil {
 			p.stats.addHash(time.Since(t0), 0)
 		}
-		return func() { p.finishOpen(procInfo, file, seq, d, err == nil) }
+		return func() { p.finishOpen(procInfo, file, seq, r) }
 	}
 	if p.tryPark(pid, measure) {
 		return
@@ -1092,27 +1141,61 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	measure()()
 }
 
+// openResult is the outcome of hashing one open: the digest and the
+// identity the bracket validated for it (digestFileWithIdentity). ok is
+// false when no digest was taken; err says why, and is nil when the open
+// could not even be pinned.
+type openResult struct {
+	d    cryptoutil.DigestSet
+	id   fileIdentity
+	idOK bool
+	ok   bool
+	err  error
+}
+
 // finishOpen records the outcome of hashing the open numbered seq. Hashes of
 // the same path by threads of one process may finish in any order; the record
 // keeps the digest of the earliest open, which is what inline hashing recorded
-// (the first successful open's digest stood, later opens were not hashed). A
-// digest from a later open is replaced when an earlier open's arrives, and is
-// kept when the earlier open produced none.
-func (p *ptraceContext) finishOpen(procInfo *ProcessInfo, file string, seq uint64, d cryptoutil.DigestSet, ok bool) {
-	if !ok {
+// (the first successful open's digest stood). A digest from a later open is
+// replaced when an earlier open's arrives, and is kept when the earlier open
+// produced none.
+//
+// Two opens hashed concurrently are the same two reads recheckReopen
+// compares one after the other, so they are judged the same way: digests
+// that disagree are a TOCTOU-mutation event, whichever finished first, and
+// a later open that could not be hashed while an earlier open's digest
+// stands is a TOCTOU-suspect event. Keeping the earliest digest silently
+// would drop the evidence that the second read saw other bytes (#13339).
+func (p *ptraceContext) finishOpen(procInfo *ProcessInfo, file string, seq uint64, r openResult) {
+	prev := procInfo.OpenedFiles[file]
+	prevSeq, known := p.openDigestSeq[procInfo][file]
+	if !r.ok {
 		// Not a regular file, unreadable, or changed across the read: opened,
 		// no digest (digestForPath's contract). Never displaces a digest.
 		if _, seen := procInfo.OpenedFiles[file]; !seen {
 			procInfo.OpenedFiles[file] = nil
 		}
+		if prev != nil && known && prevSeq < seq {
+			p.recordReopenUnhashed(procInfo, file, r.err)
+			return
+		}
+		// No earlier digest yet. One may still arrive from an open hashed
+		// concurrently, and then this failed open was a second read.
+		p.keepFailedOpen(procInfo, file, openFailure{seq: seq, err: r.err})
 		return
 	}
-	if prev := procInfo.OpenedFiles[file]; prev != nil {
-		if prevSeq, known := p.openDigestSeq[procInfo][file]; known && prevSeq < seq {
+	if prev != nil {
+		if !digestSetsEqual(prev, r.d) {
+			p.recordReopenMutation(procInfo, file)
+		}
+		if known && prevSeq < seq {
+			p.reconcileFailedOpen(procInfo, file, prevSeq)
 			return // an earlier open's digest already stands
 		}
 	}
-	procInfo.OpenedFiles[file] = d
+	p.reconcileFailedOpen(procInfo, file, seq)
+	procInfo.OpenedFiles[file] = r.d
+	p.rememberIdentity(procInfo, file, r.id, r.idOK)
 	if p.openDigestSeq == nil {
 		p.openDigestSeq = make(map[*ProcessInfo]map[string]uint64)
 	}
@@ -1120,6 +1203,135 @@ func (p *ptraceContext) finishOpen(procInfo *ProcessInfo, file string, seq uint6
 		p.openDigestSeq[procInfo] = make(map[string]uint64)
 	}
 	p.openDigestSeq[procInfo][file] = seq
+}
+
+// openFailure is an open whose hash produced no digest: its event number
+// and why.
+type openFailure struct {
+	seq uint64
+	err error
+}
+
+// keepFailedOpen remembers the latest failed open of path not yet reported.
+func (p *ptraceContext) keepFailedOpen(procInfo *ProcessInfo, path string, f openFailure) {
+	if p.openFailed == nil {
+		p.openFailed = make(map[*ProcessInfo]map[string]openFailure)
+	}
+	fails := p.openFailed[procInfo]
+	if fails == nil {
+		fails = make(map[string]openFailure)
+		p.openFailed[procInfo] = fails
+	}
+	if was, ok := fails[path]; ok && was.seq > f.seq {
+		return
+	}
+	fails[path] = f
+}
+
+// reconcileFailedOpen reports a remembered failed open of path that came
+// after the open whose digest now stands (stand): it was a second read that
+// could not be hashed, finished before the earlier open's hash did. A
+// failed open before stand is a first read the later one recorded, as
+// sequential hashing has it, and stays remembered in case an even earlier
+// open's digest arrives.
+func (p *ptraceContext) reconcileFailedOpen(procInfo *ProcessInfo, path string, stand uint64) {
+	f, ok := p.openFailed[procInfo][path]
+	if !ok || f.seq < stand {
+		return
+	}
+	delete(p.openFailed[procInfo], path)
+	p.recordReopenUnhashed(procInfo, path, f.err)
+}
+
+// rememberIdentity keeps the identity (device, inode, size, ctime) of the
+// file a process's digest for path was taken from. id must be the identity
+// digestFileWithIdentity validated for that digest, never a fresh stat.
+// Without one (idOK false) any cached identity is dropped, so the next
+// re-open rehashes instead of trusting an identity that belongs to other
+// bytes.
+func (p *ptraceContext) rememberIdentity(procInfo *ProcessInfo, path string, id fileIdentity, idOK bool) {
+	if !idOK {
+		delete(p.digestIdentity[procInfo], path)
+		return
+	}
+	if p.digestIdentity == nil {
+		p.digestIdentity = make(map[*ProcessInfo]map[string]fileIdentity)
+	}
+	ids := p.digestIdentity[procInfo]
+	if ids == nil {
+		ids = make(map[string]fileIdentity)
+		p.digestIdentity[procInfo] = ids
+	}
+	ids[path] = id
+}
+
+// recheckReopen handles a process re-opening a path it already has a digest
+// for. While the file keeps the identity the digest was taken under, the
+// digest stands and nothing is hashed. When it changed (another process
+// rewrote or replaced it between the opens), the file is hashed again, and a
+// different content is recorded as a TOCTOU-mutation event, as the eBPF
+// backend does; the first digest is kept. Skipping the rehash outright left
+// the second content without any trace (#13339).
+//
+// A rehash that yields no digest (the file changed again during the read,
+// went unreadable, or is no longer a regular file) is recorded as a
+// TOCTOU-suspect event, the eBPF backend's name for a read it could not
+// vouch for: the file was not what the digest describes, and what the
+// second open read is unknown. Returning silently there kept the first
+// digest as if nothing had happened.
+//
+// The rehash runs inline, with the tracee held at this stop. It is rare (the
+// identity has to have changed), so it does not take a park slot.
+func (p *ptraceContext) recheckReopen(procInfo *ProcessInfo, path, fdLink string, prev cryptoutil.DigestSet) {
+	id, ok := fdIdentity(fdLink)
+	if was, known := p.digestIdentity[procInfo][path]; ok && known && id == was {
+		return
+	}
+	d, newID, newIDOK, err := p.digestWithIdentity(fdLink)
+	if err != nil {
+		p.recordReopenUnhashed(procInfo, path, err)
+		return
+	}
+	p.rememberIdentity(procInfo, path, newID, newIDOK)
+	if digestSetsEqual(prev, d) {
+		return
+	}
+	p.recordReopenMutation(procInfo, path)
+}
+
+// recordReopenMutation records that a second read of path saw different
+// bytes from the digest the record carries.
+func (p *ptraceContext) recordReopenMutation(procInfo *ProcessInfo, path string) {
+	procInfo.SyscallEvents = append(procInfo.SyscallEvents, SyscallEvent{
+		Syscall:   "openat",
+		Detail:    fmt.Sprintf("TOCTOU-mutation: same path, different digest on second open (path=%s)", path),
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+}
+
+// recordReopenUnhashed records that a second read of path, not proven to
+// be of the bytes the record's digest describes, could not be hashed.
+func (p *ptraceContext) recordReopenUnhashed(procInfo *ProcessInfo, path string, err error) {
+	if err == nil {
+		err = errors.New("descriptor could not be pinned")
+	}
+	procInfo.SyscallEvents = append(procInfo.SyscallEvents, SyscallEvent{
+		Syscall:   "openat",
+		Detail:    fmt.Sprintf("TOCTOU-suspect: re-open of a file not proven unchanged could not be hashed: %v (path=%s)", err, path),
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+}
+
+// fdIdentity is the identity of the file a /proc/<pid>/fd/<n> link refers
+// to; stat follows the link to the open file itself. It is for comparing
+// against a cached identity only: it is taken outside any hash bracket, so
+// it never vouches for a digest and is never what rememberIdentity stores.
+func fdIdentity(fdLink string) (fileIdentity, bool) {
+	st, err := os.Stat(fdLink)
+	if err != nil {
+		return fileIdentity{}, false
+	}
+	return identityFromInfo(st)
 }
 
 // openGrantsWrite reports whether openat flags let the opener change the
