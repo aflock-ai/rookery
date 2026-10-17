@@ -9,7 +9,7 @@ description: "How cilock reports an observed SLSA Build and ALPS ceiling for eve
 
 A ceiling is the highest level this evidence could support. It is not a verified level: a SLSA Build level needs an assessment of the build platform, and an ALPS level needs an independent verifier.
 
-`cilock run` and `cilock verify` print a `standards` block and, under `--json` / `--format json`, a typed `standards` object (schema `cilock.standards-guidance/v1`) with `slsa_build.ceiling`, `alps.ceiling`, `verified_level: null` and an ordered `next_steps[]`. When a coding agent drives cilock, the steps are phrased as imperative actions for the agent.
+`cilock verify` prints a `standards` block. `cilock run` prints it only in the full summary: `--summary full` or `CILOCK_SUMMARY=full`, which is the default outside CI. In CI the default is `short`, one line without the block. Under `--json` / `--format json` both carry a typed `standards` object (schema `cilock.standards-guidance/v1`) whatever the summary mode, with `slsa_build.ceiling`, `alps.ceiling`, `verified_level: null` and an ordered `next_steps[]`. When a coding agent drives cilock, the steps are phrased as imperative actions for the agent.
 
 ## SLSA Build
 
