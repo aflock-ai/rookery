@@ -443,13 +443,17 @@ Plus the **signer flags** (see below) and **attestor-specific flags** prefixed `
 
 ### Signer selection
 
-CI/lock loads signers based on which `--signer-*-*` flags are set. The **default binary** registers two signer providers plus a KMS provider:
+CI/lock loads signers based on which `--signer-*-*` flags are set. The **default binary** registers these signer providers:
 
 - **`file`:** `--signer-file-key-path`, `--signer-file-cert-path`, `--signer-file-intermediate-paths`, `--signer-file-key-passphrase`, `--signer-file-key-passphrase-path`
 - **`fulcio`:** `--signer-fulcio-url`, `--signer-fulcio-oidc-issuer`, `--signer-fulcio-oidc-client-id`, `--signer-fulcio-oidc-redirect-url`, `--signer-fulcio-token`, `--signer-fulcio-token-path`, `--signer-fulcio-token-env` (GitLab id_tokens variable, default `SIGSTORE_ID_TOKEN`), `--signer-fulcio-use-http` (default `true`)
-- **`kms`:** `--signer-kms-ref` (key reference URI, e.g. `awskms://`, `gcpkms://`, `azurekms://`, `hashivault://`), `--signer-kms-hashType` (default `sha256`), `--signer-kms-keyVersion`
+- **`piv`:** the `--signer-piv-*` flags for a YubiKey PIV slot-9c key
 
-Additional providers (`spiffe`, `vault`, and per-cloud KMS broker clients with their extra sub-flags) are **not** compiled into the default release binary; add them via a custom build — see [build a custom CI/lock](../guides/build-a-custom-cilock.md). Run `cilock run --help-advanced` to see the exact signer flags your binary exposes.
+A **rookery-builder binary that links a KMS backend** (`presets/all`, or a custom build importing `plugins/signers/kms/{aws,gcp,azure}` or `plugins/signers/vault-transit`) also registers:
+
+- **`kms`:** `--signer-kms-ref` (key reference URI; the scheme must match a linked backend: `awskms://`, `gcpkms://`, `azurekms://`, `hashivault://`), `--signer-kms-hashType` (default `sha256`), `--signer-kms-keyVersion`, plus each backend's own sub-flags
+
+The default binary links no KMS backend, so it has no `--signer-kms-*` or `--verifier-kms-*` flag and rejects them as unknown. `spiffe` and `vault` are likewise **not** compiled into the default release binary; add them via a custom build — see [build a custom CI/lock](../guides/build-a-custom-cilock.md). Run `cilock run --help-advanced` to see the exact signer flags your binary exposes.
 
 For the full URI conventions, see [signing & identity](../concepts/signing-and-identity.md).
 
@@ -555,7 +559,7 @@ Because v0.3 product/material attestations [inline their Merkle leaves](../attes
 | `--policy-commonname`, `--policy-dns-names`, `--policy-emails`, `--policy-organizations`, `--policy-uris` | (none) | Cert-constraint fields when the policy is signed with x.509. |
 | `--policy-fulcio-oidc-issuer`, `--policy-fulcio-build-trigger`, `--policy-fulcio-build-config-uri`, `--policy-fulcio-runner-environment`, `--policy-fulcio-run-invocation-uri`, `--policy-fulcio-source-repository-{ref,identifier,digest}` | (none) | Fulcio cert-constraint fields pinning a **keyless** policy signer — e.g. `--policy-fulcio-build-config-uri https://github.com/org/repo/.github/workflows/release.yml@*` pins which workflow may sign a trusted policy without pinning the ref; `--policy-fulcio-runner-environment github-hosted`. |
 | `--policy-timestamp-servers <list>` | (none) | Trusted TSA CA cert paths for verifying timestamped policies. |
-| `--verifier-kms-*` | (none) | Same shape as `--signer-kms-*`, used when the policy's public key is referenced by a KMS URI. |
+| `--verifier-kms-*` | (none) | Same shape as `--signer-kms-*`, used when the policy's public key is referenced by a KMS URI. Present only in a rookery-builder binary that links a KMS backend; the default binary has none. |
 | `--offline` | (none) | Same as an empty `--platform-url`: fully offline verify. |
 | `--format <fmt>` | (none) | `text` (default) or `json`, which also emits one machine-readable verdict object on stdout. An unknown value is an error. `-o` is a **deprecated** alias for `--format` on this command only (it prints a notice); on every other command `-o` is an output path. |
 | `--vsa-outfile <path>` | (none) | Write the Verification Summary Attestation to a file. This, not `-o`, is where verify writes a file. Every `--signer-*` provider you pass signs the VSA, so two providers give a countersigned VSA; with none it is written unsigned. Every VSA subject (`-f`, `--directory-path`, each `--subjects` digest) must be a subject or root-verified product of a passed step; a digest the evidence does not produce, or only consumes as a material, fails the verify and no VSA is written. |

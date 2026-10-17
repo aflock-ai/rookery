@@ -104,10 +104,12 @@ func TestVerifyEnvelope_RefusesPolicyModeFlags(t *testing.T) {
 		})
 	})
 	// §3's list, so the enumeration above is visibly a superset of it.
+	// verifier-kms-ref is registered only when a KMS backend is linked
+	// (#13282); this test binary links none, so the enumeration covers it there.
 	for _, name := range []string{"policy", "publickey", "attestations", "bundle", "artifactfile", "directory-path",
 		"subjects", "client", "commit", "vsa-outfile", "vsa-timestamp-servers", "output-bundle", "enable-archivista",
 		"enable-archivist", "policy-commonname", "policy-dns-names", "policy-emails", "policy-organizations",
-		"policy-uris", "policy-fulcio-build-config-uri", "signer-file-key-path", "verifier-kms-ref"} {
+		"policy-uris", "policy-fulcio-build-config-uri", "signer-file-key-path"} {
 		assert.Contains(t, refused, name)
 	}
 

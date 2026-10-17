@@ -24,7 +24,7 @@ type VerifierOptions map[string][]func(signer.VerifierProvider) (signer.Verifier
 
 func (vo *VerifierOptions) AddFlags(cmd *cobra.Command) {
 	verifierRegistrations := signer.VerifierRegistryEntries()
-	*vo = addFlagsFromRegistry("verifier", verifierRegistrations, cmd)
+	*vo = addFlagsFromRegistry("verifier", withoutUnlinkedKMS(verifierRegistrations), cmd)
 }
 
 type KMSVerifierProviderOptions map[string][]func(signer.SignerProvider) (signer.SignerProvider, error)

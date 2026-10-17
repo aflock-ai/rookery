@@ -15,6 +15,7 @@
 package options //nolint:dupl // structurally similar to verifiers.go by design
 
 import (
+	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/aflock-ai/rookery/attestation/signer"
 	"github.com/aflock-ai/rookery/attestation/signer/kms"
 	"github.com/spf13/cobra"
@@ -24,7 +25,28 @@ type SignerOptions map[string][]func(signer.SignerProvider) (signer.SignerProvid
 
 func (so *SignerOptions) AddFlags(cmd *cobra.Command) {
 	signerRegistrations := signer.RegistryEntries()
-	*so = addFlagsFromRegistry("signer", signerRegistrations, cmd)
+	*so = addFlagsFromRegistry("signer", withoutUnlinkedKMS(signerRegistrations), cmd)
+}
+
+// withoutUnlinkedKMS drops the kms entry from a signer or verifier registry
+// when the binary links no KMS backend. The kms provider registers in every
+// build (attestation/signer/kms init), but a ref resolves only through a
+// backend registered with kms.AddProvider, so with none linked every
+// --signer-kms-* / --verifier-kms-* value fails at signing time with "no kms
+// provider found". Without the flags it fails at parse time instead (#13282).
+// Backends register in init(), before cobra builds flags, so this sees the
+// final set.
+func withoutUnlinkedKMS[T any](entries []registry.Entry[T]) []registry.Entry[T] {
+	if len(kms.ProviderOptions()) > 0 {
+		return entries
+	}
+	kept := make([]registry.Entry[T], 0, len(entries))
+	for _, e := range entries {
+		if e.Name != "kms" {
+			kept = append(kept, e)
+		}
+	}
+	return kept
 }
 
 type KMSSignerProviderOptions map[string][]func(signer.SignerProvider) (signer.SignerProvider, error)

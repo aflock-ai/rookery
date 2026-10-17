@@ -53,12 +53,12 @@ The default `cilock` binary blank-imports three signer providers, `file`, `fulci
 | Sigstore Fulcio | `plugins/signers/fulcio` | ✅ default |
 | File (PEM) | `plugins/signers/file` | ✅ default |
 | PIV smart card (YubiKey, slot 9c) | `plugins/signers/piv` | ✅ default |
-| KMS (`--signer-kms-ref`: `awskms://`, `gcpkms://`, `azurekms://`, `hashivault://`) | `plugins/signers/kms/{aws,gcp,azure}` | ⚙️ flag present, provider opt-in |
+| KMS (`--signer-kms-ref`: `awskms://`, `gcpkms://`, `azurekms://`, `hashivault://`) | `plugins/signers/kms/{aws,gcp,azure}`, `vault-transit` | builder opt-in |
 | debug-signer | `plugins/signers/debug-signer` | builder opt-in |
 | SPIFFE/SPIRE | `plugins/signers/spiffe` | builder opt-in |
 | HashiCorp Vault | `plugins/signers/vault`, `vault-transit` | builder opt-in |
 
-The `--signer-kms-ref` **flag** is present in the default binary, but no KMS **provider** is compiled in — passing it errors with `no kms provider found` until you build a variant that imports `plugins/signers/kms/{aws,gcp,azure}`. The other "builder opt-in" signers likewise exist as Go modules in rookery but aren't blank-imported by default. Add the import to `cilock/cmd/cilock/main.go` (or use `rookery-builder --with …`) and rebuild — see [build a custom CI/lock](../guides/build-a-custom-cilock.md).
+The default binary links no KMS backend, so it registers no `--signer-kms-*` or `--verifier-kms-*` flag; passing one is an unknown-flag error. A build that imports `plugins/signers/kms/{aws,gcp,azure}` or `plugins/signers/vault-transit` registers them, and a ref whose scheme that build does not link errors with `no kms provider found`. The other "builder opt-in" signers likewise exist as Go modules in rookery but aren't blank-imported by default. Add the import to `cilock/cmd/cilock/main.go` (or use `rookery-builder --with …`) and rebuild — see [build a custom CI/lock](../guides/build-a-custom-cilock.md).
 
 ## Timestamp authorities
 

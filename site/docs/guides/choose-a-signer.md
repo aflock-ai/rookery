@@ -186,6 +186,8 @@ Pair with policy `certConstraint.uris` containing your SPIFFE ID:
 
 ## KMS specifics
 
+KMS signing needs a rookery-builder binary that links the backend for your key's scheme (`presets/all`, or `--with` the `plugins/signers/kms/{aws,gcp,azure}` or `plugins/signers/vault-transit` module); see [build a custom CI/lock](./build-a-custom-cilock.md). The default `cilock` links none, so it has no `--signer-kms-*` flags and rejects `--signer-kms-ref` as an unknown flag.
+
 KMS signers use a URI-based reference scheme borrowed from Sigstore Cosign. The same URI works as the `--signer-kms-ref` flag and as the `publickeyid` in a policy:
 
 | Provider | URI form |

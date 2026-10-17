@@ -32,7 +32,9 @@ cilock sign -f policy.json -o policy.signed.json \
 
 KMS signers take a URI on `--signer-kms-ref`; the scheme prefix selects the
 provider (`awskms://`, `azurekms://`, `gcpkms://`, `hashivault://`). Optional
-KMS tuning flags: `--signer-kms-hashType` and `--signer-kms-keyVersion`.
+KMS tuning flags: `--signer-kms-hashType` and `--signer-kms-keyVersion`. These
+flags exist only in a build that links a KMS backend (see below); the default
+`cilock` links none and rejects them as unknown flags.
 
 ## Default (shipped in `cilock`)
 
