@@ -64,10 +64,16 @@ The cleanest defense against the trivy-action compromise isn't to "pin trivy-act
 - name: Build image to scan
   run: docker build -t example-api:test .
 
-- name: Install Trivy CLI
+- name: Install Trivy CLI (pinned release, checksum verified)
+  env:
+    TRIVY_VERSION: 0.76.0
+    TRIVY_SHA256: e24b1c51293c1b15e4ba8d45bbc7891ba053f90278ec2698f3562c993e145fe7
   run: |
-    curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
-      | sh -s -- -b /usr/local/bin
+    curl -sSfLO "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+    echo "${TRIVY_SHA256}  trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | sha256sum -c -
+    mkdir -p "$RUNNER_TEMP/bin"
+    tar -xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" -C "$RUNNER_TEMP/bin" trivy
+    echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
 - name: Trivy scan wrapped with cilock
   run: |
@@ -77,6 +83,8 @@ The cleanest defense against the trivy-action compromise isn't to "pin trivy-act
       -- trivy image --format sarif --output trivy-results.sarif \
            --severity CRITICAL,HIGH example-api:test
 ```
+
+The install step pins a released Trivy version and refuses the tarball unless its SHA-256 matches the digest written in the workflow, so a moved tag or a replaced release asset fails the job instead of running. Do not fetch the digest from the same release at run time: whoever can replace the asset can replace the checksums file. When you bump `TRIVY_VERSION`, take the new digest from that release's `trivy_<version>_checksums.txt` and check it against the asset you download.
 
 To sign in the public Sigstore trust domain instead, add `--offline` (no platform Fulcio, TSA or upload) together with `--signer-fulcio-url https://fulcio.sigstore.dev --signer-fulcio-use-http=false --timestamp-servers https://timestamp.sigstore.dev/api/v1/timestamp`, and verify against the public Sigstore roots. On GitHub Actions CI/lock still fetches the job's token for that Fulcio itself.
 
