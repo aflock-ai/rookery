@@ -2,7 +2,7 @@ schema_version: "0.1"
 attestor: maven
 description: "maven attestation of a REAL Maven project scaffolded by `mvn archetype:generate` (maven-archetype-quickstart 1.4) — RECORDED FROM A REAL `mvn -q -B validate` run under cilock. The maven attestor is PREMATERIAL: it parses pom.xml directly from the working dir (os.Open(\"pom.xml\")), so it does NOT consume the mvn command's output — it captures the pom.xml that the recorded `mvn validate` run validated. Proves BOTH the project: subject (POM coordinates) and a dependency: subject (the junit test dependency the archetype declared)."
 setup:
-  mode: workdir          # PreMaterial attestor that opens pom.xml relative to "." (the process CWD).
+  mode: workdir          # PreMaterial attestor that opens pom.xml relative to the working dir (--workingdir).
   input: pom.xml         # the archetype-generated pom.xml; testkit materializes it into the workdir and chdirs in
   # No mime_type: workdir mode materializes a file tree and chdirs — it does not
   # inject a Product, so dispatch is by os.Open("pom.xml"), not by MIME.

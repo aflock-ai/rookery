@@ -238,7 +238,7 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 			continue
 		}
 
-		newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(path, ctx.Hashes())
+		newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(ctx.ResolvePath(path), ctx.Hashes())
 		if newDigestSet == nil || err != nil {
 			log.Debugf("(attestation/asff) error calculating digest set from file %s: %v", path, err)
 			continue
@@ -248,7 +248,7 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 			continue
 		}
 
-		f, err := os.Open(path) //nolint:gosec // G304: path from attestation context products
+		f, err := os.Open(ctx.ResolvePath(path)) //nolint:gosec // G304: path from attestation context products
 		if err != nil {
 			log.Debugf("(attestation/asff) error opening file %s: %v", path, err)
 			continue

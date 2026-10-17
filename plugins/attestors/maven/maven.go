@@ -53,7 +53,7 @@ func init() {
 	},
 		registry.StringConfigOption(
 			"pom-path",
-			fmt.Sprintf("The path to the Project Object Model (POM) XML file used for task being attested (default \"%s\").", defaultPomPath),
+			fmt.Sprintf("The path to the Project Object Model (POM) XML file used for task being attested, relative to the working directory (default \"%s\").", defaultPomPath),
 			defaultPomPath,
 			func(a attestation.Attestor, pomPath string) (attestation.Attestor, error) {
 				mavAttestor, ok := a.(*Attestor)
@@ -124,7 +124,7 @@ func (a *Attestor) Schema() *jsonschema.Schema {
 }
 
 func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
-	pomFile, err := os.Open(a.pomPath)
+	pomFile, err := os.Open(ctx.ResolvePath(a.pomPath))
 	if err != nil {
 		return err
 	}

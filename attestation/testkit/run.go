@@ -48,6 +48,7 @@ type runConfig struct {
 	attestor   attestation.Attestor // pre-configured instance (overrides GetAttestor by name)
 	mime       string               // override product mime
 	commandRun CommandRunBuilder    // builds the fixture's command-run (setup.command_run)
+	cwdApart   bool                 // process cwd is an empty dir, never the working dir
 }
 
 // CommandRunBuilder returns the command-run attestor a product-mode replay
@@ -81,6 +82,26 @@ func WithProductMime(m string) RunOption {
 // fixture that does not declare setup.command_run.
 func WithCommandRun(b CommandRunBuilder) RunOption {
 	return func(c *runConfig) { c.commandRun = b }
+}
+
+// WithProcessCwdApart runs the replay with the process cwd set to an empty
+// directory instead of the materialized working directory. `cilock run -d
+// <dir>` never chdirs into <dir>, so an attestor that opens a relative input
+// against the process cwd reads the wrong tree or nothing; the default replay
+// chdirs into the working dir and hides that (#13101).
+func WithProcessCwdApart() RunOption {
+	return func(c *runConfig) { c.cwdApart = true }
+}
+
+// enterWorkdir makes wd the process cwd, or, under WithProcessCwdApart, an
+// empty temp dir that is not wd.
+func enterWorkdir(t *testing.T, cfg *runConfig, wd string) {
+	t.Helper()
+	if cfg.cwdApart {
+		t.Chdir(t.TempDir())
+		return
+	}
+	t.Chdir(wd)
 }
 
 // isolateCloudIdentity keeps a replay off the cloud metadata services and off
@@ -180,7 +201,7 @@ func RunAttestorWithFixture(t *testing.T, fx *Fixture, opts ...RunOption) *Resul
 
 	switch fx.Mode {
 	case ModeProduct:
-		producer, dir := materializeProduct(t, fx, cfg.mime, hashes)
+		producer, dir := materializeProduct(t, fx, cfg, hashes)
 		ctxAttestors := []attestation.Attestor{producer, target}
 		if cr := commandRunFor(t, fx, cfg); cr != nil {
 			// Execute run type, so RunAttestors completes it before the
@@ -189,12 +210,10 @@ func RunAttestorWithFixture(t *testing.T, fx *Fixture, opts ...RunOption) *Resul
 			ctxAttestors = append(ctxAttestors, cr)
 		}
 		// WorkingDir=dir + a RELATIVE product path + t.Chdir(dir) (in
-		// materializeProduct) make the product resolve for BOTH path
-		// conventions: attestors that filepath.Join(WorkingDir, path) it
-		// (trivy, sarif, govulncheck) and those that open it as-is relative to
-		// the process CWD (prowler, steampipe). This mirrors a real cilock run,
-		// where WorkingDir == process CWD == the run dir and products are
-		// relative paths.
+		// materializeProduct) mirror a plain cilock run, where WorkingDir ==
+		// process CWD. WithProcessCwdApart mirrors `cilock run -d <dir>`,
+		// where they differ and only a ctx.WorkingDir()-joined read finds
+		// the product.
 		ctx, err := attestation.NewContext(fx.Attestor, ctxAttestors,
 			attestation.WithHashes(hashes), attestation.WithWorkingDir(dir))
 		if err != nil {
@@ -212,7 +231,7 @@ func RunAttestorWithFixture(t *testing.T, fx *Fixture, opts ...RunOption) *Resul
 			// Many prematerial attestors search "." (the process CWD), not
 			// ctx.WorkingDir(); chdir so the materialized tree is what they see,
 			// mirroring a real cilock run where CWD == working dir.
-			t.Chdir(wd)
+			enterWorkdir(t, cfg, wd)
 			opts = append(opts, attestation.WithWorkingDir(wd))
 		}
 		ctx, err := attestation.NewContext(fx.Attestor, []attestation.Attestor{target}, opts...)
@@ -226,7 +245,7 @@ func RunAttestorWithFixture(t *testing.T, fx *Fixture, opts ...RunOption) *Resul
 		if wd != "" {
 			// Same as ModeEnv: chdir so "."-searching attestors (lockfiles, git)
 			// see the materialized tree, mirroring a real cilock run.
-			t.Chdir(wd)
+			enterWorkdir(t, cfg, wd)
 		}
 		ctx, err := attestation.NewContext(fx.Attestor, []attestation.Attestor{target},
 			attestation.WithHashes(hashes), attestation.WithWorkingDir(wd))
@@ -352,7 +371,7 @@ func runAndCollect(ctx *attestation.AttestationContext, target attestation.Attes
 // WorkingDir. t.Chdir auto-restores the CWD at test end and fails if the test
 // is parallel (so product-mode fixtures must not call t.Parallel). The product
 // must exist on disk because post-product attestors re-digest its path.
-func materializeProduct(t *testing.T, fx *Fixture, mime string, hashes []cryptoutil.DigestValue) (*fakeProducer, string) {
+func materializeProduct(t *testing.T, fx *Fixture, cfg *runConfig, hashes []cryptoutil.DigestValue) (*fakeProducer, string) {
 	t.Helper()
 	if fx.InputPath == "" {
 		t.Fatalf("testkit: product mode requires setup.input (fixture %q)", fx.Name)
@@ -366,12 +385,12 @@ func materializeProduct(t *testing.T, fx *Fixture, mime string, hashes []cryptou
 	if err := os.WriteFile(filepath.Join(dir, base), raw, 0o600); err != nil {
 		t.Fatalf("testkit: materialize input: %v", err)
 	}
-	t.Chdir(dir)
-	ds, err := cryptoutil.CalculateDigestSetFromFile(base, hashes)
+	ds, err := cryptoutil.CalculateDigestSetFromFile(filepath.Join(dir, base), hashes)
 	if err != nil {
 		t.Fatalf("testkit: digest input: %v", err)
 	}
-	return &fakeProducer{path: base, mime: mime, digest: ds}, dir
+	enterWorkdir(t, cfg, dir)
+	return &fakeProducer{path: base, mime: cfg.mime, digest: ds}, dir
 }
 
 // materializeWorkdir copies the fixture's workdir files (or its single input)

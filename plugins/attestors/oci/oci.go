@@ -467,7 +467,7 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 			continue
 		}
 
-		newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(path, hashes)
+		newDigestSet, err := cryptoutil.CalculateDigestSetFromFile(ctx.ResolvePath(path), hashes)
 		if newDigestSet == nil || err != nil {
 			log.Debugf("(attestation/oci) error calculating digest set from file %s: %v", path, err)
 			if err == nil {
@@ -490,7 +490,7 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 		a.TarDigest = product.Digest
 		a.tarSHA256 = newDigestSet[sha256Key]
 
-		a.tarFilePath = path
+		a.tarFilePath = ctx.ResolvePath(path)
 		return nil
 	}
 	if candidateErr != nil {
