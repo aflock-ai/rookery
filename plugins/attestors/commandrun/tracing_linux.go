@@ -720,6 +720,12 @@ func (p *ptraceContext) handleExecEvent(pid int) {
 	program := p.pendingExec[caller]
 	delete(p.pendingExec, caller)
 	delete(p.pendingExec, pid)
+	if caller != pid {
+		// A non-leader thread exec'd: the kernel moved it to the leader's
+		// id, and its old tid is gone with no exit report. Forget it, so a
+		// later task that reuses the id is not filed under this process.
+		p.markReaped(caller)
+	}
 	p.recordExec(pid, program)
 }
 

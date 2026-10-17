@@ -255,6 +255,11 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// Per-(pid, fd) → path map so write/security/close events can resolve
 	// fd → path even when the process exits before dispatch. A reopen of
 	// the same key overwrites the prior entry.
+	//
+	// Keyed by the TASK id, never the tgid, although records are filed by
+	// tgid: threads of one process need not share an fd table (a thread
+	// that calls unshare(CLONE_FILES) keeps its tgid), so a tgid key would
+	// let one thread's fd 3 name another thread's file (#13338 review).
 	type pidFdKey struct {
 		PID uint32
 		FD  int32
@@ -967,7 +972,7 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 	}
 
 	// Populate Comm if we haven't yet seen this pid via execve handler.
-	if procInfo.Comm == "" {
+	if procInfo.Comm == "" && isGroupLeader(ev.PID, ev.TGID) {
 		procInfo.Comm = ev.Comm
 	}
 	if procInfo.ParentPID == 0 {
@@ -989,7 +994,7 @@ func recordEBPFOpenatNoHash(pctx *ptraceContext, ev *ebpf.OpenatEvent) {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
-	if procInfo.Comm == "" {
+	if procInfo.Comm == "" && isGroupLeader(ev.PID, ev.TGID) {
 		procInfo.Comm = ev.Comm
 	}
 	if procInfo.ParentPID == 0 {
@@ -1069,7 +1074,7 @@ func recordEBPFExecve(pctx *ptraceContext, ev *ebpf.ExecveEvent) {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 
-	procInfo := pctx.recordForExec(int(ev.PID))
+	procInfo := pctx.recordForExec(processOf(ev.PID, ev.TGID))
 	procInfo.ParentPID = int(ev.PPID)
 	if ev.Comm != "" {
 		procInfo.Comm = ev.Comm
@@ -1167,6 +1172,14 @@ func processOf(pid, tgid uint32) int {
 	return int(pid)
 }
 
+// isGroupLeader reports whether the event came from the process's main
+// thread. Only its comm names the process: a JVM's threads carry their own
+// ("C2 CompilerThre"), and the first event to reach a record must not name
+// the process after one of them (#13338).
+func isGroupLeader(pid, tgid uint32) bool {
+	return tgid == 0 || pid == tgid
+}
+
 // recordEBPFFileOp handles EVT_UNLINKAT, EVT_RENAMEAT, EVT_FCHMODAT.
 // Mirrors the ptrace handlers in tracing_linux.go.
 func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
@@ -1174,7 +1187,7 @@ func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 	defer pctx.mu.Unlock()
 
 	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
-	if procInfo.Comm == "" {
+	if procInfo.Comm == "" && isGroupLeader(ev.PID, ev.TGID) {
 		procInfo.Comm = ev.Comm
 	}
 	if procInfo.FileOps == nil {
@@ -1276,7 +1289,7 @@ func recordEBPFSecurity(pctx *ptraceContext, ev *ebpf.SecurityEvent, paths fdRes
 	defer pctx.mu.Unlock()
 
 	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
-	if procInfo.Comm == "" {
+	if procInfo.Comm == "" && isGroupLeader(ev.PID, ev.TGID) {
 		procInfo.Comm = ev.Comm
 	}
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
@@ -1503,7 +1516,7 @@ func recordEBPFWrite(pctx *ptraceContext, ev *ebpf.WriteEvent, preResolvedPath s
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
-	if procInfo.Comm == "" {
+	if procInfo.Comm == "" && isGroupLeader(ev.PID, ev.TGID) {
 		procInfo.Comm = ev.Comm
 	}
 	if procInfo.FileOps == nil {
@@ -1533,7 +1546,7 @@ func recordEBPFNet(pctx *ptraceContext, ev *ebpf.NetEvent) {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
-	if procInfo.Comm == "" {
+	if procInfo.Comm == "" && isGroupLeader(ev.PID, ev.TGID) {
 		procInfo.Comm = ev.Comm
 	}
 	if procInfo.Network == nil {
