@@ -27,3 +27,11 @@ func SetExitCodeForTesting(rc *CommandRun, code int) {
 	}
 	rc.ExitCode = code
 }
+
+// FinishTraceForTesting runs the end-of-Attest decision that moves a large
+// trace to a companion, over a CommandRun a test has filled in by hand.
+//
+// Production code never calls this: Attest does, once the trace is complete.
+func FinishTraceForTesting(rc *CommandRun) error {
+	return rc.splitTraceIfLarge()
+}

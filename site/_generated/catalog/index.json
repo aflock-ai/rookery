@@ -1,6 +1,6 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 156,
+  "count": 157,
   "withDoc": 65,
   "emittedBy": {
     "sbom": [
@@ -546,6 +546,17 @@
       "description": "(no detector.yaml; user-driven or always-on)",
       "emitsFormats": [],
       "predicateType": "https://aflock.ai/attestations/command-run/v0.1",
+      "runType": "execute",
+      "hasDoc": false
+    },
+    {
+      "name": "command-run-v0.3",
+      "source": "attestor-backed",
+      "categories": [],
+      "primaryCategory": null,
+      "description": "(no detector.yaml; user-driven or always-on)",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/command-run/v0.3",
       "runType": "execute",
       "hasDoc": false
     },

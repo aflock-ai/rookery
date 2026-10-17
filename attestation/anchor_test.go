@@ -121,7 +121,7 @@ func TestAnchorClosedListsGolden(t *testing.T) {
 		"manifestdigest:", "tardigest:", "name:", "version:", "trivy:", "tree:", "remote:", "refnameshort:",
 		"authoremail:", "committeremail:", "reponame:", "repourl:", "repo:", "pr:", "reviewer:", "actionref:",
 		"sender:", "event:", "layerdiffid", "materialdigest:", "materialuri:", "runimagedigest:", "artifact:",
-		"policy:", "inventory:", "imagemanifest:",
+		"policy:", "inventory:", "imagemanifest:", "command-run-trace",
 	}, AnchorPrefixDenylist())
 
 	seeds := SeedDenylist()
@@ -988,7 +988,7 @@ var subjectKeyClasses = map[string]struct {
 	"aws-codebuild":    {"aws-codebuild", map[string]string{"codebuild-build-id:": "vouches", "codebuild-project:": "vouches", "codebuild-source-version:": "vouches"}},
 	"aws-iid":          {"aws", map[string]string{"instanceid:": "vouches", "accountid:": "vouches", "imageid:": "vouches", "privateip:": "vouches"}},
 	"buildpacks":       {"buildpacks", map[string]string{"imagedigest:": "vouches", "imagereference:": "vouches", "runimagedigest:": "input"}},
-	"commandrun":       {"command-run", map[string]string{"file:": "input"}},
+	"commandrun":       {"command-run", map[string]string{"file:": "input", "command-run-trace": "lookup"}},
 	"docker":           {"docker", map[string]string{"imagedigest:": "vouches", "imagereference:": "vouches", "materialdigest:": "input", "materialuri:": "input"}},
 	"docker-bench":     {"docker-bench", map[string]string{"benchmark:": "vouches", "container:": "vouches"}},
 	"falco":            {"falco", map[string]string{"falco-events:": "vouches", "cluster:": "vouches", "rule:": "vouches", "report_file:": "vouches"}},

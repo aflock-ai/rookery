@@ -110,7 +110,7 @@ def anchorHits (seeds : List String) (c : Collection) : List String :=
 def anchored (seeds : List String) (c : Collection) : Bool := !(anchorHits seeds c).isEmpty
 
 /-! ## Commit binding (`commit_binding.go`)
-  -- cite: attestation/policy/commit_binding.go:117-160 sha256:f83e54b22c5558f44222f7dcdab4db92789ce94dae8bb240a478114bb9ce1eaf
+  -- cite: attestation/policy/commit_binding.go:117-161 sha256:759990ff6b7c845a5f64d9a74b44db17cd004635a671c3b0e59f7c358a2011b2
 -/
 
 def gitType : String := "https://aflock.ai/attestations/git/v0.1"
@@ -125,7 +125,7 @@ def commitOk (o : Options) (c : Collection) : Bool :=
   | some k => !(gitHashes c).isEmpty && (gitHashes c).all fun h => lower h == lower k
 
 /-! ## Rego context and the gate (`step.go`)
-  -- cite: attestation/policy/step.go:639-1169 sha256:63bb42c58057a707a5e7f5f37a1b9884c948b1cef9f6f86d52590416161633df
+  -- cite: attestation/policy/step.go:671-1219 sha256:b47bc7c5d6b6a9d3cba16edad439e75dbceced965d9be7bda28597ee45aad7e7
 -/
 
 /-- What Rego sees besides the attestor: input.steps (dependency name ->

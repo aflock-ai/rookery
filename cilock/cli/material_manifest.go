@@ -29,6 +29,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/log"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	inclusionproof "github.com/aflock-ai/rookery/plugins/attestors/inclusion-proof"
 	"github.com/aflock-ai/rookery/plugins/attestors/material"
 )
@@ -188,6 +189,15 @@ func manifestPredicateFromEnvelope(env dsse.Envelope) (body []byte, digest strin
 		sum := sha256.Sum256(stmt.Predicate)
 		return stmt.Predicate, hex.EncodeToString(sum[:]), true
 	}
+	if stmt.PredicateType == commandrun.TraceCompanionType {
+		// A command-run trace companion: the digest is over the predicate bytes
+		// exactly as signed (the skeleton names that digest), so no re-compacting.
+		if len(stmt.Predicate) > commandrun.MaxTraceCompanionBytes {
+			return nil, "", false
+		}
+		sum := sha256.Sum256(stmt.Predicate)
+		return stmt.Predicate, hex.EncodeToString(sum[:]), true
+	}
 	if stmt.PredicateType != material.ManifestType {
 		return nil, "", false
 	}
@@ -220,7 +230,7 @@ func sidecarManifests(sidecars []sidecarSummary) (manifestIndex, []sidecarReject
 	ix := manifestIndex{}
 	var unread []sidecarReject
 	for _, s := range sidecars {
-		if s.predicateType != material.ManifestType && s.predicateType != fileinventory.Type {
+		if s.predicateType != material.ManifestType && s.predicateType != fileinventory.Type && s.predicateType != commandrun.TraceCompanionType {
 			continue
 		}
 		body, digest, ok := manifestPredicateFromEnvelope(s.env)

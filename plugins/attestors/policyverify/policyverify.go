@@ -15,7 +15,11 @@
 package policyverify
 
 import (
+	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"time"
@@ -23,6 +27,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/policy"
 	"github.com/aflock-ai/rookery/attestation/policysig"
@@ -68,6 +73,7 @@ type Attestor struct {
 	commitBinding      string
 	materialManifests  map[string][]byte
 	inventoryLookup    func(string) ([]byte, bool)
+	traceLookup        func(string) ([]byte, bool)
 	kmsProviderOptions map[string][]func(signer.SignerProvider) (signer.SignerProvider, error)
 }
 
@@ -183,6 +189,117 @@ func (a *Attestor) SetMaterialManifests(manifests map[string][]byte) {
 
 func (a *Attestor) SetInventoryLookup(lookup func(string) ([]byte, bool)) {
 	a.inventoryLookup = lookup
+}
+
+// SetTraceLookup supplies the resolver for command-run trace companions
+// (docs/design/command-run-trace-sidecar.md): given the sha256 a signed
+// command-run/v0.3 skeleton names in _meta.trace, it returns the companion's
+// predicate bytes. When unset, Attest resolves them through the collection
+// source, as it does for file inventories.
+func (a *Attestor) SetTraceLookup(lookup func(string) ([]byte, bool)) {
+	a.traceLookup = lookup
+}
+
+// traceCompanionType and traceSubjectName identify a command-run trace
+// companion envelope: its predicate is the full command-run v0.2 body, and its
+// one subject is the sha256 of that predicate.
+const (
+	traceCompanionType = "https://aflock.ai/attestations/command-run-trace/v0.1"
+	traceSubjectName   = "command-run-trace"
+
+	traceMaxPredicateSz = 200 << 20 // the platform's envelope cap (envelopecap.MaxBytes)
+)
+
+// traceRetainedBytes bounds the companions one verification's lookup caches.
+// It limits retention only: a companion past it is still fetched, verified and
+// returned, uncached, so the order digests are asked in cannot refuse evidence.
+// A variable so a test can reach the bound without allocating it.
+var traceRetainedBytes = 512 << 20
+
+func validTraceDigest(d string) bool {
+	if len(d) != 64 {
+		return false
+	}
+	for _, c := range d {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// traceFromCandidate returns the companion predicate bytes a candidate carries
+// for digest, in the form the producer hashed (json.Marshal of the raw
+// predicate: compact, HTML characters escaped), or false. It grants no signer
+// authority; the engine still binds the bytes to the signed skeleton.
+func traceFromCandidate(c source.StatementEnvelope, digest string) ([]byte, bool) {
+	env := c.Envelope
+	if env.PayloadType != intoto.PayloadType || len(env.Payload) == 0 || len(env.Payload) > traceMaxPredicateSz+(1<<20) {
+		return nil, false
+	}
+	var stmt intoto.Statement
+	if err := json.Unmarshal(env.Payload, &stmt); err != nil || stmt.PredicateType != traceCompanionType || len(stmt.Predicate) == 0 {
+		return nil, false
+	}
+	named := false
+	for _, sub := range stmt.Subject {
+		if sub.Name == traceSubjectName && sub.Digest["sha256"] == digest {
+			named = true
+		}
+	}
+	if !named {
+		return nil, false
+	}
+	bound, err := json.Marshal(stmt.Predicate)
+	if err != nil {
+		return nil, false
+	}
+	sum := sha256.Sum256(bound)
+	if hex.EncodeToString(sum[:]) != digest {
+		return nil, false
+	}
+	return bound, true
+}
+
+// sourceTraceLookup resolves a trace companion through the caller's evidence
+// source. Whatever the source returns is untrusted: a body is released only
+// when it hashes to the digest asked for and its statement names that digest
+// as the command-run-trace subject. Every returned candidate is inspected: a
+// cap on inspection is one an uploader can fill with decoys under the digest.
+func sourceTraceLookup(ctx context.Context, src source.Sourcer) func(string) ([]byte, bool) {
+	cache := map[string][]byte{}
+	missed := map[string]struct{}{}
+	retained := 0
+	return func(digest string) ([]byte, bool) {
+		if body, ok := cache[digest]; ok {
+			return body, true
+		}
+		if _, ok := missed[digest]; ok {
+			return nil, false
+		}
+		if src == nil || !validTraceDigest(digest) {
+			return nil, false
+		}
+		candidates, err := src.SearchByPredicateType(ctx, []string{traceCompanionType}, []string{digest})
+		if err != nil {
+			log.Debugf("trace companion lookup %s: %v", digest, err)
+			return nil, false
+		}
+		for _, c := range candidates {
+			body, ok := traceFromCandidate(c, digest)
+			if !ok {
+				continue
+			}
+			if len(body) <= traceRetainedBytes-retained {
+				cache[digest] = body
+				retained += len(body)
+			}
+			return body, true
+		}
+		missed[digest] = struct{}{}
+		log.Debugf("trace companion lookup %s: no exact match among %d candidates", digest, len(candidates))
+		return nil, false
+	}
 }
 
 // PolicyVerifyResult interface methods
@@ -314,6 +431,10 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 	if lookup == nil {
 		lookup = source.InventoryLookup(ctx.Context(), a.collectionSource)
 	}
+	traceLookup := a.traceLookup
+	if traceLookup == nil {
+		traceLookup = sourceTraceLookup(ctx.Context(), a.collectionSource)
+	}
 	seeds, err := a.seedDigestStrings()
 	if err != nil {
 		return err
@@ -321,6 +442,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 	verifyOpts := []policy.VerifyOption{
 		policy.WithSubjectDigests(seeds),
 		policy.WithInventoryLookup(lookup),
+		policy.WithTraceLookup(traceLookup),
 	}
 	verifyOpts = append(verifyOpts, a.optionalVerifyOpts()...)
 	verifyOpts = append(verifyOpts,

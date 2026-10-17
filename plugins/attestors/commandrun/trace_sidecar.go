@@ -1,0 +1,369 @@
+// Copyright 2026 The Rookery Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package commandrun
+
+import (
+	"crypto"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"regexp"
+
+	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/registry"
+	"github.com/invopop/jsonschema"
+)
+
+// A large trace moves to a companion (docs/design/planned/command-run-trace-sidecar.md).
+//
+// A busybox `make -j8` under the ptrace backend signs an 18 MB command-run
+// predicate, 13.99 MB of it per-process open lists, and cilock refuses to sign
+// a statement over 4 MiB. Above TraceSplitThreshold the producer signs a small
+// SKELETON under command-run/v0.3 in the collection and the whole v0.2 document
+// as a COMPANION envelope, bound to the skeleton by the sha256 of its bytes.
+// A verifier loads the companion, checks the digest, and gives Rego the v0.2
+// document it would have read inline.
+//
+// It is a new type URI, not an additive field of v0.2, because the skeleton
+// REMOVES content a deployed policy reads (processes[*].openedFiles). An old
+// verifier handed a v0.2-typed skeleton would evaluate a credential-harvest
+// rule over no processes and pass; handed an unknown type it finds the step's
+// attestation missing and refuses.
+const (
+	// SkeletonType is the skeleton's predicate URI. Not named *PredicateType on
+	// purpose: scripts/gen-attestor-catalog.sh reads the attestor's type from
+	// the first constant of that name it finds in the package, which must stay
+	// the v0.2 producer type.
+	SkeletonType = "https://aflock.ai/attestations/command-run/v0.3"
+	// TraceCompanionType is the companion envelope's predicate URI. Its
+	// predicate is the complete v0.2 body.
+	TraceCompanionType = "https://aflock.ai/attestations/command-run-trace/v0.1"
+	// TraceCompanionName is the companion attestor's name and its subject.
+	TraceCompanionName = "command-run-trace"
+
+	skeletonDecoderName = "command-run-v0.3"
+
+	// DefaultTraceSplitThreshold is the v0.2 body size above which the trace
+	// moves to a companion. A build under it signs byte-identical v0.2.
+	DefaultTraceSplitThreshold = 1 << 20
+
+	// MaxTraceCompanionBytes bounds a companion the way the material
+	// manifest's ceiling does, before any of it is read.
+	MaxTraceCompanionBytes = 512 << 20
+)
+
+// V02TraceRef is the skeleton's signed pointer to its companion.
+type V02TraceRef struct {
+	// SHA256 is the sha256 of the companion predicate bytes as signed.
+	SHA256 string `json:"sha256"`
+	// Bytes is the companion predicate's exact length.
+	Bytes int `json:"bytes"`
+	// Processes and OpenedFiles are counts the verifier re-checks after
+	// decoding, so a companion that decodes to a different trace is refused
+	// even if its digest were somehow matched.
+	Processes   int `json:"processes"`
+	OpenedFiles int `json:"openedFiles"`
+}
+
+// maxTraceCompanionBytes is the one ceiling the producer and the decoder both
+// apply, so the producer can never sign a skeleton the decoder refuses. A var
+// only so a test can exercise the boundary without a 512 MiB trace.
+var maxTraceCompanionBytes = MaxTraceCompanionBytes
+
+var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func traceSplitConfigOption() registry.Configurer {
+	return registry.IntConfigOption(
+		"trace-split-threshold",
+		"The size in bytes above which the process trace moves out of the command-run statement into a "+
+			"command-run-trace companion bound by digest (command-run/v0.3), so a large build stays under "+
+			"--max-attestation-bytes with its full process tree intact. 0 never splits.",
+		DefaultTraceSplitThreshold,
+		func(a attestation.Attestor, threshold int) (attestation.Attestor, error) {
+			rc, ok := a.(*CommandRun)
+			if !ok {
+				return a, fmt.Errorf("unexpected attestor type: %T is not a command-run attestor", a)
+			}
+			rc.traceSplitThreshold = threshold
+			return rc, nil
+		},
+	)
+}
+
+// WithTraceSplitThreshold sets the v0.2 body size above which the trace moves
+// to a companion. Zero or less never splits.
+func WithTraceSplitThreshold(n int) Option {
+	return func(rc *CommandRun) { rc.traceSplitThreshold = n }
+}
+
+// traceSplit is the producer's split state: the companion bytes and the
+// skeleton that references them, both fixed at the end of Attest.
+type traceSplit struct {
+	body     []byte // the v0.2 predicate, exactly as it will sit in the companion statement
+	skeleton []byte // the v0.3 predicate
+}
+
+// splitTraceIfLarge decides, once the trace is complete, whether this run
+// signs a skeleton and a companion. The decision is on size alone: no field is
+// chosen for removal by what it says, so nothing is dropped.
+func (rc *CommandRun) splitTraceIfLarge() error {
+	rc.traceOut = nil
+	if rc.traceSplitThreshold <= 0 || len(rc.Processes) == 0 {
+		return nil
+	}
+	v02 := rc.ToV02()
+	full, _, err := MarshalV02WithSections(v02)
+	if err != nil {
+		return fmt.Errorf("command-run trace: marshal: %w", err)
+	}
+	if len(full) <= rc.traceSplitThreshold {
+		return nil
+	}
+	// The companion statement embeds these bytes through encoding/json, which
+	// compacts and HTML-escapes a RawMessage. Take that form now so the digest
+	// is over the bytes that are signed.
+	body, err := json.Marshal(json.RawMessage(full))
+	if err != nil {
+		return fmt.Errorf("command-run trace: encode companion: %w", err)
+	}
+	// The decoder refuses a pointer over this ceiling, so a skeleton naming a
+	// bigger companion is evidence no verifier can accept even with the exact
+	// companion in hand. Refuse to sign it rather than sign something unverifiable.
+	if len(body) > maxTraceCompanionBytes {
+		return fmt.Errorf("command-run trace: the companion is %d bytes, over the %d-byte ceiling a verifier accepts", len(body), maxTraceCompanionBytes)
+	}
+	skeleton, _, err := MarshalV02WithSections(skeletonOf(v02, body))
+	if err != nil {
+		return fmt.Errorf("command-run trace: marshal skeleton: %w", err)
+	}
+	rc.traceOut = &traceSplit{body: body, skeleton: skeleton}
+	return nil
+}
+
+// skeletonOf is the v0.3 skeleton of a v0.2 document whose companion predicate
+// is body: every claim the document makes, less the trace tables, plus the
+// signed pointer to body. The producer signs it and the verifier rebuilds it
+// from the companion, so the two can never disagree about what it holds.
+func skeletonOf(v02 *V02Predicate, body []byte) *V02Predicate {
+	sum := sha256.Sum256(body)
+	openedFiles := 0
+	for i := range v02.Processes {
+		openedFiles += len(v02.Processes[i].OpenedFiles)
+	}
+	skel := *v02
+	skel.Meta.Version = "v0.3"
+	skel.Meta.Sections = nil
+	skel.Meta.Trace = &V02TraceRef{
+		SHA256:      hex.EncodeToString(sum[:]),
+		Bytes:       len(body),
+		Processes:   len(v02.Processes),
+		OpenedFiles: openedFiles,
+	}
+	skel.Digests = []V02DigestEntry{}
+	skel.Paths = []string{}
+	skel.Comms = []string{}
+	skel.Cmdlines = nil
+	skel.Processes = []V02Process{}
+	return &skel
+}
+
+// Companions implements attestation.CompanionExporter: the full v0.2 trace,
+// when this run split it.
+func (rc *CommandRun) Companions() []attestation.Attestor {
+	if rc.traceOut == nil {
+		return nil
+	}
+	return []attestation.Attestor{&traceCompanion{body: rc.traceOut.body}}
+}
+
+// CompanionTypes implements attestation.CompanionTyper.
+func (rc *CommandRun) CompanionTypes() []string { return []string{TraceCompanionType} }
+
+var (
+	_ attestation.CompanionExporter = (*CommandRun)(nil)
+	_ attestation.CompanionTyper    = (*CommandRun)(nil)
+)
+
+// traceCompanion carries the v0.2 body unchanged. Like the material inventory
+// companion it is derived, never collected on its own.
+type traceCompanion struct{ body []byte }
+
+func (c *traceCompanion) Name() string                 { return TraceCompanionName }
+func (c *traceCompanion) Type() string                 { return TraceCompanionType }
+func (c *traceCompanion) RunType() attestation.RunType { return RunType }
+func (c *traceCompanion) Attest(*attestation.AttestationContext) error {
+	return errors.New("command-run trace is a companion of the command-run attestor and cannot attest directly")
+}
+func (c *traceCompanion) Schema() *jsonschema.Schema { return v02Schema() }
+func (c *traceCompanion) MarshalJSON() ([]byte, error) {
+	// encoding/json compacts and HTML-escapes Marshaler output; refuse a body
+	// that would change under the digest subject.
+	again, err := json.Marshal(json.RawMessage(c.body))
+	if err != nil {
+		return nil, err
+	}
+	if string(again) != string(c.body) {
+		return nil, errors.New("command-run trace: companion encoding must preserve the exact predicate bytes")
+	}
+	return append([]byte(nil), c.body...), nil
+}
+
+// Subjects binds the companion by the digest the skeleton signs. Own subject
+// only: it is never reachable from a commit-keyed lookup.
+func (c *traceCompanion) Subjects() map[string]cryptoutil.DigestSet {
+	sum := sha256.Sum256(c.body)
+	return map[string]cryptoutil.DigestSet{
+		TraceCompanionName: {{Hash: crypto.SHA256}: hex.EncodeToString(sum[:])},
+	}
+}
+
+// SkeletonDecoder decodes a command-run/v0.3 skeleton. It is the signed
+// skeleton and only that: it marshals as the bytes it decoded, whatever has
+// been done with its companion, so a collection carrying it serializes as the
+// signed collection and decodes back through this decoder. HydrateTrace
+// returns the v0.2 run the companion holds as a separate attestor, which is
+// what a verifier evaluates; nothing a gate does is left behind on the
+// skeleton for the next reader to misread.
+type SkeletonDecoder struct {
+	raw json.RawMessage
+	ref *V02TraceRef
+}
+
+func newSkeletonDecoder() *SkeletonDecoder { return &SkeletonDecoder{} }
+
+func (d *SkeletonDecoder) Name() string                 { return skeletonDecoderName }
+func (d *SkeletonDecoder) Type() string                 { return SkeletonType }
+func (d *SkeletonDecoder) RunType() attestation.RunType { return RunType }
+func (d *SkeletonDecoder) Schema() *jsonschema.Schema   { return v02Schema() }
+func (d *SkeletonDecoder) Attest(*attestation.AttestationContext) error {
+	return errors.New("command-run v0.3 decoder is verify-only: the command-run attestor produces it")
+}
+
+// UnmarshalJSON reads the skeleton and refuses one whose pointer is unusable.
+func (d *SkeletonDecoder) UnmarshalJSON(data []byte) error {
+	var s struct {
+		Meta struct {
+			Version string       `json:"version"`
+			Trace   *V02TraceRef `json:"trace"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return fmt.Errorf("command-run v0.3 unmarshal: %w", err)
+	}
+	if s.Meta.Version != "v0.3" {
+		return fmt.Errorf("command-run v0.3 unmarshal: _meta.version is %q, not v0.3", s.Meta.Version)
+	}
+	t := s.Meta.Trace
+	if t == nil || !sha256HexRe.MatchString(t.SHA256) || t.Bytes <= 0 || t.Bytes > maxTraceCompanionBytes || t.Processes < 0 {
+		return errors.New("command-run v0.3 unmarshal: _meta.trace does not name a usable companion")
+	}
+	d.raw = append(d.raw[:0], data...)
+	d.ref = t
+	return nil
+}
+
+// MarshalJSON is the skeleton exactly as decoded.
+func (d *SkeletonDecoder) MarshalJSON() ([]byte, error) {
+	if d.raw == nil {
+		return nil, errors.New("command-run v0.3: nothing decoded")
+	}
+	return d.raw, nil
+}
+
+// TraceDigest is the sha256 the skeleton signs for its companion.
+func (d *SkeletonDecoder) TraceDigest() string {
+	if d.ref == nil {
+		return ""
+	}
+	return d.ref.SHA256
+}
+
+// HydrateTrace returns the v0.2 run the companion holds after checking, in
+// order: its length and digest against the signed pointer, that it is a v0.2
+// document, and that the skeleton is exactly the one this companion produces
+// (skeletonMatches). The skeleton is not changed, on success or failure.
+func (d *SkeletonDecoder) HydrateTrace(body []byte) (attestation.Attestor, error) {
+	if d.ref == nil {
+		return nil, errors.New("command-run v0.3: no skeleton decoded")
+	}
+	if len(body) != d.ref.Bytes {
+		return nil, fmt.Errorf("%w: companion is %d bytes, the skeleton signs %d", attestation.ErrTraceMismatch, len(body), d.ref.Bytes)
+	}
+	sum := sha256.Sum256(body)
+	if got := hex.EncodeToString(sum[:]); got != d.ref.SHA256 {
+		return nil, fmt.Errorf("%w: companion hashes to %s, the skeleton signs %s", attestation.ErrTraceMismatch, got, d.ref.SHA256)
+	}
+	var head struct {
+		Meta struct {
+			Version string `json:"version"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(body, &head); err != nil || head.Meta.Version != "v0.2" {
+		return nil, fmt.Errorf("%w: companion is not a command-run v0.2 body", attestation.ErrTraceMismatch)
+	}
+	run := New()
+	if err := run.UnmarshalJSON(body); err != nil {
+		return nil, fmt.Errorf("%w: %w", attestation.ErrTraceMismatch, err)
+	}
+	if err := skeletonMatches(d.raw, body); err != nil {
+		return nil, fmt.Errorf("%w: companion disagrees with the skeleton: %w", attestation.ErrTraceMismatch, err)
+	}
+	return run, nil
+}
+
+// skeletonMatches rebuilds the skeleton the producer would have signed for
+// this companion (skeletonOf) and requires the signed one to be that skeleton,
+// key for key, so no claim the skeleton carries (program, scripts, summary, key
+// guard, counts, command, exit code, logs, the pointer, or a key this verifier
+// does not know) can say anything the companion does not. _meta.sections is
+// left out: it is byte offsets into one encoding, and the collection that
+// carried the skeleton may have re-encoded it.
+func skeletonMatches(signed, body []byte) error {
+	var v02 V02Predicate
+	if err := json.Unmarshal(body, &v02); err != nil {
+		return err
+	}
+	rebuilt, _, err := MarshalV02WithSections(skeletonOf(&v02, body))
+	if err != nil {
+		return err
+	}
+	var want, got map[string]any
+	if err := json.Unmarshal(rebuilt, &want); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(signed, &got); err != nil {
+		return err
+	}
+	for _, m := range []map[string]any{want, got} {
+		if meta, ok := m["_meta"].(map[string]any); ok {
+			delete(meta, "sections")
+		}
+	}
+	if !reflect.DeepEqual(want, got) {
+		return errors.New("the skeleton is not the one its companion produces")
+	}
+	return nil
+}
+
+var _ attestation.TraceHydrator = (*SkeletonDecoder)(nil)
+
+func init() {
+	attestation.RegisterAttestation(skeletonDecoderName, SkeletonType, RunType,
+		func() attestation.Attestor { return newSkeletonDecoder() })
+}

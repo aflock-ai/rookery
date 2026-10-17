@@ -134,6 +134,10 @@ func TestValidateOutputContract(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "execute run_type declared without fixtures is valid and unproven",
+			c:    &OutputContract{PredicateType: "x", RunType: ContractRunExecute},
+		},
+		{
 			name: "no fixtures = declared (valid, unproven)",
 			c:    &OutputContract{PredicateType: "x", RunType: ContractRunProduct},
 		},

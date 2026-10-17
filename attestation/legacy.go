@@ -63,6 +63,19 @@ var renamedTypes = map[string]string{ //nolint:gosec // G101: attestation type U
 	"https://aflock.ai/attestations/secretscan/v0.1": "https://aflock.ai/attestations/cred-leak/v0.1",
 }
 
+// supersededTypes pairs a predicate type with the type that carries the same
+// document as a skeleton plus a companion (command-run/v0.3,
+// docs/design/planned/command-run-trace-sidecar.md). Each reads as the other: a
+// policy step written for the old type finds the new one, and the reverse, so
+// every policy pinned before v0.3 existed keeps working on a large build.
+//
+// The step gate refuses a skeleton whose companion it cannot load before it
+// matches types at all, so an unhydrated skeleton never satisfies the old pin.
+// A verifier without this entry finds no old-typed attestation and refuses.
+var supersededTypes = map[string]string{ //nolint:gosec // G101: attestation type URIs, not credentials
+	"https://aflock.ai/attestations/command-run/v0.2": "https://aflock.ai/attestations/command-run/v0.3",
+}
+
 // RenamedTypes returns a copy of the rename table (old type -> new type), for
 // evaluators outside this package that keep their own copy and test it
 // against this one (judge-api/pkg/pushpolicy, the Pushgate edge).
@@ -113,9 +126,30 @@ func EquivalentTypes(uri string) []string {
 		rest = append(rest, m)
 	}
 	sort.Strings(rest)
+	for old, next := range supersededTypes {
+		switch canonical {
+		case old:
+			rest = appendMissing(rest, uri, next)
+		case next:
+			rest = appendMissing(rest, uri, old)
+		}
+	}
+	sort.Strings(rest)
 	out := make([]string, 0, 1+len(rest))
 	out = append(out, uri)
 	return append(out, rest...)
+}
+
+func appendMissing(list []string, uri, member string) []string {
+	if member == uri {
+		return list
+	}
+	for _, m := range list {
+		if m == member {
+			return list
+		}
+	}
+	return append(list, member)
 }
 
 // LegacyAlternate returns the "other" form of a type URI. For witness.dev URIs
@@ -141,6 +175,11 @@ func RenamedSpellings(uri string) []string {
 	canonical := ResolveLegacyType(uri)
 	for _, renamed := range renamedTypes {
 		if renamed == canonical {
+			return EquivalentTypes(uri)
+		}
+	}
+	for old, next := range supersededTypes {
+		if canonical == old || canonical == next {
 			return EquivalentTypes(uri)
 		}
 	}

@@ -8,12 +8,19 @@ sidebar_position: 2
 import AttestorMeta from '@site/src/components/Catalog/AttestorMeta';
 import GeneratedFooter from '@site/src/components/Catalog/GeneratedFooter';
 import VersionedDoc, {VersionPane} from '@site/src/components/Catalog/VersionedDoc';
+import meta_v0_3 from '@catalog/command-run-v0.3.json';
 import meta_v0_2 from '@catalog/command-run.json';
 import meta_v0_1 from '@catalog/command-run-v0.1.json';
 
 # `command-run` attestor
 
-<VersionedDoc versions={["v0.2","v0.1"]} latest="v0.2">
+<VersionedDoc versions={["v0.3","v0.2","v0.1"]} latest="v0.2">
+
+<VersionPane version="v0.3">
+
+<AttestorMeta data={meta_v0_3} />
+
+</VersionPane>
 
 <VersionPane version="v0.2">
 

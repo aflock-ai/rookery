@@ -641,8 +641,13 @@ var anchorPrefixDenylist = []string{
 	// oci imagemanifest: is a pinned manifest the step wrote, lookup only
 	// (docs/design/planned/image-manifest-subject.md): it proves a file equal to a
 	// registry manifest, not that the step built or pushed the image.
-	"imagemanifest:",
+	"imagemanifest:", traceCompanionSubject,
 }
+
+// traceCompanionSubject is the one subject a command-run trace companion
+// carries: the sha256 its command-run/v0.3 skeleton names
+// (plugins/attestors/commandrun, TraceCompanionName).
+const traceCompanionSubject = "command-run-trace"
 
 // SeedDenylistEntry is a subject a depth-0 seed may not match, keyed by the
 // resolved attestor and prefix. An empty Version means every version.
@@ -684,6 +689,8 @@ var consumedSubjects = append(slices.DeleteFunc(slices.Clone(seedDenylist), func
 // vouch for their value.
 var lookupOnlySubjects = []SeedDenylistEntry{
 	{Attestor: "oci", Prefix: "imagemanifest:", Note: "derived from a product file; a copied public manifest is not proof the step built that image"},
+	{Attestor: traceCompanionSubject, Prefix: traceCompanionSubject, Note: "the sha256 a command-run/v0.3 skeleton names for its trace companion; it finds the companion and vouches for nothing"},
+	{Attestor: "command-run", Prefix: traceCompanionSubject, Note: "the same key, as the command-run plugin spells it: the companion is signed under its own type, never the collection's"},
 }
 
 // SubjectVouches reports whether a collection statement subject, named as

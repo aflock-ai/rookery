@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha3"
+	_ "embed"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -35,6 +36,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/detection"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/redact"
 	"github.com/invopop/jsonschema"
@@ -95,10 +97,19 @@ type CommandRunAttestor interface {
 	Data() *CommandRun
 }
 
+// detectorYAML is the attestor's OUTPUT contract (predicate type, run type, the
+// trace companion), registered so the catalog's static gate can check it
+// against the live interfaces. It carries no detection gate: command-run is
+// always on (see always_on in the file).
+//
+//go:embed detector.yaml
+var detectorYAML []byte
+
 func init() {
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
 		return New()
-	}, keepArgConfigOption())
+	}, keepArgConfigOption(), traceSplitConfigOption())
+	detection.Register(Name, detectorYAML)
 }
 
 type Option func(*CommandRun)
@@ -327,7 +338,7 @@ func (r *CommandRun) zeroDropsGate() error {
 }
 
 func New(opts ...Option) *CommandRun {
-	cr := &CommandRun{}
+	cr := &CommandRun{traceSplitThreshold: DefaultTraceSplitThreshold}
 
 	for _, opt := range opts {
 		opt(cr)
@@ -1529,6 +1540,11 @@ type DarwinTraceDiagnostics struct {
 }
 
 type CommandRun struct {
+	// traceSplitThreshold and trace are the trace sidecar's state
+	// (trace_sidecar.go); trace is non-nil only on a run that split.
+	traceSplitThreshold int
+	traceOut            *traceSplit
+
 	Cmd      []string `json:"cmd"`
 	ExitCode int      `json:"exitcode"`
 
@@ -1863,7 +1879,7 @@ func (rc *CommandRun) Attest(ctx *attestation.AttestationContext) error {
 	// v0.2 predicate's _meta.keyGuard.
 	rc.keyGuard = readHardening()
 
-	return nil
+	return rc.splitTraceIfLarge()
 }
 
 func (rc *CommandRun) Data() *CommandRun {
@@ -1875,6 +1891,9 @@ func (rc *CommandRun) Name() string {
 }
 
 func (rc *CommandRun) Type() string {
+	if rc.traceOut != nil {
+		return SkeletonType
+	}
 	return Type
 }
 
@@ -1892,6 +1911,9 @@ type commandRunWire CommandRun
 // shape (see v2_marshal.go), with the signer's anti-tamper state in
 // _meta.keyGuard. This is what the producer publishes under command-run/v0.2.
 func (rc *CommandRun) MarshalJSON() ([]byte, error) {
+	if rc.traceOut != nil {
+		return rc.traceOut.skeleton, nil
+	}
 	out, _, err := MarshalV02WithSections(rc.ToV02())
 	if err != nil {
 		return nil, fmt.Errorf("command-run v0.2 marshal: %w", err)

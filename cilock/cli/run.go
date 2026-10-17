@@ -1214,6 +1214,7 @@ func refuseTakenEvidencePaths(outFile string, compact bool) error {
 	for _, kind := range inventoryCompanionKinds {
 		paths = append(paths, outFile+"-"+kind+"-inventory.json")
 	}
+	paths = append(paths, outFile+traceCompanionSuffix)
 	for _, path := range paths {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			return fmt.Errorf("%w (checked before the command runs)", takenEvidencePathError(path, outFile))
@@ -1233,6 +1234,9 @@ func takenEvidencePathError(path, outFile string) error {
 	role := "the --outfile itself"
 	if path != outFile {
 		kind := "a companion"
+		if path == outFile+traceCompanionSuffix {
+			kind = "the command-run trace companion"
+		}
 		for _, k := range inventoryCompanionKinds {
 			if path == outFile+"-"+k+"-inventory.json" {
 				kind = "the " + k + " inventory"
@@ -1285,12 +1289,17 @@ func suggestFreshOutfileWith(outFile string, companions func(string) []string) s
 	return ""
 }
 
+// traceCompanionSuffix names the command-run trace companion beside --outfile:
+// persistRunResults files an exported or companion envelope as
+// <outfile>-<attestor>-<companion>.json, here command-run and command-run-trace.
+const traceCompanionSuffix = "-" + commandrun.Name + "-" + commandrun.TraceCompanionName + ".json"
+
 func companionPaths(outFile string) []string {
-	out := make([]string, 0, len(inventoryCompanionKinds))
+	out := make([]string, 0, len(inventoryCompanionKinds)+1)
 	for _, kind := range inventoryCompanionKinds {
 		out = append(out, outFile+"-"+kind+"-inventory.json")
 	}
-	return out
+	return append(out, outFile+traceCompanionSuffix)
 }
 
 func writeRunPreflight(o options.RunOptions, detectedNames []string, cmdErr error, preflightWarned bool) {

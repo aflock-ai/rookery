@@ -493,7 +493,13 @@ func validateOutputContract(c *OutputContract, name string) error { //nolint:goc
 		// author-facing message.
 		switch c.RunType {
 		case ContractRunExecute, ContractRunVerify:
-			return fmt.Errorf("detector.yaml %q: contract.run_type %q is not yet supported (the testkit lacks a %s-mode driver); omit the contract until the mode lands so it isn't a false-green", name, c.RunType, c.RunType)
+			// A declared-only contract (no fixtures) is checked statically
+			// against the live interfaces and is never reported as proven, so
+			// it cannot be a false green. Fixtures need a driver that does not
+			// exist for this run type yet.
+			if len(c.Fixtures) > 0 {
+				return fmt.Errorf("detector.yaml %q: contract.run_type %q is not yet supported (the testkit lacks a %s-mode driver); omit the fixtures until the mode lands so it isn't a false-green", name, c.RunType, c.RunType)
+			}
 		default:
 			return fmt.Errorf("detector.yaml %q: contract.run_type %q must be one of prematerial|material|product|postproduct", name, c.RunType)
 		}

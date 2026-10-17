@@ -346,6 +346,13 @@ type PassedCollection struct {
 	// rehydrate.
 	rawPayload []byte
 
+	// traces holds the command-run trace companions the gate resolved this
+	// collection's skeletons with, by sha256. The stored collection is the
+	// signed one, skeletons included; hydratedCollection applies these so the
+	// cross-step Rego input reads the trace, not the skeleton. Nil for a
+	// collection with no v0.3 command-run.
+	traces map[string][]byte
+
 	// contentKey is the pass-time content identity (payloadContentKey),
 	// computed while the verified payload and signer set are in hand so the
 	// cross-depth merge never has to re-marshal a multi-MB statement — and
@@ -356,11 +363,26 @@ type PassedCollection struct {
 }
 
 // hydratedCollection returns the full parsed Collection for this passed
-// collection. A compacted collection (bodies dropped at gate time) is
-// re-decoded from the retained raw signed payload — the same bytes, the same
-// in-process attestor registry, therefore the same typed result as the
-// original decode. An uncompacted collection is returned as stored.
+// collection, as a policy reads it: the signed collection (re-decoded from the
+// retained raw signed payload when compaction dropped the bodies, the same
+// bytes and registry, therefore the same typed result as the original decode)
+// with every command-run/v0.3 skeleton resolved against the companions the
+// gate retained. The stored collection is never modified.
 func (p PassedCollection) hydratedCollection() (attestation.Collection, error) {
+	coll, err := p.signedCollection()
+	if err != nil {
+		return attestation.Collection{}, err
+	}
+	hydrated, _, err := coll.ResolveTraces(p.traceBodies())
+	if err != nil {
+		return attestation.Collection{}, fmt.Errorf("rehydrate %s: %w", p.Collection.Reference, err)
+	}
+	return hydrated, nil
+}
+
+// signedCollection is the collection as signed: stored, or re-decoded from
+// the retained raw payload when compaction dropped the bodies.
+func (p PassedCollection) signedCollection() (attestation.Collection, error) {
 	if len(p.Collection.Collection.Attestations) > 0 || len(p.rawPayload) == 0 {
 		return p.Collection.Collection, nil
 	}
@@ -373,6 +395,14 @@ func (p PassedCollection) hydratedCollection() (attestation.Collection, error) {
 		return attestation.Collection{}, fmt.Errorf("rehydrate %s: failed to unmarshal collection: %w", p.Collection.Reference, err)
 	}
 	return coll, nil
+}
+
+// traceBodies is the lookup over the companions retained at gate time.
+func (p PassedCollection) traceBodies() func(string) ([]byte, bool) {
+	return func(digest string) ([]byte, bool) {
+		body, ok := p.traces[digest]
+		return body, ok
+	}
 }
 
 // HydratedCollection is the public form of hydratedCollection: the COMPLETE
@@ -407,6 +437,8 @@ func (p PassedCollection) hydratedResult() (source.CollectionVerificationResult,
 	if err := json.Unmarshal(stmt.Predicate, &coll); err != nil {
 		return source.CollectionVerificationResult{}, fmt.Errorf("rehydrate %s: failed to unmarshal collection: %w", p.Collection.Reference, err)
 	}
+	// The signed collection, skeletons as signed: this is evidence
+	// serialization, and the trace a policy read lives in its companion.
 	full := p.Collection
 	full.Statement = stmt
 	full.Collection = coll
@@ -1043,6 +1075,23 @@ func (s Step) gateOneContext(ctx context.Context, collection source.CollectionVe
 	// lifted by buildRegoInput when the input is wrapped (#10528).
 	stepContext = withCurrentCollection(stepContext, collection)
 
+	// A command-run/v0.3 skeleton is not the trace. Load its companion before
+	// anything reads the collection, and reject the collection when it cannot
+	// be loaded: a policy that reads the process tree must never be evaluated
+	// against a skeleton that has none (that would pass a deny rule over nothing).
+	//
+	// Resolution returns a hydrated copy and leaves the source's collection as
+	// signed. Everything below evaluates the copy; what a pass stores is the
+	// signed collection plus the companions this gate resolved, so neither a
+	// second gate over the same decoded collection nor serialization ever
+	// sees state hydration left behind.
+	signed := collection
+	hydrated, traceBodies, err := collection.Collection.ResolveTraces(traceLookupFrom(ctx))
+	if err != nil {
+		return gateRejected, PassedCollection{}, RejectedCollection{Collection: compactRejected(signed), Reason: err}
+	}
+	collection.Collection = hydrated
+
 	found := make(map[string][]attestation.CollectionAttestation)
 	// []error, not []string: calling .Error() here is what severed every typed
 	// cause from the consumer. See ErrCollectionValidationFailed.
@@ -1159,8 +1208,9 @@ func (s Step) gateOneContext(ctx context.Context, collection source.CollectionVe
 
 	if passed {
 		pc := PassedCollection{
-			Collection:  collection,
+			Collection:  signed,
 			AiResponses: allAiResponses,
+			traces:      traceBodies,
 		}
 		// Pass-time compaction: when the collection traveled the
 		// byte-retaining VerifiedSource path, move the raw payload aside,
@@ -1168,16 +1218,16 @@ func (s Step) gateOneContext(ctx context.Context, collection source.CollectionVe
 		// collection without retained payload (direct construction, legacy
 		// sources) keeps its full decoded form — no rehydration source, no
 		// compaction.
-		if len(collection.Envelope.Payload) > 0 {
-			pc.contentKey = payloadContentKey(collection)
-			pc.rawPayload = collection.Envelope.Payload
-			pc.Collection = compactPassed(collection)
+		if len(signed.Envelope.Payload) > 0 {
+			pc.contentKey = payloadContentKey(signed)
+			pc.rawPayload = signed.Envelope.Payload
+			pc.Collection = compactPassed(signed)
 		}
 		return gatePassed, pc, RejectedCollection{}
 	}
 
 	return gateRejected, PassedCollection{}, RejectedCollection{
-		Collection:  compactRejected(collection),
+		Collection:  compactRejected(signed),
 		Reason:      ErrCollectionValidationFailed{Reasons: reasons},
 		AiResponses: allAiResponses,
 	}

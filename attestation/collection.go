@@ -461,6 +461,73 @@ type ManifestHydrator interface {
 
 var ErrInventoryNotResolved = errors.New("required file inventory is unavailable")
 
+// TraceHydrator is implemented by an attestor whose process trace was signed
+// as a separate companion (command-run/v0.3, docs/design/planned/command-run-trace-sidecar.md).
+// It is the signed skeleton and nothing else: hydration never changes it.
+//
+//   - TraceDigest is the sha256 the signed predicate names for the companion.
+//   - HydrateTrace checks the companion predicate bytes against that digest and
+//     against what the skeleton signs about the run, and returns the attestor
+//     they decode to: a different object, of the type of the document it
+//     marshals. A policy that reads the trace is evaluated against that one.
+type TraceHydrator interface {
+	TraceDigest() string
+	HydrateTrace(predicate []byte) (Attestor, error)
+}
+
+var (
+	// ErrTraceNotResolved: the skeleton names a companion that was not among
+	// the loaded envelopes.
+	ErrTraceNotResolved = errors.New("command-run trace companion is unavailable")
+	// ErrTraceMismatch: a companion was found and is not the one the skeleton
+	// signed, or disagrees with it.
+	ErrTraceMismatch = errors.New("command-run trace companion does not match its skeleton")
+)
+
+// ResolveTraces returns the collection a policy evaluates: a copy in which
+// every TraceHydrator entry is replaced by the attestor its companion decodes
+// to, typed as that attestor, with the companions it used by sha256 (nil when
+// there was none). lookup supplies candidate predicate bytes by sha256. A
+// missing companion is ErrTraceNotResolved, never a silent skip: the skeleton
+// alone is not the trace.
+//
+// c is not modified. It stays the signed collection, so it serializes as the
+// signed entries and re-decodes through the same decoders, and a source that
+// hands the same decoded collection to several gates hands each the skeleton:
+// what a gate retains comes from what it resolved, never from state an
+// earlier gate left behind.
+func (c Collection) ResolveTraces(lookup func(sha256 string) ([]byte, bool)) (Collection, map[string][]byte, error) {
+	out := c
+	var bodies map[string][]byte
+	for i := range c.Attestations {
+		h, ok := c.Attestations[i].Attestation.(TraceHydrator)
+		if !ok {
+			continue
+		}
+		digest := h.TraceDigest()
+		var body []byte
+		found := false
+		if lookup != nil {
+			body, found = lookup(digest)
+		}
+		if !found {
+			return Collection{}, nil, fmt.Errorf("%s: %w: no companion with digest %s among the loaded envelopes", c.Attestations[i].Type, ErrTraceNotResolved, digest)
+		}
+		view, err := h.HydrateTrace(body)
+		if err != nil {
+			return Collection{}, nil, fmt.Errorf("%s: %w", c.Attestations[i].Type, err)
+		}
+		if bodies == nil {
+			out.Attestations = append([]CollectionAttestation(nil), c.Attestations...)
+			bodies = map[string][]byte{}
+		}
+		out.Attestations[i].Attestation = view
+		out.Attestations[i].Type = view.Type()
+		bodies[digest] = body
+	}
+	return out, bodies, nil
+}
+
 // ResolveInventories verifies available modern inventories before exposing file
 // maps. requiredKind is material, product, all, or empty (optional). Missing
 // optional data is not an empty-set claim; consumers of file maps must require

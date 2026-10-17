@@ -131,6 +131,7 @@ func (s Step) gateBound(ctx context.Context, collection source.CollectionVerific
 
 // gateBoundFresh is gateBound without the memo.
 func (s Step) gateBoundFresh(ctx context.Context, collection source.CollectionVerificationResult, vo *verifyOptions, stepCtx map[string]interface{}) (gateOutcome, PassedCollection, RejectedCollection) {
+	ctx = withTraceLookup(ctx, traceCompanionLookup(vo))
 	if vo.commitBinding != "" && collection.Collection.Name == s.Name {
 		if err := checkCommitBinding(s.Name, collection, vo.commitBinding); err != nil {
 			return gateRejected, PassedCollection{}, RejectedCollection{Collection: compactRejected(collection), Reason: err}

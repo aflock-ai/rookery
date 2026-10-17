@@ -1,4 +1,4 @@
--- cite: attestation/policy/step.go:1016-1169 sha256:4c8e1acb43b5b69828d42a853f47dfaac3770f12fd72826c5f4812fdce91b5d8
+-- cite: attestation/policy/step.go:1048-1219 sha256:db095d8857b393f432a5817448944213c048df8111612eeafc1e7177cfa1776b
 -- cite: attestation/policy/policy.go:1821-1971 sha256:253974a2ed336723aff34d27c8700e3bbbe22f2e0a343470f714efbe521718ae
 -- cite: attestation/policy/policy.go:1985-2026 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
@@ -96,7 +96,7 @@ def anyRefused (ev : Evaluators) (c : Collection) (s : Step) : Bool :=
   s.expected.any (fun e => (attestorsOf c e.type).any
     (fun a => (attestorVerdicts ev a e).any (fun v => v == .refused)))
 
--- cite: attestation/policy/step.go:1016-1169 sha256:4c8e1acb43b5b69828d42a853f47dfaac3770f12fd72826c5f4812fdce91b5d8
+-- cite: attestation/policy/step.go:1048-1219 sha256:db095d8857b393f432a5817448944213c048df8111612eeafc1e7177cfa1776b
 -- cite: attestation/policy/regorefusal.go:32-44 sha256:93d80ba472d31d6108b51b5208b745b9172ce7a943358feca21eed76028dd87f
 -- cite: attestation/policy/step.go:1030-1033 sha256:2e634f1aa948679a297ead28197c9e38d1f45a71bc5784800b0b355fde847122
 -- cite: attestation/policy/step.go:1047-1055 sha256:89df68265d5e72f6745d75a94e8a3cf7832c739989594eb18f5ca7b84f31c08d
@@ -107,6 +107,9 @@ def anyRefused (ev : Evaluators) (c : Collection) (s : Step) : Bool :=
 * exact step-name match, else skipped (step.go);
 * no required attestations: rejected (F9, step.go);
 * collection errors: rejected (step.go);
+* a command-run/v0.3 skeleton whose trace companion cannot be loaded or does
+  not match: rejected before any attestor is read (step.go), so a rule over the
+  process tree never runs against a skeleton; modelled under collection errors;
 * a required type with no attestor: rejected (step.go);
 * every attestor of every required type must pass Rego and AI (step.go). -/
 def gate (ev : Evaluators) (s : Step) (c : Collection) : Outcome :=

@@ -75,6 +75,7 @@ type verifyOptions struct {
 	commitBinding                string
 	materialManifests            map[string][]byte
 	inventoryLookup              func(string) ([]byte, bool)
+	traceLookup                  func(string) ([]byte, bool)
 	kmsProviderOptions           map[string][]func(signer.SignerProvider) (signer.SignerProvider, error)
 }
 
@@ -222,6 +223,13 @@ func VerifyWithInventoryLookup(lookup func(string) ([]byte, bool)) VerifyOption 
 	return func(vo *verifyOptions) { vo.inventoryLookup = lookup }
 }
 
+// VerifyWithTraceLookup resolves a command-run/v0.3 skeleton's companion by the
+// sha256 the skeleton signs, for a companion not among the envelopes passed to
+// VerifyWithMaterialManifests. The bytes are checked against that digest before use.
+func VerifyWithTraceLookup(lookup func(string) ([]byte, bool)) VerifyOption {
+	return func(vo *verifyOptions) { vo.traceLookup = lookup }
+}
+
 type VerifyResult struct {
 	RunResult
 	VerificationSummary slsa.VerificationSummary
@@ -266,6 +274,11 @@ func applyOptionalVerifyCapabilities(att attestation.Attestor, vo *verifyOptions
 		SetInventoryLookup(func(string) ([]byte, bool))
 	}); ok {
 		inv.SetInventoryLookup(vo.inventoryLookup)
+	}
+	if tl, ok := att.(interface {
+		SetTraceLookup(func(string) ([]byte, bool))
+	}); ok {
+		tl.SetTraceLookup(vo.traceLookup)
 	}
 	cb, ok := att.(interface{ SetCommitBinding(string) })
 	if !ok {

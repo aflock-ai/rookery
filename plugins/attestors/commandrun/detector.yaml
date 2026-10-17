@@ -1,0 +1,33 @@
+apiVersion: cilock.detection/v0.1
+name: command-run
+description: "Runs the wrapped command and records it: the command line, exit code, logs and, with --trace, every process the command ran with the files each opened. A trace over a size threshold moves to a companion envelope bound by digest."
+
+# No category and no gate: command-run is the attestor cilock attaches to the
+# wrapped command on every run, so there is no detection moment. always_on says
+# so, and both planners skip this file under the "always-on" cause. The file
+# exists for the OUTPUT contract below, which is what lets the catalog's static
+# gate check the envelope the attestor signs beside the collection when a large
+# trace is split off (the command-run-trace companion).
+always_on: true
+
+contract:
+  tier: foundation
+  predicate_type: https://aflock.ai/attestations/command-run/v0.2
+  run_type: execute
+  stability:
+    level: best-effort
+    notes: >-
+      The document records what the traced command did, so process ids and the
+      order of opened files vary between runs. A trace over the split threshold
+      (default 1 MiB) is signed as command-run/v0.3, a skeleton that names the
+      companion by sha256, and the complete v0.2 body travels as the companion.
+    volatile_fields: []
+  # The companion: the complete v0.2 body of a split trace, a separately signed
+  # DSSE envelope on its own subject, bound by the digest the skeleton signs.
+  # The attestor stays in the collection either way (a companion, not a
+  # multi-export); the static gate requires this list to equal the live
+  # CompanionTypes().
+  companions:
+    - https://aflock.ai/attestations/command-run-trace/v0.1
+  schema_required: true
+  credentials: []

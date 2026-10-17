@@ -128,7 +128,11 @@ type V02Meta struct {
 	// under v0.2: absent unless the operator declared a string, so the bytes
 	// of every other record are unchanged and an older decoder ignores it
 	// (docs/design/commandrun-keep-arg.md, option A).
-	ArgvKept *V02ArgvKept        `json:"argvKept,omitempty"`
+	ArgvKept *V02ArgvKept `json:"argvKept,omitempty"`
+	// Trace is set only on a command-run/v0.3 skeleton: the signed pointer to
+	// the companion that holds the interned tables and the processes
+	// (trace_sidecar.go).
+	Trace    *V02TraceRef        `json:"trace,omitempty"`
 	Counts   V02MetaCounts       `json:"counts"`
 	Sections map[string][2]int64 `json:"sections,omitempty"`
 }

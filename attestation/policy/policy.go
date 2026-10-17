@@ -242,6 +242,7 @@ type verifyOptions struct {
 	// sitting in the same bundle can never be substituted for the right one.
 	materialManifests map[string][]byte
 	inventoryLookup   func(string) ([]byte, bool)
+	traceLookup       func(string) ([]byte, bool)
 
 	// commitBinding, when non-empty, is the commit every step witness must be
 	// bound to. Empty is the unbound zero value; see WithCommitBinding.
@@ -306,6 +307,30 @@ func manifestLookup(vo *verifyOptions) func(string) ([]byte, bool) {
 		}
 		body, ok := vo.materialManifests[digest]
 		return body, ok
+	}
+}
+
+// WithTraceLookup resolves a command-run/v0.3 skeleton's companion by the sha256
+// the skeleton signs, for a companion that is not among the envelopes the caller
+// already loaded (WithMaterialManifests is consulted first). The lookup grants
+// no authority: the bytes are checked against the signed digest before use.
+func WithTraceLookup(lookup func(string) ([]byte, bool)) VerifyOption {
+	return func(vo *verifyOptions) { vo.traceLookup = lookup }
+}
+
+// traceCompanionLookup is the resolver a step gate hands to Collection.ResolveTraces.
+func traceCompanionLookup(vo *verifyOptions) func(string) ([]byte, bool) {
+	return func(digest string) ([]byte, bool) {
+		if vo == nil {
+			return nil, false
+		}
+		if body, ok := vo.materialManifests[digest]; ok {
+			return body, true
+		}
+		if vo.traceLookup != nil {
+			return vo.traceLookup(digest)
+		}
+		return nil, false
 	}
 }
 
