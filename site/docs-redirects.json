@@ -19,6 +19,8 @@
   "/attestors/github-review": "/docs/cilock/attestors/github-review",
   "/attestors/githubwebhook": "/docs/cilock/attestors/githubwebhook",
   "/attestors/gitlab": "/docs/cilock/attestors/gitlab",
+  "/attestors/gitlab-review": "/docs/cilock/attestors/gitlab-review",
+  "/attestors/go-build": "/docs/cilock/attestors/go-build",
   "/attestors/inclusion-proof": "/docs/cilock/attestors/inclusion-proof",
   "/attestors/inspec": "/docs/cilock/attestors/inspec",
   "/attestors/instruction-file": "/docs/cilock/attestors/instruction-file",

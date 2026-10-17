@@ -39,7 +39,7 @@ The `(always run)` and `(default)` markers in `cilock attestors list` show which
 | `configuration` | `https://aflock.ai/attestations/configuration/v0.2` | prematerial | Captures the CLI flags for the step (v0.2: config-file capture removed, args-only) | (cilock-native) |
 | `link` | `https://in-toto.io/attestation/link/v0.3` | postproduct | in-toto link statement format (legacy in-toto compat) | [witness/link.md](https://github.com/in-toto/witness/blob/main/docs/attestors/link.md) |
 | `lockfiles` | `https://aflock.ai/attestations/lockfiles/v0.1` | prematerial | Hashes of detected lockfiles for package-manager integrity | [witness/lockfiles.md](https://github.com/in-toto/witness/blob/main/docs/attestors/lockfiles.md) |
-| `go-build` | `https://aflock.ai/attestations/go-build/v0.1` | postproduct | Build provenance Go embeds in compiled binaries (`runtime/debug.BuildInfo`: module path, dependency versions, VCS commit, build settings), read from the step's product binaries. | (cilock-native) |
+| `go-build` | `https://aflock.ai/attestations/go-build/v0.1` | postproduct | Build provenance Go embeds in compiled binaries (`runtime/debug.BuildInfo`: module path, dependency versions, VCS commit, build settings), read from the step's product binaries. | (cilock-native; see [go-build](../attestors/go-build.mdx)) |
 
 ## CI platform identity
 
@@ -50,6 +50,7 @@ The `(always run)` and `(default)` markers in `cilock attestors list` show which
 | `github-review` | `https://aflock.ai/attestations/github-review/v0.1` | prematerial | GitHub pull-request review state (reviewers, approval decisions) for the commit, fetched from the GitHub REST API. | (cilock-native; see [github-review](../attestors/github-review.mdx)) |
 | `githubwebhook` | `https://aflock.ai/attestations/githubwebhook/v0.1` | postproduct | Inbound webhook payload digest for chain-of-custody | (cilock-native) |
 | `gitlab` | `https://aflock.ai/attestations/gitlab/v0.1` | prematerial | GitLab CI JWT identity, pipeline, job, runner, ref | [witness/gitlab.md](https://github.com/in-toto/witness/blob/main/docs/attestors/gitlab.md) |
+| `gitlab-review` | `https://aflock.ai/attestations/gitlab-review/v0.1` | prematerial | GitLab merge request review state for the commit, fetched from the GitLab REST API: each approval bound to the exact head sha it approved, approval rules by tier, head pipelines and statuses, unresolved threads. | (cilock-native; see [gitlab-review](../attestors/gitlab-review.mdx)) |
 | `jenkins` | `https://aflock.ai/attestations/jenkins/v0.1` | prematerial | Jenkins build identity and job context | [witness/jenkins.md](https://github.com/in-toto/witness/blob/main/docs/attestors/jenkins.md) |
 | `jwt` | `https://aflock.ai/attestations/jwt/v0.1` | prematerial | Generic JWT identity capture (used for non-built-in OIDC sources) | [witness/jwt.md](https://github.com/in-toto/witness/blob/main/docs/attestors/jwt.md) |
 | `platform` (default) | `https://testifysec.com/attestations/platform/v0.1` | prematerial | The TestifySec platform tenant and product the run is bound to, from a `cilock login` session or an ambient CI workflow identity. Skipped when there is no platform identity. | (cilock-native; see [platform](../attestors/platform.mdx)) |

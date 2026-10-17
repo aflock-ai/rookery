@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools show --format json",
   "count": 156,
-  "withDoc": 63,
+  "withDoc": 65,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -814,11 +814,11 @@
         "code-review"
       ],
       "primaryCategory": "code-review",
-      "description": "Snapshots GitLab merge request review state for the current commit (approvals bound to the exact sha they approved, approval rules and settings by tier, head pipelines and statuses, unresolved threads) via the GitLab REST API (token: GITLAB_REVIEW_TOKEN, read_api).",
+      "description": "The cilock gitlab-review attestor snapshots the GitLab merge request review state of a commit (approvals bound to the exact sha they approved, approval rules by tier, head pipelines and statuses, unresolved threads) and signs it as in-toto evidence.",
       "emitsFormats": [],
       "predicateType": "https://aflock.ai/attestations/gitlab-review/v0.1",
       "runType": "prematerial",
-      "hasDoc": false
+      "hasDoc": true
     },
     {
       "name": "gitleaks",
@@ -842,11 +842,11 @@
         "build"
       ],
       "primaryCategory": "build",
-      "description": "go build — Go compiler. Output binaries carry BuildInfo (module + VCS metadata) which the go-build attestor extracts and writes as a JSON sidecar so the evidence survives strip(1).",
+      "description": "The cilock go-build attestor reads the build information Go embeds in each compiled binary (module graph, VCS revision, build settings) from the step's products and writes a .gobuild.json sidecar that survives strip.",
       "emitsFormats": [],
       "predicateType": "https://aflock.ai/attestations/go-build/v0.1",
       "runType": "postproduct",
-      "hasDoc": false
+      "hasDoc": true
     },
     {
       "name": "go-test",
