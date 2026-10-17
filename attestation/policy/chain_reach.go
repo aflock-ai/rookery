@@ -109,6 +109,29 @@ func (vo *verifyOptions) withChainedSeeds(step string) *verifyOptions {
 	return &scoped
 }
 
+// withFreshSource returns vo over a copy of its verified source in the state a
+// fresh verify starts from.
+//
+// A source may remember what it already returned within one verify (the
+// seen-gitoid exclusion and search memo of judge-api's EntSource and of
+// ArchivistaSource), which is sound only while the engine merges a step's
+// results across repeat searches. A fixed-point round and a chained-reach hop
+// each start from empty results, and the tentative-consumer search repeats a
+// search the round already ran, so each needs the evidence returned again.
+// Over the shared source the second hop's consumer search came back empty and
+// the producer it reached was pruned as an orphan (#13116). A source that
+// cannot fork is used as is: a stateful one then loses evidence in a later
+// round, which can only fail the verify.
+func (vo *verifyOptions) withFreshSource() *verifyOptions {
+	fresh, ok := forkVerified(vo.verifiedSource)
+	if !ok {
+		return vo
+	}
+	scoped := *vo
+	scoped.verifiedSource = fresh
+	return &scoped
+}
+
 // deriveChainedSeeds returns, per producer step, the subject seeds of the
 // collections that produced a material of a gate-passed consumer. It reads the
 // round's results before artifact pruning: a consumer whose producer was never
@@ -205,7 +228,9 @@ func (p Policy) tentativeConsumers(ctx context.Context, vo *verifyOptions, trust
 	for _, a := range step.Attestations {
 		types = append(types, a.Type)
 	}
-	candidates, err := vo.verifiedSource.Search(ctx, step.Name, stepVO.subjectDigests, types)
+	// The step's own search this round already consumed these candidates on a
+	// seen-tracking source; a fresh copy returns them again.
+	candidates, err := vo.withFreshSource().verifiedSource.Search(ctx, step.Name, stepVO.subjectDigests, types)
 	if err != nil {
 		return nil, fmt.Errorf("%w: searching step %q for tentative consumers: %w", ErrEvidenceUnavailable, step.Name, err)
 	}

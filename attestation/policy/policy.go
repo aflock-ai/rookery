@@ -883,18 +883,28 @@ func (p Policy) verifySteps(ctx context.Context, vo *verifyOptions, trustBundles
 	return runChainHops(maxChainHops, func(chained map[string][]string) (map[string]StepResult, map[string][]string, error) {
 		hopVO := *vo
 		hopVO.chainedSeeds = chained
-		return p.verifyStepsFixedPoint(ctx, &hopVO, trustBundles, externalResults)
+		// Chained seeds only grow, so none means the first hop: the one
+		// pass that runs over the source as handed in.
+		return p.verifyStepsFixedPoint(ctx, &hopVO, trustBundles, externalResults, len(chained) == 0)
 	})
 }
 
 // verifyStepsFixedPoint runs verifyStepsRound to the attestationsFrom fixed
 // point and returns the converged results with the chained seeds the last
-// round derived.
-func (p Policy) verifyStepsFixedPoint(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, externalResults map[string]ExternalResult) (map[string]StepResult, map[string][]string, error) {
+// round derived. firstHop says this verify has not searched the source yet,
+// so the first round may use it as handed in.
+func (p Policy) verifyStepsFixedPoint(ctx context.Context, vo *verifyOptions, trustBundles map[string]TrustBundle, externalResults map[string]ExternalResult, firstHop bool) (map[string]StepResult, map[string][]string, error) {
 	var override map[string][]PassedCollection // nil: the first round reads the live results
 	maxRounds := len(p.Steps) + 1
 	for round := 1; ; round++ {
-		results, used, derived, err := p.verifyStepsRound(ctx, vo, trustBundles, externalResults, override)
+		// Every round starts from empty results, so it must read what a fresh
+		// verify would (withFreshSource): over a seen-tracking source a repeat
+		// round or hop got nothing back for a step it had already searched (#13116).
+		roundVO := vo
+		if round > 1 || !firstHop {
+			roundVO = vo.withFreshSource()
+		}
+		results, used, derived, err := p.verifyStepsRound(ctx, roundVO, trustBundles, externalResults, override)
 		if err != nil {
 			return nil, nil, err
 		}
