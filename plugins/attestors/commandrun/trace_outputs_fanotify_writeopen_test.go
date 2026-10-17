@@ -77,15 +77,14 @@ func TestTraceOutputs_FanotifyWriteOpenStaysProduct(t *testing.T) {
 
 // TestTraceOutputs_GenuineReadWriteStaysIntermediate is the negative control:
 // a file the build genuinely READ (real BPF read-tap digest, NOT fanotify-
-// write-open-claimed) and also wrote is still treated as an intermediate and
-// excluded from products. Proves the exclusion is gated specifically on the
-// fanotify-write-open flag, not on "appears in OpenedFiles".
+// write-open-claimed) and also wrote, and that is gone at exit, is still an
+// intermediate and excluded from products. Proves the exclusion is gated
+// specifically on the fanotify-write-open flag, not on "appears in
+// OpenedFiles". (A read+written file that survives is a product as well,
+// #13386; the file here is never created so it cannot survive.)
 func TestTraceOutputs_GenuineReadWriteStaysIntermediate(t *testing.T) {
 	workdir := t.TempDir()
 	p := filepath.Join(workdir, "rewritten.txt")
-	if err := os.WriteFile(p, []byte("content"), 0o644); err != nil {
-		t.Fatalf("write: %v", err)
-	}
 	rc := &CommandRun{
 		traceeWorkdir: workdir,
 		Processes: []ProcessInfo{{

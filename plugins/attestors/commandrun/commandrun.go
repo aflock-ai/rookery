@@ -2259,8 +2259,17 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 
 	out := make(map[string]attestation.CaptureEntry, len(writePaths))
 	for p := range writePaths {
-		if readPaths[p] {
-			continue // intermediate — belongs to materials, not products
+		// Written and read in this step: an intermediate, which the material
+		// inventory already lists with the content it read. If the file
+		// survives the step it is ALSO what the step left behind, and the next
+		// step's artifactsFrom compares against that, so it is a product with
+		// its final bytes (#13386: `git clone` reads .git/config between its
+		// writes, so the clone signed only a mid-clone digest and a later step
+		// reading the final file failed "mismatched digests"). The survivor
+		// walk below already treats read files this way, but it skips .git and
+		// never leaves the workdir. One that is gone at exit stays out.
+		if readPaths[p] && !rc.writtenInWindowAndSurvives(p) {
+			continue
 		}
 		// Cache classification deliberately does NOT happen here.
 		// Returning the unfiltered write set lets the product attestor
@@ -2410,16 +2419,26 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	return out
 }
 
+// writtenInWindowAndSurvives reports whether p is a regular file at exit whose
+// mtime is not before the trace started: the same test the survivor walk uses.
+func (rc *CommandRun) writtenInWindowAndSurvives(p string) bool {
+	info, err := os.Stat(p)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	return rc.traceStartTime.IsZero() || !info.ModTime().Before(rc.traceStartTime)
+}
+
 // TraceCacheArtifacts returns the files the tracee wrote into
 // well-known cache or temp paths (matched by the installed
 // CachePathMatcher). Semantically these are build-internal storage,
 // not user-facing products. Surfaced separately so downstream
 // auditors can inventory them without conflating them with products.
 //
-// Same filtering as TraceOutputs: excludes intermediates (write+read)
-// so each path lands in at most ONE bucket:
+// Excludes intermediates (write+read), so a path lands in these buckets:
 //   - read-only path     → material
-//   - written+read path  → intermediate (within materials)
+//   - written+read path  → intermediate (within materials), and also a
+//     product (TraceOutputs) when it survives the step (#13386)
 //   - written + matches  → cache artifact (this method)
 //   - written, not read,
 //     no cache match     → product (TraceOutputs)
