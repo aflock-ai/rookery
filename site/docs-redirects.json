@@ -133,6 +133,7 @@
   "/tutorials/sbom-and-sarif-evidence": "/docs/cilock/tutorials/sbom-and-sarif-evidence",
   "/tutorials/sign-and-verify-container": "/docs/cilock/tutorials/sign-and-verify-container",
   "/use-cases": "/docs/cilock/use-cases",
+  "/use-cases/ban-a-dependency": "/docs/cilock/use-cases/ban-a-dependency",
   "/use-cases/compliance-gate": "/docs/cilock/use-cases/compliance-gate",
   "/use-cases/credential-harvester": "/docs/cilock/use-cases/credential-harvester",
   "/use-cases/expiring-approval": "/docs/cilock/use-cases/expiring-approval",

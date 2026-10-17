@@ -42,3 +42,7 @@ in response is not edited.
 - **[Make a release approval expire](./expiring-approval.mdx)**: Claude signs
   a release policy that expires in seven days and shows the same policy with a
   past expiry refusing the same build with `policy expired`.
+- **[Block a banned dependency with a signed SBOM](./ban-a-dependency.mdx)**:
+  Claude records a CycloneDX SBOM as signed evidence, writes a policy that
+  bans `github.com/dgrijalva/jwt-go`, shows it blocking the repo, migrates the
+  code and shows the same policy passing.
