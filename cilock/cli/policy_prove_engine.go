@@ -61,7 +61,7 @@ func writeScratchKey(dir string) (keyPath, pubPath, keyID string, pubPEM []byte,
 	}
 	keyPath = filepath.Join(dir, "scratch.key")
 	pubPath = filepath.Join(dir, "scratch.pub")
-	pubPEM = pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
+	pubPEM = pem.EncodeToMemory(&pem.Block{Type: string(cryptoutil.PublicKeyPEMType), Bytes: pubDER})
 	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
 		return "", "", "", nil, err
 	}

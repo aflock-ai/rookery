@@ -681,12 +681,18 @@ The image is named by digest. A tag-only reference is refused; a `name:tag@sha25
 
 `cosign-att` writes the envelope file byte for byte as a layer of the image tagged `sha256-<hex>.att`, the layout `cosign attest` writes, so the RFC 3161 token survives. Kyverno `type: Cosign` and `cosign verify-attestation` read it. It is a compatibility layout on a mutable tag, safe only with one writer per image at a time: serialize the job per image digest (Jenkins `disableConcurrentBuilds()`, or a Lockable Resources lock on the digest). A write that sees the tag change under it exits non-zero with `concurrent attach detected; re-run`.
 
+`jfrog-evidence` deploys the envelope to JFrog's Evidence service (Artifactory Enterprise+) on the image's `manifest.json`. It is JFrog-specific: Kyverno does not read it. JFrog looks the signature's keyid up as the alias of a trusted public key and refuses an alias it does not have, so register the key first with [`cilock attach jfrog-key register`](#cilock-attach-jfrog-key-register). `attach` checks the alias before it sends anything, adds `;PS256` for an RSA key, and sends only the documented DSSE fields, so JFrog's copy has no RFC 3161 token. Credentials: `JFROG_ACCESS_TOKEN` with `--jfrog-url` or `JFROG_URL`, else the jf CLI's server at that URL, else its default server; a token stored for one server is never sent to another. To resolve the image, the token goes only to the platform's own host or a `--jfrog-registry` host, so an image reference cannot aim it elsewhere.
+
 Each route's result is printed with the reason it was chosen and the Kyverno `verifyImages` type that reads it.
 
 | Flag | Default | Description |
 |---|---|---|
 | `--envelope <file>` | (required) | Signed DSSE envelope to attach. Repeatable. |
-| `--to <route>` | `auto` | `auto`, `referrers` or `cosign-att`. |
+| `--to <route>` | `auto` | `auto`, `referrers`, `cosign-att`, `jfrog-evidence`, or `all` (`auto` plus `jfrog-evidence`). |
+| `--jfrog-url <url>` | `$JFROG_URL` | JFrog Platform URL for `jfrog-evidence`. |
+| `--jfrog-key-alias <alias>` | the envelope's keyid | Trusted-key alias to send as the keyid. The signature does not cover the keyid, so it stays valid. |
+| `--jfrog-sigstore-bundle` | `false` | Send JFrog a Sigstore bundle instead. It keeps the timestamp, but JFrog does not verify it against a trusted key. |
+| `--jfrog-registry <host>` | none | A docker host besides the platform's own that may receive the JFrog token while resolving the image, for Artifactory's subdomain method (e.g. `acme-docker-local.jfrog.io`). Repeatable. |
 | `--format <fmt>` | `text` | `json` prints an array of `{envelope, route, reason, ref, confirmed, error, kyverno_type, single_writer}`, on failure too. |
 | `--replace` | `false` | After the new referrer is listed, delete the image's SLSA verification summaries whose signed `timeVerified` is strictly older than this one's. Newer or equal ones stay. Kyverno denies an image when any attached summary fails its conditions, so a re-verify uses this. Needs a VSA with a `timeVerified` no more than 5 minutes ahead of the host clock. Anything it cannot read, order or delete stays, and the command exits non-zero. |
 
@@ -697,6 +703,22 @@ cilock attach registry.example.com/app@sha256:<hex> --envelope vsa.json --replac
 ```
 
 For the `referrers` route the Kyverno rule sets `type: SigstoreBundle` on the `verifyImages` entry. For `cosign-att` it keeps the default type, `Cosign`, which reads only the `sha256-<hex>.att` tag.
+
+## `cilock attach jfrog-key register`
+
+> Upload a public key to the JFrog Platform's trusted keys, under the alias `attach --to jfrog-evidence` sends as the keyid.
+
+JFrog's Evidence service verifies evidence against the trusted key whose alias equals the signature's keyid. The alias defaults to the key's cilock keyid ([`cilock keyid show`](#cilock-keyid-show)). For a KMS key, whose envelopes carry the KMS URI as the keyid, pass that URI as `--alias`. Needs an admin token.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--public-key <file>` | (required) | PEM public key to register. |
+| `--alias <alias>` | its cilock keyid | Alias to register it under. |
+| `--jfrog-url <url>` | `$JFROG_URL` | JFrog Platform URL. |
+
+```bash
+cilock attach jfrog-key register --jfrog-url https://acme.jfrog.io --public-key kms-pub.pem --alias awskms:///alias/provenance
+```
 
 ## `cilock download <repo>@sha256:<hex>`
 

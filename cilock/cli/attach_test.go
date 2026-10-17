@@ -17,10 +17,16 @@
 package cli
 
 import (
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"log"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -28,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/policy"
 	"github.com/aflock-ai/rookery/cilock/internal/ocibundle/bundletest"
@@ -209,5 +216,146 @@ func TestAttachJSONReportsAFailureBeforeARouteIsChosen(t *testing.T) {
 func TestAttachRefusesAnUnknownTarget(t *testing.T) {
 	ref, h := pushTestImage(t, true)
 	path, _, _, _ := writeVSA(t, h, "PASSED")
-	require.ErrorContains(t, executeCmd("attach", ref, "--envelope", path, "--to", "s3"), "want auto, referrers or cosign-att")
+	require.ErrorContains(t, executeCmd("attach", ref, "--envelope", path, "--to", "s3"), "want auto, referrers, cosign-att, jfrog-evidence or all")
+}
+
+func TestAttachToJFrogWithoutCredentialsSaysHowToGiveThem(t *testing.T) {
+	ref, h := pushTestImage(t, true)
+	path, _, _, _ := writeVSA(t, h, "PASSED")
+	t.Setenv("JFROG_ACCESS_TOKEN", "")
+	t.Setenv("JFROG_URL", "")
+	t.Setenv("JFROG_CLI_HOME_DIR", t.TempDir())
+	_, stderr, err := executeCmdOutput("attach", ref, "--envelope", path, "--to", "jfrog-evidence")
+	require.ErrorContains(t, err, "set JFROG_ACCESS_TOKEN")
+	require.Contains(t, stderr, "Kyverno does not read it")
+}
+
+// writeJFConfig writes a jf CLI config whose servers are url=token pairs,
+// the first of them the default.
+func writeJFConfig(t *testing.T, servers ...[2]string) {
+	t.Helper()
+	home := t.TempDir()
+	list := make([]map[string]any, 0, len(servers))
+	for i, s := range servers {
+		list = append(list, map[string]any{"url": s[0], "accessToken": s[1], "isDefault": i == 0})
+	}
+	b, err := json.Marshal(map[string]any{"servers": list})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(home, "jfrog-cli.conf.v6"), b, 0o600))
+	t.Setenv("JFROG_CLI_HOME_DIR", home)
+	t.Setenv("JFROG_ACCESS_TOKEN", "")
+	t.Setenv("JFROG_URL", "")
+}
+
+// A URL given without $JFROG_ACCESS_TOKEN is paired only with the jf server
+// stored for that same origin: the default server's token never goes to
+// another host.
+func TestJFrogTokenStaysWithItsOwnServer(t *testing.T) {
+	var auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auths = append(auths, r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(srv.Close)
+	pubPath := filepath.Join(t.TempDir(), "pub.pem")
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(pubPath, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600))
+
+	writeJFConfig(t, [2]string{"https://admin.jfrog.example/", "admin-token"})
+	for _, args := range [][]string{{"--jfrog-url", srv.URL}, nil} {
+		if args == nil {
+			t.Setenv("JFROG_URL", srv.URL)
+		}
+		err = executeCmd(append([]string{"attach", "jfrog-key", "register", "--public-key", pubPath}, args...)...)
+		require.ErrorContains(t, err, "no server at "+srv.URL)
+	}
+	require.Empty(t, auths, "the other server's token was never sent")
+
+	writeJFConfig(t, [2]string{"https://admin.jfrog.example/", "admin-token"}, [2]string{strings.ToUpper(srv.URL) + "/", "own-token"})
+	require.NoError(t, executeCmd("attach", "jfrog-key", "register", "--public-key", pubPath, "--jfrog-url", srv.URL))
+	require.Equal(t, []string{"Bearer own-token"}, auths, "the server stored for this origin")
+}
+
+// Only a public key ever reaches JFrog: a private key PEM is refused before
+// any request, with or without --alias, and a public key file with a private
+// block after it uploads the public key alone.
+func TestJFrogKeyRegisterNeverUploadsAPrivateKey(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]string
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		got = append(got, in["key"])
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("JFROG_ACCESS_TOKEN", "tok")
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	privDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	priv := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})
+	pub := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
+	dir := t.TempDir()
+	write := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, b, 0o600))
+		return p
+	}
+
+	privPath := write("priv.pem", priv)
+	for _, extra := range [][]string{nil, {"--alias", "kms"}} {
+		args := append([]string{"attach", "jfrog-key", "register", "--jfrog-url", srv.URL, "--public-key", privPath}, extra...)
+		require.ErrorContains(t, executeCmd(args...), "PUBLIC KEY", "%v", extra)
+	}
+	require.Empty(t, got, "nothing was sent")
+
+	both := write("both.pem", append(append([]byte{}, pub...), priv...))
+	require.NoError(t, executeCmd("attach", "jfrog-key", "register", "--jfrog-url", srv.URL, "--public-key", both, "--alias", "kms"))
+	require.Equal(t, []string{string(pub)}, got, "the public key alone, re-encoded")
+	require.NotContains(t, got[0], "PRIVATE")
+}
+
+func TestOrigin(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://Acme.jfrog.io":          "https://acme.jfrog.io",
+		"https://acme.jfrog.io:443/x":    "https://acme.jfrog.io",
+		"http://acme.jfrog.io:80":        "http://acme.jfrog.io",
+		"https://acme.jfrog.io:8443":     "https://acme.jfrog.io:8443",
+		"http://acme.jfrog.io:443":       "http://acme.jfrog.io:443",
+		"acme.jfrog.io":                  "",
+		"https://acme.jfrog.io.evil.com": "https://acme.jfrog.io.evil.com",
+	} {
+		require.Equal(t, want, origin(in), in)
+	}
+}
+
+func TestJFrogKeyRegisterUsesTheCilockKeyidAsTheAlias(t *testing.T) {
+	var got map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/artifactory/api/security/keys/trusted", r.URL.Path)
+		require.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(srv.Close)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	pubPath := filepath.Join(t.TempDir(), "pub.pem")
+	require.NoError(t, os.WriteFile(pubPath, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600))
+	want, err := cryptoutil.GeneratePublicKeyID(&key.PublicKey, crypto.SHA256)
+	require.NoError(t, err)
+
+	t.Setenv("JFROG_ACCESS_TOKEN", "tok")
+	stdout, _, err := executeCmdOutput("attach", "jfrog-key", "register", "--jfrog-url", srv.URL, "--public-key", pubPath)
+	require.NoError(t, err)
+	require.Equal(t, want, got["alias"], "the alias JFrog will look the keyid up by")
+	require.Contains(t, got["key"], "BEGIN PUBLIC KEY")
+	require.Contains(t, stdout, want)
 }

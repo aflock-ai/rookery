@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/cilock/internal/jfrogevd"
 	"github.com/aflock-ai/rookery/cilock/internal/ociattach"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -60,6 +61,16 @@ const attachLong = `Attach signed attestations to an OCI image.
               layout on a mutable tag: safe only with one writer per image at a
               time, and a write that sees another writer exits non-zero with
               "concurrent attach detected; re-run".
+  jfrog-evidence
+              the envelope as JFrog Evidence on the image's manifest.json in
+              Artifactory (Enterprise+). JFrog-specific: Kyverno does not read
+              it. JFrog looks the signature's keyid up as a trusted-key alias
+              and refuses an unknown one, so register the key first (cilock
+              attach jfrog-key register). Credentials: $JFROG_ACCESS_TOKEN with
+              --jfrog-url or $JFROG_URL, else the jf CLI's server at that URL,
+              else its default server. The token goes only to the platform's
+              host and any --jfrog-registry host.
+  all         auto, then jfrog-evidence.
 
 An explicit --to never falls back. The route used, and why, is printed for
 each envelope, so the matching Kyverno policy type can be chosen.
@@ -91,6 +102,7 @@ func AttachCmd() *cobra.Command {
 	var envelopes []string
 	var replace bool
 	var to, output string
+	var jf jfrogFlags
 	cmd := &cobra.Command{
 		Use:   "attach <repo>@sha256:<hex> --envelope FILE [--envelope FILE...]",
 		Short: "Attach signed attestations to an OCI image",
@@ -105,7 +117,7 @@ func AttachCmd() *cobra.Command {
 				return errors.New("attach needs at least one --envelope")
 			}
 			if !attachTargets[to] {
-				return fmt.Errorf("--to %q: want auto, referrers or cosign-att", to)
+				return fmt.Errorf("--to %q: want auto, referrers, cosign-att, jfrog-evidence or all", to)
 			}
 			if output != formatText && output != flagJSON {
 				return fmt.Errorf("--format %q: want text or json", output)
@@ -118,7 +130,7 @@ func AttachCmd() *cobra.Command {
 			var results []attachResult
 			var failed error
 			for _, path := range envelopes {
-				rs, err := attachOne(cmd, d, path, to, replace, reg)
+				rs, err := attachOne(cmd, d, path, to, replace, reg, &jf)
 				results = append(results, rs...)
 				if err != nil && failed == nil {
 					failed = fmt.Errorf("%s: %w", path, err)
@@ -132,24 +144,34 @@ func AttachCmd() *cobra.Command {
 	}
 	cmd.Flags().StringArrayVar(&envelopes, "envelope", nil, "signed DSSE envelope to attach (repeatable)")
 	cmd.Flags().BoolVar(&replace, "replace", false, "after the new one is listed, delete the image's older VSAs (by signed timeVerified)")
-	cmd.Flags().StringVar(&to, "to", "auto", "where to attach: auto, referrers or cosign-att")
+	cmd.Flags().StringVar(&to, "to", "auto", "where to attach: auto, referrers, cosign-att, jfrog-evidence or all")
 	cmd.Flags().StringVar(&output, "format", formatText, "Output format: text (default) or json")
+	jf.register(cmd, true)
+	cmd.AddCommand(jfrogKeyCmd())
 	return cmd
 }
 
-var attachTargets = map[string]bool{"auto": true, ociattach.RouteReferrers: true, ociattach.RouteCosignAtt: true}
+const (
+	routeJFrog = "jfrog-evidence"
+	routeAll   = "all"
+)
+
+var attachTargets = map[string]bool{"auto": true, routeAll: true, ociattach.RouteReferrers: true, ociattach.RouteCosignAtt: true, routeJFrog: true}
 
 // attachResult is one route's outcome for one envelope, the --format json shape.
 type attachResult struct {
-	Envelope     string `json:"envelope"`
-	Route        string `json:"route"`
-	Reason       string `json:"reason"`
-	Ref          string `json:"ref,omitempty"`
-	Confirmed    bool   `json:"confirmed"`
-	Error        string `json:"error,omitempty"`
-	KyvernoType  string `json:"kyverno_type"`
-	SingleWriter bool   `json:"single_writer"`
+	Envelope     string            `json:"envelope"`
+	Route        string            `json:"route"`
+	Reason       string            `json:"reason"`
+	Ref          string            `json:"ref,omitempty"`
+	Confirmed    bool              `json:"confirmed"`
+	Error        string            `json:"error,omitempty"`
+	KyvernoType  string            `json:"kyverno_type"`
+	SingleWriter bool              `json:"single_writer"`
+	JFrog        []jfrogevd.Result `json:"jfrog,omitempty"`
 }
+
+const jfrogNote = "note: jfrog-evidence is a JFrog-specific store; Kyverno does not read it."
 
 const cosignAttNote = "note: cosign-att is a compatibility layout for Kyverno type: Cosign and cosign's .att tag. " +
 	"It is a mutable tag, safe only with one writer per image at a time: serialize the job per image digest."
@@ -158,7 +180,7 @@ const cosignAttNote = "note: cosign-att is a compatibility layout for Kyverno ty
 // auto, detection) names, and reports each. A failure before any route is
 // chosen is reported too, as one row naming --to, so --format json never
 // leaves out an envelope that failed.
-func attachOne(cmd *cobra.Command, d name.Digest, path, to string, replace bool, reg ociattach.Registry) ([]attachResult, error) {
+func attachOne(cmd *cobra.Command, d name.Digest, path, to string, replace bool, reg ociattach.Registry, jf *jfrogFlags) ([]attachResult, error) {
 	unrouted := func(err error) ([]attachResult, error) {
 		return []attachResult{{Envelope: path, Route: to, Reason: "failed before a route was chosen", Error: err.Error()}}, err
 	}
@@ -178,7 +200,7 @@ func attachOne(cmd *cobra.Command, d name.Digest, path, to string, replace bool,
 	var failed error
 	for _, route := range routes {
 		res := attachResult{Envelope: path, Route: route, Reason: reasons[route], KyvernoType: ociattach.KyvernoTypeOf(route)}
-		err := attachRoute(cmd, d, route, env, raw, replace, reg, &res)
+		err := attachRoute(cmd, d, route, env, raw, replace, reg, jf, &res)
 		res.Confirmed = err == nil
 		if err != nil {
 			res.Error = err.Error()
@@ -194,7 +216,7 @@ func attachOne(cmd *cobra.Command, d name.Digest, path, to string, replace bool,
 // routesFor is the routes to write and why: the one --to names, or for auto
 // the detected route plus every route already holding this statement type.
 func routesFor(d name.Digest, env dsse.Envelope, to string, reg ociattach.Registry) ([]string, map[string]string, error) {
-	if to != "auto" {
+	if to != "auto" && to != routeAll {
 		return []string{to}, map[string]string{to: "forced by --to " + to}, nil
 	}
 	r, err := ociattach.RouteFor(d, env, reg)
@@ -205,12 +227,17 @@ func routesFor(d name.Digest, env dsse.Envelope, to string, reg ociattach.Regist
 	for _, a := range r.Also {
 		reasons[a] = "already holds a statement of this type about the image"
 	}
-	return append([]string{r.Name}, r.Also...), reasons, nil
+	routes := append([]string{r.Name}, r.Also...)
+	if to == routeAll {
+		routes = append(routes, routeJFrog)
+		reasons[routeJFrog] = "--to all"
+	}
+	return routes, reasons, nil
 }
 
 // attachRoute writes env (raw, its file bytes) on one route and records the
 // reference it wrote in res.
-func attachRoute(cmd *cobra.Command, d name.Digest, route string, env dsse.Envelope, raw []byte, replace bool, reg ociattach.Registry, res *attachResult) error {
+func attachRoute(cmd *cobra.Command, d name.Digest, route string, env dsse.Envelope, raw []byte, replace bool, reg ociattach.Registry, jf *jfrogFlags, res *attachResult) error {
 	switch route {
 	case ociattach.RouteReferrers:
 		h, err := ociattach.Attach(d, env, replace, reg)
@@ -226,6 +253,19 @@ func attachRoute(cmd *cobra.Command, d name.Digest, route string, env dsse.Envel
 		h, err := ociattach.AttachCosignAtt(d, raw, replace, reg)
 		if err == nil {
 			res.Ref = ociattach.AttTag(d).String() + "@" + h.String()
+		}
+		return err
+	case routeJFrog:
+		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), jfrogNote); err != nil {
+			return err
+		}
+		c, err := jf.client()
+		if err != nil {
+			return err
+		}
+		res.JFrog, err = jfrogevd.Attach(cmd.Context(), c, d, env, jfrogevd.Options{Alias: jf.alias, Replace: replace, Bundle: jf.bundle})
+		if len(res.JFrog) > 0 {
+			res.Ref = res.JFrog[0].Subject
 		}
 		return err
 	}
