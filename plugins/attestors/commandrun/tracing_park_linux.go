@@ -76,6 +76,10 @@ const parkMaxInflight = 128
 // "exec") and path of a hash just before it is measured.
 var ptraceHashGate func(kind, path string)
 
+// ptraceExecHeld, when set by a test, is called on the tracer thread with the
+// tid of an exec entry that holdForParkedSibling has just held.
+var ptraceExecHeld func(tid int)
+
 // parkedHashJobs counts hashes run off the tracer thread, for tests.
 var parkedHashJobs atomic.Int64
 
@@ -192,6 +196,9 @@ func (p *ptraceContext) holdForParkedSibling(tid, sig int) bool {
 	}
 	pk.held[group] = append(pk.held[group], heldTracee{pid: tid, sig: sig})
 	pk.heldBy[tid] = group
+	if h := ptraceExecHeld; h != nil {
+		h(tid)
+	}
 	return true
 }
 

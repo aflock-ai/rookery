@@ -426,8 +426,9 @@ func TestParkedHashNeverResumesATidItNoLongerOwns(t *testing.T) {
 
 // siblingExecEnv makes this test binary, run as a tracee, open the named slow
 // file on its main thread while another thread execs the named program. The
-// main thread's open is held by the test's hash gate, so the exec arrives
-// while the leader is parked.
+// main thread's open is held by the test's hash gate, which creates
+// <slow>.parked once the leader is parked; the other thread waits for that
+// file before it execs, so the exec arrives while the leader is parked.
 const siblingExecEnv = "COMMANDRUN_TEST_SIBLING_EXEC"
 
 func init() {
@@ -442,8 +443,20 @@ func openWhileSiblingExecs(spec string) int {
 	runtime.LockOSThread() // the main goroutine stays the thread group leader
 	go func() {
 		runtime.LockOSThread() // a non-leader thread
-		time.Sleep(30 * time.Millisecond)
-		_ = syscall.Exec(prog, []string{filepath.Base(prog)}, os.Environ())
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			if _, err := os.Stat(slow + ".parked"); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				os.Exit(3) // the leader was never parked on the slow open
+			}
+			time.Sleep(time.Millisecond)
+		}
+		// argv[0] is "true", not the renamed file's name: a multi-call
+		// `true` (Wolfi's coreutils, busybox) dispatches on argv[0] and
+		// exits 1 for a name it does not know.
+		_ = syscall.Exec(prog, []string{"true"}, os.Environ())
 		os.Exit(7)
 	}()
 	if _, err := os.ReadFile(slow); err != nil {
@@ -458,8 +471,9 @@ func openWhileSiblingExecs(spec string) int {
 // swallow the exec and leave the new image unrecorded. The tracer holds the
 // sibling at its execve entry until the parked leader has been resumed.
 //
-// On Linux 5.13 and later this test passes even with that hold removed: the
-// kernel refuses a ptrace request aimed at a task in an un-waited exec stop
+// The test waits for that hold (ptraceExecHeld) to know the case is staged.
+// Were the hold removed, the record itself would still come out right on
+// Linux 5.13 and later: the kernel refuses a ptrace request aimed at a task in an un-waited exec stop
 // whose pid changed (ptrace_freeze_traced -> looks_like_a_spurious_pid,
 // kernel/ptrace.c), so the resume fails with ESRCH and the stop survives.
 // Linux 5.4 and earlier have no such check (verified against the two
@@ -479,13 +493,35 @@ func TestSiblingExecWhileTheLeaderIsParkedIsRecorded(t *testing.T) {
 	if err := os.Rename(prog, afterexec); err != nil {
 		t.Fatal(err)
 	}
-	prev := ptraceHashGate
-	ptraceHashGate = func(kind, path string) {
-		if kind == "open" && strings.HasSuffix(path, "/slow.txt") {
-			time.Sleep(300 * time.Millisecond) // the exec lands inside this hold
+	// A handshake, not a sleep: the gate (the leader is parked while it runs)
+	// tells the tracee's other thread to exec, and holds the leader until the
+	// tracer has held that exec at its entry. A fixed window let a loaded box
+	// run the exec outside it, and the test then passed without staging the
+	// case.
+	held := make(chan struct{}, 1)
+	var staged atomic.Bool
+	prevHeld, prevGate := ptraceExecHeld, ptraceHashGate
+	ptraceExecHeld = func(int) {
+		select {
+		case held <- struct{}{}:
+		default:
 		}
 	}
-	t.Cleanup(func() { ptraceHashGate = prev })
+	ptraceHashGate = func(kind, path string) {
+		if kind != "open" || !strings.HasSuffix(path, "/slow.txt") {
+			return
+		}
+		if err := os.WriteFile(slow+".parked", nil, 0o600); err != nil {
+			t.Errorf("signal the sibling thread: %v", err)
+			return
+		}
+		select {
+		case <-held:
+			staged.Store(true)
+		case <-time.After(20 * time.Second):
+		}
+	}
+	t.Cleanup(func() { ptraceExecHeld, ptraceHashGate = prevHeld, prevGate })
 	t.Setenv(siblingExecEnv, slow+":"+afterexec)
 	self, err := os.Executable()
 	if err != nil {
@@ -494,6 +530,9 @@ func TestSiblingExecWhileTheLeaderIsParkedIsRecorded(t *testing.T) {
 	rc, err := runAutoTraced(t, dir, []string{self})
 	if err != nil {
 		t.Fatalf("traced run: %v", err)
+	}
+	if !staged.Load() {
+		t.Fatal("the sibling's exec was not held while the leader was parked: the test did not stage the case")
 	}
 	p := findProgram(rc, "afterexec")
 	if p == nil {
