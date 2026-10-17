@@ -17,6 +17,9 @@ package commandrun
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha3"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +35,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/redact"
 	"github.com/invopop/jsonschema"
 )
@@ -1927,15 +1931,19 @@ func (rc *CommandRun) CanProvide(mode attestation.CaptureMode) bool {
 // path was touched via the process records; materials should only
 // list files the framework can attest with a content hash.
 //
-// When the same path is opened by N processes, the last non-nil
-// digest wins. They should all match for stable files; verifiers
-// who care about per-process granularity walk Processes[].OpenedFiles
-// directly.
+// When processes agree on a path's digest, that digest is the material.
+// When they DISAGREE, the step read two contents of one path, and no single
+// content describes what it consumed. The material is then a value no
+// producer can match (conflictingReadsDigest), so artifactsFrom fails closed
+// on that path (#13339). Keeping one of the digests let a swap between two
+// reads pass whenever the surviving one was the clean one, and which survived
+// depended on process order. Per-process digests stay in
+// Processes[].OpenedFiles.
 func (rc *CommandRun) TraceInputs() map[string]attestation.CaptureEntry {
 	if rc == nil {
 		return nil
 	}
-	out := make(map[string]attestation.CaptureEntry, 1024)
+	reads := make(map[string][]map[string]string, 1024)
 	for i := range rc.Processes {
 		for path, ds := range rc.Processes[i].OpenedFiles {
 			if ds == nil {
@@ -1948,13 +1956,95 @@ func (rc *CommandRun) TraceInputs() map[string]attestation.CaptureEntry {
 			if err != nil {
 				continue
 			}
-			out[path] = attestation.CaptureEntry{
-				Digest: digest,
-				Source: "trace-readtap",
-			}
+			reads[path] = appendDistinctDigest(reads[path], digest)
 		}
 	}
+	out := make(map[string]attestation.CaptureEntry, len(reads))
+	for path, ds := range reads {
+		if len(ds) == 1 {
+			out[path] = attestation.CaptureEntry{Digest: ds[0], Source: "trace-readtap"}
+			continue
+		}
+		log.Warnf("command-run: %s was read with %d different contents in one step; its material matches none of them", path, len(ds))
+		out[path] = attestation.CaptureEntry{Digest: conflictingReadsDigest(path, ds), Source: traceInputConflictSource}
+	}
 	return out
+}
+
+// traceInputConflictSource marks a material that commits to several contents
+// read from one path.
+const traceInputConflictSource = "trace-readtap-conflict"
+
+// appendDistinctDigest appends d unless an equal name map is already present.
+func appendDistinctDigest(ds []map[string]string, d map[string]string) []map[string]string {
+	key := digestKey(d)
+	for _, have := range ds {
+		if digestKey(have) == key {
+			return ds
+		}
+	}
+	return append(ds, d)
+}
+
+// digestKey is a name map's canonical form: sorted "name:value" lines.
+func digestKey(d map[string]string) string {
+	lines := make([]string, 0, len(d))
+	for name, v := range d {
+		lines = append(lines, name+":"+v)
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
+}
+
+// conflictingReadsDomain separates the conflict commitment from every other
+// use of the hash it runs under.
+const conflictingReadsDomain = "rookery/commandrun conflicting-reads v2\n"
+
+// conflictingReadsPreimage is the canonical byte string the conflict material
+// commits to: the path, then each distinct content read from it, sorted. Every
+// field is length-prefixed, so no two different (path, reads) pairs encode to the
+// same bytes. It is built only from what Processes[].OpenedFiles already
+// records, so an auditor can recompute it.
+func conflictingReadsPreimage(path string, ds []map[string]string) []byte {
+	keys := make([]string, 0, len(ds))
+	for _, d := range ds {
+		keys = append(keys, digestKey(d))
+	}
+	sort.Strings(keys)
+	b := append([]byte(nil), conflictingReadsDomain...)
+	b = binary.AppendUvarint(b, uint64(len(path)))
+	b = append(b, path...)
+	b = binary.AppendUvarint(b, uint64(len(keys)))
+	for _, k := range keys {
+		b = binary.AppendUvarint(b, uint64(len(k)))
+		b = append(b, k...)
+	}
+	return b
+}
+
+// conflictingReadsDigest is the material of a path the step read with several
+// contents. It is SHA3-256 of conflictingReadsPreimage, written into the
+// "sha256" slot so the material Merkle leaf (path + 32-byte sha256) can carry it.
+//
+// It must satisfy two things at once. Reproducible: a pure function of the
+// recorded reads, so identical captures sign identically (a per-run random key
+// broke this in review round 3 of #13354). And not forgeable: a producer chooses
+// the bytes of its own output, so if this value were the SHA-256 of its preimage
+// the producer would write the preimage and its ordinary sha256 would equal it
+// (round 1; an HMAC under a public key is the same thing, its preimage being the
+// two keyed blocks). The value is therefore taken from a different hash function
+// than the one the slot names. To match it a producer needs a file whose SHA-256
+// is this SHA3-256 output: a preimage search on a value unrelated to any SHA-256
+// input it can write, or a cross-function collision across the free choice of
+// both reads. Both cost what breaking SHA-256 costs.
+//
+// What it does not do is carry the verdict: artifactsFrom rejects the path
+// because no producer digest equals it, not because the policy engine knows it is
+// a conflict. The one pair that does compare equal is two steps that read the
+// same path with the same set of contents.
+func conflictingReadsDigest(path string, ds []map[string]string) map[string]string {
+	sum := sha3.Sum256(conflictingReadsPreimage(path, ds))
+	return map[string]string{"sha256": hex.EncodeToString(sum[:])}
 }
 
 // SetCacheMatcher installs a compiled cache classifier on the
