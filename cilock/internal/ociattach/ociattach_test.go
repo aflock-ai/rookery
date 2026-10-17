@@ -265,9 +265,16 @@ func TestAnOlderVerdictNeverRemovesANewerOne(t *testing.T) {
 	_, err := Attach(d, newer, true, Registry{})
 	require.NoError(t, err)
 	_, err = Attach(d, older, true, Registry{})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrStaleVerdict, "a --replace older than the attached verdict is not written")
 
 	got, err := Fetch(d, bundletest.VSAType, Registry{})
+	require.NoError(t, err)
+	require.Equal(t, []dsse.Envelope{newer}, got, "the FAILED stays, and no older PASSED sits beside it")
+
+	// Without --replace an attach only adds; the FAILED still stays.
+	_, err = Attach(d, older, false, Registry{})
+	require.NoError(t, err)
+	got, err = Fetch(d, bundletest.VSAType, Registry{})
 	require.NoError(t, err)
 	require.ElementsMatch(t, []dsse.Envelope{older, newer}, got, "the FAILED stays; Kyverno denies on it")
 }

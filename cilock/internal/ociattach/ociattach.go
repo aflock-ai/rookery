@@ -163,6 +163,11 @@ func Attach(d name.Digest, env dsse.Envelope, replace bool, reg Registry) (v1.Ha
 	if err := admit(d, r.digest, replace, reg); err != nil {
 		return v1.Hash{}, err
 	}
+	if replace {
+		if err := refuseStale(d, r.digest, mine, predicateType, reg); err != nil {
+			return v1.Hash{}, err
+		}
+	}
 	h, err := r.write(d, reg)
 	if err != nil {
 		return v1.Hash{}, fmt.Errorf("%w: the write of %s failed and may still land; it is left alone: %w", ErrNotConfirmed, r.digest, err)
@@ -184,6 +189,34 @@ func Attach(d name.Digest, env dsse.Envelope, replace bool, reg Registry) (v1.Ha
 // referrer may exist or may yet appear; cilock never removes it. A caller
 // must not treat the image as re-verified.
 var ErrNotConfirmed = errors.New("attestation not confirmed attached")
+
+// ErrStaleVerdict marks a --replace whose VSA is older than one the image
+// already holds. --replace means "this is the current verdict", and it is
+// not, so nothing is written: the newer verdict stays the only one of its
+// type a reader that takes any match would find.
+var ErrStaleVerdict = errors.New("--replace: a newer verdict is already attached; this one is stale and was not written")
+
+// refuseStale fails when a listed referrer of d, other than own, is a VSA of
+// predicateType signed strictly after mine. A referrer it cannot read or
+// order does not block: prune leaves those too, and a concurrent newer write
+// that lands after this check is kept by prune, so the image then holds both
+// and Kyverno denies on the newer one if it fails.
+func refuseStale(d name.Digest, own v1.Hash, mine time.Time, predicateType string, reg Registry) error {
+	listed, _, err := listReferrers(d, reg) // uncapped, as admit reads it: a replace past the cap must still run
+	if err != nil {
+		return err
+	}
+	for _, desc := range listed {
+		if desc.Digest == own {
+			continue
+		}
+		t, ok, err := signedTimeOf(d, desc.Digest, predicateType, reg)
+		if err == nil && ok && t.After(mine) {
+			return fmt.Errorf("%w: referrer %s of %s is signed at %s", ErrStaleVerdict, desc.Digest, d, t.Format(time.RFC3339))
+		}
+	}
+	return nil
+}
 
 // PruneError reports an attach that is confirmed but could not remove every
 // older VSA. The older ones stay, which Kyverno holds against the image until
