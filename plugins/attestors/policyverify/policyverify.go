@@ -206,8 +206,26 @@ func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 		}
 	}
 
-	subjects[fmt.Sprintf("policy:%v", a.Policy.URI)] = a.Policy.Digest
+	// The policy subject keeps only plain-hash entries (#13573). sigstore-go
+	// (Kyverno, cosign v3) hex-decodes every subject digest and refuses the
+	// whole VSA on a gitoid or dirhash value. The signed predicate's
+	// policy.digest keeps the full set, so the VSA stays bound to the policy.
+	if plain := plainHashDigests(a.Policy.Digest); len(plain) > 0 {
+		subjects[fmt.Sprintf("policy:%v", a.Policy.URI)] = plain
+	}
 	return subjects
+}
+
+// plainHashDigests returns the entries of ds that are a bare hash, not a
+// gitoid or a dirhash.
+func plainHashDigests(ds cryptoutil.DigestSet) cryptoutil.DigestSet {
+	out := cryptoutil.DigestSet{}
+	for dv, v := range ds {
+		if !dv.GitOID && !dv.DirHash {
+			out[dv] = v
+		}
+	}
+	return out
 }
 
 // optionalVerifyOpts returns the verify options that apply only when the

@@ -31,10 +31,13 @@ inductive Result where
   deriving DecidableEq, Repr
 
 -- cite: plugins/attestors/vsa/vsa.go:71-86 sha256:8f58e9f53744613ec81e012aedc704faf607f0dc0b76dd1ec9b19b16dca5cac2
--- cite: plugins/attestors/policyverify/policyverify.go:198-211 sha256:5f642ecb06bd65592bd29d065808ababc86bcc05b9f3d9ab6e50743ee805144c
+-- cite: plugins/attestors/policyverify/policyverify.go:198-229 sha256:6454cfeb699a2220bfc81d2d8ba9f4d611e205dc80cc34a2ef518ab540aac117
 /-- The predicate (attestation/slsa/verificationsummary.go; vsa.go) plus the
 statement subjects (policyverify.go). The stepResults extension a VSA may
-carry is read in Verdict.lean (`SummaryView`); a VSA without it is this. -/
+carry is read in Verdict.lean (`SummaryView`); a VSA without it is this.
+`Digest` here is the plain hash (sha256 under the default context): the
+policy subject carries only plain-hash entries, never gitoid or dirhash ones
+(#13573), while the predicate's policy digest keeps the full set. -/
 structure Vsa where
   subjects : List Subject
   policyUri : String
@@ -93,7 +96,7 @@ theorem verdict_true_iff (r : Run) : verdict r = some true ↔ r.outcome = .acce
 -- cite: plugins/attestors/policyverify/policyverify.go:479 sha256:02839719c4e110bd96207a38909ffa2888e7722a322a8371f623ce1e38378b65
 -- cite: plugins/attestors/policyverify/policyverify.go:490-492 sha256:ed4ebc950ea16f6f8afc3e555966e8039c03baf1656fbfcfaf2d5d53af0faf55
 -- cite: plugins/attestors/policyverify/policyverify.go:451-477 sha256:92a13498dd9b9d65b66f2f0af09ab4e837a490041d8ac95ef16a3c6fd9328f23
--- cite: plugins/attestors/policyverify/policyverify.go:198-211 sha256:5f642ecb06bd65592bd29d065808ababc86bcc05b9f3d9ab6e50743ee805144c
+-- cite: plugins/attestors/policyverify/policyverify.go:198-229 sha256:6454cfeb699a2220bfc81d2d8ba9f4d611e205dc80cc34a2ef518ab540aac117
 /-- `Attest` + `verificationSummaryFromResults`. `hash` is the digest function
 over exact bytes.
 * policy signature or decode failure: no VSA (policyverify.go);
@@ -317,10 +320,12 @@ theorem vsa_non_amplification (hash : String → Digest) (W : World)
       simp only [List.mem_append, List.mem_singleton] at hsub
       exact hsub
 
--- cite: plugins/attestors/policyverify/policyverify.go:209 sha256:807db86f672dff48c839b71ac0bcac20cfcf711c3c6be53f4fd014f58839b4d6
+-- cite: plugins/attestors/policyverify/policyverify.go:213-215 sha256:672211eddcc08ff32c400251d051e025b4f9e2ff9b792f734e5e2c7db682ec8a
 /-- The policy subject: every VSA of a policy names that policy's digest as a
 subject (policyverify.go), so a verify seeded with a POLICY digest binds
-to every VSA of that policy, whatever artifact it was about. -/
+to every VSA of that policy, whatever artifact it was about. The subject
+holds the plain-hash entries only (#13573); a context that computed no plain
+hash emits none, which the default context never is (it computes sha256). -/
 theorem policy_subject_matches_every_artifact (hash : String → Digest) (r₁ r₂ : Run) (v₁ v₂ : Vsa)
     (h₁ : emit hash r₁ = some v₁) (h₂ : emit hash r₂ = some v₂)
     (hp : r₁.policyPayload = r₂.policyPayload) :
