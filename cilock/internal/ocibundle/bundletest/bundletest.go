@@ -48,7 +48,10 @@ const VSAType = "https://slsa.dev/verification_summary/v1"
 // critical, as RFC 3161 §2.3 requires and sigstore-go enforces.
 type TSA struct {
 	Root, Leaf *x509.Certificate
-	key        *ecdsa.PrivateKey
+	// now is the authority's clock: the genTime its tokens carry. Nil is
+	// time.Now.
+	now func() time.Time
+	key *ecdsa.PrivateKey
 }
 
 func NewTSA(t *testing.T) *TSA {
@@ -58,7 +61,7 @@ func NewTSA(t *testing.T) *TSA {
 	require.NoError(t, err)
 	rootTpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test tsa root"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		NotBefore: now.AddDate(-10, 0, 0), NotAfter: now.Add(time.Hour),
 		KeyUsage: x509.KeyUsageCertSign, IsCA: true, BasicConstraintsValid: true,
 	}
 	rootDER, err := x509.CreateCertificate(rand.Reader, rootTpl, rootTpl, &rootKey.PublicKey, rootKey)
@@ -71,7 +74,7 @@ func NewTSA(t *testing.T) *TSA {
 	require.NoError(t, err)
 	leafTpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "test tsa"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		NotBefore: now.AddDate(-10, 0, 0), NotAfter: now.Add(time.Hour),
 		KeyUsage:        x509.KeyUsageDigitalSignature,
 		ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 37}, Critical: true, Value: eku}},
 	}
@@ -80,6 +83,21 @@ func NewTSA(t *testing.T) *TSA {
 	leaf, err := x509.ParseCertificate(leafDER)
 	require.NoError(t, err)
 	return &TSA{Root: root, Leaf: leaf, key: leafKey}
+}
+
+// At is the same authority with its clock reading genTime, so the tokens it
+// issues say genTime: a signer whose clock disagrees with the authority's.
+func (a *TSA) At(genTime time.Time) *TSA {
+	c := *a
+	c.now = func() time.Time { return genTime }
+	return &c
+}
+
+func (a *TSA) clock() time.Time {
+	if a.now == nil {
+		return time.Now()
+	}
+	return a.now()
 }
 
 // Timestamp implements timestamp.Timestamper the way TSPTimestamper does:
@@ -91,7 +109,7 @@ func (a *TSA) Timestamp(_ context.Context, r io.Reader) ([]byte, error) {
 	}
 	h := sha256.Sum256(b)
 	ts := dtimestamp.Timestamp{
-		HashAlgorithm: crypto.SHA256, HashedMessage: h[:], Time: time.Now(),
+		HashAlgorithm: crypto.SHA256, HashedMessage: h[:], Time: a.clock(),
 		Policy: asn1.ObjectIdentifier{1, 2, 3, 4, 1}, AddTSACertificate: true,
 	}
 	resp, err := ts.CreateResponseWithOpts(a.Leaf, a.key, crypto.SHA256)

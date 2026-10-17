@@ -153,10 +153,10 @@ func Attach(d name.Digest, env dsse.Envelope, replace bool, reg Registry) (v1.Ha
 	if err != nil {
 		return v1.Hash{}, err
 	}
-	var mine time.Time
+	var mine verdictTime
 	if replace {
-		if mine, err = signedTime(env, predicateType); err != nil {
-			return v1.Hash{}, fmt.Errorf("--replace: %w", err)
+		if mine, err = mineTime(env, predicateType); err != nil {
+			return v1.Hash{}, err
 		}
 	}
 	// Refuse before writing anything, so a refusal leaves the image as it was.
@@ -197,11 +197,11 @@ var ErrNotConfirmed = errors.New("attestation not confirmed attached")
 var ErrStaleVerdict = errors.New("--replace: a newer verdict is already attached; this one is stale and was not written")
 
 // refuseStale fails when a listed referrer of d, other than own, is a VSA of
-// predicateType signed strictly after mine. A referrer it cannot read or
-// order does not block: prune leaves those too, and a concurrent newer write
-// that lands after this check is kept by prune, so the image then holds both
-// and Kyverno denies on the newer one if it fails.
-func refuseStale(d name.Digest, own v1.Hash, mine time.Time, predicateType string, reg Registry) error {
+// predicateType that supersedes mine. A referrer it cannot read or order does
+// not block: prune leaves those too, and a concurrent newer write that lands
+// after this check is kept by prune, so the image then holds both and Kyverno
+// denies on the newer one if it fails.
+func refuseStale(d name.Digest, own v1.Hash, mine verdictTime, predicateType string, reg Registry) error {
 	listed, _, err := listReferrers(d, reg) // uncapped, as admit reads it: a replace past the cap must still run
 	if err != nil {
 		return err
@@ -211,8 +211,8 @@ func refuseStale(d name.Digest, own v1.Hash, mine time.Time, predicateType strin
 			continue
 		}
 		t, ok, err := signedTimeOf(d, desc.Digest, predicateType, reg)
-		if err == nil && ok && t.After(mine) {
-			return fmt.Errorf("%w: referrer %s of %s is signed at %s", ErrStaleVerdict, desc.Digest, d, t.Format(time.RFC3339))
+		if err == nil && ok && t.supersedes(mine) {
+			return fmt.Errorf("%w: referrer %s of %s is signed at %s", ErrStaleVerdict, desc.Digest, d, t.tv.Format(time.RFC3339))
 		}
 	}
 	return nil
@@ -297,12 +297,14 @@ const vsaPredicateType = "https://slsa.dev/verification_summary/v1"
 // verdict from a correct clock.
 var maxFutureSkew = 5 * time.Minute
 
-// signedTime is the timeVerified the statement signs. --replace orders by it
-// and nothing else: wall-clock order of attaches, listing order and manifest
-// digests carry no meaning.
-func signedTime(env dsse.Envelope, predicateType string) (time.Time, error) {
+// signedTime is the timeVerified the statement signs, cross-checked against
+// the envelope's RFC 3161 tokens (ordering.go). --replace orders by it and
+// nothing else: wall-clock order of attaches, listing order and manifest
+// digests carry no meaning. An error is a statement --replace cannot read at
+// all; a readable one whose time it cannot trust comes back unorderable.
+func signedTime(env dsse.Envelope, predicateType string) (verdictTime, error) {
 	if predicateType != vsaPredicateType {
-		return time.Time{}, fmt.Errorf("predicate type %q has no signed time to order by; --replace supports %s", predicateType, vsaPredicateType)
+		return verdictTime{}, fmt.Errorf("predicate type %q has no signed time to order by; --replace supports %s", predicateType, vsaPredicateType)
 	}
 	var st struct {
 		Predicate struct {
@@ -310,23 +312,43 @@ func signedTime(env dsse.Envelope, predicateType string) (time.Time, error) {
 		} `json:"predicate"`
 	}
 	if err := json.Unmarshal(env.Payload, &st); err != nil {
-		return time.Time{}, fmt.Errorf("cannot read timeVerified: %w", err)
+		return verdictTime{}, fmt.Errorf("cannot read timeVerified: %w", err)
 	}
 	t := st.Predicate.TimeVerified
 	if t.IsZero() {
-		return time.Time{}, errors.New("the statement has no timeVerified to order by")
+		return verdictTime{}, errors.New("the statement has no timeVerified to order by")
 	}
-	if t.After(time.Now().Add(maxFutureSkew)) {
-		return time.Time{}, fmt.Errorf("timeVerified %s is more than %s ahead of this host's clock", t.Format(time.RFC3339), maxFutureSkew)
+	v := verdictTime{tv: t}
+	v.crossCheck(env)
+	if v.unorderable == "" && t.After(time.Now().Add(maxFutureSkew)) {
+		v.unorderable = fmt.Sprintf("timeVerified %s is more than %s ahead of this host's clock", t.Format(time.RFC3339), maxFutureSkew)
 	}
-	return t, nil
+	return v, nil
+}
+
+// ErrUnorderable marks a --replace whose own VSA's signed time cannot be
+// trusted to order it. Nothing is written: a VSA that could outrank a newer
+// verdict on a wrong clock must not be the one deciding what to delete.
+var ErrUnorderable = errors.New("--replace: this VSA's signed time cannot order it")
+
+// mineTime is signedTime for the VSA being attached with --replace, which
+// must be orderable.
+func mineTime(env dsse.Envelope, predicateType string) (verdictTime, error) {
+	v, err := signedTime(env, predicateType)
+	if err != nil {
+		return verdictTime{}, fmt.Errorf("--replace: %w", err)
+	}
+	if v.unorderable != "" {
+		return verdictTime{}, fmt.Errorf("%w: %s", ErrUnorderable, v.unorderable)
+	}
+	return v, nil
 }
 
 // prune deletes the bundles in listed whose statement has predicateType and a
-// signed time strictly before mine. h, which the caller saw listed, is the
-// newer VSA that justifies each delete. A candidate that cannot be read or
-// ordered is left, since leaving a referrer can never admit more.
-func prune(d name.Digest, h v1.Hash, mine time.Time, predicateType string, listed []v1.Descriptor, reg Registry) error {
+// signed time mine supersedes. h, which the caller saw listed, is the newer
+// VSA that justifies each delete. A candidate that cannot be read or ordered
+// is left, since leaving a referrer can never admit more.
+func prune(d name.Digest, h v1.Hash, mine verdictTime, predicateType string, listed []v1.Descriptor, reg Registry) error {
 	left := &leftovers{}
 	var deleted []v1.Hash
 	for _, desc := range listed {
@@ -337,7 +359,9 @@ func prune(d name.Digest, h v1.Hash, mine time.Time, predicateType string, liste
 		switch {
 		case err != nil:
 			left.add(desc.Digest, err)
-		case !ok || !t.Before(mine):
+		case ok && t.unorderable != "" && !mine.supersedes(t):
+			left.add(desc.Digest, fmt.Errorf("cannot order it: %s", t.unorderable))
+		case !ok || !mine.supersedes(t):
 			// Not a statement of this type about d, or newer, or not provably
 			// older: it stays.
 		default:
@@ -373,23 +397,24 @@ func (l *leftovers) add(x v1.Hash, err error) {
 // signedTimeOf reads referrer x of d. ok is false for anything that is not a
 // bundle holding a statement about d of predicateType (another tool's
 // referrer, a bundle another attach already removed). err is for a referrer
-// that should be one of ours and cannot be read or ordered.
-func signedTimeOf(d name.Digest, x v1.Hash, predicateType string, reg Registry) (t time.Time, ok bool, err error) {
+// that should be one of ours and cannot be read; one it can read but not
+// trust to order comes back ok and marked unorderable.
+func signedTimeOf(d name.Digest, x v1.Hash, predicateType string, reg Registry) (t verdictTime, ok bool, err error) {
 	e, err := fetchOne(d, x, reg)
 	switch {
 	case errors.Is(err, errNotBundle):
-		return time.Time{}, false, nil
+		return verdictTime{}, false, nil
 	case errors.Is(err, errManifestAbsent):
 		// The manifest itself 404s: another attach removed it first. A listed
 		// manifest whose bundle blob 404s is not gone, and Fetch still fails
 		// on it, so that falls through as an error and stays a leftover.
-		return time.Time{}, false, nil
+		return verdictTime{}, false, nil
 	case err != nil:
-		return time.Time{}, false, err
+		return verdictTime{}, false, err
 	}
 	pt, cerr := checkEnvelope(e, d)
 	if cerr != nil || pt != predicateType {
-		return time.Time{}, false, nil //nolint:nilerr // a statement not about d, or of another type, is not ours to replace
+		return verdictTime{}, false, nil //nolint:nilerr // a statement not about d, or of another type, is not ours to replace
 	}
 	t, err = signedTime(e, pt)
 	return t, err == nil, err

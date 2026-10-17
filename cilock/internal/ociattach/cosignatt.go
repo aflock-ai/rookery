@@ -22,7 +22,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -225,24 +224,24 @@ func AttachCosignAtt(d name.Digest, raw []byte, replace bool, reg Registry) (v1.
 
 // attPrepare checks raw against d and, with replace, reads the signed time
 // it orders by.
-func attPrepare(d name.Digest, raw []byte, replace bool) (string, time.Time, error) {
+func attPrepare(d name.Digest, raw []byte, replace bool) (string, verdictTime, error) {
 	var env dsse.Envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return "", time.Time{}, fmt.Errorf("not a DSSE envelope: %w", err)
+		return "", verdictTime{}, fmt.Errorf("not a DSSE envelope: %w", err)
 	}
 	predicateType, err := checkEnvelope(env, d)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", verdictTime{}, err
 	}
 	if int64(len(raw)) > maxBundleBytes {
-		return "", time.Time{}, fmt.Errorf("envelope is %d bytes, over the cap of %d that fetch reads", len(raw), maxBundleBytes)
+		return "", verdictTime{}, fmt.Errorf("envelope is %d bytes, over the cap of %d that fetch reads", len(raw), maxBundleBytes)
 	}
 	if !replace {
-		return predicateType, time.Time{}, nil
+		return predicateType, verdictTime{}, nil
 	}
-	mine, err := signedTime(env, predicateType)
+	mine, err := mineTime(env, predicateType)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("--replace: %w", err)
+		return "", verdictTime{}, err
 	}
 	return predicateType, mine, nil
 }
@@ -274,10 +273,10 @@ func attWrite(d name.Digest, read v1.Hash, m []byte, cfg, layer blobInfo, reg Re
 }
 
 // attKeep is the indexes of before's layers that the new image keeps: all of
-// them, except, with replace, the VSAs about d of predicateType signed
-// strictly before mine. A layer it cannot read or order stays. newer reports,
-// with replace, a VSA of predicateType signed strictly after mine.
-func attKeep(d name.Digest, before attImage, mineDigest v1.Hash, mine time.Time, predicateType string, replace bool, reg Registry) (keep []int, newer bool) {
+// them, except, with replace, the VSAs about d of predicateType that mine
+// supersedes. A layer it cannot read or order stays. newer reports, with
+// replace, a VSA of predicateType that supersedes mine.
+func attKeep(d name.Digest, before attImage, mineDigest v1.Hash, mine verdictTime, predicateType string, replace bool, reg Registry) (keep []int, newer bool) {
 	for i, ld := range before.descs {
 		if !replace || ld.Digest == mineDigest {
 			keep = append(keep, i)
@@ -294,10 +293,10 @@ func attKeep(d name.Digest, before attImage, mineDigest v1.Hash, mine time.Time,
 			continue
 		}
 		t, terr := signedTime(env, pt)
-		if terr != nil || !t.Before(mine) {
+		if terr != nil || !mine.supersedes(t) {
 			keep = append(keep, i)
 		}
-		if terr == nil && t.After(mine) {
+		if terr == nil && t.supersedes(mine) {
 			newer = true
 		}
 	}

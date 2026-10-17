@@ -66,12 +66,13 @@ func hexOf(d name.Digest) string { return strings.TrimPrefix(d.DigestStr(), "sha
 
 // vsaClock gives each vsa() call a later timeVerified than the one before, an
 // hour back from now at the start, so --replace has a signed order to read.
+// The authority's clock agrees with the signer's.
 var vsaClock atomic.Int64
 
 func vsa(t *testing.T, tsa *bundletest.TSA, d name.Digest, result string) dsse.Envelope {
 	t.Helper()
 	tv := time.Now().Add(-time.Hour + time.Duration(vsaClock.Add(1))*time.Second)
-	env, _ := bundletest.Signed(t, tsa, hexOf(d), bundletest.VSAType, map[string]any{
+	env, _ := bundletest.Signed(t, tsa.At(tv), hexOf(d), bundletest.VSAType, map[string]any{
 		"verificationResult": result,
 		"timeVerified":       tv.Format(time.RFC3339Nano),
 	})
@@ -747,10 +748,10 @@ func TestAPutThatCommitsAfterAttachReturnedIsLeftAndHarmless(t *testing.T) {
 // seen by it. The PASSED stays admitted exactly as long as the policy's
 // freshness window lets it, and no longer.
 func TestAVerdictThatNeverLandsIsBoundedByFreshness(t *testing.T) {
-	passed := seen{"PASSED", modelBase}
+	passed := seen{verdict: "PASSED", t: modelBase}
 	require.True(t, kyvernoAdmits([]seen{passed}, modelBase.Add(freshness-time.Second)))
 	require.False(t, kyvernoAdmits([]seen{passed}, modelBase.Add(freshness)), "stale at N")
-	require.False(t, kyvernoAdmits([]seen{passed, {"FAILED", modelBase.Add(time.Minute)}}, modelBase.Add(2*time.Minute)), "all must pass")
+	require.False(t, kyvernoAdmits([]seen{passed, {verdict: "FAILED", t: modelBase.Add(time.Minute)}}, modelBase.Add(2*time.Minute)), "all must pass")
 	require.False(t, kyvernoAdmits(nil, modelBase), "nothing attached is denied")
 }
 

@@ -73,7 +73,10 @@ one is attached, --replace removes the image's SLSA verification summaries
 whose signed timeVerified is strictly older than this one's. Newer or equal
 ones stay, so a slower job holding an older verdict can never remove a newer
 one. It needs a VSA with a timeVerified no more than 5 minutes ahead of this
-host's clock.
+host's clock and, when the envelope carries RFC 3161 timestamps, no later
+than their genTime (to the second) and no more than 5 minutes before it. A
+listed VSA that fails that check is removed only by one the authority
+timestamped after it.
 
 attach never removes anything else. A write that errors, times out or cannot
 be read back is left in place and the command exits non-zero. Exit 0 is the only

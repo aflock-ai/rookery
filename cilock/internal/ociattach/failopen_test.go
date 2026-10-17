@@ -38,7 +38,9 @@ package ociattach
 // the VSA predicate type) and applies the rule the customer policy has:
 // every statement must pass, so the image is admitted only if the set is
 // non-empty and every VSA in it is PASSED and fresh. The oracle compares that
-// to the latest verdict committed so far, by the VSA's own timeVerified.
+// to the latest verdict committed so far, by when it was really made: its
+// timestamp authority's genTime, which a scenario sets apart from the signed
+// timeVerified only to model a signer clock that is wrong (8e).
 
 import (
 	"bytes"
@@ -63,6 +65,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/cilock/internal/ocibundle"
 	"github.com/aflock-ai/rookery/cilock/internal/ocibundle/bundletest"
+	dtimestamp "github.com/digitorus/timestamp"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -88,10 +91,11 @@ var (
 
 func at(min int) time.Time { return modelBase.Add(time.Duration(min) * time.Minute) }
 
-// vsaAt is a signed, timestamped VSA about d with a verdict and a timeVerified.
-func vsaAt(t *testing.T, tsa *bundletest.TSA, d name.Digest, verdict string, tv time.Time) dsse.Envelope {
+// vsaAt is a signed VSA about d with a verdict and a timeVerified,
+// timestamped by an authority whose clock reads genTime.
+func vsaAt(t *testing.T, tsa *bundletest.TSA, d name.Digest, verdict string, tv, genTime time.Time) dsse.Envelope {
 	t.Helper()
-	env, _ := bundletest.Signed(t, tsa, hexOf(d), bundletest.VSAType, map[string]any{
+	env, _ := bundletest.Signed(t, tsa.At(genTime), hexOf(d), bundletest.VSAType, map[string]any{
 		"verificationResult": verdict,
 		"timeVerified":       tv.Format(time.RFC3339Nano),
 	})
@@ -111,7 +115,7 @@ func (s *signed) env(t *testing.T, d name.Digest, x seen) dsse.Envelope {
 	if e, ok := s.cache[k]; ok {
 		return e
 	}
-	e := vsaAt(t, s.tsa, d, x.verdict, x.t)
+	e := vsaAt(t, s.tsa, d, x.verdict, x.t, x.truth())
 	s.cache[k] = e
 	return e
 }
@@ -144,11 +148,26 @@ func (d *detRand) Read(b []byte) (int, error) {
 // seen is one VSA as the checker reads it.
 type seen struct {
 	verdict string
-	t       time.Time
+	t       time.Time // the signed timeVerified
+	// g is the timestamp authority's genTime when it differs from t: the
+	// signer's clock was wrong by g-t. Zero means the clocks agree.
+	g time.Time
+}
+
+// truth is when the VSA was really made.
+func (s seen) truth() time.Time {
+	if s.g.IsZero() {
+		return s.t
+	}
+	return s.g
 }
 
 func (s seen) String() string {
-	return fmt.Sprintf("%s@%d", s.verdict[:1], int(s.t.Sub(modelBase)/time.Minute))
+	out := fmt.Sprintf("%s@%d", s.verdict[:1], int(s.t.Sub(modelBase)/time.Minute))
+	if !s.g.IsZero() {
+		out += fmt.Sprintf("(g%d)", int(s.g.Sub(modelBase)/time.Minute))
+	}
+	return out
 }
 
 func setString(ss []seen) string {
@@ -185,7 +204,13 @@ func parseSeen(e dsse.Envelope) (seen, bool) {
 	if json.Unmarshal(e.Payload, &st) != nil || st.PredicateType != bundletest.VSAType {
 		return seen{}, false
 	}
-	return seen{verdict: st.Predicate.Result, t: st.Predicate.Time}, true
+	s := seen{verdict: st.Predicate.Result, t: st.Predicate.Time}
+	// Every model VSA carries one token; read its genTime directly, not
+	// through the code under test.
+	if tok, err := dtimestamp.Parse(e.Signatures[0].Timestamps[0].Data); err == nil && !tok.Time.Equal(s.t) {
+		s.g = tok.Time
+	}
+	return s, true
 }
 
 // world is one fresh registry plus the record of everything it committed.
@@ -298,7 +323,7 @@ func (w *world) latestCommitted() (seen, bool) {
 	var best seen
 	found := false
 	for _, s := range w.committed {
-		if !found || s.t.After(best.t) {
+		if !found || s.truth().After(best.truth()) {
 			best, found = s, true
 		}
 	}
@@ -447,6 +472,7 @@ type clientSpec struct {
 	verdict string
 	at      time.Time
 	replace bool
+	g       time.Time // genTime when the signer clock is wrong; zero when it agrees
 }
 
 type scenario struct {
@@ -495,7 +521,7 @@ func runOnce(t *testing.T, sc scenario, sg *signed, opts exploreOpts, prefix []i
 	errs := make([]error, len(sc.client))
 	var wg sync.WaitGroup
 	for i, c := range sc.client {
-		env := sg.env(t, w.d, seen{c.verdict, c.at})
+		env := sg.env(t, w.d, seen{verdict: c.verdict, t: c.at, g: c.g})
 		reg := Registry{Transport: clientRT{s: s, id: i}, Options: []remote.Option{
 			remote.WithRetryBackoff(remote.Backoff{Duration: time.Millisecond, Factor: 1, Steps: 1}),
 		}}
@@ -606,7 +632,16 @@ func (w *world) violation() string {
 	if !ok {
 		return ""
 	}
-	allFresh := latest.t.Add(time.Minute)
+	// The worst case for S: a moment at which no listed VSA is in the future
+	// and, scenarios keeping their times within the freshness window, every
+	// one is fresh. A signer clock running ahead makes that later than latest.
+	allFresh := latest.t
+	for _, x := range v {
+		if x.t.After(allFresh) {
+			allFresh = x.t
+		}
+	}
+	allFresh = allFresh.Add(time.Minute)
 	if kyvernoAdmits(v, allFresh) && latest.verdict == "FAILED" {
 		return fmt.Sprintf("admitted %s although the latest verdict is %s", setString(v), latest)
 	}
@@ -661,16 +696,16 @@ func scenarios() []scenario {
 		set  []seen
 	}{
 		{"empty", nil},
-		{"P5", []seen{{"PASSED", at(5)}}},
-		{"F5", []seen{{"FAILED", at(5)}}},
-		{"P5+F6", []seen{{"PASSED", at(5)}, {"FAILED", at(6)}}},
+		{"P5", []seen{{verdict: "PASSED", t: at(5)}}},
+		{"F5", []seen{{verdict: "FAILED", t: at(5)}}},
+		{"P5+F6", []seen{{verdict: "PASSED", t: at(5)}, {verdict: "FAILED", t: at(6)}}},
 	}
 	short := func(v string) string { return v[:1] }
 	for _, in := range inits {
 		for _, va := range []string{"PASSED", "FAILED"} {
 			out = append(out, scenario{
 				name: fmt.Sprintf("1client/init=%s/%s10", in.name, short(va)), init: in.set, faults: 2,
-				client: []clientSpec{{va, at(10), true}},
+				client: []clientSpec{{verdict: va, at: at(10), replace: true}},
 			})
 			for _, vb := range []string{"PASSED", "FAILED"} {
 				// A is the older verdict, B the newer, and the other way round.
@@ -689,13 +724,28 @@ func scenarios() []scenario {
 					out = append(out, scenario{
 						name:   fmt.Sprintf("2clients/init=%s/A=%s%d,B=%s%d", in.name, short(va), int(ta.Sub(modelBase)/time.Minute), short(vb), int(tb.Sub(modelBase)/time.Minute)),
 						init:   in.set,
-						client: []clientSpec{{va, ta, true}, {vb, tb, true}},
+						client: []clientSpec{{verdict: va, at: ta, replace: true}, {verdict: vb, at: tb, replace: true}},
 						faults: faults,
 					})
 				}
 			}
 		}
 	}
+	// Signer clocks that are wrong (8e, #13535). fast is a PASSED made at 15
+	// on a clock 13 minutes ahead, so it is signed 28; back is a FAILED made
+	// at 30 on a clock 18 minutes behind, so it is signed 12. Each truly
+	// sits on the other side of an honest verdict at 20 from where its
+	// timeVerified puts it.
+	fast := clientSpec{verdict: "PASSED", at: at(28), g: at(15), replace: true}
+	back := seen{verdict: "FAILED", t: at(12), g: at(30)}
+	honestP := clientSpec{verdict: "PASSED", at: at(20), replace: true}
+	honestF := clientSpec{verdict: "FAILED", at: at(20), replace: true}
+	out = append(out,
+		scenario{name: "skew/init=F20/A=Pfast", init: []seen{{verdict: "FAILED", t: at(20)}}, client: []clientSpec{fast}, faults: 2},
+		scenario{name: "skew/init=Fback/A=P20", init: []seen{back}, client: []clientSpec{honestP}, faults: 2},
+		scenario{name: "skew/2clients/A=Fback(plain),B=P20", client: []clientSpec{{verdict: back.verdict, at: back.t, g: back.g}, honestP}, faults: 1},
+		scenario{name: "skew/2clients/A=Pfast,B=F20", client: []clientSpec{fast, honestF}, faults: 1},
+	)
 	// The cases of the design's state table, explored one fault deeper.
 	for _, sc := range out {
 		if sc.name == "2clients/init=P5/A=F20,B=P10" || sc.name == "2clients/init=P5/A=P10,B=F20" || sc.name == "2clients/init=empty/A=P10,B=F20" {
@@ -711,11 +761,15 @@ func scenarios() []scenario {
 	// -ociattach.exhaustive runs all of them; one scenario takes minutes, so
 	// shard them with -run.
 	quick := map[string]bool{
-		"1client/init=P5/F10":             true,
-		"1client/init=P5+F6/P10":          true,
-		"2clients/init=empty/A=P10,B=F20": true,
-		"2clients/init=empty/A=F20,B=P10": true,
-		"2clients/init=empty/A=F10,B=P20": true,
+		"1client/init=P5/F10":                true,
+		"1client/init=P5+F6/P10":             true,
+		"2clients/init=empty/A=P10,B=F20":    true,
+		"2clients/init=empty/A=F20,B=P10":    true,
+		"2clients/init=empty/A=F10,B=P20":    true,
+		"skew/init=F20/A=Pfast":              true,
+		"skew/init=Fback/A=P20":              true,
+		"skew/2clients/A=Fback(plain),B=P20": true,
+		"skew/2clients/A=Pfast,B=F20":        true,
 	}
 	var picked []scenario
 	for _, sc := range out {
