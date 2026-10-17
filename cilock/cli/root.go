@@ -120,7 +120,7 @@ The directory is credential state, not a general filesystem or network sandbox.`
 	cmd.AddCommand(AttestorsCmd())
 	cmd.AddCommand(PolicyCmd())
 	cmd.AddCommand(LicenseCmd())
-	cmd.AddCommand(KeyidCmd())
+	cmd.AddCommand(KeyidCmd(), KyvernoCmd())
 	cmd.AddCommand(BundleCmd())
 	cmd.AddCommand(FetchCmd(), AttachCmd(), DownloadCmd())
 	cmd.AddCommand(PlanCmd())

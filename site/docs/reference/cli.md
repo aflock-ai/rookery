@@ -41,6 +41,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock policy validate` | Validate a Witness/cilock policy document (schema; signature only with `-k` or `--require-signed`). |
 | `cilock policy draft` | Hydrate a hand-authored policy with the tenant's platform trust roots. Returns it UNSIGNED. |
 | `cilock keyid` | Print the canonical keyid (`hex(sha256(PEM(pub)))`) derived from a public or private key. |
+| `cilock kyverno explain <image@digest>` | Say in plain words why Kyverno would admit or deny an image that carries VSAs. Not in a release yet. |
 | `cilock bundle create` / `inspect` | Build or inspect a portable attestation bundle (tar.gz of DSSE envelopes). |
 | `cilock fetch <gitoid>` | Download any attestation from Archivista by its gitoid, verified against that content address. Added after 4.4.0. |
 | `cilock attach <repo>@sha256:<hex>` | Attach signed attestations to an OCI image as Sigstore bundle referrers that cosign and Kyverno read. |
@@ -930,6 +931,22 @@ cilock policy bind pushgate --release 11111111-1111-4111-8111-111111111111 \
 cilock keyid show signer.pub
 cilock keyid show signer.key signer.pub other.pem
 cilock keyid show --format=json signer.key | jq .
+```
+
+## `cilock kyverno explain`
+
+> Not in a release yet. Lists the image's referrers, decodes each attached Sigstore bundle, and checks it the way the integrations-catalog Kyverno policy does: `type: SigstoreBundle`, a static key, `verificationResult == PASSED`, and `timeVerified` within `--max-age`. Kyverno gives one message, `no matching signatures found`, both when no VSA is attached and when every VSA is signed by another key; `explain` says which, and also names a `FAILED` VSA, a VSA that is too old, a VSA for another image, and an image over Kyverno's limit of 50 referrers. It mirrors Kyverno: a bundle the trusted keys do not verify is ignored, and every bundle they do verify must pass. Exit `0` would admit, `1` would deny, `2` the registry or a bundle could not be read (never reported as "no VSA"). Registry credentials come from the Docker keychain. It reads the referrers route (the OCI referrers API, or the referrers tag schema where the registry has no API); an image whose VSA was attached as a cosign `.att` tag is not read yet.
+
+| Flag | Default | Description |
+|---|---|---|
+| `<image@sha256:digest>` | (required) | The image, named by digest. |
+| `--keys <pem>` | (required) | PEM public keys the policy trusts. Repeatable; one file may hold several keys. |
+| `--max-age <duration>` | `720h` | The policy's freshness window for `timeVerified`; `0` for a policy with none (platform Enforce's VSA rule). |
+| `--policy-digest <sha256>` | (none) | The `policy.digest.sha256` the policy pins, if it pins one. |
+| `--format <fmt>` | `text` | `text` or `json`. |
+
+```bash
+cilock kyverno explain registry.example.com/acme/app@sha256:4f… --keys judge-vsa-keys.pem
 ```
 
 ## `cilock attestors list`
