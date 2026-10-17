@@ -44,7 +44,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock kyverno explain <image@digest>` | Say in plain words why Kyverno would admit or deny an image that carries VSAs. Not in a release yet. |
 | `cilock bundle create` / `inspect` | Build or inspect a portable attestation bundle (tar.gz of DSSE envelopes). |
 | `cilock fetch <gitoid>` | Download any attestation from Archivista by its gitoid, verified against that content address. Added after 4.4.0. |
-| `cilock attach <repo>@sha256:<hex>` | Attach signed attestations to an OCI image as Sigstore bundle referrers that cosign and Kyverno read. |
+| `cilock attach <repo>@sha256:<hex>` | Attach signed attestations to an OCI image: Sigstore bundle referrers by default, or the cosign `.att` tag when the registry has no referrers API. |
 | `cilock download <repo>@sha256:<hex>` | Download the attestations `cilock attach` wrote to an OCI image, as envelopes with their timestamps. |
 | `cilock plan -- <cmd>` | Show which attestors detection would fire for a command, without executing it. |
 | `cilock attestors list` | List every attestor compiled into the binary. |
@@ -671,15 +671,23 @@ cilock verify ./app -p policy.signed.json -k pub.pem
 
 ## `cilock attach <repo>@sha256:<hex>`
 
-> Attach signed attestations to an OCI image, one OCI 1.1 referrer per envelope.
+> Attach signed attestations to an OCI image: OCI 1.1 referrers by default, the cosign `.att` tag when the registry has no referrers API.
 
-Each referrer holds a Sigstore bundle (v0.3). The bundle carries the envelope's RFC 3161 timestamp in its standard field (`verificationMaterial.timestampVerificationData`). `cosign verify-attestation --new-bundle-format` reads it, and so does Kyverno `verifyImages` with `type: SigstoreBundle`. `cosign attach attestation` is not a substitute: it re-encodes the envelope and drops `signatures[].timestamps`, so a policy `timestampConstraint` fails on what it uploads. Design: `docs/design/cilock-oci-attach.md` §8a in the platform repository.
+Each referrer holds a Sigstore bundle (v0.3). The bundle carries the envelope's RFC 3161 timestamp in its standard field (`verificationMaterial.timestampVerificationData`). `cosign verify-attestation --new-bundle-format` reads it, and so does Kyverno `verifyImages` with `type: SigstoreBundle`. `cosign attach attestation` is not a substitute: it re-encodes the envelope and drops `signatures[].timestamps`, so a policy `timestampConstraint` fails on what it uploads. Design: `docs/design/cilock-oci-attach.md` §8a, §8c and §8d in the platform repository.
 
-The image is named by digest. A tag-only reference is refused; a `name:tag@sha256:...` reference keeps the digest and ignores the tag. Each envelope must be in-toto DSSE, signed, and its statement must name the image digest as a subject. An envelope with more than one signature or with intermediate certificates is refused, because a v0.3 bundle cannot carry them. After the write, `attach` reads the referrers list until the new referrer is in it. The registry must serve the OCI referrers API (`GET /v2/<name>/referrers/<digest>`); one that does not is refused before anything is written, because an entry in the fallback tag index cannot be removed again. `download` still reads a fallback index.
+The image is named by digest. A tag-only reference is refused; a `name:tag@sha256:...` reference keeps the digest and ignores the tag. Each envelope must be in-toto DSSE, signed, and its statement must name the image digest as a subject. An envelope with more than one signature or with intermediate certificates is refused, because a v0.3 bundle cannot carry them. After the write, `attach` reads the referrers list until the new referrer is in it.
+
+`--to` picks the route. `auto`, the default, uses referrers when the registry serves the OCI referrers API: `GET /v2/<name>/referrers/<digest>` answers 200 with the OCI index content type, the same test Kyverno's registry library applies. Otherwise it writes the `cosign-att` route. It also writes to any route that already holds a statement of the same type about the image, so a newer verdict lands wherever an older one can be read. The image manifest must answer first. A 401, 403 or 5xx is an error, never a reason to fall back. An explicit `--to` never falls back. `--to referrers` refuses a registry without the API, because an entry in the fallback tag index cannot be removed again.
+
+`cosign-att` writes the envelope file byte for byte as a layer of the image tagged `sha256-<hex>.att`, the layout `cosign attest` writes, so the RFC 3161 token survives. Kyverno `type: Cosign` and `cosign verify-attestation` read it. It is a compatibility layout on a mutable tag, safe only with one writer per image at a time: serialize the job per image digest (Jenkins `disableConcurrentBuilds()`, or a Lockable Resources lock on the digest). A write that sees the tag change under it exits non-zero with `concurrent attach detected; re-run`.
+
+Each route's result is printed with the reason it was chosen and the Kyverno `verifyImages` type that reads it.
 
 | Flag | Default | Description |
 |---|---|---|
 | `--envelope <file>` | (required) | Signed DSSE envelope to attach. Repeatable. |
+| `--to <route>` | `auto` | `auto`, `referrers` or `cosign-att`. |
+| `--format <fmt>` | `text` | `json` prints an array of `{envelope, route, reason, ref, confirmed, error, kyverno_type, single_writer}`, on failure too. |
 | `--replace` | `false` | After the new referrer is listed, delete the image's SLSA verification summaries whose signed `timeVerified` is strictly older than this one's. Newer or equal ones stay. Kyverno denies an image when any attached summary fails its conditions, so a re-verify uses this. Needs a VSA with a `timeVerified` no more than 5 minutes ahead of the host clock. Anything it cannot read, order or delete stays, and the command exits non-zero. |
 
 Credentials come from the docker keychain (`~/.docker/config.json`, its credential helpers, podman's `auth.json`), as for `docker pull`.
@@ -688,13 +696,13 @@ Credentials come from the docker keychain (`~/.docker/config.json`, its credenti
 cilock attach registry.example.com/app@sha256:<hex> --envelope vsa.json --replace
 ```
 
-The Kyverno rule that reads it sets `type: SigstoreBundle` on the `verifyImages` entry; the default type, `Cosign`, reads only the `sha256-<hex>.att` tag.
+For the `referrers` route the Kyverno rule sets `type: SigstoreBundle` on the `verifyImages` entry. For `cosign-att` it keeps the default type, `Cosign`, which reads only the `sha256-<hex>.att` tag.
 
 ## `cilock download <repo>@sha256:<hex>`
 
 > Download the attestations `cilock attach` wrote to an image, as DSSE envelopes with their RFC 3161 timestamps.
 
-The envelopes are rebuilt from the bundles. The payload, payload type, key id, signature and timestamp tokens come back unchanged; the JSON bytes are new. `download` does not verify signatures: [`cilock verify`](#cilock-verify) does that. It refuses a bundle referrer whose manifest does not name the image as its subject, or whose statement does not name the image digest. Referrers that are not Sigstore bundles (signatures, SBOMs) are skipped.
+The envelopes are rebuilt from the bundles. The payload, payload type, key id, signature and timestamp tokens come back unchanged; the JSON bytes are new. `download` does not verify signatures: [`cilock verify`](#cilock-verify) does that. It refuses a bundle referrer whose manifest does not name the image as its subject, or whose statement does not name the image digest. Referrers that are not Sigstore bundles (signatures, SBOMs) are skipped. The envelopes in the image's cosign `sha256-<hex>.att` tag are read too.
 
 | Flag | Default | Description |
 |---|---|---|

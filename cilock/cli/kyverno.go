@@ -72,7 +72,7 @@ func kyvernoExplainCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&o.keyFiles, "keys", nil, "PEM file of public keys the policy trusts (repeatable; a file may hold several keys)")
 	cmd.Flags().DurationVar(&o.maxAge, "max-age", 720*time.Hour, "the policy's freshness window for timeVerified; 0 for a policy with none (platform Enforce)")
 	cmd.Flags().StringVar(&o.policyDigest, "policy-digest", "", "the policy's pinned policy.digest.sha256, if it pins one")
-	cmd.Flags().StringVar(&o.format, "format", "text", "output format: text or json")
+	cmd.Flags().StringVar(&o.format, "format", formatText, "output format: text or json")
 	return cmd
 }
 
@@ -80,7 +80,7 @@ func (o kyvernoExplainOptions) validate() error {
 	switch {
 	case len(o.keyFiles) == 0:
 		return errors.New("--keys is required: the PEM public keys the Kyverno policy trusts")
-	case o.format != "text" && o.format != "json":
+	case o.format != formatText && o.format != flagJSON:
 		return fmt.Errorf("--format must be text or json, got %q", o.format)
 	case o.policyDigest != "" && !isSHA256Hex(o.policyDigest):
 		return fmt.Errorf("--policy-digest must be 64 lowercase hex characters, got %q", o.policyDigest)
@@ -136,7 +136,7 @@ func isSHA256Hex(s string) bool {
 }
 
 func printKyvernoExplanation(w io.Writer, ex kyvernoExplanation, format string) error {
-	if format == "json" {
+	if format == flagJSON {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(ex)

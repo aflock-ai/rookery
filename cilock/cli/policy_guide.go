@@ -75,7 +75,7 @@ Topics: flow, rego, chain, trace, vex, attestors, rules.`,
 	}
 	cmd.Flags().StringArrayVar(&o.goals, "goal", nil, "Goal id to explain in full (repeat). Ids: "+strings.Join(goalIDs(), ", "))
 	cmd.Flags().StringArrayVar(&o.topics, "topic", nil, "Topic to explain (repeat): "+strings.Join(guideTopicNames(), ", "))
-	cmd.Flags().StringVar(&o.format, "format", "text", "Output format: text or json")
+	cmd.Flags().StringVar(&o.format, "format", formatText, "Output format: text or json")
 	cmd.Flags().StringVarP(&o.dir, "dir", "d", ".", "Repository to look at for suggestions")
 	return cmd
 }
@@ -107,7 +107,7 @@ type guideDoc struct {
 }
 
 func runPolicyGuide(out io.Writer, o guideOptions) error {
-	if o.format != "text" && o.format != flagJSON {
+	if o.format != formatText && o.format != flagJSON {
 		return fmt.Errorf("--format %q: want text or json", o.format)
 	}
 	for _, g := range o.goals {

@@ -26,6 +26,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/cilock/internal/ociattach"
 	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/spf13/cobra"
 )
@@ -41,28 +42,34 @@ func ociRegistry(cmd *cobra.Command) ociattach.Registry {
 	}}
 }
 
-// AttachCmd is `cilock attach`: write signed envelopes to an image as
-// Sigstore bundle referrers.
-func AttachCmd() *cobra.Command {
-	var envelopes []string
-	var replace bool
-	cmd := &cobra.Command{
-		Use:   "attach <repo>@sha256:<hex> --envelope FILE [--envelope FILE...]",
-		Short: "Attach signed attestations to an OCI image as Sigstore bundle referrers",
-		Long: `Attach signed attestations to an OCI image.
+const attachLong = `Attach signed attestations to an OCI image.
 
-Each envelope is written as one OCI 1.1 referrer of the image, holding a
-Sigstore bundle (v0.3). The bundle keeps the envelope's RFC 3161 timestamp in
-its standard field, so cosign verify-attestation --new-bundle-format and
-Kyverno verifyImages with type: SigstoreBundle read it, and cilock download
-gives the envelope back with the timestamp.
+--to picks where they go:
+
+  auto        the default: referrers when the registry serves the OCI
+              referrers API, otherwise cosign-att. Also every route that
+              already holds a statement of the same type about the image, so a
+              newer verdict lands wherever an older one can be read.
+  referrers   one OCI 1.1 referrer per envelope, holding a Sigstore bundle
+              (v0.3) with the RFC 3161 timestamp in its standard field. Read by
+              Kyverno verifyImages type: SigstoreBundle, cosign
+              verify-attestation --new-bundle-format and cilock download.
+  cosign-att  the envelope file byte for byte as a layer of the image tagged
+              sha256-<hex>.att, the layout cosign attest writes. Read by Kyverno
+              type: Cosign and cosign verify-attestation. A compatibility
+              layout on a mutable tag: safe only with one writer per image at a
+              time, and a write that sees another writer exits non-zero with
+              "concurrent attach detected; re-run".
+
+An explicit --to never falls back. The route used, and why, is printed for
+each envelope, so the matching Kyverno policy type can be chosen.
 
 The image must be named by digest, and each envelope's in-toto statement
 must name that digest as a subject.
 
 --replace is for re-verifying. Kyverno denies an image if any attached summary
 fails its conditions, so the new verdict must replace the old one. Once the new
-referrer is listed, --replace deletes the image's SLSA verification summaries
+one is attached, --replace removes the image's SLSA verification summaries
 whose signed timeVerified is strictly older than this one's. Newer or equal
 ones stay, so a slower job holding an older verdict can never remove a newer
 one. It needs a VSA with a timeVerified no more than 5 minutes ahead of this
@@ -73,8 +80,20 @@ be read back is left in place and the command exits non-zero. Exit 0 is the only
 result that means the image was re-verified; on any other exit, retry the same
 envelope (the manifest is the same digest, so it is idempotent).
 
-Credentials come from the docker keychain, as for docker pull.`,
-		Example:       `  cilock attach registry.example.com/app@sha256:3f0a9c1e7b2d4a5f8e6c0b1d2a3f4e5d6c7b8a9f0e1d2c3b4a5f6e7d8c9b0a1f --envelope vsa.json --replace`, // gitleaks:allow (example digest)
+Credentials come from the docker keychain, as for docker pull.`
+
+// AttachCmd is `cilock attach`: write signed envelopes to an image, as
+// Sigstore bundle referrers by default (docs/design/cilock-oci-attach.md, 8d).
+func AttachCmd() *cobra.Command {
+	var envelopes []string
+	var replace bool
+	var to, output string
+	cmd := &cobra.Command{
+		Use:   "attach <repo>@sha256:<hex> --envelope FILE [--envelope FILE...]",
+		Short: "Attach signed attestations to an OCI image",
+		Long:  attachLong,
+		Example: `  cilock attach registry.example.com/app@sha256:3f0a9c1e7b2d4a5f8e6c0b1d2a3f4e5d6c7b8a9f0e1d2c3b4a5f6e7d8c9b0a1f --envelope vsa.json --replace
+  cilock attach registry.example.com/app@sha256:3f0a9c1e7b2d4a5f8e6c0b1d2a3f4e5d6c7b8a9f0e1d2c3b4a5f6e7d8c9b0a1f --envelope vsa.json --to cosign-att --format json`, // gitleaks:allow (example digest)
 		Args:          cobra.ExactArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -82,33 +101,158 @@ Credentials come from the docker keychain, as for docker pull.`,
 			if len(envelopes) == 0 {
 				return errors.New("attach needs at least one --envelope")
 			}
+			if !attachTargets[to] {
+				return fmt.Errorf("--to %q: want auto, referrers or cosign-att", to)
+			}
+			if output != formatText && output != flagJSON {
+				return fmt.Errorf("--format %q: want text or json", output)
+			}
 			d, err := ociattach.ParseDigestRef(args[0])
 			if err != nil {
 				return err
 			}
+			reg := ociRegistry(cmd)
+			var results []attachResult
+			var failed error
 			for _, path := range envelopes {
-				raw, err := os.ReadFile(path) //nolint:gosec // operator-named input file
-				if err != nil {
-					return err
-				}
-				var env dsse.Envelope
-				if err := json.Unmarshal(raw, &env); err != nil {
-					return fmt.Errorf("%s: not a DSSE envelope: %w", path, err)
-				}
-				h, err := ociattach.Attach(d, env, replace, ociRegistry(cmd))
-				if err != nil {
-					return fmt.Errorf("%s: %w", path, err)
-				}
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "attached %s as %s\n", path, d.Context().Digest(h.String())); err != nil {
-					return err
+				rs, err := attachOne(cmd, d, path, to, replace, reg)
+				results = append(results, rs...)
+				if err != nil && failed == nil {
+					failed = fmt.Errorf("%s: %w", path, err)
 				}
 			}
-			return nil
+			if err := printAttachResults(cmd, results, output); err != nil {
+				return err
+			}
+			return failed
 		},
 	}
 	cmd.Flags().StringArrayVar(&envelopes, "envelope", nil, "signed DSSE envelope to attach (repeatable)")
 	cmd.Flags().BoolVar(&replace, "replace", false, "after the new one is listed, delete the image's older VSAs (by signed timeVerified)")
+	cmd.Flags().StringVar(&to, "to", "auto", "where to attach: auto, referrers or cosign-att")
+	cmd.Flags().StringVar(&output, "format", formatText, "Output format: text (default) or json")
 	return cmd
+}
+
+var attachTargets = map[string]bool{"auto": true, ociattach.RouteReferrers: true, ociattach.RouteCosignAtt: true}
+
+// attachResult is one route's outcome for one envelope, the --format json shape.
+type attachResult struct {
+	Envelope     string `json:"envelope"`
+	Route        string `json:"route"`
+	Reason       string `json:"reason"`
+	Ref          string `json:"ref,omitempty"`
+	Confirmed    bool   `json:"confirmed"`
+	Error        string `json:"error,omitempty"`
+	KyvernoType  string `json:"kyverno_type"`
+	SingleWriter bool   `json:"single_writer"`
+}
+
+const cosignAttNote = "note: cosign-att is a compatibility layout for Kyverno type: Cosign and cosign's .att tag. " +
+	"It is a mutable tag, safe only with one writer per image at a time: serialize the job per image digest."
+
+// attachOne attaches the envelope at path to d on every route to (or, for
+// auto, detection) names, and reports each. A failure before any route is
+// chosen is reported too, as one row naming --to, so --format json never
+// leaves out an envelope that failed.
+func attachOne(cmd *cobra.Command, d name.Digest, path, to string, replace bool, reg ociattach.Registry) ([]attachResult, error) {
+	unrouted := func(err error) ([]attachResult, error) {
+		return []attachResult{{Envelope: path, Route: to, Reason: "failed before a route was chosen", Error: err.Error()}}, err
+	}
+	raw, err := os.ReadFile(path) //nolint:gosec // operator-named input file
+	if err != nil {
+		return unrouted(err)
+	}
+	var env dsse.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return unrouted(fmt.Errorf("not a DSSE envelope: %w", err))
+	}
+	routes, reasons, err := routesFor(d, env, to, reg)
+	if err != nil {
+		return unrouted(err)
+	}
+	var out []attachResult
+	var failed error
+	for _, route := range routes {
+		res := attachResult{Envelope: path, Route: route, Reason: reasons[route], KyvernoType: ociattach.KyvernoTypeOf(route)}
+		err := attachRoute(cmd, d, route, env, raw, replace, reg, &res)
+		res.Confirmed = err == nil
+		if err != nil {
+			res.Error = err.Error()
+			if failed == nil {
+				failed = fmt.Errorf("%s: %w", route, err)
+			}
+		}
+		out = append(out, res)
+	}
+	return out, failed
+}
+
+// routesFor is the routes to write and why: the one --to names, or for auto
+// the detected route plus every route already holding this statement type.
+func routesFor(d name.Digest, env dsse.Envelope, to string, reg ociattach.Registry) ([]string, map[string]string, error) {
+	if to != "auto" {
+		return []string{to}, map[string]string{to: "forced by --to " + to}, nil
+	}
+	r, err := ociattach.RouteFor(d, env, reg)
+	if err != nil {
+		return nil, nil, err
+	}
+	reasons := map[string]string{r.Name: r.Reason}
+	for _, a := range r.Also {
+		reasons[a] = "already holds a statement of this type about the image"
+	}
+	return append([]string{r.Name}, r.Also...), reasons, nil
+}
+
+// attachRoute writes env (raw, its file bytes) on one route and records the
+// reference it wrote in res.
+func attachRoute(cmd *cobra.Command, d name.Digest, route string, env dsse.Envelope, raw []byte, replace bool, reg ociattach.Registry, res *attachResult) error {
+	switch route {
+	case ociattach.RouteReferrers:
+		h, err := ociattach.Attach(d, env, replace, reg)
+		if err == nil {
+			res.Ref = d.Context().Digest(h.String()).String()
+		}
+		return err
+	case ociattach.RouteCosignAtt:
+		res.SingleWriter = true
+		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), cosignAttNote); err != nil {
+			return err
+		}
+		h, err := ociattach.AttachCosignAtt(d, raw, replace, reg)
+		if err == nil {
+			res.Ref = ociattach.AttTag(d).String() + "@" + h.String()
+		}
+		return err
+	}
+	return fmt.Errorf("unknown route %q", route)
+}
+
+func printAttachResults(cmd *cobra.Command, results []attachResult, output string) error {
+	if output == flagJSON {
+		if results == nil {
+			results = []attachResult{}
+		}
+		b, err := json.MarshalIndent(results, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
+		return err
+	}
+	for _, r := range results {
+		var err error
+		if r.Confirmed {
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "attached %s via %s (%s) as %s\n", r.Envelope, r.Route, r.Reason, r.Ref)
+		} else {
+			_, err = fmt.Fprintf(cmd.ErrOrStderr(), "not attached: %s via %s (%s): %s\n", r.Envelope, r.Route, r.Reason, r.Error)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DownloadCmd is `cilock download`: read an image's bundle referrers back
@@ -121,7 +265,8 @@ func DownloadCmd() *cobra.Command {
 		Long: `Download the attestations cilock attach wrote to an OCI image.
 
 Each Sigstore bundle referrer becomes a DSSE envelope again, with its RFC 3161
-timestamp, ready for cilock verify. Without --outdir the envelopes go to
+timestamp, ready for cilock verify. The envelopes in the image's cosign
+sha256-<hex>.att tag are read too. Without --outdir the envelopes go to
 stdout, one per line. With --outdir each goes to <sha256 of the envelope>.json.
 
 A referrer that does not name the image as its subject, that is not a single
@@ -135,10 +280,16 @@ bundle, or whose statement does not name the image digest stops the download.`,
 			if err != nil {
 				return err
 			}
-			envs, err := ociattach.Fetch(d, predicateType, ociRegistry(cmd))
+			reg := ociRegistry(cmd)
+			envs, err := ociattach.Fetch(d, predicateType, reg)
 			if err != nil {
 				return err
 			}
+			att, err := ociattach.FetchCosignAtt(d, predicateType, reg)
+			if err != nil {
+				return err
+			}
+			envs = appendNew(envs, att)
 			if len(envs) == 0 {
 				if predicateType != "" {
 					return fmt.Errorf("%s has no attached attestation with predicate type %s", d, predicateType)
@@ -177,4 +328,22 @@ func writeEnvelopes(cmd *cobra.Command, envs []dsse.Envelope, outdir string) err
 		}
 	}
 	return nil
+}
+
+// appendNew appends the envelopes of more that are not already in envs: the
+// same envelope attached on two routes is downloaded once.
+func appendNew(envs, more []dsse.Envelope) []dsse.Envelope {
+	seen := map[string]bool{}
+	for _, e := range envs {
+		b, _ := json.Marshal(e)
+		seen[string(b)] = true
+	}
+	for _, e := range more {
+		b, _ := json.Marshal(e)
+		if !seen[string(b)] {
+			seen[string(b)] = true
+			envs = append(envs, e)
+		}
+	}
+	return envs
 }
