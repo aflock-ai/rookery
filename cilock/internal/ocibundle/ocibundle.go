@@ -20,11 +20,15 @@
 package ocibundle
 
 import (
+	"bytes"
+	"crypto"
+	"crypto/x509"
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
 
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	protobundle "github.com/sigstore/protobuf-specs/gen/pb-go/bundle/v1"
 	protocommon "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
@@ -36,15 +40,20 @@ import (
 const MediaType = "application/vnd.dev.sigstore.bundle.v0.3+json"
 
 // FromEnvelope encodes env as a v0.3 bundle. It refuses what a v0.3 bundle
-// cannot carry rather than dropping it: more than one signature, or
-// intermediate certificates.
+// cannot carry rather than dropping it: more than one signature, or an
+// intermediate certificate a verifier might need. A self-signed CA
+// certificate in intermediates is omitted: no verifier may take a root from
+// the envelope as an anchor, so it carries nothing a verifier can use. That
+// is the appliance VSA's shape (design §8b).
 func FromEnvelope(env dsse.Envelope) ([]byte, error) {
 	if len(env.Signatures) != 1 {
 		return nil, fmt.Errorf("a sigstore bundle carries one signature; this envelope has %d", len(env.Signatures))
 	}
 	sig := env.Signatures[0]
-	if len(sig.Intermediates) > 0 {
-		return nil, errors.New("a v0.3 sigstore bundle carries no intermediate certificates; this signature has some")
+	for _, inter := range sig.Intermediates {
+		if err := checkSelfSignedCA(inter); err != nil {
+			return nil, err
+		}
 	}
 	vm := &protobundle.VerificationMaterial{}
 	dsseSig := &protodsse.Signature{Sig: sig.Signature}
@@ -54,9 +63,10 @@ func FromEnvelope(env dsse.Envelope) ([]byte, error) {
 			return nil, errors.New("signature certificate is not exactly one PEM certificate")
 		}
 		vm.Content = &protobundle.VerificationMaterial_Certificate{Certificate: &protocommon.X509Certificate{RawBytes: block.Bytes}}
-		// A certificate leaves no hint field, so the keyid stays on the DSSE
-		// signature, where ToEnvelope reads it back.
-		dsseSig.Keyid = sig.KeyID
+		// The DSSE keyid stays empty here too. sigstore-go (Kyverno,
+		// cosign v3) compares a non-empty keyid with the SSH fingerprint of
+		// the certificate's key and skips the signature when they differ,
+		// which cilock's keyid always does. ToEnvelope derives it again.
 	} else {
 		// The keyid goes in the hint, and the DSSE keyid stays empty:
 		// cosign skips a signature whose keyid differs from its verifier's.
@@ -87,6 +97,23 @@ func FromEnvelope(env dsse.Envelope) ([]byte, error) {
 	})
 }
 
+// checkSelfSignedCA accepts exactly one PEM certificate that is a CA, names
+// itself as issuer, and whose signature verifies under its own key.
+func checkSelfSignedCA(p []byte) error {
+	block, rest := pem.Decode(p)
+	if block == nil || block.Type != dsse.PemTypeCertificate || len(rest) != 0 {
+		return errors.New("a v0.3 sigstore bundle carries no intermediate certificates, and this one is not exactly one PEM certificate")
+	}
+	c, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return fmt.Errorf("parse intermediate certificate: %w", err)
+	}
+	if !c.BasicConstraintsValid || !c.IsCA || !bytes.Equal(c.RawIssuer, c.RawSubject) || c.CheckSignatureFrom(c) != nil {
+		return fmt.Errorf("a v0.3 sigstore bundle carries no intermediate certificates, and %q is not a self-signed CA it could omit", c.Subject.String())
+	}
+	return nil
+}
+
 // ToEnvelope decodes a v0.3 bundle written by FromEnvelope, or by any
 // producer of the same shape, back into a cilock envelope.
 func ToEnvelope(b []byte) (dsse.Envelope, error) {
@@ -113,6 +140,17 @@ func ToEnvelope(b []byte) (dsse.Envelope, error) {
 		}
 	case *protobundle.VerificationMaterial_Certificate:
 		sig.Certificate = pem.EncodeToMemory(&pem.Block{Type: dsse.PemTypeCertificate, Bytes: c.Certificate.GetRawBytes()})
+		if sig.KeyID == "" {
+			// cilock's keyid for a signer: the SHA-256 of its public key PEM.
+			// Only a hint; verification checks the certificate, not the keyid.
+			cert, err := x509.ParseCertificate(c.Certificate.GetRawBytes())
+			if err != nil {
+				return dsse.Envelope{}, fmt.Errorf("sigstore bundle certificate: %w", err)
+			}
+			if sig.KeyID, err = cryptoutil.GeneratePublicKeyID(cert.PublicKey, crypto.SHA256); err != nil {
+				return dsse.Envelope{}, fmt.Errorf("sigstore bundle certificate key: %w", err)
+			}
+		}
 	default:
 		return dsse.Envelope{}, fmt.Errorf("sigstore bundle verification material %T is not supported", c)
 	}
