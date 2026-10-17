@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -239,4 +240,103 @@ func sameStringSet(a, b []string) bool {
 		seen[s]--
 	}
 	return true
+}
+
+// TestMultiTypeAttestorsListEveryRegisteredType pins the catalog to the type
+// registry, not to Type() of a zero-value attestor. github-action registers
+// v0.2 and v0.1 and picks one from the body it records; the catalog used to
+// read only the fresh instance's answer (v0.1), so v0.2 was invisible to every
+// table generated from it. sbom registers its selector type sbom/v0.1 beside
+// the SPDX and CycloneDX types it signs under. The render is decoded as plain
+// JSON so the assertion is about the committed file's shape.
+func TestMultiTypeAttestorsListEveryRegisteredType(t *testing.T) {
+	out, err := Render()
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	var doc struct {
+		Attestors []map[string]any `json:"attestors"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	field := func(name, key string) []string {
+		for _, e := range doc.Attestors {
+			if e["name"] != name {
+				continue
+			}
+			raw, _ := e[key].([]any)
+			got := make([]string, 0, len(raw))
+			for _, v := range raw {
+				s, _ := v.(string)
+				got = append(got, s)
+			}
+			return got
+		}
+		t.Fatalf("attestor %q not in catalog", name)
+		return nil
+	}
+	ghaTypes := []string{
+		"https://aflock.ai/attestations/github-action/v0.1",
+		"https://aflock.ai/attestations/github-action/v0.2",
+	}
+	cases := []struct {
+		name, key string
+		want      []string
+	}{
+		{"github-action", "predicate_types", ghaTypes},
+		{"github-action", "registered_types", ghaTypes},
+		{"sbom", "predicate_types", []string{"https://cyclonedx.org/bom", "https://spdx.dev/Document"}},
+		{"sbom", "registered_types", []string{
+			"https://aflock.ai/attestations/sbom/v0.1",
+			"https://cyclonedx.org/bom",
+			"https://spdx.dev/Document",
+		}},
+	}
+	for _, c := range cases {
+		if got := field(c.name, c.key); !sameStringSet(got, c.want) {
+			t.Errorf("%s %s = %v, want %v", c.name, c.key, got, c.want)
+		}
+	}
+}
+
+// TestEveryRegisteredTypeIsInTheCatalog generalises the case above to every
+// attestor: a type an attestor registers itself under is never missing from
+// its catalog entry, and predicate_types never names a type it did not
+// register.
+func TestEveryRegisteredTypeIsInTheCatalog(t *testing.T) {
+	cat, err := Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	byName := make(map[string]Entry, len(cat.Attestors))
+	for _, e := range cat.Attestors {
+		byName[e.Name] = e
+	}
+	multi := 0
+	for _, re := range attestation.RegistrationEntries() {
+		e := byName[re.Name]
+		registered := attestation.RegisteredTypes(re.Name)
+		listed := map[string]bool{e.PredicateType: true}
+		for _, pt := range e.RegisteredTypes {
+			listed[pt] = true
+		}
+		for _, pt := range registered {
+			if !listed[pt] {
+				t.Errorf("attestor %q registers %q but its catalog entry lists %q / %v", re.Name, pt, e.PredicateType, e.RegisteredTypes)
+			}
+		}
+		if len(registered) < 2 {
+			continue
+		}
+		multi++
+		for _, pt := range e.PredicateTypes {
+			if !slices.Contains(registered, pt) {
+				t.Errorf("attestor %q: predicate_types names %q, which it does not register (%v)", re.Name, pt, registered)
+			}
+		}
+	}
+	if multi == 0 {
+		t.Fatal("no attestor registers more than one type; github-action and sbom both should, so the registry is not populated")
+	}
 }

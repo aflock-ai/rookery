@@ -26,6 +26,10 @@ import (
 var (
 	attestorRegistry   = registry.New[Attestor]()
 	attestationsByType = map[string]registry.Entry[Attestor]{}
+	// typesByName is the predicate types each attestor registered itself
+	// under, by attestor name. Legacy aliases are deliberately absent: they
+	// are decode spellings (RegisterLegacyAlias), not types the attestor names.
+	typesByName = map[string][]string{}
 )
 
 type Attestor interface {
@@ -180,6 +184,7 @@ func registerAttestor(name string, factoryFunc registry.FactoryFunc[Attestor], o
 func RegisterAttestation(name, predicateType string, _ RunType, factoryFunc registry.FactoryFunc[Attestor], opts ...registry.Configurer) {
 	registrationEntry := registerAttestor(name, factoryFunc, opts...)
 	attestationsByType[predicateType] = registrationEntry
+	typesByName[name] = []string{predicateType}
 }
 
 func RegisterAttestationWithTypes(name string, predicateTypes []string, _ RunType, factoryFunc registry.FactoryFunc[Attestor], opts ...registry.Configurer) {
@@ -187,6 +192,21 @@ func RegisterAttestationWithTypes(name string, predicateTypes []string, _ RunTyp
 	for _, predicateType := range predicateTypes {
 		attestationsByType[predicateType] = registrationEntry
 	}
+	typesByName[name] = append([]string(nil), predicateTypes...)
+}
+
+// RegisteredTypes returns the predicate types the named attestor registered
+// itself under, in registration order, or nil for an unknown name. Type() on a
+// fresh instance answers only one of them: an attestor that registers several
+// (github-action v0.2 and v0.1, sbom's selector type plus SPDX and CycloneDX)
+// picks one from what it recorded, so anything describing an attestor's types
+// reads this. Legacy alias spellings are not included.
+func RegisteredTypes(name string) []string {
+	types, ok := typesByName[name]
+	if !ok {
+		return nil
+	}
+	return append([]string(nil), types...)
 }
 
 func FactoryByType(uri string) (registry.FactoryFunc[Attestor], bool) {

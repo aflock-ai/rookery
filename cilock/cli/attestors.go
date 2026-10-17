@@ -88,9 +88,15 @@ func SchemaCmd() *cobra.Command {
 type attestorListEntry struct {
 	Name          string `json:"name"`
 	PredicateType string `json:"predicate_type"`
-	RunType       string `json:"run_type"`
-	AlwaysRun     bool   `json:"always_run"`
-	Default       bool   `json:"default"`
+	// RegisteredTypes is every type the attestor is registered under, when
+	// that is more than one. predicate_type is Type() of a fresh instance,
+	// which is one answer for an attestor that picks its type from what it
+	// recorded (github-action v0.2 or v0.1). The table prints predicate_type
+	// only; its shape is parsed by scripts.
+	RegisteredTypes []string `json:"registered_types,omitempty"`
+	RunType         string   `json:"run_type"`
+	AlwaysRun       bool     `json:"always_run"`
+	Default         bool     `json:"default"`
 }
 
 func buildAttestorListEntries() []attestorListEntry {
@@ -99,13 +105,17 @@ func buildAttestorListEntries() []attestorListEntry {
 	for _, entry := range entries {
 		f := entry.Factory()
 		name := f.Name()
-		out = append(out, attestorListEntry{
+		le := attestorListEntry{
 			Name:          name,
 			PredicateType: f.Type(),
 			RunType:       fmt.Sprintf("%v", f.RunType()),
 			AlwaysRun:     isAlwaysRunAttestor(name),
 			Default:       isDefaultAttestor(name),
-		})
+		}
+		if types := attestation.RegisteredTypes(entry.Name); len(types) > 1 {
+			le.RegisteredTypes = types
+		}
+		out = append(out, le)
 	}
 	return out
 }

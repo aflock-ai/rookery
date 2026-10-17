@@ -286,8 +286,15 @@ func buildToolEntries() []toolEntry {
 		// and the website doesn't need a second data source.
 		f := ent.Factory()
 		te.PredicateType = f.Type()
-		if d != nil && d.Contract != nil && len(d.Contract.PredicateTypes) > 1 {
-			te.PredicateTypes = d.Contract.PredicateTypes
+		// The contract names the emitted set when it declares one; without
+		// it every registered type is (github-action registers v0.2 and v0.1
+		// and Type() of a fresh instance answers only v0.1).
+		if d != nil && d.Contract != nil && len(d.Contract.PredicateTypes) > 0 {
+			if len(d.Contract.PredicateTypes) > 1 {
+				te.PredicateTypes = d.Contract.PredicateTypes
+			}
+		} else if types := attestation.RegisteredTypes(name); len(types) > 1 {
+			te.PredicateTypes = types
 		}
 		te.RunType = fmt.Sprintf("%v", f.RunType())
 		te.DefaultOn = defaultOnAttestor(name)

@@ -919,6 +919,8 @@ Run types are lowercase strings: `prematerial`, `material`, `execute`, `product`
 
 Markers: `(always run)` means the attestor runs on every `cilock run`; `(default)` means it's enabled by default and you don't need to pass it via `--attestations`. The full catalog is in the [attestor catalog](./attestor-catalog.md).
 
+The TYPE column is the type a fresh attestor reports. An attestor registered under more than one type picks one from what it records (`github-action` signs v0.2 when it records steps, v0.1 otherwise), so `--format json` adds `registered_types` listing all of them for those attestors.
+
 ## `cilock attestors schema <name>`
 
 Prints the JSON Schema document for the named attestor's predicate. Useful for writing Rego policies against a specific schema.

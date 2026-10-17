@@ -45,7 +45,7 @@ The `(always run)` and `(default)` markers in `cilock attestors list` show which
 
 | Name | Predicate type | Lifecycle | What it captures | Upstream schema |
 |---|---|---|---|---|
-| `github-action` | `https://aflock.ai/attestations/github-action/v0.1` | execute | Workflow, job, run-id, actor, event, ref, SHA from `GITHUB_*` env | (cilock-native) |
+| `github-action` | `https://aflock.ai/attestations/github-action/v0.2` or `/v0.1` | execute | Workflow, job, run-id, actor, event, ref, SHA from `GITHUB_*` env. v0.2 when the body records the resolved `action.yml` digest or composite steps, otherwise v0.1. | (cilock-native) |
 | `github` | `https://aflock.ai/attestations/github/v0.1` | prematerial | GitHub OIDC token claims (audience, subject, repo, ref) | [witness/github.md](https://github.com/in-toto/witness/blob/main/docs/attestors/github.md) |
 | `github-review` | `https://aflock.ai/attestations/github-review/v0.1` | prematerial | GitHub pull-request review state (reviewers, approval decisions) for the commit, fetched from the GitHub REST API. | (cilock-native; see [github-review](../attestors/github-review.mdx)) |
 | `githubwebhook` | `https://aflock.ai/attestations/githubwebhook/v0.1` | postproduct | Inbound webhook payload digest for chain-of-custody | (cilock-native) |
@@ -70,7 +70,7 @@ The `(always run)` and `(default)` markers in `cilock attestors list` show which
 
 | Name | Predicate type | Lifecycle | What it captures | Upstream schema |
 |---|---|---|---|---|
-| `sbom` | `https://aflock.ai/attestations/sbom/v0.1` | postproduct | Parses CycloneDX or SPDX JSON files in the products and embeds the SBOM document. (When a CycloneDX SBOM is emitted as a standalone attestation via `--attestor-sbom-export`, its inner predicateType becomes `https://cyclonedx.org/bom`.) | [witness/sbom.md](https://github.com/in-toto/witness/blob/main/docs/attestors/sbom.md) |
+| `sbom` | `https://spdx.dev/Document` or `https://cyclonedx.org/bom` | postproduct | Parses CycloneDX or SPDX JSON files in the products and embeds the SBOM document, signed under the format's own type. (`https://aflock.ai/attestations/sbom/v0.1` is registered so `-a` can select the attestor by type; no run signs under it.) | [witness/sbom.md](https://github.com/in-toto/witness/blob/main/docs/attestors/sbom.md) |
 | `sarif` | `https://aflock.ai/attestations/sarif/v0.1` | postproduct | Parses SARIF result files (CodeQL, Semgrep, gosec, Trivy, etc.). Outer predicate wraps the SARIF report at `.report`, so Rego policies use `input.report.runs` not `input.runs`. | [witness/sarif.md](https://github.com/in-toto/witness/blob/main/docs/attestors/sarif.md) |
 | `slsa` | `https://slsa.dev/provenance/v1` | postproduct | Emits SLSA Provenance v1 from the `cilock` run context. Uses the upstream SLSA predicate type directly. | [witness/slsa.md](https://github.com/in-toto/witness/blob/main/docs/attestors/slsa.md) |
 | `slsa-provenance-v1` | `https://slsa.dev/provenance/v1` | verify | Typed SLSA Provenance v1, registered via the attestation factory. Distinct from the postproduct `slsa` attestor (which embeds provenance during a build). | (cilock-native) |

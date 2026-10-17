@@ -87,11 +87,22 @@ type Catalog struct {
 type Entry struct {
 	Name string `json:"name"`
 
-	// PredicateType / PredicateTypes come from the LIVE attestor
-	// (Attestor.Type()) when one is registered, else from the detector
-	// contract (detection-only catalog entries have no live attestor).
+	// PredicateType is the LIVE attestor's Type() on a fresh instance when
+	// one is registered, else the detector contract's (detection-only catalog
+	// entries have no live attestor).
+	//
+	// PredicateTypes is the set the attestor MAY emit, when that is more than
+	// one: the contract's predicate_types when it declares them, else every
+	// type the attestor registered (github-action registers v0.2 and v0.1 and
+	// picks one from its body, so Type() of a fresh instance names only v0.1).
 	PredicateType  string   `json:"predicate_type,omitempty"`
 	PredicateTypes []string `json:"predicate_types,omitempty"`
+
+	// RegisteredTypes is every predicate type the attestor registered itself
+	// under (attestation.RegisteredTypes), when that is more than one. It can
+	// exceed PredicateTypes: sbom registers its selector type sbom/v0.1, which
+	// FactoryByType resolves but no run signs under.
+	RegisteredTypes []string `json:"registered_types,omitempty"`
 
 	// Companions lists the predicate types the attestor emits as separately
 	// signed COMPANION envelopes alongside the collection (the material
@@ -242,9 +253,10 @@ func Render() ([]byte, error) {
 func Build() (*Catalog, error) {
 	// 1. Every live attestor, instantiated to read Name/Type/RunType.
 	type live struct {
-		predicateType string
-		runType       string
-		companions    []string
+		predicateType   string
+		registeredTypes []string
+		runType         string
+		companions      []string
 	}
 	liveByName := map[string]live{}
 	for _, e := range attestation.RegistrationEntries() {
@@ -252,6 +264,12 @@ func Build() (*Catalog, error) {
 		lv := live{
 			predicateType: a.Type(),
 			runType:       string(a.RunType()),
+		}
+		// Type() of a fresh instance is one answer; an attestor that
+		// registers several types picks among them at run time, so the
+		// registry is the source for the full set.
+		if types := attestation.RegisteredTypes(e.Name); len(types) > 1 {
+			lv.registeredTypes = sortedCopy(types)
 		}
 		// Companion envelopes are declared statically (CompanionTyper) because
 		// Companions() only answers after a run; read them the same way Type()
@@ -290,7 +308,14 @@ func Build() (*Catalog, error) {
 	entries := make([]Entry, 0, len(names))
 	for name := range names {
 		lv, registered := liveByName[name]
-		entries = append(entries, buildEntry(name, lv.predicateType, lv.runType, lv.companions, registered, detectors[name]))
+		e := buildEntry(name, lv.predicateType, lv.runType, lv.companions, registered, detectors[name])
+		e.RegisteredTypes = lv.registeredTypes
+		if len(e.PredicateTypes) == 0 {
+			// No contract names the emitted set, so every registered type
+			// is the best statement of what a run can sign under.
+			e.PredicateTypes = lv.registeredTypes
+		}
+		entries = append(entries, e)
 	}
 
 	sortEntries(entries)

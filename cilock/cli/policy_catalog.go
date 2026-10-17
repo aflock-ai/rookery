@@ -459,6 +459,12 @@ func typesForAttestorName(name string) []string {
 	if name == attestorNameSBOM {
 		return []string{typeCycloneDX, typeSPDX}
 	}
+	// An attestor registered under several types picks one from what it
+	// recorded (github-action v0.2 or v0.1); Type() of a fresh instance
+	// names only one of them.
+	if types := attestation.RegisteredTypes(name); len(types) > 1 {
+		return types
+	}
 	if f, ok := attestation.FactoryByName(name); ok {
 		if a := f(); a != nil && a.Type() != "" {
 			return []string{a.Type()}

@@ -15,6 +15,7 @@
 package attestation
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/invopop/jsonschema"
@@ -78,4 +79,26 @@ func (a *dummyAttestor) Schema() *jsonschema.Schema {
 
 func (a *dummyAttestor) Attest(*AttestationContext) error {
 	return nil
+}
+
+// TestRegisteredTypes covers the by-name type list the attestor catalog
+// reads: every type a multi-type registration names, replaced (not merged) on
+// re-registration, no legacy alias spellings, and a copy the caller cannot use
+// to mutate the registry.
+func TestRegisteredTypes(t *testing.T) {
+	const name = "registered-types-test"
+	factory := func() Attestor {
+		return &dummyAttestor{name: name, predicateType: "https://test/rt/v0.1", runType: ExecuteRunType}
+	}
+	RegisterAttestationWithTypes(name, []string{"https://test/rt/v0.2", "https://test/rt/v0.1"}, ExecuteRunType, factory)
+	RegisterLegacyAlias("https://test/rt-legacy/v0.1", "https://test/rt/v0.1")
+
+	got := RegisteredTypes(name)
+	require.Equal(t, []string{"https://test/rt/v0.2", "https://test/rt/v0.1"}, got, "legacy aliases are not registered types")
+	got[0] = "mutated"
+	require.True(t, slices.Contains(RegisteredTypes(name), "https://test/rt/v0.2"), "RegisteredTypes returned the registry's own slice")
+
+	RegisterAttestation(name, "https://test/rt/v0.3", ExecuteRunType, factory)
+	require.Equal(t, []string{"https://test/rt/v0.3"}, RegisteredTypes(name), "re-registration replaces the type list")
+	require.Nil(t, RegisteredTypes("registered-types-never-registered"))
 }
