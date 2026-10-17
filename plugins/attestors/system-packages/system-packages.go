@@ -68,63 +68,79 @@ func NewSystemPackagesAttestor() *Attestor {
 // NewSystemPackagesAttestor and exposed to tests so they can supply a
 // fixture os-release file rather than the host's /etc/os-release.
 func newSystemPackagesAttestorWithPath(osReleaseFile string) *Attestor {
-	_, distribution, _, err := determineDistribution(osReleaseFile)
-	if err != nil {
-		// Default to Debian-based system if we can't determine the distribution
-		return &Attestor{
-			backend: NewDebianBackend(osReleaseFile),
-		}
-	}
-
-	switch distribution {
-	case "fedora", "rhel", "centos", "rocky", "alma", "oracle", "suse", "opensuse", "amazon", "amzn":
+	fields, err := readOSRelease(osReleaseFile)
+	if err == nil && isRPMDistribution(fields["ID"], fields["ID_LIKE"]) {
 		return &Attestor{
 			backend: NewRPMBackend(osReleaseFile),
 		}
-	case "debian", "ubuntu":
-		return &Attestor{
-			backend: NewDebianBackend(osReleaseFile),
-		}
-	default:
-		// Use Debian backend for any other unrecognized distributions
-		return &Attestor{
-			backend: NewDebianBackend(osReleaseFile),
-		}
+	}
+	// Debian, Ubuntu, an unrecognized distribution, and an unreadable
+	// os-release all use the Debian backend.
+	return &Attestor{
+		backend: NewDebianBackend(osReleaseFile),
 	}
 }
 
-func determineDistribution(osReleaseFile string) (string, string, string, error) {
+// rpmDistributionIDs are the os-release ID values of RPM-based distributions
+// as each vendor ships them in /etc/os-release (os-release(5)): fedora, rhel,
+// centos, rocky, almalinux (AlmaLinux), ol (Oracle Linux), amzn (Amazon Linux),
+// sles (SLES), sles_sap (SLES for SAP 12 GA to SP2, which carries no ID_LIKE),
+// opensuse-leap, opensuse-tumbleweed, and opensuse (openSUSE before Leap 15).
+// suse is the family name SLES and openSUSE declare in ID_LIKE. "amazon" is
+// kept for os-release files written under that name.
+var rpmDistributionIDs = map[string]bool{
+	"fedora": true, "rhel": true, "centos": true, "rocky": true,
+	"almalinux": true, "ol": true, "amzn": true, "amazon": true,
+	"sles": true, "sles_sap": true, "suse": true,
+	"opensuse": true, "opensuse-leap": true, "opensuse-tumbleweed": true,
+}
+
+// isRPMDistribution reports whether ID, or any family ID_LIKE names, is an
+// RPM-based distribution. ID_LIKE is how a derivative names what it is built
+// on ("rhel centos fedora"), so a rebuild missing from rpmDistributionIDs is
+// still recognized by its family.
+func isRPMDistribution(id, idLike string) bool {
+	if rpmDistributionIDs[id] {
+		return true
+	}
+	for _, family := range strings.Fields(idLike) {
+		if rpmDistributionIDs[family] {
+			return true
+		}
+	}
+	return false
+}
+
+// readOSRelease parses the KEY=value lines of an os-release file, unquoting
+// each value.
+func readOSRelease(osReleaseFile string) (map[string]string, error) {
 	file, err := os.Open(osReleaseFile) //nolint:gosec // G304: os-release file path is system-determined
 	if err != nil {
-		return "", "", "", err
+		return nil, err
 	}
 	defer func() { _ = file.Close() }()
 
-	var distribution, version string
-
+	fields := map[string]string{}
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		line := scanner.Text()
-		parts := strings.SplitN(line, "=", 2)
+		parts := strings.SplitN(scanner.Text(), "=", 2)
 		if len(parts) != 2 {
 			continue
 		}
-		key := strings.TrimSpace(parts[0])
-		value := strings.Trim(strings.TrimSpace(parts[1]), "\"")
-
-		switch key {
-		case "ID":
-			distribution = value
-		case "VERSION_ID":
-			version = value
-		}
+		fields[strings.TrimSpace(parts[0])] = strings.Trim(strings.TrimSpace(parts[1]), "\"")
 	}
-
 	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return fields, nil
+}
+
+func determineDistribution(osReleaseFile string) (string, string, string, error) {
+	fields, err := readOSRelease(osReleaseFile)
+	if err != nil {
 		return "", "", "", err
 	}
-
-	return "linux", distribution, version, nil
+	return "linux", fields["ID"], fields["VERSION_ID"], nil
 }
 
 // Attest implements attestation.Attestor.

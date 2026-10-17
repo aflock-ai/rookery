@@ -20,7 +20,7 @@ Records the installed OS package inventory of the build host before materials ar
 Top-level fields on the predicate:
 
 - `os` — fixed string `linux`, set by the backend.
-- `distribution` — value of the `ID=` line from `/etc/os-release` (e.g. `ubuntu`, `debian`, `fedora`, `rhel`, `centos`, `rocky`, `alma`, `oracle`, `suse`, `opensuse`, `amazon`).
+- `distribution` — value of the `ID=` line from `/etc/os-release` (e.g. `ubuntu`, `debian`, `fedora`, `rhel`, `almalinux`, `ol`, `sles`, `opensuse-leap`, `amzn`).
 - `version` — value of the `VERSION_ID=` line from `/etc/os-release`.
 - `packages` — list of installed packages, each with:
   - `name` — package name
@@ -29,8 +29,8 @@ Top-level fields on the predicate:
 
 Supported backends:
 
-- **Debian / Ubuntu** — selected for `debian`, `ubuntu`, or any unrecognized/missing `ID`. Shells out to `/usr/bin/dpkg-query -W -f '${Package}\t${Version}\n'`.
-- **RPM** — selected for `fedora`, `rhel`, `centos`, `rocky`, `alma`, `oracle`, `suse`, `opensuse`, `amazon`. Shells out to `/usr/bin/rpm -qa --qf '%{NAME}\t%{VERSION}\n'`.
+- **RPM** — selected when `ID` is `fedora`, `rhel`, `centos`, `rocky`, `almalinux`, `ol`, `amzn`, `amazon`, `sles`, `sles_sap`, `suse`, `opensuse`, `opensuse-leap` or `opensuse-tumbleweed`, or when any family named in `ID_LIKE` is one of them (a RHEL rebuild declares `ID_LIKE="rhel centos fedora"`). Shells out to `/usr/bin/rpm -qa --qf '%{NAME}\t%{VERSION}\n'`.
+- **Debian / Ubuntu** — selected for everything else: `debian`, `ubuntu`, any unrecognized `ID`, or a missing `/etc/os-release`. Shells out to `/usr/bin/dpkg-query -W -f '${Package}\t${Version}\n'`.
 
 No `apk`, no Arch `pacman`, no Homebrew, no per-package architecture or source fields — only `name` and `version` are emitted.
 
@@ -62,7 +62,7 @@ None. Backend selection is automatic based on `/etc/os-release`.
 ## Gotchas
 
 - **Backend detection reads `/etc/os-release` only.** It does not probe for the presence of `dpkg`, `rpm`, or `apk` binaries. If `/etc/os-release` is missing or unreadable, the attestor falls back to the Debian backend.
-- **Unknown distributions fall through to the Debian backend.** Running on Alpine, Arch, or any distro whose `ID` is not in the RPM list will attempt `/usr/bin/dpkg-query` and fail at `Attest` time with the underlying exec error.
+- **Unknown distributions fall through to the Debian backend.** Running on Alpine, Arch, or any distro whose `ID` and `ID_LIKE` name no RPM family will attempt `/usr/bin/dpkg-query` and fail at `Attest` time with the underlying exec error.
 - **Hard-coded absolute paths** (`/usr/bin/dpkg-query`, `/usr/bin/rpm`) are used to defeat PATH manipulation. Distros that ship these binaries elsewhere will not work without symlinks.
 - **Package metadata is minimal.** Only `name` and `version` are captured — no architecture, epoch, release, source package, or signing key info.
 - **Digest is computed over a clone of the predicate** with `Digest` zeroed, so it is reproducible for a given package set.

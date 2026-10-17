@@ -16,7 +16,6 @@ package systempackages
 
 import (
 	"bufio"
-	"os"
 	"os/exec"
 	"strings"
 
@@ -36,37 +35,7 @@ func NewRPMBackend(osReleaseFile string) Backend {
 }
 
 func (r *RPMBackend) DetermineOSInfo() (string, string, string, error) {
-	file, err := os.Open(r.osReleaseFile)
-	if err != nil {
-		return "", "", "", err
-	}
-	defer func() { _ = file.Close() }()
-
-	var distribution, version string
-
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := scanner.Text()
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		key := strings.TrimSpace(parts[0])
-		value := strings.Trim(strings.TrimSpace(parts[1]), "\"")
-
-		switch key {
-		case "ID":
-			distribution = value
-		case "VERSION_ID":
-			version = value
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return "", "", "", err
-	}
-
-	return "linux", distribution, version, nil
+	return determineDistribution(r.osReleaseFile)
 }
 
 func (r *RPMBackend) GatherPackages() ([]Package, error) {
