@@ -37,6 +37,33 @@ A consumer step whose own gate reads its producer through `attestationsFrom` can
 
 This is how a deploy gate holding only an image digest can reach the build step that produced the image, without the caller knowing the build's tree root.
 
+### What the consumer step must record for an image
+
+Chained reach links two steps by a file, never by an image. The image digest finds the push step's collection (the `oci` attestor names the pushed reference's registry digest as a subject), and from there the engine can reach `build` only through a file that `push` recorded as a material and that a `build` collection recorded as a product, at the same path with the same sha256. Two consequences:
+
+- **An image the push step built itself links on its own.** If `push` runs `docker build` from a context that holds the WAR, the WAR is one of its materials and the build that produced it is found.
+- **An image built in an earlier step does not.** When `build` produces the image (for example Maven's docker plugin) and a later job only pushes it, the push step's workspace holds no build output, and nothing in the push collection names a file `build` produced. CI/lock does not look inside image layers, and two collections naming the same image digest are not a link. The verify then fails with `step build referenced in artifactsFrom has no passed collections`.
+
+For the second shape, give the push step a build product and record it as a material under the path `build` recorded it at. Keep the file outside the push step's working directory, so the material walk does not also record it under a second, untracked path:
+
+```bash
+# The push job: the WAR the image contains, copied from the build job to $RUNNER_TEMP.
+cilock run --step push \
+  --attestations oci \
+  --attestor-material-bind "target/app.war=$RUNNER_TEMP/app.war" \
+  -- docker push registry.example.com/app:1.4.2
+```
+
+```json
+"push": {
+  "artifactsFrom": ["build"],
+  "requiredArtifacts": ["target/app.war"],
+  "allowedUntracked": ["<the rest of the push workspace>"]
+}
+```
+
+`--attestor-material-bind RECORDED_PATH=FILE` hashes `FILE` before the command runs and records it under `RECORDED_PATH` (see the [material attestor](../attestors/material.mdx)). The digest is the file's own; only the key is chosen. `requiredArtifacts` pins the edge to the WAR, so a shared system file cannot satisfy it on its own. Under enforced hardening (the `cilock verify` default) every other push material must be a build product or match `allowedUntracked`; keep that list as narrow as the workspace allows. Whether the WAR is really the one inside the pushed image is a separate question the push step's Rego can answer, for example by comparing the image ID the build printed with the registry digest the push recorded.
+
 ## How a file digest finds a product attestation
 
 A v0.3 product attestation's only subject is its Merkle tree root (`tree:products`). A per-file digest is a leaf inside that tree, never a subject, so a subject search for a file digest cannot match the product collection directly.
