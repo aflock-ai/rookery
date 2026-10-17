@@ -18,18 +18,21 @@
 // #13426: on the EC2 Macs launchd respawns oahd and bluetoothd every 10 s.
 // Each lives ~20 ms and leaves a burst of sandbox reports from a pid whose
 // facts are gone, which kept the drain's quiet clock running until the
-// fail-closed deadline on most attempts. One report shape PROVES it did not
-// come from this run's sandbox, whatever its pid: a network report without
-// this run's tag (every process in the tree narrates network under the tagged
-// rule). A denial proves nothing about whose it is: a build child's refused
-// operation is reported as a deny too, and a child that exits before its
-// facts are read leaves exactly that shape. Every report from an unreadable
-// pid other than an untagged network one still holds the drain open, and so
-// does every report from a pid already linked to the tree.
+// fail-closed deadline on most attempts. Two report shapes from a pid nothing
+// has linked to the tree PROVE they did not come from this run's sandbox: a
+// network report without this run's tag, and a denial of an operation the
+// tracer records (this run's profile allows each with report, and macOS
+// refuses any second profile, which TestBuildTreeCannotDenyARecordedOperation
+// measures). Every other report from an unreadable pid still holds the drain
+// open, including the tree's own forbidden-sandbox-reinit denial, and so does
+// every report from a pid already linked to the tree.
 
 package commandrun
 
 import (
+	"os/exec"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -49,9 +52,15 @@ func TestQuietClockIgnoresReportsProvenNotFromThisRunsSandbox(t *testing.T) {
 		{"allowed fork from an unreadable pid", sandboxEvent{pid: gone, op: opFork}, true},
 		// A build child refused an operation and exited before its facts
 		// were read: nothing about the report says it was not this build's.
-		{"denied file read from an unreadable pid", sandboxEvent{pid: gone, op: opFileRead, detail: "/private/etc/passwd", denied: true}, true},
-		{"denied exec from an unreadable pid", sandboxEvent{pid: gone, op: opExec, detail: "/usr/bin/true", denied: true}, true},
-		{"denied fork from an unreadable pid", sandboxEvent{pid: gone, op: opFork, denied: true}, true},
+		// A denial of a recorded operation: this run's profile allows each
+		// of them, and no other profile can apply to the tree
+		// (TestBuildTreeCannotDenyARecordedOperation), so it is foreign.
+		{"denied file read from an unreadable pid (oahd)", sandboxEvent{pid: gone, op: opFileRead, detail: "/private/etc/passwd", denied: true}, false},
+		{"denied exec from an unreadable pid", sandboxEvent{pid: gone, op: opExec, detail: "/usr/bin/true", denied: true}, false},
+		{"denied fork from an unreadable pid", sandboxEvent{pid: gone, op: opFork, denied: true}, false},
+		// The one denial the tree produces: a child refused a second
+		// profile. Its pid gone, it still holds the drain open.
+		{"forbidden-sandbox-reinit denial from an unreadable pid", sandboxEvent{pid: gone, op: "forbidden-sandbox-reinit", denied: true}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := drainSession()
@@ -94,5 +103,58 @@ func TestQuietClockKeepsLinkedBuildChildAfterItsPidBecomesUnreadable(t *testing.
 		if !refreshed {
 			t.Errorf("%s (denied=%v) from a linked child with an unreadable pid left the quiet clock alone; it must hold the drain open", ev.op, ev.denied)
 		}
+	}
+}
+
+// The claim the denial rule rests on, measured rather than assumed: a process
+// in this run's tree cannot get an operation the tracer records DENIED. It
+// tries to apply a deny-everything profile with sandbox-exec (refused:
+// forbidden-sandbox-reinit, which is not a recorded operation), then execs,
+// forks, reads and connects. Every recorded-operation report from the tree
+// must be an allow.
+func TestBuildTreeCannotDenyARecordedOperation(t *testing.T) {
+	holdHostForChurn(t)
+	s, err := startSandboxSession()
+	if err != nil {
+		t.Skipf("no sandbox session on this host: %v", err)
+	}
+	defer s.shutdown()
+	port := listenLoopback(t)
+	script := writeScript(t, "#!/bin/sh\n"+
+		"/usr/bin/sandbox-exec -p '(version 1)(deny default)' /usr/bin/true\n"+
+		"/bin/cat /etc/hosts >/dev/null\n"+
+		"/bin/cat /etc/sudoers >/dev/null 2>&1\n"+
+		"/usr/bin/nc -z 127.0.0.1 "+strconv.Itoa(port)+"\n"+
+		"/usr/bin/true\n")
+	c := exec.Command(script)
+	s.wrap(c)
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	s.noteRoot(c.Process.Pid)
+	_ = c.Wait()
+	if err := s.drain(); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tree := map[int]bool{c.Process.Pid: true}
+	for pid := range s.ourPids {
+		tree[pid] = true
+	}
+	sawNested := false
+	for _, ev := range s.events {
+		if !tree[ev.pid] {
+			continue
+		}
+		if isExecOp(ev.op) && strings.HasSuffix(ev.detail, "sandbox-exec") {
+			sawNested = true
+		}
+		if ev.denied && isRecordedOp(ev.op) {
+			t.Errorf("the build tree produced a denial of a recorded operation: %+v", ev)
+		}
+	}
+	if !sawNested {
+		t.Fatal("the nested sandbox-exec was not observed; the test proved nothing")
 	}
 }

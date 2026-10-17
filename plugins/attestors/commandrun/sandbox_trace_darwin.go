@@ -1395,31 +1395,42 @@ func (s *sandboxSession) noteActivity(pid int) {
 	}
 }
 
-// provenNotThisRunsSandbox reports whether a report from a pid whose kernel
-// facts could not be read PROVES, by its own shape, that it was narrated under
-// another sandbox's profile, so it cannot hold the drain's quiet clock open
-// (#13426). Every process in this run's tree narrates its network operations
-// under this run's tagged rule (a second profile cannot be applied: deny(1)
-// forbidden-sandbox-reinit), so a network report without THIS run's tag was
-// not narrated by this run's sandbox; the harvest already counts it as proven
-// foreign (#12212). The tag is the only proof here: it is the one field the
-// kernel writes from this run's profile.
+// provenNotThisRunsSandbox reports whether a report from a pid nothing has
+// linked to the tree, whose kernel facts could not be read, PROVES by its own
+// shape that it was narrated under another sandbox's profile, so it cannot
+// hold the drain's quiet clock open (#13426). Every process in this run's tree
+// runs under this run's profile: macOS refuses a second one, whether through
+// sandbox-exec or sandbox_init (deny(1) forbidden-sandbox-reinit, measured on
+// macOS 15.8 by TestBuildTreeCannotDenyARecordedOperation). Two shapes follow:
 //
-// A denial proves nothing about whose it is. A build child's refused
-// operation is reported as a deny too, and a child that exits before its
-// facts are read leaves exactly that shape, so a denial from an unreadable
-// pid keeps refreshing the clock like any other possibly-ours report.
+//   - a network report without THIS run's tag was not narrated by this run's
+//     tagged network rule (the harvest already counts it as proven foreign,
+//     #12212);
+//   - a DENIAL of an operation the tracer records (exec, fork, network,
+//     file-read) was decided by a profile that denies it. This run's profile
+//     is allow-default and allows each of those with report, and no other
+//     profile can apply to a process in the tree, so the tree cannot produce
+//     one. The denial the tree DOES produce, forbidden-sandbox-reinit, is not
+//     a recorded operation and is not decided here.
 //
-// Only a pid nothing has linked to the tree, with unreadable facts, is decided
-// here. The root and a linked descendant are this build's whatever their
-// report says, and a readable pid keeps the ancestry rules in noteActivity.
-// On the EC2 Macs launchd respawns oahd every 10 s; each lives ~20 ms and
-// leaves a burst of reports from a pid already gone. Caller holds s.mu.
+// The root and a linked descendant are this build's whatever their report
+// says, and a readable pid keeps the ancestry rules in noteActivity. On the
+// EC2 Macs launchd respawns oahd every 10 s; each lives ~20 ms and leaves ~22
+// denied file-read reports from a pid already gone, which kept the window
+// open until the fail-closed deadline on most attempts. Caller holds s.mu.
 func (s *sandboxSession) provenNotThisRunsSandbox(ev sandboxEvent) bool {
 	if s.rootPid == 0 || ev.pid == s.rootPid || s.ourPids[ev.pid] || s.facts[ev.pid].ok {
 		return false
 	}
+	if ev.denied && isRecordedOp(ev.op) {
+		return true
+	}
 	return isNetworkOp(ev.op) && s.reportTag != "" && !ev.ownTag
+}
+
+// isRecordedOp reports an operation this run's profile allows with report.
+func isRecordedOp(op string) bool {
+	return isExecOp(op) || op == opFork || isNetworkOp(op) || op == opFileRead
 }
 
 // startedAfter reports whether f's kernel start time is later than root's.
