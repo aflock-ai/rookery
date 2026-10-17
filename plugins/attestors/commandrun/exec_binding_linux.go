@@ -242,28 +242,45 @@ func namedImage(path string) (named, known bool) {
 // Returns (nil, false) whenever the claim cannot be made; the caller then
 // downgrades and records why.
 func (p *ptraceContext) provenMappedImage(exePath string, protectedBy func() imageProtection) (cryptoutil.DigestSet, bool) {
+	d, _, ok := p.provenMappedImageInfo(exePath, protectedBy)
+	return d, ok
+}
+
+// provenMappedImageInfo is provenMappedImage that also returns the
+// descriptor's post-read fstat, which the bracket has shown equal to the
+// pre-read one, so a caller can ask whether another name is the same file.
+func (p *ptraceContext) provenMappedImageInfo(exePath string, protectedBy func() imageProtection) (cryptoutil.DigestSet, os.FileInfo, bool) {
 	if protectedBy == nil || protectedBy() != protectionGuaranteed {
-		return nil, false
+		return nil, nil, false
 	}
 	// Resolved exactly once; every stat below is an fstat of THIS descriptor,
 	// so a name swapped afterwards cannot change what is hashed.
 	f, err := openForHashing(exePath)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	defer func() { _ = f.Close() }()
+	return p.provenMappedImageFile(f, protectedBy)
+}
 
-	d, err := p.digestOpenFile(f)
+// provenMappedImageFile is the measurement of an already-open image
+// descriptor: protection checked before, the bracketed hash of f, protection
+// checked after. The caller owns f.
+func (p *ptraceContext) provenMappedImageFile(f *os.File, protectedBy func() imageProtection) (cryptoutil.DigestSet, os.FileInfo, bool) {
+	if protectedBy == nil || protectedBy() != protectionGuaranteed {
+		return nil, nil, false
+	}
+	d, info, err := digestOpenFileStat(f, p.hash, p.testDuringHashedRead)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 
 	// Re-checked last: protection must have held for the whole read, and the
 	// only moment we can observe "it held until now" is after the read.
 	if protectedBy() != protectionGuaranteed {
-		return nil, false
+		return nil, nil, false
 	}
-	return d, true
+	return d, info, true
 }
 
 // Filesystem magics whose bytes the KERNEL owns: the page cache is backed by a
@@ -396,5 +413,26 @@ func stillMapping(exePath string) func() imageProtection {
 			return protectionNotGuaranteed
 		}
 		return runningKernelETXTBSYProtection()
+	}
+}
+
+// stillMappingPinned is stillMapping for an image descriptor pinned at the
+// exec stop: in addition, exePath must still resolve to the very inode behind
+// pinned. The measurement may run after the tracer has moved on; if the pid
+// has since been reaped and reused, or its exe link otherwise names another
+// file, the pinned bytes are not this process's mapped image and the proof
+// refuses, whatever ETXTBSY says about the other file.
+func stillMappingPinned(exePath string, pinned *os.File) func() imageProtection {
+	byName := stillMapping(exePath)
+	return func() imageProtection {
+		pinInfo, err := pinned.Stat()
+		if err != nil {
+			return protectionNotGuaranteed
+		}
+		named, err := os.Stat(exePath)
+		if err != nil || !os.SameFile(pinInfo, named) {
+			return protectionNotGuaranteed
+		}
+		return byName()
 	}
 }

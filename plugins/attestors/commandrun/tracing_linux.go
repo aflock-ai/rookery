@@ -130,6 +130,20 @@ type ptraceContext struct {
 	// pending (nextStop).
 	instantWaits int
 
+	// park holds the tracees whose hash is running off the tracer thread
+	// (tracing_park_linux.go).
+	park parker
+	// openSeq numbers open events in the order their stops were handled;
+	// openDigestSeq holds, per record and path, the event whose digest the
+	// record carries. Hashes may finish in any order; the record keeps the
+	// EARLIEST open's digest, as hashing inline did.
+	openSeq       uint64
+	openDigestSeq map[*ProcessInfo]map[string]uint64
+
+	// stats is the tracer thread's profile, nil unless CILOCK_PTRACE_STATS
+	// names a file (tracing_stats_linux.go).
+	stats *traceStats
+
 	// mu guards the processes map and the ProcessInfo entries within
 	// it. Required for the eBPF tracing path, where multiple hash
 	// workers update process state concurrently. Uncontended in the
@@ -228,6 +242,10 @@ func (p *ptraceContext) digestOpenFile(f *os.File) (cryptoutil.DigestSet, error)
 // Concurrent access (eBPF path): the hasher pool calls this from multiple
 // worker goroutines. It holds no shared state, so it needs no lock.
 func (p *ptraceContext) digestForPath(path string) (cryptoutil.DigestSet, bool) {
+	if p.stats != nil {
+		t0 := time.Now()
+		defer func() { p.stats.addHash(time.Since(t0), 0) }()
+	}
 	f, err := openForHashing(path)
 	if err != nil {
 		return nil, false
@@ -541,12 +559,31 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 	if err := unix.PtraceSyscall(p.parentPid, 0); err != nil {
 		return err
 	}
+	if p.stats = statsFromEnv(); p.stats != nil {
+		defer func() {
+			p.stats.finish()
+			writeStats(os.Getenv(EnvVarPtraceStats), []*traceStats{p.stats})
+		}()
+	}
+	p.initPark()
+	// Before retryOpenedFiles and the stats: every parked hash is applied first.
+	defer p.waitParked()
 
 	for {
+		var tWait time.Time
+		if p.stats != nil {
+			tWait = time.Now()
+		}
 		pid, err := p.nextStop(&status)
+		var tHandle time.Time
+		if p.stats != nil {
+			tHandle = time.Now()
+			p.stats.addWait(tHandle.Sub(tWait))
+		}
 		if err != nil {
 			return err
 		}
+		stopKind := "other"
 		p.markSeen(pid)
 		p.noteThreadGroup(pid)
 		if ptraceLoopFault != nil {
@@ -568,6 +605,8 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 				return nil
 			}
 			p.markReaped(pid)
+			p.unpark(pid)
+			p.stats.add("exit", time.Since(tHandle))
 			continue
 		}
 		if status.Signaled() {
@@ -580,6 +619,8 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 				return nil
 			}
 			p.markReaped(pid)
+			p.unpark(pid)
+			p.stats.add("exit", time.Since(tHandle))
 			continue
 		}
 
@@ -592,6 +633,7 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 		if status.Stopped() && isPtraceTrap {
 			injectedSig = 0
 			p.handleSyscallStop(pid)
+			stopKind = "syscall"
 		}
 		// PTRACE_EVENT_EXEC: the exec SUCCEEDED and the new image is mapped;
 		// the tracee is stopped, so /proc/<pid>/{exe,comm,cmdline} now
@@ -601,10 +643,31 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 		if status.Stopped() && sig == unix.SIGTRAP && status.TrapCause() == unix.PTRACE_EVENT_EXEC {
 			injectedSig = 0
 			p.handleExecEvent(pid)
+			stopKind = "exec"
 		}
 
+		var tResume time.Time
+		if p.stats != nil {
+			if stopKind == "other" && sig != unix.SIGTRAP && !isPtraceTrap {
+				stopKind = "signal"
+			}
+			tResume = time.Now()
+			p.stats.add(stopKind, tResume.Sub(tHandle))
+		}
+		if p.parkedNow(pid, injectedSig) {
+			// A hash for this tracee is running; drainParked resumes it.
+			continue
+		}
+		if p.holdForParkedSibling(pid, injectedSig) {
+			// An exec that would take a parked sibling's tid; released when
+			// the sibling is back.
+			continue
+		}
 		if err := unix.PtraceSyscall(pid, injectedSig); err != nil {
 			log.Debugf("(tracing) got error from ptrace syscall: %v", err)
+		}
+		if p.stats != nil {
+			p.stats.addResume(time.Since(tResume))
 		}
 	}
 }
@@ -655,7 +718,9 @@ func (p *ptraceContext) nextStop(status *unix.WaitStatus) (int, error) {
 	}
 	p.stopQueue, p.stopHead = p.stopQueue[:0], 0
 	begun := time.Now()
-	pid, err := unix.Wait4(-1, status, unix.WALL, nil)
+	// waitStopOrParked is wait4 unless a tracee is parked for a hash, in
+	// which case it polls so the finished hash can resume it.
+	pid, err := p.waitStopOrParked(status)
 	if err != nil {
 		return 0, err
 	}
@@ -725,6 +790,10 @@ func (p *ptraceContext) handleExecEvent(pid int) {
 		// id, and its old tid is gone with no exit report. Forget it, so a
 		// later task that reuses the id is not filed under this process.
 		p.markReaped(caller)
+		// A non-leader exec takes the leader's tid: the old leader task is gone
+		// without an exit report, and a hash parked under its tid must not
+		// resume whoever holds the tid now.
+		p.unpark(pid)
 	}
 	p.recordExec(pid, program)
 }
@@ -779,7 +848,25 @@ func (p *ptraceContext) recordExec(pid int, program string) {
 		procInfo.Cmdline = procCmdline(string(cmdline))
 	}
 
-	p.measureExecutedImage(procInfo, exeLocation, program)
+	p.beginImageMeasurement(procInfo, program)
+	// Pin the image NOW, with the tracee held at its exec stop, so the bytes
+	// measured are this exec's whatever happens to the pid afterwards
+	// (measureImage checks the name still points at them).
+	pin, err := openForHashing(exeLocation)
+	if err != nil {
+		p.applyImageMeasurement(procInfo, program, p.measureImage(nil, exeLocation, program))
+		return
+	}
+	if p.tryParkOwned(pid, func() func() {
+		defer func() { _ = pin.Close() }()
+		m := p.measureImage(pin, exeLocation, program)
+		return func() { p.applyImageMeasurement(procInfo, program, m) }
+	}) {
+		return
+	}
+	m := p.measureImage(pin, exeLocation, program)
+	_ = pin.Close()
+	p.applyImageMeasurement(procInfo, program, m)
 }
 
 // recordForExec returns the record a successful exec on pid fills.
@@ -948,14 +1035,69 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		}
 		return
 	}
-	digestSet, ok := p.digestForPath(fdLink)
-	if !ok {
-		// Not a regular file, unreadable, or changed across the read: opened,
-		// no digest (digestForPath's contract).
-		procInfo.OpenedFiles[file] = nil
+	// Pin the descriptor the open returned NOW, on this thread, with the
+	// tracee held: a sibling thread shares the fd table and can close and
+	// reuse the number, so a later open of the link could name another file.
+	// The hash is of the pinned descriptor whenever and wherever it runs.
+	f, err := openForHashing(fdLink)
+	if err != nil {
+		p.openSeq++
+		p.finishOpen(procInfo, file, p.openSeq, nil, false)
 		return
 	}
-	procInfo.OpenedFiles[file] = digestSet
+	// The tracee is held for all of the hash; whether the tracer thread waits
+	// too is parking's business (tracing_park_linux.go).
+	p.openSeq++
+	seq := p.openSeq
+	measure := func() func() {
+		defer func() { _ = f.Close() }()
+		if g := ptraceHashGate; g != nil {
+			g("open", file)
+		}
+		var t0 time.Time
+		if p.stats != nil {
+			t0 = time.Now()
+		}
+		d, err := p.digestOpenFile(f)
+		if p.stats != nil {
+			p.stats.addHash(time.Since(t0), 0)
+		}
+		return func() { p.finishOpen(procInfo, file, seq, d, err == nil) }
+	}
+	if p.tryPark(pid, measure) {
+		return
+	}
+	measure()()
+}
+
+// finishOpen records the outcome of hashing the open numbered seq. Hashes of
+// the same path by threads of one process may finish in any order; the record
+// keeps the digest of the earliest open, which is what inline hashing recorded
+// (the first successful open's digest stood, later opens were not hashed). A
+// digest from a later open is replaced when an earlier open's arrives, and is
+// kept when the earlier open produced none.
+func (p *ptraceContext) finishOpen(procInfo *ProcessInfo, file string, seq uint64, d cryptoutil.DigestSet, ok bool) {
+	if !ok {
+		// Not a regular file, unreadable, or changed across the read: opened,
+		// no digest (digestForPath's contract). Never displaces a digest.
+		if _, seen := procInfo.OpenedFiles[file]; !seen {
+			procInfo.OpenedFiles[file] = nil
+		}
+		return
+	}
+	if prev := procInfo.OpenedFiles[file]; prev != nil {
+		if prevSeq, known := p.openDigestSeq[procInfo][file]; known && prevSeq < seq {
+			return // an earlier open's digest already stands
+		}
+	}
+	procInfo.OpenedFiles[file] = d
+	if p.openDigestSeq == nil {
+		p.openDigestSeq = make(map[*ProcessInfo]map[string]uint64)
+	}
+	if p.openDigestSeq[procInfo] == nil {
+		p.openDigestSeq[procInfo] = make(map[string]uint64)
+	}
+	p.openDigestSeq[procInfo][file] = seq
 }
 
 // openGrantsWrite reports whether openat flags let the opener change the
@@ -1452,6 +1594,19 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 // place under our descriptor. So measure through one descriptor and require
 // the image to still be mapped on both sides of the read.
 func (p *ptraceContext) measureExecutedImage(procInfo *ProcessInfo, exeLocation, program string) {
+	p.beginImageMeasurement(procInfo, program)
+	var pin *os.File
+	if f, err := openForHashing(exeLocation); err == nil {
+		pin = f
+		defer func() { _ = f.Close() }()
+	}
+	p.applyImageMeasurement(procInfo, program, p.measureImage(pin, exeLocation, program))
+}
+
+// beginImageMeasurement drops the previous exec's answer. It runs at the exec
+// stop whether the measurement that follows runs inline or parked, so a record
+// never carries the old image's digest past the exec that replaced it.
+func (p *ptraceContext) beginImageMeasurement(procInfo *ProcessInfo, program string) {
 	// Every execve replaces the pid's image, so a digest an earlier exec on
 	// this pid recorded describes an image that is gone. Drop it WITH its
 	// label before measuring the new one. The eBPF backend has always done
@@ -1470,15 +1625,64 @@ func (p *ptraceContext) measureExecutedImage(procInfo *ProcessInfo, exeLocation,
 	// honest "argv[0] could not be read"; the previous exec's path is a false
 	// statement about this one.
 	procInfo.setProgram(program, nil)
+}
 
-	if d, ok := p.provenMappedImage(exeLocation, stillMapping(exeLocation)); ok {
-		procInfo.setExeDigest(d, ExeDigestSourceMappedImage, "")
+// imageMeasurement is what hashing an exec'd image produced, before it is
+// written to a record.
+type imageMeasurement struct {
+	exe     cryptoutil.DigestSet // the mapped image, nil unless proven
+	program cryptoutil.DigestSet // the program path's bytes, nil if unreadable
+}
+
+// measureImage hashes the exec'd image and the program path. It reads no
+// tracer state and touches no record, so it may run on a goroutine while the
+// tracee is held at the exec stop.
+//
+// pin is the image's descriptor, opened at the exec stop; the bytes hashed are
+// its, and the write-protection proof requires exeLocation to still name that
+// very inode on both sides of the read (stillMappingPinned), so a pid reused
+// by another program after the pin cannot have its image labelled as this
+// exec's. A nil pin (the open failed at the stop) is measured by name as
+// before.
+//
+// When the mapped image was proven (written-protected for the whole read) and
+// argv[0] names the very inode that was hashed, the program path's bytes ARE
+// that digest and the second hash is skipped. Anything else is hashed on its
+// own: a failed proof, a relative argv[0] that resolves from cilock's cwd to
+// another file or to none, a path replaced since. This keeps nothing past the
+// exec, so it is not the memo the note above digestForPath rules out.
+func (p *ptraceContext) measureImage(pin *os.File, exeLocation, program string) imageMeasurement {
+	if g := ptraceHashGate; g != nil {
+		g("exec", program)
 	}
+	var m imageMeasurement
+	var exeInfo os.FileInfo
+	if pin != nil {
+		if d, info, ok := p.provenMappedImageFile(pin, stillMappingPinned(exeLocation, pin)); ok {
+			m.exe, exeInfo = d, info
+		}
+	} else if d, info, ok := p.provenMappedImageInfo(exeLocation, stillMapping(exeLocation)); ok {
+		m.exe, exeInfo = d, info
+	}
+	if program == "" {
+		return m
+	}
+	if m.exe != nil && namesSameFile(exeInfo, program) {
+		m.program = copyDigestSet(m.exe)
+		return m
+	}
+	// Re-pairs the same path with the digest of that path.
+	m.program, _ = p.digestForPath(program)
+	return m
+}
 
+// applyImageMeasurement writes a measurement to the record, with the labels.
+func (p *ptraceContext) applyImageMeasurement(procInfo *ProcessInfo, program string, m imageMeasurement) {
+	if m.exe != nil {
+		procInfo.setExeDigest(m.exe, ExeDigestSourceMappedImage, "")
+	}
 	if program != "" {
-		// Re-pairs the same path with the digest of that path.
-		d, _ := p.digestForPath(program)
-		procInfo.setProgram(program, d)
+		procInfo.setProgram(program, m.program)
 	}
 
 	// When the measurement could not be proven, fall back to the named path's
@@ -1489,6 +1693,23 @@ func (p *ptraceContext) measureExecutedImage(procInfo *ProcessInfo, exeLocation,
 	if procInfo.ExeDigest == nil && procInfo.ProgramDigest != nil {
 		procInfo.setExeDigest(procInfo.ProgramDigest, ExeDigestSourcePathHash, ExeDigestDowngradeUnprotected)
 	}
+}
+
+// namesSameFile reports whether path currently names the file info describes.
+func namesSameFile(info os.FileInfo, path string) bool {
+	if info == nil {
+		return false
+	}
+	named, err := os.Stat(path)
+	return err == nil && os.SameFile(info, named)
+}
+
+func copyDigestSet(d cryptoutil.DigestSet) cryptoutil.DigestSet {
+	out := make(cryptoutil.DigestSet, len(d))
+	for k, v := range d {
+		out[k] = v
+	}
+	return out
 }
 
 func (p *ptraceContext) ensureNetwork(procInfo *ProcessInfo) {

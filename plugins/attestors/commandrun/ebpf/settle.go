@@ -22,8 +22,18 @@ package ebpf
 import (
 	"errors"
 	"os"
+	"sync/atomic"
 	"time"
 )
+
+// SettleSleptNs is the total time SettleForRead has slept waiting for a file's
+// ctime to leave the coarse-clock window, across the process. The ptrace
+// tracer reports it in its profile (CILOCK_PTRACE_STATS) because on the tracer
+// thread every nanosecond of it is a nanosecond no tracee is served.
+var SettleSleptNs atomic.Int64
+
+// SettleSleeps counts the sleeps behind SettleSleptNs.
+var SettleSleeps atomic.Int64
 
 // SettleWindow is how far a file's ctime must be in the past before a
 // bracketed read of it can OBSERVE a write(2) that lands DURING that read.
@@ -102,6 +112,8 @@ func SettleForRead(f *os.File) (os.FileInfo, error) {
 		if wait > SettleWindow {
 			wait = SettleWindow
 		}
+		SettleSleeps.Add(1)
+		SettleSleptNs.Add(int64(wait))
 		time.Sleep(wait)
 	}
 }
