@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import { gzipSync } from 'node:zlib';
 
 const inventoryType = 'https://aflock.ai/attestations/file-inventory/v0.1';
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
@@ -198,9 +199,12 @@ const FAKE_RCLONE = [
 
 const etagOf = (bytes) => `"${createHash('md5').update(bytes).digest('hex')}"`;
 
-// fakeS3 serves GET/PUT /cilock-dist/<key> from bucket. opts.getStatus forces a
-// read failure; opts.race rewrites manifest.json right after the publisher's
-// read, as a concurrent publisher would.
+// fakeS3 serves GET/HEAD/PUT /cilock-dist/<key> from bucket. opts.getStatus
+// forces a read failure; opts.race rewrites manifest.json right after the
+// publisher's read, as a concurrent publisher would. opts.compress answers a GET
+// that accepts gzip the way a Cloudflare edge does: gzipped body and the ETag
+// weakened to W/"...". PUT If-Match always compares strongly, as R2 does (#13576).
+const PRECONDITION_FAILED = '<?xml version="1.0" encoding="UTF-8"?><Error><Code>PreconditionFailed</Code><Message>At least one of the pre-conditions you specified did not hold</Message></Error>';
 function fakeS3(bucket, opts = {}) {
   let raced = false;
   const server = createServer((req, res) => {
@@ -211,9 +215,16 @@ function fakeS3(bucket, opts = {}) {
       res.writeHead(403).end();
       return;
     }
+    if (req.method === 'HEAD') {
+      if (current) res.writeHead(200, { etag: etagOf(current) }).end();
+      else res.writeHead(404).end();
+      return;
+    }
     if (req.method === 'GET') {
       if (opts.getStatus) { res.writeHead(opts.getStatus).end(); return; }
-      if (current) res.writeHead(200, { etag: etagOf(current) }).end(current);
+      if (current && opts.compress && /gzip/.test(req.headers['accept-encoding'] ?? '')) {
+        res.writeHead(200, { etag: `W/${etagOf(current)}`, 'content-encoding': 'gzip' }).end(gzipSync(current));
+      } else if (current) res.writeHead(200, { etag: etagOf(current) }).end(current);
       else res.writeHead(404).end();
       if (key === 'manifest.json' && opts.race && !raced) { raced = true; writeFileSync(file, opts.race); }
       return;
@@ -224,7 +235,7 @@ function fakeS3(bucket, opts = {}) {
       const ifMatch = req.headers['if-match'];
       const ifNoneMatch = req.headers['if-none-match'];
       if ((ifMatch && (!current || etagOf(current) !== ifMatch)) || (ifNoneMatch === '*' && current)) {
-        res.writeHead(412).end();
+        res.writeHead(412, { 'content-type': 'application/xml' }).end(PRECONDITION_FAILED);
         return;
       }
       mkdirSync(join(file, '..'), { recursive: true });
@@ -418,10 +429,38 @@ test('a manifest another publish wrote after it was read is never overwritten (#
       const r = await b.publish('v1.2.4', [], {}, { race: theirs });
       assert.notEqual(r.status, 0, `${label}: the publisher wrote over a manifest it did not read`);
       assert.match(r.stderr, /changed since it was read/);
+      // A 412 must be diagnosable from the log alone: what we sent, what is
+      // there now, and what R2 said (#13576).
+      assert.match(r.stderr, /PreconditionFailed/, `${label}: the 412 body is not logged`);
+      if (latest) {
+        assert.ok(r.stderr.includes(etagOf(Buffer.from(JSON.stringify({ schema: 1, latest, versions: [{ version: latest }] })))), `${label}: the ETag it read is not logged`);
+      }
+      assert.ok(r.stderr.includes(etagOf(Buffer.from(theirs))), `${label}: the current ETag is not logged`);
       assert.equal(b.read('manifest.json'), theirs, `${label}: the concurrent publish lost its version`);
       assert.equal(b.read('install.sh'), latest ? `installer of ${latest}` : null, `${label}: root files moved without a manifest naming them`);
     } finally {
       b.cleanup();
     }
+  }
+});
+
+test('an edge that compresses the manifest read and weakens its ETag does not fail an unchanged write (#13576)', async () => {
+  // v4.7.0-rc.1: every object uploaded, then the conditional manifest PUT got
+  // 412 against a manifest nobody had touched. fetch asks for gzip by default;
+  // a compressed answer carries W/"<etag>", and If-Match compares strongly, so
+  // the weak tag can never match.
+  const b = bucketHarness('v1.2.3');
+  try {
+    const r = await b.publish('v1.3.0-rc.1', ['--no-latest'], {}, { compress: true });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(b.manifest().versions.some((v) => v.version === 'v1.3.0-rc.1'), 'the rc was not merged into the manifest');
+    assert.equal(b.manifest().latest, 'v1.2.3');
+    // The fail-closed guarantee survives the same edge: a concurrent write still refuses.
+    const theirs = JSON.stringify({ schema: 1, latest: 'v1.2.3', versions: [{ version: 'v9.9.9' }, { version: 'v1.2.3' }] });
+    const raced = await b.publish('v1.3.0-rc.2', ['--no-latest'], {}, { compress: true, race: theirs });
+    assert.notEqual(raced.status, 0, 'a compressed read must not turn the conditional write into a blind one');
+    assert.equal(b.read('manifest.json'), theirs);
+  } finally {
+    b.cleanup();
   }
 });

@@ -409,6 +409,9 @@ const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 
 // s3Request signs one path-style request with SigV4 (region "auto", as R2
 // expects) and returns { status, etag, body }. Network errors refuse.
+// accept-encoding is pinned to identity: fetch asks for gzip/br by default, a
+// compressed answer carries a weak W/"..." ETag, and the If-Match in stage 4
+// compares strongly, so a weak tag 412s against an unchanged manifest (#13576).
 async function s3Request(method, key, { body = Buffer.alloc(0), headers = {} } = {}) {
   const base = new URL(s3.endpoint);
   const path = `/${[opts.bucket, ...key.split('/')].map(encodeURIComponent).join('/')}`;
@@ -425,7 +428,7 @@ async function s3Request(method, key, { body = Buffer.alloc(0), headers = {} } =
   const auth = `AWS4-HMAC-SHA256 Credential=${s3.keyId}/${scope}, SignedHeaders=${names.join(';')}, Signature=${signature}`;
   let res;
   try {
-    res = await fetch(new URL(path, base), { method, body: method === 'PUT' ? body : undefined, headers: { ...signed, ...headers, authorization: auth } });
+    res = await fetch(new URL(path, base), { method, body: method === 'PUT' ? body : undefined, headers: { 'accept-encoding': 'identity', ...signed, ...headers, authorization: auth } });
   } catch (e) {
     die(`${method} ${key} failed: ${e.message}`);
   }
@@ -443,7 +446,11 @@ let readETag = null;
 const got = await s3Request('GET', MANIFEST_KEY);
 if (got.status === 200) {
   if (!got.etag) die(`${MANIFEST_KEY} came back with no ETag; refusing a write it could not make conditional`);
-  readETag = got.etag;
+  // Should something on the path still transform the read, its weak tag names
+  // the same object; If-Match needs the strong form. This cannot make the write
+  // blind: R2 still compares it against the committed object and 412s on any change.
+  readETag = got.etag.replace(/^W\//, '');
+  if (readETag !== got.etag) console.log(`   read returned a weak ETag ${got.etag}; conditioning the write on ${readETag}`);
   try { manifest = JSON.parse(got.body.toString('utf8')); } catch (e) { die(`existing ${MANIFEST_KEY} is unparseable (${e.message}); refusing to overwrite it`); }
 } else if (got.status === 404) {
   console.log('   no existing manifest; creating a new one');
@@ -473,11 +480,16 @@ manifest.updated = new Date().toISOString();
 
 // Conditional on the version read in 3a: a manifest another publish wrote in
 // between answers 412 and nothing is overwritten.
+const condition = readETag ? { 'if-match': readETag } : { 'if-none-match': '*' };
 const put = await s3Request('PUT', MANIFEST_KEY, {
   body: Buffer.from(JSON.stringify(manifest, null, 2)),
-  headers: { 'content-type': 'application/json', ...(readETag ? { 'if-match': readETag } : { 'if-none-match': '*' }) },
+  headers: { 'content-type': 'application/json', ...condition },
 });
 if (put.status === 412) {
+  // Log enough to tell a real concurrent publish from a request bug (#13576).
+  const now = await s3Request('HEAD', MANIFEST_KEY);
+  const current = now.status === 200 ? now.etag : `none (HEAD ${now.status})`;
+  console.error(`publish-release: 412 on ${MANIFEST_KEY}: sent ${Object.entries(condition).map(([k, v]) => `${k}: ${v}`).join(', ')}; current ETag ${current}; response: ${put.body.toString('utf8').slice(0, 2000) || '(empty)'}`);
   die(`${MANIFEST_KEY} changed since it was read (another publish ran concurrently); refusing to overwrite it. Re-run to merge ${opts.version} into the current manifest.`);
 }
 if (put.status !== 200) die(`writing ${MANIFEST_KEY} failed (HTTP ${put.status}) — versioned objects are uploaded; re-run to converge.`);
