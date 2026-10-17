@@ -39,3 +39,6 @@ in response is not edited.
   records a Go build and its tests, chains them with `artifactsFrom` in a signed
   policy, and shows a swapped binary and a source edit between build and test
   are both refused.
+- **[Make a release approval expire](./expiring-approval.mdx)**: Claude signs
+  a release policy that expires in seven days and shows the same policy with a
+  past expiry refusing the same build with `policy expired`.
