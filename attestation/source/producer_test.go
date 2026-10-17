@@ -149,6 +149,43 @@ func TestProducerSubjects_MultiSourceUnionsAndFailsWhole(t *testing.T) {
 	assert.Empty(t, got)
 }
 
+// A member whose server cannot look producers up is skipped with the sentinel
+// carried up, and at every nesting level the seeds the capable members named
+// survive it (#13343).
+func TestProducerSubjects_UnsupportedMemberKeepsTheOthersSeedsAtAnyDepth(t *testing.T) {
+	ctx := context.Background()
+	a, b := NewMemorySource(), NewMemorySource()
+	loadProducerCollection(t, a, "build-a", "build", testDigestA, false, map[string]string{"app.war": testDigestC})
+	loadProducerCollection(t, b, "build-b", "build", testDigestB, false, map[string]string{"app.war": testDigestC})
+	leaf := []ProducerLeaf{{Path: "app.war", SHA256: testDigestC}}
+	want := []string{"sha256:" + testDigestA, "sha256:" + testDigestB}
+
+	for name, src := range map[string]*MultiSource{
+		"flat":                    NewMultiSource(a, unsupportedProducerSource{}, b),
+		"unsupported nested":      NewMultiSource(NewMultiSource(a, unsupportedProducerSource{}), b),
+		"nested twice":            NewMultiSource(NewMultiSource(NewMultiSource(unsupportedProducerSource{}, a)), b),
+		"unsupported outer, both": NewMultiSource(unsupportedProducerSource{}, NewMultiSource(a, b)),
+	} {
+		got, err := src.ProducerSubjects(ctx, "build", leaf)
+		require.ErrorIs(t, err, ErrProducerLookupUnsupported, name)
+		assert.Equal(t, want, got, "%s: the capable members' seeds survive the sentinel", name)
+		assert.False(t, FindsAllProducers(src), name)
+	}
+
+	got, err := NewMultiSource(NewMultiSource(a, unsupportedProducerSource{}), failingProducerSource{}).ProducerSubjects(ctx, "build", leaf)
+	require.Error(t, err)
+	assert.False(t, errors.Is(err, ErrProducerLookupUnsupported), "a real failure still fails the whole answer")
+	assert.Empty(t, got)
+}
+
+type unsupportedProducerSource struct{ searchOnlySource }
+
+func (unsupportedProducerSource) ProducerSubjects(context.Context, string, []ProducerLeaf) ([]string, error) {
+	return nil, ErrProducerLookupUnsupported
+}
+
+func (unsupportedProducerSource) ProducerLookupUnsupported() bool { return true }
+
 type failingProducerSource struct{ searchOnlySource }
 
 func (failingProducerSource) ProducerSubjects(context.Context, string, []ProducerLeaf) ([]string, error) {

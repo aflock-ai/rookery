@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
@@ -79,6 +80,9 @@ type Client struct {
 	// failures. nil means a single attempt — see WithRetry for why retry is
 	// opt-in rather than the default.
 	retry *RetryPolicy
+	// noProducerSubjects is set once this server answered that it has no
+	// producerSubjects query (ErrProducerSubjectsUnsupported).
+	noProducerSubjects atomic.Bool
 }
 
 // Option configures a Client.
@@ -729,10 +733,21 @@ func (c *Client) graphqlQuery(ctx context.Context, query string, variables any, 
 		for i, e := range gqlResp.Errors {
 			msgs[i] = e.Message
 		}
-		return fmt.Errorf("graphql errors: %s", strings.Join(msgs, "; "))
+		return &GraphQLError{Messages: msgs}
 	}
 
 	return json.Unmarshal(gqlResp.Data, result)
+}
+
+// GraphQLError is a 200 response that carried a GraphQL errors array. Its
+// text is unchanged from the plain error it replaces; the messages are kept so
+// a caller can tell one specific error from another without parsing text.
+type GraphQLError struct {
+	Messages []string
+}
+
+func (e *GraphQLError) Error() string {
+	return fmt.Sprintf("graphql errors: %s", strings.Join(e.Messages, "; "))
 }
 
 // Internal types for JSON serialization.

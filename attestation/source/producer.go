@@ -17,6 +17,7 @@ package source
 import (
 	"context"
 	"crypto"
+	"errors"
 	"sort"
 	"strings"
 
@@ -114,16 +115,25 @@ func (s *VerifiedSource) ProducerSubjects(ctx context.Context, collectionName st
 
 // ProducerSubjects answers with the union over every member that can name
 // producers. One member's error fails the whole answer: a partial union would
-// read as "those are all the producers".
+// read as "those are all the producers". The one exception is a member whose
+// server cannot look producers up (ErrProducerLookupUnsupported): whatever
+// seeds it named alongside the sentinel (a nested MultiSource's capable
+// members) are kept, and the union comes back WITH that sentinel, so the
+// caller still learns the answer is not the whole set.
 func (s *MultiSource) ProducerSubjects(ctx context.Context, collectionName string, leaves []ProducerLeaf) ([]string, error) {
 	seen := map[string]struct{}{}
+	var unsupported error
 	for _, member := range s.sources {
 		f, ok := member.(ProducerSubjectFinder)
 		if !ok {
 			continue
 		}
 		seeds, err := f.ProducerSubjects(ctx, collectionName, leaves)
-		if err != nil {
+		if errors.Is(err, ErrProducerLookupUnsupported) {
+			// A nested MultiSource returns the seeds its capable members named
+			// together with the sentinel; they are kept, not dropped with it.
+			unsupported = err
+		} else if err != nil {
 			return nil, err
 		}
 		for _, seed := range seeds {
@@ -135,7 +145,7 @@ func (s *MultiSource) ProducerSubjects(ctx context.Context, collectionName strin
 		out = append(out, seed)
 	}
 	sort.Strings(out)
-	return out, nil
+	return out, unsupported
 }
 
 // CanFindProducers reports whether src can answer ProducerSubjects, looking
@@ -153,7 +163,9 @@ func CanFindProducers(src any) bool {
 // MultiSource answers for its capable members and skips the rest; online
 // cilock verify is MultiSource(MemorySource, ArchivistaSource), so a member
 // that cannot look producers up went unnoticed (#13343). This looks through
-// VerifiedSource and into every MultiSource member.
+// VerifiedSource and into every MultiSource member. A finder whose server has
+// answered that it cannot look producers up (ArchivistaSource against an
+// upstream Archivista or an older Judge) does not count.
 func FindsAllProducers(src any) bool {
 	switch s := src.(type) {
 	case *VerifiedSource:
@@ -165,6 +177,9 @@ func FindsAllProducers(src any) bool {
 			}
 		}
 		return true
+	}
+	if r, ok := src.(interface{ ProducerLookupUnsupported() bool }); ok && r.ProducerLookupUnsupported() {
+		return false
 	}
 	_, ok := src.(ProducerSubjectFinder)
 	return ok

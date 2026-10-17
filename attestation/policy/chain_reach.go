@@ -17,6 +17,7 @@ package policy
 import (
 	"context"
 	"crypto"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -178,10 +179,17 @@ func (p Policy) isArtifactsFromProducer(step string) bool {
 
 // addProducerSeeds asks the source for the producers, in each step the
 // consumer names in artifactsFrom, of the consumer's material leaves, and adds
-// every seed the caller did not already supply.
+// every seed the caller did not already supply. A source whose server cannot
+// look producers up (source.ErrProducerLookupUnsupported) contributes nothing,
+// and the source then reports so (source.FindsAllProducers is false), so the
+// producer step is reported as never looked up by material rather than failing
+// as an evidence error (#13343).
 func addProducerSeeds(ctx context.Context, finder source.ProducerSubjectFinder, step Step, leaves []source.ProducerLeaf, callerSeeds map[string]struct{}, out map[string][]string) error {
 	for _, producer := range step.ArtifactsFrom {
 		seeds, err := finder.ProducerSubjects(ctx, producer, leaves)
+		if errors.Is(err, source.ErrProducerLookupUnsupported) {
+			err = nil
+		}
 		if err != nil {
 			return fmt.Errorf("%w: finding producers of step %q for step %q: %w", ErrEvidenceUnavailable, producer, step.Name, err)
 		}
