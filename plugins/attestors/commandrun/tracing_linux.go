@@ -21,11 +21,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,6 +116,10 @@ type ptraceContext struct {
 	// diagnostics.ptraceSyscallStopsLost (a hard drop for
 	// --require-zero-drops) and a coverage gap; never fatal.
 	syscallStopsLost uint64
+
+	// survivorsUnconfirmed counts processes killSurvivors could not confirm
+	// dead; a coverage gap.
+	survivorsUnconfirmed uint64
 
 	// eBPF only (#12594): execs whose argv the kernel did not deliver, and
 	// execs whose argv was longer than the kernel-side buffer. Each becomes
@@ -511,6 +517,8 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	}
 
 	r.ExitCode = pctx.exitCode
+	r.ptraceDescendantsKilled = pctx.killSurvivors(time.Now().Add(tracerDrainBound))
+	r.ptraceDescendantsUnconfirmed = pctx.survivorsUnconfirmed
 
 	if pctx.exitCode != 0 {
 		return pctx.procInfoArray(), &exitStatusError{Code: pctx.exitCode}
@@ -644,6 +652,20 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 			injectedSig = 0
 			p.handleExecEvent(pid)
 			stopKind = "exec"
+		}
+
+		// A new child or thread is a tracee from this moment, before its own
+		// first stop is reported: if the command exits first, killSurvivors
+		// still has to find it.
+		if status.Stopped() && sig == unix.SIGTRAP {
+			switch status.TrapCause() {
+			case unix.PTRACE_EVENT_FORK, unix.PTRACE_EVENT_VFORK, unix.PTRACE_EVENT_CLONE:
+				if msg, err := unix.PtraceGetEventMsg(pid); err == nil && msg != 0 {
+					child := int(msg) //nolint:gosec // G115: a tid fits in int
+					p.markSeen(child)
+					p.noteThreadGroup(child)
+				}
+			}
 		}
 
 		var tResume time.Time
@@ -2069,6 +2091,21 @@ func cleanString(s string) string {
 	return strings.TrimSpace(strings.ReplaceAll(s, "\x00", " "))
 }
 
+// recordExitStatus files a reaped tid's terminal status on its process record
+// the way the trace loop does: the leader's exit code, 128 + signal for a
+// signal death (a survivor killed at the command's exit records 137).
+func (p *ptraceContext) recordExitStatus(tid int, status unix.WaitStatus) {
+	if p.processes == nil || !p.isThreadGroupLeader(tid) {
+		return // no records to file it on (a bare context in a unit test)
+	}
+	switch {
+	case status.Exited():
+		p.getProcInfo(tid).ExitCode = status.ExitStatus()
+	case status.Signaled():
+		p.getProcInfo(tid).ExitCode = 128 + int(status.Signal())
+	}
+}
+
 func (p *ptraceContext) markReaped(tid int) {
 	if p.reaped == nil {
 		p.reaped = make(map[int]bool)
@@ -2149,6 +2186,260 @@ func (p *ptraceContext) killTracees() {
 		}
 	}
 	p.drainTracees(time.Now().Add(tracerDrainBound))
+}
+
+// killSurvivors kills every tracee still running after the command exited,
+// waits for each to die, and returns how many processes that was.
+//
+// A survivor (a backgrounded child, a setsid daemon, a Gradle daemon) would
+// otherwise sit in its next ptrace stop until cilock exits and then run on
+// untraced, acting after the evidence was signed. Under the ptrace
+// seccomp filter (#13436) it would also keep a filter that fails every
+// trapped syscall with ENOSYS once no tracer is attached. Everything it did
+// up to now is in the trace.
+//
+// The survivors are the tracees the loop has seen and not reaped, and then
+// every task the kernel still lists as traced by this thread. The kernel's
+// list is the authority: SIGKILL takes a tracee out of its ptrace stop, so a
+// fork event pending when the kill lands is never reported, and the child
+// (attached at fork, before that event) would be named nowhere else. So once
+// every known tid is dead, /proc is asked again, until it names none. No id
+// here can have been reused: an unreaped tracee keeps its id, and a task
+// traced by this thread is by definition one of the command's. It waits on
+// those tids only, never on any child, so a child another attestor is running
+// is not reaped from under it. It runs on the tracer thread (pinTracerThread).
+func (p *ptraceContext) killSurvivors(deadline time.Time) uint64 {
+	// The loop returned at the root's exit report, possibly with reports it
+	// had already taken from the kernel still queued. An exit among them is
+	// a tid already reaped: a wait would answer ECHILD, which is not a sign
+	// of life.
+	for _, r := range p.stopQueue[p.stopHead:] {
+		if r.status.Exited() || r.status.Signaled() {
+			p.recordExitStatus(r.pid, r.status)
+			p.markReaped(r.pid)
+		}
+	}
+	p.stopQueue, p.stopHead = p.stopQueue[:0], 0
+
+	tracer := unix.Gettid()
+	pending := map[int]bool{} // killed, death not yet observed
+	groupOf := map[int]int{}  // every tid killed here -> its process
+	procs := map[int]bool{}   // every process killed here
+	var names []string
+	adopt := func(tid int) {
+		if pending[tid] {
+			return
+		}
+		pending[tid] = true
+		p.noteThreadGroup(tid)
+		tg := p.threadGroupOf(tid)
+		groupOf[tid] = tg
+		if !procs[tg] {
+			procs[tg] = true
+			// Named before the kill, while /proc still describes it.
+			names = append(names, describeSurvivor(tg))
+		}
+		_ = unix.Kill(tid, unix.SIGKILL)
+	}
+	for tid := range p.seen {
+		if !p.reaped[tid] && tid != p.parentPid {
+			adopt(tid)
+		}
+	}
+	unconfirmed := map[int]bool{} // tids whose death was never observed
+	settled := false              // the kernel named no tracee left
+	for time.Now().Before(deadline) {
+		if len(pending) == 0 {
+			found, err := traceesOf(tracer)
+			if err != nil {
+				log.Debugf("(tracing) listing this thread's tracees: %v", err)
+				break
+			}
+			fresh := 0
+			for _, tid := range found {
+				if !pending[tid] {
+					adopt(tid)
+					fresh++
+				}
+			}
+			if fresh == 0 {
+				settled = true
+				break
+			}
+		}
+		progressed := false
+		for tid := range pending {
+			var status unix.WaitStatus
+			got, err := unix.Wait4(tid, &status, unix.WALL|unix.WNOHANG, nil)
+			switch {
+			case errors.Is(err, unix.EINTR), err == nil && got == 0:
+				continue
+			case err != nil:
+				// ECHILD: no longer ours to wait for, so its death is
+				// not confirmed.
+				unconfirmed[tid] = true
+				delete(pending, tid)
+				continue
+			}
+			progressed = true
+			if !status.Stopped() {
+				p.recordExitStatus(tid, status)
+				p.markReaped(tid)
+				delete(pending, tid)
+				continue
+			}
+			switch status.TrapCause() {
+			case unix.PTRACE_EVENT_FORK, unix.PTRACE_EVENT_VFORK, unix.PTRACE_EVENT_CLONE:
+				// The fast path; a child whose event is lost (or whose
+				// message cannot be read) is found by the next listing.
+				if msg, err := unix.PtraceGetEventMsg(tid); err == nil && msg != 0 {
+					adopt(int(msg)) //nolint:gosec // G115: a tid fits in int
+				}
+			}
+			_ = unix.Kill(tid, unix.SIGKILL)
+			_ = unix.PtraceCont(tid, 0)
+		}
+		if !progressed {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	for tid := range pending { // the deadline passed with these still waited for
+		unconfirmed[tid] = true
+	}
+	// Every unconfirmed tid was adopted, so its process is in procs, and
+	// killed + alive is exactly the processes this kill named.
+	alive := map[int]bool{}
+	for tid := range unconfirmed {
+		alive[groupOf[tid]] = true
+	}
+	var killed uint64
+	for pid := range procs {
+		if !alive[pid] {
+			killed++
+		}
+	}
+	// The kernel was never seen to name no tracee (the listing failed, or
+	// the deadline came first): there may be one this kill never reached.
+	var unlisted uint64
+	if !settled {
+		unlisted = 1
+	}
+	if len(procs) == 0 && unlisted == 0 {
+		return 0
+	}
+	sort.Strings(names)
+	fmt.Fprintf(os.Stderr, "cilock-trace: killed %d process(es) the traced command left running, so none acts after "+
+		"the trace (diagnostics.ptraceDescendantsKilled): %s\n", killed, strings.Join(names, "; "))
+	if len(alive) > 0 {
+		pids := make([]int, 0, len(alive))
+		for pid := range alive {
+			pids = append(pids, pid)
+		}
+		sort.Ints(pids)
+		fmt.Fprintf(os.Stderr, "cilock-trace: %d process(es) could not be confirmed dead after the kill (pids %v); "+
+			"recorded as coverage gap %q\n", len(alive), pids, GapDescendantsUnconfirmed)
+	}
+	if unlisted > 0 {
+		fmt.Fprintf(os.Stderr, "cilock-trace: could not confirm that no process the command left running remains traced; "+
+			"recorded as coverage gap %q\n", GapDescendantsUnconfirmed)
+	}
+	p.survivorsUnconfirmed = uint64(len(alive)) + unlisted
+	return killed
+}
+
+// traceesOf lists every task /proc shows whose tracer is the thread tracer.
+// It reads each process's leader first and lists the threads of only those
+// it traces: every thread a tracee starts is traced from its clone, and a
+// leader stays traced until the tracer reaps it, after its threads. That is
+// one read per process, not per thread (1,202 against 7,015 on a loaded
+// 64-CPU worker). A process that exits mid-listing is skipped: it is no
+// longer a tracee.
+func traceesOf(tracer int) ([]int, error) {
+	procs, err := os.ReadDir(procRoot)
+	if err != nil {
+		return nil, err
+	}
+	var tids []int
+	for _, pe := range procs {
+		if _, err := strconv.Atoi(pe.Name()); err != nil {
+			continue
+		}
+		dir := filepath.Join(procRoot, pe.Name())
+		t, err := statusTracer(filepath.Join(dir, "status"))
+		switch {
+		case procGone(err):
+			continue
+		case err != nil:
+			return nil, err
+		case t != tracer:
+			continue
+		}
+		tasks, err := os.ReadDir(filepath.Join(dir, "task"))
+		switch {
+		case procGone(err):
+			continue
+		case err != nil:
+			return nil, err
+		}
+		for _, te := range tasks {
+			tid, err := strconv.Atoi(te.Name())
+			if err != nil {
+				continue
+			}
+			t, err := statusTracer(filepath.Join(dir, "task", te.Name(), "status"))
+			switch {
+			case procGone(err):
+			case err != nil:
+				return nil, err
+			case t == tracer:
+				tids = append(tids, tid)
+			}
+		}
+	}
+	return tids, nil
+}
+
+// procRoot is the process table traceesOf reads; tests point it elsewhere.
+var procRoot = "/proc"
+
+// procGone reports whether err, from reading a /proc entry, means only that
+// the process or thread has exited. Any other error leaves the entry unread.
+func procGone(err error) bool {
+	return err != nil && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH))
+}
+
+// statusTracer is the TracerPid in a /proc status file, 0 when untraced.
+func statusTracer(path string) (int, error) {
+	status, err := os.ReadFile(path) //nolint:gosec // G304: a /proc status file
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		if v, ok := strings.CutPrefix(line, "TracerPid:"); ok {
+			return strconv.Atoi(strings.TrimSpace(v))
+		}
+	}
+	return 0, fmt.Errorf("%s: no TracerPid line", path)
+}
+
+// describeSurvivor names a process for the kill notice: pid, comm, and its
+// command line cut to 80 bytes.
+func describeSurvivor(pid int) string {
+	comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))       //nolint:gosec // G304: a tracee's /proc entry
+	cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)) //nolint:gosec // G304: a tracee's /proc entry
+	cl := procCmdline(string(cmdline))
+	if len(cl) > 80 {
+		cl = cl[:80] + "..."
+	}
+	return fmt.Sprintf("pid %d %s (%s)", pid, cleanString(string(comm)), cl)
+}
+
+// threadGroupOf is the process tid belongs to, or tid itself when unknown.
+func (p *ptraceContext) threadGroupOf(tid int) int {
+	if tg, ok := p.threadGroup[tid]; ok {
+		return tg
+	}
+	return tid
 }
 
 func (p *ptraceContext) markSeen(tid int) {

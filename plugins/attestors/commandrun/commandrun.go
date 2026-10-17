@@ -1109,6 +1109,16 @@ type TraceDiagnostics struct {
 	// --require-zero-drops.
 	PtraceSyscallStopsLost uint64 `json:"ptraceSyscallStopsLost,omitempty"`
 
+	// PtraceDescendantsKilled counts processes of the traced tree still
+	// running when the command exited. The ptrace backend kills them so none
+	// acts after the trace: everything each one did until then is in the
+	// trace.
+	PtraceDescendantsKilled uint64 `json:"ptraceDescendantsKilled,omitempty"`
+
+	// PtraceDescendantsUnconfirmed counts processes the ptrace backend
+	// killed after the command exited but could not confirm dead.
+	PtraceDescendantsUnconfirmed uint64 `json:"ptraceDescendantsUnconfirmed,omitempty"`
+
 	// FanotifyAvailable reports whether the fanotify integrity gate
 	// was active for this trace. true = every open under the workspace
 	// mount was synchronously hashed by the kernel-blocking handler;
@@ -1736,6 +1746,10 @@ type CommandRun struct {
 	// ptraceSyscallStopsLost is copied from the ptrace tracer after the
 	// trace; surfaced as diagnostics.ptraceSyscallStopsLost.
 	ptraceSyscallStopsLost uint64
+	// ptraceDescendantsKilled: diagnostics.ptraceDescendantsKilled.
+	ptraceDescendantsKilled uint64
+	// ptraceDescendantsUnconfirmed: diagnostics.ptraceDescendantsUnconfirmed.
+	ptraceDescendantsUnconfirmed uint64
 
 	// fanotifyOutcome records whether the fanotify gate ran and, if not,
 	// why. Feeds summary.coverage.
@@ -3186,6 +3200,8 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 				r.Summary.Diagnostics.FsVeritySealFailures = r.fsVerityState.SealFailures.Load()
 			}
 			r.Summary.Diagnostics.PtraceSyscallStopsLost = r.ptraceSyscallStopsLost
+			r.Summary.Diagnostics.PtraceDescendantsKilled = r.ptraceDescendantsKilled
+			r.Summary.Diagnostics.PtraceDescendantsUnconfirmed = r.ptraceDescendantsUnconfirmed
 			// Coverage is derived LAST, from the diagnostics just
 			// assembled, so it can never disagree with them.
 			r.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{

@@ -47,7 +47,10 @@ const (
 	GapOpensUnhashed        = "opens-unhashed"
 	GapSyscallsUntraced     = "syscalls-untraced"
 	GapSyscallStopsLost     = "syscall-stops-lost"
-	GapExecCmdlinesUnread   = "exec-cmdlines-unread"
+	// GapDescendantsUnconfirmed: processes the ptrace backend killed after
+	// the command exited but could not confirm dead.
+	GapDescendantsUnconfirmed = "descendants-unconfirmed-dead"
+	GapExecCmdlinesUnread     = "exec-cmdlines-unread"
 	// GapEventsRejected: events the kernel emitted that the userspace watched
 	// set discarded (their parent pid had not been seen yet). Each one is
 	// evidence the trace does not contain.
@@ -157,6 +160,8 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			add(GapSyscallsUntraced, 0, ptraceUntracedSyscalls)
 			addCount(GapSyscallStopsLost, d.PtraceSyscallStopsLost,
 				"syscall stops whose registers or arguments could not be read (process killed while stopped)")
+			addCount(GapDescendantsUnconfirmed, d.PtraceDescendantsUnconfirmed,
+				"processes the command left running were killed but not confirmed dead; one may act after the trace")
 		}
 	case TraceBackendDarwinSandbox:
 		deriveDarwinCoverage(d.Darwin, add, addCount)
