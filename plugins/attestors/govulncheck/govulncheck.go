@@ -420,7 +420,8 @@ type completedScan struct {
 // Every candidate is classified, so the caller's decision does not depend on
 // the map's iteration order.
 func classifyCandidates(ctx *attestation.AttestationContext, products map[string]attestation.Product) (completed []completedScan, rejected []string) {
-	for path, product := range products {
+	for _, path := range attestation.SortedProductPaths(products) {
+		product := products[path]
 		if product.MimeType == "" || !mimeMatches(product.MimeType) {
 			continue
 		}

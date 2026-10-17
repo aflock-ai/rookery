@@ -488,7 +488,8 @@ func (a *SBOMAttestor) getCandidate(ctx *attestation.AttestationContext) error {
 	}
 
 	a.subjects = make(map[string]cryptoutil.DigestSet)
-	for path, product := range products {
+	for _, path := range attestation.SortedProductPaths(products) { // sorted: Go randomizes map order (#13101)
+		product := products[path]
 		var predicateType string
 		switch product.MimeType {
 		case SPDXMimeType:

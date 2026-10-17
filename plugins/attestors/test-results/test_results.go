@@ -235,7 +235,8 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 		return fmt.Errorf("no products to attest")
 	}
 
-	for path, product := range products {
+	for _, path := range attestation.SortedProductPaths(products) { // sorted: Go randomizes map order (#13101)
+		product := products[path]
 		fullPath := filepath.Join(ctx.WorkingDir(), path)
 
 		// Verify the file on disk still matches the digest the product

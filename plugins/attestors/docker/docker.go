@@ -193,7 +193,8 @@ func (a *Attestor) getDockerCandidates(ctx *attestation.AttestationContext) ([]B
 	// NOTE: it's not ideal to try and parse it without a dedicated mime type (using json here)
 	// but the metadata file is completely different depending on how the buildx is executed
 	mets := []BuildInfo{}
-	for path, product := range products {
+	for _, path := range attestation.SortedProductPaths(products) {
+		product := products[path]
 		if product.MimeType == jsonMimeType {
 			var met BuildInfo
 			f, err := os.ReadFile(filepath.Join(ctx.WorkingDir(), path)) //nolint:gosec // G304: path from attestation context

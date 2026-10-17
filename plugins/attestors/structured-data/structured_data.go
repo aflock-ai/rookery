@@ -298,8 +298,8 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 }
 
 // resolveDataFile picks the JSON product to attest over. If the recipe set an
-// explicit `data-file` it wins; otherwise we look for the first product whose
-// MIME type is JSON.
+// explicit `data-file` it wins; otherwise we take the first product, in sorted
+// path order, whose MIME type is JSON (#13101: Go randomizes map order).
 func (a *Attestor) resolveDataFile(ctx *attestation.AttestationContext) (string, error) {
 	products := ctx.Products()
 	if a.dataFile != "" {
@@ -308,8 +308,8 @@ func (a *Attestor) resolveDataFile(ctx *attestation.AttestationContext) (string,
 		}
 		return "", fmt.Errorf("structured-data: configured data-file %q not in product list", a.dataFile)
 	}
-	for path, p := range products {
-		if strings.Contains(p.MimeType, "json") {
+	for _, path := range attestation.SortedProductPaths(products) {
+		if strings.Contains(products[path].MimeType, "json") {
 			return path, nil
 		}
 	}

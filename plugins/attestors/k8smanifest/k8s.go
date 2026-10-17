@@ -308,7 +308,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 	}
 
 	parsedAnything := false
-	for path := range products {
+	for _, path := range attestation.SortedProductPaths(products) {
 		if !isJSONorYAML(path) {
 			continue
 		}

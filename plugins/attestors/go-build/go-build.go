@@ -201,7 +201,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	}
 
 	workingDir := ctx.WorkingDir()
-	for path := range products {
+	for _, path := range attestation.SortedProductPaths(products) {
 		abs := absPathIn(workingDir, path)
 
 		info, err := readGoBinary(abs)

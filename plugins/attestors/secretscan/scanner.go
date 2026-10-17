@@ -425,7 +425,8 @@ func (a *Attestor) scanProducts(ctx *attestation.AttestationContext, _ string, d
 	log.Debugf("(attestation/secretscan) scanning %d products", len(products))
 
 	wd := workingDirSpellings(ctx.WorkingDir())
-	for path, product := range products {
+	for _, path := range attestation.SortedProductPaths(products) {
+		product := products[path]
 		// Honour the operator's path globs. A product left out here is not
 		// a subject either: the evidence names only what was read. The globs
 		// are relative to the working directory and the product key may be

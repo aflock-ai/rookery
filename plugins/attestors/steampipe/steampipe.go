@@ -252,8 +252,8 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 
 	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
 	var results []QueryResult
-	for path, p := range products {
-		result, ok := a.processProduct(ctx, path, p, hashes)
+	for _, path := range attestation.SortedProductPaths(products) {
+		result, ok := a.processProduct(ctx, path, products[path], hashes)
 		if !ok {
 			continue
 		}

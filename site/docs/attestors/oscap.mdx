@@ -195,7 +195,7 @@ Pair this attestor with [`policyverify`](./policyverify.mdx) to gate promotion o
 - **File-suffix filter.** Only products whose path ends in `.xml` are considered; reports written with other extensions are skipped.
 - **XCCDF namespace check.** A candidate file must contain the literal string `http://checklists.nist.gov/xccdf/1.2` as a fast pre-filter before structural parse; non-XCCDF XML is rejected.
 - **Digest integrity.** The file is re-hashed and compared against the product digest before parsing; a mismatch causes that candidate to be skipped.
-- **First match wins.** Iteration order over products is non-deterministic; if multiple files look like XCCDF reports, only the first accepted one is attested.
+- **First match wins.** Products are walked in sorted path order; if multiple files look like XCCDF reports, only the first accepted one is attested.
 - **ARF wrappers.** The decoder walks tokens looking for the first `` `<Benchmark>` `` element regardless of depth, so XCCDF wrapped in an ARF `` `<asset-report-collection>` `` envelope is supported.
 - **First TestResult only.** Only `bm.Results[0]` is summarized — `oscap xccdf eval` produces exactly one, but documents containing multiple are otherwise ignored.
 - **Result strings.** Counts are bucketed by exact match on `pass`, `fail`, `notapplicable` / `not applicable`, and `error`; other XCCDF result values (`notchecked`, `informational`, `fixed`, `unknown`) are recorded by neither the counters nor `failedRules`.

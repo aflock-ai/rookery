@@ -51,7 +51,7 @@ Each option is a `cilock run` flag (listed under `cilock run --help-advanced`) a
 
 | Flag | Option | Required | Purpose |
 |---|---|---|---|
-| `--attestor-structured-data-data-file` | `WithDataFile(path)` | No | Product path to attest over. It must be a product of this run. If unset, one product with a JSON MIME type is picked, and with several of them which one is not defined. |
+| `--attestor-structured-data-data-file` | `WithDataFile(path)` | No | Product path to attest over. It must be a product of this run. If unset, the first product with a JSON MIME type in sorted path order is picked. |
 | `--attestor-structured-data-subject-query` | `WithSubjectQuery(jsonpath)` | **Yes** | RFC 9535 JSONPath expression selecting subject identity values. `Attest` errors if empty. |
 | `--attestor-structured-data-subject-prefix` | `WithSubjectPrefix(prefix)` | No | String prepended to each subject key. |
 | `--attestor-structured-data-data-type` | `WithDataType(label)` | No | Free-form label written into `dataType`. |
@@ -84,7 +84,7 @@ A Rego rule reads them as `input.predicate.dataDigest`, `input.predicate.subject
 
 ## Gotchas
 
-- **Products only.** `resolveDataFile` looks only at this run's products: an explicit data file that is not one is refused. Without one, the attestor ranges over the product map, whose order Go randomizes, and takes the first JSON product it meets. With several JSON products, name the one you mean.
+- **Products only.** `resolveDataFile` looks only at this run's products: an explicit data file that is not one is refused. Without one, the attestor walks products in sorted path order and takes the first JSON product it meets. With several JSON products, name the one you mean.
 - **JSON only.** `resolveDataFile` matches products by `strings.Contains(p.MimeType, "json")`. YAML, XML, and plain-text products are not picked up — pre-convert to JSON in the recipe.
 - **Subject identity is the path's *value*, not the path.** Subjects are keyed `subjectPrefix + stringifyIdentity(value)` with `digest = sha256(identity-string)`. This matches the convention shared with `prowler`, `aws-config`, `asff`, and `steampipe` so cross-attestation graph joins work.
 - **Only scalar matches become subjects.** Strings, JSON numbers (whole numbers render as integers, never scientific notation), and booleans (`"true"`/`"false"`) are kept. Maps, arrays, and nulls are logged at debug and dropped.

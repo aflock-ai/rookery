@@ -49,6 +49,7 @@ type runConfig struct {
 	mime       string               // override product mime
 	commandRun CommandRunBuilder    // builds the fixture's command-run (setup.command_run)
 	cwdApart   bool                 // process cwd is an empty dir, never the working dir
+	duplicate  bool                 // product mode: inject a second candidate (WithDuplicateProduct)
 }
 
 // CommandRunBuilder returns the command-run attestor a product-mode replay
@@ -202,6 +203,9 @@ func RunAttestorWithFixture(t *testing.T, fx *Fixture, opts ...RunOption) *Resul
 	switch fx.Mode {
 	case ModeProduct:
 		producer, dir := materializeProduct(t, fx, cfg, hashes)
+		if cfg.duplicate {
+			producer.dupPath, producer.dupDigest = duplicateProduct(t, dir, producer.path, hashes)
+		}
 		ctxAttestors := []attestation.Attestor{producer, target}
 		if cr := commandRunFor(t, fx, cfg); cr != nil {
 			// Execute run type, so RunAttestors completes it before the
@@ -483,6 +487,9 @@ type fakeProducer struct {
 	path   string
 	mime   string
 	digest cryptoutil.DigestSet
+	// A second candidate (WithDuplicateProduct): the input plus a newline.
+	dupPath   string
+	dupDigest cryptoutil.DigestSet
 }
 
 func (f *fakeProducer) Name() string                                   { return "testkit-fake-producer" }
@@ -491,7 +498,11 @@ func (f *fakeProducer) RunType() attestation.RunType                   { return 
 func (f *fakeProducer) Schema() *jsonschema.Schema                     { return jsonschema.Reflect(f) }
 func (f *fakeProducer) Attest(_ *attestation.AttestationContext) error { return nil }
 func (f *fakeProducer) Products() map[string]attestation.Product {
-	return map[string]attestation.Product{
+	products := map[string]attestation.Product{
 		f.path: {MimeType: f.mime, Digest: f.digest},
 	}
+	if f.dupPath != "" {
+		products[f.dupPath] = attestation.Product{MimeType: f.mime, Digest: f.dupDigest}
+	}
+	return products
 }

@@ -477,7 +477,8 @@ func (a *Attestor) getCandidate(ctx *attestation.AttestationContext) error {
 	// errNoCandidate: an unreadable or tampered tarball is a failure, not
 	// an absence.
 	var candidateErr error
-	for path, product := range products {
+	for _, path := range attestation.SortedProductPaths(products) { // sorted: Go randomizes map order (#13101)
+		product := products[path]
 		if product.MimeType != mimeTypes {
 			continue
 		}
