@@ -588,7 +588,21 @@ type NetworkConnection struct {
 	FD        int    `json:"fd"`                  // socket file descriptor; FDNotObservable when unknown
 	Timestamp string `json:"timestamp,omitempty"` // when the syscall was observed
 	Hostname  string `json:"hostname,omitempty"`  // TLS SNI hostname (extracted from ClientHello)
+	// Ownership qualifies WHO made this connection. Absent: the tracer
+	// attributed it to this process by its normal ownership proof.
+	// OwnershipUnprovenRunTag: only that the operation happened inside this
+	// run's sandbox is proven, not which process made it (see
+	// recordTaggedUnprovenEndpoint on darwin). A consumer that wants only
+	// attributed endpoints filters on this field; one that ignores it counts
+	// the endpoint, which can only add egress, never remove it.
+	Ownership string `json:"ownership,omitempty"`
 }
+
+// OwnershipUnprovenRunTag marks a NetworkConnection whose report carried this
+// run's sandbox tag but whose process could not be proven a member of the
+// build's tree (#13402). The same run always also carries an AF_UNOBSERVED
+// connect on the root for it, so the run stays non-hermetic.
+const OwnershipUnprovenRunTag = "unproven-run-tag"
 
 // DNSLookup records a detected DNS resolution (heuristic: connect to port 53).
 type DNSLookup struct {

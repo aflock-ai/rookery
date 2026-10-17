@@ -186,12 +186,26 @@ func TestUntaggedUnprovenNetworkIsProvenForeign(t *testing.T) {
 	}
 
 	diag = &DarwinTraceDiagnostics{}
-	root = findProcess(buildDarwinTree(mk(true), diag), rootPid)
+	procs := buildDarwinTree(mk(true), diag)
+	root = findProcess(procs, rootPid)
 	if root == nil || root.Network == nil || len(root.Network.Connections) != 2 {
 		t.Fatalf("tagged reports from unproven pids must still fail toward non-hermetic; root=%+v diag=%+v", root, *diag)
 	}
+	for _, c := range root.Network.Connections {
+		if c.Family != FamilyNotObservable || c.Address != HostNotObservable {
+			t.Errorf("tagged: the root carries an endpoint it never proved it made: %+v", c)
+		}
+	}
 	if diag.NetworkReportsUnprovenOwnership != 2 {
 		t.Errorf("tagged: unproven=%d, want 2", diag.NetworkReportsUnprovenOwnership)
+	}
+	// And each tagged report keeps its endpoint on the pid the kernel named
+	// (#13402): the tag proves it was inside this run's sandbox.
+	for pid, call := range map[int]string{999: "connect", 998: "accept"} {
+		p := findProcess(procs, pid)
+		if p == nil || p.ParentPID != 0 || p.Network == nil || len(p.Network.Connections) != 1 || p.Network.Connections[0].Syscall != call {
+			t.Errorf("tagged: pid %d did not keep its %s endpoint with an unknown parent: %+v", pid, call, p)
+		}
 	}
 
 	// A session that did not tag (no network rule applied) keeps the old rule.

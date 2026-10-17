@@ -32,6 +32,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -1619,10 +1620,13 @@ func buildDarwinTree(in darwinTreeInput, diag *DarwinTraceDiagnostics) []Process
 				// narrated under another sandbox's profile: proven foreign
 				// (#12212). Only an untagged-by-us report takes this branch;
 				// one carrying our tag is ours and still fails toward
-				// non-hermetic below.
+				// non-hermetic below, where its endpoint is also kept.
 				diag.NetworkReportsUnattributed++
 			case isNetworkOp(ev.op):
 				recordUnprovenNetwork(byPID, &order, in.rootPid, ev, diag)
+				if in.ownNetworkTagged && ev.ownTag {
+					recordTaggedUnprovenEndpoint(byPID, &order, ev, diag)
+				}
 			case isExecOp(ev.op) && ev.detail != "" && !in.facts[ev.pid].ok:
 				// Ownership could not be DECIDED, and an exec is the one
 				// report shape whose loss hides work: the image is listed
@@ -1813,6 +1817,8 @@ func recordUnprovenNetwork(byPID map[int]*ProcessInfo, order *[]int, rootPid int
 	// be worse: cilock keys its waiver on "inbound:<addr>:<port>", so a
 	// stranger's port preserved here could be waived by a rule the operator
 	// wrote for the build's own test listener. Coarse is the safe direction.
+	// A report carrying this run's tag keeps its endpoint on its own pid
+	// instead (recordTaggedUnprovenEndpoint), never here.
 	root.Network.Connections = append(root.Network.Connections, NetworkConnection{
 		Syscall:   call,
 		Family:    FamilyNotObservable,
@@ -1820,6 +1826,55 @@ func recordUnprovenNetwork(byPID map[int]*ProcessInfo, order *[]int, rootPid int
 		FD:        FDNotObservable,
 		Timestamp: ev.timestamp,
 	})
+}
+
+// recordTaggedUnprovenEndpoint keeps the endpoint of an unproven network
+// report that carries THIS run's tag (#13402,
+// docs/design/planned/darwin-tagged-unproven-network-endpoint.md). Under load
+// a short-lived child (`nc -U docker.sock`) is reaped before its facts are
+// polled, and recordUnprovenNetwork alone signs that a connect happened but
+// not where it went, so cilock's container-runtime rule cannot match it.
+//
+// The tag proves the operation happened inside this run's sandbox; it does
+// not prove which process or parent, so the endpoint is booked on the pid the
+// kernel named with ParentPID 0 ("unknown"), never on the root. It is
+// ADDITIVE: the caller has already booked the root's AF_UNOBSERVED connect,
+// the unproven counter and coverage gap, so no verdict moves toward hermetic.
+// A same-uid process that read our tag from argv can forge a clean-bodied
+// report; that can add an egress label it chose, never remove one.
+//
+// A bind books nothing, as in recordUnprovenNetwork. A detail still holding a
+// newline or carriage return after the tag split is a path that embedded a
+// fake tag line, and books no endpoint.
+func recordTaggedUnprovenEndpoint(byPID map[int]*ProcessInfo, order *[]int, ev *sandboxEvent, diag *DarwinTraceDiagnostics) {
+	if ev.op != opNetworkOutbound && ev.op != opNetworkInbound {
+		return
+	}
+	if strings.ContainsAny(ev.detail, "\n\r") {
+		return
+	}
+	p, ok := byPID[ev.pid]
+	if !ok {
+		p = &ProcessInfo{ProcessID: ev.pid, ParentPID: 0}
+		byPID[ev.pid] = p
+		*order = append(*order, ev.pid)
+	}
+	before := 0
+	if p.Network != nil {
+		before = len(p.Network.Connections)
+	}
+	recordDarwinNetwork(p, ev, diag)
+	if p.Network == nil {
+		return
+	}
+	// Marked per endpoint so it never reads as a kernel-attributed one: the
+	// tag proves the sandbox, not the process. A consumer that drops marked
+	// endpoints still sees the root's AF_UNOBSERVED connect, which is left
+	// UNMARKED on purpose: marking it would invite a filter that removes the
+	// one entry keeping this run non-hermetic.
+	for i := before; i < len(p.Network.Connections); i++ {
+		p.Network.Connections[i].Ownership = OwnershipUnprovenRunTag
+	}
 }
 
 // provenParent returns the kernel-read parent pid, but ONLY when that parent
