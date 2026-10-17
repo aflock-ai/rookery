@@ -151,6 +151,9 @@ export async function openTab(endpoint, buildDir, manifest, { width, scheme, scr
 	// A background tab has no focused window, and :focus-visible never matches.
 	await page('Emulation.setFocusEmulationEnabled', { enabled: true });
 	await page('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
+	// The site ignores the OS scheme (colorMode in docusaurus.config.js), so
+	// pick the theme the way the navbar toggle does: the stored choice.
+	await page('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('theme', ${JSON.stringify(scheme)}); } catch (e) {}` });
 	const evaluate = async (fn, ...args) => {
 		const r = await page('Runtime.evaluate', { expression: `(${fn})(...${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true });
 		if (r.exceptionDetails) throw new Error('in page: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));

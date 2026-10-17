@@ -304,6 +304,12 @@ const config = {
     /** @type {import('@docusaurus/preset-classic').ThemeConfig} */
     ({
       image: 'img/cilock-og.png',
+      // Dark for a first visit whatever the OS prefers; the navbar toggle's
+      // stored choice still wins. Held by scripts/color-mode.test.mjs.
+      colorMode: {
+        defaultMode: 'dark',
+        respectPrefersColorScheme: false,
+      },
       metadata: [
         {
           name: 'og:type',
