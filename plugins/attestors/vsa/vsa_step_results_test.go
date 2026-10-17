@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// The typed factory is the other registered reader of the VSA predicate type:
-// where a binary imports both, whichever registers last wins FactoryByType. A parent
-// policy reading a child VSA through it must see the stepResults extension too.
+// The typed factory decodes the same VSA shape as policyverify for a caller that
+// asks for it by name. A parent policy reading a child VSA through it must see the
+// stepResults extension too.
 func TestStepResultsSurviveTheTypedFactory(t *testing.T) {
 	in := []byte(`{"verifier":{"id":"v"},"timeVerified":"2026-09-28T18:57:40Z","policy":{"uri":"u","digest":{"sha256":"ab"}},
 		"inputAttestations":[],"verificationResult":"FAILED",

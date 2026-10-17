@@ -1,7 +1,7 @@
 -- cite: plugins/attestors/policyverify/policyverify.go:233-503 sha256:6682f70e0eaa39d578e66230186227c6865b2183a0b83b6b48040a7d6211f9b6
 -- cite: attestation/workflow/verify.go:333-374 sha256:1b564f1b0bc171a10413ba640db8972cb1c30cb8b2bde719e8d6fb12cb2418ce
 -- cite: plugins/attestors/vsa/vsa.go:38 sha256:ea4b5f26d671802f212f2452002bcb25afa9797036154c0f16af56a2abc26f6f
--- cite: plugins/attestors/vsa/vsa.go:111-123 sha256:7945715445a34d85a477d13ab7fd9f0380f93322dc1a8ca1a5c62feaf2bff81f
+-- cite: plugins/attestors/vsa/vsa.go:121-133 sha256:a2eb3e2dba50cd06617a6a7dfeba23ae9cd575f715bb008749c71eb5ae7f92dc
 /-
   CilockEvaluators.Vsa: Verification Summary Attestations.
 
@@ -10,8 +10,9 @@
   `workflow.Verify` (attestation/workflow/verify.go).
 
   Consumption: a downstream policy reads a VSA as an external attestation
-  (predicate https://slsa.dev/verification_summary/v1, typed factory
-  plugins/attestors/vsa/vsa.go). The typed factory decodes the
+  (predicate https://slsa.dev/verification_summary/v1, decoded by the
+  policyverify factory, which owns the type; plugins/attestors/vsa/vsa.go is
+  the same shape registered by name only). The typed factory decodes the
   predicate and checks nothing. Acceptance is the external-envelope gate of
   Gate.lean: signature, subject binding, functionary, the consumer's own Rego
   and AI policies. What a consumer learns about the upstream policy, result
@@ -29,7 +30,7 @@ inductive Result where
   | failed
   deriving DecidableEq, Repr
 
--- cite: plugins/attestors/vsa/vsa.go:71-81 sha256:2da9a13ceaa2eb9973cda9aca041b26eae028cebf31dacab44b9a0c273023beb
+-- cite: plugins/attestors/vsa/vsa.go:71-86 sha256:8f58e9f53744613ec81e012aedc704faf607f0dc0b76dd1ec9b19b16dca5cac2
 -- cite: plugins/attestors/policyverify/policyverify.go:198-211 sha256:5f642ecb06bd65592bd29d065808ababc86bcc05b9f3d9ab6e50743ee805144c
 /-- The predicate (attestation/slsa/verificationsummary.go; vsa.go) plus the
 statement subjects (policyverify.go). The stepResults extension a VSA may

@@ -20,9 +20,10 @@ The attestor embeds `slsa.VerificationSummary` and serializes per the SLSA VSA v
 - `verificationResult`: `"PASSED"` or `"FAILED"`, derived from the policy engine's `accepted` return value.
 - `verifiedLevels`: `["SLSA_BUILD_LEVEL_UNEVALUATED"]` on a pass, since a policy check assesses no SLSA level, and `["FAILED"]` on a failure.
 
-One field outside the SLSA predicate, written by `cilock verify`:
+Fields outside the SLSA predicate:
 
 - `stepResults[]`: one entry per policy step, sorted by step name: `step`, `passed[]` (collection references) and `rejected[]` (`reference`, `collection`, `reason`, plus `denies[]` with the Rego deny messages when the rejection was a policy denial). Read deny messages here.
+- `denyReasons[]`: per-collection rejection records (`reference`, `collection_name`, `message`). The Judge platform's verifier fills it; `cilock verify` leaves it empty and signs the same detail as `stepResults[]`.
 
 Subjects emitted by the attestor (via the `Subjecter` interface):
 

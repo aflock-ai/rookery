@@ -54,7 +54,7 @@ type Attestor struct {
 	*policysig.VerifyPolicySignatureOptions
 	slsa.VerificationSummary
 
-	DenyReasons []DenyReason `json:"denyReasons"`
+	DenyReasons []DenyReason `json:"denyReasons"` // set by the platform verifier (judge-api attachDenyReasons); cilock verify signs stepResults instead
 	// Steps is the stepResults extension of a VSA read back through this attestor (a parent
 	// policy's external). Without it the parent sees the verdict but not which checks decided it.
 	Steps              []slsa.VerificationStepResult `json:"stepResults,omitempty"`

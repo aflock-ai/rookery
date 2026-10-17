@@ -69,11 +69,16 @@ type ResourceDescriptor struct {
 // read the same field names regardless of which package produced the
 // value.
 type VerificationSummary struct {
-	Verifier           Verifier             `json:"verifier"`
-	TimeVerified       time.Time            `json:"timeVerified"`
+	Verifier     Verifier  `json:"verifier"`
+	TimeVerified time.Time `json:"timeVerified"`
+	// ResourceURI names the artifact verified; `cilock verify` always writes it.
+	ResourceURI        string               `json:"resourceUri,omitempty"`
 	Policy             ResourceDescriptor   `json:"policy"`
 	InputAttestations  []ResourceDescriptor `json:"inputAttestations"`
 	VerificationResult VerificationResult   `json:"verificationResult"`
+	// VerifiedLevels is the highest level verified per track; `cilock verify`
+	// always writes it.
+	VerifiedLevels []string `json:"verifiedLevels,omitempty"`
 	// StepResults is the stepResults extension `cilock verify` writes next to the
 	// v1 fields (slsa.VerificationStepResult). The in-toto parsing rules make it
 	// ignorable, so it is decoded when present and omitted when absent.
@@ -83,10 +88,15 @@ type VerificationSummary struct {
 // Compile-time interface assertion.
 var _ attestation.Attestor = (*Attestor)(nil)
 
+// init registers the VSA decoder by NAME only. The predicate type is owned by
+// policyverify, which decodes and re-encodes every field `cilock verify` signs
+// (attestation/slsa VerificationSummary plus stepResults), and the type
+// registry keeps one entry per type, so registering it here too would make
+// FactoryByType depend on init order.
 func init() {
-	attestation.RegisterAttestation(
+	attestation.RegisterAttestationWithTypes(
 		Name,
-		PredicateType,
+		nil,
 		RunType,
 		func() attestation.Attestor { return New() },
 	)
@@ -109,8 +119,8 @@ func (a *Attestor) Attest(_ *attestation.AttestationContext) error { return nil 
 func (a *Attestor) Schema() *jsonschema.Schema                     { return jsonschema.Reflect(&VerificationSummary{}) }
 
 // UnmarshalJSON decodes the bare VSA predicate into the embedded
-// VerificationSummary. Called by the external-attestation source path when
-// FactoryByType matches PredicateType.
+// VerificationSummary, for a caller that asks for this attestor by name
+// (FactoryByName). A lookup by PredicateType decodes through policyverify.
 func (a *Attestor) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &a.Predicate)
 }

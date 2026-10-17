@@ -24,22 +24,24 @@ Fields on `VerificationSummary`:
 - `timeVerified` — wall-clock timestamp the source VSA was produced.
 - `policy` — `ResourceDescriptor` (`uri`, `digest`) referencing the policy that was evaluated.
 - `inputAttestations[]` — `ResourceDescriptor` entries (`uri`, `digest`) for each attestation considered.
+- `resourceUri` — the artifact the source VSA verified.
 - `verificationResult` — `"PASSED"` or `"FAILED"` (the only two values defined in the package).
-- `stepResults[]`: the per-step extension that `cilock verify` writes (`step`, `passed[]`, `rejected[]`), decoded when present.
+- `verifiedLevels[]` — the highest level verified per track (`SLSA_BUILD_LEVEL_UNEVALUATED` for a passing policy verification, `FAILED` for a failing one).
+- `stepResults[]` — the per-step extension `cilock verify` writes next to the v1 fields: which collections passed and which were rejected, with the rego deny messages.
 
-The decoder has no `resourceUri` or `verifiedLevels` field, so those two SLSA VSA v1 fields, which `cilock verify` emits, are dropped on decode and a policy cannot read them through this attestor.
+`resourceUri`, `verifiedLevels` and `stepResults` are omitted when the source VSA does not carry them.
 
 `ResourceDescriptor` shape: `{ uri string, digest cryptoutil.DigestSet }`.
 
 ## When to use
 
-Build this attestor in when a downstream policy needs to read a VSA that was produced *outside* the current pipeline — for example, a deploy gate that ingests a release pipeline's signed VSA as an external attestation, then re-asserts policy on top of it. The factory is looked up via `FactoryByType` on the predicate URI and decodes the bare DSSE payload into the typed shape.
+Build this attestor in when a downstream policy needs to read a VSA that was produced *outside* the current pipeline — for example, a deploy gate that ingests a release pipeline's signed VSA as an external attestation, then re-asserts policy on top of it. The attestor registers by name only (`FactoryByName("vsa")`). A lookup by the predicate URI (`FactoryByType`) returns [`policyverify`](./policyverify.mdx), which owns the type and decodes the same fields, so a binary that builds in both gets the same decoder whatever the package init order.
 
 Contrast with [`policyverify`](./policyverify.mdx): `policyverify` runs inside `cilock verify` and *emits* a fresh VSA recording the outcome of that verify run. `vsa` does the inverse — it has a no-op `Attest()` and exists purely so a pre-signed VSA predicate can be unmarshalled and exposed to Rego under canonical SLSA field names.
 
 ## Flags
 
-None. The attestor has no flag surface; it is selected by predicate-type lookup, not by name on the CLI.
+None. The attestor has no flag surface.
 
 ## Output shape
 
@@ -54,7 +56,12 @@ None. The attestor has no flag surface; it is selected by predicate-type lookup,
   "inputAttestations": [
     { "uri": "...", "digest": { "sha256": "..." } }
   ],
-  "verificationResult": "PASSED"
+  "verificationResult": "PASSED",
+  "resourceUri": "...",
+  "verifiedLevels": ["SLSA_BUILD_LEVEL_UNEVALUATED"],
+  "stepResults": [
+    { "step": "build", "passed": ["..."], "rejected": [] }
+  ]
 }
 ```
 
@@ -62,8 +69,7 @@ None. The attestor has no flag surface; it is selected by predicate-type lookup,
 
 - **Verify-only.** `RunType` is `attestation.VerifyRunType`. The factory is not selectable inside `cilock run` and `Attest()` is a no-op — it never produces an attestation by itself.
 - **Decoder, not emitter.** To emit a VSA from a verify run, use [`policyverify`](./policyverify.mdx). The `vsa` package exists so external VSAs can flow into downstream policies as typed input.
-- **PredicateType is the only routing key.** Registration uses the SLSA VSA v1 URI; bare-predicate DSSEs with any other type will not be routed to this factory.
-- **It shares that URI with `policyverify`.** Both register `https://slsa.dev/verification_summary/v1`, and the type lookup keeps one entry per URI: the attestor registered last wins (`attestation/factory.go`, `RegisterAttestation`). The default binary has no `vsa`, so there the lookup always returns `policyverify`. In a builder binary that adds `vsa`, which decoder you get depends on package init order.
+- **Registered by name, not by type.** The SLSA VSA v1 URI belongs to `policyverify`; registering it twice would make `FactoryByType` depend on init order. Ask for this decoder with `FactoryByName("vsa")`.
 - **Field names match the SLSA spec, not the wrapper.** Custom `MarshalJSON`/`UnmarshalJSON` flatten the embedded `Predicate` field out of the JSON, so policies should reference `verifier`, `verificationResult`, etc. directly — not `predicate.verifier`.
 
 ## CLI example
