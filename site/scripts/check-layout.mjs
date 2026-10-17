@@ -5,6 +5,13 @@
 // name, or has a keyboard stop with no visible focus indicator. Run after
 // `npm run build`: `npm run check:layout [buildDir]`.
 //
+// The pages are every URL in the built sitemap.xml, so a page the site starts
+// serving is laid out the day it ships. This used to be a hand list of four
+// routes, and the privacy, free-tier and docs-index pages the sitemap also
+// names were never opened at a phone width (judge#11965). The four stay as a
+// floor: a sitemap that stops naming one of them fails rather than shrinking
+// the sweep.
+//
 // Keyboard focus (WCAG 2.4.7): the check presses Tab until focus leaves the
 // page, and every element focus lands on must be visible and must look
 // different from how it looked before anything was focused: an outline, or a
@@ -33,7 +40,7 @@ import { fileURLToPath } from 'node:url';
 
 const SITE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ORIGIN = 'https://cilock.test';
-const ROUTES = ['/', '/download/', '/from-witness/', '/search/'];
+const REQUIRED_ROUTES = ['/', '/download/', '/from-witness/', '/search/'];
 const WIDTHS = [320, 360, 390, 768];
 const SCHEMES = ['light', 'dark'];
 // 'hydrated' is the page after React mounts; 'server-rendered' blocks the JS
@@ -66,6 +73,12 @@ export function serve(buildDir, pathname, manifest) {
 		}
 	}
 	return null;
+}
+
+// sitemapRoutes is the path of every <loc> in the built sitemap, in its order.
+export function sitemapRoutes(buildDir) {
+	const xml = readFileSync(join(buildDir, 'sitemap.xml'), 'utf8');
+	return [...new Set([...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => new URL(m[1].trim()).pathname))];
 }
 
 function findChrome(env = process.env) {
@@ -297,13 +310,16 @@ async function main() {
 	const manifest = readFileSync(join(SITE, 'scripts/manifest.example.json'));
 	const endpoint = await browserEndpoint();
 	if (!endpoint) { console.error('check-layout: no Chrome found (set CHROME_BIN or CHROME_URL)'); return 2; }
-	console.log(`check-layout: ${buildDir} in ${endpoint.how}`);
+	const routes = sitemapRoutes(buildDir);
+	const unlisted = REQUIRED_ROUTES.filter((r) => !routes.includes(r));
+	if (unlisted.length) { console.error(`check-layout: sitemap.xml does not list ${unlisted.join(' ')}`); endpoint.stop(); return 1; }
+	console.log(`check-layout: ${routes.length} sitemap pages of ${buildDir} in ${endpoint.how}`);
 	let failures = 0;
 	try {
 		for (const mode of MODES) for (const scheme of SCHEMES) for (const width of WIDTHS) {
 			const tab = await openTab(endpoint, buildDir, manifest, { width, scheme, script: mode.script });
 			try {
-				for (const route of ROUTES) {
+				for (const route of routes) {
 					await tab.load(route);
 					const m = await tab.evaluate(measure);
 					const problems = [];
@@ -328,7 +344,7 @@ async function main() {
 			} finally { await tab.close(); }
 		}
 	} finally { endpoint.stop(); }
-	const total = MODES.length * SCHEMES.length * WIDTHS.length * ROUTES.length;
+	const total = MODES.length * SCHEMES.length * WIDTHS.length * routes.length;
 	console.log(failures ? `check-layout: ${failures} of ${total} page layouts failed` : `check-layout: all ${total} page layouts fit`);
 	return failures ? 1 : 0;
 }
