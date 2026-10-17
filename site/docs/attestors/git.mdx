@@ -30,11 +30,13 @@ The attestor opens the repo with `go-git` (using `DetectDotGit`, so it walks up 
 - **`treehash`** — SHA-1 of the root tree.
 - **`refs`** — every ref (branches, remote-tracking, tags) whose target equals HEAD.
 - **`branch`** — short ref name of HEAD (json key is `branch`, struct field `RefNameShort`).
-- **`remotes`** — configured remote URLs, with embedded user-info (tokens) stripped.
+- **`remotes`** — the URLs of the remote named `origin` when one exists, otherwise every remote's URLs in remote-name order. A credential embedded in a URL is redacted; a URL whose credential cannot be located safely is omitted.
+- **`remotesrefused`** — one `{reason, count}` entry per refusal reason when a remote URL was omitted. The reason is one of `ambiguous-authority`, `opaque-transport`, `path-bytes-not-redactable`. No byte of the refused URL is recorded.
 - **`tags`** — annotated tag objects pointing at HEAD: `name`, `taggername`, `taggeremail`, `when` (RFC3339), `pgpsignature`, `message`.
 - **`status`** — map of dirty files to `{staging, worktree}` codes: `unmodified`, `untracked`, `modified`, `added`, `deleted`, `renamed`, `copied`, `updated`.
 - **`gittool`** — `"go-git+git-bin"` when the `git` binary is on `PATH`, else `"go-git"`.
 - **`gitbinpath` / `gitbinhash`** — path and digest of the `git` binary (only when present). Hash uses the attestation context's configured hashes.
+- **`workdirprefix`** — the working directory relative to the worktree root, with forward slashes. `""` means the run was at the root.
 
 If HEAD cannot be resolved, the attestor fails closed — unless the repository is provably unborn (no refs and no objects: a brand-new repo with no commits), in which case it emits an empty predicate rather than failing the run.
 
@@ -60,7 +62,9 @@ This covers the everyday gitsign-compatible Git surface: signed commits, signed 
 
 ## Flags
 
-None. The attestor is configured entirely by the working directory; there are no cobra flag registrations.
+| Flag | Default | Description |
+|---|---|---|
+| `--attestor-git-allow-subdirectory` | `false` | Attest from a subdirectory of the worktree. Without it, a run whose working directory is below the worktree root fails, because the material attestor would cover only that subdirectory. The non-empty `workdirprefix` is still signed, and verifiers may refuse it. |
 
 ## Output shape
 
@@ -83,9 +87,11 @@ None. The attestor is configured entirely by the working directory; there are no
   "treehash": "1234...",
   "refs": ["refs/heads/main", "refs/remotes/origin/main"],
   "remotes": ["https://github.com/org/repo"],
+  "remotesrefused": [{"reason": "opaque-transport", "count": 1}],
   "tags": [{"name": "v1.2.3", "taggername": "...", "taggeremail": "...", "when": "2026-05-20T12:34:56Z", "pgpsignature": "...", "message": "..."}],
   "branch": "main",
-  "status": {"path/to/file": {"staging": "modified", "worktree": "unmodified"}}
+  "status": {"path/to/file": {"staging": "modified", "worktree": "unmodified"}},
+  "workdirprefix": ""
 }
 ```
 
@@ -97,7 +103,9 @@ Emitted subjects: `commithash:<sha1>`, `authoremail:<email>`, `committeremail:<e
 - **Status detection has two modes.** If the `git` binary is on `PATH`, status comes from `git status --porcelain`; otherwise it uses go-git's worktree status. The two implementations are not always byte-identical for edge cases (submodules, ignored files).
 - **Shallow clones / missing refs.** `refs` only contains refs the local repo knows about. CI checkouts that fetch a single SHA may produce an empty `branch` and minimal `refs`. Tags must be fetched explicitly (`fetch-tags`) to appear in `tags`.
 - **Submodules** are not traversed — only the outer repo's HEAD is recorded.
-- **Remote URL scrubbing.** URLs are parsed and `User` is cleared before recording, so `https://x-access-token:TOKEN@github.com/...` becomes `https://github.com/...`. If parsing fails the raw URL is recorded — review remotes if you've put credentials in non-URL syntax.
+- **Remote URL scrubbing.** A URL with an embedded credential is recorded in redacted form. A URL whose authority cannot be established (for example git's `transport::address` helper syntax) is not recorded at all: it is counted in `remotesrefused`, a warning is logged, and no `remote:` subject is emitted for it.
+- **Only `origin` is anchored.** When a remote named `origin` exists, the other remotes are not recorded, even when `origin` itself is refused.
+- **Run from the worktree root.** A run from a subdirectory fails unless you pass `--attestor-git-allow-subdirectory`.
 - **Dirty trees still attest.** A non-empty `status` map does not fail the attestor; downstream policy must reject dirty builds explicitly if that is the requirement.
 - **Signing and attesting are distinct.** The Git signature authenticates the proposed commit or tag. The `git` attestor records repository state inside signed in-toto evidence. Pushgate policy can require both without treating either as a substitute for the other.
 

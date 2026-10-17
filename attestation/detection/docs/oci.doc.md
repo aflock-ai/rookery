@@ -21,8 +21,9 @@ The attestor finds a `.tar` product, reads its `manifest.json`, and computes dig
 - `imageid` — `DigestSet` over the bytes of the config blob (matches Docker's image ID).
 - `manifestraw` — raw bytes of `manifest.json` as read from the tar.
 - `manifestdigest` — `DigestSet` over `manifestraw`.
+- `registrydigests` — present only when the run pushed: one `{reference, digest}` entry per registry-assigned manifest digest reported in the output of a successful `docker push`, `docker image push`, `crane push` or `crane copy`/`cp` wrapped by this run. The digest is taken verbatim from that output, not recomputed. A push-only run with no tar product attests these alone.
 
-`Subjects()` exposes: `manifestdigest:<sha256>`, `tardigest:<sha256>`, `imageid:<sha256>`, one `imagetag:<tag>` per repo tag (digest is the SHA256 of the tag string), and `layerdiffidNN:<sha256>` for each layer (zero-padded index).
+`Subjects()` exposes: `manifestdigest:<sha256>`, `tardigest:<sha256>`, `imageid:<sha256>`, one `imagetag:<tag>` per repo tag (digest is the SHA256 of the tag string), `layerdiffidNN:<sha256>` for each layer (zero-padded index), and one `registrydigest:<reference>@sha256:<digest>` per registry digest.
 
 ## When to use
 
@@ -51,17 +52,20 @@ None. The attestor takes no configuration.
   ],
   "imageid": { "sha256": "..." },
   "manifestraw": "<base64-encoded manifest.json bytes>",
-  "manifestdigest": { "sha256": "..." }
+  "manifestdigest": { "sha256": "..." },
+  "registrydigests": [
+    { "reference": "registry.example.com/app:1.2.3", "digest": { "sha256": "..." } }
+  ]
 }
 ```
 
 ## Gotchas
 
 - **Tarball detection is MIME-based.** The candidate selector iterates `ctx.Products()` and picks the first product whose `MimeType == "application/x-tar"`. Filename and extension are ignored. If a product is not classified as `application/x-tar` upstream (e.g. it was gzipped to `image.tar.gz` and detected as `application/gzip`), it will be skipped.
-- **Integrity re-check.** The on-disk file is re-hashed and compared against the recorded product digest; mismatches are logged and skipped, not surfaced as errors. If no tar survives the check, attestation fails with `no tar file found`.
+- **Integrity re-check.** The on-disk file is re-hashed and compared against the recorded product digest. A mismatch skips that candidate; if no tar survives, attestation fails with `integrity error for candidate <path>: product digest does not match`. Only when there was no tar product at all does it fail with `no tar file found` (or, when the run pushed, succeed with `registrydigests` alone).
 - **`docker save` layout assumed.** The parser looks for a top-level `manifest.json` and treats it as the legacy Docker tar layout (a JSON array of `{Config, RepoTags, Layers}` entries with tar-relative paths). It does not parse the OCI image-layout `index.json` / `oci-layout` form. `docker save` writes both `manifest.json` and OCI-style blobs since recent Docker versions, so output from `docker save` and `nerdctl save` works; pure `oci-layout` archives (no top-level `manifest.json`) do not.
 - **Only the first manifest entry is used.** `ImageID`, `LayerDiffIDs`, and `ImageTags` are taken from `Manifest[0]`. Multi-image tarballs (saving more than one image into one archive) record only the first image's derived fields, though all manifest entries are preserved in `manifest`.
-- **Entry-size cap of 256 MB.** `manifest.json`, the config blob, and each layer must each be under 256 MiB on-disk; gzipped layers must also decompress to under 256 MiB. Larger entries fail attestation.
+- **Size caps.** `manifest.json` and the config blob must each be under 256 MiB. Each layer may decompress to at most 8 GiB, all layers of one image together to at most 24 GiB, and a manifest may name at most 512 layers. Larger inputs fail attestation.
 
 ## CLI example
 

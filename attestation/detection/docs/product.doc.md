@@ -62,6 +62,8 @@ The CLI attaches it by default. Its `always_on` detector declares the output con
 |---|---|---|
 | `--attestor-product-include-glob` | `*` | Files matching this `gobwas/glob` pattern are included as leaves in the Merkle tree. |
 | `--attestor-product-exclude-glob` | `""` | Files matching this pattern are skipped; evaluated before include. |
+| `--attestor-product-max-products` | `10000` | Maximum number of files recorded as products. A run that exceeds it fails and names the directories responsible, rather than producing an attestation too large for the evidence store to read. `0` disables the check. |
+| `--attestor-product-require-exists-at-exit` | `true` | A file the build wrote must still exist at attestation time to be recorded; files written then removed are dropped as scratch. Set `false` to keep them as witness-only entries (path with no digest). |
 
 Both globs match against the forward-slash-normalized relative path inside the working directory. On Windows, write patterns with `/` even when the on-disk separator is `\`.
 

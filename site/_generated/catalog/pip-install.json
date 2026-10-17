@@ -94,7 +94,7 @@
     {
       "slug": "see-also",
       "title": "See also",
-      "markdown": "## See also\n- [Catalog row](../reference/attestor-catalog)\n- [`lockfiles`](./lockfiles), [`sbom`](./sbom)\n- Upstream: [witness/pip-install.md](https://github.com/in-toto/witness/blob/main/docs/attestors/pip-install.md)"
+      "markdown": "## See also\n- [Catalog row](../reference/attestor-catalog)\n- [`lockfiles`](./lockfiles), [`sbom`](./sbom)"
     }
   ],
   "hasDoc": true

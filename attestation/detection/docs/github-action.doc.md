@@ -22,6 +22,9 @@ Top-level fields:
 - `actiondir` — resolved local path of the action on disk.
 - `refpinned` — true if `actionref` was pinned to a commit SHA.
 - `docker` — nested `DockerContainerConfig` (populated only for docker actions): `image`, `network`, `workspace`, `entrypoint`, `envcount`, `args`.
+- `actionyamldigest` — digest of the resolved `action.yml`, the file that decided what ran. (v0.2)
+- `steps` — the composite `run:` steps in execution order, each with `index`, `name`, `action`, `shell`, `workingDirectory`, `digest` (of the exact bytes handed to the interpreter), `script` (only under content capture), `exitCode` and `skipped`. (v0.2)
+- `childEnv` — whether the action ran with the CI OIDC credentials withheld (`ciOidcCredentials: "scrubbed"`, the default) or `"inherited"`, plus the `scrubbed` variable names (never values).
 - `runid` — from `GITHUB_RUN_ID`.
 - `workflowname` — from `GITHUB_WORKFLOW`.
 - `jobname` — from `GITHUB_JOB`.
@@ -64,7 +67,7 @@ None. The attestor is configured by the in-process action runner via functional 
 
 ## Gotchas
 
-- The predicate is `aflock.ai/attestations/github-action/v0.1` — a cilock-native type, not an upstream in-toto or witness predicate.
+- The predicate type is `https://aflock.ai/attestations/github-action/v0.2` when `actionyamldigest` or `steps` is populated, and `https://aflock.ai/attestations/github-action/v0.1` otherwise, so `cilock run --attestations github-action` (which records neither) still emits v0.1. Both are cilock-native types, not upstream in-toto or witness predicates.
 - `Attest()` runs the `ExecuteFunc` (if set) between material and product attestors, so file-system side effects of the action are visible to `product`. If execution fails, `exitcode` is still recorded and the error is returned.
 - Only `actionref` becomes a subject; if it's empty, the attestation has no subjects.
 - The three `GITHUB_*` env vars are only read at `Attest()` time. Outside Actions they will simply be empty strings.
@@ -81,7 +84,7 @@ cilock run --step github-validation \
   -- echo "real GH Actions run" 
 ```
 
-Validated alongside `github` in the same workflow run. Captures real `GITHUB_RUN_ID`, `GITHUB_WORKFLOW`, `GITHUB_REPOSITORY`, `RUNNER_OS`, etc. See the full real-data example at [https://github.com/aflock-ai/attestor-compliance-examples/tree/main/20-github-action](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/20-github-action).
+Validated alongside `github` in the same workflow run. This attestor records `GITHUB_RUN_ID`, `GITHUB_WORKFLOW` and `GITHUB_JOB`; repository, runner and OIDC context come from `github`. See the full real-data example at [https://github.com/aflock-ai/attestor-compliance-examples/tree/main/20-github-action](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/20-github-action).
 
 ## See also
 

@@ -53,7 +53,7 @@
     {
       "slug": "when-to-use",
       "title": "When to use",
-      "markdown": "## When to use\n\nUse this attestor on any Jenkins-driven CI job where you want the resulting attestation to record which pipeline, job, build number, and agent node produced an artifact. Jenkins does not ship a native OIDC identity for build jobs, so this attestor only records self-reported environment variables — pair it with [`jwt`](./jwt) when a Jenkins plugin (for example, the OIDC Provider plugin) issues a verifiable token that can stand in as the functionary identity."
+      "markdown": "## When to use\n\nUse this attestor on any Jenkins-driven CI job where you want the resulting attestation to record which pipeline, job, build number, and agent node produced an artifact. Jenkins does not ship a native OIDC identity for build jobs, so this attestor only records self-reported environment variables. The [`jwt`](./jwt) attestor cannot fill that gap today: it takes its token only from an embedding attestor, and `-a jwt` on its own fails, so a token issued by a Jenkins OIDC plugin cannot be recorded."
     },
     {
       "slug": "flags",
@@ -78,7 +78,7 @@
     {
       "slug": "see-also",
       "title": "See also",
-      "markdown": "## See also\n\n- [Catalog row](../reference/attestor-catalog)\n- [`jwt`](./jwt) for OIDC via Jenkins plugins\n- Upstream: [witness/jenkins.md](https://github.com/in-toto/witness/blob/main/docs/attestors/jenkins.md)"
+      "markdown": "## See also\n\n- [Catalog row](../reference/attestor-catalog)\n- [`jwt`](./jwt), the token verifier the `github`, `gitlab` and `gcp-iit` attestors embed\n- Upstream: [witness/jenkins.md](https://github.com/in-toto/witness/blob/main/docs/attestors/jenkins.md)"
     }
   ],
   "hasDoc": true

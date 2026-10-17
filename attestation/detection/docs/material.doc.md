@@ -60,7 +60,7 @@ It always fires. Its output is the canonical "what existed on disk when the step
 
 ## Flags
 
-The `material` attestor itself registers no flags. Its behavior is controlled by the global `run` flags it reads from `AttestationContext`:
+The `material` attestor registers one flag of its own, `--attestor-material-bind`. The rest of its behavior is controlled by the global `run` flags it reads from `AttestationContext`:
 
 | Flag | Effect on `material` |
 |---|---|

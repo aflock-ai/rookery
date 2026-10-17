@@ -53,7 +53,7 @@
     {
       "slug": "validated-invocation",
       "title": "Validated invocation",
-      "markdown": "## Validated invocation\n\nThe attestor takes no tool invocation. It runs at `prematerial` time against the working directory:\n\n```bash\ncilock run --step build --attestor instruction-file -o build.json -- make build\n```"
+      "markdown": "## Validated invocation\n\nThe attestor takes no tool invocation. It runs at `prematerial` time against the working directory:\n\n```bash\ncilock run --step build -a instruction-file -o build.json -- make build\n```"
     },
     {
       "slug": "what-gets-captured",

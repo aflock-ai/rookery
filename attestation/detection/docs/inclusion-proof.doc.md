@@ -109,19 +109,30 @@ The correct wiring uses `Policy.externalAttestations` + `Step.externalFrom`:
 ```json
 {
   "externalAttestations": {
-    "binaryInclusionProof": { "type": "https://aflock.ai/attestations/inclusion-proof/v0.1" }
+    "binaryInclusionProof": {
+      "name": "binaryInclusionProof",
+      "predicateType": "https://aflock.ai/attestations/inclusion-proof/v0.1",
+      "functionaries": [ /* ... */ ],
+      "required": true
+    }
   },
   "steps": {
     "release": {
+      "name": "release",
+      "functionaries": [ /* ... */ ],
+      "attestationsFrom": ["build"],
       "externalFrom": ["binaryInclusionProof"],
-      "attestations": [ /* ... */ ],
-      "regopolicies": [ /* ... */ ]
+      "attestations": [
+        { "type": "...", "regopolicies": [ /* ... */ ] }
+      ]
     }
   }
 }
 ```
 
-That lifts the inclusion-proof predicate into the Rego module's `input.external.binaryInclusionProof`, where the release-gate rule can compare `treeRoot` against `input.steps.build["https://aflock.ai/attestations/product/v0.3"].merkleRoot` to verify the proof is bound to the artifact the build produced.
+An external attestation is described by `name`, `predicateType`, `functionaries` and `required` (default `true`), with optional `regopolicies` and `aipolicies` evaluated against the bare predicate. Rego policies sit on each entry of the step's `attestations[]`; a step has no `regopolicies` of its own. Under the v0.2 policy type an unknown member, such as `type` inside an external attestation, is a decode error; under v0.1 it is silently dropped, which leaves `predicateType` empty.
+
+That lifts the inclusion-proof predicate into the Rego module's `input.external.binaryInclusionProof`, where the release-gate rule can compare `treeRoot` against the `merkleRoot` of the build's `https://aflock.ai/attestations/product/v0.3` attestation in `input.steps.build.collections[_].attestations` to verify the proof is bound to the artifact the build produced.
 
 See [`multi-step-attestationsFrom`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/multi-step-attestationsFrom) for a worked policy that uses this pattern end-to-end.
 

@@ -31,10 +31,10 @@ The top-level attestation has exactly two fields:
 | BuildID | `build_id` | `CODEBUILD_BUILD_ID` (required) |
 | BuildARN | `build_arn` | `CODEBUILD_BUILD_ARN` |
 | BuildNumber | `build_number` | `CODEBUILD_BUILD_NUMBER` |
-| ProjectName | `project_name` | `CODEBUILD_PROJECT_NAME` |
+| ProjectName | `project_name` | `CODEBUILD_PROJECT_NAME`, else the `project/<name>` tail of `CODEBUILD_PROJECT_ARN` |
 | Initiator | `initiator` | `CODEBUILD_INITIATOR` |
 | SourceVersion | `source_version` | `CODEBUILD_RESOLVED_SOURCE_VERSION` |
-| SourceRepo | `source_repo` | `CODEBUILD_SOURCE_REPO_URL` |
+| SourceRepo | `source_repo` | `CODEBUILD_SOURCE_REPO_URL`, with any credential in the URL replaced by `******` |
 | BatchBuildID | `batch_build_id` | `CODEBUILD_BATCH_BUILD_IDENTIFIER` |
 | WebhookEvent | `webhook_event` | `CODEBUILD_WEBHOOK_EVENT` |
 | WebhookHeadRef | `webhook_head_ref` | `CODEBUILD_WEBHOOK_HEAD_REF` |
@@ -79,7 +79,7 @@ None.
 
 ## CLI example
 
-The attestor reads CodeBuild environment variables exposed to every build (`CODEBUILD_BUILD_ID`, `CODEBUILD_BUILD_ARN`, `CODEBUILD_PUBLIC_BUILD_URL`, `CODEBUILD_SOURCE_REPO_URL`, `CODEBUILD_SOURCE_VERSION`, `CODEBUILD_RESOLVED_SOURCE_VERSION`).
+The attestor reads the CodeBuild environment variables in the table above (`CODEBUILD_BUILD_ID`, `CODEBUILD_BUILD_ARN`, `CODEBUILD_PROJECT_ARN`, `CODEBUILD_SOURCE_REPO_URL`, `CODEBUILD_RESOLVED_SOURCE_VERSION` and the rest). It does not read `CODEBUILD_PUBLIC_BUILD_URL` or `CODEBUILD_SOURCE_VERSION`.
 
 ```bash
 # Inside a CodeBuild buildspec.yml phase:

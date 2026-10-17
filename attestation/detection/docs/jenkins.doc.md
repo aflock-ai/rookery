@@ -28,7 +28,7 @@ Two subjects are recorded as SHA-256 digests of the literal URL strings: `` `pip
 
 ## When to use
 
-Use this attestor on any Jenkins-driven CI job where you want the resulting attestation to record which pipeline, job, build number, and agent node produced an artifact. Jenkins does not ship a native OIDC identity for build jobs, so this attestor only records self-reported environment variables — pair it with [`jwt`](./jwt) when a Jenkins plugin (for example, the OIDC Provider plugin) issues a verifiable token that can stand in as the functionary identity.
+Use this attestor on any Jenkins-driven CI job where you want the resulting attestation to record which pipeline, job, build number, and agent node produced an artifact. Jenkins does not ship a native OIDC identity for build jobs, so this attestor only records self-reported environment variables. The [`jwt`](./jwt) attestor cannot fill that gap today: it takes its token only from an embedding attestor, and `-a jwt` on its own fails, so a token issued by a Jenkins OIDC plugin cannot be recorded.
 
 ## Flags
 
@@ -77,5 +77,5 @@ Validated by setting the canonical Jenkins env vars in shell. The attestor reads
 ## See also
 
 - [Catalog row](../reference/attestor-catalog)
-- [`jwt`](./jwt) for OIDC via Jenkins plugins
+- [`jwt`](./jwt), the token verifier the `github`, `gitlab` and `gcp-iit` attestors embed
 - Upstream: [witness/jenkins.md](https://github.com/in-toto/witness/blob/main/docs/attestors/jenkins.md)

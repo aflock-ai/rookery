@@ -22,28 +22,40 @@ For a comparative overview (predicate type, lifecycle phase, which ones ship by 
 | `postproduct` | After products are recorded | `sbom`, `sarif`, `secretscan`, `slsa`, `vex`, `oci` |
 | `verify` | Only inside `cilock verify` | `policyverify` |
 
-The `material → execute → product` core fires on every `cilock run`; everything else is opt-in via `--attestations`.
+The `material → execute → product` core fires on every `cilock run`. Everything else comes from the default set, from auto-detection, or from `--attestations`.
 
 ## Always run
 
-Three attestors always fire and cannot be disabled. They're the spine of the in-toto link statement CI/lock emits:
+Three attestors fire on every `cilock run` that wraps a command. They're the spine of the in-toto link statement CI/lock emits:
 
 - **[material](./material.mdx)** — digests of the working directory before the command
 - **[command-run](./command-run.mdx)** — the wrapped command, exit code, optional ptrace
 - **[product](./product.mdx)** — digests of files changed or created after the command
 
+`--no-default-attestor material` or `--no-default-attestor product` drops one of the two snapshot attestors. Dropping both is refused, because the collection would carry no material or product evidence.
+
 ## Default-on
 
-When `--attestations` is not specified, CI/lock additionally enables:
+When `--attestations` (`-a`) is not specified, CI/lock additionally enables:
 
-- **[environment](./environment.mdx)** — OS, kernel, environment variables (sensitive ones filtered)
+- **[environment](./environment.mdx)** — OS, hostname, username, environment variables (sensitive ones masked)
 - **[git](./git.mdx)** — commit, branch, dirty status, parents, refs, remotes
+- **platform**: binds the run to your logged-in TestifySec platform tenant. It is dropped from the default set when there is no platform session (`--offline`, or not logged in) and when the binary does not include it. It has no page in this section yet.
 
-To override, pass `--attestations "<comma-separated names>"`.
+To override, pass `--attestations "<comma-separated names>"`. An explicit list is used exactly as given: the defaults above are replaced, not extended.
+
+## Auto-detection
+
+When you do not pass `-a`, `cilock run` also inspects the wrapped command, its environment and the working directory, and attaches every attestor whose detection rule matches. The rules live in each attestor's `detector.yaml` (`argv_prefix`, `file_exists`, `env_set`): a `.git/HEAD` attaches `git`, a `go build` or `go.mod` attaches `go-build`, and a scanner attestor attaches only when that scanner is the wrapped command.
+
+- Pass `-a` and detection is off: your list is the exact set.
+- `--workload auto` forces detection even alongside `-a`; `--workload manual` turns it off.
+- `cilock run --validate-only ...` prints the planned attestor set without running the command.
+- An attestor that auto-detection attached and that then fails does not fail the run. Name it with `-a` to make a failure fatal.
 
 ## Default vs. builder opt-in
 
-Every attestor below ships in the default `cilock` binary unless its page says "**builder opt-in only**" — those exist in rookery but aren't blank-imported in the default. To add one, [build a custom CI/lock](../getting-started/installation.md#build-from-source).
+Every attestor below ships in the default `cilock` binary unless its page says "**builder opt-in only**" — those exist in rookery but aren't blank-imported in the default. To add one, [build a custom CI/lock](../guides/build-a-custom-cilock.md).
 
 ## Naming gotcha
 

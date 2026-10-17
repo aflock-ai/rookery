@@ -17,7 +17,7 @@ Captures the GCP Instance Identity Token (a signed JWT from the GCE metadata ser
 
 ## What it captures
 
-The full verified [`jwt`](./jwt.mdx) attestor (token, header, claims, JWKS URL) plus the following GCE claims extracted from the `google` claim of the IIT:
+The verified [`jwt`](./jwt.mdx) attestor's predicate (`claims`, and `verifiedBy` with the JWKS URL and the key that verified the token; the raw token is not recorded) plus the following GCE claims extracted from the `google` claim of the IIT:
 
 - `project_id` — GCP project (string)
 - `project_number` — numeric project ID (string)
@@ -43,6 +43,7 @@ None. Configuration is via environment variable:
 | Env var | Default | What it does |
 |---|---|---|
 | `WITNESS_GCP_JWKS_URL` | `https://www.googleapis.com/oauth2/v3/certs` | Override the JWKS endpoint used to verify the IIT signature. |
+| `GCE_METADATA_HOST` | `metadata.google.internal` | Override the metadata-server host (`host[:port]`, or a URL whose host is used), as the Google Cloud SDK does. |
 
 The identity token is always fetched with audience `witness-node-attestor` against the `default` service account.
 
@@ -50,7 +51,7 @@ The identity token is always fetched with audience `witness-node-attestor` again
 
 ```json
 {
-  "jwt": { "token": "...", "claims": { ... }, "jwksUrl": "https://www.googleapis.com/oauth2/v3/certs" },
+  "jwt": { "claims": { ... }, "verifiedBy": { "jwksUrl": "https://www.googleapis.com/oauth2/v3/certs", "jwk": { ... } } },
   "project_id": "my-project",
   "project_number": "123456789012",
   "zone": "projects/123/zones/us-central1-a",

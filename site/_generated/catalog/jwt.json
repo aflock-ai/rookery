@@ -36,12 +36,12 @@
     {
       "slug": "when-to-use",
       "title": "When to use",
-      "markdown": "## When to use\n\nUse `jwt` directly when capturing an OIDC ID token from a CI platform that does not yet have a dedicated rookery attestor (the dedicated ones — GitHub Actions, GitLab CI, GCP — embed this attestor for you). It is a generic \"I held this signed token and verified it against this JWKS\" attestation."
+      "markdown": "## When to use\n\nThrough the dedicated attestors that embed it: GitHub Actions (`github`), GitLab CI (`gitlab`) and GCP (`gcp-iit`). `-a jwt` on its own always fails with `invalid token: \"\"`, because no CLI flag or environment variable supplies the token; only an embedding attestor can set it. It is a generic \"I held this signed token and verified it against this JWKS\" attestation."
     },
     {
       "slug": "flags",
       "title": "Flags",
-      "markdown": "## Flags\n\nNone. The attestor is configured programmatically through functional options (`WithToken`, `WithJWKSUrl`) by its embedders; it does not register CLI flags."
+      "markdown": "## Flags\n\nNone. The attestor is configured programmatically through functional options (`WithToken`, `WithJWKSUrl`) by its embedders; it does not register CLI flags, so there is no way to hand it a token from the command line."
     },
     {
       "slug": "output-shape",

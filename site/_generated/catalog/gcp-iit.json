@@ -48,7 +48,7 @@
     {
       "slug": "what-it-captures",
       "title": "What it captures",
-      "markdown": "## What it captures\n\nThe full verified [`jwt`](./jwt) attestor (token, header, claims, JWKS URL) plus the following GCE claims extracted from the `google` claim of the IIT:\n\n- `project_id` — GCP project (string)\n- `project_number` — numeric project ID (string)\n- `zone` — GCE zone\n- `instance_id` — GCE instance ID\n- `instance_hostname` — `instance_name` from the IIT\n- `instance_creation_timestamp`\n- `instance_confidentiality`\n- `licence_id` — list of GCE license IDs\n\nWhen the token has no `google` claim (Workload Identity on GKE), the attestor instead reads the GCE metadata server directly and fills in `cluster_name`, `cluster_uid`, `cluster_location`, plus instance/project fields parsed from the JWT `email` claim.\n\nSubjects emitted: `instanceid:`, `instancename:`, `projectid:`, `projectnumber:`, `clusteruid:`."
+      "markdown": "## What it captures\n\nThe verified [`jwt`](./jwt) attestor's predicate (`claims`, and `verifiedBy` with the JWKS URL and the key that verified the token; the raw token is not recorded) plus the following GCE claims extracted from the `google` claim of the IIT:\n\n- `project_id` — GCP project (string)\n- `project_number` — numeric project ID (string)\n- `zone` — GCE zone\n- `instance_id` — GCE instance ID\n- `instance_hostname` — `instance_name` from the IIT\n- `instance_creation_timestamp`\n- `instance_confidentiality`\n- `licence_id` — list of GCE license IDs\n\nWhen the token has no `google` claim (Workload Identity on GKE), the attestor instead reads the GCE metadata server directly and fills in `cluster_name`, `cluster_uid`, `cluster_location`, plus instance/project fields parsed from the JWT `email` claim.\n\nSubjects emitted: `instanceid:`, `instancename:`, `projectid:`, `projectnumber:`, `clusteruid:`."
     },
     {
       "slug": "when-to-use",
@@ -58,12 +58,12 @@
     {
       "slug": "flags",
       "title": "Flags",
-      "markdown": "## Flags\n\nNone. Configuration is via environment variable:\n\n| Env var | Default | What it does |\n|---|---|---|\n| `WITNESS_GCP_JWKS_URL` | `https://www.googleapis.com/oauth2/v3/certs` | Override the JWKS endpoint used to verify the IIT signature. |\n\nThe identity token is always fetched with audience `witness-node-attestor` against the `default` service account."
+      "markdown": "## Flags\n\nNone. Configuration is via environment variable:\n\n| Env var | Default | What it does |\n|---|---|---|\n| `WITNESS_GCP_JWKS_URL` | `https://www.googleapis.com/oauth2/v3/certs` | Override the JWKS endpoint used to verify the IIT signature. |\n| `GCE_METADATA_HOST` | `metadata.google.internal` | Override the metadata-server host (`host[:port]`, or a URL whose host is used), as the Google Cloud SDK does. |\n\nThe identity token is always fetched with audience `witness-node-attestor` against the `default` service account."
     },
     {
       "slug": "output-shape",
       "title": "Output shape",
-      "markdown": "## Output shape\n\n```json\n{\n  \"jwt\": { \"token\": \"...\", \"claims\": { ... }, \"jwksUrl\": \"https://www.googleapis.com/oauth2/v3/certs\" },\n  \"project_id\": \"my-project\",\n  \"project_number\": \"123456789012\",\n  \"zone\": \"projects/123/zones/us-central1-a\",\n  \"instance_id\": \"8675309\",\n  \"instance_hostname\": \"build-runner-01\",\n  \"instance_creation_timestamp\": \"1700000000\",\n  \"instance_confidentiality\": \"0\",\n  \"licence_id\": [\"1234\"],\n  \"cluster_name\": \"\",\n  \"cluster_uid\": \"\",\n  \"cluster_location\": \"\"\n}\n```"
+      "markdown": "## Output shape\n\n```json\n{\n  \"jwt\": { \"claims\": { ... }, \"verifiedBy\": { \"jwksUrl\": \"https://www.googleapis.com/oauth2/v3/certs\", \"jwk\": { ... } } },\n  \"project_id\": \"my-project\",\n  \"project_number\": \"123456789012\",\n  \"zone\": \"projects/123/zones/us-central1-a\",\n  \"instance_id\": \"8675309\",\n  \"instance_hostname\": \"build-runner-01\",\n  \"instance_creation_timestamp\": \"1700000000\",\n  \"instance_confidentiality\": \"0\",\n  \"licence_id\": [\"1234\"],\n  \"cluster_name\": \"\",\n  \"cluster_uid\": \"\",\n  \"cluster_location\": \"\"\n}\n```"
     },
     {
       "slug": "gotchas",

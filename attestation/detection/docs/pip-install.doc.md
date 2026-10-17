@@ -93,4 +93,3 @@ Validated against real PyPI: 10 packages, 9 had valid PEP 740 attestations from 
 ## See also
 - [Catalog row](../reference/attestor-catalog)
 - [`lockfiles`](./lockfiles), [`sbom`](./sbom)
-- Upstream: [witness/pip-install.md](https://github.com/in-toto/witness/blob/main/docs/attestors/pip-install.md)

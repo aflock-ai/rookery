@@ -11,7 +11,7 @@ Captures the SHA-256 digest of every recognized agent instruction file in the wo
 The attestor takes no tool invocation. It runs at `prematerial` time against the working directory:
 
 ```bash
-cilock run --step build --attestor instruction-file -o build.json -- make build
+cilock run --step build -a instruction-file -o build.json -- make build
 ```
 
 ## What gets captured
