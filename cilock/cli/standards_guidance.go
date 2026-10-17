@@ -16,6 +16,7 @@ package cli
 
 import (
 	"context"
+	"crypto/x509"
 	"os"
 	"sort"
 	"strings"
@@ -243,7 +244,9 @@ func signedCollectionFacts(results []workflow.RunResult) []envelopeFacts {
 // functionary's key, and the collection's attestation types. It returns the
 // observation supporting the highest SLSA ceiling and the one supporting the
 // highest ALPS ceiling, which may come from different collections or signers.
-func verifyObservations(results map[string]policy.StepResult) (slsa, alps standards.Observations, ok bool) {
+// anchor is the pinned platform root (platformAnchorRoots); nil means no
+// anchor, and then no signature counts as platform issued.
+func verifyObservations(results map[string]policy.StepResult, anchor []*x509.Certificate) (slsa, alps standards.Observations, ok bool) {
 	var cands []standards.Observations
 	steps := make([]string, 0, len(results))
 	for step := range results {
@@ -252,7 +255,7 @@ func verifyObservations(results map[string]policy.StepResult) (slsa, alps standa
 	sort.Strings(steps) // deterministic choice among equal ceilings
 	for _, step := range steps {
 		for _, pc := range results[step].Passed {
-			cands = append(cands, passedCollectionObservations(pc)...)
+			cands = append(cands, passedCollectionObservations(pc, anchor)...)
 		}
 	}
 	if len(cands) == 0 {
@@ -265,8 +268,10 @@ func verifyObservations(results map[string]policy.StepResult) (slsa, alps standa
 // passedCollectionObservations is one observation per verified functionary:
 // its own principal and leaf, timestamped only when a verified timestamp
 // covers that functionary's key. A collection with no functionary to name is
-// a key-signed observation with no timestamp attributed to it.
-func passedCollectionObservations(pc policy.PassedCollection) []standards.Observations {
+// a key-signed observation with no timestamp attributed to it. A leaf counts
+// as platform issued only when THAT leaf chains to the anchor; another
+// signer's chain, the policy's root ids and the run summary never lend it.
+func passedCollectionObservations(pc policy.PassedCollection, anchor []*x509.Certificate) []standards.Observations {
 	base := standards.Observations{Signed: true, Principal: standards.PrincipalKey}
 	if coll, err := pc.HydratedCollection(); err == nil {
 		for _, a := range coll.Attestations {
@@ -287,6 +292,7 @@ func passedCollectionObservations(pc policy.PassedCollection) []standards.Observ
 			o.HostedRunner = standards.IsProviderHostedRunner(leaf.RunnerEnvironment)
 			o.TrustedBuilder = leaf.IsTrustedBuilder()
 			o.CIPlatform = leaf.CI
+			o.ChainsToPlatformAnchor = chainsToAnchor(x, anchor)
 		}
 		o.CI = o.CIPlatform != "" || o.Principal == standards.PrincipalWorkflow
 		out = append(out, o)
@@ -297,12 +303,39 @@ func passedCollectionObservations(pc policy.PassedCollection) []standards.Observ
 	return out
 }
 
+// platformAnchorRoots is the self-signed roots of the pinned discovery bundle
+// (options.VerifyOptions.PlatformAnchorPEM). Anything unparseable, and an
+// empty bundle, is no anchor: the ceiling then stays at ALPS-0.
+func platformAnchorRoots(bundle []byte) []*x509.Certificate {
+	if len(bundle) == 0 {
+		return nil
+	}
+	roots, _, err := splitPEMCertsBySelfSigned(bundle)
+	if err != nil {
+		return nil
+	}
+	return roots
+}
+
+// chainsToAnchor reports whether the verified leaf chains to one of the
+// anchor roots, through the intermediates it was verified with, at the
+// verifier's trusted time and for code signing (the same check the policy
+// applies per root, attestation/policy/constraints.go).
+func chainsToAnchor(x *cryptoutil.X509Verifier, anchor []*x509.Certificate) bool {
+	for _, root := range anchor {
+		if root != nil && x.BelongsToRoot(root) == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // verifyGuidance is the ceiling and next steps for the evidence a passing
 // `cilock verify` actually verified, or nil when nothing passed. The VSA this
 // verify emits carries no verifiedLevels, and this guidance keeps it that way:
 // both standards report `verified_level: null`.
-func verifyGuidance(results map[string]policy.StepResult) *standards.Guidance {
-	so, ao, ok := verifyObservations(results)
+func verifyGuidance(results map[string]policy.StepResult, anchor []*x509.Certificate) *standards.Guidance {
+	so, ao, ok := verifyObservations(results, anchor)
 	if !ok {
 		return nil
 	}

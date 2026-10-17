@@ -70,8 +70,9 @@ func jenkinsLeaf(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey) *x
 }
 
 // TestJenkinsIdentityIsNotAnUnidentifiedSigner pins #13120 on both the run
-// summary and verify: the ceiling is unchanged (L1 / ALPS-0), but the signer
-// is named a CI workflow identity and nobody is told to go get one.
+// summary and verify with no pinned platform anchor: the ceiling stays at L1 /
+// ALPS-0, but the signer is named a CI workflow identity and nobody is told
+// to go get one. With the anchor it reaches ALPS-1 (TestALPS1FromPinnedAnchor).
 func TestJenkinsIdentityIsNotAnUnidentifiedSigner(t *testing.T) {
 	ca, caKey := testCA(t)
 	leaf := jenkinsLeaf(t, ca, caKey)
@@ -82,7 +83,7 @@ func TestJenkinsIdentityIsNotAnUnidentifiedSigner(t *testing.T) {
 
 	vs, va, ok := verifyObservations(map[string]policy.StepResult{
 		"build": {Passed: []policy.PassedCollection{passed(t, leaf, true, "https://slsa.dev/provenance/v1")}},
-	})
+	}, nil)
 	if !ok {
 		t.Fatal("no observations from a passed collection")
 	}

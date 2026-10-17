@@ -6,7 +6,7 @@
           |   build:
           |     runs-on: ubuntu-latest
       L3: not reachable on this CI today: its signer identity is pipeline-wide, so a build step can mint it. The only paths are the GitHub Actions provenance workflow (coming) and cilockd on a runner you operate (not yet available).
-    ALPS 0.1: ceiling ALPS-0 (signed by a CI workflow identity; platform issuance is not assessed yet, so ALPS-1 is not reported)
+    ALPS 0.1: ceiling ALPS-0 (signed by a CI workflow identity; its certificate was not shown to chain to the pinned platform root, so ALPS-1 is not reported)
       to reach ALPS-2:
         - Coming, not yet available: boundary attestation. You cannot sandbox yourself; ask your human to launch you inside the recommended sandbox (https://pushgate.dev/docs/agent-sandbox) so your runs already have the boundary the attestation will record.
           docs: https://pushgate.dev/docs/agent-sandbox

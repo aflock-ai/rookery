@@ -133,7 +133,7 @@ Specification: [ALPS 0.1](https://pushgate.dev/docs/agent-sandbox)
 | Level | Status | Requires | How cilock observes it |
 |---|---|---|---|
 | ALPS-0 | available | The statement is signed and bound to the commit. | The run signed the collection. |
-| ALPS-1 | available | The signing leaf chains to the platform root and names a non-human agent or workload principal, and the envelope is timestamped. | Not reported by cilock yet. A leaf that names an agent or a CI workflow does not show the platform issued it (the same name appears under public Sigstore or a BYO CA), and authenticating the platform root is a separate design, so run and verify report ALPS-0 at most. A verifier policy that pins the platform root can still require it. |
+| ALPS-1 | available | The signing leaf chains to the platform root and names a non-human agent or workload principal, and the envelope is timestamped. | cilock verify, when the signature's own leaf names an agent, a CI workflow or a tenant-registered CI job, chains to the platform root that the platform's discovery trust bundle names and that matches the bundle pinned on first use, and carries a verified timestamp over that signature's key. A name alone is not enough: the same name appears under public Sigstore or a BYO CA. cilock run does not check the chain and reports ALPS-0 at most. |
 | ALPS-2 | planned | The run happened inside an enforced sandbox, and a non-agent observer signed the boundary it ran in. | Nothing yet: the alps-evidence predicate has no boundary field. See docs/design/alps-2-boundary-attestation.md. |
 | ALPS-3 | future | requires cilockd (not yet available) | Nothing yet. |
 

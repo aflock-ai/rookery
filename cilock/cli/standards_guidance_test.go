@@ -299,7 +299,7 @@ func TestVerifyObservations(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			o, ao, ok := verifyObservations(c.results)
+			o, ao, ok := verifyObservations(c.results, nil)
 			if !ok {
 				t.Fatal("no observations from a passed collection")
 			}
@@ -309,7 +309,7 @@ func TestVerifyObservations(t *testing.T) {
 			}
 		})
 	}
-	if g := verifyGuidance(map[string]policy.StepResult{"x": {}}); g != nil {
+	if g := verifyGuidance(map[string]policy.StepResult{"x": {}}, nil); g != nil {
 		t.Fatalf("guidance for a verify that passed nothing: %+v", g)
 	}
 }

@@ -19,7 +19,7 @@
   "alps": {
     "spec": "ALPS 0.1",
     "ceiling": "ALPS-0",
-    "basis": "signed by a CI workflow identity; platform issuance is not assessed yet, so ALPS-1 is not reported",
+    "basis": "signed by a CI workflow identity; its certificate was not shown to chain to the pinned platform root, so ALPS-1 is not reported",
     "verified_level": null,
     "observed": {
       "boundary_by_observer": false,

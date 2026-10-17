@@ -94,20 +94,26 @@ type Observations struct {
 	// signing leaf's issuer or, on the run side, the job environment. Empty
 	// when not recognized.
 	CIPlatform string
+	// ChainsToPlatformAnchor: this signature's own signing leaf chains to the
+	// platform anchor, the root of the platform's discovery trust bundle that
+	// matched the trust-on-first-use pin (docs/design/alps1-ceiling.md). Only
+	// cilock verify sets it, from the verified certificate; a policy root id,
+	// --policy-ca-roots and an unpinned bundle are never the anchor.
+	ChainsToPlatformAnchor bool
 }
 
 func (o Observations) workflowSigner() bool { return o.Principal == PrincipalWorkflow }
 
-// principalIssued is always false in this release. A workflow or SPIFFE name
-// on a leaf is not platform issuance: the name is the same under public
-// Sigstore or a BYO CA, and deciding which root counts as the platform's is
-// an authentication boundary with its own design (docs/design/
-// formal-slsa-tracks.md, "Known gaps"). Until that lands, cilock reports no
-// ALPS ceiling above ALPS-0; it never over-reports one.
-func (o Observations) principalIssued() bool { return false }
+// principalIssued is AlpsCeiling.issued (formal/alps-ceiling): the leaf names
+// a non-human principal (a CI workflow, a tenant-registered CI job, or an
+// enrolled agent) AND chains to the pinned platform anchor. A name alone is
+// never issuance: the same name appears under public Sigstore or a BYO CA.
+func (o Observations) principalIssued() bool {
+	return o.ChainsToPlatformAnchor && o.namesNonHumanPrincipal()
+}
 
 // namesNonHumanPrincipal: the leaf names a workflow or an agent, which a
-// platform could have issued; whether it did is not assessed yet.
+// platform could have issued; principalIssued decides whether it did.
 func (o Observations) namesNonHumanPrincipal() bool {
 	return o.Principal == PrincipalWorkflow || o.Principal == PrincipalAgent
 }
@@ -398,11 +404,11 @@ func alpsBasis(o Observations) string {
 	}
 	if !o.principalIssued() {
 		if o.namesNonHumanPrincipal() {
-			return "signed by " + principalLabel(o.Principal) + "; platform issuance is not assessed yet, so ALPS-1 is not reported"
+			return "signed by " + principalLabel(o.Principal) + "; its certificate was not shown to chain to the pinned platform root, so ALPS-1 is not reported"
 		}
 		return "signed by " + principalLabel(o.Principal) + ", not a platform-issued non-human principal"
 	}
-	b := "signed by " + principalLabel(o.Principal)
+	b := "signed by " + principalLabel(o.Principal) + " that chains to the pinned platform root"
 	if !o.Timestamped {
 		return b + "; no trusted timestamp"
 	}

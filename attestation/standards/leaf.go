@@ -125,11 +125,13 @@ func LeafFromPEM(raw []byte) (Leaf, bool) {
 //
 // The shape names a CI workflow; it does not prove the platform issued the
 // leaf or that a tenant registered the issuer. Neither do the SaaS issuers
-// above: principalIssued is false for every signer, and verify only reaches
-// this leaf after the policy's roots and certificate constraints (issuer, URI)
-// admitted it. Because the platform never stamps a runner environment here,
-// the leaf can never reach a hosted-runner SLSA ceiling as a workflow, so
-// naming it changes the summary's words and never a level.
+// above: principalIssued also needs the leaf to chain to the pinned platform
+// anchor (Observations.ChainsToPlatformAnchor), which only cilock verify
+// checks. Only the platform Fulcio issues this shape for a registered issuer,
+// so under that anchor it counts toward ALPS 1 like any other CI workflow
+// (docs/design/planned/jenkins-identity-alps-and-rotate.md, A-1). Because the
+// platform never stamps a runner environment here, the leaf can never reach a
+// hosted-runner SLSA ceiling as a workflow.
 func isTenantCIJob(c *x509.Certificate, l Leaf, runInvocationURI string) bool {
 	if len(c.EmailAddresses) > 0 || l.RunnerEnvironment != "" || len(c.URIs) != 1 {
 		return false

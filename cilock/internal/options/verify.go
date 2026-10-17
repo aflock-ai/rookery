@@ -60,6 +60,13 @@ type VerifyOptions struct {
 	// cli layer parses it the same way it parses --policy-ca-roots files. Empty
 	// when discovery is unavailable or --platform-url "" opted out.
 	PolicyCARootsPEM []byte
+	// PlatformAnchorPEM is the discovery trust bundle ONLY when it matched the
+	// trust-on-first-use pin, or was pinned now (docs/design/alps1-ceiling.md,
+	// "The platform anchor"). It decides whether a leaf counts as platform
+	// issued for the ALPS ceiling and nothing else. Never set from
+	// --policy-ca-roots, a policy root id, embedded trust, or a bundle adopted
+	// unpinned under --trust-discovery.
+	PlatformAnchorPEM []byte
 	// PolicyTSAChainPEM holds the platform TSA certificate chain discovered via
 	// the platform's tsa_cert_chain_url, as raw PEM. It supplements
 	// PolicyTimestampServers so a logged-in `cilock verify` can validate the
@@ -319,6 +326,7 @@ func (vo *VerifyOptions) applyDiscoveryTrust(cred *auth.Credential, resolved *au
 	case cred.TrustBundleSPKI == spki:
 		// Unchanged since it was pinned — safe to keep trusting it.
 		vo.PolicyCARootsPEM = []byte(disc.Signing.TrustBundlePEM)
+		vo.PlatformAnchorPEM = vo.PolicyCARootsPEM
 		return nil
 	default:
 		// Pinned bundle CHANGED with no operator opt-in. Refuse rather than
@@ -382,6 +390,7 @@ func (vo *VerifyOptions) adoptFirstUseTrust(spki string, resolved *auth.Resolved
 			vo.PlatformURL, auth.CapCanPinTrust)
 	}
 	vo.PolicyCARootsPEM = []byte(disc.Signing.TrustBundlePEM)
+	vo.PlatformAnchorPEM = vo.PolicyCARootsPEM
 	return nil
 }
 
