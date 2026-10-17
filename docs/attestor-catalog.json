@@ -1527,6 +1527,10 @@
           "description": "sha256 of the image config blob (the OCI image ID)"
         },
         {
+          "prefix": "imagemanifest:",
+          "description": "the image (or index) digest of a registry manifest the step wrote into its products, keyed imagemanifest:sha256:<hex>. Recorded only when the product's bytes are one JSON object with schemaVersion 2 and an OCI or Docker v2 image manifest/index mediaType, are at most 4 MiB, and re-hash to the digest the product attestor recorded. LOOKUP ONLY: it lets a holder of the image digest find this collection; it is not an anchor, not a backref, and says nothing about who built the image (docs/design/planned/image-manifest-subject.md)."
+        },
+        {
           "prefix": "imagetag:",
           "description": "one subject per RepoTag from manifest.json (key tail is the literal image tag)"
         },

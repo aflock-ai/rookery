@@ -121,7 +121,7 @@ func TestAnchorClosedListsGolden(t *testing.T) {
 		"manifestdigest:", "tardigest:", "name:", "version:", "trivy:", "tree:", "remote:", "refnameshort:",
 		"authoremail:", "committeremail:", "reponame:", "repourl:", "repo:", "pr:", "reviewer:", "actionref:",
 		"sender:", "event:", "layerdiffid", "materialdigest:", "materialuri:", "runimagedigest:", "artifact:",
-		"policy:", "inventory:",
+		"policy:", "inventory:", "imagemanifest:",
 	}, AnchorPrefixDenylist())
 
 	seeds := SeedDenylist()

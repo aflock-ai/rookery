@@ -638,6 +638,10 @@ var anchorPrefixDenylist = []string{
 	"authoremail:", "committeremail:", "reponame:", "repourl:", "repo:", "pr:", "reviewer:", "actionref:",
 	"sender:", "event:", "layerdiffid", "materialdigest:", "materialuri:", "runimagedigest:", "artifact:",
 	"policy:", "inventory:",
+	// oci imagemanifest: is a pinned manifest the step wrote, lookup only
+	// (docs/design/planned/image-manifest-subject.md): it proves a file equal to a
+	// registry manifest, not that the step built or pushed the image.
+	"imagemanifest:",
 }
 
 // SeedDenylistEntry is a subject a depth-0 seed may not match, keyed by the

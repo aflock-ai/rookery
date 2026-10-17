@@ -290,6 +290,13 @@ type Attestor struct {
 	// registry.go for why that distinction matters.
 	RegistryDigests []RegistryDigest `json:"registrydigests,omitempty"`
 
+	// ImageManifests are product files whose bytes are a registry image
+	// manifest or index (manifest_subject.go). Each yields a lookup-only
+	// imagemanifest: subject naming the image digest; none is an anchor or
+	// a BackRef. ImageManifestsTruncated counts those past the cap.
+	ImageManifests          []ImageManifest `json:"imagemanifests,omitempty"`
+	ImageManifestsTruncated int             `json:"imagemanifeststruncated,omitempty"`
+
 	tarFilePath string `json:"-"`
 	tarSHA256   string
 }
@@ -395,6 +402,14 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	// and the tar path below would abort before reaching this.
 	a.RegistryDigests = collectRegistryDigests(ctx)
 
+	// Pinned registry manifests are products, read and re-hashed here rather
+	// than on the tar path, so a run that only pins a manifest is complete.
+	manifests, truncated, err := collectImageManifests(ctx)
+	if err != nil {
+		return err
+	}
+	a.ImageManifests, a.ImageManifestsTruncated = manifests, truncated
+
 	if err := a.getCandidate(ctx); err != nil {
 		// A push-only run legitimately has nothing to unpack. The observed
 		// registry digests are the entire attestation in that case, so this
@@ -403,8 +418,8 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 		// unreadable or fails its integrity check is a real failure, and
 		// letting parsed digests mask it would turn a corrupted product
 		// into a successful partial attestation.
-		if errors.Is(err, errNoCandidate) && len(a.RegistryDigests) > 0 {
-			log.Debugf("(attestation/oci) no image tarball found; attesting %d observed registry digest(s) only", len(a.RegistryDigests))
+		if errors.Is(err, errNoCandidate) && (len(a.RegistryDigests) > 0 || len(a.ImageManifests) > 0) {
+			log.Debugf("(attestation/oci) no image tarball found; attesting %d observed registry digest(s) and %d pinned manifest(s) only", len(a.RegistryDigests), len(a.ImageManifests))
 			return nil
 		}
 		log.Debugf("(attestation/oci) error getting candidate: %v", err)
@@ -589,6 +604,13 @@ func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 			continue
 		}
 		subj[fmt.Sprintf("registrydigest:%s@sha256:%s", rd.Reference, d)] = rd.Digest
+	}
+
+	// Pinned registry manifests: the image digest itself, for lookup only.
+	for _, im := range a.ImageManifests {
+		if d := im.Digest[sha256Key]; d != "" {
+			subj[fmt.Sprintf("imagemanifest:sha256:%s", d)] = cryptoutil.DigestSet{sha256Key: d}
+		}
 	}
 
 	// image tags
