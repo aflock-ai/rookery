@@ -118,8 +118,10 @@ structure Policy where
 deriving DecidableEq, Repr
 
 /-- HardeningOptions (`hardening.go`). The library default is all false;
-    the cilock CLI sets all true (`hardening.go`).
-    -- cite: attestation/policy/hardening.go:39-84 sha256:520feb756ab0fd6e64bad161e3409051152e82d38c6a09107c9264d99826e626
+    the cilock CLI sets all true (`hardening.go`). RejectUnknownConstraintMembers
+    (#13103) is not modelled: it gates DecodePolicyEnvelope, and this model
+    starts from a decoded Policy.
+    -- cite: attestation/policy/hardening.go:39-92 sha256:0ed4a8f3383dacbb6c31ff75b802e263c1884c92bebf16507765de820e088c09
     -- cite: cilock/cli/hardening.go:48-52 sha256:e4233a0469c9b3f9a113e0fb2284b5c6b53483100d1d3536faecca6de064b192
     -/
 structure Hardening where
@@ -155,7 +157,7 @@ structure Options where
       EnforcedHardening, which the cilock CLI and Judge install. The library
       zero value (`Hardening.warn`) has it off, and the oracle turns it off
       for a "warn" case (Main.lean).
-      -- cite: attestation/policy/hardening.go:102-110 sha256:6ef154b976327c74787cf3cbd13a79e7167fb50ebdf58dec4395b5e63aacc50c
+      -- cite: attestation/policy/hardening.go:110-119 sha256:7c85f6d93eeac0a3848c032136e251ebd0126a7de4dfb3882f94d7973238ffe2
       -/
   enforceUntracked : Bool := true
 deriving DecidableEq, Repr

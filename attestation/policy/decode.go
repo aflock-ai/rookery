@@ -64,8 +64,12 @@ func (e ErrPolicyRefused) Error() string {
 // Policy, because the engine never sees the envelope:
 //
 //   - the type allowlist: aflock v0.1 and the legacy witness v0.1 alias decode
-//     leniently, exactly as json.Unmarshal always did, so no signed v0.1 policy
-//     changes meaning; aflock v0.2 decodes strictly (an unknown member is an
+//     leniently, exactly as json.Unmarshal always did, except that a member a
+//     functionary, its certConstraint (extensions included) or a
+//     timestampConstraint does not declare is refused under
+//     HardeningOptions.RejectUnknownConstraintMembers and logged without it:
+//     dropping it would drop the pin it names (#13103, constraint_members.go).
+//     aflock v0.2 decodes strictly (an unknown member is an
 //     error, at every depth); every other type, the empty one included, is
 //     refused (ReasonPolicyTypeUnknown). A policy written for a later version
 //     therefore fails closed here instead of being verified with the clauses
@@ -84,6 +88,12 @@ func DecodePolicyEnvelope(payloadType string, payload []byte) (Policy, error) {
 		var p Policy
 		if err := json.Unmarshal(payload, &p); err != nil {
 			return Policy{}, explainDecodeError(payload, err)
+		}
+		if err := checkV01ConstraintMembers(payload); err != nil {
+			if Hardening().RejectUnknownConstraintMembers || !errUnknownConstraintMember(err) {
+				return Policy{}, err
+			}
+			observeUnknownConstraintMember(payload, err)
 		}
 		p.payloadVersion = policyVersionV01
 		return p, nil

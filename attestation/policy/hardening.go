@@ -81,6 +81,14 @@ type HardeningOptions struct {
 	// mode records libc and the toolchain) and older policies never needed an
 	// allow-list.
 	EnforceAllowedUntracked bool
+
+	// RejectUnknownConstraintMembers (#13103) refuses, at decode, a v0.1 policy
+	// whose functionary, certConstraint, certConstraint.extensions or
+	// timestampConstraint carries a member the verifier does not declare
+	// (source_repository_uri for SourceRepositoryURI). v0.1 decodes leniently,
+	// so without it that member is dropped, the pin it names is never checked,
+	// and only a WARN names it. v0.2 refuses every unknown member regardless.
+	RejectUnknownConstraintMembers bool
 }
 
 // hardening holds the process-wide hardening options. Its zero value is the
@@ -106,5 +114,6 @@ func EnforcedHardening() HardeningOptions {
 		RejectDuplicateRegoPackage:        true, // R3_183
 		EnforceStepNameCoherence:          true, // R3_185/187/209
 		EnforceAllowedUntracked:           true, // #9815
+		RejectUnknownConstraintMembers:    true, // #13103
 	}
 }
