@@ -19,7 +19,7 @@ package ociattach
 // A model checker for the one property that matters about attaching VSAs:
 // no registry race, timeout or partial failure may leave the image admitted
 // when the latest verdict is FAILED. Design: docs/design/cilock-oci-attach.md,
-// section 8b.
+// section 8c.
 //
 // How it works. One in-process ggcr registry holds an image and, optionally,
 // some VSAs already attached. Two clients run Attach concurrently against it
@@ -727,7 +727,7 @@ func scenarios() []scenario {
 }
 
 // TestNoRaceAdmitsAnImageWhoseLatestVerdictIsFailed runs every scenario to
-// exhaustion. It is the proof obligation of design section 8b. Each scenario
+// exhaustion. It is the proof obligation of design section 8c. Each scenario
 // is a subtest, so -run can shard them.
 func TestNoRaceAdmitsAnImageWhoseLatestVerdictIsFailed(t *testing.T) {
 	n, i := settleAttempts, settleInterval

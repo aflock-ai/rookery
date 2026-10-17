@@ -43,6 +43,8 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock keyid` | Print the canonical keyid (`hex(sha256(PEM(pub)))`) derived from a public or private key. |
 | `cilock bundle create` / `inspect` | Build or inspect a portable attestation bundle (tar.gz of DSSE envelopes). |
 | `cilock fetch <gitoid>` | Download any attestation from Archivista by its gitoid, verified against that content address. Added after 4.4.0. |
+| `cilock attach <repo>@sha256:<hex>` | Attach signed attestations to an OCI image as Sigstore bundle referrers that cosign and Kyverno read. |
+| `cilock download <repo>@sha256:<hex>` | Download the attestations `cilock attach` wrote to an OCI image, as envelopes with their timestamps. |
 | `cilock plan -- <cmd>` | Show which attestors detection would fire for a command, without executing it. |
 | `cilock attestors list` | List every attestor compiled into the binary. |
 | `cilock attestors schema <name>` | Print the JSON schema of a specific attestor's predicate. |
@@ -664,6 +666,42 @@ cilock fetch --predicate <gitoid> | jq .
 
 # Then establish signer trust — fetch never did
 cilock verify ./app -p policy.signed.json -k pub.pem
+```
+
+## `cilock attach <repo>@sha256:<hex>`
+
+> Attach signed attestations to an OCI image, one OCI 1.1 referrer per envelope.
+
+Each referrer holds a Sigstore bundle (v0.3). The bundle carries the envelope's RFC 3161 timestamp in its standard field (`verificationMaterial.timestampVerificationData`). `cosign verify-attestation --new-bundle-format` reads it, and so does Kyverno `verifyImages` with `type: SigstoreBundle`. `cosign attach attestation` is not a substitute: it re-encodes the envelope and drops `signatures[].timestamps`, so a policy `timestampConstraint` fails on what it uploads. Design: `docs/design/cilock-oci-attach.md` §8a in the platform repository.
+
+The image is named by digest. A tag-only reference is refused; a `name:tag@sha256:...` reference keeps the digest and ignores the tag. Each envelope must be in-toto DSSE, signed, and its statement must name the image digest as a subject. An envelope with more than one signature or with intermediate certificates is refused, because a v0.3 bundle cannot carry them. After the write, `attach` reads the referrers list until the new referrer is in it. The registry must serve the OCI referrers API (`GET /v2/<name>/referrers/<digest>`); one that does not is refused before anything is written, because an entry in the fallback tag index cannot be removed again. `download` still reads a fallback index.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--envelope <file>` | (required) | Signed DSSE envelope to attach. Repeatable. |
+| `--replace` | `false` | After the new referrer is listed, delete the image's SLSA verification summaries whose signed `timeVerified` is strictly older than this one's. Newer or equal ones stay. Kyverno denies an image when any attached summary fails its conditions, so a re-verify uses this. Needs a VSA with a `timeVerified` no more than 5 minutes ahead of the host clock. Anything it cannot read, order or delete stays, and the command exits non-zero. |
+
+Credentials come from the docker keychain (`~/.docker/config.json`, its credential helpers, podman's `auth.json`), as for `docker pull`.
+
+```bash
+cilock attach registry.example.com/app@sha256:<hex> --envelope vsa.json --replace
+```
+
+The Kyverno rule that reads it sets `type: SigstoreBundle` on the `verifyImages` entry; the default type, `Cosign`, reads only the `sha256-<hex>.att` tag.
+
+## `cilock download <repo>@sha256:<hex>`
+
+> Download the attestations `cilock attach` wrote to an image, as DSSE envelopes with their RFC 3161 timestamps.
+
+The envelopes are rebuilt from the bundles. The payload, payload type, key id, signature and timestamp tokens come back unchanged; the JSON bytes are new. `download` does not verify signatures: [`cilock verify`](#cilock-verify) does that. It refuses a bundle referrer whose manifest does not name the image as its subject, or whose statement does not name the image digest. Referrers that are not Sigstore bundles (signatures, SBOMs) are skipped.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--predicate-type <uri>` | (all) | Only attestations whose signed statement has this predicate type. |
+| `--outdir <dir>` | stdout | Existing directory to write each envelope into, as `<sha256 of the envelope>.json`. Without it the envelopes go to stdout, one per line. |
+
+```bash
+cilock download registry.example.com/app@sha256:<hex> --predicate-type https://slsa.dev/verification_summary/v1 --outdir ./evidence
 ```
 
 ## `cilock attest`

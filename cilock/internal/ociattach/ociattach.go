@@ -130,7 +130,7 @@ func (r Registry) opts() []remote.Option {
 }
 
 // Attach writes env as one bundle referrer of d and confirms the registry
-// lists it. Design: docs/design/cilock-oci-attach.md, section 8b.
+// lists it. Design: docs/design/cilock-oci-attach.md, section 8c.
 //
 // Attach never takes anything away on its own account. A write that errors
 // may still land, and a read-back that fails does not show whether it did, so
