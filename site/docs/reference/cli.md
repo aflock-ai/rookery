@@ -385,7 +385,7 @@ printf 'protocol=https\nhost=pushgate.dev\npath=gh/acme/api.git\n\n' \
 
 > Runs the provided command and records attestations about the execution.
 
-Always-run attestors (cannot be omitted): `material`, `product`, and (when args are provided) `command-run`. Trying to pass `command-run` via `--attestations` is rejected.
+Always-run attestors (cannot be omitted): `material`, `product`, and (when args are provided) `command-run`. Naming them in `--attestations` is accepted: cilock logs a warning, skips the duplicate and records each once.
 
 By default a `run` signs with **one signer** (enforced in `cilock/cli/signer_error.go`). An explicit `--signer-*` key replaces the platform keyless identity that a login or CI job would otherwise supply. Pass `--countersign` to sign the same envelope with every configured signer instead; see [Countersign an attestation](../guides/countersign-an-attestation.md).
 

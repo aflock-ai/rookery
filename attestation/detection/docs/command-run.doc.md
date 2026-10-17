@@ -136,7 +136,7 @@ Only an element equal to a declared string skips the scrub. A longer element tha
 
 ## CLI example
 
-Builtin. cilock always runs this — there's no `--attestations command-run` toggle. With `--trace`, captures ptrace-level syscall info per child process.
+Builtin. cilock always runs this when it wraps a command. Naming `command-run` in `--attestations` is accepted: cilock logs a warning and records it once, the same as when it is left out. With `--trace`, captures ptrace-level syscall info per child process.
 
 ```bash
 cilock run --step my-step \

@@ -20,7 +20,7 @@ The user story below is validated end-to-end against cosign v3.0.2 in the [`inte
   ],
   "step": [
     { "@type": "HowToStep", "name": "Cosign attests the artifact", "text": "cosign attest-blob --key cosign.key --predicate predicate.json --type slsaprovenance --new-bundle-format=false --use-signing-config=false --yes hello > cosign-dsse.json" },
-    { "@type": "HowToStep", "name": "Cilock attests the build step", "text": "cilock run --step build --signer-file-key-path cilock-key.pem --attestations environment,material,product -- go build -o hello hello.go" },
+    { "@type": "HowToStep", "name": "Cilock attests the build step", "text": "cilock run --step build --signer-file-key-path cilock-key.pem --attestations environment -- go build -o hello hello.go" },
     { "@type": "HowToStep", "name": "Write a policy with externalAttestations", "text": "Add an externalAttestations entry keyed by predicateType (https://slsa.dev/provenance/v0.2) with required=true and a functionary whose publickeyid matches the cosign key's PEM-SHA256 hex." },
     { "@type": "HowToStep", "name": "Sign the policy", "text": "cilock sign --signer-file-key-path cilock-key.pem -f policy.json -o policy-signed.json" },
     { "@type": "HowToStep", "name": "Verify", "text": "cilock verify -p policy-signed.json -k cilock-pub.pem -a cilock-attestation.json -a cosign-dsse.json -f hello -s sha256:<materials-root> -s sha256:<products-root>" }
@@ -89,7 +89,7 @@ Cosign v3 defaults to the new bundle format which wraps the DSSE envelope in add
 cilock run --step build \
   --signer-file-key-path cilock-key.pem \
   --outfile cilock-attestation.json \
-  --attestations environment,material,product \
+  --attestations environment \
   -- go build -o hello hello.go
 ```
 
