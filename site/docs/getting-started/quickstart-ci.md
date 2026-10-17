@@ -94,13 +94,12 @@ If you want the cert to chain to the **Sigstore public-good root** (so any stand
     enable-archivista: false
     outfile: build.attestation.json
 
-    enable-sigstore: true
     fulcio-url: https://fulcio.sigstore.dev
-    fulcio-oidc-issuer: https://token.actions.githubusercontent.com
-    fulcio-oidc-client-id: sigstore
     fulcio-use-http: "false"       # public Fulcio is gRPC, not HTTP/REST
     timestamp-servers: https://timestamp.sigstore.dev/api/v1/timestamp
 ```
+
+`enable-sigstore`, `fulcio-oidc-issuer` and `fulcio-oidc-client-id` are left out because v1.0.4 already defaults them to `true`, `https://token.actions.githubusercontent.com` and `sigstore` (`action.yml:60-70` at that commit). The endpoint overrides stay, and so does `enable-archivista: false`, which is what keeps this an artifact-only run.
 
 The resulting cert's `Issuer` becomes `O=sigstore.dev, CN=sigstore-intermediate` instead of TestifySec, and the timestamp is signed by the public Sigstore TSA. Everything else (the in-toto payload, the GitHub OIDC subject URI binding the cert to your workflow file at a specific ref) is identical.
 
