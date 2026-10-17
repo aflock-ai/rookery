@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Node 22.18+ strips TypeScript types on import; dist.ts has no relative imports.
-import { manifestResponse, serveDownload, serveRootObject } from './dist.ts';
+import { contentTypeFor, manifestResponse, serveDownload, serveRootObject } from './dist.ts';
 
 const manifest = { schema: 1, latest: 'v1.2.0', versions: [{ version: 'v1.2.0', files: [] }] };
 
@@ -167,6 +167,41 @@ test('root objects (policy, installer) revalidate within five minutes and carry 
       assert.equal(res.headers.get('cache-control'), 'public, max-age=300, must-revalidate', key);
       assert.equal(res.headers.get('etag'), `"etag-${key}"`, key);
     }
+  }
+});
+
+// judge#12625: rclone stores application/octet-stream on any object whose
+// extension it has no type for, and the stored type won over contentTypeFor, so
+// /install.sh went out as a binary download. A generic stored type now yields to
+// the one the file name names; a specific stored type still wins.
+test('every route serves the type the file name names over a generic stored type', async () => {
+  const stored = (type) => (key, body) => ({
+    ...r2Object(key, body),
+    writeHttpMetadata(h) { if (type) h.set('content-type', type); h.set('content-encoding', 'identity'); },
+  });
+  const names = ['install.sh', 'install.sh.sig', 'install.sh.cert', 'release-policy.json', 'cilock.tar.gz', 'cilock.zip', 'checksums.txt'];
+  for (const name of names) assert.notEqual(contentTypeFor(name), 'application/octet-stream', `${name} has no specific type; pick another name`);
+  const routes = [];
+  for (const method of ['GET', 'HEAD']) {
+    for (const name of names) {
+      routes.push([`root ${method} ${name}`, name, (mk) =>
+        serveRootObject({ DIST: { get: async (k) => mk(k, 'x'), head: async (k) => mk(k, 'x') } }, method, name)]);
+      const m = { schema: 1, latest: 'v1.2.0', versions: [{ version: 'v1.2.0', files: [{ name, sha256: 'a'.repeat(64) }] }] };
+      const objs = (mk) => ({ get: async (k) => (k === 'manifest.json' ? r2Object(k, JSON.stringify(m)) : mk(k, 'x')), head: async (k) => mk(k, 'x') });
+      for (const path of [`/dl/v1.2.0/${name}`, `/dl/latest/${name}`]) {
+        routes.push([`dl ${method} ${path}`, name, (mk) => serveDownload({ request: new Request(`https://cilock.dev${path}`, { method }), env: { DIST: objs(mk) }, waitUntil() {} })]);
+      }
+    }
+  }
+  for (const [label, name, serve] of routes) {
+    for (const generic of [undefined, 'application/octet-stream', 'Application/Octet-Stream; charset=binary']) {
+      const res = await serve(stored(generic));
+      assert.equal(res.status, 200, label);
+      assert.equal(res.headers.get('content-type'), contentTypeFor(name), `${label} stored=${generic}`);
+      assert.equal(res.headers.get('content-encoding'), 'identity', `${label}: other stored metadata is kept`);
+    }
+    const res = await serve(stored('text/plain; charset=utf-8'));
+    assert.equal(res.headers.get('content-type'), 'text/plain; charset=utf-8', `${label}: a specific stored type wins`);
   }
 });
 

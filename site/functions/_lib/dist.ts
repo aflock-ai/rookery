@@ -96,6 +96,19 @@ export function contentTypeFor(name: string): string {
   return 'application/octet-stream';
 }
 
+/**
+ * Copies an object's stored HTTP metadata onto `headers`, then settles the
+ * Content-Type. A stored type wins only when it says something:
+ * application/octet-stream is what rclone stores for an extension it has no type
+ * for, and keeping it served /install.sh as a binary download (judge#12625), so
+ * a missing or generic stored type yields to contentTypeFor(name).
+ */
+export function writeStoredMetadata(obj: R2Object, headers: Headers, name: string): void {
+  obj.writeHttpMetadata(headers);
+  const stored = (headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (!stored || stored === 'application/octet-stream') headers.set('content-type', contentTypeFor(name));
+}
+
 /** True for artifacts that should download with a Content-Disposition: attachment. */
 export function isAttachment(name: string): boolean {
   const n = name.toLowerCase();
@@ -263,8 +276,7 @@ export async function serveRootObject(env: Env, method: string, key: string): Pr
 
   const name = key.split('/').pop() || key;
   const headers = new Headers();
-  (obj as R2Object).writeHttpMetadata(headers);
-  if (!headers.has('content-type')) headers.set('content-type', contentTypeFor(name));
+  writeStoredMetadata(obj as R2Object, headers, name);
   headers.set('etag', (obj as R2Object).httpEtag);
   if (typeof (obj as R2Object).size === 'number') headers.set('content-length', String((obj as R2Object).size));
   headers.set('cache-control', ROOT_CACHE_CONTROL);
@@ -280,8 +292,7 @@ export async function serveRootObject(env: Env, method: string, key: string): Pr
  */
 export function r2Response(obj: R2ObjectBody, name: string, opts: { immutable: boolean }): Response {
   const headers = new Headers();
-  obj.writeHttpMetadata(headers); // carries any stored content-type/encoding
-  if (!headers.has('content-type')) headers.set('content-type', contentTypeFor(name));
+  writeStoredMetadata(obj, headers, name);
   headers.set('etag', obj.httpEtag);
   if (typeof obj.size === 'number') headers.set('content-length', String(obj.size));
   if (isAttachment(name)) {
@@ -341,8 +352,7 @@ export async function serveDownload(context: {
 
   if (request.method === 'HEAD') {
     const headers = new Headers();
-    (obj as R2Object).writeHttpMetadata(headers);
-    if (!headers.has('content-type')) headers.set('content-type', contentTypeFor(name));
+    writeStoredMetadata(obj as R2Object, headers, name);
     headers.set('etag', (obj as R2Object).httpEtag);
     if (typeof (obj as R2Object).size === 'number') headers.set('content-length', String((obj as R2Object).size));
     // latest/ resolves to a moving target, so it must not be cached immutably.
