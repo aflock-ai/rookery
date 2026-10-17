@@ -153,7 +153,7 @@ cilock enroll agent
 
 ALPS 1 needs a non-human principal the platform issued. In CI that is the job's workload OIDC identity, which this job did not sign with.
 
-**Action:** Sign with the job's workload identity against the platform Fulcio. On GitHub Actions grant the job `id-token: write`. On gitlab.com, Buildkite or CircleCI use a CI/lock newer than 4.5.0, which fetches the job token itself (on gitlab.com declare an `id_tokens` entry with audience `sigstore`). Other CI has no platform-issued identity yet.
+**Action:** Sign with the job's workload identity against the platform Fulcio. On GitHub Actions grant the job `id-token: write`. On gitlab.com, Buildkite or CircleCI use a CI/lock newer than 4.5.0, which fetches the job token itself (on gitlab.com declare an `id_tokens` entry with audience `sigstore`). On Jenkins, a tenant admin registers the controller's issuer with the platform, then the job passes its OIDC token with `--signer-fulcio-token`. Other CI has no platform-issued identity yet.
 
 #### `alps-workflow-identity-gitlab` (to ALPS-1, available)
 

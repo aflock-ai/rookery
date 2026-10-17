@@ -181,3 +181,39 @@ func TestTenantCIGuidanceRaisesNoCeiling(t *testing.T) {
 		}
 	}
 }
+
+// TestWorkflowIdentityGuidanceNamesJenkins (#13120): a CI run with no platform
+// identity is told how Jenkins gets one (the controller's issuer is registered
+// with the platform, the job passes its token with --signer-fulcio-token).
+// Every signer class that is not a CI workflow still gets the step, and a
+// certificate shaped unlike the registered-issuer one stays unidentified, so
+// the guidance cannot be reached by dressing up a leaf.
+func TestWorkflowIdentityGuidanceNamesJenkins(t *testing.T) {
+	for name, ext := range map[string]certificate.Extensions{
+		"http issuer": {Issuer: "http://jenkins/oidc", BuildSignerURI: jenkinsJob},
+	} {
+		l := LeafFromCertificate(tenantLeaf(t, ext, []string{jenkinsJob}, nil))
+		if l.Principal != PrincipalUnknown {
+			t.Errorf("%s: principal %v, want unidentified", name, l.Principal)
+		}
+	}
+	for _, p := range []string{PrincipalUnknown, PrincipalKey} {
+		o := Observations{Signed: true, Provenance: true, Timestamped: true, Principal: p, CI: true}
+		for _, aud := range []string{AudienceHuman, AudienceAgent} {
+			g := Compute(o, ScopeRun, aud)
+			found := false
+			for _, s := range g.NextSteps {
+				if s.ID != "alps-workflow-identity" {
+					continue
+				}
+				found = true
+				if aud == AudienceHuman && (!strings.Contains(s.Action, "Jenkins") || !strings.Contains(s.Action, "--signer-fulcio-token")) {
+					t.Errorf("principal %v: action does not name the Jenkins route: %q", p, s.Action)
+				}
+			}
+			if !found {
+				t.Errorf("principal %v/%s: workflow-identity step missing", p, aud)
+			}
+		}
+	}
+}
