@@ -13,7 +13,7 @@ What CI/lock is built for, tested against, and known to interoperate with.
 
 | Component | Version or configuration |
 |---|---|
-| Go (build) | **1.26.0+** (per `go.mod`) |
+| Go (build) | **1.26.4+** (per `go.mod`) |
 | Build flags | `CGO_ENABLED=0`, `GOWORK=off`, `-trimpath` |
 | FIPS mode | On by default (`//go:debug fips140=on` in `main.go`) |
 
@@ -23,21 +23,15 @@ The official rookery release pipeline produces static binaries for:
 
 | OS | Architectures | Notes |
 |---|---|---|
-| Linux | amd64, arm64 | Full feature set including `--trace` (ptrace) |
-| macOS (Darwin) | amd64, arm64 | All attestors except `--trace` (ptrace is Linux-only) |
-| Windows | amd64 | Shipped as a `.zip` since v3.2.0. No `omnitrail` attestor (not supported on Windows) and no `--trace` backend. |
+| Linux | amd64, arm64 | Full feature set including `--trace` (eBPF where the kernel supports it, else ptrace+seccomp) |
+| macOS (Darwin) | amd64, arm64 | All attestors. `--trace` reads the Seatbelt sandbox report: it records the process tree, execs, network activity, and reads inside the working directory, but not `openedFiles` digests or syscalls such as `ptrace` and `mount` |
+| Windows | amd64 | Shipped as a `.zip` since v3.2.0. No `omnitrail` attestor (not supported on Windows) and no `--trace` backend: `--trace` fails the run. |
 
 macOS and Windows binaries are not OS code-signed (no Apple Developer ID or notarization, no Authenticode); see [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary.md#macos-and-windows-binaries-are-not-os-signed).
 
 ## Container image
 
-| Environment | Support |
-|---|---|
-| Registry | `ghcr.io/aflock-ai/cilock` |
-| Tags | `<version>` (current: `v1.1.0`) and `latest` |
-| Built with | Chainguard [`melange`](https://github.com/chainguard-dev/melange) + [`apko`](https://github.com/chainguard-dev/apko) |
-| Architectures | x86_64, aarch64 |
-| Signed by | [cosign](https://github.com/sigstore/cosign) (keyless OIDC) |
+The release pipeline publishes binaries only: it builds no container image and creates no GitHub Release (`release.yml`). Earlier versions of this page listed a `ghcr.io/aflock-ai/cilock` image; the current pipeline does not build or update it. To run CI/lock in a container, install the release binary into your own image.
 
 ## CI platforms
 
@@ -115,6 +109,6 @@ CI/lock shares witness's DSSE + in-toto envelope format, but interop is **asymme
 
 ## What's not covered
 
-- **Real-time network egress monitoring.** CI/lock observes file/syscall activity, not network traffic. Pair with [StepSecurity Harden-Runner](https://github.com/step-security/harden-runner) for that gap.
+- **Blocking network egress.** With `--trace`, CI/lock records network activity (connections, DNS lookups, TLS SNI hostnames) so a policy can fail the step, but it does not block traffic while the step runs. Pair with [StepSecurity Harden-Runner](https://github.com/step-security/harden-runner) for inline blocking.
 - **Developer laptop or production server protection.** CI/lock operates in CI/CD only.
-- **Windows attestor coverage.** The released Windows binary has no `omnitrail` attestor and no `--trace` backend, so a Windows runner cannot produce evidence that needs either.
+- **Windows attestor coverage.** The released Windows binary has no `omnitrail` attestor and no `--trace` backend (`--trace` fails the run), so a Windows runner cannot produce evidence that needs either.

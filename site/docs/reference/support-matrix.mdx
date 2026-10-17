@@ -15,5 +15,5 @@ Pick where you build to see which SLSA and ALPS levels CI/lock reaches there tod
 ## How to read it
 
 - **Best available** shows, for each level, the best result across CI/lock's modes and names the mode. Pick a mode to see that mode alone.
-- **Inline** means CI/lock signs inside the build job or agent session it observes. Code in that job can use the same signing identity, which is enough for ALPS 1, and for SLSA Build L2 once cilock emits the SLSA v1 provenance type (it emits v1.0 today; that fix is tracked in the matrix above), and is why no inline result reaches Build L3 or ALPS 3. The separate-signer and cilockd modes move the signer out of the build's reach.
+- **Inline** means CI/lock signs inside the build job or agent session it observes. Code in that job can use the same signing identity, which is enough for ALPS 1 and for SLSA Build L2 (the `slsa` attestor emits the SLSA v1 provenance type, `https://slsa.dev/provenance/v1`), and is why no inline result reaches Build L3 or ALPS 3. The separate-signer and cilockd modes move the signer out of the build's reach.
 - A level is a claim a verifier makes, not one CI/lock makes about itself. [What proves a level](../guides/reach-a-supported-level.md#what-proves-a-level) lists the policy that checks each one.

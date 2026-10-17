@@ -5,11 +5,11 @@ sidebar_position: 4
 
 # Attestor catalog
 
-Every attestor compiled into the **default `cilock` binary** (verified against the released `cilock`'s `cilock attestors list` output), with its predicate type URL, lifecycle phase, and a one-line summary. Per-attestor JSON schemas live upstream in the witness docs (linked in the table); CI/lock and witness use compatible schemas, with CI/lock attestation types namespaced under `https://aflock.ai/attestations/<name>/v0.1` and witness types under `https://witness.dev/attestations/<name>/v0.1`. CI/lock accepts both via legacy aliases. Several attestors emit upstream-typed predicates (SLSA, OpenVEX, in-toto link, SLSA VSA) instead of an aflock-namespaced one; those exact types are shown in the table.
+Every attestor compiled into the **default `cilock` binary** (verified against the released `cilock`'s `cilock attestors list` output), with its predicate type URL, lifecycle phase, and a one-line summary. Per-attestor JSON schemas live upstream in the witness docs (linked in the table); CI/lock and witness use compatible schemas, with CI/lock attestation types namespaced under `https://aflock.ai/attestations/<name>/<version>` (most are `v0.1`; `command-run` is `v0.2`, `product` and `material` are `v0.3`) and witness types under `https://witness.dev/attestations/<name>/v0.1`. CI/lock accepts both via legacy aliases. Several attestors emit upstream-typed predicates (SLSA, OpenVEX, in-toto link, SLSA VSA) instead of an aflock-namespaced one; those exact types are shown in the table.
 
 > Source of truth: [`rookery/cilock/cmd/cilock/main.go`](https://github.com/aflock-ai/rookery/blob/main/cilock/cmd/cilock/main.go) for the registered set; per-attestor source in [`rookery/plugins/attestors/<name>/`](https://github.com/aflock-ai/rookery/tree/main/plugins/attestors).
 
-The current binary registers **45 attestors** (3 always-run, 2 default-on, the rest opt-in). The table below documents the most commonly used ones; run `cilock attestors list` for the authoritative, complete set for your exact binary.
+The current Linux and macOS binary registers **59 attestors**: 3 always run, 3 are on by default, 4 are legacy verify-only decoders (`material-v0.1`, `product-v0.1`, `product-v0.2`, `command-run-v0.1`), and the rest are opt-in. The Windows binary has no `omnitrail`. The table below documents the most commonly used ones; run `cilock attestors list` for the authoritative, complete set for your exact binary.
 
 ## Inspecting your binary
 
@@ -28,9 +28,9 @@ The `(always run)` and `(default)` markers in `cilock attestors list` show which
 | Name | Predicate type | Lifecycle | What it captures | Upstream schema |
 |---|---|---|---|---|
 | `git` (default) | `https://aflock.ai/attestations/git/v0.1` | prematerial | Commit hash, branch, tags, author, committer, dirty status, refs, remotes, parents | [witness/git.md](https://github.com/in-toto/witness/blob/main/docs/attestors/git.md) |
-| `command-run` (always run) | `https://aflock.ai/attestations/command-run/v0.2` | execute | argv, exit code, stdout/stderr digests, optional ptrace `openedfiles` and syscall records | [witness/command-run.md](https://github.com/in-toto/witness/blob/main/docs/attestors/command-run.md) |
-| `material` (always run) | `https://aflock.ai/attestations/material/v0.3` | material | Merkle root over the digests of all files in the working directory before the command runs. The per-file `leaves` (path, fileDigest, leafHash) are inlined in the attestation by default, so the signed envelope is self-contained and every input file is directly verifiable from it. | [material (v0.3)](../attestors/material.mdx) |
-| `product` (always run) | `https://aflock.ai/attestations/product/v0.3` | product | Merkle root over the digests of files changed/created during execute (filtered by `--attestor-product-include-glob` / `--attestor-product-exclude-glob`). Per-file `leaves` are inlined in the attestation, so every output file is directly verifiable from the signed envelope. | [product (v0.3)](../attestors/product.mdx) |
+| `command-run` (always run) | `https://aflock.ai/attestations/command-run/v0.2` | execute | argv, exit code, stdout/stderr, and with `--trace` the process tree: per-process `openedFiles` (`{pathId, digestId}` indexes into interned `paths[]`/`digests[]` tables) and syscall records on Linux, execs and working-directory reads on macOS | [witness/command-run.md](https://github.com/in-toto/witness/blob/main/docs/attestors/command-run.md) |
+| `material` (always run) | `https://aflock.ai/attestations/material/v0.3` | material | Merkle root over the digests of all files in the working directory before the command runs. Under the default `compact` evidence profile the per-file list is not in the envelope: the predicate carries the root and tree size, and `--material-manifest` keeps the list in a separate file inventory that the predicate references by sha256. `legacy` builds inline the per-file `leaves` (path, fileDigest, leafHash). | [material (v0.3)](../attestors/material.mdx) |
+| `product` (always run) | `https://aflock.ai/attestations/product/v0.3` | product | Merkle root over the digests of files changed/created during execute (filtered by `--attestor-product-include-glob` / `--attestor-product-exclude-glob`). Per-file `leaves` are inlined when they fit the compact profile's 128 KiB budget, so every output file is directly verifiable from the signed envelope; a larger set goes to a file inventory the predicate references by sha256 (`inventory`). | [product (v0.3)](../attestors/product.mdx) |
 | `inclusion-proof` | `https://aflock.ai/attestations/inclusion-proof/v0.1` | postproduct | Signed RFC 6962 inclusion proof binding a single file's digest to a v0.3 product/material Merkle root. With v0.3 inline leaves, per-file verification flows directly from the product attestation; this attestor handles the standalone envelope path for separately-shipped proofs. | [inclusion-proof](../attestors/inclusion-proof.mdx) |
 | `material-v0.1` (legacy, verify-only) | `https://aflock.ai/attestations/material/v0.1` | material | Verify-only decoder for the historical per-file `material` predicate body. `cilock verify` reads pre-cutover envelopes through this registration; not produced. | [material legacy](../attestors/material.mdx) |
 | `product-v0.1` (legacy, verify-only) | `https://aflock.ai/attestations/product/v0.1` | product | Verify-only decoder for the historical per-file `product` predicate body. | [product legacy](../attestors/product.mdx) |
@@ -85,10 +85,10 @@ The `(always run)` and `(default)` markers in `cilock attestors list` show which
 
 ## Always-run and default sets
 
-Verified from `rookery/cilock/internal/cmd/run.go` + the live `cilock attestors list`:
+Verified from `rookery/cilock/cli/run.go`, `rookery/cilock/internal/options/run.go` and the live `cilock attestors list`:
 
-- **Always run** (cannot be omitted, run on every `cilock run`): `material`, `product`, and `command-run` (when args are provided).
-- **Default attestation set** (when `--attestations` is not specified): `environment,git,platform` (comma-separated, per cobra `StringSlice` semantics). `platform` binds the attestation to the hosted-platform tenant/product and silently skips when there is no platform session.
+- **Always run** (run on every `cilock run`, not controlled by `--attestations`): `material`, `product`, and `command-run` (when a command is wrapped). `--no-default-attestor` can drop `product` or `material`, not both; it cannot drop `command-run`.
+- **Default attestation set** (when `--attestations` is not specified): `environment,git,platform` (comma-separated, per cobra `StringSlice` semantics). `platform` binds the attestation to the hosted-platform tenant/product and is dropped from the default set when there is no platform session. An explicit `-a platform` is never dropped and fails the run without a session.
 
 Pass additional attestors with `--attestations "<a>,<b>,<c>"` (comma-separated, not space). CI/lock also accepts the legacy witness URL aliases via `attestation.RegisterLegacyAliases()`, called from `cilock/cmd/cilock/main.go` at startup.
 

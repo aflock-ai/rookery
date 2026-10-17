@@ -11,7 +11,7 @@ A **CI/lock policy** is a signed document that encodes the requirements for an a
 
 ## The policy document
 
-The policy is itself a signed DSSE document. The DSSE `payloadType` is `https://aflock.ai/policy/v0.1` (the legacy witness type `https://witness.testifysec.com/policy/v0.1` is also accepted, so existing witness policies verify unchanged). Top-level fields of the inner JSON document:
+The policy is itself a signed DSSE document. The DSSE `payloadType` is `https://aflock.ai/policy/v0.1` (the legacy witness type `https://witness.testifysec.com/policy/v0.1` is also accepted, so existing witness policies verify unchanged). A policy where any step declares `about` is signed as `https://aflock.ai/policy/v0.2` instead; any other payload type is refused. Top-level fields of the inner JSON document:
 
 | Field | Purpose |
 |---|---|

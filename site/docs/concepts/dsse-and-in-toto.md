@@ -26,16 +26,16 @@ That's it. DSSE doesn't care what's *inside* the payload, it just provides a cle
 
 | Field | Description |
 |---|---|
-| `_type` | Always `"https://in-toto.io/Statement/v0.1"`. Identifies the framework version. |
+| `_type` | `"https://in-toto.io/Statement/v1"` on the collections CI/lock signs and the VSAs `cilock verify` builds. Some platform-signed records (push receipts, entitlements) still carry the legacy `"https://in-toto.io/Statement/v0.1"`, and readers accept both: the field layout is identical. |
 | `subject` | An array of `ResourceDescriptor` objects (artifacts the statement applies to, with their digests). |
 | `predicateType` | A URI identifying the type of the predicate, for example `https://aflock.ai/attestations/git/v0.1`. |
 | `predicate` | The actual typed claim. Its structure is determined by `predicateType`. |
 
 The Statement is JSON-serialized, base64-encoded, and placed in the DSSE `payload` field. The DSSE `payloadType` is set to the Statement type (`application/vnd.in-toto+json` for Statement v1).
 
-CI/lock follows the relevant in-toto enhancements: [ITE-5](https://github.com/in-toto/ITE/blob/master/ITE/5/README.md) (which disassociates the signature envelope from the in-toto specification and recommends DSSE) and [ITE-6](https://github.com/in-toto/ITE/blob/master/ITE/6/README.md) (which is the contextual-attestation framework that defines `subject` / `predicateType` / `predicate`). [ITE-7](https://github.com/in-toto/ITE/tree/master/ITE/7) (X.509 signing & verification) is currently a draft enhancement; CI/lock's Fulcio and Vault PKI signers anticipate that direction.
+CI/lock follows the relevant in-toto enhancements: [ITE-5](https://github.com/in-toto/ITE/blob/master/ITE/5/README.adoc) (which disassociates the signature envelope from the in-toto specification and recommends DSSE) and [ITE-6](https://github.com/in-toto/ITE/blob/master/ITE/6/README.adoc) (which is the contextual-attestation framework that defines `subject` / `predicateType` / `predicate`). [ITE-7](https://github.com/in-toto/ITE/tree/master/ITE/7) (X.509 signing & verification) is currently a draft enhancement; CI/lock's Fulcio and Vault PKI signers anticipate that direction.
 
-CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` namespace, for example `https://aflock.ai/attestations/git/v0.1` or `https://aflock.ai/attestations/product/v0.3`. The legacy witness namespace (`https://witness.dev/attestations/<name>/v0.1`) is also accepted via aliases registered in `attestation/legacy.go`, so policies targeting witness-produced evidence continue to work in CI/lock.
+CI/lock attestation types use the `https://aflock.ai/attestations/<name>/<version>` namespace, for example `https://aflock.ai/attestations/git/v0.1`, `https://aflock.ai/attestations/command-run/v0.2` or `https://aflock.ai/attestations/product/v0.3`. The legacy witness namespace (`https://witness.dev/attestations/<name>/v0.1`) is also accepted via aliases registered in `attestation/legacy.go`, so policies targeting witness-produced evidence continue to work in CI/lock.
 
 ## Why standardization matters
 

@@ -88,7 +88,7 @@ If prevention fails (a trusted source is compromised, a human overrides a check)
 
 ### Layer 3: Behavioral detection (catch what the attacker does)
 
-The `--trace` flag (Linux only) enables ptrace-based syscall capture. Every file each process opens is recorded as `openedfiles` in the `commandrun` attestation, along with suspicious syscalls (`ptrace`, `memfd_create`, `mount`, `clone`). OPA Rego policies match the credential-harvesting filesystem fingerprint:
+The `--trace` flag (Linux and macOS) records the process tree of the wrapped command. On Linux it traces with eBPF, falling back to ptrace; on macOS it reads the Seatbelt sandbox report. On any other platform `--trace` fails the run. On Linux every file each process opens is recorded in the `command-run/v0.2` predicate as an `openedFiles` entry, a pair of indexes into the top-level `paths[]` and `digests[]` tables, along with suspicious syscalls (`ptrace`, `memfd_create`, `mount`, `clone`). The macOS backend records execs and file reads inside the working directory as `file-read-data` events in each process's `syscalls`, not as `openedFiles`, so the rules below match Linux traces. OPA Rego policies match the credential-harvesting filesystem fingerprint:
 
 ```rego
 # policy-trace-behavioral.rego (adapted from 43-trivy-attack-detection)
@@ -98,22 +98,23 @@ import rego.v1
 
 deny contains msg if {
     some proc in input.processes
-    some file in object.keys(proc.openedfiles)
+    some f in object.get(proc, "openedFiles", [])
+    file := input.paths[f.pathId]
     startswith(file, "/tmp/runner_collected")
-    msg := sprintf("Suspicious file access: process %s (PID %d) opened %s, matches credential harvesting pattern",
-        [proc.program, proc.processid, file])
+    msg := sprintf("Suspicious file access: PID %d opened %s, matches credential harvesting pattern",
+        [proc.processid, file])
 }
 
 deny contains msg if {
     some proc in input.processes
-    some file in object.keys(proc.openedfiles)
-    file == "/proc/self/environ"
-    msg := sprintf("Suspicious file access: process %s (PID %d) read /proc/self/environ, environment variable harvesting indicator",
-        [proc.program, proc.processid])
+    some f in object.get(proc, "openedFiles", [])
+    input.paths[f.pathId] == "/proc/self/environ"
+    msg := sprintf("Suspicious file access: PID %d read /proc/self/environ, environment variable harvesting indicator",
+        [proc.processid])
 }
 ```
 
-These are the exact Rego rules used in the [`attestor-compliance-examples/43-trivy-attack-detection`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection) repo to catch the covert variant of the TeamPCP credential stealer. Trace overhead measured on an `npm install` workload: roughly 36% (5.1s → 6.9s).
+These rules are adapted to the `command-run/v0.2` shape from the ones in the [`attestor-compliance-examples/43-trivy-attack-detection`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection) repo to catch the covert variant of the TeamPCP credential stealer. Trace overhead measured on an `npm install` workload: roughly 36% (5.1s → 6.9s).
 
 For a full walkthrough of how these layers stop the Trivy and LiteLLM attacks, see [Defending against supply-chain attacks](./tutorials/defending-against-supply-chain-attacks.md).
 
@@ -142,8 +143,8 @@ CI/lock is **forensic and policy-driven, not a runtime IPS**. It produces signed
 
 - **Detection is post-execution.** If a step exfiltrates secrets during execution, the exfiltration has already happened. CI/lock blocks the *release* and provides forensic evidence; it cannot prevent the initial exfiltration.
 - **Network egress is observed, not blocked.** The `trace` attestor captures every `connect`, `sendto`, and `bind` syscall — destination IP, port, address family, DNS lookups, and TLS SNI hostname extracted from the ClientHello — and policy can fail the build on a bad destination. It does not actively block in-flight traffic the way an inline egress proxy ([StepSecurity Harden-Runner](https://github.com/step-security/harden-runner), eBPF-based runtime agents) would.
-- **`--trace` is Linux-only and opt-in.** Without it, behavioral detection at the syscall layer is off. Covert file-based attacks may evade content scanning alone.
-- **Novel exfiltration techniques can evade pattern matching at the content layer.** Behavioral detection (filesystem + network patterns from ptrace) covers many of these; both layers together catch most known playbooks.
+- **`--trace` is opt-in and runs on Linux and macOS only.** On other platforms it fails the run. Without it, behavioral detection at the syscall layer is off. Covert file-based attacks may evade content scanning alone.
+- **Novel exfiltration techniques can evade pattern matching at the content layer.** Behavioral detection (filesystem + network patterns from the trace) covers many of these; both layers together catch most known playbooks.
 - **CI/lock is not a continuous runtime agent.** It produces signed *point-in-time captures* of production state via wrapped scans — [Falco](./tools/falco.md) event windows, [Linkerd](./tools/linkerd.md) mesh + mTLS snapshots, [Prowler](./tools/prowler.md) CSPM, [kube-bench](./attestors/kube-bench.mdx), [testssl.sh](./tools/testssl.mdx) — not real-time enforcement on developer laptops or production servers. Continuous runtime enforcement is the role of tools like Falco itself, eBPF agents, or service-mesh sidecars; CI/lock wraps *their* output into signed, policy-checkable evidence.
 
 ## How it works
@@ -158,9 +159,9 @@ CI/lock is **forensic and policy-driven, not a runtime IPS**. It produces signed
 
 More context on CI/lock and the supply-chain landscape it addresses:
 
-- [75 Poisoned Tags and Nobody Noticed](https://testifysec.com/blog/cilock-action-supply-chain-attacks) by Cole Kennedy, March 2026. Trivy tag-rewrite attack walkthrough.
-- [A .pth File, 34KB of Base64, and Every Secret You Have](https://testifysec.com/blog/cilock-litellm-supply-chain-attack) by Cole Kennedy, March 2026. LiteLLM PyPI attack walkthrough.
-- [Preventing the Claude Code Leak with Attestation Policies](https://testifysec.com/blog/preventing-claude-code-leak-attestation-policies) by Cole Kennedy, April 2026. Attestation policies in action.
+- [75 Poisoned Tags and Nobody Noticed](https://testifysec.com/blog/cilock-action-supply-chain-attacks) on the TestifySec blog, March 2026. Trivy tag-rewrite attack walkthrough.
+- [A .pth File, 34KB of Base64, and Every Secret You Have](https://testifysec.com/blog/cilock-litellm-supply-chain-attack) on the TestifySec blog, March 2026. LiteLLM PyPI attack walkthrough.
+- [Preventing the Claude Code Leak with Attestation Policies](https://testifysec.com/blog/preventing-claude-code-leak-attestation-policies) on the TestifySec blog, April 2026. Attestation policies in action.
 
 ## Where to next
 

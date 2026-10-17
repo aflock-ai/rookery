@@ -16,7 +16,7 @@ Signed evidence answers the **factual** questions:
 - These output files (with these digests) were produced after execute.
 - This identity (functionary) signed the collection at this time.
 - This SBOM / SARIF / scan was attached to this run.
-- (With `--trace` on Linux) These files were opened by these processes during execute.
+- (With `--trace` on Linux) These files were opened by these processes during execute. On macOS the trace records execs and the reads the sandbox permitted inside the working directory.
 
 ## What CI/lock does **not** attest to
 
@@ -36,7 +36,7 @@ CI/lock catches supply-chain attacks at three independent layers. An attacker ha
 |---|---|---|
 | **1. Prevention** | Approved-source allowlist + SHA pinning enforced via Rego on `refpinned` and `actionref` | Tag rewrites (Trivy, tj-actions), unapproved third-party actions |
 | **2. Content detection** | `secretscan` attestor with recursive base64/hex/URL decoding (default depth 3) + Gitleaks patterns | Encoded credential exfiltration in stdout/stderr/products (LiteLLM `.pth` payload, base64 stealer scripts) |
-| **3. Behavioral detection** | `--trace` (Linux; eBPF where supported, else ptrace+seccomp) records `openedfiles` per process; OPA Rego on filesystem patterns | Covert credential harvesting that writes only to files (real TeamPCP stealer pattern) |
+| **3. Behavioral detection** | `--trace` (Linux: eBPF where supported, else ptrace+seccomp, recording `openedFiles` per process in `command-run/v0.2`; macOS: Seatbelt sandbox report, recording execs and working-directory reads); OPA Rego on filesystem patterns | Covert credential harvesting that writes only to files (real TeamPCP stealer pattern) |
 
 For a full walkthrough of how each layer stops specific real-world attacks, see [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks.md).
 

@@ -96,7 +96,7 @@ The auditor doesn't want to grep through DSSE envelopes. They want a table:
 | Show that the SAST scanner ran in CI before this build. | `pipeline/sast.attestation.json`: its `command-run` attestation records the scanner as the step's observed command; `pipeline/gosec-results.sarif` is that step's product and on its own shows only that a report was collected (see [SBOM and SARIF evidence](./sbom-and-sarif-evidence.md#what-each-attestor-does)) | `jq -r .payload < $f \| base64 -d \| jq '.predicate.attestations[] \| select(.type \| test("command-run")) \| .attestation.cmd'` |
 | Prove the image in production matches what was built. | `container/build.attestation.json` `oci` predicate's `imageid` | `jq ...` |
 | Show that policy gated the release. | `verify-report.txt` (line: `Verification succeeded / Evidence: Step: build`) | `cat verify-report.txt` |
-| Prove this bundle hasn't been edited since release. | `audit-bundle.attestation.json` (materials' digests) | `jq ...` |
+| Prove this bundle hasn't been edited since release. | `audit-bundle.attestation.json` and its `-material-inventory.json` companion (materials' digests) | `jq ...` |
 ```
 
 Generate the manifest from a template so it stays in sync with the bundle contents.
@@ -110,11 +110,12 @@ cilock run \
   --step audit-bundle \
   -k signing.key \
   --enable-archivista=false \
+  --material-manifest \
   -o audit-bundle.attestation.json \
   -- tar czf release-evidence.tar.gz bundle/ verify-report.txt MANIFEST.md
 ```
 
-Now the materials section of `audit-bundle.attestation.json` lists every file's sha256, and the products section lists the tarball's sha256. The bundle is a notarized record of itself.
+Under the default `compact` evidence profile the material predicate commits to every input file through its Merkle root but does not carry the per-file list. `--material-manifest` keeps that list: cilock writes it beside the attestation as `audit-bundle.attestation.json-material-inventory.json`, a signed `file-inventory/v0.1` statement whose sha256 the material predicate records as `inventory.digest`. Archive both files. The product predicate carries the tarball's sha256 inline. The bundle is a notarized record of itself.
 
 ## Step 5: Replay from a clean clone
 
@@ -128,18 +129,23 @@ set -euo pipefail
 BUNDLE="${1:?usage: replay-audit-bundle.sh <release-evidence.tar.gz> <audit-bundle.attestation.json> <bundle.pub>}"
 ATTESTATION="${2:?see usage}"
 BUNDLE_PUB="${3:?see usage}"
+INVENTORY="${ATTESTATION}-material-inventory.json"
 
 tar xzf "$BUNDLE"
 
 # Confirm every bundled file's digest matches the audit-bundle attestation.
-# material/v0.3 commits files into a Merkle tree: .attestation carries
-# { merkleRoot, treeSize, leaves: [ { path, fileDigest, leafHash }, ... ] } —
-# the per-file sha256 is each leaf's fileDigest.
-jq -r .payload < "$ATTESTATION" | base64 -d \
+# In a compact build the material/v0.3 predicate carries
+# { merkleRoot, treeSize, inventory: { state: "detached", digest, ... } }.
+# The per-file list lives in the inventory companion, and its predicate must
+# hash to the digest the material predicate signed.
+WANT=$(jq -r .payload < "$ATTESTATION" | base64 -d \
   | jq -r '.predicate.attestations[]
            | select(.type | test("material"))
-           | .attestation.leaves[]
-           | "\(.fileDigest)  \(.path)"' \
+           | .attestation.inventory.digest')
+jq -r .payload < "$INVENTORY" | base64 -d > inventory.statement.json
+GOT=$(jq -cj .predicate inventory.statement.json | sha256sum | awk '{print $1}')
+[ "$WANT" = "$GOT" ] || { echo "material inventory does not match the signed predicate" >&2; exit 1; }
+jq -r '.predicate.entries[] | "\(.fileDigest)  \(.path)"' inventory.statement.json \
   > expected.sha256
 sha256sum --check expected.sha256
 
@@ -169,8 +175,8 @@ Two checks: the bundle's contents match what the notary attestation recorded (`s
 | Was the cosign signature valid? | `container/cosign-verify.txt` (output of `cosign verify`) | (cosign) |
 | Did policy gate the promotion? | `verify-report.txt` containing `Verification succeeded / Evidence: Step: build` | (`cilock` verify output) |
 | Was any secret leaked through stdout? | Each step's `secretscan` predicate (if enabled); see [tutorial 1](./defending-against-supply-chain-attacks.md) | `secretscan` |
-| Did anything covertly read credentials from disk? | Each step's `command-run` predicate's `processes[].openedfiles` (if `--trace` was on); see [tutorial 1](./defending-against-supply-chain-attacks.md) | `command-run` |
-| Has the evidence been edited since release? | `audit-bundle.attestation.json` materials' digests vs. `sha256sum` of bundle contents | `material` |
+| Did anything covertly read credentials from disk? | Each step's `command-run` v0.2 predicate: `processes[].openedFiles` entries index `paths[]` and `digests[]` (if `--trace` was on; Linux records opened files, macOS records working-directory reads as `syscalls`); see [tutorial 1](./defending-against-supply-chain-attacks.md) | `command-run` |
+| Has the evidence been edited since release? | `audit-bundle.attestation.json` material inventory digests vs. `sha256sum` of bundle contents | `material` |
 
 Treat this table as the contract. If you add a new attestor in CI, add a row here so an auditor knows where to find its answer.
 
@@ -178,10 +184,10 @@ Treat this table as the contract. If you add a new attestor in CI, add a row her
 
 - **Not a substitute for retention policy.** GitHub Actions artifacts default to 90 days. If you want the bundle available 5 years later, push it to durable object storage (S3, GCS) at release time and record the upload as a separate `cilock run` step so the upload itself is attested.
 - **Not a substitute for Archivista.** Archivista is the supply-chain-native attestation store; an evidence bundle is what you hand an auditor who doesn't speak GraphQL. Both can coexist; pull the bundle's contents from Archivista at release time.
-- **Not free of the upstream limitations.** Detection is post-execution, trace is Linux-only, network egress isn't recorded. See the [trust model page](../concepts/trust-model.md) for the honest list.
+- **Not free of the upstream limitations.** Detection is post-execution, and `--trace` runs only on Linux and macOS. With `--trace`, network activity is recorded (connections, DNS lookups, TLS SNI) but not blocked. See the [trust model page](../concepts/trust-model.md) for the honest list.
 
 ## Further reading
 
 - [Verify in a release gate](../guides/verify-in-a-release-gate.md), the operational guidance for soft-fail vs. fail-closed and where in your CD the bundle creation step belongs.
 - [NIST SP 800-204D](https://csrc.nist.gov/pubs/sp/800/204/d/final), the standard that calls out signed pipeline attestations as a first-class control. Frederick Kautz of TestifySec is a co-author.
-- Cole's blog [Preventing the Claude Code Leak with Attestation Policies](https://testifysec.com/blog/preventing-claude-code-leak-attestation-policies) walks through the same wrap-attest-policy-verify loop against the March 2026 Claude Code source map incident; the policy enforcement pattern is identical, just over one step instead of a release-wide bundle.
+- The TestifySec blog post [Preventing the Claude Code Leak with Attestation Policies](https://testifysec.com/blog/preventing-claude-code-leak-attestation-policies) walks through the same wrap-attest-policy-verify loop against the March 2026 Claude Code source map incident; the policy enforcement pattern is identical, just over one step instead of a release-wide bundle.

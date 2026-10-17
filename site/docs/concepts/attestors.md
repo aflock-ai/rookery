@@ -121,30 +121,35 @@ cilock run --step build \
 
 ## Process tracing (`--trace`)
 
-Process tracing is the third layer of CI/lock's defense model. On Linux, it intercepts syscalls during the wrapped command's execution and records every file each process opens, plus suspicious syscalls (`ptrace`, `memfd_create`, `mount`, `clone`). The tracer backend is **eBPF where the kernel supports it, falling back to ptrace+seccomp otherwise** (see [How CI/lock captures files](./capture-modes.md) for backend selection).
+Process tracing is the third layer of CI/lock's defense model. It records the wrapped command's process tree and every file each process opens. On Linux it also records suspicious syscalls (`ptrace`, `memfd_create`, `mount`, `clone`), and the tracer backend is **eBPF where the kernel supports it, falling back to ptrace+seccomp otherwise** (see [How CI/lock captures files](./capture-modes.md) for backend selection). On macOS the backend reads the Seatbelt sandbox report (`sandbox-exec+oslog`). It records the process tree and each exec, but file reads appear only for files inside the working directory, as `file-read-data` events in the process's `syscalls` rather than as `openedFiles`. A report says the sandbox permitted a read, not that it succeeded, and the predicate's `summary.diagnostics.darwin.note` spells out the limits. A policy that matches `openedFiles` matches Linux traces.
 
 ### How it works
 
-When `--trace` is set, the `command-run` attestor enables tracing on the wrapped command. The captured data lands in the attestation as `openedfiles` (a `map[string]DigestSet` per process) and as discrete syscall records:
+When `--trace` is set, the `command-run` attestor enables tracing on the wrapped command. The predicate it signs is `https://aflock.ai/attestations/command-run/v0.2`, which interns repeated strings and digests into top-level tables. Each process lists its opened files as `openedFiles`, an array of `{pathId, digestId}` pairs that index `paths[]` and `digests[]`, and its syscall records inline:
 
 ```go
-// commandrun.go
-type ProcessInfo struct {
-    OpenedFiles map[string]cryptoutil.DigestSet `json:"openedfiles,omitempty"`
+// v2_marshal.go
+type V02Predicate struct {
+    Meta      V02Meta          `json:"_meta"`
+    Digests   []V02DigestEntry `json:"digests"` // {"digests": {"sha256": "..."}}
+    Paths     []string         `json:"paths"`
+    Processes []V02Process     `json:"processes"`
     // ...
 }
 
-type SyscallRecord struct {
-    Syscall string `json:"syscall"` // "memfd_create", "ptrace", "mount", "clone"
+type V02Process struct {
+    ProcessID   int            `json:"processid"`
+    OpenedFiles []V02FileRef   `json:"openedFiles,omitempty"` // {"pathId": 3, "digestId": 7}
+    Syscalls    []SyscallEvent `json:"syscalls,omitempty"`    // "memfd_create", "ptrace", "mount", "clone"
     // ...
 }
 ```
 
-Tracing is **Linux-only**. On other platforms the flag is a no-op (`tracing_unsupported.go`).
+Tracing runs on **Linux and macOS**. On any other platform `--trace` fails the run with `tracing not supported on this platform` (`tracing_unsupported.go`).
 
 ### Behavioral OPA policies
 
-The point of recording `openedfiles` is to let Rego policies match credential-harvesting filesystem fingerprints, without needing to see the credential content:
+The point of recording `openedFiles` is to let Rego policies match credential-harvesting filesystem fingerprints, without needing to see the credential content:
 
 ```rego
 # policy-trace-behavioral.rego (adapted from 43-trivy-attack-detection)
@@ -154,26 +159,27 @@ import rego.v1
 
 deny contains msg if {
     some proc in input.processes
-    some file in object.keys(proc.openedfiles)
+    some f in object.get(proc, "openedFiles", [])
+    file := input.paths[f.pathId]
     startswith(file, "/tmp/runner_collected")
-    msg := sprintf("Suspicious file access: process %s (PID %d) opened %s, matches credential harvesting pattern",
-        [proc.program, proc.processid, file])
+    msg := sprintf("Suspicious file access: PID %d opened %s, matches credential harvesting pattern",
+        [proc.processid, file])
 }
 
 deny contains msg if {
     some proc in input.processes
-    some file in object.keys(proc.openedfiles)
-    file == "/proc/self/environ"
-    msg := sprintf("Suspicious file access: process %s (PID %d) read /proc/self/environ, environment variable harvesting indicator",
-        [proc.program, proc.processid])
+    some f in object.get(proc, "openedFiles", [])
+    input.paths[f.pathId] == "/proc/self/environ"
+    msg := sprintf("Suspicious file access: PID %d read /proc/self/environ, environment variable harvesting indicator",
+        [proc.processid])
 }
 ```
 
-These are the actual rules from [`43-trivy-attack-detection/policy-trace-behavioral.rego`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection/policy-trace-behavioral.rego), tested in CI against a covert credential-harvesting attack.
+These rules are adapted to the `command-run/v0.2` shape from [`43-trivy-attack-detection/policy-trace-behavioral.rego`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/43-trivy-attack-detection/policy-trace-behavioral.rego), tested in CI against a covert credential-harvesting attack.
 
 ### Performance
 
-Trace overhead measured by Cole on an `npm install` workload: roughly **36% (5.1s → 6.9s)**. Significant enough that you'd enable trace selectively (e.g. on the build/install steps where third-party code runs), not on every step.
+Trace overhead measured by TestifySec on an `npm install` workload: roughly **36% (5.1s → 6.9s)**. Significant enough that you'd enable trace selectively (e.g. on the build/install steps where third-party code runs), not on every step.
 
 ### Enabling it
 

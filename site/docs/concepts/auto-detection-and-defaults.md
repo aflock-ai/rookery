@@ -10,17 +10,18 @@ sidebar_position: 7
 
 ## The default attestor set
 
-Some attestors always run and cannot be turned off with `-a` (drop them only with `--no-default-attestor`):
+Some attestors always run and are not controlled by `-a`:
 
-- **`product`** and **`material`** — the input/output Merkle trees. Always on.
-- **`command-run`** — the wrapped argv, exit code, and stdio digests.
+- **`product`** and **`material`**: the input/output Merkle trees. Always on. These two are the only attestors `--no-default-attestor` can drop, and dropping both is a fatal error.
+- **`command-run`**: the wrapped argv, exit code, and stdio. It runs whenever `cilock run` wraps a command, and `--no-default-attestor` cannot drop it.
 
-Two more are on by default but are part of the `-a` list, so they're replaced if you pass your own `-a`:
+Three more are the default value of `-a`, so they're replaced if you pass your own `-a`:
 
-- **`environment`** — OS, arch, working dir, (obfuscated) env vars.
-- **`git`** — commit, branch, remotes, tag.
+- **`environment`**: OS, arch, working dir, (obfuscated) env vars.
+- **`git`**: commit, branch, remotes, tag.
+- **`platform`**: the run's binding to a logged-in TestifySec platform tenant. It is dropped from the defaults when there is no platform session (offline, not logged in, or the platform disabled). An explicit `-a platform` is never dropped and fails the run when it cannot be produced.
 
-So a bare `cilock run -- go build ./...` already yields environment + git + command-run + material + product, signed.
+So a bare `cilock run -- go build ./...` already yields environment + git + command-run + material + product, signed, plus platform when you are logged in.
 
 ## `--workload`: when detection runs
 
