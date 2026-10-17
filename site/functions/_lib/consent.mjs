@@ -70,15 +70,21 @@ export async function withCountryHtml(response, country) {
  headers.set('cache-control', 'private, no-store');
  return new Response(withCountryMeta(await response.text(), country), {status: response.status, statusText: response.statusText, headers});
 }
+// A decline the browser would not keep as a cookie. After "Necessary only",
+// runtime.mjs replaces the page with its own URL carrying ts_choice=denied when
+// the ts_measurement cookie did not persist, and carries it onto the site's
+// links, so the replacement and the next page are served unmeasured: no
+// injected Web Analytics beacon, no ids. It can only subtract measurement.
+export const DECLINE_PARAM = 'ts_choice';
+export function declinedIn(url) {
+ try { return new URL(String(url)).searchParams.get(DECLINE_PARAM) === 'denied'; } catch { return false; }
+}
 // requestChoice is the stored choice a request (or the page itself) carries: the
-// ts_measurement cookie, or a decline the runtime put in the address
-// (?ts_choice=denied) because the browser would not store the cookie, so the
-// page's reload and the edge that serves it keep "Necessary only". The address
+// ts_measurement cookie, or a decline in the address (declinedIn), so the
+// replaced page and the edge that serves it keep "Necessary only". The address
 // only ever declines: a grant there is ignored.
 export function requestChoice(cookieHeader, url) {
- let addressDenies = false;
- try { addressDenies = new URL(String(url)).searchParams.get('ts_choice') === 'denied'; } catch {}
- if (addressDenies) return 'denied';
+ if (declinedIn(url)) return 'denied';
  return /(?:^|;\s*)ts_measurement=(granted|denied)(?:;|$)/.exec(String(cookieHeader || ''))?.[1] || '';
 }
 export const pageCountry = doc =>doc?.querySelector?.('meta[name="ts-country"]')?.getAttribute('content') || '';

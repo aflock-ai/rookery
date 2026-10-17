@@ -190,14 +190,15 @@ gtag('config', '${AW_ID}', { send_page_view: false });`,
   // testify:measurement-choice once when it boots and again when the visitor
   // picks. Without the runtime nothing here starts.
   function forget() { document.cookie = 'cl_camp=; Path=/; Max-Age=0; SameSite=Lax'; }
-  // A withdrawal after measurement started: tell Google first, then reload, so
-  // Factors and the beacon stop with the page and the edge expires cl_vid and
-  // cl_sid on the fresh load (they are HttpOnly; this script cannot).
+  // A withdrawal after measurement started: tell Google at once. runtime.mjs
+  // then replaces the page, so Factors and the beacon stop with it and the edge
+  // expires cl_vid and cl_sid on the fresh load (they are HttpOnly; this script
+  // cannot). It owns that navigation: a reload here would race it and, with
+  // the decline cookie refused, load the page measured again.
   function withdraw() {
     forget();
     if (!started) return;
     if (typeof gtag === 'function') gtag('consent', 'update', { ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied', analytics_storage: 'denied', functionality_storage: 'denied', personalization_storage: 'denied' });
-    location.reload();
   }
   window.addEventListener('testify:measurement-choice', function (ev) { if (ev.detail && ev.detail.granted) enable(); else withdraw(); });
 })();`,

@@ -175,6 +175,13 @@ test('a decline carried in the address (cookies refused) records no visit, in ev
   }
 });
 
+test('a decline carried in the address wins over a stored grant: no ids, nothing recorded', async () => {
+  const { cookies, writes } = await page({ path: '/download/?ts_choice=denied', cookie: `ts_measurement=granted; cl_vid=${VID}`, country: 'US' });
+  assert.deepEqual(named(cookies, 'cl_sid'), []);
+  assert.deepEqual(named(cookies, 'cl_vid'), ['cl_vid=; Path=/; Max-Age=0; SameSite=Lax; Secure; HttpOnly']);
+  assert.deepEqual(writes, []);
+});
+
 test('the address never grants: ts_choice=granted is ignored', async () => {
   const { writes } = await page({ path: '/download/?ts_choice=granted', country: 'DE' });
   assert.deepEqual(writes, []);
@@ -339,16 +346,17 @@ test('a grant on the page loads the tags once', () => {
   assert.deepEqual(consentUpdates(p), ['granted']);
 });
 
-test('withdrawing a grant revokes Google consent and reloads the page, cookies stored or not', () => {
-  // The runtime stores the decline, or carries it in the address (ts_choice)
-  // when cookies are refused, so the reload never measures again.
+test('withdrawing a grant revokes Google consent and leaves the navigation to runtime.mjs, cookies stored or not', () => {
+  // runtime.mjs replaces the page: it stores the decline, or carries it in the
+  // address (ts_choice) when cookies are refused (journeyconsent.chrome.test.mjs).
+  // A second navigation from here would race it.
   for (const cookie of ['ts_measurement=denied', '']) {
     const p = pageScript({ cookie });
     p.choose(true);
     assert.equal(p.loaded.length, 3);
     p.choose(false);
     assert.deepEqual(consentUpdates(p), ['granted', 'denied']);
-    assert.equal(p.reloads(), 1, JSON.stringify(cookie));
+    assert.equal(p.reloads(), 0, JSON.stringify(cookie));
     assert.ok(p.cookies.includes('cl_camp=; Path=/; Max-Age=0; SameSite=Lax'));
   }
 });

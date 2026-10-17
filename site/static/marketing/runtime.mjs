@@ -1,5 +1,5 @@
 import {campaignFromURL,updateAttribution,routeContext,handoffURL,readHandoff,eventFor,PROPERTY_HOSTS} from './model.mjs';
-import {decide,pageCountry,requestChoice,sellsOrShares} from './consent.mjs';
+import {decide,pageCountry,requestChoice,sellsOrShares,DECLINE_PARAM,declinedIn} from './consent.mjs';
 // A single lightweight implementation shared by all three public properties.
 // Local previews never contact production analytics.
 const property=location.hostname.replace(/^www\./,'');
@@ -14,8 +14,10 @@ function boot(){
  const country=pageCountry(document);
  // The choice lives here for the page; the cookie only remembers it, so a
  // browser that refuses the cookie still gets what it clicked.
- // A decline the browser would not store rides the page's reload as ts_choice, read
- // by requestChoice as the edge reads it (see choice); cleanHandoff strips it.
+ // A decline the browser would not store rides the address as ts_choice
+ // (consent.mjs declinedIn), read by requestChoice as the edge reads it (see
+ // choice). It stays there, and on this site's links, so a reload or the next
+ // page is still declined; a later grant drops it.
  let stored=requestChoice(document.cookie,location.href);
  const remember=value=>{stored=value;setCookie('ts_measurement',value,180*86400)};
  const decision=()=>decide({country,choice:stored,gpc:navigator.globalPrivacyControl===true,sellsOrShares:sellsOrShares(property)});
@@ -48,7 +50,7 @@ function boot(){
   setCookie('ts_jid',state.journey_id,90*86400);
   page();
  }
- function cleanHandoff(){const url=new URL(location.href);if(url.searchParams.has('_tsj')||url.searchParams.has('ts_choice')){url.searchParams.delete('_tsj');url.searchParams.delete('ts_choice');history.replaceState(history.state,'',url.pathname+url.search+url.hash)}}
+ function cleanHandoff(){const url=new URL(location.href);if(url.searchParams.has('_tsj')){url.searchParams.delete('_tsj');history.replaceState(history.state,'',url.pathname+url.search+url.hash)}}
  function send(type){
   if(!state.consented||!types.has(type))return;
   const key=context.path+':'+type;if(sent.has(key)&&type!=='cta_click')return;sent.add(key);
@@ -64,18 +66,27 @@ function boot(){
   const path=location.pathname;if(path===lastPath)return;lastPath=path;context=routeContext(property,path);sent=new Set();send('page_view');
  }
  function choice(granted){
-  remember(granted?'granted':'denied');
-  // Not stored (cookies refused): carry the decline in the address, so a page
-  // script that reloads to stop its trackers does not start them again.
-  if(!granted&&cookie('ts_measurement')!=='denied'){const url=new URL(location.href);url.searchParams.set('ts_choice','denied');history.replaceState(history.state,'',url.pathname+url.search+url.hash)}
-  setCookie('cl_consent',granted?'granted':'denied',180*86400);
-  const now=decision();consented=now.measure;
+  remember(granted?'granted':'denied');setCookie('cl_consent',granted?'granted':'denied',180*86400);
+  const was=consented;const now=decision();consented=now.measure;
   state.consented=consented;document.getElementById('ts-consent')?.remove();
   if(consented){initialize()}else{storage.remove('ts_journey');setCookie('ts_jid','',0);state={property,consented:false,journey_id:'',attribution:null};}
   if(now.showChoicesLink)choicesLink();
   if(now.gpcNotice)gpcNotice();
+  if(granted)dropDecline();
   announce();
+  // Scripts the page was served with, such as the zone-injected Web Analytics
+  // beacon or a site's own trackers, stop only with the page, so a decline
+  // replaces it and the edge serves the next one unmeasured. This runtime owns
+  // that navigation; the page scripts do not reload. With the decline cookie
+  // stored, a withdrawal reloads. Without it, a reload would measure again, and
+  // the edge may have served this page measured even though the page itself
+  // never measured, so any decline replaces the page with its URL carrying the
+  // decline.
+  if(!granted&&cookie('ts_measurement')!=='denied'){if(!declinedIn(location.href))location.replace(declineURL(location.href))}
+  else if(was&&!consented)location.reload();
  }
+ function declineURL(href){const url=new URL(href,location.href);url.searchParams.set(DECLINE_PARAM,'denied');return url.href}
+ function dropDecline(){if(declinedIn(location.href)){const url=new URL(location.href);url.searchParams.delete(DECLINE_PARAM);history.replaceState(history.state,'',url.pathname+url.search+url.hash)}}
  function announce(){
   // Optional advertising destinations stay controlled by the same decision.
   setZaraz(consented);
@@ -114,6 +125,8 @@ function boot(){
    const url=new URL(link.href,location.href);
    if(!marked){if(url.pathname.includes('/docs'))send('docs_open');else if(/\/(install|download|dl)(\/|$)/.test(url.pathname))send('install_click');else if(link.className.includes('button')||link.closest('nav')||url.hostname!==location.hostname)send('cta_click');}
    if(state.consented&&url.hostname!==location.hostname){link.href=handoffURL(link.href,location.href,state);}
+   // A decline held only on the URL follows the visitor to this site's next page.
+   if(declinedIn(location.href)&&url.origin===location.origin&&!declinedIn(url.href))link.href=declineURL(url.href);
   }
  });
  document.addEventListener('focusin',event=>{if(event.target instanceof Element&&event.target.closest('form[id^="lead-form-"]'))send('form_start')});
