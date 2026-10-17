@@ -1,6 +1,6 @@
 // Generated from site/marketing/relay.ts.
 /** Shared same-origin relay. A property-specific key signs only browser observations. */
-import {decide,sellsOrShares} from './consent.mjs';
+import {decide,requestChoice,sellsOrShares} from './consent.mjs';
 export interface JourneyEnv { SALESPOT_JOURNEY_HMAC_KEY?: string }
 const TYPES = new Set(['page_view','cta_click','docs_open','install_click','form_start','form_success_view','demo_start','demo_complete','content_engaged']);
 const JOURNEYS = new Set(['agent-code','platform-teams','technical-controls','private-deployment','developer-start','unassigned']);
@@ -31,7 +31,7 @@ export async function journeyRelay(request:Request, env:JourneyEnv, property:str
  // Browser choice, not identity. A forged choice cannot grant product authority.
  // The consent rule every property applies (consent.mjs), on the country the
  // edge observed for this request; no country is the opt-in case.
- const choice=(request.headers.get('cookie')||'').match(/(?:^|;\s*)ts_measurement=(granted|denied)(?:;|$)/)?.[1];
+ const choice=requestChoice(request.headers.get('cookie'),request.url);
  const country=(request as Request&{cf?:{country?:string}}).cf?.country;
  if(!decide({country,choice,gpc:request.headers.get('sec-gpc')==='1',sellsOrShares:sellsOrShares(property)}).measure)return reply(403);
  if(!env.SALESPOT_JOURNEY_HMAC_KEY)return reply(503);

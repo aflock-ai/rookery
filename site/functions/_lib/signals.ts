@@ -8,7 +8,7 @@
  * if present but never require them.
  */
 
-import { decide, sellsOrShares } from './consent.mjs';
+import { decide, requestChoice, sellsOrShares } from './consent.mjs';
 
 export type Cf = {
   asn?: number;
@@ -34,26 +34,17 @@ export function readCookie(header: string | null, name: string): string | undefi
  * The consent rule every TestifySec property applies (consent.mjs, generated
  * from site/marketing/consent.mjs), on the country Cloudflare observed for this
  * request: in the opt-in region (or with no country) only the stored
- * ts_measurement=granted choice that static/marketing/runtime.mjs writes;
+ * ts_measurement=granted choice that static/marketing/runtime.mjs writes (a
+ * decline it carried in the address, ?ts_choice=denied, counts: requestChoice);
  * elsewhere measurement is on unless the visitor declined, or is a US visitor
  * sending Global Privacy Control (cilock.dev's Google Ads and Factors tags make
  * it a property that sells or shares). Do Not Track is not read. The older
  * cl_consent cookie is not read either.
  */
 export function mayMeasure(req: Request): boolean {
-  const choice = /(?:^|;\s*)ts_measurement=(granted|denied)(?:;|$)/.exec(req.headers.get('cookie') || '')?.[1];
+  const choice = requestChoice(req.headers.get('cookie'), req.url);
   const country = (req as Request & { cf?: Cf }).cf?.country;
   return decide({ country, choice, gpc: req.headers.get('sec-gpc') === '1', sellsOrShares: sellsOrShares('cilock.dev') }).measure;
-}
-
-/** The edge's country for the page's consent decision (runtime.mjs reads it),
- *  written on every page: not a tracking cookie. When Cloudflare names no
- *  country it is expired, so an older value cannot decide for this request. */
-export function countryCookie(req: Request): string {
-  const country = (req as Request & { cf?: Cf }).cf?.country || '';
-  return /^[A-Z0-9]{2}$/.test(country)
-    ? `cf_country=${country}; Path=/; Max-Age=3600; SameSite=Lax; Secure`
-    : 'cf_country=; Path=/; Max-Age=0; SameSite=Lax; Secure';
 }
 
 const DATACENTER = ['amazon','aws','google cloud','googleusercontent','microsoft','azure','digitalocean','ovh','hetzner','linode','vultr','oracle','fastly','akamai','scaleway','leaseweb','contabo','choopa','alibaba','tencent','m247','datacamp','hostroyale'];

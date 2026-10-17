@@ -1,5 +1,5 @@
 import {campaignFromURL,updateAttribution,routeContext,handoffURL,readHandoff,eventFor,PROPERTY_HOSTS} from './model.mjs';
-import {decide,sellsOrShares} from './consent.mjs';
+import {decide,pageCountry,requestChoice,sellsOrShares} from './consent.mjs';
 // A single lightweight implementation shared by all three public properties.
 // Local previews never contact production analytics.
 const property=location.hostname.replace(/^www\./,'');
@@ -8,15 +8,23 @@ function boot(){
  const cookie=name=>document.cookie.split('; ').find(c=>c.startsWith(name+'='))?.slice(name.length+1)||'';
  const setCookie=(name,value,age)=>{document.cookie=`${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${age}; SameSite=Lax; Secure`;};
  // The shared consent rule (consent.mjs) on the edge's country, which the site's
- // edge sets as cf_country on this page's own response, so it is known before
- // anything here runs. No country is the opt-in case.
- const decision=()=>decide({country:cookie('cf_country'),choice:cookie('ts_measurement'),gpc:navigator.globalPrivacyControl===true,sellsOrShares:sellsOrShares(property)});
+ // edge writes into this page's own HTML (consent.mjs withCountryMeta), so it is
+ // known before anything here runs and nothing older can decide. No country,
+ // including a page the edge never touched, is the opt-in case.
+ const country=pageCountry(document);
+ // The choice lives here for the page; the cookie only remembers it, so a
+ // browser that refuses the cookie still gets what it clicked.
+ // A decline the browser would not store rides the page's reload as ts_choice, read
+ // by requestChoice as the edge reads it (see choice); cleanHandoff strips it.
+ let stored=requestChoice(document.cookie,location.href);
+ const remember=value=>{stored=value;setCookie('ts_measurement',value,180*86400)};
+ const decision=()=>decide({country,choice:stored,gpc:navigator.globalPrivacyControl===true,sellsOrShares:sellsOrShares(property)});
  const storage={get(key){try{return JSON.parse(localStorage.getItem(key)||'null')}catch{return null}},set(key,value){try{localStorage.setItem(key,JSON.stringify(value))}catch{}},remove(key){try{localStorage.removeItem(key)}catch{}}};
  // testifysec.com's earlier banner kept "Necessary only" in Zaraz's own consent
  // (the zaraz-consent cookie). An explicit denial there
  // is a stored choice and carries over. A grant there may have been set without
  // asking (that banner auto-granted outside its list), so it does not.
- const hadChoice=Boolean(cookie('ts_measurement'));
+ const hadChoice=Boolean(stored);
  // Once this runtime has written Zaraz's consent itself (ts_zaraz), what Zaraz
  // holds is a decision, not the visitor's answer, and is never read as one.
  const zarazDenied=purposes=>{const all=purposes&&typeof purposes==='object'?Object.values(purposes):[];return all.length>0&&all.every(granted=>granted===false)};
@@ -24,7 +32,7 @@ function boot(){
  // false by default for a visitor who never chose, which is not a refusal.
  const legacyDenied=()=>{if(cookie('ts_zaraz')==='1')return false;try{return zarazDenied(JSON.parse(decodeURIComponent(cookie('zaraz-consent'))))}catch{return false}};
  const setZaraz=granted=>{try{if(typeof window.zaraz?.consent?.setAll!=='function')return;window.zaraz.consent.setAll(granted);window.zaraz.consent.sendQueuedEvents?.();setCookie('ts_zaraz','1',180*86400)}catch{}};
- if(!hadChoice&&legacyDenied())setCookie('ts_measurement','denied',180*86400);
+ if(!hadChoice&&legacyDenied())remember('denied');
  const first=decision();
  let consented=first.measure;
  let state={property,consented,journey_id:'',attribution:null};
@@ -40,7 +48,7 @@ function boot(){
   setCookie('ts_jid',state.journey_id,90*86400);
   page();
  }
- function cleanHandoff(){if(new URL(location.href).searchParams.has('_tsj')){const url=new URL(location.href);url.searchParams.delete('_tsj');history.replaceState(history.state,'',url.pathname+url.search+url.hash)}}
+ function cleanHandoff(){const url=new URL(location.href);if(url.searchParams.has('_tsj')||url.searchParams.has('ts_choice')){url.searchParams.delete('_tsj');url.searchParams.delete('ts_choice');history.replaceState(history.state,'',url.pathname+url.search+url.hash)}}
  function send(type){
   if(!state.consented||!types.has(type))return;
   const key=context.path+':'+type;if(sent.has(key)&&type!=='cta_click')return;sent.add(key);
@@ -56,7 +64,11 @@ function boot(){
   const path=location.pathname;if(path===lastPath)return;lastPath=path;context=routeContext(property,path);sent=new Set();send('page_view');
  }
  function choice(granted){
-  setCookie('ts_measurement',granted?'granted':'denied',180*86400);setCookie('cl_consent',granted?'granted':'denied',180*86400);
+  remember(granted?'granted':'denied');
+  // Not stored (cookies refused): carry the decline in the address, so a page
+  // script that reloads to stop its trackers does not start them again.
+  if(!granted&&cookie('ts_measurement')!=='denied'){const url=new URL(location.href);url.searchParams.set('ts_choice','denied');history.replaceState(history.state,'',url.pathname+url.search+url.hash)}
+  setCookie('cl_consent',granted?'granted':'denied',180*86400);
   const now=decision();consented=now.measure;
   state.consented=consented;document.getElementById('ts-consent')?.remove();
   if(consented){initialize()}else{storage.remove('ts_journey');setCookie('ts_jid','',0);state={property,consented:false,journey_id:'',attribution:null};}

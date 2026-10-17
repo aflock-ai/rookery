@@ -23,7 +23,7 @@ What happens depends on the country Cloudflare places your request in.
   is not known, **none of the analytics, identification or advertising tags below runs,
   and we set none of their cookies, until you choose "Allow measurement"** in the
   banner. Before you choose, and after "Necessary only", we set only the cookie that
-  remembers your choice and `cf_country`. A "Your Privacy Choices" link in the page
+  remembers your choice. A "Your Privacy Choices" link in the page
   footer reopens the banner so you can change your choice at any time.
 - **In the United States**, there is no banner and measurement is on, unless you chose
   "Necessary only". The "Your Privacy Choices" link in the page footer opens the same
@@ -92,7 +92,6 @@ and we do not attempt to identify individuals or obtain personal email addresses
 
 | Cookie | Purpose | Set when | Lifetime | Party |
 |---|---|---|---|---|
-| `cf_country` | The country your request came from, so the page knows whether to ask; strictly necessary | Every page | 1 hour | First-party |
 | `ts_measurement` | Remembers your choice (`granted` or `denied`); strictly necessary | You choose in the banner | 180 days | First-party |
 | `cl_consent` | Older copy of the same choice, kept for compatibility | You choose in the banner | 180 days | First-party |
 | `cl_vid` | Returning-visitor analytics | When measurement is on (see Consent) | 2 years | First-party |

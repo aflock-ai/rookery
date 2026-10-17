@@ -37,8 +37,8 @@ export const sellsOrShares = host => SELLS_OR_SHARES[String(host || '').replace(
 
 // geoOf is the region class of the edge's country: 'eea', 'uk', 'ch', 'us',
 // 'other', or 'unknown' for no usable code (dev, no cf object, a proxy, XX, T1).
-// Only the edge's own country is read; a page reads it from the cf_country
-// cookie the edge writes on that page's response.
+// Only the edge's own country is read; a page reads it from the ts-country meta
+// the edge writes into that page (withCountryMeta).
 export function geoOf(country) {
  const code = typeof country === 'string' ? country.trim().toUpperCase() : '';
  if (!/^[A-Z]{2}$/.test(code) || NO_COUNTRY.has(code)) return 'unknown';
@@ -47,6 +47,41 @@ export function geoOf(country) {
  if (code === 'US') return 'us';
  return OPT_IN.has(code) ? 'eea' : 'other';
 }
+
+// The edge hands a page its country inside the HTML it serves, as
+// <meta name="ts-country" content="DE">, and the page reads only that. A page
+// the edge did not touch (Pages failing open to static assets) carries none and
+// decides as an unknown country, which shows the banner: nothing older, such as
+// a cookie from an earlier page, can decide for it.
+export function withCountryMeta(html, country) {
+ const code = typeof country === 'string' && /^[A-Z0-9]{2}$/.test(country) ? country : '';
+ return String(html).replace(/<head(?:\s[^>]*)?>/i, head => `${head}<meta name="ts-country" content="${code}">`);
+}
+// withCountryHtml is withCountryMeta over an edge's HTML Response. A bodyless
+// answer (304, 204, HEAD) passes through: it has no page to write into. A
+// rewritten page drops its validators (ETag, Last-Modified) so a later
+// conditional request cannot revalidate it into an earlier country's HTML, and
+// is marked private, no-store (Expires dropped) so no browser or shared cache
+// serves one visitor's country to the next request.
+export async function withCountryHtml(response, country) {
+ if (!response.body || response.status === 204 || response.status === 304) return response;
+ const headers = new Headers(response.headers);
+ for (const name of ['content-length', 'etag', 'last-modified', 'expires']) headers.delete(name);
+ headers.set('cache-control', 'private, no-store');
+ return new Response(withCountryMeta(await response.text(), country), {status: response.status, statusText: response.statusText, headers});
+}
+// requestChoice is the stored choice a request (or the page itself) carries: the
+// ts_measurement cookie, or a decline the runtime put in the address
+// (?ts_choice=denied) because the browser would not store the cookie, so the
+// page's reload and the edge that serves it keep "Necessary only". The address
+// only ever declines: a grant there is ignored.
+export function requestChoice(cookieHeader, url) {
+ let addressDenies = false;
+ try { addressDenies = new URL(String(url)).searchParams.get('ts_choice') === 'denied'; } catch {}
+ if (addressDenies) return 'denied';
+ return /(?:^|;\s*)ts_measurement=(granted|denied)(?:;|$)/.exec(String(cookieHeader || ''))?.[1] || '';
+}
+export const pageCountry = doc =>doc?.querySelector?.('meta[name="ts-country"]')?.getAttribute('content') || '';
 
 // decide is the whole decision, and pure: the same inputs always give the same
 // answer, with no clock, DOM or request read inside it. It is the rule the Lean

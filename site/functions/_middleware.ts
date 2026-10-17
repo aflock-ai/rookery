@@ -17,14 +17,15 @@
  * consent rule (_lib/signals.mayMeasure): a grant first in the opt-in region or
  * with no country, on by default elsewhere. Where it says no, this sets no
  * tracking cookie and expires any cl_vid/cl_sid the visitor already carries.
- * Every HTML response carries cf_country, the country the page decides on
- * (expired when Cloudflare names none). Only
+ * Every HTML page carries the edge's country in a ts-country meta, which the
+ * page decides on (none on a page this did not serve). Only
  * text/html responses are touched, so /install.sh, /dl/* and the manifests pass
  * through exactly as the route produced them (_lib/consent.test.mjs).
  */
 
 import { redirectDocumentation } from './_lib/docs-redirects';
-import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie, countryCookie } from './_lib/signals';
+import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie } from './_lib/signals';
+import { withCountryHtml } from './_lib/consent.mjs';
 import { UA_MAX, URLISH_MAX, boundedId, boundedText, trackingCookie } from './_lib/beacon';
 import { maybePrune } from './_lib/store';
 
@@ -47,8 +48,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   const cookieHeader = req.headers.get('cookie');
 
   const headers = new Headers(response.headers);
-  // The page's consent decision needs the edge's country before it runs.
-  headers.append('Set-Cookie', countryCookie(req));
 
   if (!mayMeasure(req)) {
     // A decline, or no grant where one is required, leaves no id behind. The
@@ -127,5 +126,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     }
   }
 
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  // Every page carries the edge's country in its own HTML (#13256).
+  return withCountryHtml(new Response(response.body, { status: response.status, statusText: response.statusText, headers }), cf.country);
 };

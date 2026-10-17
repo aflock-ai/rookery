@@ -59,33 +59,56 @@ function recorder() {
   };
 }
 
-async function page(opts) {
+async function page(opts = {}) {
   const rec = recorder();
   const res = await middleware({
-    request: request('/download/', opts),
+    request: request(opts.path || '/download/', opts),
     env: rec.env,
     waitUntil() {},
-    next: async () => new Response('<!doctype html><title>x</title>', { headers: { 'content-type': 'text/html; charset=utf-8' } }),
+    next: async () => new Response('<!doctype html><html><head><title>x</title></head></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } }),
   });
-  return { res, cookies: res.headers.getSetCookie(), writes: rec.writes };
+  const html = await res.text();
+  return { res, cookies: res.headers.getSetCookie(), writes: rec.writes, country: (html.match(/<meta name="ts-country" content="([^"]*)">/) || [])[1] };
 }
 
 const named = (cookies, name) => cookies.filter((c) => c.startsWith(name + '='));
 
-const countryCookie = (c) => `cf_country=${c}; Path=/; Max-Age=3600; SameSite=Lax; Secure`;
+// The edge's country rides in the page's HTML (a ts-country meta), never a cookie (#13256).
 
 for (const country of ['DE', 'GB', 'CH', 'XX', '']) {
-  test(`a first visit from ${country || 'an unknown country'} (opt-in) with no choice sets only the country and records nothing`, async () => {
-    const { cookies, writes } = await page({ country });
-    // No country from the edge expires any older one: it cannot decide this page.
-    assert.deepEqual(cookies, [/^[A-Z]{2}$/.test(country) ? countryCookie(country) : 'cf_country=; Path=/; Max-Age=0; SameSite=Lax; Secure']);
+  test(`a first visit from ${country || 'an unknown country'} (opt-in) with no choice sets no cookie, names the country in the page and records nothing`, async () => {
+    const { cookies, writes, country: inPage } = await page({ country });
+    assert.equal(inPage, /^[A-Z]{2}$/.test(country) ? country : '');
+    assert.deepEqual(cookies, []);
     assert.deepEqual(writes, []);
   });
 }
 
+test('a bodyless html answer (304, 204, HEAD) passes through, and a rewritten page drops its validators', async () => {
+  for (const [status, method] of [[304, 'GET'], [204, 'GET'], [200, 'HEAD']]) {
+    const res = await middleware({
+      request: request('/download/', { country: 'US', method }),
+      env: recorder().env,
+      waitUntil() {},
+      next: async () => new Response(null, { status, headers: { 'content-type': 'text/html; charset=utf-8', etag: '"a"' } }),
+    });
+    assert.equal(res.status, status, `${status} ${method}`);
+  }
+  // A page this rewrote carries no validator, so a later conditional request
+  // cannot revalidate it into an earlier country's HTML.
+  const res = await middleware({
+    request: request('/download/', { country: 'US' }),
+    env: recorder().env,
+    waitUntil() {},
+    next: async () => new Response('<html><head></head></html>', { headers: { 'content-type': 'text/html', etag: '"a"', 'last-modified': 'Thu, 15 Oct 2026 00:00:00 GMT' } }),
+  });
+  assert.equal(res.headers.get('etag'), null);
+  assert.equal(res.headers.get('last-modified'), null);
+});
+
 test('a first visit from outside the opt-in region is measured with no choice', async () => {
   const { cookies, writes } = await page({ country: 'US' });
-  assert.ok(cookies.includes(countryCookie('US')));
+  assert.ok(!cookies.some((c) => c.startsWith('cf_country=')), 'no country cookie');
   assert.equal(named(cookies, 'cl_vid').length, 1);
   assert.equal(named(cookies, 'cl_sid').length, 1);
   assert.ok(writes.length > 0);
@@ -116,7 +139,7 @@ test('a granted returning visitor keeps the ids it already has', async () => {
 test('Sec-GPC from a US visitor overrides a stored grant (cilock.dev sells or shares)', async () => {
   for (const cookie of [undefined, 'ts_measurement=granted']) {
     const { cookies, writes } = await page({ cookie, headers: { 'sec-gpc': '1' } });
-    assert.deepEqual(cookies, [countryCookie('US')], String(cookie));
+    assert.deepEqual(cookies, [], String(cookie));
     assert.deepEqual(writes, [], String(cookie));
   }
 });
@@ -133,12 +156,28 @@ test('a decline is remembered by the choice cookie alone and expires ids set bef
   for (const country of ['US', 'DE']) {
     const { cookies, writes } = await page({ cookie: `ts_measurement=denied; cl_vid=${VID}; cl_sid=${SID}`, country });
     assert.deepEqual(cookies.sort(), [
-      countryCookie(country),
       'cl_sid=; Path=/; Max-Age=0; SameSite=Lax; Secure; HttpOnly',
       'cl_vid=; Path=/; Max-Age=0; SameSite=Lax; Secure; HttpOnly',
     ].sort());
     assert.deepEqual(writes, []);
   }
+});
+
+// A browser that refuses cookies carries "Necessary only" through the runtime's
+// reload as ?ts_choice=denied (static/marketing/runtime.mjs). The edge reads the
+// same address, so the reloaded page records no visit. Only a decline rides
+// there: an address cannot grant.
+test('a decline carried in the address (cookies refused) records no visit, in every region', async () => {
+  for (const country of ['US', 'DE', '']) {
+    const { cookies, writes } = await page({ path: '/download/?ts_choice=denied', country });
+    assert.deepEqual(cookies, [], country);
+    assert.deepEqual(writes, [], country);
+  }
+});
+
+test('the address never grants: ts_choice=granted is ignored', async () => {
+  const { writes } = await page({ path: '/download/?ts_choice=granted', country: 'DE' });
+  assert.deepEqual(writes, []);
 });
 
 test('the page beacon records nothing without a grant in the opt-in region, nor after a decline anywhere', async () => {
@@ -300,14 +339,18 @@ test('a grant on the page loads the tags once', () => {
   assert.deepEqual(consentUpdates(p), ['granted']);
 });
 
-test('withdrawing a grant revokes Google consent and reloads the page', () => {
-  const p = pageScript({ cookie: 'ts_measurement=granted' });
-  p.choose(true);
-  assert.equal(p.loaded.length, 3);
-  p.choose(false);
-  assert.deepEqual(consentUpdates(p), ['granted', 'denied']);
-  assert.equal(p.reloads(), 1);
-  assert.ok(p.cookies.includes('cl_camp=; Path=/; Max-Age=0; SameSite=Lax'));
+test('withdrawing a grant revokes Google consent and reloads the page, cookies stored or not', () => {
+  // The runtime stores the decline, or carries it in the address (ts_choice)
+  // when cookies are refused, so the reload never measures again.
+  for (const cookie of ['ts_measurement=denied', '']) {
+    const p = pageScript({ cookie });
+    p.choose(true);
+    assert.equal(p.loaded.length, 3);
+    p.choose(false);
+    assert.deepEqual(consentUpdates(p), ['granted', 'denied']);
+    assert.equal(p.reloads(), 1, JSON.stringify(cookie));
+    assert.ok(p.cookies.includes('cl_camp=; Path=/; Max-Age=0; SameSite=Lax'));
+  }
 });
 
 test('a decline before anything started needs no reload', () => {
