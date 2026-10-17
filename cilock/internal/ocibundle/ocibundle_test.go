@@ -18,28 +18,22 @@ package ocibundle
 
 import (
 	"bytes"
-	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
-	"io"
 	"math/big"
 	"testing"
 	"time"
 
-	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/policy"
-	"github.com/aflock-ai/rookery/attestation/timestamp"
-	dtimestamp "github.com/digitorus/timestamp"
+	"github.com/aflock-ai/rookery/cilock/internal/ocibundle/bundletest"
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/verify"
@@ -47,109 +41,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testTSA issues real RFC 3161 tokens. Its leaf marks the timeStamping EKU
-// critical, as RFC 3161 §2.3 requires and sigstore-go enforces.
-type testTSA struct {
-	root, leaf *x509.Certificate
-	key        *ecdsa.PrivateKey
-}
-
-func newTestTSA(t *testing.T) *testTSA {
-	t.Helper()
-	now := time.Now()
-	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	rootTpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test tsa root"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
-		KeyUsage: x509.KeyUsageCertSign, IsCA: true, BasicConstraintsValid: true,
-	}
-	rootDER, err := x509.CreateCertificate(rand.Reader, rootTpl, rootTpl, &rootKey.PublicKey, rootKey)
-	require.NoError(t, err)
-	root, err := x509.ParseCertificate(rootDER)
-	require.NoError(t, err)
-	eku, err := asn1.Marshal([]asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 8}})
-	require.NoError(t, err)
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	leafTpl := &x509.Certificate{
-		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "test tsa"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
-		KeyUsage:        x509.KeyUsageDigitalSignature,
-		ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 37}, Critical: true, Value: eku}},
-	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTpl, root, &leafKey.PublicKey, rootKey)
-	require.NoError(t, err)
-	leaf, err := x509.ParseCertificate(leafDER)
-	require.NoError(t, err)
-	return &testTSA{root: root, leaf: leaf, key: leafKey}
-}
-
-// Timestamp implements timestamp.Timestamper the way TSPTimestamper does:
-// it returns the bare token, which is what cilock stores in the envelope.
-func (a *testTSA) Timestamp(_ context.Context, r io.Reader) ([]byte, error) {
-	b, err := io.ReadAll(r)
-	if err != nil {
-		return nil, err
-	}
-	h := sha256.Sum256(b)
-	ts := dtimestamp.Timestamp{
-		HashAlgorithm: crypto.SHA256, HashedMessage: h[:], Time: time.Now(),
-		Policy: asn1.ObjectIdentifier{1, 2, 3, 4, 1}, AddTSACertificate: true,
-	}
-	resp, err := ts.CreateResponseWithOpts(a.leaf, a.key, crypto.SHA256)
-	if err != nil {
-		return nil, err
-	}
-	parsed, err := dtimestamp.ParseResponse(resp)
-	if err != nil {
-		return nil, err
-	}
-	return parsed.RawToken, nil
-}
-
 const subjectHex = "2144aecbbe862f17a48f248b150c2f1daa2e8dc8b5ca4a68451a1c6874d365d6"
+
+type testTSA = bundletest.TSA
+
+func newTestTSA(t *testing.T) *testTSA { return bundletest.NewTSA(t) }
 
 // signedVSA is a key-signed, TSA-timestamped envelope over an in-toto
 // statement about subjectHex: the shape the POC attaches.
 func signedVSA(t *testing.T, tsa *testTSA) (dsse.Envelope, *ecdsa.PrivateKey) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	signer, err := cryptoutil.NewSigner(key)
-	require.NoError(t, err)
-	stmt, err := json.Marshal(map[string]any{
-		"_type":         "https://in-toto.io/Statement/v0.1",
-		"subject":       []any{map[string]any{"name": "image", "digest": map[string]string{"sha256": subjectHex}}},
-		"predicateType": "https://slsa.dev/verification_summary/v1",
-		"predicate":     map[string]any{"verificationResult": "PASSED"},
-	})
-	require.NoError(t, err)
-	env, err := dsse.Sign("application/vnd.in-toto+json", bytes.NewReader(stmt),
-		dsse.SignWithSigners(signer), dsse.SignWithTimestampers(tsa))
-	require.NoError(t, err)
-	require.Len(t, env.Signatures, 1)
-	require.Len(t, env.Signatures[0].Timestamps, 1)
-	return env, key
+	return bundletest.Signed(t, tsa, subjectHex, bundletest.VSAType, map[string]any{"verificationResult": "PASSED"})
 }
 
-// verifiedTimes runs cilock's envelope verification with the TSA trusted and
-// returns the TSA times it accepted: what a policy timestampConstraint reads.
-func verifiedTimes(t *testing.T, env dsse.Envelope, key *ecdsa.PrivateKey, tsa *testTSA) []time.Time {
-	t.Helper()
-	v, err := cryptoutil.NewVerifier(&key.PublicKey)
-	require.NoError(t, err)
-	checked, err := env.Verify(
-		dsse.VerifyWithVerifiers(v),
-		dsse.VerifyWithTimestampVerifiers(timestamp.NewVerifier(timestamp.VerifyWithCerts([]*x509.Certificate{tsa.root}))),
-		dsse.VerifyWithThreshold(1))
-	require.NoError(t, err)
-	var times []time.Time
-	for _, c := range checked {
-		times = append(times, c.VerifiedTimestamps...)
-	}
-	return times
-}
+var verifiedTimes = bundletest.VerifiedTimes
 
 var maxAgeHour = &policy.TimestampConstraint{MaxAge: "1h"}
 
@@ -243,7 +148,7 @@ func TestSigstoreGoVerifiesTheBundleAndItsTimestamp(t *testing.T) {
 			return root.NewExpiringKey(sv, time.Time{}, time.Time{}), nil
 		})
 		tm := root.TrustedMaterialCollection{keyMaterial, &tsaMaterial{tsa: &root.SigstoreTimestampingAuthority{
-			Root: tsa.root, Leaf: tsa.leaf, ValidityPeriodStart: time.Now().Add(-time.Hour),
+			Root: tsa.Root, Leaf: tsa.Leaf, ValidityPeriodStart: time.Now().Add(-time.Hour),
 		}}}
 		v, err := verify.NewVerifier(tm, verify.WithSignedTimestamps(1))
 		require.NoError(t, err)
