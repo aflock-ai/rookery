@@ -1345,7 +1345,9 @@ func (s *sandboxSession) record(ev sandboxEvent) {
 		at, ok := reportTime(ev.timestamp)
 		ev.pin = s.pin(ev.detail, at, ok)
 	}
-	s.noteActivity(ev.pid)
+	if !s.provenNotThisRunsSandbox(ev) {
+		s.noteActivity(ev.pid)
+	}
 	if ev.op == opFileRead && !ev.denied && !ev.canary && s.readCapture != nil {
 		ev.fileSnapshot = s.captureReadEvent(ev)
 	}
@@ -1391,6 +1393,33 @@ func (s *sandboxSession) noteActivity(pid int) {
 		// this build's, and only that one leaves the clock alone.
 		s.lastInTree = time.Now()
 	}
+}
+
+// provenNotThisRunsSandbox reports whether a report from a pid whose kernel
+// facts could not be read PROVES, by its own shape, that it was narrated under
+// another sandbox's profile, so it cannot hold the drain's quiet clock open
+// (#13426). Every process in this run's tree narrates its network operations
+// under this run's tagged rule (a second profile cannot be applied: deny(1)
+// forbidden-sandbox-reinit), so a network report without THIS run's tag was
+// not narrated by this run's sandbox; the harvest already counts it as proven
+// foreign (#12212). The tag is the only proof here: it is the one field the
+// kernel writes from this run's profile.
+//
+// A denial proves nothing about whose it is. A build child's refused
+// operation is reported as a deny too, and a child that exits before its
+// facts are read leaves exactly that shape, so a denial from an unreadable
+// pid keeps refreshing the clock like any other possibly-ours report.
+//
+// Only a pid nothing has linked to the tree, with unreadable facts, is decided
+// here. The root and a linked descendant are this build's whatever their
+// report says, and a readable pid keeps the ancestry rules in noteActivity.
+// On the EC2 Macs launchd respawns oahd every 10 s; each lives ~20 ms and
+// leaves a burst of reports from a pid already gone. Caller holds s.mu.
+func (s *sandboxSession) provenNotThisRunsSandbox(ev sandboxEvent) bool {
+	if s.rootPid == 0 || ev.pid == s.rootPid || s.ourPids[ev.pid] || s.facts[ev.pid].ok {
+		return false
+	}
+	return isNetworkOp(ev.op) && s.reportTag != "" && !ev.ownTag
 }
 
 // startedAfter reports whether f's kernel start time is later than root's.
