@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools show --format json",
   "count": 156,
-  "withDoc": 61,
+  "withDoc": 63,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -777,11 +777,11 @@
         "code-review"
       ],
       "primaryCategory": "code-review",
-      "description": "Snapshots GitHub PR review state for the current commit (or an explicit SHA/PR) via the GitHub REST API (token: GH_TOKEN/GITHUB_TOKEN, or `gh auth token` fallback).",
+      "description": "The cilock github-review attestor snapshots the pull request review state of a commit from the GitHub REST API (every PR that contains the commit and every review on it) and signs it as in-toto evidence.",
       "emitsFormats": [],
       "predicateType": "https://aflock.ai/attestations/github-review/v0.1",
       "runType": "prematerial",
-      "hasDoc": false
+      "hasDoc": true
     },
     {
       "name": "githubwebhook",
@@ -1494,11 +1494,11 @@
       "source": "attestor-backed",
       "categories": [],
       "primaryCategory": null,
-      "description": "(no detector.yaml; user-driven or always-on)",
+      "description": "The cilock platform attestor binds an attestation to the TestifySec platform tenant and product it was produced under, and records which identity signed in. It is on by default and skips itself when there is no platform identity.",
       "emitsFormats": [],
       "predicateType": "https://testifysec.com/attestations/platform/v0.1",
       "runType": "prematerial",
-      "hasDoc": false
+      "hasDoc": true
     },
     {
       "name": "pnpm-install",

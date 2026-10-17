@@ -93,6 +93,6 @@ See the constraint summary + reproduction recipe at [https://github.com/aflock-a
 ## See also
 
 - [Catalog row](../reference/attestor-catalog.md)
-- [Build from source](../getting-started/installation.md#build-from-source)
+- [Build a custom CI/lock](../guides/build-a-custom-cilock.md)
 - [`command-run`](./command-run.mdx) — pair with `--trace`
 - [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks.md)

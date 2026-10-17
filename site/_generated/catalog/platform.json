@@ -1,9 +1,9 @@
 {
   "name": "platform",
   "source": "attestor-backed",
-  "description": "(no detector.yaml; user-driven or always-on)",
+  "description": "The cilock platform attestor binds an attestation to the TestifySec platform tenant and product it was produced under, and records which identity signed in. It is on by default and skips itself when there is no platform identity.",
   "title": "platform",
-  "sidebarPosition": null,
+  "sidebarPosition": 35,
   "examplesRepo": null,
   "categories": [],
   "primaryCategory": null,
@@ -22,6 +22,47 @@
   "detectionCommand": null,
   "positiveSetup": "no detector.yaml; this attestor is always-on or user-driven",
   "negativeSetup": null,
-  "docSections": [],
-  "hasDoc": false
+  "docSections": [
+    {
+      "slug": "overview",
+      "title": "Overview",
+      "markdown": "Records the TestifySec platform tenant and product a run is bound to, plus the signed-in email or a CI workflow-identity marker, and emits the product and tenant as in-toto subjects."
+    },
+    {
+      "slug": "what-it-captures",
+      "title": "What it captures",
+      "markdown": "## What it captures\n\nThe attestor does not authenticate anything itself. It reads a binding that `cilock run` already resolved, from one of two sources:\n\n1. A stored `cilock login` session for the platform URL (`--platform-url`, default `https://platform.testifysec.com`). The session supplies tenant, product and email.\n2. An ambient CI workflow OIDC identity (GitHub Actions or GitLab CI) with no stored session. `cilock run` marks the platform URL as trusted only after its own same-origin check. If the run-entry gate resolved a tenant and product for that URL, they are recorded; otherwise only `workflow_identity: true` is recorded and the platform resolves the product on upload.\n\nFields (the `json` tags on `Attestor`):\n\n- `platform_url`: the platform the binding belongs to.\n- `tenant_id`, `tenant_name`: the tenant.\n- `product_id`, `product_name`: the product.\n- `email`: the signed-in user, from a stored session only.\n- `workflow_identity`: `true` when the run authenticated with an ambient CI workflow identity instead of a stored session.\n\nEvery field except `platform_url` is omitted when empty. The predicate carries no timestamp of its own; the DSSE signature and the TSA carry the signing time."
+    },
+    {
+      "slug": "when-to-use",
+      "title": "When to use",
+      "markdown": "## When to use\n\nYou do not normally ask for it. `platform` is in the default attestor set (`environment,git,platform`), so every `cilock run` without `-a` that has a platform identity records it. The `testifysec-product:<id>` subject is what the platform's ingestion reads to link the attestation to your product."
+    },
+    {
+      "slug": "flags",
+      "title": "Flags",
+      "markdown": "## Flags\n\nNone. The binding comes from the `cilock login` session or the ambient workflow identity. `CILOCK_PLATFORM_URL` is set by `cilock run` for the attestor; setting it yourself does not create a binding, because the workflow-identity path also requires an in-process trust marker that only `cilock run` sets."
+    },
+    {
+      "slug": "output-shape",
+      "title": "Output shape",
+      "markdown": "## Output shape\n\n```json\n{\n  \"platform_url\": \"https://platform.testifysec.com\",\n  \"tenant_id\": \"6f1c2a9e-...\",\n  \"tenant_name\": \"acme\",\n  \"product_id\": \"0b7d41c3-...\",\n  \"product_name\": \"payments-api\",\n  \"email\": \"dev@acme.example\"\n}\n```\n\nSubjects: `testifysec-product:<product_id>` and `testifysec-tenant:<tenant_id>`, each the SHA-256 of the id. A subject is emitted only when its id is set."
+    },
+    {
+      "slug": "gotchas",
+      "title": "Gotchas",
+      "markdown": "## Gotchas\n\n- **Dropped from the default set when it cannot run.** With `--offline`, with no session and no workflow identity, or a binary that does not register the attestor, `cilock run` removes `platform` from the auto defaults. Only the auto defaults are trimmed.\n- **An explicit `-a platform` is honoured as given.** If the binary does not register it, the run fails with \"attestor not found\". With no binding, the attestor returns a soft error: a warning, exit code 0, and no platform predicate.\n- **An empty binding is a skip, not an empty record.** A session or resolver that yields no URL, tenant, product or workflow identity is treated as no binding, so you never get a platform predicate without subjects.\n- **Workflow identity may carry no ids.** When the run-entry gate did not resolve a product, the predicate has `platform_url` and `workflow_identity: true` but no tenant or product subjects.\n- **Preset binaries.** The public `plugins/attestors/platform` package has no `init()`; the `cilock` binary registers it through its internal adapter. A binary built only from the public plugins (for example `cilock-all`) drops it from the defaults, with a warning when the run has a platform identity, so that run records no tenant binding."
+    },
+    {
+      "slug": "cli-example",
+      "title": "CLI example",
+      "markdown": "## CLI example\n\n```bash\ncilock login\ncilock run --step build -- make build\n```\n\nThe collection includes a `https://testifysec.com/attestations/platform/v0.1` predicate bound to the logged-in tenant and product."
+    },
+    {
+      "slug": "see-also",
+      "title": "See also",
+      "markdown": "## See also\n\n- [Connect to the platform](../getting-started/connect-to-the-platform)\n- [Concepts: signing & identity](../concepts/signing-and-identity)\n- [Catalog row](../reference/attestor-catalog)"
+    }
+  ],
+  "hasDoc": true
 }

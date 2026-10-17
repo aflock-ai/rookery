@@ -114,5 +114,5 @@ This was run with the released cilock 4.6.2: a two-identity file produced two `k
 ## See also
 
 - [Catalog row](../reference/attestor-catalog.md)
-- [Build from source](../getting-started/installation.md#build-from-source)
+- [Build a custom CI/lock](../guides/build-a-custom-cilock.md)
 - [`sarif`](./sarif.mdx), [`sbom`](./sbom.mdx) — typed equivalents

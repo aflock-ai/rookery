@@ -47,11 +47,12 @@ The `(always run)` and `(default)` markers in `cilock attestors list` show which
 |---|---|---|---|---|
 | `github-action` | `https://aflock.ai/attestations/github-action/v0.1` | execute | Workflow, job, run-id, actor, event, ref, SHA from `GITHUB_*` env | (cilock-native) |
 | `github` | `https://aflock.ai/attestations/github/v0.1` | prematerial | GitHub OIDC token claims (audience, subject, repo, ref) | [witness/github.md](https://github.com/in-toto/witness/blob/main/docs/attestors/github.md) |
-| `github-review` | `https://aflock.ai/attestations/github-review/v0.1` | prematerial | GitHub pull-request review state (reviewers, approval decisions) for the commit, fetched from the GitHub REST API. | (cilock-native) |
+| `github-review` | `https://aflock.ai/attestations/github-review/v0.1` | prematerial | GitHub pull-request review state (reviewers, approval decisions) for the commit, fetched from the GitHub REST API. | (cilock-native; see [github-review](../attestors/github-review.mdx)) |
 | `githubwebhook` | `https://aflock.ai/attestations/githubwebhook/v0.1` | postproduct | Inbound webhook payload digest for chain-of-custody | (cilock-native) |
 | `gitlab` | `https://aflock.ai/attestations/gitlab/v0.1` | prematerial | GitLab CI JWT identity, pipeline, job, runner, ref | [witness/gitlab.md](https://github.com/in-toto/witness/blob/main/docs/attestors/gitlab.md) |
 | `jenkins` | `https://aflock.ai/attestations/jenkins/v0.1` | prematerial | Jenkins build identity and job context | [witness/jenkins.md](https://github.com/in-toto/witness/blob/main/docs/attestors/jenkins.md) |
 | `jwt` | `https://aflock.ai/attestations/jwt/v0.1` | prematerial | Generic JWT identity capture (used for non-built-in OIDC sources) | [witness/jwt.md](https://github.com/in-toto/witness/blob/main/docs/attestors/jwt.md) |
+| `platform` (default) | `https://testifysec.com/attestations/platform/v0.1` | prematerial | The TestifySec platform tenant and product the run is bound to, from a `cilock login` session or an ambient CI workflow identity. Skipped when there is no platform identity. | (cilock-native; see [platform](../attestors/platform.mdx)) |
 
 ## Cloud identity & infrastructure
 
@@ -102,7 +103,7 @@ The on-disk Go package name and the attestor's `Name()` aren't always identical.
 
 ## Available in rookery but not in the default `cilock` binary
 
-These attestors live in [`rookery/plugins/attestors/`](https://github.com/aflock-ai/rookery/tree/main/plugins/attestors) but are not registered in the default `cilock` binary (some are imported but not registered, others aren't imported at all). To include them, add the blank-import to `cilock/cmd/cilock/main.go` and rebuild — see [Build from source](../getting-started/installation.md#build-from-source):
+These attestors live in [`rookery/plugins/attestors/`](https://github.com/aflock-ai/rookery/tree/main/plugins/attestors) but are not registered in the default `cilock` binary (some are imported but not registered, others aren't imported at all). To include them, add the blank-import to `cilock/cmd/cilock/main.go` and rebuild — see [Build a custom CI/lock](../guides/build-a-custom-cilock.md):
 
 `sinkhole-flows`, `vsa`
 

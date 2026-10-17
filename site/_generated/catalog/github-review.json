@@ -1,9 +1,9 @@
 {
   "name": "github-review",
   "source": "attestor-backed",
-  "description": "Snapshots GitHub PR review state for the current commit (or an explicit SHA/PR) via the GitHub REST API (token: GH_TOKEN/GITHUB_TOKEN, or `gh auth token` fallback).",
+  "description": "The cilock github-review attestor snapshots the pull request review state of a commit from the GitHub REST API (every PR that contains the commit and every review on it) and signs it as in-toto evidence.",
   "title": "github-review",
-  "sidebarPosition": null,
+  "sidebarPosition": 36,
   "examplesRepo": null,
   "categories": [
     "code-review"
@@ -54,6 +54,47 @@
   "detectionCommand": "touch .git/HEAD && cilock plan --format=json -- echo hi",
   "positiveSetup": "Create file \".git/HEAD\" in cwd",
   "negativeSetup": "Run in a tempdir without that file",
-  "docSections": [],
-  "hasDoc": false
+  "docSections": [
+    {
+      "slug": "overview",
+      "title": "Overview",
+      "markdown": "Reads the pull requests associated with a commit, or one named pull request, and every review on each, from the GitHub REST API, and records them as a point-in-time snapshot."
+    },
+    {
+      "slug": "what-it-captures",
+      "title": "What it captures",
+      "markdown": "## What it captures\n\nThe attestor resolves the repository and commit, picks a token, then reads either `GET /repos/{repo}/commits/{sha}/pulls` (commit mode) or `GET /repos/{repo}/pulls/{pr}` (PR mode), and `GET /repos/{repo}/pulls/{n}/reviews` for each PR. Every list is followed through its `Link: rel=\"next\"` pages at 100 per page.\n\nFields (the `json` tags on `Attestor`):\n\n- `repo`: `owner/name`.\n- `commit_sha`: the commit reviews were looked up for. In PR mode it is the PR's head SHA unless `--attestor-github-review-sha` is set.\n- `fetched_at`: wall-clock time of the read, RFC 3339 UTC.\n- `api_base_url`: the REST base that was read.\n- `token_source`: which source supplied the token: `flag`, `gh-token-env`, `github-token-env`, `gh-auth-token` or `anonymous`. The token itself is never recorded.\n- `prs[]`: `number`, `state` (`open`, `closed`, or `merged` when GitHub reports it merged), `head_sha`, `base_sha`, `url`, and `reviews[]`.\n- `reviews[]`: `state` (GitHub's value, for example `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED`), `user_login`, `submitted_at`, `commit_id`.\n\nThe attestor records reviews as GitHub returns them. It does not decide whether a PR is approved; write that rule in policy."
+    },
+    {
+      "slug": "when-to-use",
+      "title": "When to use",
+      "markdown": "## When to use\n\nTo make code review part of the evidence for a release: run it with `cilock attest` (no wrapped command) after the PR exists, then require `APPROVED` reviews from the reviewers you trust in a policy. It also works inside `cilock run`. Auto-detection attaches it when `.git/HEAD` exists and `GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_ACTIONS` is set."
+    },
+    {
+      "slug": "flags",
+      "title": "Flags",
+      "markdown": "## Flags\n\n| Flag | Default | Purpose |\n|---|---|---|\n| `--attestor-github-review-repo` | parsed from `git remote get-url origin` | `owner/name`. Required for a non-`github.com` remote. |\n| `--attestor-github-review-sha` | `git rev-parse HEAD` | Commit to look up. |\n| `--attestor-github-review-pr` | (none) | Attest this PR number directly, skipping the commit-to-PR lookup. |\n| `--attestor-github-review-token` | (none) | Token with the highest precedence. |\n| `--attestor-github-review-api-url` | `https://api.github.com` | REST base; for GitHub Enterprise Server use e.g. `https://ghe.example.com/api/v3`. |\n\nToken precedence: the flag, then `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token` (3-second limit), then anonymous."
+    },
+    {
+      "slug": "output-shape",
+      "title": "Output shape",
+      "markdown": "## Output shape\n\n```json\n{\n  \"repo\": \"acme/payments\",\n  \"commit_sha\": \"3f2a9c1...\",\n  \"fetched_at\": \"2026-10-16T14:02:11Z\",\n  \"api_base_url\": \"https://api.github.com\",\n  \"token_source\": \"github-token-env\",\n  \"prs\": [\n    {\n      \"number\": 42,\n      \"state\": \"merged\",\n      \"head_sha\": \"3f2a9c1...\",\n      \"base_sha\": \"a81d0e7...\",\n      \"url\": \"https://github.com/acme/payments/pull/42\",\n      \"reviews\": [\n        { \"state\": \"APPROVED\", \"user_login\": \"alice\", \"submitted_at\": \"2026-10-16T13:40:02Z\", \"commit_id\": \"3f2a9c1...\" }\n      ]\n    }\n  ]\n}\n```\n\nSubjects: `commitsha:<sha>`, `repo:<owner/name>`, `pr:<owner/name>#<number>` for each PR, and `reviewer:<login>` for each reviewer."
+    },
+    {
+      "slug": "gotchas",
+      "title": "Gotchas",
+      "markdown": "## Gotchas\n\n- **No attestation before the commit reaches GitHub.** If GitHub answers 422 \"No commit found\", the attestor fails and records nothing. An empty `prs` list would make \"every PR is approved\" true, so it is never signed for a commit GitHub has not seen.\n- **A commit in no PR is recorded with `prs: []`.** Your policy must require at least one PR if that matters.\n- **The snapshot is what the token could see.** A private repository read anonymously, or with a token that lacks access, fails with 401, 403 or 404. In GitHub Actions grant `pull-requests: read`; with a fine-grained PAT grant \"Pull requests: Read\".\n- **Anonymous is public-only and limited to 60 requests an hour.** The attestor warns when it falls back to anonymous, and warns louder inside GitHub Actions.\n- **The data is not signed by GitHub.** The attestor trusts the API; only cilock's own envelope makes the snapshot tamper-evident, as of `fetched_at`.\n- **Each request has a 30-second timeout.**"
+    },
+    {
+      "slug": "cli-example",
+      "title": "CLI example",
+      "markdown": "## CLI example\n\n```bash\n# Review state for HEAD of the current checkout\ncilock attest -a github-review -k key.pem -o review.bundle.json -s review-head\n\n# One PR, from any directory\ncilock attest -a github-review \\\n  --attestor-github-review-repo aflock-ai/rookery --attestor-github-review-pr 153 \\\n  -k key.pem -o review-pr153.bundle.json -s review-pr153\n```"
+    },
+    {
+      "slug": "see-also",
+      "title": "See also",
+      "markdown": "## See also\n\n- [`github`](./github)\n- [Catalog row](../reference/attestor-catalog)"
+    }
+  ],
+  "hasDoc": true
 }
