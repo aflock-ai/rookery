@@ -122,11 +122,22 @@ func requireVSASubjectBindings(subjects map[string]cryptoutil.DigestSet, results
 
 // addProducedDigests adds to bound, as algorithm:hex, every top-level subject
 // of one passed collection and, when its leaves provably fold to the signed
-// root, every product leaf. Material leaves are left out on purpose.
+// root, every product leaf. Material leaves are left out on purpose, and so
+// are the top-level subjects that do not vouch for their value (an input such
+// as the material tree root or a base image's docker materialdigest, or a
+// lookup-only key: attestation.SubjectVouches): F17
+// dropped material leaves but kept every top-level subject, so the empty
+// material tree root, sha256(""), bound `-f <empty file>` and a VSA was signed
+// for it. A hub value (attestation.IsHubValue) binds nothing either way.
 func addProducedDigests(bound map[string]bool, pc policy.PassedCollection, manifests manifestIndex, lookup func(string) ([]byte, bool)) error {
 	for _, subj := range pc.Collection.Statement.Subject {
+		if !attestation.SubjectVouches(subj.Name) {
+			continue
+		}
 		for algorithm, h := range subj.Digest {
-			bound[algorithm+":"+h] = true
+			if !attestation.IsHubValue(h) {
+				bound[algorithm+":"+h] = true
+			}
 		}
 	}
 	coll, err := pc.HydratedCollection()
@@ -143,7 +154,7 @@ func addProducedDigests(bound map[string]bool, pc policy.PassedCollection, manif
 			continue
 		}
 		for _, product := range producer.Products() {
-			if h := suppliedSHA256(product.Digest); h != "" {
+			if h := suppliedSHA256(product.Digest); h != "" && !attestation.IsHubValue(h) {
 				bound["sha256:"+h] = true
 			}
 		}
@@ -273,6 +284,13 @@ func suppliedSet(supplied []string) map[string]struct{} {
 // Bindings are sorted by step then digest for deterministic output.
 func matchedBindings(supplied []string, stepResults map[string]policy.StepResult, manifests manifestIndex) []subjectBinding {
 	want := suppliedSet(supplied)
+	// sha256("") is every empty file and every empty Merkle root, so a match
+	// on a hub value says nothing about the operator's artifact.
+	for d := range want {
+		if _, h, ok := strings.Cut(d, ":"); ok && attestation.IsHubValue(h) {
+			delete(want, d)
+		}
+	}
 	if len(want) == 0 {
 		return nil
 	}

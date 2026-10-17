@@ -22,10 +22,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"math/rand/v2"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -935,4 +941,207 @@ func TestMeasureOCIConfigBlob(t *testing.T) {
 		_, err := measure(p)
 		require.Error(t, err)
 	})
+}
+
+// A verdict may vouch only for what a passed step produced or is about.
+// These are the subject names the attestors write for what a step consumed,
+// and for keys kept only to find evidence.
+func TestSubjectVouches(t *testing.T) {
+	const base = "https://aflock.ai/attestations/"
+	for name, want := range map[string]bool{
+		base + "material/v0.3/tree:materials":                           false,
+		base + "material-manifest/v0.1/tree:materials":                  false,
+		base + "material/v0.1/file:go.sum":                              false,
+		base + "docker/v0.1/materialdigest:abc":                         false,
+		base + "docker/v0.1/materialuri:docker.io/library/alpine":       false,
+		base + "buildpacks/v0.1/runimagedigest:abc":                     false,
+		base + "oci/v0.1/layerdiffid00:sha256:abc":                      false,
+		base + "oci/v0.1/imagemanifest:sha256:abc":                      false,
+		base + "git/v0.1/parenthash:abc":                                false,
+		base + "command-run/v0.1/file:/etc/passwd":                      false,
+		base + "lockfiles/v0.1/file:go.sum":                             false,
+		base + "maven/v0.1/dependency:g/a@1":                            false,
+		base + "pip-install/v0.1/pip://requests@2":                      false,
+		"https://witness.dev/attestations/material/v0.3/tree:materials": false,
+		base + "product/v0.3/tree:products":                             true,
+		base + "product/v0.1/file:app.bin":                              true,
+		base + "oci/v0.1/imageid:abc":                                   true,
+		base + "docker/v0.1/imagedigest:abc":                            true,
+		base + "git/v0.1/commithash:abc":                                true,
+		base + "material/v0.3":                                          true,
+		"tree:materials":                                                true,
+	} {
+		assert.Equal(t, want, SubjectVouches(name), name)
+	}
+}
+
+// subjectKeyClasses is the reviewed class of every subject key an attestor's
+// Subjects() spells, by plugin directory: "input" and "lookup" keys never
+// vouch (SubjectVouches), "vouches" keys do. Some entries are literals the
+// scan below cannot tell from keys (a trivy section name); they are listed as
+// vouches because they never reach SubjectVouches as a key.
+var subjectKeyClasses = map[string]struct {
+	attestor string
+	keys     map[string]string
+}{
+	"asff":             {"asff", map[string]string{"aws:": "vouches"}},
+	"aws-codebuild":    {"aws-codebuild", map[string]string{"codebuild-build-id:": "vouches", "codebuild-project:": "vouches", "codebuild-source-version:": "vouches"}},
+	"aws-iid":          {"aws", map[string]string{"instanceid:": "vouches", "accountid:": "vouches", "imageid:": "vouches", "privateip:": "vouches"}},
+	"buildpacks":       {"buildpacks", map[string]string{"imagedigest:": "vouches", "imagereference:": "vouches", "runimagedigest:": "input"}},
+	"commandrun":       {"command-run", map[string]string{"file:": "input"}},
+	"docker":           {"docker", map[string]string{"imagedigest:": "vouches", "imagereference:": "vouches", "materialdigest:": "input", "materialuri:": "input"}},
+	"docker-bench":     {"docker-bench", map[string]string{"benchmark:": "vouches", "container:": "vouches"}},
+	"falco":            {"falco", map[string]string{"falco-events:": "vouches", "cluster:": "vouches", "rule:": "vouches", "report_file:": "vouches"}},
+	"gcp-iit":          {"gcp-iit", map[string]string{"instanceid:": "vouches", "instancename:": "vouches", "projectid:": "vouches", "projectnumber:": "vouches", "clusteruid:": "vouches"}},
+	"git":              {"git", map[string]string{"commithash": "vouches", "authoremail": "vouches", "committeremail": "vouches", "parenthash": "input", "refnameshort": "vouches", "remote": "vouches"}},
+	"github":           {"github", map[string]string{"pipelineurl:": "vouches", "projecturl:": "vouches"}},
+	"github-review":    {"github-review", map[string]string{"commitsha:": "vouches", "repo:": "vouches", "pr:": "vouches", "reviewer:": "vouches"}},
+	"githubaction":     {"github-action", map[string]string{"actionref:": "vouches"}},
+	"githubwebhook":    {"githubwebhook", map[string]string{"event:": "vouches", "reponame:": "vouches", "repourl:": "vouches", "sender:": "vouches", "githubwebhook": "vouches", "push": "vouches", "pull_request": "vouches", "pull_request_review": "vouches"}},
+	"gitlab":           {"gitlab", map[string]string{"pipelineurl:": "vouches", "joburl:": "vouches", "projecturl:": "vouches"}},
+	"gitlab-review":    {"gitlab-review", map[string]string{"commitsha:": "vouches", "project:": "vouches", "mrhead:": "vouches", "mergerequest:": "vouches", "approver:": "vouches"}},
+	"govulncheck":      {"govulncheck", map[string]string{"go:": "vouches"}},
+	"instruction-file": {"instruction-file", map[string]string{"instructionfile:": "vouches"}},
+	"jenkins":          {"jenkins", map[string]string{"pipelineurl:": "vouches", "jenkinsurl:": "vouches"}},
+	"kube-bench":       {"kube-bench", map[string]string{"cis-kubernetes": "vouches", "cis-kubernetes-": "vouches", "benchmark:": "vouches", "cluster:": "vouches", "node:": "vouches"}},
+	"link":             {"link", map[string]string{"file:": "vouches"}},
+	"linkerd-check":    {"linkerd-check", map[string]string{"check_file:": "vouches", "edges_file:": "vouches", "cluster:": "vouches", "fail": "vouches", "success": "vouches", "linkerd-overall:": "vouches"}},
+	"lockfiles":        {"lockfiles", map[string]string{"file:": "input"}},
+	"material":         {"material", map[string]string{"file:": "input", "tree:": "input"}},
+	"maven":            {"maven", map[string]string{"project:": "vouches", "dependency:": "input"}},
+	"oci":              {"oci", map[string]string{"manifestdigest:": "vouches", "tardigest:": "vouches", "imageid:": "vouches", "registrydigest:": "vouches", "imagetag:": "vouches", "layerdiffid": "input", "imagemanifest:": "lookup"}},
+	"pip-install":      {"pip-install", map[string]string{"pip:": "input", "pip-install": "vouches"}},
+	"platform":         {"platform", map[string]string{"testifysec-product:": "vouches", "testifysec-tenant:": "vouches"}},
+	"policyverify":     {"policyverify", map[string]string{"artifact:": "vouches", "policy:": "vouches"}},
+	"product":          {"product", map[string]string{"file:": "vouches", "tree:": "vouches"}},
+	"prowler":          {"prowler", map[string]string{"aws:": "vouches"}},
+	"sarif":            {"sarif", map[string]string{"imagedigest:": "vouches", "imageref:": "vouches"}},
+	"scubagoggles":     {"scubagoggles", map[string]string{"googleworkspace:": "vouches", "d:": "vouches", "ou:": "vouches"}},
+	"semgrep":          {"semgrep", map[string]string{"semgrep:": "vouches"}},
+	"sinkhole-flows":   {"sinkhole-flows", map[string]string{"pip:": "vouches", "pipw-sinkhole-scan:": "vouches", "pipw-sinkhole-flows-file:": "vouches"}},
+	"slsa":             {"slsa", map[string]string{"file:": "vouches"}},
+	"test-results":     {"test-results", map[string]string{"test-suite:": "vouches", "test-failure:": "vouches"}},
+	"trivy":            {"trivy", map[string]string{"trivy:": "vouches", "vuln": "vouches", "os-pkgs": "vouches", "lang-pkgs": "vouches", "config": "vouches", "misconfig": "vouches"}},
+}
+
+// subjectKeyLiteral is a string literal shaped like a subject key: no spaces,
+// lowercase start, ending or continuing at a ':', a format verb, or nothing.
+var subjectKeyLiteral = regexp.MustCompile(`^[a-z][a-zA-Z0-9_.-]*([:%@#/]|$)`)
+
+// TestEverySubjectKeyIsClassified makes SubjectVouches a decision per key
+// rather than a denylist nobody revisits: it reads every attestor's
+// Subjects() for the key literals it spells (string literals, and package
+// string constants it names) and fails on any key subjectKeyClasses does not
+// classify, and on any class SubjectVouches disagrees with. A key built
+// entirely at run time from data escapes the scan.
+func TestEverySubjectKeyIsClassified(t *testing.T) {
+	root := filepath.Join("..", "plugins", "attestors")
+	dirs, err := os.ReadDir(root)
+	require.NoError(t, err)
+	found := 0
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		for _, key := range subjectKeysIn(t, filepath.Join(root, d.Name())) {
+			found++
+			class, ok := subjectKeyClasses[d.Name()]
+			want, classified := class.keys[key]
+			if !ok || !classified {
+				t.Errorf("attestor %s emits subject key %q that nobody classified: add it to subjectKeyClasses as input, lookup or vouches, and to consumedSubjects or lookupOnlySubjects in anchor.go unless it vouches", d.Name(), key)
+				continue
+			}
+			if !strings.HasSuffix(key, ":") {
+				key += ":" // the git attestor joins a bare literal to its value with ':'
+			}
+			name := "https://aflock.ai/attestations/" + class.attestor + "/v0.1/" + key + "x"
+			assert.Equal(t, want == "vouches", SubjectVouches(name), "%s classified %s", name, want)
+		}
+	}
+	require.Greater(t, found, 50, "the scan must find the attestors' subject keys")
+}
+
+// subjectKeysIn returns the key prefixes the Subjects methods in one plugin
+// directory (and its subdirectories) spell.
+func subjectKeysIn(t *testing.T, dir string) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	var files []*ast.File
+	require.NoError(t, filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return err
+		}
+		f, err := parser.ParseFile(fset, p, nil, 0)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+		return nil
+	}))
+	consts := map[string]string{}
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs := spec.(*ast.ValueSpec)
+				for i, v := range vs.Values {
+					if bl, ok := v.(*ast.BasicLit); ok && bl.Kind == token.STRING && i < len(vs.Names) {
+						consts[vs.Names[i].Name], _ = strconv.Unquote(bl.Value)
+					}
+				}
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var keys []string
+	add := func(lit string) {
+		if strings.Contains(lit, " ") || !subjectKeyLiteral.MatchString(lit) {
+			return
+		}
+		key := lit
+		if i := strings.IndexAny(key, ":%"); i >= 0 {
+			key = key[:i]
+			if lit[i] == ':' {
+				key += ":"
+			}
+		}
+		if !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || fn.Name.Name != "Subjects" || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.BasicLit:
+					if n.Kind == token.STRING {
+						lit, _ := strconv.Unquote(n.Value)
+						add(lit)
+					}
+				case *ast.Ident:
+					if lit, ok := consts[n.Name]; ok {
+						add(lit)
+					}
+				}
+				return true
+			})
+		}
+	}
+	return keys
+}
+
+func TestIsHubValue(t *testing.T) {
+	empty := sha256.Sum256(nil)
+	assert.True(t, IsHubValue(hex.EncodeToString(empty[:])))
+	assert.True(t, IsHubValue(strings.ToUpper(hex.EncodeToString(empty[:]))))
+	other := sha256.Sum256([]byte("x"))
+	assert.False(t, IsHubValue(hex.EncodeToString(other[:])))
 }

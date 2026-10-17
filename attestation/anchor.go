@@ -622,7 +622,11 @@ func AnchorPrefixDenylist() []string {
 	return slices.Clone(anchorPrefixDenylist)
 }
 
-const prefixTree = "tree:"
+const (
+	prefixTree     = "tree:"
+	prefixFile     = "file:"
+	attestorDocker = "docker"
+)
 
 // commithash: left this list in D15 (3.7): the hardened git attestor's own
 // measured commit is a git-commit anchor, and only that row may use it.
@@ -651,13 +655,85 @@ func SeedDenylist() []SeedDenylistEntry {
 }
 
 var seedDenylist = []SeedDenylistEntry{
-	{Attestor: "docker", Prefix: "materialdigest:", Note: "the base image, shared by every image built on it"},
+	{Attestor: attestorDocker, Prefix: "materialdigest:", Note: "the base image, shared by every image built on it"},
 	{Attestor: "buildpacks", Prefix: "runimagedigest:", Note: "the run image, shared by every image built on it"},
 	{Attestor: "oci", Prefix: "layerdiffid", Note: "a base layer is shared by every image on that base"},
 	{Attestor: "material", Prefix: prefixTree, Note: "a root over a set of consumed files"},
 	{Attestor: "product", Prefix: prefixTree, Note: "a root over a set of produced files; bridge seeds excepted"},
-	{Attestor: "material", Version: "v0.1", Prefix: "file:", Note: "legacy consumed-file subjects"},
+	{Attestor: "material", Version: "v0.1", Prefix: prefixFile, Note: "legacy consumed-file subjects"},
 	{Attestor: "git", Prefix: "parenthash:", Note: "already unmatchable as sha1; kept for sha256 repositories"},
+}
+
+// consumedSubjects are the subject keys that record something a step
+// consumed: every seed-denylist entry but the product tree, and the input-side
+// keys the seed denylist does not name because no seed search reaches them.
+var consumedSubjects = append(slices.DeleteFunc(slices.Clone(seedDenylist), func(e SeedDenylistEntry) bool { return e.Attestor == "product" }),
+	SeedDenylistEntry{Attestor: "material-manifest", Prefix: prefixTree, Note: "the detached material tree's root"},
+	SeedDenylistEntry{Attestor: attestorDocker, Prefix: "materialuri:", Note: "where the base image was pulled from"},
+	SeedDenylistEntry{Attestor: "command-run", Prefix: prefixFile, Note: "a file the traced process opened"},
+	SeedDenylistEntry{Attestor: "lockfiles", Prefix: prefixFile, Note: "a lockfile the step read"},
+	SeedDenylistEntry{Attestor: "maven", Prefix: "dependency:", Note: "a dependency the build resolved"},
+	SeedDenylistEntry{Attestor: "pip-install", Prefix: "pip:", Note: "a package the step installed"},
+)
+
+// lookupOnlySubjects are subject keys that exist to find evidence and never
+// vouch for their value.
+var lookupOnlySubjects = []SeedDenylistEntry{
+	{Attestor: "oci", Prefix: "imagemanifest:", Note: "derived from a product file; a copied public manifest is not proof the step built that image"},
+}
+
+// SubjectVouches reports whether a collection statement subject, named as
+// Collection.Subjects names it ("<attestation type>/<key>"), may bind a
+// verdict about its value: a VSA subject, or a seed the platform signs PASSED
+// for. A subject that records an input does not (the material tree root, the
+// base image a build pulled, a file the traced process opened): the policy
+// judged what the step did with it, never how it was made, so a VSA naming it
+// would admit what was never verified. Nor does a lookup-only subject. A
+// subject whose name is not of that form keeps the old behaviour and vouches.
+//
+// This is a denylist, so a new attestor's input-side key vouches until it is
+// listed. TestEverySubjectKeyIsClassified scans every attestor's Subjects()
+// and fails on a key nobody classified, so adding one forces the decision.
+func SubjectVouches(subjectName string) bool {
+	attestor, version, key, ok := splitSubjectName(subjectName)
+	if !ok {
+		return true
+	}
+	matches := func(e SeedDenylistEntry) bool {
+		return e.Attestor == attestor && (e.Version == "" || e.Version == version) && strings.HasPrefix(key, e.Prefix)
+	}
+	return !slices.ContainsFunc(consumedSubjects, matches) && !slices.ContainsFunc(lookupOnlySubjects, matches)
+}
+
+// splitSubjectName reads "<scheme>://<host>/attestations/<attestor>/<version>/<key>",
+// resolving a legacy or renamed type first so a witness.dev spelling is
+// judged as its aflock.ai type.
+func splitSubjectName(name string) (attestor, version, key string, ok bool) {
+	const seg = "/attestations/"
+	i := strings.Index(name, seg)
+	if i < 0 {
+		return "", "", "", false
+	}
+	parts := strings.SplitN(name[i+len(seg):], "/", 3)
+	if len(parts) != 3 {
+		return "", "", "", false
+	}
+	resolved := ResolveLegacyType(name[:i] + seg + parts[0] + "/" + parts[1])
+	j := strings.Index(resolved, seg)
+	if j < 0 {
+		return "", "", "", false
+	}
+	typeParts := strings.SplitN(resolved[j+len(seg):], "/", 2)
+	if len(typeParts) != 2 {
+		return "", "", "", false
+	}
+	return typeParts[0], typeParts[1], parts[2], true
+}
+
+// IsHubValue reports whether a digest value, in any case, is on the hub list.
+func IsHubValue(value string) bool {
+	v := strings.ToLower(value)
+	return slices.ContainsFunc(hubValues, func(h HubValue) bool { return h.Value == v })
 }
 
 // HubValue is a value shared by unrelated artifacts; it is never an anchor
