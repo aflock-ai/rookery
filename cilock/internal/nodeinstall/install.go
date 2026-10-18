@@ -68,6 +68,8 @@ type Host struct {
 	Self       string
 	Run        func(name string, args ...string) ([]byte, error)
 	LookupUser func(name string) (*user.User, error)
+	UserGroups func(u *user.User) ([]string, error)
+	OwnerOf    func(path string) (int, error)
 }
 
 // DefaultHost acts on this machine.
@@ -82,6 +84,8 @@ func DefaultHost() (Host, error) {
 			return exec.Command(name, args...).CombinedOutput() // #nosec G204 -- fixed argv from this package, no shell
 		},
 		LookupUser: user.Lookup,
+		UserGroups: defaultUserGroups,
+		OwnerOf:    defaultOwnerOf,
 	}, nil
 }
 
