@@ -46,3 +46,7 @@ in response is not edited.
   Claude records a CycloneDX SBOM as signed evidence, writes a policy that
   bans `github.com/dgrijalva/jwt-go`, shows it blocking the repo, migrates the
   code and shows the same policy passing.
+- **[Verify a download before you install it](./verify-a-download.mdx)**:
+  Claude checks a cosign release's Sigstore bundle with `cilock verify-bundle`
+  against the signer named in Sigstore's docs, then shows a changed byte and a
+  wrong signer are both refused.

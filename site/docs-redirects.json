@@ -142,5 +142,6 @@
   "/use-cases/prove-a-policy": "/docs/cilock/use-cases/prove-a-policy",
   "/use-cases/release-gates": "/docs/cilock/use-cases/release-gates",
   "/use-cases/ship-what-you-built": "/docs/cilock/use-cases/ship-what-you-built",
+  "/use-cases/verify-a-download": "/docs/cilock/use-cases/verify-a-download",
   "/use-cases/vex-triage": "/docs/cilock/use-cases/vex-triage"
 }
