@@ -30,6 +30,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/policy"
+	"github.com/aflock-ai/rookery/cilock/internal/ocibundle"
 	"github.com/aflock-ai/rookery/cilock/internal/ocibundle/bundletest"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
@@ -316,7 +317,7 @@ func TestDetectRouteNamesAnAttTagAlreadyHoldingEvidence(t *testing.T) {
 // sha256-<hex> fallback tag index, where Kyverno type SigstoreBundle reads it.
 func fallbackBundle(t *testing.T, d name.Digest, env dsse.Envelope) {
 	t.Helper()
-	r, _, err := prepare(d, env, Registry{})
+	r, _, err := prepare(d, env, Registry{}, ocibundle.Options{})
 	require.NoError(t, err)
 	_, err = r.write(d, Registry{})
 	require.NoError(t, err)

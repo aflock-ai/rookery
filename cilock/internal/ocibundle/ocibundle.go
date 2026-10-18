@@ -46,12 +46,20 @@ const MediaType = "application/vnd.dev.sigstore.bundle.v0.3+json"
 // the envelope as an anchor, so it carries nothing a verifier can use. That
 // is the appliance VSA's shape (design §8b).
 func FromEnvelope(env dsse.Envelope) ([]byte, error) {
+	return FromEnvelopeWith(env, Options{})
+}
+
+// FromEnvelopeWith is FromEnvelope, except that an intermediate opts' trust
+// bundle holds byte for byte is omitted too: the verifier will hold it, so it
+// can still build the chain. That is the hosted platform VSA's shape, whose
+// leaf is issued by a real intermediate (design §8b point 2).
+func FromEnvelopeWith(env dsse.Envelope, opts Options) ([]byte, error) {
 	if len(env.Signatures) != 1 {
 		return nil, fmt.Errorf("a sigstore bundle carries one signature; this envelope has %d", len(env.Signatures))
 	}
 	sig := env.Signatures[0]
 	for _, inter := range sig.Intermediates {
-		if err := checkSelfSignedCA(inter); err != nil {
+		if err := checkOmittable(inter, opts.TrustBundle); err != nil {
 			return nil, err
 		}
 	}
@@ -97,9 +105,10 @@ func FromEnvelope(env dsse.Envelope) ([]byte, error) {
 	})
 }
 
-// checkSelfSignedCA accepts exactly one PEM certificate that is a CA, names
-// itself as issuer, and whose signature verifies under its own key.
-func checkSelfSignedCA(p []byte) error {
+// checkOmittable accepts exactly one PEM certificate that either is a CA,
+// names itself as issuer and verifies under its own key, or that tb holds
+// byte for byte.
+func checkOmittable(p []byte, tb *TrustBundle) error {
 	block, rest := pem.Decode(p)
 	if block == nil || block.Type != dsse.PemTypeCertificate || len(rest) != 0 {
 		return errors.New("a v0.3 sigstore bundle carries no intermediate certificates, and this one is not exactly one PEM certificate")
@@ -108,10 +117,16 @@ func checkSelfSignedCA(p []byte) error {
 	if err != nil {
 		return fmt.Errorf("parse intermediate certificate: %w", err)
 	}
-	if !c.BasicConstraintsValid || !c.IsCA || !bytes.Equal(c.RawIssuer, c.RawSubject) || c.CheckSignatureFrom(c) != nil {
-		return fmt.Errorf("a v0.3 sigstore bundle carries no intermediate certificates, and %q is not a self-signed CA it could omit", c.Subject.String())
+	if c.BasicConstraintsValid && c.IsCA && bytes.Equal(c.RawIssuer, c.RawSubject) && c.CheckSignatureFrom(c) == nil {
+		return nil
 	}
-	return nil
+	if tb.holds(block.Bytes) {
+		return nil
+	}
+	if tb != nil {
+		return fmt.Errorf("a v0.3 sigstore bundle carries no intermediate certificates, and %q is neither a self-signed CA nor in the trust bundle byte for byte", c.Subject.String())
+	}
+	return fmt.Errorf("a v0.3 sigstore bundle carries no intermediate certificates, and %q is not a self-signed CA it could omit (--trust-bundle names a PEM that holds it)", c.Subject.String())
 }
 
 // ToEnvelope decodes a v0.3 bundle written by FromEnvelope, or by any

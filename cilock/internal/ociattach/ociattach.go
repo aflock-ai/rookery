@@ -149,7 +149,13 @@ func (r Registry) opts() []remote.Option {
 // not been superseded by a newer one that is listed. A prune that cannot
 // finish returns a *PruneError next to the digest.
 func Attach(d name.Digest, env dsse.Envelope, replace bool, reg Registry) (v1.Hash, error) {
-	r, predicateType, err := prepare(d, env, reg)
+	return AttachWith(d, env, replace, reg, ocibundle.Options{})
+}
+
+// AttachWith is Attach, converting the envelope with opts (a trust bundle
+// that lets a chain the verifier holds be left out of the bundle).
+func AttachWith(d name.Digest, env dsse.Envelope, replace bool, reg Registry, opts ocibundle.Options) (v1.Hash, error) {
+	r, predicateType, err := prepare(d, env, reg, opts)
 	if err != nil {
 		return v1.Hash{}, err
 	}
@@ -234,7 +240,7 @@ func (e *PruneError) Error() string {
 func (e *PruneError) Unwrap() error { return e.Cause }
 
 // prepare checks env against d and builds the referrer to write.
-func prepare(d name.Digest, env dsse.Envelope, reg Registry) (referrer, string, error) {
+func prepare(d name.Digest, env dsse.Envelope, reg Registry, opts ocibundle.Options) (referrer, string, error) {
 	predicateType, err := checkEnvelope(env, d)
 	if err != nil {
 		return referrer{}, "", err
@@ -246,7 +252,7 @@ func prepare(d name.Digest, env dsse.Envelope, reg Registry) (referrer, string, 
 	if subject.Digest.String() != d.DigestStr() {
 		return referrer{}, "", fmt.Errorf("registry answered %s for %s", subject.Digest, d.DigestStr())
 	}
-	b, err := ocibundle.FromEnvelope(env)
+	b, err := ocibundle.FromEnvelopeWith(env, opts)
 	if err != nil {
 		return referrer{}, "", err
 	}

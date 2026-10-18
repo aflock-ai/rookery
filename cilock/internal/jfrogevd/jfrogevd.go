@@ -70,6 +70,9 @@ type Options struct {
 	Alias   string // trusted-key alias to put in the keyid; empty: the envelope's own keyid
 	Replace bool
 	Bundle  bool // post 8a's Sigstore bundle instead of the DSSE envelope
+	// TrustBundle lets the bundle omit an intermediate it holds byte for
+	// byte (ocibundle.FromEnvelopeWith). Read only with Bundle.
+	TrustBundle *ocibundle.TrustBundle
 }
 
 // Result is one subject's outcome.
@@ -407,7 +410,7 @@ func (c Client) deployPlan(ctx context.Context, env dsse.Envelope, o Options) (s
 	if o.Bundle {
 		// A bundle is not verified by alias (8d.5) and carries no keyid field
 		// JFrog reads, so a keyless envelope with no keyid is fine here.
-		body, err := deployBody(env, alias, true)
+		body, err := deployBody(env, alias, &ocibundle.Options{TrustBundle: o.TrustBundle})
 		return alias, body, err
 	}
 	if err := checkAlias(alias); err != nil {
@@ -428,7 +431,7 @@ func (c Client) deployPlan(ctx context.Context, env dsse.Envelope, o Options) (s
 		// REST APIs).
 		keyid += ";PS256"
 	}
-	body, err := deployBody(env, keyid, false)
+	body, err := deployBody(env, keyid, nil)
 	return alias, body, err
 }
 
@@ -474,10 +477,11 @@ func signedWithRSA(sig dsse.Signature, keys map[string]string, listed bool, alia
 
 // deployBody is the DSSE shape deployEvidence documents, payload, payloadType
 // and keyid+sig only, or 8a's bundle. The keyid is outside what the DSSE
-// signature covers, so setting it leaves the signature valid.
-func deployBody(env dsse.Envelope, keyid string, bundle bool) ([]byte, error) {
-	if bundle {
-		return ocibundle.FromEnvelope(env)
+// signature covers, so setting it leaves the signature valid. A non-nil
+// bundle selects the bundle, converted with those options.
+func deployBody(env dsse.Envelope, keyid string, bundle *ocibundle.Options) ([]byte, error) {
+	if bundle != nil {
+		return ocibundle.FromEnvelopeWith(env, *bundle)
 	}
 	return json.Marshal(map[string]any{
 		"payload":     base64.StdEncoding.EncodeToString(env.Payload),

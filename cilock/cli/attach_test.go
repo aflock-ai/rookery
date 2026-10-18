@@ -219,6 +219,22 @@ func TestAttachRefusesAnUnknownTarget(t *testing.T) {
 	require.ErrorContains(t, executeCmd("attach", ref, "--envelope", path, "--to", "s3"), "want auto, referrers, cosign-att, jfrog-evidence or all")
 }
 
+// A --trust-bundle that holds no CA certificate fails before anything is
+// written, rather than attaching as if no bundle were named.
+func TestAttachRefusesAnUnusableTrustBundle(t *testing.T) {
+	ref, h := pushTestImage(t, true)
+	path, _, _, _ := writeVSA(t, h, "PASSED")
+	dir := t.TempDir()
+	for name, body := range map[string]string{"empty.pem": "", "garbage.pem": "not a certificate"} {
+		tb := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(tb, []byte(body), 0o600))
+		require.ErrorContains(t, executeCmd("attach", ref, "--envelope", path, "--trust-bundle", tb), "trust bundle holds no certificates")
+	}
+	require.ErrorContains(t, executeCmd("attach", ref, "--envelope", path, "--trust-bundle", filepath.Join(dir, "missing.pem")), "--trust-bundle")
+	_, _, err := executeCmdOutput("download", ref)
+	require.ErrorContains(t, err, "has no attached attestations", "nothing was attached")
+}
+
 func TestAttachToJFrogWithoutCredentialsSaysHowToGiveThem(t *testing.T) {
 	ref, h := pushTestImage(t, true)
 	path, _, _, _ := writeVSA(t, h, "PASSED")

@@ -26,6 +26,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/cilock/internal/jfrogevd"
 	"github.com/aflock-ai/rookery/cilock/internal/ociattach"
+	"github.com/aflock-ai/rookery/cilock/internal/ocibundle"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
@@ -94,6 +95,13 @@ be read back is left in place and the command exits non-zero. Exit 0 is the only
 result that means the image was re-verified; on any other exit, retry the same
 envelope (the manifest is the same digest, so it is idempotent).
 
+A Sigstore bundle carries the signing certificate but no intermediates. A
+self-signed root among them is left out, since no verifier may take a root
+from the envelope. Any other intermediate is refused unless --trust-bundle
+names a PEM file that holds it byte for byte: the CA certificates the verifier
+will be given (for the hosted platform, discovery's signing.trust_bundle_pem).
+Only then is it left out, because the verifier can still build the chain.
+
 Credentials come from the docker keychain, as for docker pull.`
 
 // AttachCmd is `cilock attach`: write signed envelopes to an image, as
@@ -101,7 +109,7 @@ Credentials come from the docker keychain, as for docker pull.`
 func AttachCmd() *cobra.Command {
 	var envelopes []string
 	var replace bool
-	var to, output string
+	var to, output, trustBundle string
 	var jf jfrogFlags
 	cmd := &cobra.Command{
 		Use:   "attach <repo>@sha256:<hex> --envelope FILE [--envelope FILE...]",
@@ -126,11 +134,15 @@ func AttachCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			tb, err := readTrustBundle(trustBundle)
+			if err != nil {
+				return err
+			}
 			reg := ociRegistry(cmd)
 			var results []attachResult
 			var failed error
 			for _, path := range envelopes {
-				rs, err := attachOne(cmd, d, path, to, replace, reg, &jf)
+				rs, err := attachOne(cmd, d, path, to, replace, reg, &jf, tb)
 				results = append(results, rs...)
 				if err != nil && failed == nil {
 					failed = fmt.Errorf("%s: %w", path, err)
@@ -146,9 +158,28 @@ func AttachCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&replace, "replace", false, "after the new one is listed, delete the image's older VSAs (by signed timeVerified)")
 	cmd.Flags().StringVar(&to, "to", "auto", "where to attach: auto, referrers, cosign-att, jfrog-evidence or all")
 	cmd.Flags().StringVar(&output, "format", formatText, "Output format: text (default) or json")
+	cmd.Flags().StringVar(&trustBundle, "trust-bundle", "", "PEM CA certificates the verifier is given (the platform's signing.trust_bundle_pem); an intermediate it holds byte for byte is left out of the Sigstore bundle")
 	jf.register(cmd, true)
 	cmd.AddCommand(jfrogKeyCmd())
 	return cmd
+}
+
+// readTrustBundle reads --trust-bundle. Unset is nil: only a self-signed root
+// is then left out. Set, it must parse, so a wrong path or an empty or garbage
+// file fails before anything is written.
+func readTrustBundle(path string) (*ocibundle.TrustBundle, error) {
+	if path == "" {
+		return nil, nil
+	}
+	p, err := os.ReadFile(path) //nolint:gosec // operator-named input file
+	if err != nil {
+		return nil, fmt.Errorf("--trust-bundle: %w", err)
+	}
+	tb, err := ocibundle.ParseTrustBundle(p)
+	if err != nil {
+		return nil, fmt.Errorf("--trust-bundle %s: %w", path, err)
+	}
+	return tb, nil
 }
 
 const (
@@ -180,7 +211,7 @@ const cosignAttNote = "note: cosign-att is a compatibility layout for Kyverno ty
 // auto, detection) names, and reports each. A failure before any route is
 // chosen is reported too, as one row naming --to, so --format json never
 // leaves out an envelope that failed.
-func attachOne(cmd *cobra.Command, d name.Digest, path, to string, replace bool, reg ociattach.Registry, jf *jfrogFlags) ([]attachResult, error) {
+func attachOne(cmd *cobra.Command, d name.Digest, path, to string, replace bool, reg ociattach.Registry, jf *jfrogFlags, tb *ocibundle.TrustBundle) ([]attachResult, error) {
 	unrouted := func(err error) ([]attachResult, error) {
 		return []attachResult{{Envelope: path, Route: to, Reason: "failed before a route was chosen", Error: err.Error()}}, err
 	}
@@ -200,7 +231,7 @@ func attachOne(cmd *cobra.Command, d name.Digest, path, to string, replace bool,
 	var failed error
 	for _, route := range routes {
 		res := attachResult{Envelope: path, Route: route, Reason: reasons[route], KyvernoType: ociattach.KyvernoTypeOf(route)}
-		err := attachRoute(cmd, d, route, env, raw, replace, reg, jf, &res)
+		err := attachRoute(cmd, d, route, env, raw, replace, reg, jf, tb, &res)
 		res.Confirmed = err == nil
 		if err != nil {
 			res.Error = err.Error()
@@ -237,10 +268,10 @@ func routesFor(d name.Digest, env dsse.Envelope, to string, reg ociattach.Regist
 
 // attachRoute writes env (raw, its file bytes) on one route and records the
 // reference it wrote in res.
-func attachRoute(cmd *cobra.Command, d name.Digest, route string, env dsse.Envelope, raw []byte, replace bool, reg ociattach.Registry, jf *jfrogFlags, res *attachResult) error {
+func attachRoute(cmd *cobra.Command, d name.Digest, route string, env dsse.Envelope, raw []byte, replace bool, reg ociattach.Registry, jf *jfrogFlags, tb *ocibundle.TrustBundle, res *attachResult) error {
 	switch route {
 	case ociattach.RouteReferrers:
-		h, err := ociattach.Attach(d, env, replace, reg)
+		h, err := ociattach.AttachWith(d, env, replace, reg, ocibundle.Options{TrustBundle: tb})
 		if err == nil {
 			res.Ref = d.Context().Digest(h.String()).String()
 		}
@@ -263,7 +294,7 @@ func attachRoute(cmd *cobra.Command, d name.Digest, route string, env dsse.Envel
 		if err != nil {
 			return err
 		}
-		res.JFrog, err = jfrogevd.Attach(cmd.Context(), c, d, env, jfrogevd.Options{Alias: jf.alias, Replace: replace, Bundle: jf.bundle})
+		res.JFrog, err = jfrogevd.Attach(cmd.Context(), c, d, env, jfrogevd.Options{Alias: jf.alias, Replace: replace, Bundle: jf.bundle, TrustBundle: tb})
 		if len(res.JFrog) > 0 {
 			res.Ref = res.JFrog[0].Subject
 		}
