@@ -104,15 +104,24 @@ func PlatformTimestamper(tsaURL string) (timestamp.Timestamper, error) {
 // SignEnvelope signs body as a DSSE envelope with the node key and requires a
 // timestamp on the signature from ts.
 func SignEnvelope(ctx context.Context, payloadType string, body io.Reader, s *CryptoSigner, ts timestamp.Timestamper) (dsse.Envelope, error) {
+	return SignEnvelopeWith(ctx, payloadType, body, DSSESigner{CS: s}, ts)
+}
+
+// SignEnvelopeWith is SignEnvelope for any DSSE signer: exactly one
+// signature, and it must carry a timestamp from ts.
+func SignEnvelopeWith(ctx context.Context, payloadType string, body io.Reader, s cryptoutil.Signer, ts timestamp.Timestamper) (dsse.Envelope, error) {
 	if ts == nil {
 		return dsse.Envelope{}, errors.New("nodesign: a timestamper is required")
 	}
 	if err := ctx.Err(); err != nil {
 		return dsse.Envelope{}, err
 	}
-	env, err := dsse.Sign(payloadType, body, dsse.SignWithSigners(DSSESigner{CS: s}), dsse.SignWithTimestampers(ts))
+	env, err := dsse.Sign(payloadType, body, dsse.SignWithSigners(s), dsse.SignWithTimestampers(ts))
 	if err != nil {
 		return dsse.Envelope{}, err
+	}
+	if len(env.Signatures) != 1 {
+		return dsse.Envelope{}, fmt.Errorf("nodesign: want one signature, got %d", len(env.Signatures))
 	}
 	for _, sig := range env.Signatures {
 		if len(sig.Timestamps) == 0 {

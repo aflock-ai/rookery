@@ -1,0 +1,212 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package nodereceipt
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/intoto"
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/attestation/timestamp"
+	"github.com/aflock-ai/rookery/cilock/internal/nodesign"
+)
+
+// Launch is what the node holds once the shim's hello is in and the kernel
+// state of the unit's main process has been read back.
+type Launch struct {
+	ID        string
+	StartedAt time.Time // before the node asked systemd to start the unit
+	Host      nodeevidence.Host
+	Profile   nodeevidence.Profile
+	UID       int
+	Argv      []string
+	Hello     nodeevidence.Hello
+	Cgroup    string
+	MainPID   int
+	Readback  []nodeevidence.Fact
+	Denied    []nodeevidence.DeniedPath
+	// SameUIDOutsideUnit is coverage.same_uid_outside_unit; uid_exclusive is
+	// true exactly when it is none-at-launch, so the two cannot disagree.
+	SameUIDOutsideUnit string
+}
+
+var (
+	uuidRE   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	hex64RE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	factRE   = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	sourceRE = regexp.MustCompile(`^(node|shim):/`)
+)
+
+// Statement returns the in-toto statement bytes for l, subjects session-key
+// (the shim's key) and node-key (nodePub). It refuses a launch whose profile
+// digest is not BoundaryDigest of the profile, a session key that is not
+// canonical P-256 DER, and any field outside the frozen enums.
+func Statement(l Launch, nodePub crypto.PublicKey) ([]byte, error) {
+	pred, sessionSHA, err := predicate(l)
+	if err != nil {
+		return nil, err
+	}
+	if !isP256(nodePub) {
+		return nil, errors.New("receipt: node key is not ECDSA P-256")
+	}
+	nodeSHA, err := nodeevidence.SPKIDigest(nodePub)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(pred)
+	if err != nil {
+		return nil, err
+	}
+	stmt, err := intoto.NewStatementV1(nodeevidence.BoundaryPredicateType, body, map[string]cryptoutil.DigestSet{
+		nodeevidence.SubjectSessionKey: {cryptoutil.DigestValue{Hash: crypto.SHA256}: sessionSHA},
+		nodeevidence.SubjectNodeKey:    {cryptoutil.DigestValue{Hash: crypto.SHA256}: nodeSHA},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(stmt)
+}
+
+func predicate(l Launch) (nodeevidence.LaunchBoundary, string, error) {
+	var zero nodeevidence.LaunchBoundary
+	if err := checkLaunch(l); err != nil {
+		return zero, "", err
+	}
+	sessionSHA, err := sessionKeyDigest(l.Hello.SessionPubDERB64)
+	if err != nil {
+		return zero, "", err
+	}
+	argv, err := nodeevidence.ArgvDigest(l.Argv)
+	if err != nil {
+		return zero, "", err
+	}
+	h := l.Hello
+	shim := func(sum string) nodeevidence.Measured {
+		return nodeevidence.Measured{SHA256: sum, Source: "shim-fexecve"}
+	}
+	return nodeevidence.LaunchBoundary{
+		Launch: nodeevidence.Launch{
+			ID: l.ID, StartedAt: l.StartedAt.UTC().Truncate(time.Second),
+			UIDExclusive: l.SameUIDOutsideUnit == "none-at-launch",
+		},
+		Host:    l.Host,
+		Profile: l.Profile,
+		Agent: nodeevidence.Agent{UID: l.UID, ArgvSHA256: argv, Exe: shim(h.AgentExeSHA256),
+			CilockExe: shim(h.CilockExeSHA256), EnvNamesSHA256: h.EnvNamesSHA256},
+		Session:  nodeevidence.Session{KeySHA256: sessionSHA, Cgroup: l.Cgroup, MainPID: l.MainPID},
+		Readback: append([]nodeevidence.Fact{}, l.Readback...),
+		Denied:   append([]nodeevidence.DeniedPath{}, l.Denied...),
+		Egress:   nodeevidence.Egress{Mode: "none"},
+		Coverage: nodeevidence.Coverage{LaterImages: "not-covered", SameUIDOutsideUnit: l.SameUIDOutsideUnit, Descendants: "cgroup"},
+	}, sessionSHA, nil
+}
+
+// checkLaunch refuses a launch with any field the receipt cannot carry as is.
+func checkLaunch(l Launch) error {
+	if !uuidRE.MatchString(l.ID) || l.StartedAt.IsZero() {
+		return errors.New("receipt: want a lowercase UUID launch id and a start time")
+	}
+	if l.Host.Kernel == "" || l.Host.Systemd == "" || l.Host.Polkit == "" {
+		return errors.New("receipt: host kernel, systemd and polkit versions are required")
+	}
+	if want, err := nodeevidence.BoundaryDigest(l.Profile); err != nil || want != l.Profile.BoundarySHA256 {
+		return fmt.Errorf("receipt: profile boundary_sha256 is not the digest of the profile (%v)", err)
+	}
+	return checkAgent(l)
+}
+
+// checkAgent refuses an agent, session or observation field the receipt
+// cannot carry as is.
+func checkAgent(l Launch) error {
+	if l.UID < 1 || len(l.Argv) == 0 || len(l.Cgroup) == 0 || l.Cgroup[0] != '/' || l.MainPID < 1 {
+		return errors.New("receipt: want an agent uid, argv, an absolute cgroup and a main pid")
+	}
+	for _, d := range []string{l.Hello.AgentExeSHA256, l.Hello.CilockExeSHA256, l.Hello.EnvNamesSHA256} {
+		if !hex64RE.MatchString(d) {
+			return errors.New("receipt: hello digests must be lowercase sha256")
+		}
+	}
+	if !slices.Contains([]string{"none-at-launch", "present", "unknown"}, l.SameUIDOutsideUnit) {
+		return fmt.Errorf("receipt: same_uid_outside_unit %q", l.SameUIDOutsideUnit)
+	}
+	return checkObservations(l.Readback, l.Denied)
+}
+
+// sessionKeyDigest decodes the shim's session key and returns the digest the
+// receipt commits to. The DER must be the canonical encoding of a P-256 key:
+// the verifier digests the Fulcio leaf's SPKI, which is canonical, so any
+// other spelling of the same key would never match (B7).
+func sessionKeyDigest(b64 string) (string, error) {
+	der, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return "", errors.New("receipt: session key is not standard base64")
+	}
+	pub, err := x509.ParsePKIXPublicKey(der)
+	if err != nil || !isP256(pub) {
+		return "", errors.New("receipt: session key is not an ECDSA P-256 SubjectPublicKeyInfo")
+	}
+	if canon, err := x509.MarshalPKIXPublicKey(pub); err != nil || !bytes.Equal(canon, der) {
+		return "", errors.New("receipt: session key DER is not canonical")
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func isP256(pub crypto.PublicKey) bool {
+	k, ok := pub.(*ecdsa.PublicKey)
+	return ok && k.Curve == elliptic.P256()
+}
+
+func checkObservations(facts []nodeevidence.Fact, denied []nodeevidence.DeniedPath) error {
+	statuses := []string{nodeevidence.StatusObserved, nodeevidence.StatusConfigured, nodeevidence.StatusUnavailable, nodeevidence.StatusFailed}
+	for _, f := range facts {
+		if !factRE.MatchString(f.Fact) || !slices.Contains(statuses, f.Status) || !sourceRE.MatchString(f.Source) {
+			return fmt.Errorf("receipt: read-back fact %q is malformed", f.Fact)
+		}
+	}
+	for _, d := range denied {
+		if len(d.Path) == 0 || d.Path[0] != '/' || !slices.Contains([]string{"session", "key", "socket"}, d.Kind) ||
+			!slices.Contains([]string{"inaccessible", "accessible", "unavailable"}, d.Status) || !sourceRE.MatchString(d.Source) {
+			return fmt.Errorf("receipt: denied path %q is malformed", d.Path)
+		}
+	}
+	return nil
+}
+
+// Sign signs the statement with the node key and the platform TSA and returns
+// the envelope bytes exactly as they will be stored and handed to the caller.
+// A TSA failure is a refusal: there is no unstamped receipt.
+func Sign(ctx context.Context, statement []byte, s cryptoutil.Signer, ts timestamp.Timestamper) ([]byte, error) {
+	env, err := nodesign.SignEnvelopeWith(ctx, intoto.PayloadType, bytes.NewReader(statement), s, ts)
+	if err != nil {
+		return nil, fmt.Errorf("receipt: signing: %w", err)
+	}
+	return json.Marshal(env)
+}
