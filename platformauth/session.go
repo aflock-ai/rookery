@@ -71,6 +71,13 @@ type Credential struct {
 	// audience-checked one by a capability-gated trust decision. Default false is
 	// fail-closed: an unknown/legacy credential is treated as un-validated.
 	AudienceValidated bool `json:"audience_validated,omitempty"`
+	// LoginPasskeyNotice is true when the platform's sign-in page said the
+	// browser session behind this credential was below AAL2, so `cilock login`
+	// prints the v5.0.0 passkey warning (#11398). It is DISPLAY ONLY: it
+	// arrives as an unsigned form field on the loopback callback, so no
+	// decision may rest on it (the platform enforces assurance server-side),
+	// it carries no text to echo, and it is never stored.
+	LoginPasskeyNotice bool `json:"-"`
 }
 
 // Expired reports whether the credential has a known expiry in the past.

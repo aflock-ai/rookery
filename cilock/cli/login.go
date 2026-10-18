@@ -295,6 +295,11 @@ func printLoginResult(out io.Writer, url, pushgateOrigin string, cred *auth.Cred
 		return
 	}
 	_, _ = fmt.Fprintf(out, "✓ logged in to %s\n", auth.NormalizeURL(url))
+	if cred.LoginPasskeyNotice {
+		// Warning only (#11398): nothing is refused until v5.0.0 (#8784).
+		_, _ = fmt.Fprint(out, "  ⚠ you signed in with a password only (no passkey).\n"+
+			"    From v5.0.0 a passkey will be required: add one under Settings → Security on the platform, then run cilock login again.\n")
+	}
 	if cred.TenantName != "" || cred.TenantID != "" {
 		_, _ = fmt.Fprintf(out, "  tenant:  %s %s\n", cred.TenantName, cred.TenantID)
 	}

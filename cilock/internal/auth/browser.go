@@ -145,12 +145,14 @@ func loginCallbackHandler(judgeURL, state, pushgateOrigin string, resultCh chan<
 			http.Error(w, flowAlreadyDelivered, http.StatusConflict)
 			return
 		}
+		// aal2_notice is display only (Credential.LoginPasskeyNotice).
 		resultCh <- newBrowserCredential(judgeURL, token, map[string]string{
-			"tenant_id":  r.FormValue("tenant_id"),
-			"tenant":     r.FormValue("tenant"),
-			"product_id": r.FormValue("product_id"),
-			"product":    r.FormValue("product"),
-			"email":      r.FormValue("email"),
+			"tenant_id":   r.FormValue("tenant_id"),
+			"tenant":      r.FormValue("tenant"),
+			"product_id":  r.FormValue("product_id"),
+			"product":     r.FormValue("product"),
+			"email":       r.FormValue("email"),
+			"aal2_notice": r.FormValue("aal2_notice"),
 		})
 		w.Header().Set("Content-Type", "text/html")
 		writeCallbackPage(w, r.FormValue("tenant"), pushgateOrigin)
@@ -286,8 +288,18 @@ func newBrowserCredential(judgeURL, token string, form map[string]string) *Crede
 		ProductName: form["product"],
 		Email:       form["email"],
 		ExpiresAt:   expiresAt,
+
+		// Only the platform's exact notice code counts; any other value is
+		// treated as no notice, and none of it is ever printed.
+		LoginPasskeyNotice: form["aal2_notice"] == loginAAL2NoticeCode,
 	}
 }
+
+// loginAAL2NoticeCode is the code of the platform's AAL2 notice
+// (judge-api/internal/aal2notice, noticeCode) that the /auth/cli page forwards
+// to the loopback callback when the session that minted the credential was
+// below AAL2.
+const loginAAL2NoticeCode = "AAL2_REQUIRED_FROM_V5"
 
 // writeCallbackPage renders the loopback success page shown after the platform
 // POSTs the credential back. tenant is the only interpolated value; it is
