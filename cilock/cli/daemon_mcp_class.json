@@ -143,6 +143,10 @@
     "class": "deferred",
     "reason": "reads registry credentials from the docker keychain (cli/kyverno.go:223)"
   },
+  "kyverno policy": {
+    "class": "deferred",
+    "reason": "fetches discovery and the TSA chain from a caller-named --platform-url (cli/kyverno_policy.go:48,55)"
+  },
   "license": {
     "class": "live",
     "reason": "prints embedded license text",

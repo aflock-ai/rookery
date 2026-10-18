@@ -34,6 +34,7 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/verify"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 type kpCA struct {
@@ -201,4 +202,187 @@ func TestKyvernoKeylessPolicyRefuses(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+type renderedPolicy struct {
+	APIVersion string `yaml:"apiVersion"`
+	Kind       string `yaml:"kind"`
+	Metadata   struct {
+		Name      string `yaml:"name"`
+		Namespace string `yaml:"namespace"`
+	} `yaml:"metadata"`
+	Spec struct {
+		ValidationActions []string `yaml:"validationActions"`
+		MatchConstraints  struct {
+			ResourceRules []struct {
+				APIGroups  []string `yaml:"apiGroups"`
+				Operations []string `yaml:"operations"`
+				Resources  []string `yaml:"resources"`
+			} `yaml:"resourceRules"`
+		} `yaml:"matchConstraints"`
+		MatchImageReferences []map[string]string `yaml:"matchImageReferences"`
+		Validation           map[string]bool     `yaml:"validationConfigurations"`
+		Attestors            []struct {
+			Name   string `yaml:"name"`
+			Cosign struct {
+				Keyless struct {
+					Identities []map[string]string `yaml:"identities"`
+				} `yaml:"keyless"`
+				CTLog       map[string]bool   `yaml:"ctlog"`
+				TrustedRoot map[string]string `yaml:"trustedRoot"`
+			} `yaml:"cosign"`
+		} `yaml:"attestors"`
+		Attestations []struct {
+			Name   string            `yaml:"name"`
+			Intoto map[string]string `yaml:"intoto"`
+		} `yaml:"attestations"`
+		Validations []map[string]string `yaml:"validations"`
+	} `yaml:"spec"`
+}
+
+func renderKeyless(t *testing.T, args ...string) (renderedPolicy, string) {
+	t.Helper()
+	stdout, _, err := executeCmdOutput(append([]string{"kyverno", "policy", "--keyless"}, args...)...)
+	require.NoError(t, err)
+	var p renderedPolicy
+	require.NoError(t, yaml.Unmarshal([]byte(stdout), &p))
+	return p, stdout
+}
+
+func TestKyvernoKeylessPolicyCarriesThePlatformRootInline(t *testing.T) {
+	pki := newPlatformPKI(t)
+	srv := platformServer(t, goodSigning(pki), kpPEM(pki.tsaLeaf.cert, pki.tsaRoot.cert))
+
+	p, _ := renderKeyless(t, "--platform-url", srv.URL, "--image", "registry.example.com/acme/*")
+	require.Equal(t, "policies.kyverno.io/v1", p.APIVersion)
+	require.Equal(t, "ImageValidatingPolicy", p.Kind)
+	require.Empty(t, p.Metadata.Namespace)
+	require.Equal(t, []string{"Deny"}, p.Spec.ValidationActions)
+	require.Equal(t, []map[string]string{{"glob": "registry.example.com/acme/*"}}, p.Spec.MatchImageReferences)
+	require.Equal(t, map[string]bool{"mutateDigest": true, "verifyDigest": true, "required": true}, p.Spec.Validation)
+
+	require.Len(t, p.Spec.Attestors, 1)
+	a := p.Spec.Attestors[0].Cosign
+	require.Equal(t, []map[string]string{{"issuer": kpIssuer, "subject": "judge-internal@testifysec.com"}}, a.Keyless.Identities)
+	require.Equal(t, map[string]bool{"insecureIgnoreTlog": true, "insecureIgnoreSCT": true}, a.CTLog)
+	require.Len(t, p.Spec.Attestations, 1)
+	require.Equal(t, "https://aflock.ai/attestation-collection/v0.1", p.Spec.Attestations[0].Intoto["type"])
+
+	// The inline root is the one discovery built, byte for byte
+	// (TestKeylessTrustCarriesThePlatformRoot covers what it holds).
+	in, err := discoverKeylessTrust(srv.URL)
+	require.NoError(t, err)
+	require.JSONEq(t, string(in.trustedRoot), a.TrustedRoot["value"])
+	tr, err := root.NewTrustedRootFromJSON([]byte(a.TrustedRoot["value"]))
+	require.NoError(t, err)
+	require.Len(t, tr.FulcioCertificateAuthorities(), 1)
+	require.Len(t, tr.TimestampingAuthorities(), 1)
+	require.Empty(t, tr.RekorLogs())
+	require.Empty(t, tr.CTLogs())
+
+	// The verdict is read from the VSA inside the collection, and the VSA
+	// must be about this image.
+	exprs := make([]string, 0, len(p.Spec.Validations))
+	for _, v := range p.Spec.Validations {
+		exprs = append(exprs, v["expression"])
+	}
+	all := strings.Join(exprs, "\n")
+	require.Contains(t, all, "verifyAttestationSignatures(image, attestations.vsa, [attestors.platform]) > 0")
+	require.Contains(t, all, "a.type == 'https://slsa.dev/verification_summary/v1' && a.attestation.verificationResult == 'PASSED'")
+	require.Contains(t, all, "image.split('@')[1]")
+}
+
+// Every way a pod gets an image past admission is covered: each match target
+// that carries a pod spec (a pod, and the ephemeralcontainers subresource
+// kubectl debug writes to), and each container kind Kyverno's images context
+// extracts from a pod (kyverno pkg/cel/compiler/images.go podImageExtractors).
+// A kind a validation does not iterate is an image the policy never checks.
+func TestKyvernoKeylessPolicyCoversEveryContainerKindAndTarget(t *testing.T) {
+	pki := newPlatformPKI(t)
+	srv := platformServer(t, goodSigning(pki), kpPEM(pki.tsaLeaf.cert, pki.tsaRoot.cert))
+	p, _ := renderKeyless(t, "--platform-url", srv.URL, "--image", "r/*")
+
+	for _, target := range []string{"pods", "pods/ephemeralcontainers"} {
+		t.Run("matches "+target, func(t *testing.T) {
+			matched := false
+			for _, r := range p.Spec.MatchConstraints.ResourceRules {
+				if contains(r.Resources, target) && contains(r.APIGroups, "") &&
+					contains(r.Operations, "CREATE") && contains(r.Operations, "UPDATE") {
+					matched = true
+				}
+			}
+			require.True(t, matched, "no CREATE+UPDATE rule in the core group matches %q", target)
+		})
+	}
+
+	require.Len(t, p.Spec.Validations, 3)
+	for _, v := range p.Spec.Validations {
+		expr := v["expression"]
+		// Each validation quantifies over its image set with .all(image, ...);
+		// the set is everything before that call.
+		set, _, ok := strings.Cut(expr, ".all(image,")
+		require.True(t, ok, "validation does not quantify over images: %s", expr)
+		for _, kind := range []string{"containers", "initContainers", "ephemeralContainers"} {
+			t.Run(v["message"]+"/"+kind, func(t *testing.T) {
+				require.Contains(t, set, "images."+kind, "this validation never checks %s", kind)
+			})
+		}
+	}
+}
+
+func TestKyvernoKeylessPolicyNamespacedAndOverrides(t *testing.T) {
+	pki := newPlatformPKI(t)
+	srv := platformServer(t, goodSigning(pki), kpPEM(pki.tsaLeaf.cert, pki.tsaRoot.cert))
+	p, _ := renderKeyless(t, "--platform-url", srv.URL, "--image", "a/*", "--image", "b/*",
+		"--namespace", "kyverno-dogfood", "--name", "keyless-vsa", "--subject", "ci@example.com", "--action", "Audit")
+	require.Equal(t, "NamespacedImageValidatingPolicy", p.Kind)
+	require.Equal(t, "kyverno-dogfood", p.Metadata.Namespace)
+	require.Equal(t, "keyless-vsa", p.Metadata.Name)
+	require.Equal(t, []string{"Audit"}, p.Spec.ValidationActions)
+	require.Equal(t, []map[string]string{{"glob": "a/*"}, {"glob": "b/*"}}, p.Spec.MatchImageReferences)
+	require.Equal(t, "ci@example.com", p.Spec.Attestors[0].Cosign.Keyless.Identities[0]["subject"])
+}
+
+// Every command-level refusal; the trust refusals are in
+// TestKyvernoKeylessPolicyRefuses.
+func TestKyvernoKeylessPolicyRefusesFlags(t *testing.T) {
+	pki := newPlatformPKI(t)
+	tsaChain := kpPEM(pki.tsaLeaf.cert, pki.tsaRoot.cert)
+	for name, tc := range map[string]struct {
+		signing map[string]any
+		args    []string
+		want    string
+	}{
+		"no --keyless":   {goodSigning(pki), []string{"--no-keyless"}, "--keyless"},
+		"no --image":     {goodSigning(pki), []string{"--no-image"}, "--image"},
+		"no issuer":      {map[string]any{"trust_bundle_pem": kpPEM(pki.fulcioInter.cert, pki.fulcioRoot.cert)}, nil, "fulcio_oidc_issuer"},
+		"a bad --action": {goodSigning(pki), []string{"--action", "Warn"}, "--action"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := platformServer(t, tc.signing, tsaChain)
+			args := []string{"kyverno", "policy"}
+			if !contains(tc.args, "--no-keyless") {
+				args = append(args, "--keyless")
+			}
+			args = append(args, "--platform-url", srv.URL)
+			if !contains(tc.args, "--no-image") {
+				args = append(args, "--image", "r/*")
+			}
+			for _, a := range tc.args {
+				if !strings.HasPrefix(a, "--no-") {
+					args = append(args, a)
+				}
+			}
+			require.ErrorContains(t, executeCmd(args...), tc.want)
+		})
+	}
+}
+
+func contains(ss []string, s string) bool {
+	for _, x := range ss {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }

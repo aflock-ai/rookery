@@ -38,11 +38,11 @@ import (
 func KyvernoCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "kyverno",
-		Short:             "Explain Kyverno admission decisions for images that carry VSAs",
+		Short:             "Kyverno admission for images that carry VSAs: explain a decision, render a policy",
 		DisableAutoGenTag: true,
 		SilenceErrors:     true,
 	}
-	cmd.AddCommand(kyvernoExplainCmd())
+	cmd.AddCommand(kyvernoExplainCmd(), kyvernoPolicyCmd())
 	return cmd
 }
 

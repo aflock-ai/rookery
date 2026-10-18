@@ -21,10 +21,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/sigstore/sigstore-go/pkg/root"
+	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 // The trust half of cilock kyverno policy --keyless
@@ -203,4 +206,226 @@ func tsaAuthority(certs []*x509.Certificate) (*root.SigstoreTimestampingAuthorit
 		return nil, errors.New("the TSA leaf is not at the end of its chain")
 	}
 	return &root.SigstoreTimestampingAuthority{Root: roots[0], Intermediates: chain[1:], Leaf: leaves[0], ValidityPeriodStart: roots[0].NotBefore}, nil
+}
+
+// The platform's VSA is a VSA inside an attestation collection, signed
+// keyless by the platform's own identity (kyverno-keyless-platform-vsa.md §1).
+// collectionPredicateType is declared in inclusion_bridge.go.
+const (
+	vsaPredicateType      = "https://slsa.dev/verification_summary/v1"
+	platformSignerSubject = "judge-internal@testifysec.com"
+)
+
+type kyvernoPolicyOptions struct {
+	keyless     bool
+	platformURL string
+	images      []string
+	name        string
+	namespace   string
+	subject     string
+	issuer      string
+	action      string
+}
+
+func kyvernoPolicyCmd() *cobra.Command {
+	var o kyvernoPolicyOptions
+	cmd := &cobra.Command{
+		Use:   "policy --keyless --platform-url URL --image GLOB",
+		Short: "Render a Kyverno ImageValidatingPolicy that admits on the platform's keyless VSA",
+		Long: `policy --keyless prints a Kyverno ImageValidatingPolicy (or, with --namespace, a
+NamespacedImageValidatingPolicy) that admits a pod only when each image carries a PASSED
+VSA signed keyless by the platform, about that image's digest. Every container kind is
+checked (containers, initContainers, ephemeralContainers), on pod create and update and
+on the pods/ephemeralcontainers subresource that kubectl debug writes to.
+
+The trust it needs is inline in the policy as a Sigstore trusted root, built from the
+platform's discovery document: the Fulcio CA chain (signing.trust_bundle_pem) and the TSA
+chain (signing.tsa_cert_chain_url). No transparency log or CT log is named, so the
+policy sets insecureIgnoreTlog and insecureIgnoreSCT, and Kyverno verifies the
+certificate at the RFC 3161 time. Nothing process-wide changes: every other policy on
+the cluster keeps public-good Sigstore. Design:
+docs/design/planned/kyverno-keyless-platform-vsa.md §2.
+
+Kyverno still initializes its public-good TUF client for a keyless attestor, so the
+cluster needs egress to it (or a mirror) even though this root is inline.
+
+The image must carry the VSA as a Sigstore bundle referrer: cilock attach, with
+--trust-bundle naming the same signing.trust_bundle_pem.`,
+		Example: "  cilock kyverno policy --keyless --platform-url https://platform.testifysec.com \\\n" +
+			"    --image 'registry.example.com/acme/*' > keyless-vsa.yaml",
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := o.validate(); err != nil {
+				return err
+			}
+			in, err := discoverKeylessTrust(o.platformURL)
+			if err != nil {
+				return err
+			}
+			if o.issuer != "" {
+				in.issuer = o.issuer
+			}
+			if in.issuer == "" {
+				return errors.New("discovery names no signing.fulcio_oidc_issuer; pass --issuer")
+			}
+			return renderKeylessPolicy(cmd.OutOrStdout(), o, in)
+		},
+	}
+	cmd.Flags().BoolVar(&o.keyless, "keyless", false, "render the keyless policy (the only kind this command renders today)")
+	cmd.Flags().StringVar(&o.platformURL, "platform-url", "", "the platform whose discovery document supplies the trust (https)")
+	cmd.Flags().StringArrayVar(&o.images, "image", nil, "image reference glob the policy applies to (repeatable)")
+	cmd.Flags().StringVar(&o.name, "name", "judge-keyless-vsa", "policy name")
+	cmd.Flags().StringVar(&o.namespace, "namespace", "", "render a NamespacedImageValidatingPolicy in this namespace")
+	cmd.Flags().StringVar(&o.subject, "subject", platformSignerSubject, "the signer's certificate subject (the platform signs VSAs as this identity)")
+	cmd.Flags().StringVar(&o.issuer, "issuer", "", "the signer's OIDC issuer (default: discovery's signing.fulcio_oidc_issuer)")
+	cmd.Flags().StringVar(&o.action, "action", "Deny", "validationActions: Deny or Audit")
+	return cmd
+}
+
+func (o kyvernoPolicyOptions) validate() error {
+	switch {
+	case !o.keyless:
+		return errors.New("--keyless is required: it is the only policy this command renders")
+	case o.platformURL == "":
+		return errors.New("--platform-url is required")
+	case len(o.images) == 0:
+		return errors.New("--image is required: the policy must name the images it applies to")
+	case o.action != "Deny" && o.action != "Audit":
+		return fmt.Errorf("--action must be Deny or Audit, got %q", o.action)
+	case o.subject == "" || o.name == "":
+		return errors.New("--subject and --name must not be empty")
+	}
+	return nil
+}
+
+// The YAML shape, field order as Kyverno documents it. Types are local so the
+// output does not depend on Kyverno's API module.
+type ivpolDoc struct {
+	APIVersion string        `yaml:"apiVersion"`
+	Kind       string        `yaml:"kind"`
+	Metadata   ivpolMetadata `yaml:"metadata"`
+	Spec       ivpolSpec     `yaml:"spec"`
+}
+
+type ivpolMetadata struct {
+	Name      string `yaml:"name"`
+	Namespace string `yaml:"namespace,omitempty"`
+}
+
+type ivpolSpec struct {
+	ValidationActions    []string            `yaml:"validationActions"`
+	WebhookConfiguration map[string]int      `yaml:"webhookConfiguration"`
+	MatchConstraints     map[string]any      `yaml:"matchConstraints"`
+	MatchImageReferences []map[string]string `yaml:"matchImageReferences"`
+	ValidationConfigs    ivpolValidationCfg  `yaml:"validationConfigurations"`
+	Attestors            []ivpolAttestor     `yaml:"attestors"`
+	Attestations         []ivpolAttestation  `yaml:"attestations"`
+	Validations          []ivpolValidation   `yaml:"validations"`
+}
+
+type ivpolValidationCfg struct {
+	MutateDigest bool `yaml:"mutateDigest"`
+	VerifyDigest bool `yaml:"verifyDigest"`
+	Required     bool `yaml:"required"`
+}
+
+type ivpolAttestor struct {
+	Name   string      `yaml:"name"`
+	Cosign ivpolCosign `yaml:"cosign"`
+}
+
+type ivpolCosign struct {
+	Keyless     ivpolKeyless      `yaml:"keyless"`
+	CTLog       map[string]bool   `yaml:"ctlog"`
+	TrustedRoot map[string]string `yaml:"trustedRoot"`
+}
+
+type ivpolKeyless struct {
+	Identities []map[string]string `yaml:"identities"`
+}
+
+type ivpolAttestation struct {
+	Name   string            `yaml:"name"`
+	Intoto map[string]string `yaml:"intoto"`
+}
+
+type ivpolValidation struct {
+	Expression string `yaml:"expression"`
+	Message    string `yaml:"message"`
+}
+
+// podImages is every image a pod runs. Kyverno's images context names one
+// list per container kind for a pod (pkg/cel/compiler/images.go,
+// podImageExtractors), and an image in a list no validation iterates is never
+// checked: init containers run before the main ones, and ephemeral containers
+// are added to a running pod.
+const podImages = "(images.containers + images.initContainers + images.ephemeralContainers)"
+
+func renderKeylessPolicy(w io.Writer, o kyvernoPolicyOptions, in keylessTrust) error {
+	kind := "ImageValidatingPolicy"
+	if o.namespace != "" {
+		kind = "NamespacedImageValidatingPolicy"
+	}
+	globs := make([]map[string]string, 0, len(o.images))
+	for _, g := range o.images {
+		globs = append(globs, map[string]string{"glob": g})
+	}
+	doc := ivpolDoc{
+		APIVersion: "policies.kyverno.io/v1",
+		Kind:       kind,
+		Metadata:   ivpolMetadata{Name: o.name, Namespace: o.namespace},
+		Spec: ivpolSpec{
+			ValidationActions:    []string{o.action},
+			WebhookConfiguration: map[string]int{"timeoutSeconds": 30},
+			// pods/ephemeralcontainers is how kubectl debug adds a container to
+			// a running pod; matching pods alone would admit that image unchecked.
+			MatchConstraints: map[string]any{"resourceRules": []map[string]any{{
+				"apiGroups": []string{""}, "apiVersions": []string{"v1"},
+				"operations": []string{"CREATE", "UPDATE"}, "resources": []string{"pods", "pods/ephemeralcontainers"},
+			}}},
+			MatchImageReferences: globs,
+			// mutateDigest rewrites a tag to the digest it resolves to, so the
+			// subject check below compares digests, never a tag.
+			ValidationConfigs: ivpolValidationCfg{MutateDigest: true, VerifyDigest: true, Required: true},
+			Attestors: []ivpolAttestor{{
+				Name: "platform",
+				Cosign: ivpolCosign{
+					Keyless:     ivpolKeyless{Identities: []map[string]string{{"issuer": in.issuer, "subject": o.subject}}},
+					CTLog:       map[string]bool{"insecureIgnoreTlog": true, "insecureIgnoreSCT": true},
+					TrustedRoot: map[string]string{"value": string(in.trustedRoot)},
+				},
+			}},
+			Attestations: []ivpolAttestation{{Name: "vsa", Intoto: map[string]string{"type": collectionPredicateType}}},
+			Validations: []ivpolValidation{
+				{
+					Expression: podImages + ".all(image, verifyAttestationSignatures(image, attestations.vsa, [attestors.platform]) > 0)",
+					Message:    "image has no VSA signed by the platform",
+				},
+				{
+					Expression: podImages + ".all(image, extractPayload(image, attestations.vsa).predicate.attestations.exists(a, " +
+						"a.type == '" + vsaPredicateType + "' && a.attestation.verificationResult == 'PASSED'))",
+					Message: "the platform's verdict for this image is not PASSED",
+				},
+				{
+					Expression: podImages + ".all(image, extractPayload(image, attestations.vsa).subject.exists(s, " +
+						"has(s.digest.sha256) && 'sha256:' + s.digest.sha256 == image.split('@')[1]))",
+					Message: "the VSA is about a different image (no subject digest is this image's digest)",
+				},
+			},
+		},
+	}
+	if _, err := fmt.Fprintf(w, "# Rendered by cilock kyverno policy --keyless from %s.\n"+
+		"# Trusted root: platform Fulcio CA %q and TSA %q, no logs.\n"+
+		"# Design: docs/design/planned/kyverno-keyless-platform-vsa.md §2.\n",
+		o.platformURL, in.fulcio[0].Subject.CommonName, in.tsaChain[0].Subject.CommonName); err != nil {
+		return err
+	}
+	enc := yaml.NewEncoder(w)
+	enc.SetIndent(2)
+	if err := enc.Encode(doc); err != nil {
+		return err
+	}
+	return enc.Close()
 }
