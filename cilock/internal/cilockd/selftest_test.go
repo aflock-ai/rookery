@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -113,7 +114,9 @@ func TestCD26_StateJSONRecordsTransitions(t *testing.T) {
 	read := func() map[string]json.RawMessage {
 		t.Helper()
 		fi, err := os.Stat(id.statePath)
-		if err != nil || fi.Mode().Perm() != 0o644 {
+		// Windows has no Unix mode bits (os.Chmod sets only read-only), so
+		// the 0644 rule is asserted where it exists.
+		if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644) {
 			t.Fatalf("state.json: %v %v, want mode 0644", fi, err)
 		}
 		b, _ := os.ReadFile(id.statePath)
