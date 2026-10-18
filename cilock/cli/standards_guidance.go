@@ -16,7 +16,10 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
+	"encoding/hex"
 	"os"
 	"sort"
 	"strings"
@@ -24,9 +27,12 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/policy"
 	"github.com/aflock-ai/rookery/attestation/standards"
 	"github.com/aflock-ai/rookery/attestation/workflow"
+	"github.com/aflock-ai/rookery/cilock/internal/auth"
+	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	alpsevidence "github.com/aflock-ai/rookery/plugins/attestors/alps-evidence"
 )
@@ -80,9 +86,16 @@ func runAudience(s *options.RunSummary, attestors []attestation.Attestor) string
 // nothing about when another existed, so a signature's timestamp and leaf are
 // never combined with another's. It returns the observation with the highest
 // SLSA ceiling and the one with the highest ALPS ceiling, which can differ.
-func runObservations(s *options.RunSummary, results []workflow.RunResult, runFailed bool, getenv func(string) string) (slsa, alps standards.Observations) {
+//
+// anchor returns the pinned platform anchor (runPlatformAnchor). It is called
+// at most once, and only when some signature could reach ALPS-1 on it: a leaf
+// naming a non-human principal, with a timestamp of its own, on a run that did
+// not fail. Every other run skips the discovery fetch it costs.
+func runObservations(s *options.RunSummary, results []workflow.RunResult, runFailed bool, getenv func(string) string, anchor func() []*x509.Certificate) (slsa, alps standards.Observations) {
 	facts := signedCollectionFacts(results)
 	cands := make([]standards.Observations, 0, len(facts))
+	var roots []*x509.Certificate
+	resolved := false
 	for _, env := range facts {
 		// A certificate names its own principal (the leaf's SANs and
 		// issuer), so the run's summary-wide identity never overrides it.
@@ -90,9 +103,106 @@ func runObservations(s *options.RunSummary, results []workflow.RunResult, runFai
 		// signature when that signature carries no certificate; beside
 		// others, a signature with no certificate is a key's.
 		env.runSigner = len(facts) == 1
-		cands = append(cands, runObservation(s, env, runFailed, getenv))
+		o := runObservation(s, env, runFailed, getenv)
+		if o.Signed && o.Timestamped && env.cert != nil &&
+			(o.Principal == standards.PrincipalAgent || o.Principal == standards.PrincipalWorkflow) {
+			if !resolved {
+				roots, resolved = anchor(), true
+			}
+			o.ChainsToPlatformAnchor = leafChainsToAnchor(env, roots)
+		}
+		cands = append(cands, o)
 	}
 	return bestPerStandard(cands)
+}
+
+// leafChainsToAnchor is chainsToAnchor for the leaf this run was just issued:
+// that signature's own certificate, through that signature's own
+// intermediates only, now, for code signing. Another signature's chain is
+// never lent to it.
+func leafChainsToAnchor(env envelopeFacts, anchor []*x509.Certificate) bool {
+	if env.cert == nil || len(anchor) == 0 {
+		return false
+	}
+	v, err := cryptoutil.NewX509Verifier(env.cert, env.intermediates, nil, time.Now())
+	if err != nil {
+		return false
+	}
+	return chainsToAnchor(v, anchor)
+}
+
+// runPlatformAnchor is the platform anchor for `cilock run`: the discovery
+// trust bundle's self-signed roots, only when this machine already holds a
+// trust-on-first-use pin for platformURL and every stored pin equals the
+// bundle served now (docs/design/alps1-ceiling.md, "The platform anchor").
+// It only reads pins. Recording one is `cilock verify`'s job (and `cilock git
+// verify`'s): a run never adopts a bundle, so a machine with no pin, such as a
+// CI job with no `cilock login`, gets no anchor and reports ALPS-0. An error
+// reading a pin store or fetching discovery is no anchor, never a lower bar.
+func runPlatformAnchor(platformURL string) []*x509.Certificate {
+	if platformURL == "" {
+		return nil
+	}
+	pins, err := runAnchorPins(platformURL)
+	if err != nil || len(pins) == 0 {
+		return nil
+	}
+	disc, err := discoverPlatform(platformURL)
+	if err != nil || disc == nil || disc.Signing == nil {
+		return nil
+	}
+	return anchorFromPins(disc.Signing.TrustBundlePEM, pins...)
+}
+
+// discoverPlatform is a seam so tests never fetch discovery.
+var discoverPlatform = platformconfig.Discover
+
+// runAnchorPins reads, without writing, the trust pins this machine holds for
+// platformURL: the enrolled agent's (active, then pending) and the human
+// session's, expired or not. Both bind: a run signed as the agent must not
+// trust a bundle the human session's pin already refuses, and the reverse.
+func runAnchorPins(platformURL string) ([]string, error) {
+	var pins []string
+	agent, err := gitVerifyAgentPinner(platformURL)
+	if err != nil {
+		return nil, err
+	}
+	if agent != nil && agent.TrustBundleSPKI != "" {
+		pins = append(pins, agent.TrustBundleSPKI)
+	}
+	human, err := auth.LookupAnyIncludingExpired(platformURL)
+	if err != nil {
+		return nil, err
+	}
+	if human != nil && human.TrustBundleSPKI != "" {
+		pins = append(pins, human.TrustBundleSPKI)
+	}
+	return pins, nil
+}
+
+// anchorFromPins returns bundle's self-signed roots when at least one pin is
+// stored and every stored pin equals the bundle's SHA-256 (lower-case hex, as
+// every pin writer records it). Empty pins are "none stored" and ignored.
+func anchorFromPins(bundle string, pins ...string) []*x509.Certificate {
+	if bundle == "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(bundle))
+	got := hex.EncodeToString(sum[:])
+	matched := false
+	for _, p := range pins {
+		if p == "" {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(p), []byte(got)) != 1 {
+			return nil
+		}
+		matched = true
+	}
+	if !matched {
+		return nil
+	}
+	return platformAnchorRoots([]byte(bundle))
 }
 
 func runObservation(s *options.RunSummary, env envelopeFacts, runFailed bool, getenv func(string) string) standards.Observations {
@@ -208,6 +318,11 @@ const envTrue = "true"
 type envelopeFacts struct {
 	signed, timestamped, hasLeaf bool
 	leaf                         standards.Leaf
+	// cert and intermediates are this signature's own leaf and chain, for
+	// the anchor check. cert is nil when the signature carries none or it
+	// does not parse.
+	cert          *x509.Certificate
+	intermediates []*x509.Certificate
 	// runSigner: this signature is the run's own, so the run's confirmed
 	// identity applies to it (set by runObservations).
 	runSigner bool
@@ -224,11 +339,7 @@ func signedCollectionFacts(results []workflow.RunResult) []envelopeFacts {
 		}
 		var out []envelopeFacts
 		for _, sig := range r.SignedEnvelope.Signatures {
-			f := envelopeFacts{signed: true, timestamped: len(sig.Timestamps) > 0}
-			if len(sig.Certificate) > 0 {
-				f.leaf, f.hasLeaf = standards.LeafFromPEM(sig.Certificate)
-			}
-			out = append(out, f)
+			out = append(out, signatureFacts(sig))
 		}
 		if len(out) > 0 {
 			return out
@@ -236,6 +347,25 @@ func signedCollectionFacts(results []workflow.RunResult) []envelopeFacts {
 		break
 	}
 	return []envelopeFacts{{}}
+}
+
+// signatureFacts is what one signature shows: its timestamp, and its own
+// leaf and intermediates (an unparseable certificate is no certificate).
+func signatureFacts(sig dsse.Signature) envelopeFacts {
+	f := envelopeFacts{signed: true, timestamped: len(sig.Timestamps) > 0}
+	if len(sig.Certificate) == 0 {
+		return f
+	}
+	f.leaf, f.hasLeaf = standards.LeafFromPEM(sig.Certificate)
+	if c, err := cryptoutil.TryParseCertificate(sig.Certificate); err == nil {
+		f.cert = c
+	}
+	for _, ib := range sig.Intermediates {
+		if c, err := cryptoutil.TryParseCertificate(ib); err == nil {
+			f.intermediates = append(f.intermediates, c)
+		}
+	}
+	return f
 }
 
 // verifyObservations reads the same facts from what `cilock verify` actually

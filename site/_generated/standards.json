@@ -161,7 +161,7 @@
           "level": "ALPS-1",
           "status": "available",
           "requires": "The signing leaf chains to the platform root and names a non-human agent or workload principal, and the envelope is timestamped.",
-          "observed_by": "cilock verify, when the signature's own leaf names an agent, a CI workflow or a tenant-registered CI job, chains to the platform root that the platform's discovery trust bundle names and that matches the bundle pinned on first use, and carries a verified timestamp over that signature's key. A name alone is not enough: the same name appears under public Sigstore or a BYO CA. cilock run does not check the chain and reports ALPS-0 at most."
+          "observed_by": "cilock verify, when the signature's own leaf names an agent, a CI workflow or a tenant-registered CI job, chains to the platform root that the platform's discovery trust bundle names and that matches the bundle pinned on first use, and carries a verified timestamp over that signature's key. A name alone is not enough: the same name appears under public Sigstore or a BYO CA. cilock run applies the same rule to the leaf it was just issued but never records a pin, so where none is stored (for example a CI job with no cilock login) it reports ALPS-0 at most."
         },
         {
           "level": "ALPS-2",

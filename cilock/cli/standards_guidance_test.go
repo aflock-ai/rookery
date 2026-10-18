@@ -124,7 +124,7 @@ func TestRunObservationsShapes(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			o, ao := runObservations(&c.summary, c.results, c.failed, envOf(c.env))
+			o, ao := runObservations(&c.summary, c.results, c.failed, envOf(c.env), noAnchor)
 			g := standards.ComputeSplit(o, ao, standards.ScopeRun, standards.AudienceHuman)
 			if g.SLSABuild.Ceiling != c.slsa || g.ALPS.Ceiling != c.alps {
 				t.Fatalf("ceilings %s/%s, want %s/%s (observations %+v)", g.SLSABuild.Ceiling, g.ALPS.Ceiling, c.slsa, c.alps, o)
@@ -176,7 +176,7 @@ func TestRunSummaryCarriesGuidance(t *testing.T) {
 	leaf := fulcioLeaf(t, certificate.Extensions{Issuer: standards.GitHubActionsIssuer, RunnerEnvironment: "github-hosted"})
 	s := &options.RunSummary{Step: "build", Signer: "fulcio", WorkflowIdentity: true, Attestors: slsaRan}
 	s.ComputeStandardsAssessment(false)
-	so, ao := runObservations(s, collectionResult(leaf, true), false, envOf(map[string]string{"GITHUB_ACTIONS": "true"}))
+	so, ao := runObservations(s, collectionResult(leaf, true), false, envOf(map[string]string{"GITHUB_ACTIONS": "true"}), noAnchor)
 	s.Standards = standards.ComputeSplit(so, ao, standards.ScopeRun, standards.AudienceAgent)
 
 	var human bytes.Buffer
@@ -347,7 +347,7 @@ func TestRunObservationsCertificateNamesItsSigner(t *testing.T) {
 		Timestamps:  []dsse.SignatureTimestamp{{Type: dsse.TimestampRFC3161, Data: []byte("t")}},
 	})
 	so, ao := runObservations(&options.RunSummary{Signer: "fulcio", WorkflowIdentity: true, Attestors: slsaRan}, res, false,
-		envOf(map[string]string{"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}))
+		envOf(map[string]string{"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}), noAnchor)
 	g := standards.ComputeSplit(so, ao, standards.ScopeRun, standards.AudienceHuman)
 	if g.SLSABuild.Ceiling != "L1" || g.ALPS.Ceiling != "ALPS-0" {
 		t.Fatalf("ceilings %s/%s, want L1/ALPS-0: the run's identity overrode a human certificate", g.SLSABuild.Ceiling, g.ALPS.Ceiling)
@@ -388,7 +388,7 @@ func TestRunObservationsPerSignature(t *testing.T) {
 	// signature inherits neither that identity nor the hosted-runner fallback.
 	for _, wf := range []bool{false, true} {
 		so, ao := runObservations(&options.RunSummary{Signer: "fulcio", WorkflowIdentity: wf, Attestors: slsaRan}, res, false,
-			envOf(map[string]string{"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}))
+			envOf(map[string]string{"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}), noAnchor)
 		g := standards.ComputeSplit(so, ao, standards.ScopeRun, standards.AudienceHuman)
 		if g.SLSABuild.Ceiling != "L1" || g.ALPS.Ceiling != "ALPS-0" {
 			t.Fatalf("workflow identity %v: ceilings %s/%s, want L1/ALPS-0: another signature's timestamp or the run's identity was borrowed",

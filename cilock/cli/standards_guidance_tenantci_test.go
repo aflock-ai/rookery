@@ -78,7 +78,7 @@ func TestJenkinsIdentityIsNotAnUnidentifiedSigner(t *testing.T) {
 	leaf := jenkinsLeaf(t, ca, caKey)
 	jenkinsEnv := map[string]string{"JENKINS_URL": "http://adb2-jenkins:8080/", "BUILD_URL": jenkinsJobURL + "1/"}
 
-	so, ao := runObservations(&options.RunSummary{Signer: "fulcio", Attestors: slsaRan}, collectionResult(leaf, true), false, envOf(jenkinsEnv))
+	so, ao := runObservations(&options.RunSummary{Signer: "fulcio", Attestors: slsaRan}, collectionResult(leaf, true), false, envOf(jenkinsEnv), noAnchor)
 	run := standards.ComputeSplit(so, ao, standards.ScopeRun, standards.AudienceHuman)
 
 	vs, va, ok := verifyObservations(map[string]policy.StepResult{
@@ -123,7 +123,7 @@ func TestRunEnvNeverLiftsANonGitHubLeaf(t *testing.T) {
 	for name, leaf := range leaves {
 		t.Run(name, func(t *testing.T) {
 			so, ao := runObservations(&options.RunSummary{Signer: "fulcio", WorkflowIdentity: true, Attestors: slsaRan},
-				collectionResult(leaf, true), false, spoofed)
+				collectionResult(leaf, true), false, spoofed, noAnchor)
 			if so.HostedRunner {
 				t.Fatal("the GitHub job environment marked a non-GitHub leaf's runner as hosted")
 			}

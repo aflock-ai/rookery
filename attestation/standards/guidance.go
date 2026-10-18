@@ -96,9 +96,10 @@ type Observations struct {
 	CIPlatform string
 	// ChainsToPlatformAnchor: this signature's own signing leaf chains to the
 	// platform anchor, the root of the platform's discovery trust bundle that
-	// matched the trust-on-first-use pin (docs/design/alps1-ceiling.md). Only
-	// cilock verify sets it, from the verified certificate; a policy root id,
-	// --policy-ca-roots and an unpinned bundle are never the anchor.
+	// matched the trust-on-first-use pin (docs/design/alps1-ceiling.md).
+	// cilock verify sets it from the verified certificate; cilock run from the
+	// leaf it was just issued, reading but never recording the pin. A policy
+	// root id, --policy-ca-roots and an unpinned bundle are never the anchor.
 	ChainsToPlatformAnchor bool
 }
 

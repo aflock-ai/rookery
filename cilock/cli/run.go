@@ -17,6 +17,7 @@ package cli
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1130,7 +1131,7 @@ func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFl
 	summary.ComputeStandardsAssessment(runFailed)
 	// The ceiling and next steps: what this run's observed shape could support
 	// at most, and what would raise it. Still not a level; see standards.Compute.
-	slsaObs, alpsObs := runObservations(summary, results, runFailed, processEnv)
+	slsaObs, alpsObs := runObservations(summary, results, runFailed, processEnv, func() []*x509.Certificate { return runPlatformAnchor(ro.PlatformURL) })
 	summary.Standards = standards.ComputeSplit(slsaObs, alpsObs, standards.ScopeRun, runAudience(summary, attestors))
 	summary.AssuranceLevel = ro.ResolvedAssuranceLevel()
 	// Carry the capture delta (already warned about above) into the structured
