@@ -33,8 +33,10 @@ never rewrite them.
 3. **Tag cilock-action** `vX.Y.Z` (cosmetic lockstep; it self-contains its own
    binary — it does **not** download the rookery cilock).
 4. **Publish to cilock.dev**: `npm run publish:release -- --dir ./dist/vX.Y.Z
-   --version vX.Y.Z` (verify-then-upload: `cilock verify` gates every artifact;
-   nothing unverified reaches R2). Pre-releases do **not** move `manifest.latest`.
+   --version vX.Y.Z`. The publisher only uploads; it runs no `cilock verify` of
+   its own, so feed it only artifacts that a blocking `cilock verify` already
+   passed (in the monorepo, `release-fanout.yml`'s `verify` job). Pre-releases do
+   **not** move `manifest.latest`.
 
 ## Propagation test matrix — "everything updates on a release cut"
 

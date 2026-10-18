@@ -6,7 +6,8 @@
  * The bucket layout is flat-by-version, with a manifest object at the root:
  *
  *   manifest.json                                   <- versions index + "latest" pointer
- *   install.sh, install.sh.sig, install.sh.cert     <- bootstrap installer (version-agnostic)
+ *   install.sh                                      <- bootstrap installer (version-agnostic)
+ *   install.sh.sig, install.sh.cert                 <- routed, but no release publishes them yet (#12623)
  *   policy/release-policy.json                    <- verification policy referenced by cilock verify
  *   <version>/cilock-<version>-<os>-<arch>.tar.gz    <- binary tarballs (+ .sig / .pem)
  *   <version>/checksums-sha256.txt(.sig/.pem)

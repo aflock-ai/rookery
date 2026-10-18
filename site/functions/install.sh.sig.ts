@@ -1,11 +1,12 @@
 /**
  * GET /install.sh.sig — detached signature for /install.sh, served from R2.
- * Pairs with /install.sh.cert for keyless (Fulcio) verification of the installer:
  *
- *   curl -fsSLO https://cilock.dev/install.sh
- *   curl -fsSLO https://cilock.dev/install.sh.sig
- *   curl -fsSLO https://cilock.dev/install.sh.cert
- *   cosign verify-blob --certificate install.sh.cert --signature install.sh.sig install.sh
+ * Not published yet. No release stages install.sh.sig (release-fanout.yml
+ * stages install.sh only), so this route answers 404 today and there is no
+ * recipe that verifies the installer before it runs. Signing the installer,
+ * and having it verify the release manifest, is tracked in #12623. Until it
+ * ships, verify the installed binary with a cilock you already trust:
+ * docs/getting-started/verify-the-cilock-binary.md, Path 2.
  */
 
 import { type Env, serveRootObject } from './_lib/dist';
