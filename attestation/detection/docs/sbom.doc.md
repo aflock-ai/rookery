@@ -35,8 +35,8 @@ Whenever your build produces an SBOM (`syft`, `cyclonedx-gomod`, `npm sbom`, etc
 
 | Flag | Default | What it does |
 |---|---|---|
-| `--attestor-sbom-export` | `false` | Sign the SBOM as its own envelope under the `spdx.dev/Document` or `cyclonedx.org/bom` predicate type, instead of inside the step's collection |
-| `--attestor-sbom-file` | `""` | Attest this SBOM file directly (SPDX-JSON or CycloneDX-JSON) instead of scanning the product set. The format is detected from the content; a relative path resolves against the working directory |
+| `--attestor-sbom-export` | `false` | Sign the SBOM as its own envelope under the `spdx.dev/Document`, `cyclonedx.org/bom` or `aflock.ai/attestations/sbom/syft-json/v0.1` predicate type, instead of inside the step's collection |
+| `--attestor-sbom-file` | `""` | Attest this SBOM file directly (SPDX-JSON, CycloneDX-JSON or syft-JSON, which zarf writes) instead of scanning the product set. The format is detected from the content; a relative path resolves against the working directory |
 
 ## Output shape
 
@@ -96,7 +96,7 @@ cilock run --step sbom-capture \
   -- syft dir:. -o cyclonedx-json=app.cdx.json
 ```
 
-The emitted predicate type in the resulting Collection is `https://cyclonedx.org/bom`, **not** `https://aflock.ai/attestations/sbom/v0.1` — policies should match on `cyclonedx.org/bom` (or `https://spdx.dev/Document` for SPDX). Nothing is ever signed under `sbom/v0.1`: that URI is only the registration alias that makes `--attestations sbom` resolve to this attestor at runtime, which is why `cilock tools show sbom` prints `https://spdx.dev/Document` as the predicate type and lists `https://cyclonedx.org/bom` under *also emits*. A policy step naming `sbom/v0.1` matches no attestation.
+The emitted predicate type in the resulting Collection is `https://cyclonedx.org/bom`, **not** `https://aflock.ai/attestations/sbom/v0.1` — policies should match on `cyclonedx.org/bom` (`https://spdx.dev/Document` for SPDX, `https://aflock.ai/attestations/sbom/syft-json/v0.1` for a syft-json file, which carries `_sbomFormat: "syft"`). Nothing is ever signed under `sbom/v0.1`: that URI is only the registration alias that makes `--attestations sbom` resolve to this attestor at runtime, which is why `cilock tools show sbom` prints `https://spdx.dev/Document` as the predicate type and lists `https://cyclonedx.org/bom` and `https://aflock.ai/attestations/sbom/syft-json/v0.1` under *also emits*. A policy step naming `sbom/v0.1` matches no attestation.
 
 Validated with a real CycloneDX SBOM from syft. See the full real-data example at [https://github.com/aflock-ai/attestor-compliance-examples/tree/main/09-sbom](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/09-sbom).
 

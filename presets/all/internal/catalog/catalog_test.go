@@ -286,8 +286,9 @@ func TestMultiTypeAttestorsListEveryRegisteredType(t *testing.T) {
 	}{
 		{"github-action", "predicate_types", ghaTypes},
 		{"github-action", "registered_types", ghaTypes},
-		{"sbom", "predicate_types", []string{"https://cyclonedx.org/bom", "https://spdx.dev/Document"}},
+		{"sbom", "predicate_types", []string{"https://aflock.ai/attestations/sbom/syft-json/v0.1", "https://cyclonedx.org/bom", "https://spdx.dev/Document"}},
 		{"sbom", "registered_types", []string{
+			"https://aflock.ai/attestations/sbom/syft-json/v0.1",
 			"https://aflock.ai/attestations/sbom/v0.1",
 			"https://cyclonedx.org/bom",
 			"https://spdx.dev/Document",

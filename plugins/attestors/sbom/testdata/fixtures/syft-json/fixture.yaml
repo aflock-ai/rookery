@@ -1,0 +1,28 @@
+schema_version: "0.1"
+attestor: sbom
+description: "syft-json SBOM of a small Python requirements.txt, RECORDED FROM A REAL syft run under cilock. Proves the syft-json arm of the sbom output contract against real tool output."
+setup:
+  mode: product
+  input: bom.syft.json   # the RAW syft-json output from the real run, the replay source
+  # syft-json has no MIME type of its own; the product attestor labels it
+  # application/json and the sbom attestor recognises it from the whole document.
+  mime_type: application/json
+# Re-record with `CILOCK=/path/to/cilock-all ./record.sh`. The version and binary
+# digest are the staleness signal.
+recording:
+  tool: syft
+  version: "1.18.1"
+  binary_sha256: "3aa0fd1c2479f8976122802422480e45dd6c814a693da4f550b4d39af14f8cae"
+  recorded_with: cilock
+  attestation: attestation.json
+  argv: ["syft", "scan", "dir:.", "--source-name", "demo-app", "--source-version", "1.0.0", "-o", "syft-json=bom.syft.json"]
+  recorded_at: "2026-10-18"
+expect:
+  predicate_type: https://aflock.ai/attestations/sbom/syft-json/v0.1
+  run_type: postproduct
+  subjects:
+    match: prefix
+    keys:
+      - "file:"
+      - "name:"
+      - "version:"

@@ -1,6 +1,6 @@
 apiVersion: cilock.detection/v0.1
 name: sbom
-description: "Captures SPDX or CycloneDX SBOM documents produced by syft, cdxgen, or similar tools."
+description: "Captures SPDX, CycloneDX or syft-json SBOM documents produced by syft, cdxgen, or similar tools."
 
 category: [sbom-generate]
 
@@ -36,7 +36,7 @@ post:
           argv_prefix: ["cdxgen"]
 
 llm_hints:
-  on_match: "SBOM captured (SPDX or CycloneDX). Components, licenses, and supplier metadata preserved."
+  on_match: "SBOM captured (SPDX, CycloneDX or syft-json). Components, licenses, and supplier metadata preserved."
 
 contract:
   tier: recommended
@@ -49,10 +49,11 @@ contract:
   predicate_types:
     - https://spdx.dev/Document
     - https://cyclonedx.org/bom
+    - https://aflock.ai/attestations/sbom/syft-json/v0.1
   run_type: postproduct
   stability:
     level: versioned-schema
-    notes: "The attestor stores the source SPDX-JSON or CycloneDX-JSON document as json.RawMessage and adds no fields of its own except a deterministic `_sbomFormat` discriminator (\"spdx\"/\"cyclonedx\") injected by MarshalJSON; it does not generate the SBOM. When the discriminator is added the predicate is re-marshalled through a map (deterministic, alphabetized keys) rather than byte-identical to the input, so output structure — not input bytes — is what's stable, governed by the source document's versioned schema (SPDX 2.x / CycloneDX 1.x). Volatile fields live in the wrapped SBOM body produced by the upstream generator (creation timestamps, component ordering), not in attestor-added data."
+    notes: "The attestor stores the source SPDX-JSON, CycloneDX-JSON or syft-JSON document as json.RawMessage and adds no fields of its own except a deterministic `_sbomFormat` discriminator (\"spdx\"/\"cyclonedx\"/\"syft\") injected by MarshalJSON; it does not generate the SBOM. When the discriminator is added the predicate is re-marshalled through a map (deterministic, alphabetized keys) rather than byte-identical to the input, so output structure — not input bytes — is what's stable, governed by the source document's versioned schema (SPDX 2.x / CycloneDX 1.x / syft schema 16.x). Volatile fields live in the wrapped SBOM body produced by the upstream generator (creation timestamps, component ordering), not in attestor-added data."
     volatile_fields:
       - "creationInfo.created"
       - "metadata.timestamp"

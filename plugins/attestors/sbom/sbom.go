@@ -70,6 +70,15 @@ const (
 	SPDXMimeType           = "application/spdx+json"
 	CycloneDxPredicateType = "https://cyclonedx.org/bom"
 	CycloneDxMimeType      = "application/vnd.cyclonedx+json"
+	// SyftPredicateType is minted by us: syft defines no predicate type for its own
+	// format (its `attest` maps syft-json to cosign's generic custom type). The
+	// body is the syft-json document plus _sbomFormat "syft"; see
+	// docs/design/planned/sbom-syft-json.md. There is no syft MIME type: syft puts
+	// "descriptor" and "schema" last, past the product attestor's 500-byte sniff,
+	// so syft is recognised from the whole document (isSyftJSON).
+	SyftPredicateType = "https://aflock.ai/attestations/sbom/syft-json/v0.1"
+	// maxSyftSniffBytes bounds the files read just to test for syft-json.
+	maxSyftSniffBytes = 512 << 20
 )
 
 // This is a hacky way to create a compile time error in case the attestor
@@ -81,7 +90,7 @@ var (
 )
 
 func init() {
-	attestation.RegisterAttestationWithTypes(Name, []string{Type, SPDXPredicateType, CycloneDxPredicateType}, RunType,
+	attestation.RegisterAttestationWithTypes(Name, []string{Type, SPDXPredicateType, CycloneDxPredicateType, SyftPredicateType}, RunType,
 		func() attestation.Attestor { return NewSBOMAttestor() },
 		registry.BoolConfigOption(
 			"export",
@@ -98,7 +107,7 @@ func init() {
 		),
 		registry.StringConfigOption(
 			"file",
-			"Path to an existing SBOM file to attest directly (SPDX-JSON or CycloneDX-JSON). Bypasses product-set scanning; format auto-detected from JSON content. Relative paths are resolved against the working directory.",
+			"Path to an existing SBOM file to attest directly (SPDX-JSON, CycloneDX-JSON or syft-JSON, which zarf also writes). Bypasses product-set scanning; format auto-detected from JSON content. Relative paths are resolved against the working directory.",
 			"",
 			func(a attestation.Attestor, val string) (attestation.Attestor, error) {
 				sbomAttestor, ok := a.(*SBOMAttestor)
@@ -236,7 +245,7 @@ func (a *SBOMAttestor) loadFromExplicitFile(ctx *attestation.AttestationContext)
 
 	predicateType, ok := sniffPredicateType(sbomBytes)
 	if !ok {
-		return fmt.Errorf("sbom: --attestor-sbom-file %s is not a recognized SBOM (need top-level spdxVersion, bomFormat:\"CycloneDX\", or specVersion:\"3.x\"+@context for SPDX 3.0)", resolved)
+		return fmt.Errorf("sbom: --attestor-sbom-file %s is not a recognized SBOM (need top-level spdxVersion, bomFormat:\"CycloneDX\", specVersion:\"3.x\"+@context for SPDX 3.0, or an artifacts array with a syft schema.url for syft-json)", resolved)
 	}
 	a.predicateType = predicateType
 
@@ -246,6 +255,7 @@ func (a *SBOMAttestor) loadFromExplicitFile(ctx *attestation.AttestationContext)
 	// subjects-by-name empty for now — capturing the file digest is
 	// enough; a follow-up will extract 3.0 subjects properly.
 	subjectsByName := make(map[string]string)
+	var syft syftIdentity
 	var extracted sbomSubjectExtractor
 	_ = json.Unmarshal(sbomBytes, &extracted)
 	switch a.predicateType {
@@ -260,11 +270,17 @@ func (a *SBOMAttestor) loadFromExplicitFile(ctx *attestation.AttestationContext)
 		if extracted.Metadata.Component.Version != "" {
 			subjectsByName["version"] = extracted.Metadata.Component.Version
 		}
+	case SyftPredicateType:
+		syft = extractSyft(sbomBytes)
+		syft.addSubjects(subjectsByName)
 	}
 
 	a.SBOMDocument = json.RawMessage(sbomBytes)
 	a.subjects = make(map[string]cryptoutil.DigestSet)
 	a.backRefs = backRefsFromExtraction(a.predicateType, extracted)
+	if a.predicateType == SyftPredicateType {
+		a.backRefs = syft.backRefs()
+	}
 
 	// Subject for the file itself — same shape ("file:<path>") as the
 	// product-set path uses, so policy can match without dispatch.
@@ -405,6 +421,8 @@ func sniffPredicateType(sbomBytes []byte) (string, bool) {
 		return CycloneDxPredicateType, true
 	case strings.HasPrefix(sniff.SpecVersion, "3.") && len(sniff.Context) > 0:
 		return SPDXPredicateType, true
+	case isSyftJSON(sbomBytes):
+		return SyftPredicateType, true
 	}
 	return "", false
 }
@@ -456,6 +474,8 @@ func (a *SBOMAttestor) formatName() string {
 		return "spdx"
 	case CycloneDxPredicateType:
 		return "cyclonedx"
+	case SyftPredicateType:
+		return "syft"
 	}
 	return ""
 }
@@ -465,6 +485,8 @@ func (a *SBOMAttestor) UnmarshalJSON(data []byte) error {
 		a.predicateType = SPDXPredicateType
 	} else if product.IsCycloneDXJson(data) {
 		a.predicateType = CycloneDxPredicateType
+	} else if isSyftJSON(data) {
+		a.predicateType = SyftPredicateType
 	} else {
 		log.Warn("Unknown sbom predicate type")
 	}
@@ -491,11 +513,16 @@ func (a *SBOMAttestor) getCandidate(ctx *attestation.AttestationContext) error {
 	for _, path := range attestation.SortedProductPaths(products) { // sorted: Go randomizes map order (#13101)
 		product := products[path]
 		var predicateType string
+		maybeSyft := false
 		switch product.MimeType {
 		case SPDXMimeType:
 			predicateType = SPDXPredicateType
 		case CycloneDxMimeType:
 			predicateType = CycloneDxPredicateType
+		case "application/json":
+			// Possibly syft-json, which has no MIME type of its own (see
+			// SyftPredicateType). Decided below, from the whole document.
+			maybeSyft = true
 		default:
 			// Issue #48: silently skipping unexpected MIME types means
 			// users debugging "why isn't my SBOM attached?" have no
@@ -504,6 +531,12 @@ func (a *SBOMAttestor) getCandidate(ctx *attestation.AttestationContext) error {
 			continue
 		}
 
+		if maybeSyft {
+			if info, err := os.Stat(filepath.Join(ctx.WorkingDir(), path)); err != nil || info.Size() > maxSyftSniffBytes {
+				log.Debugf("(attestation/sbom) not sniffing %s for syft-json: unreadable or over %d bytes", path, maxSyftSniffBytes)
+				continue
+			}
+		}
 		f, err := os.Open(filepath.Join(ctx.WorkingDir(), path)) //nolint:gosec // G304: path from attestation context products
 		if err != nil {
 			log.Debugf("(attestation/sbom) error opening file %s: %v", path, err)
@@ -521,11 +554,24 @@ func (a *SBOMAttestor) getCandidate(ctx *attestation.AttestationContext) error {
 		// Both SPDX-JSON and CycloneDX-JSON are JSON documents — invalid
 		// JSON is the only common rejection criterion.
 		if !json.Valid(sbomBytes) {
+			if maybeSyft {
+				if looksLikeSyftJSON(sbomBytes) {
+					log.Warnf("(attestation/sbom) skipping %s: it begins like syft-json but is not valid JSON (truncated?); no SBOM predicate is produced for it", path)
+				}
+				continue
+			}
 			log.Debugf("(attestation/sbom) %s is not valid JSON", path)
 			continue
 		}
+		if maybeSyft {
+			if !isSyftJSON(sbomBytes) {
+				continue
+			}
+			predicateType = SyftPredicateType
+		}
 
 		subjectsByName := make(map[string]string)
+		var syft syftIdentity
 		var extracted sbomSubjectExtractor
 		// Field-extraction parse is best-effort; missing fields are normal.
 		_ = json.Unmarshal(sbomBytes, &extracted)
@@ -542,6 +588,9 @@ func (a *SBOMAttestor) getCandidate(ctx *attestation.AttestationContext) error {
 			if extracted.Metadata.Component.Version != "" {
 				subjectsByName["version"] = extracted.Metadata.Component.Version
 			}
+		case SyftPredicateType:
+			syft = extractSyft(sbomBytes)
+			syft.addSubjects(subjectsByName)
 		default:
 			continue
 		}
@@ -554,6 +603,9 @@ func (a *SBOMAttestor) getCandidate(ctx *attestation.AttestationContext) error {
 		// validation would claim the SBOM was observed even on parse failure.
 		a.predicateType = predicateType
 		a.backRefs = backRefsFromExtraction(predicateType, extracted)
+		if predicateType == SyftPredicateType {
+			a.backRefs = syft.backRefs()
+		}
 		a.subjects[fmt.Sprintf("file:%v", path)] = product.Digest
 
 		hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
