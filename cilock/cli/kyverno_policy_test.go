@@ -240,8 +240,13 @@ type renderedPolicy struct {
 	} `yaml:"spec"`
 }
 
+// renderKeyless pins kpPolicyDigest unless the caller sets --policy-digest or
+// --action: Deny refuses to render without a pin.
 func renderKeyless(t *testing.T, args ...string) (renderedPolicy, string) {
 	t.Helper()
+	if !contains(args, "--policy-digest") && !contains(args, "--action") {
+		args = append(args, "--policy-digest", kpPolicyDigest)
+	}
 	stdout, _, err := executeCmdOutput(append([]string{"kyverno", "policy", "--keyless"}, args...)...)
 	require.NoError(t, err)
 	var p renderedPolicy
@@ -364,7 +369,7 @@ func TestKyvernoKeylessPolicyRefusesFlags(t *testing.T) {
 			if !contains(tc.args, "--no-keyless") {
 				args = append(args, "--keyless")
 			}
-			args = append(args, "--platform-url", srv.URL)
+			args = append(args, "--platform-url", srv.URL, "--policy-digest", kpPolicyDigest)
 			if !contains(tc.args, "--no-image") {
 				args = append(args, "--image", "r/*")
 			}

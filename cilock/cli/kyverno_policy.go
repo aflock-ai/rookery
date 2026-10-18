@@ -217,14 +217,15 @@ const (
 )
 
 type kyvernoPolicyOptions struct {
-	keyless     bool
-	platformURL string
-	images      []string
-	name        string
-	namespace   string
-	subject     string
-	issuer      string
-	action      string
+	keyless      bool
+	platformURL  string
+	images       []string
+	name         string
+	namespace    string
+	subject      string
+	issuer       string
+	action       string
+	policyDigest string
 }
 
 func kyvernoPolicyCmd() *cobra.Command {
@@ -237,6 +238,10 @@ NamespacedImageValidatingPolicy) that admits a pod only when each image carries 
 VSA signed keyless by the platform, about that image's digest. Every container kind is
 checked (containers, initContainers, ephemeralContainers), on pod create and update and
 on the pods/ephemeralcontainers subresource that kubectl debug writes to.
+
+--policy-digest pins the policy: the PASSED VSA must name that policy's sha256 as
+policy.digest.sha256, so a PASSED verdict about any other policy admits nothing. Deny
+requires it; Audit may render without it.
 
 The trust it needs is inline in the policy as a Sigstore trusted root, built from the
 platform's discovery document: the Fulcio CA chain (signing.trust_bundle_pem) and the TSA
@@ -252,7 +257,7 @@ cluster needs egress to it (or a mirror) even though this root is inline.
 The image must carry the VSA as a Sigstore bundle referrer: cilock attach, with
 --trust-bundle naming the same signing.trust_bundle_pem.`,
 		Example: "  cilock kyverno policy --keyless --platform-url https://platform.testifysec.com \\\n" +
-			"    --image 'registry.example.com/acme/*' > keyless-vsa.yaml",
+			"    --image 'registry.example.com/acme/*' --policy-digest \"$POLICY_SHA256\" > keyless-vsa.yaml",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -281,6 +286,7 @@ The image must carry the VSA as a Sigstore bundle referrer: cilock attach, with
 	cmd.Flags().StringVar(&o.subject, "subject", platformSignerSubject, "the signer's certificate subject (the platform signs VSAs as this identity)")
 	cmd.Flags().StringVar(&o.issuer, "issuer", "", "the signer's OIDC issuer (default: discovery's signing.fulcio_oidc_issuer)")
 	cmd.Flags().StringVar(&o.action, "action", "Deny", "validationActions: Deny or Audit")
+	cmd.Flags().StringVar(&o.policyDigest, "policy-digest", "", "sha256 (64 lowercase hex) of the signed policy the PASSED VSA must name as policy.digest.sha256; required with --action Deny")
 	return cmd
 }
 
@@ -296,6 +302,10 @@ func (o kyvernoPolicyOptions) validate() error {
 		return fmt.Errorf("--action must be Deny or Audit, got %q", o.action)
 	case o.subject == "" || o.name == "":
 		return errors.New("--subject and --name must not be empty")
+	case o.policyDigest != "" && !isSHA256Hex(o.policyDigest):
+		return fmt.Errorf("--policy-digest must be 64 lowercase hex characters, got %q", o.policyDigest)
+	case o.policyDigest == "" && o.action == "Deny":
+		return errors.New("--policy-digest is required with --action Deny: without it a PASSED VSA about any policy the platform evaluated admits the image")
 	}
 	return nil
 }
@@ -363,6 +373,26 @@ type ivpolValidation struct {
 // are added to a running pod.
 const podImages = "(images.containers + images.initContainers + images.ephemeralContainers)"
 
+// verdictValidation admits an image whose verified collection holds a VSA
+// that is PASSED and, when pinned, names the pinned policy: both on the same
+// VSA, so a PASSED verdict about another policy beside a FAILED one about the
+// pinned policy admits nothing. extractPayload returns only statements whose
+// signature Kyverno verified against the policy's attestors; a forged PASSED
+// bundle next to the platform's FAILED one is never read.
+func verdictValidation(policyDigest string) ivpolValidation {
+	cond := "a.type == '" + vsaPredicateType + "' && a.attestation.verificationResult == 'PASSED'"
+	msg := "the platform's verdict for this image is not PASSED"
+	if policyDigest != "" {
+		// isSHA256Hex has held it to [0-9a-f]{64}: nothing to escape.
+		cond += " && a.attestation.policy.digest.sha256 == '" + policyDigest + "'"
+		msg += " under policy sha256:" + policyDigest
+	}
+	return ivpolValidation{
+		Expression: podImages + ".all(image, extractPayload(image, attestations.vsa).predicate.attestations.exists(a, " + cond + "))",
+		Message:    msg,
+	}
+}
+
 func renderKeylessPolicy(w io.Writer, o kyvernoPolicyOptions, in keylessTrust) error {
 	kind := "ImageValidatingPolicy"
 	if o.namespace != "" {
@@ -403,11 +433,7 @@ func renderKeylessPolicy(w io.Writer, o kyvernoPolicyOptions, in keylessTrust) e
 					Expression: podImages + ".all(image, verifyAttestationSignatures(image, attestations.vsa, [attestors.platform]) > 0)",
 					Message:    "image has no VSA signed by the platform",
 				},
-				{
-					Expression: podImages + ".all(image, extractPayload(image, attestations.vsa).predicate.attestations.exists(a, " +
-						"a.type == '" + vsaPredicateType + "' && a.attestation.verificationResult == 'PASSED'))",
-					Message: "the platform's verdict for this image is not PASSED",
-				},
+				verdictValidation(o.policyDigest),
 				{
 					Expression: podImages + ".all(image, extractPayload(image, attestations.vsa).subject.exists(s, " +
 						"has(s.digest.sha256) && 'sha256:' + s.digest.sha256 == image.split('@')[1]))",

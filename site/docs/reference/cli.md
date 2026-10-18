@@ -1072,7 +1072,7 @@ cilock kyverno explain registry.example.com/acme/app@sha256:4f… --keys judge-v
 
 ## `cilock kyverno policy`
 
-> Not in a release yet. `--keyless` prints a Kyverno `ImageValidatingPolicy` (with `--namespace`, a `NamespacedImageValidatingPolicy`) that admits a pod only when each image carries a `PASSED` VSA signed keyless by the platform, about that image's own digest. It checks every container kind (`containers`, `initContainers`, `ephemeralContainers`) on pod create and update, and on the `pods/ephemeralcontainers` subresource `kubectl debug` writes to. The trust is inline as a Sigstore trusted root built from the platform's discovery document: the Fulcio chain (`signing.trust_bundle_pem`) and the TSA chain (`signing.tsa_cert_chain_url`), with no transparency or CT log, so the policy sets `insecureIgnoreTlog` and `insecureIgnoreSCT` and Kyverno checks the certificate at the RFC 3161 time. No other policy on the cluster changes. It refuses trust material it cannot render whole: not exactly one self-signed Fulcio root, a certificate that does not chain to it, or a TSA chain without exactly one leaf under one root. Kyverno still needs egress to public-good TUF for a keyless attestor. Attach the VSA with `cilock attach --trust-bundle` naming the same `signing.trust_bundle_pem`.
+> Not in a release yet. `--keyless` prints a Kyverno `ImageValidatingPolicy` (with `--namespace`, a `NamespacedImageValidatingPolicy`) that admits a pod only when each image carries a `PASSED` VSA signed keyless by the platform, about that image's own digest and, with `--policy-digest`, about that policy. It checks every container kind (`containers`, `initContainers`, `ephemeralContainers`) on pod create and update, and on the `pods/ephemeralcontainers` subresource `kubectl debug` writes to. The trust is inline as a Sigstore trusted root built from the platform's discovery document: the Fulcio chain (`signing.trust_bundle_pem`) and the TSA chain (`signing.tsa_cert_chain_url`), with no transparency or CT log, so the policy sets `insecureIgnoreTlog` and `insecureIgnoreSCT` and Kyverno checks the certificate at the RFC 3161 time. No other policy on the cluster changes. It refuses trust material it cannot render whole: not exactly one self-signed Fulcio root, a certificate that does not chain to it, or a TSA chain without exactly one leaf under one root. Kyverno still needs egress to public-good TUF for a keyless attestor. Attach the VSA with `cilock attach --trust-bundle` naming the same `signing.trust_bundle_pem`.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -1084,10 +1084,11 @@ cilock kyverno explain registry.example.com/acme/app@sha256:4f… --keys judge-v
 | `--subject <identity>` | `judge-internal@testifysec.com` | The signer's certificate subject. |
 | `--issuer <url>` | discovery's `signing.fulcio_oidc_issuer` | The signer's OIDC issuer. |
 | `--action <Deny\|Audit>` | `Deny` | `validationActions`. |
+| `--policy-digest <sha256>` | (none; required with `Deny`) | 64 lowercase hex: the sha256 of the signed policy the `PASSED` VSA must name as `policy.digest.sha256`, on that same VSA. Without it a `PASSED` verdict about any policy admits. |
 
 ```bash
 cilock kyverno policy --keyless --platform-url https://platform.testifysec.com \
-  --image 'registry.example.com/acme/*' > keyless-vsa.yaml
+  --image 'registry.example.com/acme/*' --policy-digest "$POLICY_SHA256" > keyless-vsa.yaml
 ```
 
 ## `cilock attestors list`
