@@ -109,7 +109,11 @@ func predicate(l Launch) (nodeevidence.LaunchBoundary, string, error) {
 	}
 	h := l.Hello
 	shim := func(sum string) nodeevidence.Measured {
-		return nodeevidence.Measured{SHA256: sum, Source: "shim-fexecve"}
+		return nodeevidence.Measured{SHA256: sum, Source: nodeevidence.SourceShimMeasured}
+	}
+	interps := make([]nodeevidence.Interpreter, 0, len(h.Interpreters))
+	for _, d := range h.Interpreters {
+		interps = append(interps, nodeevidence.Interpreter{Path: d.Path, SHA256: d.SHA256, Source: nodeevidence.SourceShimMeasured})
 	}
 	return nodeevidence.LaunchBoundary{
 		Launch: nodeevidence.Launch{
@@ -119,7 +123,7 @@ func predicate(l Launch) (nodeevidence.LaunchBoundary, string, error) {
 		Host:    l.Host,
 		Profile: l.Profile,
 		Agent: nodeevidence.Agent{UID: l.UID, ArgvSHA256: argv, Exe: shim(h.AgentExeSHA256),
-			CilockExe: shim(h.CilockExeSHA256), EnvNamesSHA256: h.EnvNamesSHA256},
+			CilockExe: shim(h.CilockExeSHA256), EnvNamesSHA256: h.EnvNamesSHA256, Interpreters: interps},
 		Session:  nodeevidence.Session{KeySHA256: sessionSHA, Cgroup: l.Cgroup, MainPID: l.MainPID},
 		Readback: append([]nodeevidence.Fact{}, l.Readback...),
 		Denied:   append([]nodeevidence.DeniedPath{}, l.Denied...),
@@ -152,6 +156,9 @@ func checkAgent(l Launch) error {
 		if !hex64RE.MatchString(d) {
 			return errors.New("receipt: hello digests must be lowercase sha256")
 		}
+	}
+	if err := nodeevidence.CheckInterpreters(l.Hello.Interpreters); err != nil {
+		return fmt.Errorf("receipt: hello %w", err)
 	}
 	if !slices.Contains([]string{"none-at-launch", "present", "unknown"}, l.SameUIDOutsideUnit) {
 		return fmt.Errorf("receipt: same_uid_outside_unit %q", l.SameUIDOutsideUnit)

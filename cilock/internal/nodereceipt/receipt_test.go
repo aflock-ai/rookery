@@ -68,7 +68,8 @@ func fixture(t *testing.T, session crypto.PublicKey) Launch {
 		Host:      nodeevidence.Host{Kernel: "6.8.0", Systemd: "255.4", Polkit: "124"},
 		Profile:   p, UID: 1500, Argv: []string{"/usr/bin/claude", "-p", "x"},
 		Hello: nodeevidence.Hello{Type: nodeevidence.MsgHello, AgentExeSHA256: strings.Repeat("c", 64),
-			CilockExeSHA256: strings.Repeat("d", 64), EnvNamesSHA256: strings.Repeat("e", 64), SessionPubDERB64: derB64(t, session)},
+			CilockExeSHA256: strings.Repeat("d", 64), EnvNamesSHA256: strings.Repeat("e", 64), SessionPubDERB64: derB64(t, session),
+			Interpreters: []nodeevidence.InterpreterDigest{}},
 		Cgroup: "/system.slice/system-cilock\\x2dagent.slice/cilock-agent@agent1.service", MainPID: 4242,
 		Readback:           []nodeevidence.Fact{{Fact: "no_new_privs", Value: "1", Status: "observed", Source: "node:/proc/status"}},
 		Denied:             []nodeevidence.DeniedPath{{Path: "/run/user", Kind: "session", Status: "inaccessible", Source: "node:/proc/mountinfo"}},
@@ -113,7 +114,10 @@ func TestStatementBindsTheHelloKeyAndTheNodeKey(t *testing.T) {
 	require.Nil(t, p.Pred.Launch.EndedAt)
 	require.True(t, p.Pred.Launch.UIDExclusive)
 	require.Equal(t, l.Profile, p.Pred.Profile)
-	require.Equal(t, nodeevidence.Measured{SHA256: strings.Repeat("c", 64), Source: "shim-fexecve"}, p.Pred.Agent.Exe)
+	require.Equal(t, nodeevidence.Measured{SHA256: strings.Repeat("c", 64), Source: nodeevidence.SourceShimMeasured}, p.Pred.Agent.Exe)
+	require.Equal(t, nodeevidence.Measured{SHA256: strings.Repeat("d", 64), Source: nodeevidence.SourceShimMeasured}, p.Pred.Agent.CilockExe)
+	require.Equal(t, []nodeevidence.Interpreter{}, p.Pred.Agent.Interpreters, "a native binary records [] not null")
+	require.Contains(t, string(p.Predicate), `"interpreters":[]`)
 	argv, _ := nodeevidence.ArgvDigest(l.Argv)
 	require.Equal(t, argv, p.Pred.Agent.ArgvSHA256)
 	require.Equal(t, "none", p.Pred.Egress.Mode)
@@ -123,6 +127,23 @@ func TestStatementBindsTheHelloKeyAndTheNodeKey(t *testing.T) {
 	b2, err := Statement(l, &node.PublicKey)
 	require.NoError(t, err)
 	require.NotEqual(t, sessionSHA, parse(t, b2).Pred.Session.KeySHA256)
+}
+
+// The #! chain is copied from the hello in exec order, every entry with the
+// one v2 source; reordering the hello's chain reorders the receipt's.
+func TestStatementCarriesTheInterpreterChainInOrder(t *testing.T) {
+	session, node := key(t, elliptic.P256()), key(t, elliptic.P256())
+	l := fixture(t, &session.PublicKey)
+	l.Hello.Interpreters = []nodeevidence.InterpreterDigest{
+		{Path: "/usr/bin/env", SHA256: strings.Repeat("1", 64)},
+		{Path: "/usr/local/bin/node", SHA256: strings.Repeat("2", 64)},
+	}
+	b, err := Statement(l, &node.PublicKey)
+	require.NoError(t, err)
+	require.Equal(t, []nodeevidence.Interpreter{
+		{Path: "/usr/bin/env", SHA256: strings.Repeat("1", 64), Source: nodeevidence.SourceShimMeasured},
+		{Path: "/usr/local/bin/node", SHA256: strings.Repeat("2", 64), Source: nodeevidence.SourceShimMeasured},
+	}, parse(t, b).Pred.Agent.Interpreters)
 }
 
 // uid_exclusive is derived from coverage, never set apart from it (B9).
@@ -166,6 +187,13 @@ func TestStatementRefusesWhatItCannotStandBehind(t *testing.T) {
 		"denied status":          func(l *Launch) { l.Denied[0].Status = "hidden" },
 		"denied relative":        func(l *Launch) { l.Denied[0].Path = "run/user" },
 		"coverage unset":         func(l *Launch) { l.SameUIDOutsideUnit = "" },
+		"interpreters absent":    func(l *Launch) { l.Hello.Interpreters = nil },
+		"interpreter relative": func(l *Launch) {
+			l.Hello.Interpreters = []nodeevidence.InterpreterDigest{{Path: "usr/bin/env", SHA256: strings.Repeat("1", 64)}}
+		},
+		"interpreter digest upper": func(l *Launch) {
+			l.Hello.Interpreters = []nodeevidence.InterpreterDigest{{Path: "/usr/bin/env", SHA256: strings.Repeat("A", 64)}}
+		},
 	} {
 		l := fixture(t, &session.PublicKey)
 		mutate(&l)
