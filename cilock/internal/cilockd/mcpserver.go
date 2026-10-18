@@ -1,0 +1,149 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cilockd
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// SessionNotVisible is what the daemon says about a caller's platform
+// session: it reads no other uid's credential store, so it does not know.
+// `cilock whoami` under the daemon says the same.
+const SessionNotVisible = "not-visible-to-daemon"
+
+const identityHint = "the daemon never reads another uid's credential store; run `cilock agent status` in your own shell to check your session and enrolled agent"
+
+// ToolSource is the cilock command tools: mcptools' registry and dispatcher.
+// Call returns ok false for a tool it does not know.
+type ToolSource interface {
+	ListTools() map[string]any
+	Call(ctx context.Context, name string, args json.RawMessage) (result map[string]any, ok bool)
+}
+
+// IdentityReply is the identity tool's answer. Its first four fields are
+// `cilock whoami`'s under the daemon, by name and meaning.
+type IdentityReply struct {
+	PlatformURL string          `json:"platform_url"`
+	Caller      mcptools.Caller `json:"caller"`
+	Session     string          `json:"session"`
+	Hint        string          `json:"hint"`
+	Registered  bool            `json:"registered"`
+	Protocol    int             `json:"protocol"`
+}
+
+// dispatchKey carries what admit decided on: the method and tool the
+// request was classified as. The server refuses to run anything else.
+type dispatchKey struct{}
+
+type dispatch struct{ method, tool string }
+
+var noArguments = map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
+
+// newMCPServer is the go-sdk server behind /mcp, stateless as cilockd.md
+// §4.1 mandates: no session, no GET stream, each POST its own temporary
+// session whose context is that request's, so a tool sees its own caller.
+func newMCPServer(cfg Config) (http.Handler, error) {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "cilockd", Version: cfg.Version}, nil)
+	srv.AddReceivingMiddleware(sameDispatch)
+	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
+	srv.AddTool(&mcp.Tool{Name: toolStatus, Description: "Whether cilockd is up and its caller-identity self-test passes. Declared by the daemon.", InputSchema: noArguments, Annotations: ro}, cfg.status)
+	srv.AddTool(&mcp.Tool{Name: toolIdentity, Description: "Who cilockd verified you to be from the kernel's connection table, and whether you are enrolled on this machine.", InputSchema: noArguments, Annotations: ro}, cfg.identity)
+	if cfg.Tools != nil {
+		raw, err := json.Marshal(cfg.Tools.ListTools()["tools"])
+		if err != nil {
+			return nil, err
+		}
+		var tools []*mcp.Tool
+		if err := json.Unmarshal(raw, &tools); err != nil {
+			return nil, fmt.Errorf("cilockd: command tools: %w", err)
+		}
+		for _, t := range tools {
+			if t.Name != toolStatus && t.Name != toolIdentity {
+				srv.AddTool(t, cfg.command(t.Name))
+			}
+		}
+	}
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv },
+		&mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true, JSONResponse: true}), nil
+}
+
+// sameDispatch refuses a request the server would dispatch as something
+// other than what admit classified. The daemon and the library parse the
+// body separately; this binds the decision to the library's reading.
+func sameDispatch(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		want, _ := ctx.Value(dispatchKey{}).(dispatch)
+		got := dispatch{method: method}
+		if p, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
+			got.tool = p.Name
+		}
+		if got != want {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: "cilockd: the request reads differently to the daemon and to the MCP server; send unambiguous JSON"}
+		}
+		return next(ctx, method, req)
+	}
+}
+
+func (cfg Config) status(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	// status re-runs the self-test (§11.3); on failure the reply is the
+	// refusal alone.
+	if !cfg.Identity.Check(ctx) {
+		return structured(selfTestRefusal(), "cilockd: the caller-identity self-test failed", true), nil
+	}
+	out := map[string]any{"daemon": "cilockd", "protocol": ProtocolVersion, "identity_selftest": statusPass, "listener": "http://" + ListenAddr + mcpPath}
+	return structured(out, "cilockd is up; caller-identity self-test "+statusPass, false), nil
+}
+
+func (cfg Config) identity(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	c, ok := mcptools.CallerFrom(ctx)
+	if !ok { // admit lets no request without a caller this far
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "cilockd: no verified caller"}
+	}
+	r := IdentityReply{PlatformURL: cfg.PlatformURL, Caller: c, Session: SessionNotVisible, Hint: identityHint,
+		Registered: cfg.Registry != nil && cfg.Registry.Registered(c), Protocol: ProtocolVersion}
+	text := fmt.Sprintf("caller:   %s (%s, verified by %s)\nplatform: %s\nsession:  %s\nenrolled: %t\n%s",
+		c.DisplayName(), c.Key(), c.VerifiedBy, r.PlatformURL, r.Session, r.Registered, r.Hint)
+	return structured(r, text, false), nil
+}
+
+// command runs one cilock command tool for the caller on ctx.
+func (cfg Config) command(name string) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		res, ok := cfg.Tools.Call(ctx, name, req.Params.Arguments)
+		if !ok {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
+		}
+		raw, err := json.Marshal(res)
+		if err != nil {
+			return nil, err
+		}
+		var out mcp.CallToolResult
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, err
+		}
+		return &out, nil
+	}
+}
+
+func structured(v any, text string, isError bool) *mcp.CallToolResult {
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: v, IsError: isError}
+}

@@ -15,6 +15,8 @@
 package cilockd
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -28,17 +30,25 @@ const maxMCPBody = 1 << 20
 
 // Config is what the handler decides with. Identity and Registry are
 // required; LiveTool is mcptools' live class, which joins the structural set.
+// Tools, when set, are served beside status and identity.
 type Config struct {
-	Identity *Identity
-	Registry Registry
-	LiveTool func(name string) bool
+	Identity    *Identity
+	Registry    Registry
+	LiveTool    func(name string) bool
+	Tools       ToolSource
+	PlatformURL string
+	Version     string
 }
 
 // Handler is the daemon's whole HTTP surface in this phase: Guard in front of
 // every route, then the per-request half of the accept decision (admit), then
 // the MCP endpoint. Paths are matched exactly, never through http.ServeMux,
 // whose path cleaning would answer "//mcp" with a redirect.
-func Handler(cfg Config) http.Handler {
+func Handler(cfg Config) (http.Handler, error) {
+	mcpSrv, err := newMCPServer(cfg)
+	if err != nil {
+		return nil, err
+	}
 	return Guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != mcpPath {
 			if cfg.admit(w, r, routeOther) {
@@ -46,8 +56,8 @@ func Handler(cfg Config) http.Handler {
 			}
 			return
 		}
-		serveMCP(w, r, cfg)
-	}))
+		serveMCP(w, r, cfg, mcpSrv)
+	})), nil
 }
 
 // admit applies routeVerdict to one request and writes the refusal when there
@@ -73,9 +83,10 @@ func (cfg Config) admit(w http.ResponseWriter, r *http.Request, rt route) bool {
 }
 
 // serveMCP answers GET, DELETE and every other non-POST 405: the stateless
-// server opens no stream in either era (cilockd.md §4.1, "Eras"). A POST gets
-// the status stub until the go-sdk server replaces it (phase1-pr-plan.md P07).
-func serveMCP(w http.ResponseWriter, r *http.Request, cfg Config) {
+// server opens no stream in either era (cilockd.md §4.1, "Eras"). A POST is
+// parsed and classified here, admitted, and then served by the go-sdk server
+// from the same bytes, which runs only what was classified (sameDispatch).
+func serveMCP(w http.ResponseWriter, r *http.Request, cfg Config, mcpSrv http.Handler) {
 	if r.Method != http.MethodPost {
 		if cfg.admit(w, r, routeOther) {
 			w.Header().Set("Allow", http.MethodPost)
@@ -92,10 +103,13 @@ func serveMCP(w http.ResponseWriter, r *http.Request, cfg Config) {
 		} `json:"params"`
 	}
 	resp := map[string]any{"jsonrpc": "2.0"}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMCPBody))
 	// Exactly one JSON value: a second decode must hit EOF, so a valid request
 	// followed by garbage or by another object is malformed, not served.
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMCPBody))
-	err := dec.Decode(&req)
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if err == nil {
+		err = dec.Decode(&req)
+	}
 	if err == nil {
 		if trailing := dec.Decode(&json.RawMessage{}); trailing != io.EOF {
 			err = errors.New("trailing data after the request")
@@ -115,27 +129,19 @@ func serveMCP(w http.ResponseWriter, r *http.Request, cfg Config) {
 	if !cfg.admit(w, r, rt) {
 		return
 	}
-	if rt != routeStatus {
-		resp["error"] = map[string]any{"code": -32601, "message": "this cilockd skeleton serves only the status tool"}
-		writeJSON(w, resp)
+	// Only initialize may omit MCP-Protocol-Version: cilockd serves no
+	// client older than 2025-06-18, which defined the header (§4.1).
+	if req.Method != "initialize" && r.Header.Get("MCP-Protocol-Version") == "" {
+		http.Error(w, "cilockd: MCP-Protocol-Version is required after initialize", http.StatusBadRequest)
 		return
 	}
-	// status re-runs the self-test (§11.3); on failure the reply is the
-	// refusal alone. The stub names no caller, principal, workspace or
-	// credential (formal-basis.md §2).
-	var out any = selfTestRefusal()
-	isError := true
-	if cfg.Identity.Check(r.Context()) {
-		out = map[string]any{"daemon": "cilockd", "protocol": ProtocolVersion, "phase": "skeleton", "identity_selftest": statusPass}
-		isError = false
+	d := dispatch{method: req.Method}
+	if req.Method == methodToolsCall {
+		d.tool = req.Params.Name
 	}
-	text, _ := json.Marshal(out)
-	resp["result"] = map[string]any{
-		"content":           []map[string]string{{"type": "text", "text": string(text)}},
-		"structuredContent": out,
-		"isError":           isError,
-	}
-	writeJSON(w, resp)
+	r = r.WithContext(context.WithValue(r.Context(), dispatchKey{}, d))
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	mcpSrv.ServeHTTP(w, r)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

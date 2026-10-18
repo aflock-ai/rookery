@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
+	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/spf13/cobra"
 )
 
@@ -104,9 +105,9 @@ func daemonStatusCmd() *cobra.Command {
 	return cmd
 }
 
-// daemonServeCmd is what the unit runs. Phase 1 skeleton: every request passes
-// the guard; then GET /mcp is 405, POST /mcp answers only the status stub, and
-// every other route is 404 (cilockd.Handler).
+// daemonServeCmd is what the unit runs. Every request passes the guard and the
+// accept decision; then GET /mcp is 405, POST /mcp is the stateless MCP server
+// (status and identity), and every other route is 404 (cilockd.Handler).
 func daemonServeCmd() *cobra.Command {
 	var listen string
 	cmd := &cobra.Command{
@@ -140,8 +141,13 @@ func daemonServeCmd() *cobra.Command {
 				lookup = nil
 			}
 			ln = cilockd.IdentifyingListener(ln, id, lookup, cmd.ErrOrStderr())
+			h, err := cilockd.Handler(cilockd.Config{Identity: id, Registry: cilockd.DirRegistry(cilockd.EntriesDir),
+				PlatformURL: config.DefaultPlatformURL, Version: Version})
+			if err != nil {
+				return err
+			}
 			srv := &http.Server{
-				Handler:           cilockd.Handler(cilockd.Config{Identity: id, Registry: cilockd.DirRegistry(cilockd.EntriesDir)}),
+				Handler:           h,
 				ConnContext:       cilockd.ConnContext,
 				ReadHeaderTimeout: 10 * time.Second,
 			}

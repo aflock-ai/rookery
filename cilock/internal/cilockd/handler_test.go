@@ -73,7 +73,11 @@ func serveWith(t *testing.T, cfg Config, caller *Caller) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: Handler(cfg), ReadHeaderTimeout: 5 * time.Second}
+	h, err := Handler(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second}
 	if caller != nil {
 		srv.ConnContext = func(ctx context.Context, _ net.Conn) context.Context { return mcptools.WithCaller(ctx, *caller) }
 	}
@@ -104,6 +108,12 @@ func roundTrip(t *testing.T, addr, method, path string, hdr map[string]string, b
 	fmt.Fprintf(&b, "%s %s HTTP/1.1\r\n", method, path)
 	for k, v := range hdr {
 		fmt.Fprintf(&b, "%s: %s\r\n", k, v)
+	}
+	// What every MCP client sends on a POST to /mcp, unless the test says.
+	for k, v := range map[string]string{"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": legacyEra} {
+		if _, set := hdr[k]; !set && method == http.MethodPost && path == mcpPath {
+			fmt.Fprintf(&b, "%s: %s\r\n", k, v)
+		}
 	}
 	if body != "" {
 		fmt.Fprintf(&b, "Expect: 100-continue\r\nContent-Length: %d\r\n", len(body))
@@ -228,9 +238,9 @@ func TestCD27_MCPAnswersOnlyPost(t *testing.T) {
 	}
 }
 
-// The status stub answers the tool and nothing else, and names nothing about
-// the caller: no peer has been identified yet.
-func TestCD27_StatusStub(t *testing.T) {
+// The status tool names nothing about the caller, and a body the daemon
+// cannot read as exactly one JSON-RPC request is never handed on.
+func TestCD27_StatusAndMalformedBodies(t *testing.T) {
 	addr := serveHandler(t)
 	h := map[string]string{"Host": ListenAddr, "Content-Type": "application/json"}
 	var ok struct {
@@ -244,12 +254,11 @@ func TestCD27_StatusStub(t *testing.T) {
 	if err := json.Unmarshal(got.body, &ok); err != nil || got.status != http.StatusOK || ok.ID != 7 || ok.Result.StructuredContent == nil {
 		t.Fatalf("status call: %d %s %v", got.status, got.body, err)
 	}
-	if sc := ok.Result.StructuredContent; len(sc) != 4 || sc["daemon"] != "cilockd" || sc["phase"] != "skeleton" || sc["identity_selftest"] != statusPass {
-		t.Fatalf("stub carries %v, want exactly daemon, protocol, phase, identity_selftest", sc)
+	if sc := ok.Result.StructuredContent; len(sc) != 4 || sc["daemon"] != "cilockd" || sc["listener"] != "http://"+ListenAddr+mcpPath || sc["identity_selftest"] != statusPass {
+		t.Fatalf("status carries %v, want exactly daemon, protocol, listener, identity_selftest", sc)
 	}
 	for body, code := range map[string]float64{
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attest_run"}}`: -32601,
-		`{"jsonrpc":"2.0","id":1,"method":"initialize"}`:                                -32601,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attest_run"}}`: -32602, // no such tool here
 		`not json`:              -32700,
 		statusCall + `garbage`:  -32700, // one value, then trailing bytes
 		statusCall + `{"id":2}`: -32700, // one value, then a second object
