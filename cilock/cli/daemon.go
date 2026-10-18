@@ -127,7 +127,11 @@ func daemonServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			srv := &http.Server{Handler: cilockd.Handler(), ReadHeaderTimeout: 10 * time.Second}
+			// The boot self-test (cilockd.md §3.2). A failure still serves,
+			// but only the self-test-failed status reply.
+			id := cilockd.NewIdentity(cilockd.PublicStateDir, cmd.ErrOrStderr())
+			id.Check(ctx)
+			srv := &http.Server{Handler: cilockd.Handler(id), ReadHeaderTimeout: 10 * time.Second}
 			go func() {
 				<-ctx.Done()
 				_ = srv.Close()

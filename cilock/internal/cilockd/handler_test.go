@@ -24,6 +24,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -36,6 +37,20 @@ const statusCall = `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"nam
 // _serve` does, on an ephemeral port: the Host header still names 7717.
 func serveHandler(t *testing.T) string {
 	t.Helper()
+	return serveIdentity(t, stubIdentity(t, nil))
+}
+
+// stubIdentity is an Identity whose self-test returns err, checked once as the
+// daemon checks it at boot.
+func stubIdentity(t *testing.T, err error) *Identity {
+	t.Helper()
+	id := &Identity{run: func(context.Context) error { return err }, statePath: filepath.Join(t.TempDir(), "state.json")}
+	id.Check(context.Background())
+	return id
+}
+
+func serveIdentity(t *testing.T, id *Identity) string {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("cilockd is linux and darwin only")
 	}
@@ -43,7 +58,7 @@ func serveHandler(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: Handler(), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Handler: Handler(id), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return ln.Addr().String()
@@ -211,8 +226,8 @@ func TestCD27_StatusStub(t *testing.T) {
 	if err := json.Unmarshal(got.body, &ok); err != nil || got.status != http.StatusOK || ok.ID != 7 || ok.Result.StructuredContent == nil {
 		t.Fatalf("status call: %d %s %v", got.status, got.body, err)
 	}
-	if sc := ok.Result.StructuredContent; len(sc) != 3 || sc["daemon"] != "cilockd" || sc["phase"] != "skeleton" {
-		t.Fatalf("stub carries %v, want exactly daemon, protocol, phase", sc)
+	if sc := ok.Result.StructuredContent; len(sc) != 4 || sc["daemon"] != "cilockd" || sc["phase"] != "skeleton" || sc["identity_selftest"] != statusPass {
+		t.Fatalf("stub carries %v, want exactly daemon, protocol, phase, identity_selftest", sc)
 	}
 	for body, code := range map[string]float64{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attest_run"}}`: -32601,

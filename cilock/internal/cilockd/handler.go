@@ -27,21 +27,31 @@ const maxMCPBody = 1 << 20
 // Handler is the daemon's whole HTTP surface in this phase: Guard in front of
 // every route, then the MCP endpoint. Paths are matched exactly, never through
 // http.ServeMux, whose path cleaning would answer "//mcp" with a redirect.
-func Handler() http.Handler {
+// While id's self-test has failed, everything but the status tool is refused
+// with the self-test-failed reply (cilockd.md §3.2).
+func Handler(id *Identity) http.Handler {
 	return Guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != mcpPath {
+			if !id.Passed() {
+				writeRefusal(w, http.StatusServiceUnavailable, selfTestRefusal())
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}
-		serveMCP(w, r)
+		serveMCP(w, r, id)
 	}))
 }
 
 // serveMCP answers GET, DELETE and every other non-POST 405: the stateless
 // server opens no stream in either era (cilockd.md §4.1, "Eras"). A POST gets
 // the status stub until the go-sdk server replaces it (phase1-pr-plan.md P07).
-func serveMCP(w http.ResponseWriter, r *http.Request) {
+func serveMCP(w http.ResponseWriter, r *http.Request, id *Identity) {
 	if r.Method != http.MethodPost {
+		if !id.Passed() {
+			writeRefusal(w, http.StatusServiceUnavailable, selfTestRefusal())
+			return
+		}
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "cilockd serves no stream; POST only", http.StatusMethodNotAllowed)
 		return
@@ -72,17 +82,28 @@ func serveMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	resp["id"] = req.ID
 	if req.Method != "tools/call" || req.Params.Name != "status" {
+		if !id.Passed() {
+			writeRefusal(w, http.StatusServiceUnavailable, selfTestRefusal())
+			return
+		}
 		resp["error"] = map[string]any{"code": -32601, "message": "this cilockd skeleton serves only the status tool"}
 		writeJSON(w, resp)
 		return
 	}
-	// The stub names no caller, principal, workspace or credential: nothing
-	// here has identified the peer yet (§3, a later Phase 1 change).
-	stub := map[string]any{"daemon": "cilockd", "protocol": ProtocolVersion, "phase": "skeleton"}
-	text, _ := json.Marshal(stub)
+	// status re-runs the self-test (§11.3); on failure the reply is the
+	// refusal alone. The stub names no caller, principal, workspace or
+	// credential: nothing here reads the peer's identity yet (P06).
+	var out any = selfTestRefusal()
+	isError := true
+	if id.Check(r.Context()) {
+		out = map[string]any{"daemon": "cilockd", "protocol": ProtocolVersion, "phase": "skeleton", "identity_selftest": statusPass}
+		isError = false
+	}
+	text, _ := json.Marshal(out)
 	resp["result"] = map[string]any{
 		"content":           []map[string]string{{"type": "text", "text": string(text)}},
-		"structuredContent": stub,
+		"structuredContent": out,
+		"isError":           isError,
 	}
 	writeJSON(w, resp)
 }

@@ -16,8 +16,9 @@
 // listener, the request guard in front of every route, and the systemd unit
 // it renders. Design: docs/design/cilockd/cilockd.md (§4.1, §4.5, §11.2).
 // Only `cilock daemon`, registered when CILOCK_EXPERIMENTAL_DAEMON=1, reaches
-// it. Nothing here identifies a caller; the kernel connection-table lookup
-// (§3) is a later Phase 1 change.
+// it. The kernel connection-table lookup (§3.1, peer*.go) runs only in the
+// boot and status self-test (selftest.go); the accept wrapper that refuses
+// callers by it is a later Phase 1 change (P06).
 package cilockd
 
 import (
