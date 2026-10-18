@@ -1,0 +1,398 @@
+{
+  "agent bearer": {
+    "class": "deferred",
+    "reason": "redeems the agent credential and prints a bearer (cli/agent_bearer.go:61-81)"
+  },
+  "agent enroll": {
+    "class": "deferred",
+    "reason": "hidden alias of enroll agent"
+  },
+  "agent list": {
+    "class": "deferred",
+    "reason": "reads the agent store, a credential store (cli/agent.go:520)"
+  },
+  "agent login": {
+    "class": "deferred",
+    "reason": "writes the agent store (cli/agent.go:320)"
+  },
+  "agent logout": {
+    "class": "deferred",
+    "reason": "deletes the agent store (cli/agent.go:450)"
+  },
+  "agent migrate": {
+    "class": "deferred",
+    "reason": "rewrites the agent store (cli/agent.go:484)"
+  },
+  "agent remove": {
+    "class": "deferred",
+    "reason": "deletes from the agent store (cli/agent.go:586)"
+  },
+  "agent status": {
+    "class": "deferred",
+    "reason": "reads the agent store, active and pending (cli/agent.go:363-367)"
+  },
+  "attach": {
+    "class": "deferred",
+    "reason": "writes to a registry with keychain or JFrog credentials (cli/attach.go:42,293)"
+  },
+  "attach jfrog-key register": {
+    "class": "deferred",
+    "reason": "registers a key with the JFrog API token (cli/attach.go:188)"
+  },
+  "attest": {
+    "class": "deferred",
+    "reason": "runs `true` through commandrun, signs with the session, agent or CI identity, uploads (cli/attest.go:48,93)"
+  },
+  "attest vex": {
+    "class": "deferred",
+    "reason": "attest plus a VEX document written to the working directory (cli/attest_vex.go:33,266)"
+  },
+  "attestors list": {
+    "class": "live",
+    "reason": "lists the compiled-in attestor registry (cli/attestors.go)",
+    "allow": [
+      "format",
+      "args"
+    ]
+  },
+  "attestors schema": {
+    "class": "live",
+    "reason": "prints an embedded JSON schema; its fmt.Print is captured (cli/attestors.go:258)",
+    "allow": [
+      "args"
+    ]
+  },
+  "bundle create": {
+    "class": "deferred",
+    "reason": "fetches with the session bearer and writes --output (cli/bundle.go:137; cli/fetch.go:391)"
+  },
+  "bundle inspect": {
+    "class": "live",
+    "reason": "decodes a bundle file; read only (cli/bundle.go:177)",
+    "allow": [
+      "json",
+      "args"
+    ]
+  },
+  "completion": {
+    "class": "live",
+    "reason": "generates a completion script from the command tree; its os.Stdout write is captured (cli/completion.go:59-65)",
+    "allow": [
+      "args"
+    ]
+  },
+  "daemon _serve": {
+    "class": "deferred",
+    "reason": "the serve role, never a tool"
+  },
+  "daemon mcp-parity": {
+    "class": "live",
+    "reason": "prints this table and the derived tool set",
+    "allow": [
+      "json"
+    ]
+  },
+  "daemon render": {
+    "class": "live",
+    "reason": "renders the init unit text; writes and installs nothing (cli/daemon.go)",
+    "allow": [
+      "platform"
+    ]
+  },
+  "daemon status": {
+    "class": "live",
+    "reason": "probes the loopback listener, unauthenticated (internal/cilockd/status.go)",
+    "allow": [
+      "json"
+    ]
+  },
+  "doctor": {
+    "class": "deferred",
+    "reason": "reads the session and agent stores of the uid it runs as, which in the daemon are the daemon's (cli/doctor.go)"
+  },
+  "download": {
+    "class": "deferred",
+    "reason": "reads keychain credentials and writes --outdir (cli/attach.go:397)"
+  },
+  "enroll agent": {
+    "class": "deferred",
+    "reason": "the agent enrollment ceremony; writes the agent store (cli/agent.go:185,201)"
+  },
+  "fetch": {
+    "class": "deferred",
+    "reason": "fetches with the session bearer and writes --outfile/--outdir (cli/fetch.go:157,324,340,392)"
+  },
+  "get": {
+    "class": "deferred",
+    "reason": "writes ~/.cilock/bin or --dest (cli/get.go:295,299)"
+  },
+  "git configure": {
+    "class": "deferred",
+    "reason": "runs git and writes .git/config or ~/.gitconfig (cli/git.go:17,75,85)"
+  },
+  "keyid show": {
+    "class": "deferred",
+    "reason": "loads a private key file to derive its key id (cli/keyid.go:200,205)"
+  },
+  "kyverno explain": {
+    "class": "deferred",
+    "reason": "reads registry credentials from the docker keychain (cli/kyverno.go:223)"
+  },
+  "license": {
+    "class": "live",
+    "reason": "prints embedded license text",
+    "allow": [
+      "args"
+    ]
+  },
+  "login": {
+    "class": "deferred",
+    "reason": "writes the human session store (cli/login.go)"
+  },
+  "logout": {
+    "class": "deferred",
+    "reason": "deletes the human session store"
+  },
+  "plan": {
+    "class": "deferred",
+    "reason": "reads the environment and working directory and probes cloud metadata; under the daemon those are the daemon's, not the caller's (detection/probes.go:136-180)"
+  },
+  "policy bind": {
+    "class": "deferred",
+    "reason": "mutates the platform with the session token (cli/policy_session.go:50)"
+  },
+  "policy bind pushgate": {
+    "class": "deferred",
+    "reason": "opens a browser for a platform review (cli/policy_bind_pushgate.go:52)"
+  },
+  "policy draft": {
+    "class": "deferred",
+    "reason": "hydrates through the platform with the session; writes -o (cli/policy_draft.go:372)"
+  },
+  "policy from-bundles": {
+    "class": "deferred",
+    "reason": "writes -o by path; with --trust-platform-tsa reads the session (cli/policy_from_bundles.go:309)"
+  },
+  "policy from-commit": {
+    "class": "deferred",
+    "reason": "signs and pushes with --yes, reads the session (cli/policy_from_commit.go:499)"
+  },
+  "policy guide": {
+    "class": "deferred",
+    "reason": "inspects --dir, default the working directory, which the daemon does not share (cli/policy_guide.go:342)"
+  },
+  "policy input": {
+    "class": "live",
+    "reason": "prints the rego input an attestation file yields; read only (cli/policy_input.go:83)",
+    "allow": [
+      "attestor",
+      "args"
+    ]
+  },
+  "policy prove": {
+    "class": "deferred",
+    "reason": "spawns `cilock run` children with a throwaway signing key (cli/policy_prove_engine.go:112-119)"
+  },
+  "policy publish": {
+    "class": "deferred",
+    "reason": "publishes with the session and a device approval"
+  },
+  "policy push": {
+    "class": "deferred",
+    "reason": "uploads with the session bearer (cli/policy_push.go)"
+  },
+  "policy template": {
+    "class": "deferred",
+    "reason": "writes .pushgate/policy.json or rewrites -p in place; reads the agent store"
+  },
+  "policy validate": {
+    "class": "live",
+    "reason": "parses and checks a policy and its keys; no network, no write (cli/policy_validate.go:70,77)",
+    "allow": [
+      "format",
+      "policy",
+      "publickey",
+      "require-signed",
+      "strict",
+      "args"
+    ]
+  },
+  "pushgate connect": {
+    "class": "deferred",
+    "reason": "redeems a setup link, stores the Pushgate push credential and runs git to set a push URL (cli/pushgate_connect.go:22-45)"
+  },
+  "pushgate credential": {
+    "class": "deferred",
+    "reason": "prints the Pushgate password (cli/pushgate_credential_helper.go:80)"
+  },
+  "pushgate status": {
+    "class": "deferred",
+    "reason": "runs git and `git credential fill`, then sends Basic auth (cli/pushgate.go:57,71,626,648)"
+  },
+  "run": {
+    "class": "deferred",
+    "reason": "executes the caller's argv under commandrun and signs the result (cli/run.go; plugins/attestors/commandrun)"
+  },
+  "sign": {
+    "class": "deferred",
+    "reason": "loads a signer and signs (cli/sign.go:93)"
+  },
+  "skill install": {
+    "class": "deferred",
+    "reason": "writes into a home or project directory"
+  },
+  "skill path": {
+    "class": "deferred",
+    "reason": "inspects the caller's home and working directory, which the daemon does not share"
+  },
+  "skill show": {
+    "class": "live",
+    "reason": "prints the embedded skill text; install and path write or inspect a home directory",
+    "allow": [
+      "args"
+    ]
+  },
+  "tools list": {
+    "class": "live",
+    "reason": "reads the embedded tool catalog only",
+    "allow": [
+      "category",
+      "format",
+      "source",
+      "args"
+    ]
+  },
+  "tools show": {
+    "class": "live",
+    "reason": "reads the embedded tool catalog only",
+    "allow": [
+      "format",
+      "section",
+      "args"
+    ]
+  },
+  "tools standards": {
+    "class": "live",
+    "reason": "reads the embedded standards catalog only",
+    "allow": [
+      "format"
+    ]
+  },
+  "tools test-plan": {
+    "class": "live",
+    "reason": "reads the embedded catalog only",
+    "allow": [
+      "format",
+      "only",
+      "args"
+    ]
+  },
+  "trust": {
+    "class": "deferred",
+    "reason": "creates a platform OIDC credential with the session (cli/trust.go:240)"
+  },
+  "use": {
+    "class": "deferred",
+    "reason": "rewrites the session scope, may open a browser login"
+  },
+  "verify": {
+    "class": "live",
+    "reason": "verifies evidence against a policy. With the call's empty state dir it finds no session, so it never sends a bearer and never reaches the first-use trust pin (internal/options/verify.go:245,390); its os.Stdout verdict is captured (cli/verify.go:571,609)",
+    "allow": [
+      "args",
+      "artifactfile",
+      "attestations",
+      "bundle",
+      "client",
+      "commit",
+      "directory-path",
+      "enable-archivista",
+      "envelope",
+      "format",
+      "no-embedded-trust",
+      "offline",
+      "platform-url",
+      "policy",
+      "policy-ca-intermediates",
+      "policy-ca-roots",
+      "policy-commonname",
+      "policy-dns-names",
+      "policy-emails",
+      "policy-fulcio-build-config-uri",
+      "policy-fulcio-build-trigger",
+      "policy-fulcio-oidc-issuer",
+      "policy-fulcio-run-invocation-uri",
+      "policy-fulcio-runner-environment",
+      "policy-fulcio-source-repository-digest",
+      "policy-fulcio-source-repository-identifier",
+      "policy-fulcio-source-repository-ref",
+      "policy-fulcio-source-repository-uri",
+      "policy-min-assurance",
+      "policy-organizations",
+      "policy-timestamp-servers",
+      "policy-uris",
+      "publickey",
+      "slsa-builder-digest",
+      "slsa-level",
+      "slsa-public-sigstore-ca-roots",
+      "slsa-public-sigstore-timestamp-servers",
+      "slsa-roots",
+      "slsa-source-repo",
+      "subjects",
+      "trust-discovery",
+      "archivista-server"
+    ],
+    "refuse": {
+      "archivista-audience": "the audience of that OIDC token",
+      "archivista-headers": "carries a caller credential to Archivista",
+      "archivista-oidc": "mints a CI OIDC token, a credential (internal/options/ambient_ci.go:130)",
+      "archivista-token-path": "reads a token file, a credential",
+      "archivista-upload-retries": "uploads to Archivista",
+      "archivista-upload-retry-budget": "uploads to Archivista",
+      "archivista-upload-timeout": "uploads to Archivista",
+      "output-bundle": "writes the caller's filesystem (cli/verify.go:999)",
+      "signer-debug-enabled": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-file-cert-path": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-file-intermediate-paths": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-file-key-passphrase": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-file-key-passphrase-path": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-file-key-path": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-fulcio-oidc-client-id": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-fulcio-oidc-issuer": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-fulcio-oidc-redirect-url": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-fulcio-token": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-fulcio-token-env": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-fulcio-token-path": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-fulcio-url": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "signer-fulcio-use-http": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "vsa-outfile": "writes the caller's filesystem (cli/verify.go:731,756)",
+      "vsa-timestamp-allow-http": "signs the verification summary with a caller key (cli/verify.go:132)",
+      "vsa-timestamp-servers": "signs the verification summary with a caller key (cli/verify.go:132)"
+    }
+  },
+  "verify-bundle": {
+    "class": "live",
+    "reason": "verifies a sigstore bundle; the TUF cache it writes lands in the call's private HOME",
+    "allow": [
+      "bundle",
+      "certificate-identity",
+      "certificate-oidc-issuer",
+      "key",
+      "staging",
+      "trusted-root",
+      "args"
+    ]
+  },
+  "version": {
+    "class": "live",
+    "reason": "prints build metadata and the embedded trust summary (cli/version.go)",
+    "allow": [
+      "json",
+      "args"
+    ]
+  },
+  "whoami": {
+    "class": "deferred",
+    "reason": "reads the session store of the uid it runs as, which in the daemon is the daemon's (cli/login.go)"
+  }
+}

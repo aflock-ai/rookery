@@ -43,7 +43,16 @@ const binaryName = "cilock"
 // Execute recognizes it and exits 0.
 var errHelpAdvanced = errors.New("help requested via --help-advanced")
 
-func New() *cobra.Command {
+func New() *cobra.Command { return newRoot(false) }
+
+// newRoot builds the command tree. With daemonTools it builds the tree a
+// cilockd MCP tool call runs (cli/daemon_mcp.go): the same commands and RunE
+// functions, with the root's process hooks swapped for the daemon's. No CPU
+// profile, no telemetry keyed on a human session, logs to the call's own
+// stderr, and policy hardening always enforced, whatever the environment says.
+// The daemon group is always present there, so the tool set never depends on
+// an environment variable.
+func newRoot(daemonTools bool) *cobra.Command {
 	ro := &options.RootOptions{}
 	var cpuProfileFile *os.File
 	logger := newLogger()
@@ -72,6 +81,9 @@ The directory is credential state, not a general filesystem or network sandbox.`
 		DisableAutoGenTag: true,
 		SilenceErrors:     true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if daemonTools {
+				return daemonToolPreRun(cmd, logger)
+			}
 			// `<cmd> --help-advanced` (without -h) parses normally and would
 			// otherwise fall through to RunE. Intercept it here, render the
 			// full help, and return the sentinel so Execute stops cleanly
@@ -86,6 +98,9 @@ The directory is credential state, not a general filesystem or network sandbox.`
 			return preRoot(cmd, ro, logger, &cpuProfileFile)
 		},
 		PersistentPostRun: func(cmd *cobra.Command, args []string) {
+			if daemonTools {
+				return
+			}
 			postRoot(ro, logger, cpuProfileFile)
 			// Best-effort cross-property usage telemetry. No-op unless the user is
 			// authenticated to a platform (see internal/telemetry); the platform
@@ -102,6 +117,13 @@ The directory is credential state, not a general filesystem or network sandbox.`
 	cmd.PersistentFlags().Bool(helpAdvancedFlag, false, "Show the full flag listing, including advanced/rarely-used flags")
 	_ = cmd.PersistentFlags().MarkHidden(helpAdvancedFlag)
 	cmd.SetHelpFunc(conciseHelpFunc)
+	addSubcommands(cmd, daemonTools || experimentalDaemonEnabled())
+	return cmd
+}
+
+// addSubcommands registers every top-level command on root. withDaemon adds
+// the experimental cilockd group.
+func addSubcommands(cmd *cobra.Command, withDaemon bool) {
 	cmd.AddCommand(LoginCmd())
 	cmd.AddCommand(EnrollCmd())
 	cmd.AddCommand(AgentCmd())
@@ -129,10 +151,9 @@ The directory is credential state, not a general filesystem or network sandbox.`
 	cmd.AddCommand(GitCmd())
 	cmd.AddCommand(PushgateCmd())
 	cmd.AddCommand(SkillCmd())
-	if experimentalDaemonEnabled() {
+	if withDaemon {
 		cmd.AddCommand(DaemonCmd())
 	}
-	return cmd
 }
 
 func Execute() {

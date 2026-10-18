@@ -45,7 +45,7 @@ func DaemonCmd() *cobra.Command {
 		Short:  "EXPERIMENTAL: the cilockd signing daemon (Linux, Phase 1 skeleton)",
 		Hidden: true,
 	}
-	cmd.AddCommand(daemonRenderCmd(), daemonStatusCmd(), daemonServeCmd())
+	cmd.AddCommand(daemonRenderCmd(), daemonStatusCmd(), daemonServeCmd(), daemonMCPParityCmd())
 	return cmd
 }
 
