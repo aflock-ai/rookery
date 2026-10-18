@@ -118,6 +118,18 @@ var deliberateExclusionsWhitelist = map[string]struct{}{
 	// docs/configuration.md as an "advanced runtime tuning" case.
 	"DefaultProbeTimeout": {},
 
+	// A kernel boundary: nodetpm's DefaultDevice names the Linux TPM resource
+	// manager (/dev/tpmrm0). nodetpm.OpenDevice takes the device path from its
+	// caller, so the constant names the kernel's device and does not choose
+	// one for the user.
+	"DefaultDevice": {},
+
+	// nodeevidence's DefaultAllowedDropinKeys is the drop-in `cilock node
+	// enable-agent` writes. The verifier reads the allowed set from the
+	// caller's Policy.AllowedDropinKeys, so this is the documented starting
+	// value of a per-call input, not a hidden process-wide knob.
+	"DefaultAllowedDropinKeys": {},
+
 	// The digest cache's racy-clean margin is a CORRECTNESS boundary, not a
 	// tuning knob: it is the window within which a file's mtime/ctime cannot
 	// be distinguished from the moment its digest was stored, so a shorter
