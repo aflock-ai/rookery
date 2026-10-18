@@ -28,21 +28,18 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/catalog"
 	"github.com/spf13/cobra"
 )
 
-// Refusal codes this package answers with (cilockd.md §4.5 spelling). The
-// deferred code is the refusal catalog's "arrives with daemon custody".
+// Refusal codes this package answers with (cilockd.md §4.5 spelling). Each
+// is catalogued, and its actor and binding are read from the catalog, never
+// spelled here.
 const (
-	CodeToolDeferred       = "daemon-tool-deferred-custody"
-	CodePeerIdentity       = "daemon-peer-identity-unavailable"
-	CodeRequestSchema      = "daemon-request-schema"
-	maxOutputBytes         = 4 << 20
-	bindingCallerIdentity  = "caller-identity"
-	bindingRequest         = "request"
-	bindingDaemonCustody   = "daemon-custody"
-	actorAgent, actorHuman = "agent", "human"
-	actorOperator          = "operator"
+	CodeToolDeferred  = "daemon-tool-deferred-custody"
+	CodePeerIdentity  = "daemon-peer-identity-unavailable"
+	CodeRequestSchema = "daemon-request-schema"
+	maxOutputBytes    = 4 << 20
 )
 
 // Refusal is a call the daemon answered without running anything. The
@@ -52,6 +49,14 @@ type Refusal struct {
 	FailedBinding string `json:"failed_binding"`
 	Actor         string `json:"actor"`
 	Why           string `json:"why"`
+}
+
+// refuse builds the refusal for a catalogued code. Every code above is
+// catalogued (TestEveryCodeIsCatalogued); an uncatalogued one still refuses,
+// with the actor and binding left empty rather than invented.
+func refuse(code, why string) *Refusal {
+	e, _ := catalog.Lookup(code)
+	return &Refusal{Code: code, FailedBinding: e.Binding, Actor: e.Actor, Why: why}
 }
 
 // Outcome is one tools/call answer. Exactly one of Refusal or a run (Stdout,
@@ -108,8 +113,7 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args json.RawMessage
 	out := Outcome{Tool: name}
 	caller, ok := CallerFrom(ctx)
 	if !ok {
-		out.Refusal = &Refusal{Code: CodePeerIdentity, FailedBinding: bindingCallerIdentity, Actor: actorHuman,
-			Why: "the daemon has no verified identity for this connection, so it serves nothing on it"}
+		out.Refusal = refuse(CodePeerIdentity, "the daemon has no verified identity for this connection, so it serves nothing on it")
 		return out
 	}
 	out.Caller = &caller
@@ -119,8 +123,7 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args json.RawMessage
 		return out
 	}
 	if t.Class != Live {
-		out.Refusal = &Refusal{Code: CodeToolDeferred, FailedBinding: bindingDaemonCustody, Actor: actorOperator,
-			Why: fmt.Sprintf("`cilock %s` arrives with daemon custody: %s", t.Path, t.Reason)}
+		out.Refusal = refuse(CodeToolDeferred, fmt.Sprintf("`cilock %s` arrives with daemon custody: %s", t.Path, t.Reason))
 		return out
 	}
 	// One parse feeds both the argv and the review, so the review can never
@@ -131,7 +134,7 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args json.RawMessage
 		argv, err = argvFrom(t, in)
 	}
 	if err != nil {
-		out.Refusal = &Refusal{Code: CodeRequestSchema, FailedBinding: bindingRequest, Actor: actorAgent, Why: err.Error()}
+		out.Refusal = refuse(CodeRequestSchema, err.Error())
 		return out
 	}
 	if r := reviewArgs(t, in); r != nil {
@@ -165,8 +168,7 @@ func (d *Dispatcher) run(ctx context.Context, t *Tool, argv []string, out Outcom
 	// after "--", which ends cobra's subcommand search, so this holds by
 	// construction; the check makes a regression loud instead of silent.
 	if found, _, err := root.Find(full); err != nil || commandPath(found) != t.Path {
-		out.Refusal = &Refusal{Code: CodeRequestSchema, FailedBinding: bindingRequest, Actor: actorAgent,
-			Why: fmt.Sprintf("the arguments do not resolve to `cilock %s`", t.Path)}
+		out.Refusal = refuse(CodeRequestSchema, fmt.Sprintf("the arguments do not resolve to `cilock %s`", t.Path))
 		return out
 	}
 	stderr := &capped{max: maxOutputBytes}
@@ -182,7 +184,7 @@ func (d *Dispatcher) run(ctx context.Context, t *Tool, argv []string, out Outcom
 	if ran == nil || commandPath(ran) != t.Path {
 		err = errors.Join(err, fmt.Errorf("mcptools: ran %v, not %q", ran, t.Path))
 	}
-	stdoutText, stdoutOver := sb.readStdout(maxOutputBytes)
+	stdoutText, stdoutOver := sb.readStdout()
 	out.Stdout, out.Stderr = stdoutText, stderr.String()
 	if stdoutOver || stderr.over {
 		err = errors.Join(err, fmt.Errorf("output exceeded %d bytes and was cut", maxOutputBytes))
@@ -439,12 +441,10 @@ func reviewArgs(t *Tool, in map[string]json.RawMessage) *Refusal {
 	sort.Strings(names)
 	for _, name := range names {
 		if why, ok := t.refuse[name]; ok {
-			return &Refusal{Code: CodeToolDeferred, FailedBinding: bindingDaemonCustody, Actor: actorOperator,
-				Why: fmt.Sprintf("`cilock %s --%s` arrives with daemon custody: %s", t.Path, name, why)}
+			return refuse(CodeToolDeferred, fmt.Sprintf("`cilock %s --%s` arrives with daemon custody: %s", t.Path, name, why))
 		}
 		if !t.allow[name] {
-			return &Refusal{Code: CodeRequestSchema, FailedBinding: bindingRequest, Actor: actorAgent,
-				Why: fmt.Sprintf("argument %q of `cilock %s` has not been reviewed for the daemon, so it is not passed", name, t.Path)}
+			return refuse(CodeRequestSchema, fmt.Sprintf("argument %q of `cilock %s` has not been reviewed for the daemon, so it is not passed", name, t.Path))
 		}
 	}
 	return nil
@@ -455,13 +455,17 @@ type sandbox struct {
 	dir        string
 	savedEnv   []string
 	savedOut   *os.File
-	stdout     *os.File
+	stdout     *os.File // the write end of a pipe drained into captured
+	captured   *capped
+	drained    chan struct{}
 	leaveFuncs []func()
 }
 
 // enterSandbox gives the call a private directory, an environment built from
-// nothing but env(dir), and a file for os.Stdout. leave puts every one of
-// them back, whatever the command did to them.
+// nothing but env(dir), and a pipe for os.Stdout whose reader drains into a
+// capped buffer, so output past the cap is discarded as it is written, never
+// held in memory or on disk. leave puts every one of them back, whatever the
+// command did to them.
 func enterSandbox(env EnvFunc) (*sandbox, error) {
 	dir, err := os.MkdirTemp("", "cilockd-call-")
 	if err != nil {
@@ -481,10 +485,17 @@ func enterSandbox(env EnvFunc) (*sandbox, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if sb.stdout, err = os.OpenFile(filepath.Join(dir, "stdout"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600); err != nil {
+	r, w, err := os.Pipe()
+	if err != nil {
 		return fail(err)
 	}
-	sb.leaveFuncs = append(sb.leaveFuncs, func() { _ = sb.stdout.Close() })
+	sb.stdout, sb.captured, sb.drained = w, &capped{max: maxOutputBytes}, make(chan struct{})
+	go func() {
+		_, _ = io.Copy(sb.captured, r) // capped never refuses a write, so this reads to EOF
+		_ = r.Close()
+		close(sb.drained)
+	}()
+	sb.leaveFuncs = append(sb.leaveFuncs, func() { _ = w.Close(); <-sb.drained })
 	sb.savedEnv = os.Environ()
 	sb.leaveFuncs = append(sb.leaveFuncs, func() { _ = setEnv(sb.savedEnv) })
 	if err := setEnv(kv); err != nil {
@@ -504,15 +515,12 @@ func (sb *sandbox) leave() {
 	sb.leaveFuncs = nil
 }
 
-func (sb *sandbox) readStdout(max int) (string, bool) {
-	if _, err := sb.stdout.Seek(0, io.SeekStart); err != nil {
-		return "", true
-	}
-	b, _ := io.ReadAll(io.LimitReader(sb.stdout, int64(max)+1))
-	if len(b) > max {
-		return string(b[:max]), true
-	}
-	return string(b), false
+// readStdout closes the write end and waits for the drain, so every byte
+// the command wrote is counted before the answer is read.
+func (sb *sandbox) readStdout() (string, bool) {
+	_ = sb.stdout.Close()
+	<-sb.drained
+	return sb.captured.String(), sb.captured.over
 }
 
 // setEnv replaces the whole process environment with kv ("NAME=value").

@@ -308,6 +308,16 @@ func plantDaemonSession(t *testing.T) {
 	if got, _ := auth.Lookup("https://platform.testifysec.com"); got == nil || got.Email != "daemon@example.com" {
 		t.Fatalf("the daemon's session was not planted: %+v", got)
 	}
+	// And an enrolled agent, so "the call saw no agent" is a claim about the
+	// sandbox rather than about an empty store.
+	agent := listCredential("daemon-agent")
+	agent.PlatformURL = "https://platform.testifysec.com"
+	if err := auth.SaveAgent(agent); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := storedAgent("https://platform.testifysec.com"); got == nil || got.AgentID != "daemon-agent" {
+		t.Fatalf("the daemon's agent was not planted: %+v", got)
+	}
 }
 
 // whoami and doctor under cilockd answer for the verified caller: two uids

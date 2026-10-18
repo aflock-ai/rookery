@@ -264,6 +264,24 @@ func TestLiveCallIsSandboxed(t *testing.T) {
 	}
 }
 
+// A command that prints past the cap is cut at the cap, finishes rather
+// than blocking, and leaves nothing larger than the cap on disk: the excess
+// is drained, so a verbose command cannot fill the daemon's temp storage.
+func TestOutputPastTheCapIsDrainedNotStored(t *testing.T) {
+	c := caller("1001")
+	out := dispatch(t, newFixture(), &c, "flood", `{}`)
+	if len(out.Stdout) != maxOutputBytes || !strings.Contains(out.Err, "exceeded") {
+		t.Fatalf("stdout %d bytes, err %q; want exactly the cap and an overflow error", len(out.Stdout), out.Err)
+	}
+	var largest int
+	if _, err := fmt.Sscanf(out.Stderr, "largest=%d", &largest); err != nil {
+		t.Fatalf("stderr %q: %v", out.Stderr, err)
+	}
+	if largest >= maxOutputBytes {
+		t.Errorf("a %d-byte file sat in the call's directory; output past the cap must not be stored", largest)
+	}
+}
+
 func TestOutputIsCapped(t *testing.T) {
 	w := &capped{max: 4}
 	_, _ = w.Write([]byte("abcdef"))

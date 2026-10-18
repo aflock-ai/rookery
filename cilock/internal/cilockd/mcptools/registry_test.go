@@ -19,6 +19,7 @@ package mcptools
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -144,7 +145,27 @@ func (fx *fixture) tree() *cobra.Command {
 		fmt.Fprintf(c.OutOrStdout(), "end %s\n", who)
 		return nil
 	}}
-	root.AddCommand(leaky, boom, slow)
+	// flood prints three times the output cap, then reports the largest
+	// file under its HOME (the call's directory): output past the cap must
+	// be drained, never stored.
+	flood := &cobra.Command{Use: "flood", RunE: func(c *cobra.Command, _ []string) error {
+		chunk := strings.Repeat("x", 64<<10)
+		for n := 0; n < 3*maxOutputBytes; n += len(chunk) {
+			fmt.Print(chunk)
+		}
+		var largest int64
+		_ = filepath.WalkDir(os.Getenv("HOME"), func(_ string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				if info, err := d.Info(); err == nil && info.Size() > largest {
+					largest = info.Size()
+				}
+			}
+			return nil
+		})
+		fmt.Fprintf(c.ErrOrStderr(), "largest=%d", largest)
+		return nil
+	}}
+	root.AddCommand(leaky, boom, slow, flood)
 	hidden := &cobra.Command{Use: "_serve", Hidden: true, RunE: run("_serve")}
 	root.AddCommand(group, signCmd, hidden)
 	return root
@@ -161,7 +182,22 @@ var fixtureTable = map[string]Entry{
 	"leaky":                {Class: Live, Reason: "test"},
 	"boom":                 {Class: Live, Reason: "test"},
 	"slow":                 {Class: Live, Reason: "test"},
+	"flood":                {Class: Live, Reason: "test"},
 	"sign":                 {Class: Deferred, Reason: "signs"},
+}
+
+// LiveToolNames is the set P06 serves an unregistered caller beyond the
+// structural routes, so it is read from the reviewed table: every live tool
+// and nothing else, deferred and unclassified tools excluded.
+func TestLiveToolNamesIsExactlyTheLiveClass(t *testing.T) {
+	reg, err := Build(newFixture().tree(), fixtureTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(reg.LiveToolNames(), ",")
+	if want := "boom,flood,leaky,policy_bind,policy_bind_pushgate,policy_validate,slow"; got != want {
+		t.Errorf("LiveToolNames = %s, want %s", got, want)
+	}
 }
 
 func TestBuildDerivesOneToolPerRunnableCommand(t *testing.T) {
@@ -173,7 +209,7 @@ func TestBuildDerivesOneToolPerRunnableCommand(t *testing.T) {
 	for _, tl := range reg.Tools() {
 		names = append(names, tl.Name)
 	}
-	if got := strings.Join(names, ","); got != "_serve,boom,leaky,policy_bind,policy_bind_pushgate,policy_validate,sign,slow" {
+	if got := strings.Join(names, ","); got != "_serve,boom,flood,leaky,policy_bind,policy_bind_pushgate,policy_validate,sign,slow" {
 		t.Fatalf("tools = %s", got)
 	}
 	v, _ := reg.Tool("policy_validate")

@@ -53,6 +53,7 @@ var reservedNames = map[string]bool{"status": true, "identity": true}
 type Tool struct {
 	Name        string
 	Path        string // command path without the root, e.g. "policy validate"
+	Description string // the command's Short
 	InputSchema map[string]any
 	Class       Class
 	Reason      string
@@ -64,6 +65,21 @@ type Tool struct {
 // Registry is the tool set derived from one command tree.
 type Registry struct {
 	tools map[string]*Tool
+}
+
+// LiveToolNames is every live tool's name, sorted: the set cilockd serves a
+// verified caller who has not enrolled, beyond the structural routes (the
+// coordinator's ruling for P06). It is read from the reviewed table, so the
+// structural set is never a second hand-kept list.
+func (r *Registry) LiveToolNames() []string {
+	var names []string
+	for _, t := range r.Tools() {
+		if t.Class == Live {
+			names = append(names, t.Name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // ToolName derives the MCP tool name from a command path below the root:
@@ -122,6 +138,7 @@ func (r *Registry) add(c *cobra.Command, table map[string]Entry) error {
 	t := &Tool{
 		Name:        name,
 		Path:        path,
+		Description: c.Short,
 		InputSchema: inputSchema(c, flags),
 		Class:       e.Class,
 		Reason:      e.Reason,

@@ -104,6 +104,16 @@ var entries = []Entry{
 		FirstLine: "a request carrying a foreign Origin is a browser page talking to cilockd; close the page, or fix the client's Origin",
 		Remedy:    "close the browser page that made the request, or fix the client's Origin",
 	},
+	{
+		Code: "daemon-request-schema", Actor: ActorAgent, Binding: "request", Evaluated: true,
+		FirstLine: "the request carries an argument cilockd does not accept; the argument is named",
+		Remedy:    "fix the request: drop or correct the named argument",
+	},
+	{
+		Code: "daemon-tool-deferred-custody", Actor: ActorOperator, Binding: "daemon-custody", Evaluated: true,
+		FirstLine: "this tool runs caller code, signs, or uses a credential, so cilockd serves it only once it holds custody",
+		Remedy:    "no client action; operator: upgrade to a cilockd release whose status capabilities name the tool",
+	},
 }
 
 // All returns every entry, sorted by code.
