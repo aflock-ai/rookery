@@ -1,0 +1,131 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package nodeevidence
+
+import (
+	"time"
+
+	"github.com/aflock-ai/rookery/attestation/dsse"
+)
+
+// Check names one of B1 to B9 (alps2-linux-v5.md section 3.2).
+type Check string
+
+const (
+	CheckReceiptSignature Check = "B1"
+	CheckRegistration     Check = "B2"
+	CheckTPMAttested      Check = "B3"
+	CheckProfile          Check = "B4"
+	CheckReadback         Check = "B5"
+	CheckAgentMeasured    Check = "B6"
+	CheckSessionBinding   Check = "B7"
+	CheckReceiptTime      Check = "B8"
+	CheckCoverage         Check = "B9"
+)
+
+// Inputs are what the caller (cilock verify, F2) hands the pure decision.
+// The registration and the collection were verified by the caller; the
+// receipt is verified here, under the registration's own node key, so the
+// predicate the checks read is the one that key signed. A zero value is
+// always the failing answer: an empty digest or tenant is "unknown", a zero
+// time is "no verified timestamp".
+type Inputs struct {
+	Collection   CollectionFacts   `json:"collection"`
+	Receipt      ReceiptFacts      `json:"receipt"`
+	Registration RegistrationFacts `json:"registration"`
+}
+
+// CollectionFacts are about the agent's own signed collection.
+type CollectionFacts struct {
+	// LeafSPKISHA256 is SPKIDigest of the collection signature's leaf (B7).
+	LeafSPKISHA256 string `json:"leaf_spki_sha256"`
+	// TenantID is the tenant the collection's leaf names. It must equal the
+	// registration's node.tenant_id; an empty tenant on either side never
+	// matches (B2).
+	TenantID string `json:"tenant_id"`
+	// TimestampedAt is the verified TSA time over that same signature.
+	TimestampedAt time.Time `json:"timestamped_at"`
+	// LeafNotBefore and LeafNotAfter are the session leaf's validity, in UTC.
+	// B7 requires LeafNotBefore <= TimestampedAt <= LeafNotAfter, so a session
+	// key that leaks after its unit ends cannot bind a new collection to an
+	// old receipt (launch.ended_at is null in v5.0). Either one zero fails B7.
+	LeafNotBefore time.Time `json:"leaf_not_before"`
+	LeafNotAfter  time.Time `json:"leaf_not_after"`
+}
+
+// ReceiptFacts are one launch-boundary/v1 DSSE envelope as stored, and the
+// verified TSA time over its signature. Verify decodes
+// registration.key.spki_der_b64, requires SHA-256 of the DER to equal
+// key.spki_sha256 and the registration's node-key subject, refuses anything
+// but P-256, verifies the envelope under that key (B1, B2), and only then
+// reads the statement's subjects and predicate from the verified payload.
+type ReceiptFacts struct {
+	Envelope      dsse.Envelope `json:"envelope"`
+	TimestampedAt time.Time     `json:"timestamped_at"`
+}
+
+// Revocation states. Only RevocationActive passes: "could not tell" is not
+// "not revoked".
+const (
+	RevocationActive  = "active"
+	RevocationRevoked = "revoked"
+	RevocationUnknown = "unknown"
+)
+
+// RegistrationFacts are about the node-registration/v1 envelope whose
+// SubjectNodeKey the receipt names.
+type RegistrationFacts struct {
+	Predicate NodeRegistration  `json:"predicate"`
+	Subjects  map[string]string `json:"subjects"`
+	// SignerChainsToAnchor: the statement verified under a leaf that chains
+	// to the pinned platform anchor (docs/design/alps1-ceiling.md).
+	SignerChainsToAnchor bool      `json:"signer_chains_to_anchor"`
+	TimestampedAt        time.Time `json:"timestamped_at"`
+	Revocation           string    `json:"revocation"`
+}
+
+// Policy is the verifier's configuration. PublishedTemplates is the compiled
+// set (D7) plus any --boundary-digest values; AcceptedEKTrust defaults to both
+// trust values (D13). AllowedDropinKeys are the "Section.Key" directives a
+// per-instance drop-in may carry.
+type Policy struct {
+	PublishedTemplates []string  `json:"published_templates"`
+	AcceptedEKTrust    []string  `json:"accepted_ek_trust"`
+	AllowedDropinKeys  []string  `json:"allowed_dropin_keys"`
+	Now                time.Time `json:"now"`
+}
+
+// DefaultAllowedDropinKeys: the drop-in `cilock node enable-agent` writes.
+var DefaultAllowedDropinKeys = []string{"Service.User", "Service.BindPaths"}
+
+// Failure is one failed check and why, in words a person can act on.
+type Failure struct {
+	Check  Check  `json:"check"`
+	Reason string `json:"reason"`
+}
+
+// Result: Credited is true only when Failed is empty. EKTrust is the
+// registration's ek.trust, printed beside the level (D13).
+type Result struct {
+	Credited bool      `json:"credited"`
+	Failed   []Failure `json:"failed"`
+	EKTrust  string    `json:"ek_trust,omitempty"`
+}
+
+// Verify decides boundaryByObserver. Lane F1 implements B1 to B9; until then
+// it credits nothing, so a caller wired early can only under-report.
+func Verify(_ Inputs, _ Policy) Result {
+	return Result{Failed: []Failure{{Check: CheckReceiptSignature, Reason: "the boundary verifier is not built yet"}}}
+}
