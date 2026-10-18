@@ -150,12 +150,14 @@ func TestShapeCeilings(t *testing.T) {
 }
 
 // levelToken finds a level name on a line. Every such line must present the
-// level as a ceiling, a target, or an unavailable requirement; any other line
-// naming a level could read as an assigned one.
+// level as a ceiling, a target, an unavailable requirement, or (verify only,
+// decision D3) a level this verifier derived and says is not a VSA; any other
+// line naming a level could read as an assigned one.
 var levelToken = regexp.MustCompile(`\b(L[1-3]|ALPS-[0-3])\b`)
 
 var levelFramed = regexp.MustCompile(`: ceiling (none|L[1-3]|unknown|ALPS-[0-3]) \(|^\s*to reach (L[1-3]|ALPS-[0-3]):$|` +
-	`^\s*ALPS-3: requires cilockd \(not yet available\)$|^\s*L3: not reachable on this CI today: `)
+	`^\s*ALPS-3: requires cilockd \(not yet available\)$|^\s*L3: not reachable on this CI today: |` +
+	`^\s*derived level ALPS-[0-3] \(by this verifier, from the evidence above; not a VSA\)$`)
 
 // claimsVerified is the phrasing of an assigned level, in either order.
 var claimsVerified = regexp.MustCompile(`(?i)verified[_ ]level\W*(L[1-3]|ALPS-[0-3])|(verified|certified|achieved|meets|is) (at |as )?(SLSA )?(build )?(L[1-3]|ALPS-[0-3])\b|\b(L[1-3]|ALPS-[0-3]) (is |was )?(verified|certified|achieved)`)

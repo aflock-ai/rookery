@@ -17,6 +17,7 @@ package standards
 import (
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -84,8 +85,12 @@ type Observations struct {
 	// Principal is who the signing identity names.
 	Principal string
 	// BoundaryByObserver: a non-agent observer signed the boundary the run
-	// happened inside. No cilock evidence carries this today.
+	// happened inside (launch-boundary/v1, checks B1 to B9). Only cilock
+	// verify sets it, and only when Boundary credited it.
 	BoundaryByObserver bool
+	// Boundary is the B1 to B9 report cilock verify produced for a launch
+	// receipt; nil when no receipt was evaluated.
+	Boundary *BoundaryReport
 	// Isolated: a node-signed execution statement from cilockd. Not built.
 	Isolated bool
 	// CI selects the CI-shaped steps over the local ones.
@@ -132,6 +137,13 @@ func (o Observations) SLSAEvidence() SLSAEvidence {
 	}
 }
 
+// boundaryCredited: the flag counts only with a report behind it that credited
+// the boundary. No report means no receipt was verified, so it is read as no,
+// as is a flag contradicted by a failing report.
+func (o Observations) boundaryCredited() bool {
+	return o.BoundaryByObserver && o.Boundary != nil && o.Boundary.Credited
+}
+
 // ALPSEvidence maps the observations onto the model's Evidence. A boundary is
 // "claimed" only when an observer signed it: cilock has no path that records
 // an agent-signed boundary, and the strict verifier ignores that field.
@@ -140,8 +152,8 @@ func (o Observations) ALPSEvidence() ALPSEvidence {
 		Signed:             o.Signed,
 		Issued:             o.principalIssued(),
 		Timestamped:        o.Timestamped,
-		BoundaryClaimed:    o.BoundaryByObserver,
-		BoundaryByObserver: o.BoundaryByObserver,
+		BoundaryClaimed:    o.boundaryCredited(),
+		BoundaryByObserver: o.boundaryCredited(),
 		Isolated:           o.Isolated,
 	}
 }
@@ -155,7 +167,7 @@ func (o Observations) observed(std string) map[string]bool {
 		ObsWorkflowSigner:     o.workflowSigner(),
 		ObsTrustedBuilder:     o.TrustedBuilder,
 		ObsPrincipalIssued:    o.principalIssued(),
-		ObsBoundaryByObserver: o.BoundaryByObserver,
+		ObsBoundaryByObserver: o.boundaryCredited(),
 		ObsIsolated:           o.Isolated,
 	}
 	out := map[string]bool{}
@@ -187,6 +199,28 @@ type StandardCeiling struct {
 	VerifiedLevel *string            `json:"verified_level"`
 	Observed      map[string]bool    `json:"observed"`
 	Unavailable   []UnavailableLevel `json:"unavailable,omitempty"`
+	// DerivedLevel is the level cilock verify derived from what it verified
+	// (decision D3, docs/design/planned/alps2-linux-v5.md): reproducible by
+	// anyone with the same evidence, and not a VSA. Verify scope, ALPS only.
+	DerivedLevel *string `json:"derived_level,omitempty"`
+	// Boundary is the launch-boundary verdict behind boundary_by_observer.
+	Boundary *BoundaryReport `json:"boundary,omitempty"`
+}
+
+// BoundaryReport is the B1 to B9 verdict on one launch receipt. EKComparand is
+// what the node's approver declared they compared the EK against (D13); it
+// is printed so a reader can discount it, never checked.
+type BoundaryReport struct {
+	Credited    bool              `json:"credited"`
+	Failed      []BoundaryFailure `json:"failed_checks"`
+	EKTrust     string            `json:"ek_trust,omitempty"`
+	EKComparand string            `json:"ek_comparand,omitempty"`
+}
+
+// BoundaryFailure is one failed check (B1 to B9) and why.
+type BoundaryFailure struct {
+	Check  string `json:"check"`
+	Reason string `json:"reason"`
 }
 
 // UnavailableLevel is a level no run can reach today, with its requirement.
@@ -248,6 +282,11 @@ func ComputeSplit(so, ao Observations, scope, audience string) *Guidance {
 		NextSteps: []NextStep{},
 	}
 	g.SLSABuild.Unavailable = unavailable(cats[StandardSLSABuild], so)
+	if scope == ScopeVerify {
+		lvl := alps.String()
+		g.ALPS.DerivedLevel = &lvl
+		g.ALPS.Boundary = ao.Boundary
+	}
 	if !so.Signed && !ao.Signed {
 		// Nothing was signed, so no action here raises anything: the first
 		// step is making the run complete, which the run's own error names.
@@ -413,7 +452,16 @@ func alpsBasis(o Observations) string {
 	if !o.Timestamped {
 		return b + "; no trusted timestamp"
 	}
-	if !o.BoundaryByObserver {
+	if !o.boundaryCredited() {
+		if o.Boundary != nil && len(o.Boundary.Failed) > 0 {
+			checks := make([]string, 0, len(o.Boundary.Failed))
+			for _, f := range o.Boundary.Failed {
+				if !slices.Contains(checks, f.Check) {
+					checks = append(checks, f.Check)
+				}
+			}
+			return b + ", timestamped; no observer-signed boundary (failed " + strings.Join(checks, ", ") + ")"
+		}
 		return b + ", timestamped; no observer-signed boundary"
 	}
 	return b + ", timestamped, observer-signed boundary"
@@ -447,8 +495,29 @@ func (g *Guidance) WriteHuman(w io.Writer, indent string) {
 	_, _ = io.WriteString(w, b.String())
 }
 
+// writeBoundary prints each failed boundary check and the EK trust label.
+func writeBoundary(b *strings.Builder, indent string, r *BoundaryReport) {
+	if r == nil {
+		return
+	}
+	for _, f := range r.Failed {
+		fmt.Fprintf(b, "%s    boundary %s: %s\n", indent, f.Check, f.Reason)
+	}
+	if r.EKTrust != "" {
+		comparand := ""
+		if r.EKComparand != "" {
+			comparand = " (comparand " + r.EKComparand + ", declared by approver)"
+		}
+		fmt.Fprintf(b, "%s    ek.trust: %s%s\n", indent, r.EKTrust, comparand)
+	}
+}
+
 func (g *Guidance) writeStandard(b *strings.Builder, indent, label, std string, c StandardCeiling) {
 	fmt.Fprintf(b, "%s  %s: ceiling %s (%s)\n", indent, label, c.Ceiling, c.Basis)
+	if c.DerivedLevel != nil {
+		fmt.Fprintf(b, "%s    derived level %s (by this verifier, from the evidence above; not a VSA)\n", indent, *c.DerivedLevel)
+	}
+	writeBoundary(b, indent, c.Boundary)
 	var target string
 	for _, s := range g.NextSteps {
 		if s.Standard != std {

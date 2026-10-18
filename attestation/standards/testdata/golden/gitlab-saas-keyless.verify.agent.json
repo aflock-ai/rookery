@@ -41,7 +41,8 @@
         "status": "future",
         "requires": "requires cilockd (not yet available)"
       }
-    ]
+    ],
+    "derived_level": "ALPS-0"
   },
   "next_steps": [
     {

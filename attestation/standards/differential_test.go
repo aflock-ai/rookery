@@ -76,6 +76,9 @@ func TestCeilingMatchesLeanModel(t *testing.T) {
 			BoundaryByObserver: rng.Intn(4) == 0, Isolated: rng.Intn(4) == 0,
 			Principal: principals[rng.Intn(len(principals))],
 		}
+		if o.BoundaryByObserver {
+			o.Boundary = &BoundaryReport{Credited: rng.Intn(2) == 0}
+		}
 		slsaCases = append(slsaCases, o.SLSAEvidence())
 		alpsCases = append(alpsCases, o.ALPSEvidence())
 	}
