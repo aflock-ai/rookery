@@ -17,21 +17,15 @@ package cilockd
 import (
 	"net"
 	"strconv"
+
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 )
 
 // Caller is the OS-neutral identity of the process at the far end of an
 // accepted loopback connection, as the kernel reported it (cilockd.md §3).
-// UID is a string so a Windows SID fits; on Linux it is the decimal uid.
-// VerifiedBy names the kernel sources that agreed. Username is resolved from
-// UID for display and is never an authorization input. Cookie identifies the
-// peer socket so a later check can tell it from a reused 4-tuple.
-type Caller struct {
-	OS         string `json:"os"`
-	UID        string `json:"uid"`
-	Username   string `json:"username"`
-	VerifiedBy string `json:"verified_by"`
-	Cookie     string `json:"cookie"`
-}
+// It is mcptools.Caller, so the listener and the tool dispatcher share one
+// type and one accessor (mcptools.CallerFrom); there is no second definition.
+type Caller = mcptools.Caller
 
 // PeerLookup identifies the caller of an accepted loopback TCP connection.
 // Each OS provides one through NewPeerLookup. Any error is a refusal: a
@@ -46,7 +40,7 @@ func (kp kernelPeer) caller(username string) Caller {
 		OS:         "linux",
 		UID:        strconv.FormatUint(uint64(kp.UID), 10),
 		Username:   username,
-		VerifiedBy: peerSource,
+		VerifiedBy: mcptools.VerifiedBySockDiag,
 		Cookie:     strconv.FormatUint(kp.Cookie, 10),
 	}
 }

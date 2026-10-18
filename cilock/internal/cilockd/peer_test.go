@@ -189,7 +189,7 @@ func TestCD26_ResolvePeerRefusesFromTheAttackersSide(t *testing.T) {
 // The OS-neutral Caller renders the Linux uid and cookie as unsigned decimal.
 func TestKernelPeerRendersAsCaller(t *testing.T) {
 	got := kernelPeer{UID: 4294967294, Inode: 4242, Cookie: 1<<63 + 5}.caller("alice")
-	want := Caller{OS: "linux", UID: "4294967294", Username: "alice", VerifiedBy: "inet_diag+procfs", Cookie: "9223372036854775813"}
+	want := Caller{OS: "linux", UID: "4294967294", Username: "alice", VerifiedBy: "sock_diag", Cookie: "9223372036854775813"}
 	if got != want {
 		t.Fatalf("caller %+v, want %+v", got, want)
 	}

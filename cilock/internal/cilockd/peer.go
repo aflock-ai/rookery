@@ -32,8 +32,6 @@ type kernelPeer struct {
 	Cookie uint64
 }
 
-const peerSource = "inet_diag+procfs"
-
 // PeerError is a lookup that produced no identity. Reason is the audit code
 // of §3.3; it is never a uid and never a partial answer.
 type PeerError struct{ Reason, Detail string }

@@ -131,7 +131,20 @@ func daemonServeCmd() *cobra.Command {
 			// but only the self-test-failed status reply.
 			id := cilockd.NewIdentity(cilockd.PublicStateDir, cmd.ErrOrStderr())
 			id.Check(ctx)
-			srv := &http.Server{Handler: cilockd.Handler(id), ReadHeaderTimeout: 10 * time.Second}
+			// Every connection is identified before any HTTP is read
+			// (cilockd.md §3.1, §3.3). A lookup that cannot be built closes
+			// every connection while the self-test passes; it cannot pass.
+			lookup, lerr := cilockd.NewPeerLookup()
+			if lerr != nil {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "cilockd: peer lookup unavailable:", lerr)
+				lookup = nil
+			}
+			ln = cilockd.IdentifyingListener(ln, id, lookup, cmd.ErrOrStderr())
+			srv := &http.Server{
+				Handler:           cilockd.Handler(id),
+				ConnContext:       cilockd.ConnContext,
+				ReadHeaderTimeout: 10 * time.Second,
+			}
 			go func() {
 				<-ctx.Done()
 				_ = srv.Close()

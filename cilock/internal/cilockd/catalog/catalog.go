@@ -65,6 +65,11 @@ type Entry struct {
 
 var entries = []Entry{
 	{
+		Code: "daemon-caller-unregistered", Actor: ActorHuman, Binding: "principal", Evaluated: true,
+		FirstLine: "this uid has no registration entry on this machine; enroll the agent with cilock enroll agent",
+		Remedy:    "cilock enroll agent (the human completes it in the browser)",
+	},
+	{
 		Code: "daemon-client-version", Actor: ActorHuman, Binding: "protocol", Evaluated: true,
 		FirstLine: "this client does not speak the daemon's protocol; upgrade the client or the daemon so both speak Cilockd-Protocol: 1",
 		Remedy:    "curl -fsSL https://cilock.dev/install.sh | sh for the client; cilock daemon upgrade (operator) for the daemon",
@@ -88,6 +93,11 @@ var entries = []Entry{
 		Code: "daemon-listen-not-loopback", Actor: ActorOperator, Binding: "listener", Evaluated: true,
 		FirstLine: "cilockd binds only 127.0.0.1:7717; a non-loopback bind is refused, never served",
 		Remedy:    "no client action; operator: fix --listen or CILOCKD_LISTEN",
+	},
+	{
+		Code: "daemon-peer-identity-unavailable", Actor: ActorHuman, Binding: "caller-identity", Evaluated: true,
+		FirstLine: "cilockd could not identify the caller of this connection; reconnect, and run cilock daemon status if it persists",
+		Remedy:    "no client action; human: cilock daemon status shows the refusal reason",
 	},
 	{
 		Code: "daemon-origin-refused", Actor: ActorHuman, Binding: "origin", Evaluated: true,

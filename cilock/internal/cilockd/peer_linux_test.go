@@ -37,6 +37,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	"golang.org/x/sys/unix"
 )
 
@@ -222,7 +223,7 @@ func TestCD26_LookupNamesOurOwnSocket(t *testing.T) {
 			var pl PeerLookup = l
 			c, err := pl.Lookup(srv)
 			me, _ := user.Current()
-			if err != nil || c.OS != "linux" || c.UID != strconv.Itoa(os.Getuid()) || c.VerifiedBy != peerSource ||
+			if err != nil || c.OS != "linux" || c.UID != strconv.Itoa(os.Getuid()) || c.VerifiedBy != mcptools.VerifiedBySockDiag ||
 				c.Cookie != strconv.FormatUint(id.Cookie, 10) || me == nil || c.Username != me.Username {
 				t.Fatalf("Caller %+v, %v", c, err)
 			}
