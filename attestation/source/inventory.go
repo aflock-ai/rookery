@@ -16,9 +16,12 @@ import (
 	"github.com/aflock-ai/rookery/attestation/log"
 )
 
-// MaxInventoryCandidates bounds inspection, not the number of valid wrappers a
-// store may hold for one content-addressed inventory.
-const MaxInventoryCandidates = 16
+// An inventory lookup inspects every candidate the store lists, one bounded
+// download at a time, and stops at the first exact match. It used to stop after
+// 16 (#13551): sixteen small envelopes naming an inventory's digest, uploaded
+// ahead of the real one, then refused valid evidence for good. Without the cap
+// a decoy costs the verifier one bounded download, as it costs its uploader one
+// upload, and the real inventory is still found.
 
 // MaxInventoryEnvelopeBytes carries the 64 MiB predicate cap through in-toto
 // framing (4 KiB), base64 expansion, and DSSE signature/certificate slack (1 MiB).
@@ -75,7 +78,7 @@ func (s *ArchivistaSource) searchInventory(ctx context.Context, digest string) (
 		return nil, nil
 	}
 	var lastErr error
-	for _, id := range ids[:min(len(ids), MaxInventoryCandidates)] {
+	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -92,9 +95,9 @@ func (s *ArchivistaSource) searchInventory(ctx context.Context, digest string) (
 		}
 	}
 	if lastErr != nil {
-		return nil, fmt.Errorf("inventory %s: no exact match within %d downloads: %w", digest, min(len(ids), MaxInventoryCandidates), lastErr)
+		return nil, fmt.Errorf("inventory %s: no exact match within %d downloads: %w", digest, len(ids), lastErr)
 	}
-	return nil, fmt.Errorf("inventory %s: no exact match within %d downloads", digest, min(len(ids), MaxInventoryCandidates))
+	return nil, fmt.Errorf("inventory %s: no exact match within %d downloads", digest, len(ids))
 }
 
 // InventoryLookup uses the existing, caller-scoped source, never a URL from
@@ -102,8 +105,8 @@ func (s *ArchivistaSource) searchInventory(ctx context.Context, digest string) (
 // the exact predicate against the signed parent's reference and tree commitment.
 // A verification gets at most 128 distinct lookups and 64 MiB of cached bodies.
 // ArchivistaSource specializes this exact request to bounded, stop-at-first-match
-// downloads. Other Sourcers retain their own fetch limits. We independently
-// inspect at most 16 candidates and recheck bytes even on the specialized path.
+// downloads. Other Sourcers retain their own fetch limits. Every candidate
+// returned is inspected, and the bytes are rechecked even on the specialized path.
 func InventoryLookup(ctx context.Context, src Sourcer) func(string) ([]byte, bool) {
 	cache := map[string][]byte{}
 	retained := 0
@@ -120,7 +123,7 @@ func InventoryLookup(ctx context.Context, src Sourcer) func(string) ([]byte, boo
 			log.Debugf("file inventory lookup %s: %v", digest, err)
 			return nil, false
 		}
-		for _, candidate := range candidates[:min(len(candidates), MaxInventoryCandidates)] {
+		for _, candidate := range candidates {
 			if body, ok := InventoryPredicate(candidate.Envelope, digest); ok {
 				if len(body) > fileinventory.MaxBytes-retained {
 					log.Debugf("file inventory lookup %s: predicate cache byte limit exceeded", digest)
@@ -131,7 +134,7 @@ func InventoryLookup(ctx context.Context, src Sourcer) func(string) ([]byte, boo
 				return body, true
 			}
 		}
-		log.Debugf("file inventory lookup %s: no exact match among %d inspected candidates (limit %d)", digest, min(len(candidates), MaxInventoryCandidates), MaxInventoryCandidates)
+		log.Debugf("file inventory lookup %s: no exact match among %d candidates", digest, len(candidates))
 		return nil, false
 	}
 }

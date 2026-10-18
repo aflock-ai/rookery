@@ -589,8 +589,8 @@ func TestCompactInventoryFromCommitDuplicateCandidates(t *testing.T) {
 	}{
 		{"seventeen-identical-bodies", 0, true, 1},
 		{"invalid-before-valid", 1, true, 2},
-		{"valid-at-inspection-bound", 15, true, 16},
-		{"no-match-within-bound", 16, false, 16},
+		{"valid-behind-sixteen-decoys", 16, true, 17}, // was refused at the old 16-candidate cap (#13551)
+		{"no-match-at-all", 17, false, 17},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &inventoryCommitFetcher{fakeCommitFetcher: fakeCommitFetcher{byGitoid: map[string]dsse.Envelope{}}, bySubject: map[string][]string{}}

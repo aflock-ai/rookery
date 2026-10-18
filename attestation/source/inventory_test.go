@@ -53,8 +53,9 @@ func TestInventoryLookupDuplicateEnvelopesAndMalformedCandidates(t *testing.T) {
 	}{
 		{"seventeen-identical-bodies", 0, true},
 		{"invalid-before-valid", 1, true},
-		{"valid-at-inspection-bound", 15, true},
-		{"no-valid-body-within-bound", 16, false},
+		{"valid-at-sixteenth", 15, true},
+		{"valid-behind-sixteen-decoys", 16, true}, // was refused at the old 16-candidate cap (#13551)
+		{"no-valid-body-at-all", 17, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &inventorySourceTest{}

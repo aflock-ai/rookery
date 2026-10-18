@@ -351,6 +351,22 @@ func searchFingerprint(collectionName string, subjectDigests, attestations []str
 	return b.String()
 }
 
+// contentAddressedSearch returns the bounded, seen-set-free search for a query
+// that asks for one companion by its digest (a file inventory or a command-run
+// trace), or nil for every other query.
+func (s *ArchivistaSource) contentAddressedSearch(predicateTypes, subjectDigests []string) func(context.Context, string) ([]StatementEnvelope, error) {
+	if len(predicateTypes) != 1 || len(subjectDigests) != 1 || !validInventoryDigest(subjectDigests[0]) {
+		return nil
+	}
+	switch predicateTypes[0] {
+	case fileinventory.Type:
+		return s.searchInventory
+	case attestation.TraceCompanionType:
+		return s.searchTrace
+	}
+	return nil
+}
+
 // SearchByPredicateType queries Archivista for DSSE envelopes whose statement
 // predicateType is in predicateTypes AND whose subjects intersect
 // subjectDigests. Each matched envelope is downloaded, parsed into an
@@ -364,8 +380,8 @@ func searchFingerprint(collectionName string, subjectDigests, attestations []str
 //
 // See issue #39.
 func (s *ArchivistaSource) SearchByPredicateType(ctx context.Context, predicateTypes []string, subjectDigests []string) ([]StatementEnvelope, error) {
-	if len(predicateTypes) == 1 && predicateTypes[0] == fileinventory.Type && len(subjectDigests) == 1 && validInventoryDigest(subjectDigests[0]) {
-		return s.searchInventory(ctx, subjectDigests[0])
+	if search := s.contentAddressedSearch(predicateTypes, subjectDigests); search != nil {
+		return search(ctx, subjectDigests[0])
 	}
 	// This kind's own seen-set. It is NOT SearchStream's: a predicate-type
 	// query and a collection query range over different result spaces, so

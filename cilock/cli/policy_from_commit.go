@@ -79,8 +79,10 @@ func (s commitInventorySource) SearchByPredicateType(ctx context.Context, _ []st
 		return nil, err
 	}
 	// The existing discovery API returns the full ID list (under its response
-	// byte cap); bound downloads and stop at the first verified content match.
-	for _, id := range ids[:min(len(ids), source.MaxInventoryCandidates)] {
+	// byte cap); bound each download and stop at the first verified content
+	// match. Every listed id may be tried: a cap on attempts is one decoys under
+	// the digest can fill (#13551).
+	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -95,7 +97,7 @@ func (s commitInventorySource) SearchByPredicateType(ctx context.Context, _ []st
 			return []source.StatementEnvelope{{Envelope: env, Reference: id}}, nil
 		}
 	}
-	return nil, fmt.Errorf("no exact inventory match among %d inspected candidates (limit %d)", min(len(ids), source.MaxInventoryCandidates), source.MaxInventoryCandidates)
+	return nil, fmt.Errorf("no exact inventory match among %d candidates", len(ids))
 }
 
 // fullCommitSHA matches a full-length git object id (sha1: 40 hex, sha256: 64

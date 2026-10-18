@@ -53,9 +53,9 @@ const (
 	SkeletonType = "https://aflock.ai/attestations/command-run/v0.3"
 	// TraceCompanionType is the companion envelope's predicate URI. Its
 	// predicate is the complete v0.2 body.
-	TraceCompanionType = "https://aflock.ai/attestations/command-run-trace/v0.1"
+	TraceCompanionType = attestation.TraceCompanionType
 	// TraceCompanionName is the companion attestor's name and its subject.
-	TraceCompanionName = "command-run-trace"
+	TraceCompanionName = attestation.TraceCompanionSubject
 
 	skeletonDecoderName = "command-run-v0.3"
 
@@ -63,9 +63,10 @@ const (
 	// moves to a companion. A build under it signs byte-identical v0.2.
 	DefaultTraceSplitThreshold = 1 << 20
 
-	// MaxTraceCompanionBytes bounds a companion the way the material
-	// manifest's ceiling does, before any of it is read.
-	MaxTraceCompanionBytes = 512 << 20
+	// MaxTraceCompanionBytes bounds a companion before any of it is read. It
+	// is attestation.MaxTraceCompanionBytes, the one ceiling the producer,
+	// this decoder, `cilock verify` and policyverify all read (#13551).
+	MaxTraceCompanionBytes = attestation.MaxTraceCompanionBytes
 )
 
 // V02TraceRef is the skeleton's signed pointer to its companion.
@@ -83,7 +84,7 @@ type V02TraceRef struct {
 
 // maxTraceCompanionBytes is the one ceiling the producer and the decoder both
 // apply, so the producer can never sign a skeleton the decoder refuses. A var
-// only so a test can exercise the boundary without a 512 MiB trace.
+// only so a test can exercise the boundary without a full-size trace.
 var maxTraceCompanionBytes = MaxTraceCompanionBytes
 
 var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)

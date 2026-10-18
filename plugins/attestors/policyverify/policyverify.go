@@ -202,12 +202,12 @@ func (a *Attestor) SetTraceLookup(lookup func(string) ([]byte, bool)) {
 
 // traceCompanionType and traceSubjectName identify a command-run trace
 // companion envelope: its predicate is the full command-run v0.2 body, and its
-// one subject is the sha256 of that predicate.
+// one subject is the sha256 of that predicate. The predicate is held to
+// attestation.MaxTraceCompanionBytes, the ceiling the producer signs under, so a
+// companion cilock could sign is never one this lookup refuses (#13551).
 const (
-	traceCompanionType = "https://aflock.ai/attestations/command-run-trace/v0.1"
-	traceSubjectName   = "command-run-trace"
-
-	traceMaxPredicateSz = 200 << 20 // the platform's envelope cap (envelopecap.MaxBytes)
+	traceCompanionType = attestation.TraceCompanionType
+	traceSubjectName   = attestation.TraceCompanionSubject
 )
 
 // traceRetainedBytes bounds the companions one verification's lookup caches.
@@ -234,11 +234,12 @@ func validTraceDigest(d string) bool {
 // authority; the engine still binds the bytes to the signed skeleton.
 func traceFromCandidate(c source.StatementEnvelope, digest string) ([]byte, bool) {
 	env := c.Envelope
-	if env.PayloadType != intoto.PayloadType || len(env.Payload) == 0 || len(env.Payload) > traceMaxPredicateSz+(1<<20) {
+	if env.PayloadType != intoto.PayloadType || len(env.Payload) == 0 || len(env.Payload) > attestation.MaxTraceCompanionBytes+4096 {
 		return nil, false
 	}
 	var stmt intoto.Statement
-	if err := json.Unmarshal(env.Payload, &stmt); err != nil || stmt.PredicateType != traceCompanionType || len(stmt.Predicate) == 0 {
+	if err := json.Unmarshal(env.Payload, &stmt); err != nil || stmt.PredicateType != traceCompanionType ||
+		len(stmt.Predicate) == 0 || len(stmt.Predicate) > attestation.MaxTraceCompanionBytes {
 		return nil, false
 	}
 	named := false

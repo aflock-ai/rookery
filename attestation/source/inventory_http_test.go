@@ -117,7 +117,8 @@ func TestArchivistaInventoryHTTPBoundedSearch(t *testing.T) {
 		{"seventeen-signed-wrappers", 0, 1, true},
 		{"invalid-first-valid-second", 1, 2, true},
 		{"valid-sixteenth", 15, 16, true},
-		{"refuse-beyond-sixteen", 16, 16, false},
+		{"valid-behind-sixteen-decoys", 16, 17, true}, // was refused at the old 16-candidate cap (#13551)
+		{"no-match-at-all", 17, 17, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			digest, body, ids, corpus := inventoryHTTPCorpus(t, tc.invalidPrefix)
