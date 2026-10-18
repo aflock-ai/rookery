@@ -217,6 +217,7 @@ require (
 	github.com/digitorus/timestamp v0.0.0-20250524132541-c45532741eea
 	github.com/go-git/go-git/v5 v5.19.2
 	github.com/gobwas/glob v0.2.3
+	github.com/google/go-tpm v0.9.8
 	github.com/open-policy-agent/opa v1.13.1
 	github.com/sigstore/fulcio v1.8.6
 	github.com/sigstore/sigstore-go v1.3.0
@@ -391,7 +392,7 @@ require (
 	go.step.sm/crypto v0.81.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.4 // indirect
 	go.yaml.in/yaml/v3 v3.0.4 // indirect
-	golang.org/x/crypto v0.55.0 // indirect
+	golang.org/x/crypto v0.55.0
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
 	golang.org/x/mod v0.38.0
 	golang.org/x/net v0.58.0 // indirect
