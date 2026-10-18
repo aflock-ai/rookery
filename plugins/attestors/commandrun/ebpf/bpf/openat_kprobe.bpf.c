@@ -164,10 +164,35 @@ struct execve_event {
     char argv[EXEC_ARGV_MAX]; // NUL-separated, as /proc/<pid>/cmdline
 };
 
-// File mutation: unlinkat, renameat2, fchmodat all share this layout.
+// Kernel-side identity of a rename, unlink or chmod (#13423). The user
+// strings a kprobe reads at syscall entry are what the tracee's memory held
+// THEN; a sibling thread can rewrite them before the kernel reads them, so
+// they are a claim, not a record. These fields come from the LSM hook the
+// kernel calls once it has resolved the names itself (fentry/security_path_*):
+// the parent directory's inode identity and the last component the kernel
+// acted on, for each side, and the object's own inode. Userspace records a
+// name only when its own resolution of the user string lands on the same
+// parent (device, inode) and the same last component.
+#define NAME_LEN 256
+struct pathop_ident {
+    __u64 obj_ino;       // the object renamed, unlinked or chmod'ed (0 if none)
+    __u64 old_dir_ino;   // parent of the source / target
+    __u64 new_dir_ino;   // rename: parent of the destination; others: 0
+    __u32 obj_dev;
+    __u32 old_dir_dev;
+    __u32 new_dir_dev;
+    __u32 kind;          // PATHOP_RENAME / PATHOP_UNLINK / PATHOP_CHMOD
+    char  old_name[NAME_LEN]; // last component the kernel acted on
+    char  new_name[NAME_LEN]; // rename only
+};
+enum { PATHOP_RENAME = 1, PATHOP_UNLINK = 2, PATHOP_CHMOD = 3 };
+
+// File mutation: unlink, rename, chmod (every spelling) share this layout.
 // hdr.event_type discriminates. For fchmodat, mode = new mode bits;
 // for renameat2, path2 = the new name. Unused fields are zeroed.
-// Total: 24 + 16 + 16 + 4096 + 4096 = 8248 bytes
+// The entry kprobe stashes it per task; the kretprobe adds ret and, when the
+// security_path_* hook fired for the same task, ident, then emits it.
+// Total: 32 + 16 + 16 + 4096 + 4096 + 8 + 552 = 8816 bytes
 struct file_mutation_event {
     struct cilock_evt_hdr hdr;
     __u32 mode;       // fchmodat: new permission bits; others: 0
@@ -176,6 +201,9 @@ struct file_mutation_event {
     char  comm[TASK_COMM_LEN];
     char  path[MAX_PATH];
     char  path2[MAX_PATH]; // renameat2: newpath; others: empty
+    __s32 ret;        // the syscall's return value (kretprobe)
+    __u32 ident_ok;   // 1 when ident was filled by the security_path_* hook
+    struct pathop_ident ident;
 };
 
 // Generic security-event payload. Userspace formats the human-readable
@@ -278,6 +306,31 @@ struct {
     __type(key, __u32);
     __type(value, struct file_mutation_event);
 } scratch SEC(".maps");
+
+// Entry-to-exit stash for file mutations, keyed by pid_tgid: the kprobe
+// writes the user strings, the kretprobe reads ret and emits (#13423).
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 1024);
+    __type(key, __u64);
+    __type(value, struct file_mutation_event);
+} fileop_stash SEC(".maps");
+
+// Kernel-resolved identity of the in-flight mutation, written by the
+// fentry/security_path_* hooks for the same task (#13423).
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 1024);
+    __type(key, __u64);
+    __type(value, struct pathop_ident);
+} pathop_ident_stash SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct pathop_ident);
+} pathop_ident_scratch SEC(".maps");
 
 // Watched-PID map (see header doc-comment).
 //
@@ -627,7 +680,10 @@ stash_openat_args(int dirfd, const char *pathname, __u32 flags)
     if (n > 0) s->path_len = (__u32)n;
 
     __u64 key = bpf_get_current_pid_tgid();
-    bpf_map_update_elem(&openat_stash_map, &key, s, BPF_ANY);
+    // Same rule as stash_fileop: an open the full stash cannot hold is lost
+    // at the kretprobe, so it is counted here.
+    if (bpf_map_update_elem(&openat_stash_map, &key, s, BPF_ANY) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
 }
 
 static __always_inline void
@@ -914,6 +970,49 @@ int BPF_KPROBE(kprobe_execve_x64, struct pt_regs *regs)
 
 // ───── unlinkat ────────────────────────────────────────────────────
 
+// stash_fileop keeps the entry-time event for the kretprobe and clears any
+// identity a previous mutation of this task left behind (#13423).
+static __always_inline void
+stash_fileop(struct file_mutation_event *ev)
+{
+    ev->ret = 0;
+    ev->ident_ok = 0;
+    __builtin_memset(&ev->ident, 0, sizeof(ev->ident));
+    __u64 key = bpf_get_current_pid_tgid();
+    bpf_map_delete_elem(&pathop_ident_stash, &key);
+    // A full stash (1,024 mutations in flight at once) leaves this one with
+    // nothing for the kretprobe to emit: count it as a lost event, so the
+    // trace's coverage says a mutation is missing instead of omitting it.
+    if (bpf_map_update_elem(&fileop_stash, &key, ev, BPF_ANY) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
+}
+
+// emit_fileop_ret: at the syscall's return, join the entry-time strings with
+// the kernel's verdict and the identity the security_path_* hook recorded,
+// and emit. No stash means the entry was not a watched task's.
+static __always_inline void
+emit_fileop_ret(long ret)
+{
+    __u64 key = bpf_get_current_pid_tgid();
+    struct file_mutation_event *ev = bpf_map_lookup_elem(&fileop_stash, &key);
+    if (!ev) {
+        // Nothing stashed (a full stash, or not a watched task's call): no
+        // identity may outlive the call either.
+        bpf_map_delete_elem(&pathop_ident_stash, &key);
+        return;
+    }
+    ev->ret = (__s32)ret;
+    struct pathop_ident *id = bpf_map_lookup_elem(&pathop_ident_stash, &key);
+    if (id) {
+        __builtin_memcpy(&ev->ident, id, sizeof(*id));
+        ev->ident_ok = 1;
+        bpf_map_delete_elem(&pathop_ident_stash, &key);
+    }
+    if (bpf_ringbuf_output(&events, ev, sizeof(struct file_mutation_event), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
+    bpf_map_delete_elem(&fileop_stash, &key);
+}
+
 static __always_inline void
 emit_unlinkat(const char *pathname, __u32 flags)
 {
@@ -932,9 +1031,7 @@ emit_unlinkat(const char *pathname, __u32 flags)
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
     (void)bpf_probe_read_user_str(ev->path,  MAX_PATH, pathname);
     ev->path2[0] = '\0';
-
-    if (bpf_ringbuf_output(&events, ev, sizeof(struct file_mutation_event), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+    stash_fileop(ev);
 }
 
 SEC("kprobe/__arm64_sys_unlinkat")
@@ -975,9 +1072,7 @@ emit_renameat2(const char *oldpath, const char *newpath, __u32 flags)
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
     (void)bpf_probe_read_user_str(ev->path,  MAX_PATH, oldpath);
     (void)bpf_probe_read_user_str(ev->path2, MAX_PATH, newpath);
-
-    if (bpf_ringbuf_output(&events, ev, sizeof(struct file_mutation_event), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+    stash_fileop(ev);
 }
 
 SEC("kprobe/__arm64_sys_renameat2")
@@ -1044,9 +1139,7 @@ emit_fchmodat(const char *pathname, __u32 mode)
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
     (void)bpf_probe_read_user_str(ev->path,  MAX_PATH, pathname);
     ev->path2[0] = '\0';
-
-    if (bpf_ringbuf_output(&events, ev, sizeof(struct file_mutation_event), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+    stash_fileop(ev);
 }
 
 SEC("kprobe/__arm64_sys_fchmodat")
@@ -1064,6 +1157,199 @@ int BPF_KPROBE(kprobe_fchmodat_x64, struct pt_regs *regs)
     const char *pathname = (const char *)PT_REGS_PARM2_CORE_SYSCALL(regs);
     __u32 mode = (__u32)PT_REGS_PARM3_CORE_SYSCALL(regs);
     emit_fchmodat(pathname, mode);
+    return 0;
+}
+
+// fchmodat2(dirfd, pathname, mode, flags): what glibc's fchmodat issues on
+// 6.6+ kernels. Same event as fchmodat.
+SEC("kprobe/__arm64_sys_fchmodat2")
+int BPF_KPROBE(kprobe_fchmodat2_arm64, struct pt_regs *regs)
+{
+    const char *pathname = (const char *)PT_REGS_PARM2_CORE_SYSCALL(regs);
+    __u32 mode = (__u32)PT_REGS_PARM3_CORE_SYSCALL(regs);
+    emit_fchmodat(pathname, mode);
+    return 0;
+}
+
+SEC("kprobe/__x64_sys_fchmodat2")
+int BPF_KPROBE(kprobe_fchmodat2_x64, struct pt_regs *regs)
+{
+    const char *pathname = (const char *)PT_REGS_PARM2_CORE_SYSCALL(regs);
+    __u32 mode = (__u32)PT_REGS_PARM3_CORE_SYSCALL(regs);
+    emit_fchmodat(pathname, mode);
+    return 0;
+}
+
+// The legacy spellings glibc still calls on x86_64: rename(2) (sed -i, mv on
+// one filesystem), unlink(2) and rmdir(2) (rm), chmod(2). arm64 has none of
+// them. Each records the same event as its *at form.
+SEC("kprobe/__x64_sys_rename")
+int BPF_KPROBE(kprobe_rename_x64, struct pt_regs *regs)
+{
+    const char *oldpath = (const char *)PT_REGS_PARM1_CORE_SYSCALL(regs);
+    const char *newpath = (const char *)PT_REGS_PARM2_CORE_SYSCALL(regs);
+    emit_renameat2(oldpath, newpath, 0);
+    return 0;
+}
+
+SEC("kprobe/__x64_sys_unlink")
+int BPF_KPROBE(kprobe_unlink_x64, struct pt_regs *regs)
+{
+    const char *pathname = (const char *)PT_REGS_PARM1_CORE_SYSCALL(regs);
+    emit_unlinkat(pathname, 0);
+    return 0;
+}
+
+SEC("kprobe/__x64_sys_rmdir")
+int BPF_KPROBE(kprobe_rmdir_x64, struct pt_regs *regs)
+{
+    const char *pathname = (const char *)PT_REGS_PARM1_CORE_SYSCALL(regs);
+    emit_unlinkat(pathname, 0x200 /* AT_REMOVEDIR */);
+    return 0;
+}
+
+SEC("kprobe/__x64_sys_chmod")
+int BPF_KPROBE(kprobe_chmod_x64, struct pt_regs *regs)
+{
+    const char *pathname = (const char *)PT_REGS_PARM1_CORE_SYSCALL(regs);
+    __u32 mode = (__u32)PT_REGS_PARM2_CORE_SYSCALL(regs);
+    emit_fchmodat(pathname, mode);
+    return 0;
+}
+
+// ───── file mutation returns (#13423) ──────────────────────────────
+// One kretprobe per mutation syscall: the entry stash plus the kernel's
+// verdict and identity become the event.
+#define FILEOP_RET(sym, name)                                                  \
+    SEC("kretprobe/" sym)                                                      \
+    int BPF_KRETPROBE(name, long ret) { emit_fileop_ret(ret); return 0; }
+
+FILEOP_RET("__x64_sys_unlinkat",    kretprobe_unlinkat_x64)
+FILEOP_RET("__x64_sys_unlink",      kretprobe_unlink_x64)
+FILEOP_RET("__x64_sys_rmdir",       kretprobe_rmdir_x64)
+FILEOP_RET("__x64_sys_renameat2",   kretprobe_renameat2_x64)
+FILEOP_RET("__x64_sys_renameat",    kretprobe_renameat_x64)
+FILEOP_RET("__x64_sys_rename",      kretprobe_rename_x64)
+FILEOP_RET("__x64_sys_fchmodat",    kretprobe_fchmodat_x64)
+FILEOP_RET("__x64_sys_fchmodat2",   kretprobe_fchmodat2_x64)
+FILEOP_RET("__x64_sys_chmod",       kretprobe_chmod_x64)
+FILEOP_RET("__arm64_sys_unlinkat",  kretprobe_unlinkat_arm64)
+FILEOP_RET("__arm64_sys_renameat2", kretprobe_renameat2_arm64)
+FILEOP_RET("__arm64_sys_renameat",  kretprobe_renameat_arm64)
+FILEOP_RET("__arm64_sys_fchmodat",  kretprobe_fchmodat_arm64)
+FILEOP_RET("__arm64_sys_fchmodat2", kretprobe_fchmodat2_arm64)
+
+// ───── kernel-resolved names: fentry/security_path_* (#13423) ──────
+// The kernel calls these LSM hooks once it has walked the user's path
+// itself. The dentries name what it will act on; the parent directory's
+// inode identity plus the last component is what userspace checks its own
+// resolution of the user string against. bpf_d_path is not allowlisted on
+// these functions, so the full path is not available here; the identity is.
+
+static __always_inline void
+ident_dir(const struct path *dir, __u64 *ino, __u32 *dev)
+{
+    struct dentry *d = BPF_CORE_READ(dir, dentry);
+    if (!d) return;
+    struct inode *in = BPF_CORE_READ(d, d_inode);
+    if (!in) return;
+    *ino = BPF_CORE_READ(in, i_ino);
+    *dev = (__u32)BPF_CORE_READ(in, i_sb, s_dev);
+}
+
+static __always_inline void
+ident_dentry(struct dentry *d, __u64 *ino, __u32 *dev, char *name)
+{
+    if (!d) return;
+    struct inode *in = BPF_CORE_READ(d, d_inode);
+    if (in) {
+        *ino = BPF_CORE_READ(in, i_ino);
+        *dev = (__u32)BPF_CORE_READ(in, i_sb, s_dev);
+    }
+    const unsigned char *n = BPF_CORE_READ(d, d_name.name);
+    if (n) (void)bpf_probe_read_kernel_str(name, NAME_LEN, n);
+}
+
+static __always_inline struct pathop_ident *
+pathop_ident_begin(__u32 kind)
+{
+    __u32 cur_pid, cur_tgid, cur_ppid;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return NULL;
+    // Only a mutation one of our kprobes stashed is ever joined with an
+    // identity. security_path_chmod also runs for fchmod(2), and the other
+    // hooks for kernel paths no kprobe here pairs; an identity stored for
+    // them would never be consumed, and 1,024 such tasks would fill the
+    // stash and leave every later mutation unverified (review of #13510).
+    __u64 key = bpf_get_current_pid_tgid();
+    if (!bpf_map_lookup_elem(&fileop_stash, &key)) return NULL;
+    __u32 z = 0;
+    struct pathop_ident *id = bpf_map_lookup_elem(&pathop_ident_scratch, &z);
+    if (!id) return NULL;
+    __builtin_memset(id, 0, sizeof(*id));
+    id->kind = kind;
+    return id;
+}
+
+static __always_inline void
+pathop_ident_commit(struct pathop_ident *id)
+{
+    __u64 key = bpf_get_current_pid_tgid();
+    bpf_map_update_elem(&pathop_ident_stash, &key, id, BPF_ANY);
+}
+
+SEC("fentry/security_path_rename")
+int BPF_PROG(fentry_security_path_rename, const struct path *old_dir, struct dentry *old_dentry,
+             const struct path *new_dir, struct dentry *new_dentry, unsigned int flags)
+{
+    struct pathop_ident *id = pathop_ident_begin(PATHOP_RENAME);
+    if (!id) return 0;
+    ident_dir(old_dir, &id->old_dir_ino, &id->old_dir_dev);
+    ident_dir(new_dir, &id->new_dir_ino, &id->new_dir_dev);
+    ident_dentry(old_dentry, &id->obj_ino, &id->obj_dev, id->old_name);
+    __u64 unused_ino = 0; __u32 unused_dev = 0;
+    ident_dentry(new_dentry, &unused_ino, &unused_dev, id->new_name);
+    pathop_ident_commit(id);
+    return 0;
+}
+
+SEC("fentry/security_path_unlink")
+int BPF_PROG(fentry_security_path_unlink, const struct path *dir, struct dentry *dentry)
+{
+    struct pathop_ident *id = pathop_ident_begin(PATHOP_UNLINK);
+    if (!id) return 0;
+    ident_dir(dir, &id->old_dir_ino, &id->old_dir_dev);
+    ident_dentry(dentry, &id->obj_ino, &id->obj_dev, id->old_name);
+    pathop_ident_commit(id);
+    return 0;
+}
+
+SEC("fentry/security_path_rmdir")
+int BPF_PROG(fentry_security_path_rmdir, const struct path *dir, struct dentry *dentry)
+{
+    struct pathop_ident *id = pathop_ident_begin(PATHOP_UNLINK);
+    if (!id) return 0;
+    ident_dir(dir, &id->old_dir_ino, &id->old_dir_dev);
+    ident_dentry(dentry, &id->obj_ino, &id->obj_dev, id->old_name);
+    pathop_ident_commit(id);
+    return 0;
+}
+
+SEC("fentry/security_path_chmod")
+int BPF_PROG(fentry_security_path_chmod, const struct path *path, umode_t mode)
+{
+    struct pathop_ident *id = pathop_ident_begin(PATHOP_CHMOD);
+    if (!id) return 0;
+    struct dentry *d = BPF_CORE_READ(path, dentry);
+    if (d) {
+        struct dentry *parent = BPF_CORE_READ(d, d_parent);
+        struct inode *pin = BPF_CORE_READ(parent, d_inode);
+        if (pin) {
+            id->old_dir_ino = BPF_CORE_READ(pin, i_ino);
+            id->old_dir_dev = (__u32)BPF_CORE_READ(pin, i_sb, s_dev);
+        }
+        ident_dentry(d, &id->obj_ino, &id->obj_dev, id->old_name);
+    }
+    pathop_ident_commit(id);
     return 0;
 }
 

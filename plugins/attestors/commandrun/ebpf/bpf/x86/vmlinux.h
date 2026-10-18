@@ -8,67 +8,85 @@
 #pragma clang attribute push (__attribute__((preserve_access_index)), apply_to = record)
 #endif
 
-#ifndef __ksym
-#define __ksym __attribute__((section(".ksyms")))
-#endif
+struct dentry;
 
-#ifndef __weak
-#define __weak __attribute__((weak))
-#endif
+struct path {
+	long: 64;
+	struct dentry *dentry;
+};
 
-#ifndef __bpf_fastcall
-#if __has_attribute(bpf_fastcall)
-#define __bpf_fastcall __attribute__((bpf_fastcall))
-#else
-#define __bpf_fastcall
-#endif
-#endif
-
-typedef _Bool bool;
-
-typedef int __kernel_pid_t;
-
-typedef int __s32;
-
-typedef __kernel_pid_t pid_t;
-
-typedef long long int __kernel_loff_t;
-
-typedef long long int __s64;
-
-typedef __kernel_loff_t loff_t;
+struct qstr {
+	long: 64;
+	void *name;
+};
 
 typedef long long unsigned int __u64;
-
-typedef long unsigned int __kernel_ulong_t;
-
-typedef __kernel_ulong_t __kernel_size_t;
-
-typedef __kernel_size_t size_t;
-
-typedef short unsigned int __u16;
-
-typedef __u16 __be16;
-
-typedef short unsigned int umode_t;
-
-typedef unsigned char __u8;
 
 typedef unsigned int __u32;
 
 typedef __u32 __be32;
 
+typedef short unsigned int __u16;
+
+typedef __u16 __be16;
+
 typedef __u32 u32;
 
 typedef u32 __kernel_dev_t;
 
+typedef long long int __kernel_loff_t;
+
+typedef int __kernel_pid_t;
+
+typedef long unsigned int __kernel_ulong_t;
+
+typedef __kernel_ulong_t __kernel_size_t;
+
+typedef int __s32;
+
+typedef long long int __s64;
+
+typedef unsigned char __u8;
+
 typedef __u32 __wsum;
 
-typedef __kernel_dev_t dev_t;
+typedef _Bool bool;
 
 struct bpf_raw_tracepoint_args {
 	__u64 args[0];
 };
+
+struct inode;
+
+struct dentry {
+	long: 64;
+	long: 64;
+	long: 64;
+	struct dentry *d_parent;
+	union {
+		const struct qstr d_name;
+	};
+	struct inode *d_inode;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+};
+
+typedef __kernel_dev_t dev_t;
 
 struct fdtable {
 	unsigned int max_fds;
@@ -79,13 +97,6 @@ struct fdtable {
 	long: 64;
 	long: 64;
 };
-
-struct path {
-	long: 64;
-	long: 64;
-};
-
-struct inode;
 
 struct file {
 	long: 64;
@@ -205,6 +216,10 @@ struct files_struct {
 	long: 64;
 };
 
+typedef short unsigned int umode_t;
+
+typedef __kernel_loff_t loff_t;
+
 struct super_block;
 
 struct inode {
@@ -223,6 +238,8 @@ struct inode {
 	long: 64;
 	long: 64;
 	long: 64;
+	int: 32;
+	u32 i_generation;
 	long: 64;
 	long: 64;
 	long: 64;
@@ -280,7 +297,6 @@ struct inode {
 	long: 64;
 	long: 64;
 	long: 64;
-	__u32 i_generation;
 	long: 64;
 	long: 64;
 	long: 64;
@@ -577,6 +593,8 @@ struct msghdr {
 	long: 64;
 };
 
+typedef __kernel_pid_t pid_t;
+
 struct pt_regs {
 	long: 64;
 	long: 64;
@@ -600,6 +618,8 @@ struct pt_regs {
 	long: 64;
 	long: 64;
 };
+
+typedef __kernel_size_t size_t;
 
 struct sock_common {
 	union {
@@ -2134,11 +2154,6 @@ struct task_struct {
 	long: 64;
 	long: 64;
 };
-
-
-/* BPF kfuncs */
-#ifndef BPF_NO_KFUNC_PROTOTYPES
-#endif
 
 #ifndef BPF_NO_PRESERVE_ACCESS_INDEX
 #pragma clang attribute pop

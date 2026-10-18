@@ -1089,6 +1089,23 @@ type TraceDiagnostics struct {
 	ExecCmdlinesUnread    uint64 `json:"execCmdlinesUnread,omitempty"`
 	ExecCmdlinesTruncated uint64 `json:"execCmdlinesTruncated,omitempty"`
 
+	// EBPFNamesMismatched counts renames, unlinks and chmods whose path, as the
+	// kprobe read it, did not match the kernel's fentry/security_path_*
+	// identity when checked by a stat after the call: a rewrite, or a
+	// directory replaced since. Not recorded and not a tamper claim, since
+	// the check cannot tell the two apart until #13623 binds the name in
+	// the kernel.
+	// EBPFNamesUnverified counts those with no kernel identity to check
+	// against (the hook is not attached on this kernel, or its stash was
+	// full); they are not recorded either (#13423).
+	EBPFNamesMismatched uint64 `json:"ebpfNamesMismatched,omitempty"`
+	EBPFNamesUnverified uint64 `json:"ebpfNamesUnverified,omitempty"`
+	// EBPFNamesCheckedLate counts the renames, unlinks and chmods that were
+	// recorded: their parent was checked against the kernel's identity by a
+	// stat after the call, which a directory swap before the event was
+	// consumed can defeat, so they are declared, not proven (#13623).
+	EBPFNamesCheckedLate uint64 `json:"ebpfNamesCheckedLate,omitempty"`
+
 	// PoolHashesDeferredToFanotify counts captured opens the eBPF hasher
 	// pool did not hash because fanotify already held the path's digest,
 	// which overwrites the pool's at merge anyway.
@@ -1686,7 +1703,12 @@ type CommandRun struct {
 	// kernel did not deliver whole at exec (#12594). poolHashesDeferred:
 	// captured opens left to fanotify's digest instead of hashed again.
 	// eBPF path only; zero on ptrace.
-	execCmdlinesUnread    uint64
+	execCmdlinesUnread uint64
+	// ebpfNamesMismatched / ebpfNamesUnverified: file mutations whose name did
+	// not match the kernel's identity when checked, and those with no identity.
+	ebpfNamesMismatched   uint64
+	ebpfNamesUnverified   uint64
+	ebpfNamesCheckedLate  uint64
 	execCmdlinesTruncated uint64
 	poolHashesDeferred    uint64
 	eventsRejected        uint64
@@ -1821,6 +1843,10 @@ type ebpfConsumerIface interface {
 	// BPF sentinel, for seeding the userspace watched-set's rootParent so
 	// the trace is namespace-correct. 0 when unset (host-namespace path).
 	RootGlobalTgid() uint32
+	// PathIdentityHooks is the number of fentry/security_path_* hooks that
+	// attached (4 is all of them); fewer means some file mutations have no
+	// kernel identity, and are counted instead of recorded (#13423).
+	PathIdentityHooks() int
 }
 
 // Schema describes the signed bytes: MarshalJSON emits the v0.2 wire shape
@@ -3206,6 +3232,9 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.CacheReadsSkipped = r.cacheReadsSkipped
 			r.Summary.Diagnostics.ExecCmdlinesUnread = r.execCmdlinesUnread
 			r.Summary.Diagnostics.ExecCmdlinesTruncated = r.execCmdlinesTruncated
+			r.Summary.Diagnostics.EBPFNamesMismatched = r.ebpfNamesMismatched
+			r.Summary.Diagnostics.EBPFNamesUnverified = r.ebpfNamesUnverified
+			r.Summary.Diagnostics.EBPFNamesCheckedLate = r.ebpfNamesCheckedLate
 			r.Summary.Diagnostics.PoolHashesDeferredToFanotify = r.poolHashesDeferred
 			r.Summary.Diagnostics.EventsRejectedByUserspace = r.eventsRejected
 			r.Summary.Diagnostics.ExecsRejectedByUserspace = r.execsRejected

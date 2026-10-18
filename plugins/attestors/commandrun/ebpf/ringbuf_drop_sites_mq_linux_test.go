@@ -132,6 +132,119 @@ func TestRingbufDropSites_EveryEmissionOnAFullRingIsCounted(t *testing.T) {
 	}
 }
 
+// TestStashSaturation_EveryUnstashedCallIsCounted fills the entry-to-exit
+// stashes from userspace, as 1,024 concurrent pending calls would, and then
+// drives each call whose kprobe stashes. A call the stash cannot hold is lost
+// at its kretprobe, so its kprobe must count it in ringbuf_drops[0]; before
+// the review of #13510 the insertion's result was ignored and these calls
+// vanished with the counter unmoved.
+func TestStashSaturation_EveryUnstashedCallIsCounted(t *testing.T) {
+	if os.Getenv(dropSiteHelperEnv) != "" {
+		t.Skip("helper process")
+	}
+	hasCaps, capEff := bpfLoadCapabilities()
+	if !hasCaps {
+		skipOrFailUnprivileged(t, "runner lacks CAP_SYS_ADMIN and CAP_BPF+CAP_PERFMON ("+capEff+")")
+	}
+	c, err := Open()
+	if err != nil {
+		fail, reason := embeddedLoadVerdict(err, hasCaps)
+		if fail {
+			t.Fatalf("cannot load the BPF object with capabilities present (%s): %v", capEff, err)
+		}
+		skipOrFailUnprivileged(t, reason)
+	}
+	defer c.Close()
+	if err := c.BootstrapRoot(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.EnableFilter(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"fileop_stash", "openat_stash_map"} {
+		m, ok := c.coll.Maps[name]
+		if !ok {
+			t.Fatalf("map %s missing from the object", name)
+		}
+		val := make([]byte, m.ValueSize())
+		for i := uint32(0); i < m.MaxEntries(); i++ {
+			key := uint64(1)<<63 | uint64(i) // no task's pid_tgid
+			if err := m.Put(key, val); err != nil {
+				t.Fatalf("fill %s: %v", name, err)
+			}
+		}
+	}
+	h := startDropSiteHelper(t)
+	const calls = 50
+	for _, op := range []string{"unlinkat", "renameat2", "fchmodat", "openat"} {
+		before := drops(t, c)
+		h.run(t, op, calls)
+		if got := drops(t, c) - before; got < calls {
+			t.Errorf("%d %s calls with a full stash moved ringbuf_drops[0] by %d, want >= %d", calls, op, got, calls)
+		}
+	}
+}
+
+// TestPathIdentityIsNeverLeftWithoutAMutation drives fentry/security_path_chmod
+// through fchmod(2), which no mutation kprobe stashes. Before the review of
+// #13510 each such call left an identity in pathop_ident_stash that nothing
+// consumed; 1,024 tasks doing it filled the map, and every later mutation's
+// identity insert failed, so it was dropped as unverified. Then a real
+// mutation must still leave nothing behind once it has returned.
+func TestPathIdentityIsNeverLeftWithoutAMutation(t *testing.T) {
+	if os.Getenv(dropSiteHelperEnv) != "" {
+		t.Skip("helper process")
+	}
+	hasCaps, capEff := bpfLoadCapabilities()
+	if !hasCaps {
+		skipOrFailUnprivileged(t, "runner lacks CAP_SYS_ADMIN and CAP_BPF+CAP_PERFMON ("+capEff+")")
+	}
+	c, err := Open()
+	if err != nil {
+		fail, reason := embeddedLoadVerdict(err, hasCaps)
+		if fail {
+			t.Fatalf("cannot load the BPF object with capabilities present (%s): %v", capEff, err)
+		}
+		skipOrFailUnprivileged(t, reason)
+	}
+	defer c.Close()
+	if c.PathIdentityHooks() == 0 {
+		t.Skip("no fentry/security_path_* hook attached on this kernel")
+	}
+	if err := c.BootstrapRoot(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.EnableFilter(); err != nil {
+		t.Fatal(err)
+	}
+	m, ok := c.coll.Maps["pathop_ident_stash"]
+	if !ok {
+		t.Fatal("pathop_ident_stash missing from the object")
+	}
+	left := func() int {
+		n := 0
+		var k uint64
+		val := make([]byte, m.ValueSize())
+		it := m.Iterate()
+		for it.Next(&k, &val) {
+			n++
+		}
+		if err := it.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	h := startDropSiteHelper(t)
+	h.run(t, "fchmod", 200)
+	if n := left(); n != 0 {
+		t.Errorf("%d identities left in pathop_ident_stash by fchmod calls no mutation stashed", n)
+	}
+	h.run(t, "fchmodat", 50) // a stashed mutation (ENOENT: no identity at all)
+	if n := left(); n != 0 {
+		t.Errorf("%d identities left in pathop_ident_stash after mutations returned", n)
+	}
+}
+
 func drops(t *testing.T, c *Consumer) uint64 {
 	t.Helper()
 	d, _, err := c.RingbufDrops()
@@ -199,6 +312,11 @@ func TestDropSiteHelperProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	dns := &unix.SockaddrInet4{Port: 53, Addr: [4]byte{127, 0, 0, 1}}
+	own, err := os.CreateTemp("", "cilock-drop-site-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Remove(own.Name()) }()
 	const missing = "/nonexistent-cilock-drop-site"
 	ops := map[string]func(){
 		"ready":     func() {},
@@ -213,6 +331,9 @@ func TestDropSiteHelperProcess(t *testing.T) {
 		"bind":      func() { _, _, _ = unix.RawSyscall(unix.SYS_BIND, ^uintptr(0), 0, 0) },
 		"connect":   func() { _, _, _ = unix.RawSyscall(unix.SYS_CONNECT, ^uintptr(0), 0, 0) },
 		"dns":       func() { _ = unix.Sendto(udp, []byte{0}, 0, dns) },
+		// fchmod reaches fentry/security_path_chmod with no mutation kprobe
+		// stashed for it.
+		"fchmod": func() { _ = unix.Fchmod(int(own.Fd()), 0o600) },
 	}
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
