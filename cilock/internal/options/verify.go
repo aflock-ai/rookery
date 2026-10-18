@@ -17,6 +17,7 @@ package options
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -288,9 +289,16 @@ func (vo *VerifyOptions) ResolvePlatformDefaults(cmd *cobra.Command) error { //n
 	// always wins; embedded trust (release binaries) is applied additively in
 	// the cli layer exactly as it is for CA roots. Fetch failures are
 	// best-effort like the rest of discovery: the explicit-flag and
-	// embedded-trust paths still apply.
+	// embedded-trust paths still apply. A chain that does not anchor in those
+	// adopted CA roots is a refusal, not a fetch failure (#12617): the chain is
+	// re-fetched every time, so the pinned roots are what vouch for it.
 	if len(vo.PolicyCARootsPEM) > 0 && len(vo.PolicyTimestampServers) == 0 {
-		if chain, err := platformconfig.FetchTSACertChain(vo.PlatformURL, disc); err == nil {
+		chain, err := platformconfig.FetchTSACertChain(vo.PlatformURL, disc, vo.PolicyCARootsPEM)
+		switch {
+		case errors.Is(err, platformconfig.ErrTSAChainNotAnchored):
+			return fmt.Errorf("platform %s: %w; refusing to trust its timestamps. "+
+				"Pass --policy-timestamp-servers to supply the TSA chain out-of-band", vo.PlatformURL, err)
+		case err == nil:
 			vo.PolicyTSAChainPEM = chain
 		}
 	}

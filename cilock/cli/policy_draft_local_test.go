@@ -27,6 +27,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -38,6 +39,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
+	"github.com/aflock-ai/rookery/cilock/internal/config"
 )
 
 // draftHydrateCert is one generated certificate: its PEM, parsed form, and the
@@ -120,7 +122,10 @@ func newDraftHydratePlatform(t *testing.T, configure func(p *draftHydratePlatfor
 	p := &draftHydratePlatform{}
 	p.fulcioRoot = draftHydrateIssue(t, "Draft Hydrate Platform Root CA", nil)
 	p.fulcioInter = draftHydrateIssue(t, "Draft Hydrate Platform Fulcio CA", &p.fulcioRoot)
-	p.tsaRoot = draftHydrateIssue(t, "Draft Hydrate TSA Root", nil)
+	// Production shape: the platform derives its TSA under the same Root CA
+	// as its Fulcio CA, and a TSA chain that does not anchor there is refused
+	// (#12617).
+	p.tsaRoot = p.fulcioRoot
 	p.tsaInter = draftHydrateIssue(t, "Draft Hydrate TSA Intermediate", &p.tsaRoot)
 	if configure != nil {
 		configure(p)
@@ -316,6 +321,31 @@ func TestDraftHydrateLocal_RefusesACrossOriginTSAChain(t *testing.T) {
 	}
 	if other.chainHits.Load() != 0 {
 		t.Errorf("the foreign origin was contacted %d times", other.chainHits.Load())
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Errorf("output written despite the refusal (stat err = %v)", statErr)
+	}
+}
+
+// TestDraftHydrateLocal_RefusesATSAChainOutsideTheTrustBundle: the platform
+// host serves a TSA chain under a root its (pin-checked) trust bundle does not
+// hold. Writing that root into timestampauthorities would let whoever controls
+// the host backdate timestamps (#12617).
+func TestDraftHydrateLocal_RefusesATSAChainOutsideTheTrustBundle(t *testing.T) {
+	draftHydrateIsolateHome(t)
+	p := newDraftHydratePlatform(t, func(p *draftHydratePlatform) {
+		p.tsaRoot = draftHydrateIssue(t, "Attacker TSA Root", nil)
+		p.tsaInter = draftHydrateIssue(t, "Attacker TSA Intermediate", &p.tsaRoot)
+	})
+	dir, src := draftHydrateWriteSource(t, draftHydrateSentinelSource)
+	out := filepath.Join(dir, "hydrated.json")
+
+	stdout, err := runCmd(t, PolicyDraftCmd(), "-f", src, "-o", out, "--platform-url", p.URL, "--hydrate-local")
+	if err == nil {
+		t.Fatalf("a TSA chain outside the trust bundle was accepted:\n%s", stdout)
+	}
+	if !errors.Is(err, config.ErrTSAChainNotAnchored) {
+		t.Errorf("error should be ErrTSAChainNotAnchored, got: %v", err)
 	}
 	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
 		t.Errorf("output written despite the refusal (stat err = %v)", statErr)

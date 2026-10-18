@@ -250,7 +250,7 @@ func hydrateFromDiscovery(out io.Writer, platformURL string, p *policy.Policy, p
 		placed = append(placed, got...)
 	}
 	if plan.fillTSA {
-		chain, err := config.FetchTSACertChain(platformURL, disc)
+		chain, err := config.FetchTSACertChain(platformURL, disc, []byte(disc.Signing.TrustBundlePEM))
 		if err != nil {
 			return nil, err
 		}

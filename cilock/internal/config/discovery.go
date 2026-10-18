@@ -102,10 +102,12 @@ func Discover(platformURL string) (*Discovery, error) {
 //     discovery fetch itself — timestamp roots sourced over cleartext could be
 //     substituted by an on-path attacker (see issue #5997).
 //
-// Callers must additionally gate ADOPTION of the returned chain on the same
-// trust decision that governs the discovery CA bundle (the GHSA #5988 TOFU
-// pin) — fetching is transport-safe here, but trusting is the caller's call.
-func FetchTSACertChain(platformURL string, disc *Discovery) ([]byte, error) {
+// A third guard binds the chain to trust the caller already holds: anchorsPEM
+// is the pinned CA bundle, and a chain with any certificate that does not
+// verify to one of its self-signed roots is refused with ErrTSAChainNotAnchored
+// (#12617). The chain itself is never pinned; it is re-fetched on every call,
+// so it must earn its trust from the pin each time.
+func FetchTSACertChain(platformURL string, disc *Discovery, anchorsPEM []byte) ([]byte, error) {
 	if disc == nil || disc.Signing == nil || disc.Signing.TSACertChainURL == "" {
 		return nil, nil
 	}
@@ -135,6 +137,9 @@ func FetchTSACertChain(platformURL string, disc *Discovery) ([]byte, error) {
 	}
 	if !strings.Contains(string(pemBytes), "BEGIN CERTIFICATE") {
 		return nil, fmt.Errorf("tsa cert chain endpoint %q returned no PEM certificates", chainURL)
+	}
+	if err := requireTSAChainAnchored(pemBytes, anchorsPEM); err != nil {
+		return nil, err
 	}
 	return pemBytes, nil
 }

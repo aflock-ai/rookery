@@ -50,22 +50,31 @@ type gitVerifyPlatform struct {
 	fulcioRoot *x509.Certificate
 	tsaKey     *ecdsa.PrivateKey
 	tsaLeaf    *x509.Certificate
+	tsaChain   []byte
 	hits       atomic.Int32
+}
+
+// useTSARoot issues a fresh TSA leaf under root and serves leaf+root as the
+// platform's TSA chain.
+func (p *gitVerifyPlatform) useTSARoot(t *testing.T, root *x509.Certificate, rootKey *ecdsa.PrivateKey) {
+	t.Helper()
+	p.tsaKey, p.tsaLeaf = mintGitTestLeaf(t, root, rootKey, func(c *x509.Certificate) {
+		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping}
+	})
+	p.tsaChain = append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.tsaLeaf.Raw}),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})...)
 }
 
 func newGitVerifyPlatform(t *testing.T) *gitVerifyPlatform {
 	t.Helper()
 	p := &gitVerifyPlatform{}
-	p.fulcioKey, p.fulcioRoot = mintGitTestCA(t, "test fulcio root")
-	tsaRootKey, tsaRoot := mintGitTestCA(t, "test tsa root")
-	p.tsaKey, p.tsaLeaf = mintGitTestLeaf(t, tsaRoot, tsaRootKey, func(c *x509.Certificate) {
-		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping}
-	})
+	p.fulcioKey, p.fulcioRoot = mintGitTestCA(t, "test platform root")
+	// Production shape: the TSA is issued under the same Root CA as the
+	// Fulcio trust bundle; a chain that does not anchor there is refused (#12617).
+	p.useTSARoot(t, p.fulcioRoot, p.fulcioKey)
 	p.bundlePEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.fulcioRoot.Raw}))
 	sum := sha256.Sum256([]byte(p.bundlePEM))
 	p.pin = hex.EncodeToString(sum[:])
-	tsaChain := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.tsaLeaf.Raw}),
-		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tsaRoot.Raw})...)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.hits.Add(1)
@@ -76,7 +85,7 @@ func newGitVerifyPlatform(t *testing.T) *gitVerifyPlatform {
 				TSACertChainURL: p.url + "/tsa-chain",
 			}})
 		case "/tsa-chain":
-			_, _ = w.Write(tsaChain)
+			_, _ = w.Write(p.tsaChain)
 		default:
 			http.NotFound(w, r)
 		}
@@ -200,6 +209,22 @@ func TestGitVerify_HumanSessionUnchanged(t *testing.T) {
 	human, err := auth.LookupAny(p.url)
 	require.NoError(t, err)
 	assert.Equal(t, p.pin, human.TrustBundleSPKI)
+}
+
+// #12617: the trust bundle is pinned, the TSA chain is re-fetched on every
+// verify. A host that swaps in its own TSA root after the pin must not get its
+// timestamps trusted.
+func TestGitVerify_TSAChainOutsidePinnedBundleRefused(t *testing.T) {
+	p := newGitVerifyPlatform(t)
+	gitVerifyEnv(t, p.url)
+	saveHumanSession(t, p.url, p.pin, time.Now().Add(time.Hour))
+	attackerKey, attackerRoot := mintGitTestCA(t, "test platform root") // same name, different key
+	p.useTSARoot(t, attackerRoot, attackerKey)
+
+	out, err := verifyGitSignature(t, p.sign(t, gitVerifyContent), gitVerifyContent)
+	require.Error(t, err, out)
+	assert.NotContains(t, out, "[GNUPG:] GOODSIG")
+	assert.Contains(t, out+err.Error(), "not anchored in the pinned trust bundle")
 }
 
 // B6: an enrolled agent with no human session verifies its own commit, and

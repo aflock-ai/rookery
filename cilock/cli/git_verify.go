@@ -263,7 +263,7 @@ func loadPinnedGitVerificationTrust(platformURL string) (*x509.CertPool, []*x509
 	for _, cert := range fulcioCerts {
 		fulcioRoots.AddCert(cert)
 	}
-	tsaPEM, err := platformconfig.FetchTSACertChain(platformURL, discovery)
+	tsaPEM, err := platformconfig.FetchTSACertChain(platformURL, discovery, []byte(discovery.Signing.TrustBundlePEM))
 	if err != nil {
 		return nil, nil, fmt.Errorf("fetch platform TSA trust: %w", err)
 	}
