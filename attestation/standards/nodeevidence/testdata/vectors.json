@@ -11,7 +11,7 @@
       {"name": "session-key", "digest": {"sha256": "2222222222222222222222222222222222222222222222222222222222222222"}},
       {"name": "node-key", "digest": {"sha256": "c7c951cc0785d15f8e1209cf29e596c5021630a020f601d33a44c8a545f8bc25"}}
      ],
-     "predicateType": "https://aflock.ai/attestations/launch-boundary/v1",
+     "predicateType": "https://aflock.ai/attestations/launch-boundary/v2",
      "predicate": {
       "launch": {"id": "0e9d6b1c-4a0f-4c2e-9a51-6f1d2c3b4a50", "started_at": "2026-10-20T11:00:00Z", "ended_at": null, "uid_exclusive": true},
       "host": {"kernel": "6.8.0-1015-aws", "systemd": "255.4-1ubuntu8", "polkit": "124-2ubuntu1"},
@@ -31,9 +31,10 @@
       "agent": {
        "uid": 1500,
        "argv_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
-       "exe": {"sha256": "6666666666666666666666666666666666666666666666666666666666666666", "source": "shim-fexecve"},
-       "cilock_exe": {"sha256": "7777777777777777777777777777777777777777777777777777777777777777", "source": "shim-fexecve"},
-       "env_names_sha256": "8888888888888888888888888888888888888888888888888888888888888888"
+       "exe": {"sha256": "6666666666666666666666666666666666666666666666666666666666666666", "source": "shim-measured"},
+       "cilock_exe": {"sha256": "7777777777777777777777777777777777777777777777777777777777777777", "source": "shim-measured"},
+       "env_names_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+       "interpreters": []
       },
       "session": {"key_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "cgroup": "/system.slice/cilock-agent@agent1.service", "main_pid": 4242},
       "readback": [
@@ -110,6 +111,8 @@
   {"name": "b4-dropin-widens-the-sandbox", "set": {"/inputs/receipt/statement/predicate/profile": {"kind": "systemd-unit", "unit": "cilock-agent@agent1.service", "template_sha256": "3333333333333333333333333333333333333333333333333333333333333333", "dropins": [{"path": "/etc/systemd/system/cilock-agent@agent1.service.d/10-agent.conf", "sha256": "4444444444444444444444444444444444444444444444444444444444444444", "directives": [{"section": "Service", "key": "User", "value": "agent1"}, {"section": "Service", "key": "BindPaths", "value": "/srv/agent1/ws:/workspace"}, {"section": "Service", "key": "PrivateNetwork", "value": "no"}]}], "boundary_sha256": "827d3e7e0100beea0e96edbf0b641cc75b5d595b979050e81105eb640a51159a"}}, "credited": false, "must_fail": ["B4"], "schema_valid": true},
   {"name": "b5-cap-eff-unavailable", "set": {"/inputs/receipt/statement/predicate/readback/2/status": "unavailable"}, "credited": false, "must_fail": ["B5"], "schema_valid": true},
   {"name": "b6-agent-exe-unmeasured", "set": {"/inputs/receipt/statement/predicate/agent/exe/sha256": ""}, "credited": false, "must_fail": ["B6"], "schema_valid": false},
+  {"name": "b6-interpreter-path-not-absolute", "set": {"/inputs/receipt/statement/predicate/agent/interpreters": [{"path": "usr/bin/env", "sha256": "9999999999999999999999999999999999999999999999999999999999999999", "source": "shim-measured"}]}, "credited": false, "must_fail": ["B6"], "schema_valid": false},
+  {"name": "b6-interpreter-digest-malformed", "set": {"/inputs/receipt/statement/predicate/agent/interpreters": [{"path": "/usr/bin/env", "sha256": "ABC", "source": "shim-measured"}]}, "credited": false, "must_fail": ["B6"], "schema_valid": false},
   {"name": "b7-collection-signed-by-another-key", "set": {"/inputs/collection/leaf_spki_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}, "credited": false, "must_fail": ["B7"], "schema_valid": true},
   {"name": "b7-collection-timestamped-after-leaf-expiry", "set": {"/inputs/collection/leaf_not_after": "2026-10-20T11:15:00Z"}, "credited": false, "must_fail": ["B7"], "schema_valid": true},
   {"name": "b7-collection-timestamped-before-leaf-validity", "set": {"/inputs/collection/leaf_not_before": "2026-10-20T11:45:00Z"}, "credited": false, "must_fail": ["B7"], "schema_valid": true},

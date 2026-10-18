@@ -14,15 +14,48 @@
 
 package nodeevidence
 
-// HTTP paths on judge-api. Bodies are JSON. No request carries a tenant: the
-// tenant comes from the EK allowlist row (begin) or the registered node key.
-// Binary fields are standard base64 with padding.
-const (
-	PathAttestBegin    = "/api/node/attest/begin"
-	PathAttestActivate = "/api/node/attest/activate"
-	PathRegistration   = "/api/node/registration" // GET ?key_sha256=<hex>; answers the DSSE envelope
-	PathBoundary       = "/api/node/boundary"     // POST the receipt's DSSE envelope
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
 )
+
+// HTTP paths on judge-api. Bodies are JSON and none carries a tenant: the
+// tenant always comes from the EK allowlist row (begin), the attempt begin
+// created (activate), or the registration found by the signer's node key
+// (boundary). Begin, activate and boundary accept an optional ?tenant_id=
+// (QueryTenantID). It narrows the lookup and is never authority: it must
+// equal the tenant the server found, and a mismatch is answered exactly like
+// a miss (404 ErrNotFound), so it cannot probe which tenant owns a key.
+// Leaving it out changes nothing. CheckTenantScope is the rule. Binary fields
+// are standard base64 with padding.
+const (
+	PathAttestBegin    = "/api/node/attest/begin"    // POST; optional ?tenant_id=
+	PathAttestActivate = "/api/node/attest/activate" // POST; optional ?tenant_id=
+	PathRegistration   = "/api/node/registration"    // GET ?key_sha256=<hex>; answers the DSSE envelope
+	PathBoundary       = "/api/node/boundary"        // POST the receipt's DSSE envelope; optional ?tenant_id=
+
+	QueryTenantID = "tenant_id"
+)
+
+// ErrTenantScope is CheckTenantScope's refusal. Handlers answer it with the
+// same 404 ErrorResponse{Error: ErrNotFound} bytes as a miss.
+var ErrTenantScope = errors.New("not_found")
+
+// CheckTenantScope applies an optional ?tenant_id= to the tenant the server
+// found. An absent request (empty) imposes nothing; a found tenant that is
+// empty never matches a request, and neither does any other value.
+func CheckTenantScope(requested, found string) error {
+	if requested == "" {
+		return nil
+	}
+	if found == "" || requested != found {
+		return ErrTenantScope
+	}
+	return nil
+}
 
 // AttestBeginRequest. EKPublicDER is the EK's DER SubjectPublicKeyInfo.
 // AKPublic and KeyPublic are TPMT_PUBLIC as the TPM marshals it, with no
@@ -112,14 +145,55 @@ type Refusal struct {
 
 // Hello is the shim's one message. SessionPubDER is the session key's DER
 // SubjectPublicKeyInfo; the exe digests are SHA-256 of the bytes the shim
-// fexecve(2)s, and EnvNamesSHA256 is EnvNamesDigest.
+// read from a safefs fd before it execs the real path, and EnvNamesSHA256 is
+// EnvNamesDigest.
 type Hello struct {
 	Type             string `json:"type"`
 	AgentExeSHA256   string `json:"agent_exe_sha256"`
 	CilockExeSHA256  string `json:"cilock_exe_sha256"`
 	EnvNamesSHA256   string `json:"env_names_sha256"`
 	SessionPubDERB64 string `json:"session_pub_der_b64"`
+	// Interpreters is the agent's #! chain, outermost first. It is always
+	// sent: a native agent sends [], and MarshalJSON writes [] for nil.
+	Interpreters []InterpreterDigest `json:"interpreters"`
 }
+
+// InterpreterDigest is one #! interpreter the shim measured: the absolute
+// path the kernel resolved and the SHA-256 of the bytes it executed.
+type InterpreterDigest struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+// MarshalJSON writes a nil Interpreters as [], so the member is never null.
+func (h Hello) MarshalJSON() ([]byte, error) {
+	type wireHello Hello
+	if h.Interpreters == nil {
+		h.Interpreters = []InterpreterDigest{}
+	}
+	return json.Marshal(wireHello(h))
+}
+
+// CheckInterpreters refuses a chain the node must not accept from a Hello:
+// absent (nil, which is how a missing or null member decodes), a path that
+// is not absolute, or a digest that is not lower-case hex SHA-256. An empty,
+// non-nil chain is a native agent.
+func CheckInterpreters(chain []InterpreterDigest) error {
+	if chain == nil {
+		return errors.New("interpreters absent")
+	}
+	for i, d := range chain {
+		if !strings.HasPrefix(d.Path, "/") {
+			return fmt.Errorf("interpreter %d: path %q is not absolute", i, d.Path)
+		}
+		if !hexDigest.MatchString(d.SHA256) {
+			return fmt.Errorf("interpreter %d: digest %q is not lower-case hex sha256", i, d.SHA256)
+		}
+	}
+	return nil
+}
+
+var hexDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Verdict is the node's answer to Hello: Type MsgGo, or MsgRefuse with Code.
 type Verdict struct {

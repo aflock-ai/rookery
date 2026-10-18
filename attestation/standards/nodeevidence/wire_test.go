@@ -18,6 +18,8 @@ package nodeevidence
 
 import (
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -43,8 +45,11 @@ func TestWireShapes(t *testing.T) {
 			`{"type":"launch.result","launch_id":"l","receipt_gitoid":"g"}`},
 		{LaunchResult{Type: MsgLaunchResult, LaunchID: "l", Refusal: &Refusal{Code: "uid-shared"}},
 			`{"type":"launch.result","launch_id":"l","refusal":{"code":"uid-shared"}}`},
-		{Hello{MsgHello, "a", "c", "e", "k"},
-			`{"type":"hello","agent_exe_sha256":"a","cilock_exe_sha256":"c","env_names_sha256":"e","session_pub_der_b64":"k"}`},
+		{Hello{MsgHello, "a", "c", "e", "k", nil},
+			`{"type":"hello","agent_exe_sha256":"a","cilock_exe_sha256":"c","env_names_sha256":"e","session_pub_der_b64":"k","interpreters":[]}`},
+		{Hello{MsgHello, "a", "c", "e", "k", []InterpreterDigest{{"/usr/bin/env", "9"}, {"/usr/local/bin/node", "b"}}},
+			`{"type":"hello","agent_exe_sha256":"a","cilock_exe_sha256":"c","env_names_sha256":"e","session_pub_der_b64":"k",` +
+				`"interpreters":[{"path":"/usr/bin/env","sha256":"9"},{"path":"/usr/local/bin/node","sha256":"b"}]}`},
 		{Verdict{Type: MsgGo}, `{"type":"go"}`},
 		{Verdict{Type: MsgRefuse, Code: "late"}, `{"type":"refuse","code":"late"}`},
 	}
@@ -55,6 +60,60 @@ func TestWireShapes(t *testing.T) {
 		}
 		if string(got) != c.want {
 			t.Errorf("%T:\n got %s\nwant %s", c.v, got, c.want)
+		}
+	}
+}
+
+// TestCheckInterpreters: what the node accepts from a Hello's chain. A
+// missing or null member decodes to nil and is refused; [] is a native agent.
+func TestCheckInterpreters(t *testing.T) {
+	d := func(c byte) string { return strings.Repeat(string(c), 64) }
+	for _, c := range []struct {
+		name  string
+		hello string
+		ok    bool
+	}{
+		{"native", `{"interpreters":[]}`, true},
+		{"env node chain", `{"interpreters":[{"path":"/usr/bin/env","sha256":"` + d('9') + `"},{"path":"/usr/local/bin/node","sha256":"` + d('b') + `"}]}`, true},
+		{"absent", `{}`, false},
+		{"null", `{"interpreters":null}`, false},
+		{"relative path", `{"interpreters":[{"path":"usr/bin/env","sha256":"` + d('9') + `"}]}`, false},
+		{"empty path", `{"interpreters":[{"path":"","sha256":"` + d('9') + `"}]}`, false},
+		{"upper-case digest", `{"interpreters":[{"path":"/usr/bin/env","sha256":"` + d('A') + `"}]}`, false},
+		{"short digest", `{"interpreters":[{"path":"/usr/bin/env","sha256":"abc"}]}`, false},
+	} {
+		var h Hello
+		if err := json.Unmarshal([]byte(c.hello), &h); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if err := CheckInterpreters(h.Interpreters); (err == nil) != c.ok {
+			t.Errorf("%s: accepted=%v, want %v (%v)", c.name, err == nil, c.ok, err)
+		}
+	}
+}
+
+// TestCheckTenantScope: ?tenant_id= narrows, never grants. A wrong tenant is
+// refused with the not-found error, so it reads exactly like a miss.
+func TestCheckTenantScope(t *testing.T) {
+	const a, b = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+	for _, c := range []struct {
+		name             string
+		requested, found string
+		ok               bool
+	}{
+		{"absent", "", a, true},
+		{"absent, no tenant found", "", "", true},
+		{"same tenant", a, a, true},
+		{"wrong tenant", b, a, false},
+		{"found tenant empty", a, "", false},
+		{"case differs", strings.ToUpper(a), a, false},
+	} {
+		err := CheckTenantScope(c.requested, c.found)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: accepted=%v, want %v", c.name, err == nil, c.ok)
+		}
+		if err != nil && (!errors.Is(err, ErrTenantScope) || err.Error() != ErrNotFound) {
+			t.Errorf("%s: refusal %q must read as %q", c.name, err, ErrNotFound)
 		}
 	}
 }

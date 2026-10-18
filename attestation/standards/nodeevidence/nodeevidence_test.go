@@ -56,8 +56,9 @@ func exampleBoundary() LaunchBoundary {
 		Launch:  Launch{ID: "0e9d6b1c-4a0f-4c2e-9a51-6f1d2c3b4a50", StartedAt: ts("2026-10-20T11:00:00Z"), UIDExclusive: true},
 		Host:    Host{"6.8.0-1015-aws", "255.4-1ubuntu8", "124-2ubuntu1"},
 		Profile: p,
-		Agent: Agent{UID: 1500, ArgvSHA256: hex64("5"), Exe: Measured{hex64("6"), "shim-fexecve"},
-			CilockExe: Measured{hex64("7"), "shim-fexecve"}, EnvNamesSHA256: hex64("8")},
+		Agent: Agent{UID: 1500, ArgvSHA256: hex64("5"), Exe: Measured{hex64("6"), "shim-measured"},
+			CilockExe: Measured{hex64("7"), "shim-measured"}, EnvNamesSHA256: hex64("8"),
+			Interpreters: []Interpreter{}},
 		Session: Session{KeySHA256: hex64("2"), Cgroup: "/system.slice/cilock-agent@agent1.service", MainPID: 4242},
 		Readback: []Fact{obs(FactNoNewPrivs, "1"), obs(FactCapBnd, "0"), obs(FactCapEff, "0"), obs(FactCapAmb, "0"),
 			obs(FactUID, "1500"), {FactNetnsDistinct, "true", StatusObserved, "node:/proc/ns/net"}},
@@ -148,6 +149,14 @@ func TestSchemas(t *testing.T) {
 		{"aal1 approver", reg, exampleRegistration(), set("ek.approved_by.aal", "aal1"), false},
 		{"agent uid 0", bnd, exampleBoundary(), set("agent.uid", 0), false},
 		{"agent exe unmeasured", bnd, exampleBoundary(), set("agent.exe.sha256", ""), false},
+		{"env node interpreter chain", bnd, exampleBoundary(), set("agent.interpreters", envNodeChain()), true},
+		{"retired fexecve source", bnd, exampleBoundary(), set("agent.exe.source", "shim-fexecve"), false},
+		{"retired node-proc-exe source", bnd, exampleBoundary(), set("agent.exe.source", "node-proc-exe"), false},
+		{"interpreters absent", bnd, exampleBoundary(), set("agent.interpreters", nil), false},
+		{"interpreters null", bnd, exampleBoundary(), func(m map[string]any) { m["agent"].(map[string]any)["interpreters"] = nil }, false},
+		{"interpreter path not absolute", bnd, exampleBoundary(), set("agent.interpreters", interp("usr/bin/env", hex64("9"))), false},
+		{"interpreter digest upper-case", bnd, exampleBoundary(), set("agent.interpreters", interp("/usr/bin/env", strings.ToUpper(hex64("a")))), false},
+		{"interpreter digest short", bnd, exampleBoundary(), set("agent.interpreters", interp("/usr/bin/env", "abc")), false},
 		{"unit outside the template", bnd, exampleBoundary(), set("profile.unit", "sshd.service"), false},
 		{"unit path traversal", bnd, exampleBoundary(), set("profile.unit", "cilock-agent@../x.service"), false},
 		{"unknown fact status", bnd, exampleBoundary(), func(m map[string]any) {
@@ -168,4 +177,16 @@ func TestSchemas(t *testing.T) {
 			}
 		})
 	}
+}
+
+// envNodeChain is `#!/usr/bin/env node` resolved: env first, then node.
+func envNodeChain() []any {
+	return []any{
+		map[string]any{"path": "/usr/bin/env", "sha256": hex64("9"), "source": "shim-measured"},
+		map[string]any{"path": "/usr/local/bin/node", "sha256": hex64("b"), "source": "shim-measured"},
+	}
+}
+
+func interp(path, digest string) []any {
+	return []any{map[string]any{"path": path, "sha256": digest, "source": "shim-measured"}}
 }

@@ -25,7 +25,7 @@ import "time"
 // receipt is signed by the node's TPM-resident key.
 const (
 	RegistrationPredicateType = "https://pushgate.dev/attestations/node-registration/v1"
-	BoundaryPredicateType     = "https://aflock.ai/attestations/launch-boundary/v1"
+	BoundaryPredicateType     = "https://aflock.ai/attestations/launch-boundary/v2"
 )
 
 // Statement subject names. Each subject's digest is {"sha256": SPKIDigest}.
@@ -107,7 +107,7 @@ type Validity struct {
 	NotAfter  time.Time `json:"not_after"`
 }
 
-// LaunchBoundary is launch-boundary/v1, subjects SubjectSessionKey and
+// LaunchBoundary is launch-boundary/v2, subjects SubjectSessionKey and
 // SubjectNodeKey.
 type LaunchBoundary struct {
 	Launch   Launch       `json:"launch"`
@@ -168,12 +168,30 @@ type Agent struct {
 	Exe            Measured `json:"exe"`
 	CilockExe      Measured `json:"cilock_exe"`
 	EnvNamesSHA256 string   `json:"env_names_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	// Interpreters is the #! chain the kernel resolved for Exe, outermost
+	// first (for `#!/usr/bin/env node`: env, then node). A native binary
+	// has none, and the member is then [] rather than absent (v2).
+	Interpreters []Interpreter `json:"interpreters"`
 }
 
-// Measured is an executable's digest and who took it.
+// SourceShimMeasured is the one measurement source in v2.
+const SourceShimMeasured = "shim-measured"
+
+// Interpreter is one #! interpreter: its absolute path, as the kernel
+// resolved it, and the digest of the bytes executed, measured like Exe.
+type Interpreter struct {
+	Path   string `json:"path" jsonschema:"pattern=^/"`
+	SHA256 string `json:"sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	Source string `json:"source" jsonschema:"enum=shim-measured"`
+}
+
+// Measured is an executable's digest and who took it. The only source is
+// SourceShimMeasured: the shim's digest, before exec, of the bytes it read
+// from a safefs fd. It then execs the real path, so the agent keeps its own
+// execPath and sibling requires.
 type Measured struct {
 	SHA256 string `json:"sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
-	Source string `json:"source" jsonschema:"enum=shim-fexecve,enum=node-proc-exe"`
+	Source string `json:"source" jsonschema:"enum=shim-measured"`
 }
 
 type Session struct {
