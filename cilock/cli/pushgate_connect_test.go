@@ -46,6 +46,7 @@ type fakeGate struct {
 	delivery  bool
 	repoID    string
 	pushOwner string
+	tenantID  string
 }
 
 func newFakeGate(t *testing.T) *fakeGate {
@@ -65,6 +66,7 @@ func newFakeGate(t *testing.T) *fakeGate {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"credential": g.secret, "credential_id": "cred-1", "connection_id": "github.com/acme/api",
 			"repository_id": g.repoID, "push_url": g.srv.URL + "/gh/" + g.pushOwner + "/api.git", "delivery": g.delivery,
+			"tenant_id": g.tenantID,
 		})
 	}))
 	t.Cleanup(g.srv.Close)

@@ -827,7 +827,14 @@ func preRunGates(cmd *cobra.Command, o *options.RunOptions) error {
 	// the repository's product and HARD FAIL before the build runs if it maps
 	// to zero or multiple products (so no unlinkable evidence is produced).
 	// Not-authenticated / opt-out / endpoint-unavailable proceed.
-	return o.EnforcePlatformBinding(cmd)
+	if err := o.EnforcePlatformBinding(cmd); err != nil {
+		return err
+	}
+	// Advisory, never a refusal: evidence signed into one tenant is invisible
+	// to a gate in another, so say so before the build rather than after the
+	// push is refused (#11995).
+	warnPushTenantMismatch(cmd.Context(), cmd.ErrOrStderr(), o.ResolvedAgentTenantID())
+	return nil
 }
 
 func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFlags map[string]bool, signerProviders map[string]struct{}, signers ...cryptoutil.Signer) error { //nolint:gocognit,gocyclo,funlen

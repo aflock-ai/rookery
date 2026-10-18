@@ -49,6 +49,10 @@ type PushgateCredential struct {
 	RepositoryID string `json:"repository_id,omitempty"`
 	ConnectionID string `json:"connection_id,omitempty"`
 	CredentialID string `json:"credential_id,omitempty"`
+	// TenantID is the platform tenant that owns the connection, so the one whose
+	// gate checks this repository's pushes. Not secret. Empty for a credential
+	// redeemed before Pushgate returned it (#11995).
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
 type pushgateCredentialFileStore struct {

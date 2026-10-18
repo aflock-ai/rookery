@@ -26,6 +26,10 @@ import (
 // the summary reporting the principal of the initial, unused token.
 type agentPrincipal struct {
 	spiffeID string
+	// tenantID is the tenant segment of spiffeID: the tenant whose evidence
+	// store this run uploads into. The exchange already refused an answer
+	// naming any tenant but the credential's, so it is the credential's.
+	tenantID string
 	// uploadToken is the Archivista bearer the exchange handed back; "" when
 	// the platform minted none. The refresher rewrites it, and every upload
 	// reads it through archivistaTokenSource rather than a copy taken at
@@ -144,7 +148,7 @@ func applyAgentKeylessFulcioToken(cmd *cobra.Command, platformURL, fulcioURL str
 	if err := cmd.Flags().Set("signer-fulcio-token", id.Token); err != nil {
 		return nil, nil, fmt.Errorf("installing the agent signing token: %w", err)
 	}
-	principal := &agentPrincipal{spiffeID: id.SPIFFEID, uploadToken: id.UploadToken}
+	principal := &agentPrincipal{spiffeID: id.SPIFFEID, tenantID: cred.TenantID, uploadToken: id.UploadToken}
 	log.Infof("agent credential exchange (initial) at %s: upload token [%s]",
 		time.Now().UTC().Format(time.RFC3339), archivista.TokenSummary(id.UploadToken))
 

@@ -105,6 +105,7 @@ func runPushgateConnect(ctx context.Context, rawLink, platformURL string, out io
 	if err := auth.SavePushgateCredential(auth.PushgateCredential{
 		Key: key, Username: pushgateUsername, Password: r.Credential,
 		RepositoryID: r.RepositoryID, ConnectionID: r.ConnectionID, CredentialID: r.CredentialID,
+		TenantID: r.TenantID,
 	}); err != nil {
 		return fmt.Errorf("could not store the push credential: %w; the setup link is spent, so ask for a fresh one", err)
 	}

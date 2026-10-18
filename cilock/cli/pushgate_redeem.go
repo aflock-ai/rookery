@@ -108,12 +108,15 @@ type pushgateRedemption struct {
 	RepositoryID string `json:"repository_id"`
 	PushURL      string `json:"push_url"`
 	Delivery     bool   `json:"delivery"`
+	// TenantID is the tenant that owns the connection (#11995). Absent from a
+	// Pushgate that predates it.
+	TenantID string `json:"tenant_id"`
 }
 
 // String keeps the credential out of any accidental %v.
 func (r pushgateRedemption) String() string {
-	return fmt.Sprintf("redemption{credential_id=%s connection_id=%s repository_id=%s push_url=%s delivery=%t}",
-		r.CredentialID, r.ConnectionID, r.RepositoryID, r.PushURL, r.Delivery)
+	return fmt.Sprintf("redemption{credential_id=%s connection_id=%s repository_id=%s push_url=%s delivery=%t tenant_id=%s}",
+		r.CredentialID, r.ConnectionID, r.RepositoryID, r.PushURL, r.Delivery, r.TenantID)
 }
 
 func redeemPushgateSetupLink(ctx context.Context, link pushgateSetupLink) (pushgateRedemption, error) {
@@ -178,6 +181,9 @@ func validateRedemption(r pushgateRedemption, link pushgateSetupLink, trusted *u
 	if !decimalID(r.RepositoryID) || !nonEmptyField(r.CredentialID) || !nonEmptyField(r.ConnectionID) {
 		return nil, errors.New("the Pushgate redemption answer is missing its repository or credential identity")
 	}
+	if r.TenantID != "" && !validTenantID(r.TenantID) {
+		return nil, errors.New("the Pushgate redemption answer names a malformed tenant")
+	}
 	u, err := url.Parse(r.PushURL)
 	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		!platformconfig.SameOrigin(u.String(), trusted.String()) {
@@ -197,6 +203,12 @@ func usableCredential(c string) bool {
 }
 
 func nonEmptyField(v string) bool { return v != "" && credentialFieldSafe(v) }
+
+// validTenantID is a platform tenant id: a UUID in production, and never more
+// than an identifier, since it is stored and printed in a warning.
+func validTenantID(s string) bool {
+	return len(s) <= 64 && !strings.HasPrefix(s, "-") && allowedIdentifierRunes(s, "-_")
+}
 
 // pushURLNamesRepository requires /gh/<owner>/<repo>.git for the link's
 // repository. The row's canonical name may differ in case from the link

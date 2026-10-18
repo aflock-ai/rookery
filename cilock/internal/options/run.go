@@ -633,6 +633,16 @@ func (ro *RunOptions) ResolvedAgentPrincipal() string {
 	return ro.agentPrincipal.spiffeID
 }
 
+// ResolvedAgentTenantID returns the tenant of the enrolled agent principal
+// that signs this run: the tenant its evidence is stored in. Empty for every
+// run that does not sign as an agent.
+func (ro *RunOptions) ResolvedAgentTenantID() string {
+	if ro.agentPrincipal == nil {
+		return ""
+	}
+	return ro.agentPrincipal.tenantID
+}
+
 // AgentIdentityError returns the fail-closed error from the enrolled-agent
 // signing path, or nil. Every caller of ResolvePlatformDefaults must check it
 // and abort the command: continuing means running without the principal the
