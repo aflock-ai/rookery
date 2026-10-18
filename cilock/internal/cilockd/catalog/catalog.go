@@ -1,0 +1,176 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package catalog is the one list of cilockd refusal codes: for each code,
+// who can change the answer, whether an unchanged retry can, the plain first
+// line a human reads, and the remedy (docs/design/cilockd/cilock-d.md §8.2,
+// D0). The three design tables drifted apart and the drift was found only by
+// joining them by hand (docs/design/cilockd/README.md); catalog_test.go is
+// that join, run on every change, against the code that emits each refusal
+// and against the tables.
+package catalog
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// LinePrefix starts the machine-readable line, parsed the way
+// `pushgate-challenge:` is (cilockd.md §4.5).
+const LinePrefix = "cilockd-refusal: "
+
+// Actors (cilockd.md §4.5 field rules): who can change the answer.
+const (
+	ActorAgent    = "agent"
+	ActorHuman    = "human"
+	ActorOperator = "operator"
+	ActorNone     = "none"
+)
+
+// protocolVersion is the Cilockd-Protocol a rendered object carries.
+const protocolVersion = 1
+
+// Entry is one refusal code.
+type Entry struct {
+	Code  string
+	Actor string
+	// Binding is failed_binding: the dimension of the request that failed.
+	Binding string
+	// Evaluated false means the daemon never judged the request; it always
+	// pairs with ActorNone.
+	Evaluated bool
+	// RetryWithoutChanges true means wait until retry_after, once; it
+	// appears only with ActorNone.
+	RetryWithoutChanges bool
+	// FirstLine is the one plain sentence printed before the
+	// cilockd-refusal: line. It is the answer a human reads, so it is never
+	// empty and never more than one line.
+	FirstLine string
+	// Remedy is an existing command, or "no client action; <actor>: <what>".
+	Remedy string
+}
+
+var entries = []Entry{
+	{
+		Code: "daemon-client-version", Actor: ActorHuman, Binding: "protocol", Evaluated: true,
+		FirstLine: "this client does not speak the daemon's protocol; upgrade the client or the daemon so both speak Cilockd-Protocol: 1",
+		Remedy:    "curl -fsSL https://cilock.dev/install.sh | sh for the client; cilock daemon upgrade (operator) for the daemon",
+	},
+	{
+		Code: "daemon-content-type-refused", Actor: ActorAgent, Binding: "content-type", Evaluated: true,
+		FirstLine: "a request with a body must be Content-Type: application/json",
+		Remedy:    "fix the client configuration to send Content-Type: application/json",
+	},
+	{
+		Code: "daemon-host-refused", Actor: ActorAgent, Binding: "host", Evaluated: true,
+		FirstLine: "the Host header is not a loopback name with port 7717; point the client at http://127.0.0.1:7717",
+		Remedy:    "fix the client configuration to use http://127.0.0.1:7717",
+	},
+	{
+		Code: "daemon-identity-selftest-failed", Actor: ActorOperator, Binding: "caller-identity", Evaluated: true,
+		FirstLine: "cilockd cannot identify callers on this host, so it signs nothing and answers only status",
+		Remedy:    "no client action; operator: cilock daemon upgrade when a release names this OS build, else file the OS build",
+	},
+	{
+		Code: "daemon-listen-not-loopback", Actor: ActorOperator, Binding: "listener", Evaluated: true,
+		FirstLine: "cilockd binds only 127.0.0.1:7717; a non-loopback bind is refused, never served",
+		Remedy:    "no client action; operator: fix --listen or CILOCKD_LISTEN",
+	},
+	{
+		Code: "daemon-origin-refused", Actor: ActorHuman, Binding: "origin", Evaluated: true,
+		FirstLine: "a request carrying a foreign Origin is a browser page talking to cilockd; close the page, or fix the client's Origin",
+		Remedy:    "close the browser page that made the request, or fix the client's Origin",
+	},
+}
+
+// All returns every entry, sorted by code.
+func All() []Entry {
+	out := append([]Entry(nil), entries...)
+	sort.Slice(out, func(i, j int) bool { return out[i].Code < out[j].Code })
+	return out
+}
+
+// Lookup returns the entry for code.
+func Lookup(code string) (Entry, bool) {
+	for _, e := range entries {
+		if e.Code == code {
+			return e, true
+		}
+	}
+	return Entry{}, false
+}
+
+type remediation struct {
+	Command *string `json:"command"`
+	Actor   string  `json:"actor"`
+}
+
+// object is the cilockd.md §4.5 envelope, carrying only the members the
+// catalog knows. Commit, repository, principal and policy are the emitter's to
+// add; the catalog never invents them.
+type object struct {
+	Code                string            `json:"code"`
+	Decision            string            `json:"decision"`
+	Evaluated           bool              `json:"evaluated"`
+	FailedBinding       string            `json:"failed_binding"`
+	MissingEvidence     []any             `json:"missing_evidence"`
+	RetryWithoutChanges bool              `json:"retry_without_changes"`
+	RetryAfter          *string           `json:"retry_after"`
+	Remediation         remediation       `json:"remediation"`
+	Detail              map[string]string `json:"detail,omitempty"`
+	Why                 string            `json:"why"`
+	Protocol            int               `json:"protocol"`
+}
+
+// Render returns the two lines a human and a parser read for code: the plain
+// first line, then the cilockd-refusal: line. An uncatalogued code is an
+// error, never a refusal with an invented actor.
+func Render(code string, detail map[string]string) (string, error) {
+	e, ok := Lookup(code)
+	if !ok {
+		return "", fmt.Errorf("cilockd catalog: %q is not a catalogued refusal code", code)
+	}
+	b, err := json.Marshal(object{
+		Code:                e.Code,
+		Decision:            "REFUSED",
+		Evaluated:           e.Evaluated,
+		FailedBinding:       e.Binding,
+		MissingEvidence:     []any{},
+		RetryWithoutChanges: e.RetryWithoutChanges,
+		Remediation:         remediation{Actor: e.Actor},
+		Detail:              detail,
+		Why:                 e.FirstLine + ". " + e.Remedy,
+		Protocol:            protocolVersion,
+	})
+	if err != nil {
+		return "", err
+	}
+	return e.FirstLine + "\n" + LinePrefix + string(b), nil
+}
+
+// ParseLine returns the object on a cilockd-refusal: line, and false for any
+// other line.
+func ParseLine(line string) (map[string]any, bool) {
+	rest, ok := strings.CutPrefix(line, LinePrefix)
+	if !ok {
+		return nil, false
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(rest), &m); err != nil {
+		return nil, false
+	}
+	return m, true
+}
