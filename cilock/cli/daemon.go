@@ -64,7 +64,7 @@ func daemonRenderCmd() *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&platform, "platform", "linux", "Target platform (linux; darwin is a later phase)")
+	cmd.Flags().StringVar(&platform, "platform", "linux", "Target platform: linux (systemd unit) or darwin (LaunchDaemon plist)")
 	return cmd
 }
 

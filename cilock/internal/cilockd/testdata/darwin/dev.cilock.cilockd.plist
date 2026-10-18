@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- dev.cilock.cilockd: rendered by "cilock daemon render", platform darwin. EXPERIMENTAL.
+     Design: docs/design/cilockd/macos.md section 3.1. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.cilock.cilockd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/libexec/cilockd/cilock</string>
+		<string>daemon</string>
+		<string>_serve</string>
+	</array>
+	<key>UserName</key>
+	<string>_cilockd</string>
+	<key>GroupName</key>
+	<string>_cilockd</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>CILOCKD_LISTEN</key>
+		<string>127.0.0.1:7717</string>
+		<key>CILOCK_EXPERIMENTAL_DAEMON</key>
+		<string>1</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>/var/db/cilockd</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ExitTimeOut</key>
+	<integer>30</integer>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>/var/log/cilockd/cilockd.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/cilockd/cilockd.log</string>
+</dict>
+</plist>
