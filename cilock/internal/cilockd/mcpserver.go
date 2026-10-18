@@ -114,6 +114,11 @@ func (cfg Config) status(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.Call
 }
 
 func (cfg Config) identity(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	// A failed self-test leaves no uid to trust, even one read before it
+	// failed, so identity answers the refusal alone (§3.2).
+	if !cfg.Identity.Passed() {
+		return structured(selfTestRefusal(), "cilockd: the caller-identity self-test failed", true), nil
+	}
 	c, ok := mcptools.CallerFrom(ctx)
 	if !ok { // admit lets no request without a caller this far
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "cilockd: no verified caller"}

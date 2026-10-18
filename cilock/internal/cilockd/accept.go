@@ -107,7 +107,7 @@ func admitConn(loopback, selfTestPassed bool, lookup func() (mcptools.Caller, er
 type route string
 
 const (
-	routeStatus     route = "status"
+	routeStatus     route = "status" // what a failed self-test still answers (structural.go)
 	routeStructural route = "structural"
 	routeOther      route = "attestRun" // every route outside the two sets
 )

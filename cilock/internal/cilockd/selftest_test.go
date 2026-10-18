@@ -48,8 +48,9 @@ func checkFailedReply(t *testing.T, body []byte) {
 }
 
 // TestCD26_FailedSelfTestServesOnlyStatus: with the self-test failed, the
-// status tool answers the refusal alone, every other request on every route
-// gets the same refusal, and the guard still runs first.
+// status tool answers the refusal alone, every request outside the status
+// route (the handshake, status and identity; selftest_handshake_test.go) on
+// every path gets the same refusal, and the guard still runs first.
 func TestCD26_FailedSelfTestServesOnlyStatus(t *testing.T) {
 	addr := serveIdentity(t, stubIdentity(t, errors.New("lookup named the wrong inode")))
 	h := map[string]string{"Host": ListenAddr, ProtocolHeader: "1", "Content-Type": "application/json"}
@@ -66,7 +67,7 @@ func TestCD26_FailedSelfTestServesOnlyStatus(t *testing.T) {
 	checkFailedReply(t, rpc.Result.StructuredContent)
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attest_run"}}`},
-		{http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"initialize"}`},
+		{http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"resources/list"}`},
 		{http.MethodPost, "/git/sign-commit", `{}`},
 		{http.MethodGet, "/enroll/begin", ""},
 		{http.MethodGet, "/mcp", ""},

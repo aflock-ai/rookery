@@ -33,19 +33,19 @@ func TestCD7_StructuralSet(t *testing.T) {
 		want         route
 	}{
 		{"tools/call", "status", routeStatus},
-		{"initialize", "", routeStructural},
-		{"notifications/initialized", "", routeStructural},
-		{"server/discover", "", routeStructural},
-		{"tools/list", "", routeStructural},
-		{"ping", "", routeStructural},
-		{"tools/call", "identity", routeStructural},
+		{"initialize", "", routeStatus},
+		{"notifications/initialized", "", routeStatus},
+		{"server/discover", "", routeStatus},
+		{"tools/list", "", routeStatus},
+		{"ping", "", routeStatus},
+		{"tools/call", "identity", routeStatus},
 		{"tools/call", "verify", routeStructural},
 		{"tools/call", "attest_run", routeOther},
 		{"tools/call", "", routeOther},
 		{"resources/list", "", routeOther},
 		{"Initialize", "", routeOther},
 		{"tools/list ", "", routeOther},
-		{"initialize", "attest_run", routeStructural}, // a name on a non-call method selects nothing
+		{"initialize", "attest_run", routeStatus}, // a name on a non-call method selects nothing
 	} {
 		if got := classifyMCP(c.method, c.tool, live); got != c.want {
 			t.Errorf("%q %q: %s, want %s", c.method, c.tool, got, c.want)
