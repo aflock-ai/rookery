@@ -20,6 +20,8 @@ Four common locations, with tradeoffs:
 
 Most pipelines start with a separate promote workflow. Move to admission control only when you have multiple deploy paths to defend.
 
+For admission with Kyverno, see [Kyverno: admit images only with a fresh, passing VSA](./kyverno-admit-with-a-fresh-vsa.md).
+
 ## Inputs the gate needs
 
 Whatever the location, the gate needs three things to verify:
