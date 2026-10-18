@@ -20,7 +20,7 @@ Four common locations, with tradeoffs:
 
 Most pipelines start with a separate promote workflow. Move to admission control only when you have multiple deploy paths to defend.
 
-For admission with Kyverno, see [Kyverno: admit images only with a fresh, passing VSA](./kyverno-admit-with-a-fresh-vsa.md).
+For admission with Kyverno, see [Kyverno: admit images only with a fresh, passing VSA](./kyverno-admit-with-a-fresh-vsa.md). For a Jenkins promote job, see [Jenkins: record and verify a Pipeline build](./jenkins-record-and-verify-a-pipeline.md).
 
 ## Inputs the gate needs
 

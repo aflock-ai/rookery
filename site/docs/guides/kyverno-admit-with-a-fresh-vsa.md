@@ -1,20 +1,20 @@
 ---
 title: "Kyverno: admit images only with a fresh, passing VSA"
 sidebar_position: 3.1
-description: A Kyverno ClusterPolicy that admits a pod only when its image digest carries a PASSED CI/lock VSA, signed by your CI key and verified within a freshness window. Covers the Kyverno version floor, the policy settings, the re-verify job, and what fail-closed looks like in an outage.
+description: A Kyverno ClusterPolicy that admits a pod only when its image digest carries a PASSED CI/lock VSA, signed by your VSA key and verified within a freshness window. Covers the Kyverno version floor, the policy settings, the re-verify job, and what fail-closed looks like in an outage.
 ---
 
 # Kyverno: admit images only with a fresh, passing VSA
 
 `cilock verify` writes a signed VSA (verification summary attestation) when evidence passes a policy. `cilock attach` puts the VSA on the image as an OCI 1.1 referrer, one Sigstore bundle v0.3 for each VSA. This guide gives a Kyverno `ClusterPolicy` that admits a pod only when all of these are true:
 
-- The image digest carries a VSA that your CI key signed.
+- The image digest carries a VSA that your VSA key signed. Use a key that only the verify job holds, never the key that signs build records.
 - The VSA says `verificationResult: PASSED`.
 - The VSA `timeVerified` is inside a freshness window.
 
 Kyverno needs nothing else from the build. The pod is admitted by digest, and the VSA names that digest as its subject.
 
-The VSA comes from a job that runs `cilock verify` with `--vsa-outfile`, then `cilock attach` on the image digest.
+The VSA comes from a job that runs `cilock verify` with `--vsa-outfile`, then `cilock attach` on the image digest. [Jenkins: record and verify a Pipeline build](./jenkins-record-and-verify-a-pipeline.md) shows a nightly job that does this.
 
 ## What we tested
 
@@ -67,7 +67,7 @@ spec:
                 - entries:
                     - keys:
                         publicKeys: |-
-                          <contents of keys/ci.pub>
+                          <contents of keys/vsa.pub>
                         rekor:
                           ignoreTlog: true
                         ctlog:
@@ -221,5 +221,5 @@ mkdir -p vsa-dl && cilock download "$STABLE_IMAGE@$DIGEST" --predicate-type http
 
 ## Next
 
-- [Jenkins pipelines without changing the build script](../tutorials/jenkins-pipeline.md) to record a Jenkins build.
+- [Jenkins: record and verify a Pipeline build](./jenkins-record-and-verify-a-pipeline.md) to produce the VSA.
 - [Verify in a release gate](./verify-in-a-release-gate.md) for other places to put the verify.

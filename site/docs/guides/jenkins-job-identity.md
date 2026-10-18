@@ -154,4 +154,5 @@ registrations are active, every covered job is refused until one is revoked. No 
 ## Next
 
 - [Jenkins pipelines without changing the build script](/tutorials/jenkins-pipeline) for adding cilock to a pipeline.
+- [Jenkins: record and verify a Pipeline build](/guides/jenkins-record-and-verify-a-pipeline) for a traced checkout, build and push, and a nightly verify that attaches a VSA.
 - [Verify in a release gate](/guides/verify-in-a-release-gate) for checking the build's evidence before release.

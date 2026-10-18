@@ -203,5 +203,6 @@ A team can start without tracing and turn it on where the policy needs it.
 
 ## Next
 
+- [Jenkins: record and verify a Pipeline build](/guides/jenkins-record-and-verify-a-pipeline) for a Maven app on a Pipeline from SCM: traced checkout, build and push, a nightly verify by the image digest, and a VSA on the promoted image.
 - [Verify in a release gate](/guides/verify-in-a-release-gate) for wiring `cilock verify` into a promotion step.
 - [`jenkins` attestor](/attestors/jenkins) to record the job, build number and agent alongside the receipt.
