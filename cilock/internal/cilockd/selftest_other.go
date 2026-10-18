@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !linux
+//go:build !linux && !darwin
 
 package cilockd
 
@@ -22,10 +22,10 @@ import (
 	"runtime"
 )
 
-// Off Linux there is no peer lookup in this phase, so the self-test fails
-// and the daemon serves only the failed status reply. The Windows lookup
-// (GetExtendedTcpTable) narrows this file's constraint to !linux && !windows
-// when it lands.
+// Off Linux and macOS there is no peer lookup in this phase, so the
+// self-test fails and the daemon serves only the failed status reply. The
+// Windows lookup (GetExtendedTcpTable) narrows this file's constraint
+// further when it lands.
 var errNoLookup = errors.New("cilockd: no kernel peer lookup on " + runtime.GOOS + " in this phase")
 
 // NewPeerLookup has no implementation on this OS yet; it always refuses.

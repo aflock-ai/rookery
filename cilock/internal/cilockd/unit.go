@@ -76,7 +76,7 @@ func Render(platform string) (string, error) {
 	switch platform {
 	case "linux":
 		return SystemdUnit, nil
-	case "darwin":
+	case goosDarwin:
 		return LaunchdPlist, nil
 	default:
 		return "", fmt.Errorf("cilock daemon render: platform %q is not supported in this phase (linux or darwin)", platform)

@@ -42,11 +42,15 @@ type Caller struct {
 const (
 	VerifiedBySockDiag            = "sock_diag"
 	VerifiedByGetExtendedTCPTable = "GetExtendedTcpTable"
+	// VerifiedByPcblistN is the darwin source, net.inet.tcp.pcblist_n
+	// (docs/design/cilockd/macos.md §2.1). Its cookie is so_gencnt.
+	VerifiedByPcblistN = "pcblist_n"
 )
 
 var knownSources = map[string]bool{
 	VerifiedBySockDiag:            true,
 	VerifiedByGetExtendedTCPTable: true,
+	VerifiedByPcblistN:            true,
 }
 
 var sidPattern = regexp.MustCompile(`^S-1(-[0-9]+){2,15}$`)

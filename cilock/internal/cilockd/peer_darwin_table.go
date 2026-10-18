@@ -52,6 +52,9 @@ const (
 	darwinAFInet6 = 30
 
 	pcblistSource = "pcblist_n"
+
+	// goosDarwin is runtime.GOOS and Caller.OS on macOS.
+	goosDarwin = "darwin"
 )
 
 // soUIDOffset is so_uid's offset in xsocket_n. It is a variable only so the
@@ -262,7 +265,7 @@ type darwinPeer struct {
 // so_gencnt, the generation a later re-verification pins (cilockd.md §3.2).
 func (dp darwinPeer) caller(username string) Caller {
 	return Caller{
-		OS:         "darwin",
+		OS:         goosDarwin,
 		UID:        strconv.FormatUint(uint64(dp.UID), 10),
 		Username:   username,
 		VerifiedBy: pcblistSource,

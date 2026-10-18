@@ -53,6 +53,17 @@ func TestCallerFromRefusesEveryIncompleteIdentity(t *testing.T) {
 	if good.DisplayName() != good.Username {
 		t.Errorf("DisplayName = %q, want the account name %q", good.DisplayName(), good.Username)
 	}
+	mac := Caller{OS: "darwin", UID: "501", Username: "u", VerifiedBy: VerifiedByPcblistN, Cookie: "9001"}
+	if _, ok := CallerFrom(WithCaller(context.Background(), mac)); !ok {
+		t.Fatal("a complete darwin caller was refused")
+	}
+	for _, cookie := range []string{"0", ""} {
+		m := mac
+		m.Cookie = cookie
+		if _, ok := CallerFrom(WithCaller(context.Background(), m)); ok {
+			t.Errorf("a darwin caller with cookie %q (no so_gencnt) was accepted", cookie)
+		}
+	}
 	bad := map[string]func(*Caller){
 		"no os":           func(c *Caller) { c.OS = "" },
 		"unknown source":  func(c *Caller) { c.VerifiedBy = "request-body" },

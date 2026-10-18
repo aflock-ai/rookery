@@ -23,6 +23,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -156,9 +157,18 @@ func writeState(path string, v any) error {
 func selfTestRefusal() *Refusal {
 	r := newRefusal(CodeIdentitySelfTestFailed, "caller-identity", ActorOperator,
 		"cilockd cannot identify callers on this host, so it serves only this reply. No client action. Operator: "+
-			"check that the kernel answers NETLINK_SOCK_DIAG and /proc/net/tcp is readable in cilockd's network namespace, "+
-			"then restart cilockd; if the self-test still fails, file this OS build",
+			selfTestSourceCheck()+", then restart cilockd; if the self-test still fails, file this OS build",
 		map[string]string{"os_build": osBuild()})
 	r.MissingEvidence = []any{"identity-lookup"}
 	return r
+}
+
+// selfTestSourceCheck names what the operator checks: the identity source of
+// this OS (docs/design/cilockd/macos.md §2.4 for darwin).
+func selfTestSourceCheck() string {
+	if runtime.GOOS == goosDarwin {
+		return "check that sysctl net.inet.tcp.pcblist_n and kern.proc.pid are readable by cilockd's account " +
+			"(the pcblist_n layout is private to each macOS build, so a new build can break it)"
+	}
+	return "check that the kernel answers NETLINK_SOCK_DIAG and /proc/net/tcp is readable in cilockd's network namespace"
 }
