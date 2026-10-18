@@ -70,9 +70,11 @@ func TestWindowsListenerReadsBackExclusiveAddrUse(t *testing.T) {
 	}
 }
 
-// W02: with the daemon address bound, every second bind of it fails: a plain
-// one, a SO_REUSEADDR one, and a wildcard one. Same account, so this tests the
-// option and not Windows' cross-account rule.
+// W02: with the daemon address bound, a second bind of it fails, plain or
+// with SO_REUSEADDR. Same account, so this tests the option and not Windows'
+// cross-account rule. A wildcard bind of the same port is allowed alongside
+// it (Windows Server 2025 accepts it), so the property checked for that one
+// is §5.4's: it never answers a client of the daemon address.
 func TestWindowsSecondBindOfTheDaemonAddressFails(t *testing.T) {
 	ln, err := bind(context.Background(), "127.0.0.1:0")
 	if err != nil {
@@ -89,9 +91,32 @@ func TestWindowsSecondBindOfTheDaemonAddressFails(t *testing.T) {
 		_ = ln3.Close()
 		t.Error("a SO_REUSEADDR bind took the daemon address")
 	}
-	if ln4, err := net.Listen("tcp4", "0.0.0.0:"+boundPort(ln)); err == nil {
-		_ = ln4.Close()
-		t.Error("a wildcard bind coexisted with the daemon address")
+	if wild, err := net.Listen("tcp4", "0.0.0.0:"+boundPort(ln)); err == nil {
+		defer func() { _ = wild.Close() }()
+		requireDaemonAnswers(t, ln, wild, addr)
+	}
+}
+
+// requireDaemonAnswers dials addr and fails if the connection is accepted by
+// other instead of daemon.
+func requireDaemonAnswers(t *testing.T, daemon, other net.Listener, addr string) {
+	t.Helper()
+	got := make(chan net.Listener, 2)
+	for _, l := range []net.Listener{daemon, other} {
+		go func(l net.Listener) {
+			if c, err := l.Accept(); err == nil {
+				_ = c.Close()
+				got <- l
+			}
+		}(l)
+	}
+	c, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	if first := <-got; first != daemon {
+		t.Fatal("a connection to the daemon address was accepted by the wildcard listener")
 	}
 }
 
@@ -112,23 +137,7 @@ func TestWindowsWildcardSquatterNeverAnswersForTheDaemon(t *testing.T) {
 		return
 	}
 	defer func() { _ = ln.Close() }()
-	got := make(chan net.Listener, 2)
-	for _, l := range []net.Listener{ln, squat} {
-		go func(l net.Listener) {
-			if c, err := l.Accept(); err == nil {
-				_ = c.Close()
-				got <- l
-			}
-		}(l)
-	}
-	c, err := net.Dial("tcp4", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = c.Close()
-	if first := <-got; first != ln {
-		t.Fatal("a connection to the daemon address was accepted by the wildcard squatter")
-	}
+	requireDaemonAnswers(t, ln, squat, addr)
 }
 
 // Negative control: a listener bound without the option can be joined by a
