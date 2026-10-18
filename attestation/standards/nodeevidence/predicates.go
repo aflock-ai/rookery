@@ -54,8 +54,13 @@ type RegisteredNode struct {
 }
 
 // NodeKey is the unrestricted TPM signing key the receipts are signed with.
+// SPKIDERB64 is the key itself (standard base64 of the DER
+// SubjectPublicKeyInfo): the verifier checks SHA-256 of those bytes equals
+// SPKISHA256 and the statement's node-key subject, refuses anything but
+// P-256, and only then verifies a receipt under it.
 type NodeKey struct {
 	Algorithm  string        `json:"algorithm" jsonschema:"enum=ecdsa-p256"`
+	SPKIDERB64 string        `json:"spki_der_b64" jsonschema:"pattern=^[A-Za-z0-9+/]+=*$"`
 	SPKISHA256 string        `json:"spki_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
 	TPMName    string        `json:"tpm_name" jsonschema:"pattern=^([0-9a-f]{68}|[0-9a-f]{100}|[0-9a-f]{132})$"`
 	Attributes KeyAttributes `json:"attributes"`
