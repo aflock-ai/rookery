@@ -37,13 +37,13 @@ Run `cilock --help` for the full command list (`attest`, `bundle`, `policy`, `pl
 go install github.com/aflock-ai/rookery/cilock/cmd/cilock@latest
 
 # Wrap a build step — produces an in-toto/DSSE attestation
-# (product + material are always recorded; pass --platform-url "" to sign fully offline)
+# (product + material are always recorded; pass --offline to sign fully offline)
 cilock run \
   --step build \
   --attestations command-run,environment,git \
   --signer-file-key-path cosign.key \
   --outfile build.attestation.json \
-  --platform-url "" \
+  --offline \
   -- go build ./...
 
 # List every attestor compiled into this binary

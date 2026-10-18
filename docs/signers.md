@@ -19,15 +19,15 @@ own `--signer-<type>-*` flags on a signing command — `cilock sign`,
 | KMS | `--signer-kms-ref <uri>` — the URI scheme picks the provider |
 
 Examples (sign a Witness policy without contacting the hosted platform via
-`--platform-url ""`):
+`--offline`):
 
 ```
 # Local PEM key
-cilock sign -k cosign.key -f policy.json -o policy.signed.json --platform-url ""
+cilock sign -k cosign.key -f policy.json -o policy.signed.json --offline
 
 # AWS KMS
 cilock sign -f policy.json -o policy.signed.json \
-  --signer-kms-ref awskms:///alias/my-key --platform-url ""
+  --signer-kms-ref awskms:///alias/my-key --offline
 ```
 
 KMS signers take a URI on `--signer-kms-ref`; the scheme prefix selects the

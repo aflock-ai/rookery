@@ -9,7 +9,7 @@ operators is reachable through at least one of three layers, applied in
 
 | Layer | Source | Notes |
 |-------|--------|-------|
-| 1 | **CLI flag** (per-invocation) | Highest precedence. An explicitly-passed flag wins over everything, including an empty value — `--platform-url=""` means "no platform", not "use the default". |
+| 1 | **CLI flag** (per-invocation) | Highest precedence. An explicitly-passed flag wins over everything, including an empty value: an empty `--platform-url` on `run`, `sign` or `verify` means "no platform", not "use the default" (spell it `--offline`; `login`, `whoami`, `use` and `doctor` read an empty URL as the hosted default). |
 | 2 | **Env var** (`CILOCK_*`) | Set in the parent shell or CI job. Useful for cluster-wide tuning that you do not want to repeat on every `cilock run` invocation. |
 | 3 | **Built-in default** (lowest) | Compiled-in fallback if no other layer resolves. Every default is regression-tested by `attestation/everything_overridable_test.go`. |
 

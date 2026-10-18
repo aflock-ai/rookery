@@ -43,29 +43,39 @@ var docsEmptyPlatformURL = regexp.MustCompile(`--platform-url(?:\s+(?:""|'')|=(?
 // doctor an empty URL falls back to the hosted default instead of meaning "no
 // platform". A reader who learns the empty-string idiom on one page carries it
 // to a command where it does the opposite.
+//
+// The rookery README and the two references it links (docs/signers.md,
+// docs/configuration.md) are read as much as the site: GitHub renders them on
+// the repository front page. They are held to the same rule. The rest of docs/
+// is engineering notes and generated catalogs, not reader recipes.
+// cilock/README.md still teaches the empty string and is not read here yet:
+// editing it selects the commandrun suite, whose linux merge-queue run fails
+// on main today (TestOpenWhoseDescriptorASiblingCanReplaceIsUnproven).
 func TestPublishedDocsSpellOfflineAsTheFlag(t *testing.T) {
-	const root = "../../site/docs"
 	var hits []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || (filepath.Ext(path) != ".md" && filepath.Ext(path) != ".mdx") {
-			return nil
-		}
-		b, err := os.ReadFile(path) //nolint:gosec // walking the repository's own docs tree
-		if err != nil {
-			return err
-		}
-		for i, line := range strings.Split(string(b), "\n") {
-			if docsEmptyPlatformURL.MatchString(line) {
-				hits = append(hits, fmt.Sprintf("%s:%d", strings.TrimPrefix(path, root+"/"), i+1))
+	for _, root := range []string{"../../site/docs", "../../docs/signers.md", "../../docs/configuration.md", "../../README.md"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
 			}
+			if d.IsDir() || (filepath.Ext(path) != ".md" && filepath.Ext(path) != ".mdx") {
+				return nil
+			}
+			b, err := os.ReadFile(path) //nolint:gosec // walking the repository's own docs tree
+			if err != nil {
+				return err
+			}
+			for i, line := range strings.Split(string(b), "\n") {
+				if docsEmptyPlatformURL.MatchString(line) {
+					rel, _ := filepath.Rel("../..", path) // relative to the rookery root
+					hits = append(hits, fmt.Sprintf("%s:%d", rel, i+1))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk %s: %v", root, err)
 	}
 	if len(hits) > 0 {
 		t.Fatalf("%d published doc line(s) spell offline as an empty --platform-url; use --offline:\n  %s",
