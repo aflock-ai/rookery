@@ -23,16 +23,17 @@
 package nodeunit
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/aflock-ai/rookery/cilock/internal/canonicaljson"
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
 
 const (
@@ -132,7 +133,6 @@ var (
 	workspaceRoots    = []string{"/srv/", "/var/lib/cilock-agent/"}
 	workspacePattern  = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
 	dropInPathPattern = regexp.MustCompile(`^/[A-Za-z0-9@._/-]+$`)
-	hexPattern        = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // AgentSpec is everything an operator chooses per agent; the drop-in is a
@@ -203,70 +203,88 @@ type DropInFile struct {
 	Content []byte
 }
 
-// DropIn is one drop-in as the receipt records it.
-type DropIn struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-}
-
-// Profile is the receipt's profile object (plan Appendix B).
-// BoundarySHA256 is the RFC 8785 digest of the object without itself.
-type Profile struct {
-	Kind           string   `json:"kind"`
-	Unit           string   `json:"unit"`
-	TemplateSHA256 string   `json:"template_sha256"`
-	DropIns        []DropIn `json:"dropins"`
-	BoundarySHA256 string   `json:"boundary_sha256,omitempty"`
-}
-
-// NewProfile hashes the template and drop-in bytes it is given and sets
-// BoundarySHA256. It does not judge them.
-func NewProfile(user string, template []byte, dropins []DropInFile) (Profile, error) {
+// NewProfile builds the receipt's profile object (plan Appendix B) from the
+// template and drop-in bytes it is given: their digests, every drop-in
+// directive as systemd reads it, and boundary_sha256 from
+// nodeevidence.BoundaryDigest, the function the verifier (B4) recomputes it
+// with. It does not judge the files. A drop-in it cannot
+// parse the way systemd would is refused rather than recorded with a guess.
+func NewProfile(user string, template []byte, dropins []DropInFile) (nodeevidence.Profile, error) {
 	unit, err := UnitName(user)
 	if err != nil {
-		return Profile{}, err
+		return nodeevidence.Profile{}, err
 	}
-	p := Profile{Kind: ProfileKind, Unit: unit, TemplateSHA256: sha256Hex(template), DropIns: []DropIn{}}
+	p := nodeevidence.Profile{Kind: ProfileKind, Unit: unit, TemplateSHA256: sha256Hex(template), Dropins: []nodeevidence.Dropin{}}
 	for _, d := range dropins {
-		p.DropIns = append(p.DropIns, DropIn{Path: d.Path, SHA256: sha256Hex(d.Content)})
+		if !dropInPathPattern.MatchString(d.Path) || path.Clean(d.Path) != d.Path {
+			return nodeevidence.Profile{}, fmt.Errorf("drop-in path %q: want a clean ASCII absolute path", d.Path)
+		}
+		dirs, err := parseDirectives(d.Content)
+		if err != nil {
+			return nodeevidence.Profile{}, fmt.Errorf("drop-in %s: %w", d.Path, err)
+		}
+		p.Dropins = append(p.Dropins, nodeevidence.Dropin{Path: d.Path, SHA256: sha256Hex(d.Content), Directives: dirs})
 	}
-	if p.BoundarySHA256, err = p.ComputeBoundary(); err != nil {
-		return Profile{}, err
+	if p.BoundarySHA256, err = nodeevidence.BoundaryDigest(p); err != nil {
+		return nodeevidence.Profile{}, err
 	}
 	return p, nil
 }
 
-// ComputeBoundary returns boundary_sha256 for p, ignoring p.BoundarySHA256.
-// Every string is restricted to ASCII, so the canonical form's key order and
-// escaping are the same under RFC 8785 and the canonicaljson package.
-func (p Profile) ComputeBoundary() (string, error) {
-	canonical, err := p.canonical()
-	if err != nil {
-		return "", err
+// parseDirectives reads a unit file the way systemd does for the subset it
+// accepts: blank lines and lines starting with # or ; are skipped, [Section]
+// opens a section, and Key=Value is split at the first "=" with surrounding
+// spaces and tabs trimmed. A line continued with a backslash, a directive
+// outside a section and a line that is neither are refused. So is any byte
+// on which systemd's reading and this one could differ: invalid UTF-8 and
+// every control character but tab and LF (systemd also ends a line at CR and
+// NUL, so a directive after a bare CR would apply unseen).
+func parseDirectives(content []byte) ([]nodeevidence.Directive, error) {
+	if !utf8.Valid(content) {
+		return nil, errors.New("not UTF-8")
 	}
-	return sha256Hex(canonical), nil
-}
-
-func (p Profile) canonical() ([]byte, error) {
-	if p.Kind != ProfileKind || !hexPattern.MatchString(p.TemplateSHA256) || p.DropIns == nil {
-		return nil, errors.New("profile: want kind systemd-unit, 64 lowercase hex template_sha256 and a dropins list")
+	if i := bytes.IndexFunc(content, isForeignControl); i >= 0 {
+		return nil, fmt.Errorf("control byte %#x at offset %d", content[i], i)
 	}
-	user, ok := strings.CutPrefix(p.Unit, "cilock-agent@")
-	user, okSuffix := strings.CutSuffix(user, ".service")
-	if !ok || !okSuffix || validUser(user) != nil {
-		return nil, fmt.Errorf("profile unit %q is not a cilock-agent instance", p.Unit)
-	}
-	for _, d := range p.DropIns {
-		if !dropInPathPattern.MatchString(d.Path) || path.Clean(d.Path) != d.Path || !hexPattern.MatchString(d.SHA256) {
-			return nil, fmt.Errorf("profile drop-in %q: want a clean ASCII absolute path and 64 lowercase hex", d.Path)
+	dirs := []nodeevidence.Directive{}
+	section := ""
+	for i, line := range strings.Split(string(content), "\n") {
+		d, err := parseLine(strings.Trim(line, " \t"), &section)
+		if err != nil {
+			return nil, fmt.Errorf("line %d: %w", i+1, err)
+		}
+		if d != nil {
+			dirs = append(dirs, *d)
 		}
 	}
-	p.BoundarySHA256 = ""
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return nil, err
+	return dirs, nil
+}
+
+// isForeignControl is every control character but tab and LF.
+func isForeignControl(r rune) bool { return (r < 0x20 && r != '\t' && r != '\n') || r == 0x7f }
+
+// parseLine reads one trimmed line: nil for a blank, a comment or a section
+// header (which it records in section), else the directive.
+func parseLine(line string, section *string) (*nodeevidence.Directive, error) {
+	switch {
+	case line == "" || line[0] == '#' || line[0] == ';':
+		return nil, nil
+	case strings.HasSuffix(line, "\\"):
+		return nil, errors.New("continuation lines are not accepted")
+	case line[0] == '[':
+		name, ok := strings.CutSuffix(line[1:], "]")
+		if !ok || name == "" || strings.ContainsAny(name, "[]") {
+			return nil, errors.New("malformed section header")
+		}
+		*section = name
+		return nil, nil
 	}
-	return canonicaljson.Canonical(raw)
+	key, value, ok := strings.Cut(line, "=")
+	key = strings.Trim(key, " \t")
+	if !ok || key == "" || *section == "" {
+		return nil, errors.New("want Key=Value inside a section")
+	}
+	return &nodeevidence.Directive{Section: *section, Key: key, Value: strings.Trim(value, " \t")}, nil
 }
 
 func sha256Hex(b []byte) string {

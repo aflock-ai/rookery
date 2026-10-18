@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/stretchr/testify/require"
 )
 
@@ -127,95 +128,123 @@ func TestAgentSpecRefusesEveryWorkspaceOutsideTheAllowedRoots(t *testing.T) {
 	}
 }
 
-// Golden: the canonical JSON and its digest for one fixed profile. F1
-// recomputes boundary_sha256 in another module; this vector is the contract.
-func TestBoundaryDigestGolden(t *testing.T) {
-	p := fixtureProfile()
-	canonical, err := p.canonical()
-	require.NoError(t, err)
-	require.Equal(t, `{"dropins":[{"path":"/etc/systemd/system/cilock-agent@agent1.service.d/10-agent.conf","sha256":"`+
-		hexOf("dropin")+`"}],"kind":"systemd-unit","template_sha256":"`+hexOf("template")+
-		`","unit":"cilock-agent@agent1.service"}`, string(canonical))
-	sum := sha256.Sum256(canonical)
-	got, err := p.ComputeBoundary()
-	require.NoError(t, err)
-	require.Equal(t, hex.EncodeToString(sum[:]), got)
-	require.Equal(t, "c99d94b4a813c59c24862e8bd572624b13ef4a2209aa70520b4fbb0032a0c0cd", got)
-}
-
-// The digest excludes itself and moves when any other field moves.
-func TestBoundaryDigestCoversEveryField(t *testing.T) {
-	base := fixtureProfile()
-	want, err := base.ComputeBoundary()
-	require.NoError(t, err)
-
-	withSelf := fixtureProfile()
-	withSelf.BoundarySHA256 = strings.Repeat("f", 64)
-	got, err := withSelf.ComputeBoundary()
-	require.NoError(t, err)
-	require.Equal(t, want, got)
-
-	two := []DropIn{{Path: "/etc/systemd/system/cilock-agent@agent1.service.d/10-agent.conf", SHA256: hexOf("a")},
-		{Path: "/etc/systemd/system/service.d/zz.conf", SHA256: hexOf("b")}}
-	for name, mutate := range map[string]func(*Profile){
-		"unit":         func(p *Profile) { p.Unit = "cilock-agent@agent2.service" },
-		"template":     func(p *Profile) { p.TemplateSHA256 = hexOf("other") },
-		"dropin path":  func(p *Profile) { p.DropIns[0].Path = "/etc/systemd/system/cilock-agent@.service.d/10-agent.conf" },
-		"dropin hash":  func(p *Profile) { p.DropIns[0].SHA256 = hexOf("other") },
-		"no dropins":   func(p *Profile) { p.DropIns = []DropIn{} },
-		"two dropins":  func(p *Profile) { p.DropIns = append([]DropIn(nil), two...) },
-		"swapped pair": func(p *Profile) { p.DropIns = []DropIn{two[1], two[0]} },
-	} {
-		p := fixtureProfile()
-		mutate(&p)
-		got, err := p.ComputeBoundary()
-		require.NoError(t, err, name)
-		require.NotEqual(t, want, got, name)
-	}
-}
-
-func TestProfileRefusesMalformedFields(t *testing.T) {
-	for name, mutate := range map[string]func(*Profile){
-		"kind":            func(p *Profile) { p.Kind = "transient" },
-		"unit":            func(p *Profile) { p.Unit = "cilock-agent@root.service" },
-		"unit suffix":     func(p *Profile) { p.Unit = "cilock-agent@agent1.socket" },
-		"template upper":  func(p *Profile) { p.TemplateSHA256 = strings.ToUpper(hexOf("template")) },
-		"template short":  func(p *Profile) { p.TemplateSHA256 = "abc" },
-		"dropin relative": func(p *Profile) { p.DropIns[0].Path = "etc/x.conf" },
-		"dropin unclean":  func(p *Profile) { p.DropIns[0].Path = "/etc/systemd/../x.conf" },
-		"dropin space":    func(p *Profile) { p.DropIns[0].Path = "/etc/systemd/system/a b.conf" },
-		"dropin nonascii": func(p *Profile) { p.DropIns[0].Path = "/etc/systemd/system/ä.conf" },
-		"dropin hash":     func(p *Profile) { p.DropIns[0].SHA256 = "" },
-		"dropins nil":     func(p *Profile) { p.DropIns = nil },
-	} {
-		p := fixtureProfile()
-		mutate(&p)
-		_, err := p.ComputeBoundary()
-		require.Error(t, err, name)
-	}
-}
-
-func TestNewProfileHashesTheBytesItWasGiven(t *testing.T) {
-	dropin, err := RenderDropIn(AgentSpec{User: "agent1", Workspace: "/srv/a"})
-	require.NoError(t, err)
-	path, _ := DropInPath("agent1")
-	p, err := NewProfile("agent1", []byte(Template), []DropInFile{{Path: path, Content: []byte(dropin)}})
-	require.NoError(t, err)
-	require.Equal(t, "cilock-agent@agent1.service", p.Unit)
-	require.Equal(t, TemplateSHA256(), p.TemplateSHA256)
-	require.Equal(t, hexOf(dropin), p.DropIns[0].SHA256)
-	again, err := p.ComputeBoundary()
-	require.NoError(t, err)
-	require.Equal(t, again, p.BoundarySHA256)
-}
-
-func fixtureProfile() Profile {
-	return Profile{
+// The profile NewProfile builds for the rendered drop-in. boundary_sha256 is
+// nodeevidence.BoundaryDigest of it, the one function the verifier (B4) also
+// calls; the pinned value catches a change to either side.
+func TestNewProfileGolden(t *testing.T) {
+	p := fixtureProfile(t)
+	dropin := renderFixture(t, "agent1", "/srv/a")
+	require.Equal(t, nodeevidence.Profile{
 		Kind:           ProfileKind,
 		Unit:           "cilock-agent@agent1.service",
-		TemplateSHA256: hexOf("template"),
-		DropIns:        []DropIn{{Path: "/etc/systemd/system/cilock-agent@agent1.service.d/10-agent.conf", SHA256: hexOf("dropin")}},
+		TemplateSHA256: TemplateSHA256(),
+		Dropins: []nodeevidence.Dropin{{
+			Path:   "/etc/systemd/system/cilock-agent@agent1.service.d/10-agent.conf",
+			SHA256: hexOf(string(dropin)),
+			Directives: []nodeevidence.Directive{
+				{Section: "Service", Key: "User", Value: "agent1"},
+				{Section: "Service", Key: "WorkingDirectory", Value: "/srv/a"},
+				{Section: "Service", Key: "ReadWritePaths", Value: "/srv/a"},
+			},
+		}},
+		BoundarySHA256: p.BoundarySHA256,
+	}, p)
+	again, err := nodeevidence.BoundaryDigest(p)
+	require.NoError(t, err)
+	require.Equal(t, again, p.BoundarySHA256)
+	require.Equal(t, "a652e3eb924b49f9a6ecb7bde8f89e17694da0956099d1a82b15a525118a80d9", p.BoundarySHA256)
+}
+
+// The digest moves when the user, any byte of any file, a path, or the order
+// of the drop-ins moves.
+func TestNewProfileDigestCoversEveryInput(t *testing.T) {
+	base := fixtureProfile(t)
+	path, _ := DropInPath("agent1")
+	dropin := renderFixture(t, "agent1", "/srv/a")
+	other := DropInFile{Path: "/etc/systemd/system/service.d/zz.conf", Content: []byte("[Service]\nUser=root\n")}
+	for name, in := range map[string]struct {
+		user, template string
+		files          []DropInFile
+	}{
+		"user":         {"agent2", Template, []DropInFile{{Path: path, Content: dropin}}},
+		"template":     {"agent1", Template + "#\n", []DropInFile{{Path: path, Content: dropin}}},
+		"dropin bytes": {"agent1", Template, []DropInFile{{Path: path, Content: renderFixture(t, "agent1", "/srv/b")}}},
+		"dropin path":  {"agent1", Template, []DropInFile{{Path: path + "x", Content: dropin}}},
+		"no dropins":   {"agent1", Template, nil},
+		"two dropins":  {"agent1", Template, []DropInFile{{Path: path, Content: dropin}, other}},
+		"swapped pair": {"agent1", Template, []DropInFile{other, {Path: path, Content: dropin}}},
+	} {
+		p, err := NewProfile(in.user, []byte(in.template), in.files)
+		require.NoError(t, err, name)
+		require.NotNil(t, p.Dropins, name)
+		require.NotEqual(t, base.BoundarySHA256, p.BoundarySHA256, name)
 	}
+}
+
+// A drop-in the node cannot read the way systemd does is refused rather than
+// recorded with a guess: the verifier reads Directives to decide the drop-in
+// names only the agent's user and workspace.
+func TestNewProfileRefusesWhatItCannotParse(t *testing.T) {
+	path, _ := DropInPath("agent1")
+	for name, content := range map[string]string{
+		"no section":    "User=agent1\n",
+		"continuation":  "[Service]\nExecStartPre=/bin/true \\\n  /bin/sh\n",
+		"no equals":     "[Service]\nUser\n",
+		"empty key":     "[Service]\n=agent1\n",
+		"bad section":   "[Service\nUser=agent1\n",
+		"empty section": "[]\nUser=agent1\n",
+		"nul":           "[Service]\nUser=agent\x001\n",
+		"invalid utf-8": "[Service]\nUser=\xff\n",
+		// systemd ends a line at a bare CR: the comment would hide User=root.
+		"cr in comment": "[Service]\nUser=agent1\n# c\rUser=root\n",
+		"crlf":          "[Service]\r\nUser=agent1\r\n",
+		"vertical tab":  "[Service]\n\vUser=root\n",
+		"form feed":     "[Service]\nUser=agent1\f\n",
+		"escape":        "[Service]\nUser=agent1\x1b\n",
+		"delete":        "[Service]\nUser=agent1\x7f\n",
+	} {
+		_, err := NewProfile("agent1", []byte(Template), []DropInFile{{Path: path, Content: []byte(content)}})
+		require.Error(t, err, name)
+	}
+	for name, p := range map[string]string{
+		"relative": "etc/x.conf", "unclean": "/etc/systemd/../x.conf",
+		"space": "/etc/systemd/system/a b.conf", "nonascii": "/etc/systemd/system/ä.conf",
+	} {
+		_, err := NewProfile("agent1", []byte(Template), []DropInFile{{Path: p, Content: []byte("[Service]\n")}})
+		require.Error(t, err, name)
+	}
+	_, err := NewProfile("root", []byte(Template), nil)
+	require.Error(t, err)
+}
+
+// Comments, blank lines and whitespace around "=" are what systemd ignores;
+// the directives are recorded as systemd reads them, in file order.
+func TestNewProfileParsesDirectivesAsSystemdReadsThem(t *testing.T) {
+	path, _ := DropInPath("agent1")
+	p, err := NewProfile("agent1", []byte(Template), []DropInFile{{Path: path, Content: []byte(
+		"# c\n; c\n\n[Unit]\n \t Description = x y \t\n[Service]\nUser=agent1\nEnvironment=A=B\nUser=\n")}})
+	require.NoError(t, err)
+	require.Equal(t, []nodeevidence.Directive{
+		{Section: "Unit", Key: "Description", Value: "x y"},
+		{Section: "Service", Key: "User", Value: "agent1"},
+		{Section: "Service", Key: "Environment", Value: "A=B"},
+		{Section: "Service", Key: "User", Value: ""},
+	}, p.Dropins[0].Directives)
+}
+
+func renderFixture(t *testing.T, user, ws string) []byte {
+	t.Helper()
+	d, err := RenderDropIn(AgentSpec{User: user, Workspace: ws})
+	require.NoError(t, err)
+	return []byte(d)
+}
+
+func fixtureProfile(t *testing.T) nodeevidence.Profile {
+	t.Helper()
+	path, _ := DropInPath("agent1")
+	p, err := NewProfile("agent1", []byte(Template), []DropInFile{{Path: path, Content: renderFixture(t, "agent1", "/srv/a")}})
+	require.NoError(t, err)
+	return p
 }
 
 func hexOf(s string) string {
