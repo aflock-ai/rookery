@@ -409,7 +409,8 @@ What connect does, in order:
 1. Discovers the Pushgate origin from the selected platform and refuses a link
    on any other origin before sending anything.
 2. Checks what it can without the credential: that this is a Git checkout,
-   and that `git-remote-pushgate` is on `PATH`.
+   that `git-remote-pushgate` is on `PATH`, and that the store is writable and
+   owner-only.
 3. Redeems the single-use link (`POST /gh/<owner>/<repo>/agent-setup/redeem`).
    If an agent is enrolled for this platform with a listed repository scope, it
    refuses a repository outside that scope.
@@ -420,7 +421,9 @@ What connect does, in order:
 6. Reports whether `git push <remote>` from this worktree goes only to the
    gate URL. connect replaces only the push URLs in the clone's own config, so
    one from a global, included or worktree config is reported, by remote name.
-   It prints no URL that git returned. It reports routing; it does not promise
+   It also names each remote URL key (such as `remote.legacy.url`) whose URL
+   on the gate still carries a credential in its userinfo. It prints no URL
+   that git returned, so a credential in one never reaches the terminal. It reports routing; it does not promise
    it. Only the gate URL releases the credential, and refusing direct pushes
    to GitHub is a repository rule.
 

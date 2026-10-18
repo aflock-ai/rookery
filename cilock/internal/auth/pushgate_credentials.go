@@ -172,6 +172,32 @@ func SavePushgateCredential(c PushgateCredential) error {
 	})
 }
 
+// CheckPushgateCredentialStore reports whether a credential could be saved
+// now: the state directory resolves, an existing store is safe to read, and
+// the directory takes a new file (a save writes its lock and a temporary file
+// there). `cilock pushgate connect` asks before it spends a single-use setup
+// link, so a save that was always going to fail costs no redemption.
+func CheckPushgateCredentialStore() error {
+	path, err := PushgateCredentialsPath()
+	if err != nil {
+		return err
+	}
+	if _, err := loadPushgateCredentials(path); err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create cilock state directory: %w", err)
+	}
+	probe, err := os.CreateTemp(dir, ".pushgate-credentials-probe-*")
+	if err != nil {
+		return fmt.Errorf("the cilock state directory %s does not accept new files: %w", dir, err)
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	return os.Remove(name)
+}
+
 // LookupPushgateCredential returns the record for exactly key, or (nil, nil)
 // when there is none. An unsafe or unreadable store is an error, never an
 // absence: the caller then answers git with nothing.

@@ -203,12 +203,13 @@ func TestPushgateConnectSetsOnePushURLAndNoCredentialConfig(t *testing.T) {
 	require.Equal(t, map[string]string{"agent": "cred-1", "setup": "setup-token-1"}, e.gate.redeemed)
 	require.Contains(t, out, "git push pushgate -> "+target)
 	require.NotContains(t, out, "does not go only", "nothing to report on a clean clone")
+	require.NotContains(t, out, "carries a credential")
 	require.Contains(t, out, "stored in "+filepath.Join(e.stateDir, "pushgate-credentials.json"))
 }
 
 // With delivery, every push URL origin had is replaced by the one gate URL,
 // and its fetch URL stays on GitHub. An old userinfo push URL is gone from
-// origin, and its credential is never printed.
+// origin; one left on another remote is reported by its key, never its text.
 func TestPushgateConnectWithDeliveryReplacesEveryOriginPushURL(t *testing.T) {
 	e := setupConnect(t)
 	e.gate.delivery = true
@@ -216,12 +217,14 @@ func TestPushgateConnectWithDeliveryReplacesEveryOriginPushURL(t *testing.T) {
 	withCred := strings.Replace(e.gate.repoURL(), "http://", "http://pushgate:"+old+"@", 1)
 	gitIn(t, e.repo, "config", "--add", "remote.origin.pushurl", withCred)
 	gitIn(t, e.repo, "config", "--add", "remote.origin.pushurl", "https://github.com/acme/api.git")
+	gitIn(t, e.repo, "remote", "add", "legacy", withCred)
 
 	out, err := runConnect(t, e.gate.link())
 	require.NoError(t, err, out)
 	require.Equal(t, "pushgate::"+e.gate.repoURL(), gitIn(t, e.repo, "remote", "get-url", "--push", "--all", "origin"))
 	require.Equal(t, "https://github.com/acme/api.git", gitIn(t, e.repo, "remote", "get-url", "origin"))
 	require.Contains(t, out, "git push origin -> pushgate::")
+	require.Contains(t, out, "Note: remote.legacy.url carries a credential in its URL;")
 	require.NotContains(t, out, old, "the old credential is never printed")
 }
 
@@ -258,6 +261,49 @@ func TestPushgateConnectReportsAPushURLItDidNotSet(t *testing.T) {
 	}
 }
 
+// connect prints no URL text git returned, so no value can carry its
+// credential into the output: not one net/url refuses (a bad escape), and not
+// one holding a newline that would split a line-based read before the '@'
+// (#13277 review rounds 1 and 2). Both are still found and reported by key.
+func TestPushgateConnectNeverPrintsAConfiguredURL(t *testing.T) {
+	e := setupConnect(t)
+	const secret = "pgunparsed-0a1b2c3d4e5f6071"
+	host := strings.TrimPrefix(e.gate.srv.URL, "http://")
+	badEscape := "https://pushgate:" + secret + "@" + host + "/gh/acme/api.git%ZZ"
+	split := "https://pushgate:" + secret + "\n@" + host + "/gh/acme/api.git"
+	gitIn(t, e.repo, "remote", "add", "pushgate", "https://example.invalid/x.git")
+	gitIn(t, e.repo, "config", "extensions.worktreeConfig", "true")
+	gitIn(t, e.repo, "config", "--worktree", "--add", "remote.pushgate.pushurl", badEscape)
+	gitIn(t, e.repo, "config", "--worktree", "--add", "remote.pushgate.pushurl", split)
+	gitIn(t, e.repo, "config", "remote.legacy.url", badEscape)
+	gitIn(t, e.repo, "config", "remote.split.url", split)
+
+	out, err := runConnect(t, e.gate.link())
+	require.NoError(t, err, out)
+	require.NotContains(t, out, secret)
+	require.NotContains(t, out, "@", "no URL text from git reaches the output")
+	require.Contains(t, out, "does not go only to")
+	require.Contains(t, out, "Note: remote.legacy.url carries a credential in its URL;")
+	require.Contains(t, out, "Note: remote.split.url carries a credential in its URL;")
+}
+
+func TestGateURLWithUserinfoCountsWhatItCannotParse(t *testing.T) {
+	trusted, err := parseTrustedPushgateOrigin("https://pushgate.dev")
+	require.NoError(t, err)
+	for raw, want := range map[string]bool{
+		"https://u:s3cret@pushgate.dev/gh/a/b.git":           true,
+		"pushgate::https://u:s3cret@pushgate.dev/gh/a/b.git": true,
+		"https://u:s3cret@github.com/a/b.git":                false,
+		"https://pushgate.dev/gh/a/b.git":                    false,
+		"https://u:s3cret@pushgate.dev/gh/a/b.git%ZZ":        true,
+		"https://u:s3cret\n@pushgate.dev/gh/a/b.git":         true,
+		"https://u:s3cret@github.com/a/b.git%ZZ":             true,
+		"https://pushgate.dev/gh/a/b.git%ZZ":                 false,
+	} {
+		require.Equal(t, want, gateURLWithUserinfo(raw, trusted), raw)
+	}
+}
+
 func TestPushgateConnectSendsNothingForALinkOnAnotherOrigin(t *testing.T) {
 	e := setupConnect(t)
 	for _, link := range []string{
@@ -280,6 +326,43 @@ func TestPushgateConnectSpendsNoLinkWhenItCannotFinish(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, out, "git-remote-pushgate is not on PATH")
 		require.Zero(t, e.gate.count())
+	})
+	t.Run("a store others can read", func(t *testing.T) {
+		e := setupConnect(t)
+		path := filepath.Join(e.stateDir, "pushgate-credentials.json")
+		require.NoError(t, os.WriteFile(path, []byte(`{"credentials":{}}`), 0o644)) //nolint:gosec // G306: the unsafe mode is the test
+		require.NoError(t, os.Chmod(path, 0o644))                                   //nolint:gosec // G302: as above
+		_, err := runConnect(t, e.gate.link())
+		require.Error(t, err)
+		require.Zero(t, e.gate.count())
+	})
+	t.Run("a state directory that takes no new files", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root writes through directory permissions")
+		}
+		e := setupConnect(t)
+		// An isolated CILOCK_STATE_DIR must be 0700 already, so the default
+		// store under the user config directory is the one that can be read-only.
+		prev, had := os.LookupEnv("CILOCK_STATE_DIR")
+		require.NoError(t, os.Unsetenv("CILOCK_STATE_DIR"))
+		t.Cleanup(func() {
+			if had {
+				_ = os.Setenv("CILOCK_STATE_DIR", prev)
+			}
+		})
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+		base, err := os.UserConfigDir()
+		require.NoError(t, err)
+		dir := filepath.Join(base, "cilock")
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.Chmod(dir, 0o500))       //nolint:gosec // G302: the read-only mode is the test
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // G302: restore so the temp dir can be removed
+		out, err := runConnect(t, e.gate.link())
+		require.Error(t, err)
+		require.Contains(t, out, "does not accept new files")
+		require.Zero(t, e.gate.count(), "a save that would fail costs no redemption")
 	})
 	t.Run("not a git checkout", func(t *testing.T) {
 		e := setupConnect(t)

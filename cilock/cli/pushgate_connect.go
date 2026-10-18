@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
+	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 )
 
 // `cilock pushgate connect '<setup link>'` redeems a Pushgate setup link,
@@ -122,7 +124,7 @@ func runPushgateConnect(ctx context.Context, rawLink, platformURL string, out io
 	if err != nil {
 		return err
 	}
-	reportPushRouting(ctx, out, remote, target)
+	reportPushRouting(ctx, out, remote, target, trusted)
 	return nil
 }
 
@@ -138,6 +140,9 @@ func connectPreflight(ctx context.Context) (string, error) {
 	transport, err := lookPathTransport()
 	if err != nil {
 		return "", errors.New("git-remote-pushgate is not on PATH, so git could not push through the gate; reinstall cilock (the installer links it next to cilock); nothing was sent")
+	}
+	if err := auth.CheckPushgateCredentialStore(); err != nil {
+		return "", fmt.Errorf("the Pushgate credential store cannot be written: %w; nothing was sent", err)
 	}
 	return transport, nil
 }
@@ -162,19 +167,47 @@ func setPushURL(ctx context.Context, remote, target string) error {
 }
 
 // reportPushRouting reports, without promising, whether `git push <remote>`
-// from this worktree goes only to the gate URL. `--local --replace-all`
-// replaces the push URLs this clone's config holds; one from a global,
-// included or worktree config still adds a route, and this names it.
+// from this worktree goes only to the gate URL, and which remote URL keys on
+// the gate still carry a credential in their userinfo. `--local
+// --replace-all` replaces the push URLs this clone's config holds; one from a
+// global, included or worktree config still adds a route, and this names it.
 // Routing is not connect's guarantee (docs/design/pushgate-connect-architecture.md,
 // decision 3): the transport releases the credential only to the URL it was
 // redeemed for, and refusing direct pushes is a repository rule, since an
-// agent with a GitHub token can push there without any remote at all.
+// agent with a GitHub token can push there without any remote at all. Old
+// userinfo URLs are listed and never rewritten (decision 4).
 //
-// It prints no URL text git returned: a config value can hold anything, so
-// only connect's own target and the remote's name reach the output.
-func reportPushRouting(ctx context.Context, out io.Writer, remote, target string) {
+// It prints no URL text git returned, redacted or not. A config value can
+// hold anything (a newline that splits it, a bad escape that defeats a
+// parser), so no redaction of it can be shown complete; only connect's own
+// target, the remote's name and config key names reach the output.
+func reportPushRouting(ctx context.Context, out io.Writer, remote, target string, trusted *url.URL) {
 	urls, err := runConnectGit(ctx, "remote", "get-url", "--push", "--all", remote)
 	if err != nil || urls != target {
 		_, _ = fmt.Fprintf(out, "Note: from this worktree `git push %s` does not go only to %s; `git remote get-url --push --all %s` lists where it goes. Only that gate URL releases the credential.\n", remote, target, remote)
 	}
+	// --null ends each entry with NUL and puts a newline between key and
+	// value, so a value holding a newline stays one value.
+	all, err := runConnectGit(ctx, "config", "--null", "--get-regexp", `^remote\..*\.(push)?url$`)
+	if err != nil {
+		return
+	}
+	for _, entry := range strings.Split(all, "\x00") {
+		key, value, ok := strings.Cut(entry, "\n")
+		if !ok || !gateURLWithUserinfo(value, trusted) {
+			continue
+		}
+		_, _ = fmt.Fprintf(out, "Note: %s carries a credential in its URL; it keeps working until that credential is revoked in %s.\n", printableText(key, 200), pushgateDisplayName)
+	}
+}
+
+// gateURLWithUserinfo reports a URL that carries userinfo on the gate. A
+// value net/url refuses counts whenever it holds an '@' anywhere: it cannot be
+// shown to be on another host or to carry no credential.
+func gateURLWithUserinfo(raw string, trusted *url.URL) bool {
+	u, err := url.Parse(stripPushgateTransport(raw))
+	if err != nil {
+		return strings.Contains(raw, "@")
+	}
+	return u.User != nil && platformconfig.SameOrigin(u.String(), trusted.String())
 }
