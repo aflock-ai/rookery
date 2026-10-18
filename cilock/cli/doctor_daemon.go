@@ -1,0 +1,129 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cli
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
+)
+
+// The caller's view of cilockd: eight stable names under one prefix, so a
+// prompt rule over daemon-* covers all of them (docs/design/cilockd/
+// cilockd-ux.md, the `cilock doctor` row). `cilock daemon status` is the
+// daemon's view of itself and has its own names.
+const (
+	checkNameDaemonReachable           = "daemon-reachable"
+	checkNameDaemonIdentitySelftest    = "daemon-identity-selftest"
+	checkNameDaemonCallerRegistered    = "daemon-caller-registered"
+	checkNameDaemonAgentPrincipal      = "daemon-agent-principal"
+	checkNameDaemonDeviceIdentity      = "daemon-device-identity"
+	checkNameDaemonCustody             = "daemon-custody"
+	checkNameDaemonWorkspaceRegistered = "daemon-workspace-registered"
+	checkNameDaemonUIDSeparation       = "daemon-uid-separation"
+)
+
+// daemonCheckNames is every daemon row, in report order. A row is reported,
+// never dropped (ux: "`skip` is reported, never dropped").
+var daemonCheckNames = []string{
+	checkNameDaemonReachable,
+	checkNameDaemonIdentitySelftest,
+	checkNameDaemonCallerRegistered,
+	checkNameDaemonAgentPrincipal,
+	checkNameDaemonDeviceIdentity,
+	checkNameDaemonCustody,
+	checkNameDaemonWorkspaceRegistered,
+	checkNameDaemonUIDSeparation,
+}
+
+// daemonProbeAddr is where doctor looks for cilockd. A variable only so the
+// clean-machine test can point it at a closed port.
+var daemonProbeAddr = cilockd.ListenAddr
+
+// daemonProbeTimeout covers Windows, where a connect to a closed loopback port
+// is refused only after the stack's SYN retries (about two seconds).
+const daemonProbeTimeout = 5 * time.Second
+
+// daemonChecks reports the daemon rows. Only daemon-reachable is measured:
+// this cilock has no client for the daemon's status or identity tools, so
+// every other row is skip with the reason, and none of them can fail a
+// machine whose signing does not go through a daemon.
+func daemonChecks(ctx context.Context, addr string) []DoctorCheck {
+	reach, answered := probeDaemon(ctx, addr)
+	behind := "no daemon answers " + addr + ", so there is nothing to ask"
+	if answered {
+		behind = "this cilock has no client for the daemon's status tool yet"
+	}
+	notEnrolled := "this cilock does not enroll through a daemon; `cilock run` signs in-process with today's identity"
+	return []DoctorCheck{
+		reach,
+		{Name: checkNameDaemonIdentitySelftest, Status: doctorSkip, Detail: "the caller-identity self-test runs inside the daemon: " + behind},
+		{Name: checkNameDaemonCallerRegistered, Status: doctorSkip, Detail: notEnrolled},
+		{Name: checkNameDaemonAgentPrincipal, Status: doctorSkip, Detail: notEnrolled},
+		{Name: checkNameDaemonDeviceIdentity, Status: doctorSkip, Detail: "no device key is held by a daemon on this machine's signing path: " + behind},
+		{Name: checkNameDaemonCustody, Status: doctorSkip, Detail: "no key is in daemon custody; the signing key is wherever `cilock run` finds it today"},
+		{Name: checkNameDaemonWorkspaceRegistered, Status: doctorSkip, Detail: notEnrolled},
+		{Name: checkNameDaemonUIDSeparation, Status: doctorSkip, Detail: "the signer runs as the caller's own uid; uid separation exists only once a daemon signs: " + behind},
+	}
+}
+
+// probeDaemon reports what holds addr. Refused is the only answer read as
+// "nothing there"; a timeout, a cancelled context, or any other error is
+// "could not read", which warns and never claims the port is free.
+func probeDaemon(ctx context.Context, addr string) (DoctorCheck, bool) {
+	c := DoctorCheck{Name: checkNameDaemonReachable}
+	url := "http://" + addr + "/"
+	ctx, cancel := context.WithTimeout(ctx, daemonProbeTimeout)
+	defer cancel()
+	client := &http.Client{
+		// No proxy: HTTP_PROXY must not route a loopback probe off the box.
+		Transport: &http.Transport{Proxy: nil, DialContext: (&net.Dialer{}).DialContext},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		c.Status, c.Detail = doctorWarn, "could not probe "+addr+": "+err.Error()
+		return c, false
+	}
+	req.Header.Set(cilockd.ProtocolHeader, strconv.Itoa(cilockd.ProtocolVersion))
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() == nil && isConnRefused(err) {
+			c.Status = doctorSkip
+			c.Detail = "nothing answers " + url + "; no cilockd runs here, and `cilock run` signs in-process as it does without one"
+			return c, false
+		}
+		c.Status = doctorWarn
+		c.Detail = "could not read whether cilockd answers " + url + ": " + err.Error()
+		c.Hint = "run cilock doctor again; if it repeats, something holds the port without answering"
+		return c, false
+	}
+	_ = resp.Body.Close()
+	if got := resp.Header.Get(cilockd.ProtocolHeader); got != strconv.Itoa(cilockd.ProtocolVersion) {
+		c.Status = doctorWarn
+		c.Detail = "something answers " + url + " but it is not cilockd (" + cilockd.ProtocolHeader + ": " + strconv.Quote(got) + "); a daemon installed later cannot bind this port"
+		c.Hint = "find the process holding " + addr + " and stop it before installing cilockd"
+		return c, true
+	}
+	c.Status = doctorPass
+	c.Detail = "cilockd answers " + url + " (Declared: this cilock does not check which uid holds the port)"
+	return c, true
+}

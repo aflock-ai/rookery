@@ -15,6 +15,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -179,6 +180,12 @@ func runDoctorChecks(platformURL, archivistaServer string) *DoctorReport {
 	checkDestinations(report, pc, disc)
 
 	// 4. Upload authorization was reported with the identity checks above.
+
+	// 5. The daemon rows: measured where this cilock can, skip with the reason
+	// where it cannot, and never a fail before a daemon signs anything.
+	for _, c := range daemonChecks(context.Background(), daemonProbeAddr) {
+		report.add(c)
+	}
 
 	return report
 }
