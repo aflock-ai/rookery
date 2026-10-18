@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -118,7 +119,21 @@ func (fx *fixture) tree() *cobra.Command {
 		fmt.Print(`{"direct":true}`)
 		return os.WriteFile(filepath.Join(os.Getenv("HOME"), "pin"), []byte("x"), 0o600)
 	}}
-	root.AddCommand(leaky)
+	boom := &cobra.Command{Use: "boom", RunE: func(*cobra.Command, []string) error {
+		fx.seen["boom"] = os.Getenv("HOME")
+		panic("parser fell over")
+	}}
+	slow := &cobra.Command{Use: "slow", RunE: func(c *cobra.Command, _ []string) error {
+		who := "none"
+		if cl, ok := CallerFrom(c.Context()); ok {
+			who = cl.Key()
+		}
+		fmt.Printf("start %s\n", who)
+		time.Sleep(2 * time.Millisecond)
+		fmt.Fprintf(c.OutOrStdout(), "end %s\n", who)
+		return nil
+	}}
+	root.AddCommand(leaky, boom, slow)
 	hidden := &cobra.Command{Use: "_serve", Hidden: true, RunE: run("_serve")}
 	root.AddCommand(group, signCmd, hidden)
 	return root
@@ -133,6 +148,8 @@ var fixtureTable = map[string]Entry{
 	"policy bind":          {Class: Live, Reason: "test", Allow: []string{"policy", ArgsProperty}},
 	"policy bind pushgate": {Class: Live, Reason: "test"},
 	"leaky":                {Class: Live, Reason: "test"},
+	"boom":                 {Class: Live, Reason: "test"},
+	"slow":                 {Class: Live, Reason: "test"},
 	"sign":                 {Class: Deferred, Reason: "signs"},
 }
 
@@ -145,7 +162,7 @@ func TestBuildDerivesOneToolPerRunnableCommand(t *testing.T) {
 	for _, tl := range reg.Tools() {
 		names = append(names, tl.Name)
 	}
-	if got := strings.Join(names, ","); got != "_serve,leaky,policy_bind,policy_bind_pushgate,policy_validate,sign" {
+	if got := strings.Join(names, ","); got != "_serve,boom,leaky,policy_bind,policy_bind_pushgate,policy_validate,sign,slow" {
 		t.Fatalf("tools = %s", got)
 	}
 	v, _ := reg.Tool("policy_validate")
