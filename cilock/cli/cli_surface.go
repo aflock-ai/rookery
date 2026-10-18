@@ -1,0 +1,183 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"sort"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+)
+
+// The CLI surface is the command tree as data: what formal/cilock-cli checks
+// its rules against (docs/design/planned/cilock-cli-coherence.md §5.2). The
+// field names are the Lean model's (formal/cilock-cli/CilockCli/Tree.lean), so
+// the model parses this file without a translation table.
+//
+// It is derived from the same registry the cilockd MCP tools are
+// (daemonMCPRegistry, over newRoot(true)), so there is one tree walk and the
+// daemon group is always in it.
+
+type surfaceFlag struct {
+	Name            string `json:"name"`
+	Short           string `json:"short"`
+	Kind            string `json:"kind"` // bool, scalar or repeatable
+	Hidden          bool   `json:"hidden"`
+	Deprecated      bool   `json:"deprecated"`
+	ShortDeprecated bool   `json:"shortDeprecated"`
+}
+
+type surfaceCmd struct {
+	Path        []string      `json:"path"`
+	Runnable    bool          `json:"runnable"`
+	HasChildren bool          `json:"hasChildren"`
+	Hidden      bool          `json:"hidden"`
+	Deprecated  bool          `json:"deprecated"`
+	Reports     bool          `json:"reports"`
+	Flags       []surfaceFlag `json:"flags"`
+}
+
+// surfaceFacts are the rule inputs the cobra tree does not carry. Only
+// rootHasVersion is read from the tree; the rest are asserted from the code
+// cited beside each, and each fix PR replaces its assertion with a check.
+type surfaceFacts struct {
+	RootHasVersion   bool      `json:"rootHasVersion"`
+	UsageExit        int       `json:"usageExit"`
+	ExitTable        []exitRow `json:"exitTable"`
+	EnvReads         []string  `json:"envReads"`
+	EnvListed        []string  `json:"envListed"`
+	NoColorHonoured  bool      `json:"noColorHonoured"`
+	PromptOnStdout   bool      `json:"promptOnStdout"`
+	PromptWithoutTty bool      `json:"promptWithoutTty"`
+}
+
+type exitRow struct {
+	Code    int    `json:"code"`
+	Meaning string `json:"meaning"`
+}
+
+// assertedFacts is what the code does today, read by hand.
+var assertedFacts = surfaceFacts{
+	UsageExit:        1,           // cli/root.go Execute: every error without ExitCode() exits 1
+	ExitTable:        []exitRow{}, // no documented table exists
+	EnvReads:         []string{},  // not wired yet: needs an env registry (design §5.2)
+	EnvListed:        []string{},
+	NoColorHonoured:  false, // cli/log.go newLogger: logrus TextFormatter, DisableColors unset
+	PromptOnStdout:   true,  // cli/trust.go confirm: Fprint(cmd.OutOrStdout(), "Proceed? [y/N] ")
+	PromptWithoutTty: false, // cli/trust.go: the prompt runs only when isInteractive()
+}
+
+// reportsWithoutFlag are commands whose job is a result but which have no
+// format flag to say so (design §4, CLI-4).
+// helpFlagName and formatFlagName are the pflag names the surface treats specially.
+const (
+	helpFlagName   = "help"
+	formatFlagName = "format"
+)
+
+var reportsWithoutFlag = map[string]bool{"verify-bundle": true, "agent list": true}
+
+func surfaceKind(f *pflag.Flag) string {
+	t := f.Value.Type()
+	switch {
+	case t == "bool":
+		return "bool"
+	case strings.HasSuffix(t, "Slice") || strings.HasSuffix(t, "Array"):
+		return "repeatable"
+	default:
+		return "scalar"
+	}
+}
+
+// surfaceFlags is c's own flags, persistent ones included, sorted by name.
+// Cobra's help flag is left out: it exists only once a command has executed.
+func surfaceFlags(c *cobra.Command) []surfaceFlag {
+	out := []surfaceFlag{}
+	add := func(f *pflag.Flag) {
+		if f.Name == helpFlagName {
+			return
+		}
+		out = append(out, surfaceFlag{Name: f.Name, Short: f.Shorthand, Kind: surfaceKind(f),
+			Hidden: f.Hidden, Deprecated: f.Deprecated != "", ShortDeprecated: f.ShorthandDeprecated != ""})
+	}
+	c.LocalNonPersistentFlags().VisitAll(add)
+	c.PersistentFlags().VisitAll(add)
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func surfaceCommand(c *cobra.Command, path []string) surfaceCmd {
+	reports := reportsWithoutFlag[strings.Join(path, " ")]
+	for _, n := range []string{jsonFlag, formatFlagName, "output-format"} {
+		if f := c.Flags().Lookup(n); f != nil && !f.Hidden {
+			reports = true
+		}
+	}
+	return surfaceCmd{Path: path, Runnable: c.Runnable(), HasChildren: c.HasSubCommands(),
+		Hidden: c.Hidden, Deprecated: c.Deprecated != "", Reports: reports, Flags: surfaceFlags(c)}
+}
+
+// cliSurface renders the surface: one command per line, sorted by path, so a
+// change to one command is a one-line diff.
+func cliSurface() ([]byte, error) {
+	reg, err := daemonMCPRegistry()
+	if err != nil {
+		return nil, err
+	}
+	root := daemonToolTree()
+	cmds := map[string]surfaceCmd{"": surfaceCommand(root, []string{})}
+	for _, t := range reg.Tools() {
+		c, _, err := root.Find(strings.Fields(t.Path))
+		if err != nil {
+			return nil, err
+		}
+		for p := c; p != nil && p != root; p = p.Parent() {
+			words := strings.Fields(strings.TrimPrefix(p.CommandPath(), root.Name()))
+			cmds[strings.Join(words, " ")] = surfaceCommand(p, words)
+		}
+	}
+	keys := make([]string, 0, len(cmds))
+	for k := range cmds {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	facts := assertedFacts
+	facts.RootHasVersion = root.Version != ""
+	fb, err := json.Marshal(facts)
+	if err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	b.WriteString("{\"facts\":")
+	b.Write(fb)
+	b.WriteString(",\n\"commands\":[\n")
+	for i, k := range keys {
+		cb, err := json.Marshal(cmds[k])
+		if err != nil {
+			return nil, err
+		}
+		b.Write(cb)
+		if i < len(keys)-1 {
+			b.WriteString(",")
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("]}\n")
+	return b.Bytes(), nil
+}
