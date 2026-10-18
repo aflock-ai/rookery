@@ -81,12 +81,14 @@ var (
 )
 
 // helperBinary is a copy of the test binary that other uids can execute: the
-// go test build directory is 0700 to its owner.
+// go test build directory is 0700 to its owner. It goes under /tmp, not
+// $TMPDIR, because the redtest harness gives each run a 0700 TMPDIR that the
+// other uids cannot traverse (jade/internal/cilockdredtest/vm.go).
 func helperBinary(t *testing.T) string {
 	t.Helper()
 	helperOnce.Do(func() {
 		var dir string
-		if dir, helperErr = os.MkdirTemp("", "cilockd-helper-"); helperErr != nil {
+		if dir, helperErr = os.MkdirTemp("/tmp", "cilockd-helper-"); helperErr != nil {
 			return
 		}
 		b, err := os.ReadFile(os.Args[0])

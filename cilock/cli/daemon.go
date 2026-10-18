@@ -141,7 +141,7 @@ func daemonServeCmd() *cobra.Command {
 			}
 			ln = cilockd.IdentifyingListener(ln, id, lookup, cmd.ErrOrStderr())
 			srv := &http.Server{
-				Handler:           cilockd.Handler(id),
+				Handler:           cilockd.Handler(cilockd.Config{Identity: id, Registry: cilockd.DirRegistry(cilockd.EntriesDir)}),
 				ConnContext:       cilockd.ConnContext,
 				ReadHeaderTimeout: 10 * time.Second,
 			}

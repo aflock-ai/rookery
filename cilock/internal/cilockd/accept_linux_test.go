@@ -19,12 +19,15 @@
 package cilockd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/user"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,6 +148,64 @@ func TestCD26_FailedSelfTestAdmitsWithoutAUid(t *testing.T) {
 	if err != nil || ok || c != (mcptools.Caller{}) {
 		t.Fatalf("caller %+v ok=%v err=%v", c, ok, err)
 	}
+}
+
+// TestCD7_UIDWithNoPasswdEntryIsServed (root): a peer whose uid has no
+// passwd entry, as in a container run with --user, is identified by the
+// kernel's uid alone. The lookup returns an empty username, the caller is
+// complete, and the accept decision admits it.
+func TestCD7_UIDWithNoPasswdEntryIsServed(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root to dial as a uid with no passwd entry")
+	}
+	uid := unnamedMappedUID(t)
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	dialAs(t, uid, ln.Addr().String())
+	_ = ln.SetDeadline(time.Now().Add(10 * time.Second))
+	conn, err := ln.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	c, err := newTestLookup(t).Lookup(conn)
+	if err != nil || c.UID != strconv.FormatUint(uint64(uid), 10) || c.Username != "" {
+		t.Fatalf("lookup %+v, %v", c, err)
+	}
+	if _, ok := mcptools.CallerFrom(mcptools.WithCaller(context.Background(), c)); !ok {
+		t.Fatalf("a nameless caller is incomplete: %+v", c)
+	}
+	got, reason := admitConn(true, true, func() (mcptools.Caller, error) { return c, nil }, uidPolicy{daemon: "0"})
+	if reason != "" || got == nil || routeVerdict(true, got, false, routeStatus) != nil {
+		t.Fatalf("admit %+v %q", got, reason)
+	}
+}
+
+// unnamedMappedUID is a uid with no passwd entry that this user namespace
+// maps, so the test can setuid to it: CI's root job runs in a namespace that
+// maps only the low uids, where a setuid outside the map is EINVAL.
+func unnamedMappedUID(t *testing.T) uint32 {
+	t.Helper()
+	b, err := os.ReadFile("/proc/self/uid_map")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, uid := range []uint32{54321, 43210, 32109, 21098} {
+		if _, err := user.LookupId(strconv.FormatUint(uint64(uid), 10)); err == nil {
+			continue
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+			var inside, outside, count uint64
+			if n, _ := fmt.Sscan(line, &inside, &outside, &count); n == 3 && uint64(uid) >= inside && uint64(uid) < inside+count {
+				return uid
+			}
+		}
+	}
+	t.Skip("no uid without a passwd entry is mapped in this user namespace")
+	return 0
 }
 
 // The same caller is seen on two requests over one keep-alive connection,

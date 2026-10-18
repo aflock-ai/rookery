@@ -29,6 +29,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 )
 
 const statusCall = `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"status","arguments":{}}}`
@@ -49,7 +51,20 @@ func stubIdentity(t *testing.T, err error) *Identity {
 	return id
 }
 
+type fixedRegistry bool
+
+func (f fixedRegistry) Registered(Caller) bool { return bool(f) }
+
+// serveIdentity serves Handler with every connection identified as
+// testCaller, registered.
 func serveIdentity(t *testing.T, id *Identity) string {
+	t.Helper()
+	return serveWith(t, Config{Identity: id, Registry: fixedRegistry(true)}, &testCaller)
+}
+
+// serveWith serves cfg; caller, when non-nil, is attached to every
+// connection as ConnContext would attach a verified one.
+func serveWith(t *testing.T, cfg Config, caller *Caller) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("cilockd is linux and darwin only")
@@ -58,7 +73,10 @@ func serveIdentity(t *testing.T, id *Identity) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: Handler(id), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Handler: Handler(cfg), ReadHeaderTimeout: 5 * time.Second}
+	if caller != nil {
+		srv.ConnContext = func(ctx context.Context, _ net.Conn) context.Context { return mcptools.WithCaller(ctx, *caller) }
+	}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return ln.Addr().String()

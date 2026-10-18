@@ -1,0 +1,163 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// jade:ring local
+
+package cilockd
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// The structural set is the one place it is defined; everything else, a
+// method or tool this table has never heard of included, needs an entry.
+func TestCD7_StructuralSet(t *testing.T) {
+	live := func(n string) bool { return n == "verify" }
+	for _, c := range []struct {
+		method, tool string
+		want         route
+	}{
+		{"tools/call", "status", routeStatus},
+		{"initialize", "", routeStructural},
+		{"notifications/initialized", "", routeStructural},
+		{"server/discover", "", routeStructural},
+		{"tools/list", "", routeStructural},
+		{"ping", "", routeStructural},
+		{"tools/call", "identity", routeStructural},
+		{"tools/call", "verify", routeStructural},
+		{"tools/call", "attest_run", routeOther},
+		{"tools/call", "", routeOther},
+		{"resources/list", "", routeOther},
+		{"Initialize", "", routeOther},
+		{"tools/list ", "", routeOther},
+		{"initialize", "attest_run", routeStructural}, // a name on a non-call method selects nothing
+	} {
+		if got := classifyMCP(c.method, c.tool, live); got != c.want {
+			t.Errorf("%q %q: %s, want %s", c.method, c.tool, got, c.want)
+		}
+	}
+	if classifyMCP("tools/call", "verify", nil) != routeOther {
+		t.Error("with no live-tool hook a live name is served to an unregistered uid")
+	}
+}
+
+// TestCD7_RegistryReadsOnlyWellFormedNames: the entry name is built from the
+// caller's uid or SID, so nothing that is not one can reach the path, and an
+// entry that is not a regular file (a symlink, a directory) is no entry.
+func TestCD7_RegistryReadsOnlyWellFormedNames(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"uid-1000.json", "sid-S-1-5-21-1-2-3-1001.json"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "uid-1002.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "uid-1000.json"), filepath.Join(dir, "uid-1003.json")); err != nil {
+		t.Fatal(err)
+	}
+	reg := DirRegistry(dir)
+	for _, c := range []struct {
+		uid, sid string
+		want     bool
+	}{
+		{"1000", "", true},
+		{"", "S-1-5-21-1-2-3-1001", true},
+		{"1001", "", false},
+		{"1002", "", false}, // a directory
+		{"1003", "", false}, // a symlink to a real entry
+		{"../uid-1000", "", false},
+		{"1000.json/..", "", false},
+		{"-1", "", false},
+		{"4294967296", "", false},
+		{"", "S-1-5-21-1-2-3-1001/../..", false},
+		{"", "S-1-", false},
+		{"1000", "S-1-5-21-1-2-3-1001", false}, // both is neither
+		{"", "", false},
+	} {
+		if got := reg.Registered(Caller{UID: c.uid, SID: c.sid}); got != c.want {
+			t.Errorf("uid %q sid %q: %v, want %v", c.uid, c.sid, got, c.want)
+		}
+	}
+	if DirRegistry(filepath.Join(dir, "absent")).Registered(Caller{UID: "1000"}) {
+		t.Error("an unreadable store registered a caller")
+	}
+}
+
+// TestCD7_UnregisteredGetsOnlyTheStructuralSet drives the handler with a
+// verified, unregistered caller: the structural set and status are answered,
+// everything else is daemon-caller-unregistered with nothing else in it.
+func TestCD7_UnregisteredGetsOnlyTheStructuralSet(t *testing.T) {
+	addr := serveWith(t, Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(false)}, &testCaller)
+	h := map[string]string{"Host": ListenAddr, ProtocolHeader: "1", "Content-Type": "application/json"}
+	call := func(method, tool string) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":{"name":"` + tool + `"}}`
+	}
+	for _, body := range []string{statusCall, call("initialize", ""), call("tools/list", ""), call("ping", ""), call("tools/call", "identity")} {
+		if got := roundTrip(t, addr, http.MethodPost, "/mcp", h, body); got.status != http.StatusOK {
+			t.Errorf("%s: %d %s", body, got.status, got.body)
+		}
+	}
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/mcp", call("tools/call", "attest_run")},
+		{http.MethodPost, "/mcp", call("resources/list", "")},
+		{http.MethodPost, "/mcp", `not json`},
+		{http.MethodGet, "/mcp", ""},
+		{http.MethodPost, "/git/sign-commit", `{}`},
+	} {
+		got := roundTrip(t, addr, c.method, c.path, h, c.body)
+		var ref Refusal
+		if err := json.Unmarshal(got.body, &ref); err != nil || got.status != http.StatusForbidden ||
+			ref.Code != CodeCallerUnregistered || ref.Detail != nil {
+			t.Errorf("%s %s %s: %d %s", c.method, c.path, c.body, got.status, got.body)
+		}
+	}
+}
+
+// TestCD7_NamelessCallerIsServed: a verified uid with no passwd entry has no
+// username. The username is display only, so the per-request gate serves it
+// like any other caller.
+func TestCD7_NamelessCallerIsServed(t *testing.T) {
+	nameless := testCaller
+	nameless.Username = ""
+	addr := serveWith(t, Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true)}, &nameless)
+	h := map[string]string{"Host": ListenAddr, ProtocolHeader: "1", "Content-Type": "application/json"}
+	if got := roundTrip(t, addr, http.MethodPost, "/mcp", h, statusCall); got.status != http.StatusOK {
+		t.Fatalf("nameless caller, status: %d %s", got.status, got.body)
+	}
+}
+
+// TestCD7_NoCallerIsNeverServed: a connection with no verified caller (one
+// admitted while the self-test was failing, or a caller that fails
+// mcptools' completeness check) gets nothing but the refusal once the
+// self-test passes, status included.
+func TestCD7_NoCallerIsNeverServed(t *testing.T) {
+	partial := testCaller
+	partial.Cookie = "0"
+	for name, caller := range map[string]*Caller{"none": nil, "partial": &partial} {
+		addr := serveWith(t, Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true)}, caller)
+		h := map[string]string{"Host": ListenAddr, ProtocolHeader: "1", "Content-Type": "application/json"}
+		for _, body := range []string{statusCall, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`} {
+			got := roundTrip(t, addr, http.MethodPost, "/mcp", h, body)
+			if got.status != http.StatusServiceUnavailable || refusalCode(t, got) != CodePeerIdentityUnavailable {
+				t.Errorf("%s caller, %s: %d %s", name, body, got.status, got.body)
+			}
+		}
+	}
+}

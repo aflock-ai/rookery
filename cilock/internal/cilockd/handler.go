@@ -19,41 +19,68 @@ import (
 	"errors"
 	"io"
 	"net/http"
+
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 )
 
 // maxMCPBody bounds what the stub reads of a POST that passed the guard.
 const maxMCPBody = 1 << 20
 
+// Config is what the handler decides with. Identity and Registry are
+// required; LiveTool is mcptools' live class, which joins the structural set.
+type Config struct {
+	Identity *Identity
+	Registry Registry
+	LiveTool func(name string) bool
+}
+
 // Handler is the daemon's whole HTTP surface in this phase: Guard in front of
-// every route, then the MCP endpoint. Paths are matched exactly, never through
-// http.ServeMux, whose path cleaning would answer "//mcp" with a redirect.
-// While id's self-test has failed, everything but the status tool is refused
-// with the self-test-failed reply (cilockd.md §3.2).
-func Handler(id *Identity) http.Handler {
+// every route, then the per-request half of the accept decision (admit), then
+// the MCP endpoint. Paths are matched exactly, never through http.ServeMux,
+// whose path cleaning would answer "//mcp" with a redirect.
+func Handler(cfg Config) http.Handler {
 	return Guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != mcpPath {
-			if !id.Passed() {
-				writeRefusal(w, http.StatusServiceUnavailable, selfTestRefusal())
-				return
+			if cfg.admit(w, r, routeOther) {
+				http.NotFound(w, r)
 			}
-			http.NotFound(w, r)
 			return
 		}
-		serveMCP(w, r, id)
+		serveMCP(w, r, cfg)
 	}))
+}
+
+// admit applies routeVerdict to one request and writes the refusal when there
+// is one. The caller comes only from the connection's context (ConnContext),
+// never from anything the request carries.
+func (cfg Config) admit(w http.ResponseWriter, r *http.Request, rt route) bool {
+	var caller *Caller
+	registered := false
+	if c, ok := mcptools.CallerFrom(r.Context()); ok {
+		caller = &c
+		registered = cfg.Registry != nil && cfg.Registry.Registered(c)
+	}
+	ref := routeVerdict(cfg.Identity.Passed(), caller, registered, rt)
+	if ref == nil {
+		return true
+	}
+	status := http.StatusServiceUnavailable
+	if ref.Code == CodeCallerUnregistered {
+		status = http.StatusForbidden
+	}
+	writeRefusal(w, status, ref)
+	return false
 }
 
 // serveMCP answers GET, DELETE and every other non-POST 405: the stateless
 // server opens no stream in either era (cilockd.md §4.1, "Eras"). A POST gets
 // the status stub until the go-sdk server replaces it (phase1-pr-plan.md P07).
-func serveMCP(w http.ResponseWriter, r *http.Request, id *Identity) {
+func serveMCP(w http.ResponseWriter, r *http.Request, cfg Config) {
 	if r.Method != http.MethodPost {
-		if !id.Passed() {
-			writeRefusal(w, http.StatusServiceUnavailable, selfTestRefusal())
-			return
+		if cfg.admit(w, r, routeOther) {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "cilockd serves no stream; POST only", http.StatusMethodNotAllowed)
 		}
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "cilockd serves no stream; POST only", http.StatusMethodNotAllowed)
 		return
 	}
 	var req struct {
@@ -75,27 +102,30 @@ func serveMCP(w http.ResponseWriter, r *http.Request, id *Identity) {
 		}
 	}
 	if err != nil || req.JSONRPC != "2.0" {
+		if !cfg.admit(w, r, routeOther) {
+			return
+		}
 		resp["id"] = nil
 		resp["error"] = map[string]any{"code": -32700, "message": "not a JSON-RPC 2.0 request"}
 		writeJSON(w, resp)
 		return
 	}
 	resp["id"] = req.ID
-	if req.Method != "tools/call" || req.Params.Name != "status" {
-		if !id.Passed() {
-			writeRefusal(w, http.StatusServiceUnavailable, selfTestRefusal())
-			return
-		}
+	rt := classifyMCP(req.Method, req.Params.Name, cfg.LiveTool)
+	if !cfg.admit(w, r, rt) {
+		return
+	}
+	if rt != routeStatus {
 		resp["error"] = map[string]any{"code": -32601, "message": "this cilockd skeleton serves only the status tool"}
 		writeJSON(w, resp)
 		return
 	}
 	// status re-runs the self-test (§11.3); on failure the reply is the
 	// refusal alone. The stub names no caller, principal, workspace or
-	// credential: nothing here reads the peer's identity yet (P06).
+	// credential (formal-basis.md §2).
 	var out any = selfTestRefusal()
 	isError := true
-	if id.Check(r.Context()) {
+	if cfg.Identity.Check(r.Context()) {
 		out = map[string]any{"daemon": "cilockd", "protocol": ProtocolVersion, "phase": "skeleton", "identity_selftest": statusPass}
 		isError = false
 	}
