@@ -18,7 +18,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -114,9 +113,13 @@ func EvaluateRegoPolicyForPredicateType(attestor attestation.Attestor, predicate
 	warnRegoFailOpen(policies)
 
 	// Use a timeout context to prevent DoS from malicious or poorly-written
-	// Rego policies that loop indefinitely.
+	// Rego policies that loop indefinitely, and a memory budget so one cannot
+	// allocate until that deadline either (#12646, regomemory.go). Both cover
+	// the missing-field check below, which evaluates the same modules.
 	ctx, cancel := context.WithTimeout(context.Background(), regoEvalTimeout)
 	defer cancel()
+	ctx, stop := withRegoMemoryBudget(ctx)
+	defer stop()
 
 	if err := evaluateRegoInput(ctx, input, policies, attestor.Type(), predicateType); err != nil {
 		return err
@@ -186,15 +189,11 @@ func evaluateRegoInput(ctx context.Context, input interface{}, policies []RegoPo
 
 	rs, err := r.Eval(ctx)
 	if err != nil {
-		// Out of time (or cancelled) the engine answered nothing. That is a
+		// Out of time or memory (or cancelled) the engine answered nothing. That is a
 		// refusal to answer, which the verifier returns unsigned, not a FAILED
 		// verdict a warn-mode caller or a human override could admit (#9820 E8).
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			code := "timeout"
-			if errors.Is(ctxErr, context.Canceled) {
-				code = "cancelled"
-			}
-			return ErrRegoEvaluationRefused{Code: code, cause: fmt.Errorf("rego policy evaluation for attestor type %s: %w", attestorType, err)}
+		if ctx.Err() != nil {
+			return ErrRegoEvaluationRefused{Code: regoRefusalCode(ctx), cause: fmt.Errorf("rego policy evaluation for attestor type %s: %w", attestorType, err)}
 		}
 		return fmt.Errorf("rego policy evaluation error for attestor type %s: %w", attestorType, err)
 	}

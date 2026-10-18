@@ -117,7 +117,7 @@ func (p *strictProbes) eval(ctx context.Context, input interface{}) ([]string, e
 	rs, err := rego.New(opts...).Eval(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ErrRegoEvaluationRefused{Code: "timeout", cause: err}
+			return nil, ErrRegoEvaluationRefused{Code: regoRefusalCode(ctx), cause: err}
 		}
 		return nil, fmt.Errorf("rego: missing-field check failed to evaluate (%v); refusing (#9820)", err)
 	}

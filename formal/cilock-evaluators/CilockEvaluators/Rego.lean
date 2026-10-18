@@ -1,10 +1,11 @@
--- cite: attestation/policy/rego.go:63-255 sha256:76586675bac26f9f675a7427cf9971fdf95d83dffd0072c1a204d1b5375f936c
+-- cite: attestation/policy/rego.go:62-254 sha256:82d10e89ce5c81bed799c989d482678f008f318e433479063af892e218ddccec
 -- cite: attestation/policy/rego.go:34-39 sha256:842103b4eef11ae89d6e0fb75474a4d1a430065ebfa01b7c1f5f105babbc4a01
 -- cite: attestation/policy/rego.go:118 sha256:8ba0d3e19b058269478748cefd49715d8105ef20fdab122a0c62ac2c673a451e
--- cite: attestation/policy/rego.go:187-200 sha256:f2d1c2a9adf342f61c56856c27a0c0cae27c3249c2afa71d0151297c4852eebe
+-- cite: attestation/policy/rego.go:190-199 sha256:1be8e5a3a351db3b65c76e25e545df5f729b555495ccc8fc27028daaaf9a4ab6
 -- cite: attestation/policy/regoallow.go:24-31 sha256:44a14ab874136e53c7aa6002846fcadaf5346339eeb7e1c5e71aabc3b5cbdaa7
 -- cite: attestation/policy/regostrict.go:81-101 sha256:7f64aa8be20a2e978d2b539e29c9bf3471a9d704542b12fae7df2f6a7d70f653
--- cite: attestation/policy/regorefusal.go:19-30 sha256:809bb7442173a1ef44dde9b334669736344fdbcb3ca455b7088f83b10d8b820f
+-- cite: attestation/policy/regorefusal.go:19-31 sha256:ae2c6e5a0682e8067aa4d9a57d3e7168e32ed2af2925665a18b9f287092e7bd1
+-- cite: attestation/policy/regomemory.go:159-168 sha256:00dc3b6870a653d225e499d568f0d6148e1512f93a3ba964f951db1872b3d221
 /-
   CilockEvaluators.Rego: `EvaluateRegoPolicy` / `evaluateRegoInput`
   (attestation/policy/rego.go), with the checks it runs before and after the
@@ -16,7 +17,7 @@
   `data.<pkg>.deny` after merging every module of that package, a flag for
   "OPA returned an error" (compile error, builtin error under
   StrictBuiltinErrors, conflicting complete rules), whether that error is the
-  30 s deadline (rego.go), and what regostrict.go's missing-field probe
+  30 s deadline or the memory budget (rego.go, regomemory.go), and what regostrict.go's missing-field probe
   reported. Everything the Go code decides from those values is modelled
   exactly.
 -/
@@ -57,13 +58,14 @@ structure Module where
   deriving DecidableEq, Repr
 
 -- cite: attestation/policy/regostrict.go:28-58 sha256:c5a1116b0f62cd47dfcf1f768f454db0f22277a44b0e025567054cf029cd45da
--- cite: attestation/policy/regostrict.go:103-123 sha256:0dc126d08e508cc2af6bfdcb281d52324f90be98887ccea7050c2476cf71239e
+-- cite: attestation/policy/regostrict.go:103-123 sha256:0487b743e9426432d4d633754e6df93b34196d2523070fd2f58db5a26a5911fd
 /-- What regostrict.go's missing-field probe reports. It runs only after the
 deny query admitted, against the same input and under the same deadline.
 * `clean`: no input read an admitting deny body depended on is undefined;
 * `missing`: some such read is undefined, or the probe could not be built or
   evaluated (both are errors, regostrict.go);
-* `timeout`: the shared deadline ran out during the probe (regostrict.go). -/
+* `timeout`: the shared deadline or memory budget ran out during the probe
+  (regostrict.go, regomemory.go). -/
 inductive Probe where
   | clean
   | missing
@@ -72,7 +74,8 @@ inductive Probe where
 
 /-- What OPA produced for one evaluation. `allow` is carried only so the model
 can state that nothing reads it. `timeout` says whether a `fault` is the
-deadline or a cancellation (`ctx.Err() != nil`, rego.go). -/
+deadline, the memory budget (#12646) or a cancellation (`ctx.Err() != nil`,
+rego.go): the context ended, whatever ended it. -/
 structure OpaRun where
   fault : Bool
   timeout : Bool
@@ -104,7 +107,7 @@ def DenyValue.nonEmpty : DenyValue → Bool
 -- cite: attestation/policy/rego.go:144-147 sha256:fa2694426e2b64f34dd53131bea0cc5716d9ec79a6221e2d82af139eab73128a
 -- cite: attestation/policy/rego.go:160-163 sha256:917cf75f3dc243cd95443572aa04b52e883a1aa7d866c34b0ea37f4026b55356
 -- cite: attestation/policy/rego.go:151-154 sha256:f1124a69976cbfc14aa79c7bf72e8ee3acdadd6fa3d452edc57bd22076239638
--- cite: attestation/policy/rego.go:187-200 sha256:f2d1c2a9adf342f61c56856c27a0c0cae27c3249c2afa71d0151297c4852eebe
+-- cite: attestation/policy/rego.go:190-199 sha256:1be8e5a3a351db3b65c76e25e545df5f729b555495ccc8fc27028daaaf9a4ab6
 -- cite: attestation/policy/rego.go:207-209 sha256:c3de20442e68a81e757aaae977cec966e4fa27d3c3924633da910b7d6aca8b65
 -- cite: attestation/policy/rego.go:244-245 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
 -- cite: attestation/policy/rego.go:250-251 sha256:8652ff077745e11f2003b1666ef3c4c0c42d5ff4e3db04531c39cb35eae5ae44
@@ -121,12 +124,14 @@ Order, as in the Go code:
    fails at step 2 or 5 instead, so the order of 2 and 3 does not matter;
 4. a duplicate package with hardening on: error (rego.go);
    without it the query names the package once and OPA merges (rego.go);
-5. OPA error: refused when it is the deadline, else error (rego.go, #9872);
+5. OPA error: refused when it is the deadline or the memory budget, else
+   error (rego.go, #9872, #12646);
 6. some queried `deny` undefined: the conjunctive query has no row: error (rego.go);
 7. some `deny` not a collection: `ErrRegoInvalidData` (rego.go);
 8. some `deny` non-empty: deny (rego.go);
 9. otherwise the admit goes to the missing-field probe: clean passes, a
-   missing read is an error, a deadline is refused (regostrict.go, #9869). -/
+   missing read is an error, a deadline or memory budget is refused
+   (regostrict.go, #9869). -/
 def eval (rejectDup : Bool) (mods : List Module) (run : OpaRun) : Verdict :=
   if mods.isEmpty then .pass
   else if mods.any (fun m => !m.parses) then .error
@@ -296,11 +301,12 @@ theorem probe_unclean_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · exact hne h
   · exact hp h
 
--- cite: attestation/policy/rego.go:187-200 sha256:f2d1c2a9adf342f61c56856c27a0c0cae27c3249c2afa71d0151297c4852eebe
-/-- A refusal comes only from the deadline: the deny query or the probe ran
-out of time (rego.go, regostrict.go). Nothing else the evaluator sees
-produces `refused`, and the deadline never produces a pass or a deny
-(#9872: a timeout is unsigned, not a FAILED verdict). -/
+-- cite: attestation/policy/rego.go:190-199 sha256:1be8e5a3a351db3b65c76e25e545df5f729b555495ccc8fc27028daaaf9a4ab6
+/-- A refusal comes only from the context ending: the deny query or the probe
+ran out of time or of its memory budget (rego.go, regostrict.go,
+regomemory.go). Nothing else the evaluator sees produces `refused`, and
+neither budget ever produces a pass or a deny (#9872: a timeout is unsigned,
+not a FAILED verdict; #12646 holds a memory refusal to the same rule). -/
 theorem refused_only_on_deadline (rd : Bool) (mods : List Module) (run : OpaRun)
     (h : eval rd mods run = .refused) :
     (run.fault = true ∧ run.timeout = true) ∨ run.probe = .timeout := by

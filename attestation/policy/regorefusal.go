@@ -17,7 +17,8 @@ package policy
 import "errors"
 
 // ErrRegoEvaluationRefused means a Rego evaluation produced no verdict: it ran
-// out of its deadline ("timeout") or its context was cancelled ("cancelled").
+// out of its deadline ("timeout"), out of its memory budget ("memory",
+// regomemory.go), or its context was cancelled ("cancelled").
 // Like ErrAIEvaluationRefused, it is a refusal to answer, which Verify returns
 // as an error (unsigned) when no other witness satisfied the step, never a
 // FAILED verdict (#9820 E8, Pushgate contract: timeouts are unsigned).

@@ -369,6 +369,8 @@ func ProbeRegoEmptyPredicate(policies []RegoPolicy) (admits bool, err error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), regoProbeTimeout)
 	defer cancel()
+	ctx, stop := withRegoMemoryBudget(ctx)
+	defer stop()
 	err = evaluateRegoInput(ctx, map[string]interface{}{}, policies, "empty-predicate probe", "")
 	if err == nil {
 		return true, nil
@@ -376,6 +378,9 @@ func ProbeRegoEmptyPredicate(policies []RegoPolicy) (admits bool, err error) {
 	var denied ErrPolicyDenied
 	if errors.As(err, &denied) {
 		return false, nil
+	}
+	if regoRefusalCode(ctx) == "memory" {
+		return false, fmt.Errorf("empty-predicate probe exceeded its memory budget: %w", err)
 	}
 	if ctx.Err() != nil {
 		return false, fmt.Errorf("empty-predicate probe did not finish within %s: %w", regoProbeTimeout, err)

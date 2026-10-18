@@ -37,7 +37,7 @@ abbrev Timestamp := Nat
 
 -- cite: attestation/policy/ai_jev.go:35-45 sha256:fa89c682b1b70931f3ec4609129ace3190a81aaa4ca9640609dda9f266197b8a
 -- cite: attestation/policy/policy.go:765-794 sha256:cfee072d06f1ff6ddf0165b79bb2d570d5a311aadd37c14c29a8bb7bfb4800cf
--- cite: attestation/policy/regorefusal.go:19-44 sha256:51cefd7488b8b398e3a4d26166e15aa0eb3e9e548ff4e0cf5d65584b9f573a96
+-- cite: attestation/policy/regorefusal.go:19-45 sha256:f8bb3424483e432a1a37e6d8400a26c745538d28865e2e04e8ec3f4890c0569a
 /-- The outcome of one evaluator run.
 
 * `pass`    : the evaluator affirmatively admitted the input.
@@ -45,8 +45,9 @@ abbrev Timestamp := Nat
 * `error`   : no verdict (parse/compile/eval error, malformed reply).
 * `refused` : no completed verdict because the evaluator refused to answer:
               an AI refusal (`ErrAIEvaluationRefused`, `ai_jev.go`) or a
-              Rego evaluation that ran out of its deadline
-              (`ErrRegoEvaluationRefused`, `regorefusal.go`, #9872). Kept
+              Rego evaluation that ran out of its deadline or memory
+              budget (`ErrRegoEvaluationRefused`, `regorefusal.go`, #9872,
+              #12646). Kept
               apart from `error` because the verifier aggregates it
               differently (`policy.go`, `refusedAIResults`).
 
