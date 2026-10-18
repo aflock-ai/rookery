@@ -27,6 +27,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock doctor` | Read-only preflight: is the environment sane to attest + upload against the platform? |
 | `cilock git configure` | Configure Git commit and tag signing through CI/lock's standard X.509 signing protocol. |
 | `cilock pushgate status` | Show whether the exact current ref and commit were accepted and delivered by Pushgate. |
+| `cilock pushgate connect` | Redeem a Pushgate setup link and push through the gate with the credential kept out of every URL, config value and output. |
 | `cilock pushgate credential` | Git credential helper for the Pushgate push credential; git runs it, for exactly one repository URL. |
 | `cilock run [cmd]` | Run a command and record signed attestations about its execution. |
 | `cilock attest` | Record attestations without wrapping a command (sugar for `run -- true`; for consultative/at-rest attestors). |
@@ -373,14 +374,84 @@ cilock pushgate status --wait
 cilock pushgate status --wait --timeout 20m --json
 ```
 
+## `cilock pushgate connect`
+
+Redeems a Pushgate setup link and configures the current clone to push through
+the gate. The push credential goes to CI/lock's owner-only store
+(`pushgate-credentials.json` in the state directory). It never appears in a
+remote URL, a Git config value, a process argument or the terminal.
+
+connect sets one push URL and writes no `credential.*` configuration:
+
+```text
+pushgate::https://pushgate.dev/gh/<owner>/<repo>.git
+```
+
+With delivery enabled it replaces every push URL of `origin` (the fetch URL
+stays on GitHub); otherwise it adds a `pushgate` remote, or replaces the push
+URLs of the one you have. `git remote -v` shows the URL above.
+
+The `pushgate::` prefix makes git run `git-remote-pushgate`, which every CI/lock
+installer links next to `cilock`. On each push it:
+
+1. refuses, with nothing sent, unless the store holds a credential for exactly
+   the URL git resolved, after any `insteadOf` rewrite;
+2. appends an empty `credential.helper`, then
+   [`cilock pushgate credential`](#cilock-pushgate-credential), then
+   `credential.useHttpPath=true` to the push's command-scope configuration,
+   which git reads after every config file, include, worktree config,
+   `GIT_CONFIG_COUNT` entry and `-c`. That push asks CI/lock's helper and no
+   other, with the repository path;
+3. hands over to git's own HTTPS transport.
+
+What connect does, in order:
+
+1. Discovers the Pushgate origin from the selected platform and refuses a link
+   on any other origin before sending anything.
+2. Checks what it can without the credential: that this is a Git checkout,
+   and that `git-remote-pushgate` is on `PATH`.
+3. Redeems the single-use link (`POST /gh/<owner>/<repo>/agent-setup/redeem`).
+   If an agent is enrolled for this platform with a listed repository scope, it
+   refuses a repository outside that scope.
+4. Stores the credential, keyed by the exact repository URL. Connecting again
+   replaces it.
+5. Sets the push URL. If that fails, the credential stays stored and connect
+   prints the one `git` command to run.
+6. Reports whether `git push <remote>` from this worktree goes only to the
+   gate URL. connect replaces only the push URLs in the clone's own config, so
+   one from a global, included or worktree config is reported, by remote name.
+   It prints no URL that git returned. It reports routing; it does not promise
+   it. Only the gate URL releases the credential, and refusing direct pushes
+   to GitHub is a repository rule.
+
+connect does not rewrite a credential left in an old remote URL; it keeps
+working until it is revoked.
+
+`git-remote-pushgate` reads the store from the environment of each push, so a
+push run with a different `CILOCK_STATE_DIR` than connect is refused rather
+than sent. connect does not run on Windows yet.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--platform-url <url>` | selected login | The platform whose discovery names the trusted Pushgate origin. |
+
+```bash
+cilock pushgate connect 'https://pushgate.dev/gh/acme/api/agent-setup/prompt.md?agent=...&setup=...'
+# With delivery enabled, origin pushes through the gate:
+git push origin HEAD
+# Without delivery, push to the remote connect added:
+git push pushgate HEAD
+```
+
 ## `cilock pushgate credential`
 
 Git's credential helper for the Pushgate push credential. It keeps the
 credential out of the remote URL, Git config and process arguments: the
 credential lives in CI/lock's state directory (`pushgate-credentials.json`,
 owner-only), keyed by the exact repository URL it was issued for. You do not
-run it by hand. It is configured for one repository URL, with
-`credential.useHttpPath`, and git runs it.
+run it by hand, and connect writes it into no config file:
+`git-remote-pushgate` names it, with `credential.useHttpPath`, for each push,
+and git runs it.
 
 | Operation | What it does |
 |---|---|
