@@ -42,9 +42,9 @@ func ValidateListen(addr string) error {
 		map[string]string{"listen": addr})}
 }
 
-// Listen validates addr and binds it with SO_REUSEADDR cleared, so a
-// wildcard squatter on the port is EADDRINUSE on macOS as it is on Linux
-// (§11.2 "Collision is a hard failure").
+// Listen validates addr and binds it with SO_REUSEADDR cleared (unix) or
+// SO_EXCLUSIVEADDRUSE set (windows), so a squatter on the port is a bind error
+// on every platform (§11.2 "Collision is a hard failure").
 func Listen(ctx context.Context, addr string) (net.Listener, error) {
 	if err := ValidateListen(addr); err != nil {
 		return nil, err
@@ -53,6 +53,6 @@ func Listen(ctx context.Context, addr string) (net.Listener, error) {
 }
 
 func bind(ctx context.Context, addr string) (net.Listener, error) {
-	lc := net.ListenConfig{Control: clearReuseAddr}
+	lc := net.ListenConfig{Control: listenControl}
 	return lc.Listen(ctx, "tcp4", addr)
 }

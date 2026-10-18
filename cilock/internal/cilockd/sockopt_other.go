@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !unix
+//go:build !unix && !windows
 
 package cilockd
 
@@ -21,7 +21,7 @@ import (
 	"syscall"
 )
 
-// cilockd is Linux and macOS only (§11.2); no other OS gets a listener.
-func clearReuseAddr(_, _ string, _ syscall.RawConn) error {
+// cilockd runs on Linux, macOS and Windows; no other OS gets a listener.
+func listenControl(_, _ string, _ syscall.RawConn) error {
 	return errors.New("cilockd: unsupported operating system")
 }

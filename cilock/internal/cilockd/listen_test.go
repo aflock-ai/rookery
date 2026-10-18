@@ -56,7 +56,7 @@ func TestCD20_ListenRefusesEveryAddressButTheOne(t *testing.T) {
 // With Go's default SO_REUSEADDR=1 a BSD 127.0.0.1 bind coexists with it.
 func TestBindCollidesWithAWildcardSquatter(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("cilockd is linux and darwin only")
+		t.Skip("windows: sockopt_windows_test.go checks the squatter property in its Windows form")
 	}
 	squat, err := net.Listen("tcp4", "0.0.0.0:0")
 	if err != nil {

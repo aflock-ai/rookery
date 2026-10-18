@@ -14,11 +14,7 @@
 
 package cilockd
 
-import (
-	"fmt"
-	"net"
-	"os"
-)
+import "fmt"
 
 // SystemdUnit is cilockd.service as cilockd.md §11.2 writes the daemon's
 // "full block". Section numbers below are cilockd.md's. Phase 1 omissions,
@@ -85,25 +81,4 @@ func Render(platform string) (string, error) {
 	default:
 		return "", fmt.Errorf("cilock daemon render: platform %q is not supported in this phase (linux or darwin)", platform)
 	}
-}
-
-// NotifyReady sends READY=1 to systemd's NOTIFY_SOCKET (sd_notify(3)). Without
-// NOTIFY_SOCKET it does nothing: the daemon is running outside systemd.
-func NotifyReady() error {
-	name := os.Getenv("NOTIFY_SOCKET")
-	if name == "" {
-		return nil
-	}
-	if name[0] == '@' {
-		name = "\x00" + name[1:] // abstract namespace
-	}
-	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: name, Net: "unixgram"})
-	if err != nil {
-		return fmt.Errorf("sd_notify: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-	if _, err := conn.Write([]byte("READY=1")); err != nil {
-		return fmt.Errorf("sd_notify: %w", err)
-	}
-	return nil
 }

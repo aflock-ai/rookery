@@ -18,9 +18,9 @@ package cilockd
 
 import "syscall"
 
-// clearReuseAddr undoes Go's default SO_REUSEADDR=1 on listeners
+// listenControl undoes Go's default SO_REUSEADDR=1 on listeners
 // (setDefaultListenerSockopts). Control runs after Go sets it and before bind.
-func clearReuseAddr(_, _ string, c syscall.RawConn) error {
+func listenControl(_, _ string, c syscall.RawConn) error {
 	var serr error
 	if err := c.Control(func(fd uintptr) {
 		serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0)
