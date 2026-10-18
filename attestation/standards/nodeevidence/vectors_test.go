@@ -203,6 +203,9 @@ func TestVectorsAreWellFormed(t *testing.T) {
 		}
 		if c.Credited {
 			credited++
+			if len(c.MustFail) != 0 {
+				t.Errorf("%s: credited but must fail %v", c.Name, c.MustFail)
+			}
 		}
 		in := docs[i]["inputs"].(map[string]any)
 		st := in["receipt"].(map[string]any)["statement"].(map[string]any)
@@ -228,14 +231,28 @@ func TestVectorsAreWellFormed(t *testing.T) {
 			t.Errorf("%s: collection time inside the leaf validity = %v", c.Name, inLeaf)
 		}
 	}
-	if credited != 1 || len(cases) < 24 {
-		t.Errorf("%d credited of %d vectors, want 1 of at least 24", credited, len(cases))
+	if !cases[0].Credited || credited != 2 || len(cases) < 33 {
+		t.Errorf("%d credited of %d vectors (base first), want 2 of at least 33: the base and the masked ancestor bind", credited, len(cases))
 	}
-	for _, k := range []Check{CheckReceiptSignature, CheckRegistration, CheckTPMAttested, CheckProfile, CheckReadback,
+	for _, k := range []Check{CheckReceiptSignature, CheckRegistration, CheckTPMAttested, CheckProfile, CheckMounts, CheckReadback,
 		CheckAgentMeasured, CheckSessionBinding, CheckReceiptTime, CheckCoverage} {
 		if !named[k] {
 			t.Errorf("no vector fails %s", k)
 		}
+	}
+	var base LaunchBoundary
+	strict(t, docs[0]["inputs"].(map[string]any)["receipt"].(map[string]any)["statement"].(map[string]any)["predicate"], &base)
+	resolved := map[string]bool{}
+	for _, d := range base.Mounts.DeniedReal {
+		resolved[d.Path] = true
+	}
+	for _, p := range RequiredDeniedPaths {
+		if !resolved[p] {
+			t.Errorf("the base resolves no real path for required denied path %s", p)
+		}
+	}
+	if base.Mounts.PID != base.Session.MainPID {
+		t.Errorf("the base mount table is for pid %d, the session for %d", base.Mounts.PID, base.Session.MainPID)
 	}
 	b, key := ins[0], ins[0].Registration.Predicate.Key
 	der, err := base64.StdEncoding.DecodeString(key.SPKIDERB64)

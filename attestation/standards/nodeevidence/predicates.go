@@ -25,7 +25,7 @@ import "time"
 // receipt is signed by the node's TPM-resident key.
 const (
 	RegistrationPredicateType = "https://pushgate.dev/attestations/node-registration/v1"
-	BoundaryPredicateType     = "https://aflock.ai/attestations/launch-boundary/v2"
+	BoundaryPredicateType     = "https://aflock.ai/attestations/launch-boundary/v3"
 )
 
 // Statement subject names. Each subject's digest is {"sha256": SPKIDigest}.
@@ -107,7 +107,7 @@ type Validity struct {
 	NotAfter  time.Time `json:"not_after"`
 }
 
-// LaunchBoundary is launch-boundary/v2, subjects SubjectSessionKey and
+// LaunchBoundary is launch-boundary/v3, subjects SubjectSessionKey and
 // SubjectNodeKey.
 type LaunchBoundary struct {
 	Launch   Launch       `json:"launch"`
@@ -117,6 +117,7 @@ type LaunchBoundary struct {
 	Session  Session      `json:"session"`
 	Readback []Fact       `json:"readback"`
 	Denied   []DeniedPath `json:"denied"`
+	Mounts   Mounts       `json:"mounts"`
 	Egress   Egress       `json:"egress"`
 	Coverage Coverage     `json:"coverage"`
 }
@@ -225,6 +226,63 @@ type Fact struct {
 	Value  string `json:"value"`
 	Status string `json:"status" jsonschema:"enum=observed,enum=configured,enum=unavailable,enum=failed"`
 	Source string `json:"source" jsonschema:"pattern=^(node|shim):/"`
+}
+
+// RequiredDeniedPaths is profile v1's denied set. The verifier owns it, not
+// the receipt: a path the receipt omits still fails, and every one is checked
+// against every bind in Mounts (B4m).
+var RequiredDeniedPaths = []string{
+	"/run/user", "/run/dbus", "/run/systemd/private",
+	"/run/docker.sock", "/var/run/docker.sock",
+	"/run/containerd/containerd.sock", "/run/podman/podman.sock",
+}
+
+// MaxAgentMounts bounds Mounts.Agent and Mounts.HostCover. A table past it
+// fails B4m; a producer never truncates one to fit.
+const MaxAgentMounts = 1024
+
+// Mounts is the agent's mount table as read back after exec (v3). B4m holds
+// only for StatusObserved, PID equal to session.main_pid, and no agent mount
+// that exposes a RequiredDeniedPaths real path without a mask over it.
+// AgentSHA256 and HostSHA256 are SHA-256 of the raw mountinfo bytes read.
+type Mounts struct {
+	Status      string       `json:"status" jsonschema:"enum=observed,enum=unavailable,enum=failed"`
+	Source      string       `json:"source" jsonschema:"enum=node:/proc/mountinfo,enum=shim:/proc/self/mountinfo"`
+	PID         int          `json:"pid" jsonschema:"minimum=1"`
+	AgentSHA256 string       `json:"agent_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	HostSHA256  string       `json:"host_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	Agent       []AgentMount `json:"agent" jsonschema:"maxItems=1024"`
+	HostCover   []HostMount  `json:"host_cover" jsonschema:"maxItems=1024"`
+	DeniedReal  []DeniedReal `json:"denied_real"`
+}
+
+// AgentMount is one /proc/<pid>/mountinfo line of the agent: Dev is the
+// "major:minor" of the backing filesystem, Root the path within it.
+type AgentMount struct {
+	ID     int    `json:"id" jsonschema:"minimum=1"`
+	Parent int    `json:"parent" jsonschema:"minimum=0"`
+	Dev    string `json:"dev" jsonschema:"pattern=^[0-9]+:[0-9]+$"`
+	Root   string `json:"root" jsonschema:"pattern=^/"`
+	Point  string `json:"point" jsonschema:"pattern=^/"`
+}
+
+// HostMount is a host mount whose device an agent mount shares, so the
+// verifier can map an agent Root back to a host path.
+type HostMount struct {
+	ID     int    `json:"id" jsonschema:"minimum=1"`
+	Parent int    `json:"parent" jsonschema:"minimum=0"`
+	Dev    string `json:"dev" jsonschema:"pattern=^[0-9]+:[0-9]+$"`
+	Root   string `json:"root" jsonschema:"pattern=^/"`
+	Point  string `json:"point" jsonschema:"pattern=^/"`
+	FSType string `json:"fstype" jsonschema:"minLength=1"`
+}
+
+// DeniedReal is one RequiredDeniedPaths entry resolved on the host: Real is
+// its path with symlinks resolved (/var/run/docker.sock -> /run/docker.sock).
+type DeniedReal struct {
+	Path   string `json:"path" jsonschema:"pattern=^/"`
+	Real   string `json:"real" jsonschema:"pattern=^/"`
+	Exists bool   `json:"exists"`
 }
 
 // DeniedPath is a path the agent must not reach, and what the read-back saw.

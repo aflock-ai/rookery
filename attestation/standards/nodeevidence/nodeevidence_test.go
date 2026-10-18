@@ -63,6 +63,7 @@ func exampleBoundary() LaunchBoundary {
 		Readback: []Fact{obs(FactNoNewPrivs, "1"), obs(FactCapBnd, "0"), obs(FactCapEff, "0"), obs(FactCapAmb, "0"),
 			obs(FactUID, "1500"), {FactNetnsDistinct, "true", StatusObserved, "node:/proc/ns/net"}},
 		Denied:   []DeniedPath{{"/run/user", "session", "inaccessible", "node:/proc/mountinfo"}},
+		Mounts:   exampleMounts(),
 		Egress:   Egress{"none"},
 		Coverage: Coverage{"not-covered", "none-at-launch", "cgroup"},
 	}
@@ -166,6 +167,13 @@ func TestSchemas(t *testing.T) {
 			m["readback"].([]any)[0].(map[string]any)["source"] = "/proc/status"
 		}, false},
 		{"null dropins", bnd, exampleBoundary(), func(m map[string]any) { m["profile"].(map[string]any)["dropins"] = nil }, false},
+		{"mounts absent", bnd, exampleBoundary(), set("mounts", nil), false},
+		{"mounts status unknown", bnd, exampleBoundary(), set("mounts.status", "guessed"), false},
+		{"mounts from an unnamed reader", bnd, exampleBoundary(), set("mounts.source", "/proc/mounts"), false},
+		{"mount dev not major:minor", bnd, exampleBoundary(), func(m map[string]any) {
+			m["mounts"].(map[string]any)["agent"].([]any)[0].(map[string]any)["dev"] = "sda1"
+		}, false},
+		{"mount table past the cap", bnd, exampleBoundary(), set("mounts.agent", overCap()), false},
 		{"missing coverage", bnd, exampleBoundary(), set("coverage", nil), false},
 	}
 	for _, c := range cases {
@@ -189,4 +197,25 @@ func envNodeChain() []any {
 
 func interp(path, digest string) []any {
 	return []any{map[string]any{"path": path, "sha256": digest, "source": "shim-measured"}}
+}
+
+// exampleMounts is a clean observed table, shaped like the C5b fixtures.
+func exampleMounts() Mounts {
+	m := Mounts{Status: "observed", Source: "node:/proc/mountinfo", PID: 4242,
+		AgentSHA256: hex64("c"), HostSHA256: hex64("d"),
+		Agent: []AgentMount{{313, 68, "259:1", "/", "/"}, {332, 313, "0:51", "/", "/run"},
+			{414, 313, "259:1", "/srv/a2cprobe/ws", "/srv/a2cprobe/ws"}},
+		HostCover: []HostMount{{28, 1, "259:1", "/", "/", "ext4"}}}
+	for _, p := range RequiredDeniedPaths {
+		m.DeniedReal = append(m.DeniedReal, DeniedReal{p, strings.Replace(p, "/var/run/", "/run/", 1), p != "/run/podman/podman.sock"})
+	}
+	return m
+}
+
+func overCap() []any {
+	out := make([]any, 0, MaxAgentMounts+1)
+	for i := 0; i <= MaxAgentMounts; i++ {
+		out = append(out, map[string]any{"id": i + 1, "parent": 0, "dev": "0:1", "root": "/", "point": "/"})
+	}
+	return out
 }

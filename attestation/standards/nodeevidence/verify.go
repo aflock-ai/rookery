@@ -28,6 +28,7 @@ const (
 	CheckRegistration     Check = "B2"
 	CheckTPMAttested      Check = "B3"
 	CheckProfile          Check = "B4"
+	CheckMounts           Check = "B4m"
 	CheckReadback         Check = "B5"
 	CheckAgentMeasured    Check = "B6"
 	CheckSessionBinding   Check = "B7"
@@ -65,7 +66,7 @@ type CollectionFacts struct {
 	LeafNotAfter  time.Time `json:"leaf_not_after"`
 }
 
-// ReceiptFacts are one launch-boundary/v2 DSSE envelope as stored, and the
+// ReceiptFacts are one launch-boundary/v3 DSSE envelope as stored, and the
 // verified TSA time over its signature. Verify decodes
 // registration.key.spki_der_b64, requires SHA-256 of the DER to equal
 // key.spki_sha256 and the registration's node-key subject, refuses anything
