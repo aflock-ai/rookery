@@ -117,6 +117,12 @@ func TestDaemonReachableUnreadIsNotAbsent(t *testing.T) {
 	if c.Status == doctorFail {
 		t.Fatalf("an unread probe must not fail today's path: %q", c.Detail)
 	}
+	// The rows that depend on the port must not claim it is free either.
+	for name, row := range daemonRows(daemonChecks(ctx, closedLoopbackAddr(t))) {
+		if strings.Contains(row.Detail, "no daemon answers") {
+			t.Errorf("%s claims no daemon answers after an unread probe: %q", name, row.Detail)
+		}
+	}
 }
 
 // Proof 3 of D0: `cilock doctor --json` on a clean machine is ok, with every

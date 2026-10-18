@@ -173,6 +173,15 @@ func parseCilockd(t *testing.T, dir string) (map[string]string, []emitted) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(files) == 0 {
+		// The Windows matrix runs test binaries cross-compiled elsewhere,
+		// with no checkout beside them. Inside the cilock module (its
+		// go.mod is three levels up) a package with no source fails.
+		if _, err := os.Stat(filepath.Join(dir, "..", "..", "go.mod")); err != nil {
+			t.Skip("not inside the cilock module, so package cilockd's source is absent by construction")
+		}
+		t.Fatalf("no Go source in %s, inside the cilock module", dir)
+	}
 	consts := map[string]string{}
 	var parsed []*ast.File
 	for _, f := range files {
@@ -279,6 +288,10 @@ func TestJoinCatalogWithDesignTables(t *testing.T) {
 	}
 }
 
+// findDocs returns the judge checkout's docs/design/cilockd. Only a test
+// binary outside any judge checkout (the rookery mirror, or the Windows matrix
+// running binaries built elsewhere) skips; inside one, a missing or unreadable
+// design document fails in readTables instead of skipping the join.
 func findDocs(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
@@ -286,13 +299,13 @@ func findDocs(t *testing.T) string {
 		t.Fatal(err)
 	}
 	for {
-		cand := filepath.Join(dir, "docs", "design", "cilockd")
-		if _, err := os.Stat(filepath.Join(cand, "cilockd.md")); err == nil {
-			return cand
+		// jade/go.mod marks the judge repository root.
+		if _, err := os.Stat(filepath.Join(dir, "jade", "go.mod")); err == nil {
+			return filepath.Join(dir, "docs", "design", "cilockd")
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			t.Skip("docs/design/cilockd is not in this checkout")
+			t.Skip("not inside a judge checkout, so the design documents are absent by construction")
 		}
 		dir = parent
 	}

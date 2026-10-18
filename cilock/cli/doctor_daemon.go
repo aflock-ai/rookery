@@ -65,10 +65,15 @@ const daemonProbeTimeout = 5 * time.Second
 // every other row is skip with the reason, and none of them can fail a
 // machine whose signing does not go through a daemon.
 func daemonChecks(ctx context.Context, addr string) []DoctorCheck {
-	reach, answered := probeDaemon(ctx, addr)
-	behind := "no daemon answers " + addr + ", so there is nothing to ask"
-	if answered {
+	reach, port := probeDaemon(ctx, addr)
+	var behind string
+	switch port {
+	case portAnswered:
 		behind = "this cilock has no client for the daemon's status tool yet"
+	case portRefused:
+		behind = "no daemon answers " + addr + ", so there is nothing to ask"
+	default:
+		behind = "whether a daemon answers " + addr + " could not be read (see " + checkNameDaemonReachable + "), and this cilock has no client to ask one"
 	}
 	notEnrolled := "this cilock does not enroll through a daemon; `cilock run` signs in-process with today's identity"
 	return []DoctorCheck{
@@ -83,10 +88,23 @@ func daemonChecks(ctx context.Context, addr string) []DoctorCheck {
 	}
 }
 
+// portState is what the daemon-reachable probe learned about the port.
+type portState int
+
+const (
+	// portUnknown: the probe could not read the answer (timeout,
+	// cancellation, or an error other than a refused connect).
+	portUnknown portState = iota
+	// portRefused: the kernel refused the connect; nothing listens.
+	portRefused
+	// portAnswered: something answered HTTP on the port.
+	portAnswered
+)
+
 // probeDaemon reports what holds addr. Refused is the only answer read as
 // "nothing there"; a timeout, a cancelled context, or any other error is
 // "could not read", which warns and never claims the port is free.
-func probeDaemon(ctx context.Context, addr string) (DoctorCheck, bool) {
+func probeDaemon(ctx context.Context, addr string) (DoctorCheck, portState) {
 	c := DoctorCheck{Name: checkNameDaemonReachable}
 	url := "http://" + addr + "/"
 	ctx, cancel := context.WithTimeout(ctx, daemonProbeTimeout)
@@ -101,7 +119,7 @@ func probeDaemon(ctx context.Context, addr string) (DoctorCheck, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		c.Status, c.Detail = doctorWarn, "could not probe "+addr+": "+err.Error()
-		return c, false
+		return c, portUnknown
 	}
 	req.Header.Set(cilockd.ProtocolHeader, strconv.Itoa(cilockd.ProtocolVersion))
 	resp, err := client.Do(req)
@@ -109,21 +127,21 @@ func probeDaemon(ctx context.Context, addr string) (DoctorCheck, bool) {
 		if ctx.Err() == nil && isConnRefused(err) {
 			c.Status = doctorSkip
 			c.Detail = "nothing answers " + url + "; no cilockd runs here, and `cilock run` signs in-process as it does without one"
-			return c, false
+			return c, portRefused
 		}
 		c.Status = doctorWarn
 		c.Detail = "could not read whether cilockd answers " + url + ": " + err.Error()
 		c.Hint = "run cilock doctor again; if it repeats, something holds the port without answering"
-		return c, false
+		return c, portUnknown
 	}
 	_ = resp.Body.Close()
 	if got := resp.Header.Get(cilockd.ProtocolHeader); got != strconv.Itoa(cilockd.ProtocolVersion) {
 		c.Status = doctorWarn
 		c.Detail = "something answers " + url + " but it is not cilockd (" + cilockd.ProtocolHeader + ": " + strconv.Quote(got) + "); a daemon installed later cannot bind this port"
 		c.Hint = "find the process holding " + addr + " and stop it before installing cilockd"
-		return c, true
+		return c, portAnswered
 	}
 	c.Status = doctorPass
 	c.Detail = "cilockd answers " + url + " (Declared: this cilock does not check which uid holds the port)"
-	return c, true
+	return c, portAnswered
 }
