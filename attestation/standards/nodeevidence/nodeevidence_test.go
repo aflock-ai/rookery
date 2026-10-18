@@ -1,0 +1,169 @@
+// jade:ring local
+
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package nodeevidence
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	invopop "github.com/invopop/jsonschema"
+	"github.com/santhosh-tekuri/jsonschema/v5"
+)
+
+func hex64(c string) string { return strings.Repeat(c, 64) }
+
+func ts(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+func exampleProfile() Profile {
+	return Profile{Kind: "systemd-unit", Unit: "cilock-agent@agent1.service", TemplateSHA256: hex64("3"),
+		Dropins: []Dropin{{Path: "/etc/systemd/system/cilock-agent@agent1.service.d/10-agent.conf", SHA256: hex64("4"),
+			Directives: []Directive{{"Service", "User", "agent1"}, {"Service", "BindPaths", "/srv/agent1/ws:/workspace"}}}}}
+}
+
+// goldenBoundary is exampleProfile's boundary_sha256 as an independent RFC
+// 8785 implementation (Python's sorted, compact json.dumps, which is
+// byte-identical for ASCII keys) computed it.
+const goldenBoundary = "35050a5be3be49c9ee588a3b91251d028a4e0cba856f541862d0b5b048381169"
+
+func exampleBoundary() LaunchBoundary {
+	p := exampleProfile()
+	p.BoundarySHA256 = goldenBoundary
+	obs := func(f, v string) Fact { return Fact{f, v, StatusObserved, "node:/proc/status"} }
+	return LaunchBoundary{
+		Launch:  Launch{ID: "0e9d6b1c-4a0f-4c2e-9a51-6f1d2c3b4a50", StartedAt: ts("2026-10-20T11:00:00Z"), UIDExclusive: true},
+		Host:    Host{"6.8.0-1015-aws", "255.4-1ubuntu8", "124-2ubuntu1"},
+		Profile: p,
+		Agent: Agent{UID: 1500, ArgvSHA256: hex64("5"), Exe: Measured{hex64("6"), "shim-fexecve"},
+			CilockExe: Measured{hex64("7"), "shim-fexecve"}, EnvNamesSHA256: hex64("8")},
+		Session: Session{KeySHA256: hex64("2"), Cgroup: "/system.slice/cilock-agent@agent1.service", MainPID: 4242},
+		Readback: []Fact{obs(FactNoNewPrivs, "1"), obs(FactCapBnd, "0"), obs(FactCapEff, "0"), obs(FactCapAmb, "0"),
+			obs(FactUID, "1500"), {FactNetnsDistinct, "true", StatusObserved, "node:/proc/ns/net"}},
+		Denied:   []DeniedPath{{"/run/user", "session", "inaccessible", "node:/proc/mountinfo"}},
+		Egress:   Egress{"none"},
+		Coverage: Coverage{"not-covered", "none-at-launch", "cgroup"},
+	}
+}
+
+func exampleRegistration() NodeRegistration {
+	attrs := KeyAttributes{FixedTPM: true, FixedParent: true, SensitiveDataOrigin: true, Sign: true}
+	ak := attrs
+	ak.Restricted = true
+	return NodeRegistration{
+		Node: RegisteredNode{"5b0c2f7e-8d1a-4e3b-b6c9-0a1b2c3d4e5f", "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a"},
+		Key:  NodeKey{"ecdsa-p256", hex64("1"), "000b" + hex64("a"), attrs},
+		AK:   AttestationKey{"000b" + hex64("b"), ak},
+		EK: Endorsement{SPKISHA256: hex64("9"), Trust: "tenant-ekpub-allowlist", Comparand: "aws-ec2-api",
+			ApprovedBy: &Approval{"3c2b1a09-8f7e-4d6c-a5b4-c3d2e1f0a9b8", "aal2", ts("2026-10-19T09:55:00Z")}},
+		AttestationFormat: "TPM", ProofKeyBinding: "ATTESTED", Custody: "tpm-fixed",
+		Challenge: Challenge{hex64("c"), ts("2026-10-19T10:00:00Z")},
+		Valid:     Validity{ts("2026-10-19T10:00:00Z"), ts("2026-11-19T10:00:00Z")},
+		MintedAt:  ts("2026-10-19T10:00:00Z"),
+	}
+}
+
+func compile(t *testing.T, s *invopop.Schema) *jsonschema.Schema {
+	t.Helper()
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("s.json", bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	return c.MustCompile("s.json")
+}
+
+func asMap(t *testing.T, v any) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// TestSchemas: each example validates, and each mutation an attacker or a
+// buggy producer could make is refused by the shape alone.
+func TestSchemas(t *testing.T) {
+	reg, bnd := compile(t, RegistrationSchema()), compile(t, BoundarySchema())
+	set := func(path string, v any) func(map[string]any) {
+		return func(m map[string]any) {
+			keys := strings.Split(path, ".")
+			for _, k := range keys[:len(keys)-1] {
+				m = m[k].(map[string]any)
+			}
+			if v == nil {
+				delete(m, keys[len(keys)-1])
+				return
+			}
+			m[keys[len(keys)-1]] = v
+		}
+	}
+	cases := []struct {
+		name   string
+		schema *jsonschema.Schema
+		base   any
+		mut    func(map[string]any)
+		ok     bool
+	}{
+		{"registration example", reg, exampleRegistration(), func(map[string]any) {}, true},
+		{"boundary example (ended_at null)", bnd, exampleBoundary(), func(map[string]any) {}, true},
+		{"registration without approver (manufacturer chain)", reg, exampleRegistration(), set("ek.approved_by", nil), true},
+		{"unknown member", reg, exampleRegistration(), set("extra", "x"), false},
+		{"missing restricted bit", reg, exampleRegistration(), func(m map[string]any) {
+			delete(m["key"].(map[string]any)["attributes"].(map[string]any), "restricted")
+		}, false},
+		{"upper-case digest", reg, exampleRegistration(), set("key.spki_sha256", strings.ToUpper(hex64("a"))), false},
+		{"unknown ek trust", reg, exampleRegistration(), set("ek.trust", "vendor-says-so"), false},
+		{"aal1 approver", reg, exampleRegistration(), set("ek.approved_by.aal", "aal1"), false},
+		{"agent uid 0", bnd, exampleBoundary(), set("agent.uid", 0), false},
+		{"agent exe unmeasured", bnd, exampleBoundary(), set("agent.exe.sha256", ""), false},
+		{"unit outside the template", bnd, exampleBoundary(), set("profile.unit", "sshd.service"), false},
+		{"unit path traversal", bnd, exampleBoundary(), set("profile.unit", "cilock-agent@../x.service"), false},
+		{"unknown fact status", bnd, exampleBoundary(), func(m map[string]any) {
+			m["readback"].([]any)[0].(map[string]any)["status"] = "probably"
+		}, false},
+		{"fact from an unnamed reader", bnd, exampleBoundary(), func(m map[string]any) {
+			m["readback"].([]any)[0].(map[string]any)["source"] = "/proc/status"
+		}, false},
+		{"null dropins", bnd, exampleBoundary(), func(m map[string]any) { m["profile"].(map[string]any)["dropins"] = nil }, false},
+		{"missing coverage", bnd, exampleBoundary(), set("coverage", nil), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := asMap(t, c.base)
+			c.mut(m)
+			if err := c.schema.Validate(m); (err == nil) != c.ok {
+				t.Fatalf("valid=%v, want %v: %v", err == nil, c.ok, err)
+			}
+		})
+	}
+}

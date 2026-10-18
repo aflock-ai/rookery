@@ -1,0 +1,225 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package nodeevidence holds the frozen contracts for ALPS 2 on Linux
+// (docs/design/planned/alps2-linux-v5.md, Appendix B): the node-registration
+// and launch-boundary predicates, the HTTP and socket shapes around them, and
+// the verifier's inputs. A change to a predicate's shape bumps its type's
+// version in the same diff; Schema() is reflected from these structs.
+package nodeevidence
+
+import "time"
+
+// Predicate types. The registration is platform-signed (decision D1); the
+// receipt is signed by the node's TPM-resident key.
+const (
+	RegistrationPredicateType = "https://pushgate.dev/attestations/node-registration/v1"
+	BoundaryPredicateType     = "https://aflock.ai/attestations/launch-boundary/v1"
+)
+
+// Statement subject names. Each subject's digest is {"sha256": SPKIDigest}.
+const (
+	SubjectNodeKey    = "node-key"
+	SubjectSessionKey = "session-key"
+)
+
+// NodeRegistration is node-registration/v1, subject SubjectNodeKey.
+type NodeRegistration struct {
+	Node              RegisteredNode `json:"node"`
+	Key               NodeKey        `json:"key"`
+	AK                AttestationKey `json:"ak"`
+	EK                Endorsement    `json:"ek"`
+	AttestationFormat string         `json:"attestation_format" jsonschema:"enum=TPM,enum=NONE"`
+	ProofKeyBinding   string         `json:"proof_key_binding" jsonschema:"enum=ATTESTED,enum=HUMAN_PAIRED,enum=DECLARED"`
+	Custody           string         `json:"custody" jsonschema:"enum=tpm-fixed,enum=software"`
+	Challenge         Challenge      `json:"challenge"`
+	Valid             Validity       `json:"valid"`
+	MintedAt          time.Time      `json:"minted_at"`
+}
+
+type RegisteredNode struct {
+	ID       string `json:"id" jsonschema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
+	TenantID string `json:"tenant_id" jsonschema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
+}
+
+// NodeKey is the unrestricted TPM signing key the receipts are signed with.
+type NodeKey struct {
+	Algorithm  string        `json:"algorithm" jsonschema:"enum=ecdsa-p256"`
+	SPKISHA256 string        `json:"spki_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	TPMName    string        `json:"tpm_name" jsonschema:"pattern=^([0-9a-f]{68}|[0-9a-f]{100}|[0-9a-f]{132})$"`
+	Attributes KeyAttributes `json:"attributes"`
+}
+
+// AttestationKey is the restricted AK that certified the node key.
+type AttestationKey struct {
+	Name       string        `json:"name" jsonschema:"pattern=^([0-9a-f]{68}|[0-9a-f]{100}|[0-9a-f]{132})$"`
+	Attributes KeyAttributes `json:"attributes"`
+}
+
+// KeyAttributes are TPMA_OBJECT bits, all five always present on both keys.
+type KeyAttributes struct {
+	FixedTPM            bool `json:"fixedTPM"`
+	FixedParent         bool `json:"fixedParent"`
+	SensitiveDataOrigin bool `json:"sensitiveDataOrigin"`
+	Sign                bool `json:"sign"`
+	Restricted          bool `json:"restricted"`
+}
+
+// Endorsement says why the EK is trusted. Comparand and ApprovedBy are set
+// for tenant-ekpub-allowlist; they record what the approver declared, not a
+// claim the platform checked (D13).
+type Endorsement struct {
+	SPKISHA256 string    `json:"spki_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	Trust      string    `json:"trust" jsonschema:"enum=manufacturer-chain,enum=tenant-ekpub-allowlist"`
+	Comparand  string    `json:"comparand,omitempty" jsonschema:"enum=aws-ec2-api,enum=manual"`
+	ApprovedBy *Approval `json:"approved_by,omitempty"`
+}
+
+type Approval struct {
+	IdentityID string    `json:"identity_id" jsonschema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
+	AAL        string    `json:"aal" jsonschema:"enum=aal2,enum=aal3"`
+	ApprovedAt time.Time `json:"approved_at"`
+}
+
+type Challenge struct {
+	NonceSHA256 string    `json:"nonce_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	ActivatedAt time.Time `json:"activated_at"`
+}
+
+type Validity struct {
+	NotBefore time.Time `json:"not_before"`
+	NotAfter  time.Time `json:"not_after"`
+}
+
+// LaunchBoundary is launch-boundary/v1, subjects SubjectSessionKey and
+// SubjectNodeKey.
+type LaunchBoundary struct {
+	Launch   Launch       `json:"launch"`
+	Host     Host         `json:"host"`
+	Profile  Profile      `json:"profile"`
+	Agent    Agent        `json:"agent"`
+	Session  Session      `json:"session"`
+	Readback []Fact       `json:"readback"`
+	Denied   []DeniedPath `json:"denied"`
+	Egress   Egress       `json:"egress"`
+	Coverage Coverage     `json:"coverage"`
+}
+
+type Launch struct {
+	ID        string     `json:"id" jsonschema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
+	StartedAt time.Time  `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at" jsonschema:"nullable"`
+	// UIDExclusive: at launch no process of the agent uid ran outside the
+	// unit's cgroup (B9, D4).
+	UIDExclusive bool `json:"uid_exclusive"`
+}
+
+type Host struct {
+	Kernel  string `json:"kernel" jsonschema:"minLength=1"`
+	Systemd string `json:"systemd" jsonschema:"minLength=1"`
+	Polkit  string `json:"polkit" jsonschema:"minLength=1"`
+}
+
+// Profile is the sandbox the node started. BoundarySHA256 is BoundaryDigest
+// of this object; TemplateSHA256 is what the published set (D7) lists.
+type Profile struct {
+	Kind           string   `json:"kind" jsonschema:"enum=systemd-unit"`
+	Unit           string   `json:"unit" jsonschema:"pattern=^cilock-agent@[a-z_][a-z0-9_-]*\\.service$"`
+	TemplateSHA256 string   `json:"template_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	Dropins        []Dropin `json:"dropins"`
+	BoundarySHA256 string   `json:"boundary_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+}
+
+// Dropin is one drop-in the manager loaded, its bytes' digest, and every
+// directive in it as the node parsed it, in file order. The verifier reads
+// Directives to refuse a drop-in that does more than name the agent's user
+// and workspace (the per-instance drop-in, section 5.2 item 2).
+type Dropin struct {
+	Path       string      `json:"path" jsonschema:"pattern=^/"`
+	SHA256     string      `json:"sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	Directives []Directive `json:"directives"`
+}
+
+type Directive struct {
+	Section string `json:"section" jsonschema:"minLength=1"`
+	Key     string `json:"key" jsonschema:"minLength=1"`
+	Value   string `json:"value"`
+}
+
+type Agent struct {
+	UID            int      `json:"uid" jsonschema:"minimum=1"`
+	ArgvSHA256     string   `json:"argv_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	Exe            Measured `json:"exe"`
+	CilockExe      Measured `json:"cilock_exe"`
+	EnvNamesSHA256 string   `json:"env_names_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+}
+
+// Measured is an executable's digest and who took it.
+type Measured struct {
+	SHA256 string `json:"sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	Source string `json:"source" jsonschema:"enum=shim-fexecve,enum=node-proc-exe"`
+}
+
+type Session struct {
+	KeySHA256 string `json:"key_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	Cgroup    string `json:"cgroup" jsonschema:"pattern=^/"`
+	MainPID   int    `json:"main_pid" jsonschema:"minimum=1"`
+}
+
+// Fact statuses. Unavailable is never read as "not detected".
+const (
+	StatusObserved    = "observed"
+	StatusConfigured  = "configured"
+	StatusUnavailable = "unavailable"
+	StatusFailed      = "failed"
+)
+
+// Read-back fact names the verifier requires observed (B5).
+const (
+	FactNoNewPrivs    = "no_new_privs"
+	FactCapBnd        = "cap_bnd"
+	FactCapEff        = "cap_eff"
+	FactCapAmb        = "cap_amb"
+	FactUID           = "uid"
+	FactNetnsDistinct = "netns_distinct"
+)
+
+// Fact is one kernel read-back. Source names the reader and the file, e.g.
+// "node:/proc/status" or, under D11, "shim:/proc/self/mountinfo".
+type Fact struct {
+	Fact   string `json:"fact" jsonschema:"pattern=^[a-z][a-z0-9_]*$"`
+	Value  string `json:"value"`
+	Status string `json:"status" jsonschema:"enum=observed,enum=configured,enum=unavailable,enum=failed"`
+	Source string `json:"source" jsonschema:"pattern=^(node|shim):/"`
+}
+
+// DeniedPath is a path the agent must not reach, and what the read-back saw.
+type DeniedPath struct {
+	Path   string `json:"path" jsonschema:"pattern=^/"`
+	Kind   string `json:"kind" jsonschema:"enum=session,enum=key,enum=socket"`
+	Status string `json:"status" jsonschema:"enum=inaccessible,enum=accessible,enum=unavailable"`
+	Source string `json:"source" jsonschema:"pattern=^(node|shim):/"`
+}
+
+// Egress mode none is profile v1 (D6); proxy-socket is the stretch profile.
+type Egress struct {
+	Mode string `json:"mode" jsonschema:"enum=none,enum=proxy-socket"`
+}
+
+// Coverage says what the receipt does not cover (B9).
+type Coverage struct {
+	LaterImages        string `json:"later_images" jsonschema:"enum=not-covered"`
+	SameUIDOutsideUnit string `json:"same_uid_outside_unit" jsonschema:"enum=none-at-launch,enum=present,enum=unknown"`
+	Descendants        string `json:"descendants" jsonschema:"enum=cgroup"`
+}
