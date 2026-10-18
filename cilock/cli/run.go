@@ -773,7 +773,8 @@ Exit-code policy (finding #221):
 			// signature, and this re-mints the token that buys it at the same
 			// moment. Nil for CI, offline, local-key and explicit-token runs.
 			signers, err := loadSigners(cmd.Context(), o.SignerOptions, o.KMSSignerProviderOptions, signerProviders,
-				withFulcioTokenRefresh(o.FulcioTokenRefresher()))
+				withFulcioTokenRefresh(o.FulcioTokenRefresher()),
+				withSessionKeyFile(os.Getenv(sessionKeyFileEnv)))
 			if err != nil {
 				return fmt.Errorf("failed to load signers: %w", err)
 			}

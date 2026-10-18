@@ -181,6 +181,9 @@ type FulcioSignerProvider struct {
 	UseHTTP         bool
 	// TokenEnv names the GitLab id_tokens variable; "" means DefaultGitLabOIDCVariable.
 	TokenEnv string
+	// SessionKey, when set, is the ALPS 2 session key the leaf must certify
+	// (WithSessionKey). Nil means a fresh ephemeral key.
+	SessionKey *ecdsa.PrivateKey
 }
 
 func WithTokenEnv(name string) Option {
@@ -273,9 +276,12 @@ func (fsp FulcioSignerProvider) Signer(ctx context.Context) (cryptoutil.Signer, 
 	// Make insecure true only if the scheme is HTTP
 	isInsecure := scheme == "http"
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, err
+	key := fsp.SessionKey
+	if key == nil {
+		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var raw string
@@ -396,6 +402,9 @@ func (fsp FulcioSignerProvider) Signer(ctx context.Context) (cryptoutil.Signer, 
 
 	if leafCert == nil {
 		return nil, errors.New("no leaf certificate found in Fulcio response")
+	}
+	if pub, ok := leafCert.PublicKey.(*ecdsa.PublicKey); fsp.SessionKey != nil && (!ok || !pub.Equal(&key.PublicKey)) {
+		return nil, errors.New("the Fulcio leaf does not certify the session key it was requested for")
 	}
 
 	ss := cryptoutil.NewECDSASigner(key, crypto.SHA256)
