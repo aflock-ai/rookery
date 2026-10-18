@@ -18,10 +18,14 @@
 package commandrun
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // #13338 (Adobe F26): in a ptrace-traced Maven build 124 of 135 recorded
@@ -217,6 +221,7 @@ func assertLeaderWriteBoundToItsOwnFile(t *testing.T, procs []ProcessInfo, a, b 
 
 func unsharedFdFixture(t *testing.T) (dir, prog, a, b string) {
 	t.Helper()
+	requireUnshareFiles(t)
 	dir = t.TempDir()
 	prog = compileCWithFlags(t, dir, "unsharedfd", unsharedFdTableCSource, []string{"-pthread"})
 	makeChainTraversable(dir)
@@ -244,4 +249,23 @@ func TestEBPFBindsAWriteToTheWritersFdTable(t *testing.T) {
 	_, prog, a, b := unsharedFdFixture(t)
 	rc := runUnderEBPFRun(t, []string{prog, a, b})
 	assertLeaderWriteBoundToItsOwnFile(t, rc.Processes, a, b)
+}
+
+// requireUnshareFiles skips when this host refuses unshare(CLONE_FILES), as
+// Docker's default seccomp profile does without CAP_SYS_ADMIN: the fixture's
+// worker thread could not get its own fd table, and the tracee would exit 5
+// before the tracer had anything to decide. The probe runs on a locked thread
+// that is never unlocked, so its unshared table dies with it.
+func requireUnshareFiles(t *testing.T) {
+	t.Helper()
+	errc := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		errc <- unix.Unshare(unix.CLONE_FILES)
+	}()
+	if err := <-errc; err != nil {
+		var errno unix.Errno
+		_ = errors.As(err, &errno)
+		t.Skipf("unshare(CLONE_FILES) is refused here (errno %d, %v; a default container seccomp profile refuses it), so a thread with its own fd table cannot be built: this is not a pass", int(errno), err)
+	}
 }
