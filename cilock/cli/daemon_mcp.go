@@ -25,6 +25,7 @@ import (
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
+	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/spf13/cobra"
 )
 
@@ -60,7 +61,22 @@ func daemonMCPDispatcher() (*mcptools.Dispatcher, error) {
 	if err != nil {
 		return nil, err
 	}
-	return mcptools.NewDispatcher(reg, daemonToolTree, daemonToolEnv), nil
+	return mcptools.NewDispatcher(reg, daemonToolTree, daemonToolEnv).WithInstalledPlatform(daemonInstalledPlatform())
+}
+
+// installedPlatformEnv names the platform the daemon was installed with. It
+// is read from the daemon's own environment, which the root-owned init unit
+// sets, and never from a caller: a live tool call's environment is built
+// from nothing (daemonToolEnv).
+const installedPlatformEnv = "CILOCKD_PLATFORM_URL"
+
+// daemonInstalledPlatform is the operator's CILOCKD_PLATFORM_URL, else
+// cilock's compiled-in platform.
+func daemonInstalledPlatform() string {
+	if v, ok := mcptools.LookupDaemonEnv(installedPlatformEnv); ok {
+		return v
+	}
+	return config.DefaultPlatformURL
 }
 
 // daemonToolEnv is the whole environment of one live tool call: every home,

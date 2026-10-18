@@ -114,6 +114,11 @@ var entries = []Entry{
 		FirstLine: "this tool runs caller code, signs, or uses a credential, so cilockd serves it only once it holds custody",
 		Remedy:    "no client action; operator: upgrade to a cilockd release whose status capabilities name the tool",
 	},
+	{
+		Code: "daemon-platform-url-refused", Actor: ActorAgent, Binding: "platform", Evaluated: true,
+		FirstLine: "cilockd reaches only the platform it was installed with; the platform URL the call named is refused",
+		Remedy:    "drop --platform-url, or name the installed platform; the operator sets it with CILOCKD_PLATFORM_URL",
+	},
 }
 
 // All returns every entry, sorted by code.

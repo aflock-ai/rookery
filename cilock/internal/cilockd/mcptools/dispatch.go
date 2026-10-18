@@ -39,6 +39,7 @@ const (
 	CodeToolDeferred  = "daemon-tool-deferred-custody"
 	CodePeerIdentity  = "daemon-peer-identity-unavailable"
 	CodeRequestSchema = "daemon-request-schema"
+	CodePlatformURL   = "daemon-platform-url-refused"
 	maxOutputBytes    = 4 << 20
 )
 
@@ -91,6 +92,9 @@ type Dispatcher struct {
 	reg     *Registry
 	factory Factory
 	env     EnvFunc
+	// platform is the canonical installed platform URL every live tool's
+	// PlatformURLFlag is pinned to (WithInstalledPlatform).
+	platform string
 }
 
 // sandboxMu serialises live runs across every Dispatcher in the process. A
@@ -103,7 +107,7 @@ var sandboxMu sync.Mutex
 // NewDispatcher returns a dispatcher over reg whose live calls run on trees
 // from factory, each in the environment env builds.
 func NewDispatcher(reg *Registry, factory Factory, env EnvFunc) *Dispatcher {
-	return &Dispatcher{reg: reg, factory: factory, env: env}
+	return &Dispatcher{reg: reg, factory: factory, env: env, platform: defaultInstalledPlatform()}
 }
 
 // Call answers one tools/call. The caller comes from ctx and nowhere else; a
@@ -129,9 +133,8 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args json.RawMessage
 	// One parse feeds both the argv and the review, so the review can never
 	// see different arguments than the command receives.
 	in, err := parseArgs(args)
-	var argv []string
 	if err == nil {
-		argv, err = argvFrom(t, in)
+		_, err = argvFrom(t, in)
 	}
 	if err != nil {
 		out.Refusal = refuse(CodeRequestSchema, err.Error())
@@ -139,6 +142,17 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args json.RawMessage
 	}
 	if r := reviewArgs(t, in); r != nil {
 		out.Refusal = r
+		return out
+	}
+	// The review read the caller's own arguments; the pin then replaces the
+	// platform URL with the installed one, or refuses another before any run.
+	if r := d.pinPlatform(t, in); r != nil {
+		out.Refusal = r
+		return out
+	}
+	argv, err := argvFrom(t, in)
+	if err != nil {
+		out.Refusal = refuse(CodeRequestSchema, err.Error())
 		return out
 	}
 	sandboxMu.Lock()

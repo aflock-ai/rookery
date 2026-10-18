@@ -325,6 +325,9 @@ func plantDaemonSession(t *testing.T) {
 // here for the daemon's uid and must never appear.
 func TestMCPCaller_TwoUIDsGetTheirOwnAnswers(t *testing.T) {
 	plantDaemonSession(t)
+	// An unreachable loopback as the installed platform keeps doctor off the
+	// network; a caller-named URL would be refused (daemon_mcp_platform_test.go).
+	t.Setenv(installedPlatformEnv, "https://127.0.0.1:1")
 	for _, uid := range []string{"1001", "1002"} {
 		w := callAs(t, uid, "whoami", `{"json":true}`)
 		if w.Refusal != nil || w.Err != "" {
@@ -334,7 +337,7 @@ func TestMCPCaller_TwoUIDsGetTheirOwnAnswers(t *testing.T) {
 		if got["uid"] != uid || w.Structured["session"] != sessionNotVisible || w.Caller.UID != uid {
 			t.Errorf("whoami as %s answered %v", uid, w.Structured)
 		}
-		d := callAs(t, uid, "doctor", `{"json":true,"platform-url":"http://127.0.0.1:1"}`)
+		d := callAs(t, uid, "doctor", `{"json":true}`)
 		if d.Refusal != nil {
 			t.Fatalf("doctor as %s: %+v", uid, d)
 		}

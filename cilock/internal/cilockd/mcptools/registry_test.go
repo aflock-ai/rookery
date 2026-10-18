@@ -113,12 +113,19 @@ func (fx *fixture) tree() *cobra.Command {
 			}
 			v, _ := c.Flags().GetString("policy")
 			fx.seen[name] = fmt.Sprintf("policy=%s args=%s caller=%s", v, strings.Join(args, "|"), who)
+			if f := c.Flag("platform-url"); f != nil {
+				fx.seen[name+".platform"] = f.Value.String()
+			}
+			if f := c.Flag("archivista-server"); f != nil {
+				fx.seen[name+".archivista"] = f.Value.String()
+			}
 			fmt.Fprintf(c.OutOrStdout(), `{"tool":%q,"caller":%q}`, name, who)
 			return nil
 		}
 	}
 	group := &cobra.Command{Use: "policy"}
 	group.PersistentFlags().String("platform-url", "", "inherited")
+	group.PersistentFlags().String("archivista-server", "", "inherited")
 	validate := &cobra.Command{Use: "validate", RunE: run("validate")}
 	validate.Flags().String("policy", "", "policy file")
 	validate.Flags().StringSlice("keys", nil, "keys")
@@ -186,7 +193,7 @@ func newFixture() *fixture { return &fixture{runs: map[string]int{}, seen: map[s
 
 var fixtureTable = map[string]Entry{
 	"policy validate": {Class: Live, Reason: "reads and verifies",
-		Allow:  []string{"policy", "keys", "strict", "depth", "platform-url", ArgsProperty},
+		Allow:  []string{"policy", "keys", "strict", "depth", "platform-url", "archivista-server", ArgsProperty},
 		Refuse: map[string]string{"out": "writes the caller's filesystem"}},
 	"policy bind":          {Class: Live, Reason: "test", Allow: []string{"policy", ArgsProperty}},
 	"policy bind pushgate": {Class: Live, Reason: "test"},
