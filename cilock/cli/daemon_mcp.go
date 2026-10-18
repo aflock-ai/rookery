@@ -17,11 +17,13 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"text/tabwriter"
 
+	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	"github.com/spf13/cobra"
 )
@@ -82,6 +84,62 @@ func daemonToolEnv(dir string) ([]string, error) {
 		env = append(env, k+"="+tmp)
 	}
 	return env, nil
+}
+
+// daemonCaller returns the verified caller when cmd runs as a cilockd tool
+// call. The CLI never puts one on its context, so outside the daemon this is
+// always false and every command behaves exactly as before.
+func daemonCaller(cmd *cobra.Command) (mcptools.Caller, bool) {
+	ctx := cmd.Context()
+	if ctx == nil {
+		return mcptools.Caller{}, false
+	}
+	return mcptools.CallerFrom(ctx)
+}
+
+// sessionNotVisible is what the daemon says about a caller's platform session:
+// the human session stays in the human's uid (cilock-d.md §3.4), and the
+// daemon reads no other uid's credential store, so it does not know.
+const sessionNotVisible = "not-visible-to-daemon"
+
+const callerStoresHint = "the daemon never reads another uid's credential store; run `cilock %s` in your own shell to check your session and enrolled agent"
+
+type daemonWhoamiJSON struct {
+	PlatformURL string          `json:"platform_url"`
+	Caller      mcptools.Caller `json:"caller"`
+	Session     string          `json:"session"`
+	Hint        string          `json:"hint"`
+}
+
+// writeDaemonWhoami is `cilock whoami` answered by cilockd: who the daemon
+// verified the caller to be, and nothing read from any store.
+func writeDaemonWhoami(out io.Writer, url string, asJSON bool, c mcptools.Caller) error {
+	w := daemonWhoamiJSON{PlatformURL: auth.NormalizeURL(url), Caller: c, Session: sessionNotVisible,
+		Hint: fmt.Sprintf(callerStoresHint, "whoami")}
+	if asJSON {
+		return writeJSON(out, w)
+	}
+	_, err := fmt.Fprintf(out, "caller:   %s (%s, verified by %s)\nplatform: %s\nsession:  %s\n%s\n",
+		c.DisplayName(), c.Key(), c.VerifiedBy, w.PlatformURL, w.Session, w.Hint)
+	return err
+}
+
+// checkDaemonCaller is doctor's identity check under cilockd: it names the
+// verified caller and skips the store checks rather than run them against
+// the daemon's own stores.
+func checkDaemonCaller(report *DoctorReport, c mcptools.Caller) {
+	report.add(DoctorCheck{
+		Name:   checkNameLoggedIn,
+		Status: doctorSkip,
+		Detail: fmt.Sprintf("cilockd answered for %s (%s, verified by %s); session %s", c.DisplayName(), c.Key(), c.VerifiedBy, sessionNotVisible),
+		Hint:   fmt.Sprintf(callerStoresHint, "doctor"),
+	})
+	report.add(DoctorCheck{
+		Name:   checkNameUploadAuth,
+		Status: doctorSkip,
+		Detail: "upload authorization depends on the caller's session, which the daemon does not read",
+		Hint:   fmt.Sprintf(callerStoresHint, "doctor"),
+	})
 }
 
 // mcpParityRow is one line of `cilock daemon mcp-parity --json`.

@@ -454,6 +454,11 @@ func WhoamiCmd() *cobra.Command {
 			if url == "" {
 				url = config.DefaultPlatformURL
 			}
+			// Under cilockd the answer is the verified caller's, never the
+			// daemon's own session: the daemon does not open any store here.
+			if c, ok := daemonCaller(cmd); ok {
+				return writeDaemonWhoami(cmd.OutOrStdout(), url, asJSON, c)
+			}
 			// Resolve through the provider seam (not the bare-Credential LookupAny
 			// shim) so whoami can report the resolving SOURCE and its capability
 			// posture — provenance the operator needs to understand why, e.g., a

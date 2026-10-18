@@ -21,10 +21,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/policy"
+	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -277,6 +283,100 @@ func callAs(t *testing.T, uid, tool, args string) mcptools.Outcome {
 	}
 	c := mcptools.Caller{OS: "linux", UID: uid, Username: "user" + uid, VerifiedBy: mcptools.VerifiedBySockDiag, Cookie: "77"}
 	return d.Call(mcptools.WithCaller(context.Background(), c), tool, json.RawMessage(args))
+}
+
+// plantDaemonSession stores a session for the daemon's own uid, which no
+// caller's answer may show. Windows checks the state directory's DACL rather
+// than its mode, which a test temp dir does not meet, so there it plants
+// nothing and the caller assertions remain.
+func plantDaemonSession(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	state, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CILOCK_STATE_DIR", state)
+	if err := auth.Save(auth.Credential{PlatformURL: "https://platform.testifysec.com", Token: "daemon-token", Email: "daemon@example.com", TenantName: "daemon-tenant"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := auth.Lookup("https://platform.testifysec.com"); got == nil || got.Email != "daemon@example.com" {
+		t.Fatalf("the daemon's session was not planted: %+v", got)
+	}
+}
+
+// whoami and doctor under cilockd answer for the verified caller: two uids
+// get two answers, and neither is the daemon's own session, which is stored
+// here for the daemon's uid and must never appear.
+func TestMCPCaller_TwoUIDsGetTheirOwnAnswers(t *testing.T) {
+	plantDaemonSession(t)
+	for _, uid := range []string{"1001", "1002"} {
+		w := callAs(t, uid, "whoami", `{"json":true}`)
+		if w.Refusal != nil || w.Err != "" {
+			t.Fatalf("whoami as %s: %+v", uid, w)
+		}
+		got, _ := w.Structured["caller"].(map[string]any)
+		if got["uid"] != uid || w.Structured["session"] != sessionNotVisible || w.Caller.UID != uid {
+			t.Errorf("whoami as %s answered %v", uid, w.Structured)
+		}
+		d := callAs(t, uid, "doctor", `{"json":true,"platform-url":"http://127.0.0.1:1"}`)
+		if d.Refusal != nil {
+			t.Fatalf("doctor as %s: %+v", uid, d)
+		}
+		rc, _ := d.Structured["caller"].(map[string]any)
+		if rc["uid"] != uid || !strings.Contains(d.Stdout, "uid:"+uid) {
+			t.Errorf("doctor as %s answered %s", uid, d.Stdout)
+		}
+		for _, out := range []string{w.Stdout, w.Stderr, d.Stdout, d.Stderr} {
+			if strings.Contains(out, "daemon@example.com") || strings.Contains(out, "daemon-tenant") {
+				t.Errorf("uid %s was shown the daemon's own session: %s", uid, out)
+			}
+		}
+	}
+}
+
+// A live call sees none of the daemon's credentials and always verifies
+// with hardening enforced, whatever the daemon's own store and environment
+// hold. The probe is a command added to the real tool tree, so it runs
+// exactly as verify would: same factory, same pre-run, same sandbox.
+func TestMCPCaller_LiveCallsSeeNoDaemonCredentialAndEnforcedHardening(t *testing.T) {
+	plantDaemonSession(t)
+	t.Setenv(policyHardeningEnv, policyHardeningWarn)
+	prev := policy.Hardening()
+	t.Cleanup(func() { policy.SetHardening(prev) })
+	policy.SetHardening(policy.HardeningOptions{})
+	tree := func() *cobra.Command {
+		root := daemonToolTree()
+		root.AddCommand(&cobra.Command{Use: "probe", RunE: func(cmd *cobra.Command, _ []string) error {
+			cred, _ := auth.Lookup("https://platform.testifysec.com")
+			agent, _ := storedAgent("https://platform.testifysec.com")
+			return writeJSON(cmd.OutOrStdout(), map[string]any{
+				"session":  cred != nil,
+				"agent":    agent != nil,
+				"enforced": reflect.DeepEqual(policy.Hardening(), policy.EnforcedHardening()),
+			})
+		}})
+		return root
+	}
+	table := classes(t)
+	table["probe"] = mcptools.Entry{Class: mcptools.Live, Reason: "test probe"}
+	reg, err := mcptools.Build(tree(), table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mcptools.Caller{OS: "linux", UID: "1001", Username: "user1001", VerifiedBy: mcptools.VerifiedBySockDiag, Cookie: "77"}
+	out := mcptools.NewDispatcher(reg, tree, daemonToolEnv).Call(mcptools.WithCaller(context.Background(), c), "probe", json.RawMessage(`{}`))
+	if out.Refusal != nil || out.Err != "" {
+		t.Fatalf("%+v", out)
+	}
+	if out.Structured["session"] != false || out.Structured["agent"] != false || out.Structured["enforced"] != true {
+		t.Errorf("a live call saw %v; want no session, no agent, enforced hardening", out.Structured)
+	}
 }
 
 func TestMCPCaller_DeferredToolsRefuseWithTheCustodyCode(t *testing.T) {

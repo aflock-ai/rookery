@@ -107,8 +107,13 @@
     ]
   },
   "doctor": {
-    "class": "deferred",
-    "reason": "reads the session and agent stores of the uid it runs as, which in the daemon are the daemon's (cli/doctor.go)"
+    "class": "live",
+    "reason": "under cilockd the identity checks name the verified caller and read no store; the platform checks are one unauthenticated discovery GET (cli/doctor.go)",
+    "allow": [
+      "json",
+      "platform-url",
+      "archivista-server"
+    ]
   },
   "download": {
     "class": "deferred",
@@ -392,7 +397,11 @@
     ]
   },
   "whoami": {
-    "class": "deferred",
-    "reason": "reads the session store of the uid it runs as, which in the daemon is the daemon's (cli/login.go)"
+    "class": "live",
+    "reason": "under cilockd it reports the verified caller and opens no store; the session stays in the caller's uid (cilock-d.md §3.4; cli/login.go)",
+    "allow": [
+      "json",
+      "platform-url"
+    ]
   }
 }

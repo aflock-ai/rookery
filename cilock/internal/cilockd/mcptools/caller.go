@@ -54,7 +54,9 @@ var sidPattern = regexp.MustCompile(`^S-1(-[0-9]+){2,15}$`)
 // valid reports whether every dimension the daemon answers on is present and
 // well formed. A partial identity is never served (repo CLAUDE.md, FAIL_OPEN).
 func (c Caller) valid() bool {
-	if c.OS == "" || c.Username == "" || !knownSources[c.VerifiedBy] {
+	// Username is display only and may be empty: a uid with no account
+	// entry resolves no name, and identity never rests on it.
+	if c.OS == "" || !knownSources[c.VerifiedBy] {
 		return false
 	}
 	if cookie, err := strconv.ParseUint(c.Cookie, 10, 64); err != nil || cookie == 0 || cookie == ^uint64(0) {
@@ -69,6 +71,18 @@ func (c Caller) valid() bool {
 	default:
 		return false
 	}
+}
+
+// NoAccountName is what a caller with no account name is shown as.
+const NoAccountName = "(no account name)"
+
+// DisplayName is the caller's account name, or NoAccountName when the uid or
+// SID resolved none. It is for people to read, never to key data on.
+func (c Caller) DisplayName() string {
+	if c.Username == "" {
+		return NoAccountName
+	}
+	return c.Username
 }
 
 // Key is the principal this caller's data is filed under: "uid:<n>" or

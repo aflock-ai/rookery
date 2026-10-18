@@ -41,15 +41,26 @@ func TestCallerFromRefusesEveryIncompleteIdentity(t *testing.T) {
 	if _, ok := CallerFrom(WithCaller(context.Background(), win)); !ok {
 		t.Fatal("a complete windows caller was refused")
 	}
+	// A uid with no account entry (a container run with --user 1234)
+	// resolves no name. The name is display only; identity is the uid or
+	// SID, the verification source and the cookie, so the caller is served.
+	nameless := good
+	nameless.Username = ""
+	if got, ok := CallerFrom(WithCaller(context.Background(), nameless)); !ok || got.Key() != "uid:1001" || got.DisplayName() != NoAccountName {
+		t.Errorf("a uid with no account name was refused or misnamed: %+v ok=%v", got, ok)
+	}
+	if good.DisplayName() != good.Username {
+		t.Errorf("DisplayName = %q, want the account name %q", good.DisplayName(), good.Username)
+	}
 	bad := map[string]func(*Caller){
 		"no os":           func(c *Caller) { c.OS = "" },
-		"no username":     func(c *Caller) { c.Username = "" },
 		"unknown source":  func(c *Caller) { c.VerifiedBy = "request-body" },
 		"no source":       func(c *Caller) { c.VerifiedBy = "" },
 		"zero cookie":     func(c *Caller) { c.Cookie = "0" },
 		"nocookie":        func(c *Caller) { c.Cookie = "18446744073709551615" },
 		"text cookie":     func(c *Caller) { c.Cookie = "abc" },
 		"no uid or sid":   func(c *Caller) { c.UID = "" },
+		"no uid, no name": func(c *Caller) { c.UID, c.Username = "", "" },
 		"uid and sid":     func(c *Caller) { c.SID = "S-1-5-21-1-2-3" },
 		"negative uid":    func(c *Caller) { c.UID = "-1" },
 		"uid over 32 bit": func(c *Caller) { c.UID = "4294967296" },

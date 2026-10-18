@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/platformauth"
 	"github.com/spf13/cobra"
@@ -65,6 +66,9 @@ type DoctorReport struct {
 	PlatformURL string        `json:"platform_url"`
 	OK          bool          `json:"ok"` // false if any check failed
 	Checks      []DoctorCheck `json:"checks"`
+	// Caller is set when cilockd answered: the verified identity the report
+	// is about, whose credential stores the daemon does not read.
+	Caller *mcptools.Caller `json:"caller,omitempty"`
 }
 
 // add appends a check and keeps the OK rollup in sync (any fail flips it).
@@ -113,7 +117,11 @@ for a machine-readable report an agent can gate on (report.ok).`,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			report := runDoctorChecks(platformURL, archivistaServer)
+			var caller *mcptools.Caller
+			if c, ok := daemonCaller(cmd); ok {
+				caller = &c
+			}
+			report := runDoctorChecksAs(platformURL, archivistaServer, caller)
 			out := cmd.OutOrStdout()
 			if jsonOut {
 				if err := writeDoctorJSON(out, report); err != nil {
@@ -136,19 +144,46 @@ for a machine-readable report an agent can gate on (report.ok).`,
 	return cmd
 }
 
-// runDoctorChecks executes the read-only preflight and returns a structured
+// runDoctorChecksAs executes the read-only preflight and returns a structured
 // report. Pure with respect to its side effects beyond the network discovery
 // fetch + credential-store read, so the assembly is straightforward to reason
 // about. Discovery and credential failures are reported as checks, never
-// panics.
-func runDoctorChecks(platformURL, archivistaServer string) *DoctorReport {
+// panics. With a cilockd caller the identity checks report that caller and
+// that its stores stay in its own uid; the daemon's own stores are never read
+// on a caller's behalf. The CLI passes nil.
+func runDoctorChecksAs(platformURL, archivistaServer string, caller *mcptools.Caller) *DoctorReport {
 	resolved := platformURL
 	if resolved == "" {
 		resolved = platformconfig.DefaultPlatformURL
 	}
 	pc := platformconfig.Derive(resolved)
-	report := &DoctorReport{PlatformURL: pc.PlatformURL, OK: true}
+	report := &DoctorReport{PlatformURL: pc.PlatformURL, OK: true, Caller: caller}
+	if caller != nil {
+		checkDaemonCaller(report, *caller)
+	} else {
+		checkLocalIdentity(report, resolved, archivistaServer, pc.Archivista)
+	}
 
+	// 2. Platform reachable + discovery.
+	disc, discErr := platformconfig.Discover(resolved)
+	checkPlatformReachable(report, discErr)
+
+	// 3. Destinations: derived URLs, cross-checked against discovery when present.
+	checkDestinations(report, pc, disc)
+
+	// 4. Upload authorization was reported with the identity checks above.
+
+	// 5. The daemon rows: measured where this cilock can, skip with the reason
+	// where it cannot, and never a fail before a daemon signs anything.
+	for _, c := range daemonChecks(context.Background(), daemonProbeAddr) {
+		report.add(c)
+	}
+
+	return report
+}
+
+// checkLocalIdentity is check 1 for the CLI: the stores of the uid it runs as.
+func checkLocalIdentity(report *DoctorReport, resolved, archivistaServer, platformArchivista string) {
 	// 1. Logged in? (local credential store — no network)
 	// Resolve through the provider seam with the expiry-INCLUSIVE mode: a usable
 	// (ForDisplay) resolve filters out an expired credential and returns nil,
@@ -167,27 +202,10 @@ func runDoctorChecks(platformURL, archivistaServer string) *DoctorReport {
 	}
 	archivistaTarget := archivistaServer
 	if archivistaTarget == "" {
-		archivistaTarget = pc.Archivista
+		archivistaTarget = platformArchivista
 	}
 	agent, agentPending := storedAgent(resolved)
-	checkIdentity(report, resolved, cred, agent, agentPending, posture, lookupErr, archivistaTarget, pc.Archivista)
-
-	// 2. Platform reachable + discovery.
-	disc, discErr := platformconfig.Discover(resolved)
-	checkPlatformReachable(report, discErr)
-
-	// 3. Destinations: derived URLs, cross-checked against discovery when present.
-	checkDestinations(report, pc, disc)
-
-	// 4. Upload authorization was reported with the identity checks above.
-
-	// 5. The daemon rows: measured where this cilock can, skip with the reason
-	// where it cannot, and never a fail before a daemon signs anything.
-	for _, c := range daemonChecks(context.Background(), daemonProbeAddr) {
-		report.add(c)
-	}
-
-	return report
+	checkIdentity(report, resolved, cred, agent, agentPending, posture, lookupErr, archivistaTarget, platformArchivista)
 }
 
 // checkIdentity reports who this machine signs and uploads as. With no human
