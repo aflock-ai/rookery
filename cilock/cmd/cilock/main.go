@@ -101,6 +101,13 @@ func main() {
 		}
 		return
 	}
+	// `cilock -d` is the signing service. The exact first token selects it,
+	// before Cobra, so `cilock run -d <dir>` keeps meaning --workingdir and the
+	// serve role never runs the CLI's update check or telemetry
+	// (docs/design/cilockd/cilock-d.md §3.2).
+	if cli.IsDaemonInvocation(os.Args[1:]) {
+		os.Exit(cli.RunDaemon(context.Background(), os.Args[2:], os.Stderr))
+	}
 
 	// Register legacy witness.dev type aliases so cilock can consume
 	// attestations produced by witness (and vice versa).
