@@ -156,7 +156,17 @@ func TestOpenWhoseDescriptorASiblingCanReplaceIsUnproven(t *testing.T) {
 			}
 		})
 		t.Run(m.name+", in another descriptor table", func(t *testing.T) {
-			if run(t, m, other.Process.Pid, "open", "mut", "openExit") {
+			unproven := run(t, m, other.Process.Pid, "open", "mut", "openExit")
+			if !kcmpFilesWorks(pid, other.Process.Pid) {
+				// The tracer learns that the tables differ only from
+				// kcmp(KCMP_FILES), which a container's default seccomp
+				// profile refuses (#13677). Not knowing, it must fail closed.
+				if !unproven {
+					t.Error("kcmp is refused here, so the tracer cannot know the tables differ, yet the open was trusted")
+				}
+				return
+			}
+			if unproven {
 				t.Error("a task with its own descriptor table cannot touch this descriptor, but the open was counted unproven")
 			}
 		})
@@ -168,4 +178,13 @@ func TestOpenWhoseDescriptorASiblingCanReplaceIsUnproven(t *testing.T) {
 			}
 		})
 	}
+}
+
+// kcmpFilesWorks reports whether kcmp(KCMP_FILES) answers for a and b here,
+// the check sharesFDTable relies on before it trusts that two tasks have
+// separate descriptor tables.
+func kcmpFilesWorks(a, b int) bool {
+	const kcmpFiles = 2
+	_, _, e := unix.Syscall6(unix.SYS_KCMP, uintptr(a), uintptr(b), kcmpFiles, 0, 0, 0)
+	return e == 0
 }
