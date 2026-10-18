@@ -17,6 +17,7 @@
 package cilockd
 
 import (
+	_ "embed"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -128,6 +129,12 @@ func plistElem(d *xml.Decoder, se xml.StartElement) (plistValue, error) {
 	return nil, errors.New("unexpected element <" + se.Name.Local + ">")
 }
 
+// launchdGolden is embedded, not read from disk, because the cilockd-matrix
+// macOS and Windows legs run a compiled test binary with no source tree.
+//
+//go:embed testdata/darwin/dev.cilock.cilockd.plist
+var launchdGolden string
+
 // TestLaunchdPlistMatchesGolden pins the rendered text byte for byte.
 // Regenerate with CILOCKD_UPDATE_GOLDEN=1 and review the diff.
 func TestLaunchdPlistMatchesGolden(t *testing.T) {
@@ -140,12 +147,9 @@ func TestLaunchdPlistMatchesGolden(t *testing.T) {
 		if err := os.WriteFile(golden, []byte(got), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		t.Skipf("rewrote %s; rerun without CILOCKD_UPDATE_GOLDEN to compare", golden)
 	}
-	want, err := os.ReadFile(golden)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != string(want) {
+	if got != launchdGolden {
 		t.Fatalf("render differs from %s; review and regenerate with CILOCKD_UPDATE_GOLDEN=1", golden)
 	}
 }
