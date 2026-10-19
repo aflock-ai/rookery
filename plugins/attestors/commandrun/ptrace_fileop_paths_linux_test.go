@@ -300,7 +300,11 @@ func TestResolveAtPathReportsAnUnreadableBase(t *testing.T) {
 	if got, ok := resolveAtPath(self, fd, "", true); !ok || (got != cwd && got != resolvedCwd) {
 		t.Errorf("AT_EMPTY_PATH on a descriptor for %s resolved to %q, %v", cwd, got, ok)
 	}
-	if got, ok := resolveAtPath(self, unix.AT_FDCWD, "", true); !ok || (got != cwd && got != resolvedCwd) {
-		t.Errorf("AT_EMPTY_PATH with AT_FDCWD names the cwd %s, got %q, %v", cwd, got, ok)
+	// The cwd of a tracee in a known directory: this process's is the
+	// leader's, which need not be the one os.Getwd reports (#14020).
+	dir := realTempDir(t)
+	tracee, _ := standInTracee(t, dir, waitScript)
+	if got, ok := resolveAtPath(tracee, unix.AT_FDCWD, "", true); !ok || got != dir {
+		t.Errorf("AT_EMPTY_PATH with AT_FDCWD names the cwd %s, got %q, %v", dir, got, ok)
 	}
 }

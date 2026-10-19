@@ -540,19 +540,14 @@ func TestOpenNameReturnsTheNameItValidated(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(a, "f"), []byte("a"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fd, err := unix.Open(filepath.Join(a, "f"), unix.O_RDONLY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = unix.Close(fd) })
-	pid := os.Getpid()
-	t.Chdir(b) // the cwd the first reading sees
+	// The opener is a stand-in tracee, so the cwd read is one this test
+	// moves: this process's is the leader's, which t.Chdir may not move
+	// (#14020). It holds A/f on fd 3, starts in B (the cwd the first
+	// reading sees), and goes back to A on step, before the walk.
+	const fd = 3
+	pid, step := standInTracee(t, root, `exec 3<"$1/f" && cd "$2" && echo ready && read -r x && cd "$1" && echo moved && read -r x`, a, b)
 	prev := openNameWalkGate
-	openNameWalkGate = func() {
-		if err := os.Chdir(a); err != nil { // back before the walk
-			t.Error(err)
-		}
-	}
+	openNameWalkGate = step
 	t.Cleanup(func() { openNameWalkGate = prev })
 	p := newDigestTestContext(t)
 	got := p.openName(pid, pendingOpen{path: "f", dirfd: unix.AT_FDCWD, flags: unix.O_RDONLY}, int64(fd), fmt.Sprintf("/proc/%d/fd/%d", pid, fd))

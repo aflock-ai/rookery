@@ -62,13 +62,15 @@ func TestResolveAtPathWalksTheParentForTheTracee(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "other", "in"), filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(dir)
-	dfd, err := unix.Open(filepath.Join(dir, "a"), unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	// AT_FDCWD is the cwd of a tracee in dir, not this process's: ours is
+	// read through the leader thread, which t.Chdir may not move (#14020).
+	tracee, _ := standInTracee(t, dir, waitScript)
+	dfd, err := unix.Open(filepath.Join(dir, "a"), unix.O_PATH|unix.O_DIRECTORY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = unix.Close(dfd) })
-	pid := os.Getpid()
+	self := os.Getpid() // a dirfd is ours: the descriptor table is the process's
 
 	for _, tc := range []struct {
 		name  string
@@ -93,6 +95,10 @@ func TestResolveAtPathWalksTheParentForTheTracee(t *testing.T) {
 		{"last dot with a trailing slash walked", unix.AT_FDCWD, "link/./", filepath.Join(dir, "other/in")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			pid := tracee
+			if tc.dirfd != unix.AT_FDCWD {
+				pid = self
+			}
 			if got := resolveName4(t, pid, tc.dirfd, tc.path); got != tc.want {
 				t.Errorf("resolveAtPath(%d, %q) = %q, want %q", tc.dirfd, tc.path, got, tc.want)
 			}
@@ -125,49 +131,28 @@ func TestResolveAtPathReadsProcSelfAsTheTracee(t *testing.T) {
 
 // /proc/self is the process (tgid), /proc/thread-self the thread: a thread
 // that unshared its fs and changed directory still resolves /proc/self/cwd
-// to the leader's cwd.
+// to the leader's cwd. It runs in a fresh child (printThreadCwdReadings),
+// whose leader is chdir'd before any thread can take an fs of its own; this
+// process's leader may already have one (#14020).
 func TestResolveAtPathSelfIsTheProcessNotTheThread(t *testing.T) {
-	leaderDir, err := filepath.EvalSymlinks(t.TempDir())
+	leaderDir, threadDir := realTempDir(t), realTempDir(t)
+	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	threadDir, err := filepath.EvalSymlinks(t.TempDir())
+	cmd := exec.Command(self) //nolint:gosec // this test binary
+	cmd.Env = append(os.Environ(), threadCwdEnv+"="+leaderDir+string(filepath.ListSeparator)+threadDir)
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("thread-cwd child: %v\n%s", err, out)
 	}
-	t.Chdir(leaderDir)
-	done := make(chan [2]string, 1)
-	errc := make(chan error, 1)
-	var start func()
-	start = func() {
-		go func() {
-			// Never unlocked: the thread's fs is changed, so it must exit
-			// with the goroutine instead of returning to the scheduler.
-			runtime.LockOSThread()
-			if unix.Gettid() == unix.Getpid() {
-				start() // stay parked on the leader; the next lands elsewhere
-				return
-			}
-			if err := unix.Unshare(unix.CLONE_FS); err != nil {
-				errc <- err
-				return
-			}
-			if err := unix.Chdir(threadDir); err != nil {
-				errc <- err
-				return
-			}
-			tid := unix.Gettid()
-			a, _ := resolveAtPath(tid, unix.AT_FDCWD, "/proc/self/cwd/a", false)
-			b, _ := resolveAtPath(tid, unix.AT_FDCWD, "/proc/thread-self/cwd/a", false)
-			done <- [2]string{a, b}
-		}()
+	line := strings.TrimSpace(string(out))
+	if strings.HasPrefix(line, "skip: ") {
+		t.Skipf("cannot give a thread its own cwd here: %s", strings.TrimPrefix(line, "skip: "))
 	}
-	start()
 	var r [2]string
-	select {
-	case err := <-errc:
-		t.Skipf("cannot give a thread its own cwd here: %v", err)
-	case r = <-done:
+	if _, err := fmt.Sscanf(line, "thread %q %q", &r[0], &r[1]); err != nil {
+		t.Fatalf("thread-cwd child said %q: %v", line, err)
 	}
 	if want := filepath.Join(leaderDir, "a"); r[0] != want {
 		t.Errorf("/proc/self/cwd/a from a thread = %q, want the process's %q", r[0], want)
@@ -196,8 +181,8 @@ func TestResolveAtPathAllowsFortyLinksInThePathname(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Chdir(dir)
-	if got, want := resolveName4(t, os.Getpid(), unix.AT_FDCWD, "l1/f"), filepath.Join(dir, "src", "f"); got != want {
+	tracee, _ := standInTracee(t, dir, waitScript)
+	if got, want := resolveName4(t, tracee, unix.AT_FDCWD, "l1/f"), filepath.Join(dir, "src", "f"); got != want {
 		t.Errorf("resolveAtPath(l1/f) = %q, want %q", got, want)
 	}
 }
@@ -845,13 +830,19 @@ func TestPtraceNameResolvedThroughALinkAtEntryIsCounted(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "safe"), alias); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(dir)
+	// A dirfd, not AT_FDCWD: the path is read from this process, whose cwd
+	// is the leader's, which t.Chdir may not move (#14020).
+	dfd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(dfd) })
 	p := newDigestTestContext(t)
 	self := os.Getpid()
 	unlinkAt := func(path string) {
 		t.Helper()
 		b := append([]byte(path), 0)
-		p.recordDelete(self, unix.AT_FDCWD, uintptr(unsafe.Pointer(&b[0])))
+		p.recordDelete(self, int32(dfd), uintptr(unsafe.Pointer(&b[0]))) //nolint:gosec // a test fd
 		runtime.KeepAlive(b)
 	}
 	unlinkAt("alias/f") // entry stop: the walk reaches safe/f
@@ -862,7 +853,7 @@ func TestPtraceNameResolvedThroughALinkAtEntryIsCounted(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "sensitive"), alias); err != nil {
 		t.Fatal(err)
 	}
-	if err := unix.Unlink("alias/f"); err != nil { // the kernel removes sensitive/f
+	if err := unix.Unlinkat(dfd, "alias/f", 0); err != nil { // the kernel removes sensitive/f
 		t.Fatal(err)
 	}
 	unlinkAt("plain")
