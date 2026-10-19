@@ -279,7 +279,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 			"rate-limited endpoint will fail.")
 	case source == sourceAnonymous:
 		log.Warnf("(github-review) no GitHub token resolved — falling back to anonymous (60 req/hr; public repos only). " +
-			"Set GH_TOKEN, GITHUB_TOKEN, or pass --attestor-github-review-token to authenticate.")
+			"Set GH_TOKEN or GITHUB_TOKEN, or sign in with `gh auth login`, to authenticate.")
 	default:
 		log.Debugf("(github-review) using token from %s", source)
 	}

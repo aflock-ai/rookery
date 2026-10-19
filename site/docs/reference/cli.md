@@ -596,9 +596,11 @@ Plus the **signer flags** (see below) and **attestor-specific flags** prefixed `
 
 CI/lock loads signers based on which `--signer-*-*` flags are set. The **default binary** registers these signer providers:
 
-- **`file`:** `--signer-file-key-path`, `--signer-file-cert-path`, `--signer-file-intermediate-paths`, `--signer-file-key-passphrase`, `--signer-file-key-passphrase-path`
-- **`fulcio`:** `--signer-fulcio-url`, `--signer-fulcio-oidc-issuer`, `--signer-fulcio-oidc-client-id`, `--signer-fulcio-oidc-redirect-url`, `--signer-fulcio-token`, `--signer-fulcio-token-path`, `--signer-fulcio-token-env` (GitLab id_tokens variable, default `SIGSTORE_ID_TOKEN`), `--signer-fulcio-use-http` (default `true`)
+- **`file`:** `--signer-file-key-path`, `--signer-file-cert-path`, `--signer-file-intermediate-paths`, `--signer-file-key-passphrase-path`
+- **`fulcio`:** `--signer-fulcio-url`, `--signer-fulcio-oidc-issuer`, `--signer-fulcio-oidc-client-id`, `--signer-fulcio-oidc-redirect-url`, `--signer-fulcio-token-path`, `--signer-fulcio-token-env` (GitLab id_tokens variable, default `SIGSTORE_ID_TOKEN`), `--signer-fulcio-use-http` (default `true`)
 - **`piv`:** the `--signer-piv-*` flags for a YubiKey PIV slot-9c key
+
+Pass secrets by file, never as a flag value: any local user can read a command line through `ps`, and it lands in shell history and CI logs. A path flag takes `/dev/fd/N` too, so `--signer-fulcio-token-path <(printf %s "$TOKEN")` keeps the token off disk. `--signer-file-key-passphrase`, `--signer-fulcio-token` and `--attestor-github-review-token` still accept a literal, but are deprecated: each prints a warning to stderr naming its replacement (the GitHub token comes from `GH_TOKEN` or `GITHUB_TOKEN`). The warning never repeats the value. `cilock login --token` reads the token from stdin when given `-`; any other value warns the same way.
 
 A **rookery-builder binary that links a KMS backend** (`presets/all`, or a custom build importing `plugins/signers/kms/{aws,gcp,azure}` or `plugins/signers/vault-transit`) also registers:
 

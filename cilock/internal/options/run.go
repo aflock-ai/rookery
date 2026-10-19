@@ -99,7 +99,7 @@ func fulcioSignerNeedsToken(cmd *cobra.Command) bool {
 	if localSignerReplacesKeyless(cmd) {
 		return false
 	}
-	for _, name := range []string{"signer-fulcio-token", "signer-fulcio-token-path", "signer-fulcio-oidc-issuer"} {
+	for _, name := range []string{signerFulcioTokenFlag, "signer-fulcio-token-path", "signer-fulcio-oidc-issuer"} {
 		if g := cmd.Flags().Lookup(name); g != nil && g.Changed {
 			return false
 		}
@@ -945,7 +945,7 @@ func (ro *RunOptions) dropDefaultPlatformAttestor(cmd *cobra.Command) bool {
 // operator is bringing their own token — so the pre-flight identity gate must
 // stand down and let signer construction proceed.
 func explicitFulcioTokenSource(cmd *cobra.Command) bool {
-	for _, name := range []string{"signer-fulcio-token", "signer-fulcio-token-path", "signer-fulcio-oidc-issuer"} {
+	for _, name := range []string{signerFulcioTokenFlag, "signer-fulcio-token-path", "signer-fulcio-oidc-issuer"} {
 		if g := cmd.Flags().Lookup(name); g != nil && g.Changed {
 			return true
 		}

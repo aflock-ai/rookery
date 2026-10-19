@@ -51,8 +51,8 @@ func LoginCmd() *cobra.Command {
 			"  cilock login   # with `permissions: id-token: write`\n\n" +
 			"  # CI on GitLab: declare `id_tokens: {CILOCK_LOGIN_ID_TOKEN: {aud: $PLATFORM_URL/login}}`\n" +
 			"  cilock login --platform-url https://platform.example.com --product <uuid>\n\n" +
-			"  # CI/headless: provide a JWT plus the tenant+product to bind\n" +
-			"  cilock login --platform-url https://platform.example.com --token $TESTIFYSEC_TOKEN \\\n" +
+			"  # CI/headless: pipe a JWT on stdin (never as a literal) plus the tenant+product to bind\n" +
+			"  printenv TESTIFYSEC_TOKEN | cilock login --platform-url https://platform.example.com --token - \\\n" +
 			"    --tenant-id <uuid> --product-id <uuid>",
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
@@ -93,7 +93,7 @@ func LoginCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&platformURL, "platform-url", "", "TestifySec platform URL (default "+config.DefaultPlatformURL+")")
-	cmd.Flags().StringVar(&token, "token", "", "JWT for CI/headless login (skips the browser); '-' reads it from stdin")
+	cmd.Flags().Var(&loginTokenValue{p: &token, warn: cmd.ErrOrStderr}, "token", "JWT for CI/headless login (skips the browser); pass '-' to read it from stdin")
 	cmd.Flags().StringVar(&tenant, "tenant", "", "Tenant id or name to pre-select on the approve page")
 	cmd.Flags().StringVar(&product, "product", "", "Product id or name to pre-select on the approve page")
 	cmd.Flags().StringVar(&tenantID, "tenant-id", "", "Tenant UUID to bind for a headless --token login")
@@ -360,14 +360,37 @@ func tokenCredential(cmd *cobra.Command, url, token string) (*auth.Credential, e
 			return nil, fmt.Errorf("read token from stdin: %w", err)
 		}
 		t = string(data)
-	} else {
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "WARNING: a token passed via --token may be recorded in shell history; prefer '-' (stdin).")
 	}
 	// Validate the JWT client-side (exp/aud) before storing it as a session —
 	// a server-expired or wrong-audience token must not be replayed as a live
 	// bearer for a synthetic 30-day window (GHSA #5991).
 	return auth.TokenCredential(url, t, config.Derive(url).OIDCLoginAudience)
 }
+
+// loginTokenNotice is what `login --token <literal>` prints. It names the flag
+// and the safe form, never the value (#14210).
+const loginTokenNotice = "Flag --token: a literal token is visible to ps and shell history; " + //nolint:gosec // G101 false positive: a warning, not a credential.
+	"pipe it on stdin with --token - instead"
+
+// loginTokenValue is login's --token. '-' (read stdin) is the safe form, so the
+// flag cannot be marked deprecated as a whole; any other value is a literal
+// secret on the command line and warns in Set, which runs while cobra parses
+// the arguments: before any hook, and before the token is sent anywhere.
+type loginTokenValue struct {
+	p    *string
+	warn func() io.Writer
+}
+
+func (v *loginTokenValue) Set(s string) error {
+	*v.p = s
+	if s != "-" {
+		_, _ = fmt.Fprintln(v.warn(), loginTokenNotice)
+	}
+	return nil
+}
+
+func (v *loginTokenValue) String() string { return *v.p }
+func (v *loginTokenValue) Type() string   { return "string" }
 
 // LogoutCmd removes a stored session credential.
 func LogoutCmd() *cobra.Command {
