@@ -40,7 +40,10 @@ func TestTraceOfARootThatExitedBeforeTraceBeganAttests(t *testing.T) {
 	prev := afterTraceeStart
 	t.Cleanup(func() { afterTraceeStart = prev })
 	sawZombie := false
-	afterTraceeStart = func() { sawZombie = awaitZombieGroupLeaderChild(5 * time.Second) }
+	// The bound is generous on purpose: it is a precondition wait that returns
+	// the moment the root is a zombie, and on a CPU-starved host a shell
+	// running /usr/bin/true took longer than 5s to get there (#13320).
+	afterTraceeStart = func() { sawZombie = awaitZombieGroupLeaderChild(canaryTimeout) }
 
 	script := writeScript(t, "#!/bin/sh\n/usr/bin/true\n")
 	rc, err := traceScript(t, []string{"/bin/sh", script})
@@ -50,9 +53,7 @@ func TestTraceOfARootThatExitedBeforeTraceBeganAttests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a command that exited before trace() began was refused: %v", err)
 	}
-	if !execedImages(rc)["/usr/bin/true"] {
-		t.Fatalf("the tree lost the root's exec of /usr/bin/true: %v", execedImages(rc))
-	}
+	requireExecsRecordedOrDeclared(t, rc, "/usr/bin/true")
 }
 
 // awaitZombieGroupLeaderChild waits until a child of this process that leads

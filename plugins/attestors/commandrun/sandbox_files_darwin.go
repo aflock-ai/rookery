@@ -157,7 +157,12 @@ func (s *sandboxSession) readCanary() error {
 	}
 	probe.release()
 	defer s.reapProbe(probe)
-	deadline := time.Now().Add(probeWindow)
+	// The whole canaryTimeout, not one probeWindow. The probe is held unreaped
+	// until reapProbe, so its pid cannot be recycled and its report is still
+	// attributable however late it arrives; only the wait could give up early.
+	// On a starved host the read report took longer than 400ms to come back,
+	// and the requested capture was refused while the channel worked (#13320).
+	deadline := time.Now().Add(canaryTimeout)
 	for time.Now().Before(deadline) {
 		s.mu.Lock()
 		for _, ev := range s.events {

@@ -285,12 +285,17 @@ func TestDarwinReadCaptureLiveProfileScope(t *testing.T) {
 	outside := filepath.Join(parent, "outside.txt")
 	require.NoError(t, os.WriteFile(inside, []byte("inside"), 0600))
 	require.NoError(t, os.WriteFile(outside, []byte("outside"), 0600))
-	ctx, err := attestation.NewContext("read-scope", nil, attestation.WithWorkingDir(dir))
-	require.NoError(t, err)
 	// The trailing sleep keeps the process attributable during log delivery.
-	rc := New(WithCommand([]string{"/bin/sh", "-c", `read x < "$1"; read y < "$2"; /bin/sleep 0.1`, "scope", inside, outside}), WithTracing(true), WithSilent(true), WithTraceFileContent(true))
-	err = rc.Attest(ctx)
-	skipIfUntestable(t, err)
+	// A refusal caused only by a foreign process the drain could not decide
+	// is machine churn, retried as traceScript retries it.
+	rc, err := retryUndecidedStrangers(t, undecidedAttempts, func() (*CommandRun, error) {
+		ctx, err := attestation.NewContext("read-scope", nil, attestation.WithWorkingDir(dir))
+		require.NoError(t, err)
+		rc := New(WithCommand([]string{"/bin/sh", "-c", `read x < "$1"; read y < "$2"; /bin/sleep 0.1`, "scope", inside, outside}), WithTracing(true), WithSilent(true), WithTraceFileContent(true))
+		err = rc.Attest(ctx)
+		skipIfUntestable(t, err)
+		return rc, err
+	})
 	require.NoError(t, err)
 	seen := false
 	for _, p := range rc.Processes {

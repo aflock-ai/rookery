@@ -406,7 +406,9 @@ type inodeStamp struct {
 // NOTE_TRACK is ENOTSUP on XNU, and a kern.proc.pgrp snapshot costs 300µs+
 // per call, longer than the child lives), so a lost poll is a stated
 // outcome — the pid is unproven, its execs are listed without attribution
-// (UnprovenExecs) — rather than a rare corner.
+// (UnprovenExecs) — rather than a rare corner. The fork watch narrows it:
+// NOTE_FORK on the group's members triggers one group scan per fork, and its
+// facts stand in when the report comes too late (forkWatch, #13320).
 type procFacts struct {
 	ppid int
 	pgid int
@@ -575,6 +577,11 @@ type sandboxSession struct {
 	// died stops being a canary (canaryStillOwnsPID retires it), rather than
 	// staying a blessed pid whose activity is skipped for the whole session.
 	canaryPIDs map[int]procFacts
+	// prefetched holds facts the fork watch read when a process in the root's
+	// group was forked, for record() to fall back on when the first report
+	// for that pid arrives after the process is gone (see forkWatch).
+	prefetched map[int]procFacts
+	forkWatch  *forkWatch
 
 	// rootPid and ourPids scope the drain's quiet detection to reports that
 	// COULD belong to this build. The stream is machine-wide; without the
@@ -1325,7 +1332,7 @@ func (s *sandboxSession) record(ev sandboxEvent) {
 		return
 	}
 	if cached, seen := s.facts[ev.pid]; !seen {
-		s.facts[ev.pid] = pollProcFacts(ev.pid)
+		s.facts[ev.pid] = s.factsAtFirstSighting(ev)
 	} else if cached.ok {
 		// Re-poll on every later sighting: a pid wrap inside one session
 		// would otherwise hand the new process the old incarnation's proven
@@ -1504,6 +1511,9 @@ func (s *sandboxSession) noteRoot(rootPid int) {
 	if kp, err := readKinfo(rootPid); err == nil && kp != nil {
 		s.rootFacts = factsOfKinfo(kp)
 		s.rootUID = kp.Eproc.Ucred.Uid
+		// The root leads its own group (configureProcessReaping), so its
+		// pgid is the group every descendant inherits unless it leaves.
+		s.startForkWatchLocked(rootPid, s.rootFacts.pgid)
 	}
 	// Reports can arrive between Start and this call; link what the facts
 	// already prove, iterating to a fixpoint since report order does not put
@@ -2277,6 +2287,7 @@ func (s *sandboxSession) shutdown() {
 		_ = s.collector.Wait()
 	}
 	s.stopWrapWatch()
+	s.stopForkWatch()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, img := range s.pinned {

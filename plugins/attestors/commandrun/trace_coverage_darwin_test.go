@@ -78,28 +78,9 @@ func TestDarwinTraceStatesItsCoverage(t *testing.T) {
 	// A short-lived child can exec and exit inside the report channel's
 	// delivery latency, so its kernel facts are gone before the poll and it
 	// is left out of the tree (measured here: 5 of 25 runs lost cat or ls).
-	// That is the backend's documented limit. The property under test is
-	// that the loss is STATED: every exec missing from the tree must be
-	// accounted for by processes-unproven.
-	imgs := execedImages(rc)
-	if !imgs["/bin/sh"] {
-		t.Errorf("process tree lacks the root /bin/sh: %v", imgs)
+	// The property under test is that the loss is STATED.
+	if !execedImages(rc)["/bin/sh"] {
+		t.Errorf("process tree lacks the root /bin/sh: %v", execedImages(rc))
 	}
-	var missing uint64
-	for _, want := range []string{"/bin/cat", "/bin/ls"} {
-		if !imgs[want] {
-			missing++
-		}
-	}
-	var unproven uint64
-	for _, g := range cov.Gaps {
-		if g.Kind == GapProcessesUnproven {
-			unproven = g.Count
-		}
-	}
-	if unproven < missing {
-		dd, _ := json.Marshal(rc.Summary.Diagnostics.Darwin)
-		t.Errorf("%d exec(s) missing from the tree (%v) but coverage states only %d unproven process(es)\n"+
-			"coverage gaps: %+v\ndarwin diagnostics: %s", missing, imgs, unproven, cov.Gaps, dd)
-	}
+	requireExecsRecordedOrDeclared(t, rc, "/bin/cat", "/bin/ls")
 }

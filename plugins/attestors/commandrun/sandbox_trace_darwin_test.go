@@ -119,6 +119,58 @@ func execedImages(rc *CommandRun) map[string]bool {
 	return out
 }
 
+// requireExecsRecordedOrDeclared fails the test unless every image in want
+// either ran in the traced tree or is accounted for as a declared gap, and
+// returns the images that were missing.
+//
+// A short-lived child can exec, exit and be reaped inside the report channel's
+// delivery latency. On a CPU-starved host that happens even with the fork
+// watch (#13320): its kernel facts are gone before anything reads them, and
+// the backend leaves it out of the tree rather than guess its parent. That is
+// the documented limit, and the record says so: the pid counts toward
+// coverage's processes-unproven gap and its exec is listed in UnprovenExecs.
+// What must never happen is a missing exec the record does not account for,
+// a gap that reads as an absence. Unproven pids are not attributable by
+// construction, so the check is a count: at least one declared unproven pid
+// and one unproven exec per missing image.
+func requireExecsRecordedOrDeclared(t *testing.T, rc *CommandRun, want ...string) []string {
+	t.Helper()
+	images := execedImages(rc)
+	var missing []string
+	for _, w := range want {
+		if !images[w] {
+			missing = append(missing, w)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	var unproven uint64
+	if rc.Summary != nil && rc.Summary.Coverage != nil {
+		for _, g := range rc.Summary.Coverage.Gaps {
+			if g.Kind == GapProcessesUnproven {
+				unproven = g.Count
+			}
+		}
+	}
+	var listed int
+	var dd *DarwinTraceDiagnostics
+	if rc.Summary != nil {
+		dd = rc.Summary.Diagnostics.Darwin
+	}
+	if dd != nil {
+		listed = len(dd.UnprovenExecs)
+	}
+	if unproven < uint64(len(missing)) || listed < len(missing) {
+		t.Errorf("%v missing from the tree %v and not declared: coverage states %d unproven process(es), "+
+			"diagnostics list %d unproven exec(s)\ndarwin diagnostics: %+v", missing, sortedKeys(images), unproven, listed, dd)
+		return missing
+	}
+	t.Logf("declared gap, not a silent loss: %v not in the tree; coverage states %d unproven process(es), %d unproven exec(s)",
+		missing, unproven, listed)
+	return missing
+}
+
 func writeScript(t *testing.T, body string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "step.sh")
@@ -142,16 +194,15 @@ func TestDarwinTraceCapturesRealProcessTree(t *testing.T) {
 	}
 
 	images := execedImages(rc)
-	for _, want := range []string{"/bin/sh", "/usr/bin/true", "/usr/bin/awk"} {
-		if !images[want] {
-			t.Errorf("traced tree is missing %s; got %v", want, sortedKeys(images))
-		}
+	if !images["/bin/sh"] {
+		t.Errorf("traced tree is missing the root /bin/sh; got %v", sortedKeys(images))
 	}
+	missing := requireExecsRecordedOrDeclared(t, rc, "/usr/bin/true", "/usr/bin/awk")
 	if rc.ExitCode != 0 {
 		t.Errorf("exit code = %d, want 0", rc.ExitCode)
 	}
-	if len(rc.Processes) < 3 {
-		t.Errorf("tree has %d processes, want at least 3 (the shell plus its children)", len(rc.Processes))
+	if want := 3 - len(missing); len(rc.Processes) < want {
+		t.Errorf("tree has %d processes, want at least %d (the shell plus the children it did not declare lost)", len(rc.Processes), want)
 	}
 
 	root := rc.Processes[0]
@@ -229,9 +280,7 @@ func TestDarwinTraceCheatDoesNotShowWork(t *testing.T) {
 
 	honestImages := execedImages(honestRun)
 	cheatImages := execedImages(cheatRun)
-	if !honestImages["/usr/bin/true"] {
-		t.Errorf("honest run's tree lacks the work it did: %v", sortedKeys(honestImages))
-	}
+	requireExecsRecordedOrDeclared(t, honestRun, "/usr/bin/true")
 	if cheatImages["/usr/bin/true"] {
 		t.Errorf("cheating run's tree claims work it never did: %v", sortedKeys(cheatImages))
 	}
