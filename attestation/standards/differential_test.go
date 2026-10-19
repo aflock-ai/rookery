@@ -19,13 +19,24 @@ package standards
 import (
 	"bufio"
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
 	"encoding/json"
+	"math/big"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/attestation/testkit/leanbuild"
 )
 
@@ -189,4 +200,204 @@ func runLeanEvaluator(t *testing.T, bin string, input []byte) [][]byte {
 		t.Fatal(err)
 	}
 	return lines
+}
+
+// boundaryVectors replays nodeevidence's golden vectors (lane A1) through
+// nodeevidence.Verify (lane F1) and returns each boundaryByObserver bit by name.
+// A vector in pendingB4m keeps the contract's bit: F1 must refuse it for the
+// unread mount table alone, and once Verify credits it the name must go.
+func boundaryVectors(t *testing.T) map[string]bool {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("nodeevidence", "testdata", "vectors.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Base  map[string]any `json:"base"`
+		Cases []struct {
+			Name            string         `json:"name"`
+			Set             map[string]any `json:"set"`
+			Credited        bool           `json:"credited"`
+			ReceiptSigner   string         `json:"receipt_signer"`
+			TamperSignature bool           `json:"tamper_signature"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, c := range f.Cases {
+		var doc map[string]any
+		b, _ := json.Marshal(f.Base)
+		if err := json.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		for ptr, v := range c.Set {
+			setJSONPointer(t, doc, ptr, v)
+		}
+		var in nodeevidence.Inputs
+		var p nodeevidence.Policy
+		ins := doc["inputs"].(map[string]any)
+		decodeStrict(t, ins["collection"], &in.Collection)
+		decodeStrict(t, ins["registration"], &in.Registration)
+		decodeStrict(t, doc["policy"], &p)
+		rc := ins["receipt"].(map[string]any)
+		decodeStrict(t, rc["timestamped_at"], &in.Receipt.TimestampedAt)
+		label := "nodeevidence-test-node"
+		if c.ReceiptSigner == "other" {
+			label = "nodeevidence-test-other"
+		}
+		in.Receipt.Envelope = signVectorReceipt(t, label, rc["statement"], c.TamperSignature)
+		r := nodeevidence.Verify(in, p)
+		out[c.Name] = r.Credited
+		if slices.Contains(pendingB4m, c.Name) {
+			pendingOnly := c.Credited && !r.Credited && !slices.ContainsFunc(r.Failed, func(x nodeevidence.Failure) bool {
+				return x.Check != nodeevidence.CheckMounts
+			})
+			if !pendingOnly {
+				t.Fatalf("vector %s is pending B4m: want a credited vector refused only by B4m, got %+v", c.Name, r)
+			}
+			out[c.Name] = c.Credited
+			continue
+		}
+		if r.Credited != c.Credited {
+			t.Fatalf("vector %s: credited %v, the vector says %v (%+v)", c.Name, r.Credited, c.Credited, r.Failed)
+		}
+	}
+	return out
+}
+
+// pendingB4m is nodeevidence's one list of credited vectors F1 cannot credit
+// before B4m reads the agent's mount table back.
+var pendingB4m = nodeevidence.PendingB4m()
+
+// signVectorReceipt signs a vector's receipt statement as the vectors' "about"
+// says: the P-256 key whose scalar is sha256(label) mod (n-1) + 1.
+func signVectorReceipt(t *testing.T, label string, statement any, tamper bool) dsse.Envelope {
+	t.Helper()
+	sum := sha256.Sum256([]byte(label))
+	n := new(big.Int).Sub(elliptic.P256().Params().N, big.NewInt(1))
+	d := new(big.Int).Add(new(big.Int).Mod(new(big.Int).SetBytes(sum[:]), n), big.NewInt(1))
+	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), d.FillBytes(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(statement)
+	env, err := dsse.Sign("application/vnd.in-toto+json", bytes.NewReader(b),
+		dsse.SignWithSigners(cryptoutil.NewECDSASigner(key, crypto.SHA256)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tamper {
+		env.Signatures[0].Signature[len(env.Signatures[0].Signature)/2] ^= 0xff
+	}
+	return env
+}
+
+func decodeStrict(t *testing.T, v, into any) {
+	t.Helper()
+	b, _ := json.Marshal(v)
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(into); err != nil {
+		t.Fatalf("decode %T: %v", into, err)
+	}
+}
+
+func setJSONPointer(t *testing.T, doc any, ptr string, v any) {
+	t.Helper()
+	toks := strings.Split(strings.TrimPrefix(ptr, "/"), "/")
+	for i, tok := range toks {
+		last := i == len(toks)-1
+		switch n := doc.(type) {
+		case map[string]any:
+			if _, ok := n[tok]; !ok {
+				t.Fatalf("pointer %s: no member %q", ptr, tok)
+			}
+			if last {
+				n[tok] = v
+				return
+			}
+			doc = n[tok]
+		case []any:
+			idx, err := strconv.Atoi(tok)
+			if err != nil || idx < 0 || idx >= len(n) {
+				t.Fatalf("pointer %s: bad index %q", ptr, tok)
+			}
+			if last {
+				n[idx] = v
+				return
+			}
+			doc = n[idx]
+		default:
+			t.Fatalf("pointer %s: %q is not a container", ptr, tok)
+		}
+	}
+}
+
+// TestBoundaryVerdictMatchesLeanModel is lane F3: the boundaryByObserver bit
+// the Go verifier derives from each golden vector, combined with every
+// signed/issued/timestamped/isolated vector, gives the same level in Go's
+// DeriveALPS and in the reference verifier `deriveAlps`
+// (formal/ci-provenance/CiProvenance/Alps.lean:155-160).
+//
+// What it does not bind (gap G-1 in the plan): the Lean Evidence has no field
+// for the session-key binding (B7) or any other B check. The model decides on
+// the bit; the Go decides the bit. The Go verifier is ahead of the proof, and
+// these vectors are the specification of that part until a model states it.
+func TestBoundaryVerdictMatchesLeanModel(t *testing.T) {
+	verdicts := boundaryVectors(t)
+	eval := leanEvaluator(t)
+
+	type row struct {
+		vector string
+		ev     ALPSEvidence
+	}
+	var rows []row
+	credited := 0
+	for name, bit := range verdicts {
+		if bit {
+			credited++
+		}
+		for m := 0; m < 1<<4; m++ {
+			rows = append(rows, row{name, ALPSEvidence{
+				Signed: m&1 != 0, Issued: m&2 != 0, Timestamped: m&4 != 0, Isolated: m&8 != 0,
+				// The strict bit is the verifier's; a boundary nobody credited
+				// is not even claimed (alps2_lax_boundary).
+				BoundaryClaimed: bit, BoundaryByObserver: bit,
+			}})
+		}
+	}
+	var in bytes.Buffer
+	enc := json.NewEncoder(&in)
+	for _, r := range rows {
+		if err := enc.Encode(struct {
+			Fn string `json:"fn"`
+			ALPSEvidence
+		}{"alps", r.ev}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := runLeanEvaluator(t, eval, in.Bytes())
+	if len(out) != len(rows) {
+		t.Fatalf("lean evaluator returned %d results for %d rows", len(out), len(rows))
+	}
+	alps2 := 0
+	for i, r := range rows {
+		got, lean := DeriveALPS(r.ev), leanLevel(t, i, out[i])
+		if got.String() != lean {
+			t.Fatalf("vector %s, evidence %+v: Go %s, Lean %s", r.vector, r.ev, got, lean)
+		}
+		if got == ALPS2 {
+			alps2++
+			if !verdicts[r.vector] {
+				t.Fatalf("vector %s reached ALPS-2 without a credited boundary", r.vector)
+			}
+		}
+	}
+	// Guard against a vacuous pass: each credited vector reaches ALPS-2 exactly
+	// once, when signed, issued, timestamped and not isolated.
+	if credited == 0 || alps2 != credited {
+		t.Fatalf("%d rows reached ALPS-2, want exactly one for each of %d credited vectors", alps2, credited)
+	}
 }

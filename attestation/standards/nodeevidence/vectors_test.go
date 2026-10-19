@@ -303,10 +303,8 @@ func TestVectorsAreWellFormed(t *testing.T) {
 	}
 }
 
-// pendingB4m names the credited vectors F1 refuses only because it does not
-// read the agent's mount table back yet. Each must fail with exactly that one
-// reason; B4m credits them and empties this list.
-var pendingB4m = []string{"valid", "b4m-mounts-ancestor-bind-masked", "b4m-mounts-nsfs-root"}
+// pendingB4m: each must fail with exactly the unread-mount-table reason.
+var pendingB4m = PendingB4m()
 
 // TestVerifyReplaysVectors: vectors.json is the final contract. Every vector
 // gets its verdict, except pendingB4m, refused with the B4m reason alone.
