@@ -19,8 +19,12 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
+
+	"github.com/aflock-ai/rookery/attestation/policy"
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
 )
 
 // The serve role is selected by the exact first token and nothing else
@@ -83,23 +87,122 @@ func TestRunDaemonRefusesAnythingButItsOwnFlags(t *testing.T) {
 	}
 }
 
-// Bare `cilock -d` and its own flags reach the serve role, which in this
-// release says it is not here and exits 2 (cilock-d.md §8.2, D0).
-func TestRunDaemonServeRoleNotInThisVersion(t *testing.T) {
-	for _, rest := range [][]string{
-		{},
-		{"--user"},
-		{"--listen", "127.0.0.1:7718", "--user"},
-		{"--listen=127.0.0.1:7717"},
+// serveSeam records what the serve role handed the listener, and fails the
+// test if a refusal case reached it: a refused start binds nothing.
+type serveSeam struct {
+	called bool
+	listen string
+}
+
+func (s *serveSeam) start(_ context.Context, listen string, _ io.Writer) error {
+	s.called, s.listen = true, listen
+	return nil
+}
+
+func runServeRole(t *testing.T, opts ServeOptions, env []string, euid int) (*serveSeam, error) {
+	t.Helper()
+	seam := &serveSeam{}
+	err := serveRole(context.Background(), opts, serveProcess{env: env, euid: euid, stderr: io.Discard, serve: seam.start})
+	return seam, err
+}
+
+// The serve role reads no CILOCK* variable but the two its root-owned unit
+// sets (cilock-d.md §3.2): any other one refuses before anything binds, and
+// the refusal names the variable, never its value.
+func TestServeRoleRefusesCilockEnvironment(t *testing.T) {
+	for _, kv := range []string{
+		"CILOCK_STATE_DIR=/tmp/elsewhere",
+		"CILOCK_DIST_BASE=https://evil.example",
+		"CILOCK_EXPERIMENTAL_DAEMON=1",
+		"CILOCK_POLICY_HARDENING=warn",
+		"CILOCKD_ANYTHING=x",
+		"CILOCK=",
 	} {
-		var stderr bytes.Buffer
-		code := RunDaemon(context.Background(), rest, &stderr)
-		if code != 2 {
-			t.Errorf("cilock -d %q: exit %d, want 2", rest, code)
+		seam, err := runServeRole(t, ServeOptions{}, []string{"HOME=/home/x", kv}, 1000)
+		if err == nil {
+			t.Errorf("%s: serve role started", kv)
+			continue
 		}
-		if !strings.Contains(stderr.String(), "the signing service is not in this version of cilock") {
-			t.Errorf("cilock -d %q: stderr %q, want the not-in-this-version line", rest, stderr.String())
+		name, value, _ := strings.Cut(kv, "=")
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: refusal %q does not name the variable", kv, err)
 		}
+		if value != "" && len(value) > 2 && strings.Contains(err.Error(), value) {
+			t.Errorf("%s: refusal %q echoes the value", kv, err)
+		}
+		if seam.called {
+			t.Errorf("%s: the listener was started before the refusal", kv)
+		}
+	}
+}
+
+// The unit's own two variables are admitted, and CILOCKD_LISTEN reaches the
+// listener when --listen is absent; --listen wins over it.
+func TestServeRoleAdmitsTheUnitVariables(t *testing.T) {
+	env := []string{"PATH=/usr/bin", "CILOCKD_LISTEN=127.0.0.1:7717", installedPlatformEnv + "=https://platform.example"}
+	seam, err := runServeRole(t, ServeOptions{}, env, 1000)
+	if err != nil {
+		t.Fatalf("serve role refused the unit's environment: %v", err)
+	}
+	if !seam.called || seam.listen != "127.0.0.1:7717" {
+		t.Fatalf("listener got %q (called %v), want 127.0.0.1:7717 from CILOCKD_LISTEN", seam.listen, seam.called)
+	}
+	seam, _ = runServeRole(t, ServeOptions{Listen: "127.0.0.1:9"}, env, 1000)
+	if seam.listen != "127.0.0.1:9" {
+		t.Fatalf("--listen did not win over CILOCKD_LISTEN: listener got %q", seam.listen)
+	}
+	seam, _ = runServeRole(t, ServeOptions{}, []string{"PATH=/usr/bin"}, 1000)
+	if seam.listen != cilockd.ListenAddr {
+		t.Fatalf("no --listen and no CILOCKD_LISTEN: listener got %q, want %s", seam.listen, cilockd.ListenAddr)
+	}
+}
+
+// Serving as root is refused (cilock-d.md §3.3, daemon-serve-as-root): the
+// daemon closes uid 0 at accept, and a root daemon would run every live tool
+// call as root.
+func TestServeRoleRefusesRoot(t *testing.T) {
+	seam, err := runServeRole(t, ServeOptions{}, nil, 0)
+	if err == nil || !strings.Contains(err.Error(), "root") {
+		t.Fatalf("serve as root: err %v, want a refusal naming root", err)
+	}
+	if seam.called {
+		t.Fatal("serve as root started the listener")
+	}
+}
+
+// --user (a per-user daemon on its own port) is not built: the listener
+// admits exactly 127.0.0.1:7717 (internal/cilockd/listen.go ValidateListen).
+// It refuses rather than starting a system-mode daemon the user did not ask for.
+func TestServeRoleRefusesUserModeForNow(t *testing.T) {
+	seam, err := runServeRole(t, ServeOptions{User: true}, nil, 1000)
+	if err == nil || !strings.Contains(err.Error(), "--user") {
+		t.Fatalf("cilock -d --user: err %v, want a refusal naming --user", err)
+	}
+	if seam.called {
+		t.Fatal("cilock -d --user started the listener")
+	}
+}
+
+// The serve role sets policy hardening to enforce itself, because it skips
+// the Cobra PersistentPreRunE that would have (cilock-d.md §3.2 table).
+func TestServeRoleEnforcesPolicyHardening(t *testing.T) {
+	t.Cleanup(func() { policy.SetHardening(policy.EnforcedHardening()) })
+	policy.SetHardening(policy.HardeningOptions{})
+	if seam, _ := runServeRole(t, ServeOptions{}, nil, 1000); !seam.called {
+		t.Fatal("serve role did not start")
+	}
+	if got := policy.Hardening(); got != policy.EnforcedHardening() {
+		t.Fatalf("policy hardening after serve start = %+v, want enforced", got)
+	}
+}
+
+// A refusal from the listener (here, a non-loopback --listen) comes back
+// before anything binds and carries the catalogued code.
+func TestServeRoleNonLoopbackListenIsARefusal(t *testing.T) {
+	err := serveRole(context.Background(), ServeOptions{Listen: "0.0.0.0:7717"},
+		serveProcess{euid: 1000, stderr: io.Discard, serve: serveListener})
+	if err == nil || !strings.Contains(err.Error(), "daemon-listen-not-loopback") {
+		t.Fatalf("cilock -d --listen 0.0.0.0:7717: err %v, want daemon-listen-not-loopback", err)
 	}
 }
 

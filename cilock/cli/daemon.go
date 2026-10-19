@@ -127,27 +127,7 @@ func daemonServeCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			ln, err := cilockd.Listen(ctx, listen)
-			if err != nil {
-				return err
-			}
-			// The boot self-test (cilockd.md §3.2). A failure still serves,
-			// but only the self-test-failed status reply.
-			id := cilockd.NewIdentity(cilockd.PublicStateDir, cmd.ErrOrStderr())
-			id.Check(ctx)
-			// Every connection is identified before any HTTP is read
-			// (cilockd.md §3.1, §3.3). A lookup that cannot be built closes
-			// every connection while the self-test passes; it cannot pass.
-			lookup, lerr := cilockd.NewPeerLookup()
-			if lerr != nil {
-				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "cilockd: peer lookup unavailable:", lerr)
-				lookup = nil
-			}
-			cfg, err := daemonConfig(id, daemonInstalledPlatform(), Version)
-			if err != nil {
-				return err
-			}
-			return runListener(ctx, ln, cfg, lookup, cmd.ErrOrStderr(), cilockd.NotifyReady)
+			return serveListener(ctx, listen, cmd.ErrOrStderr())
 		},
 	}
 	cmd.Flags().StringVar(&listen, "listen", "", "Listen address; only "+cilockd.ListenAddr+" is accepted")

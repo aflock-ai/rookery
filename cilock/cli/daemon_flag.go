@@ -49,11 +49,8 @@ func RunDaemon(ctx context.Context, rest []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "cilock -d: %v\n", err)
 		return 2
 	}
-	if err := ServeRole(ctx, opts); err != nil {
+	if err := ServeRole(ctx, opts, stderr); err != nil {
 		_, _ = fmt.Fprintf(stderr, "cilock -d: %v\n", err)
-		if errors.Is(err, errServeRoleNotBuilt) {
-			return 2
-		}
 		return 1
 	}
 	return 0
