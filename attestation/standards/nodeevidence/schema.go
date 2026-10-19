@@ -27,28 +27,33 @@ func BoundarySchema() *jsonschema.Schema { return jsonschema.Reflect(&LaunchBoun
 // carries real digests, and any other status carries "" digests and empty
 // tables, so a producer cannot claim to have read what it never read.
 func (Mounts) JSONSchemaExtend(s *jsonschema.Schema) {
-	type member struct {
-		name   string
-		schema *jsonschema.Schema
-	}
-	// obj builds an object schema without naming the properties map's type:
-	// jsonschema v0.13 backs it with wk8/go-ordered-map and v0.14 with
-	// pb33f/ordered-map, and judge-api resolves v0.14, so spelling either
-	// type here breaks every consumer on the other version.
-	obj := func(members ...member) *jsonschema.Schema {
-		o := &jsonschema.Schema{Properties: jsonschema.NewProperties()}
-		for _, mb := range members {
-			o.Properties.Set(mb.name, mb.schema)
-		}
-		return o
-	}
 	none := uint64(0)
 	digest := &jsonschema.Schema{Pattern: "^[0-9a-f]{64}$"}
 	empty := func() *jsonschema.Schema { return &jsonschema.Schema{MaxItems: &none} }
-	s.If = obj(member{"status", &jsonschema.Schema{Const: "observed"}})
-	s.If.Required = []string{"status"}
+	s.If = obj(member{statusMember, &jsonschema.Schema{Const: "observed"}})
+	s.If.Required = []string{statusMember}
 	s.Then = obj(member{"agent_sha256", digest}, member{"host_sha256", digest})
 	s.Else = obj(
 		member{"agent_sha256", &jsonschema.Schema{Const: ""}}, member{"host_sha256", &jsonschema.Schema{Const: ""}},
 		member{"agent", empty()}, member{"host_cover", empty()}, member{"denied_real", empty()})
+}
+
+// statusMember is the member every status-conditional schema keys on.
+const statusMember = "status"
+
+type member struct {
+	name   string
+	schema *jsonschema.Schema
+}
+
+// obj builds an object schema without naming the properties map's type:
+// jsonschema v0.13 backs it with wk8/go-ordered-map and v0.14 with
+// pb33f/ordered-map, and judge-api resolves v0.14, so spelling either
+// type here breaks every consumer on the other version.
+func obj(members ...member) *jsonschema.Schema {
+	o := &jsonschema.Schema{Properties: jsonschema.NewProperties()}
+	for _, mb := range members {
+		o.Properties.Set(mb.name, mb.schema)
+	}
+	return o
 }
