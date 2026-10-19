@@ -27,6 +27,7 @@ package commandrun
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -34,8 +35,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // localHTTPServer opens a listener on 127.0.0.1 and answers one-line HTTP so a
@@ -358,76 +361,143 @@ func TestDarwinNetworkRuleGreenThenRed(t *testing.T) {
 // open — and, worse, an agent could point at someone else's connections as
 // evidence of work, or drown a real fetch in noise.
 //
-// This test generates genuinely foreign sandboxed egress — different process
-// group, different parent — while tracing a command that touches nothing, and
+// This test generates genuinely foreign sandboxed egress (different process
+// group, different parent) while tracing a command that touches nothing, and
 // requires those reports to be DROPPED and COUNTED.
+//
+// The stranger's connect is put inside the trace by events, not by luck. The
+// traced command is `cat` on a fifo: the fifo's write end opens only once cat
+// holds the read end, so the command is running and the tracer is listening.
+// Only then does the stranger start, and the command is let go only after the
+// listener has accepted the stranger's connection, so the connect, and the
+// report it narrates, happened inside the window. An earlier version raced a
+// stranger that connected about once every 2s against a `true` that ran for a
+// fraction of that, four tries: on an idle Mac it hit on the third try every
+// time, and under ring load it could miss all four.
 func TestDarwinNetworkReportsUseKernelAttribution(t *testing.T) {
 	// The stranger must be ALIVE when its report is polled, or the test
 	// measures the poll race instead of attribution: a connect to a closed
 	// port is refused in microseconds and curl is gone before its report
 	// arrives, at which point ownership is undecidable and the doctrine
 	// (correctly) records unproven egress on the root. A listener that
-	// accepts and never answers keeps each curl alive for its --max-time.
+	// accepts and never answers keeps curl alive until it is killed.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	accepted := make(chan struct{}, 16)
 	go func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
+			accepted <- struct{}{}
 			go func(c net.Conn) {
 				defer c.Close()
-				_, _ = io.Copy(io.Discard, c) // hold it open until curl gives up
+				_, _ = io.Copy(io.Discard, c) // hold it open until curl is killed
 			}(conn)
 		}
 	}()
 	target := "http://" + ln.Addr().String() + "/"
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			// Foreign: started by this test process directly, in its own
-			// process group, never a descendant of the traced root.
-			// #nosec G204 -- fixed binary, fixed profile, fixed argument.
-			c := exec.Command(sandboxExecPath, "-p", sandboxProfile, "--",
-				"/usr/bin/curl", "-s", "-o", "/dev/null", "--max-time", "2", target)
-			_ = c.Run()
-		}
-	}()
-	defer func() { close(stop); wg.Wait() }()
 
-	var injected uint64
-	for attempt := 0; attempt < 4; attempt++ {
-		rc, err := traceScript(t, []string{"/usr/bin/true"})
-		if err != nil {
-			t.Fatalf("Attest: %v", err)
+	rc, err := retryUndecidedStrangers(t, undecidedAttempts, func() (*CommandRun, error) {
+		return traceWithStrangerInside(t, accepted, target)
+	})
+	if err != nil {
+		t.Fatalf("Attest: %v", err)
+	}
+	if conns := connections(rc); len(conns) != 0 {
+		t.Fatalf("a stranger's network activity entered this build's tree: %+v", conns)
+	}
+	d := rc.Summary.Diagnostics.Darwin
+	if d == nil {
+		t.Fatal("no darwin diagnostics")
+	}
+	if d.NetworkReportsUnattributed == 0 {
+		t.Fatalf("a stranger connected while the command ran, yet the tracer dropped no foreign "+
+			"network report (diagnostics %+v): its report was lost or booked elsewhere", d)
+	}
+	t.Logf("dropped %d foreign network reports; in-tree connections: 0", d.NetworkReportsUnattributed)
+}
+
+// traceWithStrangerInside is one traced run of `cat <fifo>` during which a
+// foreign sandboxed curl connects to target. accepted receives once for each
+// connection the listener takes.
+//
+// The trace runs on the test goroutine, so a skip or fatal inside it ends the
+// test as usual; the stranger is driven from a helper that stops when the
+// trace returns, whether or not cat ever opened the fifo.
+func traceWithStrangerInside(t *testing.T, accepted <-chan struct{}, target string) (*CommandRun, error) {
+	t.Helper()
+	for len(accepted) > 0 { // a previous attempt's connection
+		<-accepted
+	}
+	fifo := filepath.Join(t.TempDir(), "gate")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	traced := make(chan struct{})
+	driven := make(chan struct{})
+	defer func() { close(traced); <-driven }()
+	go func() {
+		defer close(driven)
+		driveStranger(t, fifo, accepted, target, traced)
+	}()
+	return traceScriptAttempt(t, []string{"/bin/cat", fifo})
+}
+
+// driveStranger waits for the traced cat to hold the fifo's read end, starts
+// the stranger, and closes the fifo once the listener has accepted the
+// stranger's connection, so cat exits with the stranger still connected. The
+// stranger is killed only after traced closes, when the trace has polled it.
+func driveStranger(t *testing.T, fifo string, accepted <-chan struct{}, target string, traced <-chan struct{}) {
+	// The write end opens without blocking only once cat holds the read end
+	// (ENXIO until then). A trace that ends first, refused before the
+	// command ran, leaves nothing to drive.
+	var w *os.File
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for w == nil {
+		fd, err := unix.Open(fifo, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err == nil {
+			w = os.NewFile(uintptr(fd), fifo)
+			break
 		}
-		if conns := connections(rc); len(conns) != 0 {
-			t.Fatalf("a stranger's network activity entered this build's tree: %+v", conns)
-		}
-		d := rc.Summary.Diagnostics.Darwin
-		if d == nil {
-			t.Fatal("no darwin diagnostics")
-		}
-		injected = d.NetworkReportsUnattributed
-		if injected > 0 {
-			t.Logf("dropped %d foreign network reports; in-tree connections: 0", injected)
+		if !errors.Is(err, unix.ENXIO) && !errors.Is(err, unix.EINTR) {
+			t.Errorf("open the fifo's write end: %v", err)
 			return
 		}
+		select {
+		case <-traced:
+			return
+		case <-tick.C:
+		}
 	}
-	t.Fatalf("never managed to put a foreign network report in front of the tracer in 4 attempts, " +
-		"so this test did not exercise attribution at all")
+	defer func() { _ = w.Close() }() // EOF: cat exits
+
+	// Foreign: started by this test process directly, in its own process
+	// group, never a descendant of the traced root.
+	// #nosec G204 -- fixed binary, fixed profile, fixed argument.
+	c := exec.Command(sandboxExecPath, "-p", sandboxProfile, "--",
+		"/usr/bin/curl", "-s", "-o", "/dev/null", "--max-time", "60", target)
+	if err := c.Start(); err != nil {
+		t.Errorf("start the stranger: %v", err)
+		return
+	}
+	defer func() { _ = c.Process.Kill(); _ = c.Wait() }()
+	select {
+	case <-accepted:
+	case <-traced:
+		t.Error("the trace ended before the stranger connected")
+		return
+	case <-time.After(time.Minute):
+		t.Error("the stranger never connected")
+		return
+	}
+	_ = w.Close()
+	<-traced
 }
 
 // TestDarwinSignedBytesCarryNetworkEvidence checks the SIGNED BYTES.

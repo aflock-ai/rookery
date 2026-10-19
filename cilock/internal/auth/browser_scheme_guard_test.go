@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
 
 // rejectedOpenTargets are values OpenURL could be handed that an opener would
@@ -91,7 +93,23 @@ func TestOpenURLNeverStartsAnOpenerForANonWebTarget(t *testing.T) {
 		t.Fatalf("an opener was launched for a non-web target: %q", b)
 	}
 
-	if !OpenURL("https://platform.example/auth/cli?state=a&port=1") {
+	const web = "https://platform.example/auth/cli?state=a&port=1"
+	if !OpenURL(web) {
 		t.Fatal("a plain https URL no longer starts the opener")
+	}
+	// The opener is fire-and-forget, so the stand-in may still be appending
+	// to the marker when this test returns, and t.TempDir's cleanup then fails
+	// on a directory that is not empty. Its line is the last thing it writes:
+	// wait for it, which also proves the opener ran with the URL.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		b, _ := os.ReadFile(marker)
+		if strings.Contains(string(b), web+"\n") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the opener started for %s never wrote it to the marker (marker: %q)", web, b)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
