@@ -108,6 +108,11 @@ func (s *Server) prepare(ctx context.Context, peer PeerCred, req Request) (Launc
 	if err != nil {
 		return Launch{}, err
 	}
+	// The files on disk are not what systemd would run until a daemon-reload, so hashing them
+	// would describe a boundary the agent does not get. Refuse before reading any of them.
+	if st.NeedReload {
+		return Launch{}, fmt.Errorf("unit for %s has changed on disk since systemd loaded it; run systemctl daemon-reload", req.User)
+	}
 	if st.ActiveState != "inactive" && st.ActiveState != "failed" {
 		return Launch{}, fmt.Errorf("unit for %s is %s, not inactive", req.User, st.ActiveState)
 	}
@@ -127,7 +132,7 @@ func (s *Server) prepare(ctx context.Context, peer PeerCred, req Request) (Launc
 	if err != nil {
 		return Launch{}, err
 	}
-	if spec.Workspace != req.Workspace {
+	if req.Workspace != "" && spec.Workspace != req.Workspace { // empty means the drop-in's
 		return Launch{}, fmt.Errorf("workspace %s is not the one enabled for %s", req.Workspace, req.User)
 	}
 	profile, err := nodeunit.NewProfile(req.User, template, files)

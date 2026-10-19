@@ -25,11 +25,12 @@ import (
 	"io"
 	"path"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 )
 
 // SocketPath is where the node listens for launch requests (plan §7.3 item 3).
-const SocketPath = "/run/cilock-node/node.sock"
+const SocketPath = nodeevidence.NodeSocketPath
 
 const (
 	maxRequestBytes = 256 << 10
@@ -37,13 +38,9 @@ const (
 	maxArgBytes     = 16 << 10
 )
 
-// Request is launch.request (plan Appendix B). No tenant: the node acts for this host only.
-type Request struct {
-	Type      string   `json:"type"`
-	User      string   `json:"user"`
-	Argv      []string `json:"argv"`
-	Workspace string   `json:"workspace"`
-}
+// Request is launch.request, the wire type lane A owns. No tenant: the node acts for this host
+// only. An empty Workspace means the one the agent's drop-in names.
+type Request = nodeevidence.LaunchRequest
 
 // Result is launch.result. Refusal is set exactly when the launch did not happen.
 type Result struct {
@@ -72,15 +69,20 @@ func ReadRequest(r io.Reader) (Request, error) {
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) { // More() is false before a stray } or ]
 		return Request{}, errors.New("launch request: trailing data")
 	}
-	return req, req.validate()
+	return req, validateRequest(req)
 }
 
-func (r Request) validate() error {
-	if r.Type != "launch.request" {
+func validateRequest(r Request) error {
+	if r.Type != nodeevidence.MsgLaunchRequest {
 		return fmt.Errorf("launch request type %q", r.Type)
 	}
-	if _, err := nodeunit.RenderDropIn(nodeunit.AgentSpec{User: r.User, Workspace: r.Workspace}); err != nil {
+	if _, err := nodeunit.UnitName(r.User); err != nil {
 		return err
+	}
+	if r.Workspace != "" {
+		if _, err := nodeunit.RenderDropIn(nodeunit.AgentSpec{User: r.User, Workspace: r.Workspace}); err != nil {
+			return err
+		}
 	}
 	if len(r.Argv) == 0 || len(r.Argv) > maxArgs {
 		return fmt.Errorf("argv: want 1 to %d arguments", maxArgs)

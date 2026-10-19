@@ -101,6 +101,7 @@ type UnitState struct {
 	Fragment     string
 	DropIns      []string
 	ActiveState  string
+	NeedReload   bool // NeedDaemonReload: the files on disk are not the ones systemd loaded
 	MainPID      uint32
 	ControlGroup string
 }
@@ -166,6 +167,7 @@ func (s *Systemd) State(ctx context.Context, user string) (UnitState, error) {
 		{sdUnit + ".FragmentPath", &st.Fragment},
 		{sdUnit + ".DropInPaths", &st.DropIns},
 		{sdUnit + ".ActiveState", &st.ActiveState},
+		{sdUnit + ".NeedDaemonReload", &st.NeedReload},
 		{sdService + ".MainPID", &st.MainPID},
 		{sdService + ".ControlGroup", &st.ControlGroup},
 	} {

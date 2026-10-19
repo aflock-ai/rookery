@@ -129,6 +129,10 @@ func TestHandleRefusesBeforeStartAndKillsAfterIt(t *testing.T) {
 		"unreadable dropin": {func(_ *Server, _ *fakeUnits, _ *fakeHandshake, f map[string][]byte, _ *Request) {
 			delete(f, dropinPath)
 		}, 0, 0, "reading"},
+		"needs daemon-reload": {func(s *Server, u *fakeUnits, _ *fakeHandshake, _ map[string][]byte, _ *Request) {
+			u.states[0].NeedReload = true
+			s.ReadFile = func(p string) ([]byte, error) { t.Errorf("read %s before refusing", p); return nil, os.ErrNotExist }
+		}, 0, 0, "daemon-reload"},
 		"other workspace": {func(_ *Server, _ *fakeUnits, _ *fakeHandshake, _ map[string][]byte, r *Request) {
 			r.Workspace = "/srv/agents/other"
 		}, 0, 0, "workspace"},
@@ -179,6 +183,17 @@ func TestHandleKillsOnAFreshContextWhenTheStartOutcomeIsUnknown(t *testing.T) {
 	require.NoError(t, units.killCtxErr)
 }
 
+// A request that names no workspace launches in the one the agent's drop-in names.
+func TestHandleTakesAnEmptyWorkspaceFromTheDropIn(t *testing.T) {
+	s, units, hs, _ := newServer(t)
+	req := request()
+	req.Workspace = ""
+	res := s.Handle(context.Background(), PeerCred{}, req)
+	require.Empty(t, res.Refusal)
+	require.Equal(t, 1, units.started)
+	require.Equal(t, "launch-1", hs.got.ID)
+}
+
 func TestHandleRefusesASecondLaunchForTheSameAgent(t *testing.T) {
 	s, units, _, _ := newServer(t)
 	s.busy.Store(spec.User, struct{}{})
@@ -191,6 +206,8 @@ func TestReadRequestRefusesWhatTheShimWouldHaveToInterpret(t *testing.T) {
 	req, err := ReadRequest(strings.NewReader(good))
 	require.NoError(t, err)
 	require.Equal(t, []string{"/usr/bin/claude", "-p", "hi"}, req.Argv)
+	_, err = ReadRequest(strings.NewReader(strings.Replace(good, `"/srv/agents/agent1"`, `""`, 1)))
+	require.NoError(t, err, "an empty workspace means the drop-in's")
 	for name, bad := range map[string]string{
 		"no newline":     strings.TrimSuffix(good, "\n"),
 		"unknown field":  strings.Replace(good, `"type"`, `"uid":0,"type"`, 1),

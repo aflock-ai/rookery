@@ -592,11 +592,12 @@ func TestKillSurfacesBusErrors(t *testing.T) {
 
 func statusProps() map[string]any {
 	return map[string]any{
-		sdUnit + ".FragmentPath":    "/etc/systemd/system/cilock-agent@.service",
-		sdUnit + ".DropInPaths":     []string{"/etc/systemd/system/cilock-agent@agent1.service.d/10-agent.conf"},
-		sdUnit + ".ActiveState":     "active",
-		sdService + ".MainPID":      uint32(4242),
-		sdService + ".ControlGroup": "/system.slice/system-cilock\\x2dagent.slice/cilock-agent@agent1.service",
+		sdUnit + ".FragmentPath":     "/etc/systemd/system/cilock-agent@.service",
+		sdUnit + ".DropInPaths":      []string{"/etc/systemd/system/cilock-agent@agent1.service.d/10-agent.conf"},
+		sdUnit + ".ActiveState":      "active",
+		sdUnit + ".NeedDaemonReload": false,
+		sdService + ".MainPID":       uint32(4242),
+		sdService + ".ControlGroup":  "/system.slice/system-cilock\\x2dagent.slice/cilock-agent@agent1.service",
 	}
 }
 
