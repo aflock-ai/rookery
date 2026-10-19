@@ -113,26 +113,27 @@ func inheritedIsolation(marker string) bool {
 // the formal differential tests run `lake`, and elan, left to resolve
 // $HOME/.elan under the isolated HOME, found no toolchain and tried to
 // download one through the egress guard.
+//
+// A process started with no HOME (a test that execs this binary with a
+// minimal environment, as safefs does) has no home caches to keep: whatever
+// cannot be resolved is left unset, and isolation goes ahead regardless. A
+// missing HOME is never a reason to run without an isolated one.
 func pinCaches() error {
-	userHome, err := os.UserHomeDir()
-	if err != nil {
-		return err
+	pins := map[string]string{}
+	if userHome, err := os.UserHomeDir(); err == nil {
+		gopath := os.Getenv("GOPATH")
+		if gopath == "" {
+			gopath = filepath.Join(userHome, "go")
+		}
+		pins["GOPATH"] = gopath
+		pins["GOMODCACHE"] = filepath.Join(gopath, "pkg", "mod")
+		pins["ELAN_HOME"] = filepath.Join(userHome, ".elan")
 	}
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return err
+	if cache, err := os.UserCacheDir(); err == nil {
+		pins["GOCACHE"] = filepath.Join(cache, "go-build")
+		pins["XDG_CACHE_HOME"] = cache
 	}
-	gopath := os.Getenv("GOPATH")
-	if gopath == "" {
-		gopath = filepath.Join(userHome, "go")
-	}
-	for k, v := range map[string]string{
-		"GOPATH":         gopath,
-		"GOMODCACHE":     filepath.Join(gopath, "pkg", "mod"),
-		"GOCACHE":        filepath.Join(cache, "go-build"),
-		"ELAN_HOME":      filepath.Join(userHome, ".elan"),
-		"XDG_CACHE_HOME": cache,
-	} {
+	for k, v := range pins {
 		if os.Getenv(k) != "" {
 			continue
 		}

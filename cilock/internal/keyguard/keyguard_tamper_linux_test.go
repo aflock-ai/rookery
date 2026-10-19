@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 )
 
 // keyguardSecret is the marker a "victim" process holds resident in its heap.
@@ -40,7 +42,7 @@ func TestMain(m *testing.M) {
 	case "attacker":
 		os.Exit(attackerMain())
 	default:
-		os.Exit(m.Run())
+		os.Exit(testhome.Main(m))
 	}
 }
 

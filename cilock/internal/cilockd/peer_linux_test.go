@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"golang.org/x/sys/unix"
 )
 
@@ -55,7 +56,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv("CILOCKD_PEER_HELPER") == "serve" {
 		os.Exit(serveHelper())
 	}
-	code := m.Run()
+	code := testhome.Main(m)
 	if helperPath != "" {
 		_ = os.RemoveAll(filepath.Dir(helperPath))
 	}

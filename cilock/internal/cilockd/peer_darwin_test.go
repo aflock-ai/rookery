@@ -31,6 +31,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 )
 
 // These run against the real kernel. The cilockd matrix runs them natively
@@ -48,7 +50,7 @@ func TestMain(m *testing.M) {
 		_, _ = c.Read(buf)
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(testhome.Main(m))
 }
 
 func t2tcp(t *testing.T, c net.Conn) *net.TCPConn {

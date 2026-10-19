@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 )
 
 // dsse is the minimal DSSE envelope structure for parsing binary output.
@@ -70,7 +72,7 @@ func TestMain(m *testing.M) {
 	cilockBin, _ = filepath.Abs(cilockBin)
 	witnessBin, _ = filepath.Abs(witnessBin)
 
-	os.Exit(m.Run())
+	os.Exit(testhome.Main(m))
 }
 
 // testEnv sets up keys and a git-initialized working directory.

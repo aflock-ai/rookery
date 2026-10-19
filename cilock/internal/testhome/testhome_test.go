@@ -33,43 +33,11 @@ func TestMain(m *testing.M) {
 	os.Exit(Main(m))
 }
 
-// pendingHarness are the cilock test packages that do not install the
-// harness yet, each with why. The list only shrinks: a package that gains the
-// harness must leave it, and a package that is not here must have it (#11258).
-// When it is empty the static scanner in jade/cmd/check_cilock_home_isolation_scan.go
-// can shrink to this check.
-var pendingHarness = map[string]string{
-	"agentplugin":               "not migrated yet (#11258)",
-	"cmd/cilock":                "not migrated yet (#11258)",
-	"internal/assurance":        "not migrated yet (#11258)",
-	"internal/canonicaljson":    "not migrated yet (#11258)",
-	"internal/cilockd":          "has its own platform TestMain (peer_*_test.go) to compose with (#11258)",
-	"internal/cilockd/catalog":  "not migrated yet (#11258)",
-	"internal/cilockd/mcptools": "not migrated yet (#11258)",
-	"internal/jfrogevd":         "not migrated yet (#11258)",
-	"internal/keyguard":         "has its own linux TestMain (keyguard_tamper_linux_test.go) to compose with (#11258)",
-	"internal/leanbuild":        "not migrated yet (#11258)",
-	"internal/loopbackhttp":     "not migrated yet (#11258)",
-	"internal/nodeclient":       "not migrated yet (#11258)",
-	"internal/nodectl":          "not migrated yet (#11258)",
-	"internal/nodeenroll":       "not migrated yet (#11258)",
-	"internal/nodeinstall":      "not migrated yet (#11258)",
-	"internal/nodelaunch":       "not migrated yet (#11258)",
-	"internal/nodereadback":     "not migrated yet (#11258)",
-	"internal/nodereceipt":      "not migrated yet (#11258)",
-	"internal/nodesign":         "not migrated yet (#11258)",
-	"internal/nodetpm":          "not migrated yet (#11258)",
-	"internal/nodeunit":         "not migrated yet (#11258)",
-	"internal/ociattach":        "not migrated yet (#11258)",
-	"internal/ocibundle":        "not migrated yet (#11258)",
-	"internal/policy":           "not migrated yet (#11258)",
-	"internal/safefs":           "not migrated yet (#11258)",
-	"internal/sigstorebundle":   "not migrated yet (#11258)",
-	"internal/supplychain":      "not migrated yet (#11258)",
-	"internal/telemetry":        "not migrated yet (#11258)",
-	"internal/updatecheck":      "not migrated yet (#11258)",
-	"test":                      "has its own TestMain (compat_test.go) to compose with (#11258)",
-}
+// pendingHarness names a cilock test package that may run without the
+// harness, with why. It is empty: every cilock test package installs it
+// (#11258). An entry is an exception a reviewer has to accept, and a listed
+// package that gains the harness must leave the list.
+var pendingHarness = map[string]string{}
 
 // TestEveryCilockTestPackageInstallsTheHarness walks every directory of the
 // cilock module that holds a _test.go file and requires a TestMain that calls
@@ -329,6 +297,87 @@ func TestInheritedIsolationTrustsOnlyALiveHarnessHome(t *testing.T) {
 	} {
 		if got := inheritedIsolation(c.marker); got != c.want {
 			t.Errorf("%s: inheritedIsolation(%q) = %v, want %v", c.name, c.marker, got, c.want)
+		}
+	}
+}
+
+// TestIsolateWorksWithNoHome re-runs this test binary with an environment
+// that names no HOME, the way internal/safefs execs its own binary with only
+// the variables it needs. The harness must still isolate rather than refuse
+// to start: the merge-queue ring caught it exiting "$HOME is not defined".
+func TestIsolateWorksWithNoHome(t *testing.T) {
+	if os.Getenv("TESTHOME_NOHOME_CHILD") == "1" {
+		t.Skip("the child half runs in TestIsolateNoHomeChildHalf")
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A stand-in for the machine's real stores, reachable through every
+	// variable the child still has once HOME is gone: the XDG config home and
+	// an explicit cilock state directory, with docker, aws and gh credentials
+	// planted where those tools look.
+	realStore := t.TempDir()
+	for _, f := range []string{
+		".config/gh/hosts.yml", ".docker/config.json", ".aws/credentials",
+		"state/agent-credentials.json", ".config/cilock/agent-credentials.json",
+	} {
+		p := filepath.Join(realStore, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("real secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	child := exec.Command(binary, "-test.run=^TestIsolateNoHomeChildHalf$", "-test.count=1")
+	child.Env = []string{
+		"TESTHOME_NOHOME_CHILD=1", "TESTHOME_REAL=" + realStore, "TMPDIR=" + os.TempDir(),
+		"XDG_CONFIG_HOME=" + filepath.Join(realStore, ".config"),
+		"CILOCK_STATE_DIR=" + filepath.Join(realStore, "state"),
+	}
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("a test binary started with no HOME did not run isolated: %v\n%s", err, out)
+	}
+}
+
+func TestIsolateNoHomeChildHalf(t *testing.T) {
+	if os.Getenv("TESTHOME_NOHOME_CHILD") != "1" {
+		t.Skip("only TestIsolateWorksWithNoHome runs this")
+	}
+	realStore := os.Getenv("TESTHOME_REAL")
+	home := os.Getenv("HOME")
+	if !strings.HasPrefix(filepath.Base(home), "cilock-test-home-") {
+		t.Fatalf("HOME=%q in a child started with none; the harness did not isolate it", home)
+	}
+	if v, set := os.LookupEnv("CILOCK_STATE_DIR"); set {
+		t.Errorf("CILOCK_STATE_DIR=%q survived isolation; it names the real store", v)
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every place a credential store is found from HOME or the config
+	// directory must resolve inside the isolated home, and none may reach
+	// the planted real store.
+	for _, p := range []string{
+		filepath.Join(cfg, "gh", "hosts.yml"),
+		filepath.Join(userHome, ".docker", "config.json"),
+		filepath.Join(userHome, ".aws", "credentials"),
+		filepath.Join(cfg, "cilock", "agent-credentials.json"),
+	} {
+		if !strings.HasPrefix(p, home) {
+			t.Errorf("%s resolves outside the isolated home %s", p, home)
+		}
+		if strings.HasPrefix(p, realStore) {
+			t.Errorf("%s reaches the real store under %s", p, realStore)
+		}
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s exists in a fresh isolated home (err=%v)", p, err)
 		}
 	}
 }
