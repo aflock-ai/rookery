@@ -27,7 +27,7 @@ import (
 // Every code this package answers with is catalogued, so its actor, binding
 // and first line come from the one list cilockd.md §4.5 is joined against.
 func TestEveryCodeIsCatalogued(t *testing.T) {
-	for _, code := range []string{CodeToolDeferred, CodePeerIdentity, CodeRequestSchema, CodePlatformURL} {
+	for _, code := range []string{CodeToolDeferred, CodePeerIdentity, CodeRequestSchema, CodePlatformURL, CodeOutputIncomplete, CodeCallDeadline} {
 		e, ok := catalog.Lookup(code)
 		if !ok {
 			t.Errorf("%s is emitted by mcptools but not catalogued", code)

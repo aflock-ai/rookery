@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -97,8 +98,9 @@ func TestCallerFromRefusesEveryIncompleteIdentity(t *testing.T) {
 // group with a persistent flag, runnable leaves, a runnable parent with a
 // child, and a hidden command.
 type fixture struct {
-	runs map[string]int
-	seen map[string]string
+	runs     map[string]int
+	seen     map[string]string
+	children []*exec.Cmd
 }
 
 func (fx *fixture) tree() *cobra.Command {
@@ -183,7 +185,25 @@ func (fx *fixture) tree() *cobra.Command {
 		fmt.Fprintf(c.ErrOrStderr(), "largest=%d", largest)
 		return nil
 	}}
-	root.AddCommand(leaky, boom, slow, flood)
+	// spawn starts a child that inherits os.Stdout (the call's output pipe)
+	// and outlives the command, the way a command handing its stdout to a
+	// helper would.
+	spawn := &cobra.Command{Use: "spawn", RunE: func(c *cobra.Command, _ []string) error {
+		child := exec.Command("/bin/sleep", "30") // the sandbox has no PATH
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			return err
+		}
+		fx.children = append(fx.children, child)
+		fmt.Print(`{"spawned":true}`)
+		return nil
+	}}
+	// hang waits on its context and nothing else.
+	hang := &cobra.Command{Use: "hang", RunE: func(c *cobra.Command, _ []string) error {
+		<-c.Context().Done()
+		return c.Context().Err()
+	}}
+	root.AddCommand(leaky, boom, slow, flood, spawn, hang)
 	hidden := &cobra.Command{Use: "_serve", Hidden: true, RunE: run("_serve")}
 	root.AddCommand(group, signCmd, hidden)
 	return root
@@ -201,6 +221,8 @@ var fixtureTable = map[string]Entry{
 	"boom":                 {Class: Live, Reason: "test"},
 	"slow":                 {Class: Live, Reason: "test"},
 	"flood":                {Class: Live, Reason: "test"},
+	"spawn":                {Class: Live, Reason: "test"},
+	"hang":                 {Class: Live, Reason: "test"},
 	"sign":                 {Class: Deferred, Reason: "signs"},
 }
 
@@ -213,7 +235,7 @@ func TestLiveToolNamesIsExactlyTheLiveClass(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(reg.LiveToolNames(), ",")
-	if want := "boom,flood,leaky,policy_bind,policy_bind_pushgate,policy_validate,slow"; got != want {
+	if want := "boom,flood,hang,leaky,policy_bind,policy_bind_pushgate,policy_validate,slow,spawn"; got != want {
 		t.Errorf("LiveToolNames = %s, want %s", got, want)
 	}
 }
@@ -227,7 +249,7 @@ func TestBuildDerivesOneToolPerRunnableCommand(t *testing.T) {
 	for _, tl := range reg.Tools() {
 		names = append(names, tl.Name)
 	}
-	if got := strings.Join(names, ","); got != "_serve,boom,flood,leaky,policy_bind,policy_bind_pushgate,policy_validate,sign,slow" {
+	if got := strings.Join(names, ","); got != "_serve,boom,flood,hang,leaky,policy_bind,policy_bind_pushgate,policy_validate,sign,slow,spawn" {
 		t.Fatalf("tools = %s", got)
 	}
 	v, _ := reg.Tool("policy_validate")

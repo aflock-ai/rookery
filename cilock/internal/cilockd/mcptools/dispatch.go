@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/catalog"
 	"github.com/spf13/cobra"
@@ -40,8 +41,24 @@ const (
 	CodePeerIdentity  = "daemon-peer-identity-unavailable"
 	CodeRequestSchema = "daemon-request-schema"
 	CodePlatformURL   = "daemon-platform-url-refused"
-	maxOutputBytes    = 4 << 20
+	// CodeOutputIncomplete and CodeCallDeadline answer a command that ran
+	// but has no complete answer: a refusal, so a client never reads
+	// partial output as the result.
+	CodeOutputIncomplete = "daemon-output-incomplete"
+	CodeCallDeadline     = "daemon-call-deadline"
+	maxOutputBytes       = 4 << 20
 )
+
+// liveCallTimeout is the deadline on a live call's context. Commands run in
+// process, so it bounds what they do through ctx (every platform request);
+// it cannot pre-empt a loop that never looks.
+var liveCallTimeout = 5 * time.Minute
+
+// drainWait bounds how long a call waits, once its command has returned,
+// for the output pipe to close. A process the command started can inherit
+// the write end and keep it open; waiting for that with sandboxMu held
+// would stop every later live call.
+var drainWait = 2 * time.Second
 
 // Refusal is a call the daemon answered without running anything. The
 // listener renders it in the cilockd.md §4.5 envelope.
@@ -161,6 +178,8 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args json.RawMessage
 }
 
 func (d *Dispatcher) run(ctx context.Context, t *Tool, argv []string, out Outcome) (result Outcome) {
+	ctx, cancel := context.WithTimeout(ctx, liveCallTimeout)
+	defer cancel()
 	// A command that panics answers this call with an error; it never takes
 	// the daemon down. Registered first, so the sandbox is left before it runs.
 	defer func() {
@@ -198,10 +217,20 @@ func (d *Dispatcher) run(ctx context.Context, t *Tool, argv []string, out Outcom
 	if ran == nil || commandPath(ran) != t.Path {
 		err = errors.Join(err, fmt.Errorf("mcptools: ran %v, not %q", ran, t.Path))
 	}
-	stdoutText, stdoutOver := sb.readStdout()
+	stdoutText, stdoutOver, held := sb.readStdout()
 	out.Stdout, out.Stderr = stdoutText, stderr.String()
-	if stdoutOver || stderr.over {
+	if stdoutOver || stderr.cut() {
 		err = errors.Join(err, fmt.Errorf("output exceeded %d bytes and was cut", maxOutputBytes))
+	}
+	switch {
+	case held:
+		out.Refusal = refuse(CodeOutputIncomplete, fmt.Sprintf("a process `cilock %s` started still held its output %s after the command returned", t.Path, drainWait))
+		out.Stdout, out.Stderr = "", ""
+		return out
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		out.Refusal = refuse(CodeCallDeadline, fmt.Sprintf("`cilock %s` ran past %s", t.Path, liveCallTimeout))
+		out.Stdout, out.Stderr = "", ""
+		return out
 	}
 	if err != nil {
 		out.Err = err.Error()
@@ -423,13 +452,17 @@ func objectTokens(name string, v json.RawMessage, tok func(string) string) ([]st
 }
 
 // capped is a writer that keeps the first max bytes and records overflow.
+// It is safe to read while a drain still writes to it.
 type capped struct {
+	mu   sync.Mutex
 	buf  bytes.Buffer
 	max  int
 	over bool
 }
 
 func (c *capped) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if room := c.max - c.buf.Len(); room < len(p) {
 		c.over = true
 		if room > 0 {
@@ -440,7 +473,17 @@ func (c *capped) Write(p []byte) (int, error) {
 	return c.buf.Write(p)
 }
 
-func (c *capped) String() string { return c.buf.String() }
+func (c *capped) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+func (c *capped) cut() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.over
+}
 
 var _ io.Writer = (*capped)(nil)
 
@@ -509,7 +552,9 @@ func enterSandbox(env EnvFunc) (*sandbox, error) {
 		_ = r.Close()
 		close(sb.drained)
 	}()
-	sb.leaveFuncs = append(sb.leaveFuncs, func() { _ = w.Close(); <-sb.drained })
+	// The drain ends on its own once the last holder of the write end
+	// closes it; leave never waits for that.
+	sb.leaveFuncs = append(sb.leaveFuncs, func() { _ = w.Close() })
 	sb.savedEnv = os.Environ()
 	sb.leaveFuncs = append(sb.leaveFuncs, func() { _ = setEnv(sb.savedEnv) })
 	if err := setEnv(kv); err != nil {
@@ -530,11 +575,16 @@ func (sb *sandbox) leave() {
 }
 
 // readStdout closes the write end and waits for the drain, so every byte
-// the command wrote is counted before the answer is read.
-func (sb *sandbox) readStdout() (string, bool) {
+// the command wrote is counted before the answer is read. It waits at most
+// drainWait: held reports a process that kept the pipe open past that.
+func (sb *sandbox) readStdout() (text string, over, held bool) {
 	_ = sb.stdout.Close()
-	<-sb.drained
-	return sb.captured.String(), sb.captured.over
+	select {
+	case <-sb.drained:
+	case <-time.After(drainWait):
+		held = true
+	}
+	return sb.captured.String(), sb.captured.cut(), held
 }
 
 // setEnv replaces the whole process environment with kv ("NAME=value").

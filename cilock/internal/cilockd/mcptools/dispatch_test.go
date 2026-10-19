@@ -21,9 +21,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func testEnv(dir string) ([]string, error) { return []string{"HOME=" + dir}, nil }
@@ -287,5 +289,69 @@ func TestOutputIsCapped(t *testing.T) {
 	_, _ = w.Write([]byte("abcdef"))
 	if w.String() != "abcd" || !w.over {
 		t.Errorf("capped = %q over=%v", w.String(), w.over)
+	}
+}
+
+// A child that inherits the call's output pipe and outlives the command
+// cannot hold sandboxMu: the call answers within drainWait, says why, and the
+// next live call runs at once.
+func TestAChildHoldingTheOutputPipeDoesNotStopTheNextCall(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/sleep")
+	}
+	old := drainWait
+	drainWait = 200 * time.Millisecond
+	t.Cleanup(func() { drainWait = old })
+	fx := newFixture()
+	t.Cleanup(func() {
+		for _, c := range fx.children {
+			_ = c.Process.Kill()
+			_ = c.Wait()
+		}
+	})
+	c := caller("1001")
+	done := make(chan Outcome, 1)
+	go func() { done <- dispatch(t, fx, &c, "spawn", `{}`) }()
+	var out Outcome
+	select {
+	case out = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a call whose child kept the output pipe never answered")
+	}
+	// Partial output is never the answer: the call is a refusal, isError
+	// with the catalogued code, and carries none of what was written.
+	res, ok := out.CallToolResult()
+	sc, _ := res["structuredContent"].(map[string]any)
+	if !ok || out.Refusal == nil || out.Refusal.Code != CodeOutputIncomplete || res["isError"] != true ||
+		sc["code"] != CodeOutputIncomplete || strings.Contains(fmt.Sprint(res), "spawned") {
+		t.Fatalf("spawn: %+v -> %v", out, res)
+	}
+	next := make(chan Outcome, 1)
+	go func() { next <- dispatch(t, fx, &c, "policy_validate", `{"policy":"p"}`) }()
+	select {
+	case again := <-next:
+		if again.Err != "" || again.Refusal != nil {
+			t.Fatalf("the next call: %+v", again)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the next live call waited on the child")
+	}
+}
+
+// A live call runs under a deadline: a command that waits on its context is
+// answered with the deadline, and the dispatcher is free again.
+func TestALiveCallHasADeadline(t *testing.T) {
+	old := liveCallTimeout
+	liveCallTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { liveCallTimeout = old })
+	fx := newFixture()
+	c := caller("1001")
+	out := dispatch(t, fx, &c, "hang", `{}`)
+	res, ok := out.CallToolResult()
+	if !ok || out.Refusal == nil || out.Refusal.Code != CodeCallDeadline || res["isError"] != true {
+		t.Fatalf("hang: %+v -> %v", out, res)
+	}
+	if again := dispatch(t, fx, &c, "policy_validate", `{"policy":"p"}`); again.Err != "" || again.Refusal != nil {
+		t.Fatalf("after the deadline: %+v", again)
 	}
 }

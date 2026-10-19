@@ -115,6 +115,16 @@ var entries = []Entry{
 		Remedy:    "no client action; operator: upgrade to a cilockd release whose status capabilities name the tool",
 	},
 	{
+		Code: "daemon-output-incomplete", Actor: ActorOperator, Binding: "output", Evaluated: true,
+		FirstLine: "the command ran, but a process it started still held its output when the call ended, so the answer is not complete",
+		Remedy:    "no client action; operator: file the tool, since a live command must not leave a process holding its output",
+	},
+	{
+		Code: "daemon-call-deadline", Actor: ActorOperator, Binding: "deadline", Evaluated: true,
+		FirstLine: "the command did not finish inside the daemon's per-call deadline, so it has no answer",
+		Remedy:    "no client action; operator: cilock doctor shows whether the daemon reaches the platform",
+	},
+	{
 		Code: "daemon-platform-url-refused", Actor: ActorAgent, Binding: "platform", Evaluated: true,
 		FirstLine: "cilockd reaches only the platform it was installed with; the platform URL the call named is refused",
 		Remedy:    "drop --platform-url, or name the installed platform; the operator sets it with CILOCKD_PLATFORM_URL",
