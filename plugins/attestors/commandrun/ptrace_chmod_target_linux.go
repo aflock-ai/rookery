@@ -220,13 +220,40 @@ func inRoot(root int, f func() (string, bool)) (name string, ok bool) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runtime.LockOSThread() // never unlocked
-		if unix.Unshare(unix.CLONE_FS) == nil && unix.Fchdir(root) == nil && unix.Chroot(".") == nil {
-			name, ok = f()
-		}
+		runtime.LockOSThread() // never unlocked, except on the leader
+		name, ok = inRootLocked(root, f, false)
 	}()
 	<-done
 	return name, ok
+}
+
+// inRootLocked is inRoot on the thread the calling goroutine is locked to.
+// That is never the thread-group leader: its root and cwd are cilock's own
+// (/proc/<pid>/root and cwd, what every later path cilock resolves or writes
+// is read against), and Go does not end the leader when a goroutine exits
+// locked to it, so a change there would last the whole run. On the leader the
+// goroutine keeps it held, so the scheduler cannot offer it again, and hands
+// the work to one new thread once; if that were the leader too, nothing runs
+// and the name is unplaced.
+func inRootLocked(root int, f func() (string, bool), handedOff bool) (name string, ok bool) {
+	if unix.Gettid() == unix.Getpid() {
+		defer runtime.UnlockOSThread()
+		if handedOff {
+			return "", false
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runtime.LockOSThread() // never unlocked: not the leader, which is held
+			name, ok = inRootLocked(root, f, true)
+		}()
+		<-done
+		return name, ok
+	}
+	if unix.Unshare(unix.CLONE_FS) != nil || unix.Fchdir(root) != nil || unix.Chroot(".") != nil {
+		return "", false
+	}
+	return f()
 }
 
 // chmodResolver is chmodTarget as an atResolver. A name the walk moved off
