@@ -1,6 +1,6 @@
 {
   "name": "semgrep",
-  "source": "catalog-only",
+  "source": "attestor-backed",
   "description": "Run Semgrep SAST under cilock — the SARIF report becomes a signed v0.3 attestation parsed by the rookery sarif attestor; supports any of Semgrep's bundled rulesets or custom rules.",
   "title": "Semgrep",
   "sidebarPosition": 4,
@@ -16,7 +16,8 @@
     "vendor": "Semgrep Inc."
   },
   "gates": [
-    "pre"
+    "pre",
+    "post"
   ],
   "recommendedTrace": "off",
   "triggers": [
@@ -24,18 +25,37 @@
       "gate": "pre",
       "kind": "argv_prefix",
       "value": "semgrep"
+    },
+    {
+      "gate": "post",
+      "kind": "exec_observed_argv_prefix",
+      "value": "semgrep"
+    },
+    {
+      "gate": "post",
+      "kind": "product_glob",
+      "value": "semgrep*.json | **/semgrep*.json"
     }
   ],
   "emitsFormats": [
     "sarif"
   ],
   "emittedBy": [],
-  "warnings": [],
+  "warnings": [
+    {
+      "code": "SEMGREP_NO_JSON",
+      "severity": "warn",
+      "message": "semgrep invoked without --json",
+      "suggested_example": "semgrep --json '<args>'"
+    }
+  ],
   "llmHints": {
-    "on_match": "Semgrep invocation observed. --sarif output captured by the sarif attestor."
+    "on_match": "Semgrep --json report captured. Findings carry typed CWE/OWASP, normalized severity and a computed finding id; summary.scanComplete is false when Semgrep reported any error.",
+    "on_observed_but_not_invoked": "semgrep ran inside the step (likely via make/script). Post-gate captured it via exec_observed.",
+    "on_warn": "User ran semgrep without --json. Re-run with the suggested command so the native report exists to attest."
   },
-  "predicateType": null,
-  "runType": null,
+  "predicateType": "https://aflock.ai/attestations/semgrep/v0.1",
+  "runType": "postproduct",
   "defaultOn": false,
   "runExample": "cilock run -- semgrep .",
   "detectionCommand": "cilock plan --format=json -- semgrep [...]",

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/gobwas/glob"
@@ -72,6 +73,32 @@ func evalArgvContains(needle string, ctx *EvalContext) EvalResult {
 		return EvalResult{State: StateMatch, Rule: "argv_contains:" + needle}
 	}
 	return EvalResult{State: StateNoMatch, Rule: "argv_contains:miss"}
+}
+
+// evalArgvFlag matches if an argument after argv[0] is one of the flags,
+// either exactly or as "flag=value". Unlike argv_contains it compares whole
+// arguments, so a flag's spelling inside a file name or another flag's value
+// ("--output semgrep--json.sarif") is not the flag. A bare "--" ends the
+// options, so nothing after it is a flag. An option in valueOptions written
+// "--opt value" consumes the next argument, so "--output --json" names an
+// output file called "--json"; "--opt=value" and an attached short "-ovalue"
+// consume nothing. An option the list omits is read as taking no value.
+func evalArgvFlag(flags, valueOptions []string, ctx *EvalContext) EvalResult {
+	for i := 1; i < len(ctx.Argv); i++ {
+		arg := ctx.Argv[i]
+		if arg == "--" {
+			break
+		}
+		for _, flag := range flags {
+			if arg == flag || strings.HasPrefix(arg, flag+"=") {
+				return EvalResult{State: StateMatch, Rule: "argv_flag:" + flag}
+			}
+		}
+		if slices.Contains(valueOptions, arg) {
+			i++
+		}
+	}
+	return EvalResult{State: StateNoMatch, Rule: "argv_flag:miss"}
 }
 
 // evalArgvRegex matches if the regex matches the joined argv. Designed

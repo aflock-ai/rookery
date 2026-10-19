@@ -29,6 +29,7 @@ const (
 	tagArgvPrefix             = "argv_prefix"
 	tagArgvContains           = "argv_contains"
 	tagArgvRegex              = "argv_regex"
+	tagArgvFlag               = "argv_flag"
 	tagEnvSet                 = "env_set"
 	tagEnvEquals              = "env_equals"
 	tagFileExists             = "file_exists"
@@ -170,6 +171,8 @@ func Evaluate(p *Predicate, ctx *EvalContext) EvalResult {
 		return evalArgvContains(p.ArgvContains, ctx)
 	case tagArgvRegex:
 		return evalArgvRegex(p.ArgvRegex, ctx)
+	case tagArgvFlag:
+		return evalArgvFlag(p.ArgvFlag, p.ArgvFlagValueOptions, ctx)
 	case tagEnvSet:
 		return evalEnvSet(p.EnvSet, ctx)
 	case tagEnvEquals:

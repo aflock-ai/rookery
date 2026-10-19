@@ -80,16 +80,6 @@ ENTRIES: list[tuple[str, dict]] = [
     )),
 
     # ===== SAST (validated) =====
-    ("semgrep", dict(
-        desc="Semgrep — open-source static analysis with SARIF / JSON output.",
-        categories=["vulnerability-scan"],
-        upstream=dict(name="Semgrep", source="https://github.com/semgrep/semgrep",
-                      license="LGPL-2.1-only", vendor="Semgrep Inc."),
-        emits_formats=["sarif"],
-        match=dict(argv_prefix=["semgrep"]),
-        exits_nonzero_on_findings=True,
-        on_match="Semgrep invocation observed. --sarif output captured by the sarif attestor."
-    )),
     ("bandit", dict(
         desc="Bandit — Python static security analyzer (PyCQA).",
         categories=["vulnerability-scan"],

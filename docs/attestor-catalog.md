@@ -47,7 +47,7 @@ Regenerate after adding or renaming an attestor:
 | Name | Import path | Predicate type |
 |---|---|---|
 | `command-run` | `plugins/attestors/commandrun` | `https://aflock.ai/attestations/command-run/v0.2` |
-| `github-action` | `plugins/attestors/githubaction` | `https://aflock.ai/attestations/github-action/v0.1` |
+| `github-action` | `plugins/attestors/githubaction` | `https://aflock.ai/attestations/github-action/v0.2` |
 
 ## Product (output snapshot)
 
@@ -82,6 +82,7 @@ Regenerate after adding or renaming an attestor:
 | `sbom` | `plugins/attestors/sbom` | `https://aflock.ai/attestations/sbom/v0.1` |
 | `scubagoggles` | `plugins/attestors/scubagoggles` | `https://aflock.ai/attestations/scubagoggles/v0.1` |
 | `secretscan` | `plugins/attestors/secretscan` | `https://aflock.ai/attestations/secretscan/v0.1` |
+| `semgrep` | `plugins/attestors/semgrep` | `https://aflock.ai/attestations/semgrep/v0.1` |
 | `sinkhole-flows` | `plugins/attestors/sinkhole-flows` | `https://aflock.ai/attestations/sinkhole-flows/v0.1` |
 | `slsa` | `plugins/attestors/slsa` | `https://slsa.dev/provenance/v1` |
 | `steampipe` | `plugins/attestors/steampipe` | `https://aflock.ai/attestations/steampipe/v0.1` |

@@ -2066,6 +2066,68 @@
       "has_contract": false
     },
     {
+      "name": "semgrep",
+      "predicate_type": "https://aflock.ai/attestations/semgrep/v0.1",
+      "run_type": "postproduct",
+      "category": [
+        "vulnerability-scan"
+      ],
+      "tier": "recommended",
+      "upstream": {
+        "name": "Semgrep",
+        "source": "https://github.com/semgrep/semgrep",
+        "license": "LGPL-2.1-only",
+        "vendor": "Semgrep Inc."
+      },
+      "emits_formats": [
+        "sarif"
+      ],
+      "registered": true,
+      "subjects": [
+        {
+          "prefix": "semgrep:file:",
+          "description": "each file with a live finding whose path is a recorded material, carrying that material's content digest (never a name hash)"
+        },
+        {
+          "prefix": "semgrep:finding:",
+          "description": "each live (not is_ignored) finding, keyed on sha256(check_id, path, start, end, message); Semgrep's own fingerprint is the literal \"requires login\" on the OSS CLI and is never used"
+        },
+        {
+          "prefix": "semgrep:rule:",
+          "description": "each distinct rule id that produced a live finding"
+        }
+      ],
+      "has_contract": true,
+      "applies_when": {
+        "pre": "argv_prefix:[semgrep]",
+        "post": "any_of(exec_observed(argv_prefix:[semgrep]), product_glob:[semgrep*.json, **/semgrep*.json])"
+      },
+      "detection": {
+        "pre": {
+          "argv_prefix": [
+            "semgrep"
+          ]
+        },
+        "post": {
+          "any_of": [
+            {
+              "exec_observed": {
+                "argv_prefix": [
+                  "semgrep"
+                ]
+              }
+            },
+            {
+              "product_glob": [
+                "semgrep*.json",
+                "**/semgrep*.json"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "sinkhole-flows",
       "predicate_type": "https://aflock.ai/attestations/sinkhole-flows/v0.1",
       "run_type": "postproduct",
@@ -4387,34 +4449,6 @@
         "pre": {
           "argv_prefix": [
             "safety"
-          ]
-        }
-      }
-    },
-    {
-      "name": "semgrep",
-      "category": [
-        "vulnerability-scan"
-      ],
-      "upstream": {
-        "name": "Semgrep",
-        "source": "https://github.com/semgrep/semgrep",
-        "license": "LGPL-2.1-only",
-        "vendor": "Semgrep Inc."
-      },
-      "emits_formats": [
-        "sarif"
-      ],
-      "detection_only": true,
-      "registered": false,
-      "has_contract": false,
-      "applies_when": {
-        "pre": "argv_prefix:[semgrep]"
-      },
-      "detection": {
-        "pre": {
-          "argv_prefix": [
-            "semgrep"
           ]
         }
       }

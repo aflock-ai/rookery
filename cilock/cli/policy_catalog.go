@@ -439,16 +439,18 @@ func detectorArgv(d *detection.DetectorYAML) []string {
 }
 
 // detectorCaptures names the attestors that sign a detector's output: a
-// detection-only entry's emits_formats, else the plugin the detector belongs
-// to. A detection-only entry with no format is captured by command-run alone.
+// detection-only entry's emits_formats; else the plugin the detector belongs
+// to, followed by any emits_formats it declares (semgrep: its own native
+// report, or sarif when run without --json). A detection-only entry with no
+// format is captured by command-run alone.
 func detectorCaptures(d *detection.DetectorYAML) []string {
-	if len(d.EmitsFormats) > 0 {
-		return append([]string(nil), d.EmitsFormats...)
-	}
 	if d.DetectionOnly {
+		if len(d.EmitsFormats) > 0 {
+			return append([]string(nil), d.EmitsFormats...)
+		}
 		return []string{attestorCommandRun}
 	}
-	return []string{d.Name}
+	return append([]string{d.Name}, d.EmitsFormats...)
 }
 
 // typesForAttestorName resolves the predicate types an attestor emits: the

@@ -16,6 +16,7 @@ package detection
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -105,59 +106,67 @@ func applyReplace(argv, from, to []string) ([]string, bool) {
 
 // applyInsert inserts the given value into argv according to the
 // InsertArgOp's anchor. Returns the new argv and a short description
-// of where the insertion happened (for the diff string). If no anchor
-// matches, the argv is returned unchanged.
+// of where the insertion happened (for the diff string). The value is an
+// option, so it never goes in front of argv[0] and never after a bare "--",
+// where the program would read it as a positional argument.
 func applyInsert(argv []string, op *InsertArgOp) ([]string, string) {
-	// Position-based insertion takes priority when set.
+	// Arguments from a bare "--" on are positionals: no anchor there, and
+	// neither a position nor a fallback append goes past it.
+	end := len(argv)
+	for i, a := range argv {
+		if i > 0 && a == "--" {
+			end = i
+			break
+		}
+	}
+
+	// Position-based insertion takes priority when set. Position counts
+	// from argv[0]; below 1 would rewrite the program, so clamp to 1.
 	if op.Position != nil {
-		pos := *op.Position
-		if pos < 0 {
-			pos = 0
-		}
-		if pos > len(argv) {
-			pos = len(argv)
-		}
-		out := make([]string, 0, len(argv)+1)
-		out = append(out, argv[:pos]...)
-		out = append(out, op.Value)
-		out = append(out, argv[pos:]...)
-		return out, fmt.Sprintf("at position %d", pos)
+		pos := min(max(*op.Position, 1), end)
+		return insertAt(argv, pos, op.Value), fmt.Sprintf("at position %d", pos)
 	}
 
 	// after_subcommand: find the latest occurrence of any anchor
 	// argument and insert immediately after it. "Latest" so that a
 	// subcommand like "buildx build" inserts after "build", not after
-	// "buildx".
+	// "buildx". argv[0] matches by basename, as argv_prefix does, so
+	// "/usr/bin/semgrep" is the "semgrep" anchor.
 	if len(op.AfterSubcommand) > 0 {
 		anchorSet := make(map[string]bool, len(op.AfterSubcommand))
 		for _, a := range op.AfterSubcommand {
 			anchorSet[a] = true
 		}
-		insertAt := -1
+		at := -1
 		matched := ""
-		for i, a := range argv {
+		for i, a := range argv[:end] {
+			if i == 0 && !anchorSet[a] {
+				a = filepath.Base(a)
+			}
 			if anchorSet[a] {
-				insertAt = i + 1
+				at = i + 1
 				matched = a
 			}
 		}
-		if insertAt > 0 {
-			out := make([]string, 0, len(argv)+1)
-			out = append(out, argv[:insertAt]...)
-			out = append(out, op.Value)
-			out = append(out, argv[insertAt:]...)
-			return out, fmt.Sprintf("after %q", matched)
+		if at > 0 {
+			return insertAt(argv, at, op.Value), fmt.Sprintf("after %q", matched)
 		}
 		// No anchor matched — fall back to appending at end. This is
 		// less surprising than silently dropping the insert. Callers
 		// notice via the diff string.
-		out := append(append([]string{}, argv...), op.Value)
-		return out, "appended (anchor not found)"
+		return insertAt(argv, end, op.Value), "appended (anchor not found)"
 	}
 
 	// No anchor specified at all: append.
-	out := append(append([]string{}, argv...), op.Value)
-	return out, "appended"
+	return insertAt(argv, end, op.Value), "appended"
+}
+
+// insertAt returns a copy of argv with value inserted at index i.
+func insertAt(argv []string, i int, value string) []string {
+	out := make([]string, 0, len(argv)+1)
+	out = append(out, argv[:i]...)
+	out = append(out, value)
+	return append(out, argv[i:]...)
 }
 
 // argvSliceEqual compares two argv slices for exact positional equality.

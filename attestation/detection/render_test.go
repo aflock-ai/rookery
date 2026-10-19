@@ -89,6 +89,44 @@ func TestRenderInsertAtPosition(t *testing.T) {
 	}
 }
 
+// insert_arg never puts its value in front of the program: position counts
+// from argv[0], so position 0 is refused at validation and clamped to 1 by the
+// renderer for a fix that skipped validation.
+func TestRenderInsertNeverPrecedesTheProgram(t *testing.T) {
+	zero := 0
+	fix := &SuggestedFix{InsertArg: &InsertArgOp{Value: "--json", Position: &zero}}
+	if err := validateSuggestedFix(fix, "pre.warnings[0].suggested_fix"); err == nil || !strings.Contains(err.Error(), "position") {
+		t.Errorf("position 0 must be refused, got %v", err)
+	}
+	got, _, _ := RenderSuggestedCommand([]string{"semgrep", "--config", "p/python", "."}, fix)
+	want := []string{"semgrep", "--json", "--config", "p/python", "."}
+	if !sliceEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	one := 1
+	if err := validateSuggestedFix(&SuggestedFix{InsertArg: &InsertArgOp{Value: "--json", Position: &one}}, "f"); err != nil {
+		t.Errorf("position 1 is after the program and valid: %v", err)
+	}
+}
+
+// The anchor search reads argv[0] by basename, as argv_prefix does, and stops
+// at a bare "--": an argument after it is a positional, never a subcommand.
+// With no anchor found, the value goes before the "--" rather than after it,
+// where the program would read it as a target.
+func TestRenderInsertAnchorsRespectProgramPathAndDoubleDash(t *testing.T) {
+	fix := &SuggestedFix{InsertArg: &InsertArgOp{Value: "--json", AfterSubcommand: []string{"semgrep", "scan"}}}
+	for _, tc := range []struct{ argv, want []string }{
+		{[]string{"/usr/local/bin/semgrep", "--config", "p/python", "."}, []string{"/usr/local/bin/semgrep", "--json", "--config", "p/python", "."}},
+		{[]string{"semgrep", "--sarif", "--", "scan"}, []string{"semgrep", "--json", "--sarif", "--", "scan"}},
+		{[]string{"tool", "--sarif", "--", "x"}, []string{"tool", "--sarif", "--json", "--", "x"}},
+	} {
+		got, _, _ := RenderSuggestedCommand(tc.argv, fix)
+		if !sliceEqual(got, tc.want) {
+			t.Errorf("argv %q: got %q, want %q", tc.argv, got, tc.want)
+		}
+	}
+}
+
 func TestRenderReplaceArgv(t *testing.T) {
 	argv := []string{"docker", "build", "-t", "x", "."}
 	fix := &SuggestedFix{

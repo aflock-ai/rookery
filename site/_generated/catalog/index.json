@@ -1713,7 +1713,7 @@
     },
     {
       "name": "semgrep",
-      "source": "catalog-only",
+      "source": "attestor-backed",
       "categories": [
         "vulnerability-scan"
       ],
@@ -1722,8 +1722,8 @@
       "emitsFormats": [
         "sarif"
       ],
-      "predicateType": null,
-      "runType": null,
+      "predicateType": "https://aflock.ai/attestations/semgrep/v0.1",
+      "runType": "postproduct",
       "hasDoc": true
     },
     {

@@ -59,6 +59,8 @@ func summarizePreGateLeaf(p *detection.Predicate) string {
 		return "argv_contains:" + p.ArgvContains
 	case p.ArgvRegex != "":
 		return "argv_regex:" + p.ArgvRegex
+	case len(p.ArgvFlag) > 0:
+		return "argv_flag:[" + strings.Join(p.ArgvFlag, " ") + "]"
 	case p.EnvSet != "":
 		return "env_set:" + p.EnvSet
 	case p.EnvEquals != nil:
@@ -139,6 +141,7 @@ func convertPredicate(p *detection.Predicate) *PredicateNode {
 		ArgvPrefix:      p.ArgvPrefix,
 		ArgvContains:    p.ArgvContains,
 		ArgvRegex:       p.ArgvRegex,
+		ArgvFlag:        p.ArgvFlag,
 		EnvSet:          p.EnvSet,
 		FileExists:      p.FileExists,
 		FileGlob:        p.FileGlob,

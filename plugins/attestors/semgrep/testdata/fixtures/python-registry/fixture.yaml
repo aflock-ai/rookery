@@ -1,0 +1,35 @@
+schema_version: "0.1"
+attestor: semgrep
+description: "Semgrep OSS 1.119.0 scan of a Python file with the p/python registry ruleset, RECORDED FROM A REAL semgrep run under cilock. One live finding (subprocess shell=True) with full registry metadata: cwe[], owasp[], confidence, severity ERROR normalized to high. The report carries Semgrep's literal \"requires login\" fingerprint, which exercises the computed finding id, and vuln.py's material digest, which proves the file subject."
+setup:
+  mode: product
+  input: semgrep.json   # RAW `semgrep --json` report, replay source
+  mime_type: application/json
+  # The scanned file, recorded as the run's material exactly as the material
+  # attestor recorded it before semgrep ran, so the replay binds the
+  # semgrep:file: subject and each finding's fileDigest to the same bytes.
+  materials_from: recording-input
+recording:
+  tool: semgrep
+  version: "1.119.0"
+  # sha256 of the pip-installed `semgrep` entrypoint the recording ran.
+  binary_sha256: "0c90da7550676cf8234b348a9f2a068b8c872b965dee070287d05ace10f4cece"
+  recorded_with: cilock
+  attestation: attestation.json   # the REAL recorded cilock collection (the evidence)
+  argv: ["semgrep", "--config", "p/python", "--metrics=off", "--json", "--output", "semgrep.json", "vuln.py"]
+  recorded_at: "2026-10-19"
+expect:
+  predicate_type: https://aflock.ai/attestations/semgrep/v0.1
+  run_type: postproduct
+  subjects:
+    match: prefix
+    keys:
+      - "semgrep:finding:"
+      - "semgrep:rule:"
+      - "semgrep:file:"
+  # Volatile under re-record: Semgrep's own timing data and the report digest
+  # that depends on it.
+  redact:
+    - "report.time"
+    - "report.profiling_results"
+    - "reportDigestSet"

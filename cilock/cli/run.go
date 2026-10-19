@@ -92,9 +92,11 @@ func shouldAutoDetect(attestationsSet, workloadSet bool, workload string) bool {
 // Each fired detector resolves to attestor(s):
 //   - a plugin-backed detector (git, go-build, govulncheck, trivy, …) IS an
 //     attestor — attach it by name.
-//   - a detection-only catalog entry (syft, semgrep, …) is not itself an
+//   - a detection-only catalog entry (syft, gosec, …) is not itself an
 //     attestor; attach the format attestor(s) it feeds via emits_formats
-//     (syft → sbom, semgrep → sarif).
+//     (syft → sbom, gosec → sarif). A plugin detector whose pre-gate warned
+//     and that declares emits_formats attaches those formats instead of
+//     itself (semgrep without --json → sarif; detectedFormatsInstead).
 //
 // Names returned are merged with --attestations by the caller via dedupe;
 // an operator's explicit choice is never silently dropped.
@@ -119,15 +121,17 @@ func DetectCatalogAttestorsIn(argv []string, workdir string, env map[string]stri
 		Env:  env,
 		Cwd:  workdir,
 	})
-	return resolveDetectedAttestors(plan.Fire, registeredAttestorNames(), detection.Default())
+	return resolveDetectedAttestors(plan, registeredAttestorNames(), detection.Default())
 }
 
 // resolveDetectedAttestors maps fired detectors to the attestor names to
 // attach. Pure (registry + registered-set injected) so it's unit-testable
 // without a fully-linked plugin set. A fired detector that is itself a
-// registered attestor attaches by name; a detection-only catalog entry
-// attaches the format attestor(s) it declares via emits_formats.
-func resolveDetectedAttestors(fire []detection.FireDecision, registered map[string]bool, reg *detection.Registry) []string {
+// registered attestor attaches by name, unless detectedFormatsInstead says
+// its pre-gate warned that the tool was not run in the attestor's native
+// mode; a detection-only catalog entry attaches the format attestor(s) it
+// declares via emits_formats.
+func resolveDetectedAttestors(plan detection.PlanResult, registered map[string]bool, reg *detection.Registry) []string {
 	var out []string
 	seen := make(map[string]bool)
 	add := func(name string) {
@@ -136,9 +140,16 @@ func resolveDetectedAttestors(fire []detection.FireDecision, registered map[stri
 			out = append(out, name)
 		}
 	}
-	for _, f := range fire {
+	warned := warnedAttestors(plan)
+	for _, f := range plan.Fire {
 		if registered[f.Attestor] {
-			add(f.Attestor)
+			formats, replaced := detectedFormatsInstead(f.Attestor, warned, reg)
+			if !replaced {
+				add(f.Attestor)
+			}
+			for _, fmtName := range formats {
+				add(fmtName)
+			}
 			continue
 		}
 		if d, _, err := reg.Lookup(f.Attestor); err == nil && d != nil {
@@ -148,6 +159,36 @@ func resolveDetectedAttestors(fire []detection.FireDecision, registered map[stri
 		}
 	}
 	return out
+}
+
+// warnedAttestors is the set of detectors whose pre-gate warned in plan.
+func warnedAttestors(plan detection.PlanResult) map[string]bool {
+	warned := make(map[string]bool, len(plan.Warnings))
+	for _, w := range plan.Warnings {
+		warned[w.Attestor] = true
+	}
+	return warned
+}
+
+// detectedFormatsInstead reports whether a fired, registered attestor is
+// replaced by the format attestors its own plugin detector declares. It is
+// true exactly when that detector (not a detection-only catalog entry
+// shadowing the name, as trivy's and go-build's do) declares emits_formats
+// and its pre-gate warned. The warning is the detector's signal that the tool
+// was not run in the attestor's native mode, so the attestor would find no
+// report and soft-skip while the format the tool did write went unattested.
+// semgrep is the case: without --json its SEMGREP_NO_JSON warning routes the
+// run to sarif (docs/design/semgrep-attestor.md §1b). Attaching both is not
+// an option, because a format attestor with nothing to read fails the run.
+func detectedFormatsInstead(name string, warned map[string]bool, reg *detection.Registry) ([]string, bool) {
+	if !warned[name] || reg == nil {
+		return nil, false
+	}
+	d, ok, err := reg.Lookup(name)
+	if err != nil || !ok || d == nil || d.DetectionOnly || len(d.EmitsFormats) == 0 {
+		return nil, false
+	}
+	return d.EmitsFormats, true
 }
 
 // registeredAttestorNames is the set of attestor names linked into this

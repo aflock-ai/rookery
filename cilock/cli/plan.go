@@ -134,7 +134,7 @@ func buildPlanSummary(plan detection.PlanResult, registered map[string]bool, reg
 		fired = append(fired, f.Attestor)
 	}
 	sort.Strings(fired)
-	suggested := suggestedRunAttestors(plan.Fire, registered, reg)
+	suggested := suggestedRunAttestors(plan, registered, reg)
 	if suggested == nil {
 		// Keep suggested_attestations an array ([] not null) when nothing
 		// resolves — machine consumers shouldn't need null-handling.
@@ -153,10 +153,13 @@ func buildPlanSummary(plan detection.PlanResult, registered map[string]bool, reg
 // entries such as go-build have real attestors, while the detection-only
 // catalog loads in init before plugins and wins the registry's first-write
 // race. Unregistered detection-only names are replaced by their emits_formats
-// attestors or omitted when none are declared. The helper is pure (registered
-// set and registry injected), so it can be unit-tested without a fully linked
-// plugin set. The result is deduplicated and sorted.
-func suggestedRunAttestors(fire []detection.FireDecision, registered map[string]bool, reg *detection.Registry) []string {
+// attestors or omitted when none are declared. A registered attestor whose
+// own detector warned is replaced by its emits_formats exactly as run does it
+// (detectedFormatsInstead), so the suggestion is the set run would attach.
+// The helper is pure (registered set and registry injected), so it can be
+// unit-tested without a fully linked plugin set. The result is deduplicated
+// and sorted.
+func suggestedRunAttestors(plan detection.PlanResult, registered map[string]bool, reg *detection.Registry) []string {
 	var out []string
 	seen := make(map[string]bool)
 	add := func(name string) {
@@ -165,9 +168,16 @@ func suggestedRunAttestors(fire []detection.FireDecision, registered map[string]
 			out = append(out, name)
 		}
 	}
-	for _, f := range fire {
+	warned := warnedAttestors(plan)
+	for _, f := range plan.Fire {
 		if registered[f.Attestor] {
-			add(f.Attestor)
+			formats, replaced := detectedFormatsInstead(f.Attestor, warned, reg)
+			if !replaced {
+				add(f.Attestor)
+			}
+			for _, format := range formats {
+				add(format)
+			}
 			continue
 		}
 		if reg == nil {

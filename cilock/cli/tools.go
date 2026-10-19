@@ -49,6 +49,7 @@ const (
 	triggerArgvPrefix      = "argv_prefix"
 	triggerArgvContains    = "argv_contains"
 	triggerArgvRegex       = "argv_regex"
+	triggerArgvFlag        = "argv_flag"
 	triggerEnvSet          = "env_set"
 	triggerEnvEquals       = "env_equals"
 	triggerFileExists      = "file_exists"
@@ -389,6 +390,8 @@ func predicateTriggers(gate string, p *detection.Predicate) []toolTrigger {
 		out = append(out, toolTrigger{Gate: gate, Kind: triggerArgvContains, Value: p.ArgvContains})
 	case p.ArgvRegex != "":
 		out = append(out, toolTrigger{Gate: gate, Kind: triggerArgvRegex, Value: p.ArgvRegex})
+	case len(p.ArgvFlag) > 0:
+		out = append(out, toolTrigger{Gate: gate, Kind: triggerArgvFlag, Value: strings.Join(p.ArgvFlag, " | ")})
 	case p.EnvSet != "":
 		out = append(out, toolTrigger{Gate: gate, Kind: triggerEnvSet, Value: p.EnvSet})
 	case p.EnvEquals != nil:

@@ -1,0 +1,97 @@
+apiVersion: cilock.detection/v0.1
+name: semgrep
+description: "Captures Semgrep SAST findings from Semgrep's native --json report: typed CWE/OWASP, normalized severity, per-finding subjects, and whether the scan completed."
+
+category: [vulnerability-scan]
+
+upstream:
+  name: Semgrep
+  source: "https://github.com/semgrep/semgrep"
+  license: LGPL-2.1-only
+  vendor: Semgrep Inc.
+
+# The routing the removed detection-only catalog entry provided. A semgrep
+# invocation whose pre-gate warns (no --json) is attested by the sarif
+# attestor instead of this one: run and plan replace a registered attestor
+# whose detector declares emits_formats and warned by those format attestors
+# (cilock/cli/run.go resolveDetectedAttestors). No exits_nonzero_on_findings:
+# Semgrep exits 0 on findings unless --error is passed, and the attestor
+# never reads the exit code (docs/design/semgrep-attestor.md §3.6).
+emits_formats: [sarif]
+
+pre:
+  match:
+    argv_prefix: ["semgrep"]
+  # argv_flag compares whole arguments, so the documented `--json --output f`
+  # and the `--json-output f` / `--json-output=f` spellings count as native
+  # mode, and "--json" inside a file name (`--output semgrep--json.sarif`)
+  # does not. argv_flag_value_options lists every Semgrep 1.119.0 option that
+  # takes a value (scan's options, which ci reuses, plus ci's own), so the
+  # argument after one is that option's value: in `--output --json` the
+  # "--json" is the output file name, not the flag.
+  warn_unless:
+    argv_flag: ["--json", "--json-output"]
+    argv_flag_value_options: [
+      "--config", "-c", "-f", "--pattern", "-e", "--lang", "-l", "--severity", "--replacement",
+      "--exclude", "--include", "--exclude-rule", "--metrics", "--baseline-commit", "--project-root",
+      "-j", "--jobs", "--max-memory", "--max-target-bytes", "--optimizations",
+      "--timeout", "--timeout-threshold", "--interfile-timeout", "--diff-depth",
+      "--max-chars-per-line", "--max-lines-per-finding", "--max-log-list-entries",
+      "-o", "--output", "--trace-endpoint",
+      "--text-output", "--emacs-output", "--gitlab-sast-output", "--gitlab-secrets-output",
+      "--junit-xml-output", "--sarif-output", "--vim-output",
+      "--audit-on", "--subdir", "--x-dump-rule-partitions", "--x-dump-rule-partitions-dir",
+      "--x-dump-rule-partitions-strategy", "--x-partial-config", "--x-partial-output"
+    ]
+  warnings:
+    - code: SEMGREP_NO_JSON
+      severity: warn
+      message: "semgrep invoked without --json"
+      summary: "Without --json Semgrep writes no native report, so the semgrep attestor has nothing to read and the run is attested by the sarif attestor (when --sarif is set) with CWE, OWASP and confidence flattened into an untyped properties bag. Add --json --output semgrep.json for the native predicate."
+      # --json goes after the program, or after the scan/ci subcommand when
+      # there is one (options belong to the subcommand), and before any "--".
+      suggested_fix:
+        insert_arg:
+          value: "--json"
+          after_subcommand: ["semgrep", "scan", "ci"]
+      llm_hint: "User invoked semgrep without --json. Re-run with --json --output semgrep.json so the native report exists as a product; the semgrep attestor then records typed CWE/OWASP, normalized severity and scanComplete. Do not add --error: the policy decides what blocks."
+
+post:
+  # Semgrep has no canonical output filename, so exec observation is the
+  # reliable signal; the product_glob branch covers a report written under a
+  # semgrep-prefixed name.
+  match:
+    any_of:
+      - exec_observed:
+          argv_prefix: ["semgrep"]
+      - product_glob: ["semgrep*.json", "**/semgrep*.json"]
+
+llm_hints:
+  on_match: "Semgrep --json report captured. Findings carry typed CWE/OWASP, normalized severity and a computed finding id; summary.scanComplete is false when Semgrep reported any error."
+  on_warn: "User ran semgrep without --json. Re-run with the suggested command so the native report exists to attest."
+  on_observed_but_not_invoked: "semgrep ran inside the step (likely via make/script). Post-gate captured it via exec_observed."
+
+contract:
+  tier: recommended
+  predicate_type: https://aflock.ai/attestations/semgrep/v0.1
+  run_type: postproduct
+  stability:
+    level: versioned-schema
+    tool_schema_version: semgrep_output_v1
+    notes: "Parses Semgrep's native --json report (semgrep_output_v1). Findings and errors are put in a total order before emission, and time and profiling_results are not copied into the Summary, so the Summary is byte-stable for one tool version and one input. The verbatim report keeps Semgrep's own timing data, so report.time, report.profiling_results and the file digest that depends on them vary run to run."
+    volatile_fields:
+      - "report.time"
+      - "report.profiling_results"
+      - "reportDigestSet"
+  subjects:
+    - prefix: "semgrep:finding:"
+      description: "each live (not is_ignored) finding, keyed on sha256(check_id, path, start, end, message); Semgrep's own fingerprint is the literal \"requires login\" on the OSS CLI and is never used"
+    - prefix: "semgrep:rule:"
+      description: "each distinct rule id that produced a live finding"
+    - prefix: "semgrep:file:"
+      description: "each file with a live finding whose path is a recorded material, carrying that material's content digest (never a name hash)"
+  schema_required: true
+  credentials: []
+  fixtures:
+    - name: python-registry
+      role: canonical

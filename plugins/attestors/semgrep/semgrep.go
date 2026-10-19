@@ -48,6 +48,7 @@ package semgrep
 import (
 	"bytes"
 	"crypto"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/detection"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/invopop/jsonschema"
 )
@@ -89,13 +91,20 @@ var (
 	mimeTypes = []string{"application/json", "text/plain"}
 )
 
-// This package registers nothing yet: no attestor name and no detector. The
-// detection-only catalog entry (attestation/detection/catalog/semgrep.yaml)
-// keeps routing `--workload auto -- semgrep` to the sarif attestor exactly as
-// before, because run and plan attach any REGISTERED attestor by name, so
-// registering "semgrep" without its routing would take `semgrep --sarif` away
-// from the sarif attestor. The registration lands with the plugin detector,
-// the catalog-entry removal and the run/plan routing, in one change.
+//go:embed detector.yaml
+var detectorYAML []byte
+
+// init registers the attestor name and its plugin detector together, and the
+// detection-only catalog entry is gone: run and plan attach a registered
+// attestor by name, so the name may only exist beside the routing that sends a
+// semgrep run without --json to the sarif attestor (the detector's
+// emits_formats, chosen when its SEMGREP_NO_JSON pre-gate warns).
+func init() {
+	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
+		return New()
+	})
+	detection.Register(Name, detectorYAML)
+}
 
 // ---- wire format (subset of semgrep_output_v1) ----------------------------
 

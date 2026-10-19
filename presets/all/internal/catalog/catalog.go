@@ -210,6 +210,7 @@ type PredicateNode struct {
 	ArgvPrefix     []string `json:"argv_prefix,omitempty"`
 	ArgvContains   string   `json:"argv_contains,omitempty"`
 	ArgvRegex      string   `json:"argv_regex,omitempty"`
+	ArgvFlag       []string `json:"argv_flag,omitempty"`
 	EnvSet         string   `json:"env_set,omitempty"`
 	EnvEquals      string   `json:"env_equals,omitempty"`
 	FileExists     string   `json:"file_exists,omitempty"`

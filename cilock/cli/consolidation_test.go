@@ -149,24 +149,24 @@ func TestResolveDetectedAttestors(t *testing.T) {
 	}
 
 	t.Run("plugin-backed detector attaches by name", func(t *testing.T) {
-		got := resolveDetectedAttestors([]detection.FireDecision{fire("git"), fire("go-build")}, registered, reg)
+		got := resolveDetectedAttestors(detection.PlanResult{Fire: []detection.FireDecision{fire("git"), fire("go-build")}}, registered, reg)
 		assert.Equal(t, []string{"git", "go-build"}, got)
 	})
 
 	t.Run("detection-only entry attaches its emits_formats attestor", func(t *testing.T) {
-		got := resolveDetectedAttestors([]detection.FireDecision{fire("syft")}, registered, reg)
+		got := resolveDetectedAttestors(detection.PlanResult{Fire: []detection.FireDecision{fire("syft")}}, registered, reg)
 		assert.Equal(t, []string{"sbom"}, got)
 	})
 
 	t.Run("mixed + dedupe", func(t *testing.T) {
-		got := resolveDetectedAttestors([]detection.FireDecision{
+		got := resolveDetectedAttestors(detection.PlanResult{Fire: []detection.FireDecision{
 			fire("git"), fire("syft"), fire("trivy"), fire("git"),
-		}, registered, reg)
+		}}, registered, reg)
 		assert.Equal(t, []string{"git", "sbom", "trivy"}, got)
 	})
 
 	t.Run("unknown detector with no emits_formats contributes nothing", func(t *testing.T) {
-		got := resolveDetectedAttestors([]detection.FireDecision{fire("mystery")}, registered, reg)
+		got := resolveDetectedAttestors(detection.PlanResult{Fire: []detection.FireDecision{fire("mystery")}}, registered, reg)
 		assert.Empty(t, got)
 	})
 }

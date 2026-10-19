@@ -382,7 +382,7 @@ func TestWritePlanHuman_DeduplicatesFormatAttestors(t *testing.T) {
 		Plan: detection.PlanResult{
 			Fire: []detection.FireDecision{
 				{Attestor: "gosec"},
-				{Attestor: "semgrep"},
+				{Attestor: "codeql"},
 			},
 			Inputs: detection.InputSnapshot{Argv: []string{"gosec", "./..."}},
 		},

@@ -204,7 +204,9 @@ type SuggestedFix struct {
 
 // InsertArgOp adds a single argument at a positional anchor. The anchor
 // is either after_subcommand (the last entry from the list found in argv
-// is the insertion point) or position (zero-based index after argv[0]).
+// before a bare "--" is the insertion point; argv[0] matches by basename)
+// or position (an index into argv counted from argv[0], so at least 1: the
+// value never goes in front of the program).
 type InsertArgOp struct {
 	Value           string   `yaml:"value"`
 	AfterSubcommand []string `yaml:"after_subcommand,omitempty"`
@@ -242,6 +244,8 @@ type Predicate struct {
 	ArgvPrefix             []string       `yaml:"argv_prefix,omitempty"`
 	ArgvContains           string         `yaml:"argv_contains,omitempty"`
 	ArgvRegex              string         `yaml:"argv_regex,omitempty"`
+	ArgvFlag               []string       `yaml:"argv_flag,omitempty"`
+	ArgvFlagValueOptions   []string       `yaml:"argv_flag_value_options,omitempty"` // qualifies argv_flag; not a tag
 	EnvSet                 string         `yaml:"env_set,omitempty"`
 	EnvEquals              *EnvEqualsLeaf `yaml:"env_equals,omitempty"`
 	FileExists             string         `yaml:"file_exists,omitempty"`
@@ -437,7 +441,16 @@ func validatePredicate(p *Predicate, gate Gate, path string) error {
 		return fmt.Errorf("%s: multiple predicate fields set (%s); use any_of/all_of to combine", path, strings.Join(set, ","))
 	}
 
+	if len(p.ArgvFlagValueOptions) > 0 && set[0] != tagArgvFlag {
+		return fmt.Errorf("%s.argv_flag_value_options: only qualifies argv_flag, and this node is %s", path, set[0])
+	}
 	return validateTaggedPredicate(p, set[0], gate, path)
+}
+
+// isBareFlag reports whether s is spelled as an option name alone: a leading
+// "-", and no "=" or whitespace that would make it an option with a value.
+func isBareFlag(s string) bool {
+	return strings.HasPrefix(s, "-") && !strings.ContainsAny(s, "= \t")
 }
 
 //nolint:gocyclo,gocognit // dispatch over the fixed predicate vocabulary.
@@ -472,6 +485,17 @@ func validateTaggedPredicate(p *Predicate, tag string, gate Gate, path string) e
 		// confirm the regex compiles.
 		if _, err := regexp.Compile(p.ArgvRegex); err != nil {
 			return fmt.Errorf("%s.argv_regex: %w", path, err)
+		}
+	case tagArgvFlag:
+		for i, flag := range p.ArgvFlag {
+			if !isBareFlag(flag) {
+				return fmt.Errorf("%s.argv_flag[%d]: %q is not a flag (want -x or --name, no '=' or space)", path, i, flag)
+			}
+		}
+		for i, opt := range p.ArgvFlagValueOptions {
+			if !isBareFlag(opt) {
+				return fmt.Errorf("%s.argv_flag_value_options[%d]: %q is not an option (want -x or --name, no '=' or space)", path, i, opt)
+			}
 		}
 	case tagExecObserved, tagProductGlob, tagProductMime, tagMaterialChanged, tagExitCode:
 		if gate == GatePre {
@@ -578,6 +602,9 @@ func validateSuggestedFix(f *SuggestedFix, path string) error {
 		if f.InsertArg.Value == "" {
 			return fmt.Errorf("%s.insert_arg.value is required", path)
 		}
+		if f.InsertArg.Position != nil && *f.InsertArg.Position < 1 {
+			return fmt.Errorf("%s.insert_arg.position %d would put the value in front of the program; position counts from argv[0], so the first slot after it is 1", path, *f.InsertArg.Position)
+		}
 		count++
 	}
 	if f.ReplaceArgv != nil {
@@ -609,7 +636,7 @@ func validateSuggestedFix(f *SuggestedFix, path string) error {
 // "exactly one tag" rule. The flat scan over the fixed vocabulary is
 // inherently long; an abstraction here would be worse than the list.
 //
-//nolint:gocyclo
+//nolint:gocyclo,gocognit
 func predicateTags(p *Predicate) []string {
 	out := make([]string, 0, 2)
 	if len(p.AnyOf) > 0 {
@@ -629,6 +656,9 @@ func predicateTags(p *Predicate) []string {
 	}
 	if p.ArgvRegex != "" {
 		out = append(out, tagArgvRegex)
+	}
+	if len(p.ArgvFlag) > 0 {
+		out = append(out, tagArgvFlag)
 	}
 	if p.EnvSet != "" {
 		out = append(out, tagEnvSet)
