@@ -988,9 +988,21 @@ func sweepUnobservedDescendants(rootPid, rootPgid, rootSid int, rootUID uint32, 
 	// the member that forked the orphan has usually exited by now. A
 	// double-forked, setsid'd orphan runs the same image as that member, so
 	// its comm is one of these; an app the user launched is not.
+	//
+	// A reporter whose facts could not be read counts too (#13298). The
+	// member that forked the orphan, and the intermediate child, often exit
+	// before the collector's one facts read reaches them, which leaves them
+	// out of `members` and out of the table. Unread is not proven foreign,
+	// so its comm stays a candidate: that admits some strangers' names too,
+	// and refusing over a stranger's orphan is the safe direction. A reporter
+	// whose facts WERE read and do not reach the tree still lends nothing.
+	// record() reads facts for every pid before its report is kept, so a
+	// reporter always has an entry; `unread` is that entry saying ok=false.
 	treeComms := map[string]bool{}
 	for pid, comm := range commOf {
-		if comm != "" && (pid == rootPid || members[pid] || inGroup[pid]) {
+		f, recorded := facts[pid]
+		unread := recorded && !f.ok
+		if comm != "" && (pid == rootPid || members[pid] || inGroup[pid] || unread) {
 			treeComms[comm] = true
 		}
 	}

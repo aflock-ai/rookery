@@ -73,6 +73,55 @@ func TestSweepFindsDescendantsThatNeverReported(t *testing.T) {
 	}
 }
 
+// #13298: the double-fork rule admits an orphan by the comm a tree member
+// reported under. The member that forked it (and the intermediate child)
+// usually exits within milliseconds, so the collector's one facts read can
+// find it gone (ok=false), and the exit-time table no longer lists it. Such a
+// reporter is not provably foreign, so its comm must still count, or the
+// orphan is never swept and the run signs. Every unreadable outcome of the
+// facts read (pollProcFacts answers ok=false whatever else it got), for the
+// forker, the intermediate, or both, must sweep the orphan; a READABLE
+// reporter whose chain is proven elsewhere must still not lend its comm.
+func TestSweepCountsTheCommOfAReporterWhoseFactsCouldNotBeRead(t *testing.T) {
+	t.Parallel()
+	const rootPid, rootPgid, rootSid, uid = 100, 100, 7, 501
+	const forker, middle, orphan = 200, 300, 800
+	root := procFacts{ppid: 50, pgid: rootPgid, startSec: 1000, ok: true}
+	unread := map[string]func(map[int]procFacts, int){
+		"gone":              func(f map[int]procFacts, pid int) { f[pid] = procFacts{} },
+		"partial, ok=false": func(f map[int]procFacts, pid int) { f[pid] = procFacts{ppid: rootPid, pgid: rootPgid, startSec: 1001} },
+		"zombie-reparented": func(f map[int]procFacts, pid int) { f[pid] = procFacts{ppid: launchdPid, startSec: 1001} },
+	}
+	table := []kinfoFacts{
+		{pid: rootPid, facts: root, uid: uid, comm: "sh"},
+		{pid: orphan, facts: procFacts{ppid: launchdPid, pgid: orphan, startSec: 1007, ok: true}, uid: uid, noTTY: true, comm: "perl"},
+	}
+	sids := map[int]int{rootPid: rootSid, orphan: orphan}
+	sid := func(pid int) (int, error) { return sids[pid], nil }
+	for _, gone := range [][]int{{forker}, {middle}, {forker, middle}} {
+		for how, mark := range unread {
+			facts := map[int]procFacts{rootPid: root}
+			commOf := map[int]string{rootPid: "sh"}
+			for _, pid := range gone {
+				mark(facts, pid)
+				commOf[pid] = "perl"
+			}
+			got := sweepUnobservedDescendants(rootPid, rootPgid, rootSid, uid, root, facts, commOf, table, sid)
+			if !got[orphan].ok {
+				t.Errorf("reporters %v %s: sweep = %v, want the double-forked orphan %d swept", gone, how, got, orphan)
+			}
+		}
+	}
+
+	// A readable reporter whose parent chain is proven elsewhere (a stranger
+	// that predates nothing of ours) keeps not lending its comm.
+	facts := map[int]procFacts{rootPid: root, 900: {ppid: 40, pgid: 900, startSec: 900, ok: true}}
+	commOf := map[int]string{rootPid: "sh", 900: "perl"}
+	if got := sweepUnobservedDescendants(rootPid, rootPgid, rootSid, uid, root, facts, commOf, table, sid); got[orphan].ok {
+		t.Fatalf("a proven stranger's comm admitted orphan %d: %v", orphan, got)
+	}
+}
+
 // An invocation whose argv[0] is an alias the sandbox wrapper cannot keep is
 // refused before any session starts; the ordinary shapes pass.
 func TestAliasedArgv0IsRefused(t *testing.T) {
