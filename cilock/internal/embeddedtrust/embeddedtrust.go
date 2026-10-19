@@ -1,8 +1,10 @@
 // Package embeddedtrust exposes policy-signing trust compiled into the cilock
-// binary at build time. It pins ONLY policy trust — the roots and signer
-// identity allowed to sign a policy — never attestation trust. Attestation
-// trust is always defined by the (now-trusted) policy itself; see
-// docs/design/cilock-baked-policy-trust.md.
+// binary at build time. It pins policy trust — the roots and signer identity
+// allowed to sign a policy — never attestation trust. Attestation trust is
+// always defined by the (now-trusted) policy itself; see
+// docs/design/cilock-baked-policy-trust.md. The same platform roots also
+// verify platform-issued Git signatures when Source is the platform being
+// verified against (docs/design/agent-commit-verification-without-a-human-session.md).
 //
 // The committed default (trust.json = `{}`) embeds nothing, so a stock cilock
 // behaves exactly as before and still requires --policy-ca-roots / --policy-*.
@@ -49,9 +51,11 @@ type Root struct {
 // per-step functionaries — so there is no parallel trust model to review.
 type Trust struct {
 	// Source is the platform URL whose Fulcio + TSA trust was baked in (e.g.
-	// https://platform.testifysec.com). Provenance only — it makes the embedded
+	// https://platform.testifysec.com). Provenance — it makes the embedded
 	// trust auditable via `cilock version` so a user can see WHICH platform a
-	// binary trusts (prod vs staging) rather than it being implicit. Optional.
+	// binary trusts (prod vs staging) rather than it being implicit — and the
+	// key that gates Git verification: the roots verify Git signatures only
+	// for the platform this names. An empty Source never matches.
 	Source         string               `json:"source,omitempty"`
 	Roots          []Root               `json:"roots"`
 	PolicySigners  []policy.Functionary `json:"policy_signers"`

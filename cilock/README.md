@@ -392,7 +392,11 @@ Enterprise and development installations can set `CILOCK_PLATFORM_URL` to the
 appliance origin. Git author and committer fields are unchanged; the X.509
 certificate records the authenticated platform principal. The same program
 verifies the CMS signature, pinned Fulcio chain, and mandatory platform TSA.
-The pin is recorded on first use: on the enrolled agent credential when there
+A release build carries its platform's Fulcio and TSA roots, and when that
+platform is the one being verified against it uses those roots and nothing
+else, whatever session or agent is present: no request, no pin, and a
+signature they refuse stays refused (`CILOCK_NO_EMBEDDED_TRUST=1` opts out).
+Otherwise the pin is recorded on first use: on the enrolled agent credential when there
 is one, so an agent verifies its own commits without `cilock login` (even after
 the credential expires), else on the human session. A pin on the human session
 binds the agent too. `CILOCK_PLATFORM_URL` picks the platform to verify

@@ -53,6 +53,9 @@ RFC 3161 timestamp from the platform TSA. Private installations use the same
 protocol against their configured TestifySec appliance.
 
 Verification (git verify-commit, git log --show-signature) trusts the platform
+roots this binary embeds when the platform is the one it was built for (a
+release build), with no session, no request and no fallback;
+CILOCK_NO_EMBEDDED_TRUST opts out. Otherwise it trusts the platform
 Fulcio and TSA roots pinned on first use. The pin is kept on this machine's
 enrolled agent credential when there is one, so an agent verifies without a
 human login, and on the human session otherwise. An expired agent credential

@@ -80,7 +80,7 @@ func RunGitVerifier(ctx context.Context, args []string, stdin io.Reader, stdout,
 	if err != nil {
 		return err
 	}
-	fulcioRoots, tsaCerts, err := loadPinnedGitVerificationTrust(platformURL)
+	fulcioRoots, tsaCerts, source, err := loadGitVerificationTrust(platformURL)
 	if err != nil {
 		return err
 	}
@@ -92,7 +92,7 @@ func RunGitVerifier(ctx context.Context, args []string, stdin io.Reader, stdout,
 		attestationtimestamp.VerifyWithCerts(tsaCerts),
 	).Verify(ctx, bytes.NewReader(token), bytes.NewReader(p7.Signers[0].EncryptedDigest))
 	if err != nil {
-		return fmt.Errorf("verify mandatory Git signature timestamp: %w", err)
+		return fmt.Errorf("verify mandatory Git signature timestamp%s: %w", source, err)
 	}
 	p7.Content = content
 	intermediates := x509.NewCertPool()
@@ -107,9 +107,77 @@ func RunGitVerifier(ctx context.Context, args []string, stdin io.Reader, stdout,
 		CurrentTime:   verifiedAt,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 	}); err != nil {
-		return fmt.Errorf("verify Git signature at trusted timestamp: %w", err)
+		return fmt.Errorf("verify Git signature at trusted timestamp%s: %w", source, err)
 	}
 	return emitGitVerificationStatus(inv.statusFD, stdout, stderr, cert)
+}
+
+// gitEmbeddedTrustLabel names path B in a refusal, so a signature the
+// embedded roots reject says which trust refused it.
+const gitEmbeddedTrustLabel = " against this binary's embedded platform trust"
+
+// loadGitVerificationTrust picks the trust Git verification uses
+// (docs/design/agent-commit-verification-without-a-human-session.md §2):
+// the embedded platform roots when they are this platform's (path B, final,
+// no store and no request), otherwise the pinned discovery trust (path A).
+// source is the refusal label for path B, "" for path A.
+func loadGitVerificationTrust(platformURL string) (*x509.CertPool, []*x509.Certificate, string, error) {
+	roots, tsaCerts, applies, err := embeddedGitVerificationTrust(platformURL)
+	if applies {
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("verify Git signature%s: %w", gitEmbeddedTrustLabel, err)
+		}
+		return roots, tsaCerts, gitEmbeddedTrustLabel, nil
+	}
+	roots, tsaCerts, err = loadPinnedGitVerificationTrust(platformURL)
+	return roots, tsaCerts, "", err
+}
+
+// embeddedGitVerificationTrust draws the B/A line in one place. B does not
+// apply only when CILOCK_NO_EMBEDDED_TRUST is set, when nothing is embedded,
+// or when the embedded Source is not this platform (an empty Source never
+// matches). In every other case B applies, including every error: a corrupt
+// embedded document, an unparseable root, no self-signed Fulcio root or no
+// TSA root refuses, and never falls to path A, since that fallback is a
+// downgrade an attacker could choose.
+func embeddedGitVerificationTrust(platformURL string) (*x509.CertPool, []*x509.Certificate, bool, error) {
+	if os.Getenv("CILOCK_NO_EMBEDDED_TRUST") != "" {
+		return nil, nil, false, nil
+	}
+	trust, err := loadEmbeddedTrust()
+	if err != nil {
+		return nil, nil, true, fmt.Errorf("load embedded trust: %w", err)
+	}
+	if trust == nil {
+		return nil, nil, false, nil
+	}
+	source := auth.NormalizeURL(trust.Source)
+	if source == "" || source != auth.NormalizeURL(platformURL) {
+		return nil, nil, false, nil
+	}
+	fulcioCerts, err := trust.FulcioRoots()
+	if err != nil {
+		return nil, nil, true, fmt.Errorf("parse embedded Fulcio roots: %w", err)
+	}
+	roots := x509.NewCertPool()
+	selfSigned := 0
+	for _, cert := range fulcioCerts {
+		if bytes.Equal(cert.RawSubject, cert.RawIssuer) { // the split splitPEMCertsBySelfSigned makes
+			roots.AddCert(cert)
+			selfSigned++
+		}
+	}
+	if selfSigned == 0 {
+		return nil, nil, true, errors.New("embedded Fulcio trust has no self-signed root")
+	}
+	tsaCerts, err := trust.TSARoots()
+	if err != nil {
+		return nil, nil, true, fmt.Errorf("parse embedded TSA roots: %w", err)
+	}
+	if len(tsaCerts) == 0 {
+		return nil, nil, true, errors.New("embedded trust has no TSA root")
+	}
+	return roots, tsaCerts, true, nil
 }
 
 func parseGitCMS(signature []byte) (*pkcs7.PKCS7, *x509.Certificate, error) {
