@@ -17,8 +17,11 @@ package cilockd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -84,6 +87,39 @@ func newMCPServer(cfg Config) (http.Handler, error) {
 	}
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv },
 		&mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true, JSONResponse: true}), nil
+}
+
+// ListToolsAsServed is the tools/list result the daemon's MCP server answers
+// for cfg, produced by that server rather than read from cfg.Tools, so the
+// daemon's own tools and their shadowing are exactly what a client is sent.
+// It opens no listener and reads no caller: the listing does not depend on
+// who asks, and admit refuses tools/list only while no verified caller can
+// be named, which is no part of what it lists.
+func ListToolsAsServed(cfg Config) (json.RawMessage, error) {
+	h, err := newMCPServer(cfg)
+	if err != nil {
+		return nil, err
+	}
+	r := httptest.NewRequest(http.MethodPost, mcpPath, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	r.Header.Set("MCP-Protocol-Version", "2025-06-18")
+	r = r.WithContext(context.WithValue(r.Context(), dispatchKey{}, dispatch{method: "tools/list"}))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var resp struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		return nil, fmt.Errorf("cilockd: tools/list: %d %w", w.Code, err)
+	}
+	if resp.Error != nil || len(resp.Result) == 0 {
+		return nil, errors.New("cilockd: tools/list answered no result: " + w.Body.String())
+	}
+	return resp.Result, nil
 }
 
 // sameDispatch refuses a request the server would dispatch as something

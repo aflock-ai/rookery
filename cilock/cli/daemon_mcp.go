@@ -15,6 +15,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/spf13/cobra"
@@ -62,6 +64,43 @@ func daemonMCPDispatcher() (*mcptools.Dispatcher, error) {
 		return nil, err
 	}
 	return mcptools.NewDispatcher(reg, daemonToolTree, daemonToolEnv).WithInstalledPlatform(daemonInstalledPlatform())
+}
+
+// daemonTools is the listener's command tools: the registry's listing, and
+// the dispatcher's outcome rendered as a tools/call result.
+type daemonTools struct {
+	reg *mcptools.Registry
+	d   *mcptools.Dispatcher
+}
+
+func (t daemonTools) ListTools() map[string]any { return t.reg.ListTools() }
+
+func (t daemonTools) Call(ctx context.Context, name string, args json.RawMessage) (map[string]any, bool) {
+	return t.d.Call(ctx, name, args).CallToolResult()
+}
+
+// daemonConfig is everything the listener serves with, built from its
+// arguments and the compiled-in tool table alone: no listener, store or
+// environment is read, so a test or an extractor gets the served surface.
+// The live class is LiveTool, so an unregistered uid reaches only the live
+// tools; the daemon's own status and identity shadow any command of the
+// same name (cilockd.newMCPServer).
+func daemonConfig(id *cilockd.Identity, platform, version string) (cilockd.Config, error) {
+	reg, err := daemonMCPRegistry()
+	if err != nil {
+		return cilockd.Config{}, err
+	}
+	d, err := mcptools.NewDispatcher(reg, daemonToolTree, daemonToolEnv).WithInstalledPlatform(platform)
+	if err != nil {
+		return cilockd.Config{}, err
+	}
+	live := map[string]bool{}
+	for _, n := range reg.LiveToolNames() {
+		live[n] = true
+	}
+	return cilockd.Config{Identity: id, Registry: cilockd.DirRegistry(cilockd.EntriesDir),
+		LiveTool: func(name string) bool { return live[name] }, Tools: daemonTools{reg: reg, d: d},
+		PlatformURL: platform, Version: version}, nil
 }
 
 // installedPlatformEnv names the platform the daemon was installed with. It

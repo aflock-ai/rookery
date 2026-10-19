@@ -219,3 +219,32 @@ func TestP07_RequestWithoutTheProtocolHeaderIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// ListToolsAsServed is what the server sends: the daemon's own status and
+// identity once each, with a command tool of the same name shadowed, and the
+// other command tools beside them.
+func TestListToolsAsServedIsTheServersListing(t *testing.T) {
+	raw, err := ListToolsAsServed(Config{Identity: stubIdentity(t, nil), Tools: fakeTools{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]int{}
+	for _, tool := range got.Tools {
+		names[tool.Name]++
+		if tool.Name == toolStatus && tool.Description == toolStatus {
+			t.Error("the command tool named status was listed in place of the daemon's own")
+		}
+	}
+	if len(got.Tools) != 4 || names["status"] != 1 || names["identity"] != 1 || names["version"] != 1 || names["gone"] != 1 {
+		t.Fatalf("listed %v", names)
+	}
+}
