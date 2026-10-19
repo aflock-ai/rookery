@@ -54,6 +54,8 @@ type Launch struct {
 	Denied    []nodeevidence.DeniedPath
 	// SameUIDOutsideUnit is coverage.same_uid_outside_unit; uid_exclusive is
 	// true exactly when it is none-at-launch, so the two cannot disagree.
+	// none-at-launch means no other process with this uid at launch time
+	// (two stable scans), not exclusivity for the whole session.
 	SameUIDOutsideUnit string
 	// Mounts is the agent's mount table as read back after exec (v3). Nil
 	// means nothing was read: the receipt then says so (unavailableMounts),
