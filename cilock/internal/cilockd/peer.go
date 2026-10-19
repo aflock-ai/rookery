@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 )
 
@@ -124,24 +125,40 @@ func checkDiag(local, remote netip.AddrPort, d diagRow) error {
 	return nil
 }
 
-// onlyProcRow returns the one ESTABLISHED procfs row for the peer's end of
-// our tuple. None is a lookup error and two are ambiguous.
+// onlyProcRow returns the one procfs row that can be the peer's end of our
+// tuple, refusing unless it is ESTABLISHED. None is a lookup error; two
+// distinct rows that own a socket are ambiguous.
+//
+// /proc/net/tcp is not a snapshot. Read in pieces while sockets churn, it
+// repeats rows: on a loaded host about 170 tuples a read came back more than
+// once (16,955 over 102 reads), and a reused port leaves TIME_WAIT and
+// FIN_WAIT rows beside the live one. A row identical in every field to one
+// already seen is that row again, and a row with no inode owns no socket, so
+// neither can be a second peer; counting them refused real callers and failed
+// the self-test. Every row still matches the tuple exactly, and the row kept
+// must then agree with inet_diag on uid and inode (resolvePeer).
 func onlyProcRow(local, remote netip.AddrPort, rows []procRow) (procRow, error) {
-	var match []procRow
+	var match, owned []procRow
 	for _, r := range rows {
-		if unmap(r.local) == remote && unmap(r.remote) == local {
-			match = append(match, r)
+		if unmap(r.local) != remote || unmap(r.remote) != local || slices.Contains(match, r) {
+			continue
+		}
+		match = append(match, r)
+		if r.inode != 0 {
+			owned = append(owned, r)
 		}
 	}
 	switch {
 	case len(match) == 0:
 		return procRow{}, peerErr(reasonLookupError, "no /proc/net/tcp{,6} row for %s->%s", remote, local)
-	case len(match) > 1:
-		return procRow{}, peerErr(reasonPeerAmbiguous, "%d procfs rows for %s->%s", len(match), remote, local)
-	case match[0].state != tcpEstablished:
-		return procRow{}, peerErr(reasonPeerNotEstablished, "procfs state %d", match[0].state)
+	case len(owned) > 1:
+		return procRow{}, peerErr(reasonPeerAmbiguous, "%d procfs rows own a socket for %s->%s", len(owned), remote, local)
+	case len(owned) == 0:
+		return procRow{}, peerErr(reasonPeerNotEstablished, "no procfs row for %s->%s owns a socket (state %d)", remote, local, match[0].state)
+	case owned[0].state != tcpEstablished:
+		return procRow{}, peerErr(reasonPeerNotEstablished, "procfs state %d", owned[0].state)
 	}
-	return match[0], nil
+	return owned[0], nil
 }
 
 // parseProcNetTCP reads /proc/net/tcp or /proc/net/tcp6 (proc_net(5)). A

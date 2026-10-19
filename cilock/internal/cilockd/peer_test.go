@@ -50,6 +50,9 @@ var (
 	lo4in6    = procHex(netip.AddrFrom16(ourLocal.Addr().As16()))   // ::ffff:127.0.0.1
 	peerRow   = "   1: " + lo4 + ":C350 " + lo4 + ":1E25" + rowTail // 50000 -> 7717
 	mappedRow = "   0: " + lo4in6 + ":C350 " + lo4in6 + ":1E25" + rowTail
+	// timeWaitRow is the same tuple left by an earlier connection: TIME_WAIT,
+	// uid 0, no inode, as the kernel prints a timewait socket.
+	timeWaitRow = strings.Replace(strings.Replace(strings.Replace(peerRow, " 01 ", " 06 ", 1), " 1000 ", " 0 ", 1), " 4242 ", " 0 ", 1)
 )
 
 // procHex prints an address as /proc/net/tcp{,6} does: 32-bit words in host
@@ -142,7 +145,14 @@ func TestCD26_ResolvePeerRefusesFromTheAttackersSide(t *testing.T) {
 		{name: "no cookie", diag: func(d *diagRow) { d.cookie = 0 }, reason: reasonLookupError},
 		{name: "INET_DIAG_NOCOOKIE", diag: func(d *diagRow) { d.cookie = noCookie }, reason: reasonLookupError},
 		{name: "procfs has no row", rows: tcpHeader, reason: reasonLookupError},
-		{name: "two rows for one tuple", rows: tcpHeader + peerRow + peerRow, reason: reasonPeerAmbiguous},
+		// procfs repeats a row it is read across while sockets churn; the
+		// same row twice is one socket.
+		{name: "the same row twice", rows: tcpHeader + peerRow + peerRow, reason: ""},
+		{name: "two rows owning different sockets", rows: tcpHeader + peerRow + strings.Replace(peerRow, " 4242 ", " 4243 ", 1), reason: reasonPeerAmbiguous},
+		{name: "two rows, one in another state", rows: tcpHeader + peerRow + strings.Replace(peerRow, " 01 ", " 08 ", 1), reason: reasonPeerAmbiguous},
+		{name: "a TIME_WAIT row of a reused port beside the live one", rows: tcpHeader + peerRow + timeWaitRow, reason: ""},
+		{name: "a TIME_WAIT row of a reused port, twice, alone", rows: tcpHeader + timeWaitRow + timeWaitRow, reason: reasonPeerNotEstablished},
+		{name: "an ownerless ESTABLISHED row alone", rows: tcpHeader + strings.Replace(peerRow, " 4242 ", " 0 ", 1), reason: reasonPeerNotEstablished},
 		{name: "rows in tcp and tcp6 for one tuple", rows: tcpHeader + peerRow + mappedRow, reason: reasonPeerAmbiguous},
 		{name: "procfs uid differs", rows: tcpHeader + strings.Replace(peerRow, " 1000 ", " 1001 ", 1), reason: reasonSourcesDisagree},
 		{name: "procfs inode differs", rows: tcpHeader + strings.Replace(peerRow, " 4242 ", " 4243 ", 1), reason: reasonSourcesDisagree},
