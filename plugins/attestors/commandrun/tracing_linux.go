@@ -625,7 +625,12 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 			"the command was started from another thread", self, tracer)
 	}
 
-	if err := unix.PtraceSetOptions(p.parentPid, unix.PTRACE_O_TRACESYSGOOD|unix.PTRACE_O_TRACEEXEC|unix.PTRACE_O_TRACEEXIT|unix.PTRACE_O_TRACEVFORK|unix.PTRACE_O_TRACEFORK|unix.PTRACE_O_TRACECLONE); err != nil {
+	// EXITKILL: if cilock dies mid-trace (SIGKILL, OOM), killTracees and
+	// killSurvivors never run, and without it the kernel detaches every
+	// tracee and the build runs on untraced and unrecorded. With it the
+	// kernel SIGKILLs them. Auto-attached tracees inherit it through
+	// TRACEFORK/TRACEVFORK/TRACECLONE (#13208).
+	if err := unix.PtraceSetOptions(p.parentPid, unix.PTRACE_O_TRACESYSGOOD|unix.PTRACE_O_TRACEEXEC|unix.PTRACE_O_TRACEEXIT|unix.PTRACE_O_TRACEVFORK|unix.PTRACE_O_TRACEFORK|unix.PTRACE_O_TRACECLONE|unix.PTRACE_O_EXITKILL); err != nil {
 		return err
 	}
 
