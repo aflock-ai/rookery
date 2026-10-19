@@ -23,9 +23,9 @@ import (
 const userinfoCanary = "CANARY0SECRET"
 
 // TestBaseAncestryRemotesNeverCarryUserinfoSecrets is the base-ancestry half of
-// the gitremote sweep. This attestor keeps its own copy of the remote grammar,
-// so the same spellings are held against it: each is stripped or omitted, and
-// nothing recorded holds the secret or a token prefix.
+// the gitremote sweep, held against this attestor's own entry point so a
+// future wrapper around gitremote cannot reopen it: each spelling is stripped
+// or omitted, and nothing recorded holds the secret or a token prefix.
 func TestBaseAncestryRemotesNeverCarryUserinfoSecrets(t *testing.T) {
 	inputs := make([]string, 0, 42)
 	inputs = append(inputs,

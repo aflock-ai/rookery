@@ -235,7 +235,9 @@ func classifyRemote(raw string) (remoteForm, string, string) {
 // acceptable rather than a third silent failure is RemotesRefused: the refusal
 // is recorded, so the evidence is honest about its own gap.
 func recordRemoteGrammar(rawWithQuery string) (remoteVerdict, string, string) {
-	if rawWithQuery == "" {
+	// A blank remote names no repository. Whitespace alone used to fall to the
+	// local branch and be recorded as a path (#9211, base-ancestry parity).
+	if strings.TrimSpace(rawWithQuery) == "" {
 		return refuseRemote(refusalAmbiguousAuthority)
 	}
 
@@ -490,6 +492,13 @@ func recordURLRemote(scheme, rest string) (remoteVerdict, string, string) {
 		// clears to an empty authority, and "https:///acme/api" never had one.
 		return refuseRemote(refusalAmbiguousAuthority)
 	}
+	if authority != "" && !hostIsRecordable(authority) {
+		// The scp branch already refuses a host holding a space or control
+		// byte; the URL branch did not, so "https://github.com --upload-pack=X/r"
+		// was recorded verbatim. base-ancestry's forked grammar refused it, and
+		// moving that attestor onto this one (#9211) must not loosen it.
+		return refuseRemote(refusalAmbiguousAuthority)
+	}
 	if !authorityAlphabetIsSafe(authority) {
 		// A PERCENT IN WHAT IS LEFT AFTER USERINFO REMOVAL. See
 		// authorityAlphabetIsSafe: the character is refused, nothing is
@@ -692,6 +701,15 @@ func recordSCPRemote(raw string) (remoteVerdict, string, string) {
 		return refuseRemote(refusalAmbiguousAuthority)
 	}
 	if !pathIsCredentialFree(path) {
+		return refuseRemote(refusalAmbiguousAuthority)
+	}
+	// WHITESPACE IN AN SCP PATH IS WHERE A COMMAND LINE LIVES.
+	// `github.com:path --upload-pack=SECRET` has one colon, a host-shaped
+	// authority and no at-sign, so every rule above passes it. base-ancestry's
+	// forked grammar refused it, and moving that attestor onto this one (#9211)
+	// must not loosen a refusal it shipped. Local paths keep their spaces
+	// ("/srv/git/My Repos/x.git"): a path is not an ssh argument.
+	if !noWhitespaceOrControl(path) {
 		return refuseRemote(refusalAmbiguousAuthority)
 	}
 	// Nothing in a credential-free scp remote is redactable, so it is recorded
@@ -960,11 +978,14 @@ func schemeRelativeAuthority(path string) (string, bool) {
 // control character that no host may contain. A single label ("myserver") and a
 // bracketed literal ("[2001:db8::1]") both pass, because both are hosts.
 func hostIsRecordable(host string) bool {
-	if host == "" {
-		return false
-	}
-	for i := range len(host) {
-		if host[i] <= ' ' || host[i] == 0x7f {
+	return host != "" && noWhitespaceOrControl(host)
+}
+
+// noWhitespaceOrControl reports whether v holds no space, ASCII control byte
+// or DEL.
+func noWhitespaceOrControl(v string) bool {
+	for i := range len(v) {
+		if v[i] <= ' ' || v[i] == 0x7f {
 			return false
 		}
 	}

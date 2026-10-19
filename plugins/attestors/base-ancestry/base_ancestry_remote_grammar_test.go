@@ -47,10 +47,10 @@ import (
 // them.
 //
 // It is a PORT of subtrees/rookery/plugins/attestors/git/git_remote_grammar_sweep_test.go
-// (PR #9177), deliberately, because the two attestors record the same evidence
-// and a divergence between them is a bug in one of them. The three rules that
-// differ are called out where they are exercised: the remote-HELPER form, the
-// whitespace refusal on an scp path, and the host allowlist.
+// (PR #9177). base-ancestry now records through attestation/gitremote (#9211),
+// so this sweep holds the shared grammar at this attestor's entry point. The
+// remote-HELPER form, the whitespace refusal on an scp path and the host
+// allowlist were once this fork's divergences; they are asserted below.
 
 // sweepSecret is the value planted in every hostile spelling below. The
 // assertions look for THIS, not for a shape, because a redactor that merely
@@ -355,13 +355,10 @@ func TestAUrlAuthoritySplitsAtItsLastAtSign(t *testing.T) {
 // reshaped, not normalized: an scp remote is not a URL and there is nothing in
 // it to redact.
 //
-// THE AT-SIGN PATHS STAY IN THE TABLE AND MOVED SIDES. They are swept here
-// rather than deleted, because deleting them would shrink the space this
-// control ranges over and a sweep whose domain shrinks with the rule it checks
-// cannot fail. `git@example.com:repo@release.git` is #9181's third measured
-// failure; it is now an accepted over-refusal, on the same terms
-// `https://github.com/acme/repo@release.git` already is in the URL branch, and
-// the assertion below records that rather than hiding it.
+// THE AT-SIGN PATHS STAY IN THE TABLE. `git@example.com:repo@release.git` is
+// #9181's third measured failure. This attestor's forked grammar refused it as
+// an accepted over-refusal; the shared gitremote grammar (#9211) records it as
+// typed, which is what the git attestor's review asked for.
 func TestEveryCredentialFreeSCPRemoteKeepsItsHostAndPath(t *testing.T) {
 	// Non-empty logins only. The login-less case is split out below because a
 	// login-less authority followed by an at-sign is genuinely ambiguous.
@@ -382,10 +379,21 @@ func TestEveryCredentialFreeSCPRemoteKeepsItsHostAndPath(t *testing.T) {
 
 				out, ok := sanitizeRemoteURL(raw)
 				if strings.ContainsRune(path, '@') {
-					refused++
-					require.False(t, ok,
-						"an at-sign past the scp authority must not be recorded: %q -> %q", raw, out)
-					require.Empty(t, out)
+					// gitremote reads an at-sign past the scp authority as a
+					// filename byte (#9177 round 1 named
+					// `git@example.com:repo@release.git` as must-survive), so
+					// it is either recorded as typed or refused, never
+					// reshaped. A plain `git@` login must keep it.
+					if !ok {
+						refused++
+						require.Empty(t, out)
+						require.NotEqual(t, "git@", login,
+							"a credential-free scp remote with an at-sign in its path was dropped: %q", raw)
+						continue
+					}
+					kept++
+					require.Equal(t, raw, out,
+						"an at-sign past the scp authority must be recorded as typed: %q", raw)
 					continue
 				}
 				kept++
@@ -397,9 +405,8 @@ func TestEveryCredentialFreeSCPRemoteKeepsItsHostAndPath(t *testing.T) {
 		}
 	}
 
-	t.Logf("swept %d spellings: %d kept, %d refused for an at-sign past the authority", kept+refused, kept, refused)
+	t.Logf("swept %d spellings: %d kept, %d refused", kept+refused, kept, refused)
 	require.Greater(t, kept, 100, "the control must enumerate its space")
-	require.Greater(t, refused, 0, "the over-refusal half must not have emptied itself")
 }
 
 // TestEveryLoginLessSCPRemoteWithNoAtSignSurvives covers the other half of the
@@ -477,28 +484,30 @@ func TestEveryCredentialFreeSchemedURLKeepsItsHostAndPath(t *testing.T) {
 	require.Greater(t, checked, 300, "the control must enumerate its space")
 }
 
-// TestEveryRemoteFormDropsAQueryAndFragment is the other half of the credential
-// surface, swept across EVERY form rather than only the scheme'd one.
+// TestNoRemoteFormCarriesAQueryOrFragmentToken is the other half of the
+// credential surface, swept across EVERY form rather than only the scheme'd one.
 //
 // "?access_token=…" is a credential in the part of the string userinfo
-// redaction never looks at, and the form split makes that a trap: the scp and
-// local branches hand their input back UNMODIFIED, so a token parked after a
-// '?' rides along on both unless the cut happens at the single entry point,
-// before the split. The sibling port measured a per-branch cut leaking 20 of 36
-// planted inputs — every scp and local case — and `/srv/git/repo.git?token=…`
-// is also a REGRESSION in that arrangement, because url.Parse used to clear
-// RawQuery on the old fast path.
-func TestEveryRemoteFormDropsAQueryAndFragment(t *testing.T) {
-	bases := []struct{ remote, want string }{
-		{"https://github.com/acme/api.git", "https://github.com/acme/api.git"},
-		{"http://github.com/acme/api.git", "http://github.com/acme/api.git"},
-		{"ssh://git@github.com/acme/api.git", "ssh://github.com/acme/api.git"},
-		{"file:///srv/git/repo.git", "file:///srv/git/repo.git"},
-		{"git@github.com:acme/api.git", "git@github.com:acme/api.git"},
-		{"github.com:acme/api.git", "github.com:acme/api.git"},
-		{"git@[2001:db8::1]:acme/api.git", "git@[2001:db8::1]:acme/api.git"},
-		{"/srv/git/repo.git", "/srv/git/repo.git"},
-		{"../mirror", "../mirror"},
+// redaction never looks at. The shared gitremote grammar (#9211) cuts it only
+// where git hands the remote to a transport that parses a query (http, https);
+// everywhere else '?' and '#' are path bytes, so cutting would rename the
+// repository and keeping them would publish the token, and the remote is
+// refused. This fork used to cut every form, which signed
+// `git@example.com:repo#release.git` as a different repository.
+func TestNoRemoteFormCarriesAQueryOrFragmentToken(t *testing.T) {
+	bases := []struct {
+		remote, want string
+		cut          bool // the scheme has a query grammar: cut, never refuse
+	}{
+		{"https://github.com/acme/api.git", "https://github.com/acme/api.git", true},
+		{"http://github.com/acme/api.git", "http://github.com/acme/api.git", true},
+		{"ssh://git@github.com/acme/api.git", "", false},
+		{"file:///srv/git/repo.git", "", false},
+		{"git@github.com:acme/api.git", "", false},
+		{"github.com:acme/api.git", "", false},
+		{"git@[2001:db8::1]:acme/api.git", "", false},
+		{"/srv/git/repo.git", "", false},
+		{"../mirror", "", false},
 	}
 	suffixes := []string{
 		"?access_token=" + sweepSecret,
@@ -514,10 +523,15 @@ func TestEveryRemoteFormDropsAQueryAndFragment(t *testing.T) {
 			checked++
 
 			out, ok := sanitizeRemoteURL(raw)
-			require.True(t, ok,
-				"dropping a query must not cost the whole remote: %q", raw)
 			require.NotContains(t, out, sweepSecret,
 				"a token in the query or fragment reached the attestation: %q -> %q", raw, out)
+			if !base.cut {
+				require.False(t, ok,
+					"a '?' or '#' in a path is not redactable and must be refused: %q -> %q", raw, out)
+				continue
+			}
+			require.True(t, ok,
+				"dropping a query must not cost the whole remote: %q", raw)
 			require.Equal(t, base.want, out,
 				"the repository identity must survive the query being dropped: %q", raw)
 		}
@@ -538,7 +552,7 @@ func TestARemoteThatIsOnlyAQueryIsRefused(t *testing.T) {
 	}
 }
 
-// TestEveryRemoteHelperInvocationIsRefused is a DIVERGENCE from the sibling git
+// TestEveryRemoteHelperInvocationIsRefused was a DIVERGENCE from the sibling git
 // attestor, and it is here because THIS package has already shipped the leak it
 // closes.
 //
@@ -580,12 +594,12 @@ func TestEveryRemoteHelperInvocationIsRefused(t *testing.T) {
 	require.Greater(t, checked, 20, "the sweep must enumerate its space")
 }
 
-// TestEveryScpRemoteWithWhitespaceIsRefused is the second DIVERGENCE from the
+// TestEveryScpRemoteWithWhitespaceIsRefused was the second DIVERGENCE from the
 // sibling attestor, and the reason it survives the port is that removing it
 // would LOOSEN a credential refusal this package currently ships.
 //
 // `github.com:path --upload-pack=SECRET` has one colon, a host-shaped
-// authority and no at-sign, so every other check in sanitizeSCPRemote passes
+// authority and no at-sign, so every other check in the scp branch passes
 // it. Whitespace in a remote is where a helper COMMAND LINE lives, and a
 // command line is the shape this package leaked through once already. Nothing
 // available here can show dropping the rule to be safe, so it stays.
@@ -594,3 +608,6 @@ func TestEveryRemoteHelperInvocationIsRefused(t *testing.T) {
 // TestALocalPathKeepsWhatCannotHideAnAuthority, where "/srv/git/My Repos/x.git"
 // is kept as typed. That is a strict improvement on url.Parse, which used to
 // percent-encode it into a spelling git never wrote.
+//
+// The rule now lives in the shared grammar (#9211) and is swept there:
+// attestation/gitremote TestEveryScpPathHoldingWhitespaceOrControlIsRefused.

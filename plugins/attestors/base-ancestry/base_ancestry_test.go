@@ -535,24 +535,26 @@ func TestSanitizeRemoteURL(t *testing.T) {
 		// its place inside signed evidence. See
 		// TestAnAmbiguousLoginLessRemoteIsRefused.
 		{"an ambiguous login-less scp-like remote is refused", "user:tok@github.com:org/repo.git", "", false},
-		{"scp-like query is dropped too", "git@github.com:org/repo.git?tok=x", "git@github.com:org/repo.git", true},
+		// CHANGED by #9211: '?' is a path byte in an scp remote, so the shared
+		// gitremote grammar refuses it rather than cutting it into another
+		// repository's name.
+		{"scp-like query is refused", "git@github.com:org/repo.git?tok=x", "", false},
 		// #9181's three measured failures, at the function boundary. The first
 		// was returned UNCHANGED with the token intact; the other two were valid
 		// remotes DROPPED from signed evidence.
 		{"a scheme with one slash instead of two is refused", "https:/alice:ghs_TOKEN@github.com/acme/api.git", "", false},
 		{"a bracketed IPv6 scp host survives", "git@[2001:db8::1]:acme/api.git", "git@[2001:db8::1]:acme/api.git", true},
-		// #9181's third failure is now an ACCEPTED OVER-REFUSAL rather than a
-		// preserved remote. An at-sign past the authority makes the string
-		// readable a second way, and no rule can keep this spelling while
-		// refusing `git@example.com:ghs_TOKEN@release.git` — the two differ
-		// only in how their identifier spans are spelled. The URL branch of
-		// this same function already pays that cost for
-		// `https://github.com/acme/repo@release.git`.
-		{"an at-sign in the repository name is refused", "git@example.com:repo@release.git", "", false},
-		// The query cut runs at the single entry point, so it reaches the two
-		// branches that hand their input back unmodified.
-		{"a local path keeps its query dropped", "/srv/git/repo.git?token=x", "/srv/git/repo.git", true},
-		{"an scp-like remote keeps its fragment dropped", "git@github.com:org/repo.git#tok", "git@github.com:org/repo.git", true},
+		// #9181's third failure. This fork refused it as an accepted
+		// over-refusal; the shared gitremote grammar (#9211) records it as
+		// typed, as the git attestor's review asked (#9177 round 1), and the
+		// token backstop still refuses `git@example.com:ghs_TOKEN@release.git`.
+		{"an at-sign in the repository name is kept", "git@example.com:repo@release.git", "git@example.com:repo@release.git", true},
+		{"a token-shaped at-sign path is refused", "git@example.com:ghs_TOKEN@release.git", "", false},
+		// CHANGED by #9211. '?' and '#' are path bytes outside a transport
+		// with a query grammar: cutting renames the repository and keeping
+		// them publishes the token, so the remote is refused.
+		{"a local path with a query is refused", "/srv/git/repo.git?token=x", "", false},
+		{"an scp-like remote with a fragment is refused", "git@github.com:org/repo.git#tok", "", false},
 		{"local absolute path", "/srv/git/repo.git", "/srv/git/repo.git", true},
 		{"local relative path", "../relative/repo.git", "../relative/repo.git", true},
 		{"file url", "file:///srv/git/repo.git", "file:///srv/git/repo.git", true},
@@ -576,14 +578,18 @@ func TestSanitizeRemoteURL(t *testing.T) {
 		// Whitespace in the PATH: the host is valid and there is one colon, so
 		// only the whitespace rule refuses it.
 		{"whitespace anywhere disqualifies", "github.com:path --upload-pack=SECRET", "", false},
-		// A URL-unsafe host: no whitespace and one colon, so only the host-shape
-		// rule refuses it.
-		{"a host with url-unsafe characters is refused", "we<ird>host:path", "", false},
+		// CHANGED by #9211. This fork refused a host outside an alphanumeric
+		// allowlist. The shared grammar asks only whether a host is
+		// structurally impossible (empty, whitespace, control), never how it is
+		// spelled: an allowlist cannot tell a secret from a host name either
+		// ("s3cr3t:path" passed it), and the credential rules (userinfo,
+		// at-sign disagreement, token backstop) do not depend on it.
+		{"a host is not spelling-checked", "we<ird>host:path", "we<ird>host:path", true},
 		{"an empty host is refused", ":path", "", false},
-		// Both spellings reach the scp branch now that url.Parse is gone, and
-		// both name a host with no repository.
-		{"an empty scp path is refused", "git@github.com:", "", false},
-		{"an empty login-less scp path is refused", "github.com:", "", false},
+		// CHANGED by #9211. An empty scp path carries no credential, so the
+		// shared grammar records it as typed, as the git attestor always has.
+		{"an empty scp path is kept", "git@github.com:", "git@github.com:", true},
+		{"an empty login-less scp path is kept", "github.com:", "github.com:", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
