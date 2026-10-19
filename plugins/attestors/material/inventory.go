@@ -83,6 +83,9 @@ func (a *Attestor) HydrateInventory(body []byte) error {
 		prehash := sha256.Sum256(raw)
 		leaves = append(leaves, MaterialLeaf{Path: e.Path, FileDigest: e.FileDigest, LeafHash: hex.EncodeToString(prehash[:])})
 	}
+	if err := attestation.ValidateMaterialConflictLeaves(a.conflicts, leafPaths(leaves)); err != nil {
+		return err
+	}
 	a.setLeaves(leaves)
 	a.inventoryBytes = bytes.Clone(body)
 	return nil

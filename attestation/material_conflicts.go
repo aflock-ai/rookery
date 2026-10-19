@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"encoding/json"
 	"fmt"
+	"iter"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
@@ -71,6 +72,27 @@ func ValidateMaterialConflicts(cs []MaterialConflict) error {
 			if i > 0 && c.FileDigests[i-1] >= d {
 				return fmt.Errorf("material conflicts: %q digests are not strictly sorted", c.Path)
 			}
+		}
+	}
+	return nil
+}
+
+// ValidateMaterialConflictLeaves refuses a conflict path that is also a leaf
+// path of the same predicate: the leaf asserts one content for a path the
+// predicate says was read with several (design section 8.2). It runs wherever
+// the leaves become known: at decode for inline leaves, at hydration for an
+// inventory or manifest.
+func ValidateMaterialConflictLeaves(cs []MaterialConflict, leafPaths iter.Seq[string]) error {
+	if len(cs) == 0 {
+		return nil
+	}
+	conflicted := make(map[string]struct{}, len(cs))
+	for _, c := range cs {
+		conflicted[c.Path] = struct{}{}
+	}
+	for p := range leafPaths {
+		if _, ok := conflicted[p]; ok {
+			return fmt.Errorf("material conflicts: %q is both a conflict and a leaf", p)
 		}
 	}
 	return nil

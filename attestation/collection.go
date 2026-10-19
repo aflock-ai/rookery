@@ -211,6 +211,15 @@ func (r *rawInventoryAttestation) HydrateInventory(body []byte) error {
 	if err != nil {
 		return err
 	}
+	if err := ValidateMaterialConflictLeaves(r.conflicts, func(yield func(string) bool) {
+		for _, e := range entries {
+			if !yield(e.Path) {
+				return
+			}
+		}
+	}); err != nil {
+		return err
+	}
 	r.entries = entries
 	return nil
 }

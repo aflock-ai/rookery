@@ -666,6 +666,11 @@ func (a *Attestor) UnmarshalJSON(data []byte) error {
 	if err := attestation.ValidateMaterialConflicts(aux.Conflicts); err != nil {
 		return err
 	}
+	if aux.Leaves != nil {
+		if err := attestation.ValidateMaterialConflictLeaves(aux.Conflicts, leafPaths(*aux.Leaves)); err != nil {
+			return err
+		}
+	}
 	// Reset EVERYTHING before installing the new predicate. An Attestor may be
 	// decoded into more than once, and every field below — the commitment
 	// scalars, the manifest fields, the leaves and the DERIVED materials map —

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -469,6 +470,9 @@ func (a *Attestor) HydrateFromManifest(predicate []byte) error {
 			LeafHash:   hex.EncodeToString(leafBytes),
 		})
 	}
+	if err := attestation.ValidateMaterialConflictLeaves(a.conflicts, leafPaths(leaves)); err != nil {
+		return fmt.Errorf("%w: %v", ErrMaterialManifestMismatch, err)
+	}
 	a.setLeaves(leaves)
 	return nil
 }
@@ -563,6 +567,17 @@ func (a *Attestor) ManifestState() ManifestState {
 
 // setLeaves installs a leaf list and the derived materials map together, so the
 // two can never disagree. Used by UnmarshalJSON and by manifest hydration.
+// leafPaths yields each leaf's path, for the conflict-versus-leaf check.
+func leafPaths(leaves []MaterialLeaf) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, lf := range leaves {
+			if !yield(lf.Path) {
+				return
+			}
+		}
+	}
+}
+
 func (a *Attestor) setLeaves(leaves []MaterialLeaf) {
 	if leaves == nil {
 		leaves = []MaterialLeaf{}

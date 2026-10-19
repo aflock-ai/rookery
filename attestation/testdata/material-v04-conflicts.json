@@ -1,0 +1,37 @@
+{
+  "_comment": "One table for every material/v0.4 reader: the ingest parser (material_v04_test.go), the web viewer (MerkleAttestor.test.tsx) and rookery's verifier decode, which runs a byte-identical copy at subtrees/rookery/attestation/testdata/ (TestMaterialV04ConflictTableMatchesRookery holds the two equal). Each case's conflicts are set on body. Every reader must refuse every refused case and accept every accepted one; a case only one reader refuses means one shows or admits a list another rejects (#13477, #14162).",
+  "body": {
+    "merkleRoot": "f28365369929a3970b0565206e7bb659f7a3551ac40090d8a5b360a5c3562282",
+    "treeSize": 2,
+    "hashAlgorithm": "sha256",
+    "construction": "RFC6962",
+    "leaves": [
+      {"path": "go.mod", "fileDigest": "33ef32bf6c23acb95f5902d7097b7a1d5128ca061167ec0716715b0b9eeaa5f6", "leafHash": "408850a1123aa593bffa3aa993c8f39c602171caaab59197be2ce4b962f4bd6f"},
+      {"path": "main.go", "fileDigest": "2873f79a86c0d8b3335cd7731b0ecf7dd4301eb19a82ef7a1cba7589b5252261", "leafHash": "cc56634f4d5f08bf3bae610f42fcfb153dfbaf9b6ef49b6a5debc66c73a90f2f"}
+    ]
+  },
+  "accepted": [
+    {"name": "two contents", "conflicts": [{"path": "pom.xml", "fileDigests": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"], "source": "trace-readtap"}]},
+    {"name": "three contents, two paths", "conflicts": [
+      {"path": "pom.xml", "fileDigests": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"]},
+      {"path": "config.h", "fileDigests": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}
+    ]}
+  ],
+  "refused": [
+    {"name": "not a list", "conflicts": {"path": "pom.xml"}},
+    {"name": "non-object entry", "conflicts": ["pom.xml"]},
+    {"name": "empty path", "conflicts": [{"path": "", "fileDigests": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}]},
+    {"name": "no digests", "conflicts": [{"path": "pom.xml", "fileDigests": []}]},
+    {"name": "one digest", "conflicts": [{"path": "pom.xml", "fileDigests": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}]},
+    {"name": "repeated digest", "conflicts": [{"path": "pom.xml", "fileDigests": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}]},
+    {"name": "unsorted digests", "conflicts": [{"path": "pom.xml", "fileDigests": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}]},
+    {"name": "uppercase digest", "conflicts": [{"path": "pom.xml", "fileDigests": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}]},
+    {"name": "short digest", "conflicts": [{"path": "pom.xml", "fileDigests": ["abcd", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}]},
+    {"name": "non-hex digest", "conflicts": [{"path": "pom.xml", "fileDigests": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"]}]},
+    {"name": "duplicate path", "conflicts": [
+      {"path": "pom.xml", "fileDigests": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]},
+      {"path": "pom.xml", "fileDigests": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}
+    ]},
+    {"name": "path is also a leaf", "conflicts": [{"path": "go.mod", "fileDigests": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}]}
+  ]
+}
