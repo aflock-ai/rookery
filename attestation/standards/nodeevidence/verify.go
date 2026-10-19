@@ -125,8 +125,5 @@ type Result struct {
 	EKTrust  string    `json:"ek_trust,omitempty"`
 }
 
-// Verify decides boundaryByObserver. Lane F1 implements B1 to B9; until then
-// it credits nothing, so a caller wired early can only under-report.
-func Verify(_ Inputs, _ Policy) Result {
-	return Result{Failed: []Failure{{Check: CheckReceiptSignature, Reason: "the boundary verifier is not built yet"}}}
-}
+// Verify decides boundaryByObserver: B1 to B9, each failure named.
+func Verify(in Inputs, p Policy) Result { return verify(in, p) }

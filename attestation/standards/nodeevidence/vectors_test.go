@@ -303,12 +303,41 @@ func TestVectorsAreWellFormed(t *testing.T) {
 	}
 }
 
-// TestVerifyStubCreditsNothing: until F1 lands, a caller wired to Verify can
-// only under-report.
-func TestVerifyStubCreditsNothing(t *testing.T) {
-	_, ins, pols, _ := loadVectors(t)
-	if r := Verify(ins[0], pols[0]); r.Credited || len(r.Failed) == 0 {
-		t.Fatalf("stub credited the valid vector: %+v", r)
+// pendingB4m names the credited vectors F1 refuses only because it does not
+// read the agent's mount table back yet. Each must fail with exactly that one
+// reason; B4m credits them and empties this list.
+var pendingB4m = []string{"valid", "b4m-mounts-ancestor-bind-masked", "b4m-mounts-nsfs-root"}
+
+// TestVerifyReplaysVectors: vectors.json is the final contract. Every vector
+// gets its verdict, except pendingB4m, refused with the B4m reason alone.
+func TestVerifyReplaysVectors(t *testing.T) {
+	cases, ins, pols, _ := loadVectors(t)
+	for _, n := range pendingB4m {
+		if i := slices.IndexFunc(cases, func(c Vector) bool { return c.Name == n }); i < 0 || !cases[i].Credited {
+			t.Errorf("pendingB4m names %s, which is not a credited vector", n)
+		}
+	}
+	for i, c := range cases {
+		r := Verify(ins[i], pols[i])
+		if slices.Contains(pendingB4m, c.Name) {
+			if r.Credited {
+				t.Errorf("%s: credited, so B4m exists: delete it from pendingB4m", c.Name)
+			}
+			for _, f := range r.Failed {
+				if f.Check != CheckMounts || !strings.HasPrefix(f.Reason, reasonB4mPending) {
+					t.Errorf("%s: pending B4m must fail only for the unread mount table, got %s: %s", c.Name, f.Check, f.Reason)
+				}
+			}
+			continue
+		}
+		if r.Credited != c.Credited {
+			t.Errorf("%s: credited %v, want %v (failed %+v)", c.Name, r.Credited, c.Credited, r.Failed)
+		}
+		for _, k := range c.MustFail {
+			if !slices.ContainsFunc(r.Failed, func(f Failure) bool { return f.Check == k }) {
+				t.Errorf("%s: %s did not fail (failed %+v)", c.Name, k, r.Failed)
+			}
+		}
 	}
 }
 
