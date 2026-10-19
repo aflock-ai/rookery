@@ -104,6 +104,14 @@ func ResolveSummaryMode(flagVal string, flagChanged bool, getenv func(string) st
 		source, raw, SummaryFlag, SummaryEnv)
 }
 
+// SummaryRequested reports whether the operator chose the mode (the flag or
+// CILOCK_SUMMARY) rather than leaving it to the environment default. Only a
+// requested full summary names this host's own addresses (#13622): full is the
+// interactive default, and the interactive terminal is the one being recorded.
+func SummaryRequested(flagChanged bool, getenv func(string) string) bool {
+	return flagChanged || strings.TrimSpace(getenv(SummaryEnv)) != ""
+}
+
 // DefaultLogLevel is the log level a mode implies when --log-level was not
 // given: the per-stage progress lines are part of what short and none quiet.
 func (m SummaryMode) DefaultLogLevel(fallback string) string {

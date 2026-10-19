@@ -482,6 +482,9 @@ type RunOptions struct {
 	// (flag, then CILOCK_SUMMARY, then the CI-aware default) in PreRunE.
 	Summary     string
 	SummaryMode SummaryMode
+	// SummaryRequested is true when the operator set the mode rather than
+	// taking the default (SummaryRequested in summary_mode.go).
+	SummaryRequested bool
 
 	// NoProductBinding opts a platform-authenticated run out of the fail-closed
 	// product-binding gate, so a legitimate authenticated-but-no-product run (an
@@ -1412,6 +1415,7 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 			return err
 		}
 		ro.SummaryMode = mode
+		ro.SummaryRequested = SummaryRequested(c.Flags().Changed(SummaryFlag), os.Getenv)
 		if prev != nil {
 			return prev(c, args)
 		}

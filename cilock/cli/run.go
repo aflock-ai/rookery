@@ -1688,6 +1688,9 @@ func buildRunSummary(
 	s.WorkflowIdentity = ro.SignerIsWorkflowIdentity() && s.Signer == signerProviderFulcio
 	s.Inventories = runInventorySummaries(results)
 	stampNetworkObservation(s, attestors)
+	// This host's own addresses are shown only when the operator asked for
+	// the full summary by name (#13622).
+	s.ShowHostAddresses = ro.SummaryMode == options.SummaryFull && ro.SummaryRequested
 	return s
 }
 

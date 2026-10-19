@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"sort"
 	"strings"
 
@@ -184,6 +185,13 @@ type RunSummary struct {
 	// (hostname/address with port). Empty can mean no observed egress or no trace;
 	// Tracing and NoExternalNetworkEgressObserved disambiguate those states.
 	NetworkEgress []string `json:"network_egress,omitempty"`
+	// ShowHostAddresses lets the human report's egress destinations name this
+	// machine's own interface addresses. False by default, and they then read
+	// HostAddressLabel, because operators screen-record and paste this output
+	// and it was printing build agents' public IPs (#13622). Only an
+	// explicitly requested --summary full sets it. The --json result always
+	// masks them. Never serialized.
+	ShowHostAddresses bool `json:"-"`
 
 	// SLSABuildLevel is retained for JSON compatibility with older clients. New
 	// summaries deliberately leave it unset: a command-side producer cannot
@@ -299,7 +307,12 @@ func (s *RunSummary) gitRemoteAnchor() string {
 // WriteJSON emits the summary as a single indented JSON object followed by a
 // newline. This is the only thing written to stdout under --json.
 func (s *RunSummary) WriteJSON(w io.Writer) error {
-	b, err := json.MarshalIndent(s, "", "  ")
+	// Always masked: --summary never shapes the --json result, and stdout is
+	// recorded and pasted as often as stderr. The signed predicate keeps the
+	// addresses for anyone who needs them.
+	shown := *s
+	shown.NetworkEgress = s.displayedEgress(false)
+	b, err := json.MarshalIndent(&shown, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal run summary: %w", err)
 	}
@@ -467,7 +480,130 @@ func (s *RunSummary) buildEvidenceLine() string {
 		return fmt.Sprintf("  network:    no external egress observed (%s trace); hermeticity not assessed\n", s.Tracing)
 	}
 	return fmt.Sprintf("  network:    external egress observed (%s trace: %s); hermeticity not assessed\n",
-		s.Tracing, networkEgressHint(s.NetworkEgress))
+		s.Tracing, networkEgressHint(s.displayedEgress(s.ShowHostAddresses)))
+}
+
+// HostAddressLabel stands in for this machine's own interface address in a
+// rendered egress destination.
+const HostAddressLabel = "(this-host)"
+
+// hostWithheldLabel replaces a whole destination when this machine's
+// addresses could not be read, so none of them can be told apart.
+const hostWithheldLabel = "(withheld: host addresses unreadable)"
+
+// interfaceAddrs is net.InterfaceAddrs, swappable in tests.
+var interfaceAddrs = net.InterfaceAddrs
+
+// ownAddresses lists this machine's non-loopback interface addresses.
+// Loopback is left alone: 127.0.0.1 names no machine, and the loopback label
+// is how an operator tells a local proxy from a direct fetch.
+func ownAddresses() ([]net.IP, error) {
+	addrs, err := interfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	var out []net.IP
+	for _, a := range addrs {
+		var ip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if ip == nil || ip.IsLoopback() {
+			continue
+		}
+		out = append(out, ip)
+	}
+	return out, nil
+}
+
+// displayedEgress is NetworkEgress as a renderer shows it: with this
+// machine's own addresses replaced by HostAddressLabel unless showHost. If the
+// addresses cannot be read, every destination is withheld rather than printed
+// on the guess that none of them is ours; the count survives so the
+// observation still reads as egress.
+func (s *RunSummary) displayedEgress(showHost bool) []string {
+	if showHost || len(s.NetworkEgress) == 0 {
+		return s.NetworkEgress
+	}
+	own, err := ownAddresses()
+	if err != nil {
+		out := make([]string, len(s.NetworkEgress))
+		for i := range out {
+			out[i] = hostWithheldLabel
+		}
+		return out
+	}
+	seen := make(map[string]struct{}, len(s.NetworkEgress))
+	out := make([]string, 0, len(s.NetworkEgress))
+	for _, e := range s.NetworkEgress {
+		e = maskOwnDestination(e, own)
+		if _, dup := seen[e]; dup {
+			continue
+		}
+		seen[e] = struct{}{}
+		out = append(out, e)
+	}
+	return out
+}
+
+// maskOwnDestination replaces the destination of one egress entry with
+// HostAddressLabel when it is one of own, keeping the label and the port.
+//
+// The destination is parsed, never matched as a substring. Every entry cilock
+// builds (cli/run.go egressEndpoint) ends in its destination: a host joined
+// to a port by net.JoinHostPort, which brackets an IPv6 host, or a bare host
+// when no port was observed, after zero or more ':'-separated labels. So the
+// destination is the LONGEST suffix that starts after a ':' (or at the start)
+// and parses whole as an IP or an IP:port. Longest, because a bare IPv6 has
+// colons of its own: in "inbound:AF_INET6:2001:db8::7:1" the destination is
+// 2001:db8::7:1, never 2001:db8::7 with a port of 1.
+func maskOwnDestination(entry string, own []net.IP) string {
+	for start := 0; start <= len(entry); {
+		if ip, port, ok := parseDestination(entry[start:]); ok {
+			if !containsIP(own, ip) {
+				return entry
+			}
+			masked := HostAddressLabel
+			if port != "" {
+				masked += ":" + port
+			}
+			return entry[:start] + masked
+		}
+		next := strings.IndexByte(entry[start:], ':')
+		if next < 0 {
+			return entry
+		}
+		start += next + 1
+	}
+	return entry
+}
+
+// parseDestination reads s as a whole IP, or a whole host:port whose host is
+// an IP.
+func parseDestination(s string) (net.IP, string, bool) {
+	if ip := net.ParseIP(s); ip != nil {
+		return ip, "", true
+	}
+	host, port, err := net.SplitHostPort(s)
+	if err != nil {
+		return nil, "", false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip, port, true
+	}
+	return nil, "", false
+}
+
+func containsIP(set []net.IP, ip net.IP) bool {
+	for _, o := range set {
+		if o.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // traceCoverageLine states which tracer ran and whether its trace is
