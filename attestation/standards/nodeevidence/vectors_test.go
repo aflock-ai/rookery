@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -231,13 +232,44 @@ func TestVectorsAreWellFormed(t *testing.T) {
 			t.Errorf("%s: collection time inside the leaf validity = %v", c.Name, inLeaf)
 		}
 	}
-	if !cases[0].Credited || credited != 2 || len(cases) < 33 {
-		t.Errorf("%d credited of %d vectors (base first), want 2 of at least 33: the base and the masked ancestor bind", credited, len(cases))
+	if !cases[0].Credited || credited != 3 || len(cases) < 34 {
+		t.Errorf("%d credited of %d vectors (base first), want 3 of at least 34: the base, the masked ancestor bind and the nsfs row", credited, len(cases))
 	}
 	for _, k := range []Check{CheckReceiptSignature, CheckRegistration, CheckTPMAttested, CheckProfile, CheckMounts, CheckReadback,
 		CheckAgentMeasured, CheckSessionBinding, CheckReceiptTime, CheckCoverage} {
 		if !named[k] {
 			t.Errorf("no vector fails %s", k)
+		}
+	}
+	for i, c := range cases {
+		if !c.Credited {
+			continue
+		}
+		var lb LaunchBoundary
+		strict(t, docs[i]["inputs"].(map[string]any)["receipt"].(map[string]any)["statement"].(map[string]any)["predicate"], &lb)
+		got := make([]string, 0, len(lb.Denied))
+		for _, d := range lb.Denied {
+			got = append(got, d.Path)
+		}
+		if want := slices.Sorted(slices.Values(RequiredDeniedPaths)); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+			t.Errorf("%s: credited vector reads back %v, want exactly RequiredDeniedPaths %v", c.Name, got, want)
+		}
+	}
+	for i, c := range cases {
+		var lb LaunchBoundary
+		strict(t, docs[i]["inputs"].(map[string]any)["receipt"].(map[string]any)["statement"].(map[string]any)["predicate"], &lb)
+		if lb.Mounts.Status != "observed" || len(lb.Mounts.Agent) > MaxAgentMounts {
+			continue
+		}
+		rooted := false
+		for _, h := range lb.Mounts.HostCover {
+			rooted = rooted || h.Point == "/"
+			if !inCoverSet(h.Point, lb.Mounts.DeniedReal) {
+				t.Errorf("%s: host_cover row %d at %s is neither on the chain to nor under a denied path", c.Name, h.ID, h.Point)
+			}
+		}
+		if !rooted {
+			t.Errorf("%s: host_cover has no / root, so the cover walk cannot start", c.Name)
 		}
 	}
 	var base LaunchBoundary
@@ -278,4 +310,15 @@ func TestVerifyStubCreditsNothing(t *testing.T) {
 	if r := Verify(ins[0], pols[0]); r.Credited || len(r.Failed) == 0 {
 		t.Fatalf("stub credited the valid vector: %+v", r)
 	}
+}
+
+// inCoverSet reports whether a host mount point is on the path from / to a
+// denied real path, or at or below one.
+func inCoverSet(point string, denied []DeniedReal) bool {
+	for _, d := range denied {
+		if point == "/" || point == d.Real || strings.HasPrefix(d.Real, point+"/") || strings.HasPrefix(point, d.Real+"/") {
+			return true
+		}
+	}
+	return false
 }

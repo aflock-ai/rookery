@@ -255,27 +255,33 @@ type Mounts struct {
 	AgentSHA256 string       `json:"agent_sha256"`
 	HostSHA256  string       `json:"host_sha256"`
 	Agent       []AgentMount `json:"agent" jsonschema:"maxItems=1024"`
-	HostCover   []HostMount  `json:"host_cover" jsonschema:"maxItems=1024"`
+	HostCover   []HostMount  `json:"host_cover" jsonschema:"maxItems=1024"` // the cover set; see HostMount
 	DeniedReal  []DeniedReal `json:"denied_real"`
 }
 
 // AgentMount is one /proc/<pid>/mountinfo line of the agent: Dev is the
-// "major:minor" of the backing filesystem, Root the path within it.
+// "major:minor" of the backing filesystem, Root the path within it. Root is
+// either an absolute path or an nsfs root such as "net:[4026532609]"; a
+// non-path root never matches a path rule, since it is on no tmpfs cover dev.
 type AgentMount struct {
 	ID     int    `json:"id" jsonschema:"minimum=1"`
 	Parent int    `json:"parent" jsonschema:"minimum=0"`
 	Dev    string `json:"dev" jsonschema:"pattern=^[0-9]+:[0-9]+$"`
-	Root   string `json:"root" jsonschema:"pattern=^/"`
+	Root   string `json:"root" jsonschema:"pattern=^(/.*|[a-z]+:\\[[0-9]+\\])$"`
 	Point  string `json:"point" jsonschema:"pattern=^/"`
 }
 
-// HostMount is a host mount whose device an agent mount shares, so the
-// verifier can map an agent Root back to a host path.
+// HostMount is one host mountinfo line in the cover set. HostCover holds
+// every host mount on the path from / to each DeniedReal.Real (the cover
+// chain the verifier walks), plus every host mount at or below each of those
+// paths. It is not "the host mounts an agent mount shares a device with": the
+// agent's own TemporaryFileSystem=/run shares no dev with the host /run, and
+// B4m must still find the host /run cover.
 type HostMount struct {
 	ID     int    `json:"id" jsonschema:"minimum=1"`
 	Parent int    `json:"parent" jsonschema:"minimum=0"`
 	Dev    string `json:"dev" jsonschema:"pattern=^[0-9]+:[0-9]+$"`
-	Root   string `json:"root" jsonschema:"pattern=^/"`
+	Root   string `json:"root" jsonschema:"pattern=^(/.*|[a-z]+:\\[[0-9]+\\])$"`
 	Point  string `json:"point" jsonschema:"pattern=^/"`
 	FSType string `json:"fstype" jsonschema:"minLength=1"`
 }

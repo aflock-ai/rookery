@@ -185,6 +185,11 @@ func TestSchemas(t *testing.T) {
 		{"mounts observed with an empty digest", bnd, exampleBoundary(), set("mounts.agent_sha256", ""), false},
 		{"mounts status unknown", bnd, exampleBoundary(), set("mounts.status", "guessed"), false},
 		{"mounts from an unnamed reader", bnd, exampleBoundary(), set("mounts.source", "/proc/mounts"), false},
+		{"mount root nsfs", bnd, exampleBoundary(), agentRoot("net:[4026532609]"), true},
+		{"mount root nsfs id not a number", bnd, exampleBoundary(), agentRoot("net:[x]"), false},
+		{"mount root nsfs id empty", bnd, exampleBoundary(), agentRoot("net:[]"), false},
+		{"mount root relative", bnd, exampleBoundary(), agentRoot("../x"), false},
+		{"mount root nsfs with a trailing path", bnd, exampleBoundary(), agentRoot("net:[1]/x"), false},
 		{"mount dev not major:minor", bnd, exampleBoundary(), func(m map[string]any) {
 			m["mounts"].(map[string]any)["agent"].([]any)[0].(map[string]any)["dev"] = "sda1"
 		}, false},
@@ -245,5 +250,12 @@ func unavailable(tweak func(map[string]any)) func(map[string]any) {
 		if tweak != nil {
 			tweak(mt)
 		}
+	}
+}
+
+// agentRoot sets the first agent mount's root.
+func agentRoot(root string) func(map[string]any) {
+	return func(m map[string]any) {
+		m["mounts"].(map[string]any)["agent"].([]any)[0].(map[string]any)["root"] = root
 	}
 }
