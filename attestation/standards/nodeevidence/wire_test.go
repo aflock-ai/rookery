@@ -21,6 +21,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestWireShapes pins every member name the node, the shim and judge-api
@@ -39,10 +40,14 @@ func TestWireShapes(t *testing.T) {
 		{AttestActivateResponse{"g"}, `{"registration_gitoid":"g"}`},
 		{BoundaryResponse{"g"}, `{"receipt_gitoid":"g"}`},
 		{ErrorResponse{Error: ErrNotFound}, `{"error":"not_found"}`},
-		{LaunchRequest{MsgLaunchRequest, "agent1", []string{"claude", "-p"}, "/srv/ws"},
+		{LaunchRequest{MsgLaunchRequest, "agent1", []string{"claude", "-p"}, "/srv/ws", false},
 			`{"type":"launch.request","user":"agent1","argv":["claude","-p"],"workspace":"/srv/ws"}`},
 		{LaunchResult{Type: MsgLaunchResult, LaunchID: "l", ReceiptGitoid: "g", ReceiptDSSEB64: "e", NodeKeySPKIDERB64: "k"},
 			`{"type":"launch.result","launch_id":"l","receipt_gitoid":"g","receipt_dsse_b64":"e","node_key_spki_der_b64":"k"}`},
+		{LaunchRequest{MsgLaunchRequest, "agent1", []string{"claude"}, "", true},
+			`{"type":"launch.request","user":"agent1","argv":["claude"],"workspace":"","wait":true}`},
+		{LaunchEnded{MsgLaunchEnded, "l", time.Date(2026, 10, 18, 20, 0, 0, 0, time.UTC), 137},
+			`{"type":"launch.ended","launch_id":"l","ended_at":"2026-10-18T20:00:00Z","exit_status":137}`},
 		{LaunchResult{Type: MsgLaunchResult, LaunchID: "l", Refusal: &Refusal{Code: "uid-shared"}},
 			`{"type":"launch.result","launch_id":"l","refusal":{"code":"uid-shared"}}`},
 		{Hello{MsgHello, "a", "c", "e", "k", nil},

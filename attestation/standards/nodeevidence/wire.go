@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // HTTP paths on judge-api. Bodies are JSON and none carries a tenant: the
@@ -118,18 +119,21 @@ const (
 const (
 	MsgLaunchRequest = "launch.request"
 	MsgLaunchResult  = "launch.result"
+	MsgLaunchEnded   = "launch.ended"
 	MsgHello         = "hello"
 	MsgGo            = "go"
 	MsgRefuse        = "refuse"
 )
 
 // LaunchRequest. An empty Workspace means the one the agent's drop-in names;
-// a non-empty one must equal it.
+// a non-empty one must equal it. Wait asks the node to keep the connection
+// after the result and send LaunchEnded when the unit's main process exits.
 type LaunchRequest struct {
 	Type      string   `json:"type"`
 	User      string   `json:"user"`
 	Argv      []string `json:"argv"`
 	Workspace string   `json:"workspace"`
+	Wait      bool     `json:"wait,omitempty"`
 }
 
 // LaunchResult carries exactly one of a receipt and Refusal. A receipt is
@@ -144,6 +148,15 @@ type LaunchResult struct {
 	ReceiptDSSEB64    string   `json:"receipt_dsse_b64,omitempty"`
 	NodeKeySPKIDERB64 string   `json:"node_key_spki_der_b64,omitempty"`
 	Refusal           *Refusal `json:"refusal,omitempty"`
+}
+
+// LaunchEnded follows a receipt when the request set Wait. ExitStatus is the
+// main process's exit code, or 128 plus the signal that killed it.
+type LaunchEnded struct {
+	Type       string    `json:"type"`
+	LaunchID   string    `json:"launch_id"`
+	EndedAt    time.Time `json:"ended_at"`
+	ExitStatus int       `json:"exit_status"`
 }
 
 type Refusal struct {

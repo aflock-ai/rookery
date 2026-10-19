@@ -162,7 +162,7 @@ func newNode(t *testing.T, lines ...any) *fakeNode {
 }
 
 func opts(n *fakeNode, outfile string) Options {
-	return Options{SocketPath: n.path, Profile: ProfileSystemd, User: "agent1", Outfile: outfile, Argv: argv, ResultTimeout: 5 * time.Second}
+	return Options{SocketPath: n.path, NodeUID: os.Getuid(), Profile: ProfileSystemd, User: "agent1", Outfile: outfile, Argv: argv, ResultTimeout: 5 * time.Second}
 }
 
 // The launch line is frozen: exactly these members in this order, the hash of
@@ -220,6 +220,19 @@ func TestOutfileIsRefusedBeforeTheNodeIsContacted(t *testing.T) {
 	_, err = Launch(context.Background(), Options{SocketPath: n.path, Profile: "docker", User: "agent1", Argv: argv}, &bytes.Buffer{})
 	require.Error(t, err)
 	require.Zero(t, n.conns.Load())
+}
+
+// A peer that is not the node's uid is refused before a request is sent.
+func TestLaunchRefusesAPeerThatIsNotTheNode(t *testing.T) {
+	n := newNode(t, goodResult(stamped(t, nil)))
+	o := opts(n, filepath.Join(t.TempDir(), "receipt.json"))
+	o.NodeUID = os.Getuid() + 1
+	var stdout bytes.Buffer
+	_, err := Launch(context.Background(), o, &stdout)
+	require.ErrorContains(t, err, "not the node's")
+	require.Empty(t, stdout.String())
+	_, serr := os.Lstat(o.Outfile)
+	require.True(t, os.IsNotExist(serr))
 }
 
 // The outfile's directory must be the caller's and writable by no one else:

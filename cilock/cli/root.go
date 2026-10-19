@@ -157,7 +157,7 @@ func addSubcommands(cmd *cobra.Command, withDaemon bool) {
 	// CILOCK_EXPERIMENTAL_NODE=1 registers the ALPS 2 Linux launcher group. os.Getenv is cilock's
 	// convention; the Viper-only rule is judge-api's (see attestation_size.go).
 	if node := nodeCmd(); node != nil && os.Getenv("CILOCK_EXPERIMENTAL_NODE") == "1" {
-		cmd.AddCommand(node)
+		cmd.AddCommand(node, LaunchCmd())
 	}
 }
 

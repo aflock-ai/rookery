@@ -54,10 +54,12 @@ var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 // Options is one launch.
 type Options struct {
 	SocketPath    string
+	NodeUID       int // the socket peer must run as this uid (SO_PEERCRED)
 	Profile       string
 	User          string
 	Workspace     string // empty: the node uses the agent's drop-in
 	Outfile       string // empty: the receipt is not written
+	Wait          bool   // print launch.ended and exit with the agent's status
 	Argv          []string
 	ResultTimeout time.Duration
 }
@@ -88,7 +90,17 @@ func Launch(ctx context.Context, o Options, stdout io.Writer) (Started, error) {
 			return Started{}, err
 		}
 	}
-	started, err := launch(ctx, o, out)
+	nc, err := dialNode(ctx, o)
+	if err != nil {
+		if out != nil {
+			out.discard()
+		}
+		return Started{}, err
+	}
+	defer func() { _ = nc.Close() }()
+	defer context.AfterFunc(ctx, func() { _ = nc.Close() })()
+	r := bufio.NewReaderSize(nc, maxLineBytes+1)
+	started, err := launch(nc, r, o, out)
 	if err != nil {
 		if out != nil {
 			out.discard()
@@ -96,28 +108,86 @@ func Launch(ctx context.Context, o Options, stdout io.Writer) (Started, error) {
 		return Started{}, err
 	}
 	line, _ := json.Marshal(started)
-	_, err = fmt.Fprintf(stdout, "%s\n", line)
-	return started, err
+	if _, err := fmt.Fprintf(stdout, "%s\n", line); err != nil || !o.Wait {
+		return started, err
+	}
+	return started, waitEnded(nc, r, started.LaunchID, stdout)
 }
 
-func launch(ctx context.Context, o Options, out *outfile) (Started, error) {
+// dialNode connects to the node socket and refuses a peer whose kernel
+// credentials are not the node account's: anyone who could bind the path
+// could otherwise answer with a receipt of their own.
+func dialNode(ctx context.Context, o Options) (net.Conn, error) {
 	var d net.Dialer
 	nc, err := d.DialContext(ctx, "unix", o.SocketPath)
 	if err != nil {
-		return Started{}, fmt.Errorf("node socket: %w", err)
+		return nil, fmt.Errorf("node socket: %w", err)
 	}
-	defer func() { _ = nc.Close() }()
+	if uid, err := peerUID(nc); err != nil || uid != o.NodeUID {
+		_ = nc.Close()
+		return nil, fmt.Errorf("node socket peer is uid %d (%v), not the node's %d", uid, err, o.NodeUID)
+	}
+	return nc, nil
+}
+
+// Ended is the second line --wait prints, a frozen shape like Started.
+type Ended struct {
+	LaunchID   string `json:"launch_id"`
+	EndedAt    string `json:"ended_at"`
+	ExitStatus int    `json:"exit_status"`
+}
+
+// ExitError carries the agent's non-zero exit status to the process exit.
+type ExitError struct{ Code int }
+
+func (e *ExitError) Error() string { return fmt.Sprintf("agent exited with status %d", e.Code) }
+
+// ExitCode is read by cilock's Execute.
+func (e *ExitError) ExitCode() int { return e.Code }
+
+// waitEnded reads the node's launch.ended for this launch, prints it, and
+// returns the agent's status as an ExitError when it is not zero. A closed
+// connection or any other message is an error: the agent's end is unknown.
+func waitEnded(nc net.Conn, r *bufio.Reader, launchID string, stdout io.Writer) error {
+	_ = nc.SetDeadline(time.Time{})
+	// Pointers, not nodeevidence.LaunchEnded: an absent or null exit_status
+	// would otherwise decode as 0 and report success for an end nobody saw.
+	var e struct {
+		Type       string     `json:"type"`
+		LaunchID   string     `json:"launch_id"`
+		EndedAt    *time.Time `json:"ended_at"`
+		ExitStatus *int       `json:"exit_status"`
+	}
+	if err := readLine(r, &e); err != nil {
+		return fmt.Errorf("waiting for launch %s to end: %w", launchID, err)
+	}
+	if e.Type != nodeevidence.MsgLaunchEnded || e.LaunchID != launchID || e.EndedAt == nil || e.EndedAt.IsZero() ||
+		e.ExitStatus == nil || *e.ExitStatus < 0 || *e.ExitStatus > 255 {
+		return fmt.Errorf("node's end of launch %s is malformed or for another launch", launchID)
+	}
+	status := *e.ExitStatus
+	line, _ := json.Marshal(Ended{LaunchID: launchID, EndedAt: e.EndedAt.UTC().Format(time.RFC3339Nano), ExitStatus: status})
+	if _, err := fmt.Fprintf(stdout, "%s\n", line); err != nil {
+		return err
+	}
+	if status != 0 {
+		return &ExitError{Code: status}
+	}
+	return nil
+}
+
+func launch(nc net.Conn, r *bufio.Reader, o Options, out *outfile) (Started, error) {
 	timeout := o.ResultTimeout
 	if timeout <= 0 {
 		timeout = 3 * time.Minute
 	}
 	_ = nc.SetDeadline(time.Now().Add(timeout))
-	req := nodeevidence.LaunchRequest{Type: nodeevidence.MsgLaunchRequest, User: o.User, Argv: o.Argv, Workspace: o.Workspace}
+	req := nodeevidence.LaunchRequest{Type: nodeevidence.MsgLaunchRequest, User: o.User, Argv: o.Argv, Workspace: o.Workspace, Wait: o.Wait}
 	if err := json.NewEncoder(nc).Encode(req); err != nil {
 		return Started{}, fmt.Errorf("node socket: %w", err)
 	}
 	var res nodeevidence.LaunchResult
-	if err := readLine(bufio.NewReaderSize(nc, maxLineBytes+1), &res); err != nil {
+	if err := readLine(r, &res); err != nil {
 		return Started{}, err
 	}
 	env, err := checkResult(res, o)
@@ -210,7 +280,7 @@ func decodeReceipt(env []byte) (intoto.Statement, nodeevidence.LaunchBoundary, e
 // requires that key to be the one the node-key subject names. It is what the
 // caller can check: it binds the bytes to the key the receipt names, so a
 // payload edited in transit, or signed by any other key, is refused. Who may
-// answer on the socket is the node account (c6b-2 checks SO_PEERCRED);
+// answer on the socket is the node account (dialNode checks SO_PEERCRED);
 // whether the key is registered and its TSA time trusted (B2, B8) is
 // `cilock verify`'s, not the launcher's.
 func checkSignature(env []byte, nodeKeyB64 string, st intoto.Statement) error {
