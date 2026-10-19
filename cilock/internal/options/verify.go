@@ -68,6 +68,14 @@ type VerifyOptions struct {
 	// --policy-ca-roots, a policy root id, embedded trust, or a bundle adopted
 	// unpinned under --trust-discovery.
 	PlatformAnchorPEM []byte
+	// PlatformSigner is discovery's platform_signer, set only with
+	// PlatformAnchorPEM: the anchor and the identity under it come together.
+	PlatformSigner platformconfig.PlatformSigner
+	// BoundaryReceiptPath and NodeRegistrationPath are the ALPS 2 boundary
+	// evidence read from files instead of looked up (hidden; offline vectors
+	// and tests). Both or neither.
+	BoundaryReceiptPath  string
+	NodeRegistrationPath string
 	// PolicyTSAChainPEM holds the platform TSA certificate chain discovered via
 	// the platform's tsa_cert_chain_url, as raw PEM. It supplements
 	// PolicyTimestampServers so a logged-in `cilock verify` can validate the
@@ -334,7 +342,7 @@ func (vo *VerifyOptions) applyDiscoveryTrust(cred *auth.Credential, resolved *au
 	case cred.TrustBundleSPKI == spki:
 		// Unchanged since it was pinned — safe to keep trusting it.
 		vo.PolicyCARootsPEM = []byte(disc.Signing.TrustBundlePEM)
-		vo.PlatformAnchorPEM = vo.PolicyCARootsPEM
+		vo.adoptPlatformAnchor(disc)
 		return nil
 	default:
 		// Pinned bundle CHANGED with no operator opt-in. Refuse rather than
@@ -398,8 +406,17 @@ func (vo *VerifyOptions) adoptFirstUseTrust(spki string, resolved *auth.Resolved
 			vo.PlatformURL, auth.CapCanPinTrust)
 	}
 	vo.PolicyCARootsPEM = []byte(disc.Signing.TrustBundlePEM)
-	vo.PlatformAnchorPEM = vo.PolicyCARootsPEM
+	vo.adoptPlatformAnchor(disc)
 	return nil
+}
+
+// adoptPlatformAnchor takes the pinned bundle as the platform anchor, with the
+// platform signer identity discovery publishes beside it.
+func (vo *VerifyOptions) adoptPlatformAnchor(disc *platformconfig.Discovery) {
+	vo.PlatformAnchorPEM = vo.PolicyCARootsPEM
+	if ps := disc.Signing.PlatformSigner; ps != nil {
+		vo.PlatformSigner = *ps
+	}
 }
 
 //nolint:funlen // each verify flag carries its own multi-line help text; splitting the registration loses readability

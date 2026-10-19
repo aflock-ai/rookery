@@ -35,6 +35,15 @@ type SigningDiscovery struct {
 	TrustBundlePEM   string `json:"trust_bundle_pem"`
 	TSACertChainURL  string `json:"tsa_cert_chain_url"`
 	AssuranceLevel   string `json:"assurance_level"`
+	// PlatformSigner is the identity the platform signs its own statements
+	// (node registrations) as. A verifier credits nothing it cannot name.
+	PlatformSigner *PlatformSigner `json:"platform_signer,omitempty"`
+}
+
+// PlatformSigner is a Fulcio leaf identity: its one email SAN and OIDC issuer.
+type PlatformSigner struct {
+	SAN    string `json:"san"`
+	Issuer string `json:"issuer"`
 }
 
 // Discovery is the parsed /.well-known/judge-configuration document.
