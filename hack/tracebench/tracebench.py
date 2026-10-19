@@ -147,7 +147,9 @@ def evidence(receipt, run_dir):
     for key, entries in sources:
         for e in entries:
             # Kernel state, not build inputs: the JVM reads /proc/sys/vm/overcommit_memory in some runs only.
-            if e["path"].startswith(("/proc/", "/sys/", "/dev/")):
+            # A run directory on a tmpfs such as /dev/shm is the build itself, so its files always count.
+            in_run = e["path"].startswith(str(run_dir).rstrip("/") + "/")
+            if e["path"].startswith(("/proc/", "/sys/", "/dev/")) and not in_run:
                 continue
             out[key][normalize(e["path"], run_dir)] = digest_value(e.get("fileDigest") or e.get("digest"))
     return out

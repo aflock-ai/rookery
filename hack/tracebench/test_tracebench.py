@@ -88,6 +88,27 @@ class Programs(unittest.TestCase):
             self.assertEqual(set(tb.evidence(r, d)["materials"]), {"/usr/lib/jvm/lib/modules"})
 
 
+class RunDirOnTmpfs(unittest.TestCase):
+    # The ring's RAM TMPDIR lives under /dev/shm on Linux, so a run dir there held every material, and the
+    # kernel-state filter dropped all of them: MaterialPaths read 0 of 200.
+    def test_a_run_dir_under_dev_keeps_its_files_and_drops_kernel_state(self):
+        import pathlib, tempfile
+        run = "/dev/shm/tracebench-run"
+        stmt = {"subject": [], "predicate": {"attestations": [{
+            "type": "https://aflock.ai/attestations/command-run/v0.2",
+            "attestation": {"exitcode": 0, "cmdlines": [], "comms": [], "summary": {}}}]}}
+        inv = {"predicate": {"kind": "material", "entries": [
+            {"path": f"{run}/a.c", "fileDigest": "m1"},
+            {"path": f"{run}-other/b.c", "fileDigest": "m2"},
+            {"path": "/proc/sys/vm/overcommit_memory", "fileDigest": "m3"},
+            {"path": "/dev/null", "fileDigest": "m4"}]}}
+        with tempfile.TemporaryDirectory() as d:
+            r = pathlib.Path(d) / "r.json"
+            r.write_text(signed(stmt))
+            (pathlib.Path(d) / "r.json-material-inventory.json").write_text(signed(inv))
+            self.assertEqual(set(tb.evidence(r, run)["materials"]), {"$RUN/a.c"})
+
+
 class MaterialPaths(unittest.TestCase):
     # Codex review of #12595: material paths were number-normalized, so tree/d0/f0.txt..f199.txt collapsed
     # into one key and a candidate could drop all but one of them and pass.
