@@ -16,7 +16,7 @@
 //go:build linux
 
 // #13337 (Adobe F25): how a rename or unlink path is resolved for the tracee
-// (chmod keeps the lexical name; see lexicalAtPath). Each case below was a
+// (chmod names the kernel walk's own object; see chmodTarget). Each case below was a
 // review finding on #13350 or #13474: a lexical join against the cwd or dirfd
 // names the wrong file for symlinked parents, `..` after a symlink,
 // /proc/self, trailing slashes, a 40-link parent, and the tracee's own mounts.
@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -238,7 +239,8 @@ func TestPtraceRecordsMvAndSedRenamesInTheTraceeCwd(t *testing.T) {
 // directory, chdir to /work, say "ready", and wait for stdin to close.
 // bindEnv ("src:dst"), in a child with its own mount namespace, bind-mounts
 // src over dst instead, and newProcEnv mounts a new procfs instance at the
-// named directory.
+// named directory. bindEnv may join several by ',', and %PPID% and %PID% in a
+// dst are the child's parent's pid and its own.
 const (
 	chrootEnv = "COMMANDRUN_TEST_CHROOT"
 	// chrootCwdEnv is where the chrooted child changes directory ("/work"
@@ -274,7 +276,12 @@ func init() {
 			os.Exit(3)
 		}
 	}
-	if src, dst, ok := strings.Cut(bind, ":"); ok {
+	for _, b := range strings.Split(bind, ",") {
+		src, dst, ok := strings.Cut(b, ":")
+		if !ok {
+			continue
+		}
+		dst = strings.NewReplacer("%PPID%", strconv.Itoa(os.Getppid()), "%PID%", strconv.Itoa(os.Getpid())).Replace(dst)
 		if err := unix.Mount(src, dst, "", unix.MS_BIND, ""); err != nil {
 			fmt.Println("bind mount:", err)
 			os.Exit(4)
@@ -290,12 +297,14 @@ func init() {
 }
 
 // oracleEnv makes the child an oracle for the kernel's own path walk: it
-// opens the directory named by the variable as a dirfd and a pipe, prints
-// "fds <dirfd> <pipe-read-end>", then answers each "<cwd|dirfd> <path>" line
+// opens the directory named by the variable as a dirfd, a pipe and a deleted
+// file, prints "fds <dirfd> <pipe-read-end> <deleted>", then answers each "<cwd|dirfd> <path>" line
 // with what the kernel resolves for a rename or unlink of that path in this
 // process's context: "OK <dev> <ino> <name>" for the parent directory it walks
 // to and the last component it acts on, or "REFUSE" when the call would fail
 // before acting (the parent cannot be walked, or the name is "." or "..").
+// kernelChmodObject answers "chmod/<base>" and "chmodnf/<base>"
+// (AT_SYMLINK_NOFOLLOW), base also "pipe" or "deleted".
 const oracleEnv = "COMMANDRUN_TEST_PATH_ORACLE"
 
 func serveOracle(dirfdPath string) {
@@ -309,16 +318,60 @@ func serveOracle(dirfdPath string) {
 		fmt.Println("pipe:", err)
 		os.Exit(7)
 	}
-	fmt.Printf("fds %d %d\n", dirfd, pipe[0])
+	name := fmt.Sprintf("oracle-deleted-%d", os.Getpid())
+	deleted, err := unix.Openat(dirfd, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0o600)
+	if err != nil || unix.Unlinkat(dirfd, name, 0) != nil {
+		fmt.Println("deleted file:", err)
+		os.Exit(8)
+	}
+	fmt.Printf("fds %d %d %d\n", dirfd, pipe[0], deleted)
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
 		base, path, _ := strings.Cut(sc.Text(), " ")
+		op, base, chmod := strings.Cut(base, "/")
+		if !chmod {
+			base = op
+		}
 		fd := unix.AT_FDCWD
-		if base == "dirfd" {
+		switch base {
+		case "dirfd":
 			fd = dirfd
+		case "pipe":
+			fd = pipe[0]
+		case "deleted":
+			fd = deleted
+		}
+		if chmod {
+			fmt.Println(kernelChmodObject(fd, path, op == "chmodnf"))
+			continue
 		}
 		fmt.Println(kernelPathOpTarget(fd, path))
 	}
+}
+
+// kernelChmodObject opens path from dirfd as chmod walks it (dirfd itself for
+// ""), and answers "OK <dev> <ino>", or "REFUSE" when the chmod would fail.
+func kernelChmodObject(dirfd int, path string, nofollow bool) string {
+	fd := dirfd
+	if path == "" && dirfd == unix.AT_FDCWD {
+		path = "." // the cwd itself; Fstat(AT_FDCWD) is EBADF
+	}
+	if path != "" {
+		flags := unix.O_PATH | unix.O_CLOEXEC
+		if nofollow {
+			flags |= unix.O_NOFOLLOW
+		}
+		var err error
+		if fd, err = unix.Openat(dirfd, path, flags, 0); err != nil {
+			return "REFUSE"
+		}
+		defer func() { _ = unix.Close(fd) }()
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return "REFUSE"
+	}
+	return fmt.Sprintf("OK %d %d", uint64(st.Dev), st.Ino) //nolint:unconvert // Stat_t.Dev width differs across GOARCH
 }
 
 // kernelPathOpTarget asks the kernel, in this process, which directory and
@@ -610,10 +663,20 @@ func TestResolveAtRefusesToPlaceANameForAChrootedTracee(t *testing.T) {
 	if err := os.Symlink("/tmp", filepath.Join(jail, "work", "alias")); err != nil {
 		t.Fatal(err)
 	}
+	// It exists, so only the root can refuse a chmod's name (#13608).
+	if err := os.WriteFile(filepath.Join(jail, "tmp", "victim"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	pid := startNSChild(t, "", 0, chrootEnv+"="+jail)
 	for _, path := range []string{"alias/victim", "/tmp/victim", "../../tmp/victim"} {
 		if got, ok := resolveAtPath(pid, unix.AT_FDCWD, path, false); ok {
 			t.Errorf("resolveAtPath(chrooted, %q) = %q placed; want it unplaced (the tracee's root is %s)", path, got, jail)
+		}
+	}
+	// "/tmp/victim" in the tracee's root is jail/tmp/victim here.
+	for _, path := range []string{"alias/victim", "/tmp/victim", "../../tmp/victim", ""} {
+		if got, ok := chmodTarget(pid, unix.AT_FDCWD, path, path == "", true); ok {
+			t.Errorf("chmodTarget(chrooted, %q) = %q placed; want it unplaced (the tracee's root is %s)", path, got, jail)
 		}
 	}
 }
@@ -634,6 +697,7 @@ type pathOracle struct {
 	pid, dirfd, pipe int
 	in               io.Writer
 	out              *bufio.Reader
+	deleted          int
 }
 
 func (o *pathOracle) ask(t *testing.T, base, path string) string {
@@ -684,7 +748,7 @@ func startPathOracle(t *testing.T, dir string, unshare uintptr, dirfdPath string
 	}
 	o := &pathOracle{pid: cmd.Process.Pid, in: in, out: out}
 	line, _ := out.ReadString('\n')
-	if _, err := fmt.Sscanf(line, "fds %d %d", &o.dirfd, &o.pipe); err != nil {
+	if _, err := fmt.Sscanf(line, "fds %d %d %d", &o.dirfd, &o.pipe, &o.deleted); err != nil {
 		t.Fatalf("oracle child: %q", line)
 	}
 	return o
@@ -707,7 +771,7 @@ func TestPtracePathOpNameIsTheObjectOrUnplaced(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range []string{"work/f", "safe/f", "sensitive/f", "theirs/f"} {
+	for _, f := range []string{"work/f", "work/sub/x", "safe/f", "sensitive/f", "theirs/f"} {
 		if err := os.WriteFile(filepath.Join(d, f), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -719,6 +783,15 @@ func TestPtracePathOpNameIsTheObjectOrUnplaced(t *testing.T) {
 		"theirs/rel":  "../sensitive",
 	} {
 		if err := os.Symlink(target, filepath.Join(d, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// links to files, and one to nothing: a chmod follows the last link (#13608)
+	for _, l := range [][2]string{
+		{"work/flink", filepath.Join(d, "safe", "f")}, {"work/frel", "../safe/f"}, {"work/dangling", filepath.Join(d, "missing")},
+		{"theirs/flink", filepath.Join(d, "sensitive", "f")}, {"theirs/frel", "../sensitive/f"},
+	} {
+		if err := os.Symlink(l[1], filepath.Join(d, l[0])); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -740,10 +813,14 @@ func TestPtracePathOpNameIsTheObjectOrUnplaced(t *testing.T) {
 		{name: "a new procfs at newproc", unshare: syscall.CLONE_NEWNS, dir: work, dirfd: sub, vars: []string{newProcEnv + "=" + filepath.Join(d, "newproc")}},
 		{name: "chroot", dir: "", dirfd: "/work/sub", vars: []string{chrootEnv + "=" + d, chrootCwdEnv + "=/work"}},
 		{name: "chroot into a bind of /", dir: "", dirfd: sub, vars: []string{chrootEnv + "=" + filepath.Join(d, "rootbind"), chrootCwdEnv + "=" + work}, root: true},
+		// /proc/self is the reader: a path through it differs per reader (#14120)
+		{name: "a directory over each reader's /proc/<pid>/fdinfo", unshare: syscall.CLONE_NEWNS, dir: work, dirfd: sub, vars: []string{bindEnv + "=" +
+			filepath.Join(d, "safe") + ":/proc/%PPID%/fdinfo," + filepath.Join(d, "sensitive") + ":/proc/%PID%/fdinfo"}},
 	}
 	// another process, in its own mounts, whose /proc links a path can cross
 	other := startPathOracle(t, work, syscall.CLONE_NEWNS, sub, bindEnv+"="+filepath.Join(d, "theirs")+":"+work)
 
+	teeth := map[string]cellTeeth{}
 	for _, e := range envs {
 		t.Run(e.name, func(t *testing.T) {
 			if e.root {
@@ -776,7 +853,15 @@ func TestPtracePathOpNameIsTheObjectOrUnplaced(t *testing.T) {
 				{"cwd", fmt.Sprintf("/proc/%d/cwd/link/f", other.pid)}, {"cwd", fmt.Sprintf("/proc/%d/fd/%d/../link/f", other.pid, other.dirfd)},
 				{"dirfd", "x"}, {"dirfd", "../f"}, {"dirfd", "../link/f"}, {"dirfd", "../rel/../work/f"}, {"dirfd", "../sub/./x"},
 			}
-			judged := 0
+			sharesRoot := e.name == "plain"
+			type cell = struct{ base, path string }
+			// The kernel refuses these in every environment (the parent is
+			// a pipe); they show the resolver survives them, and judge nothing.
+			refused := map[cell]bool{{"cwd", fmt.Sprintf("/proc/self/fd/%d/x", o.pipe)}: true}
+			// Placing nothing passes every other cell, so these must be
+			// placed where the tracee shares this test's root.
+			floor := map[cell]bool{{"cwd", "f"}: true, {"cwd", "link/f"}: true, {"cwd", "rel/f"}: true, {"dirfd", "x"}: true, {"dirfd", "../link/f"}: true}
+			var renames []oracleCell
 			for _, c := range cells {
 				truth := o.ask(t, c.base, c.path)
 				dirfd := int32(unix.AT_FDCWD)
@@ -784,24 +869,201 @@ func TestPtracePathOpNameIsTheObjectOrUnplaced(t *testing.T) {
 					dirfd = int32(o.dirfd) //nolint:gosec // a descriptor number
 				}
 				got, ok := resolveAtPath(o.pid, dirfd, c.path, false)
-				if !ok || truth == "REFUSE" {
-					continue // unplaced, or the kernel refuses the call
-				}
-				judged++
-				var dev, ino uint64
-				var name string
-				if _, err := fmt.Sscanf(truth, "OK %d %d %s", &dev, &ino, &name); err != nil {
-					t.Fatalf("oracle answer %q", truth)
-				}
-				var st unix.Stat_t
-				err := unix.Stat(fmt.Sprintf("/proc/%d/root", o.pid)+filepath.Dir(got), &st)
-				if err != nil || uint64(st.Dev) != dev || st.Ino != ino || filepath.Base(got) != name { //nolint:unconvert // Stat_t.Dev width differs across GOARCH
-					t.Errorf("%s %q: placed %q, but the kernel acts on %q in directory %d:%d (placed parent: %d:%d, err %v)",
-						c.base, c.path, got, name, dev, ino, uint64(st.Dev), st.Ino, err) //nolint:unconvert // Stat_t.Dev width differs across GOARCH
-				}
+				must := sharesRoot && floor[c]
+				renames = append(renames, oracleCell{fmt.Sprintf("rename %s %q", c.base, c.path), refused[c], truth, got, ok, func(got string, ok bool) string {
+					if truth == "REFUSE" || !ok {
+						if must {
+							return fmt.Sprintf("unplaced or refused (oracle %q) in the floor", truth)
+						}
+						return "" // unplaced, or the kernel refuses the call
+					}
+					var dev, ino uint64
+					var name string
+					if _, err := fmt.Sscanf(truth, "OK %d %d %s", &dev, &ino, &name); err != nil {
+						return fmt.Sprintf("oracle answer %q", truth)
+					}
+					var st unix.Stat_t
+					err := unix.Stat(fmt.Sprintf("/proc/%d/root", o.pid)+filepath.Dir(got), &st)
+					if err != nil || uint64(st.Dev) != dev || st.Ino != ino || filepath.Base(got) != name { //nolint:unconvert // Stat_t.Dev width differs across GOARCH
+						return fmt.Sprintf("placed %q, but the kernel acts on %q in directory %d:%d (placed parent: %d:%d, err %v)",
+							got, name, dev, ino, uint64(st.Dev), st.Ino, err) //nolint:unconvert // Stat_t.Dev width differs across GOARCH
+					}
+					return ""
+				}})
 			}
-			t.Logf("%d of %d cells placed and judged", judged, len(cells))
+			judgeOracleCells(t, renames, teeth, sharesRoot)
+			judgeOracleCells(t, chmodCells(t, o, sharesRoot, cells, work), teeth, sharesRoot)
 		})
+	}
+	// A cell no mutant fails in any environment checks nothing, as an oracle
+	// that could not answer the cwd cell showed (#14120); one marked refused
+	// must be refused everywhere, or the mark hides a cell that could check.
+	for desc, tt := range teeth {
+		switch {
+		case tt.refused && tt.answered:
+			t.Errorf("%s: marked refused, but the oracle answers it somewhere", desc)
+		case !tt.refused && !tt.caught:
+			t.Errorf("%s: no mutant fails it in any environment; it checks nothing", desc)
+		}
+	}
+}
+
+// oracleCell is one cell of an oracle table in one environment: the oracle's
+// answer, the resolver's (got, ok), and judge, which says why an answer fails
+// the cell, or "".
+type oracleCell struct {
+	desc    string
+	refused bool
+	truth   string
+	got     string
+	ok      bool
+	judge   func(got string, ok bool) string
+}
+
+// cellTeeth is what the environments so far showed of one cell.
+type cellTeeth struct{ refused, answered, caught bool }
+
+// judgeOracleCells judges the resolver's answer to each cell, and each cell
+// against two mutant resolvers: one that places a name reaching nothing, and
+// one that places nothing. teeth records, per cell, whether either mutant
+// failed it. With floor, each mutant must fail at least one cell here, or the
+// table cannot tell it from a correct resolver.
+func judgeOracleCells(t *testing.T, cells []oracleCell, teeth map[string]cellTeeth, floor bool) {
+	t.Helper()
+	var wrong, none bool
+	for _, c := range cells {
+		if msg := c.judge(c.got, c.ok); msg != "" {
+			t.Errorf("%s: %s", c.desc, msg)
+		}
+		w, n := c.judge("/nonexistent-mutant/x", true) != "", c.judge("", false) != ""
+		wrong, none = wrong || w, none || n
+		tt := teeth[c.desc]
+		tt.refused = c.refused
+		tt.answered = tt.answered || c.truth != "REFUSE"
+		tt.caught = tt.caught || w || n
+		teeth[c.desc] = tt
+	}
+	if floor && !(wrong && none) {
+		t.Errorf("no cell fails a resolver that places a wrong name (%v) or nothing (%v)", !wrong, !none)
+	}
+}
+
+// chmodCells is TestPtracePathOpNameIsTheObjectOrUnplaced's
+// follow-the-last-link dimension (#13608): for a chmod, fchmod, fchmodat or
+// fchmodat2, the name chmodTarget places, looked up through
+// /proc/<child>/root, must reach the (dev, ino) the oracle child opens the way
+// chmod walks it (the last link followed, or not with AT_SYMLINK_NOFOLLOW),
+// or nothing is placed. A cell the kernel refuses is not judged.
+//
+// Unplacing everything would pass that, so with sharesRoot (the tracee shares
+// this test's root, which needs no privilege) the floor cells must be placed.
+func chmodCells(t *testing.T, o *pathOracle, sharesRoot bool, cells []struct{ base, path string }, work string) []oracleCell {
+	t.Helper()
+	type chmodCell struct {
+		base, path string
+		nofollow   bool
+	}
+	all := make([]chmodCell, 0, len(cells)+32)
+	for _, c := range cells {
+		all = append(all, chmodCell{c.base, c.path, false})
+	}
+	for _, p := range []string{"link", "rel", "flink", "frel", "dangling", "link/", "flink/", filepath.Join(work, "flink")} {
+		all = append(all, chmodCell{"cwd", p, false}, chmodCell{"cwd", p, true})
+	}
+	all = append(all, chmodCell{"dirfd", "../flink", false}, chmodCell{"dirfd", "../flink", true},
+		chmodCell{"cwd", "", false}, chmodCell{"dirfd", "", false}, chmodCell{"pipe", "", false}, chmodCell{"deleted", "", false},
+		chmodCell{"cwd", "/proc/self", false}, chmodCell{"cwd", "/proc/self/status", false},
+		chmodCell{"cwd", fmt.Sprintf("/proc/self/fd/%d", o.deleted), false},
+		chmodCell{"cwd", "/proc/self/fdinfo/f", false}, chmodCell{"cwd", "/proc/thread-self/../../fdinfo/f", false},
+		chmodCell{"cwd", "/dev/fd/../fdinfo/f", false}, chmodCell{"cwd", "/proc/self/fdinfo/../fdinfo/f", false},
+		chmodCell{"cwd", "/proc/net/dev", false},
+		// the kernel ignores dirfd for an absolute path (review round 1 on #14120)
+		chmodCell{"bad", filepath.Join(work, "f"), false}, chmodCell{"bad", filepath.Join(work, "flink"), false})
+	floor := map[chmodCell]bool{
+		{"cwd", "f", false}: true, {"cwd", "link", false}: true, {"cwd", "rel", false}: true,
+		{"cwd", "flink", false}: true, {"cwd", "frel", false}: true, {"cwd", "flink", true}: true,
+		{"cwd", "link/f", false}: true, {"dirfd", "../flink", false}: true, {"dirfd", "", false}: true,
+		{"cwd", "", false}: true, {"bad", filepath.Join(work, "f"), false}: true, {"bad", filepath.Join(work, "flink"), false}: true,
+	}
+	// The kernel refuses these in every environment: a trailing slash after a
+	// file, a link to nothing followed, a pipe as a directory, and a name
+	// procfs does not have (/proc/net/dev below is the one it has).
+	refused := map[chmodCell]bool{
+		{"cwd", "f/", false}: true, {"cwd", "flink/", false}: true, {"cwd", "flink/", true}: true,
+		{"cwd", "dangling", false}: true, {"cwd", fmt.Sprintf("/proc/self/fd/%d/x", o.pipe), false}: true,
+		{"cwd", "/proc/net/x", false}: true,
+	}
+	out := make([]oracleCell, 0, len(all))
+	for _, c := range all {
+		op := "chmod/"
+		if c.nofollow {
+			op = "chmodnf/"
+		}
+		truth := o.ask(t, op+c.base, c.path)
+		dirfd := int32(unix.AT_FDCWD)
+		switch c.base {
+		case "dirfd":
+			dirfd = int32(o.dirfd) //nolint:gosec // a descriptor number
+		case "pipe":
+			dirfd = int32(o.pipe) //nolint:gosec // a descriptor number
+		case "deleted":
+			dirfd = int32(o.deleted) //nolint:gosec // a descriptor number
+		case "bad":
+			dirfd = -1
+		}
+		got, ok := chmodTarget(o.pid, dirfd, c.path, c.path == "", !c.nofollow)
+		must := sharesRoot && floor[c]
+		out = append(out, oracleCell{fmt.Sprintf("chmod %s %q (nofollow %v)", c.base, c.path, c.nofollow), refused[c], truth, got, ok, func(got string, ok bool) string {
+			if truth == "REFUSE" || !ok {
+				if must {
+					return fmt.Sprintf("unplaced or refused (oracle %q) in the floor", truth)
+				}
+				return "" // unplaced, or the kernel refuses the chmod
+			}
+			var dev, ino uint64
+			if _, err := fmt.Sscanf(truth, "OK %d %d", &dev, &ino); err != nil {
+				return fmt.Sprintf("oracle answer %q", truth)
+			}
+			var st unix.Stat_t
+			err := unix.Lstat(fmt.Sprintf("/proc/%d/root", o.pid)+got, &st)
+			if err != nil || uint64(st.Dev) != dev || st.Ino != ino { //nolint:unconvert // Stat_t.Dev width differs across GOARCH
+				return fmt.Sprintf("placed %q, but the kernel changes %d:%d (placed: %d:%d, err %v)",
+					got, dev, ino, uint64(st.Dev), st.Ino, err) //nolint:unconvert // Stat_t.Dev width differs across GOARCH
+			}
+			return ""
+		}})
+	}
+	return out
+}
+
+// A chmod name the kernel's walk moved off the lexical join is bound to the
+// entry stop, as a walked rename's is, and counted (path-resolved-at-entry);
+// a plain name is not (#13608).
+func TestPtraceChmodNameFollowedAtEntryIsCounted(t *testing.T) {
+	dir := realTempDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "f"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("f", filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	p := newDigestTestContext(t)
+	for _, path := range []string{"alias", "f"} {
+		if got, ok := p.chmodResolver(true)(os.Getpid(), 0, filepath.Join(dir, path), false); !ok || got != filepath.Join(dir, "f") {
+			t.Fatalf("chmod %s placed %q (ok %v), want %q", path, got, ok, filepath.Join(dir, "f"))
+		}
+	}
+	if p.pathsResolvedAtEntry != 1 {
+		t.Fatalf("pathsResolvedAtEntry = %d, want 1: the name followed through alias is counted, the plain one not", p.pathsResolvedAtEntry)
+	}
+	// Review round 2 on #14120: a step whose file type cannot be read is not a
+	// non-link; read as one, the link itself was placed for its target's chmod.
+	defer func(f func(int, *unix.Stat_t) error) { fstatFD = f }(fstatFD)
+	fstatFD = func(int, *unix.Stat_t) error { return unix.EIO }
+	for _, path := range []string{"alias", "f"} {
+		if got, ok := chmodTarget(os.Getpid(), 0, filepath.Join(dir, path), false, true); ok {
+			t.Errorf("chmod %s placed %q with the file type unreadable; want it unplaced", path, got)
+		}
 	}
 }
 

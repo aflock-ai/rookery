@@ -182,7 +182,7 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			addCount(GapSyscallStopsLost, d.PtraceSyscallStopsLost,
 				"syscall stops whose registers or arguments could not be read (process killed while stopped)")
 			addCount(GapPathResolvedAtEntry, d.PtracePathsResolvedAtEntry,
-				"rename and unlink names resolved through a symlink or `..` when the call began; another process can change that path before the kernel walks it, so they name what it reached then")
+				"rename, unlink and chmod names resolved through a symlink or `..` when the call began; another process can change that path before the kernel walks it, so they name what it reached then")
 			addCount(GapDescendantsUnconfirmed, d.PtraceDescendantsUnconfirmed,
 				"processes the command left running were killed but not confirmed dead; one may act after the trace")
 		}

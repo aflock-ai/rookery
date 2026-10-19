@@ -1788,35 +1788,36 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		// unlinkat(dirfd, pathname, flags)
 		p.recordDelete(pid, int32(argArray[0]), argArray[1])
 
-	// chmod, fchmod, fchmodat and fchmodat2 keep the name the build gave,
-	// made absolute lexically (lexicalAtPath), as before #13474: the
-	// user-space walk could not be made to name chmod's target reliably
-	// (nine review rounds on #13474, eight of them chmod). A kernel-side walk
-	// is the follow-up.
+	// chmod, fchmod, fchmodat and fchmodat2 name the object the kernel's own
+	// walk reaches for the tracee, the last link followed (chmodTarget,
+	// #13608): a user-space model of that walk could not be made to name it
+	// reliably (nine review rounds on #13474, eight of them chmod).
 	case sysChmod:
 		// chmod(pathname, mode)
-		if path, ok := p.readAtPath(pid, unix.AT_FDCWD, argArray[0], false, lexicalAtPath); ok {
+		if path, ok := p.readAtPath(pid, unix.AT_FDCWD, argArray[0], false, p.chmodResolver(true)); ok {
 			p.recordPermChange(pid, path, uint32(argArray[1]))
 		}
 
 	case unix.SYS_FCHMOD:
 		// fchmod(fd, mode): the file is the one the descriptor refers to.
-		if path, ok := p.atPathResolved(pid, int32(argArray[0]), "", true, lexicalAtPath); ok {
+		if path, ok := p.atPathResolved(pid, int32(argArray[0]), "", true, p.chmodResolver(true)); ok {
 			p.recordPermChange(pid, path, uint32(argArray[1]))
 		}
 
 	case unix.SYS_FCHMODAT:
 		// fchmodat(dirfd, pathname, mode): the syscall takes no flags.
-		if path, ok := p.readAtPath(pid, int32(argArray[0]), argArray[1], false, lexicalAtPath); ok {
+		if path, ok := p.readAtPath(pid, int32(argArray[0]), argArray[1], false, p.chmodResolver(true)); ok {
 			p.recordPermChange(pid, path, uint32(argArray[2]))
 		}
 
 	case unix.SYS_FCHMODAT2:
 		// fchmodat2(dirfd, pathname, mode, flags): with AT_EMPTY_PATH and an
 		// empty pathname it changes the file dirfd refers to (what glibc's
-		// fchmodat(fd, "", mode, AT_EMPTY_PATH) issues).
+		// fchmodat(fd, "", mode, AT_EMPTY_PATH) issues), and with
+		// AT_SYMLINK_NOFOLLOW it does not follow a last-component link.
 		emptyPath := argArray[3]&unix.AT_EMPTY_PATH != 0
-		if path, ok := p.readAtPath(pid, int32(argArray[0]), argArray[1], emptyPath, lexicalAtPath); ok {
+		follow := argArray[3]&unix.AT_SYMLINK_NOFOLLOW == 0
+		if path, ok := p.readAtPath(pid, int32(argArray[0]), argArray[1], emptyPath, p.chmodResolver(follow)); ok {
 			p.recordPermChange(pid, path, uint32(argArray[2]))
 		}
 
@@ -2220,7 +2221,7 @@ func resolveAtPath(pid int, dirfd int32, path string, emptyPath bool) (string, b
 	return resolveName(pid, view, dir, path)
 }
 
-// lexicalAtPath is how chmod's path is made absolute: joined with the
+// lexicalAtPath is a path made absolute with no walk at all: joined with the
 // tracee's cwd or dirfd as the /proc link reads, the last component and
 // every symlink kept as named, and a path with `..` joined but never
 // cleaned. It claims no more than that: the name the build gave, placed.
@@ -2262,7 +2263,7 @@ func (p *ptraceContext) walkAtPath(pid int, dirfd int32, path string, emptyPath 
 }
 
 // atResolver makes an *at path argument absolute: walkAtPath for rename
-// and unlink, lexicalAtPath for chmod.
+// and unlink, chmodResolver for chmod.
 type atResolver func(pid int, dirfd int32, path string, emptyPath bool) (string, bool)
 
 // traceeView is the prefix through which this walker sees the filesystem the
@@ -2354,8 +2355,13 @@ type mountedObject struct {
 // statMount stats path, following every link, and reports the object and its
 // mount id; false when the kernel does not report the mount id.
 func statMount(path string) (mountedObject, bool) {
+	return statxMount(unix.AT_FDCWD, path, 0)
+}
+
+// statxMount is statMount of statx(dirfd, path, flags).
+func statxMount(dirfd int, path string, flags int) (mountedObject, bool) {
 	var st unix.Statx_t
-	if err := unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_INO|unix.STATX_MNT_ID, &st); err != nil ||
+	if err := unix.Statx(dirfd, path, flags, unix.STATX_INO|unix.STATX_MNT_ID, &st); err != nil ||
 		st.Mask&unix.STATX_INO == 0 || st.Mask&unix.STATX_MNT_ID == 0 {
 		return mountedObject{}, false
 	}

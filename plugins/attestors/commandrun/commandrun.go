@@ -1137,10 +1137,10 @@ type TraceDiagnostics struct {
 	// --require-zero-drops.
 	PtraceSyscallStopsLost uint64 `json:"ptraceSyscallStopsLost,omitempty"`
 
-	// PtracePathsResolvedAtEntry counts rename and unlink names the ptrace
+	// PtracePathsResolvedAtEntry counts rename, unlink and chmod names the ptrace
 	// tracer resolved through a symlink, a procfs link or `..` at the entry
 	// stop: they name what that path reached then, and another process can
-	// change the filesystem before the kernel walks it (#13337, #13474).
+	// change the filesystem before the kernel walks it (#13337, #13474, #13608).
 	PtracePathsResolvedAtEntry uint64 `json:"ptracePathsResolvedAtEntry,omitempty"`
 
 	// PtraceDescendantsKilled counts processes of the traced tree still
