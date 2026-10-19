@@ -15,9 +15,12 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -140,33 +143,40 @@ func daemonServeCmd() *cobra.Command {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "cilockd: peer lookup unavailable:", lerr)
 				lookup = nil
 			}
-			ln = cilockd.IdentifyingListener(ln, id, lookup, cmd.ErrOrStderr())
 			cfg, err := daemonConfig(id, daemonInstalledPlatform(), Version)
 			if err != nil {
 				return err
 			}
-			h, err := cilockd.Handler(cfg)
-			if err != nil {
-				return err
-			}
-			srv := &http.Server{
-				Handler:           h,
-				ConnContext:       cilockd.ConnContext,
-				ReadHeaderTimeout: 10 * time.Second,
-			}
-			go func() {
-				<-ctx.Done()
-				_ = srv.Close()
-			}()
-			if err := cilockd.NotifyReady(); err != nil {
-				return err
-			}
-			if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-				return err
-			}
-			return nil
+			return runListener(ctx, ln, cfg, lookup, cmd.ErrOrStderr(), cilockd.NotifyReady)
 		},
 	}
 	cmd.Flags().StringVar(&listen, "listen", "", "Listen address; only "+cilockd.ListenAddr+" is accepted")
 	return cmd
+}
+
+// runListener is the listener `_serve` runs, from the identifying listener
+// to the MCP server, until ctx ends. lookup is the kernel's connection table;
+// it is the one part a test replaces, because a test runs as one uid and the
+// daemon refuses its own (daemon_conformance_test.go).
+func runListener(ctx context.Context, ln net.Listener, cfg cilockd.Config, lookup cilockd.PeerLookup, log io.Writer, ready func() error) error {
+	h, err := cilockd.Handler(cfg)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Handler:           h,
+		ConnContext:       cilockd.ConnContext,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	if err := ready(); err != nil {
+		return err
+	}
+	if err := srv.Serve(cilockd.IdentifyingListener(ln, cfg.Identity, lookup, log)); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
