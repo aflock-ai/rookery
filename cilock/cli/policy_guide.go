@@ -391,6 +391,15 @@ The SDLC reason: the artifact you tested and ship is provably the one you built,
                             (attestation/policy/step.go buildStepContext). Seeded cross-step rule: products-from
                             (--rule products-from=<step>): every product this step ships is, by digest, a product of
                             <step>, for a copy/sign/publish step.
+                            Each collections[] entry is exactly {attestations, name, reference, tsaTime}: it carries
+                            NO signer, so no rule can compare signers across steps. Pin who signs each step with
+                            that step's functionaries instead.
+Every step is required; there is no optional or conditional step. Optional evidence is an external attestation
+with "required": false. To nest one policy's VSA in another, declare an external of the VSA predicate type with
+childPolicyDigest (sha256 of the child policy payload: only that policy's VSAs decide it, the latest by RFC 3161
+time, so sign the child VSA with --vsa-timestamp-servers) and, to match it by commit, commitSubject (the subject
+prefix, e.g. https://pushgate.dev/v0.1/commithash:; attestation/policy/step.go ExternalAttestation). A VSA that
+cilock verify --subjects sha1:<sha> writes is named sha1:<sha>, so commitSubject does not match it.
 Add a chained step: cilock policy template -p <draft> --add-step test-built --goal tests --artifacts-from app-build
 Record producers first: a step's artifactsFrom and attestationsFrom read evidence its upstream already recorded.`
 

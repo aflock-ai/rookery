@@ -64,7 +64,13 @@ the object a rule on that attestor evaluates.
 const regoInputNote = `A rule reads this JSON as input.attestation when the verifier adds
 cross-step (attestationsFrom) or timestamp context, which a platform-signed
 step always has, and as bare input otherwise. Read it the way the seeded rules
-do: pred := object.get(input, "attestation", input)`
+do: pred := object.get(input, "attestation", input)
+
+The verifier also adds fields no envelope carries, so this command cannot
+show them: input.collection.tsaTime (this collection's verified TSA time),
+input.steps.<step>.collections[] entries of {attestations, name, reference,
+tsaTime} for each attestationsFrom step, and input.external.<name>. No signer
+appears anywhere in a rule's input.`
 
 type inputStatement struct {
 	Subject []struct {

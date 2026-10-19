@@ -802,12 +802,20 @@ func buildNoSubjectError(vo options.VerifyOptions) error {
 		"    --directory-path <dir>    hash the directory you're verifying\n" +
 		"    --subjects <sha256:hex>   pass a digest directly (repeatable)"
 
+	msg := baseMsg
+	// --commit anchors only a platform verify; this local one never reads it,
+	// so say how to name the commit here rather than leave the flag looking
+	// ignored (#13459).
+	if c := strings.TrimSpace(vo.CommitHash); c != "" {
+		msg += "\n  --commit anchors a platform verify only; this local verify does not read it.\n" +
+			"  Name the commit as a subject instead: --subjects sha1:" + c
+	}
 	candidates := candidateSubjectsFromEnvelopes(append([]string(nil), append(vo.AttestationFilePaths, vo.BundlePaths...)...))
 	if len(candidates) == 0 {
-		return fmt.Errorf("%s", baseMsg)
+		return fmt.Errorf("%s", msg)
 	}
 	return fmt.Errorf("%s\n  Candidates found in the supplied envelope(s):\n    --subjects %s",
-		baseMsg, strings.Join(candidates, "\n    --subjects "))
+		msg, strings.Join(candidates, "\n    --subjects "))
 }
 
 // candidateSubjectsFromEnvelopes scans the supplied attestation/bundle

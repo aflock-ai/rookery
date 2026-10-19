@@ -71,6 +71,15 @@ Fill a rule slot with --fill <step>.<rule>=<json>; edit any other slot, and
 any rule, by hand. Steps you add or write by hand are proved exactly like
 templated ones.
 
+The functionary is read from the agent enrolled on THIS host for
+--platform-url (see 'cilock agent status'); on a host with none, template
+refuses. Run it where the agent that signs the evidence is enrolled.
+
+Every step is required: verify fails unless each step has passing evidence,
+and there is no optional or conditional step. Optional evidence is an
+external attestation with "required": false. template adds steps but never
+removes one; delete a step from the JSON by hand.
+
 Three forms:
   create    --goal <id>... [-o .pushgate/policy.json] [--force]
   add step  -p <draft> --add-step <name> (--goal <id> | --attestor <name|type>...)

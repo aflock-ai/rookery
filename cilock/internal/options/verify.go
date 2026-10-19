@@ -428,9 +428,9 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 	vo.SignerOptions.AddFlags(cmd)
 	vo.KMSSignerProviderOptions.AddFlags(cmd)
 	cmd.Flags().StringVar(&vo.VSAOutFilePath, "vsa-outfile", "",
-		"Write the Verification Summary Attestation (VSA) DSSE envelope to this path. Written on both pass and fail — downstream policies can still inspect a FAILED VSA. Requires signer flags for a signed DSSE; without a signer, emits the unsigned in-toto Statement JSON.")
+		"Write the Verification Summary Attestation (VSA) DSSE envelope to this path. Written on both pass and fail — downstream policies can still inspect a FAILED VSA. Requires signer flags for a signed DSSE; without a signer, emits the unsigned in-toto Statement JSON. Its subjects are the verified artifacts, named as given: --subjects sha1:<sha> yields the subject sha1:<sha>, which a parent policy's external with commitSubject does not match (that matches only a subject spelled <commitSubject><sha>).")
 	cmd.Flags().StringSliceVar(&vo.VSATimestampServers, "vsa-timestamp-servers", []string{},
-		"Timestamp Authority Servers to use when signing the VSA envelope emitted via --vsa-outfile")
+		"Timestamp Authority Servers to use when signing the VSA envelope emitted via --vsa-outfile. Required when the VSA feeds a parent policy external with childPolicyDigest: the latest child VSA decides there, and a VSA without an RFC 3161 time is refused")
 	cmd.Flags().BoolVar(&vo.VSATimestampAllowHTTP, "vsa-timestamp-allow-http", false, timestampAllowHTTPUsage)
 	cmd.Flags().StringSliceVarP(&vo.AttestationFilePaths, "attestations", "a", []string{}, "Attestation files to test against the policy")
 	cmd.Flags().StringSliceVar(&vo.BundlePaths, "bundle", []string{},
@@ -445,7 +445,7 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVarP(&vo.ArtifactDirectoryPath, "directory-path", "", "", "Path to the directory subject to verify")
 	cmd.Flags().StringSliceVarP(&vo.AdditionalSubjects, "subjects", "s", []string{}, "Additional subjects to lookup attestations")
 	cmd.Flags().BoolVar(&vo.ClientSide, "client", false, "Verify locally under the platform-bound policy instead of asking the platform's verify door (which answers with a VSA)")
-	cmd.Flags().StringVar(&vo.CommitHash, "commit", "", "Commit anchor for a platform verify: the commit whose evidence the bound policy is evaluated against")
+	cmd.Flags().StringVar(&vo.CommitHash, "commit", "", "Commit anchor for a platform verify: the commit whose evidence the bound policy is evaluated against. A local verify (-p, --client, or --offline) does not read it; name the commit there with --subjects sha1:<sha>")
 	cmd.Flags().StringSliceVarP(&vo.PolicyCARootPaths, "policy-ca-roots", "", []string{}, "Paths to CA root certificates to use for verifying a policy signed with x.509")
 	cmd.Flags().StringSliceVarP(&vo.PolicyCAIntermediatePaths, "policy-ca-intermediates", "", []string{}, "Paths to CA intermediate certificates to use for verifying a policy signed with x.509")
 	cmd.Flags().StringSliceVarP(&vo.PolicyTimestampServers, "policy-timestamp-servers", "", []string{}, "Paths to the CA certificates for Timestamp Authority Servers to use when verifying policy signed with x.509")
