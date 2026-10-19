@@ -20,6 +20,13 @@ export const BEACON_WINDOW_MS = 60_000;
 export const PRUNE_BATCH = 500;
 export const PRUNE_MAX_BATCHES = 20;
 export const PRUNE_EVERY_MS = 3600e3;
+/**
+ * Spacing after a run that stopped at its cap with expired rows left (#13036).
+ * At the hourly spacing a run deletes at most PRUNE_BATCH * PRUNE_MAX_BATCHES
+ * rows per table an hour, which a flood of writes outgrows; a backlog run comes
+ * back this soon instead, so deletion keeps up while traffic does.
+ */
+export const PRUNE_BACKLOG_MS = 60e3;
 
 /**
  * Tables this module owns. schema.sql carries the same statements
@@ -97,6 +104,8 @@ const PRUNE_TARGETS: { table: string; column: string; cutoff: (now: number) => n
  * a run starts only by moving maintenance.next_at forward, and only one caller
  * can move it. Each table is deleted in batches of `batch` rows by indexed
  * column, at most `maxBatches` per table, so a backlog drains over several runs.
+ * A run that stops at the cap on any table hands the slot back after
+ * PRUNE_BACKLOG_MS rather than PRUNE_EVERY_MS.
  * Returns the rows deleted, or -1 when another run holds the slot.
  */
 export async function pruneExpired(
@@ -109,6 +118,7 @@ export async function pruneExpired(
   ).bind(now + PRUNE_EVERY_MS, now).run());
   if (claim.meta.changes !== 1) return -1;
   let deleted = 0;
+  let backlog = false;
   for (const { table, column, cutoff } of PRUNE_TARGETS) {
     for (let i = 0; i < maxBatches; i++) {
       const r = await db.prepare(
@@ -116,7 +126,12 @@ export async function pruneExpired(
       ).bind(cutoff(now), batch).run();
       deleted += r.meta.changes;
       if (r.meta.changes < batch) break;
+      if (i === maxBatches - 1) backlog = true;
     }
+  }
+  if (backlog) {
+    await db.prepare(`UPDATE maintenance SET next_at = ? WHERE job = 'retention'`).bind(now + PRUNE_BACKLOG_MS).run();
+    nextPruneCheck = Math.min(nextPruneCheck, now + PRUNE_BACKLOG_MS);
   }
   return deleted;
 }

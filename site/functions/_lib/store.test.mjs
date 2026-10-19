@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 import {
-  BEACON_LIMIT, BEACON_WINDOW_MS, PRUNE_EVERY_MS, RETENTION_MS, STORE_SCHEMA,
+  BEACON_LIMIT, BEACON_WINDOW_MS, PRUNE_BACKLOG_MS, PRUNE_EVERY_MS, RETENTION_MS, STORE_SCHEMA,
   beaconAllowed, pruneExpired, rememberReaders, resolveReader,
 } from './store.ts';
 import { readerId } from './pseudonym.ts';
@@ -97,6 +97,29 @@ test('retention deletes only rows past the window, in bounded batches, once per 
   assert.equal(count('visits'), 5);
   assert.equal(count('events'), 5);
   for (const { sql } of db.log.filter((l) => l.sql.startsWith('DELETE'))) assert.match(sql, /< \? LIMIT \?\)$/);
+});
+
+// #13036: a run that stops at its cap with expired rows left hands the slot
+// back after PRUNE_BACKLOG_MS instead of an hour, so a backlog a flood built
+// drains at the rate it grows. A run that finished keeps the hourly spacing.
+test('retention re-runs soon while a backlog remains, hourly once drained', async () => {
+  const db = seeded();
+  const now = 1_800_000_000_000;
+  const old = now - RETENTION_MS - 1;
+  const ins = db.sqlite.prepare('INSERT INTO visits (ts, visitor_id, path) VALUES (?, ?, ?)');
+  for (let i = 0; i < 45; i++) ins.run(old - i, `v${i}`, '/');
+  const count = () => Number(db.sqlite.prepare('SELECT COUNT(*) c FROM visits').get().c);
+  const opts = { batch: 10, maxBatches: 2 };
+
+  const b = PRUNE_BACKLOG_MS;
+  assert.ok(b < PRUNE_EVERY_MS);
+  assert.equal(await pruneExpired(db, now, opts), 20, 'capped: 25 left');
+  assert.equal(await pruneExpired(db, now + b - 1, opts), -1, 'not before the backlog interval');
+  assert.equal(await pruneExpired(db, now + b, opts), 20, 'capped again: 5 left');
+  assert.equal(await pruneExpired(db, now + 2 * b, opts), 5, 'drained');
+  assert.equal(count(), 0);
+  assert.equal(await pruneExpired(db, now + 3 * b, opts), -1, 'a drained run keeps the hourly spacing');
+  assert.equal(await pruneExpired(db, now + 2 * b + PRUNE_EVERY_MS, opts), 0);
 });
 
 test('retention clears spent rate windows and stale reader links', async () => {
