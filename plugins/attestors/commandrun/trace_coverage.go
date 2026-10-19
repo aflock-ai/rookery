@@ -122,9 +122,10 @@ type traceCoverageInput struct {
 // ptraceUntracedSyscalls names what the ptrace handler set does not observe
 // (tracing_linux.go handleSyscall). Kept next to the gap so the claim and the
 // code it describes are reviewed together.
-const ptraceUntracedSyscalls = "the ptrace backend records execve, execveat, openat and the network/file-op " +
-	"syscalls it has handlers for; open(2), openat2, creat, and io_uring file access are not recorded, and an " +
-	"execveat through a descriptor or relative path is recorded without its program path"
+const ptraceUntracedSyscalls = "the ptrace backend records execve, execveat, open, creat, openat, openat2, " +
+	"open_by_handle_at and the network/file-op syscalls it has handlers for; io_uring file access is not recorded, and an " +
+	"execveat through a descriptor or relative path is recorded without its program path; openat2's O_CREAT and O_TRUNC " +
+	"are read from tracee memory, so a creation or truncation by a read-only openat2 may be missing from the writes"
 
 // deriveTraceCoverage computes coverage from facts already in the predicate
 // (the backend and diagnostics) plus the fanotify outcome. It is pure so a

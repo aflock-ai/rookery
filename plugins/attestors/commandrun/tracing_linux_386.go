@@ -44,7 +44,7 @@ func getSyscallReturn(regs unix.PtraceRegs) int64 {
 	return int64(regs.Eax)
 }
 
-// The legacy path syscalls rename, unlink, rmdir and chmod exist on this
+// The legacy path syscalls rename, unlink, rmdir, chmod, open and creat exist on this
 // architecture; handleSyscall records them like their *at forms.
 const (
 	sysRename = unix.SYS_RENAME
@@ -52,4 +52,6 @@ const (
 	sysRmdir  = unix.SYS_RMDIR
 	sysChmod  = unix.SYS_CHMOD
 	sysDup2   = unix.SYS_DUP2
+	sysOpen   = unix.SYS_OPEN
+	sysCreat  = unix.SYS_CREAT
 )

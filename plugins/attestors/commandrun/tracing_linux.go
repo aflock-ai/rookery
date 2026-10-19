@@ -79,7 +79,7 @@ type ptraceContext struct {
 	// Records are kept per process: a thread files its activity under its
 	// thread group, never under a record of its own (#13338).
 	threadGroup map[int]int
-	// pendingOpens holds an openat's arguments from its entry stop until its
+	// pendingOpens holds an open's arguments from its entry stop until its
 	// exit stop, per tid: the open is recorded at exit, through the
 	// descriptor the kernel returned (see handleOpenatExit).
 	pendingOpens map[int]pendingOpen
@@ -1070,7 +1070,7 @@ func (p *ptraceContext) nextSyscall(pid int) error {
 // handleSyscallExit handles a syscall-exit stop.
 func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
 	switch getSyscallId(regs) {
-	case unix.SYS_OPENAT:
+	case unix.SYS_OPENAT, sysOpen, sysCreat, unix.SYS_OPENAT2, unix.SYS_OPEN_BY_HANDLE_AT:
 		p.handleOpenatExit(pid, regs)
 	case unix.SYS_RENAMEAT2, unix.SYS_RENAMEAT, sysRename, unix.SYS_UNLINKAT, sysUnlink, sysRmdir:
 		p.handlePathOpExit(pid, regs)
@@ -1079,7 +1079,7 @@ func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
 	}
 }
 
-// pendingOpen is an openat's arguments, read at its entry stop.
+// pendingOpen is an open's arguments (openat or any other open-family call), read at its entry stop.
 type pendingOpen struct {
 	path  string
 	dirfd int32
@@ -1087,6 +1087,86 @@ type pendingOpen struct {
 	// churn: descriptors another task sharing this descriptor table could
 	// replace or free between this open's entry and exit (fdChurned).
 	churn []fdRange
+	// pathless: the call named no path the tracer can resolve
+	// (open_by_handle_at, openat2 with RESOLVE_IN_ROOT); the file is named
+	// from the returned descriptor.
+	pathless bool
+	// flagsFromFD: flags came from tracee memory (openat2's open_how), so the
+	// access mode is re-read from the returned descriptor at exit.
+	flagsFromFD bool
+}
+
+// fdOpenFlags returns entry with its access mode and O_PATH replaced by the
+// ones the kernel recorded for the open file, read from fdinfo (the "flags:"
+// line, octal). Unreadable, it is taken as O_RDWR without O_PATH, so the open
+// is recorded as both a read and a write. The other bits (O_CREAT, O_TRUNC)
+// are not kept on the open file and stay as read at entry, from tracee
+// memory a racing thread can rewrite: a truncation or creation by a
+// read-only openat2 cannot be proven either way, and the coverage gap
+// (ptraceUntracedSyscalls) says so.
+func fdOpenFlags(fdinfo string, entry int) int {
+	const mode = unix.O_ACCMODE | unix.O_PATH
+	rest := entry &^ mode
+	b, err := os.ReadFile(fdinfo) //nolint:gosec // a /proc/<pid>/fdinfo/<fd> path the tracer built
+	if err != nil {
+		return rest | unix.O_RDWR
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		v, ok := strings.CutPrefix(line, "flags:")
+		if !ok {
+			continue
+		}
+		f, err := strconv.ParseUint(strings.TrimSpace(v), 8, 32)
+		if err != nil {
+			break
+		}
+		return rest | int(f)&mode //nolint:gosec // parsed with a 32-bit bound
+	}
+	return rest | unix.O_RDWR
+}
+
+// rememberOpen keeps an open's arguments from its entry stop. pathAddr is
+// the path's address in the tracee.
+func (p *ptraceContext) rememberOpen(pid int, dirfd int32, pathAddr uintptr, flags int) error {
+	file, err := p.readSyscallReg(pid, pathAddr, MAX_PATH_LEN)
+	if err != nil {
+		return err
+	}
+	p.keepPendingOpen(pid, pendingOpen{path: file, dirfd: dirfd, flags: flags})
+	return nil
+}
+
+// rememberPathlessOpen keeps an open whose file only its descriptor names.
+func (p *ptraceContext) rememberPathlessOpen(pid, flags int) {
+	p.keepPendingOpen(pid, pendingOpen{dirfd: unix.AT_FDCWD, flags: flags, pathless: true})
+}
+
+func (p *ptraceContext) keepPendingOpen(pid int, po pendingOpen) {
+	if p.pendingOpens == nil {
+		p.pendingOpens = make(map[int]pendingOpen)
+	}
+	po.churn = p.fdMutationsInFlight(pid)
+	p.pendingOpens[pid] = po
+}
+
+// readOpenHow reads openat2's struct open_how (flags, mode, resolve; three
+// u64 fields, 24 bytes in every version) from the tracee. A struct it cannot
+// read is taken as O_RDWR: the open is then recorded both as a write and as
+// a read, never as neither.
+func (p *ptraceContext) readOpenHow(pid int, addr, size uintptr) (flags int, inRoot bool) {
+	const openHowSize = 24
+	if size < openHowSize {
+		return unix.O_RDWR, false // the kernel fails it with EINVAL
+	}
+	var how [openHowSize]byte
+	local := []unix.Iovec{{Base: &how[0], Len: getNativeUint(openHowSize)}}
+	remote := []unix.RemoteIovec{{Base: addr, Len: openHowSize}}
+	if n, err := unix.ProcessVMReadv(pid, local, remote, 0); err != nil || n != openHowSize {
+		return unix.O_RDWR, false
+	}
+	flags = int(binary.LittleEndian.Uint64(how[0:8])) //nolint:gosec // open flags fit an int
+	resolve := binary.LittleEndian.Uint64(how[16:24])
+	return flags, resolve&unix.RESOLVE_IN_ROOT != 0
 }
 
 // handleOpenatExit records an openat at its exit stop. The tracee is stopped,
@@ -1116,7 +1196,37 @@ func (p *ptraceContext) handleOpenatExit(pid int, regs unix.PtraceRegs) {
 // tracee pid now holds.
 func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	fdLink := fmt.Sprintf("/proc/%d/fd/%d", pid, ret)
-	file := p.openName(pid, po, ret, fdLink)
+	var file string
+	if po.pathless {
+		target, err := os.Readlink(fdLink)
+		if err != nil || !filepath.IsAbs(target) {
+			p.namesUnproven++
+			p.noteNameEvent(pid, "open", fmt.Sprintf("unproven open: an open by file handle or under RESOLVE_IN_ROOT returned descriptor %d, which names no path (%q); nothing could be recorded for it", ret, target))
+			return
+		}
+		if po.fdChurned(ret) {
+			// The descriptor is the only name this open has, and a task
+			// sharing the table may have put another file on it: recording
+			// that file would attribute the open to it. Counted, not recorded.
+			p.namesUnproven++
+			p.noteNameEvent(pid, "open", fmt.Sprintf("unproven open: a task sharing the descriptor table replaced or freed descriptor %d while an open by file handle or under RESOLVE_IN_ROOT ran; nothing could be recorded for it", ret))
+			return
+		}
+		file = target
+	} else {
+		file = p.openName(pid, po, ret, fdLink)
+	}
+	if po.flagsFromFD {
+		if po.fdChurned(ret) {
+			// A sibling may have put another open file on the descriptor, so
+			// its mode is not this open's either: taken as O_RDWR, so the
+			// open still counts as a read and a write. openName has already
+			// counted the descriptor unproven.
+			po.flags = po.flags&^(unix.O_ACCMODE|unix.O_PATH) | unix.O_RDWR
+		} else {
+			po.flags = fdOpenFlags(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, ret), po.flags)
+		}
+	}
 	procInfo := p.getProcInfo(pid)
 	// An open that grants a write is recorded as a write, whatever the
 	// process does with the descriptor afterwards: the shell and dd move it
@@ -1491,19 +1601,39 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		}
 		p.keepExecPath(pid, program)
 
+	// Every syscall that opens a file (#14042). Entry only remembers the
+	// arguments; the open is recorded at its exit stop, through the
+	// descriptor the kernel returned (handleOpenatExit). openat alone used to
+	// be handled, so a raw open(2) (musl's open() on x86_64), creat, openat2
+	// or open_by_handle_at read was missing from the materials.
 	case unix.SYS_OPENAT:
-		// Entry only remembers the arguments; the open is recorded at its
-		// exit stop, through the descriptor the kernel returned
-		// (handleOpenatExit).
-		file, err := p.readSyscallReg(pid, argArray[1], MAX_PATH_LEN)
-		if err != nil {
-			return err
+		return p.rememberOpen(pid, int32(argArray[0]), argArray[1], int(argArray[2])) //nolint:gosec // syscall argument registers: an int dirfd and int flags
+	case sysOpen:
+		return p.rememberOpen(pid, unix.AT_FDCWD, argArray[0], int(argArray[1])) //nolint:gosec // an int flags register
+	case sysCreat:
+		return p.rememberOpen(pid, unix.AT_FDCWD, argArray[0], unix.O_CREAT|unix.O_WRONLY|unix.O_TRUNC)
+	case unix.SYS_OPENAT2:
+		flags, inRoot := p.readOpenHow(pid, argArray[2], argArray[3])
+		var err error
+		if inRoot {
+			// RESOLVE_IN_ROOT resolves even an absolute path under dirfd, so
+			// the path string names nothing on its own: name the file from
+			// the returned descriptor instead.
+			p.rememberPathlessOpen(pid, flags)
+		} else {
+			err = p.rememberOpen(pid, int32(argArray[0]), argArray[1], flags) //nolint:gosec // an int dirfd register
 		}
-		if p.pendingOpens == nil {
-			p.pendingOpens = make(map[int]pendingOpen)
+		// open_how is tracee memory another thread can rewrite after this
+		// read and before the kernel copies it, so its access mode is taken
+		// from the descriptor at exit (fdOpenFlags), never from this read.
+		if po, ok := p.pendingOpens[pid]; ok && err == nil {
+			po.flagsFromFD = true
+			p.pendingOpens[pid] = po
 		}
-		p.pendingOpens[pid] = pendingOpen{path: file, dirfd: int32(argArray[0]), flags: int(argArray[2]), //nolint:gosec // syscall argument registers: an int dirfd and int flags
-			churn: p.fdMutationsInFlight(pid)}
+		return err
+	case unix.SYS_OPEN_BY_HANDLE_AT:
+		// A file handle, not a path: the file is named from the descriptor.
+		p.rememberPathlessOpen(pid, int(argArray[2])) //nolint:gosec // an int flags register
 
 	case unix.SYS_CLOSE:
 		p.noteFDMutation(pid, fdRange{lo: fdArg(argArray[0]), hi: fdArg(argArray[0])})
