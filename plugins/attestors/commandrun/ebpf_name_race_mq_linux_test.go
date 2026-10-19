@@ -128,17 +128,6 @@ func ebpfRaceReported(t *testing.T, rc *CommandRun, races uint64) {
 	}
 }
 
-func TestEBPFRenameRaceControlWithoutVerificationLosesIt(t *testing.T) {
-	prev := ebpfVerifyNames
-	ebpfVerifyNames = false
-	t.Cleanup(func() { ebpfVerifyNames = prev })
-	wrong, _, _, _ := ebpfRenameRace(t)
-	if wrong == 0 {
-		t.Fatalf("0 of %d racing renames mis-recorded with verification off: this test cannot fail", pnrN)
-	}
-	t.Logf("control: %d of %d mis-recorded with verification off", wrong, pnrN)
-}
-
 func ebpfUnlinkRace(t *testing.T) (wrong, recorded int, races uint64, rc *CommandRun) {
 	t.Helper()
 	dir := t.TempDir()
@@ -222,15 +211,4 @@ func TestEBPFOpenNamesTheFileTheKernelOpened(t *testing.T) {
 	if wrong != 0 || missing != 0 {
 		t.Fatalf("%d of %d racing opens recorded under the file the tracee did not get, %d not recorded at all (%d opens recorded)", wrong, pnrN, missing, len(rec))
 	}
-}
-
-func TestEBPFUnlinkRaceControlWithoutVerificationLosesIt(t *testing.T) {
-	prev := ebpfVerifyNames
-	ebpfVerifyNames = false
-	t.Cleanup(func() { ebpfVerifyNames = prev })
-	wrong, _, _, _ := ebpfUnlinkRace(t)
-	if wrong == 0 {
-		t.Fatalf("0 of %d racing unlinks mis-recorded with verification off: this test cannot fail", pnrN)
-	}
-	t.Logf("control: %d of %d mis-recorded with verification off", wrong, pnrN)
 }

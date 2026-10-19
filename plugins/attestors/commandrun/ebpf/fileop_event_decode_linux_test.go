@@ -36,7 +36,8 @@ func TestFileOpEventLayoutMatchesTheBPFStruct(t *testing.T) {
 func TestDecodeFileOpEventReadsRetAndIdentity(t *testing.T) {
 	raw := make([]byte, fileMutationEventSize)
 	binary.LittleEndian.PutUint32(raw[0:], EVT_RENAMEAT)
-	binary.LittleEndian.PutUint32(raw[16:], 4242) // pid
+	binary.LittleEndian.PutUint32(raw[16:], 4242)                 // pid
+	binary.LittleEndian.PutUint32(raw[40:], KNamePath|KNamePath2) // kname (#13623)
 	copy(raw[64:], "src/a\x00")
 	copy(raw[64+maxPath:], "src/b\x00")
 	retOff := 64 + 2*maxPath
@@ -57,7 +58,7 @@ func TestDecodeFileOpEventReadsRetAndIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev.Ret != -2 || !ev.IdentOK || ev.PID != 4242 || ev.Path != "src/a" || ev.Path2 != "src/b" {
+	if ev.Ret != -2 || !ev.IdentOK || ev.PID != 4242 || ev.Path != "src/a" || ev.Path2 != "src/b" || ev.KName != KNamePath|KNamePath2 {
 		t.Fatalf("decoded %+v", ev)
 	}
 	want := PathIdent{Kind: PathOpRename, ObjIno: 11, OldDirIno: 22, NewDirIno: 33, ObjDev: 1, OldDirDev: 2, NewDirDev: 3, OldName: "a", NewName: "b"}

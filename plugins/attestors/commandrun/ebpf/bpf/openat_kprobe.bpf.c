@@ -192,12 +192,16 @@ enum { PATHOP_RENAME = 1, PATHOP_UNLINK = 2, PATHOP_CHMOD = 3 };
 // for renameat2, path2 = the new name. Unused fields are zeroed.
 // The entry kprobe stashes it per task; the kretprobe adds ret and, when the
 // security_path_* hook fired for the same task, ident, then emits it.
+// When that hook could walk the object's name itself (kname_walk), it
+// overwrites path / path2 with the kernel's name and sets the KNAME_* bit
+// (#13623); a field without its bit still holds the user string.
 // Total: 32 + 16 + 16 + 4096 + 4096 + 8 + 552 = 8816 bytes
 struct file_mutation_event {
     struct cilock_evt_hdr hdr;
     __u32 mode;       // fchmodat: new permission bits; others: 0
     __u32 flags;      // renameat2 flags; unlinkat AT_REMOVEDIR flag
-    __u64 _pad;
+    __u32 kname;      // KNAME_PATH | KNAME_PATH2: which path is the kernel's
+    __u32 _pad;
     char  comm[TASK_COMM_LEN];
     char  path[MAX_PATH];
     char  path2[MAX_PATH]; // renameat2: newpath; others: empty
@@ -1297,6 +1301,303 @@ pathop_ident_commit(struct pathop_ident *id)
     bpf_map_update_elem(&pathop_ident_stash, &key, id, BPF_ANY);
 }
 
+// ───── the kernel's own name of a mutation's object (#13623) ───────
+// The identity above was checked in userspace by a stat made after the
+// event was consumed, and a tracee that swapped directories in between got
+// a wrong name through. kname_walk names the object here, inside the hook,
+// the way d_path does: up d_parent to the mount's root, across to the
+// mount point, until the calling task's root. bpf_d_path is not allowed on
+// security_path_*, so the walk is written out. Its result replaces the user
+// string in the stashed event and sets a KNAME_* bit; a walk that cannot be
+// completed or shown consistent leaves the bit clear, and userspace does not
+// record that name (it never falls back to a stat).
+//
+// Consistency: d_path holds rename_lock; a BPF program cannot. Each named
+// dentry's d_seq is read before its parent and name and read again once,
+// after the mutation's last walk (kname_holds). __d_move bumps d_seq on
+// every dentry it renames or moves,
+// so an even, unchanged value on every one says no name or parent in the
+// chain changed between its first read and the end: the names were all true
+// at the moment the last one was read. A walk that crosses a mount reads the
+// kernel's mount_lock sequence before and after, as d_path does: every
+// change to a mount's parent or mount point is made with it held for write,
+// so an even, unchanged value says the topology was not changing while it was
+// read. Its address comes from /proc/kallsyms (kname_cfg_map); without it no
+// walk that crosses a mount is proven. The task's root (dentry and mount,
+// two words a sibling sharing the fs_struct can change with chroot) is read
+// under fs->seq, which set_fs_root holds for write, and must be unchanged at
+// the end, so the walk never stops at a root pair that never existed. Too
+// deep (KNAME_DEPTH steps), a name
+// longer than NAME_MAX, an unhashed (unlinked) or disconnected dentry, or a
+// chain that reaches the namespace's root without passing the task's root
+// (an object outside a chroot) fails: d_path would name the first
+// "(deleted)" and the last unreachable.
+
+#define KNAME_PATH  1 // path holds the kernel's name of the source / target
+#define KNAME_PATH2 2 // path2 holds the kernel's name of the rename destination
+#define KNAME_DEPTH 64
+// Step records kept for one mutation: both walks of a rename, so that every
+// dentry and mount either walk read is checked once, after the last walk.
+#define KNAME_STEPS (2 * KNAME_DEPTH)
+
+// Only the fields the walk reads, matched to the running kernel's types by
+// name (CO-RE); the committed headers are reduced to the fields the rest of
+// the program uses.
+#pragma clang attribute push (__attribute__((preserve_access_index)), apply_to = record)
+struct seqcount___kname { unsigned int sequence; };
+struct seqcount_spinlock___kname { struct seqcount___kname seqcount; };
+struct qstr___kname {
+    union {
+        struct { __u32 hash; __u32 len; };
+        __u64 hash_len;
+    };
+    const unsigned char *name;
+};
+struct hlist_bl_node___kname { void *next; void **pprev; };
+struct dentry___kname {
+    struct seqcount_spinlock___kname d_seq;
+    struct hlist_bl_node___kname d_hash;
+    struct dentry___kname *d_parent;
+    struct qstr___kname d_name;
+};
+struct vfsmount___kname { struct dentry___kname *mnt_root; };
+struct mount___kname {
+    struct mount___kname *mnt_parent;
+    struct dentry___kname *mnt_mountpoint;
+    struct vfsmount___kname mnt;
+};
+struct path___kname { struct vfsmount___kname *mnt; struct dentry___kname *dentry; };
+struct fs_struct___kname { struct seqcount_spinlock___kname seq; struct path___kname root; };
+struct task_struct___kname { struct fs_struct___kname *fs; };
+#pragma clang attribute pop
+
+// The walk's state lives here, not in registers, and is read back through
+// volatile loads: the verifier then knows nothing of its values, so the two
+// kinds of step (a name, a mount crossing) reach the next iteration in the
+// same state and are explored once, not 2^KNAME_DEPTH times.
+struct kname_scratch {
+    char  buf[2 * MAX_PATH]; // built back to front, ending at buf[MAX_PATH-1]
+    __u64 ptr[KNAME_STEPS];  // a named dentry, or a crossed mount | 1
+    __u64 val[KNAME_STEPS];  // its d_seq, or the mount's mount point
+    __u64 par[KNAME_STEPS];  // a crossed mount's parent mount
+    __u64 d, vmnt, m;        // the step's dentry, its vfsmount and mount
+    __u32 off, n, done;      // buf start, steps of this mutation, walk reached the root
+    // One snapshot per mutation, shared by all its walks (kname_snap): the
+    // caller's root and fs->seq, and mount_lock's sequence.
+    __u64 fs, root_d, root_m;
+    __u32 fseq, mseq, mseq_ok;
+    __u32 crossed;           // some walk of this mutation crossed a mount
+};
+#define KV(x) (*(volatile typeof(x) *)&(x))
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct kname_scratch);
+} kname_buf SEC(".maps");
+
+// The kernel's mount_lock (a seqlock_t, whose first word is its sequence),
+// written by the consumer from /proc/kallsyms after load. Zero when the
+// symbol could not be read (no CAP_SYSLOG, kptr_restrict): then no walk that
+// crosses a mount is proven.
+struct kname_cfg {
+    __u64 mount_lock;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct kname_cfg);
+} kname_cfg_map SEC(".maps");
+
+// kname_mount_seq reads mount_lock's sequence into seq; 0 when it cannot.
+static __always_inline int
+kname_mount_seq(__u32 *seq)
+{
+    __u32 z = 0;
+    struct kname_cfg *c = bpf_map_lookup_elem(&kname_cfg_map, &z);
+    if (!c || !c->mount_lock) return 0;
+    return bpf_probe_read_kernel(seq, sizeof(*seq), (const void *)c->mount_lock) == 0;
+}
+
+static __always_inline struct vfsmount___kname *
+kname_vfsmount(struct mount___kname *m)
+{
+    return (void *)m + bpf_core_field_offset(struct mount___kname, mnt);
+}
+
+// kname_snap takes, once per mutation, the caller's root under fs->seq and
+// mount_lock's sequence; every walk of that mutation stops at that one root,
+// and kname_holds checks after the last walk that neither sequence moved. A
+// rename's two names therefore describe one root, never one each.
+static __always_inline struct kname_scratch *
+kname_snap(void)
+{
+#if defined(__TARGET_ARCH_arm64)
+    // A seqcount reader needs smp_rmb between the sequence loads and the
+    // loads they protect. x86's TSO keeps loads in order; arm64 does not, and
+    // this program has no load barrier to give it (BPF load-acquire needs
+    // Linux 6.15 and a newer clang than the pinned one). Without the ordering
+    // the checks prove nothing, so on arm64 no mutation name is proven: every
+    // one is counted unproven instead of recorded.
+    return NULL;
+#endif
+    if (!bpf_core_field_exists(struct dentry___kname, d_seq)) return NULL;
+    __u32 z = 0;
+    struct kname_scratch *s = bpf_map_lookup_elem(&kname_buf, &z);
+    if (!s) return NULL;
+    struct task_struct___kname *task = (void *)bpf_get_current_task();
+    struct fs_struct___kname *fs = BPF_CORE_READ(task, fs);
+    if (!fs) return NULL;
+    __u32 fseq = BPF_CORE_READ(fs, seq.seqcount.sequence);
+    if (fseq & 1) return NULL; // the root is being changed right now
+    struct dentry___kname *root_d = BPF_CORE_READ(fs, root.dentry);
+    struct vfsmount___kname *root_m = BPF_CORE_READ(fs, root.mnt);
+    if (!root_d || !root_m) return NULL;
+    __u32 mseq = 0;
+    int mseq_ok = kname_mount_seq(&mseq) && !(mseq & 1);
+    KV(s->fs) = (__u64)fs;
+    KV(s->fseq) = fseq;
+    KV(s->root_d) = (__u64)root_d;
+    KV(s->root_m) = (__u64)root_m;
+    KV(s->mseq) = mseq;
+    KV(s->mseq_ok) = mseq_ok;
+    KV(s->crossed) = 0;
+    KV(s->n) = 0;
+    return s;
+}
+
+// kname_holds reports whether the whole snapshot was still current after the
+// last walk: every dentry either walk named still has the d_seq it was read
+// under, every crossed mount still has its parent and mount point, no chroot
+// (fs->seq) and, if any walk crossed a mount, no topology change
+// (mount_lock). It is the only place a walk's reads are validated, so the
+// names of a rename are true at one moment together, not each at its own.
+static __always_inline int
+kname_holds(struct kname_scratch *s)
+{
+    __u32 steps = KV(s->n);
+    for (int i = 0; i < KNAME_STEPS; i++) {
+        if (i >= steps) break;
+        __u64 p = s->ptr[i], v = s->val[i];
+        if (p & 1) {
+            struct mount___kname *mp = (void *)(p & ~1ULL);
+            if ((__u64)BPF_CORE_READ(mp, mnt_mountpoint) != v) return 0;
+            if ((__u64)BPF_CORE_READ(mp, mnt_parent) != s->par[i]) return 0;
+        } else {
+            struct dentry___kname *dp = (void *)p;
+            if (BPF_CORE_READ(dp, d_seq.seqcount.sequence) != (__u32)v) return 0;
+        }
+    }
+    if (KV(s->crossed)) {
+        __u32 mseq2 = 0;
+        if (!kname_mount_seq(&mseq2) || mseq2 != KV(s->mseq)) return 0;
+    }
+    struct fs_struct___kname *fs = (void *)KV(s->fs);
+    return BPF_CORE_READ(fs, seq.seqcount.sequence) == KV(s->fseq);
+}
+
+// kname_walk writes the name of dentry d on mount vmnt, as the calling task
+// sees it from the snapshot's root, into dst, and appends every dentry and
+// mount it read to the snapshot's step records. It returns 1 for a complete
+// walk; nothing it read is trusted until kname_holds, after the last walk.
+static __always_inline int
+kname_walk(struct kname_scratch *s, struct dentry___kname *d, struct vfsmount___kname *vmnt, char *dst)
+{
+    if (!d || !vmnt) return 0;
+    struct dentry___kname *root_d = (void *)KV(s->root_d);
+    struct vfsmount___kname *root_m = (void *)KV(s->root_m);
+    int mseq_ok = KV(s->mseq_ok);
+    KV(s->d) = (__u64)d;
+    KV(s->vmnt) = (__u64)vmnt;
+    KV(s->m) = (__u64)vmnt - bpf_core_field_offset(struct mount___kname, mnt);
+    KV(s->off) = MAX_PATH - 1;
+    KV(s->done) = 0;
+    s->buf[MAX_PATH - 1] = '\0';
+    for (int i = 0; i < KNAME_DEPTH; i++) {
+        struct dentry___kname *cd = (void *)KV(s->d);
+        struct vfsmount___kname *cv = (void *)KV(s->vmnt);
+        struct mount___kname *cm = (void *)KV(s->m);
+        __u32 off = KV(s->off);
+        if (KV(s->n) >= KNAME_STEPS) break; // no room to record this step for kname_holds
+        // A second load, masked: the compiler cannot drop the mask as implied
+        // by the comparison above, and the verifier needs it as the bound.
+        __u32 n = KV(s->n) & (KNAME_STEPS - 1);
+        if (cd == root_d && cv == root_m) {
+            KV(s->done) = 1;
+            break;
+        }
+        if (cd == BPF_CORE_READ(cv, mnt_root)) {
+            struct mount___kname *parent = BPF_CORE_READ(cm, mnt_parent);
+            if (!parent || parent == cm) break; // the namespace's root, not the task's
+            if (!mseq_ok) break; // the topology cannot be shown stable
+            KV(s->crossed) = 1;
+            struct dentry___kname *mp = BPF_CORE_READ(cm, mnt_mountpoint);
+            s->ptr[n] = (__u64)cm | 1;
+            s->val[n] = (__u64)mp;
+            s->par[n] = (__u64)parent;
+            KV(s->n) = n + 1;
+            KV(s->d) = (__u64)mp;
+            KV(s->m) = (__u64)parent;
+            KV(s->vmnt) = (__u64)kname_vfsmount(parent);
+            continue;
+        }
+        __u32 seq = BPF_CORE_READ(cd, d_seq.seqcount.sequence);
+        if (seq & 1) break; // being renamed right now
+        if (!BPF_CORE_READ(cd, d_hash.pprev)) break; // unlinked: no name reaches it
+        struct dentry___kname *parent = BPF_CORE_READ(cd, d_parent);
+        if (!parent || parent == cd) break; // disconnected
+        __u32 len = BPF_CORE_READ(cd, d_name.len);
+        const unsigned char *name = BPF_CORE_READ(cd, d_name.name);
+        if (len == 0 || len > 255 || off < len + 1) break;
+        off -= len;
+        if (bpf_probe_read_kernel(&s->buf[off & (MAX_PATH - 1)], len & 255, name) < 0) break;
+        off -= 1;
+        s->buf[off & (MAX_PATH - 1)] = '/';
+        s->ptr[n] = (__u64)cd;
+        s->val[n] = seq;
+        KV(s->n) = n + 1;
+        KV(s->off) = off;
+        KV(s->d) = (__u64)parent;
+    }
+    if (!KV(s->done)) return 0;
+    __u32 off = KV(s->off) & (MAX_PATH - 1);
+    if (off == MAX_PATH - 1) { // the task's root itself
+        off -= 1;
+        s->buf[off] = '/';
+    }
+    return bpf_probe_read_kernel_str(dst, MAX_PATH, &s->buf[off & (MAX_PATH - 1)]) > 0;
+}
+
+// kname_record names the stashed mutation with the kernel's walks, under one
+// snapshot: path (KNAME_PATH) from dentry d on the mount of dir and, for a
+// rename, path2 (KNAME_PATH2) from d2 on the mount of dir2. Both bits are
+// cleared first, so a retried lookup (ESTALE) never keeps a name an earlier
+// attempt walked, and neither is set unless the snapshot held to the end.
+static __always_inline void
+kname_record(struct dentry *d, const struct path *dir, struct dentry *d2, const struct path *dir2)
+{
+    __u64 key = bpf_get_current_pid_tgid();
+    struct file_mutation_event *ev = bpf_map_lookup_elem(&fileop_stash, &key);
+    if (!ev) return;
+    ev->kname &= ~(KNAME_PATH | KNAME_PATH2);
+    struct kname_scratch *s = kname_snap();
+    if (!s) return;
+    __u32 bits = 0;
+    struct vfsmount___kname *vmnt = BPF_CORE_READ((struct path___kname *)dir, mnt);
+    if (kname_walk(s, (struct dentry___kname *)d, vmnt, ev->path))
+        bits |= KNAME_PATH;
+    if (d2) {
+        struct vfsmount___kname *vmnt2 = BPF_CORE_READ((struct path___kname *)dir2, mnt);
+        if (kname_walk(s, (struct dentry___kname *)d2, vmnt2, ev->path2))
+            bits |= KNAME_PATH2;
+    }
+    if (bits && kname_holds(s))
+        ev->kname |= bits;
+}
+
 SEC("fentry/security_path_rename")
 int BPF_PROG(fentry_security_path_rename, const struct path *old_dir, struct dentry *old_dentry,
              const struct path *new_dir, struct dentry *new_dentry, unsigned int flags)
@@ -1309,6 +1610,7 @@ int BPF_PROG(fentry_security_path_rename, const struct path *old_dir, struct den
     __u64 unused_ino = 0; __u32 unused_dev = 0;
     ident_dentry(new_dentry, &unused_ino, &unused_dev, id->new_name);
     pathop_ident_commit(id);
+    kname_record(old_dentry, old_dir, new_dentry, new_dir);
     return 0;
 }
 
@@ -1320,6 +1622,7 @@ int BPF_PROG(fentry_security_path_unlink, const struct path *dir, struct dentry 
     ident_dir(dir, &id->old_dir_ino, &id->old_dir_dev);
     ident_dentry(dentry, &id->obj_ino, &id->obj_dev, id->old_name);
     pathop_ident_commit(id);
+    kname_record(dentry, dir, NULL, NULL);
     return 0;
 }
 
@@ -1331,6 +1634,7 @@ int BPF_PROG(fentry_security_path_rmdir, const struct path *dir, struct dentry *
     ident_dir(dir, &id->old_dir_ino, &id->old_dir_dev);
     ident_dentry(dentry, &id->obj_ino, &id->obj_dev, id->old_name);
     pathop_ident_commit(id);
+    kname_record(dentry, dir, NULL, NULL);
     return 0;
 }
 
@@ -1350,6 +1654,7 @@ int BPF_PROG(fentry_security_path_chmod, const struct path *path, umode_t mode)
         ident_dentry(d, &id->obj_ino, &id->obj_dev, id->old_name);
     }
     pathop_ident_commit(id);
+    kname_record(d, path, NULL, NULL);
     return 0;
 }
 

@@ -170,8 +170,8 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			fmt.Sprintf("events the kernel delivered that userspace discarded because their parent was not yet known "+
 				"(%d of them execs); they are not in the trace", d.ExecsRejectedByUserspace))
 		if in.Backend == TraceBackendEBPF {
-			addCount(GapPathNameUnproven, d.EBPFNamesUnverified+d.EBPFNamesMismatched+d.EBPFNamesCheckedLate,
-				fmt.Sprintf("renames, unlinks and chmods whose name is not proven (eBPF names are proven only once #13623 binds them in the kernel): %d with no kernel identity to check against (the fentry/security_path_* hooks did not attach, or their stash was full), not recorded; %d whose name did not match the kernel's identity as checked by a stat after the call (a rewrite, or a directory replaced since), not recorded; %d recorded after that check passed", d.EBPFNamesUnverified, d.EBPFNamesMismatched, d.EBPFNamesCheckedLate))
+			addCount(GapPathNameUnproven, d.EBPFNamesUnverified,
+				"renames, unlinks and chmods the kernel did not name (the fentry/security_path_* hooks did not attach, their stash was full, or their walk of the name was too deep, reached an unlinked object, raced a rename or mount change, or crossed a mount with mount_lock unreadable); not recorded")
 		}
 		if in.Backend == TraceBackendPtrace {
 			add(GapSyscallsUntraced, 0, ptraceUntracedSyscalls)

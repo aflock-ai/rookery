@@ -140,14 +140,9 @@ type ptraceContext struct {
 	nameRaces     uint64
 	namesUnproven uint64
 	nameEvents    int
-	// ebpfNamesMismatched and ebpfNamesUnverified are the eBPF backend's
-	// counterparts (recordEBPFFileOp); they go to their own diagnostics.
-	ebpfNamesMismatched uint64
+	// ebpfNamesUnverified is the eBPF backend's counterpart
+	// (recordEBPFFileOp): mutations the kernel did not name (#13623).
 	ebpfNamesUnverified uint64
-	// ebpfNamesCheckedLate counts kept eBPF mutation names: their parent was
-	// checked by a stat after the call, which a directory swap can defeat
-	// (#13623), so they are declared, not proven.
-	ebpfNamesCheckedLate uint64
 	// pendingPathOps holds a rename's or unlink's names from its entry stop until its
 	// exit stop: it is recorded there, and only if the kernel succeeded.
 	pendingPathOps map[int]pendingPathOp

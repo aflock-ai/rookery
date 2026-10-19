@@ -27,6 +27,7 @@
 package ebpf
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	_ "embed"
@@ -315,6 +316,11 @@ type FileOpEvent struct {
 	Comm  string
 	Path  string
 	Path2 string
+	// KName says which of Path and Path2 the kernel named itself, inside
+	// fentry/security_path_*, from the dentry it acted on (KNamePath,
+	// KNamePath2; #13623). A field without its bit holds the user string read
+	// at syscall entry, which the kernel may not have used.
+	KName uint32
 	// Ret is the syscall's return value: the event is emitted at the
 	// kretprobe, so a refused operation arrives with its errno (#13423).
 	Ret int32
@@ -337,6 +343,12 @@ type PathIdent struct {
 	ObjDev, OldDirDev, NewDirDev uint32
 	OldName, NewName             string
 }
+
+// FileOpEvent.KName bits (KNAME_* in openat_kprobe.bpf.c).
+const (
+	KNamePath  uint32 = 1
+	KNamePath2 uint32 = 2
+)
 
 // PathIdent.Kind values (enum in openat_kprobe.bpf.c).
 const (
@@ -770,7 +782,54 @@ func Open() (*Consumer, error) {
 		c.ringbufDrops = drops
 	}
 
+	// The mutation hooks prove a name that crosses a mount only against
+	// mount_lock's sequence (kname_walk, #13623). Without its address, which
+	// /proc/kallsyms hides from a process without CAP_SYSLOG, the entry stays
+	// zero and those names are counted unproven instead.
+	if cfg, ok := coll.Maps["kname_cfg_map"]; ok {
+		if addr := kallsymsAddr("/proc/kallsyms", KnameMountLockSymbol); addr != 0 {
+			if err := cfg.Put(uint32(0), addr); err != nil {
+				_ = c.Close()
+				return nil, fmt.Errorf("kname_cfg_map: %w", err)
+			}
+		}
+	}
+
 	return c, nil
+}
+
+// KnameMountLockSymbol is the kernel symbol whose sequence proves a mount
+// crossing stable. Tests point it at a symbol that does not exist to see a
+// tracer without it; production never changes it.
+var KnameMountLockSymbol = "mount_lock"
+
+// kallsymsAddr returns the address of the one core-kernel data symbol named
+// sym in the kallsyms file at path, or 0 when it is absent, hidden (printed
+// as zero), ambiguous, or the file cannot be read. A module symbol
+// ("name [mod]") never matches.
+func kallsymsAddr(path, sym string) uint64 {
+	f, err := os.Open(path) //nolint:gosec // G304: a fixed procfs path, or a test's file
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = f.Close() }()
+	var found uint64
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		fields := strings.Fields(s.Text())
+		if len(fields) != 3 || fields[2] != sym || !strings.ContainsAny(fields[1], "bBdD") {
+			continue
+		}
+		addr, err := strconv.ParseUint(fields[0], 16, 64)
+		if err != nil || addr == 0 || found != 0 {
+			return 0
+		}
+		found = addr
+	}
+	if s.Err() != nil {
+		return 0
+	}
+	return found
 }
 
 // RingbufAvailableBytes returns the number of bytes waiting to be
@@ -1342,9 +1401,10 @@ func decodeFileOpEvent(raw []byte) (*FileOpEvent, error) {
 		return nil, fmt.Errorf("file_op event too short: %d < %d", len(raw), fileMutationEventSize)
 	}
 	h := decodeEventHeader(raw)
-	// header is 32, then mode(4) + flags(4) + pad(8) + comm(16) + path(4096) + path2(4096)
+	// header is 32, then mode(4) + flags(4) + kname(4) + pad(4) + comm(16) + path(4096) + path2(4096)
 	const modeOff = 32
 	const flagsOff = 36
+	const knameOff = 40
 	const commOff = 48
 	const pathOff = commOff + taskCommLen // 64
 	const path2Off = pathOff + maxPath    // 4160
@@ -1355,6 +1415,7 @@ func decodeFileOpEvent(raw []byte) (*FileOpEvent, error) {
 		Op:          h.EventType,
 		Mode:        binary.LittleEndian.Uint32(raw[modeOff:]),
 		Flags:       binary.LittleEndian.Uint32(raw[flagsOff:]),
+		KName:       binary.LittleEndian.Uint32(raw[knameOff:]),
 		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
 		Path:        readCStr(raw[pathOff : pathOff+maxPath]),
 		Path2:       readCStr(raw[path2Off : path2Off+maxPath]),

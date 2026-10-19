@@ -412,6 +412,9 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				recordEBPFExecve(pctx, ev.Execve)
 			case ev.FileOp != nil:
 				otherTotal.Add(1)
+				if ebpfFileOpConsumeHook != nil {
+					ebpfFileOpConsumeHook()
+				}
 				// Resolve relative Path/Path2 to absolute via the
 				// tracee's cwd. Go's linker uses an atomic-rename
 				// pattern: write "prog-go-tmp-umask", then
@@ -420,7 +423,13 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				// keyed by the bare basename, causing classification
 				// to fail on Stat from cilock's cwd. fchmodat,
 				// unlinkat, and renameat2 all use the same struct.
-				placeFileOpPaths(ev.FileOp, watched, rootCwd, resolveRelative)
+				// Only with name verification off: then the
+				// strings are the tracee's. With it on, the
+				// names that are recorded are the kernel's
+				// absolute ones (#13623).
+				if !ebpfVerifyNames {
+					placeFileOpPaths(ev.FileOp, watched, rootCwd, resolveRelative)
+				}
 				recordEBPFFileOp(pctx, ev.FileOp)
 			case ev.Security != nil:
 				otherTotal.Add(1)
@@ -731,9 +740,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	pctx.mu.Lock()
 	r.execCmdlinesUnread = pctx.execCmdlinesUnread
 	r.execCmdlinesTruncated = pctx.execCmdlinesTruncated
-	r.ebpfNamesMismatched = pctx.ebpfNamesMismatched
 	r.ebpfNamesUnverified = pctx.ebpfNamesUnverified
-	r.ebpfNamesCheckedLate = pctx.ebpfNamesCheckedLate
 	pctx.mu.Unlock()
 	r.poolHashesDeferred = poolHashesDeferred.Load()
 	r.eventsRejected = eventsRejected.Load()
@@ -1160,21 +1167,23 @@ func isGroupLeader(pid, tgid uint32) bool {
 	return tgid == 0 || pid == tgid
 }
 
-// ebpfVerifyNames switches the kernel-identity check on. Tests turn it off to
-// show the race tests can fail; production never does.
+// ebpfVerifyNames requires the kernel's name for every recorded mutation.
+// Off, the event's strings are recorded as they are, placed against the cwd
+// where the kernel did not name them. Nothing turns it off since the kernel
+// names mutations itself (#13623); it and the placement go in a follow-up.
 var ebpfVerifyNames = true
+
+// ebpfFileOpConsumeHook, when set, runs before each file-op event is consumed.
+// Tests hold the consumer with it so a tracee can change the file system
+// between a call and its naming (#13623); production never sets it.
+var ebpfFileOpConsumeHook func()
 
 // recordEBPFFileOp handles EVT_UNLINKAT, EVT_RENAMEAT, EVT_FCHMODAT at the
 // syscall's return. Mirrors the ptrace handlers in tracing_linux.go and the
-// same rule (#13423): a name read out of the tracee's memory is recorded only
-// when the kernel is known to have acted on it. ev.Path and ev.Path2 are the
-// user strings made absolute against the tracee's cwd; ev.Ident is what the
-// kernel's own walk resolved (parent inode identity and last component). A
-// refused call records nothing. A name whose parent and component agree with
-// the identity is recorded; one that disagrees is a race, counted and not
-// recorded; one with no identity to check (the hook is not attached, or its
-// stash was full) is counted unverified and not recorded either: a counter
-// does not make an unchecked name evidence.
+// same rule (#13423): a name read out of the tracee's memory is never
+// recorded. A refused call records nothing. A name the kernel walked itself
+// at the call (ev.KName) is recorded; anything else is counted unverified and
+// not recorded: a counter does not make an unchecked name evidence.
 func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
@@ -1188,61 +1197,21 @@ func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 	}
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
 	if ebpfVerifyNames {
-		if !ev.IdentOK {
-			pctx.ebpfNamesUnverified++
-			return
-		}
-		ok, checked := nameCheckIdent(ev.Path, ev.Ident.OldDirDev, ev.Ident.OldDirIno, ev.Ident.OldName)
-		if ok && ev.Op == ebpf.EVT_RENAMEAT {
-			ok, checked = nameCheckIdent(ev.Path2, ev.Ident.NewDirDev, ev.Ident.NewDirIno, ev.Ident.NewName)
-		}
-		if !ok && checked && ev.Op == ebpf.EVT_FCHMODAT {
-			// chmod follows a last symlink, and security_path_chmod names the
-			// target's dentry: chmod("link") reaches "real" (review round 6
-			// on #13510). The name is the link's target when that matches the
-			// kernel; a link that does not resolve to it is not checkable.
-			if real, err := filepath.EvalSymlinks(ev.Path); err == nil && real != ev.Path {
-				if ok, checked = nameCheckIdent(real, ev.Ident.OldDirDev, ev.Ident.OldDirIno, ev.Ident.OldName); ok {
-					ev.Path = real
-				}
-			} else if fi, err := os.Lstat(ev.Path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-				checked = false
-			}
-		}
-		if !ok && checked && isMountRoot(ev.Path) {
-			// A mount root's dentry is the mounted tree's root, whose parent
-			// and name are the source's, not the mount point's: chmod of a
-			// bind mount at /work/view reports /src/tree (review round 9 on
-			// #13510). Nothing contradicts the kernel; it is not checkable.
-			checked = false
-		}
-		if !checked {
-			// The parent is gone by now, the last link cannot be followed, or
-			// the path is a mount root: nothing says the name was rewritten.
-			pctx.ebpfNamesUnverified++
-			return
-		}
-		if !ok {
-			// A mismatch is not evidence of a rewrite: the parent was stat'ed
-			// after the call, and an ordinary unlink, rename of the directory
-			// and mkdir of a new one before this event is consumed mismatches
-			// just the same (review round 10 on #13510). Not recorded, counted
-			// unproven, no tamper claim; a race verdict needs the name bound in
-			// the kernel (#13623).
-			pctx.ebpfNamesMismatched++
-			pctx.noteNameEvent(processOf(ev.PID, ev.TGID), ebpfFileOpName(ev.Op),
-				fmt.Sprintf("unproven: the path read at syscall entry (%q%s) does not match the kernel's identity (%q in directory %d:%d) as checked after the call; not recorded",
-					ev.Path, renameSuffix(ev), ev.Ident.OldName, ev.Ident.OldDirDev, ev.Ident.OldDirIno))
-			return
-		}
-		// The parent was compared by a stat made now, after the call: a
-		// tracee that swaps directories before this event is consumed can
-		// make a wrong name pass (review round 3 on #13510). Kept, declared,
-		// until #13623 binds the name in the kernel.
-		pctx.ebpfNamesCheckedLate++
-		ev.Path = kernelPathName(ev.Path)
+		// The kernel names the object inside fentry/security_path_*, by
+		// walking the dentry it acted on (kname_walk, #13623), and that name
+		// replaced the user string in the event. A field the kernel did not
+		// name (the hook did not attach, its stash was full, or the walk was
+		// too deep or raced a rename) holds the string the tracee passed,
+		// which nothing binds to the call: not recorded, counted unproven.
+		// No stat is made here: one made after the call is what a tracee
+		// that swaps directories in between defeats.
+		want := ebpf.KNamePath
 		if ev.Op == ebpf.EVT_RENAMEAT {
-			ev.Path2 = kernelPathName(ev.Path2)
+			want |= ebpf.KNamePath2
+		}
+		if ev.KName&want != want {
+			pctx.ebpfNamesUnverified++
+			return
 		}
 	}
 	if procInfo.FileOps == nil {
@@ -1269,25 +1238,6 @@ func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 			Timestamp: ts,
 		})
 	}
-}
-
-func ebpfFileOpName(op uint32) string {
-	switch op {
-	case ebpf.EVT_UNLINKAT:
-		return "unlink"
-	case ebpf.EVT_RENAMEAT:
-		return "rename"
-	case ebpf.EVT_FCHMODAT:
-		return "chmod"
-	}
-	return "fileop"
-}
-
-func renameSuffix(ev *ebpf.FileOpEvent) string {
-	if ev.Op != ebpf.EVT_RENAMEAT {
-		return ""
-	}
-	return fmt.Sprintf(" to %q", ev.Path2)
 }
 
 // placeFileOpPaths makes a file op's relative paths absolute. The event has
@@ -1470,15 +1420,6 @@ func openSearchDir(d string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), d), nil
 }
 
-// isMountRoot reports whether path (following links) is the root of a mount.
-func isMountRoot(path string) bool {
-	var st unix.Statx_t
-	if err := unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_BASIC_STATS, &st); err != nil {
-		return false
-	}
-	return st.Attributes_mask&unix.STATX_ATTR_MOUNT_ROOT != 0 && st.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0
-}
-
 // splitKernelPath splits abs into the parent the kernel walks and the last
 // component it acts on, without cleaning: "/work/link/../f" has the parent
 // "/work/link/..", which the kernel (and stat) resolves through the link
@@ -1499,21 +1440,6 @@ func splitKernelPath(abs string) (parent, name string, ok bool) {
 		return "", "", false
 	}
 	return parent, name, true
-}
-
-// kernelPathName is abs with its parent resolved the way the kernel walked
-// it, when the parent has a ".." the lexical form would misplace; otherwise
-// abs unchanged.
-func kernelPathName(abs string) string {
-	parent, name, ok := splitKernelPath(abs)
-	if !ok || !hasDotDot(parent) {
-		return abs
-	}
-	real, err := filepath.EvalSymlinks(parent)
-	if err != nil {
-		return abs
-	}
-	return filepath.Join(real, name)
 }
 
 // nameMatchesIdent reports whether abs, the tracer's resolution of the user
