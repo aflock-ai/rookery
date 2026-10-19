@@ -181,6 +181,9 @@ func TestCwdReadingTestsHoldWhenTheLeaderHasItsOwnFS(t *testing.T) {
 	cmd := exec.Command(self, "-test.run=^("+strings.Join(leaderStateTests, "|")+")$", "-test.count=1", "-test.v") //nolint:gosec // this test binary
 	cmd.Env = append(os.Environ(), leaderOwnFSEnv+"=1")
 	out, err := cmd.CombinedOutput()
+	if err != nil && strings.HasPrefix(string(out), "unshare fs:") {
+		t.Skipf("cannot give the leader an fs of its own here (seccomp?): %s", out)
+	}
 	if err != nil {
 		t.Fatalf("with the leader on an fs of its own: %v\n%s", err, out)
 	}
