@@ -68,6 +68,18 @@ type fakeBus struct {
 	n      uint32
 	sig    chan *dbus.Signal
 	wg     sync.WaitGroup
+	ended  bool // under mu: the subscription is closed and emits are dropped
+}
+
+// end closes the signal subscription once, which ends dispatch. A call
+// still in flight (a released stall) then emits nothing.
+func (b *fakeBus) end() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.ended {
+		b.ended = true
+		close(b.sig)
+	}
 }
 
 func (b *fakeBus) next(path dbus.ObjectPath, method string, args []any) step {
@@ -110,7 +122,12 @@ func (st step) wait() {
 }
 
 func (b *fakeBus) emit(sigs []*dbus.Signal) {
+	b.mu.Lock() // the buffer holds 1<<15, so a send never blocks here
+	defer b.mu.Unlock()
 	for _, s := range sigs {
+		if b.ended {
+			return
+		}
 		b.sig <- s
 	}
 }
@@ -153,12 +170,27 @@ func jobRemoved(id uint32, unit, result string) *dbus.Signal {
 	return &dbus.Signal{Sender: ":1.1", Path: sdPath, Name: sdManager + ".JobRemoved", Body: []any{id, jobPath(id), unit, result}}
 }
 
-func newFake() (*Systemd, *fakeBus) {
+// newFake's cleanup closes the subscription and fails the test unless
+// dispatch then returns (s.gone closes) within 5s, so a dispatch that would
+// outlive the test, holding the fake and its buffer, is caught, not hidden.
+// A test that never called Start gets dispatch started here, against the
+// closed subscription, so the check holds for it too.
+func newFake(t *testing.T) (*Systemd, *fakeBus) {
 	b := &fakeBus{script: map[string][]step{
 		sdManager + ".StartUnit": {{job: 42}},
 		sdManager + ".LoadUnit":  {{body: []any{dbus.ObjectPath("/org/freedesktop/systemd1/unit/cilock_2dagent_40agent1_2eservice")}}},
 	}, sig: make(chan *dbus.Signal, 1<<15)}
-	return sd(b, b.sig), b
+	s := sd(b, b.sig)
+	t.Cleanup(func() {
+		b.end()
+		s.once.Do(func() { go s.dispatch() })
+		select {
+		case <-s.gone:
+		case <-time.After(5 * time.Second):
+			t.Error("dispatch did not return after the subscription closed")
+		}
+	})
+	return s, b
 }
 
 func sd(b *fakeBus, jobs <-chan *dbus.Signal) *Systemd { return newSystemd(b, jobs, ":1.1") }
@@ -205,7 +237,7 @@ func await(t *testing.T, c chan struct{}) {
 // C1: a StartUnit that never returns and ignores ctx still lets Start return
 // by its deadline, and so does a ctx with no deadline, at callTimeout.
 func TestStartReturnsByItsDeadlineWhenTheCallStalls(t *testing.T) {
-	s, b := newFake()
+	s, b := newFake(t)
 	b.script[sdManager+".StartUnit"] = []step{{stall: gate(t)}}
 	err := within(t, 100*time.Millisecond+slack, func() error { return s.Start(timeout(t, 100*time.Millisecond), "agent1") })
 	require.ErrorIs(t, err, ErrOutcomeUnknown)
@@ -222,7 +254,7 @@ func TestStartReturnsByItsDeadlineWhenTheCallStalls(t *testing.T) {
 // still finish, still give up at once when cancelled, and dispatch still
 // delivers to them.
 func TestAStalledStartBlocksNoOtherStart(t *testing.T) {
-	s, b := newFake()
+	s, b := newFake(t)
 	r1, r3, r4 := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	b.script[sdManager+".StartUnit "+unit1] = []step{{stall: gate(t), reached: r1}}
 	b.script[sdManager+".StartUnit "+unit2] = []step{{job: 7, done: "done"}, {job: 8, reached: r3}, {job: 9, reached: r4}}
@@ -249,12 +281,12 @@ func TestAStalledStartBlocksNoOtherStart(t *testing.T) {
 // is still this Start's result.
 func TestAJobRemovedBeforeTheReplyIsKept(t *testing.T) {
 	for i := 0; i < 50; i++ {
-		s, b := newFake()
+		s, b := newFake(t)
 		b.script[sdManager+".StartUnit"] = []step{{job: 42, before: []*dbus.Signal{jobRemoved(42, unit1, "done")}}}
 		require.NoError(t, within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") }))
 	}
 	for i := 0; i < 5; i++ {
-		s, b := newFake()
+		s, b := newFake(t)
 		r := jobRemoved(42, unit1, "done")
 		b.script[sdManager+".StartUnit"] = []step{{job: 42, latency: 50 * time.Millisecond, before: []*dbus.Signal{r, r, r}}}
 		require.NoError(t, within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") }))
@@ -265,7 +297,7 @@ func TestAJobRemovedBeforeTheReplyIsKept(t *testing.T) {
 // C7: a Start cancelled mid-call returns at once with outcome unknown, and a
 // late reply and JobRemoved touch nothing.
 func TestACancelledCallIsOutcomeUnknownAndLeavesNothing(t *testing.T) {
-	s, b := newFake()
+	s, b := newFake(t)
 	g, reached := make(chan struct{}), make(chan struct{})
 	b.script[sdManager+".StartUnit "+unit1] = []step{{job: 42, stall: g, reached: reached, done: "done"}}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -284,7 +316,7 @@ func TestACancelledCallIsOutcomeUnknownAndLeavesNothing(t *testing.T) {
 // C8: a D-Bus error reply from systemd itself means no job was queued.
 func TestStartClassifiesWhatItCannotKnow(t *testing.T) {
 	for _, name := range []string{"org.freedesktop.DBus.Error.AccessDenied", "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired"} {
-		s, b := newFake()
+		s, b := newFake(t)
 		b.script[sdManager+".StartUnit"] = []step{{err: dbus.Error{Name: name, Body: []any{"Interactive authentication required."}}}}
 		err := s.Start(timeout(t, 5*time.Second), "agent1")
 		require.ErrorIs(t, err, ErrNotQueued, name)
@@ -305,7 +337,7 @@ func TestStartClassifiesWhatItCannotKnow(t *testing.T) {
 		"wrong type":   {body: []any{uint32(42)}},
 	}
 	for name, st := range unknown {
-		s, b := newFake()
+		s, b := newFake(t)
 		st.before = []*dbus.Signal{jobRemoved(42, unit1, "done")} // the job was queued after all
 		b.script[sdManager+".StartUnit"] = []step{st}
 		err := within(t, 2*time.Second, func() error { return s.Start(timeout(t, time.Second), "agent1") })
@@ -343,7 +375,7 @@ func TestAJobRemovedMustMatchUnitIDAndPath(t *testing.T) {
 		"forged sender":    {nil, forged},
 	}
 	for name, c := range cases {
-		s, b := newFake()
+		s, b := newFake(t)
 		b.script[sdManager+".StartUnit"] = []step{{job: 42, body: c.reply, after: []*dbus.Signal{c.sig}}}
 		if err := within(t, 2*time.Second, func() error { return s.Start(timeout(t, 100*time.Millisecond), "agent1") }); err == nil {
 			t.Errorf("%s: accepted as our result", name)
@@ -355,7 +387,7 @@ func TestAJobRemovedMustMatchUnitIDAndPath(t *testing.T) {
 // delivery to the next Start.
 func TestADuplicateJobRemovedDoesNotStallDispatch(t *testing.T) {
 	for i := 0; i < 20; i++ {
-		s, b := newFake()
+		s, b := newFake(t)
 		reached := make(chan struct{})
 		b.script[sdManager+".StartUnit "+unit2] = []step{{job: 43, reached: reached}}
 		errB := startIn(s, timeout(t, 5*time.Second), "agent2")
@@ -380,7 +412,7 @@ func TestStartWaitsForItsOwnJobAndAcceptsOnlyDone(t *testing.T) {
 	}
 	for _, result := range []string{"done", "failed", "dependency", "timeout", "canceled", "skipped", "invalid", ""} {
 		for _, early := range []bool{true, false} {
-			s, b := newFake()
+			s, b := newFake(t)
 			st := step{job: 42}
 			sigs := append(append([]*dbus.Signal{}, noise...), jobRemoved(42, unit1, result))
 			if early {
@@ -403,7 +435,7 @@ func TestStartWaitsForItsOwnJobAndAcceptsOnlyDone(t *testing.T) {
 // C14: merged Starts all see the result; one giving up leaves the others registered.
 func TestStartsMergedIntoOneJobAllSeeItsResult(t *testing.T) {
 	for i := 0; i < 50; i++ {
-		s, b := newFake()
+		s, b := newFake(t)
 		quit, cancel := context.WithCancel(context.Background())
 		errA := startIn(s, quit, "agent1")
 		errB := startIn(s, timeout(t, 5*time.Second), "agent1")
@@ -435,11 +467,11 @@ func sameUnit(n int, ours int, result string) []*dbus.Signal {
 // first maxEarly is kept, and a Start whose job was pushed out fails closed
 // at once instead of waiting out its deadline.
 func TestTheEarlyBufferKeepsOrFailsClosed(t *testing.T) {
-	s, b := newFake()
+	s, b := newFake(t)
 	b.script[sdManager+".StartUnit"] = []step{{job: 42, latency: 50 * time.Millisecond, before: sameUnit(100, 5, "done")}}
 	require.NoError(t, within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") }))
 
-	s, b = newFake()
+	s, b = newFake(t)
 	b.script[sdManager+".StartUnit"] = []step{{job: 42, latency: 50 * time.Millisecond, before: sameUnit(maxEarly, maxEarly, "done")}}
 	err := within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") })
 	require.ErrorIs(t, err, ErrOutcomeUnknown)
@@ -452,7 +484,7 @@ func TestAFloodOfOtherUnitsJobsIsIgnored(t *testing.T) {
 	for i := 0; i < 10000; i++ {
 		flood = append(flood, jobRemoved(uint32(1000+i), "cilock-agent@agent9.service", "done"))
 	}
-	s, b := newFake()
+	s, b := newFake(t)
 	b.script[sdManager+".StartUnit "+unit1] = []step{{job: 42, before: flood, done: "done"}}
 	b.script[sdManager+".StartUnit "+unit2] = []step{{job: 43, after: flood, done: "done"}}
 	ctx := timeout(t, 10*time.Second)
@@ -464,12 +496,12 @@ func TestAFloodOfOtherUnitsJobsIsIgnored(t *testing.T) {
 
 // C18: the subscription closing ends a Start stuck in its call.
 func TestAClosedSubscriptionEndsAStalledCall(t *testing.T) {
-	s, b := newFake()
+	s, b := newFake(t)
 	reached := make(chan struct{})
 	b.script[sdManager+".StartUnit"] = []step{{stall: gate(t), reached: reached}}
 	errA := startIn(s, timeout(t, 10*time.Second), "agent1")
 	await(t, reached)
-	close(b.sig)
+	b.end()
 	err := within(t, slack, func() error { return <-errA })
 	require.ErrorIs(t, err, ErrOutcomeUnknown)
 	require.ErrorContains(t, err, "bus closed")
@@ -478,7 +510,7 @@ func TestAClosedSubscriptionEndsAStalledCall(t *testing.T) {
 // C19: a closed subscription fails a waiting Start and refuses a later one.
 func TestStartFailsOnceTheSubscriptionCloses(t *testing.T) {
 	for i := 0; i < 50; i++ {
-		_, b := newFake()
+		_, b := newFake(t)
 		ch := make(chan *dbus.Signal, 1)
 		ch <- &dbus.Signal{Name: sdManager + ".UnitNew"}
 		close(ch)
@@ -494,7 +526,7 @@ func TestStartFailsOnceTheSubscriptionCloses(t *testing.T) {
 // C20: State and Kill return by their deadline whichever call stalls.
 func TestStateAndKillReturnByTheirDeadline(t *testing.T) {
 	for _, method := range []string{sdManager + ".LoadUnit", "Property", sdManager + ".KillUnit"} {
-		s, b := newFake()
+		s, b := newFake(t)
 		b.props = statusProps()
 		b.script[method] = []step{{stall: gate(t)}}
 		ctx := timeout(t, 100*time.Millisecond)
@@ -513,7 +545,7 @@ func TestStateAndKillReturnByTheirDeadline(t *testing.T) {
 // nothing is left behind, and only "done" is success.
 func TestForgetRacesDispatch(t *testing.T) {
 	for i := 0; i < 2000; i++ {
-		s, b := newFake()
+		s, b := newFake(t)
 		reached := make(chan struct{})
 		b.script[sdManager+".StartUnit"] = []step{{job: 42, done: "done", reached: reached}}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -531,7 +563,7 @@ func TestForgetRacesDispatch(t *testing.T) {
 		require.Equal(t, 0, s.liveCount())
 		await(t, reached)
 		b.wg.Wait()
-		close(b.sig)
+		b.end()
 	}
 }
 
@@ -539,7 +571,7 @@ func TestForgetRacesDispatch(t *testing.T) {
 // name never reaches the bus.
 func TestNoCallReachesTheBusForAnInvalidAgentName(t *testing.T) {
 	for _, user := range []string{"root", "", "a/b", "x.service", "cilock-node", "a@b"} {
-		s, b := newFake()
+		s, b := newFake(t)
 		ctx := timeout(t, 5*time.Second)
 		require.Error(t, s.Start(ctx, user))
 		require.Error(t, s.Kill(ctx, user))
@@ -550,7 +582,7 @@ func TestNoCallReachesTheBusForAnInvalidAgentName(t *testing.T) {
 }
 
 func TestKillSurfacesBusErrors(t *testing.T) {
-	s, b := newFake()
+	s, b := newFake(t)
 	ctx := timeout(t, 5*time.Second)
 	b.script[sdManager+".KillUnit"] = []step{{err: errors.New("access denied")}, {}}
 	require.ErrorContains(t, s.Kill(ctx, "agent1"), "access denied")
@@ -571,7 +603,7 @@ func statusProps() map[string]any {
 func TestStateReadsEveryPropertyAndRefusesAMissingOne(t *testing.T) {
 	ctx := timeout(t, 5*time.Second)
 	props := statusProps()
-	s, b := newFake()
+	s, b := newFake(t)
 	b.props = props
 	st, err := s.State(ctx, "agent1")
 	require.NoError(t, err)
@@ -581,13 +613,13 @@ func TestStateReadsEveryPropertyAndRefusesAMissingOne(t *testing.T) {
 	}, st)
 
 	for name := range props {
-		s, b := newFake()
+		s, b := newFake(t)
 		b.props = statusProps()
 		delete(b.props, name)
 		_, err := s.State(ctx, "agent1")
 		require.ErrorContains(t, err, name)
 	}
-	s, b = newFake()
+	s, b = newFake(t)
 	b.props = statusProps()
 	b.props[sdService+".MainPID"] = "4242" // wrong type
 	_, err = s.State(ctx, "agent1")
