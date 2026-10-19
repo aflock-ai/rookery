@@ -14,10 +14,7 @@
 
 package nodeevidence
 
-import (
-	"github.com/invopop/jsonschema"
-	orderedmap "github.com/wk8/go-ordered-map/v2"
-)
+import "github.com/invopop/jsonschema"
 
 // RegistrationSchema is the JSON Schema of node-registration/v1. Every field
 // is required and no other member is allowed.
@@ -34,19 +31,24 @@ func (Mounts) JSONSchemaExtend(s *jsonschema.Schema) {
 		name   string
 		schema *jsonschema.Schema
 	}
-	props := func(members ...member) *orderedmap.OrderedMap[string, *jsonschema.Schema] {
-		m := jsonschema.NewProperties()
+	// obj builds an object schema without naming the properties map's type:
+	// jsonschema v0.13 backs it with wk8/go-ordered-map and v0.14 with
+	// pb33f/ordered-map, and judge-api resolves v0.14, so spelling either
+	// type here breaks every consumer on the other version.
+	obj := func(members ...member) *jsonschema.Schema {
+		o := &jsonschema.Schema{Properties: jsonschema.NewProperties()}
 		for _, mb := range members {
-			m.Set(mb.name, mb.schema)
+			o.Properties.Set(mb.name, mb.schema)
 		}
-		return m
+		return o
 	}
 	none := uint64(0)
 	digest := &jsonschema.Schema{Pattern: "^[0-9a-f]{64}$"}
 	empty := func() *jsonschema.Schema { return &jsonschema.Schema{MaxItems: &none} }
-	s.If = &jsonschema.Schema{Properties: props(member{"status", &jsonschema.Schema{Const: "observed"}}), Required: []string{"status"}}
-	s.Then = &jsonschema.Schema{Properties: props(member{"agent_sha256", digest}, member{"host_sha256", digest})}
-	s.Else = &jsonschema.Schema{Properties: props(
+	s.If = obj(member{"status", &jsonschema.Schema{Const: "observed"}})
+	s.If.Required = []string{"status"}
+	s.Then = obj(member{"agent_sha256", digest}, member{"host_sha256", digest})
+	s.Else = obj(
 		member{"agent_sha256", &jsonschema.Schema{Const: ""}}, member{"host_sha256", &jsonschema.Schema{Const: ""}},
-		member{"agent", empty()}, member{"host_cover", empty()}, member{"denied_real", empty()})}
+		member{"agent", empty()}, member{"host_cover", empty()}, member{"denied_real", empty()})
 }
