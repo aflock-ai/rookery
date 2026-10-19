@@ -34,6 +34,7 @@ func nodeCmd() *cobra.Command {
 	cmd.AddCommand(
 		nodeHostCmd("install", "Install the accounts, the cilock-agent@.service template and the polkit rule (root)", nodeinstall.Install),
 		nodeHostCmd("uninstall", "Remove the polkit rule first, then the template, drop-ins and binary (root)", nodeinstall.Uninstall),
+		nodeEgressProxyCmd(),
 	)
 	return cmd
 }
