@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
 
 // Fact statuses (plan Appendix B). Unavailable is never read as "not detected".
@@ -48,13 +50,17 @@ type Denied struct {
 type DeniedPath struct{ Path, Kind string }
 
 // Files is one snapshot of the agent's /proc entries and the host's
-// /proc/1/mountinfo, each with its read error.
+// /proc/1/mountinfo, each with its read error. DeniedReal is each
+// RequiredDeniedPaths entry resolved on the host between two reads of the
+// host table that agree; when they do not, or a path cannot be resolved,
+// HostMountinfoErr says so and the host view is unavailable.
 type Files struct {
 	Status, Cgroup, Mountinfo, NetDev []byte
 	StatusErr, CgroupErr              error
 	MountinfoErr, NetDevErr           error
 	HostMountinfo                     []byte
 	HostMountinfoErr                  error
+	DeniedReal                        []nodeevidence.DeniedReal
 }
 
 // Expect is what the launch says must hold.
