@@ -48,11 +48,38 @@ func alive(pid int) bool {
 // every syscall the filter traps once no tracer is attached, and could break
 // a later, unrelated build that reuses it (a Gradle daemon). So the tracer
 // kills it, waits for it, and counts it. Covered for a background child in
-// the command's process group and for one that left it with setsid.
+// the command's process group, for one that left it with setsid, and for one
+// that exec'd twice, each killed either at once or only after its last exec
+// (sleep) is running, and for several survivors in one trace.
 func TestPtraceKillsDescendantsThatOutliveTheCommand(t *testing.T) {
-	for _, tc := range []struct{ name, spawn string }{
-		{"background", "sleep 300 &"},
-		{"setsid", "setsid sleep 300 &"},
+	// Spawns one descendant and appends "pid:w" (waited) or "pid:-" to
+	// $PIDS. With wait, the command does not exit until the descendant runs
+	// its final image, sleep, and is asleep in it: by then the tracer has
+	// handled every one of its execs, so the kill always lands on a pid with
+	// more than one image when the spawn execs more than once (#14049).
+	spawn := func(cmd string, wait bool) string {
+		if !wait {
+			return cmd + ` & echo "$!:-" >> "$PIDS";`
+		}
+		return cmd + ` & p=$!; echo "$p:w" >> "$PIDS";` +
+			` until read -r st < /proc/$p/stat && case "$st" in *"(sleep) S"*) true;; *) false;; esac; do :; done;`
+	}
+	const (
+		background = "sleep 300"
+		setsid     = "setsid sleep 300"
+		execChain  = "sh -c 'exec sleep 300'"
+	)
+	for _, tc := range []struct {
+		name   string
+		script string
+	}{
+		{"background", spawn(background, false)},
+		{"setsid", spawn(setsid, false)},
+		{"exec chain", spawn(execChain, false)},
+		{"background after its exec", spawn(background, true)},
+		{"setsid after its last exec", spawn(setsid, true)},
+		{"exec chain after its last exec", spawn(execChain, true)},
+		{"several", spawn(background, true) + spawn(setsid, true) + spawn(execChain, true) + spawn(setsid, false)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			forceEBPFUnavailable(t)
@@ -62,9 +89,10 @@ func TestPtraceKillsDescendantsThatOutliveTheCommand(t *testing.T) {
 				t.Skip("no setsid")
 			}
 			dir := t.TempDir()
-			pidFile := filepath.Join(dir, "pid")
+			pidFile := filepath.Join(dir, "pids")
+			t.Setenv("PIDS", pidFile)
 			start := time.Now()
-			rc, err := runAutoTraced(t, dir, []string{"sh", "-c", tc.spawn + " echo $! > " + pidFile + "; exit 0"})
+			rc, err := runAutoTraced(t, dir, []string{"sh", "-c", tc.script + " exit 0"})
 			if err != nil {
 				t.Fatalf("traced run failed: %v", err)
 			}
@@ -75,29 +103,73 @@ func TestPtraceKillsDescendantsThatOutliveTheCommand(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-			if err != nil {
-				t.Fatal(err)
+			fields := strings.Fields(string(b))
+			pids := make([]int, 0, len(fields))
+			waited := map[int]bool{}
+			for _, f := range fields {
+				num, mark, _ := strings.Cut(f, ":")
+				pid, err := strconv.Atoi(num)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pids = append(pids, pid)
+				waited[pid] = mark == "w"
 			}
 			deadline := time.Now().Add(5 * time.Second)
-			for alive(pid) && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
-			}
-			if alive(pid) {
-				_ = unix.Kill(pid, unix.SIGKILL)
-				t.Fatalf("descendant %d is still running after the trace ended", pid)
-			}
-			// The kill is the process's end: its record says so, as the
-			// trace loop records any signal death (128 + SIGKILL).
-			for _, p := range rc.Processes {
-				if p.ProcessID == pid && p.ExitCode != 128+int(unix.SIGKILL) {
-					t.Errorf("descendant %d recorded exit code %d, want %d", pid, p.ExitCode, 128+int(unix.SIGKILL))
+			for _, pid := range pids {
+				for alive(pid) && time.Now().Before(deadline) {
+					time.Sleep(10 * time.Millisecond)
+				}
+				if alive(pid) {
+					_ = unix.Kill(pid, unix.SIGKILL)
+					t.Errorf("descendant %d is still running after the trace ended", pid)
 				}
 			}
-			if got := rc.Summary.Diagnostics.PtraceDescendantsKilled; got != 1 {
-				t.Errorf("diagnostics.ptraceDescendantsKilled = %d, want 1", got)
+			for _, pid := range pids {
+				checkKilledRecords(t, rc.Processes, pid, waited[pid])
+			}
+			if got := rc.Summary.Diagnostics.PtraceDescendantsKilled; got != uint64(len(pids)) {
+				t.Errorf("diagnostics.ptraceDescendantsKilled = %d, want %d", got, len(pids))
 			}
 		})
+	}
+}
+
+// checkKilledRecords holds the records of a pid the tracer killed to the
+// ExitCode contract (commandrun.go, ProcessInfo.ExitCode). A pid that exec'd
+// more than once has one record per image (recordForExec). The kill ends the
+// image that was running, so exactly one record carries 128 + SIGKILL. Every
+// other record is an image a later exec replaced: it did not exit, so it
+// carries no exit code (0, omitted from the signed JSON, which verifiers must
+// not read as a clean exit). When the trace waited for the final image, the
+// killed record is that image, sleep.
+func checkKilledRecords(t *testing.T, records []ProcessInfo, pid int, waitedForFinalImage bool) {
+	t.Helper()
+	killed := 128 + int(unix.SIGKILL)
+	var mine []ProcessInfo
+	nKilled := 0
+	for _, p := range records {
+		if p.ProcessID != pid {
+			continue
+		}
+		mine = append(mine, p)
+		switch p.ExitCode {
+		case killed:
+			nKilled++
+			if waitedForFinalImage && p.Comm != "sleep" {
+				t.Errorf("descendant %d: the kill is recorded on its %q image, want the running image, sleep", pid, p.Comm)
+			}
+		case 0:
+		default:
+			t.Errorf("descendant %d: its %q image recorded exit code %d; a killed process's records carry %d or none", pid, p.Comm, p.ExitCode, killed)
+		}
+	}
+	if nKilled != 1 {
+		images := make([]string, 0, len(mine))
+		for _, p := range mine {
+			images = append(images, fmt.Sprintf("%s=%d", p.Comm, p.ExitCode))
+		}
+		t.Errorf("descendant %d: %d of its %d records carry the kill (%d), want exactly 1: %s", pid, nKilled, len(mine), killed, strings.Join(images, " "))
 	}
 }
 
