@@ -101,6 +101,10 @@ func TestParseMountinfoRefusesAMalformedLine(t *testing.T) {
 	good := "35 28 0:29 / /run rw,nosuid,nodev shared:12 - tmpfs tmpfs rw\n"
 	_, err := ParseMountinfo([]byte(good))
 	require.NoError(t, err)
+	// An nsfs bind mount's root is not a path; a worker's real mountinfo has one.
+	nsfs, err := ParseMountinfo([]byte("540 30 0:4 net:[4026532609] /run/netns/x rw shared:1 - nsfs nsfs rw\n"))
+	require.NoError(t, err)
+	require.Equal(t, "net:[4026532609]", nsfs[0].Root)
 	for name, bad := range map[string]string{
 		"no separator":    "35 28 0:29 / /run rw,nosuid,nodev shared:12 tmpfs tmpfs rw\n",
 		"no source":       "35 28 0:29 / /run rw - tmpfs\n",
@@ -114,10 +118,42 @@ func TestParseMountinfoRefusesAMalformedLine(t *testing.T) {
 		"double space":    strings.Replace(good, " / /run", "  / /run", 1),
 		"bad dev":         strings.Replace(good, "0:29", "0x29", 1),
 		"relative point":  strings.Replace(good, " /run ", " run ", 1),
+		"repeated id":     good + strings.Replace(good, " /run ", " /mnt ", 1),
 		"empty":           "",
 	} {
 		_, err := ParseMountinfo([]byte(bad))
 		require.Error(t, err, name)
+	}
+}
+
+// A root is a clean absolute path on every filesystem; the only exception is
+// an nsfs root naming a namespace.
+func TestParseMountinfoRefusesARootThatIsNotACleanPath(t *testing.T) {
+	line := func(root, fstype string) string {
+		return "35 28 0:29 " + root + " /run rw shared:12 - " + fstype + " " + fstype + " rw\n"
+	}
+	for _, fstype := range []string{"ext4", "tmpfs", "nsfs"} {
+		for _, root := range []string{
+			"..", "/..", "/a/../b", "/systemd/inaccessible/../dbus", "/./a", ".",
+			"//", "/a//b", "/systemd/inaccessible/dir//deleted",
+			"/a/", "/systemd/inaccessible/",
+			"a", "systemd/inaccessible/dir",
+		} {
+			_, err := ParseMountinfo([]byte(line(root, fstype)))
+			require.Error(t, err, "%s root %q", fstype, root)
+		}
+		_, err := ParseMountinfo([]byte(line("/systemd/inaccessible/dir", fstype)))
+		require.NoError(t, err, fstype)
+	}
+	for _, root := range []string{"net:[4026532609]", "mnt:[4026531841]", "pid_for_children:[1]"} {
+		_, err := ParseMountinfo([]byte(line(root, "nsfs")))
+		require.NoError(t, err, root)
+		_, err = ParseMountinfo([]byte(line(root, "ext4")))
+		require.Error(t, err, "ext4 root %q", root)
+	}
+	for _, root := range []string{"net:[]", "net:[12a]", ":[1]", "Net:[1]", "net:[1]x", "net:[1]/"} {
+		_, err := ParseMountinfo([]byte(line(root, "nsfs")))
+		require.Error(t, err, "nsfs root %q", root)
 	}
 }
 

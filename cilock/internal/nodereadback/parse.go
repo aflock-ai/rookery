@@ -15,11 +15,17 @@
 // Package nodereadback reads the kernel's view of a launched agent from /proc
 // (plan docs/design/planned/alps2-linux-v5.md, B5 and C5). Every parser is
 // strict: a missing, repeated or malformed field is an error, never a default.
+//
+// The readback must run before exec, while the shim is blocked: after that the
+// agent can unshare and rearrange the mount table it reports. The node never
+// judges whether a denied path is inaccessible; it emits the raw mount rows
+// and the verifier decides.
 package nodereadback
 
 import (
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -80,10 +86,14 @@ func (st *ProcStatus) set(key, val string) error {
 				return err
 			}
 		}
-	case "NoNewPrivs":
-		st.NoNewPrivs, err = strconv.ParseUint(val, 10, 8)
-	case "Seccomp":
-		st.Seccomp, err = strconv.ParseUint(val, 10, 8)
+	case "NoNewPrivs": // the kernel prints only 0 or 1
+		if st.NoNewPrivs, err = strconv.ParseUint(val, 10, 8); err == nil && st.NoNewPrivs > 1 {
+			err = errors.New("want 0 or 1")
+		}
+	case "Seccomp": // SECCOMP_MODE_DISABLED, STRICT or FILTER
+		if st.Seccomp, err = strconv.ParseUint(val, 10, 8); err == nil && st.Seccomp > 2 {
+			err = errors.New("want 0, 1 or 2")
+		}
 	default:
 		if len(val) != 16 {
 			return errors.New("want 16 hex digits")
@@ -111,20 +121,32 @@ type Mount struct {
 	Source      string
 }
 
-// ParseMountinfo parses every line; one malformed line fails the whole read.
+// ParseMountinfo parses every line; one malformed line, or two with one
+// mount ID, fails the whole read.
 func ParseMountinfo(b []byte) ([]Mount, error) {
 	var out []Mount
+	ids := map[int]bool{}
 	for n, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
 		m, err := parseMountLine(line)
+		if err == nil && ids[m.ID] {
+			err = fmt.Errorf("mount ID %d repeats", m.ID)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("mountinfo line %d: %w", n+1, err)
 		}
+		ids[m.ID] = true
 		out = append(out, m)
 	}
 	return out, nil
 }
 
-var devNumber = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
+var (
+	devNumber = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
+	nsfsRoot  = regexp.MustCompile(`^[a-z_]+:\[[0-9]+\]$`)
+)
+
+// cleanAbs reports whether p is absolute with no ".", "..", "//" or trailing "/".
+func cleanAbs(p string) bool { return strings.HasPrefix(p, "/") && path.Clean(p) == p }
 
 // parseMountLine requires the six fixed fields, the "-" separator, and exactly
 // the three fields after it (fstype, source, super options), none empty.
@@ -147,8 +169,12 @@ func parseMountLine(line string) (Mount, error) {
 	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		return Mount{}, err
 	}
-	if !strings.HasPrefix(root, "/") || !strings.HasPrefix(point, "/") {
-		return Mount{}, errors.New("root and mount point must be absolute")
+	// The one root that is not a path: an nsfs bind mount's, "net:[4026532609]".
+	if !cleanAbs(root) && (f[sep+1] != "nsfs" || !nsfsRoot.MatchString(root)) {
+		return Mount{}, fmt.Errorf("mount root %q is not a clean absolute path", root)
+	}
+	if !strings.HasPrefix(point, "/") {
+		return Mount{}, errors.New("mount point must be absolute")
 	}
 	return Mount{ID: id, Parent: parent, Dev: f[2], Root: root, Point: point, FSType: f[sep+1], Source: f[sep+2]}, nil
 }
