@@ -71,14 +71,19 @@ func TestCD26_FailedSelfTestServesOnlyStatus(t *testing.T) {
 		{http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"resources/list"}`},
 		{http.MethodPost, "/git/sign-commit", `{}`},
 		{http.MethodGet, "/enroll/begin", ""},
-		{http.MethodGet, "/mcp", ""},
-		{http.MethodDelete, "/mcp", ""},
 	} {
 		got := roundTrip(t, addr, c.method, c.path, h, c.body)
 		if got.status != http.StatusServiceUnavailable {
 			t.Fatalf("%s %s: %d, want 503 (%s)", c.method, c.path, got.status, got.body)
 		}
 		checkFailedReply(t, got.body)
+	}
+	// GET and DELETE /mcp serve nothing on any route, and a client reads
+	// anything but 405 there as a dead server, so they are not refused.
+	for _, m := range []string{http.MethodGet, http.MethodDelete} {
+		if got := roundTrip(t, addr, m, "/mcp", h, ""); got.status != http.StatusMethodNotAllowed {
+			t.Fatalf("%s /mcp under a failed self-test: %d (%s)", m, got.status, got.body)
+		}
 	}
 	h["Host"] = "attacker.example:7717"
 	if got := roundTrip(t, addr, http.MethodPost, "/mcp", h, statusCall); refusalCode(t, got) != CodeHostRefused {

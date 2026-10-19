@@ -114,11 +114,17 @@ func TestCD7_UnregisteredGetsOnlyTheStructuralSet(t *testing.T) {
 			t.Errorf("%s: %d %s", body, got.status, got.body)
 		}
 	}
+	// The stream a client opens after initialize is answered 405, as to an
+	// enrolled caller, never refused (handler.go serveMCP).
+	for _, m := range []string{http.MethodGet, http.MethodDelete} {
+		if got := roundTrip(t, addr, m, "/mcp", h, ""); got.status != http.StatusMethodNotAllowed {
+			t.Errorf("%s /mcp: %d %s", m, got.status, got.body)
+		}
+	}
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodPost, "/mcp", call("tools/call", "attest_run")},
 		{http.MethodPost, "/mcp", call("resources/list", "")},
 		{http.MethodPost, "/mcp", `not json`},
-		{http.MethodGet, "/mcp", ""},
 		{http.MethodPost, "/git/sign-commit", `{}`},
 	} {
 		got := roundTrip(t, addr, c.method, c.path, h, c.body)

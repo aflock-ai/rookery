@@ -83,12 +83,16 @@ func (cfg Config) admit(w http.ResponseWriter, r *http.Request, rt route) bool {
 }
 
 // serveMCP answers GET, DELETE and every other non-POST 405: the stateless
-// server opens no stream in either era (cilockd.md §4.1, "Eras"). A POST is
-// parsed and classified here, admitted, and then served by the go-sdk server
-// from the same bytes, which runs only what was classified (sameDispatch).
+// server opens no stream in either era (cilockd.md §4.1, "Eras"). That 405 is
+// on the status route, answered to any caller the guard let through: a client
+// opens its stream right after initialize, and the TypeScript SDK (Gemini CLI)
+// disconnects on any other answer, so a 403 or 503 there would undo the
+// handshake. A POST is parsed and classified here, admitted, and then served
+// by the go-sdk server from the same bytes, which runs only what was
+// classified (sameDispatch).
 func serveMCP(w http.ResponseWriter, r *http.Request, cfg Config, mcpSrv http.Handler) {
 	if r.Method != http.MethodPost {
-		if cfg.admit(w, r, routeOther) {
+		if cfg.admit(w, r, routeStatus) {
 			w.Header().Set("Allow", http.MethodPost)
 			http.Error(w, "cilockd serves no stream; POST only", http.StatusMethodNotAllowed)
 		}
