@@ -242,7 +242,8 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// + baseline cilock fds (~150) leaves headroom under the typical
 	// 1024 soft limit. Capturers block on send when full; consumer
 	// stays unblocked because captureCh has its own 1M buffer.
-	openatCh := make(chan *pendingHash, 512)
+	// startOpenPipeline makes openatCh with this size.
+	const openatBuf = 512
 
 	// V2: there is no per-close "fallback" channel. The hasher pool
 	// runs HashOpenatEvent at openat-time for every read-capable
@@ -492,56 +493,40 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	if captureWorkers < 16 {
 		captureWorkers = 16
 	}
-	var captureWG sync.WaitGroup
 	var captureAttempts, captureSucceeded, captureIdentityRefused atomic.Uint64
-	for i := 0; i < captureWorkers; i++ {
-		captureWG.Add(1)
-		go func() {
-			defer captureWG.Done()
-			for ph := range captureCh {
-				ev := ph.ev
-				// Only capture for read-capable opens with a valid
-				// fd. Failed openats (fd<0), write-only, and O_PATH
-				// pass through with file=nil — the hasher handles
-				// those without needing a held fd.
-				if ev.FD >= 0 && !ev.IsWriteOnly() && !ev.IsPathOnly() {
-					captureAttempts.Add(1)
-					if f, err := ebpf.CaptureFileForLaterHash(ev.PID, ev.FD); err == nil && f != nil {
-						// The tracee may have closed this fd and opened
-						// another file on the same number since the openat
-						// returned. A descriptor the kernel record does not
-						// identify is released, and the hasher falls back to
-						// the path as for a failed capture: the path's
-						// content, or nothing, never another file's.
-						if !ebpf.CapturedIsOpened(ev, f) {
-							_ = f.Close()
-							captureIdentityRefused.Add(1)
-						} else {
-							ph.file = f
-							if st, ferr := f.Stat(); ferr == nil {
-								ph.stat = st
-							}
-							captureSucceeded.Add(1)
-						}
+	captureOpen := func(ph *pendingHash) {
+		ev := ph.ev
+		// Only capture for read-capable opens with a valid
+		// fd. Failed openats (fd<0), write-only, and O_PATH
+		// pass through with file=nil — the hasher handles
+		// those without needing a held fd.
+		if ev.FD >= 0 && !ev.IsWriteOnly() && !ev.IsPathOnly() {
+			captureAttempts.Add(1)
+			if f, err := ebpf.CaptureFileForLaterHash(ev.PID, ev.FD); err == nil && f != nil {
+				// The tracee may have closed this fd and opened
+				// another file on the same number since the openat
+				// returned. A descriptor the kernel record does not
+				// identify is released, and the hasher falls back to
+				// the path as for a failed capture: the path's
+				// content, or nothing, never another file's.
+				if !ebpf.CapturedIsOpened(ev, f) {
+					_ = f.Close()
+					captureIdentityRefused.Add(1)
+				} else {
+					ph.file = f
+					if st, ferr := f.Stat(); ferr == nil {
+						ph.stat = st
 					}
-				}
-				select {
-				case openatCh <- ph:
-				case <-stopCh:
-					if ph.file != nil {
-						_ = ph.file.Close()
-					}
-					return
+					captureSucceeded.Add(1)
 				}
 			}
-		}()
+		}
 	}
-	// Close openatCh once the capture pool drains (after captureCh
-	// is closed by the consumer's defer).
-	go func() {
-		captureWG.Wait()
-		close(openatCh)
-	}()
+	releaseOpen := func(ph *pendingHash) {
+		if ph.file != nil {
+			_ = ph.file.Close()
+		}
+	}
 
 	// Hasher pool: parallel hashing of files referenced by openat
 	// events. V2 attestation-correctness pivot: every openat (except
@@ -551,7 +536,6 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// doesn't, the openat-time path-hash is the authoritative
 	// digest. No post-close fallback — TOCTOU is a lie.
 	var hashedTotal, suspectTotal, errorTotal atomic.Uint64
-	var hasherWG sync.WaitGroup
 	// Hasher pool size. CPU-bound + I/O-bound mix; more workers
 	// than NumCPU helps because most workers spend time blocked
 	// in open/read.
@@ -564,149 +548,144 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			// override accepted
 		}
 	}
-	for i := 0; i < hashWorkers; i++ {
-		hasherWG.Add(1)
-		go func() {
-			defer hasherWG.Done()
-			for ph := range openatCh {
-				ev := ph.ev
-				if watched.addAndReturnNew(ev.PID, ev.PPID) {
-					_ = consumer.AddWatchedPID(ev.PID)
-				}
-				// Filter: fd<0 = openat syscall failed in the tracee
-				// (ENOENT, EACCES, etc.). Nothing was opened; recording
-				// it as a nil-digest entry would be a lie.
-				if ev.FD < 0 {
-					if ph.file != nil {
-						_ = ph.file.Close()
-					}
-					continue
-				}
-				if ev.IsWriteOnly() || ev.IsPathOnly() {
-					recordEBPFOpenatNoHash(pctx, ev)
-					if ph.file != nil {
-						_ = ph.file.Close()
-					}
-					continue
-				}
-				// Build-internal cache/temp reads (Go module cache,
-				// GOCACHE, /tmp scratch) are content-addressed storage
-				// pinned by lockfiles, not meaningful materials. Skip
-				// hashing them: on a cold build they are the bulk of
-				// opens, and they churn (created/renamed in ms) so the
-				// path-hash fallback racemost often FAILS — those
-				// failures otherwise inflate fallbackHashFailures /
-				// hashFailureSilentDrops and break --require-zero-drops.
-				// We do NOT record an open for them (no nil-digest gap).
-				if pctx.cacheMatcher != nil && pctx.cacheMatcher.Matches(ev.Path) {
-					cacheReadsSkipped.Add(1)
-					if ph.file != nil {
-						_ = ph.file.Close()
-					}
-					continue
-				}
-				// fanotify is the authoritative content source: don't hash
-				// here, just record the open so fanotify reconciliation can
-				// attach the kernel-synchronous digest. Only REGULAR,
-				// still-present files are materials — non-regular files
-				// (dirs/devices) and already-gone transient intermediates
-				// (gcc/cgo /tmp/cc*.s) are neither materials nor gaps, so we
-				// suppress them outright (an lstat is far cheaper than a
-				// content hash). This keeps the gap list to real files only.
-				// fanotify (open-perm, hash-once) is the authoritative content
-				// source: where it saw the open, mergeFanotifyDigests OVERWRITES
-				// whatever we record here with its kernel-synchronous digest. But
-				// fanotify can MISS opens — virtiofs/overlay host-mounts that don't
-				// deliver content events (e.g. Docker/colima bind mounts), a
-				// FAN_Q_OVERFLOW burst, or a kernel that doesn't hook some
-				// filesystem — which would leave a real material with NO digest in
-				// OpenedFiles. So only DEFER to fanotify when we have nothing
-				// better: with no captured fd, record the PATH as a gap for
-				// fanotify to fill (dropping non-regular / already-gone opens via a
-				// cheap lstat). When the capture pool DID pin the inode via
-				// /proc/<pid>/fd, fall through and hash THAT as a reliable fallback
-				// — fanotify still upgrades it to the kernel-synchronous digest
-				// when it saw the open, so this never weakens the authoritative
-				// path; it only closes the all-environments capture gap.
-				if openatHashDisabled && ph.file == nil {
-					if s, e := os.Lstat(ev.Path); e != nil || !s.Mode().IsRegular() {
-						continue
-					}
-					recordEBPFOpenat(pctx, ev, ebpf.HashResult{
-						Path:   ev.Path,
-						Status: ebpf.TOCTOUError,
-						Reason: "fanotify-authoritative: eBPF openat content hash skipped (no captured fd)",
-					})
-					continue
-				}
-				// fanotify hashed this path at open-permission time, before
-				// the tracee's open returned, and its digest overwrites
-				// anything hashed here at merge. Hashing it again is the
-				// cost that dominated a traced C build (72% of CPU, see
-				// pool_hash_skip_linux_test.go). Record the open for the
-				// merge to fill, as the no-fd branch does, and release the
-				// captured fd. A path fanotify does not hold falls through
-				// and is hashed here, as before.
-				if openatHashDisabled && fanotifyHoldsDigest(fanHolder, ev.Path) {
-					if ph.file != nil {
-						_ = ph.file.Close()
-					}
-					poolHashesDeferred.Add(1)
-					recordEBPFOpenat(pctx, ev, fanotifyAuthoritativeResult(ev.Path))
-					continue
-				}
-				// There is no per-trace digest memo to consult here, and
-				// reintroducing one is the change a reviewer should
-				// refuse: every key it could use is a stat field a
-				// tracee can hold still through a writable mapping while
-				// the contents change. See the no-memo note above
-				// digestForPath in tracing_linux.go. Files a build opens
-				// many times are hashed many times; that note carries the
-				// measured cost and the workload it was measured on.
-				//
-				// Race-tight capture branch: if the dispatcher
-				// successfully held the inode via /proc/<pid>/fd/<fd>,
-				// hash from THAT — works even when the tracee has
-				// unlinked the file or exited. This is the path that
-				// catches gcc's /tmp/cc*.s temp files (created, used,
-				// unlinked within milliseconds).
-				var res ebpf.HashResult
-				if ph.file != nil {
-					res = ebpf.HashCapturedFile(ev.Path, ph.file, ph.stat, pctx.hash)
-				} else {
-					// No captured fd: the capture failed (/proc already
-					// gone), was not attempted, or CapturedIsOpened refused
-					// it. HashOpenatEvent reopens the fd only if it is still
-					// the file the openat opened (the same identity check),
-					// and otherwise hashes the path, so a refused capture is
-					// never hashed through the reopened fd.
-					res = ebpf.HashOpenatEvent(ev, pctx.hash)
-				}
-				hashedTotal.Add(1)
-				switch res.Status {
-				case ebpf.TOCTOUStable:
-					// Nothing to do. The digest travels in res and is
-					// recorded below; there is no memo to fill, so this
-					// arm exists only to keep "stable" out of the error
-					// and suspect counters.
-				case ebpf.TOCTOUSuspect:
-					suspectTotal.Add(1)
-				case ebpf.TOCTOUError, ebpf.TOCTOUMissing:
-					errorTotal.Add(1)
-					if strings.Contains(res.Reason, "is a directory") {
-						continue
-					}
-					fallbackFailures.Add(1)
-				}
-				switch recordEBPFOpenat(pctx, ev, res) {
-				case recordOutcomeSilentByDigest:
-					hashSilentByDigest.Add(1)
-				case recordOutcomeSilentByDedup:
-					hashSilentByDedup.Add(1)
-				}
+	hashOpen := func(ph *pendingHash) {
+		ev := ph.ev
+		if watched.addAndReturnNew(ev.PID, ev.PPID) {
+			_ = consumer.AddWatchedPID(ev.PID)
+		}
+		// Filter: fd<0 = openat syscall failed in the tracee
+		// (ENOENT, EACCES, etc.). Nothing was opened; recording
+		// it as a nil-digest entry would be a lie.
+		if ev.FD < 0 {
+			if ph.file != nil {
+				_ = ph.file.Close()
 			}
-		}()
+			return
+		}
+		if ev.IsWriteOnly() || ev.IsPathOnly() {
+			recordEBPFOpenatNoHash(pctx, ev)
+			if ph.file != nil {
+				_ = ph.file.Close()
+			}
+			return
+		}
+		// Build-internal cache/temp reads (Go module cache,
+		// GOCACHE, /tmp scratch) are content-addressed storage
+		// pinned by lockfiles, not meaningful materials. Skip
+		// hashing them: on a cold build they are the bulk of
+		// opens, and they churn (created/renamed in ms) so the
+		// path-hash fallback racemost often FAILS — those
+		// failures otherwise inflate fallbackHashFailures /
+		// hashFailureSilentDrops and break --require-zero-drops.
+		// We do NOT record an open for them (no nil-digest gap).
+		if pctx.cacheMatcher != nil && pctx.cacheMatcher.Matches(ev.Path) {
+			cacheReadsSkipped.Add(1)
+			if ph.file != nil {
+				_ = ph.file.Close()
+			}
+			return
+		}
+		// fanotify is the authoritative content source: don't hash
+		// here, just record the open so fanotify reconciliation can
+		// attach the kernel-synchronous digest. Only REGULAR,
+		// still-present files are materials — non-regular files
+		// (dirs/devices) and already-gone transient intermediates
+		// (gcc/cgo /tmp/cc*.s) are neither materials nor gaps, so we
+		// suppress them outright (an lstat is far cheaper than a
+		// content hash). This keeps the gap list to real files only.
+		// fanotify (open-perm, hash-once) is the authoritative content
+		// source: where it saw the open, mergeFanotifyDigests OVERWRITES
+		// whatever we record here with its kernel-synchronous digest. But
+		// fanotify can MISS opens — virtiofs/overlay host-mounts that don't
+		// deliver content events (e.g. Docker/colima bind mounts), a
+		// FAN_Q_OVERFLOW burst, or a kernel that doesn't hook some
+		// filesystem — which would leave a real material with NO digest in
+		// OpenedFiles. So only DEFER to fanotify when we have nothing
+		// better: with no captured fd, record the PATH as a gap for
+		// fanotify to fill (dropping non-regular / already-gone opens via a
+		// cheap lstat). When the capture pool DID pin the inode via
+		// /proc/<pid>/fd, fall through and hash THAT as a reliable fallback
+		// — fanotify still upgrades it to the kernel-synchronous digest
+		// when it saw the open, so this never weakens the authoritative
+		// path; it only closes the all-environments capture gap.
+		if openatHashDisabled && ph.file == nil {
+			if s, e := os.Lstat(ev.Path); e != nil || !s.Mode().IsRegular() {
+				return
+			}
+			recordEBPFOpenat(pctx, ev, ebpf.HashResult{
+				Path:   ev.Path,
+				Status: ebpf.TOCTOUError,
+				Reason: "fanotify-authoritative: eBPF openat content hash skipped (no captured fd)",
+			})
+			return
+		}
+		// fanotify hashed this path at open-permission time, before
+		// the tracee's open returned, and its digest overwrites
+		// anything hashed here at merge. Hashing it again is the
+		// cost that dominated a traced C build (72% of CPU, see
+		// pool_hash_skip_linux_test.go). Record the open for the
+		// merge to fill, as the no-fd branch does, and release the
+		// captured fd. A path fanotify does not hold falls through
+		// and is hashed here, as before.
+		if openatHashDisabled && fanotifyHoldsDigest(fanHolder, ev.Path) {
+			if ph.file != nil {
+				_ = ph.file.Close()
+			}
+			poolHashesDeferred.Add(1)
+			recordEBPFOpenat(pctx, ev, fanotifyAuthoritativeResult(ev.Path))
+			return
+		}
+		// There is no per-trace digest memo to consult here, and
+		// reintroducing one is the change a reviewer should
+		// refuse: every key it could use is a stat field a
+		// tracee can hold still through a writable mapping while
+		// the contents change. See the no-memo note above
+		// digestForPath in tracing_linux.go. Files a build opens
+		// many times are hashed many times; that note carries the
+		// measured cost and the workload it was measured on.
+		//
+		// Race-tight capture branch: if the dispatcher
+		// successfully held the inode via /proc/<pid>/fd/<fd>,
+		// hash from THAT — works even when the tracee has
+		// unlinked the file or exited. This is the path that
+		// catches gcc's /tmp/cc*.s temp files (created, used,
+		// unlinked within milliseconds).
+		var res ebpf.HashResult
+		if ph.file != nil {
+			res = ebpf.HashCapturedFile(ev.Path, ph.file, ph.stat, pctx.hash)
+		} else {
+			// No captured fd: the capture failed (/proc already
+			// gone), was not attempted, or CapturedIsOpened refused
+			// it. HashOpenatEvent reopens the fd only if it is still
+			// the file the openat opened (the same identity check),
+			// and otherwise hashes the path, so a refused capture is
+			// never hashed through the reopened fd.
+			res = ebpf.HashOpenatEvent(ev, pctx.hash)
+		}
+		hashedTotal.Add(1)
+		switch res.Status {
+		case ebpf.TOCTOUStable:
+			// Nothing to do. The digest travels in res and is
+			// recorded below; there is no memo to fill, so this
+			// arm exists only to keep "stable" out of the error
+			// and suspect counters.
+		case ebpf.TOCTOUSuspect:
+			suspectTotal.Add(1)
+		case ebpf.TOCTOUError, ebpf.TOCTOUMissing:
+			errorTotal.Add(1)
+			if strings.Contains(res.Reason, "is a directory") {
+				return
+			}
+			fallbackFailures.Add(1)
+		}
+		switch recordEBPFOpenat(pctx, ev, res) {
+		case recordOutcomeSilentByDigest:
+			hashSilentByDigest.Add(1)
+		case recordOutcomeSilentByDedup:
+			hashSilentByDedup.Add(1)
+		}
 	}
+	finishPools := startOpenPipeline(captureCh, stopCh, captureWorkers, hashWorkers, openatBuf, captureOpen, releaseOpen, hashOpen)
 
 	// Wait for the tracee to exit, then drain the ring buffer before
 	// closing. The drain step is critical: cat-class tracees finish
@@ -735,8 +714,9 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// LAST opens, e.g. the final link's crtendS.o, libgcc.a and crtn.o, which
 	// tracebench's correctness harness found missing from 1 to 3 of 5 c-make
 	// receipts on 2026-10-13.
-	hasherWG.Wait()
-	close(stopCh) // nothing is left to unblock; releases the reader's select for good measure
+	// finishPools waits for the hasher pool, then closes stopCh
+	// (startOpenPipeline; open_pipeline_test.go holds the order).
+	finishPools()
 
 	// Stash the diagnostics on CommandRun for buildTraceSummary to consume
 	// after the trace returns (Summary is built AFTER trace() returns; a
