@@ -105,6 +105,13 @@ type setupSpec struct {
 	// attestor that reads the wrapped command's exit status from the
 	// collection. The only accepted value; see Fixture.CommandRun.
 	CommandRun string `yaml:"command_run"`
+	// MaterialsFrom, product mode only: a directory under the fixture (the
+	// recording-input tree record.sh copies into the run's working directory)
+	// whose files the replay materializes beside the product and records as
+	// the run's materials, keyed by their path under it, as the material
+	// attestor records the working directory before the command. For an
+	// attestor that binds what it reports to ctx.Materials().
+	MaterialsFrom string `yaml:"materials_from"`
 }
 
 // CommandRunRecorded is the only accepted setup.command_run value.
@@ -264,6 +271,9 @@ type Fixture struct {
 	// target (setup.command_run); nil means the context has none. A caller
 	// must pass WithCommandRun to build it.
 	CommandRun *CommandRun
+	// MaterialsDir is setup.materials_from resolved to absolute; "" means the
+	// replay context records no materials.
+	MaterialsDir string
 }
 
 // LoadFixture parses <dir>/fixture.yaml, validates it, and resolves all
@@ -353,6 +363,15 @@ func LoadFixture(dir string) (*Fixture, error) {
 			}
 		}
 	}
+	if m.Setup.MaterialsFrom != "" {
+		if m.Setup.Mode != ModeProduct {
+			return nil, fmt.Errorf("%s: setup.materials_from: only product mode records materials in the replay context (mode is %q)", mpath, m.Setup.Mode)
+		}
+		fx.MaterialsDir = filepath.Join(dir, m.Setup.MaterialsFrom)
+		if !isRealSubdir(dir, fx.MaterialsDir) {
+			return nil, fmt.Errorf("%s: setup.materials_from %q is not a directory under the fixture (a symlink anywhere under the fixture is refused)", mpath, m.Setup.MaterialsFrom)
+		}
+	}
 	if m.Setup.CommandRun != "" {
 		cr, err := loadRecordedCommandRun(m.Setup, fx.Recording)
 		if err != nil {
@@ -361,6 +380,27 @@ func LoadFixture(dir string) (*Fixture, error) {
 		fx.CommandRun = cr
 	}
 	return fx, nil
+}
+
+// isRealSubdir reports whether sub is a directory strictly under dir reached
+// through no symlink below dir. A symlinked component would let the replay
+// read a tree the fixture does not contain, and filepath.WalkDir does not
+// follow a symlinked root, so the replay would see no materials at all.
+func isRealSubdir(dir, sub string) bool {
+	rel, err := filepath.Rel(dir, sub)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	realSub, err := filepath.EvalSymlinks(sub)
+	if err != nil || realSub != filepath.Join(realDir, rel) {
+		return false
+	}
+	info, err := os.Lstat(sub)
+	return err == nil && info.IsDir()
 }
 
 // loadRecordedCommandRun resolves setup.command_run to the command-run the

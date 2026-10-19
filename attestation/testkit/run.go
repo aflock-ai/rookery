@@ -17,6 +17,7 @@ package testkit
 import (
 	"crypto"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -207,6 +208,13 @@ func RunAttestorWithFixture(t *testing.T, fx *Fixture, opts ...RunOption) *Resul
 			producer.dupPath, producer.dupDigest = duplicateProduct(t, dir, producer.path, hashes)
 		}
 		ctxAttestors := []attestation.Attestor{producer, target}
+		if fx.MaterialsDir != "" {
+			materialer, err := materializeMaterials(fx.MaterialsDir, dir, hashes)
+			if err != nil {
+				t.Fatalf("testkit: materialize materials from %s: %v", fx.MaterialsDir, err)
+			}
+			ctxAttestors = append([]attestation.Attestor{materialer}, ctxAttestors...)
+		}
 		if cr := commandRunFor(t, fx, cfg); cr != nil {
 			// Execute run type, so RunAttestors completes it before the
 			// product and post-product stages, the order `cilock run` gives
@@ -428,7 +436,7 @@ func materializeWorkdir(t *testing.T, fx *Fixture) string {
 		if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 			t.Fatalf("testkit: materialize workdir tree %s: %v", filepath.Dir(dest), err)
 		}
-		if err := os.WriteFile(dest, raw, 0o600); err != nil {
+		if err := writeNew(dest, raw); err != nil {
 			t.Fatalf("testkit: materialize workdir file: %v", err)
 		}
 	}
@@ -479,6 +487,80 @@ func buildResult(t *testing.T, target attestation.Attestor, runErr error) *Resul
 	}
 	return r
 }
+
+// writeNew creates path with raw and refuses one that already exists: a
+// materialized file that lands on the staged product (or on another fixture
+// file) would replace the bytes the replay is meant to read, silently.
+func writeNew(path string, raw []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // path under a test temp dir
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// materializeMaterials copies every regular file under src into dst at the
+// same relative path and returns a materialer recording each one's digest
+// under that path: the replay of a run whose working directory held src's
+// tree (record.sh copies recording-input/. into it) before the command ran.
+func materializeMaterials(src, dst string, hashes []cryptoutil.DigestValue) (*fakeMaterialer, error) {
+	m := &fakeMaterialer{materials: map[string]cryptoutil.DigestSet{}}
+	err := filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		// A symlink or any other non-regular entry is refused, not skipped: a
+		// skipped entry is a material the recording had and the replay lacks.
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path)
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(path) //nolint:gosec // path under the fixture's materials_from dir
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(dst, rel)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+			return err
+		}
+		if err := writeNew(dest, raw); err != nil {
+			return err
+		}
+		ds, err := cryptoutil.CalculateDigestSetFromBytes(raw, hashes)
+		if err != nil {
+			return err
+		}
+		m.materials[filepath.ToSlash(rel)] = ds
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(m.materials) == 0 {
+		return nil, fmt.Errorf("no files under %s", src)
+	}
+	return m, nil
+}
+
+// fakeMaterialer is a minimal MaterialRunType attestor that records the
+// fixture's materials_from files as the run's materials.
+type fakeMaterialer struct {
+	materials map[string]cryptoutil.DigestSet
+}
+
+func (f *fakeMaterialer) Name() string                                   { return "testkit-fake-materialer" }
+func (f *fakeMaterialer) Type() string                                   { return "https://aflock.ai/testkit/fake-materialer/v0.1" }
+func (f *fakeMaterialer) RunType() attestation.RunType                   { return attestation.MaterialRunType }
+func (f *fakeMaterialer) Schema() *jsonschema.Schema                     { return jsonschema.Reflect(f) }
+func (f *fakeMaterialer) Attest(_ *attestation.AttestationContext) error { return nil }
+func (f *fakeMaterialer) Materials() map[string]cryptoutil.DigestSet     { return f.materials }
 
 // fakeProducer is a minimal ProductRunType attestor that injects a single
 // pre-recorded file as a Product. Lifted from steampipe_validate_test.go and
