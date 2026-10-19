@@ -11,7 +11,7 @@ each document with `parseJUnit` and requires the same summary.
 The build fails when the committed file differs from what the model
 generates. Regenerate with:
 
-    cd subtrees/rookery/formal/test-results && TESTRESULTS_VECTORS_REGEN=1 lake env lean --run TestResults/Vectors.lean
+    cd subtrees/rookery/formal/test-results && lake env lean --run TestResults/Vectors.lean
 -/
 
 namespace TestResults.Vectors
@@ -99,13 +99,12 @@ def junitJson : String :=
   "{\"cases\":[\n" ++ ",\n".intercalate (reports.map fun (n, r) =>
     s!"\{\"name\":{jstr n},\"xml\":{jstr (render r)},\"summary\":{summaryJson (summarize r)}}") ++ "\n]}\n"
 
-/- Staleness gate; skipped only while regenerating (TESTRESULTS_VECTORS_REGEN=1). -/
-#eval show IO Unit from do
-  if (← IO.getEnv "TESTRESULTS_VECTORS_REGEN").isSome then return
+/- Staleness gate, run by the model's Gate module; nothing skips it (#13969). -/
+def staleGate : IO Unit := do
   let path : System.FilePath := "vectors" / "junit.json"
   let committed ← IO.FS.readFile path
   unless committed == junitJson do
-    throw <| IO.userError s!"{path} is stale; regenerate: TESTRESULTS_VECTORS_REGEN=1 lake env lean --run TestResults/Vectors.lean"
+    throw <| IO.userError s!"{path} is stale; regenerate: lake env lean --run TestResults/Vectors.lean"
 
 end TestResults.Vectors
 

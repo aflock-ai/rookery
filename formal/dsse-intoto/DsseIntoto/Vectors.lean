@@ -12,7 +12,7 @@
   Staleness gate: `lake build` fails when the committed file is not exactly
   what this module generates. Regenerate after a model change:
 
-    DSSE_INTOTO_VECTORS_REGEN=1 lake env lean --run DsseIntoto/Vectors.lean > vectors/dsse-intoto.json
+    lake env lean --run DsseIntoto/Vectors.lean > vectors/dsse-intoto.json
 -/
 import DsseIntoto.Pae
 import DsseIntoto.Verify
@@ -286,13 +286,12 @@ def vectorsJson : String :=
       sec "sidecar" sidecarCases, sec "alphabet" alphabetCases ] ++ "}\n"
 
 /- Staleness gate: the committed vectors must be exactly this model's.
-   Skipped only while regenerating (DSSE_INTOTO_VECTORS_REGEN=1). -/
-#eval show IO Unit from do
-  if (← IO.getEnv "DSSE_INTOTO_VECTORS_REGEN").isSome then return
+   Run by the model's Gate module; nothing skips it (#13969). -/
+def staleGate : IO Unit := do
   let path : System.FilePath := "vectors" / "dsse-intoto.json"
   let committed ← IO.FS.readFile path
   unless committed == vectorsJson do
-    throw <| IO.userError s!"{path} is stale; regenerate: DSSE_INTOTO_VECTORS_REGEN=1 lake env lean --run DsseIntoto/Vectors.lean > {path}"
+    throw <| IO.userError s!"{path} is stale; regenerate: lake env lean --run DsseIntoto/Vectors.lean > {path}"
 
 end DsseIntoto.Vectors
 

@@ -63,7 +63,7 @@ lake build        # Lean 4.34.1 via elan; no Mathlib
 `DsseIntoto/Vectors.lean` generates. Regenerate after a model change:
 
 ```bash
-DSSE_INTOTO_VECTORS_REGEN=1 lake env lean --run DsseIntoto/Vectors.lean > vectors/dsse-intoto.json
+lake env lean --run DsseIntoto/Vectors.lean > vectors/dsse-intoto.json
 ```
 
 ## Differential tests

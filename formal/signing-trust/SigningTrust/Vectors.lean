@@ -10,7 +10,7 @@
   Staleness gate: `lake build` fails when the committed file is not exactly
   what this module generates. Regenerate after a model change:
 
-    SIGNING_TRUST_VECTORS_REGEN=1 lake env lean --run SigningTrust/Vectors.lean > vectors/signing-trust.json
+    lake env lean --run SigningTrust/Vectors.lean > vectors/signing-trust.json
 -/
 import SigningTrust.Tsp
 
@@ -136,13 +136,12 @@ def vectorsJson : String :=
   "{\"x509\":[\n" ++ ",\n".intercalate x509Cases ++ "\n],\n\"tsp\":[\n" ++ ",\n".intercalate tspCases ++ "\n]}\n"
 
 /- Staleness gate: the committed vectors must be exactly this model's.
-   Skipped only while regenerating (SIGNING_TRUST_VECTORS_REGEN=1). -/
-#eval show IO Unit from do
-  if (← IO.getEnv "SIGNING_TRUST_VECTORS_REGEN").isSome then return
+   Run by the model's Gate module; nothing skips it (#13969). -/
+def staleGate : IO Unit := do
   let path : System.FilePath := "vectors" / "signing-trust.json"
   let committed ← IO.FS.readFile path
   unless committed == vectorsJson do
-    throw <| IO.userError s!"{path} is stale; regenerate: SIGNING_TRUST_VECTORS_REGEN=1 lake env lean --run SigningTrust/Vectors.lean > {path}"
+    throw <| IO.userError s!"{path} is stale; regenerate: lake env lean --run SigningTrust/Vectors.lean > {path}"
 
 end SigningTrust.Vectors
 

@@ -14,5 +14,5 @@ text = true
 # than an import of SigningTrust.lean.
 [[lean_lib]]
 name = "SigningTrust"
-roots = ["SigningTrust", "SigningTrust.Vectors"]
+roots = ["SigningTrust", "SigningTrust.Gate"]
 needs = ["vectors"]

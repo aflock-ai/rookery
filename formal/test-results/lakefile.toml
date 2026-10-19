@@ -12,5 +12,5 @@ text = true
 
 [[lean_lib]]
 name = "TestResults"
-roots = ["TestResults", "TestResults.Vectors"]
+roots = ["TestResults", "TestResults.Gate"]
 needs = ["junit_vectors"]

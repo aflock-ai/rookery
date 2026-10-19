@@ -101,7 +101,7 @@ code must match: `asbuilt` until the fixes land, then `required`.
 ```bash
 cd subtrees/rookery/formal/signing-trust
 lake build            # Lean 4.34.1 via elan; no Mathlib
-SIGNING_TRUST_VECTORS_REGEN=1 lake env lean --run SigningTrust/Vectors.lean > vectors/signing-trust.json
+lake env lean --run SigningTrust/Vectors.lean > vectors/signing-trust.json
 ```
 
 The spec is the asset: if the code changes, the as-built half can be rebuilt

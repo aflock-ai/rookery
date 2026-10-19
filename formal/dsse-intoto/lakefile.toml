@@ -14,5 +14,5 @@ text = true
 # than an import of DsseIntoto.lean.
 [[lean_lib]]
 name = "DsseIntoto"
-roots = ["DsseIntoto", "DsseIntoto.Vectors"]
+roots = ["DsseIntoto", "DsseIntoto.Gate"]
 needs = ["vectors"]
