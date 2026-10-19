@@ -44,6 +44,16 @@ func TestMCPSurfaceSnapshotIsCurrent(t *testing.T) {
 		"mcp_surface.json is stale: regenerate with CILOCK_MCP_SURFACE_REGEN=1 and rebuild formal/cilock-cli")
 }
 
+// TestMCPSurfaceToolsCompareExactly is the negative control for the era
+// check: one differing byte, a reordering, or a missing tool is a divergence.
+func TestMCPSurfaceToolsCompareExactly(t *testing.T) {
+	a := []json.RawMessage{json.RawMessage(`{"name":"a"}`), json.RawMessage(`{"name":"b"}`)}
+	require.True(t, sameJSONList(a, []json.RawMessage{json.RawMessage(`{"name":"a"}`), json.RawMessage(`{"name":"b"}`)}))
+	require.False(t, sameJSONList(a, []json.RawMessage{json.RawMessage(`{"name":"a"}`), json.RawMessage(`{"name":"c"}`)}))
+	require.False(t, sameJSONList(a, []json.RawMessage{json.RawMessage(`{"name":"b"}`), json.RawMessage(`{"name":"a"}`)}))
+	require.False(t, sameJSONList(a, a[:1]))
+}
+
 // TestMCPSurfaceShape pins what the model relies on: the structural tools are
 // present, every command tool is too, each carries _meta.class, and two
 // renders are byte-identical (the listing is deterministic).
@@ -57,7 +67,7 @@ func TestMCPSurfaceShape(t *testing.T) {
 
 	var doc struct {
 		Header struct {
-			ProtocolVersion string `json:"protocolVersion"`
+			Eras map[string]map[string]any `json:"eras"`
 		} `json:"header"`
 		Tools []struct {
 			Name        string         `json:"name"`
@@ -66,7 +76,11 @@ func TestMCPSurfaceShape(t *testing.T) {
 		} `json:"tools"`
 	}
 	require.NoError(t, json.Unmarshal(a, &doc))
-	require.Equal(t, mcpSurfaceProtocol, doc.Header.ProtocolVersion)
+	require.Len(t, doc.Header.Eras, len(mcpSurfaceEras))
+	for _, era := range mcpSurfaceEras {
+		require.Contains(t, doc.Header.Eras, era, "each era's result members are recorded")
+		require.NotContains(t, doc.Header.Eras[era], "tools", "tools are listed once, not per era")
+	}
 	names := map[string]bool{}
 	for _, tl := range doc.Tools {
 		names[tl.Name] = true
