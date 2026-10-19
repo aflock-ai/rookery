@@ -90,6 +90,8 @@ func TestCLISurfaceShape(t *testing.T) {
 	}
 	require.True(t, flag("verify", "format").ShortDeprecated, "verify -o is a deprecated alias (#9311)")
 	require.True(t, flag("run", "archivist-server").Hidden)
+	require.True(t, flag("", "log-level").Persistent, "root persistent flags reach every command")
+	require.False(t, flag("run", "outfile").Persistent)
 	require.Equal(t, "repeatable", flag("run", "subjects").Kind)
 	require.Equal(t, doc.Facts.RootHasVersion, New().Version != "")
 }
@@ -103,4 +105,7 @@ func TestCLISurfaceSeesAChange(t *testing.T) {
 	after := surfaceCommand(c, []string{"x"})
 	require.NotEqual(t, before, after)
 	require.Equal(t, []surfaceFlag{{Name: "outfile", Short: "o", Kind: "scalar"}}, after.Flags)
+	c.PersistentFlags().Bool("json", false, "")
+	require.Contains(t, surfaceCommand(c, []string{"x"}).Flags,
+		surfaceFlag{Name: "json", Kind: "bool", Persistent: true}, "a persistent flag is marked so")
 }

@@ -40,6 +40,9 @@ type surfaceFlag struct {
 	Hidden          bool   `json:"hidden"`
 	Deprecated      bool   `json:"deprecated"`
 	ShortDeprecated bool   `json:"shortDeprecated"`
+	// Persistent flags are accepted by every descendant too; the model
+	// resolves a command's effective flags from its ancestors' (#13923).
+	Persistent bool `json:"persistent"`
 }
 
 type surfaceCmd struct {
@@ -108,15 +111,18 @@ func surfaceKind(f *pflag.Flag) string {
 // Cobra's help flag is left out: it exists only once a command has executed.
 func surfaceFlags(c *cobra.Command) []surfaceFlag {
 	out := []surfaceFlag{}
-	add := func(f *pflag.Flag) {
-		if f.Name == helpFlagName {
-			return
+	add := func(persistent bool) func(*pflag.Flag) {
+		return func(f *pflag.Flag) {
+			if f.Name == helpFlagName {
+				return
+			}
+			out = append(out, surfaceFlag{Name: f.Name, Short: f.Shorthand, Kind: surfaceKind(f),
+				Hidden: f.Hidden, Deprecated: f.Deprecated != "", ShortDeprecated: f.ShorthandDeprecated != "",
+				Persistent: persistent})
 		}
-		out = append(out, surfaceFlag{Name: f.Name, Short: f.Shorthand, Kind: surfaceKind(f),
-			Hidden: f.Hidden, Deprecated: f.Deprecated != "", ShortDeprecated: f.ShorthandDeprecated != ""})
 	}
-	c.LocalNonPersistentFlags().VisitAll(add)
-	c.PersistentFlags().VisitAll(add)
+	c.LocalNonPersistentFlags().VisitAll(add(false))
+	c.PersistentFlags().VisitAll(add(true))
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
