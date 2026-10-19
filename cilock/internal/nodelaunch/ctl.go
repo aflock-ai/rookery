@@ -32,11 +32,13 @@ import (
 )
 
 // CtlHandshake is the node's side of the shim control socket. It implements
-// Handshake: Run returns nil only after it has sent go.
+// Handshake: Run returns nil only after it has sent go, and it sends go only
+// for a launch whose receipt the platform already holds.
 type CtlHandshake struct {
 	SocketPath func(user string) string
 	// OnHello runs while the shim is blocked between hello and go: the kernel
-	// read-back and the receipt (lanes C5, C6). An error refuses the launch.
+	// read-back and the receipt (lanes C5, C6). An error refuses the launch, and
+	// so does a nil error that left no uploaded receipt on the launch.
 	OnHello func(ctx context.Context, l Launch, h nodectl.Hello, sessionKey *ecdsa.PublicKey) error
 	Timeout time.Duration
 }
@@ -97,9 +99,20 @@ func (c CtlHandshake) converse(ctx context.Context, conn net.Conn, l Launch) err
 	if err != nil {
 		return refuse("session-key", err)
 	}
+	if c.OnHello == nil {
+		return refuse(CodeReceipt, fmt.Errorf("%w: the node issues no receipt", ErrReceipt))
+	}
 	if err := c.OnHello(ctx, l, hello, key); err != nil {
 		return refuse("boundary", err)
 	}
+	// Go lets the shim exec the agent, and nothing after it can take that back,
+	// so the receipt is checked here, before go, not by the caller afterwards.
+	if l.receipt == nil || l.receipt.gitoid == "" {
+		return refuse(CodeReceipt, fmt.Errorf("%w: the read-back returned without an uploaded receipt", ErrReceipt))
+	}
+	// The receipt is uploaded. If go cannot be sent the shim never got it, so the
+	// agent never exec'd and nothing is signed with the session key: no
+	// attestation can bind to that receipt (B7). Handle kills the unit.
 	return nodectl.Write(conn, nodectl.Verdict{Type: nodectl.TypeGo})
 }
 

@@ -18,6 +18,7 @@ package nodelaunch
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -40,8 +41,12 @@ type Launch struct {
 	UID          int
 	Argv         []string
 	Profile      nodeevidence.Profile
+	StartedAt    time.Time // taken before StartUnit
 	MainPID      uint32
 	ControlGroup string
+	// receipt is filled by Receipts.OnHello once the receipt is uploaded. It
+	// is a pointer so the copy the handshake gets writes where Handle reads.
+	receipt *issued
 }
 
 // Handshake is the one-shot exchange with the unit's shim (C4); nil means it may exec the agent.
@@ -74,21 +79,27 @@ const minAgentUID = 1000
 // Handle runs one launch or refuses it. Every failure once StartUnit may have
 // queued a job kills the unit; only ErrNotQueued leaves it. A unit an exited
 // node left running is refused before any handshake, so it gets no receipt.
+// The only success is a receipt the platform already holds: the handshake
+// refuses to send go without one, and Handle checks again before it answers.
 func (s *Server) Handle(ctx context.Context, peer PeerCred, req Request) Result {
 	if _, loaded := s.busy.LoadOrStore(req.User, struct{}{}); loaded {
-		return Result{Refusal: "a launch for " + req.User + " is already in progress"}
+		return refusal(CodeBusy, fmt.Errorf("a launch for %s is already in progress", req.User))
 	}
 	defer s.busy.Delete(req.User)
 	l, err := s.prepare(ctx, peer, req)
 	if err != nil {
-		return Result{Refusal: err.Error()}
+		return refusal(CodeUnit, err)
 	}
-	err = s.Units.Start(ctx, req.User)
+	l.StartedAt, l.receipt = time.Now(), new(issued)
+	code, err := CodeStart, s.Units.Start(ctx, req.User)
 	if errors.Is(err, ErrNotQueued) {
-		return Result{Refusal: err.Error()}
+		return refusal(code, err)
 	}
 	if err == nil {
-		err = s.observe(ctx, &l)
+		code, err = s.observe(ctx, &l)
+	}
+	if err == nil && l.receipt.gitoid == "" {
+		code, err = CodeReceipt, errors.New("the handshake succeeded without an uploaded receipt")
 	}
 	if err != nil {
 		kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killTimeout)
@@ -96,9 +107,11 @@ func (s *Server) Handle(ctx context.Context, peer PeerCred, req Request) Result 
 		if kerr := s.Units.Kill(kctx, req.User); kerr != nil {
 			err = fmt.Errorf("%w; and killing the unit failed: %v", err, kerr)
 		}
-		return Result{Refusal: err.Error()}
+		return refusal(code, err)
 	}
-	return Result{LaunchID: l.ID, MainPID: l.MainPID}
+	return Result{Type: nodeevidence.MsgLaunchResult, LaunchID: l.ID, ReceiptGitoid: l.receipt.gitoid,
+		ReceiptDSSEB64:    base64.StdEncoding.EncodeToString(l.receipt.envelope),
+		NodeKeySPKIDERB64: base64.StdEncoding.EncodeToString(l.receipt.nodeKey)}
 }
 
 // prepare checks the unit is idle and runs the published template plus this user's drop-in
@@ -146,16 +159,24 @@ func (s *Server) prepare(ctx context.Context, peer PeerCred, req Request) (Launc
 	return Launch{ID: s.NewID(), Requester: peer, User: req.User, UID: uid, Argv: req.Argv, Profile: profile}, nil
 }
 
-func (s *Server) observe(ctx context.Context, l *Launch) error {
+// observe records the started unit's main pid and cgroup and runs the
+// handshake, returning the refusal code for whatever failed.
+func (s *Server) observe(ctx context.Context, l *Launch) (string, error) {
 	st, err := s.Units.State(ctx, l.User)
 	if err != nil {
-		return err
+		return CodeStart, err
 	}
 	if st.MainPID == 0 || st.ControlGroup == "" {
-		return errors.New("started unit reports no main pid or cgroup")
+		return CodeStart, errors.New("started unit reports no main pid or cgroup")
 	}
 	l.MainPID, l.ControlGroup = st.MainPID, st.ControlGroup
-	return s.Handshake.Run(ctx, *l)
+	if err := s.Handshake.Run(ctx, *l); err != nil {
+		if errors.Is(err, ErrReceipt) {
+			return CodeReceipt, err
+		}
+		return CodeHandshake, err
+	}
+	return "", nil
 }
 
 // Serve accepts connections until ctx ends: one request line in, one result line out.
@@ -180,9 +201,10 @@ func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
 		return
 	}
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
-	req, err := ReadRequest(c)
-	res := Result{Refusal: fmt.Sprint(err)}
-	if err == nil {
+	var res Result
+	if req, err := ReadRequest(c); err != nil {
+		res = refusal(CodeRequest, err)
+	} else {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		res = s.Handle(ctx, peer, req)
 		cancel()

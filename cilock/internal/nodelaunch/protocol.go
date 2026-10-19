@@ -42,12 +42,22 @@ const (
 // only. An empty Workspace means the one the agent's drop-in names.
 type Request = nodeevidence.LaunchRequest
 
-// Result is launch.result. Refusal is set exactly when the launch did not happen.
-type Result struct {
-	Type     string `json:"type"`
-	LaunchID string `json:"launch_id,omitempty"`
-	MainPID  uint32 `json:"main_pid,omitempty"`
-	Refusal  string `json:"refusal,omitempty"`
+// Result is launch.result, the wire type lane A owns: exactly one of an
+// uploaded receipt and a Refusal.
+type Result = nodeevidence.LaunchResult
+
+// Refusal codes: which stage refused. Message is the error text.
+const (
+	CodeBusy      = "busy"      // a launch for this agent is already in progress
+	CodeRequest   = "request"   // the request did not parse or validate
+	CodeUnit      = "unit"      // the unit, its files or the agent account were refused before start
+	CodeStart     = "start"     // systemd did not start the unit or report its main pid
+	CodeHandshake = "handshake" // the shim exchange failed
+	CodeReceipt   = "receipt"   // the read-back, receipt, signature or upload failed
+)
+
+func refusal(code string, err error) Result {
+	return Result{Type: nodeevidence.MsgLaunchResult, Refusal: &nodeevidence.Refusal{Code: code, Message: err.Error()}}
 }
 
 // ReadRequest decodes exactly one request line (at most maxRequestBytes, no unknown fields, no
@@ -99,6 +109,6 @@ func validateRequest(r Request) error {
 }
 
 func writeResult(w io.Writer, res Result) error {
-	res.Type = "launch.result"
+	res.Type = nodeevidence.MsgLaunchResult
 	return json.NewEncoder(w).Encode(res)
 }

@@ -86,13 +86,14 @@ func ctlFixture(t *testing.T) (CtlHandshake, Launch, string, *[]*ecdsa.PublicKey
 	seen := &[]*ecdsa.PublicKey{}
 	h := CtlHandshake{
 		SocketPath: func(string) string { return sock },
-		OnHello: func(_ context.Context, _ Launch, _ nodectl.Hello, k *ecdsa.PublicKey) error {
+		OnHello: func(_ context.Context, l Launch, _ nodectl.Hello, k *ecdsa.PublicKey) error {
 			*seen = append(*seen, k)
+			*l.receipt = issued{gitoid: "gitoid:sha256:fixture"} // as Receipts.OnHello does after the upload
 			return nil
 		},
 		Timeout: 5 * time.Second,
 	}
-	l := Launch{ID: "launch-1", User: "agent1", UID: os.Getuid(), MainPID: uint32(os.Getpid()), Argv: []string{"/usr/bin/true"}} // #nosec G115 -- a pid fits
+	l := Launch{ID: "launch-1", User: "agent1", UID: os.Getuid(), MainPID: uint32(os.Getpid()), Argv: []string{"/usr/bin/true"}, receipt: new(issued)} // #nosec G115 -- a pid fits
 	return h, l, sock, seen
 }
 
@@ -155,4 +156,32 @@ func TestCtlHandshakeGivesUpWhenNoShimConnects(t *testing.T) {
 	h, l, _, _ := ctlFixture(t)
 	h.Timeout = 50 * time.Millisecond
 	require.ErrorContains(t, h.Run(context.Background(), l), "did not connect")
+}
+
+// Go is the shim's licence to exec the agent, so the node checks that the
+// platform holds the receipt before it writes go, not after. An OnHello that
+// returns nil without uploading one, a launch with nowhere to record it, and no
+// OnHello at all each get a refusal over the real socket, and never a go.
+func TestCtlHandshakeNeverSendsGoWithoutAnUploadedReceipt(t *testing.T) {
+	noop := func(context.Context, Launch, nodectl.Hello, *ecdsa.PublicKey) error { return nil }
+	for _, tc := range []struct {
+		name    string
+		onHello func(context.Context, Launch, nodectl.Hello, *ecdsa.PublicKey) error
+		receipt *issued
+	}{
+		{"onhello_issues_nothing", noop, new(issued)},
+		{"no_receipt_slot", noop, nil},
+		{"no_onhello", nil, new(issued)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, l, sock, _ := ctlFixture(t)
+			h.OnHello, l.receipt = tc.onHello, tc.receipt
+			_, verdicts := shim(t, sock, goodHello(t))
+			err := h.Run(context.Background(), l)
+			require.ErrorIs(t, err, ErrReceipt)
+			v, ok := <-verdicts
+			require.True(t, ok, "the shim is told, not left hanging")
+			require.Equal(t, nodectl.Verdict{Type: nodectl.TypeRefuse, Code: CodeReceipt}, v)
+		})
+	}
 }

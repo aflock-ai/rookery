@@ -237,6 +237,22 @@ var RequiredDeniedPaths = []string{
 	"/run/containerd/containerd.sock", "/run/podman/podman.sock",
 }
 
+// DeniedPathKind is the DeniedPath kind of each RequiredDeniedPaths entry, the
+// one table the node and the verifier share. /run/dbus is a directory and the
+// kind enum has no directory kind; it holds the system bus socket, so socket.
+var DeniedPathKind = map[string]string{
+	"/run/user": KindSession, "/run/dbus": KindSocket, "/run/systemd/private": KindSocket,
+	"/run/docker.sock": KindSocket, "/var/run/docker.sock": KindSocket,
+	"/run/containerd/containerd.sock": KindSocket, "/run/podman/podman.sock": KindSocket,
+}
+
+// DeniedPath kinds (the schema's enum is session|key|socket).
+const (
+	KindSession = "session"
+	KindKey     = "key"
+	KindSocket  = "socket"
+)
+
 // MaxAgentMounts bounds Mounts.Agent and Mounts.HostCover. A table past it
 // fails B4m; a producer never truncates one to fit.
 const MaxAgentMounts = 1024

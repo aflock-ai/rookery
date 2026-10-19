@@ -19,6 +19,8 @@ package nodeevidence
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -257,5 +259,20 @@ func unavailable(tweak func(map[string]any)) func(map[string]any) {
 func agentRoot(root string) func(map[string]any) {
 	return func(m map[string]any) {
 		m["mounts"].(map[string]any)["agent"].([]any)[0].(map[string]any)["root"] = root
+	}
+}
+
+// The kind table covers exactly the required denied set, and every kind is
+// one the DeniedPath schema admits.
+func TestDeniedPathKindCoversExactlyTheRequiredSet(t *testing.T) {
+	f, _ := reflect.TypeOf(DeniedPath{}).FieldByName("Kind")
+	enum := strings.Split(f.Tag.Get("jsonschema"), ",")
+	if len(DeniedPathKind) != len(RequiredDeniedPaths) {
+		t.Fatalf("%d kinds for %d required paths", len(DeniedPathKind), len(RequiredDeniedPaths))
+	}
+	for _, p := range RequiredDeniedPaths {
+		if kind, ok := DeniedPathKind[p]; !ok || !slices.Contains(enum, "enum="+kind) {
+			t.Errorf("%s: kind %q (present %v) is not in %v", p, kind, ok, enum)
+		}
 	}
 }
