@@ -168,6 +168,21 @@ func TestSchemas(t *testing.T) {
 		}, false},
 		{"null dropins", bnd, exampleBoundary(), func(m map[string]any) { m["profile"].(map[string]any)["dropins"] = nil }, false},
 		{"mounts absent", bnd, exampleBoundary(), set("mounts", nil), false},
+		{"mounts unavailable, nothing read", bnd, exampleBoundary(), unavailable(nil), true},
+		{"mounts failed, nothing read", bnd, exampleBoundary(), unavailable(func(m map[string]any) { m["status"] = "failed" }), true},
+		{"mounts unavailable with an agent digest", bnd, exampleBoundary(), unavailable(func(m map[string]any) { m["agent_sha256"] = hex64("c") }), false},
+		{"mounts unavailable with a host digest", bnd, exampleBoundary(), unavailable(func(m map[string]any) { m["host_sha256"] = hex64("d") }), false},
+		{"mounts unavailable with an agent row", bnd, exampleBoundary(), unavailable(func(m map[string]any) {
+			m["agent"] = []any{map[string]any{"id": 1, "parent": 0, "dev": "0:1", "root": "/", "point": "/"}}
+		}), false},
+		{"mounts unavailable with a host row", bnd, exampleBoundary(), unavailable(func(m map[string]any) {
+			m["host_cover"] = []any{map[string]any{"id": 1, "parent": 0, "dev": "0:1", "root": "/", "point": "/", "fstype": "ext4"}}
+		}), false},
+		{"mounts unavailable with a denied row", bnd, exampleBoundary(), unavailable(func(m map[string]any) {
+			m["denied_real"] = []any{map[string]any{"path": "/run/user", "real": "/run/user", "exists": true}}
+		}), false},
+		{"mounts unavailable without a pid", bnd, exampleBoundary(), unavailable(func(m map[string]any) { m["pid"] = 0 }), false},
+		{"mounts observed with an empty digest", bnd, exampleBoundary(), set("mounts.agent_sha256", ""), false},
 		{"mounts status unknown", bnd, exampleBoundary(), set("mounts.status", "guessed"), false},
 		{"mounts from an unnamed reader", bnd, exampleBoundary(), set("mounts.source", "/proc/mounts"), false},
 		{"mount dev not major:minor", bnd, exampleBoundary(), func(m map[string]any) {
@@ -218,4 +233,17 @@ func overCap() []any {
 		out = append(out, map[string]any{"id": i + 1, "parent": 0, "dev": "0:1", "root": "/", "point": "/"})
 	}
 	return out
+}
+
+// unavailable rewrites the example's mounts to the nothing-read shape, then
+// applies tweak to it.
+func unavailable(tweak func(map[string]any)) func(map[string]any) {
+	return func(m map[string]any) {
+		mt := m["mounts"].(map[string]any)
+		mt["status"], mt["agent_sha256"], mt["host_sha256"] = "unavailable", "", ""
+		mt["agent"], mt["host_cover"], mt["denied_real"] = []any{}, []any{}, []any{}
+		if tweak != nil {
+			tweak(mt)
+		}
+	}
 }

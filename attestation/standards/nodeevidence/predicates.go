@@ -242,15 +242,18 @@ var RequiredDeniedPaths = []string{
 const MaxAgentMounts = 1024
 
 // Mounts is the agent's mount table as read back after exec (v3). B4m holds
-// only for StatusObserved, PID equal to session.main_pid, and no agent mount
+// only for status observed, PID equal to session.main_pid, and no agent mount
 // that exposes a RequiredDeniedPaths real path without a mask over it.
 // AgentSHA256 and HostSHA256 are SHA-256 of the raw mountinfo bytes read.
+// When status is unavailable or failed nothing was read, so both digests are
+// "" (never the digest of zero bytes) and every table is []; PID and Source
+// still name what was attempted. Schema() enforces both shapes.
 type Mounts struct {
 	Status      string       `json:"status" jsonschema:"enum=observed,enum=unavailable,enum=failed"`
 	Source      string       `json:"source" jsonschema:"enum=node:/proc/mountinfo,enum=shim:/proc/self/mountinfo"`
 	PID         int          `json:"pid" jsonschema:"minimum=1"`
-	AgentSHA256 string       `json:"agent_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
-	HostSHA256  string       `json:"host_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	AgentSHA256 string       `json:"agent_sha256"`
+	HostSHA256  string       `json:"host_sha256"`
 	Agent       []AgentMount `json:"agent" jsonschema:"maxItems=1024"`
 	HostCover   []HostMount  `json:"host_cover" jsonschema:"maxItems=1024"`
 	DeniedReal  []DeniedReal `json:"denied_real"`
