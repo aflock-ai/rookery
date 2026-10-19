@@ -17,7 +17,9 @@
 package nodeegress
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -79,6 +81,56 @@ func TestCtlAnswersTheNodeOnly(t *testing.T) {
 
 	other, _ := startCtl(t, 1000) // the agent, or anyone but the node
 	require.Empty(t, ask(t, other, `{"type":"report"}`), "a peer that is not the node gets nothing")
+}
+
+// brokenListener fails every Accept, as a listener out of descriptors does.
+type brokenListener struct{ net.Listener }
+
+func (brokenListener) Accept() (net.Conn, error) {
+	return nil, errors.New("accept: too many open files")
+}
+func (brokenListener) Close() error { return nil }
+
+// Either server stopping stops the other and is an error: a proxy whose
+// control socket died must not keep forwarding with nobody able to read it.
+func TestRunStopsBothServersWhenEitherStops(t *testing.T) {
+	h := newHarness(t, nil)
+	h.p.Close() // the harness's own Serve; Run gets a fresh proxy and listener below
+	p, err := New(h.p.cfg)
+	require.NoError(t, err)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctl := &Ctl{Proxy: p, NodeUID: nodeUID, PeerUID: func(net.Conn) (int, error) { return nodeUID, nil }}
+	err = Run(context.Background(), p, ln, ctl, brokenListener{})
+	require.ErrorContains(t, err, "too many open files")
+	_, err = net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	require.Error(t, err, "the proxy's listener is closed with the control socket")
+
+	p2, err := New(h.p.cfg)
+	require.NoError(t, err)
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctlLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.NoError(t, Run(ctx, p2, ln2, &Ctl{Proxy: p2, NodeUID: nodeUID, PeerUID: func(net.Conn) (int, error) { return nodeUID, nil }}, ctlLn), "a stop signal is a clean stop")
+	_, err = net.DialTimeout("tcp", ctlLn.Addr().String(), time.Second)
+	require.Error(t, err, "the control socket is closed with the proxy")
+}
+
+// Run can close the proxy before its Serve goroutine starts; the listener
+// Serve is then handed must not stay open and accepting into the void.
+func TestServeAfterCloseClosesTheListener(t *testing.T) {
+	h := newHarness(t, nil)
+	p, err := New(h.p.cfg)
+	require.NoError(t, err)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	p.Close()
+	require.ErrorIs(t, p.Serve(ln), net.ErrClosed)
+	_, err = net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	require.Error(t, err)
 }
 
 func TestWorstCaseReportFitsTheReplyBound(t *testing.T) {

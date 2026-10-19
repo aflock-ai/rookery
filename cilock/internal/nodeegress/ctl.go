@@ -15,6 +15,7 @@
 package nodeegress
 
 import (
+	"context"
 	"errors"
 	"net"
 	"sync"
@@ -74,6 +75,33 @@ type Ctl struct {
 	PeerUID func(net.Conn) (int, error)
 
 	wg sync.WaitGroup
+}
+
+// Run serves the proxy on ln and the control socket on ctlLn until ctx ends
+// or either server stops, then stops both and waits for both. A ctx end is a
+// clean stop. Either server stopping first is an error, even with a nil
+// result: a proxy whose control socket died would keep forwarding with nobody
+// able to read what it did, and a control socket without a proxy would
+// answer for traffic that can no longer flow.
+func Run(ctx context.Context, p *Proxy, ln net.Listener, c *Ctl, ctlLn net.Listener) error {
+	errs := make(chan error, 2)
+	go func() { errs <- p.Serve(ln) }()
+	go func() { errs <- c.Serve(ctlLn) }()
+	pending, first := 2, error(nil)
+	select {
+	case <-ctx.Done():
+	case first = <-errs:
+		pending--
+		if first == nil {
+			first = errors.New("egress: a server stopped on its own")
+		}
+	}
+	p.Close()
+	_ = ctlLn.Close()
+	for ; pending > 0; pending-- {
+		<-errs
+	}
+	return first
 }
 
 // Serve answers on ln until it is closed, one connection at a time per

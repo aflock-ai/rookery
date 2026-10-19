@@ -98,6 +98,7 @@ func (p *Proxy) Serve(ln net.Listener) error {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
+		_ = ln.Close() // Close came first: the listener it never saw is still this proxy's to close
 		return net.ErrClosed
 	}
 	p.ln = ln

@@ -60,6 +60,8 @@ func runEgressProxy(ctx context.Context, instance string) error {
 	if _, err := nodeunit.UnitName(instance); err != nil {
 		return err
 	}
+	// LISTEN_PID and LISTEN_FDS are systemd's sd_listen_fds protocol, not
+	// configuration, and os.Getenv is cilock's convention (root.go).
 	ln, inode, err := nodeegress.SystemdListener(os.Getenv, os.Getpid(), 3, nodeunit.EgressListen)
 	if err != nil {
 		return err
@@ -102,26 +104,7 @@ func runEgressProxy(ctx context.Context, instance string) error {
 	}
 	ctl := &nodeegress.Ctl{Proxy: p, NodeUID: nodeUID, PeerUID: nodeegress.PeerUID, Status: nodeegress.Status{
 		PID: os.Getpid(), UID: os.Getuid(), ExeSHA256: exe, AllowlistSHA256: nodeevidence.AllowlistSHA256(allow), ListenerInode: inode}}
-	ctlDone := make(chan error, 1)
-	go func() { ctlDone <- ctl.Serve(ctlLn) }()
-	serveDone := make(chan error, 1)
-	go func() { serveDone <- p.Serve(ln) }()
-	select {
-	case <-ctx.Done():
-	case err = <-serveDone:
-	}
-	p.Close()
-	_ = ctlLn.Close()
-	return firstErr(err, <-ctlDone)
-}
-
-func firstErr(errs ...error) error {
-	for _, e := range errs {
-		if e != nil {
-			return e
-		}
-	}
-	return nil
+	return nodeegress.Run(ctx, p, ln, ctl, ctlLn)
 }
 
 // readAllowlist reads the root-owned allowlist once, bounded: a valid file
