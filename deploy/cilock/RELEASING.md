@@ -6,13 +6,15 @@ source file stores it; a hardcoded version string is a bug to be eliminated.
 
 ## Source of truth
 
-`v2.0.0-rc1` is defined once: the **git tag** pushed to the rookery release
-surface (`aflock-ai/rookery`, source at `subtrees/rookery`). Everything derives
+`v2.0.0-rc1` is defined once: the **git tag** pushed to the testifysec/judge
+monorepo, whose `.github/workflows/release-fanout.yml` builds cilock from
+`subtrees/rookery`. `aflock-ai/rookery` is a mirror of that subtree, refreshed
+at GA tags, and releases nothing itself. Everything derives
 from it at build time:
 
 | Surface | How it gets the version | Edit needed to cut vX.Y.Z |
 | --- | --- | --- |
-| **cilock binary** (rookery) | tag → `release.yml` `${GITHUB_REF_NAME#v}` → ldflags `-X .../cilock/cli.Version` | **tag only** |
+| **cilock binary** (rookery) | tag → `release-fanout.yml` → ldflags `-X .../cilock/cli.Version` | **tag only** |
 | **cilock OCI image** | tag → `ghcr.io/aflock-ai/cilock:<ver>` | **tag only** |
 | **cilock-action** | tag → goreleaser `-X main.version={{.Version}}` | **tag only** (+ the `@vN` alias floats on **stable only**) |
 | **cilock-docs** (cilock.dev) | catalog generated from the cilock binary; downloads/manifest from the R2 publisher | **tag only** once hardcoded version strings are de-hardcoded (see Follow-ups) |
@@ -28,8 +30,10 @@ never rewrite them.
 1. Land the platform-trust + version-correct release pipeline (the ldflags
    target must be `cli.Version`, not `internal/cmd.Version`, or the binary
    reports `dev`).
-2. **Tag rookery** `vX.Y.Z` → `release.yml` builds + platform-signs binaries,
-   image, SBOM, attestations, VSAs, signed policy.
+2. **Tag the monorepo** `vX.Y.Z` → `release-fanout.yml` builds + platform-signs
+   the binaries, attestations and VSAs. Rookery's own `release.yml` is a
+   retired stub that only fails (testifysec/judge#8744); never tag
+   `aflock-ai/rookery` by hand.
 3. **Tag cilock-action** `vX.Y.Z` (cosmetic lockstep; it self-contains its own
    binary — it does **not** download the rookery cilock).
 4. **Publish to cilock.dev**: `npm run publish:release -- --dir ./dist/vX.Y.Z
