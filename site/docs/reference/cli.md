@@ -28,6 +28,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock git configure` | Configure Git commit and tag signing through CI/lock's standard X.509 signing protocol. |
 | `cilock pushgate status` | Show whether the exact current ref and commit were accepted and delivered by Pushgate. |
 | `cilock pushgate connect` | Redeem a Pushgate setup link and push through the gate with the credential kept out of every URL, config value and output. |
+| `cilock pushgate disconnect` | Remove the stored Pushgate push credential and the push URL connect set in this clone. |
 | `cilock pushgate credential` | Git credential helper for the Pushgate push credential; git runs it, for exactly one repository URL. |
 | `cilock node enroll` / `status` | Register this host's TPM with the platform as an ALPS 2 node, and show what an approver compares. |
 | `cilock run [cmd]` | Run a command and record signed attestations about its execution. |
@@ -446,6 +447,34 @@ cilock pushgate connect 'https://pushgate.dev/gh/acme/api/agent-setup/prompt.md?
 git push origin HEAD
 # Without delivery, push to the remote connect added:
 git push pushgate HEAD
+```
+
+## `cilock pushgate disconnect`
+
+Removes what connect set up. It removes the `pushgate::` push URLs connect
+wrote to this clone (the matching `remote.origin.pushurl`,
+`remote.pushgate.pushurl` or `remote.pushgate.url` value, each by its exact
+value, and the `pushgate` remote's fetch refspec when it is there and that
+remote held nothing else), then deletes the push credential from CI/lock's
+store, under the same lock connect's save takes. Only entries it observed are
+removed: a value another writer adds meanwhile, branch settings, tracking refs
+and other remotes are never touched. If a config change fails, the credential
+is kept.
+
+With no argument it reads the gate URL from this clone's push URLs. Pass the
+gate repository URL to remove a stored credential whose clone is gone; that
+form also runs outside a checkout.
+
+- The store is shared by every clone on the machine, so every clone of the
+  repository stops pushing through the gate.
+- The credential stays valid in Pushgate until it is revoked there.
+- Nothing stored or connected exits 0 and says so.
+- A store it cannot read (not owner-only, not JSON, not a regular file) is an
+  error, and no config is changed.
+
+```bash
+cilock pushgate disconnect
+cilock pushgate disconnect https://pushgate.dev/gh/acme/api.git
 ```
 
 ## `cilock pushgate credential`

@@ -153,6 +153,7 @@ func PushgateCmd() *cobra.Command {
 	cmd.AddCommand(pushgateStatusCmd())
 	cmd.AddCommand(pushgateCredentialCmd())
 	cmd.AddCommand(pushgateConnectCmd())
+	cmd.AddCommand(pushgateDisconnectCmd())
 	return cmd
 }
 

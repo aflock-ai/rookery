@@ -176,6 +176,49 @@ func SavePushgateCredential(c PushgateCredential) error {
 	})
 }
 
+// RemovePushgateCredential deletes the record for exactly key, under the same
+// store lock SavePushgateCredential takes, so a concurrent connect for another
+// repository keeps its record (#12816). removed is false when nothing is stored
+// for key; a store file that does not exist counts, since nothing was ever
+// stored. An unsafe or unreadable store is an error, never "nothing to
+// remove": the caller cannot tell an absent record from one it failed to read.
+func RemovePushgateCredential(key string) (removed bool, err error) {
+	key, err = PushgateCredentialKeyFromURL(key)
+	if err != nil {
+		return false, err
+	}
+	path, err := PushgateCredentialsPath()
+	if err != nil {
+		return false, err
+	}
+	// No store file: nothing to remove, and no reason to create the state
+	// directory and its lockfile to say so. Any other Lstat answer goes through
+	// the lock and the load, which name it.
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	err = withStoreLock(path, func() error {
+		s, err := loadPushgateCredentials(path)
+		if err != nil {
+			return err
+		}
+		if _, ok := s.Credentials[key]; !ok {
+			return nil
+		}
+		delete(s.Credentials, key)
+		data, err := json.MarshalIndent(s, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := writeStoreFile0600(path, data); err != nil {
+			return err
+		}
+		removed = true
+		return nil
+	})
+	return removed, err
+}
+
 // CheckPushgateCredentialStore reports whether a credential could be saved
 // now: the state directory resolves, an existing store is safe to read, and
 // the directory takes a new file (a save writes its lock and a temporary file
