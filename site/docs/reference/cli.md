@@ -29,6 +29,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock pushgate status` | Show whether the exact current ref and commit were accepted and delivered by Pushgate. |
 | `cilock pushgate connect` | Redeem a Pushgate setup link and push through the gate with the credential kept out of every URL, config value and output. |
 | `cilock pushgate credential` | Git credential helper for the Pushgate push credential; git runs it, for exactly one repository URL. |
+| `cilock node enroll` / `status` | Register this host's TPM with the platform as an ALPS 2 node, and show what an approver compares. |
 | `cilock run [cmd]` | Run a command and record signed attestations about its execution. |
 | `cilock attest` | Record attestations without wrapping a command (sugar for `run -- true`; for consultative/at-rest attestors). |
 | `cilock attest vex` | Author a signed OpenVEX document from a triage decision (validated against the spec before it is signed). |
@@ -469,6 +470,40 @@ writing; restore owner-only permissions (`0600`).
 # What git runs; shown for reference
 printf 'protocol=https\nhost=pushgate.dev\npath=gh/acme/api.git\n\n' \
   | cilock pushgate credential get
+```
+
+## `cilock node enroll`
+
+Register this host's TPM with the platform as an ALPS 2 node. A human must
+first approve the host's endorsement key (EK) in a tenant; pass that tenant's
+ID. The command creates an attestation key and a node signing key in the TPM
+once, saves their blobs in `--state-dir`, proves to the platform that both
+live in the same TPM as the approved EK, and saves the registration. A retry
+reuses the saved keys. The state directory must be owner-only (`0700`, file
+`0600`): anyone who can read the blobs and open the TPM can sign as the node.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--tenant <id>` | (required) | Tenant the EK was approved in. |
+| `--platform-url <url>` | `https://platform.testifysec.com` | Platform to register with. |
+| `--tpm-device <path>` | `/dev/tpmrm0` | TPM device (the kernel resource manager). |
+| `--state-dir <dir>` | `/var/lib/cilock-node` | Private directory for the key blobs and registration. |
+
+```bash
+sudo -u cilock-node cilock node enroll --tenant <tenant-id>
+```
+
+## `cilock node status`
+
+Print the SHA-256 of the TPM's EK public key (DER SubjectPublicKeyInfo), the
+AWS command that prints the same value for a NitroTPM instance, and, once
+enrolled, the node key fingerprint, the registration and the tenant. An
+approver compares the EK hash before approving. A state directory that group
+or other can read is an error, never shown as "not enrolled". Takes
+`--tpm-device` and `--state-dir` as above.
+
+```bash
+cilock node status
 ```
 
 ## `cilock run [cmd]`

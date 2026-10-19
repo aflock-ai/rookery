@@ -97,7 +97,7 @@ const (
 // EnrollCmd groups the enrollment ceremonies: `cilock enroll agent`.
 func EnrollCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:               "enroll",
+		Use:               cmdEnroll,
 		Short:             "Enroll an identity on the platform — a human approves in the browser",
 		DisableAutoGenTag: true,
 	}
@@ -259,7 +259,7 @@ func runEnrollCeremony(cmd *cobra.Command, url string, params auth.EnrollParams,
 // nothing new learns it.
 func AgentEnrollCmd() *cobra.Command {
 	cmd := EnrollAgentCmd()
-	cmd.Use = "enroll"
+	cmd.Use = cmdEnroll
 	cmd.Hidden = true
 	cmd.Deprecated = "use `cilock enroll agent`"
 	// The examples belong to the canonical spelling; an alias that showed

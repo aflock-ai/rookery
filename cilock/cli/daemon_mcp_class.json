@@ -162,6 +162,14 @@
     "class": "deferred",
     "reason": "deletes the human session store"
   },
+  "node enroll": {
+    "class": "deferred",
+    "reason": "opens the host TPM, creates node keys and writes the node state dir (cli/node.go:40,48)"
+  },
+  "node status": {
+    "class": "deferred",
+    "reason": "opens the host TPM and reads the private node state dir (cli/node.go:70,75)"
+  },
   "plan": {
     "class": "deferred",
     "reason": "reads the environment and working directory and probes cloud metadata; under the daemon those are the daemon's, not the caller's (detection/probes.go:136-180)"
