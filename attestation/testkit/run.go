@@ -394,7 +394,7 @@ func materializeProduct(t *testing.T, fx *Fixture, cfg *runConfig, hashes []cryp
 	}
 	dir := t.TempDir()
 	base := filepath.Base(fx.InputPath)
-	if err := os.WriteFile(filepath.Join(dir, base), raw, 0o600); err != nil {
+	if err := stageFile(filepath.Join(dir, base), raw); err != nil {
 		t.Fatalf("testkit: materialize input: %v", err)
 	}
 	ds, err := cryptoutil.CalculateDigestSetFromFile(filepath.Join(dir, base), hashes)
@@ -436,7 +436,7 @@ func materializeWorkdir(t *testing.T, fx *Fixture) string {
 		if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 			t.Fatalf("testkit: materialize workdir tree %s: %v", filepath.Dir(dest), err)
 		}
-		if err := writeNew(dest, raw); err != nil {
+		if err := stageFile(dest, raw); err != nil {
 			t.Fatalf("testkit: materialize workdir file: %v", err)
 		}
 	}
@@ -488,10 +488,10 @@ func buildResult(t *testing.T, target attestation.Attestor, runErr error) *Resul
 	return r
 }
 
-// writeNew creates path with raw and refuses one that already exists: a
+// stageFile creates path with raw and refuses one that already exists: a
 // materialized file that lands on the staged product (or on another fixture
 // file) would replace the bytes the replay is meant to read, silently.
-func writeNew(path string, raw []byte) error {
+func stageFile(path string, raw []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // path under a test temp dir
 	if err != nil {
 		return err
@@ -530,7 +530,7 @@ func materializeMaterials(src, dst string, hashes []cryptoutil.DigestValue) (*fa
 		if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 			return err
 		}
-		if err := writeNew(dest, raw); err != nil {
+		if err := stageFile(dest, raw); err != nil {
 			return err
 		}
 		ds, err := cryptoutil.CalculateDigestSetFromBytes(raw, hashes)

@@ -331,15 +331,28 @@ func LoadFixture(dir string) (*Fixture, error) {
 	}
 	if m.Setup.Input != "" {
 		fx.InputPath = filepath.Join(dir, m.Setup.Input)
-		if _, err := os.Stat(fx.InputPath); err != nil {
-			return nil, fmt.Errorf("%s: setup.input %q not found: %w", mpath, m.Setup.Input, err)
+		if !isFixtureFile(dir, fx.InputPath) {
+			return nil, fmt.Errorf("%s: setup.input %q is not a regular file reached without a symlink (missing, or through a symlink)", mpath, m.Setup.Input)
 		}
 	}
 	for _, w := range m.Setup.Workdir {
-		fx.Workdir = append(fx.Workdir, filepath.Join(dir, w))
+		p := filepath.Join(dir, w)
+		if !isFixtureFile(dir, p) {
+			return nil, fmt.Errorf("%s: setup.workdir %q is not a regular file reached without a symlink (missing, or through a symlink)", mpath, w)
+		}
+		fx.Workdir = append(fx.Workdir, p)
 	}
 	if m.Expect.Golden != "" {
 		fx.GoldenPath = filepath.Join(dir, m.Expect.Golden)
+		// A golden may not exist yet (-catalog.update writes it), but it may
+		// never be written or read through a symlink.
+		if _, err := os.Lstat(fx.GoldenPath); err == nil && !isFixtureFile(dir, fx.GoldenPath) {
+			return nil, fmt.Errorf("%s: expect.golden %q is not a regular file reached without a symlink", mpath, m.Expect.Golden)
+		} else if err != nil {
+			if parent, ok := withoutSymlink(dir, filepath.Dir(fx.GoldenPath)); !ok || !parent.IsDir() {
+				return nil, fmt.Errorf("%s: expect.golden %q would be written through a symlink", mpath, m.Expect.Golden)
+			}
+		}
 	}
 	if fx.MimeType == "" {
 		fx.MimeType = "application/json"
@@ -358,8 +371,8 @@ func LoadFixture(dir string) (*Fixture, error) {
 		}
 		if m.Recording.Attestation != "" {
 			fx.Recording.AttestationPath = filepath.Join(dir, m.Recording.Attestation)
-			if _, err := os.Stat(fx.Recording.AttestationPath); err != nil {
-				return nil, fmt.Errorf("%s: recording.attestation %q not found: %w", mpath, m.Recording.Attestation, err)
+			if !isFixtureFile(dir, fx.Recording.AttestationPath) {
+				return nil, fmt.Errorf("%s: recording.attestation %q is not a regular file reached without a symlink (missing, or through a symlink)", mpath, m.Recording.Attestation)
 			}
 		}
 	}
@@ -391,16 +404,49 @@ func isRealSubdir(dir, sub string) bool {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return false
 	}
+	info, ok := withoutSymlink(dir, sub)
+	return ok && info.IsDir()
+}
+
+// withoutSymlink lstats p, a path the fixture at dir names, when every
+// component of it past dir is a real entry: p resolves to exactly the path
+// spelled from dir's own resolution, so no symlink was followed on the way.
+// Every path a fixture names (its input, workdir files, recorded attestation,
+// golden, materials and http-mock responses) must be one: a symlink would
+// replay bytes the fixture does not contain, or write a golden through to
+// somewhere else. A fixture may still name a sibling's file ("../other/x"),
+// as some share their recorded input.
+func withoutSymlink(dir, p string) (os.FileInfo, bool) {
+	rel, err := filepath.Rel(dir, p)
+	if err != nil {
+		return nil, false
+	}
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return false
+		return nil, false
 	}
-	realSub, err := filepath.EvalSymlinks(sub)
-	if err != nil || realSub != filepath.Join(realDir, rel) {
-		return false
+	realP, err := filepath.EvalSymlinks(p)
+	if err != nil || realP != filepath.Join(realDir, rel) {
+		return nil, false
 	}
-	info, err := os.Lstat(sub)
-	return err == nil && info.IsDir()
+	info, err := os.Lstat(p)
+	return info, err == nil
+}
+
+// isFixtureFile reports whether p is a regular file the fixture at dir names
+// without following a symlink.
+func isFixtureFile(dir, p string) bool {
+	info, ok := withoutSymlink(dir, p)
+	return ok && info.Mode().IsRegular()
+}
+
+// readFixturePath reads a file the fixture names, refusing anything
+// isFixtureFile refuses.
+func readFixturePath(dir, p string) ([]byte, error) {
+	if !isFixtureFile(dir, p) {
+		return nil, fmt.Errorf("%s is not a regular file the fixture %s names without a symlink", p, dir)
+	}
+	return os.ReadFile(p) //nolint:gosec // checked to be a regular file reached without a symlink
 }
 
 // loadRecordedCommandRun resolves setup.command_run to the command-run the

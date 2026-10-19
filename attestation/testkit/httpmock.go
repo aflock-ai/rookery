@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"testing"
 )
@@ -338,7 +337,7 @@ func asString(v any) string {
 func readFixtureFile(t *testing.T, fx *Fixture, rel string) []byte {
 	t.Helper()
 	p := filepath.Join(fx.Dir, rel)
-	raw, err := os.ReadFile(p) //nolint:gosec // path from the fixture manifest, not user input
+	raw, err := readFixturePath(fx.Dir, p)
 	if err != nil {
 		t.Fatalf("testkit: http-mock read endpoint file %s: %v", p, err)
 	}
@@ -359,7 +358,7 @@ func readMockFile(t *testing.T, fx *Fixture, key string, required bool) []byte {
 		return nil
 	}
 	p := filepath.Join(fx.Dir, rel)
-	raw, err := os.ReadFile(p) //nolint:gosec // path from the fixture manifest, not user input
+	raw, err := readFixturePath(fx.Dir, p)
 	if err != nil {
 		t.Fatalf("testkit: http-mock read %s (%s): %v", key, p, err)
 	}

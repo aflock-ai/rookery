@@ -45,7 +45,7 @@ func duplicateProduct(t *testing.T, dir, base string, hashes []cryptoutil.Digest
 	}
 	dup := "copy-" + base
 	raw = append(raw, '\n')
-	if err := os.WriteFile(filepath.Join(dir, dup), raw, 0o600); err != nil {
+	if err := stageFile(filepath.Join(dir, dup), raw); err != nil {
 		t.Fatalf("testkit: write duplicate input: %v", err)
 	}
 	ds, err := cryptoutil.CalculateDigestSetFromBytes(raw, hashes)
