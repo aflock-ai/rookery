@@ -17,6 +17,7 @@
 package mcptools
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -35,17 +36,18 @@ const notOwned = "is not a regular file the calling user owns"
 // regular file the verified caller owns, and copies it through that
 // descriptor into the call's private directory. The command gets the copy,
 // so it never opens the caller's path as the daemon and reads what was
-// checked. "..", "." and doubled separators are refused, not resolved.
-func Snapshot(c Caller, path, callDir string) (string, error) {
-	s := snapshotter{maxBytes: maxSnapshotBytes, daemonUID: os.Geteuid()}
-	return s.snapshot(c, path, callDir)
+// checked. "..", "." and doubled separators are refused, not resolved. It
+// gives up after snapshotTimeout or when ctx ends.
+func Snapshot(ctx context.Context, c Caller, path, callDir string) (string, error) {
+	s := snapshotter{maxBytes: maxSnapshotBytes, daemonUID: os.Geteuid(), timeout: snapshotTimeout, slots: snapshotSlots}
+	return s.snapshot(ctx, c, path, callDir)
 }
 
-func (s *snapshotter) snapshot(c Caller, path, callDir string) (string, error) {
+func (s *snapshotter) snapshot(ctx context.Context, c Caller, path, callDir string) (string, error) {
 	if path == "" || strings.ContainsRune(path, 0) || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return "", refusePath(path, "name the file by its exact absolute path, with no '..', '.', or repeated separator")
 	}
-	return s.snapshotFile(c, path, callDir)
+	return s.withDeadline(ctx, path, func() (string, error) { return s.snapshotFile(c, path, callDir) })
 }
 
 // snapshotFile: (1) lstat: a one-link regular file the caller's uid owns;

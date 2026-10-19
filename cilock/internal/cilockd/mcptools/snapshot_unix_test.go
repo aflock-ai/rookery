@@ -19,6 +19,7 @@
 package mcptools
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -26,6 +27,9 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // snapDirs returns a snapshotter for a daemon that is not the test's uid
@@ -34,7 +38,7 @@ import (
 // path holds only the links the test plants.
 func snapDirs(t *testing.T) (s *snapshotter, src, call string) {
 	t.Helper()
-	s = &snapshotter{maxBytes: maxSnapshotBytes, daemonUID: -1}
+	s = &snapshotter{maxBytes: maxSnapshotBytes, daemonUID: -1, timeout: snapshotTimeout, slots: make(chan struct{}, maxPendingSnapshots)}
 	for _, p := range []*string{&src, &call} {
 		d, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
@@ -72,7 +76,7 @@ func write(t *testing.T, path, body string) string {
 }
 
 func (s *snapshotter) take(c Caller, path, call string) (string, error) {
-	return s.snapshot(c, path, call)
+	return s.snapshot(context.Background(), c, path, call)
 }
 
 func refusedSnapshot(t *testing.T, s *snapshotter, c Caller, path, call, why string) {
@@ -195,4 +199,154 @@ func TestSnapshotRefusesAFIFOSwappedInAfterTheLook(t *testing.T) {
 		}
 	}
 	refusedSnapshot(t, s, me(), p, call, "a FIFO swapped in after the look")
+}
+
+// TOCTOU: the path is checked once and read through the descriptor that
+// check opened. A swap after the open does not change what is copied; a
+// file or a directory swapped between the first look and the open is
+// refused; and a file written to during the copy is refused rather than
+// handed on torn, even when its size and mtime are put back.
+func TestSnapshotIsBoundToTheOpenedFileNotThePath(t *testing.T) {
+	s, src, call := snapDirs(t)
+	p := write(t, filepath.Join(src, "f.json"), "checked")
+	at := func(stage string, act func()) {
+		s.hook = func(got string) {
+			if got == stage {
+				act()
+			}
+		}
+	}
+	swapIn := func(name string) func() {
+		evil := write(t, filepath.Join(src, name), "swapped")
+		return func() {
+			if err := os.Rename(evil, p); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+
+	// Unlinking the opened file moves its ctime, so whether this is copied
+	// or refused depends on the clock's tick. Either is safe; the swapped
+	// bytes never are.
+	at("opened", swapIn("evil"))
+	got, err := s.take(me(), p, call)
+	var pe *PathRefusal
+	if b, _ := os.ReadFile(got); err == nil && string(b) != "checked" || err != nil && !errors.As(err, &pe) {
+		t.Errorf("after a swap past the open: %q, %v; want the checked bytes or a refusal", b, err)
+	}
+
+	at("looked", swapIn("evil2"))
+	refusedSnapshot(t, s, me(), p, t.TempDir(), "a file swapped between the look and the open")
+
+	dir := filepath.Join(src, "d")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inDir := write(t, filepath.Join(dir, "f.json"), "x")
+	at("looked", func() {
+		if os.Rename(dir, dir+".moved") != nil || os.Symlink(dir+".moved", dir) != nil {
+			t.Error("could not swap the directory for a link")
+		}
+	})
+	refusedSnapshot(t, s, me(), inDir, t.TempDir(), "a directory swapped for a link between the look and the open")
+
+	at("opened", func() { rewrite(t, p, " and more", false) })
+	refusedSnapshot(t, s, me(), p, t.TempDir(), "a file appended to during the copy")
+
+	q := write(t, filepath.Join(src, "g.json"), "checked")
+	at("opened", func() { rewrite(t, q, "CHECKED", true) })
+	refusedSnapshot(t, s, me(), q, t.TempDir(), "a file rewritten in place with its mtime put back")
+}
+
+// rewrite changes path while a snapshot copies it: it appends body, or with
+// inPlace overwrites it at the same size and puts its mtime back, leaving
+// only the ctime the kernel moved. It writes until the ctime has visibly
+// moved, since a coarse clock can give the first write the creation's time.
+func rewrite(t *testing.T, path, body string, inPlace bool) {
+	var before, now unix.Stat_t
+	if err := unix.Stat(path, &before); err != nil {
+		t.Error(err)
+		return
+	}
+	mtime := time.Unix(before.Mtim.Unix())
+	flag := os.O_WRONLY | os.O_APPEND
+	if inPlace {
+		flag = os.O_WRONLY
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		f, err := os.OpenFile(path, flag, 0)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = f.WriteString(body)
+		_ = f.Close()
+		if inPlace {
+			_ = os.Chtimes(path, mtime, mtime)
+		}
+		if unix.Stat(path, &now) == nil && now.Ctim != before.Ctim {
+			if inPlace && (now.Size != before.Size || now.Mtim != before.Mtim) {
+				t.Error("an in-place rewrite moved the size or the mtime")
+			}
+			return
+		}
+	}
+	t.Error("the file's ctime never moved")
+}
+
+// A snapshot that cannot finish (a hung mount, a file that drips) is
+// refused at the deadline, and what it copies after that is removed.
+func TestSnapshotGivesUpAtTheDeadline(t *testing.T) {
+	s, src, call := snapDirs(t)
+	s.timeout = 50 * time.Millisecond
+	release, cleaned := make(chan struct{}), make(chan struct{})
+	s.hook = func(stage string) {
+		switch stage {
+		case "opened":
+			<-release
+		case "abandoned":
+			close(cleaned)
+		}
+	}
+	refusedSnapshot(t, s, me(), write(t, filepath.Join(src, "f.json"), "x"), call, "a snapshot past its deadline")
+	close(release)
+	<-cleaned
+	if entries, _ := os.ReadDir(call); len(entries) != 0 {
+		t.Errorf("an abandoned snapshot left %d file(s) in the call directory", len(entries))
+	}
+}
+
+// Abandoned snapshots still hold their slot until the blocked read returns,
+// so repeated timeouts against a hung mount stop at the limit: the next call
+// is refused at once, and a slot comes back only when a worker finishes.
+func TestSnapshotBoundsPendingWorkers(t *testing.T) {
+	s, src, call := snapDirs(t)
+	s.timeout = 20 * time.Millisecond
+	s.slots = make(chan struct{}, 2)
+	release, finished := make(chan struct{}), make(chan struct{}, 4)
+	s.hook = func(stage string) {
+		switch stage {
+		case "opened":
+			<-release
+		case "abandoned":
+			finished <- struct{}{}
+		}
+	}
+	p := write(t, filepath.Join(src, "f.json"), "x")
+	for i := 0; i < 2; i++ {
+		refusedSnapshot(t, s, me(), p, call, "a snapshot past its deadline")
+	}
+	start := time.Now()
+	_, err := s.take(me(), p, call)
+	var pe *PathRefusal
+	if !errors.As(err, &pe) || time.Since(start) > s.timeout {
+		t.Fatalf("a third snapshot with two workers still blocked: %v after %s; want an immediate refusal", err, time.Since(start))
+	}
+	close(release)
+	<-finished
+	<-finished
+	s.hook = nil
+	if _, err := s.take(me(), p, call); err != nil {
+		t.Fatalf("a snapshot after the blocked workers finished: %v", err)
+	}
 }
