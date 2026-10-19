@@ -285,6 +285,21 @@ func TestCD26_ClosedPeerAndReusedPortRefuse(t *testing.T) {
 // sources then agree on the new socket, and only the closing re-check of our
 // own state stops its uid from being attributed to the old connection.
 func TestCD26_TupleSwappedMidLookupRefuses(t *testing.T) {
+	// The swap redials from the first connection's port. On a busy host
+	// another socket can take that port in between; that run proves nothing
+	// either way, so it is repeated on a fresh pair rather than failed.
+	for range 5 {
+		if tupleSwapRefuses(t) {
+			return
+		}
+	}
+	t.Fatal("the swapped tuple's port was taken on every attempt")
+}
+
+// tupleSwapRefuses runs one swap and reports whether it ran; false means the
+// redial found the port taken.
+func tupleSwapRefuses(t *testing.T) bool {
+	t.Helper()
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +314,7 @@ func TestCD26_TupleSwappedMidLookupRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s1.Close() }()
-	swapped := false
+	swapped, taken := false, false
 	l, err := newSockDiag(func(p string) ([]byte, error) {
 		if p == procNetTCP && !swapped {
 			swapped = true
@@ -308,6 +323,10 @@ func TestCD26_TupleSwappedMidLookupRefuses(t *testing.T) {
 			_ = s1.SetReadDeadline(time.Now().Add(5 * time.Second))
 			_, _ = io.Copy(io.Discard, s1)
 			c2, err := net.DialTCP("tcp4", c1.LocalAddr().(*net.TCPAddr), ln.Addr().(*net.TCPAddr))
+			if errors.Is(err, syscall.EADDRINUSE) {
+				taken = true
+				return os.ReadFile(p)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -327,7 +346,11 @@ func TestCD26_TupleSwappedMidLookupRefuses(t *testing.T) {
 	if !swapped {
 		t.Fatal("the swap did not run")
 	}
+	if taken {
+		return false
+	}
 	wantReason(t, id, err, reasonSelfNotEstablished)
+	return true
 }
 
 // TestCD26_KernelTimeWaitRowIsNotRoot: a real TIME_WAIT row comes back from

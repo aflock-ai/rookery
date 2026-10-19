@@ -92,8 +92,29 @@ type Identity struct {
 // stateDir/state.json, logging each to log.
 func NewIdentity(stateDir string, log io.Writer) *Identity {
 	return &Identity{run: func(ctx context.Context) error {
-		return selfTest(ctx, systemSelfCheck)
+		return selfTestSettled(ctx, systemSelfCheck)
 	}, statePath: filepath.Join(stateDir, "state.json"), log: log}
+}
+
+// selfTestAttempts bounds the fresh pairs an ambiguous self-test is retried
+// on. The self-test reads the whole connection table for a pair it has just
+// opened, and on a host running many concurrent test suites that read has
+// been seen to report the pair peer-ambiguous; failing the daemon to
+// status-only on one such read would refuse every caller until the next
+// status call. Only ambiguity is retried, on a new pair each time: a parser
+// that is actually wrong is ambiguous on every attempt, and any other
+// failure, a wrong uid or inode above all, fails on the first.
+const selfTestAttempts = 3
+
+func selfTestSettled(ctx context.Context, check func(client, srv *net.TCPConn) error) error {
+	var err error
+	for range selfTestAttempts {
+		var pe *PeerError
+		if err = selfTest(ctx, check); !errors.As(err, &pe) || pe.Reason != reasonPeerAmbiguous {
+			return err
+		}
+	}
+	return err
 }
 
 // Passed reports the latest self-test result.

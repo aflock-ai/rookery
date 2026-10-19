@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -144,5 +145,39 @@ func TestCD26_StateJSONRecordsTransitions(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "selftest: fail: sources-disagree") || !strings.Contains(log.String(), "selftest: pass") {
 		t.Fatalf("log: %q", log.String())
+	}
+}
+
+// An ambiguous self-test is retried on fresh pairs and passes if a later pair
+// is unambiguous; it fails if every attempt is ambiguous, and any other
+// failure is never retried.
+func TestCD26_AmbiguousSelfTestIsRetriedOnAFreshPair(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("cilockd is linux and darwin only")
+	}
+	ambiguous := peerErr(reasonPeerAmbiguous, "2 procfs rows")
+	for _, c := range []struct {
+		name    string
+		answers []error
+		calls   int
+		pass    bool
+	}{
+		{"ambiguous once", []error{ambiguous, nil}, 2, true},
+		{"ambiguous every time", []error{ambiguous, ambiguous, ambiguous, nil}, selfTestAttempts, false},
+		{"a wrong uid", []error{errors.New("lookup named uid 0"), nil}, 1, false},
+		{"a closed peer", []error{peerErr(reasonPeerNotEstablished, "state 6"), nil}, 1, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			calls := 0
+			pairs := map[string]bool{}
+			err := selfTestSettled(context.Background(), func(client, _ *net.TCPConn) error {
+				pairs[client.LocalAddr().String()] = true
+				calls++
+				return c.answers[calls-1]
+			})
+			if calls != c.calls || (err == nil) != c.pass || len(pairs) != calls {
+				t.Fatalf("%d calls on %d pairs, err %v; want %d calls, pass %t", calls, len(pairs), err, c.calls, c.pass)
+			}
+		})
 	}
 }
