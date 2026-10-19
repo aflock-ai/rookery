@@ -181,6 +181,17 @@ type envScope struct {
 	// let a lower-precedence config or process scope answer in its place.
 	present map[string]struct{}
 	read    bool
+
+	// misshapen records the carried keys whose value failed their EnvKey's
+	// ValueShape. Their values are in neither values nor any observation.
+	misshapen map[string]struct{}
+}
+
+// refusedForShape reports whether key was carried with a value its EnvKey's
+// ValueShape refused.
+func (s envScope) refusedForShape(key string) bool {
+	_, ok := s.misshapen[key]
+	return ok
 }
 
 // carries reports whether this captured scope contained key, independently of
@@ -279,6 +290,7 @@ func collectEnv(r InspectRequest, scope EnvScope, allow []EnvKey) ([]EnvObservat
 	observations := make([]EnvObservation, 0, len(names))
 	resolved := make(map[string]string, len(names))
 	present := make(map[string]struct{}, len(names))
+	misshapen := map[string]struct{}{}
 	for _, name := range names {
 		present[name] = struct{}{}
 		key := byName[name]
@@ -288,13 +300,31 @@ func collectEnv(r InspectRequest, scope EnvScope, allow []EnvKey) ([]EnvObservat
 			From:      string(scope),
 			Assurance: AssuranceEnvironmentObserved,
 		}
-		if key.RecordValue && !isCredentialShapedKey(name) && (r.EnvValueKeep == nil || r.EnvValueKeep(name, values[name])) {
+		keep, badShape := retainValue(r, key, name, values[name])
+		if badShape {
+			misshapen[name] = struct{}{}
+		}
+		if keep {
 			obs.Value = values[name]
 			resolved[name] = values[name]
 		}
 		observations = append(observations, obs)
 	}
-	return observations, envScope{values: resolved, present: present, read: true}
+	return observations, envScope{values: resolved, present: present, read: true, misshapen: misshapen}
+}
+
+// retainValue decides whether a carried value may be recorded. The allowlist
+// (RecordValue), the credential-shape backstop and the run-wide redaction
+// policy must all agree, and then the value must have its key's ValueShape.
+// badShape reports a refusal by ValueShape alone.
+func retainValue(r InspectRequest, key EnvKey, name, value string) (keep, badShape bool) {
+	if !key.RecordValue || isCredentialShapedKey(name) || (r.EnvValueKeep != nil && !r.EnvValueKeep(name, value)) {
+		return false, false
+	}
+	if key.ValueShape != nil && !key.ValueShape.MatchString(value) {
+		return false, true
+	}
+	return true, false
 }
 
 func scopeAllows(key EnvKey, scope EnvScope) bool {

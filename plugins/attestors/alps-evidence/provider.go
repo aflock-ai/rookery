@@ -14,7 +14,10 @@
 
 package alpsevidence
 
-import "context"
+import (
+	"context"
+	"regexp"
+)
 
 // MatchResult is a provider's answer to "is this exact process your agent?".
 //
@@ -243,4 +246,10 @@ type EnvKey struct {
 
 	// Scopes limits which processes this key is read from.
 	Scopes []EnvScope
+
+	// ValueShape, when set, is the only shape a value is recorded in. A value
+	// of any other shape is withheld like a redacted one (presence only), and
+	// the scope remembers it was refused for its shape (envScope.misshapen),
+	// so a provider can say so without echoing it.
+	ValueShape *regexp.Regexp
 }

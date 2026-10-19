@@ -17,6 +17,7 @@ package alpsevidence
 import (
 	"context"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -75,7 +76,7 @@ func (ClaudeCodeProvider) EnvAllowlist() []EnvKey {
 		// The session identifier is the attribution anchor and appears only in
 		// cilock's inherited environment. The matched daemon process does not
 		// carry it.
-		{Name: "CLAUDE_CODE_SESSION_ID", RecordValue: true, Scopes: []EnvScope{EnvScopeSelf}},
+		{Name: "CLAUDE_CODE_SESSION_ID", RecordValue: true, Scopes: []EnvScope{EnvScopeSelf}, ValueShape: sessionIDPattern},
 		{Name: "CLAUDE_CODE_CHILD_SESSION", RecordValue: true, Scopes: []EnvScope{EnvScopeSelf}},
 		{Name: "CLAUDECODE", RecordValue: true, Scopes: []EnvScope{EnvScopeSelf}},
 		// Points at the versioned binary; corroborates the version read from
@@ -144,13 +145,7 @@ func (c ClaudeCodeProvider) Inspect(_ context.Context, r InspectRequest) Inspect
 		out.Warnings = append(out.Warnings, configuredDefaultWarning("claude-code", out.Model.Source))
 	}
 
-	if sessionID, _ := resolveEnvValue("CLAUDE_CODE_SESSION_ID", selfEnv); sessionID != "" {
-		out.Session = &Observation{
-			Value:     sessionID,
-			Source:    "cilock-process.environment:CLAUDE_CODE_SESSION_ID",
-			Assurance: AssuranceEnvironmentObserved,
-		}
-	}
+	out.Session, out.Warnings = claudeSession(selfEnv, "cilock-process.environment:CLAUDE_CODE_SESSION_ID", out.Warnings)
 
 	c.collectArgvFields(r.Process, out.ArgvFields)
 
@@ -163,6 +158,38 @@ func (c ClaudeCodeProvider) Inspect(_ context.Context, r InspectRequest) Inspect
 		}
 	}
 	return out
+}
+
+// malformedSessionWarning is recorded in place of a CLAUDE_CODE_SESSION_ID that
+// is not a canonical lowercase UUID. It never echoes the value: the variable
+// is agent-writable, and a value of any other shape is exactly what should not
+// reach a signed predicate, a path join or a log line.
+const malformedSessionWarning = "claude-code: CLAUDE_CODE_SESSION_ID is not a canonical lowercase UUID, so no session is recorded (the value is not recorded either)."
+
+// sessionIDPattern is the one shape a session id is recorded in: a canonical
+// lowercase UUID, the form Claude Code writes
+// (docs/design/alps-evidence-observed-model-mix.md R3.1). Anchored at both
+// ends, so a suffix, a path or a trailing newline cannot ride along.
+var sessionIDPattern = regexp.MustCompile(`\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z`)
+
+// claudeSession reads CLAUDE_CODE_SESSION_ID from env. An unset variable
+// records nothing; a malformed one records nothing and appends
+// malformedSessionWarning to warnings. The allowlist's ValueShape already kept
+// a malformed value out of env (and out of the environment observations);
+// the second match here keeps that true if a value ever arrives another way.
+func claudeSession(env envScope, source string, warnings []string) (*Observation, []string) {
+	const key = "CLAUDE_CODE_SESSION_ID"
+	if env.refusedForShape(key) {
+		return nil, append(warnings, malformedSessionWarning)
+	}
+	sessionID, _ := resolveEnvValue(key, env)
+	if sessionID == "" {
+		return nil, warnings
+	}
+	if !sessionIDPattern.MatchString(sessionID) {
+		return nil, append(warnings, malformedSessionWarning)
+	}
+	return &Observation{Value: sessionID, Source: source, Assurance: AssuranceEnvironmentObserved}, warnings
 }
 
 // claudeCodeMarker is the variable Claude Code exports into every process it
@@ -197,13 +224,7 @@ func (c ClaudeCodeProvider) claimFromEnvironment(self envScope, observed []EnvOb
 		}
 	}
 	out := Inspection{Environment: observed}
-	if sessionID, _ := resolveEnvValue("CLAUDE_CODE_SESSION_ID", self); sessionID != "" {
-		out.Session = &Observation{
-			Value:     sessionID,
-			Source:    sourceCilockEnvironment + "CLAUDE_CODE_SESSION_ID",
-			Assurance: AssuranceEnvironmentObserved,
-		}
-	}
+	out.Session, out.Warnings = claudeSession(self, sourceCilockEnvironment+"CLAUDE_CODE_SESSION_ID", out.Warnings)
 	out.Warnings = append(out.Warnings,
 		"claude-code: no agent process was found in cilock's ancestry (a detached launch reparents to init), but cilock's own environment carries "+
 			claudeCodeMarker+"="+claudeCodeMarkerValue+", so it is recorded as environment_claim with environment-observed assurance. "+

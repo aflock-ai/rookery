@@ -195,12 +195,16 @@ func TestNoEnvironmentClaimWhenAnyProviderMatched(t *testing.T) {
 }
 
 // The claim's strings come from the environment, which the described party
-// controls. They pass through the same per-value cap as every other field.
+// controls. An over-long session id used to be recorded and capped; it is now
+// refused outright, because only a canonical UUID is recorded (R3.1,
+// session_id_test.go), so nothing of it reaches the predicate to cap.
 func TestEnvironmentClaimIsCapped(t *testing.T) {
 	long := strings.Repeat("x", 2*maxPredicateString)
 	a := attestFixture(t, detachedMint(withEnv(detachedClaudeEnv, map[string]string{"CLAUDE_CODE_SESSION_ID": long})), detachedCilock)
-	require.NotNil(t, a.Session)
-	assert.LessOrEqual(t, len(a.Session.Value), maxPredicateString+len(truncationMarker))
+	assert.Nil(t, a.Session)
+	body, err := json.Marshal(a)
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), strings.Repeat("x", 64))
 }
 
 // The serialized field name is the contract both reducers read
