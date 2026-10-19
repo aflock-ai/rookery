@@ -123,6 +123,8 @@ const (
 	MsgRefuse        = "refuse"
 )
 
+// LaunchRequest. An empty Workspace means the one the agent's drop-in names;
+// a non-empty one must equal it.
 type LaunchRequest struct {
 	Type      string   `json:"type"`
 	User      string   `json:"user"`
@@ -130,12 +132,18 @@ type LaunchRequest struct {
 	Workspace string   `json:"workspace"`
 }
 
-// LaunchResult carries exactly one of ReceiptGitoid and Refusal.
+// LaunchResult carries exactly one of a receipt and Refusal. A receipt is
+// ReceiptGitoid, ReceiptDSSEB64 (the exact envelope bytes the node signed and
+// stored) and NodeKeySPKIDERB64 (the node key's DER SPKI): the caller checks
+// the gitoid names the bytes and the signature verifies under the node-key
+// subject's key, then writes the bytes to its own file.
 type LaunchResult struct {
-	Type          string   `json:"type"`
-	LaunchID      string   `json:"launch_id"`
-	ReceiptGitoid string   `json:"receipt_gitoid,omitempty"`
-	Refusal       *Refusal `json:"refusal,omitempty"`
+	Type              string   `json:"type"`
+	LaunchID          string   `json:"launch_id"`
+	ReceiptGitoid     string   `json:"receipt_gitoid,omitempty"`
+	ReceiptDSSEB64    string   `json:"receipt_dsse_b64,omitempty"`
+	NodeKeySPKIDERB64 string   `json:"node_key_spki_der_b64,omitempty"`
+	Refusal           *Refusal `json:"refusal,omitempty"`
 }
 
 type Refusal struct {
