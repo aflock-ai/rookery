@@ -248,3 +248,27 @@ func TestListToolsAsServedIsTheServersListing(t *testing.T) {
 		t.Fatalf("listed %v", names)
 	}
 }
+
+// Each era's request is one that era's client sends, and the server answers
+// both with the same tools and the 2026-07-28 ttlMs field.
+func TestListToolsAsServedAtEachEra(t *testing.T) {
+	cfg := Config{Identity: stubIdentity(t, nil), Tools: fakeTools{}}
+	for _, era := range []string{legacyEra, modernEra} {
+		raw, err := ListToolsAsServedAt(cfg, era)
+		if err != nil {
+			t.Fatalf("%s: %v", era, err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		tools, _ := got["tools"].([]any)
+		if len(tools) != 4 {
+			t.Errorf("%s: listed %d tools, want 4: %s", era, len(tools), raw)
+		}
+		// go-sdk v1.7.0 sends the CacheableResult fields to both eras.
+		if _, ok := got["ttlMs"]; !ok {
+			t.Errorf("%s: no ttlMs: %s", era, raw)
+		}
+	}
+}

@@ -96,14 +96,31 @@ func newMCPServer(cfg Config) (http.Handler, error) {
 // who asks, and admit refuses tools/list only while no verified caller can
 // be named, which is no part of what it lists.
 func ListToolsAsServed(cfg Config) (json.RawMessage, error) {
+	return ListToolsAsServedAt(cfg, "2025-06-18")
+}
+
+// ListToolsAsServedAt is ListToolsAsServed for a client of protocolVersion.
+// A 2026-07-28 request carries its version and capabilities in _meta and the
+// Mcp-Method header, as that era requires, so the listing is the one such a
+// client receives.
+func ListToolsAsServedAt(cfg Config, protocolVersion string) (json.RawMessage, error) {
 	h, err := newMCPServer(cfg)
 	if err != nil {
 		return nil, err
 	}
-	r := httptest.NewRequest(http.MethodPost, mcpPath, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	modern := protocolVersion >= "2026-07-28"
+	if modern {
+		meta, _ := json.Marshal(map[string]any{"io.modelcontextprotocol/protocolVersion": protocolVersion, "io.modelcontextprotocol/clientCapabilities": map[string]any{}})
+		body = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":` + string(meta) + `}}`
+	}
+	r := httptest.NewRequest(http.MethodPost, mcpPath, strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json, text/event-stream")
-	r.Header.Set("MCP-Protocol-Version", "2025-06-18")
+	r.Header.Set("MCP-Protocol-Version", protocolVersion)
+	if modern {
+		r.Header.Set("Mcp-Method", "tools/list")
+	}
 	r = r.WithContext(context.WithValue(r.Context(), dispatchKey{}, dispatch{method: "tools/list"}))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
