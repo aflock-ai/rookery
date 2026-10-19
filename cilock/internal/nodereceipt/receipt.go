@@ -55,6 +55,10 @@ type Launch struct {
 	// SameUIDOutsideUnit is coverage.same_uid_outside_unit; uid_exclusive is
 	// true exactly when it is none-at-launch, so the two cannot disagree.
 	SameUIDOutsideUnit string
+	// Mounts is the agent's mount table as read back after exec (v3). Nil
+	// means nothing was read: the receipt then says so (unavailableMounts),
+	// which fails B4m, so a node without the emitter is never credited.
+	Mounts *nodeevidence.Mounts
 }
 
 var (
@@ -129,6 +133,7 @@ func predicate(l Launch) (nodeevidence.LaunchBoundary, string, error) {
 		Denied:   append([]nodeevidence.DeniedPath{}, l.Denied...),
 		Egress:   nodeevidence.Egress{Mode: "none"},
 		Coverage: nodeevidence.Coverage{LaterImages: "not-covered", SameUIDOutsideUnit: l.SameUIDOutsideUnit, Descendants: "cgroup"},
+		Mounts:   mountsFor(l),
 	}, sessionSHA, nil
 }
 
@@ -163,7 +168,51 @@ func checkAgent(l Launch) error {
 	if !slices.Contains([]string{"none-at-launch", "present", "unknown"}, l.SameUIDOutsideUnit) {
 		return fmt.Errorf("receipt: same_uid_outside_unit %q", l.SameUIDOutsideUnit)
 	}
+	if err := checkMounts(l.Mounts, l.MainPID); err != nil {
+		return err
+	}
 	return checkObservations(l.Readback, l.Denied)
+}
+
+// unavailableMounts is what a receipt says when the node read no mount
+// table: no digests (no bytes were read, so none are claimed), empty lists,
+// and the pid it would have read.
+func unavailableMounts(pid int) nodeevidence.Mounts {
+	return nodeevidence.Mounts{Status: nodeevidence.StatusUnavailable, Source: "node:/proc/mountinfo", PID: pid,
+		Agent: []nodeevidence.AgentMount{}, HostCover: []nodeevidence.HostMount{}, DeniedReal: []nodeevidence.DeniedReal{}}
+}
+
+func mountsFor(l Launch) nodeevidence.Mounts {
+	if l.Mounts == nil {
+		return unavailableMounts(l.MainPID)
+	}
+	m := *l.Mounts
+	m.Agent = append([]nodeevidence.AgentMount{}, m.Agent...)
+	m.HostCover = append([]nodeevidence.HostMount{}, m.HostCover...)
+	m.DeniedReal = append([]nodeevidence.DeniedReal{}, m.DeniedReal...)
+	return m
+}
+
+// checkMounts refuses a table the receipt cannot carry as is: a status or
+// source outside the enums, a pid other than the session's main pid, an
+// observed table without both digests, and a table over the cap, which is
+// refused rather than truncated (B4m reads a cut table as a hole).
+func checkMounts(m *nodeevidence.Mounts, mainPID int) error {
+	if m == nil {
+		return nil
+	}
+	switch {
+	case !slices.Contains([]string{nodeevidence.StatusObserved, nodeevidence.StatusUnavailable, nodeevidence.StatusFailed}, m.Status),
+		!slices.Contains([]string{"node:/proc/mountinfo", "shim:/proc/self/mountinfo"}, m.Source):
+		return fmt.Errorf("receipt: mounts status %q or source %q", m.Status, m.Source)
+	case m.PID != mainPID:
+		return fmt.Errorf("receipt: mounts read pid %d, the session's main pid is %d", m.PID, mainPID)
+	case m.Status == nodeevidence.StatusObserved && (!hex64RE.MatchString(m.AgentSHA256) || !hex64RE.MatchString(m.HostSHA256)):
+		return errors.New("receipt: observed mounts need both mountinfo digests")
+	case len(m.Agent) > nodeevidence.MaxAgentMounts || len(m.HostCover) > nodeevidence.MaxAgentMounts:
+		return fmt.Errorf("receipt: mount table over %d entries", nodeevidence.MaxAgentMounts)
+	}
+	return nil
 }
 
 // sessionKeyDigest decodes the shim's session key and returns the digest the
