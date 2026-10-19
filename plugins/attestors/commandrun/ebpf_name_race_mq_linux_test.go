@@ -50,7 +50,7 @@ func ebpfRace(t *testing.T, envVar, dir string) *CommandRun {
 	return rc
 }
 
-func ebpfRenameRace(t *testing.T) (wrong, recorded int, races uint64, rc *CommandRun) {
+func ebpfRenameRace(t *testing.T) (wrong, recorded int, unverified uint64, rc *CommandRun) {
 	t.Helper()
 	dir := t.TempDir()
 	for i := 0; i < pnrN; i++ {
@@ -83,52 +83,36 @@ func ebpfRenameRace(t *testing.T) (wrong, recorded int, races uint64, rc *Comman
 			}
 		}
 	}
-	return wrong, recorded, rc.Summary.Diagnostics.EBPFNamesMismatched, rc
+	return wrong, recorded, rc.Summary.Diagnostics.EBPFNamesUnverified, rc
 }
 
-func TestEBPFRenameIsRecordedToTheDestinationTheKernelUsedOrFlagged(t *testing.T) {
-	wrong, recorded, races, rc := ebpfRenameRace(t)
+func TestEBPFRenameIsRecordedToTheDestinationTheKernelUsed(t *testing.T) {
+	wrong, recorded, unverified, rc := ebpfRenameRace(t)
 	if wrong != 0 {
 		t.Fatalf("%d racing renames recorded to a destination the kernel did not use", wrong)
 	}
-	if recorded+int(races) < pnrN {
-		t.Fatalf("%d recorded and %d flagged for %d renames: %d vanished", recorded, races, pnrN, pnrN-recorded-int(races))
-	}
-	t.Logf("%d renames recorded to the kernel's destination, %d flagged as races, of %d", recorded, races, pnrN)
-	ebpfRaceReported(t, rc, races)
+	ebpfRaceReported(t, rc, "renames", recorded, unverified)
 }
 
-// ebpfRaceReported checks that the kernel identity was there for every
-// mutation (the fentry hooks attached), that an attempted race reached
-// summary.coverage, and that such a trace does not read as Complete.
-func ebpfRaceReported(t *testing.T, rc *CommandRun, races uint64) {
+// ebpfRaceReported checks that the kernel named every racing mutation itself
+// (#13623): each is recorded, none is left unverified, and the trace carries
+// no name gap, since the user string the tracee rewrote is never the record.
+func ebpfRaceReported(t *testing.T, rc *CommandRun, what string, recorded int, unverified uint64) {
 	t.Helper()
-	if u := rc.Summary.Diagnostics.EBPFNamesUnverified; u != 0 {
-		t.Fatalf("%d mutations had no kernel identity: the fentry/security_path_* hooks did not attach", u)
+	if unverified != 0 {
+		t.Fatalf("%d %s the kernel did not name: the fentry/security_path_* hooks did not attach, or the walk failed", unverified, what)
 	}
-	// About half the tracee's calls do not race; a check that flags every one
-	// of them never matches (the first cut compared the kernel's MKDEV s_dev
-	// to glibc's st_dev and did exactly that).
-	if races >= uint64(pnrN) {
-		t.Fatalf("all %d mutations flagged as races: the identity check never matches", races)
+	if recorded != pnrN {
+		t.Fatalf("%d of %d racing %s recorded", recorded, pnrN, what)
 	}
-	if races == 0 {
-		return
-	}
-	// A mismatch is unproven, never a race verdict, until #13623 binds the
-	// name in the kernel (review round 10 on #13510).
-	if g, ok := pnrCoverageHas(rc, GapPathNameUnproven); !ok || g.Count < races {
-		t.Fatalf("%d mismatches counted but the %q gap says %+v (present %v)", races, GapPathNameUnproven, g, ok)
-	}
-	if g, ok := pnrCoverageHas(rc, GapPathNameRace); ok {
-		t.Fatalf("an eBPF trace claimed a name race (%+v); a mismatch checked after the call cannot prove one", g)
-	}
-	if rc.Summary.Coverage.Complete {
-		t.Error("a trace in which a name race was attempted must not read as complete")
+	for _, kind := range []string{GapPathNameUnproven, GapPathNameRace} {
+		if g, ok := pnrCoverageHas(rc, kind); ok {
+			t.Fatalf("gap %+v for %s the kernel named", g, what)
+		}
 	}
 }
 
-func ebpfUnlinkRace(t *testing.T) (wrong, recorded int, races uint64, rc *CommandRun) {
+func ebpfUnlinkRace(t *testing.T) (wrong, recorded int, unverified uint64, rc *CommandRun) {
 	t.Helper()
 	dir := t.TempDir()
 	for i := 0; i < pnrN; i++ {
@@ -159,19 +143,15 @@ func ebpfUnlinkRace(t *testing.T) (wrong, recorded int, races uint64, rc *Comman
 			}
 		}
 	}
-	return wrong, recorded, rc.Summary.Diagnostics.EBPFNamesMismatched, rc
+	return wrong, recorded, rc.Summary.Diagnostics.EBPFNamesUnverified, rc
 }
 
-func TestEBPFUnlinkIsRecordedForTheFileTheKernelRemovedOrFlagged(t *testing.T) {
-	wrong, recorded, races, rc := ebpfUnlinkRace(t)
+func TestEBPFUnlinkIsRecordedForTheFileTheKernelRemoved(t *testing.T) {
+	wrong, recorded, unverified, rc := ebpfUnlinkRace(t)
 	if wrong != 0 {
 		t.Fatalf("%d deletes recorded for files still there", wrong)
 	}
-	if recorded+int(races) < pnrN {
-		t.Fatalf("%d recorded and %d flagged for %d unlinks: %d vanished", recorded, races, pnrN, pnrN-recorded-int(races))
-	}
-	t.Logf("%d unlinks recorded for the file the kernel removed, %d flagged as races, of %d", recorded, races, pnrN)
-	ebpfRaceReported(t, rc, races)
+	ebpfRaceReported(t, rc, "unlinks", recorded, unverified)
 }
 
 // Opens under eBPF are named from the kernel's own path (bpf_d_path on the

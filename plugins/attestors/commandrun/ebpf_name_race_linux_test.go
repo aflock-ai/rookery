@@ -32,7 +32,19 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
+	"golang.org/x/sys/unix"
 )
+
+// dirIdent is dir's identity as the kernel's s_dev and i_ino encode it.
+func dirIdent(t *testing.T, dir string) (uint32, uint64) {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Stat(dir, &st); err != nil {
+		t.Fatal(err)
+	}
+	dev := uint64(st.Dev) //nolint:unconvert // Stat_t.Dev width differs across GOARCH
+	return uint32(unix.Major(dev)<<20 | unix.Minor(dev)), st.Ino
+}
 
 func newEBPFPctx() *ptraceContext {
 	return &ptraceContext{processes: map[int]*ProcessInfo{}, threadGroup: map[int]int{}}

@@ -45,7 +45,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,7 +54,6 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
-	"golang.org/x/sys/unix"
 )
 
 // AT_FDCWD is the dirfd value for "current working directory" as used
@@ -95,22 +93,6 @@ func resolveOpenatPath(ev *ebpf.OpenatEvent) string {
 		return ""
 	}
 	return filepath.Join(base, ev.Path)
-}
-
-// resolveRelative is the lightweight variant used by event types that
-// only carry a path (no dirfd). Resolves relative paths against
-// /proc/<pid>/cwd. Returns "" when the input is already absolute,
-// empty, or readlink fails — caller leaves the path as-stashed in
-// the empty case.
-func resolveRelative(pid int, path string) string {
-	if path == "" || filepath.IsAbs(path) {
-		return ""
-	}
-	link, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid))
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(link, path)
 }
 
 // resolveCwdRelative resolves a relative path against the tracee's
@@ -415,21 +397,10 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				if ebpfFileOpConsumeHook != nil {
 					ebpfFileOpConsumeHook()
 				}
-				// Resolve relative Path/Path2 to absolute via the
-				// tracee's cwd. Go's linker uses an atomic-rename
-				// pattern: write "prog-go-tmp-umask", then
-				// renameat2("prog-go-tmp-umask", "prog"). Both legs
-				// arrive as relative paths and would otherwise be
-				// keyed by the bare basename, causing classification
-				// to fail on Stat from cilock's cwd. fchmodat,
-				// unlinkat, and renameat2 all use the same struct.
-				// Only with name verification off: then the
-				// strings are the tracee's. With it on, the
-				// names that are recorded are the kernel's
-				// absolute ones (#13623).
-				if !ebpfVerifyNames {
-					placeFileOpPaths(ev.FileOp, watched, rootCwd, resolveRelative)
-				}
+				// The names are the kernel's absolute ones, walked
+				// in the security_path_* hook (#13623): a relative
+				// rename (Go's linker renames "prog-go-tmp-umask"
+				// to "prog") needs no cwd to place it.
 				recordEBPFFileOp(pctx, ev.FileOp)
 			case ev.Security != nil:
 				otherTotal.Add(1)
@@ -1167,12 +1138,6 @@ func isGroupLeader(pid, tgid uint32) bool {
 	return tgid == 0 || pid == tgid
 }
 
-// ebpfVerifyNames requires the kernel's name for every recorded mutation.
-// Off, the event's strings are recorded as they are, placed against the cwd
-// where the kernel did not name them. Nothing turns it off since the kernel
-// names mutations itself (#13623); it and the placement go in a follow-up.
-var ebpfVerifyNames = true
-
 // ebpfFileOpConsumeHook, when set, runs before each file-op event is consumed.
 // Tests hold the consumer with it so a tracee can change the file system
 // between a call and its naming (#13623); production never sets it.
@@ -1196,23 +1161,21 @@ func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 		procInfo.Comm = ev.Comm
 	}
 	ts := time.Now().UTC().Format(time.RFC3339Nano)
-	if ebpfVerifyNames {
-		// The kernel names the object inside fentry/security_path_*, by
-		// walking the dentry it acted on (kname_walk, #13623), and that name
-		// replaced the user string in the event. A field the kernel did not
-		// name (the hook did not attach, its stash was full, or the walk was
-		// too deep or raced a rename) holds the string the tracee passed,
-		// which nothing binds to the call: not recorded, counted unproven.
-		// No stat is made here: one made after the call is what a tracee
-		// that swaps directories in between defeats.
-		want := ebpf.KNamePath
-		if ev.Op == ebpf.EVT_RENAMEAT {
-			want |= ebpf.KNamePath2
-		}
-		if ev.KName&want != want {
-			pctx.ebpfNamesUnverified++
-			return
-		}
+	// The kernel names the object inside fentry/security_path_*, by walking
+	// the dentry it acted on (kname_walk, #13623), and that name replaced the
+	// user string in the event. A field the kernel did not name (the hook did
+	// not attach, its stash was full, or the walk was too deep or raced a
+	// rename) holds the string the tracee passed, which nothing binds to the
+	// call: not recorded, counted unproven. No stat is made here: one made
+	// after the call is what a tracee that swaps directories in between
+	// defeats.
+	want := ebpf.KNamePath
+	if ev.Op == ebpf.EVT_RENAMEAT {
+		want |= ebpf.KNamePath2
+	}
+	if ev.KName&want != want {
+		pctx.ebpfNamesUnverified++
+		return
 	}
 	if procInfo.FileOps == nil {
 		procInfo.FileOps = &FileActivity{}
@@ -1238,250 +1201,6 @@ func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 			Timestamp: ts,
 		})
 	}
-}
-
-// placeFileOpPaths makes a file op's relative paths absolute. The event has
-// no dirfd, so joining with the process's cwd (resolve) is only a guess: a
-// rename into a destination descriptor for /out from a process in /work is
-// not /work/b (review round 7 on #13510). With the kernel's identity, the cwd
-// join is kept only when its parent IS the kernel's directory; otherwise the
-// path stays relative and placeRelativeFileOp places it by identity or leaves
-// it unplaced, which recordEBPFFileOp counts as unverified, never as a race.
-func placeFileOpPaths(ev *ebpf.FileOpEvent, watched *watchedSet, rootCwd string, resolve func(pid int, path string) string) {
-	place := func(path string, dirDev uint32, dirIno uint64, name string) string {
-		if path == "" || filepath.IsAbs(path) {
-			return path
-		}
-		cand := resolve(int(ev.PID), path)
-		if cand == "" {
-			return path
-		}
-		if !ev.IdentOK || nameMatchesIdent(cand, dirDev, dirIno, name) {
-			return cand
-		}
-		// chmod follows a last symlink: chmod("link") reaches "real"
-		// (review round 8 on #13510).
-		if ev.Op == ebpf.EVT_FCHMODAT {
-			if real, err := filepath.EvalSymlinks(cand); err == nil && nameMatchesIdent(real, dirDev, dirIno, name) {
-				return real
-			}
-		}
-		return path
-	}
-	ev.Path = place(ev.Path, ev.Ident.OldDirDev, ev.Ident.OldDirIno, ev.Ident.OldName)
-	if ev.Op == ebpf.EVT_RENAMEAT {
-		ev.Path2 = place(ev.Path2, ev.Ident.NewDirDev, ev.Ident.NewDirIno, ev.Ident.NewName)
-	} else if p := resolve(int(ev.PID), ev.Path2); p != "" {
-		ev.Path2 = p
-	}
-	placeRelativeFileOp(ev, watched, rootCwd)
-}
-
-// placeRelativeFileOp places a file op path that is still relative because
-// the process exited before its /proc/<pid>/cwd could be read (#13337: `cd
-// src/main && mv a b` stayed "a" -> "b"). The kernel's dentry identity names
-// the directory it acted in, so each candidate base (the process's and its
-// parent's cached cwd, the parent's live cwd, the root's, every cwd the trace
-// has cached) is tried and kept only when the joined path's parent IS that
-// directory (nameMatchesIdent). Without an identity nothing is placed, and
-// the record is left to the name check as before.
-func placeRelativeFileOp(ev *ebpf.FileOpEvent, watched *watchedSet, rootCwd string) {
-	if !ev.IdentOK || (filepath.IsAbs(ev.Path) && (ev.Op != ebpf.EVT_RENAMEAT || filepath.IsAbs(ev.Path2))) {
-		return
-	}
-	bases := make([]string, 0, 8)
-	if watched != nil {
-		bases = append(bases, watched.cwdFor(ev.PID), watched.cwdFor(ev.PPID))
-	}
-	if link, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", ev.PPID)); err == nil {
-		bases = append(bases, link)
-	}
-	bases = append(bases, rootCwd)
-	if watched != nil {
-		bases = append(bases, watched.cwds()...)
-	}
-	// One budget for the whole event: both rename endpoints, every base.
-	budget := findDirByIdentLimit
-	if p := placeRelativeByIdent(ev.Path, ev.Ident.OldDirDev, ev.Ident.OldDirIno, ev.Ident.OldName, bases, &budget); p != "" {
-		ev.Path = p
-	}
-	if ev.Op == ebpf.EVT_RENAMEAT {
-		if p := placeRelativeByIdent(ev.Path2, ev.Ident.NewDirDev, ev.Ident.NewDirIno, ev.Ident.NewName, bases, &budget); p != "" {
-			ev.Path2 = p
-		}
-	}
-}
-
-// placeRelativeByIdent returns the first base/rel whose parent directory is
-// (dirDev, dirIno) and whose last component is name, or "" when none is.
-// An absolute rel is not placed. Bases are tried in the order given, so the
-// same inputs always place the same path: two bind-mounted views of one tree
-// both reach the kernel's directory, and the first base in order wins, never
-// whichever a map happened to yield first (review of #13511). budget is the
-// directory entries the identity search may still read, shared across calls.
-func placeRelativeByIdent(rel string, dirDev uint32, dirIno uint64, name string, bases []string, budget *int) string {
-	if rel == "" || filepath.IsAbs(rel) {
-		return ""
-	}
-	seen := make(map[string]bool, len(bases))
-	ordered := make([]string, 0, len(bases))
-	for _, b := range bases {
-		if b == "" || !filepath.IsAbs(b) || seen[b] {
-			continue
-		}
-		seen[b] = true
-		ordered = append(ordered, b)
-		if cand := filepath.Join(b, rel); nameMatchesIdent(cand, dirDev, dirIno, name) {
-			return cand
-		}
-	}
-	// No base is the directory itself (a `cd` after the cwd was cached):
-	// find the kernel's directory by identity under the bases. Only the
-	// last component comes from the user string, and only if it is the
-	// kernel's.
-	if filepath.Base(rel) != name {
-		return ""
-	}
-	for _, b := range ordered {
-		if dir := findDirByIdent(b, dirDev, dirIno, budget); dir != "" {
-			return filepath.Join(dir, name)
-		}
-	}
-	return ""
-}
-
-// findDirByIdentLimit bounds the directory entries one event's searches read.
-const findDirByIdentLimit = 20000
-
-// findDirByIdentBatch is how many entries one ReadDir call reads, so a wide
-// directory is read only as far as the budget reaches.
-const findDirByIdentBatch = 256
-
-// findDirByIdent walks root breadth-first, not following symlinks, for the
-// directory whose (dev, ino) is the kernel's, and returns its path or "".
-// Every entry read spends one unit of budget, and the walk stops when it is
-// spent, so neither a wide directory nor a deep queue outlives it: the queue
-// only ever holds directories whose entries were paid for.
-func findDirByIdent(root string, dirDev uint32, dirIno uint64, budget *int) string {
-	queue := []string{root}
-	for len(queue) > 0 && *budget > 0 {
-		d := queue[0]
-		queue = queue[1:]
-		var st unix.Stat_t
-		if err := unix.Lstat(d, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
-			continue
-		}
-		dev := uint64(st.Dev) //nolint:unconvert // Stat_t.Dev width differs across GOARCH
-		if st.Ino == dirIno && unix.Major(dev)<<20|unix.Minor(dev) == dirDev {
-			return d
-		}
-		// O_DIRECTORY|O_NOFOLLOW: the tracee can swap d for a FIFO after
-		// the Lstat above, and a plain open of a FIFO blocks for a writer,
-		// stopping event consumption (review round 3 on #13510). This
-		// refuses anything that is not a directory without opening it.
-		f, err := openSearchDir(d)
-		if err != nil {
-			continue
-		}
-		// Children are queued in name order, not the filesystem's, so two
-		// views of the kernel's directory under one base (bind mounts) are
-		// always found in the same order (review round 4 on #13510).
-		var children []string
-		for *budget > 0 {
-			n := min(findDirByIdentBatch, *budget)
-			entries, err := f.ReadDir(n)
-			*budget -= len(entries)
-			for _, e := range entries {
-				if e.IsDir() {
-					children = append(children, e.Name())
-				}
-			}
-			if err != nil || len(entries) < n {
-				break
-			}
-		}
-		_ = f.Close()
-		sort.Strings(children)
-		for _, c := range children {
-			queue = append(queue, filepath.Join(d, c))
-		}
-	}
-	return ""
-}
-
-// openSearchDir opens d for reading its entries only if it is a directory
-// reached without a final symlink; anything else is refused without being
-// opened, so a FIFO cannot block the caller.
-func openSearchDir(d string) (*os.File, error) {
-	fd, err := unix.Open(d, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), d), nil
-}
-
-// splitKernelPath splits abs into the parent the kernel walks and the last
-// component it acts on, without cleaning: "/work/link/../f" has the parent
-// "/work/link/..", which the kernel (and stat) resolves through the link
-// before "..", not the lexical "/work" (review round 8 on #13510). A last
-// component of "." or ".." is not a name a rename, unlink or chmod acts on
-// by name.
-func splitKernelPath(abs string) (parent, name string, ok bool) {
-	t := strings.TrimRight(abs, "/")
-	i := strings.LastIndex(t, "/")
-	if i < 0 {
-		return "", "", false
-	}
-	parent, name = t[:i], t[i+1:]
-	if parent == "" {
-		parent = "/"
-	}
-	if name == "" || name == "." || name == ".." {
-		return "", "", false
-	}
-	return parent, name, true
-}
-
-// nameMatchesIdent reports whether abs, the tracer's resolution of the user
-// string, names the object the kernel acted on: its parent directory is the
-// inode (dev, ino) the kernel saw and its last component is the name the
-// kernel saw. The parent is stat'ed now, after the fact; a directory renamed
-// or removed since reads as a mismatch, which errs toward not recording.
-// s_dev in the kernel and st_dev in stat(2) are the same encoding.
-func nameMatchesIdent(abs string, dirDev uint32, dirIno uint64, name string) bool {
-	match, _ := nameCheckIdent(abs, dirDev, dirIno, name)
-	return match
-}
-
-// nameCheckIdent is nameMatchesIdent that also says whether the check could be
-// made: a parent that cannot be stat'ed now (removed after the call) is no
-// evidence either way, and is not a race (review round 4 on #13510).
-func nameCheckIdent(abs string, dirDev uint32, dirIno uint64, name string) (match, checked bool) {
-	if name == "" {
-		return false, true
-	}
-	if abs == "" || !filepath.IsAbs(abs) {
-		// Never placed (the process left before its cwd could be read, and
-		// the identity search found nothing in budget): nothing contradicts
-		// the kernel, so it is unverified, not a race (review round 5 on
-		// #13510).
-		return false, false
-	}
-	parent, last, ok := splitKernelPath(abs)
-	if !ok {
-		return false, false
-	}
-	if last != name {
-		return false, true
-	}
-	var st unix.Stat_t
-	if err := unix.Stat(parent, &st); err != nil {
-		return false, false
-	}
-	// s_dev is the kernel's MKDEV encoding (major<<20 | minor); st_dev is
-	// glibc's. Compare the way hasher.go does for the open identity.
-	dev := uint64(st.Dev) //nolint:unconvert // Stat_t.Dev width differs across GOARCH
-	return st.Ino == dirIno && unix.Major(dev)<<20|unix.Minor(dev) == dirDev, true
 }
 
 // recordEBPFSecurity handles EVT_SECURITY events for the long-tail
@@ -2163,22 +1882,6 @@ func (w *watchedSet) cwdFor(pid uint32) string {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return w.cwd[pid]
-}
-
-// cwds returns every cwd the set has cached, sorted.
-func (w *watchedSet) cwds() []string {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	seen := make(map[string]bool, len(w.cwd))
-	out := make([]string, 0, len(w.cwd))
-	for _, c := range w.cwd {
-		if c != "" && !seen[c] {
-			seen[c] = true
-			out = append(out, c)
-		}
-	}
-	sort.Strings(out)
-	return out
 }
 
 // addAndReturnNew adds (pid, ppid) to the watched set and returns

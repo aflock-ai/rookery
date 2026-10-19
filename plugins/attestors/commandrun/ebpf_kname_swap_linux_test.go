@@ -61,6 +61,8 @@ const (
 	// knameAncestorEnv: renames inside a directory whose parent another thread
 	// keeps exchanging with a sibling.
 	knameAncestorEnv = "COMMANDRUN_TEST_KNAME_ANCESTOR_DIR"
+	// knameShapeEnv: names the kernel resolves past the user string.
+	knameShapeEnv = "COMMANDRUN_TEST_KNAME_SHAPE_DIR"
 	// knameDeepLevels is past the walk's KNAME_DEPTH (64) steps.
 	knameDeepLevels = 80
 	knameDoneFile   = "tracee-done"
@@ -84,6 +86,8 @@ func init() {
 		os.Exit(knameInNewNS(os.Getenv(knameRootEnv), knameRootChildEnv))
 	case os.Getenv(knameAncestorEnv) != "":
 		os.Exit(knameAncestorTracee(os.Getenv(knameAncestorEnv)))
+	case os.Getenv(knameShapeEnv) != "":
+		os.Exit(knameShapeTracee(os.Getenv(knameShapeEnv)))
 	}
 }
 
@@ -693,4 +697,90 @@ func TestEBPFRenameWhileAnAncestorMovesNamesOneDirectory(t *testing.T) {
 		t.Errorf("no rename of x/y recorded of %d", knameMoveN)
 	}
 	t.Logf("%d renames of x/y recorded in one directory, %d unproven", good, rc.Summary.Diagnostics.EBPFNamesUnverified)
+}
+
+// knameShapeTracee makes three calls whose object is not the user string's
+// last component: chmod of a symlink (the kernel changes its target), an
+// unlink through a directory link and "..", and, in its own mount namespace,
+// chmod of a bind mount's root (the dentry is the source tree's root; the
+// name is the mount point). "mount" holds why when it cannot unshare.
+func knameShapeTracee(root string) int {
+	work := filepath.Join(root, "work")
+	if err := unix.Fchmodat(unix.AT_FDCWD, filepath.Join(work, "link"), 0o700, 0); err != nil {
+		return 2
+	}
+	if err := unix.Unlinkat(unix.AT_FDCWD, filepath.Join(work, "dlink")+"/../f", 0); err != nil {
+		return 3
+	}
+	errc := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread() // never unlocked: the namespace dies with the thread
+		errc <- func() error {
+			if err := unix.Unshare(unix.CLONE_NEWNS); err != nil {
+				return err
+			}
+			if err := unix.Mount("", "/", "", unix.MS_PRIVATE|unix.MS_REC, ""); err != nil {
+				return err
+			}
+			if err := unix.Mount(filepath.Join(root, "src", "tree"), filepath.Join(work, "view"), "", unix.MS_BIND, ""); err != nil {
+				return err
+			}
+			return unix.Fchmodat(unix.AT_FDCWD, filepath.Join(work, "view"), 0o750, 0)
+		}()
+	}()
+	mount := "ok"
+	if err := <-errc; err != nil {
+		mount = "skip: " + err.Error()
+	}
+	if err := os.WriteFile(filepath.Join(root, "mount"), []byte(mount), 0o600); err != nil {
+		return 4
+	}
+	return knameDone(root)
+}
+
+// The kernel's name is the object it acted on, wherever the user string
+// pointed: a symlink's target, the directory ".." left after a link, a bind
+// mount's mount point (a walk that crosses mounts).
+func TestEBPFMutationNamesFollowTheKernelsWalk(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, other := filepath.Join(root, "work"), filepath.Join(root, "other")
+	for _, d := range []string{filepath.Join(work, "view"), filepath.Join(other, "sub"), filepath.Join(root, "src", "tree")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{filepath.Join(work, "real"), filepath.Join(other, "f")} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("real", filepath.Join(work, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(other, "sub"), filepath.Join(work, "dlink")); err != nil {
+		t.Fatal(err)
+	}
+	rc := ebpfRace(t, knameShapeEnv, root)
+	got := knameRecorded(rc)
+	if n := knameCount(got.chmods, filepath.Join(work, "real")); n != 1 {
+		t.Errorf("chmod of link: %d chmods of its target in %q", n, got.chmods)
+	}
+	if n := knameCount(got.deletes, filepath.Join(other, "f")); n != 1 {
+		t.Errorf("unlink of dlink/../f: %d deletes of %s in %q", n, filepath.Join(other, "f"), got.deletes)
+	}
+	mount, err := os.ReadFile(filepath.Join(root, "mount"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(mount) != "ok" {
+		t.Logf("bind-mount case not run: %s", mount)
+	} else if n := knameCount(got.chmods, filepath.Join(work, "view")); n != 1 {
+		t.Errorf("chmod of a bind mount's root: %d chmods of its mount point in %q", n, got.chmods)
+	}
+	if u := rc.Summary.Diagnostics.EBPFNamesUnverified; u != 0 {
+		t.Errorf("unverified = %d", u)
+	}
 }
