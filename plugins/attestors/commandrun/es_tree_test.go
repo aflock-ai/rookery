@@ -18,6 +18,7 @@ package commandrun
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -55,6 +56,13 @@ func esRecs(s *esState) []string {
 		out = append(out, fmt.Sprintf("%d<-%d %s exit=%d", r.ProcessID, r.ParentPID, r.Program, r.ExitCode))
 	}
 	return out
+}
+
+// esRefusedFor reports whether the run is refused for the named cause, so a
+// test is not satisfied by another refusal.
+func esRefusedFor(s *esState, cause string) bool {
+	err := s.refusal()
+	return err != nil && strings.Contains(err.Error(), cause)
 }
 
 // esLaunched is a state whose root (pid 100) forked and exec'd /bin/sh.
@@ -103,7 +111,7 @@ func TestESRootNeedsTheTracerToken(t *testing.T) {
 		for _, m := range msgs {
 			s.apply(m)
 		}
-		if s.refusal() == nil {
+		if !esRefusedFor(s, "the tree has no root") {
 			t.Errorf("%s: a child of cilock's pid but not its token was admitted as the root: %v", name, esRecs(s))
 		}
 	}
@@ -147,7 +155,7 @@ func TestESRefusals(t *testing.T) {
 		if err := s.refusal(); err != nil {
 			t.Fatalf("%s: refused before the bad token: %v", name, err)
 		}
-		if s.apply(m); s.refusal() == nil {
+		if s.apply(m); !esRefusedFor(s, "no pid") {
 			t.Errorf("%s: a token with no pid did not refuse the run", name)
 		}
 	}
@@ -171,7 +179,7 @@ func TestESRefusals(t *testing.T) {
 		for _, m := range msgs {
 			s.apply(m)
 		}
-		if s.refusal() == nil {
+		if !esRefusedFor(s, "no pid") {
 			t.Errorf("%s: a token with no pid outside the tree did not refuse the run", name)
 		}
 	}
@@ -179,16 +187,18 @@ func TestESRefusals(t *testing.T) {
 	maxESRecords = 2
 	if s := esLaunched(); s.refusal() != nil {
 		t.Error("refused at the record cap")
-	} else if s.apply(esExec(esToken{100, 6}, esTracer, esToken{100, 7}, "/bin/cc")); s.refusal() == nil {
+	} else if s.apply(esExec(esToken{100, 6}, esTracer, esToken{100, 7}, "/bin/cc")); !esRefusedFor(s, "exceeded") {
 		t.Error("a record over the cap did not refuse")
 	}
 	maxESPending = 2
+	// The held messages admit a valid root, so only the overflow can refuse.
 	s := newESState(esTracer)
-	for range 3 {
-		s.apply(esExit(esToken{7, 7}, esLaunchd, 0))
-	}
-	if s.noteRoot(100, 0); s.refusal() == nil {
-		t.Error("a pending overflow did not refuse")
+	s.apply(esFork(esTracer, esLaunchd, esToken{100, 5}))
+	s.apply(esExec(esToken{100, 5}, esTracer, esToken{100, 6}, "/bin/sh"))
+	s.apply(esExit(esToken{7, 7}, esLaunchd, 0))
+	s.noteRoot(100, 0)
+	if err := s.refusal(); err == nil || !strings.Contains(err.Error(), "before the traced command's pid was known") {
+		t.Errorf("a pending overflow did not refuse: %v (records %v)", err, esRecs(s))
 	}
 	for stat, want := range map[int]int{0: 0, 2 << 8: 2, 9: 137} {
 		if got := esExitCode(stat); got != want {
