@@ -29,8 +29,10 @@ const daemonFlag = "-d"
 
 // errDaemonUsage is §3.1's refusal for `cilock -d <anything but its flags>`.
 // Reading `cilock -d run ...` as either a start or a run would be the worst of
-// both, so it is neither.
-var errDaemonUsage = errors.New("-d runs the signing service and takes no subcommand; for the operator commands use `cilock daemon <verb>`")
+// both, so it is neither. It points only at a command every build has: the
+// `cilock daemon` group is hidden unless CILOCK_EXPERIMENTAL_DAEMON=1, so
+// naming it sent people to "unknown command" (cilock-d-ux.md F2).
+var errDaemonUsage = errors.New("-d runs the signing service and takes no subcommand; `cilock doctor` reports whether it is running")
 
 // IsDaemonInvocation reports whether args (os.Args[1:]) select the serve role.
 // Only the exact first token counts (§3.2 step 2): not argv[0], not the
@@ -47,7 +49,7 @@ func RunDaemon(ctx context.Context, rest []string, stderr io.Writer) int {
 	opts, err := parseServeArgs(rest)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "cilock -d: %v\n", err)
-		return 2
+		return exitUsage
 	}
 	if err := ServeRole(ctx, opts, stderr); err != nil {
 		_, _ = fmt.Fprintf(stderr, "cilock -d: %v\n", err)

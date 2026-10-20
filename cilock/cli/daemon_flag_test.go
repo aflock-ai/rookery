@@ -56,8 +56,11 @@ func TestIsDaemonInvocationExactFirstToken(t *testing.T) {
 	}
 }
 
-// `cilock -d` followed by anything other than its own flags exits 2 with the
-// §3.1 sentence and starts nothing.
+// `cilock -d` followed by anything other than its own flags is a usage error:
+// exit 64 (CLI-6), the §3.1 sentence, and a pointer to a command that exists in
+// every build. It never names `cilock daemon <verb>`, which is hidden unless
+// CILOCK_EXPERIMENTAL_DAEMON=1, so following the hint cannot fail with
+// "unknown command" (cilock-d-ux.md F2, F10).
 func TestRunDaemonRefusesAnythingButItsOwnFlags(t *testing.T) {
 	for _, rest := range [][]string{
 		{"run"},
@@ -73,13 +76,16 @@ func TestRunDaemonRefusesAnythingButItsOwnFlags(t *testing.T) {
 	} {
 		var stderr bytes.Buffer
 		code := RunDaemon(context.Background(), rest, &stderr)
-		if code != 2 {
-			t.Errorf("cilock -d %q: exit %d, want 2", rest, code)
+		if code != 64 {
+			t.Errorf("cilock -d %q: exit %d, want 64", rest, code)
 		}
 		msg := stderr.String()
 		if !strings.Contains(msg, "-d runs the signing service and takes no subcommand") ||
-			!strings.Contains(msg, "cilock daemon <verb>") {
+			!strings.Contains(msg, "`cilock doctor`") {
 			t.Errorf("cilock -d %q: stderr %q does not carry the §3.1 refusal", rest, msg)
+		}
+		if strings.Contains(msg, "cilock daemon") {
+			t.Errorf("cilock -d %q: stderr %q points at the hidden daemon group", rest, msg)
 		}
 		if strings.Contains(msg, "not in this version") {
 			t.Errorf("cilock -d %q reached the serve role: %q", rest, msg)
