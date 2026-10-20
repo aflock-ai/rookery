@@ -128,10 +128,15 @@ This produces a cilock collection envelope. The pipeline keeps both the cosign e
 
 Two keys in `publickeys`: one trusts cilock-signed envelopes (the build step), one trusts cosign-signed envelopes (the external SLSA Provenance). Both are functionaries on their respective evidence requirements.
 
-The `<cosign-keyid>` is the hex-encoded SHA-256 hash of the cosign public key's PEM bytes — this is how cilock derives key identifiers for any public-key cryptographic material. For an ECDSA P-256 cosign key, that's straightforward:
+The `<cosign-keyid>` is the hex-encoded SHA-256 of the public key re-encoded as PKIX PEM. cilock derives every key ID this way. It parses the key and hashes its own encoding, not the file's bytes, so `sha256sum cosign.pub` only agrees when the file happens to be byte-identical to that encoding. `cilock keyid show` prints the ID exactly as `cilock verify` computes it. Check the result before you put it in a policy, because an empty ID trusts no key:
 
 ```bash
-shasum -a 256 cosign.pub | awk '{print $1}'
+COSIGN_KEYID=$(cilock keyid show cosign.pub | awk '{print $1}')
+if printf '%s' "$COSIGN_KEYID" | grep -Eq '^[0-9a-f]{64}$'; then
+  echo "cosign key ID: $COSIGN_KEYID"
+else
+  echo "Could not read a key ID from cosign.pub." >&2
+fi
 ```
 
 ### Step 4: verify

@@ -65,11 +65,15 @@ In a real release pipeline you'd query Archivista by commit SHA. For demo-cilock
 
 ## Step 2: Re-run verify against the assembled inputs
 
-Don't trust that the gate ran. Re-run `cilock verify` from inside the bundling job and capture the output:
+Don't trust that the gate ran. Re-run `cilock verify` from inside the bundling job and capture the output.
+
+The key ID comes from `cilock keyid show`, which prints it exactly as `cilock verify` computes it: the SHA-256 of the key re-encoded as PKIX PEM, not of the file's bytes. The block stops if the ID is not 64 hex characters, because an empty ID would produce a policy that trusts no key. `set -o pipefail` keeps a failed `cilock verify` from being hidden by `tee`. A GitHub Actions `run:` step without `shell: bash` runs `bash -e` without `pipefail`, so the job would otherwise pass with a failing report.
 
 ```bash
+set -o pipefail
 cd bundle/gate
-KEYID=$(sha256sum signing.pub | awk '{print $1}')
+KEYID=$(cilock keyid show signing.pub | awk '{print $1}')
+printf '%s' "$KEYID" | grep -Eq '^[0-9a-f]{64}$' || { echo "no key ID for signing.pub" >&2; exit 1; }
 PUBKEY_B64=$(base64 < signing.pub | tr -d '\n')
 sed -e "s|__PUBKEY_ID__|${KEYID}|g" -e "s|__PUBKEY_B64__|${PUBKEY_B64}|g" \
     policies/policy-promotion-template.json > policy.json
