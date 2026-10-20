@@ -34,9 +34,13 @@ pipeline:
         -ldflags="-s -w -X 'github.com/aflock-ai/rookery/cilock/cli.Version=${{package.version}}'" \
         -o "${{targets.destdir}}/usr/bin/cilock" \
         ./cmd/cilock/
+      # git runs git-remote-pushgate for a pushgate:: push URL; it is cilock
+      # under that name, and must be a symbolic link to it.
+      ln -s cilock "${{targets.destdir}}/usr/bin/git-remote-pushgate"
 
   - uses: strip
 
 test:
   pipeline:
     - runs: cilock version
+    - runs: test "$(readlink /usr/bin/git-remote-pushgate)" = cilock

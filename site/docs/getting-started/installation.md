@@ -107,6 +107,21 @@ else echo "${ARCHIVE}: FAILED sha256 check; do not run it" >&2; false
 fi && tar xzf "${ARCHIVE}" cilock && chmod +x cilock && ./cilock version
 ```
 
+:::note git-remote-pushgate
+[`cilock pushgate connect`](../reference/cli.md) sets a
+`pushgate::` push URL, and git runs `git-remote-pushgate` for it. That program is
+cilock under another name: a symbolic link to `cilock` in the same directory.
+Homebrew, the install script, the `.deb`/`.rpm` packages, the AUR package and the
+Wolfi package create it. After a manual download or a source build, create it
+yourself next to the `cilock` you put on `PATH`:
+
+```bash
+ln -s cilock "$(dirname "$(command -v cilock)")/git-remote-pushgate"
+```
+
+It must be a symbolic link, not a copy. Windows is not supported yet.
+:::
+
 :::tip macOS / Apple Silicon
 Use `OS=darwin` and `ARCH=arm64` on Apple Silicon (M1 and later), or `ARCH=amd64` on Intel Macs. Running a Linux binary on macOS fails with `zsh: exec format error`.
 :::

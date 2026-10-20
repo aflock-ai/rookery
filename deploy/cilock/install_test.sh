@@ -35,7 +35,8 @@
 #      whenever this user can write or create the directory (root in a docker
 #      build with no sudo is exactly "missing" + "absent", #13614), escalate
 #      only through a sudo that exists, and without one refuse with an error
-#      naming the directory, never "sudo: not found";
+#      naming the directory, never "sudo: not found"; the git-remote-pushgate
+#      link escalates exactly as the install does;
 # and, in every case, pass or fail, remove its staging directory.
 #
 # The docs also print copy-paste recipes for installing by hand, and they
@@ -93,7 +94,7 @@ chmod +x "$work/shim/mktemp"
 # image without perl has no shasum (merge-queue run 39355703354 failed on
 # exactly that), and Alpine or a slim image can lack any of the three.
 mkdir -p "$work/base"
-for tool in awk cat chmod curl cut grep gzip head install ls mkdir rm sed tar touch tr uname; do
+for tool in awk cat chmod curl cut grep gzip head install ln ls mkdir rm sed tar touch tr uname; do
   if ! p="$(command -v "$tool")"; then echo "the restricted PATH needs $tool, which is not on PATH"; exit 2; fi
   ln -s "$p" "$work/base/$tool"
 done
@@ -243,6 +244,8 @@ for sh in "${shells[@]}"; do
     fail "1/$sh" "install errored on the manifest-sha path"
   elif [ ! -x "$bin/cilock" ]; then
     fail "1/$sh" "cilock not installed via manifest sha256"
+  elif [ ! -L "$bin/git-remote-pushgate" ] || [ "$(readlink "$bin/git-remote-pushgate")" != cilock ]; then
+    fail "1/$sh" "git-remote-pushgate must be a symbolic link to cilock beside it (git runs it for pushgate:: push URLs)"
   elif ! grep -qF 'verifying SHA256 against the release manifest' "$work/err" || grep -qF 'signed manifest' "$work/err"; then
     fail "1/$sh" "the log must say 'against the release manifest', never 'signed manifest' (nothing signs it)"
   elif staging_left; then
@@ -432,8 +435,10 @@ for sh in "${shells[@]}"; do
           fail "$label" "this user can create/write $target, so cilock must install there (rc=$rc)"
         elif [ -s "$work/sudo.log" ]; then
           fail "$label" "escalated although $target is writable: $(tr '\n' ';' < "$work/sudo.log")"
+        elif [ ! -L "$target/git-remote-pushgate" ] || [ "$(readlink "$target/git-remote-pushgate")" != cilock ]; then
+          fail "$label" "installed cilock but no git-remote-pushgate -> cilock link beside it"
         else
-          pass "$label" "installed into $target without sudo"
+          pass "$label" "installed into $target without sudo, git-remote-pushgate linked"
         fi
       elif [ "$sudo_mode" = present ]; then
         if [ "$rc" -ne 0 ]; then
@@ -442,6 +447,8 @@ for sh in "${shells[@]}"; do
           fail "$label" "did not escalate the install into $target through sudo"
         elif [ "${state#missing}" != "$state" ] && ! grep -qxF "mkdir -p $target" "$work/sudo.log"; then
           fail "$label" "did not create the missing $target through sudo"
+        elif ! grep -qxF "ln -sf cilock $target/git-remote-pushgate" "$work/sudo.log"; then
+          fail "$label" "did not link git-remote-pushgate into $target through sudo"
         else
           pass "$label" "escalated through the sudo that exists"
         fi

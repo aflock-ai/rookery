@@ -293,6 +293,17 @@ main() {
   else
     install -m 0755 "${tmpdir}/cilock" "${bin_dir}/cilock"
   fi
+  # git runs git-remote-pushgate for a pushgate:: push URL (cilock pushgate
+  # connect). It is cilock under that name, and it must be a symbolic link:
+  # the transport names the file it resolves to as git's credential helper.
+  log "  linking ${bin_dir}/git-remote-pushgate -> cilock"
+  # Escalate exactly as the install did: prepare_bin_dir set use_sudo only when
+  # a sudo exists, so root in a docker build never runs one (#13614).
+  if [ "$use_sudo" = 1 ]; then
+    sudo ln -sf cilock "${bin_dir}/git-remote-pushgate"
+  else
+    ln -sf cilock "${bin_dir}/git-remote-pushgate"
+  fi
 
   commit="$(printf '%s' "$manifest" | manifest_commit "$version")"
   if is_commit "$commit"; then
