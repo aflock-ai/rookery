@@ -316,21 +316,14 @@ func TestGrammarSwitchClaimsHoldAgainstRealInterpreters(t *testing.T) {
 					"known-good value for it", prog, opt)
 				continue
 			}
-			// The attached form must work...
-			if !probe.operandExecuted(t, bin, opt+value) {
-				t.Errorf("%s: the table claims `%s%s` runs the operand, but it did not",
-					prog, opt, value)
+			attachedRuns := probe.operandExecuted(t, bin, opt+value)
+			separateRuns := attachedRuns && probe.operandExecuted(t, bin, opt, value)
+			claim, err := attachedOnlyVerdict(g, prog, opt, value, attachedRuns, separateRuns)
+			if err != nil {
+				t.Error(err)
 				continue
 			}
-			// ...and the separate form must NOT, or the option belongs in
-			// valueOptions and this classification is silently costing evidence.
-			if probe.operandExecuted(t, bin, opt, value) {
-				t.Errorf("%s: %q is classified attached-only, but `%s %s %s` runs the "+
-					"operand too — that is a valueOption, and abstaining on it drops "+
-					"evidence we could have recorded", prog, opt, prog, opt, value)
-				continue
-			}
-			verified = append(verified, fmt.Sprintf("%s %s%s (attached-only)", prog, opt, value))
+			verified = append(verified, claim)
 		}
 	}
 
@@ -344,6 +337,35 @@ func TestGrammarSwitchClaimsHoldAgainstRealInterpreters(t *testing.T) {
 		t.Logf("UNVERIFIED on this machine (interpreter not installed): %v — their "+
 			"claims are narrow precisely because a skip proves nothing", skipped)
 	}
+}
+
+// attachedOnlyVerdict judges one attachedValueOptions claim from what the real
+// interpreter did with the attached spelling (`-Mstrict x.pl`) and the separate
+// one (`-M strict x.pl`). It is split out of the probe so the judgement can be
+// tested without depending on which interpreter version the machine carries.
+//
+// The attached form must run the operand. The separate form must NOT, or the
+// option belongs in valueOptions and abstaining on it costs evidence — unless
+// the grammar lists it in versionSplitSeparated. There the separate form's
+// outcome depends on the interpreter's version (#14390), the scanner refuses it
+// on every version, and either outcome is consistent with a table that claims
+// nothing about it.
+func attachedOnlyVerdict(g optionGrammar, prog, opt, value string, attachedRuns, separateRuns bool) (string, error) {
+	if !attachedRuns {
+		return "", fmt.Errorf("%s: the table claims `%s%s` runs the operand, but it did not",
+			prog, opt, value)
+	}
+	if g.versionSplitSeparated[opt] {
+		return fmt.Sprintf("%s %s%s (attached; separate form refused as version-split, ran here=%t)",
+			prog, opt, value, separateRuns), nil
+	}
+	if separateRuns {
+		return "", fmt.Errorf("%s: %q is classified attached-only, but `%s %s %s` runs the "+
+			"operand too — that is a valueOption, and abstaining on it drops "+
+			"evidence we could have recorded. If only some versions of %s run it, "+
+			"list it in versionSplitSeparated instead", prog, opt, prog, opt, value, prog)
+	}
+	return fmt.Sprintf("%s %s%s (attached-only)", prog, opt, value), nil
 }
 
 // TestMakeGrammarSwitchClaimsHoldAgainstRealMake is the same ratchet for make,
@@ -481,4 +503,53 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// TestAttachedOnlyVerdictToleratesAVersionSplit pins the probe's judgement for
+// #14390 without depending on the perl the machine carries. Perl 5.39.8 and
+// later run `perl -M strict x.pl`; older perls refuse it. The scanner refuses
+// that spelling on every perl, so either outcome is consistent with the table
+// and neither may fail the build. -F has no such split, so a separate -F that
+// runs the operand is still a mis-classification.
+func TestAttachedOnlyVerdictToleratesAVersionSplit(t *testing.T) {
+	perl, ruby := interpreters["perl"], interpreters["ruby"]
+	for _, tc := range []struct {
+		name                       string
+		g                          optionGrammar
+		prog, opt, value           string
+		attachedRuns, separateRuns bool
+		wantErr                    bool
+	}{
+		{"new perl runs -M separated", perl, "perl", "-M", "strict", true, true, false},
+		{"old perl refuses -M separated", perl, "perl", "-M", "strict", true, false, false},
+		{"new perl runs -m separated", perl, "perl", "-m", "strict", true, true, false},
+		{"old perl refuses -m separated", perl, "perl", "-m", "strict", true, false, false},
+		{"attached -M must still run", perl, "perl", "-M", "strict", false, false, true},
+		{"perl -F separated running is a misclassification", perl, "perl", "-F", ",", true, true, true},
+		{"perl -F separated refused", perl, "perl", "-F", ",", true, false, false},
+		{"ruby -F separated running is a misclassification", ruby, "ruby", "-F", ",", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := attachedOnlyVerdict(tc.g, tc.prog, tc.opt, tc.value, tc.attachedRuns, tc.separateRuns)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("wantErr=%t, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+// TestVersionSplitSeparatedIsAttachedOnly holds versionSplitSeparated to what
+// makes it safe: the probe's tolerance is only sound because the scanner
+// refuses the separate spelling, and it only refuses it for attachedValueOptions.
+// An entry anywhere else would excuse a separate form the scanner accepts.
+func TestVersionSplitSeparatedIsAttachedOnly(t *testing.T) {
+	for _, prog := range sortedKeys(interpreters) {
+		g := interpreters[prog]
+		for _, opt := range sortedKeys(g.versionSplitSeparated) {
+			if !g.attachedValueOptions[opt] {
+				t.Errorf("%s: %q is in versionSplitSeparated but not attachedValueOptions, "+
+					"so the scanner does not refuse its separate form", prog, opt)
+			}
+		}
+	}
 }

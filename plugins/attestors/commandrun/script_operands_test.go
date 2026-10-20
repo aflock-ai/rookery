@@ -1027,6 +1027,51 @@ func TestValueOptionsWithUnverifiedValuesAbstain(t *testing.T) {
 	}
 }
 
+// TestPerlSeparatedModuleOptionIsUnresolvable pins #14390. Whether `perl -M
+// strict x.pl` runs x.pl depends on the perl: 5.39.8 and later accept the value
+// as the next token, older perls exit on "Missing argument to -M" without
+// running anything. A classifier that names x.pl is wrong on the old perl, and
+// one that treats strict as the operand is wrong on the new one, so the only
+// answer that holds on both is no answer.
+//
+// The attached spelling means the same thing on every perl and keeps
+// resolving.
+func TestPerlSeparatedModuleOptionIsUnresolvable(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		argv []string
+	}{
+		{"perl -M strict", []string{"perl", "-M", "strict", "x.pl"}},
+		{"perl -m strict", []string{"perl", "-m", "strict", "x.pl"}},
+		{"perl -M clustered", []string{"perl", "-wM", "strict", "x.pl"}},
+		{"perl -m clustered", []string{"perl", "-wm", "strict", "x.pl"}},
+		{"perl -M no-import form", []string{"perl", "-M", "-strict", "x.pl"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if refs := resolveScriptOperands(tc.argv, ""); len(refs) != 0 {
+				t.Errorf("recorded %+v — perl versions disagree on whether this argv "+
+					"runs x.pl, so naming any operand is a guess", refs)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		argv []string
+	}{
+		{"perl -Mstrict", []string{"perl", "-Mstrict", "x.pl"}},
+		{"perl -mstrict", []string{"perl", "-mstrict", "x.pl"}},
+		{"perl -wMstrict", []string{"perl", "-wMstrict", "x.pl"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refs := resolveScriptOperands(tc.argv, "")
+			if len(refs) != 1 || refs[0].Path != "x.pl" {
+				t.Fatalf("want a single ref for x.pl, got %+v", refs)
+			}
+		})
+	}
+}
+
 // TestBashLongOptionsAfterShortOptionsAbstain covers argument ORDER, which the
 // probe harness had verified nothing about.
 //
