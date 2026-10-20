@@ -227,7 +227,9 @@ func postEvent(bearer, account, userRef, commandName, version, outcome string) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+bearer)
 
-	resp, err := http.DefaultClient.Do(req)
+	// SameOriginRedirect: net/http resends Authorization to the same name on
+	// any port or scheme, and to any subdomain, that a redirect names.
+	resp, err := (&http.Client{CheckRedirect: config.SameOriginRedirect}).Do(req)
 	if err != nil {
 		return
 	}

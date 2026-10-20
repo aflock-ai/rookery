@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/platformauth"
 )
 
@@ -129,7 +131,11 @@ func fetchWorkflowOIDCToken(audience string) (string, error) {
 	}
 	req.Header.Set("Authorization", "bearer "+bearerToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	// Bounded like the run-side fetcher, and SameOriginRedirect: net/http
+	// resends Authorization to the same name on any port or scheme, and to any
+	// subdomain, that a redirect names.
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: config.SameOriginRedirect}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("OIDC token request failed: %w", err)
 	}

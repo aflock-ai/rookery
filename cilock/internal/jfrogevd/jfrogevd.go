@@ -43,6 +43,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/ociattach"
 	"github.com/aflock-ai/rookery/cilock/internal/ocibundle"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -83,11 +84,27 @@ type Result struct {
 	Name     string `json:"name,omitempty"`
 }
 
+// http is the client every request goes through. It never follows a redirect
+// off the request's own origin: the host checks above decide where the token
+// may go, and net/http would otherwise resend Authorization to the same name
+// on another port or scheme, or to any subdomain, that a 30x names. A caller's
+// own redirect policy still runs, after this one.
 func (c Client) http() *http.Client {
+	hc := http.Client{Timeout: 2 * time.Minute}
 	if c.HTTP != nil {
-		return c.HTTP
+		hc = *c.HTTP
 	}
-	return &http.Client{Timeout: 2 * time.Minute}
+	next := hc.CheckRedirect
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := config.SameOriginRedirect(req, via); err != nil {
+			return err
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		return nil
+	}
+	return &hc
 }
 
 // errorBody is JFrog's ErrorResponse.

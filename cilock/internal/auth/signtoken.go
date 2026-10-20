@@ -168,7 +168,9 @@ func ExchangeSignTokenResult(platformURL, sessionToken string) (SignTokenResult,
 	req.Header.Set("Authorization", "Bearer "+sessionToken)
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	// SameOriginRedirect: net/http resends Authorization to the same name on
+	// any port or scheme, and to any subdomain, that a redirect names.
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: config.SameOriginRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
 		return SignTokenResult{}, fmt.Errorf("sign-token request: %w", err)

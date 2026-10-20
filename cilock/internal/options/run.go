@@ -1812,7 +1812,9 @@ func fetchGitHubOIDCToken(audience string) (string, error) {
 	// TCP-accepts then stalls would otherwise park `cilock run` until the CI job
 	// timeout (observed: a 20-min hang with no error). A client Timeout bounds the
 	// whole request even though this helper carries no context.
-	client := &http.Client{Timeout: 30 * time.Second}
+	// SameOriginRedirect: net/http resends Authorization to the same name on
+	// any port or scheme, and to any subdomain, that a redirect names.
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: platformconfig.SameOriginRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("OIDC token request failed: %w", err)
