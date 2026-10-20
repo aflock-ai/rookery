@@ -436,8 +436,24 @@ func newGHClient(baseURL, token string) *ghClient {
 	return &ghClient{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		token:   token,
-		http:    &http.Client{Timeout: httpTimeout},
+		http:    &http.Client{Timeout: httpTimeout, CheckRedirect: sameOriginRedirect},
 	}
+}
+
+// sameOriginRedirect follows a redirect only to the origin (scheme, host and
+// port, as written) the first request went to, with no userinfo. net/http's
+// default resends Authorization to the same name on any port or scheme, and to
+// any subdomain, so a redirect could otherwise carry the GitHub token there.
+// GitHub's own redirects (a renamed repository) stay on the API host.
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	orig := via[0].URL
+	if req.URL.User != nil || !strings.EqualFold(req.URL.Scheme, orig.Scheme) || !strings.EqualFold(req.URL.Host, orig.Host) {
+		return fmt.Errorf("refusing redirect from %s://%s to %s://%s: the GitHub token would follow it", orig.Scheme, orig.Host, req.URL.Scheme, req.URL.Host)
+	}
+	return nil
 }
 
 // get issues a single GET against the GitHub REST API. The caller is
