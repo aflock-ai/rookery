@@ -477,9 +477,10 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().StringSliceVar(&vo.PolicyOrganizations, "policy-organizations", []string{}, "The organizations to use when verifying a policy signed with x.509")
 	cmd.Flags().StringSliceVar(&vo.PolicyURIs, "policy-uris", []string{}, "The URIs to use when verifying a policy signed with x.509")
 	cmd.Flags().StringSliceVarP(&vo.PolicyCARootPaths, "policy-ca", "", []string{}, "Paths to CA certificates to use for verifying the policy (deprecated: use --policy-ca-roots instead)")
-	// Deprecated alias retained for backward compatibility but hidden from
-	// help to declutter the flag set — --policy-ca-roots is the supported flag.
-	_ = cmd.Flags().MarkHidden("policy-ca")
+	// Deprecated alias retained for backward compatibility: MarkDeprecated
+	// hides it from help and prints a notice naming --policy-ca-roots on
+	// stderr when it is used (design CLI-10).
+	_ = cmd.Flags().MarkDeprecated("policy-ca", "use --policy-ca-roots and --policy-ca-intermediates instead")
 
 	cmd.Flags().BoolVar(&vo.NoEmbeddedTrust, "no-embedded-trust", false,
 		"Ignore the policy-signing trust compiled into this cilock build (see `cilock version`). "+

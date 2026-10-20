@@ -105,10 +105,6 @@ func VerifyCmd() *cobra.Command {
 		DisableAutoGenTag: true,
 		PreRunE:           func(*cobra.Command, []string) error { return vo.ValidateOutputFormat() }, // #9311, before any I/O
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if cmd.Flags().Lookup("policy-ca").Changed {
-				log.Warn("The flag `--policy-ca` is deprecated and will be removed in a future release. Please use `--policy-ca-roots` and `--policy-ca-intermediates` instead.")
-			}
-
 			// ENVELOPE MODE is decided first. The History chip's command
 			// carries --platform-url and no -p, which is exactly the shape
 			// platform mode would otherwise claim.

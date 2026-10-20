@@ -1558,16 +1558,20 @@ func (f retryBudgetFlag) Set(v string) error {
 func (o *ArchivistaOptions) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&o.Enable, "enable-archivista", false,
 		"Use Archivista to store or retrieve attestations (automatic for authenticated platform runs)")
+	// The pre-rename spellings stay working aliases of the same value.
+	// MarkDeprecated hides them from help and prints a one-line notice naming
+	// the current spelling on stderr when one is used (design CLI-10); a
+	// hidden flag that prints nothing is the silent removal CLI-12 forbids.
 	cmd.Flags().BoolVar(&o.Enable, "enable-archivist", false, "Use Archivista to store or retrieve attestations (deprecated)")
-	if err := cmd.Flags().MarkHidden("enable-archivist"); err != nil {
-		log.Errorf("failed to hide enable-archivist flag: %v", err)
+	if err := cmd.Flags().MarkDeprecated("enable-archivist", "use --enable-archivista instead"); err != nil {
+		log.Errorf("failed to deprecate enable-archivist flag: %v", err)
 	}
 
 	defaultArchivista := platformconfig.Derive("").Archivista
 	cmd.Flags().StringVar(&o.Url, "archivista-server", defaultArchivista, "URL of the Archivista server (derived from --platform-url if not set)")
 	cmd.Flags().StringVar(&o.Url, "archivist-server", defaultArchivista, "URL of the Archivista server (deprecated)")
-	if err := cmd.Flags().MarkHidden("archivist-server"); err != nil {
-		log.Debugf("failed to hide archivist-server flag: %v", err)
+	if err := cmd.Flags().MarkDeprecated("archivist-server", "use --archivista-server instead"); err != nil {
+		log.Errorf("failed to deprecate archivist-server flag: %v", err)
 	}
 
 	cmd.Flags().StringArrayVar(&o.Headers, "archivista-headers", []string{}, "Headers to provide to the Archivista client when making requests")
