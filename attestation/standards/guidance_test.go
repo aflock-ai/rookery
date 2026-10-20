@@ -29,6 +29,29 @@ import (
 
 var update = flag.Bool("update", false, "rewrite golden files")
 
+// The ALPS line is an upper bound and says so in the reader's words: "at most
+// ALPS-N in this setup", never a bare level that could read as credited or
+// achieved (Cole, 2026-10-19). unknown is not a level, so it says there is none.
+func TestALPSLineIsAnUpperBound(t *testing.T) {
+	for _, tc := range []struct {
+		level ALPSLevel
+		want  string
+	}{
+		{ALPS0, "  ALPS 0.1: at most ALPS-0 in this setup (b)\n"},
+		{ALPS1, "  ALPS 0.1: at most ALPS-1 in this setup (b)\n"},
+		{ALPS2, "  ALPS 0.1: at most ALPS-2 in this setup (b)\n"},
+		{ALPS3, "  ALPS 0.1: at most ALPS-3 in this setup (b)\n"},
+		{ALPSUnknown, "  ALPS 0.1: no ALPS level in this setup (b)\n"},
+	} {
+		g := &Guidance{ALPS: StandardCeiling{Spec: "ALPS 0.1", Ceiling: tc.level.String(), Basis: "b"}}
+		var b strings.Builder
+		g.writeStandard(&b, "", "ALPS 0.1", StandardALPS, g.ALPS)
+		if b.String() != tc.want {
+			t.Errorf("%s: rendered %q, want %q", tc.level, b.String(), tc.want)
+		}
+	}
+}
+
 // Representative run shapes. Each is what cilock can observe for that shape
 // today; nothing here observes a boundary or cilockd, because nothing can.
 var shapes = map[string]Observations{
@@ -155,7 +178,7 @@ func TestShapeCeilings(t *testing.T) {
 // line naming a level could read as an assigned one.
 var levelToken = regexp.MustCompile(`\b(L[1-3]|ALPS-[0-3])\b`)
 
-var levelFramed = regexp.MustCompile(`: ceiling (none|L[1-3]|unknown|ALPS-[0-3]) \(|^\s*to reach (L[1-3]|ALPS-[0-3]):$|` +
+var levelFramed = regexp.MustCompile(`: ceiling (none|L[1-3]) \(|: at most ALPS-[0-3] in this setup \(|: no ALPS level in this setup \(|^\s*to reach (L[1-3]|ALPS-[0-3]):$|` +
 	`^\s*ALPS-3: requires cilockd \(not yet available\)$|^\s*L3: not reachable on this CI today: |` +
 	`^\s*derived level ALPS-[0-3] \(by this verifier, from the evidence above; not a VSA\)$`)
 

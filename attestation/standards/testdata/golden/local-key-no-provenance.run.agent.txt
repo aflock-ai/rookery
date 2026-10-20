@@ -24,7 +24,7 @@
           $ cilock run --step build -a slsa --timestamp-servers <tsa-url> -- <your build command>
       to reach L3:
         - Coming, not yet published: the isolated provenance workflow aflock-ai/cilock-action/.github/workflows/provenance.yml. Do not add it yet; re-run cilock after it ships for the pinned snippet.
-    ALPS 0.1: ceiling ALPS-0 (signed by a signing key, not a platform-issued non-human principal)
+    ALPS 0.1: at most ALPS-0 in this setup (signed by a signing key, not a platform-issued non-human principal)
       to reach ALPS-1:
         - Ask your human to run `cilock enroll agent` and approve it in their browser (you cannot complete the approval yourself), then re-run cilock so it signs as the agent.
           $ cilock enroll agent

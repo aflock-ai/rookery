@@ -512,8 +512,21 @@ func writeBoundary(b *strings.Builder, indent string, r *BoundaryReport) {
 	}
 }
 
+// ceilingPhrase renders a ceiling. The ALPS one reads as an upper bound in
+// the reader's words, "at most ALPS-N in this setup", so it can never be read
+// as a level this run was credited with; unknown is not a level and says so.
+func ceilingPhrase(std, ceiling string) string {
+	if std != StandardALPS {
+		return "ceiling " + ceiling
+	}
+	if ceiling == ALPSUnknown.String() {
+		return "no ALPS level in this setup"
+	}
+	return "at most " + ceiling + " in this setup"
+}
+
 func (g *Guidance) writeStandard(b *strings.Builder, indent, label, std string, c StandardCeiling) {
-	fmt.Fprintf(b, "%s  %s: ceiling %s (%s)\n", indent, label, c.Ceiling, c.Basis)
+	fmt.Fprintf(b, "%s  %s: %s (%s)\n", indent, label, ceilingPhrase(std, c.Ceiling), c.Basis)
 	if c.DerivedLevel != nil {
 		fmt.Fprintf(b, "%s    derived level %s (by this verifier, from the evidence above; not a VSA)\n", indent, *c.DerivedLevel)
 	}

@@ -24,7 +24,7 @@
           $ cilock run --step build -a slsa --timestamp-servers <tsa-url> -- <your build command>
       to reach L3:
         - Coming: the isolated cilock provenance workflow. When it ships, add a `provenance` job that needs the build job and signs the build's subjects under its own identity.
-    ALPS 0.1: ceiling ALPS-0 (signed by a signing key, not a platform-issued non-human principal)
+    ALPS 0.1: at most ALPS-0 in this setup (signed by a signing key, not a platform-issued non-human principal)
       to reach ALPS-1:
         - Enroll an agent identity for this machine and approve it in the browser.
           $ cilock enroll agent
