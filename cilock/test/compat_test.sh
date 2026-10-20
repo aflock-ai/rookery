@@ -855,7 +855,7 @@ test_verify_pipeline() {
 
     # Get public key ID (SHA256 of DER)
     local keyid
-    keyid=$(openssl rsa -pubin -in "$TESTDIR/test.pub" -outform DER 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
+    keyid=$(openssl rsa -pubin -in "$TESTDIR/test.pub" -outform DER 2>/dev/null | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)
 
     # Get base64 of the public key
     local pubkey_b64
@@ -1007,7 +1007,7 @@ test_policy_validate() {
 
     # Valid policy
     local keyid
-    keyid=$(openssl rsa -pubin -in "$TESTDIR/test.pub" -outform DER 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
+    keyid=$(openssl rsa -pubin -in "$TESTDIR/test.pub" -outform DER 2>/dev/null | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)
 
     local pubkey_b64
     pubkey_b64=$(base64 < "$TESTDIR/test.pub" | tr -d '\n')

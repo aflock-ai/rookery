@@ -71,22 +71,29 @@ require() {
   command -v "$1" >/dev/null 2>&1 || die "$1 is required (install: $2)"
 }
 
-# sha256_file prints the SHA-256 of file $1 as bare hex, portably across Linux
-# (sha256sum) and macOS (its own sha256sum where it ships one, else shasum -a
-# 256). The file goes in on stdin so the output is "<hex>  -" whatever its path
-# looks like. The caller compares the digest itself, never via `sha256sum -c`:
-# macOS's BSD sha256sum -c exits 0 on empty input and on an "improperly
-# formatted" line, so an absent or truncated expected digest would verify
-# nothing and still pass.
+# sha256_file prints the SHA-256 of file $1 as bare hex with whichever tool the
+# host has: sha256sum (coreutils, busybox, macOS 14+), else shasum -a 256
+# (perl, so absent from Alpine and slim images), else openssl. The file goes in
+# on stdin so the output is "<hex>  -" (openssl: "SHA2-256(stdin)= <hex>")
+# whatever its path looks like. With none of the three it refuses: an
+# unverified download is never installed. The caller compares the digest
+# itself, never via `sha256sum -c`: macOS's BSD sha256sum -c exits 0 on empty
+# input and on an "improperly formatted" line, so an absent or truncated
+# expected digest would verify nothing and still pass.
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
     sum="$(sha256sum <"$1")" || return 1
+    sum="${sum%% *}"
   elif command -v shasum >/dev/null 2>&1; then
     sum="$(shasum -a 256 <"$1")" || return 1
+    sum="${sum%% *}"
+  elif command -v openssl >/dev/null 2>&1; then
+    sum="$(openssl dgst -sha256 <"$1")" || return 1
+    sum="${sum##* }"
   else
-    die "need sha256sum or shasum to verify the download"
+    die "need sha256sum, shasum or openssl to verify the download (install coreutils or openssl)"
   fi
-  printf '%s\n' "${sum%% *}"
+  printf '%s\n' "$sum"
 }
 
 # is_sha256 succeeds only for exactly one digest of 64 lowercase hex digits.

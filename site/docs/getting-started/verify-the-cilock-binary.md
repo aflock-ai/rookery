@@ -23,13 +23,21 @@ BASE="https://cilock.dev/dl/${VERSION}"
 
 curl -fsSLO "${BASE}/${ARCHIVE}"
 curl -fsSLO "${BASE}/${ARCHIVE}.sha256"
-# The sidecar also lists the release's attestation files, so check only the
-# archive's line. Each step below runs only if the one before it passed: a
-# missing line or a mismatch stops the recipe before anything is extracted
-# or run. Without shasum, use sha256sum --strict -c in its place.
-grep " ${ARCHIVE}\$" "${ARCHIVE}.sha256" > "${ARCHIVE}.line" &&
-  shasum -a 256 -c "${ARCHIVE}.line" &&
-  tar xzf "${ARCHIVE}" cilock && ./cilock version
+
+# Integrity: the bytes match the published checksum. The sidecar also lists
+# the release's attestation files, so take only the archive's line. Any one of
+# sha256sum (coreutils), shasum (perl) or openssl computes the digest.
+want="$(grep " ${ARCHIVE}\$" "${ARCHIVE}.sha256" | cut -d' ' -f1)"
+if command -v sha256sum >/dev/null; then got="$(sha256sum < "${ARCHIVE}" | cut -d' ' -f1)"
+elif command -v shasum >/dev/null; then got="$(shasum -a 256 < "${ARCHIVE}" | cut -d' ' -f1)"
+elif command -v openssl >/dev/null; then got="$(openssl dgst -sha256 < "${ARCHIVE}" | awk '{print $NF}')"
+else got=""; echo "no sha256sum, shasum or openssl: install coreutils or openssl, then rerun" >&2
+fi
+# A missing line, a mismatch or no digest tool stops the recipe here, before
+# anything is extracted or run.
+if [ "${#want}" -eq 64 ] && [ "${got}" = "${want}" ]; then echo "${ARCHIVE}: OK"
+else echo "${ARCHIVE}: FAILED sha256 check; do not run it" >&2; false
+fi && tar xzf "${ARCHIVE}" cilock && ./cilock version
 ```
 
 The install script (`curl -fsSL https://cilock.dev/install.sh | bash`) performs the same check automatically, against the SHA-256 recorded for the archive in the release manifest, [`/dl/manifest.json`](https://cilock.dev/dl/manifest.json). Nothing signs the manifest. It arrives over the same TLS connection as the archive, so the installer's check is integrity, like the sidecar's. (The 4.4.0 installer's log line calls the manifest signed. It is not.)

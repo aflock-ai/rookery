@@ -26,6 +26,9 @@
 #      when this version records none or a malformed one;
 #  10. on a Windows shell (uname -s MINGW64_NT/MSYS_NT/CYGWIN_NT), refuse but
 #      name the windows .zip, cilock.exe and the installation page's recipe;
+#  11. install, and refuse a tampered archive, with only sha256sum, only
+#      shasum or only openssl on PATH, and with none of them refuse and name
+#      what to install;
 # and, in every case, pass or fail, remove its staging directory.
 #
 # The docs also print copy-paste recipes for installing by hand, and they
@@ -33,12 +36,14 @@
 # shell, where a failed line does not stop the next one. So these checks run
 # each recipe the way a paste runs it:
 #   7. the POSIX recipes (installation.md "Manual download",
-#      verify-the-cilock-binary.md Path 1), under bash without errexit;
+#      verify-the-cilock-binary.md Path 1), under bash without errexit, once
+#      per digest tool as in case 11, and once with none;
 #   8. the Windows PowerShell recipe in installation.md: its shape on every
 #      run, and the recipe itself when INSTALL_TEST_PWSH names a pwsh.
 #
-# No cilock binary, no network, no secrets: curl, tar, sha256sum/shasum, dash
-# and shellcheck (plus pwsh and python3 for case 8p, which is opt-in).
+# No cilock binary, no network, no secrets: curl, tar, sha256sum or shasum
+# (a digest tool the host lacks gets a stand-in), dash and shellcheck (plus
+# pwsh and python3 for case 8p, which is opt-in).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -75,6 +80,47 @@ mkdir -p "$work/shim"
 # shellcheck disable=SC2016 # $INSTALL_TEST_STAGE expands when the shim runs, not here
 printf '#!/bin/sh\nexec "%s" -d "$INSTALL_TEST_STAGE/tmp.XXXXXX"\n' "$real_mktemp" > "$work/shim/mktemp"
 chmod +x "$work/shim/mktemp"
+
+# Restricted PATHs: the tools the installer and the recipes need, plus at most
+# ONE digest tool, so a run cannot pass by finding a different one. A runner
+# image without perl has no shasum (merge-queue run 39355703354 failed on
+# exactly that), and Alpine or a slim image can lack any of the three.
+mkdir -p "$work/base"
+for tool in awk cat chmod curl cut grep gzip head install ls mkdir rm sed tar touch tr uname; do
+  if ! p="$(command -v "$tool")"; then echo "the restricted PATH needs $tool, which is not on PATH"; exit 2; fi
+  ln -s "$p" "$work/base/$tool"
+done
+# hex prints the bare SHA-256 of stdin with whatever the host has; it backs a
+# digest tool the host lacks, so every variant runs on every host.
+if p="$(command -v sha256sum)"; then hexcmd="'$p'"
+elif p="$(command -v shasum)"; then hexcmd="'$p' -a 256"
+else echo "this host has neither sha256sum nor shasum"; exit 2; fi
+printf '#!/bin/sh\n%s | %s -d" " -f1\n' "$hexcmd" "'$(command -v cut)'" > "$work/hex"
+chmod +x "$work/hex"
+# digest_path TOOL: print a PATH holding the base tools and only TOOL
+# (sha256sum, shasum or openssl), or no digest tool at all for "none". A tool
+# the host lacks is emulated in that tool's own output format.
+digest_path() {
+  local dir="$work/digest-$1" real
+  if [ ! -d "$dir" ]; then
+    mkdir -p "$dir"
+    if [ "$1" = none ]; then :
+    elif real="$(command -v "$1")"; then
+      printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" > "$dir/$1"
+    else
+      echo "NOTE: this host has no $1; its PATH carries a stand-in that prints $1's output format" >&2
+      # shellcheck disable=SC2016 # each $ expands when the stand-in runs, not here
+      case "$1" in
+        sha256sum) printf '#!/bin/sh\nprintf "%%s  -\\n" "$(%s)"\n' "$work/hex" ;;
+        shasum) printf '#!/bin/sh\n[ "$1 $2" = "-a 256" ] || exit 2\nprintf "%%s  -\\n" "$(%s)"\n' "$work/hex" ;;
+        openssl) printf '#!/bin/sh\n[ "$1 $2" = "dgst -sha256" ] || exit 2\nprintf "SHA2-256(stdin)= %%s\\n" "$(%s)"\n' "$work/hex" ;;
+      esac > "$dir/$1"
+    fi
+    [ "$1" = none ] || chmod +x "$dir/$1"
+  fi
+  printf '%s\n' "$dir:$work/base"
+}
+digest_tools="sha256sum shasum openssl"
 
 build_dist() {
   # $1 = dist dir, $2 = with-manifest-sha | envelopes-block-first | no-manifest-sha
@@ -130,10 +176,10 @@ JSON
   esac
 }
 
-run_install() { # $1 = dist dir, $2 = bin dir; stderr -> $work/err; returns the installer's status
+run_install() { # $1 = dist dir, $2 = bin dir, $3 = PATH (default ours); stderr -> $work/err; returns the installer's status
   rm -rf "$work/stage"; mkdir -p "$work/stage"
-  cat -- "$INSTALL_SH" | PATH="$work/shim:$PATH" INSTALL_TEST_STAGE="$work/stage" \
-    CILOCK_DIST_BASE="file://$1" CILOCK_BIN_DIR="$2" "$sh" >/dev/null 2>"$work/err"
+  cat -- "$INSTALL_SH" | PATH="$work/shim:${3:-$PATH}" INSTALL_TEST_STAGE="$work/stage" \
+    CILOCK_DIST_BASE="file://$1" CILOCK_BIN_DIR="$2" "$sh_path" >/dev/null 2>"$work/err"
 }
 
 staging_left() { [ -n "$(ls -A "$work/stage")" ]; }
@@ -161,6 +207,7 @@ for sh in "${shells[@]}"; do
     fail "$sh" "shell '$sh' is not on PATH (set INSTALL_TEST_SHELLS to choose the shells explicitly)"
     continue
   fi
+  sh_path="$(command -v "$sh")"   # a restricted PATH below need not hold the shell
 
   # --- 1. manifest-sha path, no checksums-sha256.txt --------------------------
   dist="$d/dist1"; bin="$d/bin1"; mkdir -p "$bin"
@@ -285,6 +332,39 @@ for sh in "${shells[@]}"; do
       pass "10/$kernel/$sh" "refused, and pointed at the Windows zip and its PowerShell recipe"
     fi
   done
+
+  # --- 11. any one digest tool verifies; none at all refuses ---------------------
+  for tool in $digest_tools; do
+    dist="$d/dist11-$tool"; bin="$d/bin11-$tool"; mkdir -p "$bin"
+    build_dist "$dist" with-manifest-sha
+    if ! run_install "$dist" "$bin" "$(digest_path "$tool")"; then
+      fail "11/$tool/$sh" "install errored with only $tool to hash with"
+    elif [ ! -x "$bin/cilock" ]; then
+      fail "11/$tool/$sh" "cilock not installed with only $tool to hash with"
+    else
+      pass "11/$tool/$sh" "installed with only $tool to hash with"
+    fi
+    echo "corrupt" >> "$dist/dl/$VERSION/$ARCHIVE"
+    rm -f "$bin/cilock"
+    if run_install "$dist" "$bin" "$(digest_path "$tool")" || [ -e "$bin/cilock" ]; then
+      fail "11/$tool/tamper/$sh" "installed a tampered archive with only $tool to hash with"
+    elif ! refused_at_verify || ! grep -qF 'expected sha256' "$work/err"; then
+      fail "11/$tool/tamper/$sh" "refused, but not on a digest mismatch, so this proved nothing"
+    else
+      pass "11/$tool/tamper/$sh" "refused a tampered archive with only $tool to hash with"
+    fi
+  done
+  dist="$d/dist11-none"; bin="$d/bin11-none"; mkdir -p "$bin"
+  build_dist "$dist" with-manifest-sha
+  if run_install "$dist" "$bin" "$(digest_path none)" || [ -e "$bin/cilock" ]; then
+    fail "11/none/$sh" "installed with no digest tool, so nothing checked the download"
+  elif ! refused_at_verify || ! grep -qF 'sha256sum, shasum or openssl' "$work/err"; then
+    fail "11/none/$sh" "refused without naming sha256sum, shasum or openssl as what to install"
+  elif staging_left; then
+    fail "11/none/$sh" "left its staging directory behind after a refusal"
+  else
+    pass "11/none/$sh" "refused with no digest tool, and named the ones to install"
+  fi
 done
 
 # --- 7/8 shared: the documented recipes -----------------------------------------
@@ -342,8 +422,8 @@ pack_tgz() { tar -C "$work/r/pack" -czf "$1" cilock; }
 pack_zip() { (cd "$work/r/pack" && python3 -m zipfile -c "$1" cilock.exe); }
 
 # --- 7. POSIX recipes: a failed check stops before anything runs -----------------
-posix_recipe() { # $1 = label, $2 = doc
-  local label="$1" doc="$2" recipe="$work/recipe.sh" version archive mode rc
+posix_recipe() { # $1 = label, $2 = doc, $3 = digest tool (see digest_path)
+  local label="$1/$3" doc="$2" tool="$3" recipe="$work/recipe.sh" version archive mode modes rc
   # shellcheck disable=SC2016 # the recipe's own text, matched literally
   if ! fence "$doc" bash 'curl -fsSLO "${BASE}/${ARCHIVE}"' > "$recipe"; then
     fail "$label" "$(basename "$doc") has no single bash fence that downloads \${ARCHIVE}"
@@ -351,16 +431,17 @@ posix_recipe() { # $1 = label, $2 = doc
   fi
   read -r version archive < <(bash -c "$(grep -E '^[A-Z]+=' "$recipe")"'
     printf "%s %s\n" "$VERSION" "$ARCHIVE"')
-  for mode in good tamper no-line; do
+  modes="good tamper no-line"; [ "$tool" = none ] && modes=no-tool
+  for mode in $modes; do
     rm -rf "$work/r" "$mark"; mkdir -p "$work/r/cwd" "$mark"
-    stage_release "$work/r/dist" "$version" "$archive" "$mode" pack_tgz cilock
+    stage_release "$work/r/dist" "$version" "$archive" "${mode/no-tool/good}" pack_tgz cilock
     fake_bin "$work/r/cwd/cilock" stale   # a cilock left in the directory
     sed "s#https://cilock.dev#file://$work/r/dist#" "$recipe" > "$work/r/recipe.sh"
     if ! grep -qF "file://$work/r/dist/dl/" "$work/r/recipe.sh"; then
       fail "$label/$mode" "recipe no longer downloads from https://cilock.dev, so this harness cannot serve it"
       continue
     fi
-    if (cd "$work/r/cwd" && bash "$work/r/recipe.sh" > "$work/r/out" 2> "$work/err"); then rc=0; else rc=$?; fi
+    if (cd "$work/r/cwd" && PATH="$(digest_path "$tool")" "$bash_path" "$work/r/recipe.sh" > "$work/r/out" 2> "$work/err"); then rc=0; else rc=$?; fi
     { cat "$work/r/out"; echo; } >> "$work/err"
     if [ "$mode" = good ]; then
       if [ "$rc" -ne 0 ] || ! ran_only good || ! grep -qx 'cilock good' "$work/r/out"; then
@@ -374,13 +455,18 @@ posix_recipe() { # $1 = label, $2 = doc
       fail "$label/$mode" "the recipe ran a cilock the checksum did not cover (rc=$rc, ran: $(ls "$mark"))"
     elif [ "$mode" = tamper ] && ! grep -qF 'FAILED' "$work/err"; then
       fail "$label/$mode" "stopped, but not at the checksum (no FAILED line), so this proved nothing"
+    elif [ "$mode" = no-tool ] && ! grep -qF 'sha256sum, shasum or openssl' "$work/err"; then
+      fail "$label/$mode" "stopped without naming sha256sum, shasum or openssl as what to install"
     else
       pass "$label/$mode" "stopped before extracting or running anything (rc=$rc)"
     fi
   done
 }
-posix_recipe 7/installation "$DOCS/installation.md"
-posix_recipe 7/verify-path-1 "$DOCS/verify-the-cilock-binary.md"
+bash_path="$(command -v bash)"   # the restricted PATH holds no bash
+for tool in $digest_tools none; do
+  posix_recipe 7/installation "$DOCS/installation.md" "$tool"
+  posix_recipe 7/verify-path-1 "$DOCS/verify-the-cilock-binary.md" "$tool"
+done
 
 # --- 8. the Windows recipe ------------------------------------------------------
 # Pasted into a console, each top-level PowerShell line runs even after the line
