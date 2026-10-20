@@ -89,20 +89,35 @@ func etxtbsyProtectionForRelease(release string) imageProtection {
 // parseKernelRelease pulls major and minor out of a uname release such as
 // "6.8.0-45-generic". Anything that does not start with <int>.<int> is not a
 // release this code understands, and says so rather than guessing.
+//
+// Each of major and minor must be a run of ASCII digits. strconv.Atoi alone
+// also takes a sign, which no uname release carries: "-6.11.0" parsed as
+// major -6 and was reported guaranteed (found by the generated cases in
+// formal/tracer-parity, TracerParity/ExecImage.lean).
 func parseKernelRelease(release string) (major, minor int, ok bool) {
 	parts := strings.SplitN(release, ".", 3)
 	if len(parts) < 3 {
 		return 0, 0, false
 	}
-	major, err := strconv.Atoi(parts[0])
-	if err != nil {
+	major, ok = decimalField(parts[0])
+	if !ok {
 		return 0, 0, false
 	}
-	minor, err = strconv.Atoi(parts[1])
-	if err != nil {
+	minor, ok = decimalField(parts[1])
+	if !ok {
 		return 0, 0, false
 	}
 	return major, minor, true
+}
+
+// decimalField parses a non-empty run of ASCII digits. Anything else,
+// including a sign or a value that overflows int, is not a number here.
+func decimalField(s string) (int, bool) {
+	if s == "" || strings.Trim(s, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
 }
 
 var (
@@ -360,6 +375,12 @@ func imageOnKernelOwnedFilesystem(path string) (owned, known bool) {
 // Production never reassigns it.
 var imageFilesystemProbe = imageOnKernelOwnedFilesystem
 
+// kernelETXTBSYProtection is runningKernelETXTBSYProtection, indirected for the
+// same reason: a test runner is not a 6.11 kernel, so without it the
+// generated cases (formal/tracer-parity, TracerParity/ExecImage.lean) could
+// not reach the downgrade through stillMapping. Production never reassigns it.
+var kernelETXTBSYProtection = runningKernelETXTBSYProtection
+
 // stillMapping is the stillProtected predicate for a traced pid: /proc/<pid>/exe
 // still resolves AND the image behind it is a named file, so a live process
 // still maps an image whose write protection the kernel enforces.
@@ -412,7 +433,7 @@ func stillMapping(exePath string) func() imageProtection {
 		if !fsKnown || !owned {
 			return protectionNotGuaranteed
 		}
-		return runningKernelETXTBSYProtection()
+		return kernelETXTBSYProtection()
 	}
 }
 
