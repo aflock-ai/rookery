@@ -2,18 +2,27 @@
 #
 # Cilock install script.
 #
-# cilock release artifacts are built + signed against the TestifySec Platform's
-# keyless Fulcio + TSA (NOT public Sigstore) using the release workflow's GitHub
-# Actions OIDC identity. The release pipeline's publisher then runs `cilock verify`
-# against release-policy.json and uploads ONLY artifacts that pass to
-# cilock.dev — so everything this script fetches has already been cryptographically
-# verified in a trusted CI context. Trust here is: TLS to cilock.dev (origin
-# authenticity) + that verify-then-upload gate, with SHA256 integrity on the
-# download.
+# Before it installs anything, this script checks:
+#   1. the archive's SHA-256 against cilock.dev/dl/manifest.json. That only
+#      catches a broken download: nothing signs the manifest, and it comes from
+#      the same server as the archive.
+#   2. the Sigstore signature the release workflow made over the cilock binary
+#      (cilock-<ver>-<os>-<arch>.cosign.bundle), with openssl, against the
+#      trust root pinned below and never fetched: Rekor's signed entry
+#      timestamp, the Fulcio certificate, the signer (release-fanout.yml in
+#      testifysec/judge at this version's tag) and the signature itself.
+#   3. on macOS, when the binary is Developer ID signed (or its release says it
+#      is), `codesign --verify --strict` for TestifySec's team, BV6FQB74F8.
+# Linux needs (2). macOS needs (2) or (3) and checks each one present. Any
+# failure refuses. This script itself comes from cilock.dev, so (2) holds only
+# if the script you run is this one: read it before you pipe it to sh. The
+# reasoning, and what it does not cover, is in the judge repo at
+# docs/design/planned/installer-signature-verification.md.
 #
-# NOTE: independent CLIENT-SIDE cryptographic verification (cosign against the
-# platform Fulcio root, before executing anything) is a deliberate fast-follow.
-# Until it lands, verify provenance after install with a cilock you already
+# The release pipeline also signs build and source attestations against the
+# TestifySec Platform's Fulcio and publishes only artifacts that pass
+# `cilock verify` against release-policy.json. To check that policy yourself,
+# verify after install with a cilock you already
 # trust (a prior install or a second channel) — a release-built cilock embeds
 # the platform Fulcio CA root, TSA root, and policy-signer identity, so it
 # needs no trust flags. The verifier must be a DIFFERENT binary from the one
@@ -63,6 +72,54 @@ set -eu
 
 DIST_BASE="${CILOCK_DIST_BASE:-https://cilock.dev}"
 
+# Sigstore's public-good instance, as its TUF root lists it
+# (github.com/sigstore/root-signing, targets/trusted_root.json): the Fulcio
+# root and intermediate, and the rekor.sigstore.dev key with its log ID (the
+# SHA-256 of that key). Pinned, not fetched: a server that serves a forged
+# binary must not also get to serve the key that "verifies" it. If Sigstore
+# rotates one of these, this script refuses until it is updated.
+# BEGIN pinned trust root
+FULCIO_ROOT='-----BEGIN CERTIFICATE-----
+MIIB9zCCAXygAwIBAgIUALZNAPFdxHPwjeDloDwyYChAO/4wCgYIKoZIzj0EAwMw
+KjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0y
+MTEwMDcxMzU2NTlaFw0zMTEwMDUxMzU2NThaMCoxFTATBgNVBAoTDHNpZ3N0b3Jl
+LmRldjERMA8GA1UEAxMIc2lnc3RvcmUwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAT7
+XeFT4rb3PQGwS4IajtLk3/OlnpgangaBclYpsYBr5i+4ynB07ceb3LP0OIOZdxex
+X69c5iVuyJRQ+Hz05yi+UF3uBWAlHpiS5sh0+H2GHE7SXrk1EC5m1Tr19L9gg92j
+YzBhMA4GA1UdDwEB/wQEAwIBBjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQWBBRY
+wB5fkUWlZql6zJChkyLQKsXF+jAfBgNVHSMEGDAWgBRYwB5fkUWlZql6zJChkyLQ
+KsXF+jAKBggqhkjOPQQDAwNpADBmAjEAj1nHeXZp+13NWBNa+EDsDP8G1WWg1tCM
+WP/WHPqpaVo0jhsweNFZgSs0eE7wYI4qAjEA2WB9ot98sIkoF3vZYdd3/VtWB5b9
+TNMea7Ix/stJ5TfcLLeABLE4BNJOsQ4vnBHJ
+-----END CERTIFICATE-----'
+FULCIO_INTERMEDIATE='-----BEGIN CERTIFICATE-----
+MIICGjCCAaGgAwIBAgIUALnViVfnU0brJasmRkHrn/UnfaQwCgYIKoZIzj0EAwMw
+KjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTAeFw0y
+MjA0MTMyMDA2MTVaFw0zMTEwMDUxMzU2NThaMDcxFTATBgNVBAoTDHNpZ3N0b3Jl
+LmRldjEeMBwGA1UEAxMVc2lnc3RvcmUtaW50ZXJtZWRpYXRlMHYwEAYHKoZIzj0C
+AQYFK4EEACIDYgAE8RVS/ysH+NOvuDZyPIZtilgUF9NlarYpAd9HP1vBBH1U5CV7
+7LSS7s0ZiH4nE7Hv7ptS6LvvR/STk798LVgMzLlJ4HeIfF3tHSaexLcYpSASr1kS
+0N/RgBJz/9jWCiXno3sweTAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYB
+BQUHAwMwEgYDVR0TAQH/BAgwBgEB/wIBADAdBgNVHQ4EFgQU39Ppz1YkEZb5qNjp
+KFWixi4YZD8wHwYDVR0jBBgwFoAUWMAeX5FFpWapesyQoZMi0CrFxfowCgYIKoZI
+zj0EAwMDZwAwZAIwPCsQK4DYiZYDPIaDi5HFKnfxXx6ASSVmERfsynYBiX2X6SJR
+nZU84/9DZdnFvvxmAjBOt6QpBlc4J/0DxvkTCqpclvziL6BCCPnjdlIB3Pu3BxsP
+mygUY7Ii2zbdCdliiow=
+-----END CERTIFICATE-----'
+REKOR_KEY='-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2G2Y+2tabdTV5BcGiBIx0a9fAFwr
+kBbmLSGtks4L3qX6yYY0zufBnhC8Ur/iy55GhWP/9A/bY2LhC30M9+RYtw==
+-----END PUBLIC KEY-----'
+REKOR_LOG_ID=c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d
+# END pinned trust root
+
+# Who must have signed: the release workflow, run for the tag being installed.
+RELEASE_SIGNER='https://github.com/testifysec/judge/.github/workflows/release-fanout.yml@refs/tags/'
+RELEASE_ISSUER='https://token.actions.githubusercontent.com'
+# A Developer ID Application certificate, anchored at Apple, for TestifySec's team.
+APPLE_TEAM_ID='BV6FQB74F8'
+APPLE_REQUIREMENT="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"${APPLE_TEAM_ID}\""
+
 CILOCK_VERSION="${CILOCK_VERSION:-}"
 CILOCK_BIN_DIR="${CILOCK_BIN_DIR:-}"
 
@@ -75,10 +132,10 @@ require() {
 
 # sha256_file prints the SHA-256 of file $1 as bare hex with whichever tool the
 # host has: sha256sum (coreutils, busybox, macOS 14+), else shasum -a 256
-# (perl, so absent from Alpine and slim images), else openssl. The file goes in
-# on stdin so the output is "<hex>  -" (openssl: "SHA2-256(stdin)= <hex>")
-# whatever its path looks like. With none of the three it refuses: an
-# unverified download is never installed. The caller compares the digest
+# (perl, so absent from Alpine and slim images), else openssl, which main()
+# has already required for the signature. The file goes in on stdin so the
+# output is "<hex>  -" (openssl: "SHA2-256(stdin)= <hex>") whatever its path
+# looks like. The caller compares the digest
 # itself, never via `sha256sum -c`: macOS's BSD sha256sum -c exits 0 on empty
 # input and on an "improperly formatted" line, so an absent or truncated
 # expected digest would verify nothing and still pass.
@@ -89,11 +146,9 @@ sha256_file() {
   elif command -v shasum >/dev/null 2>&1; then
     sum="$(shasum -a 256 <"$1")" || return 1
     sum="${sum%% *}"
-  elif command -v openssl >/dev/null 2>&1; then
+  else
     sum="$(openssl dgst -sha256 <"$1")" || return 1
     sum="${sum##* }"
-  else
-    die "need sha256sum, shasum or openssl to verify the download (install coreutils or openssl)"
   fi
   printf '%s\n' "$sum"
 }
@@ -153,6 +208,146 @@ manifest_commit() {
 # per listing, so a missing or duplicated listing fails is_sha256.
 checksums_sha() {
   CHECKSUMS_NAME="$1" awk '$2 == ENVIRON["CHECKSUMS_NAME"] || $2 == ("*" ENVIRON["CHECKSUMS_NAME"]) { print $1 }'
+}
+
+# bundle_field KEY prints every "KEY":"value" (or "KEY":number) value in the
+# whitespace-free bundle JSON on stdin, one per line. Callers accept exactly
+# one: a bundle with a second log entry is not one this script reads.
+bundle_field() {
+  { grep -oE "\"$1\":\"?[A-Za-z0-9+/=]+\"?" | sed -E "s/^\"$1\":\"?//; s/\"\$//"; } || true
+}
+
+# one_value succeeds only for a single non-empty line.
+one_value() {
+  case "$1" in
+    ''|*'
+'*) return 1;;
+  esac
+}
+
+# cert_field HEADING prints the line after HEADING in the `openssl x509 -text`
+# output on stdin, trimmed: the SAN, the issuer extension, the EKU.
+cert_field() {
+  awk -v k="$1" 'f { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); print; exit } index($0, k) { f = 1 }'
+}
+
+# leaf_signed_by LEAF ISSUER DIR succeeds only if ISSUER's key made LEAF's
+# ECDSA-SHA384 signature. Checked by hand, not left to `openssl verify`: macOS's
+# /usr/bin/openssl (LibreSSL) also trusts the Mac's keychain, so `verify`
+# accepts a leaf from any CA the Mac trusts, whatever -CAfile says.
+leaf_signed_by() {
+  leaf="$1"; d="$3"
+  openssl x509 -in "$leaf" -outform der -out "$d/leaf.der" || return 1
+  openssl x509 -in "$2" -noout -pubkey >"$d/issuer.pub" || return 1
+  # A certificate is SEQUENCE { tbsCertificate, signatureAlgorithm, BIT STRING }.
+  # asn1parse prints "offset:d=1 hl=<header> l=<length>" for each of the three.
+  layout="$(openssl asn1parse -inform der -in "$d/leaf.der" \
+    | awk -F'[:= ]+' '$3 == "d" && $4 == 1 { printf "%s %s %s ", $2, $6, $8 }')"
+  case "$layout" in *[!0-9\ ]*) return 1;; esac
+  # shellcheck disable=SC2086 # nine numbers, split on purpose
+  set -- $layout
+  [ "$#" -eq 9 ] || return 1
+  # The signatureAlgorithm's OID sits right after its SEQUENCE header.
+  openssl asn1parse -inform der -in "$d/leaf.der" \
+    | awk -F'[:= ]+' -v at="$(($4 + $5))" '$2 == at && /:ecdsa-with-SHA384/ { ok = 1 } END { exit !ok }' || return 1
+  dd if="$d/leaf.der" of="$d/tbs.der" bs=1 skip="$1" count="$(($2 + $3))" 2>/dev/null
+  # The BIT STRING's first content byte counts unused bits; the rest is the signature.
+  dd if="$d/leaf.der" of="$d/leaf-cert.sig" bs=1 skip="$(($7 + $8 + 1))" count="$(($9 - 1))" 2>/dev/null
+  openssl dgst -sha384 -verify "$d/issuer.pub" -signature "$d/leaf-cert.sig" "$d/tbs.der" >/dev/null 2>&1
+}
+
+# verify_bundle BINARY BUNDLE VERSION DIR checks the Sigstore bundle the
+# release workflow made for BINARY, offline, against the pinned trust root,
+# and dies on the first check that fails. Each value it relies on is either
+# pinned above or covered by a signature it has already checked.
+verify_bundle() {
+  bin="$1"; d="$4"; want_signer="${RELEASE_SIGNER}$3"
+  printf '%s\n' "$FULCIO_ROOT" >"$d/fulcio-root.pem"
+  printf '%s\n' "$FULCIO_INTERMEDIATE" >"$d/fulcio-intermediate.pem"
+  printf '%s\n' "$REKOR_KEY" >"$d/rekor.pem"
+  flat="$(tr -d ' \t\r\n' <"$2")"
+  body="$(printf '%s' "$flat" | bundle_field canonicalizedBody)"
+  itime="$(printf '%s' "$flat" | bundle_field integratedTime)"
+  set_sig="$(printf '%s' "$flat" | bundle_field signedEntryTimestamp)"
+  rest="${flat#*\"tlogEntries\":\[\{\"logIndex\":\"}"
+  index="${rest%%\"*}"
+  if ! one_value "$body" || ! one_value "$set_sig"; then
+    die "signature check failed: the bundle does not hold exactly one Rekor v1 entry with a signed entry timestamp"
+  fi
+  case "${index}:${itime}" in
+    *[!0-9:]*|:*|*:) die "signature check failed: the bundle's log index or log time is not a number";;
+  esac
+
+  # 1. Rekor signed this entry body, at this time and index, in this log.
+  printf '{"body":"%s","integratedTime":%s,"logID":"%s","logIndex":%s}' \
+    "$body" "$itime" "$REKOR_LOG_ID" "$index" >"$d/set.json"
+  printf '%s' "$set_sig" | openssl base64 -d -A >"$d/set.sig"
+  openssl dgst -sha256 -verify "$d/rekor.pem" -signature "$d/set.sig" "$d/set.json" >/dev/null 2>&1 \
+    || die "signature check failed: the signed entry timestamp does not verify with the pinned rekor.sigstore.dev key"
+  log "  signature: Rekor entry ${index} has a valid signed entry timestamp from the pinned rekor.sigstore.dev key"
+
+  # 2. Everything else comes from that body: digest, signature, certificate.
+  entry="$(printf '%s' "$body" | openssl base64 -d -A)"
+  case "$entry" in
+    '{"apiVersion":"0.0.1","kind":"hashedrekord",'*) ;;
+    *) die "signature check failed: the Rekor entry is not a hashedrekord v0.0.1 entry";;
+  esac
+  signed_sha="$(printf '%s' "$entry" | sed -n 's/.*"hash":{"algorithm":"sha256","value":"\([0-9a-f]*\)"}.*/\1/p')"
+  printf '%s' "$entry" | sed -n 's/.*"signature":{"content":"\([A-Za-z0-9+/=]*\)".*/\1/p' \
+    | openssl base64 -d -A >"$d/binary.sig"
+  printf '%s' "$entry" | sed -n 's/.*"publicKey":{"content":"\([A-Za-z0-9+/=]*\)".*/\1/p' \
+    | openssl base64 -d -A >"$d/leaf.pem"
+
+  # 3. The certificate: issued by the pinned intermediate, which the pinned
+  # root issued, and valid at the time Rekor logged the entry. The keychain
+  # fallback is switched off and the default store emptied as well.
+  leaf_signed_by "$d/leaf.pem" "$d/fulcio-intermediate.pem" "$d" \
+    || die "signature check failed: the signing certificate is not issued by the pinned Sigstore Fulcio intermediate"
+  chain="$(OPENSSL_X509_TEA_DISABLE=1 SSL_CERT_FILE=/dev/null SSL_CERT_DIR=/dev/null openssl verify -attime "$itime" \
+    -CAfile "$d/fulcio-root.pem" -untrusted "$d/fulcio-intermediate.pem" "$d/leaf.pem" 2>&1)" || chain=refused
+  [ "$chain" = "$d/leaf.pem: OK" ] \
+    || die "signature check failed: the signing certificate was not valid when Rekor logged it (Unix time ${itime})"
+  log "  signature: certificate issued by the pinned Sigstore Fulcio intermediate, valid at the logged time (Unix time ${itime})"
+
+  # 4. The signer: the release workflow, at this version's tag, on GitHub Actions.
+  text="$(openssl x509 -noout -text -in "$d/leaf.pem")"
+  san="$(printf '%s\n' "$text" | cert_field 'X509v3 Subject Alternative Name:')"
+  issuer="$(printf '%s\n' "$text" | cert_field '1.3.6.1.4.1.57264.1.1:')"
+  eku="$(printf '%s\n' "$text" | cert_field 'X509v3 Extended Key Usage:')"
+  [ "$san" = "URI:${want_signer}" ] \
+    || die "signature check failed: the signer is not ${want_signer} (the certificate names ${san})"
+  [ "$issuer" = "$RELEASE_ISSUER" ] \
+    || die "signature check failed: the signer's OIDC issuer is not ${RELEASE_ISSUER} (the certificate names ${issuer})"
+  [ "$eku" = "Code Signing" ] || die "signature check failed: the certificate is not for code signing"
+  log "  signature: signer is ${want_signer} (issuer ${RELEASE_ISSUER})"
+
+  # 5. The binary: its digest is the signed one, and the signature verifies.
+  got_sha="$(sha256_file "$bin")" || die "signature check failed: could not hash cilock"
+  [ "$got_sha" = "$signed_sha" ] \
+    || die "signature check failed: cilock's SHA-256 ${got_sha} is not the signed one (${signed_sha})"
+  openssl x509 -noout -pubkey -in "$d/leaf.pem" >"$d/leaf.pub"
+  openssl dgst -sha256 -verify "$d/leaf.pub" -signature "$d/binary.sig" "$bin" >/dev/null 2>&1 \
+    || die "signature check failed: the ECDSA signature over cilock does not verify"
+  log "  signature: cilock's SHA-256 ${got_sha} is the signed one, and its ECDSA signature verifies"
+}
+
+# apple_signed BINARY CLAIMED succeeds when BINARY carries TestifySec's
+# Developer ID signature and `codesign --verify --strict` passes it. CLAIMED
+# is 1 when the release lists a sign attestation for this binary, which
+# means it must be signed. A binary that is neither signed nor claimed to be
+# returns 1; one that claims a signature and fails the check dies.
+apple_signed() {
+  shown="$(codesign -dv "$1" 2>&1)" || shown=""
+  case "$shown" in
+    *"Authority=Developer ID Application:"*) ;;
+    *)
+      [ "$2" -eq 0 ] || die "macOS: the release says it is Developer ID signed (it publishes a sign attestation), but this binary is not"
+      log "  macOS: not Developer ID signed; skipping codesign"
+      return 1;;
+  esac
+  codesign --verify --strict -R="=${APPLE_REQUIREMENT}" "$1" >/dev/null 2>&1 \
+    || die "macOS: codesign --verify --strict refused cilock: it must carry a Developer ID Application signature for team ${APPLE_TEAM_ID}"
+  log "  codesign: Developer ID signature verifies, team ${APPLE_TEAM_ID} (codesign --verify --strict)"
 }
 
 detect_platform() {
@@ -225,6 +420,7 @@ prepare_bin_dir() {
 main() {
   require curl "https://curl.se"
   require tar "your package manager"
+  require openssl "your package manager; it checks the release signature"
 
   # A plain assignment carries the command substitution's status, so a `die`
   # inside detect_platform stops the script here under `set -e`.
@@ -238,6 +434,14 @@ main() {
     || die "could not fetch ${DIST_BASE}/dl/manifest.json"
 
   version="$(resolve_version "$manifest")"
+  # The version names files and the signer's tag, so it is a tag, nothing else.
+  case "$version" in
+    v[0-9]*) ;;
+    *) die "version '${version}' is not a release tag like v4.6.2";;
+  esac
+  case "$version" in
+    *[!A-Za-z0-9.-]*) die "version '${version}' is not a release tag like v4.6.2";;
+  esac
   version_clean="${version#v}"
   bin_dir="$(resolve_bin_dir)"
   prepare_bin_dir "$bin_dir"
@@ -282,8 +486,32 @@ main() {
   [ "$got_sha" = "$want_sha" ] \
     || die "checksum verification failed (${archive}: expected sha256 ${want_sha}, got ${got_sha})"
 
-  log "  extracting"
-  tar -xzf "${tmpdir}/${archive}" -C "${tmpdir}"
+  # Only the one member: nothing in the archive is trusted yet.
+  log "  extracting cilock"
+  tar -xzf "${tmpdir}/${archive}" -C "${tmpdir}" cilock
+
+  # The signature over the extracted binary. The manifest and the archive came
+  # from one server; the bundle's trust root did not.
+  bundle="cilock-${version_clean}-${os}-${arch}.cosign.bundle"
+  signed=0
+  log "  checking the Sigstore signature in ${bundle}"
+  if curl -fsSL "${base}/${bundle}" -o "${tmpdir}/${bundle}"; then
+    verify_bundle "${tmpdir}/cilock" "${tmpdir}/${bundle}" "$version" "$tmpdir"
+    signed=1
+  elif [ "$os" = linux ]; then
+    die "no Sigstore bundle at ${base}/${bundle}; refusing to install a binary with no signature"
+  else
+    log "  signature: no Sigstore bundle for ${os}/${arch}; a Developer ID signature has to stand in"
+  fi
+  if [ "$os" = darwin ]; then
+    claimed=0
+    if printf '%s' "$manifest" | grep -qF "\"name\":\"cilock-${version_clean}-${os}-${arch}.sign.att.json\""; then
+      claimed=1
+    fi
+    if apple_signed "${tmpdir}/cilock" "$claimed"; then signed=1; fi
+  fi
+  [ "$signed" -eq 1 ] \
+    || die "cilock ${version} for ${os}/${arch} carries no signature (no Sigstore bundle, no Developer ID); refusing"
 
   log "  installing to ${bin_dir}/cilock"
   if [ "$use_sudo" = 1 ]; then

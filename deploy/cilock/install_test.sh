@@ -27,8 +27,8 @@
 #  10. on a Windows shell (uname -s MINGW64_NT/MSYS_NT/CYGWIN_NT), refuse but
 #      name the windows .zip, cilock.exe and the installation page's recipe;
 #  11. install, and refuse a tampered archive, with only sha256sum, only
-#      shasum or only openssl on PATH, and with none of them refuse and name
-#      what to install;
+#      shasum or only openssl to hash with, and with no openssl refuse and
+#      name it (it checks the signature);
 #  12. for every CILOCK_BIN_DIR state (exists, missing, exists but locked,
 #      missing under a locked parent, missing under a regular file), with sudo
 #      absent from PATH and with a recording sudo present: install without sudo
@@ -37,7 +37,19 @@
 #      only through a sudo that exists, and without one refuse with an error
 #      naming the directory, never "sudo: not found"; the git-remote-pushgate
 #      link escalates exactly as the install does;
+#  13. refuse unless the binary's Sigstore bundle verifies against the trust
+#      root pinned in the script: a binary swapped together with its manifest
+#      digest, a signer other than release-fanout.yml at this version's tag,
+#      another issuer, a look-alike CA, a forged or out-of-validity log time,
+#      a missing bundle, and a "latest" that points at an older unsigned
+#      version all refuse, and the happy path prints each check it made;
+#  14. on darwin, require `codesign --verify --strict` with team BV6FQB74F8
+#      when the binary is Developer ID signed or the manifest says it is, and
+#      refuse a darwin binary that carries no signature at all;
 # and, in every case, pass or fail, remove its staging directory.
+# The installer under test is install.sh with its pinned trust root replaced
+# by a stand-in Sigstore this harness generates; P checks the real pinned root
+# is self-consistent.
 #
 # The docs also print copy-paste recipes for installing by hand, and they
 # must refuse the same archives. A reader pastes a recipe into an interactive
@@ -49,9 +61,9 @@
 #   8. the Windows PowerShell recipe in installation.md: its shape on every
 #      run, and the recipe itself when INSTALL_TEST_PWSH names a pwsh.
 #
-# No cilock binary, no network, no secrets: curl, tar, sha256sum or shasum
-# (a digest tool the host lacks gets a stand-in), dash and shellcheck (plus
-# pwsh and python3 for case 8p, which is opt-in).
+# No cilock binary, no network, no secrets: curl, tar, openssl, sha256sum or
+# shasum (a digest tool the host lacks gets a stand-in), dash and shellcheck
+# (plus pwsh and python3 for case 8p, which is opt-in).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -94,7 +106,7 @@ chmod +x "$work/shim/mktemp"
 # image without perl has no shasum (merge-queue run 39355703354 failed on
 # exactly that), and Alpine or a slim image can lack any of the three.
 mkdir -p "$work/base"
-for tool in awk cat chmod curl cut grep gzip head install ln ls mkdir rm sed tar touch tr uname; do
+for tool in awk cat chmod curl cut dd grep gzip head install ln ls mkdir rm sed tar touch tr uname; do
   if ! p="$(command -v "$tool")"; then echo "the restricted PATH needs $tool, which is not on PATH"; exit 2; fi
   ln -s "$p" "$work/base/$tool"
 done
@@ -150,6 +162,106 @@ printf '%s\n' "\$*" >> "$work/sudo.log"
 EOF
 chmod +x "$work/fakesudo/sudo"
 
+# --- a stand-in Sigstore ---------------------------------------------------------
+# A P-384 root and intermediate (the shape of Fulcio's), a P-256 Rekor key, and
+# a look-alike "evil" CA with the same names. INSTALLER is install.sh with its
+# pinned trust root swapped for these; nothing below touches the real Sigstore.
+# The fixtures are made with the openssl on PATH. INSTALL_TEST_OPENSSL picks
+# the one the installer runs, e.g. /usr/bin/openssl, macOS's LibreSSL 3.3.6,
+# which cannot make these fixtures itself.
+real_openssl="$(command -v openssl)" || { echo "this harness needs openssl: the installer checks the signature with it"; exit 2; }
+mkdir -p "$work/ossl" "$work/pki"; ln -s "${INSTALL_TEST_OPENSSL:-$real_openssl}" "$work/ossl/openssl"
+pki="$work/pki"
+IDENTITY="https://github.com/testifysec/judge/.github/workflows/release-fanout.yml@refs/tags/"
+GH_ISSUER="https://token.actions.githubusercontent.com"
+printf '[req]\ndistinguished_name=dn\nx509_extensions=ca\nprompt=no\n[dn]\nO=sigstore.dev\nCN=sigstore\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n' > "$pki/ca.cnf"
+mkca() { # $1 = good|evil
+  openssl req -x509 -config "$pki/ca.cnf" -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -sha384 -days 30 \
+    -keyout "$pki/$1-root.key" -out "$pki/$1-root.pem"
+  openssl req -new -config "$pki/ca.cnf" -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -subj "/O=sigstore.dev/CN=sigstore-intermediate" \
+    -keyout "$pki/$1-int.key" -out "$pki/$1-int.csr"
+  openssl x509 -req -in "$pki/$1-int.csr" -CA "$pki/$1-root.pem" -CAkey "$pki/$1-root.key" -set_serial 2 -days 30 -sha384 \
+    -extfile "$pki/ca.cnf" -extensions ca -out "$pki/$1-int.pem"
+} 2>/dev/null
+mkca good; mkca evil
+openssl ecparam -name prime256v1 -genkey -noout -out "$pki/rekor.key"
+openssl ec -in "$pki/rekor.key" -pubout -out "$pki/rekor.pem" 2>/dev/null
+LOG_ID="$(openssl ec -in "$pki/rekor.key" -pubout -outform der 2>/dev/null | openssl dgst -sha256 | sed 's/.* //')"
+{
+  printf "FULCIO_ROOT='%s'\n" "$(cat "$pki/good-root.pem")"
+  printf "FULCIO_INTERMEDIATE='%s'\n" "$(cat "$pki/good-int.pem")"
+  printf "REKOR_KEY='%s'\n" "$(cat "$pki/rekor.pem")"
+  printf "REKOR_LOG_ID=%s\n" "$LOG_ID"
+} > "$pki/root.sh"
+INSTALLER="$work/install.sh"
+awk -v repl="$pki/root.sh" '
+  /^# BEGIN pinned trust root/ { print; while ((getline l < repl) > 0) print l; skip = 1; n++; next }
+  /^# END pinned trust root/ { skip = 0 }
+  !skip { print }
+  END { exit n == 1 ? 0 : 1 }' "$INSTALL_SH" > "$INSTALLER" \
+  || { echo "install.sh has no single '# BEGIN pinned trust root' block to swap"; exit 2; }
+
+# sign_bundle BINARY OUT: write a Sigstore v0.3 bundle for BINARY the way
+# cosign sign-blob does (hashedrekord, Rekor v1 signed entry timestamp).
+# SB_SAN, SB_ISSUER, SB_CA (good|evil), SB_TIME (the logged time) and
+# SB_CLAIM_TIME (a time the bundle claims instead) override the defaults.
+sign_bundle() {
+  local bin="$1" out="$2" san="${SB_SAN:-$IDENTITY$VERSION}" iss="${SB_ISSUER:-$GH_ISSUER}" ca="${SB_CA:-good}"
+  local t hexiss sig cert body set
+  hexiss="$(printf '%s' "$iss" | od -An -tx1 | tr -d ' \n' | sed 's/../&:/g; s/:$//')"
+  printf '[v]\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=codeSigning\nsubjectAltName=critical,URI:%s\n1.3.6.1.4.1.57264.1.1=DER:%s\n' \
+    "$san" "$hexiss" > "$pki/leaf.cnf"
+  openssl req -new -config "$pki/ca.cnf" -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=leaf" -keyout "$pki/leaf.key" -out "$pki/leaf.csr" 2>/dev/null
+  openssl x509 -req -in "$pki/leaf.csr" -CA "$pki/$ca-int.pem" -CAkey "$pki/$ca-int.key" -set_serial 7 -days 1 -sha384 \
+    -extfile "$pki/leaf.cnf" -extensions v -out "$pki/leaf.pem" 2>/dev/null
+  t="${SB_TIME:-$(date +%s)}"   # logged after the certificate was issued, as Rekor does
+  sig="$(openssl dgst -sha256 -sign "$pki/leaf.key" "$bin" | openssl base64 -A)"
+  cert="$(openssl base64 -A < "$pki/leaf.pem")"
+  body="$(printf '{"apiVersion":"0.0.1","kind":"hashedrekord","spec":{"data":{"hash":{"algorithm":"sha256","value":"%s"}},"signature":{"content":"%s","publicKey":{"content":"%s"}}}}' \
+    "$(sha_of "$bin")" "$sig" "$cert" | openssl base64 -A)"
+  set="$(printf '{"body":"%s","integratedTime":%s,"logID":"%s","logIndex":%s}' "$body" "$t" "$LOG_ID" 42 \
+    | openssl dgst -sha256 -sign "$pki/rekor.key" | openssl base64 -A)"
+  printf '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json", "verificationMaterial":{"certificate":{"rawBytes":"%s"}, "tlogEntries":[{"logIndex":"42", "logId":{"keyId":"wNI9atQGlz+VWfO6LRygH4QUfY/8W4RFwiT5i5WRgB0="}, "kindVersion":{"kind":"hashedrekord", "version":"0.0.1"}, "integratedTime":"%s", "inclusionPromise":{"signedEntryTimestamp":"%s"}, "inclusionProof":{"logIndex":"7"}, "canonicalizedBody":"%s"}]}, "messageSignature":{"messageDigest":{"algorithm":"SHA2_256", "digest":"AA=="}, "signature":"%s"}}\n' \
+    "$cert" "${SB_CLAIM_TIME:-$t}" "$set" "$body" "$sig" > "$out"
+}
+GOOD_BUNDLE="$pki/good.bundle"
+sign_bundle "$work/cilock" "$GOOD_BUNDLE"
+# The bad bundles case 13 serves, each with the refusal it must produce.
+SB_SAN="${IDENTITY%tags/}heads/main" sign_bundle "$work/cilock" "$pki/b-main-ref.bundle"
+SB_SAN="${IDENTITY}v9.9.8-test" sign_bundle "$work/cilock" "$pki/b-other-tag.bundle"
+SB_SAN="${IDENTITY/testifysec\/judge/evil/judge}$VERSION" sign_bundle "$work/cilock" "$pki/b-other-repo.bundle"
+SB_ISSUER="https://issuer.example" sign_bundle "$work/cilock" "$pki/b-issuer.bundle"
+SB_CA=evil sign_bundle "$work/cilock" "$pki/b-evil-ca.bundle"
+SB_CLAIM_TIME=1700000000 sign_bundle "$work/cilock" "$pki/b-forged-time.bundle"
+SB_TIME=1000000000 sign_bundle "$work/cilock" "$pki/b-before-cert.bundle"
+bad_bundles="main-ref:signer is not|other-tag:signer is not|other-repo:signer is not|issuer:issuer is not|evil-ca:not issued by the pinned|forged-time:signed entry timestamp does not verify|before-cert:not valid when Rekor logged it"
+
+# A darwin host for case 14: uname says Darwin/arm64, and codesign answers as
+# FAKE_CODESIGN says: adhoc (Go's linker signature only), devid (TestifySec's
+# Developer ID; --verify passes only for --strict with the pinned team) or
+# wrongteam (another team's Developer ID).
+mkdir -p "$work/darwin"
+# shellcheck disable=SC2016 # $1 expands when the fake uname runs, not here
+printf '#!/bin/sh\ncase "$1" in -s) echo Darwin;; -m) echo arm64;; *) exit 1;; esac\n' > "$work/darwin/uname"
+cat > "$work/darwin/codesign" <<'SH'
+#!/bin/sh
+case "$1" in
+  -dv)
+    case "$FAKE_CODESIGN" in
+      devid) echo "Authority=Developer ID Application: TestifySec (BV6FQB74F8)" >&2 ;;
+      wrongteam) echo "Authority=Developer ID Application: Someone Else (ZZZZZZZZZZ)" >&2 ;;
+      *) echo "Signature=adhoc" >&2 ;;
+    esac
+    exit 0 ;;
+  --verify)
+    [ "$FAKE_CODESIGN" = devid ] || exit 3
+    case "$*" in *--strict*'certificate leaf[subject.OU] = "BV6FQB74F8"'*) exit 0 ;; esac
+    exit 4 ;;
+esac
+exit 2
+SH
+chmod +x "$work/darwin/uname" "$work/darwin/codesign"
+
 build_dist() {
   # $1 = dist dir, $2 = with-manifest-sha | envelopes-block-first | no-manifest-sha
   #                     | checksums-missing-line | manifest-bad-sha | with-commit
@@ -158,6 +270,7 @@ build_dist() {
   rm -rf "$dist"; mkdir -p "$dist/dl/$VERSION"
   tar -C "$work" -czf "$dist/dl/$VERSION/$ARCHIVE" cilock
   local sha; sha="$(sha_of "$dist/dl/$VERSION/$ARCHIVE")"
+  cp "$GOOD_BUNDLE" "$dist/dl/$VERSION/${ARCHIVE%.tar.gz}.cosign.bundle"
   case "$mode" in
     with-manifest-sha)
       # Deliberately NO checksums-sha256.txt; the manifest must be sufficient.
@@ -206,7 +319,7 @@ JSON
 
 run_install() { # $1 = dist dir, $2 = bin dir, $3 = PATH (default ours); stderr -> $work/err; returns the installer's status
   rm -rf "$work/stage"; mkdir -p "$work/stage"
-  cat -- "$INSTALL_SH" | PATH="$work/shim:${3:-$PATH}" INSTALL_TEST_STAGE="$work/stage" \
+  cat -- "$INSTALLER" | PATH="$work/shim:${3:-$work/ossl:$PATH}" INSTALL_TEST_STAGE="$work/stage" \
     CILOCK_DIST_BASE="file://$1" CILOCK_BIN_DIR="$2" "$sh_path" >/dev/null 2>"$work/err"
 }
 
@@ -215,6 +328,8 @@ staging_left() { [ -n "$(ls -A "$work/stage")" ]; }
 # A refusal only counts if the installer reached the SHA256 step and died there
 # with an error. A shell that cannot even parse the script also "refuses".
 refused_at_verify() { grep -qF 'verifying SHA256 against' "$work/err" && grep -qF 'error: ' "$work/err"; }
+# refused_with MSG: the installer reached the signature check and died saying MSG.
+refused_with() { grep -qF 'checking the Sigstore signature' "$work/err" && grep -qF "error: " "$work/err" && grep -qF -- "$1" "$work/err"; }
 
 # --- 0. POSIX sh only ----------------------------------------------------------
 rm -f "$work/err"
@@ -349,7 +464,7 @@ for sh in "${shells[@]}"; do
     printf '#!/bin/sh\ncase "$1" in -s) echo %s;; -m) echo x86_64;; *) exit 1;; esac\n' "$kernel" > "$work/uname-win/uname"
     chmod +x "$work/uname-win/uname"
     rm -rf "$work/stage"; mkdir -p "$work/stage"
-    if cat -- "$INSTALL_SH" | PATH="$work/uname-win:$work/shim:$PATH" INSTALL_TEST_STAGE="$work/stage" \
+    if cat -- "$INSTALLER" | PATH="$work/uname-win:$work/shim:$PATH" INSTALL_TEST_STAGE="$work/stage" \
       CILOCK_DIST_BASE="file://$dist" CILOCK_BIN_DIR="$bin" "$sh" >/dev/null 2>"$work/err"; then
       fail "10/$kernel/$sh" "installed on Windows, which ships a .zip this script does not unpack"
     elif [ -e "$bin/cilock" ]; then
@@ -363,11 +478,13 @@ for sh in "${shells[@]}"; do
     fi
   done
 
-  # --- 11. any one digest tool verifies; none at all refuses ---------------------
+  # --- 11. any one digest tool verifies; no openssl refuses ----------------------
+  # openssl is on every PATH below (the signature needs it) but sha256_file
+  # prefers sha256sum, then shasum, so each variant still hashes with its tool.
   for tool in $digest_tools; do
     dist="$d/dist11-$tool"; bin="$d/bin11-$tool"; mkdir -p "$bin"
     build_dist "$dist" with-manifest-sha
-    if ! run_install "$dist" "$bin" "$(digest_path "$tool")"; then
+    if ! run_install "$dist" "$bin" "$(digest_path "$tool"):$work/ossl"; then
       fail "11/$tool/$sh" "install errored with only $tool to hash with"
     elif [ ! -x "$bin/cilock" ]; then
       fail "11/$tool/$sh" "cilock not installed with only $tool to hash with"
@@ -376,7 +493,7 @@ for sh in "${shells[@]}"; do
     fi
     echo "corrupt" >> "$dist/dl/$VERSION/$ARCHIVE"
     rm -f "$bin/cilock"
-    if run_install "$dist" "$bin" "$(digest_path "$tool")" || [ -e "$bin/cilock" ]; then
+    if run_install "$dist" "$bin" "$(digest_path "$tool"):$work/ossl" || [ -e "$bin/cilock" ]; then
       fail "11/$tool/tamper/$sh" "installed a tampered archive with only $tool to hash with"
     elif ! refused_at_verify || ! grep -qF 'expected sha256' "$work/err"; then
       fail "11/$tool/tamper/$sh" "refused, but not on a digest mismatch, so this proved nothing"
@@ -387,13 +504,11 @@ for sh in "${shells[@]}"; do
   dist="$d/dist11-none"; bin="$d/bin11-none"; mkdir -p "$bin"
   build_dist "$dist" with-manifest-sha
   if run_install "$dist" "$bin" "$(digest_path none)" || [ -e "$bin/cilock" ]; then
-    fail "11/none/$sh" "installed with no digest tool, so nothing checked the download"
-  elif ! refused_at_verify || ! grep -qF 'sha256sum, shasum or openssl' "$work/err"; then
-    fail "11/none/$sh" "refused without naming sha256sum, shasum or openssl as what to install"
-  elif staging_left; then
-    fail "11/none/$sh" "left its staging directory behind after a refusal"
+    fail "11/none/$sh" "installed with no openssl, so nothing checked the signature"
+  elif ! grep -qF 'error: openssl is required' "$work/err"; then
+    fail "11/none/$sh" "refused without naming openssl as what to install"
   else
-    pass "11/none/$sh" "refused with no digest tool, and named the ones to install"
+    pass "11/none/$sh" "refused with no openssl, and named it"
   fi
 
   # --- 12. CILOCK_BIN_DIR: create it; escalate only via a sudo that exists ----
@@ -424,7 +539,7 @@ for sh in "${shells[@]}"; do
       p="$work/shim:$work/nosudo"
       [ "$sudo_mode" = present ] && p="$work/shim:$work/fakesudo:$work/nosudo"
       rm -rf "$work/stage"; mkdir -p "$work/stage"
-      if cat -- "$INSTALL_SH" | PATH="$p" INSTALL_TEST_STAGE="$work/stage" \
+      if cat -- "$INSTALLER" | PATH="$p" INSTALL_TEST_STAGE="$work/stage" \
         CILOCK_DIST_BASE="file://$dist" CILOCK_BIN_DIR="$target" "$sh" >/dev/null 2>"$work/err"; then
         rc=0
       else
@@ -468,7 +583,108 @@ for sh in "${shells[@]}"; do
       chmod -R u+w "$base" 2>/dev/null || true
     done
   done
+
+  # --- 13. the Sigstore signature, checked against the pinned trust root -------
+  dist="$d/dist13"; bin="$d/bin13"; mkdir -p "$bin"
+  build_dist "$dist" with-manifest-sha
+  bundle="$dist/dl/$VERSION/${ARCHIVE%.tar.gz}.cosign.bundle"
+  if ! run_install "$dist" "$bin" || [ ! -x "$bin/cilock" ]; then
+    fail "13/good/$sh" "a correctly signed release did not install"
+  elif ! grep -qF 'signature: Rekor entry 42 has a valid signed entry timestamp' "$work/err" \
+    || ! grep -qF 'signature: certificate issued by the pinned Sigstore Fulcio intermediate' "$work/err" \
+    || ! grep -qF "signature: signer is $IDENTITY$VERSION" "$work/err" \
+    || ! grep -qF "signature: cilock's SHA-256 $(sha_of "$work/cilock") is the signed one" "$work/err"; then
+    fail "13/good/$sh" "installed, but did not print each signature check it made"
+  else
+    pass "13/good/$sh" "installed a correctly signed release and printed each check"
+  fi
+  sig_refuses() { # $1 = label, $2 = the refusal it must print
+    rm -f "$bin/cilock"
+    if run_install "$dist" "$bin" || [ -e "$bin/cilock" ]; then
+      fail "13/$1/$sh" "installed"
+    elif ! refused_with "$2"; then
+      fail "13/$1/$sh" "refused, but not at the signature with '$2'"
+    elif staging_left; then
+      fail "13/$1/$sh" "left its staging directory behind after a refusal"
+    else
+      pass "13/$1/$sh" "refused: $2"
+    fi
+  }
+  IFS='|' read -r -a cases <<<"$bad_bundles"
+  for c in "${cases[@]}"; do
+    cp "$pki/b-${c%%:*}.bundle" "$bundle"
+    sig_refuses "${c%%:*}" "${c#*:}"
+  done
+  # A binary swapped together with its manifest digest: the archive and the
+  # manifest agree, the signed entry does not.
+  cp "$GOOD_BUNDLE" "$bundle"
+  mkdir -p "$work/swap"; printf '#!/bin/sh\necho evil\n' > "$work/swap/cilock"; chmod +x "$work/swap/cilock"
+  tar -C "$work/swap" -czf "$dist/dl/$VERSION/$ARCHIVE" cilock
+  sed -i.bak "s/\"sha256\":\"[0-9a-f]*\"/\"sha256\":\"$(sha_of "$dist/dl/$VERSION/$ARCHIVE")\"/" "$dist/dl/manifest.json"
+  sig_refuses swapped "is not the signed one"
+  build_dist "$dist" with-manifest-sha
+  rm -f "$bundle"
+  sig_refuses no-bundle "no Sigstore bundle"
+  # "latest" moved back to an older release that was never signed.
+  build_dist "$dist" with-manifest-sha
+  old="cilock-9.9.8-test-${OS}-${ARCH}.tar.gz"; mkdir -p "$dist/dl/v9.9.8-test"
+  tar -C "$work" -czf "$dist/dl/v9.9.8-test/$old" cilock
+  printf '{"schema":1,"latest":"v9.9.8-test","versions":[{"version":"%s","files":[{"name":"%s","sha256":"%s"}]},{"version":"v9.9.8-test","files":[{"name":"%s","sha256":"%s"}]}]}\n' \
+    "$VERSION" "$ARCHIVE" "$(sha_of "$dist/dl/$VERSION/$ARCHIVE")" "$old" "$(sha_of "$dist/dl/v9.9.8-test/$old")" > "$dist/dl/manifest.json"
+  sig_refuses downgrade-unsigned "no Sigstore bundle"
+  # The distribution is unreachable.
+  if run_install "$d/nowhere" "$bin" || [ -e "$bin/cilock" ] || ! grep -qF 'error: could not fetch' "$work/err"; then
+    fail "13/offline/$sh" "did not refuse cleanly with the distribution unreachable"
+  else
+    pass "13/offline/$sh" "refused: could not fetch the manifest"
+  fi
+
+  # --- 14. darwin: Developer ID when present, at least one signature always ---
+  saved="$OS $ARCH $ARCHIVE"; OS=darwin; ARCH=arm64; ARCHIVE="cilock-${VERSION_CLEAN}-darwin-arm64.tar.gz"
+  dist="$d/dist14"; bin="$d/bin14"; mkdir -p "$bin"
+  darwin() { # $1 = label, $2 = FAKE_CODESIGN, $3 = bundle|no-bundle, $4 = claim|no-claim, $5 = installs|refusal text
+    build_dist "$dist" with-manifest-sha
+    [ "$3" = bundle ] || rm -f "$dist/dl/$VERSION/${ARCHIVE%.tar.gz}.cosign.bundle"
+    [ "$4" = no-claim ] || sed -i.bak "s/\"files\":\[/&{\"name\":\"${ARCHIVE%.tar.gz}.sign.att.json\",\"sha256\":\"$(printf '%064d' 0)\"},/" "$dist/dl/manifest.json"
+    rm -f "$bin/cilock"
+    if FAKE_CODESIGN="$2" run_install "$dist" "$bin" "$work/darwin:$work/ossl:$PATH"; then rc=0; else rc=1; fi
+    if [ "$5" = installs ]; then
+      if [ "$rc" -ne 0 ] || [ ! -x "$bin/cilock" ]; then fail "14/$1/$sh" "did not install"
+      else pass "14/$1/$sh" "installed"; fi
+    elif [ "$rc" -eq 0 ] || [ -e "$bin/cilock" ]; then fail "14/$1/$sh" "installed"
+    elif ! grep -qF "error: " "$work/err" || ! grep -qF -- "$5" "$work/err"; then fail "14/$1/$sh" "refused, but not with '$5'"
+    else pass "14/$1/$sh" "refused: $5"; fi
+  }
+  darwin bundle-only adhoc bundle no-claim installs
+  if ! grep -qF 'macOS: not Developer ID signed' "$work/err"; then fail "14/bundle-only/$sh" "did not say the binary is not Developer ID signed"; fi
+  darwin devid-and-bundle devid bundle claim installs
+  if ! grep -qF 'codesign: Developer ID signature verifies, team BV6FQB74F8' "$work/err"; then fail "14/devid-and-bundle/$sh" "did not print the codesign check"; fi
+  darwin devid-only devid no-bundle claim installs
+  darwin wrong-team wrongteam bundle no-claim "codesign --verify --strict refused"
+  darwin claimed-not-signed adhoc bundle claim "says it is Developer ID signed"
+  darwin unsigned adhoc no-bundle no-claim "carries no signature"
+  read -r OS ARCH ARCHIVE <<<"$saved"
 done
+
+# --- P. the pinned trust root in install.sh is self-consistent ------------------
+# The log ID is the SHA-256 of the Rekor key, and the intermediate chains to the
+# root and is still valid. (Where they came from is in
+# docs/design/planned/installer-signature-verification.md.)
+rm -f "$work/err"
+if (
+  eval "$(sed -n '/^# BEGIN pinned trust root/,/^# END pinned trust root/p' "$INSTALL_SH")"
+  printf '%s\n' "$REKOR_KEY" > "$work/p-rekor.pem"
+  printf '%s\n' "$FULCIO_ROOT" > "$work/p-root.pem"
+  printf '%s\n' "$FULCIO_INTERMEDIATE" > "$work/p-int.pem"
+  id="$(openssl pkey -pubin -in "$work/p-rekor.pem" -outform der | openssl dgst -sha256 | sed 's/.* //')"
+  [ "$id" = "$REKOR_LOG_ID" ] || { echo "REKOR_LOG_ID $REKOR_LOG_ID is not the SHA-256 of REKOR_KEY ($id)"; exit 1; }
+  out="$(OPENSSL_X509_TEA_DISABLE=1 openssl verify -CAfile "$work/p-root.pem" "$work/p-int.pem" 2>&1)" \
+    && [ "$out" = "$work/p-int.pem: OK" ] || { echo "the pinned intermediate does not verify under the pinned root: $out"; exit 1; }
+) > "$work/err" 2>&1; then
+  pass P "the pinned Rekor key matches its log ID, and the intermediate chains to the root"
+else
+  fail P "the pinned trust root is inconsistent"
+fi
 
 # --- 7/8 shared: the documented recipes -----------------------------------------
 DOCS="$HERE/../../site/docs/getting-started"
