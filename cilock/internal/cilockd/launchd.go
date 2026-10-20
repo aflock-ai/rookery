@@ -36,7 +36,8 @@ const (
 // out is deliberate: no Sockets (the daemon binds 127.0.0.1:7717 itself until
 // U15 is measured, macos.md §1.5 decision 2), no EnableTransactions (needs
 // cgo, cilockd.md §11.2), no MachServices, and no variable but the listen
-// address and the experimental gate the command tree still requires.
+// address: the serve role, cilock -d, refuses every other CILOCK* variable
+// (cilock-d.md §3.1, §3.2).
 const LaunchdPlist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- dev.cilock.cilockd: rendered by "cilock daemon render", platform darwin. EXPERIMENTAL.
@@ -48,8 +49,7 @@ const LaunchdPlist = `<?xml version="1.0" encoding="UTF-8"?>
 	<key>ProgramArguments</key>
 	<array>
 		<string>` + DarwinBinaryPath + `</string>
-		<string>daemon</string>
-		<string>_serve</string>
+		<string>-d</string>
 	</array>
 	<key>UserName</key>
 	<string>` + DarwinServiceUser + `</string>
@@ -59,8 +59,6 @@ const LaunchdPlist = `<?xml version="1.0" encoding="UTF-8"?>
 	<dict>
 		<key>CILOCKD_LISTEN</key>
 		<string>` + ListenAddr + `</string>
-		<key>CILOCK_EXPERIMENTAL_DAEMON</key>
-		<string>1</string>
 	</dict>
 	<key>WorkingDirectory</key>
 	<string>` + DarwinStateDir + `</string>

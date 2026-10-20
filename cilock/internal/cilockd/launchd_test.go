@@ -175,12 +175,12 @@ func TestLaunchdPlistSaysWhatTheDesignSays(t *testing.T) {
 		}
 	}
 	args, _ := m["ProgramArguments"].([]plistValue)
-	if len(args) != 3 || args[0] != "/usr/local/libexec/cilockd/cilock" || args[1] != "daemon" || args[2] != "_serve" {
-		t.Errorf("ProgramArguments = %#v", m["ProgramArguments"])
+	if len(args) != 2 || args[0] != "/usr/local/libexec/cilockd/cilock" || args[1] != "-d" {
+		t.Errorf("ProgramArguments = %#v, want the serve role, cilock -d", m["ProgramArguments"])
 	}
 	env, _ := m["EnvironmentVariables"].(map[string]plistValue)
-	if len(env) != 2 || env["CILOCKD_LISTEN"] != "127.0.0.1:7717" || env["CILOCK_EXPERIMENTAL_DAEMON"] != "1" {
-		t.Errorf("EnvironmentVariables = %#v; only the listen address and the gate may reach the daemon", env)
+	if len(env) != 1 || env["CILOCKD_LISTEN"] != "127.0.0.1:7717" {
+		t.Errorf("EnvironmentVariables = %#v; only the listen address may reach the daemon", env)
 	}
 	ka, _ := m["KeepAlive"].(map[string]plistValue)
 	if len(ka) != 1 || ka["SuccessfulExit"] != false {

@@ -37,9 +37,9 @@ Type=notify
 User=cilockd
 # §11.2: the address reaches the daemon from its own unit, never the agent's environment.
 Environment=CILOCKD_LISTEN=127.0.0.1:7717
-Environment=CILOCK_EXPERIMENTAL_DAEMON=1
-# §2.2 layout table: the binary under libexec, root-owned 0755.
-ExecStart=/usr/libexec/cilockd/cilock daemon _serve
+# §2.2 layout table: the binary under libexec, root-owned 0755. cilock-d.md §3.1:
+# the serve role is spelled cilock -d, which refuses every other CILOCK* variable.
+ExecStart=/usr/libexec/cilockd/cilock -d
 # §2.2: cilockd holds no capability; §11.2: CapabilityBoundingSet= (empty).
 CapabilityBoundingSet=
 NoNewPrivileges=yes

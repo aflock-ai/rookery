@@ -9,8 +9,7 @@
 	<key>ProgramArguments</key>
 	<array>
 		<string>/usr/local/libexec/cilockd/cilock</string>
-		<string>daemon</string>
-		<string>_serve</string>
+		<string>-d</string>
 	</array>
 	<key>UserName</key>
 	<string>_cilockd</string>
@@ -20,8 +19,6 @@
 	<dict>
 		<key>CILOCKD_LISTEN</key>
 		<string>127.0.0.1:7717</string>
-		<key>CILOCK_EXPERIMENTAL_DAEMON</key>
-		<string>1</string>
 	</dict>
 	<key>WorkingDirectory</key>
 	<string>/var/db/cilockd</string>
