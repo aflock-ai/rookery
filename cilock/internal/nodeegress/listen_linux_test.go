@@ -21,10 +21,10 @@ package nodeegress
 import (
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"testing"
 
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -74,7 +74,7 @@ func TestSystemdListenerTakesExactlyTheOneSocket(t *testing.T) {
 }
 
 func TestPeerUIDIsTheKernelsAnswer(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "s")
+	path := testhome.SocketPath(t, "s")
 	ln, err := net.Listen("unix", path)
 	require.NoError(t, err)
 	defer ln.Close()

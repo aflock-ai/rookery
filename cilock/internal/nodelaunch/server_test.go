@@ -24,13 +24,13 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -261,7 +261,7 @@ func TestReadRequestRefusesWhatTheShimWouldHaveToInterpret(t *testing.T) {
 }
 
 func TestPeerCredIsTheConnectingProcess(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "n.sock")
+	sock := testhome.SocketPath(t, "n.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	require.NoError(t, err)
 	defer ln.Close()

@@ -28,12 +28,12 @@ import (
 	"errors"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -82,7 +82,7 @@ func shim(t *testing.T, sock string, hello nodectl.Hello) (chan nodectl.Spec, ch
 }
 
 func ctlFixture(t *testing.T) (CtlHandshake, Launch, string, *[]*ecdsa.PublicKey) {
-	sock := filepath.Join(t.TempDir(), "ctl.sock")
+	sock := testhome.SocketPath(t, "ctl.sock")
 	seen := &[]*ecdsa.PublicKey{}
 	h := CtlHandshake{
 		SocketPath: func(string) string { return sock },

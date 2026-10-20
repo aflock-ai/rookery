@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,7 +69,7 @@ func TestOpenExecutableRefusesEverythingButAnExecutableRegularFile(t *testing.T)
 	})
 	fifoLink := filepath.Join(dir, "fifo-link")
 	require.NoError(t, os.Symlink(fifo, fifoLink))
-	sock := filepath.Join(dir, "sock")
+	sock := testhome.SocketPath(t, "sock")
 	l, err := net.Listen("unix", sock)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = l.Close() })
