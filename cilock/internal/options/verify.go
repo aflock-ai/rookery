@@ -72,7 +72,7 @@ type VerifyOptions struct {
 	// PlatformAnchorPEM: the anchor and the identity under it come together.
 	PlatformSigner platformconfig.PlatformSigner
 	// BoundaryReceiptPath and NodeRegistrationPath are the ALPS 2 boundary
-	// evidence read from files instead of looked up (hidden; offline vectors
+	// evidence read from files instead of looked up (offline vectors
 	// and tests). Both or neither.
 	BoundaryReceiptPath  string
 	NodeRegistrationPath string
@@ -481,6 +481,9 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 	// hides it from help and prints a notice naming --policy-ca-roots on
 	// stderr when it is used (design CLI-10).
 	_ = cmd.Flags().MarkDeprecated("policy-ca", "use --policy-ca-roots and --policy-ca-intermediates instead")
+	cmd.Flags().StringVar(&vo.BoundaryReceiptPath, "boundary-receipt", "", "A launch-boundary DSSE envelope to verify the collection's ALPS 2 boundary against (with --node-registration). "+
+		"Offline: the node's revocation is never checked, so the boundary is reported but never credited (revocation_unchecked_offline)")
+	cmd.Flags().StringVar(&vo.NodeRegistrationPath, "node-registration", "", "The node-registration DSSE envelope naming the receipt's node key (with --boundary-receipt)")
 
 	cmd.Flags().BoolVar(&vo.NoEmbeddedTrust, "no-embedded-trust", false,
 		"Ignore the policy-signing trust compiled into this cilock build (see `cilock version`). "+

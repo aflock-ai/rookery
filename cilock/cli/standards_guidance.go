@@ -377,6 +377,10 @@ func signatureFacts(sig dsse.Signature) envelopeFacts {
 // anchor is the pinned platform root (platformAnchorRoots); nil means no
 // anchor, and then no signature counts as platform issued.
 func verifyObservations(results map[string]policy.StepResult, anchor []*x509.Certificate) (slsa, alps standards.Observations, ok bool) {
+	return verifyObservationsWith(results, anchor, nil)
+}
+
+func verifyObservationsWith(results map[string]policy.StepResult, anchor []*x509.Certificate, bc *boundaryContext) (slsa, alps standards.Observations, ok bool) {
 	var cands []standards.Observations
 	steps := make([]string, 0, len(results))
 	for step := range results {
@@ -385,7 +389,7 @@ func verifyObservations(results map[string]policy.StepResult, anchor []*x509.Cer
 	sort.Strings(steps) // deterministic choice among equal ceilings
 	for _, step := range steps {
 		for _, pc := range results[step].Passed {
-			cands = append(cands, passedCollectionObservations(pc, anchor)...)
+			cands = append(cands, passedCollectionObservations(pc, anchor, bc)...)
 		}
 	}
 	if len(cands) == 0 {
@@ -401,7 +405,9 @@ func verifyObservations(results map[string]policy.StepResult, anchor []*x509.Cer
 // a key-signed observation with no timestamp attributed to it. A leaf counts
 // as platform issued only when THAT leaf chains to the anchor; another
 // signer's chain, the policy's root ids and the run summary never lend it.
-func passedCollectionObservations(pc policy.PassedCollection, anchor []*x509.Certificate) []standards.Observations {
+// With boundary evidence (bc), each x509 functionary also carries its ALPS 2
+// boundary verdict.
+func passedCollectionObservations(pc policy.PassedCollection, anchor []*x509.Certificate, bc *boundaryContext) []standards.Observations {
 	base := standards.Observations{Signed: true, Principal: standards.PrincipalKey}
 	if coll, err := pc.HydratedCollection(); err == nil {
 		for _, a := range coll.Attestations {
@@ -423,6 +429,11 @@ func passedCollectionObservations(pc policy.PassedCollection, anchor []*x509.Cer
 			o.TrustedBuilder = leaf.IsTrustedBuilder()
 			o.CIPlatform = leaf.CI
 			o.ChainsToPlatformAnchor = chainsToAnchor(x, anchor)
+			if bc != nil && bc.ev != nil {
+				kid, _ := v.KeyID()
+				o.Boundary = bc.report(x, pc.Collection.VerifiedTimestampsByKeyID[kid], pc.Collection.Reference)
+				o.BoundaryByObserver = o.Boundary.Credited
+			}
 		}
 		o.CI = o.CIPlatform != "" || o.Principal == standards.PrincipalWorkflow
 		out = append(out, o)
@@ -465,7 +476,11 @@ func chainsToAnchor(x *cryptoutil.X509Verifier, anchor []*x509.Certificate) bool
 // verify emits carries no verifiedLevels, and this guidance keeps it that way:
 // both standards report `verified_level: null`.
 func verifyGuidance(results map[string]policy.StepResult, anchor []*x509.Certificate) *standards.Guidance {
-	so, ao, ok := verifyObservations(results, anchor)
+	return verifyGuidanceWith(results, anchor, nil)
+}
+
+func verifyGuidanceWith(results map[string]policy.StepResult, anchor []*x509.Certificate, bc *boundaryContext) *standards.Guidance {
+	so, ao, ok := verifyObservationsWith(results, anchor, bc)
 	if !ok {
 		return nil
 	}

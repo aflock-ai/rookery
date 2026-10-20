@@ -215,6 +215,20 @@ type BoundaryReport struct {
 	Failed      []BoundaryFailure `json:"failed_checks"`
 	EKTrust     string            `json:"ek_trust,omitempty"`
 	EKComparand string            `json:"ek_comparand,omitempty"`
+	// The evidence judged, as gitoid:blob:sha256:<hex>; empty when absent.
+	Collection   BoundaryRef `json:"collection"`
+	Receipt      BoundaryRef `json:"receipt"`
+	Registration BoundaryRef `json:"registration"`
+	// Notes are machine-readable reasons beside the failed checks, e.g.
+	// "revocation_unchecked_offline": read from files, never credited.
+	Notes []string `json:"notes,omitempty"`
+}
+
+// BoundaryRef names one envelope the boundary verdict read. LeafSPKISHA256
+// is the collection signer's key, the one B7 binds to the receipt.
+type BoundaryRef struct {
+	Gitoid         string `json:"gitoid"`
+	LeafSPKISHA256 string `json:"leaf_spki_sha256,omitempty"`
 }
 
 // BoundaryFailure is one failed check (B1 to B9) and why.

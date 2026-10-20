@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -113,6 +114,16 @@ InaccessiblePaths=-/var/lib/cilock-node -/etc/cilock-node
 // publish itself: TestTemplateDigestIsPinnedAndPublished goes red first.
 var publishedTemplates = map[string]string{
 	"7213e5eeb1b3c984cc9737c98d8deacb9da4acc9b753a9d71c4b8e3c889ead3c": "cilock-agent@.service v1",
+}
+
+// PublishedTemplates is the compiled set, sorted, for a verifier's policy.
+func PublishedTemplates() []string {
+	out := make([]string, 0, len(publishedTemplates))
+	for d := range publishedTemplates {
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // TemplateSHA256 is the lowercase hex SHA-256 of Template's bytes.

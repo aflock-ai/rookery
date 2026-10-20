@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/archivista"
 	"github.com/aflock-ai/rookery/attestation/bundle"
@@ -262,6 +263,13 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		return err
 	}
 	logPolicyTrust(trust.roots, trust.tsaCerts, vo)
+	// ALPS 2 boundary evidence, read once and refused up front when the flags
+	// are half given or a file will not decode.
+	anchor := platformAnchorRoots(vo.PlatformAnchorPEM)
+	boundary, err := loadBoundaryEvidence(ctx, vo, anchor, trust.timestampVerifiers)
+	if err != nil {
+		return err
+	}
 
 	// No -p/--policy given: resolve the policy the PLATFORM binds to this
 	// session's product (session -> bound product -> bound policy -> Archivista
@@ -367,8 +375,10 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		explicitPaths[path] = true
 	}
 
+	collectionGitoids := make(map[string]string, len(vo.AttestationFilePaths))
 	for _, path := range vo.AttestationFilePaths {
-		env, err := loadEnvelopeFromFile(path)
+		env, gid, err := loadEnvelopeWithGitoid(path)
+		collectionGitoids[path] = gid
 		if err != nil {
 			return fmt.Errorf("failed to load attestation file: %w", err)
 		}
@@ -597,7 +607,8 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	writeVerifyBindingLines(os.Stderr, suppliedDigests, verifiedEvidence.StepResults, verdictManifests)
 	// The ceiling of the evidence just accepted, and what would raise it. Read
 	// from the verified leaves and attestations only, never this machine.
-	guidance := verifyGuidance(verifiedEvidence.StepResults, platformAnchorRoots(vo.PlatformAnchorPEM))
+	guidance := verifyGuidanceWith(verifiedEvidence.StepResults, anchor,
+		&boundaryContext{ev: boundary, gitoids: collectionGitoids, now: time.Now().UTC()})
 	guidance.WriteHuman(os.Stderr, "")
 	if vo.OutputJSON() {
 		verdict := buildVerifyVerdict(suppliedDigests, verifiedEvidence.StepResults, verdictManifests)
