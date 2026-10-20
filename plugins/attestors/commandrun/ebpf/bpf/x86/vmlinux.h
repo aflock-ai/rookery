@@ -104,7 +104,8 @@ struct file {
 	long: 64;
 	long: 64;
 	struct inode *f_inode;
-	long: 64;
+	unsigned int f_flags;
+	int: 32;
 	long: 64;
 	long: 64;
 	union {

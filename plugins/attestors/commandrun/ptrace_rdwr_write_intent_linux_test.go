@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 	"golang.org/x/sys/unix"
 )
 
@@ -112,6 +113,33 @@ func TestEBPFWriteIntentIncludesRdwr(t *testing.T) {
 	} {
 		if got := isWriteIntentFlags(tc.flags); got != tc.want {
 			t.Errorf("isWriteIntentFlags(%#o) = %v, want %v", tc.flags, got, tc.want)
+		}
+	}
+}
+
+// #14190: a readable open goes to the hasher, not to recordEBPFOpenatNoHash,
+// so the rule above has to be applied on that path too. An O_RDWR open, or an
+// O_RDONLY one with O_CREAT or O_TRUNC, is a write; a plain read and an
+// O_PATH handle are not.
+func TestEBPFReadableOpenWithWriteIntentIsRecordedAsAWrite(t *testing.T) {
+	for _, tc := range []struct {
+		flags uint32
+		want  bool
+	}{
+		{unix.O_RDONLY, false},
+		{unix.O_PATH, false},
+		{unix.O_PATH | unix.O_RDWR, false},
+		{unix.O_RDWR, true},
+		{unix.O_RDONLY | unix.O_CREAT, true},
+		{unix.O_RDONLY | unix.O_TRUNC, true},
+	} {
+		p := newEBPFPctx()
+		ev := ebpf.OpenatEvent{PID: 7, TGID: 7, Path: "/w/f", Flags: tc.flags}
+		recordEBPFWriteIntent(p, &ev)
+		rec := p.processes[7]
+		got := rec != nil && rec.FileOps != nil && len(rec.FileOps.Writes) == 1 && rec.FileOps.Writes[0].Path == "/w/f"
+		if got != tc.want {
+			t.Errorf("flags %#o: recorded as a write = %v, want %v", tc.flags, got, tc.want)
 		}
 	}
 }

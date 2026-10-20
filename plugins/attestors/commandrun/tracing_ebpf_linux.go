@@ -549,6 +549,9 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			}
 			return
 		}
+		// A readable open that can also change the file is a read AND a
+		// write: record the write here, then hash it as a read below.
+		recordEBPFWriteIntent(pctx, ev)
 		// Build-internal cache/temp reads (Go module cache,
 		// GOCACHE, /tmp scratch) are content-addressed storage
 		// pinned by lockfiles, not meaningful materials. Skip
@@ -965,34 +968,47 @@ func recordEBPFOpenatNoHash(pctx *ptraceContext, ev *ebpf.OpenatEvent) {
 	// them in OpenedFiles with nil digest creates phantom "holes"
 	// that look like attestation gaps but aren't — they're outputs.
 
-	// Write-intent: an openat with O_WRONLY/O_RDWR + O_CREAT/O_TRUNC
-	// is a strong signal the tracee will write to this fd. The sys_write
-	// kprobe may not fire for the actual write (gcc/ld + many other
-	// tools mmap the output and write via memory stores, never going
-	// through write(2)), so record the OPEN as a synthetic write event
-	// here. Without this, products written via mmap disappear from the
-	// trace.
-	if !ev.IsPathOnly() && isWriteIntentFlags(ev.Flags) {
-		if procInfo.FileOps == nil {
-			procInfo.FileOps = &FileActivity{}
-		}
-		// Dedup against any sys_write events for the same path that
-		// might have fired before/after.
-		alreadyRecorded := false
-		for _, w := range procInfo.FileOps.Writes {
-			if w.Path == ev.Path {
-				alreadyRecorded = true
-				break
-			}
-		}
-		if !alreadyRecorded {
-			procInfo.FileOps.Writes = append(procInfo.FileOps.Writes, FileWrite{
-				Path:      ev.Path,
-				Bytes:     0, // unknown at open time; mmap writers never tell us
-				Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
-			})
+	addEBPFWriteIntentLocked(procInfo, ev)
+}
+
+// recordEBPFWriteIntent records a readable open's write intent. A readable
+// open goes to the hasher, never to recordEBPFOpenatNoHash, so before #14190
+// an O_RDWR open, or an O_RDONLY one with O_CREAT or O_TRUNC, left no write.
+func recordEBPFWriteIntent(pctx *ptraceContext, ev *ebpf.OpenatEvent) {
+	if ev.IsPathOnly() || !isWriteIntentFlags(ev.Flags) {
+		return
+	}
+	pctx.mu.Lock()
+	defer pctx.mu.Unlock()
+	addEBPFWriteIntentLocked(pctx.getProcInfo(processOf(ev.PID, ev.TGID)), ev)
+}
+
+// addEBPFWriteIntentLocked records an open whose flags can change the file
+// (isWriteIntentFlags) as a write. The caller holds pctx.mu.
+//
+// The sys_write kprobe may not fire for the actual write (gcc/ld + many
+// other tools mmap the output and write via memory stores, never going
+// through write(2)), so the OPEN is recorded as a synthetic write event.
+// Without this, products written via mmap disappear from the trace.
+func addEBPFWriteIntentLocked(procInfo *ProcessInfo, ev *ebpf.OpenatEvent) {
+	if ev.IsPathOnly() || !isWriteIntentFlags(ev.Flags) {
+		return
+	}
+	if procInfo.FileOps == nil {
+		procInfo.FileOps = &FileActivity{}
+	}
+	// Dedup against any sys_write events for the same path that
+	// might have fired before/after.
+	for _, w := range procInfo.FileOps.Writes {
+		if w.Path == ev.Path {
+			return
 		}
 	}
+	procInfo.FileOps.Writes = append(procInfo.FileOps.Writes, FileWrite{
+		Path:      ev.Path,
+		Bytes:     0, // unknown at open time; mmap writers never tell us
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	})
 }
 
 // isWriteIntentFlags reports openat flags that can change the file: write

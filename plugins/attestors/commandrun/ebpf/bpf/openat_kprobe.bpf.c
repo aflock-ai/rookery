@@ -654,6 +654,39 @@ fill_hdr(struct cilock_evt_hdr *h, __u32 evt, __u32 pid, __u32 tgid, __u32 ppid)
 // the stash + the return-value fd and emits the event. This gives us
 // the actual fd the tracee got, so userspace can read via
 // /proc/<pid>/fd/<fd> — same open-file-description, race-narrowed.
+//
+// openat2 (#14190): its flags are in a user struct open_how, which the kernel
+// copies after the kprobe, so another thread can rewrite it; the kprobe does
+// not read it. fentry/security_file_open, which runs inside this same syscall
+// on this same thread, writes the kernel's f_flags into the in-flight stash
+// entry instead (OPENAT2_KFLAGS). That hook runs in do_dentry_open before the
+// kernel clears O_CREAT, O_EXCL, O_NOCTTY and O_TRUNC (Linux v6.8
+// fs/open.c:940 vs :969). Nothing here goes through the descriptor table,
+// which another thread can rewrite with dup2 before the kretprobe runs.
+//
+// An openat2 the hook did not see is O_RDWR, a read AND a write, never a read
+// only, with one exception: an O_PATH open never reaches security_file_open,
+// so when the hook is known to run (sfo_alive) and did not fire, and the
+// returned descriptor is O_PATH, the open is O_PATH. A non-O_PATH openat2
+// always fires the hook, so a descriptor swapped in by another thread cannot
+// turn a truncating open into an O_PATH one.
+
+#define CILOCK_O_RDWR 00000002
+#define CILOCK_O_PATH 010000000 // the generic and x86 values agree
+
+// Stash-only marks in openat_event.pad; the kretprobe zeroes pad before the
+// event leaves the kernel.
+#define OPENAT2_STASH  1 // the entry is an openat2
+#define OPENAT2_KFLAGS 2 // flags holds the kernel's f_flags from security_file_open
+
+// sfo_alive is set to 1 the first time fentry/security_file_open runs: proof
+// that the hook is attached, so an openat2 it did not see was O_PATH.
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u8);
+} sfo_alive SEC(".maps");
 
 static __always_inline void
 stash_openat_args(int dirfd, const char *pathname, __u32 flags)
@@ -740,6 +773,11 @@ emit_openat_ret(long ret)
         }
     }
 
+    // openat2: see the note above stash_openat_args. Without the kernel's
+    // flags the stash already holds O_RDWR.
+    int openat2_unseen = (ev->pad & OPENAT2_STASH) && !(ev->pad & OPENAT2_KFLAGS);
+    ev->pad = 0;
+
     // V2 Phase 8 stage 4: if fentry/security_file_open stashed a
     // canonical absolute path for this (task, file) tuple, replace
     // the raw bpf_probe_read_user_str path with it. The canonical
@@ -766,6 +804,13 @@ emit_openat_ret(long ret)
                             __builtin_memcpy(ev->path, v->path, CLOSE_PATH_LEN);
                             ev->path_len = v->path_len;
                             bpf_map_delete_elem(&d_path_stash, &k);
+                        }
+                        if (openat2_unseen) {
+                            __u32 z = 0;
+                            __u8 *alive = bpf_map_lookup_elem(&sfo_alive, &z);
+                            __u32 live = BPF_CORE_READ(file, f_flags);
+                            if (alive && *alive && (live & CILOCK_O_PATH))
+                                ev->flags = live;
                         }
                     }
                 }
@@ -814,14 +859,23 @@ int BPF_KRETPROBE(kretprobe_openat_x64, long ret)
     return 0;
 }
 
-// openat2 uses struct open_how* (PARM3) — we use 0 for flags; for V1.3
-// we don't differentiate openat2 (rare).
+// openat2's flags (struct open_how *, PARM3) are not read here; see the note
+// above stash_openat_args. The stash starts as O_RDWR.
+static __always_inline void
+stash_openat2_args(int dirfd, const char *pathname)
+{
+    stash_openat_args(dirfd, pathname, CILOCK_O_RDWR);
+    __u64 key = bpf_get_current_pid_tgid();
+    struct openat_event *s = bpf_map_lookup_elem(&openat_stash_map, &key);
+    if (s) s->pad = OPENAT2_STASH;
+}
+
 SEC("kprobe/__arm64_sys_openat2")
 int BPF_KPROBE(kprobe_openat2_arm64, struct pt_regs *regs)
 {
     int dirfd = (int)PT_REGS_PARM1_CORE_SYSCALL(regs);
     const char *pathname = (const char *)PT_REGS_PARM2_CORE_SYSCALL(regs);
-    stash_openat_args(dirfd, pathname, 0);
+    stash_openat2_args(dirfd, pathname);
     return 0;
 }
 
@@ -837,7 +891,7 @@ int BPF_KPROBE(kprobe_openat2_x64, struct pt_regs *regs)
 {
     int dirfd = (int)PT_REGS_PARM1_CORE_SYSCALL(regs);
     const char *pathname = (const char *)PT_REGS_PARM2_CORE_SYSCALL(regs);
-    stash_openat_args(dirfd, pathname, 0);
+    stash_openat2_args(dirfd, pathname);
     return 0;
 }
 
@@ -2184,6 +2238,25 @@ int BPF_PROG(fentry_security_file_open, struct file *file)
     if (!file) return 0;
 
     __u32 zero = 0;
+
+    // openat2 (#14190): hand the kernel's flags to this thread's in-flight
+    // openat2, before any filter below can return. The stash entry exists only
+    // if the openat2 kprobe admitted the caller. Flags are ORed if the open
+    // reaches this hook more than once (a stacked filesystem opening its
+    // backing file): more bits only ever mean more write intent.
+    __u8 *alive = bpf_map_lookup_elem(&sfo_alive, &zero);
+    if (alive && !*alive) *alive = 1;
+    __u64 stash_key = bpf_get_current_pid_tgid();
+    struct openat_event *s = bpf_map_lookup_elem(&openat_stash_map, &stash_key);
+    if (s && (s->pad & OPENAT2_STASH)) {
+        __u32 ff = BPF_CORE_READ(file, f_flags);
+        if (s->pad & OPENAT2_KFLAGS)
+            s->flags |= ff;
+        else
+            s->flags = ff;
+        s->pad |= OPENAT2_KFLAGS;
+    }
+
     __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
     if (!enabled || *enabled == 0) return 0;
 
