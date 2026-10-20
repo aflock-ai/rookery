@@ -23,6 +23,7 @@ import (
 	"net/http"
 
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // maxMCPBody bounds what the stub reads of a POST that passed the guard.
@@ -64,13 +65,7 @@ func Handler(cfg Config) (http.Handler, error) {
 // is one. The caller comes only from the connection's context (ConnContext),
 // never from anything the request carries.
 func (cfg Config) admit(w http.ResponseWriter, r *http.Request, rt route) bool {
-	var caller *Caller
-	registered := false
-	if c, ok := mcptools.CallerFrom(r.Context()); ok {
-		caller = &c
-		registered = cfg.Registry != nil && cfg.Registry.Registered(c)
-	}
-	ref := routeVerdict(cfg.Identity.Passed(), caller, registered, rt)
+	ref, _ := cfg.verdict(r, rt)
 	if ref == nil {
 		return true
 	}
@@ -80,6 +75,41 @@ func (cfg Config) admit(w http.ResponseWriter, r *http.Request, rt route) bool {
 	}
 	writeRefusal(w, status, ref)
 	return false
+}
+
+// verdict is routeVerdict for one request, and the verified caller it judged
+// (nil when the connection carries none).
+func (cfg Config) verdict(r *http.Request, rt route) (*Refusal, *Caller) {
+	var caller *Caller
+	registered := false
+	if c, ok := mcptools.CallerFrom(r.Context()); ok {
+		caller = &c
+		registered = cfg.Registry != nil && cfg.Registry.Registered(c)
+	}
+	return routeVerdict(cfg.Identity.Passed(), caller, registered, rt), caller
+}
+
+// writeToolRefusal answers a refused tools/call as the tool's own result:
+// HTTP 200, isError true, the refusal as structuredContent, and the verified
+// caller in _meta when there is one. An HTTP 4xx or 5xx is a dead transport
+// to an MCP client (the go-sdk closes the session), so the agent never saw the
+// code or the remedy; cilockd.md §4 ("isError: true on MCP") and MCP-3 want the
+// refusal where the model reads it (cilock-d-ux.md F4).
+func writeToolRefusal(w http.ResponseWriter, resp map[string]any, ref *Refusal, caller *Caller) {
+	line, _ := json.Marshal(ref)
+	result := &mcp.CallToolResult{
+		Content: []mcp.Content{
+			&mcp.TextContent{Text: ref.Why},
+			&mcp.TextContent{Text: "cilockd-refusal: " + string(line)},
+		},
+		StructuredContent: ref,
+		IsError:           true,
+	}
+	if caller != nil {
+		result.Meta = mcp.Meta{"caller": caller}
+	}
+	resp["result"] = result
+	writeJSON(w, resp)
 }
 
 // serveMCP answers GET, DELETE and every other non-POST 405: the stateless
@@ -130,7 +160,12 @@ func serveMCP(w http.ResponseWriter, r *http.Request, cfg Config, mcpSrv http.Ha
 	}
 	resp["id"] = req.ID
 	rt := classifyMCP(req.Method, req.Params.Name, cfg.LiveTool)
-	if !cfg.admit(w, r, rt) {
+	if req.Method == methodToolsCall {
+		if ref, caller := cfg.verdict(r, rt); ref != nil {
+			writeToolRefusal(w, resp, ref, caller)
+			return
+		}
+	} else if !cfg.admit(w, r, rt) {
 		return
 	}
 	// Only initialize may omit MCP-Protocol-Version: cilockd serves no

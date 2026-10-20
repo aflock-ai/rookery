@@ -66,8 +66,13 @@ func TestCD26_FailedSelfTestServesOnlyStatus(t *testing.T) {
 		t.Fatalf("status call: %d %s", got.status, got.body)
 	}
 	checkFailedReply(t, rpc.Result.StructuredContent)
+	// Any other tool gets the same refusal as its own isError result.
+	got = roundTrip(t, addr, http.MethodPost, "/mcp", h, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attest_run"}}`)
+	if err := json.Unmarshal(got.body, &rpc); err != nil || got.status != http.StatusOK || !rpc.Result.IsError {
+		t.Fatalf("attest_run call: %d %s", got.status, got.body)
+	}
+	checkFailedReply(t, rpc.Result.StructuredContent)
 	for _, c := range []struct{ method, path, body string }{
-		{http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"attest_run"}}`},
 		{http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"resources/list"}`},
 		{http.MethodPost, "/git/sign-commit", `{}`},
 		{http.MethodGet, "/enroll/begin", ""},

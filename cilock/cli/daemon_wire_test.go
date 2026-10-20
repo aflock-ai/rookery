@@ -146,8 +146,12 @@ func TestDaemonServesTheLiveToolsAndRefusesTheDeferred(t *testing.T) {
 		t.Fatalf("version for an unregistered caller: %d %v", status, resp)
 	}
 	for _, name := range deferred {
-		if status, resp := daemonPost(t, addr, toolCall(3, name)); status != http.StatusForbidden || resp["code"] != cilockd.CodeCallerUnregistered {
-			t.Errorf("deferred %q for an unregistered caller: %d %v", name, status, resp)
+		status, resp := daemonPost(t, addr, toolCall(3, name))
+		r, _ := resp["result"].(map[string]any)
+		sc, _ := r["structuredContent"].(map[string]any)
+		meta, _ := r["_meta"].(map[string]any)
+		if status != http.StatusOK || r["isError"] != true || sc["code"] != cilockd.CodeCallerUnregistered || meta["caller"] == nil {
+			t.Errorf("deferred %q for an unregistered caller: %d %v, want an isError result", name, status, resp)
 		}
 	}
 

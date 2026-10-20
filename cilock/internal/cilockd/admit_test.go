@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -121,8 +122,15 @@ func TestCD7_UnregisteredGetsOnlyTheStructuralSet(t *testing.T) {
 			t.Errorf("%s /mcp: %d %s", m, got.status, got.body)
 		}
 	}
+	// A refused tools/call is the tool's own isError result, HTTP 200, so the
+	// agent's MCP client reads the code and remedy instead of a dead transport
+	// (cilock-d-ux.md F4); the verified caller rides in _meta.
+	got := roundTrip(t, addr, http.MethodPost, "/mcp", h, call("tools/call", "attest_run"))
+	ref, meta := toolRefusal(t, got)
+	if ref.Code != CodeCallerUnregistered || ref.Detail != nil || meta["caller"] == nil {
+		t.Errorf("tools/call attest_run: %d %s", got.status, got.body)
+	}
 	for _, c := range []struct{ method, path, body string }{
-		{http.MethodPost, "/mcp", call("tools/call", "attest_run")},
 		{http.MethodPost, "/mcp", call("resources/list", "")},
 		{http.MethodPost, "/mcp", `not json`},
 		{http.MethodPost, "/git/sign-commit", `{}`},
@@ -159,11 +167,34 @@ func TestCD7_NoCallerIsNeverServed(t *testing.T) {
 	for name, caller := range map[string]*Caller{"none": nil, "partial": &partial} {
 		addr := serveWith(t, Config{Identity: stubIdentity(t, nil), Registry: fixedRegistry(true)}, caller)
 		h := map[string]string{"Host": ListenAddr, ProtocolHeader: "1", "Content-Type": "application/json"}
-		for _, body := range []string{statusCall, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`} {
-			got := roundTrip(t, addr, http.MethodPost, "/mcp", h, body)
-			if got.status != http.StatusServiceUnavailable || refusalCode(t, got) != CodePeerIdentityUnavailable {
-				t.Errorf("%s caller, %s: %d %s", name, body, got.status, got.body)
-			}
+		got := roundTrip(t, addr, http.MethodPost, "/mcp", h, `{"jsonrpc":"2.0","id":1,"method":"initialize"}`)
+		if got.status != http.StatusServiceUnavailable || refusalCode(t, got) != CodePeerIdentityUnavailable {
+			t.Errorf("%s caller, initialize: %d %s", name, got.status, got.body)
+		}
+		got = roundTrip(t, addr, http.MethodPost, "/mcp", h, statusCall)
+		if ref, meta := toolRefusal(t, got); ref.Code != CodePeerIdentityUnavailable || meta["caller"] != nil {
+			t.Errorf("%s caller, status call: %d %s", name, got.status, got.body)
 		}
 	}
+}
+
+// toolRefusal reads a refused tools/call: HTTP 200, a JSON-RPC result with
+// isError true, the refusal as structuredContent and as the last text line.
+func toolRefusal(t *testing.T, r wireResult) (Refusal, map[string]any) {
+	t.Helper()
+	var rpc struct {
+		Result struct {
+			IsError           bool              `json:"isError"`
+			StructuredContent Refusal           `json:"structuredContent"`
+			Meta              map[string]any    `json:"_meta"`
+			Content           []json.RawMessage `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(r.body, &rpc); err != nil || r.status != http.StatusOK || !rpc.Result.IsError {
+		t.Fatalf("not an isError tool result: %d %s", r.status, r.body)
+	}
+	if n := len(rpc.Result.Content); n == 0 || !strings.Contains(string(rpc.Result.Content[n-1]), "cilockd-refusal: ") {
+		t.Fatalf("no cilockd-refusal: line in the content: %s", r.body)
+	}
+	return rpc.Result.StructuredContent, rpc.Result.Meta
 }

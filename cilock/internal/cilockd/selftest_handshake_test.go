@@ -99,9 +99,7 @@ func TestSelfTestFailedServesTheHandshakeInBothEras(t *testing.T) {
 				assertSelfTestReply(t, tool, status, resp)
 			}
 			status, resp = post(4, "tools/call", "version")
-			if status != http.StatusServiceUnavailable || resp["code"] != CodeIdentitySelfTestFailed {
-				t.Fatalf("a command tool under a failed self-test: %d %v", status, resp)
-			}
+			assertSelfTestReply(t, "a command tool under a failed self-test", status, resp)
 		})
 	}
 }

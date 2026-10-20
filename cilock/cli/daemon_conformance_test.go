@@ -275,8 +275,9 @@ func TestDaemonConformanceGoSDKClient(t *testing.T) {
 				if err != nil || conformanceRefusal(t, "status", res) != cilockd.CodeIdentitySelfTestFailed {
 					t.Fatalf("status: %+v, %v", res, err)
 				}
-				if _, err := callTool(t, cs, "version", map[string]any{}); err == nil {
-					t.Fatal("a live tool was served under a failed self-test")
+				res, err = callTool(t, cs, "version", map[string]any{})
+				if err != nil || conformanceRefusal(t, "version", res) != cilockd.CodeIdentitySelfTestFailed {
+					t.Fatalf("a live tool under a failed self-test: %+v, %v, want the self-test refusal", res, err)
 				}
 				return
 			}
@@ -307,14 +308,20 @@ func TestDaemonConformanceGoSDKClient(t *testing.T) {
 				t.Errorf("requests carried protocol versions %v, want only %s", tr.seen, era.version)
 			}
 			// An unregistered caller is refused every deferred tool before
-			// the MCP server sees the call, with HTTP 403. The go-sdk client
-			// reads a non-2xx answer as a dead transport and closes the
-			// session, so each refusal gets a session of its own.
+			// the MCP server sees the call, as the tool's own isError result
+			// with the code, the remedy and the caller (cilock-d-ux.md F4).
+			// It used to be HTTP 403, which the go-sdk client reads as a dead
+			// transport: the agent saw "Forbidden" and lost the session. One
+			// session now takes every refusal and still answers after them.
+			cs, _ = connectConformance(t, url, era.legacy)
 			for _, name := range deferred {
-				cs, _ := connectConformance(t, url, era.legacy)
-				if _, err := callTool(t, cs, name, map[string]any{}); err == nil || !strings.Contains(err.Error(), "Forbidden") {
-					t.Errorf("deferred %s for an unregistered caller: %v", name, err)
+				res, err := callTool(t, cs, name, map[string]any{})
+				if err != nil || conformanceRefusal(t, name, res) != cilockd.CodeCallerUnregistered || res.Meta["caller"] == nil {
+					t.Errorf("deferred %s for an unregistered caller: %+v, %v", name, res, err)
 				}
+			}
+			if res, err := callTool(t, cs, "version", map[string]any{}); err != nil || res.IsError {
+				t.Errorf("the session after every unregistered refusal: %+v, %v", res, err)
 			}
 		})
 	}
