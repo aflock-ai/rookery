@@ -120,8 +120,10 @@ func TestVerifyRefuses(t *testing.T) {
 		{"another fact failed", CheckReadback, func(_ *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
 			lb.Readback = append(lb.Readback, Fact{"seccomp", "2", StatusFailed, "node:/proc/status"})
 		}},
-		{"denied path reachable", CheckReadback, func(_ *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) { lb.Denied[0].Status = "accessible" }},
-		{"no denied paths observed", CheckReadback, func(_ *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) { lb.Denied = nil }},
+		{"denied path reachable", CheckReadback, func(_ *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			lb.Mounts.Agent = append(lb.Mounts.Agent, AgentMount{ID: 900, Parent: 332, Dev: "0:29", Root: "/", Point: "/run"})
+		}},
+		{"no denied paths resolved", CheckReadback, func(_ *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) { lb.Mounts.DeniedReal = nil }},
 		{"egress not none", CheckReadback, func(_ *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) { lb.Egress.Mode = "proxy-socket" }},
 		// B6
 		{"agent runs as root", CheckAgentMeasured, func(_ *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {

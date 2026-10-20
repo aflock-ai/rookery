@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -248,7 +249,7 @@ func checkReadback(f *failures, lb LaunchBoundary) {
 			f.add(CheckReadback, "read-back %s appears %d times, want exactly once", name, seen[name])
 		}
 	}
-	checkDenied(f, lb.Denied)
+	checkMasked(f, lb)
 	if lb.Egress.Mode != "none" {
 		f.add(CheckReadback, "egress mode %q, want none (profile v1)", lb.Egress.Mode)
 	}
@@ -325,21 +326,28 @@ func checkReceiptTime(f *failures, in Inputs, rc receipt) {
 	}
 }
 
-// checkDenied (B5): each required path once, every entry clean and inaccessible.
-func checkDenied(f *failures, read []DeniedPath) {
-	count := map[string]int{}
-	for _, d := range read {
-		if !path.IsAbs(d.Path) || path.Clean(d.Path) != d.Path {
-			f.add(CheckReadback, "denied path %q is not a clean absolute path", d.Path)
-		}
+// checkMasked (B5, M7): each required denied path is masked in the raw rows
+// (mountmask.go); Real may only be the path itself, or /run/X for /var/run/X.
+func checkMasked(f *failures, lb LaunchBoundary) {
+	v, why := newMaskView(lb.Mounts, lb.Session.MainPID)
+	count, real := map[string]int{}, map[string]string{}
+	for _, d := range lb.Mounts.DeniedReal {
 		count[d.Path]++
-		if d.Status != "inaccessible" {
-			f.add(CheckReadback, "denied path %s is %s, want inaccessible", d.Path, d.Status)
-		}
+		real[d.Path] = d.Real
 	}
 	for _, p := range RequiredDeniedPaths {
-		if count[p] != 1 {
-			f.add(CheckReadback, "denied path %s was read back %d times, want exactly once", p, count[p])
+		r := real[p]
+		switch {
+		case count[p] != 1:
+			f.add(CheckReadback, "denied path %s is resolved %d times in denied_real, want exactly once", p, count[p])
+		case r != p && (!strings.HasPrefix(p, "/var/run/") || r != "/run/"+strings.TrimPrefix(p, "/var/run/")):
+			f.add(CheckReadback, "denied path %s resolves to %q, which is neither itself nor its /run alias", p, r)
+		case v == nil:
+			f.add(CheckReadback, "denied path %s is unknown: %s", p, why)
+		default:
+			if ok, why := v.masked(r); !ok {
+				f.add(CheckReadback, "denied path %s (%s) is not shown inaccessible by the mount rows: %s", p, r, why)
+			}
 		}
 	}
 }
@@ -349,4 +357,27 @@ func fmtT(t time.Time) string {
 		return "none"
 	}
 	return t.UTC().Format(time.RFC3339)
+}
+
+// Pending is internal to the tests: credited vectors Verify refuses only for
+// work not built yet (B4m, F1d), with the failures each must show.
+func Pending() map[string][]Failure {
+	both := []Failure{{CheckMounts, reasonB4mPending}, {CheckReadback, reasonFreshUnproven}}
+	return map[string][]Failure{"valid": both, "b4m-mounts-ancestor-bind-masked": both, "b4m-mounts-nsfs-root": both}
+}
+
+// PendingRefusal: refused for exactly its pending reasons, each one present.
+func PendingRefusal(name string, r Result) error {
+	want, seen := Pending()[name], map[int]bool{}
+	for _, f := range r.Failed {
+		i := slices.IndexFunc(want, func(w Failure) bool { return f.Check == w.Check && strings.Contains(f.Reason, w.Reason) })
+		if i < 0 {
+			return fmt.Errorf("%s fails %s for a reason that is not pending: %s", name, f.Check, f.Reason)
+		}
+		seen[i] = true
+	}
+	if r.Credited || len(seen) != len(want) {
+		return fmt.Errorf("%s: credited %v, %d of %d pending reasons seen: delete what landed from Pending", name, r.Credited, len(seen), len(want))
+	}
+	return nil
 }

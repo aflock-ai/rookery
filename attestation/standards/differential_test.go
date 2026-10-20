@@ -29,7 +29,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -204,8 +203,9 @@ func runLeanEvaluator(t *testing.T, bin string, input []byte) [][]byte {
 
 // boundaryVectors replays nodeevidence's golden vectors (lane A1) through
 // nodeevidence.Verify (lane F1) and returns each boundaryByObserver bit by name.
-// A vector in pendingB4m keeps the contract's bit: F1 must refuse it for the
-// unread mount table alone, and once Verify credits it the name must go.
+// A vector in nodeevidence.Pending keeps the contract's bit: Verify must
+// refuse it for its pending reasons alone, and once it credits it the name
+// must go.
 func boundaryVectors(t *testing.T) map[string]bool {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("nodeevidence", "testdata", "vectors.json"))
@@ -250,12 +250,9 @@ func boundaryVectors(t *testing.T) map[string]bool {
 		in.Receipt.Envelope = signVectorReceipt(t, label, rc["statement"], c.TamperSignature)
 		r := nodeevidence.Verify(in, p)
 		out[c.Name] = r.Credited
-		if slices.Contains(pendingB4m, c.Name) {
-			pendingOnly := c.Credited && !r.Credited && !slices.ContainsFunc(r.Failed, func(x nodeevidence.Failure) bool {
-				return x.Check != nodeevidence.CheckMounts
-			})
-			if !pendingOnly {
-				t.Fatalf("vector %s is pending B4m: want a credited vector refused only by B4m, got %+v", c.Name, r)
+		if _, pending := nodeevidence.Pending()[c.Name]; pending {
+			if err := nodeevidence.PendingRefusal(c.Name, r); err != nil || !c.Credited {
+				t.Fatalf("vector %s is pending: want a credited vector refused only for its pending reasons: %v", c.Name, err)
 			}
 			out[c.Name] = c.Credited
 			continue
@@ -266,10 +263,6 @@ func boundaryVectors(t *testing.T) map[string]bool {
 	}
 	return out
 }
-
-// pendingB4m is nodeevidence's one list of credited vectors F1 cannot credit
-// before B4m reads the agent's mount table back.
-var pendingB4m = nodeevidence.PendingB4m()
 
 // signVectorReceipt signs a vector's receipt statement as the vectors' "about"
 // says: the P-256 key whose scalar is sha256(label) mod (n-1) + 1.

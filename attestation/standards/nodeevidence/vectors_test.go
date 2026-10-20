@@ -303,28 +303,20 @@ func TestVectorsAreWellFormed(t *testing.T) {
 	}
 }
 
-// pendingB4m: each must fail with exactly the unread-mount-table reason.
-var pendingB4m = PendingB4m()
-
 // TestVerifyReplaysVectors: vectors.json is the final contract. Every vector
-// gets its verdict, except pendingB4m, refused with the B4m reason alone.
+// gets its verdict, except Pending ones, refused for their pending reasons alone.
 func TestVerifyReplaysVectors(t *testing.T) {
 	cases, ins, pols, _ := loadVectors(t)
-	for _, n := range pendingB4m {
+	for n := range Pending() {
 		if i := slices.IndexFunc(cases, func(c Vector) bool { return c.Name == n }); i < 0 || !cases[i].Credited {
-			t.Errorf("pendingB4m names %s, which is not a credited vector", n)
+			t.Errorf("Pending names %s, which is not a credited vector", n)
 		}
 	}
 	for i, c := range cases {
 		r := Verify(ins[i], pols[i])
-		if slices.Contains(pendingB4m, c.Name) {
-			if r.Credited {
-				t.Errorf("%s: credited, so B4m exists: delete it from pendingB4m", c.Name)
-			}
-			for _, f := range r.Failed {
-				if f.Check != CheckMounts || !strings.HasPrefix(f.Reason, reasonB4mPending) {
-					t.Errorf("%s: pending B4m must fail only for the unread mount table, got %s: %s", c.Name, f.Check, f.Reason)
-				}
+		if _, pending := Pending()[c.Name]; pending {
+			if err := PendingRefusal(c.Name, r); err != nil {
+				t.Error(err)
 			}
 			continue
 		}
