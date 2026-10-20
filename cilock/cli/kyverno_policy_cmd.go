@@ -58,12 +58,7 @@ Kyverno still initializes its public-good TUF client for a keyless attestor, so 
 cluster needs egress to it (or a mirror) even though this root is inline.
 
 The image must carry the VSA as a Sigstore bundle referrer: cilock attach, with
---trust-bundle naming the same signing.trust_bundle_pem.
-
-Rendering the trusted root needs sigstore-go, which the default build of
-cilock (the release binaries included) leaves out. Without it the command
-refuses before reading anything and names the build:
-go build -tags sigstore_verify ./cmd/cilock`,
+--trust-bundle naming the same signing.trust_bundle_pem.`,
 		Example: "  cilock kyverno policy --keyless --platform-url https://platform.testifysec.com \\\n" +
 			"    --image 'registry.example.com/acme/*' --policy-digest \"$POLICY_SHA256\" > keyless-vsa.yaml",
 		Args:          cobra.NoArgs,

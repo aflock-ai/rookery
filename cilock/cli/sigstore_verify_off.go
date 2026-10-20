@@ -23,11 +23,12 @@ import (
 )
 
 // sigstoreVerifyTag is the build tag that links sigstore-go, which only
-// cilock verify-bundle and cilock kyverno policy use. It brings 39 modules
-// and about 3.4 MB, and the platform embeds cilock four times, so the default
-// build (the release binaries included) leaves it out. Without the tag both
-// commands stay registered, so the CLI surface is the same in every build,
-// and refuse before reading any input.
+// cilock verify-bundle uses. It brings 39 modules and about 3.4 MB, and the
+// platform embeds cilock four times, so the default build (the release
+// binaries included) leaves it out. Without the tag the command stays
+// registered, so the CLI surface is the same in every build, and refuses
+// before reading any input. cilock kyverno policy is in every build: it
+// renders its trusted root from protobuf-specs (kyverno_policy.go).
 const sigstoreVerifyTag = "sigstore_verify"
 
 // errSigstoreVerifyNotBuilt names the tag and the build command, because the
@@ -39,8 +40,4 @@ func errSigstoreVerifyNotBuilt(command string) error {
 
 func verifyBundleRunE(*cobra.Command, verifyBundleOptions, string) error {
 	return errSigstoreVerifyNotBuilt("cilock verify-bundle")
-}
-
-func kyvernoPolicyRunE(*cobra.Command, kyvernoPolicyOptions) error {
-	return errSigstoreVerifyNotBuilt("cilock kyverno policy")
 }

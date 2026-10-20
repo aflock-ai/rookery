@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build sigstore_verify
-
 package cli
 
 import (
@@ -27,8 +25,11 @@ import (
 	"strings"
 
 	"github.com/aflock-ai/rookery/cilock/internal/config"
-	"github.com/sigstore/sigstore-go/pkg/root"
+	protocommon "github.com/sigstore/protobuf-specs/gen/pb-go/common/v1"
+	prototrustroot "github.com/sigstore/protobuf-specs/gen/pb-go/trustroot/v1"
 	"github.com/spf13/cobra"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"gopkg.in/yaml.v3"
 )
 
@@ -148,11 +149,12 @@ func keylessTrustedRoot(fulcio, tsa []*x509.Certificate) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("TSA chain: %w", err)
 	}
-	tr, err := root.NewTrustedRoot(root.TrustedRootMediaType01, []root.CertificateAuthority{fca}, nil, []root.TimestampingAuthority{ta}, nil)
-	if err != nil {
-		return nil, err
+	tr := &prototrustroot.TrustedRoot{
+		MediaType:              trustedRootMediaType01,
+		CertificateAuthorities: []*prototrustroot.CertificateAuthority{fca},
+		TimestampAuthorities:   []*prototrustroot.CertificateAuthority{ta},
 	}
-	b, err := tr.MarshalJSON()
+	b, err := protojson.Marshal(tr)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +165,32 @@ func keylessTrustedRoot(fulcio, tsa []*x509.Certificate) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func fulcioAuthority(certs []*x509.Certificate) (*root.FulcioCertificateAuthority, error) {
+// trustedRootMediaType01 is sigstore-go root.TrustedRootMediaType01.
+const trustedRootMediaType01 = "application/vnd.dev.sigstore.trustedroot+json;version=0.1"
+
+// trustAuthority is the trusted-root entry sigstore-go writes for a CA
+// (certificateAuthorityToProtobufCA and timestampingAuthorityToProtobufCA in
+// sigstore-go v1.3.0 pkg/root/trusted_root_create.go): the chain leaf-most
+// first and the root last, the subject from the root, valid from the root's
+// NotBefore with no end, no URI.
+func trustAuthority(rootCert *x509.Certificate, chain []*x509.Certificate) *prototrustroot.CertificateAuthority {
+	org := ""
+	if len(rootCert.Subject.Organization) > 0 {
+		org = rootCert.Subject.Organization[0]
+	}
+	certs := make([]*protocommon.X509Certificate, 0, len(chain)+1)
+	for _, c := range chain {
+		certs = append(certs, &protocommon.X509Certificate{RawBytes: c.Raw})
+	}
+	certs = append(certs, &protocommon.X509Certificate{RawBytes: rootCert.Raw})
+	return &prototrustroot.CertificateAuthority{
+		Subject:   &protocommon.DistinguishedName{Organization: org, CommonName: rootCert.Subject.CommonName},
+		ValidFor:  &protocommon.TimeRange{Start: timestamppb.New(rootCert.NotBefore)},
+		CertChain: &protocommon.X509CertificateChain{Certificates: certs},
+	}
+}
+
+func fulcioAuthority(certs []*x509.Certificate) (*prototrustroot.CertificateAuthority, error) {
 	var roots, rest []*x509.Certificate
 	for _, c := range certs {
 		switch {
@@ -182,10 +209,10 @@ func fulcioAuthority(certs []*x509.Certificate) (*root.FulcioCertificateAuthorit
 	if err != nil {
 		return nil, err
 	}
-	return &root.FulcioCertificateAuthority{Root: roots[0], Intermediates: inters, ValidityPeriodStart: roots[0].NotBefore}, nil
+	return trustAuthority(roots[0], inters), nil
 }
 
-func tsaAuthority(certs []*x509.Certificate) (*root.SigstoreTimestampingAuthority, error) {
+func tsaAuthority(certs []*x509.Certificate) (*prototrustroot.CertificateAuthority, error) {
 	var roots, cas, leaves []*x509.Certificate
 	for _, c := range certs {
 		switch {
@@ -207,7 +234,7 @@ func tsaAuthority(certs []*x509.Certificate) (*root.SigstoreTimestampingAuthorit
 	if chain[0] != leaves[0] {
 		return nil, errors.New("the TSA leaf is not at the end of its chain")
 	}
-	return &root.SigstoreTimestampingAuthority{Root: roots[0], Intermediates: chain[1:], Leaf: leaves[0], ValidityPeriodStart: roots[0].NotBefore}, nil
+	return trustAuthority(roots[0], chain), nil
 }
 
 // The platform's VSA is a VSA inside an attestation collection, signed

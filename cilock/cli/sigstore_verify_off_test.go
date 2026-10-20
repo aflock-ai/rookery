@@ -28,19 +28,11 @@ import (
 	"testing"
 )
 
-// TestSigstoreCommandsRefuseWithoutTheTag pins the default build: both
-// sigstore-go commands stay on the CLI surface but refuse, naming the build
-// tag, and never print a verdict. Every argument is valid, so nothing else
-// can be the reason, and no input is read or fetched first: the bundle path
-// does not exist and the platform URL counts requests.
+// TestSigstoreCommandsRefuseWithoutTheTag pins the default build:
+// verify-bundle stays on the CLI surface but refuses, naming the build tag,
+// and never prints a verdict. Every argument is valid, so nothing else can be
+// the reason, and no input is read first: the bundle path does not exist.
 func TestSigstoreCommandsRefuseWithoutTheTag(t *testing.T) {
-	var hits int
-	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits++
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer platform.Close()
-
 	artifact := filepath.Join(t.TempDir(), "artifact")
 	if err := os.WriteFile(artifact, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -58,9 +50,6 @@ func TestSigstoreCommandsRefuseWithoutTheTag(t *testing.T) {
 		{"verify-bundle key", "cilock verify-bundle", []string{"verify-bundle",
 			"--bundle", filepath.Join(t.TempDir(), "missing.sigstore.json"), "--key", filepath.Join(t.TempDir(), "k.pem"),
 			"sha256:" + strings.Repeat("0", 64)}},
-		{"kyverno policy", "cilock kyverno policy", []string{"kyverno", "policy", "--keyless",
-			"--platform-url", platform.URL, "--image", "registry.example.com/acme/*",
-			"--policy-digest", strings.Repeat("a", 64)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := New()
@@ -84,7 +73,37 @@ func TestSigstoreCommandsRefuseWithoutTheTag(t *testing.T) {
 			}
 		})
 	}
-	if hits != 0 {
-		t.Errorf("kyverno policy fetched the platform %d time(s) before refusing", hits)
+}
+
+// TestKyvernoPolicyIsInTheDefaultBuild pins the other half: kyverno policy
+// renders its trusted root without sigstore-go, so the default build runs it.
+// It must reach the platform (which fails here) rather than refuse for the
+// build tag.
+func TestKyvernoPolicyIsInTheDefaultBuild(t *testing.T) {
+	// Plain http on loopback, the one place cilock accepts it for trust
+	// material, so the request reaches the handler.
+	var hits int
+	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer platform.Close()
+
+	root := New()
+	var stdout, stderr bytes.Buffer
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
+	root.SetArgs([]string{"kyverno", "policy", "--keyless",
+		"--platform-url", platform.URL, "--image", "registry.example.com/acme/*",
+		"--policy-digest", strings.Repeat("a", 64)})
+	err := root.Execute()
+	if err == nil {
+		t.Fatalf("kyverno policy succeeded against a failing platform; stdout %q", stdout.String())
+	}
+	if strings.Contains(err.Error(), "-tags "+sigstoreVerifyTag) {
+		t.Fatalf("kyverno policy refused for the build tag: %v", err)
+	}
+	if hits == 0 {
+		t.Errorf("kyverno policy never asked the platform for its trust (err %v)", err)
 	}
 }
