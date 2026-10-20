@@ -45,7 +45,8 @@ type execCall struct {
 }
 
 // harness wires a shim to an in-memory node that sends spec, records the
-// hello, runs beforeVerdict, and answers with verdict. Exec returns execErr.
+// hello, runs beforeVerdict, and answers with verdict, or hangs up without
+// one when verdict is nil. Exec returns execErr.
 func harness(t *testing.T, execErr error, spec, verdict any, beforeVerdict ...func()) (Shim, *nodectl.Hello, *execCall, chan error) {
 	t.Helper()
 	dir := t.TempDir()
@@ -65,6 +66,10 @@ func harness(t *testing.T, execErr error, spec, verdict any, beforeVerdict ...fu
 		}
 		for _, f := range beforeVerdict {
 			f()
+		}
+		if verdict == nil {
+			done <- nil // the deferred Close hangs up before any verdict
+			return
 		}
 		done <- nodectl.Write(nodeEnd, verdict)
 	}()
@@ -162,6 +167,24 @@ func TestShimNeverExecsWithoutGo(t *testing.T) {
 		require.False(t, call.called, name)
 		requireNothingLeft(t, s, name)
 	}
+}
+
+// A node that hangs up after hello, before any verdict, leaves no key behind.
+// The key is on disk while the node decides; once the read of the verdict
+// fails, the shim removes it and the collection directory, and never execs.
+func TestShimRemovesTheKeyWhenTheNodeHangsUpBeforeAVerdict(t *testing.T) {
+	agent, _ := agentFile(t)
+	var s Shim
+	keyWhileDeciding := make(chan error, 1)
+	s, _, call, done := harness(t, nil, goSpec(agent), nil, func() {
+		_, err := os.Lstat(s.KeyPath)
+		keyWhileDeciding <- err
+	})
+	require.Error(t, s.Run())
+	require.NoError(t, <-done)
+	require.NoError(t, <-keyWhileDeciding, "the key existed while the node decided")
+	require.False(t, call.called)
+	requireNothingLeft(t, s, "hang-up before a verdict")
 }
 
 // A failed exec undoes the launch the same way a refusal does.
