@@ -49,9 +49,13 @@ func TrustCmd() *cobra.Command {
 			"same `${platform}/archivista` that `cilock run` mints for, and the subject is\n" +
 			"templated from the provider's claim convention, so trust and run can't drift.\n\n" +
 			"Providers: " + strings.Join(options.KnownProviders(), ", ") + " (or --issuer + --subject for any other).\n" +
-			"On-prem (GHES / self-hosted GitLab): add --host <instance-host>.",
+			"On-prem (GHES / self-hosted GitLab): add --host <instance-host>.\n\n" +
+			"Without a terminal to confirm on (CI, a script, a coding agent) trust refuses\n" +
+			"and exits 1 unless --yes is passed; --dry-run needs no confirmation.",
 		Example: "  # Trust a GitHub repo's Actions to upload (most common)\n" +
 			"  cilock trust github testifysec/judge\n\n" +
+			"  # From a script or CI job, where there is no terminal to confirm on\n" +
+			"  cilock trust github testifysec/judge --yes\n\n" +
 			"  # Interactive: auto-detect the current repo and confirm\n" +
 			"  cilock trust\n\n" +
 			"  # On-prem GitHub Enterprise Server\n" +
@@ -62,6 +66,9 @@ func TrustCmd() *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := trustConsent(yes, dryRun); err != nil {
+				return err
+			}
 			return runTrust(cmd, args, o, platformURL, yes, dryRun)
 		},
 	}
@@ -80,7 +87,7 @@ func TrustCmd() *cobra.Command {
 	f.StringVar(&o.Name, "name", "", "Credential name (default <provider>:<slug>)")
 	f.StringVar(&o.Description, "description", "", "Human-readable description")
 	f.StringVar(&o.TenantID, "tenant", "", "Tenant ID (default: the logged-in working tenant)")
-	f.BoolVarP(&yes, "yes", "y", false, "Skip the interactive confirmation")
+	f.BoolVarP(&yes, "yes", "y", false, "Create the credential without asking; required when stdin is not a terminal (CI, scripts, agents)")
 	f.BoolVar(&dryRun, "dry-run", false, "Print what would be created without calling the platform")
 	return cmd
 }
@@ -151,7 +158,8 @@ func runTrust(cmd *cobra.Command, args []string, o *options.TrustOptions, platfo
 		}
 	}
 
-	// Interactive confirmation (skipped with --yes or when non-TTY+explicit).
+	// Interactive confirmation, skipped with --yes. A run without a terminal
+	// and without --yes was refused before this (trustConsent).
 	if !yes && isInteractive() && !askTrust(cmd, o.PlatformURL, resolved) {
 		return fmt.Errorf("aborted")
 	}
@@ -311,10 +319,27 @@ func preflightIssuerResolvable(ctx context.Context, issuerURL string) error {
 	return nil
 }
 
+// trustConsent refuses a run with no terminal to confirm on unless --yes was
+// given, before any session or network work, and names the flag that says
+// yes (design AG-2, decided 2026-10-20). --dry-run creates nothing, so it
+// needs no consent.
+func trustConsent(yes, dryRun bool) error {
+	if !yes && !dryRun && !isInteractive() {
+		return errTrustNeedsYes
+	}
+	return nil
+}
+
+// errTrustNeedsYes is the refusal of a `cilock trust` that has no terminal to
+// ask on and was not told --yes.
+var errTrustNeedsYes = errors.New("cilock trust: stdin is not a terminal, so there is no one to confirm creating the OIDC credential (no terminal). " +
+	"Pass --yes (or -y) to create it without asking, or --dry-run to print what would be created")
+
 // isInteractive reports whether stdin is a real terminal (a human), vs a
 // pipe / /dev/null / CI / AI agent. Uses the TTY ioctl (not a ModeCharDevice
-// heuristic, which would treat /dev/null as interactive).
-func isInteractive() bool {
+// heuristic, which would treat /dev/null as interactive). A variable so a
+// test can stand in for a pipe or a terminal.
+var isInteractive = func() bool {
 	// os.Stdin.Fd() returns a small, valid descriptor; the uintptr→int
 	// conversion cannot overflow in practice.
 	return term.IsTerminal(int(os.Stdin.Fd())) //nolint:gosec // G115: stdin fd is a small int, no overflow

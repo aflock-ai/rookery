@@ -297,11 +297,14 @@ Register an OIDC **federated** identity the platform will trust for keyless atte
 | `--tag <t>` | (none) | Categorization tag (repeatable). |
 | `--tenant <id>` | logged-in working tenant | Tenant to register the trust under. |
 | `--dry-run` | `false` | Print what would be created without calling the platform. |
-| `--yes, -y` | `false` | Skip the interactive confirmation. |
+| `--yes, -y` | `false` | Create the credential without asking. **Required when stdin is not a terminal** (CI, a script, a coding agent): without it `cilock trust` refuses there and exits 1, naming the flag. `--dry-run` needs no confirmation. |
 
 ```bash
 # Trust a GitHub repo's Actions to upload (most common)
 cilock trust github acme/widget
+
+# From a script or CI job, where there is no terminal to confirm on
+cilock trust github acme/widget --yes
 
 # Interactive: auto-detect the current repo and confirm
 cilock trust
