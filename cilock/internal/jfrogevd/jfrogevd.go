@@ -396,7 +396,9 @@ func Attach(ctx context.Context, c Client, d name.Digest, env dsse.Envelope, o O
 		return nil, err
 	}
 	sig := base64.StdEncoding.EncodeToString(env.Signatures[0].Signature)
-	if err := c.refuseStale(ctx, d, subjects, sig, mine, predicateType, o.Replace); err != nil {
+	// A DSSE record is deployed verified or not at all (deploy's
+	// wantVerified); a bundle is never verified by alias.
+	if err := c.refuseStale(ctx, d, subjects, sig, mine, predicateType, o.Replace, !o.Bundle); err != nil {
 		return nil, err
 	}
 	var out []Result
@@ -404,7 +406,7 @@ func Attach(ctx context.Context, c Client, d name.Digest, env dsse.Envelope, o O
 	for _, s := range subjects {
 		r, err := c.deploy(ctx, s, body, sig, alias, !o.Bundle)
 		if err == nil && o.Replace {
-			err = c.prune(ctx, d, s, sig, mine, predicateType)
+			err = c.prune(ctx, d, s, sig, mine, predicateType, r.Verified)
 		}
 		if err != nil {
 			if failed == nil {
@@ -570,7 +572,12 @@ func (c Client) list(ctx context.Context, subject string) ([]createResponse, err
 // prune deletes the subject's VSAs about d that mine supersedes (8c rule 3,
 // 8e), reading each record's evidence file. A record it cannot read or order
 // stays and is reported, as on the registry routes.
-func (c Client) prune(ctx context.Context, d name.Digest, subject, sig string, mine ociattach.VerdictTime, predicateType string) error {
+//
+// JFrog separates writing evidence (Annotate) from trusting it (a registered
+// key), which 8c's registry has no equivalent of: so a record JFrog verified
+// is never deleted on account of mine when JFrog did not verify mine. It
+// stays and is reported, and leaving it can only keep a verdict, never drop one.
+func (c Client) prune(ctx context.Context, d name.Digest, subject, sig string, mine ociattach.VerdictTime, predicateType string, mineVerified bool) error {
 	recs, err := c.list(ctx, subject)
 	if err != nil {
 		return fmt.Errorf("--replace: %w", err)
@@ -582,7 +589,11 @@ func (c Client) prune(ctx context.Context, d name.Digest, subject, sig string, m
 			continue
 		}
 		t, ok, err := c.signedTimeOf(ctx, d, r, predicateType)
-		if err == nil && ok && mine.Supersedes(t) {
+		switch {
+		case err != nil || !ok || !mine.Supersedes(t):
+		case r.Verified && !mineVerified:
+			err = fmt.Errorf("%s is verified by JFrog and this evidence is not, so it does not replace it", r.Name)
+		default:
 			_, _, err = c.do(ctx, http.MethodDelete, "/evidence/api/v1/evidence/"+subjectPath(r.Repository+"/"+r.Path+"/"+r.Name), "", nil, http.StatusNoContent, http.StatusOK, http.StatusNotFound)
 		}
 		if err != nil {
@@ -602,7 +613,12 @@ func (c Client) prune(ctx context.Context, d name.Digest, subject, sig string, m
 // subject already holds a VSA about d of predicateType that supersedes mine,
 // as the registry routes do (8c rule 6): a stale verdict is not written
 // beside the newer one. A record it cannot read or order does not block.
-func (c Client) refuseStale(ctx context.Context, d name.Digest, subjects []string, sig string, mine ociattach.VerdictTime, predicateType string, replace bool) error {
+//
+// When mine will be verified, a record JFrog did not verify does not block
+// either: anyone with Annotate can deploy one, signed by any key and dated just
+// ahead, and would otherwise keep a verified FAILED from ever being written.
+// Written, the FAILED sits beside it, as rule 3 leaves a newer record.
+func (c Client) refuseStale(ctx context.Context, d name.Digest, subjects []string, sig string, mine ociattach.VerdictTime, predicateType string, replace, mineVerified bool) error {
 	if !replace {
 		return nil
 	}
@@ -612,7 +628,7 @@ func (c Client) refuseStale(ctx context.Context, d name.Digest, subjects []strin
 			return fmt.Errorf("--replace: %s: %w", s, err)
 		}
 		for _, r := range recs {
-			if hasSig(r, sig) {
+			if hasSig(r, sig) || (mineVerified && !r.Verified) {
 				continue
 			}
 			if t, ok, err := c.signedTimeOf(ctx, d, r, predicateType); err == nil && ok && t.Supersedes(mine) {

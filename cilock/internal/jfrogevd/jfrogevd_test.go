@@ -370,7 +370,9 @@ func TestReplaceOfAStaleVerdictDeploysNothing(t *testing.T) {
 
 // A record deployed as a Sigstore bundle nests its envelope under
 // dsseEnvelope. --replace reads it all the same: an older bundle is pruned by
-// a newer envelope, and a newer bundle makes an older envelope stale.
+// a newer envelope. A bundle is stored unverified, so it neither deletes the
+// verified envelope it postdates nor makes that envelope stale
+// (TestAnUnverifiedRecordNeverOutranksAVerifiedOne).
 func TestReplaceReadsBundleRecords(t *testing.T) {
 	x := setup(t)
 	now := time.Now()
@@ -386,10 +388,10 @@ func TestReplaceReadsBundleRecords(t *testing.T) {
 	require.Equal(t, "evd-2.json", x.f.records[sub][0].view["name"])
 
 	_, err = Attach(context.Background(), x.c, x.d, newest, Options{Bundle: true, Replace: true})
-	require.NoError(t, err)
-	require.Len(t, x.f.records[sub], 1, "a newer bundle prunes the older envelope")
+	require.ErrorContains(t, err, "evd-2.json is verified by JFrog")
+	require.Len(t, x.f.records[sub], 2, "the newer bundle is attached and the verified envelope stays")
 	_, err = Attach(context.Background(), x.c, x.d, mid, Options{Replace: true})
-	require.ErrorIs(t, err, ociattach.ErrStaleVerdict, "a newer bundle makes an older envelope stale")
+	require.NoError(t, err, "the unverified bundle does not make the verified envelope stale")
 }
 
 // A bundle is not verified by alias, so a keyless envelope with no keyid can
