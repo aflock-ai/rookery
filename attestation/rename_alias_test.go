@@ -21,9 +21,10 @@ const (
 // hostileRenameTypes are strings that must NOT join the renamed class:
 // other versions, origins, case, punctuation, near-miss names and unrelated
 // types (docs/design/rename-secretscan-to-cred-leak.md section 4.10).
+// cred-leak/v0.2 is not here: it reads as the class one way only, which
+// upgrade_alias_test.go pins (docs/design/planned/secretscan-finding-redaction.md).
 var hostileRenameTypes = []string{
 	"https://aflock.ai/attestations/secretscan/v0.2",
-	"https://aflock.ai/attestations/cred-leak/v0.2",
 	"https://witness.dev/attestations/cred-leak/v0.1",
 	"https://testifysec.com/attestations/cred-leak/v0.1",
 	"https://attacker.example/attestations/cred-leak/v0.1",
@@ -89,8 +90,9 @@ func TestEveryOtherLegacyTypeKeepsItsClass(t *testing.T) {
 func TestExpandRenamedTypes(t *testing.T) {
 	got := ExpandRenamedTypes([]string{oldSecretscanType, "https://example.com/x/v1", newCredLeakType})
 	assert.Equal(t, oldSecretscanType, got[0])
-	assert.ElementsMatch(t, []string{oldSecretscanType, newCredLeakType, witnessSecretscanType, "https://example.com/x/v1"}, got,
-		"every spelling of the renamed type once, and nothing else")
+	assert.ElementsMatch(t, []string{oldSecretscanType, newCredLeakType, witnessSecretscanType, "https://example.com/x/v1",
+		upgradedCredLeakType}, got,
+		"every spelling of the renamed type once, its one-way upgrade (upgrade_alias_test.go), and nothing else")
 	// A witness.dev pair passes through exactly as before the rename.
 	assert.Equal(t, []string{"https://witness.dev/attestations/git/v0.1"},
 		ExpandRenamedTypes([]string{"https://witness.dev/attestations/git/v0.1"}))

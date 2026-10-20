@@ -691,7 +691,9 @@ func (c collectionBodies) conflicts(attType string, body []byte) bool {
 	if len(attestation.RenamedSpellings(attType)) < 2 {
 		return false
 	}
-	class := attestation.ResolveLegacyType(attType)
+	// TypeClass, not the canonical type: a cred-leak/v0.2 body and a
+	// secretscan/v0.1 body share the v0.1 keys (#14387).
+	class := attestation.TypeClass(attType)
 	bySpelling, ok := c[class]
 	if !ok {
 		bySpelling = map[string][]byte{}

@@ -75,10 +75,10 @@ func TestRenameAliasMatrix(t *testing.T) {
 
 // TestRenameAliasAdmitsNoOtherType: no type outside the class answers a step
 // naming the renamed type, and the renamed type answers no other step.
+// cred-leak/v0.2 answers it one way only; step_upgrade_alias_test.go pins that.
 func TestRenameAliasAdmitsNoOtherType(t *testing.T) {
 	hostile := []string{
 		"https://aflock.ai/attestations/secretscan/v0.2",
-		"https://aflock.ai/attestations/cred-leak/v0.2",
 		"https://witness.dev/attestations/cred-leak/v0.1",
 		"https://testifysec.com/attestations/cred-leak/v0.1",
 		"https://attacker.example/attestations/cred-leak/v0.1",

@@ -76,6 +76,43 @@ var supersededTypes = map[string]string{ //nolint:gosec // G101: attestation typ
 	"https://aflock.ai/attestations/command-run/v0.2": "https://aflock.ai/attestations/command-run/v0.3",
 }
 
+// upgradedTypes pairs a type's canonical spelling (old) with a newer version
+// of it that a policy pinned to old accepts, ONE WAY: evidence of the new type
+// answers a step naming any spelling of old, and evidence of old never
+// answers a step naming the new type. cred-leak/v0.2 drops the secret prefix
+// and the unkeyed digests that let a reader confirm a guessed secret (#14387,
+// docs/design/planned/secretscan-finding-redaction.md sections 6 and 9).
+// Pinning v0.2 is how an author asks for evidence that cannot confirm a
+// secret, so admitting v0.1 under that pin would quietly undo it. Every
+// in-tree reader of v0.1 reads only fields whose meaning v0.2 keeps, so
+// stored v0.1 pins keep working on new scans.
+var upgradedTypes = map[string]string{ //nolint:gosec // G101: attestation type URIs, not credentials
+	"https://aflock.ai/attestations/cred-leak/v0.1": "https://aflock.ai/attestations/cred-leak/v0.2",
+}
+
+// upgradedFrom returns the canonical old type that canonical upgrades, or "".
+func upgradedFrom(canonical string) string {
+	for old, next := range upgradedTypes {
+		if next == canonical {
+			return old
+		}
+	}
+	return ""
+}
+
+// TypeClass returns the one key every type the verifier reads alongside uri
+// shares: the canonical type, or for an upgraded type the canonical type it
+// upgrades. Code that must notice two different bodies of one attestor in a
+// collection groups by it, so a clean cred-leak/v0.2 body cannot hide a dirty
+// secretscan/v0.1 body beside it.
+func TypeClass(uri string) string {
+	canonical := ResolveLegacyType(uri)
+	if old := upgradedFrom(canonical); old != "" {
+		return old
+	}
+	return canonical
+}
+
 // RenamedTypes returns a copy of the rename table (old type -> new type), for
 // evaluators outside this package that keep their own copy and test it
 // against this one (judge-api/pkg/pushpolicy, the Pushgate edge).
@@ -134,6 +171,13 @@ func EquivalentTypes(uri string) []string {
 			rest = appendMissing(rest, uri, old)
 		}
 	}
+	// An upgraded type reads as every spelling of the type it upgrades; the
+	// reverse never holds (upgradedTypes).
+	if old := upgradedFrom(canonical); old != "" {
+		for _, member := range EquivalentTypes(old) {
+			rest = appendMissing(rest, uri, member)
+		}
+	}
 	sort.Strings(rest)
 	out := make([]string, 0, 1+len(rest))
 	out = append(out, uri)
@@ -183,6 +227,9 @@ func RenamedSpellings(uri string) []string {
 			return EquivalentTypes(uri)
 		}
 	}
+	if upgradedFrom(canonical) != "" {
+		return EquivalentTypes(uri)
+	}
 	return []string{uri}
 }
 
@@ -192,15 +239,31 @@ func RenamedSpellings(uri string) []string {
 // type filters (an Archivista typeIn, an ent TypeIn): extra members of a class
 // only widen the candidate set, and the policy step still decides. Never use
 // it for an AND list.
+//
+// A type that upgradedTypes upgrades also fetches its upgrade: this runs from
+// the policy's side, so a step naming v0.1 must see v0.2 rows, while a step
+// naming v0.2 fetches no v0.1 row.
 func ExpandRenamedTypes(types []string) []string {
 	seen := make(map[string]struct{}, len(types))
 	out := make([]string, 0, len(types))
+	add := func(spelling string) {
+		if _, ok := seen[spelling]; !ok {
+			seen[spelling] = struct{}{}
+			out = append(out, spelling)
+		}
+	}
 	for _, t := range types {
+		if upgradedFrom(ResolveLegacyType(t)) != "" {
+			// RenamedSpellings of an upgraded type includes the old class
+			// (evidence side); a filter naming it needs only itself.
+			add(t)
+			continue
+		}
 		for _, spelling := range RenamedSpellings(t) {
-			if _, ok := seen[spelling]; !ok {
-				seen[spelling] = struct{}{}
-				out = append(out, spelling)
-			}
+			add(spelling)
+		}
+		if next, ok := upgradedTypes[ResolveLegacyType(t)]; ok {
+			add(next)
 		}
 	}
 	return out

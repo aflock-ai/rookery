@@ -125,7 +125,7 @@ def commitOk (o : Options) (c : Collection) : Bool :=
   | some k => !(gitHashes c).isEmpty && (gitHashes c).all fun h => lower h == lower k
 
 /-! ## Rego context and the gate (`step.go`)
-  -- cite: attestation/policy/step.go:671-1219 sha256:b47bc7c5d6b6a9d3cba16edad439e75dbceced965d9be7bda28597ee45aad7e7
+  -- cite: attestation/policy/step.go:671-1221 sha256:6065694b90fdb23c8e3bb74982f73054761fd05d7af941e7cb75c395ccb596ce
 -/
 
 /-- What Rego sees besides the attestor: input.steps (dependency name ->
