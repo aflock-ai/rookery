@@ -22,19 +22,32 @@ import (
 
 type logrusLogger struct {
 	l *logrus.Logger
+	// format is l's formatter. The root binds --no-color to its DisableColors
+	// field, so the switch holds from the moment pflag parses it, before any
+	// line is logged.
+	format *logrus.TextFormatter
 }
 
-func newLogger() *logrusLogger {
+// noColorEnv is the no-color.org switch: present and not empty disables colour.
+const noColorEnv = "NO_COLOR"
+
+func newLogger() *logrusLogger { return newLoggerWith(os.Getenv(noColorEnv)) }
+
+// newLoggerWith builds the CLI logger for one NO_COLOR value. logrus colours
+// only a terminal, and DisableColors wins over that and over ForceColors, so a
+// non-empty value means no escape sequence is written.
+func newLoggerWith(noColor string) *logrusLogger {
 	l := logrus.New()
 	l.Out = os.Stderr
 	f := &logrus.TextFormatter{
 		DisableLevelTruncation: true,
 		PadLevelText:           true,
 		DisableTimestamp:       true,
+		DisableColors:          noColor != "",
 	}
 
 	l.SetFormatter(f)
-	return &logrusLogger{l}
+	return &logrusLogger{l: l, format: f}
 }
 
 func (l *logrusLogger) SetLevel(levelStr string) error {

@@ -55,9 +55,10 @@ type surfaceCmd struct {
 	Flags       []surfaceFlag `json:"flags"`
 }
 
-// surfaceFacts are the rule inputs the cobra tree does not carry. Only
-// rootHasVersion is read from the tree; the rest are asserted from the code
-// cited beside each, and each fix PR replaces its assertion with a check.
+// surfaceFacts are the rule inputs the cobra tree does not carry.
+// rootHasVersion and noColorHonoured are read from the live root and logger;
+// the rest are asserted from the code cited beside each, and each fix PR
+// replaces its assertion with a check.
 type surfaceFacts struct {
 	RootHasVersion   bool      `json:"rootHasVersion"`
 	UsageExit        int       `json:"usageExit"`
@@ -80,7 +81,6 @@ var assertedFacts = surfaceFacts{
 	ExitTable:        []exitRow{}, // no documented table exists
 	EnvReads:         []string{},  // not wired yet: needs an env registry (design §5.2)
 	EnvListed:        []string{},
-	NoColorHonoured:  false, // cli/log.go newLogger: logrus TextFormatter, DisableColors unset
 	PromptOnStdout:   true,  // cli/trust.go confirm: Fprint(cmd.OutOrStdout(), "Proceed? [y/N] ")
 	PromptWithoutTty: false, // cli/trust.go: the prompt runs only when isInteractive()
 }
@@ -138,6 +138,14 @@ func surfaceCommand(c *cobra.Command, path []string) surfaceCmd {
 		Hidden: c.Hidden, Deprecated: c.Deprecated != "", Reports: reports, Flags: surfaceFlags(c)}
 }
 
+// noColorHonoured reads CLI-9 off the code rather than asserting it: a
+// non-empty NO_COLOR, and only that, disables the logger's colour, and the
+// root carries the --no-color switch.
+func noColorHonoured(root *cobra.Command) bool {
+	return newLoggerWith("1").format.DisableColors && !newLoggerWith("").format.DisableColors &&
+		root.PersistentFlags().Lookup(noColorFlag) != nil
+}
+
 // cliSurface renders the surface: one command per line, sorted by path, so a
 // change to one command is a one-line diff.
 func cliSurface() ([]byte, error) {
@@ -164,7 +172,8 @@ func cliSurface() ([]byte, error) {
 	sort.Strings(keys)
 
 	facts := assertedFacts
-	facts.RootHasVersion = root.Version != ""
+	facts.RootHasVersion = root.Version != "" && root.Flags().Lookup(versionFlag) != nil
+	facts.NoColorHonoured = noColorHonoured(root)
 	fb, err := json.Marshal(facts)
 	if err != nil {
 		return nil, err

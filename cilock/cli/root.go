@@ -116,9 +116,38 @@ The directory is credential state, not a general filesystem or network sandbox.`
 	ro.AddFlags(cmd)
 	cmd.PersistentFlags().Bool(helpAdvancedFlag, false, "Show the full flag listing, including advanced/rarely-used flags")
 	_ = cmd.PersistentFlags().MarkHidden(helpAdvancedFlag)
+	addVersionFlag(cmd)
+	bindNoColor(cmd, logger)
 	cmd.SetHelpFunc(conciseHelpFunc)
 	addSubcommands(cmd, daemonTools || experimentalDaemonEnabled())
 	return cmd
+}
+
+// versionFlag is the root's --version. It is declared here, not left to
+// cobra, because cobra would also bind -v: `plan` already uses -v for
+// --verbose, and a letter keeps one meaning across the tree (design CLI-2).
+const versionFlag = "version"
+
+// addVersionFlag makes `cilock --version` work (design CLI-3). It prints the
+// first line of `cilock version`, "cilock <Version>", the line the release
+// fan-out and the version-stamp guard match; the command keeps the commit,
+// build time and embedded trust.
+func addVersionFlag(cmd *cobra.Command) {
+	cmd.Version = Version
+	cmd.Flags().Bool(versionFlag, false, "Print the cilock version and exit (the version command adds the commit and embedded trust)")
+	cmd.SetVersionTemplate(binaryName + " {{.Version}}\n")
+}
+
+// noColorFlag disables colour in log output, as NO_COLOR does (design CLI-9).
+const noColorFlag = "no-color"
+
+// bindNoColor binds --no-color straight to the logger's DisableColors with
+// NO_COLOR as its default, so the switch holds from the moment pflag parses
+// it and needs no hook that a failing command would skip. An explicit
+// --no-color=false turns colour back on over NO_COLOR.
+func bindNoColor(cmd *cobra.Command, logger *logrusLogger) {
+	cmd.PersistentFlags().BoolVar(&logger.format.DisableColors, noColorFlag, logger.format.DisableColors,
+		"Disable colour in log output (a non-empty NO_COLOR sets this too)")
 }
 
 // addSubcommands registers every top-level command on root. withDaemon adds

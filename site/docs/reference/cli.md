@@ -58,6 +58,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock get <tool>` | Install a trusted tool only if its release artifact matches the SHA-256 pin embedded in this binary. |
 | `cilock completion <shell>` | Emit shell completion script (bash, zsh, fish, powershell). |
 | `cilock version` | Print the `cilock` version (`--json` for `version`, `commit`, `built`, `embedded_trust`). |
+| `cilock --version` | Print `cilock <version>`, the first line of `cilock version`, and exit. No shorthand: `-v` is `plan --verbose`. |
 
 ## Global flags
 
@@ -69,6 +70,7 @@ These persistent flags are accepted on every subcommand:
 | `--debug-cpu-profile-file <path>` | (none) | Write a CPU pprof profile to this path. Profiling enabled when non-empty. |
 | `--debug-mem-profile-file <path>` | (none) | Write a heap pprof profile to this path. Profiling enabled when non-empty. |
 | `--policy-hardening <mode>` | `enforce` | Policy-verification hardening: `enforce` rejects dangerous policy configurations; `warn` downgrades them to loud warnings. Also settable via `CILOCK_POLICY_HARDENING`. |
+| `--no-color` | `false`, or `true` when `NO_COLOR` is set and not empty | Write log output without colour escape sequences ([no-color.org](https://no-color.org)). An explicit `--no-color=false` turns colour back on. |
 
 ## Platform session & CI trust
 
