@@ -370,7 +370,8 @@ func subjectPath(subject string) string {
 }
 
 // Attach deploys env as evidence on every subject d resolves to, and with
-// Replace removes that subject's VSAs signed strictly before env's. Like the
+// Replace removes that subject's VSAs signed strictly before env's, ending
+// with env as the one current verdict or failing (8d.11). Like the
 // registry routes it only adds on its own account: a record it wrote that is
 // unverified is left and reported.
 func Attach(ctx context.Context, c Client, d name.Digest, env dsse.Envelope, o Options) ([]Result, error) {
@@ -569,9 +570,49 @@ func (c Client) list(ctx context.Context, subject string) ([]createResponse, err
 	return res.Evidence, nil
 }
 
-// prune deletes the subject's VSAs about d that mine supersedes (8c rule 3,
-// 8e), reading each record's evidence file. A record it cannot read or order
-// stays and is reported, as on the registry routes.
+// ErrNotSole marks a --replace that would leave, or found, a second current
+// verdict: a record this one neither supersedes nor is superseded by, with
+// an equal or unorderable signed time (8d.11).
+var ErrNotSole = errors.New("--replace: another current verdict is attached")
+
+// counts reports whether r is a verdict a --replace answers to: any record,
+// unless mine will be verified and r is not (8d.6).
+func counts(r createResponse, mineVerified bool) bool { return r.Verified || !mineVerified }
+
+func (c Client) remove(ctx context.Context, r createResponse) error {
+	_, _, err := c.do(ctx, http.MethodDelete, "/evidence/api/v1/evidence/"+subjectPath(r.Repository+"/"+r.Path+"/"+r.Name), "", nil, http.StatusNoContent, http.StatusOK, http.StatusNotFound)
+	return err
+}
+
+// settle is prune's decision on one record r other than mine. It deletes r
+// when mine supersedes it, returns newer (r's name and signed time) when r
+// supersedes mine and counts, and an error when r stays and is reported.
+func (c Client) settle(ctx context.Context, d name.Digest, r createResponse, mine ociattach.VerdictTime, predicateType string, mineVerified bool) (newer string, err error) {
+	t, ok, err := c.signedTimeOf(ctx, d, r, predicateType)
+	switch {
+	case err != nil && !counts(r, mineVerified):
+		return "", nil // not a verdict this one answers to (8d.6): unread, it hides none
+	case err != nil || !ok:
+		return "", err
+	case mine.Supersedes(t) && r.Verified && !mineVerified:
+		return "", fmt.Errorf("%s is verified by JFrog and this evidence is not, so it does not replace it", r.Name)
+	case mine.Supersedes(t):
+		return "", c.remove(ctx, r)
+	case !counts(r, mineVerified):
+		return "", nil
+	case t.Supersedes(mine):
+		return fmt.Sprintf("%s, signed at %s", r.Name, t.Time().Format(time.RFC3339)), nil
+	}
+	return "", fmt.Errorf("%w: %s, signed at %s, and this evidence do not supersede one another", ErrNotSole, r.Name, t.Time().Format(time.RFC3339))
+}
+
+// prune is the read after the write (8d.11 rule 2). JFrog has no conditional
+// write, so after deploying it lists the subject once more and settles it:
+// older VSAs about d that mine supersedes are deleted (8c rule 3, 8e); a
+// newer one means a concurrent run won, so mine is deleted and the run is
+// stale; mine missing, a record neither supersedes, or one it cannot read
+// fails the run. Exit 0 means this listing held exactly one counted VSA of
+// predicateType: mine.
 //
 // JFrog separates writing evidence (Annotate) from trusting it (a registered
 // key), which 8c's registry has no equivalent of: so a record JFrog verified
@@ -582,19 +623,18 @@ func (c Client) prune(ctx context.Context, d name.Digest, subject, sig string, m
 	if err != nil {
 		return fmt.Errorf("--replace: %w", err)
 	}
+	var own *createResponse
+	var newer string
 	var left []string
 	var first error
-	for _, r := range recs {
+	for i, r := range recs {
 		if hasSig(r, sig) {
+			own = &recs[i]
 			continue
 		}
-		t, ok, err := c.signedTimeOf(ctx, d, r, predicateType)
-		switch {
-		case err != nil || !ok || !mine.Supersedes(t):
-		case r.Verified && !mineVerified:
-			err = fmt.Errorf("%s is verified by JFrog and this evidence is not, so it does not replace it", r.Name)
-		default:
-			_, _, err = c.do(ctx, http.MethodDelete, "/evidence/api/v1/evidence/"+subjectPath(r.Repository+"/"+r.Path+"/"+r.Name), "", nil, http.StatusNoContent, http.StatusOK, http.StatusNotFound)
+		n, err := c.settle(ctx, d, r, mine, predicateType, mineVerified)
+		if n != "" {
+			newer = n
 		}
 		if err != nil {
 			left = append(left, r.Name)
@@ -603,21 +643,33 @@ func (c Client) prune(ctx context.Context, d name.Digest, subject, sig string, m
 			}
 		}
 	}
-	if len(left) > 0 {
-		return fmt.Errorf("--replace: the evidence is attached, but %d older record(s) %v were not removed: %w", len(left), left, first)
+	switch {
+	case newer != "" && own == nil:
+		return fmt.Errorf("%w: %s now holds %s, and this evidence is no longer listed", ociattach.ErrStaleVerdict, subject, newer)
+	case newer != "":
+		// A newer verdict landed while this one was written. Rule 3 deletes a
+		// VSA a listed newer one supersedes, and mine now is one.
+		if err := c.remove(ctx, *own); err != nil {
+			return fmt.Errorf("%w: %s now holds %s, and removing this evidence (%s) failed, so both are attached: %w", ociattach.ErrStaleVerdict, subject, newer, own.Name, err)
+		}
+		return fmt.Errorf("%w: %s now holds %s, written while this one was; this one (%s) was removed", ociattach.ErrStaleVerdict, subject, newer, own.Name)
+	case own == nil:
+		return fmt.Errorf("--replace: the evidence was deployed, but %s no longer lists it", subject)
+	case len(left) > 0:
+		return fmt.Errorf("--replace: the evidence is attached, but %d other record(s) %v were not removed: %w", len(left), left, first)
 	}
 	return nil
 }
 
 // refuseStale, for a replace, fails before anything is deployed when any
-// subject already holds a VSA about d of predicateType that supersedes mine,
-// as the registry routes do (8c rule 6): a stale verdict is not written
-// beside the newer one. A record it cannot read or order does not block.
+// subject already holds a VSA about d of predicateType that mine does not
+// supersede (8d.11 rule 1): a newer one is ErrStaleVerdict, an equal or
+// unorderable one ErrNotSole. A record it cannot read refuses too: unread, it
+// might be the newer verdict.
 //
 // When mine will be verified, a record JFrog did not verify does not block
-// either: anyone with Annotate can deploy one, signed by any key and dated just
-// ahead, and would otherwise keep a verified FAILED from ever being written.
-// Written, the FAILED sits beside it, as rule 3 leaves a newer record.
+// (counts): anyone with Annotate can deploy one, signed by any key and dated
+// just ahead, and would otherwise keep a verified FAILED from ever being written.
 func (c Client) refuseStale(ctx context.Context, d name.Digest, subjects []string, sig string, mine ociattach.VerdictTime, predicateType string, replace, mineVerified bool) error {
 	if !replace {
 		return nil
@@ -628,11 +680,18 @@ func (c Client) refuseStale(ctx context.Context, d name.Digest, subjects []strin
 			return fmt.Errorf("--replace: %s: %w", s, err)
 		}
 		for _, r := range recs {
-			if hasSig(r, sig) || (mineVerified && !r.Verified) {
+			if hasSig(r, sig) || !counts(r, mineVerified) {
 				continue
 			}
-			if t, ok, err := c.signedTimeOf(ctx, d, r, predicateType); err == nil && ok && t.Supersedes(mine) {
+			t, ok, err := c.signedTimeOf(ctx, d, r, predicateType)
+			switch {
+			case err != nil:
+				return fmt.Errorf("--replace: %s holds %s, which cannot be read, so it may be a newer verdict; nothing was written: %w", s, r.Name, err)
+			case !ok:
+			case t.Supersedes(mine):
 				return fmt.Errorf("%w: %s holds %s, signed at %s", ociattach.ErrStaleVerdict, s, r.Name, t.Time().Format(time.RFC3339))
+			case !mine.Supersedes(t):
+				return fmt.Errorf("%w: %s holds %s, signed at %s, which this verdict does not supersede; nothing was written", ErrNotSole, s, r.Name, t.Time().Format(time.RFC3339))
 			}
 		}
 	}
@@ -648,9 +707,6 @@ func hasSig(r createResponse, sig string) bool {
 	return false
 }
 
-// signedTimeOf downloads a record's evidence file and reads its signed
-// timeVerified. ok is false for a record that is not a VSA about d of
-// predicateType.
 // evidenceEnvelope reads an evidence file in either shape attach deploys: a
 // Sigstore bundle (--jfrog-sigstore-bundle), whose envelope sits under
 // dsseEnvelope, or the bare DSSE envelope. ok is false for anything else.
@@ -669,6 +725,10 @@ func evidenceEnvelope(b []byte) (dsse.Envelope, bool) {
 	return env, true
 }
 
+// signedTimeOf downloads a record's evidence file and reads its signed
+// timeVerified. ok is false only for a record that is verifiably not one to
+// order: an in-toto statement of another predicate type. Anything else it
+// cannot read, parse, or tie to d is an error, never "not newer" (8d.11).
 func (c Client) signedTimeOf(ctx context.Context, d name.Digest, r createResponse, predicateType string) (ociattach.VerdictTime, bool, error) {
 	if r.URI == "" {
 		return ociattach.VerdictTime{}, false, fmt.Errorf("record %s has no uri to read it from", r.Name)
@@ -679,12 +739,23 @@ func (c Client) signedTimeOf(ctx context.Context, d name.Digest, r createRespons
 	}
 	env, ok := evidenceEnvelope(b)
 	if !ok {
-		return ociattach.VerdictTime{}, false, nil // neither shape attach deploys: not ours to replace
+		return ociattach.VerdictTime{}, false, fmt.Errorf("record %s is neither a DSSE envelope nor a Sigstore bundle", r.Name)
 	}
-	pt, err := ociattach.CheckEnvelope(env, d)
-	if err != nil || pt != predicateType {
-		return ociattach.VerdictTime{}, false, nil //nolint:nilerr // another statement: not ours to replace
+	var st struct {
+		PredicateType string `json:"predicateType"`
 	}
-	t, err := ociattach.SignedTime(env, pt)
-	return t, err == nil, err
+	if err := json.Unmarshal(env.Payload, &st); err != nil || st.PredicateType == "" {
+		return ociattach.VerdictTime{}, false, fmt.Errorf("record %s does not carry an in-toto statement with a predicateType", r.Name)
+	}
+	if st.PredicateType != predicateType {
+		return ociattach.VerdictTime{}, false, nil // another kind of evidence: not a verdict to order
+	}
+	if _, err := ociattach.CheckEnvelope(env, d); err != nil {
+		return ociattach.VerdictTime{}, false, fmt.Errorf("record %s: %w", r.Name, err)
+	}
+	t, err := ociattach.SignedTime(env, predicateType)
+	if err != nil {
+		return ociattach.VerdictTime{}, false, fmt.Errorf("record %s: %w", r.Name, err)
+	}
+	return t, true, nil
 }

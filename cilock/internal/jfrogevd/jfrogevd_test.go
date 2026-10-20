@@ -61,6 +61,9 @@ type fakeJFrog struct {
 	n        int
 	listKeys int // status for GET trusted keys; 0 means 200
 	bodies   []map[string]any
+	// hook, when set, sees every request first, outside the lock, so it may
+	// make requests of its own; true means it answered.
+	hook func(w http.ResponseWriter, r *http.Request) bool
 }
 
 type record struct {
@@ -84,6 +87,12 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 }
 
 func (f *fakeJFrog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	hook := f.hook
+	f.mu.Unlock()
+	if hook != nil && hook(w, r) {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if r.Header.Get("Authorization") != "Bearer "+token {
