@@ -72,6 +72,8 @@ These persistent flags are accepted on every subcommand:
 | `--policy-hardening <mode>` | `enforce` | Policy-verification hardening: `enforce` rejects dangerous policy configurations; `warn` downgrades them to loud warnings. Also settable via `CILOCK_POLICY_HARDENING`. |
 | `--no-color` | `false`, or `true` when `NO_COLOR` is set and not empty | Write log output without colour escape sequences ([no-color.org](https://no-color.org)). An explicit `--no-color=false` turns colour back on. |
 
+Every command that takes `--format` also takes `--json`, the same as `--format json`. `--json` together with any other `--format` value is a usage error (exit 64).
+
 ## Exit codes
 
 `cilock help exit-codes` prints this table.

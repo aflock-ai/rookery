@@ -123,6 +123,7 @@ The directory is credential state, not a general filesystem or network sandbox.`
 	bindNoColor(cmd, logger)
 	cmd.SetHelpFunc(conciseHelpFunc)
 	addSubcommands(cmd, daemonTools || experimentalDaemonEnabled())
+	addJSONAliases(cmd)
 	markUsageErrors(cmd)
 	return cmd
 }

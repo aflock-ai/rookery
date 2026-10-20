@@ -15,7 +15,7 @@ import (
 
 // cliSurfaceProvedDigest is the FNV-1a 64 of the cli_surface.json that the Lean
 // theorem surface_conforms (formal/cilock-cli/CilockCli/Conform.lean) was proved over.
-const cliSurfaceProvedDigest = "2c849ed3827de2e6"
+const cliSurfaceProvedDigest = "6803e5adf521dd0e"
 
 // cliSurfaceExceptions is every violation surface_conforms allows to stand, with its
 // reason. The proof shows these are exactly the live violations.
@@ -54,18 +54,6 @@ var cliSurfaceExceptions = []struct{ Rule, Subject, Reason string }{
 	{"CLI-2/working-dir", "skill path --dir", "not v5.0: rename with a deprecated alias after the v5.0 renames land (design §4 CLI-2)"},
 	{"CLI-2/input-file", "sign --infile", "not v5.0: rename with a deprecated alias after the v5.0 renames land (design §4 CLI-2)"},
 	{"CLI-4/json", "agent list", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "attach", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "attestors list", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "keyid show", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "kyverno explain", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "plan", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "policy guide", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "policy validate", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "tools list", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "tools show", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "tools standards", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "tools test-plan", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
-	{"CLI-4/json", "verify", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
 	{"CLI-4/json", "verify-bundle", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
 	{"CLI-12/hidden-flag", "cilock --help-advanced", "a help switch on the root, not a command input (cli/help.go)"},
 	{"CLI-12/hidden-flag", "pushgate status --poll-interval", "test-only polling knob (cli/pushgate.go)"},
@@ -89,7 +77,7 @@ func TestCLISurfaceIsTheProvedOne(t *testing.T) {
 
 // TestCLISurfaceExceptionsHaveReasons names each allowed violation as a subtest.
 func TestCLISurfaceExceptionsHaveReasons(t *testing.T) {
-	require.Len(t, cliSurfaceExceptions, 52)
+	require.Len(t, cliSurfaceExceptions, 40)
 	for _, e := range cliSurfaceExceptions {
 		t.Run(e.Rule+" "+e.Subject, func(t *testing.T) { require.NotEmpty(t, e.Reason) })
 	}

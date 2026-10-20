@@ -52,6 +52,7 @@
     "reason": "lists the compiled-in attestor registry (cli/attestors.go)",
     "allow": [
       "format",
+      "json",
       "args"
     ]
   },
@@ -227,6 +228,7 @@
     "reason": "parses and checks a policy and its keys; no network, no write (cli/policy_validate.go:70,77)",
     "allow": [
       "format",
+      "json",
       "policy",
       "publickey",
       "require-signed",
@@ -279,6 +281,7 @@
     "allow": [
       "category",
       "format",
+      "json",
       "source",
       "args"
     ]
@@ -288,6 +291,7 @@
     "reason": "reads the embedded tool catalog only",
     "allow": [
       "format",
+      "json",
       "section",
       "args"
     ]
@@ -296,7 +300,8 @@
     "class": "live",
     "reason": "reads the embedded standards catalog only",
     "allow": [
-      "format"
+      "format",
+      "json"
     ]
   },
   "tools test-plan": {
@@ -304,6 +309,7 @@
     "reason": "reads the embedded catalog only",
     "allow": [
       "format",
+      "json",
       "only",
       "args"
     ]
@@ -331,6 +337,7 @@
       "enable-archivista",
       "envelope",
       "format",
+      "json",
       "no-embedded-trust",
       "node-registration",
       "offline",

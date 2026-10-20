@@ -97,7 +97,7 @@ var reportsWithoutFlag = map[string]bool{"verify-bundle": true, "agent list": tr
 func surfaceKind(f *pflag.Flag) string {
 	t := f.Value.Type()
 	switch {
-	case t == "bool":
+	case t == pflagBoolType:
 		return "bool"
 	case strings.HasSuffix(t, "Slice") || strings.HasSuffix(t, "Array"):
 		return "repeatable"
