@@ -1,11 +1,15 @@
 package githubwebhook
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
 const (
 	EventPush              = "push"
 	EventPullRequestReview = "pull_request_review"
 	EventPullRequest       = "pull_request"
+	EventWorkflowJob       = "workflow_job"
 )
 
 // Repository contains the repository specific information found within the webhook's payload.
@@ -208,4 +212,52 @@ func AuthorFromCommitData(commitData map[string]any) (Author, error) {
 
 	author.Username = username
 	return author, nil
+}
+
+// WorkflowJob identifies the GitHub Actions job a workflow_job delivery
+// describes. IDs are kept as decimal strings: they arrive as JSON numbers, and
+// the subject is the number's text, not a float rendering of it.
+type WorkflowJob struct {
+	ID      string `json:"id"`
+	RunID   string `json:"run_id"`
+	HeadSha string `json:"head_sha"`
+}
+
+func WorkflowJobFromPayload(payload map[string]any) (WorkflowJob, error) {
+	job := WorkflowJob{}
+	jobData, ok := payload["workflow_job"].(map[string]any)
+	if !ok {
+		return job, fmt.Errorf("workflow job data not found in payload")
+	}
+
+	id, ok := jsonInteger(jobData["id"])
+	if !ok {
+		return job, fmt.Errorf("id not in workflow job data")
+	}
+	job.ID = id
+
+	runID, ok := jsonInteger(jobData["run_id"])
+	if !ok {
+		return job, fmt.Errorf("run_id not in workflow job data")
+	}
+	job.RunID = runID
+
+	sha, ok := jobData["head_sha"].(string)
+	if !ok {
+		return job, fmt.Errorf("head_sha not in workflow job data")
+	}
+	job.HeadSha = sha
+	return job, nil
+}
+
+// jsonInteger renders a JSON number decoded into a float64 as a positive
+// integer, refusing anything that is not exactly one. From 2^53 up a float64
+// no longer holds every integer: 2^53+1 decodes to 2^53, so the text could
+// name a different job.
+func jsonInteger(v any) (string, bool) {
+	f, ok := v.(float64)
+	if !ok || f <= 0 || f >= 1<<53 || f != float64(int64(f)) {
+		return "", false
+	}
+	return strconv.FormatInt(int64(f), 10), true
 }

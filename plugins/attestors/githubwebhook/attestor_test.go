@@ -18,6 +18,8 @@ package githubwebhook
 
 import (
 	"crypto"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -76,4 +78,92 @@ func subjectNames(subjects map[string]cryptoutil.DigestSet) []string {
 		names = append(names, name)
 	}
 	return names
+}
+
+// A workflow_job delivery binds to the run, the job and the commit it ran
+// against, so a hosted-runner job record joins to its commit and to the other
+// jobs of the same run without opening the payload.
+func TestWorkflowJobSubjectsBindRunJobAndCommit(t *testing.T) {
+	const sha = "89abcdef0123456789abcdef0123456789abcdef"
+	a := &Attestor{
+		Event: EventWorkflowJob,
+		Payload: map[string]any{
+			"action": "completed",
+			"workflow_job": map[string]any{
+				"id":                float64(52000000123),
+				"run_id":            float64(18000000456),
+				"head_sha":          sha,
+				"status":            "completed",
+				"runner_group_name": "GitHub Actions",
+			},
+		},
+	}
+
+	subjects := a.Subjects()
+
+	for name, value := range map[string]string{
+		"workflowjob:52000000123": "52000000123",
+		"workflowrun:18000000456": "18000000456",
+	} {
+		got, ok := subjects[name]
+		if !ok {
+			t.Errorf("subject %q missing; subjects: %v", name, subjectNames(subjects))
+			continue
+		}
+		want, err := cryptoutil.CalculateDigestSetFromBytes([]byte(value), []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.Equal(want) {
+			t.Errorf("subject %q digests something other than %q", name, value)
+		}
+	}
+
+	head, ok := subjects["workflowjobheadsha:"+sha]
+	if !ok {
+		t.Fatalf("head sha subject missing; subjects: %v", subjectNames(subjects))
+	}
+	if head[cryptoutil.DigestValue{Hash: crypto.SHA1}] != sha {
+		t.Errorf("head sha subject carries %v, want sha1 %s", head, sha)
+	}
+}
+
+// A workflow_job body without a job object yields only the generic subjects;
+// it must not invent identifiers.
+func TestWorkflowJobWithoutJobObjectAddsNoJobSubjects(t *testing.T) {
+	a := &Attestor{Event: EventWorkflowJob, Payload: map[string]any{"action": "completed"}}
+	for name := range a.Subjects() {
+		if name != "event:"+EventWorkflowJob {
+			t.Errorf("unexpected subject %q", name)
+		}
+	}
+}
+
+// An id is decoded the way Attest decodes it, through encoding/json into a
+// float64. 2^53+1 arrives as 2^53, so anything from 2^53 up could name a
+// different job and must yield no job subject; 2^53-1 is exact.
+func TestWorkflowJobIDsBeyondFloatPrecisionAreRefused(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"9007199254740991": true,
+		"9007199254740992": false,
+		"9007199254740993": false,
+	} {
+		var payload map[string]any
+		body := `{"workflow_job":{"id":` + raw + `,"run_id":1,"head_sha":"89abcdef0123456789abcdef0123456789abcdef"}}`
+		if err := json.Unmarshal([]byte(body), &payload); err != nil {
+			t.Fatal(err)
+		}
+		a := &Attestor{Event: EventWorkflowJob, Payload: payload}
+		_, got := a.Subjects()["workflowjob:"+raw]
+		if got != want {
+			t.Errorf("id %s: workflowjob subject present = %v, want %v; subjects: %v", raw, got, want, subjectNames(a.Subjects()))
+		}
+		if !want {
+			for name := range a.Subjects() {
+				if strings.HasPrefix(name, "workflowjob:") {
+					t.Errorf("id %s produced subject %q", raw, name)
+				}
+			}
+		}
+	}
 }

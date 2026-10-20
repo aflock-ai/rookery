@@ -125,6 +125,11 @@ func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 			log.Debugf("could not add pull request review subjects: %v", err)
 		}
 
+	case EventWorkflowJob:
+		if err := addWorkflowJobSubjects(a.Payload, toHash, subjects); err != nil {
+			log.Debugf("could not add workflow job subjects: %v", err)
+		}
+
 	default:
 		log.Debugf("unhandled github webhook event type: %v", a.Event)
 	}
@@ -219,5 +224,19 @@ func addPullRequestSubjects(payload map[string]any, toHash map[string]string, su
 		}
 	}
 
+	return nil
+}
+
+func addWorkflowJobSubjects(payload map[string]any, toHash map[string]string, subjects map[string]cryptoutil.DigestSet) error {
+	job, err := WorkflowJobFromPayload(payload)
+	if err != nil {
+		return fmt.Errorf("could not get workflow job from webhook payload: %w", err)
+	}
+
+	toHash[fmt.Sprintf("workflowjob:%v", job.ID)] = job.ID
+	toHash[fmt.Sprintf("workflowrun:%v", job.RunID)] = job.RunID
+	subjects[fmt.Sprintf("workflowjobheadsha:%v", job.HeadSha)] = cryptoutil.DigestSet{
+		cryptoutil.DigestValue{Hash: crypto.SHA1, GitOID: false}: job.HeadSha,
+	}
 	return nil
 }
