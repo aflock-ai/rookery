@@ -18,6 +18,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -101,6 +102,24 @@ const (
 	portAnswered
 )
 
+// portHolderCommand is the OS's own command that names the process listening
+// on addr's port, so a daemon-reachable hint is something to run rather than
+// prose (AG-7, cilock-d-ux.md F7).
+func portHolderCommand(goos, addr string) string {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		port = addr
+	}
+	switch goos {
+	case "darwin":
+		return "lsof -nP -iTCP:" + port + " -sTCP:LISTEN"
+	case "windows":
+		return "netstat -ano -p tcp | findstr :" + port
+	default:
+		return "ss -ltnp 'sport = :" + port + "'"
+	}
+}
+
 // probeDaemon reports what holds addr. Refused is the only answer read as
 // "nothing there"; a timeout, a cancelled context, or any other error is
 // "could not read", which warns and never claims the port is free.
@@ -131,14 +150,14 @@ func probeDaemon(ctx context.Context, addr string) (DoctorCheck, portState) {
 		}
 		c.Status = doctorWarn
 		c.Detail = "could not read whether cilockd answers " + url + ": " + err.Error()
-		c.Hint = "run cilock doctor again; if it repeats, something holds the port without answering"
+		c.Hint = "run `cilock doctor` again; if it repeats, something holds the port without answering: `" + portHolderCommand(runtime.GOOS, addr) + "` shows what"
 		return c, portUnknown
 	}
 	_ = resp.Body.Close()
 	if got := resp.Header.Get(cilockd.ProtocolHeader); got != strconv.Itoa(cilockd.ProtocolVersion) {
 		c.Status = doctorWarn
 		c.Detail = "something answers " + url + " but it is not cilockd (" + cilockd.ProtocolHeader + ": " + strconv.Quote(got) + "); a daemon installed later cannot bind this port"
-		c.Hint = "find the process holding " + addr + " and stop it before installing cilockd"
+		c.Hint = "find the process holding " + addr + " with `" + portHolderCommand(runtime.GOOS, addr) + "` and stop it before installing cilockd"
 		return c, portAnswered
 	}
 	c.Status = doctorPass

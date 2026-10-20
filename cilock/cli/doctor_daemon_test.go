@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -162,6 +163,37 @@ func TestDoctorJSONCleanMachineIsOKWithDaemonRowsSkipped(t *testing.T) {
 	for _, name := range daemonCheckNames {
 		if c, ok := rows[name]; !ok || c.Status != doctorSkip {
 			t.Errorf("%s: %+v, want present and skip", name, c)
+		}
+	}
+}
+
+// Every daemon-reachable hint is a command the person can run, not prose
+// (AG-7, cilock-d-ux.md F7): a port held by something else, or a probe that
+// could not be read, names the OS's own command that shows what holds it.
+func TestDaemonReachableHintsAreRunnableCommands(t *testing.T) {
+	squatter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer squatter.Close()
+	addr := strings.TrimPrefix(squatter.URL, "http://")
+	c := daemonRows(daemonChecks(context.Background(), addr))[checkNameDaemonReachable]
+	if want := "`" + portHolderCommand(runtime.GOOS, addr) + "`"; !strings.Contains(c.Hint, want) {
+		t.Errorf("squatter hint %q does not name %s", c.Hint, want)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	closed := closedLoopbackAddr(t)
+	c = daemonRows(daemonChecks(ctx, closed))[checkNameDaemonReachable]
+	if !strings.Contains(c.Hint, "`cilock doctor`") || !strings.Contains(c.Hint, "`"+portHolderCommand(runtime.GOOS, closed)+"`") {
+		t.Errorf("unread hint %q does not name `cilock doctor` and the port-holder command", c.Hint)
+	}
+	for goos, want := range map[string]string{
+		"darwin":  "lsof -nP -iTCP:7717 -sTCP:LISTEN",
+		"linux":   "ss -ltnp 'sport = :7717'",
+		"windows": "netstat -ano -p tcp | findstr :7717",
+	} {
+		if got := portHolderCommand(goos, "127.0.0.1:7717"); got != want {
+			t.Errorf("%s: %q, want %q", goos, got, want)
 		}
 	}
 }
