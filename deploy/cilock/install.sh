@@ -45,8 +45,10 @@
 #   CILOCK_VERSION   Version (e.g. v2.0.0) to install. Defaults to the latest
 #                    stable from cilock.dev/dl/manifest.json. Pre-releases
 #                    (e.g. -rc1) do not move "latest" — install them explicitly.
-#   CILOCK_BIN_DIR   Install directory. Defaults to /usr/local/bin if writable,
-#                    else $HOME/.local/bin.
+#   CILOCK_BIN_DIR   Install directory, created if missing. Defaults to
+#                    /usr/local/bin if writable (or via sudo), else
+#                    $HOME/.local/bin. sudo is used only when this user cannot
+#                    write the directory and sudo is installed.
 #   CILOCK_DIST_BASE Override the distribution origin (default https://cilock.dev).
 
 # POSIX sh only: under `curl ... | sh` the shebang above is never read.
@@ -204,6 +206,22 @@ resolve_bin_dir() {
   printf '%s\n' "$fallback"
 }
 
+# prepare_bin_dir DIR: create DIR if this user can, and set use_sudo to 1 only
+# when this user cannot write it AND a sudo exists to escalate through. Root in
+# a docker build has no sudo and needs none: it can create any missing
+# CILOCK_BIN_DIR itself (#13614). Without sudo, refuse here, naming the
+# directory, before anything is downloaded.
+prepare_bin_dir() {
+  [ -d "$1" ] || mkdir -p "$1" 2>/dev/null || true
+  if [ -d "$1" ] && [ -w "$1" ]; then
+    use_sudo=0
+  elif command -v sudo >/dev/null 2>&1; then
+    use_sudo=1
+  else
+    die "cannot write the install directory ${1}: this user cannot create or write it, and sudo is not installed to escalate. Create ${1} with write access for this user, or set CILOCK_BIN_DIR to a directory this user can write."
+  fi
+}
+
 main() {
   require curl "https://curl.se"
   require tar "your package manager"
@@ -222,6 +240,7 @@ main() {
   version="$(resolve_version "$manifest")"
   version_clean="${version#v}"
   bin_dir="$(resolve_bin_dir)"
+  prepare_bin_dir "$bin_dir"
 
   log "installing cilock ${version} for ${os}/${arch} to ${bin_dir}"
 
@@ -267,10 +286,12 @@ main() {
   tar -xzf "${tmpdir}/${archive}" -C "${tmpdir}"
 
   log "  installing to ${bin_dir}/cilock"
-  if [ -w "$bin_dir" ]; then
-    install -m 0755 "${tmpdir}/cilock" "${bin_dir}/cilock"
-  else
+  if [ "$use_sudo" = 1 ]; then
+    log "  ${bin_dir} is not writable by this user; escalating with sudo"
+    [ -d "$bin_dir" ] || sudo mkdir -p "$bin_dir"
     sudo install -m 0755 "${tmpdir}/cilock" "${bin_dir}/cilock"
+  else
+    install -m 0755 "${tmpdir}/cilock" "${bin_dir}/cilock"
   fi
 
   commit="$(printf '%s' "$manifest" | manifest_commit "$version")"

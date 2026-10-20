@@ -29,6 +29,13 @@
 #  11. install, and refuse a tampered archive, with only sha256sum, only
 #      shasum or only openssl on PATH, and with none of them refuse and name
 #      what to install;
+#  12. for every CILOCK_BIN_DIR state (exists, missing, exists but locked,
+#      missing under a locked parent, missing under a regular file), with sudo
+#      absent from PATH and with a recording sudo present: install without sudo
+#      whenever this user can write or create the directory (root in a docker
+#      build with no sudo is exactly "missing" + "absent", #13614), escalate
+#      only through a sudo that exists, and without one refuse with an error
+#      naming the directory, never "sudo: not found";
 # and, in every case, pass or fail, remove its staging directory.
 #
 # The docs also print copy-paste recipes for installing by hand, and they
@@ -121,6 +128,26 @@ digest_path() {
   printf '%s\n' "$dir:$work/base"
 }
 digest_tools="sha256sum shasum openssl"
+
+# Case 12 needs a PATH with no sudo on it, whatever the host has: link every
+# executable on PATH except sudo into one directory. And a sudo that records
+# each command it was asked to run (and runs none), for the escalation cases.
+mkdir -p "$work/nosudo" "$work/fakesudo"
+IFS=: read -r -a path_dirs <<<"$PATH"
+for pd in "${path_dirs[@]}"; do
+  [ -d "$pd" ] || continue
+  for f in "$pd"/*; do
+    n="${f##*/}"
+    if [ "$n" != sudo ] && [ -f "$f" ] && [ -x "$f" ] && [ ! -e "$work/nosudo/$n" ]; then
+      ln -s "$f" "$work/nosudo/$n"
+    fi
+  done
+done
+cat > "$work/fakesudo/sudo" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$work/sudo.log"
+EOF
+chmod +x "$work/fakesudo/sudo"
 
 build_dist() {
   # $1 = dist dir, $2 = with-manifest-sha | envelopes-block-first | no-manifest-sha
@@ -365,6 +392,75 @@ for sh in "${shells[@]}"; do
   else
     pass "11/none/$sh" "refused with no digest tool, and named the ones to install"
   fi
+
+  # --- 12. CILOCK_BIN_DIR: create it; escalate only via a sudo that exists ----
+  dist="$d/dist12"
+  build_dist "$dist" with-manifest-sha
+  rm -f "$work/err"
+  if PATH="$work/nosudo" "$sh" -c 'command -v sudo' >/dev/null 2>&1; then
+    fail "12/$sh" "the sudo-free PATH still resolves a sudo, so the no-sudo cases prove nothing"
+  fi
+  for state in exists missing exists-locked missing-locked missing-under-file; do
+    for sudo_mode in absent present; do
+      label="12/$state/sudo-$sudo_mode/$sh"
+      base="$d/bin12-$state-$sudo_mode"
+      case "$state" in
+        exists) mkdir -p "$base/bin"; target="$base/bin" ;;
+        missing) mkdir -p "$base"; target="$base/opt/cilock" ;; # parent missing too: needs -p
+        exists-locked) mkdir -p "$base/bin"; chmod 0555 "$base/bin"; target="$base/bin" ;;
+        missing-locked) mkdir -p "$base/opt"; chmod 0555 "$base/opt"; target="$base/opt/cilock" ;;
+        missing-under-file) mkdir -p "$base"; : > "$base/opt"; target="$base/opt/cilock" ;;
+      esac
+      case "$state" in exists|missing) writable=1 ;; *) writable=0 ;; esac
+      if [ "$writable" = 0 ] && [ "$state" != missing-under-file ] && [ "$(id -u)" -eq 0 ]; then
+        # Root writes through 0555; missing-under-file still runs the refusal as root.
+        echo "NOT RUN[$label]: running as root, so a 0555 directory is writable"
+        continue
+      fi
+      : > "$work/sudo.log"
+      p="$work/shim:$work/nosudo"
+      [ "$sudo_mode" = present ] && p="$work/shim:$work/fakesudo:$work/nosudo"
+      rm -rf "$work/stage"; mkdir -p "$work/stage"
+      if cat -- "$INSTALL_SH" | PATH="$p" INSTALL_TEST_STAGE="$work/stage" \
+        CILOCK_DIST_BASE="file://$dist" CILOCK_BIN_DIR="$target" "$sh" >/dev/null 2>"$work/err"; then
+        rc=0
+      else
+        rc=$?
+      fi
+      if [ "$writable" = 1 ]; then
+        if [ "$rc" -ne 0 ] || [ ! -x "$target/cilock" ]; then
+          fail "$label" "this user can create/write $target, so cilock must install there (rc=$rc)"
+        elif [ -s "$work/sudo.log" ]; then
+          fail "$label" "escalated although $target is writable: $(tr '\n' ';' < "$work/sudo.log")"
+        else
+          pass "$label" "installed into $target without sudo"
+        fi
+      elif [ "$sudo_mode" = present ]; then
+        if [ "$rc" -ne 0 ]; then
+          fail "$label" "sudo exists but the install failed (rc=$rc)"
+        elif ! grep -F " $target/cilock" "$work/sudo.log" | grep '^install -m 0755 ' >/dev/null; then
+          fail "$label" "did not escalate the install into $target through sudo"
+        elif [ "${state#missing}" != "$state" ] && ! grep -qxF "mkdir -p $target" "$work/sudo.log"; then
+          fail "$label" "did not create the missing $target through sudo"
+        else
+          pass "$label" "escalated through the sudo that exists"
+        fi
+      else
+        if [ "$rc" -eq 0 ] || [ -e "$target/cilock" ]; then
+          fail "$label" "reported success with no way to write $target (rc=$rc)"
+        elif grep -qF 'not found' "$work/err"; then
+          fail "$label" "ran a sudo that is not installed instead of refusing"
+        elif ! grep -F 'error: ' "$work/err" | grep -F "$target" >/dev/null; then
+          fail "$label" "refused without an error naming $target"
+        elif staging_left; then
+          fail "$label" "left its staging directory behind after a refusal"
+        else
+          pass "$label" "refused, naming $target"
+        fi
+      fi
+      chmod -R u+w "$base" 2>/dev/null || true
+    done
+  done
 done
 
 # --- 7/8 shared: the documented recipes -----------------------------------------
