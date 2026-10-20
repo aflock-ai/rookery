@@ -90,6 +90,11 @@ var entries = []Entry{
 		Remedy:    "no client action; operator: cilock daemon upgrade when a release names this OS build, else file the OS build",
 	},
 	{
+		Code: "daemon-install-unsafe-path", Actor: ActorOperator, Binding: "install", Evaluated: true,
+		FirstLine: "a path cilockd install writes as root is a symlink, a second name of another file, or under a directory another account can write",
+		Remedy:    "no client action; operator: remove the named entry, or make every directory above it root-owned and not group- or other-writable, then rerun the install",
+	},
+	{
 		Code: "daemon-listen-not-loopback", Actor: ActorOperator, Binding: "listener", Evaluated: true,
 		FirstLine: "cilockd binds only 127.0.0.1:7717; a non-loopback bind is refused, never served",
 		Remedy:    "no client action; operator: fix --listen or CILOCKD_LISTEN",
