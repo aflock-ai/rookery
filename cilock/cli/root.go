@@ -95,6 +95,9 @@ The directory is credential state, not a general filesystem or network sandbox.`
 				cmd.SilenceUsage = true
 				return errHelpAdvanced
 			}
+			if err := checkFlagUsage(cmd); err != nil {
+				return err
+			}
 			return preRoot(cmd, ro, logger, &cpuProfileFile)
 		},
 		PersistentPostRun: func(cmd *cobra.Command, args []string) {
@@ -120,6 +123,7 @@ The directory is credential state, not a general filesystem or network sandbox.`
 	bindNoColor(cmd, logger)
 	cmd.SetHelpFunc(conciseHelpFunc)
 	addSubcommands(cmd, daemonTools || experimentalDaemonEnabled())
+	markUsageErrors(cmd)
 	return cmd
 }
 
@@ -168,6 +172,7 @@ func addSubcommands(cmd *cobra.Command, withDaemon bool) {
 	cmd.AddCommand(AttestCmd())
 	cmd.AddCommand(CompletionCmd())
 	cmd.AddCommand(VersionCmd())
+	cmd.AddCommand(exitCodesTopicCmd())
 	cmd.AddCommand(AttestorsCmd())
 	cmd.AddCommand(PolicyCmd())
 	cmd.AddCommand(LicenseCmd())
@@ -217,13 +222,10 @@ func Execute() {
 		fmt.Fprintln(os.Stderr, notice) //nolint:gosec // G705: CLI notice to stderr, not an HTTP/HTML sink; every interpolated part is semver-validated or constant.
 	}
 	if failed {
-		// A policy verify distinguishes a denial (1) from a verification that
-		// could not be made (2); every other failure exits 1.
-		var coded interface{ ExitCode() int }
-		if errors.As(err, &coded) {
-			os.Exit(coded.ExitCode())
-		}
-		os.Exit(1)
+		// The documented table (`cilock help exit-codes`): a policy verify
+		// distinguishes a denial (1) from a verification that could not be
+		// made (2), a usage error exits 64, every other failure exits 1.
+		os.Exit(exitCodeFor(err))
 	}
 }
 

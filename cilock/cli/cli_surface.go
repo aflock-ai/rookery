@@ -17,6 +17,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"sort"
 	"strings"
 
@@ -77,9 +78,7 @@ type exitRow struct {
 
 // assertedFacts is what the code does today, read by hand.
 var assertedFacts = surfaceFacts{
-	UsageExit:        1,           // cli/root.go Execute: every error without ExitCode() exits 1
-	ExitTable:        []exitRow{}, // no documented table exists
-	EnvReads:         []string{},  // not wired yet: needs an env registry (design §5.2)
+	EnvReads:         []string{}, // not wired yet: needs an env registry (design §5.2)
 	EnvListed:        []string{},
 	PromptOnStdout:   true,  // cli/trust.go confirm: Fprint(cmd.OutOrStdout(), "Proceed? [y/N] ")
 	PromptWithoutTty: false, // cli/trust.go: the prompt runs only when isInteractive()
@@ -146,6 +145,17 @@ func noColorHonoured(root *cobra.Command) bool {
 		root.PersistentFlags().Lookup(noColorFlag) != nil
 }
 
+// measuredUsageExit is CLI-6's usage code as the binary produces it: a
+// fresh tree given an unknown flag, its error mapped by the same exitCodeFor
+// Execute exits with.
+func measuredUsageExit() int {
+	r := daemonToolTree()
+	r.SetArgs([]string{"--cli-surface-no-such-flag"})
+	r.SetOut(io.Discard)
+	r.SetErr(io.Discard)
+	return exitCodeFor(r.Execute())
+}
+
 // cliSurface renders the surface: one command per line, sorted by path, so a
 // change to one command is a one-line diff.
 func cliSurface() ([]byte, error) {
@@ -174,6 +184,8 @@ func cliSurface() ([]byte, error) {
 	facts := assertedFacts
 	facts.RootHasVersion = root.Version != "" && root.Flags().Lookup(versionFlag) != nil
 	facts.NoColorHonoured = noColorHonoured(root)
+	facts.ExitTable = exitTable
+	facts.UsageExit = measuredUsageExit()
 	fb, err := json.Marshal(facts)
 	if err != nil {
 		return nil, err

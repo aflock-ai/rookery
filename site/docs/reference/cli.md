@@ -72,6 +72,17 @@ These persistent flags are accepted on every subcommand:
 | `--policy-hardening <mode>` | `enforce` | Policy-verification hardening: `enforce` rejects dangerous policy configurations; `warn` downgrades them to loud warnings. Also settable via `CILOCK_POLICY_HARDENING`. |
 | `--no-color` | `false`, or `true` when `NO_COLOR` is set and not empty | Write log output without colour escape sequences ([no-color.org](https://no-color.org)). An explicit `--no-color=false` turns colour back on. |
 
+## Exit codes
+
+`cilock help exit-codes` prints this table.
+
+| Code | Meaning |
+|---|---|
+| `0` | Success. |
+| `1` | Failure or refusal: a command that ran and failed, or a policy that denied. |
+| `2` | Verification could not be carried out (`cilock verify`), as distinct from `1`, a policy that denied. |
+| `64` | Usage error: an unknown command or flag, a malformed flag value, a wrong number of arguments, a missing required flag, or flags that may not be combined. A command's own check of its inputs, once parsed, fails with `1`. |
+
 ## Platform session & CI trust
 
 These commands establish and inspect the platform session that attestation **upload** (and keyless signing-token exchange) need. Signing itself is keyless and needs no login; uploading to Archivista binds the evidence to your tenant/product, which is what the session carries. The onboarding path is `login` → (`use` to switch scope) → `trust` to let CI upload → `doctor` to preflight.
@@ -721,7 +732,7 @@ Because v0.3 product/material attestations [inline their Merkle leaves](../attes
 
 Full verifier flag list is in [`cilock/internal/options/verify.go`](https://github.com/aflock-ai/rookery/blob/main/cilock/internal/options/verify.go).
 
-Exit code **0** on policy pass, non-zero on any verification failure or error.
+Exit code **0** on policy pass, **1** when the policy denies, **2** when the verification could not be carried out, **64** on a usage error (see [Exit codes](#exit-codes)).
 
 ## `cilock verify-bundle`
 
