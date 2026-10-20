@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -80,7 +81,6 @@ type exitRow struct {
 var assertedFacts = surfaceFacts{
 	EnvReads:         []string{}, // not wired yet: needs an env registry (design §5.2)
 	EnvListed:        []string{},
-	PromptOnStdout:   true,  // cli/trust.go confirm: Fprint(cmd.OutOrStdout(), "Proceed? [y/N] ")
 	PromptWithoutTty: false, // cli/trust.go: the prompt runs only when isInteractive()
 }
 
@@ -156,6 +156,19 @@ func measuredUsageExit() int {
 	return exitCodeFor(r.Execute())
 }
 
+// promptReachesStdout is CLI-5 as the code behaves: the one prompt, `cilock
+// trust`'s question, plan and confirmation (cli/trust.go askTrust), run
+// against separate streams, reporting whether any of it reached stdout.
+func promptReachesStdout() bool {
+	var stdout bytes.Buffer
+	c := &cobra.Command{}
+	c.SetOut(&stdout)
+	c.SetErr(io.Discard)
+	c.SetIn(strings.NewReader("n\n"))
+	_ = askTrust(c, "https://platform.example.test", &options.ResolvedTrust{})
+	return stdout.Len() > 0
+}
+
 // cliSurface renders the surface: one command per line, sorted by path, so a
 // change to one command is a one-line diff.
 func cliSurface() ([]byte, error) {
@@ -186,6 +199,7 @@ func cliSurface() ([]byte, error) {
 	facts.NoColorHonoured = noColorHonoured(root)
 	facts.ExitTable = exitTable
 	facts.UsageExit = measuredUsageExit()
+	facts.PromptOnStdout = promptReachesStdout()
 	fb, err := json.Marshal(facts)
 	if err != nil {
 		return nil, err

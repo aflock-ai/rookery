@@ -77,7 +77,7 @@ func exitCodeFor(err error) int {
 // groups are checked in the root's PersistentPreRunE (checkFlagUsage), since
 // cobra validates them itself only after the hooks, with plain errors.
 func markUsageErrors(root *cobra.Command) {
-	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
+	root.SetFlagErrorFunc(func(c *cobra.Command, err error) error { return usageError{withFlagSuggestion(c, err)} })
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
 		// cobra.NoArgs stays itself: the MCP registry reads its identity to

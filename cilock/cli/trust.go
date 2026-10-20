@@ -152,12 +152,8 @@ func runTrust(cmd *cobra.Command, args []string, o *options.TrustOptions, platfo
 	}
 
 	// Interactive confirmation (skipped with --yes or when non-TTY+explicit).
-	if !yes && isInteractive() {
-		_, _ = fmt.Fprintf(out, "Trust this identity on %s?\n", auth.NormalizeURL(o.PlatformURL))
-		printPlan(out, resolved)
-		if !confirm(cmd) {
-			return fmt.Errorf("aborted")
-		}
+	if !yes && isInteractive() && !askTrust(cmd, o.PlatformURL, resolved) {
+		return fmt.Errorf("aborted")
 	}
 
 	if dryRun {
@@ -335,8 +331,18 @@ func detectCurrentRepo() (provider, slug, host string, err error) {
 	return options.ParseOriginRemote(strings.TrimSpace(string(b)))
 }
 
+// askTrust shows the identity about to be trusted and asks to proceed. The
+// question, its plan and the prompt all go to stderr, so stdout carries only
+// the result and a caller capturing it never reads a prompt (design CLI-5).
+func askTrust(cmd *cobra.Command, platformURL string, resolved *options.ResolvedTrust) bool {
+	ask := cmd.ErrOrStderr()
+	_, _ = fmt.Fprintf(ask, "Trust this identity on %s?\n", auth.NormalizeURL(platformURL))
+	printPlan(ask, resolved)
+	return confirm(cmd)
+}
+
 func confirm(cmd *cobra.Command) bool {
-	_, _ = fmt.Fprint(cmd.OutOrStdout(), "Proceed? [y/N] ")
+	_, _ = fmt.Fprint(cmd.ErrOrStderr(), "Proceed? [y/N] ")
 	sc := bufio.NewScanner(cmd.InOrStdin())
 	if !sc.Scan() {
 		return false

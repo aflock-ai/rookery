@@ -199,6 +199,18 @@ func addSubcommands(cmd *cobra.Command, withDaemon bool) {
 	}
 }
 
+// executeArgs runs one command line. A word naming no subcommand of a group
+// is refused first (unknownSubcommand), on a tree of its own; then a fresh
+// tree runs the line.
+func executeArgs(args []string) error {
+	if err := unknownSubcommand(New(), args); err != nil {
+		return err
+	}
+	root := New()
+	root.SetArgs(args)
+	return root.Execute()
+}
+
 func Execute() {
 	// git starts a remote helper by name (git-remote-pushgate <remote> <url>)
 	// and speaks its protocol on stdout: dispatch before Cobra, update checks,
@@ -210,7 +222,7 @@ func Execute() {
 	// reports (stderr only) after the real output. It can neither prompt nor
 	// change the exit code — see internal/updatecheck.
 	upd := startUpdateCheck(os.Args[1:])
-	err := New().Execute()
+	err := executeArgs(os.Args[1:])
 	failed := err != nil && !errors.Is(err, errHelpAdvanced)
 	if failed {
 		// Log the command's real error BEFORE waiting on / printing the
