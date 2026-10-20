@@ -215,6 +215,30 @@ func TestReleasePolicyInventoryResolution(t *testing.T) {
 	}
 }
 
+// releaseFixtureSignReceipt is a JSON string literal: the stdout of a darwin
+// sign run that passed every check sign-receipt.rego asks for.
+var releaseFixtureSignReceipt = func() string {
+	receipt, err := json.Marshal(map[string]any{
+		"tool": "cilock", "goos": "darwin", "goarch": "arm64",
+		"signer": "rcodesign", "signerVersion": "0.29.0",
+		"identifier": "com.testifysec.cilock", "teamId": "BV6FQB74F8",
+		"inputSha256": strings.Repeat("a", 64), "outputSha256": strings.Repeat("b", 64),
+		"verify": "passed",
+		"notary": map[string]any{
+			"submissionId": "bef720b8-3f44-4987-8779-5eacf6ea83cf", "status": "Accepted",
+			"archiveSha256": strings.Repeat("c", 64), "cdhash": strings.Repeat("d", 40),
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	line, err := json.Marshal("cilock-sign-receipt: " + string(receipt) + "\n")
+	if err != nil {
+		panic(err)
+	}
+	return string(line)
+}()
+
 func TestReleasePolicyInventoryWorkflow(t *testing.T) {
 	// Only an in-memory test principal signs fixtures. No platform credentials,
 	// authoritative policy signatures, publication, or activation are involved.
@@ -301,6 +325,12 @@ func TestReleasePolicyInventoryWorkflow(t *testing.T) {
 							body = []byte(`{"_meta":{"version":"v0.2","keyGuard":{"applied":true,"dumpable":false}},"exitcode":0}`)
 							if mode == "bad-keyguard" {
 								body = bytes.Replace(body, []byte(`"applied":true`), []byte(`"applied":false`), 1)
+							}
+							// The signed-binary policy's sign step reads the
+							// signing receipt sign-binary.sh prints
+							// (deploy/dist/rego/sign-receipt.rego).
+							if name == "sign" {
+								body = bytes.Replace(body, []byte(`"exitcode":0`), []byte(`"exitcode":0,"stdout":`+releaseFixtureSignReceipt), 1)
 							}
 						}
 						captured = append(captured, attestation.NewRawAttestation(required.Type, body))
