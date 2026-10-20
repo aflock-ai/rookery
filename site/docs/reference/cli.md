@@ -36,7 +36,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock attest vex` | Author a signed OpenVEX document from a triage decision (validated against the spec before it is signed). |
 | `cilock sign [file]` | Sign an arbitrary file (typically a policy) with the configured signer. |
 | `cilock verify` | Verify an artifact (subject) against a signed policy using attestations as evidence. |
-| `cilock verify-bundle` | Verify a Sigstore bundle (`application/vnd.dev.sigstore.bundle*`) under the Sigstore client verification procedure. |
+| `cilock verify-bundle` | Verify a Sigstore bundle (`application/vnd.dev.sigstore.bundle*`) under the Sigstore client verification procedure. Needs a cilock built with `-tags sigstore_verify`. |
 | `cilock policy from-bundles` | Generate a starter Witness policy from one or more signed attestation bundles. |
 | `cilock policy from-commit` | Author a Witness policy from a commit's CI attestations already in the platform's Archivista. |
 | `cilock policy push` | Upload a signed policy DSSE to the platform and create a release. |
@@ -45,7 +45,7 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock policy draft` | Hydrate a hand-authored policy with the tenant's platform trust roots. Returns it UNSIGNED. |
 | `cilock keyid` | Print the canonical keyid (`hex(sha256(PEM(pub)))`) derived from a public or private key. |
 | `cilock kyverno explain <image@digest>` | Say in plain words why Kyverno would admit or deny an image that carries VSAs. Not in a release yet. |
-| `cilock kyverno policy --keyless` | Render a Kyverno ImageValidatingPolicy that admits on the platform's keyless VSA, with the platform's trust inline. Not in a release yet. |
+| `cilock kyverno policy --keyless` | Render a Kyverno ImageValidatingPolicy that admits on the platform's keyless VSA, with the platform's trust inline. Needs a cilock built with `-tags sigstore_verify`. Not in a release yet. |
 | `cilock bundle create` / `inspect` | Build or inspect a portable attestation bundle (tar.gz of DSSE envelopes). |
 | `cilock fetch <gitoid>` | Download any attestation from Archivista by its gitoid, verified against that content address. Added after 4.4.0. |
 | `cilock attach <repo>@sha256:<hex>` | Attach signed attestations to an OCI image: Sigstore bundle referrers by default, or the cosign `.att` tag when the registry has no referrers API. |
@@ -749,6 +749,12 @@ cilock verify-bundle --bundle app.sigstore.json \
 
 On success it prints `Verified OK` and exits **0**; any failed check exits non-zero with the reason.
 
+`verify-bundle` needs sigstore-go, which the default build of cilock, the release binaries included, leaves out. That build keeps the command but refuses every call, exit non-zero, with `cilock verify-bundle is not in this build of cilock`. Build one that verifies from the rookery `cilock` module:
+
+```bash
+GOWORK=off go build -tags sigstore_verify -o cilock ./cmd/cilock
+```
+
 ## `cilock bundle`
 
 > Build or inspect a portable attestation **bundle** (a tar.gz of DSSE envelopes) — the offline-evidence companion to [`cilock verify --bundle`](#cilock-verify). `create` walks Archivista's subject graph from a digest and packs everything reachable; `inspect` prints a bundle's manifest so you can see what's inside before verifying.
@@ -1138,7 +1144,7 @@ cilock kyverno explain registry.example.com/acme/app@sha256:4f… --keys judge-v
 
 ## `cilock kyverno policy`
 
-> Not in a release yet. `--keyless` prints a Kyverno `ImageValidatingPolicy` (with `--namespace`, a `NamespacedImageValidatingPolicy`) that admits a pod only when each image carries a `PASSED` VSA signed keyless by the platform, about that image's own digest and, with `--policy-digest`, about that policy. It checks every container kind (`containers`, `initContainers`, `ephemeralContainers`) on pod create and update, and on the `pods/ephemeralcontainers` subresource `kubectl debug` writes to. The trust is inline as a Sigstore trusted root built from the platform's discovery document: the Fulcio chain (`signing.trust_bundle_pem`) and the TSA chain (`signing.tsa_cert_chain_url`), with no transparency or CT log, so the policy sets `insecureIgnoreTlog` and `insecureIgnoreSCT` and Kyverno checks the certificate at the RFC 3161 time. No other policy on the cluster changes. It refuses trust material it cannot render whole: not exactly one self-signed Fulcio root, a certificate that does not chain to it, or a TSA chain without exactly one leaf under one root. Kyverno still needs egress to public-good TUF for a keyless attestor. Attach the VSA with `cilock attach --trust-bundle` naming the same `signing.trust_bundle_pem`.
+> Not in a release yet. `--keyless` prints a Kyverno `ImageValidatingPolicy` (with `--namespace`, a `NamespacedImageValidatingPolicy`) that admits a pod only when each image carries a `PASSED` VSA signed keyless by the platform, about that image's own digest and, with `--policy-digest`, about that policy. It checks every container kind (`containers`, `initContainers`, `ephemeralContainers`) on pod create and update, and on the `pods/ephemeralcontainers` subresource `kubectl debug` writes to. The trust is inline as a Sigstore trusted root built from the platform's discovery document: the Fulcio chain (`signing.trust_bundle_pem`) and the TSA chain (`signing.tsa_cert_chain_url`), with no transparency or CT log, so the policy sets `insecureIgnoreTlog` and `insecureIgnoreSCT` and Kyverno checks the certificate at the RFC 3161 time. No other policy on the cluster changes. It refuses trust material it cannot render whole: not exactly one self-signed Fulcio root, a certificate that does not chain to it, or a TSA chain without exactly one leaf under one root. Kyverno still needs egress to public-good TUF for a keyless attestor. Attach the VSA with `cilock attach --trust-bundle` naming the same `signing.trust_bundle_pem`. Rendering the trusted root needs sigstore-go, so like [`cilock verify-bundle`](#cilock-verify-bundle) this command needs a cilock built with `-tags sigstore_verify`; the default build refuses it before reading the platform.
 
 | Flag | Default | Description |
 |---|---|---|

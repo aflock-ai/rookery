@@ -100,7 +100,10 @@ checking.
 ## Run it yourself
 
 The recording used `cilock` built from `main` at commit `5b614726`; the
-`verify-bundle` command ships in CI/lock 4.6.0 and later. Verification needs
+`verify-bundle` command ships in CI/lock 4.6.0 and later. Releases after
+4.7.0-rc.2 leave it out of the default binary, which no longer links
+sigstore-go: build cilock with `GOWORK=off go build -tags sigstore_verify ./cmd/cilock`
+from the rookery `cilock` module. Verification needs
 network access to fetch the Sigstore trusted root unless you pass
 `--trusted-root` with a local `trusted_root.json`.
 

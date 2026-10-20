@@ -1,5 +1,7 @@
 // jade:ring local
 
+//go:build sigstore_verify
+
 // Copyright 2026 TestifySec, Inc.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
