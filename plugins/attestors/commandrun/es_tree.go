@@ -21,9 +21,10 @@ import (
 	"sync"
 )
 
-// The Endpoint Security process tree, identity core only (fork, exec, exit).
-// File events, hashing, the liveness barrier and the predicate diagnostics
-// are later slices of #13428; nothing selects this backend yet.
+// The Endpoint Security process tree: fork, exec and exit place processes,
+// and file mutation events are filed on the image that made them. Read
+// hashing, the liveness barrier and the predicate diagnostics are later
+// slices of #13428; nothing selects this backend yet.
 //
 // A process is its audit token, never a bare pid. The tracer is cilock's
 // exact token. The root is the first fork (or, when that fork was dropped,
@@ -57,8 +58,13 @@ type esCounters struct {
 	ForeignEvents uint64
 	// TokensMissing: an actor, fork child or exec target with no pid.
 	TokensMissing uint64
-	// PathsTruncated: exec images whose path the kernel cut.
+	// PathsTruncated: events whose path the kernel cut, one per event.
 	PathsTruncated uint64
+	// UnixSocketConnects: in-tree unix-domain connects recorded. Inet
+	// traffic is not observed by this backend at all.
+	UnixSocketConnects uint64
+	// MalformedEvents: in-tree file events that named no path.
+	MalformedEvents uint64
 	// InheritedRecordsOmitted: inherited images that did nothing observable.
 	InheritedRecordsOmitted uint64
 }
@@ -68,6 +74,8 @@ type esCounters struct {
 type esRecord struct {
 	info  *ProcessInfo
 	execd bool
+	// writes dedups FileOps.Writes per path, as the Linux recorders do.
+	writes map[string]bool
 }
 
 // esProc is one incarnation: admitted by a fork (or the root's exec),
@@ -209,8 +217,126 @@ func (s *esState) applyLocked(m *esMessage, pos uint64) {
 		}
 		p.current().info.ExitCode = esExitCode(m.Event.Exit.Stat)
 		delete(s.byToken, actor)
+	case m.kind() == "":
+		// Not an event this backend reads.
+	case p == nil:
+		s.n.ForeignEvents++
+	default:
+		s.recordFileEvent(p.current(), m)
 	}
-	// Other event kinds are a later slice's; until then they are ignored.
+}
+
+// BSD open flags as es_event_open_t.fflag carries them (sys/fcntl.h FFLAGS).
+const (
+	esFWRITE = 0x0002
+	esOCREAT = 0x0200
+	esOTRUNC = 0x0400
+)
+
+// esOpenGrantsWrite is the Linux backends' write-intent rule (openGrantsWrite)
+// in FFLAGS form: write access, or O_CREAT or O_TRUNC in any mode. Read-write
+// alone counts, because a shared writable mapping changes the file with no
+// write call, and the open is then the only trace of it.
+func esOpenGrantsWrite(fflag int) bool { return fflag&(esFWRITE|esOCREAT|esOTRUNC) != 0 }
+
+// recordFileEvent files an in-tree file event on the image that made it.
+// Writes are paths the build may have produced (hashed at the end of the run
+// by a later slice); renames and unlinks are mutations; a unix-domain
+// connect is recorded beside the counter. Only regular files are writes: a
+// terminal, /dev/null or a directory is not an output. Every path goes
+// through untruncated, and an event whose path is cut counts once.
+func (s *esState) recordFileEvent(r *esRecord, m *esMessage) {
+	ev := &m.Event
+	switch {
+	case ev.Open != nil:
+		f := &ev.Open.File
+		if esOpenGrantsWrite(ev.Open.FFlag) && f.regular() {
+			s.recordWrite(r, f.Path, f.PathTruncated, m.Time)
+		}
+	case ev.Close != nil:
+		f := &ev.Close.Target
+		// A writable mapping is a write the modified flag can miss (ld writes
+		// its output through mmap).
+		if (ev.Close.Modified || ev.Close.WasMappedWritable) && f.regular() {
+			s.recordWrite(r, f.Path, f.PathTruncated, m.Time)
+		}
+	case ev.Create != nil:
+		if path, truncated, regular := ev.Create.Destination.path(); regular || truncated || path == "" {
+			s.recordWrite(r, path, truncated, m.Time)
+		}
+	case ev.Link != nil:
+		// A new name for existing bytes is a path the build produced, when
+		// those bytes are a regular file: the link's type is its source's.
+		if ev.Link.Source.regular() {
+			path := esJoin(ev.Link.TargetDir.Path, ev.Link.TargetFilename)
+			s.recordWrite(r, path, ev.Link.TargetDir.PathTruncated, m.Time)
+		}
+	case ev.Rename != nil:
+		src := ev.Rename.Source
+		dst, dstTruncated, _ := ev.Rename.Destination.path()
+		if src.PathTruncated || dstTruncated {
+			// One event, one count: either end being wrong makes the
+			// whole rename unusable.
+			s.n.PathsTruncated++
+			return
+		}
+		if !filepath.IsAbs(src.Path) || !filepath.IsAbs(dst) {
+			s.n.MalformedEvents++
+			return
+		}
+		fo := esFileOps(r.info)
+		fo.Renames = append(fo.Renames, FileRename{OldPath: src.Path, NewPath: dst, Timestamp: m.Time})
+	case ev.Unlink != nil:
+		if path, ok := s.namedPath(ev.Unlink.Target.Path, ev.Unlink.Target.PathTruncated); ok {
+			fo := esFileOps(r.info)
+			fo.Deletes = append(fo.Deletes, FileDelete{Path: path, Timestamp: m.Time})
+		}
+	case ev.UIPCConnect != nil:
+		path, ok := s.namedPath(ev.UIPCConnect.File.Path, ev.UIPCConnect.File.PathTruncated)
+		if !ok {
+			return
+		}
+		s.n.UnixSocketConnects++
+		if r.info.Network == nil {
+			r.info.Network = &NetworkActivity{}
+		}
+		r.info.Network.Connections = append(r.info.Network.Connections, NetworkConnection{
+			Syscall: "connect", Family: "AF_UNIX", Address: path, FD: FDNotObservable, Timestamp: m.Time,
+		})
+	}
+}
+
+// namedPath is untruncated for a path an event must carry: a cut path is
+// counted as truncated, an empty or relative one (its location unknown) as
+// malformed, and neither is recorded.
+func (s *esState) namedPath(path string, truncated bool) (string, bool) {
+	path, ok := s.untruncated(path, truncated)
+	if ok && !filepath.IsAbs(path) {
+		s.n.MalformedEvents++
+		return "", false
+	}
+	return path, ok
+}
+
+// recordWrite records path as written by the image, once per image.
+func (s *esState) recordWrite(r *esRecord, path string, truncated bool, ts string) {
+	path, ok := s.namedPath(path, truncated)
+	if !ok || r.writes[path] {
+		return
+	}
+	if r.writes == nil {
+		r.writes = make(map[string]bool)
+	}
+	r.writes[path] = true
+	fo := esFileOps(r.info)
+	fo.Writes = append(fo.Writes, FileWrite{Path: path, Timestamp: ts})
+}
+
+func esFileOps(info *ProcessInfo) *FileActivity {
+	if info.FileOps == nil {
+		info.FileOps = &FileActivity{}
+	}
+	return info.FileOps
 }
 
 // admit creates an incarnation under tok whose first record is the image it
@@ -252,7 +378,12 @@ func (s *esState) recordExec(p *esProc, target esToken, m *esMessage) {
 	if !s.addRecord(p, &esRecord{info: info, execd: true}) {
 		return // still keyed, so its later events are not foreign; the cap refuses
 	}
-	path, _ := s.untruncated(ev.Target.Executable.Path, ev.Target.Executable.PathTruncated)
+	// The exec is recorded whatever its path (it ran, with its argv); a cut,
+	// empty or relative image path is counted and left out.
+	path, ok := s.namedPath(ev.Target.Executable.Path, ev.Target.Executable.PathTruncated)
+	if !ok {
+		path = ""
+	}
 	if path != "" {
 		info.Comm = esComm(path)
 	}
@@ -345,8 +476,8 @@ func (s *esState) build() ([]ProcessInfo, esCounters) {
 	return append(out, rest...), n
 }
 
-// esRecordActive: the identity core fills none of these; the file-event
-// slice does.
+// esRecordActive reports whether an image did anything observable, so an
+// inherited image that wrote or connected is kept.
 func esRecordActive(info *ProcessInfo) bool {
 	return len(info.OpenedFiles) > 0 || len(info.UnhashedOpens) > 0 || info.FileOps != nil ||
 		info.Network != nil || len(info.SyscallEvents) > 0

@@ -18,6 +18,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"strings"
 )
 
 // The macOS Endpoint Security event stream as `eslogger --format json`
@@ -58,10 +60,65 @@ type esAuditToken struct {
 
 func (a esAuditToken) token() esToken { return esToken{PID: a.PID, Version: a.PIDVersion} }
 
-// esFile is es_file_t: the path the kernel resolved, and whether it cut it.
+// esFile is es_file_t: the path the kernel resolved, whether it cut it, and
+// the vnode's stat when the event carried one.
 type esFile struct {
-	Path          string `json:"path"`
-	PathTruncated bool   `json:"path_truncated"`
+	Path          string  `json:"path"`
+	PathTruncated bool    `json:"path_truncated"`
+	Stat          *esStat `json:"stat"`
+}
+
+// esStat is the part of the vnode's struct stat this backend reads.
+type esStat struct {
+	Mode uint32 `json:"st_mode"`
+}
+
+const (
+	esSIFMT  = 0o170000
+	esSIFREG = 0o100000
+)
+
+// esRegular reports whether a mode names a regular file. A mode with no type
+// bits (create's new_path mode may be permission bits only) is taken as
+// regular, so the write is recorded rather than lost.
+func esRegular(mode uint32) bool { return mode&esSIFMT == 0 || mode&esSIFMT == esSIFREG }
+
+// regular is esRegular for a file; an absent stat is taken as regular too.
+func (f *esFile) regular() bool { return f.Stat == nil || esRegular(f.Stat.Mode) }
+
+// esDestination is the union rename and create carry: an existing file, or a
+// directory plus a new name.
+type esDestination struct {
+	ExistingFile *esFile `json:"existing_file"`
+	NewPath      *struct {
+		Dir      esFile `json:"dir"`
+		Filename string `json:"filename"`
+		Mode     uint32 `json:"mode"`
+	} `json:"new_path"`
+}
+
+// path is the destination's path, whether the kernel cut it, and whether it
+// is a regular file. A new name is cut when its directory is; the filename
+// carries no flag of its own. "" means the event named no destination.
+func (d *esDestination) path() (path string, truncated, regular bool) {
+	switch {
+	case d == nil:
+	case d.ExistingFile != nil && d.ExistingFile.Path != "":
+		return d.ExistingFile.Path, d.ExistingFile.PathTruncated, d.ExistingFile.regular()
+	case d.NewPath != nil:
+		return esJoin(d.NewPath.Dir.Path, d.NewPath.Filename), d.NewPath.Dir.PathTruncated, esRegular(d.NewPath.Mode)
+	}
+	return "", false, false
+}
+
+// esJoin names the entry name in directory dir, or "" when the pair cannot
+// place it: dir must be absolute and name one path component. A relative
+// result would name a file whose location is unknown.
+func esJoin(dir, name string) string {
+	if !filepath.IsAbs(dir) || name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
+		return ""
+	}
+	return filepath.Join(dir, name)
 }
 
 // esProcess is es_process_t.
@@ -100,14 +157,50 @@ type esCloseEvent struct {
 	Target            esFile `json:"target"`
 }
 
+// esOpenEvent's FFlag is the open's flags in the kernel's FFLAGS form
+// (FREAD/FWRITE rather than O_RDONLY/O_WRONLY).
+type esOpenEvent struct {
+	FFlag int    `json:"fflag"`
+	File  esFile `json:"file"`
+}
+
+type esCreateEvent struct {
+	Destination *esDestination `json:"destination"`
+}
+
+type esRenameEvent struct {
+	Source      esFile         `json:"source"`
+	Destination *esDestination `json:"destination"`
+}
+
+type esUnlinkEvent struct {
+	Target esFile `json:"target"`
+}
+
+type esLinkEvent struct {
+	Source         esFile `json:"source"`
+	TargetDir      esFile `json:"target_dir"`
+	TargetFilename string `json:"target_filename"`
+}
+
+type esUIPCConnectEvent struct {
+	File esFile `json:"file"`
+}
+
 // esEventBody is the `event` object: exactly one key, named after the event.
 // The name is what routes the event; the numeric event_type is recorded but
 // not relied on, so a renumbering in a new OS cannot misroute silently.
 type esEventBody struct {
-	Exec  *esExecEvent  `json:"exec"`
-	Fork  *esForkEvent  `json:"fork"`
-	Exit  *esExitEvent  `json:"exit"`
-	Close *esCloseEvent `json:"close"`
+	Exec        *esExecEvent        `json:"exec"`
+	Fork        *esForkEvent        `json:"fork"`
+	Exit        *esExitEvent        `json:"exit"`
+	Open        *esOpenEvent        `json:"open"`
+	Close       *esCloseEvent       `json:"close"`
+	Create      *esCreateEvent      `json:"create"`
+	Rename      *esRenameEvent      `json:"rename"`
+	Unlink      *esUnlinkEvent      `json:"unlink"`
+	Link        *esLinkEvent        `json:"link"`
+	UIPCConnect *esUIPCConnectEvent `json:"uipc_connect"`
 }
 
 // esMessage is es_message_t.
@@ -131,8 +224,20 @@ func (m *esMessage) kind() string {
 		return "fork"
 	case e.Exit != nil:
 		return "exit"
+	case e.Open != nil:
+		return "open"
 	case e.Close != nil:
 		return "close"
+	case e.Create != nil:
+		return "create"
+	case e.Rename != nil:
+		return "rename"
+	case e.Unlink != nil:
+		return "unlink"
+	case e.Link != nil:
+		return "link"
+	case e.UIPCConnect != nil:
+		return "uipc_connect"
 	}
 	return ""
 }
