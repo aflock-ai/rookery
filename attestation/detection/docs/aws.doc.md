@@ -56,6 +56,7 @@ Add to any cilock step that runs on an EC2 instance and where you want downstrea
 
 ## Gotchas
 
+- **Not compiled into the default binary.** The AWS attestors (`aws-iid`, `aws-codebuild`, `aws-config`) link the AWS SDK, so the release `cilock` leaves them out and refuses `-a aws` with the build to use. Build cilock with `GOWORK=off go build -tags aws_attestors ./cmd/cilock` (or `rookery-builder --with github.com/aflock-ai/rookery/plugins/attestors/aws-iid`).
 - **IMDSv2 by default.** The attestor builds its IMDS client via `imds.NewFromConfig(awsConfig)` with SDK defaults, which enable the token provider — calls go out as IMDSv2 (PUT `/api/token`, then GET with `X-aws-ec2-metadata-token`). The SDK transparently falls back to IMDSv1 when the token PUT fails, so hosts still on IMDSv1-only continue to work.
 - **Non-EC2 hosts hard-fail the step.** `getIID()` returns `failed to get instance identity document` when IMDS is unreachable (no `169.254.169.254`, blocked by hop limit, or running outside EC2). `Attest()` surfaces this as a hard error.
 - **Signature verification is mandatory.** If `Verify()` fails — bad signature, expired region cert, missing region cert for an unknown region, or non-RSA cert — the entire attestation fails. There is no opt-out.

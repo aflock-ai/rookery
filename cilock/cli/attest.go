@@ -28,7 +28,7 @@ import (
 // wrapped command. Examples:
 //
 //	cilock attest -a github-review -k key.pem -o review.bundle.json -s review
-//	cilock attest -a aws-iid       -k key.pem -o iid.bundle.json    -s iid
+//	cilock attest -a aws           -k key.pem -o iid.bundle.json    -s iid
 //
 // Internally we synthesize argv `["true"]` (or `["cmd","/c","exit"]`
 // on Windows) and call runRun. Every other flag (-a, -k, -o, -s,
@@ -61,7 +61,7 @@ func AttestCmd() *cobra.Command {
 		Long: `attest records one or more attestations against the current context,
 without wrapping a child command. Use it for consultative attestors that
 snapshot at-rest state — like github-review (PR review state for a commit),
-aws-iid (EC2 identity), or any plugin that fires during the prematerial
+aws (EC2 identity, in a cilock built with -tags aws_attestors), or any plugin that fires during the prematerial
 stage and doesn't depend on a wrapped command's outputs.
 
 Behind the scenes this is sugar for ` + "`cilock run -- true`" + ` — every
@@ -69,8 +69,8 @@ flag accepted by ` + "`cilock run`" + ` works identically here.`,
 		Example: `  # Snapshot PR review state for HEAD in the current repo
   cilock attest -a github-review -k key.pem -o review.bundle.json -s review-head
 
-  # Snapshot EC2 instance identity (when on an EC2 host)
-  cilock attest -a aws-iid -k key.pem -o iid.bundle.json -s iid
+  # Snapshot EC2 instance identity (on an EC2 host, with a cilock built with -tags aws_attestors)
+  cilock attest -a aws -k key.pem -o iid.bundle.json -s iid
 
   # Snapshot a specific PR's review state from any working dir
   cilock attest -a github-review --attestor-github-review-repo aflock-ai/rookery --attestor-github-review-pr 153 -k key.pem -o review-pr153.bundle.json -s review-pr153`,

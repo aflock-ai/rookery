@@ -27,7 +27,6 @@ import (
 	v1 "github.com/aflock-ai/rookery/attestation/intoto/v1"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/registry"
-	aws_codebuild "github.com/aflock-ai/rookery/plugins/attestors/aws-codebuild"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	"github.com/aflock-ai/rookery/plugins/attestors/environment"
 	"github.com/aflock-ai/rookery/plugins/attestors/git"
@@ -40,6 +39,14 @@ import (
 	"github.com/aflock-ai/rookery/plugins/attestors/product"
 	"github.com/invopop/jsonschema"
 )
+
+// awsCodeBuildName is the aws-codebuild attestor's name, and codeBuildARN
+// the one thing slsa reads from it. slsa matches the attestor by name and
+// reads it through this interface instead of importing the plugin, so a
+// binary that links slsa does not link the AWS SDK the plugin carries.
+const awsCodeBuildName = "aws-codebuild"
+
+type codeBuildARN interface{ BuildARN() string }
 
 const (
 	Name = "slsa"
@@ -305,13 +312,13 @@ func (p *Provenance) Attest(ctx *attestation.AttestationContext) error { //nolin
 			// Builder stays DefaultBuilderId: see builderIDFor.
 			p.PbProvenance.RunDetails.Metadata.InvocationID = jks.Data().PipelineUrl
 
-		case aws_codebuild.Name:
-			awsCodeBuild, ok := attestor.Attestor.(aws_codebuild.AWSCodeBuildAttestor)
+		case awsCodeBuildName:
+			awsCodeBuild, ok := attestor.Attestor.(codeBuildARN)
 			if !ok {
 				continue
 			}
 			// Builder stays DefaultBuilderId: see builderIDFor.
-			p.PbProvenance.RunDetails.Metadata.InvocationID = awsCodeBuild.Data().BuildInfo.BuildARN
+			p.PbProvenance.RunDetails.Metadata.InvocationID = awsCodeBuild.BuildARN()
 
 		// Material Attestors
 		case material.Name:

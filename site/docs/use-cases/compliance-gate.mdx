@@ -85,7 +85,7 @@ compile into your binary:
   generated report is the durable audit record of exactly what was checked.
 
 :::note Build the tool you need
-The default CI/lock ships every attestor except `sinkhole-flows` and `vsa`. The
+The default CI/lock ships every attestor except `sinkhole-flows`, `vsa` and the AWS attestors (`aws-iid`, `aws-codebuild`, `aws-config`; build with `-tags aws_attestors`). The
 [rookery builder](../ecosystem/rookery.md) composes a smaller binary with exactly the
 attestors you require: here, the GRC compliance scanners.
 :::

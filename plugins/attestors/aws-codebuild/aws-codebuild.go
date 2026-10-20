@@ -282,6 +282,12 @@ func (a *Attestor) BackRefs() map[string]cryptoutil.DigestSet {
 	return a.Subjects()
 }
 
+// BuildARN is the CodeBuild build ARN, which the slsa attestor records as
+// the provenance invocation ID.
+func (a *Attestor) BuildARN() string {
+	return a.BuildInfo.BuildARN
+}
+
 func (a *Attestor) Data() *Attestor {
 	return a
 }

@@ -49,7 +49,7 @@ Every binary is covered by the signed `build` and `source-git` attestations publ
 :::info Default binary signer set
 The prebuilt `cilock` binary includes **`file`**, **`fulcio`** (keyless) and **`piv`**. That's it for the default release: three signers, for a private key file you own, a keyless ephemeral identity certificate issued by the **TestifySec platform's Fulcio** from your CI's OIDC token, or a key held on a PIV smart card such as a YubiKey. The cloud-broker signers (`kms/aws`, `kms/gcp`, `kms/azure`, `spiffe`, `vault`, `vault-transit`) and the test-only `debug-signer` are **not** in the default — they're opt-in via [`rookery-builder`](../guides/build-a-custom-cilock.md).
 
-This is deliberate. The release binary is the one users verify; shipping debug helpers or cloud-broker clients in it would mean more code to trust and more code to verify, for use cases the default user doesn't need. Same CI/lock, smaller attack surface. The default binary ships every attestor except `sinkhole-flows` and `vsa`, which are builder opt-in.
+This is deliberate. The release binary is the one users verify; shipping debug helpers or cloud-broker clients in it would mean more code to trust and more code to verify, for use cases the default user doesn't need. Same CI/lock, smaller attack surface. The default binary ships every attestor except `sinkhole-flows`, `vsa` and the AWS attestors (`aws-iid`, `aws-codebuild`, `aws-config`; build with `-tags aws_attestors`), which are builder opt-in.
 :::
 
 ### Quick install

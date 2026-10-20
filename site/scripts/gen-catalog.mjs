@@ -45,7 +45,8 @@ function resolveCilock() {
   if (existsSync(inTree)) {
     const out = join(tmpdir(), 'cilock-catalog-gen');
     console.log(`[gen-catalog] building cilock from ${inTree} …`);
-    run('go', ['build', '-o', out, inTree]);
+    // -tags aws_attestors: the catalog documents the build-tagged attestors too.
+    run('go', ['build', '-tags', 'aws_attestors', '-o', out, inTree]);
     return out;
   }
   throw new Error('no cilock binary: set CILOCK_BIN, or run from within the monorepo (cilock at ../cilock)');

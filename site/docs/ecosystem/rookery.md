@@ -16,7 +16,7 @@ sidebar_position: 1
 | `plugins/signers/` | Each signer as its own Go module. Default binary ships `file`, `fulcio`, `piv`; the remaining seven (`debug-signer`, `kms/{aws,azure,gcp}`, `spiffe`, `vault`, `vault-transit`) are opt-in via [`rookery-builder`](../guides/build-a-custom-cilock.md). |
 | `presets/` | Convenience modules that blank-import curated plugin sets — `all`, `cicd`, `minimal`. |
 | `builder/` | `rookery-builder` — generates a real `cilock` binary with a custom plugin set from a manifest or CLI flags. Output binary is a drop-in CI/lock with the full `run`/`verify`/`sign` surface. Also supports branded distribution via `--customer`/`--tenant` ldflag injection. See [Build a custom CI/lock](../guides/build-a-custom-cilock.md). |
-| `cilock/` | The `cilock` CLI binary; `cmd/cilock/main.go` blank-imports the cilock-default plugin set (every attestor except `sinkhole-flows` and `vsa`, plus the `file`, `fulcio` and `piv` signers). |
+| `cilock/` | The `cilock` CLI binary; `cmd/cilock/main.go` blank-imports the cilock-default plugin set (every attestor except `sinkhole-flows`, `vsa` and the AWS attestors (`aws-iid`, `aws-codebuild`, `aws-config`; build with `-tags aws_attestors`), plus the `file`, `fulcio` and `piv` signers). |
 | `lockctl/` | A separate CLI binary (own `go.mod`) for control-plane operations, lives alongside CI/lock in the monorepo. |
 | `compat/` | Compatibility shims (notably `compat/go-witness/`) so go-witness consumers can pin to rookery without re-importing every plugin path. |
 | `deploy/` | Packaging recipes (melange / apko / similar) for producing release-shape binaries. |
@@ -40,7 +40,7 @@ Each module can be released independently, so a fix to the `git` attestor doesn'
 
 Because CI/lock is just `main.go` with a curated set of blank imports, you can build **your own `cilock` binary** with a different mix of attestors or signers — for example, adding `kms/aws` for an AWS-native pipeline, dropping cloud signers entirely for an air-gapped build, or adding `sinkhole-flows` or `vsa`, the two attestors the default binary leaves out. The [`rookery-builder`](../guides/build-a-custom-cilock.md) generates a real CI/lock with your chosen plugins; the [release pipeline](https://github.com/aflock-ai/rookery/blob/main/.github/workflows/release.yml) is the template for a full multi-arch signed release build.
 
-The **default `cilock` binary** ships every attestor except `sinkhole-flows` and `vsa`, and three signers (`file`, `fulcio`, `piv`). The remaining seven signers (`debug-signer`, `kms/aws`, `kms/gcp`, `kms/azure`, `spiffe`, `vault`, `vault-transit`) are opt-in via `rookery-builder --with <signer-module>`. This keeps the prebuilt binary's transitive dependency tree about 600 Go packages smaller.
+The **default `cilock` binary** ships every attestor except `sinkhole-flows`, `vsa` and the AWS attestors (`aws-iid`, `aws-codebuild`, `aws-config`; build with `-tags aws_attestors`), and three signers (`file`, `fulcio`, `piv`). The remaining seven signers (`debug-signer`, `kms/aws`, `kms/gcp`, `kms/azure`, `spiffe`, `vault`, `vault-transit`) are opt-in via `rookery-builder --with <signer-module>`. This keeps the prebuilt binary's transitive dependency tree about 600 Go packages smaller.
 
 ## Presets
 

@@ -16,12 +16,10 @@ import (
 	// tenant/product when logged in (no-op otherwise).
 	_ "github.com/aflock-ai/rookery/cilock/internal/attestors/platform"
 
-	// All attestor plugins
+	// Attestor plugins. The AWS attestors are in aws_attestors.go, behind
+	// -tags aws_attestors.
 	_ "github.com/aflock-ai/rookery/plugins/attestors/alps-evidence"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/asff"
-	_ "github.com/aflock-ai/rookery/plugins/attestors/aws-codebuild"
-	_ "github.com/aflock-ai/rookery/plugins/attestors/aws-config"
-	_ "github.com/aflock-ai/rookery/plugins/attestors/aws-iid"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/base-ancestry"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/buildpacks"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/commandrun"

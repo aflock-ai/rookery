@@ -260,7 +260,7 @@ func attestorNotFoundError(err error, requested []string) error {
 		names = append(names, e.Name)
 	}
 	sort.Strings(names)
-	var why, instead []string
+	var why, instead, notBuilt []string
 	allFixed := true
 	seen := map[string]bool{}
 	for _, r := range requested {
@@ -268,6 +268,11 @@ func attestorNotFoundError(err error, requested []string) error {
 			continue
 		}
 		seen[r] = true
+		if msg := attestorNotInBuild(r); msg != "" {
+			allFixed = false
+			notBuilt = append(notBuilt, msg)
+			continue
+		}
 		f := correctAttestor(r, isRegisteredAttestor, names, "-a")
 		if !f.Fixed {
 			allFixed = false
@@ -281,6 +286,10 @@ func attestorNotFoundError(err error, requested []string) error {
 		}
 		why = append(why, fmt.Sprintf("%q: %s", r, f.Why))
 	}
+	if len(notBuilt) > 0 && len(why) == 0 {
+		return fmt.Errorf("failed to create attestor: %w. %s", err, sentence(strings.Join(notBuilt, "; ")))
+	}
+	why = append(why, notBuilt...)
 	if len(why) == 0 {
 		return fmt.Errorf("failed to create attestor: %w", err)
 	}
