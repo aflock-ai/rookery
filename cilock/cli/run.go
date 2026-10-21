@@ -627,6 +627,21 @@ func applyNoDefaultAttestors(base []attestation.Attestor, disabled []string) ([]
 	return out, nil
 }
 
+// prepareRunInputs settles what a run needs before anything runs. The
+// attestation size limit is resolved (flag > env > 4 MiB) up front, so a
+// malformed value refuses before a long build rather than after; it is
+// enforced at signing time. --pushgate-demo stands for a set of flags and is
+// applied before the platform defaults so they count as given. The returned
+// func removes the demo's key file; call it when the run ends.
+func prepareRunInputs(cmd *cobra.Command, o *options.RunOptions) (func(), error) {
+	limit, err := resolveMaxAttestationBytes(cmd, o.MaxAttestationBytes)
+	if err != nil {
+		return func() {}, err
+	}
+	o.MaxAttestationBytes = options.ByteSize(limit)
+	return o.ApplyPushgateDemo(cmd, cmd.ErrOrStderr())
+}
+
 //nolint:funlen,gocognit // RunCmd composes flag registration + pre-flight gates inline; refactoring would split closely-related code
 func RunCmd() *cobra.Command {
 	o := options.RunOptions{
@@ -708,14 +723,11 @@ Exit-code policy (finding #221):
 			if _, _, err := config.EvidenceDefaults(); err != nil {
 				return err
 			}
-			// The attestation size limit is resolved (flag > env > 4 MiB)
-			// before anything runs, so a malformed value refuses up front
-			// rather than after a long build; it is enforced at signing time.
-			limit, err := resolveMaxAttestationBytes(cmd, o.MaxAttestationBytes)
+			demoCleanup, err := prepareRunInputs(cmd, &o)
 			if err != nil {
 				return err
 			}
-			o.MaxAttestationBytes = options.ByteSize(limit)
+			defer demoCleanup()
 			// Apply platform-derived defaults (archivista, TSA URLs) for any
 			// flags not explicitly set by the user.
 			o.ResolvePlatformDefaults(cmd)
@@ -838,6 +850,7 @@ Exit-code policy (finding #221):
 	}
 
 	o.AddFlags(cmd)
+	o.AddPushgateDemoFlag(cmd)
 	return cmd
 }
 

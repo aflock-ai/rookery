@@ -200,6 +200,17 @@ func (e ErrKeyIDMismatch) Error() string {
 	return fmt.Sprintf("public key in policy has expected key id %v but got %v", e.Expected, e.Actual)
 }
 
+// ErrDemoKeyTrusted is returned when hardening refuses a policy that trusts the
+// public demo key (attestation/demokey).
+type ErrDemoKeyTrusted struct {
+	KeyID string
+}
+
+func (e ErrDemoKeyTrusted) Error() string {
+	return fmt.Sprintf("policy trusts the public demo key %v; its private half is published, so anyone can sign as it. "+
+		"Only the Pushgate try sandbox accepts it", e.KeyID)
+}
+
 type ErrUnknownStep string
 
 func (e ErrUnknownStep) Error() string {

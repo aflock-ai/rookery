@@ -31,6 +31,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/demokey"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/log"
@@ -89,6 +90,9 @@ type PublicKey struct {
 func (p Policy) PublicKeyVerifiers(ko map[string][]func(signer.SignerProvider) (signer.SignerProvider, error)) (map[string]cryptoutil.Verifier, error) {
 	verifiers := make(map[string]cryptoutil.Verifier)
 	for _, key := range p.PublicKeys {
+		if hardening.RejectDemoKey && key.KeyID == demokey.KeyID() {
+			return nil, ErrDemoKeyTrusted{KeyID: key.KeyID}
+		}
 		isKMSKey := isKMSKeyID(key.KeyID)
 		var (
 			verifier cryptoutil.Verifier

@@ -89,6 +89,13 @@ type HardeningOptions struct {
 	// so without it that member is dropped, the pin it names is never checked,
 	// and only a WARN names it. v0.2 refuses every unknown member regardless.
 	RejectUnknownConstraintMembers bool
+
+	// RejectDemoKey refuses a policy that trusts the well-known demo key
+	// (attestation/demokey), whose private half is published so `cilock run
+	// --pushgate-demo` can sign without a key of the visitor's own. Anyone can
+	// sign anything with it, so a real policy that lists it accepts forgeries.
+	// Only the Pushgate try sandbox's verifier turns this off.
+	RejectDemoKey bool
 }
 
 // hardening holds the process-wide hardening options. Its zero value is the
@@ -115,5 +122,6 @@ func EnforcedHardening() HardeningOptions {
 		EnforceStepNameCoherence:          true, // R3_185/187/209
 		EnforceAllowedUntracked:           true, // #9815
 		RejectUnknownConstraintMembers:    true, // #13103
+		RejectDemoKey:                     true, // pushgate demo key
 	}
 }

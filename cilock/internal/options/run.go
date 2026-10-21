@@ -309,6 +309,8 @@ func applyWorkflowKeylessFulcioToken(cmd *cobra.Command, fulcioURL, audience str
 }
 
 type RunOptions struct {
+	// PushgateDemo is the --pushgate-demo sandbox URL; see pushgatedemo.go.
+	PushgateDemo             string
 	SignerOptions            SignerOptions
 	KMSSignerProviderOptions KMSSignerProviderOptions
 	ArchivistaOptions        ArchivistaOptions
