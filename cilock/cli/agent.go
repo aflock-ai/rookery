@@ -135,7 +135,7 @@ const enrollAgentLong = "Enroll an agent principal for this machine in one cerem
 // the agent store without ever being displayed, and the command REDEEMS it
 // with the platform before it reports success.
 func EnrollAgentCmd() *cobra.Command {
-	var platformURL, displayName, repo, tenant string
+	var platformURL, displayName, repo, tenant, deviceKey string
 	var ttl time.Duration
 	var deviceFlag bool
 	cmd := &cobra.Command{
@@ -162,8 +162,9 @@ func EnrollAgentCmd() *cobra.Command {
 			if err := config.RequireSecurePlatformURL(url); err != nil {
 				return err
 			}
-			if cmd.Flags().Changed("ttl") && (ttl < agentTTLMin || ttl > agentTTLMax) {
-				return fmt.Errorf("--ttl %s is outside what the platform accepts: between %s and %s", ttl, agentTTLMin, agentTTLMax)
+			withKey := cmd.Flags().Changed("device-key")
+			if err := checkEnrollTTLAndKey(cmd, ttl, withKey, deviceKey, deviceFlag); err != nil {
+				return err
 			}
 			// The ceremony's callback stores the delivered credential PENDING,
 			// beside whatever this machine already signs with — never over it.
@@ -171,21 +172,11 @@ func EnrollAgentCmd() *cobra.Command {
 			// redeemed.
 			device := useDeviceFlow(enrollGetenv, enrollGOOS, cmd.Flags().Changed("device"), deviceFlag)
 			params := auth.EnrollParams{DisplayName: displayName, Repo: repo, TTL: ttl, Tenant: strings.ToLower(tenant)}
-			res, err := runEnrollCeremony(cmd, url, params, device)
+			res, activated, err := enrollAndActivate(cmd, url, params, device, withKey)
 			if err != nil {
 				return err
 			}
 			cred := res.Cred
-			// REDEEM BEFORE CLAIMING. The platform created the principal pending;
-			// this exchange is what activates it, and only then is the delivered
-			// credential promoted to the one this machine signs with. A refusal
-			// means the ceremony did not produce an identity and the command
-			// fails, so nothing downstream believes otherwise; a transient
-			// failure keeps the credential pending for the next run to redeem.
-			activated, err := activateEnrolledAgent(url, *cred)
-			if err != nil {
-				return err
-			}
 			// Identifiers only — the credential was stored inside the callback
 			// and is deliberately not available here to print. What is printed
 			// is the identity the PLATFORM answered with at redemption, not the
@@ -217,7 +208,42 @@ func EnrollAgentCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "Pre-select the principal's lifetime on the approve page (15m to 168h; the platform defaults to 8h)")
 	cmd.Flags().BoolVar(&deviceFlag, "device", false, "Approve from another device: print a code instead of opening a local browser (default: on over SSH, with BROWSER=none, or with no display)")
 	cmd.Flags().StringVar(&tenant, "tenant", "", "Device flow only: refuse an approval into any organization but this tenant UUID")
+	cmd.Flags().StringVar(&deviceKey, "device-key", "", "Device flow only: enroll a device-bound principal whose key is generated in this machine's TPM (\"tpm\"); --ttl may then be up to 8760h. Upgrade every cilock and jade on this machine first: the agent store moves to version 3, which older callers cannot read")
 	return cmd
+}
+
+// checkEnrollTTLAndKey admits --device-key and bounds --ttl by the tier it
+// selects: 15m to 168h, or to 8760h with a device key.
+func checkEnrollTTLAndKey(cmd *cobra.Command, ttl time.Duration, withKey bool, deviceKey string, deviceFlag bool) error {
+	maxTTL := agentTTLMax
+	if withKey {
+		if err := checkDeviceKeyFlags(deviceKey, cmd.Flags().Changed("device"), deviceFlag); err != nil {
+			return err
+		}
+		maxTTL = agentTTLMaxDeviceKey
+	}
+	if cmd.Flags().Changed("ttl") && (ttl < agentTTLMin || ttl > maxTTL) {
+		return fmt.Errorf("--ttl %s is outside what the platform accepts: between %s and %s", ttl, agentTTLMin, maxTTL)
+	}
+	return nil
+}
+
+// enrollAndActivate runs the ceremony for the tier and activates what it
+// delivered. REDEEM BEFORE CLAIMING: the platform created the principal
+// pending; the exchange is what activates it, and only then is the delivered
+// credential promoted to the one this machine signs with. A refusal means the
+// ceremony did not produce an identity and the command fails; a transient
+// failure keeps the credential pending for the next run to redeem.
+func enrollAndActivate(cmd *cobra.Command, url string, params auth.EnrollParams, device, withKey bool) (*auth.DeviceEnrollResult, auth.AgentSigningIdentity, error) {
+	if withKey {
+		return enrollDeviceBound(cmd, url, params)
+	}
+	res, err := runEnrollCeremony(cmd, url, params, device)
+	if err != nil {
+		return nil, auth.AgentSigningIdentity{}, err
+	}
+	activated, err := activateEnrolledAgent(url, *res.Cred)
+	return res, activated, err
 }
 
 // writeEnrollApprover names who approved and into which organization. The
