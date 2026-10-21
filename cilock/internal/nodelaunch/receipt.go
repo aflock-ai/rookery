@@ -55,6 +55,10 @@ type Receipts struct {
 	Snapshot func(pid int) (nodereadback.Files, error)
 	// SameUID answers coverage.same_uid_outside_unit; nil is "unknown", never none-at-launch.
 	SameUID func(uid int, unitCgroup string) string
+	// Principal names the agent principal enrolled into node custody for a
+	// user (session.principal). Nil, an error or "" refuses the launch: no
+	// receipt is issued for a session no principal can sign under.
+	Principal func(user string) (string, error)
 }
 
 // OnHello is CtlHandshake.OnHello. Any failure wraps ErrReceipt and refuses
@@ -119,8 +123,12 @@ func (r *Receipts) readBack(l Launch, h nodectl.Hello) (nodereceipt.Launch, erro
 	if r.SameUID != nil {
 		same = r.SameUID(l.UID, l.ControlGroup)
 	}
+	principal, err := r.principal(l.User)
+	if err != nil {
+		return nodereceipt.Launch{}, err
+	}
 	out := nodereceipt.Launch{
-		ID: l.ID, StartedAt: l.StartedAt, Host: r.Host, Profile: l.Profile, UID: l.UID, Argv: l.Argv,
+		ID: l.ID, Principal: principal, StartedAt: l.StartedAt, Host: r.Host, Profile: l.Profile, UID: l.UID, Argv: l.Argv,
 		// The ctl hello carries no #! chain: the shim refuses an agent that is
 		// not an ELF binary, so every agent it lets through is native, [].
 		Hello: nodeevidence.Hello{Type: nodeevidence.MsgHello, AgentExeSHA256: h.AgentExeSHA256,
@@ -135,6 +143,21 @@ func (r *Receipts) readBack(l Launch, h nodectl.Hello) (nodereceipt.Launch, erro
 		out.Denied = append(out.Denied, nodeevidence.DeniedPath{Path: d.Path, Kind: d.Kind, Status: d.Status, Source: d.Source})
 	}
 	return out, nil
+}
+
+// principal is the agent principal for user, refusing when none is enrolled.
+func (r *Receipts) principal(user string) (string, error) {
+	if r.Principal == nil {
+		return "", errors.New("no agent principal lookup is configured")
+	}
+	p, err := r.Principal(user)
+	if err != nil {
+		return "", fmt.Errorf("agent principal for %s: %w", user, err)
+	}
+	if p == "" {
+		return "", fmt.Errorf("no agent principal enrolled for %s", user)
+	}
+	return p, nil
 }
 
 // deniedPaths is profile v1's denied set, each with its shared kind.

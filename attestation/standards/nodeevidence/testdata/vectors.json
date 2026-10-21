@@ -11,7 +11,7 @@
       {"name": "session-key", "digest": {"sha256": "2222222222222222222222222222222222222222222222222222222222222222"}},
       {"name": "node-key", "digest": {"sha256": "c7c951cc0785d15f8e1209cf29e596c5021630a020f601d33a44c8a545f8bc25"}}
      ],
-     "predicateType": "https://aflock.ai/attestations/launch-boundary/v3",
+     "predicateType": "https://aflock.ai/attestations/launch-boundary/v4",
      "predicate": {
       "launch": {"id": "0e9d6b1c-4a0f-4c2e-9a51-6f1d2c3b4a50", "started_at": "2026-10-20T11:00:00Z", "ended_at": null, "uid_exclusive": true},
       "host": {"kernel": "6.8.0-1015-aws", "systemd": "255.4-1ubuntu8", "polkit": "124-2ubuntu1"},
@@ -36,7 +36,7 @@
        "env_names_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
        "interpreters": []
       },
-      "session": {"key_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "cgroup": "/system.slice/cilock-agent@agent1.service", "main_pid": 4242},
+      "session": {"key_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "cgroup": "/system.slice/cilock-agent@agent1.service", "main_pid": 4242, "key_custody": "node-memory", "principal": "spiffe://agents.testifysec.dev/tenant/9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a/agent/1d2c3b4a-5f6e-4d7c-8b9a-0a1b2c3d4e5f"},
       "readback": [
        {"fact": "no_new_privs", "value": "1", "status": "observed", "source": "node:/proc/status"},
        {"fact": "cap_bnd", "value": "0000000000000000", "status": "observed", "source": "node:/proc/status"},

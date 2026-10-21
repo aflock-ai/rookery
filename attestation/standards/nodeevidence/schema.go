@@ -20,7 +20,7 @@ import "github.com/invopop/jsonschema"
 // is required and no other member is allowed.
 func RegistrationSchema() *jsonschema.Schema { return jsonschema.Reflect(&NodeRegistration{}) }
 
-// BoundarySchema is the JSON Schema of launch-boundary/v3.
+// BoundarySchema is the JSON Schema of launch-boundary/v4.
 func BoundarySchema() *jsonschema.Schema { return jsonschema.Reflect(&LaunchBoundary{}) }
 
 // JSONSchemaExtend makes Mounts conditional on status: an observed table

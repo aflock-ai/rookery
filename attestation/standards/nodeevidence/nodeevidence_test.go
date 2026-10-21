@@ -61,7 +61,8 @@ func exampleBoundary() LaunchBoundary {
 		Agent: Agent{UID: 1500, ArgvSHA256: hex64("5"), Exe: Measured{hex64("6"), "shim-measured"},
 			CilockExe: Measured{hex64("7"), "shim-measured"}, EnvNamesSHA256: hex64("8"),
 			Interpreters: []Interpreter{}},
-		Session: Session{KeySHA256: hex64("2"), Cgroup: "/system.slice/cilock-agent@agent1.service", MainPID: 4242},
+		Session: Session{KeySHA256: hex64("2"), Cgroup: "/system.slice/cilock-agent@agent1.service", MainPID: 4242,
+			KeyCustody: KeyCustodyNodeMemory, Principal: examplePrincipal},
 		Readback: []Fact{obs(FactNoNewPrivs, "1"), obs(FactCapBnd, "0"), obs(FactCapEff, "0"), obs(FactCapAmb, "0"),
 			obs(FactUID, "1500"), {FactNetnsDistinct, "true", StatusObserved, "node:/proc/ns/net"}},
 		Denied:   []DeniedPath{{"/run/user", "session", "inaccessible", "node:/proc/mountinfo"}},
@@ -70,6 +71,10 @@ func exampleBoundary() LaunchBoundary {
 		Coverage: Coverage{"not-covered", "none-at-launch", "cgroup"},
 	}
 }
+
+// examplePrincipal is the agent principal the session leaf names: the
+// registration's tenant and a fixed agent id.
+const examplePrincipal = "spiffe://agents.testifysec.dev/tenant/9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a/agent/1d2c3b4a-5f6e-4d7c-8b9a-0a1b2c3d4e5f"
 
 func exampleRegistration() NodeRegistration {
 	attrs := KeyAttributes{FixedTPM: true, FixedParent: true, SensitiveDataOrigin: true, Sign: true}
@@ -197,6 +202,19 @@ func TestSchemas(t *testing.T) {
 		}, false},
 		{"mount table past the cap", bnd, exampleBoundary(), set("mounts.agent", overCap()), false},
 		{"missing coverage", bnd, exampleBoundary(), set("coverage", nil), false},
+		// v4: who holds the session key, and the principal its leaf names.
+		{"custody absent", bnd, exampleBoundary(), set("session.key_custody", nil), false},
+		{"custody empty", bnd, exampleBoundary(), set("session.key_custody", ""), false},
+		{"custody the agent", bnd, exampleBoundary(), set("session.key_custody", "agent"), false},
+		{"custody tpm, not in v4's enum", bnd, exampleBoundary(), set("session.key_custody", "node-tpm"), false},
+		{"principal absent", bnd, exampleBoundary(), set("session.principal", nil), false},
+		{"principal empty", bnd, exampleBoundary(), set("session.principal", ""), false},
+		{"principal not spiffe", bnd, exampleBoundary(), set("session.principal", strings.Replace(examplePrincipal, "spiffe:", "https:", 1)), false},
+		{"principal a user, not an agent", bnd, exampleBoundary(), set("session.principal", strings.Replace(examplePrincipal, "/agent/", "/user/", 1)), false},
+		{"principal with a trailing segment", bnd, exampleBoundary(), set("session.principal", examplePrincipal+"/x"), false},
+		{"principal agent id a glob", bnd, exampleBoundary(), set("session.principal", examplePrincipal[:strings.LastIndex(examplePrincipal, "/")+1]+"*"), false},
+		{"principal tenant upper-case", bnd, exampleBoundary(), set("session.principal", strings.Replace(examplePrincipal, "9f8e7d6c", "9F8E7D6C", 1)), false},
+		{"principal without a trust domain", bnd, exampleBoundary(), set("session.principal", strings.Replace(examplePrincipal, "agents.testifysec.dev", "", 1)), false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -61,6 +61,11 @@ type Launch struct {
 	// means nothing was read: the receipt then says so (unavailableMounts),
 	// which fails B4m, so a node without the emitter is never credited.
 	Mounts *nodeevidence.Mounts
+	// Principal is the agent SPIFFE ID whose leaves the session key is
+	// certified under (v4, session.principal). Nothing supplies one until a
+	// tier-B principal is enrolled into node custody, so until then every
+	// receipt is refused (alps2-node-signer.md section 5.4).
+	Principal string
 }
 
 var (
@@ -68,6 +73,9 @@ var (
 	hex64RE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	factRE   = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	sourceRE = regexp.MustCompile(`^(node|shim):/`)
+	// principalRE is session.principal's schema pattern: the one agent shape
+	// fulcioca.AgentSPIFFEID renders, lowercase, no glob, no extra segment.
+	principalRE = regexp.MustCompile(`^spiffe://[a-z0-9._-]+/tenant/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/agent/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 // Statement returns the in-toto statement bytes for l, subjects session-key
@@ -130,7 +138,11 @@ func predicate(l Launch) (nodeevidence.LaunchBoundary, string, error) {
 		Profile: l.Profile,
 		Agent: nodeevidence.Agent{UID: l.UID, ArgvSHA256: argv, Exe: shim(h.AgentExeSHA256),
 			CilockExe: shim(h.CilockExeSHA256), EnvNamesSHA256: h.EnvNamesSHA256, Interpreters: interps},
-		Session:  nodeevidence.Session{KeySHA256: sessionSHA, Cgroup: l.Cgroup, MainPID: l.MainPID},
+		// v4's only custody. The key still comes from the hello until the node
+		// generates it itself (S2); no receipt is issued in that window, since
+		// nothing in the node supplies a Principal yet.
+		Session: nodeevidence.Session{KeySHA256: sessionSHA, Cgroup: l.Cgroup, MainPID: l.MainPID,
+			KeyCustody: nodeevidence.KeyCustodyNodeMemory, Principal: l.Principal},
 		Readback: append([]nodeevidence.Fact{}, l.Readback...),
 		Denied:   append([]nodeevidence.DeniedPath{}, l.Denied...),
 		Egress:   nodeevidence.Egress{Mode: "none"},
@@ -166,6 +178,9 @@ func checkAgent(l Launch) error {
 	}
 	if err := nodeevidence.CheckInterpreters(l.Hello.Interpreters); err != nil {
 		return fmt.Errorf("receipt: hello %w", err)
+	}
+	if !principalRE.MatchString(l.Principal) {
+		return errors.New("receipt: want the agent principal's SPIFFE ID")
 	}
 	if !slices.Contains([]string{"none-at-launch", "present", "unknown"}, l.SameUIDOutsideUnit) {
 		return fmt.Errorf("receipt: same_uid_outside_unit %q", l.SameUIDOutsideUnit)

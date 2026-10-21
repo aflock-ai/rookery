@@ -25,7 +25,7 @@ import "time"
 // receipt is signed by the node's TPM-resident key.
 const (
 	RegistrationPredicateType = "https://pushgate.dev/attestations/node-registration/v1"
-	BoundaryPredicateType     = "https://aflock.ai/attestations/launch-boundary/v3"
+	BoundaryPredicateType     = "https://aflock.ai/attestations/launch-boundary/v4"
 )
 
 // Statement subject names. Each subject's digest is {"sha256": SPKIDigest}.
@@ -107,7 +107,7 @@ type Validity struct {
 	NotAfter  time.Time `json:"not_after"`
 }
 
-// LaunchBoundary is launch-boundary/v3, subjects SubjectSessionKey and
+// LaunchBoundary is launch-boundary/v4, subjects SubjectSessionKey and
 // SubjectNodeKey.
 type LaunchBoundary struct {
 	Launch   Launch       `json:"launch"`
@@ -195,11 +195,23 @@ type Measured struct {
 	Source string `json:"source" jsonschema:"enum=shim-measured"`
 }
 
+// Session is the launch's signing session. KeySHA256 is SHA-256 of the
+// session key's DER SPKI. v4 adds KeyCustody, where that key lives, and
+// Principal, the agent SPIFFE ID whose Fulcio leaf certifies it
+// (alps2-node-signer.md section 5.1). v4's only custody is node-memory: the
+// node generated the key and never let it into the box. A v3 receipt, whose
+// key the shim wrote into the box, has neither member.
 type Session struct {
-	KeySHA256 string `json:"key_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
-	Cgroup    string `json:"cgroup" jsonschema:"pattern=^/"`
-	MainPID   int    `json:"main_pid" jsonschema:"minimum=1"`
+	KeySHA256  string `json:"key_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	Cgroup     string `json:"cgroup" jsonschema:"pattern=^/"`
+	MainPID    int    `json:"main_pid" jsonschema:"minimum=1"`
+	KeyCustody string `json:"key_custody" jsonschema:"enum=node-memory"`
+	Principal  string `json:"principal" jsonschema:"pattern=^spiffe://[a-z0-9._-]+/tenant/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/agent/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
 }
+
+// KeyCustodyNodeMemory is v4's one session.key_custody: an in-memory key the
+// node generated, behind its uid, that never entered the box.
+const KeyCustodyNodeMemory = "node-memory"
 
 // Fact statuses. Unavailable is never read as "not detected".
 const (

@@ -85,7 +85,7 @@ type Observations struct {
 	// Principal is who the signing identity names.
 	Principal string
 	// BoundaryByObserver: a non-agent observer signed the boundary the run
-	// happened inside (launch-boundary/v3, checks B1 to B9). Only cilock
+	// happened inside (launch-boundary/v4, checks B1 to B9). Only cilock
 	// verify sets it, and only when Boundary credited it.
 	BoundaryByObserver bool
 	// Boundary is the B1 to B9 report cilock verify produced for a launch

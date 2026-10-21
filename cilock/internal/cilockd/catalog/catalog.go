@@ -40,6 +40,12 @@ const (
 	ActorNone     = "none"
 )
 
+// Bindings more than one code names as its failed_binding.
+const (
+	bindingCallerIdentity = "caller-identity"
+	bindingRequest        = "request"
+)
+
 // protocolVersion is the Cilockd-Protocol a rendered object carries.
 const protocolVersion = 1
 
@@ -85,7 +91,7 @@ var entries = []Entry{
 		Remedy:    "fix the client configuration to use http://127.0.0.1:7717",
 	},
 	{
-		Code: "daemon-identity-selftest-failed", Actor: ActorOperator, Binding: "caller-identity", Evaluated: true,
+		Code: "daemon-identity-selftest-failed", Actor: ActorOperator, Binding: bindingCallerIdentity, Evaluated: true,
 		FirstLine: "cilockd cannot identify callers on this host, so it signs nothing and answers only status",
 		Remedy:    "no client action; operator: cilock daemon upgrade when a release names this OS build, else file the OS build",
 	},
@@ -100,7 +106,7 @@ var entries = []Entry{
 		Remedy:    "no client action; operator: fix --listen or CILOCKD_LISTEN",
 	},
 	{
-		Code: "daemon-peer-identity-unavailable", Actor: ActorHuman, Binding: "caller-identity", Evaluated: true,
+		Code: "daemon-peer-identity-unavailable", Actor: ActorHuman, Binding: bindingCallerIdentity, Evaluated: true,
 		FirstLine: "cilockd could not identify the caller of this connection; reconnect, and run cilock daemon status if it persists",
 		Remedy:    "no client action; human: cilock daemon status shows the refusal reason",
 	},
@@ -110,7 +116,7 @@ var entries = []Entry{
 		Remedy:    "close the browser page that made the request, or fix the client's Origin",
 	},
 	{
-		Code: "daemon-request-schema", Actor: ActorAgent, Binding: "request", Evaluated: true,
+		Code: "daemon-request-schema", Actor: ActorAgent, Binding: bindingRequest, Evaluated: true,
 		FirstLine: "the request carries an argument cilockd does not accept; the argument is named",
 		Remedy:    "fix the request: drop or correct the named argument",
 	},
@@ -133,6 +139,79 @@ var entries = []Entry{
 		Code: "daemon-platform-url-refused", Actor: ActorAgent, Binding: "platform", Evaluated: true,
 		FirstLine: "cilockd reaches only the platform it was installed with; the platform URL the call named is refused",
 		Remedy:    "drop --platform-url, or name the installed platform; the operator sets it with CILOCKD_PLATFORM_URL",
+	},
+	// The ALPS 2 node signer's refusals (alps2-node-signer.md section 8),
+	// answered on /run/cilock-launch/<user>/sign.sock. Codes are spelled in
+	// nodeevidence.SignerRefusalCodes; TestJoinCatalogWithNodeSigner joins them.
+	{
+		Code: "node-signer-unreachable", Actor: ActorOperator, Binding: "transport", Evaluated: true,
+		FirstLine: "the node signer for this launch is not answering, so nothing was signed",
+		Remedy:    "no client action; operator: cilock node status, then restart the node and launch again",
+	},
+	{
+		Code: "node-signer-peer", Actor: ActorAgent, Binding: bindingCallerIdentity, Evaluated: true,
+		FirstLine: "the node signs only for a process inside this launch's unit, as its user, during its invocation",
+		Remedy:    "run cilock run inside the launched agent's unit",
+	},
+	{
+		Code: "node-signer-oversize", Actor: ActorAgent, Binding: bindingRequest, Evaluated: true,
+		FirstLine: "the statement is larger than the node signs; the limit is in sign.info",
+		Remedy:    "narrow what the collection records so the statement fits under max_statement_bytes",
+	},
+	{
+		Code: "node-signer-request", Actor: ActorAgent, Binding: bindingRequest, Evaluated: true,
+		FirstLine: "the sign request is malformed: an unknown member, a duplicate key, trailing data, or not an in-toto v1 statement",
+		Remedy:    "fix the client; cilock run builds a well-formed request",
+	},
+	{
+		Code: "node-signer-type", Actor: ActorAgent, Binding: "payload-type", Evaluated: true,
+		FirstLine: "the node signs only in-toto attestation collections; this payload or predicate type is refused",
+		Remedy:    "sign only collections through the node; policies, receipts and provenance are never signed here",
+	},
+	{
+		Code: "node-signer-binding", Actor: ActorAgent, Binding: "launch-receipt", Evaluated: true,
+		FirstLine: "the statement or request does not name exactly this launch's receipt",
+		Remedy:    "carry exactly one launch-receipt subject with this launch's receipt gitoid, as sign.info names it",
+	},
+	{
+		Code: "node-signer-launch-ended", Actor: ActorHuman, Binding: "launch", Evaluated: true,
+		FirstLine: "this launch's unit has ended, so its signer no longer signs",
+		Remedy:    "cilock launch starts a new launch with its own signer",
+	},
+	{
+		Code: "node-signer-quota", Actor: ActorHuman, Binding: "quota", Evaluated: true,
+		FirstLine: "this launch has used all the signatures one launch may have",
+		Remedy:    "cilock launch starts a new launch with its own quota",
+	},
+	{
+		Code: "node-signer-busy", Actor: ActorNone, Binding: "quota", Evaluated: true, RetryWithoutChanges: true,
+		FirstLine: "another sign request from this launch is in flight; the node signs one at a time",
+		Remedy:    "no client action; none: retry once the request in flight has answered",
+	},
+	{
+		Code: "node-signer-identity", Actor: ActorHuman, Binding: "principal", Evaluated: true,
+		FirstLine: "the node could not obtain a signing identity for this agent's principal",
+		Remedy:    "no client action; human: cilock node status names the principal, which may need re-confirming or re-enrolling",
+	},
+	{
+		Code: "node-signer-timestamp", Actor: ActorNone, Binding: "timestamp", Evaluated: true, RetryWithoutChanges: true,
+		FirstLine: "the timestamp authority did not answer, and the node returns no untimestamped envelope",
+		Remedy:    "no client action; none: retry once the platform's timestamp authority answers",
+	},
+	{
+		Code: "node-signer-upload", Actor: ActorNone, Binding: "upload", Evaluated: true, RetryWithoutChanges: true,
+		FirstLine: "the signed envelope could not be stored, so the node discarded it and returns nothing",
+		Remedy:    "no client action; none: retry once the platform accepts uploads",
+	},
+	{
+		Code: "node-signer-disabled", Actor: ActorOperator, Binding: "environment", Evaluated: true,
+		FirstLine: "CILOCK_NODE_SIGN_SOCKET is set but the experimental node gate is off, so cilock run refuses rather than ignore it",
+		Remedy:    "no client action; operator: install a node whose unit template sets CILOCK_EXPERIMENTAL_NODE=1",
+	},
+	{
+		Code: "node-signer-stale-session-key", Actor: ActorOperator, Binding: "environment", Evaluated: true,
+		FirstLine: "CILOCK_SESSION_KEY_FILE is set, which only a retired node shim does; the session key now stays in the node",
+		Remedy:    "no client action; operator: upgrade cilock on the node so the shim no longer writes a session key",
 	},
 }
 

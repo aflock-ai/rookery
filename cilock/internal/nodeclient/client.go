@@ -268,7 +268,7 @@ func decodeReceipt(env []byte) (intoto.Statement, nodeevidence.LaunchBoundary, e
 		return st, p, errors.New("receipt is not one timestamped DSSE signature over an in-toto statement")
 	}
 	if err := json.Unmarshal(e.Payload, &st); err != nil || st.PredicateType != nodeevidence.BoundaryPredicateType {
-		return st, p, errors.New("receipt is not a launch-boundary/v1 statement")
+		return st, p, fmt.Errorf("receipt is not a %s statement", nodeevidence.BoundaryPredicateType)
 	}
 	if err := json.Unmarshal(st.Predicate, &p); err != nil {
 		return st, p, fmt.Errorf("receipt predicate: %w", err)

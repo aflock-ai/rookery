@@ -74,8 +74,11 @@ func fixture(t *testing.T, session crypto.PublicKey) Launch {
 		Readback:           []nodeevidence.Fact{{Fact: "no_new_privs", Value: "1", Status: "observed", Source: "node:/proc/status"}},
 		Denied:             []nodeevidence.DeniedPath{{Path: "/run/user", Kind: "session", Status: "inaccessible", Source: "node:/proc/mountinfo"}},
 		SameUIDOutsideUnit: "none-at-launch",
+		Principal:          testPrincipal,
 	}
 }
+
+const testPrincipal = "spiffe://agents.testifysec.dev/tenant/9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a/agent/1d2c3b4a-5f6e-4d7c-8b9a-0a1b2c3d4e5f"
 
 type parsed struct {
 	intoto.Statement
@@ -110,6 +113,8 @@ func TestStatementBindsTheHelloKeyAndTheNodeKey(t *testing.T) {
 		{Name: nodeevidence.SubjectSessionKey, Digest: map[string]string{"sha256": sessionSHA}},
 	}, p.Subject)
 	require.Equal(t, sessionSHA, p.Pred.Session.KeySHA256)
+	require.Equal(t, nodeevidence.KeyCustodyNodeMemory, p.Pred.Session.KeyCustody)
+	require.Equal(t, testPrincipal, p.Pred.Session.Principal)
 	require.Equal(t, time.Date(2026, 10, 19, 1, 0, 0, 0, time.UTC), p.Pred.Launch.StartedAt, "UTC, truncated down to the second")
 	require.Nil(t, p.Pred.Launch.EndedAt)
 	require.True(t, p.Pred.Launch.UIDExclusive)
@@ -214,6 +219,10 @@ func TestStatementRefusesWhatItCannotStandBehind(t *testing.T) {
 		"denied status":          func(l *Launch) { l.Denied[0].Status = "hidden" },
 		"denied relative":        func(l *Launch) { l.Denied[0].Path = "run/user" },
 		"coverage unset":         func(l *Launch) { l.SameUIDOutsideUnit = "" },
+		"no principal":           func(l *Launch) { l.Principal = "" },
+		"principal a glob":       func(l *Launch) { l.Principal = testPrincipal[:strings.LastIndex(testPrincipal, "/")+1] + "*" },
+		"principal a user":       func(l *Launch) { l.Principal = strings.Replace(testPrincipal, "/agent/", "/user/", 1) },
+		"principal not spiffe":   func(l *Launch) { l.Principal = strings.Replace(testPrincipal, "spiffe:", "https:", 1) },
 		"mounts status": func(l *Launch) {
 			l.Mounts = &nodeevidence.Mounts{Status: "", Source: "node:/proc/mountinfo", PID: 4242}
 		},

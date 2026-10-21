@@ -107,7 +107,7 @@ func openReceipt(f *failures, in Inputs, key *ecdsa.PublicKey) receipt {
 		subj[s.Name] = s.Digest["sha256"]
 	}
 	if err != nil || env.PayloadType != "application/vnd.in-toto+json" || st.PredicateType != BoundaryPredicateType {
-		f.add(CheckReceiptSignature, "the verified receipt is not a launch-boundary/v1 statement (%s, %s, %v)", env.PayloadType, st.PredicateType, err)
+		f.add(CheckReceiptSignature, "the verified receipt is not a %s statement (%s, %s, %v)", BoundaryPredicateType, env.PayloadType, st.PredicateType, err)
 		return receipt{}
 	}
 	return receipt{Predicate: lb, Subjects: subj}

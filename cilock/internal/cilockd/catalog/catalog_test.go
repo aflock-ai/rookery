@@ -28,9 +28,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
 
-var codeRE = regexp.MustCompile(`^(daemon|protocol)-[a-z0-9]+(-[a-z0-9]+)*$`)
+var codeRE = regexp.MustCompile(`^(daemon|protocol|node-signer)-[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // Every entry is complete, and obeys the cilockd.md §4.5 field rules.
 func TestEntriesAreComplete(t *testing.T) {
@@ -91,6 +93,32 @@ func validate(list []Entry) []string {
 		}
 	}
 	return problems
+}
+
+// The join against the node signer's wire: every refusal code a node signer
+// can answer (nodeevidence.SignerRefusalCodes) is catalogued, and every
+// node-signer code catalogued is one it can answer (alps2-node-signer.md
+// section 8, audit F9: the node plane uses the one catalogue).
+func TestJoinCatalogWithNodeSigner(t *testing.T) {
+	wire := map[string]bool{}
+	for _, c := range nodeevidence.SignerRefusalCodes {
+		wire[c] = true
+		if _, ok := Lookup(c); !ok {
+			t.Errorf("node signer code %s is not catalogued", c)
+		}
+	}
+	n := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Code, "node-signer-") {
+			n++
+			if !wire[e.Code] {
+				t.Errorf("%s is catalogued but no node signer answers it", e.Code)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no node-signer code is catalogued; the join would pass vacuously")
+	}
 }
 
 // Render puts the first line first and a parseable cilockd-refusal: line

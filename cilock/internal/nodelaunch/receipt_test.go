@@ -95,7 +95,11 @@ type receiptRig struct {
 	node    *ecdsa.PrivateKey
 	hello   nodectl.Hello
 	snapPID int
+	// principalUser is the user Receipts.Principal was asked about.
+	principalUser string
 }
+
+const testPrincipal = "spiffe://agents.testifysec.dev/tenant/9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a/agent/1d2c3b4a-5f6e-4d7c-8b9a-0a1b2c3d4e5f"
 
 func newReceiptRig(t *testing.T) *receiptRig {
 	t.Helper()
@@ -117,6 +121,10 @@ func newReceiptRig(t *testing.T) *receiptRig {
 		TSA:      timestamp.FakeTimestamper{T: time.Now()},
 		Upload:   rig.up.upload,
 		Snapshot: func(pid int) (nodereadback.Files, error) { rig.snapPID = pid; return files, nil },
+		Principal: func(user string) (string, error) {
+			rig.principalUser = user
+			return testPrincipal, nil
+		},
 	}
 	rig.hs = &helloHandshake{r: rig.r, hello: rig.hello}
 	s.Handshake = rig.hs
@@ -176,6 +184,8 @@ func TestHandleReturnsTheUploadedReceiptForThisLaunch(t *testing.T) {
 	require.Equal(t, argv, p.Agent.ArgvSHA256)
 	require.Equal(t, hex.EncodeToString(sum[:]), p.Session.KeySHA256)
 	require.Equal(t, 4242, p.Session.MainPID)
+	require.Equal(t, testPrincipal, p.Session.Principal)
+	require.Equal(t, "agent1", rig.principalUser, "the principal is looked up for this launch's user")
 	require.Equal(t, nodeevidence.Measured{SHA256: rig.hello.AgentExeSHA256, Source: nodeevidence.SourceShimMeasured}, p.Agent.Exe)
 	require.Equal(t, 4242, p.Mounts.PID)
 	require.Equal(t, rig.r.Host, p.Host)
@@ -220,6 +230,14 @@ func TestEveryReceiptFailureRefusesKillsAndReturnsNothing(t *testing.T) {
 		"no signer":        {func(r *receiptRig) { r.r.Signer = nil }, 0, "configured"},
 		"no upload":        {func(r *receiptRig) { r.r.Upload = nil }, 0, "configured"},
 		"same uid garbage": {func(r *receiptRig) { r.r.SameUID = func(int, string) string { return "" } }, 0, "same_uid"},
+		// Until tier B lands no user has a principal, so every launch is refused.
+		"no principal lookup": {func(r *receiptRig) { r.r.Principal = nil }, 0, "principal"},
+		"no principal enrolled": {func(r *receiptRig) {
+			r.r.Principal = func(string) (string, error) { return "", errors.New("no agent principal enrolled for agent1") }
+		}, 0, "principal"},
+		"principal lookup answers nothing": {func(r *receiptRig) {
+			r.r.Principal = func(string) (string, error) { return "", nil }
+		}, 0, "principal"},
 		"upload fails": {func(r *receiptRig) {
 			r.up.answer = func([]byte) (string, error) { return "", errors.New("platform answered 503") }
 		}, 1, "503"},
