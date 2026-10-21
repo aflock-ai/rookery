@@ -273,6 +273,8 @@ type SkipDecision struct {
 	Gate     Gate   `json:"gate"`
 	Cause    string `json:"cause"`
 	Reason   string `json:"reason,omitempty"`
+	// LLMHint is the detector's on_skip hint for Cause, when it declares one.
+	LLMHint string `json:"llm_hint,omitempty"`
 }
 
 // Warning is an actionable message emitted by a detector when a rule

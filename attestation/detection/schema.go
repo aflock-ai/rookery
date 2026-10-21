@@ -17,6 +17,7 @@ package detection
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -175,6 +176,35 @@ type LLMHints struct {
 	OnMatch                 string `yaml:"on_match,omitempty"`
 	OnWarn                  string `yaml:"on_warn,omitempty"`
 	OnObservedButNotInvoked string `yaml:"on_observed_but_not_invoked,omitempty"`
+	// OnSkip is keyed by skip cause (see HintableSkipCauses), because one
+	// sentence cannot explain no-match, trace-unavailable and a gate-only
+	// skip alike. The planner copies the entry for the cause it recorded
+	// onto that SkipDecision (#6034).
+	OnSkip map[string]string `yaml:"on_skip,omitempty"`
+	// OnError names the next action when the attestor's own step fails,
+	// e.g. the tool wrote no report cilock can sign.
+	OnError string `yaml:"on_error,omitempty"`
+}
+
+// HintableSkipCauses are the skip causes a detector author can attach an
+// on_skip hint to. schema-error (the detector itself failed to load) and
+// always-on (no gate, never skipped for a reason the author controls) are
+// excluded: a hint under them could never be shown.
+var HintableSkipCauses = []string{CauseNoMatch, CauseTraceUnavailable, CausePreGateOnly, CausePostGateOnly}
+
+// validateLLMHints refuses an on_skip key outside HintableSkipCauses and an
+// empty hint, so a typo in a cause name fails the build instead of silently
+// never rendering.
+func validateLLMHints(h LLMHints) error {
+	for cause, hint := range h.OnSkip {
+		if !slices.Contains(HintableSkipCauses, cause) {
+			return fmt.Errorf("llm_hints.on_skip key %q is not a skip cause a hint can attach to (want one of %s)", cause, strings.Join(HintableSkipCauses, ", "))
+		}
+		if strings.TrimSpace(hint) == "" {
+			return fmt.Errorf("llm_hints.on_skip.%s is empty", cause)
+		}
+	}
+	return nil
 }
 
 // WarningSpec is one warning declaration inside a GateBlock. Each spec
@@ -336,6 +366,9 @@ func validateDetectorYAML(d *DetectorYAML) error {
 	}
 	if err := validateUpstream(d.Upstream); err != nil {
 		return err
+	}
+	if err := validateLLMHints(d.LLMHints); err != nil {
+		return fmt.Errorf("detector.yaml %q: %w", d.Name, err)
 	}
 	if d.Pre != nil {
 		if err := validateGate(d.Pre, GatePre, "pre"); err != nil {

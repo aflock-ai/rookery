@@ -532,3 +532,83 @@ func sliceEqual(a, b []string) bool {
 	}
 	return true
 }
+
+// hintedDetectorYAML declares an on_skip hint for no-match and an on_error
+// hint (#6034 PR 1). argv_prefix keeps it pre-gate only.
+const hintedDetectorYAML = `
+apiVersion: cilock.detection/v0.1
+name: hinted
+pre:
+  match:
+    argv_prefix: [hinted-tool]
+llm_hints:
+  on_match: "hinted-tool fired"
+  on_skip:
+    no-match: "hinted did not fire: the command does not start with hinted-tool. Wrap the tool itself."
+  on_error: "hinted-tool wrote no report. Add --output report.json so cilock can sign it."
+`
+
+func TestLLMHints_OnSkipAndOnErrorParse(t *testing.T) {
+	d, err := ParseDetectorYAML([]byte(hintedDetectorYAML))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if !strings.HasPrefix(d.LLMHints.OnSkip[CauseNoMatch], "hinted did not fire") {
+		t.Errorf("on_skip.no-match lost: %q", d.LLMHints.OnSkip)
+	}
+	if !strings.HasPrefix(d.LLMHints.OnError, "hinted-tool wrote no report") {
+		t.Errorf("on_error lost: %q", d.LLMHints.OnError)
+	}
+}
+
+// Every hintable cause is accepted, and every other key is refused: a typo
+// in a cause name must fail the build, never silently not render.
+func TestLLMHints_OnSkipKeysAreExactlyTheHintableCauses(t *testing.T) {
+	doc := func(key string) string {
+		return strings.Replace(hintedDetectorYAML, "    no-match:", "    "+key+":", 1)
+	}
+	for _, cause := range HintableSkipCauses {
+		if _, err := ParseDetectorYAML([]byte(doc(cause))); err != nil {
+			t.Errorf("on_skip.%s refused: %v", cause, err)
+		}
+	}
+	for _, bad := range []string{"no_match", "nomatch", CauseSchemaError, CauseAlwaysOn, "match", ""} {
+		_, err := ParseDetectorYAML([]byte(doc(`"` + bad + `"`)))
+		if err == nil || !strings.Contains(err.Error(), "on_skip") {
+			t.Errorf("on_skip key %q accepted (err=%v), want a refusal naming on_skip", bad, err)
+		}
+	}
+	empty := strings.Replace(hintedDetectorYAML, `"hinted did not fire: the command does not start with hinted-tool. Wrap the tool itself."`, `""`, 1)
+	if _, err := ParseDetectorYAML([]byte(empty)); err == nil {
+		t.Error("an empty on_skip hint was accepted")
+	}
+}
+
+// The planner copies the hint for the cause it recorded, and only that one.
+func TestLLMHints_PlannerCarriesTheOnSkipHintForItsCause(t *testing.T) {
+	reg := NewRegistry()
+	reg.Register("hinted", []byte(hintedDetectorYAML))
+
+	pre := RunPrePlanWith(reg, PrePlan{Argv: []string{"go", "build"}})
+	if len(pre.Skip) != 1 || pre.Skip[0].Cause != CauseNoMatch {
+		t.Fatalf("want one no-match skip, got %+v", pre.Skip)
+	}
+	if !strings.HasPrefix(pre.Skip[0].LLMHint, "hinted did not fire") {
+		t.Errorf("no-match skip carries hint %q", pre.Skip[0].LLMHint)
+	}
+
+	post := RunPostPlanWith(reg, PostPlan{Pre: &pre})
+	found := false
+	for _, s := range post.Skip {
+		if s.Attestor != "hinted" {
+			continue
+		}
+		found = true
+		if s.Cause != CausePreGateOnly || s.LLMHint != "" {
+			t.Errorf("post-gate skip %+v: a cause with no declared hint must carry none", s)
+		}
+	}
+	if !found {
+		t.Error("post-gate plan recorded no skip for the pre-only detector")
+	}
+}

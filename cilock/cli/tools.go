@@ -338,6 +338,14 @@ func makeToolEntry(name string, d *detection.DetectorYAML, source string) toolEn
 			"on_observed_but_not_invoked": d.LLMHints.OnObservedButNotInvoked,
 		},
 	}
+	// on_error and on_skip are exported only when declared, so a catalog
+	// with no such hints renders byte-for-byte as before.
+	if d.LLMHints.OnError != "" {
+		entry.LLMHints["on_error"] = d.LLMHints.OnError
+	}
+	for cause, hint := range d.LLMHints.OnSkip {
+		entry.LLMHints["on_skip."+cause] = hint
+	}
 	if entry.RecommendedTrace == "" {
 		entry.RecommendedTrace = detection.TraceOff
 	}

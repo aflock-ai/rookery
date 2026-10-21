@@ -91,6 +91,7 @@ func runPlanWith(reg *Registry, p PrePlan, postCtx *EvalContext) PlanResult {
 				Attestor: name,
 				Gate:     GatePre,
 				Cause:    CausePostGateOnly,
+				LLMHint:  d.LLMHints.OnSkip[CausePostGateOnly],
 			})
 			continue
 		}
@@ -116,6 +117,7 @@ func runPlanWith(reg *Registry, p PrePlan, postCtx *EvalContext) PlanResult {
 				Gate:     GatePre,
 				Cause:    CauseTraceUnavailable,
 				Reason:   r.Rule,
+				LLMHint:  d.LLMHints.OnSkip[CauseTraceUnavailable],
 			})
 		default:
 			result.Skip = append(result.Skip, SkipDecision{
@@ -123,6 +125,7 @@ func runPlanWith(reg *Registry, p PrePlan, postCtx *EvalContext) PlanResult {
 				Gate:     GatePre,
 				Cause:    CauseNoMatch,
 				Reason:   r.Rule,
+				LLMHint:  d.LLMHints.OnSkip[CauseNoMatch],
 			})
 		}
 	}

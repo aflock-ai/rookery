@@ -69,6 +69,7 @@ func RunPostPlanWith(reg *Registry, p PostPlan) PlanResult {
 				Attestor: name,
 				Gate:     GatePost,
 				Cause:    CausePreGateOnly,
+				LLMHint:  d.LLMHints.OnSkip[CausePreGateOnly],
 			})
 			continue
 		}
@@ -98,6 +99,7 @@ func RunPostPlanWith(reg *Registry, p PostPlan) PlanResult {
 				Gate:     GatePost,
 				Cause:    CauseTraceUnavailable,
 				Reason:   r.Rule,
+				LLMHint:  d.LLMHints.OnSkip[CauseTraceUnavailable],
 			})
 		default:
 			result.Skip = append(result.Skip, SkipDecision{
@@ -105,6 +107,7 @@ func RunPostPlanWith(reg *Registry, p PostPlan) PlanResult {
 				Gate:     GatePost,
 				Cause:    CauseNoMatch,
 				Reason:   r.Rule,
+				LLMHint:  d.LLMHints.OnSkip[CauseNoMatch],
 			})
 		}
 	}
