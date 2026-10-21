@@ -29,6 +29,22 @@ import (
 	"testing"
 )
 
+// state.json goes to the public directory the OS's own unit creates: the
+// systemd RuntimeDirectory on Linux, the layout's DarwinPublicDir on macOS.
+// /run does not exist on macOS, so one Linux constant for both left every Mac
+// daemon logging "state.json not written" (cilock-d-ux.md F9).
+func TestPublicStateDirIsTheOSUnitsDir(t *testing.T) {
+	if got := publicStateDirFor(goosDarwin); got != DarwinPublicDir {
+		t.Errorf("darwin: %q, want DarwinPublicDir %q", got, DarwinPublicDir)
+	}
+	if got := publicStateDirFor("linux"); got != "/run/cilockd-public" || !strings.Contains(SystemdUnit, "RuntimeDirectory=cilockd-public\n") {
+		t.Errorf("linux: %q, want /run/cilockd-public, the unit's RuntimeDirectory", got)
+	}
+	if PublicStateDir() != publicStateDirFor(runtime.GOOS) {
+		t.Errorf("PublicStateDir() = %q on %s", PublicStateDir(), runtime.GOOS)
+	}
+}
+
 // checkFailedReply asserts body is the self-test-failed refusal and nothing
 // else: its detail is the OS build alone and it names no uid, principal,
 // workspace, credential or entry (cilockd.md §16 test 26, formal-basis §2).

@@ -33,9 +33,18 @@ import (
 // gives (cilockd.md §3.2, §4.5).
 const CodeIdentitySelfTestFailed = "daemon-identity-selftest-failed"
 
-// PublicStateDir is the world-readable runtime directory the unit creates
-// (RuntimeDirectory=cilockd-public); state.json lives there (§2.2, §11.3).
-const PublicStateDir = "/run/cilockd-public"
+// PublicStateDir is the world-readable directory this OS's unit creates for
+// state.json (§2.2, §11.3): on Linux the systemd RuntimeDirectory=cilockd-public,
+// on macOS the layout's DarwinPublicDir, since /run does not exist there
+// (cilock-d-ux.md F9).
+func PublicStateDir() string { return publicStateDirFor(runtime.GOOS) }
+
+func publicStateDirFor(goos string) string {
+	if goos == goosDarwin {
+		return DarwinPublicDir
+	}
+	return "/run/cilockd-public"
+}
 
 // selfTest is the positive control of §3.2 and test 26. It opens a loopback
 // pair on a private listener, never the serving one, and hands both ends to

@@ -116,7 +116,7 @@ func serveListener(ctx context.Context, listen string, log io.Writer) error {
 	}
 	// The boot self-test (cilockd.md §3.2). A failure still serves, but only
 	// the self-test-failed status reply.
-	id := cilockd.NewIdentity(cilockd.PublicStateDir, log)
+	id := cilockd.NewIdentity(cilockd.PublicStateDir(), log)
 	id.Check(ctx)
 	// Every connection is identified before any HTTP is read (cilockd.md
 	// §3.1, §3.3). A lookup that cannot be built closes every connection
