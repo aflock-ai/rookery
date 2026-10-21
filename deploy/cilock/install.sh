@@ -360,7 +360,7 @@ detect_platform() {
     mingw*|msys*|cygwin*) die "unsupported OS: $os (this script installs linux and darwin only)
 Windows ships as cilock-<version>-windows-amd64.zip holding cilock.exe. Download it
 from https://cilock.dev/dl/v<version>/ and check it against its .sha256 sidecar with the
-PowerShell recipe at https://cilock.dev/docs/getting-started/installation";;
+PowerShell recipe at https://cilock.dev/getting-started/installation#manual-download";;
     *) die "unsupported OS: $os (supported: linux, darwin)";;
   esac
   arch="$(uname -m)"

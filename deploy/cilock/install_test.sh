@@ -471,7 +471,7 @@ for sh in "${shells[@]}"; do
       fail "10/$kernel/$sh" "left a cilock in the bin dir on Windows"
     elif ! grep -qF 'cilock-<version>-windows-amd64.zip' "$work/err" \
       || ! grep -qF 'cilock.exe' "$work/err" \
-      || ! grep -qF 'https://cilock.dev/docs/getting-started/installation' "$work/err"; then
+      || ! grep -qF 'https://cilock.dev/getting-started/installation#manual-download' "$work/err"; then
       fail "10/$kernel/$sh" "refused without naming the windows zip, cilock.exe and the installation docs"
     else
       pass "10/$kernel/$sh" "refused, and pointed at the Windows zip and its PowerShell recipe"
