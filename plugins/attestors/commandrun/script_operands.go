@@ -305,34 +305,6 @@ type optionGrammar struct {
 	// produced exactly the wrong answer.
 	enumeratedValueOptions map[string]map[string]bool
 
-	// attachedValueOptions take a value ONLY as the attached tail. Perl's `-F,`
-	// is the example: `perl -F , build.pl` is not a spelling variant, it is an
-	// error perl exits on without ever running build.pl. Modelling those as ordinary valueOptions let the scan swallow
-	// the next token and then record the operand behind it as an executed
-	// script — the same false claim as a mis-modelled switch, reached through
-	// the value grammar instead.
-	//
-	// Without an attached value the invocation is malformed for the program, so
-	// the scan abstains.
-	attachedValueOptions map[string]bool
-
-	// versionSplitSeparated names attachedValueOptions whose SEPARATE spelling
-	// means different things on different versions of the program. Perl's -M
-	// and -m are the case (#14390): from 5.39.8 perl takes the module from the
-	// next token, so `perl -M strict x.pl` runs x.pl, while older perls exit on
-	// "Missing argument to -M" without running anything. Neither reading of
-	// that argv is right on every perl, so the scanner refuses it exactly as it
-	// refuses any separated attached-only value — the script operand is
-	// UNRESOLVABLE — and the attached spelling, which every version agrees on,
-	// keeps resolving.
-	//
-	// Moving such an option to valueOptions instead would name x.pl as the
-	// script on the older perl, where it never ran. This set only tells the
-	// probe harness that either real-interpreter outcome for the separate form
-	// is consistent with the table, since the table claims nothing about it.
-	// Every entry must also be in attachedValueOptions.
-	versionSplitSeparated map[string]bool
-
 	// unresolvable names options that are modelled, and modelled as "no
 	// answer". Four reasons, all reaching the same behaviour: the program runs
 	// code given on the command line or read from stdin; it resolves paths
@@ -540,15 +512,16 @@ var interpreters = map[string]optionGrammar{
 		switches: flagSet("-w", "-W", "-n", "-p", "-l", "-a", "-T", "-U", "-s"),
 		// -I takes a separate token; the probe confirms `perl -I . x.pl` runs.
 		valueOptions: flagSet("-I"),
-		// Attached only. `perl -F , x.pl` is an error perl exits on without
-		// running x.pl — verified, not assumed. `perl -M strict x.pl` is that
-		// error on perl before 5.39.8 and runs x.pl from 5.39.8 on (#14390), so
-		// its separate form is refused for a different reason; see
-		// versionSplitSeparated.
-		attachedValueOptions:  flagSet("-M", "-m", "-F"),
-		versionSplitSeparated: flagSet("-M", "-m"),
 		unresolvable: flagSet(
 			"-e", "-E", // inline code for perl, the opposite of bash
+			// -M/-m NAME A MODULE and -F a split REGEX. Perl loads or compiles
+			// the value before the script's first BEGIN block and exits when it
+			// cannot, so `perl -MNoSuchMod x.pl` and `perl -F'(' x.pl` never run
+			// x.pl. As attached-value options they signed x.pl as executed for
+			// any attached value. The separate spelling is version-split as well
+			// (#14390): perl before 5.39.8 rejects `perl -M strict x.pl`, later
+			// perls run it. The value and the version both decide the outcome.
+			"-M", "-m", "-F",
 			"-x", // takes an OPTIONAL attached directory; see the -j note below
 			"-c", // compile and exit: the script is parsed, never run
 			// Print usage or version and exit without running the operand.
@@ -560,10 +533,11 @@ var interpreters = map[string]optionGrammar{
 		// -I only. Its value is opaque — `ruby -I /nonexistent x.rb` still runs
 		// x.rb, so no value can make the record wrong.
 		valueOptions: flagSet("-I"),
-		// Attached only: `ruby -F , x.rb` does not run x.rb.
-		attachedValueOptions: flagSet("-F"),
 		unresolvable: flagSet(
 			"-e", // inline code
+			// -F is a split REGEX ruby compiles before running anything:
+			// `ruby -F'(' x.rb` exits with a RegexpError and never runs x.rb.
+			"-F",
 			// -C chdirs BEFORE resolving the script, so `ruby -C sub build.rb`
 			// runs sub/build.rb. Resolving against the original workdir is not
 			// a near miss: where both exist it hashes a real, wrong file.
@@ -1078,13 +1052,6 @@ func appendLongOption(out []argToken, tok string, g optionGrammar) ([]argToken, 
 		// scanArgs checks an enumerated value once it is known, so both take
 		// the same path here.
 		return append(out, argToken{option: name, value: value}), !attached, true
-	case g.attachedValueOptions[name]:
-		if !attached {
-			// The program requires the value attached and errors out without
-			// it; nothing after this token is the operand it ran.
-			return nil, false, false
-		}
-		return append(out, argToken{option: name, value: value}), false, true
 	case g.switches[name] && !attached:
 		return append(out, argToken{option: name}), false, true
 	default:
@@ -1126,17 +1093,6 @@ func appendShortCluster(out []argToken, tok string, g optionGrammar) ([]argToken
 			// (`-euo pipefail`, `-sf Custom.mk`). scanArgs validates an
 			// enumerated value after either spelling has produced one.
 			return append(out, argToken{option: name, value: tail}), tail == "", true
-		case g.attachedValueOptions[name]:
-			// Attached only. `perl -F, build.pl` runs build.pl; `perl -F ,
-			// build.pl` is an error perl exits on, so consuming the next token
-			// and naming what follows would record a script that never ran.
-			// For a versionSplitSeparated option (`perl -M strict build.pl`)
-			// some versions run build.pl and some do not, and refusing is the
-			// one answer right on all of them.
-			if tail == "" {
-				return nil, false, false
-			}
-			return append(out, argToken{option: name, value: tail}), false, true
 		case g.switches[name]:
 			out = append(out, argToken{option: name})
 		default:

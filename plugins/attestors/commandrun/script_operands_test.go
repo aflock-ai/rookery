@@ -1013,6 +1013,23 @@ func TestValueOptionsWithUnverifiedValuesAbstain(t *testing.T) {
 		{"node -r mod", []string{"node", "-r", "somemod", "build.js"}},
 		{"node --require mod", []string{"node", "--require", "somemod", "build.js"}},
 
+		// perl -M/-m load a module and -F compiles a regex before the script's
+		// first BEGIN, so a bad value means build.pl never ran. These were
+		// attached-value options and the attached rows below were each signed
+		// as an execution of build.pl. The separate rows differ by perl
+		// version (5.34 rejects `-M strict`, newer perls run it), so they
+		// abstain as well.
+		{"perl -M missing module attached", []string{"perl", "-MNoSuchMod", "build.pl"}},
+		{"perl -m missing module attached", []string{"perl", "-mNoSuchMod", "build.pl"}},
+		{"perl -M real module attached", []string{"perl", "-Mstrict", "build.pl"}},
+		{"perl -M separate", []string{"perl", "-M", "strict", "build.pl"}},
+		{"perl -m separate", []string{"perl", "-m", "strict", "build.pl"}},
+		{"perl -M clustered", []string{"perl", "-wMNoSuchMod", "build.pl"}},
+		{"perl -F bad regex", []string{"perl", "-F(", "build.pl"}},
+		{"perl -F separate", []string{"perl", "-F", ",", "build.pl"}},
+		{"ruby -F bad regex", []string{"ruby", "-F(", "build.rb"}},
+		{"ruby -F separate", []string{"ruby", "-F", ",", "build.rb"}},
+
 		// make --eval does not exist before GNU make 3.82 and could not be
 		// verified here.
 		{"make -E", []string{"make", "-E", "x=1", "-f", "real.mk"}},
@@ -1034,8 +1051,10 @@ func TestValueOptionsWithUnverifiedValuesAbstain(t *testing.T) {
 // one that treats strict as the operand is wrong on the new one, so the only
 // answer that holds on both is no answer.
 //
-// The attached spelling means the same thing on every perl and keeps
-// resolving.
+// The attached spelling abstains too. Perl loads the module before x.pl's
+// first BEGIN, so `perl -MNoSuchMod x.pl` never runs x.pl, and a module that
+// loads can still die in import. Naming x.pl there signs an execution that
+// may not have happened; see TestValueValidatedOptionsStopTheOperandOnRealInterpreters.
 func TestPerlSeparatedModuleOptionIsUnresolvable(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1046,27 +1065,14 @@ func TestPerlSeparatedModuleOptionIsUnresolvable(t *testing.T) {
 		{"perl -M clustered", []string{"perl", "-wM", "strict", "x.pl"}},
 		{"perl -m clustered", []string{"perl", "-wm", "strict", "x.pl"}},
 		{"perl -M no-import form", []string{"perl", "-M", "-strict", "x.pl"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if refs := resolveScriptOperands(tc.argv, ""); len(refs) != 0 {
-				t.Errorf("recorded %+v — perl versions disagree on whether this argv "+
-					"runs x.pl, so naming any operand is a guess", refs)
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		name string
-		argv []string
-	}{
 		{"perl -Mstrict", []string{"perl", "-Mstrict", "x.pl"}},
 		{"perl -mstrict", []string{"perl", "-mstrict", "x.pl"}},
 		{"perl -wMstrict", []string{"perl", "-wMstrict", "x.pl"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			refs := resolveScriptOperands(tc.argv, "")
-			if len(refs) != 1 || refs[0].Path != "x.pl" {
-				t.Fatalf("want a single ref for x.pl, got %+v", refs)
+			if refs := resolveScriptOperands(tc.argv, ""); len(refs) != 0 {
+				t.Errorf("recorded %+v: the module decides whether x.pl runs, so "+
+					"naming any operand is a guess", refs)
 			}
 		})
 	}
