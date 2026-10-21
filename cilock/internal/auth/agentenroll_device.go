@@ -7,6 +7,7 @@ package auth
 
 import (
 	"context"
+	"crypto"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/agentdevicekey"
 	"github.com/aflock-ai/rookery/cilock/internal/config"
 )
 
@@ -33,6 +35,12 @@ const (
 	// requires an explicit lifetime on a device request so it never resolves
 	// a default of its own. Eight hours is the platform's own default.
 	agentEnrollDefaultTTL = 8 * time.Hour
+	// agentEnrollDefaultDeviceKeyTTL is the platform's default for a
+	// device-bound principal (device-key-enrollment-ceremony.md §4.3).
+	agentEnrollDefaultDeviceKeyTTL = 90 * 24 * time.Hour
+	// agentEnrollProofTyp is the JWS typ the platform requires on the device
+	// key's proof of possession over the request (§4.1).
+	agentEnrollProofTyp = "cilock-agent-enroll+jws"
 	// agentEnrollDeviceTimeout is this client's patience. The platform's
 	// expires_in wins when shorter.
 	agentEnrollDeviceTimeout = 15 * time.Minute
@@ -53,15 +61,34 @@ type DeviceEnrollResult struct {
 // private key are never handed to anything that prints.
 type DevicePrompt func(userCode, verificationURI, verificationURIComplete string)
 
+// DeviceKey asks the ceremony for a device-bound principal (tier B). The
+// signer's public key is registered on THIS command's own TLS request to the
+// platform, never through a browser, and the signer proves it holds the key
+// by signing that request. Custody is a claim the platform records as such.
+type DeviceKey struct {
+	Signer  crypto.Signer
+	Custody string
+}
+
 type agentEnrollApproval struct {
-	Kind       string `json:"kind"`
-	SealPub    string `json:"seal_pub"`
-	State      string `json:"state"`
-	Name       string `json:"name"`
-	Repo       string `json:"repo,omitempty"`
-	TTLSeconds int64  `json:"ttl_seconds"`
-	Host       string `json:"host"`
-	TenantID   string `json:"tenant_id,omitempty"`
+	Kind       string                     `json:"kind"`
+	SealPub    string                     `json:"seal_pub"`
+	State      string                     `json:"state"`
+	Name       string                     `json:"name"`
+	Repo       string                     `json:"repo,omitempty"`
+	TTLSeconds int64                      `json:"ttl_seconds"`
+	Host       string                     `json:"host"`
+	TenantID   string                     `json:"tenant_id,omitempty"`
+	DeviceKey  *agentEnrollApprovalDevice `json:"device_key,omitempty"`
+}
+
+// agentEnrollApprovalDevice is exactly what the platform admits: no
+// thumbprint (it computes its own) and no attested flag (nothing the client
+// says can make custody attested).
+type agentEnrollApprovalDevice struct {
+	JWK     json.RawMessage `json:"jwk"`
+	Custody string          `json:"custody"`
+	Proof   string          `json:"proof,omitempty"`
 }
 
 type agentEnrollDelivery struct {
@@ -75,6 +102,10 @@ type agentEnrollDelivery struct {
 	SealedCredential string `json:"sealed_credential"`
 	UserID           string `json:"user_id"`
 	Email            string `json:"email"`
+	// Set by a platform that delivered a device-bound principal: the kind,
+	// and the thumbprint of the key it registered.
+	CredentialKind      string `json:"credential_kind"`
+	DeviceKeyThumbprint string `json:"device_key_thumbprint"`
 }
 
 // DeviceEnroll runs the device-flow enrollment. It stores the delivered
@@ -93,6 +124,11 @@ func DeviceEnroll(ctx context.Context, judgeURL string, params EnrollParams, pro
 	if err := AgentStoreAdmitsNewAgent(judgeURL); err != nil {
 		return nil, err
 	}
+	if params.DeviceKey != nil {
+		if err := AgentStoreAdmitsDeviceBound(); err != nil {
+			return nil, err
+		}
+	}
 	state, err := newState()
 	if err != nil {
 		return nil, err
@@ -101,7 +137,7 @@ func DeviceEnroll(ctx context.Context, judgeURL string, params EnrollParams, pro
 	if err != nil {
 		return nil, err
 	}
-	approval, err := json.Marshal(deviceEnrollApproval(seal.PublicKeyB64(), state, params))
+	approval, thumbprint, err := signedDeviceEnrollApproval(deviceEnrollApproval(seal.PublicKeyB64(), state, params), params.DeviceKey)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +156,7 @@ func DeviceEnroll(ctx context.Context, judgeURL string, params EnrollParams, pro
 	}
 	var result *DeviceEnrollResult
 	err = pollDevice(ctx, base, agentEnrollClientID, dc, timeout, func(raw []byte) error {
-		r, openErr := openDeviceDelivery(judgeURL, raw, state, seal, params.Tenant)
+		r, openErr := openDeviceDelivery(judgeURL, raw, state, seal, params.Tenant, thumbprint)
 		result = r
 		return openErr
 	})
@@ -145,6 +181,9 @@ func deviceEnrollApproval(sealPub, state string, params EnrollParams) agentEnrol
 	ttl := params.TTL
 	if ttl <= 0 {
 		ttl = agentEnrollDefaultTTL
+		if params.DeviceKey != nil {
+			ttl = agentEnrollDefaultDeviceKeyTTL
+		}
 	}
 	return agentEnrollApproval{
 		Kind: agentEnrollKind, SealPub: sealPub, State: state, Name: name,
@@ -152,11 +191,45 @@ func deviceEnrollApproval(sealPub, state string, params EnrollParams) agentEnrol
 	}
 }
 
+// signedDeviceEnrollApproval adds the device key and its proof of possession
+// to a request, and returns the request's bytes and the key's RFC 7638
+// thumbprint ("" without a key). The proof is a compact ES256 JWS over the
+// request with the proof absent, which is what the platform re-derives and
+// compares (judge-api internal/oauth/device unsignedAgentEnrollRequest).
+func signedDeviceEnrollApproval(a agentEnrollApproval, dk *DeviceKey) ([]byte, string, error) {
+	if dk == nil {
+		b, err := json.Marshal(a)
+		return b, "", err
+	}
+	if dk.Signer == nil || (dk.Custody != "tpm" && dk.Custody != "secure_enclave") {
+		return nil, "", errors.New("a device key needs a signer and a custody of tpm or secure_enclave")
+	}
+	jwk, err := agentdevicekey.PublicJWK(dk.Signer.Public())
+	if err != nil {
+		return nil, "", err
+	}
+	thumbprint, err := agentdevicekey.Thumbprint(dk.Signer.Public())
+	if err != nil {
+		return nil, "", err
+	}
+	a.DeviceKey = &agentEnrollApprovalDevice{JWK: json.RawMessage(jwk), Custody: dk.Custody}
+	payload, err := json.Marshal(a)
+	if err != nil {
+		return nil, "", err
+	}
+	if a.DeviceKey.Proof, err = agentdevicekey.SignCompactES256(dk.Signer, agentEnrollProofTyp, payload); err != nil {
+		return nil, "", err
+	}
+	b, err := json.Marshal(a)
+	return b, thumbprint, err
+}
+
 // openDeviceDelivery checks and opens a successful poll's body, then stores
 // the credential pending. Refusal-first: nothing is stored unless the body is
 // an enrollment delivery naming an identity, in the bound tenant, that opens
-// under this ceremony's key and state.
-func openDeviceDelivery(judgeURL string, raw []byte, state string, seal *enrollSealKey, boundTenant string) (*DeviceEnrollResult, error) {
+// under this ceremony's key and state. With a device key (thumbprint set) the
+// delivery must be of exactly that key and carry nothing to open.
+func openDeviceDelivery(judgeURL string, raw []byte, state string, seal *enrollSealKey, boundTenant, thumbprint string) (*DeviceEnrollResult, error) {
 	var d agentEnrollDelivery
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return nil, fmt.Errorf("decode the enrollment delivery: %w", err)
@@ -171,17 +244,13 @@ func openDeviceDelivery(judgeURL string, raw []byte, state string, seal *enrollS
 		return nil, fmt.Errorf("the enrollment was approved into tenant %s (%s), not the --tenant %s this command bound; nothing was stored",
 			d.TenantID, d.TenantName, boundTenant)
 	}
-	credential, err := seal.openSealedCredential(d.EphemeralPub, d.SealedCredential, state)
-	if err != nil {
-		return nil, errors.New("the sealed credential could not be opened; nothing was stored")
-	}
 	expiresAt, err := parseCallbackExpiry(d.ExpiresAt)
 	if err != nil {
 		return nil, errors.New("the enrollment delivery carries an unreadable expires_at; nothing was stored")
 	}
-	cred := AgentCredential{
-		PlatformURL: judgeURL, TenantID: d.TenantID, AgentID: d.AgentID,
-		RefreshCredential: credential, ExpiresAt: expiresAt,
+	cred := AgentCredential{PlatformURL: judgeURL, TenantID: d.TenantID, AgentID: d.AgentID, ExpiresAt: expiresAt}
+	if err := deliveredCredential(&cred, d, state, seal, thumbprint); err != nil {
+		return nil, err
 	}
 	// PENDING, beside whatever is active; ActivateEnrolledAgent promotes it
 	// only once the platform has redeemed it.
@@ -190,4 +259,33 @@ func openDeviceDelivery(judgeURL string, raw []byte, state string, seal *enrollS
 	}
 	cred.RefreshCredential = ""
 	return &DeviceEnrollResult{Cred: &cred, TenantName: d.TenantName, ApproverEmail: d.Email}, nil
+}
+
+// deliveredCredential fills in what the delivery carries for the tier this
+// ceremony asked for. With a device key (thumbprint set) the platform must have
+// registered exactly that key and delivered nothing to open; a bearer ceremony
+// refuses any other tier and opens the sealed credential.
+func deliveredCredential(cred *AgentCredential, d agentEnrollDelivery, state string, seal *enrollSealKey, thumbprint string) error {
+	switch {
+	case thumbprint != "":
+		// The platform registered a key; it must be this one, and a device-bound
+		// principal has no credential to deliver.
+		if d.CredentialKind != CredentialKindDeviceKey || d.DeviceKeyThumbprint != thumbprint {
+			return fmt.Errorf("the platform delivered a %q principal for key %q, not the device key this command registered (%s); nothing was stored",
+				d.CredentialKind, d.DeviceKeyThumbprint, thumbprint)
+		}
+		if d.SealedCredential != "" || d.EphemeralPub != "" {
+			return errors.New("the platform delivered a credential for a device-bound principal, which has none; nothing was stored")
+		}
+		cred.CredentialKind, cred.DeviceKeyThumbprint = CredentialKindDeviceKey, thumbprint
+	case d.CredentialKind != "" && d.CredentialKind != "bearer":
+		return fmt.Errorf("the platform delivered a %q principal to a bearer enrollment; nothing was stored", d.CredentialKind)
+	default:
+		credential, openErr := seal.openSealedCredential(d.EphemeralPub, d.SealedCredential, state)
+		if openErr != nil {
+			return errors.New("the sealed credential could not be opened; nothing was stored")
+		}
+		cred.RefreshCredential = credential
+	}
+	return nil
 }

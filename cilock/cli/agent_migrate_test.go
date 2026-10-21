@@ -52,7 +52,7 @@ func TestAgentMigrateIsTheOnlyWayToVersion2(t *testing.T) {
 func TestGitSignerRefusesAnUnreadableAgentStore(t *testing.T) {
 	for name, data := range map[string]string{
 		"malformed":       `{"agents": {`,
-		"unknown version": `{"version": 3, "agents": []}`,
+		"unknown version": `{"version": 4, "agents": []}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolateAgentConfig(t)

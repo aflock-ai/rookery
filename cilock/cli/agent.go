@@ -487,7 +487,7 @@ func AgentMigrateCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			if !migrated {
-				_, _ = fmt.Fprintln(out, "The agent store is already version 2.")
+				_, _ = fmt.Fprintln(out, "The agent store is already version 2 or later.")
 				return nil
 			}
 			_, _ = fmt.Fprintln(out, "Migrated the agent store to version 2. An older cilock on this machine can no longer read it and refuses to sign until upgraded.")

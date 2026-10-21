@@ -172,7 +172,13 @@ func IsAgentCredentialRejected(err error) bool {
 //
 // Every failure is an error. There is no degraded return: a caller on a signing
 // path must fail the run rather than continue to another identity.
+//
+// A device-bound principal is refused before any round trip with
+// ErrDeviceBoundNeedsNonceExchange: it holds no refresh credential to present.
 func ExchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSigningIdentity, error) {
+	if cred.IsDeviceBound() {
+		return AgentSigningIdentity{}, ErrDeviceBoundNeedsNonceExchange
+	}
 	var id AgentSigningIdentity
 	var err error
 	for attempt, delay := range []time.Duration{0, 250 * time.Millisecond, 750 * time.Millisecond} {
@@ -212,6 +218,11 @@ func ExchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSig
 	}
 	return id, nil
 }
+
+// ErrDeviceBoundNeedsNonceExchange refuses a bearer exchange for a
+// device-bound principal, which authenticates only by signing an exchange
+// nonce with its device key. Not a platform refusal: the entry is kept.
+var ErrDeviceBoundNeedsNonceExchange = errors.New("this agent principal is device-bound and authenticates by signing an exchange nonce with its device key, which this cilock cannot do yet")
 
 func exchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSigningIdentity, error) {
 	// Never attach the refresh credential over cleartext to a non-loopback host

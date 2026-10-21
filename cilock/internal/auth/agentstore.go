@@ -48,6 +48,15 @@ type AgentCredential struct {
 	// particular never to Fulcio, which sees only the short-lived token the
 	// exchange returns.
 	RefreshCredential string `json:"refresh_credential"`
+	// CredentialKind is "" (a bearer principal, every store written before
+	// tier B) or CredentialKindDeviceKey: a device-bound principal that holds
+	// NO refresh credential and authenticates by signing exchange nonces with
+	// the TPM key stored beside this file (agentdevicekey.FileName).
+	CredentialKind string `json:"credential_kind,omitempty"`
+	// DeviceKeyThumbprint is the RFC 7638 thumbprint of that key, as the
+	// platform echoed it at delivery. Set exactly when CredentialKind is
+	// CredentialKindDeviceKey. Not secret.
+	DeviceKeyThumbprint string `json:"device_key_thumbprint,omitempty"`
 	// TrustDomain is the SPIFFE authority this principal signs under — the
 	// remaining third of the identity, and the only part the operator does NOT
 	// supply at enrollment.
@@ -202,18 +211,26 @@ func readAgents() (*agentFileStore, error) {
 	if err := readStoreFile(path, "agent credential store", &raw); err != nil {
 		return nil, err
 	}
-	if raw.Version != 0 && raw.Version != 1 && raw.Version != 2 {
+	if raw.Version < 0 || raw.Version > storeFormatDeviceKey {
 		return nil, fmt.Errorf("unsupported agent credential store version %d; upgrade all local Cilock callers", raw.Version)
 	}
 	s := agentFileStore{format: 1}
-	if raw.Version == 2 {
-		s.format = 2
+	if raw.Version >= 2 {
+		s.format = raw.Version
 	}
 	if s.Agents, err = decodeAgentSlot(raw.Agents, s.format); err != nil {
 		return nil, err
 	}
 	if s.Pending, err = decodeAgentSlot(raw.Pending, s.format); err != nil {
 		return nil, err
+	}
+	// A device-bound entry is admitted only at the version that announces it.
+	for _, slot := range []map[string]AgentCredential{s.Agents, s.Pending} {
+		for _, c := range slot {
+			if c.IsDeviceBound() && s.format != storeFormatDeviceKey {
+				return nil, fmt.Errorf("invalid stored agent identity: agent %s is device-bound in a version %d store", c.AgentID, s.format)
+			}
+		}
 	}
 	return &s, nil
 }
@@ -245,7 +262,7 @@ func slotEntries(raw json.RawMessage, format int) ([]AgentCredential, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	if format == 2 {
+	if format >= 2 {
 		var stored []AgentCredential
 		if err := json.Unmarshal(raw, &stored); err != nil {
 			return nil, fmt.Errorf("parse agent credential store: %w", err)
@@ -291,8 +308,8 @@ func saveAgents(s *agentFileStore) error {
 		return fmt.Errorf("create config dir: %w", err)
 	}
 	var doc any
-	if s.format == 2 {
-		v2 := agentFileStoreV2{Version: 2, Agents: sortedAgents(s.Agents)}
+	if s.format >= 2 {
+		v2 := agentFileStoreV2{Version: s.format, Agents: sortedAgents(s.Agents)}
 		if len(s.Pending) > 0 {
 			v2.Pending = sortedAgents(s.Pending)
 		}
@@ -325,19 +342,71 @@ func encodeV1(s *agentFileStore) (agentFileStoreV1, error) {
 	return v1, nil
 }
 
+// CredentialKindDeviceKey marks a device-bound (tier B) agent principal.
+const CredentialKindDeviceKey = "device_key"
+
+// storeFormatDeviceKey is the version a store is written at once it holds a
+// device-bound principal: the version 2 shape, plus entries with no refresh
+// credential. A version 2 reader refuses those entries as invalid, which would
+// make the whole store unreadable to it, so the version moves and that reader
+// says "upgrade all local Cilock callers" instead.
+const storeFormatDeviceKey = 3
+
+// IsDeviceBound reports whether c is a device-bound principal.
+func (c AgentCredential) IsDeviceBound() bool { return c.CredentialKind == CredentialKindDeviceKey }
+
 func normalizeStoredAgent(c AgentCredential) (AgentCredential, error) {
 	c.PlatformURL = NormalizeURL(c.PlatformURL)
-	if c.PlatformURL == "" || c.TenantID == "" || c.AgentID == "" || c.RefreshCredential == "" {
-		return c, fmt.Errorf("agent credential needs a platform URL, tenant id, agent id, and refresh credential")
+	if c.PlatformURL == "" || c.TenantID == "" || c.AgentID == "" {
+		return c, fmt.Errorf("agent credential needs a platform URL, tenant id and agent id")
+	}
+	switch c.CredentialKind {
+	case "":
+		if c.RefreshCredential == "" || c.DeviceKeyThumbprint != "" {
+			return c, fmt.Errorf("a bearer agent credential needs a refresh credential and no device key")
+		}
+	case CredentialKindDeviceKey:
+		if c.RefreshCredential != "" || c.DeviceKeyThumbprint == "" {
+			return c, fmt.Errorf("a device-bound agent credential needs a device key thumbprint and no refresh credential")
+		}
+	default:
+		return c, fmt.Errorf("unknown agent credential kind %q", c.CredentialKind)
 	}
 	return c, nil
+}
+
+// admitDeviceBound is the format rule for a device-bound entry. The store is
+// written at storeFormatDeviceKey from then on. A version 1 store that holds
+// identities is refused rather than rewritten: its readers predate version 2,
+// and rewriting one cut them all off on 2026-09-30. An empty store has no
+// reader to cut off.
+func (s *agentFileStore) admitDeviceBound(c AgentCredential) error {
+	if !c.IsDeviceBound() {
+		return nil
+	}
+	if s.format < 2 && (len(s.Agents) > 0 || len(s.Pending) > 0) {
+		return fmt.Errorf("%w: a device-bound agent needs the version 2 store; run `cilock agent migrate` "+
+			"after upgrading every local cilock caller, then enroll again", ErrAgentStoreNeedsMigration)
+	}
+	s.format = storeFormatDeviceKey
+	return nil
+}
+
+// AgentStoreAdmitsDeviceBound is a device-bound enrollment's preflight, so a
+// store that would refuse the principal refuses before any ceremony.
+func AgentStoreAdmitsDeviceBound() error {
+	s, err := loadAgents()
+	if err != nil {
+		return err
+	}
+	return s.admitDeviceBound(AgentCredential{CredentialKind: CredentialKindDeviceKey})
 }
 
 // admitV1 makes room for c in a version 1 slot (one agent per platform). A
 // different live agent in the active slot is refused, never evicted (the
 // 2026-09-30 14:31Z outage); an expired or pending one is replaced.
 func (s *agentFileStore) admitV1(c AgentCredential, slot map[string]AgentCredential) error {
-	if s.format == 2 {
+	if s.format >= 2 {
 		return nil
 	}
 	for _, other := range s.Agents {
@@ -383,7 +452,7 @@ func MigrateAgentStore() (bool, error) {
 		if err != nil {
 			return err
 		}
-		if s.format == 2 {
+		if s.format >= 2 {
 			return nil
 		}
 		s.format = 2
@@ -419,9 +488,12 @@ func SaveAgent(c AgentCredential) error {
 		if err := s.admitV1(c, s.Agents); err != nil {
 			return err
 		}
+		if err := s.admitDeviceBound(c); err != nil {
+			return err
+		}
 		s.Agents[agentKey(c.PlatformURL, c.AgentID)] = c
 		delete(s.Pending, agentKey(c.PlatformURL, c.AgentID))
-		if s.format != 2 {
+		if s.format < 2 {
 			// v1: supersede every pending credential, or an old cilock promotes it.
 			for key, p := range s.Pending {
 				if p.PlatformURL == c.PlatformURL {
@@ -455,6 +527,9 @@ func SavePendingAgent(c AgentCredential) error {
 			return err
 		}
 		if err := s.admitV1(c, s.Pending); err != nil {
+			return err
+		}
+		if err := s.admitDeviceBound(c); err != nil {
 			return err
 		}
 		s.Pending[agentKey(c.PlatformURL, c.AgentID)] = c
@@ -589,7 +664,8 @@ func LookupAgent(platformURL string) (*AgentCredential, error) {
 // different identity another command put there.
 func (c AgentCredential) sameIdentity(o AgentCredential) bool {
 	return NormalizeURL(c.PlatformURL) == NormalizeURL(o.PlatformURL) &&
-		c.TenantID == o.TenantID && c.AgentID == o.AgentID && c.RefreshCredential == o.RefreshCredential
+		c.TenantID == o.TenantID && c.AgentID == o.AgentID && c.RefreshCredential == o.RefreshCredential &&
+		c.CredentialKind == o.CredentialKind && c.DeviceKeyThumbprint == o.DeviceKeyThumbprint
 }
 
 // ErrAgentCredentialReplaced is returned by the compare-and-swap mutators when

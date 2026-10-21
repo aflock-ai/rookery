@@ -40,6 +40,10 @@ type EnrollParams struct {
 	// refuses a delivery from any other tenant, and so does DeviceEnroll.
 	// Unlike the hints above it is a constraint, not a pre-fill.
 	Tenant string
+	// DeviceKey asks for a device-bound principal. Device flow only: the
+	// loopback URL passes through a browser, which must never carry the key
+	// (device-key-enrollment-ceremony.md §3, decision 1).
+	DeviceKey *DeviceKey
 }
 
 // BrowserEnroll runs the agent-enrollment ceremony: it opens the platform's
@@ -60,6 +64,9 @@ type EnrollParams struct {
 // receives only the stored credential's IDENTIFIERS; the secret goes straight
 // from the platform's POST into SaveAgent's 0600 store.
 func BrowserEnroll(judgeURL string, params EnrollParams) (*AgentCredential, error) {
+	if params.DeviceKey != nil {
+		return nil, errors.New("a device-bound principal enrolls over the device flow only; the browser must never carry its key")
+	}
 	judgeURL = NormalizeURL(judgeURL)
 	if err := AgentStoreAdmitsNewAgent(judgeURL); err != nil {
 		return nil, err
