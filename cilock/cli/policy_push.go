@@ -200,6 +200,13 @@ func runPolicyPush(cmd *cobra.Command, o policyPushOpts) error {
 		"  cilock policy bind --definition %q --tag %q --product <id-or-name>\n"+
 		"  (--product matching is exact; an unmatched one lists the products you can bind to)\n",
 		def.Name, rel.Tag)
+	// push never binds, so the release it just created gates nothing yet. Say
+	// so on stderr, where a caller that only checks the exit code and logs
+	// stderr still sees it (#9097). The exit code stays 0 for now: push then
+	// bind is a legitimate two-step flow, and whether an unbound push should
+	// fail is a separate decision.
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: release %q of %q is bound to no product, so it gates nothing until you bind it\n",
+		rel.Tag, def.Name)
 	return nil
 }
 
