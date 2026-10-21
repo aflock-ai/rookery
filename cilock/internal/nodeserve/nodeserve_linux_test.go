@@ -71,12 +71,24 @@ func TestNodeServePreflightRefusesWhatCannotIssueAReceipt(t *testing.T) {
 	require.Equal(t, tenant, st.TenantID)
 }
 
+// sockDir is a short temporary directory for a Unix socket. A socket path
+// is at most 107 bytes (sun_path), and t.TempDir nests the full test name
+// under $TMPDIR: on a mint worker that alone pushed the staged
+// .bind-<n>/sock path past the limit and bind failed with EINVAL.
+func sockDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ns")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 // node.sock is owner-only and owned by the uid serving it: the node launches
 // for whoever can connect, so until a launch group is designed only the node
 // user (cilock-node, as which serve runs) and root may. A deliberate closed
 // default, not an oversight; a wider mode is a design change, made here.
 func TestNodeSocketIsOwnerOnlyAndOwnedByTheNodeUser(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "run", "node.sock")
+	path := filepath.Join(sockDir(t), "run", "node.sock")
 	ln, err := Listen(path)
 	require.NoError(t, err)
 	defer func() { _ = ln.Close() }()
@@ -117,7 +129,7 @@ func TestListenNeverExposesASocketWiderThanItsMode(t *testing.T) {
 	old := syscall.Umask(0)
 	t.Cleanup(func() { syscall.Umask(old) })
 	for _, perm := range []os.FileMode{0o600, 0o660} {
-		path := filepath.Join(t.TempDir(), "run", "x.sock")
+		path := filepath.Join(sockDir(t), "run", "x.sock")
 		var seen bool
 		beforePublish = func(p string) {
 			seen = true

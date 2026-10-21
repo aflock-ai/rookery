@@ -1,0 +1,137 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build linux
+
+// jade:ring local
+
+package nodelaunch
+
+import (
+	"context"
+	"io"
+	"net"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// fakeListener hands out what the test queues: a conn or an Accept error.
+type fakeListener struct {
+	next   chan any // net.Conn or error
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newFakeListener() *fakeListener {
+	return &fakeListener{next: make(chan any, 256), closed: make(chan struct{})}
+}
+
+func (l *fakeListener) Accept() (net.Conn, error) {
+	select {
+	case v := <-l.next:
+		if err, ok := v.(error); ok {
+			return nil, err
+		}
+		return v.(net.Conn), nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+func (l *fakeListener) Close() error   { l.once.Do(func() { close(l.closed) }); return nil }
+func (l *fakeListener) Addr() net.Addr { return &net.UnixAddr{Name: "fake", Net: "unix"} }
+
+// An overload of idle clients holds at most the cap: every connection past
+// it is closed at once, and the listener keeps serving once a slot frees.
+func TestAcceptLoopHoldsNoMoreThanItsCap(t *testing.T) {
+	const limit = 4
+	ln := newFakeListener()
+	release := make(chan struct{})
+	var mu sync.Mutex
+	held, peak := 0, 0
+	handled := make(chan struct{}, 64)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() {
+		errc <- acceptLoop(ctx, ln, limit, func(c net.Conn) {
+			defer func() { _ = c.Close() }()
+			mu.Lock()
+			held++
+			peak = max(peak, held)
+			mu.Unlock()
+			handled <- struct{}{}
+			<-release
+			mu.Lock()
+			held--
+			mu.Unlock()
+		})
+	}()
+	clients := make([]net.Conn, 0, 20)
+	for range 20 {
+		srv, cli := net.Pipe()
+		clients = append(clients, cli)
+		ln.next <- srv
+	}
+	for range limit {
+		within(t, 2*time.Second, func() struct{} { <-handled; return struct{}{} })
+	}
+	refused := 0
+	for _, c := range clients {
+		_ = c.SetReadDeadline(time.Now().Add(time.Second)) // a refused one reads EOF at once; a held one times out
+		if _, err := c.Read(make([]byte, 1)); err == io.EOF {
+			refused++
+		}
+	}
+	require.Equal(t, 20-limit, refused, "every connection past the cap is closed at once")
+	mu.Lock()
+	require.Equal(t, limit, peak)
+	mu.Unlock()
+
+	close(release)
+	srv, cli := net.Pipe()
+	defer func() { _ = cli.Close() }()
+	ln.next <- srv
+	within(t, 2*time.Second, func() struct{} { <-handled; return struct{}{} })
+	cancel()
+	require.ErrorIs(t, within(t, 2*time.Second, func() error { return <-errc }), context.Canceled)
+}
+
+// EMFILE from Accept (descriptors exhausted) pauses the listener, never
+// ends it: the next connection is still served.
+func TestAcceptLoopOutlastsDescriptorExhaustion(t *testing.T) {
+	old := acceptBackoffMax
+	acceptBackoffMax = 20 * time.Millisecond
+	defer func() { acceptBackoffMax = old }()
+	ln := newFakeListener()
+	for range 10 {
+		ln.next <- syscall.EMFILE
+	}
+	srv, cli := net.Pipe()
+	defer func() { _ = cli.Close() }()
+	ln.next <- srv
+	served := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() {
+		errc <- acceptLoop(ctx, ln, 1, func(c net.Conn) { _ = c.Close(); close(served) })
+	}()
+	within(t, 2*time.Second, func() struct{} { <-served; return struct{}{} })
+	_ = ln.Close()
+	require.ErrorIs(t, within(t, 2*time.Second, func() error { return <-errc }), net.ErrClosed)
+}

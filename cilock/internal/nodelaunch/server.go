@@ -94,7 +94,10 @@ type Server struct {
 	ReadFile  func(path string) ([]byte, error)
 	LookupUID func(user string) (int, error)
 	NewID     func() string
-	busy      sync.Map // agent user -> struct{}
+	// Status is what node.status reports besides the launches: this
+	// process, the URLs it resolved and the key it signs with.
+	Status nodeevidence.NodeStatus
+	busy   sync.Map // agent user -> struct{}
 
 	mu   sync.Mutex
 	live map[string]*live // the launch registry: agent user -> its launch until the unit's invocation ends
@@ -323,17 +326,13 @@ func (s *Server) drop(e *live) {
 
 // Serve accepts connections until ctx ends: one request line in, one result line out.
 func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
-	go func() { <-ctx.Done(); _ = ln.Close() }()
-	for {
-		c, err := ln.AcceptUnix()
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return err
+	return acceptLoop(ctx, ln, maxLaunchConns, func(c net.Conn) {
+		if uc, ok := c.(*net.UnixConn); ok {
+			s.serveConn(ctx, uc)
+			return
 		}
-		go s.serveConn(ctx, c)
-	}
+		_ = c.Close()
+	})
 }
 
 func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {

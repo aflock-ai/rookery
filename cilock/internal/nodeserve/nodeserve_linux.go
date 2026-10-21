@@ -19,6 +19,9 @@ package nodeserve
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -126,7 +129,14 @@ func Build(device, platformURL string, st *nodeenroll.State) (*nodelaunch.Server
 		// Principal stays nil until S4d enrolls a tier-B principal per user:
 		// every receipt, so every launch, is refused until then.
 	}
+	der, err := x509.MarshalPKIXPublicKey(cs.Public())
+	if err != nil {
+		return fail(err)
+	}
+	keySum := sha256.Sum256(der)
 	return &nodelaunch.Server{
+		Status: nodeevidence.NodeStatus{PID: os.Getpid(), StartedAt: time.Now().UTC(), PlatformURL: platformURL,
+			TSAURL: disc.TSAURL, NodeKeySHA256: hex.EncodeToString(keySum[:])},
 		Units:     units,
 		Handshake: nodelaunch.CtlHandshake{SocketPath: nodectl.SocketPath, OnHello: receipts.OnHello, Timeout: 2 * time.Minute},
 		ReadFile:  os.ReadFile,

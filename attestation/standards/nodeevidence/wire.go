@@ -108,6 +108,10 @@ const ErrNotFound = "not_found"
 // by Type. The node socket authenticates its caller with SO_PEERCRED.
 const (
 	NodeSocketPath = "/run/cilock-node/node.sock"
+	// StatusSocketPath is mode 0666 and answers only MsgNodeStatus: anyone
+	// on the host may ask what the node is running, and nothing in the
+	// answer is secret.
+	StatusSocketPath = "/run/cilock-node/status.sock"
 	// ShimSocketPathFormat takes the agent user name. One-shot per launch:
 	// the node refuses any message after it has sent MsgGo.
 	ShimSocketPathFormat = "/run/cilock-launch/%s/ctl.sock"
@@ -117,6 +121,8 @@ const (
 	MsgLaunchRequest = "launch.request"
 	MsgLaunchResult  = "launch.result"
 	MsgLaunchEnded   = "launch.ended"
+	MsgNodeStatus    = "node.status"
+	MsgNodeStatusRes = "node.status.result"
 	MsgHello         = "hello"
 	MsgGo            = "go"
 	MsgRefuse        = "refuse"
@@ -157,6 +163,33 @@ type LaunchEnded struct {
 	EndedAt     time.Time `json:"ended_at"`
 	ExitStatus  int       `json:"exit_status"`
 	Collections []string  `json:"collections"`
+}
+
+// NodeStatus answers {"type":"node.status"} on StatusSocketPath: what only
+// the running node's memory holds. The URLs are the ones the process
+// resolved and uses, not a config default; NodeKeySHA256 is SHA-256 of the
+// DER SPKI of the key it signs receipts with. Launches is always present.
+// It carries no argv, workspace, key or token.
+type NodeStatus struct {
+	Type          string         `json:"type"`
+	PID           int            `json:"pid"`
+	StartedAt     time.Time      `json:"started_at"`
+	PlatformURL   string         `json:"platform_url"`
+	TSAURL        string         `json:"tsa_url"`
+	NodeKeySHA256 string         `json:"node_key_sha256"`
+	Launches      []StatusLaunch `json:"launches"`
+}
+
+// StatusLaunch is one launch registry entry: a launch whose receipt the
+// platform holds and whose unit's invocation has not been seen to end.
+type StatusLaunch struct {
+	LaunchID      string    `json:"launch_id"`
+	User          string    `json:"user"`
+	Unit          string    `json:"unit"`
+	InvocationID  string    `json:"invocation_id"`
+	MainPID       uint32    `json:"main_pid"`
+	ReceiptGitoid string    `json:"receipt_gitoid"`
+	StartedAt     time.Time `json:"started_at"`
 }
 
 type Refusal struct {

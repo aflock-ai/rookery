@@ -35,7 +35,7 @@ import (
 // tenant. No agent principal is wired yet, so every launch is refused at its
 // receipt until a tier-B principal is enrolled (S4d).
 func nodeServeCmd() *cobra.Command {
-	var device, stateDir, platformURL, socket string
+	var device, stateDir, platformURL, socket, statusSocket string
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "EXPERIMENTAL: serve agent launches on the node socket",
@@ -58,7 +58,19 @@ func nodeServeCmd() *cobra.Command {
 				return err
 			}
 			defer func() { _ = os.Remove(socket) }()
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "cilock node serve: listening on %s for tenant %s\n", socket, st.TenantID)
+			// status.sock is 0666: anyone on the host may ask what the node
+			// runs. It answers node.status only and changes nothing.
+			sln, err := nodeserve.ListenUnixAt(statusSocket, 0o666)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = os.Remove(statusSocket) }()
+			go func() {
+				if err := srv.ServeStatus(cmd.Context(), sln); err != nil && cmd.Context().Err() == nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "cilock node serve: status socket stopped: %v\n", err)
+				}
+			}()
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "cilock node serve: listening on %s for tenant %s, status on %s\n", socket, st.TenantID, statusSocket)
 			if err := srv.Serve(cmd.Context(), ln); err != nil && !errors.Is(err, context.Canceled) {
 				return err
 			}
@@ -68,6 +80,7 @@ func nodeServeCmd() *cobra.Command {
 	nodeFlags(cmd, &device, &stateDir)
 	cmd.Flags().StringVar(&platformURL, "platform-url", "", "https URL of the platform the node registered with (required)")
 	cmd.Flags().StringVar(&socket, "socket", nodeevidence.NodeSocketPath, "launch socket path")
+	cmd.Flags().StringVar(&statusSocket, "status-socket", nodeevidence.StatusSocketPath, "read-only node.status socket path (mode 0666)")
 	return cmd
 }
 
