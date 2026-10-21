@@ -19,10 +19,7 @@
 package nodeshim
 
 import (
-	"crypto/ecdsa"
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/pem"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -76,9 +73,9 @@ func harness(t *testing.T, execErr error, spec, verdict any, beforeVerdict ...fu
 	self, err := os.Executable()
 	require.NoError(t, err)
 	s := Shim{
-		Dial:          func() (net.Conn, error) { return shimEnd, nil },
-		Environ:       []string{"PATH=/usr/bin", SessionKeyEnv + "=/home/attacker/key", "LANG=C"},
-		KeyPath:       filepath.Join(dir, "session.key"),
+		Dial: func() (net.Conn, error) { return shimEnd, nil },
+		// A retired G1 shim's variable, inherited: it must not reach the agent.
+		Environ:       []string{"PATH=/usr/bin", "CILOCK_SESSION_KEY_FILE=/home/attacker/key", "LANG=C"},
 		SelfExe:       self,
 		UID:           uint32(os.Getuid()), // #nosec G115 -- a uid fits
 		Workspace:     dir,
@@ -105,13 +102,10 @@ func fileSum(t *testing.T, p string) string {
 	return sum(b)
 }
 
-// requireNothingLeft asserts a failed launch left neither its key nor its
-// collection directory.
+// requireNothingLeft asserts a failed launch left no collection directory.
 func requireNothingLeft(t *testing.T, s Shim, name string) {
 	t.Helper()
-	_, err := os.Lstat(s.KeyPath)
-	require.ErrorIs(t, err, os.ErrNotExist, "%s: no key is left", name)
-	_, err = os.Lstat(filepath.Join(s.Workspace, ".cilock", "launches", lid))
+	_, err := os.Lstat(filepath.Join(s.Workspace, ".cilock", "launches", lid))
 	require.ErrorIs(t, err, os.ErrNotExist, "%s: no collection directory is left", name)
 }
 
@@ -126,7 +120,7 @@ func TestShimExecsTheMeasuredFileOnlyAfterGo(t *testing.T) {
 	require.Equal(t, agentSum, hello.AgentExeSHA256)
 	require.Equal(t, fileSum(t, s.SelfExe), hello.CilockExeSHA256)
 	collection := filepath.Join(s.Workspace, ".cilock", "launches", lid)
-	wantEnv := []string{"PATH=/usr/bin", "LANG=C", LaunchIDEnv + "=" + lid, CollectionDirEnv + "=" + collection, SessionKeyEnv + "=" + s.KeyPath}
+	wantEnv := []string{"PATH=/usr/bin", "LANG=C", LaunchIDEnv + "=" + lid, CollectionDirEnv + "=" + collection}
 	fi, err := os.Lstat(collection)
 	require.NoError(t, err)
 	require.Equal(t, os.ModeDir|0o700, fi.Mode(), "the collection directory is owner-only")
@@ -134,22 +128,27 @@ func TestShimExecsTheMeasuredFileOnlyAfterGo(t *testing.T) {
 
 	require.True(t, call.called)
 	require.Equal(t, argv, call.argv)
-	require.Equal(t, wantEnv, call.env, "the caller's key path is replaced, never inherited")
+	require.Equal(t, wantEnv, call.env, "no session key variable reaches the agent, inherited or new")
 	require.Equal(t, agentSum, sum(call.content), "the descriptor exec'd holds the bytes measured")
+}
 
-	// The key file is 0600, P-256, and is the key whose public half the node got.
-	fi, err = os.Lstat(s.KeyPath)
+// The session key never enters the box (alps2-node-signer.md section 1): the
+// shim writes no key file, the G1 path stays empty, the workspace gains only
+// the collection tree, and the hello carries no key member.
+func TestShimWritesNoSessionKey(t *testing.T) {
+	agent, _ := agentFile(t)
+	s, hello, call, done := harness(t, nil, goSpec(agent), goVerdict)
+	require.NoError(t, s.Run())
+	require.NoError(t, <-done)
+	require.True(t, call.called)
+	_, err := os.Lstat("/tmp/cilock-session.key")
+	require.ErrorIs(t, err, os.ErrNotExist, "nothing at the G1 key path")
+	entries, err := os.ReadDir(s.Workspace)
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o600), fi.Mode())
-	raw, err := os.ReadFile(s.KeyPath)
+	require.Len(t, entries, 1, "the workspace gains only .cilock")
+	raw, err := json.Marshal(hello)
 	require.NoError(t, err)
-	block, _ := pem.Decode(raw)
-	require.Equal(t, "PRIVATE KEY", block.Type)
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	require.NoError(t, err)
-	pub, err := x509.MarshalPKIXPublicKey(&parsed.(*ecdsa.PrivateKey).PublicKey)
-	require.NoError(t, err)
-	require.Equal(t, base64.StdEncoding.EncodeToString(pub), hello.SessionPubDERB64)
+	require.NotContains(t, string(raw), "session")
 }
 
 func TestShimNeverExecsWithoutGo(t *testing.T) {
@@ -169,20 +168,13 @@ func TestShimNeverExecsWithoutGo(t *testing.T) {
 	}
 }
 
-// A node that hangs up after hello, before any verdict, leaves no key behind.
-// The key is on disk while the node decides; once the read of the verdict
-// fails, the shim removes it and the collection directory, and never execs.
-func TestShimRemovesTheKeyWhenTheNodeHangsUpBeforeAVerdict(t *testing.T) {
+// A node that hangs up after hello, before any verdict: the shim removes the
+// collection directory and never execs.
+func TestShimUndoesTheLaunchWhenTheNodeHangsUpBeforeAVerdict(t *testing.T) {
 	agent, _ := agentFile(t)
-	var s Shim
-	keyWhileDeciding := make(chan error, 1)
-	s, _, call, done := harness(t, nil, goSpec(agent), nil, func() {
-		_, err := os.Lstat(s.KeyPath)
-		keyWhileDeciding <- err
-	})
+	s, _, call, done := harness(t, nil, goSpec(agent), nil)
 	require.Error(t, s.Run())
 	require.NoError(t, <-done)
-	require.NoError(t, <-keyWhileDeciding, "the key existed while the node decided")
 	require.False(t, call.called)
 	requireNothingLeft(t, s, "hang-up before a verdict")
 }
@@ -216,19 +208,6 @@ func TestShimRefusesASpecItWouldHaveToInterpret(t *testing.T) {
 		require.False(t, call.called, name)
 		requireNothingLeft(t, s, name)
 	}
-}
-
-// A key file already at the path is someone else's: the shim neither uses
-// nor removes it.
-func TestShimRefusesAnExistingKeyFile(t *testing.T) {
-	agent, _ := agentFile(t)
-	s, _, call, _ := harness(t, nil, goSpec(agent), goVerdict)
-	require.NoError(t, os.WriteFile(s.KeyPath, []byte("planted"), 0o600))
-	require.ErrorContains(t, s.Run(), "session key")
-	require.False(t, call.called)
-	b, err := os.ReadFile(s.KeyPath)
-	require.NoError(t, err)
-	require.Equal(t, "planted", string(b))
 }
 
 // A launch directory that already exists is someone else's: the shim

@@ -814,8 +814,7 @@ Exit-code policy (finding #221):
 			// signature, and this re-mints the token that buys it at the same
 			// moment. Nil for CI, offline, local-key and explicit-token runs.
 			signers, err := loadSigners(cmd.Context(), o.SignerOptions, o.KMSSignerProviderOptions, signerProviders,
-				withFulcioTokenRefresh(o.FulcioTokenRefresher()),
-				withSessionKeyFile(os.Getenv(sessionKeyFileEnv)))
+				withFulcioTokenRefresh(o.FulcioTokenRefresher()))
 			if err != nil {
 				return fmt.Errorf("failed to load signers: %w", err)
 			}
@@ -846,6 +845,11 @@ Exit-code policy (finding #221):
 // already established, so a misconfigured pipeline wastes no build time and
 // the refusal is unambiguous.
 func preRunGates(cmd *cobra.Command, o *options.RunOptions) error {
+	// A retired G1 shim's session key file: refuse before anything runs or
+	// signs (alps2-node-signer.md section 7.1).
+	if err := refuseStaleSessionKeyFile(); err != nil {
+		return err
+	}
 	// First-run identity gate: a brand-new operator with no `cilock login`,
 	// no local --signer-* key, and no ambient CI OIDC identity would
 	// otherwise dead-end inside Fulcio signer construction with an opaque

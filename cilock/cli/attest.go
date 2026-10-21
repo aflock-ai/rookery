@@ -16,7 +16,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
@@ -103,8 +102,7 @@ flag accepted by ` + "`cilock run`" + ` works identically here.`,
 			signers, err := loadSigners(cmd.Context(),
 				o.SignerOptions,
 				o.KMSSignerProviderOptions,
-				signerProviders,
-				withSessionKeyFile(os.Getenv(sessionKeyFileEnv)))
+				signerProviders)
 			if err != nil {
 				return fmt.Errorf("failed to load signers: %w", err)
 			}

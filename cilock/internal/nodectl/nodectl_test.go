@@ -47,14 +47,13 @@ func TestReadTakesExactlyOneLinePerMessage(t *testing.T) {
 
 func TestHelloAndVerdictValidation(t *testing.T) {
 	d := strings.Repeat("a", 64)
-	good := Hello{Type: TypeHello, AgentExeSHA256: d, CilockExeSHA256: d, EnvNamesSHA256: d, SessionPubDERB64: "AA=="}
+	good := Hello{Type: TypeHello, AgentExeSHA256: d, CilockExeSHA256: d, EnvNamesSHA256: d}
 	require.NoError(t, good.Validate())
 	for name, mutate := range map[string]func(*Hello){
 		"type":      func(h *Hello) { h.Type = TypeGo },
 		"short":     func(h *Hello) { h.AgentExeSHA256 = d[:63] },
 		"uppercase": func(h *Hello) { h.CilockExeSHA256 = strings.ToUpper(d) },
 		"no env":    func(h *Hello) { h.EnvNamesSHA256 = "" },
-		"no key":    func(h *Hello) { h.SessionPubDERB64 = "" },
 	} {
 		h := good
 		mutate(&h)
@@ -64,4 +63,17 @@ func TestHelloAndVerdictValidation(t *testing.T) {
 		require.Error(t, v.Validate(), v)
 	}
 	require.NoError(t, Verdict{Type: TypeRefuse, Code: "readback"}.Validate())
+}
+
+// A retired G1 shim's hello names the key it wrote into the box. The node
+// refuses it at Read, before any field is trusted, rather than ignore the key.
+func TestReadRefusesAHelloCarryingASessionKey(t *testing.T) {
+	d := strings.Repeat("a", 64)
+	old := `{"type":"hello","agent_exe_sha256":"` + d + `","cilock_exe_sha256":"` + d + `","env_names_sha256":"` + d +
+		`","session_pub_der_b64":"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE"}` + "\n"
+	var h Hello
+	require.ErrorContains(t, Read(NewReader(strings.NewReader(old)), &h), "session_pub_der_b64")
+	cur := `{"type":"hello","agent_exe_sha256":"` + d + `","cilock_exe_sha256":"` + d + `","env_names_sha256":"` + d + `"}` + "\n"
+	require.NoError(t, Read(NewReader(strings.NewReader(cur)), &h))
+	require.NoError(t, h.Validate())
 }

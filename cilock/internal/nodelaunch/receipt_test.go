@@ -61,7 +61,7 @@ type helloHandshake struct {
 
 func (h *helloHandshake) Run(ctx context.Context, l Launch) error {
 	h.got = l
-	return h.r.OnHello(ctx, l, h.hello, nil)
+	return h.r.OnHello(ctx, l, h.hello)
 }
 
 // fakeUpload records what it was handed; answer, when set, replaces the
@@ -174,7 +174,9 @@ func TestHandleReturnsTheUploadedReceiptForThisLaunch(t *testing.T) {
 	require.Equal(t, 4242, rig.snapPID, "read back the unit's main pid")
 
 	p := b.pred
-	der, err := base64.StdEncoding.DecodeString(rig.hello.SessionPubDERB64)
+	session := rig.hs.got.receipt.sessionKey
+	require.NotNil(t, session, "the node holds the session key the receipt commits to")
+	der, err := x509.MarshalPKIXPublicKey(&session.PublicKey)
 	require.NoError(t, err)
 	sum := sha256.Sum256(der)
 	argv, err := nodeevidence.ArgvDigest(request().Argv)
@@ -198,6 +200,41 @@ func TestHandleReturnsTheUploadedReceiptForThisLaunch(t *testing.T) {
 	require.False(t, rig.hs.got.StartedAt.IsZero())
 	require.False(t, rig.hs.got.StartedAt.After(rig.units.startAt), "started_at is taken before StartUnit")
 	require.Equal(t, rig.hs.got.StartedAt.UTC().Truncate(time.Second), p.Launch.StartedAt)
+}
+
+// The session key is the node's, one per launch, and the receipt's
+// session-key subject is SHA-256 of its SPKI: no key arrives from the box.
+func TestEachLaunchGetsItsOwnNodeHeldSessionKey(t *testing.T) {
+	keys := make([]string, 0, 2)
+	for range 2 {
+		rig := newReceiptRig(t)
+		_, b := verified(t, rig, rig.handle())
+		session := rig.hs.got.receipt.sessionKey
+		require.NotNil(t, session)
+		require.Equal(t, elliptic.P256(), session.Curve)
+		want, err := nodeevidence.SPKIDigest(&session.PublicKey)
+		require.NoError(t, err)
+		var subject string
+		for _, s := range b.Subject {
+			if s.Name == nodeevidence.SubjectSessionKey {
+				subject = s.Digest["sha256"]
+			}
+		}
+		require.Equal(t, want, subject)
+		require.Equal(t, want, b.pred.Session.KeySHA256)
+		require.Equal(t, nodeevidence.KeyCustodyNodeMemory, b.pred.Session.KeyCustody)
+		keys = append(keys, want)
+	}
+	require.NotEqual(t, keys[0], keys[1], "two launches never share a session key")
+}
+
+// A refused launch keeps no session key: nothing could ever sign under it.
+func TestARefusedLaunchHoldsNoSessionKey(t *testing.T) {
+	rig := newReceiptRig(t)
+	rig.up.answer = func([]byte) (string, error) { return "", errors.New("platform answered 503") }
+	res := rig.handle()
+	require.NotNil(t, res.Refusal)
+	require.Nil(t, rig.hs.got.receipt.sessionKey)
 }
 
 func TestReceiptCarriesWhatSameUIDReports(t *testing.T) {
@@ -263,7 +300,7 @@ func TestOnHelloRefusesAMountReadOfNoProcess(t *testing.T) {
 	rig := newReceiptRig(t)
 	l := Launch{ID: launchUUID, User: "agent1", UID: 1500, Argv: []string{"/usr/bin/true"},
 		ControlGroup: "/system.slice/cilock-agent@agent1.service", StartedAt: time.Now(), receipt: new(issued)}
-	err := rig.r.OnHello(context.Background(), l, rig.hello, nil)
+	err := rig.r.OnHello(context.Background(), l, rig.hello)
 	require.ErrorIs(t, err, ErrReceipt)
 	require.Zero(t, rig.up.calls)
 	require.Empty(t, l.receipt.gitoid)

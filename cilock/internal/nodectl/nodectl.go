@@ -51,14 +51,14 @@ type Spec struct {
 	Argv     []string `json:"argv"`
 }
 
-// Hello is what the shim measured before exec, and the session public key
-// the receipt commits to (B7).
+// Hello is what the shim measured before exec. It names no session key: the
+// node generates that key, so a hello that carries one is from a retired
+// shim and fails Read as an unknown member.
 type Hello struct {
-	Type             string `json:"type"`
-	AgentExeSHA256   string `json:"agent_exe_sha256"`
-	CilockExeSHA256  string `json:"cilock_exe_sha256"`
-	EnvNamesSHA256   string `json:"env_names_sha256"`
-	SessionPubDERB64 string `json:"session_pub_der_b64"`
+	Type            string `json:"type"`
+	AgentExeSHA256  string `json:"agent_exe_sha256"`
+	CilockExeSHA256 string `json:"cilock_exe_sha256"`
+	EnvNamesSHA256  string `json:"env_names_sha256"`
 }
 
 // Verdict is go or refuse. Code is set exactly when Type is refuse.
@@ -69,7 +69,7 @@ type Verdict struct {
 
 var hexDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// Validate checks a hello's shape; the node still decodes the key itself.
+// Validate checks a hello's shape.
 func (h Hello) Validate() error {
 	if h.Type != TypeHello {
 		return fmt.Errorf("want %s, got %q", TypeHello, h.Type)
@@ -78,9 +78,6 @@ func (h Hello) Validate() error {
 		if !hexDigest.MatchString(d) {
 			return fmt.Errorf("hello %s_sha256 is not a lowercase sha256", name)
 		}
-	}
-	if h.SessionPubDERB64 == "" {
-		return errors.New("hello carries no session key")
 	}
 	return nil
 }

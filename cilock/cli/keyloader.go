@@ -16,11 +16,12 @@ package cli
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -29,8 +30,9 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/signer"
 	"github.com/aflock-ai/rookery/attestation/signer/kms"
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/catalog"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
-	fulciosigner "github.com/aflock-ai/rookery/plugins/signers/fulcio"
 	"github.com/spf13/pflag"
 )
 
@@ -43,17 +45,26 @@ type signerLoadConfig struct {
 	// (refuseExpiredFulcioToken). nil means time.Now; tests move it past a
 	// token's exp between loading and signing instead of sleeping.
 	now func() time.Time
-	// sessionKeyFile is CILOCK_SESSION_KEY_FILE ("" = ephemeral key);
-	// sessionKey is that file read ONCE, so the key checked before the
-	// command is the key that signs after it.
-	sessionKeyFile string
-	sessionKey     *ecdsa.PrivateKey
 }
 
-// sessionKeyFileEnv names the ALPS 2 session key (docs/design/planned/
-// alps2-linux-v5.md §3.3, check B7): the launch receipt commits to its SPKI,
-// so the Fulcio leaf for this key binds the collection to the receipt.
-const sessionKeyFileEnv = "CILOCK_SESSION_KEY_FILE" //nolint:gosec // G101: an environment variable name, not a credential.
+// staleSessionKeyFileEnv is the retired G1 session key file. The ALPS 2
+// session key now lives only in the node (docs/design/planned/
+// alps2-node-signer.md section 7.1), so only a retired shim sets this.
+const staleSessionKeyFileEnv = "CILOCK_SESSION_KEY_FILE" //nolint:gosec // G101: an environment variable name, not a credential.
+
+// refuseStaleSessionKeyFile refuses a run or attest whose environment names
+// CILOCK_SESSION_KEY_FILE, set at all, rather than ignore it and sign with a
+// key no launch receipt names. It runs before any wrapped command.
+func refuseStaleSessionKeyFile() error {
+	if _, set := os.LookupEnv(staleSessionKeyFileEnv); !set {
+		return nil
+	}
+	msg, err := catalog.Render(nodeevidence.RefuseSignerStaleSessionKey, nil)
+	if err != nil {
+		return err
+	}
+	return errors.New(msg)
+}
 
 // signerProviderFulcio is the keyless signer provider's registered name, as
 // --signer-* flags and the run summary's Signer field spell it.
@@ -72,37 +83,6 @@ type signerLoadOption func(*signerLoadConfig)
 // refresher is legitimate and means "no platform session to refresh".
 func withFulcioTokenRefresh(refresh func() error) signerLoadOption {
 	return func(c *signerLoadConfig) { c.refreshFulcioToken = refresh }
-}
-
-func withSessionKeyFile(path string) signerLoadOption {
-	return func(c *signerLoadConfig) { c.sessionKeyFile = path }
-}
-
-// loadSessionKeyFile runs before the wrapped command: the binding lives in
-// the Fulcio leaf, so fulcio must be the only signer, and a bad key fails now.
-func loadSessionKeyFile(path string, signerProviders map[string]struct{}) (*ecdsa.PrivateKey, error) {
-	if _, ok := signerProviders[signerProviderFulcio]; !ok || len(signerProviders) != 1 {
-		return nil, fmt.Errorf("%s binds the collection to a launch receipt through its Fulcio leaf, "+
-			"so the fulcio signer must be the only signer; configured: %v", sessionKeyFileEnv, slices.Sorted(maps.Keys(signerProviders)))
-	}
-	key, err := fulciosigner.LoadSessionKey(path)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", sessionKeyFileEnv, err)
-	}
-	return key, nil
-}
-
-func withSessionKeySetter(setters []func(signer.SignerProvider) (signer.SignerProvider, error), key *ecdsa.PrivateKey) []func(signer.SignerProvider) (signer.SignerProvider, error) {
-	out := make([]func(signer.SignerProvider) (signer.SignerProvider, error), 0, len(setters)+1)
-	out = append(out, setters...)
-	return append(out, func(sp signer.SignerProvider) (signer.SignerProvider, error) {
-		fsp, ok := sp.(fulciosigner.FulcioSignerProvider)
-		if !ok {
-			return nil, fmt.Errorf("%s: the fulcio signer provider is %T", sessionKeyFileEnv, sp)
-		}
-		fulciosigner.WithSessionKey(key)(&fsp)
-		return fsp, nil
-	})
 }
 
 // withFulcioClock overrides the clock the static-token lifetime check reads.
@@ -314,21 +294,11 @@ func loadSigners(ctx context.Context, so options.SignerOptions, ko options.KMSSi
 	for _, o := range opts {
 		o(&cfg)
 	}
-	if cfg.sessionKeyFile != "" {
-		key, err := loadSessionKeyFile(cfg.sessionKeyFile, signerProviders)
-		if err != nil {
-			return nil, err
-		}
-		cfg.sessionKey = key
-	}
 	signers := make([]cryptoutil.Signer, 0)
 	// Sorted, so a --countersign envelope lists its signatures in the same
 	// order on every run instead of Go's random map order.
 	for _, signerProvider := range slices.Sorted(maps.Keys(signerProviders)) {
 		setters := so[signerProvider]
-		if cfg.sessionKey != nil && signerProvider == signerProviderFulcio {
-			setters = withSessionKeySetter(setters, cfg.sessionKey)
-		}
 		sp, err := signer.NewSignerProvider(signerProvider, setters...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create %v signer provider: %w", signerProvider, err)

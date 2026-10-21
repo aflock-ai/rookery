@@ -20,11 +20,6 @@ package nodelaunch
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"encoding/base64"
 	"errors"
 	"net"
 	"os"
@@ -37,17 +32,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func pubB64(t *testing.T, curve elliptic.Curve) string {
-	k, err := ecdsa.GenerateKey(curve, rand.Reader)
-	require.NoError(t, err)
-	der, err := x509.MarshalPKIXPublicKey(&k.PublicKey)
-	require.NoError(t, err)
-	return base64.StdEncoding.EncodeToString(der)
-}
-
 func goodHello(t *testing.T) nodectl.Hello {
 	d := strings.Repeat("ab", 32)
-	return nodectl.Hello{Type: nodectl.TypeHello, AgentExeSHA256: d, CilockExeSHA256: d, EnvNamesSHA256: d, SessionPubDERB64: pubB64(t, elliptic.P256())}
+	return nodectl.Hello{Type: nodectl.TypeHello, AgentExeSHA256: d, CilockExeSHA256: d, EnvNamesSHA256: d}
 }
 
 // shim plays the in-box side: connect, read spec, send hello, read verdict.
@@ -81,13 +68,13 @@ func shim(t *testing.T, sock string, hello nodectl.Hello) (chan nodectl.Spec, ch
 	return specs, verdicts
 }
 
-func ctlFixture(t *testing.T) (CtlHandshake, Launch, string, *[]*ecdsa.PublicKey) {
+func ctlFixture(t *testing.T) (CtlHandshake, Launch, string, *[]nodectl.Hello) {
 	sock := testhome.SocketPath(t, "ctl.sock")
-	seen := &[]*ecdsa.PublicKey{}
+	seen := &[]nodectl.Hello{}
 	h := CtlHandshake{
 		SocketPath: func(string) string { return sock },
-		OnHello: func(_ context.Context, l Launch, _ nodectl.Hello, k *ecdsa.PublicKey) error {
-			*seen = append(*seen, k)
+		OnHello: func(_ context.Context, l Launch, h nodectl.Hello) error {
+			*seen = append(*seen, h)
 			*l.receipt = issued{gitoid: "gitoid:sha256:fixture"} // as Receipts.OnHello does after the upload
 			return nil
 		},
@@ -111,23 +98,17 @@ func TestCtlHandshakeSendsSpecAndGoesOnlyAfterOnHello(t *testing.T) {
 func TestCtlHandshakeRefusesWhatItCannotBind(t *testing.T) {
 	bad := goodHello(t)
 	bad.AgentExeSHA256 = "nothex"
-	p384 := goodHello(t)
-	p384.SessionPubDERB64 = pubB64(t, elliptic.P384())
-	garbage := goodHello(t)
-	garbage.SessionPubDERB64 = "!!"
 	for name, tc := range map[string]struct {
 		hello   nodectl.Hello
 		onHello error
 		code    string
 	}{
 		"bad digest":     {bad, nil, "hello"},
-		"p384 key":       {p384, nil, "session-key"},
-		"not base64":     {garbage, nil, "session-key"},
 		"readback fails": {goodHello(t), errors.New("cap_bnd failed"), "boundary"},
 	} {
 		h, l, sock, _ := ctlFixture(t)
 		if tc.onHello != nil {
-			h.OnHello = func(context.Context, Launch, nodectl.Hello, *ecdsa.PublicKey) error { return tc.onHello }
+			h.OnHello = func(context.Context, Launch, nodectl.Hello) error { return tc.onHello }
 		}
 		_, verdicts := shim(t, sock, tc.hello)
 		require.Error(t, h.Run(context.Background(), l), name)
@@ -163,10 +144,10 @@ func TestCtlHandshakeGivesUpWhenNoShimConnects(t *testing.T) {
 // returns nil without uploading one, a launch with nowhere to record it, and no
 // OnHello at all each get a refusal over the real socket, and never a go.
 func TestCtlHandshakeNeverSendsGoWithoutAnUploadedReceipt(t *testing.T) {
-	noop := func(context.Context, Launch, nodectl.Hello, *ecdsa.PublicKey) error { return nil }
+	noop := func(context.Context, Launch, nodectl.Hello) error { return nil }
 	for _, tc := range []struct {
 		name    string
-		onHello func(context.Context, Launch, nodectl.Hello, *ecdsa.PublicKey) error
+		onHello func(context.Context, Launch, nodectl.Hello) error
 		receipt *issued
 	}{
 		{"onhello_issues_nothing", noop, new(issued)},

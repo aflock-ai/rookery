@@ -50,10 +50,10 @@ func TestWireShapes(t *testing.T) {
 			`{"type":"launch.ended","launch_id":"l","ended_at":"2026-10-18T20:00:00Z","exit_status":137}`},
 		{LaunchResult{Type: MsgLaunchResult, LaunchID: "l", Refusal: &Refusal{Code: "uid-shared"}},
 			`{"type":"launch.result","launch_id":"l","refusal":{"code":"uid-shared"}}`},
-		{Hello{MsgHello, "a", "c", "e", "k", nil},
-			`{"type":"hello","agent_exe_sha256":"a","cilock_exe_sha256":"c","env_names_sha256":"e","session_pub_der_b64":"k","interpreters":[]}`},
-		{Hello{MsgHello, "a", "c", "e", "k", []InterpreterDigest{{"/usr/bin/env", "9"}, {"/usr/local/bin/node", "b"}}},
-			`{"type":"hello","agent_exe_sha256":"a","cilock_exe_sha256":"c","env_names_sha256":"e","session_pub_der_b64":"k",` +
+		{Hello{MsgHello, "a", "c", "e", nil},
+			`{"type":"hello","agent_exe_sha256":"a","cilock_exe_sha256":"c","env_names_sha256":"e","interpreters":[]}`},
+		{Hello{MsgHello, "a", "c", "e", []InterpreterDigest{{"/usr/bin/env", "9"}, {"/usr/local/bin/node", "b"}}},
+			`{"type":"hello","agent_exe_sha256":"a","cilock_exe_sha256":"c","env_names_sha256":"e",` +
 				`"interpreters":[{"path":"/usr/bin/env","sha256":"9"},{"path":"/usr/local/bin/node","sha256":"b"}]}`},
 		{Verdict{Type: MsgGo}, `{"type":"go"}`},
 		{Verdict{Type: MsgRefuse, Code: "late"}, `{"type":"refuse","code":"late"}`},

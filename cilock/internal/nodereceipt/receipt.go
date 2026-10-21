@@ -20,10 +20,6 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,10 +44,13 @@ type Launch struct {
 	UID       int
 	Argv      []string
 	Hello     nodeevidence.Hello
-	Cgroup    string
-	MainPID   int
-	Readback  []nodeevidence.Fact
-	Denied    []nodeevidence.DeniedPath
+	// SessionKey is the public half of the session key the node generated
+	// and holds in memory; the receipt's session-key subject commits to it.
+	SessionKey crypto.PublicKey
+	Cgroup     string
+	MainPID    int
+	Readback   []nodeevidence.Fact
+	Denied     []nodeevidence.DeniedPath
 	// SameUIDOutsideUnit is coverage.same_uid_outside_unit; uid_exclusive is
 	// true exactly when it is none-at-launch, so the two cannot disagree.
 	// none-at-launch means no other process with this uid at launch time
@@ -113,7 +112,10 @@ func predicate(l Launch) (nodeevidence.LaunchBoundary, string, error) {
 	if err := checkLaunch(l); err != nil {
 		return zero, "", err
 	}
-	sessionSHA, err := sessionKeyDigest(l.Hello.SessionPubDERB64)
+	if !isP256(l.SessionKey) {
+		return zero, "", errors.New("receipt: session key is not ECDSA P-256")
+	}
+	sessionSHA, err := nodeevidence.SPKIDigest(l.SessionKey)
 	if err != nil {
 		return zero, "", err
 	}
@@ -138,9 +140,7 @@ func predicate(l Launch) (nodeevidence.LaunchBoundary, string, error) {
 		Profile: l.Profile,
 		Agent: nodeevidence.Agent{UID: l.UID, ArgvSHA256: argv, Exe: shim(h.AgentExeSHA256),
 			CilockExe: shim(h.CilockExeSHA256), EnvNamesSHA256: h.EnvNamesSHA256, Interpreters: interps},
-		// v4's only custody. The key still comes from the hello until the node
-		// generates it itself (S2); no receipt is issued in that window, since
-		// nothing in the node supplies a Principal yet.
+		// v4's only custody: the node generated the key and holds it.
 		Session: nodeevidence.Session{KeySHA256: sessionSHA, Cgroup: l.Cgroup, MainPID: l.MainPID,
 			KeyCustody: nodeevidence.KeyCustodyNodeMemory, Principal: l.Principal},
 		Readback: append([]nodeevidence.Fact{}, l.Readback...),
@@ -230,26 +230,6 @@ func checkMounts(m *nodeevidence.Mounts, mainPID int) error {
 		return fmt.Errorf("receipt: mount table over %d entries", nodeevidence.MaxAgentMounts)
 	}
 	return nil
-}
-
-// sessionKeyDigest decodes the shim's session key and returns the digest the
-// receipt commits to. The DER must be the canonical encoding of a P-256 key:
-// the verifier digests the Fulcio leaf's SPKI, which is canonical, so any
-// other spelling of the same key would never match (B7).
-func sessionKeyDigest(b64 string) (string, error) {
-	der, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		return "", errors.New("receipt: session key is not standard base64")
-	}
-	pub, err := x509.ParsePKIXPublicKey(der)
-	if err != nil || !isP256(pub) {
-		return "", errors.New("receipt: session key is not an ECDSA P-256 SubjectPublicKeyInfo")
-	}
-	if canon, err := x509.MarshalPKIXPublicKey(pub); err != nil || !bytes.Equal(canon, der) {
-		return "", errors.New("receipt: session key DER is not canonical")
-	}
-	sum := sha256.Sum256(der)
-	return hex.EncodeToString(sum[:]), nil
 }
 
 func isP256(pub crypto.PublicKey) bool {

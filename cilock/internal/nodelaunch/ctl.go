@@ -18,10 +18,6 @@ package nodelaunch
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/x509"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -39,7 +35,7 @@ type CtlHandshake struct {
 	// OnHello runs while the shim is blocked between hello and go: the kernel
 	// read-back and the receipt (lanes C5, C6). An error refuses the launch, and
 	// so does a nil error that left no uploaded receipt on the launch.
-	OnHello func(ctx context.Context, l Launch, h nodectl.Hello, sessionKey *ecdsa.PublicKey) error
+	OnHello func(ctx context.Context, l Launch, h nodectl.Hello) error
 	Timeout time.Duration
 }
 
@@ -95,14 +91,10 @@ func (c CtlHandshake) converse(ctx context.Context, conn net.Conn, l Launch) err
 	if err := hello.Validate(); err != nil {
 		return refuse("hello", err)
 	}
-	key, err := sessionKey(hello.SessionPubDERB64)
-	if err != nil {
-		return refuse("session-key", err)
-	}
 	if c.OnHello == nil {
 		return refuse(CodeReceipt, fmt.Errorf("%w: the node issues no receipt", ErrReceipt))
 	}
-	if err := c.OnHello(ctx, l, hello, key); err != nil {
+	if err := c.OnHello(ctx, l, hello); err != nil {
 		return refuse("boundary", err)
 	}
 	// Go lets the shim exec the agent, and nothing after it can take that back,
@@ -111,24 +103,7 @@ func (c CtlHandshake) converse(ctx context.Context, conn net.Conn, l Launch) err
 		return refuse(CodeReceipt, fmt.Errorf("%w: the read-back returned without an uploaded receipt", ErrReceipt))
 	}
 	// The receipt is uploaded. If go cannot be sent the shim never got it, so the
-	// agent never exec'd and nothing is signed with the session key: no
+	// agent never exec'd and nothing is signed under the session key: no
 	// attestation can bind to that receipt (B7). Handle kills the unit.
 	return nodectl.Write(conn, nodectl.Verdict{Type: nodectl.TypeGo})
-}
-
-// sessionKey accepts only an SPKI-encoded ECDSA P-256 public key (B7).
-func sessionKey(b64 string) (*ecdsa.PublicKey, error) {
-	der, err := base64.StdEncoding.Strict().DecodeString(b64)
-	if err != nil {
-		return nil, fmt.Errorf("session key: %w", err)
-	}
-	pub, err := x509.ParsePKIXPublicKey(der)
-	if err != nil {
-		return nil, fmt.Errorf("session key: %w", err)
-	}
-	key, ok := pub.(*ecdsa.PublicKey)
-	if !ok || key.Curve != elliptic.P256() {
-		return nil, errors.New("session key: want ECDSA P-256")
-	}
-	return key, nil
 }

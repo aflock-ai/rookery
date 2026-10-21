@@ -20,6 +20,8 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -35,11 +37,16 @@ import (
 // ErrReceipt wraps every failure to read back, build, sign or upload a receipt.
 var ErrReceipt = errors.New("receipt")
 
-// issued is a receipt the platform holds: gitoid, exact envelope bytes, signer's DER SPKI.
+// issued is a receipt the platform holds: gitoid, exact envelope bytes,
+// signer's DER SPKI, and the session key its session-key subject commits to.
+// The session key lives only here, in the node's memory: it is never written
+// to disk, never logged, and never sent to the shim (alps2-node-signer.md
+// section 5.1).
 type issued struct {
-	gitoid   string
-	envelope []byte
-	nodeKey  []byte
+	gitoid     string
+	envelope   []byte
+	nodeKey    []byte
+	sessionKey *ecdsa.PrivateKey
 }
 
 // Receipts builds the receipt while the shim waits between hello and go: read
@@ -63,7 +70,7 @@ type Receipts struct {
 
 // OnHello is CtlHandshake.OnHello. Any failure wraps ErrReceipt and refuses
 // the launch; nothing is recorded on l until the platform holds the receipt.
-func (r *Receipts) OnHello(ctx context.Context, l Launch, h nodectl.Hello, _ *ecdsa.PublicKey) error {
+func (r *Receipts) OnHello(ctx context.Context, l Launch, h nodectl.Hello) error {
 	got, err := r.issue(ctx, l, h)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrReceipt, err)
@@ -80,7 +87,13 @@ func (r *Receipts) issue(ctx context.Context, l Launch, h nodectl.Hello) (issued
 	if err != nil {
 		return issued{}, err
 	}
-	launch, err := r.readBack(l, h)
+	// The session key is the node's, generated here before the receipt that
+	// commits to it is built.
+	session, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return issued{}, err
+	}
+	launch, err := r.readBack(l, h, &session.PublicKey)
 	if err != nil {
 		return issued{}, err
 	}
@@ -99,11 +112,11 @@ func (r *Receipts) issue(ctx context.Context, l Launch, h nodectl.Hello) (issued
 	if want := nodereceipt.Gitoid(env); gitoid != want {
 		return issued{}, fmt.Errorf("upload answered gitoid %q, the signed bytes are %s", gitoid, want)
 	}
-	return issued{gitoid: gitoid, envelope: env, nodeKey: der}, nil
+	return issued{gitoid: gitoid, envelope: env, nodeKey: der, sessionKey: session}, nil
 }
 
 // readBack turns one snapshot of the unit's main process into the receipt's launch.
-func (r *Receipts) readBack(l Launch, h nodectl.Hello) (nodereceipt.Launch, error) {
+func (r *Receipts) readBack(l Launch, h nodectl.Hello, session *ecdsa.PublicKey) (nodereceipt.Launch, error) {
 	pid := int(l.MainPID)
 	snapshot := r.Snapshot
 	if snapshot == nil {
@@ -128,12 +141,12 @@ func (r *Receipts) readBack(l Launch, h nodectl.Hello) (nodereceipt.Launch, erro
 		return nodereceipt.Launch{}, err
 	}
 	out := nodereceipt.Launch{
-		ID: l.ID, Principal: principal, StartedAt: l.StartedAt, Host: r.Host, Profile: l.Profile, UID: l.UID, Argv: l.Argv,
+		ID: l.ID, Principal: principal, SessionKey: session, StartedAt: l.StartedAt, Host: r.Host, Profile: l.Profile, UID: l.UID, Argv: l.Argv,
 		// The ctl hello carries no #! chain: the shim refuses an agent that is
 		// not an ELF binary, so every agent it lets through is native, [].
 		Hello: nodeevidence.Hello{Type: nodeevidence.MsgHello, AgentExeSHA256: h.AgentExeSHA256,
 			CilockExeSHA256: h.CilockExeSHA256, EnvNamesSHA256: h.EnvNamesSHA256,
-			SessionPubDERB64: h.SessionPubDERB64, Interpreters: []nodeevidence.InterpreterDigest{}},
+			Interpreters: []nodeevidence.InterpreterDigest{}},
 		Cgroup: l.ControlGroup, MainPID: pid, SameUIDOutsideUnit: same, Mounts: &mounts,
 	}
 	for _, x := range facts {

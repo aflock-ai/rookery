@@ -22,8 +22,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -46,13 +44,6 @@ func key(t *testing.T, c elliptic.Curve) *ecdsa.PrivateKey {
 	return k
 }
 
-func derB64(t *testing.T, pub crypto.PublicKey) string {
-	t.Helper()
-	der, err := x509.MarshalPKIXPublicKey(pub)
-	require.NoError(t, err)
-	return base64.StdEncoding.EncodeToString(der)
-}
-
 func fixture(t *testing.T, session crypto.PublicKey) Launch {
 	t.Helper()
 	p := nodeevidence.Profile{Kind: "systemd-unit", Unit: "cilock-agent@agent1.service",
@@ -68,9 +59,10 @@ func fixture(t *testing.T, session crypto.PublicKey) Launch {
 		Host:      nodeevidence.Host{Kernel: "6.8.0", Systemd: "255.4", Polkit: "124"},
 		Profile:   p, UID: 1500, Argv: []string{"/usr/bin/claude", "-p", "x"},
 		Hello: nodeevidence.Hello{Type: nodeevidence.MsgHello, AgentExeSHA256: strings.Repeat("c", 64),
-			CilockExeSHA256: strings.Repeat("d", 64), EnvNamesSHA256: strings.Repeat("e", 64), SessionPubDERB64: derB64(t, session),
+			CilockExeSHA256: strings.Repeat("d", 64), EnvNamesSHA256: strings.Repeat("e", 64),
 			Interpreters: []nodeevidence.InterpreterDigest{}},
-		Cgroup: "/system.slice/system-cilock\\x2dagent.slice/cilock-agent@agent1.service", MainPID: 4242,
+		SessionKey: session,
+		Cgroup:     "/system.slice/system-cilock\\x2dagent.slice/cilock-agent@agent1.service", MainPID: 4242,
 		Readback:           []nodeevidence.Fact{{Fact: "no_new_privs", Value: "1", Status: "observed", Source: "node:/proc/status"}},
 		Denied:             []nodeevidence.DeniedPath{{Path: "/run/user", Kind: "session", Status: "inaccessible", Source: "node:/proc/mountinfo"}},
 		SameUIDOutsideUnit: "none-at-launch",
@@ -128,7 +120,7 @@ func TestStatementBindsTheHelloKeyAndTheNodeKey(t *testing.T) {
 	require.Equal(t, "none", p.Pred.Egress.Mode)
 
 	other := key(t, elliptic.P256())
-	l.Hello.SessionPubDERB64 = derB64(t, &other.PublicKey)
+	l.SessionKey = &other.PublicKey
 	b2, err := Statement(l, &node.PublicKey)
 	require.NoError(t, err)
 	require.NotEqual(t, sessionSHA, parse(t, b2).Pred.Session.KeySHA256)
@@ -195,34 +187,30 @@ func TestUIDExclusiveFollowsCoverage(t *testing.T) {
 func TestStatementRefusesWhatItCannotStandBehind(t *testing.T) {
 	session, node := key(t, elliptic.P256()), key(t, elliptic.P256())
 	p384 := key(t, elliptic.P384())
-	canon, _ := x509.MarshalPKIXPublicKey(&session.PublicKey)
 	for name, mutate := range map[string]func(*Launch){
 		"weakened profile under the old digest": func(l *Launch) { l.Profile.Dropins[0].Directives = nil },
 		"profile digest edited":                 func(l *Launch) { l.Profile.BoundarySHA256 = strings.Repeat("f", 64) },
-		"session key P-384":                     func(l *Launch) { l.Hello.SessionPubDERB64 = derB64(t, &p384.PublicKey) },
-		"session key trailing bytes": func(l *Launch) {
-			l.Hello.SessionPubDERB64 = base64.StdEncoding.EncodeToString(append(append([]byte{}, canon...), 0))
-		},
-		"session key not base64": func(l *Launch) { l.Hello.SessionPubDERB64 = "!!" },
-		"session key missing":    func(l *Launch) { l.Hello.SessionPubDERB64 = "" },
-		"exe digest upper":       func(l *Launch) { l.Hello.AgentExeSHA256 = strings.Repeat("C", 64) },
-		"env digest short":       func(l *Launch) { l.Hello.EnvNamesSHA256 = "abc" },
-		"launch id upper":        func(l *Launch) { l.ID = strings.ToUpper(l.ID) },
-		"no start time":          func(l *Launch) { l.StartedAt = time.Time{} },
-		"no polkit version":      func(l *Launch) { l.Host.Polkit = "" },
-		"uid zero":               func(l *Launch) { l.UID = 0 },
-		"empty argv":             func(l *Launch) { l.Argv = nil },
-		"relative cgroup":        func(l *Launch) { l.Cgroup = "system.slice" },
-		"no main pid":            func(l *Launch) { l.MainPID = 0 },
-		"fact status":            func(l *Launch) { l.Readback[0].Status = "maybe" },
-		"fact source":            func(l *Launch) { l.Readback[0].Source = "agent:/proc/status" },
-		"denied status":          func(l *Launch) { l.Denied[0].Status = "hidden" },
-		"denied relative":        func(l *Launch) { l.Denied[0].Path = "run/user" },
-		"coverage unset":         func(l *Launch) { l.SameUIDOutsideUnit = "" },
-		"no principal":           func(l *Launch) { l.Principal = "" },
-		"principal a glob":       func(l *Launch) { l.Principal = testPrincipal[:strings.LastIndex(testPrincipal, "/")+1] + "*" },
-		"principal a user":       func(l *Launch) { l.Principal = strings.Replace(testPrincipal, "/agent/", "/user/", 1) },
-		"principal not spiffe":   func(l *Launch) { l.Principal = strings.Replace(testPrincipal, "spiffe:", "https:", 1) },
+		"session key P-384":                     func(l *Launch) { l.SessionKey = &p384.PublicKey },
+		"session key missing":                   func(l *Launch) { l.SessionKey = nil },
+		"session key not ecdsa":                 func(l *Launch) { l.SessionKey = []byte("not a key") },
+		"exe digest upper":                      func(l *Launch) { l.Hello.AgentExeSHA256 = strings.Repeat("C", 64) },
+		"env digest short":                      func(l *Launch) { l.Hello.EnvNamesSHA256 = "abc" },
+		"launch id upper":                       func(l *Launch) { l.ID = strings.ToUpper(l.ID) },
+		"no start time":                         func(l *Launch) { l.StartedAt = time.Time{} },
+		"no polkit version":                     func(l *Launch) { l.Host.Polkit = "" },
+		"uid zero":                              func(l *Launch) { l.UID = 0 },
+		"empty argv":                            func(l *Launch) { l.Argv = nil },
+		"relative cgroup":                       func(l *Launch) { l.Cgroup = "system.slice" },
+		"no main pid":                           func(l *Launch) { l.MainPID = 0 },
+		"fact status":                           func(l *Launch) { l.Readback[0].Status = "maybe" },
+		"fact source":                           func(l *Launch) { l.Readback[0].Source = "agent:/proc/status" },
+		"denied status":                         func(l *Launch) { l.Denied[0].Status = "hidden" },
+		"denied relative":                       func(l *Launch) { l.Denied[0].Path = "run/user" },
+		"coverage unset":                        func(l *Launch) { l.SameUIDOutsideUnit = "" },
+		"no principal":                          func(l *Launch) { l.Principal = "" },
+		"principal a glob":                      func(l *Launch) { l.Principal = testPrincipal[:strings.LastIndex(testPrincipal, "/")+1] + "*" },
+		"principal a user":                      func(l *Launch) { l.Principal = strings.Replace(testPrincipal, "/agent/", "/user/", 1) },
+		"principal not spiffe":                  func(l *Launch) { l.Principal = strings.Replace(testPrincipal, "spiffe:", "https:", 1) },
 		"mounts status": func(l *Launch) {
 			l.Mounts = &nodeevidence.Mounts{Status: "", Source: "node:/proc/mountinfo", PID: 4242}
 		},

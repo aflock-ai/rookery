@@ -111,9 +111,6 @@ const (
 	// ShimSocketPathFormat takes the agent user name. One-shot per launch:
 	// the node refuses any message after it has sent MsgGo.
 	ShimSocketPathFormat = "/run/cilock-launch/%s/ctl.sock"
-	// SessionKeyFileEnv names the PKCS#8 PEM ("PRIVATE KEY") P-256 session
-	// key the shim wrote (mode 0600) and `cilock run` signs with (G1).
-	SessionKeyFileEnv = "CILOCK_SESSION_KEY_FILE"
 )
 
 const (
@@ -164,16 +161,15 @@ type Refusal struct {
 	Message string `json:"message,omitempty"`
 }
 
-// Hello is the shim's one message. SessionPubDER is the session key's DER
-// SubjectPublicKeyInfo; the exe digests are SHA-256 of the bytes the shim
-// read from a safefs fd before it execs the real path, and EnvNamesSHA256 is
-// EnvNamesDigest.
+// Hello is the shim's one message. The exe digests are SHA-256 of the bytes
+// the shim read from a safefs fd before it execs the real path, and
+// EnvNamesSHA256 is EnvNamesDigest. It carries no session key: the node
+// generates that key and it never enters the box (alps2-node-signer.md).
 type Hello struct {
-	Type             string `json:"type"`
-	AgentExeSHA256   string `json:"agent_exe_sha256"`
-	CilockExeSHA256  string `json:"cilock_exe_sha256"`
-	EnvNamesSHA256   string `json:"env_names_sha256"`
-	SessionPubDERB64 string `json:"session_pub_der_b64"`
+	Type            string `json:"type"`
+	AgentExeSHA256  string `json:"agent_exe_sha256"`
+	CilockExeSHA256 string `json:"cilock_exe_sha256"`
+	EnvNamesSHA256  string `json:"env_names_sha256"`
 	// Interpreters is the agent's #! chain, outermost first. It is always
 	// sent: a native agent sends [], and MarshalJSON writes [] for nil.
 	Interpreters []InterpreterDigest `json:"interpreters"`
