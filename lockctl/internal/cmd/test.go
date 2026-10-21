@@ -737,7 +737,7 @@ func ensureGolangciLint() error {
 }
 
 func installGolangciLint() error {
-	c := exec.Command("go", "install", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.1")
+	c := exec.Command("go", "install", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0")
 	c.Stdout = os.Stdout
 	c.Stderr = os.Stderr
 	return c.Run()
