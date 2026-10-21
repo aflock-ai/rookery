@@ -36,7 +36,10 @@
 #      build with no sudo is exactly "missing" + "absent", #13614), escalate
 #      only through a sudo that exists, and without one refuse with an error
 #      naming the directory, never "sudo: not found"; the git-remote-pushgate
-#      link escalates exactly as the install does;
+#      link escalates exactly as the install does; the escalation is announced
+#      before the download, with a no-terminal warning when there is none; and
+#      a sudo that refuses fails with an error naming the directory and
+#      CILOCK_BIN_DIR, not sudo's own message alone;
 #  13. refuse unless the binary's Sigstore bundle verifies against the trust
 #      root pinned in the script: a binary swapped together with its manifest
 #      digest, a signer other than release-fanout.yml at this version's tag,
@@ -161,6 +164,19 @@ cat > "$work/fakesudo/sudo" <<EOF
 printf '%s\n' "\$*" >> "$work/sudo.log"
 EOF
 chmod +x "$work/fakesudo/sudo"
+# A sudo that needs a password it cannot read: it records each call and fails
+# as the real one does with no terminal.
+mkdir -p "$work/pwsudo"
+cat > "$work/pwsudo/sudo" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$work/sudo.log"
+echo "sudo: a terminal is required to read the password" >&2
+exit 1
+EOF
+chmod +x "$work/pwsudo/sudo"
+# Whether this run has a terminal sudo could prompt on. CI and a mint have none.
+has_tty=0
+if (: </dev/tty) 2>/dev/null; then has_tty=1; fi
 
 # --- a stand-in Sigstore ---------------------------------------------------------
 # A P-384 root and intermediate (the shape of Fulcio's), a P-256 Rekor key, and
@@ -519,7 +535,7 @@ for sh in "${shells[@]}"; do
     fail "12/$sh" "the sudo-free PATH still resolves a sudo, so the no-sudo cases prove nothing"
   fi
   for state in exists missing exists-locked missing-locked missing-under-file; do
-    for sudo_mode in absent present; do
+    for sudo_mode in absent present needs-password; do
       label="12/$state/sudo-$sudo_mode/$sh"
       base="$d/bin12-$state-$sudo_mode"
       case "$state" in
@@ -535,9 +551,13 @@ for sh in "${shells[@]}"; do
         echo "NOT RUN[$label]: running as root, so a 0555 directory is writable"
         continue
       fi
+      if [ "$sudo_mode" = needs-password ] && [ "$writable" = 1 ]; then
+        continue # writable needs no sudo, covered by the other modes
+      fi
       : > "$work/sudo.log"
       p="$work/shim:$work/nosudo"
       [ "$sudo_mode" = present ] && p="$work/shim:$work/fakesudo:$work/nosudo"
+      [ "$sudo_mode" = needs-password ] && p="$work/shim:$work/pwsudo:$work/nosudo"
       rm -rf "$work/stage"; mkdir -p "$work/stage"
       if cat -- "$INSTALLER" | PATH="$p" INSTALL_TEST_STAGE="$work/stage" \
         CILOCK_DIST_BASE="file://$dist" CILOCK_BIN_DIR="$target" "$sh" >/dev/null 2>"$work/err"; then
@@ -554,6 +574,22 @@ for sh in "${shells[@]}"; do
           fail "$label" "installed cilock but no git-remote-pushgate -> cilock link beside it"
         else
           pass "$label" "installed into $target without sudo, git-remote-pushgate linked"
+        fi
+      elif [ "$sudo_mode" = needs-password ]; then
+        announced="$(grep -n 'the install will use sudo' "$work/err" | head -n 1)"; announced="${announced%%:*}"
+        fetched="$(grep -n 'downloading' "$work/err" | head -n 1)"; fetched="${fetched%%:*}"
+        if [ "$rc" -eq 0 ] || [ -e "$target/cilock" ]; then
+          fail "$label" "reported success through a sudo that refused (rc=$rc)"
+        elif [ -z "$announced" ] || [ -z "$fetched" ] || [ "$announced" -ge "$fetched" ]; then
+          fail "$label" "did not say it would use sudo before the download"
+        elif [ "$has_tty" = 0 ] && ! grep -qF 'there is no terminal' "$work/err"; then
+          fail "$label" "no terminal, and no warning that a password prompt cannot work"
+        elif ! grep -F 'error: ' "$work/err" | grep -F "$target" | grep -qF 'CILOCK_BIN_DIR'; then
+          fail "$label" "failed without an error naming $target and CILOCK_BIN_DIR"
+        elif staging_left; then
+          fail "$label" "left its staging directory behind after a refusal"
+        else
+          pass "$label" "announced sudo before the download, then failed naming $target and CILOCK_BIN_DIR"
         fi
       elif [ "$sudo_mode" = present ]; then
         if [ "$rc" -ne 0 ]; then
