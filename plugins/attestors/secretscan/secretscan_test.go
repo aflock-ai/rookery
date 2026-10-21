@@ -507,8 +507,7 @@ func TestEncodedWithGitLeaksFindings(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			// Create a secure finding with the specified encoding path and approximation flag
-			finding, err := attestor.createSecureFinding(mockFinding, "test-file.txt", tc.encodingPath, tc.isApproximate)
-			require.NoError(t, err)
+			finding := attestor.createSecureFinding(mockFinding, "test-file.txt", tc.encodingPath, tc.isApproximate)
 
 			// Verify the finding has the correct encoding path
 			if tc.encodingPath == nil {

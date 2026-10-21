@@ -111,7 +111,7 @@ func TestProcessGitleaksFindings(t *testing.T) {
 				assert.NotEmpty(t, finding.RuleID, "Finding should have RuleID")
 				assert.NotEmpty(t, finding.Description, "Finding should have Description")
 				assert.Equal(t, "test-file.txt", finding.Location, "Finding should have correct Location")
-				assert.NotEmpty(t, finding.Secret, "Finding should have Secret")
+				assertFingerprintShape(t, finding.Fingerprint)
 			}
 
 			// Verify duplicate detection
@@ -167,22 +167,19 @@ func TestCreateSecureFinding(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			// Create a secure finding
-			finding, err := attestor.createSecureFinding(
+			finding := attestor.createSecureFinding(
 				mockFinding,
 				"test-file.txt",
 				tc.encodingPath,
 				tc.isApproximate,
 			)
-			require.NoError(t, err, "createSecureFinding should not error")
 
 			// Verify finding fields
 			assert.Equal(t, "test-rule", finding.RuleID, "RuleID should be lowercase")
 			assert.Equal(t, mockFinding.Description, finding.Description, "Description should match")
 			assert.Equal(t, "test-file.txt", finding.Location, "Location should match")
 			assert.Equal(t, mockFinding.StartLine, finding.Line, "Line should match")
-			assert.NotEqual(t, mockFinding.Match, finding.Match, "Match should be truncated")
-			assert.True(t, len(finding.Match) <= maxMatchDisplayLength, "Match should not exceed max length")
-			assert.Contains(t, finding.Secret, cryptoutil.DigestValue{Hash: crypto.SHA256}, "Secret should include SHA256 hash")
+			assert.Equal(t, attestor.fingerprint(mockFinding.Secret), finding.Fingerprint, "the run's fingerprint of the secret")
 
 			// Verify encoding path
 			if tc.encodingPath == nil {
@@ -195,44 +192,6 @@ func TestCreateSecureFinding(t *testing.T) {
 			assert.Equal(t, tc.isApproximate, finding.LocationApproximate, "LocationApproximate should match provided value")
 		})
 	}
-}
-
-func TestCalculateSecretDigests(t *testing.T) {
-	// Test with context
-	t.Run("With context", func(t *testing.T) {
-		// Create attestor with hash configuration
-		attestor := New()
-		ctx, err := attestation.NewContext("test",
-			[]attestation.Attestor{attestor},
-			attestation.WithHashes([]cryptoutil.DigestValue{
-				{Hash: crypto.SHA256},
-				{Hash: crypto.SHA384},
-			}),
-		)
-		require.NoError(t, err)
-		attestor.ctx = ctx
-
-		// Calculate digests
-		digestSet, err := attestor.calculateSecretDigests("test-secret")
-		require.NoError(t, err, "calculateSecretDigests should not error")
-
-		// Verify digest set includes configured hashes
-		assert.Contains(t, digestSet, cryptoutil.DigestValue{Hash: crypto.SHA256}, "DigestSet should contain SHA256")
-		assert.Contains(t, digestSet, cryptoutil.DigestValue{Hash: crypto.SHA384}, "DigestSet should contain SHA384")
-	})
-
-	// Test without context (default hash)
-	t.Run("Without context", func(t *testing.T) {
-		attestor := New()
-		// No context set (nil)
-
-		// Calculate digests
-		digestSet, err := attestor.calculateSecretDigests("test-secret")
-		require.NoError(t, err, "calculateSecretDigests should not error")
-
-		// Verify digest set includes default hash
-		assert.Contains(t, digestSet, cryptoutil.DigestValue{Hash: crypto.SHA256}, "DigestSet should contain default SHA256")
-	})
 }
 
 func TestSetAttestationLocation(t *testing.T) {

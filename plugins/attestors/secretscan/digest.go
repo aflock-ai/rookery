@@ -17,28 +17,49 @@
 package secretscan
 
 import (
-	"crypto"
-	"fmt"
-
-	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 )
 
-// calculateSecretDigests creates a digest set for a secret using the configured digest algorithms
-// from the attestation context
-func (a *Attestor) calculateSecretDigests(secret string) (cryptoutil.DigestSet, error) {
-	// Default hashes if context is missing (mainly for tests)
-	hashes := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+// fingerprintLabel separates this use of the key from any other.
+const fingerprintLabel = "cilock/secretscan/v0.2\x00"
 
-	// Get hashes from context if available
-	if a.ctx != nil {
-		hashes = a.ctx.Hashes()
+// fingerprintScopeRun is the only scope this attestor emits today: a key
+// drawn per run that never leaves the process.
+const fingerprintScopeRun = "run"
+
+// newFingerprintKey draws a fresh 32-byte key. crypto/rand.Read does not fail
+// on any supported platform (it panics rather than return short).
+func newFingerprintKey() []byte {
+	k := make([]byte, 32)
+	_, _ = rand.Read(k)
+	return k
+}
+
+// fingerprint returns the finding fingerprint of a secret: HMAC-SHA256 under
+// the run's key, labelled. A missing key is replaced by a fresh one, never
+// used empty: an HMAC under an empty key is as confirmable as a plain hash.
+func (a *Attestor) fingerprint(secret string) string {
+	if len(a.fingerprintKey) == 0 {
+		a.fingerprintKey = newFingerprintKey()
 	}
+	mac := hmac.New(sha256.New, a.fingerprintKey)
+	mac.Write([]byte(fingerprintLabel))
+	mac.Write([]byte(secret))
+	return "hmac-sha256:" + hex.EncodeToString(mac.Sum(nil))
+}
 
-	// Calculate digests for the secret
-	digestSet, err := cryptoutil.CalculateDigestSetFromBytes([]byte(secret), hashes)
-	if err != nil {
-		return nil, fmt.Errorf("error calculating digest for secret: %w", err)
-	}
+// resetFingerprintKey zeroes the current key and draws a fresh one.
+func (a *Attestor) resetFingerprintKey() {
+	a.clearFingerprintKey()
+	a.fingerprintKey = newFingerprintKey()
+}
 
-	return digestSet, nil
+// clearFingerprintKey zeroes and drops the run's key; the next fingerprint
+// draws a new one.
+func (a *Attestor) clearFingerprintKey() {
+	clear(a.fingerprintKey)
+	a.fingerprintKey = nil
 }

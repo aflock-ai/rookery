@@ -121,9 +121,9 @@ var catalogAttestors = map[string]catalogAttestor{
 	typeLeakScan: {
 		Name: "secretscan", Type: typeLeakScan,
 		Produce:  "nothing: with a diff scope the scan reads the change itself",
-		Reads:    []string{"findings[] (ruleId, location; the secret is a digest, never the value)", "scope.files (products|diff|tree)", "scope.productDigestMismatches[]"},
+		Reads:    []string{"findings[] (ruleId, location; the secret is a per-run keyed fingerprint, never the value)", "scope.files (products|diff|tree)", "scope.productDigestMismatches[]"},
 		Rules:    []string{ruleSecretscanClean},
-		Source:   "plugins/attestors/secretscan/types.go:31,100-115; scope.go:97-127",
+		Source:   "plugins/attestors/secretscan/types.go:37,107-121; scope.go:97-127",
 		RunFlags: []string{"--attestor-secretscan-scope", "diff:origin/<default branch>"},
 	},
 	typeGovulncheck: {

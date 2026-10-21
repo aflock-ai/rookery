@@ -95,7 +95,7 @@ func TestAdditionalEncodedEnvironmentTests(t *testing.T) {
 	// Log findings for debugging
 	for i, finding := range findings {
 		t.Logf("Finding %d: Rule=%s, EncodingPath=%v, Match=%s",
-			i, finding.RuleID, finding.EncodingPath, finding.Match)
+			i, finding.RuleID, finding.EncodingPath, finding.Fingerprint)
 	}
 
 	// Check for findings from each encoding type

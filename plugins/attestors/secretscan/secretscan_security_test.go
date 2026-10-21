@@ -21,6 +21,8 @@
 package secretscan
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -76,7 +78,7 @@ func TestSecurity_R3_160_RedactionLeaksDuplicateSecret(t *testing.T) {
 	require.NotEmpty(t, findings,
 		"Should detect the sensitive env var in decoded content")
 
-	matchField := findings[0].Match
+	matchField := findingJSON(t, findings[0])
 
 	// BUG: strings.Replace(line, matchValue, "[REDACTED]", 1) only replaces
 	// the first occurrence. The second "s3cr3t_val" remains unredacted.
@@ -137,7 +139,7 @@ func TestSecurity_R3_161_RedactionLeaksLongLineContext(t *testing.T) {
 	require.NotEmpty(t, findings,
 		"Should detect the sensitive env var in decoded content")
 
-	matchField := findings[0].Match
+	matchField := findingJSON(t, findings[0])
 
 	// The extracted context will contain both copies of XYZZY but
 	// strings.Replace only redacts the first one.
@@ -181,16 +183,13 @@ func TestSecurity_R3_162_ContextWindowLeaksAdjacentSecret(t *testing.T) {
 	matches := a.findPatternMatchesWithRedaction(content, secret1)
 	require.Len(t, matches, 1, "Should find exactly one match for secret1")
 
-	matchContext := matches[0].matchContext
+	matchContext := fmt.Sprintf("%+v", matches[0])
 
 	// The matchContext format is: [prefix_context][SENSITIVE-VALUE][suffix_context]
 	// The suffix_context should NOT contain material from secret2.
 	assert.NotContains(t, matchContext, "BBBB",
-		"Context window after redacted match leaks adjacent secret data. "+
-			"The %d-char suffix context overlaps into the next secret. "+
-			"Fix: redact or eliminate context windows, or validate context "+
-			"against the sensitive values list. Got: %q",
-		redactionMatchContextSize, matchContext)
+		"a pattern match carries bytes of an adjacent secret; it must carry its line only. Got: %q",
+		matchContext)
 }
 
 // =============================================================================
@@ -253,22 +252,22 @@ func TestSecurity_R3_165_DecodedContextWindowLeaksAdjacentSecret(t *testing.T) {
 	for _, f := range findings {
 		switch {
 		case strings.Contains(f.RuleID, "TOKEN-A"):
-			assert.NotContains(t, f.Match, secretB,
+			assert.NotContains(t, findingJSON(t, f), secretB,
 				"Finding for secret A leaks adjacent secret B into the context "+
 					"window. The decoded-path window redacts only the current "+
-					"matchValue, not neighbouring secrets. Got: %q", f.Match)
-			assert.NotContains(t, f.Match, "BBBB",
-				"Finding for secret A leaks fragments of secret B. Got: %q", f.Match)
-			assert.NotContains(t, f.Match, secretA,
-				"Finding for secret A must redact its own value. Got: %q", f.Match)
+					"matchValue, not neighbouring secrets. Got: %q", findingJSON(t, f))
+			assert.NotContains(t, findingJSON(t, f), "BBBB",
+				"Finding for secret A leaks fragments of secret B. Got: %q", findingJSON(t, f))
+			assert.NotContains(t, findingJSON(t, f), secretA,
+				"Finding for secret A must redact its own value. Got: %q", findingJSON(t, f))
 		case strings.Contains(f.RuleID, "TOKEN-B"):
-			assert.NotContains(t, f.Match, secretA,
+			assert.NotContains(t, findingJSON(t, f), secretA,
 				"Finding for secret B leaks adjacent secret A into the context "+
-					"window. Got: %q", f.Match)
-			assert.NotContains(t, f.Match, "AAAA",
-				"Finding for secret B leaks fragments of secret A. Got: %q", f.Match)
-			assert.NotContains(t, f.Match, secretB,
-				"Finding for secret B must redact its own value. Got: %q", f.Match)
+					"window. Got: %q", findingJSON(t, f))
+			assert.NotContains(t, findingJSON(t, f), "AAAA",
+				"Finding for secret B leaks fragments of secret A. Got: %q", findingJSON(t, f))
+			assert.NotContains(t, findingJSON(t, f), secretB,
+				"Finding for secret B must redact its own value. Got: %q", findingJSON(t, f))
 		default:
 			t.Fatalf("unexpected finding rule id: %q", f.RuleID)
 		}
@@ -312,9 +311,9 @@ func TestSecurity_R3_165_DecodedShortLineLeaksAdjacentSecret(t *testing.T) {
 		if strings.Contains(f.RuleID, "165B-B") {
 			other = secretA
 		}
-		assert.NotContains(t, f.Match, other,
+		assert.NotContains(t, findingJSON(t, f), other,
 			"Short-line decoded path redacts only the current secret; the "+
-				"adjacent distinct secret leaks into Finding.Match. Got: %q", f.Match)
+				"adjacent distinct secret leaks into Finding.Match. Got: %q", findingJSON(t, f))
 	}
 }
 
@@ -476,4 +475,16 @@ func TestSecurity_R3_164_GlobCacheUnboundedGrowth(t *testing.T) {
 func defaultSensitiveList() map[string]struct{} {
 	a := New()
 	return a.getSensitiveEnvVarsList()
+}
+
+// findingJSON is the finding as it is signed into the predicate: what a test
+// asserting "no secret bytes in the finding" has to search, now that v0.2
+// carries no match preview (#14387).
+func findingJSON(t *testing.T, f Finding) string {
+	t.Helper()
+	b, err := json.Marshal(f)
+	if err != nil {
+		t.Fatalf("marshal finding: %v", err)
+	}
+	return string(b)
 }

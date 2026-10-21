@@ -90,7 +90,7 @@ func (a *Attestor) scanBytes(contentBytes []byte, sourceIdentifier, repoPath str
 
 		// Filter env findings against already processed findings
 		for _, finding := range envFindings {
-			findingKey := fmt.Sprintf("%s:%d:%s", sourceIdentifier, finding.Line, finding.Secret)
+			findingKey := fmt.Sprintf("%s:%d:%s", sourceIdentifier, finding.Line, finding.Fingerprint)
 			if _, exists := processedInThisScan[findingKey]; exists {
 				continue
 			}
@@ -715,7 +715,7 @@ func (a *Attestor) dedupeReportEchoes() {
 		return
 	}
 	key := func(f Finding) string {
-		return f.RuleID + "|" + f.Secret[cryptoutil.DigestValue{Hash: crypto.SHA256}]
+		return f.RuleID + "|" + f.Fingerprint
 	}
 	reportLoc := func(f Finding) (string, bool) {
 		p := strings.TrimPrefix(f.Location, "product:")
@@ -797,6 +797,8 @@ func (a *Attestor) getAbsolutePath(path, workingDir string) string {
 func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	// Store the attestation context for later use
 	a.ctx = ctx
+	a.resetFingerprintKey() // one fingerprint key per run, dropped when it ends (#14387)
+	defer a.clearFingerprintKey()
 
 	// Create a temporary directory for scanning
 	tempDir, err := os.MkdirTemp("", "secretscan")

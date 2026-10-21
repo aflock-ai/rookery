@@ -1,6 +1,6 @@
 {
   "generated_from": "registry+detector.yaml",
-  "attestor_count": 158,
+  "attestor_count": 159,
   "attestors": [
     {
       "name": "alps-evidence",
@@ -2060,6 +2060,13 @@
     },
     {
       "name": "secretscan",
+      "predicate_type": "https://aflock.ai/attestations/cred-leak/v0.2",
+      "run_type": "postproduct",
+      "registered": true,
+      "has_contract": false
+    },
+    {
+      "name": "secretscan-v0.1",
       "predicate_type": "https://aflock.ai/attestations/secretscan/v0.1",
       "run_type": "postproduct",
       "registered": true,

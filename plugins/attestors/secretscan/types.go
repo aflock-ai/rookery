@@ -27,8 +27,14 @@ const (
 	// Name is the attestor name used in the attestation registry
 	Name = "secretscan"
 
-	// Type is the attestation type URI that identifies this attestor
-	Type = "https://aflock.ai/attestations/secretscan/v0.1"
+	// Type is the attestation type URI that identifies this attestor. v0.2
+	// carries no part of a secret and no digest a reader could confirm a
+	// guess against: each finding has a keyed fingerprint instead (#14387,
+	// docs/design/planned/secretscan-finding-redaction.md). The name stays
+	// secretscan until the rename's emitter flip; the type already carries
+	// the new name (cred-leak), as decided there. v0.1 bodies decode through
+	// legacy.go.
+	Type = "https://aflock.ai/attestations/cred-leak/v0.2"
 
 	// RunType specifies when this attestor runs in the pipeline
 	// PostProductRunType ensures it runs after all products are generated
@@ -100,6 +106,14 @@ type Attestor struct {
 	// Results and state
 	Findings []Finding                       `json:"findings"` // List of detected secrets
 	subjects map[string]cryptoutil.DigestSet // Products and files that were scanned
+
+	// Fingerprints says how Finding.Fingerprint was made, so a reader knows
+	// which fingerprints it may compare: within this attestation only, for
+	// the per-run key.
+	Fingerprints FingerprintScope `json:"fingerprints"`
+	// fingerprintKey is the per-run HMAC key. It is never serialized
+	// (unexported) and is cleared when Attest returns; see digest.go.
+	fingerprintKey []byte
 
 	// Scope records what the scan covered whenever the operator changed it
 	// from the default; it is absent on a default scan so existing
@@ -185,17 +199,13 @@ type Finding struct {
 	// Line indicates the line number where the secret was found
 	Line int `json:"startLine"`
 
-	// Secret contains multiple cryptographic hashes of the secret
-	// This allows for verification without exposing the actual secret value
-	Secret cryptoutil.DigestSet `json:"secret,omitempty"`
-
-	// Match contains a redacted snippet showing context around the secret
-	// The actual secret is truncated to prevent exposure
-	Match string `json:"match,omitempty"`
-
-	// Entropy is the information density score (higher values indicate
-	// more random/high-entropy content likely to be secrets)
-	Entropy float32 `json:"entropy,omitempty"`
+	// Fingerprint is "hmac-sha256:" plus the hex HMAC-SHA256 of the secret
+	// under the run's key (digest.go). Equal fingerprints in one attestation
+	// are the same secret; nothing outside the run can recompute one, so a
+	// reader holding a guessed secret cannot confirm it. v0.1 carried a
+	// prefix of the match, unkeyed digests and the secret's entropy here,
+	// which together let a reader confirm or narrow a guess (#14387).
+	Fingerprint string `json:"fingerprint"`
 
 	// EncodingPath tracks the sequence of encodings that were applied to
 	// hide the secret, listed from outermost to innermost layer
@@ -223,10 +233,16 @@ type AllowList struct {
 	StopWords []string `json:"stopWords,omitempty"`
 }
 
+// FingerprintScope records how a predicate's fingerprints were keyed.
+type FingerprintScope struct {
+	// Scope is "run": a random key drawn for this run that never leaves the
+	// process, so fingerprints compare within this attestation only.
+	Scope string `json:"scope"`
+}
+
 // matchInfo holds information about a pattern match in content
 type matchInfo struct {
-	lineNumber   int    // Line number where the match occurred
-	matchContext string // Context surrounding the match
+	lineNumber int // Line number where the match occurred
 }
 
 // encodingScanner defines the components for handling one encoding type

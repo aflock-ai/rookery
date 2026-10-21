@@ -71,7 +71,7 @@ const (
 	typeProduct     = productTreeType
 	typeTestResults = "https://aflock.ai/attestations/test-results/v0.1"
 	typeSARIF       = "https://aflock.ai/attestations/sarif/v0.1"
-	typeLeakScan    = "https://aflock.ai/attestations/secretscan/v0.1"
+	typeLeakScan    = "https://aflock.ai/attestations/cred-leak/v0.2"
 	typeGovulncheck = "https://aflock.ai/attestations/govulncheck/v0.1"
 )
 

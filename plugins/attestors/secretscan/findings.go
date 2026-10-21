@@ -58,14 +58,7 @@ func (a *Attestor) processGitleaksFindings(
 			processedInThisScan[findingKey] = struct{}{}
 		}
 
-		// Create a secure finding with cryptographic hashes of the secret
-		finding, err := a.createSecureFinding(gf, filePath, nil, isApproximate)
-		if err != nil {
-			log.Debugf("(attestation/secretscan) error creating secure finding: %s", err)
-			continue
-		}
-
-		findings = append(findings, finding)
+		findings = append(findings, a.createSecureFinding(gf, filePath, nil, isApproximate))
 	}
 
 	if len(findings) > 0 {
@@ -81,19 +74,14 @@ func (a *Attestor) processGitleaksFindings(
 	return findings
 }
 
-// createSecureFinding converts a Gitleaks finding to a secure Finding format
-// that removes the actual secret value and replaces it with cryptographic digests
+// createSecureFinding converts a Gitleaks finding to a Finding that carries no
+// byte of the secret: only where it was, which rule matched, and the run's
+// keyed fingerprint of it. gf.Match and gf.Entropy are deliberately dropped.
 func (a *Attestor) createSecureFinding(
 	gf report.Finding,
 	filePath string,
 	encodingPath []string,
-	isApproximate bool) (Finding, error) {
-
-	// Calculate multi-algorithm digest set for the secret
-	digestSet, err := a.calculateSecretDigests(gf.Secret)
-	if err != nil {
-		return Finding{}, fmt.Errorf("error calculating digests for secret: %w", err)
-	}
+	isApproximate bool) Finding {
 
 	// Create a deep copy of the encoding path to prevent shared references
 	var encodingPathCopy []string
@@ -102,18 +90,15 @@ func (a *Attestor) createSecureFinding(
 		copy(encodingPathCopy, encodingPath)
 	}
 
-	// Create a finding with the secret replaced by its digest set
 	return Finding{
 		RuleID:              strings.ToLower(gf.RuleID), // Normalize rule IDs to lowercase
 		Description:         gf.Description,
 		Location:            filePath, // Will be updated later with proper identifier
 		Line:                gf.StartLine,
-		Match:               truncateMatch(gf.Match), // Truncate to avoid exposing full secrets
-		Secret:              digestSet,
-		Entropy:             gf.Entropy,
+		Fingerprint:         a.fingerprint(gf.Secret),
 		EncodingPath:        encodingPathCopy,
 		LocationApproximate: isApproximate,
-	}, nil
+	}
 }
 
 // setAttestationLocation updates the location field for findings from attestations

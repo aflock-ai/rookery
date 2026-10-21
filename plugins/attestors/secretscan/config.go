@@ -98,7 +98,8 @@ func New(opts ...Option) *Attestor {
 		// rather than "findings": null — downstream JSON-Schema consumers
 		// (and Go's encoding/json default for nil slices) otherwise see
 		// a type-mismatched null where an array is expected.
-		Findings: make([]Finding, 0),
+		Findings:     make([]Finding, 0),
+		Fingerprints: FingerprintScope{Scope: fingerprintScopeRun},
 	}
 
 	for _, opt := range opts {

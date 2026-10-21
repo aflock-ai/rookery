@@ -131,7 +131,8 @@ func TestSecretscanPredicateWithConsumedReportsValidatesAgainstSchema(t *testing
 
 	// A predicate carrying a consumed report must validate against the
 	// published schema (invopop emits additionalProperties:false).
-	predicate := []byte(`{"findings":[],"consumedReports":[{"path":"gitleaks.sarif","sha256":"aa11","driver":"gitleaks","results":3,"deduplicated":2}]}`)
+	// cred-leak/v0.2 always carries fingerprints (#14387), so it is required.
+	predicate := []byte(`{"findings":[{"ruleId":"aws-access-token","description":"AWS","location":"product:a","startLine":1,"fingerprint":"hmac-sha256:00"}],"fingerprints":{"scope":"run"},"consumedReports":[{"path":"gitleaks.sarif","sha256":"aa11","driver":"gitleaks","results":3,"deduplicated":2}]}`)
 	testkit.AssertPredicateMatchesSchema(t, "secretscan", a.Schema(), predicate)
 }
 

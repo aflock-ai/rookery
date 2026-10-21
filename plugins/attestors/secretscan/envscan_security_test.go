@@ -20,6 +20,7 @@
 package secretscan
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -165,7 +166,7 @@ func TestSecurityContextWindowLeaksAdjacentSecret(t *testing.T) {
 
 	// The context after the redacted match should be "XXXXX" + up to 10 chars of secret2
 	// That means up to 10 chars of secret2 could be leaked in the context
-	matchContext := matches[0].matchContext
+	matchContext := fmt.Sprintf("%+v", matches[0])
 	if strings.Contains(matchContext, "BBBB") {
 		t.Logf("BUG CONFIRMED: context window leaks adjacent secret data: %q", matchContext)
 		t.Log("The redaction context includes 15 chars after the match,")
@@ -213,7 +214,7 @@ func TestSecurityDecodedContentLeaksDuplicateSecret(t *testing.T) {
 	)
 
 	if len(findings) > 0 {
-		matchField := findings[0].Match
+		matchField := findingJSON(t, findings[0])
 		// strings.Replace with count=1 only replaces first occurrence
 		// So the second "LEAK_ME" should still be present
 		if strings.Contains(matchField, envVal) {
@@ -271,38 +272,10 @@ func TestSecurityDecodedContentLongLineContextLeak(t *testing.T) {
 	)
 
 	if len(findings) > 0 {
-		matchField := findings[0].Match
+		matchField := findingJSON(t, findings[0])
 		if strings.Contains(matchField, envVal) {
 			t.Logf("BUG CONFIRMED: Long-line context extraction leaks secret: %q", matchField)
 		}
-	}
-}
-
-// =============================================================================
-// FINDING 6 (MEDIUM): truncateMatch can expose partial secrets
-//
-// The truncateMatch function keeps truncatedMatchSegmentLength (8) characters
-// from both the prefix and suffix of the match string. If the match context
-// starts or ends with part of the secret, those 8 chars are exposed.
-//
-// Combined with the context window issue, this means up to 8 characters of
-// a secret can be exposed even after truncation.
-//
-// Severity: MEDIUM - partial secret exposure
-// Location: utils.go:73-78
-// =============================================================================
-
-func TestSecurityTruncateMatchExposesPartialSecret(t *testing.T) {
-	// If the match context starts with part of the secret value
-	// (because the context window overlapped), truncateMatch keeps 8 chars.
-	secretPrefix := "ghp_ABCD" // 8 chars that look like a GitHub PAT prefix
-	matchContext := secretPrefix + strings.Repeat(".", 100) + "more_data"
-
-	result := truncateMatch(matchContext)
-	if strings.HasPrefix(result, secretPrefix) {
-		t.Logf("truncateMatch exposes first %d chars of match context: %q",
-			truncatedMatchSegmentLength, result[:truncatedMatchSegmentLength])
-		t.Log("If the context window contained secret data, this is a partial exposure")
 	}
 }
 

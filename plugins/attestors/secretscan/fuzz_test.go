@@ -80,11 +80,6 @@ func FuzzSecretScanPatternMatch(f *testing.F) {
 				if r.lineNumber < 1 {
 					t.Errorf("line number should be >= 1, got %d", r.lineNumber)
 				}
-				// matchContext should contain the redaction placeholder
-				if !strings.Contains(r.matchContext, redactedValuePlaceholder) {
-					t.Errorf("match context should contain redaction placeholder %q, got %q",
-						redactedValuePlaceholder, r.matchContext)
-				}
 			}
 		}
 	})

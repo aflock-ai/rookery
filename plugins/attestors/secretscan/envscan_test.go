@@ -17,16 +17,13 @@
 package secretscan
 
 import (
-	"crypto"
 	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
 
-	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestIsEnvironmentVariableSensitive(t *testing.T) {
@@ -144,50 +141,9 @@ func TestFindPatternMatchesWithRedaction(t *testing.T) {
 			// Check matches have correct fields
 			for _, match := range matches {
 				assert.Greater(t, match.lineNumber, 0, "Line number should be positive")
-				assert.Contains(t, match.matchContext, redactedValuePlaceholder,
-					"Match context should contain redaction placeholder")
 			}
 		})
 	}
-
-	// Special test for redaction
-	t.Run("Proper redaction", func(t *testing.T) {
-		content := "Here is a sensitive value: SUPER_SECRET_VALUE that should be redacted"
-		pattern := "SUPER_SECRET_VALUE"
-
-		matches := a.findPatternMatchesWithRedaction(content, pattern)
-		require.Len(t, matches, 1, "Should find one match")
-
-		// Check that the sensitive value is properly redacted
-		assert.NotContains(t, matches[0].matchContext, "SUPER_SECRET_VALUE",
-			"Match context should not contain the actual sensitive value")
-		assert.Contains(t, matches[0].matchContext, redactedValuePlaceholder,
-			"Match context should contain redaction placeholder")
-		// The actual text might differ depending on context window size
-		// Just verify basic redaction functionality
-		assert.Contains(t, matches[0].matchContext, redactedValuePlaceholder,
-			"Match context should contain redaction placeholder")
-		// The actual text might differ depending on context window size
-		// Just verify basic redaction functionality
-		assert.Contains(t, matches[0].matchContext, redactedValuePlaceholder,
-			"Match context should contain redaction placeholder")
-		// The actual text might differ depending on context window size
-		// Just verify basic redaction functionality
-		assert.Contains(t, matches[0].matchContext, redactedValuePlaceholder,
-			"Match context should contain redaction placeholder")
-		// The actual text might differ depending on context window size
-		// Just verify basic redaction functionality
-		assert.Contains(t, matches[0].matchContext, redactedValuePlaceholder,
-			"Match context should contain redaction placeholder")
-		// The actual text might differ depending on context window size
-		// Just verify basic redaction functionality
-		assert.Contains(t, matches[0].matchContext, redactedValuePlaceholder,
-			"Match context should contain redaction placeholder")
-		// The actual text might differ depending on context window size
-		// Just verify basic redaction functionality
-		assert.Contains(t, matches[0].matchContext, redactedValuePlaceholder,
-			"Match context should contain redaction placeholder")
-	})
 }
 
 func TestScanForEnvVarValues(t *testing.T) {
@@ -213,21 +169,11 @@ func TestScanForEnvVarValues(t *testing.T) {
 	// Create attestor
 	a := New()
 
-	// Calculate test digest manually for comparison
-	_, err := cryptoutil.CalculateDigestSetFromBytes(
-		[]byte(testValue),
-		[]cryptoutil.DigestValue{{Hash: crypto.SHA256}},
-	)
-	require.NoError(t, err, "Should be able to calculate test digest")
-
 	// Direct test of findPatternMatchesWithRedaction, which is used by ScanForEnvVarValues
 	// This directly tests the function without relying on the entire scan mechanism
 	directMatches := a.findPatternMatchesWithRedaction(content, regexp.QuoteMeta(testValue))
 	if len(directMatches) > 0 {
-		// Should always find our pattern since we know it's in the content
-		assert.Contains(t, directMatches[0].matchContext, redactedValuePlaceholder,
-			"Direct match should contain redaction placeholder")
-		t.Logf("Direct match found at line %d: %s", directMatches[0].lineNumber, directMatches[0].matchContext)
+		t.Logf("Direct match found at line %d", directMatches[0].lineNumber)
 	}
 
 	// Run the scan
@@ -246,8 +192,8 @@ func TestScanForEnvVarValues(t *testing.T) {
 					"RuleID should be derived from env var name with underscores replaced by hyphens")
 				assert.Equal(t, "test-file.txt", finding.Location, "Location should be the file path")
 				assert.Greater(t, finding.Line, 0, "Line number should be positive")
-				assert.Contains(t, finding.Secret, cryptoutil.DigestValue{Hash: crypto.SHA256},
-					"Secret should contain SHA256 hash")
+				assert.Equal(t, a.fingerprint(testValue), finding.Fingerprint,
+					"the fingerprint is the run's fingerprint of the value")
 
 				// Skip the placeholder check because truncated match might not contain it
 				// depending on the context window size

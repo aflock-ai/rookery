@@ -27,13 +27,11 @@
 package secretscan
 
 import (
-	"crypto"
 	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
-	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,14 +41,12 @@ import (
 func seedFinding(t *testing.T, opts ...Option) *Attestor {
 	t.Helper()
 	a := New(opts...)
-	digest := make(cryptoutil.DigestSet)
-	digest[cryptoutil.DigestValue{Hash: crypto.SHA256}] = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
 	a.Findings = []Finding{{
 		RuleID:      "aws-access-key",
 		Description: "AWS Access Key",
 		Location:    "product:/bin/app",
 		Line:        1,
-		Secret:      digest,
+		Fingerprint: "hmac-sha256:ee",
 	}}
 	return a
 }

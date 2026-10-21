@@ -13,120 +13,66 @@
 // limitations under the License.
 
 // Package secretscan provides functionality for detecting secrets and sensitive information.
-// This file (digest_test.go) contains tests for secret digest calculations.
+// This file (digest_test.go) tests the keyed finding fingerprint (#14387).
 package secretscan
 
 import (
-	"crypto"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
-	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestCalculateSecretDigestsWithContext(t *testing.T) {
-	// Create attestor
-	attestor := New()
+// Within one attestor (one run) the same secret gets the same fingerprint and
+// different secrets get different ones: that is what dedupe needs.
+func TestFingerprintStableWithinARun(t *testing.T) {
+	a := New()
+	assert.Equal(t, a.fingerprint("test-secret-value"), a.fingerprint("test-secret-value"))
+	assert.NotEqual(t, a.fingerprint("secret-one"), a.fingerprint("secret-two"))
+	assertFingerprintShape(t, a.fingerprint("test-secret-value"))
+}
 
-	// Create context with specific hash algorithms
-	ctx, err := attestation.NewContext("test",
-		[]attestation.Attestor{attestor},
-		attestation.WithHashes([]cryptoutil.DigestValue{
-			{Hash: crypto.SHA256},
-			{Hash: crypto.SHA512},
-		}),
-	)
+// Two runs never agree on a fingerprint, so one cannot be recomputed later.
+func TestFingerprintDiffersAcrossRuns(t *testing.T) {
+	assert.NotEqual(t, New().fingerprint("test-secret-value"), New().fingerprint("test-secret-value"))
+}
+
+// The fingerprint is not a plain digest of the secret.
+func TestFingerprintIsNotAPlainDigest(t *testing.T) {
+	sum := sha256.Sum256([]byte("test-secret-value"))
+	assert.NotContains(t, New().fingerprint("test-secret-value"), hex.EncodeToString(sum[:]))
+}
+
+// A cleared key is never used empty: an HMAC under an empty key is as
+// confirmable as a plain hash.
+func TestFingerprintNeverUsesAnEmptyKey(t *testing.T) {
+	a := New()
+	a.clearFingerprintKey()
+	fp := a.fingerprint("test-secret-value")
+	require.Len(t, a.fingerprintKey, 32, "a fresh key was not drawn")
+
+	mac := hmac.New(sha256.New, nil)
+	mac.Write([]byte(fingerprintLabel + "test-secret-value"))
+	assert.NotEqual(t, "hmac-sha256:"+hex.EncodeToString(mac.Sum(nil)), fp, "the fingerprint used an empty key")
+}
+
+// Attest draws its own key and drops it when it returns; the key never
+// reaches the predicate.
+func TestAttestDropsTheKey(t *testing.T) {
+	a := New()
+	ctx, err := attestation.NewContext("fp", []attestation.Attestor{a}, attestation.WithWorkingDir(t.TempDir()))
 	require.NoError(t, err)
-	attestor.ctx = ctx
+	require.NoError(t, ctx.RunAttestors())
+	assert.Empty(t, a.fingerprintKey, "the key outlived the run")
 
-	// Test secret
-	secret := "test-secret-value"
-
-	// Calculate digests
-	digestSet, err := attestor.calculateSecretDigests(secret)
-	require.NoError(t, err, "calculateSecretDigests should not error")
-
-	// Verify that the digest set contains entries for both configured hash algorithms
-	assert.Contains(t, digestSet, cryptoutil.DigestValue{Hash: crypto.SHA256},
-		"DigestSet should contain SHA256 entry")
-	assert.Contains(t, digestSet, cryptoutil.DigestValue{Hash: crypto.SHA512},
-		"DigestSet should contain SHA512 entry")
-
-	// Verify hash values are present and have correct format
-	sha256Value, exists := digestSet[cryptoutil.DigestValue{Hash: crypto.SHA256}]
-	assert.True(t, exists, "SHA256 hash should exist in digest set")
-	assert.NotEmpty(t, sha256Value, "SHA256 hash value should not be empty")
-
-	sha512Value, exists := digestSet[cryptoutil.DigestValue{Hash: crypto.SHA512}]
-	assert.True(t, exists, "SHA512 hash should exist in digest set")
-	assert.NotEmpty(t, sha512Value, "SHA512 hash value should not be empty")
-}
-
-func TestCalculateSecretDigestsWithoutContext(t *testing.T) {
-	// Create attestor with no context
-	attestor := New()
-	attestor.ctx = nil
-
-	// Test secret
-	secret := "test-secret-value"
-
-	// Calculate digests
-	digestSet, err := attestor.calculateSecretDigests(secret)
-	require.NoError(t, err, "calculateSecretDigests should not error")
-
-	// Verify that the digest set contains an entry for the default hash algorithm (SHA256)
-	assert.Contains(t, digestSet, cryptoutil.DigestValue{Hash: crypto.SHA256},
-		"DigestSet should contain SHA256 entry")
-
-	// Verify hash value is present and has correct format
-	sha256Value, exists := digestSet[cryptoutil.DigestValue{Hash: crypto.SHA256}]
-	assert.True(t, exists, "SHA256 hash should exist in digest set")
-	assert.NotEmpty(t, sha256Value, "SHA256 hash value should not be empty")
-}
-
-func TestCalculateSecretDigestsConsistency(t *testing.T) {
-	// Create attestor
-	attestor := New()
-
-	// Test that same input produces same output
-	secret := "test-secret-value"
-
-	// Calculate digests twice
-	digestSet1, err := attestor.calculateSecretDigests(secret)
-	require.NoError(t, err, "calculateSecretDigests should not error on first call")
-
-	digestSet2, err := attestor.calculateSecretDigests(secret)
-	require.NoError(t, err, "calculateSecretDigests should not error on second call")
-
-	// Verify that the hash values are the same
-	for digestAlg, hash1 := range digestSet1 {
-		hash2, exists := digestSet2[digestAlg]
-		assert.True(t, exists, "Hash algorithm should exist in both digest sets")
-		assert.Equal(t, hash1, hash2, "Hash values should be equal for the same input")
-	}
-}
-
-func TestCalculateSecretDigestsDifferentInputs(t *testing.T) {
-	// Create attestor
-	attestor := New()
-
-	// Test that different inputs produce different outputs
-	secret1 := "test-secret-value-1"
-	secret2 := "test-secret-value-2"
-
-	// Calculate digests for both secrets
-	digestSet1, err := attestor.calculateSecretDigests(secret1)
-	require.NoError(t, err, "calculateSecretDigests should not error for secret1")
-
-	digestSet2, err := attestor.calculateSecretDigests(secret2)
-	require.NoError(t, err, "calculateSecretDigests should not error for secret2")
-
-	// Verify that the hash values are different
-	for digestAlg, hash1 := range digestSet1 {
-		hash2, exists := digestSet2[digestAlg]
-		assert.True(t, exists, "Hash algorithm should exist in both digest sets")
-		assert.NotEqual(t, hash1, hash2, "Hash values should be different for different inputs")
-	}
+	b, err := json.Marshal(a)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"fingerprints":{"scope":"run"}`)
+	assert.False(t, strings.Contains(string(b), "fingerprintKey"))
 }

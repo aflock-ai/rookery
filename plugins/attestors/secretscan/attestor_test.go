@@ -184,7 +184,7 @@ func TestAllowlist_DefaultConfigManual(t *testing.T) {
 
 	// Log findings for debugging
 	for i, finding := range findings {
-		t.Logf("Finding %d: Rule=%s, Match=%s", i, finding.RuleID, finding.Match)
+		t.Logf("Finding %d: Rule=%s, Fingerprint=%s", i, finding.RuleID, finding.Fingerprint)
 	}
 
 	// Identify the finding by its file location, not by the secret value: Match is
@@ -248,7 +248,7 @@ keywords = ["TEST_SECRET"]
 
 	// Log findings for debugging
 	for i, finding := range findings {
-		t.Logf("Finding %d: Rule=%s, Match=%s", i, finding.RuleID, finding.Match)
+		t.Logf("Finding %d: Rule=%s, Fingerprint=%s", i, finding.RuleID, finding.Fingerprint)
 	}
 
 	// Identify the finding by the custom rule id, not by the secret value: Match is
@@ -418,29 +418,20 @@ func TestAllowlistStopWords(t *testing.T) {
 func TestMarshalUnmarshalJSON(t *testing.T) {
 	attestor := New()
 
-	// Create a DigestSet for test findings
-	digestSet1 := make(cryptoutil.DigestSet)
-	digestSet1[cryptoutil.DigestValue{Hash: crypto.SHA256}] = "827ccb0eea8a706c4c34a16891f84e7b"
-
-	digestSet2 := make(cryptoutil.DigestSet)
-	digestSet2[cryptoutil.DigestValue{Hash: crypto.SHA256}] = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b"
-
 	attestor.Findings = []Finding{
 		{
 			RuleID:      "test-rule-1",
 			Description: "Test finding 1",
 			Location:    "test-file.txt",
 			Line:        10,
-			Match:       "API_KEY=12345",
-			Secret:      digestSet1,
+			Fingerprint: "hmac-sha256:aa",
 		},
 		{
 			RuleID:      "test-rule-2",
 			Description: "Test finding 2",
 			Location:    "test-file2.txt",
 			Line:        20,
-			Match:       "password=secret",
-			Secret:      digestSet2,
+			Fingerprint: "hmac-sha256:bb",
 		},
 	}
 
@@ -455,7 +446,8 @@ func TestMarshalUnmarshalJSON(t *testing.T) {
 
 	assert.Equal(t, len(attestor.Findings), len(deserializedAttestor.Findings))
 	assert.Equal(t, attestor.Findings[0].RuleID, deserializedAttestor.Findings[0].RuleID)
-	assert.Equal(t, attestor.Findings[1].Secret, deserializedAttestor.Findings[1].Secret)
+	assert.Equal(t, attestor.Findings[1].Fingerprint, deserializedAttestor.Findings[1].Fingerprint)
+	assert.Equal(t, FingerprintScope{Scope: "run"}, deserializedAttestor.Fingerprints)
 }
 
 func TestIsBinaryFile(t *testing.T) {
@@ -500,18 +492,13 @@ func TestFailOnDetection(t *testing.T) {
 	// Also create a temporary "fake" secret to ensure we have something to find
 	// This is for testing only - it manually adds a finding to the attestor
 	fakeSecretHelper := func(_ *attestation.AttestationContext, secretscanAttestor *Attestor) {
-		// Create a digest set for the fake finding
-		digestSet := make(cryptoutil.DigestSet)
-		digestSet[cryptoutil.DigestValue{Hash: crypto.SHA256}] = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
-
 		// Add a fake finding for testing purposes
 		secretscanAttestor.Findings = append(secretscanAttestor.Findings, Finding{
 			RuleID:      "test-rule",
 			Description: "Test finding",
 			Location:    secretFile,
 			Line:        1,
-			Match:       "AWS_ACCESS_KEY=testdata.TestSecrets.AWSKey",
-			Secret:      digestSet,
+			Fingerprint: "hmac-sha256:cc",
 		})
 	}
 
@@ -615,7 +602,7 @@ SECRET_KEY=GITHUB_TOKEN%3Dghp_012345678901234567890123456789
 
 	// Log all findings for debugging
 	for i, finding := range directFindings {
-		t.Logf("Finding %d: Rule=%s, Secret=%s", i, finding.RuleID, finding.Secret)
+		t.Logf("Finding %d: Rule=%s, Fingerprint=%s", i, finding.RuleID, finding.Fingerprint)
 	}
 
 	// Verify our test secret is detectable
@@ -625,21 +612,8 @@ SECRET_KEY=GITHUB_TOKEN%3Dghp_012345678901234567890123456789
 		// Now we can test the format of findings
 		finding := directFindings[0]
 
-		// Verify the secret is a hash (sha256 hash is 64 characters long)
-		// Verify the secret is a DigestSet with at least one hash
-		assert.NotEmpty(t, finding.Secret, "Secret should be a non-empty DigestSet")
-
-		// Check for a SHA256 hash
-		found := false
-		for digestType, hash := range finding.Secret {
-			if digestType.Hash == crypto.SHA256 {
-				found = true
-				assert.Len(t, hash, 64, "SHA256 hash should be 64 characters")
-				_, err := hex.DecodeString(hash)
-				assert.NoError(t, err, "Hash should be a valid hexadecimal string")
-			}
-		}
-		assert.True(t, found, "Secret DigestSet should contain a SHA256 hash")
+		// The finding carries a keyed fingerprint, never a plain digest.
+		assertFingerprintShape(t, finding.Fingerprint)
 
 		// Check description is present
 		assert.NotEmpty(t, finding.Description, "Finding should have a description")
@@ -653,31 +627,8 @@ SECRET_KEY=GITHUB_TOKEN%3Dghp_012345678901234567890123456789
 		// depending on Gitleaks configuration. Instead, test the core functionality.
 		t.Log("No secrets detected by Gitleaks detector. Testing core functionality with mock data.")
 
-		// Create a finding manually for testing the hash format
-		// Create digest set for test
-		testDigestSet := make(cryptoutil.DigestSet)
-		testDigestSet[cryptoutil.DigestValue{Hash: crypto.SHA256}] = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" // SHA256 of "test"
-		finding := Finding{
-			RuleID:      "test-rule",
-			Description: "Test secret description",
-			Location:    testFile,
-			Line:        42,
-			Secret:      testDigestSet, // Contains SHA256 of "test"
-			Match:       "This is a match containing test-secret-value",
-		}
-
-		// Verify the finding has been properly created
-		assert.Equal(t, "test-rule", finding.RuleID)
-		assert.Equal(t, testFile, finding.Location)
-		assert.Equal(t, 42, finding.Line)
-
-		// Verify the digest set has a SHA256 hash
-		sha256Value := cryptoutil.DigestValue{Hash: crypto.SHA256}
-		sha256Hash, ok := finding.Secret[sha256Value]
-		assert.True(t, ok, "Secret should contain a SHA256 hash")
-		assert.Len(t, sha256Hash, 64, "SHA256 hash should be 64 characters")
-		_, err := hex.DecodeString(sha256Hash)
-		assert.NoError(t, err, "Hash should be a valid hexadecimal string")
+		// The shape is still checked on a fingerprint made directly.
+		assertFingerprintShape(t, attestor.fingerprint("test-secret-value"))
 	}
 }
 
@@ -844,7 +795,7 @@ func TestEncodedEnvironmentValueDetection(t *testing.T) {
 	// Log findings for debugging
 	for i, finding := range findings {
 		t.Logf("Finding %d: Rule=%s, EncodingPath=%v, Match=%s",
-			i, finding.RuleID, finding.EncodingPath, finding.Match)
+			i, finding.RuleID, finding.EncodingPath, finding.Fingerprint)
 	}
 
 	// Check for findings from each encoding type
@@ -918,7 +869,7 @@ func TestEncodedSecretDetection(t *testing.T) {
 	// Log findings for debugging
 	for i, finding := range findings {
 		t.Logf("Finding %d: Rule=%s, EncodingPath=%v, Match=%s",
-			i, finding.RuleID, finding.EncodingPath, finding.Match)
+			i, finding.RuleID, finding.EncodingPath, finding.Fingerprint)
 	}
 
 	// Verify the findings include our special cases
@@ -959,81 +910,34 @@ func TestEncodedSecretDetection(t *testing.T) {
 }
 
 func TestSecretFormat(t *testing.T) {
-	// Test our secret format using DigestSet
-
-	// Create attestor with a finding
-	attestor := New()
-
-	// For the test, we manually create a finding with our format
-	// Using the SHA256 hash for the string "test-secret"
-	constantHash := "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3"
-
-	// Create a digest set with the hash
-	digestSet := make(cryptoutil.DigestSet)
-	digestSet[cryptoutil.DigestValue{Hash: crypto.SHA256}] = constantHash
-
-	attestor.Findings = []Finding{
-		{
-			RuleID:      "test-rule",
-			Description: "Test finding",
-			Location:    "test-file.txt",
-			Line:        10,
-			Match:       "API_KEY=123", // Shortened for the test
-			Secret:      digestSet,
-		},
-	}
-
-	// Serialize the finding to JSON
-	jsonData, err := json.Marshal(attestor.Findings[0])
-	require.NoError(t, err)
-
-	// Verify the serialized JSON contains the hash
-	assert.Contains(t, string(jsonData), constantHash,
-		"Secret should contain the hash in digest set")
-
-	// Create test case for long match truncation
+	// Every finding from a real scan carries a fingerprint of the v0.2 shape and
+	// nothing else derived from the secret.
 	longMatch := "ThisIsAReallyLongMatchWithAnAPIKEY=abcdef123456789012345678901234567890"
+	testFile := filepath.Join(t.TempDir(), "test-format.txt")
+	require.NoError(t, os.WriteFile(testFile, []byte(longMatch), 0644))
 
-	// Test with ScanFile functionality
-	tempDir := t.TempDir()
-
-	// Create a temp file with a fake secret for testing
-	testFile := filepath.Join(tempDir, "test-format.txt")
-	err = os.WriteFile(testFile, []byte(longMatch), 0644)
-	require.NoError(t, err)
-
-	// Create a detector
 	mockDetector, err := detect.NewDetectorDefaultConfig()
-	if err == nil && mockDetector != nil { //nolint:nestif // test assertion logic
-		findings, err := attestor.ScanFile(testFile, mockDetector)
-		if err == nil && len(findings) > 0 {
-			for _, finding := range findings {
-				// Check that secret is a valid DigestSet
-				assert.NotNil(t, finding.Secret, "Secret should be a non-nil DigestSet")
-				assert.Greater(t, len(finding.Secret), 0, "Secret should contain at least one hash")
-
-				// Check for SHA256 hash in the digest set
-				found := false
-				for digestType, hash := range finding.Secret {
-					if digestType.Hash == crypto.SHA256 {
-						found = true
-						assert.Len(t, hash, 64, "SHA256 hash should be 64 characters")
-						_, err := hex.DecodeString(hash)
-						assert.NoError(t, err, "Hash should be a valid hexadecimal string")
-					}
-				}
-				assert.True(t, found, "DigestSet should contain SHA256 hash")
-
-				// Also check match truncation
-				if len(longMatch) > 40 && len(finding.Match) > 0 {
-					assert.NotEqual(t, longMatch, finding.Match,
-						"Long matches should be truncated")
-					assert.Contains(t, finding.Match, "...",
-						"Truncated match should contain ellipsis")
-				}
-			}
-		}
+	require.NoError(t, err)
+	attestor := New()
+	findings, err := attestor.ScanFile(testFile, mockDetector)
+	require.NoError(t, err)
+	for _, finding := range findings {
+		assertFingerprintShape(t, finding.Fingerprint)
+		b, err := json.Marshal(finding)
+		require.NoError(t, err)
+		assert.NotContains(t, string(b), "abcdef123456", "the finding carries part of the secret")
 	}
+}
+
+// assertFingerprintShape checks the v0.2 fingerprint: "hmac-sha256:" and 64
+// hex characters.
+func assertFingerprintShape(t *testing.T, fp string) {
+	t.Helper()
+	hexPart, ok := strings.CutPrefix(fp, "hmac-sha256:")
+	require.True(t, ok, "fingerprint %q lacks the hmac-sha256: prefix", fp)
+	assert.Len(t, hexPart, 64)
+	_, err := hex.DecodeString(hexPart)
+	assert.NoError(t, err, "fingerprint is not hex")
 }
 
 func TestLocationUpdate(t *testing.T) {
@@ -1094,18 +998,13 @@ func TestLocationUpdate(t *testing.T) {
 			_ = os.MkdirAll(dir, 0755)
 		}
 
-		// Create a digest set for the test case
-		digestSet := make(cryptoutil.DigestSet)
-		digestSet[cryptoutil.DigestValue{Hash: crypto.SHA256}] = "hash123456789012345678901234567890123456789012345678901234567890"
-
-		// Add the finding with digest set
+		// Add the finding
 		attestor.Findings = append(attestor.Findings, Finding{
 			RuleID:      tc.ruleID,
 			Description: "Test finding for " + tc.name,
 			Location:    tc.tempFilePath, // Initially using temp path
 			Line:        10,
-			Match:       "SECRET=12345",
-			Secret:      digestSet,
+			Fingerprint: "hmac-sha256:dd",
 		})
 	}
 

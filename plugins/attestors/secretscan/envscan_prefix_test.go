@@ -81,7 +81,7 @@ func TestHexDigestsDoNotPartialMatchEnvValuePrefix(t *testing.T) {
 
 	for _, f := range envValueFindings(findings) {
 		t.Errorf("hex-decoded digest bytes reported as a leaked env value: rule=%s encoding=%v match=%q",
-			f.RuleID, f.EncodingPath, f.Match)
+			f.RuleID, f.EncodingPath, f.Fingerprint)
 	}
 }
 
@@ -113,7 +113,7 @@ func TestGoSumHashesDoNotPartialMatchEnvValuePrefix(t *testing.T) {
 
 	for _, f := range envValueFindings(findings) {
 		t.Errorf("base64-decoded go.sum hash reported as a leaked env value: rule=%s encoding=%v match=%q",
-			f.RuleID, f.EncodingPath, f.Match)
+			f.RuleID, f.EncodingPath, f.Fingerprint)
 	}
 }
 
@@ -161,7 +161,7 @@ func TestDecodedPartialMatchRequiresMostOfTheSecret(t *testing.T) {
 				tc.decoded, "source", "base64", sensitive, map[string]struct{}{}))
 			if tc.want == "" {
 				for _, f := range findings {
-					t.Errorf("unexpected env-value finding: rule=%s match=%q", f.RuleID, f.Match)
+					t.Errorf("unexpected env-value finding: rule=%s fingerprint=%q", f.RuleID, f.Fingerprint)
 				}
 				return
 			}

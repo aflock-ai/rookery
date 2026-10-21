@@ -68,7 +68,7 @@ func TestScanFile_Basic(t *testing.T) {
 		assert.NotEmpty(t, findings[0].Description, "Finding should have a Description")
 		assert.NotEmpty(t, findings[0].Location, "Finding should have a Location")
 		assert.GreaterOrEqual(t, findings[0].Line, 0, "Finding should have a valid line number")
-		assert.NotEmpty(t, findings[0].Secret, "Finding should have a Secret")
+		assertFingerprintShape(t, findings[0].Fingerprint)
 	}
 }
 
@@ -153,17 +153,13 @@ func TestFailOnDetection_Integration(t *testing.T) {
 	att1 := New() // Default failOnDetection = false
 
 	// Add a finding manually to guarantee there's something to test
-	digestSet := make(cryptoutil.DigestSet)
-	digestSet[cryptoutil.DigestValue{Hash: crypto.SHA256}] = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
-
 	att1.Findings = []Finding{
 		{
 			RuleID:      "aws-key",
 			Description: "AWS Access Key",
 			Location:    secretFile,
 			Line:        1,
-			Match:       "AWS_ACCESS_KEY=" + testdata.TestSecrets.AWSKey,
-			Secret:      digestSet,
+			Fingerprint: "hmac-sha256:ff",
 		},
 	}
 
@@ -176,17 +172,13 @@ func TestFailOnDetection_Integration(t *testing.T) {
 	att2 := New(WithFailOnDetection(true))
 
 	// Add a finding manually
-	digestSet2 := make(cryptoutil.DigestSet)
-	digestSet2[cryptoutil.DigestValue{Hash: crypto.SHA256}] = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
-
 	att2.Findings = []Finding{
 		{
 			RuleID:      "aws-key",
 			Description: "AWS Access Key",
 			Location:    secretFile,
 			Line:        1,
-			Match:       "AWS_ACCESS_KEY=" + testdata.TestSecrets.AWSKey,
-			Secret:      digestSet2,
+			Fingerprint: "hmac-sha256:ff",
 		},
 	}
 
@@ -232,17 +224,13 @@ func TestScanProducts(t *testing.T) {
 	}
 
 	// Test the location path setting logic - the finding Location field should be updated automatically
-	// Create a digest set for the mock finding
-	mockDigestSet := make(cryptoutil.DigestSet)
-	mockDigestSet[cryptoutil.DigestValue{Hash: crypto.SHA256}] = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
-
 	mockFindings := []Finding{
 		{
 			RuleID:      "test-type",
 			Description: "Test Finding",
 			Location:    "/tmp/tempfile.txt", // This will be automatically updated
 			Line:        1,
-			Secret:      mockDigestSet,
+			Fingerprint: "hmac-sha256:ff",
 		},
 	}
 

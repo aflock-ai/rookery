@@ -1,6 +1,6 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 157,
+  "count": 158,
   "withDoc": 65,
   "emittedBy": {
     "sbom": [
@@ -1707,9 +1707,20 @@
       "primaryCategory": null,
       "description": "The cilock secretscan attestor runs a Gitleaks pattern scan over every product and prior attestor's JSON, with recursive decoding, recording redacted findings into signed in-toto evidence.",
       "emitsFormats": [],
-      "predicateType": "https://aflock.ai/attestations/secretscan/v0.1",
+      "predicateType": "https://aflock.ai/attestations/cred-leak/v0.2",
       "runType": "postproduct",
       "hasDoc": true
+    },
+    {
+      "name": "secretscan-v0.1",
+      "source": "attestor-backed",
+      "categories": [],
+      "primaryCategory": null,
+      "description": "(no detector.yaml; user-driven or always-on)",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/secretscan/v0.1",
+      "runType": "postproduct",
+      "hasDoc": false
     },
     {
       "name": "semgrep",
