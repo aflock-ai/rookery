@@ -9,7 +9,7 @@
 
 import { authedEmail } from '../_lib/access';
 import { pseudonym, readerId } from '../_lib/pseudonym';
-import { isInternalPath } from '../_lib/beacon';
+import { coarseIP, isInternalPath } from '../_lib/beacon';
 import { resolveReader } from '../_lib/store';
 
 interface Env { DB?: D1Database }
@@ -127,7 +127,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       country: String(lastVisit.country || ''),
       region: String(lastVisit.region || ''),
       city: String(lastVisit.city || ''),
-      ip: String(lastVisit.ip || ''),
+      ip: coarseIP(lastVisit.ip),
       asn: lastVisit.asn ? `AS${Number(lastVisit.asn)}` : '',
       org: String(lastVisit.as_org || ''),
       botClass: String(lastVisit.bot_class || ''),

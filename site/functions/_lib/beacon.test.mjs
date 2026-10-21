@@ -14,6 +14,7 @@ import {
   beaconFromAllowedOrigin,
   boundedId,
   boundedText,
+  coarseIP,
   trackingCookie,
   isInternalPath,
   readBoundedBody,
@@ -117,4 +118,30 @@ test('only /dash and its subpaths mark a visitor internal', () => {
   assert.equal(isInternalPath('/dashx'), false);
   assert.equal(isInternalPath('/dashboard'), false);
   assert.equal(isInternalPath('/docs/dash'), false);
+});
+
+// The staff journey view shows a network, never a visitor's address (judge#12624).
+test('the dashboard IP is the /24 or /48 network, never the address', () => {
+  const cases = [
+    ['203.0.113.77', '203.0.113.0/24'],
+    [' 198.51.100.1 ', '198.51.100.0/24'],
+    ['::ffff:192.0.2.9', '192.0.2.0/24'],
+    ['::ffff:c000:209', '192.0.2.0/24'],
+    ['0:0:0:0:0:ffff:192.0.2.9', '192.0.2.0/24'],
+    ['0000:0000:0000:0000:0000:FFFF:C000:0209', '192.0.2.0/24'],
+    ['64:ff9b::192.0.2.9', '64:ff9b:0::/48'],
+    ['2001:db8:85a3::8a2e:370:7334', '2001:db8:85a3::/48'],
+    ['2001:0DB8:0000:0000:0000:ff00:0042:8329', '2001:db8:0::/48'],
+    ['::1', '0:0:0::/48'],
+    ['fe80::', 'fe80:0:0::/48'],
+  ];
+  for (const [ip, want] of cases) assert.equal(coarseIP(ip), want, ip);
+});
+
+test('anything that is not an address shows nothing rather than the raw value', () => {
+  for (const ip of ['', null, undefined, 'unknown', '256.1.1.1', '01.2.3.4', '1.2.3', '1.2.3.4.5',
+    '2001:db8::1::2', '2001:db8:1:2:3:4:5:6:7', '2001:db8:1:2:3:4:5', 'gggg::1', '12345::1', '1.2.3.4:80',
+    '<script>', '::ffff:999.1.1.1', '1.2.3.4::', '::1.2.3', '0:0:0:0:0:0:ffff:192.0.2.9']) {
+    assert.equal(coarseIP(ip), '', String(ip));
+  }
 });

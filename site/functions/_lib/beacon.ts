@@ -75,6 +75,49 @@ export function trackingCookie(name: string, value: string, maxAge: number): str
   return `${name}=${value}; Path=/; Max-Age=${maxAge}; SameSite=Lax; Secure; HttpOnly`;
 }
 
+/**
+ * A visitor IP as the staff dashboard may show it: the IPv4 /24 or the IPv6 /48
+ * network, never the address (judge#12624). Anything that does not parse as an
+ * address shows as ''. An IPv4-mapped IPv6 address is treated as the IPv4 one.
+ */
+export function coarseIP(raw: unknown): string {
+  const s = String(raw ?? '').trim().toLowerCase();
+  const octets = (q: string): number[] | null => {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(q);
+    if (!m || m.slice(1).some((o) => Number(o) > 255 || (o.length > 1 && o[0] === '0'))) return null;
+    return m.slice(1).map(Number);
+  };
+  const net4 = (o: number[]): string => `${o[0]}.${o[1]}.${o[2]}.0/24`;
+  if (!s.includes(':')) {
+    const o = octets(s);
+    return o ? net4(o) : '';
+  }
+  // Parse every IPv6 spelling to eight 16-bit groups first, so an IPv4-mapped
+  // address is recognised however it is written (::ffff:1.2.3.4,
+  // ::ffff:102:304, 0:0:0:0:0:ffff:1.2.3.4).
+  const halves = s.split('::');
+  if (halves.length > 2) return '';
+  const split = (part: string): string[] => (part === '' ? [] : part.split(':'));
+  const left = split(halves[0]);
+  const right = halves.length === 2 ? split(halves[1]) : [];
+  const tail = halves.length === 2 ? right : left;
+  const last = tail[tail.length - 1];
+  if (last !== undefined && last.includes('.')) {
+    const o = octets(last);
+    if (!o) return '';
+    tail.splice(tail.length - 1, 1, ((o[0] << 8) | o[1]).toString(16), ((o[2] << 8) | o[3]).toString(16));
+  }
+  const missing = 8 - left.length - right.length;
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return '';
+  const groups = [...left, ...Array(halves.length === 2 ? missing : 0).fill('0'), ...right];
+  if (groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return '';
+  const n = groups.map((g) => parseInt(g, 16));
+  if (n.slice(0, 5).every((x) => x === 0) && n[5] === 0xffff) {
+    return net4([n[6] >> 8, n[6] & 255, n[7] >> 8, n[7] & 255]);
+  }
+  return `${n.slice(0, 3).map((x) => x.toString(16)).join(':')}::/48`;
+}
+
 /** The internal dashboard lives at /dash and below; /dashx is a public path. */
 export function isInternalPath(p: string): boolean {
   return p === '/dash' || p.startsWith('/dash/');
