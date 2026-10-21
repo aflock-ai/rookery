@@ -321,6 +321,13 @@ func TestReleasePolicyInventoryWorkflow(t *testing.T) {
 							continue
 						}
 						body := []byte(`{}`)
+						// The release bodies' source-git rule (judge
+						// deploy/dist/rego/release-tag-at-commit.rego, #12607)
+						// requires a release tag at the attested commit, as
+						// every published release's git evidence records.
+						if strings.Contains(required.Type, "/git/") {
+							body = []byte(`{"commithash":"a24dda66cf64b0a2394a70e36b32b7b369ec5ecc","refs":["HEAD"],"tags":[{"name":"v4.6.2"}]}`)
+						}
 						if strings.Contains(required.Type, "/command-run/") {
 							body = []byte(`{"_meta":{"version":"v0.2","keyGuard":{"applied":true,"dumpable":false}},"exitcode":0}`)
 							if mode == "bad-keyguard" {
