@@ -15,16 +15,22 @@
 package commandrun
 
 import (
+	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 )
 
 // The Endpoint Security process tree: fork, exec and exit place processes,
-// and file mutation events are filed on the image that made them. Read
-// hashing, the liveness barrier and the predicate diagnostics are later
-// slices of #13428; nothing selects this backend yet.
+// file mutation events are filed on the image that made them, and reads and
+// execs become hash jobs bound to that image (es_hash.go). The liveness
+// barrier and the predicate diagnostics are later slices of #13428; nothing
+// selects this backend yet.
 //
 // A process is its audit token, never a bare pid. The tracer is cilock's
 // exact token. The root is the first fork (or, when that fork was dropped,
@@ -67,6 +73,18 @@ type esCounters struct {
 	MalformedEvents uint64
 	// InheritedRecordsOmitted: inherited images that did nothing observable.
 	InheritedRecordsOmitted uint64
+	// ReadOpens: in-tree read opens of regular files, each one a hash job.
+	ReadOpens uint64
+	// ReadsIdentityMismatched: reads whose path was another file by hash
+	// time; ReadsChangedSinceOpen: reads whose file was rewritten in place.
+	// Both are refused as unhashed opens.
+	ReadsIdentityMismatched uint64
+	ReadsChangedSinceOpen   uint64
+	// ImagesUnhashed: exec images that could not be hashed; ImagesReplaced:
+	// exec images whose path was another file, or rewritten, by hash time.
+	// Neither gets a digest.
+	ImagesUnhashed uint64
+	ImagesReplaced uint64
 }
 
 // esRecord is one image of one process; execd is false for the image a fork
@@ -76,6 +94,11 @@ type esRecord struct {
 	execd bool
 	// writes dedups FileOps.Writes per path, as the Linux recorders do.
 	writes map[string]bool
+	// reads holds each read's hashed result by path until build settles it;
+	// read is set by the open itself, so an image whose hash has not landed
+	// still did something observable.
+	reads map[string][]esReadObs
+	read  bool
 }
 
 // esProc is one incarnation: admitted by a fork (or the root's exec),
@@ -113,11 +136,25 @@ type esState struct {
 
 	seq *esSeqTracker
 	n   esCounters
+
+	// jobs are hash jobs made since the last takeJobs; readSeq orders reads.
+	jobs    []esHashJob
+	readSeq uint64
 }
 
 // newESState starts a tree for one run; tracer is cilock's own audit token.
 func newESState(tracer esToken) *esState {
 	return &esState{tracer: tracer, byToken: make(map[esToken]*esProc, 256), seq: newESSeqTracker()}
+}
+
+// takeJobs hands over the hash jobs made since the last call, in stream
+// order, for a hasher to run outside the state's lock.
+func (s *esState) takeJobs() []esHashJob {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	jobs := s.jobs
+	s.jobs = nil
+	return jobs
 }
 
 // observed is the stream position, the launch boundary noteRoot takes.
@@ -228,6 +265,7 @@ func (s *esState) applyLocked(m *esMessage, pos uint64) {
 
 // BSD open flags as es_event_open_t.fflag carries them (sys/fcntl.h FFLAGS).
 const (
+	esFREAD  = 0x0001
 	esFWRITE = 0x0002
 	esOCREAT = 0x0200
 	esOTRUNC = 0x0400
@@ -252,6 +290,9 @@ func (s *esState) recordFileEvent(r *esRecord, m *esMessage) {
 		f := &ev.Open.File
 		if esOpenGrantsWrite(ev.Open.FFlag) && f.regular() {
 			s.recordWrite(r, f.Path, f.PathTruncated, m.Time)
+		}
+		if ev.Open.FFlag&esFREAD != 0 && f.regular() {
+			s.queueRead(r, f)
 		}
 	case ev.Close != nil:
 		f := &ev.Close.Target
@@ -304,6 +345,177 @@ func (s *esState) recordFileEvent(r *esRecord, m *esMessage) {
 			Syscall: "connect", Family: "AF_UNIX", Address: path, FD: FDNotObservable, Timestamp: m.Time,
 		})
 	}
+}
+
+// queueRead makes a read open of a regular file a hash job for the image
+// that opened it. A read-write open is both a write and a read.
+func (s *esState) queueRead(r *esRecord, f *esFile) {
+	path, ok := s.namedPath(f.Path, f.PathTruncated)
+	if !ok {
+		return
+	}
+	s.n.ReadOpens++
+	s.readSeq++
+	r.read = true
+	job := esHashJob{kind: esHashRead, path: path, rec: r, seq: s.readSeq}
+	esJobFromStat(&job, f.Stat)
+	s.jobs = append(s.jobs, job)
+}
+
+// recordHash files a hasher's result on the record the job was made for.
+//
+// The event named the vnode the tracee opened, and its size and ctime then;
+// the hasher resolved the path again later. A digest of another inode is of
+// a replacement, and one whose size or ctime moved is of an in-place
+// rewrite. Neither is what the tracee read, so both are refused as unhashed
+// opens, even when another read of the path was hashed. A digest the event
+// cannot bind (no inode, or no ctime) is kept as suspect, so it is never
+// read as a bound material. A read that could not be hashed at all is a gap.
+func (s *esState) recordHash(job esHashJob, res esHashResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := job.rec
+	if r == nil {
+		return
+	}
+	if job.kind == esHashExec {
+		s.recordExecHash(r, job, res)
+		return
+	}
+	if res.Digest != nil {
+		switch {
+		case job.ino != 0 && !res.IdentityMatched:
+			s.n.ReadsIdentityMismatched++
+			esAddReadGap(r.info, job.path, "the file at the path is not the inode the kernel reported for the open; "+
+				"it was replaced between the open and the hash, so its digest is not what the tracee read")
+			return
+		case res.ChangedSinceOpen:
+			s.n.ReadsChangedSinceOpen++
+			esAddReadGap(r.info, job.path, "the file changed after the open (its size or ctime differ from what the "+
+				"open event carried); it was rewritten in place before the hash, so its digest is not what the tracee read")
+			return
+		case job.ino == 0 && res.Status == esHashStable:
+			res.Status = esHashSuspect
+			res.Reason = "the open event carried no vnode identity, so the bytes hashed are not bound to the vnode opened"
+		case !res.ContentChecked && res.Status == esHashStable:
+			res.Status = esHashSuspect
+			res.Reason = "the open event carried no ctime, so the bytes hashed cannot be shown to be the bytes the tracee read"
+		}
+	}
+	switch res.Status {
+	case esHashStable, esHashSuspect:
+		if res.Digest == nil {
+			esAddReadGap(r.info, job.path, "the hasher returned no digest")
+			return
+		}
+		if r.reads == nil {
+			r.reads = make(map[string][]esReadObs)
+		}
+		r.reads[job.path] = append(r.reads[job.path], esReadObs{
+			seq: job.seq, digest: res.Digest, suspect: res.Status == esHashSuspect, reason: res.Reason,
+		})
+	case esHashNonRegular:
+		if job.regular {
+			s.n.ReadsIdentityMismatched++
+			esAddReadGap(r.info, job.path, "the open event named a regular file, but by the hash the path was not a "+
+				"regular file; it was replaced, so what the tracee read is not in the trace")
+		}
+	default:
+		esAddReadGap(r.info, job.path, res.Reason)
+	}
+}
+
+// recordExecHash binds the exec image's digest under the label it earns. The
+// event's stat is the kernel's identity of the exec target: a digest of
+// another inode, or of a file rewritten since, is of bytes that did not run,
+// so the record keeps the path with no digest rather than another file's.
+func (s *esState) recordExecHash(r *esRecord, job esHashJob, res esHashResult) {
+	switch {
+	case res.Digest == nil || (res.Status != esHashStable && res.Status != esHashSuspect):
+		s.n.ImagesUnhashed++
+		return
+	case job.ino != 0 && !res.IdentityMatched, res.ChangedSinceOpen:
+		s.n.ImagesReplaced++
+		return
+	}
+	r.info.setProgram(job.path, res.Digest)
+	downgrade := ExeDigestDowngradeNotKernelBound
+	if job.ino != 0 {
+		// Bound to the inode the kernel exec'd, but nothing kept the bytes
+		// write-protected across the measurement.
+		downgrade = ExeDigestDowngradeUnprotected
+	}
+	r.info.setExeDigest(res.Digest, ExeDigestSourcePathHash, downgrade)
+}
+
+// esAddReadGap records a read whose content is not in the trace. It does not
+// defer to an earlier digest of the same path: that digest is of another
+// read. Entries are de-duplicated on path and reason.
+func esAddReadGap(info *ProcessInfo, path, reason string) {
+	for _, u := range info.UnhashedOpens {
+		if u.Path == path && u.Reason == reason {
+			return
+		}
+	}
+	info.UnhashedOpens = append(info.UnhashedOpens, UnhashedOpen{Path: path, Reason: reason})
+}
+
+// settled returns a copy of r's process record with its reads settled: per
+// path the material is the earliest stable read in stream order (else the
+// earliest suspect one), each suspect read carries an event, and stable
+// reads that disagree with the material add one mutation event. Paths and
+// gaps come out sorted, so nothing depends on the order hashes finished in.
+// r is not changed, so build can run again after more results land.
+func (r *esRecord) settled() ProcessInfo {
+	out := *r.info
+	out.UnhashedOpens = slices.Clone(r.info.UnhashedOpens)
+	sort.SliceStable(out.UnhashedOpens, func(i, j int) bool {
+		a, b := out.UnhashedOpens[i], out.UnhashedOpens[j]
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		return a.Reason < b.Reason
+	})
+	if len(r.reads) == 0 {
+		return out
+	}
+	out.OpenedFiles = maps.Clone(r.info.OpenedFiles)
+	if out.OpenedFiles == nil {
+		out.OpenedFiles = make(map[string]cryptoutil.DigestSet, len(r.reads))
+	}
+	out.SyscallEvents = slices.Clone(r.info.SyscallEvents)
+	for _, path := range slices.Sorted(maps.Keys(r.reads)) {
+		obs := slices.Clone(r.reads[path])
+		sort.Slice(obs, func(i, j int) bool { return obs[i].seq < obs[j].seq })
+		chosen := obs[0]
+		for _, o := range obs {
+			if !o.suspect {
+				chosen = o
+				break
+			}
+		}
+		out.OpenedFiles[path] = chosen.digest
+		mutated := false
+		for _, o := range obs {
+			if o.suspect {
+				out.SyscallEvents = append(out.SyscallEvents, SyscallEvent{
+					Syscall: "open",
+					Detail:  fmt.Sprintf("TOCTOU-suspect: %s (path=%s)", o.reason, path),
+					Path:    path,
+				})
+				continue
+			}
+			mutated = mutated || !esDigestSetsEqual(o.digest, chosen.digest)
+		}
+		if mutated {
+			out.SyscallEvents = append(out.SyscallEvents, SyscallEvent{
+				Syscall: "open",
+				Detail:  fmt.Sprintf("TOCTOU-mutation: same path, different digest on another open (path=%s)", path),
+				Path:    path,
+			})
+		}
+	}
+	return out
 }
 
 // namedPath is untruncated for a path an event must carry: a cut path is
@@ -385,6 +597,13 @@ func (s *esState) recordExec(p *esProc, target esToken, m *esMessage) {
 		path = ""
 	}
 	if path != "" {
+		// The exec image, bound to this record; the event's stat is the
+		// kernel's identity of the file it exec'd.
+		job := esHashJob{kind: esHashExec, path: path, rec: p.current()}
+		esJobFromStat(&job, ev.Target.Executable.Stat)
+		s.jobs = append(s.jobs, job)
+	}
+	if path != "" {
 		info.Comm = esComm(path)
 	}
 	info.Cmdline = procCmdline(strings.Join(ev.Args, "\x00"))
@@ -463,12 +682,12 @@ func (s *esState) build() ([]ProcessInfo, esCounters) {
 	for _, p := range s.procs {
 		for _, r := range p.records {
 			switch {
-			case !r.execd && !esRecordActive(r.info) && (p != s.root || len(p.records) > 1):
+			case !r.execd && !esRecordActive(r) && (p != s.root || len(p.records) > 1):
 				n.InheritedRecordsOmitted++
 			case p == s.root:
-				out = append(out, *r.info)
+				out = append(out, r.settled())
 			default:
-				rest = append(rest, *r.info)
+				rest = append(rest, r.settled())
 			}
 		}
 	}
@@ -477,8 +696,9 @@ func (s *esState) build() ([]ProcessInfo, esCounters) {
 }
 
 // esRecordActive reports whether an image did anything observable, so an
-// inherited image that wrote or connected is kept.
-func esRecordActive(info *ProcessInfo) bool {
-	return len(info.OpenedFiles) > 0 || len(info.UnhashedOpens) > 0 || info.FileOps != nil ||
+// inherited image that read, wrote or connected is kept.
+func esRecordActive(r *esRecord) bool {
+	info := r.info
+	return r.read || len(info.OpenedFiles) > 0 || len(info.UnhashedOpens) > 0 || info.FileOps != nil ||
 		info.Network != nil || len(info.SyscallEvents) > 0
 }
