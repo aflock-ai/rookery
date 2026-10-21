@@ -19,7 +19,7 @@ contract:
     notes: >-
       The document records what the traced command did, so process ids and the
       order of opened files vary between runs. A trace over the split threshold
-      (default 1 MiB) is signed as command-run/v0.3, a skeleton that names the
+      (default 4 MiB, the default statement limit) is signed as command-run/v0.3, a skeleton that names the
       companion by sha256, and the complete v0.2 body travels as the companion.
     volatile_fields: []
   # The companion: the complete v0.2 body of a split trace, a separately signed

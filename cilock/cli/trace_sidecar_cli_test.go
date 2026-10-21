@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/intoto"
+	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	"github.com/stretchr/testify/require"
 )
@@ -70,10 +72,15 @@ func TestTraceCompanionBlocksAReusedOutfile(t *testing.T) {
 	require.Contains(t, companionPaths(out), companion, "a suggested fresh outfile must have a free companion too")
 }
 
-// The threshold is an operator knob with the documented default, and 0 turns
-// the split off.
+// The threshold is an operator knob, and 0 turns the split off. Its default is
+// the statement limit cilock signs under (#13415): a trace that fits today keeps
+// signing command-run/v0.2, so a verifier that predates v0.3 refuses only
+// evidence the default limit already refused at signing.
 func TestRunExposesTheTraceSplitThreshold(t *testing.T) {
 	f := RunCmd().Flags().Lookup("attestor-command-run-trace-split-threshold")
 	require.NotNil(t, f)
-	require.Equal(t, "1048576", f.DefValue)
+	require.Equal(t, "4194304", f.DefValue)
+	require.Equal(t, strconv.Itoa(options.DefaultMaxAttestationBytes), f.DefValue,
+		"the split default must track --max-attestation-bytes' default")
+	require.Equal(t, options.DefaultMaxAttestationBytes, commandrun.DefaultTraceSplitThreshold)
 }

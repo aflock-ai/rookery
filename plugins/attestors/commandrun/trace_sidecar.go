@@ -61,7 +61,12 @@ const (
 
 	// DefaultTraceSplitThreshold is the v0.2 body size above which the trace
 	// moves to a companion. A build under it signs byte-identical v0.2.
-	DefaultTraceSplitThreshold = 1 << 20
+	// It equals cilock's default --max-attestation-bytes (4 MiB), so the
+	// default splits only a trace whose statement that limit already refuses:
+	// evidence that signs today keeps its v0.2 shape, and a verifier that
+	// predates v0.3 loses nothing it could verify before (#13415). The cilock
+	// test TestRunExposesTheTraceSplitThreshold holds the two equal.
+	DefaultTraceSplitThreshold = 4 << 20
 
 	// MaxTraceCompanionBytes bounds a companion before any of it is read. It
 	// is attestation.MaxTraceCompanionBytes, the one ceiling the producer,
