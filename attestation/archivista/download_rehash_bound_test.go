@@ -38,7 +38,7 @@ func computeGitoid(content []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// TestSecurity_Issue5990_DownloadRehashAndBound asserts the SECURE contract for
+// TestSecurity_DownloadRehashAndBound asserts the SECURE contract for
 // Archivista downloads-by-gitoid:
 //
 //	(a) the returned bytes must content-address to the requested gitoid, else
@@ -48,7 +48,7 @@ func computeGitoid(content []byte) string {
 //
 // Both subtests assert the fixed behavior, so they FAIL against the unbounded,
 // never-re-hashed implementation.
-func TestSecurity_Issue5990_DownloadRehashAndBound(t *testing.T) {
+func TestSecurity_DownloadRehashAndBound(t *testing.T) {
 	t.Run("gitoid_mismatch_is_rejected", func(t *testing.T) {
 		// The server returns a well-formed envelope, but its raw bytes
 		// content-address to a gitoid different from the one requested. A

@@ -16,10 +16,10 @@ func jwtWithScopes(t *testing.T, payload string) string {
 	return strings.Join([]string{header, body, "sig"}, ".")
 }
 
-// TestSecurity_Issue5996_ScopePreflightFailClosed asserts the SECURE behavior:
+// TestSecurity_ScopePreflightFailClosed asserts the SECURE behavior:
 // the pre-flight must fail CLOSED — an undecodable token or an empty scope set
 // is treated as NOT authorized. Wildcard and explicit-scope handling is retained.
-func TestSecurity_Issue5996_ScopePreflightFailClosed(t *testing.T) {
+func TestSecurity_ScopePreflightFailClosed(t *testing.T) {
 	t.Run("undecodable token is not authorized", func(t *testing.T) {
 		if TokenAuthorizedForScope("not-a-jwt", "read:foo") {
 			t.Fatal("undecodable token MUST fail closed (not authorized)")

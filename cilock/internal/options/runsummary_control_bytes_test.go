@@ -20,7 +20,7 @@ import (
 	"testing"
 )
 
-// TestSecurity_Issue5993_WriteHumanEscapesControlBytes asserts the SECURE
+// TestSecurity_WriteHumanEscapesControlBytes asserts the SECURE
 // contract: untrusted, server- or repo-controlled fields rendered by the human
 // run summary (the git-remote anchor, subject names, and the platform-supplied
 // assurance_level) must NOT reach the operator's terminal carrying raw ANSI
@@ -30,7 +30,7 @@ import (
 //
 // Escaped renderings (e.g. via %q -> \x1b, \r, \x00, or a stripping sanitizer)
 // are acceptable; only the RAW control bytes are forbidden.
-func TestSecurity_Issue5993_WriteHumanEscapesControlBytes(t *testing.T) {
+func TestSecurity_WriteHumanEscapesControlBytes(t *testing.T) {
 	// Each untrusted field carries all three control bytes. The anchor lives
 	// in a subject Name behind a `remote:` segment so gitRemoteAnchor() returns
 	// it; the assurance_level is set directly.
@@ -43,7 +43,7 @@ func TestSecurity_Issue5993_WriteHumanEscapesControlBytes(t *testing.T) {
 			{Name: "https://aflock.ai/attestations/file/v0.1/" + evil},
 		},
 		AssuranceLevel: evil,
-		// Same-class untrusted-fed sinks #6012 left raw (closed here, #6014-followup):
+		// Same-class untrusted-fed sinks an earlier escaping pass left raw:
 		// the gitoid is the server-returned uploadedGitoid from Archivista (zero
 		// charset validation); tenant/identity come from the platform-login
 		// credential store (server/OIDC-influenced); and the attestor Detail is
@@ -71,7 +71,7 @@ func TestSecurity_Issue5993_WriteHumanEscapesControlBytes(t *testing.T) {
 		{"NUL (\\x00)", "\x00"},
 	} {
 		if strings.Contains(out, ctl.b) {
-			t.Errorf("WriteHuman output contains raw %s from untrusted field — terminal-spoofing risk (#5993); want it escaped/stripped.\noutput=%q", ctl.name, out)
+			t.Errorf("WriteHuman output contains raw %s from untrusted field — terminal-spoofing risk; want it escaped/stripped.\noutput=%q", ctl.name, out)
 		}
 	}
 

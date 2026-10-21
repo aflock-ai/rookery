@@ -25,11 +25,11 @@ func makeClaimsJWT(t *testing.T, claims map[string]any) string {
 	return header + "." + base64.RawURLEncoding.EncodeToString(body) + ".sig"
 }
 
-// TestSecurity_Issue5991_ExpiredJWTReadsAsValid pins that a session JWT whose
+// TestSecurity_ExpiredJWTReadsAsValid pins that a session JWT whose
 // `exp` is already in the past produces an EXPIRED credential on BOTH the
 // browser flow and the --token flow — instead of a synthetic now+30d expiry
 // that ignores the real `exp` and replays a server-expired token for 30 days.
-func TestSecurity_Issue5991_ExpiredJWTReadsAsValid(t *testing.T) {
+func TestSecurity_ExpiredJWTReadsAsValid(t *testing.T) {
 	const platformURL = "https://platform.testifysec.com"
 	loginAud := platformURL + "/login"
 
@@ -58,12 +58,12 @@ func TestSecurity_Issue5991_ExpiredJWTReadsAsValid(t *testing.T) {
 	}
 }
 
-// TestSecurity_Issue5991_WrongAudienceTokenAccepted pins that a --token JWT
+// TestSecurity_WrongAudienceTokenAccepted pins that a --token JWT
 // minted for the Archivista UPLOAD audience is not silently stored as a live
 // session bearer (confused deputy). An audience gate must reject it (or, at
 // minimum, refuse to mint a usable session) so the stored credential never
 // carries the wrong-audience token.
-func TestSecurity_Issue5991_WrongAudienceTokenAccepted(t *testing.T) {
+func TestSecurity_WrongAudienceTokenAccepted(t *testing.T) {
 	const platformURL = "https://platform.testifysec.com"
 	loginAud := platformURL + "/login"
 	uploadAud := platformURL + "/archivista"

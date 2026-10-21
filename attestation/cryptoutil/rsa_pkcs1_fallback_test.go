@@ -24,15 +24,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSecurity_Issue5996_RSAPKCS1Fallback asserts the SECURE behavior: the
+// TestSecurity_RSAPKCS1Fallback asserts the SECURE behavior: the
 // default RSA verifier must NOT silently accept a PKCS#1 v1.5 signature when
 // PSS is the expected scheme. The weaker PKCS1v15 acceptance is only allowed
 // when explicitly opted in per-verifier.
-func TestSecurity_Issue5996_RSAPKCS1Fallback(t *testing.T) {
+func TestSecurity_RSAPKCS1Fallback(t *testing.T) {
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
-	data := []byte("issue 5996 rsa scheme agility")
+	data := []byte("rsa scheme agility")
 	digest, err := Digest(bytes.NewReader(data), crypto.SHA256)
 	require.NoError(t, err)
 

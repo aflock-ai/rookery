@@ -23,7 +23,7 @@ import (
 	"testing"
 )
 
-// Issue #5994 — per-file symlink TOCTOU in materials/products collection.
+// Per-file symlink TOCTOU in materials/products collection.
 //
 // attestation/file.RecordArtifacts classifies entries with Lstat during the
 // walk, then a worker opens each "regular file" entry via
@@ -43,9 +43,9 @@ import (
 // These tests assert the SECURE behavior: an open that escapes the root is
 // refused and the foreign content is never hashed.
 
-// TestSecurity_Issue5994_PerFileSymlinkOpenFollows: opening a symlink whose
+// TestSecurity_PerFileSymlinkOpenFollows: opening a symlink whose
 // target is an out-of-tree secret through the root-aware path must be refused.
-func TestSecurity_Issue5994_PerFileSymlinkOpenFollows(t *testing.T) {
+func TestSecurity_PerFileSymlinkOpenFollows(t *testing.T) {
 	base := t.TempDir()
 	outside := t.TempDir()
 
@@ -75,10 +75,10 @@ func TestSecurity_Issue5994_PerFileSymlinkOpenFollows(t *testing.T) {
 	t.Logf("refused out-of-tree symlink open as expected: %v", err)
 }
 
-// TestSecurity_Issue5994_ToctouClassifyThenSwap: classify a regular file with
+// TestSecurity_ToctouClassifyThenSwap: classify a regular file with
 // Lstat, then swap it for an out-of-tree symlink before the worker opens it.
 // The swapped target must not be hashed.
-func TestSecurity_Issue5994_ToctouClassifyThenSwap(t *testing.T) {
+func TestSecurity_ToctouClassifyThenSwap(t *testing.T) {
 	base := t.TempDir()
 	outside := t.TempDir()
 
@@ -145,7 +145,7 @@ func TestSecurity_Issue5994_ToctouClassifyThenSwap(t *testing.T) {
 	t.Logf("refused TOCTOU-swapped symlink open as expected: %v", err)
 }
 
-// TestSecurity_Issue5994_ToctouInRootSwap: classify a regular file with Lstat,
+// TestSecurity_ToctouInRootSwap: classify a regular file with Lstat,
 // then swap it for an IN-ROOT symlink (target stays inside the root) before the
 // worker opens it. os.Root.Open would FOLLOW this link because the target is
 // in-root, recording the sibling's content under the victim's relPath and
@@ -153,7 +153,7 @@ func TestSecurity_Issue5994_ToctouClassifyThenSwap(t *testing.T) {
 // anyway — the walker only ever dispatches Lstat-classified regular files, so
 // any symlink at open time is a malicious post-classification swap regardless of
 // where it points. This is the non-escaping case the prior fix missed.
-func TestSecurity_Issue5994_ToctouInRootSwap(t *testing.T) {
+func TestSecurity_ToctouInRootSwap(t *testing.T) {
 	base := t.TempDir()
 
 	// An in-root sibling whose content an attacker wants substituted under the

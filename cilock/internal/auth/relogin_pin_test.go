@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSave_ReloginKeepsTrustPin (#12614): a login builds a fresh credential
-// that knows nothing of the GHSA #5988 trust pin. Save must carry the stored
+// TestSave_ReloginKeepsTrustPin: a login builds a fresh credential
+// that knows nothing of the discovery TOFU trust pin. Save must carry the stored
 // pin forward for the same platform, in both backends, or every re-login
 // resets verify to trust-on-first-use. Logout (Delete) stays the reset.
 func TestSave_ReloginKeepsTrustPin(t *testing.T) {
@@ -51,7 +51,7 @@ func TestSave_ReloginKeepsTrustPin(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, got)
 			assert.Equal(t, "second", got.Token, "the login's new token is stored")
-			assert.Equal(t, "pinned-spki", got.TrustBundleSPKI, "re-login dropped the trust pin (#12614)")
+			assert.Equal(t, "pinned-spki", got.TrustBundleSPKI, "re-login dropped the trust pin")
 
 			removed, err := Delete(platform)
 			require.NoError(t, err)

@@ -46,8 +46,8 @@ func flipDiscoveryStub(t *testing.T, bundle *atomic.Value) *httptest.Server {
 	}))
 }
 
-// TestSecurity_Issue5988_ChangedDiscoveryBundleSilentlyAdopted is the security
-// regression for GHSA #5988: a logged-in `cilock verify` TOFU-trusts the
+// TestSecurity_ChangedDiscoveryBundleSilentlyAdopted is the security
+// regression for discovery-bundle TOFU: a logged-in `cilock verify` TOFU-trusts the
 // platform's network-served discovery trust_bundle_pem as the policy-signature
 // CA roots. Once a platform's trust anchor is known (first successful resolve),
 // a SILENTLY CHANGED bundle on a later resolve must NOT be adopted — otherwise a
@@ -59,7 +59,7 @@ func flipDiscoveryStub(t *testing.T, bundle *atomic.Value) *httptest.Server {
 // behavior: the second resolve does NOT adopt the attacker bundle (it errors
 // and/or keeps the pinned honest bundle). Before the fix this test FAILS because
 // the attacker bundle is silently adopted.
-func TestSecurity_Issue5988_ChangedDiscoveryBundleSilentlyAdopted(t *testing.T) {
+func TestSecurity_ChangedDiscoveryBundleSilentlyAdopted(t *testing.T) {
 	isolateCredentialStore(t)
 
 	var served atomic.Value
@@ -103,18 +103,18 @@ func TestSecurity_Issue5988_ChangedDiscoveryBundleSilentlyAdopted(t *testing.T) 
 	// outcomes are (a) a hard error, and/or (b) the resolved CA roots are NOT the
 	// attacker bundle. The vulnerable behavior adopts it silently with no error.
 	if string(vo2.PolicyCARootsPEM) == attackerTrustBundlePEM {
-		t.Fatalf("SECURITY: changed discovery trust bundle was silently adopted as policy CA roots (TOFU, #5988)")
+		t.Fatalf("SECURITY: changed discovery trust bundle was silently adopted as policy CA roots (TOFU)")
 	}
 	if err == nil {
-		t.Fatalf("SECURITY: a changed discovery trust bundle for a known platform must be a hard error (#5988); got nil")
+		t.Fatalf("SECURITY: a changed discovery trust bundle for a known platform must be a hard error; got nil")
 	}
 }
 
-// TestSecurity_Issue5988_ExplicitPolicyCARootsOverridesDiscovery is a regression
+// TestSecurity_ExplicitPolicyCARootsOverridesDiscovery is a regression
 // guard: an out-of-band --policy-ca-roots always wins, fully suppressing the
 // discovered bundle even on a logged-in session. This already passes; it must
 // keep passing after the TOFU-pin fix.
-func TestSecurity_Issue5988_ExplicitPolicyCARootsOverridesDiscovery(t *testing.T) {
+func TestSecurity_ExplicitPolicyCARootsOverridesDiscovery(t *testing.T) {
 	isolateCredentialStore(t)
 
 	var served atomic.Value

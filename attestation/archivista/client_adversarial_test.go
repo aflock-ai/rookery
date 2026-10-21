@@ -144,7 +144,7 @@ func TestSecurity_R3_202_DownloadNewlineInGitoid(t *testing.T) {
 // This test pins the in-bounds side of that contract: a legitimately large
 // (5MB) envelope, served under its true gitoid, is still accepted. The
 // out-of-bounds refusal is covered by
-// TestSecurity_Issue5990_DownloadRehashAndBound.
+// TestSecurity_DownloadRehashAndBound.
 //
 // FIXED (#5990): client.go Download wraps resp.Body in
 // io.LimitReader(MaxDownloadBytes+1) and rejects on overflow.

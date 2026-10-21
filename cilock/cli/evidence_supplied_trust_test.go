@@ -39,7 +39,7 @@ import (
 )
 
 // anonymousKeylessCollectionEnvelope builds the attacker-shaped keyless
-// collection envelope #5989 is about: a short-lived leaf cert carrying NO email
+// collection envelope this test is about: a short-lived leaf cert carrying NO email
 // SAN and NO Common Name (an empty Subject), but a real RFC3161 timestamp token.
 // This is the worst case for from-commit's evidence-driven derivation: the leaf
 // has no recoverable identity, so the current code wildcards every cert
@@ -99,8 +99,8 @@ func anonymousKeylessCollectionEnvelope(t *testing.T, stepName string, innerType
 	}
 }
 
-// TestSecurity_Issue5989_WildcardFunctionaryAndBundleTSAFromEvidence is the
-// security regression for #5989. An attacker lands an attestation for the target
+// TestSecurity_WildcardFunctionaryAndBundleTSAFromEvidence is the
+// security regression for evidence-supplied trust. An attacker lands an attestation for the target
 // commit (no SAN email, no CN, but a real RFC3161 timestamp) into the victim's
 // tenant Archivista. When the victim runs `cilock policy from-commit`, the
 // derivation must NOT:
@@ -113,7 +113,7 @@ func anonymousKeylessCollectionEnvelope(t *testing.T, stepName string, innerType
 // Both make the resulting policy trivially satisfiable by the attacker who
 // supplied the evidence. SECURE behavior: omit the unidentifiable functionary
 // and refuse the evidence-derived TSA anchor.
-func TestSecurity_Issue5989_WildcardFunctionaryAndBundleTSAFromEvidence(t *testing.T) {
+func TestSecurity_WildcardFunctionaryAndBundleTSAFromEvidence(t *testing.T) {
 	attackerEnv := anonymousKeylessCollectionEnvelope(t, "build",
 		[]string{"https://slsa.dev/provenance/v1"})
 
@@ -130,7 +130,7 @@ func TestSecurity_Issue5989_WildcardFunctionaryAndBundleTSAFromEvidence(t *testi
 
 	// (1) No derived functionary may be fully-wildcard. A functionary whose
 	// CN, every email, and every URI are all AllowAllConstraint ("*") trusts
-	// any identity under the evidence-supplied root — the #5989 escalation.
+	// any identity under the evidence-supplied root — the evidence-supplied trust escalation.
 	for _, step := range pol.Steps {
 		for _, fn := range step.Functionaries {
 			assert.False(t, isFullyWildcardFunctionary(fn),
@@ -146,12 +146,12 @@ func TestSecurity_Issue5989_WildcardFunctionaryAndBundleTSAFromEvidence(t *testi
 		"derived policy must not register the bundle's own TSA leaf as a trust anchor")
 }
 
-// TestSecurity_Issue5989_OneShotRefusesAutoPublishWithoutYes is the review-gate
-// half of #5989: one-shot from-commit (--product + --tag) derives functionaries
+// TestSecurity_OneShotRefusesAutoPublishWithoutYes is the review-gate
+// half of the same defect: one-shot from-commit (--product + --tag) derives functionaries
 // entirely from platform evidence with no operator key anchor, so it must NOT
 // sign+push+bind without explicit --yes confirmation. The command must error and
 // print the derived trust surface for review.
-func TestSecurity_Issue5989_OneShotRefusesAutoPublishWithoutYes(t *testing.T) {
+func TestSecurity_OneShotRefusesAutoPublishWithoutYes(t *testing.T) {
 	installFakeCommitFetcher(t, &fakeCommitFetcher{byGitoid: map[string]dsse.Envelope{
 		"g1": pubkeyCollectionEnvelope(t, "build", []string{"https://slsa.dev/provenance/v1"}),
 	}})

@@ -39,14 +39,14 @@ func resolveVerify(t *testing.T, platformURL string) (*VerifyOptions, error) {
 	return vo, vo.ResolvePlatformDefaults(cmd)
 }
 
-// TestSecurity_Issue12614_ReloginKeepsDiscoveryPin: the GHSA #5988 pin must
+// TestSecurity_ReloginKeepsDiscoveryPin: the discovery TOFU pin must
 // survive a re-login. The attacker controls what the platform host serves
 // after the operator's first verify; the operator re-logs in (daily, or every
 // ephemeral CI job). Before the fix, the login's Save replaced the whole entry,
 // dropping the pin, and the next verify silently adopted the attacker bundle.
 // The shared (platformauth) backend's carry-forward is covered in package auth,
 // which can re-arm that backend's one-shot migration.
-func TestSecurity_Issue12614_ReloginKeepsDiscoveryPin(t *testing.T) {
+func TestSecurity_ReloginKeepsDiscoveryPin(t *testing.T) {
 	isolateCredentialStore(t)
 
 	var served atomic.Value
@@ -74,9 +74,9 @@ func TestSecurity_Issue12614_ReloginKeepsDiscoveryPin(t *testing.T) {
 	served.Store(attackerTrustBundlePEM)
 	vo, err = resolveVerify(t, srv.URL)
 	if string(vo.PolicyCARootsPEM) == attackerTrustBundlePEM {
-		t.Fatal("SECURITY: re-login reset the TOFU pin; the changed bundle was silently adopted (#12614)")
+		t.Fatal("SECURITY: re-login reset the TOFU pin; the changed bundle was silently adopted")
 	}
 	if err == nil {
-		t.Fatal("SECURITY: a changed bundle after re-login must be refused (#12614); got nil")
+		t.Fatal("SECURITY: a changed bundle after re-login must be refused; got nil")
 	}
 }

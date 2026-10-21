@@ -35,7 +35,7 @@ func pemOf(certs ...*x509.Certificate) []byte {
 	return out
 }
 
-// #12613: a release build's embedded roots pin the policy signer. The attacker
+// A release build's embedded roots pin the policy signer. The attacker
 // controls what discovery serves (one first-use window, or a re-login that
 // reset the pin) and adds their own root B. B must never join the pool the
 // embedded signer identity is checked under, or B mints a leaf for the release

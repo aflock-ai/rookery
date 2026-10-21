@@ -33,13 +33,13 @@ func (a *subjOnlyAttestor) Schema() *jsonschema.Schema                { return n
 func (a *subjOnlyAttestor) Attest(*AttestationContext) error          { return nil }
 func (a *subjOnlyAttestor) Subjects() map[string]cryptoutil.DigestSet { return a.subjects }
 
-// TestSecurity_Issue5996_SubjectsResolvedTypeNamespace asserts the SECURE
+// TestSecurity_SubjectsResolvedTypeNamespace asserts the SECURE
 // behavior: Collection.Subjects() must namespace subject keys by the RESOLVED
 // (canonical) attestation type, so an attestation carrying a legacy URI and one
 // carrying the canonical URI alias to the same subject key. Keying by the raw
 // type lets the same logical subject occupy two distinct namespaces depending
 // on which URI form the producer happened to emit.
-func TestSecurity_Issue5996_SubjectsResolvedTypeNamespace(t *testing.T) {
+func TestSecurity_SubjectsResolvedTypeNamespace(t *testing.T) {
 	const legacyType = "https://witness.dev/attestations/product/v0.1"
 	const canonicalType = "https://aflock.ai/attestations/product/v0.1"
 

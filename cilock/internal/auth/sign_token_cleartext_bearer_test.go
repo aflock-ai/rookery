@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// TestSecurity_Issue5997_SignTokenRefusesCleartextBearer is the regression test
-// for GHSA / issue #5997: the https-or-loopback guard lived only in discovery,
+// TestSecurity_SignTokenRefusesCleartextBearer is the regression test
+// for a cleartext bearer token: the https-or-loopback guard lived only in discovery,
 // so the token-bearing sign-token exchange would attach a session bearer (which
 // can mint Fulcio signing tokens) and POST it over cleartext http:// to an
 // attacker-chosen host. ExchangeSignTokenResult must refuse a non-loopback
@@ -21,7 +21,7 @@ import (
 // The reserved .invalid TLD guarantees the host never resolves, so a regression
 // (no guard) is still observable: without the guard the call falls through to a
 // DNS/transport failure that does NOT mention the https/cleartext requirement.
-func TestSecurity_Issue5997_SignTokenRefusesCleartextBearer(t *testing.T) {
+func TestSecurity_SignTokenRefusesCleartextBearer(t *testing.T) {
 	const attackerURL = "http://platform.attacker.example.invalid"
 	const bearer = "session-bearer-that-must-not-leak"
 

@@ -20,7 +20,7 @@ import (
 // fallback) — NOT cilock's own credential store. Such a session has no cilock
 // store entry, so auth.SetTrustBundleSPKI cannot persist a trust-on-first-use
 // pin onto it: it is "un-pinnable". This is the exact session shape that left
-// GHSA #5988 open for jctl-login users even after the #6014 TOFU pin landed
+// the discovery-bundle TOFU defect open for jctl-login users even after the TOFU pin landed
 // (the pin write silently no-ops, so every resolve re-takes the first-use
 // branch and re-adopts whatever bundle the platform currently serves).
 func seedJctlSession(t *testing.T, platformURL string) {
@@ -46,20 +46,20 @@ func seedJctlSession(t *testing.T, platformURL string) {
 	}
 }
 
-// TestSecurity_Issue5988_JctlSessionUnpinnableFailsClosed is the core #5988
+// TestSecurity_JctlSessionUnpinnableFailsClosed is the core TOFU
 // regression for jctl-login sessions. A jctl-sourced credential carries no
 // cilock store entry, so the trust-on-first-use pin can never be persisted onto
 // it. Before this fix, that made SetTrustBundleSPKI a silent no-op: every
 // resolve saw TrustBundleSPKI=="" → first-use branch → adopted whatever bundle
 // the platform served. An attacker who swaps the served bundle on a later
-// resolve is silently trusted — the #6014 pin protected only cilock-store
+// resolve is silently trusted — the TOFU pin protected only cilock-store
 // sessions.
 //
 // SECURE contract: when the session is un-pinnable AND the operator did not
 // explicitly opt in (--trust-discovery / out-of-band --policy-ca-roots), verify
 // must REFUSE to adopt the discovery bundle (fail closed), on the FIRST resolve
 // and every later one.
-func TestSecurity_Issue5988_JctlSessionUnpinnableFailsClosed(t *testing.T) {
+func TestSecurity_JctlSessionUnpinnableFailsClosed(t *testing.T) {
 	isolateCredentialStore(t)
 
 	var served atomic.Value
@@ -91,10 +91,10 @@ func TestSecurity_Issue5988_JctlSessionUnpinnableFailsClosed(t *testing.T) {
 	}
 	err1 := vo1.ResolvePlatformDefaults(cmd1)
 	if err1 == nil {
-		t.Fatalf("SECURITY: un-pinnable (jctl) session with no opt-in must refuse silent first-use trust adoption (#5988); got nil")
+		t.Fatalf("SECURITY: un-pinnable (jctl) session with no opt-in must refuse silent first-use trust adoption; got nil")
 	}
 	if string(vo1.PolicyCARootsPEM) == honestTrustBundlePEM {
-		t.Fatalf("SECURITY: un-pinnable session adopted the discovery bundle despite refusing (#5988): %q", string(vo1.PolicyCARootsPEM))
+		t.Fatalf("SECURITY: un-pinnable session adopted the discovery bundle despite refusing: %q", string(vo1.PolicyCARootsPEM))
 	}
 
 	// The attacker now swaps the served bundle. A SECOND resolve must STILL fail
@@ -106,18 +106,18 @@ func TestSecurity_Issue5988_JctlSessionUnpinnableFailsClosed(t *testing.T) {
 	}
 	err2 := vo2.ResolvePlatformDefaults(cmd2)
 	if err2 == nil {
-		t.Fatalf("SECURITY: un-pinnable session must fail closed on every resolve, not just the first (#5988); got nil")
+		t.Fatalf("SECURITY: un-pinnable session must fail closed on every resolve, not just the first; got nil")
 	}
 	if string(vo2.PolicyCARootsPEM) == attackerTrustBundlePEM {
-		t.Fatalf("SECURITY: un-pinnable session silently adopted the ATTACKER bundle on repeat resolve (#5988)")
+		t.Fatalf("SECURITY: un-pinnable session silently adopted the ATTACKER bundle on repeat resolve")
 	}
 }
 
-// TestSecurity_Issue5988_JctlSessionExplicitTrustDiscoveryAllows proves the
+// TestSecurity_JctlSessionExplicitTrustDiscoveryAllows proves the
 // fail-closed guard honors an explicit operator opt-in: with --trust-discovery,
 // the operator has acknowledged that this un-pinnable session is trusting the
 // served bundle, so adoption is allowed (no fail-closed error).
-func TestSecurity_Issue5988_JctlSessionExplicitTrustDiscoveryAllows(t *testing.T) {
+func TestSecurity_JctlSessionExplicitTrustDiscoveryAllows(t *testing.T) {
 	isolateCredentialStore(t)
 
 	var served atomic.Value
@@ -142,12 +142,12 @@ func TestSecurity_Issue5988_JctlSessionExplicitTrustDiscoveryAllows(t *testing.T
 	}
 }
 
-// TestSecurity_Issue5988_JctlSessionExplicitPolicyCARootsAllows proves the
+// TestSecurity_JctlSessionExplicitPolicyCARootsAllows proves the
 // other explicit opt-out — out-of-band --policy-ca-roots — still suppresses
 // discovery entirely on an un-pinnable session (never reaches the gate). This
 // guards against the fail-closed guard accidentally firing when the operator
 // already supplied trust out-of-band.
-func TestSecurity_Issue5988_JctlSessionExplicitPolicyCARootsAllows(t *testing.T) {
+func TestSecurity_JctlSessionExplicitPolicyCARootsAllows(t *testing.T) {
 	isolateCredentialStore(t)
 
 	var served atomic.Value
@@ -172,12 +172,12 @@ func TestSecurity_Issue5988_JctlSessionExplicitPolicyCARootsAllows(t *testing.T)
 	}
 }
 
-// TestSecurity_Issue5988_CilockStoreSessionStillPinsNoRegression is the
-// regression guard for #6014: a pinnable cilock-store session must keep working
+// TestSecurity_CilockStoreSessionStillPinsNoRegression is the
+// regression guard for the TOFU pin: a pinnable cilock-store session must keep working
 // exactly as before — adopt + pin on first resolve, and a SECOND resolve uses
 // the persisted pin (no re-adoption decision, unchanged bundle trusted; changed
 // bundle refused). The fail-closed jctl guard must not perturb this path.
-func TestSecurity_Issue5988_CilockStoreSessionStillPinsNoRegression(t *testing.T) {
+func TestSecurity_CilockStoreSessionStillPinsNoRegression(t *testing.T) {
 	isolateCredentialStore(t)
 
 	var served atomic.Value
@@ -229,7 +229,7 @@ func TestSecurity_Issue5988_CilockStoreSessionStillPinsNoRegression(t *testing.T
 		t.Fatalf("cilock-store second resolve should keep trusting the pinned bundle, got %q", string(vo2.PolicyCARootsPEM))
 	}
 
-	// Third resolve, CHANGED bundle with no opt-in: the #6014 pin must refuse it.
+	// Third resolve, CHANGED bundle with no opt-in: the TOFU pin must refuse it.
 	served.Store(attackerTrustBundlePEM)
 	cmd3, vo3 := newVerifyCmd(t)
 	if err := cmd3.ParseFlags([]string{"--platform-url", srv.URL}); err != nil {
@@ -237,9 +237,9 @@ func TestSecurity_Issue5988_CilockStoreSessionStillPinsNoRegression(t *testing.T
 	}
 	err3 := vo3.ResolvePlatformDefaults(cmd3)
 	if err3 == nil {
-		t.Fatalf("cilock-store changed-bundle resolve must refuse (#6014 pin); got nil")
+		t.Fatalf("cilock-store changed-bundle resolve must refuse (TOFU pin); got nil")
 	}
 	if string(vo3.PolicyCARootsPEM) == attackerTrustBundlePEM {
-		t.Fatalf("cilock-store session must not adopt a changed bundle (#6014 regression)")
+		t.Fatalf("cilock-store session must not adopt a changed bundle (TOFU pin regression)")
 	}
 }
