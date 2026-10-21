@@ -124,6 +124,18 @@ func RenamedTypes() map[string]string {
 	return out
 }
 
+// UpgradedTypes returns a copy of the one-way upgrade table (canonical old
+// type -> newer type), for evaluators outside this package that keep their
+// own copy and test it against this one (judge-api/pkg/pushpolicy, the
+// Pushgate edge).
+func UpgradedTypes() map[string]string {
+	out := make(map[string]string, len(upgradedTypes))
+	for k, v := range upgradedTypes {
+		out[k] = v
+	}
+	return out
+}
+
 // ResolveLegacyType returns the canonical URI for a type: a witness.dev
 // spelling resolves to its aflock.ai type, and a renamed type to its new
 // name, each by at most one exact lookup. Any other type is returned as is.
