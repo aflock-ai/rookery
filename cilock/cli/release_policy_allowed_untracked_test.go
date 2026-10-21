@@ -9,34 +9,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// signStepMaterialsV450 are the material paths of the `sign` step that no
-// `build` artifact covers, taken from the real v4.5.0 release evidence
-// (release-fanout run 35883585020, artifact signed-binaries): the linux
-// cosign sign envelopes for cilock and jctl on amd64 and arm64 (41 distinct
-// untracked paths in all; this list keeps one of each shape). They are
-// trace-mode reads, so the paths are absolute.
-//
-// Today the sign←build chain passes only because 7 system files (libc,
-// /etc/ld.so.cache, …) are shared with build; under strict allowedUntracked
-// (#9815, enforced by cilock and Judge) the rest would reject it.
-var signStepMaterialsV450 = []string{
+// signStepUntrackedMaterials are the sign step materials no build artifact
+// covers since the sign job walks its isolated workingdir (--capture-mode
+// walk): the unsigned binary under its workingdir-relative name, beside the
+// --attestor-material-bind entry at the build path (verified against the
+// v4.6.2 darwin-arm64 evidence, docs/design/planned/release-sign-step-verify.md).
+var signStepUntrackedMaterials = []string{"cilock", "cilock.exe", "jctl"}
+
+// signStepTraceMaterialsV450 are trace-mode reads from the real v4.5.0 linux
+// cosign sign runs (release-fanout run 35883585020). Walk capture no longer
+// records them, so the policy must not admit them either.
+var signStepTraceMaterialsV450 = []string{
 	"/etc/ssl/certs/.ca-certificates.crt.sha256",
 	"/etc/ssl/certs/ca-certificates.crt",
 	"/root/.local/bin/cosign",
-	"/root/.sigstore/root/tuf-repo-cdn.sigstore.dev.json",
 	"/root/.sigstore/root/tuf-repo-cdn.sigstore.dev/root.json",
-	"/root/.sigstore/root/tuf-repo-cdn.sigstore.dev/snapshot.json",
-	"/root/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets.json",
-	"/root/.sigstore/root/tuf-repo-cdn.sigstore.dev/timestamp.json",
-	"/root/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/signing_config.v0.2.json",
-	"/root/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json",
-	"/root/.sigstore/root/tuf-repo-cdn.sigstore.dev/tuf_tmp1109724269",
 	"/root/.sigstore/root/tuf-repo-cdn.sigstore.dev/tuf_tmp942808392",
-	"/usr/lib/libacl.so.1.2.2400",
-	"/usr/lib/libattr.so.1.1.2600",
 	"/usr/lib/libcrypto.so.3",
-	"/usr/lib/libgcc_s.so.1",
-	"/usr/lib/libselinux.so.1",
 }
 
 // TestSignedBinaryPolicyPassesStrictAllowedUntracked keeps the shipped (if
@@ -57,10 +46,15 @@ func TestSignedBinaryPolicyPassesStrictAllowedUntracked(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, []string{"build"}, sign.ArtifactsFrom)
 
-	for _, m := range signStepMaterialsV450 {
+	for _, m := range signStepUntrackedMaterials {
 		ok, err := sign.AllowsUntracked(m)
 		require.NoError(t, err)
-		require.True(t, ok, "observed v4.5.0 sign material %q must be allow-listed", m)
+		require.True(t, ok, "walked sign material %q must be allow-listed", m)
+	}
+	for _, m := range signStepTraceMaterialsV450 {
+		ok, err := sign.AllowsUntracked(m)
+		require.NoError(t, err)
+		require.False(t, ok, "trace-mode material %q is no longer a sign material and must not be allow-listed", m)
 	}
 
 	// Everything the chain exists to pin, or that an attacker would inject,
@@ -69,6 +63,8 @@ func TestSignedBinaryPolicyPassesStrictAllowedUntracked(t *testing.T) {
 		"/tmp/build/cilock",
 		"/tmp/tmp.mnlZiVSOQT/cilock",
 		"/tmp/tmp.mnlZiVSOQT/cilock.exe",
+		"sub/cilock",
+		"cilock2",
 		"/tmp/injected.sh",
 		"/root/.local/bin/evil",
 		"/usr/lib/x86_64-linux-gnu/evil.so",
