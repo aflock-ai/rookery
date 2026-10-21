@@ -19,6 +19,7 @@ package nodeevidence
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -175,7 +176,7 @@ func TestReadSignLine(t *testing.T) {
 	}
 	var req SignRequest
 	err := ReadSignLine(strings.NewReader(`{"type":"sign.info","x":"`+strings.Repeat("a", lineCap)+`"}`+"\n"), lineCap, &req)
-	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+	if !errors.Is(err, ErrSignLineTooLong) {
 		t.Errorf("an oversize line with an unknown member was decoded (%v); the cap must refuse it first", err)
 	}
 }

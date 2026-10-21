@@ -172,13 +172,17 @@ func SignResultLineCap(maxStatementBytes int) int {
 	return b64Len(envelope) + signLineSlack
 }
 
+// ErrSignLineTooLong is ReadSignLine refusing a line over its cap, the one
+// failure a signer answers as oversize rather than malformed.
+var ErrSignLineTooLong = errors.New("sign message is too long")
+
 // ReadSignLine decodes exactly one line of at most maxLine bytes into msg.
 // A longer line is refused before any byte of it is decoded; a key named
 // twice in one object, unknown members and trailing data are refused after.
 func ReadSignLine(r io.Reader, maxLine int, msg any) error {
 	raw, err := bufio.NewReader(io.LimitReader(r, int64(maxLine)+1)).ReadBytes('\n')
 	if len(raw) > maxLine {
-		return fmt.Errorf("sign message exceeds %d bytes", maxLine)
+		return fmt.Errorf("%w: over %d bytes", ErrSignLineTooLong, maxLine)
 	}
 	if err != nil {
 		return fmt.Errorf("sign message: want one line: %w", err)
