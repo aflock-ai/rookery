@@ -46,11 +46,13 @@ func (a *Attestor) processGitleaksFindings(
 			continue
 		}
 
-		// Deduplicate findings across scan layers using a composite key
+		// Deduplicate findings across scan layers using a composite key. The key
+		// holds the plaintext secret, so it stays in memory and is never logged:
+		// CI logs are kept and read widely (#14387).
 		if processedInThisScan != nil {
 			findingKey := fmt.Sprintf("%s:%s", filePath, gf.Secret)
 			if _, exists := processedInThisScan[findingKey]; exists {
-				log.Debugf("(attestation/secretscan) skipping duplicate finding: %s", findingKey)
+				log.Debugf("(attestation/secretscan) skipping duplicate %s finding in %s", gf.RuleID, filePath)
 				continue
 			}
 			processedInThisScan[findingKey] = struct{}{}
