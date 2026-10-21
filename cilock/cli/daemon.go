@@ -71,6 +71,19 @@ func daemonRenderCmd() *cobra.Command {
 	return cmd
 }
 
+// daemonListenerState is the daemon-listener check. Answered by cilockd as a
+// tool call, the daemon is the listener that took the call, so it says so
+// without a dial: a dial would come from the daemon's own uid, which the
+// daemon closes at accept, and report not-listening while it answers
+// (cilock-d-ux.md F15). Anywhere else it probes the port.
+func daemonListenerState(cmd *cobra.Command) cilockd.ListenerState {
+	if _, ok := daemonCaller(cmd); ok {
+		return cilockd.ListenerState{Status: doctorPass, State: "listening", URL: "http://" + cilockd.ListenAddr,
+			Detail: "answered by cilockd itself"}
+	}
+	return cilockd.ProbeListener(cmd.Context(), cilockd.ListenAddr)
+}
+
 func daemonStatusCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
@@ -78,7 +91,7 @@ func daemonStatusCmd() *cobra.Command {
 		Short: "Report whether cilockd answers on its loopback listener",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			st := cilockd.ProbeListener(cmd.Context(), cilockd.ListenAddr)
+			st := daemonListenerState(cmd)
 			check := DoctorCheck{Name: "daemon-listener", Status: st.Status, Detail: st.URL + ": " + st.State}
 			if st.Detail != "" {
 				check.Detail += " (" + st.Detail + ")"
