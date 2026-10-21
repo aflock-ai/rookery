@@ -702,6 +702,7 @@ Exit-code policy (finding #221):
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			warnCilockFlagsAfterDash(cmd, args)
 			// Compiled representation errors must refuse before identity resolution
 			// can contact any platform or execute the wrapped command.
 			if _, _, err := config.EvidenceDefaults(); err != nil {

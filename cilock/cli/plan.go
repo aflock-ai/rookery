@@ -96,6 +96,7 @@ maps them to the format attestors that capture their evidence.`,
 		SilenceErrors:     true,
 		Args:              cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			warnCilockFlagsAfterDash(cmd, args)
 			cwd, err := os.Getwd()
 			if err != nil {
 				return fmt.Errorf("get cwd: %w", err)
