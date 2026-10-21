@@ -26,7 +26,7 @@ import (
 
 // Pinned like goldenTemplateSHA256: editing a profile-v2 unit is a red test.
 const (
-	goldenAgentV2SHA256 = "5ffb05a80f4ddeb7a9eadd1ee9e39d496d72fee1980e48ef177269d9b15e5811"
+	goldenAgentV2SHA256 = "9c57eb9f771d3003a31031377d8183247278c28283f31feb58cbe9419e7f004e"
 	goldenSocketSHA256  = "0c1b6c9c9f2db21ea03e7f97a6c03ba1a4b3aedd52bd8f6aa40a9fb2ef7a1085"
 	goldenServiceSHA256 = "bd505abf57eaa3630b943e04b5bc5bf74585735f381b8de13ff3d17e828b3345"
 )

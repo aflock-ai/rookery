@@ -70,6 +70,7 @@ Description=cilock sandboxed agent session %i
 Type=exec
 User=cilock-noagent
 ExecStart=/usr/libexec/cilock-node/cilock node shim --instance %i
+Environment=CILOCK_EXPERIMENTAL_NODE=1
 Restart=no
 KillMode=control-group
 TimeoutStopSec=10s
@@ -113,7 +114,7 @@ InaccessiblePaths=-/var/lib/cilock-node -/etc/cilock-node
 // A literal, not computed from Template, so editing the template cannot
 // publish itself: TestTemplateDigestIsPinnedAndPublished goes red first.
 var publishedTemplates = map[string]string{
-	"7213e5eeb1b3c984cc9737c98d8deacb9da4acc9b753a9d71c4b8e3c889ead3c": "cilock-agent@.service v1",
+	"95c2dc9f2e4917457982666ea6a0ea7813278a4fa451cf4e6b83488e6f476c22": "cilock-agent@.service v1, rev 2 (CILOCK_EXPERIMENTAL_NODE)",
 }
 
 // PublishedTemplates is the compiled set, sorted, for a verifier's policy.

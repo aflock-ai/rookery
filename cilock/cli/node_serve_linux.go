@@ -1,0 +1,91 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build linux
+
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeserve"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeshim"
+	"github.com/spf13/cobra"
+)
+
+// nodeServeCmd is a thin entry over package nodeserve, which holds the node
+// role so other hosts (the cilockd node role) can run it too
+// (alps2-node-signer.md C6c-3a). Receipts are signed by the enrolled TPM node
+// key, timestamped by the platform TSA and uploaded to the registration's
+// tenant. No agent principal is wired yet, so every launch is refused at its
+// receipt until a tier-B principal is enrolled (S4d).
+func nodeServeCmd() *cobra.Command {
+	var device, stateDir, platformURL, socket string
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "EXPERIMENTAL: serve agent launches on the node socket",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			st, err := nodeserve.Preflight(platformURL, stateDir)
+			if err != nil {
+				return err
+			}
+			srv, closeAll, err := nodeserve.Build(device, platformURL, st)
+			if err != nil {
+				return err
+			}
+			defer closeAll()
+			ln, err := nodeserve.Listen(socket)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = os.Remove(socket) }()
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "cilock node serve: listening on %s for tenant %s\n", socket, st.TenantID)
+			if err := srv.Serve(cmd.Context(), ln); err != nil && !errors.Is(err, context.Canceled) {
+				return err
+			}
+			return nil
+		},
+	}
+	nodeFlags(cmd, &device, &stateDir)
+	cmd.Flags().StringVar(&platformURL, "platform-url", "", "https URL of the platform the node registered with (required)")
+	cmd.Flags().StringVar(&socket, "socket", nodeevidence.NodeSocketPath, "launch socket path")
+	return cmd
+}
+
+// nodeShimCmd is the unit's ExecStart: it measures the agent, handshakes
+// with the node on ctl.sock and execs the agent only on go.
+func nodeShimCmd() *cobra.Command {
+	var instance string
+	cmd := &cobra.Command{
+		Use:    "shim",
+		Short:  "EXPERIMENTAL: the cilock-agent@.service entry point (not for direct use)",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			s, err := nodeshim.New(instance)
+			if err != nil {
+				return err
+			}
+			return s.Run()
+		},
+	}
+	cmd.Flags().StringVar(&instance, "instance", "", "the agent user (%i of cilock-agent@.service)")
+	_ = cmd.MarkFlagRequired("instance")
+	return cmd
+}

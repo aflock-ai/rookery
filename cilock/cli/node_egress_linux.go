@@ -30,6 +30,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeegress"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeserve"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 	"github.com/spf13/cobra"
 )
@@ -91,17 +92,13 @@ func runEgressProxy(ctx context.Context, instance string) error {
 		return err
 	}
 	ctlPath := nodeegress.CtlSocketPath(instance)
-	_ = os.Remove(ctlPath) // RuntimeDirectory= is fresh per start; a stale socket here is never ours to keep
-	ctlLn, err := net.Listen("unix", ctlPath)
+	// 0660: the node reaches it through the cilock-egress group; SO_PEERCRED
+	// still decides who is answered. Bound narrowed, never chmod'ed after.
+	ctlLn, err := nodeserve.ListenUnixAt(ctlPath, 0o660)
 	if err != nil {
 		return err
 	}
-	// 0660: the node reaches it through the cilock-egress group; SO_PEERCRED
-	// still decides who is answered.
-	if err := os.Chmod(ctlPath, 0o660); err != nil { // #nosec G302 -- group access is the design, the peer uid is checked
-		_ = ctlLn.Close()
-		return err
-	}
+	defer func() { _ = os.Remove(ctlPath) }()
 	ctl := &nodeegress.Ctl{Proxy: p, NodeUID: nodeUID, PeerUID: nodeegress.PeerUID, Status: nodeegress.Status{
 		PID: os.Getpid(), UID: os.Getuid(), ExeSHA256: exe, AllowlistSHA256: nodeevidence.AllowlistSHA256(allow), ListenerInode: inode}}
 	return nodeegress.Run(ctx, p, ln, ctl, ctlLn)

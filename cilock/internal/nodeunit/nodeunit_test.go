@@ -29,7 +29,7 @@ import (
 // The template digest is pinned. Editing Template without updating this
 // constant and the published set is a red test, on purpose: a verifier
 // credits only published digests, so a template change is a publication.
-const goldenTemplateSHA256 = "7213e5eeb1b3c984cc9737c98d8deacb9da4acc9b753a9d71c4b8e3c889ead3c"
+const goldenTemplateSHA256 = "95c2dc9f2e4917457982666ea6a0ea7813278a4fa451cf4e6b83488e6f476c22"
 
 func TestTemplateDigestIsPinnedAndPublished(t *testing.T) {
 	require.Equal(t, goldenTemplateSHA256, TemplateSHA256())
@@ -51,6 +51,7 @@ func TestTemplateCarriesTheSandbox(t *testing.T) {
 	}
 	for k, want := range map[string]string{
 		"User":                  NoAgentUser,
+		"Environment":           "CILOCK_EXPERIMENTAL_NODE=1",
 		"NoNewPrivileges":       "yes",
 		"CapabilityBoundingSet": "",
 		"AmbientCapabilities":   "",
@@ -152,7 +153,7 @@ func TestNewProfileGolden(t *testing.T) {
 	again, err := nodeevidence.BoundaryDigest(p)
 	require.NoError(t, err)
 	require.Equal(t, again, p.BoundarySHA256)
-	require.Equal(t, "a652e3eb924b49f9a6ecb7bde8f89e17694da0956099d1a82b15a525118a80d9", p.BoundarySHA256)
+	require.Equal(t, "c88a1994fd59b8eb98195973a3f2cbe9d1b2b2eae30424355e6fee9869254142", p.BoundarySHA256)
 }
 
 // The digest moves when the user, any byte of any file, a path, or the order
