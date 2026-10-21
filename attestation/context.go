@@ -305,10 +305,10 @@ type Product struct {
 
 // NewContext creates a new AttestationContext.
 func NewContext(stepName string, attestors []Attestor, opts ...AttestationContextOption) (*AttestationContext, error) {
-	wd, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
+	// A caller that names the working directory does not need the process
+	// one. js/wasm outside node has none (getwd: not implemented), and the
+	// offline verifier in a Worker passes WithWorkingDir for that reason.
+	wd, wdErr := os.Getwd()
 
 	ctx := &AttestationContext{
 		ctx:        context.Background(),
@@ -322,6 +322,9 @@ func NewContext(stepName string, attestors []Attestor, opts ...AttestationContex
 
 	for _, opt := range opts {
 		opt(ctx)
+	}
+	if wdErr != nil && ctx.workingDir == "" {
+		return nil, wdErr
 	}
 
 	return ctx, nil
