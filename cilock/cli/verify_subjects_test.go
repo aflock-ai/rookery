@@ -35,10 +35,10 @@ import (
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/policy"
+	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/policyverify"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (

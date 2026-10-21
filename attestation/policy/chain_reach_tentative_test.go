@@ -21,10 +21,10 @@ import (
 	"testing"
 	"time"
 
+	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // The Adobe v4 shape (F34): the push step's Rego reads the build step's signed

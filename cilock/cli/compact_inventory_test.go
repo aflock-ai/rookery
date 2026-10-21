@@ -29,12 +29,12 @@ import (
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/policy"
+	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 	"github.com/aflock-ai/rookery/attestation/slsa"
 	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/aflock-ai/rookery/attestation/workflow"
 	inclusionproof "github.com/aflock-ai/rookery/plugins/attestors/inclusion-proof"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const compactInventoryType = "https://aflock.ai/attestations/file-inventory/v0.1"

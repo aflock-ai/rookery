@@ -32,11 +32,11 @@ import (
 	"strings"
 	"time"
 
+	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 	"github.com/digitorus/pkcs7"
 	"github.com/gobwas/glob"
 	"github.com/sigstore/fulcio/pkg/certificate"
 	"github.com/spf13/cobra"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"

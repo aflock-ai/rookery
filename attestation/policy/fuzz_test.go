@@ -10,9 +10,9 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 	"github.com/gobwas/glob"
 	"github.com/invopop/jsonschema"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // fuzzAttestor implements attestation.Attestor with exported fields so

@@ -23,9 +23,9 @@ import (
 	"testing"
 	"time"
 
+	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // The policy predicate types, spelled literally so a test cannot pass by

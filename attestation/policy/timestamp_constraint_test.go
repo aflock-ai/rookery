@@ -26,10 +26,10 @@ import (
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/intoto"
+	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func mt(t time.Time) *metav1.Time { m := metav1.NewTime(t); return &m }

@@ -39,7 +39,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/signer/kms"
 	"github.com/aflock-ai/rookery/attestation/source"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 )
 
 const PolicyPredicate = "https://aflock.ai/policy/v0.1"

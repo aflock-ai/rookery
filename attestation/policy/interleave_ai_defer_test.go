@@ -24,10 +24,10 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // countingAIServer is a fake AI policy server that counts evaluation

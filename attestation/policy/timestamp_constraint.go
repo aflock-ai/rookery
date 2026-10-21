@@ -18,7 +18,7 @@ import (
 	"fmt"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 )
 
 // maxClockSkew is the tolerance applied when judging whether a verified TSA
