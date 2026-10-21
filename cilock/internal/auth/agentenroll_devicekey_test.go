@@ -165,13 +165,18 @@ func TestDeviceEnrollRefusesACustodyOutsideTheEnum(t *testing.T) {
 
 // The bearer exchange never runs for a device-bound principal: it has no
 // refresh credential to present, and an empty bearer is not a credential.
-func TestBearerExchangeRefusesADeviceBoundPrincipalWithoutARoundTrip(t *testing.T) {
+// Without a device key to sign with, it refuses before any round trip.
+func TestDeviceBoundExchangeWithoutAKeyRefusesWithoutARoundTrip(t *testing.T) {
 	isolateConfig(t)
+	prev := AgentDeviceKeyOpener
+	AgentDeviceKeyOpener = nil
+	t.Cleanup(func() { AgentDeviceKeyOpener = prev })
 	_, err := ExchangeAgentCredential("https://platform.example", AgentCredential{
 		PlatformURL: "https://platform.example", TenantID: devTestTenant, AgentID: "a",
 		CredentialKind: CredentialKindDeviceKey, DeviceKeyThumbprint: "t",
 	})
-	require.ErrorIs(t, err, ErrDeviceBoundNeedsNonceExchange)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), ErrNoAgentDeviceKey.Error())
 	assert.False(t, IsAgentCredentialRejected(err), "not a platform refusal: the entry is kept")
 }
 
