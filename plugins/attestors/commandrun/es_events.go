@@ -70,7 +70,14 @@ type esFile struct {
 
 // esStat is the part of the vnode's struct stat this backend reads.
 type esStat struct {
+	Dev  int64  `json:"st_dev"`
+	Ino  uint64 `json:"st_ino"`
 	Mode uint32 `json:"st_mode"`
+	Size int64  `json:"st_size"`
+	// CTime is st_ctimespec as eslogger prints it (RFC 3339, nanoseconds).
+	// Any write, truncate or metadata change moves it, so with Size it shows
+	// whether bytes hashed later are the bytes the event saw.
+	CTime string `json:"st_ctimespec"`
 }
 
 const (
