@@ -151,6 +151,12 @@ replace github.com/zricethezav/gitleaks/v8 => ../security-patches/gitleaks-slim
 
 replace github.com/wk8/go-ordered-map/v2 => ../security-patches/wk8-orderedmap/v2
 
+// sigstore-go v1.3.0 with its Rekor v1 entry parsing ported off rekor's
+// Swagger models: 27 fewer modules in a -tags sigstore_verify build, same
+// verification. Pinned by UPSTREAM.json and slim_pin_test.go; see
+// security-patches/sigstore-go-slim/README.md.
+replace github.com/sigstore/sigstore-go => ../security-patches/sigstore-go-slim
+
 require (
 	github.com/aflock-ai/rookery/attestation v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/platformauth v0.0.0-00010101000000-000000000000
@@ -247,7 +253,6 @@ require (
 	github.com/go-openapi/jsonreference v1.0.0 // indirect
 	github.com/go-openapi/loads v0.25.0 // indirect
 	github.com/go-openapi/runtime v0.33.0 // indirect
-	github.com/go-openapi/runtime/server-middleware v0.30.0 // indirect
 	github.com/go-openapi/spec v0.22.9 // indirect
 	github.com/go-openapi/strfmt v0.27.0 // indirect
 	github.com/go-openapi/swag v0.26.1 // indirect

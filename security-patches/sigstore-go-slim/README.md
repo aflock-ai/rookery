@@ -1,0 +1,77 @@
+# Vendored fork: github.com/sigstore/sigstore-go (slim)
+
+TestifySec-maintained fork of upstream sigstore-go **v1.3.0**, linked by cilock
+through a `replace` in `cilock/go.mod`, which `go.work` builds honour too. Like
+every security-patches fork it is not a `go.work` member, so the rookery lint
+does not hold upstream's code to our rules, and `vet-sigstore-go-slim` vets it
+in module mode. Only cilock's
+`-tags sigstore_verify` build (`cilock verify-bundle`) links sigstore-go.
+
+## Why it exists
+
+Upstream `pkg/tlog/entry.go` parses Rekor v1 log entries with rekor's generated
+Swagger models (`rekor/pkg/generated/models`, `pkg/types/*`, `pkg/verify`).
+Those packages link the go-openapi stack (23 modules) plus `oklog/ulid`,
+`go-viper/mapstructure`, `in-toto-golang` and `go-pathspec`. A verifier calls
+none of that code beyond a few hundred lines of parsing and validation.
+
+Measured on linux/amd64, `-trimpath -ldflags "-s -w"`, cilock with
+`-tags sigstore_verify`: 225 -> 198 modules, -2,228,480 bytes. Module depth
+(longest import chain in module hops) 11 -> 10.
+
+Nothing is dropped: Rekor v1 and v2, SET, inclusion proof and checkpoint,
+SCT, TSA and the TUF trusted-root fetch behave as upstream.
+
+## What changed
+
+- `pkg/tlog/rekorv1.go` (new): a port of exactly the rekor v1.5.3 behaviour
+  sigstore-go reaches. That is `UnmarshalProposedEntry` (first JSON value, numbers
+  kept), the kind and semver dispatch for the three types upstream registers
+  (hashedrekord 0.0.1, dsse 0.0.1, intoto 0.0.2), each type's hand-written
+  `DecodeEntry`, the generated `Validate` rules, each type's cross-validation
+  (hashedrekord signature check, dsse and intoto envelope verification), and
+  `verify.VerifyInclusion` plus `VerifyCheckpointSignature`. The crypto is not
+  reimplemented: `rekor/pkg/pki/x509` and `rekor/pkg/util` are called
+  unchanged, and neither links go-openapi.
+- `pkg/tlog/entry.go`: points at `rekorv1.go`. The deprecated `NewEntry` takes
+  a local `RekorV1InclusionProof` instead of `*models.InclusionProof`.
+- `pkg/testing/ca/ca.go`: registers the three rekor entry types itself (tlog's
+  imports used to do it) and converts its inclusion proof for `NewEntry`.
+- Packages cilock does not use are not vendored: `pkg/sign`, `examples`,
+  `test/`, `cmd/`. Upstream's own tests are not vendored either.
+
+Error messages differ from upstream. Accept and reject decisions do not.
+
+## How it is held to upstream
+
+- Every vendored file other than the ones listed under "What changed" is
+  upstream's byte for byte: `UPSTREAM.json` records each one's sha256 and
+  `upstream_pin_test.go` (`TestVendoredFilesAreUpstream`) fails on any edit,
+  addition or removal. Review only the fork-owned files.
+- `pkg/tlog/internal/upstream/entry.go` is upstream's `pkg/tlog/entry.go`
+  byte for byte (package clause aside). `upstream_pin_test.go` checks its
+  sha256 against `UPSTREAM.json`.
+- `pkg/tlog/parity_test.go` runs upstream and fork side by side and compares
+  every observable of a parsed entry (parse, `ValidateEntry`, `Signature`,
+  `PublicKey`, both digest getters, panics) and of `VerifyInclusion`. The
+  inputs are real public-good bundles, a virtual Sigstore, freshly signed bodies
+  for every digest length and envelope path, and tens of thousands of
+  structured mutations of all of them. `FuzzParityBody` extends this
+  (`go test -fuzz FuzzParityBody ./pkg/tlog`).
+- `cilock/internal/sigstorebundle/slim_pin_test.go` fails when cilock's
+  `go.mod` selects a sigstore-go or rekor version other than the one
+  `UPSTREAM.json` names.
+
+## Bumping sigstore-go or rekor
+
+1. Re-copy the vendored packages from the new upstream and re-apply the
+   changes above. Re-read rekor's per-type `DecodeEntry` and `Unmarshal`; the
+   1.5.x hand-written decoders replaced a generic mapstructure path.
+2. Replace `pkg/tlog/internal/upstream/entry.go` with the new upstream file
+   and update `UPSTREAM.json` (versions and sha256).
+3. Run the parity tests and the fuzz target until both are clean.
+
+The best end state is upstream: the same port, offered to sigstore-go, would
+retire this fork.
+
+License: Apache-2.0 (see LICENSE), as upstream.
