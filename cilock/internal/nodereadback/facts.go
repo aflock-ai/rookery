@@ -15,6 +15,7 @@
 package nodereadback
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -50,7 +51,8 @@ type Denied struct {
 type DeniedPath struct{ Path, Kind string }
 
 // Files is one snapshot of the agent's /proc entries and the host's
-// /proc/1/mountinfo, each with its read error. DeniedReal is each
+// /proc/1/mountinfo, each with its read error, and the network namespace
+// identities of the agent and of PID 1 (NetDevIno, HostNetDevIno). DeniedReal is each
 // RequiredDeniedPaths entry resolved on the host between two reads of the
 // host table that agree; when they do not, or a path cannot be resolved,
 // HostMountinfoErr says so and the host view is unavailable.
@@ -60,7 +62,14 @@ type Files struct {
 	MountinfoErr, NetDevErr           error
 	HostMountinfo                     []byte
 	HostMountinfoErr                  error
-	DeniedReal                        []nodeevidence.DeniedReal
+	// NetDevIno is the inode of the agent's net/dev, fstat'ed on the
+	// descriptor its bytes were read from, and HostNetDevIno that of
+	// /proc/1/net/dev. procfs gives each network namespace its own net/
+	// entries, so the two are equal exactly when the namespaces are (measured,
+	// alps2-linux-v5.md G-4). 0 means unknown.
+	NetDevIno, HostNetDevIno uint64
+	HostNetDevErr            error
+	DeniedReal               []nodeevidence.DeniedReal
 }
 
 // Expect is what the launch says must hold.
@@ -90,8 +99,15 @@ func Readback(f Files, want Expect) ([]Fact, []Denied) {
 	for _, c := range []string{"CapBnd", "CapEff", "CapAmb", "CapPrm", "CapInh"} {
 		statusFact("cap_"+strings.ToLower(c[3:]), strconv.FormatUint(st.Caps[c], 16), st.Caps[c] == 0)
 	}
+	// B5 compares uid to agent.uid as one number, so the value is that number
+	// when real, effective, saved and filesystem uid all equal it, and all
+	// four otherwise (failed, so B5 refuses it either way).
 	uidOK := st.UID == [4]uint64{want.UID, want.UID, want.UID, want.UID}
-	statusFact("uid", fmt.Sprint(st.UID[0], st.UID[1], st.UID[2], st.UID[3]), uidOK)
+	uid := fmt.Sprint(st.UID[0], st.UID[1], st.UID[2], st.UID[3])
+	if uidOK {
+		uid = strconv.FormatUint(want.UID, 10)
+	}
+	statusFact("uid", uid, uidOK)
 	seccomp := judged("seccomp", strconv.FormatUint(st.Seccomp, 10), st.Seccomp == 2, err, f.StatusErr, srcStatus)
 	if seccomp.Status == Observed {
 		seccomp.Status = Configured // mode 2, a filter; its content is not credited
@@ -101,15 +117,34 @@ func Readback(f Files, want Expect) ([]Fact, []Denied) {
 	cg, cgErr := parsed(f.CgroupErr, f.Cgroup, ParseCgroup)
 	facts = append(facts, judged("cgroup", cg, cg == want.ControlGroup, cgErr, f.CgroupErr, srcCgroup))
 
-	ifaces, netErr := parsed(f.NetDevErr, f.NetDev, ParseNetDev)
-	onlyLo := len(ifaces) == 1 && ifaces[0] == "lo"
-	facts = append(facts, judged("net_interfaces", strings.Join(ifaces, ","), onlyLo, netErr, f.NetDevErr, srcNetDev))
+	facts = append(facts, netnsDistinct(f))
 
 	denied := make([]Denied, 0, len(want.Denied))
 	for _, d := range want.Denied {
 		denied = append(denied, Denied{Path: d.Path, Kind: d.Kind, Status: Unavailable, Source: srcMountinfo})
 	}
 	return facts, denied
+}
+
+// netnsDistinct is B5's netns_distinct. An unprivileged node cannot read
+// /proc/<pid>/ns/net (EACCES without CAP_SYS_PTRACE), but it can fstat
+// net/dev, whose inode is per network namespace: the identity is compared,
+// not interface lists sampled at two moments, so no interface created or
+// removed between the reads can make one namespace look like two. The agent
+// must also see only lo. An identity that could not be read is unavailable,
+// never observed.
+func netnsDistinct(f Files) Fact {
+	agent, err := parsed(f.NetDevErr, f.NetDev, ParseNetDev)
+	readErr := f.NetDevErr
+	if readErr == nil {
+		readErr = f.HostNetDevErr
+	}
+	if readErr == nil && (f.NetDevIno == 0 || f.HostNetDevIno == 0) {
+		readErr = errors.New("network namespace identity not read")
+	}
+	onlyLo := len(agent) == 1 && agent[0] == "lo"
+	distinct := onlyLo && f.NetDevIno != f.HostNetDevIno
+	return judged(nodeevidence.FactNetnsDistinct, strconv.FormatBool(distinct), distinct, err, readErr, srcNetDev)
 }
 
 // parsed runs parse only when the read succeeded, and reports either error.

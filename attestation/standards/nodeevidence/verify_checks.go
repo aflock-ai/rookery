@@ -219,8 +219,7 @@ func checkProfile(f *failures, pr Profile, p Policy) {
 	}
 }
 
-// B5: each required fact observed exactly once with its value, none failed.
-func checkReadback(f *failures, lb LaunchBoundary) {
+func checkReadbackFacts(f *failures, lb LaunchBoundary) {
 	required := []string{FactNoNewPrivs, FactCapBnd, FactCapEff, FactCapAmb, FactUID, FactNetnsDistinct}
 	want := map[string]func(string) bool{
 		FactNoNewPrivs:    func(v string) bool { return v == "1" },
@@ -249,6 +248,21 @@ func checkReadback(f *failures, lb LaunchBoundary) {
 			f.add(CheckReadback, "read-back %s appears %d times, want exactly once", name, seen[name])
 		}
 	}
+}
+
+// ReadbackFactFailures is B5's read-back half, without the masked-path half
+// (M7, which needs a host resolution): a receipt producer tests its
+// read-back against the verifier, not against its own idea of it.
+func ReadbackFactFailures(lb LaunchBoundary) []Failure {
+	var f failures
+	checkReadbackFacts(&f, lb)
+	return f
+}
+
+// B5: each required fact observed exactly once with its value, none failed,
+// then every required denied path masked.
+func checkReadback(f *failures, lb LaunchBoundary) {
+	checkReadbackFacts(f, lb)
 	checkMasked(f, lb)
 	if lb.Egress.Mode != "none" {
 		f.add(CheckReadback, "egress mode %q, want none (profile v1)", lb.Egress.Mode)

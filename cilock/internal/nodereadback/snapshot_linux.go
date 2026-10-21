@@ -51,8 +51,9 @@ func Snapshot(pid int) (Files, error) {
 	f.Status, f.StatusErr = readAt(dir, "status")
 	f.Cgroup, f.CgroupErr = readAt(dir, "cgroup")
 	f.Mountinfo, f.MountinfoErr = readAt(dir, "mountinfo")
-	f.NetDev, f.NetDevErr = readAt(dir, "net/dev")
+	f.NetDev, f.NetDevIno, f.NetDevErr = readAtIno(dir, "net/dev")
 	f.HostMountinfo, f.DeniedReal, f.HostMountinfoErr = hostView(readProc, nodeevidence.RequiredDeniedPaths)
+	_, f.HostNetDevIno, f.HostNetDevErr = readAtIno(unix.AT_FDCWD, "/proc/1/net/dev")
 	return f, nil
 }
 
@@ -193,18 +194,29 @@ func fdName(fd int) (string, error) {
 // readAt reads one file whole, refusing one larger than maxProcFile rather
 // than parsing a truncated copy.
 func readAt(dir int, name string) ([]byte, error) {
+	b, _, err := readAtIno(dir, name)
+	return b, err
+}
+
+// readAtIno is readAt plus the inode of the descriptor the bytes came from,
+// so an identity and the content it vouches for come from one open.
+func readAtIno(dir int, name string) ([]byte, uint64, error) {
 	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", name, err)
+		return nil, 0, fmt.Errorf("reading %s: %w", name, err)
 	}
 	file := os.NewFile(uintptr(fd), name) // #nosec G115 -- an fd fits a uintptr
 	defer func() { _ = file.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, 0, fmt.Errorf("reading %s: %w", name, err)
+	}
 	b, err := io.ReadAll(io.LimitReader(file, maxProcFile+1))
 	if err == nil && len(b) > maxProcFile {
 		err = fmt.Errorf("%s exceeds %d bytes", name, maxProcFile)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", name, err)
+		return nil, 0, fmt.Errorf("reading %s: %w", name, err)
 	}
-	return b, nil
+	return b, st.Ino, nil
 }

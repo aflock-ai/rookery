@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,6 +39,9 @@ func boxFiles(t *testing.T) Files {
 		Status: fixture(t, "agent.status"), Cgroup: fixture(t, "agent.cgroup"),
 		Mountinfo: fixture(t, "agent.mountinfo"), NetDev: fixture(t, "agent.netdev"),
 		HostMountinfo: fixture(t, "host.mountinfo"),
+		// The inodes measured on mint-x86-2: a PrivateNetwork unit's net/dev
+		// and PID 1's.
+		NetDevIno: 4026534422, HostNetDevIno: 4026532012,
 	}
 }
 
@@ -60,8 +64,8 @@ func TestReadbackOfTheBoxCaptureIsObservedAndDeniedIsNeverJudged(t *testing.T) {
 	require.Equal(t, []Fact{
 		o("no_new_privs", "1", srcStatus), o("cap_bnd", "0", srcStatus), o("cap_eff", "0", srcStatus),
 		o("cap_amb", "0", srcStatus), o("cap_prm", "0", srcStatus), o("cap_inh", "0", srcStatus),
-		o("uid", "1001 1001 1001 1001", srcStatus), {"seccomp", "2", Configured, srcStatus},
-		o("cgroup", boxCgroup, srcCgroup), o("net_interfaces", "lo", srcNetDev),
+		o("uid", "1001", srcStatus), {"seccomp", "2", Configured, srcStatus},
+		o("cgroup", boxCgroup, srcCgroup), o("netns_distinct", "true", srcNetDev),
 	}, facts)
 	require.Len(t, denied, len(boxDenied))
 	for i, d := range denied {
@@ -89,11 +93,16 @@ func TestReadbackFailsEveryFactThatDoesNotHold(t *testing.T) {
 		"inheritable": {func(f *Files, _ *Expect) {
 			f.Status = edit(f.Status, "CapInh:\t0000000000000000", "CapInh:\t0000000000000001")
 		}, "cap_inh"},
-		"saved uid 0":   {func(f *Files, _ *Expect) { f.Status = edit(f.Status, "1001\t1001\t1001\t1001", "1001\t1001\t0\t1001") }, "uid"},
-		"other agent":   {func(_ *Files, e *Expect) { e.UID = 1002 }, "uid"},
-		"other cgroup":  {func(f *Files, _ *Expect) { f.Cgroup = []byte("0::/user.slice/x.scope\n") }, "cgroup"},
-		"v1 cgroup":     {func(f *Files, _ *Expect) { f.Cgroup = []byte("12:pids:/x\n") }, "cgroup"},
-		"host network":  {func(f *Files, _ *Expect) { f.NetDev = fixture(t, "host.netdev") }, "net_interfaces"},
+		"saved uid 0":  {func(f *Files, _ *Expect) { f.Status = edit(f.Status, "1001\t1001\t1001\t1001", "1001\t1001\t0\t1001") }, "uid"},
+		"other agent":  {func(_ *Files, e *Expect) { e.UID = 1002 }, "uid"},
+		"other cgroup": {func(f *Files, _ *Expect) { f.Cgroup = []byte("0::/user.slice/x.scope\n") }, "cgroup"},
+		"v1 cgroup":    {func(f *Files, _ *Expect) { f.Cgroup = []byte("12:pids:/x\n") }, "cgroup"},
+		"host network": {func(f *Files, _ *Expect) { f.NetDev = fixture(t, "host.netdev") }, "netns_distinct"},
+		// Same interface sets prove nothing: a host with only lo is refused.
+		// G-4 round 1: one namespace sampled twice, with an interface created
+		// between the reads, shows lo-only to the agent read and more to the
+		// host read. The identities are equal, so it is refused.
+		"one namespace, interface added between reads": {func(f *Files, _ *Expect) { f.HostNetDevIno = f.NetDevIno }, "netns_distinct"},
 		"status broken": {func(f *Files, _ *Expect) { f.Status = edit(f.Status, "NoNewPrivs:\t1\n", "") }, "cap_bnd"},
 	} {
 		f, e := boxFiles(t), boxExpect()
@@ -108,9 +117,32 @@ func TestReadbackNeverObservesWhatItCouldNotRead(t *testing.T) {
 	f.Status, f.StatusErr = nil, errors.New("EACCES")
 	f.NetDev, f.NetDevErr = nil, errors.New("ESRCH")
 	facts, _ := Readback(f, boxExpect())
+	g := boxFiles(t)
+	g.HostNetDevIno, g.HostNetDevErr = 0, errors.New("EACCES")
+	hostFacts, _ := Readback(g, boxExpect())
+	require.Equal(t, Fact{Fact: "netns_distinct", Status: Unavailable, Source: srcNetDev}, status(hostFacts, "netns_distinct"),
+		"an unreadable host identity is unavailable, never observed")
+	h := boxFiles(t)
+	h.NetDevIno = 0
+	noID, _ := Readback(h, boxExpect())
+	require.Equal(t, Unavailable, status(noID, "netns_distinct").Status, "an identity never read is unavailable")
 	for _, fact := range facts {
 		if fact.Source == srcStatus || fact.Source == srcNetDev {
 			require.Equal(t, Fact{Fact: fact.Fact, Status: Unavailable, Source: fact.Source}, fact)
 		}
 	}
+}
+
+// G-4: the box capture's read-back passes the verifier's own B5 facts check,
+// not this package's idea of it. Before, the read-back emitted
+// net_interfaces and a four-uid value, so every Linux receipt failed B5.
+func TestTheBoxReadbackPassesTheVerifiersB5(t *testing.T) {
+	facts, _ := Readback(boxFiles(t), boxExpect())
+	lb := nodeevidence.LaunchBoundary{Agent: nodeevidence.Agent{UID: 1001}, Egress: nodeevidence.Egress{Mode: "none"}}
+	for _, x := range facts {
+		lb.Readback = append(lb.Readback, nodeevidence.Fact{Fact: x.Fact, Value: x.Value, Status: x.Status, Source: x.Source})
+	}
+	require.Empty(t, nodeevidence.ReadbackFactFailures(lb))
+	lb.Agent.UID = 1002
+	require.NotEmpty(t, nodeevidence.ReadbackFactFailures(lb), "the same read-back under another agent uid fails")
 }
