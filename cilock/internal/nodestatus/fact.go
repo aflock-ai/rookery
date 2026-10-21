@@ -38,6 +38,9 @@ const (
 	StateUnsafe  = "unsafe"
 	StateAbsent  = "absent"
 	StateUnknown = "unknown"
+	// The node socket's states.
+	StateListening = "listening"
+	StateStale     = "stale"
 )
 
 // Item is one value that was read, in the order it was read.
@@ -102,6 +105,12 @@ var means = map[string]map[string]string{
 		StateUnsafe:  "Someone other than root can change this rule, so what the node may start is not fixed.",
 		StateAbsent:  "The node has no permission to start agent units, so it cannot launch. Run cilock node install as root.",
 	},
+	"node_sock": {
+		StateListening: "Where cilock launch asks the node for a launch. The node records who asked and trusts nothing else they send.",
+		StateStale:     "The socket file exists but nothing answers on it: node serve is not running behind it.",
+		StateUnsafe:    "Something other than a socket is at this path, so cilock launch cannot reach the node.",
+		StateAbsent:    "node serve has not created its socket, so no launch can be requested.",
+	},
 }
 
 func describe(id, state string, ev []Item) Fact {
@@ -140,7 +149,7 @@ func WriteJSON(w io.Writer, facts []Fact, at time.Time, uid int) error {
 	return enc.Encode(Report{ReadAt: at.UTC(), ReadAsUID: uid, Unknown: CountUnknown(facts), Facts: facts})
 }
 
-var labels = map[string]string{"template": "template unit", "polkit": "polkit rule"}
+var labels = map[string]string{"template": "template unit", "polkit": "polkit rule", "node_sock": "node.sock"}
 
 const indent = "                          "
 

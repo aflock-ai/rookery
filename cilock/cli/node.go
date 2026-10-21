@@ -67,6 +67,11 @@ func nodeStatusCmd() *cobra.Command {
 		Short: "Print the EK fingerprint an approver compares, and this node's registration",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// The host facts come first and need no TPM, so a host whose TPM
+			// cannot be opened still shows every other component.
+			if err := writeHostFacts(cmd.OutOrStdout()); err != nil {
+				return err
+			}
 			tpm, err := nodetpm.OpenDevice(device)
 			if err != nil {
 				return err

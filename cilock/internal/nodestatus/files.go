@@ -35,12 +35,19 @@ import (
 // and the polkit rule are a few KiB.
 const maxFileBytes = 1 << 20
 
+// keyType is the evidence key naming what is at a path when it is not the
+// kind of file expected there.
+const keyType = "type"
+
 // Reader reads the host. Root prefixes every path so tests can use a temp
 // dir; the evidence always names the host path, the one a user can ls.
-// RootUID is the owner an installed file must have (0 on a host).
+// RootUID is the owner an installed file must have (0 on a host). Dial and
+// Lstat are nil on a host and replaced only by tests.
 type Reader struct {
 	Root    string
 	RootUID int
+	Dial    func(path string) error
+	Lstat   func(path string) (os.FileInfo, error)
 }
 
 func (r Reader) path(p string) string { return filepath.Join(r.Root, p) }
@@ -67,7 +74,7 @@ func (r Reader) File(spec FileSpec) Fact {
 	case errors.Is(err, fs.ErrNotExist):
 		return withCheck(describe(spec.ID, StateAbsent, ev), spec.Check)
 	case errors.Is(err, syscall.ELOOP):
-		return withCheck(describe(spec.ID, StateUnsafe, append(ev, Item{"type", "symlink (not followed)"})), spec.Check)
+		return withCheck(describe(spec.ID, StateUnsafe, append(ev, Item{keyType, "symlink (not followed)"})), spec.Check)
 	case err != nil:
 		return fail(err)
 	}
@@ -77,7 +84,7 @@ func (r Reader) File(spec FileSpec) Fact {
 		return fail(err)
 	}
 	if !fi.Mode().IsRegular() {
-		return withCheck(describe(spec.ID, StateUnsafe, append(ev, Item{"type", fi.Mode().Type().String()})), spec.Check)
+		return withCheck(describe(spec.ID, StateUnsafe, append(ev, Item{keyType, fi.Mode().Type().String()})), spec.Check)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	if err != nil {
