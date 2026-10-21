@@ -499,6 +499,7 @@ func AgentMigrateCmd() *cobra.Command {
 // AgentListCmd prints every local agent for one platform, never a bearer.
 func AgentListCmd() *cobra.Command {
 	var platformURL string
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   listCommandName,
 		Short: "List this machine's enrolled and pending agents for a platform",
@@ -515,6 +516,7 @@ func AgentListCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			var rows []string
+			var entries []agentListEntry
 			now := time.Now()
 			for _, pending := range []bool{false, true} {
 				agents, err := auth.ListAgents(url, pending)
@@ -523,7 +525,11 @@ func AgentListCmd() *cobra.Command {
 				}
 				for _, c := range agents {
 					rows = append(rows, agentListRow(c, pending, now))
+					entries = append(entries, newAgentListEntry(c, pending, now))
 				}
+			}
+			if asJSON {
+				return writeAgentListJSON(out, url, entries)
 			}
 			if len(rows) == 0 {
 				_, _ = fmt.Fprintf(out, "No local agent credentials for %s.\n", auth.NormalizeURL(url))
@@ -537,6 +543,7 @@ func AgentListCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&platformURL, "platform-url", "", "TestifySec platform URL (default "+config.DefaultPlatformURL+")")
+	cmd.Flags().BoolVar(&asJSON, jsonFlag, false, jsonFlagUsage)
 	return cmd
 }
 

@@ -85,6 +85,10 @@ Every command that takes `--format` also takes `--json`, the same as `--format j
 | `2` | Verification could not be carried out (`cilock verify`), as distinct from `1`, a policy that denied. |
 | `64` | Usage error: an unknown command or flag, a malformed flag value, a wrong number of arguments, a missing required flag, or flags that may not be combined. A command's own check of its inputs, once parsed, fails with `1`. |
 
+## Environment variables
+
+`cilock help environment` lists every environment variable cilock defines or honours by name, with what each does: its own `CILOCK_`, `CILOCKD_` and `JUDGE_` variables, the legacy `WITNESS_` and `AFLOCK_` names it still reads, and conventions such as `NO_COLOR` and `DO_NOT_TRACK`. Variables a CI provider sets (`GITHUB_*`, `GITLAB_CI`, `CI_*`, ...) are read to detect where cilock runs, and attestors record them.
+
 ## Platform session & CI trust
 
 These commands establish and inspect the platform session that attestation **upload** (and keyless signing-token exchange) need. Signing itself is keyless and needs no login; uploading to Archivista binds the evidence to your tenant/product, which is what the session carries. The onboarding path is `login` → (`use` to switch scope) → `trust` to let CI upload → `doctor` to preflight.

@@ -79,8 +79,6 @@ type exitRow struct {
 
 // assertedFacts is what the code does today, read by hand.
 var assertedFacts = surfaceFacts{
-	EnvReads:         []string{}, // not wired yet: needs an env registry (design §5.2)
-	EnvListed:        []string{},
 	PromptWithoutTty: false, // cli/trust.go: the prompt runs only when isInteractive()
 }
 
@@ -200,6 +198,13 @@ func cliSurface() ([]byte, error) {
 	facts.ExitTable = exitTable
 	facts.UsageExit = measuredUsageExit()
 	facts.PromptOnStdout = promptReachesStdout()
+	// envReads is the registry, which TestEnvRegistryCoversEverySource holds
+	// to the source; envListed is what `cilock help environment` prints.
+	facts.EnvReads = make([]string, 0, len(envRegistry))
+	for _, v := range envRegistry {
+		facts.EnvReads = append(facts.EnvReads, v.Name)
+	}
+	facts.EnvListed = listedEnv()
 	fb, err := json.Marshal(facts)
 	if err != nil {
 		return nil, err

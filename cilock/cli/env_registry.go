@@ -1,0 +1,131 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cli
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+)
+
+// envVar is one environment variable cilock reads, as `cilock help
+// environment` lists it.
+type envVar struct {
+	Name    string
+	Purpose string
+}
+
+// envRegistry is every environment variable cilock defines or honours by
+// name (design CLI-7): its own CILOCK_, CILOCKD_ and JUDGE_ names, the legacy
+// witness and aflock names it still reads, and the conventions it follows.
+// TestEnvRegistryCoversEverySource fails when non-test code in cilock or
+// platformauth names a CILOCK_, CILOCKD_ or JUDGE_ variable that is not here;
+// the names attestation and plugins read are listed by hand. CI-provider
+// variables (GITHUB_*, GITLAB_CI, CI_*, ...) are read
+// to detect the CI and recorded by attestors; the topic says so in one line
+// instead of listing each.
+var envRegistry = []envVar{
+	{"AFLOCK_KEY_PASSPHRASE", "Passphrase for an encrypted --signer-file key when no passphrase file is given."},
+	{"BROWSER", `"none" prints the login URL instead of opening a browser, and makes agent enroll use the device flow.`},
+	{"CILOCKD_LISTEN", "Listen address for `cilock -d` when --listen is not given; the init unit sets it."},
+	{"CILOCKD_PLATFORM_URL", "Platform the daemon was installed for; the init unit sets it."},
+	{"CILOCK_ARCHIVISTA_ID_TOKEN", "GitLab CI: the documented id_tokens name for the Archivista audience. Any name works; this one wins a tie."},
+	{"CILOCK_BPF_DIAGNOSE", "Deprecated: no effect; use --diagnose or CILOCK_DIAGNOSE."},
+	{"CILOCK_BPF_OBJECT_PATH", "Deprecated: copied to CILOCK_DEV_BPF_OBJECT_PATH with a warning."},
+	{"CILOCK_BPF_REBUILD", "Deprecated: copied to CILOCK_DEV_BPF_REBUILD with a warning."},
+	{"CILOCK_BPF_SKIP_PROGRAMS", "Deprecated: copied to CILOCK_DEV_BPF_SKIP_PROGRAMS with a warning."},
+	{"CILOCK_DEV_BPF_OBJECT_PATH", "Development only (Linux): load the eBPF object from this file instead of the embedded one."},
+	{"CILOCK_DEV_BPF_REBUILD", `Development only (Linux): "off" stops the rebuild of the eBPF object after a load failure.`},
+	{"CILOCK_DEV_BPF_SKIP_PROGRAMS", "Development only (Linux): comma-separated eBPF programs to leave out of the load."},
+	{"CILOCK_DEV_DISABLE_SURVIVOR_WALK", "Development only: skip the walk for product files that outlive the traced command."},
+	{"CILOCK_DIAGNOSE", "The environment form of --diagnose: eBPF diagnostics on stderr (Linux)."},
+	{"CILOCK_DIST_BASE", "Base URL for the update check and install command, for a mirror of cilock.dev."},
+	{"CILOCK_EBPF_DEBUG", "Deprecated: no effect; use --diagnose or CILOCK_DIAGNOSE."},
+	{"CILOCK_EBPF_EVENTS_RINGBUF_BYTES", "Tuning (Linux): size of the eBPF events ring buffer, rounded down to a power of two."},
+	{"CILOCK_EXPERIMENTAL_DAEMON", `"1" adds the experimental cilock daemon commands.`},
+	{"CILOCK_EXPERIMENTAL_NODE", `"1" adds the experimental node launcher commands (Linux).`},
+	{"CILOCK_FANOTIFY", "fanotify product capture (Linux): auto, 1/on (required) or off; --hardening sets it when unset."},
+	{"CILOCK_FANOTIFY_MAX_DIGESTS", "Tuning (Linux): cap on the fanotify digest map (default 200000)."},
+	{"CILOCK_FANO_IGNORE_ONCE", "Tuning (Linux): off hashes an inode on every event instead of once."},
+	{"CILOCK_FSVERITY", "fs-verity sealing of products (Linux): auto, 1/on (required) or off; --hardening sets it when unset."},
+	{"CILOCK_HASH_WORKERS", "Tuning (Linux): number of eBPF hashing workers."},
+	{"CILOCK_ID_TOKEN", "GitLab CI: the documented id_tokens name for any other audience. Any name works; this one wins a tie."},
+	{"CILOCK_LOGIN_ID_TOKEN", "GitLab CI: the documented id_tokens name for the login audience. Any name works; this one wins a tie."},
+	{"CILOCK_MAX_ATTESTATION_BYTES", "Attestation size limit when the flag is not set; 0 turns the limit off."},
+	{"CILOCK_NO_EMBEDDED_TRUST", "Any value ignores the policy trust built into this binary, as --no-embedded-trust does."},
+	{"CILOCK_NO_TELEMETRY", "1, true, yes or on turns usage telemetry off (DO_NOT_TRACK does too)."},
+	{"CILOCK_PIV_DEBUG", "Development only: PC/SC debug logging for the PIV signer on stderr."},
+	{"CILOCK_PLATFORM_URL", "Selects the platform among enrolled agents for git signing and verify; cilock also sets it for its own attestors."},
+	{"CILOCK_POLICY_HARDENING", "Policy-verification hardening when --policy-hardening is not given: enforce (default) or warn."},
+	{"CILOCK_PTRACE_ASYNC_HASH", `Tuning (Linux): "off" hashes on the ptrace tracer thread.`},
+	{"CILOCK_PTRACE_STATS", "Development only (Linux): file the ptrace tracer writes a JSON profile of its own work to."},
+	{"CILOCK_SESSION_KEY_FILE", "Path to an ALPS 2 session key used as the Fulcio signing key instead of an ephemeral one."},
+	{"CILOCK_SESSION_TTL", "Lifetime (a Go duration) for a stored session whose token has no expiry; default 720h."},
+	{"CILOCK_SETTLE_PROBE", `Tuning (Linux): "off" keeps the full settle window for every file.`},
+	{"CILOCK_SKIP_VERSION_CHECK", "1 or true (any case) turns the daily update check off."},
+	{"CILOCK_STATE_DIR", "An existing canonical absolute 0700 directory that holds the session and agent credential stores."},
+	{"CILOCK_SUMMARY", "Run summary when --summary is not given: full, short or none."},
+	{"CILOCK_TRACE_MODE", "Tracer backend (Linux): ebpf, ptrace or auto; --capture-mode trace:<backend> is the documented form."},
+	{"DO_NOT_TRACK", "Turns usage telemetry off, as CILOCK_NO_TELEMETRY does."},
+	{"GH_TOKEN", "GitHub API token for the github-review attestor; wins over GITHUB_TOKEN."},
+	{"GITHUB_TOKEN", "GitHub API token for the github-review attestor when GH_TOKEN is unset."},
+	{"GITLAB_REVIEW_TOKEN", "read_api token for the gitlab-review attestor."},
+	{"JFROG_ACCESS_TOKEN", "JFrog token for cilock attach to JFrog Evidence."},
+	{"JFROG_CLI_HOME_DIR", "Where the jf CLI keeps its config (default ~/.jfrog)."},
+	{"JFROG_URL", "JFrog URL when --jfrog-url is not given."},
+	{"JUDGE_DISABLE_KEYRING", "1 or true keeps the shared session store in a file instead of the OS keyring."},
+	{"JUDGE_SESSION_TTL", "Shortens, never lengthens, the fallback lifetime of a --token login credential that has no expiry."},
+	{"JUDGE_SHARED_SESSION", "1 or true moves credentials to the store shared with jctl, once migration succeeds."},
+	{noColorEnv, "Any non-empty value turns coloured log output off, as --no-color does."},
+	{"WITNESS_GCP_JWKS_URL", "Overrides the GCP JWKS URL the gcp-iit attestor uses."},
+	{"WITNESS_GITHUB_JWKS_URL", "Overrides the GitHub Actions JWKS URL the github attestor uses."},
+	{"WITNESS_GITLAB_JWKS_URL", "Overrides the GitLab JWKS URL the gitlab attestor uses."},
+	{"WITNESS_KEY_PASSPHRASE", "Deprecated: fallback for AFLOCK_KEY_PASSPHRASE."},
+	{"WITNESS_LOCKFILES_SEARCH_PATHS", "Default search paths for the lockfiles attestor."},
+}
+
+// environmentTopicCmd is `cilock help environment`, rendered from envRegistry.
+func environmentTopicCmd() *cobra.Command {
+	var b strings.Builder
+	b.WriteString("Environment variables cilock reads:\n\n")
+	for _, v := range envRegistry {
+		fmt.Fprintf(&b, "  %s\n      %s\n", v.Name, v.Purpose)
+	}
+	b.WriteString(`
+cilock also reads the variables each CI provider sets (GITHUB_*, GITLAB_CI,
+CI_*, CIRCLECI, BUILDKITE, JENKINS_URL, CODEBUILD_*, ...) to detect where it
+runs, and attestors record them; and coding-agent markers (CLAUDECODE,
+CODEX_THREAD_ID, OPENCODE) for cilock skill install and the alps-evidence
+attestor.`)
+	return &cobra.Command{
+		Use:               "environment",
+		Short:             "The environment variables cilock reads",
+		Long:              b.String(),
+		DisableAutoGenTag: true,
+	}
+}
+
+// listedEnv is the names `cilock help environment` prints, read back from
+// the rendering so the surface fact is what a user sees.
+func listedEnv() []string {
+	var names []string
+	for _, line := range strings.Split(environmentTopicCmd().Long, "\n") {
+		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") {
+			names = append(names, strings.TrimSpace(line))
+		}
+	}
+	return names
+}

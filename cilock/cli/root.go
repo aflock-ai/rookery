@@ -174,6 +174,7 @@ func addSubcommands(cmd *cobra.Command, withDaemon bool) {
 	cmd.AddCommand(CompletionCmd())
 	cmd.AddCommand(VersionCmd())
 	cmd.AddCommand(exitCodesTopicCmd())
+	cmd.AddCommand(environmentTopicCmd())
 	cmd.AddCommand(AttestorsCmd())
 	cmd.AddCommand(PolicyCmd())
 	cmd.AddCommand(LicenseCmd())

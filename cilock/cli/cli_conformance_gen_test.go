@@ -15,7 +15,7 @@ import (
 
 // cliSurfaceProvedDigest is the FNV-1a 64 of the cli_surface.json that the Lean
 // theorem surface_conforms (formal/cilock-cli/CilockCli/Conform.lean) was proved over.
-const cliSurfaceProvedDigest = "6803e5adf521dd0e"
+const cliSurfaceProvedDigest = "7bd88208aba388ac"
 
 // cliSurfaceExceptions is every violation surface_conforms allows to stand, with its
 // reason. The proof shows these are exactly the live violations.
@@ -53,7 +53,6 @@ var cliSurfaceExceptions = []struct{ Rule, Subject, Reason string }{
 	{"CLI-2/working-dir", "skill install --dir", "not v5.0: rename with a deprecated alias after the v5.0 renames land (design §4 CLI-2)"},
 	{"CLI-2/working-dir", "skill path --dir", "not v5.0: rename with a deprecated alias after the v5.0 renames land (design §4 CLI-2)"},
 	{"CLI-2/input-file", "sign --infile", "not v5.0: rename with a deprecated alias after the v5.0 renames land (design §4 CLI-2)"},
-	{"CLI-4/json", "agent list", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
 	{"CLI-4/json", "verify-bundle", "v5.0 blocker: fix PR 3 of design §5.4 removes this entry"},
 	{"CLI-12/hidden-flag", "cilock --help-advanced", "a help switch on the root, not a command input (cli/help.go)"},
 	{"CLI-12/hidden-flag", "pushgate status --poll-interval", "test-only polling knob (cli/pushgate.go)"},
@@ -77,7 +76,7 @@ func TestCLISurfaceIsTheProvedOne(t *testing.T) {
 
 // TestCLISurfaceExceptionsHaveReasons names each allowed violation as a subtest.
 func TestCLISurfaceExceptionsHaveReasons(t *testing.T) {
-	require.Len(t, cliSurfaceExceptions, 40)
+	require.Len(t, cliSurfaceExceptions, 39)
 	for _, e := range cliSurfaceExceptions {
 		t.Run(e.Rule+" "+e.Subject, func(t *testing.T) { require.NotEmpty(t, e.Reason) })
 	}
