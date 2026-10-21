@@ -65,6 +65,7 @@ type fakeBus struct {
 	calls  []call
 	script map[string][]step
 	props  map[string]any
+	onProp func(name string, props map[string]any) // under mu, before each Property read
 	n      uint32
 	sig    chan *dbus.Signal
 	wg     sync.WaitGroup
@@ -153,6 +154,9 @@ func (b *fakeBus) Property(_ context.Context, path dbus.ObjectPath, name string)
 	b.next(path, "Property", []any{name}).wait()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.onProp != nil {
+		b.onProp(name, b.props)
+	}
 	v, ok := b.props[name]
 	if !ok {
 		return dbus.Variant{}, errors.New("no such property")
@@ -592,12 +596,15 @@ func TestKillSurfacesBusErrors(t *testing.T) {
 
 func statusProps() map[string]any {
 	return map[string]any{
-		sdUnit + ".FragmentPath":     "/etc/systemd/system/cilock-agent@.service",
-		sdUnit + ".DropInPaths":      []string{"/etc/systemd/system/cilock-agent@agent1.service.d/10-agent.conf"},
-		sdUnit + ".ActiveState":      "active",
-		sdUnit + ".NeedDaemonReload": false,
-		sdService + ".MainPID":       uint32(4242),
-		sdService + ".ControlGroup":  "/system.slice/system-cilock\\x2dagent.slice/cilock-agent@agent1.service",
+		sdUnit + ".FragmentPath":      "/etc/systemd/system/cilock-agent@.service",
+		sdUnit + ".DropInPaths":       []string{"/etc/systemd/system/cilock-agent@agent1.service.d/10-agent.conf"},
+		sdUnit + ".ActiveState":       "active",
+		sdUnit + ".NeedDaemonReload":  false,
+		sdService + ".MainPID":        uint32(4242),
+		sdService + ".ControlGroup":   "/system.slice/system-cilock\\x2dagent.slice/cilock-agent@agent1.service",
+		sdUnit + ".InvocationID":      []byte{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef},
+		sdService + ".ExecMainCode":   int32(2),
+		sdService + ".ExecMainStatus": int32(9),
 	}
 }
 
@@ -611,7 +618,20 @@ func TestStateReadsEveryPropertyAndRefusesAMissingOne(t *testing.T) {
 	require.Equal(t, UnitState{
 		Fragment: props[sdUnit+".FragmentPath"].(string), DropIns: props[sdUnit+".DropInPaths"].([]string),
 		ActiveState: "active", MainPID: 4242, ControlGroup: props[sdService+".ControlGroup"].(string),
+		InvocationID: invocation1, ExecMainCode: 2, ExecMainStatus: 9,
 	}, st)
+	for n, want := range map[int]string{0: "", 15: "error", 17: "error"} { // an inactive unit has none
+		s, b := newFake(t)
+		b.props = statusProps()
+		b.props[sdUnit+".InvocationID"] = make([]byte, n)
+		st, err := s.State(ctx, "agent1")
+		if want == "error" {
+			require.ErrorContains(t, err, "InvocationID", "%d bytes", n)
+		} else {
+			require.NoError(t, err)
+			require.Empty(t, st.InvocationID)
+		}
+	}
 
 	for name := range props {
 		s, b := newFake(t)
@@ -625,4 +645,89 @@ func TestStateReadsEveryPropertyAndRefusesAMissingOne(t *testing.T) {
 	b.props[sdService+".MainPID"] = "4242" // wrong type
 	_, err = s.State(ctx, "agent1")
 	require.Error(t, err, "a mistyped property is refused")
+}
+
+// The unit restarts while State reads it: launch A has ended and B starts,
+// failing, between A's first reads and the exit fields. State must not
+// return A's id beside B's exit; it refuses the read. A read with no
+// restart in it is returned whole.
+func TestStateRefusesAReadThatSpansTwoInvocations(t *testing.T) {
+	ctx := timeout(t, 5*time.Second)
+	a := []byte{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef}
+	b2 := []byte{0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10}
+	for _, at := range []string{sdUnit + ".ActiveState", sdService + ".MainPID", sdService + ".ExecMainCode", sdService + ".ExecMainStatus"} {
+		s, b := newFake(t)
+		b.props = statusProps()
+		b.props[sdUnit+".ActiveState"] = "inactive"
+		b.props[sdService+".ExecMainCode"], b.props[sdService+".ExecMainStatus"] = int32(1), int32(0) // A exited 0
+		b.props[sdUnit+".InvocationID"] = a
+		b.onProp = func(name string, p map[string]any) {
+			if name == at { // B starts here and exits 3
+				p[sdUnit+".InvocationID"] = b2
+				p[sdService+".ExecMainCode"], p[sdService+".ExecMainStatus"] = int32(1), int32(3)
+			}
+		}
+		_, err := s.State(ctx, "agent1")
+		require.ErrorContains(t, err, "changed while", "restart at %s", at)
+	}
+	s, b := newFake(t)
+	b.props = statusProps()
+	st, err := s.State(ctx, "agent1")
+	require.NoError(t, err)
+	require.Equal(t, invocation1, st.InvocationID)
+}
+
+const (
+	unitPath1 = dbus.ObjectPath("/org/freedesktop/systemd1/unit/cilock_2dagent_40agent1_2eservice")
+	unitPath2 = dbus.ObjectPath("/org/freedesktop/systemd1/unit/cilock_2dagent_40agent2_2eservice")
+)
+
+func changed(sender string, path dbus.ObjectPath) *dbus.Signal {
+	return &dbus.Signal{Sender: sender, Path: path, Name: sdProps + ".PropertiesChanged",
+		Body: []any{sdUnit, map[string]dbus.Variant{"ActiveState": dbus.MakeVariant("inactive")}, []string{}}}
+}
+
+// next receives one poke, failing the test rather than wedging it.
+func next(t *testing.T, c <-chan struct{}) bool {
+	t.Helper()
+	return within(t, 2*time.Second, func() bool { _, ok := <-c; return ok })
+}
+
+// The watcher is poked only by the manager's own PropertiesChanged on the
+// watched unit's object; a stopped watch gets nothing more, and the end of
+// the subscription closes every watch and refuses new ones.
+func TestWatchPokesOnlyForTheManagersChangeToTheUnit(t *testing.T) {
+	ctx := timeout(t, 5*time.Second)
+	s, b := newFake(t)
+	b.script[sdManager+".LoadUnit "+unit2] = []step{{body: []any{unitPath2}}}
+	poke1, stop1, err := s.Watch(ctx, "agent1")
+	require.NoError(t, err)
+	poke2, stop2, err := s.Watch(ctx, "agent2")
+	require.NoError(t, err)
+	defer stop2()
+
+	// dispatch handles signals in order, so once the marker on unit 2 is
+	// delivered, the one before it has been judged.
+	b.emit([]*dbus.Signal{changed(":1.99", unitPath1), changed(":1.1", unitPath2)})
+	require.True(t, next(t, poke2))
+	require.Empty(t, poke1, "a change from another sender is not the manager's")
+
+	b.emit([]*dbus.Signal{changed(":1.1", unitPath1), changed(":1.1", unitPath1)})
+	require.True(t, next(t, poke1))
+	stop1()
+	b.emit([]*dbus.Signal{changed(":1.1", unitPath1), changed(":1.1", unitPath2)})
+	require.True(t, next(t, poke2))
+	require.LessOrEqual(t, len(poke1), 1, "pokes coalesce")
+	select { // drain a poke the second duplicate may have left before stop
+	case <-poke1:
+	default:
+	}
+	b.emit([]*dbus.Signal{changed(":1.1", unitPath1), changed(":1.1", unitPath2)})
+	require.True(t, next(t, poke2))
+	require.Empty(t, poke1, "a stopped watch is not poked")
+
+	b.end()
+	require.False(t, next(t, poke2), "the end of the subscription closes the watch")
+	_, _, err = s.Watch(ctx, "agent1")
+	require.ErrorContains(t, err, "closed")
 }

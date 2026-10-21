@@ -149,11 +149,14 @@ type LaunchResult struct {
 
 // LaunchEnded follows a receipt when the request set Wait. ExitStatus is the
 // main process's exit code, or 128 plus the signal that killed it.
+// Collections is the gitoid of every collection the node signed for this
+// launch, always present: [] when it signed none (and until S3, always []).
 type LaunchEnded struct {
-	Type       string    `json:"type"`
-	LaunchID   string    `json:"launch_id"`
-	EndedAt    time.Time `json:"ended_at"`
-	ExitStatus int       `json:"exit_status"`
+	Type        string    `json:"type"`
+	LaunchID    string    `json:"launch_id"`
+	EndedAt     time.Time `json:"ended_at"`
+	ExitStatus  int       `json:"exit_status"`
+	Collections []string  `json:"collections"`
 }
 
 type Refusal struct {

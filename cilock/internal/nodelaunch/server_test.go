@@ -25,6 +25,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,14 +36,23 @@ import (
 )
 
 type fakeUnits struct {
+	mu              sync.Mutex
 	states          []UnitState // returned in order; the last repeats
 	startErr        error
 	started, killed int
 	killCtxErr      error     // the Kill ctx's Err() when Kill was called
 	startAt         time.Time // when Start was called
+	poke            chan struct{}
+	pokeClosed      sync.Once
+	watchErr        error
 }
 
+// endBus closes the watch channel, as the subscription ending does.
+func (u *fakeUnits) endBus() { u.pokeClosed.Do(func() { close(u.poke) }) }
+
 func (u *fakeUnits) State(context.Context, string) (UnitState, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	st := u.states[0]
 	if len(u.states) > 1 {
 		u.states = u.states[1:]
@@ -58,6 +68,18 @@ func (u *fakeUnits) Kill(ctx context.Context, _ string) error {
 	u.killed++
 	u.killCtxErr = ctx.Err()
 	return nil
+}
+func (u *fakeUnits) Watch(context.Context, string) (<-chan struct{}, func(), error) {
+	return u.poke, func() {}, u.watchErr
+}
+
+// then queues states for the tracker and pokes it once; the poke is
+// buffered, as Watch's is, so it never waits on a tracker that already ended.
+func (u *fakeUnits) then(states ...UnitState) {
+	u.mu.Lock()
+	u.states = states
+	u.mu.Unlock()
+	u.poke <- struct{}{}
 }
 
 // fakeHandshake stands in for the shim exchange; unless noReceipt, a nil err
@@ -89,7 +111,9 @@ func newServer(t *testing.T) (*Server, *fakeUnits, *fakeHandshake, map[string][]
 	idle := UnitState{Fragment: nodeunit.TemplatePath, DropIns: []string{dropinPath}, ActiveState: "inactive"}
 	running := idle
 	running.ActiveState, running.MainPID, running.ControlGroup = "active", 4242, "/system.slice/cilock-agent@agent1.service"
-	units, hs := &fakeUnits{states: []UnitState{idle, running}}, &fakeHandshake{}
+	running.InvocationID = invocation1
+	units, hs := &fakeUnits{states: []UnitState{idle, running}, poke: make(chan struct{}, 1)}, &fakeHandshake{}
+	t.Cleanup(units.endBus) // ends every tracker the test started
 	s := &Server{
 		Units: units, Handshake: hs,
 		ReadFile: func(p string) ([]byte, error) {
@@ -124,6 +148,7 @@ func TestHandleStartsTheUnitAndHandsTheShimTheHashedBoundary(t *testing.T) {
 	require.Equal(t, Launch{
 		ID: "launch-1", Requester: PeerCred{PID: 7, UID: 1000, GID: 1000}, User: "agent1", UID: 1500,
 		Argv: []string{"/usr/bin/true"}, Profile: want, MainPID: 4242, ControlGroup: "/system.slice/cilock-agent@agent1.service",
+		InvocationID: invocation1,
 	}, got)
 }
 
@@ -178,6 +203,9 @@ func TestHandleRefusesBeforeStartAndKillsAfterIt(t *testing.T) {
 		"no main pid": {func(_ *Server, u *fakeUnits, _ *fakeHandshake, _ map[string][]byte, _ *Request) {
 			u.states[1].MainPID = 0
 		}, 1, 1, "main pid", CodeStart},
+		"no invocation": {func(_ *Server, u *fakeUnits, _ *fakeHandshake, _ map[string][]byte, _ *Request) {
+			u.states[1].InvocationID = ""
+		}, 1, 1, "invocation", CodeStart},
 		"handshake fails": {func(_ *Server, _ *fakeUnits, h *fakeHandshake, _ map[string][]byte, _ *Request) {
 			h.err = errors.New("shim peer is not the main pid")
 		}, 1, 1, "main pid", CodeHandshake},

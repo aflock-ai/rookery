@@ -33,7 +33,7 @@ import (
 
 func ended(id string, status int) nodeevidence.LaunchEnded {
 	return nodeevidence.LaunchEnded{Type: nodeevidence.MsgLaunchEnded, LaunchID: id,
-		EndedAt: time.Date(2026, 10, 18, 20, 5, 0, 0, time.FixedZone("CDT", -5*3600)), ExitStatus: status}
+		EndedAt: time.Date(2026, 10, 18, 20, 5, 0, 0, time.FixedZone("CDT", -5*3600)), ExitStatus: status, Collections: []string{}}
 }
 
 // --wait prints the frozen second line in UTC and exits with the agent's
@@ -68,10 +68,12 @@ func TestWaitRefusesAnEndItCannotTrust(t *testing.T) {
 		"status 256":         ended(launchID, 256),
 		"negative":           ended(launchID, -1),
 		"no ended_at":        nodeevidence.LaunchEnded{Type: nodeevidence.MsgLaunchEnded, LaunchID: launchID},
-		"exit_status absent": map[string]any{"type": "launch.ended", "launch_id": launchID, "ended_at": time.Now()},
-		"exit_status null":   map[string]any{"type": "launch.ended", "launch_id": launchID, "ended_at": time.Now(), "exit_status": nil},
-		"ended_at null":      map[string]any{"type": "launch.ended", "launch_id": launchID, "ended_at": nil, "exit_status": 0},
-		"wrong type":         nodeevidence.LaunchEnded{Type: nodeevidence.MsgLaunchResult, LaunchID: launchID, EndedAt: time.Now()},
+		"exit_status absent": map[string]any{"type": "launch.ended", "launch_id": launchID, "ended_at": time.Now(), "collections": []string{}},
+		"exit_status null":   map[string]any{"type": "launch.ended", "launch_id": launchID, "ended_at": time.Now(), "exit_status": nil, "collections": []string{}},
+		"ended_at null":      map[string]any{"type": "launch.ended", "launch_id": launchID, "ended_at": nil, "exit_status": 0, "collections": []string{}},
+		"wrong type":         nodeevidence.LaunchEnded{Type: nodeevidence.MsgLaunchResult, LaunchID: launchID, EndedAt: time.Now(), Collections: []string{}},
+		"collections absent": map[string]any{"type": "launch.ended", "launch_id": launchID, "ended_at": time.Now(), "exit_status": 0},
+		"collections null":   map[string]any{"type": "launch.ended", "launch_id": launchID, "ended_at": time.Now(), "exit_status": 0, "collections": nil},
 		"unknown field":      map[string]any{"type": "launch.ended", "launch_id": launchID, "ended_at": time.Now(), "exit_status": 0, "x": 1},
 		"hang up":            nil,
 	} {

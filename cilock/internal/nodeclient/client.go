@@ -152,17 +152,20 @@ func waitEnded(nc net.Conn, r *bufio.Reader, launchID string, stdout io.Writer) 
 	_ = nc.SetDeadline(time.Time{})
 	// Pointers, not nodeevidence.LaunchEnded: an absent or null exit_status
 	// would otherwise decode as 0 and report success for an end nobody saw.
+	// collections must be present ([] when the node signed none): an absent
+	// list is a node that does not report them, not one that signed nothing.
 	var e struct {
-		Type       string     `json:"type"`
-		LaunchID   string     `json:"launch_id"`
-		EndedAt    *time.Time `json:"ended_at"`
-		ExitStatus *int       `json:"exit_status"`
+		Type        string     `json:"type"`
+		LaunchID    string     `json:"launch_id"`
+		EndedAt     *time.Time `json:"ended_at"`
+		ExitStatus  *int       `json:"exit_status"`
+		Collections *[]string  `json:"collections"`
 	}
 	if err := readLine(r, &e); err != nil {
 		return fmt.Errorf("waiting for launch %s to end: %w", launchID, err)
 	}
 	if e.Type != nodeevidence.MsgLaunchEnded || e.LaunchID != launchID || e.EndedAt == nil || e.EndedAt.IsZero() ||
-		e.ExitStatus == nil || *e.ExitStatus < 0 || *e.ExitStatus > 255 {
+		e.ExitStatus == nil || *e.ExitStatus < 0 || *e.ExitStatus > 255 || e.Collections == nil {
 		return fmt.Errorf("node's end of launch %s is malformed or for another launch", launchID)
 	}
 	status := *e.ExitStatus

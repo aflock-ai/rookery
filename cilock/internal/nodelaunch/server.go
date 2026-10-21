@@ -19,6 +19,7 @@ package nodelaunch
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -44,6 +45,7 @@ type Launch struct {
 	StartedAt    time.Time // taken before StartUnit
 	MainPID      uint32
 	ControlGroup string
+	InvocationID string // the unit's invocation when MainPID was read
 	// receipt is filled by Receipts.OnHello once the receipt is uploaded. It
 	// is a pointer so the copy the handshake gets writes where Handle reads.
 	receipt *issued
@@ -58,6 +60,7 @@ type unitManager interface {
 	State(ctx context.Context, user string) (UnitState, error)
 	Start(ctx context.Context, user string) error
 	Kill(ctx context.Context, user string) error
+	Watch(ctx context.Context, user string) (<-chan struct{}, func(), error)
 }
 
 // killTimeout bounds the Kill after a failure, on a fresh ctx, not the request's.
@@ -72,7 +75,23 @@ type Server struct {
 	LookupUID func(user string) (int, error)
 	NewID     func() string
 	busy      sync.Map // agent user -> struct{}
+
+	mu   sync.Mutex
+	live map[string]*live // the launch registry: agent user -> its launch until the unit's invocation ends
 }
+
+// live is one registry entry. end is set, then done closed, when the
+// tracker sees the invocation end; end stays nil when how it ended is not
+// known (another invocation replaced it, or the bus went away).
+type live struct {
+	Launch
+	done chan struct{}
+	end  *nodeevidence.LaunchEnded
+}
+
+// trackRecheck re-reads the unit when no property change arrives, so a
+// failed read is retried rather than waited on forever.
+var trackRecheck = 10 * time.Second
 
 const minAgentUID = 1000
 
@@ -82,18 +101,30 @@ const minAgentUID = 1000
 // The only success is a receipt the platform already holds: the handshake
 // refuses to send go without one, and Handle checks again before it answers.
 func (s *Server) Handle(ctx context.Context, peer PeerCred, req Request) Result {
+	res, _ := s.handle(ctx, peer, req)
+	return res
+}
+
+// handle is Handle plus the registry entry of a launch that succeeded, which
+// its tracker ends.
+func (s *Server) handle(ctx context.Context, peer PeerCred, req Request) (Result, *live) {
 	if _, loaded := s.busy.LoadOrStore(req.User, struct{}{}); loaded {
-		return refusal(CodeBusy, fmt.Errorf("a launch for %s is already in progress", req.User))
+		return refusal(CodeBusy, fmt.Errorf("a launch for %s is already in progress", req.User)), nil
 	}
 	defer s.busy.Delete(req.User)
+	// One invocation per user is tracked at a time, so no end can be
+	// attributed to a launch it does not belong to.
+	if s.registered(req.User) != nil {
+		return refusal(CodeBusy, fmt.Errorf("the previous launch for %s has not been seen to end", req.User)), nil
+	}
 	l, err := s.prepare(ctx, peer, req)
 	if err != nil {
-		return refusal(CodeUnit, err)
+		return refusal(CodeUnit, err), nil
 	}
 	l.StartedAt, l.receipt = time.Now(), new(issued)
 	code, err := CodeStart, s.Units.Start(ctx, req.User)
 	if errors.Is(err, ErrNotQueued) {
-		return refusal(code, err)
+		return refusal(code, err), nil
 	}
 	if err == nil {
 		code, err = s.observe(ctx, &l)
@@ -107,11 +138,12 @@ func (s *Server) Handle(ctx context.Context, peer PeerCred, req Request) Result 
 		if kerr := s.Units.Kill(kctx, req.User); kerr != nil {
 			err = fmt.Errorf("%w; and killing the unit failed: %v", err, kerr)
 		}
-		return refusal(code, err)
+		return refusal(code, err), nil
 	}
+	e := s.register(ctx, l)
 	return Result{Type: nodeevidence.MsgLaunchResult, LaunchID: l.ID, ReceiptGitoid: l.receipt.gitoid,
 		ReceiptDSSEB64:    base64.StdEncoding.EncodeToString(l.receipt.envelope),
-		NodeKeySPKIDERB64: base64.StdEncoding.EncodeToString(l.receipt.nodeKey)}
+		NodeKeySPKIDERB64: base64.StdEncoding.EncodeToString(l.receipt.nodeKey)}, e
 }
 
 // prepare checks the unit is idle and runs the published template plus this user's drop-in
@@ -166,10 +198,10 @@ func (s *Server) observe(ctx context.Context, l *Launch) (string, error) {
 	if err != nil {
 		return CodeStart, err
 	}
-	if st.MainPID == 0 || st.ControlGroup == "" {
-		return CodeStart, errors.New("started unit reports no main pid or cgroup")
+	if st.MainPID == 0 || st.ControlGroup == "" || st.InvocationID == "" {
+		return CodeStart, errors.New("started unit reports no main pid, cgroup or invocation")
 	}
-	l.MainPID, l.ControlGroup = st.MainPID, st.ControlGroup
+	l.MainPID, l.ControlGroup, l.InvocationID = st.MainPID, st.ControlGroup, st.InvocationID
 	if err := s.Handshake.Run(ctx, *l); err != nil {
 		if errors.Is(err, ErrReceipt) {
 			return CodeReceipt, err
@@ -177,6 +209,96 @@ func (s *Server) observe(ctx context.Context, l *Launch) (string, error) {
 		return CodeHandshake, err
 	}
 	return "", nil
+}
+
+// register enters a launch the platform holds a receipt for into the
+// registry and starts its tracker. The tracker outlives the request; it ends
+// when the invocation does or the bus closes.
+func (s *Server) register(ctx context.Context, l Launch) *live {
+	e := &live{Launch: l, done: make(chan struct{})}
+	s.mu.Lock()
+	if s.live == nil {
+		s.live = map[string]*live{}
+	}
+	s.live[l.User] = e
+	s.mu.Unlock()
+	go s.track(context.WithoutCancel(ctx), e)
+	return e
+}
+
+// track waits for e's invocation to end. It reads the unit once after the
+// watch is in place, so an end before it is not missed, and again on every
+// property change. An inactive or failed unit still on e's invocation (or on
+// none) ended, with the main process's status; any other invocation means
+// e's end was not seen, so how it ended is unknown.
+func (s *Server) track(ctx context.Context, e *live) {
+	defer s.drop(e)
+	poke, stop, err := s.Units.Watch(ctx, e.User)
+	if err != nil {
+		return
+	}
+	defer stop()
+	recheck := time.NewTicker(trackRecheck)
+	defer recheck.Stop()
+	for {
+		if st, err := s.Units.State(ctx, e.User); err == nil && e.judge(st) {
+			return
+		}
+		select {
+		case _, ok := <-poke:
+			if !ok {
+				return
+			}
+		case <-recheck.C:
+		}
+	}
+}
+
+// judge reports whether st ends e's tracking, setting e.end when the end
+// is e's own invocation's and systemd recorded how its main process ended.
+func (e *live) judge(st UnitState) bool {
+	ended := st.ActiveState == "inactive" || st.ActiveState == "failed"
+	if st.InvocationID != e.InvocationID && (!ended || st.InvocationID != "") {
+		return true // another invocation: e's end was not seen
+	}
+	if !ended {
+		return false
+	}
+	if status, ok := exitStatus(st); ok {
+		e.end = &nodeevidence.LaunchEnded{Type: nodeevidence.MsgLaunchEnded, LaunchID: e.ID,
+			EndedAt: time.Now().UTC(), ExitStatus: status, Collections: []string{}}
+	}
+	return true
+}
+
+// exitStatus is the main process's exit code, or 128 plus the signal that
+// killed it; false when systemd records no end of a main process.
+func exitStatus(st UnitState) (int, bool) {
+	switch c, n := st.ExecMainCode, int(st.ExecMainStatus); {
+	case c == 1 && n >= 0 && n <= 255: // CLD_EXITED
+		return n, true
+	case (c == 2 || c == 3) && n > 0 && n < 128: // CLD_KILLED, CLD_DUMPED
+		return 128 + n, true
+	}
+	return 0, false
+}
+
+// registered is user's registry entry, or nil.
+func (s *Server) registered(user string) *live {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live[user]
+}
+
+// drop removes e from the registry, unless a later launch already replaced
+// it, and releases anyone waiting on its end.
+func (s *Server) drop(e *live) {
+	s.mu.Lock()
+	if s.live[e.User] == e {
+		delete(s.live, e.User)
+	}
+	s.mu.Unlock()
+	close(e.done)
 }
 
 // Serve accepts connections until ctx ends: one request line in, one result line out.
@@ -200,17 +322,38 @@ func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
 	if err != nil {
 		return
 	}
+	s.serve(ctx, c, peer)
+}
+
+// serve answers one request on c. With Wait, a launch's connection stays
+// open until its invocation ends and then carries launch.ended; when how it
+// ended is unknown, the connection closes with nothing more, so the client
+// reports an unknown end rather than a status nobody saw.
+func (s *Server) serve(ctx context.Context, c net.Conn, peer PeerCred) {
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var res Result
-	if req, err := ReadRequest(c); err != nil {
+	var e *live
+	req, err := ReadRequest(c)
+	if err != nil {
 		res = refusal(CodeRequest, err)
 	} else {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		res = s.Handle(ctx, peer, req)
+		hctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		res, e = s.handle(hctx, peer, req)
 		cancel()
 	}
 	_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	_ = writeResult(c, res)
+	if err := writeResult(c, res); err != nil || e == nil || !req.Wait {
+		return
+	}
+	select {
+	case <-e.done:
+	case <-ctx.Done():
+		return
+	}
+	if e.end != nil {
+		_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		_ = json.NewEncoder(c).Encode(e.end)
+	}
 }
 
 func peerCred(c *net.UnixConn) (PeerCred, error) {

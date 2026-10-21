@@ -20,7 +20,9 @@
 package nodelaunch
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -39,7 +41,9 @@ const (
 	sdManager = "org.freedesktop.systemd1.Manager"
 	sdUnit    = "org.freedesktop.systemd1.Unit"
 	sdService = "org.freedesktop.systemd1.Service"
+	sdProps   = "org.freedesktop.DBus.Properties"
 	jobPrefix = "/org/freedesktop/systemd1/job/"
+	unitNS    = dbus.ObjectPath("/org/freedesktop/systemd1/unit")
 
 	maxEarly    = 16              // JobRemoved kept per Start while its job path is unknown
 	waitCeiling = 5 * time.Minute // a job wait with no ctx deadline still ends
@@ -73,8 +77,10 @@ type Systemd struct {
 
 	once sync.Once
 	gone chan struct{} // closed once the subscription ends; nothing more will be delivered
-	mu   sync.Mutex    // guards live and every start's fields; never held across a call
+	mu   sync.Mutex    // guards live, watch and every start's fields; never held across a call
 	live map[*start]struct{}
+	// watch is each watched unit's poke channels; nil once the subscription ends.
+	watch map[dbus.ObjectPath]map[chan struct{}]struct{}
 }
 
 type jobResult struct {
@@ -93,7 +99,8 @@ type start struct {
 }
 
 func newSystemd(b bus, jobs <-chan *dbus.Signal, owner string) *Systemd {
-	return &Systemd{bus: b, jobs: jobs, owner: owner, gone: make(chan struct{}), live: map[*start]struct{}{}}
+	return &Systemd{bus: b, jobs: jobs, owner: owner, gone: make(chan struct{}), live: map[*start]struct{}{},
+		watch: map[dbus.ObjectPath]map[chan struct{}]struct{}{}}
 }
 
 // UnitState is what the manager reports about an instance.
@@ -104,6 +111,12 @@ type UnitState struct {
 	NeedReload   bool // NeedDaemonReload: the files on disk are not the ones systemd loaded
 	MainPID      uint32
 	ControlGroup string
+	// InvocationID is the unit's current invocation, 32 lowercase hex digits
+	// (D-Bus type ay, measured on systemd 255.4); all zeros when it has none.
+	InvocationID string
+	// ExecMainCode and ExecMainStatus are how the main process last ended:
+	// a CLD_* code (1 exited, 2 killed, 3 dumped) and its status or signal.
+	ExecMainCode, ExecMainStatus int32
 }
 
 func unitName(user string) (string, error) { return nodeunit.UnitName(user) }
@@ -147,9 +160,16 @@ func (s *Systemd) load(ctx context.Context, user string) (dbus.ObjectPath, error
 	return path, nil
 }
 
-// State reads the instance's fragment, drop-ins, active state, main pid and
-// cgroup. A property the manager does not return, or returns with another
-// type, is an error, never a zero value.
+// State reads the instance's fragment, drop-ins, active state, main pid,
+// cgroup, invocation and how its main process last ended. A property the
+// manager does not return, or returns with another type, is an error, never
+// a zero value.
+//
+// Each property is its own bus call, so the reads are not one snapshot. They
+// are bracketed by InvocationID, read first and last: every start acquires a
+// new invocation, so when both reads agree no other invocation began between
+// them and every value belongs to that one. When they differ the read is an
+// error, never a mix of two invocations.
 func (s *Systemd) State(ctx context.Context, user string) (UnitState, error) {
 	path, err := s.load(ctx, user)
 	if err != nil {
@@ -160,16 +180,21 @@ func (s *Systemd) State(ctx context.Context, user string) (UnitState, error) {
 		err error
 	}
 	var st UnitState
+	var first, invocation []byte
 	for _, p := range []struct {
 		name string
 		into any
 	}{
+		{sdUnit + ".InvocationID", &first},
 		{sdUnit + ".FragmentPath", &st.Fragment},
 		{sdUnit + ".DropInPaths", &st.DropIns},
 		{sdUnit + ".ActiveState", &st.ActiveState},
 		{sdUnit + ".NeedDaemonReload", &st.NeedReload},
 		{sdService + ".MainPID", &st.MainPID},
 		{sdService + ".ControlGroup", &st.ControlGroup},
+		{sdService + ".ExecMainCode", &st.ExecMainCode},
+		{sdService + ".ExecMainStatus", &st.ExecMainStatus},
+		{sdUnit + ".InvocationID", &invocation},
 	} {
 		r, err := bounded(ctx, nil, func(ctx context.Context) prop {
 			v, err := s.bus.Property(ctx, path, p.name)
@@ -185,7 +210,71 @@ func (s *Systemd) State(ctx context.Context, user string) (UnitState, error) {
 			return UnitState{}, fmt.Errorf("%s: %w", p.name, err)
 		}
 	}
+	// systemd sends an empty array for a unit with no invocation and 16
+	// bytes otherwise; anything else is not an id.
+	if len(invocation) != 0 && len(invocation) != 16 {
+		return UnitState{}, fmt.Errorf("%s.InvocationID: %d bytes, want 0 or 16", sdUnit, len(invocation))
+	}
+	if !bytes.Equal(first, invocation) {
+		return UnitState{}, fmt.Errorf("%s.InvocationID changed while the unit was read; read it again", sdUnit)
+	}
+	st.InvocationID = hex.EncodeToString(invocation)
 	return st, nil
+}
+
+// Watch pokes the returned channel (capacity 1, so pokes coalesce) whenever
+// the manager reports a property change on user's unit. A poke says only
+// "read State again": signals can arrive out of order, so the watcher
+// re-reads rather than trusting a signal's values. The channel is closed
+// when the subscription ends; stop releases it.
+func (s *Systemd) Watch(ctx context.Context, user string) (<-chan struct{}, func(), error) {
+	path, err := s.load(ctx, user)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.once.Do(func() { go s.dispatch() })
+	ch := make(chan struct{}, 1)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.watch == nil {
+		return nil, nil, errors.New("system bus closed; the unit cannot be watched")
+	}
+	if s.watch[path] == nil {
+		s.watch[path] = map[chan struct{}]struct{}{}
+	}
+	s.watch[path][ch] = struct{}{}
+	return ch, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.watch != nil {
+			delete(s.watch[path], ch)
+			if len(s.watch[path]) == 0 {
+				delete(s.watch, path)
+			}
+		}
+	}, nil
+}
+
+// poke tells every watch on path to re-read, without blocking: a pending
+// poke already says so.
+func (s *Systemd) poke(path dbus.ObjectPath) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.watch[path] {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// unitChanged accepts PropertiesChanged on a unit object from the manager's
+// own name and returns that object's path.
+func unitChanged(sig *dbus.Signal, owner string) (dbus.ObjectPath, bool) {
+	if sig.Sender != owner || sig.Name != sdProps+".PropertiesChanged" || !strings.HasPrefix(string(sig.Path), string(unitNS)+"/") {
+		return "", false
+	}
+	return sig.Path, true
 }
 
 // Start queues a start job in "fail" mode, so a conflicting job is refused
@@ -345,6 +434,10 @@ func parseJobRemoved(sig *dbus.Signal, owner string) (jobResult, string, bool) {
 // for its reply buffers its unit's results until it knows its path.
 func (s *Systemd) dispatch() {
 	for sig := range s.jobs {
+		if path, ok := unitChanged(sig, s.owner); ok {
+			s.poke(path)
+			continue
+		}
 		r, unit, ok := parseJobRemoved(sig, s.owner)
 		if !ok {
 			continue
@@ -367,9 +460,20 @@ func (s *Systemd) dispatch() {
 		}
 		s.mu.Unlock()
 	}
+	s.closeAll()
+}
+
+// closeAll marks the subscription ended and closes every watch.
+func (s *Systemd) closeAll() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	close(s.gone)
-	s.mu.Unlock()
+	for _, chans := range s.watch {
+		for ch := range chans {
+			close(ch)
+		}
+	}
+	s.watch = nil
 }
 
 func (s *Systemd) forget(st *start) {
@@ -411,13 +515,19 @@ func (b conn) Property(ctx context.Context, path dbus.ObjectPath, name string) (
 }
 
 // Connect opens the system bus, subscribes to the manager's job signals
-// before any job is queued (so none is missed), and returns the client.
+// before any job is queued (so none is missed) and to its units' property
+// changes (the launch watcher), and returns the client.
 func Connect() (*Systemd, func() error, error) {
 	c, err := dbus.ConnectSystemBus()
 	if err != nil {
 		return nil, nil, err
 	}
 	if err := c.AddMatchSignal(dbus.WithMatchObjectPath(sdPath), dbus.WithMatchInterface(sdManager), dbus.WithMatchMember("JobRemoved")); err != nil {
+		_ = c.Close()
+		return nil, nil, err
+	}
+	if err := c.AddMatchSignal(dbus.WithMatchPathNamespace(unitNS), dbus.WithMatchInterface(sdProps),
+		dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, sdUnit)); err != nil {
 		_ = c.Close()
 		return nil, nil, err
 	}
