@@ -111,6 +111,7 @@ func AttachCmd() *cobra.Command {
 	var replace bool
 	var to, output, trustBundle string
 	var jf jfrogFlags
+	var trust replaceTrustFlags
 	cmd := &cobra.Command{
 		Use:   "attach <repo>@sha256:<hex> --envelope FILE [--envelope FILE...]",
 		Short: "Attach signed attestations to an OCI image",
@@ -121,14 +122,8 @@ func AttachCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(envelopes) == 0 {
-				return errors.New("attach needs at least one --envelope")
-			}
-			if !attachTargets[to] {
-				return fmt.Errorf("--to %q: want auto, referrers, cosign-att, jfrog-evidence or all", to)
-			}
-			if output != formatText && output != flagJSON {
-				return fmt.Errorf("--format %q: want text or json", output)
+			if err := checkAttachFlags(envelopes, to, output); err != nil {
+				return err
 			}
 			d, err := ociattach.ParseDigestRef(args[0])
 			if err != nil {
@@ -139,6 +134,11 @@ func AttachCmd() *cobra.Command {
 				return err
 			}
 			reg := ociRegistry(cmd)
+			if replace {
+				if reg.Trust, err = trust.resolve(cmd); err != nil {
+					return err
+				}
+			}
 			var results []attachResult
 			var failed error
 			for _, path := range envelopes {
@@ -160,6 +160,7 @@ func AttachCmd() *cobra.Command {
 	cmd.Flags().StringVar(&output, "format", formatText, "Output format: text (default) or json")
 	cmd.Flags().StringVar(&trustBundle, "trust-bundle", "", "PEM CA certificates the verifier is given (the platform's signing.trust_bundle_pem); an intermediate it holds byte for byte is left out of the Sigstore bundle")
 	jf.register(cmd, true)
+	trust.register(cmd)
 	cmd.AddCommand(jfrogKeyCmd())
 	return cmd
 }
@@ -186,6 +187,19 @@ const (
 	routeJFrog = "jfrog-evidence"
 	routeAll   = "all"
 )
+
+// checkAttachFlags refuses a command line attach cannot act on.
+func checkAttachFlags(envelopes []string, to, output string) error {
+	switch {
+	case len(envelopes) == 0:
+		return errors.New("attach needs at least one --envelope")
+	case !attachTargets[to]:
+		return fmt.Errorf("--to %q: want auto, referrers, cosign-att, jfrog-evidence or all", to)
+	case output != formatText && output != flagJSON:
+		return fmt.Errorf("--format %q: want text or json", output)
+	}
+	return nil
+}
 
 var attachTargets = map[string]bool{"auto": true, routeAll: true, ociattach.RouteReferrers: true, ociattach.RouteCosignAtt: true, routeJFrog: true}
 

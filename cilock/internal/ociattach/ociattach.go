@@ -116,6 +116,8 @@ func (r rawManifest) MediaType() (types.MediaType, error) { return types.OCIMani
 type Registry struct {
 	Transport http.RoundTripper
 	Options   []remote.Option
+	// Trust is what --replace trusts to call an attached VSA newer (8c rule 6).
+	Trust ReplaceTrust
 }
 
 func (r Registry) transport() http.RoundTripper {
@@ -170,7 +172,7 @@ func AttachWith(d name.Digest, env dsse.Envelope, replace bool, reg Registry, op
 		return v1.Hash{}, err
 	}
 	if replace {
-		if err := refuseStale(d, r.digest, mine, predicateType, reg); err != nil {
+		if err := refuseStale(d, r.digest, mine, predicateType, MayAdmit(env), reg); err != nil {
 			return v1.Hash{}, err
 		}
 	}
@@ -202,12 +204,21 @@ var ErrNotConfirmed = errors.New("attestation not confirmed attached")
 // type a reader that takes any match would find.
 var ErrStaleVerdict = errors.New("--replace: a newer verdict is already attached; this one is stale and was not written")
 
+// ErrUnreadNewer marks a --replace that could not read an attached referrer,
+// so could not tell whether it holds a newer verdict. Nothing is written: the
+// unread one may be a newer FAILED this verdict must not sit beside.
+var ErrUnreadNewer = errors.New("--replace: an attached verdict could not be read to tell whether it is newer; nothing was written")
+
 // refuseStale fails when a listed referrer of d, other than own, is a VSA of
-// predicateType that supersedes mine. A referrer it cannot read or order does
-// not block: prune leaves those too, and a concurrent newer write that lands
-// after this check is kept by prune, so the image then holds both and Kyverno
-// denies on the newer one if it fails.
-func refuseStale(d name.Digest, own v1.Hash, mine verdictTime, predicateType string, reg Registry) error {
+// predicateType that reg.Trust vouches for and that supersedes mine (8c rule
+// 6). When this verdict may admit (MayAdmit), a listed referrer it cannot
+// read fails it too, a manifest that 404s included: that one may be the newer
+// FAILED, not yet replicated to the replica that answered. One that reads but
+// is not a bundle, not about d, not of this type, or not vouched for has no
+// say in the order. A concurrent newer write that lands after this check is
+// kept by prune, so the image then holds both and Kyverno denies on the newer
+// one if it fails.
+func refuseStale(d name.Digest, own v1.Hash, mine verdictTime, predicateType string, mayAdmit bool, reg Registry) error {
 	listed, _, err := listReferrers(d, reg) // uncapped, as admit reads it: a replace past the cap must still run
 	if err != nil {
 		return err
@@ -216,12 +227,31 @@ func refuseStale(d name.Digest, own v1.Hash, mine verdictTime, predicateType str
 		if desc.Digest == own {
 			continue
 		}
-		t, ok, err := signedTimeOf(d, desc.Digest, predicateType, reg)
-		if err == nil && ok && t.supersedes(mine) {
+		e, err := fetchOne(d, desc.Digest, reg)
+		switch {
+		case errors.Is(err, errNotBundle):
+			continue
+		case err != nil && mayAdmit:
+			return fmt.Errorf("%w: referrer %s of %s: %w", ErrUnreadNewer, desc.Digest, d, err)
+		case err != nil:
+			continue // a FAILED is written anyway: refusing it could leave an older PASSED alone
+		}
+		if t, ok := trustedTime(e, d, predicateType, reg.Trust); ok && t.supersedes(mine) {
 			return fmt.Errorf("%w: referrer %s of %s is signed at %s", ErrStaleVerdict, desc.Digest, d, t.tv.Format(time.RFC3339))
 		}
 	}
 	return nil
+}
+
+// trustedTime is e's verdict time when e is a VSA about d of predicateType
+// that trust vouches for, the only VSAs that can make a --replace stale.
+func trustedTime(e dsse.Envelope, d name.Digest, predicateType string, trust ReplaceTrust) (verdictTime, bool) {
+	pt, err := checkEnvelope(e, d)
+	if err != nil || pt != predicateType || !trust.Vouches(e) {
+		return verdictTime{}, false
+	}
+	t, err := signedTime(e, pt)
+	return t, err == nil
 }
 
 // PruneError reports an attach that is confirmed but could not remove every

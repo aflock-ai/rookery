@@ -197,9 +197,12 @@ func AttachCosignAtt(d name.Digest, raw []byte, replace bool, reg Registry) (v1.
 		return v1.Hash{}, err
 	}
 	layer := blob(raw, dsseLayerType)
-	keep, newer := attKeep(d, before, layer.digest, mine, predicateType, replace, reg)
+	keep, newer, unread := attKeep(d, before, layer.digest, mine, predicateType, replace, reg)
 	if newer {
 		return v1.Hash{}, fmt.Errorf("%w: %s already holds a VSA signed after this one", ErrStaleVerdict, attTag(d))
+	}
+	if unread != nil && rawMayAdmit(raw) {
+		return v1.Hash{}, unread
 	}
 	// Only a DSSE layer is read back as an envelope, so the same bytes under
 	// another media type are not this attestation.
@@ -274,33 +277,44 @@ func attWrite(d name.Digest, read v1.Hash, m []byte, cfg, layer blobInfo, reg Re
 
 // attKeep is the indexes of before's layers that the new image keeps: all of
 // them, except, with replace, the VSAs about d of predicateType that mine
-// supersedes. A layer it cannot read or order stays. newer reports, with
-// replace, a VSA of predicateType that supersedes mine.
-func attKeep(d name.Digest, before attImage, mineDigest v1.Hash, mine verdictTime, predicateType string, replace bool, reg Registry) (keep []int, newer bool) {
+// supersedes. A layer it cannot read or order stays. With replace, newer
+// reports a VSA reg.Trust vouches for that supersedes mine (8c rule 6), and
+// unread the first layer it could not read, which may be such a VSA.
+func attKeep(d name.Digest, before attImage, mineDigest v1.Hash, mine verdictTime, predicateType string, replace bool, reg Registry) (keep []int, newer bool, unread error) {
 	for i, ld := range before.descs {
 		if !replace || ld.Digest == mineDigest {
 			keep = append(keep, i)
 			continue
 		}
-		env, ok, err := layerEnvelope(d, ld, reg)
-		if err != nil || !ok {
-			keep = append(keep, i)
-			continue
+		drop, isNewer, err := attLayer(d, ld, mine, predicateType, reg)
+		if err != nil && unread == nil {
+			unread = fmt.Errorf("%w: %s layer %s: %w", ErrUnreadNewer, attTag(d), ld.Digest, err)
 		}
-		pt, cerr := checkEnvelope(env, d)
-		if cerr != nil || pt != predicateType {
-			keep = append(keep, i)
-			continue
-		}
-		t, terr := signedTime(env, pt)
-		if terr != nil || !mine.supersedes(t) {
+		if !drop {
 			keep = append(keep, i)
 		}
-		if terr == nil && t.supersedes(mine) {
-			newer = true
-		}
+		newer = newer || isNewer
 	}
-	return keep, newer
+	return keep, newer, unread
+}
+
+// attLayer classifies one .att layer for a replace by mine: drop when mine
+// supersedes it, newer when it is a VSA reg.Trust vouches for that supersedes
+// mine, and err when it could not be read at all.
+func attLayer(d name.Digest, ld v1.Descriptor, mine verdictTime, predicateType string, reg Registry) (drop, newer bool, err error) {
+	env, ok, err := layerEnvelope(d, ld, reg)
+	if err != nil || !ok {
+		return false, false, err
+	}
+	pt, cerr := checkEnvelope(env, d)
+	if cerr != nil || pt != predicateType {
+		return false, false, nil //nolint:nilerr // a statement not about d, or of another type, is not ours to order
+	}
+	t, terr := signedTime(env, pt)
+	if terr != nil {
+		return false, false, nil //nolint:nilerr // a VSA with no time to order by orders nothing and stays
+	}
+	return mine.supersedes(t), t.supersedes(mine) && reg.Trust.Vouches(env), nil
 }
 
 // attManifest builds the new .att manifest and config: the kept layers'
@@ -362,6 +376,12 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// rawMayAdmit is MayAdmit for an envelope file attPrepare already parsed.
+func rawMayAdmit(raw []byte) bool {
+	var env dsse.Envelope
+	return json.Unmarshal(raw, &env) != nil || MayAdmit(env)
 }
 
 func containsLayer(ds []v1.Descriptor, h v1.Hash, mt types.MediaType) bool {

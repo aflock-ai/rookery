@@ -111,18 +111,19 @@ func TestCosignAttTwiceIsOneLayer(t *testing.T) {
 
 func TestCosignAttReplaceDropsOnlyStrictlyOlderVSAs(t *testing.T) {
 	d := pushImage(t, false)
-	tsa := bundletest.NewTSA(t)
-	old := indented(t, vsa(t, tsa, d, "PASSED"))
-	other, _ := bundletest.Signed(t, tsa, hexOf(d), "https://slsa.dev/provenance/v1", map[string]any{})
+	s := newSigner(t)
+	reg := Registry{Trust: s.trust(t)}
+	old := indented(t, s.vsa(t, d, "PASSED"))
+	other, _ := bundletest.Signed(t, s.tsa, hexOf(d), "https://slsa.dev/provenance/v1", map[string]any{})
 	otherRaw := indented(t, other)
-	newer := indented(t, vsa(t, tsa, d, "FAILED"))
-	newest := vsa(t, tsa, d, "PASSED")
+	newer := indented(t, s.vsa(t, d, "FAILED"))
+	newest := s.vsa(t, d, "PASSED")
 
 	for _, raw := range [][]byte{old, otherRaw} {
-		_, err := AttachCosignAtt(d, raw, false, Registry{})
+		_, err := AttachCosignAtt(d, raw, false, reg)
 		require.NoError(t, err)
 	}
-	_, err := AttachCosignAtt(d, newer, true, Registry{})
+	_, err := AttachCosignAtt(d, newer, true, reg)
 	require.NoError(t, err)
 	layers, _ := cosignLayers(t, d)
 	require.Equal(t, [][]byte{otherRaw, newer}, layers, "the older VSA goes, another predicate type stays")
@@ -130,15 +131,53 @@ func TestCosignAttReplaceDropsOnlyStrictlyOlderVSAs(t *testing.T) {
 	// An older verdict, attached late with --replace, is stale: it removes
 	// nothing newer and is not written beside it, so no reader finds the
 	// older PASSED next to the newer FAILED.
-	_, err = AttachCosignAtt(d, old, true, Registry{})
+	_, err = AttachCosignAtt(d, old, true, reg)
 	require.ErrorIs(t, err, ErrStaleVerdict)
 	layers, _ = cosignLayers(t, d)
 	require.Equal(t, [][]byte{otherRaw, newer}, layers)
 
-	_, err = AttachCosignAtt(d, indented(t, newest), true, Registry{})
+	_, err = AttachCosignAtt(d, indented(t, newest), true, reg)
 	require.NoError(t, err)
 	layers, _ = cosignLayers(t, d)
 	require.Equal(t, [][]byte{otherRaw, indented(t, newest)}, layers)
+}
+
+// A later VSA on the tag by an untrusted signer has no say in the order
+// (8c rule 6): it cannot make a legitimate --replace stale.
+func TestCosignAttForgedLaterVerdictDoesNotMakeAReplaceStale(t *testing.T) {
+	d := pushImage(t, false)
+	legit, forger := newSigner(t), newSigner(t)
+	mine := indented(t, legit.vsa(t, d, "FAILED"))
+	forged := indented(t, forger.vsa(t, d, "PASSED"))
+	_, err := AttachCosignAtt(d, forged, false, Registry{})
+	require.NoError(t, err)
+	_, err = AttachCosignAtt(d, mine, true, Registry{Trust: legit.trust(t)})
+	require.NoError(t, err)
+	layers, _ := cosignLayers(t, d)
+	require.Equal(t, [][]byte{forged, mine}, layers, "the FAILED is written; the forged one is not ordered, so stays")
+}
+
+// A layer --replace cannot read may be a newer FAILED: a verdict that may
+// admit is not written beside it, and a FAILED is.
+func TestCosignAttUnreadableLayerRefusesOnlyAVerdictThatMayAdmit(t *testing.T) {
+	d := pushImage(t, false)
+	s := newSigner(t)
+	held := indented(t, s.vsa(t, d, "FAILED"))
+	_, err := AttachCosignAtt(d, held, false, Registry{})
+	require.NoError(t, err)
+	rt := blobGone{base: remote.DefaultTransport, suffix: "/blobs/" + blob(held, dsseLayerType).digest.String()}
+	reg := Registry{Transport: rt, Trust: s.trust(t)}
+
+	_, err = AttachCosignAtt(d, indented(t, s.vsa(t, d, "PASSED")), true, reg)
+	require.ErrorIs(t, err, ErrUnreadNewer)
+	layers, _ := cosignLayers(t, d)
+	require.Equal(t, [][]byte{held}, layers, "nothing was written")
+
+	failed := indented(t, s.vsa(t, d, "FAILED"))
+	_, err = AttachCosignAtt(d, failed, true, reg)
+	require.NoError(t, err)
+	layers, _ = cosignLayers(t, d)
+	require.Equal(t, [][]byte{held, failed}, layers, "the FAILED is written; the unreadable layer stays")
 }
 
 // The envelope's bytes already in the tag under another media type are not

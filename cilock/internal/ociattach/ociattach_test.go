@@ -19,6 +19,10 @@ package ociattach
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -31,8 +35,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/policy"
+	"github.com/aflock-ai/rookery/attestation/timestamp"
 	"github.com/aflock-ai/rookery/cilock/internal/ocibundle"
 	"github.com/aflock-ai/rookery/cilock/internal/ocibundle/bundletest"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -259,25 +265,111 @@ func TestConcurrentReplacesLeaveTheNewestAndFailTheOther(t *testing.T) {
 
 // The mirror image, and the fail-open of #13077: the replace that runs LATER
 // carries the OLDER verdict. It must not remove the newer one.
+// signer is one VSA signer, its timestamp authority, and the ReplaceTrust
+// that vouches for both.
+type signer struct {
+	key *ecdsa.PrivateKey
+	tsa *bundletest.TSA
+}
+
+func newSigner(t *testing.T) signer {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	return signer{key: key, tsa: bundletest.NewTSA(t)}
+}
+
+// vsa is a VSA by s, timestamped at its timeVerified, later than every vsa
+// made before it.
+func (s signer) vsa(t *testing.T, d name.Digest, result string) dsse.Envelope {
+	t.Helper()
+	tv := time.Now().Add(-time.Hour + time.Duration(vsaClock.Add(1))*time.Second)
+	return bundletest.SignedBy(t, s.key, s.tsa.At(tv), hexOf(d), bundletest.VSAType, map[string]any{
+		"verificationResult": result, "timeVerified": tv.Format(time.RFC3339Nano),
+	})
+}
+
+func (s signer) trust(t *testing.T) ReplaceTrust {
+	t.Helper()
+	v, err := cryptoutil.NewVerifier(&s.key.PublicKey)
+	require.NoError(t, err)
+	return ReplaceTrust{
+		Keys:       []cryptoutil.Verifier{v},
+		Timestamps: []timestamp.TimestampVerifier{timestamp.NewVerifier(timestamp.VerifyWithCerts([]*x509.Certificate{s.tsa.Root}))},
+	}
+}
+
 func TestAnOlderVerdictNeverRemovesANewerOne(t *testing.T) {
 	d := pushImage(t, true)
-	tsa := bundletest.NewTSA(t)
-	older, newer := vsa(t, tsa, d, "PASSED"), vsa(t, tsa, d, "FAILED")
-	_, err := Attach(d, newer, true, Registry{})
+	s := newSigner(t)
+	reg := Registry{Trust: s.trust(t)}
+	older, newer := s.vsa(t, d, "PASSED"), s.vsa(t, d, "FAILED")
+	_, err := Attach(d, newer, true, reg)
 	require.NoError(t, err)
-	_, err = Attach(d, older, true, Registry{})
-	require.ErrorIs(t, err, ErrStaleVerdict, "a --replace older than the attached verdict is not written")
+	_, err = Attach(d, older, true, reg)
+	require.ErrorIs(t, err, ErrStaleVerdict, "a --replace older than a trusted attached verdict is not written")
 
 	got, err := Fetch(d, bundletest.VSAType, Registry{})
 	require.NoError(t, err)
 	require.Equal(t, []dsse.Envelope{newer}, got, "the FAILED stays, and no older PASSED sits beside it")
 
 	// Without --replace an attach only adds; the FAILED still stays.
-	_, err = Attach(d, older, false, Registry{})
+	_, err = Attach(d, older, false, reg)
 	require.NoError(t, err)
 	got, err = Fetch(d, bundletest.VSAType, Registry{})
 	require.NoError(t, err)
 	require.ElementsMatch(t, []dsse.Envelope{older, newer}, got, "the FAILED stays; Kyverno denies on it")
+}
+
+// Anyone who can write referrers can attach a VSA dated later than the real
+// one. Without trust in its signer and timestamp authority it has no say in
+// the order, so it cannot make a legitimate --replace stale (8c rule 6).
+func TestAForgedLaterVerdictDoesNotMakeAReplaceStale(t *testing.T) {
+	d := pushImage(t, true)
+	legit, forger := newSigner(t), newSigner(t)
+	reg := Registry{Trust: legit.trust(t)}
+	mine := legit.vsa(t, d, "FAILED")
+	forged := forger.vsa(t, d, "PASSED") // signed and timestamped later, by an untrusted key and authority
+	_, err := Attach(d, forged, false, Registry{})
+	require.NoError(t, err)
+
+	_, err = Attach(d, mine, true, reg)
+	require.NoError(t, err, "the forged later PASSED does not make the real FAILED stale")
+	got, err := Fetch(d, bundletest.VSAType, Registry{})
+	require.NoError(t, err)
+	require.Contains(t, got, mine, "the FAILED is attached, so Kyverno denies")
+
+	_, err = Attach(d, legit.vsa(t, d, "PASSED"), true, Registry{})
+	require.NoError(t, err, "with no trust at all, nothing is newer either")
+}
+
+// A referrer --replace cannot read may be a newer FAILED, so a verdict that
+// may admit is not written beside it. A FAILED is written anyway: refusing it
+// could leave an older PASSED as the image's only verdict.
+func TestAnUnreadableReferrerRefusesOnlyAVerdictThatMayAdmit(t *testing.T) {
+	d := pushImage(t, true)
+	s := newSigner(t)
+	held := s.vsa(t, d, "FAILED")
+	_, err := Attach(d, held, false, Registry{})
+	require.NoError(t, err)
+	b, err := ocibundle.FromEnvelope(held)
+	require.NoError(t, err)
+	rt := blobGone{base: remote.DefaultTransport, suffix: "/blobs/" + blob(b, ocibundle.MediaType).digest.String()}
+	reg := Registry{Transport: rt, Trust: s.trust(t)}
+
+	passed := s.vsa(t, d, "PASSED")
+	_, err = Attach(d, passed, true, reg)
+	require.ErrorIs(t, err, ErrUnreadNewer)
+	l, _, err := listReferrers(d, Registry{})
+	require.NoError(t, err)
+	require.Len(t, l, 1, "nothing was written")
+
+	_, err = Attach(d, s.vsa(t, d, "FAILED"), true, reg)
+	var pe *PruneError
+	require.ErrorAs(t, err, &pe, "the FAILED is written; only the unreadable one is left")
+	l, _, err = listReferrers(d, Registry{})
+	require.NoError(t, err)
+	require.Len(t, l, 2)
 }
 
 // --replace orders by a signed time, so a statement without one is refused
