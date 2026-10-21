@@ -16,6 +16,21 @@ timestamper, and storage, or run fully offline.
 
 ## Install
 
+Releases are published on **[cilock.dev](https://cilock.dev)**, not on the
+rookery repository's GitHub Releases page.
+
+```bash
+# Install script (Linux, macOS)
+curl -fsSL https://cilock.dev/install.sh | sh
+
+# Or Homebrew (macOS, Linux)
+brew install aflock-ai/tap/cilock
+```
+
+The [installation docs](https://www.testifysec.com/docs/cilock/getting-started/installation/)
+cover version pinning, Windows, manual downloads and binary verification. To
+build from source instead:
+
 ```bash
 go install github.com/aflock-ai/rookery/cilock/cmd/cilock@latest
 ```

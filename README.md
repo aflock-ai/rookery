@@ -12,6 +12,28 @@ Rookery is the upstream for **[`cilock`](cilock/)** (witness-compatible attestat
 
 ---
 
+## Install
+
+cilock releases are published on **[cilock.dev](https://cilock.dev)**, not on this repository's GitHub Releases page. The `v1.0.0-rc1` release there is an old pre-release; cilock.dev's [manifest](https://cilock.dev/dl/manifest.json) lists the current version.
+
+```bash
+# Install script (Linux, macOS): picks your OS/arch, checks the download, installs cilock
+curl -fsSL https://cilock.dev/install.sh | sh
+
+# Or Homebrew (macOS, Linux)
+brew install aflock-ai/tap/cilock
+```
+
+Pin a version with `CILOCK_VERSION=v<x.y.z>`, or choose the directory with `CILOCK_BIN_DIR`. Windows, manual downloads, checksums and binary verification are covered in the [installation docs](https://www.testifysec.com/docs/cilock/getting-started/installation/).
+
+To build from source instead:
+
+```bash
+go install github.com/aflock-ai/rookery/cilock/cmd/cilock@latest
+```
+
+---
+
 ## What you actually get
 
 | You want to… | Use |
@@ -33,8 +55,7 @@ Run `cilock --help` for the full command list (`attest`, `bundle`, `policy`, `pl
 ## Quick start
 
 ```bash
-# Install cilock (witness-compatible CLI, all plugins)
-go install github.com/aflock-ai/rookery/cilock/cmd/cilock@latest
+# Install cilock first (see Install above)
 
 # Wrap a build step — produces an in-toto/DSSE attestation
 # (product + material are always recorded; pass --offline to sign fully offline)
