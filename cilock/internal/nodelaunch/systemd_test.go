@@ -731,3 +731,33 @@ func TestWatchPokesOnlyForTheManagersChangeToTheUnit(t *testing.T) {
 	_, _, err = s.Watch(ctx, "agent1")
 	require.ErrorContains(t, err, "closed")
 }
+
+func listed(names ...string) []any {
+	rows := make([][]any, 0, len(names))
+	for _, n := range names {
+		rows = append(rows, []any{n, "", "loaded", "active", "running", "", dbus.ObjectPath("/u"), uint32(0), "", dbus.ObjectPath("/")})
+	}
+	return []any{rows}
+}
+
+// Running asks for every non-idle cilock-agent@ instance and names each
+// agent; a name the node could not have built is refused, not skipped.
+func TestRunningNamesTheAgentOfEveryLiveInstance(t *testing.T) {
+	ctx := timeout(t, 5*time.Second)
+	s, b := newFake(t)
+	b.script[sdManager+".ListUnitsByPatterns"] = []step{{body: listed(unit1, unit2)}}
+	users, err := s.Running(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"agent1", "agent2"}, users)
+	require.Equal(t, []any{[]string{"active", "activating", "deactivating", "reloading", "refreshing"},
+		[]string{"cilock-agent@*.service"}}, b.calls[len(b.calls)-1].args)
+
+	for _, bad := range []string{"cilock-agent@.service", "cilock-agent@a/b.service", "cilock-agent@agent1.service.d", "other@agent1.service"} {
+		b.script[sdManager+".ListUnitsByPatterns"] = []step{{body: listed(unit1, bad)}}
+		_, err := s.Running(ctx)
+		require.Error(t, err, bad)
+	}
+	b.script[sdManager+".ListUnitsByPatterns"] = []step{{err: errors.New("access denied")}}
+	_, err = s.Running(ctx)
+	require.ErrorContains(t, err, "access denied")
+}

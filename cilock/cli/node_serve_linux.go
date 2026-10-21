@@ -50,6 +50,9 @@ func nodeServeCmd() *cobra.Command {
 				return err
 			}
 			defer closeAll()
+			if err := srv.Sweep(cmd.Context()); err != nil {
+				return err
+			}
 			ln, err := nodeserve.Listen(socket)
 			if err != nil {
 				return err

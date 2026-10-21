@@ -159,3 +159,24 @@ func TestALaunchWaitsUntilThePreviousEndIsSeen(t *testing.T) {
 	require.Contains(t, res.Refusal.Message, "not been seen to end")
 	require.Equal(t, 1, units.started, "no second start")
 }
+
+// A node that starts stops every agent unit still running: no session key
+// for it survived the node that launched it. A kill that fails is reported
+// after the rest are tried, and a list that fails stops nothing.
+func TestSweepStopsEveryUnitAStartingNodeFinds(t *testing.T) {
+	s, units, _, _ := newServer(t)
+	units.running = []string{"agent1", "agent2", "agent3"}
+	units.killErr = map[string]error{"agent2": errors.New("access denied")}
+	err := s.Sweep(context.Background())
+	require.ErrorContains(t, err, "access denied")
+	require.Equal(t, []string{"agent1", "agent2", "agent3"}, units.killedUsers)
+
+	s, units, _, _ = newServer(t)
+	require.NoError(t, s.Sweep(context.Background()))
+	require.Zero(t, units.killed, "nothing running, nothing stopped")
+
+	s, units, _, _ = newServer(t)
+	units.running, units.runningErr = []string{"agent1"}, errors.New("bus closed")
+	require.ErrorContains(t, s.Sweep(context.Background()), "bus closed")
+	require.Zero(t, units.killed)
+}

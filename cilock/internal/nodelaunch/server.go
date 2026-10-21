@@ -61,6 +61,26 @@ type unitManager interface {
 	Start(ctx context.Context, user string) error
 	Kill(ctx context.Context, user string) error
 	Watch(ctx context.Context, user string) (<-chan struct{}, func(), error)
+	Running(ctx context.Context) ([]string, error)
+}
+
+// Sweep stops every agent unit running when the node starts (Q3 in
+// alps2-node-signer.md section 13). Its session key was in the memory of a
+// node that has exited, so it can never sign again, and an agent that runs
+// unable to sign looks healthy while producing nothing. Call it before
+// Serve: the registry is empty, so every running unit is an orphan.
+func (s *Server) Sweep(ctx context.Context) error {
+	users, err := s.Units.Running(ctx)
+	if err != nil {
+		return fmt.Errorf("listing orphaned agent units: %w", err)
+	}
+	var errs []error
+	for _, u := range users {
+		if err := s.Units.Kill(ctx, u); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // killTimeout bounds the Kill after a failure, on a fresh ctx, not the request's.

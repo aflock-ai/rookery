@@ -45,6 +45,10 @@ type fakeUnits struct {
 	poke            chan struct{}
 	pokeClosed      sync.Once
 	watchErr        error
+	running         []string // what Running reports
+	runningErr      error
+	killedUsers     []string
+	killErr         map[string]error
 }
 
 // endBus closes the watch channel, as the subscription ending does.
@@ -64,11 +68,13 @@ func (u *fakeUnits) Start(context.Context, string) error {
 	u.startAt = time.Now()
 	return u.startErr
 }
-func (u *fakeUnits) Kill(ctx context.Context, _ string) error {
+func (u *fakeUnits) Kill(ctx context.Context, user string) error {
 	u.killed++
 	u.killCtxErr = ctx.Err()
-	return nil
+	u.killedUsers = append(u.killedUsers, user)
+	return u.killErr[user]
 }
+func (u *fakeUnits) Running(context.Context) ([]string, error) { return u.running, u.runningErr }
 func (u *fakeUnits) Watch(context.Context, string) (<-chan struct{}, func(), error) {
 	return u.poke, func() {}, u.watchErr
 }

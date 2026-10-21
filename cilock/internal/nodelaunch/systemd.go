@@ -498,6 +498,40 @@ func (s *Systemd) Kill(ctx context.Context, user string) error {
 	return nil
 }
 
+// Running names the agent user of every cilock-agent@ instance the manager
+// reports in a state other than inactive or failed. A unit name that is not
+// exactly UnitName(user) for a valid user is refused, not skipped: the sweep
+// would otherwise leave it running.
+func (s *Systemd) Running(ctx context.Context) ([]string, error) {
+	c, err := s.call(ctx, nil, "ListUnitsByPatterns",
+		[]string{"active", "activating", "deactivating", "reloading", "refreshing"}, []string{"cilock-agent@*.service"})
+	if err == nil {
+		err = c.Err
+	}
+	var units []struct {
+		Name, Description, Load, Active, Sub, Following string
+		Path                                            dbus.ObjectPath
+		JobID                                           uint32
+		JobType                                         string
+		JobPath                                         dbus.ObjectPath
+	}
+	if err == nil {
+		err = c.Store(&units)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ListUnitsByPatterns: %w", err)
+	}
+	users := make([]string, 0, len(units))
+	for _, u := range units {
+		user, _ := strings.CutSuffix(strings.TrimPrefix(u.Name, "cilock-agent@"), ".service")
+		if name, err := unitName(user); err != nil || name != u.Name {
+			return nil, fmt.Errorf("unit %q is not a cilock-agent@ instance the node can name", u.Name)
+		}
+		users = append(users, user)
+	}
+	return users, nil
+}
+
 type conn struct{ c *dbus.Conn }
 
 func (b conn) Call(ctx context.Context, path dbus.ObjectPath, method string, args ...any) *dbus.Call {
