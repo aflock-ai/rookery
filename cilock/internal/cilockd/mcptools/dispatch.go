@@ -72,6 +72,21 @@ type Refusal struct {
 // refuse builds the refusal for a catalogued code. Every code above is
 // catalogued (TestEveryCodeIsCatalogued); an uncatalogued one still refuses,
 // with the actor and binding left empty rather than invented.
+// deferredWhy is the reason a deferred tool or flag gives, and what the agent
+// can do instead today: the same command in its own shell, where it runs
+// in-process (cilock-d-ux.md F17). A hidden verb (a path segment starting
+// "_", like the serve role) is never a command an agent runs, so it gets no
+// such hint.
+func deferredWhy(cmd, reason string) string {
+	why := fmt.Sprintf("`%s` arrives with daemon custody: %s", cmd, reason)
+	for _, seg := range strings.Fields(cmd) {
+		if strings.HasPrefix(seg, "_") {
+			return why
+		}
+	}
+	return why + ". cilockd cannot run it yet; run `" + cmd + "` in your own shell, where it works today"
+}
+
 func refuse(code, why string) *Refusal {
 	e, _ := catalog.Lookup(code)
 	return &Refusal{Code: code, FailedBinding: e.Binding, Actor: e.Actor, Why: why}
@@ -144,7 +159,7 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args json.RawMessage
 		return out
 	}
 	if t.Class != Live {
-		out.Refusal = refuse(CodeToolDeferred, fmt.Sprintf("`cilock %s` arrives with daemon custody: %s", t.Path, t.Reason))
+		out.Refusal = refuse(CodeToolDeferred, deferredWhy("cilock "+t.Path, t.Reason))
 		return out
 	}
 	// One parse feeds both the argv and the review, so the review can never
@@ -498,7 +513,7 @@ func reviewArgs(t *Tool, in map[string]json.RawMessage) *Refusal {
 	sort.Strings(names)
 	for _, name := range names {
 		if why, ok := t.refuse[name]; ok {
-			return refuse(CodeToolDeferred, fmt.Sprintf("`cilock %s --%s` arrives with daemon custody: %s", t.Path, name, why))
+			return refuse(CodeToolDeferred, deferredWhy("cilock "+t.Path+" --"+name, why))
 		}
 		if !t.allow[name] {
 			return refuse(CodeRequestSchema, fmt.Sprintf("argument %q of `cilock %s` has not been reviewed for the daemon, so it is not passed", name, t.Path))

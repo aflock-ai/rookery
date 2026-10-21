@@ -75,6 +75,25 @@ func TestDeferredToolRefusesWithCustodyCodeAndRunsNothing(t *testing.T) {
 	}
 }
 
+// A deferred refusal tells the agent what it can do now: run the same command
+// in its own shell, where it works today. Without that, the enroll tool
+// answered "enroll the agent with cilock enroll agent" and every other one
+// "arrives with daemon custody", which both personas read as "doesn't work"
+// (cilock-d-ux.md F17). The role's hidden verbs are never tools, so they get
+// no such hint.
+func TestDeferredRefusalNamesTheShellCommand(t *testing.T) {
+	fx := newFixture()
+	c := caller("1001")
+	out := dispatch(t, fx, &c, "sign", `{}`)
+	if out.Refusal == nil || !strings.Contains(out.Refusal.Why, "run `cilock sign` in your own shell") {
+		t.Errorf("sign: %+v", out.Refusal)
+	}
+	out = dispatch(t, fx, &c, "_serve", `{}`)
+	if out.Refusal == nil || strings.Contains(out.Refusal.Why, "in your own shell") {
+		t.Errorf("_serve: %+v", out.Refusal)
+	}
+}
+
 func TestLiveToolRunsTheCommandsOwnFunction(t *testing.T) {
 	fx := newFixture()
 	c := caller("1001")
