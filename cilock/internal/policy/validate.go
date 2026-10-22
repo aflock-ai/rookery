@@ -734,11 +734,20 @@ func validateRootFunctionaryConstraints(stepName string, index int, constraint *
 }
 
 // uriAdmitsTenantNodes reports whether a tenant-scoped SPIFFE constraint
-// would also match the tenant's node IDs
-// (spiffe://<td>/tenant/<id>/node/<n>): the segment after the tenant is a
-// glob, or is "node" itself. A node is a narrow third signer that signs only
-// its own receipts and egress records, so such a functionary is at best dead
-// and at worst a door Pushgate has to close for it.
+// could also match one of the tenant's node IDs
+// (spiffe://<td>/tenant/<id>/node/<n>). A node is a narrow third signer that
+// signs only its own receipts and egress records, so such a functionary is at
+// best dead and at worst a door Pushgate has to close for it.
+//
+// It over-approximates on purpose (#14757, #14762): it warns unless the
+// pattern PROVABLY cannot reach a node path. certConstraint URIs compile with
+// no separator (attestation/policy certglob.go), so "*" crosses "/" and a
+// pattern such as node/a* admits only some UUIDs; deciding exactly which is a
+// glob-intersection problem, and testing sample IDs misses the rest. What is
+// decidable: the segment after the tenant, read up to its first
+// metacharacter or "/". If that segment is all literal it must be exactly
+// "node"; if it carries a metacharacter, the literal run before it must be a
+// prefix of "node". Anything else (agent/*, agent*/*, NODE/x) cannot match.
 func uriAdmitsTenantNodes(uri string) bool {
 	if !strings.HasPrefix(strings.ToLower(uri), "spiffe://") {
 		return false
@@ -751,9 +760,19 @@ func uriAdmitsTenantNodes(uri string) bool {
 	if !found {
 		return false
 	}
-	kind, _, _ := strings.Cut(rest, "/")
-	return strings.EqualFold(kind, "node") || strings.ContainsAny(kind, "*?[")
+	if i := strings.IndexAny(rest, globMeta); i >= 0 && !strings.Contains(rest[:i], "/") {
+		return strings.HasPrefix(segNodeLiteral, rest[:i])
+	}
+	segment, _, _ := strings.Cut(rest, "/")
+	return segment == segNodeLiteral
 }
+
+// globMeta is every character gobwas/glob gives meaning to, the escape
+// included, so an escaped literal is treated as a pattern (a warning), never
+// read as a literal that rules a node out.
+const globMeta = "*?[]{}\\!"
+
+const segNodeLiteral = "node"
 
 // uriAdmitsEveryTenant reports whether a URI constraint matches agents of
 // any tenant: a bare star, a SPIFFE glob with no tenant segment, or a tenant

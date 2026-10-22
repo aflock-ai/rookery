@@ -26,12 +26,21 @@ import (
 // sign evidence; one pinned to agents, another kind or no tenant does not.
 func TestURIAdmitsTenantNodes(t *testing.T) {
 	const tenant = "spiffe://platform.example/tenant/3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b/"
-	for _, uri := range []string{tenant + "*", tenant + "node/*", tenant + "NODE/x", tenant + "n?de/*", tenant + "[an]*"} {
+	for _, uri := range []string{
+		tenant + "*", tenant + "node/*", tenant + "n?de/*", tenant + "[an]*", tenant + "*/*", tenant + "no*",
+		// #14762: a pattern that admits only SOME node UUIDs still admits nodes.
+		tenant + "node/a*", tenant + "node/3899be69-d857-54c8-b425-a73f8e79b34e", tenant + "node/[0-9a-f]*",
+		tenant + "node/abc", tenant + "[a]gent/*", tenant + "\\node/*", tenant + "{node,agent}/*",
+	} {
 		if !uriAdmitsTenantNodes(uri) {
 			t.Errorf("uriAdmitsTenantNodes(%q) = false", uri)
 		}
 	}
-	for _, uri := range []string{tenant + "agent/*", tenant + "workload/node", "spiffe://platform.example/*", "https://example.com/tenant/x/*", tenant[:len(tenant)-1]} {
+	for _, uri := range []string{
+		tenant + "agent/*", tenant + "workload/node", "spiffe://platform.example/*", "https://example.com/tenant/x/*", tenant[:len(tenant)-1],
+		// #14757: a metacharacter that cannot reach a node ID is no warning.
+		tenant + "agent*/*", tenant + "agent/?*", tenant + "NODE/x", tenant + "nod/*", tenant + "nodes/*",
+	} {
 		if uriAdmitsTenantNodes(uri) {
 			t.Errorf("uriAdmitsTenantNodes(%q) = true", uri)
 		}
