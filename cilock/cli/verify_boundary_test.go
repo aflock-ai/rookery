@@ -97,6 +97,9 @@ func vectorBoundary(t *testing.T, sessionSPKI string, mut ...func(*nodeevidence.
 	lb.Profile.BoundarySHA256, err = nodeevidence.BoundaryDigest(lb.Profile)
 	require.NoError(t, err)
 	st["predicate"] = lb
+	// lb is the v4 view (the base's v6 F1d members fell away in the decode,
+	// and /run is node-masked above), so the statement is the v4 it now is.
+	st["predicateType"] = nodeevidence.BoundaryPredicateType
 	payload, err := json.Marshal(st)
 	require.NoError(t, err)
 	env, err := dsse.Sign(intoto.PayloadType, bytes.NewReader(payload),

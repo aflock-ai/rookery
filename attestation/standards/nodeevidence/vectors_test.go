@@ -140,6 +140,21 @@ func mustJSON(t *testing.T, v any) []byte {
 
 // strict refuses a member the Go types do not have, so a pointer typo cannot
 // leave the base silently unchanged.
+// vectorPredicate decodes a vector's predicate strictly by its type: a v6
+// one as LaunchBoundaryV6, seen through the v4 view the checks read.
+func vectorPredicate(t *testing.T, doc map[string]any) LaunchBoundary {
+	t.Helper()
+	st := doc["inputs"].(map[string]any)["receipt"].(map[string]any)["statement"].(map[string]any)
+	if st["predicateType"] == BoundaryV6PredicateType {
+		var v6 LaunchBoundaryV6
+		strict(t, st["predicate"], &v6)
+		return v6.shared()
+	}
+	var lb LaunchBoundary
+	strict(t, st["predicate"], &lb)
+	return lb
+}
+
 func strict(t *testing.T, v any, into any) {
 	t.Helper()
 	d := json.NewDecoder(bytes.NewReader(mustJSON(t, v)))
@@ -199,7 +214,7 @@ func receiptVerifies(t *testing.T, env dsse.Envelope) bool {
 // deterministic test key.
 func TestVectorsAreWellFormed(t *testing.T) {
 	cases, ins, _, docs := loadVectors(t)
-	reg, bnd := compile(t, RegistrationSchema()), compile(t, BoundarySchema())
+	reg, bnd, bnd6 := compile(t, RegistrationSchema()), compile(t, BoundarySchema()), compile(t, BoundaryV6Schema())
 	named, credited := map[Check]bool{}, 0
 	for i, c := range cases {
 		for _, k := range c.MustFail {
@@ -213,11 +228,14 @@ func TestVectorsAreWellFormed(t *testing.T) {
 		}
 		in := docs[i]["inputs"].(map[string]any)
 		st := in["receipt"].(map[string]any)["statement"].(map[string]any)
-		if valid := bnd.Validate(st["predicate"]) == nil && reg.Validate(in["registration"].(map[string]any)["predicate"]) == nil; valid != c.SchemaValid {
+		schema := bnd
+		if st["predicateType"] == BoundaryV6PredicateType {
+			schema = bnd6
+		}
+		if valid := schema.Validate(st["predicate"]) == nil && reg.Validate(in["registration"].(map[string]any)["predicate"]) == nil; valid != c.SchemaValid {
 			t.Errorf("%s: schema valid %v, declared %v", c.Name, valid, c.SchemaValid)
 		}
-		var lb LaunchBoundary
-		strict(t, st["predicate"], &lb)
+		lb := vectorPredicate(t, docs[i])
 		d, err := BoundaryDigest(lb.Profile)
 		if err != nil {
 			t.Fatal(err)
@@ -248,8 +266,7 @@ func TestVectorsAreWellFormed(t *testing.T) {
 		if !c.Credited {
 			continue
 		}
-		var lb LaunchBoundary
-		strict(t, docs[i]["inputs"].(map[string]any)["receipt"].(map[string]any)["statement"].(map[string]any)["predicate"], &lb)
+		lb := vectorPredicate(t, docs[i])
 		got := make([]string, 0, len(lb.Denied))
 		for _, d := range lb.Denied {
 			got = append(got, d.Path)
@@ -259,8 +276,7 @@ func TestVectorsAreWellFormed(t *testing.T) {
 		}
 	}
 	for i, c := range cases {
-		var lb LaunchBoundary
-		strict(t, docs[i]["inputs"].(map[string]any)["receipt"].(map[string]any)["statement"].(map[string]any)["predicate"], &lb)
+		lb := vectorPredicate(t, docs[i])
 		if lb.Mounts.Status != "observed" || len(lb.Mounts.Agent) > MaxAgentMounts {
 			continue
 		}
@@ -275,8 +291,7 @@ func TestVectorsAreWellFormed(t *testing.T) {
 			t.Errorf("%s: host_cover has no / root, so the cover walk cannot start", c.Name)
 		}
 	}
-	var base LaunchBoundary
-	strict(t, docs[0]["inputs"].(map[string]any)["receipt"].(map[string]any)["statement"].(map[string]any)["predicate"], &base)
+	base := vectorPredicate(t, docs[0])
 	resolved := map[string]bool{}
 	for _, d := range base.Mounts.DeniedReal {
 		resolved[d.Path] = true

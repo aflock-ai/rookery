@@ -356,6 +356,9 @@ type Mounts struct {
 	Agent       []AgentMount `json:"agent" jsonschema:"maxItems=1024"`
 	HostCover   []HostMount  `json:"host_cover" jsonschema:"maxItems=1024"` // the cover set; see HostMount
 	DeniedReal  []DeniedReal `json:"denied_real"`
+	// fresh is a v6 table's fstypes and host devs (MountsV6.shared). It is
+	// not a member: a v4 receipt never carries it, so v4 never proves F1d.
+	fresh *freshProof
 }
 
 // AgentMount is one /proc/<pid>/mountinfo line of the agent: Dev is the

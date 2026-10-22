@@ -117,6 +117,9 @@ func TestVerifyRefuses(t *testing.T) {
 		{"BindPaths above a denied path", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
 			addDirective(t, lb, "BindPaths", "/run:/workspace/run")
 		}},
+		{"a workspace key the policy does not admit", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, p *Policy) {
+			p.AllowedDropinKeys = []string{"Service.User"}
+		}},
 		{"BindPaths admitted by a policy, which has no value rule for it", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, p *Policy) {
 			p.AllowedDropinKeys = append(p.AllowedDropinKeys, "Service.BindPaths")
 			addDirective(t, lb, "BindPaths", "/srv/a2cprobe/ws")

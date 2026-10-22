@@ -77,6 +77,10 @@ func nodeKey(f *failures, rg RegistrationFacts) (*ecdsa.PublicKey, string) {
 	return nil, ""
 }
 
+// boundaryTypes are the receipt types openReceipt reads: v4 and v6 (Linux),
+// v5 (darwin).
+var boundaryTypes = []string{BoundaryPredicateType, BoundaryV5PredicateType, BoundaryV6PredicateType}
+
 // openReceipt (B1) verifies under the registered key, then reads the statement.
 func openReceipt(f *failures, in Inputs, key *ecdsa.PublicKey) receipt {
 	env := in.Receipt.Envelope
@@ -103,6 +107,8 @@ func openReceipt(f *failures, in Inputs, key *ecdsa.PublicKey) receipt {
 		if darwin, err = openDarwin(env.Payload, st.Predicate); err == nil {
 			lb = darwin.shared()
 		}
+	case err == nil && st.PredicateType == BoundaryV6PredicateType:
+		lb, err = openV6(env.Payload, st.Predicate)
 	case err == nil:
 		err = json.Unmarshal(st.Predicate, &lb)
 	}
@@ -112,8 +118,8 @@ func openReceipt(f *failures, in Inputs, key *ecdsa.PublicKey) receipt {
 		}
 		subj[s.Name] = s.Digest["sha256"]
 	}
-	if err != nil || env.PayloadType != "application/vnd.in-toto+json" || (st.PredicateType != BoundaryPredicateType && st.PredicateType != BoundaryV5PredicateType) {
-		f.add(CheckReceiptSignature, "the verified receipt is not a %s or %s statement (%s, %s, %v)", BoundaryPredicateType, BoundaryV5PredicateType, env.PayloadType, st.PredicateType, err)
+	if err != nil || env.PayloadType != "application/vnd.in-toto+json" || !slices.Contains(boundaryTypes, st.PredicateType) {
+		f.add(CheckReceiptSignature, "the verified receipt is not a %v statement (%s, %s, %v)", boundaryTypes, env.PayloadType, st.PredicateType, err)
 		return receipt{}
 	}
 	return receipt{Predicate: lb, Subjects: subj, Type: st.PredicateType, Darwin: darwin}
@@ -482,11 +488,9 @@ func fmtT(t time.Time) string {
 }
 
 // Pending is internal to the tests: credited vectors Verify refuses only for
-// work not built yet (F1d), with the failures each must show.
-func Pending() map[string][]Failure {
-	fresh := []Failure{{CheckReadback, reasonFreshUnproven}}
-	return map[string][]Failure{"valid": fresh, "b4m-mounts-ancestor-bind-masked": fresh, "b4m-mounts-nsfs-root": fresh}
-}
+// work not built yet, with the failures each must show. B4m and F1d landed,
+// so none is; the next unbuilt check adds its vectors here.
+func Pending() map[string][]Failure { return map[string][]Failure{} }
 
 // PendingRefusal: refused for exactly its pending reasons, each one present.
 func PendingRefusal(name string, r Result) error {

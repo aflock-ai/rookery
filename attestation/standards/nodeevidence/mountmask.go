@@ -27,8 +27,9 @@ import (
 // stack) is a systemd InaccessiblePaths node (v255 namespace.c): the host /run
 // cover's dev, root exactly <its root>/systemd/inaccessible/<kind>, at the
 // path or a dir node over an ancestor. Aliases elsewhere are B4m's.
-// TemporaryFileSystem=/run is not credited until the rows prove it fresh (F1d):
-// no fstype and no host-wide devs, so a populated fs there looks alike.
+// TemporaryFileSystem=/run is credited only from a v6 table (F1d): the row at
+// /run is a tmpfs no host mount has. A v4 table has no fstype and no host-wide
+// devs, so a populated fs or a host tmpfs bound there looks alike.
 const reasonFreshUnproven = "the rows cannot show /run is the profile's fresh tmpfs (no fstype, no host-wide devs)"
 
 var maskKinds = []string{"dir", "reg", "fifo", "sock", "chr", "blk"}
@@ -46,6 +47,7 @@ type maskView struct {
 	host  []mountRow
 	run   mountRow // the host /run cover
 	nodes []string
+	fresh *freshProof // nil: a v4 table, or a v6 one whose host devs do not cover host_cover
 }
 
 // newMaskView checks the table as a whole; nil and the reason when it cannot
@@ -77,6 +79,7 @@ func newMaskView(m Mounts, mainPID int) (*maskView, string) {
 		return nil, fmt.Sprintf("the host /run is not one tmpfs mount (%+v, %v)", run, err)
 	}
 	v.run, v.host = run, host
+	v.fresh = coveringProof(m.fresh, host)
 	for _, k := range maskKinds {
 		v.nodes = append(v.nodes, path.Join(run.Root, "systemd/inaccessible", k))
 	}
@@ -93,9 +96,34 @@ func (v *maskView) masked(real string) (bool, string) {
 	case v.isNode(m, real):
 		return true, ""
 	case m.Point == "/run" && m.Root == "/" && m.Dev != v.run.Dev:
-		return false, reasonFreshUnproven
+		return v.freshRun(m)
 	}
 	return false, fmt.Sprintf("it resolves to mount %d (dev %s, root %s, at %s), not a systemd inaccessible node", m.ID, m.Dev, m.Root, m.Point)
+}
+
+// coveringProof is a v6 table's fresh proof when its host devs include every
+// host_cover dev, else nil: a host_devs list that misses a host mount the
+// table itself shows is not the whole host.
+func coveringProof(p *freshProof, host []mountRow) *freshProof {
+	if p == nil || slices.ContainsFunc(host, func(h mountRow) bool { return !p.hostDevs[h.Dev] }) {
+		return nil
+	}
+	return p
+}
+
+// freshRun (F1d): the agent's /run mount m masks what is under it when it is
+// a tmpfs whose dev no host mount has, so systemd made it for this namespace
+// (TemporaryFileSystem=/run:ro) and nothing of the host's is in it.
+func (v *maskView) freshRun(m mountRow) (bool, string) {
+	switch {
+	case v.fresh == nil || len(v.fresh.hostDevs) == 0:
+		return false, reasonFreshUnproven
+	case v.fresh.fstype[m.ID] != "tmpfs":
+		return false, fmt.Sprintf("the agent's /run (mount %d) is %q, not the profile's tmpfs", m.ID, v.fresh.fstype[m.ID])
+	case v.fresh.hostDevs[m.Dev]:
+		return false, fmt.Sprintf("the agent's /run (mount %d, dev %s) is a host filesystem, not a fresh tmpfs", m.ID, m.Dev)
+	}
+	return true, ""
 }
 
 // isNode: m is a systemd inaccessible node at p, or a dir node over an

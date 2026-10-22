@@ -68,6 +68,9 @@ func openStatement(t *testing.T, in Inputs) (intoto.Statement, LaunchBoundary) {
 	if err := json.Unmarshal(st.Predicate, &lb); err != nil {
 		t.Fatal(err)
 	}
+	// The cases here change a v4 predicate: the base's v6 members (F1d) fall
+	// away in the decode, so the statement is re-signed as the v4 it now is.
+	st.PredicateType = BoundaryPredicateType
 	return st, lb
 }
 

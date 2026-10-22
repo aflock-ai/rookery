@@ -69,6 +69,11 @@ func TestB4mRefuses(t *testing.T) {
 	perUser := nodeBase()
 	perUser.HostCover = append(perUser.HostCover, HostMount{77, 35, "0:55", "/", "/run/user/1500", "tmpfs"})
 	perUser.Agent = append(perUser.Agent, row(601, 414, "0:55", "/", "/srv/ws/u"))
+	// A node exemption holds only on the host /run's dev: the same root on the
+	// per-user tmpfs is an ordinary directory the user can fill.
+	perUserNodeRoot := nodeBase()
+	perUserNodeRoot.HostCover = perUser.HostCover
+	perUserNodeRoot.Agent = append(perUserNodeRoot.Agent, row(601, 414, "0:55", "/systemd/inaccessible/dir", "/srv/ws/u"))
 	symlinked := nodeBase()
 	symlinked.Agent = slices.DeleteFunc(slices.Clone(symlinked.Agent), func(r AgentMount) bool { return r.Point == "/srv/ws" })
 	symlinked.Agent = append(symlinked.Agent, row(414, 313, "0:29", "/dbus", "/run/dbus/x"))
@@ -84,6 +89,7 @@ func TestB4mRefuses(t *testing.T) {
 		"the host /run, masked but for docker":              b4mBoundary(withRows(row(500, 414, "0:29", "/", "/srv/ws/run"), row(501, 500, "0:29", "/systemd/inaccessible/dir", "/srv/ws/run/user"))),
 		"an rbind of the root fs carrying /run":             b4mBoundary(withRows(row(600, 414, "259:1", "/", "/srv/ws/h"), row(601, 600, "0:29", "/", "/srv/ws/h/run"))),
 		"a per-user tmpfs from below /run/user":             b4mBoundary(perUser),
+		"a per-user tmpfs dir named like a systemd node":    b4mBoundary(perUserNodeRoot),
 		"an nsfs root on the host /run's dev":               b4mBoundary(withRows(row(600, 414, "0:29", "net:[4026532609]", "/srv/ws/n"))),
 		"an exposure covered by a later tmpfs":              b4mBoundary(withRows(row(600, 414, "0:29", "/dbus", "/srv/ws/bus"), row(601, 600, "0:60", "/", "/srv/ws/bus"))),
 		"an exposure under a later overmount":               b4mBoundary(withRows(row(600, 414, "0:29", "/dbus", "/srv/ws/bus"), row(601, 414, "0:60", "/", "/srv/ws"))),
