@@ -94,7 +94,7 @@ func (r Reader) File(spec FileSpec) Fact {
 		return fail(fmt.Errorf("%s is larger than %d bytes", spec.Path, maxFileBytes))
 	}
 	sum := sha256Hex(b)
-	ev = append(ev, Item{"sha256", sum})
+	ev = append(ev, Item{keySHA256, sum})
 	if spec.Published != nil {
 		name := spec.Published(sum)
 		if name == "" {

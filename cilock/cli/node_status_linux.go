@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
 	"github.com/aflock-ai/rookery/cilock/internal/nodestatus"
+	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 )
 
@@ -31,7 +33,7 @@ import (
 // (docs/design/planned/alps2-node-visibility.md §2.2).
 func hostFacts(r nodestatus.Reader) []nodestatus.Fact {
 	return []nodestatus.Fact{
-		r.File(nodestatus.FileSpec{ID: "template", Path: nodeunit.TemplatePath, Want: []byte(nodeunit.Template),
+		r.File(nodestatus.FileSpec{ID: nodestatus.IDTemplate, Path: nodeunit.TemplatePath, Want: []byte(nodeunit.Template),
 			Published: func(sha string) string {
 				if nodeunit.IsPublishedTemplate(sha) {
 					return "yes"
@@ -39,13 +41,55 @@ func hostFacts(r nodestatus.Reader) []nodestatus.Fact {
 				return ""
 			},
 			Check: "systemctl cat " + nodeunit.TemplateName}),
-		r.File(nodestatus.FileSpec{ID: "polkit", Path: nodeinstall.PolkitRulePath, Want: []byte(nodeinstall.PolkitRule),
+		r.File(nodestatus.FileSpec{ID: nodestatus.IDPolkit, Path: nodeinstall.PolkitRulePath, Want: []byte(nodeinstall.PolkitRule),
 			Check: "cat " + nodeinstall.PolkitRulePath}),
-		r.Socket("node_sock", nodeevidence.NodeSocketPath),
+		r.Socket(nodestatus.IDNodeSock, nodeevidence.NodeSocketPath),
 	}
 }
 
-// writeHostFacts prints the host facts ahead of the TPM block.
-func writeHostFacts(w io.Writer) error {
-	return nodestatus.WriteHuman(w, hostFacts(nodestatus.Reader{Root: "/"}), time.Now(), os.Getuid())
+// statusFacts is every fact status reads: the TPM ones, each of which is
+// unknown on its own when its read fails, then the host files and socket.
+func statusFacts(r nodestatus.Reader, device, stateDir string, open func(string) (nodestatus.TPM, func(), error)) []nodestatus.Fact {
+	tpm, closeTPM, err := open(device)
+	if err == nil {
+		defer closeTPM()
+	}
+	return append(nodestatus.TPMFacts(device, tpm, err, stateDir), hostFacts(r)...)
+}
+
+func openDeviceTPM(device string) (nodestatus.TPM, func(), error) {
+	t, err := nodetpm.OpenDevice(device)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nodestatus.DeviceTPM{T: t}, func() { _ = t.Close() }, nil
+}
+
+// awsCompare is printed after a readable EK: the approver's independent
+// source for the fingerprint on AWS NitroTPM.
+const awsCompare = `
+compare the EK from a machine with IAM access to this instance:
+  aws ec2 get-instance-tpm-ek-pub --instance-id <instance-id> --key-type rsa-2048 --key-format der \
+    --query KeyValue --output text | base64 -d | sha256sum
+`
+
+func writeNodeStatus(w io.Writer, facts []nodestatus.Fact, asJSON bool) error {
+	now, uid := time.Now(), os.Getuid()
+	if asJSON {
+		return nodestatus.WriteJSON(w, facts, now, uid)
+	}
+	if err := nodestatus.WriteHuman(w, facts, now, uid); err != nil {
+		return err
+	}
+	for _, f := range facts {
+		if f.ID == nodestatus.IDEK && f.State == nodestatus.StateRead {
+			_, err := fmt.Fprint(w, awsCompare)
+			return err
+		}
+	}
+	return nil
+}
+
+func runNodeStatus(w io.Writer, device, stateDir string, asJSON bool) error {
+	return writeNodeStatus(w, statusFacts(nodestatus.Reader{Root: "/"}, device, stateDir, openDeviceTPM), asJSON)
 }

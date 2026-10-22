@@ -1,0 +1,83 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build unix
+
+package nodestatus
+
+import (
+	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
+	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
+)
+
+// DeviceTPM reads a real TPM.
+type DeviceTPM struct{ T transport.TPM }
+
+// EKSHA256 creates the default-template EK and hashes its SPKI.
+func (d DeviceTPM) EKSHA256() (string, error) {
+	ek, err := nodetpm.CreateEK(d.T)
+	if err != nil {
+		return "", err
+	}
+	defer nodetpm.Flush(d.T, ek)
+	return nodetpm.SPKISHA256(ek.Public)
+}
+
+// ReadNodeKey loads b under a fresh SRK and asks the TPM for the loaded
+// object's public area, so the digest and attributes are the TPM's answer.
+func (d DeviceTPM) ReadNodeKey(b nodetpm.Blob) (NodeKey, error) {
+	srk, err := nodetpm.CreateSRK(d.T)
+	if err != nil {
+		return NodeKey{}, err
+	}
+	defer nodetpm.Flush(d.T, srk)
+	key, err := nodetpm.Load(d.T, srk, &b)
+	if err != nil {
+		return NodeKey{}, &KeyLoadError{Err: err}
+	}
+	defer nodetpm.Flush(d.T, key)
+	rsp, err := tpm2.ReadPublic{ObjectHandle: key.Handle}.Execute(d.T)
+	if err != nil {
+		return NodeKey{}, err
+	}
+	pub, err := rsp.OutPublic.Contents()
+	if err != nil {
+		return NodeKey{}, err
+	}
+	sum, err := nodetpm.SPKISHA256(*pub)
+	if err != nil {
+		return NodeKey{}, err
+	}
+	return NodeKey{SHA256: sum, Attributes: attributes(pub.ObjectAttributes)}, nil
+}
+
+// attributes names the attributes a verifier's B3 reads, set or clear.
+func attributes(a tpm2.TPMAObject) []string {
+	var out []string
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{
+		{"fixedTPM", a.FixedTPM}, {"fixedParent", a.FixedParent}, {"sensitiveDataOrigin", a.SensitiveDataOrigin},
+		{"sign", a.SignEncrypt}, {"restricted", a.Restricted},
+	} {
+		if f.set {
+			out = append(out, f.name)
+		} else {
+			out = append(out, "no-"+f.name)
+		}
+	}
+	return out
+}

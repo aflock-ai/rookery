@@ -43,6 +43,20 @@ const (
 	StateStale     = "stale"
 )
 
+// Fact ids: the JSON "id" of each component, and the key of its sentences.
+const (
+	IDTemplate     = "template"
+	IDPolkit       = "polkit"
+	IDNodeSock     = "node_sock"
+	IDTPM          = "tpm"
+	IDEK           = "ek"
+	IDNodeKey      = "node_key"
+	IDRegistration = "registration"
+)
+
+// keySHA256 is the evidence key for a digest status computed or the TPM gave.
+const keySHA256 = "sha256"
+
 // Item is one value that was read, in the order it was read.
 type Item struct{ Key, Value string }
 
@@ -93,19 +107,36 @@ const unknownMeans = "This could not be read, so status cannot say whether it is
 // means is the constant sentence per fact id and state: what that state does
 // to the ALPS 2 claim. Values printed beside it are only the ones read.
 var means = map[string]map[string]string{
-	"template": {
+	IDTemplate: {
 		StateMatches: "The sandbox every agent runs in. It is the published template, so a verifier can credit launches from it (B4).",
 		StateDiffers: "This is not the template this cilock installs. The node refuses launches from it, and a verifier would not credit them (B4).",
 		StateUnsafe:  "Someone other than root can change this file, or it is not a plain file, so the sandbox it defines is not fixed.",
 		StateAbsent:  "No sandbox template is installed, so no agent can be launched. Run cilock node install as root.",
 	},
-	"polkit": {
+	IDPolkit: {
 		StateMatches: "Lets cilock-node start and stop cilock-agent@ units and nothing else. Without it the node cannot launch.",
 		StateDiffers: "This rule is not the one cilock installs. It may grant the node more than starting agent units; run cilock node doctor.",
 		StateUnsafe:  "Someone other than root can change this rule, so what the node may start is not fixed.",
 		StateAbsent:  "The node has no permission to start agent units, so it cannot launch. Run cilock node install as root.",
 	},
-	"node_sock": {
+	IDTPM: {
+		StatePresent: "The node key lives in this TPM and cannot be copied off the host.",
+		StateAbsent:  "No TPM 2.0 device, so no key here can be TPM-held. A verifier will not accept this host as an observer (B3); its collections are credited ALPS 1 at most.",
+	},
+	IDEK: {
+		StateRead: "This TPM's endorsement key fingerprint, read now. An owner approves it before enrollment; compare it with the AWS command below.",
+	},
+	IDNodeKey: {
+		StateLoaded:     "Launch receipts are signed with this key. The TPM loaded it and reported these attributes; a verifier credits it only if it is registered (B2, B3).",
+		StateAbsent:     "This host is not enrolled, so it cannot sign launch receipts. Run cilock node enroll.",
+		StateLoadFailed: "The key in node.json does not load in this TPM: it was made on another host, or the TPM was cleared. Receipts cannot be signed.",
+	},
+	IDRegistration: {
+		StateRecorded:   "What enroll recorded in node.json. Status has not asked the platform, so this does not say the registration is valid or unrevoked.",
+		StateIncomplete: "Enroll made a key but did not finish registering it, so receipts it signs would fail B2. Run cilock node enroll again.",
+		StateAbsent:     "No registration, so receipts from this host would fail B2.",
+	},
+	IDNodeSock: {
 		StateListening: "Where cilock launch asks the node for a launch. The node records who asked and trusts nothing else they send.",
 		StateStale:     "The socket file exists but nothing answers on it: node serve is not running behind it.",
 		StateUnsafe:    "Something other than a socket is at this path, so cilock launch cannot reach the node.",
@@ -149,7 +180,8 @@ func WriteJSON(w io.Writer, facts []Fact, at time.Time, uid int) error {
 	return enc.Encode(Report{ReadAt: at.UTC(), ReadAsUID: uid, Unknown: CountUnknown(facts), Facts: facts})
 }
 
-var labels = map[string]string{"template": "template unit", "polkit": "polkit rule", "node_sock": "node.sock"}
+var labels = map[string]string{IDTemplate: "template unit", IDPolkit: "polkit rule", IDNodeSock: "node.sock",
+	IDTPM: "tpm", IDEK: "ek sha256", IDNodeKey: "node key", IDRegistration: "registration"}
 
 const indent = "                          "
 

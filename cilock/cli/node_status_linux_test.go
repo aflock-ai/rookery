@@ -19,8 +19,11 @@
 package cli
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
@@ -58,5 +61,35 @@ func TestHostFactsJudgeTheInstalledFiles(t *testing.T) {
 		if it.Key == "published" && it.Value != "yes" {
 			t.Errorf("the installed template is not the published one: %s", it.Value)
 		}
+	}
+}
+
+// A TPM that cannot be opened no longer fails the command: its facts are
+// unknown, the host facts are still read, and no EK comparison is offered.
+func TestStatusWithoutATPMStillReportsTheHost(t *testing.T) {
+	r := nodestatus.Reader{Root: t.TempDir(), RootUID: os.Getuid()}
+	noTPM := func(string) (nodestatus.TPM, func(), error) {
+		return nil, nil, &os.PathError{Op: "open", Path: "/dev/tpmrm0", Err: syscall.EACCES}
+	}
+	facts := statusFacts(r, "/dev/tpmrm0", filepath.Join(t.TempDir(), "state"), noTPM)
+	states := map[string]string{}
+	for _, f := range facts {
+		states[f.ID] = f.State
+	}
+	for id, want := range map[string]string{"tpm": nodestatus.StateUnknown, "ek": nodestatus.StateUnknown, "template": nodestatus.StateAbsent, "node_sock": nodestatus.StateAbsent} {
+		if states[id] != want {
+			t.Errorf("%s is %q, want %s", id, states[id], want)
+		}
+	}
+	var out bytes.Buffer
+	if err := writeNodeStatus(&out, facts, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "get-instance-tpm-ek-pub") {
+		t.Error("the AWS comparison was printed without an EK to compare")
+	}
+	out.Reset()
+	if err := writeNodeStatus(&out, []nodestatus.Fact{{ID: "ek", State: nodestatus.StateRead}}, false); err != nil || !strings.Contains(out.String(), "get-instance-tpm-ek-pub") {
+		t.Errorf("a read EK must come with the AWS comparison: %v\n%s", err, out.String())
 	}
 }

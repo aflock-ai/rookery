@@ -1,15 +1,11 @@
 package cli
 
 import (
-	"bytes"
 	"fmt"
-	"io"
 
 	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeenroll"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
-	"github.com/google/go-tpm/tpm2"
-	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/spf13/cobra"
 )
 
@@ -62,75 +58,16 @@ func nodeEnrollCmd() *cobra.Command {
 
 func nodeStatusCmd() *cobra.Command {
 	var device, stateDir string
+	// The Short text and flags are the published CLI surface (cli_surface.json,
+	// proved in formal/cilock-cli); --json joins them with its own regeneration.
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Print the EK fingerprint an approver compares, and this node's registration",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// The host facts come first and need no TPM, so a host whose TPM
-			// cannot be opened still shows every other component.
-			if err := writeHostFacts(cmd.OutOrStdout()); err != nil {
-				return err
-			}
-			tpm, err := nodetpm.OpenDevice(device)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = tpm.Close() }()
-			return writeNodeStatus(cmd.OutOrStdout(), tpm, stateDir)
+			return runNodeStatus(cmd.OutOrStdout(), device, stateDir, false)
 		},
 	}
 	nodeFlags(cmd, &device, &stateDir)
 	return cmd
-}
-
-// writeNodeStatus builds the report in memory and writes it once, so a failed
-// write is one checked error.
-func writeNodeStatus(out io.Writer, tpm transport.TPM, stateDir string) error {
-	var w bytes.Buffer
-	if err := nodeStatus(&w, tpm, stateDir); err != nil {
-		return err
-	}
-	_, err := out.Write(w.Bytes())
-	return err
-}
-
-func nodeStatus(w *bytes.Buffer, tpm transport.TPM, stateDir string) error {
-	ek, err := nodetpm.CreateEK(tpm)
-	if err != nil {
-		return err
-	}
-	defer nodetpm.Flush(tpm, ek)
-	ekHash, err := nodetpm.SPKISHA256(ek.Public)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(w, "EK SPKI SHA-256:  %s\n", ekHash)
-	fmt.Fprintln(w, "  on AWS NitroTPM, compare with:")
-	fmt.Fprintln(w, "  aws ec2 get-instance-tpm-ek-pub --instance-id <instance-id> --key-type rsa-2048 --key-format der \\")
-	fmt.Fprintln(w, "    --query KeyValue --output text | base64 -d | sha256sum")
-	st, err := nodeenroll.LoadState(stateDir)
-	if err != nil {
-		return err
-	}
-	if st == nil {
-		fmt.Fprintln(w, "node key:         none (run `cilock node enroll`)")
-		return nil
-	}
-	pub, err := tpm2.Unmarshal[tpm2.TPMTPublic](st.Key.Public)
-	if err != nil {
-		return fmt.Errorf("state %s: node key public area: %w", stateDir, err)
-	}
-	keyHash, err := nodetpm.SPKISHA256(*pub)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(w, "node key SPKI SHA-256: %s\n", keyHash)
-	if st.RegistrationGitoid == "" {
-		fmt.Fprintln(w, "registration:     none (enroll did not complete)")
-	} else {
-		fmt.Fprintf(w, "registration:     %s\n", st.RegistrationGitoid)
-		fmt.Fprintf(w, "tenant:           %s\n", st.TenantID)
-	}
-	return nil
 }

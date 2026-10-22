@@ -16,8 +16,13 @@
 
 package cli
 
-import "io"
+import (
+	"errors"
+	"io"
+)
 
-// writeHostFacts prints nothing off Linux: the node is a systemd unit and a
-// polkit rule, so there are no host components to read.
-func writeHostFacts(io.Writer) error { return nil }
+// errNodeLinuxOnly is a variable so staticcheck cannot prove the caller's
+// error check always true on the platforms that build this stub.
+var errNodeLinuxOnly = errors.New("cilock node status: the node is a systemd unit and a TPM key, so it runs on Linux only")
+
+func runNodeStatus(io.Writer, string, string, bool) error { return errNodeLinuxOnly }
