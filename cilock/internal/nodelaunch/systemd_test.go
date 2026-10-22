@@ -36,7 +36,12 @@ import (
 const (
 	unit1 = "cilock-agent@agent1.service"
 	unit2 = "cilock-agent@agent2.service"
-	slack = 250 * time.Millisecond // I1's epsilon, loose enough for -race on a busy worker
+	// eventWait bounds a wait for an event the test is sure will come; it
+	// exists so a regression fails rather than wedges the suite. It is never
+	// the assertion: a stalled call's return proves it did not wait for the
+	// stall, however long a loaded worker took to schedule it (#14734 was
+	// ejected from the queue by a 2s bound on a host at load 68).
+	eventWait = 30 * time.Second
 )
 
 type call struct {
@@ -190,7 +195,7 @@ func newFake(t *testing.T) (*Systemd, *fakeBus) {
 		s.once.Do(func() { go s.dispatch() })
 		select {
 		case <-s.gone:
-		case <-time.After(5 * time.Second):
+		case <-time.After(eventWait):
 			t.Error("dispatch did not return after the subscription closed")
 		}
 	})
@@ -235,7 +240,7 @@ func startIn(s *Systemd, ctx context.Context, user string) <-chan error {
 }
 
 func await(t *testing.T, c chan struct{}) {
-	within(t, 2*time.Second, func() struct{} { <-c; return struct{}{} })
+	within(t, eventWait, func() struct{} { <-c; return struct{}{} })
 }
 
 // C1: a StartUnit that never returns and ignores ctx still lets Start return
@@ -243,13 +248,13 @@ func await(t *testing.T, c chan struct{}) {
 func TestStartReturnsByItsDeadlineWhenTheCallStalls(t *testing.T) {
 	s, b := newFake(t)
 	b.script[sdManager+".StartUnit"] = []step{{stall: gate(t)}}
-	err := within(t, 100*time.Millisecond+slack, func() error { return s.Start(timeout(t, 100*time.Millisecond), "agent1") })
+	err := within(t, eventWait, func() error { return s.Start(timeout(t, 100*time.Millisecond), "agent1") })
 	require.ErrorIs(t, err, ErrOutcomeUnknown)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 
 	defer func(d time.Duration) { callTimeout = d }(callTimeout)
 	callTimeout = 100 * time.Millisecond
-	err = within(t, 100*time.Millisecond+slack, func() error { return s.Start(context.Background(), "agent1") })
+	err = within(t, eventWait, func() error { return s.Start(context.Background(), "agent1") })
 	require.ErrorIs(t, err, ErrOutcomeUnknown)
 	require.Equal(t, 0, s.liveCount())
 }
@@ -265,20 +270,20 @@ func TestAStalledStartBlocksNoOtherStart(t *testing.T) {
 	startIn(s, timeout(t, 10*time.Second), "agent1")
 	await(t, r1)
 
-	require.NoError(t, within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent2") }))
+	require.NoError(t, within(t, eventWait, func() error { return s.Start(timeout(t, 5*time.Second), "agent2") }))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errB := startIn(s, ctx, "agent2")
 	await(t, r3)
 	cancel()
-	err := within(t, slack, func() error { return <-errB })
+	err := within(t, eventWait, func() error { return <-errB })
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorIs(t, err, ErrOutcomeUnknown)
 
 	errB = startIn(s, timeout(t, 5*time.Second), "agent2")
 	await(t, r4)
 	b.sig <- jobRemoved(9, unit2, "done")
-	require.NoError(t, within(t, 2*time.Second, func() error { return <-errB }))
+	require.NoError(t, within(t, eventWait, func() error { return <-errB }))
 }
 
 // C5, C6: a JobRemoved that beats the StartUnit reply, duplicated or not,
@@ -287,13 +292,13 @@ func TestAJobRemovedBeforeTheReplyIsKept(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		s, b := newFake(t)
 		b.script[sdManager+".StartUnit"] = []step{{job: 42, before: []*dbus.Signal{jobRemoved(42, unit1, "done")}}}
-		require.NoError(t, within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") }))
+		require.NoError(t, within(t, eventWait, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") }))
 	}
 	for i := 0; i < 5; i++ {
 		s, b := newFake(t)
 		r := jobRemoved(42, unit1, "done")
 		b.script[sdManager+".StartUnit"] = []step{{job: 42, latency: 50 * time.Millisecond, before: []*dbus.Signal{r, r, r}}}
-		require.NoError(t, within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") }))
+		require.NoError(t, within(t, eventWait, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") }))
 		require.Equal(t, 0, s.liveCount())
 	}
 }
@@ -308,13 +313,13 @@ func TestACancelledCallIsOutcomeUnknownAndLeavesNothing(t *testing.T) {
 	errA := startIn(s, ctx, "agent1")
 	await(t, reached)
 	cancel()
-	err := within(t, slack, func() error { return <-errA })
+	err := within(t, eventWait, func() error { return <-errA })
 	require.ErrorIs(t, err, ErrOutcomeUnknown)
 	require.ErrorIs(t, err, context.Canceled)
 	close(g)
 	require.Equal(t, 0, s.liveCount())
 	b.script[sdManager+".StartUnit "+unit2] = []step{{job: 43, done: "done"}}
-	require.NoError(t, within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent2") }))
+	require.NoError(t, within(t, eventWait, func() error { return s.Start(timeout(t, 5*time.Second), "agent2") }))
 }
 
 // C8: a D-Bus error reply from systemd itself means no job was queued.
@@ -344,7 +349,7 @@ func TestStartClassifiesWhatItCannotKnow(t *testing.T) {
 		s, b := newFake(t)
 		st.before = []*dbus.Signal{jobRemoved(42, unit1, "done")} // the job was queued after all
 		b.script[sdManager+".StartUnit"] = []step{st}
-		err := within(t, 2*time.Second, func() error { return s.Start(timeout(t, time.Second), "agent1") })
+		err := within(t, eventWait, func() error { return s.Start(timeout(t, time.Second), "agent1") })
 		require.ErrorIs(t, err, ErrOutcomeUnknown, name)
 		require.NotErrorIs(t, err, ErrNotQueued, name)
 		require.Equal(t, 0, s.liveCount(), name)
@@ -381,7 +386,7 @@ func TestAJobRemovedMustMatchUnitIDAndPath(t *testing.T) {
 	for name, c := range cases {
 		s, b := newFake(t)
 		b.script[sdManager+".StartUnit"] = []step{{job: 42, body: c.reply, after: []*dbus.Signal{c.sig}}}
-		if err := within(t, 2*time.Second, func() error { return s.Start(timeout(t, 100*time.Millisecond), "agent1") }); err == nil {
+		if err := within(t, eventWait, func() error { return s.Start(timeout(t, 100*time.Millisecond), "agent1") }); err == nil {
 			t.Errorf("%s: accepted as our result", name)
 		}
 	}
@@ -399,8 +404,8 @@ func TestADuplicateJobRemovedDoesNotStallDispatch(t *testing.T) {
 		b.script[sdManager+".StartUnit "+unit1] = []step{{job: 42, after: []*dbus.Signal{
 			jobRemoved(42, unit1, "done"), jobRemoved(42, unit1, "failed"), jobRemoved(42, unit1, "done"), jobRemoved(43, unit2, "done"),
 		}}}
-		require.NoError(t, within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") }))
-		require.NoError(t, within(t, 2*time.Second, func() error { return <-errB }))
+		require.NoError(t, within(t, eventWait, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") }))
+		require.NoError(t, within(t, eventWait, func() error { return <-errB }))
 	}
 }
 
@@ -425,7 +430,7 @@ func TestStartWaitsForItsOwnJobAndAcceptsOnlyDone(t *testing.T) {
 				st.after = sigs
 			}
 			b.script[sdManager+".StartUnit"] = []step{st}
-			err := within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") })
+			err := within(t, eventWait, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") })
 			if result == "done" {
 				require.NoError(t, err)
 				require.Equal(t, call{sdPath, sdManager + ".StartUnit", []any{unit1, "fail"}}, b.calls[0])
@@ -473,11 +478,11 @@ func sameUnit(n int, ours int, result string) []*dbus.Signal {
 func TestTheEarlyBufferKeepsOrFailsClosed(t *testing.T) {
 	s, b := newFake(t)
 	b.script[sdManager+".StartUnit"] = []step{{job: 42, latency: 50 * time.Millisecond, before: sameUnit(100, 5, "done")}}
-	require.NoError(t, within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") }))
+	require.NoError(t, within(t, eventWait, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") }))
 
 	s, b = newFake(t)
 	b.script[sdManager+".StartUnit"] = []step{{job: 42, latency: 50 * time.Millisecond, before: sameUnit(maxEarly, maxEarly, "done")}}
-	err := within(t, 2*time.Second, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") })
+	err := within(t, eventWait, func() error { return s.Start(timeout(t, 5*time.Second), "agent1") })
 	require.ErrorIs(t, err, ErrOutcomeUnknown)
 	require.NotErrorIs(t, err, context.DeadlineExceeded)
 }
@@ -493,8 +498,8 @@ func TestAFloodOfOtherUnitsJobsIsIgnored(t *testing.T) {
 	b.script[sdManager+".StartUnit "+unit2] = []step{{job: 43, after: flood, done: "done"}}
 	ctx := timeout(t, 10*time.Second)
 	errA, errB := startIn(s, ctx, "agent1"), startIn(s, ctx, "agent2")
-	require.NoError(t, within(t, 5*time.Second, func() error { return <-errA }))
-	require.NoError(t, within(t, 5*time.Second, func() error { return <-errB }))
+	require.NoError(t, within(t, eventWait, func() error { return <-errA }))
+	require.NoError(t, within(t, eventWait, func() error { return <-errB }))
 	require.Equal(t, 0, s.liveCount())
 }
 
@@ -506,7 +511,7 @@ func TestAClosedSubscriptionEndsAStalledCall(t *testing.T) {
 	errA := startIn(s, timeout(t, 10*time.Second), "agent1")
 	await(t, reached)
 	b.end()
-	err := within(t, slack, func() error { return <-errA })
+	err := within(t, eventWait, func() error { return <-errA })
 	require.ErrorIs(t, err, ErrOutcomeUnknown)
 	require.ErrorContains(t, err, "bus closed")
 }
@@ -534,7 +539,7 @@ func TestStateAndKillReturnByTheirDeadline(t *testing.T) {
 		b.props = statusProps()
 		b.script[method] = []step{{stall: gate(t)}}
 		ctx := timeout(t, 100*time.Millisecond)
-		err := within(t, 100*time.Millisecond+slack, func() error {
+		err := within(t, eventWait, func() error {
 			if method == sdManager+".KillUnit" {
 				return s.Kill(ctx, "agent1")
 			}
@@ -690,7 +695,7 @@ func changed(sender string, path dbus.ObjectPath) *dbus.Signal {
 // next receives one poke, failing the test rather than wedging it.
 func next(t *testing.T, c <-chan struct{}) bool {
 	t.Helper()
-	return within(t, 2*time.Second, func() bool { _, ok := <-c; return ok })
+	return within(t, eventWait, func() bool { _, ok := <-c; return ok })
 }
 
 // The watcher is poked only by the manager's own PropertiesChanged on the

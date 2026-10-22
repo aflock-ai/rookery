@@ -42,13 +42,14 @@ func shim(t *testing.T, sock string, hello nodectl.Hello) (chan nodectl.Spec, ch
 	specs, verdicts := make(chan nodectl.Spec, 1), make(chan nodectl.Verdict, 1)
 	go func() {
 		defer close(verdicts)
+		// The node creates ctl.sock when Run starts, on another goroutine:
+		// poll for it until it appears, bounded only by eventWait.
 		var c net.Conn
 		var err error
-		for i := 0; i < 200; i++ {
-			if c, err = net.Dial("unix", sock); err == nil {
+		for deadline := time.Now().Add(eventWait); ; time.Sleep(5 * time.Millisecond) {
+			if c, err = net.Dial("unix", sock); err == nil || time.Now().After(deadline) {
 				break
 			}
-			time.Sleep(10 * time.Millisecond)
 		}
 		if err != nil {
 			return
@@ -78,7 +79,7 @@ func ctlFixture(t *testing.T) (CtlHandshake, Launch, string, *[]nodectl.Hello) {
 			*l.receipt = issued{gitoid: "gitoid:sha256:fixture"} // as Receipts.OnHello does after the upload
 			return nil
 		},
-		Timeout: 5 * time.Second,
+		Timeout: eventWait,
 	}
 	l := Launch{ID: "launch-1", User: "agent1", UID: os.Getuid(), MainPID: uint32(os.Getpid()), Argv: []string{"/usr/bin/true"}, receipt: new(issued)} // #nosec G115 -- a pid fits
 	return h, l, sock, seen

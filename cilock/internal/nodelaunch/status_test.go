@@ -39,7 +39,7 @@ func askStatus(t *testing.T, s *Server, line string) []byte {
 	srv, cli := net.Pipe()
 	defer func() { _ = cli.Close() }()
 	go s.answerStatus(srv)
-	_ = cli.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = cli.SetDeadline(time.Now().Add(eventWait))
 	go func() { _, _ = io.WriteString(cli, line) }()
 	out, _ := io.ReadAll(bufio.NewReader(cli))
 	return out
@@ -110,5 +110,5 @@ func TestServeStatusEndsWithItsContext(t *testing.T) {
 	errc := make(chan error, 1)
 	go func() { errc <- s.ServeStatus(ctx, ln) }()
 	cancel()
-	require.ErrorIs(t, within(t, 2*time.Second, func() error { return <-errc }), context.Canceled)
+	require.ErrorIs(t, within(t, eventWait, func() error { return <-errc }), context.Canceled)
 }

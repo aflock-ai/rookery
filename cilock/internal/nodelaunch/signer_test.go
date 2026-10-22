@@ -45,6 +45,17 @@ type stateUnits struct {
 
 func (u stateUnits) State(context.Context, string) (UnitState, error) { return u.st, nil }
 
+// checkedUnits closes checked when the door reads the unit, the last peer check.
+type checkedUnits struct {
+	stateUnits
+	checked chan struct{}
+}
+
+func (u checkedUnits) State(ctx context.Context, user string) (UnitState, error) {
+	close(u.checked)
+	return u.stateUnits.State(ctx, user)
+}
+
 type countingBackend struct{ calls atomic.Int32 }
 
 func (b *countingBackend) Sign(context.Context, nodesigner.Launch, string, []byte) ([]byte, string, *nodeevidence.Refusal) {
@@ -83,7 +94,7 @@ func ask(t *testing.T, path, line string) (string, []byte) {
 	c, err := net.Dial("unix", path)
 	require.NoError(t, err)
 	defer func() { _ = c.Close() }()
-	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetDeadline(time.Now().Add(eventWait))
 	_, err = c.Write([]byte(line + "\n"))
 	require.NoError(t, err)
 	b, err := bufio.NewReader(c).ReadBytes('\n')
@@ -105,7 +116,7 @@ func refusedCode(t *testing.T, path string) string {
 	c, err := net.Dial("unix", path)
 	require.NoError(t, err)
 	defer func() { _ = c.Close() }()
-	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetDeadline(time.Now().Add(eventWait))
 	b, err := bufio.NewReader(c).ReadBytes('\n')
 	require.NoError(t, err)
 	var res nodeevidence.SignResult
@@ -170,7 +181,8 @@ func TestSignDoorRefusesAPeerThatIsNotTheLaunch(t *testing.T) {
 // A connection before the receipt waits for it; a door closed without one refuses.
 func TestSignDoorWaitsForTheReceiptAndRefusesWithoutOne(t *testing.T) {
 	units := stateUnits{st: UnitState{ActiveState: "active", InvocationID: invocation1}}
-	dr, path := openDoor(t, &SignerDoor{Proc: fixedProc(doorCgroup)}, units, doorLaunch())
+	checked := make(chan struct{})
+	dr, path := openDoor(t, &SignerDoor{Proc: fixedProc(doorCgroup)}, checkedUnits{units, checked}, doorLaunch())
 	got := make(chan string, 1)
 	go func() {
 		c, err := net.Dial("unix", path)
@@ -183,7 +195,7 @@ func TestSignDoorWaitsForTheReceiptAndRefusesWithoutOne(t *testing.T) {
 		b, _ := bufio.NewReader(c).ReadBytes('\n')
 		got <- string(b)
 	}()
-	time.Sleep(50 * time.Millisecond)
+	<-checked // the peer passed its checks, so it is waiting for the receipt
 	dr.serve(readyServer(&countingBackend{}))
 	require.Contains(t, <-got, `"type":"sign.info.result"`)
 

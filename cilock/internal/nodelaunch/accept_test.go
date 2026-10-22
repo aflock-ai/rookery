@@ -88,27 +88,51 @@ func TestAcceptLoopHoldsNoMoreThanItsCap(t *testing.T) {
 		ln.next <- srv
 	}
 	for range limit {
-		within(t, 2*time.Second, func() struct{} { <-handled; return struct{}{} })
+		within(t, eventWait, func() struct{} { <-handled; return struct{}{} })
 	}
-	refused := 0
+	// A refused connection is closed at once and reads EOF; a held one stays
+	// open until release. Wait for exactly the refused ones, on the events
+	// themselves rather than on a read deadline that a loaded host outruns.
+	eofs := make(chan struct{}, len(clients))
 	for _, c := range clients {
-		_ = c.SetReadDeadline(time.Now().Add(time.Second)) // a refused one reads EOF at once; a held one times out
-		if _, err := c.Read(make([]byte, 1)); err == io.EOF {
-			refused++
-		}
+		go func() {
+			if _, err := c.Read(make([]byte, 1)); err == io.EOF {
+				eofs <- struct{}{}
+			}
+		}()
 	}
-	require.Equal(t, 20-limit, refused, "every connection past the cap is closed at once")
+	for range 20 - limit {
+		within(t, eventWait, func() struct{} { <-eofs; return struct{}{} })
+	}
 	mu.Lock()
-	require.Equal(t, limit, peak)
+	require.Equal(t, limit, peak, "every connection past the cap was closed, never handled")
+	require.Equal(t, limit, held)
 	mu.Unlock()
 
+	// A slot frees only after a held handler returns, so a connection that
+	// arrives first is refused like any other over the cap. Offer one until
+	// a handler takes it: the listener must still be serving.
 	close(release)
-	srv, cli := net.Pipe()
-	defer func() { _ = cli.Close() }()
-	ln.next <- srv
-	within(t, 2*time.Second, func() struct{} { <-handled; return struct{}{} })
+	within(t, eventWait, func() struct{} {
+		for {
+			srv, cli := net.Pipe()
+			ln.next <- srv
+			refused := make(chan struct{})
+			go func() { _, _ = cli.Read(make([]byte, 1)); close(refused) }()
+			select {
+			case <-handled:
+				return struct{}{}
+			case <-refused:
+				select {
+				case <-handled: // served, and closed when its handler returned
+					return struct{}{}
+				default:
+				}
+			}
+		}
+	})
 	cancel()
-	require.ErrorIs(t, within(t, 2*time.Second, func() error { return <-errc }), context.Canceled)
+	require.ErrorIs(t, within(t, eventWait, func() error { return <-errc }), context.Canceled)
 }
 
 // EMFILE from Accept (descriptors exhausted) pauses the listener, never
@@ -131,7 +155,7 @@ func TestAcceptLoopOutlastsDescriptorExhaustion(t *testing.T) {
 	go func() {
 		errc <- acceptLoop(ctx, ln, 1, func(c net.Conn) { _ = c.Close(); close(served) })
 	}()
-	within(t, 2*time.Second, func() struct{} { <-served; return struct{}{} })
+	within(t, eventWait, func() struct{} { <-served; return struct{}{} })
 	_ = ln.Close()
-	require.ErrorIs(t, within(t, 2*time.Second, func() error { return <-errc }), net.ErrClosed)
+	require.ErrorIs(t, within(t, eventWait, func() error { return <-errc }), net.ErrClosed)
 }

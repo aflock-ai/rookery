@@ -52,7 +52,7 @@ func waitLaunch(t *testing.T, s *Server, wait bool) (*bufio.Reader, <-chan struc
 	req := request()
 	req.Wait = wait
 	require.NoError(t, json.NewEncoder(cli).Encode(req))
-	_ = cli.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = cli.SetReadDeadline(time.Now().Add(eventWait))
 	r := bufio.NewReader(cli)
 	var res Result
 	line, err := r.ReadBytes('\n')
