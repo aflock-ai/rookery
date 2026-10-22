@@ -3,7 +3,7 @@
  "about": "Apply set (RFC 6901 pointer -> value, replacing) to base. Sign the receipt statement as a DSSE (application/vnd.in-toto+json) with the P-256 key whose scalar is sha256(\"nodeevidence-test-node\") mod (n-1) + 1, or the \"nodeevidence-test-other\" key when receipt_signer is other; tamper_signature flips one signature byte. A null value is an absent one and decodes to the zero time. Then Verify(inputs, policy): credited must match and every check in must_fail must be among the failures. schema_valid says whether both predicates validate.",
  "base": {
   "inputs": {
-   "collection": {"leaf_spki_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "tenant_id": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", "timestamped_at": "2026-10-20T11:30:00Z", "leaf_not_before": "2026-10-20T11:00:00Z", "leaf_not_after": "2026-10-20T12:00:00Z"},
+   "collection": {"leaf_spki_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "tenant_id": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", "timestamped_at": "2026-10-20T11:30:00Z", "leaf_not_before": "2026-10-20T11:00:00Z", "leaf_not_after": "2026-10-20T12:00:00Z", "leaf_spiffe_id": "spiffe://agents.testifysec.dev/tenant/9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a/agent/1d2c3b4a-5f6e-4d7c-8b9a-0a1b2c3d4e5f", "launch_receipt_subjects": ["eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"]},
    "receipt": {
     "statement": {
      "_type": "https://in-toto.io/Statement/v1",
@@ -65,7 +65,8 @@
       "coverage": {"later_images": "not-covered", "same_uid_outside_unit": "none-at-launch", "descendants": "cgroup"}
      }
     },
-    "timestamped_at": "2026-10-20T11:00:05Z"
+    "timestamped_at": "2026-10-20T11:00:05Z",
+    "gitoid": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
    },
    "registration": {
     "predicate": {
@@ -129,6 +130,13 @@
   {"name": "b7-collection-timestamped-before-leaf-validity", "set": {"/inputs/collection/leaf_not_before": "2026-10-20T11:45:00Z"}, "credited": false, "must_fail": ["B7"], "schema_valid": true},
   {"name": "b7-leaf-not-before-missing", "set": {"/inputs/collection/leaf_not_before": null}, "credited": false, "must_fail": ["B7"], "schema_valid": true},
   {"name": "b7-leaf-not-after-missing", "set": {"/inputs/collection/leaf_not_after": null}, "credited": false, "must_fail": ["B7"], "schema_valid": true},
+  {"name": "b7c-session-key-custody-agent", "set": {"/inputs/receipt/statement/predicate/session/key_custody": "agent"}, "credited": false, "must_fail": ["B7"], "schema_valid": false},
+  {"name": "b7d-collection-signed-as-another-principal", "set": {"/inputs/collection/leaf_spiffe_id": "spiffe://agents.testifysec.dev/tenant/9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a/agent/00000000-0000-4000-8000-000000000000"}, "credited": false, "must_fail": ["B7"], "schema_valid": true},
+  {"name": "b7d-collection-names-no-principal", "set": {"/inputs/collection/leaf_spiffe_id": ""}, "credited": false, "must_fail": ["B7"], "schema_valid": true},
+  {"name": "b7e-launch-receipt-absent", "set": {"/inputs/collection/launch_receipt_subjects": []}, "credited": false, "must_fail": ["B7"], "schema_valid": true},
+  {"name": "b7e-launch-receipt-doubled", "set": {"/inputs/collection/launch_receipt_subjects": ["eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"]}, "credited": false, "must_fail": ["B7"], "schema_valid": true},
+  {"name": "b7e-launch-receipt-of-another-launch", "set": {"/inputs/collection/launch_receipt_subjects": ["ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]}, "credited": false, "must_fail": ["B7"], "schema_valid": true},
+  {"name": "b7e-receipt-gitoid-unknown", "set": {"/inputs/receipt/gitoid": ""}, "credited": false, "must_fail": ["B7"], "schema_valid": true},
   {"name": "b8-receipt-timestamp-after-registration-expiry", "set": {"/inputs/receipt/timestamped_at": "2026-11-25T00:00:00Z"}, "credited": false, "must_fail": ["B8"], "schema_valid": true},
   {"name": "b9-agent-uid-not-exclusive", "set": {"/inputs/receipt/statement/predicate/launch/uid_exclusive": false}, "credited": false, "must_fail": ["B9"], "schema_valid": true},
   {"name": "b4m-mounts-dbus-alias", "set": {"/inputs/receipt/statement/predicate/mounts/agent": [{"id": 313, "parent": 68, "dev": "259:1", "root": "/", "point": "/"}, {"id": 332, "parent": 313, "dev": "0:51", "root": "/", "point": "/run"}, {"id": 316, "parent": 313, "dev": "0:29", "root": "/systemd/inaccessible/dir", "point": "/home"}, {"id": 414, "parent": 313, "dev": "259:1", "root": "/srv/a2cprobe/ws", "point": "/srv/a2cprobe/ws"}, {"id": 600, "parent": 313, "dev": "0:29", "root": "/dbus", "point": "/workspace/bus"}]}, "credited": false, "must_fail": ["B4m"], "schema_valid": true},

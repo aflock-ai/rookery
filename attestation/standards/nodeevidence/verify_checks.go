@@ -320,6 +320,23 @@ func checkBinding(f *failures, in Inputs, rc receipt, p Policy) {
 	if c := in.Collection; t.IsZero() || c.LeafNotBefore.IsZero() || c.LeafNotAfter.IsZero() || t.Before(c.LeafNotBefore) || t.After(c.LeafNotAfter) {
 		f.add(CheckSessionBinding, "the collection's timestamp %s is outside its leaf's validity [%s, %s]", fmtT(t), fmtT(c.LeafNotBefore), fmtT(c.LeafNotAfter))
 	}
+	checkNodeSigned(f, in, lb)
+}
+
+// checkNodeSigned is B7's node-signer parts (alps2-node-signer.md section
+// 5.3): the session key lived in the node's memory (B7c), the collection's
+// leaf names the principal the receipt names (B7d), and the collection names
+// exactly this receipt, by the gitoid of its stored bytes (B7e).
+func checkNodeSigned(f *failures, in Inputs, lb LaunchBoundary) {
+	if lb.Session.KeyCustody != KeyCustodyNodeMemory {
+		f.add(CheckSessionBinding, "B7c: the receipt's session key custody %q is not %q", lb.Session.KeyCustody, KeyCustodyNodeMemory)
+	}
+	if p := lb.Session.Principal; p == "" || in.Collection.LeafSPIFFEID != p {
+		f.add(CheckSessionBinding, "B7d: the collection's leaf names %q, not the receipt's principal %q", in.Collection.LeafSPIFFEID, p)
+	}
+	if s := in.Collection.LaunchReceiptSubjects; len(s) != 1 || !isHex64(s[0]) || s[0] != in.Receipt.Gitoid {
+		f.add(CheckSessionBinding, "B7e: the collection names launch receipts %q, not exactly this receipt %q", s, in.Receipt.Gitoid)
+	}
 }
 
 // B8: the receipt's TSA time is in the registration's window and after launch.

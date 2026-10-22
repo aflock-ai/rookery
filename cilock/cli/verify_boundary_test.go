@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"math/big"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +79,7 @@ func vectorBoundary(t *testing.T, sessionSPKI string, mut ...func(*nodeevidence.
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(b, &lb))
 	lb.Session.KeySHA256 = sessionSPKI
+	lb.Session.Principal = vectorAgentURI // what agentLeafShape issues
 	lb.Profile.TemplateSHA256 = nodeunit.TemplateSHA256()
 	// No bind is credited before the mountinfo rule (B4m): drop the vector's.
 	lb.Profile.Dropins[0].Directives = lb.Profile.Dropins[0].Directives[:1]
@@ -104,14 +106,34 @@ func vectorBoundary(t *testing.T, sessionSPKI string, mut ...func(*nodeevidence.
 	require.NoError(t, err)
 	return &boundaryContext{
 		ev: &boundaryEvidence{
-			receipt:       nodeevidence.ReceiptFacts{Envelope: env, TimestampedAt: f.Base.Inputs.Receipt.TimestampedAt},
+			receipt: nodeevidence.ReceiptFacts{Envelope: env, TimestampedAt: f.Base.Inputs.Receipt.TimestampedAt,
+				Gitoid: vectorReceiptGitoid},
 			registration:  f.Base.Inputs.Registration,
-			receiptGitoid: "gitoid:blob:sha256:" + strings.Repeat("a", 64),
+			receiptGitoid: "gitoid:blob:sha256:" + vectorReceiptGitoid,
 			regGitoid:     "gitoid:blob:sha256:" + strings.Repeat("b", 64),
 		},
 		gitoids: map[string]string{"collection.json": "gitoid:blob:sha256:" + strings.Repeat("c", 64)},
 		now:     f.Base.Policy.Now,
 	}
+}
+
+var vectorReceiptGitoid = strings.Repeat("a", 64)
+
+// vectorAgentURI is the SPIFFE ID agentLeafShape puts in a leaf.
+const vectorAgentURI = "spiffe://platform.testifysec.com/tenant/" + vectorTenant + "/agent/b21a1e5b-550d-4118-9f70-7bfda03e185b"
+
+// receiptSubjects are a node-signed collection's subjects: one naming the
+// vector receipt.
+func receiptSubjects(gitoids ...string) []intoto.Subject {
+	if gitoids == nil {
+		gitoids = []string{vectorReceiptGitoid}
+	}
+	out := make([]intoto.Subject, 0, 1+len(gitoids))
+	out = append(out, intoto.Subject{Name: "product", Digest: map[string]string{"sha256": strings.Repeat("1", 64)}})
+	for _, g := range gitoids {
+		out = append(out, intoto.Subject{Name: nodeevidence.SubjectLaunchReceipt, Digest: map[string]string{nodeevidence.LaunchReceiptDigest: g}})
+	}
+	return out
 }
 
 func spkiOf(t *testing.T, c *x509.Certificate) string {
@@ -134,7 +156,7 @@ func TestBoundaryReportCreditsTheBoundCollection(t *testing.T) {
 	caKey, ca := mintBoundaryCA(t)
 	_, leaf := mintBoundaryCert(t, ca, caKey, agentLeafShape(vectorTenant))
 	bc := vectorBoundary(t, spkiOf(t, leaf))
-	rep := bc.report(collectionVerifier(t, leaf, ca), []time.Time{vectorCollectionTime}, "collection.json")
+	rep := bc.report(collectionVerifier(t, leaf, ca), []time.Time{vectorCollectionTime}, "collection.json", receiptSubjects())
 	got := make([]string, 0, len(rep.Failed))
 	for _, f := range rep.Failed {
 		got = append(got, f.Check+": "+f.Reason)
@@ -148,7 +170,7 @@ func TestBoundaryReportCreditsTheBoundCollection(t *testing.T) {
 
 	// Read from files, revocation is unknown: reported, never credited.
 	bc.ev.registration.Revocation = nodeevidence.RevocationUnknown
-	rep = bc.report(collectionVerifier(t, leaf, ca), []time.Time{vectorCollectionTime}, "collection.json")
+	rep = bc.report(collectionVerifier(t, leaf, ca), []time.Time{vectorCollectionTime}, "collection.json", receiptSubjects())
 	require.False(t, rep.Credited)
 	require.Equal(t, []string{"revocation_unchecked_offline"}, rep.Notes)
 }
@@ -165,22 +187,37 @@ func TestBoundaryReportRefuses(t *testing.T) {
 		agentLeafShape(vectorTenant)(c)
 		c.URIs = append(c.URIs, c.URIs[0])
 	})
+	_, otherAgent := mintBoundaryCert(t, ca, caKey, func(c *x509.Certificate) {
+		u, _ := url.Parse("spiffe://platform.testifysec.com/tenant/" + vectorTenant + "/agent/00000000-0000-4000-8000-000000000000")
+		c.URIs = []*url.URL{u}
+	})
+	at := []time.Time{vectorCollectionTime}
 	for _, tc := range []struct {
-		name  string
-		leaf  *x509.Certificate
-		bound *x509.Certificate
-		times []time.Time
-		want  string
+		name     string
+		leaf     *x509.Certificate
+		bound    *x509.Certificate
+		times    []time.Time
+		subjects []intoto.Subject
+		want     string
 	}{
-		{"receipt session key is not the collection's key", other, bound, []time.Time{vectorCollectionTime}, "B7"},
-		{"collection from another tenant", foreign, foreign, []time.Time{vectorCollectionTime}, "B2"},
-		{"leaf names two identities", twoURIs, twoURIs, []time.Time{vectorCollectionTime}, "B2"},
-		{"collection not timestamped", bound, bound, nil, "B7"},
-		{"collection timestamped after its leaf expired", bound, bound, []time.Time{vectorCollectionTime.Add(6 * time.Minute)}, "B7"},
+		{"receipt session key is not the collection's key", other, bound, at, nil, "B7"},
+		{"collection from another tenant", foreign, foreign, at, nil, "B2"},
+		{"leaf names two identities", twoURIs, twoURIs, at, nil, "B2"},
+		{"collection not timestamped", bound, bound, nil, nil, "B7"},
+		{"collection timestamped after its leaf expired", bound, bound, []time.Time{vectorCollectionTime.Add(6 * time.Minute)}, nil, "B7"},
+		// B7d and B7e: the principal and the receipt the node signed for.
+		{"leaf names another agent than the receipt's principal", otherAgent, otherAgent, at, nil, "B7"},
+		{"collection names no launch receipt", bound, bound, at, receiptSubjects()[:1], "B7"},
+		{"collection names another launch's receipt", bound, bound, at, receiptSubjects(strings.Repeat("b", 64)), "B7"},
+		{"collection names the receipt twice", bound, bound, at, receiptSubjects(vectorReceiptGitoid, vectorReceiptGitoid), "B7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bc := vectorBoundary(t, spkiOf(t, tc.bound))
-			rep := bc.report(collectionVerifier(t, tc.leaf, ca), tc.times, "collection.json")
+			subjects := tc.subjects
+			if subjects == nil {
+				subjects = receiptSubjects()
+			}
+			rep := bc.report(collectionVerifier(t, tc.leaf, ca), tc.times, "collection.json", subjects)
 			require.False(t, rep.Credited)
 			var checks []string
 			for _, f := range rep.Failed {
@@ -218,11 +255,11 @@ func TestBoundaryReportReadsTheInterpreterChain(t *testing.T) {
 		}
 	}
 	rep := vectorBoundary(t, spkiOf(t, leaf), chain(nodeevidence.SourceShimMeasured)).
-		report(collectionVerifier(t, leaf, ca), []time.Time{vectorCollectionTime}, "collection.json")
+		report(collectionVerifier(t, leaf, ca), []time.Time{vectorCollectionTime}, "collection.json", receiptSubjects())
 	require.True(t, rep.Credited, "%+v", rep.Failed)
 
 	rep = vectorBoundary(t, spkiOf(t, leaf), chain("self-reported")).
-		report(collectionVerifier(t, leaf, ca), []time.Time{vectorCollectionTime}, "collection.json")
+		report(collectionVerifier(t, leaf, ca), []time.Time{vectorCollectionTime}, "collection.json", receiptSubjects())
 	require.False(t, rep.Credited)
 	require.Equal(t, "B6", rep.Failed[0].Check)
 }

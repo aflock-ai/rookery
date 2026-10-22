@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -62,7 +63,10 @@ func loadBoundaryEvidence(ctx context.Context, vo options.VerifyOptions, anchor 
 		return nil, fmt.Errorf("--node-registration: %w", err)
 	}
 	return &boundaryEvidence{
-		receipt:       nodeevidence.ReceiptFacts{Envelope: renv, TimestampedAt: signatureTime(ctx, renv, tsv)},
+		// The receipt's gitoid is of the bytes just read (B7e), bare hex as a
+		// collection's launch-receipt subject carries it.
+		receipt: nodeevidence.ReceiptFacts{Envelope: renv, TimestampedAt: signatureTime(ctx, renv, tsv),
+			Gitoid: strings.TrimPrefix(rgid, "gitoid:blob:sha256:")},
 		registration:  registrationFacts(genv, anchor, vo.PlatformSigner, tsv),
 		receiptGitoid: rgid,
 		regGitoid:     ggid,

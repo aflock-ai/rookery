@@ -104,6 +104,9 @@ func loadVectors(t *testing.T) ([]Vector, []Inputs, []Policy, []map[string]any) 
 		if out.Receipt.TimestampedAt, err = time.Parse(time.RFC3339, rc["timestamped_at"].(string)); err != nil {
 			t.Fatal(err)
 		}
+		// The signature is drawn at load, so the vectors carry the receipt's
+		// gitoid as the caller's own figure (B7e compares, never recomputes).
+		out.Receipt.Gitoid, _ = rc["gitoid"].(string)
 		ins, pols, docs = append(ins, out), append(pols, p), append(docs, doc)
 	}
 	return f.Cases, ins, pols, docs

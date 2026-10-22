@@ -243,6 +243,7 @@ func boundaryVectors(t *testing.T) map[string]bool {
 		decodeStrict(t, doc["policy"], &p)
 		rc := ins["receipt"].(map[string]any)
 		decodeStrict(t, rc["timestamped_at"], &in.Receipt.TimestampedAt)
+		in.Receipt.Gitoid, _ = rc["gitoid"].(string) // the caller's figure (B7e)
 		label := "nodeevidence-test-node"
 		if c.ReceiptSigner == "other" {
 			label = "nodeevidence-test-other"

@@ -22,6 +22,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/standards"
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
@@ -57,9 +58,32 @@ func leafTenant(c *x509.Certificate) string {
 	return m[1]
 }
 
+// leafSPIFFEID is the leaf's one URI SAN; "" when it has none or several.
+func leafSPIFFEID(c *x509.Certificate) string {
+	if len(c.URIs) != 1 {
+		return ""
+	}
+	return c.URIs[0].String()
+}
+
+// launchReceiptSubjects is the gitoid:sha256 value of every subject named
+// launch-receipt.
+func launchReceiptSubjects(subjects []intoto.Subject) []string {
+	var out []string
+	for _, s := range subjects {
+		if s.Name == nodeevidence.SubjectLaunchReceipt {
+			out = append(out, s.Digest[nodeevidence.LaunchReceiptDigest])
+		}
+	}
+	return out
+}
+
 // report judges the boundary for one verified collection signer: its leaf,
 // the TSA times over its signature, and the gitoid of its envelope.
-func (bc *boundaryContext) report(x *cryptoutil.X509Verifier, times []time.Time, reference string) *standards.BoundaryReport {
+//
+// subjects are the collection statement's, decoded from its verified
+// payload; the launch-receipt ones name the receipt it binds to.
+func (bc *boundaryContext) report(x *cryptoutil.X509Verifier, times []time.Time, reference string, subjects []intoto.Subject) *standards.BoundaryReport {
 	leaf := x.Certificate()
 	spki, _ := nodeevidence.SPKIDigest(leaf.PublicKey)
 	in := nodeevidence.Inputs{
@@ -69,6 +93,10 @@ func (bc *boundaryContext) report(x *cryptoutil.X509Verifier, times []time.Time,
 			TimestampedAt:  earliest(times),
 			LeafNotBefore:  leaf.NotBefore.UTC(),
 			LeafNotAfter:   leaf.NotAfter.UTC(),
+			LeafSPIFFEID:   leafSPIFFEID(leaf),
+			// Every launch-receipt subject, one entry each, so a doubled or
+			// malformed one stays visible to B7e.
+			LaunchReceiptSubjects: launchReceiptSubjects(subjects),
 		},
 		Receipt:      bc.ev.receipt,
 		Registration: bc.ev.registration,

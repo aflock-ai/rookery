@@ -64,6 +64,13 @@ type CollectionFacts struct {
 	// old receipt (launch.ended_at is null in v5.0). Either one zero fails B7.
 	LeafNotBefore time.Time `json:"leaf_not_before"`
 	LeafNotAfter  time.Time `json:"leaf_not_after"`
+	// LeafSPIFFEID is the leaf's one URI SAN; "" when it has none or several.
+	// B7d requires it to be the receipt's session.principal.
+	LeafSPIFFEID string `json:"leaf_spiffe_id"`
+	// LaunchReceiptSubjects is every gitoid:sha256 value the collection
+	// statement names under SubjectLaunchReceipt, all of them, so B7e can
+	// require exactly one.
+	LaunchReceiptSubjects []string `json:"launch_receipt_subjects"`
 }
 
 // ReceiptFacts are one launch-boundary/v4 DSSE envelope as stored, and the
@@ -75,6 +82,10 @@ type CollectionFacts struct {
 type ReceiptFacts struct {
 	Envelope      dsse.Envelope `json:"envelope"`
 	TimestampedAt time.Time     `json:"timestamped_at"`
+	// Gitoid is the bare hex sha256 gitoid of the receipt envelope's exact
+	// stored bytes, computed by the caller from the bytes it read, never by
+	// re-marshalling Envelope, whose bytes can differ (B7e).
+	Gitoid string `json:"gitoid"`
 }
 
 // Revocation states. Only RevocationActive passes: "could not tell" is not

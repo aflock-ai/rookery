@@ -168,6 +168,8 @@ func TestRegistrationFactsRequiresThePlatformSigner(t *testing.T) {
 	ev, err := loadBoundaryEvidence(context.Background(), options.VerifyOptions{BoundaryReceiptPath: rp, NodeRegistrationPath: gp, PlatformSigner: want}, anchor, tsv)
 	require.NoError(t, err)
 	require.Equal(t, rgid, ev.receiptGitoid)
+	require.Equal(t, "gitoid:blob:sha256:"+ev.receipt.Gitoid, rgid, "B7e reads the bare hex of the bytes read")
+	require.Len(t, ev.receipt.Gitoid, 64)
 	require.Equal(t, ggid, ev.regGitoid)
 	require.Equal(t, vectorCollectionTime, ev.receipt.TimestampedAt)
 	require.True(t, ev.registration.SignerChainsToAnchor)
