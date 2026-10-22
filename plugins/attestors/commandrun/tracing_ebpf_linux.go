@@ -45,6 +45,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -437,6 +438,9 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			case ev.Net != nil:
 				otherTotal.Add(1)
 				recordEBPFNet(pctx, ev.Net)
+			case ev.Send != nil:
+				otherTotal.Add(1)
+				recordEBPFSend(pctx, ev.Send)
 			}
 			return true
 		}
@@ -712,6 +716,9 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.ringbufDropOpenat = oDrops
 	r.ringbufDropReadTap = rDrops
 	pctx.mu.Lock()
+	if !consumer.SendHookAttached() {
+		recordSendHookMissing(pctx)
+	}
 	r.execCmdlinesUnread = pctx.execCmdlinesUnread
 	r.execCmdlinesTruncated = pctx.execCmdlinesTruncated
 	r.ebpfNamesUnverified = pctx.ebpfNamesUnverified
@@ -1568,6 +1575,12 @@ func recordEBPFNet(pctx *ptraceContext, ev *ebpf.NetEvent) {
 		conn.FD = int(ev.FD)
 		conn.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
 		procInfo.Network.Connections = append(procInfo.Network.Connections, *conn)
+		if ev.Op == ebpf.EVT_CONNECT {
+			if pctx.ebpfConnectDests == nil {
+				pctx.ebpfConnectDests = make(map[string]struct{})
+			}
+			pctx.ebpfConnectDests[sendDestKey(conn)] = struct{}{}
+		}
 		// DNS heuristic: any connect to port 53.
 		if ev.Op == ebpf.EVT_CONNECT && conn.Port == 53 {
 			procInfo.Network.DNSLookups = append(procInfo.Network.DNSLookups, DNSLookup{
@@ -1575,22 +1588,6 @@ func recordEBPFNet(pctx *ptraceContext, ev *ebpf.NetEvent) {
 				ServerPort:    conn.Port,
 			})
 		}
-	case ebpf.EVT_DNS_QUERY:
-		// udp_sendmsg to port 53/5353. Authoritative DNS signal —
-		// catches both connected and unconnected UDP sends, where the
-		// connect-based heuristic above misses unconnected sendto/
-		// sendmsg patterns (which is how glibc's resolver actually
-		// queries).
-		conn := parseSockaddrEBPF(ev.Family, ev.Addr[:], "dns_query")
-		procInfo.Network.DNSLookups = append(procInfo.Network.DNSLookups, DNSLookup{
-			ServerAddress: conn.Address,
-			ServerPort:    conn.Port,
-		})
-		procInfo.SyscallEvents = append(procInfo.SyscallEvents, SyscallEvent{
-			Syscall:   "dns_query",
-			Detail:    fmt.Sprintf("UDP DNS to %s:%d — query payload not parsed (QNAME capture is V2 phase 6 follow-on)", conn.Address, conn.Port),
-			Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
-		})
 	case ebpf.EVT_CONNECT_RET:
 		// Return code lives in the family field (see emit_connect_ret).
 		// Treat 0 as success, negative as errno.
@@ -1602,6 +1599,122 @@ func recordEBPFNet(pctx *ptraceContext, ev *ebpf.NetEvent) {
 			Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 		})
 	}
+}
+
+// sendSyscall is the NetworkConnection.Syscall of every send the eBPF
+// backend records. It is the name the ptrace backend gives an unconnected
+// send, so cilock labels a send the same way whichever backend observed it.
+const sendSyscall = "sendto"
+
+// recordEBPFSend handles EVT_SENDMSG: one datagram, raw or packet send
+// (#14821). Every send lands in Network.Connections, where cilock's egress
+// filter counts it, except a send on a connected socket whose peer a
+// connect() in this trace already recorded: that destination is egress
+// already, and recording it twice would only give it a second label.
+//
+// A destination the probe could not read, or a send that named none, is
+// recorded as UnobservedConnection: egress nobody could name, never no
+// egress. DNS is a classification of the destination (53 or 5353), recorded
+// in DNSLookups and as a dns_query event alongside the connection.
+func recordEBPFSend(pctx *ptraceContext, ev *ebpf.SendEvent) {
+	pctx.mu.Lock()
+	defer pctx.mu.Unlock()
+	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
+	if procInfo.Comm == "" && isGroupLeader(ev.PID, ev.TGID) {
+		procInfo.Comm = ev.Comm
+	}
+	if procInfo.Network == nil {
+		procInfo.Network = &NetworkActivity{}
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	conn := sendDestination(ev)
+	conn.Timestamp = now
+
+	if isDNSDestination(conn) {
+		procInfo.Network.DNSLookups = append(procInfo.Network.DNSLookups, DNSLookup{
+			ServerAddress: conn.Address,
+			ServerPort:    conn.Port,
+		})
+		procInfo.SyscallEvents = append(procInfo.SyscallEvents, SyscallEvent{
+			Syscall:   "dns_query",
+			Detail:    fmt.Sprintf("UDP DNS to %s — query payload not parsed", net.JoinHostPort(conn.Address, strconv.Itoa(conn.Port))),
+			Timestamp: now,
+		})
+	}
+	if ev.DestSrc == ebpf.SendDestPeer {
+		if _, seen := pctx.ebpfConnectDests[sendDestKey(&conn)]; seen {
+			return
+		}
+	}
+	// One connection per (process record, destination): the probe already
+	// sends a non-DNS destination once per process, but every DNS query and
+	// every LRU re-emission would otherwise add a duplicate row.
+	seenKey := sendSeenKey{proc: procInfo, dest: sendDestKey(&conn)}
+	if _, dup := pctx.ebpfSendSeen[seenKey]; dup {
+		return
+	}
+	if pctx.ebpfSendSeen == nil {
+		pctx.ebpfSendSeen = make(map[sendSeenKey]struct{})
+	}
+	pctx.ebpfSendSeen[seenKey] = struct{}{}
+	procInfo.Network.Connections = append(procInfo.Network.Connections, conn)
+}
+
+// sendSeenKey is one destination one process record sent to.
+type sendSeenKey struct {
+	proc *ProcessInfo
+	dest string
+}
+
+// sendDestination turns a send event into the connection it records.
+func sendDestination(ev *ebpf.SendEvent) NetworkConnection {
+	switch ev.DestSrc {
+	case ebpf.SendDestMsgName, ebpf.SendDestPeer:
+		n := int(ev.NameLen)
+		if ev.DestSrc == ebpf.SendDestPeer || n > len(ev.Addr) {
+			n = len(ev.Addr)
+		}
+		if n < 2 {
+			// Not even a family: nothing about the destination was read.
+			return UnobservedConnection(sendSyscall, FDNotObservable)
+		}
+		raw := ev.Addr[:n]
+		family := uint32(raw[0]) | uint32(raw[1])<<8
+		conn := parseSockaddrEBPF(family, raw, sendSyscall)
+		conn.FD = FDNotObservable
+		return *conn
+	default:
+		// SendDestNone, SendDestUnread, and any value this decoder does not
+		// know: the send happened and its destination was not read.
+		return UnobservedConnection(sendSyscall, FDNotObservable)
+	}
+}
+
+// isDNSDestination reports whether a send went to a DNS port over IP.
+func isDNSDestination(c NetworkConnection) bool {
+	if c.Family != FamilyIPv4 && c.Family != FamilyIPv6 {
+		return false
+	}
+	return c.Port == 53 || c.Port == 5353
+}
+
+// sendDestKey names a destination by family, address and port, so a send
+// on a connected socket can be matched with the connect() that named it.
+func sendDestKey(c *NetworkConnection) string {
+	return c.Family + "|" + net.JoinHostPort(c.Address, strconv.Itoa(c.Port))
+}
+
+// recordSendHookMissing records, on the root process, that the send probe
+// did not attach: every datagram, raw and packet send of this build went
+// unseen, so the trace must not read as one that saw no egress. Caller holds
+// pctx.mu.
+func recordSendHookMissing(pctx *ptraceContext) {
+	fmt.Fprintf(os.Stderr, "cilock-ebpf: WARNING: kprobe/%s did not attach; datagram, raw and packet sends are unobserved and counted as egress\n", ebpf.SendHookSymbol)
+	root := pctx.getProcInfo(pctx.parentPid)
+	if root.Network == nil {
+		root.Network = &NetworkActivity{}
+	}
+	root.Network.Connections = append(root.Network.Connections, UnobservedConnection(sendSyscall, FDNotObservable))
 }
 
 // connectResultLabel turns a connect(2) return code into a short

@@ -90,12 +90,14 @@ $(OBJ_X86): $(SRC) x86/vmlinux.h
 # x86_64 host). After refreshing, re-run `make bpf-build`.
 #
 # x86/vmlinux.h is REDUCED (min_vmlinux.py): only the types openat_kprobe.bpf.c
-# uses, from a 7.0.0-1014-aws (Ubuntu 24.04) host's BTF, 2026-10-12. About
-# 1,800 lines instead of 169,000, so a change to it is a diff a reviewer can
-# read. Every field access is a CO-RE relocation resolved against the running
-# kernel at load, so nothing outside those types matters. A change to the
-# program that names a new kernel type needs the header regenerated; the
-# compile fails until it is.
+# uses. Regenerated 2026-10-22 (#14821, the send probe needs struct socket and
+# the IPv6 peer) from a 6.8.0-139-generic Ubuntu 24.04 x86_64 host's BTF,
+# passed to min_vmlinux.py as --btf on an arm64 build host; the 2026-10-12
+# original came from 7.0.0-1014-aws. About 2,800 lines instead of 150,000, so
+# a change to it is a diff a reviewer can read. Every field access is a CO-RE
+# relocation resolved against the running kernel at load, so nothing outside
+# those types matters. A change to the program that names a new kernel type
+# needs the header regenerated; the compile fails until it is.
 vmlinux:
 	bpftool btf dump file /sys/kernel/btf/vmlinux format c > vmlinux.h
 

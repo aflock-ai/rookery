@@ -86,8 +86,26 @@ const (
 	EVT_READ_CHUNK  = 11 // V1.4 read-tap: chunk of bytes the kernel returned
 	EVT_CLOSE       = 12 // V1.4 read-tap: finalize streaming hash for fd
 	EVT_CONNECT_RET = 13 // connect() return code (success/failure) via kretprobe
-	EVT_DNS_QUERY   = 14 // UDP send to port 53/5353 — DNS query destination
+	// 14 was EVT_DNS_QUERY, retired with the DNS-only udp_sendmsg probe
+	// (#14821). DNS is now a classification of an EVT_SENDMSG destination.
 	EVT_WRITE_CHUNK = 15 // chunk of bytes from sys_write — symmetric to EVT_READ_CHUNK
+	EVT_SENDMSG     = 16 // every datagram/raw/packet send, via security_socket_sendmsg
+)
+
+// SendDest* say where a SendEvent's Addr came from. They match the C
+// SEND_DEST_* values in openat_kprobe.bpf.c.
+const (
+	// SendDestMsgName: the send named its destination (sendto, sendmsg,
+	// sendmmsg); Addr holds the first min(NameLen, 32) bytes of it.
+	SendDestMsgName = 1
+	// SendDestPeer: the socket was connected; Addr is its peer, written by
+	// the probe as a sockaddr_in or sockaddr_in6.
+	SendDestPeer = 2
+	// SendDestNone: no msg_name and no peer the probe can name (a bound
+	// packet socket, a raw socket whose destination is in the frame).
+	SendDestNone = 3
+	// SendDestUnread: msg_name was set and the probe could not read it.
+	SendDestUnread = 4
 )
 
 // Event sizes — must match the C structs in openat_kprobe.bpf.c. All
@@ -137,6 +155,10 @@ const (
 	//          + protocol(4) + addr(32) = 96
 	netEventSize = cilockHdrSize + taskCommLen + 4 + 4 + 4 + 4 + 32
 
+	// send_event: hdr(32) + comm(16) + sk_family(2) + sk_type(2)
+	//           + dest_src(2) + pad(2) + namelen(4) + pad(4) + addr(32) = 96
+	sendEventSize = cilockHdrSize + taskCommLen + 2 + 2 + 2 + 2 + 4 + 4 + 32
+
 	// read_chunk_event: hdr(32) + comm(16) + fd(4) + seq(4)
 	//                 + chunk_len(4) + pad(4) + data(16384) = 16448
 	readChunkBytes     = 16384
@@ -165,6 +187,7 @@ type Event struct {
 	Security  *SecurityEvent  // EVT_SECURITY
 	Write     *WriteEvent     // EVT_WRITE
 	Net       *NetEvent       // EVT_SOCKET / EVT_CONNECT / EVT_BIND
+	Send      *SendEvent      // EVT_SENDMSG
 	ReadChunk *ReadChunkEvent // EVT_READ_CHUNK
 	Close     *CloseEvent     // EVT_CLOSE
 }
@@ -218,6 +241,20 @@ type NetEvent struct {
 	Type     uint32
 	Protocol int32
 	Addr     [32]byte
+}
+
+// SendEvent is one datagram, raw or packet send, from the
+// security_socket_sendmsg probe. The probe emits a non-DNS destination once
+// per (process, socket type, destination), so this is a destination the
+// process sent to, not a packet count.
+type SendEvent struct {
+	EventHeader
+	Comm     string
+	SkFamily uint16   // the socket's own family
+	SkType   uint16   // SOCK_DGRAM, SOCK_RAW, ...
+	DestSrc  uint16   // SendDest*
+	NameLen  uint32   // msg_namelen as the kernel held it (SendDestMsgName)
+	Addr     [32]byte // destination sockaddr; zero past NameLen
 }
 
 // EventHeader is the common 24-byte preamble on every BPF event.
@@ -398,6 +435,9 @@ type Consumer struct {
 	// pathIdentHooks counts the fentry/security_path_* programs that
 	// attached (4 when every rename, unlink, rmdir and chmod is identified).
 	pathIdentHooks int
+	// sendHook is true when the security_socket_sendmsg probe attached.
+	// Without it no datagram, raw or packet send is seen (#14821).
+	sendHook       bool
 	coll           *ebpf.Collection
 	links          []link.Link
 	reader         *ringbuf.Reader
@@ -679,6 +719,9 @@ func Open() (*Consumer, error) {
 		c.links = append(c.links, l)
 		if strings.Contains(kprobeSyms[i], "_openat") {
 			openatAttached++
+		}
+		if kprobeSyms[i] == SendHookSymbol {
+			c.sendHook = true
 		}
 	}
 	// Attach the sched_process_fork raw tracepoint. This adds child
@@ -1144,7 +1187,7 @@ func archKprobeNames() ([]string, []string) {
 				// network
 				"kprobe_socket_x64", "kprobe_connect_x64", "kprobe_bind_x64",
 				"kretprobe_connect_x64",
-				"kprobe_udp_sendmsg",
+				"kprobe_security_socket_sendmsg",
 				// security syscalls
 				"kprobe_ptrace_x64", "kprobe_memfd_create_x64",
 				"kprobe_mount_x64", "kprobe_mprotect_x64",
@@ -1187,7 +1230,7 @@ func archKprobeNames() ([]string, []string) {
 				"__x64_sys_pwrite64", "__x64_sys_pwrite64",
 				"__x64_sys_socket", "__x64_sys_connect", "__x64_sys_bind",
 				"__x64_sys_connect",
-				"udp_sendmsg",
+				SendHookSymbol,
 				"__x64_sys_ptrace", "__x64_sys_memfd_create",
 				"__x64_sys_mount", "__x64_sys_mprotect",
 				"__x64_sys_prctl", "__x64_sys_setsid", "__x64_sys_setns",
@@ -1217,7 +1260,7 @@ func archKprobeNames() ([]string, []string) {
 				"kprobe_pwrite_arm64", "kretprobe_pwrite_arm64",
 				"kprobe_socket_arm64", "kprobe_connect_arm64", "kprobe_bind_arm64",
 				"kretprobe_connect_arm64",
-				"kprobe_udp_sendmsg",
+				"kprobe_security_socket_sendmsg",
 				"kprobe_ptrace_arm64", "kprobe_memfd_create_arm64",
 				"kprobe_mount_arm64", "kprobe_mprotect_arm64",
 				"kprobe_prctl_arm64", "kprobe_setsid_arm64", "kprobe_setns_arm64",
@@ -1247,7 +1290,7 @@ func archKprobeNames() ([]string, []string) {
 				"__arm64_sys_pwrite64", "__arm64_sys_pwrite64",
 				"__arm64_sys_socket", "__arm64_sys_connect", "__arm64_sys_bind",
 				"__arm64_sys_connect",
-				"udp_sendmsg",
+				SendHookSymbol,
 				"__arm64_sys_ptrace", "__arm64_sys_memfd_create",
 				"__arm64_sys_mount", "__arm64_sys_mprotect",
 				"__arm64_sys_prctl", "__arm64_sys_setsid", "__arm64_sys_setns",
@@ -1332,12 +1375,18 @@ func decodeEvent(raw []byte) (*Event, error) {
 			return nil, err
 		}
 		return &Event{Type: evtType, Write: w}, nil
-	case EVT_SOCKET, EVT_CONNECT, EVT_BIND, EVT_CONNECT_RET, EVT_DNS_QUERY:
+	case EVT_SOCKET, EVT_CONNECT, EVT_BIND, EVT_CONNECT_RET:
 		n, err := decodeNetEvent(raw)
 		if err != nil {
 			return nil, err
 		}
 		return &Event{Type: evtType, Net: n}, nil
+	case EVT_SENDMSG:
+		sn, err := decodeSendEvent(raw)
+		if err != nil {
+			return nil, err
+		}
+		return &Event{Type: evtType, Send: sn}, nil
 	case EVT_READ_CHUNK, EVT_WRITE_CHUNK:
 		// Identical struct layout — discriminated by Type at consumer.
 		rc, err := decodeReadChunkEvent(raw)
@@ -1496,6 +1545,29 @@ func decodeNetEvent(raw []byte) (*NetEvent, error) {
 	return ev, nil
 }
 
+func decodeSendEvent(raw []byte) (*SendEvent, error) {
+	if len(raw) < sendEventSize {
+		return nil, fmt.Errorf("send event too short: %d < %d", len(raw), sendEventSize)
+	}
+	h := decodeEventHeader(raw)
+	const commOff = cilockHdrSize
+	const familyOff = commOff + taskCommLen
+	const typeOff = familyOff + 2
+	const srcOff = typeOff + 2
+	const nameLenOff = srcOff + 2 + 2
+	const addrOff = nameLenOff + 4 + 4
+	ev := &SendEvent{
+		EventHeader: h,
+		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
+		SkFamily:    binary.LittleEndian.Uint16(raw[familyOff:]),
+		SkType:      binary.LittleEndian.Uint16(raw[typeOff:]),
+		DestSrc:     binary.LittleEndian.Uint16(raw[srcOff:]),
+		NameLen:     binary.LittleEndian.Uint32(raw[nameLenOff:]),
+	}
+	copy(ev.Addr[:], raw[addrOff:addrOff+32])
+	return ev, nil
+}
+
 func decodeReadChunkEvent(raw []byte) (*ReadChunkEvent, error) {
 	if len(raw) < readChunkEventSize {
 		return nil, fmt.Errorf("read_chunk event too short: %d < %d", len(raw), readChunkEventSize)
@@ -1616,6 +1688,15 @@ func IsFlushedError(err error) bool {
 // hooks attached. Below four, some file mutations arrive without a
 // kernel-resolved identity and are recorded unverified (#13423).
 func (c *Consumer) PathIdentityHooks() int { return c.pathIdentHooks }
+
+// SendHookSymbol is the kernel function every datagram, raw and packet send
+// is observed at (#14821).
+const SendHookSymbol = "security_socket_sendmsg"
+
+// SendHookAttached reports whether the send probe attached. When it did not,
+// the trace saw none of the build's datagram, raw or packet sends, and the
+// tracer records that as egress it could not observe.
+func (c *Consumer) SendHookAttached() bool { return c != nil && c.sendHook }
 
 func (c *Consumer) Close() error {
 	if c == nil {

@@ -50,8 +50,10 @@ enum cilock_event_type {
     EVT_READ_CHUNK  = 11, // chunk of bytes copy_to_user'd by vfs_read (V1.4 read-tap)
     EVT_CLOSE       = 12, // close/filp_close — finalize per-fd streaming hash
     EVT_CONNECT_RET = 13, // connect() return code via kretprobe — success/failure
-    EVT_DNS_QUERY   = 14, // UDP send to port 53 — DNS query (destination only; QNAME parse TBD)
+    // 14 was EVT_DNS_QUERY, the DNS-only udp_sendmsg probe EVT_SENDMSG
+    // replaced (#14821). Not reused, so an old object cannot be misread.
     EVT_WRITE_CHUNK = 15, // chunk of bytes copied from user buffer on write — symmetric to EVT_READ_CHUNK
+    EVT_SENDMSG     = 16, // every datagram/raw/packet send, via security_socket_sendmsg
 };
 
 // Common header at the start of every event. event_type is read first
@@ -2117,80 +2119,179 @@ int BPF_KRETPROBE(kretprobe_connect_x64, long ret)
     return 0;
 }
 
-// ───── DNS query capture via udp_sendmsg ─────────────────────────
+// ───── every datagram, raw and packet send: security_socket_sendmsg ──
 //
-// DNS over UDP traffic flows through the kernel's udp_sendmsg.
-// Hooking the kernel function (rather than the sendto/sendmsg
-// syscalls) catches both connected and unconnected UDP sends.
+// #14821. This used to be kprobe/udp_sendmsg, emitting only for an IPv4
+// destination on port 53 or 5353: a build could send UDP to any other port,
+// any IPv6 UDP, or any raw or packet frame, and none of it reached the
+// attestation. security_socket_sendmsg is the LSM hook sock_sendmsg calls
+// before handing the message to the protocol, so one probe sees every send on
+// every family: sendto, sendmsg, sendmmsg (once per message), write() and
+// send() on a connected socket, and the io_uring send ops, which do not enter
+// the send syscalls at all. It is the same hook the node egress record hooks
+// (docs/design/planned/cilockd-node-egress-record.md, section 3).
 //
-// Filter: only emit when destination port is 53 (DNS) or 5353
-// (mDNS). For connected sockets, dport lives in sk->__sk_common.
-// For unconnected sends, the dest is in msg->msg_name (sockaddr_in).
-// We check both.
+// What is emitted, and what is not:
+//   - AF_UNIX and AF_NETLINK sends are skipped: local IPC and the kernel,
+//     judged by connect() and bind() as before.
+//   - A SOCK_STREAM send is skipped unless it names a destination
+//     (sendto(MSG_FASTOPEN) opens a TCP connection without connect()). An
+//     ordinary stream send rides a connection connect() already recorded.
+//   - Everything else is emitted with the destination it names (msg_name),
+//     or, for a connected socket, the peer the socket holds. A send with
+//     neither, or whose msg_name could not be read, is emitted as such and
+//     recorded as unobservable egress in userspace, never dropped.
 //
-// Emits a net_event with the destination IP in addr[] (sockaddr_in
-// layout) and EVT_DNS_QUERY discriminator. Userspace records as a
-// SyscallEvent. QNAME parsing from the payload is a future
-// enhancement — for now flagging that DNS happened + to whom is
-// already useful for "did this build query non-allowlisted DNS"
-// verifier policies.
-static __always_inline void
-emit_dns_query(struct sock *sk, struct msghdr *msg)
+// DNS (53, 5353) is a classification userspace makes from the destination,
+// not a filter here.
+//
+// Per-event cost: every non-DNS emission is deduplicated per process
+// (send_seen), so a UDP-heavy build emits once per (process, socket type,
+// destination) instead of once per packet. The entry is written only after
+// the ring accepted the event, so a dropped emission is counted and the next
+// send retries it; an LRU eviction only re-emits. DNS sends are not
+// deduplicated: each query stays a DNSLookup, as it was.
+#define CILOCK_AF_UNIX    1
+#define CILOCK_AF_INET    2
+#define CILOCK_AF_INET6   10
+#define CILOCK_AF_NETLINK 16
+#define CILOCK_SOCK_STREAM 1
+
+// dest_src: where send_event.addr came from. Values match ebpf.SendDest*.
+#define SEND_DEST_MSG_NAME 1 // msg_name, namelen bytes of it (at most 32)
+#define SEND_DEST_PEER     2 // the connected peer, as a sockaddr_in / sockaddr_in6
+#define SEND_DEST_NONE     3 // no msg_name and no peer the socket names
+#define SEND_DEST_UNREAD   4 // msg_name was set and could not be read
+
+// Total: 32 (hdr) + 16 (comm) + 2 + 2 + 2 + 2 + 4 + 4 + 32 (addr) = 96
+struct send_event {
+    struct cilock_evt_hdr hdr;
+    char  comm[TASK_COMM_LEN];
+    __u16 sk_family;   // the socket's own family
+    __u16 sk_type;     // SOCK_DGRAM / SOCK_RAW / SOCK_STREAM / ...
+    __u16 dest_src;    // SEND_DEST_*
+    __u16 _pad0;
+    __u32 namelen;     // msg_namelen as the kernel holds it (MSG_NAME only)
+    __u32 _pad1;
+    char  addr[32];    // destination sockaddr; bytes past namelen are zero
+};
+
+struct send_seen_key {
+    __u64 leader_start; // group leader's start_time: a tgid alone is reused
+    __u32 tgid;
+    __u16 sk_type;
+    __u16 dest_src;
+    char  addr[32];
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 16384);
+    __type(key, struct send_seen_key);
+    __type(value, __u8);
+} send_seen SEC(".maps");
+
+static __always_inline int
+send_is_dns(const struct send_event *ev)
 {
-    if (!sk) return;
+    if (ev->dest_src != SEND_DEST_MSG_NAME && ev->dest_src != SEND_DEST_PEER)
+        return 0;
+    if (ev->addr[0] != CILOCK_AF_INET && ev->addr[0] != CILOCK_AF_INET6)
+        return 0;
+    if (ev->addr[1] != 0)
+        return 0;
+    __u16 port = ((__u16)(__u8)ev->addr[2] << 8) | (__u8)ev->addr[3];
+    return port == 53 || port == 5353;
+}
+
+static __always_inline void
+emit_send(struct socket *sock, struct msghdr *msg)
+{
+    if (!sock) return;
 
     __u32 cur_pid, cur_tgid, cur_ppid;
     if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
 
-    // Connected UDP: skc_dport (network byte order).
-    __u16 dport_be = BPF_CORE_READ(sk, __sk_common.skc_dport);
-    __u16 dport = (__u16)((dport_be >> 8) | (dport_be << 8));
-    __u32 daddr = BPF_CORE_READ(sk, __sk_common.skc_daddr);
+    struct sock *sk = BPF_CORE_READ(sock, sk);
+    __u16 family = sk ? BPF_CORE_READ(sk, __sk_common.skc_family) : 0;
+    if (family == CILOCK_AF_UNIX || family == CILOCK_AF_NETLINK) return;
+    __u16 type = (__u16)BPF_CORE_READ(sock, type);
+    void *name = msg ? BPF_CORE_READ(msg, msg_name) : NULL;
+    if (type == CILOCK_SOCK_STREAM && !name) return;
 
-    int is_dns = (dport == 53 || dport == 5353);
-    char addr_buf[16] = {};
-    __u32 family_out = 2; // AF_INET sentinel
+    struct send_event ev = {};
+    fill_hdr(&ev.hdr, EVT_SENDMSG, cur_pid, cur_tgid, cur_ppid);
+    ev.sk_family = family;
+    ev.sk_type = type;
 
-    if (!is_dns && msg) {
-        // Unconnected: check msg->msg_name.
-        void *name = BPF_CORE_READ(msg, msg_name);
-        if (name) {
-            // sa_family (2) + sin_port (2) + sin_addr (4)
-            __u16 sin_family = 0;
-            __u16 sin_port_be = 0;
-            __u32 sin_addr = 0;
-            bpf_probe_read_kernel(&sin_family, sizeof(sin_family), name);
-            bpf_probe_read_kernel(&sin_port_be, sizeof(sin_port_be), (char *)name + 2);
-            bpf_probe_read_kernel(&sin_addr,    sizeof(sin_addr),    (char *)name + 4);
-            __u16 mport = (__u16)((sin_port_be >> 8) | (sin_port_be << 8));
-            if (sin_family == 2 /*AF_INET*/ && (mport == 53 || mport == 5353)) {
-                is_dns = 1;
-                dport = mport;
-                daddr = sin_addr;
-            }
+    if (name) {
+        int namelen = BPF_CORE_READ(msg, msg_namelen);
+        __u32 n = namelen > 0 ? (__u32)namelen : 0;
+        ev.namelen = n;
+        if (n > sizeof(ev.addr)) n = sizeof(ev.addr);
+        if (bpf_probe_read_kernel(ev.addr, n, name) < 0) {
+            __builtin_memset(ev.addr, 0, sizeof(ev.addr));
+            ev.dest_src = SEND_DEST_UNREAD;
+        } else {
+            ev.dest_src = SEND_DEST_MSG_NAME;
         }
+    } else if (sk && family == CILOCK_AF_INET) {
+        __be32 daddr = BPF_CORE_READ(sk, __sk_common.skc_daddr);
+        __be16 dport = BPF_CORE_READ(sk, __sk_common.skc_dport);
+        if (daddr || dport) {
+            ev.addr[0] = CILOCK_AF_INET;
+            __builtin_memcpy(ev.addr + 2, &dport, 2);
+            __builtin_memcpy(ev.addr + 4, &daddr, 4);
+            ev.dest_src = SEND_DEST_PEER;
+        } else {
+            ev.dest_src = SEND_DEST_NONE;
+        }
+    } else if (sk && family == CILOCK_AF_INET6) {
+        struct in6_addr d6 = BPF_CORE_READ(sk, __sk_common.skc_v6_daddr);
+        __be16 dport = BPF_CORE_READ(sk, __sk_common.skc_dport);
+        __u64 hi, lo;
+        __builtin_memcpy(&hi, &d6, 8);
+        __builtin_memcpy(&lo, (char *)&d6 + 8, 8);
+        if (hi || lo || dport) {
+            ev.addr[0] = CILOCK_AF_INET6;
+            __builtin_memcpy(ev.addr + 2, &dport, 2);
+            __builtin_memcpy(ev.addr + 8, &d6, 16);
+            ev.dest_src = SEND_DEST_PEER;
+        } else {
+            ev.dest_src = SEND_DEST_NONE;
+        }
+    } else {
+        ev.dest_src = SEND_DEST_NONE;
     }
-    if (!is_dns) return;
 
-    struct net_event ev = {};
-    fill_hdr(&ev.hdr, EVT_DNS_QUERY, cur_pid, cur_tgid, cur_ppid);
+    if (send_is_dns(&ev)) {
+        bpf_get_current_comm(ev.comm, sizeof(ev.comm));
+        if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+            bump_drop(DROP_BUCKET_OPENAT);
+        return;
+    }
+
+    struct send_seen_key key = {};
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    key.leader_start = BPF_CORE_READ(task, group_leader, start_time);
+    key.tgid = cur_tgid;
+    key.sk_type = type;
+    key.dest_src = ev.dest_src;
+    __builtin_memcpy(key.addr, ev.addr, sizeof(key.addr));
+    if (bpf_map_lookup_elem(&send_seen, &key)) return;
+
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
-    ev.fd = -1; // socket fd not directly available from sock*
-    ev.family = family_out;
-    // Pack sockaddr_in into addr buf: family(2) port(2) addr(4)
-    addr_buf[0] = 2; addr_buf[1] = 0; // AF_INET
-    addr_buf[2] = (char)((dport >> 8) & 0xff);
-    addr_buf[3] = (char)(dport & 0xff);
-    __builtin_memcpy(addr_buf + 4, &daddr, 4);
-    __builtin_memcpy(ev.addr, addr_buf, sizeof(addr_buf));
+    __u8 one = 1;
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
         bump_drop(DROP_BUCKET_OPENAT);
+    else
+        bpf_map_update_elem(&send_seen, &key, &one, BPF_ANY);
 }
 
-SEC("kprobe/udp_sendmsg")
-int BPF_KPROBE(kprobe_udp_sendmsg, struct sock *sk, struct msghdr *msg, size_t len)
+SEC("kprobe/security_socket_sendmsg")
+int BPF_KPROBE(kprobe_security_socket_sendmsg, struct socket *sock, struct msghdr *msg)
 {
-    emit_dns_query(sk, msg);
+    emit_send(sock, msg);
     return 0;
 }
 

@@ -460,7 +460,7 @@ KNOCKOUTS = {
     "minimal-probes": {"CILOCK_DEV_BPF_SKIP_PROGRAMS": ",".join([
         "kprobe_unlinkat_x64", "kprobe_renameat2_x64", "kprobe_renameat_x64", "kprobe_fchmodat_x64",
         "kprobe_mmap_x64", "kprobe_write_x64", "kprobe_pwrite_x64", "kprobe_socket_x64", "kprobe_connect_x64",
-        "kprobe_bind_x64", "kretprobe_connect_x64", "kprobe_udp_sendmsg", "fentry_security_file_open",
+        "kprobe_bind_x64", "kretprobe_connect_x64", "kprobe_security_socket_sendmsg", "fentry_security_file_open",
         "tp_btf_sched_switch", "kprobe_close_x64",
         *(f"{k}_{s}_x64" for s in ("read", "pread64") for k in ("kprobe", "kretprobe")),
         *(f"kprobe_{s}_x64" for s in ("ptrace", "memfd_create", "mount", "mprotect", "setsid", "setns",

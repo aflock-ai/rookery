@@ -143,6 +143,14 @@ type ptraceContext struct {
 	// ebpfNamesUnverified is the eBPF backend's counterpart
 	// (recordEBPFFileOp): mutations the kernel did not name (#13623).
 	ebpfNamesUnverified uint64
+	// ebpfConnectDests holds every destination a connect() named in this
+	// trace (sendDestKey), so recordEBPFSend can tell a send on a socket
+	// connect() already recorded from one on a socket connected some other
+	// way (io_uring, an inherited fd).
+	ebpfConnectDests map[string]struct{}
+	// ebpfSendSeen holds the destinations already recorded per process
+	// record by recordEBPFSend.
+	ebpfSendSeen map[sendSeenKey]struct{}
 	// pendingPathOps holds a rename's or unlink's names from its entry stop until its
 	// exit stop: it is recorded there, and only if the kernel succeeded.
 	pendingPathOps map[int]pendingPathOp
@@ -2731,6 +2739,8 @@ func socketFamilyName(family int) string {
 		return FamilyUnspecified
 	case unix.AF_NETLINK:
 		return FamilyNetlink
+	case unix.AF_PACKET:
+		return FamilyPacket
 	case unix.AF_VSOCK:
 		// Remote-capable: a guest reaches its hypervisor host over AF_VSOCK.
 		// Naming it keeps it out of the numeric fallback, where it was

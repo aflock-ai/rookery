@@ -89,6 +89,8 @@ func eventTask(ev *ebpf.Event) (pid, tgid, ppid uint32, ok bool) {
 		return ev.Write.PID, ev.Write.TGID, ev.Write.PPID, true
 	case ev.Net != nil:
 		return ev.Net.PID, ev.Net.TGID, ev.Net.PPID, true
+	case ev.Send != nil:
+		return ev.Send.PID, ev.Send.TGID, ev.Send.PPID, true
 	}
 	return 0, 0, 0, false
 }

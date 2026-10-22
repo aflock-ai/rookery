@@ -398,6 +398,13 @@ const (
 	// classifies and which cilock's egress filter therefore dropped — signing
 	// a hermetic claim over a build that talked to its host.
 	FamilyVSock = "AF_VSOCK"
+
+	// FamilyPacket is a link-layer socket. It is REMOTE-CAPABLE and NOT IP:
+	// it writes frames straight onto an interface, so it reaches any host on
+	// that segment without an IP-layer destination a tracer could read.
+	// Unnamed it arrived as "AF_17" and was counted only by the unclassified
+	// default; named, it is counted for what it is (#14821).
+	FamilyPacket = "AF_PACKET"
 )
 
 // Values a tracer records when it observed a network operation but the
@@ -546,6 +553,7 @@ var socketFamilyClasses = map[string]SocketFamilyClass{
 	FamilyUnspecified:     FamilyClassNonRemote,
 	FamilyNotObservable:   FamilyClassUnobservable,
 	FamilyVSock:           FamilyClassRemoteNonIP,
+	FamilyPacket:          FamilyClassRemoteNonIP,
 }
 
 // ClassifySocketFamily reports what a SocketInfo.Family or
@@ -582,9 +590,12 @@ func SocketFamilyClassifications() map[string]SocketFamilyClass {
 
 // NetworkConnection records a connect or bind syscall.
 //
-// Syscall names the operation the observer saw — "connect" (the only value
-// cilock counts against hermeticity), "bind", "accept" from the macOS
-// sandbox-report backend, "sendto" or "dns_query" from the Linux backends.
+// Syscall names the operation the observer saw — "connect" (the one cilock
+// classifies by destination), "bind", "accept" from the macOS sandbox-report
+// backend, "sendto" from the Linux backends (the eBPF backend records every
+// datagram, raw and packet send under it, #14821). cilock counts every
+// operation except bind and listen as egress; one it does not classify is
+// labelled "unclassified-syscall:<op>".
 // Family/Address/Port are the
 // destination as the observer saw it; where an observer could not see part of
 // it, the constants above say so explicitly rather than leaving a zero value to
@@ -592,7 +603,7 @@ func SocketFamilyClassifications() map[string]SocketFamilyClass {
 // therefore records HostNotObservable with a real port, and a consumer reads
 // that as egress it cannot name — never as egress that did not happen.
 type NetworkConnection struct {
-	Syscall   string `json:"syscall"`             // "connect", "bind", "accept", "sendto", "dns_query"
+	Syscall   string `json:"syscall"`             // "connect", "bind", "accept", "sendto"
 	Family    string `json:"family"`              // AF_INET, AF_INET6, AF_UNIX, AF_INET_UNSPECIFIED, AF_UNSPEC
 	Address   string `json:"address"`             // IP address, Unix socket path, or HostNotObservable
 	Port      int    `json:"port,omitempty"`      // TCP/UDP port (0 for AF_UNIX or when unobserved)

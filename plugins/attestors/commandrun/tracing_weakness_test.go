@@ -891,7 +891,7 @@ func TestWeakness_MmapRead_Surfaced(t *testing.T) {
 
 // dnsQueryCSource — a C program that sends a minimal DNS query
 // payload to a localhost UDP socket on port 53. We don't need a
-// real DNS server to fire — the kprobe on udp_sendmsg fires
+// real DNS server to fire — the security_socket_sendmsg probe fires
 // regardless of whether the destination port is listening, as
 // long as the SEND succeeds. Localhost destination avoids needing
 // network egress (CI runners often have no real DNS resolver).
@@ -964,7 +964,7 @@ func TestWeakness_DNSQuery_Surfaced(t *testing.T) {
 		}
 	}
 	if !hit {
-		t.Errorf("DNS UDP send NOT captured as SyscallEvent — udp_sendmsg kprobe missed port-53 destination.\nprocs:\n%s",
+		t.Errorf("DNS UDP send NOT captured as SyscallEvent — the send probe missed the port-53 destination.\nprocs:\n%s",
 			summarizeProcessTree(procs))
 	}
 }

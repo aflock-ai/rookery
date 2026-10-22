@@ -57,7 +57,10 @@ var dropSiteProbes = []struct {
 	{"kprobe_socket", "socket", 1},
 	{"kprobe_bind (connect_or_bind)", "bind", 1},
 	{"kretprobe_connect", "connect", 2},
-	{"udp_sendmsg (DNS)", "dns", 1},
+	{"security_socket_sendmsg (DNS)", "dns", 1},
+	// A non-DNS send is deduplicated per process only after the ring took
+	// it, so on a full ring every call is a counted drop, not a silent skip.
+	{"security_socket_sendmsg (deduplicated)", "udp", 1},
 }
 
 // TestRingbufDropSites_EveryEmissionOnAFullRingIsCounted loads the real BPF
@@ -312,6 +315,7 @@ func TestDropSiteHelperProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	dns := &unix.SockaddrInet4{Port: 53, Addr: [4]byte{127, 0, 0, 1}}
+	other := &unix.SockaddrInet4{Port: 9, Addr: [4]byte{127, 0, 0, 1}}
 	own, err := os.CreateTemp("", "cilock-drop-site-")
 	if err != nil {
 		t.Fatal(err)
@@ -331,6 +335,7 @@ func TestDropSiteHelperProcess(t *testing.T) {
 		"bind":      func() { _, _, _ = unix.RawSyscall(unix.SYS_BIND, ^uintptr(0), 0, 0) },
 		"connect":   func() { _, _, _ = unix.RawSyscall(unix.SYS_CONNECT, ^uintptr(0), 0, 0) },
 		"dns":       func() { _ = unix.Sendto(udp, []byte{0}, 0, dns) },
+		"udp":       func() { _ = unix.Sendto(udp, []byte{0}, 0, other) },
 		// fchmod reaches fentry/security_path_chmod with no mutation kprobe
 		// stashed for it.
 		"fchmod": func() { _ = unix.Fchmod(int(own.Fd()), 0o600) },
