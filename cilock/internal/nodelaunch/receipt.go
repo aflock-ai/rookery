@@ -47,6 +47,7 @@ type issued struct {
 	envelope   []byte
 	nodeKey    []byte
 	sessionKey *ecdsa.PrivateKey
+	principal  string // session.principal, the SPIFFE ID the signer requests leaves for
 }
 
 // Receipts builds the receipt while the shim waits between hello and go: read
@@ -112,7 +113,7 @@ func (r *Receipts) issue(ctx context.Context, l Launch, h nodectl.Hello) (issued
 	if want := nodereceipt.Gitoid(env); gitoid != want {
 		return issued{}, fmt.Errorf("upload answered gitoid %q, the signed bytes are %s", gitoid, want)
 	}
-	return issued{gitoid: gitoid, envelope: env, nodeKey: der, sessionKey: session}, nil
+	return issued{gitoid: gitoid, envelope: env, nodeKey: der, sessionKey: session, principal: launch.Principal}, nil
 }
 
 // readBack turns one snapshot of the unit's main process into the receipt's launch.

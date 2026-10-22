@@ -35,6 +35,10 @@ const (
 	maxResponseBytes = 64 << 10
 )
 
+// GitoidHex is the bare hex of a Gitoid URI, the form a statement's
+// gitoid:sha256 digest carries.
+func GitoidHex(uri string) string { return strings.TrimPrefix(uri, gitoidPrefix) }
+
 var (
 	tenantRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )

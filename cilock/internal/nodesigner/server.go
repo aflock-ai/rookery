@@ -26,6 +26,7 @@ package nodesigner
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,9 @@ type Launch struct {
 	ID            string
 	ReceiptGitoid string // lowercase hex of the uploaded receipt's gitoid
 	Principal     string // the SPIFFE ID leaves are requested for
+	// SessionKey is the per-launch key the receipt commits to, held only in
+	// the node's memory; the backend requests leaves for it.
+	SessionKey *ecdsa.PrivateKey
 }
 
 // Backend signs, timestamps and uploads payload under l's principal and

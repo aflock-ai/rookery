@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/cilock/internal/nodereceipt"
+	"github.com/aflock-ai/rookery/cilock/internal/nodesigner"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 	"golang.org/x/sys/unix"
 )
@@ -49,6 +51,8 @@ type Launch struct {
 	// receipt is filled by Receipts.OnHello once the receipt is uploaded. It
 	// is a pointer so the copy the handshake gets writes where Handle reads.
 	receipt *issued
+	// door is the launch's sign.sock, open from before go; nil without a Signer.
+	door *door
 }
 
 // Handshake is the one-shot exchange with the unit's shim (C4); nil means it may exec the agent.
@@ -97,6 +101,8 @@ type Server struct {
 	// Status is what node.status reports besides the launches: this
 	// process, the URLs it resolved and the key it signs with.
 	Status nodeevidence.NodeStatus
+	// Signer opens each launch's sign.sock; nil launches without one.
+	Signer *SignerDoor
 	busy   sync.Map // agent user -> struct{}
 
 	mu   sync.Mutex
@@ -156,12 +162,19 @@ func (s *Server) handle(ctx context.Context, peer PeerCred, req Request) (Result
 		code, err = CodeReceipt, errors.New("the handshake succeeded without an uploaded receipt")
 	}
 	if err != nil {
+		l.door.close()
 		kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killTimeout)
 		defer cancel()
 		if kerr := s.Units.Kill(kctx, req.User); kerr != nil {
 			err = fmt.Errorf("%w; and killing the unit failed: %v", err, kerr)
 		}
 		return refusal(code, err), nil
+	}
+	if l.door != nil {
+		// A collection's launch-receipt subject carries the bare hex, so the door does too.
+		l.door.serve(&nodesigner.Server{Launch: nodesigner.Launch{ID: l.ID, ReceiptGitoid: nodereceipt.GitoidHex(l.receipt.gitoid),
+			Principal: l.receipt.principal, SessionKey: l.receipt.sessionKey},
+			Backend: s.Signer.Backend, MaxStatementBytes: s.Signer.MaxStatementBytes})
 	}
 	e := s.register(ctx, l)
 	return Result{Type: nodeevidence.MsgLaunchResult, LaunchID: l.ID, ReceiptGitoid: l.receipt.gitoid,
@@ -225,6 +238,15 @@ func (s *Server) observe(ctx context.Context, l *Launch) (string, error) {
 		return CodeStart, errors.New("started unit reports no main pid, cgroup or invocation")
 	}
 	l.MainPID, l.ControlGroup, l.InvocationID = st.MainPID, st.ControlGroup, st.InvocationID
+	// sign.sock exists before go lets the agent run; it answers once the
+	// receipt is recorded (door.serve in handle).
+	if s.Signer != nil {
+		d, err := s.Signer.open(context.WithoutCancel(ctx), s.Units, *l)
+		if err != nil {
+			return CodeStart, err
+		}
+		l.door = d
+	}
 	if err := s.Handshake.Run(ctx, *l); err != nil {
 		if errors.Is(err, ErrReceipt) {
 			return CodeReceipt, err
@@ -321,6 +343,7 @@ func (s *Server) drop(e *live) {
 		delete(s.live, e.User)
 	}
 	s.mu.Unlock()
+	e.door.close()
 	close(e.done)
 }
 
