@@ -24,10 +24,11 @@ import "time"
 // Predicate types. The registration is platform-signed (decision D1); the
 // receipt is signed by the node's TPM-resident key.
 const (
-	// RegistrationPredicateType is v2: node.spiffe_id was added
-	// (docs/design/planned/alps2-node-spiffe.md section 3.1). A v1
-	// registration is refused by exact type, never read as v2.
-	RegistrationPredicateType = "https://pushgate.dev/attestations/node-registration/v2"
+	// RegistrationPredicateType is v3: ak and ek became conditional on the
+	// format (docs/design/planned/alps2-mac-node-attestation.md section 4)
+	// and an EK may name its signed approval. v2 added node.spiffe_id. An older
+	// registration is refused by exact type, never read as v3.
+	RegistrationPredicateType = "https://pushgate.dev/attestations/node-registration/v3"
 	BoundaryPredicateType     = "https://aflock.ai/attestations/launch-boundary/v4"
 )
 
@@ -37,18 +38,75 @@ const (
 	SubjectSessionKey = "session-key"
 )
 
-// NodeRegistration is node-registration/v2, subject SubjectNodeKey.
+// The registration's platform-signed tuple: attestation_format,
+// proof_key_binding and custody. B3 credits only the rows it lists.
+const (
+	FormatTPM            = "TPM"
+	FormatNone           = "NONE"
+	FormatAppleAppAttest = "APPLE_APP_ATTEST"
+
+	BindingAttested    = "ATTESTED"
+	BindingHumanPaired = "HUMAN_PAIRED"
+	BindingDeclared    = "DECLARED"
+	// BindingAppAttest is transitive through the helper's code, so it is
+	// not spelled ATTESTED.
+	BindingAppAttest = "APP_ATTEST"
+
+	CustodyTPMFixed    = "tpm-fixed"
+	CustodySoftware    = "software"
+	CustodySEAppAttest = "se-app-attest"
+)
+
+// NodeRegistration is node-registration/v3, subject SubjectNodeKey. AK and EK
+// are present iff the format is TPM; Approval and Apple iff it is
+// APPLE_APP_ATTEST. A member the format does not name is a shape failure, in
+// the schema and in B3, never ignored. No B3 row credits APPLE_APP_ATTEST
+// (custody.go says why); its shape stays so the v3 type need not bump again.
 type NodeRegistration struct {
-	Node              RegisteredNode `json:"node"`
-	Key               NodeKey        `json:"key"`
-	AK                AttestationKey `json:"ak"`
-	EK                Endorsement    `json:"ek"`
-	AttestationFormat string         `json:"attestation_format" jsonschema:"enum=TPM,enum=NONE"`
-	ProofKeyBinding   string         `json:"proof_key_binding" jsonschema:"enum=ATTESTED,enum=HUMAN_PAIRED,enum=DECLARED"`
-	Custody           string         `json:"custody" jsonschema:"enum=tpm-fixed,enum=software"`
-	Challenge         Challenge      `json:"challenge"`
-	Valid             Validity       `json:"valid"`
-	MintedAt          time.Time      `json:"minted_at"`
+	Node              RegisteredNode  `json:"node"`
+	Key               NodeKey         `json:"key"`
+	AK                *AttestationKey `json:"ak,omitempty"`
+	EK                *Endorsement    `json:"ek,omitempty"`
+	Approval          *NodeApproval   `json:"approval,omitempty"`
+	Apple             *AppleAttest    `json:"apple,omitempty"`
+	AttestationFormat string          `json:"attestation_format" jsonschema:"enum=TPM,enum=NONE,enum=APPLE_APP_ATTEST"`
+	ProofKeyBinding   string          `json:"proof_key_binding" jsonschema:"enum=ATTESTED,enum=HUMAN_PAIRED,enum=DECLARED,enum=APP_ATTEST"`
+	Custody           string          `json:"custody" jsonschema:"enum=tpm-fixed,enum=software,enum=se-app-attest"`
+	Challenge         Challenge       `json:"challenge"`
+	Valid             Validity        `json:"valid"`
+	MintedAt          time.Time       `json:"minted_at"`
+}
+
+// EKTrust is ek.trust, or "" when the registration names no EK.
+func (r NodeRegistration) EKTrust() string {
+	if r.EK == nil {
+		return ""
+	}
+	return r.EK.Trust
+}
+
+// NodeApproval is the human approval of an Apple node's key digest
+// (alps2-mac-node-attestation.md section 3.1). A TPM row records its approver
+// under ek.approved_by instead.
+type NodeApproval struct {
+	Subject    string    `json:"subject" jsonschema:"enum=node-key"`
+	IdentityID string    `json:"identity_id" jsonschema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
+	AAL        string    `json:"aal" jsonschema:"enum=aal2,enum=aal3"`
+	ApprovedAt time.Time `json:"approved_at"`
+	// ApprovalGitoid names the signed approval statement, as
+	// Endorsement.ApprovalGitoid does for an EK.
+	ApprovalGitoid string `json:"approval_gitoid,omitempty" jsonschema:"pattern=^gitoid:blob:sha256:[0-9a-f]{64}$"`
+}
+
+// AppleAttest is what the platform verified of the App Attest object at
+// activation. The verifier never re-verifies Apple's chain (its credential
+// certificate lives three days); it reads only these platform-signed fields.
+type AppleAttest struct {
+	AppID             string    `json:"app_id" jsonschema:"minLength=1"`
+	Environment       string    `json:"environment" jsonschema:"enum=production,enum=development"` // jade:allow: Apple's App Attest environments, not deploy targets
+	AppAttestKeyID    string    `json:"app_attest_key_id" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	AttestationSHA256 string    `json:"attestation_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	VerifiedAt        time.Time `json:"verified_at"`
 }
 
 // RegisteredNode names the registration (ID, one per attested key and
@@ -61,17 +119,18 @@ type RegisteredNode struct {
 	SPIFFEID string `json:"spiffe_id" jsonschema:"pattern=^spiffe://[a-z0-9._-]+/tenant/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/node/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
 }
 
-// NodeKey is the unrestricted TPM signing key the receipts are signed with.
-// SPKIDERB64 is the key itself (standard base64 of the DER
-// SubjectPublicKeyInfo): the verifier checks SHA-256 of those bytes equals
-// SPKISHA256 and the statement's node-key subject, refuses anything but
-// P-256, and only then verifies a receipt under it.
+// NodeKey is the signing key the receipts are signed with: an unrestricted
+// TPM key, or a Secure Enclave key on a Mac. SPKIDERB64 is the key itself
+// (standard base64 of the DER SubjectPublicKeyInfo): the verifier checks
+// SHA-256 of those bytes equals SPKISHA256 and the statement's node-key
+// subject, refuses anything but P-256, and only then verifies a receipt under
+// it. TPMName and Attributes are present iff the format is TPM.
 type NodeKey struct {
-	Algorithm  string        `json:"algorithm" jsonschema:"enum=ecdsa-p256"`
-	SPKIDERB64 string        `json:"spki_der_b64" jsonschema:"pattern=^[A-Za-z0-9+/]+=*$"`
-	SPKISHA256 string        `json:"spki_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
-	TPMName    string        `json:"tpm_name" jsonschema:"pattern=^([0-9a-f]{68}|[0-9a-f]{100}|[0-9a-f]{132})$"`
-	Attributes KeyAttributes `json:"attributes"`
+	Algorithm  string         `json:"algorithm" jsonschema:"enum=ecdsa-p256"`
+	SPKIDERB64 string         `json:"spki_der_b64" jsonschema:"pattern=^[A-Za-z0-9+/]+=*$"`
+	SPKISHA256 string         `json:"spki_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	TPMName    string         `json:"tpm_name,omitempty" jsonschema:"pattern=^([0-9a-f]{68}|[0-9a-f]{100}|[0-9a-f]{132})$"`
+	Attributes *KeyAttributes `json:"attributes,omitempty"`
 }
 
 // AttestationKey is the restricted AK that certified the node key.
@@ -97,6 +156,10 @@ type Endorsement struct {
 	Trust      string    `json:"trust" jsonschema:"enum=manufacturer-chain,enum=tenant-ekpub-allowlist"`
 	Comparand  string    `json:"comparand,omitempty" jsonschema:"enum=aws-ec2-api,enum=manual"`
 	ApprovedBy *Approval `json:"approved_by,omitempty"`
+	// ApprovalGitoid names the signed node-ek-approval statement
+	// (node-approval-ceremony.md section 3). Optional until the ceremony
+	// ships; when present B3 verifies it through Policy.VerifyApproval.
+	ApprovalGitoid string `json:"approval_gitoid,omitempty" jsonschema:"pattern=^gitoid:blob:sha256:[0-9a-f]{64}$"`
 }
 
 type Approval struct {

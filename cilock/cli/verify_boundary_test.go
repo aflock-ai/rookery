@@ -175,6 +175,29 @@ func TestBoundaryReportCreditsTheBoundCollection(t *testing.T) {
 	require.Equal(t, []string{"revocation_unchecked_offline"}, rep.Notes)
 }
 
+// A v3 registration names an EK only for a TPM node. One without it (an
+// Apple-shaped statement, which no B3 row credits, or a hostile one) is
+// judged and refused, never a panic, and the report claims no EK comparand.
+func TestBoundaryReportRegistrationWithoutAnEK(t *testing.T) {
+	caKey, ca := mintBoundaryCA(t)
+	_, leaf := mintBoundaryCert(t, ca, caKey, agentLeafShape(vectorTenant))
+	bc := vectorBoundary(t, spkiOf(t, leaf))
+	reg := &bc.ev.registration.Predicate
+	reg.AK, reg.EK, reg.Key.TPMName, reg.Key.Attributes = nil, nil, "", nil
+	reg.AttestationFormat, reg.ProofKeyBinding, reg.Custody = nodeevidence.FormatAppleAppAttest, nodeevidence.BindingAppAttest, nodeevidence.CustodySEAppAttest
+	reg.Apple = &nodeevidence.AppleAttest{AppID: "BV6FQB74F8.com.testifysec.cilock-enclave", Environment: "production",
+		AppAttestKeyID: strings.Repeat("e", 64), AttestationSHA256: strings.Repeat("f", 64), VerifiedAt: reg.Challenge.ActivatedAt.Add(-time.Minute)}
+	rep := bc.report(collectionVerifier(t, leaf, ca), []time.Time{vectorCollectionTime}, "collection.json", receiptSubjects())
+	require.False(t, rep.Credited)
+	require.Empty(t, rep.EKTrust)
+	require.Empty(t, rep.EKComparand)
+	checks := make([]string, 0, len(rep.Failed))
+	for _, f := range rep.Failed {
+		checks = append(checks, f.Check)
+	}
+	require.Contains(t, checks, "B3")
+}
+
 // The refusals the plan names: a genuine receipt whose session key is not
 // the one that signed this collection (B7), and a collection from a tenant
 // other than the node's (B2).

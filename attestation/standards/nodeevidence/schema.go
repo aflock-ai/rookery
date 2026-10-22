@@ -16,9 +16,38 @@ package nodeevidence
 
 import "github.com/invopop/jsonschema"
 
-// RegistrationSchema is the JSON Schema of node-registration/v2. Every field
-// is required and no other member is allowed.
+// RegistrationSchema is the JSON Schema of node-registration/v3. Every field
+// is required, the format decides which conditional members are (see
+// NodeRegistration.JSONSchemaExtend), and no other member is allowed.
 func RegistrationSchema() *jsonschema.Schema { return jsonschema.Reflect(&NodeRegistration{}) }
+
+// JSONSchemaExtend holds each format to its own members: a TPM registration
+// carries ak, ek and the key's tpm_name and attributes and no apple or
+// top-level approval; an Apple one carries apple and approval and none of the
+// TPM members; any other format carries none of them.
+func (NodeRegistration) JSONSchemaExtend(s *jsonschema.Schema) {
+	anyPresent := func(names ...string) *jsonschema.Schema {
+		alts := make([]*jsonschema.Schema, len(names))
+		for i, n := range names {
+			alts[i] = &jsonschema.Schema{Required: []string{n}}
+		}
+		return &jsonschema.Schema{AnyOf: alts}
+	}
+	format := func(v string) *jsonschema.Schema {
+		x := obj(member{"attestation_format", &jsonschema.Schema{Const: v}})
+		x.Required = []string{"attestation_format"}
+		return x
+	}
+	tpmThen := obj(member{"key", &jsonschema.Schema{Required: []string{"tpm_name", "attributes"}}})
+	tpmThen.Required = []string{"ak", "ek"}
+	tpmThen.Not = anyPresent("apple", "approval")
+	tpmElse := obj(member{"key", &jsonschema.Schema{Not: anyPresent("tpm_name", "attributes")}})
+	tpmElse.Not = anyPresent("ak", "ek")
+	apple := &jsonschema.Schema{If: format(FormatAppleAppAttest),
+		Then: &jsonschema.Schema{Required: []string{"apple", "approval"}},
+		Else: &jsonschema.Schema{Not: anyPresent("apple", "approval")}}
+	s.AllOf = append(s.AllOf, &jsonschema.Schema{If: format(FormatTPM), Then: tpmThen, Else: tpmElse}, apple)
+}
 
 // BoundarySchema is the JSON Schema of launch-boundary/v4.
 func BoundarySchema() *jsonschema.Schema { return jsonschema.Reflect(&LaunchBoundary{}) }

@@ -136,7 +136,7 @@ func verify(in Inputs, p Policy) Result {
 	}
 
 	checkRegistration(&f, in)
-	checkTPM(&f, rg.Predicate, p)
+	checkCustody(&f, rg.Predicate, p)
 	if rc.Darwin != nil {
 		checkDarwin(&f, in, rc, key, p)
 	} else {
@@ -146,7 +146,7 @@ func verify(in Inputs, p Policy) Result {
 	checkBinding(&f, in, rc, p)
 	checkReceiptTime(&f, in, rc)
 
-	return Result{Credited: len(f) == 0, Failed: f, EKTrust: rg.Predicate.EK.Trust}
+	return Result{Credited: len(f) == 0, Failed: f, EKTrust: rg.Predicate.EKTrust()}
 }
 
 // checkLinux is B4, B4m, B5 and B9 for a v4 receipt (a systemd unit).
@@ -181,31 +181,6 @@ func checkRegistration(f *failures, in Inputs) {
 	checkNodeSPIFFEID(f, reg)
 	if in.Collection.TenantID == "" || reg.Node.TenantID != in.Collection.TenantID {
 		f.add(CheckRegistration, "the node is registered to tenant %q, the collection belongs to %q", reg.Node.TenantID, in.Collection.TenantID)
-	}
-}
-
-// B3: an ATTESTED TPM node, a fixed unrestricted signing key, a restricted AK.
-func checkTPM(f *failures, reg NodeRegistration, p Policy) {
-	if reg.AttestationFormat != "TPM" || reg.ProofKeyBinding != "ATTESTED" || reg.Custody != "tpm-fixed" {
-		f.add(CheckTPMAttested, "the node is %s/%s/%s, want TPM/ATTESTED/tpm-fixed", reg.AttestationFormat, reg.ProofKeyBinding, reg.Custody)
-	}
-	k := reg.Key.Attributes
-	if reg.Key.Algorithm != "ecdsa-p256" || !k.FixedTPM || !k.FixedParent || !k.SensitiveDataOrigin || !k.Sign || k.Restricted {
-		f.add(CheckTPMAttested, "the node key is %s %+v, want ecdsa-p256 fixedTPM fixedParent sensitiveDataOrigin sign, not restricted", reg.Key.Algorithm, k)
-	}
-	if a := reg.AK.Attributes; !a.Restricted || !a.Sign || !a.FixedTPM || !a.FixedParent {
-		f.add(CheckTPMAttested, "the AK is %+v, want restricted sign fixedTPM fixedParent", a)
-	}
-	checkEKTrust(f, reg, p)
-}
-
-// checkEKTrust (B3): an accepted EK trust; an allowlisted EK names its approver.
-func checkEKTrust(f *failures, reg NodeRegistration, p Policy) {
-	if !slices.Contains(p.AcceptedEKTrust, reg.EK.Trust) {
-		f.add(CheckTPMAttested, "EK trust %q is not accepted by this verifier (accepted: %v)", reg.EK.Trust, p.AcceptedEKTrust)
-	}
-	if reg.EK.Trust == "tenant-ekpub-allowlist" && (reg.EK.ApprovedBy == nil || reg.EK.ApprovedBy.IdentityID == "" || reg.EK.ApprovedBy.ApprovedAt.IsZero()) {
-		f.add(CheckTPMAttested, "the allowlisted EK names no approver")
 	}
 }
 
@@ -435,16 +410,20 @@ func PendingRefusal(name string, r Result) error {
 }
 
 // checkNodeSPIFFEID (B2): the registration's node.spiffe_id is exactly the
-// ID the verifier recomputes from what the same statement already carries,
-// the tenant and the EK digest. The trust domain is the one segment the
-// registration cannot pin; B1c compares it to the collection leaf's.
+// ID the verifier recomputes from what the same statement already carries:
+// the tenant and the EK digest. A registration that names no EK names no
+// node ID. The trust domain is the one segment the registration cannot pin;
+// B1c compares it to the collection leaf's.
 func checkNodeSPIFFEID(f *failures, reg NodeRegistration) {
 	td, _, _, ok := ParseNodeSPIFFEID(reg.Node.SPIFFEID)
-	want := ""
-	if node, err := NodeUUID(reg.Node.TenantID, reg.EK.SPKISHA256); ok && err == nil {
+	want, ek := "", ""
+	if reg.EK != nil {
+		ek = reg.EK.SPKISHA256
+	}
+	if node, err := NodeUUID(reg.Node.TenantID, ek); ok && err == nil {
 		want, _ = NodeSPIFFEID(td, reg.Node.TenantID, node)
 	}
 	if want == "" || reg.Node.SPIFFEID != want {
-		f.add(CheckRegistration, "the registration's node.spiffe_id %q is not the node ID of tenant %q and EK %q", reg.Node.SPIFFEID, reg.Node.TenantID, reg.EK.SPKISHA256)
+		f.add(CheckRegistration, "the registration's node.spiffe_id %q is not the node ID of tenant %q and EK %q", reg.Node.SPIFFEID, reg.Node.TenantID, ek)
 	}
 }

@@ -146,6 +146,9 @@ func TestRegistrationFactsRequiresThePlatformSigner(t *testing.T) {
 		"another SAN, right issuer":          registrationFacts(sign(issued("x@platform.example", want.Issuer), nodeevidence.RegistrationPredicateType), anchor, want, tsv),
 		"no anchor":                          registrationFacts(sign(platform, nodeevidence.RegistrationPredicateType), nil, want, tsv),
 		"another predicate type":             registrationFacts(sign(platform, nodeevidence.BoundaryPredicateType), anchor, want, tsv),
+		// v3 made ak and ek conditional: a v2 statement is refused by its
+		// exact type, never read as v3.
+		"a v2 registration": registrationFacts(sign(platform, "https://pushgate.dev/attestations/node-registration/v2"), anchor, want, tsv),
 	} {
 		require.False(t, f.SignerChainsToAnchor && f.Predicate.Node.TenantID != "", name)
 		require.Empty(t, f.Subjects, name)

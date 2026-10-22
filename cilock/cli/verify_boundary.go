@@ -124,10 +124,14 @@ func (bc *boundaryContext) report(x *cryptoutil.X509Verifier, times []time.Time,
 		Now:                bc.now,
 	}
 	r := nodeevidence.Verify(in, p)
+	comparand := ""
+	if ek := ev.registration.Predicate.EK; ek != nil {
+		comparand = ek.Comparand
+	}
 	rep := &standards.BoundaryReport{
 		Credited:     r.Credited,
 		EKTrust:      r.EKTrust,
-		EKComparand:  ev.registration.Predicate.EK.Comparand,
+		EKComparand:  comparand,
 		Collection:   standards.BoundaryRef{Gitoid: bc.collectionGitoid(reference), LeafSPKISHA256: spki},
 		Receipt:      standards.BoundaryRef{Gitoid: ev.receiptGitoid},
 		Registration: standards.BoundaryRef{Gitoid: ev.regGitoid},

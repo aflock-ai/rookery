@@ -63,7 +63,9 @@ func TestVerifyRefuses(t *testing.T) {
 			in.Registration.Predicate.Custody = "software"
 		}},
 		{"exportable node key", CheckTPMAttested, func(_ *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			in.Registration.Predicate.Key.Attributes.FixedTPM = false
+			a := *in.Registration.Predicate.Key.Attributes
+			a.FixedTPM = false
+			in.Registration.Predicate.Key.Attributes = &a
 		}},
 		{"unapproved node (EK trust not accepted)", CheckTPMAttested, func(_ *testing.T, _ *Inputs, _ *LaunchBoundary, p *Policy) {
 			p.AcceptedEKTrust = []string{"manufacturer-chain"}

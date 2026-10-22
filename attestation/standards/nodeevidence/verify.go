@@ -100,7 +100,7 @@ const (
 	RevocationUnknown = "unknown"
 )
 
-// RegistrationFacts are about the node-registration/v2 envelope whose
+// RegistrationFacts are about the node-registration/v3 envelope whose
 // SubjectNodeKey the receipt names.
 type RegistrationFacts struct {
 	Predicate NodeRegistration  `json:"predicate"`
@@ -126,6 +126,20 @@ type Policy struct {
 	// nothing, so a verifier without them credits no Mac.
 	PublishedPlistTemplates   []string `json:"published_plist_templates,omitempty"`
 	PublishedSeatbeltProfiles []string `json:"published_seatbelt_profiles,omitempty"`
+	// VerifyApproval resolves and verifies the signed approval statement a
+	// registration names by approval_gitoid. Nil refuses every registration
+	// that names one: a gitoid nobody checked is not a ceremony.
+	VerifyApproval func(ApprovalRef) error `json:"-"`
+}
+
+// ApprovalRef is what B3 hands VerifyApproval: the approval statement's
+// gitoid and what it must approve, the subject's SPKI digest in the
+// registration's tenant.
+type ApprovalRef struct {
+	Gitoid     string
+	Subject    string // "ek" for a TPM node
+	SPKISHA256 string
+	TenantID   string
 }
 
 // DefaultAllowedDropinKeys: the drop-in `cilock node enable-agent` writes.
