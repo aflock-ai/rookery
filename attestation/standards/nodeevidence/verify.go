@@ -46,6 +46,10 @@ type Inputs struct {
 	Collection   CollectionFacts   `json:"collection"`
 	Receipt      ReceiptFacts      `json:"receipt"`
 	Registration RegistrationFacts `json:"registration"`
+	// Privilege is every launch-privilege/v1 envelope the caller found for
+	// this launch, as stored. B5 on a launchd-seatbelt profile requires
+	// exactly one, verified here under the registration's node key.
+	Privilege []dsse.Envelope `json:"privilege,omitempty"`
 }
 
 // CollectionFacts are about the agent's own signed collection.

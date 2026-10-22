@@ -129,6 +129,9 @@ func verify(in Inputs, p Policy) Result {
 	checkTPM(&f, rg.Predicate, p)
 	checkProfile(&f, lb.Profile, p)
 	checkReadback(&f, lb)
+	if lb.Profile.Kind == ProfileKindLaunchdSeatbelt {
+		checkPrivilege(&f, in, rc, key)
+	}
 	checkAgent(&f, lb.Agent)
 	checkBinding(&f, in, rc, p)
 	checkReceiptTime(&f, in, rc)
@@ -222,6 +225,11 @@ func checkProfile(f *failures, pr Profile, p Policy) {
 
 func checkReadbackFacts(f *failures, lb LaunchBoundary) {
 	required := []string{FactNoNewPrivs, FactCapBnd, FactCapEff, FactCapAmb, FactUID, FactNetnsDistinct}
+	if lb.Profile.Kind == ProfileKindLaunchdSeatbelt {
+		// macOS has no no_new_privs bit. The launch-privilege statement
+		// stands in for this one row (checkPrivilege), and for nothing else.
+		required = required[1:]
+	}
 	want := map[string]func(string) bool{
 		FactNoNewPrivs:    func(v string) bool { return v == "1" },
 		FactCapBnd:        isZeroCaps,
@@ -261,7 +269,8 @@ func ReadbackFactFailures(lb LaunchBoundary) []Failure {
 }
 
 // B5: each required fact observed exactly once with its value, none failed,
-// then every required denied path masked.
+// then every required denied path masked. On a launchd-seatbelt profile
+// verify also runs checkPrivilege, which needs the verified receipt.
 func checkReadback(f *failures, lb LaunchBoundary) {
 	checkReadbackFacts(f, lb)
 	checkMasked(f, lb)
