@@ -42,6 +42,21 @@ type boundaryContext struct {
 	// the exact bytes it was read from.
 	gitoids map[string]string
 	now     time.Time
+	// platform fetches each collection's evidence when no files were given
+	// (F2', experimental); nil otherwise.
+	platform *platformBoundary
+}
+
+// judges reports whether there is boundary evidence to judge with.
+func (bc *boundaryContext) judges() bool { return bc != nil && (bc.ev != nil || bc.platform != nil) }
+
+// evidenceFor is the files' evidence, or the platform's for this
+// collection's receipt and its leaf's tenant.
+func (bc *boundaryContext) evidenceFor(leaf *x509.Certificate, subjects []intoto.Subject) *boundaryEvidence {
+	if bc.ev != nil {
+		return bc.ev
+	}
+	return bc.platform.evidence(launchReceiptSubjects(subjects), leafTenant(leaf))
 }
 
 var tenantLeafURI = regexp.MustCompile(`^spiffe://[^/]+/tenant/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/agent/[^/]+$`)
@@ -86,6 +101,7 @@ func launchReceiptSubjects(subjects []intoto.Subject) []string {
 func (bc *boundaryContext) report(x *cryptoutil.X509Verifier, times []time.Time, reference string, subjects []intoto.Subject) *standards.BoundaryReport {
 	leaf := x.Certificate()
 	spki, _ := nodeevidence.SPKIDigest(leaf.PublicKey)
+	ev := bc.evidenceFor(leaf, subjects)
 	in := nodeevidence.Inputs{
 		Collection: nodeevidence.CollectionFacts{
 			LeafSPKISHA256: spki,
@@ -98,8 +114,8 @@ func (bc *boundaryContext) report(x *cryptoutil.X509Verifier, times []time.Time,
 			// malformed one stays visible to B7e.
 			LaunchReceiptSubjects: launchReceiptSubjects(subjects),
 		},
-		Receipt:      bc.ev.receipt,
-		Registration: bc.ev.registration,
+		Receipt:      ev.receipt,
+		Registration: ev.registration,
 	}
 	p := nodeevidence.Policy{
 		PublishedTemplates: nodeunit.PublishedTemplates(),
@@ -111,12 +127,12 @@ func (bc *boundaryContext) report(x *cryptoutil.X509Verifier, times []time.Time,
 	rep := &standards.BoundaryReport{
 		Credited:     r.Credited,
 		EKTrust:      r.EKTrust,
-		EKComparand:  bc.ev.registration.Predicate.EK.Comparand,
+		EKComparand:  ev.registration.Predicate.EK.Comparand,
 		Collection:   standards.BoundaryRef{Gitoid: bc.collectionGitoid(reference), LeafSPKISHA256: spki},
-		Receipt:      standards.BoundaryRef{Gitoid: bc.ev.receiptGitoid},
-		Registration: standards.BoundaryRef{Gitoid: bc.ev.regGitoid},
+		Receipt:      standards.BoundaryRef{Gitoid: ev.receiptGitoid},
+		Registration: standards.BoundaryRef{Gitoid: ev.regGitoid},
 	}
-	if bc.ev.registration.Revocation == nodeevidence.RevocationUnknown {
+	if ev.registration.Revocation == nodeevidence.RevocationUnknown {
 		rep.Notes = append(rep.Notes, "revocation_unchecked_offline")
 	}
 	for _, fl := range r.Failed {

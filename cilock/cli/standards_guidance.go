@@ -429,7 +429,7 @@ func passedCollectionObservations(pc policy.PassedCollection, anchor []*x509.Cer
 			o.TrustedBuilder = leaf.IsTrustedBuilder()
 			o.CIPlatform = leaf.CI
 			o.ChainsToPlatformAnchor = chainsToAnchor(x, anchor)
-			if bc != nil && bc.ev != nil {
+			if bc.judges() {
 				kid, _ := v.KeyID()
 				o.Boundary = bc.report(x, pc.Collection.VerifiedTimestampsByKeyID[kid], pc.Collection.Reference, pc.Collection.Statement.Subject)
 				o.BoundaryByObserver = o.Boundary.Credited

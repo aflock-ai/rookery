@@ -607,8 +607,11 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	writeVerifyBindingLines(os.Stderr, suppliedDigests, verifiedEvidence.StepResults, verdictManifests)
 	// The ceiling of the evidence just accepted, and what would raise it. Read
 	// from the verified leaves and attestations only, never this machine.
-	guidance := verifyGuidanceWith(verifiedEvidence.StepResults, anchor,
-		&boundaryContext{ev: boundary, gitoids: collectionGitoids, now: time.Now().UTC()})
+	bc := &boundaryContext{ev: boundary, gitoids: collectionGitoids, now: time.Now().UTC()}
+	if boundary == nil {
+		bc.platform = platformBoundaryFor(ctx, vo, archivistaClient, anchor, trust.timestampVerifiers)
+	}
+	guidance := verifyGuidanceWith(verifiedEvidence.StepResults, anchor, bc)
 	guidance.WriteHuman(os.Stderr, "")
 	if vo.OutputJSON() {
 		verdict := buildVerifyVerdict(suppliedDigests, verifiedEvidence.StepResults, verdictManifests)
