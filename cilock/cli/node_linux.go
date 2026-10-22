@@ -20,6 +20,7 @@ import (
 	"fmt"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 	"github.com/spf13/cobra"
 )
 
@@ -34,10 +35,40 @@ func nodeCmd() *cobra.Command {
 	cmd.AddCommand(
 		nodeHostCmd("install", "Install the accounts, the cilock-agent@.service template and the polkit rule (root)", nodeinstall.Install),
 		nodeHostCmd("uninstall", "Remove the polkit rule first, then the template, drop-ins and binary (root)", nodeinstall.Uninstall),
+		nodeEnableAgentCmd(),
 		nodeEgressProxyCmd(),
 		nodeServeCmd(),
 		nodeShimCmd(),
 	)
+	return cmd
+}
+
+// nodeEnableAgentCmd writes the drop-in that lets the node launch
+// cilock-agent@<user>.service as a dedicated account in its workspace
+// (nodeinstall.EnableAgent: root, uid >= 1000, no privileged group, a
+// workspace only that account can write).
+func nodeEnableAgentCmd() *cobra.Command {
+	var spec nodeunit.AgentSpec
+	cmd := &cobra.Command{
+		Use:   "enable-agent",
+		Short: "Let the node launch an agent as a dedicated account in its workspace (root)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			h, err := nodeinstall.DefaultHost()
+			if err != nil {
+				return err
+			}
+			if err := nodeinstall.EnableAgent(h, spec); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "cilock node enable-agent: %s may be launched in %s\n", spec.User, spec.Workspace)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&spec.User, "user", "", "the dedicated agent account (uid >= 1000)")
+	cmd.Flags().StringVar(&spec.Workspace, "workspace", "", "the agent's workspace, an existing directory only it can write")
+	_ = cmd.MarkFlagRequired("user")
+	_ = cmd.MarkFlagRequired("workspace")
 	return cmd
 }
 
