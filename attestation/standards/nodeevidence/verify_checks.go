@@ -55,9 +55,13 @@ func (f *failures) add(c Check, format string, args ...any) {
 }
 
 // receipt is the statement of a payload verified under the registered node key.
+// Type is the verified predicate type; for v5, Darwin is the whole predicate
+// and Predicate holds only the members v5 shares with v4.
 type receipt struct {
 	Predicate LaunchBoundary
 	Subjects  map[string]string
+	Type      string
+	Darwin    *LaunchBoundaryV5
 }
 
 // nodeKey (B2): the DER key hashes to spki_sha256 and node-key, and is P-256.
@@ -95,9 +99,15 @@ func openReceipt(f *failures, in Inputs, key *ecdsa.PublicKey) receipt {
 	}
 	var st intoto.Statement
 	var lb LaunchBoundary
+	var darwin *LaunchBoundaryV5
 	subj := map[string]string{}
 	err := json.Unmarshal(env.Payload, &st)
-	if err == nil {
+	switch {
+	case err == nil && st.PredicateType == BoundaryV5PredicateType:
+		if darwin, err = openDarwin(env.Payload, st.Predicate); err == nil {
+			lb = darwin.shared()
+		}
+	case err == nil:
 		err = json.Unmarshal(st.Predicate, &lb)
 	}
 	for _, s := range st.Subject {
@@ -106,11 +116,11 @@ func openReceipt(f *failures, in Inputs, key *ecdsa.PublicKey) receipt {
 		}
 		subj[s.Name] = s.Digest["sha256"]
 	}
-	if err != nil || env.PayloadType != "application/vnd.in-toto+json" || st.PredicateType != BoundaryPredicateType {
-		f.add(CheckReceiptSignature, "the verified receipt is not a %s statement (%s, %s, %v)", BoundaryPredicateType, env.PayloadType, st.PredicateType, err)
+	if err != nil || env.PayloadType != "application/vnd.in-toto+json" || (st.PredicateType != BoundaryPredicateType && st.PredicateType != BoundaryV5PredicateType) {
+		f.add(CheckReceiptSignature, "the verified receipt is not a %s or %s statement (%s, %s, %v)", BoundaryPredicateType, BoundaryV5PredicateType, env.PayloadType, st.PredicateType, err)
 		return receipt{}
 	}
-	return receipt{Predicate: lb, Subjects: subj}
+	return receipt{Predicate: lb, Subjects: subj, Type: st.PredicateType, Darwin: darwin}
 }
 
 func verify(in Inputs, p Policy) Result {
@@ -127,14 +137,22 @@ func verify(in Inputs, p Policy) Result {
 
 	checkRegistration(&f, in)
 	checkTPM(&f, rg.Predicate, p)
-	checkProfile(&f, lb.Profile, p)
-	checkReadback(&f, lb)
-	if lb.Profile.Kind == ProfileKindLaunchdSeatbelt {
-		checkPrivilege(&f, in, rc, key)
+	if rc.Darwin != nil {
+		checkDarwin(&f, in, rc, key, p)
+	} else {
+		checkLinux(&f, lb, p)
 	}
 	checkAgent(&f, lb.Agent)
 	checkBinding(&f, in, rc, p)
 	checkReceiptTime(&f, in, rc)
+
+	return Result{Credited: len(f) == 0, Failed: f, EKTrust: rg.Predicate.EK.Trust}
+}
+
+// checkLinux is B4, B4m, B5 and B9 for a v4 receipt (a systemd unit).
+func checkLinux(f *failures, lb LaunchBoundary, p Policy) {
+	checkProfile(f, lb.Profile, p)
+	checkReadback(f, lb)
 
 	// B9: dedicated uid (D4) and an honest coverage statement.
 	if !lb.Launch.UIDExclusive {
@@ -143,8 +161,6 @@ func verify(in Inputs, p Policy) Result {
 	if c := lb.Coverage; c.LaterImages != "not-covered" || c.SameUIDOutsideUnit != "none-at-launch" || c.Descendants != "cgroup" {
 		f.add(CheckCoverage, "the coverage statement is %+v, want later_images=not-covered, same_uid_outside_unit=none-at-launch, descendants=cgroup", c)
 	}
-
-	return Result{Credited: len(f) == 0, Failed: f, EKTrust: rg.Predicate.EK.Trust}
 }
 
 // B2: anchored, timestamped, valid, active, same tenant (key: see nodeKey).
@@ -225,11 +241,6 @@ func checkProfile(f *failures, pr Profile, p Policy) {
 
 func checkReadbackFacts(f *failures, lb LaunchBoundary) {
 	required := []string{FactNoNewPrivs, FactCapBnd, FactCapEff, FactCapAmb, FactUID, FactNetnsDistinct}
-	if lb.Profile.Kind == ProfileKindLaunchdSeatbelt {
-		// macOS has no no_new_privs bit. The launch-privilege statement
-		// stands in for this one row (checkPrivilege), and for nothing else.
-		required = required[1:]
-	}
 	want := map[string]func(string) bool{
 		FactNoNewPrivs:    func(v string) bool { return v == "1" },
 		FactCapBnd:        isZeroCaps,
@@ -269,8 +280,8 @@ func ReadbackFactFailures(lb LaunchBoundary) []Failure {
 }
 
 // B5: each required fact observed exactly once with its value, none failed,
-// then every required denied path masked. On a launchd-seatbelt profile
-// verify also runs checkPrivilege, which needs the verified receipt.
+// then every required denied path masked. A v5 (darwin) receipt is read by
+// checkDarwin instead.
 func checkReadback(f *failures, lb LaunchBoundary) {
 	checkReadbackFacts(f, lb)
 	checkMasked(f, lb)

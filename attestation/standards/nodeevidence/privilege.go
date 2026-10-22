@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
@@ -39,9 +40,8 @@ import (
 const PrivilegePredicateType = "https://aflock.ai/attestations/launch-privilege/v1"
 
 // ProfileKindLaunchdSeatbelt is the darwin profile kind
-// (cilockd-node-everywhere.md section 5). launch-boundary/v4's profile.kind
-// cannot carry it yet, so B4 refuses such a receipt; B5 already reads it, so
-// the privilege half is decided before receipt v5 adds the kind.
+// (cilockd-node-everywhere.md section 5), carried only by a
+// launch-boundary/v5 receipt (ProfileSeatbelt).
 const ProfileKindLaunchdSeatbelt = "launchd-seatbelt"
 
 // MaxPrivilegeChanges caps LaunchPrivilege.Changes; ChangesOmitted counts the rest.
@@ -227,6 +227,10 @@ func requireAll(raw json.RawMessage, t reflect.Type, at string) error {
 	switch {
 	case t == reflect.TypeOf(json.RawMessage{}):
 		return nil // decoded on its own, by its own type
+	case t == reflect.TypeOf(time.Time{}):
+		return nil // a JSON string; its decoder checks it
+	case t.Kind() == reflect.Pointer:
+		return requireAll(raw, t.Elem(), at)
 	case t.Kind() == reflect.Struct:
 		return requireMembers(raw, t, at)
 	case t.Kind() == reflect.Map:
@@ -267,8 +271,12 @@ func requireMembers(raw json.RawMessage, t reflect.Type, at string) error {
 	}
 	for name, ft := range fields {
 		v, ok := m[name]
-		if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+		null := bytes.Equal(bytes.TrimSpace(v), []byte("null"))
+		if !ok || (null && ft.Kind() != reflect.Pointer) {
 			return fmt.Errorf("%s.%s is missing or null", at, name)
+		}
+		if null {
+			continue // only a pointer member may be null: launch.ended_at
 		}
 		if err := requireAll(v, ft, at+"."+name); err != nil {
 			return err

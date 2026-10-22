@@ -121,6 +121,11 @@ type Policy struct {
 	AcceptedEKTrust    []string  `json:"accepted_ek_trust"`
 	AllowedDropinKeys  []string  `json:"allowed_dropin_keys"`
 	Now                time.Time `json:"now"`
+	// PublishedPlistTemplates and PublishedSeatbeltProfiles are the darwin
+	// published sets (B4 for a launch-boundary/v5 receipt). Empty publishes
+	// nothing, so a verifier without them credits no Mac.
+	PublishedPlistTemplates   []string `json:"published_plist_templates,omitempty"`
+	PublishedSeatbeltProfiles []string `json:"published_seatbelt_profiles,omitempty"`
 }
 
 // DefaultAllowedDropinKeys: the drop-in `cilock node enable-agent` writes.

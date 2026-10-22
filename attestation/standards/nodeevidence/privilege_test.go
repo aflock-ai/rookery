@@ -156,21 +156,12 @@ func TestPrivilegeFailures(t *testing.T) {
 	}
 }
 
-// seatbelt is valid(t) with its receipt turned into a launchd-seatbelt one
-// that carries no no_new_privs row, and the launch-privilege statement the
-// node would sign for it.
+// seatbelt is a launch-boundary/v5 receipt (newDarwin) and the
+// launch-privilege statement the node would sign for it.
 func seatbelt(t *testing.T) (Inputs, Policy, intoto.Statement, LaunchPrivilege) {
 	t.Helper()
-	in, p := valid(t)
-	st, lb := openStatement(t, in)
-	lb.Profile.Kind = ProfileKindLaunchdSeatbelt
-	lb.Readback = slices.DeleteFunc(lb.Readback, func(x Fact) bool { return x.Fact == FactNoNewPrivs })
-	resign(t, &in, st, lb)
-	lp := examplePrivilege()
-	lp.LaunchID, lp.ReceiptGitoid = lb.Launch.ID, gitoidPrefix+in.Receipt.Gitoid
-	ps := intoto.Statement{Type: intoto.StatementTypeV1, Subject: slices.Clone(st.Subject), PredicateType: PrivilegePredicateType}
-	in.Privilege = []dsse.Envelope{signPrivilege(t, "nodeevidence-test-node", ps, lp)}
-	return in, p, ps, lp
+	c := newDarwin(t)
+	return c.in, c.p, c.ps, c.lp
 }
 
 func signPrivilege(t *testing.T, label string, st intoto.Statement, pred any) dsse.Envelope {
@@ -219,9 +210,6 @@ func TestVerifyB5ReadsTheLaunchPrivilegeStatement(t *testing.T) {
 	r := Verify(in, p)
 	if got := readbackFailures(r); len(got) != 0 {
 		t.Fatalf("an observed clean run failed B5: %q", got)
-	}
-	if r.Credited {
-		t.Fatal("a launchd-seatbelt receipt was credited before receipt v5 defines the kind")
 	}
 }
 
