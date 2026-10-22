@@ -74,13 +74,18 @@ func TestVerifyObserverRefusesAnAdHocProcess(t *testing.T) {
 // check: /usr/bin/ssh is a system binary signed with the hardened runtime.
 func TestCheckHardenedRuntimeReturnsTheCDHash(t *testing.T) {
 	const ssh = "/usr/bin/ssh"
-	got, err := checkHardenedRuntime(ssh)
-	if err != nil {
-		t.Skipf("%s is not a hardened-runtime binary here: %v", ssh, err)
-	}
+	// Eligibility is decided apart from the code under test, so a regression
+	// in checkHardenedRuntime fails here instead of skipping (Codex on #14825).
 	out, err := exec.Command(codesignPath, "--display", "-vvv", ssh).CombinedOutput()
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("%s has no readable signature here: %v: %s", ssh, err, out)
+	}
+	if !strings.Contains(string(out), "(runtime)") {
+		t.Skipf("%s is not signed with the hardened runtime here:\n%s", ssh, out)
+	}
+	got, err := checkHardenedRuntime(ssh)
+	if err != nil {
+		t.Fatalf("checkHardenedRuntime refused a hardened-runtime binary: %v", err)
 	}
 	if len(got) != 40 || !strings.Contains(string(out), "\nCDHash="+got+"\n") {
 		t.Fatalf("cdhash %q is not the one codesign prints:\n%s", got, out)
