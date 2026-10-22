@@ -104,6 +104,11 @@ type ErrorResponse struct {
 
 const ErrNotFound = "not_found"
 
+// ErrNotRegistered answers a launch-boundary receipt whose node key has no live
+// registration in the tenant named: revoked, expired, its EK approval
+// revoked, another tenant, or a bad signature, all alike.
+const ErrNotRegistered = "not_registered"
+
 // Unix sockets. Each message is one JSON object on one line, discriminated
 // by Type. The node socket authenticates its caller with SO_PEERCRED.
 const (

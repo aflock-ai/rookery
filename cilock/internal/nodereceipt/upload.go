@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -82,6 +83,12 @@ func Upload(ctx context.Context, hc *http.Client, platformURL, tenantID string, 
 	if err != nil || len(body) > maxResponseBytes {
 		return "", fmt.Errorf("receipt upload: reading the answer failed or it is over %d bytes", maxResponseBytes)
 	}
+	if resp.StatusCode == http.StatusUnauthorized && isNotRegistered(body) {
+		return "", fmt.Errorf("%w: the platform no longer takes this node's launch receipts in tenant %s. "+
+			"Its registration was revoked or has expired, its TPM approval was revoked, or it is registered in another tenant, "+
+			"so the agent was not started. See the node on the Nodes page (Settings, Organization). To bring it back, an owner "+
+			"approves its TPM again there and the node account runs cilock node enroll", ErrNodeNotRegistered, tenantID)
+	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return "", fmt.Errorf("receipt upload: platform answered %d: %s", resp.StatusCode, firstLine(body))
 	}
@@ -96,6 +103,21 @@ func Upload(ctx context.Context, hc *http.Client, platformURL, tenantID string, 
 		return "", fmt.Errorf("receipt upload: platform stored %q, the signed bytes are %s", out.ReceiptGitoid, want)
 	}
 	return want, nil
+}
+
+// ErrNodeNotRegistered is the platform refusing a receipt because it holds no
+// live registration for the signing node key in the tenant named. The
+// platform answers every such case (revoked, expired, EK approval revoked,
+// another tenant) with one code on purpose, so the message names them all.
+var ErrNodeNotRegistered = errors.New("node not registered")
+
+// isNotRegistered is exactly one nodeevidence.ErrorResponse whose code is
+// ErrNotRegistered, with no unknown field and nothing after it.
+func isNotRegistered(body []byte) bool {
+	var out nodeevidence.ErrorResponse
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	return dec.Decode(&out) == nil && dec.Decode(new(json.RawMessage)) == io.EOF && out.Error == nodeevidence.ErrNotRegistered
 }
 
 // boundaryEndpoint is the boundary URL for the tenant. The base must be a

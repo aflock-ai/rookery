@@ -152,3 +152,53 @@ func TestUploadRefusesAnUnsafeTargetBeforeSending(t *testing.T) {
 		require.Error(t, err, tid)
 	}
 }
+
+// The platform answers 401 not_registered for every node it no longer takes
+// receipts from: revoked, expired, its EK approval revoked, or named under
+// another tenant (judge-api handlers_node_boundary.go). The operator sees
+// that and the fix, not a raw status line; any other answer stays an
+// ordinary refusal.
+func TestUploadNamesANodeThePlatformNoLongerAccepts(t *testing.T) {
+	env := []byte(`{"payload":"e30="}`)
+	srv, _ := platform(t, func(w http.ResponseWriter, _ []byte) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"not_registered"}`))
+	})
+	gid, err := Upload(context.Background(), srv.Client(), srv.URL, tenant, env)
+	require.Empty(t, gid)
+	require.ErrorIs(t, err, ErrNodeNotRegistered)
+	for _, want := range []string{tenant, "revoked", "expired", "not started", "Nodes page", "cilock node enroll"} {
+		require.Contains(t, err.Error(), want)
+	}
+	// ErrorResponse's optional message does not hide the code.
+	srv, _ = platform(t, func(w http.ResponseWriter, _ []byte) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"not_registered","message":"registration revoked"}`))
+	})
+	_, err = Upload(context.Background(), srv.Client(), srv.URL, tenant, env)
+	require.ErrorIs(t, err, ErrNodeNotRegistered)
+
+	for name, h := range map[string]func(http.ResponseWriter, []byte){
+		"401 another code": func(w http.ResponseWriter, _ []byte) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthenticated"}`))
+		},
+		"503 with the code": func(w http.ResponseWriter, _ []byte) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"not_registered"}`))
+		},
+		"401 two values": func(w http.ResponseWriter, _ []byte) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"not_registered"}{}`))
+		},
+		"401 extra field": func(w http.ResponseWriter, _ []byte) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"not_registered","x":1}`))
+		},
+	} {
+		srv, _ := platform(t, h)
+		_, err := Upload(context.Background(), srv.Client(), srv.URL, tenant, env)
+		require.Error(t, err, name)
+		require.NotErrorIs(t, err, ErrNodeNotRegistered, name)
+	}
+}
