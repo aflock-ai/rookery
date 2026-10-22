@@ -724,6 +724,35 @@ func validateRootFunctionaryConstraints(stepName string, index int, constraint *
 			result.Warnings = append(result.Warnings, fmt.Sprintf("Step '%s', functionary %d: certConstraint.uris entry %q admits every tenant; scope it to /tenant/<id>/ before using --policy-hardening enforce", stepName, index, uri))
 		}
 	}
+	// A separate pass, so the lines formal/cilock-policy cites above stay
+	// byte-identical: this is one more warning, never an error.
+	for _, uri := range constraint.URIs {
+		if uriAdmitsTenantNodes(uri) {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Step '%s', functionary %d: certConstraint.uris entry %q admits the tenant's ALPS 2 nodes as well as its agents; a node never signs evidence, so pin /tenant/<id>/agent/*", stepName, index, uri))
+		}
+	}
+}
+
+// uriAdmitsTenantNodes reports whether a tenant-scoped SPIFFE constraint
+// would also match the tenant's node IDs
+// (spiffe://<td>/tenant/<id>/node/<n>): the segment after the tenant is a
+// glob, or is "node" itself. A node is a narrow third signer that signs only
+// its own receipts and egress records, so such a functionary is at best dead
+// and at worst a door Pushgate has to close for it.
+func uriAdmitsTenantNodes(uri string) bool {
+	if !strings.HasPrefix(strings.ToLower(uri), "spiffe://") {
+		return false
+	}
+	_, after, found := strings.Cut(uri, "/tenant/")
+	if !found {
+		return false
+	}
+	_, rest, found := strings.Cut(after, "/")
+	if !found {
+		return false
+	}
+	kind, _, _ := strings.Cut(rest, "/")
+	return strings.EqualFold(kind, "node") || strings.ContainsAny(kind, "*?[")
 }
 
 // uriAdmitsEveryTenant reports whether a URI constraint matches agents of

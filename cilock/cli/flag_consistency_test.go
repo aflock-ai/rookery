@@ -120,7 +120,7 @@ const validRawPolicy = `{
     "build": {
       "name": "build",
       "functionaries": [
-        { "type": "root", "certConstraint": { "roots": ["rootA"], "commonname": "*", "dnsnames": ["*"], "emails": ["dev@example.com"], "organizations": ["*"], "uris": ["spiffe://platform.example.test/tenant/t-1/*"] } }
+        { "type": "root", "certConstraint": { "roots": ["rootA"], "commonname": "*", "dnsnames": ["*"], "emails": ["dev@example.com"], "organizations": ["*"], "uris": ["spiffe://platform.example.test/tenant/t-1/agent/*"] } }
       ],
       "attestations": [ { "type": "https://aflock.ai/attestations/product/v0.3" } ]
     }

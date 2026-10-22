@@ -21,6 +21,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/aflock-ai/rookery/attestation/spiffeid"
 )
 
 // A node's SPIFFE ID (docs/design/planned/alps2-node-spiffe.md section 3.1,
@@ -121,70 +123,10 @@ func NodeUUID(tenantID, ekSPKISHA256 string) (string, error) {
 	return x[0:8] + "-" + x[8:12] + "-" + x[12:16] + "-" + x[16:20] + "-" + x[20:32], nil
 }
 
-// LooksLikeNode is the broad half of "broad detection, narrow validation":
-// true when u's path has the node shape's skeleton (tenant/<any>/node/... or
-// node/... at the root) at ANY point of reading it, in every reading of the
-// URI (decoded, raw, escaped, opaque), at every percent-decoding depth,
-// case-folded. "Any point" is the mechanism: the path is walked one segment
-// at a time, resolving "." and ".." as a resolver would, and the skeleton is
-// checked after every step, as written and as resolved so far. A prefix that
-// a later "..", or an earlier "." mixed with one, would erase is caught the
-// moment it is formed (#14691 rounds 1 and 2:
-// /tenant/<t>/./node/<n>/../../agent/<a> resolves to an agent path). Every
-// classifier asks this first, and a URI it flags is either exactly
-// ParseNodeSPIFFEID's shape or refused, never an agent or a workload. It is
-// anchored on the tenant skeleton, not on any "node" segment, so a workload
-// path that merely contains the word (a repository called node) is not a node.
-func LooksLikeNode(u *url.URL) bool {
-	if u == nil {
-		return false
-	}
-	for _, p := range []string{u.Path, u.RawPath, u.Opaque, u.EscapedPath()} {
-		for range 4 {
-			if walkFindsNodeSkeleton(p) {
-				return true
-			}
-			d, err := url.PathUnescape(p)
-			if err != nil || d == p {
-				break
-			}
-			p = d
-		}
-	}
-	return false
-}
-
-// walkFindsNodeSkeleton reads p segment by segment, keeping two views: the
-// segments as written (empty ones skipped, dot segments kept) and the path
-// resolved so far (".", "" skipped, ".." pops). It reports whether either
-// view held the node skeleton after any step.
-func walkFindsNodeSkeleton(p string) bool {
-	var written, resolved []string
-	for _, seg := range strings.Split(strings.ToLower(p), "/") {
-		seg = strings.TrimSpace(seg)
-		if seg == "" {
-			continue
-		}
-		written = append(written, seg)
-		switch seg {
-		case ".":
-		case "..":
-			if len(resolved) > 0 {
-				resolved = resolved[:len(resolved)-1]
-			}
-		default:
-			resolved = append(resolved, seg)
-		}
-		if isNodeSkeleton(written) || isNodeSkeleton(resolved) {
-			return true
-		}
-	}
-	return false
-}
-
-func isNodeSkeleton(segs []string) bool {
-	return len(segs) > 0 && (segs[0] == segNode || (len(segs) >= 3 && segs[0] == segTenant && segs[2] == segNode))
-}
+// LooksLikeNode is spiffeid.LooksLikeNode: the broad node detector lives in a
+// standard-library-only package so the edge Worker's wasm build can share it
+// without this package's schema dependencies.
+func LooksLikeNode(u *url.URL) bool { return spiffeid.LooksLikeNode(u) }
 
 // ValidSPIFFEID reports whether u is a SPIFFE ID in exactly the grammar of
 // SPIFFE-ID §2: scheme spiffe; a lowercase trust domain of [a-z0-9._-] with
