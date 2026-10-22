@@ -107,6 +107,12 @@ type missingOverride struct {
 // via a separate versioning mechanism (digest algorithms, signing
 // curves).
 var deliberateExclusionsWhitelist = map[string]struct{}{
+	// cilock/internal/nodesetup: the dedicated agent account `cilock node
+	// setup` creates. It IS overridable, by `--agent`, but the flag lives in
+	// cilock/cli (node_setup_linux.go) and the default lives beside Resolve so
+	// the refusals can be tested without a command tree.
+	"DefaultAgent": {},
+
 	// Schema versions encode wire-format compatibility. Users do
 	// not change these; bumps go with code changes.
 	"DefaultRegistry": {}, // OCI registry constant for k8smanifest's ref resolver — not a CLI knob, it's the spec-mandated default registry for unqualified image names.
