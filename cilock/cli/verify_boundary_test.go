@@ -198,6 +198,24 @@ func TestBoundaryReportRegistrationWithoutAnEK(t *testing.T) {
 	require.Contains(t, checks, "B3")
 }
 
+// The open-source cilock has no vendor rows, so a registration in a vendor
+// format (the TestifySec enterprise MDA format here) is judged and refused
+// with the verifier it needs: no panic, no credit.
+func TestBoundaryReportVendorFormatNeedsItsVerifier(t *testing.T) {
+	caKey, ca := mintBoundaryCA(t)
+	_, leaf := mintBoundaryCert(t, ca, caKey, agentLeafShape(vectorTenant))
+	bc := vectorBoundary(t, spkiOf(t, leaf))
+	reg := &bc.ev.registration.Predicate
+	reg.AttestationFormat, reg.Custody = "x-testifysec-apple-mda", "x-testifysec-se-mda"
+	rep := bc.report(collectionVerifier(t, leaf, ca), []time.Time{vectorCollectionTime}, "collection.json", receiptSubjects())
+	require.False(t, rep.Credited)
+	reasons := make([]string, 0, len(rep.Failed))
+	for _, f := range rep.Failed {
+		reasons = append(reasons, f.Check+": "+f.Reason)
+	}
+	require.Contains(t, strings.Join(reasons, "\n"), "B3: vendor-format-unverified: x-testifysec-apple-mda needs the TestifySec enterprise verifier")
+}
+
 // The refusals the plan names: a genuine receipt whose session key is not
 // the one that signed this collection (B7), and a collection from a tenant
 // other than the node's (B2).

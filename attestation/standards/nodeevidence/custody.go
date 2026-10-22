@@ -35,7 +35,8 @@ type custodyRow struct {
 // and a Secure Enclave key is bound to the uid that made it, so the daemon
 // node that row described cannot exist. See the consequences section of
 // docs/design/planned/alps2-mac-node-attestation.md (section 7). Managed
-// Device Attestation (an APPLE_MDA row) is the likely Mac replacement; until
+// Device Attestation is a vendor row (vendor.go) that only the TestifySec
+// enterprise verifier registers; this package names no Apple MDA format. Until
 // a row is written, an Apple tuple fails node-registration-shape.
 var custodyTable = []custodyRow{
 	{FormatTPM, BindingAttested, CustodyTPMFixed, checkTPMRow},
@@ -46,6 +47,9 @@ func checkCustody(f *failures, reg NodeRegistration, p Policy) {
 	tuple := []any{reg.AttestationFormat, reg.ProofKeyBinding, reg.Custody}
 	if reg.ProofKeyBinding == BindingHumanPaired || reg.ProofKeyBinding == BindingDeclared || reg.Custody == CustodySoftware {
 		f.add(CheckTPMAttested, "node-key-custody-declared: the node is %s/%s/%s, a key whose custody someone declared and nothing attested", tuple...)
+		return
+	}
+	if checkVendor(f, reg, p) {
 		return
 	}
 	for _, row := range custodyTable {
