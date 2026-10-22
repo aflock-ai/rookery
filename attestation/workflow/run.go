@@ -43,6 +43,9 @@ type runOptions struct {
 	// maxStatementBytes refuses any statement JSON larger than this before it
 	// is signed; zero is unlimited. See RunWithMaxStatementBytes.
 	maxStatementBytes int
+	// envelopeSigner, when set, signs every statement in place of signers
+	// and timestampers. See RunWithEnvelopeSigner.
+	envelopeSigner EnvelopeSigner
 }
 
 type RunOption func(ro *runOptions)
@@ -91,6 +94,35 @@ func RunWithSigners(signers ...cryptoutil.Signer) RunOption {
 	return func(ro *runOptions) {
 		ro.signers = append(ro.signers, signers...)
 	}
+}
+
+// EnvelopeSigner signs one in-toto statement with a key held outside this
+// process and returns the finished envelope. payloadType is
+// intoto.PayloadType and statement is exactly the bytes the size check
+// measured.
+type EnvelopeSigner func(payloadType string, statement []byte) (dsse.Envelope, error)
+
+// RunWithEnvelopeSigner hands every statement's signing to sign instead of
+// local signers, for a signer that holds its key and timestamp authority out
+// of reach of this process (the ALPS 2 node's sign socket,
+// docs/design/planned/alps2-node-signer.md). It is called after the size
+// check, with the exact bytes measured. It cannot be combined with
+// RunWithSigners, RunWithTimestampers or RunWithInsecure: a run signs either
+// here or there, never both.
+func RunWithEnvelopeSigner(sign EnvelopeSigner) RunOption {
+	return func(ro *runOptions) {
+		ro.envelopeSigner = sign
+	}
+}
+
+// signStatement is the one place a run signs a statement: through the
+// envelope signer when one is set, otherwise dsse.Sign with the run's signers
+// and timestampers.
+func (ro runOptions) signStatement(payloadType string, statement []byte) (dsse.Envelope, error) {
+	if ro.envelopeSigner != nil {
+		return ro.envelopeSigner(payloadType, statement)
+	}
+	return dsse.Sign(payloadType, bytes.NewReader(statement), dsse.SignWithSigners(ro.signers...), dsse.SignWithTimestampers(ro.timestampers...))
 }
 
 // RunWithAdditionalSubjects merges user-supplied subjects into the in-toto statement
@@ -378,7 +410,7 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 						// manifest's inclusionproof.MaxManifestBytes) and its own upload
 						// consent. A 4 MiB ceiling here would refuse --material-manifest
 						// on any repository with a few thousand files.
-						envelope, err = createAndSignEnvelope(companion, companion.Type(), ownSubjects, nil, 0, dsse.SignWithSigners(ro.signers...), dsse.SignWithTimestampers(ro.timestampers...))
+						envelope, err = createAndSignEnvelope(companion, companion.Type(), ownSubjects, nil, 0, ro.signStatement)
 						if err != nil {
 							return result, fmt.Errorf("failed to sign companion envelope for %s/%s: %w", r.Attestor.Name(), companion.Name(), err)
 						}
@@ -410,7 +442,7 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 					}
 
 					if !ro.insecure {
-						envelope, err = createAndSignEnvelope(exportedAttestor, exportedAttestor.Type(), mergeCollectionSubjects(parentSubjects, ownSubjects), ro.leadingSubjects(), ro.maxStatementBytes, dsse.SignWithSigners(ro.signers...), dsse.SignWithTimestampers(ro.timestampers...))
+						envelope, err = createAndSignEnvelope(exportedAttestor, exportedAttestor.Type(), mergeCollectionSubjects(parentSubjects, ownSubjects), ro.leadingSubjects(), ro.maxStatementBytes, ro.signStatement)
 						if err != nil {
 							return result, fmt.Errorf("failed to sign envelope for %s: %w", exportedAttestor.Name(), err)
 						}
@@ -429,7 +461,7 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 				if subjecter, ok := r.Attestor.(attestation.Subjecter); ok {
 					var envelope dsse.Envelope
 					if !ro.insecure {
-						envelope, err = createAndSignEnvelope(r.Attestor, r.Attestor.Type(), mergeCollectionSubjects(parentSubjects, subjecter.Subjects()), ro.leadingSubjects(), ro.maxStatementBytes, dsse.SignWithSigners(ro.signers...), dsse.SignWithTimestampers(ro.timestampers...))
+						envelope, err = createAndSignEnvelope(r.Attestor, r.Attestor.Type(), mergeCollectionSubjects(parentSubjects, subjecter.Subjects()), ro.leadingSubjects(), ro.maxStatementBytes, ro.signStatement)
 						if err != nil {
 							return result, fmt.Errorf("failed to sign envelope: %w", err)
 						}
@@ -493,7 +525,7 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 	// CollectionSubjects see the same set the signed path would have used.
 	collectionResult.CollectionSubjects = mergeCollectionSubjects(collectionResult.Collection.Subjects(), ro.additionalSubjects)
 	if !ro.insecure {
-		collectionResult.SignedEnvelope, err = createAndSignEnvelope(collectionResult.Collection, collectionType, collectionResult.CollectionSubjects, ro.leadingSubjects(), ro.maxStatementBytes, dsse.SignWithSigners(ro.signers...), dsse.SignWithTimestampers(ro.timestampers...))
+		collectionResult.SignedEnvelope, err = createAndSignEnvelope(collectionResult.Collection, collectionType, collectionResult.CollectionSubjects, ro.leadingSubjects(), ro.maxStatementBytes, ro.signStatement)
 		if err != nil {
 			return result, fmt.Errorf("failed to sign collection: %w", err)
 		}
@@ -644,6 +676,13 @@ func validateRunOpts(ro runOptions) error {
 		return fmt.Errorf("step name is required")
 	}
 
+	if ro.envelopeSigner != nil {
+		if len(ro.signers) > 0 || len(ro.timestampers) > 0 || ro.insecure {
+			return fmt.Errorf("an envelope signer cannot be combined with signers, timestampers or insecure mode")
+		}
+		return nil
+	}
+
 	if len(ro.signers) == 0 && !ro.insecure {
 		return fmt.Errorf("at least one signer is required if not in insecure mode")
 	}
@@ -652,15 +691,15 @@ func validateRunOpts(ro runOptions) error {
 }
 
 // createAndSignEnvelope frames predicate in an in-toto statement and signs
-// it. The subjects named in leading come first in the statement (see
+// it with sign. The subjects named in leading come first in the statement (see
 // intoto.NewStatementV1WithLeadingSubjects). maxStatementBytes is checked on the exact statement bytes handed to
-// dsse.Sign, so an oversized statement is refused before any signature or
+// sign, so an oversized statement is refused before any signature or
 // timestamp exists for it (zero disables the check).
 //
 // An oversized statement gets one chance to fit: every attestor in it that
 // implements attestation.SizeReducer is asked to bound its evidence, and the
 // statement is rebuilt and measured again. Still over is refused as before.
-func createAndSignEnvelope(predicate interface{}, predType string, subjects map[string]cryptoutil.DigestSet, leading []string, maxStatementBytes int, opts ...dsse.SignOption) (dsse.Envelope, error) {
+func createAndSignEnvelope(predicate interface{}, predType string, subjects map[string]cryptoutil.DigestSet, leading []string, maxStatementBytes int, sign EnvelopeSigner) (dsse.Envelope, error) {
 	stmtJSON, err := marshalStatement(predicate, predType, subjects, leading)
 	if err != nil {
 		return dsse.Envelope{}, err
@@ -677,7 +716,7 @@ func createAndSignEnvelope(predicate interface{}, predType string, subjects map[
 		}
 	}
 
-	return dsse.Sign(intoto.PayloadType, bytes.NewReader(stmtJSON), opts...)
+	return sign(intoto.PayloadType, stmtJSON)
 }
 
 func marshalStatement(predicate interface{}, predType string, subjects map[string]cryptoutil.DigestSet, leading []string) ([]byte, error) {

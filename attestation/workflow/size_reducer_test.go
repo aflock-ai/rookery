@@ -21,7 +21,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
-	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -80,7 +80,7 @@ func TestSizeReducerThatCannotFitIsStillRefused(t *testing.T) {
 // collection entry; it gets the same one chance.
 func TestSizeReducerOnAnExportedPredicate(t *testing.T) {
 	a := newShrinking(64<<10, 1024)
-	env, err := createAndSignEnvelope(a, a.Type(), nil, nil, 16<<10, dsse.SignWithSigners(sizeTestSigner(t)))
+	env, err := createAndSignEnvelope(a, a.Type(), nil, nil, 16<<10, runOptions{signers: []cryptoutil.Signer{sizeTestSigner(t)}}.signStatement)
 	require.NoError(t, err)
 	require.Equal(t, 1, a.calls)
 	require.LessOrEqual(t, len(env.Payload), 16<<10)
