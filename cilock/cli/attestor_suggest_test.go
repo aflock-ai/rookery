@@ -144,6 +144,18 @@ func TestUnknownAttestorWithNothingCloseNamesTheList(t *testing.T) {
 	require.Contains(t, msg, "`cilock attestors list`")
 	require.Contains(t, msg, "`cilock policy guide`")
 	require.NotContains(t, msg, "Next: cilock run")
+	// #14619: a 4.1.3 cilock said only "attestor not found: alps-evidence".
+	first, rest, ok := strings.Cut(msg, "\n")
+	require.True(t, ok, "the newer-cilock hint is its own line: %s", msg)
+	require.True(t, strings.HasPrefix(first, "failed to create attestor: attestor not found: zzzzqqq"), first)
+	requireNewerCilockHint(t, rest, "zzzzqqq")
+}
+
+// A name this cilock corrects is not a version problem: no hint.
+func TestUnknownAttestorCorrectedNamesNoNewerCilock(t *testing.T) {
+	msg := attestorNotFoundError(attestation.ErrAttestorNotFound("provenance"), []string{"provenance"}).Error()
+	require.NotContains(t, msg, "newer than this cilock")
+	require.NotContains(t, msg, "\n")
 }
 
 // One name corrected and one not: the command would still fail, so it is not

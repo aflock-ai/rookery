@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,8 +44,41 @@ func TestUnknownFlagSuggests(t *testing.T) {
 
 	err = executeCmd("verify", "--zzzzzzzzzz")
 	require.Error(t, err)
-	require.Equal(t, "unknown flag: --zzzzzzzzzz", err.Error(), "nothing near: pflag's message alone")
+	first, rest, _ := strings.Cut(err.Error(), "\n")
+	require.Equal(t, "unknown flag: --zzzzzzzzzz", first, "pflag's own message stays the first line")
 	require.Equal(t, exitUsage, exitCodeFor(err))
+	requireNewerCilockHint(t, rest, "--zzzzzzzzzz")
+}
+
+// TestUnknownFlagSaysANewerCilockMayHaveIt (#14619): a 4.2.0 cilock given the
+// /try challenge's --attestor-secretscan-scope said only "unknown flag", and
+// the operator could not tell a typo from a binary that predates the flag.
+// The error now ends with one line naming this cilock's version and the
+// installer, after pflag's text and any suggestion, so a parser of the first
+// line sees what it always did.
+func TestUnknownFlagSaysANewerCilockMayHaveIt(t *testing.T) {
+	err := executeCmd("run", "--attestor-nosuch-scope=tree", "--", "true")
+	require.Error(t, err)
+	first, rest, _ := strings.Cut(err.Error(), "\n")
+	require.Equal(t, "unknown flag: --attestor-nosuch-scope", first)
+	requireNewerCilockHint(t, rest, "--attestor-nosuch-scope")
+
+	err = executeCmd("verify", "--polcy", "p.json")
+	require.Error(t, err)
+	msg := err.Error()
+	require.True(t, strings.HasPrefix(msg, "unknown flag: --polcy\n\nDid you mean this?\n\t--policy\n\n"), msg)
+	_, last, _ := strings.Cut(msg, "\t--policy\n\n")
+	requireNewerCilockHint(t, last, "--polcy")
+}
+
+// requireNewerCilockHint: rest is exactly the one hint line for name.
+func requireNewerCilockHint(t *testing.T, rest, name string) {
+	t.Helper()
+	require.NotContains(t, rest, "\n", "the hint is one line")
+	require.Contains(t, rest, name)
+	require.Contains(t, rest, "newer than this cilock ("+Version+")", "the hint names this binary's version")
+	require.Contains(t, rest, cilockInstallCommand)
+	require.Equal(t, "curl -fsSL https://cilock.dev/install.sh | sh", cilockInstallCommand)
 }
 
 // TestUnknownSubcommandUnderAGroup: `cilock policy valdate` used to print the

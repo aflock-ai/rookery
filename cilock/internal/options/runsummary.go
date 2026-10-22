@@ -117,6 +117,9 @@ type RunSummary struct {
 	Attestors          []AttestorOutcome `json:"attestors,omitempty"`
 	WrappedCommand     *WrappedCommand   `json:"wrapped_command,omitempty"`
 	Inventories        []RunInventory    `json:"inventories,omitempty"`
+	// SecretScan lists the secretscan attestor's findings (rule, location,
+	// line; never the secret). nil when the scan did not run or found nothing.
+	SecretScan *SecretScanReport `json:"secretscan,omitempty"`
 
 	// KeyProtection records the in-process anti-tamper hardening that was in
 	// effect during the run (read back from the kernel, never asserted). Its
@@ -399,18 +402,7 @@ func (s *RunSummary) WriteHuman(w io.Writer) { //nolint:gocyclo // straight-line
 		fmt.Fprintf(&b, "  outfile:    %s\n", sanitizeForTerminal(s.OutFile))
 	}
 	s.writeInventoryLines(&b)
-	for _, a := range s.Attestors {
-		// Name and Status are internal registry constants (the attestor's own
-		// Name() and the ran/skipped/failed vocabulary), so they're trusted. The
-		// Detail is built from attestor error messages, which can embed external
-		// tool output, file paths, and other attacker-influenceable data — so it
-		// is sanitized before it reaches the terminal (#5993).
-		fmt.Fprintf(&b, "  attestor:   %s — %s", a.Name, a.Status)
-		if a.Detail != "" {
-			b.WriteString(" (" + sanitizeForTerminal(a.Detail) + ")")
-		}
-		b.WriteByte('\n')
-	}
+	s.writeAttestorLines(&b)
 	if s.WrappedCommand != nil {
 		fmt.Fprintf(&b, "  command exit: %d%s\n", s.WrappedCommand.ExitCode, CommandExitHint(s.WrappedCommand.ExitCode))
 	}
@@ -433,6 +425,26 @@ func (s *RunSummary) WriteHuman(w io.Writer) { //nolint:gocyclo // straight-line
 			sanitizeForTerminal(s.AssuranceLevel))
 	}
 	_, _ = io.WriteString(w, b.String())
+}
+
+// writeAttestorLines prints each attestor's outcome, then the secretscan
+// findings line when the scan found anything.
+func (s *RunSummary) writeAttestorLines(b *strings.Builder) {
+	for _, a := range s.Attestors {
+		// Name and Status are internal registry constants (the attestor's own
+		// Name() and the ran/skipped/failed vocabulary), so they're trusted. The
+		// Detail is built from attestor error messages, which can embed external
+		// tool output, file paths, and other attacker-influenceable data, so it
+		// is sanitized before it reaches the terminal (#5993).
+		fmt.Fprintf(b, "  attestor:   %s — %s", a.Name, a.Status)
+		if a.Detail != "" {
+			b.WriteString(" (" + sanitizeForTerminal(a.Detail) + ")")
+		}
+		b.WriteByte('\n')
+	}
+	if line := s.secretScanLine(); line != "" {
+		b.WriteString("  " + line + "\n")
+	}
 }
 
 func (s *RunSummary) writeInventoryLines(b *strings.Builder) {

@@ -71,6 +71,10 @@ var essentialFlags = map[string][]string{
 		// cilock run. The exit code is signed either way, but an operator
 		// deciding how CI reads the run has to be able to find this (#9308).
 		"ignore-command-exit-code",
+		// The same decision for secret findings: recorded either way, and
+		// this makes them fail the run. Behind --help-advanced, the findings
+		// warning pointed at a flag nobody could find (#14622).
+		"attestor-secretscan-fail-on-detection",
 	},
 	"verify": {
 		"policy", "publickey", flagAttestations, "artifactfile", "bundle",

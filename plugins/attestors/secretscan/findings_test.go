@@ -178,7 +178,7 @@ func TestCreateSecureFinding(t *testing.T) {
 			assert.Equal(t, "test-rule", finding.RuleID, "RuleID should be lowercase")
 			assert.Equal(t, mockFinding.Description, finding.Description, "Description should match")
 			assert.Equal(t, "test-file.txt", finding.Location, "Location should match")
-			assert.Equal(t, mockFinding.StartLine, finding.Line, "Line should match")
+			assert.Equal(t, mockFinding.StartLine+1, finding.Line, "Line is 1-based; gitleaks counts from 0")
 			assert.Equal(t, attestor.fingerprint(mockFinding.Secret), finding.Fingerprint, "the run's fingerprint of the secret")
 
 			// Verify encoding path

@@ -52,6 +52,7 @@ import (
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	"github.com/aflock-ai/rookery/plugins/attestors/material"
 	"github.com/aflock-ai/rookery/plugins/attestors/product"
+	"github.com/aflock-ai/rookery/plugins/attestors/secretscan"
 	"github.com/gobwas/glob"
 	"github.com/spf13/cobra"
 )
@@ -1249,6 +1250,8 @@ func writeRunReport(w io.Writer, mode options.SummaryMode, summary *options.RunS
 	case options.SummaryNone:
 		if runFailed {
 			summary.WriteShort(w, runFailed, "")
+		} else {
+			_, _ = io.WriteString(w, summary.ShortSecretScanLine())
 		}
 	default:
 		summary.WriteHuman(w)
@@ -1747,6 +1750,7 @@ func buildRunSummary(
 	s.WorkflowIdentity = ro.SignerIsWorkflowIdentity() && s.Signer == signerProviderFulcio
 	s.Inventories = runInventorySummaries(results)
 	stampNetworkObservation(s, attestors)
+	stampSecretScan(s, attestors)
 	// This host's own addresses are shown only when the operator asked for
 	// the full summary by name (#13622).
 	s.ShowHostAddresses = ro.SummaryMode == options.SummaryFull && ro.SummaryRequested
@@ -1789,6 +1793,22 @@ func runInventorySummaries(results []workflow.RunResult) []options.RunInventory 
 //
 // This observation conservatively counts channels that can fetch external
 // inputs. Ordinary local IPC and bind/listen operations are excluded.
+// stampSecretScan copies the secretscan attestor's findings into the summary:
+// rule, location and line, never the matched text (#14622).
+func stampSecretScan(s *options.RunSummary, attestors []attestation.Attestor) {
+	for _, a := range attestors {
+		ss, ok := a.(*secretscan.Attestor)
+		if !ok || len(ss.Findings) == 0 {
+			continue
+		}
+		r := &options.SecretScanReport{}
+		for _, f := range ss.Findings {
+			r.Findings = append(r.Findings, options.SecretScanFinding{RuleID: f.RuleID, Location: f.Location, Line: f.Line})
+		}
+		s.SecretScan = r
+	}
+}
+
 func stampNetworkObservation(s *options.RunSummary, attestors []attestation.Attestor) {
 	for _, a := range attestors {
 		cr, ok := a.(*commandrun.CommandRun)

@@ -262,6 +262,7 @@ func attestorNotFoundError(err error, requested []string) error {
 	sort.Strings(names)
 	var why, instead, notBuilt []string
 	allFixed := true
+	var unresolved []string
 	seen := map[string]bool{}
 	for _, r := range requested {
 		if seen[r] || r == attestorCommandRun || isRegisteredAttestor(r) {
@@ -278,6 +279,7 @@ func attestorNotFoundError(err error, requested []string) error {
 			allFixed = false
 			if f.Why == "" {
 				f.Why = "no attestor or goal has a name close to it"
+				unresolved = append(unresolved, r)
 			}
 		} else if len(f.Replace) == 0 {
 			instead = append(instead, "no -a "+r)
@@ -297,9 +299,20 @@ func attestorNotFoundError(err error, requested []string) error {
 	if allFixed && len(instead) > 0 {
 		next = " Next: rerun with " + joinAnd(instead)
 	}
+	next += newerCilockLine(unresolved)
 	// The explanation carries the user's own text; only the format string is
 	// constant.
 	return fmt.Errorf("failed to create attestor: %w. %s%s", err, sentence(strings.Join(why, "; ")), next)
+}
+
+// newerCilockLine is the hint line for the names nothing here resembles,
+// which may be attestors a later cilock added (#14619: 4.1.3 refused
+// alps-evidence with no hint why), or "" when every name was resolved.
+func newerCilockLine(unresolved []string) string {
+	if len(unresolved) == 0 {
+		return ""
+	}
+	return "\n" + newerCilockHint(strings.Join(unresolved, ", "))
 }
 
 // templateUnknownAttestorError is `cilock policy template --attestor`'s

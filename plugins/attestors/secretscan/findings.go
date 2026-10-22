@@ -91,10 +91,12 @@ func (a *Attestor) createSecureFinding(
 	}
 
 	return Finding{
-		RuleID:              strings.ToLower(gf.RuleID), // Normalize rule IDs to lowercase
-		Description:         gf.Description,
-		Location:            filePath, // Will be updated later with proper identifier
-		Line:                gf.StartLine,
+		RuleID:      strings.ToLower(gf.RuleID), // Normalize rule IDs to lowercase
+		Description: gf.Description,
+		Location:    filePath, // Will be updated later with proper identifier
+		// gitleaks counts from 0 for a fragment with no StartLine, and
+		// scanner.go never sets one; Line is 1-based, as envscan records it.
+		Line:                gf.StartLine + 1,
 		Fingerprint:         a.fingerprint(gf.Secret),
 		EncodingPath:        encodingPathCopy,
 		LocationApproximate: isApproximate,

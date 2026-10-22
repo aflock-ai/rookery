@@ -124,9 +124,19 @@ func (m SummaryMode) DefaultLogLevel(fallback string) string {
 	return fallback
 }
 
+// ShortSecretScanLine is the secretscan findings line in the short form,
+// newline included, or "" when the scan found nothing. --summary none prints
+// it on success too: findings are what a quiet log must still show (#14622).
+func (s *RunSummary) ShortSecretScanLine() string {
+	if line := s.secretScanLine(); line != "" {
+		return "cilock run: " + line + "\n"
+	}
+	return ""
+}
+
 // WriteShort prints the short summary: one line with the step, the verdict,
 // the command exit, failed attestors, where the evidence went and the tracer;
-// a second line only when the trace is partial. notUploaded, when non-empty,
+// then a line for secretscan findings, and one when the trace is partial. notUploaded, when non-empty,
 // is the remedy for evidence that was signed but not stored on the platform.
 func (s *RunSummary) WriteShort(w io.Writer, runFailed bool, notUploaded string) {
 	var b strings.Builder
@@ -158,6 +168,7 @@ func (s *RunSummary) WriteShort(w io.Writer, runFailed bool, notUploaded string)
 		fmt.Fprintf(&b, "; trace %s complete", sanitizeForTerminal(c.Tracer))
 	}
 	b.WriteString("; --summary full for details\n")
+	b.WriteString(s.ShortSecretScanLine())
 	if c != nil && !c.Complete {
 		gaps := make([]string, 0, len(c.Gaps))
 		for _, g := range c.Gaps {

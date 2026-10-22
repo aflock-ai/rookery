@@ -30,12 +30,17 @@ import (
 // (errors.go NotExistError); TestUnknownFlagSuggests fails if it is reworded.
 const pflagUnknownFlag = "unknown flag: --"
 
+// cilockInstallCommand is the installer cilock.dev serves for the latest
+// release.
+const cilockInstallCommand = "curl -fsSL https://cilock.dev/install.sh | sh"
+
 // suggestDistance is cobra's default SuggestionsMinimumDistance, used for
 // flags too so commands and flags suggest alike.
 const suggestDistance = 2
 
 // withFlagSuggestion appends the closest flag c accepts to pflag's unknown
-// flag error. Hidden flags are never suggested: a deprecated spelling is not
+// flag error, then the newer-cilock hint. pflag's text stays the first line.
+// Hidden flags are never suggested: a deprecated spelling is not
 // the one to use.
 func withFlagSuggestion(c *cobra.Command, err error) error {
 	rest, ok := strings.CutPrefix(err.Error(), pflagUnknownFlag)
@@ -49,14 +54,24 @@ func withFlagSuggestion(c *cobra.Command, err error) error {
 			names = append(names, f.Name)
 		}
 	})
+	hint := newerCilockHint("--" + typed)
 	near := nearest(typed, names)
 	if len(near) == 0 {
-		return err
+		return fmt.Errorf("%w\n%s", err, hint)
 	}
 	for i, n := range near {
 		near[i] = "--" + n
 	}
-	return fmt.Errorf("%w\n\nDid you mean this?\n\t%s", err, strings.Join(near, "\n\t"))
+	return fmt.Errorf("%w\n\nDid you mean this?\n\t%s\n\n%s", err, strings.Join(near, "\n\t"), hint)
+}
+
+// newerCilockHint is the last line of an unknown-flag or unknown-attestor
+// error (#14619). A script written for a later cilock fails on an older one
+// with exactly that error, and the bare message read like a typo. The hint
+// is conditional because this binary cannot know whether the name exists in
+// a later release.
+func newerCilockHint(name string) string {
+	return "If " + name + " is newer than this cilock (" + Version + "), install the latest: " + cilockInstallCommand
 }
 
 // nearest returns the candidates within suggestDistance edits of typed, or
