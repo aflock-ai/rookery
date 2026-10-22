@@ -426,6 +426,37 @@ func gzipOf(t *testing.T, n int64, seed byte) []byte {
 	return buf.Bytes()
 }
 
+// compactBombGzip returns the gzip of n zero bytes at BestCompression: the
+// compact-bomb fixture, sized by DEFLATE's format limit rather than by
+// whatever the standard library's default heuristics happen to produce.
+//
+// The fixture used to be gzipOf's 256-byte cycle at DefaultCompression. That
+// sat at 1,041,634 bytes under go1.26.10 against a 1 MiB "compact" bound, a
+// 0.7% margin, and go1.27.3's compressor emits 1,048,962 bytes for the same
+// input, so both compact-bomb tests failed their PRECONDITION on the toolchain
+// bump while the reader under test never changed. A run of zeros at
+// BestCompression lands on DEFLATE's ceiling of roughly 1032:1 (258-byte
+// matches, about two bits each): 260,930 bytes on go1.26.10, 260,160 on
+// go1.27.3, for 256 MiB. No conforming compressor can do much better, so the
+// fixture now sits about 4x under the bound instead of 0.7%.
+func compactBombGzip(t *testing.T, n int64) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	require.NoError(t, err)
+	_, err = io.Copy(zw, io.LimitReader(zeroReader{}, n))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	return buf.Bytes()
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
 // bombImage builds an image whose layers are each `perLayer` decompressed bytes.
 func bombImage(t *testing.T, count int, perLayer int64) (string, []string) {
 	t.Helper()
@@ -735,13 +766,7 @@ func TestCappedReader_CompactBombStopsAtTheCeilingWithoutDraining(t *testing.T) 
 	const ceiling = int64(4 << 20) // small so the test is fast
 	const bombSize = int64(256 << 20)
 
-	var gzBuf bytes.Buffer
-	zw := gzip.NewWriter(&gzBuf)
-	_, err := io.Copy(zw, newPattern(bombSize))
-	require.NoError(t, err)
-	require.NoError(t, zw.Close())
-
-	compressed := gzBuf.Bytes()
+	compressed := compactBombGzip(t, bombSize)
 	require.Less(t, int64(len(compressed)), int64(1<<20),
 		"fixture must be COMPACT — a merely large layer is a different case")
 	require.Greater(t, bombSize/int64(len(compressed)), int64(100),
@@ -773,7 +798,7 @@ func TestAttest_CompactBombFailsTheAttestation(t *testing.T) {
 		maxDecompressedImageSize = originalImage
 	})
 
-	bomb := gzipOf(t, 256<<20, 0)
+	bomb := compactBombGzip(t, 256<<20)
 	require.Less(t, int64(len(bomb)), int64(1<<20), "fixture must be compact")
 
 	tarPath := buildStreamedTar(t,
