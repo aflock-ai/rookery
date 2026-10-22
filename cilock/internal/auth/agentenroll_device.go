@@ -8,6 +8,7 @@ package auth
 import (
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +69,51 @@ type DevicePrompt func(userCode, verificationURI, verificationURIComplete string
 type DeviceKey struct {
 	Signer  crypto.Signer
 	Custody string
+	// AppAttest, when set on a secure_enclave key, attaches Apple App Attest
+	// evidence that the key is held in this Mac's Enclave. The platform
+	// verifies it and only then records the custody as attested; without it
+	// the custody stays claimed (judge docs/design/planned/macos-app-attest.md).
+	AppAttest AppAttester
+	// Warn tells the person running the ceremony something they should know
+	// but that does not stop it: today, that this Mac's key will enroll as
+	// claimed because it cannot use App Attest. Nil prints nothing.
+	Warn func(msg string)
+}
+
+// AppAttester makes an App Attest attestation binding the device key to one
+// enrollment request. The implementation is the signed cilock-enclave
+// helper, which hashes the device key's public half with challenge itself:
+// a caller cannot have it attest a hash of the caller's choosing.
+type AppAttester interface {
+	AppAttest(challenge []byte) (keyID, attestation []byte, err error)
+}
+
+// ErrAppAttestUnsupported is an AppAttester saying this Mac cannot use App
+// Attest at all (an older macOS, or a helper without the entitlement). The
+// ceremony then enrolls the key as claimed and warns; it never refuses.
+// Any other AppAttester error refuses, so a transient failure is retried
+// rather than silently enrolling a weaker key.
+var ErrAppAttestUnsupported = errors.New("app attest is not available on this Mac")
+
+// AppAttestUnsupportedWarning is what a Mac without App Attest is told.
+const AppAttestUnsupportedWarning = "this Mac cannot attest its Secure Enclave key with Apple App Attest, " +
+	"which needs macOS 27 or later and the signed cilock-enclave helper. The agent is enrolled with its key " +
+	"custody recorded as claimed, not attested, and a policy that requires attested custody will not accept it. " +
+	"Upgrade to macOS 27 and enroll again to get attested custody."
+
+// appAttestChallengeDomain must equal the platform's (judge-api
+// internal/oauth/device/agentenroll_appattest.go appAttestChallenge).
+const appAttestChallengeDomain = "cilock-agent-enroll-app-attest-v1\x00"
+
+// appAttestChallenge binds an attestation to this request's seal key and
+// state, both fresh per request: SHA256(domain || seal_pub || 0 || state).
+func appAttestChallenge(sealPub, state string) []byte {
+	h := sha256.New()
+	h.Write([]byte(appAttestChallengeDomain))
+	h.Write([]byte(sealPub))
+	h.Write([]byte{0})
+	h.Write([]byte(state))
+	return h.Sum(nil)
 }
 
 type agentEnrollApproval struct {
@@ -84,11 +130,22 @@ type agentEnrollApproval struct {
 
 // agentEnrollApprovalDevice is exactly what the platform admits: no
 // thumbprint (it computes its own) and no attested flag (nothing the client
-// says can make custody attested).
+// says can make custody attested; only Apple's evidence, which the platform
+// verifies, can).
 type agentEnrollApprovalDevice struct {
 	JWK     json.RawMessage `json:"jwk"`
 	Custody string          `json:"custody"`
 	Proof   string          `json:"proof,omitempty"`
+	// AppAttest is outside the proof's payload, as Proof is: the platform
+	// compares the request with both removed.
+	AppAttest *agentEnrollApprovalAppAttest `json:"app_attest,omitempty"`
+}
+
+// agentEnrollApprovalAppAttest is the App Attest key's id and its CBOR
+// attestation object, each standard base64 on the wire.
+type agentEnrollApprovalAppAttest struct {
+	KeyID       []byte `json:"key_id"`
+	Attestation []byte `json:"attestation"`
 }
 
 type agentEnrollDelivery struct {
@@ -220,8 +277,41 @@ func signedDeviceEnrollApproval(a agentEnrollApproval, dk *DeviceKey) ([]byte, s
 	if a.DeviceKey.Proof, err = agentdevicekey.SignCompactES256(dk.Signer, agentEnrollProofTyp, payload); err != nil {
 		return nil, "", err
 	}
+	if a.DeviceKey.AppAttest, err = deviceAppAttest(dk, a.SealPub, a.State); err != nil {
+		return nil, "", err
+	}
 	b, err := json.Marshal(a)
 	return b, thumbprint, err
+}
+
+// deviceAppAttest returns the request's App Attest evidence, or nil for a key
+// that enrolls claimed. A Secure Enclave key on a Mac that cannot use App
+// Attest still enrolls, with a warning; any other attester failure refuses.
+func deviceAppAttest(dk *DeviceKey, sealPub, state string) (*agentEnrollApprovalAppAttest, error) {
+	if dk.Custody != "secure_enclave" {
+		if dk.AppAttest != nil {
+			return nil, errors.New("app attest evidence is for a secure_enclave key only")
+		}
+		return nil, nil
+	}
+	warn := func() {
+		if dk.Warn != nil {
+			dk.Warn(AppAttestUnsupportedWarning)
+		}
+	}
+	if dk.AppAttest == nil {
+		warn()
+		return nil, nil
+	}
+	keyID, attestation, err := dk.AppAttest.AppAttest(appAttestChallenge(sealPub, state))
+	if errors.Is(err, ErrAppAttestUnsupported) {
+		warn()
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("app attest: %w", err)
+	}
+	return &agentEnrollApprovalAppAttest{KeyID: keyID, Attestation: attestation}, nil
 }
 
 // openDeviceDelivery checks and opens a successful poll's body, then stores
