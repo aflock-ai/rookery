@@ -42,6 +42,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -143,12 +144,27 @@ func agentCilock() string {
 	return "/usr/libexec/cilock-node/cilock"
 }
 
-// agentRun is the agent's command: cilock run, signing through the node,
-// writing one product whose bytes phase 2 can recompute.
+// runAttestors is the agent run's explicit attestor list. The workspace is
+// not a git checkout, and the default list includes git, which fails there
+// and fails the run. productType is the one the policy step requires; the
+// product attestor records it (command-run is always present too).
+var runAttestors = []string{"-a", "product", "-a", "material"}
+
+const productType = "https://aflock.ai/attestations/product/v0.3"
+
+// runArgs is `run` with everything but where it signs: the smoke step, the
+// attestors, the working directory and a command writing one product whose
+// bytes phase 2 can recompute.
+func runArgs(workdir, product, content string) []string {
+	args := append([]string{"run", "--step", "smoke"}, runAttestors...)
+	return append(args, "--workingdir", workdir, "--",
+		"/bin/sh", "-c", fmt.Sprintf("printf '%%s' '%s' > '%s'", content, product))
+}
+
+// agentRun is the agent's command: cilock run, signing through the node.
 func agentRun(t *testing.T, product, content string, extraEnv ...string) []string {
 	argv := append([]string{"/usr/bin/env", "CILOCK_EXPERIMENTAL_NODE=1"}, extraEnv...)
-	return append(argv, agentCilock(), "run", "--step", "smoke", "--workingdir", env(t, "SMOKE_WORKSPACE"), "--",
-		"/bin/sh", "-c", fmt.Sprintf("printf '%%s' '%s' > '%s'", content, product))
+	return append(append(argv, agentCilock()), runArgs(env(t, "SMOKE_WORKSPACE"), product, content)...)
 }
 
 // A launch whose agent runs `cilock run` ends with status 0: the node signed,
@@ -240,22 +256,64 @@ func TestVerifyCreditsTheBoundary(t *testing.T) {
 // Fulcio root; draft --hydrate-local fills the two sentinels.
 func policySource(t *testing.T, principal string) []byte {
 	t.Helper()
-	p := map[string]any{
-		"expires": time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339),
-		"steps": map[string]any{"smoke": map[string]any{
-			"name": "smoke",
-			"functionaries": []any{map[string]any{"type": "root", "certConstraint": map[string]any{
-				"commonname": "*", "dnsnames": []string{"*"}, "emails": []string{"*"}, "organizations": []string{"*"},
-				"uris": []string{principal}, "roots": []string{"fulcio-root"},
-			}}},
-			"attestations": []any{},
-		}},
-		"roots":                map[string]any{"fulcio-root": map[string]any{}},
-		"timestampauthorities": map[string]any{"platform-tsa": map[string]any{}},
-	}
+	p := smokePolicy(map[string]any{"type": "root", "certConstraint": map[string]any{
+		"commonname": "*", "dnsnames": []string{"*"}, "emails": []string{"*"}, "organizations": []string{"*"},
+		"uris": []string{principal}, "roots": []string{"fulcio-root"},
+	}})
+	p["roots"] = map[string]any{"fulcio-root": map[string]any{}}
+	p["timestampauthorities"] = map[string]any{"platform-tsa": map[string]any{}}
 	b, err := json.Marshal(p)
 	require.NoError(t, err)
 	return b
+}
+
+// smokePolicy is the smoke step under one functionary. A step must require
+// at least one attestation: verify rejects every collection for a step that
+// requires none (attestation/policy/step.go, "declares no required
+// attestations").
+func smokePolicy(functionary map[string]any) map[string]any {
+	return map[string]any{
+		"expires": time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339),
+		"steps": map[string]any{"smoke": map[string]any{
+			"name":          "smoke",
+			"functionaries": []any{functionary},
+			"attestations":  []any{map[string]any{"type": productType}},
+		}},
+	}
+}
+
+// The smoke's own run arguments and policy step, checked offline with only
+// the binary: a local key signs the run instead of the node, and verify must
+// pass the collection by the product file. This is what a bad attestor list
+// or an empty step would fail, before anyone enrols a TPM.
+func TestOfflineRunAndPolicyShapeVerify(t *testing.T) {
+	env(t, "SMOKE_CILOCK")
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "ws")
+	require.NoError(t, os.Mkdir(ws, 0o700))
+	key, pub := writeKey(t, dir)
+	n := nonce(t)
+	product, content := "alps2-smoke-"+n+".txt", "alps2 smoke "+n
+	coll := filepath.Join(dir, "collection.json")
+	run := runArgs(ws, product, content) // run's own flags go after the subcommand
+	args := append([]string{run[0], "--offline", "--signer-file-key-path", key, "-o", coll}, run[1:]...)
+	_, _, err := cilock(t, []string{"HOME=" + dir}, args...)
+	require.NoError(t, err)
+
+	pemBytes, err := os.ReadFile(pub) // #nosec G304 -- written above
+	require.NoError(t, err)
+	sum := sha256.Sum256(pemBytes)
+	kid := hex.EncodeToString(sum[:])
+	p := smokePolicy(map[string]any{"type": "publickey", "publickeyid": kid})
+	p["publickeys"] = map[string]any{kid: map[string]any{"keyid": kid, "key": base64.StdEncoding.EncodeToString(pemBytes)}}
+	b, err := json.Marshal(p)
+	require.NoError(t, err)
+	policy, signed := filepath.Join(dir, "policy.json"), filepath.Join(dir, "policy.signed.json")
+	require.NoError(t, os.WriteFile(policy, b, 0o600))
+	_, _, err = cilock(t, []string{"HOME=" + dir}, "sign", "--signer-file-key-path", key, "-f", policy, "-o", signed)
+	require.NoError(t, err)
+	_, _, err = cilock(t, []string{"HOME=" + dir}, "verify", "--offline", "-p", signed, "-k", pub, "-a", coll, "-f", filepath.Join(ws, product))
+	require.NoError(t, err, "verify passes the smoke step for the run's own product")
 }
 
 // writeKey writes a throwaway policy-signing key and its public half.
