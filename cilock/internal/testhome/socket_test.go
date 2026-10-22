@@ -20,6 +20,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -42,6 +43,41 @@ func TestSocketPathBindsWhateverTheTestIsCalled(t *testing.T) {
 		}
 		_ = ln.Close()
 	})
+}
+
+// tempDirSocket is a socket path built under t.TempDir(), which embeds the
+// test's name and overran sun_path on a worker's RAM TMPDIR (#14214, again
+// in nodelaunch/signer_test.go after #14681).
+var tempDirSocket = regexp.MustCompile(`TempDir\(\)[^\n]*\.sock"`)
+
+// No cilock test binds a socket under t.TempDir(); SocketPath is the way.
+func TestNoTestBindsASocketUnderTempDir(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	err = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, "_test.go") {
+			return err
+		}
+		b, err := os.ReadFile(p) // #nosec G304 -- this module's own test sources
+		if err != nil {
+			return err
+		}
+		checked++
+		if loc := tempDirSocket.FindIndex(b); loc != nil {
+			rel, _ := filepath.Rel(root, p)
+			t.Errorf("%s: a socket path under t.TempDir() can overrun sun_path; use testhome.SocketPath", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked < 100 {
+		t.Fatalf("checked %d test files; the walk is broken, not the tree", checked)
+	}
 }
 
 // The directory goes with the test.

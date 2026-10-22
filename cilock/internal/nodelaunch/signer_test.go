@@ -25,7 +25,6 @@ import (
 	"errors"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -34,6 +33,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodesigner"
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,7 +68,7 @@ func fixedProc(cg string) Proc {
 // openDoor opens a door for l in a temp dir and returns its socket path.
 func openDoor(t *testing.T, sd *SignerDoor, units unitManager, l Launch) (*door, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "sign.sock")
+	path := testhome.SocketPath(t, "sign.sock")
 	sd.SocketPath = func(string) string { return path }
 	ctx, cancel := context.WithCancel(context.Background())
 	dr, err := sd.open(ctx, units, l)
@@ -179,7 +179,7 @@ func TestSignDoorWaitsForTheReceiptAndRefusesWithoutOne(t *testing.T) {
 // launch's invocation ends.
 func TestSignDoorLivesFromBeforeGoUntilTheInvocationEnds(t *testing.T) {
 	s, units, _, _ := newServer(t)
-	path := filepath.Join(t.TempDir(), "sign.sock")
+	path := testhome.SocketPath(t, "sign.sock")
 	s.Signer = &SignerDoor{SocketPath: func(string) string { return path }, Backend: &countingBackend{}, MaxStatementBytes: 1 << 16}
 	seen := false
 	s.Handshake = handshakeFunc(func(l Launch) error {
