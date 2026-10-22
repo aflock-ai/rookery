@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,16 @@ func init() { fakeObserver = runFakeObserver }
 // named by its first argument, so a test can tell whether anything ran.
 func runFakeObserver(mode string, args []string) int {
 	report := os.NewFile(3, "report")
+	if len(args) > 1 && args[0] == "--report-socket" { // the box form (serve_test.go)
+		c, err := net.Dial("unix", args[1])
+		if err != nil {
+			return 125
+		}
+		if report, err = c.(*net.UnixConn).File(); err != nil {
+			return 125
+		}
+		_ = c.Close()
+	}
 	cmd := args[len(args)-1]
 	plain, _ := os.ReadFile(filepath.Join("testdata", "plain.json"))
 	switch mode {
@@ -43,6 +54,12 @@ func runFakeObserver(mode string, args []string) int {
 		return 0
 	}
 	fmt.Fprintln(report, `{"v":1,"ready":true}`)
+	switch mode {
+	case "gone": // ready, then away before any go byte
+		return 1
+	case "chatty": // ready, then more bytes before the go byte
+		fmt.Fprintln(report, `{"v":1,"ready":true}`)
+	}
 	if _, err := io.ReadFull(report, make([]byte, 1)); err != nil {
 		return 125 // refused: run nothing
 	}

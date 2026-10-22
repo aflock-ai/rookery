@@ -84,7 +84,7 @@ func observe(path string, argv []string, stdin io.Reader, stdout, stderr io.Writ
 	_ = theirs.Close()
 	feed.started()
 	in := bufio.NewReaderSize(ours, maxReport+1)
-	cdhash, why := handshake(cmd, ours, in)
+	cdhash, why := handshake(cmd.Process.Pid, ours, in, nil)
 	if why != "" {
 		_ = cmd.Process.Kill() // it has run nothing without the go byte
 		_ = cmd.Wait()
@@ -131,13 +131,27 @@ func reportSocket() (ours, theirs *os.File, err error) {
 // The first line comes from a process nobody has verified yet, so it is
 // bounded in time and in size (ReadSlice stops at the buffer), and it can
 // only ever be the ready line or an explanation of why there is none.
-func handshake(cmd *exec.Cmd, ours *os.File, in *bufio.Reader) (cdhash, why string) {
+// channel is the report connection: the socketpair end Run holds, or the
+// connection Serve accepted.
+type channel interface {
+	io.Writer
+	SetReadDeadline(time.Time) error
+}
+
+// beforeGo, when set, is a last refusal between the signature check and the
+// go byte; it returns why not, or "".
+func handshake(pid int, ours channel, in *bufio.Reader, beforeGo func() string) (cdhash, why string) {
 	if why := awaitReady(ours, in); why != "" {
 		return "", why
 	}
-	cdhash, err := verifyObserver(cmd.Process.Pid)
+	cdhash, err := verifyObserver(pid)
 	if err != nil {
 		return "", fmt.Sprintf("the observer failed its code-signature check: %v", err)
+	}
+	if beforeGo != nil {
+		if why := beforeGo(); why != "" {
+			return "", why
+		}
 	}
 	if err := ours.SetReadDeadline(time.Time{}); err != nil {
 		return "", fmt.Sprintf("clear the ready-line deadline: %v", err)
@@ -149,7 +163,7 @@ func handshake(cmd *exec.Cmd, ours *os.File, in *bufio.Reader) (cdhash, why stri
 }
 
 // awaitReady reads the ready line, or says why there is none.
-func awaitReady(ours *os.File, in *bufio.Reader) string {
+func awaitReady(ours channel, in *bufio.Reader) string {
 	if err := ours.SetReadDeadline(time.Now().Add(readyTimeout)); err != nil {
 		return fmt.Sprintf("bound the wait for the ready line: %v", err)
 	}
