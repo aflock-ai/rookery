@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // resolveBindingPath is the platform endpoint that resolves the authenticated
@@ -191,9 +192,10 @@ type bindingOKBody struct {
 // a platform session bearer. It is NEVER logged or persisted, and only ever
 // sent to the platform's own origin.
 //
-// selectorProductID, when non-empty, disambiguates a repository that maps to
-// multiple products; it must be a valid UUID and the server accepts it only if
-// it is one of that repository's candidates.
+// selectorProductID, when non-empty, names the product: a UUID, sent as
+// product_id, or an exact product name, sent as product_name, which the server
+// looks up only inside the tenant the credential resolves to. A repository
+// mapped to several products accepts only one of its candidates either way.
 //
 // Errors are typed: *RepositoryNotMappedError (repo connected to no product)
 // and *AmbiguousProductError (repo maps to several, no valid selector) match
@@ -215,8 +217,18 @@ func resolveBindingWithClient(client *http.Client, platformURL, bearerToken, sel
 	if strings.TrimSpace(bearerToken) == "" {
 		return Binding{}, fmt.Errorf("resolve-binding: no bearer token")
 	}
-	if selectorProductID != "" && !isValidUUID(selectorProductID) {
-		return Binding{}, fmt.Errorf("resolve-binding: product selector %q is not a valid UUID", selectorProductID)
+	var sel struct {
+		ProductID   string `json:"product_id,omitempty"`
+		ProductName string `json:"product_name,omitempty"`
+	}
+	switch {
+	case selectorProductID == "":
+	case isValidUUID(selectorProductID):
+		sel.ProductID = selectorProductID
+	case validProductName(selectorProductID):
+		sel.ProductName = selectorProductID
+	default:
+		return Binding{}, fmt.Errorf("resolve-binding: product selector %q is neither a product UUID nor a product name (at most %d bytes, no control characters)", selectorProductID, maxProductNameBytes)
 	}
 	if err := requireSecurePlatformURL(platformURL); err != nil {
 		return Binding{}, err
@@ -224,9 +236,7 @@ func resolveBindingWithClient(client *http.Client, platformURL, bearerToken, sel
 
 	endpoint := strings.TrimRight(NormalizeURL(platformURL), "/") + resolveBindingPath
 
-	reqBody, err := json.Marshal(struct {
-		ProductID string `json:"product_id,omitempty"`
-	}{ProductID: selectorProductID})
+	reqBody, err := json.Marshal(sel)
 	if err != nil {
 		return Binding{}, fmt.Errorf("resolve-binding: encode request: %w", err)
 	}
@@ -397,6 +407,24 @@ func isLoopbackHost(host string) bool {
 	return false
 }
 
+// maxProductNameBytes bounds a product-name selector; resolve-binding refuses
+// a longer one.
+const maxProductNameBytes = 256
+
+// validProductName admits a product-name selector: non-blank, bounded, and
+// free of control characters (it is echoed into errors and logs).
+func validProductName(s string) bool {
+	if strings.TrimSpace(s) == "" || len(s) > maxProductNameBytes {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
 // isValidUUID reports whether s is a canonical 8-4-4-4-12 hex UUID. A local
 // check keeps platformauth dependency-free while still refusing a malformed ID
 // before it reaches a signed subject.
@@ -430,7 +458,7 @@ type NoProductBoundError struct {
 }
 
 func (e *NoProductBoundError) Error() string {
-	return fmt.Sprintf("resolve-binding: no product is bound to this identity (product_id %q); pass an explicit product (`cilock login --product <uuid>` / action input `product:`), or --no-product-binding to attest without one", e.ProductID)
+	return fmt.Sprintf("resolve-binding: no product is bound to this identity (product_id %q); name the product by running `cilock login --product <id or name>` before cilock run (in any CI, GitLab included; in GitHub Actions the action input `product:` does this), or pass --no-product-binding to attest without one", e.ProductID)
 }
 
 // Is reports ErrNoProductBound.

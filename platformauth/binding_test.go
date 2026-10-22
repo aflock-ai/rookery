@@ -73,7 +73,7 @@ func TestResolveBinding_SelectorForwardedAndValidated(t *testing.T) {
 	}
 
 	// A malformed selector is rejected before any request is sent.
-	if _, err := ResolveBinding("https://platform.example", "tok", "not-a-uuid"); err == nil {
+	if _, err := ResolveBinding("https://platform.example", "tok", "not\x00a-name"); err == nil {
 		t.Fatal("expected error for malformed selector")
 	}
 }
