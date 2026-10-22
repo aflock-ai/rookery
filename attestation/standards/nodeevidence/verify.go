@@ -115,7 +115,9 @@ type RegistrationFacts struct {
 // Policy is the verifier's configuration. PublishedTemplates is the compiled
 // set (D7) plus any --boundary-digest values; AcceptedEKTrust defaults to both
 // trust values (D13). AllowedDropinKeys are the "Section.Key" directives a
-// per-instance drop-in may carry.
+// per-instance drop-in may carry. It can only narrow: a key B4 has no value
+// rule for (dropinRules) is refused even when listed, because an admitted key
+// whose value nobody checks admits any value.
 type Policy struct {
 	PublishedTemplates []string  `json:"published_templates"`
 	AcceptedEKTrust    []string  `json:"accepted_ek_trust"`
@@ -142,8 +144,10 @@ type ApprovalRef struct {
 	TenantID   string
 }
 
-// DefaultAllowedDropinKeys: the drop-in `cilock node enable-agent` writes.
-var DefaultAllowedDropinKeys = []string{"Service.User", "Service.BindPaths"}
+// DefaultAllowedDropinKeys: the drop-in `cilock node enable-agent` writes
+// (nodeunit.RenderDropIn): the agent's user and its workspace, as the working
+// directory and the one writable path under ProtectSystem=strict.
+var DefaultAllowedDropinKeys = []string{"Service.User", "Service.WorkingDirectory", "Service.ReadWritePaths"}
 
 // Failure is one failed check and why, in words a person can act on.
 type Failure struct {

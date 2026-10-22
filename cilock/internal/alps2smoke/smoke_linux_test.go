@@ -55,6 +55,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 	"github.com/stretchr/testify/require"
 )
@@ -246,6 +247,18 @@ func TestVerifyCreditsTheBoundary(t *testing.T) {
 	if os.Getenv("SMOKE_EXPECT_UNCREDITED") == "1" {
 		require.False(t, bd.Credited, "a revoked node's boundary is never credited")
 		require.NotEmpty(t, bd.Failed)
+		return
+	}
+	// Until B4m and F1d land, a real launch is refused for exactly the
+	// reasons nodeevidence.Pending names for the valid vector, every one of
+	// them and nothing else; once both land Pending is empty and this
+	// requires credited with no failures.
+	r := nodeevidence.Result{Credited: bd.Credited}
+	for _, f := range bd.Failed {
+		r.Failed = append(r.Failed, nodeevidence.Failure{Check: nodeevidence.Check(f.Check), Reason: f.Reason})
+	}
+	if _, pending := nodeevidence.Pending()["valid"]; pending {
+		require.NoError(t, nodeevidence.PendingRefusal("valid", r))
 		return
 	}
 	require.True(t, bd.Credited, "failed checks: %+v", bd.Failed)

@@ -40,6 +40,11 @@ func addDirective(t *testing.T, lb *LaunchBoundary, key, value string) {
 	redigest(t, lb)
 }
 
+func addWorkspace(t *testing.T, lb *LaunchBoundary, wd, rw string) {
+	addDirective(t, lb, "WorkingDirectory", wd)
+	addDirective(t, lb, "ReadWritePaths", rw)
+}
+
 func TestVerifyRefuses(t *testing.T) {
 	cases := []struct {
 		name string
@@ -89,17 +94,94 @@ func TestVerifyRefuses(t *testing.T) {
 		{"drop-in sets PrivateNetwork=no", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
 			addDirective(t, lb, "PrivateNetwork", "no")
 		}},
-		{"BindPaths over a denied path", CheckMounts, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+		// enable-agent never writes BindPaths, so none is admitted at all.
+		{"BindPaths over a denied path", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
 			addDirective(t, lb, "BindPaths", "/run/user/1500:/workspace/x")
 		}},
-		{"BindPaths onto a denied path", CheckMounts, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+		{"BindPaths onto a denied path", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
 			addDirective(t, lb, "BindPaths", "-/tmp/x:/run/dbus/sock:rbind")
 		}},
-		{"BindPaths of the root", CheckMounts, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+		{"BindPaths of the root", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
 			addDirective(t, lb, "BindPaths", "/:/host")
 		}},
-		{"BindPaths above a denied path", CheckMounts, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+		{"BindPaths above a denied path", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
 			addDirective(t, lb, "BindPaths", "/run:/workspace/run")
+		}},
+		{"BindPaths admitted by a policy, which has no value rule for it", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, p *Policy) {
+			p.AllowedDropinKeys = append(p.AllowedDropinKeys, "Service.BindPaths")
+			addDirective(t, lb, "BindPaths", "/srv/a2cprobe/ws")
+		}},
+		// The workspace: WorkingDirectory and ReadWritePaths, once each, equal,
+		// and one clean path under a workspace root.
+		{"ReadWritePaths of a second path", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addWorkspace(t, lb, "/srv/a2cprobe/ws", "/srv/other")
+		}},
+		{"ReadWritePaths twice", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addWorkspace(t, lb, "/srv/a2cprobe/ws", "/srv/a2cprobe/ws")
+			addDirective(t, lb, "ReadWritePaths", "/srv/other")
+		}},
+		{"ReadWritePaths without WorkingDirectory", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addDirective(t, lb, "ReadWritePaths", "/srv/a2cprobe/ws")
+		}},
+		{"WorkingDirectory without ReadWritePaths", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addDirective(t, lb, "WorkingDirectory", "/srv/a2cprobe/ws")
+		}},
+		{"ReadWritePaths lists two paths", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addWorkspace(t, lb, "/srv/a /srv/b", "/srv/a /srv/b")
+		}},
+		{"ReadWritePaths with an ignore-missing prefix", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addWorkspace(t, lb, "-/srv/a2cprobe/ws", "-/srv/a2cprobe/ws")
+		}},
+		{"ReadWritePaths with a no-chase prefix", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addWorkspace(t, lb, "/srv/a2cprobe/ws", "+/srv/a2cprobe/ws")
+		}},
+		{"WorkingDirectory in the home of the unit's user", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addWorkspace(t, lb, "~", "/srv/a2cprobe/ws")
+		}},
+		{"the workspace is a denied path", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addWorkspace(t, lb, "/run/dbus", "/run/dbus")
+		}},
+		{"the workspace is a workspace root", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addWorkspace(t, lb, "/srv", "/srv")
+		}},
+		{"the workspace climbs out of its root", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addWorkspace(t, lb, "/srv/../run", "/srv/../run")
+		}},
+		{"the workspace names a unit specifier", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addWorkspace(t, lb, "/srv/%h", "/srv/%h")
+		}},
+		{"a valid workspace bind is not credited before B4m", CheckMounts, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addWorkspace(t, lb, "/srv/a2cprobe/ws", "/srv/a2cprobe/ws")
+		}},
+		// The drop-in itself: one file, at the path enable-agent writes, naming
+		// the unit's own instance as its user, once.
+		{"User is not the unit's instance", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			lb.Profile.Dropins[0].Directives[0].Value = "agent2"
+			redigest(t, lb)
+		}},
+		{"User twice", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			addDirective(t, lb, "User", "agent1")
+		}},
+		{"no User", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			lb.Profile.Dropins[0].Directives = lb.Profile.Dropins[0].Directives[1:]
+			redigest(t, lb)
+		}},
+		{"a User= in another section", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			lb.Profile.Dropins[0].Directives[0].Section = "Unit"
+			redigest(t, lb)
+		}},
+		{"no drop-in", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			lb.Profile.Dropins = nil
+			redigest(t, lb)
+		}},
+		{"the drop-in at another path", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			lb.Profile.Dropins[0].Path = "/run/systemd/system/cilock-agent@agent1.service.d/10-agent.conf"
+			redigest(t, lb)
+		}},
+		{"a second drop-in naming only the user", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			lb.Profile.Dropins = append(lb.Profile.Dropins, Dropin{Path: "/etc/systemd/system/cilock-agent@agent1.service.d/20-more.conf",
+				SHA256: hex64("6"), Directives: []Directive{{"Service", "User", "agent1"}}})
+			redigest(t, lb)
 		}},
 		{"a unit outside the launcher", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
 			lb.Profile.Unit = "sshd.service"

@@ -195,23 +195,124 @@ func checkProfile(f *failures, pr Profile, p Policy) {
 	if d, err := BoundaryDigest(pr); err != nil || d != pr.BoundarySHA256 {
 		f.add(CheckProfile, "boundary_sha256 %s does not recompute from the profile's template and drop-ins", pr.BoundarySHA256)
 	}
+	checkDropin(f, pr, p)
+}
+
+// ProfileFailures is B4 alone: a producer (nodeunit) tests the profile it
+// builds from a rendered drop-in against the verifier, not its own idea of it.
+func ProfileFailures(pr Profile, p Policy) []Failure {
+	var f failures
+	checkProfile(&f, pr, p)
+	return f
+}
+
+const (
+	keyUser    = "Service.User"
+	keyWorkDir = "Service.WorkingDirectory"
+	keyRWPaths = "Service.ReadWritePaths"
+)
+
+// dropinRules is the value rule of every key a per-instance drop-in may set.
+// Policy.AllowedDropinKeys can narrow this set and never widen it.
+var dropinRules = map[string]func(pr Profile, v string) error{
+	keyUser: func(pr Profile, v string) error {
+		if inst := strings.TrimSuffix(strings.TrimPrefix(pr.Unit, "cilock-agent@"), ".service"); v != inst {
+			return fmt.Errorf("user %q is not the unit's instance %q", v, inst)
+		}
+		return nil
+	},
+	keyWorkDir: func(_ Profile, v string) error { return ValidWorkspace(v) },
+	keyRWPaths: func(_ Profile, v string) error { return ValidWorkspace(v) },
+}
+
+// checkDropin (B4) admits exactly the drop-in `cilock node enable-agent`
+// writes: one file at AgentDropinPath, User= the unit's own instance once,
+// and the workspace as WorkingDirectory= and ReadWritePaths=, each at most
+// once, both or neither, equal. A second file, a second User= or a second
+// ReadWritePaths= would each widen what systemd applies past what one
+// directive's value says.
+func checkDropin(f *failures, pr Profile, p Policy) {
+	if want := AgentDropinPath(pr.Unit); len(pr.Dropins) != 1 || pr.Dropins[0].Path != want {
+		paths := make([]string, 0, len(pr.Dropins))
+		for _, d := range pr.Dropins {
+			paths = append(paths, d.Path)
+		}
+		f.add(CheckProfile, "the unit loads drop-ins %q, want exactly %s", paths, want)
+	}
+	seen := dropinValues(f, pr, p)
+	if n := len(seen[keyUser]); n != 1 {
+		f.add(CheckProfile, "the drop-ins set User= %d times, want exactly once", n)
+	}
+	wd, rw := seen[keyWorkDir], seen[keyRWPaths]
+	if len(wd) > 1 || len(rw) > 1 || len(wd) != len(rw) || (len(wd) == 1 && wd[0] != rw[0]) {
+		f.add(CheckProfile, "the workspace is WorkingDirectory=%q and ReadWritePaths=%q, want one path, both or neither", wd, rw)
+	}
+	if len(rw) > 0 {
+		// systemd chases a ReadWritePaths path's symlinks and binds what it
+		// finds, so a string check on it is not a control: no bind is credited
+		// until B4m reads the mounts back.
+		f.add(CheckMounts, "%s, so the workspace bind %q is not credited", reasonB4mPending, rw)
+	}
+}
+
+// dropinValues refuses every directive with no value rule, or one the
+// policy does not admit, or whose value its rule refuses, and returns the
+// admitted values by key, in file order.
+func dropinValues(f *failures, pr Profile, p Policy) map[string][]string {
+	seen := map[string][]string{}
 	for _, d := range pr.Dropins {
 		if !isHex64(d.SHA256) {
 			f.add(CheckProfile, "drop-in %s has no digest", d.Path)
 		}
 		for _, x := range d.Directives {
 			key := x.Section + "." + x.Key
-			if !slices.Contains(p.AllowedDropinKeys, key) {
-				f.add(CheckProfile, "drop-in %s sets %s=%s; a per-instance drop-in may set only %v", d.Path, key, x.Value, p.AllowedDropinKeys)
+			rule, ok := dropinRules[key]
+			if !ok || !slices.Contains(p.AllowedDropinKeys, key) {
+				f.add(CheckProfile, "drop-in %s sets %s=%s; a per-instance drop-in may set only %v, each with its value rule", d.Path, key, x.Value, p.AllowedDropinKeys)
 				continue
 			}
-			if key == "Service.BindPaths" {
-				// systemd chases a bind source's symlinks, so a string check on it is
-				// not a control: no bind is credited until B4m reads the mounts back.
-				f.add(CheckMounts, "%s, so the bind in %s is not credited", reasonB4mPending, d.Path)
+			if err := rule(pr, x.Value); err != nil {
+				f.add(CheckProfile, "drop-in %s sets %s=%s: %v", d.Path, key, x.Value, err)
 			}
+			seen[key] = append(seen[key], x.Value)
 		}
 	}
+	return seen
+}
+
+// AgentDropinPath is the one drop-in path the node accepts for unit (the
+// node's gate, nodeunit.DropInPath, is built on it).
+func AgentDropinPath(unit string) string {
+	return "/etc/systemd/system/" + unit + ".d/10-agent.conf"
+}
+
+// workspaceRoots are where a workspace may sit; the charset excludes
+// everything a unit file interprets (whitespace, quotes, \, %, ;, and the -,
+// + and ~ path prefixes).
+var (
+	workspaceRoots   = []string{"/srv/", "/var/lib/cilock-agent/"}
+	workspacePattern = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
+)
+
+// ValidWorkspace is the one rule for an agent workspace, shared by the node
+// (enable-agent and its gate) and the verifier (B4): a clean absolute path of
+// [A-Za-z0-9._/-], at most 200 bytes, strictly below one of workspaceRoots,
+// with no element starting with a dash or a dot.
+func ValidWorkspace(ws string) error {
+	if len(ws) > 200 || !workspacePattern.MatchString(ws) || path.Clean(ws) != ws {
+		return fmt.Errorf("workspace %q: want a clean absolute path of [A-Za-z0-9._/-]", ws)
+	}
+	for _, elem := range strings.Split(ws[1:], "/") {
+		if strings.HasPrefix(elem, "-") || strings.HasPrefix(elem, ".") {
+			return fmt.Errorf("workspace %q: no element may start with a dash or a dot", ws)
+		}
+	}
+	for _, root := range workspaceRoots {
+		if strings.HasPrefix(ws, root) && len(ws) > len(root) {
+			return nil
+		}
+	}
+	return fmt.Errorf("workspace %q: must sit below one of %v", ws, workspaceRoots)
 }
 
 func checkReadbackFacts(f *failures, lb LaunchBoundary) {

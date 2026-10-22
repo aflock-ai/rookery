@@ -42,13 +42,13 @@ func ts(s string) time.Time {
 func exampleProfile() Profile {
 	return Profile{Kind: "systemd-unit", Unit: "cilock-agent@agent1.service", TemplateSHA256: hex64("3"),
 		Dropins: []Dropin{{Path: "/etc/systemd/system/cilock-agent@agent1.service.d/10-agent.conf", SHA256: hex64("4"),
-			Directives: []Directive{{"Service", "User", "agent1"}, {"Service", "BindPaths", "/srv/agent1/ws:/workspace"}}}}}
+			Directives: []Directive{{"Service", "User", "agent1"}, {"Service", "WorkingDirectory", "/srv/a2cprobe/ws"}, {"Service", "ReadWritePaths", "/srv/a2cprobe/ws"}}}}}
 }
 
 // goldenBoundary is exampleProfile's boundary_sha256 as an independent RFC
 // 8785 implementation (Python's sorted, compact json.dumps, which is
 // byte-identical for ASCII keys) computed it.
-const goldenBoundary = "35050a5be3be49c9ee588a3b91251d028a4e0cba856f541862d0b5b048381169"
+const goldenBoundary = "54f778fbab80b8b1adf881cc0c1eef01020fa78ef57e74c89951d4583962c05b"
 
 func exampleBoundary() LaunchBoundary {
 	p := exampleProfile()

@@ -48,7 +48,6 @@ const (
 	NodeUser    = "cilock-node"
 	LaunchDir   = "/run/cilock-launch"
 	ProfileKind = "systemd-unit"
-	dropInName  = "10-agent.conf"
 	dropInHead  = "# Written by \"cilock node enable-agent\". The launch receipt hashes this file.\n[Service]\n"
 )
 
@@ -137,13 +136,11 @@ func IsPublishedTemplate(digest string) bool {
 }
 
 // The agent name is the instance name: it matches the polkit rule's instance
-// pattern (plan §5.2). A workspace sits under workspaceRoots, and its charset
-// excludes all a unit file interprets (whitespace, quotes, \, %, ;).
+// pattern (plan §5.2). The workspace rule is the verifier's own
+// (nodeevidence.ValidWorkspace), so the node and B4 cannot disagree.
 var (
 	userPattern       = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 	reservedUsers     = map[string]bool{"root": true, "nobody": true, NodeUser: true, NoAgentUser: true}
-	workspaceRoots    = []string{"/srv/", "/var/lib/cilock-agent/"}
-	workspacePattern  = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
 	dropInPathPattern = regexp.MustCompile(`^/[A-Za-z0-9@._/-]+$`)
 )
 
@@ -162,21 +159,7 @@ func (s AgentSpec) validate() error {
 	if err := validUser(s.User); err != nil {
 		return err
 	}
-	ws := s.Workspace
-	if len(ws) > 200 || !workspacePattern.MatchString(ws) || path.Clean(ws) != ws {
-		return fmt.Errorf("workspace %q: want a clean absolute path of [A-Za-z0-9._/-]", ws)
-	}
-	for _, elem := range strings.Split(ws[1:], "/") {
-		if strings.HasPrefix(elem, "-") || strings.HasPrefix(elem, ".") {
-			return fmt.Errorf("workspace %q: no element may start with a dash or a dot", ws)
-		}
-	}
-	for _, root := range workspaceRoots {
-		if strings.HasPrefix(ws, root) && len(ws) > len(root) {
-			return nil
-		}
-	}
-	return fmt.Errorf("workspace %q: must sit below one of %v", ws, workspaceRoots)
+	return nodeevidence.ValidWorkspace(s.Workspace)
 }
 
 // UnitName returns cilock-agent@<user>.service.
@@ -193,7 +176,7 @@ func DropInPath(user string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "/etc/systemd/system/" + unit + ".d/" + dropInName, nil
+	return nodeevidence.AgentDropinPath(unit), nil
 }
 
 // RenderDropIn returns the drop-in bytes for spec. ReadWritePaths= is the

@@ -156,6 +156,22 @@ func TestNewProfileGolden(t *testing.T) {
 	require.Equal(t, "c88a1994fd59b8eb98195973a3f2cbe9d1b2b2eae30424355e6fee9869254142", p.BoundarySHA256)
 }
 
+// The profile a node builds from the drop-in enable-agent renders passes the
+// verifier's B4 under its default policy, refused only because the workspace
+// bind waits for B4m (#14088: the two lists were different and nothing held
+// them equal). Every workspace the node accepts passes B4's own rule.
+func TestRenderedDropInPassesTheVerifiersB4(t *testing.T) {
+	policy := nodeevidence.Policy{PublishedTemplates: PublishedTemplates(), AllowedDropinKeys: nodeevidence.DefaultAllowedDropinKeys}
+	for _, ws := range []string{"/srv/a", "/srv/agents/agent1/ws", "/var/lib/cilock-agent/a1", "/srv/a.b/c_d-e"} {
+		path, _ := DropInPath("agent1")
+		p, err := NewProfile("agent1", []byte(Template), []DropInFile{{Path: path, Content: renderFixture(t, "agent1", ws)}})
+		require.NoError(t, err)
+		got := nodeevidence.ProfileFailures(p, policy)
+		require.Len(t, got, 1, "workspace %s: %+v", ws, got)
+		require.Equal(t, nodeevidence.CheckMounts, got[0].Check, "workspace %s: %+v", ws, got)
+	}
+}
+
 // The digest moves when the user, any byte of any file, a path, or the order
 // of the drop-ins moves.
 func TestNewProfileDigestCoversEveryInput(t *testing.T) {
