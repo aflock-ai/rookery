@@ -82,14 +82,51 @@ func TestStatusWithoutATPMStillReportsTheHost(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	if err := writeNodeStatus(&out, facts, false); err != nil {
+	if err := writeNodeStatus(&out, facts, false, true); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out.String(), "get-instance-tpm-ek-pub") {
 		t.Error("the AWS comparison was printed without an EK to compare")
 	}
 	out.Reset()
-	if err := writeNodeStatus(&out, []nodestatus.Fact{{ID: "ek", State: nodestatus.StateRead}}, false); err != nil || !strings.Contains(out.String(), "get-instance-tpm-ek-pub") {
-		t.Errorf("a read EK must come with the AWS comparison: %v\n%s", err, out.String())
+	if err := writeNodeStatus(&out, []nodestatus.Fact{{ID: "ek", State: nodestatus.StateRead}}, false, true); err != nil || !strings.Contains(out.String(), "get-instance-tpm-ek-pub") {
+		t.Errorf("a read EK on EC2 must come with the AWS comparison: %v\n%s", err, out.String())
+	}
+}
+
+// The AWS command compares a NitroTPM's EK with what EC2 reports; on any
+// other host it names an instance that does not exist. Off EC2 a read EK is
+// compared with the approval page instead.
+func TestStatusOffersTheAWSComparisonOnlyOnEC2(t *testing.T) {
+	ek := []nodestatus.Fact{{ID: "ek", State: nodestatus.StateRead}}
+	var out bytes.Buffer
+	if err := writeNodeStatus(&out, ek, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "aws ec2") {
+		t.Errorf("the AWS comparison was printed off EC2:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "approval page") {
+		t.Errorf("off EC2 the EK must be compared with the approval page:\n%s", out.String())
+	}
+
+	for vendor, want := range map[string]bool{
+		"Amazon EC2\n": true, "Amazon EC2": true, "Micro-Star International Co., Ltd.\n": false,
+		"QEMU\n": false, "amazon ec2\n": false, "": false, "Amazon EC2 \n": false,
+	} {
+		root := t.TempDir()
+		dmi := filepath.Join(root, "sys/class/dmi/id")
+		if err := os.MkdirAll(dmi, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dmi, "sys_vendor"), []byte(vendor), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := onEC2(root); got != want {
+			t.Errorf("sys_vendor %q: onEC2 %v, want %v", vendor, got, want)
+		}
+	}
+	if onEC2(t.TempDir()) {
+		t.Error("an unreadable sys_vendor reads as EC2")
 	}
 }

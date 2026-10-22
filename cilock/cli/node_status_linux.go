@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
@@ -73,7 +75,22 @@ compare the EK from a machine with IAM access to this instance:
     --query KeyValue --output text | base64 -d | sha256sum
 `
 
-func writeNodeStatus(w io.Writer, facts []nodestatus.Fact, asJSON bool) error {
+// pageCompare is printed after a readable EK off EC2, where no outside
+// source reports the EK: the approver compares it with the approval page.
+const pageCompare = `
+compare this EK with the one the approval page shows before you approve it
+`
+
+// onEC2 reports whether DMI names the host an EC2 instance. Only then does
+// the AWS command name an instance that exists. An unreadable vendor is not
+// EC2: the AWS line is a hint, and a wrong hint sends the approver to a
+// command that cannot answer.
+func onEC2(root string) bool {
+	b, err := os.ReadFile(filepath.Join(root, "sys/class/dmi/id/sys_vendor")) // #nosec G304 -- fixed path under the caller's root
+	return err == nil && strings.TrimSuffix(string(b), "\n") == "Amazon EC2"
+}
+
+func writeNodeStatus(w io.Writer, facts []nodestatus.Fact, asJSON, ec2 bool) error {
 	now, uid := time.Now(), os.Getuid()
 	if asJSON {
 		return nodestatus.WriteJSON(w, facts, now, uid)
@@ -83,7 +100,11 @@ func writeNodeStatus(w io.Writer, facts []nodestatus.Fact, asJSON bool) error {
 	}
 	for _, f := range facts {
 		if f.ID == nodestatus.IDEK && f.State == nodestatus.StateRead {
-			_, err := fmt.Fprint(w, awsCompare)
+			compare := pageCompare
+			if ec2 {
+				compare = awsCompare
+			}
+			_, err := fmt.Fprint(w, compare)
 			return err
 		}
 	}
@@ -91,5 +112,5 @@ func writeNodeStatus(w io.Writer, facts []nodestatus.Fact, asJSON bool) error {
 }
 
 func runNodeStatus(w io.Writer, device, stateDir string, asJSON bool) error {
-	return writeNodeStatus(w, statusFacts(nodestatus.Reader{Root: "/"}, device, stateDir, openDeviceTPM), asJSON)
+	return writeNodeStatus(w, statusFacts(nodestatus.Reader{Root: "/"}, device, stateDir, openDeviceTPM), asJSON, onEC2("/"))
 }

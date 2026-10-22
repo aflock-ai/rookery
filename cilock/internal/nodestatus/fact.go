@@ -124,7 +124,7 @@ var means = map[string]map[string]string{
 		StateAbsent:  "No TPM 2.0 device, so no key here can be TPM-held. A verifier will not accept this host as an observer (B3); its collections are credited ALPS 1 at most.",
 	},
 	IDEK: {
-		StateRead: "This TPM's endorsement key fingerprint, read now. An owner approves it before enrollment; compare it with the AWS command below.",
+		StateRead: "This TPM's endorsement key fingerprint, read now. An owner approves it before enrollment; compare it as the line below says.",
 	},
 	IDNodeKey: {
 		StateLoaded:     "Launch receipts are signed with this key. The TPM loaded it and reported these attributes; a verifier credits it only if it is registered (B2, B3).",
