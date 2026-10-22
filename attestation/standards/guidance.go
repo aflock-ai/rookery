@@ -51,6 +51,11 @@ const (
 	PrincipalHuman    = "human"
 	PrincipalAgent    = "agent"
 	PrincipalWorkflow = "workflow"
+	// PrincipalNode is an ALPS 2 node's own leaf
+	// (spiffe://<td>/tenant/<t>/node/<n>). It signs the node's receipts and
+	// egress records, never a collection, so it is never issuance
+	// (AlpsCeiling.node_never_alps1).
+	PrincipalNode = "node"
 )
 
 // Audience records who cilock detected running it. It no longer changes the
@@ -502,6 +507,8 @@ func principalLabel(p string) string {
 		return "an enrolled agent principal"
 	case PrincipalWorkflow:
 		return "a CI workflow identity"
+	case PrincipalNode:
+		return "an ALPS 2 node (an observer; it never issues a collection)"
 	default:
 		return "an unidentified signer"
 	}

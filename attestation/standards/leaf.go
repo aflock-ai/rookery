@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/sigstore/fulcio/pkg/certificate"
 )
 
@@ -94,7 +95,7 @@ func LeafFromCertificate(c *x509.Certificate) Leaf {
 	l.CI = CIFromIssuer(l.Issuer)
 	switch {
 	case hasSPIFFE(c):
-		l.Principal = PrincipalAgent
+		l.Principal = spiffePrincipal(c)
 	case l.CI != "", isTenantCIJob(c, l, exts.RunInvocationURI):
 		l.Principal = PrincipalWorkflow
 	case len(c.EmailAddresses) > 0:
@@ -172,6 +173,43 @@ func isBuildOf(build, job string) bool {
 		}
 	}
 	return true
+}
+
+// spiffePrincipal classifies a leaf that carries a SPIFFE URI. A node ID
+// (nodeevidence.ParseNodeSPIFFEID, exact) is PrincipalNode: an observer
+// that never issues a collection. Anything that only LOOKS like a node (a
+// node segment under any percent-decoding, case or dot-segment trick, or a
+// second SAN beside it) is PrincipalUnknown: it must never fall through to
+// PrincipalAgent and so count toward ALPS 1 (alps2-node-spiffe.md 3.4).
+// Every other SPIFFE leaf keeps PrincipalAgent.
+func spiffePrincipal(c *x509.Certificate) string {
+	nodeish := false
+	for _, u := range c.URIs {
+		if u == nil {
+			continue
+		}
+		// A URI outside the SPIFFE-ID grammar (§2.2: [A-Za-z0-9._-] segments,
+		// none empty or dot, no trailing slash, no percent-encoding) is not a
+		// SPIFFE ID at all. Encoding, dot segments, doubled slashes and
+		// lookalike characters are the tools every disguise of a node prefix
+		// uses, so such a leaf names no principal this code will promote,
+		// whatever it resolves to (#14691 rounds 1 and 2).
+		if u.Scheme == "spiffe" && !nodeevidence.ValidSPIFFEID(u) {
+			return PrincipalUnknown
+		}
+		if nodeevidence.LooksLikeNode(u) {
+			nodeish = true
+		}
+	}
+	if !nodeish {
+		return PrincipalAgent
+	}
+	if len(c.URIs) == 1 && len(c.EmailAddresses) == 0 {
+		if _, _, _, ok := nodeevidence.ParseNodeSPIFFEID(c.URIs[0].String()); ok {
+			return PrincipalNode
+		}
+	}
+	return PrincipalUnknown
 }
 
 func hasSPIFFE(c *x509.Certificate) bool {
