@@ -142,7 +142,10 @@ func (LaunchPrivilege) JSONSchemaExtend(s *jsonschema.Schema) {
 		member{"changes", &jsonschema.Schema{MaxItems: &none}})
 }
 
-var cdhashRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var (
+	cdhashRe  = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	versionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+)
 
 // PrivilegeFailures is every reason lp does not show an observed run with no
 // privilege change, each naming its field. Empty means it does. It reads only
@@ -165,8 +168,10 @@ func PrivilegeFailures(lp LaunchPrivilege) []string {
 
 // privilegeStream: the named observer saw the whole run and lost nothing.
 func privilegeStream(f *failures, lp LaunchPrivilege) {
-	if o := lp.Observer; o.Client != ObserverClientDescendants || !cdhashRe.MatchString(o.CDHash) {
-		f.add(CheckReadback, "observer is client %q cdhash %q, want a descendants client with the cdhash the node read", o.Client, o.CDHash)
+	// The schema's observed-branch constraints, applied here because the
+	// verifier decodes without a schema validator (Codex on #14789).
+	if o := lp.Observer; o.Client != ObserverClientDescendants || !cdhashRe.MatchString(o.CDHash) || !versionRe.MatchString(o.Version) {
+		f.add(CheckReadback, "observer is client %q version %q cdhash %q, want a descendants client, an x.y.z version and the cdhash the node read", o.Client, o.Version, o.CDHash)
 	}
 	if s := lp.Seq; s.FirstGlobal != 0 || s.Dropped != 0 || s.Gaps != 0 {
 		f.add(CheckReadback, "events were lost: seq.first_global %d, seq.dropped %d, seq.gaps %d, want 0", s.FirstGlobal, s.Dropped, s.Gaps)

@@ -56,10 +56,10 @@ func TestVerifyObserverRefusesAnAdHocProcess(t *testing.T) {
 	if err := checkRequirement(strconv.Itoa(pid), string(m[1])); err != nil {
 		t.Fatalf("its own designated requirement refused it: %v", err)
 	}
-	if err := VerifyObserver(pid); err == nil || !strings.Contains(err.Error(), "does not satisfy") {
-		t.Fatalf("VerifyObserver on an ad-hoc process: %v, want a requirement refusal", err)
+	if cd, err := VerifyObserver(pid); err == nil || cd != "" || !strings.Contains(err.Error(), "does not satisfy") {
+		t.Fatalf("VerifyObserver on an ad-hoc process: %q, %v, want no cdhash and a requirement refusal", cd, err)
 	}
-	if err := checkHardenedRuntime(strconv.Itoa(pid)); err == nil {
+	if _, err := checkHardenedRuntime(strconv.Itoa(pid)); err == nil {
 		t.Fatal("the linker's ad-hoc signature passed the hardened-runtime check")
 	}
 	if err := VerifyObserverFile(exe); err == nil || !strings.Contains(err.Error(), "does not satisfy") {
@@ -67,5 +67,33 @@ func TestVerifyObserverRefusesAnAdHocProcess(t *testing.T) {
 	}
 	if err := VerifyObserverFile("1"); err == nil || !strings.Contains(err.Error(), "not absolute") {
 		t.Fatalf("VerifyObserverFile on a relative path that reads as a pid: %v", err)
+	}
+}
+
+// The cdhash comes from the same codesign read that passed the runtime
+// check: /usr/bin/ssh is a system binary signed with the hardened runtime.
+func TestCheckHardenedRuntimeReturnsTheCDHash(t *testing.T) {
+	const ssh = "/usr/bin/ssh"
+	got, err := checkHardenedRuntime(ssh)
+	if err != nil {
+		t.Skipf("%s is not a hardened-runtime binary here: %v", ssh, err)
+	}
+	out, err := exec.Command(codesignPath, "--display", "-vvv", ssh).CombinedOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 40 || !strings.Contains(string(out), "\nCDHash="+got+"\n") {
+		t.Fatalf("cdhash %q is not the one codesign prints:\n%s", got, out)
+	}
+}
+
+// The requirement refuses get-task-allow, and still compiles.
+func TestRequirementRefusesGetTaskAllow(t *testing.T) {
+	req := requirement(TeamID)
+	if !strings.Contains(req, `!(entitlement["com.apple.security.get-task-allow"] exists)`) {
+		t.Fatalf("requirement %s admits get-task-allow", req)
+	}
+	if out, err := exec.Command("/usr/bin/csreq", "-r", "="+req, "-t").CombinedOutput(); err != nil {
+		t.Fatalf("requirement does not compile: %v: %s", err, out)
 	}
 }

@@ -28,9 +28,13 @@ func TestHardwareObserver(t *testing.T) {
 		{"setgid image", []string{"/usr/bin/write"}, false},     // setgid tty
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rep, err := Run(obs, tc.argv, nil, io.Discard, io.Discard)
+			o, err := Run(obs, tc.argv, nil, io.Discard, io.Discard)
 			if err != nil {
 				t.Fatal(err)
+			}
+			rep := o.Report
+			if len(o.CDHash) != 40 {
+				t.Fatalf("cdhash %q, want the one read from the running observer", o.CDHash)
 			}
 			f := rep.Failures()
 			t.Logf("status %s, events %+v, dropped %d, changes %d, failures %q", rep.Status, rep.Events, rep.Dropped, rep.PrivilegeChanges, f)

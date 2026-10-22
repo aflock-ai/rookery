@@ -63,7 +63,12 @@ func useFake(t *testing.T, mode string, verify func(int) error) string {
 	t.Setenv(fakeObserverEnv, mode)
 	saved, savedFile := verifyObserver, verifyObserverFile
 	t.Cleanup(func() { verifyObserver, verifyObserverFile = saved, savedFile })
-	verifyObserver = verify
+	verifyObserver = func(pid int) (string, error) {
+		if err := verify(pid); err != nil {
+			return "", err
+		}
+		return fakeCDHash, nil
+	}
 	verifyObserverFile = func(string) error { return nil }
 	exe, err := os.Executable()
 	if err != nil {
@@ -72,25 +77,38 @@ func useFake(t *testing.T, mode string, verify func(int) error) string {
 	return exe
 }
 
-func run(t *testing.T, exe string) (Report, bool) {
+// fakeCDHash is what the stand-in check reads from the fake observer.
+const fakeCDHash = "0123456789abcdef0123456789abcdef01234567"
+
+func runObs(t *testing.T, exe string) (Observation, bool) {
 	t.Helper()
 	marker := filepath.Join(t.TempDir(), "ran")
-	rep, err := Run(exe, []string{marker}, nil, io.Discard, io.Discard)
+	obs, err := Run(exe, []string{marker}, nil, io.Discard, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, statErr := os.Stat(marker)
-	return rep, statErr == nil
+	return obs, statErr == nil
 }
 
+func run(t *testing.T, exe string) (Report, bool) {
+	t.Helper()
+	obs, ran := runObs(t, exe)
+	if obs.Report.Status == StatusUnavailable && obs.CDHash != "" {
+		t.Fatalf("a run that never passed the handshake carries cdhash %q", obs.CDHash)
+	}
+	return obs.Report, ran
+}
+
+// The cdhash is the one the pid check read, and only a checked run has one.
 func TestRunObserved(t *testing.T) {
 	var verified int
-	rep, ran := run(t, useFake(t, "ok", func(pid int) error { verified = pid; return nil }))
+	obs, ran := runObs(t, useFake(t, "ok", func(pid int) error { verified = pid; return nil }))
 	if !ran || verified == 0 {
 		t.Fatalf("ran %t, verified pid %d: want the command run after a check of the observer's pid", ran, verified)
 	}
-	if f := rep.Failures(); len(f) != 0 {
-		t.Fatalf("failures %q", f)
+	if f := obs.Report.Failures(); len(f) != 0 || obs.CDHash != fakeCDHash {
+		t.Fatalf("failures %q, cdhash %q: want none and the checked pid's cdhash", f, obs.CDHash)
 	}
 }
 
@@ -110,15 +128,15 @@ func TestRunRefusesAnUnverifiedObserver(t *testing.T) {
 		}
 		return errors.New("not ours")
 	})
-	rep, err := Run(exe, []string{marker}, nil, io.Discard, io.Discard)
+	obs, err := Run(exe, []string{marker}, nil, io.Discard, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, statErr := os.Stat(marker); ranDuringCheck || statErr == nil {
 		t.Fatal("the command ran under an observer that failed its check")
 	}
-	if rep.Status != StatusUnavailable || !strings.Contains(rep.Reason, "not ours") {
-		t.Fatalf("report %+v, want unavailable naming the check", rep)
+	if rep := obs.Report; rep.Status != StatusUnavailable || !strings.Contains(rep.Reason, "not ours") || obs.CDHash != "" {
+		t.Fatalf("report %+v cdhash %q, want unavailable naming the check, with no cdhash", rep, obs.CDHash)
 	}
 }
 
@@ -170,8 +188,8 @@ func TestRunReturnsWhileStdinBlocks(t *testing.T) {
 			t.Cleanup(func() { _ = w.Close() })
 			done := make(chan Report, 1)
 			go func() {
-				rep, _ := Run(exe, []string{filepath.Join(t.TempDir(), "ran")}, stdin, io.Discard, io.Discard)
-				done <- rep
+				obs, _ := Run(exe, []string{filepath.Join(t.TempDir(), "ran")}, stdin, io.Discard, io.Discard)
+				done <- obs.Report
 			}()
 			select {
 			case rep := <-done:

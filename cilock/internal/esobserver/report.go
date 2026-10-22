@@ -133,9 +133,18 @@ func Parse(r io.Reader) (Report, error) {
 func requireFields(raw json.RawMessage, t reflect.Type, at string) error {
 	switch t.Kind() {
 	case reflect.Struct:
-		var m map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &m); err != nil || m == nil {
-			return fmt.Errorf("esobserver: %s is not an object", at)
+		m, err := members(raw, at)
+		if err != nil {
+			return err
+		}
+		names := map[string]bool{}
+		jsonNames(t, names)
+		// encoding/json matches names without case and keeps the last of a
+		// repeated one, so "dropped":1,"DROPPED":0 would read as 0 dropped.
+		for name := range m {
+			if !names[name] {
+				return fmt.Errorf("esobserver: %s has member %q, which is not one of its names exactly", at, name)
+			}
 		}
 		return requireMembers(m, t, at)
 	case reflect.Slice:
@@ -150,6 +159,44 @@ func requireFields(raw json.RawMessage, t reflect.Type, at string) error {
 		}
 	}
 	return nil
+}
+
+// jsonNames adds t's JSON member names to names, embedded structs' included.
+func jsonNames(t reflect.Type, names map[string]bool) {
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.Anonymous {
+			jsonNames(f.Type, names)
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		names[name] = true
+	}
+}
+
+// members reads one JSON object's members, refusing a name that appears twice.
+func members(raw json.RawMessage, at string) (map[string]json.RawMessage, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return nil, fmt.Errorf("esobserver: %s is not an object", at)
+	}
+	m := map[string]json.RawMessage{}
+	for d.More() {
+		tok, err := d.Token()
+		if err != nil {
+			return nil, fmt.Errorf("esobserver: %s: %w", at, err)
+		}
+		name, _ := tok.(string)
+		var v json.RawMessage
+		if err := d.Decode(&v); err != nil {
+			return nil, fmt.Errorf("esobserver: %s.%s: %w", at, name, err)
+		}
+		if _, dup := m[name]; dup {
+			return nil, fmt.Errorf("esobserver: %s has member %q twice", at, name)
+		}
+		m[name] = v
+	}
+	return m, nil
 }
 
 func requireMembers(m map[string]json.RawMessage, t reflect.Type, at string) error {

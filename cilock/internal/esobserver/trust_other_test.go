@@ -10,7 +10,7 @@ import (
 )
 
 func TestVerifyObserverRefusesOffDarwin(t *testing.T) {
-	if err := VerifyObserver(1); !errors.Is(err, ErrUnsupported) {
+	if _, err := VerifyObserver(1); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("VerifyObserver off darwin: %v, want ErrUnsupported", err)
 	}
 }

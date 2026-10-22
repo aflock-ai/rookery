@@ -9,6 +9,6 @@ import "io"
 
 // Run refuses on Windows: the observer exists on macOS only, and the
 // handshake needs a Unix socket pair.
-func Run(string, []string, io.Reader, io.Writer, io.Writer) (Report, error) {
-	return Report{}, ErrUnsupported
+func Run(string, []string, io.Reader, io.Writer, io.Writer) (Observation, error) {
+	return Observation{}, ErrUnsupported
 }

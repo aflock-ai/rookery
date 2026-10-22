@@ -139,6 +139,12 @@ func TestParseRefuses(t *testing.T) {
 		}(),
 		"not json": "Killed: 9",
 		"empty":    "",
+		// encoding/json folds member names by case and keeps the last of a
+		// repeated one, so each would read as "0 dropped" (Codex on #14789).
+		"dropped aliased in another case": strings.Replace(string(b), `"dropped":0`, `"dropped":1,"DROPPED":0`, 1),
+		"dropped spelled twice":           strings.Replace(string(b), `"dropped":0`, `"dropped":1,"dropped":0`, 1),
+		"a nested count aliased":          strings.Replace(string(b), `"exec":`, `"exec":0,"Exec":`, 1),
+		"an embedded id aliased":          strings.Replace(string(b), `"euid":0`, `"euid":0,"EUID":501`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Parse(strings.NewReader(in)); err == nil {

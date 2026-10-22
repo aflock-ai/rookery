@@ -143,6 +143,8 @@ func TestPrivilegeFailures(t *testing.T) {
 		{"status absent", func(lp *LaunchPrivilege) { lp.Status = "" }, false},
 		{"another client form", func(lp *LaunchPrivilege) { lp.Observer.Client = "system-extension" }, false},
 		{"no cdhash the node read", func(lp *LaunchPrivilege) { lp.Observer.CDHash = "" }, false},
+		{"no observer version", func(lp *LaunchPrivilege) { lp.Observer.Version = "" }, false},
+		{"agent bytes in the observer version", func(lp *LaunchPrivilege) { lp.Observer.Version = "0.1.0; /bin/ps" }, false},
 	}
 	for _, c := range cases {
 		lp := examplePrivilege()
@@ -267,6 +269,10 @@ func TestVerifyB5RefusesTheLaunchPrivilegeStatement(t *testing.T) {
 		},
 		"a descendant outlived the run": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
 			lp.Outlived = 1
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"an observed statement with no observer version": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.Observer.Version = ""
 			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
 		},
 		"events dropped": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
