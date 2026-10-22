@@ -96,7 +96,7 @@ const (
 	RevocationUnknown = "unknown"
 )
 
-// RegistrationFacts are about the node-registration/v1 envelope whose
+// RegistrationFacts are about the node-registration/v2 envelope whose
 // SubjectNodeKey the receipt names.
 type RegistrationFacts struct {
 	Predicate NodeRegistration  `json:"predicate"`

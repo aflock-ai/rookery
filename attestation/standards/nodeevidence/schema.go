@@ -16,7 +16,7 @@ package nodeevidence
 
 import "github.com/invopop/jsonschema"
 
-// RegistrationSchema is the JSON Schema of node-registration/v1. Every field
+// RegistrationSchema is the JSON Schema of node-registration/v2. Every field
 // is required and no other member is allowed.
 func RegistrationSchema() *jsonschema.Schema { return jsonschema.Reflect(&NodeRegistration{}) }
 

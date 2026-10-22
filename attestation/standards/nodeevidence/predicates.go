@@ -24,7 +24,10 @@ import "time"
 // Predicate types. The registration is platform-signed (decision D1); the
 // receipt is signed by the node's TPM-resident key.
 const (
-	RegistrationPredicateType = "https://pushgate.dev/attestations/node-registration/v1"
+	// RegistrationPredicateType is v2: node.spiffe_id was added
+	// (docs/design/planned/alps2-node-spiffe.md section 3.1). A v1
+	// registration is refused by exact type, never read as v2.
+	RegistrationPredicateType = "https://pushgate.dev/attestations/node-registration/v2"
 	BoundaryPredicateType     = "https://aflock.ai/attestations/launch-boundary/v4"
 )
 
@@ -34,7 +37,7 @@ const (
 	SubjectSessionKey = "session-key"
 )
 
-// NodeRegistration is node-registration/v1, subject SubjectNodeKey.
+// NodeRegistration is node-registration/v2, subject SubjectNodeKey.
 type NodeRegistration struct {
 	Node              RegisteredNode `json:"node"`
 	Key               NodeKey        `json:"key"`
@@ -48,9 +51,14 @@ type NodeRegistration struct {
 	MintedAt          time.Time      `json:"minted_at"`
 }
 
+// RegisteredNode names the registration (ID, one per attested key and
+// 30-day window), its tenant, and the node's SPIFFE ID: NodeSPIFFEID of the
+// tenant and NodeUUID(tenant, ek.spki_sha256), stable across
+// re-registration. B2 recomputes it.
 type RegisteredNode struct {
 	ID       string `json:"id" jsonschema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
 	TenantID string `json:"tenant_id" jsonschema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
+	SPIFFEID string `json:"spiffe_id" jsonschema:"pattern=^spiffe://[a-z0-9._-]+/tenant/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/node/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
 }
 
 // NodeKey is the unrestricted TPM signing key the receipts are signed with.

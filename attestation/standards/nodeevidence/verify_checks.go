@@ -159,6 +159,7 @@ func checkRegistration(f *failures, in Inputs) {
 	if rg.Revocation != RevocationActive {
 		f.add(CheckRegistration, "the node registration is not known to be unrevoked (%q)", rg.Revocation)
 	}
+	checkNodeSPIFFEID(f, reg)
 	if in.Collection.TenantID == "" || reg.Node.TenantID != in.Collection.TenantID {
 		f.add(CheckRegistration, "the node is registered to tenant %q, the collection belongs to %q", reg.Node.TenantID, in.Collection.TenantID)
 	}
@@ -411,4 +412,19 @@ func PendingRefusal(name string, r Result) error {
 		return fmt.Errorf("%s: credited %v, %d of %d pending reasons seen: delete what landed from Pending", name, r.Credited, len(seen), len(want))
 	}
 	return nil
+}
+
+// checkNodeSPIFFEID (B2): the registration's node.spiffe_id is exactly the
+// ID the verifier recomputes from what the same statement already carries,
+// the tenant and the EK digest. The trust domain is the one segment the
+// registration cannot pin; B1c compares it to the collection leaf's.
+func checkNodeSPIFFEID(f *failures, reg NodeRegistration) {
+	td, _, _, ok := ParseNodeSPIFFEID(reg.Node.SPIFFEID)
+	want := ""
+	if node, err := NodeUUID(reg.Node.TenantID, reg.EK.SPKISHA256); ok && err == nil {
+		want, _ = NodeSPIFFEID(td, reg.Node.TenantID, node)
+	}
+	if want == "" || reg.Node.SPIFFEID != want {
+		f.add(CheckRegistration, "the registration's node.spiffe_id %q is not the node ID of tenant %q and EK %q", reg.Node.SPIFFEID, reg.Node.TenantID, reg.EK.SPKISHA256)
+	}
 }

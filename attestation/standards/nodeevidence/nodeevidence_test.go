@@ -81,7 +81,7 @@ func exampleRegistration() NodeRegistration {
 	ak := attrs
 	ak.Restricted = true
 	return NodeRegistration{
-		Node: RegisteredNode{"5b0c2f7e-8d1a-4e3b-b6c9-0a1b2c3d4e5f", "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a"},
+		Node: RegisteredNode{"5b0c2f7e-8d1a-4e3b-b6c9-0a1b2c3d4e5f", "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", "spiffe://platform.example/tenant/9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a/node/5d515fbe-033c-578b-849b-9dd31561ca9b"},
 		Key:  NodeKey{"ecdsa-p256", "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE+cu6utlQzoNh//PNG2T2H3TvKkOaoBbfgAvaPxqM800iwoWkNi73mNxFX/9z9KqdBwAdYpPjS0q15lNg864OFw==", hex64("1"), "000b" + hex64("a"), attrs},
 		AK:   AttestationKey{"000b" + hex64("b"), ak},
 		EK: Endorsement{SPKISHA256: hex64("9"), Trust: "tenant-ekpub-allowlist", Comparand: "aws-ec2-api",
