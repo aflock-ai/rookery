@@ -1,0 +1,186 @@
+// jade:ring local
+
+//go:build unix
+
+package esobserver
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func init() { fakeObserver = runFakeObserver }
+
+// runFakeObserver is the fake. argv is the observer's own argv: --report-fd
+// 3 --handshake -- cmd... ; "running" the command means writing a marker file
+// named by its first argument, so a test can tell whether anything ran.
+func runFakeObserver(mode string, args []string) int {
+	report := os.NewFile(3, "report")
+	cmd := args[len(args)-1]
+	plain, _ := os.ReadFile(filepath.Join("testdata", "plain.json"))
+	switch mode {
+	case "unavailable":
+		fmt.Fprintln(report, `{"v":1,"observer":"cilock-esobs","observer_version":"0.1.0","client":"descendants","status":"unavailable","reason":"es_new_descendants_client: not entitled","baseline":{"ruid":0,"euid":0,"rgid":0,"egid":0},"root_pid":0,"exit_status":-1,"events":{"total":0,"exec":0,"fork":0,"exit":0,"setid":0,"sudo":0,"su":0,"other":0},"min_message_version":0,"seq_tracked":false,"first_global_seq":0,"dropped":0,"gaps":0,"outlived":0,"live_overflow":false,"privilege_changes":0,"changes_omitted":0,"changes":[]}`)
+		return 125
+	case "silent":
+		return 1
+	case "forge": // an observed report with no handshake, from anything at all
+		_, _ = report.Write(plain)
+		return 0
+	case "flood": // a first line longer than any report, then nothing
+		_, _ = report.Write(bytes.Repeat([]byte("x"), maxReport+16))
+		_, _ = io.ReadFull(report, make([]byte, 1))
+		return 0
+	case "hang": // never writes the ready line
+		_, _ = io.ReadFull(report, make([]byte, 1))
+		return 0
+	}
+	fmt.Fprintln(report, `{"v":1,"ready":true}`)
+	if _, err := io.ReadFull(report, make([]byte, 1)); err != nil {
+		return 125 // refused: run nothing
+	}
+	_ = os.WriteFile(cmd, []byte("ran"), 0o600)
+	switch mode {
+	case "garbage":
+		fmt.Fprintln(report, "not a report")
+	default:
+		_, _ = report.Write(plain)
+	}
+	return 0
+}
+
+// useFake points Run at this test binary in fake mode, with verify standing
+// in for the code-signature check (trust_darwin_test.go covers the real one).
+func useFake(t *testing.T, mode string, verify func(int) error) string {
+	t.Helper()
+	t.Setenv(fakeObserverEnv, mode)
+	saved, savedFile := verifyObserver, verifyObserverFile
+	t.Cleanup(func() { verifyObserver, verifyObserverFile = saved, savedFile })
+	verifyObserver = verify
+	verifyObserverFile = func(string) error { return nil }
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return exe
+}
+
+func run(t *testing.T, exe string) (Report, bool) {
+	t.Helper()
+	marker := filepath.Join(t.TempDir(), "ran")
+	rep, err := Run(exe, []string{marker}, nil, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, statErr := os.Stat(marker)
+	return rep, statErr == nil
+}
+
+func TestRunObserved(t *testing.T) {
+	var verified int
+	rep, ran := run(t, useFake(t, "ok", func(pid int) error { verified = pid; return nil }))
+	if !ran || verified == 0 {
+		t.Fatalf("ran %t, verified pid %d: want the command run after a check of the observer's pid", ran, verified)
+	}
+	if f := rep.Failures(); len(f) != 0 {
+		t.Fatalf("failures %q", f)
+	}
+}
+
+// An observer that fails its signature check is killed before the go byte:
+// nothing runs under it, and the answer is unavailable, never observed. The
+// check itself watches for the command for a moment, so a Run that sent the
+// byte first is caught even though the kill that follows could beat the fake.
+func TestRunRefusesAnUnverifiedObserver(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	ranDuringCheck := false
+	exe := useFake(t, "ok", func(int) error {
+		for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(marker); err == nil {
+				ranDuringCheck = true
+				break
+			}
+		}
+		return errors.New("not ours")
+	})
+	rep, err := Run(exe, []string{marker}, nil, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(marker); ranDuringCheck || statErr == nil {
+		t.Fatal("the command ran under an observer that failed its check")
+	}
+	if rep.Status != StatusUnavailable || !strings.Contains(rep.Reason, "not ours") {
+		t.Fatalf("report %+v, want unavailable naming the check", rep)
+	}
+}
+
+func TestRunNeverPassesWithoutAReport(t *testing.T) {
+	ok := func(int) error { return nil }
+	saved := readyTimeout
+	t.Cleanup(func() { readyTimeout = saved })
+	readyTimeout = 300 * time.Millisecond
+	for mode, want := range map[string]string{
+		"unavailable": StatusUnavailable, // no client: the observer's own report
+		"silent":      StatusUnavailable, // no ready line at all
+		"forge":       StatusUnavailable, // an observed report, but no handshake and no check
+		"flood":       StatusUnavailable, // a first line past the size bound
+		"hang":        StatusUnavailable, // no ready line before the deadline
+		"garbage":     StatusFailed,      // a report that does not parse
+	} {
+		t.Run(mode, func(t *testing.T) {
+			rep, _ := run(t, useFake(t, mode, ok))
+			if rep.Status != want || len(rep.Failures()) == 0 {
+				t.Fatalf("report %+v, want %s and failing", rep, want)
+			}
+		})
+	}
+}
+
+// A file that fails the check is never started: unverified code never holds
+// the report socket, so it can neither answer nor hand the socket on.
+func TestRunNeverStartsAnUnverifiedFile(t *testing.T) {
+	started := false
+	exe := useFake(t, "ok", func(int) error { started = true; return nil })
+	verifyObserverFile = func(string) error { return errors.New("not ours") }
+	rep, ran := run(t, exe)
+	if ran || started || rep.Status != StatusUnavailable || !strings.Contains(rep.Reason, "not ours") {
+		t.Fatalf("ran %t, handshake reached %t, report %+v: want nothing started and unavailable", ran, started, rep)
+	}
+}
+
+// A caller's stdin that never returns cannot hold Run: os/exec copies it on
+// a goroutine that killing the observer does not unblock, so both the
+// refusal and the observed path must still come back.
+func TestRunReturnsWhileStdinBlocks(t *testing.T) {
+	for name, verify := range map[string]func(int) error{
+		"refused":  func(int) error { return errors.New("not ours") },
+		"observed": func(int) error { return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			exe := useFake(t, "ok", verify)
+			stdin, w := io.Pipe()
+			t.Cleanup(func() { _ = w.Close() })
+			done := make(chan Report, 1)
+			go func() {
+				rep, _ := Run(exe, []string{filepath.Join(t.TempDir(), "ran")}, stdin, io.Discard, io.Discard)
+				done <- rep
+			}()
+			select {
+			case rep := <-done:
+				if name == "refused" && rep.Status != StatusUnavailable {
+					t.Fatalf("report %+v, want unavailable", rep)
+				}
+			case <-time.After(waitDelay + 10*time.Second):
+				t.Fatal("Run did not return while stdin blocked")
+			}
+		})
+	}
+}

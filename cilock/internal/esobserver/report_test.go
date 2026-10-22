@@ -122,10 +122,12 @@ func TestParseRefuses(t *testing.T) {
 		"unknown field":   with("note", "x"),
 		"unknown kind":    with("changes", row("setuid")),
 		"rows over count": with("privilege_changes", 0),
-		"too many rows":   enc(map[string]any{"v": 1, "observer": "cilock-esobs", "client": "descendants", "status": "observed", "privilege_changes": MaxChanges + 1, "changes": many}),
-		"trailing data":   string(b) + `{"v":1}`,
-		"trailing ]":      string(b) + "]",
-		"trailing }":      string(b) + "}",
+		// A whole report whose counts agree, so only the row bound can refuse
+		// it (#14744); TestParseRowBound shows the same report at the bound parses.
+		"too many rows": rows(base, many),
+		"trailing data": string(b) + `{"v":1}`,
+		"trailing ]":    string(b) + "]",
+		"trailing }":    string(b) + "}",
 		// One row plus a changes_omitted that wraps the sum to the claimed 0.
 		"count wraps": func() string {
 			m := map[string]any{}
@@ -187,5 +189,41 @@ func TestParseRefusesAbsentOrNull(t *testing.T) {
 	for k := range base["changes"].([]any)[0].(map[string]any) {
 		try("absent changes[0]."+k, func(m map[string]any) { delete(m["changes"].([]any)[0].(map[string]any), k) })
 		try("null changes[0]."+k, func(m map[string]any) { m["changes"].([]any)[0].(map[string]any)[k] = nil })
+	}
+}
+
+// rows is the report base with exactly rs as its change rows and counts that
+// agree with them.
+func rows(base map[string]any, rs []any) string {
+	m := map[string]any{}
+	for k, v := range base {
+		m[k] = v
+	}
+	m["changes"], m["privilege_changes"], m["changes_omitted"] = rs, len(rs), 0
+	out, _ := json.Marshal(m)
+	return string(out)
+}
+
+// The row bound is the only thing between MaxChanges rows and one more: the
+// same report parses at the bound and is refused past it.
+func TestParseRowBound(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "setuid-image.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var base map[string]any
+	if err := json.Unmarshal(b, &base); err != nil {
+		t.Fatal(err)
+	}
+	row := base["changes"].([]any)[0]
+	at := make([]any, MaxChanges)
+	for i := range at {
+		at[i] = row
+	}
+	if _, err := Parse(strings.NewReader(rows(base, at))); err != nil {
+		t.Fatalf("%d rows: %v", MaxChanges, err)
+	}
+	if _, err := Parse(strings.NewReader(rows(base, append(at, row)))); err == nil || !strings.Contains(err.Error(), "bound") {
+		t.Fatalf("%d rows: %v, want the row bound", MaxChanges+1, err)
 	}
 }
