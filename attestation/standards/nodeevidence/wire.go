@@ -26,17 +26,19 @@ import (
 // HTTP paths on judge-api. Bodies are JSON and none carries a tenant: the
 // tenant always comes from the EK allowlist row (begin), the attempt begin
 // created (activate), or the registration found by the signer's node key
-// (boundary). Begin, activate and boundary accept an optional ?tenant_id=
-// (QueryTenantID). It narrows the lookup and is never authority: it must
-// equal the tenant the server found, and a mismatch is answered exactly like
-// a miss (404 ErrNotFound), so it cannot probe which tenant owns a key.
-// Leaving it out changes nothing. CheckTenantScope is the rule. Binary fields
-// are standard base64 with padding.
+// (boundary). Begin, activate and boundary take ?tenant_id= (QueryTenantID),
+// and judge-api requires it: the node rows are tenant-scoped and these doors
+// take no privacy bypass, so a request naming no tenant is answered like a
+// miss. It narrows the lookup and is never authority: it must equal the
+// tenant the server found, and a mismatch is answered exactly like a miss
+// (404 ErrNotFound), so it cannot probe which tenant owns a key.
+// CheckTenantScope is the rule. Package attestclient is the node's side of
+// begin and activate. Binary fields are standard base64 with padding.
 const (
-	PathAttestBegin    = "/api/node/attest/begin"    // POST; optional ?tenant_id=
-	PathAttestActivate = "/api/node/attest/activate" // POST; optional ?tenant_id=
-	PathRegistration   = "/api/node/registration"    // GET ?key_sha256=<hex>; answers the DSSE envelope
-	PathBoundary       = "/api/node/boundary"        // POST the receipt's DSSE envelope; optional ?tenant_id=
+	PathAttestBegin    = "/api/node/attest/begin"    // POST ?tenant_id=
+	PathAttestActivate = "/api/node/attest/activate" // POST ?tenant_id=
+	PathRegistration   = "/api/node/registration"    // GET ?tenant_id=&key_sha256=<hex>; answers the DSSE envelope
+	PathBoundary       = "/api/node/boundary"        // POST the receipt's DSSE envelope ?tenant_id=
 
 	QueryTenantID = "tenant_id"
 )
