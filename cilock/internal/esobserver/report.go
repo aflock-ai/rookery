@@ -1,0 +1,224 @@
+// Copyright 2026 The Aflock Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+
+// Package esobserver reads the report of a macOS Endpoint Security observer
+// that watched one boxed run, and decides whether it observed the run with
+// no privilege change (docs/design/planned/macos-es-observer.md in the judge
+// repository). The observer itself is not here: cilock knows it only by the
+// report below and, once it runs one, by its code signature.
+//
+// Experimental: nothing calls it yet.
+package esobserver
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"reflect"
+	"strings"
+)
+
+// MaxChanges bounds Report.Changes; ChangesOmitted counts the rest.
+const MaxChanges = 64
+
+// maxReport bounds one report line: 64 rows of a 1 KiB path plus the counts.
+const maxReport = 128 << 10
+
+// Report statuses. Only observed can pass.
+const (
+	StatusObserved    = "observed"
+	StatusUnavailable = "unavailable"
+	StatusFailed      = "failed"
+)
+
+// Change kinds, a closed set.
+var changeKinds = map[string]bool{"exec": true, "creds": true, "su": true, "sudo": true}
+
+// IDs are the four ids of a process's audit token.
+type IDs struct {
+	RUID uint32 `json:"ruid"`
+	EUID uint32 `json:"euid"`
+	RGID uint32 `json:"rgid"`
+	EGID uint32 `json:"egid"`
+}
+
+// Events are exact counts of what the observer handled.
+type Events struct {
+	Total uint64 `json:"total"`
+	Exec  uint64 `json:"exec"`
+	Fork  uint64 `json:"fork"`
+	Exit  uint64 `json:"exit"`
+	SetID uint64 `json:"setid"`
+	Sudo  uint64 `json:"sudo"`
+	Su    uint64 `json:"su"`
+	Other uint64 `json:"other"`
+}
+
+// Change is one message from a process whose ids left the baseline, a
+// changed exec target, or a successful su or sudo. Path is the image the
+// observer saw; it is agent-chosen and never leaves this package signed.
+type Change struct {
+	Kind       string `json:"kind"`
+	PID        int    `json:"pid"`
+	PIDVersion uint32 `json:"pidversion"`
+	IDs
+	Path string `json:"path"`
+}
+
+// Report is wire version 1 (design section 8).
+type Report struct {
+	V                 int      `json:"v"`
+	Observer          string   `json:"observer"`
+	ObserverVersion   string   `json:"observer_version"`
+	Client            string   `json:"client"`
+	Status            string   `json:"status"`
+	Reason            string   `json:"reason"`
+	Baseline          IDs      `json:"baseline"`
+	RootPID           int      `json:"root_pid"`
+	ExitStatus        int      `json:"exit_status"`
+	Events            Events   `json:"events"`
+	MinMessageVersion uint64   `json:"min_message_version"`
+	SeqTracked        bool     `json:"seq_tracked"`
+	FirstGlobalSeq    uint64   `json:"first_global_seq"`
+	Dropped           uint64   `json:"dropped"`
+	Gaps              uint64   `json:"gaps"`
+	Outlived          int      `json:"outlived"`
+	LiveOverflow      bool     `json:"live_overflow"`
+	PrivilegeChanges  uint64   `json:"privilege_changes"`
+	ChangesOmitted    uint64   `json:"changes_omitted"`
+	Changes           []Change `json:"changes"`
+}
+
+// Parse reads exactly one report object. It refuses another version, an
+// unknown field, a missing or null member at any depth, trailing data, a
+// status or change kind outside its set, and counts that do not add up, so
+// a malformed report is never read as a clean one: in Go a missing count
+// decodes as 0, which reads as "nothing dropped, nothing changed".
+func Parse(r io.Reader) (Report, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxReport+1))
+	if err != nil {
+		return Report{}, fmt.Errorf("esobserver: read report: %w", err)
+	}
+	if len(b) > maxReport {
+		return Report{}, errors.New("esobserver: report exceeds its size bound")
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	var raw json.RawMessage
+	if err := dec.Decode(&raw); err != nil {
+		return Report{}, fmt.Errorf("esobserver: parse report: %w", err)
+	}
+	// A second value of any kind, or a stray delimiter, is trailing data.
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return Report{}, errors.New("esobserver: data after the report")
+	}
+	if err := requireFields(raw, reflect.TypeOf(Report{}), "report"); err != nil {
+		return Report{}, err
+	}
+	strict := json.NewDecoder(bytes.NewReader(raw))
+	strict.DisallowUnknownFields()
+	var rep Report
+	if err := strict.Decode(&rep); err != nil {
+		return Report{}, fmt.Errorf("esobserver: parse report: %w", err)
+	}
+	return rep, rep.validate()
+}
+
+// requireFields refuses a value of type t whose JSON lacks a member t names,
+// or holds null for one, at any depth: objects, arrays of objects, and the
+// members an embedded struct contributes.
+func requireFields(raw json.RawMessage, t reflect.Type, at string) error {
+	switch t.Kind() {
+	case reflect.Struct:
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+			return fmt.Errorf("esobserver: %s is not an object", at)
+		}
+		return requireMembers(m, t, at)
+	case reflect.Slice:
+		var xs []json.RawMessage
+		if err := json.Unmarshal(raw, &xs); err != nil || xs == nil {
+			return fmt.Errorf("esobserver: %s is not an array", at)
+		}
+		for i, x := range xs {
+			if err := requireFields(x, t.Elem(), fmt.Sprintf("%s[%d]", at, i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func requireMembers(m map[string]json.RawMessage, t reflect.Type, at string) error {
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.Anonymous {
+			if err := requireMembers(m, f.Type, at); err != nil {
+				return err
+			}
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		v, ok := m[name]
+		if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return fmt.Errorf("esobserver: %s.%s is missing or null", at, name)
+		}
+		if err := requireFields(v, f.Type, at+"."+name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r Report) validate() error {
+	switch {
+	case r.V != 1:
+		return fmt.Errorf("esobserver: report version %d, want 1", r.V)
+	case r.Observer != "cilock-esobs" || r.Client != "descendants":
+		return fmt.Errorf("esobserver: report from %q client %q, want cilock-esobs descendants", r.Observer, r.Client)
+	case r.Status != StatusObserved && r.Status != StatusUnavailable && r.Status != StatusFailed:
+		return fmt.Errorf("esobserver: report status %q", r.Status)
+	case len(r.Changes) > MaxChanges:
+		return fmt.Errorf("esobserver: %d change rows, the bound is %d", len(r.Changes), MaxChanges)
+	// Subtract, never add: a huge changes_omitted would wrap a sum to match.
+	case uint64(len(r.Changes)) > r.PrivilegeChanges || r.PrivilegeChanges-uint64(len(r.Changes)) != r.ChangesOmitted:
+		return fmt.Errorf("esobserver: %d rows plus %d omitted is not the %d changes counted", len(r.Changes), r.ChangesOmitted, r.PrivilegeChanges)
+	}
+	for _, c := range r.Changes {
+		if !changeKinds[c.Kind] {
+			return fmt.Errorf("esobserver: change kind %q", c.Kind)
+		}
+	}
+	return nil
+}
+
+// Failures is every reason the report does not show an observed run with no
+// privilege change, each naming its field (design section 6). Empty means it
+// does. Nothing absent or unread is ever a pass.
+func (r Report) Failures() []string {
+	var f []string
+	add := func(format string, a ...any) { f = append(f, fmt.Sprintf(format, a...)) }
+	if r.Status != StatusObserved {
+		add("status %s: %s", r.Status, r.Reason)
+		return f
+	}
+	if !r.SeqTracked || r.MinMessageVersion < 4 {
+		add("sequence numbers not tracked (min message version %d)", r.MinMessageVersion)
+	}
+	if r.FirstGlobalSeq != 0 || r.Dropped != 0 {
+		add("events dropped: first global sequence %d, %d dropped", r.FirstGlobalSeq, r.Dropped)
+	}
+	if r.Events.Exec == 0 || r.Events.Fork == 0 {
+		add("empty stream: %d execs, %d forks", r.Events.Exec, r.Events.Fork)
+	}
+	if r.Outlived != 0 || r.LiveOverflow {
+		add("%d processes outlived the run (overflow %t)", r.Outlived, r.LiveOverflow)
+	}
+	if r.PrivilegeChanges != 0 {
+		add("%d privilege changes", r.PrivilegeChanges)
+	}
+	return f
+}
