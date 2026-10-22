@@ -66,7 +66,7 @@ var essentialFlags = map[string][]string{
 	"run": {
 		flagStep, flagAttestations, flagOutfile, flagSignerFileKeyPath,
 		"trace", "capture-mode", "enable-archivista", "workingdir", "workload",
-		"output-format", flagJSON, options.SummaryFlag,
+		"output-format", flagJSON, options.SummaryFlag, options.ExplainFlag,
 		// Gate-shaping: whether a non-zero wrapped-command exit fails the
 		// cilock run. The exit code is signed either way, but an operator
 		// deciding how CI reads the run has to be able to find this (#9308).

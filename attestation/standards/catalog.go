@@ -120,17 +120,22 @@ type Step struct {
 	CI []string `yaml:"ci,omitempty" json:"ci,omitempty"`
 	// NotCI keeps the step off runs observed on these platforms, where a
 	// platform-specific variant (listed with CI) replaces it.
-	NotCI           []string `yaml:"not_ci,omitempty" json:"not_ci,omitempty"`
-	Why             string   `yaml:"why" json:"why"`
-	Action          string   `yaml:"action" json:"action"`
-	AgentAction     string   `yaml:"agent_action" json:"agent_action"`
-	Command         string   `yaml:"command,omitempty" json:"command,omitempty"`
-	Snippet         string   `yaml:"snippet,omitempty" json:"snippet,omitempty"`
-	Docs            string   `yaml:"docs,omitempty" json:"docs,omitempty"`
-	Design          string   `yaml:"design,omitempty" json:"design,omitempty"`
-	Uses            string   `yaml:"uses,omitempty" json:"uses,omitempty"`
-	Pin             string   `yaml:"pin,omitempty" json:"pin,omitempty"`
-	BuilderIdentity string   `yaml:"builder_identity,omitempty" json:"builder_identity,omitempty"`
+	NotCI  []string `yaml:"not_ci,omitempty" json:"not_ci,omitempty"`
+	Why    string   `yaml:"why" json:"why"`
+	Action string   `yaml:"action" json:"action"`
+	// Actor is who can complete the step: ActorPerson when it needs a
+	// person's approval or decision, empty (ActorAny) otherwise. It replaced
+	// agent_action, a second-person rewrite of Action aimed at a coding agent
+	// (#14624): who has to act is data, and the prose is the same for every
+	// reader.
+	Actor           string `yaml:"actor,omitempty" json:"actor,omitempty"`
+	Command         string `yaml:"command,omitempty" json:"command,omitempty"`
+	Snippet         string `yaml:"snippet,omitempty" json:"snippet,omitempty"`
+	Docs            string `yaml:"docs,omitempty" json:"docs,omitempty"`
+	Design          string `yaml:"design,omitempty" json:"design,omitempty"`
+	Uses            string `yaml:"uses,omitempty" json:"uses,omitempty"`
+	Pin             string `yaml:"pin,omitempty" json:"pin,omitempty"`
+	BuilderIdentity string `yaml:"builder_identity,omitempty" json:"builder_identity,omitempty"`
 }
 
 // RenderedSnippet returns the snippet with the pin substituted. It returns ""
@@ -298,8 +303,10 @@ func (s Step) validate(levelStatus map[string]string, obs []string) error {
 		return fmt.Errorf("when %q", s.When)
 	case !allKnownCI(s.CI) || !allKnownCI(s.NotCI):
 		return fmt.Errorf("ci %v / not_ci %v: not all of %v", s.CI, s.NotCI, ciPlatforms)
-	case s.Why == "" || s.Action == "" || s.AgentAction == "":
-		return fmt.Errorf("why, action and agent_action are required")
+	case s.Why == "" || s.Action == "":
+		return fmt.Errorf("why and action are required")
+	case s.Actor != "" && s.Actor != ActorPerson && s.Actor != ActorAny:
+		return fmt.Errorf("actor %q (want %s, %s or empty)", s.Actor, ActorPerson, ActorAny)
 	}
 	if err := s.validateReferences(); err != nil {
 		return err
@@ -331,8 +338,8 @@ func (s Step) validateStatus() error {
 	case StatusPlanned:
 		// The output carries no status marker of its own in prose, so the
 		// text must say it: a planned step never reads as something to do now.
-		if !strings.HasPrefix(s.Action, "Coming") || !strings.HasPrefix(s.AgentAction, "Coming") {
-			return fmt.Errorf("planned, so action and agent_action must begin with \"Coming\"")
+		if !strings.HasPrefix(s.Action, "Coming") {
+			return fmt.Errorf("planned, so action must begin with \"Coming\"")
 		}
 	default:
 		return fmt.Errorf("status %q (a step is available or planned)", s.Status)

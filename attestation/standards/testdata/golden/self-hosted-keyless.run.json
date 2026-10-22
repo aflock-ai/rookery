@@ -6,20 +6,20 @@
   "slsa_build": {
     "spec": "SLSA v1.2 Build track",
     "ceiling": "L1",
-    "basis": "signed by an enrolled agent principal, not a hosted build platform",
+    "basis": "signed by a keyless workflow identity on a runner not observed to be provider-hosted; a higher level depends on whether you treat your runner operator as the build platform",
     "verified_level": null,
     "observed": {
       "hosted_runner": false,
       "provenance": true,
       "timestamped": true,
       "trusted_builder": false,
-      "workflow_signer": false
+      "workflow_signer": true
     }
   },
   "alps": {
     "spec": "ALPS 0.1",
     "ceiling": "ALPS-0",
-    "basis": "signed by an enrolled agent principal; its certificate was not shown to chain to the pinned platform root, so ALPS-1 is not reported",
+    "basis": "signed by a CI workflow identity; its certificate was not shown to chain to the pinned platform root, so ALPS-1 is not reported",
     "verified_level": null,
     "observed": {
       "boundary_by_observer": false,
@@ -44,17 +44,8 @@
       "status": "available",
       "why": "SLSA Build L2 needs a hosted build platform. A laptop is never one. On a self-hosted runner, CircleCI or Kubernetes it depends on whether you treat your runner operator as the build platform; a provider-hosted runner (GitHub-hosted, gitlab.com SaaS, Buildkite hosted) removes that question.",
       "action": "Run the build on a provider-hosted runner (GitHub-hosted, gitlab.com SaaS, or Buildkite hosted), or decide that your runner operator counts as the build platform and record why.",
+      "actor": "person",
       "snippet": "jobs:\n  build:\n    runs-on: ubuntu-latest\n"
-    },
-    {
-      "id": "slsa-workflow-identity",
-      "standard": "slsa_build",
-      "target_level": "L2",
-      "status": "available",
-      "why": "SLSA Build L2 needs provenance signed by the platform's workload identity, not a key or a person's session.",
-      "action": "Sign keyless with your CI's workload OIDC identity. GitHub Actions works with the platform Fulcio or public Sigstore (grant `id-token: write` and use cilock-action). gitlab.com, Buildkite hosted and CircleCI cloud work with the platform Fulcio from the CI/lock release after 4.5.0, which fetches their job token itself (on gitlab.com declare an `id_tokens` entry with audience `sigstore`); with CI/lock 4.5.0 or earlier, and on Kubernetes, sign through public Sigstore Fulcio.",
-      "snippet": "permissions:\n  id-token: write\n  contents: read\nsteps:\n  - uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4\n    with:\n      step: build\n      command: \"\u003cyour build command\u003e\"\n      attestations: environment git github slsa\n      platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin\n",
-      "docs": "https://cilock.dev/getting-started/quickstart-ci"
     },
     {
       "id": "slsa-provenance-workflow",
@@ -62,7 +53,8 @@
       "target_level": "L3",
       "status": "planned",
       "why": "Inline provenance is signed by the same workflow identity the build steps can mint, so a build step can forge it (issue #9822). L3 needs a separate builder identity, which only GitHub Actions' reusable-workflow identity provides.",
-      "action": "Coming: the isolated cilock provenance workflow. When it ships, add a `provenance` job that needs the build job and signs the build's subjects under its own identity."
+      "action": "Coming: the isolated cilock provenance workflow. When it ships, add a `provenance` job that needs the build job and signs the build's subjects under its own identity.",
+      "actor": "any"
     },
     {
       "id": "alps-boundary-attestation",
@@ -71,6 +63,7 @@
       "status": "planned",
       "why": "ALPS 2 needs an enforced sandbox and a non-agent observer that signs the boundary. cilock records no boundary today, so no run can present ALPS 2 evidence yet.",
       "action": "Coming: boundary attestation in alps-evidence. Until it ships, run the agent inside the recommended sandbox so the run already has the boundary the attestation will record.",
+      "actor": "person",
       "docs": "https://pushgate.dev/docs/agent-sandbox"
     }
   ]

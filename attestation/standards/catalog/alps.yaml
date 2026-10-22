@@ -52,13 +52,11 @@ steps:
     status: available
     closes: principal_issued
     when: local
+    actor: person
     why: >-
       ALPS 1 needs a non-human principal the platform issued. This run signed with a local
       key or a human session, so the evidence cannot say an agent signed it.
     action: Enroll an agent identity for this machine and approve it in the browser.
-    agent_action: >-
-      Ask your human to run `cilock enroll agent` and approve it in their browser (you cannot
-      complete the approval yourself), then re-run cilock so it signs as the agent.
     command: cilock enroll agent
   - id: alps-workflow-identity
     target_level: ALPS-1
@@ -76,10 +74,6 @@ steps:
       `id_tokens` entry with audience `sigstore`). On Jenkins, a tenant admin registers the
       controller's issuer with the platform, then the job passes its OIDC token with
       `--signer-fulcio-token`. Other CI has no platform-issued identity yet.
-    agent_action: >-
-      On GitHub Actions add `permissions: id-token: write` to the job that runs cilock; on
-      gitlab.com add an `id_tokens` entry with audience `sigstore` (CI/lock newer than 4.5.0,
-      as on Buildkite and CircleCI). Then re-run it.
   - id: alps-workflow-identity-gitlab
     target_level: ALPS-1
     status: available
@@ -93,9 +87,6 @@ steps:
       Declare an `id_tokens` entry with audience `sigstore` and sign keyless against the
       platform Fulcio (no signing key). This works on gitlab.com and on a self-managed GitLab
       whose issuer the platform Fulcio trusts.
-    agent_action: >-
-      Add an `id_tokens` entry with audience `sigstore` to the job that runs cilock, drop any
-      `-k` signing key, and re-run it.
   - id: alps-timestamp
     target_level: ALPS-1
     status: available
@@ -103,22 +94,18 @@ steps:
     when: any
     why: The envelope carries no trusted timestamp, so a short-lived identity cannot be verified later.
     action: Sign with a timestamp authority.
-    agent_action: Keep `--platform-url` set so the platform TSA is used, or add `--timestamp-servers <tsa-url>` to `cilock run`.
     command: cilock run --step <step> --timestamp-servers <tsa-url> -- <command>
   - id: alps-boundary-attestation
     target_level: ALPS-2
     status: planned
     closes: boundary_by_observer
     when: any
+    actor: person
     why: >-
       ALPS 2 needs an enforced sandbox and a non-agent observer that signs the boundary.
       cilock records no boundary today, so no run can present ALPS 2 evidence yet.
     action: >-
       Coming: boundary attestation in alps-evidence. Until it ships, run the agent inside
       the recommended sandbox so the run already has the boundary the attestation will record.
-    agent_action: >-
-      Coming, not yet available: boundary attestation. You cannot sandbox yourself; ask your
-      human to launch you inside the recommended sandbox (https://pushgate.dev/docs/agent-sandbox)
-      so your runs already have the boundary the attestation will record.
     docs: https://pushgate.dev/docs/agent-sandbox
     design: docs/design/alps-2-boundary-attestation.md

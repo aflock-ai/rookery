@@ -101,29 +101,116 @@ var shapes = map[string]Observations{
 
 func TestGuidanceGolden(t *testing.T) {
 	for name, o := range shapes {
-		for _, audience := range []string{AudienceHuman, AudienceAgent} {
-			for _, scope := range []string{ScopeRun, ScopeVerify} {
-				// Keep the golden set readable: verify-scope goldens only for
-				// the shapes the verify output is documented with.
-				if scope == ScopeVerify && name != "inline-gha-keyless" && name != "provenance-workflow" && name != "gitlab-saas-keyless" {
-					continue
-				}
-				t.Run(name+"/"+scope+"/"+audience, func(t *testing.T) {
-					g := Compute(o, scope, audience)
-					if g == nil {
-						t.Fatal("Compute returned nil: the embedded catalog failed to load")
-					}
-					var human bytes.Buffer
-					g.WriteHuman(&human, "  ")
-					js, err := json.MarshalIndent(g, "", "  ")
-					if err != nil {
-						t.Fatal(err)
-					}
-					base := filepath.Join("testdata", "golden", name+"."+scope+"."+audience)
-					golden(t, base+".txt", human.Bytes())
-					golden(t, base+".json", append(js, '\n'))
-				})
+		for _, scope := range []string{ScopeRun, ScopeVerify} {
+			// Keep the golden set readable: verify-scope goldens only for
+			// the shapes the verify output is documented with.
+			if scope == ScopeVerify && name != "inline-gha-keyless" && name != "provenance-workflow" && name != "gitlab-saas-keyless" {
+				continue
 			}
+			t.Run(name+"/"+scope, func(t *testing.T) {
+				g := Compute(o, scope, AudienceHuman)
+				if g == nil {
+					t.Fatal("Compute returned nil: the embedded catalog failed to load")
+				}
+				var human bytes.Buffer
+				g.WriteHuman(&human, "  ")
+				js, err := json.MarshalIndent(g, "", "  ")
+				if err != nil {
+					t.Fatal(err)
+				}
+				base := filepath.Join("testdata", "golden", name+"."+scope)
+				golden(t, base+".txt", human.Bytes())
+				golden(t, base+".json", append(js, '\n'))
+			})
+		}
+	}
+}
+
+// #14624: the text no longer depends on who runs cilock. When an agent was
+// detected, the default summary used to print agent_action, second-person
+// instructions to the model ("Ask your human to run ..."), which is the shape
+// prompt-injection defenses look for in tool output. Every audience now gets
+// the same neutral steps; only the audience field says who was detected.
+func TestAgentAudienceGetsTheSameGuidance(t *testing.T) {
+	for name, o := range shapes {
+		for _, scope := range []string{ScopeRun, ScopeVerify} {
+			human, agent := Compute(o, scope, AudienceHuman), Compute(o, scope, AudienceAgent)
+			var ht, at bytes.Buffer
+			human.WriteHuman(&ht, "  ")
+			agent.WriteHuman(&at, "  ")
+			if ht.String() != at.String() {
+				t.Errorf("%s/%s: agent text differs:\n%s\n--- human ---\n%s", name, scope, at.String(), ht.String())
+			}
+			if agent.Audience != AudienceAgent {
+				t.Errorf("%s/%s: audience %q, want agent", name, scope, agent.Audience)
+			}
+			agent.Audience = AudienceHuman
+			hj, _ := json.Marshal(human)
+			aj, _ := json.Marshal(agent)
+			if !bytes.Equal(hj, aj) {
+				t.Errorf("%s/%s: agent JSON differs beyond audience:\n%s\n%s", name, scope, aj, hj)
+			}
+		}
+	}
+}
+
+// agentDirected matches prose addressed to a model about its user.
+var agentDirected = regexp.MustCompile(`(?i)\b(your human|ask your|tell your|you cannot|yourself)\b`)
+
+func TestNoStepAddressesTheAgent(t *testing.T) {
+	cats, err := Catalogs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cats {
+		for _, s := range c.Steps {
+			for field, text := range map[string]string{"why": s.Why, "action": s.Action} {
+				if m := agentDirected.FindString(text); m != "" {
+					t.Errorf("%s %s: %q addresses the agent: %s", s.ID, field, m, text)
+				}
+			}
+		}
+	}
+	for name, o := range shapes {
+		for _, aud := range []string{AudienceHuman, AudienceAgent} {
+			var b bytes.Buffer
+			Compute(o, ScopeRun, aud).WriteHuman(&b, "")
+			if m := agentDirected.FindString(b.String()); m != "" {
+				t.Errorf("%s/%s: rendered %q:\n%s", name, aud, m, b.String())
+			}
+		}
+	}
+}
+
+// What agent_action carried as prose, who has to act, is now data: a step a
+// model cannot do alone is actor "person", and an agent relays it.
+func TestNextStepActor(t *testing.T) {
+	want := map[string]string{
+		"alps-agent-identity":       ActorPerson,
+		"alps-boundary-attestation": ActorPerson,
+		"slsa-hosted-runner":        ActorPerson,
+		"slsa-hosted-runner-gitlab": ActorPerson,
+		"slsa-provenance-attestor":  ActorAny,
+		"slsa-timestamp":            ActorAny,
+		"alps-timestamp":            ActorAny,
+	}
+	seen := map[string]bool{}
+	for _, o := range shapes {
+		for _, s := range Compute(o, ScopeRun, AudienceAgent).NextSteps {
+			if s.Actor != ActorPerson && s.Actor != ActorAny {
+				t.Errorf("%s: actor %q", s.ID, s.Actor)
+			}
+			if w, ok := want[s.ID]; ok {
+				seen[s.ID] = true
+				if s.Actor != w {
+					t.Errorf("%s: actor %q, want %q", s.ID, s.Actor, w)
+				}
+			}
+		}
+	}
+	for id := range want {
+		if !seen[id] {
+			t.Errorf("%s: no shape produced it", id)
 		}
 	}
 }
@@ -247,9 +334,9 @@ func TestNeverClaimsAVerifiedLevel(t *testing.T) {
 	t.Logf("%d guidance renderings checked", n)
 }
 
-// TestAgentPhrasing: the agent audience gets the imperative agent_action text,
-// and the provenance workflow is announced as coming, never as a file to use.
-func TestAgentPhrasing(t *testing.T) {
+// TestPlannedStepIsComing: the provenance workflow is announced as coming,
+// never as a file to use, for every audience.
+func TestPlannedStepIsComing(t *testing.T) {
 	g := Compute(shapes["inline-gha-keyless"], ScopeRun, AudienceAgent)
 	var l3 *NextStep
 	for i := range g.NextSteps {
@@ -262,11 +349,5 @@ func TestAgentPhrasing(t *testing.T) {
 	}
 	if l3.Status != StatusPlanned || !strings.HasPrefix(l3.Action, "Coming") || l3.Snippet != "" {
 		t.Fatalf("L3 step must be a snippet-less 'Coming' while planned: %+v", l3)
-	}
-	cats, _ := Catalogs()
-	for _, s := range cats[StandardSLSABuild].Steps {
-		if s.ID == l3.ID && l3.Action != s.AgentAction {
-			t.Fatalf("agent audience got %q, want the catalog's agent_action", l3.Action)
-		}
 	}
 }

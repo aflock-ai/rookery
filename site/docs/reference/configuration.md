@@ -36,7 +36,7 @@ CI/lock does not expose a general `CILOCK_*` env var prefix mirroring its CLI fl
 
 | Mode | What prints on stderr |
 |---|---|
-| `full` | The whole summary: step, signer, storage, every attestor's status, the command exit and the [standards guidance](./standards-guidance.md). |
+| `full` | The whole summary: step, signer, storage, every attestor's status, the command exit and one line with the SLSA Build and ALPS ceilings. `--explain` adds the [standards guidance](./standards-guidance.md): each ceiling's basis and the steps that would raise it. |
 | `short` | One line: the step, `ok` or `FAILED`, the command exit, any failed attestor, the signer, the stored gitoid or outfile, and the tracer. A second line appears only when the trace is partial, naming its gaps. |
 | `none` | Nothing when the run succeeds. A failed run prints the `short` line, and errors print as usual. |
 

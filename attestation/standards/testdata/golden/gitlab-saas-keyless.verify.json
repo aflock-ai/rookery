@@ -1,15 +1,15 @@
 {
   "schema": "cilock.standards-guidance/v1",
-  "scope": "run",
+  "scope": "verify",
   "audience": "human",
   "notice": "A ceiling is the highest level this evidence could support. It is not a verified level: a SLSA Build level needs an assessment of the build platform, and an ALPS level needs an independent verifier.",
   "slsa_build": {
     "spec": "SLSA v1.2 Build track",
-    "ceiling": "L1",
-    "basis": "signed by a keyless workflow identity on a runner not observed to be provider-hosted; a higher level depends on whether you treat your runner operator as the build platform",
+    "ceiling": "L2",
+    "basis": "verified provenance is inline in GitLab CI: signed by the build job's own workflow identity on a provider-hosted runner",
     "verified_level": null,
     "observed": {
-      "hosted_runner": false,
+      "hosted_runner": true,
       "provenance": true,
       "timestamped": true,
       "trusted_builder": false,
@@ -41,18 +41,10 @@
         "status": "future",
         "requires": "requires cilockd (not yet available)"
       }
-    ]
+    ],
+    "derived_level": "ALPS-0"
   },
   "next_steps": [
-    {
-      "id": "slsa-hosted-runner",
-      "standard": "slsa_build",
-      "target_level": "L2",
-      "status": "available",
-      "why": "SLSA Build L2 needs a hosted build platform. A laptop is never one. On a self-hosted runner, CircleCI or Kubernetes it depends on whether you treat your runner operator as the build platform; a provider-hosted runner (GitHub-hosted, gitlab.com SaaS, Buildkite hosted) removes that question.",
-      "action": "Run the build on a provider-hosted runner (GitHub-hosted, gitlab.com SaaS, or Buildkite hosted), or decide that your runner operator counts as the build platform and record why.",
-      "snippet": "jobs:\n  build:\n    runs-on: ubuntu-latest\n"
-    },
     {
       "id": "alps-boundary-attestation",
       "standard": "alps",
@@ -60,6 +52,7 @@
       "status": "planned",
       "why": "ALPS 2 needs an enforced sandbox and a non-agent observer that signs the boundary. cilock records no boundary today, so no run can present ALPS 2 evidence yet.",
       "action": "Coming: boundary attestation in alps-evidence. Until it ships, run the agent inside the recommended sandbox so the run already has the boundary the attestation will record.",
+      "actor": "person",
       "docs": "https://pushgate.dev/docs/agent-sandbox"
     }
   ]

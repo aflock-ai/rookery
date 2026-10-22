@@ -38,10 +38,15 @@ func TestStandardsGuidancePageSaysRunPrintsTheBlockOnlyInTheFullSummary(t *testi
 		"--" + options.SummaryFlag + " " + string(options.SummaryFull),
 		options.SummaryEnv + "=" + string(options.SummaryFull),
 		"`" + string(options.SummaryShort) + "`",
+		"`--" + options.ExplainFlag + "`", // #14623
+		"`actor`",                         // #14624
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("standards-guidance.md does not name %q", want)
 		}
+	}
+	if strings.Contains(page, "phrased as imperative actions for the agent") {
+		t.Error("standards-guidance.md still says agent runs get agent-addressed steps (#14624)")
 	}
 	if strings.Contains(page, "`cilock run` and `cilock verify` print a `standards` block") {
 		t.Error("standards-guidance.md still says cilock run prints the standards block unconditionally")

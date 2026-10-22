@@ -178,6 +178,7 @@ func TestRunSummaryCarriesGuidance(t *testing.T) {
 	s.ComputeStandardsAssessment(false)
 	so, ao := runObservations(s, collectionResult(leaf, true), false, envOf(map[string]string{"GITHUB_ACTIONS": "true"}), noAnchor)
 	s.Standards = standards.ComputeSplit(so, ao, standards.ScopeRun, standards.AudienceAgent)
+	s.ExplainStandards = true
 
 	var human bytes.Buffer
 	s.WriteHuman(&human)
@@ -185,7 +186,8 @@ func TestRunSummaryCarriesGuidance(t *testing.T) {
 		"standards: observed ceilings, NOT verified levels",
 		"SLSA Build: ceiling L2 (inline in GitHub Actions",
 		"to reach L3:",
-		"Coming, not yet published: the isolated provenance workflow",
+		// The neutral action, under the agent audience too (#14624).
+		"Coming: the isolated cilock provenance workflow.",
 		"ALPS-3: requires cilockd (not yet available)",
 	} {
 		if !strings.Contains(human.String(), want) {

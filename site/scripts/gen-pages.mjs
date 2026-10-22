@@ -220,9 +220,9 @@ function renderStandards() {
     '',
     `${esc(s.notice)}`,
     '',
-    // When run prints the block follows its --summary mode
-    // (cilock/internal/options/summary_mode.go, #13184).
-    `\`cilock verify\` prints a \`standards\` block. \`cilock run\` prints it only in the full summary: \`--summary full\` or \`CILOCK_SUMMARY=full\`, which is the default outside CI. In CI the default is \`short\`, one line without the block. Under \`--json\` / \`--format json\` both carry a typed \`standards\` object (schema \`${s.guidance_schema}\`) whatever the summary mode, with \`slsa_build.ceiling\`, \`alps.ceiling\`, \`verified_level: null\` and an ordered \`next_steps[]\`. When a coding agent drives cilock, the steps are phrased as imperative actions for the agent.`,
+    // When run prints the block follows --explain and its --summary mode
+    // (cilock/internal/options/summary_mode.go, #13184, #14623).
+    `\`cilock verify\` prints a \`standards\` block. \`cilock run\` prints it only with \`--explain\`. Without it the full summary (\`--summary full\` or \`CILOCK_SUMMARY=full\`, the default outside CI) has one standards line with both ceilings, and the CI default, \`short\`, has none. Under \`--json\` / \`--format json\` both carry a typed \`standards\` object (schema \`${s.guidance_schema}\`) whatever the summary mode, with \`slsa_build.ceiling\`, \`alps.ceiling\`, \`verified_level: null\` and an ordered \`next_steps[]\`. A step's \`action\` reads the same for every reader, a person or a coding agent; its \`actor\` is \`person\` when the step needs a person's approval or decision, and \`any\` otherwise.`,
     '',
   ];
   for (const c of s.standards || []) {

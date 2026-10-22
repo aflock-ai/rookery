@@ -66,21 +66,23 @@ levels:
 func TestCatalogValidationRefuses(t *testing.T) {
 	cases := map[string]string{
 		"unknown observation": `steps:
-  - {id: a, target_level: L1, status: available, closes: vibes, when: any, why: w, action: a, agent_action: a}`,
+  - {id: a, target_level: L1, status: available, closes: vibes, when: any, why: w, action: a}`,
 		"step for a future level": `steps:
-  - {id: a, target_level: L3, status: planned, closes: trusted_builder, when: any, why: w, action: a, agent_action: a}`,
+  - {id: a, target_level: L3, status: planned, closes: trusted_builder, when: any, why: w, action: a}`,
 		"future step": `steps:
-  - {id: a, target_level: L1, status: future, closes: provenance, when: any, why: w, action: a, agent_action: a}`,
+  - {id: a, target_level: L1, status: future, closes: provenance, when: any, why: w, action: a}`,
 		"available and unpinned": `steps:
-  - {id: a, target_level: L1, status: available, closes: provenance, when: any, why: w, action: a, agent_action: a, snippet: "uses: x@{{pin}}"}`,
+  - {id: a, target_level: L1, status: available, closes: provenance, when: any, why: w, action: a, snippet: "uses: x@{{pin}}"}`,
 		"short pin": `steps:
-  - {id: a, target_level: L1, status: planned, closes: provenance, when: any, why: w, action: a, agent_action: a, pin: abc}`,
+  - {id: a, target_level: L1, status: planned, closes: provenance, when: any, why: w, action: a, pin: abc}`,
 		"builder identity without @": `steps:
-  - {id: a, target_level: L1, status: planned, closes: provenance, when: any, why: w, action: a, agent_action: a, builder_identity: "https://github.com/x/y.yml"}`,
+  - {id: a, target_level: L1, status: planned, closes: provenance, when: any, why: w, action: a, builder_identity: "https://github.com/x/y.yml"}`,
 		"unknown field": `steps:
-  - {id: a, target_level: L1, status: available, closes: provenance, when: any, why: w, action: a, agent_action: a, level: 3}`,
-		"missing agent action": `steps:
-  - {id: a, target_level: L1, status: available, closes: provenance, when: any, why: w, action: a}`,
+  - {id: a, target_level: L1, status: available, closes: provenance, when: any, why: w, action: a, level: 3}`,
+		"agent_action is gone (#14624)": `steps:
+  - {id: a, target_level: L1, status: available, closes: provenance, when: any, why: w, action: a, agent_action: a}`,
+		"unknown actor": `steps:
+  - {id: a, target_level: L1, status: available, closes: provenance, when: any, why: w, action: a, actor: robot}`,
 	}
 	for name, steps := range cases {
 		if _, err := ParseCatalog([]byte(minimalHeader + steps)); err == nil {

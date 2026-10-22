@@ -47,13 +47,13 @@ steps:
     when: any
     why: SLSA Build L1 needs provenance, and this run produced none.
     action: Add the slsa attestor to the cilock run invocation.
-    agent_action: Add `-a slsa` to your `cilock run` command and re-run it.
     command: cilock run --step build -a slsa -- <your build command>
   - id: slsa-hosted-runner
     target_level: L2
     status: available
     closes: hosted_runner
     when: any
+    actor: person
     not_ci: [gitlab]
     why: >-
       SLSA Build L2 needs a hosted build platform. A laptop is never one. On a self-hosted
@@ -63,10 +63,6 @@ steps:
     action: >-
       Run the build on a provider-hosted runner (GitHub-hosted, gitlab.com SaaS, or Buildkite
       hosted), or decide that your runner operator counts as the build platform and record why.
-    agent_action: >-
-      Move this build into a CI job on a provider-hosted runner, for example a GitHub Actions
-      job with `runs-on: ubuntu-latest`. On a self-hosted runner, tell your human that this level
-      depends on whether they treat the runner operator as the build platform.
     snippet: |
       jobs:
         build:
@@ -87,13 +83,6 @@ steps:
       CI/lock release after 4.5.0, which fetches their job token itself (on gitlab.com declare
       an `id_tokens` entry with audience `sigstore`); with CI/lock 4.5.0 or earlier, and on
       Kubernetes, sign through public Sigstore Fulcio.
-    agent_action: >-
-      Sign with the CI job's OIDC identity instead of a key. On GitHub Actions add
-      `permissions: id-token: write` and run cilock through `aflock-ai/cilock-action`. On
-      gitlab.com, Buildkite or CircleCI with a CI/lock newer than 4.5.0, sign keyless against
-      the platform Fulcio (on gitlab.com add an `id_tokens` entry with audience `sigstore`);
-      with CI/lock 4.5.0 or earlier, or on Kubernetes, sign keyless against public Sigstore
-      Fulcio.
     docs: https://cilock.dev/getting-started/quickstart-ci
     uses: aflock-ai/cilock-action
     # The v1.0.4 release commit. A tag can be re-pointed after the reader
@@ -116,6 +105,7 @@ steps:
     status: available
     closes: hosted_runner
     when: any
+    actor: person
     ci: [gitlab]
     why: >-
       SLSA Build L2 needs a hosted build platform. On gitlab.com that is a GitLab-hosted
@@ -124,10 +114,6 @@ steps:
     action: >-
       On gitlab.com, run the job on a GitLab-hosted runner. On a self-managed GitLab, decide
       whether your runner operator counts as the build platform and record why.
-    agent_action: >-
-      On gitlab.com, move the job to a GitLab-hosted runner (a `saas-linux-*` tag). On a
-      self-managed GitLab, tell your human that this level depends on whether they treat the
-      runner operator as the build platform.
     snippet: |
       build:
         tags: [saas-linux-small-amd64]
@@ -144,9 +130,6 @@ steps:
       Sign keyless with the GitLab job's own ID token: declare an `id_tokens` entry with
       audience `sigstore` and run cilock with no signing key. This works on gitlab.com and on
       a self-managed GitLab whose issuer the platform Fulcio trusts.
-    agent_action: >-
-      Add an `id_tokens` entry with audience `sigstore` to the job that runs cilock, drop
-      any `-k` signing key, and re-run it.
     docs: https://cilock.dev/tutorials/gitlab-ci-pipeline
     snippet: |
       build:
@@ -162,7 +145,6 @@ steps:
     when: any
     why: The envelope carries no trusted timestamp, so a short-lived keyless leaf cannot be verified later.
     action: Sign with a timestamp authority.
-    agent_action: Add `--timestamp-servers <tsa-url>` to `cilock run`, or keep `--platform-url` set so the platform TSA is used.
     command: cilock run --step build -a slsa --timestamp-servers <tsa-url> -- <your build command>
   - id: slsa-provenance-workflow
     target_level: L3
@@ -179,10 +161,6 @@ steps:
     action: >-
       Coming: the isolated cilock provenance workflow. When it ships, add a `provenance`
       job that needs the build job and signs the build's subjects under its own identity.
-    agent_action: >-
-      Coming, not yet published: the isolated provenance workflow
-      aflock-ai/cilock-action/.github/workflows/provenance.yml. Do not add it yet; re-run
-      cilock after it ships for the pinned snippet.
     uses: aflock-ai/cilock-action/.github/workflows/provenance.yml
     # Set to the 40-character commit SHA and flip status to `available` when the
     # workflow ships. A test refuses an available step with an unpinned snippet.

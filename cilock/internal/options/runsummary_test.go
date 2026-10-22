@@ -129,16 +129,17 @@ func TestRunSummary_HumanAnchorLine(t *testing.T) {
 }
 
 // TestRunSummary_HumanNoAnchorWarns proves that when no git remote subject is
-// present, the human summary LOUDLY says correlation will not happen rather
-// than staying silent (the silent-correlation-failure footgun from the spec).
+// present on a platform run, the human summary says the product link is lost
+// rather than staying silent (the silent-correlation-failure footgun from the
+// spec), and names the commit the run is still bound to (#14625).
 func TestRunSummary_HumanNoAnchorWarns(t *testing.T) {
 	s := sampleSummary()
 	s.Subjects = []RunSubject{{Name: "https://aflock.ai/attestations/git/v0.1/commithash:1234"}}
 	var buf bytes.Buffer
 	s.WriteHuman(&buf)
 	out := buf.String()
-	if !strings.Contains(out, "no git remote subject") {
-		t.Errorf("expected a loud no-anchor warning, got:\n%s", out)
+	if !strings.Contains(out, "anchor:     git commit 1234 (no git remote, so the platform cannot link this attestation to a repo product)") {
+		t.Errorf("expected the lost product link to be named, got:\n%s", out)
 	}
 }
 
@@ -150,7 +151,7 @@ func TestRunSummary_AnchorIgnoresNonSegmentSubstring(t *testing.T) {
 	s.Subjects = []RunSubject{{Name: "https://aflock.ai/attestations/foo/v0.1/notaremote:value"}}
 	var buf bytes.Buffer
 	s.WriteHuman(&buf)
-	if !strings.Contains(buf.String(), "no git remote subject") {
+	if !strings.Contains(buf.String(), "anchor:     none (no git remote or commit subject") {
 		t.Errorf("matcher should not treat 'notaremote:' as the remote anchor:\n%s", buf.String())
 	}
 }

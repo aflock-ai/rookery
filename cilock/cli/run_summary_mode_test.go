@@ -166,10 +166,29 @@ func TestRunSummaryFullWhenInteractiveOrAsked(t *testing.T) {
 			if r.exit != 0 {
 				t.Fatalf("exit %d:\n%s", r.exit, r.stderr)
 			}
-			if !bytes.Contains(r.stderr, []byte("cilock run summary:")) || !bytes.Contains(r.stderr, []byte("to reach")) {
+			if !bytes.Contains(r.stderr, []byte("cilock run summary:")) || !bytes.Contains(r.stderr, []byte("standards:  ")) {
 				t.Fatalf("want the full summary:\n%s", r.stderr)
 			}
+			// #14623: the next steps are behind --explain.
+			if bytes.Contains(r.stderr, []byte("to reach")) || !bytes.Contains(r.stderr, []byte("--explain")) {
+				t.Fatalf("the full summary must point at --explain, not print the steps:\n%s", r.stderr)
+			}
 		})
+	}
+}
+
+// #14623: --explain prints the standards block the full summary used to carry
+// on every run.
+func TestRunExplainPrintsTheStandardsBlock(t *testing.T) {
+	skipWithoutSh(t)
+	r := runCilockSummary(t, nil, buildScript("0"), "--explain")
+	if r.exit != 0 {
+		t.Fatalf("exit %d:\n%s", r.exit, r.stderr)
+	}
+	for _, want := range []string{"cilock run summary:", "standards: observed ceilings, NOT verified levels", "to reach"} {
+		if !bytes.Contains(r.stderr, []byte(want)) {
+			t.Fatalf("--explain output lacks %q:\n%s", want, r.stderr)
+		}
 	}
 }
 
@@ -272,7 +291,7 @@ func TestRunSummaryFlagInHelp(t *testing.T) {
 		if err := cmd.Execute(); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"--summary", "full", "short", "none", "CILOCK_SUMMARY"} {
+		for _, want := range []string{"--summary", "full", "short", "none", "CILOCK_SUMMARY", "--explain"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("cilock %s --help is missing %q", sub, want)
 			}

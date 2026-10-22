@@ -41,12 +41,15 @@ const (
 	SummaryEnv = "CILOCK_SUMMARY"
 	// SummaryFlag is the flag name on run and attest.
 	SummaryFlag = "summary"
+	// ExplainFlag prints the standards block (basis and next steps) in the
+	// human summary (#14623).
+	ExplainFlag = "explain"
 )
 
 // SummaryFlagUsage is the --summary help text, shared by every command that
 // registers the flag.
 const SummaryFlagUsage = "How much run summary to print on stderr: 'full' (everything, " +
-	"including standards guidance), 'short' (one line: step, verdict, evidence, tracer) or " +
+	"with one standards line; --" + ExplainFlag + " adds the standards next steps), 'short' (one line: step, verdict, evidence, tracer) or " +
 	"'none' (nothing on success; failures and errors still print). Defaults to 'short' when " +
 	"a CI environment is detected (CI=true, JENKINS_URL, GITHUB_ACTIONS, GITLAB_CI, ...) and " +
 	"'full' otherwise; also settable via " + SummaryEnv + ". 'short' and 'none' also lower the " +

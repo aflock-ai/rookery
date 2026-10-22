@@ -45,6 +45,7 @@
       "status": "planned",
       "why": "ALPS 2 needs an enforced sandbox and a non-agent observer that signs the boundary. cilock records no boundary today, so no run can present ALPS 2 evidence yet.",
       "action": "Coming: boundary attestation in alps-evidence. Until it ships, run the agent inside the recommended sandbox so the run already has the boundary the attestation will record.",
+      "actor": "person",
       "docs": "https://pushgate.dev/docs/agent-sandbox"
     }
   ]

@@ -487,6 +487,9 @@ type RunOptions struct {
 	// SummaryRequested is true when the operator set the mode rather than
 	// taking the default (SummaryRequested in summary_mode.go).
 	SummaryRequested bool
+	// Explain prints the standards basis and next steps in the human summary
+	// (--explain). Without it the summary has one standards line.
+	Explain bool
 
 	// NoProductBinding opts a platform-authenticated run out of the fail-closed
 	// product-binding gate, so a legitimate authenticated-but-no-product run (an
@@ -1399,6 +1402,9 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 			"stdout — logr and the human summary stay on stderr, and the wrapped command's "+
 			"own output is redirected to stderr so stdout carries ONLY the JSON object.")
 	cmd.Flags().StringVar(&ro.Summary, SummaryFlag, "", SummaryFlagUsage)
+	cmd.Flags().BoolVar(&ro.Explain, ExplainFlag, false,
+		"Print the standards guidance in the run summary: why each SLSA Build and ALPS ceiling is what it is, "+
+			"and the steps that would raise it. Without it the summary has one standards line. --json always carries it.")
 	var jsonShorthand bool
 	cmd.Flags().BoolVar(&jsonShorthand, "json", false, "Shorthand for --output-format json (structured run result on stdout).")
 	// Resolve --json into OutputFormat at parse time. PreRunE composes with

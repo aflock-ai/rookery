@@ -53,10 +53,20 @@ const (
 	PrincipalWorkflow = "workflow"
 )
 
-// Audience selects the phrasing of next steps.
+// Audience records who cilock detected running it. It no longer changes the
+// next steps: every reader gets the same neutral text, and NextStep.Actor
+// says which steps need a person (#14624).
 const (
 	AudienceHuman = "human"
 	AudienceAgent = "agent"
+)
+
+// Actor says who can complete a next step (#14624): any reader, or only a
+// person (a browser approval, a decision about the build platform, launching
+// an agent in a sandbox). An agent relays a person step instead of doing it.
+const (
+	ActorAny    = "any"
+	ActorPerson = "person"
 )
 
 // Scope says what the observations were taken from.
@@ -253,6 +263,7 @@ type NextStep struct {
 	Status      string `json:"status"`
 	Why         string `json:"why"`
 	Action      string `json:"action"`
+	Actor       string `json:"actor"`
 	Command     string `json:"command,omitempty"`
 	Snippet     string `json:"snippet,omitempty"`
 	Docs        string `json:"docs,omitempty"`
@@ -306,8 +317,8 @@ func ComputeSplit(so, ao Observations, scope, audience string) *Guidance {
 		// step is making the run complete, which the run's own error names.
 		return g
 	}
-	g.NextSteps = append(g.NextSteps, nextSteps(cats[StandardSLSABuild], so, int(slsa), audience)...)
-	g.NextSteps = append(g.NextSteps, nextSteps(cats[StandardALPS], ao, int(alps), audience)...)
+	g.NextSteps = append(g.NextSteps, nextSteps(cats[StandardSLSABuild], so, int(slsa))...)
+	g.NextSteps = append(g.NextSteps, nextSteps(cats[StandardALPS], ao, int(alps))...)
 	return g
 }
 
@@ -379,7 +390,7 @@ func (o Observations) stepApplies(s Step) bool {
 	return len(s.CI) == 0 || contains(s.CI, o.platform())
 }
 
-func nextSteps(c Catalog, o Observations, ceiling int, audience string) []NextStep {
+func nextSteps(c Catalog, o Observations, ceiling int) []NextStep {
 	rank := levelNames[c.Standard]
 	obs := o.observed(c.Standard)
 	type ranked struct {
@@ -406,10 +417,10 @@ func nextSteps(c Catalog, o Observations, ceiling int, audience string) []NextSt
 		s := p.s
 		ns := NextStep{
 			ID: s.ID, Standard: c.Standard, TargetLevel: s.TargetLevel, Status: s.Status,
-			Why: s.Why, Action: s.Action, Docs: s.Docs,
+			Why: s.Why, Action: s.Action, Actor: s.Actor, Docs: s.Docs,
 		}
-		if audience == AudienceAgent {
-			ns.Action = s.AgentAction
+		if ns.Actor == "" {
+			ns.Actor = ActorAny
 		}
 		if s.Status == StatusAvailable {
 			ns.Command = s.Command
@@ -525,6 +536,10 @@ func writeBoundary(b *strings.Builder, indent string, r *BoundaryReport) {
 		fmt.Fprintf(b, "%s    ek.trust: %s%s\n", indent, r.EKTrust, comparand)
 	}
 }
+
+// CeilingPhrase renders a ceiling as the standards block does, for a caller
+// that prints a one-line form of it.
+func CeilingPhrase(std, ceiling string) string { return ceilingPhrase(std, ceiling) }
 
 // ceilingPhrase renders a ceiling. The ALPS one reads as an upper bound in
 // the reader's words, "at most ALPS-N in this setup", so it can never be read

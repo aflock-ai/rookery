@@ -15,6 +15,7 @@
 package options
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -195,6 +196,11 @@ type RunSummary struct {
 	// explicitly requested --summary full sets it. The --json result always
 	// masks them. Never serialized.
 	ShowHostAddresses bool `json:"-"`
+	// ExplainStandards prints the full standards block (basis and next steps)
+	// in the human report; without it the report has one standards line
+	// (#14623). Set by --explain. Never serialized: --json always carries the
+	// whole standards object.
+	ExplainStandards bool `json:"-"`
 
 	// SLSABuildLevel is retained for JSON compatibility with older clients. New
 	// summaries deliberately leave it unset: a command-side producer cannot
@@ -307,19 +313,77 @@ func (s *RunSummary) gitRemoteAnchor() string {
 	return ""
 }
 
+// anchorLine names what binds the collection to a repository (#14625): the
+// git remote a platform product seed keys on, else the commit a commit-bound
+// gate such as Pushgate matches. A missing remote used to print "attestation
+// will NOT correlate to a repo product" on every commit-bound run, which read
+// as "this evidence will not count". It now says what is missing only when it
+// costs something: the product link, when a platform is in play.
+func (s *RunSummary) anchorLine() string {
+	if remote := s.gitRemoteAnchor(); remote != "" {
+		return fmt.Sprintf("  anchor:     git remote %s\n", sanitizeForTerminal(remote))
+	}
+	commit := s.gitCommitAnchor()
+	switch {
+	case commit == "":
+		return "  anchor:     none (no git remote or commit subject, so neither a platform repo product nor a commit-bound gate such as Pushgate can match this attestation)\n"
+	case s.PlatformURL != "":
+		return fmt.Sprintf("  anchor:     git commit %s (no git remote, so the platform cannot link this attestation to a repo product)\n", sanitizeForTerminal(commit))
+	default:
+		return fmt.Sprintf("  anchor:     git commit %s\n", sanitizeForTerminal(commit))
+	}
+}
+
+// gitCommitAnchor is the first 12 characters of the git attestor's
+// `commithash:` subject, or "" when the run carried none.
+func (s *RunSummary) gitCommitAnchor() string {
+	const tok = "commithash:"
+	for _, sub := range s.Subjects {
+		idx := strings.LastIndex(sub.Name, tok)
+		if idx < 0 || (idx > 0 && sub.Name[idx-1] != '/') {
+			continue
+		}
+		hash := sub.Name[idx+len(tok):]
+		return hash[:min(len(hash), 12)]
+	}
+	return ""
+}
+
+// writeStandards prints the standards block under --explain, and otherwise
+// one line with both ceilings and a pointer to it (#14623). The block was
+// about 35 lines, the same on every run of a given setup.
+func (s *RunSummary) writeStandards(b *strings.Builder) {
+	g := s.Standards
+	if g == nil {
+		return
+	}
+	if s.ExplainStandards {
+		g.WriteHuman(b, "  ")
+		return
+	}
+	fmt.Fprintf(b, "  standards:  SLSA Build %s, %s %s (observed ceilings, NOT verified levels); --explain prints the basis and %d next steps\n",
+		standards.CeilingPhrase(standards.StandardSLSABuild, g.SLSABuild.Ceiling),
+		g.ALPS.Spec, standards.CeilingPhrase(standards.StandardALPS, g.ALPS.Ceiling), len(g.NextSteps))
+}
+
 // WriteJSON emits the summary as a single indented JSON object followed by a
-// newline. This is the only thing written to stdout under --json.
+// newline. This is the only thing written to stdout under --json. It does not
+// HTML-escape: the result is read in terminals and by agents, never embedded
+// in a page, and \u003cyour build command\u003e is noise there.
 func (s *RunSummary) WriteJSON(w io.Writer) error {
 	// Always masked: --summary never shapes the --json result, and stdout is
 	// recorded and pasted as often as stderr. The signed predicate keeps the
 	// addresses for anyone who needs them.
 	shown := *s
 	shown.NetworkEgress = s.displayedEgress(false)
-	b, err := json.MarshalIndent(&shown, "", "  ")
-	if err != nil {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(&shown); err != nil {
 		return fmt.Errorf("marshal run summary: %w", err)
 	}
-	if _, err := w.Write(append(b, '\n')); err != nil {
+	if _, err := w.Write(b.Bytes()); err != nil {
 		return fmt.Errorf("write run summary: %w", err)
 	}
 	return nil
@@ -356,14 +420,10 @@ func (s *RunSummary) WriteHuman(w io.Writer) { //nolint:gocyclo // straight-line
 	if s.WorkingDir != "" {
 		fmt.Fprintf(&b, "  workingdir: %s\n", s.WorkingDir)
 	}
-	// The anchor line — the most valuable single fact. Print it whether or
+	// The anchor line, the most valuable single fact. Print it whether or
 	// not it exists, because its ABSENCE is itself the signal an agent needs
 	// (uploaded-but-uncorrelated is a silent failure otherwise).
-	if anchor := s.gitRemoteAnchor(); anchor != "" {
-		fmt.Fprintf(&b, "  anchor:     git remote %s\n", sanitizeForTerminal(anchor))
-	} else {
-		b.WriteString("  anchor:     (no git remote subject — attestation will NOT correlate to a repo product)\n")
-	}
+	b.WriteString(s.anchorLine())
 	if s.Tenant != "" {
 		fmt.Fprintf(&b, "  tenant:     %s\n", sanitizeForTerminal(s.Tenant))
 	}
@@ -419,7 +479,7 @@ func (s *RunSummary) WriteHuman(w io.Writer) { //nolint:gocyclo // straight-line
 	if s.ALPSVerdict != "" {
 		fmt.Fprintf(&b, "  %s\n", s.ALPSVerdict)
 	}
-	s.Standards.WriteHuman(&b, "  ")
+	s.writeStandards(&b)
 	if s.AssuranceLevel != "" {
 		fmt.Fprintf(&b, "  platform authentication: %s (AAL; not a SLSA or ALPS level)\n",
 			sanitizeForTerminal(s.AssuranceLevel))
