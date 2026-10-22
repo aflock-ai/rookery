@@ -24,7 +24,7 @@ const (
 	DarwinBinaryDir     = "/usr/local/libexec/cilockd"
 	DarwinBinaryPath    = DarwinBinaryDir + "/cilock"
 	DarwinStateDir      = "/var/db/cilockd"
-	DarwinPublicDir     = "/var/run/cilockd-public"
+	DarwinPublicDir     = "/var/db/cilockd-public"
 	DarwinLogDir        = "/var/log/cilockd"
 	DarwinLogFile       = DarwinLogDir + "/cilockd.log"
 	DarwinInstallRecord = "/Library/Preferences/" + LaunchdLabel + "/install.json"

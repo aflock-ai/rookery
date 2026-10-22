@@ -44,6 +44,9 @@ const (
 const (
 	bindingCallerIdentity = "caller-identity"
 	bindingRequest        = "request"
+	// bindingInstall is failed_binding for every refusal from the install
+	// and uninstall plans.
+	bindingInstall = "install"
 )
 
 // protocolVersion is the Cilockd-Protocol a rendered object carries.
@@ -96,7 +99,17 @@ var entries = []Entry{
 		Remedy:    "no client action; operator: cilock daemon upgrade when a release names this OS build, else file the OS build",
 	},
 	{
-		Code: "daemon-install-unsafe-path", Actor: ActorOperator, Binding: "install", Evaluated: true,
+		Code: "daemon-install-account-conflict", Actor: ActorOperator, Binding: bindingInstall, Evaluated: true,
+		FirstLine: "an account or group named _cilockd exists but is not the role account install creates",
+		Remedy:    "no client action; operator: remove the _cilockd account and group or give both one id in 450-499, then cilock daemon install",
+	},
+	{
+		Code: "daemon-install-needs-admin", Actor: ActorOperator, Binding: bindingInstall, Evaluated: true,
+		FirstLine: "cilock daemon install and uninstall change system accounts and system directories, so they run only as root",
+		Remedy:    "no client action; operator: run the install through the system authorization dialog, or as root",
+	},
+	{
+		Code: "daemon-install-unsafe-path", Actor: ActorOperator, Binding: bindingInstall, Evaluated: true,
 		FirstLine: "a path cilockd install writes as root is a symlink, a second name of another file, or under a directory another account can write",
 		Remedy:    "no client action; operator: remove the named entry, or make every directory above it root-owned and not group- or other-writable, then rerun the install",
 	},
