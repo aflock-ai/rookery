@@ -40,6 +40,7 @@ func nodeCmd() *cobra.Command {
 		nodeHostCmd("uninstall", "Remove the polkit rule first, then the template, drop-ins and binary (root)", nodeinstall.Uninstall),
 		nodeEnableAgentCmd(),
 		nodeDoctorCmd(),
+		nodeSetupCmd(),
 		nodeEgressProxyCmd(),
 		nodeServeCmd(),
 		nodeShimCmd(),

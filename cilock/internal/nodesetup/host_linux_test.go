@@ -1,0 +1,257 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build linux
+
+// jade:ring local
+
+package nodesetup
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
+	"github.com/stretchr/testify/require"
+)
+
+const ek = "3b1e9c0477a2f1d05e880c3a6b9f2d71a4e01f5c98b37e26c0d41a9b55f8e612"
+
+// fakeHost is a root host under a temp dir. Commands are recorded; `install
+// -d` makes the directory and useradd adds the account, so later phases see
+// what a real host would. Nothing runs as root on the test machine.
+type fakeHost struct {
+	nodeinstall.Host
+	calls  []string
+	users  map[string]*user.User
+	groups map[string][]string
+	fail   map[string]bool
+}
+
+func newHost(t *testing.T) *fakeHost {
+	t.Helper()
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "run/systemd/system"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "dev"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "dev/tpmrm0"), nil, 0o600))
+	self := filepath.Join(t.TempDir(), "cilock")
+	require.NoError(t, os.WriteFile(self, []byte("binary"), 0o755))
+	f := &fakeHost{users: map[string]*user.User{}, groups: map[string][]string{}, fail: map[string]bool{}}
+	nextUID := 1500
+	f.Host = nodeinstall.Host{
+		Root: root, Euid: 0, Self: self,
+		Run: func(name string, args ...string) ([]byte, error) {
+			f.calls = append(f.calls, strings.Join(append([]string{name}, args...), " "))
+			if f.fail[name] {
+				return []byte(name + " failed"), exec.Command("false").Run()
+			}
+			switch name {
+			case "systemd-detect-virt":
+				return []byte("none\n"), exec.Command("false").Run()
+			case "systemctl":
+				return []byte("systemd 255 (255.4)\n"), nil
+			case "pkaction":
+				return []byte("pkaction version 124\n"), nil
+			case "useradd":
+				n := args[len(args)-1]
+				f.users[n] = &user.User{Username: n, Uid: itoa(nextUID), Gid: itoa(nextUID)}
+				f.groups[n] = []string{n}
+				nextUID++
+			case "install":
+				dir := filepath.Join(root, args[len(args)-1])
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					return nil, err
+				}
+			}
+			return nil, nil
+		},
+		LookupUser: func(name string) (*user.User, error) {
+			if u, ok := f.users[name]; ok {
+				return u, nil
+			}
+			return nil, user.UnknownUserError(name)
+		},
+		UserGroups: func(u *user.User) ([]string, error) { return f.groups[u.Username], nil },
+		OwnerOf: func(p string) (int, error) {
+			for _, u := range f.users {
+				if strings.HasSuffix(p, "/srv/"+u.Username) {
+					return atoi(u.Uid), nil
+				}
+			}
+			return 0, nil
+		},
+	}
+	return f
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }
+
+func atoi(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
+}
+
+func defaults() Defaults {
+	return Defaults{
+		Platform: Choice{"https://platform.example.com", FromLogin}, Tenant: Choice{acme.ID, FromLogin}, TenantName: "acme",
+		Agent: Choice{DefaultAgent, FromDefault}, Workspace: Choice{"/srv/" + DefaultAgent, FromDefault},
+	}
+}
+
+func runSetup(t *testing.T, f *fakeHost, d Defaults) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	err := RunHost(Env{Host: f.Host, Out: &out, EKSHA256: func() (string, error) { return ek, nil }}, d)
+	return out.String(), err
+}
+
+// With no flags: the boundary is installed, the node's directories exist,
+// a dedicated cilock-agent account and its workspace are made and enabled,
+// and the approver gets the digest, its ends to compare, and the page.
+func TestRunHostTakesAFreshHostToWaitingForApproval(t *testing.T) {
+	f := newHost(t)
+	out, err := runSetup(t, f, defaults())
+	require.NoError(t, err)
+	for _, want := range []string{
+		"install -d -m 0700 -o cilock-node -g " + f.users["cilock-node"].Gid + " /var/lib/cilock-node",
+		"install -d -m 0755 -o cilock-node -g " + f.users["cilock-node"].Gid + " /run/cilock-node",
+		"useradd --create-home --user-group --shell /usr/sbin/nologin cilock-agent",
+		"install -d -m 0750 -o cilock-agent -g " + f.users[DefaultAgent].Gid + " /srv/cilock-agent",
+	} {
+		require.Contains(t, f.calls, want)
+	}
+	for _, c := range f.calls {
+		require.False(t, strings.HasPrefix(c, "usermod"), "setup must not give any account a standing group: %s", c)
+		// The doctor's polkit probe is the one runuser setup may cause; it
+		// asks systemd for a transient unit and expects a refusal.
+		probe := strings.HasPrefix(c, "runuser -u cilock-node -- systemd-run --no-ask-password")
+		require.False(t, (strings.HasPrefix(c, "runuser") && !probe) || strings.HasPrefix(c, "su "), "setup ran something as another user: %s", c)
+	}
+	_, err = os.Stat(filepath.Join(f.Root, "/etc/systemd/system/cilock-agent@cilock-agent.service.d/10-agent.conf"))
+	require.NoError(t, err, "the agent's drop-in is written")
+	for _, want := range []string{"acme (" + acme.ID + ")", "(login; --tenant)", "cilock-agent", "3b1e 9c04 77a2", "first 3b1e9c04, last 55f8e612",
+		"https://platform.example.com/settings/directory?tab=organization#nodes", "the passkey approval is the authority"} {
+		require.Contains(t, out, want)
+	}
+}
+
+// A rerun with everything in place changes nothing and succeeds.
+func TestRunHostIsSafeToRepeat(t *testing.T) {
+	f := newHost(t)
+	_, err := runSetup(t, f, defaults())
+	require.NoError(t, err)
+	f.calls = nil
+	_, err = runSetup(t, f, defaults())
+	require.NoError(t, err)
+	for _, c := range f.calls {
+		require.False(t, strings.HasPrefix(c, "useradd"), "a rerun created an account again: %s", c)
+	}
+}
+
+// An existing agent account in a privileged group is refused, nothing is
+// enabled for it, and the message says setup never uses such an account.
+func TestRunHostRefusesAnExistingPrivilegedAgent(t *testing.T) {
+	f := newHost(t)
+	f.users[DefaultAgent] = &user.User{Username: DefaultAgent, Uid: "1500", Gid: "1500"}
+	f.groups[DefaultAgent] = []string{DefaultAgent, "docker"}
+	_, err := runSetup(t, f, defaults())
+	require.ErrorContains(t, err, "group docker")
+	require.ErrorContains(t, err, "never uses a human or privileged account")
+	_, statErr := os.Stat(filepath.Join(f.Root, "/etc/systemd/system/cilock-agent@cilock-agent.service.d/10-agent.conf"))
+	require.True(t, os.IsNotExist(statErr), "a privileged agent was enabled")
+}
+
+// An existing agent whose primary group is not named after it (useradd -N)
+// gets its workspace with its own primary gid, never a group named after
+// the account that may not exist.
+func TestRunHostMakesTheWorkspaceWithTheAgentsPrimaryGroup(t *testing.T) {
+	f := newHost(t)
+	f.users[DefaultAgent] = &user.User{Username: DefaultAgent, Uid: "1500", Gid: "100"}
+	f.groups[DefaultAgent] = []string{"users"}
+	_, err := runSetup(t, f, defaults())
+	require.NoError(t, err)
+	require.Contains(t, f.calls, "install -d -m 0750 -o cilock-agent -g 100 /srv/cilock-agent")
+
+	f = newHost(t)
+	_, err = runSetup(t, f, defaults())
+	require.NoError(t, err)
+	require.Contains(t, f.calls, "install -d -m 0750 -o cilock-agent -g "+f.users[DefaultAgent].Gid+" /srv/cilock-agent")
+}
+
+// Root creates a directory only under ancestors nobody else can change: a
+// symlinked ancestor, one the agent owns, or one others can write is
+// refused before any install -d runs, because whoever controls an ancestor
+// can swap it for a symlink between the check and root's mkdir.
+func TestRunHostRefusesAWorkspaceUnderAnAncestorOthersControl(t *testing.T) {
+	cases := map[string]func(t *testing.T, f *fakeHost) string{
+		"symlinked ancestor": func(t *testing.T, f *fakeHost) string {
+			require.NoError(t, os.MkdirAll(filepath.Join(f.Root, "etc"), 0o755))
+			require.NoError(t, os.Symlink(filepath.Join(f.Root, "etc"), filepath.Join(f.Root, "srv")))
+			return "/srv/ws"
+		},
+		"ancestor the agent owns": func(t *testing.T, f *fakeHost) string {
+			require.NoError(t, os.MkdirAll(filepath.Join(f.Root, "srv", DefaultAgent), 0o755))
+			return "/srv/" + DefaultAgent + "/ws"
+		},
+		"ancestor others can write": func(t *testing.T, f *fakeHost) string {
+			require.NoError(t, os.MkdirAll(filepath.Join(f.Root, "shared"), 0o755))
+			require.NoError(t, os.Chmod(filepath.Join(f.Root, "shared"), 0o777))
+			return "/shared/ws"
+		},
+	}
+	for name, arrange := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newHost(t)
+			d := defaults()
+			d.Workspace = Choice{arrange(t, f), FromFlag}
+			_, err := runSetup(t, f, d)
+			require.ErrorContains(t, err, "not a root-owned directory only root can change")
+			for _, c := range f.calls {
+				require.False(t, strings.HasPrefix(c, "install -d -m 0750"), "root created the workspace anyway: %s", c)
+			}
+		})
+	}
+}
+
+func TestRunHostRefusesWithoutRootOrATPM(t *testing.T) {
+	f := newHost(t)
+	f.Euid = 1000
+	_, err := runSetup(t, f, defaults())
+	require.ErrorContains(t, err, "must run as root")
+	require.Empty(t, f.calls)
+
+	f = newHost(t)
+	require.NoError(t, os.Remove(filepath.Join(f.Root, "dev/tpmrm0")))
+	_, err = runSetup(t, f, defaults())
+	require.ErrorIs(t, err, ErrNoTPM)
+	for _, c := range f.calls {
+		require.False(t, strings.HasPrefix(c, "useradd"), "accounts were made on a host with no TPM: %s", c)
+	}
+}
+
+func TestRunHostRefusesAnEKDigestThatIsNotOne(t *testing.T) {
+	f := newHost(t)
+	var out bytes.Buffer
+	err := RunHost(Env{Host: f.Host, Out: &out, EKSHA256: func() (string, error) { return "abc", nil }}, defaults())
+	require.ErrorContains(t, err, "not 64 lowercase hex")
+	err = RunHost(Env{Host: f.Host, Out: &out, EKSHA256: func() (string, error) { return "", errors.New("tpm busy") }}, defaults())
+	require.ErrorContains(t, err, "tpm busy")
+}
