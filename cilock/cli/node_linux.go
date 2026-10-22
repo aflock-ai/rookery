@@ -17,7 +17,10 @@
 package cli
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
@@ -36,6 +39,7 @@ func nodeCmd() *cobra.Command {
 		nodeHostCmd("install", "Install the accounts, the cilock-agent@.service template and the polkit rule (root)", nodeinstall.Install),
 		nodeHostCmd("uninstall", "Remove the polkit rule first, then the template, drop-ins and binary (root)", nodeinstall.Uninstall),
 		nodeEnableAgentCmd(),
+		nodeDoctorCmd(),
 		nodeEgressProxyCmd(),
 		nodeServeCmd(),
 		nodeShimCmd(),
@@ -70,6 +74,56 @@ func nodeEnableAgentCmd() *cobra.Command {
 	_ = cmd.MarkFlagRequired("user")
 	_ = cmd.MarkFlagRequired("workspace")
 	return cmd
+}
+
+// errDoctorFailed is the exit for a doctor run with a failed check; the
+// checks themselves are already printed.
+var errDoctorFailed = errors.New("cilock node doctor: this host cannot carry the boundary as installed")
+
+// nodeDoctorCmd reports whether this host can carry the boundary. It never
+// writes; as root it also probes polkit as cilock-node.
+func nodeDoctorCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "doctor",
+		Short: "Check this host can carry the ALPS 2 boundary (read only; root also probes polkit)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			h, err := nodeinstall.DefaultHost()
+			if err != nil {
+				return err
+			}
+			return writeDoctor(cmd.OutOrStdout(), nodeinstall.Doctor(h), asJSON)
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the checks as one JSON array")
+	return cmd
+}
+
+// writeDoctor prints the checks and returns errDoctorFailed when any failed.
+// A warn or skip does not fail the run.
+func writeDoctor(w io.Writer, checks []nodeinstall.Check, asJSON bool) error {
+	failed := false
+	for _, c := range checks {
+		failed = failed || c.Status == "fail"
+	}
+	if asJSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(checks); err != nil {
+			return err
+		}
+	} else {
+		for _, c := range checks {
+			if _, err := fmt.Fprintf(w, "%-5s %-24s %s\n", c.Status, c.Name, c.Detail); err != nil {
+				return err
+			}
+		}
+	}
+	if failed {
+		return errDoctorFailed
+	}
+	return nil
 }
 
 func nodeHostCmd(use, short string, act func(nodeinstall.Host) error) *cobra.Command {
