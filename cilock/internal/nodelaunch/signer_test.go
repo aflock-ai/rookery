@@ -95,6 +95,25 @@ func ask(t *testing.T, path, line string) (string, []byte) {
 	return "", b
 }
 
+// refusedCode connects and reads the refusal without sending anything. A
+// peer that is not the launch is answered and closed before any request is
+// read, so writing first would race that close: the write can fail with
+// EPIPE, and on Linux a close with the request still unread resets the
+// connection.
+func refusedCode(t *testing.T, path string) string {
+	t.Helper()
+	c, err := net.Dial("unix", path)
+	require.NoError(t, err)
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	b, err := bufio.NewReader(c).ReadBytes('\n')
+	require.NoError(t, err)
+	var res nodeevidence.SignResult
+	require.NoError(t, json.Unmarshal(b, &res))
+	require.NotNil(t, res.Refusal, "a refused peer gets a refusal, got %s", b)
+	return res.Refusal.Code
+}
+
 func readyServer(b nodesigner.Backend) *nodesigner.Server {
 	return &nodesigner.Server{Launch: nodesigner.Launch{ID: "launch-1", ReceiptGitoid: "aa", Principal: "spiffe://td/tenant/t/agent/a"},
 		Backend: b, MaxStatementBytes: 1 << 16}
@@ -142,8 +161,7 @@ func TestSignDoorRefusesAPeerThatIsNotTheLaunch(t *testing.T) {
 			l.UID = tc.uid
 			dr, path := openDoor(t, &SignerDoor{Proc: tc.proc}, stateUnits{st: tc.units}, l)
 			dr.serve(readyServer(b))
-			code, _ := ask(t, path, `{"type":"sign.info"}`)
-			require.Equal(t, tc.code, code)
+			require.Equal(t, tc.code, refusedCode(t, path), "answered before any request is sent")
 			require.Zero(t, b.calls.Load())
 		})
 	}
