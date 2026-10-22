@@ -3,6 +3,7 @@ package auth
 import (
 	"html/template"
 	"io"
+	"strings"
 )
 
 // Callback pages display receipt of a credential, not successful redemption.
@@ -50,27 +51,27 @@ var cilockCallbackPage = template.Must(template.New("cilock-callback").Parse(`<!
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>{{.Title}} · Cilock</title>
+<title>{{.Title}}</title>
 <style>
+:root{--paper:#f7f8fa;--ink:#1a1d27;--blue:#2e5bff;--card:#fff;--line:#d9dce3;--muted:#5a6070;--well:#eef0f4}
+@media(prefers-color-scheme:dark){:root{--paper:#12141b;--ink:#eef0f4;--blue:#6f8cff;--card:#1a1d27;--line:#343846;--muted:#b4b9c6;--well:#242733}}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:24px;
-font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
-background:linear-gradient(135deg,#f1f5f9,#eef2ff);color:#111827}
-.card{width:100%;max-width:40rem;min-width:0;padding:24px;border:1px solid #d1d5db;border-radius:16px;
-background:#fff;box-shadow:0 12px 32px #1118270d;overflow-wrap:anywhere}
-.brand{margin:0 0 20px;font-weight:600;color:#475569}.ok{color:#15803d;font-size:32px}
-h1{font-size:20px;line-height:1.3;margin:8px 0 16px}p{margin:12px 0}
-code{display:block;font-size:12px;white-space:normal}pre.prompt{margin:8px 0 0;padding:8px 12px;border-radius:8px;background:#f1f5f9;font-size:13px;white-space:pre-wrap}code.next{padding:8px 12px;border-radius:8px;background:#f1f5f9;font-size:13px}.hint{font-size:12px;color:#475569}
+font:14px/1.5 "DM Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+background:var(--paper);color:var(--ink)}
+.card{width:100%;max-width:40rem;min-width:0;padding:24px;border:1px solid var(--line);border-radius:16px;
+background:var(--card);box-shadow:0 12px 32px #1a1d270d;overflow-wrap:anywhere}
+.brand{margin:0 0 20px;font-weight:600;color:var(--muted)}.brand b{color:var(--ink);letter-spacing:-.01em}.ok{color:var(--blue);font-size:32px}
+h1{font-size:20px;line-height:1.3;margin:8px 0 16px}p{margin:12px 0}a{color:var(--blue)}
+code{display:block;font-size:12px;white-space:normal}pre.prompt{margin:8px 0 0;padding:8px 12px;border-radius:8px;background:var(--well);font-size:13px;white-space:pre-wrap}code.next{padding:8px 12px;border-radius:8px;background:var(--well);font-size:13px}.hint{font-size:12px;color:var(--muted)}
 button{width:100%;min-height:44px;margin-top:12px;padding:12px 16px;border:0;border-radius:8px;
-background:#2563eb;color:#fff;font:inherit;font-weight:600;cursor:pointer}
-button:hover{background:#1d4ed8}button:focus-visible{outline:2px solid #2563eb;outline-offset:3px}
-@media(prefers-color-scheme:dark){body{background:linear-gradient(135deg,#111827,#1e293b);color:#f1f5f9}
-.card{background:#111827;border-color:#475569}code.next,pre.prompt{background:#1e293b}.brand,.hint{color:#cbd5e1}.ok{color:#4ade80}}
+background:var(--blue);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button:hover{filter:brightness(.92)}button:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
 </style></head><body>
 <main class="card" aria-labelledby="callback-heading">
-<p class="brand">TestifySec · Cilock</p><div class="ok" aria-hidden="true">&#x2713;</div>
+<p class="brand"><b>TestifySec</b> · CI/lock</p><div class="ok" aria-hidden="true">&#x2713;</div>
 <h1 id="callback-heading">{{.Heading}}</h1>
-<p>{{.Label}}: <strong>{{.Value}}</strong></p>
+{{if .Label}}<p>{{.Label}}: <strong>{{.Value}}</strong></p>{{end}}
 {{if .Identity}}<code>{{.Identity}}</code>{{end}}
 <p role="status">{{.Message}}</p>
 {{if .Connect}}<p>{{.Connect}} <a href="{{.PushgateURL}}">Open Pushgate</a></p>
@@ -79,7 +80,7 @@ button:hover{background:#1d4ed8}button:focus-visible{outline:2px solid #2563eb;o
 <button type="button" id="copy-prompt">Copy prompt</button>
 {{end}}{{if .Next}}<p>{{if .Connect}}Or attest a build directly:{{else}}Next, wrap your build so Cilock records its first attestation:{{end}}</p><code class="next">{{.Next}}</code>{{end}}
 <button type="button" id="close-window">Close window</button>
-<p class="hint">When you are done here, close this tab and return to your terminal.</p>
+{{if .Label}}<p class="hint">When you are done here, close this tab and return to your terminal.</p>{{end}}
 </main>
 <script>function closeWindow(){window.close()}document.getElementById('close-window').addEventListener('click',closeWindow);
 var copy=document.getElementById('copy-prompt');if(copy){copy.addEventListener('click',function(){navigator.clipboard.writeText(document.getElementById('agent-prompt').textContent).then(function(){copy.textContent='Copied'})})}</script>
@@ -87,4 +88,21 @@ var copy=document.getElementById('copy-prompt');if(copy){copy.addEventListener('
 
 func writeCilockCallbackPage(w io.Writer, page callbackPage) {
 	_ = cilockCallbackPage.Execute(w, page)
+}
+
+// signInCompleteTitle titles the pages a human sign-in lands on.
+const signInCompleteTitle = "CI/lock sign-in complete"
+
+// HumanSignCallbackHTML is the page the fulcio signer's interactive OIDC
+// listener serves after the browser login behind `cilock sign --human`.
+// sigstore's listener writes one fixed string before the ID token is
+// exchanged, so there is no identity to show and the Message carries the close
+// instruction the hint carries on the other pages.
+func HumanSignCallbackHTML() string {
+	var b strings.Builder
+	writeCilockCallbackPage(&b, callbackPage{
+		Title: signInCompleteTitle, Heading: signInCompleteTitle,
+		Message: "Signed in. You can close this tab and return to your terminal.",
+	})
+	return b.String()
 }

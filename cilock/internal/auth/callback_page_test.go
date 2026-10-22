@@ -12,12 +12,12 @@ import (
 func TestCallbackPagesShareAccessibleEscapedShell(t *testing.T) {
 	payload := strings.Repeat("long-name", 80) + `<img src=x onerror="alert(1)"><script>bad()</script>`
 	for _, tc := range []struct {
-		name, title string
-		render      func(*bytes.Buffer)
+		name, title, heading string
+		render               func(*bytes.Buffer)
 	}{
-		{"login", "Cilock authorized", func(w *bytes.Buffer) { writeCallbackPage(w, payload, "https://pushgate.dev") }},
-		{"login-no-pushgate", "Cilock authorized", func(w *bytes.Buffer) { writeCallbackPage(w, payload, "") }},
-		{"enrollment", "Agent credential received", func(w *bytes.Buffer) { writeEnrollCallbackPage(w, payload, payload) }},
+		{"login", "CI/lock sign-in complete", "Cilock authorized", func(w *bytes.Buffer) { writeCallbackPage(w, payload, "https://pushgate.dev") }},
+		{"login-no-pushgate", "CI/lock sign-in complete", "Cilock authorized", func(w *bytes.Buffer) { writeCallbackPage(w, payload, "") }},
+		{"enrollment", "CI/lock agent credential received", "Agent credential received", func(w *bytes.Buffer) { writeEnrollCallbackPage(w, payload, payload) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -25,8 +25,8 @@ func TestCallbackPagesShareAccessibleEscapedShell(t *testing.T) {
 			page := out.String()
 			for _, want := range []string{
 				`<html lang="en">`, `<meta name="viewport" content="width=device-width, initial-scale=1">`,
-				"<title>" + tc.title + " · Cilock</title>", `<main class="card" aria-labelledby="callback-heading">`,
-				`<h1 id="callback-heading">` + tc.title + `</h1>`, `<p role="status">`,
+				"<title>" + tc.title + "</title>", `<main class="card" aria-labelledby="callback-heading">`,
+				`<h1 id="callback-heading">` + tc.heading + `</h1>`, `<p role="status">`,
 				`id="close-window">Close window</button>`, "close this tab and return to your terminal",
 				"addEventListener('click',closeWindow)",
 				"prefers-color-scheme:dark", "padding:24px", "overflow-wrap:anywhere", "min-height:44px", "button:focus-visible",
@@ -112,5 +112,40 @@ func TestLoginCallbackNamesTheFirstRun(t *testing.T) {
 	writeEnrollCallbackPage(&out, "", "agent-id")
 	if strings.Contains(out.String(), "cilock run") {
 		t.Fatal("agent enrollment receipt must not suggest a human first run")
+	}
+}
+
+// The Fulcio browser login behind `cilock sign --human` serves this page from
+// sigstore's localhost listener. It used to serve sigstore's own default
+// ("sigstore authentication successful!"), which named the wrong product.
+func TestHumanSignCallbackPageIsCilocks(t *testing.T) {
+	page := HumanSignCallbackHTML()
+	for _, want := range []string{
+		"<title>CI/lock sign-in complete</title>",
+		"TestifySec", "CI/lock",
+		"Signed in. You can close this tab and return to your terminal.",
+		"#f7f8fa", "#1a1d27", "#2e5bff", `"DM Sans"`,
+		`<main class="card" aria-labelledby="callback-heading">`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("sign-in page is missing %q", want)
+		}
+	}
+	if strings.Contains(strings.ToLower(page), "sigstore") {
+		t.Fatal("sign-in page names sigstore")
+	}
+	// Self-contained: the listener serves one string, so nothing may load
+	// from elsewhere.
+	for _, external := range []string{"<link", "src=", "@import", "url(", "http://", "https://"} {
+		if strings.Contains(page, external) {
+			t.Errorf("sign-in page references an external asset: %q", external)
+		}
+	}
+	// The page renders before the token exists, so there is no identity or
+	// next step to show.
+	for _, absent := range []string{"<strong>", "<code", `id="agent-prompt"`} {
+		if strings.Contains(page, absent) {
+			t.Errorf("sign-in page renders %q with nothing to show", absent)
+		}
 	}
 }

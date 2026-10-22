@@ -34,6 +34,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
+	fulciosigner "github.com/aflock-ai/rookery/plugins/signers/fulcio"
 	"github.com/spf13/cobra"
 )
 
@@ -128,6 +129,10 @@ func newSignCmd() (*cobra.Command, *options.SignOptions) {
 }
 
 const humanFlag = "human"
+
+// The browser login behind --human (and any other interactive fulcio signer)
+// lands on cilock's own page, not sigstore's default.
+func init() { fulciosigner.InteractiveCallbackHTML = auth.HumanSignCallbackHTML() }
 
 // selectHumanBrowserSigner turns --human into the platform's interactive
 // (browser) Fulcio flow: Fulcio URL, OIDC issuer and client id derived from

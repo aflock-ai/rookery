@@ -423,7 +423,7 @@ func writeEnrollCallbackPage(w io.Writer, displayName, agentID string) {
 		label = "agent"
 	}
 	writeCilockCallbackPage(w, callbackPage{
-		Title: "Agent credential received", Heading: "Agent credential received",
+		Title: "CI/lock agent credential received", Heading: "Agent credential received",
 		Label: "Agent", Value: label, Identity: "agent/" + agentID,
 		Message: "Return to your terminal. Cilock will confirm enrollment after activating the credential with the platform.",
 	})

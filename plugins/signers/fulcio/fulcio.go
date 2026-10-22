@@ -171,6 +171,19 @@ func init() { //nolint:funlen
 	)
 }
 
+// InteractiveCallbackHTML is the page the interactive OIDC flow's localhost
+// listener serves once the browser login returns. Empty keeps sigstore's
+// default page; cilock sets its own so the tab names the product that asked.
+var InteractiveCallbackHTML string
+
+// InteractiveTokenGetter is the token getter the interactive OIDC flow uses.
+func InteractiveTokenGetter() oauthflow.TokenGetter {
+	if InteractiveCallbackHTML == "" {
+		return oauthflow.DefaultIDTokenGetter
+	}
+	return &oauthflow.InteractiveIDTokenGetter{HTMLPage: InteractiveCallbackHTML}
+}
+
 type FulcioSignerProvider struct {
 	FulcioURL       string
 	OidcIssuer      string
@@ -333,7 +346,7 @@ func (fsp FulcioSignerProvider) Signer(ctx context.Context) (cryptoutil.Signer, 
 		// launches cilock and a human completes browser auth in their
 		// own session need this to work even when stdin isn't a terminal.
 		log.Infof("Starting interactive OIDC flow (issuer=%s, client=%s) — a browser window will open for human approval", fsp.OidcIssuer, fsp.OidcClientID)
-		tok, err := oauthflow.OIDConnect(fsp.OidcIssuer, fsp.OidcClientID, "", fsp.OidcRedirectUrl, oauthflow.DefaultIDTokenGetter)
+		tok, err := oauthflow.OIDConnect(fsp.OidcIssuer, fsp.OidcClientID, "", fsp.OidcRedirectUrl, InteractiveTokenGetter())
 		if err != nil {
 			return nil, fmt.Errorf("interactive OIDC flow failed: %w", err)
 		}

@@ -308,7 +308,7 @@ const loginAAL2NoticeCode = "AAL2_REQUIRED_FROM_V5"
 // by any other local process — so the value is escaped to neutralize XSS.
 func writeCallbackPage(w io.Writer, tenant, pushgateOrigin string) {
 	page := callbackPage{
-		Title: "Cilock authorized", Heading: "Cilock authorized",
+		Title: signInCompleteTitle, Heading: "Cilock authorized",
 		Label: "Tenant", Value: tenant,
 		Message: "The platform sent your sign-in credential to Cilock. Return to your terminal to continue.",
 		Next:    FirstRunCommand,
