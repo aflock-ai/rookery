@@ -8,6 +8,8 @@
  * First-party serving bypasses ad blockers and Safari ITP cookie capping.
  */
 
+import { factorsUpstreamHeaders } from '../_lib/factors-proxy';
+
 interface Env {
   // no bindings needed for the proxy
 }
@@ -66,21 +68,8 @@ async function handleApiRequest(context: EventContext<Env, string, unknown>): Pr
   const targetUrl = new URL(`${FACTORS_API_HOST}/${apiPath}`);
   url.searchParams.forEach((value, key) => targetUrl.searchParams.set(key, value));
 
-  const headers = new Headers(context.request.headers);
-  headers.delete('host');
-  headers.delete('cf-connecting-ip');
-  headers.delete('cf-ray');
-  headers.delete('cf-visitor');
-  headers.delete('cf-ipcountry');
-  headers.set('Host', 'api.factors.ai');
-
-  // Preserve the real client IP so Factors' reverse-IP matching works.
-  const clientIP =
-    context.request.headers.get('cf-connecting-ip') || context.request.headers.get('x-forwarded-for');
-  if (clientIP) {
-    headers.set('X-Forwarded-For', clientIP);
-    headers.set('X-Real-IP', clientIP);
-  }
+  // Never the Access cookie or any Cf-* header (judge: factors-proxy.test.mjs).
+  const headers = factorsUpstreamHeaders(context.request.headers);
 
   try {
     const response = await fetch(targetUrl.toString(), {

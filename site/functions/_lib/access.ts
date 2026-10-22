@@ -31,7 +31,8 @@ export async function verifyAccessEmail(token: string): Promise<string | null> {
   if (payload.iss !== ACCESS_TEAM) return null;
   const auds = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
   if (!auds.includes(ACCESS_AUD)) return null;
-  if (typeof payload.exp === 'number' && Date.now() / 1000 > payload.exp) return null;
+  // Access always sets exp; a token without a numeric one never expires, so refuse it.
+  if (typeof payload.exp !== 'number' || Date.now() / 1000 > payload.exp) return null;
   try {
     const jwks = await fetch(`${ACCESS_TEAM}/cdn-cgi/access/certs`).then((r) => r.json()) as { keys?: (JsonWebKey & { kid?: string })[] };
     const jwk = (jwks.keys || []).find((k) => k.kid === header.kid);
