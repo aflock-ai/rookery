@@ -16,6 +16,8 @@
 package workflow
 
 import (
+	"crypto"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -23,6 +25,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/timestamp"
 	"github.com/stretchr/testify/require"
@@ -102,4 +105,42 @@ func TestEnvelopeSignerRefusesEveryOtherWayToSign(t *testing.T) {
 	require.NoError(t, validateRunOpts(runOptions{stepName: "alone", envelopeSigner: rec.sign}),
 		"an envelope signer is a signer: no local signer is needed beside it")
 	require.Empty(t, rec.statements)
+}
+
+// A companion carries the companion subjects only when they are set; unset,
+// its statement is byte for byte what the workflow framed before the option
+// existed: its own subjects, none leading.
+func TestCompanionSubjectsLeadCompanionsOnlyWhenSet(t *testing.T) {
+	receipt := map[string]cryptoutil.DigestSet{"launch-receipt": {{Hash: crypto.SHA256, GitOID: true}: "ab"}}
+	newParent := func() (*companionParent, *inventoryCompanion) {
+		inv := &inventoryCompanion{body: "files"}
+		return &companionParent{
+			bulkAttestor: bulkAttestor{name: "material", typeURI: "https://example.test/attestations/material/v0.3", body: "compact"},
+			companions:   []attestation.Attestor{inv},
+		}, inv
+	}
+
+	plain := &recordingSigner{}
+	parent, inv := newParent()
+	_, err := RunWithExports("plain", RunWithEnvelopeSigner(plain.sign), RunWithAttestors([]attestation.Attestor{parent}))
+	require.NoError(t, err)
+	want, err := marshalStatement(inv, inv.Type(), nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, want, plain.statements[0], "without the option a companion is framed exactly as before")
+
+	bound := &recordingSigner{}
+	parent, _ = newParent()
+	_, err = RunWithExports("bound", RunWithEnvelopeSigner(bound.sign), RunWithAttestors([]attestation.Attestor{parent}),
+		RunWithCompanionSubjects(receipt), RunWithAdditionalSubjects(receipt))
+	require.NoError(t, err)
+	require.Len(t, bound.statements, 2, "companion, then collection")
+	for i, raw := range bound.statements {
+		var st intoto.Statement
+		require.NoError(t, json.Unmarshal(raw, &st))
+		require.Equal(t, "launch-receipt", st.Subject[0].Name, "statement %d leads with the receipt", i)
+	}
+	var companion intoto.Statement
+	require.NoError(t, json.Unmarshal(bound.statements[0], &companion))
+	require.Equal(t, fileinventory.Type, companion.PredicateType)
+	require.Len(t, companion.Subject, 1, "the collection's subjects never reach a companion")
 }

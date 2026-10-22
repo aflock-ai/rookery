@@ -23,6 +23,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/canonicaljson"
@@ -33,9 +34,10 @@ import (
 // our own gate produces and set it at four times that.
 const MaxSubjects = 10000
 
-// PredicateTypes is the closed list of what the node signs: collections,
-// never a policy, VSA, receipt, registration or provenance.
-var PredicateTypes = []string{attestation.CollectionType, attestation.CollectionTypeV02}
+// PredicateTypes is the closed list of what the node signs: collections and
+// the file inventories a compact collection detaches, each naming this
+// launch's receipt; never a policy, VSA, receipt, registration or provenance.
+var PredicateTypes = []string{attestation.CollectionType, attestation.CollectionTypeV02, fileinventory.Type}
 
 // refuse is a failed check: a node-signer code and constant text plus values
 // the node measured, never a string the agent sent.
@@ -66,7 +68,7 @@ func Validate(payloadType string, payload []byte, receiptGitoid string, maxBytes
 		return refuse(nodeevidence.RefuseSignerRequest, "statement _type is not %s", intoto.StatementTypeV1)
 	}
 	if json.Unmarshal(m["predicateType"], &predicateType) != nil || !slices.Contains(PredicateTypes, predicateType) {
-		return refuse(nodeevidence.RefuseSignerType, "predicate type is not a collection")
+		return refuse(nodeevidence.RefuseSignerType, "predicate type is not a collection or a file inventory")
 	}
 	if p := bytes.TrimSpace(m["predicate"]); len(p) == 0 || p[0] != '{' {
 		return refuse(nodeevidence.RefuseSignerRequest, "predicate is not a JSON object")

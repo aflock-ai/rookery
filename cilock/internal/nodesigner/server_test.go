@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
@@ -127,6 +128,16 @@ func TestSignerSignsTheExactBytesItChecked(t *testing.T) {
 	assert.Equal(t, "2222", res.Gitoid)
 }
 
+// A compact collection's detached file inventory is signed when it names this
+// launch's receipt, exactly as the collection must.
+func TestSignerSignsAFileInventoryBoundToThisLaunch(t *testing.T) {
+	b := &fakeBackend{}
+	payload := statement(func(s map[string]any) { s["predicateType"] = fileinventory.Type })
+	res := serve(t, newServer(b), request(payload, nil))
+	require.Nil(t, res.Refusal)
+	assert.Equal(t, payload, b.payload)
+}
+
 func TestSignerRefusesEveryRowItOwns(t *testing.T) {
 	setSubjects := func(subjects ...any) func(map[string]any) {
 		return func(s map[string]any) { s["subject"] = subjects }
@@ -187,6 +198,15 @@ func TestSignerRefusesEveryRowItOwns(t *testing.T) {
 			"digest": map[string]any{nodeevidence.LaunchReceiptDigest: strings.Repeat("2", 64)}})), nil), nodeevidence.RefuseSignerBinding},
 		{"launch-receipt with a second digest", request(statement(setSubjects(map[string]any{"name": nodeevidence.SubjectLaunchReceipt,
 			"digest": map[string]any{nodeevidence.LaunchReceiptDigest: testReceipt, "sha256": "ab"}})), nil), nodeevidence.RefuseSignerBinding},
+		{"file inventory for another launch", request(statement(func(s map[string]any) {
+			s["predicateType"] = fileinventory.Type
+			s["subject"] = []any{map[string]any{"name": nodeevidence.SubjectLaunchReceipt,
+				"digest": map[string]any{nodeevidence.LaunchReceiptDigest: strings.Repeat("2", 64)}}}
+		}), nil), nodeevidence.RefuseSignerBinding},
+		{"file inventory naming no receipt", request(statement(func(s map[string]any) {
+			s["predicateType"] = fileinventory.Type
+			s["subject"] = []any{product}
+		}), nil), nodeevidence.RefuseSignerBinding},
 		{"request names another launch", request(statement(nil), func(r *nodeevidence.SignRequest) { r.LaunchID = "launch-2" }), nodeevidence.RefuseSignerBinding},
 		{"request names another receipt", request(statement(nil), func(r *nodeevidence.SignRequest) { r.ReceiptGitoid = strings.Repeat("3", 64) }), nodeevidence.RefuseSignerBinding},
 	}

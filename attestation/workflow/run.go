@@ -46,6 +46,9 @@ type runOptions struct {
 	// envelopeSigner, when set, signs every statement in place of signers
 	// and timestampers. See RunWithEnvelopeSigner.
 	envelopeSigner EnvelopeSigner
+	// companionSubjects lead every companion statement. See
+	// RunWithCompanionSubjects.
+	companionSubjects map[string]cryptoutil.DigestSet
 }
 
 type RunOption func(ro *runOptions)
@@ -113,6 +116,32 @@ func RunWithEnvelopeSigner(sign EnvelopeSigner) RunOption {
 	return func(ro *runOptions) {
 		ro.envelopeSigner = sign
 	}
+}
+
+// RunWithCompanionSubjects adds subjects to every companion statement
+// (attestation.CompanionExporter), sorted ahead of the companion's own. A
+// companion otherwise carries only its own subjects; this is for a binding
+// every signed statement must name, such as the ALPS 2 node's launch-receipt.
+// It never adds the collection's subjects, so a companion stays unreachable
+// from a commit-keyed lookup.
+func RunWithCompanionSubjects(subjects map[string]cryptoutil.DigestSet) RunOption {
+	return func(ro *runOptions) {
+		ro.companionSubjects = subjects
+	}
+}
+
+// companionFraming is a companion statement's subjects and leading names:
+// its own subjects alone, or with the companion subjects merged in first.
+func (ro runOptions) companionFraming(own map[string]cryptoutil.DigestSet) (map[string]cryptoutil.DigestSet, []string) {
+	if len(ro.companionSubjects) == 0 {
+		return own, nil
+	}
+	leading := make([]string, 0, len(ro.companionSubjects))
+	for name := range ro.companionSubjects {
+		leading = append(leading, name)
+	}
+	sort.Strings(leading)
+	return mergeCollectionSubjects(own, ro.companionSubjects), leading
 }
 
 // signStatement is the one place a run signs a statement: through the
@@ -410,7 +439,8 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 						// manifest's inclusionproof.MaxManifestBytes) and its own upload
 						// consent. A 4 MiB ceiling here would refuse --material-manifest
 						// on any repository with a few thousand files.
-						envelope, err = createAndSignEnvelope(companion, companion.Type(), ownSubjects, nil, 0, ro.signStatement)
+						subjects, leading := ro.companionFraming(ownSubjects)
+						envelope, err = createAndSignEnvelope(companion, companion.Type(), subjects, leading, 0, ro.signStatement)
 						if err != nil {
 							return result, fmt.Errorf("failed to sign companion envelope for %s/%s: %w", r.Attestor.Name(), companion.Name(), err)
 						}

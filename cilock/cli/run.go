@@ -1146,7 +1146,9 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		workflow.RunWithMaxStatementBytes(int(ro.MaxAttestationBytes)),
 	}
 	if ns != nil {
-		runOpts = append(runOpts, workflow.RunWithEnvelopeSigner(ns.sign))
+		// A detached inventory goes to the node too, bound to the same receipt.
+		runOpts = append(runOpts, workflow.RunWithEnvelopeSigner(ns.sign),
+			workflow.RunWithCompanionSubjects(map[string]cryptoutil.DigestSet{nodeevidence.SubjectLaunchReceipt: additionalSubjects[nodeevidence.SubjectLaunchReceipt]}))
 	} else {
 		runOpts = append(runOpts, workflow.RunWithSigners(signers...), workflow.RunWithTimestampers(timestampers...))
 	}

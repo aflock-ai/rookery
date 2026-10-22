@@ -165,7 +165,7 @@ var entries = []Entry{
 	},
 	{
 		Code: "node-signer-type", Actor: ActorAgent, Binding: "payload-type", Evaluated: true,
-		FirstLine: "the node signs only in-toto attestation collections; this payload or predicate type is refused",
+		FirstLine: "the node signs only in-toto attestation collections and their file inventories; this payload or predicate type is refused",
 		Remedy:    "sign only collections through the node; policies, receipts and provenance are never signed here",
 	},
 	{

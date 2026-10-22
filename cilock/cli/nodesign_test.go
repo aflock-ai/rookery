@@ -27,6 +27,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodesigner"
@@ -166,6 +167,34 @@ func TestNodeSignedRunWritesTheNodesEnvelope(t *testing.T) {
 	require.Equal(t, map[string]string{nodeevidence.LaunchReceiptDigest: nodeTestReceipt}, st.Subject[0].Digest)
 }
 
+// A product inventory the compact profile detaches goes through the node as
+// its own statement, naming the same receipt as the collection.
+func TestNodeSignsADetachedInventoryBoundToTheReceipt(t *testing.T) {
+	inventoryProfile(t, "compact", "0")
+	backend := &nodeTestBackend{signer: nodeTestSigner(t)}
+	dir := nodeLaunch(t, backend, 0)
+	ro := nodeRunOptions(t)
+	ns, err := openNodeSigner(&cobra.Command{}, &ro)
+	require.NoError(t, err)
+	_, _, err = inventoryCapture(t, func() error {
+		return runRunWith(t.Context(), ro, []string{"sh", "-c", "printf output > product"}, nil, nil, ns)
+	})
+	require.NoError(t, err)
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	types := map[string]bool{}
+	for _, payload := range backend.payloads {
+		var st intoto.Statement
+		require.NoError(t, json.Unmarshal(payload, &st))
+		types[st.PredicateType] = true
+		require.Equal(t, nodeevidence.SubjectLaunchReceipt, st.Subject[0].Name, "%s leads with the receipt", st.PredicateType)
+	}
+	require.True(t, types[fileinventory.Type], "the inventory was detached and signed: %v", types)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, len(backend.payloads), "every signed statement is written")
+}
+
 func TestNodeRefusalWritesNothing(t *testing.T) {
 	backend := &nodeTestBackend{refusal: &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerUpload}}
 	dir := nodeLaunch(t, backend, 0)
@@ -230,9 +259,28 @@ func TestNodeSocketUnreachableRefusesBeforeTheCommand(t *testing.T) {
 		t.Setenv(experimentalNodeEnv, "1")
 		t.Setenv(nodeevidence.SignerSocketEnv, testhome.SocketPath(t, "nobody.sock"))
 		t.Setenv(collectionDirEnv, t.TempDir())
+		t.Setenv(launchIDEnv, nodeTestLaunch)
 		err := executeRefusal(t, newCmd)
 		require.ErrorContains(t, err, nodeevidence.RefuseSignerUnreachable)
 	}
+}
+
+// The launch comes from the shim's CILOCK_LAUNCH_ID, never from whatever the
+// socket says it serves: without one the run refuses before asking (#14746).
+// An explicitly empty socket variable is set, so it routes and refuses too.
+func TestNodeSocketWithoutALaunchIDRefuses(t *testing.T) {
+	backend := &nodeTestBackend{signer: nodeTestSigner(t)}
+	nodeLaunch(t, backend, 0)
+	t.Setenv(launchIDEnv, "")
+	ro := nodeRunOptions(t)
+	_, err := openNodeSigner(&cobra.Command{}, &ro)
+	require.ErrorContains(t, err, launchIDEnv+" is empty")
+	require.Zero(t, backend.requests())
+
+	t.Setenv(launchIDEnv, nodeTestLaunch)
+	t.Setenv(nodeevidence.SignerSocketEnv, "")
+	_, err = openNodeSigner(&cobra.Command{}, &ro)
+	require.ErrorContains(t, err, nodeevidence.RefuseSignerUnreachable)
 }
 
 func TestNodeSocketRefusesEveryOtherSignerStoreAndExport(t *testing.T) {

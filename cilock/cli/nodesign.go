@@ -91,8 +91,14 @@ func openNodeSigner(cmd *cobra.Command, o *options.RunOptions) (*nodeSigner, err
 	if !filepath.IsAbs(dir) {
 		return nil, fmt.Errorf("%s is set but %s is not an absolute directory; run inside a launch", nodeevidence.SignerSocketEnv, collectionDirEnv)
 	}
+	// The launch this process belongs to comes from the shim, never from the
+	// socket: an absent one is refused, not read as "whatever the socket serves".
+	launchID := os.Getenv(launchIDEnv)
+	if launchID == "" {
+		return nil, fmt.Errorf("%s is set but %s is empty; run inside a launch", nodeevidence.SignerSocketEnv, launchIDEnv)
+	}
 	ns := &nodeSigner{socket: socket, collectionDir: dir, dial: dialNodeSocket}
-	if err := ns.loadInfo(os.Getenv(launchIDEnv)); err != nil {
+	if err := ns.loadInfo(launchID); err != nil {
 		return nil, err
 	}
 	o.Offline = true
@@ -167,7 +173,7 @@ func (ns *nodeSigner) loadInfo(launchID string) error {
 	switch {
 	case info.Type != nodeevidence.MsgSignInfoResult:
 		return fmt.Errorf("node sign.info: answer type %q", info.Type)
-	case launchID != "" && info.LaunchID != launchID:
+	case info.LaunchID != launchID:
 		return fmt.Errorf("node sign.info: the signer serves launch %q, not %s=%q", info.LaunchID, launchIDEnv, launchID)
 	case !lowerHex64.MatchString(info.ReceiptGitoid):
 		return errors.New("node sign.info: receipt_gitoid is not 64 lowercase hex digits")
