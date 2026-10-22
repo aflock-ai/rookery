@@ -13,32 +13,45 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aflock-ai/rookery/cilock/internal/testhome"
 )
 
-// box starts this test binary as the fake observer in the box form: it
-// connects back to a socket Serve listens on, as launchd would start it from
-// the plist. It returns the listener, the started "job", and the marker the
-// command writes when it runs.
-func box(t *testing.T, mode string) (*net.UnixListener, *exec.Cmd, string) {
+// listen is the node's report socket that Serve accepts on.
+func listen(t *testing.T) *net.UnixListener {
 	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "report.sock")
+	path := testhome.SocketPath(t, "report.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
+// start runs this test binary as the fake observer in the box form: it
+// connects back to ln, as launchd would start it from the plist. It returns
+// the started "job" and the marker the command writes when it runs.
+func start(t *testing.T, ln *net.UnixListener, mode string) (*exec.Cmd, string) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	marker := filepath.Join(dir, "ran")
-	cmd := exec.Command(exe, "--report-socket", path, "--", marker)
+	marker := filepath.Join(t.TempDir(), "ran")
+	cmd := exec.Command(exe, "--report-socket", ln.Addr().String(), "--", marker)
 	cmd.Env = append(os.Environ(), fakeObserverEnv+"="+mode)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd, marker
+}
+
+func box(t *testing.T, mode string) (*net.UnixListener, *exec.Cmd, string) {
+	t.Helper()
+	ln := listen(t)
+	cmd, marker := start(t, ln, mode)
 	return ln, cmd, marker
 }
 
@@ -72,12 +85,11 @@ func TestServeObservesTheBoxJob(t *testing.T) {
 }
 
 // A process that is not the box job is refused even when it connects first,
-// and Serve goes on to accept the job.
+// and Serve goes on to accept the job. The impostor connects before the job
+// exists, so it is first in the accept queue and Serve must deal with it.
 func TestServeRefusesAnotherProcessFirst(t *testing.T) {
 	fakeVerify(t, func(int) error { return nil })
-	ln, job, marker := box(t, "ok")
-	// This test process races the job to the socket. Its connection is not
-	// the job's, so it must never be handed the go byte.
+	ln := listen(t)
 	impostor, err := net.Dial("unix", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -86,13 +98,18 @@ func TestServeRefusesAnotherProcessFirst(t *testing.T) {
 	if _, err := impostor.Write([]byte("{\"v\":1,\"ready\":true}\n")); err != nil {
 		t.Fatal(err)
 	}
+	job, marker := start(t, ln, "ok")
 	obs, err := Serve(ln, job.Process.Pid)
 	if err != nil || obs.Report.Status != StatusObserved || !ran(marker) {
 		t.Fatalf("report %+v err %v ran %t: want the job observed", obs.Report, err, ran(marker))
 	}
+	// Serve must have closed the impostor: no go byte, and EOF or a reset
+	// rather than a timeout, which would mean it was never accepted at all.
 	_ = impostor.SetReadDeadline(time.Now().Add(time.Second))
-	if b := make([]byte, 1); func() bool { n, _ := impostor.Read(b); return n == 1 }() {
-		t.Fatal("the impostor was sent the go byte")
+	n, err := impostor.Read(make([]byte, 1))
+	var ne net.Error
+	if n != 0 || err == nil || (errors.As(err, &ne) && ne.Timeout()) {
+		t.Fatalf("impostor read %d bytes, err %v: want its connection closed by Serve, no go byte", n, err)
 	}
 }
 
