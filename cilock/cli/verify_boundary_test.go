@@ -81,8 +81,6 @@ func vectorBoundary(t *testing.T, sessionSPKI string, mut ...func(*nodeevidence.
 	lb.Session.KeySHA256 = sessionSPKI
 	lb.Session.Principal = vectorAgentURI // what agentLeafShape issues
 	lb.Profile.TemplateSHA256 = nodeunit.TemplateSHA256()
-	// No bind is credited before the mountinfo rule (B4m): drop the vector's.
-	lb.Profile.Dropins[0].Directives = lb.Profile.Dropins[0].Directives[:1]
 	// B5 credits only systemd node masks until the rows can prove the
 	// template's fresh /run tmpfs (F1d): put host /run there, masked.
 	for i, r := range lb.Mounts.Agent {

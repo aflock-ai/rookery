@@ -44,10 +44,6 @@ var unitRe = regexp.MustCompile(`^cilock-agent@[a-z_][a-z0-9_-]*\.service$`)
 
 func isHex64(s string) bool { return hex64re.MatchString(s) }
 
-// reasonB4mPending is the one refusal F1 gives a bind: the agent's mount table
-// is not read back yet. B4m replaces it.
-const reasonB4mPending = "the agent's mount table is not verified yet (B4m)"
-
 type failures []Failure
 
 func (f *failures) add(c Check, format string, args ...any) {
@@ -247,12 +243,9 @@ func checkDropin(f *failures, pr Profile, p Policy) {
 	if len(wd) > 1 || len(rw) > 1 || len(wd) != len(rw) || (len(wd) == 1 && wd[0] != rw[0]) {
 		f.add(CheckProfile, "the workspace is WorkingDirectory=%q and ReadWritePaths=%q, want one path, both or neither", wd, rw)
 	}
-	if len(rw) > 0 {
-		// systemd chases a ReadWritePaths path's symlinks and binds what it
-		// finds, so a string check on it is not a control: no bind is credited
-		// until B4m reads the mounts back.
-		f.add(CheckMounts, "%s, so the workspace bind %q is not credited", reasonB4mPending, rw)
-	}
+	// systemd chases a ReadWritePaths path's symlinks and binds what it finds,
+	// so this string is not the control: B4m (checkMounts) credits the bind
+	// from the mount table alone.
 }
 
 // dropinValues refuses every directive with no value rule, or one the
@@ -360,6 +353,7 @@ func ReadbackFactFailures(lb LaunchBoundary) []Failure {
 // checkDarwin instead.
 func checkReadback(f *failures, lb LaunchBoundary) {
 	checkReadbackFacts(f, lb)
+	checkMounts(f, lb) // B4m: the same rows, read for other paths to the same objects
 	checkMasked(f, lb)
 	if lb.Egress.Mode != "none" {
 		f.add(CheckReadback, "egress mode %q, want none (profile v1)", lb.Egress.Mode)
@@ -488,10 +482,10 @@ func fmtT(t time.Time) string {
 }
 
 // Pending is internal to the tests: credited vectors Verify refuses only for
-// work not built yet (B4m, F1d), with the failures each must show.
+// work not built yet (F1d), with the failures each must show.
 func Pending() map[string][]Failure {
-	both := []Failure{{CheckMounts, reasonB4mPending}, {CheckReadback, reasonFreshUnproven}}
-	return map[string][]Failure{"valid": both, "b4m-mounts-ancestor-bind-masked": both, "b4m-mounts-nsfs-root": both}
+	fresh := []Failure{{CheckReadback, reasonFreshUnproven}}
+	return map[string][]Failure{"valid": fresh, "b4m-mounts-ancestor-bind-masked": fresh, "b4m-mounts-nsfs-root": fresh}
 }
 
 // PendingRefusal: refused for exactly its pending reasons, each one present.

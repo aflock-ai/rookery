@@ -43,6 +43,7 @@ type mountRow struct {
 
 type maskView struct {
 	agent []mountRow
+	host  []mountRow
 	run   mountRow // the host /run cover
 	nodes []string
 }
@@ -75,7 +76,7 @@ func newMaskView(m Mounts, mainPID int) (*maskView, string) {
 	if err != nil || run.Point != "/run" || run.FSType != "tmpfs" || !strings.HasPrefix(run.Root, "/") {
 		return nil, fmt.Sprintf("the host /run is not one tmpfs mount (%+v, %v)", run, err)
 	}
-	v.run = run
+	v.run, v.host = run, host
 	for _, k := range maskKinds {
 		v.nodes = append(v.nodes, path.Join(run.Root, "systemd/inaccessible", k))
 	}
@@ -88,14 +89,19 @@ func (v *maskView) masked(real string) (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
-	node := m.Dev == v.run.Dev && slices.Contains(v.nodes, m.Root) && (m.Point == real || m.Root == v.nodes[0])
 	switch {
-	case node:
+	case v.isNode(m, real):
 		return true, ""
 	case m.Point == "/run" && m.Root == "/" && m.Dev != v.run.Dev:
 		return false, reasonFreshUnproven
 	}
 	return false, fmt.Sprintf("it resolves to mount %d (dev %s, root %s, at %s), not a systemd inaccessible node", m.ID, m.Dev, m.Root, m.Point)
+}
+
+// isNode: m is a systemd inaccessible node at p, or a dir node over an
+// ancestor of p.
+func (v *maskView) isNode(m mountRow, p string) bool {
+	return m.Dev == v.run.Dev && slices.Contains(v.nodes, m.Root) && (m.Point == p || m.Root == v.nodes[0])
 }
 
 // wellFormed: unique ids, clean absolute points, and every root a clean

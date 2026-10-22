@@ -157,18 +157,16 @@ func TestNewProfileGolden(t *testing.T) {
 }
 
 // The profile a node builds from the drop-in enable-agent renders passes the
-// verifier's B4 under its default policy, refused only because the workspace
-// bind waits for B4m (#14088: the two lists were different and nothing held
-// them equal). Every workspace the node accepts passes B4's own rule.
+// verifier's B4 under its default policy (#14088: the two lists were
+// different and nothing held them equal). Every workspace the node accepts
+// passes B4's own rule.
 func TestRenderedDropInPassesTheVerifiersB4(t *testing.T) {
 	policy := nodeevidence.Policy{PublishedTemplates: PublishedTemplates(), AllowedDropinKeys: nodeevidence.DefaultAllowedDropinKeys}
 	for _, ws := range []string{"/srv/a", "/srv/agents/agent1/ws", "/var/lib/cilock-agent/a1", "/srv/a.b/c_d-e"} {
 		path, _ := DropInPath("agent1")
 		p, err := NewProfile("agent1", []byte(Template), []DropInFile{{Path: path, Content: renderFixture(t, "agent1", ws)}})
 		require.NoError(t, err)
-		got := nodeevidence.ProfileFailures(p, policy)
-		require.Len(t, got, 1, "workspace %s: %+v", ws, got)
-		require.Equal(t, nodeevidence.CheckMounts, got[0].Check, "workspace %s: %+v", ws, got)
+		require.Empty(t, nodeevidence.ProfileFailures(p, policy), "workspace %s", ws)
 	}
 }
 

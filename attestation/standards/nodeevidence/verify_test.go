@@ -28,22 +28,15 @@ import (
 	"github.com/aflock-ai/rookery/attestation/intoto"
 )
 
-// valid is A1's credited base vector without its workspace (the
-// ReadWritePaths bind waits for B4m, and WorkingDirectory pairs with it) and
-// with its /run masked by systemd nodes, not the fresh tmpfs (F1d). Each case
-// below changes one thing an attacker controls and names the check that must
-// fail.
+// valid is A1's credited base vector, its real drop-in and workspace bind
+// included, with its /run masked by systemd nodes, not the fresh tmpfs (F1d).
+// Each case below changes one thing an attacker controls and names the check
+// that must fail.
 func valid(t *testing.T) (Inputs, Policy) {
 	t.Helper()
 	_, ins, pols, _ := loadVectors(t)
 	in := ins[0]
 	st, lb := openStatement(t, in)
-	for i := range lb.Profile.Dropins {
-		lb.Profile.Dropins[i].Directives = slices.DeleteFunc(lb.Profile.Dropins[i].Directives, func(d Directive) bool {
-			return d.Key == "ReadWritePaths" || d.Key == "WorkingDirectory"
-		})
-	}
-	lb.Profile.BoundarySHA256, _ = BoundaryDigest(lb.Profile)
 	lb.Mounts.Agent = nodeMasked(lb.Mounts.Agent)
 	resign(t, &in, st, lb)
 	return in, pols[0]
@@ -106,9 +99,14 @@ func TestVerifyDeniedSetIsTheVerifiers(t *testing.T) {
 			lb.Mounts.Agent = append(lb.Mounts.Agent, AgentMount{ID: 900, Parent: 332, Dev: "0:29", Root: "/", Point: "/run"})
 		}},
 		"mount table unavailable": {CheckReadback, func(lb *LaunchBoundary) { lb.Mounts.Status = "unavailable" }},
-		"a benign workspace bind": {CheckMounts, func(lb *LaunchBoundary) {
-			lb.Profile.Dropins[0].Directives = append(lb.Profile.Dropins[0].Directives,
-				Directive{"Service", "WorkingDirectory", "/srv/a2cprobe/ws"}, Directive{"Service", "ReadWritePaths", "/srv/a2cprobe/ws"})
+		// The drop-in names a workspace the rows do not mount: systemd followed
+		// a symlink and bound something else.
+		"a workspace bind the rows do not show": {CheckMounts, func(lb *LaunchBoundary) {
+			for i, d := range lb.Profile.Dropins[0].Directives {
+				if d.Key == "ReadWritePaths" || d.Key == "WorkingDirectory" {
+					lb.Profile.Dropins[0].Directives[i].Value = "/srv/elsewhere"
+				}
+			}
 			lb.Profile.BoundarySHA256, _ = BoundaryDigest(lb.Profile)
 		}},
 	}

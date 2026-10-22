@@ -17,6 +17,7 @@
 package nodeevidence
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -40,7 +41,16 @@ func addDirective(t *testing.T, lb *LaunchBoundary, key, value string) {
 	redigest(t, lb)
 }
 
-func addWorkspace(t *testing.T, lb *LaunchBoundary, wd, rw string) {
+// dropKeys removes every directive with one of keys from the drop-in.
+func dropKeys(t *testing.T, lb *LaunchBoundary, keys ...string) {
+	d := &lb.Profile.Dropins[0]
+	d.Directives = slices.DeleteFunc(d.Directives, func(x Directive) bool { return slices.Contains(keys, x.Key) })
+	redigest(t, lb)
+}
+
+// setWorkspace replaces the drop-in's workspace pair.
+func setWorkspace(t *testing.T, lb *LaunchBoundary, wd, rw string) {
+	dropKeys(t, lb, "WorkingDirectory", "ReadWritePaths")
 	addDirective(t, lb, "WorkingDirectory", wd)
 	addDirective(t, lb, "ReadWritePaths", rw)
 }
@@ -114,44 +124,44 @@ func TestVerifyRefuses(t *testing.T) {
 		// The workspace: WorkingDirectory and ReadWritePaths, once each, equal,
 		// and one clean path under a workspace root.
 		{"ReadWritePaths of a second path", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addWorkspace(t, lb, "/srv/a2cprobe/ws", "/srv/other")
+			setWorkspace(t, lb, "/srv/a2cprobe/ws", "/srv/other")
 		}},
 		{"ReadWritePaths twice", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addWorkspace(t, lb, "/srv/a2cprobe/ws", "/srv/a2cprobe/ws")
+			setWorkspace(t, lb, "/srv/a2cprobe/ws", "/srv/a2cprobe/ws")
 			addDirective(t, lb, "ReadWritePaths", "/srv/other")
 		}},
 		{"ReadWritePaths without WorkingDirectory", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addDirective(t, lb, "ReadWritePaths", "/srv/a2cprobe/ws")
+			dropKeys(t, lb, "WorkingDirectory")
 		}},
 		{"WorkingDirectory without ReadWritePaths", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addDirective(t, lb, "WorkingDirectory", "/srv/a2cprobe/ws")
+			dropKeys(t, lb, "ReadWritePaths")
 		}},
 		{"ReadWritePaths lists two paths", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addWorkspace(t, lb, "/srv/a /srv/b", "/srv/a /srv/b")
+			setWorkspace(t, lb, "/srv/a /srv/b", "/srv/a /srv/b")
 		}},
 		{"ReadWritePaths with an ignore-missing prefix", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addWorkspace(t, lb, "-/srv/a2cprobe/ws", "-/srv/a2cprobe/ws")
+			setWorkspace(t, lb, "-/srv/a2cprobe/ws", "-/srv/a2cprobe/ws")
 		}},
 		{"ReadWritePaths with a no-chase prefix", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addWorkspace(t, lb, "/srv/a2cprobe/ws", "+/srv/a2cprobe/ws")
+			setWorkspace(t, lb, "/srv/a2cprobe/ws", "+/srv/a2cprobe/ws")
 		}},
 		{"WorkingDirectory in the home of the unit's user", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addWorkspace(t, lb, "~", "/srv/a2cprobe/ws")
+			setWorkspace(t, lb, "~", "/srv/a2cprobe/ws")
 		}},
 		{"the workspace is a denied path", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addWorkspace(t, lb, "/run/dbus", "/run/dbus")
+			setWorkspace(t, lb, "/run/dbus", "/run/dbus")
 		}},
 		{"the workspace is a workspace root", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addWorkspace(t, lb, "/srv", "/srv")
+			setWorkspace(t, lb, "/srv", "/srv")
 		}},
 		{"the workspace climbs out of its root", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addWorkspace(t, lb, "/srv/../run", "/srv/../run")
+			setWorkspace(t, lb, "/srv/../run", "/srv/../run")
 		}},
 		{"the workspace names a unit specifier", CheckProfile, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addWorkspace(t, lb, "/srv/%h", "/srv/%h")
+			setWorkspace(t, lb, "/srv/%h", "/srv/%h")
 		}},
-		{"a valid workspace bind is not credited before B4m", CheckMounts, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
-			addWorkspace(t, lb, "/srv/a2cprobe/ws", "/srv/a2cprobe/ws")
+		{"a workspace with no mount at it (B4m)", CheckMounts, func(t *testing.T, in *Inputs, lb *LaunchBoundary, _ *Policy) {
+			setWorkspace(t, lb, "/srv/elsewhere", "/srv/elsewhere")
 		}},
 		// The drop-in itself: one file, at the path enable-agent writes, naming
 		// the unit's own instance as its user, once.

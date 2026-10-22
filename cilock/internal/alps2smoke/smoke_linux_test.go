@@ -249,10 +249,10 @@ func TestVerifyCreditsTheBoundary(t *testing.T) {
 		require.NotEmpty(t, bd.Failed)
 		return
 	}
-	// Until B4m and F1d land, a real launch is refused for exactly the
-	// reasons nodeevidence.Pending names for the valid vector, every one of
-	// them and nothing else; once both land Pending is empty and this
-	// requires credited with no failures.
+	// Until F1d lands, a real launch is refused for exactly the reasons
+	// nodeevidence.Pending names for the valid vector, every one of them and
+	// nothing else; once it lands Pending is empty and this requires credited
+	// with no failures.
 	r := nodeevidence.Result{Credited: bd.Credited}
 	for _, f := range bd.Failed {
 		r.Failed = append(r.Failed, nodeevidence.Failure{Check: nodeevidence.Check(f.Check), Reason: f.Reason})
