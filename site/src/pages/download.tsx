@@ -155,7 +155,7 @@ function binFor(ver: ManifestVersion, platform: string): ManifestFile | undefine
 // (release-fanout.yml RELEASE_POLICY_SIGNER_EMAIL + the platform Fulcio OIDC
 // issuer). An offline verify pins these so the signed policy can't be swapped for
 // one signed by a different Fulcio cert.
-const POLICY_SIGNER_EMAIL = 'colek42@gmail.com';
+const POLICY_SIGNER_EMAIL = 'cole@testifysec.com';
 const fulcioIssuerFor = (platformUrl: string) => `${platformUrl}/fulcio/oidc`;
 
 // basename of an R2 key (e.g. "v3.0.0/fulcio-roots.pem" -> "fulcio-roots.pem").
