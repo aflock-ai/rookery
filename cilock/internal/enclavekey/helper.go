@@ -282,3 +282,23 @@ func parsePublic(b []byte) (*ecdsa.PublicKey, error) {
 	}
 	return pub, nil
 }
+
+// Ready says whether a Secure Enclave key is reachable from this cilock now:
+// macOS, a named signing team, and the helper installed beside cilock. It
+// starts nothing; Start still verifies the helper it runs.
+func Ready() error {
+	if !Supported {
+		return ErrUnsupported
+	}
+	if TeamID == "" {
+		return ErrNoTeamID
+	}
+	path, err := helperPath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("%w (looked for %s)", ErrNoHelper, path)
+	}
+	return nil
+}

@@ -36,6 +36,7 @@ import (
 
 type deviceKeyStubs struct {
 	created, discarded, closed int
+	custody                    string
 	signer                     crypto.Signer
 	activated                  *auth.AgentCredential
 	closedBeforeActivation     bool
@@ -47,7 +48,8 @@ func stubDeviceKey(t *testing.T, activateErr error) *deviceKeyStubs {
 	require.NoError(t, err)
 	s := &deviceKeyStubs{signer: k}
 	prevCreate, prevActivate, prevOpener := createDeviceKey, activateEnrolledAgent, auth.AgentDeviceKeyOpener
-	createDeviceKey = func(string) (*deviceKeyHandle, error) {
+	createDeviceKey = func(custody, _ string) (*deviceKeyHandle, error) {
+		s.custody = custody
 		s.created++
 		return &deviceKeyHandle{signer: k, close: func() { s.closed++ }, discard: func() { s.discarded++ }}, nil
 	}
@@ -84,6 +86,7 @@ func TestEnrollDeviceKeyRegistersTheTPMKeyAndActivatesWithIt(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, params.DeviceKey)
 	assert.Equal(t, "tpm", params.DeviceKey.Custody)
+	assert.Equal(t, "tpm", keys.custody)
 	assert.Equal(t, keys.signer, params.DeviceKey.Signer)
 	assert.Equal(t, 365*24*time.Hour, params.TTL)
 	require.NotNil(t, keys.activated, "the delivered principal is activated before success is claimed")
@@ -92,6 +95,47 @@ func TestEnrollDeviceKeyRegistersTheTPMKeyAndActivatesWithIt(t *testing.T) {
 	assert.Equal(t, 1, keys.closed)
 	assert.Zero(t, keys.discarded)
 	assert.Contains(t, out, "spiffe://p.example.com/tenant/t-1/agent/a-1")
+}
+
+// --device-key secure_enclave runs the same ceremony with the Enclave key:
+// custody secure_enclave reaches the platform, which records it claimed.
+func TestEnrollDeviceKeySecureEnclaveRegistersTheEnclaveCustody(t *testing.T) {
+	isolateAgentConfig(t)
+	pinEnrollEnv(t, map[string]string{}, "darwin")
+	stubEnclaveReady(t, nil)
+	keys := stubDeviceKey(t, nil)
+	params := stubDeviceCeremony(t, &auth.DeviceEnrollResult{Cred: &auth.AgentCredential{
+		PlatformURL: "https://platform.example.com", TenantID: "t-1", AgentID: "a-1", CredentialKind: auth.CredentialKindDeviceKey, DeviceKeyThumbprint: "th",
+	}}, nil)
+
+	_, err := runDeviceKeyEnroll(t, "--device-key", "secure_enclave", "--ttl", "8760h")
+	require.NoError(t, err)
+	assert.Equal(t, "secure_enclave", keys.custody, "the key is made in the Enclave")
+	require.NotNil(t, params.DeviceKey)
+	assert.Equal(t, "secure_enclave", params.DeviceKey.Custody)
+	assert.Equal(t, keys.signer, params.DeviceKey.Signer)
+	require.NotNil(t, keys.activated)
+	assert.Equal(t, 1, keys.closed)
+}
+
+func stubEnclaveReady(t *testing.T, err error) {
+	t.Helper()
+	prev := enclaveReady
+	enclaveReady = func() error { return err }
+	t.Cleanup(func() { enclaveReady = prev })
+}
+
+// The opener reads the custody the store records and refuses one it cannot
+// open by name, rather than handing the file to the wrong backend.
+func TestOpenAgentDeviceKeyRefusesACustodyItCannotOpen(t *testing.T) {
+	isolateAgentConfig(t)
+	storePath, err := auth.AgentStorePath()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(storePath), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(storePath), agentdevicekey.FileName), []byte(`{"version":1,"custody":"yubikey"}`), 0o600))
+	_, _, err = openAgentDeviceKey(auth.AgentCredential{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `custody "yubikey"`)
 }
 
 func TestEnrollDeviceKeyDiscardsTheKeyWhenNothingWasDelivered(t *testing.T) {
@@ -108,8 +152,9 @@ func TestEnrollDeviceKeyDiscardsTheKeyWhenNothingWasDelivered(t *testing.T) {
 func TestEnrollDeviceKeyRefusals(t *testing.T) {
 	isolateAgentConfig(t)
 	pinEnrollEnv(t, map[string]string{}, "linux")
+	stubEnclaveReady(t, errors.New("no helper beside this cilock"))
 	for name, args := range map[string][]string{
-		"another custody":         {"--device-key", "secure_enclave"},
+		"an enclave not ready":    {"--device-key", "secure_enclave"},
 		"an unknown custody":      {"--device-key", "yubikey"},
 		"the loopback":            {"--device-key", "tpm", "--device=false"},
 		"past a year":             {"--device-key", "tpm", "--ttl", "8761h"},

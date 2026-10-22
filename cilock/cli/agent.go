@@ -172,7 +172,11 @@ func EnrollAgentCmd() *cobra.Command {
 			// redeemed.
 			device := useDeviceFlow(enrollGetenv, enrollGOOS, cmd.Flags().Changed("device"), deviceFlag)
 			params := auth.EnrollParams{DisplayName: displayName, Repo: repo, TTL: ttl, Tenant: strings.ToLower(tenant)}
-			res, activated, err := enrollAndActivate(cmd, url, params, device, withKey)
+			custody := ""
+			if withKey {
+				custody = deviceKey
+			}
+			res, activated, err := enrollAndActivate(cmd, url, params, device, custody)
 			if err != nil {
 				return err
 			}
@@ -234,9 +238,9 @@ func checkEnrollTTLAndKey(cmd *cobra.Command, ttl time.Duration, withKey bool, d
 // credential promoted to the one this machine signs with. A refusal means the
 // ceremony did not produce an identity and the command fails; a transient
 // failure keeps the credential pending for the next run to redeem.
-func enrollAndActivate(cmd *cobra.Command, url string, params auth.EnrollParams, device, withKey bool) (*auth.DeviceEnrollResult, auth.AgentSigningIdentity, error) {
-	if withKey {
-		return enrollDeviceBound(cmd, url, params)
+func enrollAndActivate(cmd *cobra.Command, url string, params auth.EnrollParams, device bool, custody string) (*auth.DeviceEnrollResult, auth.AgentSigningIdentity, error) {
+	if custody != "" {
+		return enrollDeviceBound(cmd, url, params, custody)
 	}
 	res, err := runEnrollCeremony(cmd, url, params, device)
 	if err != nil {

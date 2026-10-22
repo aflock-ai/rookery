@@ -263,3 +263,20 @@ func syncDir(dir string) error {
 	}
 	return d.Close()
 }
+
+// StoredCustody reads which custody holds the key in dir/FileName: Custody
+// for this package's TPM key, or another package's that shares FileName
+// (internal/enclavekey). The opener routes the store by it.
+func StoredCustody(dir string) (string, error) {
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(dir, FileName)))
+	if err != nil {
+		return "", fmt.Errorf("agentdevicekey: %w", err)
+	}
+	var f struct {
+		Custody string `json:"custody"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return "", fmt.Errorf("agentdevicekey: decode %s: %w", FileName, err)
+	}
+	return f.Custody, nil
+}
