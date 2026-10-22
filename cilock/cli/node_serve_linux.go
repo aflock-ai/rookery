@@ -32,8 +32,9 @@ import (
 // role so other hosts (the cilockd node role) can run it too
 // (alps2-node-signer.md C6c-3a). Receipts are signed by the enrolled TPM node
 // key, timestamped by the platform TSA and uploaded to the registration's
-// tenant. No agent principal is wired yet, so every launch is refused at its
-// receipt until a tier-B principal is enrolled (S4d).
+// tenant. Collections are signed through each launch's sign.sock as the
+// node's one agent principal; serve refuses to start without one, or with
+// one from another tenant.
 func nodeServeCmd() *cobra.Command {
 	var device, stateDir, platformURL, socket, statusSocket string
 	cmd := &cobra.Command{
@@ -45,7 +46,13 @@ func nodeServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			srv, closeAll, err := nodeserve.Build(device, platformURL, st)
+			// One agent principal per node (dogfood): enrolled in the node's
+			// own agent store and held to the registration's tenant.
+			agent, err := nodeserve.NodeAgentFor(stateDir, platformURL, st.TenantID)
+			if err != nil {
+				return err
+			}
+			srv, closeAll, err := nodeserve.Build(device, platformURL, st, agent)
 			if err != nil {
 				return err
 			}

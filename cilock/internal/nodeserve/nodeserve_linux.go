@@ -42,7 +42,9 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/nodereadback"
 	"github.com/aflock-ai/rookery/cilock/internal/nodereceipt"
 	"github.com/aflock-ai/rookery/cilock/internal/nodesign"
+	"github.com/aflock-ai/rookery/cilock/internal/nodesigner"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
+	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"golang.org/x/sys/unix"
 )
 
@@ -73,7 +75,10 @@ func Preflight(platformURL, stateDir string) (*nodeenroll.State, error) {
 
 // Build opens the TPM, loads the node key, resolves the platform
 // TSA and connects to systemd. closeAll releases all of it.
-func Build(device, platformURL string, st *nodeenroll.State) (*nodelaunch.Server, func(), error) {
+//
+// agent is the node's one agent principal: receipts name it, and the
+// launch's sign.sock signs collections as it.
+func Build(device, platformURL string, st *nodeenroll.State, agent *NodeAgent) (*nodelaunch.Server, func(), error) {
 	var closers []func()
 	closeAll := func() {
 		for i := len(closers) - 1; i >= 0; i-- {
@@ -114,6 +119,9 @@ func Build(device, platformURL string, st *nodeenroll.State) (*nodelaunch.Server
 	if err != nil {
 		return fail(err)
 	}
+	if disc.Signing == nil || disc.Signing.FulcioURL == "" || disc.ArchivistaURL == "" {
+		return fail(errors.New("platform discovery names no Fulcio or Archivista, so the node cannot sign or store a collection"))
+	}
 	units, closeBus, err := nodelaunch.Connect()
 	if err != nil {
 		return fail(fmt.Errorf("systemd: %w", err))
@@ -125,9 +133,16 @@ func Build(device, platformURL string, st *nodeenroll.State) (*nodelaunch.Server
 		Upload: func(ctx context.Context, env []byte) (string, error) {
 			return nodereceipt.Upload(ctx, hc, platformURL, st.TenantID, env)
 		},
-		SameUID: nodereadback.SameUIDOutsideUnit,
-		// Principal stays nil until S4d enrolls a tier-B principal per user:
-		// every receipt, so every launch, is refused until then.
+		SameUID:   nodereadback.SameUIDOutsideUnit,
+		Principal: agent.Principal,
+	}
+	// The launch's sign.sock signs as the same principal its receipt names,
+	// through Fulcio, the platform TSA and Archivista (alps2-node-signer.md 5.2).
+	signer := &nodelaunch.SignerDoor{
+		SocketPath: func(user string) string { return fmt.Sprintf(nodeevidence.SignerSocketPathFormat, user) },
+		Backend: &nodesigner.Pipeline{Exchange: agent.Exchange, Leaf: nodesigner.FulcioLeaf(disc.Signing.FulcioURL),
+			TSA: tsa, Upload: nodesigner.ArchivistaUpload(disc.ArchivistaURL)},
+		MaxStatementBytes: options.DefaultMaxAttestationBytes,
 	}
 	der, err := x509.MarshalPKIXPublicKey(cs.Public())
 	if err != nil {
@@ -142,6 +157,7 @@ func Build(device, platformURL string, st *nodeenroll.State) (*nodelaunch.Server
 		ReadFile:  os.ReadFile,
 		LookupUID: lookupUID,
 		NewID:     newLaunchID,
+		Signer:    signer,
 	}, closeAll, nil
 }
 
