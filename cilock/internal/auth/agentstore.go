@@ -203,14 +203,38 @@ func readAgents() (*agentFileStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	var raw struct {
-		Version int             `json:"version"`
-		Agents  json.RawMessage `json:"agents"`
-		Pending json.RawMessage `json:"pending"`
-	}
+	var raw rawAgentStore
 	if err := readStoreFile(path, "agent credential store", &raw); err != nil {
 		return nil, err
 	}
+	return decodeAgentStore(raw)
+}
+
+// rawAgentStore is the store file before its slots are decoded.
+type rawAgentStore struct {
+	Version int             `json:"version"`
+	Agents  json.RawMessage `json:"agents"`
+	Pending json.RawMessage `json:"pending"`
+}
+
+// ParseAgentStore decodes the bytes of an agent credential store with every
+// check loading it applies, and returns its enrolled agents (not pending) in
+// (platform, agent ID) order. It is for a reader of a store that is not the
+// caller's own, such as cilock node status reading the node account's.
+func ParseAgentStore(data []byte) ([]AgentCredential, error) {
+	var raw rawAgentStore
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parse agent credential store: %w", err)
+	}
+	s, err := decodeAgentStore(raw)
+	if err != nil {
+		return nil, err
+	}
+	return sortedAgents(s.Agents), nil
+}
+
+func decodeAgentStore(raw rawAgentStore) (*agentFileStore, error) {
+	var err error
 	if raw.Version < 0 || raw.Version > storeFormatDeviceKey {
 		return nil, fmt.Errorf("unsupported agent credential store version %d; upgrade all local Cilock callers", raw.Version)
 	}

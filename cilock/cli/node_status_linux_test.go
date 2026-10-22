@@ -48,7 +48,7 @@ func TestHostFactsJudgeTheInstalledFiles(t *testing.T) {
 		}
 	}
 	facts := hostFacts(nodestatus.Reader{Root: root, RootUID: os.Getuid()})
-	want := map[string]string{"template": nodestatus.StateMatches, "polkit": nodestatus.StateMatches, "node_sock": nodestatus.StateAbsent}
+	want := map[string]string{"template": nodestatus.StateMatches, "polkit": nodestatus.StateMatches, "agents": nodestatus.StateAbsent, "node_sock": nodestatus.StateAbsent}
 	if len(facts) != len(want) {
 		t.Fatalf("%d facts, want %d", len(facts), len(want))
 	}

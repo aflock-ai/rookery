@@ -45,6 +45,7 @@ func hostFacts(r nodestatus.Reader) []nodestatus.Fact {
 			Check: "systemctl cat " + nodeunit.TemplateName}),
 		r.File(nodestatus.FileSpec{ID: nodestatus.IDPolkit, Path: nodeinstall.PolkitRulePath, Want: []byte(nodeinstall.PolkitRule),
 			Check: "cat " + nodeinstall.PolkitRulePath}),
+		r.Agents(),
 		r.Socket(nodestatus.IDNodeSock, nodeevidence.NodeSocketPath),
 	}
 }
@@ -56,7 +57,8 @@ func statusFacts(r nodestatus.Reader, device, stateDir string, open func(string)
 	if err == nil {
 		defer closeTPM()
 	}
-	return append(nodestatus.TPMFacts(device, tpm, err, stateDir), hostFacts(r)...)
+	facts := append(nodestatus.TPMFacts(device, tpm, err, stateDir), nodestatus.PrincipalFact(stateDir, time.Now()))
+	return append(facts, hostFacts(r)...)
 }
 
 func openDeviceTPM(device string) (nodestatus.TPM, func(), error) {

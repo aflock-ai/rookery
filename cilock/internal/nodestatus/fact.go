@@ -136,6 +136,17 @@ var means = map[string]map[string]string{
 		StateIncomplete: "Enroll made a key but did not finish registering it, so receipts it signs would fail B2. Run cilock node enroll again.",
 		StateAbsent:     "No registration, so receipts from this host would fail B2.",
 	},
+	IDAgents: {
+		StateEnabled: "Agents the node may launch, each in its own workspace. Launch one with cilock launch --user <agent>.",
+		StateAbsent:  "No agent is enabled, so nothing can be launched. As root, run cilock node setup.",
+	},
+	IDPrincipal: {
+		StateEnrolled: "The node's agent principal is enrolled; collections are signed as it. cilock agent status, as the node account, names it.",
+		StateAbsent:   "No agent principal is enrolled, so node serve refuses to start. As root, run cilock node setup.",
+		StateStale:    "Every credential in the node's agent store has expired, so collections cannot be signed. As root, run cilock node setup.",
+		StateInvalid:  "The node's agent store does not decode as a credential cilock would load, so collections cannot be signed. As root, run cilock node setup.",
+		StateUnsafe:   "The node's agent store is not a plain file (a symlink or a directory), so it is not taken as a credential.",
+	},
 	IDNodeSock: {
 		StateListening: "Where cilock launch asks the node for a launch. The node records who asked and trusts nothing else they send.",
 		StateStale:     "The socket file exists but nothing answers on it: node serve is not running behind it.",
@@ -181,7 +192,8 @@ func WriteJSON(w io.Writer, facts []Fact, at time.Time, uid int) error {
 }
 
 var labels = map[string]string{IDTemplate: "template unit", IDPolkit: "polkit rule", IDNodeSock: "node.sock",
-	IDTPM: "tpm", IDEK: "ek sha256", IDNodeKey: "node key", IDRegistration: "registration"}
+	IDTPM: "tpm", IDEK: "ek sha256", IDNodeKey: "node key", IDRegistration: "registration",
+	IDAgents: "agents", IDPrincipal: "principal"}
 
 const indent = "                          "
 
@@ -213,6 +225,7 @@ func WriteHuman(w io.Writer, facts []Fact, at time.Time, uid int) error {
 			fmt.Fprintf(&b, "%scheck: %s\n", indent, f.Check)
 		}
 	}
+	fmt.Fprintf(&b, "\n%s\n", verdict(facts))
 	_, err := w.Write(b.Bytes())
 	return err
 }
