@@ -343,7 +343,10 @@ func (s *Server) drop(e *live) {
 		delete(s.live, e.User)
 	}
 	s.mu.Unlock()
-	e.door.close()
+	e.door.close() // returns once nothing is being signed, so the list below is final
+	if e.end != nil {
+		e.end.Collections = e.door.signed()
+	}
 	close(e.done)
 }
 

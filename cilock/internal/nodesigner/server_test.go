@@ -248,3 +248,19 @@ func TestSignInfoNamesTheLaunch(t *testing.T) {
 	assert.Equal(t, nodeevidence.SignInfo{Type: nodeevidence.MsgSignInfoResult, LaunchID: "launch-1", ReceiptGitoid: testReceipt,
 		Principal: testLaunch.Principal, MaxStatementBytes: testMax, PayloadType: intoto.PayloadType, PredicateTypes: PredicateTypes}, info)
 }
+
+// Signed lists only envelopes the backend returned as uploaded: [] before
+// any, nothing for a refusal or a request refused before the backend.
+func TestSignedListsOnlyUploadedEnvelopes(t *testing.T) {
+	b := &fakeBackend{}
+	s := newServer(b)
+	require.NotNil(t, s.Signed())
+	require.Empty(t, s.Signed())
+	require.NotNil(t, serve(t, s, request(statement(nil), func(r *nodeevidence.SignRequest) { r.LaunchID = "other" })).Refusal)
+	b.refusal = &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerUpload, Message: "x"}
+	require.NotNil(t, serve(t, s, request(statement(nil), nil)).Refusal)
+	require.Empty(t, s.Signed())
+	b.refusal = nil
+	require.Nil(t, serve(t, s, request(statement(nil), nil)).Refusal)
+	require.Equal(t, []string{"2222"}, s.Signed())
+}

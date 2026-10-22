@@ -77,6 +77,15 @@ type Server struct {
 	slot   chan struct{}
 	mu     sync.Mutex
 	issued int
+	signed []string // gitoids of the envelopes uploaded for this launch, in order
+}
+
+// Signed is every gitoid this server returned a signed, uploaded envelope
+// for: never nil, so a launch that signed nothing reports [].
+func (s *Server) Signed() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string{}, s.signed...)
 }
 
 // Serve reads one request line from rw and writes one answer line. The
@@ -127,6 +136,9 @@ func (s *Server) sign(ctx context.Context, req nodeevidence.SignRequest) nodeevi
 	case len(env) == 0 || gitoid == "":
 		return refused(nodeevidence.RefuseSignerUpload, "the signer returned no uploaded envelope")
 	}
+	s.mu.Lock()
+	s.signed = append(s.signed, gitoid)
+	s.mu.Unlock()
 	return nodeevidence.SignResult{Type: nodeevidence.MsgSignResult,
 		EnvelopeB64: base64.StdEncoding.EncodeToString(env), Gitoid: gitoid}
 }

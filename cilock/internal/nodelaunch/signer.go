@@ -63,6 +63,32 @@ type door struct {
 	srv      *nodesigner.Server
 	closeOne sync.Once
 	cancel   context.CancelFunc // ends the accept loop and any connection still being served
+
+	// mu guards closed; active counts connections being served, so close
+	// can wait for a signature in flight before the launch's list is read.
+	mu     sync.Mutex
+	closed bool
+	active sync.WaitGroup
+}
+
+// enter admits one connection unless the door has closed.
+func (dr *door) enter() bool {
+	dr.mu.Lock()
+	defer dr.mu.Unlock()
+	if dr.closed {
+		return false
+	}
+	dr.active.Add(1)
+	return true
+}
+
+// signed is every gitoid this launch's door signed and uploaded, read after
+// close, so nothing is still being signed: [] when it signed nothing.
+func (dr *door) signed() []string {
+	if dr == nil || dr.srv == nil {
+		return []string{}
+	}
+	return dr.srv.Signed()
 }
 
 // open listens at the launch's path before the handshake, so the socket is
@@ -86,11 +112,13 @@ func (d *SignerDoor) open(ctx context.Context, units unitManager, l Launch) (*do
 	dr := &door{ln: ln, ready: make(chan struct{}), cancel: cancel}
 	go func() {
 		_ = acceptLoop(ctx, ln, maxLaunchConns, func(c net.Conn) {
-			if uc, ok := c.(*net.UnixConn); ok {
-				d.serveConn(ctx, units, l, dr, uc)
+			uc, ok := c.(*net.UnixConn)
+			if !ok || !dr.enter() {
+				_ = c.Close()
 				return
 			}
-			_ = c.Close()
+			defer dr.active.Done()
+			d.serveConn(ctx, units, l, dr, uc)
 		})
 	}()
 	return dr, nil
@@ -102,19 +130,27 @@ func (dr *door) serve(srv *nodesigner.Server) {
 	dr.closeOne.Do(func() { dr.srv = srv; close(dr.ready) })
 }
 
-// close removes the socket; a connection still waiting for the receipt is refused.
+// close removes the socket, refuses a connection still waiting for the
+// receipt, and returns once no connection is being served.
 func (dr *door) close() {
 	if dr == nil {
 		return
 	}
+	dr.mu.Lock()
+	dr.closed = true
+	dr.mu.Unlock()
 	dr.closeOne.Do(func() { close(dr.ready) })
 	dr.cancel()
 	_ = dr.ln.Close()
+	dr.active.Wait()
 }
 
 func (d *SignerDoor) serveConn(ctx context.Context, units unitManager, l Launch, dr *door, c *net.UnixConn) {
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	// A launch that ends stops waiting for a request line, so close is not held by an idle peer.
+	stop := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
+	defer stop()
 	if code, err := d.checkPeer(ctx, units, l, c); err != nil {
 		refuseSign(c, code, err.Error())
 		return
