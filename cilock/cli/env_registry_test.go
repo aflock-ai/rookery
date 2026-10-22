@@ -33,8 +33,6 @@ import (
 var notEnv = map[string]string{
 	"CILOCK_TELEMETRY_ENDPOINT_FOR_TEST": "built only with the cilocktelemetrytest tag (internal/telemetry/endpoint_testhook.go)",
 	"CILOCK_TESTHOME_ISOLATED":           "set and read by internal/testhome, which only tests import",
-	"CILOCK_LAUNCH_ID":                   "internal/nodeshim, which no binary imports yet (ALPS 2 node lane)",
-	"CILOCK_COLLECTION_DIR":              "internal/nodeshim, which no binary imports yet (ALPS 2 node lane)",
 }
 
 // envName matches a variable name cilock owns, inside a Go string literal.

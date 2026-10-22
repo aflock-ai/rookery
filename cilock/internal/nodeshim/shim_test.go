@@ -75,7 +75,9 @@ func harness(t *testing.T, execErr error, spec, verdict any, beforeVerdict ...fu
 	s := Shim{
 		Dial: func() (net.Conn, error) { return shimEnd, nil },
 		// A retired G1 shim's variable, inherited: it must not reach the agent.
-		Environ:       []string{"PATH=/usr/bin", "CILOCK_SESSION_KEY_FILE=/home/attacker/key", "LANG=C"},
+		// So is a sign socket the agent did not get from this shim.
+		Environ:       []string{"PATH=/usr/bin", "CILOCK_SESSION_KEY_FILE=/home/attacker/key", "CILOCK_NODE_SIGN_SOCKET=/tmp/attacker.sock", "LANG=C"},
+		SignSocket:    "/run/cilock-launch/agent1/sign.sock",
 		SelfExe:       self,
 		UID:           uint32(os.Getuid()), // #nosec G115 -- a uid fits
 		Workspace:     dir,
@@ -120,7 +122,8 @@ func TestShimExecsTheMeasuredFileOnlyAfterGo(t *testing.T) {
 	require.Equal(t, agentSum, hello.AgentExeSHA256)
 	require.Equal(t, fileSum(t, s.SelfExe), hello.CilockExeSHA256)
 	collection := filepath.Join(s.Workspace, ".cilock", "launches", lid)
-	wantEnv := []string{"PATH=/usr/bin", "LANG=C", LaunchIDEnv + "=" + lid, CollectionDirEnv + "=" + collection}
+	wantEnv := []string{"PATH=/usr/bin", "LANG=C", LaunchIDEnv + "=" + lid, CollectionDirEnv + "=" + collection,
+		"CILOCK_NODE_SIGN_SOCKET=/run/cilock-launch/agent1/sign.sock"}
 	fi, err := os.Lstat(collection)
 	require.NoError(t, err)
 	require.Equal(t, os.ModeDir|0o700, fi.Mode(), "the collection directory is owner-only")
@@ -128,7 +131,7 @@ func TestShimExecsTheMeasuredFileOnlyAfterGo(t *testing.T) {
 
 	require.True(t, call.called)
 	require.Equal(t, argv, call.argv)
-	require.Equal(t, wantEnv, call.env, "no session key variable reaches the agent, inherited or new")
+	require.Equal(t, wantEnv, call.env, "no session key variable reaches the agent, and the sign socket is the shim's own")
 	require.Equal(t, agentSum, sum(call.content), "the descriptor exec'd holds the bytes measured")
 }
 

@@ -44,6 +44,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/aflock-ai/rookery/attestation/standards"
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/attestation/workflow"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/config"
@@ -729,6 +730,11 @@ Exit-code policy (finding #221):
 				return err
 			}
 			defer demoCleanup()
+			// Inside a launch the node signs; this routes the run offline.
+			ns, err := openNodeSigner(cmd, &o)
+			if err != nil {
+				return err
+			}
 			// Apply platform-derived defaults (archivista, TSA URLs) for any
 			// flags not explicitly set by the user.
 			o.ResolvePlatformDefaults(cmd)
@@ -818,34 +824,7 @@ Exit-code policy (finding #221):
 				log.Warnf("%v", cmdErr)
 			}
 
-			if err := preRunGates(cmd, &o); err != nil {
-				return err
-			}
-
-			signerProviders := providersFromFlags("signer", cmd.Flags())
-			// The refresher is what keeps a long wrapped command from outliving
-			// its signing identity: the certificate is already deferred to first
-			// signature, and this re-mints the token that buys it at the same
-			// moment. Nil for CI, offline, local-key and explicit-token runs.
-			signers, err := loadSigners(cmd.Context(), o.SignerOptions, o.KMSSignerProviderOptions, signerProviders,
-				withFulcioTokenRefresh(o.FulcioTokenRefresher()))
-			if err != nil {
-				return fmt.Errorf("failed to load signers: %w", err)
-			}
-
-			// Capture which registry-derived flags the operator
-			// explicitly set on the command line. The product
-			// attestor's precedence table treats a user-set
-			// --attestor-product-include-glob as a rescue signal
-			// that overrides default cache classification; without
-			// the Changed() bit we can't distinguish "user typed *"
-			// from "default *". cobra is the only layer that has
-			// this signal.
-			userSetFlags := map[string]bool{
-				flagAttestorProductIncludeGlob: cmd.Flags().Changed(flagAttestorProductIncludeGlob),
-			}
-
-			return runRun(cmd.Context(), o, args, userSetFlags, signerProviders, signers...)
+			return signAndRun(cmd, &o, args, ns)
 		},
 		Args: cobra.ArbitraryArgs,
 	}
@@ -853,6 +832,44 @@ Exit-code policy (finding #221):
 	o.AddFlags(cmd)
 	o.AddPushgateDemoFlag(cmd)
 	return cmd
+}
+
+// signAndRun runs the command through the node's signer when ns is set,
+// otherwise through the start gates and the signers the flags select.
+func signAndRun(cmd *cobra.Command, o *options.RunOptions, args []string, ns *nodeSigner) error {
+	if ns != nil {
+		return runRunWith(cmd.Context(), *o, args, map[string]bool{
+			flagAttestorProductIncludeGlob: cmd.Flags().Changed(flagAttestorProductIncludeGlob),
+		}, nil, ns)
+	}
+	if err := preRunGates(cmd, o); err != nil {
+		return err
+	}
+
+	signerProviders := providersFromFlags("signer", cmd.Flags())
+	// The refresher is what keeps a long wrapped command from outliving
+	// its signing identity: the certificate is already deferred to first
+	// signature, and this re-mints the token that buys it at the same
+	// moment. Nil for CI, offline, local-key and explicit-token runs.
+	signers, err := loadSigners(cmd.Context(), o.SignerOptions, o.KMSSignerProviderOptions, signerProviders,
+		withFulcioTokenRefresh(o.FulcioTokenRefresher()))
+	if err != nil {
+		return fmt.Errorf("failed to load signers: %w", err)
+	}
+
+	// Capture which registry-derived flags the operator
+	// explicitly set on the command line. The product
+	// attestor's precedence table treats a user-set
+	// --attestor-product-include-glob as a rescue signal
+	// that overrides default cache classification; without
+	// the Changed() bit we can't distinguish "user typed *"
+	// from "default *". cobra is the only layer that has
+	// this signal.
+	userSetFlags := map[string]bool{
+		flagAttestorProductIncludeGlob: cmd.Flags().Changed(flagAttestorProductIncludeGlob),
+	}
+
+	return runRun(cmd.Context(), *o, args, userSetFlags, signerProviders, signers...)
 }
 
 // preRunGates runs the fail-closed checks that must refuse BEFORE the wrapped
@@ -897,7 +914,14 @@ func preRunGates(cmd *cobra.Command, o *options.RunOptions) error {
 	return nil
 }
 
-func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFlags map[string]bool, signerProviders map[string]struct{}, signers ...cryptoutil.Signer) error { //nolint:gocognit,gocyclo,funlen
+func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFlags map[string]bool, signerProviders map[string]struct{}, signers ...cryptoutil.Signer) error {
+	return runRunWith(ctx, ro, args, userSetFlags, signerProviders, nil, signers...)
+}
+
+// runRunWith is runRun with an optional node signer: non-nil, the node signs
+// every statement in place of signers and timestampers, and the collection
+// carries this launch's launch-receipt subject.
+func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userSetFlags map[string]bool, signerProviders map[string]struct{}, ns *nodeSigner, signers ...cryptoutil.Signer) error { //nolint:gocognit,gocyclo,funlen
 	compact, inlineBytes, err := config.EvidenceDefaults()
 	if err != nil {
 		return err
@@ -908,8 +932,10 @@ func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFl
 	if ro.UploadInventories && !ro.ArchivistaOptions.Enable {
 		return fmt.Errorf("--upload-inventories requires --enable-archivista")
 	}
-	if err := checkSignerCount(len(signers), ro.Countersign); err != nil {
-		return err
+	if ns == nil {
+		if err := checkSignerCount(len(signers), ro.Countersign); err != nil {
+			return err
+		}
 	}
 	if w := stepNameWarning(ro.StepName); w != "" {
 		log.Warnf("%s", w)
@@ -1101,12 +1127,28 @@ func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFl
 		return fmt.Errorf("failed to parse --subjects: %w", err)
 	}
 
+	if ns != nil {
+		// Set last, so the receipt sign.info named replaces any --subjects
+		// entry of the same name.
+		receipt, err := ns.receiptSubject()
+		if err != nil {
+			return err
+		}
+		if additionalSubjects == nil {
+			additionalSubjects = map[string]cryptoutil.DigestSet{}
+		}
+		additionalSubjects[nodeevidence.SubjectLaunchReceipt] = receipt
+		subjectOrder = append([]string{nodeevidence.SubjectLaunchReceipt}, subjectOrder...)
+	}
 	runOpts := []workflow.RunOption{
-		workflow.RunWithSigners(signers...),
 		workflow.RunWithAttestors(attestors),
 		workflow.RunWithAttestationOpts(attestationOpts...),
-		workflow.RunWithTimestampers(timestampers...),
 		workflow.RunWithMaxStatementBytes(int(ro.MaxAttestationBytes)),
+	}
+	if ns != nil {
+		runOpts = append(runOpts, workflow.RunWithEnvelopeSigner(ns.sign))
+	} else {
+		runOpts = append(runOpts, workflow.RunWithSigners(signers...), workflow.RunWithTimestampers(timestampers...))
 	}
 	if len(additionalSubjects) > 0 {
 		runOpts = append(runOpts, workflow.RunWithAdditionalSubjects(additionalSubjects), workflow.RunWithSubjectOrder(subjectOrder))

@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 	"github.com/aflock-ai/rookery/cilock/internal/safefs"
@@ -54,6 +55,7 @@ type Shim struct {
 	Environ       []string
 	SelfExe       string
 	UID           uint32                     // the agent uid: only it or root may own what runs
+	SignSocket    string                     // this agent's sign.sock, exported to it as nodeevidence.SignerSocketEnv
 	Workspace     string                     // the unit's WorkingDirectory, as the agent will name it
 	OpenWorkspace func() (safefs.Dir, error) // the same directory, held by descriptor
 	Exec          func(exe *os.File, argv, env []string) error
@@ -78,6 +80,7 @@ func New(agent string) (Shim, error) {
 		Environ:       os.Environ(),
 		SelfExe:       "/proc/self/exe",
 		UID:           uint32(os.Getuid()), // #nosec G115 -- a uid fits
+		SignSocket:    fmt.Sprintf(nodeevidence.SignerSocketPathFormat, agent),
 		Workspace:     ws,
 		OpenWorkspace: func() (safefs.Dir, error) { return safefs.OpenDir(".") },
 		Exec:          safefs.Exec,
@@ -125,8 +128,8 @@ func (s Shim) Run() (err error) {
 	}
 	undo = append(undo, func() { _ = launch.Remove() }) // its descriptors are close-on-exec
 	dir := path.Join(s.Workspace, ".cilock", "launches", spec.LaunchID)
-	environ := append(without(without(without(s.Environ, LaunchIDEnv), CollectionDirEnv), staleSessionKeyEnv),
-		LaunchIDEnv+"="+spec.LaunchID, CollectionDirEnv+"="+dir)
+	environ := append(without(without(without(without(s.Environ, LaunchIDEnv), CollectionDirEnv), staleSessionKeyEnv), nodeevidence.SignerSocketEnv),
+		LaunchIDEnv+"="+spec.LaunchID, CollectionDirEnv+"="+dir, nodeevidence.SignerSocketEnv+"="+s.SignSocket)
 	env, err := s.handshake(conn, r, agent, environ)
 	if err != nil {
 		return err

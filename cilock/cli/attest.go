@@ -77,6 +77,11 @@ flag accepted by ` + "`cilock run`" + ` works identically here.`,
 		SilenceUsage:  true,
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Inside a launch the node signs; this routes the run offline.
+			ns, err := openNodeSigner(cmd, &o)
+			if err != nil {
+				return err
+			}
 			o.ResolvePlatformDefaults(cmd)
 			// The enrolled-agent signing path fails closed: a refused credential
 			// exchange must end the command, never continue on the human session.
@@ -89,6 +94,11 @@ flag accepted by ` + "`cilock run`" + ` works identically here.`,
 			if o.ValidateOnly {
 				writeRunPreflight(o, nil, nil, preflightAttestorTooling(o.WorkingDir, o.Attestations))
 				return nil
+			}
+			if ns != nil {
+				return runRunWith(cmd.Context(), o, []string{noopCommand}, map[string]bool{
+					flagAttestorProductIncludeGlob: cmd.Flags().Changed(flagAttestorProductIncludeGlob),
+				}, nil, ns)
 			}
 			// The same fail-closed start gates `cilock run` applies (H18):
 			// attest signs and stores evidence exactly as run does, so an
