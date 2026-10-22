@@ -145,12 +145,12 @@ func PolicyPublishCmd() *cobra.Command {
 		Long: `publish is draft + sign + push as a single ceremony.
 
 It hydrates the hand-authored source against the platform, then starts a
-sign-in whose approval names the exact hydrated document. Your human opens the
+sign-in whose approval names the exact hydrated document. A person opens the
 printed URL, reads what the policy requires, and approves with a passkey. The
-platform signs those exact bytes as them — never as you, never at a lower
-assurance than the session it observed — and creates the release.
+platform signs those exact bytes as that person, never as the caller and never
+at a lower assurance than the session it observed, and creates the release.
 
-You do not hold a key and your human does not run a second command. The
+The caller holds no key, and the approver runs no second command. The
 release is created Off; turning it on for a repository stays a separate act on
 Pushgate.`,
 		Example: `  # Publish v1 of judge-gates from a hand-authored source
@@ -231,15 +231,12 @@ func runPolicyPublish(cmd *cobra.Command, o policyPublishOpts) error {
 	// 3. THE HUMAN'S ACT. The device sign-in carries the approval; the
 	// platform shows it, gates it at AAL2 when the tenant requires it, and
 	// mints a credential bound to the digest of exactly those bytes.
-	_, _ = fmt.Fprintf(out, "\nAsk your human to approve this publish:\n")
 	approved, err := auth.DeviceApproval(ctx, sess.platformURL, auth.ApprovalRequest{
 		ClientID: "cilock",
 		Scopes:   []string{policyPublishScope},
 		Approval: approvalJSON,
 		Timeout:  policyPublishTimeout,
-		Prompt: func(userCode, url string) {
-			_, _ = fmt.Fprintf(out, "  %s\n  code: %s\n\nWaiting for approval (%s) ...\n", url, userCode, policyPublishTimeout)
-		},
+		Prompt:   func(userCode, url string) { writePublishApprovalPrompt(out, url, userCode) },
 	})
 	if err != nil {
 		return err
@@ -260,6 +257,13 @@ func runPolicyPublish(cmd *cobra.Command, o policyPublishOpts) error {
 	return nil
 }
 
+// writePublishApprovalPrompt is what publish prints while the approval is
+// pending.
+func writePublishApprovalPrompt(out io.Writer, url, userCode string) {
+	_, _ = fmt.Fprintf(out, "\nApproval needed: a person opens this URL, enters the code and approves the publish:\n")
+	_, _ = fmt.Fprintf(out, "  %s\n  code: %s\n\nWaiting for approval (%s) ...\n", url, userCode, policyPublishTimeout)
+}
+
 // printPublishResult is the completion block: what was published, the
 // signature the PLATFORM reported, and the human's next step. The next step
 // names the Pushgate origin the platform advertises in discovery; with no such
@@ -274,7 +278,7 @@ func printPublishResult(out io.Writer, res *policyPublishResult, platformURL str
 	_, _ = fmt.Fprintf(out, "  release:  %s\n  policy:   sha256:%s\n  gitoid:   %s\n  signed:   %s\n",
 		res.ReleaseID, res.PolicySHA256, res.PolicyGitoid, publishSignedLine(res))
 	if origin := publishNextStepPushgateOrigin(platformURL); origin != "" {
-		_, _ = fmt.Fprintf(out, "\nNext: your human turns it on for a repository (Warn first): %s\n", assignReviewURL(origin, res.ReleaseID, ""))
+		_, _ = fmt.Fprintf(out, "\nNext: a person turns it on for a repository (Warn first): %s\n", assignReviewURL(origin, res.ReleaseID, ""))
 		_, _ = fmt.Fprintf(out, "  or: cilock policy bind pushgate --release %s --repo github.com/<owner>/<name> --mode warn\n", res.ReleaseID)
 	}
 }

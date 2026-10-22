@@ -107,7 +107,7 @@ func EnrollCmd() *cobra.Command {
 
 // enrollAgentLong is the help text of `cilock enroll agent`.
 const enrollAgentLong = "Enroll an agent principal for this machine in one ceremony.\n\n" +
-	"A browser window opens on the platform's enrollment page. Your human signs in,\n" +
+	"A browser window opens on the platform's enrollment page. A person signs in,\n" +
 	"reviews what is being minted — name, tenant, repository scope, lifetime —\n" +
 	"steps up to AAL2 (their passkey / second factor — required afresh for every\n" +
 	"ceremony, not once per session), and confirms. The passkey locks in exactly\n" +
@@ -125,7 +125,7 @@ const enrollAgentLong = "Enroll an agent principal for this machine in one cerem
 	"behind a human session whose assurance level the PLATFORM observed, so there is\n" +
 	"no flag, environment variable, or input that substitutes for the person.\n\n" +
 	"On a machine with no local browser (a mint worker reached over SSH) use --device:\n" +
-	"cilock prints a short code and a URL, your human approves on any device, and cilock\n" +
+	"cilock prints a short code and a URL, a person approves on any device, and cilock\n" +
 	"polls the platform for the sealed credential; nothing listens on a local port. It is\n" +
 	"chosen automatically over SSH, with BROWSER=none, or on Linux with no display.\n" +
 	"--tenant then refuses an approval into any other organization."
@@ -142,7 +142,7 @@ func EnrollAgentCmd() *cobra.Command {
 		Use:   agentCommandName,
 		Short: "Enroll this machine's agent identity — a human approves in the browser",
 		Long:  enrollAgentLong,
-		Example: "  # Enroll for a working day, with a browser approval by your human\n" +
+		Example: "  # Enroll for a working day, approved by a person in the browser\n" +
 			"  cilock enroll agent\n\n" +
 			"  # Pre-fill the label, repository scope and lifetime shown on the approve page\n" +
 			"  cilock enroll agent --name claude-on-coles-mbp --repo testifysec/judge --ttl 4h\n\n" +
@@ -198,7 +198,7 @@ func EnrollAgentCmd() *cobra.Command {
 				_, _ = fmt.Fprintf(out, "  expires: %s (%s from now; not extendable — a new ceremony mints a new principal)\n",
 					cred.ExpiresAt.Local().Format("2006-01-02 15:04 MST"), time.Until(cred.ExpiresAt).Round(time.Minute))
 			}
-			_, _ = fmt.Fprintf(out, "`cilock run` against this platform now signs as this agent, not as your human's login.\n")
+			_, _ = io.WriteString(out, enrolledSignerLine)
 			return nil
 		},
 	}
@@ -275,9 +275,17 @@ func runEnrollCeremony(cmd *cobra.Command, url string, params auth.EnrollParams,
 		return &auth.DeviceEnrollResult{Cred: cred}, nil
 	}
 	return deviceEnroll(cmd.Context(), url, params, func(userCode, uri, complete string) {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "To enroll this agent, open %s on any device and enter the code:\n\n    %s\n\nOr open %s\n"+
-			"Your human signs in, reviews what is being enrolled, and confirms with their passkey.\n", uri, userCode, complete)
+		_, _ = io.WriteString(cmd.OutOrStdout(), deviceEnrollPrompt(userCode, uri, complete))
 	})
+}
+
+// enrolledSignerLine closes a successful enrollment.
+const enrolledSignerLine = "`cilock run` against this platform now signs as this agent principal, not as a person's login session.\n"
+
+// deviceEnrollPrompt is what the device flow prints while it waits.
+func deviceEnrollPrompt(userCode, uri, complete string) string {
+	return fmt.Sprintf("To enroll this agent, open %s on any device and enter the code:\n\n    %s\n\nOr open %s\n"+
+		"A person signs in, reviews what is being enrolled, and confirms with a passkey.\n", uri, userCode, complete)
 }
 
 // AgentEnrollCmd is the pre-rename spelling, `cilock agent enroll`. Kept so a

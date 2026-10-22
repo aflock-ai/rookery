@@ -101,10 +101,9 @@ func BrowserEnroll(judgeURL string, params EnrollParams) (*AgentCredential, erro
 	defer shutdownLoopback(srv)
 
 	enrollURL := agentEnrollURL(judgeURL, callbackURL, state, seal.PublicKeyB64(), params)
-	fmt.Printf("Opening browser to enroll this agent with %s ...\n", judgeURL)
-	fmt.Printf("Your human signs in and approves there.\n")
+	fmt.Print(enrollPreamble(judgeURL))
 	opened := openBrowserURL(enrollURL)
-	fmt.Print(ceremonyInvitation("have them visit the ceremony", enrollURL, opened))
+	fmt.Print(ceremonyInvitation(enrollInvitationVerb, enrollURL, opened))
 
 	select {
 	case o := <-resultCh:
@@ -455,4 +454,12 @@ func agentEnrollURL(judgeURL, callbackURL, state, sealPub string, params EnrollP
 		q.Set("ttl", strconv.FormatInt(int64(params.TTL/time.Second), 10))
 	}
 	return judgeURL + "/auth/agent-enroll?" + q.Encode()
+}
+
+// enrollInvitationVerb completes "Nothing opened a browser, <verb> at:".
+const enrollInvitationVerb = "the approver opens the ceremony"
+
+// enrollPreamble is printed before the enrollment browser opens.
+func enrollPreamble(judgeURL string) string {
+	return fmt.Sprintf("Opening browser to enroll this agent with %s ...\nA person signs in and approves there.\n", judgeURL)
 }

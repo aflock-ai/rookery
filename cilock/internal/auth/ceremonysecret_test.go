@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -120,9 +121,8 @@ func TestThePrintedCeremonyURLIsWholeWhenNothingOpened(t *testing.T) {
 // that no preamble line before it can be mistaken for the URL.
 func TestTheHeadlessOutputStillYieldsTheCeremonyURLFirst(t *testing.T) {
 	ceremonyURL := testEnrollCeremonyURL()
-	out := "Opening browser to enroll this agent with https://platform.example.com ...\n" +
-		"Your human signs in and approves there.\n" +
-		ceremonyInvitation("have them approve", ceremonyURL, false)
+	out := enrollPreamble("https://platform.example.com") +
+		ceremonyInvitation(enrollInvitationVerb, ceremonyURL, false)
 	var first string
 	for _, line := range strings.Split(out, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -283,5 +283,26 @@ func TestADeliveredEnrollFlowExaminesNothingFurther(t *testing.T) {
 	rec := postEnrollCallback(t, h, second)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status %d, want 409 — a delivered flow is examined against nothing further", rec.Code)
+	}
+}
+
+// The enrollment and approval ceremonies speak to whoever reads them, a
+// person or a coding agent, never to an agent about "your human" (#14624).
+func TestCeremonyProseIsReaderAgnostic(t *testing.T) {
+	agentAddressed := regexp.MustCompile(`(?i)\b(your human|ask your|tell your|have them)\b`)
+	for what, text := range map[string]string{
+		"enroll preamble":  enrollPreamble("https://platform.example.com"),
+		"enroll invite":    ceremonyInvitation(enrollInvitationVerb, testEnrollCeremonyURL(), false),
+		"approval timeout": approvalTimeoutError(5 * time.Minute).Error(),
+	} {
+		if m := agentAddressed.FindString(text); m != "" {
+			t.Errorf("%s addresses an agent (%q): %s", what, m, text)
+		}
+	}
+	if got := enrollPreamble("https://platform.example.com"); got != "Opening browser to enroll this agent with https://platform.example.com ...\nA person signs in and approves there.\n" {
+		t.Errorf("preamble: %q", got)
+	}
+	if got := approvalTimeoutError(5 * time.Minute).Error(); got != "no approval within 5m0s: the ceremony expired; run the command again when the approver is ready" {
+		t.Errorf("timeout: %q", got)
 	}
 }

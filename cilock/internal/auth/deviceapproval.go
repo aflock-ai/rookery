@@ -233,7 +233,7 @@ func pollDevice(ctx context.Context, base, clientID string, dc *deviceCodeRespon
 	deadline := time.Now().Add(timeout)
 	for {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("no approval within %s: the ceremony expired; run the command again when your human is ready", timeout)
+			return approvalTimeoutError(timeout)
 		}
 		select {
 		case <-ctx.Done():
@@ -318,4 +318,9 @@ func deviceStatusError(base string, status int, body []byte) error {
 		trimmed = trimmed[:512] + "…"
 	}
 	return fmt.Errorf("%s answered %d: %s", base, status, trimmed)
+}
+
+// approvalTimeoutError is the refusal when nobody approved in time.
+func approvalTimeoutError(timeout time.Duration) error {
+	return fmt.Errorf("no approval within %s: the ceremony expired; run the command again when the approver is ready", timeout)
 }

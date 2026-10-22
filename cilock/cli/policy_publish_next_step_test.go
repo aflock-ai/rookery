@@ -41,7 +41,7 @@ func TestPolicyPublish_NextStepUsesDiscoveredPushgateOrigin(t *testing.T) {
 
 	out := publishResultText("https://platform.testifysec.com")
 
-	if !strings.Contains(out, "Next: your human turns it on for a repository (Warn first): https://pushgate.dev/gates?assign=rel-1&view=policies") {
+	if !strings.Contains(out, "Next: a person turns it on for a repository (Warn first): https://pushgate.dev/gates?assign=rel-1&view=policies") {
 		t.Fatalf("next step does not name the discovered Pushgate origin; got:\n%s", out)
 	}
 	if strings.Contains(out, "pushgate.testifysec.com") {
