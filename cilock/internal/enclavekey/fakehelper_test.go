@@ -7,11 +7,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -41,10 +43,11 @@ func useFakeHelper(t *testing.T, mode string) {
 }
 
 type fakeRequest struct {
-	V       int    `json:"v"`
-	Op      string `json:"op"`
-	KeyData []byte `json:"key_data"`
-	Digest  []byte `json:"digest"`
+	V         int    `json:"v"`
+	Op        string `json:"op"`
+	KeyData   []byte `json:"key_data"`
+	Digest    []byte `json:"digest"`
+	Challenge []byte `json:"challenge"`
 }
 
 // runFakeHelper answers one line per request until EOF. key_data is the raw
@@ -71,7 +74,8 @@ func runFakeHelper(mode string, in io.Reader, out io.Writer) int {
 		}
 		switch req.Op {
 		case "probe":
-			reply(map[string]any{"ok": true, "helper_version": "fake", "secure_enclave": mode != "no-enclave"})
+			reply(map[string]any{"ok": true, "helper_version": "fake", "secure_enclave": mode != "no-enclave",
+				"app_attest": strings.HasPrefix(mode, "app-attest")})
 		case "create":
 			if mode == "garbage" {
 				_, _ = io.WriteString(out, "not json\n")
@@ -117,6 +121,20 @@ func runFakeHelper(mode string, in io.Reader, out io.Writer) int {
 			}
 			sig, _ := ecdsa.SignASN1(rand.Reader, k, req.Digest)
 			reply(map[string]any{"ok": true, "signature": sig})
+		case "app-attest-attest":
+			// The answer echoes what it was asked about, so a test can see
+			// the key data and the challenge arrived intact.
+			id := sha256.Sum256(append(append([]byte{}, req.KeyData...), req.Challenge...))
+			switch mode {
+			case "app-attest-unsupported":
+				refuse("no_app_attest", "App Attest is not available to this helper")
+			case "app-attest-short-id":
+				reply(map[string]any{"ok": true, "key_id": id[:5], "attestation": []byte("att")})
+			case "app-attest-empty":
+				reply(map[string]any{"ok": true, "key_id": id[:], "attestation": []byte{}})
+			default:
+				reply(map[string]any{"ok": true, "key_id": id[:], "attestation": append([]byte("att:"), req.Challenge...)})
+			}
 		default:
 			refuse("bad_request", "unknown op "+req.Op)
 		}

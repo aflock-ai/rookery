@@ -24,6 +24,9 @@ import (
 // other value, so a helper and a cilock that disagree fail at the first line.
 const protocolVersion = 1
 
+// fieldKeyData is the request member that names an Enclave key by its data.
+const fieldKeyData = "key_data"
+
 // requestTimeout bounds one answer. An Enclave signature takes milliseconds
 // and no operation prompts the user, so a helper silent this long is hung.
 var requestTimeout = 30 * time.Second
@@ -72,6 +75,9 @@ type Helper struct {
 	in   io.WriteCloser
 	out  *bufio.Reader
 	dead error
+	// appAttest is whether the helper's probe advertised App Attest
+	// (appattest.go). An older helper never says so, and is never asked.
+	appAttest bool
 }
 
 // Start runs the helper, verifies its code signature while it waits on stdin
@@ -110,6 +116,7 @@ func Start() (*Helper, error) {
 	}
 	var probe struct {
 		SecureEnclave bool `json:"secure_enclave"`
+		AppAttest     bool `json:"app_attest"`
 	}
 	if err := h.call(map[string]any{"op": "probe"}, &probe); err != nil {
 		h.Close()
@@ -119,6 +126,7 @@ func Start() (*Helper, error) {
 		h.Close()
 		return nil, ErrNoEnclave
 	}
+	h.appAttest = probe.AppAttest
 	return h, nil
 }
 
@@ -165,7 +173,7 @@ func (h *Helper) PublicKey(keyData []byte) (*ecdsa.PublicKey, error) {
 	var r struct {
 		PublicKey []byte `json:"public_key"`
 	}
-	if err := h.call(map[string]any{"op": "public-key", "key_data": keyData}, &r); err != nil {
+	if err := h.call(map[string]any{"op": "public-key", fieldKeyData: keyData}, &r); err != nil {
 		return nil, err
 	}
 	return parsePublic(r.PublicKey)
@@ -177,7 +185,7 @@ func (h *Helper) sign(keyData, digest []byte) ([]byte, error) {
 	var r struct {
 		Signature []byte `json:"signature"`
 	}
-	if err := h.call(map[string]any{"op": "sign", "key_data": keyData, "digest": digest}, &r); err != nil {
+	if err := h.call(map[string]any{"op": "sign", fieldKeyData: keyData, "digest": digest}, &r); err != nil {
 		return nil, err
 	}
 	return r.Signature, nil
