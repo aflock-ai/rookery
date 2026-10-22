@@ -101,19 +101,31 @@ func TestStartRefusesAHelperThatFailsVerification(t *testing.T) {
 	}
 }
 
-// Its stream position unknown, a helper that died, hung or answered garbage
-// is never asked again: every later request fails with the first cause.
+// A helper that died, hung, or answered garbage or an undecodable payload is
+// never asked again: every later request fails with the first cause.
 func TestAHelperThatDiesHangsOrAnswersGarbageStaysFailed(t *testing.T) {
 	old := requestTimeout
 	requestTimeout = 500 * time.Millisecond
 	t.Cleanup(func() { requestTimeout = old })
-	for mode, want := range map[string]string{"exit-on-sign": "stopped answering", "hang": "stopped answering", "garbage": "no JSON"} {
+	for mode, want := range map[string]string{
+		"exit-on-sign": "stopped answering",
+		"hang":         "no answer in 500ms",
+		"garbage":      "no JSON",
+		"bad-base64":   `decode the helper's "public-key" answer`,
+	} {
 		h := startFake(t, mode)
 		start := time.Now()
 		var err error
-		if mode == "garbage" {
+		switch mode {
+		case "garbage":
 			_, _, err = h.Create()
-		} else {
+		case "bad-base64":
+			_, keyData, cerr := h.Create()
+			if cerr != nil {
+				t.Fatal(cerr)
+			}
+			_, err = h.PublicKey(keyData)
+		default:
 			d := sha256.Sum256(nil)
 			_, err = h.sign([]byte("k"), d[:])
 		}
@@ -123,7 +135,9 @@ func TestAHelperThatDiesHangsOrAnswersGarbageStaysFailed(t *testing.T) {
 		if time.Since(start) > 5*time.Second {
 			t.Fatalf("%s: took %s", mode, time.Since(start))
 		}
-		if _, later := h.PublicKey(nil); later == nil || later.Error() != err.Error() {
+		// A later create, which bad-base64, exit-on-sign and hang all answer
+		// well, so only the latch can fail it there.
+		if _, _, later := h.Create(); later == nil || later.Error() != err.Error() {
 			t.Fatalf("%s: a later request: %v, want the first failure", mode, later)
 		}
 	}

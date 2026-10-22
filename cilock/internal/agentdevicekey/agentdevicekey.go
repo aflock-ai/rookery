@@ -86,7 +86,7 @@ func Generate(t transport.TPM, dir string) (*ecdsa.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := writeNew(path, b); err != nil {
+	if err := WriteNew(path, b); err != nil {
 		return nil, err
 	}
 	return pub, nil
@@ -205,11 +205,12 @@ func blobPublicKey(b *nodetpm.Blob) (*ecdsa.PublicKey, error) {
 	return ec, nil
 }
 
-// writeNew writes b to path 0600 without ever replacing an existing file: a
+// WriteNew writes b to path 0600 without ever replacing an existing file: a
 // temporary file in the same directory, synced, then a hard link, which fails
 // if path exists, then a sync of the directory so the link is durable before
-// the caller registers the key anywhere.
-func writeNew(path string, b []byte) error {
+// the caller registers the key anywhere. internal/enclavekey writes its store
+// through this too, since both custodies share FileName.
+func WriteNew(path string, b []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("agentdevicekey: %w", err)

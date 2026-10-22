@@ -192,7 +192,8 @@ func (e *helperError) Error() string {
 
 // call sends one request and decodes one response into out. []byte fields
 // travel as standard base64, encoding/json's form. Any failure to get a
-// well-formed answer ends the helper: its stream position is then unknown.
+// well-formed answer, its payload included, ends the helper: a helper that
+// said one malformed thing is not trusted with the next request.
 func (h *Helper) call(req map[string]any, out any) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -249,7 +250,8 @@ func (h *Helper) call(req map[string]any, out any) error {
 		return &helperError{Code: head.Code, Message: head.Message}
 	}
 	if err := json.Unmarshal(r.line, out); err != nil {
-		return fmt.Errorf("enclavekey: decode the helper's %q answer: %w", req["op"], err)
+		h.dead = fmt.Errorf("enclavekey: decode the helper's %q answer: %w", req["op"], err)
+		return h.dead
 	}
 	return nil
 }

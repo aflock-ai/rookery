@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 )
 
 // fakeHelperEnv turns this test binary into a fake cilock-enclave helper that
@@ -90,6 +91,10 @@ func runFakeHelper(mode string, in io.Reader, out io.Writer) int {
 				refuse("key_invalid", err.Error())
 				continue
 			}
+			if mode == "bad-base64" {
+				reply(map[string]any{"ok": true, "public_key": "not base64!"})
+				continue
+			}
 			pub, _ := k.PublicKey.Bytes()
 			reply(map[string]any{"ok": true, "public_key": pub})
 		case "sign":
@@ -97,7 +102,10 @@ func runFakeHelper(mode string, in io.Reader, out io.Writer) int {
 			case "exit-on-sign":
 				return 3
 			case "hang":
-				select {}
+				// A timer, not select{}: with every goroutine blocked the
+				// runtime would kill the process as deadlocked, and the
+				// test would see an exit instead of a timeout.
+				time.Sleep(time.Hour)
 			}
 			k, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), req.KeyData)
 			if err != nil {
