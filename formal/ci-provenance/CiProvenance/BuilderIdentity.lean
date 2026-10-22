@@ -19,9 +19,16 @@ there a verifier that compares builder.id without the certificate extension is
 refuted; here the engine's check is modelled and bound to the Go by
 `TestFormalDifferentialSLSABuilderIdentity` (attestation/policy).
 
--- cite: attestation/policy/slsa_builder.go:86-207 sha256:5fedaa9d9b10aa09963cba72d4b997fdc916da70aa4099d80a6f072bbfc82cc7
+-- cite: attestation/policy/slsa_builder.go:120-253 sha256:956c42dfed45ea4c173d8a1a91d7a66e96008c01bcf81b79179f562f1490fe43
 
-Modelling boundaries (stated in the README): lower-casing is ASCII, so a
+Modelling boundaries (stated in the README): a builder.id that is a
+`spiffe:` URI with the ALPS 2 node shape (`spiffeid.LooksLikeNode`) is outside
+this model. The Go takes a separate rule for it first: it is admitted only
+when it is exactly `nodeevidence.ParseNodeSPIFFEID`'s shape and some signer
+certificate has that node ID as its single URI SAN, else
+`ErrSLSANodeBuilderUnbacked`. That rule is bound by
+`TestNodeBuilderIDNeedsTheNodeAsSigner`, not by the differential, whose
+generator emits no `spiffe:` ids, so the two never meet here. lower-casing is ASCII, so a
 builder.id whose only claim to the workflow path is a non-ASCII rune Go folds
 to ASCII (the Kelvin sign) is outside the differential. The body is read by
 exact key, as Rego reads `input.runDetails.builder.id`, and an object on that

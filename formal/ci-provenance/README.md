@@ -123,6 +123,10 @@ case-sensitive turns it red.
 Boundary: lower-casing is ASCII here, while Go's `strings.ToLower` also folds
 a few non-ASCII runes (the Kelvin sign to `k`). Such a builder.id is outside
 the generator. In that case Go checks more than the model, never less.
+Boundary: a `spiffe:` builder.id with the ALPS 2 node shape takes the Go's
+separate node rule (exact node ID, backed only by a signer certificate whose
+single URI SAN is that ID). The generator emits no `spiffe:` ids, so the
+model does not cover it; `TestNodeBuilderIDNeedsTheNodeAsSigner` does.
 A key repeated in its exact spelling is refused by the Go, but `Json.parse`
 keeps only one of the two, so exact repeats are outside the generator too and
 are pinned by `TestCheckSLSABuilderIdentityRefusesCollidingKeys` instead.

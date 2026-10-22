@@ -18,10 +18,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/spiffeid"
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/sigstore/fulcio/pkg/certificate"
 )
 
@@ -55,6 +58,37 @@ type ErrSLSABuilderIdentityUnbacked struct {
 
 func (e ErrSLSABuilderIdentityUnbacked) Error() string {
 	return fmt.Sprintf("slsa provenance builder.id %q names a CI workflow identity, but no authorized signer's certificate carries it as the Fulcio Build Signer URI (1.3.6.1.4.1.57264.1.9)", e.BuilderID)
+}
+
+// ErrSLSANodeBuilderUnbacked rejects SLSA provenance whose builder.id names an
+// ALPS 2 node (or looks like one) without being signed by that node. A node's
+// builder.id is backed only by a signer certificate whose single URI SAN is
+// exactly that node SPIFFE ID; a node-looking id that is not exactly
+// nodeevidence.ParseNodeSPIFFEID's shape is never backed. A CI job's own
+// Fulcio leaf names the job, never a node, so a job cannot sign provenance as
+// the node that ran it (docs/design/planned/cilockd-slsa-build-l3.md §8.3).
+type ErrSLSANodeBuilderUnbacked struct {
+	BuilderID string
+}
+
+func (e ErrSLSANodeBuilderUnbacked) Error() string {
+	return fmt.Sprintf("slsa provenance builder.id %q names a node, but no authorized signer's certificate has exactly that node SPIFFE ID as its URI SAN", e.BuilderID)
+}
+
+// nodeBuilderBacked reports whether some signer's certificate has exactly one
+// URI SAN, byte-equal to id. id must already be an exact node SPIFFE ID.
+func nodeBuilderBacked(id string, signers []cryptoutil.Verifier) bool {
+	for _, signer := range signers {
+		x509Verifier, ok := signer.(*cryptoutil.X509Verifier)
+		if !ok {
+			continue
+		}
+		uris := x509Verifier.Certificate().URIs
+		if len(uris) == 1 && uris[0].String() == id {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrSLSABuilderKeyAmbiguous rejects SLSA provenance that spells a key on the
@@ -92,7 +126,8 @@ func builderIDClaimsWorkflowIdentity(id string) bool {
 // (its recorded type; for an external, the type the policy asked for and the
 // envelope's statement type). Any of them being the pre-#9827 spelling is
 // ErrSLSALegacyProvenanceType. For SLSA provenance v1 it then enforces
-// ErrSLSABuilderIdentityUnbacked; signers are the verifiers that satisfied the
+// ErrSLSANodeBuilderUnbacked for a node-looking builder.id and
+// ErrSLSABuilderIdentityUnbacked for a workflow one; signers are the verifiers that satisfied the
 // policy's functionaries, not every signature on the envelope.
 func checkSLSAProvenance(att attestation.Attestor, signers []cryptoutil.Verifier, predicateTypes ...string) error {
 	isProvenance := false
@@ -116,10 +151,21 @@ func checkSLSAProvenance(att attestation.Attestor, signers []cryptoutil.Verifier
 	if err != nil {
 		return err
 	}
-	if !builderIDClaimsWorkflowIdentity(id) {
+	if u, perr := url.Parse(id); perr == nil && spiffeid.LooksLikeNode(u) {
+		if _, _, _, exact := nodeevidence.ParseNodeSPIFFEID(id); !exact || !nodeBuilderBacked(id, signers) {
+			return ErrSLSANodeBuilderUnbacked{BuilderID: id}
+		}
 		return nil
 	}
+	if !builderIDClaimsWorkflowIdentity(id) || workflowBuilderBacked(id, signers) {
+		return nil
+	}
+	return ErrSLSABuilderIdentityUnbacked{BuilderID: id}
+}
 
+// workflowBuilderBacked reports whether some signer's certificate carries id
+// as its Fulcio Build Signer URI.
+func workflowBuilderBacked(id string, signers []cryptoutil.Verifier) bool {
 	for _, signer := range signers {
 		x509Verifier, ok := signer.(*cryptoutil.X509Verifier)
 		if !ok {
@@ -130,10 +176,10 @@ func checkSLSAProvenance(att attestation.Attestor, signers []cryptoutil.Verifier
 			continue
 		}
 		if ext.BuildSignerURI == id {
-			return nil
+			return true
 		}
 	}
-	return ErrSLSABuilderIdentityUnbacked{BuilderID: id}
+	return false
 }
 
 // slsaBuilderID reads runDetails.builder.id from a provenance body by exact
