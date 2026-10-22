@@ -54,7 +54,7 @@ func TestVerifyGuidanceNamesTheFailedBoundaryCheck(t *testing.T) {
 	}
 	var b bytes.Buffer
 	g.WriteHuman(&b, "")
-	for _, want := range []string{"derived level ALPS-1", "B7: the collection is not signed", "ek.trust: tenant-ekpub-allowlist (comparand aws-ec2-api, declared by approver)"} {
+	for _, want := range []string{"derived level ALPS-1", "  B7 the collection is not signed", "ek.trust: tenant-ekpub-allowlist (comparand aws-ec2-api, declared by approver)"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("human output lacks %q:\n%s", want, b.String())
 		}

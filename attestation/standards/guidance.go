@@ -524,16 +524,18 @@ func (g *Guidance) WriteHuman(w io.Writer, indent string) {
 	fmt.Fprintf(&b, "%sstandards: observed ceilings, NOT verified levels (a ceiling is the most a verifier could grant)\n", indent)
 	g.writeStandard(&b, indent, "SLSA Build", StandardSLSABuild, g.SLSABuild)
 	g.writeStandard(&b, indent, g.ALPS.Spec, StandardALPS, g.ALPS)
+	if g.ALPS.Boundary != nil {
+		b.WriteString("\n")
+		writeBoundaryBlock(&b, indent, g.ALPS.Boundary)
+	}
 	_, _ = io.WriteString(w, b.String())
 }
 
-// writeBoundary prints each failed boundary check and the EK trust label.
+// writeBoundary prints the EK trust label; the checks print in the boundary
+// block after the standards (writeBoundaryBlock).
 func writeBoundary(b *strings.Builder, indent string, r *BoundaryReport) {
 	if r == nil {
 		return
-	}
-	for _, f := range r.Failed {
-		fmt.Fprintf(b, "%s    boundary %s: %s\n", indent, f.Check, f.Reason)
 	}
 	if r.EKTrust != "" {
 		comparand := ""
