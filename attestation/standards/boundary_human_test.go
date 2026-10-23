@@ -19,6 +19,7 @@ package standards
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -150,5 +151,24 @@ func TestBoundaryReportJSONPinned(t *testing.T) {
 		`"notes":["revocation_unchecked_offline"]}`
 	if string(js) != want {
 		t.Fatalf("boundary JSON changed:\n got %s\nwant %s", js, want)
+	}
+}
+
+// The page shows B1 to B9 with the words `cilock verify` prints: the same
+// nine, in order, each label the human block uses.
+func TestBoundaryChecksAreTheVerifierLabels(t *testing.T) {
+	got := BoundaryChecks()
+	if len(got) != 9 {
+		t.Fatalf("want B1 to B9, got %d checks", len(got))
+	}
+	var b strings.Builder
+	writeBoundaryBlock(&b, "", &BoundaryReport{Credited: true})
+	for i, c := range got {
+		if want := fmt.Sprintf("B%d", i+1); c.ID != want {
+			t.Fatalf("check %d is %s, want %s", i, c.ID, want)
+		}
+		if !strings.Contains(b.String(), c.ID+"  "+c.Label) {
+			t.Fatalf("%s %q is not what verify prints:\n%s", c.ID, c.Label, b.String())
+		}
 	}
 }

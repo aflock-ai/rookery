@@ -35,6 +35,23 @@ var boundaryChecks = []struct{ id, label string }{
 	{"B9", "dedicated agent uid, coverage stated"},
 }
 
+// BoundaryCheck is one launch-boundary check and the label a person reads.
+type BoundaryCheck struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// BoundaryChecks are B1 to B9 in order, labelled exactly as `cilock verify`
+// prints them, so another surface (the platform's attestation page) shows
+// the same words.
+func BoundaryChecks() []BoundaryCheck {
+	out := make([]BoundaryCheck, 0, len(boundaryChecks))
+	for _, c := range boundaryChecks {
+		out = append(out, BoundaryCheck{ID: c.id, Label: c.label})
+	}
+	return out
+}
+
 // boundaryNoteFixes are the fix lines a report note names, and the check each
 // one fixes. A note whose check did not fail prints nothing.
 var boundaryNoteFixes = map[string]struct{ check, fix string }{

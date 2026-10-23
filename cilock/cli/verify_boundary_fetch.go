@@ -100,23 +100,37 @@ func (pb *platformBoundary) evidence(receipts []string, tenant string) *boundary
 }
 
 func (pb *platformBoundary) fetch(receipt, tenant string) *boundaryEvidence {
-	none := boundaryjudge.NoEvidence()
-	ev := fromShared(none)
-	raw, err := pb.download(pb.ctx, receipt)
+	// A failed read is no evidence here, as before: verify credits nothing it
+	// could not read. The platform page reports the error instead.
+	ev, _ := boundaryjudge.Fetch(pb.ctx, []string{receipt}, tenant, pb, pb.anchor,
+		boundaryjudge.Signer{SAN: pb.signer.SAN, Issuer: pb.signer.Issuer}, pb.tsv)
+	return fromShared(ev)
+}
+
+// Receipt reads the receipt from Archivista, which the caller's session
+// scopes to its tenant.
+func (pb *platformBoundary) Receipt(ctx context.Context, _, gitoid string) ([]byte, bool, error) {
+	raw, err := pb.download(ctx, gitoid)
 	if err != nil {
-		return ev
+		return nil, false, err
 	}
-	shared, nodeKey := boundaryjudge.Receipt(pb.ctx, receipt, raw, pb.tsv)
-	ev = fromShared(shared)
-	if nodeKey == "" {
-		return ev
+	return raw, true, nil
+}
+
+// LiveRegistration is GET /api/node/registration: a 200 is served as live,
+// a 404 is none live, anything else is a read that failed.
+func (pb *platformBoundary) LiveRegistration(ctx context.Context, tenant, nodeKey string) ([]byte, bool, error) {
+	body, status, err := pb.registration(ctx, tenant, nodeKey)
+	switch {
+	case err != nil:
+		return nil, false, err
+	case status == http.StatusOK:
+		return body, true, nil
+	case status == http.StatusNotFound:
+		return nil, false, nil
+	default:
+		return nil, false, fmt.Errorf("node registration: status %d", status)
 	}
-	body, status, err := pb.registration(pb.ctx, tenant, nodeKey)
-	if err != nil || status != http.StatusOK {
-		return ev
-	}
-	boundaryjudge.LiveRegistration(&shared, body, pb.anchor, boundaryjudge.Signer{SAN: pb.signer.SAN, Issuer: pb.signer.Issuer}, pb.tsv)
-	return fromShared(shared)
 }
 
 func fromShared(e boundaryjudge.Evidence) *boundaryEvidence {
