@@ -71,6 +71,14 @@ type VerifyOptions struct {
 	// PlatformSigner is discovery's platform_signer, set only with
 	// PlatformAnchorPEM: the anchor and the identity under it come together.
 	PlatformSigner platformconfig.PlatformSigner
+	// PlatformAnchorSource says which pin produced PlatformAnchorPEM:
+	// AnchorSourceLoginSession or AnchorSourceExplicitPin, empty when none.
+	PlatformAnchorSource string
+	// PlatformAnchorSHA256 and PlatformAnchorPath are the operator's explicit
+	// pin of the platform root (--platform-anchor-sha256, --platform-anchor):
+	// docs/design/planned/verify-explicit-platform-anchor.md.
+	PlatformAnchorSHA256 string
+	PlatformAnchorPath   string
 	// BoundaryReceiptPath and NodeRegistrationPath are the ALPS 2 boundary
 	// evidence read from files instead of looked up (offline vectors
 	// and tests). Both or neither.
@@ -222,8 +230,24 @@ func (vo *VerifyOptions) ResolvePlatformDefaults(cmd *cobra.Command) error { //n
 	}
 	platformExplicitlyDisabled := (cmd.Flags().Changed("platform-url") || vo.Offline) && vo.PlatformURL == ""
 	vo.PlatformDisabled = platformExplicitlyDisabled
+	pin, err := vo.explicitAnchorPin(cmd)
+	if err != nil {
+		return err
+	}
+	if pin != nil && (platformExplicitlyDisabled || vo.PlatformURL == "") {
+		return fmt.Errorf("--platform-anchor / --platform-anchor-sha256 pin the root discovery serves, " +
+			"so they need a platform: drop --offline / --platform-url \"\"")
+	}
 	if platformExplicitlyDisabled {
 		return nil
+	}
+	// The explicit pin is decided before, and independently of, any login
+	// session, from ONE discovery snapshot that the session path below reuses.
+	var disc *platformconfig.Discovery
+	if pin != nil {
+		if disc, err = vo.applyExplicitAnchor(pin); err != nil {
+			return err
+		}
 	}
 	pc := platformconfig.Derive(vo.PlatformURL)
 	// Attribute telemetry to this logged-in platform session (CILOCK_PLATFORM_URL)
@@ -280,7 +304,9 @@ func (vo *VerifyOptions) ResolvePlatformDefaults(cmd *cobra.Command) error { //n
 	// the nil-checks below cover every error case. We deliberately discard the
 	// error (rather than returning it) — on failure the explicit-flag /
 	// embedded-trust paths in the cli layer still apply.
-	disc, _ := platformconfig.Discover(vo.PlatformURL)
+	if disc == nil {
+		disc, _ = platformconfig.Discover(vo.PlatformURL)
+	}
 	if disc == nil || disc.Signing == nil {
 		return nil
 	}
@@ -413,10 +439,16 @@ func (vo *VerifyOptions) adoptFirstUseTrust(spki string, resolved *auth.Resolved
 // adoptPlatformAnchor takes the pinned bundle as the platform anchor, with the
 // platform signer identity discovery publishes beside it.
 func (vo *VerifyOptions) adoptPlatformAnchor(disc *platformconfig.Discovery) {
-	vo.PlatformAnchorPEM = vo.PolicyCARootsPEM
+	// The signer rides the session's matched bundle pin exactly as it does
+	// without --platform-anchor; the explicit pin never supplies it.
 	if ps := disc.Signing.PlatformSigner; ps != nil {
 		vo.PlatformSigner = *ps
 	}
+	if vo.PlatformAnchorSource == AnchorSourceExplicitPin {
+		return // the operator's pin decides the anchor
+	}
+	vo.PlatformAnchorPEM = vo.PolicyCARootsPEM
+	vo.PlatformAnchorSource = AnchorSourceLoginSession
 }
 
 //nolint:funlen // each verify flag carries its own multi-line help text; splitting the registration loses readability
@@ -495,6 +527,15 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 		"Accept and (re-)pin the platform's network-served discovery trust bundle as the policy-signature "+
 			"CA roots. The bundle is trust-on-first-use pinned per platform; once pinned, a CHANGED bundle is "+
 			"refused unless you pass this flag to acknowledge the rotation. Out-of-band --policy-ca-roots always wins.")
+
+	cmd.Flags().StringVar(&vo.PlatformAnchorSHA256, "platform-anchor-sha256", "",
+		"Pin the platform root certificate by the SHA-256 of its DER (64 lower-case hex). Verify fetches "+
+			"--platform-url's discovery bundle and anchors ALPS principal issuance on that root only on an exact "+
+			"match; a mismatch or an unreachable platform is an error. Needs no login session. Take the digest "+
+			"from a source other than the platform being checked.")
+	cmd.Flags().StringVar(&vo.PlatformAnchorPath, "platform-anchor", "",
+		"Pin the platform root certificate from a PEM file holding exactly that one self-signed certificate. "+
+			"Same check as --platform-anchor-sha256, which it excludes.")
 
 	// Fulcio cert extensions.
 	// Default the OIDC issuer to GitHub Actions: keyless policies in this
