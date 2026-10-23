@@ -23,6 +23,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -49,6 +51,8 @@ func fakeProc(t *testing.T, procOpts string, threads map[string][2]string) {
 		}
 	}
 	pidNS(t, root, initPIDNS, initPIDNS)
+	sysctl(t, root, "pid_max", "4194304")
+	sysctl(t, root, "ns_last_pid", "700")
 	oldRoot, oldMI := procRoot, procMountinfo
 	procRoot, procMountinfo = root, mi
 	t.Cleanup(func() { procRoot, procMountinfo = oldRoot, oldMI })
@@ -68,13 +72,77 @@ func pidNS(t *testing.T, root, self, one string) {
 	}
 }
 
-// addThread adds one thread to the fake /proc in place, as a fork would.
-func addThread(t *testing.T, key, uid, cg string) {
+// sysctl writes one /proc/sys/kernel value of the fake /proc; an empty value
+// removes it.
+func sysctl(t *testing.T, root, name, value string) {
 	t.Helper()
-	dir := filepath.Join(procRoot, filepath.Dir(key), "task", filepath.Base(key))
+	dir := filepath.Join(root, "sys", "kernel")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	if value == "" {
+		require.NoError(t, os.Remove(filepath.Join(dir, name)))
+		return
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(value+"\n"), 0o644))
+}
+
+// setCounter moves the fake ns_last_pid to tid, as allocating that pid does.
+// Every fixture pid is below the starting counter, and every pid a test
+// allocates is above the last one. A counter a test made unreadable stays so.
+func setCounter(t *testing.T, tid string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(procRoot, "sys", "kernel", "ns_last_pid"))
+	if err != nil {
+		return
+	}
+	cur, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		return
+	}
+	n, err := strconv.Atoi(tid)
+	require.NoError(t, err)
+	require.Greater(t, n, cur, "pids are allocated upward")
+	sysctl(t, procRoot, "ns_last_pid", tid)
+}
+
+// nextPID is the pid step allocations past the fake ns_last_pid.
+func nextPID(t *testing.T, step int) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(procRoot, "sys", "kernel", "ns_last_pid"))
+	require.NoError(t, err)
+	cur, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	require.NoError(t, err)
+	return strconv.Itoa(cur + step)
+}
+
+func writeThread(t *testing.T, dir, uid, cg string) {
+	t.Helper()
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "status"), []byte("Uid:\t"+uid+"\t"+uid+"\t"+uid+"\t"+uid+"\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "cgroup"), []byte("0::"+cg+"\n"), 0o644))
+}
+
+// addThread adds one thread to the fake /proc in place, as a fork would,
+// moving ns_last_pid to its tid. A new process's leader also answers at
+// /proc/<pid> itself, as the kernel's does.
+func addThread(t *testing.T, key, uid, cg string) {
+	t.Helper()
+	pid, tid := filepath.Dir(key), filepath.Base(key)
+	setCounter(t, tid)
+	writeThread(t, filepath.Join(procRoot, pid, "task", tid), uid, cg)
+	if pid == tid {
+		writeThread(t, filepath.Join(procRoot, pid), uid, cg)
+	}
+}
+
+// hiddenThread adds a thread the current pass cannot list: one created in a
+// process after the pass read that process's task/. The kernel still answers
+// /proc/<tid> for it, so it is readable there, and its pid moves ns_last_pid.
+func hiddenThread(t *testing.T, tid, uid, cg string) {
+	t.Helper()
+	setCounter(t, tid)
+	dir := filepath.Join(procRoot, ".hidden", tid)
+	writeThread(t, dir, uid, cg)
+	require.NoError(t, os.Symlink(dir, filepath.Join(procRoot, tid)))
 }
 
 // onList runs fn after each pass lists /proc and before it reads any
@@ -311,28 +379,27 @@ func TestSameUIDOutsideUnitOnTheRealProc(t *testing.T) {
 }
 
 // The fork/exit handoff: a process of the agent's uid outside the unit is
-// listed, forks a child and exits before it is read. The first pass skips the
-// parent as gone and never listed the child; the next pass's list differs,
-// so the scan goes again and finds the child.
-func TestSameUIDForkExitHandoffIsFoundOnTheNextPass(t *testing.T) {
+// listed, forks a child and exits before it is read. The pass skips the
+// parent as gone and never listed the child, but the child's pid moved
+// ns_last_pid, so catchUp reads it.
+func TestSameUIDForkExitHandoffIsFound(t *testing.T) {
 	fakeProc(t, "rw", map[string][2]string{"1/1": {"0", "/init.scope"}, "400/400": {"7", "/user.slice"}})
 	onList(t, func(pass int) {
 		if pass == 0 {
 			require.NoError(t, os.RemoveAll(filepath.Join(procRoot, "400")))
-			addThread(t, "401/401", "7", "/user.slice")
+			addThread(t, "701/701", "7", "/user.slice")
 		}
 	})
 	require.Equal(t, Present, SameUIDOutsideUnit(7, unitCG))
 }
 
-// A process of the agent's uid that appears between two scans must never
-// produce none-at-launch: the two lists differ, so no pair of scans agrees
-// without it, and the pass that lists it reports it.
-func TestSameUIDProcessAppearingBetweenScansIsNeverNone(t *testing.T) {
+// A process of the agent's uid that appears mid-pass must never produce
+// none-at-launch.
+func TestSameUIDProcessAppearingMidPassIsNeverNone(t *testing.T) {
 	fakeProc(t, "rw", map[string][2]string{"1/1": {"0", "/init.scope"}, "300/300": {"7", unitCG}})
 	onList(t, func(pass int) {
 		if pass == 0 {
-			addThread(t, "700/700", "7", "/user.slice")
+			addThread(t, "710/710", "7", "/user.slice")
 		}
 	})
 	got := SameUIDOutsideUnit(7, unitCG)
@@ -340,35 +407,67 @@ func TestSameUIDProcessAppearingBetweenScansIsNeverNone(t *testing.T) {
 	require.Equal(t, Present, got)
 }
 
-// A thread that appears in an existing process after the first scan has
-// read that process changes the set as surely as a new process does. The
-// hook fires at the second pass, so the first pass has already listed and
-// read 500's tasks without it.
-func TestSameUIDThreadAppearingBetweenScansIsNeverNone(t *testing.T) {
+// A thread created in a process after the pass read it is in no listing the
+// pass made. catchUp reads it at /proc/<tid> in the same pass, without
+// waiting for a second scan (#15252).
+func TestSameUIDCatchUpReadsAThreadThePassCouldNotList(t *testing.T) {
 	fakeProc(t, "rw", map[string][2]string{"1/1": {"0", "/init.scope"}, "500/500": {"5", "/user.slice"}})
-	onList(t, func(pass int) {
-		if pass == 1 {
-			addThread(t, "500/501", "7", "/user.slice")
-		}
-	})
-	require.Equal(t, Present, SameUIDOutsideUnit(7, unitCG))
-}
-
-// When no two consecutive scans agree within the bound, the answer is
-// unknown, even if every process the scans did see was another uid's.
-func TestSameUIDScanThatNeverSettlesIsUnknown(t *testing.T) {
-	fakeProc(t, "rw", map[string][2]string{"1/1": {"0", "/init.scope"}})
 	passes := 0
 	onList(t, func(pass int) {
 		passes++
-		addThread(t, fmt.Sprintf("%d/%d", 800+pass, 800+pass), "5", "/user.slice")
+		if pass == 0 {
+			hiddenThread(t, "720", "7", "/user.slice")
+		}
 	})
+	require.Equal(t, Present, SameUIDOutsideUnit(7, unitCG))
+	require.Equal(t, 1, passes, "found by catchUp, not by a later pass")
+}
+
+// forkChurn adds a process of another uid in every pass, after the listing,
+// so no two passes list the same threads and the two-scan proof never holds.
+// The 100 pids each pass allocates are all read by catchUp, which then
+// answers. A test that pushes the counter past those pids uses nextPID.
+func forkChurn(t *testing.T) *int {
+	t.Helper()
+	fakeProc(t, "rw", map[string][2]string{"1/1": {"0", "/init.scope"}, "300/300": {"7", unitCG}})
+	passes := 0
+	onList(t, func(pass int) {
+		passes++
+		pid := strconv.Itoa(800 + 100*pass)
+		addThread(t, pid+"/"+pid, "5", "/user.slice")
+	})
+	return &passes
+}
+
+// A host forking on every pass still answers: catchUp reads every pid the
+// pass could have missed, and the counter rests (#15252).
+func TestSameUIDForkChurnIsAnsweredByCatchUp(t *testing.T) {
+	passes := forkChurn(t)
+	require.Equal(t, NoneAtLaunch, SameUIDOutsideUnit(7, unitCG))
+	require.Equal(t, 1, *passes)
+	forkChurn(t)
+	require.Equal(t, Present, SameUIDOutsideUnit(5, unitCG))
+}
+
+// A counter that never rests within maxCatchUp rounds, while the passes never
+// agree either, is unknown, and both loops are bounded.
+func TestSameUIDCatchUpThatNeverRestsIsUnknown(t *testing.T) {
+	passes := forkChurn(t)
+	rounds := 0
+	old := afterProbe
+	afterProbe = func(int) {
+		rounds++
+		pid := nextPID(t, 1)
+		addThread(t, pid+"/"+pid, "5", "/user.slice")
+	}
+	t.Cleanup(func() { afterProbe = old })
 	require.Equal(t, Unknown, SameUIDOutsideUnit(7, unitCG))
-	require.Equal(t, maxScans, passes, "the scan is bounded")
+	require.Equal(t, maxScans, *passes)
+	require.Equal(t, maxScans*maxCatchUp, rounds)
 }
 
 // Churn in another uid's processes that settles within the bound still
-// yields an answer: the two final scans agree.
+// yields an answer.
 func TestSameUIDScanThatSettlesAnswers(t *testing.T) {
 	fakeProc(t, "rw", map[string][2]string{"1/1": {"0", "/init.scope"}})
 	onList(t, func(pass int) {
@@ -377,4 +476,146 @@ func TestSameUIDScanThatSettlesAnswers(t *testing.T) {
 		}
 	})
 	require.Equal(t, NoneAtLaunch, SameUIDOutsideUnit(7, unitCG))
+}
+
+// exitChurn removes one other-uid process per pass, after the listing, so no
+// two passes list the same threads while no pid is allocated.
+func exitChurn(t *testing.T) {
+	t.Helper()
+	host := map[string][2]string{"1/1": {"0", "/init.scope"}, "300/300": {"7", unitCG}}
+	for i := range maxScans {
+		pid := strconv.Itoa(600 + i)
+		host[pid+"/"+pid] = [2]string{"5", "/user.slice"}
+	}
+	fakeProc(t, "rw", host)
+	onList(t, func(pass int) {
+		require.NoError(t, os.RemoveAll(filepath.Join(procRoot, strconv.Itoa(600+pass))))
+	})
+}
+
+// Exits allocate no pid: a pass over which ns_last_pid did not move saw every
+// thread that existed during it, so it answers on its own (#15252).
+func TestSameUIDPassWithNoPidAllocatedAnswersUnderExitChurn(t *testing.T) {
+	exitChurn(t)
+	require.Equal(t, NoneAtLaunch, SameUIDOutsideUnit(7, unitCG))
+	exitChurn(t)
+	require.Equal(t, Present, SameUIDOutsideUnit(5, unitCG), "the counter never hides a process the pass read")
+}
+
+// Each bound on catchUp fails closed. The host forks every pass, so without
+// catchUp nothing settles: whatever trips a bound leaves the answer unknown,
+// never none.
+func TestSameUIDCatchUpFailsClosed(t *testing.T) {
+	setVar := func(t *testing.T, v *int64, to int64) {
+		old := *v
+		*v = to
+		t.Cleanup(func() { *v = old })
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T)
+	}{
+		{"no_ns_last_pid", func(t *testing.T) { sysctl(t, procRoot, "ns_last_pid", "") }},
+		{"unparseable_ns_last_pid", func(t *testing.T) { sysctl(t, procRoot, "ns_last_pid", "x") }},
+		{"no_pid_max", func(t *testing.T) { sysctl(t, procRoot, "pid_max", "") }},
+		{"small_pid_max", func(t *testing.T) { sysctl(t, procRoot, "pid_max", "32768") }},
+		{"interval_over_cap", func(t *testing.T) { setVar(t, &maxCatchUpPIDs, 50) }},
+		{"slow_total", func(t *testing.T) {
+			old := maxCounterPass
+			maxCounterPass = 0
+			t.Cleanup(func() { maxCounterPass = old })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forkChurn(t)
+			tc.setup(t)
+			require.Equal(t, Unknown, SameUIDOutsideUnit(7, unitCG))
+		})
+	}
+}
+
+// The kernel advances ns_last_pid when it allocates a pid, but the task shows
+// in /proc only once fork attaches it. A child allocated before the pass read
+// the counter, published after the listing, whose parent was listed and
+// exited before being read, has a pid catchUp's interval never reaches. The
+// re-listing catchUp makes after its probes finds it (Codex, PR #15285).
+func TestSameUIDChildPublishedAfterTheListingIsFound(t *testing.T) {
+	fakeProc(t, "rw", map[string][2]string{"1/1": {"0", "/init.scope"}, "400/400": {"7", "/user.slice"}})
+	onList(t, func(pass int) {
+		if pass == 0 {
+			require.NoError(t, os.RemoveAll(filepath.Join(procRoot, "400")))
+			// pid 650 was allocated before the counter read (700): publish
+			// it without moving the counter.
+			writeThread(t, filepath.Join(procRoot, "650", "task", "650"), "7", "/user.slice")
+			writeThread(t, filepath.Join(procRoot, "650"), "7", "/user.slice")
+		}
+	})
+	got := SameUIDOutsideUnit(7, unitCG)
+	require.NotEqual(t, NoneAtLaunch, got)
+	require.Equal(t, Present, got)
+}
+
+// onScan runs fn after a pass's last read and before catchUp, which is where
+// a task published late lands.
+func onScan(t *testing.T, fn func(pass int)) {
+	t.Helper()
+	old := afterScan
+	afterScan = fn
+	t.Cleanup(func() { afterScan = old })
+}
+
+// A pid catchUp probed while it was allocated but not yet published is not
+// read: it must stay eligible, so the next re-listing reads it once it shows
+// (Codex round 2, PR #15285).
+func TestSameUIDAbsentProbeThatPublishesLaterIsRead(t *testing.T) {
+	fakeProc(t, "rw", map[string][2]string{"1/1": {"0", "/init.scope"}})
+	onScan(t, func(pass int) {
+		if pass == 0 {
+			setCounter(t, "720") // allocated, not yet in /proc
+		}
+	})
+	old := afterProbe
+	afterProbe = func(round int) {
+		if round == 0 {
+			writeThread(t, filepath.Join(procRoot, "720", "task", "720"), "7", "/user.slice")
+			writeThread(t, filepath.Join(procRoot, "720"), "7", "/user.slice")
+		}
+	}
+	t.Cleanup(func() { afterProbe = old })
+	got := SameUIDOutsideUnit(7, unitCG)
+	require.NotEqual(t, NoneAtLaunch, got)
+	require.Equal(t, Present, got)
+}
+
+// A thread of the uid outside the unit, in a process the pass listed, clones
+// a sibling allocated before the counter read and exits before it is read;
+// the sibling is published after the pass read that process's task/. It is
+// below the probed interval and has no top-level /proc entry, so only
+// re-listing each process's task/ finds it (Codex round 2, PR #15285).
+func TestSameUIDLateSiblingThreadIsRead(t *testing.T) {
+	fakeProc(t, "rw", map[string][2]string{"1/1": {"0", "/init.scope"}, "500/500": {"5", "/user.slice"}, "500/501": {"7", "/user.slice"}})
+	onList(t, func(pass int) {
+		if pass == 0 {
+			require.NoError(t, os.RemoveAll(filepath.Join(procRoot, "500", "task", "501")))
+		}
+	})
+	onScan(t, func(pass int) {
+		if pass == 0 {
+			writeThread(t, filepath.Join(procRoot, "500", "task", "502"), "7", "/user.slice")
+		}
+	})
+	got := SameUIDOutsideUnit(7, unitCG)
+	require.NotEqual(t, NoneAtLaunch, got)
+	require.Equal(t, Present, got)
+}
+
+// The time bound holds for the round that answers, not only the rounds that
+// start: a final round that outlasts maxCounterPass is unknown (Codex round
+// 2, PR #15285). Exit churn keeps the two-scan proof from settling instead.
+func TestSameUIDCatchUpChecksTheTimeBoundBeforeAnswering(t *testing.T) {
+	exitChurn(t)
+	oldMax, oldProbe := maxCounterPass, afterProbe
+	afterProbe = func(int) { maxCounterPass = 0 }
+	t.Cleanup(func() { maxCounterPass, afterProbe = oldMax, oldProbe })
+	require.Equal(t, Unknown, SameUIDOutsideUnit(7, unitCG))
 }
