@@ -43,7 +43,7 @@
        {"fact": "cap_eff", "value": "0000000000000000", "status": "observed", "source": "node:/proc/status"},
        {"fact": "cap_amb", "value": "0000000000000000", "status": "observed", "source": "node:/proc/status"},
        {"fact": "uid", "value": "1500", "status": "observed", "source": "node:/proc/status"},
-       {"fact": "netns_distinct", "value": "true", "status": "observed", "source": "node:/proc/ns/net"}
+       {"fact": "netns_distinct", "value": "true", "status": "observed", "source": "node:/proc/net/dev"}
       ],
       "denied": [
        {"path": "/run/user", "kind": "session", "status": "inaccessible", "source": "node:/proc/mountinfo"},

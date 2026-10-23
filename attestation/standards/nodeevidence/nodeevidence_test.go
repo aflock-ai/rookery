@@ -64,7 +64,7 @@ func exampleBoundary() LaunchBoundary {
 		Session: Session{KeySHA256: hex64("2"), Cgroup: "/system.slice/cilock-agent@agent1.service", MainPID: 4242,
 			KeyCustody: KeyCustodyNodeMemory, Principal: examplePrincipal},
 		Readback: []Fact{obs(FactNoNewPrivs, "1"), obs(FactCapBnd, "0"), obs(FactCapEff, "0"), obs(FactCapAmb, "0"),
-			obs(FactUID, "1500"), {FactNetnsDistinct, "true", StatusObserved, "node:/proc/ns/net"}},
+			obs(FactUID, "1500"), {FactNetnsDistinct, "true", StatusObserved, "node:/proc/net/dev"}},
 		Denied:   []DeniedPath{{"/run/user", "session", "inaccessible", "node:/proc/mountinfo"}},
 		Mounts:   exampleMounts(),
 		Egress:   Egress{"none"},
