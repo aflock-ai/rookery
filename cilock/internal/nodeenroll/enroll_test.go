@@ -104,7 +104,7 @@ func (f *fakePlatform) handle(r *http.Request) (int, any) {
 		if !bytes.Equal(secret, f.secret) || !certifyOK(f.akPub, f.keyPub, f.nonce, attest, sig) {
 			return http.StatusForbidden, map[string]string{"error": "denied"}
 		}
-		return http.StatusOK, nodeevidence.AttestActivateResponse{RegistrationGitoid: "gitoid:node-reg-1"}
+		return http.StatusOK, nodeevidence.AttestActivateResponse{RegistrationID: req.AttemptID, RegistrationGitoid: "gitoid:node-reg-1"}
 	}
 	return http.StatusNotFound, nil
 }
@@ -150,8 +150,11 @@ func TestEnrollRegistersAndReusesKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.RegistrationGitoid != "gitoid:node-reg-1" || st.TenantID != "t1" {
-		t.Fatalf("gitoid %q tenant %q", st.RegistrationGitoid, st.TenantID)
+	if st.RegistrationGitoid != "gitoid:node-reg-1" || st.TenantID != "t1" || st.RegistrationID != "a1" {
+		t.Fatalf("gitoid %q tenant %q registration %q", st.RegistrationGitoid, st.TenantID, st.RegistrationID)
+	}
+	if saved, err := LoadState(dir); err != nil || saved.RegistrationID != "a1" {
+		t.Fatalf("the registration id renewal names is not saved: %+v %v", saved, err)
 	}
 	again, err := Enroll(context.Background(), tpm, c, dir, "t1")
 	if err != nil || !bytes.Equal(again.Key.Public, st.Key.Public) || f.begins != 2 {
@@ -179,14 +182,24 @@ func TestEnrollFailuresSaveNoRegistration(t *testing.T) {
 	if _, err := Enroll(context.Background(), tpm, c, dir, "t1"); err == nil {
 		t.Fatal("empty registration_gitoid accepted")
 	}
+	// The registration renewal will name must be the attempt this run
+	// activated: missing, or another row's, is refused.
+	for _, id := range []string{"", "a2"} {
+		f.activate = func(nodeevidence.AttestActivateRequest) (int, any) {
+			return http.StatusOK, nodeevidence.AttestActivateResponse{RegistrationID: id, RegistrationGitoid: "gitoid:node-reg-1"}
+		}
+		if _, err := Enroll(context.Background(), tpm, c, dir, "t1"); err == nil {
+			t.Fatalf("registration_id %q for attempt a1 accepted", id)
+		}
+	}
 	f.activate = func(nodeevidence.AttestActivateRequest) (int, any) {
 		return http.StatusForbidden, map[string]string{"error": "denied"}
 	}
 	if _, err := Enroll(context.Background(), tpm, c, dir, "t1"); err == nil {
 		t.Fatal("activate 403 accepted")
 	}
-	if st, _ := LoadState(dir); st.RegistrationGitoid != "" {
-		t.Fatalf("a failed activate saved registration %q", st.RegistrationGitoid)
+	if st, _ := LoadState(dir); st.RegistrationGitoid != "" || st.RegistrationID != "" {
+		t.Fatalf("a failed activate saved registration %q (%q)", st.RegistrationGitoid, st.RegistrationID)
 	}
 }
 

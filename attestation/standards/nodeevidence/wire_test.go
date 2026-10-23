@@ -37,7 +37,7 @@ func TestWireShapes(t *testing.T) {
 			`{"attempt_id":"a","credential_blob_b64":"c","encrypted_seed_b64":"s","certify_nonce_b64":"n"}`},
 		{AttestActivateRequest{"a", "s", "at", "sig"},
 			`{"attempt_id":"a","secret_b64":"s","certify_attest_b64":"at","certify_sig_b64":"sig"}`},
-		{AttestActivateResponse{"g"}, `{"registration_gitoid":"g"}`},
+		{AttestActivateResponse{"r", "g"}, `{"registration_id":"r","registration_gitoid":"g"}`},
 		{BoundaryResponse{"g"}, `{"receipt_gitoid":"g"}`},
 		{ErrorResponse{Error: ErrNotFound}, `{"error":"not_found"}`},
 		{LaunchRequest{MsgLaunchRequest, "agent1", []string{"claude", "-p"}, "/srv/ws", false},

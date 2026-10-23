@@ -31,6 +31,10 @@ type State struct {
 	Key                nodetpm.Blob `json:"key"`
 	RegistrationGitoid string       `json:"registration_gitoid,omitempty"`
 	TenantID           string       `json:"tenant_id,omitempty"`
+	// RegistrationID is the registration row a principal renewal names
+	// (#14972). A node enrolled before it was kept has none until it
+	// enrolls again.
+	RegistrationID string `json:"registration_id,omitempty"`
 }
 
 const stateFile = "node.json"
@@ -195,9 +199,22 @@ func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID str
 	if err != nil {
 		return nil, err
 	}
-	if act.RegistrationGitoid == "" {
-		return nil, errors.New("server activate response: empty registration_gitoid")
+	if err := checkActivated(act, begin.AttemptID); err != nil {
+		return nil, err
 	}
-	st.RegistrationGitoid, st.TenantID = act.RegistrationGitoid, tenantID
+	st.RegistrationGitoid, st.TenantID, st.RegistrationID = act.RegistrationGitoid, tenantID, act.RegistrationID
 	return st, saveState(dir, st)
+}
+
+// checkActivated admits an activate answer only when it names a registration
+// gitoid and, as registration_id, the attempt this run activated: the row a
+// principal renewal will name.
+func checkActivated(act *nodeevidence.AttestActivateResponse, attemptID string) error {
+	if act.RegistrationGitoid == "" {
+		return errors.New("server activate response: empty registration_gitoid")
+	}
+	if act.RegistrationID != attemptID {
+		return fmt.Errorf("server activate response: registration_id %q is not the attempt %q this run activated", act.RegistrationID, attemptID)
+	}
+	return nil
 }

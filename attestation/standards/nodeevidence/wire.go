@@ -94,7 +94,10 @@ type AttestActivateRequest struct {
 	CertifySigB64    string `json:"certify_sig_b64"`
 }
 
+// AttestActivateResponse. RegistrationID is the activated attempt's id, the
+// registration a node-key renewal names (#14972).
 type AttestActivateResponse struct {
+	RegistrationID     string `json:"registration_id"`
 	RegistrationGitoid string `json:"registration_gitoid"`
 }
 
