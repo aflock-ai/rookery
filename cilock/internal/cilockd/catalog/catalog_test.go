@@ -32,7 +32,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
 
-var codeRE = regexp.MustCompile(`^(daemon|protocol|node-signer)-[a-z0-9]+(-[a-z0-9]+)*$`)
+var codeRE = regexp.MustCompile(`^(daemon|protocol|node-signer|runner)-[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // Every entry is complete, and obeys the cilockd.md §4.5 field rules.
 func TestEntriesAreComplete(t *testing.T) {
@@ -118,6 +118,32 @@ func TestJoinCatalogWithNodeSigner(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("no node-signer code is catalogued; the join would pass vacuously")
+	}
+}
+
+// The join against the runner socket's wire: every refusal code the runner
+// socket can answer (nodeevidence.RunnerRefusalCodes) is catalogued, and
+// every runner- code catalogued is one it can answer (cilockd-slsa-build-l3.md
+// section 5.4: "The codes are catalogue entries in internal/cilockd/catalog").
+func TestJoinCatalogWithRunnerSocket(t *testing.T) {
+	wire := map[string]bool{}
+	for _, c := range nodeevidence.RunnerRefusalCodes {
+		wire[c] = true
+		if _, ok := Lookup(c); !ok {
+			t.Errorf("runner socket code %s is not catalogued", c)
+		}
+	}
+	n := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Code, "runner-") {
+			n++
+			if !wire[e.Code] {
+				t.Errorf("%s is catalogued but the runner socket never answers it", e.Code)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no runner- code is catalogued; the join would pass vacuously")
 	}
 }
 

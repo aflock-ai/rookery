@@ -47,6 +47,10 @@ const (
 	// bindingInstall is failed_binding for every refusal from the install
 	// and uninstall plans.
 	bindingInstall = "install"
+	// bindingJob and bindingContainer are the runner socket's job and
+	// container refusals (cilockd-slsa-build-l3.md section 5.4).
+	bindingJob       = "job"
+	bindingContainer = "container"
 )
 
 // protocolVersion is the Cilockd-Protocol a rendered object carries.
@@ -225,6 +229,109 @@ var entries = []Entry{
 		Code: "node-signer-stale-session-key", Actor: ActorOperator, Binding: "environment", Evaluated: true,
 		FirstLine: "CILOCK_SESSION_KEY_FILE is set, which only a retired node shim does; the session key now stays in the node",
 		Remedy:    "no client action; operator: upgrade cilock on the node so the shim no longer writes a session key",
+	},
+	// The CI runner socket's refusals (cilockd-slsa-build-l3.md section 5.4),
+	// answered on /run/cilockd/runner.sock. Codes are spelled in
+	// nodeevidence.RunnerRefusalCodes; TestJoinCatalogWithRunnerSocket joins them.
+	{
+		Code: "runner-peer", Actor: ActorOperator, Binding: "caller-identity", Evaluated: true,
+		FirstLine: "the runner socket answers only the enrolled runner unit's main process, as root, in its system cgroup",
+		Remedy:    "no client action; operator: run the runner as the system unit /etc/cilockd/runners names, and make every call from its main process",
+	},
+	{
+		Code: "runner-request", Actor: ActorOperator, Binding: "request", Evaluated: true,
+		FirstLine: "the runner request is malformed: an unknown or missing member, a duplicate key, a wrong type, or a refused value",
+		Remedy:    "no client action; operator: the runner and cilockd disagree on the wire; check both against the shared runner vectors",
+	},
+	{
+		Code: "runner-job-live", Actor: ActorOperator, Binding: bindingJob, Evaluated: true,
+		FirstLine: "a job with this runner and job id is already live on this node",
+		Remedy:    "no client action; operator: end the live job with job_end, or wait for its handle to expire",
+	},
+	{
+		Code: "runner-job-unknown", Actor: ActorOperator, Binding: bindingJob, Evaluated: true,
+		FirstLine: "no live job has this handle: it ended, expired or was never issued",
+		Remedy:    "no client action; operator: the runner must begin the job again; nothing it reported for the old handle is kept",
+	},
+	{
+		Code: "runner-job-unverified", Actor: ActorOperator, Binding: bindingJob, Evaluated: true,
+		FirstLine: "the CI platform's own record of the job does not match what the runner reported",
+		Remedy:    "no client action; operator: the runner reported other job facts than the platform holds for its token",
+	},
+	{
+		Code: "runner-gitlab-unavailable", Actor: ActorNone, Binding: "platform", Evaluated: true, RetryWithoutChanges: true,
+		FirstLine: "GitLab did not answer the job token lookup, so the job is not hardened",
+		Remedy:    "no client action; none: retry once GitLab answers",
+	},
+	{
+		Code: "runner-use-case", Actor: ActorOperator, Binding: "use-case", Evaluated: true,
+		FirstLine: "the job asks for a privileged, docker-in-docker, runtime-socket or remote Docker use case, which a hardened node never runs",
+		Remedy:    "no client action; operator: run the job on a node class that allows it, which signs no L3 provenance",
+	},
+	{
+		Code: "runner-fork", Actor: ActorOperator, Binding: bindingJob, Evaluated: true,
+		FirstLine: "the job runs code from a fork, which is never hardened",
+		Remedy:    "no client action; operator: fork pipelines run unhardened",
+	},
+	{
+		Code: "runner-isolation", Actor: ActorOperator, Binding: "isolation", Evaluated: true,
+		FirstLine: "a running container of the job contradicts its approved configuration",
+		Remedy:    "no client action; operator: the node is tainted; re-image it and ask for a new grant",
+	},
+	{
+		Code: "runner-container-bound", Actor: ActorOperator, Binding: bindingContainer, Evaluated: true,
+		FirstLine: "the container is bound to another live job, or a stage names one not bound to this job",
+		Remedy:    "no client action; operator: bind every container through container_create and container_bound before naming it",
+	},
+	{
+		Code: "runner-stage-state", Actor: ActorOperator, Binding: "stage", Evaluated: true,
+		FirstLine: "the stage message is out of order: no open stage_begin for it, or one already open",
+		Remedy:    "no client action; operator: the runner must send stage_begin and stage_end once per stage, in order",
+	},
+	{
+		Code: "runner-grant", Actor: ActorHuman, Binding: "grant", Evaluated: true,
+		FirstLine: "this node holds no builder grant for this runner or runner group",
+		Remedy:    "no client action; human: a tenant admin grants the node the builder role (cilockd-slsa-build-l3.md section 4.5)",
+	},
+	{
+		Code: "runner-pool", Actor: ActorOperator, Binding: "pool", Evaluated: true,
+		FirstLine: "no pooled container is live under this handle or with this id",
+		Remedy:    "no client action; operator: open a pool with gh_pool_begin and bind its container before a job takes it",
+	},
+	{
+		Code: "runner-create", Actor: ActorOperator, Binding: bindingContainer, Evaluated: true,
+		FirstLine: "the container create breaks a create rule of the node",
+		Remedy:    "no client action; operator: change the runner configuration so the create meets the node's rules",
+	},
+	{
+		Code: "runner-bound", Actor: ActorOperator, Binding: bindingContainer, Evaluated: true,
+		FirstLine: "the create token was not issued for this job",
+		Remedy:    "no client action; operator: bind each container with the token its own container_create returned",
+	},
+	{
+		Code: "runner-subject", Actor: ActorOperator, Binding: "subject", Evaluated: true,
+		FirstLine: "a subject names a descriptor that was not sent, or one that is not a regular file",
+		Remedy:    "no client action; operator: send each subject file as a descriptor in the same sendmsg as the line",
+	},
+	{
+		Code: "runner-resource", Actor: ActorOperator, Binding: "resource", Evaluated: true,
+		FirstLine: "the volume or network was announced in an earlier job, or not by this job",
+		Remedy:    "no client action; operator: announce every per-job volume and network with resource_create under a fresh name",
+	},
+	{
+		Code: "runner-cache", Actor: ActorOperator, Binding: "cache", Evaluated: true,
+		FirstLine: "the signed cache could not be verified, so it is not restored and the job runs cold",
+		Remedy:    "no client action; operator: the job runs without the cache",
+	},
+	{
+		Code: "runner-config", Actor: ActorOperator, Binding: "config", Evaluated: true,
+		FirstLine: "the runner configuration could not be judged",
+		Remedy:    "no client action; operator: report every [[runners]] the unit serves in runner_hello",
+	},
+	{
+		Code: "runner-token", Actor: ActorOperator, Binding: bindingContainer, Evaluated: true,
+		FirstLine: "the create token was used before",
+		Remedy:    "no client action; operator: each container_create token binds exactly one container",
 	},
 }
 
