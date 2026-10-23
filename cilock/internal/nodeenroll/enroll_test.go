@@ -23,6 +23,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
+	"github.com/aflock-ai/rookery/cilock/internal/swtpmtest"
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/google/go-tpm/tpm2/transport/tcp"
@@ -30,10 +31,7 @@ import (
 
 func openSWTPM(t *testing.T) transport.TPM {
 	t.Helper()
-	bin, err := exec.LookPath("swtpm")
-	if err != nil {
-		t.Skip("swtpm not on PATH")
-	}
+	bin := swtpmtest.Binary(t)
 	port := func() string {
 		l, _ := net.Listen("tcp", "127.0.0.1:0")
 		defer l.Close()
@@ -41,9 +39,7 @@ func openSWTPM(t *testing.T) transport.TPM {
 		return p
 	}
 	cp, pp := port(), port()
-	cmd := exec.Command(bin, "socket", "--tpm2", "--tpmstate", "dir="+t.TempDir(),
-		"--server", "type=tcp,bindaddr=127.0.0.1,port="+cp, "--ctrl", "type=tcp,bindaddr=127.0.0.1,port="+pp,
-		"--flags", "not-need-init,startup-clear")
+	cmd := exec.Command(bin, swtpmtest.SocketArgs(t, bin, t.TempDir(), cp, pp)...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/swtpmtest"
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/google/go-tpm/tpm2/transport/tcp"
@@ -30,7 +31,7 @@ func must[T any](v T, err error) func(*testing.T) T {
 }
 
 // openTestTPM opens NODETPM_DEVICE if set, else a fresh swtpm over TCP.
-// NODETPM_REQUIRE_SWTPM=1 makes a missing swtpm fail instead of skip.
+// swtpmtest.Binary: NODETPM_REQUIRE_SWTPM=1 makes a missing swtpm fail, not skip.
 func openTestTPM(t *testing.T) transport.TPM {
 	t.Helper()
 	if dev := os.Getenv("NODETPM_DEVICE"); dev != "" {
@@ -38,18 +39,9 @@ func openTestTPM(t *testing.T) transport.TPM {
 		t.Cleanup(func() { _ = tpm.Close() })
 		return tpm
 	}
-	bin, err := exec.LookPath("swtpm")
-	if err != nil {
-		if os.Getenv("NODETPM_REQUIRE_SWTPM") == "1" {
-			t.Fatal("swtpm not on PATH and NODETPM_REQUIRE_SWTPM=1")
-		}
-		t.Skip("swtpm not on PATH")
-	}
+	bin := swtpmtest.Binary(t)
 	cmdPort, ctrlPort := freePort(t), freePort(t)
-	cmd := exec.Command(bin, "socket", "--tpm2", "--tpmstate", "dir="+t.TempDir(),
-		"--server", "type=tcp,bindaddr=127.0.0.1,port="+cmdPort,
-		"--ctrl", "type=tcp,bindaddr=127.0.0.1,port="+ctrlPort,
-		"--flags", "not-need-init,startup-clear")
+	cmd := exec.Command(bin, swtpmtest.SocketArgs(t, bin, t.TempDir(), cmdPort, ctrlPort)...)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start swtpm: %v", err)
 	}

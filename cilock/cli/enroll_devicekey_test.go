@@ -24,6 +24,7 @@ import (
 
 	"github.com/aflock-ai/rookery/cilock/internal/agentdevicekey"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
+	"github.com/aflock-ai/rookery/cilock/internal/swtpmtest"
 	"github.com/google/go-tpm/tpm2/transport/tcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -190,19 +191,11 @@ func TestEnrollDeviceKeyRefusesWithoutAKeyOpener(t *testing.T) {
 
 // On a real (software) TPM: the key is generated there, its blob refuses a
 // second generation, and what it signs verifies against its public half.
-// No CI runner has swtpm, so this skips there; run it locally.
+// Without swtpm it skips, unless NODETPM_REQUIRE_SWTPM=1 (the Linux ring and CI).
 func TestCreateTPMDeviceKeyOnSWTPM(t *testing.T) {
-	bin, err := exec.LookPath("swtpm")
-	if err != nil {
-		if os.Getenv("NODETPM_REQUIRE_SWTPM") == "1" {
-			t.Fatal("swtpm not on PATH and NODETPM_REQUIRE_SWTPM=1")
-		}
-		t.Skip("swtpm not on PATH")
-	}
+	bin := swtpmtest.Binary(t)
 	cp, pp := freePort(t), freePort(t)
-	sw := exec.Command(bin, "socket", "--tpm2", "--tpmstate", "dir="+t.TempDir(),
-		"--server", "type=tcp,bindaddr=127.0.0.1,port="+cp, "--ctrl", "type=tcp,bindaddr=127.0.0.1,port="+pp,
-		"--flags", "not-need-init,startup-clear")
+	sw := exec.Command(bin, swtpmtest.SocketArgs(t, bin, t.TempDir(), cp, pp)...)
 	require.NoError(t, sw.Start())
 	t.Cleanup(func() { _ = sw.Process.Kill(); _ = sw.Wait() })
 	cfg := tcp.Config{CommandAddress: "127.0.0.1:" + cp, PlatformAddress: "127.0.0.1:" + pp}
