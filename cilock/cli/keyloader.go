@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/signer"
 	"github.com/aflock-ai/rookery/attestation/signer/kms"
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
@@ -45,6 +46,10 @@ type signerLoadConfig struct {
 	// (refuseExpiredFulcioToken). nil means time.Now; tests move it past a
 	// token's exp between loading and signing instead of sleeping.
 	now func() time.Time
+	// sleep waits out the backoff between keyless certificate attempts
+	// (fulcioRetrySleep). nil means a real, context-aware sleep; tests record
+	// the backoff instead of waiting it.
+	sleep func(context.Context, time.Duration) error
 }
 
 // staleSessionKeyFileEnv is the retired G1 session key file. The ALPS 2
@@ -89,6 +94,12 @@ func withFulcioTokenRefresh(refresh func() error) signerLoadOption {
 // Test-only in practice; production takes the time.Now default.
 func withFulcioClock(now func() time.Time) signerLoadOption {
 	return func(c *signerLoadConfig) { c.now = now }
+}
+
+// withFulcioRetrySleep overrides how the keyless signer waits between
+// certificate attempts. Test-only in practice.
+func withFulcioRetrySleep(sleep func(context.Context, time.Duration) error) signerLoadOption {
+	return func(c *signerLoadConfig) { c.sleep = sleep }
 }
 
 // deferredTrustSigner delays construction of a short-lived certificate signer
@@ -254,6 +265,9 @@ func applyKMSOptions(sp signer.SignerProvider, ko options.KMSSignerProviderOptio
 //     outcome is an error that names the flag, not a certificate request
 //     Fulcio answers with an opaque HTTP 400 (refuseExpiredFulcioToken).
 //  4. Only then ask Fulcio for the certificate.
+//  5. If step 1 or 4 fails, repeat 1-4 up to fulcioSignAttempts times in all
+//     (#15210). The wrapped command has already run, so this never runs it
+//     again; steps 2 and 3 fail the same way every time and are not retried.
 func newDeferredFulcioSigner(
 	ctx context.Context,
 	name string,
@@ -261,30 +275,91 @@ func newDeferredFulcioSigner(
 	cfg signerLoadConfig,
 ) *deferredTrustSigner {
 	return &deferredTrustSigner{load: func() (cryptoutil.Signer, error) {
-		if cfg.refreshFulcioToken != nil {
-			if err := cfg.refreshFulcioToken(); err != nil {
-				return nil, fmt.Errorf("failed to refresh the platform signing token before requesting a certificate: %w", err)
+		var lastErr error
+		for attempt := 1; attempt <= fulcioSignAttempts; attempt++ {
+			if attempt > 1 {
+				backoff := fulcioRetryBackoff(attempt - 1)
+				log.Warnf("keyless signing attempt %d of %d failed, retrying in %s with a fresh identity token: %v",
+					attempt-1, fulcioSignAttempts, backoff, lastErr)
+				if err := cfg.retrySleep(ctx, backoff); err != nil {
+					return nil, fmt.Errorf("stopped retrying the signing certificate: %w (last attempt: %w)", err, lastErr)
+				}
 			}
-		}
-		provider, err := signer.NewSignerProvider(name, setters...)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create %v signer provider: %w", name, err)
-		}
-		if err := refuseExpiredFulcioToken(provider, cfg.clock()); err != nil {
-			if cfg.refreshFulcioToken == nil {
-				return nil, fmt.Errorf("refusing to request a signing certificate after the wrapped command: %w; "+
-					"a static token cannot be refreshed once the command has run, so pass a longer-lived one, "+
-					"or sign with a platform session (cilock login) or the ambient CI workflow identity, "+
-					"which cilock re-mints at signing time", err)
+			resolved, retryable, err := fulcioSignAttempt(ctx, name, setters, cfg)
+			if err == nil {
+				return resolved, nil
 			}
-			return nil, fmt.Errorf("refusing to request a signing certificate: the freshly re-minted token is already expired: %w", err)
+			if !retryable {
+				return nil, err
+			}
+			lastErr = err
 		}
-		resolved, err := provider.Signer(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create %v signer: %w", name, err)
-		}
-		return resolved, nil
+		return nil, fmt.Errorf("no signing certificate after %d attempts: %w", fulcioSignAttempts, lastErr)
 	}}
+}
+
+// fulcioSignAttempts bounds the keyless certificate ceremony at signing time.
+// One transient Fulcio 400 "error processing the identity token" cost cd run
+// 39912381163 its deploy-helm record (#15210). The ceremony runs after the
+// wrapped command has finished, so a retry never runs the command again.
+const fulcioSignAttempts = 3
+
+// fulcioRetryBackoff is the wait before retry n (1-based): 1s, then 2s.
+func fulcioRetryBackoff(n int) time.Duration {
+	return time.Duration(n) * time.Second
+}
+
+func (c signerLoadConfig) retrySleep(ctx context.Context, d time.Duration) error {
+	if c.sleep != nil {
+		return c.sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// fulcioSignAttempt is one pass of the ordering newDeferredFulcioSigner
+// documents. retryable is true only for the two steps a fresh identity token
+// or a second request can change: the platform token re-exchange, and the
+// provider's own token fetch plus certificate request. A provider that cannot
+// be built or a static token that has expired fails the same way every time,
+// so those return at once.
+func fulcioSignAttempt(
+	ctx context.Context,
+	name string,
+	setters []func(signer.SignerProvider) (signer.SignerProvider, error),
+	cfg signerLoadConfig,
+) (cryptoutil.Signer, bool, error) {
+	if cfg.refreshFulcioToken != nil {
+		if err := cfg.refreshFulcioToken(); err != nil {
+			return nil, true, fmt.Errorf("failed to refresh the platform signing token before requesting a certificate: %w", err)
+		}
+	}
+	provider, err := signer.NewSignerProvider(name, setters...)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to create %v signer provider: %w", name, err)
+	}
+	if err := refuseExpiredFulcioToken(provider, cfg.clock()); err != nil {
+		if cfg.refreshFulcioToken == nil {
+			return nil, false, fmt.Errorf("refusing to request a signing certificate after the wrapped command: %w; "+
+				"a static token cannot be refreshed once the command has run, so pass a longer-lived one, "+
+				"or sign with a platform session (cilock login) or the ambient CI workflow identity, "+
+				"which cilock re-mints at signing time", err)
+		}
+		return nil, false, fmt.Errorf("refusing to request a signing certificate: the freshly re-minted token is already expired: %w", err)
+	}
+	// Signer fetches the CI workflow's OIDC token itself when no token was
+	// passed, so this step re-mints that token on every attempt too.
+	resolved, err := provider.Signer(ctx)
+	if err != nil {
+		return nil, true, fmt.Errorf("failed to create %v signer: %w", name, err)
+	}
+	return resolved, false, nil
 }
 
 // certificate acquisition is deferred until signing so a long wrapped command

@@ -51,6 +51,18 @@ type fakeFulcio struct {
 
 	mu       sync.Mutex
 	requests []fakeFulcioRequest
+	// failNext answers that many upcoming certificate requests with the HTTP
+	// 400 production Fulcio returned on 2026-10-23 (#15210), after recording
+	// them.
+	failNext int
+}
+
+// FailNext makes the next n certificate requests fail the way a transient
+// identity-token rejection does.
+func (f *fakeFulcio) FailNext(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failNext = n
 }
 
 type fakeFulcioRequest struct {
@@ -103,7 +115,17 @@ func newFakeFulcioShaped(t *testing.T, observe func() bool, shape func(leaf *x50
 		}
 		f.mu.Lock()
 		f.requests = append(f.requests, fakeFulcioRequest{At: time.Now(), Observed: observed, Body: string(raw)})
+		fail := f.failNext > 0
+		if fail {
+			f.failNext--
+		}
 		f.mu.Unlock()
+		if fail {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"code":3,"message":"There was an error processing the identity token","details":[]}`)
+			return
+		}
 
 		var body struct {
 			Credentials struct {
