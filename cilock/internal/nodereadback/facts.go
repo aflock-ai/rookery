@@ -62,6 +62,10 @@ type Files struct {
 	MountinfoErr, NetDevErr           error
 	HostMountinfo                     []byte
 	HostMountinfoErr                  error
+	// HostMountinfoBefore is PID 1's table read before the agent's; Mounts
+	// lists the devs of both host reads (F1d).
+	HostMountinfoBefore    []byte
+	HostMountinfoBeforeErr error
 	// NetDevIno is the inode of the agent's net/dev, fstat'ed on the
 	// descriptor its bytes were read from, and HostNetDevIno that of
 	// /proc/1/net/dev. procfs gives each network namespace its own net/

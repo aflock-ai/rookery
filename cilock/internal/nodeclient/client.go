@@ -270,8 +270,11 @@ func decodeReceipt(env []byte) (intoto.Statement, nodeevidence.LaunchBoundary, e
 	if err := json.Unmarshal(env, &e); err != nil || e.PayloadType != intoto.PayloadType || len(e.Signatures) != 1 || len(e.Signatures[0].Timestamps) == 0 {
 		return st, p, errors.New("receipt is not one timestamped DSSE signature over an in-toto statement")
 	}
-	if err := json.Unmarshal(e.Payload, &st); err != nil || st.PredicateType != nodeevidence.BoundaryPredicateType {
-		return st, p, fmt.Errorf("receipt is not a %s statement", nodeevidence.BoundaryPredicateType)
+	// v6 is v4 plus the F1d mount members; the checks here read only the
+	// members the two share, so both decode into the v4 view.
+	if err := json.Unmarshal(e.Payload, &st); err != nil ||
+		(st.PredicateType != nodeevidence.BoundaryPredicateType && st.PredicateType != nodeevidence.BoundaryV6PredicateType) {
+		return st, p, fmt.Errorf("receipt is not a %s or %s statement", nodeevidence.BoundaryPredicateType, nodeevidence.BoundaryV6PredicateType)
 	}
 	if err := json.Unmarshal(st.Predicate, &p); err != nil {
 		return st, p, fmt.Errorf("receipt predicate: %w", err)

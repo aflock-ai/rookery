@@ -18,29 +18,38 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
 
-// Mounts reports the agent's mount table as raw rows for the verifier (B4m).
-// A read error on either table is unavailable; bytes that do not parse, a
-// host tree the cover walk cannot resolve, or a table past MaxAgentMounts is
-// failed. Neither carries a row: a table is never truncated to fit. The pid
-// names the process the read targeted, so a pid below 1 is no boundary at
-// all: an error, which the caller turns into a refusal.
-func Mounts(pid int, agent, host []byte, agentErr, hostErr error, realPaths []nodeevidence.DeniedReal) (nodeevidence.Mounts, error) {
+// Mounts reports the agent's mount table as raw rows for the verifier (B4m,
+// F1d): launch-boundary/v6's table, each agent row with its fstype and every
+// host dev. The host table is read before the agent's (hostBefore) and after
+// it (host, which the cover is built from), and host_devs is the union of
+// both, so a host mount unmounted between the reads is still listed. A read
+// error on any table is unavailable; bytes that do not parse, a host tree the
+// cover walk cannot resolve, or a table past its cap is failed. Neither
+// carries a row: a table is never truncated to fit. The pid names the
+// process the read targeted, so a pid below 1 is no boundary at all: an
+// error, which the caller turns into a refusal.
+func Mounts(pid int, agent, hostBefore, host []byte, agentErr, hostErr error, realPaths []nodeevidence.DeniedReal) (nodeevidence.MountsV6, error) {
 	if pid < 1 {
-		return nodeevidence.Mounts{}, fmt.Errorf("mount readback targeted pid %d", pid)
+		return nodeevidence.MountsV6{}, fmt.Errorf("mount readback targeted pid %d", pid)
 	}
-	return mounts(pid, agent, host, agentErr, hostErr, realPaths), nil
+	return mounts(pid, agent, hostBefore, host, agentErr, hostErr, realPaths), nil
 }
 
-func mounts(pid int, agent, host []byte, agentErr, hostErr error, realPaths []nodeevidence.DeniedReal) nodeevidence.Mounts {
+func mounts(pid int, agent, hostBefore, host []byte, agentErr, hostErr error, realPaths []nodeevidence.DeniedReal) nodeevidence.MountsV6 {
 	if agentErr != nil || hostErr != nil {
 		return noMounts(pid, Unavailable)
 	}
 	am, err := ParseMountinfo(agent)
+	if err != nil {
+		return noMounts(pid, Failed)
+	}
+	hb, err := ParseMountinfo(hostBefore)
 	if err != nil {
 		return noMounts(pid, Failed)
 	}
@@ -49,23 +58,42 @@ func mounts(pid int, agent, host []byte, agentErr, hostErr error, realPaths []no
 		return noMounts(pid, Failed)
 	}
 	cover, ok := hostCover(hm, realPaths)
-	if !ok || len(am) > nodeevidence.MaxAgentMounts || len(cover) > nodeevidence.MaxAgentMounts {
+	devs := hostDevs(hb, hm)
+	if !ok || len(am) > nodeevidence.MaxAgentMounts || len(cover) > nodeevidence.MaxAgentMounts || len(devs) > nodeevidence.MaxHostDevs {
 		return noMounts(pid, Failed)
 	}
 	out := noMounts(pid, Observed)
 	out.AgentSHA256, out.HostSHA256 = sha256Hex(agent), sha256Hex(host)
 	for _, m := range am {
-		out.Agent = append(out.Agent, nodeevidence.AgentMount{ID: m.ID, Parent: m.Parent, Dev: m.Dev, Root: m.Root, Point: m.Point})
+		out.Agent = append(out.Agent, nodeevidence.AgentMountV6{ID: m.ID, Parent: m.Parent, Dev: m.Dev, Root: m.Root, Point: m.Point, FSType: m.FSType})
 	}
 	out.HostCover = cover
 	out.DeniedReal = append(out.DeniedReal, realPaths...)
+	out.HostDevs = devs
 	return out
 }
 
-func noMounts(pid int, status string) nodeevidence.Mounts {
-	return nodeevidence.Mounts{
+// hostDevs is every distinct dev in the given host tables, sorted.
+func hostDevs(tables ...[]Mount) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, t := range tables {
+		for _, m := range t {
+			if !seen[m.Dev] {
+				seen[m.Dev] = true
+				out = append(out, m.Dev)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func noMounts(pid int, status string) nodeevidence.MountsV6 {
+	return nodeevidence.MountsV6{
 		Status: status, Source: srcMountinfo, PID: pid,
-		Agent: []nodeevidence.AgentMount{}, HostCover: []nodeevidence.HostMount{}, DeniedReal: []nodeevidence.DeniedReal{},
+		Agent: []nodeevidence.AgentMountV6{}, HostCover: []nodeevidence.HostMount{}, DeniedReal: []nodeevidence.DeniedReal{},
+		HostDevs: []string{},
 	}
 }
 

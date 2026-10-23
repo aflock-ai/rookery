@@ -127,7 +127,8 @@ func (r *Receipts) readBack(l Launch, h nodectl.Hello, session *ecdsa.PublicKey)
 	if err != nil {
 		return nodereceipt.Launch{}, err
 	}
-	mounts, err := nodereadback.Mounts(pid, f.Mountinfo, f.HostMountinfo, f.MountinfoErr, f.HostMountinfoErr, f.DeniedReal)
+	mounts, err := nodereadback.Mounts(pid, f.Mountinfo, f.HostMountinfoBefore, f.HostMountinfo, f.MountinfoErr,
+		errors.Join(f.HostMountinfoBeforeErr, f.HostMountinfoErr), f.DeniedReal)
 	if err != nil {
 		return nodereceipt.Launch{}, err
 	}

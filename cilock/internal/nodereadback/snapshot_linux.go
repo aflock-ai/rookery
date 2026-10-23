@@ -50,6 +50,10 @@ func Snapshot(pid int) (Files, error) {
 	var f Files
 	f.Status, f.StatusErr = readAt(dir, "status")
 	f.Cgroup, f.CgroupErr = readAt(dir, "cgroup")
+	// PID 1's table before the agent's and again (hostView) after it: F1d's
+	// host_devs is the union, so a host mount gone between the reads still
+	// counts as the host's (alps2-f1d-fresh-run.md, capture order).
+	f.HostMountinfoBefore, f.HostMountinfoBeforeErr = readProc(hostTable)
 	f.Mountinfo, f.MountinfoErr = readAt(dir, "mountinfo")
 	f.NetDev, f.NetDevIno, f.NetDevErr = readAtIno(dir, "net/dev")
 	f.HostMountinfo, f.DeniedReal, f.HostMountinfoErr = hostView(readProc, nodeevidence.RequiredDeniedPaths)

@@ -56,10 +56,12 @@ type Launch struct {
 	// none-at-launch means no other process with this uid at launch time
 	// (two stable scans), not exclusivity for the whole session.
 	SameUIDOutsideUnit string
-	// Mounts is the agent's mount table as read back after exec (v3). Nil
+	// Mounts is the agent's mount table as read back after exec, with each
+	// row's fstype and the host devs (v6, F1d: the receipt is
+	// launch-boundary/v6). Nil
 	// means nothing was read: the receipt then says so (unavailableMounts),
 	// which fails B4m, so a node without the emitter is never credited.
-	Mounts *nodeevidence.Mounts
+	Mounts *nodeevidence.MountsV6
 	// Principal is the agent SPIFFE ID whose leaves the session key is
 	// certified under (v4, session.principal). Nothing supplies one until a
 	// tier-B principal is enrolled into node custody, so until then every
@@ -97,7 +99,7 @@ func Statement(l Launch, nodePub crypto.PublicKey) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	stmt, err := intoto.NewStatementV1(nodeevidence.BoundaryPredicateType, body, map[string]cryptoutil.DigestSet{
+	stmt, err := intoto.NewStatementV1(nodeevidence.BoundaryV6PredicateType, body, map[string]cryptoutil.DigestSet{
 		nodeevidence.SubjectSessionKey: {cryptoutil.DigestValue{Hash: crypto.SHA256}: sessionSHA},
 		nodeevidence.SubjectNodeKey:    {cryptoutil.DigestValue{Hash: crypto.SHA256}: nodeSHA},
 	})
@@ -107,8 +109,8 @@ func Statement(l Launch, nodePub crypto.PublicKey) ([]byte, error) {
 	return json.Marshal(stmt)
 }
 
-func predicate(l Launch) (nodeevidence.LaunchBoundary, string, error) {
-	var zero nodeevidence.LaunchBoundary
+func predicate(l Launch) (nodeevidence.LaunchBoundaryV6, string, error) {
+	var zero nodeevidence.LaunchBoundaryV6
 	if err := checkLaunch(l); err != nil {
 		return zero, "", err
 	}
@@ -131,7 +133,7 @@ func predicate(l Launch) (nodeevidence.LaunchBoundary, string, error) {
 	for _, d := range h.Interpreters {
 		interps = append(interps, nodeevidence.Interpreter{Path: d.Path, SHA256: d.SHA256, Source: nodeevidence.SourceShimMeasured})
 	}
-	return nodeevidence.LaunchBoundary{
+	return nodeevidence.LaunchBoundaryV6{
 		Launch: nodeevidence.Launch{
 			ID: l.ID, StartedAt: l.StartedAt.UTC().Truncate(time.Second),
 			UIDExclusive: l.SameUIDOutsideUnit == "none-at-launch",
@@ -194,17 +196,17 @@ func checkAgent(l Launch) error {
 // unavailableMounts is what a receipt says when the node read no mount
 // table: no digests (no bytes were read, so none are claimed), empty lists,
 // and the pid it would have read.
-func unavailableMounts(pid int) nodeevidence.Mounts {
-	return nodeevidence.Mounts{Status: nodeevidence.StatusUnavailable, Source: "node:/proc/mountinfo", PID: pid,
-		Agent: []nodeevidence.AgentMount{}, HostCover: []nodeevidence.HostMount{}, DeniedReal: []nodeevidence.DeniedReal{}}
+func unavailableMounts(pid int) nodeevidence.MountsV6 {
+	return nodeevidence.MountsV6{Status: nodeevidence.StatusUnavailable, Source: "node:/proc/mountinfo", PID: pid,
+		Agent: []nodeevidence.AgentMountV6{}, HostCover: []nodeevidence.HostMount{}, DeniedReal: []nodeevidence.DeniedReal{}, HostDevs: []string{}}
 }
 
-func mountsFor(l Launch) nodeevidence.Mounts {
+func mountsFor(l Launch) nodeevidence.MountsV6 {
 	if l.Mounts == nil {
 		return unavailableMounts(l.MainPID)
 	}
 	m := *l.Mounts
-	m.Agent = append([]nodeevidence.AgentMount{}, m.Agent...)
+	m.Agent = append([]nodeevidence.AgentMountV6{}, m.Agent...)
 	m.HostCover = append([]nodeevidence.HostMount{}, m.HostCover...)
 	m.DeniedReal = append([]nodeevidence.DeniedReal{}, m.DeniedReal...)
 	return m
@@ -214,7 +216,7 @@ func mountsFor(l Launch) nodeevidence.Mounts {
 // source outside the enums, a pid other than the session's main pid, an
 // observed table without both digests, and a table over the cap, which is
 // refused rather than truncated (B4m reads a cut table as a hole).
-func checkMounts(m *nodeevidence.Mounts, mainPID int) error {
+func checkMounts(m *nodeevidence.MountsV6, mainPID int) error {
 	if m == nil {
 		return nil
 	}
@@ -228,6 +230,8 @@ func checkMounts(m *nodeevidence.Mounts, mainPID int) error {
 		return errors.New("receipt: observed mounts need both mountinfo digests")
 	case len(m.Agent) > nodeevidence.MaxAgentMounts || len(m.HostCover) > nodeevidence.MaxAgentMounts:
 		return fmt.Errorf("receipt: mount table over %d entries", nodeevidence.MaxAgentMounts)
+	case len(m.HostDevs) > nodeevidence.MaxHostDevs || (m.Status == nodeevidence.StatusObserved) != (len(m.HostDevs) > 0):
+		return fmt.Errorf("receipt: %d host devs for a %s table (F1d: an observed table lists them, no other does)", len(m.HostDevs), m.Status)
 	}
 	return nil
 }

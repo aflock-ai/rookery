@@ -86,7 +86,7 @@ func receipt(t *testing.T, ts timestamp.Timestamper, mutate func(*nodeevidence.L
 	}
 	pred, err := json.Marshal(p)
 	require.NoError(t, err)
-	st := intoto.Statement{Type: intoto.StatementTypeV1, PredicateType: nodeevidence.BoundaryPredicateType, Predicate: pred}
+	st := intoto.Statement{Type: intoto.StatementTypeV1, PredicateType: receiptType, Predicate: pred}
 	for name, sha := range subj {
 		st.Subject = append(st.Subject, intoto.Subject{Name: name, Digest: map[string]string{"sha256": sha}})
 	}
@@ -101,6 +101,31 @@ func receipt(t *testing.T, ts timestamp.Timestamper, mutate func(*nodeevidence.L
 	b, err := json.Marshal(env)
 	require.NoError(t, err)
 	return b
+}
+
+// receiptType is the predicate type receipt signs; a test that changes it
+// restores it.
+var receiptType = nodeevidence.BoundaryPredicateType
+
+// The launcher reads a v4 and a v6 receipt (v6 is v4 plus the F1d mount
+// members) and refuses any other boundary type, the darwin v5 included.
+func TestDecodeReceiptReadsV4AndV6Only(t *testing.T) {
+	defer func() { receiptType = nodeevidence.BoundaryPredicateType }()
+	for typ, ok := range map[string]bool{
+		nodeevidence.BoundaryPredicateType:                  true,
+		nodeevidence.BoundaryV6PredicateType:                true,
+		nodeevidence.BoundaryV5PredicateType:                false,
+		"https://aflock.ai/attestations/launch-boundary/v3": false,
+	} {
+		receiptType = typ
+		_, p, err := decodeReceipt(stamped(t, nil))
+		if ok {
+			require.NoError(t, err, typ)
+			require.Equal(t, launchID, p.Launch.ID, typ)
+		} else {
+			require.Error(t, err, typ)
+		}
+	}
 }
 
 func stamped(t *testing.T, mutate func(*nodeevidence.LaunchBoundary, map[string]string)) []byte {

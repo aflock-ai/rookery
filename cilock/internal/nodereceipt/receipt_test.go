@@ -74,7 +74,7 @@ const testPrincipal = "spiffe://agents.testifysec.dev/tenant/9f8e7d6c-5b4a-4392-
 
 type parsed struct {
 	intoto.Statement
-	Pred nodeevidence.LaunchBoundary
+	Pred nodeevidence.LaunchBoundaryV6
 }
 
 func parse(t *testing.T, b []byte) parsed {
@@ -99,7 +99,7 @@ func TestStatementBindsTheHelloKeyAndTheNodeKey(t *testing.T) {
 	sessionSHA, _ := nodeevidence.SPKIDigest(&session.PublicKey)
 	nodeSHA, _ := nodeevidence.SPKIDigest(&node.PublicKey)
 	require.Equal(t, intoto.StatementTypeV1, p.Type)
-	require.Equal(t, nodeevidence.BoundaryPredicateType, p.PredicateType)
+	require.Equal(t, nodeevidence.BoundaryV6PredicateType, p.PredicateType)
 	require.ElementsMatch(t, []intoto.Subject{
 		{Name: nodeevidence.SubjectNodeKey, Digest: map[string]string{"sha256": nodeSHA}},
 		{Name: nodeevidence.SubjectSessionKey, Digest: map[string]string{"sha256": sessionSHA}},
@@ -150,18 +150,19 @@ func TestStatementWithoutMountsSaysUnavailable(t *testing.T) {
 	b, err := Statement(fixture(t, &session.PublicKey), &node.PublicKey)
 	require.NoError(t, err)
 	p := parse(t, b)
-	require.Equal(t, nodeevidence.Mounts{Status: "unavailable", Source: "node:/proc/mountinfo", PID: 4242,
-		Agent: []nodeevidence.AgentMount{}, HostCover: []nodeevidence.HostMount{}, DeniedReal: []nodeevidence.DeniedReal{}}, p.Pred.Mounts)
-	require.Contains(t, string(p.Predicate), `"mounts":{"status":"unavailable","source":"node:/proc/mountinfo","pid":4242,"agent_sha256":"","host_sha256":"","agent":[],"host_cover":[],"denied_real":[]}`)
+	require.Equal(t, nodeevidence.MountsV6{Status: "unavailable", Source: "node:/proc/mountinfo", PID: 4242,
+		Agent: []nodeevidence.AgentMountV6{}, HostCover: []nodeevidence.HostMount{}, DeniedReal: []nodeevidence.DeniedReal{}, HostDevs: []string{}}, p.Pred.Mounts)
+	require.Contains(t, string(p.Predicate), `"mounts":{"status":"unavailable","source":"node:/proc/mountinfo","pid":4242,"agent_sha256":"","host_sha256":"","agent":[],"host_cover":[],"denied_real":[],"host_devs":[]}`)
 }
 
 // An observed table is carried as given, and nil lists in it are written as [].
 func TestStatementCarriesAnObservedMountTable(t *testing.T) {
 	session, node := key(t, elliptic.P256()), key(t, elliptic.P256())
 	l := fixture(t, &session.PublicKey)
-	l.Mounts = &nodeevidence.Mounts{Status: "observed", Source: "node:/proc/mountinfo", PID: 4242,
+	l.Mounts = &nodeevidence.MountsV6{Status: "observed", Source: "node:/proc/mountinfo", PID: 4242,
 		AgentSHA256: strings.Repeat("a", 64), HostSHA256: strings.Repeat("b", 64),
-		Agent: []nodeevidence.AgentMount{{ID: 313, Parent: 68, Dev: "259:1", Root: "/", Point: "/"}}}
+		Agent:    []nodeevidence.AgentMountV6{{ID: 313, Parent: 68, Dev: "259:1", Root: "/", Point: "/", FSType: "ext4"}},
+		HostDevs: []string{"259:1"}}
 	b, err := Statement(l, &node.PublicKey)
 	require.NoError(t, err)
 	p := parse(t, b)
@@ -212,19 +213,32 @@ func TestStatementRefusesWhatItCannotStandBehind(t *testing.T) {
 		"principal a user":                      func(l *Launch) { l.Principal = strings.Replace(testPrincipal, "/agent/", "/user/", 1) },
 		"principal not spiffe":                  func(l *Launch) { l.Principal = strings.Replace(testPrincipal, "spiffe:", "https:", 1) },
 		"mounts status": func(l *Launch) {
-			l.Mounts = &nodeevidence.Mounts{Status: "", Source: "node:/proc/mountinfo", PID: 4242}
+			l.Mounts = &nodeevidence.MountsV6{Status: "", Source: "node:/proc/mountinfo", PID: 4242}
 		},
-		"mounts source": func(l *Launch) { l.Mounts = &nodeevidence.Mounts{Status: "failed", Source: "agent:/proc", PID: 4242} },
+		"mounts source": func(l *Launch) { l.Mounts = &nodeevidence.MountsV6{Status: "failed", Source: "agent:/proc", PID: 4242} },
 		"mounts other pid": func(l *Launch) {
-			l.Mounts = &nodeevidence.Mounts{Status: "failed", Source: "node:/proc/mountinfo", PID: 1}
+			l.Mounts = &nodeevidence.MountsV6{Status: "failed", Source: "node:/proc/mountinfo", PID: 1}
 		},
 		"observed without digest": func(l *Launch) {
-			l.Mounts = &nodeevidence.Mounts{Status: "observed", Source: "node:/proc/mountinfo", PID: 4242, AgentSHA256: strings.Repeat("a", 64)}
+			l.Mounts = &nodeevidence.MountsV6{Status: "observed", Source: "node:/proc/mountinfo", PID: 4242, AgentSHA256: strings.Repeat("a", 64)}
+		},
+		// F1d: an observed table lists the host devs, no other table does.
+		"observed without host devs": func(l *Launch) {
+			l.Mounts = &nodeevidence.MountsV6{Status: "observed", Source: "node:/proc/mountinfo", PID: 4242,
+				AgentSHA256: strings.Repeat("a", 64), HostSHA256: strings.Repeat("b", 64)}
+		},
+		"unread table with host devs": func(l *Launch) {
+			l.Mounts = &nodeevidence.MountsV6{Status: "failed", Source: "node:/proc/mountinfo", PID: 4242, HostDevs: []string{"0:29"}}
+		},
+		"host devs over the cap": func(l *Launch) {
+			l.Mounts = &nodeevidence.MountsV6{Status: "observed", Source: "node:/proc/mountinfo", PID: 4242,
+				AgentSHA256: strings.Repeat("a", 64), HostSHA256: strings.Repeat("b", 64),
+				HostDevs: make([]string, nodeevidence.MaxHostDevs+1)}
 		},
 		"mount table over the cap": func(l *Launch) {
-			l.Mounts = &nodeevidence.Mounts{Status: "observed", Source: "node:/proc/mountinfo", PID: 4242,
+			l.Mounts = &nodeevidence.MountsV6{Status: "observed", Source: "node:/proc/mountinfo", PID: 4242,
 				AgentSHA256: strings.Repeat("a", 64), HostSHA256: strings.Repeat("b", 64),
-				Agent: make([]nodeevidence.AgentMount, nodeevidence.MaxAgentMounts+1)}
+				Agent: make([]nodeevidence.AgentMountV6, nodeevidence.MaxAgentMounts+1), HostDevs: []string{"259:1"}}
 		},
 		"interpreters absent": func(l *Launch) { l.Hello.Interpreters = nil },
 		"interpreter relative": func(l *Launch) {

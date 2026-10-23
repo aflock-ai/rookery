@@ -114,7 +114,7 @@ func newReceiptRig(t *testing.T) *receiptRig {
 		return b
 	}
 	files := nodereadback.Files{Status: rd("agent.status"), Cgroup: rd("agent.cgroup"), Mountinfo: rd("agent.mountinfo"),
-		NetDev: rd("agent.netdev"), HostMountinfo: rd("host.mountinfo"), NetDevIno: 4026534422, HostNetDevIno: 4026532012}
+		NetDev: rd("agent.netdev"), HostMountinfoBefore: rd("host.mountinfo"), HostMountinfo: rd("host.mountinfo"), NetDevIno: 4026534422, HostNetDevIno: 4026532012}
 	rig.r = &Receipts{
 		Host:     nodeevidence.Host{Kernel: "6.8.0", Systemd: "255.4", Polkit: "124"},
 		Signer:   cryptoutil.NewECDSASigner(node, crypto.SHA256),
