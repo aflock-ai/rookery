@@ -1,0 +1,136 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// jade:ring local
+
+package nodetpm
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"testing"
+	"time"
+
+	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
+)
+
+// A TPM with no EK certificate (swtpm unprovisioned, many fTPMs) is not an
+// error: the request goes without one and the page says so.
+func TestReadEKCertAbsentIsNil(t *testing.T) {
+	cert, err := ReadEKCert(openTestTPM(t))
+	if err != nil || cert != nil {
+		t.Fatalf("ReadEKCert on a TPM with no certificate = %x, %v; want nil, nil", cert, err)
+	}
+}
+
+// A certificate longer than one NV read, padded the way some parts pad the
+// index, comes back as exactly its DER bytes.
+func TestReadEKCertReadsAPaddedCertificateInChunks(t *testing.T) {
+	tpm := openTestTPM(t)
+	der := selfSignedDER(t)
+	if len(der) <= nvChunk {
+		t.Fatalf("test certificate is %d bytes; it must span more than one %d-byte read", len(der), nvChunk)
+	}
+	provision(t, tpm, append(append([]byte{}, der...), make([]byte, 64)...))
+	got, err := ReadEKCert(tpm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, der) {
+		t.Fatalf("ReadEKCert returned %d bytes, want the %d-byte certificate", len(got), len(der))
+	}
+}
+
+// The owner may have set a password the node does not know; the index's own
+// empty authorization still reads the certificate.
+func TestReadEKCertNeedsNoOwnerPassword(t *testing.T) {
+	tpm := openTestTPM(t)
+	der := selfSignedDER(t)
+	provision(t, tpm, der)
+	if _, err := (tpm2.HierarchyChangeAuth{
+		AuthHandle: tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)},
+		NewAuth:    tpm2.TPM2BAuth{Buffer: []byte("owner-secret")},
+	}).Execute(tpm); err != nil {
+		t.Fatalf("set an owner password: %v", err)
+	}
+	got, err := ReadEKCert(tpm)
+	if err != nil || !bytes.Equal(got, der) {
+		t.Fatalf("ReadEKCert with an owner password = %d bytes, %v; want the certificate", len(got), err)
+	}
+}
+
+func TestReadEKCertRefusesAnIndexThatIsNotDER(t *testing.T) {
+	tpm := openTestTPM(t)
+	provision(t, tpm, bytes.Repeat([]byte{0xff}, 32))
+	if _, err := ReadEKCert(tpm); err == nil {
+		t.Fatal("ReadEKCert accepted an index that holds no DER certificate")
+	}
+}
+
+// The trimming runs without a TPM, so it is exercised where swtpm is absent.
+func TestFirstDERTrimsPaddingAndRefusesNonDER(t *testing.T) {
+	der := selfSignedDER(t)
+	for _, pad := range [][]byte{nil, make([]byte, 64), bytes.Repeat([]byte{0xff}, 7)} {
+		got, err := firstDER(append(append([]byte{}, der...), pad...))
+		if err != nil || !bytes.Equal(got, der) {
+			t.Fatalf("firstDER(cert + %d bytes of padding) = %d bytes, %v; want the %d-byte certificate", len(pad), len(got), err, len(der))
+		}
+	}
+	for _, bad := range [][]byte{nil, {0xff, 0xff}, der[:len(der)/2], {0x02, 0x01, 0x01}} {
+		if _, err := firstDER(bad); err == nil {
+			t.Fatalf("firstDER(%x...) accepted bytes that do not start with a whole DER SEQUENCE", bad[:min(len(bad), 4)])
+		}
+	}
+}
+
+func selfSignedDER(t *testing.T) []byte {
+	t.Helper()
+	k := must(rsa.GenerateKey(rand.Reader, 2048))(t)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test EK", Organization: []string{"TestifySec"}},
+		NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<32, 0),
+		DNSNames: []string{"a.example.com", "b.example.com", "c.example.com", "d.example.com"},
+	}
+	return must(x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k))(t)
+}
+
+// provision defines the profile's index as a manufacturer would and writes data.
+func provision(t *testing.T, tpm transport.TPM, data []byte) {
+	t.Helper()
+	owner := tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)}
+	def := tpm2.NVDefineSpace{AuthHandle: owner, PublicInfo: tpm2.New2B(tpm2.TPMSNVPublic{
+		NVIndex: EKCertIndex, NameAlg: tpm2.TPMAlgSHA256,
+		Attributes: tpm2.TPMANV{OwnerWrite: true, OwnerRead: true, AuthRead: true, NoDA: true, NT: tpm2.TPMNTOrdinary},
+		DataSize:   uint16(len(data)), // #nosec G115 -- test data under 2 KiB
+	})}
+	if _, err := def.Execute(tpm); err != nil {
+		t.Fatalf("define EK certificate index: %v", err)
+	}
+	pub := must(tpm2.NVReadPublic{NVIndex: EKCertIndex}.Execute(tpm))(t)
+	for off := 0; off < len(data); off += nvChunk {
+		end := min(off+nvChunk, len(data))
+		_, err := tpm2.NVWrite{
+			AuthHandle: owner, NVIndex: tpm2.NamedHandle{Handle: EKCertIndex, Name: pub.NVName},
+			Data: tpm2.TPM2BMaxNVBuffer{Buffer: data[off:end]}, Offset: uint16(off), // #nosec G115 -- under 2 KiB
+		}.Execute(tpm)
+		if err != nil {
+			t.Fatalf("write EK certificate index: %v", err)
+		}
+	}
+}
