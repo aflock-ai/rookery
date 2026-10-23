@@ -21,7 +21,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
+	"strings"
 )
 
 // The runner protocol, version 2 (docs/design/planned/cilockd-slsa-build-l3.md
@@ -34,6 +36,9 @@ const (
 	RunnerProtocolVersion = 2
 	// RunnerLineCap is the longest request line (§5.4).
 	RunnerLineCap = 1 << 20
+	// RunnerMaxDescriptors is the most SCM_RIGHTS descriptors one request
+	// carries (§5.5, job_end).
+	RunnerMaxDescriptors = 64
 
 	MsgRunnerHello     = "runner_hello"
 	MsgJobBegin        = "job_begin"
@@ -43,6 +48,11 @@ const (
 	MsgStageBegin      = "stage_begin"
 	MsgStageEnd        = "stage_end"
 	MsgJobEnd          = "job_end"
+	MsgCacheRestore    = "cache_restore"
+
+	// MsgRefusal is the answer to any refused request; every other answer is
+	// RunnerResultType of its request.
+	MsgRefusal = "refusal"
 
 	ModeEnforce = "enforce"
 	ModeObserve = "observe"
@@ -69,6 +79,11 @@ const (
 	RefuseRunnerSubject           = "runner-subject"
 	RefuseRunnerResource          = "runner-resource"
 	RefuseRunnerCache             = "runner-cache"
+	// RefuseRunnerConfig: a runner_hello whose configuration cannot be judged.
+	// A configuration that is judged and fails a node rule is hardened:false.
+	RefuseRunnerConfig = "runner-config"
+	// RefuseRunnerToken: a create_token presented twice.
+	RefuseRunnerToken = "runner-token"
 )
 
 // RunnerRefusalCodes is every runner Refuse* code, the list the catalogue joins.
@@ -77,7 +92,7 @@ var RunnerRefusalCodes = []string{
 	RefuseRunnerJobUnverified, RefuseRunnerGitLabUnavailable, RefuseRunnerUseCase, RefuseRunnerFork,
 	RefuseRunnerIsolation, RefuseRunnerContainerBound, RefuseRunnerStageState, RefuseRunnerGrant,
 	RefuseRunnerPool, RefuseRunnerCreate, RefuseRunnerBound, RefuseRunnerSubject, RefuseRunnerResource,
-	RefuseRunnerCache,
+	RefuseRunnerCache, RefuseRunnerConfig, RefuseRunnerToken,
 }
 
 var (
@@ -141,15 +156,51 @@ type DockerConfig struct {
 	Host                      string   `json:"host"`
 }
 
-// Infrastructure is the host infrastructure a runner declares (§6.6); images
-// are named by digest only.
+// Infrastructure is the host infrastructure a runner declares (§6.6), in
+// the shape the GitLab fork sends and slsa3 accepted
+// (docs/design/planned/cilockd-runner-protocol-p3-p4.md D1). Every list is
+// present; Cache and Artifactory are null when not configured. It is
+// configuration, so the grant's runner_config_sha256 covers it.
 type Infrastructure struct {
-	EgressAllowlist  []string `json:"egress_allowlist"`
-	CacheStore       string   `json:"cache_store"`
-	CacheClasses     []string `json:"cache_classes"`
-	GitMirrors       []string `json:"git_mirrors"`
-	ArtifactoryGroup string   `json:"artifactory_group"`
-	ImageDigests     []string `json:"image_digests"`
+	EgressAllow []string           `json:"egress_allow"`
+	Cache       *CacheReport       `json:"cache"`
+	GitMirrors  []GitMirror        `json:"git_mirrors"`
+	Artifactory *ArtifactoryReport `json:"artifactory"`
+}
+
+// CacheReport is the signed-cache store and the caches a runner may restore.
+type CacheReport struct {
+	Store  string        `json:"store"`
+	Tenant string        `json:"tenant"`
+	Caches []CacheConfig `json:"caches"`
+}
+
+// CacheConfig is one [[runners.cilock.caches]] entry. The class is the
+// administrator's, never the job's.
+type CacheConfig struct {
+	Name             string   `json:"name"`
+	Class            string   `json:"class"`
+	Ecosystem        string   `json:"ecosystem"`
+	Toolchain        string   `json:"toolchain"`
+	RuntimeToolchain bool     `json:"runtime_toolchain"`
+	ToolchainDigest  string   `json:"toolchain_digest"`
+	Lockfiles        []string `json:"lockfiles"`
+	MaxBytes         int64    `json:"max_bytes"`
+}
+
+// GitMirror is a read-only reference mirror the host keeps for a project.
+type GitMirror struct {
+	Project string `json:"project"`
+	Path    string `json:"path"`
+}
+
+// ArtifactoryReport names the job-token group and the virtual repositories
+// it may read. The admin token the runner mints with is never reported.
+type ArtifactoryReport struct {
+	URL          string   `json:"url"`
+	Group        string   `json:"group"`
+	Repositories []string `json:"repositories"`
+	Variable     string   `json:"variable"`
 }
 
 // JobBegin is sent after the runner accepts a job, before any container is
@@ -315,6 +366,50 @@ type JobSubject struct {
 	Name   string            `json:"name"`
 	FD     *int              `json:"fd,omitempty"`
 	Digest map[string]string `json:"digest,omitempty"`
+	// Cache is set on a saved signed cache's subject, cache/<scope>/<key>.
+	// Its inputs are the runner's claim, recorded in the provenance a later
+	// cache_restore is held to.
+	Cache *SubjectCache `json:"cache,omitempty"`
+}
+
+type SubjectCache struct {
+	Name      string      `json:"name"`
+	Class     string      `json:"class"`
+	Ecosystem string      `json:"ecosystem"`
+	Inputs    CacheInputs `json:"inputs"`
+}
+
+// CacheInputs are what a cache key is the digest of (§6.6 C): lockfile
+// digests at the commit, the build image by digest, the toolchain pin's
+// digest, and the commit for an output cache ("" for a dependency cache).
+type CacheInputs struct {
+	Lockfiles []Lockfile `json:"lockfiles"`
+	Image     string     `json:"image"`
+	Toolchain string     `json:"toolchain"`
+	Commit    string     `json:"commit"`
+}
+
+type Lockfile struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+// CacheRestore hands cilockd a signed cache's archive as descriptor FD,
+// before any container of the job starts (§6.6 C). The runner extracts it
+// only on cache_restore_result ok, and then only Entries when set.
+type CacheRestore struct {
+	V                int         `json:"v"`
+	Type             string      `json:"type"`
+	Mode             string      `json:"mode"`
+	JobHandle        string      `json:"job_handle"`
+	Name             string      `json:"name"`
+	Class            string      `json:"class"`
+	Ecosystem        string      `json:"ecosystem"`
+	Scope            string      `json:"scope"`
+	Key              string      `json:"key"`
+	Inputs           CacheInputs `json:"inputs"`
+	ProvenanceGitoid string      `json:"provenance_gitoid"`
+	FD               int         `json:"fd"`
 }
 
 type JobInput struct {
@@ -455,51 +550,148 @@ func (m JobEnd) Check() error {
 		if s.Name == "" || (s.FD == nil) == (len(s.Digest) == 0) {
 			return errors.New("each subject needs a name and exactly one of fd or digest")
 		}
+		if s.FD != nil && (*s.FD < 0 || *s.FD >= RunnerMaxDescriptors) {
+			return fmt.Errorf("subject fd must index the at most %d descriptors sent", RunnerMaxDescriptors)
+		}
+		if s.Cache != nil {
+			if s.FD == nil {
+				return errors.New("a cache subject is an archive passed by fd")
+			}
+			if err := checkCache(s.Cache.Name, s.Cache.Class, s.Cache.Ecosystem, s.Cache.Inputs); err != nil {
+				return err
+			}
+		}
+	}
+	return checkHandle(m.JobHandle)
+}
+
+// checkCache refuses a cache description no key could be computed from.
+func checkCache(name, class, ecosystem string, in CacheInputs) error {
+	switch {
+	case name == "":
+		return errors.New("cache name is required")
+	case class != "dependency" && class != "output":
+		return fmt.Errorf("cache class %q", class)
+	case ecosystem != "" && ecosystem != "go" && ecosystem != "npm":
+		return fmt.Errorf("cache ecosystem %q", ecosystem)
+	case class == "dependency" && ecosystem == "":
+		return errors.New("a dependency cache names its ecosystem")
+	}
+	return checkCacheInputs(in)
+}
+
+// checkCacheInputs refuses inputs a key could not be recomputed from.
+func checkCacheInputs(in CacheInputs) error {
+	switch {
+	case !runnerImageDigest.MatchString(in.Image):
+		return errors.New("cache inputs.image must be pinned by digest")
+	case !runnerHex64.MatchString(in.Toolchain):
+		return errors.New("cache inputs.toolchain must be 64 lowercase hex")
+	case in.Commit != "" && !runnerCommit.MatchString(in.Commit):
+		return errors.New("cache inputs.commit must be empty or 40 or 64 lowercase hex")
+	}
+	for _, l := range in.Lockfiles {
+		if l.Path == "" || !runnerHex64.MatchString(l.SHA256) {
+			return errors.New("each lockfile needs a path and a 64 hex sha256")
+		}
+	}
+	return nil
+}
+
+func (m CacheRestore) Check() error {
+	if err := checkHead(m.V, m.Mode); err != nil {
+		return err
+	}
+	if err := checkCache(m.Name, m.Class, m.Ecosystem, m.Inputs); err != nil {
+		return err
+	}
+	switch {
+	case strings.Count(m.Scope, "/") != 2 || strings.Contains(m.Scope, "//") || strings.HasPrefix(m.Scope, "/") || strings.HasSuffix(m.Scope, "/"):
+		return errors.New("scope must be tenant/project/ref")
+	case !runnerHex64.MatchString(m.Key):
+		return errors.New("key must be 64 lowercase hex")
+	case !runnerHex64.MatchString(m.ProvenanceGitoid):
+		return errors.New("provenance_gitoid must be 64 lowercase hex")
+	case m.FD != 0:
+		return errors.New("the archive is the request's only descriptor, fd 0")
 	}
 	return checkHandle(m.JobHandle)
 }
 
 type runnerChecker interface{ Check() error }
 
-// runnerRequiredMembers names, per request type, the top-level members that
-// must be present and not null. Go decodes an absent or null member to its
-// zero value, and the zero value of an object such as use_case or
-// host_config reads as the most permissive answer, so absence is refused here
-// rather than judged later.
-// memberJobHandle is the member every per-job request names.
-const memberJobHandle = "job_handle"
-
-// requiredWithHead is the members every request carries, then extra.
-func requiredWithHead(extra ...string) []string {
-	return append([]string{"v", "type", "mode"}, extra...)
-}
-
-var runnerRequiredMembers = map[string][]string{
-	MsgRunnerHello:     requiredWithHead("runner", "config"),
-	MsgJobBegin:        requiredWithHead("ci", "runner_id", "job", "job_token", "executor", "use_case", "execution", "definition", "variables"),
-	MsgResourceCreate:  requiredWithHead(memberJobHandle, "kind", "name"),
-	MsgContainerCreate: requiredWithHead(memberJobHandle, "role", "image", "entrypoint", "cmd", "host_config"),
-	MsgContainerBound:  requiredWithHead(memberJobHandle, "create_token", "container_id"),
-	MsgStageBegin:      requiredWithHead(memberJobHandle, "stage", "containers"),
-	MsgStageEnd:        requiredWithHead(memberJobHandle, "stage", "exit_code"),
-	MsgJobEnd:          requiredWithHead(memberJobHandle, "status", "stages", "subjects", "inputs"),
-}
-
-// checkRequiredMembers refuses a request missing a required member or
-// carrying one as JSON null.
-func checkRequiredMembers(raw []byte, typ string) error {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil {
-		return err
-	}
-	for _, k := range runnerRequiredMembers[typ] {
-		v, ok := top[k]
-		if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-			return fmt.Errorf("member %q is required and may not be null", k)
+// checkMembers refuses a request in which any member of any object, at any
+// depth, is absent or JSON null, unless its Go field is omitempty or a
+// pointer (a pointer member may be null, never absent). Go decodes an absent
+// or null member to its zero value, and the zero value of privileged,
+// use_case or host_config is the most permissive answer, so absence is
+// refused here rather than judged later (Codex on #14902, fork mock parity).
+func checkMembers(raw json.RawMessage, t reflect.Type, at string) error {
+	null := bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+	switch {
+	case t == rawMessageType:
+		return nil
+	case t.Kind() == reflect.Pointer:
+		if null {
+			return nil
+		}
+		return checkMembers(raw, t.Elem(), at)
+	case null:
+		return fmt.Errorf("member %s may not be null", at)
+	case t.Kind() == reflect.Struct:
+		return checkStructMembers(raw, t, at)
+	case t.Kind() == reflect.Slice:
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return fmt.Errorf("member %s: %w", at, err)
+		}
+		for i, it := range items {
+			if err := checkMembers(it, t.Elem(), fmt.Sprintf("%s[%d]", at, i)); err != nil {
+				return err
+			}
+		}
+	case t.Kind() == reflect.Map:
+		var items map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return fmt.Errorf("member %s: %w", at, err)
+		}
+		for k, it := range items {
+			if err := checkMembers(it, t.Elem(), at+"."+k); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
+
+// checkStructMembers requires every member of a struct that is not
+// omitempty, then checks each present member at its own type.
+func checkStructMembers(raw json.RawMessage, t reflect.Type, at string) error {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return fmt.Errorf("member %s: %w", at, err)
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		v, ok := obj[name]
+		switch {
+		case !ok && opts == "omitempty":
+			continue
+		case !ok:
+			return fmt.Errorf("member %s.%s is required", at, name)
+		}
+		if err := checkMembers(v, f.Type, at+"."+name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var rawMessageType = reflect.TypeFor[json.RawMessage]()
 
 // runnerRequestTypes maps each request type to a fresh message to decode into.
 var runnerRequestTypes = map[string]func() runnerChecker{
@@ -511,6 +703,7 @@ var runnerRequestTypes = map[string]func() runnerChecker{
 	MsgStageBegin:      func() runnerChecker { return &StageBegin{} },
 	MsgStageEnd:        func() runnerChecker { return &StageEnd{} },
 	MsgJobEnd:          func() runnerChecker { return &JobEnd{} },
+	MsgCacheRestore:    func() runnerChecker { return &CacheRestore{} },
 }
 
 // ReadRunnerRequest reads exactly one request line of at most RunnerLineCap
@@ -525,6 +718,16 @@ func ReadRunnerRequest(r io.Reader) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("runner request: want one line: %w", err)
 	}
+	return ParseRunnerRequest(raw)
+}
+
+// ParseRunnerRequest checks one request line already read, as
+// ReadRunnerRequest does after reading it. The runner socket server reads
+// the line itself, in the recvmsg that carries its descriptors.
+func ParseRunnerRequest(raw []byte) (any, error) {
+	if len(raw) > RunnerLineCap {
+		return nil, fmt.Errorf("runner request is over %d bytes", RunnerLineCap)
+	}
 	if err := rejectDuplicateKeys(raw); err != nil {
 		return nil, fmt.Errorf("runner request: %w", err)
 	}
@@ -538,10 +741,10 @@ func ReadRunnerRequest(r io.Reader) (any, error) {
 	if !ok {
 		return nil, fmt.Errorf("runner request: type %q", head.Type)
 	}
-	if err := checkRequiredMembers(raw, head.Type); err != nil {
+	msg := newMsg()
+	if err := checkMembers(raw, reflect.TypeOf(msg).Elem(), "request"); err != nil {
 		return nil, fmt.Errorf("runner request %s: %w", head.Type, err)
 	}
-	msg := newMsg()
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(msg); err != nil {
@@ -554,4 +757,76 @@ func ReadRunnerRequest(r io.Reader) (any, error) {
 		return nil, fmt.Errorf("runner request %s: %w", head.Type, err)
 	}
 	return msg, nil
+}
+
+// RunnerResultType is the one success answer to a request of type t (§5.5).
+func RunnerResultType(t string) string { return t + "_result" }
+
+// The answers cilockd writes on the runner socket. Every answer carries
+// "v":2 and only the members below (cilockd-runner-protocol-p3-p4.md D2,
+// D3): the GitHub registrar decodes answers with unknown members refused.
+
+// RunnerRefusal answers any refused request. Message is constant text plus
+// values cilockd measured, never an echoed request field (§5.4).
+type RunnerRefusal struct {
+	V       int    `json:"v"`
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type RunnerHelloResult struct {
+	V            int    `json:"v"`
+	Type         string `json:"type"`
+	NodeID       string `json:"node_id"`
+	Pool         string `json:"pool"`
+	ConfigSHA256 string `json:"config_sha256"`
+	Hardened     bool   `json:"hardened"`
+	Reason       string `json:"reason"`
+}
+
+type JobBeginResult struct {
+	V         int    `json:"v"`
+	Type      string `json:"type"`
+	JobHandle string `json:"job_handle"`
+	Hardened  bool   `json:"hardened"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+type ContainerCreateResult struct {
+	V           int    `json:"v"`
+	Type        string `json:"type"`
+	OK          bool   `json:"ok"`
+	CreateToken string `json:"create_token"`
+}
+
+// OKResult answers container_bound, resource_create, stage_begin and
+// stage_end.
+type OKResult struct {
+	V    int    `json:"v"`
+	Type string `json:"type"`
+	OK   bool   `json:"ok"`
+}
+
+// CacheRestoreResult: when Entries is set, it is the only set of archive
+// entries the runner may extract.
+type CacheRestoreResult struct {
+	V       int       `json:"v"`
+	Type    string    `json:"type"`
+	OK      bool      `json:"ok"`
+	Entries *[]string `json:"entries,omitempty"`
+}
+
+// RunnerProvenance is a signed provenance envelope and its gitoid.
+type RunnerProvenance struct {
+	EnvelopeB64 string `json:"envelope_b64"`
+	Gitoid      string `json:"gitoid"`
+}
+
+// JobEndResult carries the provenance, or null with a Reason.
+type JobEndResult struct {
+	V          int               `json:"v"`
+	Type       string            `json:"type"`
+	Provenance *RunnerProvenance `json:"provenance"`
+	Reason     string            `json:"reason,omitempty"`
 }

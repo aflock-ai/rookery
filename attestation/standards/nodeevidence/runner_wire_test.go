@@ -49,9 +49,9 @@ func TestRunnerRequestAcceptsTheDocumentedMessages(t *testing.T) {
 	for _, line := range []string{
 		validJobBegin(),
 		`{"v":2,"type":"runner_hello","mode":"enforce","runner":{"version":"19.5.0-cilock.1","binary_sha256":"` + tHex64 + `","helper_image":"` + tImage + `"},` +
-			`"config":{"session_server":false,"shutdown_timeout_s":300,"runners":[{"id":"12","executor":"docker","docker":{"privileged":false,"cap_drop":["NET_RAW"],"disable_cache":true},"feature_flags":{"FF_NETWORK_PER_BUILD":true}}]}}`,
+			`"config":{"session_server":false,"shutdown_timeout_s":300,"runners":[{"id":"12","executor":"docker","docker":{"privileged":false,"allowed_privileged_images":[],"allowed_privileged_services":[],"services_privileged":false,"cap_add":[],"cap_drop":["NET_RAW"],"devices":[],"device_cgroup_rules":[],"network_mode":"","volumes":[],"volumes_from":[],"cache_dir":"","disable_cache":true,"security_opt":[],"runtime":"","userns_mode":"","host":""},"feature_flags":{"FF_NETWORK_PER_BUILD":true}}]}}`,
 		`{"v":2,"type":"resource_create","mode":"enforce","job_handle":"` + tHandle + `","kind":"volume","name":"runner-x-build"}`,
-		`{"v":2,"type":"container_create","mode":"enforce","job_handle":"` + tHandle + `","role":"build","image":"` + tImage + `","entrypoint":[],"cmd":["sh"],"host_config":{"cap_drop":["NET_RAW"],"network_mode":"net-1","volumes":[{"name":"runner-x-build","target":"/builds","reusable":false}]}}`,
+		`{"v":2,"type":"container_create","mode":"enforce","job_handle":"` + tHandle + `","role":"build","image":"` + tImage + `","entrypoint":[],"cmd":["sh"],"host_config":{"privileged":false,"cap_add":[],"cap_drop":["NET_RAW"],"devices":[],"device_cgroup_rules":[],"security_opt":[],"network_mode":"net-1","ipc_mode":"","pid_mode":"","userns_mode":"","runtime":"","binds":[],"volumes":[{"name":"runner-x-build","target":"/builds","reusable":false}],"volumes_from":[]}}`,
 		`{"v":2,"type":"container_bound","mode":"enforce","job_handle":"` + tHandle + `","create_token":"` + tHandle + `","container_id":"` + tHex64 + `"}`,
 		`{"v":2,"type":"stage_begin","mode":"enforce","job_handle":"` + tHandle + `","stage":"step_script","script_sha256":"` + tHex64 + `","containers":["` + tHex64 + `"]}`,
 		`{"v":2,"type":"stage_end","mode":"enforce","job_handle":"` + tHandle + `","stage":"step_script","exit_code":0}`,

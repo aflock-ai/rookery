@@ -1,0 +1,275 @@
+{
+ "description": "Runner protocol v2 request vectors. Accept rows are the GitLab fork's encoder output (testifysec/gitlab-runner-cilock 1f774c476). Refuse rows are one mutation of an accept row. docs/design/planned/cilockd-runner-protocol-p3-p4.md D6.",
+ "vectors": [
+  {
+   "name": "gitlab/runner_hello/full",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"runner_hello\",\"mode\":\"enforce\",\"runner\":{\"version\":\"19.5.0-cilock.1\",\"binary_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"helper_image\":\"registry.example.com/gitlab-runner-helper@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"config\":{\"session_server\":false,\"shutdown_timeout_s\":300,\"runners\":[{\"id\":\"12\",\"executor\":\"docker\",\"docker\":{\"privileged\":false,\"allowed_privileged_images\":[],\"allowed_privileged_services\":[],\"services_privileged\":false,\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"network_mode\":\"\",\"volumes\":[],\"volumes_from\":[],\"cache_dir\":\"\",\"disable_cache\":true,\"security_opt\":[],\"runtime\":\"\",\"userns_mode\":\"\",\"host\":\"\"},\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"infrastructure\":{\"egress_allow\":[\"af.example.com:443\",\"gitlab.example.com:443\"],\"cache\":{\"store\":\"https://af.example.com/artifactory/cilock-cache\",\"tenant\":\"acme\",\"caches\":[{\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"toolchain\":\"go1.27.3\",\"runtime_toolchain\":false,\"toolchain_digest\":\"\",\"lockfiles\":[\"go.sum\"],\"max_bytes\":2147483648}]},\"git_mirrors\":[{\"project\":\"group/proj\",\"path\":\"/srv/cilock/mirrors/group/proj.git\"}],\"artifactory\":{\"url\":\"https://af.example.com\",\"group\":\"ci-readers\",\"repositories\":[\"go-virtual\"],\"variable\":\"CILOCK_ARTIFACTORY_TOKEN\"}}}]}}",
+   "note": ""
+  },
+  {
+   "name": "gitlab/runner_hello/no-speed-infrastructure",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"runner_hello\",\"mode\":\"observe\",\"runner\":{\"version\":\"19.5.0-cilock.1\",\"binary_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"helper_image\":\"registry.example.com/gitlab-runner-helper@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"config\":{\"session_server\":false,\"shutdown_timeout_s\":300,\"runners\":[{\"id\":\"12\",\"executor\":\"docker\",\"docker\":{\"privileged\":false,\"allowed_privileged_images\":[],\"allowed_privileged_services\":[],\"services_privileged\":false,\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"network_mode\":\"\",\"volumes\":[],\"volumes_from\":[],\"cache_dir\":\"\",\"disable_cache\":true,\"security_opt\":[],\"runtime\":\"\",\"userns_mode\":\"\",\"host\":\"\"},\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"infrastructure\":{\"egress_allow\":[],\"cache\":null,\"git_mirrors\":[],\"artifactory\":null}}]}}",
+   "note": "cache and artifactory are null, lists present"
+  },
+  {
+   "name": "gitlab/runner_hello/shell-runner-beside-docker",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"runner_hello\",\"mode\":\"observe\",\"runner\":{\"version\":\"19.5.0-cilock.1\",\"binary_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"helper_image\":\"registry.example.com/gitlab-runner-helper@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"config\":{\"session_server\":false,\"shutdown_timeout_s\":300,\"runners\":[{\"id\":\"12\",\"executor\":\"docker\",\"docker\":{\"privileged\":false,\"allowed_privileged_images\":[],\"allowed_privileged_services\":[],\"services_privileged\":false,\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"network_mode\":\"\",\"volumes\":[],\"volumes_from\":[],\"cache_dir\":\"\",\"disable_cache\":true,\"security_opt\":[],\"runtime\":\"\",\"userns_mode\":\"\",\"host\":\"\"},\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"infrastructure\":{\"egress_allow\":[],\"cache\":null,\"git_mirrors\":[],\"artifactory\":null}},{\"id\":\"13\",\"executor\":\"shell\",\"feature_flags\":{}}]}}",
+   "note": "parses; the node rules answer hardened:false"
+  },
+  {
+   "name": "gitlab/job_begin/artifactory",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"job_begin\",\"mode\":\"enforce\",\"ci\":\"gitlab\",\"runner_id\":\"12\",\"job\":{\"id\":\"123\",\"name\":\"build\",\"stage\":\"build\",\"project_id\":\"45\",\"project_path\":\"group/proj\",\"pipeline_id\":\"678\",\"pipeline_source\":\"push\",\"ref\":\"main\",\"ref_type\":\"branch\",\"tag\":false,\"protected\":true,\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"config_path\":\".gitlab-ci.yml\",\"timeout_s\":3600,\"fork\":false},\"job_token\":\"glcbt-canary\",\"executor\":\"docker\",\"use_case\":{\"privileged\":false,\"dind\":false,\"docker_socket\":false,\"docker_host\":\"\",\"user\":\"1000:1000\"},\"execution\":{\"path\":\"script\",\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"git_strategy\":\"clone\",\"cache_restore\":false},\"definition\":{\"image\":{\"name\":\"golang:1.27\"},\"steps\":[{\"name\":\"script\",\"script\":[\"make\"]}]},\"variables\":[{\"name\":\"CI_JOB_ID\"},{\"name\":\"GOFLAGS\"},{\"name\":\"DEPLOY_KEY\",\"masked\":true}],\"artifactory\":{\"token_id\":\"tok-1\",\"expires_s\":4500}}",
+   "note": ""
+  },
+  {
+   "name": "gitlab/job_begin/no-artifactory",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"job_begin\",\"mode\":\"enforce\",\"ci\":\"gitlab\",\"runner_id\":\"12\",\"job\":{\"id\":\"123\",\"name\":\"build\",\"stage\":\"build\",\"project_id\":\"45\",\"project_path\":\"group/proj\",\"pipeline_id\":\"678\",\"pipeline_source\":\"push\",\"ref\":\"main\",\"ref_type\":\"branch\",\"tag\":false,\"protected\":true,\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"config_path\":\".gitlab-ci.yml\",\"timeout_s\":3600,\"fork\":false},\"job_token\":\"glcbt-canary\",\"executor\":\"docker\",\"use_case\":{\"privileged\":false,\"dind\":false,\"docker_socket\":false,\"docker_host\":\"\",\"user\":\"1000:1000\"},\"execution\":{\"path\":\"script\",\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"git_strategy\":\"clone\",\"cache_restore\":false},\"definition\":{\"image\":{\"name\":\"golang:1.27\"},\"steps\":[{\"name\":\"script\",\"script\":[\"make\"]}]},\"variables\":[{\"name\":\"CI_JOB_ID\"},{\"name\":\"GOFLAGS\"},{\"name\":\"DEPLOY_KEY\",\"masked\":true}]}",
+   "note": "artifactory is omitted when no token was minted"
+  },
+  {
+   "name": "gitlab/resource_create/volume",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"resource_create\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"kind\":\"volume\",\"name\":\"runner-12-build\"}",
+   "note": ""
+  },
+  {
+   "name": "gitlab/resource_create/network",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"resource_create\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"kind\":\"network\",\"name\":\"runner-net-123\"}",
+   "note": ""
+  },
+  {
+   "name": "gitlab/container_create/build",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"container_create\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"role\":\"build\",\"image\":\"registry.example.com/group/img@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"entrypoint\":[],\"cmd\":[\"sh\"],\"host_config\":{\"privileged\":false,\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"security_opt\":[],\"network_mode\":\"runner-net-123\",\"ipc_mode\":\"\",\"pid_mode\":\"\",\"userns_mode\":\"\",\"runtime\":\"\",\"binds\":[],\"volumes\":[{\"name\":\"runner-12-build\",\"target\":\"/builds\",\"reusable\":false}],\"volumes_from\":[]}}",
+   "note": ""
+  },
+  {
+   "name": "gitlab/container_create/cache-init",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"container_create\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"role\":\"cache-init\",\"image\":\"registry.example.com/gitlab-runner-helper@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"entrypoint\":[],\"cmd\":[\"gitlab-runner-helper\",\"cache-init\",\"/builds\"],\"host_config\":{\"privileged\":false,\"cap_add\":[],\"cap_drop\":[],\"devices\":[],\"device_cgroup_rules\":[],\"security_opt\":[],\"network_mode\":\"\",\"ipc_mode\":\"\",\"pid_mode\":\"\",\"userns_mode\":\"\",\"runtime\":\"\",\"binds\":[],\"volumes\":[{\"name\":\"runner-12-build\",\"target\":\"/builds\",\"reusable\":false}],\"volumes_from\":[]}}",
+   "note": ""
+  },
+  {
+   "name": "gitlab/container_bound",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"container_bound\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"create_token\":\"0123456789abcdef0123456789abcdef\",\"container_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "note": ""
+  },
+  {
+   "name": "gitlab/stage_begin/script",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"stage_begin\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"stage\":\"step_script\",\"script_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"containers\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}",
+   "note": ""
+  },
+  {
+   "name": "gitlab/stage_begin/steps",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"stage_begin\",\"mode\":\"observe\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"stage\":\"step_script\",\"steps_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"steps\":[{\"name\":\"build\",\"ref\":\"\"}],\"containers\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}",
+   "note": "native steps parse; they are never hardened"
+  },
+  {
+   "name": "gitlab/stage_end/ok",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"stage_end\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"stage\":\"step_script\",\"exit_code\":0}",
+   "note": ""
+  },
+  {
+   "name": "gitlab/stage_end/no-exit-code",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"stage_end\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"stage\":\"step_script\",\"exit_code\":-1}",
+   "note": "-1 when the stage failed without one"
+  },
+  {
+   "name": "gitlab/cache_restore",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"cache_restore\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"scope\":\"acme/45/refs~heads~main\",\"key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"inputs\":{\"lockfiles\":[{\"path\":\"go.sum\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"image\":\"golang@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"toolchain\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"commit\":\"\"},\"provenance_gitoid\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"fd\":0}",
+   "note": ""
+  },
+  {
+   "name": "gitlab/job_end/subjects-and-cache",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"job_end\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"status\":\"success\",\"stages\":[\"prepare_executor\",\"get_sources\",\"step_script\",\"after_script\",\"upload_artifacts_on_success\"],\"subjects\":[{\"name\":\"dist/app.tar.gz\",\"fd\":0},{\"name\":\"registry.example.com/group/app\",\"digest\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},{\"name\":\"cache/acme/45/refs~heads~main/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"fd\":1,\"cache\":{\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"inputs\":{\"lockfiles\":[{\"path\":\"go.sum\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"image\":\"golang@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"toolchain\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"commit\":\"\"}}}],\"inputs\":[{\"kind\":\"cache\",\"name\":\"acme/45/refs~heads~main/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"digest\":{\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}]}",
+   "note": ""
+  },
+  {
+   "name": "gitlab/job_end/failed-observe",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"job_end\",\"mode\":\"observe\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"status\":\"failed\",\"stages\":[\"step_script\"],\"subjects\":[],\"inputs\":[]}",
+   "note": ""
+  },
+  {
+   "name": "v1",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":1,\"type\":\"job_begin\",\"mode\":\"enforce\",\"ci\":\"gitlab\",\"runner_id\":\"12\",\"job\":{\"id\":\"123\",\"name\":\"build\",\"stage\":\"build\",\"project_id\":\"45\",\"project_path\":\"group/proj\",\"pipeline_id\":\"678\",\"pipeline_source\":\"push\",\"ref\":\"main\",\"ref_type\":\"branch\",\"tag\":false,\"protected\":true,\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"config_path\":\".gitlab-ci.yml\",\"timeout_s\":3600,\"fork\":false},\"job_token\":\"glcbt-canary\",\"executor\":\"docker\",\"use_case\":{\"privileged\":false,\"dind\":false,\"docker_socket\":false,\"docker_host\":\"\",\"user\":\"1000:1000\"},\"execution\":{\"path\":\"script\",\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"git_strategy\":\"clone\",\"cache_restore\":false},\"definition\":{\"image\":{\"name\":\"golang:1.27\"},\"steps\":[{\"name\":\"script\",\"script\":[\"make\"]}]},\"variables\":[{\"name\":\"CI_JOB_ID\"},{\"name\":\"GOFLAGS\"},{\"name\":\"DEPLOY_KEY\",\"masked\":true}],\"artifactory\":{\"token_id\":\"tok-1\",\"expires_s\":4500}}",
+   "note": "\u00a75.4: v 1 is refused, not upgraded"
+  },
+  {
+   "name": "unknown-type",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"job_attach\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\"}",
+   "note": "L1: no job_attach"
+  },
+  {
+   "name": "unknown-mode",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"stage_end\",\"mode\":\"required\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"stage\":\"step_script\",\"exit_code\":0}",
+   "note": "rev 1 called it required; v2 is enforce"
+  },
+  {
+   "name": "duplicate-key",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"stage_end\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"stage\":\"step_script\",\"stage\":\"after_script\",\"exit_code\":0}",
+   "note": "\u00a75.4"
+  },
+  {
+   "name": "trailing-data",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"stage_end\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"stage\":\"step_script\",\"exit_code\":0} {}",
+   "note": "one object per line"
+  },
+  {
+   "name": "runner_hello/main-pre-d1-infrastructure",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"runner_hello\",\"mode\":\"enforce\",\"runner\":{\"version\":\"19.5.0-cilock.1\",\"binary_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"helper_image\":\"registry.example.com/gitlab-runner-helper@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"config\":{\"session_server\":false,\"shutdown_timeout_s\":300,\"runners\":[{\"id\":\"12\",\"executor\":\"docker\",\"docker\":{\"privileged\":false,\"allowed_privileged_images\":[],\"allowed_privileged_services\":[],\"services_privileged\":false,\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"network_mode\":\"\",\"volumes\":[],\"volumes_from\":[],\"cache_dir\":\"\",\"disable_cache\":true,\"security_opt\":[],\"runtime\":\"\",\"userns_mode\":\"\",\"host\":\"\"},\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"infrastructure\":{\"egress_allowlist\":[],\"cache_store\":\"\",\"cache_classes\":[],\"git_mirrors\":[],\"artifactory_group\":\"\",\"image_digests\":[]}}]}}",
+   "note": "D1: the shape main had before; no client sends it"
+  },
+  {
+   "name": "runner_hello/docker-privileged-absent",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"runner_hello\",\"mode\":\"enforce\",\"runner\":{\"version\":\"19.5.0-cilock.1\",\"binary_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"helper_image\":\"registry.example.com/gitlab-runner-helper@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"config\":{\"session_server\":false,\"shutdown_timeout_s\":300,\"runners\":[{\"id\":\"12\",\"executor\":\"docker\",\"docker\":{\"allowed_privileged_images\":[],\"allowed_privileged_services\":[],\"services_privileged\":false,\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"network_mode\":\"\",\"volumes\":[],\"volumes_from\":[],\"cache_dir\":\"\",\"disable_cache\":true,\"security_opt\":[],\"runtime\":\"\",\"userns_mode\":\"\",\"host\":\"\"},\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"infrastructure\":{\"egress_allow\":[\"af.example.com:443\",\"gitlab.example.com:443\"],\"cache\":{\"store\":\"https://af.example.com/artifactory/cilock-cache\",\"tenant\":\"acme\",\"caches\":[{\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"toolchain\":\"go1.27.3\",\"runtime_toolchain\":false,\"toolchain_digest\":\"\",\"lockfiles\":[\"go.sum\"],\"max_bytes\":2147483648}]},\"git_mirrors\":[{\"project\":\"group/proj\",\"path\":\"/srv/cilock/mirrors/group/proj.git\"}],\"artifactory\":{\"url\":\"https://af.example.com\",\"group\":\"ci-readers\",\"repositories\":[\"go-virtual\"],\"variable\":\"CILOCK_ARTIFACTORY_TOKEN\"}}}]}}",
+   "note": "an absent key decodes to false, the permissive answer"
+  },
+  {
+   "name": "runner_hello/infrastructure-cache-unknown-member",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"runner_hello\",\"mode\":\"enforce\",\"runner\":{\"version\":\"19.5.0-cilock.1\",\"binary_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"helper_image\":\"registry.example.com/gitlab-runner-helper@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"config\":{\"session_server\":false,\"shutdown_timeout_s\":300,\"runners\":[{\"id\":\"12\",\"executor\":\"docker\",\"docker\":{\"privileged\":false,\"allowed_privileged_images\":[],\"allowed_privileged_services\":[],\"services_privileged\":false,\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"network_mode\":\"\",\"volumes\":[],\"volumes_from\":[],\"cache_dir\":\"\",\"disable_cache\":true,\"security_opt\":[],\"runtime\":\"\",\"userns_mode\":\"\",\"host\":\"\"},\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"infrastructure\":{\"egress_allow\":[\"af.example.com:443\",\"gitlab.example.com:443\"],\"cache\":{\"store\":\"https://af.example.com/artifactory/cilock-cache\",\"tenant\":\"acme\",\"caches\":[{\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"toolchain\":\"go1.27.3\",\"runtime_toolchain\":false,\"toolchain_digest\":\"\",\"lockfiles\":[\"go.sum\"],\"max_bytes\":2147483648}],\"token\":\"x\"},\"git_mirrors\":[{\"project\":\"group/proj\",\"path\":\"/srv/cilock/mirrors/group/proj.git\"}],\"artifactory\":{\"url\":\"https://af.example.com\",\"group\":\"ci-readers\",\"repositories\":[\"go-virtual\"],\"variable\":\"CILOCK_ARTIFACTORY_TOKEN\"}}}]}}",
+   "note": "the cache store token is never reported"
+  },
+  {
+   "name": "runner_hello/tagged-helper",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"runner_hello\",\"mode\":\"enforce\",\"runner\":{\"version\":\"19.5.0-cilock.1\",\"binary_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"helper_image\":\"gitlab-runner-helper:x86_64-v19.5.0\"},\"config\":{\"session_server\":false,\"shutdown_timeout_s\":300,\"runners\":[{\"id\":\"12\",\"executor\":\"docker\",\"docker\":{\"privileged\":false,\"allowed_privileged_images\":[],\"allowed_privileged_services\":[],\"services_privileged\":false,\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"network_mode\":\"\",\"volumes\":[],\"volumes_from\":[],\"cache_dir\":\"\",\"disable_cache\":true,\"security_opt\":[],\"runtime\":\"\",\"userns_mode\":\"\",\"host\":\"\"},\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"infrastructure\":{\"egress_allow\":[\"af.example.com:443\",\"gitlab.example.com:443\"],\"cache\":{\"store\":\"https://af.example.com/artifactory/cilock-cache\",\"tenant\":\"acme\",\"caches\":[{\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"toolchain\":\"go1.27.3\",\"runtime_toolchain\":false,\"toolchain_digest\":\"\",\"lockfiles\":[\"go.sum\"],\"max_bytes\":2147483648}]},\"git_mirrors\":[{\"project\":\"group/proj\",\"path\":\"/srv/cilock/mirrors/group/proj.git\"}],\"artifactory\":{\"url\":\"https://af.example.com\",\"group\":\"ci-readers\",\"repositories\":[\"go-virtual\"],\"variable\":\"CILOCK_ARTIFACTORY_TOKEN\"}}}]}}",
+   "note": "\u00a75.7: helper pinned by digest"
+  },
+  {
+   "name": "job_begin/fork-absent",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"job_begin\",\"mode\":\"enforce\",\"ci\":\"gitlab\",\"runner_id\":\"12\",\"job\":{\"id\":\"123\",\"name\":\"build\",\"stage\":\"build\",\"project_id\":\"45\",\"project_path\":\"group/proj\",\"pipeline_id\":\"678\",\"pipeline_source\":\"push\",\"ref\":\"main\",\"ref_type\":\"branch\",\"tag\":false,\"protected\":true,\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"config_path\":\".gitlab-ci.yml\",\"timeout_s\":3600},\"job_token\":\"glcbt-canary\",\"executor\":\"docker\",\"use_case\":{\"privileged\":false,\"dind\":false,\"docker_socket\":false,\"docker_host\":\"\",\"user\":\"1000:1000\"},\"execution\":{\"path\":\"script\",\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"git_strategy\":\"clone\",\"cache_restore\":false},\"definition\":{\"image\":{\"name\":\"golang:1.27\"},\"steps\":[{\"name\":\"script\",\"script\":[\"make\"]}]},\"variables\":[{\"name\":\"CI_JOB_ID\"},{\"name\":\"GOFLAGS\"},{\"name\":\"DEPLOY_KEY\",\"masked\":true}],\"artifactory\":{\"token_id\":\"tok-1\",\"expires_s\":4500}}",
+   "note": "absent fork reads false"
+  },
+  {
+   "name": "job_begin/artifactory-token-value",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"job_begin\",\"mode\":\"enforce\",\"ci\":\"gitlab\",\"runner_id\":\"12\",\"job\":{\"id\":\"123\",\"name\":\"build\",\"stage\":\"build\",\"project_id\":\"45\",\"project_path\":\"group/proj\",\"pipeline_id\":\"678\",\"pipeline_source\":\"push\",\"ref\":\"main\",\"ref_type\":\"branch\",\"tag\":false,\"protected\":true,\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"config_path\":\".gitlab-ci.yml\",\"timeout_s\":3600,\"fork\":false},\"job_token\":\"glcbt-canary\",\"executor\":\"docker\",\"use_case\":{\"privileged\":false,\"dind\":false,\"docker_socket\":false,\"docker_host\":\"\",\"user\":\"1000:1000\"},\"execution\":{\"path\":\"script\",\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"git_strategy\":\"clone\",\"cache_restore\":false},\"definition\":{\"image\":{\"name\":\"golang:1.27\"},\"steps\":[{\"name\":\"script\",\"script\":[\"make\"]}]},\"variables\":[{\"name\":\"CI_JOB_ID\"},{\"name\":\"GOFLAGS\"},{\"name\":\"DEPLOY_KEY\",\"masked\":true}],\"artifactory\":{\"token_id\":\"tok-1\",\"expires_s\":4500,\"token\":\"secret\"}}",
+   "note": "\u00a76.5: no token value travels"
+  },
+  {
+   "name": "job_begin/variable-value",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"job_begin\",\"mode\":\"enforce\",\"ci\":\"gitlab\",\"runner_id\":\"12\",\"job\":{\"id\":\"123\",\"name\":\"build\",\"stage\":\"build\",\"project_id\":\"45\",\"project_path\":\"group/proj\",\"pipeline_id\":\"678\",\"pipeline_source\":\"push\",\"ref\":\"main\",\"ref_type\":\"branch\",\"tag\":false,\"protected\":true,\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"config_path\":\".gitlab-ci.yml\",\"timeout_s\":3600,\"fork\":false},\"job_token\":\"glcbt-canary\",\"executor\":\"docker\",\"use_case\":{\"privileged\":false,\"dind\":false,\"docker_socket\":false,\"docker_host\":\"\",\"user\":\"1000:1000\"},\"execution\":{\"path\":\"script\",\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"git_strategy\":\"clone\",\"cache_restore\":false},\"definition\":{\"image\":{\"name\":\"golang:1.27\"},\"steps\":[{\"name\":\"script\",\"script\":[\"make\"]}]},\"variables\":[{\"name\":\"CI_JOB_ID\"},{\"name\":\"GOFLAGS\",\"value\":\"-trimpath\"},{\"name\":\"DEPLOY_KEY\",\"masked\":true}],\"artifactory\":{\"token_id\":\"tok-1\",\"expires_s\":4500}}",
+   "note": "\u00a77, M4: no variable values"
+  },
+  {
+   "name": "job_begin/null-use-case",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"job_begin\",\"mode\":\"enforce\",\"ci\":\"gitlab\",\"runner_id\":\"12\",\"job\":{\"id\":\"123\",\"name\":\"build\",\"stage\":\"build\",\"project_id\":\"45\",\"project_path\":\"group/proj\",\"pipeline_id\":\"678\",\"pipeline_source\":\"push\",\"ref\":\"main\",\"ref_type\":\"branch\",\"tag\":false,\"protected\":true,\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"config_path\":\".gitlab-ci.yml\",\"timeout_s\":3600,\"fork\":false},\"job_token\":\"glcbt-canary\",\"executor\":\"docker\",\"use_case\":null,\"execution\":{\"path\":\"script\",\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"git_strategy\":\"clone\",\"cache_restore\":false},\"definition\":{\"image\":{\"name\":\"golang:1.27\"},\"steps\":[{\"name\":\"script\",\"script\":[\"make\"]}]},\"variables\":[{\"name\":\"CI_JOB_ID\"},{\"name\":\"GOFLAGS\"},{\"name\":\"DEPLOY_KEY\",\"masked\":true}],\"artifactory\":{\"token_id\":\"tok-1\",\"expires_s\":4500}}",
+   "note": "Codex on #14902"
+  },
+  {
+   "name": "container_create/privileged-absent",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"container_create\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"role\":\"build\",\"image\":\"registry.example.com/group/img@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"entrypoint\":[],\"cmd\":[\"sh\"],\"host_config\":{\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"security_opt\":[],\"network_mode\":\"runner-net-123\",\"ipc_mode\":\"\",\"pid_mode\":\"\",\"userns_mode\":\"\",\"runtime\":\"\",\"binds\":[],\"volumes\":[{\"name\":\"runner-12-build\",\"target\":\"/builds\",\"reusable\":false}],\"volumes_from\":[]}}",
+   "note": "absent reads false"
+  },
+  {
+   "name": "container_create/tagged-image",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"container_create\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"role\":\"build\",\"image\":\"golang:1.27\",\"entrypoint\":[],\"cmd\":[\"sh\"],\"host_config\":{\"privileged\":false,\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"security_opt\":[],\"network_mode\":\"runner-net-123\",\"ipc_mode\":\"\",\"pid_mode\":\"\",\"userns_mode\":\"\",\"runtime\":\"\",\"binds\":[],\"volumes\":[{\"name\":\"runner-12-build\",\"target\":\"/builds\",\"reusable\":false}],\"volumes_from\":[]}}",
+   "note": "\u00a75.5"
+  },
+  {
+   "name": "stage_begin/script-and-steps",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"stage_begin\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"stage\":\"step_script\",\"script_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"containers\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"steps_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"steps\":[{\"name\":\"a\",\"ref\":\"\"}]}",
+   "note": "exactly one form"
+  },
+  {
+   "name": "stage_begin/steps-empty",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"stage_begin\",\"mode\":\"observe\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"stage\":\"step_script\",\"steps_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"steps\":[],\"containers\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}",
+   "note": "the fork can send steps:[] (cilock/protocol.go StageBegin.Steps); open question Q-F"
+  },
+  {
+   "name": "cache_restore/second-descriptor",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"cache_restore\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"scope\":\"acme/45/refs~heads~main\",\"key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"inputs\":{\"lockfiles\":[{\"path\":\"go.sum\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"image\":\"golang@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"toolchain\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"commit\":\"\"},\"provenance_gitoid\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"fd\":1}",
+   "note": "the archive is descriptor 0"
+  },
+  {
+   "name": "cache_restore/class",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"cache_restore\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"name\":\"gomod\",\"class\":\"build\",\"ecosystem\":\"go\",\"scope\":\"acme/45/refs~heads~main\",\"key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"inputs\":{\"lockfiles\":[{\"path\":\"go.sum\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"image\":\"golang@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"toolchain\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"commit\":\"\"},\"provenance_gitoid\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"fd\":0}",
+   "note": "dependency or output only"
+  },
+  {
+   "name": "cache_restore/scope-segments",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"cache_restore\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"scope\":\"acme/45\",\"key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"inputs\":{\"lockfiles\":[{\"path\":\"go.sum\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"image\":\"golang@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"toolchain\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"commit\":\"\"},\"provenance_gitoid\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"fd\":0}",
+   "note": "tenant/project/ref"
+  },
+  {
+   "name": "cache_restore/tagged-image",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"cache_restore\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"scope\":\"acme/45/refs~heads~main\",\"key\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"inputs\":{\"lockfiles\":[{\"path\":\"go.sum\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"image\":\"golang:1.27\",\"toolchain\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"commit\":\"\"},\"provenance_gitoid\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"fd\":0}",
+   "note": "inputs.image by digest"
+  },
+  {
+   "name": "job_end/cache-subject-by-digest",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"job_end\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"status\":\"success\",\"stages\":[\"prepare_executor\",\"get_sources\",\"step_script\",\"after_script\",\"upload_artifacts_on_success\"],\"subjects\":[{\"name\":\"dist/app.tar.gz\",\"fd\":0},{\"name\":\"registry.example.com/group/app\",\"digest\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},{\"name\":\"cache/acme/45/refs~heads~main/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"cache\":{\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"inputs\":{\"lockfiles\":[{\"path\":\"go.sum\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"image\":\"golang@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"toolchain\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"commit\":\"\"}},\"digest\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}],\"inputs\":[{\"kind\":\"cache\",\"name\":\"acme/45/refs~heads~main/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"digest\":{\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}]}",
+   "note": "a cache is an archive passed by fd"
+  },
+  {
+   "name": "job_end/fd-out-of-range",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"job_end\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"status\":\"success\",\"stages\":[\"prepare_executor\",\"get_sources\",\"step_script\",\"after_script\",\"upload_artifacts_on_success\"],\"subjects\":[{\"name\":\"dist/app.tar.gz\",\"fd\":64},{\"name\":\"registry.example.com/group/app\",\"digest\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},{\"name\":\"cache/acme/45/refs~heads~main/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"fd\":1,\"cache\":{\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"inputs\":{\"lockfiles\":[{\"path\":\"go.sum\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"image\":\"golang@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"toolchain\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"commit\":\"\"}}}],\"inputs\":[{\"kind\":\"cache\",\"name\":\"acme/45/refs~heads~main/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"digest\":{\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}]}",
+   "note": "at most 64 descriptors"
+  },
+  {
+   "name": "job_end/fd-and-digest",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"job_end\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"status\":\"success\",\"stages\":[\"prepare_executor\",\"get_sources\",\"step_script\",\"after_script\",\"upload_artifacts_on_success\"],\"subjects\":[{\"name\":\"dist/app.tar.gz\",\"fd\":0,\"digest\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},{\"name\":\"registry.example.com/group/app\",\"digest\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},{\"name\":\"cache/acme/45/refs~heads~main/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"fd\":1,\"cache\":{\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"inputs\":{\"lockfiles\":[{\"path\":\"go.sum\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"image\":\"golang@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"toolchain\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"commit\":\"\"}}}],\"inputs\":[{\"kind\":\"cache\",\"name\":\"acme/45/refs~heads~main/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"digest\":{\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}]}",
+   "note": "exactly one of fd or digest"
+  }
+ ]
+}
