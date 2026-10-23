@@ -40,16 +40,23 @@ func TraceLookup(ctx context.Context, src Sourcer, predicateType string, maxByte
 		if src == nil || !validInventoryDigest(digest) {
 			return nil, false
 		}
-		candidates, err := src.SearchByPredicateType(ctx, []string{predicateType}, []string{digest})
-		if err != nil {
-			log.Debugf("trace companion lookup %s: %v", digest, err)
-			return nil, false
-		}
-		body, ok := traceAmong(candidates, predicateType, digest, maxBytes)
+		// A raw blob first: it is the same bytes with no envelope to decode,
+		// and a store keyed by content has no decoys to step over. Only bytes
+		// that hash to the digest are returned. A missing or unreadable blob
+		// falls through to the companion envelope, which older producers
+		// upload, so neither outcome is ever an answer by itself.
+		body, ok, blobAnswered := traceBlob(ctx, src, digest, maxBytes)
 		if !ok {
-			missed[digest] = struct{}{}
-			log.Debugf("trace companion lookup %s: no exact match among %d candidates", digest, len(candidates))
-			return nil, false
+			var searched bool
+			body, ok, searched = traceCompanion(ctx, src, predicateType, digest, maxBytes)
+			if !ok {
+				// Remember a miss only when both stores answered: a store
+				// error is retried on the next ask.
+				if searched && blobAnswered {
+					missed[digest] = struct{}{}
+				}
+				return nil, false
+			}
 		}
 		if len(cache) < maxCachedTraces && len(body) <= maxRetainedTraceBytes-retained {
 			cache[digest] = body
@@ -57,6 +64,39 @@ func TraceLookup(ctx context.Context, src Sourcer, predicateType string, maxByte
 		}
 		return body, true
 	}
+}
+
+// traceBlob returns the blob that hashes to digest, when src serves blobs and
+// has one. Any failure is "not here", never an answer: the caller then searches
+// for the companion envelope. answered is false only when the store could not
+// be read, so that miss is not remembered.
+func traceBlob(ctx context.Context, src Sourcer, digest string, maxBytes int) (body []byte, found, answered bool) {
+	body, err := fetchBlob(ctx, src, digest, maxBytes)
+	switch {
+	case err == nil:
+		return body, true, true
+	case blobAnswered(err):
+		return nil, false, true
+	default:
+		log.Debugf("trace blob lookup %s: %v", digest, err)
+		return nil, false, false
+	}
+}
+
+// traceCompanion searches src for the companion envelope whose predicate
+// hashes to digest. searched is false when the store could not answer, so the
+// caller does not remember a store error as a miss.
+func traceCompanion(ctx context.Context, src Sourcer, predicateType, digest string, maxBytes int) (body []byte, found, searched bool) {
+	candidates, err := src.SearchByPredicateType(ctx, []string{predicateType}, []string{digest})
+	if err != nil {
+		log.Debugf("trace companion lookup %s: %v", digest, err)
+		return nil, false, false
+	}
+	body, found = traceAmong(candidates, predicateType, digest, maxBytes)
+	if !found {
+		log.Debugf("trace companion lookup %s: no exact match among %d candidates", digest, len(candidates))
+	}
+	return body, found, true
 }
 
 // traceAmong returns the predicate of the first candidate of predicateType, at

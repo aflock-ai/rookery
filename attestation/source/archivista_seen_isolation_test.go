@@ -176,6 +176,7 @@ var notASearchKind = map[string]string{
 	"Fork":                      "returns a new source with empty seen-sets and memo; it searches nothing (fork_test.go pins the empty state)",
 	"ProducerSubjects":          "asks the producerSubjects query and downloads detached candidates by gitoid; it neither consults nor updates either seen-set (its inventory lookup is the content-addressed searchInventory path)",
 	"ProducerLookupUnsupported": "reads the client's record of a server without the producerSubjects query; it searches nothing",
+	"FetchBlob":                 "opens one content-addressed sidecar blob by its sha256 (blob.go); it neither consults nor updates either seen-set",
 }
 
 // TestSearchKinds_CoverEverySearchEntryPoint is what makes the sweep above a
