@@ -77,6 +77,7 @@ type create struct {
 type job struct {
 	handle   string
 	key      string
+	github   bool // begun by gh_job_begin (§5.8), ended only by gh_job_end
 	expires  time.Time
 	observe  bool
 	hardened bool
@@ -118,6 +119,9 @@ func (s *Jobs) Handle(req Request) any {
 	defer s.mu.Unlock()
 	s.init()
 	s.expire()
+	if ans := s.ghMessage(msg, req.FDs); ans != nil {
+		return ans
+	}
 	switch m := msg.(type) {
 	case *ne.RunnerHello:
 		return s.hello(m)
@@ -278,6 +282,10 @@ func (s *Jobs) containerCreate(j *job, m *ne.ContainerCreate) any {
 	case j.res["network/"+nm]:
 	case s.InfraNetworks[nm]:
 		j.reasons = append(j.reasons, "a container is on a node infrastructure network the grant does not yet name")
+	case j.github && !dockerNetwork(nm):
+		// Mode A has no resource_create: the job network is the registrar's
+		// word until the authorization plugin observes it (P5a, P11).
+		j.reasons = append(j.reasons, "the job network was not announced, so it is the registrar's word")
 	case dockerNetwork(nm):
 		// Docker's own networks are refused for hardening by the create
 		// rules (P5a); this release records them.
@@ -337,6 +345,9 @@ func (s *Jobs) jobEnd(m *ne.JobEnd, fds []*os.File) any {
 }
 
 func (s *Jobs) endJob(j *job, m *ne.JobEnd, fds []*os.File) any {
+	if j.github {
+		return refusal(ne.RefuseRunnerJobUnknown, "this handle names a GitHub job; it ends with gh_job_end")
+	}
 	for _, sub := range m.Subjects {
 		if sub.FD == nil {
 			continue
