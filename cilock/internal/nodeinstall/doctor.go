@@ -36,7 +36,7 @@ type Check struct {
 
 var systemdVersion, polkitVersion = regexp.MustCompile(`^systemd (\d+)`), regexp.MustCompile(`version (\d+)(?:\.(\d+))?`)
 
-const statusPass, statusWarn, statusFail, yama = "pass", "warn", "fail", "yama"
+const statusPass, statusWarn, statusFail, statusSkip, yama = "pass", "warn", "fail", "skip", "yama"
 
 // Doctor reports whether this host can carry the boundary. It never writes.
 func Doctor(h Host) []Check {
@@ -55,11 +55,11 @@ func Doctor(h Host) []Check {
 	} else {
 		checks = append(checks, Check{"tpm", statusPass, "/dev/tpmrm0"})
 	}
-	return append(checks, tpmAccessCheck(h), transientCheck(h))
+	return append(checks, tpmAccessCheck(h), ruleLoadedCheck(h), ruleScopedCheck(h), transientCheck(h))
 }
 
 func versionCheck(h Host, name string, re *regexp.Regexp, min int) Check {
-	bin := map[string]string{"systemd": "systemctl", "polkit": "pkaction"}[name]
+	bin := map[string]string{"systemd": systemctlBin, "polkit": "pkaction"}[name]
 	out, err := h.Run(bin, "--version")
 	m := re.FindStringSubmatch(string(out))
 	if err != nil || m == nil {
@@ -86,31 +86,154 @@ func fileCheck(h Host, name, path, want string) Check {
 	return Check{name, statusPass, path}
 }
 
-// transientRefused is systemd-run's whole report when StartTransientUnit itself was refused;
-// the first half names the call, so a refused bus connection or runuser cannot match it.
-const transientRefused = "Failed to start transient service unit: "
+// The polkit probes run as cilockd. The positive one names cilock-agent@cilockd.service: a
+// name the rule matches that no agent can hold, because nodeunit reserves cilockd (UnitName
+// refuses it). Every probe is a call that changes nothing even when granted: the instance is
+// never running, the other names do not exist, and systemd asks polkit before it acts
+// (dbus-unit.c bus_unit_method_start_generic and bus_unit_method_kill, dbus-manager.c
+// method_disable_unit_files_generic, v255), so a granted call on an absent unit fails after
+// the grant without acting.
+var probeUnit = "cilock-agent@" + nodeunit.NodeUser + ".service"
 
-// transientCheck asks systemd, as cilockd, to start a transient root unit. It passes only
-// on polkit's refusal of that call, measured on the box as "Interactive authentication
-// required."; success means the node can run anything as root, and any other answer proves
-// nothing about the rule. "Access denied" for the call is refused but not by this rule: warn.
+// probeOffNames are names the rule's pattern must not admit: the instance under another unit
+// type, the pattern with a prefix, and an unrelated service. None of them exists.
+var probeOffNames = []string{
+	strings.TrimSuffix(probeUnit, ".service") + ".socket",
+	"x" + probeUnit,
+	"cilock-doctor-probe.service",
+}
+
+const (
+	interactive      = "Interactive authentication required."
+	accessDenied     = "Access denied"
+	transientRefused = "Failed to start transient service unit: "
+	needRoot         = "run cilock node doctor as root to probe polkit as cilockd"
+)
+
+// probe is one call cilockd makes and the prefix of the line systemctl or systemd-run prints
+// when the call is refused (systemctl-start-unit.c, -kill.c, -reset-failed.c, -enable.c, run.c).
+type probe struct {
+	argv    []string
+	refused string
+}
+
+const systemctlBin = "systemctl"
+
+// systemctl is a systemctl call that never waits on a password prompt.
+func systemctl(args ...string) []string {
+	return append([]string{systemctlBin, "--no-ask-password"}, args...)
+}
+
+func job(verb, unit string) probe {
+	return probe{systemctl(verb, "--", unit), "Failed to " + verb + " " + unit + ": "}
+}
+
+// scopeProbes are the rule's near misses: every job verb on every off name, the verbs the rule
+// does not grant on the instance it does match, kill and reset-failed on -.mount (the one unit
+// every host has loaded, which those two verbs need), and the unit-files action.
+func scopeProbes() []probe {
+	var ps []probe
+	for _, u := range probeOffNames {
+		for _, v := range []string{"start", "stop", "restart", "reload", "try-restart"} {
+			ps = append(ps, job(v, u))
+		}
+	}
+	return append(ps, job("reload", probeUnit), job("try-restart", probeUnit),
+		probe{systemctl("kill", "--kill-whom=main", "--signal=SIGCONT", "--", "-.mount"), "Failed to kill unit -.mount: "},
+		probe{systemctl("reset-failed", "--", "-.mount"), "Failed to reset failed state of unit -.mount: "},
+		probe{systemctl("disable", "--", probeOffNames[2]), "Failed to disable unit: "})
+}
+
+func asNode(h Host, argv ...string) (string, error) {
+	out, err := h.Run("runuser", append([]string{"-u", nodeunit.NodeUser, "--"}, argv...)...)
+	return firstLine(out), err
+}
+
+// refusal runs p and passes only on polkit's prompt (or one of also, refusals systemd makes
+// after polkit granted the call); polkit's flat "Access denied" warns; anything else fails.
+func refusal(h Host, p probe, also ...string) (string, string) {
+	line, err := asNode(h, p.argv...)
+	why, refused := strings.CutPrefix(line, p.refused)
+	switch {
+	case err == nil || !refused:
+	case why == interactive:
+		return statusPass, line
+	case why == accessDenied:
+		return statusWarn, line
+	default:
+		for _, a := range also {
+			if why == a {
+				return statusPass, line
+			}
+		}
+	}
+	return statusFail, line
+}
+
+// ruleLoadedCheck asks for the one thing only the rule grants: stopping an agent instance.
+// The file on disk proves nothing about what polkit loaded (another rules directory, JS rules
+// off, polkit not reloaded); this passes only on systemd carrying the stop out.
+func ruleLoadedCheck(h Host) Check {
+	const name = "polkit-rule-loaded"
+	if h.Euid != 0 {
+		return Check{name, statusSkip, needRoot}
+	}
+	if line, err := asNode(h, job("stop", probeUnit).argv...); err != nil {
+		return Check{name, statusFail, "polkit did not let cilockd stop " + probeUnit + ", so the rule is not loaded: " + line}
+	}
+	return Check{name, statusPass, "cilockd may stop " + probeUnit}
+}
+
+// ruleScopedCheck passes only if polkit refuses cilockd every near miss of the rule.
+func ruleScopedCheck(h Host) Check {
+	const name = "polkit-rule-scoped"
+	if h.Euid != 0 {
+		return Check{name, statusSkip, needRoot}
+	}
+	ps := scopeProbes()
+	worst := Check{name, statusPass, fmt.Sprintf("polkit refuses cilockd all %d calls outside agent instances", len(ps))}
+	for _, p := range ps {
+		switch st, line := refusal(h, p); st {
+		case statusFail:
+			return Check{name, statusFail, "polkit did not refuse cilockd " + strings.Join(p.argv, " ") + ": the rule admits more than agent instances: " + line}
+		case statusWarn:
+			if worst.Status == statusPass {
+				worst = Check{name, statusWarn, strings.Join(p.argv, " ") + " refused for cilockd, but not by polkit's prompt: " + line}
+			}
+		}
+	}
+	return worst
+}
+
+// transientCheck asks systemd, as cilockd, to start transient root units: one with no name and
+// one named like an agent instance. Before systemd 257 polkit sees no unit for the call and
+// refuses both; from 257 it sees the name, so the unnamed run-*.service must be refused by
+// polkit, and the instance name, which the rule grants, is refused only because the template
+// gives it a fragment. Success means the node can run anything as root.
 func transientCheck(h Host) Check {
 	const name = "transient-unit-refused"
 	if h.Euid != 0 {
-		return Check{name, "skip", "run cilock node doctor as root to probe polkit as cilockd"}
+		return Check{name, statusSkip, needRoot}
 	}
-	out, err := h.Run("runuser", "-u", nodeunit.NodeUser, "--", "systemd-run", "--no-ask-password", "--quiet",
-		"--wait", "--collect", "-p", "User=root", "/bin/true")
-	text := strings.TrimSpace(string(out))
-	switch {
-	case err == nil:
-		return Check{name, statusFail, "cilockd started a transient unit as root: the polkit rule makes the node root"}
-	case text == transientRefused+"Interactive authentication required.":
-		return Check{name, statusPass, "StartTransientUnit refused for cilockd by polkit"}
-	case text == transientRefused+"Access denied":
-		return Check{name, statusWarn, "StartTransientUnit refused for cilockd, but not by polkit's prompt: " + text}
+	run := []string{"systemd-run", "--no-ask-password", "--quiet", "--wait", "--collect"}
+	root := []string{"-p", "User=root", "/bin/true"}
+	unnamed := probe{append(append([]string{}, run...), root...), transientRefused}
+	named := probe{append(append(append([]string{}, run...), "--unit="+probeUnit), root...), transientRefused}
+	worst := Check{name, statusPass, "StartTransientUnit refused for cilockd, unnamed and as " + probeUnit}
+	for _, c := range []struct {
+		p    probe
+		also []string
+	}{{unnamed, nil}, {named, []string{"Unit " + probeUnit + " was already loaded or has a fragment file."}}} {
+		switch st, line := refusal(h, c.p, c.also...); st {
+		case statusFail:
+			return Check{name, statusFail, "probe did not show " + strings.Join(c.p.argv, " ") + " refused: " + line}
+		case statusWarn:
+			if worst.Status == statusPass {
+				worst = Check{name, statusWarn, "StartTransientUnit refused for cilockd, but not by polkit's prompt: " + line}
+			}
+		}
 	}
-	return Check{name, statusFail, "probe did not show StartTransientUnit refused: " + firstLine([]byte(text))}
+	return worst
 }
 
 func firstLine(b []byte) string {

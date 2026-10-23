@@ -101,7 +101,7 @@ func (h Host) run(name string, args ...string) error {
 	return nil
 }
 
-func (h Host) daemonReload() error { return h.run("systemctl", "daemon-reload") }
+func (h Host) daemonReload() error { return h.run(systemctlBin, "daemon-reload") }
 
 // stopNode kills every node-user process and proves none is left: polkit drops a deleted rule
 // asynchronously, and on systemd 257 its grant for cilock-agent@x.service also admits
@@ -131,7 +131,7 @@ func (h Host) removeServeUnit() error {
 	} else if err != nil {
 		return err
 	}
-	if err := h.run("systemctl", "disable", "--now", nodeunit.ServeUnitName); err != nil {
+	if err := h.run(systemctlBin, "disable", "--now", nodeunit.ServeUnitName); err != nil {
 		return err
 	}
 	return os.Remove(h.path(nodeunit.ServeUnitPath))

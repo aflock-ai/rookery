@@ -42,10 +42,14 @@ type fakeHost struct {
 	calls  []string
 	output map[string]string // first argv word -> combined output
 	failed map[string]bool   // first argv word -> exit non-zero
+	byArgv map[string]reply  // whole argv -> answer, ahead of output and failed
 	users  map[string]*user.User
 	groups map[string][]string // account -> supplementary groups usermod gave it
 	tpm    *Device             // what DeviceOf reports for /dev/tpmrm0; nil is "no such file"
 	tpmErr error               // a stat failure that is not "no such file"
+
+	// answer is asked after byArgv; false falls through to output and failed.
+	answer func(argv string) (reply, bool)
 }
 
 func newFake(t *testing.T) *fakeHost {
@@ -61,8 +65,19 @@ func newFake(t *testing.T) *fakeHost {
 	f.Host = Host{
 		Root: root, Euid: 0, Self: self,
 		Run: func(name string, args ...string) ([]byte, error) {
-			f.calls = append(f.calls, strings.Join(append([]string{name}, args...), " "))
+			argv := strings.Join(append([]string{name}, args...), " ")
+			f.calls = append(f.calls, argv)
 			var err error
+			r, ok := f.byArgv[argv]
+			if !ok && f.answer != nil {
+				r, ok = f.answer(argv)
+			}
+			if ok {
+				if r.fail {
+					err = exec.Command("false").Run()
+				}
+				return []byte(r.out), err
+			}
 			if f.failed[name] {
 				err = exec.Command("false").Run() // a real exit status 1
 			} else {
@@ -91,6 +106,12 @@ func newFake(t *testing.T) *fakeHost {
 		},
 	}
 	return f
+}
+
+// reply is one command's combined output and whether it exited non-zero.
+type reply struct {
+	out  string
+	fail bool
 }
 
 // accounts makes useradd add the account and userdel remove it, as the real tools do.

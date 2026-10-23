@@ -218,9 +218,10 @@ func TestRunHostTakesAFreshHostToARegisteredNode(t *testing.T) {
 	require.Contains(t, f.calls, tpmGrant, "the node account can open the TPM (#15156)")
 	for _, c := range f.calls {
 		require.False(t, strings.HasPrefix(c, "usermod") && c != tpmGrant, "setup gave an account a standing group other than the node's TPM group: %s", c)
-		// Only the node account runs anything: the doctor's polkit probe,
+		// Only the node account runs anything: the doctor's polkit probes,
 		// the enroll command and the principal hand-off.
 		asNode := strings.HasPrefix(c, "runuser -u cilockd -- systemd-run --no-ask-password") ||
+			strings.HasPrefix(c, "runuser -u cilockd -- systemctl --no-ask-password ") ||
 			strings.HasPrefix(c, "runuser -u cilockd -- env CILOCK_EXPERIMENTAL_NODE=1 /usr/libexec/cilockd/cilock node enroll ") ||
 			strings.HasPrefix(c, "runuser -u cilockd -- install ") ||
 			strings.HasPrefix(c, "runuser -u cilockd -- mv -f "+NodeStateDir+"/agent/")

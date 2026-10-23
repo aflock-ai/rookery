@@ -141,7 +141,7 @@ func tpmAccessCheck(h Host) Check {
 	case err != nil:
 		return Check{name, statusFail, err.Error()}
 	case d == nil:
-		return Check{name, "skip", "no " + TPMDevice}
+		return Check{name, statusSkip, "no " + TPMDevice}
 	}
 	u, groups, err := h.nodeAccount()
 	if err != nil {

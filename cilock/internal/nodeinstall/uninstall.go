@@ -265,7 +265,7 @@ func (h Host) purgeAccount(a CreatedAccount) ([]Leftover, error) {
 			Note: fmt.Sprintf("kept by --purge: uid %s home %s, recorded uid %s home %s", u.Uid, u.HomeDir, a.UID, a.Home)}}, nil
 	default:
 		if unit, err := nodeunit.UnitName(a.Name); err == nil {
-			_, _ = h.Run("systemctl", "stop", unit) // not running is fine; userdel refuses survivors
+			_, _ = h.Run(systemctlBin, "stop", unit) // not running is fine; userdel refuses survivors
 		}
 		if err := h.run("userdel", a.Name); err != nil {
 			return nil, err
