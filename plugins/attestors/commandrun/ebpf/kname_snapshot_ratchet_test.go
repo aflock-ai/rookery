@@ -33,7 +33,7 @@ import (
 
 var (
 	cFuncStart    = regexp.MustCompile(`^(?:int BPF_PROG\((\w+)|int BPF_KPROBE\((\w+)|int BPF_KRETPROBE\((\w+)|([a-z_][a-z0-9_]*)\()`)
-	rootOrSeqRead = regexp.MustCompile(`BPF_CORE_READ\(\s*(?:task\s*,\s*fs|fs)\b|root\.dentry|root\.mnt|kname_mount_seq\(`)
+	rootOrSeqRead = regexp.MustCompile(`BPF_CORE_READ\(\s*(?:task\s*,\s*fs|(?:\([^)]*\)\s*)?fs)\b|root\.dentry|root\.mnt|kname_mount_seq\(`)
 	knameCall     = func(name string) *regexp.Regexp { return regexp.MustCompile(`\b` + name + `\(`) }
 )
 

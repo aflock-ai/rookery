@@ -1424,6 +1424,14 @@ struct mount___kname {
 };
 struct path___kname { struct vfsmount___kname *mnt; struct dentry___kname *dentry; };
 struct fs_struct___kname { struct seqcount_spinlock___kname seq; struct path___kname root; };
+// fs->seq has two layouts: a seqcount_spinlock_t beside a separate lock, and,
+// on later kernels (7.0 on the buildbox), a seqlock_t that wraps the
+// seqcount_spinlock_t. Each read of its sequence is guarded by an existence
+// check of that layout's access, so the one the running kernel lacks is a
+// dead branch the verifier drops instead of a poisoned load that rejects the
+// whole object. A kernel with neither layout proves no name (kname_snap).
+struct seqlock___kname { struct seqcount_spinlock___kname seqcount; };
+struct fs_struct___kname_sl { struct seqlock___kname seq; };
 struct task_struct___kname { struct fs_struct___kname *fs; };
 #pragma clang attribute pop
 
@@ -1507,7 +1515,13 @@ kname_snap(void)
     struct task_struct___kname *task = (void *)bpf_get_current_task();
     struct fs_struct___kname *fs = BPF_CORE_READ(task, fs);
     if (!fs) return NULL;
-    __u32 fseq = BPF_CORE_READ(fs, seq.seqcount.sequence);
+    __u32 fseq;
+    if (bpf_core_field_exists(struct fs_struct___kname, seq.seqcount.sequence))
+        fseq = BPF_CORE_READ(fs, seq.seqcount.sequence);
+    else if (bpf_core_field_exists(struct fs_struct___kname_sl, seq.seqcount.seqcount.sequence))
+        fseq = BPF_CORE_READ((struct fs_struct___kname_sl *)fs, seq.seqcount.seqcount.sequence);
+    else
+        return NULL; // an fs_struct layout this walk does not know: counted unverified
     if (fseq & 1) return NULL; // the root is being changed right now
     struct dentry___kname *root_d = BPF_CORE_READ(fs, root.dentry);
     struct vfsmount___kname *root_m = BPF_CORE_READ(fs, root.mnt);
@@ -1552,7 +1566,11 @@ kname_holds(struct kname_scratch *s)
         if (!kname_mount_seq(&mseq2) || mseq2 != KV(s->mseq)) return 0;
     }
     struct fs_struct___kname *fs = (void *)KV(s->fs);
-    return BPF_CORE_READ(fs, seq.seqcount.sequence) == KV(s->fseq);
+    if (bpf_core_field_exists(struct fs_struct___kname, seq.seqcount.sequence))
+        return BPF_CORE_READ(fs, seq.seqcount.sequence) == KV(s->fseq);
+    if (bpf_core_field_exists(struct fs_struct___kname_sl, seq.seqcount.seqcount.sequence))
+        return BPF_CORE_READ((struct fs_struct___kname_sl *)fs, seq.seqcount.seqcount.sequence) == KV(s->fseq);
+    return 0;
 }
 
 // kname_walk writes the name of dentry d on mount vmnt, as the calling task
