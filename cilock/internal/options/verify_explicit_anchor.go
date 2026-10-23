@@ -185,3 +185,44 @@ func pinnedRoot(bundle string, pin []byte, label string) (*x509.Certificate, []s
 	}
 	return match, served, nil
 }
+
+// explicitSignerPin is the platform signer identity the operator pinned with
+// --platform-signer-san and --platform-signer-issuer, nil when neither was
+// given (docs/design/planned/verify-explicit-signer-pin.md). Both or neither:
+// a missing field is never a wildcard. A flag that was given is a pin whatever
+// its value, so an empty or whitespace-only one refuses.
+func (vo *VerifyOptions) explicitSignerPin(cmd *cobra.Command) (*platformconfig.PlatformSigner, error) {
+	san := cmd.Flags().Changed("platform-signer-san") || vo.PlatformSignerSAN != ""
+	issuer := cmd.Flags().Changed("platform-signer-issuer") || vo.PlatformSignerIssuer != ""
+	switch {
+	case !san && !issuer:
+		return nil, nil
+	case san != issuer:
+		return nil, errors.New("--platform-signer-san and --platform-signer-issuer pin one identity together; " +
+			"a missing one is never a wildcard, so pass both")
+	case strings.TrimSpace(vo.PlatformSignerSAN) == "":
+		return nil, errors.New("--platform-signer-san was given an empty value; refusing to verify with no signer pin")
+	case strings.TrimSpace(vo.PlatformSignerIssuer) == "":
+		return nil, errors.New("--platform-signer-issuer was given an empty value; refusing to verify with no signer pin")
+	}
+	return &platformconfig.PlatformSigner{SAN: vo.PlatformSignerSAN, Issuer: vo.PlatformSignerIssuer}, nil
+}
+
+// applySignerPin makes the pinned identity the platform signer only when the
+// discovery snapshot the root pin was checked against publishes exactly that
+// identity, byte for byte. Any difference refuses, naming the field; the
+// pin is never replaced and never silently dropped.
+func (vo *VerifyOptions) applySignerPin(disc *platformconfig.Discovery, pin platformconfig.PlatformSigner) error {
+	ps := disc.Signing.PlatformSigner
+	switch {
+	case ps == nil:
+		return fmt.Errorf("--platform-signer-san: platform %s publishes no platform_signer to check the pin against", vo.PlatformURL)
+	case ps.SAN != pin.SAN:
+		return fmt.Errorf("--platform-signer-san: platform %s names signer SAN %q, not the pinned %q", vo.PlatformURL, ps.SAN, pin.SAN)
+	case ps.Issuer != pin.Issuer:
+		return fmt.Errorf("--platform-signer-issuer: platform %s names signer issuer %q, not the pinned %q", vo.PlatformURL, ps.Issuer, pin.Issuer)
+	}
+	vo.PlatformSigner = pin
+	vo.PlatformSignerSource = AnchorSourceExplicitPin
+	return nil
+}

@@ -79,6 +79,14 @@ type VerifyOptions struct {
 	// docs/design/planned/verify-explicit-platform-anchor.md.
 	PlatformAnchorSHA256 string
 	PlatformAnchorPath   string
+	// PlatformSignerSAN and PlatformSignerIssuer pin the platform signer's
+	// exact Fulcio identity (--platform-signer-san, --platform-signer-issuer):
+	// docs/design/planned/verify-explicit-signer-pin.md.
+	PlatformSignerSAN    string
+	PlatformSignerIssuer string
+	// PlatformSignerSource says which pin produced PlatformSigner:
+	// AnchorSourceLoginSession or AnchorSourceExplicitPin, empty when none.
+	PlatformSignerSource string
 	// BoundaryReceiptPath and NodeRegistrationPath are the ALPS 2 boundary
 	// evidence read from files instead of looked up (offline vectors
 	// and tests). Both or neither.
@@ -230,24 +238,14 @@ func (vo *VerifyOptions) ResolvePlatformDefaults(cmd *cobra.Command) error { //n
 	}
 	platformExplicitlyDisabled := (cmd.Flags().Changed("platform-url") || vo.Offline) && vo.PlatformURL == ""
 	vo.PlatformDisabled = platformExplicitlyDisabled
-	pin, err := vo.explicitAnchorPin(cmd)
+	// The explicit pin is decided before, and independently of, any login
+	// session, from ONE discovery snapshot that the session path below reuses.
+	disc, err := vo.applyExplicitPins(cmd, platformExplicitlyDisabled)
 	if err != nil {
 		return err
 	}
-	if pin != nil && (platformExplicitlyDisabled || vo.PlatformURL == "") {
-		return fmt.Errorf("--platform-anchor / --platform-anchor-sha256 pin the root discovery serves, " +
-			"so they need a platform: drop --offline / --platform-url \"\"")
-	}
 	if platformExplicitlyDisabled {
 		return nil
-	}
-	// The explicit pin is decided before, and independently of, any login
-	// session, from ONE discovery snapshot that the session path below reuses.
-	var disc *platformconfig.Discovery
-	if pin != nil {
-		if disc, err = vo.applyExplicitAnchor(pin); err != nil {
-			return err
-		}
 	}
 	pc := platformconfig.Derive(vo.PlatformURL)
 	// Attribute telemetry to this logged-in platform session (CILOCK_PLATFORM_URL)
@@ -341,6 +339,43 @@ func (vo *VerifyOptions) ResolvePlatformDefaults(cmd *cobra.Command) error { //n
 		vo.PolicyFulcioIssuerDiscovered = true
 	}
 	return nil
+}
+
+// applyExplicitPins validates the explicit root and signer pins and, when a root
+// pin is given, applies both against ONE discovery snapshot, which it returns
+// for the session path to reuse. It returns a nil snapshot when no root is
+// pinned. A signer pin without a root pin, or a root pin without a platform,
+// is refused: neither may degrade into an unpinned verify.
+func (vo *VerifyOptions) applyExplicitPins(cmd *cobra.Command, platformDisabled bool) (*platformconfig.Discovery, error) {
+	pin, err := vo.explicitAnchorPin(cmd)
+	if err != nil {
+		return nil, err
+	}
+	signerPin, err := vo.explicitSignerPin(cmd)
+	if err != nil {
+		return nil, err
+	}
+	if signerPin != nil && pin == nil {
+		return nil, errors.New("--platform-signer-san / --platform-signer-issuer need a platform-anchor pin: " +
+			"the registration must still chain to a root you pinned, so pass --platform-anchor-sha256 or --platform-anchor")
+	}
+	if pin == nil {
+		return nil, nil
+	}
+	if platformDisabled || vo.PlatformURL == "" {
+		return nil, fmt.Errorf("--platform-anchor / --platform-anchor-sha256 pin the root discovery serves, " +
+			"so they need a platform: drop --offline / --platform-url \"\"")
+	}
+	disc, err := vo.applyExplicitAnchor(pin)
+	if err != nil {
+		return nil, err
+	}
+	if signerPin != nil {
+		if err := vo.applySignerPin(disc, *signerPin); err != nil {
+			return nil, err
+		}
+	}
+	return disc, nil
 }
 
 // applyDiscoveryTrust adopts the discovery trust bundle as the policy-signature
@@ -439,10 +474,13 @@ func (vo *VerifyOptions) adoptFirstUseTrust(spki string, resolved *auth.Resolved
 // adoptPlatformAnchor takes the pinned bundle as the platform anchor, with the
 // platform signer identity discovery publishes beside it.
 func (vo *VerifyOptions) adoptPlatformAnchor(disc *platformconfig.Discovery) {
-	// The signer rides the session's matched bundle pin exactly as it does
-	// without --platform-anchor; the explicit pin never supplies it.
-	if ps := disc.Signing.PlatformSigner; ps != nil {
+	// Without a signer pin, the signer rides the session's matched bundle pin
+	// as it always has; the root pin alone never supplies it. With a signer
+	// pin, applySignerPin already checked this same discovery snapshot against
+	// the pin, and the session never replaces it.
+	if ps := disc.Signing.PlatformSigner; ps != nil && vo.PlatformSignerSource != AnchorSourceExplicitPin {
 		vo.PlatformSigner = *ps
+		vo.PlatformSignerSource = AnchorSourceLoginSession
 	}
 	if vo.PlatformAnchorSource == AnchorSourceExplicitPin {
 		return // the operator's pin decides the anchor
@@ -536,6 +574,12 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&vo.PlatformAnchorPath, "platform-anchor", "",
 		"Pin the platform root certificate from a PEM file holding exactly that one self-signed certificate. "+
 			"Same check as --platform-anchor-sha256, which it excludes.")
+	cmd.Flags().StringVar(&vo.PlatformSignerSAN, "platform-signer-san", "",
+		"Pin the platform signer's email SAN, exactly. Needs --platform-signer-issuer and a platform-anchor pin. "+
+			"Discovery's platform_signer must equal the pin byte for byte or verify refuses; with it, a "+
+			"sessionless verify can credit an ALPS 2 node registration.")
+	cmd.Flags().StringVar(&vo.PlatformSignerIssuer, "platform-signer-issuer", "",
+		"Pin the platform signer's Fulcio OIDC issuer, exactly. Needs --platform-signer-san and a platform-anchor pin.")
 
 	// Fulcio cert extensions.
 	// Default the OIDC issuer to GitHub Actions: keyless policies in this

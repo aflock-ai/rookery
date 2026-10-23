@@ -105,6 +105,7 @@ var notFetched = map[string]string{
 	"policy-fulcio-source-repository-uri":        "a Fulcio certificate extension value matched, never fetched",
 	"policy-fulcio-build-config-uri":             "a Fulcio certificate extension value matched, never fetched",
 	"certificate-oidc-issuer":                    "an expected certificate issuer, matched",
+	"platform-signer-issuer":                     "the pinned platform signer's Fulcio issuer, compared byte for byte, never fetched",
 	"policy-fulcio-source-repository-identifier": "a Fulcio certificate extension value matched, never fetched",
 }
 

@@ -343,6 +343,8 @@
       "offline",
       "platform-anchor",
       "platform-anchor-sha256",
+      "platform-signer-issuer",
+      "platform-signer-san",
       "platform-url",
       "policy",
       "policy-ca-intermediates",
