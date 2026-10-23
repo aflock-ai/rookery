@@ -94,7 +94,7 @@ func TestUninstallRemovesNoStateOrAccountAndPrintsEachWithItsCommand(t *testing.
 	s := out.String()
 	require.Contains(t, lineWith(t, s, NodeStateDir, "rm -rf "+NodeStateDir), "node.json")
 	lineWith(t, s, NodeRuntimeDir, "rm -rf "+NodeRuntimeDir)
-	lineWith(t, s, "account cilock-node", "userdel cilock-node")
+	lineWith(t, s, "account cilockd", "userdel cilockd")
 	lineWith(t, s, "account cilock-noagent", "userdel cilock-noagent")
 	lineWith(t, s, "account agent1", "userdel agent1")
 	require.Contains(t, lineWith(t, s, "/srv/agent1", "rm -rf /srv/agent1"), "content")

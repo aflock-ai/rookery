@@ -31,7 +31,7 @@ import (
 )
 
 // Node directories the commands run as the node account need before any
-// service makes them: cilock-node cannot create either itself. They are
+// service makes them: cilockd cannot create either itself. They are
 // nodeinstall's, so the paths setup makes are the ones uninstall removes.
 const (
 	NodeStateDir   = nodeinstall.NodeStateDir

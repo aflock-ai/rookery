@@ -85,7 +85,7 @@ func sockDir(t *testing.T) string {
 
 // node.sock is owner-only and owned by the uid serving it: the node launches
 // for whoever can connect, so until a launch group is designed only the node
-// user (cilock-node, as which serve runs) and root may. A deliberate closed
+// user (cilockd, as which serve runs) and root may. A deliberate closed
 // default, not an oversight; a wider mode is a design change, made here.
 func TestNodeSocketIsOwnerOnlyAndOwnedByTheNodeUser(t *testing.T) {
 	path := filepath.Join(sockDir(t), "run", "node.sock")

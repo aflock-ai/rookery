@@ -137,7 +137,7 @@ func TestResolveRefusesWhenTheLoginCannotNameATenant(t *testing.T) {
 
 // The agent is never the person who ran sudo, root, or a system name.
 func TestResolveRefusesAHumanOrPrivilegedAgent(t *testing.T) {
-	for _, bad := range []string{"nkennedy", "root", "", "Bad Name", "../x", "cilock-node"} {
+	for _, bad := range []string{"nkennedy", "root", "", "Bad Name", "../x", "cilock-node", "cilockd"} {
 		in := session(acme)
 		in.Agent = bad
 		if bad == "" {

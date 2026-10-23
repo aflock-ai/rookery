@@ -114,7 +114,7 @@ var means = map[string]map[string]string{
 		StateAbsent:  "No sandbox template is installed, so no agent can be launched. Run cilock node install as root.",
 	},
 	IDPolkit: {
-		StateMatches: "Lets cilock-node start and stop cilock-agent@ units and nothing else. Without it the node cannot launch.",
+		StateMatches: "Lets cilockd start and stop cilock-agent@ units and nothing else. Without it the node cannot launch.",
 		StateDiffers: "This rule is not the one cilock installs. It may grant the node more than starting agent units; run cilock node doctor.",
 		StateUnsafe:  "Someone other than root can change this rule, so what the node may start is not fixed.",
 		StateAbsent:  "The node has no permission to start agent units, so it cannot launch. Run cilock node install as root.",

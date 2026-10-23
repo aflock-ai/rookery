@@ -90,25 +90,25 @@ func fileCheck(h Host, name, path, want string) Check {
 // the first half names the call, so a refused bus connection or runuser cannot match it.
 const transientRefused = "Failed to start transient service unit: "
 
-// transientCheck asks systemd, as cilock-node, to start a transient root unit. It passes only
+// transientCheck asks systemd, as cilockd, to start a transient root unit. It passes only
 // on polkit's refusal of that call, measured on the box as "Interactive authentication
 // required."; success means the node can run anything as root, and any other answer proves
 // nothing about the rule. "Access denied" for the call is refused but not by this rule: warn.
 func transientCheck(h Host) Check {
 	const name = "transient-unit-refused"
 	if h.Euid != 0 {
-		return Check{name, "skip", "run cilock node doctor as root to probe polkit as cilock-node"}
+		return Check{name, "skip", "run cilock node doctor as root to probe polkit as cilockd"}
 	}
 	out, err := h.Run("runuser", "-u", nodeunit.NodeUser, "--", "systemd-run", "--no-ask-password", "--quiet",
 		"--wait", "--collect", "-p", "User=root", "/bin/true")
 	text := strings.TrimSpace(string(out))
 	switch {
 	case err == nil:
-		return Check{name, statusFail, "cilock-node started a transient unit as root: the polkit rule makes the node root"}
+		return Check{name, statusFail, "cilockd started a transient unit as root: the polkit rule makes the node root"}
 	case text == transientRefused+"Interactive authentication required.":
-		return Check{name, statusPass, "StartTransientUnit refused for cilock-node by polkit"}
+		return Check{name, statusPass, "StartTransientUnit refused for cilockd by polkit"}
 	case text == transientRefused+"Access denied":
-		return Check{name, statusWarn, "StartTransientUnit refused for cilock-node, but not by polkit's prompt: " + text}
+		return Check{name, statusWarn, "StartTransientUnit refused for cilockd, but not by polkit's prompt: " + text}
 	}
 	return Check{name, statusFail, "probe did not show StartTransientUnit refused: " + firstLine([]byte(text))}
 }

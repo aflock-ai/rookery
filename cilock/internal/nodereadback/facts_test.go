@@ -31,7 +31,7 @@ const boxCgroup = `/system.slice/system-a2cprobe\x2dagent.slice/a2cprobe-agent@a
 // over /run, and InaccessiblePaths.
 var boxDenied = []DeniedPath{
 	{"/home", "session"}, {"/root", "session"}, {"/run/user", "session"},
-	{"/var/lib/cilock-node", "key"}, {"/etc/cilock-node", "key"},
+	{"/var/lib/cilockd", "key"}, {"/etc/cilockd", "key"},
 }
 
 func boxFiles(t *testing.T) Files {

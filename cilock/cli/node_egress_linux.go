@@ -108,7 +108,7 @@ func runEgressProxy(ctx context.Context, instance string) error {
 // is at most nodeevidence.MaxAllowlist lines of at most 260 bytes, far under
 // the bound.
 func readAllowlist(path string) ([]nodeevidence.Endpoint, error) {
-	f, err := os.Open(path) // #nosec G304 -- fixed per-instance path under /etc/cilock-node
+	f, err := os.Open(path) // #nosec G304 -- fixed per-instance path under /etc/cilockd
 	if err != nil {
 		return nil, err
 	}

@@ -41,11 +41,11 @@ const (
 	TemplateName = "cilock-agent@.service"
 	TemplatePath = "/etc/systemd/system/" + TemplateName
 	// ShimPath is the root-owned cilock binary the unit runs, as the agent uid.
-	ShimPath = "/usr/libexec/cilock-node/cilock"
+	ShimPath = "/usr/libexec/cilockd/cilock"
 	// NoAgentUser is the template's User=: an instance without its drop-in
 	// runs as this no-login account, which owns nothing.
 	NoAgentUser = "cilock-noagent"
-	NodeUser    = "cilock-node"
+	NodeUser    = "cilockd"
 	LaunchDir   = "/run/cilock-launch"
 	ProfileKind = "systemd-unit"
 	dropInHead  = "# Written by \"cilock node enable-agent\". The launch receipt hashes this file.\n[Service]\n"
@@ -68,7 +68,7 @@ Description=cilock sandboxed agent session %i
 [Service]
 Type=exec
 User=cilock-noagent
-ExecStart=/usr/libexec/cilock-node/cilock node shim --instance %i
+ExecStart=/usr/libexec/cilockd/cilock node shim --instance %i
 Environment=CILOCK_EXPERIMENTAL_NODE=1
 Restart=no
 KillMode=control-group
@@ -106,14 +106,14 @@ SystemCallFilter=~@debug @mount @module @raw-io @reboot @swap @cpu-emulation @ob
 SystemCallErrorNumber=EPERM
 TemporaryFileSystem=/run:ro
 BindReadOnlyPaths=/run/cilock-launch/%i
-InaccessiblePaths=-/var/lib/cilock-node -/etc/cilock-node
+InaccessiblePaths=-/var/lib/cilockd -/etc/cilockd
 `
 
 // publishedTemplates is the set a verifier credits (plan D7: compiled in).
 // A literal, not computed from Template, so editing the template cannot
 // publish itself: TestTemplateDigestIsPinnedAndPublished goes red first.
 var publishedTemplates = map[string]string{
-	"95c2dc9f2e4917457982666ea6a0ea7813278a4fa451cf4e6b83488e6f476c22": "cilock-agent@.service v1, rev 2 (CILOCK_EXPERIMENTAL_NODE)",
+	"4dae3c91a2aa51e50c16c28a66c13d56a62f3ab3d17e9a1b9fb23bca8a57c29d": "cilock-agent@.service v1, rev 3, cilockd paths (CILOCK_EXPERIMENTAL_NODE)",
 }
 
 // PublishedTemplates is the compiled set, sorted, for a verifier's policy.

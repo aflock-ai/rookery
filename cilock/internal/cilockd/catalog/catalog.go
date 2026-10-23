@@ -208,7 +208,7 @@ var entries = []Entry{
 	{
 		Code: "node-signer-identity", Actor: ActorHuman, Binding: "principal", Evaluated: true,
 		FirstLine: "the node could not obtain a signing identity for this agent's principal",
-		Remedy:    "no client action; human: as the node account, CILOCK_STATE_DIR=/var/lib/cilock-node/agent cilock agent status names the principal, which may need re-confirming or re-enrolling",
+		Remedy:    "no client action; human: as the node account, CILOCK_STATE_DIR=/var/lib/cilockd/node/agent cilock agent status names the principal, which may need re-confirming or re-enrolling",
 	},
 	{
 		Code: "node-signer-timestamp", Actor: ActorNone, Binding: "timestamp", Evaluated: true, RetryWithoutChanges: true,

@@ -86,7 +86,7 @@ func TestParseMountinfoReadsTheBoxCaptureAndUnescapes(t *testing.T) {
 		byPoint[m.Point] = m
 	}
 	require.Equal(t, Mount{ID: 316, Parent: 313, Dev: "0:29", Root: "/systemd/inaccessible/dir", Point: "/home", FSType: "tmpfs", Source: "tmpfs"}, byPoint["/home"])
-	require.Equal(t, "/systemd/inaccessible/dir", byPoint["/var/lib/cilock-node"].Root)
+	require.Equal(t, "/systemd/inaccessible/dir", byPoint["/var/lib/cilockd"].Root)
 	require.Equal(t, Mount{ID: 332, Parent: 313, Dev: "0:51", Root: "/", Point: "/run", FSType: "tmpfs", Source: "tmpfs"}, byPoint["/run"])
 	// \134 is the kernel's escape for a backslash in a path.
 	pressure := `/sys/fs/cgroup/system.slice/system-a2cprobe\x2dagent.slice/a2cprobe-agent@a2cprobe1.service/memory.pressure`

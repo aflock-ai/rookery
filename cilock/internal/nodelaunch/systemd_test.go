@@ -579,7 +579,7 @@ func TestForgetRacesDispatch(t *testing.T) {
 // Every method names a unit built from a valid agent name; an attacker-shaped
 // name never reaches the bus.
 func TestNoCallReachesTheBusForAnInvalidAgentName(t *testing.T) {
-	for _, user := range []string{"root", "", "a/b", "x.service", "cilock-node", "a@b"} {
+	for _, user := range []string{"root", "", "a/b", "x.service", "cilockd", "a@b"} {
 		s, b := newFake(t)
 		ctx := timeout(t, 5*time.Second)
 		require.Error(t, s.Start(ctx, user))

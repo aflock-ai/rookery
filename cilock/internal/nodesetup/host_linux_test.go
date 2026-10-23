@@ -142,8 +142,8 @@ func TestRunHostTakesAFreshHostToWaitingForApproval(t *testing.T) {
 	out, err := runSetup(t, f, defaults())
 	require.NoError(t, err)
 	for _, want := range []string{
-		"install -d -m 0700 -o cilock-node -g " + f.users["cilock-node"].Gid + " /var/lib/cilock-node",
-		"install -d -m 0755 -o cilock-node -g " + f.users["cilock-node"].Gid + " /run/cilock-node",
+		"install -d -m 0700 -o cilockd -g " + f.users["cilockd"].Gid + " /var/lib/cilockd/node",
+		"install -d -m 0755 -o cilockd -g " + f.users["cilockd"].Gid + " /run/cilockd",
 		"useradd --create-home --user-group --shell /usr/sbin/nologin cilock-agent",
 		"install -d -m 0750 -o cilock-agent -g " + f.users[DefaultAgent].Gid + " /srv/cilock-agent",
 	} {
@@ -153,7 +153,7 @@ func TestRunHostTakesAFreshHostToWaitingForApproval(t *testing.T) {
 		require.False(t, strings.HasPrefix(c, "usermod"), "setup must not give any account a standing group: %s", c)
 		// The doctor's polkit probe is the one runuser setup may cause; it
 		// asks systemd for a transient unit and expects a refusal.
-		probe := strings.HasPrefix(c, "runuser -u cilock-node -- systemd-run --no-ask-password")
+		probe := strings.HasPrefix(c, "runuser -u cilockd -- systemd-run --no-ask-password")
 		require.False(t, (strings.HasPrefix(c, "runuser") && !probe) || strings.HasPrefix(c, "su "), "setup ran something as another user: %s", c)
 	}
 	_, err = os.Stat(filepath.Join(f.Root, "/etc/systemd/system/cilock-agent@cilock-agent.service.d/10-agent.conf"))

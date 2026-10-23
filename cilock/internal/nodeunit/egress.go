@@ -76,7 +76,7 @@ PartOf=cilock-agent@%i.service
 [Service]
 Type=exec
 User=cilock-egress
-ExecStart=/usr/libexec/cilock-node/cilock node egress-proxy --instance %i
+ExecStart=/usr/libexec/cilockd/cilock node egress-proxy --instance %i
 Restart=no
 RuntimeDirectory=cilock-egress/%i
 RuntimeDirectoryMode=0750
@@ -107,7 +107,7 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@debug @mount @module @raw-io @reboot @swap @cpu-emulation @obsolete
 SystemCallErrorNumber=EPERM
-InaccessiblePaths=-/var/lib/cilock-node
+InaccessiblePaths=-/var/lib/cilockd
 `
 
 // AgentTemplateV2 is Template with the egress wiring: it requires the proxy
@@ -130,9 +130,9 @@ var AgentTemplateV2 = strings.NewReplacer(
 // egressTemplates pins the profile-v2 digests by install path. Literal, like
 // publishedTemplates, so editing a template cannot pin itself.
 var egressTemplates = map[string]string{
-	TemplatePath:      "9c57eb9f771d3003a31031377d8183247278c28283f31feb58cbe9419e7f004e",
+	TemplatePath:      "1cfa48470fee7c8428b81f52cde3fed70f2d8f7c7468dd909fd415388d266859",
 	EgressSocketPath:  "0c1b6c9c9f2db21ea03e7f97a6c03ba1a4b3aedd52bd8f6aa40a9fb2ef7a1085",
-	EgressServicePath: "bd505abf57eaa3630b943e04b5bc5bf74585735f381b8de13ff3d17e828b3345",
+	EgressServicePath: "c092ea2a9c4d868791aa1e5f33ab2d5070aa45e0256d8da997df704f7f7c421d",
 }
 
 // UnitFile is one unit as the manager reports it: the fragment path, the

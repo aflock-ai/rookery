@@ -40,13 +40,13 @@ func TestDoctorFailsUnlessPolkitRefusesTheNodeATransientUnit(t *testing.T) {
 	for _, name := range []string{"transient-unit-refused", "systemd", "polkit", "template", "polkit-rule"} {
 		require.Equal(t, "pass", status(Doctor(f.Host), name), name)
 	}
-	require.Contains(t, f.calls, "runuser -u cilock-node -- systemd-run --no-ask-password --quiet --wait --collect -p User=root /bin/true")
+	require.Contains(t, f.calls, "runuser -u cilockd -- systemd-run --no-ask-password --quiet --wait --collect -p User=root /bin/true")
 
 	f.failed["runuser"] = false
 	require.Equal(t, "fail", status(Doctor(f.Host), "transient-unit-refused"))
 	f.failed["runuser"] = true
 	for out, want := range map[string]string{
-		"runuser: user cilock-node does not exist\n":                                                    "fail",
+		"runuser: user cilockd does not exist\n":                                                        "fail",
 		"Failed to connect to system scope bus via local transport: Access denied\n":                    "fail",
 		"Failed to start transient service unit: Access denied\n":                                       "warn",
 		"Access denied: Failed to start transient service unit: Interactive authentication required.\n": "fail",

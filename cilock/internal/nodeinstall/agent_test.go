@@ -70,7 +70,7 @@ func TestEnableAgentWritesTheRenderedDropIn(t *testing.T) {
 	require.Equal(t, want, got)
 	require.Equal(t, os.FileMode(0o644), mode)
 	tmpfiles, _ := f.read(t, "/etc/tmpfiles.d/cilock-agent-agent1.conf")
-	require.Equal(t, "d /run/cilock-launch/agent1 0750 cilock-node 1500 -\n", tmpfiles)
+	require.Equal(t, "d /run/cilock-launch/agent1 0750 cilockd 1500 -\n", tmpfiles)
 	require.Equal(t, "systemctl daemon-reload", f.calls[len(f.calls)-1])
 }
 

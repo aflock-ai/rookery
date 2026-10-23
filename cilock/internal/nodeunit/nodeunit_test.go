@@ -29,7 +29,7 @@ import (
 // The template digest is pinned. Editing Template without updating this
 // constant and the published set is a red test, on purpose: a verifier
 // credits only published digests, so a template change is a publication.
-const goldenTemplateSHA256 = "95c2dc9f2e4917457982666ea6a0ea7813278a4fa451cf4e6b83488e6f476c22"
+const goldenTemplateSHA256 = "4dae3c91a2aa51e50c16c28a66c13d56a62f3ab3d17e9a1b9fb23bca8a57c29d"
 
 func TestTemplateDigestIsPinnedAndPublished(t *testing.T) {
 	require.Equal(t, goldenTemplateSHA256, TemplateSHA256())
@@ -116,7 +116,7 @@ func TestAgentSpecRefusesEveryWorkspaceOutsideTheAllowedRoots(t *testing.T) {
 		"", "srv/a", "/srv", "/srv/", "/srv/a/", "/srv//a", "/srv/./a", "/srv/a/..",
 		"/srv/../etc", "/srv/a/../../etc", "/srv/a b", "/srv/a\nExecStartPre=/bin/sh",
 		"/srv/%h", "/srv/a;b", "/srv/a\"b", "/srv/a\\b", "/srv/ä", "/home/agent", "/root/x",
-		"/tmp/x", "/run/x", "/etc/x", "/var/lib/cilock-node/x", "/var/lib/cilock-agent",
+		"/tmp/x", "/run/x", "/etc/x", "/var/lib/cilockd/node/x", "/var/lib/cilock-agent",
 		"/var/lib/cilock-agentx/y", "/srvx/a", "/var/lib/x", "/srv/" + strings.Repeat("a", 250),
 		"/srv/-a",
 	} {
@@ -153,7 +153,7 @@ func TestNewProfileGolden(t *testing.T) {
 	again, err := nodeevidence.BoundaryDigest(p)
 	require.NoError(t, err)
 	require.Equal(t, again, p.BoundarySHA256)
-	require.Equal(t, "c88a1994fd59b8eb98195973a3f2cbe9d1b2b2eae30424355e6fee9869254142", p.BoundarySHA256)
+	require.Equal(t, "8c6c414658f3ba7e70b97ed4111ea20c9ca32bf6b664c29f73a511b15305edf9", p.BoundarySHA256)
 }
 
 // The profile a node builds from the drop-in enable-agent renders passes the

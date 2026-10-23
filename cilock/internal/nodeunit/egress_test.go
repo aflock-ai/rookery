@@ -26,9 +26,9 @@ import (
 
 // Pinned like goldenTemplateSHA256: editing a profile-v2 unit is a red test.
 const (
-	goldenAgentV2SHA256 = "9c57eb9f771d3003a31031377d8183247278c28283f31feb58cbe9419e7f004e"
+	goldenAgentV2SHA256 = "1cfa48470fee7c8428b81f52cde3fed70f2d8f7c7468dd909fd415388d266859"
 	goldenSocketSHA256  = "0c1b6c9c9f2db21ea03e7f97a6c03ba1a4b3aedd52bd8f6aa40a9fb2ef7a1085"
-	goldenServiceSHA256 = "bd505abf57eaa3630b943e04b5bc5bf74585735f381b8de13ff3d17e828b3345"
+	goldenServiceSHA256 = "c092ea2a9c4d868791aa1e5f33ab2d5070aa45e0256d8da997df704f7f7c421d"
 )
 
 func directivesOf(t *testing.T, unit string) map[string][]string {
@@ -111,7 +111,7 @@ func TestEgressServiceRunsOutsideTheNamespaceAsItsOwnUser(t *testing.T) {
 		"Service.CapabilityBoundingSet":   "",
 		"Service.RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
 		"Service.IPAddressDeny":           "link-local multicast",
-		"Service.InaccessiblePaths":       "-/var/lib/cilock-node",
+		"Service.InaccessiblePaths":       "-/var/lib/cilockd",
 	} {
 		require.Equal(t, []string{want}, d[k], k)
 	}

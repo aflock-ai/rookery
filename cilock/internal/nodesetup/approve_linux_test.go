@@ -243,3 +243,9 @@ func TestRunHostRefusesAnExpiredOrUnreadablePrincipal(t *testing.T) {
 	_, err = runWith(t, f, defaults(), &fakeApprover{resumed: true})
 	require.ErrorContains(t, err, "run cilock node setup again for a new code")
 }
+
+// Setup's own state is cilockd's too (#15085): no path it writes names the
+// account the node had before R1.
+func TestSetupStateDirIsCilockds(t *testing.T) {
+	require.Equal(t, "/var/lib/cilockd-setup", SetupStateDir)
+}

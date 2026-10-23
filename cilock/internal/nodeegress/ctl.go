@@ -40,7 +40,7 @@ const (
 
 // AllowlistPath and CtlSocketPath are fixed per instance; the instance name
 // is validated by the caller (nodeunit.UnitName).
-func AllowlistPath(instance string) string { return "/etc/cilock-node/egress/" + instance + ".allow" }
+func AllowlistPath(instance string) string { return "/etc/cilockd/egress/" + instance + ".allow" }
 func CtlSocketPath(instance string) string { return "/run/cilock-egress/" + instance + "/ctl.sock" }
 
 // CtlRequest asks for the proxy's status or its launch-egress/v1 report.

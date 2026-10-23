@@ -83,7 +83,7 @@ func nodeEnableAgentCmd() *cobra.Command {
 var errDoctorFailed = errors.New("cilock node doctor: this host cannot carry the boundary as installed")
 
 // nodeDoctorCmd reports whether this host can carry the boundary. It never
-// writes; as root it also probes polkit as cilock-node.
+// writes; as root it also probes polkit as cilockd.
 func nodeDoctorCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{

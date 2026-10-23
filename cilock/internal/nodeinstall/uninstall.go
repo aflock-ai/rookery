@@ -32,10 +32,10 @@ import (
 // The node's state beside the boundary. cilock node setup makes these; install does not.
 const (
 	// NodeStateDir holds node.json (this TPM's key blobs) and agent/agent-credentials.json.
-	NodeStateDir = "/var/lib/cilock-node"
+	NodeStateDir = "/var/lib/cilockd/node"
 	// NodeRuntimeDir is the node's runtime directory.
-	NodeRuntimeDir = "/run/cilock-node"
-	nodeConfigDir  = "/etc/cilock-node"
+	NodeRuntimeDir = "/run/cilockd"
+	nodeConfigDir  = "/etc/cilockd"
 	nodesPage      = "/settings/directory?tab=organization#nodes"
 	rmRF           = "rm -rf "
 )

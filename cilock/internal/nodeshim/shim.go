@@ -61,12 +61,12 @@ type Shim struct {
 	Exec          func(exe *os.File, argv, env []string) error
 }
 
-// New is agent's shim. A node socket peer that is not cilock-node is refused.
+// New is agent's shim. A node socket peer that is not cilockd is refused.
 func New(agent string) (Shim, error) {
 	if _, err := nodeunit.UnitName(agent); err != nil {
 		return Shim{}, err
 	}
-	node, err := user.Lookup("cilock-node")
+	node, err := user.Lookup(nodeunit.NodeUser)
 	if err != nil {
 		return Shim{}, err
 	}
@@ -170,7 +170,7 @@ func (s Shim) handshake(conn net.Conn, r *bufio.Reader, agent *measured, env []s
 }
 
 // dialNode connects to the node's socket, retrying while it is not yet
-// listening, and refuses a peer whose SO_PEERCRED uid is not cilock-node's.
+// listening, and refuses a peer whose SO_PEERCRED uid is not cilockd's.
 func dialNode(sock string, nodeUID uint32, wait time.Duration) (net.Conn, error) {
 	deadline := time.Now().Add(wait)
 	for {
@@ -208,7 +208,7 @@ func peerIs(c net.Conn, uid uint32) error {
 		return serr
 	}
 	if cred.Uid != uid {
-		return fmt.Errorf("node socket peer is uid %d, not cilock-node (%d)", cred.Uid, uid)
+		return fmt.Errorf("node socket peer is uid %d, not cilockd (%d)", cred.Uid, uid)
 	}
 	return nil
 }

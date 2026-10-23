@@ -160,11 +160,11 @@ const ErrNotRegistered = "not_registered"
 // Unix sockets. Each message is one JSON object on one line, discriminated
 // by Type. The node socket authenticates its caller with SO_PEERCRED.
 const (
-	NodeSocketPath = "/run/cilock-node/node.sock"
+	NodeSocketPath = "/run/cilockd/node.sock"
 	// StatusSocketPath is mode 0666 and answers only MsgNodeStatus: anyone
 	// on the host may ask what the node is running, and nothing in the
 	// answer is secret.
-	StatusSocketPath = "/run/cilock-node/status.sock"
+	StatusSocketPath = "/run/cilockd/status.sock"
 	// ShimSocketPathFormat takes the agent user name. One-shot per launch:
 	// the node refuses any message after it has sent MsgGo.
 	ShimSocketPathFormat = "/run/cilock-launch/%s/ctl.sock"

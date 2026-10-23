@@ -20,7 +20,7 @@
 //	go test -c -tags alps2smoke -o alps2smoke.test ./internal/alps2smoke
 //
 //	# phase 1, as the node account: a signed launch and a forged one
-//	sudo -u cilock-node /usr/bin/env SMOKE_CILOCK=/home/nkennedy/cilock-smoke/cilock \
+//	sudo -u cilockd /usr/bin/env SMOKE_CILOCK=/home/nkennedy/cilock-smoke/cilock \
 //	  SMOKE_AGENT_USER=cilock-agent1 SMOKE_WORKSPACE=/srv/cilock-agent1 \
 //	  SMOKE_STATE=/tmp/alps2smoke/state.json ./alps2smoke.test -test.v -test.run 'TestLaunch'
 //
@@ -142,7 +142,7 @@ func agentCilock() string {
 	if p := os.Getenv("SMOKE_AGENT_CILOCK"); p != "" {
 		return p
 	}
-	return "/usr/libexec/cilock-node/cilock"
+	return "/usr/libexec/cilockd/cilock"
 }
 
 // runAttestors is the agent run's explicit attestor list. The workspace is

@@ -15,7 +15,7 @@
 //go:build linux
 
 // Package nodeinstall puts the ALPS 2 launch boundary on a Linux host: accounts, the root-owned
-// cilock the unit runs, cilock-agent@.service, drop-ins, and the polkit rule that lets cilock-node
+// cilock the unit runs, cilock-agent@.service, drop-ins, and the polkit rule that lets cilockd
 // start those instances and nothing else (docs/design/planned/alps2-linux-v5.md §5.2, §5.3).
 package nodeinstall
 
@@ -34,20 +34,20 @@ import (
 
 // PolkitRulePath sorts before distribution rules, so this rule is consulted
 // first; it only ever answers YES or NOT_HANDLED.
-const PolkitRulePath = "/etc/polkit-1/rules.d/50-cilock-node.rules"
+const PolkitRulePath = "/etc/polkit-1/rules.d/50-cilockd.rules"
 
 // PolkitRule authorises org.freedesktop.systemd1.manage-units for the
-// cilock-node account on cilock-agent@<name>.service only. systemd passes "unit" and "verb"
+// cilockd account on cilock-agent@<name>.service only. systemd passes "unit" and "verb"
 // for StartUnit, StopUnit, KillUnit and ResetFailedUnit (src/core/dbus-unit.c, dbus-util.c at
 // v255.4) and no details for StartTransientUnit on v255 and v256 (src/core/dbus.c,
 // details=NULL), so a transient unit never matches. From v257 a transient unit carries its
 // name; one named like an instance is refused because the template gives that name a
 // fragment, which is why install writes this rule last and uninstall removes it first, after
 // stopping the node. SetUnitProperties ("set-property") and restart are not among the verbs.
-const PolkitRule = `// cilock node: lets cilock-node start, stop and kill cilock-agent@<name>.service
+const PolkitRule = `// cilock node: lets cilockd start, stop and kill cilock-agent@<name>.service
 // instances and nothing else. Installed by "cilock node install"; do not edit.
 polkit.addRule(function(action, subject) {
-    if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== "cilock-node") {
+    if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== "cilockd") {
         return polkit.Result.NOT_HANDLED;
     }
     var unit = action.lookup("unit");
@@ -60,7 +60,7 @@ polkit.addRule(function(action, subject) {
 });
 `
 
-const tmpfilesNode = "/etc/tmpfiles.d/cilock-node.conf"
+const tmpfilesNode = "/etc/tmpfiles.d/cilockd-node.conf"
 
 // Host is the machine install acts on. Root prefixes every path, so tests can use a temp dir.
 type Host struct {
@@ -141,7 +141,7 @@ func (h Host) writeFile(p string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil { // #nosec G301 -- /etc and /usr/libexec dirs are world-readable
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(full), ".cilock-node-*")
+	tmp, err := os.CreateTemp(filepath.Dir(full), ".cilockd-*")
 	if err != nil {
 		return err
 	}

@@ -144,7 +144,7 @@ func resolveTenant(in Inputs) (Choice, string, error) {
 	configured := in.Configured.TenantID
 	if in.Tenant != "" && configured != "" && in.Tenant != configured {
 		return Choice{}, "", fmt.Errorf("this node is already registered in tenant %s; --tenant %s would need a new registration: "+
-			"run cilock node uninstall first", configured, in.Tenant)
+			"moving a node between tenants needs cilock node uninstall, which is disabled in this release (#15222)", configured, in.Tenant)
 	}
 	switch {
 	case in.Tenant != "":

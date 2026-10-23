@@ -30,6 +30,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeapprove"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 	"github.com/stretchr/testify/require"
 )
@@ -111,10 +113,10 @@ func TestInstallWritesTheBoundaryFilesAndAccounts(t *testing.T) {
 	bin, mode := f.read(t, nodeunit.ShimPath)
 	require.Equal(t, "binary", bin)
 	require.Equal(t, os.FileMode(0o755), mode)
-	tmpfiles, _ := f.read(t, "/etc/tmpfiles.d/cilock-node.conf")
+	tmpfiles, _ := f.read(t, "/etc/tmpfiles.d/cilockd-node.conf")
 	require.Equal(t, "d /run/cilock-launch 0755 root root -\n", tmpfiles)
 	require.Contains(t, f.calls, "useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin cilock-noagent")
-	require.Contains(t, f.calls, "useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin cilock-node")
+	require.Contains(t, f.calls, "useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin cilockd")
 	require.Equal(t, "systemctl daemon-reload", f.calls[len(f.calls)-1])
 }
 
@@ -169,7 +171,7 @@ func TestInstallRefusesNonRootContainersAndNoSystemd(t *testing.T) {
 func TestPolkitRuleIsScopedToTheTemplateAndTheNode(t *testing.T) {
 	for _, want := range []string{
 		`action.id !== "org.freedesktop.systemd1.manage-units"`,
-		`subject.user !== "cilock-node"`,
+		`subject.user !== "cilockd"`,
 		`/^cilock-agent@[a-z_][a-z0-9_-]{0,31}\.service$/.test(unit)`,
 		`typeof unit === "string"`,
 		`verb === "start" || verb === "stop" || verb === "kill" || verb === "reset-failed"`,
@@ -183,6 +185,66 @@ func TestPolkitRuleIsScopedToTheTemplateAndTheNode(t *testing.T) {
 	require.NotContains(t, PolkitRule, "isInGroup")
 }
 
+// oldNodeName is the account and path stem the node used before R1 (#15085)
+// moved it into cilockd's. Nothing tagged ever spoke it.
+const oldNodeName = "cilock-node"
+
+// The rule lets cilockd drive agent units and hands every other subject,
+// cilock-node included, back as NOT_HANDLED: its one YES sits behind the
+// cilockd check, and the old name appears nowhere in it.
+func TestPolkitRuleRefusesTheOldNodeAccount(t *testing.T) {
+	require.Equal(t, "cilockd", nodeunit.NodeUser)
+	yes := strings.Index(PolkitRule, "polkit.Result.YES")
+	guard := strings.Index(PolkitRule, `subject.user !== "cilockd"`)
+	require.True(t, guard >= 0 && guard < yes, "the cilockd check comes before the only YES")
+	require.NotContains(t, PolkitRule, oldNodeName)
+	require.NotContains(t, PolkitRulePath, oldNodeName)
+}
+
+// R1 renamed the node's account and paths, not its protocol. The device-flow
+// client_id and the self-read proof's JWT typ are wire names the platform
+// matches exactly, so a rename sweep must leave them as they are.
+func TestR1KeepsTheNodeProtocolNames(t *testing.T) {
+	require.Equal(t, "cilock-node", nodeapprove.ClientID)
+	require.Equal(t, "cilock-node-self-read+jwt", nodeevidence.NodeProofTyp)
+}
+
+// Every file install writes, every unit template and the drop-in name the
+// node by its cilockd names only.
+func TestNothingRenderedNamesTheOldNodeAccount(t *testing.T) {
+	f := newFake(t)
+	require.NoError(t, Install(f.Host))
+	var written int
+	require.NoError(t, filepath.WalkDir(f.Root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		// CreatedPath (#15109) keeps its old name until its move is migrated: hosts installed
+		// before R1 already hold a record there, which uninstall must still find.
+		if p != filepath.Join(f.Root, CreatedPath) {
+			require.NotContains(t, p, oldNodeName)
+		}
+		b, err := os.ReadFile(p) // #nosec G304 -- the test's own temp root
+		require.NoError(t, err)
+		require.NotContains(t, string(b), oldNodeName, p)
+		written++
+		return nil
+	}))
+	require.GreaterOrEqual(t, written, 4, "template, shim, tmpfiles and polkit rule")
+	dropin, err := nodeunit.RenderDropIn(nodeunit.AgentSpec{User: "agent1", Workspace: "/srv/agents/agent1"})
+	require.NoError(t, err)
+	for name, text := range map[string]string{
+		"template": nodeunit.Template, "template v2": nodeunit.AgentTemplateV2,
+		"egress socket": nodeunit.EgressSocketTemplate, "egress service": nodeunit.EgressServiceTemplate,
+		"drop-in": dropin, "polkit rule": PolkitRule,
+	} {
+		require.NotContains(t, text, oldNodeName, name)
+	}
+	for _, p := range []string{nodeunit.ShimPath, NodeStateDir, NodeRuntimeDir, nodeConfigDir, tmpfilesNode} {
+		require.NotContains(t, p, oldNodeName)
+	}
+}
+
 // polkit drops a deleted rule asynchronously, so no node process may live through teardown.
 func TestUninstallRemovesNothingWhileANodeProcessSurvives(t *testing.T) {
 	f := newFake(t)
@@ -193,7 +255,7 @@ func TestUninstallRemovesNothingWhileANodeProcessSurvives(t *testing.T) {
 	require.ErrorContains(t, Uninstall(f.Host, io.Discard, false), "still has processes") // pgrep found one
 	_, err := os.Stat(filepath.Join(f.Root, PolkitRulePath))
 	require.NoError(t, err, "nothing is removed while a node process lives")
-	require.Equal(t, []string{"pkill -KILL -u cilock-node", "pgrep -u cilock-node"}, f.calls)
+	require.Equal(t, []string{"pkill -KILL -u cilockd", "pgrep -u cilockd"}, f.calls)
 
 	f.failed["pgrep"] = true // exit 1: none left
 	require.NoError(t, Uninstall(f.Host, io.Discard, false))

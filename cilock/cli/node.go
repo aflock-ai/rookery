@@ -9,7 +9,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const defaultNodeStateDir = "/var/lib/cilock-node"
+const defaultNodeStateDir = "/var/lib/cilockd/node"
 
 // cmdEnroll names both `cilock enroll` and `cilock node enroll`.
 const cmdEnroll = "enroll"
