@@ -41,8 +41,9 @@ var ErrNoHelper = errors.New("enclavekey: the " + HelperName + " helper is not i
 // ErrNoEnclave is a helper that runs but finds no Secure Enclave on this Mac.
 var ErrNoEnclave = errors.New("enclavekey: this Mac has no usable Secure Enclave")
 
-// helperPath is where the helper must be: beside cilock's own resolved
-// executable, nowhere else. A variable so tests point it at a fake.
+// helperPath is where the helper must be: the executable of the
+// cilock-enclave.app bundle beside cilock's own resolved executable, nowhere
+// else. A variable so tests point it at a fake.
 var helperPath = func() (string, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -51,7 +52,7 @@ var helperPath = func() (string, error) {
 	if self, err = filepath.EvalSymlinks(self); err != nil {
 		return "", fmt.Errorf("enclavekey: locate cilock: %w", err)
 	}
-	return filepath.Join(filepath.Dir(self), HelperName), nil
+	return filepath.Join(filepath.Dir(self), HelperName+".app", "Contents", "MacOS", HelperName), nil
 }
 
 // helperCommand builds the helper's process. The environment is empty so
@@ -179,13 +180,15 @@ func (h *Helper) PublicKey(keyData []byte) (*ecdsa.PublicKey, error) {
 	return parsePublic(r.PublicKey)
 }
 
-// sign asks the Enclave to sign a SHA-256 digest with keyData. The caller
-// verifies the answer; this returns whatever the helper said.
-func (h *Helper) sign(keyData, digest []byte) ([]byte, error) {
+// sign asks the Enclave to sign a SHA-256 digest with keyData, naming the
+// public key recorded when it was made: the helper refuses key data that does
+// not derive exactly that key. The caller verifies the answer; this returns
+// whatever the helper said.
+func (h *Helper) sign(keyData, publicKey, digest []byte) ([]byte, error) {
 	var r struct {
 		Signature []byte `json:"signature"`
 	}
-	if err := h.call(map[string]any{"op": "sign", fieldKeyData: keyData, "digest": digest}, &r); err != nil {
+	if err := h.call(map[string]any{"op": "sign", fieldKeyData: keyData, "public_key": publicKey, "digest": digest}, &r); err != nil {
 		return nil, err
 	}
 	return r.Signature, nil

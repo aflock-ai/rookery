@@ -101,6 +101,16 @@ func TestHardenedRuntimeIsRequired(t *testing.T) {
 	}
 }
 
+// With the team named, a helper that is not that team's Developer ID build is
+// refused by its signature: an ad-hoc build fails the requirement, not the
+// missing-team check.
+func TestVerifyHelperRefusesAnAdHocBuild(t *testing.T) {
+	err := VerifyHelper(startIdle(t, signedSelf(t)))
+	if err == nil || errors.Is(err, ErrNoTeamID) || !strings.Contains(err.Error(), `subject.OU] = "`+TeamID+`"`) {
+		t.Fatalf("VerifyHelper on an ad-hoc build: %v, want a refusal by the %q Developer ID requirement", err, TeamID)
+	}
+}
+
 // A cilock built before the signing team is named refuses every helper.
 func TestVerifyCodeSignatureRefusesWithoutATeamID(t *testing.T) {
 	if TeamID != "" {

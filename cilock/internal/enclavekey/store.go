@@ -63,6 +63,7 @@ func Generate(h *Helper, dir string) (*ecdsa.PublicKey, error) {
 type Key struct {
 	h       *Helper
 	keyData []byte
+	point   []byte // the stored SEC1 public key, named on every sign
 	pub     *ecdsa.PublicKey
 }
 
@@ -94,7 +95,7 @@ func Open(h *Helper, dir string) (*Key, error) {
 	if !pub.Equal(stored) {
 		return nil, errors.New("enclavekey: the Enclave's public key for the stored key data is not the stored public key")
 	}
-	return &Key{h: h, keyData: f.KeyData, pub: stored}, nil
+	return &Key{h: h, keyData: f.KeyData, point: f.PublicKey, pub: stored}, nil
 }
 
 // Public returns the stored P-256 public key.
@@ -107,7 +108,7 @@ func (k *Key) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, 
 	if opts == nil || opts.HashFunc() != crypto.SHA256 || len(digest) != crypto.SHA256.Size() {
 		return nil, errors.New("enclavekey: the Enclave key signs SHA-256 digests only")
 	}
-	sig, err := k.h.sign(k.keyData, digest)
+	sig, err := k.h.sign(k.keyData, k.point, digest)
 	if err != nil {
 		return nil, err
 	}

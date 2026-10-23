@@ -25,13 +25,15 @@ const (
 	// Custody is what the platform records for a key held this way. Without
 	// MDM attestation it stays claimed (docs/architecture/alps2-contract.md A4).
 	Custody = "secure_enclave"
-	// HelperName is the helper's file name beside cilock.
+	// HelperName is the helper's executable name, inside HelperName.app
+	// beside cilock: a provisioning profile embeds only in a bundle.
 	HelperName = "cilock-enclave"
 	// HelperIdentifier is the code-signing identifier the helper must carry.
 	HelperIdentifier = "com.testifysec.cilock-enclave"
-	// TeamID is the Apple Developer Team ID that must sign the helper. Empty
-	// until the signing team exists, and then every helper is refused.
-	TeamID = ""
+	// TeamID is the Apple Developer Team ID that must sign the helper:
+	// TestifySec Inc, confirmed for #12013 on 2026-10-23. An empty value
+	// refuses every helper.
+	TeamID = "BV6FQB74F8"
 )
 
 // Supported is whether this build can hold a key in a Secure Enclave at all.

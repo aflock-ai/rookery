@@ -4,6 +4,7 @@ package enclavekey
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -47,6 +48,7 @@ type fakeRequest struct {
 	Op        string `json:"op"`
 	KeyData   []byte `json:"key_data"`
 	Digest    []byte `json:"digest"`
+	PublicKey []byte `json:"public_key"`
 	Challenge []byte `json:"challenge"`
 }
 
@@ -114,6 +116,11 @@ func runFakeHelper(mode string, in io.Reader, out io.Writer) int {
 			k, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), req.KeyData)
 			if err != nil {
 				refuse("key_invalid", err.Error())
+				continue
+			}
+			// As the real helper does: sign only with the recorded key.
+			if pub, _ := k.PublicKey.Bytes(); !bytes.Equal(pub, req.PublicKey) {
+				refuse("key_invalid", "key_data does not name the recorded public key")
 				continue
 			}
 			if mode == "wrong-key" {

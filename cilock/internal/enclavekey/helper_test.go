@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -40,7 +41,8 @@ func TestCreatePublicKeyAndSignRoundTrip(t *testing.T) {
 		t.Fatal("public-key answered another key for the created key data")
 	}
 	digest := sha256.Sum256([]byte("nonce"))
-	sig, err := h.sign(keyData, digest[:])
+	point, _ := pub.Bytes()
+	sig, err := h.sign(keyData, point, digest[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +78,23 @@ func TestStartRefuses(t *testing.T) {
 		if _, err := Start(); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: Start: %v, want %q", mode, err, want)
 		}
+	}
+}
+
+// The helper is the executable of the bundle beside cilock (design §10): the
+// profile that grants App Attest embeds only in a bundle.
+func TestHelperPathIsTheBundleBesideCilock(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if self, err = filepath.EvalSymlinks(self); err != nil {
+		t.Fatal(err)
+	}
+	got, err := helperPath()
+	want := filepath.Join(filepath.Dir(self), "cilock-enclave.app", "Contents", "MacOS", "cilock-enclave")
+	if err != nil || got != want {
+		t.Fatalf("helperPath: %q, %v; want %q", got, err, want)
 	}
 }
 
@@ -127,7 +146,7 @@ func TestAHelperThatDiesHangsOrAnswersGarbageStaysFailed(t *testing.T) {
 			_, err = h.PublicKey(keyData)
 		default:
 			d := sha256.Sum256(nil)
-			_, err = h.sign([]byte("k"), d[:])
+			_, err = h.sign([]byte("k"), nil, d[:])
 		}
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%s: %v, want %q", mode, err, want)
