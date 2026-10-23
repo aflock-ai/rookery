@@ -21,6 +21,7 @@ package nodereadback
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -229,15 +230,16 @@ func TestUidsOfReadsAllFourIDsAndRefusesTheRest(t *testing.T) {
 
 // A /proc that belongs to a private PID namespace can be hidepid=0 with a
 // readable PID 1 and still hide every host process. The scan answers only
-// when both this process and the PID 1 it reads are in the init namespace.
+// when this process, read through that /proc's self link, is in the init
+// namespace; PID 1's own link plays no part (see the next test).
 func TestSameUIDOutsideUnitIsUnknownOutsideTheHostPIDNamespace(t *testing.T) {
 	host := map[string][2]string{"1/1": {"0", "/init.scope"}, "300/300": {"7", unitCG}}
 	for _, tc := range []struct{ name, self, one string }{
 		{"private_ns_own_pid1", "pid:[4026532201]", "pid:[4026532201]"},
-		{"host_self_private_pid1", initPIDNS, "pid:[4026532201]"},
 		{"private_self_host_pid1", "pid:[4026532201]", initPIDNS},
+		{"private_self_no_pid1_link", "pid:[4026532201]", ""},
 		{"no_self_link", "", initPIDNS},
-		{"no_pid1_link", initPIDNS, ""},
+		{"no_links_at_all", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeProc(t, "rw", host)
@@ -245,6 +247,67 @@ func TestSameUIDOutsideUnitIsUnknownOutsideTheHostPIDNamespace(t *testing.T) {
 			require.Equal(t, Unknown, SameUIDOutsideUnit(7, unitCG))
 		})
 	}
+}
+
+// The node serves as an unprivileged account, and the kernel answers a
+// readlink of /proc/1/ns/pid only to a reader with ptrace read access to PID 1
+// (root's init), so that link is unreadable on every real node (#15246). The
+// scan must still answer both ways from what such a reader can see.
+func TestSameUIDOutsideUnitAnswersWhenPID1NamespaceIsUnreadable(t *testing.T) {
+	host := map[string][2]string{
+		"1/1":     {"0", "/init.scope"},
+		"300/300": {"7", unitCG},
+		"600/600": {"9", "/system.slice/other"},
+	}
+	for _, tc := range []struct {
+		name string
+		uid  int
+		want string
+	}{
+		{"dedicated_uid_is_none", 7, NoneAtLaunch},
+		{"same_uid_outside_is_present", 9, Present},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeProc(t, "rw", host)
+			pidNS(t, procRoot, initPIDNS, "")
+			require.Equal(t, tc.want, SameUIDOutsideUnit(tc.uid, unitCG))
+		})
+	}
+}
+
+// unusedUID is a uid no process runs as on any host this test meets.
+const unusedUID = 3999999999
+
+// The real kernel, read as whoever runs the test. On a node that is the
+// unprivileged serve account, so this reproduces #15246 only when run as a
+// user other than root; as root it passes either way. It needs the host PID
+// namespace, so a container without --pid=host skips it.
+func TestSameUIDOutsideUnitOnTheRealProc(t *testing.T) {
+	if l, err := os.Readlink("/proc/self/ns/pid"); err != nil || l != initPIDNS {
+		t.Skip("not in the host PID namespace")
+	}
+	if !fullView() {
+		t.Skip("/proc hides processes from this reader (hidepid)")
+	}
+	const noUnit = "/cilock-test.slice/no-such-unit.service"
+	// This test and the sleeper run as this uid outside that unit. A busy host
+	// can make a scan unknown, never the other answer, so each case retries
+	// only while the answer is unknown.
+	sleeper := exec.Command("sleep", "60")
+	require.NoError(t, sleeper.Start())
+	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
+	settle := func(uid int) string {
+		got := Unknown
+		for i := 0; i < 10 && got == Unknown; i++ {
+			got = SameUIDOutsideUnit(uid, noUnit)
+		}
+		return got
+	}
+	require.Equal(t, Present, settle(os.Getuid()), "this uid runs outside the unit")
+	// A host churning processes (a concurrent test ring) never gives two equal
+	// scans, so none-at-launch cannot be required here; the fake-tree test
+	// holds that answer. What must never happen is a phantom present.
+	require.NotEqual(t, Present, settle(unusedUID), "nothing runs as this uid")
 }
 
 // The fork/exit handoff: a process of the agent's uid outside the unit is

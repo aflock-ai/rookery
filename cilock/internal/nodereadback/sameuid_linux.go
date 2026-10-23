@@ -60,8 +60,8 @@ var afterList = func(int) {}
 // (in any of its real, effective, saved or filesystem ids) whose cgroup is not
 // the unit's or below it. Such a thread could reach the agent's files and
 // session key, so the receipt may not claim the uid is exclusive. It answers
-// none only from a scan that could see every process: this process and the
-// PID 1 it reads must both be in the init PID namespace, /proc must be mounted
+// none only from a scan that could see every process: the /proc it reads must
+// be the init PID namespace's (hostPIDNS), /proc must be mounted
 // with no hidepid restriction, and PID 1 must be readable. A process or thread
 // is skipped as exited only when its own directory is absent; one scan can
 // therefore miss a child forked by a process that then exits, so the answer is
@@ -122,16 +122,21 @@ func scan(pass, uid int, unitCgroup string) (string, []string) {
 	return NoneAtLaunch, seen
 }
 
-// hostPIDNS reports whether this process and the PID 1 its /proc shows are
-// both in the init PID namespace. A /proc for a private namespace can be
-// hidepid=0 with a readable PID 1 and still hide every host process.
+// hostPIDNS reports whether the /proc in view is the init PID namespace's. A
+// /proc for a private namespace can be hidepid=0 with a readable PID 1 and
+// still hide every host process.
+//
+// It reads only this process's own link, through that /proc's self entry.
+// self resolves only in a /proc whose namespace gives this process a pid, and
+// a process in the init namespace has a pid in no other, so a self link that
+// resolves to the init namespace proves the /proc is the host's. PID 1's own
+// ns/pid link would say nothing more, and the kernel answers a readlink of it
+// only to a reader with ptrace read access to PID 1: the node serves as an
+// unprivileged account, which gets EACCES, so reading it made every launch
+// unknown (#15246).
 func hostPIDNS() bool {
-	for _, p := range []string{procRoot + "/self/ns/pid", procRoot + "/1/ns/pid"} {
-		if l, err := os.Readlink(p); err != nil || l != initPIDNS {
-			return false
-		}
-	}
-	return true
+	l, err := os.Readlink(procRoot + "/self/ns/pid")
+	return err == nil && l == initPIDNS
 }
 
 // fullView reports whether this process can see every other process: /proc
