@@ -174,7 +174,7 @@ func TestObserveNeverSigns(t *testing.T) {
 }
 
 // The server has no way to sign: its only exported fields are the three
-// hooks below, none of which sees a statement or a key. When P7 adds a
+// hooks and the infrastructure network names below, none of which sees a statement or a key. When P7 adds a
 // signer this test must change with it, in the same diff as the observe gate
 // in front of it (design note D7).
 func TestJobsHoldsNoSigner(t *testing.T) {
@@ -185,7 +185,7 @@ func TestJobsHoldsNoSigner(t *testing.T) {
 			exported = append(exported, f.Name)
 		}
 	}
-	require.Equal(t, []string{"NewHandle", "Now", "Hardened"}, exported)
+	require.Equal(t, []string{"NewHandle", "Now", "Hardened", "InfraNetworks"}, exported)
 }
 
 func TestOutOfOrderRequestsAreRefused(t *testing.T) {
@@ -320,4 +320,27 @@ func TestJobEndSubjectDescriptors(t *testing.T) {
 	// The server closed every descriptor it was handed.
 	_, err = f1.Stat()
 	require.Error(t, err)
+}
+
+// A node infrastructure network is joined without resource_create, and the
+// job records it; any other unannounced network is refused.
+func TestInfrastructureNetwork(t *testing.T) {
+	h := newHarness(t)
+	h.s.InfraNetworks = map[string]bool{"ce2e-infra": true}
+	a := begin(h, "1", "")
+	require.IsType(t, ne.OKResult{}, h.send("gitlab/resource_create/volume", a, ""))
+	requireRefused(t, h.send("gitlab/container_create/build", a, ""), ne.RefuseRunnerResource)
+	require.IsType(t, ne.ContainerCreateResult{}, h.send("gitlab/container_create/build", a, "", "runner-net-123", "ce2e-infra"))
+	end := h.send("gitlab/job_end/failed-observe", a, ne.ModeEnforce, `"status":"failed"`, `"status":"success"`).(ne.JobEndResult)
+	require.Contains(t, end.Reason, "node infrastructure network")
+}
+
+// A shell runner's hello has no helper image; it is answered, not refused.
+func TestHelloJudgesTheHelperImage(t *testing.T) {
+	h := newHarness(t)
+	r := h.send("gitlab/runner_hello/shell-no-helper", "", "").(ne.RunnerHelloResult)
+	require.False(t, r.Hardened)
+	require.Contains(t, r.Reason, "helper image is not pinned")
+	r = h.send("gitlab/runner_hello/full", "", "").(ne.RunnerHelloResult)
+	require.NotContains(t, r.Reason, "helper image")
 }

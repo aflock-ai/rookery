@@ -50,6 +50,11 @@ type Proc interface {
 	Cgroup(pid int) (string, error)
 }
 
+// Admitter decides whether a connection may send a request.
+type Admitter interface {
+	Admit(ctx context.Context, p Peer) error
+}
+
 // Admission decides whether a connection is the enrolled runner unit's main
 // process (section 5.2, design note D8). It reads nothing the peer sent.
 type Admission struct {
@@ -67,6 +72,13 @@ var ErrPeer = errors.New("runner-peer")
 // so neither its cgroup nor its MainPID names something the user does not
 // control (section 5.2, "System units only").
 const systemSlice = "/system.slice/"
+
+// runningStates are the unit states in which its main process is the
+// runner itself. deactivating is one: a graceful stop (SIGTERM, then up to
+// shutdown_timeout) is exactly when the runner sends its last stage_end and
+// job_end, and the node rules size shutdown_timeout for that (§6.3).
+// Measured on the e2e VM: refusing it lost the job_end of a stopped runner.
+var runningStates = map[string]bool{"active": true, "reloading": true, "deactivating": true}
 
 func refusePeer(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrPeer, fmt.Sprintf(format, a...))
@@ -92,7 +104,7 @@ func (a Admission) Admit(ctx context.Context, p Peer) error {
 		return refusePeer("unit %s could not be read: %v", a.Unit, err)
 	}
 	switch {
-	case st.ActiveState != "active":
+	case !runningStates[st.ActiveState]:
 		return refusePeer("unit %s is %s", a.Unit, st.ActiveState)
 	case !strings.HasPrefix(st.ControlGroup, systemSlice):
 		return refusePeer("user-unit: unit %s is in cgroup %q, not under %s", a.Unit, st.ControlGroup, systemSlice)

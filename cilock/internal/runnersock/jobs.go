@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -54,6 +55,11 @@ type Jobs struct {
 	Now       func() time.Time
 	// Hardened decides job_begin's answer. Nil is "no grant": false.
 	Hardened func(ne.JobBegin) (bool, string)
+	// InfraNetworks are Docker networks the node runs as infrastructure (a
+	// mirror, a proxy, a simulator), which a container may join without a
+	// resource_create. The grant names them once P2 exists; until then the
+	// operator does, and a container on one is recorded, never hardened.
+	InfraNetworks map[string]bool
 
 	mu         sync.Mutex
 	jobs       map[string]*job    // handle -> live job
@@ -103,7 +109,10 @@ func (s *Jobs) Handle(req Request) any {
 	}()
 	msg, err := ne.ParseRunnerRequest(req.Line)
 	if err != nil {
-		return refusal(ne.RefuseRunnerRequest, "the request is malformed: %v", err)
+		// The parse error names keys from the request, and a key can carry
+		// anything, the job token included, so the answer is constant text
+		// (§5.4: never an echoed request field).
+		return refusal(ne.RefuseRunnerRequest, "the request is malformed: an unknown or missing member, a duplicate key, a wrong type, or a value its message refuses")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -204,8 +213,12 @@ func (s *Jobs) hello(m *ne.RunnerHello) any {
 		return refusal(ne.RefuseRunnerConfig, "the configuration could not be encoded")
 	}
 	sum := sha256.Sum256(cfg)
+	reason := reasonNoGrant
+	if !helperPinned.MatchString(m.Runner.HelperImage) {
+		reason += "; the helper image is not pinned by digest"
+	}
 	return ne.RunnerHelloResult{V: ne.RunnerProtocolVersion, Type: result(m.Type),
-		ConfigSHA256: hex.EncodeToString(sum[:]), Hardened: false, Reason: reasonNoGrant}
+		ConfigSHA256: hex.EncodeToString(sum[:]), Hardened: false, Reason: reason}
 }
 
 func (s *Jobs) jobBegin(m *ne.JobBegin) any {
@@ -243,6 +256,9 @@ func (s *Jobs) resourceCreate(j *job, m *ne.ResourceCreate) any {
 	return ok(m.Type)
 }
 
+// helperPinned is an image reference pinned by digest (§5.7).
+var helperPinned = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+
 // dockerNetworks are Docker's own network modes, never a per-build network.
 func dockerNetwork(mode string) bool {
 	switch mode {
@@ -260,6 +276,8 @@ func (s *Jobs) containerCreate(j *job, m *ne.ContainerCreate) any {
 	}
 	switch nm := m.HostConfig.NetworkMode; {
 	case j.res["network/"+nm]:
+	case s.InfraNetworks[nm]:
+		j.reasons = append(j.reasons, "a container is on a node infrastructure network the grant does not yet name")
 	case dockerNetwork(nm):
 		// Docker's own networks are refused for hardening by the create
 		// rules (P5a); this release records them.

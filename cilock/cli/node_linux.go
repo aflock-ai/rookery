@@ -43,6 +43,7 @@ func nodeCmd() *cobra.Command {
 		nodeSetupCmd(),
 		nodeEgressProxyCmd(),
 		nodeServeCmd(),
+		nodeRunnerServeCmd(),
 		nodeShimCmd(),
 	)
 	return cmd

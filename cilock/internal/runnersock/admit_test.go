@@ -99,8 +99,11 @@ func TestAdmitRefuses(t *testing.T) {
 			a.Units = fakeUnits{st: UnitState{ActiveState: "active", MainPID: runnerPID, ControlGroup: cg}}
 			a.Proc = &fakeProc{starts: []string{"1000"}, cgroup: map[int]string{runnerPID: cg}}
 		},
-		"unit not active": func(a *Admission, _ *Peer) {
-			a.Units = fakeUnits{st: UnitState{ActiveState: "deactivating", MainPID: runnerPID, ControlGroup: runnerCG}}
+		"unit inactive": func(a *Admission, _ *Peer) {
+			a.Units = fakeUnits{st: UnitState{ActiveState: "inactive", MainPID: runnerPID, ControlGroup: runnerCG}}
+		},
+		"unit failed": func(a *Admission, _ *Peer) {
+			a.Units = fakeUnits{st: UnitState{ActiveState: "failed", MainPID: runnerPID, ControlGroup: runnerCG}}
 		},
 		// An unreadable unit is never read as "no unit to compare".
 		"unit unreadable": func(a *Admission, _ *Peer) { a.Units = fakeUnits{err: errors.New("bus closed")} },
@@ -123,4 +126,14 @@ func TestAdmitNamesAUserUnit(t *testing.T) {
 		Units: fakeUnits{st: UnitState{ActiveState: "active", MainPID: runnerPID, ControlGroup: cg}},
 		Proc:  &fakeProc{starts: []string{"1"}, cgroup: map[int]string{runnerPID: cg}}}
 	require.ErrorContains(t, a.Admit(context.Background(), Peer{PID: runnerPID}), "user-unit")
+}
+
+// A runner stopping gracefully still sends its last stage_end and job_end
+// from its main process; that is what shutdown_timeout is sized for.
+func TestAdmitTheRunnerWhileItsUnitStops(t *testing.T) {
+	for _, state := range []string{"active", "reloading", "deactivating"} {
+		a := goodAdmission()
+		a.Units = fakeUnits{st: UnitState{ActiveState: state, MainPID: runnerPID, ControlGroup: runnerCG}}
+		require.NoError(t, a.Admit(context.Background(), Peer{PID: runnerPID}), state)
+	}
 }
