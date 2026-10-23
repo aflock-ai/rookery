@@ -35,6 +35,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/attestation/timestamp"
+	"github.com/aflock-ai/rookery/cilock/internal/platformfulcio"
 	"github.com/aflock-ai/rookery/plugins/signers/fulcio"
 )
 
@@ -196,10 +197,11 @@ func (t *recordingTSA) Timestamp(ctx context.Context, r io.Reader) ([]byte, erro
 
 // FulcioLeaf is Pipeline.Leaf against the platform's Fulcio: a leaf for the
 // session key, which the provider already refuses to return for any other
-// key (fulcio.go, WithSessionKey).
+// key (fulcio.go, WithSessionKey). It speaks Fulcio's HTTP API, as the
+// platform ingress serves no gRPC (platformfulcio).
 func FulcioLeaf(fulcioURL string) func(ctx context.Context, token string, key *ecdsa.PrivateKey) (*cryptoutil.X509Signer, error) {
 	return func(ctx context.Context, token string, key *ecdsa.PrivateKey) (*cryptoutil.X509Signer, error) {
-		s, err := fulcio.New(fulcio.WithFulcioURL(fulcioURL), fulcio.WithToken(token), fulcio.WithSessionKey(key)).Signer(ctx)
+		s, err := platformfulcio.Provider(fulcio.WithFulcioURL(fulcioURL), fulcio.WithToken(token), fulcio.WithSessionKey(key)).Signer(ctx)
 		if err != nil {
 			return nil, err
 		}

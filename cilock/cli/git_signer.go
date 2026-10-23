@@ -26,6 +26,7 @@ import (
 	attestationtimestamp "github.com/aflock-ai/rookery/attestation/timestamp"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
+	"github.com/aflock-ai/rookery/cilock/internal/platformfulcio"
 	fulciosigner "github.com/aflock-ai/rookery/plugins/signers/fulcio"
 	"github.com/digitorus/pkcs7"
 )
@@ -99,10 +100,9 @@ func resolveGitSignerPlatform() (platformconfig.PlatformConfig, error) {
 var (
 	resolveGitSigningToken = auth.ResolveSigningToken
 	loadGitSigningSigner   = func(ctx context.Context, fulcioURL, token string) (cryptoutil.Signer, error) {
-		return fulciosigner.New(
+		return platformfulcio.Provider(
 			fulciosigner.WithFulcioURL(fulcioURL),
 			fulciosigner.WithToken(token),
-			fulciosigner.WithUseHTTP(true),
 		).Signer(ctx)
 	}
 	addGitSignatureTimestamp = func(ctx context.Context, signed *pkcs7.SignedData, tsaURL string) error {
