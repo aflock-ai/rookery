@@ -929,6 +929,9 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 	if err := refuseTakenEvidencePaths(ro.OutFilePath, compact); err != nil {
 		return err
 	}
+	if err := checkWorkingDir(ro.WorkingDir); err != nil {
+		return err
+	}
 	if ro.UploadInventories && !ro.ArchivistaOptions.Enable {
 		return fmt.Errorf("--upload-inventories requires --enable-archivista")
 	}
