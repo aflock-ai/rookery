@@ -515,14 +515,21 @@ func PendingRefusal(name string, r Result) error {
 // B1c compares it to the collection leaf's.
 func checkNodeSPIFFEID(f *failures, reg NodeRegistration) {
 	td, _, _, ok := ParseNodeSPIFFEID(reg.Node.SPIFFEID)
-	want, ek := "", ""
+	// The signed format picks the name space: an App-Attested Secure Enclave
+	// node is named by its own key (node-se:), every other node by its EK
+	// (node-ek:). An Apple row carrying a node-ek: ID, or the reverse, fails.
+	name, what, derive := "", "EK", NodeUUID
 	if reg.EK != nil {
-		ek = reg.EK.SPKISHA256
+		name = reg.EK.SPKISHA256
 	}
-	if node, err := NodeUUID(reg.Node.TenantID, ek); ok && err == nil {
+	if reg.AttestationFormat == FormatAppleAppAttest {
+		name, what, derive = reg.Key.SPKISHA256, "Secure Enclave key", NodeSEUUID
+	}
+	want := ""
+	if node, err := derive(reg.Node.TenantID, name); ok && err == nil {
 		want, _ = NodeSPIFFEID(td, reg.Node.TenantID, node)
 	}
 	if want == "" || reg.Node.SPIFFEID != want {
-		f.add(CheckRegistration, "the registration's node.spiffe_id %q is not the node ID of tenant %q and EK %q", reg.Node.SPIFFEID, reg.Node.TenantID, ek)
+		f.add(CheckRegistration, "the registration's node.spiffe_id %q is not the node ID of tenant %q and %s %q", reg.Node.SPIFFEID, reg.Node.TenantID, what, name)
 	}
 }

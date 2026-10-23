@@ -96,9 +96,13 @@ func ParseNodeSPIFFEID(id string) (trustDomain, tenantID, nodeID string, ok bool
 	return parts[0], parts[2], parts[4], true
 }
 
-// nodeUUIDNamePrefix separates a node name from any other UUIDv5 a tenant
-// namespace might later carry.
-const nodeUUIDNamePrefix = "node-ek:"
+// The UUIDv5 name prefixes separate a node name from any other UUIDv5 a
+// tenant namespace might later carry, and the two node name spaces from each
+// other: a TPM node is named by its EK, a Secure Enclave node by its own key.
+const (
+	nodeUUIDNamePrefix   = "node-ek:"
+	nodeSEUUIDNamePrefix = "node-se:"
+)
 
 // NodeUUID is the node segment of a node's SPIFFE ID: UUIDv5 (RFC 9562 §5.5)
 // with the tenant UUID as namespace and "node-ek:" + the EK's SPKI SHA-256
@@ -106,16 +110,27 @@ const nodeUUIDNamePrefix = "node-ek:"
 // recomputes it exactly. The same TPM in another tenant is another node; the
 // same TPM re-approved in the same tenant is the same node (Cole, 2026-10-21).
 func NodeUUID(tenantID, ekSPKISHA256 string) (string, error) {
+	return nodeUUID(nodeUUIDNamePrefix, tenantID, ekSPKISHA256)
+}
+
+// NodeSEUUID is NodeUUID for an App-Attested Secure Enclave node, which has
+// no EK: the name is "node-se:" + the node key's own SPKI SHA-256
+// (alps2-mac-node-attestation.md section 4). A new Enclave key is a new node.
+func NodeSEUUID(tenantID, nodeSPKISHA256 string) (string, error) {
+	return nodeUUID(nodeSEUUIDNamePrefix, tenantID, nodeSPKISHA256)
+}
+
+func nodeUUID(prefix, tenantID, spkiSHA256 string) (string, error) {
 	if !validNodeIDPart(tenantID) {
 		return "", errors.New("node uuid: the tenant must be a lowercase, non-nil UUID")
 	}
-	if !isHex64(ekSPKISHA256) {
-		return "", errors.New("node uuid: the EK digest must be 64 lowercase hex characters")
+	if !isHex64(spkiSHA256) {
+		return "", errors.New("node uuid: the key digest must be 64 lowercase hex characters")
 	}
 	ns, _ := hex.DecodeString(strings.ReplaceAll(tenantID, "-", ""))
 	h := sha1.New() //nolint:gosec // see the import
 	h.Write(ns)
-	h.Write([]byte(nodeUUIDNamePrefix + ekSPKISHA256))
+	h.Write([]byte(prefix + spkiSHA256))
 	u := h.Sum(nil)[:16]
 	u[6] = (u[6] & 0x0f) | 0x50 // version 5
 	u[8] = (u[8] & 0x3f) | 0x80 // RFC 9562 variant

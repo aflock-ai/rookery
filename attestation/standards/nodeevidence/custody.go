@@ -17,29 +17,137 @@ package nodeevidence
 import (
 	"regexp"
 	"slices"
+	"time"
 )
 
 // B3 is a table on the registration's platform-signed tuple
 // (alps2-mac-node-attestation.md section 6). A tuple it does not list fails
 // closed, so a new format credits nothing until a row is written for it.
-// Each row reads only fields the platform signed; none re-verifies a TPM
-// object.
+// Each row reads only fields the platform signed; none re-verifies a TPM or
+// App Attest object.
 type custodyRow struct {
 	format, binding, custody string
 	check                    func(*failures, NodeRegistration, Policy)
 }
 
-// custodyTable has no APPLE_APP_ATTEST/APP_ATTEST/se-app-attest row on
-// purpose. Measured on macOS 27.2 (Cole, 2026-10-22): App Attest cannot
-// attest from a LaunchDaemon (isSupported is false even after LSRegisterURL)
-// and a Secure Enclave key is bound to the uid that made it, so the daemon
-// node that row described cannot exist. See the consequences section of
-// docs/design/planned/alps2-mac-node-attestation.md (section 7). Managed
-// Device Attestation is a vendor row (vendor.go) that only the TestifySec
-// enterprise verifier registers; this package names no Apple MDA format. Until
-// a row is written, an Apple tuple fails node-registration-shape.
+// custodyTable. The Apple row is the user-session helper (E-M1-A, 2026-10-22):
+// App Attest cannot attest from a LaunchDaemon, so the Secure Enclave node key
+// is made, App-Attested and held by the signed helper in the owner's session,
+// which signs for cilockd (alps2-mac-node-attestation.md section 7.1, option
+// 2). Managed Device Attestation is a vendor row (vendor.go) that only the
+// TestifySec enterprise verifier registers; this package names no Apple MDA
+// format.
 var custodyTable = []custodyRow{
 	{FormatTPM, BindingAttested, CustodyTPMFixed, checkTPMRow},
+	{FormatAppleAppAttest, BindingAppAttest, CustodySEAppAttest, checkAppleRow},
+}
+
+// AppleAssertionFreshness is the activation attempt's TTL: the platform
+// verified the App Attest assertion inside the attempt the registration
+// activated, never before it began (alps2-mac-node-attestation.md section
+// 10.1 step 3).
+const AppleAssertionFreshness = 10 * time.Minute
+
+// ApprovalSubjectNodeKeySPKI is the subject of the node-key-approval ceremony
+// statement an Apple registration's approval_gitoid names: the node key's
+// SPKI digest, in the registration's tenant.
+const ApprovalSubjectNodeKeySPKI = "node-key-spki"
+
+// checkAppleRow: an App-Attested Secure Enclave node key
+// (alps2-mac-node-attestation.md section 10.5). The platform verified the App
+// Attest object once, when the node asked for approval, and a fresh assertion
+// by that App Attest key at this activation, its counter strictly above the
+// last one the platform accepted. This row reads only what the platform
+// signed: nothing here re-verifies Apple's chain, whose credential
+// certificate lives three days, and nothing bounds how long the approver
+// took. What B3 holds is the order of the three facts (attested, then
+// approved, then activated) and that the assertion is fresh to the
+// activation.
+//
+// B3 does not check that the counter increased. One statement carries one
+// counter and no history, so a verifier cannot tell a fresh assertion from a
+// replayed one; the platform enforces the increase in the activating
+// transaction and signs the result, and B2 requires that signature. A rule
+// here comparing counters across registrations would need state the verifier
+// does not have and would refuse honest nodes whose earlier registrations it
+// never saw.
+//
+// The custody boundary is the helper's keychain access group: the key lives
+// in a data-protection keychain group only the helper's entitlements open,
+// and those entitlements are bound to the App ID Apple attested. So the App
+// ID check below is the custody check.
+func checkAppleRow(f *failures, reg NodeRegistration, p Policy) {
+	if reg.AK != nil || reg.EK != nil {
+		f.add(CheckTPMAttested, `an App-Attested registration carries "ak" or "ek", which only a TPM registration names`)
+	}
+	if reg.Key.TPMName != "" || reg.Key.Attributes != nil {
+		f.add(CheckTPMAttested, `an App-Attested node key carries "tpm_name" or "attributes", which only a TPM key names`)
+	}
+	if reg.Key.Algorithm != "ecdsa-p256" {
+		f.add(CheckTPMAttested, "the App-Attested node key is %q, want ecdsa-p256", reg.Key.Algorithm)
+	}
+	checkAppleAttest(f, reg, p)
+	checkNodeKeyApproval(f, reg, p)
+}
+
+func checkAppleAttest(f *failures, reg NodeRegistration, p Policy) {
+	a := reg.Apple
+	if a == nil {
+		f.add(CheckTPMAttested, `the App-Attested registration names no "apple" record`)
+		return
+	}
+	if a.AppID == "" || !slices.Contains(p.AcceptedAppleAppIDs, a.AppID) {
+		f.add(CheckTPMAttested, "the node is an App-Attested Secure Enclave key for %q, which this verifier does not accept (accepted: %v)", a.AppID, p.AcceptedAppleAppIDs)
+	}
+	envs := p.AcceptedAppleEnvironments
+	if envs == nil {
+		envs = []string{"production"}
+	}
+	if a.Environment == "" || !slices.Contains(envs, a.Environment) {
+		f.add(CheckTPMAttested, "the App Attest environment %q is not accepted (accepted: %v)", a.Environment, envs)
+	}
+	if !isHex64(a.AppAttestKeyID) || !isHex64(a.AttestationSHA256) || !approvalGitoidRe.MatchString(a.AttestationGitoid) {
+		f.add(CheckTPMAttested, "the apple record's app_attest_key_id %q, attestation_sha256 %q or attestation_gitoid %q is malformed", a.AppAttestKeyID, a.AttestationSHA256, a.AttestationGitoid)
+	}
+	checkAppleTimes(f, a, reg.Challenge.ActivatedAt)
+}
+
+// checkAppleTimes: the attestation was verified before the activation, and
+// the activation's assertion is fresh to it.
+func checkAppleTimes(f *failures, a *AppleAttest, act time.Time) {
+	if a.VerifiedAt.IsZero() || act.IsZero() || a.VerifiedAt.After(act) {
+		f.add(CheckTPMAttested, "the attestation was verified at %s, not before the activation at %s", fmtT(a.VerifiedAt), fmtT(act))
+	}
+	as := a.Assertion
+	if as.Counter < 1 || as.VerifiedAt.IsZero() || act.IsZero() || as.VerifiedAt.After(act) || act.Sub(as.VerifiedAt) > AppleAssertionFreshness {
+		f.add(CheckTPMAttested, "no fresh assertion: counter %d verified at %s, want a counter of at least 1 verified within %s before the activation at %s", as.Counter, fmtT(as.VerifiedAt), AppleAssertionFreshness, fmtT(act))
+	}
+}
+
+// checkNodeKeyApproval: a human approved this key at AAL2 or above after the
+// platform verified its attestation and before it activated, and the
+// approval is a ceremony. Unlike an EK's, an Apple node's approval_gitoid is
+// required from the first registration: node key approvals are written only
+// by the ceremony, so there is no older, ceremony-less approval to stay
+// compatible with.
+func checkNodeKeyApproval(f *failures, reg NodeRegistration, p Policy) {
+	ap := reg.Approval
+	if ap == nil {
+		f.add(CheckTPMAttested, `the App-Attested registration names no "approval"`)
+		return
+	}
+	if ap.Subject != SubjectNodeKey || !validNodeIDPart(ap.IdentityID) || (ap.AAL != "aal2" && ap.AAL != "aal3") ||
+		ap.ApprovedAt.IsZero() || ap.ApprovedAt.After(reg.Challenge.ActivatedAt) {
+		f.add(CheckTPMAttested, "the node key approval %+v does not name the node key, an approver, aal2 or aal3, and a time before activation", *ap)
+	}
+	if a := reg.Apple; a != nil && (a.VerifiedAt.IsZero() || a.VerifiedAt.After(ap.ApprovedAt)) {
+		f.add(CheckTPMAttested, "the node key was approved at %s, before the platform verified its attestation at %s", fmtT(ap.ApprovedAt), fmtT(a.VerifiedAt))
+	}
+	if ap.ApprovalGitoid == "" {
+		f.add(CheckTPMAttested, "the node key approval names no approval_gitoid: it is not ceremony-signed")
+		return
+	}
+	checkApprovalGitoid(f, p, ApprovalRef{ap.ApprovalGitoid, ApprovalSubjectNodeKeySPKI, reg.Key.SPKISHA256, reg.Node.TenantID})
 }
 
 // checkCustody (B3) dispatches on the tuple.

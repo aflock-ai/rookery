@@ -42,6 +42,25 @@ func TestNodeUUIDIsRFC9562Version5(t *testing.T) {
 	}
 }
 
+// TestNodeSEUUIDIsRFC9562Version5: an App-Attested node is named by its own
+// key under "node-se:", pinned to Python's uuid.uuid5 like NodeUUID, and the
+// same digest names a different node than it would as an EK.
+func TestNodeSEUUIDIsRFC9562Version5(t *testing.T) {
+	got, err := NodeSEUUID(testTenant, strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "fc307875-9520-549e-8281-eb99d8fde08d"; got != want {
+		t.Fatalf("NodeSEUUID = %q, want %q", got, want)
+	}
+	if ek, _ := NodeUUID(testTenant, strings.Repeat("ab", 32)); ek == got {
+		t.Fatal("the node-se: and node-ek: name spaces collide")
+	}
+	if u, err := NodeSEUUID(testTenant, strings.Repeat("AB", 32)); err == nil {
+		t.Fatalf("NodeSEUUID accepted an upper-case digest as %q", u)
+	}
+}
+
 func TestNodeUUIDRefusesBadInputs(t *testing.T) {
 	for name, in := range map[string][2]string{
 		"nil tenant":       {"00000000-0000-0000-0000-000000000000", strings.Repeat("ab", 32)},

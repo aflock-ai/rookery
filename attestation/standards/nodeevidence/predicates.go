@@ -24,11 +24,13 @@ import "time"
 // Predicate types. The registration is platform-signed (decision D1); the
 // receipt is signed by the node's TPM-resident key.
 const (
-	// RegistrationPredicateType is v3: ak and ek became conditional on the
-	// format (docs/design/planned/alps2-mac-node-attestation.md section 4)
-	// and an EK may name its signed approval. v2 added node.spiffe_id. An older
-	// registration is refused by exact type, never read as v3.
-	RegistrationPredicateType = "https://pushgate.dev/attestations/node-registration/v3"
+	// RegistrationPredicateType is v4: the apple member gained
+	// attestation_gitoid and the activation's assertion
+	// (docs/design/planned/alps2-mac-node-attestation.md section 10.5). v3
+	// made ak and ek conditional on the format and let an EK name its signed
+	// approval; v2 added node.spiffe_id. An older registration is refused by
+	// exact type, never read as v4.
+	RegistrationPredicateType = "https://pushgate.dev/attestations/node-registration/v4"
 	BoundaryPredicateType     = "https://aflock.ai/attestations/launch-boundary/v4"
 )
 
@@ -57,11 +59,11 @@ const (
 	CustodySEAppAttest = "se-app-attest"
 )
 
-// NodeRegistration is node-registration/v3, subject SubjectNodeKey. AK and EK
+// NodeRegistration is node-registration/v4, subject SubjectNodeKey. AK and EK
 // are present iff the format is TPM; Approval and Apple iff it is
 // APPLE_APP_ATTEST. A member the format does not name is a shape failure, in
-// the schema and in B3, never ignored. No B3 row credits APPLE_APP_ATTEST
-// (custody.go says why); its shape stays so the v3 type need not bump again.
+// the schema and in B3, never ignored. B3's APPLE_APP_ATTEST row is in
+// custody.go (checkAppleRow).
 type NodeRegistration struct {
 	Node              RegisteredNode  `json:"node"`
 	Key               NodeKey         `json:"key"`
@@ -98,21 +100,35 @@ type NodeApproval struct {
 	ApprovalGitoid string `json:"approval_gitoid,omitempty" jsonschema:"pattern=^gitoid:blob:sha256:[0-9a-f]{64}$"`
 }
 
-// AppleAttest is what the platform verified of the App Attest object at
-// activation. The verifier never re-verifies Apple's chain (its credential
-// certificate lives three days); it reads only these platform-signed fields.
+// AppleAttest is what the platform verified of the App Attest key: the
+// attestation object, once, when the node asked for approval (VerifiedAt,
+// AttestationGitoid naming the platform's signed statement of it), and the
+// assertion this activation verified under that key (section 10.1). The
+// verifier never re-verifies Apple's chain (its credential certificate lives
+// three days); it reads only these platform-signed fields.
 type AppleAttest struct {
-	AppID             string    `json:"app_id" jsonschema:"minLength=1"`
-	Environment       string    `json:"environment" jsonschema:"enum=production,enum=development"` // jade:allow: Apple's App Attest environments, not deploy targets
-	AppAttestKeyID    string    `json:"app_attest_key_id" jsonschema:"pattern=^[0-9a-f]{64}$"`
-	AttestationSHA256 string    `json:"attestation_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
-	VerifiedAt        time.Time `json:"verified_at"`
+	AppID             string         `json:"app_id" jsonschema:"minLength=1"`
+	Environment       string         `json:"environment" jsonschema:"enum=production,enum=development"` // jade:allow: Apple's App Attest environments, not deploy targets
+	AppAttestKeyID    string         `json:"app_attest_key_id" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	AttestationSHA256 string         `json:"attestation_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	AttestationGitoid string         `json:"attestation_gitoid" jsonschema:"pattern=^gitoid:blob:sha256:[0-9a-f]{64}$"`
+	VerifiedAt        time.Time      `json:"verified_at"`
+	Assertion         AppleAssertion `json:"assertion"`
+}
+
+// AppleAssertion is the App Attest assertion the activation verified: its
+// counter, which the platform required to be strictly above the last one it
+// accepted for this App Attest key, and when it verified it.
+type AppleAssertion struct {
+	Counter    uint32    `json:"counter" jsonschema:"minimum=1,maximum=4294967295"`
+	VerifiedAt time.Time `json:"verified_at"`
 }
 
 // RegisteredNode names the registration (ID, one per attested key and
 // 30-day window), its tenant, and the node's SPIFFE ID: NodeSPIFFEID of the
-// tenant and NodeUUID(tenant, ek.spki_sha256), stable across
-// re-registration. B2 recomputes it.
+// tenant and NodeUUID(tenant, ek.spki_sha256), or for an App-Attested node
+// NodeSEUUID(tenant, key.spki_sha256), stable across re-registration. B2
+// recomputes it.
 type RegisteredNode struct {
 	ID       string `json:"id" jsonschema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
 	TenantID string `json:"tenant_id" jsonschema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`

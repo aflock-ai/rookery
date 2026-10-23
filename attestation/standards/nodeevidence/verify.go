@@ -100,7 +100,7 @@ const (
 	RevocationUnknown = "unknown"
 )
 
-// RegistrationFacts are about the node-registration/v3 envelope whose
+// RegistrationFacts are about the node-registration/v4 envelope whose
 // SubjectNodeKey the receipt names.
 type RegistrationFacts struct {
 	Predicate NodeRegistration  `json:"predicate"`
@@ -128,6 +128,13 @@ type Policy struct {
 	// nothing, so a verifier without them credits no Mac.
 	PublishedPlistTemplates   []string `json:"published_plist_templates,omitempty"`
 	PublishedSeatbeltProfiles []string `json:"published_seatbelt_profiles,omitempty"`
+	// AcceptedAppleAppIDs are the App IDs (team id . bundle id) whose
+	// App-Attested node key B3 credits; empty credits no Apple node. The App
+	// ID is what names the helper's keychain access group, the custody
+	// boundary (custody.go). AcceptedAppleEnvironments defaults to production
+	// only when nil.
+	AcceptedAppleAppIDs       []string `json:"accepted_apple_app_ids,omitempty"`
+	AcceptedAppleEnvironments []string `json:"accepted_apple_environments,omitempty"`
 	// VerifyApproval resolves and verifies the signed approval statement a
 	// registration names by approval_gitoid. Nil refuses every registration
 	// that names one: a gitoid nobody checked is not a ceremony.
@@ -139,7 +146,7 @@ type Policy struct {
 // registration's tenant.
 type ApprovalRef struct {
 	Gitoid     string
-	Subject    string // "ek" for a TPM node
+	Subject    string // "ek" for a TPM node, ApprovalSubjectNodeKeySPKI for an Apple one
 	SPKISHA256 string
 	TenantID   string
 }
