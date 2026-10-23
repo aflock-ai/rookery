@@ -21,6 +21,7 @@ package nodesetup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -74,7 +75,7 @@ func newHost(t *testing.T) *fakeHost {
 				return []byte("pkaction version 124\n"), nil
 			case "useradd":
 				n := args[len(args)-1]
-				f.users[n] = &user.User{Username: n, Uid: itoa(nextUID), Gid: itoa(nextUID)}
+				f.users[n] = &user.User{Username: n, Uid: itoa(nextUID), Gid: itoa(nextUID), HomeDir: "/home/" + n}
 				f.groups[n] = []string{n}
 				nextUID++
 			case "install":
@@ -265,4 +266,33 @@ func TestRunHostStopsWhenTheEKCannotBeRead(t *testing.T) {
 		ReadEK: func() (EK, error) { return EK{}, errors.New("tpm busy") }}, defaults())
 	require.ErrorContains(t, err, "tpm busy")
 	require.Zero(t, a.calls, "no approval is asked for without an EK")
+}
+
+// Setup records the agent's home as its own to remove only when useradd made it: a home that was
+// already there may be a person's, and useradd --create-home reuses it.
+func TestRunHostRecordsTheAgentHomeOnlyWhenItMadeIt(t *testing.T) {
+	for _, existed := range []bool{false, true} {
+		f := newHost(t)
+		if existed {
+			require.NoError(t, os.MkdirAll(filepath.Join(f.Root, "/home", DefaultAgent), 0o750))
+		}
+		_, err := runSetup(t, f, defaults())
+		require.NoError(t, err)
+		b, err := os.ReadFile(filepath.Join(f.Root, nodeinstall.CreatedPath))
+		require.NoError(t, err)
+		var rec struct {
+			Accounts   []nodeinstall.CreatedAccount   `json:"accounts"`
+			Workspaces []nodeinstall.CreatedWorkspace `json:"workspaces"`
+		}
+		require.NoError(t, json.Unmarshal(b, &rec))
+		var agent *nodeinstall.CreatedAccount
+		for i := range rec.Accounts {
+			if rec.Accounts[i].Name == DefaultAgent {
+				agent = &rec.Accounts[i]
+			}
+		}
+		require.NotNil(t, agent, "setup did not record the agent it made")
+		require.Equal(t, !existed, agent.RemoveHome, "home existed before useradd: %v", existed)
+		require.Equal(t, []nodeinstall.CreatedWorkspace{{Path: "/srv/" + DefaultAgent, UID: f.users[DefaultAgent].Uid}}, rec.Workspaces)
+	}
 }

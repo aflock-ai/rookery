@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
@@ -84,9 +85,8 @@ func (h Host) dropInWorkspace(name string) string {
 }
 
 // stateLeft removes (purge) or lists the node's state directories, then lists every account,
-// workspace and agent drop-in. No form of uninstall deletes an account, a workspace or a
-// drop-in: an account's shape does not say who made it, and the drop-ins are the record of
-// which agents this node enabled.
+// workspace and agent drop-in still there. Only purgeRecorded deletes an account or workspace,
+// and only one install or setup recorded making.
 func (h Host) stateLeft(agents []agentRef, purge bool) ([]Leftover, error) {
 	left := make([]Leftover, 0, 6+len(agents)*3)
 	for _, d := range []Leftover{
@@ -136,7 +136,7 @@ func (h Host) accountLeft(name, note string) []Leftover {
 	case err != nil:
 		note = "could not look the account up (" + err.Error() + ")"
 	}
-	return []Leftover{{What: "account " + name, Command: "userdel " + name, Note: note + "; uninstall never deletes an account"}}
+	return []Leftover{{What: "account " + name, Command: "userdel " + name, Note: note + "; --purge deletes an account only if cilock node recorded making it"}}
 }
 
 // agentDropIn is the drop-in directory and tmpfiles entry enable-agent writes for name, which
@@ -172,7 +172,7 @@ func (h Host) workspaceLeft(ws string) []Leftover {
 func report(w io.Writer, left []Leftover, purge bool) {
 	say(w, "cilock node uninstall: removed the polkit rule, the template and the binary\n")
 	if purge {
-		say(w, "--purge: removed the node's state directories\n")
+		say(w, "--purge: removed the node's state directories and the accounts and workspaces cilock node recorded making\n")
 	}
 	if len(left) == 0 {
 		say(w, "Nothing else of the node is left on this host.\n")
@@ -182,7 +182,7 @@ func report(w io.Writer, left []Leftover, purge bool) {
 			say(w, "  %-28s %-34s # %s\n", l.What, l.Command, l.Note)
 		}
 		if !purge {
-			say(w, "Rerun with --purge to remove the node's state directories; accounts, workspaces and agent drop-ins are only listed.\n")
+			say(w, "Rerun with --purge to remove the node's state and what cilock node recorded making; anything else is only listed.\n")
 		}
 	}
 	say(w, "This TPM's registration on the platform still exists: uninstall never calls the platform.\n")
@@ -192,3 +192,118 @@ func report(w io.Writer, left []Leftover, purge bool) {
 // say writes one line of the report. It is for a person at a terminal; a failed write leaves
 // nothing to recover, so it is not an error.
 func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
+
+// purgeRecorded deletes each workspace and account install and setup recorded making, but only
+// while it still matches the record: a workspace still a directory owned by the recorded uid, an
+// account still with the recorded uid and home. One that no longer matches is kept and listed.
+// Each entry leaves the record as it is settled, so a run that fails part-way resumes there. A
+// record it cannot trust deletes nothing.
+func (h Host) purgeRecorded() ([]Leftover, error) {
+	c, err := h.readCreated()
+	if err != nil {
+		return nil, fmt.Errorf("--purge deletes nothing it cannot prove cilock node made: %w", err)
+	}
+	var kept []Leftover
+	for _, ws := range slices.Clone(c.Workspaces) {
+		l, err := h.purgeWorkspace(ws)
+		if err != nil {
+			return nil, err
+		}
+		kept = append(kept, l...)
+		c.Workspaces = slices.DeleteFunc(c.Workspaces, func(w CreatedWorkspace) bool { return w == ws })
+		if err := h.writeCreated(c); err != nil {
+			return nil, err
+		}
+	}
+	for _, a := range slices.Clone(c.Accounts) {
+		l, err := h.purgeAccount(a)
+		if err != nil {
+			return nil, err
+		}
+		kept = append(kept, l...)
+		c.Accounts = slices.DeleteFunc(c.Accounts, func(x CreatedAccount) bool { return x == a })
+		if err := h.writeCreated(c); err != nil {
+			return nil, err
+		}
+	}
+	return kept, nil
+}
+
+func (h Host) purgeWorkspace(ws CreatedWorkspace) ([]Leftover, error) {
+	full := h.path(ws.Path)
+	fi, err := os.Lstat(full)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	// RemoveAll resolves the path again. Below its start it walks with O_NOFOLLOW, but an ancestor
+	// someone else can change could become a symlink in between and send root's delete elsewhere.
+	chainErr := h.rootChain(ws.Path)
+	if chainErr != nil || !fi.IsDir() {
+		return []Leftover{{What: ws.Path, Command: rmRF + ws.Path,
+			Note: fmt.Sprintf("kept by --purge: not a directory under directories only root can change (%v)", chainErr)}}, nil
+	}
+	owner, oerr := h.OwnerOf(full)
+	if fi.Mode()&os.ModeSymlink != 0 || oerr != nil || fmt.Sprint(owner) != ws.UID {
+		return []Leftover{{What: ws.Path, Command: rmRF + ws.Path,
+			Note: fmt.Sprintf("kept by --purge: no longer the directory setup made for uid %s (owner %d, %v)", ws.UID, owner, oerr)}}, nil
+	}
+	return nil, os.RemoveAll(full)
+}
+
+func (h Host) purgeAccount(a CreatedAccount) ([]Leftover, error) {
+	u, err := h.LookupUser(a.Name)
+	var unknown user.UnknownUserError
+	switch {
+	case errors.As(err, &unknown): // gone, maybe by an earlier purge that stopped before its home or drop-in
+	case err != nil:
+		return nil, fmt.Errorf("--purge: looking up %s: %w", a.Name, err)
+	case u.Uid != a.UID || u.HomeDir != a.Home:
+		return []Leftover{{What: "account " + a.Name, Command: "userdel " + a.Name,
+			Note: fmt.Sprintf("kept by --purge: uid %s home %s, recorded uid %s home %s", u.Uid, u.HomeDir, a.UID, a.Home)}}, nil
+	default:
+		if unit, err := nodeunit.UnitName(a.Name); err == nil {
+			_, _ = h.Run("systemctl", "stop", unit) // not running is fine; userdel refuses survivors
+		}
+		if err := h.run("userdel", a.Name); err != nil {
+			return nil, err
+		}
+	}
+	// Each step after userdel is safe to repeat, so a rerun finishes what a failure left. The home
+	// is removed here rather than by userdel --remove, which can delete the account and then fail
+	// on the home, leaving a rerun nothing to go on.
+	var kept []Leftover
+	if a.RemoveHome && a.Home == "/home/"+a.Name {
+		if kept, err = h.purgeWorkspace(CreatedWorkspace{Path: a.Home, UID: a.UID}); err != nil {
+			return nil, err
+		}
+	}
+	return kept, h.removeDropIn(a.Name)
+}
+
+// removeDropIn removes an agent account's drop-in; the install accounts have none.
+func (h Host) removeDropIn(name string) error {
+	if _, err := nodeunit.UnitName(name); err == nil {
+		dir, conf := agentDropIn(name)
+		for _, p := range []string{dir, conf} {
+			if err := os.RemoveAll(h.path(p)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// dedupe keeps the first line for each thing, so a reason purge kept it wins over the plain listing.
+func dedupe(first, rest []Leftover) []Leftover {
+	left := make([]Leftover, 0, len(first)+len(rest))
+	left = append(append(left, first...), rest...)
+	seen := map[string]bool{}
+	return slices.DeleteFunc(left, func(l Leftover) bool {
+		dup := seen[l.What]
+		seen[l.What] = true
+		return dup
+	})
+}

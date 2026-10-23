@@ -39,6 +39,6 @@ func nodeUninstallCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&purge, "purge", false,
 		"also remove the node's state directories ("+nodeinstall.NodeStateDir+", "+nodeinstall.NodeRuntimeDir+" and the rest); "+
-			"accounts, agent workspaces and agent drop-ins are listed, never removed")
+			"and the accounts and workspaces cilock node recorded making, while they still match the record; anything else is listed")
 	return cmd
 }

@@ -31,13 +31,6 @@ func setupHost(t *testing.T) *fakeHost {
 	require.NoError(t, os.MkdirAll(filepath.Join(f.Root, NodeRuntimeDir), 0o755))
 	f.agent(t, "agent1", "/srv/agent1")
 	f.mkfile(t, "/srv/agent1/build.log", "x")
-	users := map[string]bool{"cilock-node": true, "cilock-noagent": true, "agent1": true}
-	f.LookupUser = func(name string) (*user.User, error) {
-		if users[name] {
-			return &user.User{Username: name}, nil
-		}
-		return nil, user.UnknownUserError(name)
-	}
 	f.failed["pgrep"] = true
 	f.calls = nil
 	return f
@@ -111,33 +104,6 @@ func TestUninstallRemovesNoStateOrAccountAndPrintsEachWithItsCommand(t *testing.
 	require.NotContains(t, s, "drop-ins and", "the report claims drop-ins were removed")
 }
 
-// Purge removes the node's state directories and nothing that might be a person's: no account,
-// no workspace, no drop-in.
-func TestUninstallPurgeRemovesOnlyTheNodesStateDirectories(t *testing.T) {
-	f := setupHost(t)
-	f.mkfile(t, nodeunit.LaunchDir+"/agent1/x", "x")
-	f.mkfile(t, nodeConfigDir+"/egress/a.allow", "x")
-	var out bytes.Buffer
-	require.NoError(t, Uninstall(f.Host, &out, true))
-
-	for _, p := range []string{NodeStateDir, NodeRuntimeDir, nodeunit.LaunchDir, nodeConfigDir} {
-		require.False(t, f.exists(p), "%s left by --purge", p)
-	}
-	for _, p := range []string{"/srv/agent1/build.log", agent1DropIn} {
-		require.True(t, f.exists(p), "%s removed by --purge", p)
-	}
-	noAccountTouched(t, f.calls)
-	s := out.String()
-	require.NotContains(t, s, NodeStateDir+" ")
-	lineWith(t, s, "account agent1", "userdel agent1")
-	lineWith(t, s, agent1DropIn, "rm -rf "+agent1DropIn)
-	require.Contains(t, s, "/settings/directory?tab=organization#nodes", "purge must say the registration remains")
-
-	f.calls, out = nil, bytes.Buffer{} // a rerun still lists every agent: the drop-ins stayed
-	require.NoError(t, Uninstall(f.Host, &out, true))
-	lineWith(t, out.String(), "account agent1", "userdel agent1")
-}
-
 // An account that cannot be looked up is listed, never taken as absent.
 func TestUninstallListsAnAccountItCannotLookUp(t *testing.T) {
 	f := setupHost(t)
@@ -156,13 +122,14 @@ func TestUninstallListsAnAccountItCannotLookUp(t *testing.T) {
 // An empty workspace is listed with rmdir; nothing is listed that is not there.
 func TestUninstallListsOnlyWhatExists(t *testing.T) {
 	f := newFake(t)
+	f.failed["pgrep"] = true // no node process left
 	require.NoError(t, Install(f.Host))
 	f.agent(t, "agent2", "/srv/agent2")
 	var out bytes.Buffer
 	require.NoError(t, Uninstall(f.Host, &out, false))
 	s := out.String()
 	lineWith(t, s, "/srv/agent2", "rmdir /srv/agent2")
-	for _, absent := range []string{NodeStateDir, NodeRuntimeDir, "account cilock-node", "account agent2"} {
+	for _, absent := range []string{NodeStateDir, NodeRuntimeDir, "account agent2"} {
 		require.NotContains(t, s, absent+" ")
 	}
 }

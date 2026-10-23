@@ -149,11 +149,17 @@ func addAgent(w io.Writer, h nodeinstall.Host, d Defaults) error {
 	var unknown user.UnknownUserError
 	switch {
 	case errors.As(err, &unknown):
+		// useradd --create-home reuses a home that is already there; only one it made is purge's.
+		_, herr := os.Lstat(filepath.Join(h.Root, "/home", name))
+		homeExisted := !errors.Is(herr, os.ErrNotExist)
 		if err := run(h, "useradd", "--create-home", "--user-group", "--shell", "/usr/sbin/nologin", name); err != nil {
 			return err
 		}
 		if u, err = h.LookupUser(name); err != nil {
 			return fmt.Errorf("looking up agent account %s after creating it: %w", name, err)
+		}
+		if err := nodeinstall.RecordAccount(h, name, !homeExisted && u.HomeDir == "/home/"+name); err != nil {
+			return err
 		}
 		say(w, "  ok   account %s created (no login shell)\n", name)
 	case err != nil:
@@ -165,6 +171,9 @@ func addAgent(w io.Writer, h nodeinstall.Host, d Defaults) error {
 		// The account's own primary gid: an account made with useradd -N
 		// has no group named after it.
 		if err := mkdirAs(h, ws, "0750", name, u.Gid); err != nil {
+			return err
+		}
+		if err := nodeinstall.RecordWorkspace(h, ws, u.Uid); err != nil {
 			return err
 		}
 	}

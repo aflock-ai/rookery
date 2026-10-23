@@ -25,6 +25,8 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -37,6 +39,7 @@ type fakeHost struct {
 	calls  []string
 	output map[string]string // first argv word -> combined output
 	failed map[string]bool   // first argv word -> exit non-zero
+	users  map[string]*user.User
 }
 
 func newFake(t *testing.T) *fakeHost {
@@ -45,8 +48,8 @@ func newFake(t *testing.T) *fakeHost {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "run/systemd/system"), 0o755))
 	self := filepath.Join(t.TempDir(), "cilock")
 	require.NoError(t, os.WriteFile(self, []byte("binary"), 0o755))
-	f := &fakeHost{output: map[string]string{"systemd-detect-virt": "none\n"}, failed: map[string]bool{"systemd-detect-virt": true}}
-	users := map[string]*user.User{"agent1": {Uid: "1500", Gid: "1500", Username: "agent1"}}
+	f := &fakeHost{output: map[string]string{"systemd-detect-virt": "none\n"}, failed: map[string]bool{"systemd-detect-virt": true, "pgrep": true}} // pgrep exit 1: no node process
+	f.users = map[string]*user.User{"agent1": {Uid: "1500", Gid: "1500", Username: "agent1"}}
 	f.Host = Host{
 		Root: root, Euid: 0, Self: self,
 		Run: func(name string, args ...string) ([]byte, error) {
@@ -54,17 +57,38 @@ func newFake(t *testing.T) *fakeHost {
 			var err error
 			if f.failed[name] {
 				err = exec.Command("false").Run() // a real exit status 1
+			} else {
+				f.accounts(name, args)
 			}
 			return []byte(f.output[name]), err
 		},
 		LookupUser: func(name string) (*user.User, error) {
-			if u, ok := users[name]; ok {
+			if u, ok := f.users[name]; ok {
 				return u, nil
 			}
 			return nil, user.UnknownUserError(name)
 		},
+		OwnerOf: func(string) (int, error) { return 0, nil },
 	}
 	return f
+}
+
+// accounts makes useradd add the account and userdel remove it, as the real tools do.
+func (f *fakeHost) accounts(name string, args []string) {
+	n := args[len(args)-1]
+	switch name {
+	case "useradd":
+		home := "/home/" + n
+		if slices.Contains(args, "--no-create-home") {
+			home = "/nonexistent"
+		}
+		f.users[n] = &user.User{Username: n, Uid: strconv.Itoa(990 + len(f.users)), HomeDir: home}
+		if slices.Contains(args, "--create-home") {
+			_ = os.MkdirAll(filepath.Join(f.Root, home), 0o750)
+		}
+	case "userdel":
+		delete(f.users, n)
+	}
 }
 
 func (f *fakeHost) read(t *testing.T, path string) (string, os.FileMode) {
@@ -162,6 +186,7 @@ func TestPolkitRuleIsScopedToTheTemplateAndTheNode(t *testing.T) {
 // polkit drops a deleted rule asynchronously, so no node process may live through teardown.
 func TestUninstallRemovesNothingWhileANodeProcessSurvives(t *testing.T) {
 	f := newFake(t)
+	f.failed["pgrep"] = false // a node process survives
 	require.NoError(t, Install(f.Host))
 	f.LookupUser = func(string) (*user.User, error) { return &user.User{Uid: "998"}, nil }
 	f.calls = nil

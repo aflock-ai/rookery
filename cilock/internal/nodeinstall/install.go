@@ -175,7 +175,10 @@ func (h Host) ensureSystemUser(name string) error {
 	case !errors.As(err, &unknown):
 		return fmt.Errorf("looking up %s: %w", name, err)
 	}
-	return h.run("useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", name)
+	if err := h.run("useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", name); err != nil {
+		return err
+	}
+	return RecordAccount(h, name, false)
 }
 
 // Install writes accounts, binary and template first and the polkit rule last: safe at every step.
@@ -216,7 +219,8 @@ func Install(h Host) error {
 
 // Uninstall stops the node, removes the polkit rule before anything it guards, then the template
 // and binary, and reports what is left (uninstall.go). Only with purge does it remove the node's
-// state directories; it never deletes an account, a workspace or an agent drop-in.
+// state directories and the accounts and workspaces install and setup recorded making
+// (created.go), each only while it still matches its record; anything else is listed.
 func Uninstall(h Host, w io.Writer, purge bool) error {
 	if h.Euid != 0 {
 		return errors.New("cilock node uninstall must run as root")
@@ -234,6 +238,13 @@ func Uninstall(h Host, w io.Writer, purge bool) error {
 			return err
 		}
 	}
+	var kept []Leftover
+	if purge {
+		var err error
+		if kept, err = h.purgeRecorded(); err != nil {
+			return err
+		}
+	}
 	agents, err := h.enabledAgents()
 	if err != nil {
 		return err
@@ -242,6 +253,7 @@ func Uninstall(h Host, w io.Writer, purge bool) error {
 	if err != nil {
 		return err
 	}
+	left = dedupe(kept, left)
 	if err := h.daemonReload(); err != nil {
 		return err
 	}
