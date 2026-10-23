@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"io"
 )
@@ -25,4 +26,9 @@ import (
 // error check always true on the platforms that build this stub.
 var errNodeLinuxOnly = errors.New("cilock node status: the node is a systemd unit and a TPM key, so it runs on Linux only")
 
-func runNodeStatus(io.Writer, string, string, bool) error { return errNodeLinuxOnly }
+type nodeStatusOptions struct {
+	device, stateDir, platformURL string
+	offline                       bool
+}
+
+func runNodeStatus(context.Context, io.Writer, nodeStatusOptions) error { return errNodeLinuxOnly }

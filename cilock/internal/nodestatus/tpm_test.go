@@ -19,6 +19,7 @@
 package nodestatus
 
 import (
+	"crypto"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -32,14 +33,19 @@ import (
 )
 
 type fakeTPM struct {
-	ek     string
-	ekErr  error
-	key    NodeKey
-	keyErr error
+	ek      string
+	ekErr   error
+	key     NodeKey
+	keyErr  error
+	signer  crypto.Signer
+	signErr error
 }
 
 func (f fakeTPM) EKSHA256() (string, error)                 { return f.ek, f.ekErr }
 func (f fakeTPM) ReadNodeKey(nodetpm.Blob) (NodeKey, error) { return f.key, f.keyErr }
+func (f fakeTPM) NodeSigner(nodetpm.Blob) (crypto.Signer, func(), error) {
+	return f.signer, func() {}, f.signErr
+}
 
 var goodTPM = fakeTPM{ek: "ee11", key: NodeKey{SHA256: "kk22", Attributes: []string{"fixedTPM", "sign"}}}
 

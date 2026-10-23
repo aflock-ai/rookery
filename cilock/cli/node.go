@@ -57,7 +57,8 @@ func nodeEnrollCmd() *cobra.Command {
 }
 
 func nodeStatusCmd() *cobra.Command {
-	var device, stateDir string
+	var device, stateDir, platformURL string
+	var offline bool
 	// The Short text and flags are the published CLI surface (cli_surface.json,
 	// proved in formal/cilock-cli); --json joins them with its own regeneration.
 	cmd := &cobra.Command{
@@ -65,9 +66,15 @@ func nodeStatusCmd() *cobra.Command {
 		Short: "Print the EK fingerprint an approver compares, and this node's registration",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runNodeStatus(cmd.OutOrStdout(), device, stateDir, false)
+			if platformURL == "" {
+				platformURL = config.DefaultPlatformURL
+			}
+			return runNodeStatus(cmd.Context(), cmd.OutOrStdout(), nodeStatusOptions{device: device, stateDir: stateDir,
+				platformURL: platformURL, offline: offline})
 		},
 	}
 	nodeFlags(cmd, &device, &stateDir)
+	cmd.Flags().StringVar(&platformURL, "platform-url", "", "platform this node registered with, asked about the registration (default "+config.DefaultPlatformURL+")")
+	cmd.Flags().BoolVar(&offline, "offline", false, "do not ask the platform; the platform line reads unknown")
 	return cmd
 }

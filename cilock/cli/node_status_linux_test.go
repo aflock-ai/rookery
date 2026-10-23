@@ -20,6 +20,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,12 +72,13 @@ func TestStatusWithoutATPMStillReportsTheHost(t *testing.T) {
 	noTPM := func(string) (nodestatus.TPM, func(), error) {
 		return nil, nil, &os.PathError{Op: "open", Path: "/dev/tpmrm0", Err: syscall.EACCES}
 	}
-	facts := statusFacts(r, "/dev/tpmrm0", filepath.Join(t.TempDir(), "state"), noTPM)
+	facts := statusFacts(r, "/dev/tpmrm0", filepath.Join(t.TempDir(), "state"), noTPM,
+		platformAsker(context.Background(), nodeStatusOptions{platformURL: "https://platform.example"}))
 	states := map[string]string{}
 	for _, f := range facts {
 		states[f.ID] = f.State
 	}
-	for id, want := range map[string]string{"tpm": nodestatus.StateUnknown, "ek": nodestatus.StateUnknown, "template": nodestatus.StateAbsent, "node_sock": nodestatus.StateAbsent} {
+	for id, want := range map[string]string{"tpm": nodestatus.StateUnknown, "ek": nodestatus.StateUnknown, "template": nodestatus.StateAbsent, "node_sock": nodestatus.StateAbsent, "platform": nodestatus.StateUnknown} {
 		if states[id] != want {
 			t.Errorf("%s is %q, want %s", id, states[id], want)
 		}

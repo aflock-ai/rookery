@@ -17,6 +17,9 @@
 package nodestatus
 
 import (
+	"crypto"
+
+	"github.com/aflock-ai/rookery/cilock/internal/nodesign"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -33,6 +36,27 @@ func (d DeviceTPM) EKSHA256() (string, error) {
 	}
 	defer nodetpm.Flush(d.T, ek)
 	return nodetpm.SPKISHA256(ek.Public)
+}
+
+// NodeSigner loads b under a fresh SRK; the key signs inside the TPM and
+// close flushes both.
+func (d DeviceTPM) NodeSigner(b nodetpm.Blob) (crypto.Signer, func(), error) {
+	srk, err := nodetpm.CreateSRK(d.T)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, err := nodetpm.Load(d.T, srk, &b)
+	if err != nil {
+		nodetpm.Flush(d.T, srk)
+		return nil, nil, err
+	}
+	release := func() { nodetpm.Flush(d.T, key); nodetpm.Flush(d.T, srk) }
+	cs, err := nodesign.NewCryptoSigner(d.T, key)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return cs, release, nil
 }
 
 // ReadNodeKey loads b under a fresh SRK and asks the TPM for the loaded

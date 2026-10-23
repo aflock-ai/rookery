@@ -131,8 +131,15 @@ var means = map[string]map[string]string{
 		StateAbsent:     "This host is not enrolled, so it cannot sign launch receipts. Run cilock node enroll.",
 		StateLoadFailed: "The key in node.json does not load in this TPM: it was made on another host, or the TPM was cleared. Receipts cannot be signed.",
 	},
+	IDPlatform: {
+		StateLive:    "The platform holds this registration live now: activated, unrevoked, inside its window, under an unrevoked EK approval.",
+		StateRevoked: "The platform has revoked this registration or the EK approval under it, so receipts from this host fail B2. An owner re-approves the EK, then run cilock node setup.",
+		StateExpired: "This registration's validity window has ended or not begun, so receipts from this host fail B2. Run cilock node setup to register again.",
+		StatePending: "Registration was started on the platform and never finished. Run cilock node setup.",
+		StateDiffers: "The platform's answer does not name the registration node.json records. Run cilock node setup.",
+	},
 	IDRegistration: {
-		StateRecorded:   "What enroll recorded in node.json. Status has not asked the platform, so this does not say the registration is valid or unrevoked.",
+		StateRecorded:   "What enroll recorded in node.json. This line has not asked the platform, so it does not say the registration is valid or unrevoked; the platform line does.",
 		StateIncomplete: "Enroll made a key but did not finish registering it, so receipts it signs would fail B2. Run cilock node enroll again.",
 		StateAbsent:     "No registration, so receipts from this host would fail B2.",
 	},
@@ -192,7 +199,7 @@ func WriteJSON(w io.Writer, facts []Fact, at time.Time, uid int) error {
 }
 
 var labels = map[string]string{IDTemplate: "template unit", IDPolkit: "polkit rule", IDNodeSock: "node.sock",
-	IDTPM: "tpm", IDEK: "ek sha256", IDNodeKey: "node key", IDRegistration: "registration",
+	IDTPM: "tpm", IDEK: "ek sha256", IDNodeKey: "node key", IDRegistration: "registration", IDPlatform: itemPlatform,
 	IDAgents: "agents", IDPrincipal: "principal"}
 
 const indent = "                          "

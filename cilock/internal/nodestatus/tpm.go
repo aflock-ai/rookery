@@ -17,6 +17,7 @@
 package nodestatus
 
 import (
+	"crypto"
 	"errors"
 	"io/fs"
 	"strings"
@@ -31,6 +32,8 @@ import (
 type TPM interface {
 	EKSHA256() (string, error)
 	ReadNodeKey(b nodetpm.Blob) (NodeKey, error)
+	// NodeSigner loads b and signs with it inside the TPM; close flushes it.
+	NodeSigner(b nodetpm.Blob) (signer crypto.Signer, close func(), err error)
 }
 
 // NodeKey is the loaded node key: its SPKI digest and the attributes set on
@@ -65,6 +68,12 @@ func (e *KeyLoadError) Unwrap() error { return e.Err }
 // openErr. Each fact stands alone: one failed read makes that fact unknown
 // and the others are still read.
 func TPMFacts(device string, tpm TPM, openErr error, stateDir string) []Fact {
+	return TPMFactsAsking(device, tpm, openErr, stateDir, nil)
+}
+
+// TPMFactsAsking is TPMFacts plus, when ask is set, the platform fact asked
+// from the same node.json snapshot and node key fact.
+func TPMFactsAsking(device string, tpm TPM, openErr error, stateDir string, ask func(*nodeenroll.State, Fact) Fact) []Fact {
 	dev := []Item{{"device", device}}
 	var facts []Fact
 	switch {
@@ -81,11 +90,18 @@ func TPMFacts(device string, tpm TPM, openErr error, stateDir string) []Fact {
 	st, err := nodeenroll.LoadState(stateDir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist) || (err == nil && st == nil):
-		return append(facts, describe(IDNodeKey, StateAbsent, stateFile), describe(IDRegistration, StateAbsent, stateFile))
+		facts = append(facts, describe(IDNodeKey, StateAbsent, stateFile), describe(IDRegistration, StateAbsent, stateFile))
+		st = nil
 	case err != nil:
-		return append(facts, unknown(IDNodeKey, err, stateFile...), unknown(IDRegistration, err, stateFile...))
+		facts = append(facts, unknown(IDNodeKey, err, stateFile...), unknown(IDRegistration, err, stateFile...))
+		st = nil
+	default:
+		facts = append(facts, nodeKeyFact(tpm, st, stateFile), registrationFact(st, stateFile))
 	}
-	return append(facts, nodeKeyFact(tpm, st, stateFile), registrationFact(st, stateFile))
+	if ask != nil {
+		facts = append(facts, ask(st, facts[len(facts)-2]))
+	}
+	return facts
 }
 
 func ekFact(tpm TPM) Fact {
@@ -120,5 +136,5 @@ func registrationFact(st *nodeenroll.State, ev []Item) Fact {
 	if st.RegistrationGitoid == "" {
 		return describe(IDRegistration, StateIncomplete, ev)
 	}
-	return describe(IDRegistration, StateRecorded, append(ev, Item{"gitoid", st.RegistrationGitoid}, Item{"tenant", st.TenantID}))
+	return describe(IDRegistration, StateRecorded, append(ev, Item{itemGitoid, st.RegistrationGitoid}, Item{"tenant", st.TenantID}))
 }

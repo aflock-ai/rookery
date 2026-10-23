@@ -134,7 +134,7 @@ func PrincipalFact(stateDir string, now time.Time) Fact {
 	}
 	state := StateStale
 	for _, a := range agents {
-		ev = append(ev, Item{"agent", a.AgentID}, Item{"platform", a.PlatformURL})
+		ev = append(ev, Item{"agent", a.AgentID}, Item{itemPlatform, a.PlatformURL})
 		if !a.Expired(now) {
 			state = StateEnrolled
 		}
@@ -146,14 +146,23 @@ func PrincipalFact(stateDir string, now time.Time) Fact {
 var problem = map[string]bool{
 	StateAbsent: true, StateDiffers: true, StateUnsafe: true, StateStale: true,
 	StateLoadFailed: true, StateIncomplete: true, StateInvalid: true,
+	StateRevoked: true, StateExpired: true, StatePending: true,
 }
 
-// verdict is the last line of the human form.
+// verdict is the last line of the human form. Only a live platform answer
+// lets "Ready to launch" stand without a caveat; an unknown one is the
+// caveat, never a pass.
 func verdict(facts []Fact) string {
-	n, unk := 0, CountUnknown(facts)
-	for _, f := range facts {
-		if problem[f.State] {
+	n, unk := 0, 0
+	var platform *Fact
+	for i, f := range facts {
+		switch {
+		case problem[f.State]:
 			n++
+		case f.ID == IDPlatform:
+			platform = &facts[i]
+		case f.State == StateUnknown:
+			unk++
 		}
 	}
 	switch {
@@ -164,5 +173,15 @@ func verdict(facts []Fact) string {
 	case unk > 0:
 		return "Not known: " + strconv.Itoa(unk) + " part(s) could not be read. Run as the node account or root to see them."
 	}
-	return "Ready to launch. Status has not asked the platform whether the registration is still valid."
+	return "Ready to launch. " + platformCaveat(platform)
+}
+
+func platformCaveat(p *Fact) string {
+	switch {
+	case p == nil:
+		return "Status has not asked the platform whether the registration is still valid."
+	case p.State == StateLive:
+		return "The platform holds this registration live."
+	}
+	return "The platform could not confirm the registration: " + p.Why
 }

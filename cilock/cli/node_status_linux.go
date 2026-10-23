@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeenroll"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
 	"github.com/aflock-ai/rookery/cilock/internal/nodestatus"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
@@ -50,15 +52,41 @@ func hostFacts(r nodestatus.Reader) []nodestatus.Fact {
 	}
 }
 
+// nodeStatusOptions are the status command's flags.
+type nodeStatusOptions struct {
+	device, stateDir, platformURL string
+	offline, asJSON               bool // asJSON has no flag yet; --json joins with its own surface regeneration
+}
+
 // statusFacts is every fact status reads: the TPM ones, each of which is
-// unknown on its own when its read fails, then the host files and socket.
-func statusFacts(r nodestatus.Reader, device, stateDir string, open func(string) (nodestatus.TPM, func(), error)) []nodestatus.Fact {
+// unknown on its own when its read fails, then the platform's answer about
+// the registration (asked with the node key, unless ask is nil), then the
+// host files and socket.
+func statusFacts(r nodestatus.Reader, device, stateDir string, open func(string) (nodestatus.TPM, func(), error), ask func(nodestatus.TPM) func(*nodeenroll.State, nodestatus.Fact) nodestatus.Fact) []nodestatus.Fact {
 	tpm, closeTPM, err := open(device)
 	if err == nil {
 		defer closeTPM()
 	}
-	facts := append(nodestatus.TPMFacts(device, tpm, err, stateDir), nodestatus.PrincipalFact(stateDir, time.Now()))
+	var asker func(*nodeenroll.State, nodestatus.Fact) nodestatus.Fact
+	if ask != nil {
+		asker = ask(tpm)
+	}
+	facts := append(nodestatus.TPMFactsAsking(device, tpm, err, stateDir, asker), nodestatus.PrincipalFact(stateDir, time.Now()))
 	return append(facts, hostFacts(r)...)
+}
+
+// platformAsker asks the platform with the node key the TPM holds; a nil
+// TPM (one that could not be opened) asks nothing.
+func platformAsker(ctx context.Context, o nodeStatusOptions) func(nodestatus.TPM) func(*nodeenroll.State, nodestatus.Fact) nodestatus.Fact {
+	return func(tpm nodestatus.TPM) func(*nodeenroll.State, nodestatus.Fact) nodestatus.Fact {
+		a := nodestatus.PlatformAsk{PlatformURL: o.platformURL, Offline: o.offline, Read: nodestatus.NewSelfRead(o.platformURL)}
+		if tpm != nil {
+			a.TPM = tpm
+		}
+		return func(st *nodeenroll.State, key nodestatus.Fact) nodestatus.Fact {
+			return nodestatus.PlatformFact(ctx, a, st, key)
+		}
+	}
 }
 
 func openDeviceTPM(device string) (nodestatus.TPM, func(), error) {
@@ -113,6 +141,7 @@ func writeNodeStatus(w io.Writer, facts []nodestatus.Fact, asJSON, ec2 bool) err
 	return nil
 }
 
-func runNodeStatus(w io.Writer, device, stateDir string, asJSON bool) error {
-	return writeNodeStatus(w, statusFacts(nodestatus.Reader{Root: "/"}, device, stateDir, openDeviceTPM), asJSON, onEC2("/"))
+func runNodeStatus(ctx context.Context, w io.Writer, o nodeStatusOptions) error {
+	facts := statusFacts(nodestatus.Reader{Root: "/"}, o.device, o.stateDir, openDeviceTPM, platformAsker(ctx, o))
+	return writeNodeStatus(w, facts, o.asJSON, onEC2("/"))
 }
