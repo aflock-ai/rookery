@@ -20,6 +20,7 @@ package nodesetup
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -33,7 +34,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const ek = "3b1e9c0477a2f1d05e880c3a6b9f2d71a4e01f5c98b37e26c0d41a9b55f8e612"
+// ekDER stands in for the EK SPKI; setup only hashes it and hands it on.
+var ekDER = []byte("test EK SubjectPublicKeyInfo")
 
 // fakeHost is a root host under a temp dir. Commands are recorded; `install
 // -d` makes the directory and useradd adds the account, so later phases see
@@ -118,14 +120,22 @@ func defaults() Defaults {
 
 func runSetup(t *testing.T, f *fakeHost, d Defaults) (string, error) {
 	t.Helper()
+	return runWith(t, f, d, &fakeApprover{})
+}
+
+func runWith(t *testing.T, f *fakeHost, d Defaults, a *fakeApprover) (string, error) {
+	t.Helper()
 	var out bytes.Buffer
-	err := RunHost(Env{Host: f.Host, Out: &out, EKSHA256: func() (string, error) { return ek, nil }}, d)
+	t.Setenv("CILOCK_STATE_DIR", t.TempDir()) // restored after: setup points it at root's store
+	env := Env{Ctx: context.Background(), Host: f.Host, Out: &out, ReadEK: func() (EK, error) { return EK{PublicDER: ekDER}, nil },
+		Approve: a.wait, Activate: a.activate}
+	err := RunHost(env, d)
 	return out.String(), err
 }
 
 // With no flags: the boundary is installed, the node's directories exist,
 // a dedicated cilock-agent account and its workspace are made and enabled,
-// and the approver gets the digest, its ends to compare, and the page.
+// and the approver gets the digest, its ends to compare, and a code to type.
 func TestRunHostTakesAFreshHostToWaitingForApproval(t *testing.T) {
 	f := newHost(t)
 	out, err := runSetup(t, f, defaults())
@@ -147,8 +157,8 @@ func TestRunHostTakesAFreshHostToWaitingForApproval(t *testing.T) {
 	}
 	_, err = os.Stat(filepath.Join(f.Root, "/etc/systemd/system/cilock-agent@cilock-agent.service.d/10-agent.conf"))
 	require.NoError(t, err, "the agent's drop-in is written")
-	for _, want := range []string{"acme (" + acme.ID + ")", "(login; --tenant)", "cilock-agent", "3b1e 9c04 77a2", "first 3b1e9c04, last 55f8e612",
-		"https://platform.example.com/settings/directory?tab=organization#nodes", "the passkey approval is the authority"} {
+	for _, want := range []string{"acme (" + acme.ID + ")", "(login; --tenant)", "cilock-agent", groupHex(ekHex())[:14], "first " + ekHex()[:8] + ", last " + ekHex()[56:],
+		"WDJB-MJHT", "https://platform.example.com/auth/node-approve and type the code", "approved in acme", "the passkey approval is the authority"} {
 		require.Contains(t, out, want)
 	}
 }
@@ -247,11 +257,12 @@ func TestRunHostRefusesWithoutRootOrATPM(t *testing.T) {
 	}
 }
 
-func TestRunHostRefusesAnEKDigestThatIsNotOne(t *testing.T) {
+func TestRunHostStopsWhenTheEKCannotBeRead(t *testing.T) {
 	f := newHost(t)
 	var out bytes.Buffer
-	err := RunHost(Env{Host: f.Host, Out: &out, EKSHA256: func() (string, error) { return "abc", nil }}, defaults())
-	require.ErrorContains(t, err, "not 64 lowercase hex")
-	err = RunHost(Env{Host: f.Host, Out: &out, EKSHA256: func() (string, error) { return "", errors.New("tpm busy") }}, defaults())
+	a := &fakeApprover{}
+	err := RunHost(Env{Ctx: context.Background(), Host: f.Host, Out: &out, Approve: a.wait,
+		ReadEK: func() (EK, error) { return EK{}, errors.New("tpm busy") }}, defaults())
 	require.ErrorContains(t, err, "tpm busy")
+	require.Zero(t, a.calls, "no approval is asked for without an EK")
 }

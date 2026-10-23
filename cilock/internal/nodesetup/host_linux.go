@@ -17,13 +17,13 @@
 package nodesetup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
@@ -38,12 +38,17 @@ const (
 	NodeRuntimeDir = nodeinstall.NodeRuntimeDir
 )
 
-// Env is the host setup acts on and where it reports.
+// Env is the host setup acts on and where it reports. Ctx ends the wait
+// for approval (Ctrl-C); ReadEK reads the TPM as root; Approve waits for the
+// approval (nodeapprove.Client.Wait); Activate redeems the agent principal
+// the approval delivered (auth.ActivateEnrolledAgent).
 type Env struct {
-	Host nodeinstall.Host
-	Out  io.Writer
-	// EKSHA256 reads this TPM's endorsement key digest as root.
-	EKSHA256 func() (string, error)
+	Ctx      context.Context
+	Host     nodeinstall.Host
+	Out      io.Writer
+	ReadEK   func() (EK, error)
+	Approve  Approver
+	Activate Activator
 }
 
 // ErrNoTPM is a host setup cannot make an ALPS 2 node of.
@@ -51,9 +56,9 @@ var ErrNoTPM = errors.New("this host has no TPM 2.0 at /dev/tpmrm0, so it cannot
 	"Turn on fTPM or PTT in firmware, or on AWS launch the instance with NitroTPM. Without one, collections from here reach ALPS 1 at most")
 
 // RunHost is setup's root phases: check the host, install the boundary, make
-// the node's directories, add the agent, and print what the approver needs.
-// Each phase is safe to repeat, so a rerun picks up where the last one
-// stopped. It never enrolls or runs anything as the node: that is not root's.
+// the node's directories, add the agent, and wait for a human to approve this
+// TPM. Each phase is safe to repeat, so a rerun picks up where the last one
+// stopped, the open approval request included. It never enrolls or runs anything as the node: that is not root's.
 func RunHost(env Env, d Defaults) error {
 	w := env.Out
 	h := env.Host
@@ -93,20 +98,12 @@ func RunHost(env Env, d Defaults) error {
 	}
 
 	say(w, "\n4/4 Approve this TPM (a tenant owner or admin, with a passkey)\n")
-	ek, err := env.EKSHA256()
+	a, err := approve(env.Ctx, env, d)
 	if err != nil {
-		return fmt.Errorf("reading this TPM's endorsement key: %w", err)
+		return err
 	}
-	if !sha256Hex.MatchString(ek) {
-		return fmt.Errorf("reading this TPM's endorsement key: digest %q is not 64 lowercase hex characters", ek)
-	}
-	say(w, "  EK sha256   %s\n", groupHex(ek))
-	say(w, "  Compare     first %s, last %s, with the approval page\n", ek[:8], ek[len(ek)-8:])
-	say(w, "  Open        %s\n", strings.TrimRight(d.Platform.Value, "/")+"/settings/directory?tab=organization#nodes")
-	return nil
+	return principal(env, d, a)
 }
-
-var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func tenantLabel(d Defaults) string {
 	if d.TenantName == "" {

@@ -17,18 +17,23 @@
 package cli
 
 import (
+	"crypto/x509"
 	"fmt"
 	"os"
+	"os/signal"
 	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
+	"github.com/aflock-ai/rookery/cilock/internal/auth"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeapprove"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeenroll"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
 	"github.com/aflock-ai/rookery/cilock/internal/nodesetup"
-	"github.com/aflock-ai/rookery/cilock/internal/nodestatus"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
+	"github.com/google/go-tpm/tpm2"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -75,7 +80,11 @@ func nodeSetupCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return nodesetup.RunHost(nodesetup.Env{Host: h, Out: cmd.OutOrStdout(), EKSHA256: readEK}, d)
+			// Ctrl-C ends the wait for approval and leaves the request to resume.
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			client := &nodeapprove.Client{BaseURL: d.Platform.Value}
+			return nodesetup.RunHost(nodesetup.Env{Ctx: ctx, Host: h, Out: cmd.OutOrStdout(), ReadEK: readEK, Approve: client.Wait, Activate: auth.ActivateEnrolledAgent}, d)
 		},
 	}
 	f := cmd.Flags()
@@ -116,11 +125,30 @@ func configuredNode(root string) nodesetup.Configured {
 	return c
 }
 
-func readEK() (string, error) {
+// readEK reads the EK as the platform will see it: the DER SPKI of the
+// default-template RSA EK and, when the TPM holds one, its certificate.
+func readEK() (nodesetup.EK, error) {
 	t, err := nodetpm.OpenDevice("/dev/tpmrm0")
 	if err != nil {
-		return "", err
+		return nodesetup.EK{}, err
 	}
 	defer func() { _ = t.Close() }()
-	return nodestatus.DeviceTPM{T: t}.EKSHA256()
+	ek, err := nodetpm.CreateEK(t)
+	if err != nil {
+		return nodesetup.EK{}, err
+	}
+	defer nodetpm.Flush(t, ek)
+	pub, err := tpm2.Pub(ek.Public)
+	if err != nil {
+		return nodesetup.EK{}, err
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nodesetup.EK{}, err
+	}
+	cert, err := nodetpm.ReadEKCert(t)
+	if err != nil {
+		return nodesetup.EK{}, err
+	}
+	return nodesetup.EK{PublicDER: der, CertDER: cert}, nil
 }
