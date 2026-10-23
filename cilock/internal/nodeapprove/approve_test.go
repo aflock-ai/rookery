@@ -74,8 +74,10 @@ type fakePlatform struct {
 	interval  int // the code answer's interval; 5 when zero
 	approveEK string
 	onPoll    func(n int) // runs before poll n (1-based) is answered
-	page      string      // with userCode, overrides what the code request answers
-	userCode  string
+	// deliver adds the principal fields to a 200, from the last code request.
+	deliver  func(code map[string]any) map[string]any
+	page     string // with userCode, overrides what the code request answers
+	userCode string
 }
 
 type answerSpec struct {
@@ -147,17 +149,23 @@ func (f *fakePlatform) token(w http.ResponseWriter, _ *http.Request) {
 	f.mu.Lock()
 	a := f.answers[min(f.polls, len(f.answers)-1)]
 	f.polls++
-	n, hook := f.polls, f.onPoll
+	n, hook, deliver, code := f.polls, f.onPoll, f.deliver, f.lastCode
 	f.mu.Unlock()
 	if hook != nil {
 		hook(n)
 	}
 	switch {
 	case a.status == http.StatusOK:
-		writeJSON(w, http.StatusOK, map[string]any{
+		body := map[string]any{
 			"token_type": "node-approval", "tenant_id": tenant, "tenant_name": "acme",
 			"approval_id": "appr-1", "ek_spki_sha256": f.approveEK, "approval_gitoid": "gitoid:blob:sha256:ab",
-		})
+		}
+		if deliver != nil {
+			for k, v := range deliver(code) {
+				body[k] = v
+			}
+		}
+		writeJSON(w, http.StatusOK, body)
 	case a.err != "":
 		writeJSON(w, a.status, map[string]string{"error": a.err})
 	default:
@@ -214,8 +222,9 @@ func newRig(t *testing.T, answers ...answerSpec) *rig {
 	clk := &clock{now: time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)}
 	return &rig{
 		f: f, clk: clk, dir: filepath.Join(t.TempDir(), "setup"), ekHash: sumHex(der),
-		c:  &Client{BaseURL: srv.URL, Now: clk.Now, After: clk.After},
-		ev: Evidence{TenantID: tenant, EKPublicDER: der, Host: "build-01", OS: "Ubuntu 24.04.1 LTS"},
+		c: &Client{BaseURL: srv.URL, Now: clk.Now, After: clk.After},
+		ev: Evidence{TenantID: tenant, EKPublicDER: der, Host: "build-01", OS: "Ubuntu 24.04.1 LTS",
+			Agent: AgentRequest{Name: "node build-01", TTLSeconds: 28800}},
 	}
 }
 
@@ -258,11 +267,17 @@ func TestWaitSendsTheNodeClientContract(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ClientID, r.f.lastCode["client_id"])
 	require.Equal(t, Scope, r.f.lastCode["scope"])
+	approval := r.f.lastCode["approval"].(map[string]any)
+	require.NotEmpty(t, approval["seal_pub"])
+	require.NotEmpty(t, approval["state"])
+	delete(approval, "seal_pub")
+	delete(approval, "state")
 	require.Equal(t, map[string]any{
 		"kind": Kind, "tenant_id": tenant, "host": "build-01", "os": "Ubuntu 24.04.1 LTS",
 		"ek_public_der_b64": base64.StdEncoding.EncodeToString(r.ev.EKPublicDER),
 		"ek_cert_der_b64":   base64.StdEncoding.EncodeToString(r.ev.EKCertDER),
-	}, r.f.lastCode["approval"])
+		"name":              "node build-01", "ttl_seconds": float64(28800),
+	}, approval)
 
 	r = newRig(t, approved)
 	_, err = r.wait(context.Background())

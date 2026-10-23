@@ -36,7 +36,10 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/config"
 )
 
@@ -61,17 +64,29 @@ const (
 
 // Evidence is what the request carries about this machine. EKPublicDER is the
 // EK's DER SubjectPublicKeyInfo; EKCertDER is its certificate when the TPM
-// holds one, and absent otherwise.
+// holds one, and absent otherwise. Agent is the principal the same ceremony
+// mints for the node.
 type Evidence struct {
 	TenantID    string
 	EKPublicDER []byte
 	EKCertDER   []byte
 	Host        string
 	OS          string
+	Agent       AgentRequest
 }
 
-// Approval is the platform's 200 answer: the allowlist row a human signed.
-// No credential comes with it; registration proves the TPM separately.
+// AgentRequest is the agent principal asked for beside the EK, with the
+// bounds of agent enrollment: a name of 1..128 characters, an optional
+// repository hint, and a lifetime of 900..604800 seconds.
+type AgentRequest struct {
+	Name       string
+	Repo       string
+	TTLSeconds int64
+}
+
+// Approval is the platform's 200 answer: the allowlist row a human signed,
+// and the agent principal the ceremony minted beside it. Registration proves
+// the TPM separately.
 type Approval struct {
 	TokenType      string `json:"token_type"`
 	TenantID       string `json:"tenant_id"`
@@ -79,6 +94,19 @@ type Approval struct {
 	ApprovalID     string `json:"approval_id"`
 	EKSPKISHA256   string `json:"ek_spki_sha256"`
 	ApprovalGitoid string `json:"approval_gitoid"`
+
+	AgentID          string `json:"agent_id,omitempty"`
+	DisplayName      string `json:"display_name,omitempty"`
+	ExpiresAt        string `json:"expires_at,omitempty"`
+	EphemeralPub     string `json:"ephemeral_pub,omitempty"`
+	SealedCredential string `json:"sealed_credential,omitempty"`
+	UserID           string `json:"user_id,omitempty"`
+	Email            string `json:"email,omitempty"`
+
+	// Credential is the principal's credential, opened in this process. It is
+	// empty when this run resumed a request: the seal key is never saved, so
+	// only the run that asked can open what was sealed to it.
+	Credential string `json:"-"`
 }
 
 // ErrDenied is the approver saying no, or the ceremony refusing. It is a
@@ -125,13 +153,22 @@ func (c *Client) Wait(ctx context.Context, dir string, ev Evidence, prompt func(
 	if _, err := x509.ParsePKIXPublicKey(ev.EKPublicDER); err != nil {
 		return nil, fmt.Errorf("the endorsement key is not a DER public key: %w", err)
 	}
+	if err := checkAgent(ev.Agent); err != nil {
+		return nil, err
+	}
 	sum := sha256.Sum256(ev.EKPublicDER)
-	p, err := c.open(ctx, dir, ev, hex.EncodeToString(sum[:]))
+	p, seal, err := c.open(ctx, dir, ev, hex.EncodeToString(sum[:]))
 	if err != nil {
 		return nil, err
 	}
 	prompt(*p)
 	a, err := c.poll(ctx, p, ev.TenantID)
+	if err == nil {
+		err = openPrincipal(a, seal)
+	}
+	if err != nil {
+		a = nil
+	}
 	if err != nil && ctx.Err() == nil {
 		// Terminal: re-polling this code cannot start succeeding.
 		err = errors.Join(err, clearPending(dir))
@@ -140,22 +177,65 @@ func (c *Client) Wait(ctx context.Context, dir string, ev Evidence, prompt func(
 }
 
 // open resumes the saved request when it is unexpired and names this EK, and
-// otherwise asks for a new one and saves it whole before anyone sees it.
-func (c *Client) open(ctx context.Context, dir string, ev Evidence, ekSum string) (*Pending, error) {
+// otherwise asks for a new one and saves it whole before anyone sees it. The
+// seal key comes back only for a new request; a resumed one has none.
+func (c *Client) open(ctx context.Context, dir string, ev Evidence, ekSum string) (*Pending, *auth.SealKey, error) {
 	p, err := loadPending(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if c.resumable(p, ev, ekSum) {
-		return p, nil
+		return p, nil, nil
 	}
 	if err := clearPending(dir); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if p, err = c.request(ctx, ev, ekSum); err != nil {
-		return nil, err
+	seal, err := auth.NewSealKey()
+	if err != nil {
+		return nil, nil, err
 	}
-	return p, savePending(dir, p)
+	if p, err = c.request(ctx, ev, ekSum, seal); err != nil {
+		return nil, nil, err
+	}
+	return p, seal, savePending(dir, p)
+}
+
+// checkAgent refuses, before any request, a principal the platform would
+// refuse: agent enrollment's bounds on the name and the lifetime.
+func checkAgent(a AgentRequest) error {
+	n := utf8.RuneCountInString(a.Name)
+	if n < 1 || n > 128 || !utf8.ValidString(a.Name) || strings.IndexFunc(a.Name, unicode.IsControl) >= 0 {
+		return fmt.Errorf("the agent principal's name %q must be 1 to 128 characters with no control characters", a.Name)
+	}
+	if utf8.RuneCountInString(a.Repo) > 200 {
+		return errors.New("the agent principal's repository hint is longer than 200 characters")
+	}
+	if a.TTLSeconds < 900 || a.TTLSeconds > 604800 {
+		return fmt.Errorf("the agent principal's lifetime %ds is outside 900..604800 seconds", a.TTLSeconds)
+	}
+	return nil
+}
+
+// openPrincipal opens the credential sealed to this run's key. An answer with
+// nothing sealed (a resumed run, or a poll after the platform handed the
+// ciphertext over) carries no credential; one with a seal must name the
+// principal and open, or nothing is accepted.
+func openPrincipal(a *Approval, seal *auth.SealKey) error {
+	if a.SealedCredential == "" && a.EphemeralPub == "" {
+		return nil
+	}
+	if a.AgentID == "" {
+		return errors.New("the platform sealed an agent credential without naming the principal; nothing was stored")
+	}
+	if seal != nil {
+		credential, err := seal.Open(a.EphemeralPub, a.SealedCredential)
+		if err != nil {
+			return errors.New("the sealed agent credential could not be opened; nothing was stored")
+		}
+		a.Credential = credential
+	}
+	a.EphemeralPub, a.SealedCredential = "", ""
+	return nil
 }
 
 // resumable reports whether the saved request is this run's: the same EK,
@@ -177,16 +257,23 @@ type codeResponse struct {
 	Interval        int    `json:"interval"`
 }
 
-func (c *Client) request(ctx context.Context, ev Evidence, ekSum string) (*Pending, error) {
-	approval := map[string]string{
+func (c *Client) request(ctx context.Context, ev Evidence, ekSum string, seal *auth.SealKey) (*Pending, error) {
+	approval := map[string]any{
 		"kind":              Kind,
 		"tenant_id":         ev.TenantID,
 		"ek_public_der_b64": base64.StdEncoding.EncodeToString(ev.EKPublicDER),
 		"host":              ev.Host,
 		"os":                ev.OS,
+		"seal_pub":          seal.PublicKeyB64(),
+		"state":             seal.State(),
+		"name":              ev.Agent.Name,
+		"ttl_seconds":       ev.Agent.TTLSeconds,
 	}
 	if len(ev.EKCertDER) > 0 {
 		approval["ek_cert_der_b64"] = base64.StdEncoding.EncodeToString(ev.EKCertDER)
+	}
+	if ev.Agent.Repo != "" {
+		approval["repo"] = ev.Agent.Repo
 	}
 	body, err := json.Marshal(map[string]any{"client_id": ClientID, "scope": Scope, "approval": approval})
 	if err != nil {
