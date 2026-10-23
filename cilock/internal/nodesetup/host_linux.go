@@ -31,10 +31,11 @@ import (
 )
 
 // Node directories the commands run as the node account need before any
-// service makes them: cilock-node cannot create either itself.
+// service makes them: cilock-node cannot create either itself. They are
+// nodeinstall's, so the paths setup makes are the ones uninstall removes.
 const (
-	NodeStateDir   = "/var/lib/cilock-node"
-	NodeRuntimeDir = "/run/cilock-node"
+	NodeStateDir   = nodeinstall.NodeStateDir
+	NodeRuntimeDir = nodeinstall.NodeRuntimeDir
 )
 
 // Env is the host setup acts on and where it reports.

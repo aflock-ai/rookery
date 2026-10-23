@@ -22,6 +22,7 @@ package nodeinstall
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -213,9 +214,10 @@ func Install(h Host) error {
 	return h.daemonReload()
 }
 
-// Uninstall stops the node, removes the polkit rule before anything it guards, then the rest.
-// It keeps the accounts, whose files may outlive the boundary.
-func Uninstall(h Host) error {
+// Uninstall stops the node, removes the polkit rule before anything it guards, then the template
+// and binary, and reports what is left (uninstall.go). Only with purge does it remove the node's
+// state directories; it never deletes an account, a workspace or an agent drop-in.
+func Uninstall(h Host, w io.Writer, purge bool) error {
 	if h.Euid != 0 {
 		return errors.New("cilock node uninstall must run as root")
 	}
@@ -225,19 +227,24 @@ func Uninstall(h Host) error {
 	if err := os.Remove(h.path(PolkitRulePath)); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing %s: %w", PolkitRulePath, err)
 	}
-	var paths []string
-	for _, glob := range []string{"/etc/systemd/system/cilock-agent@*.service.d", "/etc/tmpfiles.d/cilock-agent-*.conf"} {
-		m, err := filepath.Glob(h.path(glob))
-		if err != nil {
-			return err
-		}
-		paths = append(paths, m...)
-	}
-	paths = append(paths, h.path(nodeunit.TemplatePath), h.path(tmpfilesNode), h.path(nodeunit.ShimPath))
-	for _, p := range paths {
-		if err := os.RemoveAll(p); err != nil {
+	// The agent drop-ins stay: without the template and the rule they launch nothing, and they
+	// are the root-owned record of which agents exist, which purge needs on a later run.
+	for _, p := range []string{nodeunit.TemplatePath, tmpfilesNode, nodeunit.ShimPath} {
+		if err := os.RemoveAll(h.path(p)); err != nil {
 			return err
 		}
 	}
-	return h.daemonReload()
+	agents, err := h.enabledAgents()
+	if err != nil {
+		return err
+	}
+	left, err := h.stateLeft(agents, purge)
+	if err != nil {
+		return err
+	}
+	if err := h.daemonReload(); err != nil {
+		return err
+	}
+	report(w, left, purge)
+	return nil
 }

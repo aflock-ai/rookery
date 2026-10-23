@@ -1,0 +1,44 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build linux
+
+package cli
+
+import (
+	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
+	"github.com/spf13/cobra"
+)
+
+// nodeUninstallCmd removes the boundary and prints what is left; --purge also removes the node's
+// state and the accounts cilock node made (nodeinstall.Uninstall).
+func nodeUninstallCmd() *cobra.Command {
+	var purge bool
+	cmd := &cobra.Command{
+		Use:   "uninstall",
+		Short: "Remove the polkit rule first, then the template and binary, and list what is left (root)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			h, err := nodeinstall.DefaultHost()
+			if err != nil {
+				return err
+			}
+			return nodeinstall.Uninstall(h, cmd.OutOrStdout(), purge)
+		},
+	}
+	cmd.Flags().BoolVar(&purge, "purge", false,
+		"also remove the node's state directories ("+nodeinstall.NodeStateDir+", "+nodeinstall.NodeRuntimeDir+" and the rest); "+
+			"accounts, agent workspaces and agent drop-ins are listed, never removed")
+	return cmd
+}

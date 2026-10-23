@@ -20,6 +20,7 @@ package nodeinstall
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -108,13 +109,13 @@ func TestInstallWritesThePolkitRuleLastAndUninstallRemovesItFirst(t *testing.T) 
 	rule := filepath.Join(f.Root, PolkitRulePath)
 	require.NoError(t, os.Remove(rule))
 	require.NoError(t, os.MkdirAll(filepath.Join(rule, "x"), 0o755)) // removal of the rule fails
-	require.Error(t, Uninstall(f.Host))
+	require.Error(t, Uninstall(f.Host, io.Discard, false))
 	_, err = os.Stat(filepath.Join(f.Root, nodeunit.TemplatePath))
 	require.NoError(t, err, "template removed while the rule may still be live")
 
 	f = newFake(t)
 	require.NoError(t, Install(f.Host))
-	require.NoError(t, Uninstall(f.Host))
+	require.NoError(t, Uninstall(f.Host, io.Discard, false))
 	for _, p := range []string{PolkitRulePath, nodeunit.TemplatePath, nodeunit.ShimPath} {
 		_, err := os.Stat(filepath.Join(f.Root, p))
 		require.True(t, os.IsNotExist(err), p)
@@ -164,13 +165,13 @@ func TestUninstallRemovesNothingWhileANodeProcessSurvives(t *testing.T) {
 	require.NoError(t, Install(f.Host))
 	f.LookupUser = func(string) (*user.User, error) { return &user.User{Uid: "998"}, nil }
 	f.calls = nil
-	require.ErrorContains(t, Uninstall(f.Host), "still has processes") // pgrep found one
+	require.ErrorContains(t, Uninstall(f.Host, io.Discard, false), "still has processes") // pgrep found one
 	_, err := os.Stat(filepath.Join(f.Root, PolkitRulePath))
 	require.NoError(t, err, "nothing is removed while a node process lives")
 	require.Equal(t, []string{"pkill -KILL -u cilock-node", "pgrep -u cilock-node"}, f.calls)
 
 	f.failed["pgrep"] = true // exit 1: none left
-	require.NoError(t, Uninstall(f.Host))
+	require.NoError(t, Uninstall(f.Host, io.Discard, false))
 	_, err = os.Stat(filepath.Join(f.Root, nodeunit.TemplatePath))
 	require.True(t, os.IsNotExist(err))
 }
