@@ -221,9 +221,10 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 // providing per-pid attribution alongside the kernel-rooted digest.
 // writeOpenClaimed (3rd return) is the set of paths whose OpenedFiles entry
 // was a WRITE-open (recorded nil-digest to mark "opened to write, not read")
-// that fanotify then upgraded with an open-time hash. fanotify hashes every
-// open indiscriminately, so this digest is NOT read-evidence — and for an
-// O_CREAT output it's the empty pre-write content. TraceOutputs must exclude
+// that fanotify also hashed at open. fanotify hashes every open
+// indiscriminately, so that digest is NOT read-evidence — and for an O_CREAT
+// output it's the empty pre-write content (#14942) — so the entry stays nil:
+// unobserved, never the pre-write bytes. TraceOutputs must exclude
 // these from readPaths, otherwise a written product fanotify happened to hash
 // gets counted as a read and dropped as an "intermediate" (empty product tree
 // on GitHub's Azure runner when fanotify is on and the write-tap fails).
@@ -244,26 +245,35 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 	}
 	// Track which paths were claimed by at least one process.
 	claimed := make(map[string]bool, len(fanDigests))
+	// A nil OpenedFiles entry is a write-open (recorded for inventory, not a
+	// read). fanotify's open-time hash of a path ANY process opened to write
+	// may be the empty pre-write file, so it upgrades no process's entry for
+	// that path: collect them before the per-process pass, or a reader walked
+	// before the writer takes the hash (#14942). Each is flagged so
+	// TraceOutputs does not demote the written product to an intermediate.
+	for i := range processes {
+		for path, existing := range processes[i].OpenedFiles {
+			if _, ok := dsCache[path]; ok && existing == nil {
+				if writeOpenClaimed == nil {
+					writeOpenClaimed = make(map[string]bool)
+				}
+				writeOpenClaimed[path] = true
+				claimed[path] = true
+			}
+		}
+	}
 	for i := range processes {
 		// (1) Upgrade existing OpenedFiles entries to the fanotify
 		//     digest — fanotify is kernel-synchronous, race-free, so
 		//     it overwrites any BPF-time digest for the same path.
 		if processes[i].OpenedFiles != nil {
-			for path, existing := range processes[i].OpenedFiles {
+			for path := range processes[i].OpenedFiles {
 				if ds, ok := dsCache[path]; ok {
-					// A nil existing entry means this was a write-open
-					// (recorded for inventory, not a read). fanotify's
-					// open-time hash here isn't read-evidence — flag it so
-					// TraceOutputs doesn't demote the written product to an
-					// intermediate.
-					if existing == nil {
-						if writeOpenClaimed == nil {
-							writeOpenClaimed = make(map[string]bool)
-						}
-						writeOpenClaimed[path] = true
+					claimed[path] = true
+					if writeOpenClaimed[path] {
+						continue // the write-open's entry stays nil, a reader's keeps its own digest
 					}
 					processes[i].OpenedFiles[path] = ds
-					claimed[path] = true
 					touched++
 				}
 			}
@@ -277,7 +287,7 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 		if len(processes[i].UnhashedOpens) > 0 {
 			kept := processes[i].UnhashedOpens[:0]
 			for _, u := range processes[i].UnhashedOpens {
-				if ds, ok := dsCache[u.Path]; ok {
+				if ds, ok := dsCache[u.Path]; ok && !writeOpenClaimed[u.Path] {
 					if processes[i].OpenedFiles == nil {
 						processes[i].OpenedFiles = make(map[string]cryptoutil.DigestSet)
 					}

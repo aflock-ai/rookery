@@ -170,6 +170,17 @@ type Handler struct {
 	// (modulo queue overflow, which is counted) and independent of the
 	// lossy eBPF write-tap. Scoped to workspaceRoot to bound overhead.
 	closeWriteDigests map[string][32]byte
+	// written names every path the build closed after writing, in or out
+	// of workspaceRoot. FAN_OPEN_PERM hashes a file when it is opened, and
+	// an O_CREAT output is empty then: that digest describes bytes the file
+	// never held once written (#14942: 1,303 copies recorded as
+	// sha256("")). A written path's open-time digest is dropped and never
+	// stored again, so the open stays unobserved instead of wrong. Guarded
+	// by digestMu; capped like digests. Once the cap is hit the handler can
+	// no longer tell a written path from a read one, so writtenFull stops
+	// it storing any new open-time digest (see markWritten).
+	written     map[string]struct{}
+	writtenFull bool
 	// workspaceRoot bounds FAN_CLOSE_WRITE hashing to the build workspace:
 	// products live there, and hashing every closed file across the whole
 	// marked filesystem (every /tmp/go-build/*.a) would be ruinous. Reads
@@ -675,6 +686,10 @@ func (h *Handler) handleOne(meta *unix.FanotifyEventMetadata) {
 		return
 	}
 
+	if isCloseWrite {
+		h.markWritten(realPath)
+	}
+
 	// Product capture (close-write) is scoped to the build workspace —
 	// hashing every closed file across the whole marked filesystem (every
 	// /tmp/go-build/*.a) would be ruinous, and products live in the
@@ -725,7 +740,14 @@ func (h *Handler) handleOne(meta *unix.FanotifyEventMetadata) {
 			h.stats.DigestsCapHit.Add(1)
 		}
 	}
-	if isOpenPerm {
+	if _, w := h.written[realPath]; isOpenPerm && (w || h.writtenFull) {
+		// The build has written this path (or may have, past the cap):
+		// the open-time bytes are not what the file holds. Leave it
+		// unobserved.
+		if !w {
+			h.stats.DigestsCapHit.Add(1)
+		}
+	} else if isOpenPerm {
 		// Open-time content → read/material.
 		if h.MaxDigests > 0 && len(h.digests) >= h.MaxDigests {
 			if _, existing := h.digests[realPath]; !existing {
@@ -746,6 +768,29 @@ func (h *Handler) handleOne(meta *unix.FanotifyEventMetadata) {
 	}
 
 	respondIfPerm()
+}
+
+// markWritten records that the build wrote path and drops any open-time
+// digest held for it. The drop is unconditional; remembering the path is
+// capped by MaxDigests. Past the cap a written path cannot be remembered, so
+// writtenFull stops every later open-time digest from being stored: a gap,
+// counted as DigestsCapHit, never a pre-write hash.
+func (h *Handler) markWritten(path string) {
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	delete(h.digests, path)
+	if h.written == nil {
+		h.written = make(map[string]struct{})
+	}
+	if _, ok := h.written[path]; ok {
+		return
+	}
+	if h.MaxDigests > 0 && len(h.written) >= h.MaxDigests {
+		h.stats.DigestsCapHit.Add(1)
+		h.writtenFull = true
+		return
+	}
+	h.written[path] = struct{}{}
 }
 
 // maybeIgnoreInode adds an inode FAN_MARK_IGNORE for FAN_OPEN_PERM so the
@@ -911,7 +956,8 @@ func (h *Handler) respond(eventFd int32, allow bool) {
 }
 
 // Digests returns a snapshot of paths → SHA-256 digests captured so
-// far. Safe to call concurrently with Run; the map is copied.
+// far. Safe to call concurrently with Run; the map is copied. A path the
+// build closed after writing is absent (see the written field).
 func (h *Handler) Digests() map[string][32]byte {
 	h.digestMu.Lock()
 	defer h.digestMu.Unlock()

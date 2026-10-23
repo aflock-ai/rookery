@@ -12,6 +12,37 @@ import (
 	"testing"
 )
 
+// A pre-walk that stopped at its cap did not see every file that existed, so
+// a path missing from it is not proof the command created it. The product
+// must say its prior state is unknown (the overwrite tag), never claim a
+// clean creation. Sibling of #14942's cap that failed open.
+func TestSnapshotPrePaths_TruncatedWalkNeverClaimsACleanCreation(t *testing.T) {
+	root := t.TempDir()
+	for _, n := range []string{"a", "b", "c"} {
+		mustWrite(t, filepath.Join(root, n), n)
+	}
+	defer func(old int) { maxPrePathEntries = old }(maxPrePathEntries)
+	maxPrePathEntries = 1
+
+	set, complete := snapshotPrePaths(root, nil, nil)
+	if complete || len(set) != 1 {
+		t.Fatalf("walk over the cap: %d entries, complete=%v; want 1 and incomplete", len(set), complete)
+	}
+	rc := &CommandRun{prePaths: set, prePathsIncomplete: !complete}
+	for _, n := range []string{"a", "b", "c"} {
+		if got := rc.pathhashSource(filepath.Join(root, n)); got != "trace-pathhash-overwrite" {
+			t.Errorf("%s pre-existed but a truncated walk tags it %q", n, got)
+		}
+	}
+
+	maxPrePathEntries = 100
+	set, complete = snapshotPrePaths(root, nil, nil)
+	rc = &CommandRun{prePaths: set, prePathsIncomplete: !complete}
+	if got := rc.pathhashSource(filepath.Join(root, "new")); !complete || got != "trace-pathhash" {
+		t.Errorf("complete walk: new file tagged %q (complete=%v), want trace-pathhash", got, complete)
+	}
+}
+
 // TestSnapshotPrePaths_DefaultSkipDirs asserts the built-in skip
 // set (.git, node_modules, vendor, .cache) is honoured when no
 // override is supplied.
@@ -27,7 +58,7 @@ func TestSnapshotPrePaths_DefaultSkipDirs(t *testing.T) {
 	mustMkdir(t, filepath.Join(root, ".cache"))
 	mustWrite(t, filepath.Join(root, ".cache", "cached"), "cached")
 
-	got := snapshotPrePaths(root, nil, nil)
+	got, _ := snapshotPrePaths(root, nil, nil)
 	if _, ok := got[filepath.Join(root, "keep.txt")]; !ok {
 		t.Fatalf("expected keep.txt in snapshot, got %v", got)
 	}
@@ -50,13 +81,13 @@ func TestSnapshotPrePaths_UserSkipDirs(t *testing.T) {
 	mustWrite(t, filepath.Join(root, "target", "binary"), "ELF...")
 
 	// Without override: target/ is walked.
-	withoutOverride := snapshotPrePaths(root, nil, nil)
+	withoutOverride, _ := snapshotPrePaths(root, nil, nil)
 	if _, ok := withoutOverride[filepath.Join(root, "target", "binary")]; !ok {
 		t.Fatalf("expected target/binary in default snapshot, got %v", withoutOverride)
 	}
 
 	// With --prewalk-skip-dir=target: target/ is skipped.
-	withOverride := snapshotPrePaths(root, []string{"target"}, nil)
+	withOverride, _ := snapshotPrePaths(root, []string{"target"}, nil)
 	if _, ok := withOverride[filepath.Join(root, "target", "binary")]; ok {
 		t.Fatalf("expected target/binary to be skipped after --prewalk-skip-dir=target")
 	}
@@ -71,13 +102,13 @@ func TestSnapshotPrePaths_UserIncludeDirs(t *testing.T) {
 	mustWrite(t, filepath.Join(root, "vendor", "v.go"), "package vendor")
 
 	// Default: vendor/ skipped.
-	def := snapshotPrePaths(root, nil, nil)
+	def, _ := snapshotPrePaths(root, nil, nil)
 	if _, ok := def[filepath.Join(root, "vendor", "v.go")]; ok {
 		t.Fatalf("expected vendor/v.go to be skipped by default")
 	}
 
 	// With include: vendor/ walked.
-	inc := snapshotPrePaths(root, nil, []string{"vendor"})
+	inc, _ := snapshotPrePaths(root, nil, []string{"vendor"})
 	if _, ok := inc[filepath.Join(root, "vendor", "v.go")]; !ok {
 		t.Fatalf("expected vendor/v.go in snapshot after --prewalk-include-dir=vendor, got %v", inc)
 	}
@@ -91,7 +122,7 @@ func TestSnapshotPrePaths_IncludeBeatsSkip(t *testing.T) {
 	mustMkdir(t, filepath.Join(root, "dist"))
 	mustWrite(t, filepath.Join(root, "dist", "out"), "out")
 
-	got := snapshotPrePaths(root, []string{"dist"}, []string{"dist"})
+	got, _ := snapshotPrePaths(root, []string{"dist"}, []string{"dist"})
 	if _, ok := got[filepath.Join(root, "dist", "out")]; !ok {
 		t.Fatalf("expected dist/out in snapshot: --prewalk-include-dir must beat --prewalk-skip-dir")
 	}

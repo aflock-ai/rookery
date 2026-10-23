@@ -1674,9 +1674,15 @@ type CommandRun struct {
 	// prior attestation) from (b) clean creations during the trace
 	// (Source: trace-pathhash). The mtime check handles the
 	// untouched-skip case; this set handles the overwrite tag.
-	prePaths         map[string]struct{}
-	ignoreExitCode   bool
-	requireZeroDrops bool
+	prePaths map[string]struct{}
+	// prePathsIncomplete: the pre-walk stopped at maxPrePathEntries or
+	// skipped a subtree it could not read, so a path missing from
+	// prePaths may still have existed. Every stat-fallback product is
+	// then tagged as an overwrite (prior state unknown), never as a
+	// clean creation.
+	prePathsIncomplete bool
+	ignoreExitCode     bool
+	requireZeroDrops   bool
 
 	// prewalkSkipDirs lists directory base names to skip when
 	// snapshotting pre-trace workspace state. Populated by
@@ -2425,13 +2431,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		// before). For overwrites we only know the POST-write
 		// digest; pre-content is lost unless the verifier has it
 		// from a prior attestation.
-		source := "trace-pathhash"
-		if _, preExisted := rc.prePaths[p]; preExisted {
-			source = "trace-pathhash-overwrite"
-		}
 		out[p] = attestation.CaptureEntry{
 			Digest: digest,
-			Source: source,
+			Source: rc.pathhashSource(p),
 		}
 	}
 
@@ -2867,10 +2869,23 @@ func isInterestingPath(p string) bool {
 //     (.git/, node_modules/, vendor/) since the verifier already
 //     classifies these via CachePathMatcher.
 //
-// Bounded by maxPrePathEntries to prevent OOM on monster workdirs;
-// when the limit is hit, we return what we have and the overwrite
-// tag will be missing for any paths beyond it (degraded honesty,
-// not silent corruption).
+// Bounded by maxPrePathEntries to prevent OOM on monster workdirs.
+// complete is false when the walk stopped at that bound or skipped a
+// subtree it could not read; the caller then cannot call any product a
+// clean creation (pathhashSource).
+// pathhashSource tags a stat-fallback product: an overwrite when the path
+// existed before the trace, or when the pre-walk was incomplete and cannot
+// say it did not.
+func (rc *CommandRun) pathhashSource(p string) string {
+	if _, preExisted := rc.prePaths[p]; preExisted || rc.prePathsIncomplete {
+		return "trace-pathhash-overwrite"
+	}
+	return "trace-pathhash"
+}
+
+// maxPrePathEntries bounds the pre-walk. A var so a test can reach it.
+var maxPrePathEntries = 1_000_000
+
 // DefaultPrewalkSkipDirs lists the built-in directory basenames the
 // pre-trace walk skips by default. Operators extend or override
 // this set via --prewalk-skip-dir and --prewalk-include-dir.
@@ -2879,11 +2894,11 @@ func isInterestingPath(p string) bool {
 // matching CLI flag by string-grep without false negatives.
 var DefaultPrewalkSkipDirs = []string{".git", "node_modules", "vendor", ".cache"}
 
-func snapshotPrePaths(root string, extraSkip, includeOverride []string) map[string]struct{} {
+func snapshotPrePaths(root string, extraSkip, includeOverride []string) (_ map[string]struct{}, complete bool) {
 	if root == "" {
-		return nil
+		return nil, true
 	}
-	const maxPrePathEntries = 1_000_000
+	complete = true
 	out := make(map[string]struct{}, 4096)
 	skipDirs := make(map[string]struct{}, len(DefaultPrewalkSkipDirs)+len(extraSkip))
 	for _, n := range DefaultPrewalkSkipDirs {
@@ -2901,7 +2916,8 @@ func snapshotPrePaths(root string, extraSkip, includeOverride []string) map[stri
 	}
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil // best-effort; skip unreadable subtrees
+			complete = false // an unreadable subtree's files are not in the set
+			return nil
 		}
 		if d.IsDir() {
 			if _, skip := skipDirs[d.Name()]; skip && path != root {
@@ -2913,12 +2929,13 @@ func snapshotPrePaths(root string, extraSkip, includeOverride []string) map[stri
 			return nil
 		}
 		if len(out) >= maxPrePathEntries {
+			complete = false
 			return filepath.SkipAll
 		}
 		out[path] = struct{}{}
 		return nil
 	})
-	return out
+	return out, complete
 }
 
 // pathHashIfExists returns a name-map digest for the file at path, or
@@ -3105,10 +3122,12 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	// distinguish (a) pre-existing files we never touched (skip),
 	// (b) overwrites of pre-existing files (tag), and (c) clean
 	// creations. Done immediately before c.Start() so the time
-	// boundary is tight. snapshotPrePaths is best-effort: walk
-	// errors are logged but don't abort the trace.
+	// boundary is tight. A walk that could not see everything does not
+	// abort the trace; it marks prePathsIncomplete instead.
 	r.traceStartTime = time.Now()
-	r.prePaths = snapshotPrePaths(r.traceeWorkdir, r.prewalkSkipDirs, r.prewalkIncludeDirs)
+	var prePathsComplete bool
+	r.prePaths, prePathsComplete = snapshotPrePaths(r.traceeWorkdir, r.prewalkSkipDirs, r.prewalkIncludeDirs)
+	r.prePathsIncomplete = !prePathsComplete
 
 	// In the path of the action: nothing may exec a target other than the one
 	// recorded, unless cilock names it as its own wrapper and records it.
