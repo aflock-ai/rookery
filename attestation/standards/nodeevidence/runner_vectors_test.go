@@ -126,6 +126,8 @@ func optionalMember(path string) bool {
 	switch {
 	case path == "/artifactory": // job_begin, omitted when no token was minted
 		return true
+	case path == "/pool_container_id" || path == "/run_id_hint": // gh_job_begin, gh_job_end
+		return true
 	case leaf == "masked" && len(parts) == 3 && parts[0] == "variables":
 		return true
 	case leaf == "cache" && len(parts) == 3 && parts[0] == "subjects":

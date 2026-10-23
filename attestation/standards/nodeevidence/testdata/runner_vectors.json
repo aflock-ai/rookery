@@ -1,5 +1,5 @@
 {
- "description": "Runner protocol v2 request vectors. Accept rows are the GitLab fork's encoder output (testifysec/gitlab-runner-cilock 1f774c476). Refuse rows are one mutation of an accept row. docs/design/planned/cilockd-runner-protocol-p3-p4.md D6.",
+ "description": "Runner protocol v2 request vectors. Accept rows are the GitLab fork's encoder output (testifysec/gitlab-runner-cilock 1f774c476; github/ rows: the actions-runner-cilock registrar, 2cbe37c). Refuse rows are one mutation of an accept row. docs/design/planned/cilockd-runner-protocol-p3-p4.md D6.",
  "vectors": [
   {
    "name": "gitlab/runner_hello/full",
@@ -72,6 +72,12 @@
    "accept": true,
    "line": "{\"v\":2,\"type\":\"stage_begin\",\"mode\":\"observe\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"stage\":\"step_script\",\"steps_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"steps\":[{\"name\":\"build\",\"ref\":\"\"}],\"containers\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}",
    "note": "native steps parse; they are never hardened"
+  },
+  {
+   "name": "gitlab/stage_begin/no-containers",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"stage_begin\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"stage\":\"step_script\",\"script_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"containers\":[]}",
+   "note": "a shell executor's stage: measured on the e2e VM, where refusing it left every stage ungated"
   },
   {
    "name": "gitlab/stage_end/ok",
@@ -160,11 +166,16 @@
    "note": "the cache store token is never reported"
   },
   {
-   "name": "runner_hello/tagged-helper",
-   "accept": false,
-   "code": "runner-request",
+   "name": "gitlab/runner_hello/tagged-helper",
+   "accept": true,
    "line": "{\"v\":2,\"type\":\"runner_hello\",\"mode\":\"enforce\",\"runner\":{\"version\":\"19.5.0-cilock.1\",\"binary_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"helper_image\":\"gitlab-runner-helper:x86_64-v19.5.0\"},\"config\":{\"session_server\":false,\"shutdown_timeout_s\":300,\"runners\":[{\"id\":\"12\",\"executor\":\"docker\",\"docker\":{\"privileged\":false,\"allowed_privileged_images\":[],\"allowed_privileged_services\":[],\"services_privileged\":false,\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"network_mode\":\"\",\"volumes\":[],\"volumes_from\":[],\"cache_dir\":\"\",\"disable_cache\":true,\"security_opt\":[],\"runtime\":\"\",\"userns_mode\":\"\",\"host\":\"\"},\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"infrastructure\":{\"egress_allow\":[\"af.example.com:443\",\"gitlab.example.com:443\"],\"cache\":{\"store\":\"https://af.example.com/artifactory/cilock-cache\",\"tenant\":\"acme\",\"caches\":[{\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"toolchain\":\"go1.27.3\",\"runtime_toolchain\":false,\"toolchain_digest\":\"\",\"lockfiles\":[\"go.sum\"],\"max_bytes\":2147483648}]},\"git_mirrors\":[{\"project\":\"group/proj\",\"path\":\"/srv/cilock/mirrors/group/proj.git\"}],\"artifactory\":{\"url\":\"https://af.example.com\",\"group\":\"ci-readers\",\"repositories\":[\"go-virtual\"],\"variable\":\"CILOCK_ARTIFACTORY_TOKEN\"}}}]}}",
-   "note": "\u00a75.7: helper pinned by digest"
+   "note": "\u00a75.7: an unpinned helper parses; the node rules answer hardened:false"
+  },
+  {
+   "name": "gitlab/runner_hello/shell-no-helper",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"runner_hello\",\"mode\":\"observe\",\"runner\":{\"version\":\"19.5.0-cilock.1\",\"binary_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"helper_image\":\"\"},\"config\":{\"session_server\":false,\"shutdown_timeout_s\":300,\"runners\":[{\"id\":\"12\",\"executor\":\"docker\",\"docker\":{\"privileged\":false,\"allowed_privileged_images\":[],\"allowed_privileged_services\":[],\"services_privileged\":false,\"cap_add\":[],\"cap_drop\":[\"NET_RAW\"],\"devices\":[],\"device_cgroup_rules\":[],\"network_mode\":\"\",\"volumes\":[],\"volumes_from\":[],\"cache_dir\":\"\",\"disable_cache\":true,\"security_opt\":[],\"runtime\":\"\",\"userns_mode\":\"\",\"host\":\"\"},\"feature_flags\":{\"FF_CONCRETE\":false,\"FF_NETWORK_PER_BUILD\":true,\"FF_SCRIPT_TO_STEP_MIGRATION\":false,\"FF_SUSPENDABLE_ENVIRONMENTS\":false,\"FF_USE_NATIVE_CONTAINER_STOP\":true},\"infrastructure\":{\"egress_allow\":[],\"cache\":null,\"git_mirrors\":[],\"artifactory\":null}},{\"id\":\"13\",\"executor\":\"shell\",\"feature_flags\":{}}]}}",
+   "note": "a shell runner has no helper image; measured on the VM e2e, where refusing it left the runner with no answer"
   },
   {
    "name": "job_begin/fork-absent",
@@ -270,6 +281,109 @@
    "code": "runner-request",
    "line": "{\"v\":2,\"type\":\"job_end\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"status\":\"success\",\"stages\":[\"prepare_executor\",\"get_sources\",\"step_script\",\"after_script\",\"upload_artifacts_on_success\"],\"subjects\":[{\"name\":\"dist/app.tar.gz\",\"fd\":0,\"digest\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},{\"name\":\"registry.example.com/group/app\",\"digest\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}},{\"name\":\"cache/acme/45/refs~heads~main/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"fd\":1,\"cache\":{\"name\":\"gomod\",\"class\":\"dependency\",\"ecosystem\":\"go\",\"inputs\":{\"lockfiles\":[{\"path\":\"go.sum\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"image\":\"golang@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"toolchain\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"commit\":\"\"}}}],\"inputs\":[{\"kind\":\"cache\",\"name\":\"acme/45/refs~heads~main/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"digest\":{\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}]}",
    "note": "exactly one of fd or digest"
+  },
+  {
+   "name": "github/gh_pool_begin",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"gh_pool_begin\",\"mode\":\"enforce\",\"ci\":\"github\",\"runner_group_id\":7}",
+   "note": ""
+  },
+  {
+   "name": "github/gh_pool_release",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"gh_pool_release\",\"mode\":\"enforce\",\"pool_handle\":\"fedcba9876543210fedcba9876543210\",\"container_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "note": ""
+  },
+  {
+   "name": "github/gh_job_begin",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"gh_job_begin\",\"mode\":\"enforce\",\"ci\":\"github\",\"repository\":\"owner/repo\",\"runner_group_id\":7,\"runner_name\":\"cilock-ab12cd\",\"runner_id\":4711,\"host\":{\"pool\":\"prod-gh\",\"node_class\":\"hardened\",\"fresh_container\":true,\"shared_writable_volumes\":[],\"cache_restore\":false,\"runner_group\":{\"id\":7,\"visibility\":\"selected\",\"allows_public_repositories\":false,\"restricted_to_workflows\":false,\"selected_workflows\":[],\"repositories\":[\"owner/repo\"]},\"runtime\":\"runc\",\"sysbox\":false,\"network\":\"per-job-internal\",\"egress\":{\"mode\":\"allowlist-proxy\",\"allow\":[\"github.com:443\"],\"proxy_image\":\"proxy@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"allow_private\":false},\"image\":\"ghcr.io/testifysec/actions-runner-cilock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+   "note": ""
+  },
+  {
+   "name": "github/gh_job_begin/pooled",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"gh_job_begin\",\"mode\":\"enforce\",\"ci\":\"github\",\"repository\":\"owner/repo\",\"runner_group_id\":7,\"runner_name\":\"cilock-ab12cd\",\"runner_id\":4711,\"host\":{\"pool\":\"prod-gh\",\"node_class\":\"hardened\",\"fresh_container\":true,\"shared_writable_volumes\":[],\"cache_restore\":false,\"runner_group\":{\"id\":7,\"visibility\":\"selected\",\"allows_public_repositories\":false,\"restricted_to_workflows\":false,\"selected_workflows\":[],\"repositories\":[\"owner/repo\"]},\"runtime\":\"runc\",\"sysbox\":false,\"network\":\"per-job-internal\",\"egress\":{\"mode\":\"allowlist-proxy\",\"allow\":[\"github.com:443\"],\"proxy_image\":\"proxy@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"allow_private\":false},\"image\":\"ghcr.io/testifysec/actions-runner-cilock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"pool_container_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "note": ""
+  },
+  {
+   "name": "github/container_create/job",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"container_create\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"role\":\"runner\",\"image\":\"ghcr.io/testifysec/actions-runner-cilock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"entrypoint\":[\"/home/runner/run.sh\"],\"cmd\":[],\"host_config\":{\"privileged\":false,\"cap_add\":[],\"cap_drop\":[\"ALL\"],\"devices\":[],\"device_cgroup_rules\":[],\"security_opt\":[\"no-new-privileges\"],\"network_mode\":\"cilock-job-net\",\"ipc_mode\":\"private\",\"pid_mode\":\"\",\"userns_mode\":\"\",\"runtime\":\"runc\",\"binds\":[\"/var/lib/cilock-registrar/out/j1:/cilock/out\"],\"volumes\":[],\"volumes_from\":[]}}",
+   "note": ""
+  },
+  {
+   "name": "github/container_create/pool",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"container_create\",\"mode\":\"enforce\",\"pool_handle\":\"fedcba9876543210fedcba9876543210\",\"role\":\"runner\",\"image\":\"ghcr.io/testifysec/actions-runner-cilock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"entrypoint\":[\"/home/runner/run.sh\"],\"cmd\":[],\"host_config\":{\"privileged\":false,\"cap_add\":[],\"cap_drop\":[\"ALL\"],\"devices\":[],\"device_cgroup_rules\":[],\"security_opt\":[\"no-new-privileges\"],\"network_mode\":\"cilock-job-net\",\"ipc_mode\":\"private\",\"pid_mode\":\"\",\"userns_mode\":\"\",\"runtime\":\"runc\",\"binds\":[\"/var/lib/cilock-registrar/out/j1:/cilock/out\"],\"volumes\":[],\"volumes_from\":[]}}",
+   "note": ""
+  },
+  {
+   "name": "github/container_bound/pool",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"container_bound\",\"mode\":\"enforce\",\"pool_handle\":\"fedcba9876543210fedcba9876543210\",\"create_token\":\"0123456789abcdef0123456789abcdef\",\"container_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+   "note": ""
+  },
+  {
+   "name": "github/gh_job_end",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"gh_job_end\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"exit_code\":0,\"subjects\":[{\"name\":\"dist/app.tar.gz\",\"fd\":0}],\"job\":{\"run_id\":123456789,\"run_attempt\":1,\"job_id\":987,\"job_name\":\"build\",\"workflow_path\":\".github/workflows/ci.yml\",\"event\":\"push\",\"head_sha\":\"0123456789abcdef0123456789abcdef01234567\",\"head_branch\":\"main\",\"status\":\"completed\",\"conclusion\":\"success\"},\"run_id_hint\":123456789}",
+   "note": ""
+  },
+  {
+   "name": "github/gh_job_end/no-job-report",
+   "accept": true,
+   "line": "{\"v\":2,\"type\":\"gh_job_end\",\"mode\":\"observe\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"exit_code\":1,\"subjects\":[],\"job\":null}",
+   "note": "job null: provenance rests on the platform lookup alone"
+  },
+  {
+   "name": "github/container_create/both-handles",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"container_create\",\"mode\":\"enforce\",\"pool_handle\":\"fedcba9876543210fedcba9876543210\",\"role\":\"runner\",\"image\":\"ghcr.io/testifysec/actions-runner-cilock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"entrypoint\":[\"/home/runner/run.sh\"],\"cmd\":[],\"host_config\":{\"privileged\":false,\"cap_add\":[],\"cap_drop\":[\"ALL\"],\"devices\":[],\"device_cgroup_rules\":[],\"security_opt\":[\"no-new-privileges\"],\"network_mode\":\"cilock-job-net\",\"ipc_mode\":\"private\",\"pid_mode\":\"\",\"userns_mode\":\"\",\"runtime\":\"runc\",\"binds\":[\"/var/lib/cilock-registrar/out/j1:/cilock/out\"],\"volumes\":[],\"volumes_from\":[]},\"job_handle\":\"0123456789abcdef0123456789abcdef\"}",
+   "note": "exactly one of job_handle or pool_handle"
+  },
+  {
+   "name": "github/container_create/no-handle",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"container_create\",\"mode\":\"enforce\",\"role\":\"runner\",\"image\":\"ghcr.io/testifysec/actions-runner-cilock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"entrypoint\":[\"/home/runner/run.sh\"],\"cmd\":[],\"host_config\":{\"privileged\":false,\"cap_add\":[],\"cap_drop\":[\"ALL\"],\"devices\":[],\"device_cgroup_rules\":[],\"security_opt\":[\"no-new-privileges\"],\"network_mode\":\"cilock-job-net\",\"ipc_mode\":\"private\",\"pid_mode\":\"\",\"userns_mode\":\"\",\"runtime\":\"runc\",\"binds\":[\"/var/lib/cilock-registrar/out/j1:/cilock/out\"],\"volumes\":[],\"volumes_from\":[]}}",
+   "note": "exactly one of job_handle or pool_handle"
+  },
+  {
+   "name": "github/gh_job_end/job-absent",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"gh_job_end\",\"mode\":\"observe\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"exit_code\":1,\"subjects\":[]}",
+   "note": "job may be null, never absent"
+  },
+  {
+   "name": "github/gh_job_begin/ci-gitlab",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"gh_job_begin\",\"mode\":\"enforce\",\"ci\":\"gitlab\",\"repository\":\"owner/repo\",\"runner_group_id\":7,\"runner_name\":\"cilock-ab12cd\",\"runner_id\":4711,\"host\":{\"pool\":\"prod-gh\",\"node_class\":\"hardened\",\"fresh_container\":true,\"shared_writable_volumes\":[],\"cache_restore\":false,\"runner_group\":{\"id\":7,\"visibility\":\"selected\",\"allows_public_repositories\":false,\"restricted_to_workflows\":false,\"selected_workflows\":[],\"repositories\":[\"owner/repo\"]},\"runtime\":\"runc\",\"sysbox\":false,\"network\":\"per-job-internal\",\"egress\":{\"mode\":\"allowlist-proxy\",\"allow\":[\"github.com:443\"],\"proxy_image\":\"proxy@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"allow_private\":false},\"image\":\"ghcr.io/testifysec/actions-runner-cilock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+   "note": "ci github"
+  },
+  {
+   "name": "github/gh_job_begin/repositories-null",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"gh_job_begin\",\"mode\":\"enforce\",\"ci\":\"github\",\"repository\":\"owner/repo\",\"runner_group_id\":7,\"runner_name\":\"cilock-ab12cd\",\"runner_id\":4711,\"host\":{\"pool\":\"prod-gh\",\"node_class\":\"hardened\",\"fresh_container\":true,\"shared_writable_volumes\":[],\"cache_restore\":false,\"runner_group\":{\"id\":7,\"visibility\":\"selected\",\"allows_public_repositories\":false,\"restricted_to_workflows\":false,\"selected_workflows\":[],\"repositories\":null},\"runtime\":\"runc\",\"sysbox\":false,\"network\":\"per-job-internal\",\"egress\":{\"mode\":\"allowlist-proxy\",\"allow\":[\"github.com:443\"],\"proxy_image\":\"proxy@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"allow_private\":false},\"image\":\"ghcr.io/testifysec/actions-runner-cilock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+   "note": "the registrar copies GitHub's list without nonNil; open question Q-G"
+  },
+  {
+   "name": "github/gh_job_begin/host-unknown-member",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"gh_job_begin\",\"mode\":\"enforce\",\"ci\":\"github\",\"repository\":\"owner/repo\",\"runner_group_id\":7,\"runner_name\":\"cilock-ab12cd\",\"runner_id\":4711,\"host\":{\"pool\":\"prod-gh\",\"node_class\":\"hardened\",\"fresh_container\":true,\"shared_writable_volumes\":[],\"cache_restore\":false,\"runner_group\":{\"id\":7,\"visibility\":\"selected\",\"allows_public_repositories\":false,\"restricted_to_workflows\":false,\"selected_workflows\":[],\"repositories\":[\"owner/repo\"]},\"runtime\":\"runc\",\"sysbox\":false,\"network\":\"per-job-internal\",\"egress\":{\"mode\":\"allowlist-proxy\",\"allow\":[\"github.com:443\"],\"proxy_image\":\"proxy@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"allow_private\":false},\"image\":\"ghcr.io/testifysec/actions-runner-cilock@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"kernel\":\"6.8\"}}",
+   "note": "host is the registrar's typed facts"
+  },
+  {
+   "name": "github/gh_job_end/subject-without-fd",
+   "accept": false,
+   "code": "runner-request",
+   "line": "{\"v\":2,\"type\":\"gh_job_end\",\"mode\":\"enforce\",\"job_handle\":\"0123456789abcdef0123456789abcdef\",\"exit_code\":0,\"subjects\":[{\"name\":\"dist/app.tar.gz\"}],\"job\":{\"run_id\":123456789,\"run_attempt\":1,\"job_id\":987,\"job_name\":\"build\",\"workflow_path\":\".github/workflows/ci.yml\",\"event\":\"push\",\"head_sha\":\"0123456789abcdef0123456789abcdef01234567\",\"head_branch\":\"main\",\"status\":\"completed\",\"conclusion\":\"success\"},\"run_id_hint\":123456789}",
+   "note": "a subject is a descriptor"
   }
  ]
 }

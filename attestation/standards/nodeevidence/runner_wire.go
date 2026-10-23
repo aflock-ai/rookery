@@ -50,6 +50,12 @@ const (
 	MsgJobEnd          = "job_end"
 	MsgCacheRestore    = "cache_restore"
 
+	// GitHub Mode A (§5.8): a host registrar, no runner fork.
+	MsgGHPoolBegin   = "gh_pool_begin"
+	MsgGHPoolRelease = "gh_pool_release"
+	MsgGHJobBegin    = "gh_job_begin"
+	MsgGHJobEnd      = "gh_job_end"
+
 	// MsgRefusal is the answer to any refused request; every other answer is
 	// RunnerResultType of its request.
 	MsgRefusal = "refusal"
@@ -281,7 +287,8 @@ type ContainerCreate struct {
 	V          int        `json:"v"`
 	Type       string     `json:"type"`
 	Mode       string     `json:"mode"`
-	JobHandle  string     `json:"job_handle"`
+	JobHandle  string     `json:"job_handle,omitempty"`
+	PoolHandle string     `json:"pool_handle,omitempty"`
 	Role       string     `json:"role"`
 	Image      string     `json:"image"`
 	Entrypoint []string   `json:"entrypoint"`
@@ -316,7 +323,8 @@ type ContainerBound struct {
 	V           int    `json:"v"`
 	Type        string `json:"type"`
 	Mode        string `json:"mode"`
-	JobHandle   string `json:"job_handle"`
+	JobHandle   string `json:"job_handle,omitempty"`
+	PoolHandle  string `json:"pool_handle,omitempty"`
 	CreateToken string `json:"create_token"`
 	ContainerID string `json:"container_id"`
 }
@@ -324,15 +332,18 @@ type ContainerBound struct {
 // StageBegin carries exactly one of ScriptSHA256 or the pair StepsSHA256 and
 // Steps.
 type StageBegin struct {
-	V            int      `json:"v"`
-	Type         string   `json:"type"`
-	Mode         string   `json:"mode"`
-	JobHandle    string   `json:"job_handle"`
-	Stage        string   `json:"stage"`
-	ScriptSHA256 string   `json:"script_sha256,omitempty"`
-	StepsSHA256  string   `json:"steps_sha256,omitempty"`
-	Steps        []Step   `json:"steps,omitempty"`
-	Containers   []string `json:"containers"`
+	V            int    `json:"v"`
+	Type         string `json:"type"`
+	Mode         string `json:"mode"`
+	JobHandle    string `json:"job_handle"`
+	Stage        string `json:"stage"`
+	ScriptSHA256 string `json:"script_sha256,omitempty"`
+	StepsSHA256  string `json:"steps_sha256,omitempty"`
+	Steps        []Step `json:"steps,omitempty"`
+	// Containers is every container of the job running now, each bound. It
+	// is empty for an executor with no containers (shell, Kubernetes); the
+	// job is then not hardened, but its stage is still gated and recorded.
+	Containers []string `json:"containers"`
 }
 
 type Step struct {
@@ -440,8 +451,11 @@ func (m RunnerHello) Check() error {
 	if err := checkHead(m.V, m.Mode); err != nil {
 		return err
 	}
-	if m.Runner.Version == "" || !runnerHex64.MatchString(m.Runner.BinarySHA256) || !runnerImageDigest.MatchString(m.Runner.HelperImage) {
-		return errors.New("runner needs version, binary_sha256 and helper_image pinned by digest")
+	// The helper image is judged, not parsed: one not pinned by digest (or a
+	// shell runner's empty one) is a node rule that answers hardened false
+	// (§5.7), never a refusal that leaves the runner with no answer at all.
+	if m.Runner.Version == "" || !runnerHex64.MatchString(m.Runner.BinarySHA256) {
+		return errors.New("runner needs version and binary_sha256")
 	}
 	if len(m.Config.Runners) == 0 {
 		return errors.New("config names no runner")
@@ -497,7 +511,22 @@ func (m ContainerCreate) Check() error {
 	if m.Role == "" || !runnerImageDigest.MatchString(m.Image) {
 		return errors.New("role and an image pinned by digest are required")
 	}
-	return checkHandle(m.JobHandle)
+	return checkJobOrPool(m.JobHandle, m.PoolHandle)
+}
+
+// checkJobOrPool requires exactly one of a job handle or, for a GitHub
+// pooled container created before any job exists (§5.8), a pool handle.
+func checkJobOrPool(job, pool string) error {
+	switch {
+	case (job == "") == (pool == ""):
+		return errors.New("exactly one of job_handle or pool_handle")
+	case pool != "":
+		if !runnerHex32.MatchString(pool) {
+			return errors.New("pool_handle must be 32 lowercase hex")
+		}
+		return nil
+	}
+	return checkHandle(job)
 }
 
 func (m ContainerBound) Check() error {
@@ -507,7 +536,7 @@ func (m ContainerBound) Check() error {
 	if !runnerHex32.MatchString(m.CreateToken) || !runnerHex64.MatchString(m.ContainerID) {
 		return errors.New("create_token (32 hex) and container_id (64 hex) are required")
 	}
-	return checkHandle(m.JobHandle)
+	return checkJobOrPool(m.JobHandle, m.PoolHandle)
 }
 
 func (m StageBegin) Check() error {
@@ -523,8 +552,8 @@ func (m StageBegin) Check() error {
 		return errors.New("script_sha256 must be 64 lowercase hex")
 	case steps && (!runnerHex64.MatchString(m.StepsSHA256) || len(m.Steps) == 0):
 		return errors.New("steps need steps_sha256 (64 hex) and at least one step")
-	case m.Stage == "" || len(m.Containers) == 0:
-		return errors.New("stage and containers are required")
+	case m.Stage == "":
+		return errors.New("stage is required")
 	}
 	return checkHandle(m.JobHandle)
 }
@@ -704,6 +733,10 @@ var runnerRequestTypes = map[string]func() runnerChecker{
 	MsgStageEnd:        func() runnerChecker { return &StageEnd{} },
 	MsgJobEnd:          func() runnerChecker { return &JobEnd{} },
 	MsgCacheRestore:    func() runnerChecker { return &CacheRestore{} },
+	MsgGHPoolBegin:     func() runnerChecker { return &GHPoolBegin{} },
+	MsgGHPoolRelease:   func() runnerChecker { return &GHPoolRelease{} },
+	MsgGHJobBegin:      func() runnerChecker { return &GHJobBegin{} },
+	MsgGHJobEnd:        func() runnerChecker { return &GHJobEnd{} },
 }
 
 // ReadRunnerRequest reads exactly one request line of at most RunnerLineCap
@@ -829,4 +862,184 @@ type JobEndResult struct {
 	Type       string            `json:"type"`
 	Provenance *RunnerProvenance `json:"provenance"`
 	Reason     string            `json:"reason,omitempty"`
+}
+
+// GitHub Mode A messages (§5.8), in the shape the actions-runner-cilock
+// registrar sends (registrar/internal/proto). Every fact the registrar
+// reports is checked against the platform's own jobs lookup (P11); none is
+// trusted.
+
+// GHPoolBegin opens a handle for one pooled container before any job exists.
+type GHPoolBegin struct {
+	V             int    `json:"v"`
+	Type          string `json:"type"`
+	Mode          string `json:"mode"`
+	CI            string `json:"ci"`
+	RunnerGroupID int64  `json:"runner_group_id"`
+}
+
+// GHPoolRelease reports a pooled container removed without a job.
+type GHPoolRelease struct {
+	V           int    `json:"v"`
+	Type        string `json:"type"`
+	Mode        string `json:"mode"`
+	PoolHandle  string `json:"pool_handle"`
+	ContainerID string `json:"container_id"`
+}
+
+// GHJobBegin is sent after generate-jitconfig and before the runner in the
+// container receives its configuration. RunnerID is the id GitHub returned
+// for the just-in-time runner; the platform's lookup matches on it.
+type GHJobBegin struct {
+	V               int         `json:"v"`
+	Type            string      `json:"type"`
+	Mode            string      `json:"mode"`
+	CI              string      `json:"ci"`
+	Repository      string      `json:"repository"`
+	RunnerGroupID   int64       `json:"runner_group_id"`
+	RunnerName      string      `json:"runner_name"`
+	RunnerID        int64       `json:"runner_id"`
+	Host            GHHostFacts `json:"host"`
+	PoolContainerID string      `json:"pool_container_id,omitempty"`
+}
+
+// GHHostFacts are the registrar's facts about how it runs the job, recorded
+// as trusted-registrar fields.
+type GHHostFacts struct {
+	Pool                  string        `json:"pool"`
+	NodeClass             string        `json:"node_class"`
+	FreshContainer        bool          `json:"fresh_container"`
+	SharedWritableVolumes []string      `json:"shared_writable_volumes"`
+	CacheRestore          bool          `json:"cache_restore"`
+	RunnerGroup           GHRunnerGroup `json:"runner_group"`
+	Runtime               string        `json:"runtime"`
+	Sysbox                bool          `json:"sysbox"`
+	Network               string        `json:"network"`
+	Egress                GHEgress      `json:"egress"`
+	Image                 string        `json:"image"`
+}
+
+// GHRunnerGroup is the group's admission rule as GitHub reported it.
+type GHRunnerGroup struct {
+	ID                       int64    `json:"id"`
+	Visibility               string   `json:"visibility"`
+	AllowsPublicRepositories bool     `json:"allows_public_repositories"`
+	RestrictedToWorkflows    bool     `json:"restricted_to_workflows"`
+	SelectedWorkflows        []string `json:"selected_workflows"`
+	Repositories             []string `json:"repositories"`
+}
+
+// GHEgress is the job's only way out: a per-job proxy admitting Allow.
+type GHEgress struct {
+	Mode         string   `json:"mode"`
+	Allow        []string `json:"allow"`
+	ProxyImage   string   `json:"proxy_image"`
+	AllowPrivate bool     `json:"allow_private"`
+}
+
+// GHJobEnd is sent after the container exits. Job is what the registrar was
+// told about the job and may be null; RunIDHint is where to look first.
+type GHJobEnd struct {
+	V         int         `json:"v"`
+	Type      string      `json:"type"`
+	Mode      string      `json:"mode"`
+	JobHandle string      `json:"job_handle"`
+	ExitCode  int         `json:"exit_code"`
+	Subjects  []GHSubject `json:"subjects"`
+	Job       *GHJobFacts `json:"job"`
+	RunIDHint int64       `json:"run_id_hint,omitempty"`
+}
+
+// GHSubject is a file from /cilock/out passed by descriptor.
+type GHSubject struct {
+	Name string `json:"name"`
+	FD   int    `json:"fd"`
+}
+
+// GHJobFacts is the registrar's report of the job; any field that differs
+// from the platform's lookup refuses provenance.
+type GHJobFacts struct {
+	RunID        int64  `json:"run_id"`
+	RunAttempt   int64  `json:"run_attempt"`
+	JobID        int64  `json:"job_id"`
+	JobName      string `json:"job_name"`
+	WorkflowPath string `json:"workflow_path"`
+	Event        string `json:"event"`
+	HeadSHA      string `json:"head_sha"`
+	HeadBranch   string `json:"head_branch"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+}
+
+var runnerRepository = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+func (m GHPoolBegin) Check() error {
+	if err := checkHead(m.V, m.Mode); err != nil {
+		return err
+	}
+	if m.CI != "github" || m.RunnerGroupID <= 0 {
+		return errors.New("ci github and a runner_group_id are required")
+	}
+	return nil
+}
+
+func (m GHPoolRelease) Check() error {
+	if err := checkHead(m.V, m.Mode); err != nil {
+		return err
+	}
+	if !runnerHex32.MatchString(m.PoolHandle) || !runnerHex64.MatchString(m.ContainerID) {
+		return errors.New("pool_handle (32 hex) and container_id (64 hex) are required")
+	}
+	return nil
+}
+
+func (m GHJobBegin) Check() error {
+	if err := checkHead(m.V, m.Mode); err != nil {
+		return err
+	}
+	switch {
+	case m.CI != "github":
+		return fmt.Errorf("ci %q", m.CI)
+	case !runnerRepository.MatchString(m.Repository):
+		return errors.New("repository must be owner/repo")
+	case m.RunnerGroupID <= 0 || m.RunnerID <= 0 || m.RunnerName == "":
+		return errors.New("runner_group_id, runner_id and runner_name are required")
+	case m.PoolContainerID != "" && !runnerHex64.MatchString(m.PoolContainerID):
+		return errors.New("pool_container_id must be 64 lowercase hex")
+	}
+	return nil
+}
+
+func (m GHJobEnd) Check() error {
+	if err := checkHead(m.V, m.Mode); err != nil {
+		return err
+	}
+	if len(m.Subjects) > RunnerMaxDescriptors {
+		return fmt.Errorf("at most %d subjects", RunnerMaxDescriptors)
+	}
+	for _, s := range m.Subjects {
+		if s.Name == "" || s.FD < 0 || s.FD >= RunnerMaxDescriptors {
+			return errors.New("each subject needs a name and an fd indexing the descriptors sent")
+		}
+	}
+	if m.RunIDHint < 0 {
+		return errors.New("run_id_hint must not be negative")
+	}
+	return checkHandle(m.JobHandle)
+}
+
+// GHPoolBeginResult answers gh_pool_begin.
+type GHPoolBeginResult struct {
+	V          int    `json:"v"`
+	Type       string `json:"type"`
+	PoolHandle string `json:"pool_handle"`
+}
+
+// GHJobBeginResult answers gh_job_begin. The registrar refuses an answer
+// with any other member, so it has no reason (design note D3).
+type GHJobBeginResult struct {
+	V         int    `json:"v"`
+	Type      string `json:"type"`
+	JobHandle string `json:"job_handle"`
+	Hardened  bool   `json:"hardened"`
 }

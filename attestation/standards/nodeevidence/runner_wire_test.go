@@ -100,7 +100,6 @@ func TestRunnerRequestRefuses(t *testing.T) {
 		{"subject with fd and digest", `{"v":2,"type":"job_end","mode":"enforce","job_handle":"` + tHandle + `","status":"success","stages":[],"subjects":[{"name":"a","fd":0,"digest":{"sha256":"` + tHex64 + `"}}],"inputs":[]}`},
 		{"bad handle", `{"v":2,"type":"stage_end","mode":"enforce","job_handle":"XYZ","stage":"s","exit_code":0}`},
 		{"resource kind", `{"v":2,"type":"resource_create","mode":"enforce","job_handle":"` + tHandle + `","kind":"secret","name":"x"}`},
-		{"hello with a tagged helper image", `{"v":2,"type":"runner_hello","mode":"enforce","runner":{"version":"v","binary_sha256":"` + tHex64 + `","helper_image":"gitlab-runner-helper:x86_64-v19.5.0"},"config":{"runners":[{"id":"1","executor":"docker","feature_flags":{}}]}}`},
 		{"trailing data", jb + ` {}`},
 	}
 	for _, tc := range cases {
