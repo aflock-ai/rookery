@@ -56,8 +56,8 @@ var ErrNoTPM = errors.New("this host has no TPM 2.0 at /dev/tpmrm0, so it cannot
 	"Turn on fTPM or PTT in firmware, or on AWS launch the instance with NitroTPM. Without one, collections from here reach ALPS 1 at most")
 
 // RunHost is setup's root phases: check the host, install the boundary, make
-// the node's directories, add the agent, and wait for a human to approve this
-// TPM. Each phase is safe to repeat, so a rerun picks up where the last one
+// the node's directories, add the agent, wait for a human to approve this
+// TPM, and start the node's unit. Each phase is safe to repeat, so a rerun picks up where the last one
 // stopped, the open approval request included. It never enrolls or runs anything as the node: that is not root's.
 func RunHost(env Env, d Defaults) error {
 	w := env.Out
@@ -72,11 +72,11 @@ func RunHost(env Env, d Defaults) error {
 	say(w, "  workspace  %-40s (%s; --workspace)\n", d.Workspace.Value, d.Workspace.From)
 	say(w, "  The tenant only says where to look up this TPM's approval; the passkey approval is the authority.\n")
 
-	say(w, "\n1/4 Check this host\n")
+	say(w, "\n1/5 Check this host\n")
 	if err := checkHost(w, h); err != nil {
 		return err
 	}
-	say(w, "\n2/4 Install the node (root: accounts, /etc and /usr/libexec)\n")
+	say(w, "\n2/5 Install the node (root: accounts, /etc and /usr/libexec)\n")
 	if err := nodeinstall.Install(h); err != nil {
 		return err
 	}
@@ -92,17 +92,22 @@ func RunHost(env Env, d Defaults) error {
 	}
 	say(w, "  ok   accounts, template, polkit rule, %s and %s\n", NodeStateDir, NodeRuntimeDir)
 
-	say(w, "\n3/4 Add the agent (root: account and drop-in)\n")
+	say(w, "\n3/5 Add the agent (root: account and drop-in)\n")
 	if err := addAgent(w, h, d); err != nil {
 		return err
 	}
 
-	say(w, "\n4/4 Approve this TPM (a tenant owner or admin, with a passkey)\n")
+	say(w, "\n4/5 Approve this TPM (a tenant owner or admin, with a passkey)\n")
 	a, err := approve(env.Ctx, env, d)
 	if err != nil {
 		return err
 	}
-	return principal(env, d, a)
+	if err := principal(env, d, a); err != nil {
+		return err
+	}
+
+	say(w, "\n5/5 Start the node (root: %s, run as %s)\n", nodeunit.ServeUnitName, nodeunit.NodeUser)
+	return serve(env, d)
 }
 
 func tenantLabel(d Defaults) string {

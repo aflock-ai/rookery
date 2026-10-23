@@ -284,3 +284,24 @@ func TestUninstallRemovesNothingWhileANodeProcessSurvives(t *testing.T) {
 	_, err = os.Stat(filepath.Join(f.Root, nodeunit.TemplatePath))
 	require.True(t, os.IsNotExist(err))
 }
+
+// Uninstall stops cilockd-node.service and removes it before it kills the
+// node account's processes, so systemd cannot restart node serve from a
+// binary uninstall is about to delete (#15157).
+func TestUninstallStopsAndRemovesTheServeUnitFirst(t *testing.T) {
+	f := newFake(t)
+	require.NoError(t, Install(f.Host))
+	unit := filepath.Join(f.Root, nodeunit.ServeUnitPath)
+	require.NoError(t, os.WriteFile(unit, []byte("[Service]\n"), 0o644))
+	f.calls = nil
+	require.NoError(t, Uninstall(f.Host, io.Discard, false))
+	_, err := os.Stat(unit)
+	require.True(t, os.IsNotExist(err), "the serve unit is still installed")
+	stop := slices.Index(f.calls, "systemctl disable --now "+nodeunit.ServeUnitName)
+	require.NotEqual(t, -1, stop, f.calls)
+	require.Less(t, stop, slices.Index(f.calls, "pkill -KILL -u "+nodeunit.NodeUser))
+
+	f.calls = nil
+	require.NoError(t, Uninstall(f.Host, io.Discard, false))
+	require.NotContains(t, f.calls, "systemctl disable --now "+nodeunit.ServeUnitName, "a host without the unit is not asked to stop it")
+}

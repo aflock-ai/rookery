@@ -48,6 +48,10 @@ type fakeHost struct {
 	users  map[string]*user.User
 	groups map[string][]string
 	fail   map[string]bool
+	// failCall fails one exact command line, where fail fails a whole tool.
+	failCall map[string]bool
+	// show is what `systemctl show` answers for a unit, by unit name.
+	show map[string]string
 }
 
 func newHost(t *testing.T) *fakeHost {
@@ -58,19 +62,24 @@ func newHost(t *testing.T) *fakeHost {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "dev/tpmrm0"), nil, 0o600))
 	self := filepath.Join(t.TempDir(), "cilock")
 	require.NoError(t, os.WriteFile(self, []byte("binary"), 0o755))
-	f := &fakeHost{users: map[string]*user.User{}, groups: map[string][]string{}, fail: map[string]bool{}}
+	f := &fakeHost{users: map[string]*user.User{}, groups: map[string][]string{}, fail: map[string]bool{},
+		failCall: map[string]bool{}, show: map[string]string{}}
 	nextUID := 1500
 	f.Host = nodeinstall.Host{
 		Root: root, Euid: 0, Self: self,
 		Run: func(name string, args ...string) ([]byte, error) {
-			f.calls = append(f.calls, strings.Join(append([]string{name}, args...), " "))
-			if f.fail[name] {
+			call := strings.Join(append([]string{name}, args...), " ")
+			f.calls = append(f.calls, call)
+			if f.fail[name] || f.failCall[call] {
 				return []byte(name + " failed"), exec.Command("false").Run()
 			}
 			switch name {
 			case "systemd-detect-virt":
 				return []byte("none\n"), exec.Command("false").Run()
 			case "systemctl":
+				if args[0] == "show" {
+					return []byte(f.show[args[len(args)-1]]), nil
+				}
 				return []byte("systemd 255 (255.4)\n"), nil
 			case "pkaction":
 				return []byte("pkaction version 124\n"), nil

@@ -122,6 +122,21 @@ func (h Host) stopNode() error {
 	return fmt.Errorf("%s still has processes or pgrep failed (%v): %s", nodeunit.NodeUser, err, strings.TrimSpace(string(out)))
 }
 
+// removeServeUnit stops and deletes the node's interim serve unit (setup
+// installs it) before the node's processes are killed, so systemd cannot
+// restart node serve from a binary uninstall then removes.
+func (h Host) removeServeUnit() error {
+	if _, err := os.Lstat(h.path(nodeunit.ServeUnitPath)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := h.run("systemctl", "disable", "--now", nodeunit.ServeUnitName); err != nil {
+		return err
+	}
+	return os.Remove(h.path(nodeunit.ServeUnitPath))
+}
+
 func (h Host) preflight() error {
 	if h.Euid != 0 {
 		return errors.New("cilock node install and enable-agent must run as root")
@@ -230,6 +245,9 @@ func Install(h Host) error {
 func Uninstall(h Host, w io.Writer, purge bool) error {
 	if h.Euid != 0 {
 		return errors.New("cilock node uninstall must run as root")
+	}
+	if err := h.removeServeUnit(); err != nil {
+		return err
 	}
 	if err := h.stopNode(); err != nil {
 		return err
