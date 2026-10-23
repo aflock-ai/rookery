@@ -84,7 +84,7 @@ func nodeSetupCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			client := &nodeapprove.Client{BaseURL: d.Platform.Value}
-			return nodesetup.RunHost(nodesetup.Env{Ctx: ctx, Host: h, Out: cmd.OutOrStdout(), ReadEK: readEK, Approve: client.Wait, Activate: auth.ActivateEnrolledAgent}, d)
+			return nodesetup.RunHost(nodesetup.Env{Ctx: ctx, Host: h, Out: cmd.OutOrStdout(), ReadEK: readEK, Approve: client.Wait, Activate: auth.ActivateEnrolledAgent, Verify: verifyNode}, d)
 		},
 	}
 	f := cmd.Flags()

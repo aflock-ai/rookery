@@ -49,6 +49,9 @@ type Env struct {
 	ReadEK   func() (EK, error)
 	Approve  Approver
 	Activate Activator
+	// Verify reads what the platform says about this node, for step 4 to
+	// decide whether it needs an approval at all (#15242).
+	Verify Verifier
 }
 
 // ErrNoTPM is a host setup cannot make an ALPS 2 node of.
