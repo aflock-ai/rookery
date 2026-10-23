@@ -80,6 +80,13 @@ func rootDigestFromPEMFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("--platform-anchor %s: %s; want exactly one PEM CERTIFICATE block holding the self-signed platform root", path, why)
 	}
 	trimmed := bytes.TrimSpace(data)
+	// pem.Decode skips a malformed block and returns the next good one, so a
+	// lone decoded block does not prove the file held only that block. Exactly
+	// one BEGIN and one END line, with nothing before the first or after the
+	// decoded block, does (#15083).
+	if bytes.Count(trimmed, []byte("-----BEGIN")) != 1 || bytes.Count(trimmed, []byte("-----END")) != 1 {
+		return refuse("not exactly one PEM block")
+	}
 	block, rest := pem.Decode(trimmed)
 	switch {
 	case block == nil:

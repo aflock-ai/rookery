@@ -266,6 +266,8 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	// ALPS 2 boundary evidence, read once and refused up front when the flags
 	// are half given or a file will not decode.
 	anchor := platformAnchorRoots(vo.PlatformAnchorPEM)
+	anchorReport := platformAnchorReport(anchor, vo.PlatformAnchorSource)
+	logPlatformAnchor(anchorReport)
 	boundary, err := loadBoundaryEvidence(ctx, vo, anchor, trust.timestampVerifiers)
 	if err != nil {
 		return err
@@ -570,7 +572,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 			}
 		}
 		if vo.OutputJSON() {
-			jv := VerifyVerdict{Passed: false, Verdict: verdict}
+			jv := VerifyVerdict{Passed: false, Verdict: verdict, PlatformAnchor: anchorReport}
 			if verdict == VerdictError {
 				jv.Error = verifyErr.Error()
 			}
@@ -616,6 +618,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	if vo.OutputJSON() {
 		verdict := buildVerifyVerdict(suppliedDigests, verifiedEvidence.StepResults, verdictManifests)
 		verdict.Standards = guidance
+		verdict.PlatformAnchor = anchorReport
 		if werr := writeVerifyVerdictJSON(os.Stdout, verdict); werr != nil {
 			log.Errorf("failed to emit JSON verify verdict: %v", werr)
 		}

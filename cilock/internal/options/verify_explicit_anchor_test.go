@@ -312,6 +312,14 @@ func TestExplicitPlatformAnchorFile(t *testing.T) {
 		"not PEM":                        "hello",
 		"unparseable certificate":        "-----BEGIN CERTIFICATE-----\nMIIX\n-----END CERTIFICATE-----\n",
 		"certificate with PEM headers":   strings.Replace(root.pem, "-----BEGIN CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\n\n", 1),
+		// pem.Decode skips a malformed block and returns the next good one, so
+		// each of these used to parse as "one valid root" (Codex on #15059).
+		"a malformed CERTIFICATE block, then the root": "-----BEGIN CERTIFICATE-----\n!!not base64!!\n-----END CERTIFICATE-----\n" + root.pem,
+		"a malformed other block, then the root":       "-----BEGIN JUNK-----\n!!not base64!!\n-----END JUNK-----\n" + root.pem,
+		"an unterminated BEGIN, then the root":         "-----BEGIN CERTIFICATE-----\n" + root.pem,
+		"the root, then an unterminated BEGIN":         root.pem + "-----BEGIN CERTIFICATE-----\n",
+		"the root, then a stray END line":              root.pem + "-----END CERTIFICATE-----\n",
+		"text between BEGIN and the body":              strings.Replace(root.pem, "-----BEGIN CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\nnot base64 at all\n", 1),
 	}
 	for name, body := range bad {
 		t.Run(name, func(t *testing.T) {

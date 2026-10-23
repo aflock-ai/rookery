@@ -16,6 +16,7 @@ package cli
 
 import (
 	"crypto"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -244,6 +245,46 @@ type VerifyVerdict struct {
 	// this verify accepted, with next steps. Never a verified level. Absent on
 	// a failed verify: nothing was accepted to reason about.
 	Standards *standards.Guidance `json:"standards,omitempty"`
+	// PlatformAnchor says which root, if any, principal issuance was judged
+	// against and which pin produced it. Set on every verdict that reached
+	// evaluation.
+	PlatformAnchor *PlatformAnchorReport `json:"platformAnchor,omitempty"`
+}
+
+// PlatformAnchorReport names the anchor source ("login-session",
+// "explicit-pin" or "none") and the DER SHA-256 of each anchor root.
+type PlatformAnchorReport struct {
+	Source     string   `json:"source"`
+	RootSHA256 []string `json:"rootSha256"`
+}
+
+const anchorSourceNone = "none"
+
+// platformAnchorReport describes anchor, the roots verify actually judges
+// issuance against: an anchor PEM that yields no root is "none".
+func platformAnchorReport(anchor []*x509.Certificate, source string) *PlatformAnchorReport {
+	r := &PlatformAnchorReport{Source: anchorSourceNone, RootSHA256: []string{}}
+	if len(anchor) == 0 {
+		return r
+	}
+	r.Source = source
+	for _, c := range anchor {
+		r.RootSHA256 = append(r.RootSHA256, certFingerprint(c))
+	}
+	return r
+}
+
+// logPlatformAnchor states the anchor and its source, or that there is none
+// and how to get one, so a principal_issued of false is never unexplained.
+func logPlatformAnchor(r *PlatformAnchorReport) {
+	if r.Source == anchorSourceNone {
+		log.Info("no platform anchor: principal issuance cannot be credited. Pin the platform root with " +
+			"--platform-anchor-sha256 / --platform-anchor, or verify from a `cilock login` session")
+		return
+	}
+	for _, d := range r.RootSHA256 {
+		log.Infof("platform anchor: root sha256:%s (source: %s)", d, r.Source)
+	}
 }
 
 // subjectBinding records one supplied-artifact → passing-step binding for the
