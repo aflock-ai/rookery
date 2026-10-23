@@ -110,7 +110,7 @@ func walk(real string, visit func(dir, entry *unix.Stat_t, at string) error) (un
 	}
 	at := "/"
 	for _, name := range strings.Split(strings.TrimPrefix(real, "/"), "/") {
-		fd, err := openat2(dir, name, &unix.OpenHow{Flags: unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC,
+		fd, err := openBeneath(dir, name, &unix.OpenHow{Flags: unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC,
 			Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS})
 		if err != nil {
 			return parent, fmt.Errorf("walking %s: %w", name, err)

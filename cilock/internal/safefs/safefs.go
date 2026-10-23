@@ -16,25 +16,30 @@
 
 // Package safefs opens files and makes directories by descriptor, so what is
 // read or written is the inode that was checked. The ALPS 2 shim makes every file touch before exec through it
-// (plan docs/design/planned/alps2-linux-v5.md §5.3). It never falls back to
-// a path call: an openat2 the kernel or seccomp refuses is an error.
+// (plan docs/design/planned/alps2-linux-v5.md §5.3). An openat2 refused with
+// ENOSYS, as systemd's RestrictSUIDSGID= does, falls back to openat walks that
+// keep what each call's RESOLVE_ flags refuse (fallback.go); any other
+// refusal is an error.
 package safefs
 
 import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"golang.org/x/sys/unix"
 )
+
+// sysOpenat2 is the openat2 system call; a test replaces it to stand in for
+// a seccomp filter that refuses it.
+var sysOpenat2 = unix.Openat2
 
 // openat2 retries EAGAIN a bounded number of times. openat2(2) returns it
 // under RESOLVE_BENEATH when it cannot rule out a ".." escaping; no name
 // here has a "..", so this is a guard, not a race defence.
 func openat2(dir int, name string, how *unix.OpenHow) (int, error) {
 	for i := 0; ; i++ {
-		fd, err := unix.Openat2(dir, name, how)
+		fd, err := sysOpenat2(dir, name, how)
 		if !errors.Is(err, unix.EAGAIN) || i == 8 {
 			return fd, err
 		}
@@ -45,12 +50,14 @@ func openat2(dir int, name string, how *unix.OpenHow) (int, error) {
 // is a regular file with an execute bit. Ordinary symlinks are followed
 // (usr-merge /bin and npm bins are symlinks; what is read is the target),
 // /proc magic links are not. O_NONBLOCK makes the open of a FIFO return at
-// once, so the fstat can refuse it instead of the shim stalling.
+// once, so the fstat can refuse it instead of the shim stalling. Where
+// openat2 is ENOSYS, openNoMagic stands in for RESOLVE_NO_MAGICLINKS.
 func OpenExecutable(name string) (*os.File, error) {
-	fd, err := openat2(unix.AT_FDCWD, name, &unix.OpenHow{
-		Flags:   unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY,
-		Resolve: unix.RESOLVE_NO_MAGICLINKS,
-	})
+	const flags = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOCTTY
+	fd, err := openat2(unix.AT_FDCWD, name, &unix.OpenHow{Flags: flags, Resolve: unix.RESOLVE_NO_MAGICLINKS})
+	if errors.Is(err, unix.ENOSYS) {
+		fd, err = openNoMagic(name, flags)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", name, err)
 	}
@@ -125,7 +132,7 @@ type LaunchDir struct {
 // crossing; <id> is owner-only. A refusal removes nothing. Root and this
 // uid can still replace entries: out of scope (plan D4).
 func (d Dir) MakeLaunchDir(id string) (LaunchDir, error) {
-	if id == "" || id == "." || id == ".." || strings.ContainsRune(id, '/') {
+	if !oneComponent(id) {
 		return LaunchDir{}, fmt.Errorf("launch id %q is not one path component", id)
 	}
 	if err := d.closed("workspace " + d.f.Name()); err != nil {
@@ -184,7 +191,7 @@ func (d Dir) child(name string, mayExist bool) (Dir, error) {
 	if err != nil && (!mayExist || !errors.Is(err, unix.EEXIST)) {
 		return Dir{}, fmt.Errorf("mkdir %s: %w", name, err)
 	}
-	fd, err := openat2(d.Fd(), name, &unix.OpenHow{
+	fd, err := openBeneath(d.Fd(), name, &unix.OpenHow{
 		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC,
 		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
 	})
