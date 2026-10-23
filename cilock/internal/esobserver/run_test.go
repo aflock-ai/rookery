@@ -19,12 +19,16 @@ import (
 
 func init() { fakeObserver = runFakeObserver }
 
+// fakeConnected is the line the box-form fake prints once it has connected.
+const fakeConnected = "connected"
+
 // runFakeObserver is the fake. argv is the observer's own argv: --report-fd
 // 3 --handshake -- cmd... ; "running" the command means writing a marker file
 // named by its first argument, so a test can tell whether anything ran.
 func runFakeObserver(mode string, args []string) int {
 	report := os.NewFile(3, "report")
-	if len(args) > 1 && args[0] == "--report-socket" { // the box form (serve_test.go)
+	box := len(args) > 1 && args[0] == "--report-socket"
+	if box { // the box form (serve_test.go)
 		c, err := net.Dial("unix", args[1])
 		if err != nil {
 			return 125
@@ -33,12 +37,19 @@ func runFakeObserver(mode string, args []string) int {
 			return 125
 		}
 		_ = c.Close()
+		fmt.Println(fakeConnected) // start (serve_test.go) waits for this
 	}
 	cmd := args[len(args)-1]
 	plain, _ := os.ReadFile(filepath.Join("testdata", "plain.json"))
 	switch mode {
 	case "unavailable":
 		fmt.Fprintln(report, `{"v":1,"observer":"cilock-esobs","observer_version":"0.1.0","client":"descendants","status":"unavailable","reason":"es_new_descendants_client: not entitled","baseline":{"ruid":0,"euid":0,"rgid":0,"egid":0},"root_pid":0,"exit_status":-1,"events":{"total":0,"exec":0,"fork":0,"exit":0,"setid":0,"sudo":0,"su":0,"other":0},"min_message_version":0,"seq_tracked":false,"first_global_seq":0,"dropped":0,"gaps":0,"outlived":0,"live_overflow":false,"privilege_changes":0,"changes_omitted":0,"changes":[]}`)
+		if box {
+			// Stay until Serve closes the connection: on darwin a client
+			// that exits before Serve accepts takes its queued connection,
+			// and this line, with it (#15158).
+			_, _ = io.Copy(io.Discard, report)
+		}
 		return 125
 	case "silent":
 		return 1
@@ -53,12 +64,21 @@ func runFakeObserver(mode string, args []string) int {
 		_, _ = io.ReadFull(report, make([]byte, 1))
 		return 0
 	}
-	fmt.Fprintln(report, `{"v":1,"ready":true}`)
-	switch mode {
-	case "gone": // ready, then away before any go byte
+	ready := `{"v":1,"ready":true}` + "\n"
+	if mode == "chatty" {
+		// Ready, then more bytes before the go byte, in one write: the extra
+		// line is already there when the liveness check looks, instead of
+		// racing its probe window.
+		ready += ready
+	}
+	_, _ = io.WriteString(report, ready)
+	if mode == "gone" { // ready, then away before any go byte
+		if box {
+			// Away only once the test says Serve holds the connection, by
+			// closing stdin; see unavailable above for why (#15158).
+			_, _ = io.Copy(io.Discard, os.Stdin)
+		}
 		return 1
-	case "chatty": // ready, then more bytes before the go byte
-		fmt.Fprintln(report, `{"v":1,"ready":true}`)
 	}
 	if _, err := io.ReadFull(report, make([]byte, 1)); err != nil {
 		return 125 // refused: run nothing
@@ -161,7 +181,6 @@ func TestRunNeverPassesWithoutAReport(t *testing.T) {
 	ok := func(int) error { return nil }
 	saved := readyTimeout
 	t.Cleanup(func() { readyTimeout = saved })
-	readyTimeout = 300 * time.Millisecond
 	for mode, want := range map[string]string{
 		"unavailable": StatusUnavailable, // no client: the observer's own report
 		"silent":      StatusUnavailable, // no ready line at all
@@ -171,6 +190,13 @@ func TestRunNeverPassesWithoutAReport(t *testing.T) {
 		"garbage":     StatusFailed,      // a report that does not parse
 	} {
 		t.Run(mode, func(t *testing.T) {
+			// Only hang needs the ready deadline to pass. Every other fake
+			// answers or exits, so it keeps the full wait: a short one races
+			// the fake's exec and turns garbage into "no ready line" (#15158).
+			readyTimeout = saved
+			if mode == "hang" {
+				readyTimeout = 300 * time.Millisecond
+			}
 			rep, _ := run(t, useFake(t, mode, ok))
 			if rep.Status != want || len(rep.Failures()) == 0 {
 				t.Fatalf("report %+v, want %s and failing", rep, want)

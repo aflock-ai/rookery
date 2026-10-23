@@ -5,6 +5,7 @@
 package esobserver
 
 import (
+	"bufio"
 	"errors"
 	"net"
 	"os"
@@ -31,28 +32,60 @@ func listen(t *testing.T) *net.UnixListener {
 
 // start runs this test binary as the fake observer in the box form: it
 // connects back to ln, as launchd would start it from the plist. It returns
-// the started "job" and the marker the command writes when it runs.
-func start(t *testing.T, ln *net.UnixListener, mode string) (*exec.Cmd, string) {
+// the started "job", the marker the command writes when it runs, and
+// release, which lets a "gone" fake exit (it holds until its stdin closes).
+//
+// It returns only once the fake has connected, which the fake says on its
+// stdout, so acceptTimeout bounds only what a case means it to: a job that
+// never connects. No fake exits before Serve holds its connection either
+// (run_test.go): on darwin a queued connection whose client has exited is
+// dropped from the accept queue, so a fake that exited first turned its case
+// into "never connected" (#15158).
+func start(t *testing.T, ln *net.UnixListener, mode string) (job *exec.Cmd, marker string, release func()) {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	marker := filepath.Join(t.TempDir(), "ran")
-	cmd := exec.Command(exe, "--report-socket", ln.Addr().String(), "--", marker)
-	cmd.Env = append(os.Environ(), fakeObserverEnv+"="+mode)
-	if err := cmd.Start(); err != nil {
+	marker = filepath.Join(t.TempDir(), "ran")
+	connected, w, err := os.Pipe()
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	return cmd, marker
+	defer func() { _ = connected.Close() }()
+	hold, held, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release = func() { _ = held.Close() }
+	cmd := exec.Command(exe, "--report-socket", ln.Addr().String(), "--", marker)
+	cmd.Env = append(os.Environ(), fakeObserverEnv+"="+mode)
+	cmd.Stdin, cmd.Stdout = hold, w
+	err = cmd.Start()
+	_, _ = hold.Close(), w.Close() // the fake holds these ends now
+	if err != nil {
+		release()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { release(); _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if err := connected.SetReadDeadline(time.Now().Add(connectWait)); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := bufio.NewReader(connected).ReadString('\n'); line != fakeConnected+"\n" {
+		t.Fatalf("the fake observer never connected to %s: read %q, %v", ln.Addr(), line, err)
+	}
+	return cmd, marker, release
 }
 
-func box(t *testing.T, mode string) (*net.UnixListener, *exec.Cmd, string) {
+// connectWait bounds how long start waits for the fake to exec and connect.
+// It guards against a hung fake; no case measures it.
+const connectWait = 2 * time.Minute
+
+func box(t *testing.T, mode string) (*net.UnixListener, *exec.Cmd, string, func()) {
 	t.Helper()
 	ln := listen(t)
-	cmd, marker := start(t, ln, mode)
-	return ln, cmd, marker
+	cmd, marker, release := start(t, ln, mode)
+	return ln, cmd, marker, release
 }
 
 // fakeVerify stands in for the code-signature check, as useFake does.
@@ -74,7 +107,7 @@ func ran(marker string) bool { _, err := os.Stat(marker); return err == nil }
 func TestServeObservesTheBoxJob(t *testing.T) {
 	var checked int
 	fakeVerify(t, func(pid int) error { checked = pid; return nil })
-	ln, job, marker := box(t, "ok")
+	ln, job, marker, _ := box(t, "ok")
 	obs, err := Serve(ln, job.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +131,7 @@ func TestServeRefusesAnotherProcessFirst(t *testing.T) {
 	if _, err := impostor.Write([]byte("{\"v\":1,\"ready\":true}\n")); err != nil {
 		t.Fatal(err)
 	}
-	job, marker := start(t, ln, "ok")
+	job, marker, _ := start(t, ln, "ok")
 	obs, err := Serve(ln, job.Process.Pid)
 	if err != nil || obs.Report.Status != StatusObserved || !ran(marker) {
 		t.Fatalf("report %+v err %v ran %t: want the job observed", obs.Report, err, ran(marker))
@@ -131,11 +164,13 @@ func TestServeNeverPassesWithoutTheJob(t *testing.T) {
 			if verify == nil {
 				verify = func(int) error { return nil }
 			}
-			ln, job, marker := box(t, tc.mode)
+			ln, job, marker, release := box(t, tc.mode)
 			if tc.mode == "gone" {
-				// The check runs only after the fake has exited, so the
+				// Serve holds the connection and has read the ready line
+				// by the time it checks the signature, so only then is the
+				// fake let go, and the check waits for it to exit: the
 				// liveness check, not a race, decides this case.
-				fakeVerify(t, func(pid int) error { _ = job.Wait(); return verify(pid) })
+				fakeVerify(t, func(pid int) error { release(); _ = job.Wait(); return verify(pid) })
 			} else {
 				fakeVerify(t, verify)
 			}
