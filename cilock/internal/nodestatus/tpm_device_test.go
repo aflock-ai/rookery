@@ -20,44 +20,18 @@ package nodestatus
 
 import (
 	"errors"
-	"net"
-	"os/exec"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
 	"github.com/aflock-ai/rookery/cilock/internal/swtpmtest"
 	"github.com/google/go-tpm/tpm2/transport"
-	"github.com/google/go-tpm/tpm2/transport/tcp"
 )
 
 // swtpm starts a software TPM (swtpmtest.Binary decides skip or fail without one).
 func swtpm(t *testing.T) transport.TPM {
 	t.Helper()
-	bin := swtpmtest.Binary(t)
-	port := func() string {
-		l, _ := net.Listen("tcp", "127.0.0.1:0")
-		defer l.Close()
-		_, p, _ := net.SplitHostPort(l.Addr().String())
-		return p
-	}
-	cp, pp := port(), port()
-	cmd := exec.Command(bin, swtpmtest.SocketArgs(t, bin, t.TempDir(), cp, pp)...)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		tpm, err := tcp.Open(tcp.Config{CommandAddress: "127.0.0.1:" + cp, PlatformAddress: "127.0.0.1:" + pp})
-		if err == nil {
-			t.Cleanup(func() { _ = tpm.Close() })
-			return tpm
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
-		}
-	}
+	return swtpmtest.Open(t, swtpmtest.Binary(t))
 }
 
 // The node key's digest and attributes are what the TPM reports for the

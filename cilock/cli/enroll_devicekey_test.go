@@ -15,9 +15,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
-	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -25,7 +23,6 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/agentdevicekey"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/swtpmtest"
-	"github.com/google/go-tpm/tpm2/transport/tcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -193,18 +190,7 @@ func TestEnrollDeviceKeyRefusesWithoutAKeyOpener(t *testing.T) {
 // second generation, and what it signs verifies against its public half.
 // Without swtpm it skips, unless NODETPM_REQUIRE_SWTPM=1 (the Linux ring and CI).
 func TestCreateTPMDeviceKeyOnSWTPM(t *testing.T) {
-	bin := swtpmtest.Binary(t)
-	cp, pp := freePort(t), freePort(t)
-	sw := exec.Command(bin, swtpmtest.SocketArgs(t, bin, t.TempDir(), cp, pp)...)
-	require.NoError(t, sw.Start())
-	t.Cleanup(func() { _ = sw.Process.Kill(); _ = sw.Wait() })
-	cfg := tcp.Config{CommandAddress: "127.0.0.1:" + cp, PlatformAddress: "127.0.0.1:" + pp}
-	tpmConn, err := tcp.Open(cfg)
-	for deadline := time.Now().Add(10 * time.Second); err != nil && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		tpmConn, err = tcp.Open(cfg)
-	}
-	require.NoError(t, err, "swtpm did not come up")
-	t.Cleanup(func() { _ = tpmConn.Close() })
+	tpmConn := swtpmtest.Open(t, swtpmtest.Binary(t))
 
 	dir := t.TempDir()
 	h, err := createTPMDeviceKey(tpmConn, dir)
@@ -228,13 +214,4 @@ func TestCreateTPMDeviceKeyOnSWTPM(t *testing.T) {
 	h.discard()
 	_, err = os.Stat(filepath.Join(dir, agentdevicekey.FileName))
 	assert.True(t, errors.Is(err, os.ErrNotExist))
-}
-
-func freePort(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer l.Close() //nolint:errcheck // best effort
-	_, p, _ := net.SplitHostPort(l.Addr().String())
-	return p
 }

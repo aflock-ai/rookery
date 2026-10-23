@@ -8,16 +8,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
-	"net"
 	"os"
-	"os/exec"
 	"testing"
-	"time"
 
 	"github.com/aflock-ai/rookery/cilock/internal/swtpmtest"
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
-	"github.com/google/go-tpm/tpm2/transport/tcp"
 )
 
 func must[T any](v T, err error) func(*testing.T) T {
@@ -39,30 +35,7 @@ func openTestTPM(t *testing.T) transport.TPM {
 		t.Cleanup(func() { _ = tpm.Close() })
 		return tpm
 	}
-	bin := swtpmtest.Binary(t)
-	cmdPort, ctrlPort := freePort(t), freePort(t)
-	cmd := exec.Command(bin, swtpmtest.SocketArgs(t, bin, t.TempDir(), cmdPort, ctrlPort)...)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start swtpm: %v", err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		tpm, err := tcp.Open(tcp.Config{CommandAddress: "127.0.0.1:" + cmdPort, PlatformAddress: "127.0.0.1:" + ctrlPort})
-		if err == nil {
-			t.Cleanup(func() { _ = tpm.Close() })
-			return tpm
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("connect to swtpm: %v", err)
-		}
-	}
-}
-
-func freePort(t *testing.T) string {
-	l := must(net.Listen("tcp", "127.0.0.1:0"))(t)
-	defer l.Close()
-	_, p, _ := net.SplitHostPort(l.Addr().String())
-	return p
+	return swtpmtest.Open(t, swtpmtest.Binary(t))
 }
 
 // node holds the EK, AK and key. swtpm has no resource manager and three object
