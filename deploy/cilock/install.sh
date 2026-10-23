@@ -359,9 +359,10 @@ detect_platform() {
     # holding cilock.exe, which this script does not unpack, so name that path
     # instead of refusing with nothing to go on.
     mingw*|msys*|cygwin*) die "unsupported OS: $os (this script installs linux and darwin only)
-Windows ships as cilock-<version>-windows-amd64.zip holding cilock.exe. Download it
-from https://cilock.dev/dl/v<version>/ and check it against its .sha256 sidecar with the
-PowerShell recipe at https://cilock.dev/getting-started/installation#manual-download";;
+Windows ships as cilock-<version>-windows-amd64.zip (x64) and
+cilock-<version>-windows-arm64.zip (ARM64), each holding cilock.exe. Download the one
+for your machine from https://cilock.dev/dl/v<version>/ and check it against its
+.sha256 sidecar with the PowerShell recipe at https://cilock.dev/getting-started/installation#manual-download";;
     *) die "unsupported OS: $os (supported: linux, darwin)";;
   esac
   arch="$(uname -m)"
