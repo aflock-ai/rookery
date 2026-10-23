@@ -51,9 +51,7 @@ func fakeAgent(cred *auth.AgentCredential, exchanges *int) *NodeAgent {
 func TestNodeAgentSignsAsItsOnePrincipalForEveryUser(t *testing.T) {
 	n := 0
 	a := fakeAgent(&auth.AgentCredential{TenantID: nodeTenant, AgentID: "a"}, &n)
-	id, err := a.identity()
-	require.NoError(t, err)
-	a.SPIFFEID = id.SPIFFEID
+	require.NoError(t, a.start())
 	for _, user := range []string{"agent1", "agent2"} {
 		p, err := a.Principal(user)
 		require.NoError(t, err)
@@ -81,7 +79,7 @@ func TestNodeAgentRefusesWhatItCannotSignFor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			n := 0
 			a := fakeAgent(tc.cred, &n)
-			a.SPIFFEID = agentURI
+			a.pin.spiffeID = agentURI
 			a.lookup = func(string) (*auth.AgentCredential, error) { return tc.cred, tc.lookupErr }
 			if tc.exchErr != nil {
 				a.exchange = func(string, auth.AgentCredential) (auth.AgentSigningIdentity, error) {
@@ -103,8 +101,8 @@ func TestNodeAgentRefusesWhatItCannotSignFor(t *testing.T) {
 func TestNodeAgentRefusesAPrincipalThatChangedUnderIt(t *testing.T) {
 	n := 0
 	a := fakeAgent(&auth.AgentCredential{TenantID: nodeTenant, AgentID: "a"}, &n)
-	a.SPIFFEID = "spiffe://td/tenant/" + nodeTenant + "/agent/first"
-	_, err := a.Exchange(context.Background(), a.SPIFFEID)
+	a.pin.spiffeID = "spiffe://td/tenant/" + nodeTenant + "/agent/first"
+	_, err := a.Exchange(context.Background(), a.pin.spiffeID)
 	require.ErrorContains(t, err, "not the")
 }
 
