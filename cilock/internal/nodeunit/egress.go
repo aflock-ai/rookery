@@ -128,7 +128,7 @@ var AgentTemplateV2 = strings.NewReplacer(
 ).Replace(Template)
 
 // egressTemplates pins the profile-v2 digests by install path. Literal, like
-// publishedTemplates, so editing a template cannot pin itself.
+// nodeevidence's published set, so editing a template cannot pin itself.
 var egressTemplates = map[string]string{
 	TemplatePath:      "1cfa48470fee7c8428b81f52cde3fed70f2d8f7c7468dd909fd415388d266859",
 	EgressSocketPath:  "0c1b6c9c9f2db21ea03e7f97a6c03ba1a4b3aedd52bd8f6aa40a9fb2ef7a1085",

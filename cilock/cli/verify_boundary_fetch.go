@@ -17,7 +17,6 @@ package cli
 import (
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,8 +28,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/archivista"
-	"github.com/aflock-ai/rookery/attestation/intoto"
-	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/attestation/standards/boundaryjudge"
 	"github.com/aflock-ai/rookery/attestation/timestamp"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
@@ -74,7 +72,7 @@ func platformBoundaryFor(ctx context.Context, vo options.VerifyOptions, client *
 	return &platformBoundary{
 		ctx: ctx,
 		download: func(ctx context.Context, gitoid string) ([]byte, error) {
-			return client.DownloadRawBounded(ctx, gitoid, maxBoundaryEnvelope)
+			return client.DownloadRawBounded(ctx, gitoid, boundaryjudge.MaxEnvelope)
 		},
 		registration: nodeRegistrationGET(vo.PlatformURL, bearer),
 		anchor:       anchor, signer: vo.PlatformSigner, tsv: tsv,
@@ -84,8 +82,8 @@ func platformBoundaryFor(ctx context.Context, vo options.VerifyOptions, client *
 // evidence is the boundary evidence for a collection naming receipts, signed
 // by a leaf of tenant. Anything it cannot establish is left zero.
 func (pb *platformBoundary) evidence(receipts []string, tenant string) *boundaryEvidence {
-	if len(receipts) != 1 || !isHex64(receipts[0]) || tenant == "" {
-		return &boundaryEvidence{registration: nodeevidence.RegistrationFacts{Revocation: nodeevidence.RevocationUnknown}}
+	if len(receipts) != 1 || !boundaryjudge.IsHex64(receipts[0]) || tenant == "" {
+		return fromShared(boundaryjudge.NoEvidence())
 	}
 	key := receipts[0] + "/" + tenant
 	pb.mu.Lock()
@@ -102,68 +100,27 @@ func (pb *platformBoundary) evidence(receipts []string, tenant string) *boundary
 }
 
 func (pb *platformBoundary) fetch(receipt, tenant string) *boundaryEvidence {
-	ev := &boundaryEvidence{registration: nodeevidence.RegistrationFacts{Revocation: nodeevidence.RevocationUnknown}}
+	none := boundaryjudge.NoEvidence()
+	ev := fromShared(none)
 	raw, err := pb.download(pb.ctx, receipt)
-	if err != nil || len(raw) > maxBoundaryEnvelope {
-		return ev
-	}
-	env, gid, err := decodeWithGitoid(raw)
-	if err != nil || gid != "gitoid:blob:sha256:"+receipt {
-		return ev // bytes that are not the named receipt are not evidence of anything
-	}
-	ev.receipt = nodeevidence.ReceiptFacts{Envelope: env, TimestampedAt: signatureTime(pb.ctx, env, pb.tsv), Gitoid: receipt}
-	ev.receiptGitoid = gid
-	// The node key is read from the not-yet-verified receipt only to find
-	// its registration; Verify then checks the receipt under that
-	// registration's key and its node-key subject against the receipt's.
-	nodeKey := statementSubject(env.Payload, nodeevidence.SubjectNodeKey)
-	if !isHex64(nodeKey) {
-		return ev
-	}
-	body, status, err := pb.registration(pb.ctx, tenant, nodeKey)
-	if err != nil || status != http.StatusOK || len(body) > maxBoundaryEnvelope {
-		return ev
-	}
-	genv, ggid, err := decodeWithGitoid(body)
 	if err != nil {
 		return ev
 	}
-	ev.registration = registrationFacts(genv, pb.anchor, pb.signer, pb.tsv)
-	ev.registration.Revocation = nodeevidence.RevocationActive // the platform served it as live
-	ev.regGitoid = ggid
-	return ev
+	shared, nodeKey := boundaryjudge.Receipt(pb.ctx, receipt, raw, pb.tsv)
+	ev = fromShared(shared)
+	if nodeKey == "" {
+		return ev
+	}
+	body, status, err := pb.registration(pb.ctx, tenant, nodeKey)
+	if err != nil || status != http.StatusOK {
+		return ev
+	}
+	boundaryjudge.LiveRegistration(&shared, body, pb.anchor, boundaryjudge.Signer{SAN: pb.signer.SAN, Issuer: pb.signer.Issuer}, pb.tsv)
+	return fromShared(shared)
 }
 
-// statementSubject is the sha256 digest of the one subject named name in an
-// in-toto statement payload; "" if absent or named twice.
-func statementSubject(payload []byte, name string) string {
-	var st intoto.Statement
-	if json.Unmarshal(payload, &st) != nil {
-		return ""
-	}
-	found := ""
-	for _, s := range st.Subject {
-		if s.Name != name {
-			continue
-		}
-		if found != "" {
-			return ""
-		}
-		found = s.Digest["sha256"]
-	}
-	return found
-}
-
-func isHex64(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, r := range s {
-		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
-			return false
-		}
-	}
-	return true
+func fromShared(e boundaryjudge.Evidence) *boundaryEvidence {
+	return &boundaryEvidence{receipt: e.Receipt, registration: e.Registration, receiptGitoid: e.ReceiptGitoid, regGitoid: e.RegistrationGitoid}
 }
 
 // nodeRegistrationGET is the platform's live-registration read, as the
@@ -186,7 +143,7 @@ func nodeRegistrationGET(platformURL, bearer string) func(ctx context.Context, t
 			return nil, 0, fmt.Errorf("node registration: %w", err)
 		}
 		defer func() { _ = resp.Body.Close() }()
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBoundaryEnvelope+1))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, boundaryjudge.MaxEnvelope+1))
 		return body, resp.StatusCode, err
 	}
 }

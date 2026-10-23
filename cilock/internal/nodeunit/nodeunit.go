@@ -30,7 +30,6 @@ import (
 	"fmt"
 	"path"
 	"regexp"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -109,31 +108,16 @@ BindReadOnlyPaths=/run/cilock-launch/%i
 InaccessiblePaths=-/var/lib/cilockd -/etc/cilockd
 `
 
-// publishedTemplates is the set a verifier credits (plan D7: compiled in).
-// A literal, not computed from Template, so editing the template cannot
-// publish itself: TestTemplateDigestIsPinnedAndPublished goes red first.
-var publishedTemplates = map[string]string{
-	"4dae3c91a2aa51e50c16c28a66c13d56a62f3ab3d17e9a1b9fb23bca8a57c29d": "cilock-agent@.service v1, rev 3, cilockd paths (CILOCK_EXPERIMENTAL_NODE)",
-}
-
-// PublishedTemplates is the compiled set, sorted, for a verifier's policy.
-func PublishedTemplates() []string {
-	out := make([]string, 0, len(publishedTemplates))
-	for d := range publishedTemplates {
-		out = append(out, d)
-	}
-	sort.Strings(out)
-	return out
-}
+// PublishedTemplates is the compiled set a verifier credits, sorted. It is
+// nodeevidence's, shared with every verifier; TestTemplateDigestIsPinnedAndPublished
+// keeps Template's digest in it.
+func PublishedTemplates() []string { return nodeevidence.PublishedUnitTemplates() }
 
 // TemplateSHA256 is the lowercase hex SHA-256 of Template's bytes.
 func TemplateSHA256() string { return sha256Hex([]byte(Template)) }
 
 // IsPublishedTemplate reports whether digest names a published template.
-func IsPublishedTemplate(digest string) bool {
-	_, ok := publishedTemplates[digest]
-	return ok
-}
+func IsPublishedTemplate(digest string) bool { return nodeevidence.IsPublishedUnitTemplate(digest) }
 
 // The agent name is the instance name: it matches the polkit rule's instance
 // pattern (plan §5.2). The workspace rule is the verifier's own

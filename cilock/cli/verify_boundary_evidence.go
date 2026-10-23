@@ -15,10 +15,8 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,18 +24,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
-	"github.com/aflock-ai/rookery/attestation/gitoid"
-	"github.com/aflock-ai/rookery/attestation/intoto"
-	"github.com/aflock-ai/rookery/attestation/standards"
+	"github.com/aflock-ai/rookery/attestation/standards/boundaryjudge"
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/attestation/timestamp"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 )
 
-const maxBoundaryEnvelope = 4 << 20
+const maxBoundaryEnvelope = boundaryjudge.MaxEnvelope
 
 // boundaryEvidence is one receipt and one registration, each read once.
 type boundaryEvidence struct {
@@ -88,92 +83,17 @@ func readEnvelopeOnce(path string) (dsse.Envelope, string, error) {
 	if len(raw) > maxBoundaryEnvelope {
 		return dsse.Envelope{}, "", fmt.Errorf("larger than %d bytes", maxBoundaryEnvelope)
 	}
-	return decodeWithGitoid(raw)
+	return boundaryjudge.DecodeWithGitoid(raw)
 }
 
-func decodeWithGitoid(raw []byte) (dsse.Envelope, string, error) {
-	gid, err := gitoid.New(bytes.NewReader(raw), gitoid.WithSha256(), gitoid.WithContentLength(int64(len(raw))))
-	if err != nil {
-		return dsse.Envelope{}, "", err
-	}
-	var env dsse.Envelope
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return dsse.Envelope{}, "", fmt.Errorf("decode envelope: %w", err)
-	}
-	return env, gid.URI(), nil
-}
-
-// signatureTime is the earliest TSA time over the envelope's one signature;
-// zero when it has more or fewer than one, or no token verifies. The token is
-// bound to the signature bytes; B1 binds those bytes to the node key.
+// signatureTime is the earliest TSA time over the envelope's one signature
+// (boundaryjudge.SignatureTime).
 func signatureTime(ctx context.Context, env dsse.Envelope, tsv []timestamp.TimestampVerifier) time.Time {
-	if len(env.Signatures) != 1 {
-		return time.Time{}
-	}
-	sig := env.Signatures[0]
-	var times []time.Time
-	for _, ts := range sig.Timestamps {
-		for _, v := range tsv {
-			if t, err := v.Verify(ctx, bytes.NewReader(ts.Data), bytes.NewReader(sig.Signature)); err == nil {
-				times = append(times, t)
-			}
-		}
-	}
-	return earliest(times)
+	return boundaryjudge.SignatureTime(ctx, env, tsv)
 }
 
-// registrationFacts verifies the registration under the platform anchor and
-// requires the platform signer identity published with it: every agent leaf
-// also chains to that anchor, so the anchor alone would let an agent register
-// its own node (plan B2, red team H1). No published identity, no credit.
-// Revocation is not knowable offline.
+// registrationFacts is boundaryjudge.RegistrationFacts under the platform
+// signer identity the trust bundle published.
 func registrationFacts(env dsse.Envelope, anchor []*x509.Certificate, signer platformconfig.PlatformSigner, tsv []timestamp.TimestampVerifier) nodeevidence.RegistrationFacts {
-	f := nodeevidence.RegistrationFacts{Revocation: nodeevidence.RevocationUnknown}
-	if len(anchor) == 0 {
-		return f
-	}
-	checked, err := env.Verify(dsse.VerifyWithRoots(anchor...), dsse.VerifyWithTimestampVerifiers(tsv...))
-	if err != nil {
-		return f
-	}
-	for _, c := range checked {
-		if x, ok := c.Verifier.(*cryptoutil.X509Verifier); ok && c.Error == nil && isPlatformSigner(x.Certificate(), signer) {
-			f.SignerChainsToAnchor = true
-			f.TimestampedAt = earliest(c.VerifiedTimestamps)
-		}
-	}
-	if !f.SignerChainsToAnchor {
-		return f
-	}
-	var st intoto.Statement
-	if env.PayloadType != intoto.PayloadType || json.Unmarshal(env.Payload, &st) != nil || st.PredicateType != nodeevidence.RegistrationPredicateType {
-		return f
-	}
-	subj := map[string]string{}
-	for _, s := range st.Subject {
-		if _, dup := subj[s.Name]; dup {
-			return f
-		}
-		subj[s.Name] = s.Digest["sha256"]
-	}
-	if json.Unmarshal(st.Predicate, &f.Predicate) == nil {
-		f.Subjects = subj
-	}
-	return f
-}
-
-func isPlatformSigner(c *x509.Certificate, want platformconfig.PlatformSigner) bool {
-	return c != nil && want.SAN != "" && want.Issuer != "" && len(c.URIs) == 0 && len(c.DNSNames) == 0 &&
-		len(c.EmailAddresses) == 1 && c.EmailAddresses[0] == want.SAN &&
-		standards.LeafFromCertificate(c).Issuer == want.Issuer
-}
-
-func earliest(ts []time.Time) time.Time {
-	var e time.Time
-	for _, t := range ts {
-		if e.IsZero() || t.Before(e) {
-			e = t
-		}
-	}
-	return e.UTC()
+	return boundaryjudge.RegistrationFacts(env, anchor, boundaryjudge.Signer{SAN: signer.SAN, Issuer: signer.Issuer}, tsv)
 }

@@ -17,15 +17,13 @@ package cli
 import (
 	"crypto/x509"
 	"os"
-	"regexp"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/standards"
-	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
-	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
+	"github.com/aflock-ai/rookery/attestation/standards/boundaryjudge"
 )
 
 // ALPS 2 boundary evidence for `cilock verify` (docs/design/planned/
@@ -59,90 +57,36 @@ func (bc *boundaryContext) evidenceFor(leaf *x509.Certificate, subjects []intoto
 	return bc.platform.evidence(launchReceiptSubjects(subjects), leafTenant(leaf))
 }
 
-var tenantLeafURI = regexp.MustCompile(`^spiffe://[^/]+/tenant/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/agent/[^/]+$`)
-
 // leafTenant is the tenant the leaf's one SPIFFE URI names; "" otherwise.
-func leafTenant(c *x509.Certificate) string {
-	if len(c.URIs) != 1 {
-		return ""
-	}
-	m := tenantLeafURI.FindStringSubmatch(c.URIs[0].String())
-	if m == nil {
-		return ""
-	}
-	return m[1]
-}
-
-// leafSPIFFEID is the leaf's one URI SAN; "" when it has none or several.
-func leafSPIFFEID(c *x509.Certificate) string {
-	if len(c.URIs) != 1 {
-		return ""
-	}
-	return c.URIs[0].String()
-}
+func leafTenant(c *x509.Certificate) string { return boundaryjudge.LeafTenant(c) }
 
 // launchReceiptSubjects is the gitoid:sha256 value of every subject named
 // launch-receipt.
 func launchReceiptSubjects(subjects []intoto.Subject) []string {
-	var out []string
-	for _, s := range subjects {
-		if s.Name == nodeevidence.SubjectLaunchReceipt {
-			out = append(out, s.Digest[nodeevidence.LaunchReceiptDigest])
-		}
-	}
-	return out
+	return boundaryjudge.LaunchReceiptSubjects(subjects)
 }
 
 // report judges the boundary for one verified collection signer: its leaf,
-// the TSA times over its signature, and the gitoid of its envelope.
+// the TSA times over its signature, and the gitoid of its envelope. The
+// judgement is boundaryjudge's, the one the platform's attestation page
+// calls too, so the two cannot derive different levels.
 //
 // subjects are the collection statement's, decoded from its verified
 // payload; the launch-receipt ones name the receipt it binds to.
 func (bc *boundaryContext) report(x *cryptoutil.X509Verifier, times []time.Time, reference string, subjects []intoto.Subject) *standards.BoundaryReport {
 	leaf := x.Certificate()
-	spki, _ := nodeevidence.SPKIDigest(leaf.PublicKey)
 	ev := bc.evidenceFor(leaf, subjects)
-	in := nodeevidence.Inputs{
-		Collection: nodeevidence.CollectionFacts{
-			LeafSPKISHA256: spki,
-			TenantID:       leafTenant(leaf),
-			TimestampedAt:  earliest(times),
-			LeafNotBefore:  leaf.NotBefore.UTC(),
-			LeafNotAfter:   leaf.NotAfter.UTC(),
-			LeafSPIFFEID:   leafSPIFFEID(leaf),
-			// Every launch-receipt subject, one entry each, so a doubled or
-			// malformed one stays visible to B7e.
-			LaunchReceiptSubjects: launchReceiptSubjects(subjects),
-		},
-		Receipt:      ev.receipt,
-		Registration: ev.registration,
+	return boundaryjudge.Report(boundaryjudge.Collection{
+		Leaf: leaf, Times: times, Gitoid: bc.collectionGitoid(reference), Subjects: subjects,
+	}, ev.shared(), bc.now)
+}
+
+// shared is the evidence as boundaryjudge reads it.
+func (ev *boundaryEvidence) shared() boundaryjudge.Evidence {
+	return boundaryjudge.Evidence{
+		Receipt: ev.receipt, Registration: ev.registration,
+		ReceiptGitoid: ev.receiptGitoid, RegistrationGitoid: ev.regGitoid,
 	}
-	p := nodeevidence.Policy{
-		PublishedTemplates: nodeunit.PublishedTemplates(),
-		AcceptedEKTrust:    []string{"manufacturer-chain", "tenant-ekpub-allowlist"},
-		AllowedDropinKeys:  nodeevidence.DefaultAllowedDropinKeys,
-		Now:                bc.now,
-	}
-	r := nodeevidence.Verify(in, p)
-	comparand := ""
-	if ek := ev.registration.Predicate.EK; ek != nil {
-		comparand = ek.Comparand
-	}
-	rep := &standards.BoundaryReport{
-		Credited:     r.Credited,
-		EKTrust:      r.EKTrust,
-		EKComparand:  comparand,
-		Collection:   standards.BoundaryRef{Gitoid: bc.collectionGitoid(reference), LeafSPKISHA256: spki},
-		Receipt:      standards.BoundaryRef{Gitoid: ev.receiptGitoid},
-		Registration: standards.BoundaryRef{Gitoid: ev.regGitoid},
-	}
-	if ev.registration.Revocation == nodeevidence.RevocationUnknown {
-		rep.Notes = append(rep.Notes, "revocation_unchecked_offline")
-	}
-	for _, fl := range r.Failed {
-		rep.Failed = append(rep.Failed, standards.BoundaryFailure{Check: string(fl.Check), Reason: fl.Reason})
-	}
-	return rep
 }
 
 // collectionGitoid names a collection only by the bytes this verify hashed:
@@ -161,5 +105,5 @@ func loadEnvelopeWithGitoid(path string) (dsse.Envelope, string, error) {
 	if err != nil {
 		return dsse.Envelope{}, "", err
 	}
-	return decodeWithGitoid(raw)
+	return boundaryjudge.DecodeWithGitoid(raw)
 }

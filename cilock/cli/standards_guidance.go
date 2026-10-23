@@ -30,6 +30,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/policy"
 	"github.com/aflock-ai/rookery/attestation/standards"
+	"github.com/aflock-ai/rookery/attestation/standards/boundaryjudge"
 	"github.com/aflock-ai/rookery/attestation/workflow"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
@@ -419,21 +420,23 @@ func passedCollectionObservations(pc policy.PassedCollection, anchor []*x509.Cer
 	var out []standards.Observations
 	for _, v := range pc.Collection.ValidFunctionaries {
 		o := base
-		if kid, err := v.KeyID(); err == nil && len(pc.Collection.VerifiedTimestampsByKeyID[kid]) > 0 {
-			o.Timestamped = true
+		var times []time.Time
+		if kid, err := v.KeyID(); err == nil {
+			times = pc.Collection.VerifiedTimestampsByKeyID[kid]
 		}
+		o.Timestamped = len(times) > 0
 		if x, isX509 := v.(*cryptoutil.X509Verifier); isX509 {
 			leaf := standards.LeafFromCertificate(x.Certificate())
-			o.Principal = leaf.Principal
 			o.HostedRunner = standards.IsProviderHostedRunner(leaf.RunnerEnvironment)
 			o.TrustedBuilder = leaf.IsTrustedBuilder()
 			o.CIPlatform = leaf.CI
-			o.ChainsToPlatformAnchor = chainsToAnchor(x, anchor)
+			var rep *standards.BoundaryReport
 			if bc.judges() {
-				kid, _ := v.KeyID()
-				o.Boundary = bc.report(x, pc.Collection.VerifiedTimestampsByKeyID[kid], pc.Collection.Reference, pc.Collection.Statement.Subject)
-				o.BoundaryByObserver = o.Boundary.Credited
+				rep = bc.report(x, times, pc.Collection.Reference, pc.Collection.Statement.Subject)
 			}
+			// The ALPS facts are boundaryjudge's, the code the platform's
+			// attestation page derives its level with.
+			boundaryjudge.Observe(&o, x, times, anchor, rep)
 		}
 		o.CI = o.CIPlatform != "" || o.Principal == standards.PrincipalWorkflow
 		out = append(out, o)
@@ -463,12 +466,7 @@ func platformAnchorRoots(bundle []byte) []*x509.Certificate {
 // verifier's trusted time and for code signing (the same check the policy
 // applies per root, attestation/policy/constraints.go).
 func chainsToAnchor(x *cryptoutil.X509Verifier, anchor []*x509.Certificate) bool {
-	for _, root := range anchor {
-		if root != nil && x.BelongsToRoot(root) == nil {
-			return true
-		}
-	}
-	return false
+	return boundaryjudge.ChainsToAnchor(x, anchor)
 }
 
 // verifyGuidance is the ceiling and next steps for the evidence a passing
