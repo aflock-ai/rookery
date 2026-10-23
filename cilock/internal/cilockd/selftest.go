@@ -33,12 +33,10 @@ import (
 // gives (cilockd.md §3.2, §4.5).
 const CodeIdentitySelfTestFailed = "daemon-identity-selftest-failed"
 
-// PublicStateDir is the world-readable directory this OS's unit creates for
+// publicStateDirFor is the world-readable directory goos's unit creates for
 // state.json (§2.2, §11.3): on Linux the systemd RuntimeDirectory=cilockd-public,
 // on macOS the layout's DarwinPublicDir, since /run does not exist there
-// (cilock-d-ux.md F9).
-func PublicStateDir() string { return publicStateDirFor(runtime.GOOS) }
-
+// (cilock-d-ux.md F9). Windows resolves its own (statedir_windows.go).
 func publicStateDirFor(goos string) string {
 	if goos == goosDarwin {
 		return DarwinPublicDir

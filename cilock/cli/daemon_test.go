@@ -47,8 +47,12 @@ func TestDaemonRenderAndServeBehindGate(t *testing.T) {
 	if stdout, _, err := executeCmdOutput("daemon", "render", "--platform", "darwin"); err != nil || stdout != cilockd.LaunchdPlist {
 		t.Fatalf("render --platform darwin: %v\n%s", err, stdout)
 	}
-	if _, _, err := executeCmdOutput("daemon", "render", "--platform", "windows"); err == nil {
-		t.Fatal("render --platform windows succeeded before a windows renderer exists")
+	want, _ := cilockd.Render("windows")
+	if stdout, _, err := executeCmdOutput("daemon", "render", "--platform", "windows"); err != nil || stdout != want || !strings.Contains(stdout, `NT SERVICE\cilockd`) {
+		t.Fatalf("render --platform windows: %v\n%s", err, stdout)
+	}
+	if _, _, err := executeCmdOutput("daemon", "render", "--platform", "freebsd"); err == nil {
+		t.Fatal("render --platform freebsd succeeded")
 	}
 	help, _, _ := executeCmdOutput("--help")
 	if strings.Contains(help, "daemon") {

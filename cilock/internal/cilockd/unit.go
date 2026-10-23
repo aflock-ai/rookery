@@ -71,14 +71,18 @@ Restart=on-failure
 WantedBy=multi-user.target
 `
 
-// Render returns the init-system artifact for platform. It writes nothing.
+// Render returns the init-system artifact for platform: the systemd unit on
+// linux, the LaunchDaemon plist on darwin, the install plan on windows. It
+// writes nothing.
 func Render(platform string) (string, error) {
 	switch platform {
 	case "linux":
 		return SystemdUnit, nil
 	case goosDarwin:
 		return LaunchdPlist, nil
+	case goosWindows:
+		return renderWindowsPlan(WindowsInstallPlan()), nil
 	default:
-		return "", fmt.Errorf("cilock daemon render: platform %q is not supported in this phase (linux or darwin)", platform)
+		return "", fmt.Errorf("cilock daemon render: platform %q is not supported in this phase (linux, darwin or windows)", platform)
 	}
 }

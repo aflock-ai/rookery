@@ -110,13 +110,17 @@ func serveRole(ctx context.Context, opts ServeOptions, p serveProcess) error {
 // serveListener binds listen, runs the boot self-test, and serves the MCP
 // listener until ctx ends. It is the listener `cilock daemon _serve` runs too.
 func serveListener(ctx context.Context, listen string, log io.Writer) error {
+	stateDir, err := cilockd.PublicStateDir()
+	if err != nil {
+		return err
+	}
 	ln, err := cilockd.Listen(ctx, listen)
 	if err != nil {
 		return err
 	}
 	// The boot self-test (cilockd.md §3.2). A failure still serves, but only
 	// the self-test-failed status reply.
-	id := cilockd.NewIdentity(cilockd.PublicStateDir(), log)
+	id := cilockd.NewIdentity(stateDir, log)
 	id.Check(ctx)
 	// Every connection is identified before any HTTP is read (cilockd.md
 	// §3.1, §3.3). A lookup that cannot be built closes every connection

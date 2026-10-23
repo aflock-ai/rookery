@@ -114,7 +114,7 @@ func resolveWindowsPeer(in winLookupInput) (Caller, error) {
 		return Caller{}, peerErr(reasonSourcesDisagree, "the peer row changed between the two reads")
 	}
 	return Caller{
-		OS: "windows", UID: in.proc.SID, Username: in.proc.Username, VerifiedBy: peerVerifiedByWindows,
+		OS: goosWindows, UID: in.proc.SID, Username: in.proc.Username, VerifiedBy: peerVerifiedByWindows,
 		Cookie: strconv.FormatUint(uint64(peer.pid), 10) + "@" + strconv.FormatInt(peer.created, 10),
 	}, nil
 }

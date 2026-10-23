@@ -178,7 +178,7 @@ func decodePeerReply(b []byte) (Caller, bool, error) {
 		return Caller{}, false, peerErr(f.reason, "cilockd-peer refused")
 	case f.status == peerStatusOK && f.flags&^peerFlagElevated == 0 && f.reason == "" && validSID(f.sid) &&
 		cookiePattern.MatchString(f.cookie) && (f.usr == "" || validDisplayName(f.usr)):
-		return Caller{OS: "windows", UID: f.sid, Username: f.usr, VerifiedBy: peerVerifiedByWindows, Cookie: f.cookie},
+		return Caller{OS: goosWindows, UID: f.sid, Username: f.usr, VerifiedBy: peerVerifiedByWindows, Cookie: f.cookie},
 			f.flags == peerFlagElevated, nil
 	default:
 		why = "status " + strconv.Itoa(int(f.status)) + " with fields it cannot carry"

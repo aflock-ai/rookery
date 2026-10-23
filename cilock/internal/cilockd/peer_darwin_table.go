@@ -55,6 +55,8 @@ const (
 
 	// goosDarwin is runtime.GOOS and Caller.OS on macOS.
 	goosDarwin = "darwin"
+	// goosWindows is runtime.GOOS and Caller.OS on Windows.
+	goosWindows = "windows"
 )
 
 // soUIDOffset is so_uid's offset in xsocket_n. It is a variable only so the

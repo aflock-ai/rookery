@@ -67,7 +67,7 @@ func TestSystemdUnitDirectives(t *testing.T) {
 }
 
 func TestRenderRefusesOtherPlatforms(t *testing.T) {
-	for _, p := range []string{"", "Linux", "Darwin", "macos", "windows"} {
+	for _, p := range []string{"", "Linux", "Darwin", "macos", "Windows", "windows/arm64"} {
 		if _, err := Render(p); err == nil {
 			t.Errorf("Render(%q) succeeded", p)
 		}

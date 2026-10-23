@@ -1,0 +1,22 @@
+# cilockd install plan for windows: rendered by "cilock daemon render --platform windows".
+# EXPERIMENTAL. Design: docs/design/cilockd/windows.md §5.3, §5.5. Executed by nothing yet.
+# ProgramFiles and ProgramData are known folders, never environment variables.
+# {cilockd} is the NT SERVICE\cilockd SID, resolved at install time.
+ 1 require-elevated
+ 2 refuse-env CILOCK*
+ 3 mkdir ProgramFiles\cilockd O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)
+ 4 place-binary ProgramFiles\cilockd\cilock.exe
+ 5 mkdir ProgramData\cilockd O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{cilockd})
+ 6 mkdir ProgramData\cilockd\principals O:{cilockd}G:SYD:P(A;OICI;FA;;;{cilockd})(A;OICI;FA;;;SY)
+ 7 mkdir ProgramData\cilockd\ledger O:{cilockd}G:SYD:P(A;OICI;FA;;;{cilockd})(A;OICI;FA;;;SY)
+ 8 mkdir ProgramData\cilockd\keys O:{cilockd}G:SYD:P(A;OICI;FA;;;{cilockd})(A;OICI;FA;;;SY)
+ 9 mkdir ProgramData\cilockd\workspaces O:{cilockd}G:SYD:P(A;OICI;FA;;;{cilockd})(A;OICI;FA;;;SY)
+10 mkdir ProgramData\cilockd\ws-profiles O:{cilockd}G:SYD:P(A;OICI;FA;;;{cilockd})(A;OICI;FA;;;SY)
+11 mkdir ProgramData\cilockd\allowlist O:{cilockd}G:SYD:P(A;OICI;FA;;;{cilockd})(A;OICI;FA;;;SY)
+12 mkdir ProgramData\cilockd\public O:{cilockd}G:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{cilockd})(A;OICI;FR;;;BU)
+13 mkdir ProgramData\cilockd\logs O:{cilockd}G:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{cilockd})(A;OICI;FR;;;BA)
+14 write-install-record ProgramData\cilockd\install.json O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)
+15 create-service cilockd-peer account="LocalSystem" cmd="ProgramFiles\cilockd\cilock.exe daemon _peer" start=auto sid=unrestricted privileges=[SeDebugPrivilege] depends=[] env=[CILOCK_EXPERIMENTAL_DAEMON=1] failure=[restart:5s,restart:5s,none]/600s
+16 create-service cilockd account="NT SERVICE\cilockd" cmd="ProgramFiles\cilockd\cilock.exe daemon _serve" start=auto sid=unrestricted privileges=[SeChangeNotifyPrivilege] depends=[cilockd-peer] env=[CILOCKD_LISTEN=127.0.0.1:7717,CILOCK_EXPERIMENTAL_DAEMON=1] failure=[restart:5s,restart:5s,none]/600s
+17 start-service cilockd-peer
+18 start-service cilockd

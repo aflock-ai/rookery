@@ -40,8 +40,10 @@ func TestPublicStateDirIsTheOSUnitsDir(t *testing.T) {
 	if got := publicStateDirFor("linux"); got != "/run/cilockd-public" || !strings.Contains(SystemdUnit, "RuntimeDirectory=cilockd-public\n") {
 		t.Errorf("linux: %q, want /run/cilockd-public, the unit's RuntimeDirectory", got)
 	}
-	if PublicStateDir() != publicStateDirFor(runtime.GOOS) {
-		t.Errorf("PublicStateDir() = %q on %s", PublicStateDir(), runtime.GOOS)
+	if runtime.GOOS != "windows" {
+		if got, err := PublicStateDir(); err != nil || got != publicStateDirFor(runtime.GOOS) {
+			t.Errorf("PublicStateDir() = %q, %v on %s", got, err, runtime.GOOS)
+		}
 	}
 }
 
