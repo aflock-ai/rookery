@@ -117,7 +117,7 @@ func tenantLabel(d Defaults) string {
 func checkHost(w io.Writer, h nodeinstall.Host) error {
 	for _, c := range nodeinstall.Doctor(h) {
 		switch c.Name {
-		case "template", "polkit-rule", "transient-unit-refused":
+		case "template", "polkit-rule", "tpm-access", "transient-unit-refused":
 			continue
 		case "tpm":
 			if c.Status != "pass" {

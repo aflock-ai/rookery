@@ -55,7 +55,7 @@ func Doctor(h Host) []Check {
 	} else {
 		checks = append(checks, Check{"tpm", statusPass, "/dev/tpmrm0"})
 	}
-	return append(checks, transientCheck(h))
+	return append(checks, tpmAccessCheck(h), transientCheck(h))
 }
 
 func versionCheck(h Host, name string, re *regexp.Regexp, min int) Check {

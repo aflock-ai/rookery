@@ -32,6 +32,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 	"github.com/stretchr/testify/require"
 )
 
@@ -78,6 +79,9 @@ func newHost(t *testing.T) *fakeHost {
 				f.users[n] = &user.User{Username: n, Uid: itoa(nextUID), Gid: itoa(nextUID), HomeDir: "/home/" + n}
 				f.groups[n] = []string{n}
 				nextUID++
+			case "usermod":
+				n := args[len(args)-1]
+				f.groups[n] = append(f.groups[n], args[len(args)-2])
 			case "install":
 				dir := filepath.Join(root, args[len(args)-1])
 				if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -93,6 +97,9 @@ func newHost(t *testing.T) *fakeHost {
 			return nil, user.UnknownUserError(name)
 		},
 		UserGroups: func(u *user.User) ([]string, error) { return f.groups[u.Username], nil },
+		DeviceOf: func(string) (nodeinstall.Device, error) {
+			return nodeinstall.Device{Char: true, GID: 113, Group: "tss", Perm: 0o660}, nil
+		},
 		OwnerOf: func(p string) (int, error) {
 			for _, u := range f.users {
 				if strings.HasSuffix(p, "/srv/"+u.Username) {
@@ -149,8 +156,10 @@ func TestRunHostTakesAFreshHostToWaitingForApproval(t *testing.T) {
 	} {
 		require.Contains(t, f.calls, want)
 	}
+	tpmGrant := "usermod --append --groups tss " + nodeunit.NodeUser
+	require.Contains(t, f.calls, tpmGrant, "the node account can open the TPM (#15156)")
 	for _, c := range f.calls {
-		require.False(t, strings.HasPrefix(c, "usermod"), "setup must not give any account a standing group: %s", c)
+		require.False(t, strings.HasPrefix(c, "usermod") && c != tpmGrant, "setup gave an account a standing group other than the node's TPM group: %s", c)
 		// The doctor's polkit probe is the one runuser setup may cause; it
 		// asks systemd for a transient unit and expects a refusal.
 		probe := strings.HasPrefix(c, "runuser -u cilockd -- systemd-run --no-ask-password")

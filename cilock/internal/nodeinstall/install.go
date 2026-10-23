@@ -71,6 +71,7 @@ type Host struct {
 	LookupUser func(name string) (*user.User, error)
 	UserGroups func(u *user.User) ([]string, error)
 	OwnerOf    func(path string) (int, error)
+	DeviceOf   func(path string) (Device, error)
 }
 
 // DefaultHost acts on this machine.
@@ -87,6 +88,7 @@ func DefaultHost() (Host, error) {
 		LookupUser: user.Lookup,
 		UserGroups: defaultUserGroups,
 		OwnerOf:    defaultOwnerOf,
+		DeviceOf:   defaultDeviceOf,
 	}, nil
 }
 
@@ -190,6 +192,10 @@ func Install(h Host) error {
 		if err := h.ensureSystemUser(name); err != nil {
 			return err
 		}
+	}
+	// Enroll, status and serve open the TPM as the node account (#15156).
+	if err := h.grantTPM(); err != nil {
+		return err
 	}
 	bin, err := os.ReadFile(h.Self) // #nosec G304 -- the running cilock binary
 	if err != nil {

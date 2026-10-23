@@ -20,6 +20,7 @@ package nodeinstall
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -42,6 +43,9 @@ type fakeHost struct {
 	output map[string]string // first argv word -> combined output
 	failed map[string]bool   // first argv word -> exit non-zero
 	users  map[string]*user.User
+	groups map[string][]string // account -> supplementary groups usermod gave it
+	tpm    *Device             // what DeviceOf reports for /dev/tpmrm0; nil is "no such file"
+	tpmErr error               // a stat failure that is not "no such file"
 }
 
 func newFake(t *testing.T) *fakeHost {
@@ -52,6 +56,8 @@ func newFake(t *testing.T) *fakeHost {
 	require.NoError(t, os.WriteFile(self, []byte("binary"), 0o755))
 	f := &fakeHost{output: map[string]string{"systemd-detect-virt": "none\n"}, failed: map[string]bool{"systemd-detect-virt": true, "pgrep": true}} // pgrep exit 1: no node process
 	f.users = map[string]*user.User{"agent1": {Uid: "1500", Gid: "1500", Username: "agent1"}}
+	f.groups = map[string][]string{}
+	f.tpm = &Device{Char: true, UID: 0, GID: 113, Group: "tss", Perm: 0o660}
 	f.Host = Host{
 		Root: root, Euid: 0, Self: self,
 		Run: func(name string, args ...string) ([]byte, error) {
@@ -70,7 +76,19 @@ func newFake(t *testing.T) *fakeHost {
 			}
 			return nil, user.UnknownUserError(name)
 		},
-		OwnerOf: func(string) (int, error) { return 0, nil },
+		OwnerOf:    func(string) (int, error) { return 0, nil },
+		UserGroups: func(u *user.User) ([]string, error) { return f.groups[u.Username], nil },
+		DeviceOf: func(p string) (Device, error) {
+			switch {
+			case p != filepath.Join(root, TPMDevice):
+				return Device{}, fmt.Errorf("unexpected device %s", p)
+			case f.tpmErr != nil:
+				return Device{}, f.tpmErr
+			case f.tpm == nil:
+				return Device{}, &os.PathError{Op: "stat", Path: p, Err: os.ErrNotExist}
+			}
+			return *f.tpm, nil
+		},
 	}
 	return f
 }
@@ -90,6 +108,10 @@ func (f *fakeHost) accounts(name string, args []string) {
 		}
 	case "userdel":
 		delete(f.users, n)
+	case "usermod":
+		if len(args) == 4 && args[0] == "--append" && args[1] == "--groups" {
+			f.groups[n] = append(f.groups[n], args[2])
+		}
 	}
 }
 
