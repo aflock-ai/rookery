@@ -34,7 +34,7 @@ func examplePrivilege() LaunchPrivilege {
 	return LaunchPrivilege{
 		LaunchID: "0e9d6b1c-4a0f-4c2e-9a51-6f1d2c3b4a50", ReceiptGitoid: "gitoid:blob:sha256:" + hex64("a"),
 		Status:   StatusObserved,
-		Observer: PrivilegeObserver{Client: ObserverClientDescendants, Version: "0.1.0", CDHash: strings.Repeat("c", 40)},
+		Observer: PrivilegeObserver{Client: ObserverClientDescendants, Version: "0.1.0", CDHash: strings.Repeat("c", 40), Signing: ObserverSigningDeveloperID},
 		Events:   PrivilegeEvents{Total: 18, Exec: 6, Fork: 6, Exit: 6},
 		Seq:      PrivilegeSeq{MinMessageVersion: 11},
 		Changes:  []PrivilegeChange{},
@@ -79,6 +79,9 @@ func TestPrivilegeSchema(t *testing.T) {
 		{"cdhash not hex", set("observer.cdhash", strings.Repeat("C", 40)), false},
 		{"version carries agent bytes", set("observer.version", "0.1.0; rm -rf"), false},
 		{"another client", set("observer.client", "system-extension"), false},
+		{"observed without the observer's signing class", set("observer.signing", ""), false},
+		{"a signing class outside the enum", set("observer.signing", "ad-hoc"), false},
+		{"no signing member", func(m map[string]any) { delete(m["observer"].(map[string]any), "signing") }, false},
 		{"unknown status", set("status", "partial"), false},
 		{"a row carries a path", set("changes", []any{func() map[string]any {
 			r := map[string]any{"path": "/bin/ps"}
@@ -144,6 +147,11 @@ func TestPrivilegeFailures(t *testing.T) {
 		{"another client form", func(lp *LaunchPrivilege) { lp.Observer.Client = "system-extension" }, false},
 		{"no cdhash the node read", func(lp *LaunchPrivilege) { lp.Observer.CDHash = "" }, false},
 		{"no observer version", func(lp *LaunchPrivilege) { lp.Observer.Version = "" }, false},
+		{"no signing class the node read", func(lp *LaunchPrivilege) { lp.Observer.Signing = "" }, false},
+		{"a signing class outside the enum", func(lp *LaunchPrivilege) { lp.Observer.Signing = "apple-distribution" }, false},
+		// PrivilegeFailures reads the predicate alone; whether a policy
+		// credits a development observer is B5's (checkObserverSigning).
+		{"a development observer", func(lp *LaunchPrivilege) { lp.Observer.Signing = ObserverSigningDevelopment }, true},
 		{"agent bytes in the observer version", func(lp *LaunchPrivilege) { lp.Observer.Version = "0.1.0; /bin/ps" }, false},
 	}
 	for _, c := range cases {

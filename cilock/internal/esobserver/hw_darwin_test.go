@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"testing"
+
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
 
 // The real observer on real hardware: a Mac listed in the ES development
@@ -35,6 +37,11 @@ func TestHardwareObserver(t *testing.T) {
 			rep := o.Report
 			if len(o.CDHash) != 40 {
 				t.Fatalf("cdhash %q, want the one read from the running observer", o.CDHash)
+			}
+			// Only a development build exists: the Developer ID requirement must
+			// refuse it, so its statement names development.
+			if o.Signing != nodeevidence.ObserverSigningDevelopment {
+				t.Fatalf("signing %q, want development, the requirement this build satisfies", o.Signing)
 			}
 			f := rep.Failures()
 			t.Logf("status %s, events %+v, dropped %d, changes %d, failures %q", rep.Status, rep.Events, rep.Dropped, rep.PrivilegeChanges, f)

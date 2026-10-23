@@ -14,7 +14,7 @@ var ErrUnsupported = errors.New("esobserver: the Endpoint Security observer exis
 
 // VerifyObserver refuses everywhere but macOS: there is no Endpoint
 // Security and no Apple code signature to check.
-func VerifyObserver(int) (string, error) { return "", ErrUnsupported }
+func VerifyObserver(int) (Identity, error) { return Identity{}, ErrUnsupported }
 
 // VerifyObserverFile refuses everywhere but macOS, as VerifyObserver does.
 func VerifyObserverFile(string) error { return ErrUnsupported }

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,8 +37,28 @@ import (
 // observed by the macOS Endpoint Security observer
 // (docs/design/planned/macos-es-observer.md section 6). The receipt is signed
 // before the run, so a fact about the whole run cannot be in it. Subjects are
-// SubjectSessionKey and SubjectNodeKey, as on the receipt it names.
-const PrivilegePredicateType = "https://aflock.ai/attestations/launch-privilege/v1"
+// SubjectSessionKey and SubjectNodeKey, as on the receipt it names. v2 adds
+// observer.signing, the signing class the node read from the running
+// observer (macos-alps2-es-appattest.md section 5).
+const PrivilegePredicateType = "https://aflock.ai/attestations/launch-privilege/v2"
+
+// PrivilegePredicateTypeV1 still verifies, as v1, and is read as
+// ObserverSigningDevelopment: every v1 statement came from the one
+// requirement v1's node knew, the Apple Development leaf.
+const PrivilegePredicateTypeV1 = "https://aflock.ai/attestations/launch-privilege/v1"
+
+// The observer's signing class: which code requirement the running observer
+// satisfied. Only a Developer ID build is distributable; a development build
+// runs only on Macs our ES development profile lists, so it shows the Mac is
+// ours, not that a customer's Mac was observed.
+const (
+	ObserverSigningDevelopment = "development"
+	ObserverSigningDeveloperID = "developer-id"
+)
+
+// ObserverDevelopmentSigned prefixes B5's refusal of a development observer
+// under a policy that does not name development (contract A4a).
+const ObserverDevelopmentSigned = "observer-development-signed"
 
 // ProfileKindLaunchdSeatbelt is the darwin profile kind
 // (cilockd-node-everywhere.md section 5), carried only by a
@@ -51,7 +72,7 @@ const MaxPrivilegeChanges = 64
 // es_new_descendants_client, which the kernel scopes to the box's subtree.
 const ObserverClientDescendants = "descendants"
 
-// LaunchPrivilege is launch-privilege/v1. When Status is not observed nothing
+// LaunchPrivilege is launch-privilege/v2. When Status is not observed nothing
 // was read: every count is 0 and Changes is []. Schema() enforces both shapes.
 // No member carries a path or a command: those are agent-chosen bytes (ED5).
 type LaunchPrivilege struct {
@@ -68,12 +89,13 @@ type LaunchPrivilege struct {
 	ChangesOmitted   uint64            `json:"changes_omitted" jsonschema:"minimum=0"`
 }
 
-// PrivilegeObserver names the observer the node checked. CDHash is read from
-// the running observer by the node, never from its report.
+// PrivilegeObserver names the observer the node checked. CDHash and Signing
+// are read from the running observer by the node, never from its report.
 type PrivilegeObserver struct {
 	Client  string `json:"client" jsonschema:"enum=descendants"`
 	Version string `json:"version" jsonschema:"pattern=^([0-9]+\\.[0-9]+\\.[0-9]+)?$"`
 	CDHash  string `json:"cdhash" jsonschema:"pattern=^([0-9a-f]{40})?$"`
+	Signing string `json:"signing" jsonschema:"pattern=^(development|developer-id)?$"`
 }
 
 // PrivilegeEvents are exact counts of the messages the observer handled.
@@ -110,7 +132,7 @@ type PrivilegeChange struct {
 	EGID       uint32 `json:"egid" jsonschema:"minimum=0"`
 }
 
-// PrivilegeSchema is the JSON Schema of launch-privilege/v1.
+// PrivilegeSchema is the JSON Schema of launch-privilege/v2.
 func PrivilegeSchema() *jsonschema.Schema { return jsonschema.Reflect(&LaunchPrivilege{}) }
 
 // JSONSchemaExtend makes the statement conditional on status, like
@@ -131,7 +153,8 @@ func (LaunchPrivilege) JSONSchemaExtend(s *jsonschema.Schema) {
 	one := uint64(1)
 	s.Then = obj(member{"observer", obj(
 		member{"version", &jsonschema.Schema{MinLength: &one}},
-		member{"cdhash", &jsonschema.Schema{MinLength: &one}})})
+		member{"cdhash", &jsonschema.Schema{MinLength: &one}},
+		member{"signing", &jsonschema.Schema{MinLength: &one}})})
 	s.Else = obj(
 		member{"events", zero("total", "exec", "fork", "exit", "setid", "sudo", "su")},
 		member{"seq", zero("first_global", "dropped", "gaps", "min_message_version")},
@@ -157,6 +180,7 @@ func PrivilegeFailures(lp LaunchPrivilege) []string {
 		f.add(CheckReadback, "launch-privilege status is %q, want observed", lp.Status)
 	} else {
 		privilegeStream(&f, lp)
+		privilegeSigning(&f, lp)
 		privilegeChanges(&f, lp)
 	}
 	out := make([]string, 0, len(f))
@@ -197,6 +221,14 @@ func privilegeStream(f *failures, lp LaunchPrivilege) {
 	}
 }
 
+// privilegeSigning: the observer's signing class is one the node can read.
+// Whether a policy credits it is B5's (checkObserverSigning).
+func privilegeSigning(f *failures, lp LaunchPrivilege) {
+	if s := lp.Observer.Signing; s != ObserverSigningDevelopment && s != ObserverSigningDeveloperID {
+		f.add(CheckReadback, "observer signing %q, want %s or %s, the requirement the node saw the running observer satisfy", s, ObserverSigningDeveloperID, ObserverSigningDevelopment)
+	}
+}
+
 // privilegeChanges: none, and the rows and the omitted count add up to it.
 func privilegeChanges(f *failures, lp LaunchPrivilege) {
 	if lp.PrivilegeChanges != 0 {
@@ -207,20 +239,60 @@ func privilegeChanges(f *failures, lp LaunchPrivilege) {
 	}
 }
 
-// decodePrivilege reads a predicate exactly: an unknown member, or a missing
-// or null one at any depth, is refused. In Go a missing count decodes as 0,
-// which reads as "nothing dropped, nothing changed".
+// decodePrivilege reads a v2 predicate exactly: an unknown member, or a
+// missing or null one at any depth, is refused. In Go a missing count
+// decodes as 0, which reads as "nothing dropped, nothing changed".
 func decodePrivilege(raw json.RawMessage) (LaunchPrivilege, error) {
-	if err := requireAll(raw, reflect.TypeOf(LaunchPrivilege{}), "predicate"); err != nil {
+	var lp LaunchPrivilege
+	return lp, decodeExact(raw, &lp)
+}
+
+// launchPrivilegeV1 is launch-privilege/v1 exactly: v2 without
+// observer.signing. It is only ever decoded, never produced.
+type launchPrivilegeV1 struct {
+	LaunchID         string              `json:"launch_id"`
+	ReceiptGitoid    string              `json:"receipt_gitoid"`
+	Status           string              `json:"status"`
+	Observer         privilegeObserverV1 `json:"observer"`
+	Events           PrivilegeEvents     `json:"events"`
+	Seq              PrivilegeSeq        `json:"seq"`
+	Outlived         uint64              `json:"outlived"`
+	LiveOverflow     bool                `json:"live_overflow"`
+	PrivilegeChanges uint64              `json:"privilege_changes"`
+	Changes          []PrivilegeChange   `json:"changes"`
+	ChangesOmitted   uint64              `json:"changes_omitted"`
+}
+
+type privilegeObserverV1 struct {
+	Client  string `json:"client"`
+	Version string `json:"version"`
+	CDHash  string `json:"cdhash"`
+}
+
+// decodePrivilegeV1 reads a v1 predicate exactly, as v1, so a v1 statement
+// that carries a signing member is refused, never read as the class it
+// names. Its observer is development: v1's node checked only that leaf.
+func decodePrivilegeV1(raw json.RawMessage) (LaunchPrivilege, error) {
+	var v1 launchPrivilegeV1
+	if err := decodeExact(raw, &v1); err != nil {
 		return LaunchPrivilege{}, err
+	}
+	o := v1.Observer
+	return LaunchPrivilege{
+		LaunchID: v1.LaunchID, ReceiptGitoid: v1.ReceiptGitoid, Status: v1.Status,
+		Observer: PrivilegeObserver{Client: o.Client, Version: o.Version, CDHash: o.CDHash, Signing: ObserverSigningDevelopment},
+		Events:   v1.Events, Seq: v1.Seq, Outlived: v1.Outlived, LiveOverflow: v1.LiveOverflow,
+		PrivilegeChanges: v1.PrivilegeChanges, Changes: v1.Changes, ChangesOmitted: v1.ChangesOmitted,
+	}, nil
+}
+
+func decodeExact(raw json.RawMessage, v any) error {
+	if err := requireAll(raw, reflect.TypeOf(v).Elem(), "predicate"); err != nil {
+		return err
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	var lp LaunchPrivilege
-	if err := d.Decode(&lp); err != nil {
-		return LaunchPrivilege{}, err
-	}
-	return lp, nil
+	return d.Decode(v)
 }
 
 func requireAll(raw json.RawMessage, t reflect.Type, at string) error {
@@ -311,11 +383,12 @@ func members(raw json.RawMessage, at string) (map[string]json.RawMessage, error)
 }
 
 // checkPrivilege (B5 on a launchd-seatbelt profile, in place of the
-// no_new_privs row): exactly one launch-privilege/v1 for this launch, signed
-// by the receipt's node key, naming this receipt and its session, showing an
-// observed run with no privilege change. No statement is a failure, never
-// "observed, none".
-func checkPrivilege(f *failures, in Inputs, rc receipt, key *ecdsa.PublicKey) {
+// no_new_privs row): exactly one launch-privilege statement (v2, or v1 read
+// as a development observer) for this launch, signed by the receipt's node
+// key, naming this receipt and its session, showing an observed run with no
+// privilege change by an observer whose signing class the policy credits.
+// No statement is a failure, never "observed, none".
+func checkPrivilege(f *failures, in Inputs, rc receipt, key *ecdsa.PublicKey, p Policy) {
 	if len(in.Privilege) != 1 {
 		f.add(CheckReadback, "%d launch-privilege statements for this launch, want exactly one: without it no privilege change was observed", len(in.Privilege))
 		return
@@ -342,6 +415,32 @@ func checkPrivilege(f *failures, in Inputs, rc receipt, key *ecdsa.PublicKey) {
 	for _, why := range PrivilegeFailures(lp) {
 		f.add(CheckReadback, "%s", why)
 	}
+	checkObserverSigning(f, lp, p)
+}
+
+// checkObserverSigning (contract A4a): the policy credits the observer's
+// signing class. Empty AcceptedObserverSigning means developer-id only, so a
+// development observer earns ALPS 2 only under a policy that names it. A
+// statement that is not observed names no class and has already failed.
+func checkObserverSigning(f *failures, lp LaunchPrivilege, p Policy) {
+	s := lp.Observer.Signing
+	accepted := p.AcceptedObserverSigning
+	if len(accepted) == 0 {
+		accepted = []string{ObserverSigningDeveloperID}
+	}
+	switch {
+	case lp.Status != StatusObserved || slices.Contains(accepted, s):
+	case s == ObserverSigningDevelopment:
+		f.add(CheckReadback, "%s: the observer was signed with an Apple Development certificate, which runs only on Macs our ES profile lists; this policy's accepted_observer_signing %q does not name %s", ObserverDevelopmentSigned, accepted, ObserverSigningDevelopment)
+	default:
+		f.add(CheckReadback, "observer signing %q is not in this policy's accepted_observer_signing %q", s, accepted)
+	}
+}
+
+// privilegeDecoders are the launch-privilege versions B5 reads, by type.
+var privilegeDecoders = map[string]func(json.RawMessage) (LaunchPrivilege, error){
+	PrivilegePredicateType:   decodePrivilege,
+	PrivilegePredicateTypeV1: decodePrivilegeV1,
 }
 
 // gitoidPrefix is the URI form of a receipt gitoid in receipt_gitoid.
@@ -362,9 +461,10 @@ func openPrivilege(env dsse.Envelope, key *ecdsa.PublicKey) (LaunchPrivilege, ma
 		return LaunchPrivilege{}, nil, err
 	}
 	var st intoto.Statement
-	if err := json.Unmarshal(env.Payload, &st); err != nil || env.PayloadType != intoto.PayloadType ||
-		!intoto.IsStatementType(st.Type) || st.PredicateType != PrivilegePredicateType {
-		return LaunchPrivilege{}, nil, fmt.Errorf("it is not a %s statement (%s, %s, %v)", PrivilegePredicateType, env.PayloadType, st.PredicateType, err)
+	err := json.Unmarshal(env.Payload, &st)
+	decode := privilegeDecoders[st.PredicateType]
+	if err != nil || env.PayloadType != intoto.PayloadType || !intoto.IsStatementType(st.Type) || decode == nil {
+		return LaunchPrivilege{}, nil, fmt.Errorf("it is not a %s or %s statement (%s, %s, %v)", PrivilegePredicateType, PrivilegePredicateTypeV1, env.PayloadType, st.PredicateType, err)
 	}
 	subj := map[string]string{}
 	for _, s := range st.Subject {
@@ -373,7 +473,7 @@ func openPrivilege(env dsse.Envelope, key *ecdsa.PublicKey) (LaunchPrivilege, ma
 		}
 		subj[s.Name] = s.Digest["sha256"]
 	}
-	lp, err := decodePrivilege(st.Predicate)
+	lp, err := decode(st.Predicate)
 	if err != nil {
 		return LaunchPrivilege{}, nil, fmt.Errorf("its predicate: %w", err)
 	}

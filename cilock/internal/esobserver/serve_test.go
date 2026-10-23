@@ -94,11 +94,11 @@ func fakeVerify(t *testing.T, verify func(int) error) {
 	saved, savedAccept, savedProbe := verifyObserver, acceptTimeout, livenessProbe
 	t.Cleanup(func() { verifyObserver, acceptTimeout, livenessProbe = saved, savedAccept, savedProbe })
 	acceptTimeout, livenessProbe = 3*time.Second, 100*time.Millisecond
-	verifyObserver = func(pid int) (string, error) {
+	verifyObserver = func(pid int) (Identity, error) {
 		if err := verify(pid); err != nil {
-			return "", err
+			return Identity{}, err
 		}
-		return fakeCDHash, nil
+		return fakeID, nil
 	}
 }
 
@@ -112,7 +112,7 @@ func TestServeObservesTheBoxJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f := obs.Report.Failures(); len(f) != 0 || obs.CDHash != fakeCDHash || checked != job.Process.Pid || !ran(marker) {
+	if f := obs.Report.Failures(); len(f) != 0 || obs.Identity != fakeID || checked != job.Process.Pid || !ran(marker) {
 		t.Fatalf("failures %q cdhash %q checked pid %d (job %d) ran %t", f, obs.CDHash, checked, job.Process.Pid, ran(marker))
 	}
 }

@@ -55,15 +55,15 @@ func Serve(ln *net.UnixListener, jobPID int) (Observation, error) {
 func serveConn(c *net.UnixConn, pid int) Observation {
 	defer func() { _ = c.Close() }()
 	in := bufio.NewReaderSize(c, maxReport+1)
-	cdhash, why := handshake(pid, c, in, func() string { return stillWaiting(c, in) })
+	id, why := handshake(pid, c, in, func() string { return stillWaiting(c, in) })
 	if why != "" {
 		return unavailable(why) // closing without the byte: the observer runs nothing
 	}
 	rep, err := Parse(in)
 	if err != nil {
-		return Observation{Report: Report{V: 1, Status: StatusFailed, Reason: err.Error()}, CDHash: cdhash}
+		return Observation{Report: Report{V: 1, Status: StatusFailed, Reason: err.Error()}, Identity: id}
 	}
-	return Observation{Report: rep, CDHash: cdhash}
+	return Observation{Report: rep, Identity: id}
 }
 
 // stillWaiting says why not to send the go byte, or "": the observer must

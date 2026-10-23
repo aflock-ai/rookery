@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
 
 func init() { fakeObserver = runFakeObserver }
@@ -100,11 +102,11 @@ func useFake(t *testing.T, mode string, verify func(int) error) string {
 	t.Setenv(fakeObserverEnv, mode)
 	saved, savedFile := verifyObserver, verifyObserverFile
 	t.Cleanup(func() { verifyObserver, verifyObserverFile = saved, savedFile })
-	verifyObserver = func(pid int) (string, error) {
+	verifyObserver = func(pid int) (Identity, error) {
 		if err := verify(pid); err != nil {
-			return "", err
+			return Identity{}, err
 		}
-		return fakeCDHash, nil
+		return fakeID, nil
 	}
 	verifyObserverFile = func(string) error { return nil }
 	exe, err := os.Executable()
@@ -116,6 +118,8 @@ func useFake(t *testing.T, mode string, verify func(int) error) string {
 
 // fakeCDHash is what the stand-in check reads from the fake observer.
 const fakeCDHash = "0123456789abcdef0123456789abcdef01234567"
+
+var fakeID = Identity{CDHash: fakeCDHash, Signing: nodeevidence.ObserverSigningDevelopment}
 
 func runObs(t *testing.T, exe string) (Observation, bool) {
 	t.Helper()
@@ -144,8 +148,8 @@ func TestRunObserved(t *testing.T) {
 	if !ran || verified == 0 {
 		t.Fatalf("ran %t, verified pid %d: want the command run after a check of the observer's pid", ran, verified)
 	}
-	if f := obs.Report.Failures(); len(f) != 0 || obs.CDHash != fakeCDHash {
-		t.Fatalf("failures %q, cdhash %q: want none and the checked pid's cdhash", f, obs.CDHash)
+	if f := obs.Report.Failures(); len(f) != 0 || obs.Identity != fakeID {
+		t.Fatalf("failures %q, identity %+v: want none and the checked pid's identity", f, obs.Identity)
 	}
 }
 

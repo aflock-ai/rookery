@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
 
 // codesignPath is the system codesign, on the SIP-protected volume.
@@ -31,11 +33,8 @@ const (
 	TeamID = "BV6FQB74F8"
 )
 
-// requirement admits an observer signed by teamID with the ES entitlement.
-// The leaf class is Apple Development (the WWDR intermediate marker): the
-// production ES entitlement is not granted yet, so only a development build
-// exists, and this package is reachable only under CILOCK_EXPERIMENTAL_NODE.
-// A release requirement replaces the last clause with the Developer ID pair.
+// requirement admits an observer signed by teamID with the ES entitlement,
+// whatever its leaf class.
 //
 // get-task-allow must be absent: with it, a same-uid process can take the
 // observer's task port and patch it, which design section 10 relies on the
@@ -45,17 +44,34 @@ func requirement(teamID string) string {
 	return `anchor apple generic and identifier "` + Identifier + `"` +
 		` and certificate leaf[subject.OU] = "` + teamID + `"` +
 		` and entitlement["com.apple.developer.endpoint-security.client"] exists` +
-		` and !(entitlement["com.apple.security.get-task-allow"] exists)` +
-		` and certificate 1[field.1.2.840.113635.100.6.2.1]`
+		` and !(entitlement["com.apple.security.get-task-allow"] exists)`
+}
+
+// signingClass is one leaf class the observer may be signed with: the
+// launch-privilege observer.signing value and the clause that admits it.
+type signingClass struct {
+	signing, clause string
+}
+
+// signingClasses are tried in order, Developer ID first: the Developer ID
+// CA intermediate and the Developer ID Application leaf marker, then the
+// WWDR intermediate an Apple Development leaf chains to. The two
+// intermediates are different certificates, so no signature satisfies both.
+// The class comes from the requirement the running process satisfied, never
+// from the observer's report (macos-alps2-es-appattest.md section 5).
+var signingClasses = []signingClass{
+	{nodeevidence.ObserverSigningDeveloperID, ` and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`},
+	{nodeevidence.ObserverSigningDevelopment, ` and certificate 1[field.1.2.840.113635.100.6.2.1]`},
 }
 
 // VerifyObserver decides whether the running process pid is the genuine
-// observer: the requirement above, checked on the process (codesign's
-// dynamic validation of a numeric argument, plus a static check at -v), and
-// the hardened runtime. The caller holds the observer blocked in its
-// handshake, so pid names it throughout. It returns the process's cdhash,
-// read in the same codesign call that checked the runtime flag.
-func VerifyObserver(pid int) (string, error) {
+// observer: one of the requirements above, checked on the process
+// (codesign's dynamic validation of a numeric argument, plus a static check
+// at -v), and the hardened runtime. The caller holds the observer blocked in
+// its handshake, so pid names it throughout. It returns the signing class of
+// the requirement the process satisfied and its cdhash, read in the same
+// codesign call that checked the runtime flag.
+func VerifyObserver(pid int) (Identity, error) {
 	return verify(strconv.Itoa(pid))
 }
 
@@ -71,11 +87,30 @@ func VerifyObserverFile(path string) error {
 	return err
 }
 
-func verify(target string) (string, error) {
-	if err := checkRequirement(target, requirement(TeamID)); err != nil {
-		return "", err
+func verify(target string) (Identity, error) {
+	signing, err := classify(target, TeamID, checkRequirement)
+	if err != nil {
+		return Identity{}, err
 	}
-	return checkHardenedRuntime(target)
+	cdhash, err := checkHardenedRuntime(target)
+	if err != nil {
+		return Identity{}, err
+	}
+	return Identity{CDHash: cdhash, Signing: signing}, nil
+}
+
+// classify returns the signing class of the first requirement target
+// satisfies, or every refusal when it satisfies none.
+func classify(target, teamID string, check func(target, req string) error) (string, error) {
+	var errs []error
+	for _, c := range signingClasses {
+		err := check(target, requirement(teamID)+c.clause)
+		if err == nil {
+			return c.signing, nil
+		}
+		errs = append(errs, fmt.Errorf("as %s: %w", c.signing, err))
+	}
+	return "", errors.Join(errs...)
 }
 
 // checkRequirement and checkHardenedRuntime take a pid (as a decimal string)

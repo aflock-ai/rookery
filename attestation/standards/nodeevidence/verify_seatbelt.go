@@ -85,7 +85,7 @@ func checkDarwin(f *failures, in Inputs, rc receipt, key *ecdsa.PublicKey, p Pol
 	checkSeatbeltProfile(f, lb.Profile, p)
 	checkSandbox(f, lb.Sandbox)
 	checkDarwinReadback(f, lb)
-	checkPrivilege(f, in, rc, key)
+	checkPrivilege(f, in, rc, key, p)
 	if !lb.Launch.UIDExclusive {
 		f.add(CheckCoverage, "the agent uid was not exclusive to the box at launch (shared-uid launches are capped at ALPS 1)")
 	}
@@ -139,7 +139,7 @@ func checkSandbox(f *failures, s Sandbox) {
 
 // B5 darwin read-back: the box runs as the agent uid, read once, and no fact
 // failed. There is no capability set or network namespace to read; the
-// privilege half is launch-privilege/v1 (checkPrivilege).
+// privilege half is the launch-privilege statement (checkPrivilege).
 func checkDarwinReadback(f *failures, lb *LaunchBoundaryV5) {
 	seen := 0
 	for _, x := range lb.Readback {

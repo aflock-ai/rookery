@@ -9,6 +9,8 @@ package esobserver
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -20,7 +22,10 @@ const (
 	testReceipt = "gitoid:blob:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
 
-var testCDHash = strings.Repeat("c", 40)
+var (
+	testCDHash = strings.Repeat("c", 40)
+	testID     = Identity{CDHash: testCDHash, Signing: nodeevidence.ObserverSigningDeveloperID}
+)
 
 // The measured reports, through Statement, pass or fail B5 exactly as the
 // report's own Failures say, so nothing is lost or made cleaner on the way.
@@ -28,7 +33,7 @@ func TestStatementAgreesWithTheReport(t *testing.T) {
 	for _, name := range []string{"plain.json", "setid-calls.json", "setuid-image.json", "setgid-image.json", "orphan.json", "fork-storm.json"} {
 		t.Run(name, func(t *testing.T) {
 			rep := fixture(t, name)
-			lp := Statement(Observation{Report: rep, CDHash: testCDHash}, testLaunch, testReceipt)
+			lp := Statement(Observation{Report: rep, Identity: testID}, testLaunch, testReceipt)
 			got, want := nodeevidence.PrivilegeFailures(lp), rep.Failures()
 			if (len(got) == 0) != (len(want) == 0) {
 				t.Fatalf("statement failures %q, report failures %q", got, want)
@@ -43,7 +48,7 @@ func TestStatementAgreesWithTheReport(t *testing.T) {
 // A failed setuid(0) is counted and passes; a setuid image is a change, and
 // its path never reaches the statement.
 func TestStatementCountsSetIDCallsAndDropsPaths(t *testing.T) {
-	calls := Statement(Observation{Report: fixture(t, "setid-calls.json"), CDHash: testCDHash}, testLaunch, testReceipt)
+	calls := Statement(Observation{Report: fixture(t, "setid-calls.json"), Identity: testID}, testLaunch, testReceipt)
 	if calls.Events.SetID == 0 || len(nodeevidence.PrivilegeFailures(calls)) != 0 {
 		t.Fatalf("set-id calls with no change: %+v failures %q", calls.Events, nodeevidence.PrivilegeFailures(calls))
 	}
@@ -51,7 +56,7 @@ func TestStatementCountsSetIDCallsAndDropsPaths(t *testing.T) {
 	if len(rep.Changes) == 0 || rep.Changes[0].Path == "" {
 		t.Fatal("the fixture has no path to drop")
 	}
-	lp := Statement(Observation{Report: rep, CDHash: testCDHash}, testLaunch, testReceipt)
+	lp := Statement(Observation{Report: rep, Identity: testID}, testLaunch, testReceipt)
 	b, err := json.Marshal(lp)
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +75,8 @@ func TestStatementNeverCleanerThanTheReport(t *testing.T) {
 	cases := map[string]func(*Observation){
 		"no cdhash read from the observer":   func(o *Observation) { o.CDHash = "" },
 		"a cdhash that is not one":           func(o *Observation) { o.CDHash = "not-hex" },
+		"no signing class read":              func(o *Observation) { o.Signing = "" },
+		"a signing class no check returns":   func(o *Observation) { o.Signing = "ad-hoc" },
 		"sequence numbers not tracked":       func(o *Observation) { o.Report.SeqTracked = false },
 		"a negative outlived count":          func(o *Observation) { o.Report.Outlived = -1 },
 		"an observer version with odd bytes": func(o *Observation) { o.Report.ObserverVersion = "0.1.0\n" },
@@ -83,7 +90,7 @@ func TestStatementNeverCleanerThanTheReport(t *testing.T) {
 	}
 	for name, mut := range cases {
 		t.Run(name, func(t *testing.T) {
-			o := Observation{Report: fixture(t, "plain.json"), CDHash: testCDHash}
+			o := Observation{Report: fixture(t, "plain.json"), Identity: testID}
 			mut(&o)
 			lp := Statement(o, testLaunch, testReceipt)
 			if len(nodeevidence.PrivilegeFailures(lp)) == 0 {
@@ -93,5 +100,24 @@ func TestStatementNeverCleanerThanTheReport(t *testing.T) {
 				t.Fatalf("want a blank statement that is not observed, got %+v", lp)
 			}
 		})
+	}
+}
+
+// The signing class is the node's reading of the running observer, never the
+// report's: an observer that passed only the development requirement yields a
+// development statement, and a report that claims a class is not a report.
+func TestStatementTakesTheSigningClassFromTheNode(t *testing.T) {
+	dev := Identity{CDHash: testCDHash, Signing: nodeevidence.ObserverSigningDevelopment}
+	lp := Statement(Observation{Report: fixture(t, "plain.json"), Identity: dev}, testLaunch, testReceipt)
+	if lp.Observer.Signing != nodeevidence.ObserverSigningDevelopment || len(nodeevidence.PrivilegeFailures(lp)) != 0 {
+		t.Fatalf("a development observer's statement: %+v", lp.Observer)
+	}
+	raw, err := os.ReadFile(filepath.Join("testdata", "plain.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := strings.Replace(string(raw), "{", `{"signing":"developer-id",`, 1)
+	if _, err := Parse(strings.NewReader(claim)); err == nil {
+		t.Fatal("a report that names its own signing class parsed")
 	}
 }

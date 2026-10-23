@@ -46,7 +46,8 @@ type Inputs struct {
 	Collection   CollectionFacts   `json:"collection"`
 	Receipt      ReceiptFacts      `json:"receipt"`
 	Registration RegistrationFacts `json:"registration"`
-	// Privilege is every launch-privilege/v1 envelope the caller found for
+	// Privilege is every launch-privilege envelope (v2, or v1 read as a
+	// development observer) the caller found for
 	// this launch, as stored. B5 on a launchd-seatbelt profile requires
 	// exactly one, verified here under the registration's node key.
 	Privilege []dsse.Envelope `json:"privilege,omitempty"`
@@ -135,6 +136,12 @@ type Policy struct {
 	// only when nil.
 	AcceptedAppleAppIDs       []string `json:"accepted_apple_app_ids,omitempty"`
 	AcceptedAppleEnvironments []string `json:"accepted_apple_environments,omitempty"`
+	// AcceptedObserverSigning are the ES observer signing classes B5 credits
+	// in a launch-privilege statement (contract A4a). Empty means
+	// developer-id only. No shipped default lists development: a development
+	// build runs only on Macs our ES profile lists, so only a policy that
+	// names it (the TestifySec dogfood policy) credits one.
+	AcceptedObserverSigning []string `json:"accepted_observer_signing,omitempty"`
 	// VerifyApproval resolves and verifies the signed approval statement a
 	// registration names by approval_gitoid. Nil refuses every registration
 	// that names one: a gitoid nobody checked is not a ceremony.

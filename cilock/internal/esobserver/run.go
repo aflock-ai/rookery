@@ -38,19 +38,19 @@ var readyTimeout = 30 * time.Second
 
 // Run starts the observer at path on argv, checks the running observer's
 // code signature before anything runs under it, and returns its report with
-// the cdhash that check read. stdio is handed to the observed command. A
+// the identity that check read. stdio is handed to the observed command. A
 // report that is not observed, or an observer that fails its signature
 // check, is a Report whose Failures say so, never an error the caller could
 // mistake for no answer: err is only for a run that could not be attempted
 // at all.
 func Run(path string, argv []string, stdin io.Reader, stdout, stderr io.Writer) (Observation, error) {
-	rep, cdhash, err := observe(path, argv, stdin, stdout, stderr)
-	return Observation{Report: rep, CDHash: cdhash}, err
+	rep, id, err := observe(path, argv, stdin, stdout, stderr)
+	return Observation{Report: rep, Identity: id}, err
 }
 
-func observe(path string, argv []string, stdin io.Reader, stdout, stderr io.Writer) (Report, string, error) {
+func observe(path string, argv []string, stdin io.Reader, stdout, stderr io.Writer) (Report, Identity, error) {
 	if len(argv) == 0 {
-		return Report{}, "", errors.New("esobserver: nothing to run")
+		return Report{}, Identity{}, errors.New("esobserver: nothing to run")
 	}
 	// Only a file that already passes the check is handed the report socket:
 	// unverified code never holds the endpoint (#14754 round 2). The running
@@ -58,16 +58,16 @@ func observe(path string, argv []string, stdin io.Reader, stdout, stderr io.Writ
 	// check cannot pass either; the race between the two is a writable
 	// observer path, deferred with the rest of hostile-host hardening.
 	if err := verifyObserverFile(path); err != nil {
-		return Report{V: 1, Status: StatusUnavailable, Reason: fmt.Sprintf("the observer at %s failed its code-signature check: %v", path, err)}, "", nil
+		return Report{V: 1, Status: StatusUnavailable, Reason: fmt.Sprintf("the observer at %s failed its code-signature check: %v", path, err)}, Identity{}, nil
 	}
 	feed, err := stdinFile(stdin)
 	if err != nil {
-		return Report{}, "", err
+		return Report{}, Identity{}, err
 	}
 	defer feed.close()
 	ours, theirs, err := reportSocket()
 	if err != nil {
-		return Report{}, "", err
+		return Report{}, Identity{}, err
 	}
 	defer func() { _ = ours.Close() }()
 	cmd := exec.Command(path, append([]string{"--report-fd", "3", "--handshake", "--"}, argv...)...) // #nosec G204 -- path is the observer; its signature is checked before it runs anything
@@ -79,23 +79,23 @@ func observe(path string, argv []string, stdin io.Reader, stdout, stderr io.Writ
 	cmd.WaitDelay = waitDelay
 	if err := cmd.Start(); err != nil {
 		_ = theirs.Close()
-		return Report{}, "", fmt.Errorf("esobserver: start %s: %w", path, err)
+		return Report{}, Identity{}, fmt.Errorf("esobserver: start %s: %w", path, err)
 	}
 	_ = theirs.Close()
 	feed.started()
 	in := bufio.NewReaderSize(ours, maxReport+1)
-	cdhash, why := handshake(cmd.Process.Pid, ours, in, nil)
+	id, why := handshake(cmd.Process.Pid, ours, in, nil)
 	if why != "" {
 		_ = cmd.Process.Kill() // it has run nothing without the go byte
 		_ = cmd.Wait()
-		return Report{V: 1, Status: StatusUnavailable, Reason: why}, "", nil
+		return Report{V: 1, Status: StatusUnavailable, Reason: why}, Identity{}, nil
 	}
 	rep, err := Parse(in)
 	_ = cmd.Wait() // its exit status is the observed command's, already in the report
 	if err != nil {
-		return Report{V: 1, Status: StatusFailed, Reason: err.Error()}, cdhash, nil
+		return Report{V: 1, Status: StatusFailed, Reason: err.Error()}, id, nil
 	}
-	return rep, cdhash, nil
+	return rep, id, nil
 }
 
 // reportSocket is the report channel. Both ends are close-on-exec under
@@ -125,7 +125,7 @@ func reportSocket() (ours, theirs *os.File, err error) {
 }
 
 // handshake waits for the ready line, checks the observer's signature, and
-// lets the command run. It returns the cdhash the check read and "", or why
+// lets the command run. It returns the identity the check read and "", or why
 // not once nothing will run.
 //
 // The first line comes from a process nobody has verified yet, so it is
@@ -140,26 +140,26 @@ type channel interface {
 
 // beforeGo, when set, is a last refusal between the signature check and the
 // go byte; it returns why not, or "".
-func handshake(pid int, ours channel, in *bufio.Reader, beforeGo func() string) (cdhash, why string) {
+func handshake(pid int, ours channel, in *bufio.Reader, beforeGo func() string) (Identity, string) {
 	if why := awaitReady(ours, in); why != "" {
-		return "", why
+		return Identity{}, why
 	}
-	cdhash, err := verifyObserver(pid)
+	id, err := verifyObserver(pid)
 	if err != nil {
-		return "", fmt.Sprintf("the observer failed its code-signature check: %v", err)
+		return Identity{}, fmt.Sprintf("the observer failed its code-signature check: %v", err)
 	}
 	if beforeGo != nil {
 		if why := beforeGo(); why != "" {
-			return "", why
+			return Identity{}, why
 		}
 	}
 	if err := ours.SetReadDeadline(time.Time{}); err != nil {
-		return "", fmt.Sprintf("clear the ready-line deadline: %v", err)
+		return Identity{}, fmt.Sprintf("clear the ready-line deadline: %v", err)
 	}
 	if _, err := ours.Write([]byte{'g'}); err != nil {
-		return "", fmt.Sprintf("start the observed run: %v", err)
+		return Identity{}, fmt.Sprintf("start the observed run: %v", err)
 	}
-	return cdhash, ""
+	return id, ""
 }
 
 // awaitReady reads the ready line, or says why there is none.

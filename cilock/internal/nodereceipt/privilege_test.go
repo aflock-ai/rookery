@@ -36,7 +36,7 @@ import (
 func observedPrivilege(receiptGitoid string) nodeevidence.LaunchPrivilege {
 	return nodeevidence.LaunchPrivilege{
 		LaunchID: "0e9d6b1c-4a0f-4c2e-9a51-6f1d2c3b4a50", ReceiptGitoid: receiptGitoid, Status: nodeevidence.StatusObserved,
-		Observer: nodeevidence.PrivilegeObserver{Client: nodeevidence.ObserverClientDescendants, Version: "0.1.0", CDHash: strings.Repeat("c", 40)},
+		Observer: nodeevidence.PrivilegeObserver{Client: nodeevidence.ObserverClientDescendants, Version: "0.1.0", CDHash: strings.Repeat("c", 40), Signing: nodeevidence.ObserverSigningDevelopment},
 		Events:   nodeevidence.PrivilegeEvents{Total: 18, Exec: 6, Fork: 6, Exit: 6},
 		Seq:      nodeevidence.PrivilegeSeq{MinMessageVersion: 11},
 		Changes:  []nodeevidence.PrivilegeChange{},
@@ -106,6 +106,8 @@ func TestPrivilegeStatementRefusesWhatItCannotStandBehind(t *testing.T) {
 		"no launch":                 func(lp *nodeevidence.LaunchPrivilege) { lp.LaunchID = "" },
 		"another client":            func(lp *nodeevidence.LaunchPrivilege) { lp.Observer.Client = "system-extension" },
 		"observed with no cdhash":   func(lp *nodeevidence.LaunchPrivilege) { lp.Observer.CDHash = "" },
+		"observed with no signing":  func(lp *nodeevidence.LaunchPrivilege) { lp.Observer.Signing = "" },
+		"observed as no class":      func(lp *nodeevidence.LaunchPrivilege) { lp.Observer.Signing = "ad-hoc" },
 		"observed with agent bytes": func(lp *nodeevidence.LaunchPrivilege) { lp.Observer.Version = "0.1.0 /bin/ps" },
 		"unknown status":            func(lp *nodeevidence.LaunchPrivilege) { lp.Status = "partial" },
 		"nil rows":                  func(lp *nodeevidence.LaunchPrivilege) { lp.Changes = nil },
@@ -120,6 +122,10 @@ func TestPrivilegeStatementRefusesWhatItCannotStandBehind(t *testing.T) {
 		"failed but names the observer": func(lp *nodeevidence.LaunchPrivilege) {
 			*lp = blank(nodeevidence.StatusFailed)
 			lp.Observer.CDHash = strings.Repeat("c", 40)
+		},
+		"unavailable but names a signing class": func(lp *nodeevidence.LaunchPrivilege) {
+			*lp = blank(nodeevidence.StatusUnavailable)
+			lp.Observer.Signing = nodeevidence.ObserverSigningDeveloperID
 		},
 		"unavailable but carries a row": func(lp *nodeevidence.LaunchPrivilege) {
 			*lp = blank(nodeevidence.StatusUnavailable)

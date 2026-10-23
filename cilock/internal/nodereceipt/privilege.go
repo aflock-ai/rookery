@@ -33,7 +33,7 @@ var (
 )
 
 // PrivilegeStatement returns the in-toto statement bytes of the
-// launch-privilege/v1 statement that closes a launch, with the receipt's own
+// launch-privilege/v2 statement that closes a launch, with the receipt's own
 // two subjects: session-key (sessionPub, the key the receipt committed to)
 // and node-key (nodePub). Sign it with Sign, under the key that signed the
 // receipt. It refuses a statement the verifier could not bind to a receipt,
@@ -98,8 +98,10 @@ func checkPrivilege(lp nodeevidence.LaunchPrivilege) error {
 func checkPrivilegeStatus(lp nodeevidence.LaunchPrivilege) error {
 	switch lp.Status {
 	case nodeevidence.StatusObserved:
-		if !versionRE.MatchString(lp.Observer.Version) || !cdhashRE.MatchString(lp.Observer.CDHash) {
-			return errors.New("launch-privilege: an observed statement names the observer's version and the cdhash the node read")
+		o := lp.Observer
+		if !versionRE.MatchString(o.Version) || !cdhashRE.MatchString(o.CDHash) ||
+			(o.Signing != nodeevidence.ObserverSigningDeveloperID && o.Signing != nodeevidence.ObserverSigningDevelopment) {
+			return errors.New("launch-privilege: an observed statement names the observer's version, and the cdhash and signing class the node read")
 		}
 		return nil
 	case nodeevidence.StatusUnavailable, nodeevidence.StatusFailed:

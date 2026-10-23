@@ -11,12 +11,20 @@ import (
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
 
-// Observation is what Run returns: the observer's report, and the cdhash the
-// caller read from the running observer in the same codesign call that
-// checked it (design section 7). The cdhash never comes from the report.
+// Identity is what the node read from the running observer in the check
+// that admitted it: its cdhash (design section 7) and the signing class of
+// the requirement it satisfied (macos-alps2-es-appattest.md section 5).
+// Neither ever comes from the report.
+type Identity struct {
+	CDHash  string
+	Signing string
+}
+
+// Observation is what Run returns: the observer's report, and the identity
+// the caller read from the running observer.
 type Observation struct {
 	Report Report
-	CDHash string
+	Identity
 }
 
 var (
@@ -24,7 +32,7 @@ var (
 	cdhashRe  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
-// Statement is the launch-privilege/v1 predicate for one observed run
+// Statement is the launch-privilege/v2 predicate for one observed run
 // (design section 6), bound to the receipt the run started under. The
 // change rows lose their paths here: a path is agent-chosen bytes, and
 // nothing agent-chosen enters a node-signed statement (ED5).
@@ -32,8 +40,8 @@ var (
 // A report Statement cannot carry exactly becomes status failed with zero
 // counts, never a cleaner statement than the report: sequence numbers the
 // observer did not track, a negative outlived count, a change row with no
-// pid, or a version the schema refuses. An observed report with no cdhash
-// read from the running observer is unavailable.
+// pid, or a version the schema refuses. An observed report with no cdhash or
+// signing class read from the running observer is unavailable.
 func Statement(obs Observation, launchID, receiptGitoid string) nodeevidence.LaunchPrivilege {
 	r := obs.Report
 	lp := nodeevidence.LaunchPrivilege{
@@ -48,7 +56,8 @@ func Statement(obs Observation, launchID, receiptGitoid string) nodeevidence.Lau
 		return lp
 	}
 	switch {
-	case !cdhashRe.MatchString(obs.CDHash):
+	case !cdhashRe.MatchString(obs.CDHash),
+		obs.Signing != nodeevidence.ObserverSigningDeveloperID && obs.Signing != nodeevidence.ObserverSigningDevelopment:
 		lp.Status = StatusUnavailable
 		return lp
 	case !r.SeqTracked, r.Outlived < 0, !versionRe.MatchString(r.ObserverVersion):
@@ -64,7 +73,7 @@ func Statement(obs Observation, launchID, receiptGitoid string) nodeevidence.Lau
 		changes = append(changes, nodeevidence.PrivilegeChange{Kind: c.Kind, PID: int64(c.PID), PIDVersion: c.PIDVersion,
 			RUID: c.RUID, EUID: c.EUID, RGID: c.RGID, EGID: c.EGID})
 	}
-	lp.Observer.Version, lp.Observer.CDHash = r.ObserverVersion, obs.CDHash
+	lp.Observer.Version, lp.Observer.CDHash, lp.Observer.Signing = r.ObserverVersion, obs.CDHash, obs.Signing
 	e := r.Events
 	lp.Events = nodeevidence.PrivilegeEvents{Total: e.Total, Exec: e.Exec, Fork: e.Fork, Exit: e.Exit, SetID: e.SetID, Sudo: e.Sudo, Su: e.Su}
 	lp.Seq = nodeevidence.PrivilegeSeq{FirstGlobal: r.FirstGlobalSeq, Dropped: r.Dropped, Gaps: r.Gaps, MinMessageVersion: r.MinMessageVersion}

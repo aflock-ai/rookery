@@ -5,12 +5,15 @@
 package esobserver
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
 
 // startIdle runs this test binary as a child blocked on stdin, the state an
@@ -56,8 +59,8 @@ func TestVerifyObserverRefusesAnAdHocProcess(t *testing.T) {
 	if err := checkRequirement(strconv.Itoa(pid), string(m[1])); err != nil {
 		t.Fatalf("its own designated requirement refused it: %v", err)
 	}
-	if cd, err := VerifyObserver(pid); err == nil || cd != "" || !strings.Contains(err.Error(), "does not satisfy") {
-		t.Fatalf("VerifyObserver on an ad-hoc process: %q, %v, want no cdhash and a requirement refusal", cd, err)
+	if cd, err := VerifyObserver(pid); err == nil || cd != (Identity{}) || !strings.Contains(err.Error(), "does not satisfy") {
+		t.Fatalf("VerifyObserver on an ad-hoc process: %+v, %v, want no identity and a requirement refusal", cd, err)
 	}
 	if _, err := checkHardenedRuntime(strconv.Itoa(pid)); err == nil {
 		t.Fatal("the linker's ad-hoc signature passed the hardened-runtime check")
@@ -100,5 +103,47 @@ func TestRequirementRefusesGetTaskAllow(t *testing.T) {
 	}
 	if out, err := exec.Command("/usr/bin/csreq", "-r", "="+req, "-t").CombinedOutput(); err != nil {
 		t.Fatalf("requirement does not compile: %v: %s", err, out)
+	}
+}
+
+// The node, not the observer, decides the class: Developer ID is tried first,
+// and a process that satisfies only the development requirement is
+// development, whatever it might claim. A process that satisfies neither has
+// no class and is refused, naming both requirements.
+func TestClassifyTriesDeveloperIDThenDevelopment(t *testing.T) {
+	devID, dev := signingClasses[0], signingClasses[1]
+	if len(signingClasses) != 2 || devID.signing != nodeevidence.ObserverSigningDeveloperID || dev.signing != nodeevidence.ObserverSigningDevelopment {
+		t.Fatalf("classes %+v: want developer-id, then development", signingClasses)
+	}
+	satisfies := func(clause string) func(string, string) error {
+		return func(_, req string) error {
+			if !strings.HasPrefix(req, requirement(TeamID)+" and ") {
+				t.Fatalf("requirement %q drops the base requirement", req)
+			}
+			if clause != "" && strings.HasSuffix(req, clause) {
+				return nil
+			}
+			return errors.New("does not satisfy")
+		}
+	}
+	for _, tc := range []struct{ name, clause, want string }{
+		{"a Developer ID process", devID.clause, nodeevidence.ObserverSigningDeveloperID},
+		{"a development process", dev.clause, nodeevidence.ObserverSigningDevelopment},
+		{"an ad-hoc process", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := classify("1", TeamID, satisfies(tc.clause))
+			if got != tc.want || (err == nil) != (tc.want != "") {
+				t.Fatalf("classify: %q, %v; want %q", got, err, tc.want)
+			}
+			if err != nil && (!strings.Contains(err.Error(), "as developer-id") || !strings.Contains(err.Error(), "as development")) {
+				t.Fatalf("refusal %v does not name both requirements", err)
+			}
+		})
+	}
+	// Each class names a different intermediate, so a development leaf can
+	// never satisfy the Developer ID requirement.
+	if strings.Contains(devID.clause, "6.2.1]") || strings.Contains(dev.clause, "6.2.6]") {
+		t.Fatalf("the class clauses overlap: %q, %q", devID.clause, dev.clause)
 	}
 }
