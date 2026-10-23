@@ -41,6 +41,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/nodelaunch"
 	"github.com/aflock-ai/rookery/cilock/internal/nodereadback"
 	"github.com/aflock-ai/rookery/cilock/internal/nodereceipt"
+	"github.com/aflock-ai/rookery/cilock/internal/noderenew"
 	"github.com/aflock-ai/rookery/cilock/internal/nodesign"
 	"github.com/aflock-ai/rookery/cilock/internal/nodesigner"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
@@ -76,8 +77,9 @@ func Preflight(platformURL, stateDir string) (*nodeenroll.State, error) {
 // Build opens the TPM, loads the node key, resolves the platform
 // TSA and connects to systemd. closeAll releases all of it.
 //
-// agent is the node's one agent principal: receipts name it, and the
-// launch's sign.sock signs collections as it.
+// agent is the node's one agent principal: receipts name it, the launch's
+// sign.sock signs collections as it, and Build enables its renewal with the
+// node key. The caller stops agent.RenewLoop before closeAll.
 func Build(device, platformURL string, st *nodeenroll.State, agent *NodeAgent) (*nodelaunch.Server, func(), error) {
 	var closers []func()
 	closeAll := func() {
@@ -111,6 +113,10 @@ func Build(device, platformURL string, st *nodeenroll.State, agent *NodeAgent) (
 	if err != nil {
 		return fail(err)
 	}
+	// The node renews its agent principal with the same registered key
+	// (node-principal-renewal.md section 9); a node whose node.json records
+	// no registration id cannot, and RenewLoop says so.
+	agent.EnableRenewal(Renewal{Renewer: &noderenew.Renewer{BaseURL: platformURL}, NodeKey: cs, RegistrationID: st.RegistrationID})
 	disc, err := config.Discover(platformURL)
 	if err != nil {
 		return fail(fmt.Errorf("platform discovery: %w", err))

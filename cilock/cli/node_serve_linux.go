@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeserve"
@@ -34,7 +35,8 @@ import (
 // key, timestamped by the platform TSA and uploaded to the registration's
 // tenant. Collections are signed through each launch's sign.sock as the
 // node's one agent principal; serve refuses to start without one, or with
-// one from another tenant.
+// one from another tenant, and renews it with the node key before it
+// expires (docs/design/planned/node-principal-renewal.md section 9).
 func nodeServeCmd() *cobra.Command {
 	var device, stateDir, platformURL, socket, statusSocket string
 	cmd := &cobra.Command{
@@ -57,6 +59,17 @@ func nodeServeCmd() *cobra.Command {
 				return err
 			}
 			defer closeAll()
+			// Renew the principal before it expires, with the node key, until
+			// serve returns; stopped before closeAll releases the TPM.
+			renewCtx, stopRenew := context.WithCancel(cmd.Context())
+			renewDone := make(chan struct{})
+			go func() {
+				defer close(renewDone)
+				agent.RenewLoop(renewCtx, time.Minute, func(format string, args ...any) {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
+				})
+			}()
+			defer func() { stopRenew(); <-renewDone }()
 			if err := srv.Sweep(cmd.Context()); err != nil {
 				return err
 			}

@@ -39,8 +39,78 @@ type Renewal struct {
 // ErrRenewalUnavailable is RenewIfDue on a node set up without renewal.
 var ErrRenewalUnavailable = errors.New("this node has no renewal configured")
 
-// EnableRenewal lets RenewIfDue renew the node's principal through r.
-func (a *NodeAgent) EnableRenewal(r Renewal) { a.renewal = &r }
+// EnableRenewal lets RenewIfDue renew the node's principal through r. A
+// node enrolled before nodeenroll kept its registration id has none, and so
+// cannot renew: RenewIfDue then answers ErrRenewalUnavailable.
+func (a *NodeAgent) EnableRenewal(r Renewal) {
+	if r.Renewer == nil || r.NodeKey == nil || r.RegistrationID == "" {
+		a.renewal = nil
+		return
+	}
+	a.renewal = &r
+}
+
+// maxRenewBackoff caps the wait after failed renewals, so a node the
+// platform refuses (revoked, or waiting out a void successor) asks at most
+// this often.
+const maxRenewBackoff = 30 * time.Minute
+
+// RenewLoop runs RenewIfDue every `every` until ctx ends, backing off after
+// failures and logging every renewal and failure through logf. On a node
+// that cannot renew it says so once and returns; the node keeps serving
+// until its principal expires.
+func (a *NodeAgent) RenewLoop(ctx context.Context, every time.Duration, logf func(format string, args ...any)) {
+	a.renewLoop(ctx, every, logf, sleepCtx)
+}
+
+func (a *NodeAgent) renewLoop(ctx context.Context, every time.Duration, logf func(string, ...any), wait func(context.Context, time.Duration) bool) {
+	failures := 0
+	for {
+		renewed, err := a.RenewIfDue(ctx)
+		switch {
+		case errors.Is(err, ErrRenewalUnavailable):
+			p, _ := a.Principal("")
+			logf("cilock node serve: will not renew the agent principal %s: %v. A node enrolled before cilock kept its "+
+				"registration id has none in node.json; enroll the node again before the principal expires", p, err)
+			return
+		case err != nil:
+			failures++
+			logf("cilock node serve: renewing the agent principal failed (attempt %d, next in %s): %v",
+				failures, renewBackoff(every, failures), err)
+		case renewed:
+			failures = 0
+			p, _ := a.Principal("")
+			logf("cilock node serve: renewed its agent principal to %s", p)
+		default:
+			failures = 0
+		}
+		if !wait(ctx, renewBackoff(every, failures)) {
+			return
+		}
+	}
+}
+
+// renewBackoff is every, doubled per consecutive failure, at most
+// maxRenewBackoff.
+func renewBackoff(every time.Duration, failures int) time.Duration {
+	d := every
+	for i := 0; i < failures && d < maxRenewBackoff; i++ {
+		d *= 2
+	}
+	return min(d, maxRenewBackoff)
+}
+
+// sleepCtx waits d, or until ctx ends; it reports whether to go on.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
 
 // RenewIfDue renews the pinned principal once less than a third of its
 // lifetime remains, or after it expired (section 9 rule 1), and reports
