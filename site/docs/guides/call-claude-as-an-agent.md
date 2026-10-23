@@ -12,9 +12,9 @@ Claude API directly. The platform mints a short-lived token naming the agent, an
 Claude access token through [workload identity federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation)
 (WIF). There's no Anthropic API key to store, rotate or leak.
 
-[![Video: an agent identity mints a token, exchanges it, calls Claude, and is refused on replay and on a foreign audience](/img/guides/anthropic-wif/demo-thumbnail.jpg)](/img/guides/anthropic-wif/demo.mp4)
+[![Video: an agent identity mints a token, exchanges it, calls Claude, and is refused on replay and on a foreign audience](/img/guides/anthropic-wif/demo-thumbnail.jpg)](pathname:///img/guides/anthropic-wif/demo.mp4)
 
-*One minute, no narration. Every ID is redacted on screen. [Play the video](/img/guides/anthropic-wif/demo.mp4).*
+*One minute, no narration. Every ID is redacted on screen. [Play the video](pathname:///img/guides/anthropic-wif/demo.mp4).*
 
 ## How it fits together
 

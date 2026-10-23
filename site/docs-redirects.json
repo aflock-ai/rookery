@@ -83,6 +83,7 @@
   "/getting-started/verify-the-cilock-binary": "/docs/cilock/getting-started/verify-the-cilock-binary",
   "/guides/add-a-custom-attestor": "/docs/cilock/guides/add-a-custom-attestor",
   "/guides/build-a-custom-cilock": "/docs/cilock/guides/build-a-custom-cilock",
+  "/guides/call-claude-as-an-agent": "/docs/cilock/guides/call-claude-as-an-agent",
   "/guides/choose-a-signer": "/docs/cilock/guides/choose-a-signer",
   "/guides/countersign-an-attestation": "/docs/cilock/guides/countersign-an-attestation",
   "/guides/high-assurance-attestation": "/docs/cilock/guides/high-assurance-attestation",
