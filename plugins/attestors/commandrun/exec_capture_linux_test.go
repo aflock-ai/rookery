@@ -120,7 +120,10 @@ func TestDeriveTraceCoverage_ExecCmdlineGaps(t *testing.T) {
 		t.Fatalf("gap %s = %+v, want count 1", GapExecCmdlinesTruncated, g)
 	}
 	clean := deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF, Fanotify: fanotifyOutcome{State: fanotifyActive}})
-	if !clean.Complete {
-		t.Fatalf("zero counts produced gaps: %+v", clean.Gaps)
+	cleanKinds := gapKinds(clean)
+	for _, k := range []string{GapExecCmdlinesUnread, GapExecCmdlinesTruncated} {
+		if _, ok := cleanKinds[k]; ok {
+			t.Fatalf("zero counts produced gap %s: %+v", k, clean.Gaps)
+		}
 	}
 }

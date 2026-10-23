@@ -168,7 +168,7 @@ func TestStampNetworkObservation_RequestedButNoCaptureMakesNoClaim(t *testing.T)
 // external egress records that narrow fact with the capture-mode label.
 func TestStampNetworkObservation_TracedNoEgress(t *testing.T) {
 	cr := commandrun.New(commandrun.WithTracing(true))
-	cr.Summary = &commandrun.TraceSummary{CaptureMode: "ebpf-readtap"}
+	cr.Summary = &commandrun.TraceSummary{CaptureMode: "ebpf-readtap", Coverage: &commandrun.TraceCoverage{Network: creditedNetwork()}}
 	// Nothing is exempt by PATH any more, and loopback is reported as its own
 	// endpoint class, so the build that reads hermetic is the one that made
 	// no outbound connection at all — it still binds and serves, which is

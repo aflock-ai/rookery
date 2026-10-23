@@ -284,7 +284,7 @@ func TestResolverNoiseIsNotEgress(t *testing.T) {
 			"describes the resolver-disconnect case it exists to protect", got)
 	}
 	cr := commandrun.New(commandrun.WithTracing(true))
-	cr.Summary = &commandrun.TraceSummary{CaptureMode: "trace"}
+	cr.Summary = &commandrun.TraceSummary{CaptureMode: "trace", Coverage: &commandrun.TraceCoverage{Network: creditedNetwork()}}
 	// ONLY the disconnect idiom. The resolver's own socket is a separate
 	// question and this branch answers it differently from main's older
 	// rule: a connect to mDNSResponder IS egress here (labelled "resolver:",

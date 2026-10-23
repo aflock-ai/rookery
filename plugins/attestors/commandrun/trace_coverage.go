@@ -68,6 +68,9 @@ const (
 	// evidence the trace does not contain.
 	GapEventsRejected        = "events-rejected-by-userspace"
 	GapExecCmdlinesTruncated = "exec-cmdlines-truncated"
+	// GapNetworkPathsUnobserved: coverage.network is not complete, so an
+	// empty connection list does not show the build reached no network.
+	GapNetworkPathsUnobserved = "network-paths-unobserved"
 
 	// macOS sandbox-report backend.
 	GapDiagnosticsMissing       = "diagnostics-missing"
@@ -103,6 +106,89 @@ type TraceCoverage struct {
 	Tracer   string     `json:"tracer"`
 	Complete bool       `json:"complete"`
 	Gaps     []TraceGap `json:"gaps,omitempty"`
+	// Network says which ways a build can reach the network this trace
+	// records every occurrence of. Absent (an older producer, or the macOS
+	// backend) means unknown: a policy must never read it as "none".
+	// docs/design/planned/trace-network-coverage.md.
+	Network *NetworkCoverage `json:"network,omitempty"`
+}
+
+// NetworkCoverageModel versions the network path vocabulary. A model that
+// requires another path is a new number; a policy pins the one it knows.
+const NetworkCoverageModel = 1
+
+// Network paths, coverage.network.observed. Stable vocabulary. Each one is
+// claimed only when the trace records EVERY occurrence, on every kernel entry
+// path (native syscall, 32-bit compat, socketcall, io_uring), with its peer
+// or an explicit unobservable marker.
+const (
+	NetworkPathConnect = "connect" // connect(2) and its equivalents
+	NetworkPathAccept  = "accept"  // an accepted inbound connection
+	NetworkPathSend    = "send"    // every send: named, unreadable or connected destination
+	NetworkPathReceive = "receive" // every receive, a datagram on an unconnected socket included
+)
+
+// NetworkCoveragePaths is every path model NetworkCoverageModel requires.
+func NetworkCoveragePaths() []string {
+	return []string{NetworkPathConnect, NetworkPathAccept, NetworkPathSend, NetworkPathReceive}
+}
+
+// NetworkCoverage is coverage.network. Complete is true only when Model is
+// NetworkCoverageModel, Observed holds every path it requires and Lost is
+// zero; it has no omitempty, so a false is always written.
+type NetworkCoverage struct {
+	Model    int      `json:"model"`
+	Observed []string `json:"observed"`
+	// Lost counts events that could have carried a network record and never
+	// reached the trace: eBPF ring-buffer drops in the bucket network events
+	// share, events userspace rejected, ptrace syscall stops it could not read.
+	Lost     uint64 `json:"lost"`
+	Complete bool   `json:"complete"`
+}
+
+// Credited reports whether n lets a verifier read an empty connection list
+// as "no network". It re-checks every field rather than trusting Complete,
+// and a nil n (an older producer) is never credited.
+func (n *NetworkCoverage) Credited() bool {
+	if n == nil || !n.Complete || n.Model != NetworkCoverageModel || n.Lost != 0 {
+		return false
+	}
+	return len(n.missing()) == 0
+}
+
+func (n *NetworkCoverage) missing() []string {
+	have := map[string]bool{}
+	for _, p := range n.Observed {
+		have[p] = true
+	}
+	var out []string
+	for _, p := range NetworkCoveragePaths() {
+		if !have[p] {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// deriveNetworkCoverage states what a Linux backend records. The eBPF send
+// probe (security_socket_sendmsg) sees every send on every entry path. Its
+// connect probe is a kprobe on the native syscall entry, so a connect through
+// io_uring or the 32-bit compat table is missed, and it has no accept or
+// receive probe. ptrace sees only the native syscalls the tracee makes, never
+// io_uring, so it claims no path.
+func deriveNetworkCoverage(backend string, d TraceDiagnostics) *NetworkCoverage {
+	n := &NetworkCoverage{Model: NetworkCoverageModel, Observed: []string{}}
+	switch backend {
+	case TraceBackendEBPF:
+		if d.EBPFSendHookAttached {
+			n.Observed = append(n.Observed, NetworkPathSend)
+		}
+		n.Lost = d.RingbufOpenatDrops + d.EventsRejectedByUserspace
+	case TraceBackendPtrace:
+		n.Lost = d.PtraceSyscallStopsLost + d.EventsRejectedByUserspace
+	}
+	n.Complete = n.Lost == 0 && len(n.missing()) == 0
+	return n
 }
 
 // TraceGap is one known blind spot. Count is set when the gap is a number of
@@ -169,6 +255,12 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 		addCount(GapEventsRejected, d.EventsRejectedByUserspace,
 			fmt.Sprintf("events the kernel delivered that userspace discarded because their parent was not yet known "+
 				"(%d of them execs); they are not in the trace", d.ExecsRejectedByUserspace))
+		c.Network = deriveNetworkCoverage(in.Backend, d)
+		if !c.Network.Complete {
+			add(GapNetworkPathsUnobserved, c.Network.Lost, fmt.Sprintf("network paths this trace does not record every "+
+				"occurrence of: %v; %d network-capable events lost. An empty connection list does not show the build "+
+				"reached no network", c.Network.missing(), c.Network.Lost))
+		}
 		if in.Backend == TraceBackendEBPF {
 			addCount(GapPathNameUnproven, d.EBPFNamesUnverified,
 				"renames, unlinks and chmods the kernel did not name (the fentry/security_path_* hooks did not attach, their stash was full, or their walk of the name was too deep, reached an unlinked object, raced a rename or mount change, or crossed a mount with mount_lock unreadable); not recorded")

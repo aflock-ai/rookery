@@ -1919,17 +1919,21 @@ func stampNetworkObservation(s *options.RunSummary, attestors []attestation.Atte
 // network reports actually arrive, rather than assuming it from the capture
 // request it made.
 //
-// Only the darwin sandbox-report backend can answer: its report channel is a
-// separate capability from the exec one, so it proves the channel with a live
-// probe and records the result. Every other backend derives network events
-// from the same instrumentation as everything else it captured — there is no
-// separate channel to lose — so a nil block means "not applicable", never
-// "unproven", and must not cost those platforms their verdict.
+// The darwin sandbox-report backend proves its report channel with a live
+// probe and records the result. A Linux backend must say, in the signed
+// coverage.network, that it records every network path and lost no event: the
+// eBPF backend missed UDP, IPv6 UDP, raw and packet sends until #14831, ptrace
+// still misses sendmsg and sendmmsg (#14848), and neither sees accept,
+// receive, or a connect through io_uring. Absent or incomplete coverage is
+// unknown, never "none" (docs/design/planned/trace-network-coverage.md).
 func networkChannelProven(cr *commandrun.CommandRun) bool {
-	if cr.Summary == nil || cr.Summary.Diagnostics.Darwin == nil {
-		return true
+	if cr.Summary == nil {
+		return false
 	}
-	return cr.Summary.Diagnostics.Darwin.NetworkObserved
+	if d := cr.Summary.Diagnostics.Darwin; d != nil {
+		return d.NetworkObserved
+	}
+	return cr.Summary.Coverage != nil && cr.Summary.Coverage.Network.Credited()
 }
 
 // traceModeLabel returns the commandrun capture mode that actually observed the

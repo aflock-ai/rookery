@@ -716,7 +716,8 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.ringbufDropOpenat = oDrops
 	r.ringbufDropReadTap = rDrops
 	pctx.mu.Lock()
-	if !consumer.SendHookAttached() {
+	r.ebpfSendHookAttached = consumer.SendHookAttached()
+	if !r.ebpfSendHookAttached {
 		recordSendHookMissing(pctx)
 	}
 	r.execCmdlinesUnread = pctx.execCmdlinesUnread

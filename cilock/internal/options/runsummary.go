@@ -148,7 +148,10 @@ type RunSummary struct {
 	// NoExternalNetworkEgressObserved reports the narrow fact established by the
 	// commandrun trace. It is not a hermeticity claim: filesystem inputs, ambient
 	// descriptors, caches, time, randomness, local services, and the observer's
-	// own coverage are separate parts of that assessment.
+	// own coverage are separate parts of that assessment. It is set only when
+	// the trace says it could have seen egress: on Linux the signed
+	// summary.coverage.network is complete, on macOS the network report channel
+	// was proven (docs/design/planned/trace-network-coverage.md).
 	NoExternalNetworkEgressObserved bool `json:"no_external_network_egress_observed,omitempty"`
 	// UnattributedExecs counts execs the trace OBSERVED but could not tie to
 	// the wrapped command's process tree — a child that exited before its
@@ -550,6 +553,10 @@ func (s *RunSummary) buildEvidenceLine() string {
 	}
 	if s.NoExternalNetworkEgressObserved {
 		return fmt.Sprintf("  network:    no external egress observed (%s trace); hermeticity not assessed\n", s.Tracing)
+	}
+	if len(s.NetworkEgress) == 0 {
+		return fmt.Sprintf("  network:    unknown: no egress recorded, but the %s trace does not record every network path; "+
+			"hermeticity not assessed\n", s.Tracing)
 	}
 	return fmt.Sprintf("  network:    external egress observed (%s trace: %s); hermeticity not assessed\n",
 		s.Tracing, networkEgressHint(s.displayedEgress(s.ShowHostAddresses)))

@@ -29,13 +29,18 @@ func gapKinds(c *TraceCoverage) map[string]TraceGap {
 	return out
 }
 
-func TestDeriveTraceCoverage_CleanEBPFWithFanotifyIsComplete(t *testing.T) {
+// A clean eBPF trace has one gap left: the network paths it does not record
+// every occurrence of (connect through io_uring or compat, accept, receive).
+// Until it records them, a trace that says "complete" would be read as one
+// that saw the build reach no network, which it cannot show (#14821).
+func TestDeriveTraceCoverage_CleanEBPFWithFanotifyLacksOnlyNetworkPaths(t *testing.T) {
 	c := deriveTraceCoverage(traceCoverageInput{
-		Backend:  TraceBackendEBPF,
-		Fanotify: fanotifyOutcome{State: fanotifyActive},
+		Backend:     TraceBackendEBPF,
+		Fanotify:    fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true},
 	})
-	if !c.Complete || len(c.Gaps) != 0 || c.Tracer != TraceBackendEBPF {
-		t.Fatalf("clean eBPF+fanotify coverage = %+v, want complete with no gaps", c)
+	if c.Complete || len(c.Gaps) != 1 || c.Gaps[0].Kind != GapNetworkPathsUnobserved || c.Tracer != TraceBackendEBPF {
+		t.Fatalf("clean eBPF+fanotify coverage = %+v, want exactly the %s gap", c, GapNetworkPathsUnobserved)
 	}
 }
 
@@ -248,7 +253,7 @@ func TestDeriveTraceCoverage_UserspaceRejectionsAreAGap(t *testing.T) {
 		t.Fatalf("gap %s = %+v, want count 3", GapEventsRejected, got)
 	}
 	clean := deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF, Fanotify: fanotifyOutcome{State: fanotifyActive}})
-	if !clean.Complete {
-		t.Fatalf("no rejections must keep coverage complete: %+v", clean.Gaps)
+	if _, ok := gapKinds(clean)[GapEventsRejected]; ok {
+		t.Fatalf("no rejections must not report %s: %+v", GapEventsRejected, clean.Gaps)
 	}
 }

@@ -1112,6 +1112,11 @@ type TraceDiagnostics struct {
 	EBPFNamesUnverified  uint64 `json:"ebpfNamesUnverified,omitempty"`
 	EBPFNamesCheckedLate uint64 `json:"ebpfNamesCheckedLate,omitempty"`
 
+	// EBPFSendHookAttached is true when the security_socket_sendmsg probe
+	// attached, so every send of the build reached the trace (#14821).
+	// Absent means it did not, or an older producer that had no such probe.
+	EBPFSendHookAttached bool `json:"ebpfSendHookAttached,omitempty"`
+
 	// PoolHashesDeferredToFanotify counts captured opens the eBPF hasher
 	// pool did not hash because fanotify already held the path's digest,
 	// which overwrites the pool's at merge anyway.
@@ -1717,7 +1722,9 @@ type CommandRun struct {
 	// eBPF path only; zero on ptrace.
 	execCmdlinesUnread uint64
 	// ebpfNamesUnverified: file mutations the kernel did not name (#13623).
-	ebpfNamesUnverified   uint64
+	ebpfNamesUnverified uint64
+	// ebpfSendHookAttached: the security_socket_sendmsg probe attached (#14821).
+	ebpfSendHookAttached  bool
 	execCmdlinesTruncated uint64
 	poolHashesDeferred    uint64
 	eventsRejected        uint64
@@ -3255,6 +3262,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.ExecCmdlinesUnread = r.execCmdlinesUnread
 			r.Summary.Diagnostics.ExecCmdlinesTruncated = r.execCmdlinesTruncated
 			r.Summary.Diagnostics.EBPFNamesUnverified = r.ebpfNamesUnverified
+			r.Summary.Diagnostics.EBPFSendHookAttached = r.ebpfSendHookAttached
 			r.Summary.Diagnostics.PoolHashesDeferredToFanotify = r.poolHashesDeferred
 			r.Summary.Diagnostics.EventsRejectedByUserspace = r.eventsRejected
 			r.Summary.Diagnostics.ExecsRejectedByUserspace = r.execsRejected

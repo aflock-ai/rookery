@@ -211,6 +211,25 @@ func TestRunSummary_NetworkTraceIsNotHermeticity(t *testing.T) {
 	}
 }
 
+// A trace that recorded no egress but cannot show it would have recorded it
+// (coverage.network incomplete) says neither "no egress" nor "egress
+// observed": the operator reads that the network is unknown.
+func TestRunSummary_UncreditedEmptyEgressReadsUnknown(t *testing.T) {
+	s := sampleSummary()
+	s.Tracing = "ebpf"
+	s.ComputeStandardsAssessment(false)
+
+	var buf bytes.Buffer
+	s.WriteHuman(&buf)
+	out := buf.String()
+	if !strings.Contains(out, "network:    unknown: no egress recorded, but the ebpf trace does not record every network path") {
+		t.Errorf("human summary must report an uncredited empty egress list as unknown:\n%s", out)
+	}
+	if strings.Contains(out, "external egress observed") {
+		t.Errorf("an empty egress list must not read as egress observed or as none observed:\n%s", out)
+	}
+}
+
 func TestRunSummary_ObservedEgressNamesEndpointsWithoutAssigningHermeticity(t *testing.T) {
 	s := sampleSummary()
 	s.Tracing = "ebpf"

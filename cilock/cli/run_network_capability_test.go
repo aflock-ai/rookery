@@ -92,18 +92,18 @@ func TestStampNetworkObservation_DarwinNetworkProvenKeepsTheClaim(t *testing.T) 
 	}
 }
 
-// A non-darwin trace carries no darwin diagnostics at all, and must not be
-// caught by the new guard.
+// A non-darwin trace carries no darwin diagnostics at all, so the darwin guard
+// must not catch it: its own coverage.network decides (run_network_coverage_test.go).
 func TestStampNetworkObservation_NonDarwinUnaffected(t *testing.T) {
 	cr := commandrun.New(commandrun.WithTracing(true))
-	cr.Summary = &commandrun.TraceSummary{CaptureMode: "ebpf-readtap"} // Darwin nil
+	cr.Summary = &commandrun.TraceSummary{CaptureMode: "ebpf-readtap", Coverage: &commandrun.TraceCoverage{Network: creditedNetwork()}} // Darwin nil
 	cr.Processes = []commandrun.ProcessInfo{{ProcessID: 100, Program: "/bin/sh"}}
 
 	s := &options.RunSummary{}
 	stampNetworkObservation(s, []attestation.Attestor{cr})
 
 	if !s.NoExternalNetworkEgressObserved {
-		t.Errorf("a linux trace with no connections must still report no observed external egress")
+		t.Errorf("a linux trace with complete network coverage and no connections must still report no observed external egress")
 	}
 }
 
