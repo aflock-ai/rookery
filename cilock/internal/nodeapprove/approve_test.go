@@ -28,6 +28,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -71,6 +74,8 @@ type fakePlatform struct {
 	interval  int // the code answer's interval; 5 when zero
 	approveEK string
 	onPoll    func(n int) // runs before poll n (1-based) is answered
+	page      string      // with userCode, overrides what the code request answers
+	userCode  string
 }
 
 type answerSpec struct {
@@ -127,11 +132,14 @@ func (f *fakePlatform) code(w http.ResponseWriter, r *http.Request) {
 	if interval == 0 {
 		interval = 5
 	}
+	page, code := "http://"+r.Host+"/auth/node-approve", "WDJB-MJHT"
+	if f.page != "" {
+		page, code = f.page, f.userCode
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"device_code": "dc-" + string(rune('0'+n)), "user_code": "WDJB-MJHT",
-		"verification_uri":          "https://platform.example.com/auth/node-approve",
-		"verification_uri_complete": "https://platform.example.com/auth/node-approve?user_code=WDJB-MJHT",
-		"expires_in":                ttl, "interval": interval,
+		"device_code": "dc-" + string(rune('0'+n)), "user_code": code,
+		"verification_uri": page, "verification_uri_complete": page + "?user_code=" + code,
+		"expires_in": ttl, "interval": interval,
 	})
 }
 
@@ -192,6 +200,7 @@ type rig struct {
 	f      *fakePlatform
 	clk    *clock
 	c      *Client
+	dir    string
 	ev     Evidence
 	shown  []Pending
 	ekHash string
@@ -204,14 +213,20 @@ func newRig(t *testing.T, answers ...answerSpec) *rig {
 	srv := f.serve(t)
 	clk := &clock{now: time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)}
 	return &rig{
-		f: f, clk: clk, ekHash: sumHex(der),
+		f: f, clk: clk, dir: filepath.Join(t.TempDir(), "setup"), ekHash: sumHex(der),
 		c:  &Client{BaseURL: srv.URL, Now: clk.Now, After: clk.After},
 		ev: Evidence{TenantID: tenant, EKPublicDER: der, Host: "build-01", OS: "Ubuntu 24.04.1 LTS"},
 	}
 }
 
 func (r *rig) wait(ctx context.Context) (*Approval, error) {
-	return r.c.Wait(ctx, r.ev, func(p Pending) { r.shown = append(r.shown, p) })
+	return r.c.Wait(ctx, r.dir, r.ev, func(p Pending) { r.shown = append(r.shown, p) })
+}
+
+func (r *rig) hasPending(t *testing.T) bool {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(r.dir, pendingFile))
+	return err == nil
 }
 
 // Nobody approves: setup shows the code and the plain page (never the link
@@ -225,12 +240,13 @@ func TestWaitWithNoApprovalShowsTheCodeAndExpiresAtTheTTL(t *testing.T) {
 	require.ErrorContains(t, err, "run cilock node setup again")
 	require.Len(t, r.shown, 1)
 	require.Equal(t, "WDJB-MJHT", r.shown[0].UserCode)
-	require.Equal(t, "https://platform.example.com/auth/node-approve", r.shown[0].VerificationURI)
+	require.Equal(t, r.c.BaseURL+"/auth/node-approve", r.shown[0].VerificationURI)
 	require.Len(t, r.clk.waits, 12, "60 s of 5 s intervals")
 	for _, w := range r.clk.waits {
 		require.Equal(t, 5*time.Second, w)
 	}
 	require.Equal(t, 11, r.f.polls, "the poll at the deadline is not sent")
+	require.False(t, r.hasPending(t), "an expired request is forgotten")
 }
 
 // The request carries the evidence §3 names, as client cilock-node, and
@@ -255,7 +271,8 @@ func TestWaitSendsTheNodeClientContract(t *testing.T) {
 }
 
 // Approval arrives mid-wait: the answer is returned, bound to this EK and
-// tenant.
+// tenant, and the request is kept so a setup killed before registering
+// reads the same approval on resume.
 func TestWaitReturnsTheApprovalWhenItArrives(t *testing.T) {
 	r := newRig(t, pending, pending, approved)
 	a, err := r.wait(context.Background())
@@ -263,6 +280,15 @@ func TestWaitReturnsTheApprovalWhenItArrives(t *testing.T) {
 	require.Equal(t, &Approval{TokenType: "node-approval", TenantID: tenant, TenantName: "acme", ApprovalID: "appr-1",
 		EKSPKISHA256: r.ekHash, ApprovalGitoid: "gitoid:blob:sha256:ab"}, a)
 	require.Equal(t, 3, r.f.polls)
+	require.True(t, r.hasPending(t))
+
+	r.shown = nil
+	a, err = r.wait(context.Background())
+	require.NoError(t, err, "a rerun after approval reads it again")
+	require.Equal(t, "appr-1", a.ApprovalID)
+	require.Equal(t, 1, r.f.codes, "the rerun resumed the same request")
+	require.NoError(t, Clear(r.dir))
+	require.False(t, r.hasPending(t))
 }
 
 func TestWaitStopsOnDenialAndExpiry(t *testing.T) {
@@ -276,6 +302,7 @@ func TestWaitStopsOnDenialAndExpiry(t *testing.T) {
 				require.ErrorIs(t, err, ErrExpired)
 			}
 			require.Equal(t, 2, r.f.polls)
+			require.False(t, r.hasPending(t), "a refused request is forgotten, so a rerun asks again")
 		})
 	}
 }
@@ -350,8 +377,9 @@ func TestWaitRefusesAnAnswerThatLandsAfterExpiry(t *testing.T) {
 	require.ErrorIs(t, err, ErrExpired)
 }
 
-// Ctrl-C ends the wait at once, while asking for a code or while polling.
-func TestWaitStopsWhenCancelled(t *testing.T) {
+// Ctrl-C while asking for a code writes nothing; Ctrl-C while waiting keeps
+// the whole request, and the next run resumes it without a new code.
+func TestWaitInterruptedIsSafeAndResumes(t *testing.T) {
 	r := newRig(t, pending)
 	block := make(chan struct{})
 	r.f.codeBlock = block
@@ -360,18 +388,88 @@ func TestWaitStopsWhenCancelled(t *testing.T) {
 	defer cancel()
 	_, err := r.wait(ctx)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.False(t, r.hasPending(t), "no request was saved")
 	require.Empty(t, r.shown, "no code was shown")
 
-	r = newRig(t, pending)
+	r = newRig(t, pending, pending, pending, approved)
 	ctx, cancel = context.WithCancel(context.Background())
+	r.clk.waits = nil
+	polls := 0
 	r.c.After = func(d time.Duration) <-chan time.Time {
-		if len(r.clk.waits) == 2 {
+		if polls++; polls == 3 {
 			cancel()
 		}
 		return r.clk.After(d)
 	}
 	_, err = r.wait(ctx)
 	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, r.hasPending(t), "the request survives the interrupt")
+
+	r.c.After = r.clk.After
+	a, err := r.wait(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "appr-1", a.ApprovalID)
+	require.Equal(t, 1, r.f.codes, "resumed, no second code")
+	require.Len(t, r.shown, 2)
+	require.Equal(t, r.shown[0], r.shown[1], "the same code is shown again")
+}
+
+// A saved request is resumed only while it is unexpired and names this EK.
+// oldRequest is a saved request this rig would resume, with change applied.
+func (r *rig) oldRequest(t *testing.T, change func(*Pending)) {
+	t.Helper()
+	p := &Pending{DeviceCode: "old", UserCode: "OLD1", VerificationURI: r.c.BaseURL + "/auth/node-approve",
+		ExpiresAt: r.clk.now.Add(time.Hour), EKSPKISHA256: r.ekHash, Platform: r.c.BaseURL, TenantID: tenant}
+	change(p)
+	require.NoError(t, savePending(r.dir, p))
+}
+
+// The unchanged request resumes; one that differs in any dimension the
+// request was opened against (EK, platform, tenant, lifetime) or that is no
+// longer fit to show starts a new request, and the old code is never shown.
+func TestWaitResumesOnlyItsOwnRequest(t *testing.T) {
+	r := newRig(t, approved)
+	r.oldRequest(t, func(*Pending) {})
+	_, err := r.wait(context.Background())
+	require.NoError(t, err)
+	require.Zero(t, r.f.codes, "the same request resumes")
+	require.Equal(t, "OLD1", r.shown[0].UserCode)
+
+	for name, change := range map[string]func(*Pending){
+		"expired":        func(p *Pending) { p.ExpiresAt = p.ExpiresAt.Add(-2 * time.Hour) },
+		"another EK":     func(p *Pending) { p.EKSPKISHA256 = sumHex([]byte("other")) },
+		"another host":   func(p *Pending) { p.Platform = "https://other.example.com" },
+		"another tenant": func(p *Pending) { p.TenantID = "22222222-2222-2222-2222-222222222222" },
+		"foreign page":   func(p *Pending) { p.VerificationURI = "https://other.example.com/auth/node-approve" },
+		"unfit code":     func(p *Pending) { p.UserCode = "old\x1b[2J" },
+		"no platform":    func(p *Pending) { p.Platform = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, approved)
+			r.oldRequest(t, change)
+			_, err := r.wait(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, 1, r.f.codes, "a new request")
+			require.Equal(t, "WDJB-MJHT", r.shown[0].UserCode)
+		})
+	}
+}
+
+// A request file anyone else can read or swap is refused, not trusted.
+func TestWaitRefusesUnsafeState(t *testing.T) {
+	r := newRig(t, approved)
+	require.NoError(t, os.MkdirAll(r.dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(r.dir, pendingFile), []byte("{}"), 0o644))
+	_, err := r.wait(context.Background())
+	require.ErrorContains(t, err, "private to its owner")
+	require.Zero(t, r.f.codes)
+
+	r = newRig(t, approved)
+	require.NoError(t, os.MkdirAll(filepath.Dir(r.dir), 0o700))
+	require.NoError(t, os.Symlink(t.TempDir(), r.dir))
+	_, err = r.wait(context.Background())
+	require.ErrorContains(t, err, "must be a directory private to its owner")
+	require.Zero(t, r.f.codes, "refused before asking for a code")
 }
 
 func TestWaitRefusesPlainHTTPAndABadEK(t *testing.T) {
@@ -385,4 +483,26 @@ func TestWaitRefusesPlainHTTPAndABadEK(t *testing.T) {
 	_, err = r.wait(context.Background())
 	require.ErrorContains(t, err, "not a DER public key")
 	require.Zero(t, r.f.codes)
+}
+
+// The code and the page are what a person acts on: a page on another origin,
+// or a "code" carrying terminal control bytes, is refused before it is shown.
+func TestWaitRefusesACodeOrPageNotFitToShow(t *testing.T) {
+	for name, tc := range map[string]struct{ page, code string }{
+		"other origin":   {"https://evil.example/auth/node-approve", "WDJB-MJHT"},
+		"other scheme":   {"https://HOST/auth/node-approve", "WDJB-MJHT"},
+		"userinfo":       {"http://me@HOST/auth/node-approve", "WDJB-MJHT"},
+		"control bytes":  {"http://HOST/auth/node-approve", "WDJB\x1b[2J"},
+		"lowercase code": {"http://HOST/auth/node-approve", "wdjb-mjht"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, approved)
+			host := strings.TrimPrefix(r.c.BaseURL, "http://")
+			r.f.page, r.f.userCode = strings.ReplaceAll(tc.page, "HOST", host), tc.code
+			_, err := r.wait(context.Background())
+			require.Error(t, err)
+			require.Empty(t, r.shown, "nothing was shown")
+			require.False(t, r.hasPending(t), "nothing was saved")
+		})
+	}
 }

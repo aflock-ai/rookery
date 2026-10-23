@@ -15,8 +15,9 @@
 // Package nodeapprove asks a tenant owner or admin to approve this TPM's
 // endorsement key through the platform's RFC 8628 device flow, as the
 // cilock-node client, and waits for the answer. The wait is bounded by the
-// code's lifetime and nothing else
-// (docs/design/planned/node-approval-device-flow.md §3).
+// code's lifetime and nothing else, and it resumes: the pending request is
+// saved before its code is shown, so an interrupted setup polls the same code
+// when it runs again (docs/design/planned/node-approval-device-flow.md §3).
 package nodeapprove
 
 import (
@@ -31,6 +32,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -110,22 +113,12 @@ func (c *Client) after(d time.Duration) <-chan time.Time {
 	return time.After(d)
 }
 
-// Pending is an open approval request: what setup polls with and what it
-// shows the approver. verification_uri_complete is never kept or shown,
-// because a link that carries the code is an approval anyone can forward (§6).
-type Pending struct {
-	DeviceCode      string    `json:"device_code"`
-	UserCode        string    `json:"user_code"`
-	VerificationURI string    `json:"verification_uri"`
-	ExpiresAt       time.Time `json:"expires_at"`
-	EKSPKISHA256    string    `json:"ek_spki_sha256"`
-	Interval        int       `json:"interval,omitempty"`
-}
-
-// Wait opens a request for this EK, calls prompt with its code, and returns
-// the approval, or why there is none: ErrDenied, ErrExpired, ctx.Err(), or a
-// platform answer that re-polling cannot change.
-func (c *Client) Wait(ctx context.Context, ev Evidence, prompt func(Pending)) (*Approval, error) {
+// Wait returns this TPM's approval. It resumes the pending request in dir
+// when it is unexpired and names this EK, and otherwise opens a new one,
+// saves it, and only then calls prompt with it. A cancelled ctx returns
+// ctx.Err() and leaves the saved request for the next run. A denial, an
+// expiry or any other terminal answer removes it.
+func (c *Client) Wait(ctx context.Context, dir string, ev Evidence, prompt func(Pending)) (*Approval, error) {
 	if err := config.RequireSecurePlatformURL(c.BaseURL); err != nil {
 		return nil, err
 	}
@@ -133,13 +126,48 @@ func (c *Client) Wait(ctx context.Context, ev Evidence, prompt func(Pending)) (*
 		return nil, fmt.Errorf("the endorsement key is not a DER public key: %w", err)
 	}
 	sum := sha256.Sum256(ev.EKPublicDER)
-	p, err := c.request(ctx, ev, hex.EncodeToString(sum[:]))
+	p, err := c.open(ctx, dir, ev, hex.EncodeToString(sum[:]))
 	if err != nil {
 		return nil, err
 	}
 	prompt(*p)
-	return c.poll(ctx, p, ev.TenantID)
+	a, err := c.poll(ctx, p, ev.TenantID)
+	if err != nil && ctx.Err() == nil {
+		// Terminal: re-polling this code cannot start succeeding.
+		err = errors.Join(err, clearPending(dir))
+	}
+	return a, err
 }
+
+// open resumes the saved request when it is unexpired and names this EK, and
+// otherwise asks for a new one and saves it whole before anyone sees it.
+func (c *Client) open(ctx context.Context, dir string, ev Evidence, ekSum string) (*Pending, error) {
+	p, err := loadPending(dir)
+	if err != nil {
+		return nil, err
+	}
+	if c.resumable(p, ev, ekSum) {
+		return p, nil
+	}
+	if err := clearPending(dir); err != nil {
+		return nil, err
+	}
+	if p, err = c.request(ctx, ev, ekSum); err != nil {
+		return nil, err
+	}
+	return p, savePending(dir, p)
+}
+
+// resumable reports whether the saved request is this run's: the same EK,
+// platform and tenant, unexpired, and still fit to show. Anything else
+// starts a new request rather than polling or showing an old one.
+func (c *Client) resumable(p *Pending, ev Evidence, ekSum string) bool {
+	return p != nil && p.EKSPKISHA256 == ekSum && p.Platform == c.BaseURL && p.TenantID == ev.TenantID &&
+		c.now().Before(p.ExpiresAt) && c.checkShown(p.UserCode, p.VerificationURI) == nil
+}
+
+// Clear forgets the pending request once the approval has been used.
+func Clear(dir string) error { return clearPending(dir) }
 
 type codeResponse struct {
 	DeviceCode      string `json:"device_code"`
@@ -178,11 +206,36 @@ func (c *Client) request(ctx context.Context, ev Evidence, ekSum string) (*Pendi
 	if cr.DeviceCode == "" || cr.UserCode == "" || cr.VerificationURI == "" || cr.ExpiresIn <= 0 {
 		return nil, errors.New("the platform answered an approval request without a code, a page or a lifetime")
 	}
+	if err := c.checkShown(cr.UserCode, cr.VerificationURI); err != nil {
+		return nil, err
+	}
 	return &Pending{
 		DeviceCode: cr.DeviceCode, UserCode: cr.UserCode, VerificationURI: cr.VerificationURI,
 		ExpiresAt:    c.now().Add(time.Duration(cr.ExpiresIn) * time.Second),
-		EKSPKISHA256: ekSum, Interval: cr.Interval,
+		EKSPKISHA256: ekSum, Interval: cr.Interval, Platform: c.BaseURL, TenantID: ev.TenantID,
 	}, nil
+}
+
+// userCodeRE is the shape of a code a human reads off the terminal and types.
+var userCodeRE = regexp.MustCompile(`^[A-Z0-9]{4,8}(-[A-Z0-9]{4,8})?$`)
+
+// checkShown vets the two strings setup prints for a person to act on. The
+// code must be a plain code, so no terminal control bytes reach the screen,
+// and the page must be on the platform setup asked: an answer that sends the
+// approver to another origin is refused, not shown.
+func (c *Client) checkShown(userCode, page string) error {
+	if !userCodeRE.MatchString(userCode) {
+		return fmt.Errorf("the platform answered user code %q, which is not a code a person can type", userCode)
+	}
+	base, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return err
+	}
+	u, err := url.Parse(page)
+	if err != nil || u.Scheme != base.Scheme || u.Host != base.Host || u.User != nil || u.String() != page {
+		return fmt.Errorf("the platform answered verification page %q, which is not on %s", page, base.Scheme+"://"+base.Host)
+	}
+	return nil
 }
 
 // poll asks every interval until an answer ends the wait or the code
