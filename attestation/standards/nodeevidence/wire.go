@@ -39,6 +39,10 @@ const (
 	PathAttestActivate = "/api/node/attest/activate" // POST ?tenant_id=
 	PathRegistration   = "/api/node/registration"    // GET ?tenant_id=&key_sha256=<hex>; answers the DSSE envelope
 	PathBoundary       = "/api/node/boundary"        // POST the receipt's DSSE envelope ?tenant_id=
+	// PathRegistrationSelf is GET ?tenant_id=&key_sha256=<hex> with a
+	// HeaderNodeProof; it answers a RegistrationSelf
+	// (docs/design/planned/node-registration-self-read.md).
+	PathRegistrationSelf = "/api/node/registration/self"
 
 	QueryTenantID = "tenant_id"
 )
@@ -96,6 +100,48 @@ type AttestActivateResponse struct {
 
 type BoundaryResponse struct {
 	ReceiptGitoid string `json:"receipt_gitoid"`
+}
+
+// The self-read's proof: a compact ES256 JWS by the registered node key, in
+// HeaderNodeProof, with header typ NodeProofTyp and NodeSelfClaims as its
+// payload. Every claim must equal the request it rides on.
+const (
+	HeaderNodeProof = "Node-Proof"
+	NodeProofTyp    = "cilock-node-self-read+jwt"
+)
+
+// NodeSelfClaims is the self-read proof's payload. Htu is the platform's URL
+// for PathRegistrationSelf with no query; Jti is base64url of at least 16
+// random bytes, spent once.
+type NodeSelfClaims struct {
+	Htm       string `json:"htm"`
+	Htu       string `json:"htu"`
+	TenantID  string `json:"tenant_id"`
+	KeySHA256 string `json:"key_sha256"`
+	Iat       int64  `json:"iat"`
+	Jti       string `json:"jti"`
+}
+
+// The states a node may learn about its own registration. Anything the
+// signer cannot prove is a 401 ErrorResponse{Error: ErrSelfUnknown}, never a
+// state.
+const (
+	SelfLive    = "live"
+	SelfRevoked = "revoked"
+	SelfExpired = "expired"
+	SelfPending = "pending"
+
+	ErrSelfUnknown = "unknown"
+)
+
+// RegistrationSelf is the 200 body of PathRegistrationSelf.
+type RegistrationSelf struct {
+	State              string     `json:"state"`
+	TenantID           string     `json:"tenant_id"`
+	KeySHA256          string     `json:"key_sha256"`
+	RegistrationGitoid string     `json:"registration_gitoid,omitempty"`
+	NotAfter           *time.Time `json:"not_after,omitempty"`
+	RevokedAt          *time.Time `json:"revoked_at,omitempty"`
 }
 
 // ErrorResponse is every non-2xx body on the node endpoints.
