@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,6 +53,8 @@ type fakeHost struct {
 	failCall map[string]bool
 	// show is what `systemctl show` answers for a unit, by unit name.
 	show map[string]string
+	// enrolls counts node enroll runs; each writes the registration.
+	enrolls int
 }
 
 func newHost(t *testing.T) *fakeHost {
@@ -59,6 +62,7 @@ func newHost(t *testing.T) *fakeHost {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "run/systemd/system"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "dev"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "var/lib"), 0o755)) // as on a real host
 	require.NoError(t, os.WriteFile(filepath.Join(root, "dev/tpmrm0"), nil, 0o600))
 	self := filepath.Join(t.TempDir(), "cilock")
 	require.NoError(t, os.WriteFile(self, []byte("binary"), 0o755))
@@ -92,9 +96,17 @@ func newHost(t *testing.T) *fakeHost {
 				n := args[len(args)-1]
 				f.groups[n] = append(f.groups[n], args[len(args)-2])
 			case "install":
-				dir := filepath.Join(root, args[len(args)-1])
-				if err := os.MkdirAll(dir, 0o750); err != nil {
-					return nil, err
+				return nil, fakeInstall(root, args)
+			case "runuser":
+				if slices.Contains(args, "enroll") {
+					f.enrolls++
+					return nil, fakeEnroll(root, args)
+				}
+				if i := slices.Index(args, "install"); i >= 0 {
+					return nil, fakeInstall(root, args[i+1:])
+				}
+				if i := slices.Index(args, "mv"); i >= 0 {
+					return nil, os.Rename(filepath.Join(root, args[len(args)-2]), filepath.Join(root, args[len(args)-1]))
 				}
 			}
 			return nil, nil
@@ -119,6 +131,43 @@ func newHost(t *testing.T) *fakeHost {
 		},
 	}
 	return f
+}
+
+// fakeInstall does what install does under the host root: `-d` makes the
+// directory, otherwise it copies the source to the destination; either takes
+// the -m mode asked for. Ownership is only recorded.
+func fakeInstall(root string, args []string) error {
+	dst := filepath.Join(root, args[len(args)-1])
+	if err := fakeInstallTarget(root, dst, args); err != nil {
+		return err
+	}
+	if i := slices.Index(args, "-m"); i >= 0 {
+		mode, err := strconv.ParseUint(args[i+1], 8, 32)
+		if err != nil {
+			return err
+		}
+		return os.Chmod(dst, os.FileMode(mode))
+	}
+	return nil
+}
+
+// fakeInstallTarget makes dst: a directory for -d, else a copy of the source.
+func fakeInstallTarget(root, dst string, args []string) error {
+	if slices.Contains(args, "-d") {
+		return os.MkdirAll(dst, 0o750)
+	}
+	b, err := os.ReadFile(filepath.Join(root, args[len(args)-2])) // #nosec G304 -- test fixture under a temp root
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, b, 0o600)
+}
+
+// fakeEnroll writes the registration node enroll would, for --tenant.
+func fakeEnroll(root string, args []string) error {
+	tenant := args[slices.Index(args, "--tenant")+1]
+	b := []byte(`{"tenant_id":"` + tenant + `","registration_gitoid":"gitoid:blob:sha256:reg"}`)
+	return os.WriteFile(filepath.Join(root, NodeStateDir, "node.json"), b, 0o600)
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
@@ -153,7 +202,7 @@ func runWith(t *testing.T, f *fakeHost, d Defaults, a *fakeApprover) (string, er
 // With no flags: the boundary is installed, the node's directories exist,
 // a dedicated cilock-agent account and its workspace are made and enabled,
 // and the approver gets the digest, its ends to compare, and a code to type.
-func TestRunHostTakesAFreshHostToWaitingForApproval(t *testing.T) {
+func TestRunHostTakesAFreshHostToARegisteredNode(t *testing.T) {
 	f := newHost(t)
 	out, err := runSetup(t, f, defaults())
 	require.NoError(t, err)
@@ -169,11 +218,15 @@ func TestRunHostTakesAFreshHostToWaitingForApproval(t *testing.T) {
 	require.Contains(t, f.calls, tpmGrant, "the node account can open the TPM (#15156)")
 	for _, c := range f.calls {
 		require.False(t, strings.HasPrefix(c, "usermod") && c != tpmGrant, "setup gave an account a standing group other than the node's TPM group: %s", c)
-		// The doctor's polkit probe is the one runuser setup may cause; it
-		// asks systemd for a transient unit and expects a refusal.
-		probe := strings.HasPrefix(c, "runuser -u cilockd -- systemd-run --no-ask-password")
-		require.False(t, (strings.HasPrefix(c, "runuser") && !probe) || strings.HasPrefix(c, "su "), "setup ran something as another user: %s", c)
+		// Only the node account runs anything: the doctor's polkit probe,
+		// the enroll command and the principal hand-off.
+		asNode := strings.HasPrefix(c, "runuser -u cilockd -- systemd-run --no-ask-password") ||
+			strings.HasPrefix(c, "runuser -u cilockd -- env CILOCK_EXPERIMENTAL_NODE=1 /usr/libexec/cilockd/cilock node enroll ") ||
+			strings.HasPrefix(c, "runuser -u cilockd -- install ") ||
+			strings.HasPrefix(c, "runuser -u cilockd -- mv -f "+NodeStateDir+"/agent/")
+		require.False(t, (strings.HasPrefix(c, "runuser") && !asNode) || strings.HasPrefix(c, "su "), "setup ran something as another user: %s", c)
 	}
+	require.Equal(t, 1, f.enrolls)
 	_, err = os.Stat(filepath.Join(f.Root, "/etc/systemd/system/cilock-agent@cilock-agent.service.d/10-agent.conf"))
 	require.NoError(t, err, "the agent's drop-in is written")
 	for _, want := range []string{"acme (" + acme.ID + ")", "(login; --tenant)", "cilock-agent", groupHex(ekHex())[:14], "first " + ekHex()[:8] + ", last " + ekHex()[56:],

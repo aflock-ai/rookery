@@ -178,13 +178,23 @@ func principal(env Env, d Defaults, a *nodeapprove.Approval) error {
 		}
 		return err
 	}
+	// Root's copy has lapsed. A node whose own store holds this approval's
+	// principal finished setup earlier; telling whether it is still sound is
+	// #15242's verified-state check, so until then it is refused, not guessed.
+	if held, err := holds(filepath.Join(env.Host.Root, NodeStateDir, "agent", agentStoreFile), a); err != nil {
+		return err
+	} else if held {
+		return alreadySetUp(a)
+	}
 	pending, err := auth.LookupAgentID(platform, a.AgentID, true)
 	if err != nil {
 		return err
 	}
 	if a.AgentID == "" || pending == nil {
+		// The next ceremony starts with an empty store, so the hand-off finds
+		// exactly the principal it redeems.
 		return errors.Join(errors.New("this TPM is approved, but its agent principal went to an earlier run of setup and cannot be opened here; run cilock node setup again for a new code"),
-			nodeapprove.Clear(dir))
+			nodeapprove.Clear(dir), os.RemoveAll(filepath.Join(dir, "agent")))
 	}
 	if _, err := env.Activate(platform, auth.AgentCredential{TenantID: a.TenantID, AgentID: a.AgentID}); err != nil {
 		return fmt.Errorf("activating the node's agent principal: %w", err)
@@ -207,7 +217,7 @@ func activePrincipal(platform string, a *nodeapprove.Approval) (*auth.AgentCrede
 	if err != nil || c == nil || c.TenantID != a.TenantID {
 		return nil, err
 	}
-	if !c.ExpiresAt.IsZero() && !time.Now().Before(c.ExpiresAt) {
+	if c.ExpiresAt.IsZero() || !time.Now().Before(c.ExpiresAt) {
 		return nil, nil
 	}
 	return c, nil
@@ -224,11 +234,11 @@ func useSetupAgentStore(dir string) error {
 	return os.Setenv("CILOCK_STATE_DIR", store)
 }
 
-// parseExpiry reads the principal's expires_at strictly: absent is zero, and
-// a value that does not parse is an error, never "unbounded".
+// parseExpiry reads the principal's expires_at strictly: absent, or a value
+// that does not parse, is an error, never "unbounded".
 func parseExpiry(raw string) (time.Time, error) {
 	if raw == "" {
-		return time.Time{}, nil
+		return time.Time{}, errors.New("it is absent")
 	}
 	return time.Parse(time.RFC3339, raw)
 }

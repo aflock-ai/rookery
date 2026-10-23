@@ -46,7 +46,7 @@ func TestRunHostServesAsTheNodeAccount(t *testing.T) {
 	require.Equal(t, os.FileMode(0o644), fi.Mode().Perm())
 	restart := []string{"systemctl daemon-reload", "systemctl enable " + nodeunit.ServeUnitName, "systemctl restart " + nodeunit.ServeUnitName}
 	require.Equal(t, restart, f.calls[len(f.calls)-3:])
-	require.Contains(t, out, "5/5 Start the node")
+	require.Contains(t, out, "6/6 Start the node")
 
 	f.calls = nil
 	_, err = runSetup(t, f, defaults())

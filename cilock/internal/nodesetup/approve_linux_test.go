@@ -52,6 +52,7 @@ type fakeApprover struct {
 	err         error
 	resumed     bool
 	expiresAt   string
+	noExpiry    bool
 	activated   []auth.AgentCredential
 	activateErr error
 }
@@ -84,7 +85,7 @@ func (a *fakeApprover) wait(ctx context.Context, dir string, ev nodeapprove.Evid
 	ap := &nodeapprove.Approval{TokenType: "node-approval", TenantID: ev.TenantID, TenantName: "acme", ApprovalID: "appr-1", EKSPKISHA256: ekHex(), AgentID: "agent-7"}
 	if !a.resumed {
 		ap.ExpiresAt, ap.Credential = a.expiresAt, "refresh-credential"
-		if ap.ExpiresAt == "" {
+		if ap.ExpiresAt == "" && !a.noExpiry {
 			ap.ExpiresAt = time.Now().Add(8 * time.Hour).UTC().Format(time.RFC3339)
 		}
 	}
@@ -171,9 +172,10 @@ func activeAgent(t *testing.T, id string) *auth.AgentCredential {
 // store, never the operator's, and becomes active only through a redemption.
 func TestRunHostRedeemsTheDeliveredPrincipalInRootsStore(t *testing.T) {
 	f := newHost(t)
+	f.fail["runuser"] = true // stop before the hand-off, to read root's store
 	a := &fakeApprover{}
 	out, err := runWith(t, f, defaults(), a)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "registering this node")
 	require.Equal(t, []auth.AgentCredential{{TenantID: acme.ID, AgentID: "agent-7"}}, a.activated)
 	c := activeAgent(t, "agent-7")
 	require.NotNil(t, c)
@@ -187,12 +189,14 @@ func TestRunHostRedeemsTheDeliveredPrincipalInRootsStore(t *testing.T) {
 	require.NotContains(t, out, "refresh-credential")
 }
 
-// A rerun after the principal is active learns the verdict again and goes
-// on without redeeming anything.
+// A rerun after the principal is active, but before the node registered,
+// learns the verdict again and goes on without redeeming anything.
 func TestRunHostRerunAfterApprovalKeepsTheActivePrincipal(t *testing.T) {
 	f := newHost(t)
+	f.fail["runuser"] = true
 	_, err := runWith(t, f, defaults(), &fakeApprover{})
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "registering this node")
+	delete(f.fail, "runuser")
 	again := &fakeApprover{resumed: true}
 	out, err := runWith(t, f, defaults(), again)
 	require.NoError(t, err)
@@ -211,7 +215,6 @@ func TestRunHostRetriesAPendingPrincipalOnRerun(t *testing.T) {
 	_, err = runWith(t, f, defaults(), again)
 	require.NoError(t, err)
 	require.Len(t, again.activated, 1)
-	require.NotNil(t, activeAgent(t, "agent-7"))
 }
 
 // A resumed run with nothing stored cannot recover the principal: it drops
@@ -236,12 +239,22 @@ func TestRunHostRefusesAnExpiredOrUnreadablePrincipal(t *testing.T) {
 	require.ErrorContains(t, err, "unreadable expires_at")
 	require.NoFileExists(t, storeFile(f))
 
+	// No expires_at at all is refused the same way: a zero time read as
+	// "never expires" would keep the principal forever.
+	f = newHost(t)
+	_, err = runWith(t, f, defaults(), &fakeApprover{noExpiry: true})
+	require.ErrorContains(t, err, "unreadable expires_at: it is absent")
+	require.NoFileExists(t, storeFile(f))
+
 	f = newHost(t)
 	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	f.fail["runuser"] = true // the first run redeems what it was given, then stops
 	_, err = runWith(t, f, defaults(), &fakeApprover{expiresAt: past})
-	require.NoError(t, err, "the first run redeems what it was given")
+	require.ErrorContains(t, err, "registering this node")
+	delete(f.fail, "runuser")
 	_, err = runWith(t, f, defaults(), &fakeApprover{resumed: true})
 	require.ErrorContains(t, err, "run cilock node setup again for a new code")
+	require.NoDirExists(t, filepath.Dir(storeFile(f)), "the next ceremony starts with an empty store")
 }
 
 // Setup's own state is cilockd's too (#15085): no path it writes names the
