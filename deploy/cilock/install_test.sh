@@ -37,9 +37,12 @@
 #      only through a sudo that exists, and without one refuse with an error
 #      naming the directory, never "sudo: not found"; the git-remote-pushgate
 #      link escalates exactly as the install does; the escalation is announced
-#      before the download, with a no-terminal warning when there is none; and
-#      a sudo that refuses fails with an error naming the directory and
-#      CILOCK_BIN_DIR, not sudo's own message alone;
+#      before the download; a sudo that refuses fails with an error naming the
+#      directory and CILOCK_BIN_DIR, not sudo's own message alone; and with no
+#      terminal (#14621) a sudo that needs a password refuses BEFORE the
+#      download, while a passwordless sudo, a NOPASSWD rule scoped to the exact
+#      install commands (listable, or hidden by listpw=always), an askpass
+#      helper and CILOCK_SUDO_NOPROMPT=1 all still get to run;
 #  13. refuse unless the binary's Sigstore bundle verifies against the trust
 #      root pinned in the script: a binary swapped together with its manifest
 #      digest, a signer other than release-fanout.yml at this version's tag,
@@ -174,6 +177,51 @@ echo "sudo: a terminal is required to read the password" >&2
 exit 1
 EOF
 chmod +x "$work/pwsudo/sudo"
+# A sudo with NOPASSWD only for the install's own commands, as a scoped
+# sudoers rule grants: `sudo -n true` is refused, `sudo -n -l` of mkdir -p,
+# install -m 0755 and ln -sf cilock answers yes, and those commands run.
+mkdir -p "$work/scopedsudo"
+cat > "$work/scopedsudo/sudo" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$work/sudo.log"
+case "\$*" in
+  "-n -l mkdir -p "*|"-n -l install -m 0755 "*|"-n -l ln -sf cilock "*) exit 0 ;;
+  "mkdir -p "*|"install -m 0755 "*|"ln -sf cilock "*) exit 0 ;;
+esac
+echo "Sorry, user is not allowed to execute '\$*' as root." >&2
+exit 1
+EOF
+chmod +x "$work/scopedsudo/sudo"
+# The same scoped NOPASSWD rule under `Defaults listpw=always`: every listing
+# wants a password, so `sudo -n true` and `sudo -n -l` both fail, but
+# `sudo -n -v` passes (all of this user's entries are NOPASSWD) and the
+# install's commands run.
+mkdir -p "$work/listpwsudo"
+cat > "$work/listpwsudo/sudo" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$work/sudo.log"
+case "\$*" in
+  "-n -v") exit 0 ;;
+  "mkdir -p "*|"install -m 0755 "*|"ln -sf cilock "*) exit 0 ;;
+esac
+echo "sudo: a password is required" >&2
+exit 1
+EOF
+chmod +x "$work/listpwsudo/sudo"
+# A sudo whose policy no -n query can see through (a password rule for ALL
+# plus NOPASSWD for the install, under listpw=always): every -n query says a
+# password is required, yet the install's commands run. Only
+# CILOCK_SUDO_NOPROMPT=1 gets an install through it with no terminal.
+mkdir -p "$work/opaquesudo"
+cat > "$work/opaquesudo/sudo" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$work/sudo.log"
+case "\$*" in
+  "-n "*) echo "sudo: a password is required" >&2; exit 1 ;;
+esac
+exit 0
+EOF
+chmod +x "$work/opaquesudo/sudo"
 # Whether this run has a terminal sudo could prompt on. CI and a mint have none.
 has_tty=0
 if (: </dev/tty) 2>/dev/null; then has_tty=1; fi
@@ -535,7 +583,7 @@ for sh in "${shells[@]}"; do
     fail "12/$sh" "the sudo-free PATH still resolves a sudo, so the no-sudo cases prove nothing"
   fi
   for state in exists missing exists-locked missing-locked missing-under-file; do
-    for sudo_mode in absent present needs-password; do
+    for sudo_mode in absent present needs-password scoped listpw-always noprompt askpass; do
       label="12/$state/sudo-$sudo_mode/$sh"
       base="$d/bin12-$state-$sudo_mode"
       case "$state" in
@@ -551,15 +599,29 @@ for sh in "${shells[@]}"; do
         echo "NOT RUN[$label]: running as root, so a 0555 directory is writable"
         continue
       fi
-      if [ "$sudo_mode" = needs-password ] && [ "$writable" = 1 ]; then
-        continue # writable needs no sudo, covered by the other modes
-      fi
+      case "$sudo_mode" in absent|present) ;; *)
+        if [ "$writable" = 1 ]; then
+          continue # writable needs no sudo, covered by the other modes
+        fi ;;
+      esac
+      if [ "$has_tty" = 1 ]; then case "$sudo_mode" in askpass|listpw-always|noprompt)
+        echo "NOT RUN[$label]: this run has a terminal, so the no-terminal sudo check never runs"
+        continue ;;
+      esac; fi
       : > "$work/sudo.log"
       p="$work/shim:$work/nosudo"
-      [ "$sudo_mode" = present ] && p="$work/shim:$work/fakesudo:$work/nosudo"
-      [ "$sudo_mode" = needs-password ] && p="$work/shim:$work/pwsudo:$work/nosudo"
+      askpass=
+      noprompt=
+      case "$sudo_mode" in
+        present) p="$work/shim:$work/fakesudo:$work/nosudo" ;;
+        needs-password) p="$work/shim:$work/pwsudo:$work/nosudo" ;;
+        scoped) p="$work/shim:$work/scopedsudo:$work/nosudo" ;;
+        listpw-always) p="$work/shim:$work/listpwsudo:$work/nosudo" ;;
+        noprompt) p="$work/shim:$work/opaquesudo:$work/nosudo"; noprompt=1 ;;
+        askpass) p="$work/shim:$work/pwsudo:$work/nosudo"; askpass=/nonexistent/askpass ;;
+      esac
       rm -rf "$work/stage"; mkdir -p "$work/stage"
-      if cat -- "$INSTALLER" | PATH="$p" INSTALL_TEST_STAGE="$work/stage" \
+      if cat -- "$INSTALLER" | PATH="$p" INSTALL_TEST_STAGE="$work/stage" SUDO_ASKPASS="$askpass" CILOCK_SUDO_NOPROMPT="$noprompt" \
         CILOCK_DIST_BASE="file://$dist" CILOCK_BIN_DIR="$target" "$sh" >/dev/null 2>"$work/err"; then
         rc=0
       else
@@ -575,15 +637,31 @@ for sh in "${shells[@]}"; do
         else
           pass "$label" "installed into $target without sudo, git-remote-pushgate linked"
         fi
-      elif [ "$sudo_mode" = needs-password ]; then
+      elif [ "$sudo_mode" = needs-password ] && [ "$has_tty" = 0 ]; then
+        # No terminal, no askpass, and sudo will not answer without a
+        # password: nothing can escalate, so refuse before fetching (#14621).
+        if [ "$rc" -eq 0 ] || [ -e "$target/cilock" ]; then
+          fail "$label" "reported success through a sudo that refused (rc=$rc)"
+        elif grep -qF 'downloading' "$work/err"; then
+          fail "$label" "downloaded although sudo needs a password and there is no terminal to ask for it"
+        elif grep -v '^-n ' "$work/sudo.log" | grep -q .; then
+          fail "$label" "ran sudo for real instead of only asking it with -n: $(tr '\n' ';' < "$work/sudo.log")"
+        elif ! grep -F 'error: ' "$work/err" | grep -F "$target" | grep -F 'terminal' | grep -F 'CILOCK_SUDO_NOPROMPT=1' | grep -qF 'CILOCK_BIN_DIR'; then
+          fail "$label" "refused without an error naming $target, the missing terminal, CILOCK_BIN_DIR and CILOCK_SUDO_NOPROMPT=1"
+        elif staging_left; then
+          fail "$label" "left its staging directory behind after a refusal"
+        else
+          pass "$label" "refused before the download, naming $target and CILOCK_BIN_DIR"
+        fi
+      elif [ "$sudo_mode" = needs-password ] || [ "$sudo_mode" = askpass ]; then
+        # A terminal, or an askpass helper, can carry the password, so the
+        # install goes on and sudo itself decides. This double refuses.
         announced="$(grep -n 'the install will use sudo' "$work/err" | head -n 1)"; announced="${announced%%:*}"
         fetched="$(grep -n 'downloading' "$work/err" | head -n 1)"; fetched="${fetched%%:*}"
         if [ "$rc" -eq 0 ] || [ -e "$target/cilock" ]; then
           fail "$label" "reported success through a sudo that refused (rc=$rc)"
         elif [ -z "$announced" ] || [ -z "$fetched" ] || [ "$announced" -ge "$fetched" ]; then
-          fail "$label" "did not say it would use sudo before the download"
-        elif [ "$has_tty" = 0 ] && ! grep -qF 'there is no terminal' "$work/err"; then
-          fail "$label" "no terminal, and no warning that a password prompt cannot work"
+          fail "$label" "did not say it would use sudo before the download, or refused before sudo could ask for a password"
         elif ! grep -F 'error: ' "$work/err" | grep -F "$target" | grep -qF 'CILOCK_BIN_DIR'; then
           fail "$label" "failed without an error naming $target and CILOCK_BIN_DIR"
         elif staging_left; then
@@ -591,7 +669,9 @@ for sh in "${shells[@]}"; do
         else
           pass "$label" "announced sudo before the download, then failed naming $target and CILOCK_BIN_DIR"
         fi
-      elif [ "$sudo_mode" = present ]; then
+      elif [ "$sudo_mode" = noprompt ] && grep -q '^-n ' "$work/sudo.log"; then
+        fail "$label" "asked sudo with -n although CILOCK_SUDO_NOPROMPT=1 says to skip the check: $(tr '\n' ';' < "$work/sudo.log")"
+      elif [ "$sudo_mode" != absent ] && [ "$sudo_mode" != askpass ]; then # present, scoped, listpw-always, noprompt
         if [ "$rc" -ne 0 ]; then
           fail "$label" "sudo exists but the install failed (rc=$rc)"
         elif ! grep -F " $target/cilock" "$work/sudo.log" | grep '^install -m 0755 ' >/dev/null; then

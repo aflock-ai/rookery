@@ -58,7 +58,13 @@
 #                    /usr/local/bin if writable (or via sudo), else
 #                    $HOME/.local/bin. sudo is used only when this user cannot
 #                    write the directory and sudo is installed, and the script
-#                    says so before it downloads anything.
+#                    says so before it downloads anything. With no terminal and
+#                    no SUDO_ASKPASS, it refuses before the download unless
+#                    sudo answers without a password.
+#   CILOCK_SUDO_NOPROMPT  Set to 1 when sudo runs the install here without a
+#                    password but the check above cannot tell (see
+#                    sudo_without_password): the install then escalates with no
+#                    terminal without asking sudo first.
 #   CILOCK_DIST_BASE Override the distribution origin (default https://cilock.dev).
 
 # POSIX sh only: under `curl ... | sh` the shebang above is never read.
@@ -123,6 +129,7 @@ APPLE_REQUIREMENT="anchor apple generic and certificate 1[field.1.2.840.113635.1
 
 CILOCK_VERSION="${CILOCK_VERSION:-}"
 CILOCK_BIN_DIR="${CILOCK_BIN_DIR:-}"
+CILOCK_SUDO_NOPROMPT="${CILOCK_SUDO_NOPROMPT:-}"
 
 log() { printf '%s\n' "$*" >&2; }
 die() { log "error: $*"; exit 1; }
@@ -407,23 +414,48 @@ resolve_bin_dir() {
 # when this user cannot write it AND a sudo exists to escalate through. Root in
 # a docker build has no sudo and needs none: it can create any missing
 # CILOCK_BIN_DIR itself (#13614). Without sudo, refuse here, naming the
-# directory, before anything is downloaded.
+# directory, before anything is downloaded. Needs tmpdir: the sudo check below
+# names the staged binary exactly as the install will.
 prepare_bin_dir() {
   [ -d "$1" ] || mkdir -p "$1" 2>/dev/null || true
   if [ -d "$1" ] && [ -w "$1" ]; then
     use_sudo=0
   elif command -v sudo >/dev/null 2>&1; then
-    # Say so before the download. Whether sudo will run without a password
-    # depends on its policy (per-command rules, listpw, askpass), which this
-    # script does not try to predict, so it never refuses on a guess.
     log "${1} is not writable by this user; the install will use sudo"
-    if ! (: </dev/tty) 2>/dev/null; then
-      log "  there is no terminal, so if sudo needs a password the install fails after the download; set CILOCK_BIN_DIR to a directory this user can write, such as \$HOME/.local/bin, to avoid sudo"
+    if ! (: </dev/tty) 2>/dev/null && [ -z "${SUDO_ASKPASS:-}" ] && [ "$CILOCK_SUDO_NOPROMPT" != 1 ]; then
+      sudo_without_password "$1" \
+        || die "cannot write the install directory ${1}: this user cannot create or write it, and sudo needs a password that cannot be asked for without a terminal. Run this from a terminal, or set CILOCK_BIN_DIR to a directory this user can write, such as \$HOME/.local/bin. If sudo runs install, mkdir and ln here without a password, set CILOCK_SUDO_NOPROMPT=1."
     fi
     use_sudo=1
   else
     die "cannot write the install directory ${1}: this user cannot create or write it, and sudo is not installed to escalate. Create ${1} with write access for this user, or set CILOCK_BIN_DIR to a directory this user can write."
   fi
+}
+
+# sudo_without_password DIR: true when sudo says, without prompting, that it
+# would run the install below. Asked only with no terminal and no askpass
+# helper, where a password prompt cannot work, so the install refuses before
+# the download instead of after it (#14621). Any one answer is enough:
+#   - `sudo -n true`: general passwordless sudo;
+#   - `sudo -n -v`: every sudoers entry of this user is NOPASSWD (the default
+#     verifypw=all), which a rule scoped to the install's commands is, and
+#     which needs no listing, so `listpw=always` does not hide it;
+#   - `sudo -n -l` over each exact command the install runs: a NOPASSWD rule
+#     scoped to those commands and their arguments, beside password rules.
+# Not every sudoers policy can be told apart this way. A user with a password
+# rule for ALL plus a NOPASSWD rule for install, under listpw=always (or with
+# verifypw changed), answers every -n query exactly as a user who needs a
+# password for everything: "a password is required". The install refuses
+# there, and CILOCK_SUDO_NOPROMPT=1 (named in the refusal) skips this check.
+# The other way round, a listing can succeed for a command that still needs a
+# password to run; the install then fails at sudo after the download, as it
+# did before this check.
+sudo_without_password() {
+  sudo -n true >/dev/null 2>&1 && return 0
+  sudo -n -v >/dev/null 2>&1 && return 0
+  if [ ! -d "$1" ]; then sudo -n -l mkdir -p "$1" >/dev/null 2>&1 || return 1; fi
+  sudo -n -l install -m 0755 "${tmpdir}/cilock" "${1}/cilock" >/dev/null 2>&1 \
+    && sudo -n -l ln -sf cilock "${1}/git-remote-pushgate" >/dev/null 2>&1
 }
 
 main() {
@@ -453,9 +485,6 @@ main() {
   esac
   version_clean="${version#v}"
   bin_dir="$(resolve_bin_dir)"
-  prepare_bin_dir "$bin_dir"
-
-  log "installing cilock ${version} for ${os}/${arch} to ${bin_dir}"
 
   tmpdir="$(mktemp -d)"
   # The EXIT trap fires at script scope, after main() returns. tmpdir is a
@@ -463,6 +492,10 @@ main() {
   # staging directory on success as well as on failure. Declared `local`, it
   # was gone by then and every successful install left the directory behind.
   trap 'rm -rf "${tmpdir:-}"' EXIT
+
+  prepare_bin_dir "$bin_dir"
+
+  log "installing cilock ${version} for ${os}/${arch} to ${bin_dir}"
 
   archive="cilock-${version_clean}-${os}-${arch}.tar.gz"
   # Versioned distribution path on cilock.dev (served from R2; the release
