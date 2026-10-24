@@ -47,8 +47,8 @@ func IsPublishedUnitTemplate(digest string) bool {
 // placeholders unexpanded) a verifier credits in B4 for a launch-boundary/v5
 // receipt. A literal for the same reason; nodeunit's
 // TestBoxPlistTemplateDigestIsPinnedAndPublished goes red first. Publishing
-// it credits no Mac alone: B4 also needs a published Seatbelt profile, which
-// waits on M8, and B3 a Mac-attested registration.
+// it credits no Mac alone: B3 needs a Mac-attested registration under an
+// accepted App ID, and B4m a sandbox the node observed.
 var publishedPlistTemplates = map[string]string{
 	"9d3d29897f21ca19fa3b0ceaa96545d2bfd05fef38857f6791e29474627bb1f4": "com.testifysec.cilock-agent.<user> v1, observer then shim, start socket 0600 (CILOCK_EXPERIMENTAL_NODE)",
 }
@@ -68,5 +68,32 @@ func PublishedPlistTemplates() []string {
 // plist template.
 func IsPublishedPlistTemplate(digest string) bool {
 	_, ok := publishedPlistTemplates[digest]
+	return ok
+}
+
+// publishedSeatbeltProfiles is the Seatbelt profile digests (cilock
+// nodeunit.SeatbeltProfile) a verifier credits in B4 for a launch-boundary/v5
+// receipt. A literal; nodeunit's TestSeatbeltProfileDigestIsPinnedAndPublished
+// goes red first. The rules are what M8's profile leg measured
+// (cilockd-node-everywhere.md section 8.1).
+var publishedSeatbeltProfiles = map[string]string{
+	"934040407e18a86f9722124775ae5347e6a8ffb6f1fb3dbdd947faff79294572": "cilock agent box v1: no IP, sign.sock only, docker.sock and System.keychain denied (CILOCK_EXPERIMENTAL_NODE)",
+}
+
+// PublishedSeatbeltProfiles is the compiled set, sorted, for a verifier's
+// policy.
+func PublishedSeatbeltProfiles() []string {
+	out := make([]string, 0, len(publishedSeatbeltProfiles))
+	for d := range publishedSeatbeltProfiles {
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// IsPublishedSeatbeltProfile reports whether digest names a published
+// Seatbelt profile.
+func IsPublishedSeatbeltProfile(digest string) bool {
+	_, ok := publishedSeatbeltProfiles[digest]
 	return ok
 }

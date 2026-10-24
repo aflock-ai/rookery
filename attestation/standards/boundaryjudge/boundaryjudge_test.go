@@ -191,11 +191,12 @@ func TestPublishedUnitTemplatesIsThePolicy(t *testing.T) {
 	require.False(t, nodeevidence.IsPublishedUnitTemplate(strings.Repeat("0", 64)))
 	require.Equal(t, now, p.Now)
 	require.ElementsMatch(t, []string{"manufacturer-chain", "tenant-ekpub-allowlist"}, p.AcceptedEKTrust)
-	// The darwin box template is published, and no Seatbelt profile is
-	// until M8 runs, so B4 credits no Mac receipt yet.
+	// The darwin box template and Seatbelt profile are both published (B4);
+	// B3 still credits a v5 receipt only under a Mac-attested key.
 	require.Equal(t, nodeevidence.PublishedPlistTemplates(), p.PublishedPlistTemplates)
+	require.Equal(t, nodeevidence.PublishedSeatbeltProfiles(), p.PublishedSeatbeltProfiles)
 	require.NotEmpty(t, p.PublishedPlistTemplates)
-	require.Empty(t, p.PublishedSeatbeltProfiles)
+	require.NotEmpty(t, p.PublishedSeatbeltProfiles)
 }
 
 // Observe credits the boundary only with a report behind it that credited
