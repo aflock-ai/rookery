@@ -33,6 +33,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -125,6 +126,25 @@ type ptraceContext struct {
 	// diagnostics.ptraceSyscallStopsLost (a hard drop for
 	// --require-zero-drops) and a coverage gap; never fatal.
 	syscallStopsLost uint64
+
+	// syscallStops says how a syscall stop is told apart as an entry or an
+	// exit. Linux 5.3 and later report it in the ptrace event message
+	// (PTRACE_EVENTMSG_SYSCALL_ENTRY/EXIT, added with PTRACE_GET_SYSCALL_INFO).
+	// Older kernels, such as the 4.18 of RHEL and Rocky Linux 8, leave the
+	// message unset, so every stop matched neither and the trace recorded
+	// processes but no opens, reads, writes or execs. There the tracer keeps
+	// track itself (inSyscall), as strace did before 5.3. Decided at the first
+	// syscall stop (decideSyscallStops).
+	syscallStops syscallStopSource
+	// syscallInfoOp reads PTRACE_GET_SYSCALL_INFO's op for a stopped tracee;
+	// nil is the kernel's (ptraceSyscallInfoOp). Tests stand in for it.
+	syscallInfoOp func(pid int) (uint8, error)
+
+	// inSyscall is, when syscallStops is syscallStopsTracked, whether each
+	// thread's last syscall stop was an entry, so that its next one is that
+	// syscall's exit. Every tracee is resumed with PTRACE_SYSCALL, so its
+	// syscall stops alternate entry, exit.
+	inSyscall map[int]bool
 	// pathsResolvedAtEntry counts rename and unlink names the walk placed
 	// somewhere the lexical join does not (it followed a symlink, a procfs
 	// link or `..`): bound to the filesystem as the entry stop saw it, which
@@ -896,6 +916,7 @@ func (p *ptraceContext) handleExecEvent(pid int) {
 		// resume whoever holds the tid now.
 		p.unpark(pid)
 	}
+	p.noteExecStop(pid)
 	p.recordExec(pid, program)
 }
 
@@ -1049,26 +1070,144 @@ func (p *ptraceContext) retryOpenedFiles() {
 }
 
 func (p *ptraceContext) nextSyscall(pid int) error {
+	// Classify first: a tracked stop must flip its thread's state even when
+	// the registers below cannot be read.
+	entry, err := p.syscallStopIsEntry(pid)
+	if err != nil {
+		return err
+	}
+
 	regs := unix.PtraceRegs{}
 	if err := unix.PtraceGetRegs(pid, &regs); err != nil {
 		return err
 	}
 
-	msg, err := unix.PtraceGetEventMsg(pid)
-	if err != nil {
-		return err
-	}
-
-	switch msg {
-	case unix.PTRACE_EVENTMSG_SYSCALL_ENTRY:
+	switch {
+	case entry:
 		if err := p.handleSyscall(pid, regs); err != nil {
 			return err
 		}
-	case unix.PTRACE_EVENTMSG_SYSCALL_EXIT:
+	default:
 		p.handleSyscallExit(pid, regs)
 	}
 
 	return nil
+}
+
+// syscallStopSource is how syscall stops are classified (ptraceContext.syscallStops).
+type syscallStopSource int
+
+const (
+	syscallStopsUnknown  syscallStopSource = iota // before the first syscall stop
+	syscallStopsReported                          // the kernel reports entry/exit (Linux 5.3 and later)
+	syscallStopsTracked                           // the tracer alternates per thread (older kernels)
+)
+
+// syscallStopIsEntry reports whether pid's current syscall stop is an entry.
+// After the first stop decides the source, a kernel that reports must keep
+// reporting: a stop it does not classify is an error, counted as a lost
+// event, not skipped in silence.
+func (p *ptraceContext) syscallStopIsEntry(pid int) (bool, error) {
+	if p.syscallStops == syscallStopsUnknown {
+		return p.decideSyscallStops(pid)
+	}
+	if p.syscallStops == syscallStopsTracked {
+		entry := p.trackedSyscallStop(pid)
+		if syscallStopAudit != nil {
+			syscallStopAudit(pid, entry)
+		}
+		return entry, nil
+	}
+	msg, err := unix.PtraceGetEventMsg(pid)
+	if err != nil {
+		return false, err
+	}
+	switch msg {
+	case unix.PTRACE_EVENTMSG_SYSCALL_ENTRY:
+		return true, nil
+	case unix.PTRACE_EVENTMSG_SYSCALL_EXIT:
+		return false, nil
+	}
+	return false, fmt.Errorf("syscall stop with ptrace event message %d is neither an entry nor an exit", msg)
+}
+
+// decideSyscallStops classifies the first syscall stop and, from it, every
+// later one. It asks the kernel with PTRACE_GET_SYSCALL_INFO, which exists
+// exactly from Linux 5.3, the release that also began reporting entry and
+// exit in the event message. The message itself cannot decide: before 5.3 it
+// holds whatever the last ptrace event left there, and a new task inherits its
+// creator's, so a traced cilock (or one in a small PID namespace) can find a
+// 1 or 2 there and take an old kernel for one that reports. EIO, the answer
+// to a request the kernel does not know, means it does not report; any other
+// failure loses this stop and leaves the decision to the next one.
+func (p *ptraceContext) decideSyscallStops(pid int) (bool, error) {
+	probe := p.syscallInfoOp
+	if probe == nil {
+		probe = ptraceSyscallInfoOp
+	}
+	op, err := probe(pid)
+	switch {
+	case errors.Is(err, unix.EIO) || syscallStopAudit != nil && err == nil:
+		p.syscallStops = syscallStopsTracked
+		if err != nil {
+			log.Infof("(tracing) this kernel does not report syscall entry or exit at ptrace stops (Linux before 5.3); tracking them per thread")
+		}
+		entry := p.trackedSyscallStop(pid)
+		if syscallStopAudit != nil {
+			syscallStopAudit(pid, entry)
+		}
+		return entry, nil
+	case err != nil:
+		return false, fmt.Errorf("PTRACE_GET_SYSCALL_INFO: %w", err)
+	case op == unix.PTRACE_SYSCALL_INFO_ENTRY || op == unix.PTRACE_SYSCALL_INFO_EXIT:
+		p.syscallStops = syscallStopsReported
+		return op == unix.PTRACE_SYSCALL_INFO_ENTRY, nil
+	}
+	return false, fmt.Errorf("PTRACE_GET_SYSCALL_INFO at a syscall stop reported op %d, neither an entry nor an exit", op)
+}
+
+// ptraceSyscallInfoOp returns the op of PTRACE_GET_SYSCALL_INFO for a stopped
+// tracee, the first byte of struct ptrace_syscall_info.
+func ptraceSyscallInfoOp(pid int) (uint8, error) {
+	var info [128]byte
+	_, _, errno := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_GET_SYSCALL_INFO, uintptr(pid),
+		uintptr(len(info)), uintptr(unsafe.Pointer(&info[0])), 0, 0) //nolint:gosec // G103: the kernel writes at most len(info) bytes
+	if errno != 0 {
+		return 0, errno
+	}
+	return info[0], nil
+}
+
+// syscallStopAudit, when set (tests only), makes the tracer track entry and
+// exit itself on any kernel and is called with every tracked verdict, so a
+// test can hold the alternation against the kernel's own report.
+var syscallStopAudit func(pid int, trackedEntry bool)
+
+// trackedSyscallStop flips pid's in-syscall state and reports whether this
+// stop is the entry.
+func (p *ptraceContext) trackedSyscallStop(pid int) bool {
+	if p.inSyscall == nil {
+		p.inSyscall = make(map[int]bool)
+	}
+	if p.inSyscall[pid] {
+		delete(p.inSyscall, pid)
+		return false
+	}
+	p.inSyscall[pid] = true
+	return true
+}
+
+// noteExecStop records, for tracked syscall stops, that pid's next syscall
+// stop is the execve's exit. It comes after PTRACE_EVENT_EXEC and is reported
+// under pid, the leader's tid, also when a non-leader thread called execve.
+func (p *ptraceContext) noteExecStop(pid int) {
+	if p.syscallStops != syscallStopsTracked {
+		return
+	}
+	if p.inSyscall == nil {
+		p.inSyscall = make(map[int]bool)
+	}
+	p.inSyscall[pid] = true
 }
 
 // handleSyscallExit handles a syscall-exit stop.
@@ -2867,6 +3006,7 @@ func (p *ptraceContext) markReaped(tid int) {
 	p.reaped[tid] = true
 	// The id is free for reuse; a new task under it is looked up afresh.
 	delete(p.threadGroup, tid)
+	delete(p.inSyscall, tid)
 	delete(p.fdMutations, tid)
 	delete(p.pendingPathOps, tid)
 }
