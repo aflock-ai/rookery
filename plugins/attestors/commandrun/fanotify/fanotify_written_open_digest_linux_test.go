@@ -130,9 +130,15 @@ func TestWrittenOpen_OverCapNeverReadmitsAPreWriteDigest(t *testing.T) {
 	if d, ok := h.Digests()[second]; ok {
 		t.Fatalf("over the cap, written file reported with its pre-write digest %x", d)
 	}
+	// A remembered written path reopened after its close-write read its
+	// written content, so that digest may stand, but only while the file
+	// still holds it: here the reopen appends and its close-write is lost.
 	deliverOpenPerm(t, h, first)
-	if _, ok := h.Digests()[first]; ok {
-		t.Fatal("a remembered written path regained an open-time digest")
+	if err := os.WriteFile(first, []byte("v1v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := h.Digests()[first]; ok {
+		t.Fatalf("a remembered written path kept the digest %x of content it no longer holds", d)
 	}
 }
 

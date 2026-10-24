@@ -170,17 +170,35 @@ type Handler struct {
 	// (modulo queue overflow, which is counted) and independent of the
 	// lossy eBPF write-tap. Scoped to workspaceRoot to bound overhead.
 	closeWriteDigests map[string][32]byte
-	// written names every path the build closed after writing, in or out
-	// of workspaceRoot. FAN_OPEN_PERM hashes a file when it is opened, and
-	// an O_CREAT output is empty then: that digest describes bytes the file
-	// never held once written (#14942: 1,303 copies recorded as
-	// sha256("")). A written path's open-time digest is dropped and never
-	// stored again, so the open stays unobserved instead of wrong. Guarded
-	// by digestMu; capped like digests. Once the cap is hit the handler can
-	// no longer tell a written path from a read one, so writtenFull stops
-	// it storing any new open-time digest (see markWritten).
-	written     map[string]struct{}
+	// written names every path closed after writing, in or out of
+	// workspaceRoot, with the queue sequence of its last close-write.
+	// FAN_OPEN_PERM hashes a file when it is opened, and an O_CREAT output
+	// is empty then: that digest describes bytes the file never held once
+	// written (#14942: 1,303 copies recorded as sha256("")). An open queued
+	// before a path's last close-write is never kept; one queued after it
+	// read the written content (the linker reading an object) and is kept
+	// if the file still holds it at harvest (Digests). Guarded by digestMu;
+	// capped like digests. Once the cap is hit the handler can no longer
+	// tell a written path from a read one, so writtenFull stops it storing
+	// any new open-time digest (see markWritten).
+	written     map[string]uint64
 	writtenFull bool
+	// digestSeq is the queue sequence of the open each digests entry came
+	// from, and written holds each path's last close-write sequence. Workers
+	// handle events in any order; comparing sequences makes the result a
+	// function of the order the kernel queued them in (see handleEvent).
+	digestSeq map[string]uint64
+	// writtenFile is written keyed by the file instead of its name, and
+	// digestFile names the file each held digest came from. A close-write
+	// reports the name the file has when a worker reads the event, so a
+	// file renamed in between (git's index.lock committed to index) would
+	// otherwise keep the empty digest of its O_CREAT open.
+	writtenFile map[fileID]uint64
+	digestFile  map[string]fileID
+	fileDigests map[fileID][]string
+	// seq numbers events in the order they are read from the fanotify fd,
+	// which is the kernel's queue order.
+	seq atomic.Uint64
 	// workspaceRoot bounds FAN_CLOSE_WRITE hashing to the build workspace:
 	// products live there, and hashing every closed file across the whole
 	// marked filesystem (every /tmp/go-build/*.a) would be ruinous. Reads
@@ -448,15 +466,15 @@ func (h *Handler) Run(ctx context.Context) error {
 	if workerCount > 16 {
 		workerCount = 16
 	}
-	work := make(chan unix.FanotifyEventMetadata, workerChanBuffer)
+	work := make(chan queuedEvent, workerChanBuffer)
 
 	var wg sync.WaitGroup
 	for i := 0; i < workerCount; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for m := range work {
-				h.handleOne(&m)
+			for e := range work {
+				h.handleEvent(&e.meta, e.seq)
 			}
 		}()
 	}
@@ -515,7 +533,7 @@ const drainBudget = time.Second
 // last FAN_CLOSE_WRITE notifications are sitting in the queue. Bounded
 // because a daemon the build left behind may keep the queue busy; the
 // digests are confirmed against the files at harvest whatever this misses.
-func (h *Handler) drainQueued(buf []byte, work chan<- unix.FanotifyEventMetadata) {
+func (h *Handler) drainQueued(buf []byte, work chan<- queuedEvent) {
 	deadline := time.Now().Add(drainBudget)
 	pollFds := []unix.PollFd{{Fd: int32(h.fd), Events: unix.POLLIN}}
 	for time.Now().Before(deadline) {
@@ -540,7 +558,7 @@ func (h *Handler) drainQueued(buf []byte, work chan<- unix.FanotifyEventMetadata
 // processBatchToWorkers parses one read()'s worth of events and
 // forwards each to the worker pool. Same parsing as processBatch
 // but writes to a channel instead of handling inline.
-func (h *Handler) processBatchToWorkers(data []byte, work chan<- unix.FanotifyEventMetadata) {
+func (h *Handler) processBatchToWorkers(data []byte, work chan<- queuedEvent) {
 	const metadataSize = 24
 	for len(data) >= metadataSize {
 		var meta unix.FanotifyEventMetadata
@@ -555,7 +573,7 @@ func (h *Handler) processBatchToWorkers(data []byte, work chan<- unix.FanotifyEv
 		if meta.Event_len < metadataSize || int(meta.Event_len) > len(data) {
 			break
 		}
-		work <- meta
+		work <- queuedEvent{meta: meta, seq: h.seq.Add(1)}
 		data = data[meta.Event_len:]
 	}
 }
@@ -567,7 +585,46 @@ func (h *Handler) processBatchToWorkers(data []byte, work chan<- unix.FanotifyEv
 // Always responds FAN_ALLOW even on hash failure — we're here for
 // attestation, not access control. Closing the event fd is REQUIRED;
 // without it we leak fds and the kernel eventually stalls.
+//
+// handleOne takes meta as the next event in queue order.
 func (h *Handler) handleOne(meta *unix.FanotifyEventMetadata) {
+	h.handleEvent(meta, h.seq.Add(1))
+}
+
+// fileID names one file for its whole life, independent of its path. An
+// inode number is reused once a file is unlinked and closed, so the birth
+// time is part of the name: a file created later in the same inode is
+// another file, and its close-write must not drop a digest of the first
+// (Codex, #15447 round 2). A filesystem that reports no birth time gives no
+// fileID, and its files are tracked by path alone, as before.
+type fileID struct {
+	dev, ino  uint64
+	btimeSec  int64
+	btimeNsec uint32
+}
+
+func fdFileID(fd int32) (fileID, bool) {
+	var stx unix.Statx_t
+	if unix.Statx(int(fd), "", unix.AT_EMPTY_PATH, unix.STATX_INO|unix.STATX_BTIME, &stx) != nil ||
+		stx.Mask&(unix.STATX_INO|unix.STATX_BTIME) != unix.STATX_INO|unix.STATX_BTIME {
+		return fileID{}, false
+	}
+	return fileID{
+		dev:       unix.Mkdev(stx.Dev_major, stx.Dev_minor),
+		ino:       stx.Ino,
+		btimeSec:  stx.Btime.Sec,
+		btimeNsec: stx.Btime.Nsec,
+	}, true
+}
+
+// queuedEvent is one event and its place in the kernel's queue.
+type queuedEvent struct {
+	meta unix.FanotifyEventMetadata
+	seq  uint64
+}
+
+// handleEvent is handleOne for the event the kernel queued seq-th.
+func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	h.stats.EventsReceived.Add(1)
 
 	start := time.Now()
@@ -638,6 +695,15 @@ func (h *Handler) handleOne(meta *unix.FanotifyEventMetadata) {
 	if pgid := h.buildPgid.Load(); pgid > 0 {
 		openerPgid, err := unix.Getpgid(int(meta.Pid))
 		if err != nil || int64(openerPgid) != pgid {
+			// Not hashed: the sender cannot be shown to be the build's (it
+			// may simply have exited first). The file still changed, so the
+			// open-time digests queued before this close are dropped.
+			if isCloseWrite {
+				if p, lerr := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", meta.Fd)); lerr == nil {
+					id, _ := fdFileID(meta.Fd)
+					h.markWritten(p, id, seq)
+				}
+			}
 			h.stats.ForeignSkips.Add(1)
 			respondIfPerm()
 			return
@@ -687,7 +753,8 @@ func (h *Handler) handleOne(meta *unix.FanotifyEventMetadata) {
 	}
 
 	if isCloseWrite {
-		h.markWritten(realPath)
+		id, _ := fdFileID(meta.Fd)
+		h.markWritten(realPath, id, seq)
 	}
 
 	// Product capture (close-write) is scoped to the build workspace —
@@ -728,6 +795,7 @@ func (h *Handler) handleOne(meta *unix.FanotifyEventMetadata) {
 	h.stats.EventsHashed.Add(1)
 	h.stats.BytesHashed.Add(uint64(nBytes))
 
+	id, _ := fdFileID(meta.Fd)
 	h.digestMu.Lock()
 	if isCloseWrite {
 		// FINAL written content → product. Authoritative (content at
@@ -740,13 +808,19 @@ func (h *Handler) handleOne(meta *unix.FanotifyEventMetadata) {
 			h.stats.DigestsCapHit.Add(1)
 		}
 	}
-	if _, w := h.written[realPath]; isOpenPerm && (w || h.writtenFull) {
-		// The build has written this path (or may have, past the cap):
-		// the open-time bytes are not what the file holds. Leave it
-		// unobserved.
+	closed, w := h.written[realPath]
+	if c, ok := h.writtenFile[id]; ok {
+		closed, w = max(closed, c), true
+	}
+	if isOpenPerm && ((w && seq < closed) || (!w && h.writtenFull)) {
+		// Queued before the path's last close-write: these bytes are not
+		// what the file held once written (#14942). Past the cap the
+		// handler cannot tell, so it keeps nothing. Leave it unobserved.
 		if !w {
 			h.stats.DigestsCapHit.Add(1)
 		}
+	} else if isOpenPerm && seq < h.digestSeq[realPath] {
+		// A later-queued open of this path is already held; it stands.
 	} else if isOpenPerm {
 		// Open-time content → read/material.
 		if h.MaxDigests > 0 && len(h.digests) >= h.MaxDigests {
@@ -758,6 +832,21 @@ func (h *Handler) handleOne(meta *unix.FanotifyEventMetadata) {
 			}
 		}
 		h.digests[realPath] = digest
+		if h.digestSeq == nil {
+			h.digestSeq = make(map[string]uint64)
+		}
+		h.digestSeq[realPath] = seq
+		if h.digestFile == nil {
+			h.digestFile = make(map[string]fileID)
+			h.fileDigests = make(map[fileID][]string)
+		}
+		if old, ok := h.digestFile[realPath]; !ok || old != id {
+			h.unindexLocked(realPath)
+			if id != (fileID{}) {
+				h.digestFile[realPath] = id
+				h.fileDigests[id] = append(h.fileDigests[id], realPath)
+			}
+		}
 	}
 	h.digestMu.Unlock()
 
@@ -770,27 +859,88 @@ func (h *Handler) handleOne(meta *unix.FanotifyEventMetadata) {
 	respondIfPerm()
 }
 
-// markWritten records that the build wrote path and drops any open-time
-// digest held for it. The drop is unconditional; remembering the path is
-// capped by MaxDigests. Past the cap a written path cannot be remembered, so
+// markWritten records that path was closed after writing as the seq-th
+// queued event, and drops the open-time digest held for it if that open was
+// queued earlier: those bytes are gone. An open queued after the close (a
+// linker reading a compiler's object) read the written content and stays.
+// Remembering paths is capped by MaxDigests. Past the cap a written path
+// cannot be remembered, so its digest is dropped whatever its order and
 // writtenFull stops every later open-time digest from being stored: a gap,
 // counted as DigestsCapHit, never a pre-write hash.
-func (h *Handler) markWritten(path string) {
+func (h *Handler) markWritten(path string, id fileID, seq uint64) {
 	h.digestMu.Lock()
 	defer h.digestMu.Unlock()
-	delete(h.digests, path)
+	if id != (fileID{}) {
+		if h.writtenFile == nil {
+			h.writtenFile = make(map[fileID]uint64)
+		}
+		retained := true
+		if prev, ok := h.writtenFile[id]; ok {
+			h.writtenFile[id] = max(prev, seq)
+		} else if h.MaxDigests > 0 && len(h.writtenFile) >= h.MaxDigests {
+			// Capped like written: past it, writtenFull stops every open of
+			// a path not already remembered from being stored.
+			h.stats.DigestsCapHit.Add(1)
+			h.writtenFull = true
+			retained = false
+		} else {
+			h.writtenFile[id] = seq
+		}
+		// The file may hold a digest under a name it no longer has. That
+		// index is bounded by the digests it names, so it works past the cap.
+		// A file the set cannot remember could not be checked at harvest, so
+		// every digest of it goes, whatever its order (Codex, #15447 round 3).
+		for _, p := range append([]string(nil), h.fileDigests[id]...) {
+			if !retained || h.digestSeq[p] < seq {
+				h.dropDigestLocked(p)
+			}
+		}
+	}
 	if h.written == nil {
-		h.written = make(map[string]struct{})
+		h.written = make(map[string]uint64)
 	}
-	if _, ok := h.written[path]; ok {
-		return
-	}
-	if h.MaxDigests > 0 && len(h.written) >= h.MaxDigests {
+	if prev, ok := h.written[path]; ok {
+		if seq > prev {
+			h.written[path] = seq
+		}
+	} else if h.MaxDigests > 0 && len(h.written) >= h.MaxDigests {
 		h.stats.DigestsCapHit.Add(1)
 		h.writtenFull = true
+		h.dropDigestLocked(path)
+		return
+	} else {
+		h.written[path] = seq
+	}
+	if h.digestSeq[path] < h.written[path] {
+		h.dropDigestLocked(path)
+	}
+}
+
+func (h *Handler) dropDigestLocked(path string) {
+	delete(h.digests, path)
+	delete(h.digestSeq, path)
+	h.unindexLocked(path)
+}
+
+// unindexLocked forgets which file path's digest came from.
+func (h *Handler) unindexLocked(path string) {
+	id, ok := h.digestFile[path]
+	if !ok {
 		return
 	}
-	h.written[path] = struct{}{}
+	delete(h.digestFile, path)
+	ps := h.fileDigests[id]
+	for i, p := range ps {
+		if p == path {
+			ps = append(ps[:i], ps[i+1:]...)
+			break
+		}
+	}
+	if len(ps) == 0 {
+		delete(h.fileDigests, id)
+	} else {
+		h.fileDigests[id] = ps
+	}
 }
 
 // maybeIgnoreInode adds an inode FAN_MARK_IGNORE for FAN_OPEN_PERM so the
@@ -955,15 +1105,37 @@ func (h *Handler) respond(eventFd int32, allow bool) {
 	_, _ = unix.Write(h.fd, buf)
 }
 
-// Digests returns a snapshot of paths → SHA-256 digests captured so
-// far. Safe to call concurrently with Run; the map is copied. A path the
-// build closed after writing is absent (see the written field).
+// Digests returns a snapshot of paths → SHA-256 open-time digests. Safe to
+// call concurrently with Run; the map is copied.
+//
+// A path the build wrote keeps a digest only from an open queued after its
+// last close-write, and only when the file still holds those bytes: a later
+// write whose close-write was lost (killed writer, queue overflow) would
+// otherwise leave the digest of content the file no longer has. Confirming
+// re-reads the file, so while the fanotify fd is open no written path is
+// returned. A written path that is gone at harvest (a renamed-away lock file)
+// is absent every time, never sometimes.
 func (h *Handler) Digests() map[string][32]byte {
 	h.digestMu.Lock()
-	defer h.digestMu.Unlock()
 	out := make(map[string][32]byte, len(h.digests))
+	var check []string
 	for k, v := range h.digests {
 		out[k] = v
+		_, w := h.written[k]
+		if _, wf := h.writtenFile[h.digestFile[k]]; w || wf {
+			check = append(check, k)
+		}
+	}
+	h.digestMu.Unlock()
+	live := h.fd > 0 && !h.closed.Load()
+	for _, k := range check {
+		if live {
+			delete(out, k)
+			continue
+		}
+		if now, ok := hashRegularFile(k); !ok || now != out[k] {
+			delete(out, k)
+		}
 	}
 	return out
 }

@@ -546,7 +546,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			}
 			return
 		}
-		if ev.IsWriteOnly() || ev.IsPathOnly() {
+		if ev.IsWriteOnly() || ev.IsPathOnly() || opensNoPriorContent(ev.Flags) {
 			recordEBPFOpenatNoHash(pctx, ev)
 			if ph.file != nil {
 				_ = ph.file.Close()
@@ -1038,6 +1038,21 @@ func isCreateOrTrunc(flags uint32) bool {
 		oAppend = 0o2000
 	)
 	return flags&(oCreat|oTrunc|oAppend) != 0
+}
+
+// opensNoPriorContent reports whether a readable open can find nothing that
+// existed before it: O_CREAT|O_EXCL creates the file and O_TRUNC empties it.
+// What such an open could read is empty or the process's own writes, never an
+// input, so it is recorded as a write and not hashed as a read. Hashing it
+// made the material depend on whether the hasher reached the open before or
+// after the writes (git's lock files).
+func opensNoPriorContent(flags uint32) bool {
+	const (
+		oCreat = 0o100
+		oExcl  = 0o200
+		oTrunc = 0o1000
+	)
+	return flags&oTrunc != 0 || flags&(oCreat|oExcl) == oCreat|oExcl
 }
 
 // recordEBPFExecve handles an EVT_EXECVE event. Since #12594 the event comes
