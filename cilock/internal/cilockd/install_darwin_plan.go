@@ -80,7 +80,9 @@ type installRecord struct {
 
 // DarwinInstallPlan is the ordered install. id is the role account's uid and
 // gid (DarwinRoleID chooses it); newAccount is false when a matching account
-// already exists and is reused; source is the cilock binary to install.
+// already exists and is reused, which skips creating its records and ids but
+// still re-asserts its group, shell, home, password and visibility; source is
+// the cilock binary to install.
 func DarwinInstallPlan(id int, newAccount bool, source string) ([]Step, error) {
 	if id < darwinRoleIDMin || id > darwinRoleIDMax {
 		return nil, fmt.Errorf("cilockd: role id %d is outside %d-%d", id, darwinRoleIDMin, darwinRoleIDMax)
@@ -103,17 +105,24 @@ func DarwinInstallPlan(id int, newAccount bool, source string) ([]Step, error) {
 			run("/usr/bin/dscl", ".", "-create", g),
 			run("/usr/bin/dscl", ".", "-create", g, "PrimaryGroupID", n),
 			run("/usr/bin/dscl", ".", "-create", g, "RealName", "cilockd"),
-			run("/usr/bin/dscl", ".", "-create", g, "Password", "*"),
 			run("/usr/bin/dscl", ".", "-create", u),
 			run("/usr/bin/dscl", ".", "-create", u, "UniqueID", n),
-			run("/usr/bin/dscl", ".", "-create", u, "PrimaryGroupID", n),
-			run("/usr/bin/dscl", ".", "-create", u, "UserShell", "/usr/bin/false"),
-			run("/usr/bin/dscl", ".", "-create", u, "NFSHomeDirectory", "/var/empty"),
 			run("/usr/bin/dscl", ".", "-create", u, "RealName", "cilockd"),
-			run("/usr/bin/dscl", ".", "-create", u, "Password", "*"),
-			run("/usr/bin/dscl", ".", "-create", u, "IsHidden", "1"),
 		)
 	}
+	// The id lists DarwinRoleID reads show a reused account's uid and its
+	// group's gid, nothing else. So these are set on every install, not only
+	// a fresh one: dscl -create on an existing record sets the attribute, and
+	// a reused _cilockd with another primary group, a login shell or a
+	// password is brought back to the role account (#14784).
+	steps = append(steps,
+		run("/usr/bin/dscl", ".", "-create", g, "Password", "*"),
+		run("/usr/bin/dscl", ".", "-create", u, "PrimaryGroupID", n),
+		run("/usr/bin/dscl", ".", "-create", u, "UserShell", "/usr/bin/false"),
+		run("/usr/bin/dscl", ".", "-create", u, "NFSHomeDirectory", "/var/empty"),
+		run("/usr/bin/dscl", ".", "-create", u, "Password", "*"),
+		run("/usr/bin/dscl", ".", "-create", u, "IsHidden", "1"),
+	)
 	for i := range darwinDirs {
 		d := darwinDirs[i]
 		steps = append(steps, Step{Dir: &d})

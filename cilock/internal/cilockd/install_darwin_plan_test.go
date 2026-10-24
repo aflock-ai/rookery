@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -111,10 +112,55 @@ func TestDarwinInstallPlanCreatesTheRoleAccountAndLayout(t *testing.T) {
 	if rec.UID != 452 || rec.GID != 452 || rec.User != "_cilockd" || rec.Listen != ListenAddr || rec.Codesign != "skipped(unsigned-release)" {
 		t.Fatalf("install.json %+v", rec)
 	}
-	// A reinstall over a matching account creates no account.
-	again, _ := DarwinInstallPlan(452, false, "/tmp/cilock")
-	if strings.Contains(strings.Join(planLines(again), "\n"), "dscl") {
-		t.Error("a reinstall recreates the account")
+}
+
+// A reinstall over a matching account creates no record and rewrites no id
+// DarwinRoleID verified, but re-asserts every attribute that id lists cannot
+// show: a reused _cilockd with another primary group, a login shell or a
+// password would otherwise be kept as found (#14784).
+func TestDarwinInstallPlanReassertsAReusedAccount(t *testing.T) {
+	steps, err := DarwinInstallPlan(452, false, "/tmp/cilock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := planLines(steps)
+	var dscl []string
+	for _, l := range lines {
+		if strings.HasPrefix(l, "/usr/bin/dscl ") {
+			dscl = append(dscl, l)
+		}
+	}
+	for _, refused := range []string{
+		"/usr/bin/dscl . -create /Users/_cilockd",
+		"/usr/bin/dscl . -create /Groups/_cilockd",
+	} {
+		if slices.Contains(dscl, refused) {
+			t.Errorf("a reinstall recreates a record: %q", refused)
+		}
+	}
+	for _, l := range dscl {
+		if strings.Contains(l, " UniqueID ") || strings.HasPrefix(l, "/usr/bin/dscl . -create /Groups/_cilockd PrimaryGroupID") {
+			t.Errorf("a reinstall rewrites an id DarwinRoleID verified: %q", l)
+		}
+	}
+	for _, want := range []string{
+		"/usr/bin/dscl . -create /Users/_cilockd PrimaryGroupID 452",
+		"/usr/bin/dscl . -create /Users/_cilockd UserShell /usr/bin/false",
+		"/usr/bin/dscl . -create /Users/_cilockd NFSHomeDirectory /var/empty",
+		"/usr/bin/dscl . -create /Users/_cilockd Password *",
+		"/usr/bin/dscl . -create /Users/_cilockd IsHidden 1",
+		"/usr/bin/dscl . -create /Groups/_cilockd Password *",
+	} {
+		if !slices.Contains(dscl, want) {
+			t.Errorf("a reinstall keeps the found account without %q", want)
+		}
+	}
+	// The re-assertion changes the account, so it waits for the ancestor
+	// checks like every other change.
+	for i := range darwinSafeParents {
+		if !strings.HasPrefix(lines[i], "check ") {
+			t.Fatalf("step %d is %q, want the ancestor checks first", i, lines[i])
+		}
 	}
 }
 
