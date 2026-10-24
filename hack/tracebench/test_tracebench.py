@@ -361,5 +361,84 @@ class Decide(unittest.TestCase):
         self.assertAlmostEqual(res["score"], 1.0, places=6)
 
 
+class Replicated(unittest.TestCase):
+    """An ACCEPT needs two independent compares that both say ACCEPT. Calibration on 2026-10-24 showed one
+    compare's bootstrap interval misses run-to-run variance: identical binaries came out SLOWER."""
+
+    def test_two_accepts_accept(self):
+        self.assertEqual(tb.replicated(["ACCEPT", "ACCEPT"]), "ACCEPT")
+
+    def test_one_accept_alone_is_not_enough(self):
+        self.assertEqual(tb.replicated(["ACCEPT"]), "NO-CHANGE")
+
+    def test_mixed_accept_is_no_change(self):
+        self.assertEqual(tb.replicated(["ACCEPT", "NO-CHANGE"]), "NO-CHANGE")
+        self.assertEqual(tb.replicated(["NO-CHANGE", "ACCEPT"]), "NO-CHANGE")
+        self.assertEqual(tb.replicated(["ACCEPT", "SLOWER"]), "NO-CHANGE")
+
+    def test_fidelity_failure_in_either_rejects(self):
+        self.assertEqual(tb.replicated(["ACCEPT", "REJECT-FIDELITY"]), "REJECT-FIDELITY")
+        self.assertEqual(tb.replicated(["REJECT-FIDELITY", "ACCEPT"]), "REJECT-FIDELITY")
+        self.assertEqual(tb.replicated(["REJECT-FIDELITY"]), "REJECT-FIDELITY")
+
+    def test_slower_needs_both(self):
+        self.assertEqual(tb.replicated(["SLOWER", "SLOWER"]), "SLOWER")
+        self.assertEqual(tb.replicated(["SLOWER", "NO-CHANGE"]), "NO-CHANGE")
+
+    def test_no_change_stays_no_change(self):
+        self.assertEqual(tb.replicated(["NO-CHANGE", "NO-CHANGE"]), "NO-CHANGE")
+
+    def test_the_rule_requires_two(self):
+        self.assertEqual(tb.REPLICATES, 2)
+
+    def test_each_replicate_gets_its_own_round_order(self):
+        seeds = tb.replicate_seeds(None, 2)
+        self.assertEqual(len(set(seeds)), 2)
+        self.assertNotEqual(tb.replicate_seeds(None, 2), tb.replicate_seeds(None, 2))  # fresh per compare
+        self.assertEqual(tb.replicate_seeds(5, 2), [5, 6])  # reproducible when asked
+
+
+class CompareRunsReplicates(unittest.TestCase):
+    """compare() itself runs the suite REPLICATES times, each with its own seed, and reports the combined verdict."""
+
+    def run_compare(self, decisions):
+        import argparse, json, pathlib, tempfile
+        calls = []
+
+        def fake_once(suite, wls, bins, rounds, seed):
+            calls.append(seed)
+            ratio = {"ACCEPT": 0.7, "NO-CHANGE": 1.0, "SLOWER": 1.3, "REJECT-FIDELITY": 0.7}[decisions[len(calls) - 1]]
+            rs = [{"plain": 1.0, "base": 2.0, "cand": 2.0 * ratio}] * 5
+            return {"w": rs}, {"w": {}}, decisions[len(calls) - 1] != "REJECT-FIDELITY"
+
+        saved = (tb.compare_once, tb.setup, tb.workloads)
+        tb.compare_once, tb.setup, tb.workloads = fake_once, lambda *a: None, lambda *a: []
+        try:
+            out = pathlib.Path(tempfile.mkdtemp(), "r.json")
+            args = argparse.Namespace(suite=".", only="", base="b", cand="c", rounds=5, seed=None,
+                                      replicates=tb.REPLICATES, out=str(out))
+            rc = tb.compare(args)
+        finally:
+            tb.compare_once, tb.setup, tb.workloads = saved
+        return rc, calls, json.loads(out.read_text())
+
+    def test_two_runs_with_distinct_seeds(self):
+        _, calls, res = self.run_compare(["ACCEPT", "ACCEPT"])
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[0], calls[1])
+        self.assertEqual(res["verdict"]["decision"], "ACCEPT")
+        self.assertEqual([r["verdict"]["decision"] for r in res["replicates"]], ["ACCEPT", "ACCEPT"])
+
+    def test_mixed_replicates_report_no_change(self):
+        rc, _, res = self.run_compare(["ACCEPT", "NO-CHANGE"])
+        self.assertEqual(res["verdict"]["decision"], "NO-CHANGE")
+        self.assertEqual(rc, 0)
+
+    def test_fidelity_failure_in_second_rejects(self):
+        rc, _, res = self.run_compare(["ACCEPT", "REJECT-FIDELITY"])
+        self.assertEqual(res["verdict"]["decision"], "REJECT-FIDELITY")
+        self.assertEqual(rc, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -245,6 +245,31 @@ def decide(rounds_by_workload, fidelity_ok, seed=7):
             "per_workload": {w: statistics.median(v) for w, v in ratios.items()}}
 
 
+# One compare's bootstrap resamples rounds inside that compare, so it misses the variance between compares:
+# on 2026-10-24 identical binaries came out SLOWER, CI [1.001, 1.044]. A verdict therefore needs this many
+# independent compares (each with its own round order, warm-up and input copies) that agree.
+REPLICATES = 2
+
+
+def replicated(decisions, required=REPLICATES):
+    """One verdict from independent compares. A fidelity failure in any rejects. ACCEPT and SLOWER need
+    `required` compares that all say so; anything else, including too few compares, is NO-CHANGE."""
+    if "REJECT-FIDELITY" in decisions:
+        return "REJECT-FIDELITY"
+    for d in ("ACCEPT", "SLOWER"):
+        if len(decisions) >= required and all(x == d for x in decisions):
+            return d
+    return "NO-CHANGE"
+
+
+def replicate_seeds(seed, n):
+    """A round-order seed per replicate: consecutive from `seed` when given (reproducible), otherwise fresh,
+    so two compares of the same pair never share an order."""
+    if seed is None:
+        seed = random.SystemRandom().randrange(1 << 30)
+    return [seed + i for i in range(n)]
+
+
 # ------------------------------------------------------------------- running ---
 
 def key():
@@ -359,19 +384,17 @@ def phases(suite, wl, binary, plain_median):
             "tracer_while_running": command - plain_median, "after": total - seen["exec_done"]}
 
 
-def compare(args):
-    suite = pathlib.Path(args.suite).resolve()
-    setup(suite, args.only)
-    wls = workloads(suite, args.only)
-    bins = {"base": pathlib.Path(args.base).resolve(), "cand": pathlib.Path(args.cand).resolve(), "plain": None}
-    rng = random.Random(args.seed)
+def compare_once(suite, wls, bins, n_rounds, seed):
+    """One full compare of the suite: warm-up, then interleaved rounds in an order drawn from `seed`.
+    Returns (rounds by workload, report by workload, fidelity ok)."""
+    rng = random.Random(seed)
     rounds, report, all_ok = {}, {}, True
     for wl in wls:
         for mode in ("plain", "base", "cand"):          # warm-up: page cache, JIT of the toolchains
             run_once(suite, wl, mode, bins[mode], 0)
         rs, evs, truth = [], {"base": [], "cand": []}, None
         cpu = {"plain": [], "base": [], "cand": []}
-        for n in range(1, args.rounds + 1):
+        for n in range(1, n_rounds + 1):
             order = ["plain", "base", "cand"]
             rng.shuffle(order)
             row = {}
@@ -411,13 +434,32 @@ def compare(args):
                       f" (tracer {x['tracer_while_running']:+5.2f}s)  after {x['after']:5.2f}s  total {x['total']:6.2f}s")
         for p in problems:
             print(f"    {p}")
-    verdict = decide(rounds, all_ok)
+    return rounds, report, all_ok
+
+
+def compare(args):
+    """REPLICATES independent compares of the suite, combined by replicated()."""
+    suite = pathlib.Path(args.suite).resolve()
+    setup(suite, args.only)
+    wls = workloads(suite, args.only)
+    bins = {"base": pathlib.Path(args.base).resolve(), "cand": pathlib.Path(args.cand).resolve(), "plain": None}
+    reps = []
+    for i, seed in enumerate(replicate_seeds(args.seed, args.replicates), 1):
+        print(f"--- replicate {i}/{args.replicates} (round-order seed {seed})", flush=True)
+        rounds, report, ok = compare_once(suite, wls, bins, args.rounds, seed)
+        v = decide(rounds, ok)
+        print(f"replicate {i}: score {v['score']:.3f}  95% CI [{v['ci'][0]:.3f}, {v['ci'][1]:.3f}]"
+              f"  -> {v['decision']}", flush=True)
+        reps.append({"seed": seed, "verdict": v, "workloads": report})
+    verdict = {"decision": replicated([r["verdict"]["decision"] for r in reps]),
+               "score": _geomean([r["verdict"]["score"] for r in reps]),
+               "replicates": [r["verdict"] for r in reps]}
     result = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "suite": suite.name,
               "base": str(bins["base"]), "cand": str(bins["cand"]), "rounds": args.rounds, "flags": FLAGS,
               "max_attestation_bytes": os.environ["CILOCK_MAX_ATTESTATION_BYTES"],
-              "machine": os.uname().release, "verdict": verdict, "workloads": report}
-    print(f"\nscore (geomean cand/base) {verdict['score']:.3f}  95% CI [{verdict['ci'][0]:.3f}, {verdict['ci'][1]:.3f}]"
-          f"  -> {verdict['decision']}")
+              "machine": os.uname().release, "verdict": verdict, "replicates": reps}
+    print(f"\nreplicates {[r['verdict']['decision'] for r in reps]}  score (geomean of replicates)"
+          f" {verdict['score']:.3f}  -> {verdict['decision']}")
     if args.out:
         pathlib.Path(args.out).write_text(json.dumps(result, indent=1, default=list))
     hist = WORK / "history.jsonl"
@@ -558,7 +600,9 @@ def main():
     c.add_argument("--base", required=True); c.add_argument("--cand", required=True)
     c.add_argument("--suite", required=True); c.add_argument("--rounds", type=int, default=7)
     c.add_argument("--only", default=""); c.add_argument("--out", default="")
-    c.add_argument("--seed", type=int, default=1)
+    c.add_argument("--seed", type=int, default=None, help="round-order seed of replicate 1 (default: fresh)")
+    c.add_argument("--replicates", type=int, default=REPLICATES,
+                   help="independent compares; fewer than REPLICATES can never ACCEPT (diagnosis only)")
     c.add_argument("--tracer", choices=("ebpf", "ptrace"), default="ebpf")
     k = sub.add_parser("knockout"); k.add_argument("--bin", required=True); k.add_argument("--suite", required=True)
     k.add_argument("--workload", required=True); k.add_argument("--rounds", type=int, default=5)

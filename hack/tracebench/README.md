@@ -24,6 +24,13 @@ They live in `tracebench.py`, not in the candidate, and a loop that edits them i
 - **Verdict needs confidence.** Score = geometric mean over workloads of the median per-round
   cand/base wall-time ratio (lower is better). A 4000-sample bootstrap over rounds gives a 95% interval.
   ACCEPT only when the whole interval is below 1.0; SLOWER when it is above; otherwise NO-CHANGE.
+- **Verdict needs replication.** That interval resamples rounds inside one compare, so it misses the
+  variance between compares. On 2026-10-24 (tracebench-1, c7i.4xlarge, kernel 7.0.0-1014-aws) one of
+  four A/A runs on identical binaries came out SLOWER, CI [1.001, 1.044], and `file-read` moved 9%
+  between two A/A runs. So every `compare` runs the whole suite `REPLICATES` = 2 times, each with its own
+  warm-up, a fresh round order (seed) and fresh input copies. The verdict is ACCEPT only if both
+  replicates say ACCEPT, and SLOWER only if both say SLOWER. A REJECT-FIDELITY in either rejects. Any
+  other mix is NO-CHANGE. `--replicates 1` is for diagnosis only: it can never ACCEPT.
 - **Holdout.** `workloads/train/` is what the loop optimizes against. The holdout suite (C++ `make -j`, a
   Python test suite, a large git checkout) lives only on the benchmark host in `~/holdout`, not in this
   repository. The loop must not read or run it. A human runs `tb holdout` on the final candidate, and

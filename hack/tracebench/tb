@@ -3,6 +3,7 @@
 #   tb build NAME [ROOKERY_DIR]          sync a rookery source tree to the host, build ~/bin/cilock-NAME there
 #   tb push                              copy this harness to the host
 #   tb compare BASE CAND [ROUNDS] [ONLY] train suite: is cilock-CAND faster than cilock-BASE, with no evidence lost?
+#                                        (runs the suite twice; ACCEPT needs both replicates to ACCEPT)
 #   tb aa NAME [ROUNDS]                  A/A check: NAME against a copy of itself must come out NO-CHANGE
 #   tb profile NAME WORKLOAD             CPU profile of one traced run of a training workload
 #   tb knockout NAME WORKLOAD [ROUNDS]    diagnosis: wall time with fanotify / probe groups switched off
@@ -82,5 +83,5 @@ holdout)
         --suite holdout --rounds ${4:-7} ${TRACEBENCH_TRACER:+--tracer $TRACEBENCH_TRACER} --out $REMOTE_OUT; rc=\$?; $SUDO chmod 644 $REMOTE_OUT 2>/dev/null; exit \$rc" && rc=0 || rc=$?
     fetch "$HERE/results/$(date -u +%Y%m%dT%H%M%SZ)-HOLDOUT-$2-vs-$3.json"; exit $rc
     ;;
-*) sed -n '2,9p' "$0"; exit 2 ;;
+*) sed -n '2,14p' "$0"; exit 2 ;;
 esac
