@@ -44,6 +44,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/egressguard"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/stretchr/testify/assert"
@@ -88,6 +89,12 @@ func (h *mockHub) hitCount() int {
 // buildCilockWithTestHook builds cilock from the module with the telemetry
 // endpoint-override hook compiled in (-tags cilocktelemetrytest), so the binary
 // can be pointed at a local mock hub. GOWORK=off mirrors the release build.
+//
+// The build is toolchain setup, so it runs outside the package's egress guard
+// (egressguard.SetupEnv, #12445). ./cmd/cilock links modules this test binary
+// does not (the piv signer's goscard and piv-go), and on a cold module cache,
+// such as the job-private one the post-merge job uses, the guard's proxy
+// refused their download (#15350).
 func buildCilockWithTestHook(t *testing.T) string {
 	t.Helper()
 	cilockRoot, err := filepath.Abs("..") // .../cilock/cli -> .../cilock
@@ -95,7 +102,7 @@ func buildCilockWithTestHook(t *testing.T) string {
 	bin := filepath.Join(t.TempDir(), "cilock")
 	build := exec.Command("go", "build", "-tags", "cilocktelemetrytest", "-o", bin, "./cmd/cilock")
 	build.Dir = cilockRoot
-	build.Env = append(os.Environ(), "GOWORK=off")
+	build.Env = append(egressguard.SetupEnv(), "GOWORK=off")
 	if out, buildErr := build.CombinedOutput(); buildErr != nil {
 		t.Fatalf("build cilock (-tags cilocktelemetrytest): %v\n%s", buildErr, out)
 	}
