@@ -15,6 +15,7 @@
 package runnersock
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -217,10 +218,9 @@ func (s *Jobs) hello(m *ne.RunnerHello) any {
 		return refusal(ne.RefuseRunnerConfig, "the configuration could not be encoded")
 	}
 	sum := sha256.Sum256(cfg)
-	reason := reasonNoGrant
-	if !helperPinned.MatchString(m.Runner.HelperImage) {
-		reason += "; the helper image is not pinned by digest"
-	}
+	// The node rules come first, so an operator sees what to fix in the
+	// configuration before the grant it would need.
+	reason := strings.Join(append(helloRules(m), reasonNoGrant), "; ")
 	return ne.RunnerHelloResult{V: ne.RunnerProtocolVersion, Type: result(m.Type),
 		ConfigSHA256: hex.EncodeToString(sum[:]), Hardened: false, Reason: reason}
 }
@@ -230,10 +230,15 @@ func (s *Jobs) jobBegin(m *ne.JobBegin) any {
 	if _, dup := s.liveIDs[key]; dup {
 		return refusal(ne.RefuseRunnerJobLive, "a job with this runner and job id is live")
 	}
-	hardened, why := false, reasonNoGrant
-	if s.Hardened != nil {
-		hardened, why = s.Hardened(*m)
+	// A job rule that fails is never outvoted by the grant: every reason is
+	// named, the rules first (§6.3).
+	reasons := jobRules(m)
+	if s.Hardened == nil {
+		reasons = append(reasons, reasonNoGrant)
+	} else if granted, why := s.Hardened(*m); !granted {
+		reasons = append(reasons, cmp.Or(why, "the builder grant does not cover this job"))
 	}
+	hardened, why := len(reasons) == 0, strings.Join(reasons, "; ")
 	j := &job{handle: s.NewHandle(), key: key, observe: m.Mode == ne.ModeObserve, hardened: hardened,
 		expires: s.Now().Add(time.Duration(m.Job.TimeoutS)*time.Second + handleGrace),
 		res:     map[string]bool{}, bound: map[string]bool{}, open: map[string]bool{}}
