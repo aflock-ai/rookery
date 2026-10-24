@@ -489,6 +489,11 @@ func AgentLogoutCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// After the store write, so a jade exchange that reloads the
+			// credential under the cache lock finds it gone.
+			if err := auth.FlushJadeAWSSessions(); err != nil {
+				return agentFlushFailure(removed, auth.NormalizeURL(url), err)
+			}
 			if !removed {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "No agent credential stored for %s.\n", auth.NormalizeURL(url))
 				return nil
@@ -499,6 +504,16 @@ func AgentLogoutCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&platformURL, "platform-url", "", "TestifySec platform URL (default "+config.DefaultPlatformURL+")")
 	return cmd
+}
+
+// agentFlushFailure reports a logout whose credential delete ran but whose
+// derived-session flush did not. It is an error, never a success line: the
+// sessions it names are still live.
+func agentFlushFailure(removed bool, platform string, err error) error {
+	if removed {
+		return fmt.Errorf("removed the local agent credential for %s, but %w", platform, err)
+	}
+	return fmt.Errorf("no agent credential stored for %s, but %w", platform, err)
 }
 
 // AgentMigrateCmd explicitly moves the local agent store to version 2. Nothing
@@ -631,6 +646,11 @@ func AgentRemoveCmd() *cobra.Command {
 			removed, err := auth.RemoveAgent(url, args[0])
 			if err != nil {
 				return err
+			}
+			// Every cached session goes, not only this agent's: the files are
+			// keyed by a hash, and a flush costs each other agent one exchange.
+			if err := auth.FlushJadeAWSSessions(); err != nil {
+				return agentFlushFailure(removed, auth.NormalizeURL(url), err)
 			}
 			out := cmd.OutOrStdout()
 			if !removed {

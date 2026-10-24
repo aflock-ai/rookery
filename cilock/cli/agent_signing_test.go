@@ -38,6 +38,9 @@ func isolateAgentConfig(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
+	// logout and remove flush jade's AWS session cache under the user cache
+	// dir, which testhome pins to the machine's real one on Linux.
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, ".cache"))
 }
 
 // agentExchangePlatform answers the credential-exchange contract with a token
