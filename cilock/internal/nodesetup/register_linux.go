@@ -46,7 +46,7 @@ const handoffTemp = ".agent-credentials.json.handoff"
 // HandoffDir is where root stages the principal for the node account: a
 // root-owned 0711 directory straight under /var/lib, which every account can
 // search. It cannot sit in SetupStateDir, which is 0700.
-const HandoffDir = "/var/lib/cilockd-handoff"
+const HandoffDir = nodeinstall.HandoffDir
 
 // agentStoreFile is the agent store's file name (auth.AgentStorePath).
 const agentStoreFile = "agent-credentials.json"

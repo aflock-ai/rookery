@@ -75,7 +75,7 @@ func TestUninstallPurgeDeletesOnlyWhatWasRecorded(t *testing.T) {
 	for _, c := range f.calls {
 		require.NotContains(t, c, "agent1", "touched an account nothing records")
 	}
-	for _, p := range []string{"/srv/agent2", "/home/agent2", agent2DropIn, NodeStateDir, NodeRuntimeDir} {
+	for _, p := range []string{"/srv/agent2", "/home/agent2", agent2DropIn, NodeStateDir, NodeRuntimeDir, SetupStateDir, HandoffDir} {
 		require.False(t, f.exists(p), "%s left by --purge", p)
 	}
 	for _, p := range []string{"/srv/agent1/build.log", agent1DropIn} {

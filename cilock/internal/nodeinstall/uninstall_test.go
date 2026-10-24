@@ -20,7 +20,7 @@ import (
 const agent1DropIn = "/etc/systemd/system/cilock-agent@agent1.service.d"
 
 // setupHost is what install plus setup leave: the boundary, the node's state and runtime
-// directories, the two install accounts, and agent1 with its drop-in and a workspace that has
+// directories, root's setup store and a hand-off a failed setup left behind, the two install accounts, and agent1 with its drop-in and a workspace that has
 // content. No node process is left (pgrep exits 1).
 func setupHost(t *testing.T) *fakeHost {
 	t.Helper()
@@ -28,6 +28,8 @@ func setupHost(t *testing.T) *fakeHost {
 	require.NoError(t, Install(f.Host))
 	f.mkfile(t, NodeStateDir+"/node.json", "{}")
 	f.mkfile(t, NodeStateDir+"/agent/agent-credentials.json", "{}")
+	f.mkfile(t, SetupStateDir+"/agent/agent-credentials.json", "{}")
+	f.mkfile(t, HandoffDir+"/agent-credentials.json", "{}")
 	require.NoError(t, os.MkdirAll(filepath.Join(f.Root, NodeRuntimeDir), 0o755))
 	f.agent(t, "agent1", "/srv/agent1")
 	f.mkfile(t, "/srv/agent1/build.log", "x")
@@ -87,13 +89,15 @@ func TestUninstallRemovesNoStateOrAccountAndPrintsEachWithItsCommand(t *testing.
 	for _, p := range []string{PolkitRulePath, nodeunit.TemplatePath, nodeunit.ShimPath} {
 		require.False(t, f.exists(p), "boundary file %s left", p)
 	}
-	for _, p := range []string{NodeStateDir + "/node.json", NodeRuntimeDir, "/srv/agent1/build.log", agent1DropIn} {
+	for _, p := range []string{NodeStateDir + "/node.json", NodeRuntimeDir, SetupStateDir, HandoffDir, "/srv/agent1/build.log", agent1DropIn} {
 		require.True(t, f.exists(p), "%s removed without --purge", p)
 	}
 	noAccountTouched(t, f.calls)
 	s := out.String()
 	require.Contains(t, lineWith(t, s, NodeStateDir, "rm -rf "+NodeStateDir), "node.json")
 	lineWith(t, s, NodeRuntimeDir, "rm -rf "+NodeRuntimeDir)
+	require.Contains(t, lineWith(t, s, SetupStateDir, "rm -rf "+SetupStateDir), "principal")
+	lineWith(t, s, HandoffDir, "rm -rf "+HandoffDir)
 	lineWith(t, s, "account cilockd", "userdel cilockd")
 	lineWith(t, s, "account cilock-noagent", "userdel cilock-noagent")
 	lineWith(t, s, "account agent1", "userdel agent1")
@@ -129,7 +133,7 @@ func TestUninstallListsOnlyWhatExists(t *testing.T) {
 	require.NoError(t, Uninstall(f.Host, &out, false))
 	s := out.String()
 	lineWith(t, s, "/srv/agent2", "rmdir /srv/agent2")
-	for _, absent := range []string{NodeStateDir, NodeRuntimeDir, "account agent2"} {
+	for _, absent := range []string{NodeStateDir, NodeRuntimeDir, SetupStateDir, HandoffDir, "account agent2"} {
 		require.NotContains(t, s, absent+" ")
 	}
 }

@@ -39,7 +39,7 @@ import (
 
 // SetupStateDir is root's own directory, outside the node account's: the
 // open approval request waits here between runs of setup.
-const SetupStateDir = "/var/lib/cilockd-setup"
+const SetupStateDir = nodeinstall.SetupStateDir
 
 // EK is this TPM's endorsement key: its DER SubjectPublicKeyInfo and, when
 // the TPM holds one, the manufacturer's certificate for it.

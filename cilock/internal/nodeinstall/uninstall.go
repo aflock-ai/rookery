@@ -35,9 +35,15 @@ const (
 	NodeStateDir = "/var/lib/cilockd/node"
 	// NodeRuntimeDir is the node's runtime directory.
 	NodeRuntimeDir = "/run/cilockd"
-	nodeConfigDir  = "/etc/cilockd"
-	nodesPage      = "/settings/directory?tab=organization#nodes"
-	rmRF           = "rm -rf "
+	// SetupStateDir is root's own 0700 directory for cilock node setup: the open approval
+	// request and root's copy of the redeemed principal wait here between runs.
+	SetupStateDir = "/var/lib/cilockd-setup"
+	// HandoffDir is where setup stages the principal for the node account. Setup removes it
+	// after the hand-off; a setup that failed part-way can leave it.
+	HandoffDir    = "/var/lib/cilockd-handoff"
+	nodeConfigDir = "/etc/cilockd"
+	nodesPage     = "/settings/directory?tab=organization#nodes"
+	rmRF          = "rm -rf "
 )
 
 // Leftover is one thing uninstall did not remove and the root command that removes it.
@@ -88,12 +94,14 @@ func (h Host) dropInWorkspace(name string) string {
 // workspace and agent drop-in still there. Only purgeRecorded deletes an account or workspace,
 // and only one install or setup recorded making.
 func (h Host) stateLeft(agents []agentRef, purge bool) ([]Leftover, error) {
-	left := make([]Leftover, 0, 6+len(agents)*3)
+	left := make([]Leftover, 0, 8+len(agents)*3)
 	for _, d := range []Leftover{
 		{What: NodeStateDir, Note: "node.json holds this TPM's key blobs; agent/ holds the agent's credentials"},
 		{What: NodeRuntimeDir, Note: "the node's runtime directory"},
 		{What: nodeunit.LaunchDir, Note: "launch directories, cleared at reboot"},
 		{What: nodeConfigDir, Note: "the node's egress allowlists"},
+		{What: SetupStateDir, Note: "setup's approval request and root's copy of the node's principal"},
+		{What: HandoffDir, Note: "the principal setup stages for the node; a failed setup can leave it"},
 	} {
 		l, err := h.dirLeft(d, purge)
 		if err != nil {
