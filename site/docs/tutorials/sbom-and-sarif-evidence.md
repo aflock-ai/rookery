@@ -29,7 +29,7 @@ Both attestors parse whatever matching file is in the step's products. Neither o
 
 So a report counts as **observed scanner execution** only when the scanner itself is the command CI/lock wrapped in that step, and your policy checks that step's `command-run` argv. A report produced elsewhere and copied into a step is an **imported report**: the evidence shows it was present and well-formed when it was collected, nothing more. If you need execution provenance for an imported report, require independently verifiable provenance from the system that produced it (its own signed attestation), not just the copy.
 
-The snippets below show only the inputs that matter for each pattern. In a real workflow, also set `platform-url` to your administrator-approved origin on every step, as the [GitHub Actions tutorial](./github-actions-pipeline.md) does. Without it, cilock-action signs and uploads to the hosted platform by default.
+The snippets below run the plain CLI in GitHub Actions steps, with `cilock` installed on `PATH` outside the checkout as the [release promotion gate](./release-promotion-gate.md#step-2-the-build-workflow-produces-evidence) does. They do not use `cilock-action` v1.0.4: its evidence records `command-run/v0.1` and keeps no file list, so it cannot pass the policy at the end of this page ([what v1.0.4 evidence cannot do](../reference/github-action.md#what-v104-evidence-cannot-do)). They show only the flags that matter for each pattern. In a real workflow, also pass `--platform-url` with your administrator-approved origin on every step. Without it, CI/lock signs and uploads to the hosted platform by default.
 
 ## Pattern 1: SBOM from a Go build with syft
 
@@ -37,22 +37,20 @@ Use two CI/lock steps — build then SBOM — so each tool's argv lands in its o
 
 ```yaml
 - name: build
-  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
   env:
     CGO_ENABLED: "0"
-  with:
-    step: build
-    command: go build -o bin/myapp ./cmd/myapp
-    attestations: environment git github
-    product-include-glob: "bin/*"
+  run: |
+    cilock run --step build -a environment,git,github \
+      --material-manifest --attestor-product-include-glob "bin/*" \
+      -o "$RUNNER_TEMP/build.json" \
+      -- go build -o bin/myapp ./cmd/myapp
 
 - name: sbom
-  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
-  with:
-    step: sbom
-    command: syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json
-    attestations: environment git github sbom
-    product-include-glob: "bin/*"
+  run: |
+    cilock run --step sbom -a environment,git,github,sbom \
+      --material-manifest --attestor-product-include-glob "bin/*" \
+      -o "$RUNNER_TEMP/sbom.json" \
+      -- syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json
 ```
 
 What happens:
@@ -69,12 +67,11 @@ Same shape, different attestor. The trick is letting the SAST tool fail without 
 
 ```yaml
 - name: sast
-  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
-  with:
-    step: sast
-    command: gosec -no-fail -fmt=sarif -out=gosec-results.sarif ./...
-    attestations: environment git github sarif
-    product-include-glob: "*.sarif"
+  run: |
+    cilock run --step sast -a environment,git,github,sarif \
+      --material-manifest --attestor-product-include-glob "*.sarif" \
+      -o "$RUNNER_TEMP/sast.json" \
+      -- gosec -no-fail -fmt=sarif -out=gosec-results.sarif ./...
 ```
 
 The `-no-fail` flag tells gosec to return 0 even when it finds issues — without it, CI/lock's `command-run/v0.2` attestor records a failed step and downstream attestors skip. The SARIF still carries the findings; the policy gate is the Rego over the captured SARIF, not the tool's exit code. (See [tools/gosec](../tools/gosec.mdx) for the full per-tool walkthrough.)
@@ -95,20 +92,18 @@ For OCI images, generate the SBOM from the saved image tarball alongside the bui
 
 ```yaml
 - name: docker-build
-  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
-  with:
-    step: docker-build
-    command: docker buildx build --metadata-file docker-metadata.json -t myapp:test -o type=docker,dest=image.tar .
-    attestations: environment git github docker oci
-    product-include-glob: "{docker-metadata.json,image.tar}"
+  run: |
+    cilock run --step docker-build -a environment,git,github,docker,oci \
+      --material-manifest --attestor-product-include-glob "{docker-metadata.json,image.tar}" \
+      -o "$RUNNER_TEMP/docker-build.json" \
+      -- docker buildx build --metadata-file docker-metadata.json -t myapp:test -o type=docker,dest=image.tar .
 
 - name: docker-sbom
-  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
-  with:
-    step: docker-sbom
-    command: syft image.tar -o cyclonedx-json=image-bom.cdx.json
-    attestations: environment git github sbom
-    product-include-glob: "image-bom.cdx.json"
+  run: |
+    cilock run --step docker-sbom -a environment,git,github,sbom \
+      --material-manifest --attestor-product-include-glob "image-bom.cdx.json" \
+      -o "$RUNNER_TEMP/docker-sbom.json" \
+      -- syft image.tar -o cyclonedx-json=image-bom.cdx.json
 ```
 
 Each step gets its own signed attestation: `docker-build` carries the buildx metadata, the OCI image (via the `oci` attestor), and the image tarball as a product; `docker-sbom` carries the SBOM with the image tarball as material — so a release-gate policy can verify the SBOM was generated against the image that buildx actually produced.
@@ -153,8 +148,8 @@ The whole point is making absence a build-blocker. Each requirement goes on the 
 
 `artifactsFrom` is strict: every file the `sbom` step read must be a product or material of `build` with the same digest. Three things keep a real pipeline inside that rule (tested with cilock v4.6.2 on the direct CLI):
 
-- **Keep evidence out of the working tree.** Write each step's `--outfile` (the action's `outfile:`) outside the checkout, for example under `$RUNNER_TEMP`. Otherwise the build's attestation file is an untracked input of the next step, and verification refuses it.
-- **Retain the file inventory.** The comparison needs each step's full material inventory. Pass `--material-manifest` to each `cilock run`. The action has no input for this flag and refuses `cilock-args`, so run these steps with the CLI directly, for example `cilock run --step build --material-manifest --attestor-product-include-glob "bin/*" -o "$RUNNER_TEMP/build.json" -- go build -o bin/myapp ./cmd/myapp`. Without it, verification stops with `required file inventory is unavailable: material details were omitted`.
+- **Keep evidence out of the working tree.** Write each step's `--outfile` outside the checkout, for example under `$RUNNER_TEMP` as the snippets above do. Otherwise the build's attestation file is an untracked input of the next step, and verification refuses it.
+- **Retain the file inventory.** The comparison needs each step's full material inventory, which is why every snippet above passes `--material-manifest`. Without it, verification stops with `required file inventory is unavailable: material details were omitted`.
 - **Name every step's evidence and artifact at verify time.** Verify needs a collection for every step the policy lists. So pass all three envelopes, point it at the binary, and pass the digests of the SBOM and the SARIF so the `sbom` and `sast` collections are found too:
 
   ```bash

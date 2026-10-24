@@ -90,7 +90,9 @@ cilock verify -f myapp -p policy.signed.json -k policy-key.pub -a build.bundle.j
 
 Covers GitHub-hosted runners, self-hosted runners, and a GitHub-hosted job that signs in a reusable workflow. Levels: SLSA Build L0, L1, L2 and ALPS 0, 1.
 
-**Prerequisites:** a workflow with `id-token: write`. Nothing else: the action signs keyless against the TestifySec Platform Fulcio with the job's GitHub OIDC token and timestamps against the platform TSA.
+**Prerequisites:** a workflow with `id-token: write`. Nothing else: CI/lock signs keyless against the TestifySec Platform Fulcio with the job's GitHub OIDC token and timestamps against the platform TSA.
+
+The job runs the plain CLI. Evidence from `cilock-action` v1.0.4 keeps no file list, so the `cilock verify -f` below cannot pass on it ([what v1.0.4 evidence cannot do](../reference/github-action.md#what-v104-evidence-cannot-do)).
 
 ```yaml title=".github/workflows/build.yml"
 permissions:
@@ -102,13 +104,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
-        with:
-          step: build
-          command: "go build -o myapp ./"
-          attestations: environment git github slsa
-          enable-archivista: false
-          outfile: build.bundle.json
+      # Outside the checkout, so the download is not a material.
+      - name: Install cilock
+        working-directory: ${{ runner.temp }}
+        run: |
+          VERSION=v4.6.2
+          ARCHIVE="cilock-${VERSION#v}-linux-amd64.tar.gz"
+          curl -fsSLO "https://cilock.dev/dl/${VERSION}/${ARCHIVE}"
+          curl -fsSLO "https://cilock.dev/dl/${VERSION}/${ARCHIVE}.sha256"
+          # Check only the archive's line of the sidecar; a mismatch stops the job.
+          grep " ${ARCHIVE}\$" "${ARCHIVE}.sha256" > "${ARCHIVE}.line"
+          sha256sum --strict -c "${ARCHIVE}.line"
+          tar xzf "${ARCHIVE}" cilock
+          sudo install -m 0755 cilock /usr/local/bin/cilock
+      - name: Build with evidence
+        run: |
+          cilock run --step build -a environment,git,github,slsa \
+            --enable-archivista=false -o build.bundle.json \
+            -- go build -o myapp ./
       - uses: actions/upload-artifact@v4
         with:
           name: build-evidence
@@ -121,7 +134,7 @@ jobs:
 
 - A self-hosted runner uses the same workflow with its own `runs-on`. Its Build L2 cell, once supported, also rests on interpretation I2.
 - To tell the two apart, pin the runner type too: add `"RunnerEnvironment": "github-hosted"` (or `"self-hosted"`) under `extensions` when the certificate carries that extension. Check with `jq -r '.signatures[0].certificate' build.bundle.json | base64 -d | openssl x509 -noout -text`.
-- To chain to the public Sigstore root instead of the platform CA, set the Fulcio and timestamp inputs shown in the [CI quickstart](../getting-started/quickstart-ci.md#signing-with-the-public-sigstore-fulcio-optional). That gives up ALPS 1, which needs a platform-issued identity.
+- To chain to the public Sigstore root instead of the platform CA, use the flags in the [public Sigstore alternative](#public-sigstore-alternative). That gives up ALPS 1, which needs a platform-issued identity.
 
 ## GitHub-hosted Windows runners {#github-actions-windows}
 

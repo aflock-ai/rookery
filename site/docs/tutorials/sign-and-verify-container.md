@@ -29,26 +29,29 @@ Two signing tools, two pieces of evidence, both verifiable independently.
 
 ## Step 1: Build with attestation evidence
 
-The build step uses cilock-action with the `docker` and `oci` attestors so the resulting attestation includes both the buildx metadata and the OCI image layer digests:
+The build step runs CI/lock with the `docker` and `oci` attestors so the resulting attestation includes both the buildx metadata and the OCI image layer digests. It runs the plain CLI, installed on `PATH` outside the checkout as the [release promotion gate](./release-promotion-gate.md#step-2-the-build-workflow-produces-evidence) does: `cilock-action` v1.0.4 keeps no file list, so a policy that links the SBOM to the image cannot pass on its evidence ([what v1.0.4 evidence cannot do](../reference/github-action.md#what-v104-evidence-cannot-do)).
 
 ```yaml
 - name: docker-build
-  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
-  with:
-    step: docker-build
-    platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
-    command: docker buildx build --metadata-file docker-metadata.json -t ghcr.io/${{ github.repository }}:${{ github.sha }} -o type=docker,dest=image.tar .
-    attestations: environment git github docker oci
-    product-include-glob: "{docker-metadata.json,image.tar}"
+  env:
+    CILOCK_PLATFORM_URL: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
+    IMAGE: ghcr.io/${{ github.repository }}:${{ github.sha }}
+  run: |
+    cilock run --step docker-build --platform-url "$CILOCK_PLATFORM_URL" \
+      -a environment,git,github,docker,oci --material-manifest \
+      --attestor-product-include-glob "{docker-metadata.json,image.tar}" \
+      -o "$RUNNER_TEMP/docker-build.json" \
+      -- docker buildx build --metadata-file docker-metadata.json -t "$IMAGE" -o type=docker,dest=image.tar .
 
 - name: docker-sbom
-  uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
-  with:
-    step: docker-sbom
-    platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
-    command: syft image.tar -o cyclonedx-json=image-bom.cdx.json
-    attestations: environment git github sbom
-    product-include-glob: "image-bom.cdx.json"
+  env:
+    CILOCK_PLATFORM_URL: ${{ vars.CILOCK_PLATFORM_URL }}
+  run: |
+    cilock run --step docker-sbom --platform-url "$CILOCK_PLATFORM_URL" \
+      -a environment,git,github,sbom --material-manifest \
+      --attestor-product-include-glob "image-bom.cdx.json" \
+      -o "$RUNNER_TEMP/docker-sbom.json" \
+      -- syft image.tar -o cyclonedx-json=image-bom.cdx.json
 ```
 
 Each step gets its own signed attestation: `docker-build` carries the buildx metadata + the OCI image content (via the `docker` and `oci` attestors); `docker-sbom` carries the SBOM with the image tarball as material — so a release-gate policy can verify the SBOM was generated against the image that buildx actually produced.
@@ -61,7 +64,7 @@ Why each attestor:
 - **`oci`** unpacks the saved image tarball and digests every layer + manifest
 - **`sbom`** parses the CycloneDX SBOM that syft generated against the image
 
-The `--attestor-product-include-glob` filter ensures CI/lock captures all three artifact files in the `product` attestation.
+The `--attestor-product-include-glob` filters keep each step's `product` attestation to its artifact files, and `--material-manifest` keeps the file lists the cross-step check compares. An empty `--platform-url` turns the platform off, so an unset `CILOCK_PLATFORM_URL` cannot send the evidence to the hosted platform by accident.
 
 ## Step 2: Push the image and cosign-sign it
 

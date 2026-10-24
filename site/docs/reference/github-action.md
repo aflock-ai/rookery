@@ -34,26 +34,27 @@ For a step that needs artifact (`-f`) or cross-step (`artifactsFrom`) verificati
 
 ## Multi-step chain via `step` names
 
-This section needs a release newer than v1.0.4 (see above). With v1.0.4, chain the steps with the plain CLI.
+CI/lock's policy language lets you declare relationships between attested steps. By giving each step a distinct name and declaring `artifactsFrom` in the verification policy, the verifier enforces that step N's materials match step N-1's products byte-for-byte. This is how CI/lock's own release pipeline chains `vendor-cilock-deps` → `release-build` — see [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary.md).
 
-CI/lock's policy language lets you declare relationships between attested steps. By giving each `cilock-action` invocation a distinct `step:` name and declaring `artifactsFrom` in the verification policy, the verifier enforces that step N's materials match step N-1's products byte-for-byte. This is how CI/lock's own release pipeline chains `vendor-cilock-deps` → `release-build` — see [Verify the `cilock` binary](../getting-started/verify-the-cilock-binary.md).
+v1.0.4 evidence cannot pass that check (see above), so run chained steps with the plain CLI in the same workflow. Install `cilock` on `PATH` first, outside the checkout, as the [release promotion gate](../tutorials/release-promotion-gate.md#step-2-the-build-workflow-produces-evidence) does. `--material-manifest` keeps the file inventory the comparison reads, and the outfiles go under `$RUNNER_TEMP` so one step's evidence is not an input of the next:
 
 ```yaml
 # Step 1 — vendor
-- uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
-  with:
-    step: vendor-deps        # ← policy declares this step
-    command: go mod vendor
-    outfile: dist/vendor.attestation.json
+- name: vendor-deps
+  run: |
+    cilock run --step vendor-deps --material-manifest \
+      -o "$RUNNER_TEMP/vendor.attestation.json" \
+      -- go mod vendor
 
-# Step 2 — build, references step 1 via artifactsFrom in your policy
-- uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
-  with:
-    step: app-build
-    command: go build -mod=vendor -o app ./cmd/app
-    outfile: dist/build.attestation.json
-    trace: "true"            # ← required for the hermetic / network-egress Rego
+# Step 2 — build; the policy chains app-build to vendor-deps
+- name: app-build
+  run: |
+    cilock run --step app-build --material-manifest --trace \
+      -o "$RUNNER_TEMP/build.attestation.json" \
+      -- go build -mod=vendor -o app ./cmd/app
 ```
+
+`--trace` records network egress and file operations for the hermetic Rego gates.
 
 ## Required permissions
 

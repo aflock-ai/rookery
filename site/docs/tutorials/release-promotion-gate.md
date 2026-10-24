@@ -137,25 +137,38 @@ jobs:
       - name: Install syft
         run: go install github.com/anchore/syft/cmd/syft@v1.54.1
 
+      # The plain CLI, outside the checkout so the download is not a material.
+      - name: Install cilock
+        working-directory: ${{ runner.temp }}
+        run: |
+          VERSION=v4.6.2
+          ARCHIVE="cilock-${VERSION#v}-linux-amd64.tar.gz"
+          curl -fsSLO "https://cilock.dev/dl/${VERSION}/${ARCHIVE}"
+          curl -fsSLO "https://cilock.dev/dl/${VERSION}/${ARCHIVE}.sha256"
+          # Check only the archive's line of the sidecar; a mismatch stops the job.
+          grep " ${ARCHIVE}\$" "${ARCHIVE}.sha256" > "${ARCHIVE}.line"
+          sha256sum --strict -c "${ARCHIVE}.line"
+          tar xzf "${ARCHIVE}" cilock
+          sudo install -m 0755 cilock /usr/local/bin/cilock
+
       - name: build
-        uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
         env:
           CGO_ENABLED: "0"
-        with:
-          step: build
-          platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
-          command: go build -o bin/myapp ./cmd/myapp
-          attestations: environment git github
-          product-include-glob: "bin/*"
+          CILOCK_PLATFORM_URL: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
+        run: |
+          cilock run --step build --platform-url "$CILOCK_PLATFORM_URL" \
+            -a environment,git,github --attestor-product-include-glob "bin/*" \
+            -o "$RUNNER_TEMP/build.attestation.json" \
+            -- go build -o bin/myapp ./cmd/myapp
 
       - name: sbom
-        uses: aflock-ai/cilock-action@d39bb9b17e392520f9e7eef17cf355c027a5c283 # v1.0.4
-        with:
-          step: sbom
-          platform-url: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
-          command: syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json
-          attestations: environment git github sbom
-          product-include-glob: "bin/*"
+        env:
+          CILOCK_PLATFORM_URL: ${{ vars.CILOCK_PLATFORM_URL }}
+        run: |
+          cilock run --step sbom --platform-url "$CILOCK_PLATFORM_URL" \
+            -a environment,git,github,sbom --attestor-product-include-glob "bin/*" \
+            -o "$RUNNER_TEMP/sbom.attestation.json" \
+            -- syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json
 
       - name: Build and push image
         uses: docker/build-push-action@v5
@@ -165,7 +178,7 @@ jobs:
           tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
 ```
 
-Each merge to `main` produces a signed SBOM + build attestation, uploaded to Archivista by default.
+Each merge to `main` produces a signed SBOM + build attestation, uploaded to the Archivista derived from `--platform-url`. The steps run the plain CLI rather than `cilock-action` v1.0.4, whose evidence records `command-run/v0.1` and cannot pass the `command-run/v0.2` requirement in the policy above ([what v1.0.4 evidence cannot do](../reference/github-action.md#what-v104-evidence-cannot-do)). An empty `--platform-url` turns the platform off, so an unset `CILOCK_PLATFORM_URL` cannot send the evidence to the hosted platform by accident.
 
 ## Step 3: The promote workflow (gates on policy)
 
