@@ -2044,3 +2044,33 @@ func (w *watchedSet) addAndReturnNew(pid, ppid uint32) bool {
 func openEBPFConsumer() (*ebpf.Consumer, error) {
 	return ebpf.Open()
 }
+
+// ebpfConsumerStart opens the consumer and arms it for the child about to be
+// started. BootstrapRoot fires a sentinel prctl whose kprobe records cilock's
+// KERNEL-GLOBAL tgid as the root — namespace-agnostic, so capture works in
+// nested PID namespaces (Docker/colima/K8s), not just the host namespace. The
+// filter is enabled NOW (before c.Start) so the child's first openat
+// (typically /lib/ld-linux.so) is captured. A variable so tests can stand in
+// for a kernel that passes the probe and still cannot run the programs.
+var ebpfConsumerStart = func() (*ebpf.Consumer, error) {
+	consumer, err := openEBPFConsumer()
+	if err != nil {
+		return nil, err
+	}
+	if err := consumer.BootstrapRoot(); err != nil {
+		_ = consumer.Close()
+		return nil, fmt.Errorf("eBPF filter setup: %w", err)
+	}
+	if err := consumer.EnableFilter(); err != nil {
+		_ = consumer.Close()
+		return nil, fmt.Errorf("eBPF filter enable: %w", err)
+	}
+	return consumer, nil
+}
+
+// traceModeIsAuto reports whether the operator left the backend to cilock
+// (CILOCK_TRACE_MODE unset or "auto"), as opposed to asking for one.
+func traceModeIsAuto() bool {
+	m := strings.ToLower(strings.TrimSpace(os.Getenv(EnvVarTraceMode)))
+	return m == "" || m == "auto"
+}

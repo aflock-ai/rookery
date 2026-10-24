@@ -17,9 +17,13 @@
 package commandrun
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 )
 
 func TestSelectTraceMode_ExplicitPtrace(t *testing.T) {
@@ -113,4 +117,46 @@ func TestLogTraceModeStartup_DoesntPanic(t *testing.T) {
 	logTraceModeStartup(traceModePtrace, "ptrace")
 	logTraceModeStartup(traceModePtrace, "")
 	_ = os.Stderr
+}
+
+// RHEL and Rocky 8 (4.18) pass the eBPF probe (bpf(2), a hash map and a kprobe
+// load all work), but the tracer's own programs need a task_storage map, which
+// arrived in 5.11, so starting it fails with "map task_storage: map create:
+// invalid argument". In auto mode that refused every root run on Rocky 8; the
+// operator asked for any backend, so the run must fall back to ptrace before
+// the child starts. An explicit eBPF request still fails loudly.
+func TestPreStartFallsBackToPtraceWhenEBPFCannotStart(t *testing.T) {
+	prevProbe, prevStart := ebpfProbe, ebpfConsumerStart
+	ebpfProbe = func() ebpfProbeResult { return ebpfProbeResult{available: true, bpfSyscallExists: true} }
+	ebpfConsumerStart = func() (*ebpf.Consumer, error) {
+		return nil, errors.New("instantiate BPF: map task_storage: map create: invalid argument")
+	}
+	t.Cleanup(func() { ebpfProbe, ebpfConsumerStart = prevProbe, prevStart })
+
+	for _, requested := range []string{"", "auto"} {
+		t.Run("auto="+requested, func(t *testing.T) {
+			t.Setenv(EnvVarTraceMode, requested)
+			r := &CommandRun{}
+			c := exec.Command("true")
+			if err := r.preStartTracingSetup(c); err != nil {
+				t.Fatalf("auto mode refused the run instead of falling back: %v", err)
+			}
+			if r.resolvedTraceBackend != traceModePtrace.String() {
+				t.Fatalf("backend = %q, want %q", r.resolvedTraceBackend, traceModePtrace.String())
+			}
+			if c.SysProcAttr == nil || !c.SysProcAttr.Ptrace {
+				t.Fatal("the child is not configured for ptrace")
+			}
+			if r.ebpfConsumer != nil {
+				t.Fatal("a consumer is kept after the fallback")
+			}
+		})
+	}
+	t.Run("explicit ebpf", func(t *testing.T) {
+		t.Setenv(EnvVarTraceMode, "ebpf")
+		r := &CommandRun{}
+		if err := r.preStartTracingSetup(exec.Command("true")); err == nil || !strings.Contains(err.Error(), "task_storage") {
+			t.Fatalf("explicit eBPF must fail loudly with the cause, got %v", err)
+		}
+	})
 }

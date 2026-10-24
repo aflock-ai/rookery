@@ -491,36 +491,32 @@ func (r *CommandRun) preStartTracingSetup(c *exec.Cmd) error {
 	if err != nil {
 		return err
 	}
+	if mode == traceModeEBPF && r.ebpfConsumer == nil {
+		consumer, err := ebpfConsumerStart()
+		if err == nil {
+			r.ebpfConsumer = consumer
+		} else {
+			// The probe only proves bpf(2), a hash map and a kprobe load.
+			// The tracer's programs need more (a task_storage map, Linux
+			// 5.11), so a kernel such as RHEL 8's 4.18 passes the probe and
+			// still cannot run them. In auto mode the operator asked for any
+			// backend: fall back while the child is not yet started, and say
+			// why. An explicit eBPF request keeps the hard error.
+			if !traceModeIsAuto() {
+				return fmt.Errorf("eBPF tracing requested but failed to attach kprobes: %w", err)
+			}
+			fmt.Fprintf(os.Stderr,
+				"cilock-trace: eBPF passed the probe but the tracer could not start (%v); falling back to ptrace+seccomp. "+
+					"Set CILOCK_TRACE_MODE=ebpf to make this a hard error.\n", err)
+			mode = traceModePtrace
+		}
+	}
 	// Resolve ONCE. trace() dispatches on this recorded backend rather than
 	// probing again: a second probe both repeated the fallback warning and
 	// could disagree with the first, leaving the child started for one
 	// backend and traced by the other.
 	r.resolvedTraceBackend = mode.String()
 	configureTraceeForMode(c, mode)
-	if mode != traceModeEBPF {
-		return nil
-	}
-	if r.ebpfConsumer != nil {
-		return nil // already open (test re-entry)
-	}
-	consumer, err := openEBPFConsumer()
-	if err != nil {
-		return fmt.Errorf("eBPF tracing requested but failed to attach kprobes: %w", err)
-	}
-	// Seed the in-kernel bootstrap signal so the to-be-forked tracee's
-	// subtree is watched. BootstrapRoot fires a sentinel prctl whose kprobe
-	// records cilock's KERNEL-GLOBAL tgid as the root — namespace-agnostic,
-	// so capture works in nested PID namespaces (Docker/colima/K8s), not just
-	// the host namespace. Enable the filter NOW (before c.Start) so the
-	// child's first openat (typically /lib/ld-linux.so) is captured.
-	if err := consumer.BootstrapRoot(); err != nil {
-		_ = consumer.Close()
-		return fmt.Errorf("eBPF filter setup: %w", err)
-	}
-	if err := consumer.EnableFilter(); err != nil {
-		_ = consumer.Close()
-		return fmt.Errorf("eBPF filter enable: %w", err)
-	}
 	// V2: read-tap is ON BY DEFAULT in trace mode. It's the only mode
 	// that produces correct digests for short-lived processes opening
 	// relative paths (cc1/javac/many compilers). The pre-V2 path-hash
@@ -551,7 +547,6 @@ func (r *CommandRun) preStartTracingSetup(c *exec.Cmd) error {
 	// source; the openat-time path-hash remains as the no-fanotify fallback.
 	// EnableReadTap is intentionally never called (the tap content path is
 	// being removed; this locks in the validated default).
-	r.ebpfConsumer = consumer
 	return nil
 }
 
