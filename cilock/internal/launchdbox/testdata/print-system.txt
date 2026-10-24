@@ -1,0 +1,14 @@
+system = {
+	services = {
+		       0      - 	com.apple.backgroundassets.managed.relay.service
+		       0      0 	com.apple.security.agent.login.00000000-0000-0000-0000-0000000186B6
+		     662      - 	com.apple.driverkit.AppleUserHIDDrivers-0x10000137c
+		       0      - 	com.apple.rpmuxd
+		   48346      - 	com.apple.lskdd
+		     842      - 	com.apple.kernelmanager_helper
+	}
+	attractive services = {
+		com.apple.UnknownSendersBlastDoorService
+		com.apple.SourceKitService.6.4.0.34.1_default
+	}
+}

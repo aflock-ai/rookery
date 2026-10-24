@@ -59,6 +59,9 @@ type Handshake interface {
 	Run(ctx context.Context, l Launch) error
 }
 
+// stateInactive is the ActiveState of a unit, or a box job, that is not running.
+const stateInactive = "inactive"
+
 // ErrNotQueued: the manager answered the start with an error; no job exists.
 var ErrNotQueued = errors.New("start job not queued")
 
@@ -214,7 +217,7 @@ func (s *Server) prepare(ctx context.Context, peer PeerCred, req Request) (Launc
 	if st.NeedReload {
 		return Launch{}, fmt.Errorf("unit for %s has changed on disk since systemd loaded it; run systemctl daemon-reload", req.User)
 	}
-	if st.ActiveState != "inactive" && st.ActiveState != "failed" {
+	if st.ActiveState != stateInactive && st.ActiveState != "failed" {
 		return Launch{}, fmt.Errorf("unit for %s is %s, not inactive", req.User, st.ActiveState)
 	}
 	template, err := s.ReadFile(st.Fragment)
@@ -322,7 +325,7 @@ func (s *Server) track(ctx context.Context, e *live) {
 // judge reports whether st ends e's tracking, setting e.end when the end
 // is e's own invocation's and systemd recorded how its main process ended.
 func (e *live) judge(st UnitState) bool {
-	ended := st.ActiveState == "inactive" || st.ActiveState == "failed"
+	ended := st.ActiveState == stateInactive || st.ActiveState == "failed"
 	if st.InvocationID != e.InvocationID && (!ended || st.InvocationID != "") {
 		return true // another invocation: e's end was not seen
 	}

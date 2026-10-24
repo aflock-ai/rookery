@@ -49,14 +49,11 @@ func unixPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	return client, server
 }
 
-// Until the darwin backend lands (macos-es-observer.md section 13.2, 5d-3b
-// and 5d-3c), a darwin node names no requester, serves no sign.sock peer and
-// issues no receipt: each refuses rather than read a Linux source.
+// Until the rest of the darwin backend lands (macos-es-observer.md section
+// 13.2, 5d-3b and 5d-3c), a darwin node serves no sign.sock peer and issues
+// no receipt: each refuses rather than read a Linux source.
 func TestDarwinBackendRefusesUntilItLands(t *testing.T) {
 	_, server := unixPair(t)
-
-	_, err := peerCred(server)
-	require.ErrorIs(t, err, errNoDarwinBackend)
 
 	code, err := (&SignerDoor{}).checkPeer(context.Background(), nil, Launch{UID: 501}, server)
 	require.ErrorIs(t, err, errNoDarwinBackend)
@@ -66,15 +63,19 @@ func TestDarwinBackendRefusesUntilItLands(t *testing.T) {
 	require.ErrorIs(t, err, errNoDarwinBackend)
 }
 
-// A launch on darwin is refused at the first backend call, before a
-// handshake or a receipt: the requester cannot be named.
-func TestDarwinServeRefusesTheRequester(t *testing.T) {
-	client, server := unixPair(t)
-	done := make(chan struct{})
-	go func() { defer close(done); (&Server{}).serveConn(context.Background(), server) }()
-	_, _ = client.Write([]byte(`{"type":"launch.request","user":"agent","argv":["x"]}` + "\n"))
-	buf := make([]byte, 1)
-	n, _ := client.Read(buf)
-	<-done
-	require.Zero(t, n, "a connection whose peer cannot be named gets no answer")
+// The requester is the kernel's: LOCAL_PEERPID for the pid, LOCAL_PEERCRED
+// for the uid and primary gid of the process that connected.
+func TestDarwinPeerCredIsTheConnectingProcess(t *testing.T) {
+	_, server := unixPair(t)
+	peer, err := peerCred(server)
+	require.NoError(t, err)
+	require.Equal(t, PeerCred{PID: os.Getpid(), UID: os.Geteuid(), GID: os.Getegid()}, peer)
+}
+
+// A connection that is not a unix socket's has no peer to read.
+func TestDarwinPeerCredRefusesAClosedConn(t *testing.T) {
+	_, server := unixPair(t)
+	require.NoError(t, server.Close())
+	_, err := peerCred(server)
+	require.Error(t, err)
 }
