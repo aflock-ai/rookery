@@ -41,7 +41,7 @@ func darwinFixture(t *testing.T) LaunchDarwin {
 		ID: l.ID, StartedAt: l.StartedAt,
 		Host:    nodeevidence.HostDarwin{OS: "darwin", OSVersion: "27.2", Kernel: "27.2.0", Launchd: "7.0.0"},
 		Profile: pr, UID: 502, Argv: l.Argv, Hello: l.Hello, SessionKey: l.SessionKey,
-		Job: nodeevidence.LaunchdJob{Label: pr.Label, Runs: 3, PID: 4242},
+		Job: nodeevidence.LaunchdJob{Label: pr.Label, Runs: 3, PID: 4242, AgentPID: 4243},
 		Readback: []nodeevidence.Fact{
 			{Fact: nodeevidence.FactUID, Value: "502", Status: nodeevidence.StatusObserved, Source: "node:/proc_pidinfo"},
 			{Fact: nodeevidence.FactStartSocketMode, Value: "0600", Status: nodeevidence.StatusObserved, Source: "node:/lstat"},
@@ -94,9 +94,9 @@ func TestStatementV5IsADarwinReceipt(t *testing.T) {
 		NetworkIP: "unknown", DeniedPaths: []nodeevidence.SandboxDenied{}}, lb.Sandbox)
 }
 
-func TestStatementV5CarriesAnObservedSandboxOnTheJobPID(t *testing.T) {
+func TestStatementV5CarriesAnObservedSandboxOnTheAgentPID(t *testing.T) {
 	l := darwinFixture(t)
-	l.Sandbox = &nodeevidence.Sandbox{Status: nodeevidence.StatusObserved, Source: "node:sandbox_check", PID: l.Job.PID, NetworkIP: "denied",
+	l.Sandbox = &nodeevidence.Sandbox{Status: nodeevidence.StatusObserved, Source: "node:sandbox_check", PID: l.Job.AgentPID, NetworkIP: "denied",
 		DeniedPaths: []nodeevidence.SandboxDenied{{Path: "/var/run/docker.sock", Status: "denied"}}}
 	b, err := StatementV5(l, &key(t, elliptic.P256()).PublicKey)
 	require.NoError(t, err)
@@ -114,6 +114,8 @@ func TestStatementV5RefusesWhatItCannotStandBehind(t *testing.T) {
 		"job of another box":          func(l *LaunchDarwin) { l.Job.Label = nodeevidence.LabelPrefix + "agent2" },
 		"job with no pid":             func(l *LaunchDarwin) { l.Job.PID = 0 },
 		"job never started":           func(l *LaunchDarwin) { l.Job.Runs = 0 },
+		"job with no agent pid":       func(l *LaunchDarwin) { l.Job.AgentPID = 0 },
+		"agent pid is the job's":      func(l *LaunchDarwin) { l.Job.AgentPID = l.Job.PID },
 		"uppercase launch id":         func(l *LaunchDarwin) { l.ID = strings.ToUpper(l.ID) },
 		"no start time":               func(l *LaunchDarwin) { l.StartedAt = time.Time{} },
 		"root agent":                  func(l *LaunchDarwin) { l.UID = 0 },
@@ -123,7 +125,8 @@ func TestStatementV5RefusesWhatItCannotStandBehind(t *testing.T) {
 		"no principal":                func(l *LaunchDarwin) { l.Principal = "" },
 		"unknown coverage":            func(l *LaunchDarwin) { l.SameUIDOutsideUnit = "maybe" },
 		"malformed fact":              func(l *LaunchDarwin) { l.Readback[0].Source = "/lstat" },
-		"sandbox read on another pid": func(l *LaunchDarwin) { l.Sandbox = observedOn(l.Job.PID + 1) },
+		"sandbox read on another pid": func(l *LaunchDarwin) { l.Sandbox = observedOn(l.Job.AgentPID + 1) },
+		"sandbox read on the job pid": func(l *LaunchDarwin) { l.Sandbox = observedOn(l.Job.PID) },
 		"unread sandbox names a pid": func(l *LaunchDarwin) {
 			l.Sandbox = &nodeevidence.Sandbox{Status: nodeevidence.StatusUnavailable, Source: "node:sandbox_check", PID: 7,
 				NetworkIP: "unknown", DeniedPaths: []nodeevidence.SandboxDenied{}}
@@ -132,9 +135,9 @@ func TestStatementV5RefusesWhatItCannotStandBehind(t *testing.T) {
 			l.Sandbox = &nodeevidence.Sandbox{Status: nodeevidence.StatusUnavailable, Source: "node:sandbox_check",
 				NetworkIP: "denied", DeniedPaths: []nodeevidence.SandboxDenied{}}
 		},
-		"sandbox status outside the enum": func(l *LaunchDarwin) { s := observedOn(l.Job.PID); s.Status = "configured"; l.Sandbox = s },
+		"sandbox status outside the enum": func(l *LaunchDarwin) { s := observedOn(l.Job.AgentPID); s.Status = "configured"; l.Sandbox = s },
 		"denied path status outside the enum": func(l *LaunchDarwin) {
-			s := observedOn(l.Job.PID)
+			s := observedOn(l.Job.AgentPID)
 			s.DeniedPaths[0].Status = "inaccessible"
 			l.Sandbox = s
 		},

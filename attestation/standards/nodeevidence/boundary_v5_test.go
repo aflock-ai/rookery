@@ -31,6 +31,8 @@ const (
 	testPlistTemplate = "1111111111111111111111111111111111111111111111111111111111111111"
 	testSeatbelt      = "2222222222222222222222222222222222222222222222222222222222222222"
 	testJobPID        = 4242
+	// testAgentPID is the shim, then the agent: the observer's child, never the job itself.
+	testAgentPID = 4243
 )
 
 // darwinCase is valid(t) carried over to a Mac: the same registration,
@@ -65,11 +67,11 @@ func exampleDarwin(t *testing.T, v4 LaunchBoundary) LaunchBoundaryV5 {
 		Profile: pr,
 		Agent:   v4.Agent,
 		Session: SessionDarwin{KeySHA256: v4.Session.KeySHA256, KeyCustody: v4.Session.KeyCustody, Principal: v4.Session.Principal,
-			Job: LaunchdJob{Label: LabelPrefix + "agent1", Runs: 1, PID: testJobPID}},
+			Job: LaunchdJob{Label: LabelPrefix + "agent1", Runs: 1, PID: testJobPID, AgentPID: testAgentPID}},
 		Readback: []Fact{{Fact: FactUID, Value: strconv.Itoa(v4.Agent.UID), Status: StatusObserved, Source: "node:/proc_pidinfo"},
 			{Fact: FactStartSocketMode, Value: "0600", Status: StatusObserved, Source: "node:/lstat"},
 			{Fact: FactStartSocketOwnerIsNode, Value: "true", Status: StatusObserved, Source: "node:/lstat"}},
-		Sandbox:  Sandbox{Status: StatusObserved, Source: "node:sandbox_check", PID: testJobPID, NetworkIP: "denied", DeniedPaths: denied},
+		Sandbox:  Sandbox{Status: StatusObserved, Source: "node:sandbox_check", PID: testAgentPID, NetworkIP: "denied", DeniedPaths: denied},
 		Egress:   Egress{Mode: EgressModeNone},
 		Coverage: CoverageV5{LaterImages: "not-covered", SameUIDOutsideUnit: "none-at-launch", Descendants: DescendantsES},
 	}
@@ -174,10 +176,17 @@ func TestVerifyRefusesADarwinReceipt(t *testing.T) {
 		// B4: the session names the box's own launchd job (section 2.1).
 		{"job of another box", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.Label = LabelPrefix + "agent2" }},
 		{"job outside the box namespace", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.Label = "com.apple.sshd" }},
-		{"job with no pid", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.PID, c.lb.Sandbox.PID = 0, 0 }},
+		{"job with no pid", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.PID = 0 }},
+		{"job with no agent pid", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.AgentPID, c.lb.Sandbox.PID = 0, 0 }},
+		// The job's process is the ES observer, which is never sandboxed
+		// (macos-es-observer.md section 13.3): an agent pid naming it is refused.
+		{"agent pid is the job's (the observer)", CheckProfile, func(_ *testing.T, c *darwinCase) {
+			c.lb.Session.Job.AgentPID, c.lb.Sandbox.PID = testJobPID, testJobPID
+		}},
 		{"job never started", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.Runs = 0 }},
-		// B4m: the sandbox reading binds to the job's pid (M2).
-		{"sandbox read on another pid", CheckMounts, func(_ *testing.T, c *darwinCase) { c.lb.Sandbox.PID = testJobPID + 1 }},
+		// B4m: the sandbox reading binds to the agent's pid (M2, section 2.2).
+		{"sandbox read on another pid", CheckMounts, func(_ *testing.T, c *darwinCase) { c.lb.Sandbox.PID = testAgentPID + 1 }},
+		{"sandbox read on the job's pid (the observer)", CheckMounts, func(_ *testing.T, c *darwinCase) { c.lb.Sandbox.PID = testJobPID }},
 		{"sandbox read on no pid", CheckMounts, func(_ *testing.T, c *darwinCase) { c.lb.Sandbox.PID = 0 }},
 		// B7 reads the darwin session's key members as it reads v4's.
 		{"session key not the subject", CheckSessionBinding, func(_ *testing.T, c *darwinCase) { c.lb.Session.KeySHA256 = hex64("9") }},
@@ -312,6 +321,8 @@ func TestBoundaryV5Schema(t *testing.T) {
 		{"v4 session cgroup", set("session.cgroup", "/x"), false},
 		{"v4 session main pid", set("session.main_pid", 1), false},
 		{"job pid zero", set("session.job.pid", 0), false},
+		{"job agent pid zero", set("session.job.agent_pid", 0), false},
+		{"job agent pid missing", func(m map[string]any) { delete(m["session"].(map[string]any)["job"].(map[string]any), "agent_pid") }, false},
 		{"job label outside the namespace", set("session.job.label", "com.apple.sshd"), false},
 		{"observed sandbox on pid zero", set("sandbox.pid", 0), false},
 		{"unread sandbox names a pid", func(m map[string]any) { unread(m); set("sandbox.pid", 7)(m) }, false},

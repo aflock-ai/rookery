@@ -89,7 +89,7 @@ func checkDarwin(f *failures, in Inputs, rc receipt, key *ecdsa.PublicKey, p Pol
 	checkSeatbeltProfile(f, lb.Profile, p)
 	checkJob(f, lb.Session.Job, lb.Profile)
 	checkStartSocket(f, lb.Readback)
-	checkSandbox(f, lb.Sandbox, lb.Session.Job.PID)
+	checkSandbox(f, lb.Sandbox, lb.Session.Job.AgentPID)
 	checkDarwinReadback(f, lb)
 	checkPrivilege(f, in, rc, key, p)
 	if !lb.Launch.UIDExclusive {
@@ -118,10 +118,15 @@ func checkSeatbeltProfile(f *failures, pr ProfileSeatbelt, p Policy) {
 	}
 }
 
-// B4 darwin: the session's job is this box's, started, with a pid.
+// B4 darwin: the session's job is this box's, started, with a pid, and an
+// agent pid that is not the job's: the job's process is the unsandboxed
+// observer (launch-boundary-v5-darwin.md section 2.2).
 func checkJob(f *failures, j LaunchdJob, pr ProfileSeatbelt) {
 	if j.Label != pr.Label || j.Runs < 1 || j.PID < 1 {
 		f.add(CheckProfile, "session job %q runs %d pid %d is not a started job of the box %q", j.Label, j.Runs, j.PID, pr.Label)
+	}
+	if j.AgentPID < 1 || j.AgentPID == j.PID {
+		f.add(CheckProfile, "session job agent pid %d is not a pid other than the job's %d", j.AgentPID, j.PID)
 	}
 }
 
@@ -159,13 +164,13 @@ func checkStartSocket(f *failures, readback []Fact) {
 // B4m darwin: the node read the sandbox, IP networking is denied, and every
 // required denied path is denied, exactly once. Only the node's own reading
 // is Observed; a shim's is Declared and not credited (design decision 3).
-func checkSandbox(f *failures, s Sandbox, jobPID int) {
+func checkSandbox(f *failures, s Sandbox, agentPID int) {
 	if s.Status != StatusObserved || s.Source != "node:sandbox_check" {
 		f.add(CheckMounts, "the sandbox was not observed by the node (%s from %s)", s.Status, s.Source)
 		return
 	}
-	if s.PID < 1 || s.PID != jobPID {
-		f.add(CheckMounts, "the sandbox was read on pid %d, not the box job's pid %d", s.PID, jobPID)
+	if s.PID < 1 || s.PID != agentPID {
+		f.add(CheckMounts, "the sandbox was read on pid %d, not the box's agent pid %d", s.PID, agentPID)
 	}
 	if s.NetworkIP != "denied" {
 		f.add(CheckMounts, "the sandbox allows IP networking (%s)", s.NetworkIP)

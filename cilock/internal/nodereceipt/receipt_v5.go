@@ -156,7 +156,7 @@ func checkLaunchDarwin(l LaunchDarwin) error {
 	if err := checkHello(l.Hello, l.Principal, l.SameUIDOutsideUnit); err != nil {
 		return err
 	}
-	if err := checkSandbox(l.Sandbox, l.Job.PID); err != nil {
+	if err := checkSandbox(l.Sandbox, l.Job.AgentPID); err != nil {
 		return err
 	}
 	return checkObservations(l.Readback, nil)
@@ -164,7 +164,8 @@ func checkLaunchDarwin(l LaunchDarwin) error {
 
 // checkBox refuses a profile that is not a launchd-seatbelt box named for
 // its user or whose digest does not recompute, and a job that is not that
-// box's, started, with a pid.
+// box's, started, with a pid and an agent pid that is not the job's (the
+// job's process is the unsandboxed observer).
 func checkBox(p nodeevidence.ProfileSeatbelt, j nodeevidence.LaunchdJob) error {
 	if p.Kind != nodeevidence.ProfileKindLaunchdSeatbelt || p.Label != nodeevidence.LabelPrefix+p.User {
 		return fmt.Errorf("receipt: profile %s %q is not a launchd-seatbelt box named for its user", p.Kind, p.Label)
@@ -174,6 +175,9 @@ func checkBox(p nodeevidence.ProfileSeatbelt, j nodeevidence.LaunchdJob) error {
 	}
 	if j.Label != p.Label || j.Runs < 1 || j.PID < 1 {
 		return fmt.Errorf("receipt: job %q runs %d pid %d is not a started job of the box %q", j.Label, j.Runs, j.PID, p.Label)
+	}
+	if j.AgentPID < 1 || j.AgentPID == j.PID {
+		return fmt.Errorf("receipt: agent pid %d is not a pid other than the job's %d", j.AgentPID, j.PID)
 	}
 	return nil
 }
@@ -199,9 +203,9 @@ func checkHello(h nodeevidence.Hello, principal, sameUID string) error {
 }
 
 // checkSandbox refuses a reading the receipt cannot carry as is: an observed
-// one names the job's pid (M2: sandbox_check answers 1 for a dead pid), and
-// any other names no pid, no denial and an unknown network.
-func checkSandbox(s *nodeevidence.Sandbox, jobPID int) error {
+// one names the agent's pid (M2: sandbox_check answers 1 for a dead pid),
+// and any other names no pid, no denial and an unknown network.
+func checkSandbox(s *nodeevidence.Sandbox, agentPID int) error {
 	if s == nil {
 		return nil
 	}
@@ -215,8 +219,8 @@ func checkSandbox(s *nodeevidence.Sandbox, jobPID int) error {
 	}
 	switch s.Status {
 	case nodeevidence.StatusObserved:
-		if s.PID != jobPID || !slices.Contains(sandboxAnswers, s.NetworkIP) {
-			return fmt.Errorf("receipt: sandbox read on pid %d, the box job is %d", s.PID, jobPID)
+		if s.PID != agentPID || !slices.Contains(sandboxAnswers, s.NetworkIP) {
+			return fmt.Errorf("receipt: sandbox read on pid %d, the box's agent is %d", s.PID, agentPID)
 		}
 	case nodeevidence.StatusUnavailable, nodeevidence.StatusFailed:
 		if s.PID != 0 || s.NetworkIP != sandboxUnknown || len(s.DeniedPaths) != 0 {

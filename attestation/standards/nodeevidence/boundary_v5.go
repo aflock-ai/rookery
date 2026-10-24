@@ -84,18 +84,23 @@ type SessionDarwin struct {
 
 // LaunchdJob is the box's job as `launchctl print system/<label>` read it:
 // its label (B4 darwin: the profile's), its start count, and its pid. Label
-// and runs name one invocation, as InvocationID names a unit's.
+// and runs name one invocation, as InvocationID names a unit's. The job's
+// process is the ES observer, which spawns the shim; AgentPID is the shim's
+// pid, the kernel's LOCAL_PEERPID for ctl.sock, which the agent keeps when
+// the shim execs it. It is never the job's own pid: the observer is not
+// sandboxed (launch-boundary-v5-darwin.md section 2.2).
 type LaunchdJob struct {
-	Label string `json:"label" jsonschema:"pattern=^com\\.testifysec\\.cilock-agent\\.[a-z_][a-z0-9_-]*$"`
-	Runs  int    `json:"runs" jsonschema:"minimum=1"`
-	PID   int    `json:"pid" jsonschema:"minimum=1"`
+	Label    string `json:"label" jsonschema:"pattern=^com\\.testifysec\\.cilock-agent\\.[a-z_][a-z0-9_-]*$"`
+	Runs     int    `json:"runs" jsonschema:"minimum=1"`
+	PID      int    `json:"pid" jsonschema:"minimum=1"`
+	AgentPID int    `json:"agent_pid" jsonschema:"minimum=1"`
 }
 
 // Sandbox is what the node read back of the agent's Seatbelt sandbox with
 // sandbox_check (B4m's darwin form). When status is not observed nothing was
 // read: pid is 0, network_ip is "unknown" and denied_paths is []. An
 // observed reading names the pid it read, which B4m requires to be the
-// job's: sandbox_check answers 1 for a dead pid (M2). A row the node could
+// job's agent_pid: sandbox_check answers 1 for a dead pid (M2). A row the node could
 // not read is never written as denied.
 type Sandbox struct {
 	Status      string          `json:"status" jsonschema:"enum=observed,enum=unavailable,enum=failed"`
