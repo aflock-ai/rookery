@@ -5,7 +5,7 @@ sidebar_position: 6
 
 # A release promotion gate driven by CI/lock evidence
 
-This tutorial wires a real release-promotion gate: a build pipeline produces signed attestations, and a separate promotion workflow refuses to deploy until `cilock verify` proves the build met policy. It's the operational answer to *"how do we make sure no one ships a release that skipped the SBOM step?"*
+This tutorial wires a real release-promotion gate: a build pipeline produces signed attestations, and a separate promotion workflow refuses to deploy until `cilock verify` proves the build met policy. It's the operational answer to *"how do we make sure no one ships a release that skipped the SBOM?"*
 
 For the broader operational guide on gate design (soft-fail vs. fail-closed, where to put the gate, recording the verification result), see [Verify in a release gate](../guides/verify-in-a-release-gate.md).
 
@@ -151,24 +151,20 @@ jobs:
           tar xzf "${ARCHIVE}" cilock
           sudo install -m 0755 cilock /usr/local/bin/cilock
 
+      # One cilock step builds the binary and writes its SBOM. cilock verify
+      # checks each policy step against the collection of the same name only,
+      # so the SBOM the policy requires on `build` must be emitted by the
+      # `build` step itself: the sbom attestor wraps bin/bom.cdx.json, a
+      # product of this run.
       - name: build
         env:
           CGO_ENABLED: "0"
           CILOCK_PLATFORM_URL: ${{ vars.CILOCK_PLATFORM_URL }}   # your administrator-approved origin
         run: |
           cilock run --step build --platform-url "$CILOCK_PLATFORM_URL" \
-            -a environment,git,github --attestor-product-include-glob "bin/*" \
-            -o "$RUNNER_TEMP/build.attestation.json" \
-            -- go build -o bin/myapp ./cmd/myapp
-
-      - name: sbom
-        env:
-          CILOCK_PLATFORM_URL: ${{ vars.CILOCK_PLATFORM_URL }}
-        run: |
-          cilock run --step sbom --platform-url "$CILOCK_PLATFORM_URL" \
             -a environment,git,github,sbom --attestor-product-include-glob "bin/*" \
-            -o "$RUNNER_TEMP/sbom.attestation.json" \
-            -- syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json
+            -o "$RUNNER_TEMP/build.attestation.json" \
+            -- sh -c 'go build -o bin/myapp ./cmd/myapp && syft bin/myapp -o cyclonedx-json=bin/bom.cdx.json'
 
       - name: Build and push image
         uses: docker/build-push-action@v5
@@ -178,7 +174,7 @@ jobs:
           tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
 ```
 
-Each merge to `main` produces a signed SBOM + build attestation, uploaded to the Archivista derived from `--platform-url`. The steps run the plain CLI rather than `cilock-action` v1.0.4, whose evidence records `command-run/v0.1` and cannot pass the `command-run/v0.2` requirement in the policy above ([what v1.0.4 evidence cannot do](../reference/github-action.md#what-v104-evidence-cannot-do)). An empty `--platform-url` turns the platform off, so an unset `CILOCK_PLATFORM_URL` cannot send the evidence to the hosted platform by accident.
+Each merge to `main` produces one signed `build` attestation that carries the SBOM, uploaded to the Archivista derived from `--platform-url`. The steps run the plain CLI rather than `cilock-action` v1.0.4, whose evidence records `command-run/v0.1` and cannot pass the `command-run/v0.2` requirement in the policy above ([what v1.0.4 evidence cannot do](../reference/github-action.md#what-v104-evidence-cannot-do)). An empty `--platform-url` turns the platform off, so an unset `CILOCK_PLATFORM_URL` cannot send the evidence to the hosted platform by accident.
 
 ## Step 3: The promote workflow (gates on policy)
 
@@ -226,28 +222,61 @@ jobs:
       - name: Fetch attestations from Archivista
         env:
           ARCHIVISTA_URL: https://archivista.example.com
+          SHA: ${{ inputs.sha }}
         run: |
           # Archivista exposes a GraphQL endpoint (/v1/query) for searching
           # by subject digest, and /v1/download/<gitoid> to fetch a specific
           # DSSE envelope. The shape below queries by the source commit SHA
-          # recorded by the `git` attestor as a subject — a lookup key to
-          # FIND the right attestation, not what `cilock verify` itself
-          # anchors its policy match on (see the note below the next step).
+          # recorded by the `git` attestor as a subject, a lookup key to
+          # FIND the attestations, not what `cilock verify` itself anchors
+          # its policy match on (see the note below the next step).
           # Replace with your client of choice (archivistactl, the Aflock
           # platform client, etc).
-          curl -sS -H 'Content-Type: application/json' \
-            --data @<(jq -n --arg sha "${{ inputs.sha }}" '{
-              query: "query($sha: String!) { dsses(where: {hasStatementWith: {hasSubjectsWith: {hasSubjectDigestsWith: {value: $sha}}}}) { edges { node { gitoidSha256 } } } }",
-              variables: { sha: $sha }
-            }') \
-            "$ARCHIVISTA_URL/v1/query" \
-            | jq -r '.data.dsses.edges[0].node.gitoidSha256' \
-            | xargs -I{} curl -sSfL "$ARCHIVISTA_URL/v1/download/{}" -o build.attestation.json
+          #
+          # The search is a GraphQL connection: it returns one page of edges
+          # and pageInfo.hasNextPage. Download every edge of every page; a
+          # commit can have several envelopes (re-runs, other steps), and
+          # verifying against the first one alone checks a partial set.
+          QUERY='query($sha: String!, $after: Cursor) { dsses(first: 100, after: $after, where: {hasStatementWith: {hasSubjectsWith: {hasSubjectDigestsWith: {value: $sha}}}}) { edges { node { gitoidSha256 } } pageInfo { hasNextPage endCursor } } }'
+          #
+          # Evidence goes into a directory this run creates empty, never
+          # one in the checkout: a stale envelope already on disk would
+          # otherwise be verified as if this search had returned it.
+          EVIDENCE=$(mktemp -d "$RUNNER_TEMP/evidence.XXXXXX")
+          mkdir "$EVIDENCE/envelopes"
+          echo "EVIDENCE=$EVIDENCE" >> "$GITHUB_ENV"
+          AFTER=null
+          FETCHED=0
+          while :; do
+            jq -n --arg q "$QUERY" --arg sha "$SHA" --argjson after "$AFTER" \
+              '{query: $q, variables: {sha: $sha, after: $after}}' > "$EVIDENCE/query.json"
+            curl -sSf -H 'Content-Type: application/json' --data @"$EVIDENCE/query.json" \
+              "$ARCHIVISTA_URL/v1/query" -o "$EVIDENCE/page.json"
+            # GraphQL reports errors with HTTP 200: stop on one rather than
+            # read it as an empty page.
+            jq -e '(.errors // []) == [] and (.data.dsses | type) == "object"' "$EVIDENCE/page.json" > /dev/null
+            for GITOID in $(jq -r '.data.dsses.edges[].node.gitoidSha256' "$EVIDENCE/page.json"); do
+              curl -sSfL "$ARCHIVISTA_URL/v1/download/$GITOID" -o "$EVIDENCE/envelopes/$GITOID.json"
+              FETCHED=$((FETCHED + 1))
+            done
+            [ "$(jq -r '.data.dsses.pageInfo.hasNextPage' "$EVIDENCE/page.json")" = true ] || break
+            AFTER=$(jq '.data.dsses.pageInfo.endCursor' "$EVIDENCE/page.json")
+          done
+          # A search that found nothing is no evidence: stop here.
+          [ "$FETCHED" -gt 0 ]
 
-          # Pull the build's own product-tree sha256 subject out of the
-          # fetched attestation so `cilock verify` anchors the policy match
-          # on a collision-resistant digest, not the commit's sha1.
-          echo "SUBJECT_SHA256=$(jq -r '.payload | @base64d | fromjson | .subject[0].digest.sha256' build.attestation.json)" >> "$GITHUB_ENV"
+          # Pull the product-tree sha256 root out of every fetched `build`
+          # collection whose git attestation records the requested commit,
+          # so `cilock verify` anchors the policy match on a
+          # collision-resistant digest, not the commit's sha1. No build
+          # evidence for the commit stops the job here.
+          jq -r --arg sha "$SHA" '.payload | @base64d | fromjson
+            | select(.predicate.name == "build")
+            | select(any(.predicate.attestations[];
+                .type == "https://aflock.ai/attestations/git/v0.1" and .attestation.commithash == $sha))
+            | .subject[] | select(.name == "https://aflock.ai/attestations/product/v0.3/tree:products")
+            | "sha256:" + .digest.sha256' "$EVIDENCE"/envelopes/*.json | sort -u > "$EVIDENCE/subjects.txt"
+          test -s "$EVIDENCE/subjects.txt"
 
       - name: Run cilock verify
         id: gate
@@ -260,12 +289,14 @@ jobs:
           # so a signature vouching for the real build would also validate
           # the attacker's substitute with no key of their own. sha256
           # doesn't have a known practical collision attack, which is why
-          # the digest above (not the commit hash) is what gates the policy.
+          # the digests above (not the commit hash) are what gate the policy.
+          ARGS=()
+          for f in "$EVIDENCE"/envelopes/*.json; do ARGS+=(--attestations "$f"); done
+          while read -r s; do ARGS+=(--subjects "$s"); done < "$EVIDENCE/subjects.txt"
           if cilock verify \
               --policy ./policy-signed.json \
               --publickey ./policy-pubkey.pem \
-              --attestations build.attestation.json \
-              --subjects "sha256:${SUBJECT_SHA256}" ; then
+              "${ARGS[@]}" ; then
             echo "passed=true" >> "$GITHUB_OUTPUT"
             echo "✅ policy passed"
           else

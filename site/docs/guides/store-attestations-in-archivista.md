@@ -141,11 +141,13 @@ $ archivistactl retrieve envelope 4462a729...
 
 ### Option B: GraphQL (programmatic)
 
-The schema's top-level fields for evidence queries are `dsses(where: ...)` and `subjects(where: ...)`. The Go client's `SearchQuery` constant (used internally for digest-based lookups) is the reference shape:
+The schema's top-level fields for evidence queries are `dsses(where: ...)` and `subjects(where: ...)`. Both are GraphQL connections: each call returns one page of `edges` and a `pageInfo`. A digest lookup that reads every match asks for `pageInfo` and repeats the query with `after` set to `endCursor` while `hasNextPage` is true, which is how the Go client's searches page (`attestation/archivista/client.go`):
 
 ```graphql
-query($algo: String!, $digest: String!) {
+query($algo: String!, $digest: String!, $after: Cursor) {
   dsses(
+    first: 100,
+    after: $after,
     where: {
       hasStatementWith: {
         hasSubjectsWith: {
@@ -165,11 +167,15 @@ query($algo: String!, $digest: String!) {
         }
       }
     }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
   }
 }
 ```
 
-Variables: `{"algo": "sha256", "digest": "1a2b3c..."}`. The same `hasSubjectDigestsWith` predicate works under `subjects(where: ...)` if you want subjects without the surrounding DSSE.
+Variables: `{"algo": "sha256", "digest": "1a2b3c...", "after": null}` for the first page, then `"after"` set to the previous page's `endCursor`. The same `hasSubjectDigestsWith` predicate works under `subjects(where: ...)` if you want subjects without the surrounding DSSE.
 
 ### Option C: HTTP endpoints (direct curl)
 
@@ -189,7 +195,8 @@ curl "$ARCHIVISTA_URL/v1/download/<gitoid>"
 # Ad-hoc GraphQL POST
 curl -X POST "$ARCHIVISTA_URL/v1/query" \
   -H "Content-Type: application/json" \
-  -d '{"query":"{ subjects { edges { node { name subjectDigests { algorithm value } } } } }"}'
+  -d '{"query":"{ subjects(first: 100) { edges { node { name subjectDigests { algorithm value } } } pageInfo { hasNextPage endCursor } } }"}'
+# → one page; while hasNextPage is true, repeat with subjects(first: 100, after: "<endCursor>")
 ```
 
 For the full schema, self-hosting setup, and the legacy ER diagram, see [`in-toto/archivista`](https://github.com/in-toto/archivista) and the upstream [`cmd/Readme.md`](https://github.com/in-toto/archivista/blob/main/cmd/Readme.md).
