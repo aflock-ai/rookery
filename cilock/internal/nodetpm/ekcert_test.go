@@ -22,6 +22,8 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -68,6 +70,68 @@ func TestReadEKCertChunkFollowsTheNVBufferMax(t *testing.T) {
 	}
 	if got := nvBufferMax(openTestTPM(t)); got < nvChunk {
 		t.Fatalf("the simulator reports TPM_PT_NV_BUFFER_MAX %d; want at least %d", got, nvChunk)
+	}
+}
+
+// smallNVBufferTPM is a TPM that reports TPM_PT_NV_BUFFER_MAX as limit and
+// refuses an NV_Read larger than it, as a part with a small buffer does.
+type smallNVBufferTPM struct {
+	transport.TPM
+	limit uint16
+	reads []uint16
+}
+
+func (s *smallNVBufferTPM) Send(cmd []byte) ([]byte, error) {
+	if len(cmd) < 22 {
+		return s.TPM.Send(cmd)
+	}
+	switch tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])) {
+	case tpm2.TPMCCNVRead: // ... size UINT16, offset UINT16
+		size := binary.BigEndian.Uint16(cmd[len(cmd)-4:])
+		s.reads = append(s.reads, size)
+		if size > s.limit {
+			return nil, fmt.Errorf("NV_Read of %d bytes is over this TPM's %d-byte buffer", size, s.limit)
+		}
+	case tpm2.TPMCCGetCapability: // capability UINT32, property UINT32, count UINT32
+		if binary.BigEndian.Uint32(cmd[len(cmd)-12:]) == uint32(tpm2.TPMCapTPMProperties) &&
+			binary.BigEndian.Uint32(cmd[len(cmd)-8:]) == uint32(tpm2.TPMPTNVBufferMax) {
+			// TPM_ST_NO_SESSIONS, size 27, TPM_RC_SUCCESS; moreData NO,
+			// TPM_CAP_TPM_PROPERTIES, one TPMS_TAGGED_PROPERTY.
+			rsp := binary.BigEndian.AppendUint16(nil, uint16(tpm2.TPMSTNoSessions))
+			rsp = binary.BigEndian.AppendUint32(rsp, 27)
+			rsp = binary.BigEndian.AppendUint32(rsp, 0)
+			rsp = append(rsp, 0)
+			rsp = binary.BigEndian.AppendUint32(rsp, uint32(tpm2.TPMCapTPMProperties))
+			rsp = binary.BigEndian.AppendUint32(rsp, 1)
+			rsp = binary.BigEndian.AppendUint32(rsp, uint32(tpm2.TPMPTNVBufferMax))
+			return binary.BigEndian.AppendUint32(rsp, uint32(s.limit)), nil
+		}
+	}
+	return s.TPM.Send(cmd)
+}
+
+// ReadEKCert itself reads in the TPM's own buffer size (#15373): through a
+// TPM that reports 512 and refuses larger reads, a certificate spanning
+// several chunks still reads whole, and no read asked for more than 512.
+func TestReadEKCertReadsInTheTPMsBufferSize(t *testing.T) {
+	sim := openTestTPM(t)
+	der := selfSignedDER(t)
+	provision(t, sim, append(append([]byte{}, der...), make([]byte, 64)...))
+	small := &smallNVBufferTPM{TPM: sim, limit: 512}
+	got, err := ReadEKCert(small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, der) {
+		t.Fatalf("ReadEKCert returned %d bytes, want the %d-byte certificate", len(got), len(der))
+	}
+	if len(small.reads) < 2 {
+		t.Fatalf("NV reads %v: the certificate should span more than one 512-byte read", small.reads)
+	}
+	for _, n := range small.reads {
+		if n > small.limit {
+			t.Fatalf("NV reads %v: one asked for more than the reported %d bytes", small.reads, small.limit)
+		}
 	}
 }
 
