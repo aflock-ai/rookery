@@ -33,6 +33,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/policy"
 	"github.com/aflock-ai/rookery/attestation/slsa/l3"
 	"github.com/aflock-ai/rookery/attestation/standards"
+	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 )
 
 // verifyRejectionError is a refused verification with the per-step results
@@ -249,6 +250,17 @@ type VerifyVerdict struct {
 	// against and which pin produced it. Set on every verdict that reached
 	// evaluation.
 	PlatformAnchor *PlatformAnchorReport `json:"platformAnchor,omitempty"`
+	// PlatformSigner says which identity, if any, an ALPS 2 node registration
+	// was judged against and which pin produced it. Set beside PlatformAnchor.
+	PlatformSigner *PlatformSignerReport `json:"platformSigner,omitempty"`
+}
+
+// PlatformSignerReport names the signer source ("login-session",
+// "explicit-pin" or "none") and the SAN and issuer compared, empty on "none".
+type PlatformSignerReport struct {
+	Source string `json:"source"`
+	SAN    string `json:"san"`
+	Issuer string `json:"issuer"`
 }
 
 // PlatformAnchorReport names the anchor source ("login-session",
@@ -272,6 +284,30 @@ func platformAnchorReport(anchor []*x509.Certificate, source string) *PlatformAn
 		r.RootSHA256 = append(r.RootSHA256, certFingerprint(c))
 	}
 	return r
+}
+
+// platformSignerReport describes the identity an ALPS 2 node registration is
+// judged against. It is "none" when that judgement cannot credit anything: no
+// anchor root for the registration to chain to (registrationFacts returns
+// empty facts), or a signer missing either field (isPlatformSigner matches
+// nothing then), whatever source was recorded.
+func platformSignerReport(anchor *PlatformAnchorReport, signer platformconfig.PlatformSigner, source string) *PlatformSignerReport {
+	if anchor == nil || anchor.Source == anchorSourceNone || source == "" || signer.SAN == "" || signer.Issuer == "" {
+		return &PlatformSignerReport{Source: anchorSourceNone}
+	}
+	return &PlatformSignerReport{Source: source, SAN: signer.SAN, Issuer: signer.Issuer}
+}
+
+// logPlatformSigner states the platform signer and its source, or that there
+// is none and how to get one, so an uncredited node registration is never
+// unexplained.
+func logPlatformSigner(r *PlatformSignerReport) {
+	if r.Source == anchorSourceNone {
+		log.Info("no platform signer: an ALPS 2 node registration cannot be credited. Pin it with " +
+			"--platform-signer-san and --platform-signer-issuer beside a platform-anchor pin, or verify from a `cilock login` session")
+		return
+	}
+	log.Infof("platform signer: san %q issuer %q (source: %s)", r.SAN, r.Issuer, r.Source)
 }
 
 // logPlatformAnchor states the anchor and its source, or that there is none

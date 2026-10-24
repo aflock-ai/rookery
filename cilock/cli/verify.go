@@ -268,6 +268,8 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	anchor := platformAnchorRoots(vo.PlatformAnchorPEM)
 	anchorReport := platformAnchorReport(anchor, vo.PlatformAnchorSource)
 	logPlatformAnchor(anchorReport)
+	signerReport := platformSignerReport(anchorReport, vo.PlatformSigner, vo.PlatformSignerSource)
+	logPlatformSigner(signerReport)
 	boundary, err := loadBoundaryEvidence(ctx, vo, anchor, trust.timestampVerifiers)
 	if err != nil {
 		return err
@@ -572,7 +574,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 			}
 		}
 		if vo.OutputJSON() {
-			jv := VerifyVerdict{Passed: false, Verdict: verdict, PlatformAnchor: anchorReport}
+			jv := VerifyVerdict{Passed: false, Verdict: verdict, PlatformAnchor: anchorReport, PlatformSigner: signerReport}
 			if verdict == VerdictError {
 				jv.Error = verifyErr.Error()
 			}
@@ -619,6 +621,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		verdict := buildVerifyVerdict(suppliedDigests, verifiedEvidence.StepResults, verdictManifests)
 		verdict.Standards = guidance
 		verdict.PlatformAnchor = anchorReport
+		verdict.PlatformSigner = signerReport
 		if werr := writeVerifyVerdictJSON(os.Stdout, verdict); werr != nil {
 			log.Errorf("failed to emit JSON verify verdict: %v", werr)
 		}

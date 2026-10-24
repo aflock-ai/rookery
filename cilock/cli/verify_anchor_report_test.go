@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/sigstore/fulcio/pkg/certificate"
 )
@@ -59,6 +60,50 @@ func TestPlatformAnchorReport(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := `"platformAnchor":{"source":"` + c.wantSource + `","rootSha256":[`
+			if !strings.Contains(strings.Join(strings.Fields(buf.String()), ""), want) {
+				t.Fatalf("JSON %s does not carry %s", buf.String(), want)
+			}
+		})
+	}
+}
+
+// TestPlatformSignerReport: verify's JSON names the platform signer it judges
+// an ALPS 2 node registration against, and which pin produced it. It reports
+// "none" whenever that comparison cannot credit anything: no anchor to chain
+// the registration to, or a signer missing either field (isPlatformSigner
+// matches nothing then), whatever source was recorded.
+func TestPlatformSignerReport(t *testing.T) {
+	anchored := &PlatformAnchorReport{Source: options.AnchorSourceExplicitPin, RootSHA256: []string{"ab"}}
+	unanchored := &PlatformAnchorReport{Source: anchorSourceNone, RootSHA256: []string{}}
+	signer := platformconfig.PlatformSigner{SAN: "signer@platform.example", Issuer: "https://platform.example/fulcio/oidc"}
+
+	cases := []struct {
+		name       string
+		anchor     *PlatformAnchorReport
+		signer     platformconfig.PlatformSigner
+		source     string
+		wantSource string
+		wantSAN    string
+		wantIssuer string
+	}{
+		{"explicit pin", anchored, signer, options.AnchorSourceExplicitPin, "explicit-pin", signer.SAN, signer.Issuer},
+		{"login session", anchored, signer, options.AnchorSourceLoginSession, "login-session", signer.SAN, signer.Issuer},
+		{"root pin only: no signer", anchored, platformconfig.PlatformSigner{}, "", "none", "", ""},
+		{"a signer but no anchor", unanchored, signer, options.AnchorSourceLoginSession, "none", "", ""},
+		{"a source but no SAN", anchored, platformconfig.PlatformSigner{Issuer: signer.Issuer}, options.AnchorSourceLoginSession, "none", "", ""},
+		{"a source but no issuer", anchored, platformconfig.PlatformSigner{SAN: signer.SAN}, options.AnchorSourceLoginSession, "none", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := platformSignerReport(c.anchor, c.signer, c.source)
+			if r.Source != c.wantSource || r.SAN != c.wantSAN || r.Issuer != c.wantIssuer {
+				t.Fatalf("report %+v, want source %q san %q issuer %q", r, c.wantSource, c.wantSAN, c.wantIssuer)
+			}
+			var buf bytes.Buffer
+			if err := writeVerifyVerdictJSON(&buf, VerifyVerdict{Passed: true, Verdict: "passed", PlatformSigner: r}); err != nil {
+				t.Fatal(err)
+			}
+			want := `"platformSigner":{"source":"` + c.wantSource + `","san":"` + c.wantSAN + `","issuer":"` + c.wantIssuer + `"}`
 			if !strings.Contains(strings.Join(strings.Fields(buf.String()), ""), want) {
 				t.Fatalf("JSON %s does not carry %s", buf.String(), want)
 			}
