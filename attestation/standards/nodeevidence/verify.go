@@ -133,9 +133,11 @@ type Policy struct {
 	// App-Attested node key B3 credits; empty credits no Apple node. The App
 	// ID is what names the helper's keychain access group, the custody
 	// boundary (custody.go). AcceptedAppleEnvironments defaults to production
-	// only when nil.
+	// only when nil; an empty list accepts no environment. It has no
+	// omitempty, so a JSON round trip keeps that empty list as [] instead of
+	// turning a deny-all into the production default.
 	AcceptedAppleAppIDs       []string `json:"accepted_apple_app_ids,omitempty"`
-	AcceptedAppleEnvironments []string `json:"accepted_apple_environments,omitempty"`
+	AcceptedAppleEnvironments []string `json:"accepted_apple_environments"`
 	// AcceptedObserverSigning are the ES observer signing classes B5 credits
 	// in a launch-privilege statement (contract A4a). Empty means
 	// developer-id only. No shipped default lists development: a development

@@ -201,19 +201,29 @@ func (c *Client) open(ctx context.Context, dir string, ev Evidence, ekSum string
 }
 
 // checkAgent refuses, before any request, a principal the platform would
-// refuse: agent enrollment's bounds on the name and the lifetime.
+// refuse: agent enrollment's bounds on the name and the lifetime. The bounds
+// are the server's plainText (judge-api internal/oauth/device): valid UTF-8,
+// a limit in characters (runes, not bytes), and no control or format (Cf)
+// character, on the name and the repository hint alike.
 func checkAgent(a AgentRequest) error {
-	n := utf8.RuneCountInString(a.Name)
-	if n < 1 || n > 128 || !utf8.ValidString(a.Name) || strings.IndexFunc(a.Name, unicode.IsControl) >= 0 {
-		return fmt.Errorf("the agent principal's name %q must be 1 to 128 characters with no control characters", a.Name)
+	if a.Name == "" || !plainAgentText(a.Name, 128) {
+		return fmt.Errorf("the agent principal's name %q must be 1 to 128 characters with no control or format characters", a.Name)
 	}
-	if utf8.RuneCountInString(a.Repo) > 200 {
-		return errors.New("the agent principal's repository hint is longer than 200 characters")
+	if !plainAgentText(a.Repo, 200) {
+		return errors.New("the agent principal's repository hint must be at most 200 characters with no control or format characters")
 	}
 	if a.TTLSeconds < 900 || a.TTLSeconds > 604800 {
 		return fmt.Errorf("the agent principal's lifetime %ds is outside 900..604800 seconds", a.TTLSeconds)
 	}
 	return nil
+}
+
+// plainAgentText mirrors the server's plainText for one field.
+func plainAgentText(s string, max int) bool {
+	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > max {
+		return false
+	}
+	return strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) < 0
 }
 
 // openPrincipal opens the credential sealed to this run's key. An answer with

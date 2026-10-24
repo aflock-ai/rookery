@@ -576,22 +576,45 @@ func (m JobEnd) Check() error {
 		return fmt.Errorf("status %q", m.Status)
 	}
 	for _, s := range m.Subjects {
-		if s.Name == "" || (s.FD == nil) == (len(s.Digest) == 0) {
-			return errors.New("each subject needs a name and exactly one of fd or digest")
+		if err := checkJobSubject(s); err != nil {
+			return err
 		}
-		if s.FD != nil && (*s.FD < 0 || *s.FD >= RunnerMaxDescriptors) {
-			return fmt.Errorf("subject fd must index the at most %d descriptors sent", RunnerMaxDescriptors)
-		}
-		if s.Cache != nil {
-			if s.FD == nil {
-				return errors.New("a cache subject is an archive passed by fd")
-			}
-			if err := checkCache(s.Cache.Name, s.Cache.Class, s.Cache.Ecosystem, s.Cache.Inputs); err != nil {
-				return err
-			}
+	}
+	for _, in := range m.Inputs {
+		if in.Name == "" || !runnerDigest(in.Digest) {
+			return errors.New(`each input needs a name and a digest of {"sha256": 64 lowercase hex}`)
 		}
 	}
 	return checkHandle(m.JobHandle)
+}
+
+// checkJobSubject refuses a job_end subject that is not exactly one of an fd
+// inside the descriptors sent or a well-formed digest, or whose cache
+// description no key could be computed from.
+func checkJobSubject(s JobSubject) error {
+	if s.Name == "" || (s.FD == nil) == (len(s.Digest) == 0) {
+		return errors.New("each subject needs a name and exactly one of fd or digest")
+	}
+	if s.FD == nil && !runnerDigest(s.Digest) {
+		return errors.New(`a subject digest must be {"sha256": 64 lowercase hex}`)
+	}
+	if s.FD != nil && (*s.FD < 0 || *s.FD >= RunnerMaxDescriptors) {
+		return fmt.Errorf("subject fd must index the at most %d descriptors sent", RunnerMaxDescriptors)
+	}
+	if s.Cache == nil {
+		return nil
+	}
+	if s.FD == nil {
+		return errors.New("a cache subject is an archive passed by fd")
+	}
+	return checkCache(s.Cache.Name, s.Cache.Class, s.Cache.Ecosystem, s.Cache.Inputs)
+}
+
+// runnerDigest admits a digest map of exactly one entry, sha256, as 64
+// lowercase hex: the only digest the protocol names. A malformed digest would
+// otherwise reach provenance as a checked subject (Codex on #14902).
+func runnerDigest(d map[string]string) bool {
+	return len(d) == 1 && runnerHex64.MatchString(d["sha256"])
 }
 
 // checkCache refuses a cache description no key could be computed from.

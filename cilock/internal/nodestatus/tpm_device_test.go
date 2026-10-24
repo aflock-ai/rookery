@@ -19,12 +19,14 @@
 package nodestatus
 
 import (
+	"encoding/binary"
 	"errors"
 	"slices"
 	"testing"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
 	"github.com/aflock-ai/rookery/cilock/internal/swtpmtest"
+	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 )
 
@@ -65,4 +67,20 @@ func TestDeviceTPMReadsTheLoadedKeyBack(t *testing.T) {
 	if _, err := (DeviceTPM{T: swtpm(t)}).ReadNodeKey(*blob); !errors.As(err, &le) {
 		t.Errorf("a key blob from another TPM: err %v, want a KeyLoadError", err)
 	}
+	// A Load that fails in transport says nothing about where the key was
+	// made, so it must not read as load-failed (Codex on #14639).
+	if _, err := (DeviceTPM{T: failLoad{tpm}}).ReadNodeKey(*blob); err == nil || errors.As(err, &le) {
+		t.Errorf("a Load lost in transport: err %v, want an error that is not a KeyLoadError", err)
+	}
+}
+
+// failLoad passes every command to the TPM except TPM2_Load, which fails the
+// way a dropped connection does.
+type failLoad struct{ transport.TPM }
+
+func (f failLoad) Send(cmd []byte) ([]byte, error) {
+	if len(cmd) >= 10 && binary.BigEndian.Uint32(cmd[6:10]) == uint32(tpm2.TPMCCLoad) {
+		return nil, errors.New("transport: connection reset by peer")
+	}
+	return f.TPM.Send(cmd)
 }

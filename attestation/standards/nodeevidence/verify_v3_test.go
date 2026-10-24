@@ -24,6 +24,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -426,4 +427,26 @@ func TestVerifyApprovalGitoidAbsentIsRefused(t *testing.T) {
 	in, p := valid(t)
 	p.VerifyApproval = func(ApprovalRef) error { return nil }
 	requireFailure(t, Verify(in, p), CheckTPMAttested, "approval not ceremony-signed")
+}
+
+// An explicit empty environment allowlist accepts no environment, and it
+// stays empty through a JSON round trip: with omitempty it decoded as nil,
+// which is the production default (Codex on #15013).
+func TestAppleEnvironmentDenyAllSurvivesJSON(t *testing.T) {
+	raw, err := json.Marshal(Policy{AcceptedAppleEnvironments: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Policy
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.AcceptedAppleEnvironments == nil {
+		t.Fatalf("%s decodes the empty environment allowlist as nil, the production default", raw)
+	}
+	in, p := appleShaped(t)
+	p.AcceptedAppleEnvironments = back.AcceptedAppleEnvironments
+	if r := Verify(in, p); r.Credited {
+		t.Fatal("an empty environment allowlist credited a production attestation")
+	}
 }

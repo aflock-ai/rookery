@@ -146,6 +146,13 @@ func TestWaitChecksThePrincipalRequestFirst(t *testing.T) {
 		"long repo":     {Name: "node", Repo: strings.Repeat("r", 201), TTLSeconds: 28800},
 		"zero ttl":      {Name: "node"},
 		"invalid utf-8": {Name: "node\xff", TTLSeconds: 28800},
+		// The server's plainText refuses format (Cf) characters too, and
+		// holds the repository hint to the same rules (Codex on #15035).
+		"format char":         {Name: "node\u202ebuild", TTLSeconds: 28800},
+		"zero-width name":     {Name: "no\u200bde", TTLSeconds: 28800},
+		"control in repo":     {Name: "node", Repo: "o/r\n", TTLSeconds: 28800},
+		"format char in repo": {Name: "node", Repo: "o/\u202er", TTLSeconds: 28800},
+		"invalid utf-8 repo":  {Name: "node", Repo: "o/r\xff", TTLSeconds: 28800},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, approved)

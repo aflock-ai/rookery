@@ -18,6 +18,7 @@ package nodestatus
 
 import (
 	"crypto"
+	"errors"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodesign"
 	"github.com/aflock-ai/rookery/cilock/internal/nodetpm"
@@ -69,7 +70,14 @@ func (d DeviceTPM) ReadNodeKey(b nodetpm.Blob) (NodeKey, error) {
 	defer nodetpm.Flush(d.T, srk)
 	key, err := nodetpm.Load(d.T, srk, &b)
 	if err != nil {
-		return NodeKey{}, &KeyLoadError{Err: err}
+		// Only the TPM's own refusal of the blob is load-failed. A transport
+		// error, a decode error or a TPM warning (retry, out of memory) says
+		// nothing about where the key was made, so it stays unknown.
+		var rc tpm2.TPMRC
+		if errors.As(err, &rc) && !rc.IsWarning() {
+			return NodeKey{}, &KeyLoadError{Err: err}
+		}
+		return NodeKey{}, err
 	}
 	defer nodetpm.Flush(d.T, key)
 	rsp, err := tpm2.ReadPublic{ObjectHandle: key.Handle}.Execute(d.T)

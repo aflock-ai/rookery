@@ -92,6 +92,25 @@ func TestReadLoginRefusesALinkOrAForeignOwner(t *testing.T) {
 	require.ErrorContains(t, err, "not a regular file owned by the user")
 }
 
+// A link planted at a parent directory is refused too: O_NOFOLLOW on the
+// whole path guards only its last component (Codex on #14905).
+func TestReadLoginRefusesALinkedParentDirectory(t *testing.T) {
+	elsewhere := t.TempDir()
+	writeLogin(t, elsewhere, "cilock/credentials.json", `{"credentials":{"https://evil.example.com":{"platform_url":"https://evil.example.com"}},"current_platform":"https://evil.example.com"}`)
+	for _, link := range []string{".config", ".config/cilock"} {
+		home := t.TempDir()
+		target := elsewhere
+		if link == ".config/cilock" {
+			require.NoError(t, os.MkdirAll(filepath.Join(home, ".config"), 0o700))
+			target = filepath.Join(elsewhere, "cilock")
+		}
+		require.NoError(t, os.Symlink(target, filepath.Join(home, link)))
+		recs, _, err := ReadLogin(home, os.Getuid())
+		require.Error(t, err, "a link at %s was followed", link)
+		require.Empty(t, recs)
+	}
+}
+
 // The user controls their home, so a FIFO at either login path must be
 // refused at once: a blocking open would hang setup before any check ran.
 func TestReadLoginRefusesAFIFOWithoutBlocking(t *testing.T) {

@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // Login is one platform's record in the invoking user's cilock login: the
@@ -55,7 +57,7 @@ const maxLoginBytes = 1 << 20
 func ReadLogin(home string, uid int) (map[string]Login, string, error) {
 	records, current := map[string]Login{}, ""
 	for _, rel := range loginFiles {
-		f, err := readOwned(filepath.Join(home, rel), uid)
+		f, err := readOwned(home, rel, uid)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
@@ -76,13 +78,37 @@ func ReadLogin(home string, uid int) (map[string]Login, string, error) {
 
 func norm(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
 
-func readOwned(p string, uid int) (*loginFile, error) {
+// readOwned opens home/rel one component at a time, each relative to the
+// directory before it and with O_NOFOLLOW, so a symlink at .config or
+// .config/cilock is refused like one at the file itself: O_NOFOLLOW on the
+// whole path covers only its last component.
+func readOwned(home, rel string, uid int) (*loginFile, error) {
+	p := filepath.Join(home, rel)
+	dir, err := unix.Open(home, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil, os.ErrNotExist
+		}
+		return nil, fmt.Errorf("reading the login at %s: %w", p, err)
+	}
+	parts := strings.Split(rel, "/")
+	for _, c := range parts[:len(parts)-1] {
+		next, err := unix.Openat(dir, c, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		_ = unix.Close(dir)
+		if errors.Is(err, unix.ENOENT) {
+			return nil, os.ErrNotExist
+		} else if err != nil {
+			return nil, fmt.Errorf("reading the login at %s: %s is a link or not a directory: %w", p, c, err)
+		}
+		dir = next
+	}
 	// O_NONBLOCK: the user owns this path, and a blocking open of a FIFO
 	// would hang setup before the regular-file check below could refuse it.
 	// It changes nothing for the regular file that check admits.
-	fd, err := syscall.Open(p, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	fd, err := unix.Openat(dir, parts[len(parts)-1], unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	_ = unix.Close(dir)
 	if err != nil {
-		if errors.Is(err, syscall.ENOENT) {
+		if errors.Is(err, unix.ENOENT) {
 			return nil, os.ErrNotExist
 		}
 		return nil, fmt.Errorf("reading the login at %s: %w", p, err)

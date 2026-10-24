@@ -55,9 +55,11 @@ const (
 
 var errNoTPM = errors.New("the TPM could not be opened, so it was not asked")
 
-// KeyLoadError is the TPM refusing to load the node key blob. Only this
-// error makes the node key load-failed; any other ReadNodeKey error (the
-// SRK, or reading the loaded key's public area) leaves it unknown.
+// KeyLoadError is the TPM refusing to load the node key blob: a TPM error
+// response that is not a warning. Only this error makes the node key
+// load-failed; any other ReadNodeKey error (the SRK, a transport failure, a
+// blob that does not decode, a TPM warning, or reading the loaded key's
+// public area) leaves it unknown.
 type KeyLoadError struct{ Err error }
 
 func (e *KeyLoadError) Error() string { return e.Err.Error() }

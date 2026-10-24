@@ -120,7 +120,7 @@ var means = map[string]map[string]string{
 		StateAbsent:  "The node has no permission to start agent units, so it cannot launch. Run cilock node install as root.",
 	},
 	IDTPM: {
-		StatePresent: "The node key lives in this TPM and cannot be copied off the host.",
+		StatePresent: "A TPM 2.0 device answers here, so a key can be held in it. Whether the node key is, and with which attributes, is the node key line's answer.",
 		StateAbsent:  "No TPM 2.0 device, so no key here can be TPM-held. A verifier will not accept this host as an observer (B3); its collections are credited ALPS 1 at most.",
 	},
 	IDEK: {
@@ -129,7 +129,7 @@ var means = map[string]map[string]string{
 	IDNodeKey: {
 		StateLoaded:     "Launch receipts are signed with this key. The TPM loaded it and reported these attributes; a verifier credits it only if it is registered (B2, B3).",
 		StateAbsent:     "This host is not enrolled, so it cannot sign launch receipts. Run cilock node enroll.",
-		StateLoadFailed: "The key in node.json does not load in this TPM: it was made on another host, or the TPM was cleared. Receipts cannot be signed.",
+		StateLoadFailed: "This TPM refused to load the key in node.json, most often because it was made on another host or the TPM was cleared. Receipts cannot be signed.",
 	},
 	IDPlatform: {
 		StateLive:    "The platform holds this registration live now: activated, unrevoked, inside its window, under an unrevoked EK approval.",

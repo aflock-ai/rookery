@@ -56,6 +56,7 @@ func TestRunnerRequestAcceptsTheDocumentedMessages(t *testing.T) {
 		`{"v":2,"type":"stage_begin","mode":"enforce","job_handle":"` + tHandle + `","stage":"step_script","script_sha256":"` + tHex64 + `","containers":["` + tHex64 + `"]}`,
 		`{"v":2,"type":"stage_end","mode":"enforce","job_handle":"` + tHandle + `","stage":"step_script","exit_code":0}`,
 		`{"v":2,"type":"job_end","mode":"enforce","job_handle":"` + tHandle + `","status":"success","stages":["step_script"],"subjects":[{"name":"dist/app.tgz","fd":0},{"name":"reg/app","digest":{"sha256":"` + tHex64 + `"}}],"inputs":[]}`,
+		`{"v":2,"type":"job_end","mode":"enforce","job_handle":"` + tHandle + `","status":"success","stages":[],"subjects":[],"inputs":[{"kind":"artifact","name":"job/122/dist.zip","digest":{"sha256":"` + tHex64 + `"}}]}`,
 	} {
 		_, err := readRunner(t, line)
 		require.NoError(t, err, line)
@@ -98,6 +99,13 @@ func TestRunnerRequestRefuses(t *testing.T) {
 		{"stage with script and steps", `{"v":2,"type":"stage_begin","mode":"enforce","job_handle":"` + tHandle + `","stage":"s","script_sha256":"` + tHex64 + `","steps_sha256":"` + tHex64 + `","steps":[{"name":"a","ref":""}],"containers":["` + tHex64 + `"]}`},
 		{"stage with neither", `{"v":2,"type":"stage_begin","mode":"enforce","job_handle":"` + tHandle + `","stage":"s","containers":["` + tHex64 + `"]}`},
 		{"subject with fd and digest", `{"v":2,"type":"job_end","mode":"enforce","job_handle":"` + tHandle + `","status":"success","stages":[],"subjects":[{"name":"a","fd":0,"digest":{"sha256":"` + tHex64 + `"}}],"inputs":[]}`},
+		{"subject with a negative fd", `{"v":2,"type":"job_end","mode":"enforce","job_handle":"` + tHandle + `","status":"success","stages":[],"subjects":[{"name":"a","fd":-1}],"inputs":[]}`},
+		{"subject with a malformed digest", `{"v":2,"type":"job_end","mode":"enforce","job_handle":"` + tHandle + `","status":"success","stages":[],"subjects":[{"name":"a","digest":{"sha256":"invalid"}}],"inputs":[]}`},
+		{"subject with an uppercase digest", `{"v":2,"type":"job_end","mode":"enforce","job_handle":"` + tHandle + `","status":"success","stages":[],"subjects":[{"name":"a","digest":{"sha256":"` + strings.ToUpper(tHex64) + `"}}],"inputs":[]}`},
+		{"subject with another algorithm beside sha256", `{"v":2,"type":"job_end","mode":"enforce","job_handle":"` + tHandle + `","status":"success","stages":[],"subjects":[{"name":"a","digest":{"sha256":"` + tHex64 + `","md5":"x"}}],"inputs":[]}`},
+		{"subject digest under another algorithm", `{"v":2,"type":"job_end","mode":"enforce","job_handle":"` + tHandle + `","status":"success","stages":[],"subjects":[{"name":"a","digest":{"sha1":"` + tHex64[:40] + `"}}],"inputs":[]}`},
+		{"input with a malformed digest", `{"v":2,"type":"job_end","mode":"enforce","job_handle":"` + tHandle + `","status":"success","stages":[],"subjects":[],"inputs":[{"kind":"artifact","name":"a","digest":{"sha256":"invalid"}}]}`},
+		{"input with no name", `{"v":2,"type":"job_end","mode":"enforce","job_handle":"` + tHandle + `","status":"success","stages":[],"subjects":[],"inputs":[{"kind":"artifact","name":"","digest":{"sha256":"` + tHex64 + `"}}]}`},
 		{"bad handle", `{"v":2,"type":"stage_end","mode":"enforce","job_handle":"XYZ","stage":"s","exit_code":0}`},
 		{"resource kind", `{"v":2,"type":"resource_create","mode":"enforce","job_handle":"` + tHandle + `","kind":"secret","name":"x"}`},
 		{"trailing data", jb + ` {}`},

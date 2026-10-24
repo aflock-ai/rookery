@@ -167,6 +167,26 @@ func TestRecordEBPFSendOnARecordedConnectAddsNoRow(t *testing.T) {
 	}
 }
 
+// One process's connect() does not hide another process's send to the same
+// endpoint: the send is that process's egress (Codex on #14831).
+func TestRecordEBPFSendOnAnotherProcessesConnectIsRecorded(t *testing.T) {
+	p := newEBPFPctx()
+	connect := &ebpf.NetEvent{EventHeader: ebpf.EventHeader{PID: 7, TGID: 7}, Op: ebpf.EVT_CONNECT, Family: unix.AF_INET, FD: 3}
+	copy(connect.Addr[:], sockaddrIn("192.0.2.9", 443))
+	recordEBPFNet(p, connect)
+	send := sendEvent(ebpf.SendDestPeer, 0, sockaddrIn("192.0.2.9", 443))
+	send.PID, send.TGID = 8, 8
+	recordEBPFSend(p, send)
+
+	other := p.processes[8]
+	if other == nil || other.Network == nil || len(other.Network.Connections) != 1 || other.Network.Connections[0].Syscall != "sendto" {
+		t.Fatalf("process 8's send to the endpoint process 7 connected to was not recorded: %+v", other)
+	}
+	if got := connsOf(p); len(got) != 1 || got[0].Syscall != "connect" {
+		t.Fatalf("process 7's connections %+v, want only its connect", got)
+	}
+}
+
 func TestRecordEBPFSendRecordsADestinationOncePerProcess(t *testing.T) {
 	p := newEBPFPctx()
 	for range 3 {

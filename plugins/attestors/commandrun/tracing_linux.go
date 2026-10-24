@@ -143,11 +143,12 @@ type ptraceContext struct {
 	// ebpfNamesUnverified is the eBPF backend's counterpart
 	// (recordEBPFFileOp): mutations the kernel did not name (#13623).
 	ebpfNamesUnverified uint64
-	// ebpfConnectDests holds every destination a connect() named in this
-	// trace (sendDestKey), so recordEBPFSend can tell a send on a socket
+	// ebpfConnectDests holds every destination a connect() named, per process
+	// record, so recordEBPFSend can tell a send on a socket that process's
 	// connect() already recorded from one on a socket connected some other
-	// way (io_uring, an inherited fd).
-	ebpfConnectDests map[string]struct{}
+	// way (io_uring, an inherited fd). Keyed per process so one process's
+	// connect never hides another's send to the same endpoint.
+	ebpfConnectDests map[sendSeenKey]struct{}
 	// ebpfSendSeen holds the destinations already recorded per process
 	// record by recordEBPFSend.
 	ebpfSendSeen map[sendSeenKey]struct{}

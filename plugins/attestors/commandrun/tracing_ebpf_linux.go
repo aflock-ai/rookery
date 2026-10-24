@@ -1578,9 +1578,9 @@ func recordEBPFNet(pctx *ptraceContext, ev *ebpf.NetEvent) {
 		procInfo.Network.Connections = append(procInfo.Network.Connections, *conn)
 		if ev.Op == ebpf.EVT_CONNECT {
 			if pctx.ebpfConnectDests == nil {
-				pctx.ebpfConnectDests = make(map[string]struct{})
+				pctx.ebpfConnectDests = make(map[sendSeenKey]struct{})
 			}
-			pctx.ebpfConnectDests[sendDestKey(conn)] = struct{}{}
+			pctx.ebpfConnectDests[sendSeenKey{proc: procInfo, dest: sendDestKey(conn)}] = struct{}{}
 		}
 		// DNS heuristic: any connect to port 53.
 		if ev.Op == ebpf.EVT_CONNECT && conn.Port == 53 {
@@ -1643,7 +1643,7 @@ func recordEBPFSend(pctx *ptraceContext, ev *ebpf.SendEvent) {
 		})
 	}
 	if ev.DestSrc == ebpf.SendDestPeer {
-		if _, seen := pctx.ebpfConnectDests[sendDestKey(&conn)]; seen {
+		if _, seen := pctx.ebpfConnectDests[sendSeenKey{proc: procInfo, dest: sendDestKey(&conn)}]; seen {
 			return
 		}
 	}
