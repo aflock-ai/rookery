@@ -35,6 +35,7 @@ const syscallStopStressCSource = `
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
@@ -57,8 +58,12 @@ static void *worker(void *arg) {
         if (i % 8 == 0) {
             pid_t c = fork();
             if (c == 0) {
-                int f = open("/dev/null", O_WRONLY);
-                if (write(f, "x", 1) < 0) {}
+                /* File activity in a forked child before any exec: its
+                   first syscall stops must be read as entries. */
+                char path[4096];
+                snprintf(path, sizeof path, "%s.child", self);
+                int f = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+                if (f < 0 || write(f, "x", 1) < 0) _exit(1);
                 _exit(0);
             }
             if (c > 0) waitpid(c, NULL, 0);
@@ -139,10 +144,14 @@ func TestTrackedSyscallStopsAgreeWithTheKernel(t *testing.T) {
 
 	var byMessage, byRegs, entries int
 	var disagree []string
+	firstStop := map[int]bool{} // pid -> its first tracked verdict
 	prev := syscallStopAudit
 	syscallStopAudit = func(pid int, trackedEntry bool) {
 		if trackedEntry {
 			entries++
+		}
+		if _, seen := firstStop[pid]; !seen {
+			firstStop[pid] = trackedEntry
 		}
 		if msg, err := unix.PtraceGetEventMsg(pid); err == nil &&
 			(msg == unix.PTRACE_EVENTMSG_SYSCALL_ENTRY || msg == unix.PTRACE_EVENTMSG_SYSCALL_EXIT) {
@@ -182,8 +191,33 @@ func TestTrackedSyscallStopsAgreeWithTheKernel(t *testing.T) {
 	if entries < 1000 {
 		t.Fatalf("only %d syscall entries seen; the workload did not run under the tracer", entries)
 	}
+	// Every task's first syscall stop, the root's, each thread's and each
+	// forked child's, is an entry: copy_process clears TIF_SYSCALL_TRACE, so
+	// a new task gets no exit stop for the clone/fork that created it. The
+	// kernel checks above hold each of these against the kernel too.
+	for pid, entry := range firstStop {
+		if !entry {
+			t.Errorf("pid %d: first tracked syscall stop was read as an exit", pid)
+		}
+	}
+	// 1 root + 4 threads + 1 pipe writer + system()'s child and shell + 4x25 forks.
+	if len(firstStop) < 100 {
+		t.Fatalf("only %d tasks reached a syscall stop; the forked children were not traced", len(firstStop))
+	}
+	childOut := prog + ".child"
+	wrote := false
+	for _, p := range rc.Processes {
+		if p.FileOps != nil {
+			for _, w := range p.FileOps.Writes {
+				wrote = wrote || w.Path == childOut
+			}
+		}
+	}
+	if !wrote {
+		t.Errorf("no forked child's write of %s was recorded", childOut)
+	}
 	if rc.ptraceSyscallStopsLost != 0 {
 		t.Fatalf("%d syscall stops lost", rc.ptraceSyscallStopsLost)
 	}
-	t.Logf("%d entries; %d stops checked against the kernel's message, %d entries against registers", entries, byMessage, byRegs)
+	t.Logf("%d tasks, %d entries; %d stops checked against the kernel's message, %d entries against registers", len(firstStop), entries, byMessage, byRegs)
 }
