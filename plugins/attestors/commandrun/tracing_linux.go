@@ -2501,14 +2501,74 @@ func statMount(path string) (mountedObject, bool) {
 	return statxMount(unix.AT_FDCWD, path, 0)
 }
 
-// statxMount is statMount of statx(dirfd, path, flags).
+// statxMount is statMount of statx(dirfd, path, flags). statx reports the
+// mount id only from Linux 5.8; before that (RHEL and Rocky Linux 8 run 4.18)
+// the answer comes from statxMountByFD.
 func statxMount(dirfd int, path string, flags int) (mountedObject, bool) {
 	var st unix.Statx_t
 	if err := unix.Statx(dirfd, path, flags, unix.STATX_INO|unix.STATX_MNT_ID, &st); err != nil ||
-		st.Mask&unix.STATX_INO == 0 || st.Mask&unix.STATX_MNT_ID == 0 {
+		st.Mask&unix.STATX_INO == 0 {
 		return mountedObject{}, false
 	}
+	if st.Mask&unix.STATX_MNT_ID == 0 {
+		return statxMountByFD(dirfd, path, flags)
+	}
 	return mountedObject{dev: unix.Mkdev(st.Dev_major, st.Dev_minor), ino: st.Ino, mnt: st.Mnt_id}, true
+}
+
+// statxMountByFD answers as statxMount does, from one O_PATH descriptor: the
+// object from fstatx on it and the mount id from mountIDOfFD (the same
+// mnt_id statx reports). Both come from the one open, so they describe the
+// same object even if the name is replaced in between.
+func statxMountByFD(dirfd int, path string, flags int) (mountedObject, bool) {
+	fd := dirfd
+	if path != "" || flags&unix.AT_EMPTY_PATH == 0 {
+		oflags := unix.O_PATH | unix.O_CLOEXEC
+		if flags&unix.AT_SYMLINK_NOFOLLOW != 0 {
+			oflags |= unix.O_NOFOLLOW
+		}
+		var err error
+		if fd, err = unix.Openat(dirfd, path, oflags, 0); err != nil {
+			return mountedObject{}, false
+		}
+		defer func() { _ = unix.Close(fd) }()
+	}
+	var st unix.Statx_t
+	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_INO, &st); err != nil || st.Mask&unix.STATX_INO == 0 {
+		return mountedObject{}, false
+	}
+	mnt, ok := mountIDOfFD(fd)
+	if !ok {
+		return mountedObject{}, false
+	}
+	return mountedObject{dev: unix.Mkdev(st.Dev_major, st.Dev_minor), ino: st.Ino, mnt: mnt}, true
+}
+
+// mountIDOfFD is the mount id of the object fd refers to. name_to_handle_at
+// reports it without /proc, but only on filesystems that export file handles
+// (procfs does not). /proc/self/fdinfo has it for every fd, but once cilock
+// marks itself non-dumpable (the key guard) its own /proc entries belong to
+// root, so a non-root cilock cannot read them. Each covers the other's gap.
+func mountIDOfFD(fd int) (uint64, bool) {
+	if _, id, err := unix.NameToHandleAt(fd, "", unix.AT_EMPTY_PATH); err == nil && id >= 0 {
+		return uint64(id), true
+	}
+	return fdinfoMountID(fd)
+}
+
+// fdinfoMountID reads the mnt_id line of /proc/self/fdinfo/<fd>.
+func fdinfoMountID(fd int) (uint64, bool) {
+	b, err := os.ReadFile("/proc/self/fdinfo/" + strconv.Itoa(fd))
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "mnt_id:"); ok {
+			id, err := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+			return id, err == nil
+		}
+	}
+	return 0, false
 }
 
 // resolveName resolves path's parent for the tracee and keeps its last
