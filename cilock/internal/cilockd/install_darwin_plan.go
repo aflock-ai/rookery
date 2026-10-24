@@ -57,13 +57,13 @@ var darwinSafeParents = []string{
 // never follows a link (install_plan.go), so a symlink _cilockd plants where
 // one belongs is refused instead of handing root's chown to its target.
 var darwinDirs = []Node{
-	{Path: DarwinBinaryDir, Owner: "root:wheel", Mode: 0o755},
+	{Path: DarwinBinaryDir, Owner: rootWheel, Mode: 0o755},
 	{Path: DarwinStateDir, Owner: DarwinServiceUser + ":" + DarwinServiceUser, Mode: 0o711},
 	{Path: DarwinPublicDir, Owner: DarwinServiceUser + ":" + DarwinServiceUser, Mode: 0o755},
 	// root-owned: the job writes through the file launchd opens for it and
 	// never needs to create or replace an entry here.
 	{Path: DarwinLogDir, Owner: "root:admin", Mode: 0o750},
-	{Path: "/Library/Preferences/" + LaunchdLabel, Owner: "root:wheel", Mode: 0o755},
+	{Path: "/Library/Preferences/" + LaunchdLabel, Owner: rootWheel, Mode: 0o755},
 }
 
 // installRecord is install.json (cilockd.md §2.2 layout table): the listener,

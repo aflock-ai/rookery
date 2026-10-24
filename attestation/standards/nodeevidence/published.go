@@ -41,3 +41,32 @@ func IsPublishedUnitTemplate(digest string) bool {
 	_, ok := publishedUnitTemplates[digest]
 	return ok
 }
+
+// publishedPlistTemplates is the darwin twin of publishedUnitTemplates: the
+// box LaunchDaemon template digests (cilock nodeunit.BoxPlistTemplate,
+// placeholders unexpanded) a verifier credits in B4 for a launch-boundary/v5
+// receipt. A literal for the same reason; nodeunit's
+// TestBoxPlistTemplateDigestIsPinnedAndPublished goes red first. Publishing
+// it credits no Mac alone: B4 also needs a published Seatbelt profile, which
+// waits on M8, and B3 a Mac-attested registration.
+var publishedPlistTemplates = map[string]string{
+	"9d3d29897f21ca19fa3b0ceaa96545d2bfd05fef38857f6791e29474627bb1f4": "com.testifysec.cilock-agent.<user> v1, observer then shim, start socket 0600 (CILOCK_EXPERIMENTAL_NODE)",
+}
+
+// PublishedPlistTemplates is the compiled darwin set, sorted, for a
+// verifier's policy.
+func PublishedPlistTemplates() []string {
+	out := make([]string, 0, len(publishedPlistTemplates))
+	for d := range publishedPlistTemplates {
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// IsPublishedPlistTemplate reports whether digest names a published box
+// plist template.
+func IsPublishedPlistTemplate(digest string) bool {
+	_, ok := publishedPlistTemplates[digest]
+	return ok
+}

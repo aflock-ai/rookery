@@ -121,10 +121,11 @@ func Report(c Collection, ev Evidence, now time.Time) *standards.BoundaryReport 
 // Policy is the verifier policy every caller judges with.
 func Policy(now time.Time) nodeevidence.Policy {
 	return nodeevidence.Policy{
-		PublishedTemplates: nodeevidence.PublishedUnitTemplates(),
-		AcceptedEKTrust:    []string{"manufacturer-chain", "tenant-ekpub-allowlist"},
-		AllowedDropinKeys:  nodeevidence.DefaultAllowedDropinKeys,
-		Now:                now,
+		PublishedTemplates:      nodeevidence.PublishedUnitTemplates(),
+		PublishedPlistTemplates: nodeevidence.PublishedPlistTemplates(),
+		AcceptedEKTrust:         []string{"manufacturer-chain", "tenant-ekpub-allowlist"},
+		AllowedDropinKeys:       nodeevidence.DefaultAllowedDropinKeys,
+		Now:                     now,
 	}
 }
 
