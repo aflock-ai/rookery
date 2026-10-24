@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/aflock-ai/rookery/cilock/internal/rootgate"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -77,9 +78,7 @@ func TestLaunchDirAttackerHelper(t *testing.T) {
 // rename, create, remove or chmod nothing on it, whatever it holds. If a
 // distro default ACL or a filesystem ever makes that false, this goes red.
 func TestAnotherUserCannotMutateAClosedLaunchChain(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("needs root to run the attacker as uid 65534")
-	}
+	rootgate.Require(t, "to run the attacker as uid 65534")
 	base := attackBase(t)
 	sub := func(name string) string {
 		p := filepath.Join(base, name)
@@ -175,9 +174,7 @@ func copyFile(t *testing.T, from, to string) {
 // A workspace that passes on mode alone is still refused when another uid
 // owns it: its owner can chmod it open at any time.
 func TestMakeLaunchDirRefusesAWorkspaceAnotherUserOwns(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("needs root to chown the workspace")
-	}
+	rootgate.Require(t, "to chown the workspace")
 	for _, uid := range []int{nobody, 12345} {
 		ws, root := openWS(t)
 		require.NoError(t, os.Chmod(root, 0o755))
