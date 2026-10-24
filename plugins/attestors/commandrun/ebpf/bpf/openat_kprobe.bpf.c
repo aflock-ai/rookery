@@ -1368,7 +1368,11 @@ pathop_ident_commit(struct pathop_ident *id)
 // completed or shown consistent leaves the bit clear, and userspace does not
 // record that name (it never falls back to a stat).
 //
-// Consistency: d_path holds rename_lock; a BPF program cannot. Each named
+// Consistency: d_path holds rename_lock; a BPF program cannot. Every
+// sequence below is read the way a kernel seqcount reader reads it, with a
+// load barrier (kname_fence) after the first read and before the re-read;
+// without one arm64 may reorder the loads and equal values prove nothing.
+// Each named
 // dentry's d_seq is read before its parent and name and read again once,
 // after the mutation's last walk (kname_holds). __d_move bumps d_seq on
 // every dentry it renames or moves,
@@ -1451,8 +1455,31 @@ struct kname_scratch {
     __u64 fs, root_d, root_m;
     __u32 fseq, mseq, mseq_ok;
     __u32 crossed;           // some walk of this mutation crossed a mount
+    __u64 fence, fenced;     // kname_fence's atomic target and its fetched value
 };
 #define KV(x) (*(volatile typeof(x) *)&(x))
+
+// kname_fence is the smp_rmb a seqcount reader puts between a sequence load
+// and the loads it protects, and between those loads and the re-read
+// (#14230). Every load it orders is inside a bpf_probe_read_kernel call, and
+// the compiler keeps calls in order. x86's TSO keeps the loads in order too,
+// so there it is empty and the x86 object's instructions are unchanged.
+// arm64 reorders loads, and BPF has no plain load barrier, so there it is an
+// atomic fetch-add on the scratch map. The arm64 JIT emits a fetching BPF_ADD
+// as LDADDAL (with LSE) or as an LDXR/STLXR loop ended by DMB ISH, the same
+// two sequences as the kernel's fully ordered atomic64_fetch_add. A
+// non-fetching add would be STADD, which orders nothing, so the fetched value
+// is stored (volatile) to keep the BPF_FETCH. It needs -mcpu=v3 (Makefile,
+// arm64 object only) and Linux 5.12; arm64 fentry already needs 6.0.
+static __always_inline void
+kname_fence(struct kname_scratch *s)
+{
+#if defined(__TARGET_ARCH_arm64)
+    KV(s->fenced) = __sync_fetch_and_add(&s->fence, 1);
+#else
+    (void)s;
+#endif
+}
 
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -1499,15 +1526,6 @@ kname_vfsmount(struct mount___kname *m)
 static __always_inline struct kname_scratch *
 kname_snap(void)
 {
-#if defined(__TARGET_ARCH_arm64)
-    // A seqcount reader needs smp_rmb between the sequence loads and the
-    // loads they protect. x86's TSO keeps loads in order; arm64 does not, and
-    // this program has no load barrier to give it (BPF load-acquire needs
-    // Linux 6.15 and a newer clang than the pinned one). Without the ordering
-    // the checks prove nothing, so on arm64 no mutation name is proven: every
-    // one is counted unproven instead of recorded.
-    return NULL;
-#endif
     if (!bpf_core_field_exists(struct dentry___kname, d_seq)) return NULL;
     __u32 z = 0;
     struct kname_scratch *s = bpf_map_lookup_elem(&kname_buf, &z);
@@ -1523,11 +1541,13 @@ kname_snap(void)
     else
         return NULL; // an fs_struct layout this walk does not know: counted unverified
     if (fseq & 1) return NULL; // the root is being changed right now
+    kname_fence(s); // fs->seq before the root it guards
     struct dentry___kname *root_d = BPF_CORE_READ(fs, root.dentry);
     struct vfsmount___kname *root_m = BPF_CORE_READ(fs, root.mnt);
     if (!root_d || !root_m) return NULL;
     __u32 mseq = 0;
     int mseq_ok = kname_mount_seq(&mseq) && !(mseq & 1);
+    kname_fence(s); // mount_lock before every mount the walks read
     KV(s->fs) = (__u64)fs;
     KV(s->fseq) = fseq;
     KV(s->root_d) = (__u64)root_d;
@@ -1548,6 +1568,7 @@ kname_snap(void)
 static __always_inline int
 kname_holds(struct kname_scratch *s)
 {
+    kname_fence(s); // every walk's reads before any sequence is re-read
     __u32 steps = KV(s->n);
     for (int i = 0; i < KNAME_STEPS; i++) {
         if (i >= steps) break;
@@ -1620,6 +1641,7 @@ kname_walk(struct kname_scratch *s, struct dentry___kname *d, struct vfsmount___
         }
         __u32 seq = BPF_CORE_READ(cd, d_seq.seqcount.sequence);
         if (seq & 1) break; // being renamed right now
+        kname_fence(s); // d_seq before the name and parent it guards
         if (!BPF_CORE_READ(cd, d_hash.pprev)) break; // unlinked: no name reaches it
         struct dentry___kname *parent = BPF_CORE_READ(cd, d_parent);
         if (!parent || parent == cd) break; // disconnected

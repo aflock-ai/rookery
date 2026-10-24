@@ -74,8 +74,12 @@ all: $(OBJS)
 bpf-build:
 	$(MAKE) -B $(OBJS)
 
+# -mcpu=v3 on arm64 only: kname_fence's load barrier is an atomic fetch-add,
+# and clang emits BPF_FETCH only for v3 (#14230). The x86 object needs no
+# barrier (TSO) and keeps the default codegen. rebuild_linux.go and
+# scripts/bpf-lint.sh pass the same flag on arm64.
 $(OBJ): $(SRC) vmlinux.h
-	$(CLANG) $(CFLAGS) -D__TARGET_ARCH_arm64 -I. -c $< -o $@
+	$(CLANG) $(CFLAGS) -D__TARGET_ARCH_arm64 -mcpu=v3 -I. -c $< -o $@
 
 # -isystem, not -I: the 7.0 x86 dump carries empty forward declarations
 # ("struct ns_tree;") that -Wall -Werror rejects in a regular header. As a

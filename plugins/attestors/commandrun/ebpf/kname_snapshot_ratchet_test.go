@@ -176,12 +176,59 @@ func TestEveryKernelNameWalkReadsOneSnapshotCheckedOnce(t *testing.T) {
 			t.Errorf("line %d (%s): sets a KNAME bit outside kname_record's checked tail: %s", l.n, l.fn, l.code)
 		}
 	}
-	// arm64 has no reader barrier available here, so the snapshot must refuse
-	// there before it reads anything (review round 6 of #14141).
+	// Every sequence is read the way a kernel seqcount reader reads it: a
+	// load barrier between the first read and the loads it guards, and
+	// between those loads and the re-read. Without one arm64 reorders the
+	// loads and equal values prove nothing (#14230; round 6 of #14141 refused
+	// on arm64 instead, so every arm64 mutation name went unproven).
+	fence := knameCall("kname_fence")
 	snapBody := in("kname_snap")
-	// snapBody[0] is the name line and [1] the opening brace.
-	if len(snapBody) < 4 || snapBody[2].code != "#if defined(__TARGET_ARCH_arm64)" || snapBody[3].code != "return NULL;" {
-		t.Error("kname_snap must start with an arm64 guard that returns NULL: seqcount checks without a load barrier prove nothing there")
+	for _, l := range snapBody {
+		if strings.Contains(l.code, "__TARGET_ARCH_arm64") {
+			t.Errorf("line %d: kname_snap branches on arm64; it takes the same fenced snapshot on every arch", l.n)
+		}
+	}
+	fenceBetween := func(fn string, after, before *regexp.Regexp, what string) {
+		t.Helper()
+		ls := in(fn)
+		a := firstLine(ls, after)
+		if a == 0 {
+			t.Errorf("%s: no line matches %s", fn, after)
+			return
+		}
+		f, b := 0, 0
+		for _, l := range ls {
+			if l.n <= a {
+				continue
+			}
+			if f == 0 && fence.MatchString(l.code) {
+				f = l.n
+			}
+			if b == 0 && before.MatchString(l.code) {
+				b = l.n
+			}
+		}
+		if f == 0 || b == 0 || f > b {
+			t.Errorf("%s: %s: want kname_fence after line %d and before the first guarded read (line %d), got the fence at line %d", fn, what, a, b, f)
+		}
+	}
+	fenceBetween("kname_snap", regexp.MustCompile(`fseq = BPF_CORE_READ`), regexp.MustCompile(`root\.dentry`), "fs->seq before the root")
+	fenceBetween("kname_snap", knameCall("kname_mount_seq"), regexp.MustCompile(`KV\(s->fs\)\s*=`), "mount_lock before the walks read any mount")
+	fenceBetween("kname_walk", regexp.MustCompile(`d_seq\.seqcount\.sequence`), regexp.MustCompile(`d_hash|d_parent|d_name`), "d_seq before the name and parent")
+	holdsBody := in("kname_holds")
+	if f, r := firstLine(holdsBody, fence), firstLine(holdsBody, regexp.MustCompile(`BPF_CORE_READ|kname_mount_seq\(`)); f == 0 || r == 0 || f > r {
+		t.Errorf("kname_holds: want kname_fence (line %d) before the first re-read (line %d)", f, r)
+	}
+	// On arm64 the fence must stay a fetching atomic: a non-fetching add JITs
+	// to STADD, which orders nothing. TestArm64ObjectFencesEveryKernelNameWalk
+	// checks the committed object carries it.
+	fenceBody := in("kname_fence")
+	fb := make([]string, 0, len(fenceBody))
+	for _, l := range fenceBody {
+		fb = append(fb, l.code)
+	}
+	if !regexp.MustCompile(`#if defined\(__TARGET_ARCH_arm64\)\nKV\(s->fenced\) = __sync_fetch_and_add\(&s->fence, 1\);\n#else`).MatchString(strings.Join(fb, "\n")) {
+		t.Errorf("kname_fence's arm64 branch must store the result of __sync_fetch_and_add (a BPF_FETCH atomic):\n%s", strings.Join(fb, "\n"))
 	}
 	if firstWalk == lastWalk {
 		t.Error("kname_record walks only once: a rename's two names must share the snapshot")

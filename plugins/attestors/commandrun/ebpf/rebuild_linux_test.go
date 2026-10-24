@@ -90,3 +90,24 @@ func TestRebuildStillGatesOwnSource(t *testing.T) {
 		t.Fatalf("expected a -Werror-promoted diagnostic, got: %v\n%s", err, out)
 	}
 }
+
+// TestRebuildArgsMatchTheCommittedObjectsCPU pins -mcpu=v3 to the arm64
+// rebuild, as bpf/Makefile builds the arm64 object: kname_fence's barrier is a
+// BPF_FETCH atomic, which clang refuses to emit below v3 (#14230). The x86
+// rebuild keeps the default, as the committed x86 object does.
+func TestRebuildArgsMatchTheCommittedObjectsCPU(t *testing.T) {
+	has := func(archDef string) bool {
+		for _, a := range clangBPFArgs(archDef, "d", "i", "m", "s.c", "o.o") {
+			if a == "-mcpu=v3" {
+				return true
+			}
+		}
+		return false
+	}
+	if !has("-D__TARGET_ARCH_arm64") {
+		t.Error("the arm64 rebuild lacks -mcpu=v3: kname_fence will not compile")
+	}
+	if has("-D__TARGET_ARCH_x86") {
+		t.Error("the x86 rebuild passes -mcpu=v3; the committed x86 object is built without it")
+	}
+}

@@ -45,8 +45,9 @@ if [ "$dump_lines" -lt 10000 ]; then
 fi
 
 case "$(uname -m)" in
-	x86_64)  ARCH_DEF="-D__TARGET_ARCH_x86";   INC="/usr/include/x86_64-linux-gnu" ;;
-	aarch64) ARCH_DEF="-D__TARGET_ARCH_arm64"; INC="/usr/include/aarch64-linux-gnu" ;;
+	x86_64)  ARCH_DEF="-D__TARGET_ARCH_x86";   INC="/usr/include/x86_64-linux-gnu"; MCPU="" ;;
+	# -mcpu=v3 as bpf/Makefile builds the arm64 object (kname_fence, #14230).
+	aarch64) ARCH_DEF="-D__TARGET_ARCH_arm64"; INC="/usr/include/aarch64-linux-gnu"; MCPU="-mcpu=v3" ;;
 	*) echo "bpf-lint: unsupported arch $(uname -m)" >&2; exit 1 ;;
 esac
 
@@ -64,7 +65,7 @@ cp "$SRC" "$TMP/openat_kprobe.bpf.c"
 # random $TMP dir, in the runtime/Makefile path a dev home tree) never leaks
 # into the object. This mirrors the flags in bpf/Makefile and rebuild_linux.go
 # so the lint compile is byte-equivalent to the checked-in .bpf.o.
-clang -g -O2 -Wall -Werror -target bpf "$ARCH_DEF" \
+clang -g -O2 -Wall -Werror -target bpf "$ARCH_DEF" ${MCPU:+"$MCPU"} \
 	-ffile-prefix-map="$TMP"=. -fdebug-compilation-dir=. \
 	-I "$TMP" -I "$INC" \
 	-c "$TMP/openat_kprobe.bpf.c" -o "$TMP/openat_kprobe.bpf.o"

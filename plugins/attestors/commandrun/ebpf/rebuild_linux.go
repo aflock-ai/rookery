@@ -152,18 +152,26 @@ func rebuildBPFAgainstHostKernel() ([]byte, error) {
 //     multiarch dir: warnings from headers we don't control must not be
 //     promoted to errors by our -Werror — see the incDir comment in
 //     rebuildBPFAgainstHostKernel.
+//   - -mcpu=v3 on arm64, as bpf/Makefile builds the arm64 object:
+//     kname_fence's load barrier is an atomic fetch-add, which clang
+//     emits only for v3 (#14230).
 func clangBPFArgs(archDef, dir, incDir, multiarchInc, srcPath, objPath string) []string {
-	return []string{
+	args := []string{
 		"-g", "-O2", "-Wall", "-Werror",
 		"-target", "bpf",
 		archDef,
-		"-ffile-prefix-map=" + dir + "=.",
+	}
+	if archDef == "-D__TARGET_ARCH_arm64" {
+		args = append(args, "-mcpu=v3")
+	}
+	return append(args,
+		"-ffile-prefix-map="+dir+"=.",
 		"-fdebug-compilation-dir=.",
 		"-isystem", incDir,
 		"-isystem", multiarchInc,
 		"-c", srcPath,
 		"-o", objPath,
-	}
+	)
 }
 
 // findBpftool returns a usable bpftool path. /usr/sbin/bpftool on
