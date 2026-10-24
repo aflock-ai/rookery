@@ -31,7 +31,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -56,8 +55,6 @@ var (
 	// ErrOutcomeUnknown: the StartUnit request may have reached systemd, so
 	// a job may be queued or running that this Start cannot observe.
 	ErrOutcomeUnknown = errors.New("start outcome unknown")
-	// ErrNotQueued: systemd answered StartUnit with an error; no job exists.
-	ErrNotQueued = errors.New("start job not queued")
 )
 
 // bus is the slice of a system-bus connection the node uses. Tests fake it.
@@ -102,24 +99,6 @@ func newSystemd(b bus, jobs <-chan *dbus.Signal, owner string) *Systemd {
 	return &Systemd{bus: b, jobs: jobs, owner: owner, gone: make(chan struct{}), live: map[*start]struct{}{},
 		watch: map[dbus.ObjectPath]map[chan struct{}]struct{}{}}
 }
-
-// UnitState is what the manager reports about an instance.
-type UnitState struct {
-	Fragment     string
-	DropIns      []string
-	ActiveState  string
-	NeedReload   bool // NeedDaemonReload: the files on disk are not the ones systemd loaded
-	MainPID      uint32
-	ControlGroup string
-	// InvocationID is the unit's current invocation, 32 lowercase hex digits
-	// (D-Bus type ay, measured on systemd 255.4); all zeros when it has none.
-	InvocationID string
-	// ExecMainCode and ExecMainStatus are how the main process last ended:
-	// a CLD_* code (1 exited, 2 killed, 3 dumped) and its status or signal.
-	ExecMainCode, ExecMainStatus int32
-}
-
-func unitName(user string) (string, error) { return nodeunit.UnitName(user) }
 
 // bounded runs fn under min(ctx, callTimeout) and returns when fn does, when
 // that deadline passes, or when stop closes. It does not trust fn to honour

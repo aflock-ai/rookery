@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build linux
+//go:build linux || darwin
 
 package nodelaunch
 
@@ -30,7 +30,6 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/nodereceipt"
 	"github.com/aflock-ai/rookery/cilock/internal/nodesigner"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
-	"golang.org/x/sys/unix"
 )
 
 // PeerCred is the kernel's SO_PEERCRED answer for a connection: who asked.
@@ -59,6 +58,27 @@ type Launch struct {
 type Handshake interface {
 	Run(ctx context.Context, l Launch) error
 }
+
+// ErrNotQueued: the manager answered the start with an error; no job exists.
+var ErrNotQueued = errors.New("start job not queued")
+
+// UnitState is what the manager reports about an instance.
+type UnitState struct {
+	Fragment     string
+	DropIns      []string
+	ActiveState  string
+	NeedReload   bool // NeedDaemonReload: the files on disk are not the ones systemd loaded
+	MainPID      uint32
+	ControlGroup string
+	// InvocationID is the unit's current invocation, 32 lowercase hex digits
+	// (D-Bus type ay, measured on systemd 255.4); all zeros when it has none.
+	InvocationID string
+	// ExecMainCode and ExecMainStatus are how the main process last ended:
+	// a CLD_* code (1 exited, 2 killed, 3 dumped) and its status or signal.
+	ExecMainCode, ExecMainStatus int32
+}
+
+func unitName(user string) (string, error) { return nodeunit.UnitName(user) }
 
 type unitManager interface {
 	State(ctx context.Context, user string) (UnitState, error)
@@ -399,22 +419,4 @@ func (s *Server) serve(ctx context.Context, c net.Conn, peer PeerCred) {
 		_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		_ = json.NewEncoder(c).Encode(e.end)
 	}
-}
-
-func peerCred(c *net.UnixConn) (PeerCred, error) {
-	raw, err := c.SyscallConn()
-	if err != nil {
-		return PeerCred{}, err
-	}
-	var cred *unix.Ucred
-	var serr error
-	if err := raw.Control(func(fd uintptr) {
-		cred, serr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) // #nosec G115 -- a socket fd fits an int
-	}); err != nil {
-		return PeerCred{}, err
-	}
-	if serr != nil {
-		return PeerCred{}, serr
-	}
-	return PeerCred{PID: int(cred.Pid), UID: int(cred.Uid), GID: int(cred.Gid)}, nil
 }
