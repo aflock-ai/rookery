@@ -498,6 +498,17 @@ func TestWaitRefusesPlainHTTPAndABadEK(t *testing.T) {
 	_, err = r.wait(context.Background())
 	require.ErrorContains(t, err, "not a DER public key")
 	require.Zero(t, r.f.codes)
+
+	// No tenant asked for would admit an answer in any tenant (#15010).
+	r = newRig(t, approved)
+	r.ev.TenantID = ""
+	_, err = r.wait(context.Background())
+	require.ErrorContains(t, err, "none was given")
+	require.Zero(t, r.f.codes)
+	_, err = decodeApproval([]byte(`{"token_type":"node-approval","tenant_id":"`+tenant+`","approval_id":"a","ek_spki_sha256":"e"}`), "e", "")
+	require.ErrorContains(t, err, "not the requested")
+	_, err = decodeApproval([]byte(`{"token_type":"node-approval","tenant_id":"other","approval_id":"a","ek_spki_sha256":"e"}`), "e", tenant)
+	require.ErrorContains(t, err, "not the requested")
 }
 
 // The code and the page are what a person acts on: a page on another origin,

@@ -28,8 +28,36 @@ import (
 // the certificate of the RSA-2048 EK that CreateEK makes.
 const EKCertIndex tpm2.TPMHandle = 0x01C00002
 
-// nvChunk stays under every TPM's MAX_NV_BUFFER_SIZE (1024 on most parts).
+// nvChunk is the read size when the TPM does not report its
+// MAX_NV_BUFFER_SIZE (1024 on most parts); one that reports less is read in
+// chunks of what it reports (#15043).
 const nvChunk = 768
+
+// nvChunkFor is the NV read size for a TPM reporting TPM_PT_NV_BUFFER_MAX of
+// limit, 0 when it could not be read.
+func nvChunkFor(limit uint32) uint16 {
+	if limit == 0 || limit >= nvChunk {
+		return nvChunk
+	}
+	return uint16(limit) // #nosec G115 -- limit < nvChunk
+}
+
+// nvBufferMax is the TPM's TPM_PT_NV_BUFFER_MAX, or 0 when it does not say.
+func nvBufferMax(t transport.TPM) uint32 {
+	rsp, err := tpm2.GetCapability{
+		Capability:    tpm2.TPMCapTPMProperties,
+		Property:      uint32(tpm2.TPMPTNVBufferMax),
+		PropertyCount: 1,
+	}.Execute(t)
+	if err != nil {
+		return 0
+	}
+	props, err := rsp.CapabilityData.Data.TPMProperties()
+	if err != nil || len(props.TPMProperty) == 0 || props.TPMProperty[0].Property != tpm2.TPMPTNVBufferMax {
+		return 0
+	}
+	return props.TPMProperty[0].Value
+}
 
 // ReadEKCert returns the DER certificate the manufacturer provisioned for the
 // RSA EK, or (nil, nil) when the TPM has none. It returns only the one DER
@@ -56,8 +84,9 @@ func ReadEKCert(t transport.TPM) ([]byte, error) {
 		reader = tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)}
 	}
 	data := make([]byte, 0, nv.DataSize)
+	chunk := nvChunkFor(nvBufferMax(t))
 	for off := uint16(0); off < nv.DataSize; {
-		n := min(nv.DataSize-off, nvChunk)
+		n := min(nv.DataSize-off, chunk)
 		rsp, err := tpm2.NVRead{
 			AuthHandle: reader,
 			NVIndex:    index,

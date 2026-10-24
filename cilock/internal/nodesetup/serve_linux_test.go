@@ -139,8 +139,10 @@ func TestRunHostRefusesAStopgapNameThatIsNotTheNode(t *testing.T) {
 }
 
 // What systemd runs decides, never one ExecStart line of the file: a reset
-// and a replacement, a drop-in, a file systemd has not reloaded, or a unit
-// loaded from elsewhere is not a stopgap setup may delete.
+// and a replacement, a drop-in, a file systemd has not reloaded, a unit
+// loaded from elsewhere, or one whose executed path is not its argv[0]
+// (ExecStart=@/usr/bin/x cilock node serve, #15270) is not a stopgap setup
+// may delete.
 func TestRunHostRefusesAStopgapSystemdDoesNotRunAsTheNode(t *testing.T) {
 	const name = "cilockd-node-serve.service"
 	p := filepath.Join("/etc/systemd/system", name)
@@ -149,6 +151,7 @@ func TestRunHostRefusesAStopgapSystemdDoesNotRunAsTheNode(t *testing.T) {
 	for why, c := range map[string]struct{ file, show string }{
 		"reset and replaced": {reset, loaded(p, "/usr/bin/something-else")},
 		"two commands":       {stopgap, loaded(p, serveArgv) + "ExecStart={ path=/usr/bin/x ; argv[]=/usr/bin/x ; ignore_errors=no }\n"},
+		"path differs":       {stopgap, strings.Replace(loaded(p, serveArgv), "{ path=/usr/local/bin/cilock ;", "{ path=/usr/bin/x ;", 1)},
 		"drop-in":            {stopgap, strings.Replace(loaded(p, serveArgv), "DropInPaths=", "DropInPaths=/etc/systemd/system/"+name+".d/override.conf", 1)},
 		"not reloaded":       {stopgap, strings.Replace(loaded(p, serveArgv), "NeedDaemonReload=no", "NeedDaemonReload=yes", 1)},
 		"elsewhere":          {stopgap, strings.Replace(loaded(p, serveArgv), "FragmentPath="+p, "FragmentPath=/run/systemd/system.control/"+name, 1)},

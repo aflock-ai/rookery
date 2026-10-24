@@ -153,7 +153,9 @@ claude -p "Reply with exactly: federated ok"
 We tested this with Claude Code 2.1.308 using a fresh `CLAUDE_CONFIG_DIR` with no login in it, so federation was the
 only credential. Claude Code [ranks federation variables](https://code.claude.com/docs/en/authentication#authentication-precedence)
 above a `/login` but below `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper` and `CLAUDE_CODE_OAUTH_TOKEN`,
-which is why the `unset` matters. `/status` shows a `Profile` row when federation is the credential in use. We checked
+which is why the `unset` matters. `apiKeyHelper` is a setting, not a variable, so `unset` does not clear it: remove
+it from your Claude Code settings, or run with a fresh `CLAUDE_CONFIG_DIR` as we did. `/status` shows a `Profile`
+row when federation is the credential in use. We checked
 a single `claude -p` run; for an interactive session longer than the access token, keep refreshing the token file
 as above.
 
@@ -166,4 +168,4 @@ as above.
 | `401 Authentication failed` from Anthropic on a second try | The same token was exchanged twice. Each `jti` is accepted once. | Mint a fresh token for every exchange. |
 | `401 Authentication failed` from Anthropic on the first try | The rule didn't match: wrong subject prefix, missing audience, or the token expired. | Anthropic's response is deliberately opaque. Open the [authentication history](https://platform.claude.com/settings/workload-identity-federation?tab=history) in the Console, which names the failed check. |
 | An error that names something other than Anthropic | `ANTHROPIC_BASE_URL` points at a proxy, and the exchange went there. | Unset it, or make sure the proxy forwards `/v1/oauth/token`. |
-| Claude Code still uses your own login or key | A higher-precedence credential is set. | Unset the variables in the `claude` example above. Check `/status`. |
+| Claude Code still uses your own login or key | A higher-precedence credential is set. | Unset the variables in the `claude` example above, and remove any `apiKeyHelper` from your Claude Code settings. Check `/status`. |

@@ -184,6 +184,7 @@ func TestHandOffNeverLeavesAHalfWrittenStore(t *testing.T) {
 	_, err := runSetup(t, f, defaults())
 	require.ErrorContains(t, err, "handing the agent principal to "+nodeunit.NodeUser)
 	require.NoFileExists(t, nodeStore(f), "the store was written before the rename")
+	require.NoDirExists(t, filepath.Join(f.Root, HandoffDir), "the staged credential outlived the failed hand-off")
 
 	// What a copy cut short leaves behind is overwritten, never read.
 	tmp := filepath.Join(filepath.Dir(nodeStore(f)), ".agent-credentials.json.handoff")

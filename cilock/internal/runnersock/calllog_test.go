@@ -83,6 +83,8 @@ func TestReadEnrollment(t *testing.T) {
 		"not a service":   {"a.socket.json": `{"unit":"a.socket"}`},
 		"path in unit":    {"x.service.json": `{"unit":"../x.service"}`},
 		"trailing object": {"a.service.json": `{"unit":"a.service"}{}`},
+		"trailing ]":      {"a.service.json": `{"unit":"a.service"}]`},
+		"trailing }":      {"a.service.json": `{"unit":"a.service"}}`},
 	} {
 		dir := t.TempDir()
 		for n, b := range files {

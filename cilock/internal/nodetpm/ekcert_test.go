@@ -57,6 +57,20 @@ func TestReadEKCertReadsAPaddedCertificateInChunks(t *testing.T) {
 	}
 }
 
+// The read size follows the TPM's own TPM_PT_NV_BUFFER_MAX (#15043): a part
+// that reports less than nvChunk is read in its size, and the simulator
+// reports a limit the default fits under.
+func TestReadEKCertChunkFollowsTheNVBufferMax(t *testing.T) {
+	for limit, want := range map[uint32]uint16{0: nvChunk, 512: 512, nvChunk: nvChunk, 2048: nvChunk} {
+		if got := nvChunkFor(limit); got != want {
+			t.Errorf("nvChunkFor(%d) = %d, want %d", limit, got, want)
+		}
+	}
+	if got := nvBufferMax(openTestTPM(t)); got < nvChunk {
+		t.Fatalf("the simulator reports TPM_PT_NV_BUFFER_MAX %d; want at least %d", got, nvChunk)
+	}
+}
+
 // The owner may have set a password the node does not know; the index's own
 // empty authorization still reads the certificate.
 func TestReadEKCertNeedsNoOwnerPassword(t *testing.T) {

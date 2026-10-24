@@ -16,6 +16,8 @@
 package runnersock
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -172,4 +174,31 @@ func TestJobBeginRulesAndGrantTogether(t *testing.T) {
 	r = h.send("gitlab/job_begin/artifactory", "", "", `"id":"123"`, `"id":"125"`).(ne.JobBeginResult)
 	require.False(t, r.Hardened)
 	require.NotEmpty(t, r.Reason)
+}
+
+// A bind source is judged by what it resolves to (#15338): a link to a
+// forbidden directory, or a path under one, is refused like the directory;
+// a link to a data directory, and a path Docker would create, are not.
+func TestReadOnlyBindJudgesTheResolvedSource(t *testing.T) {
+	dir := t.TempDir()
+	if exposesForbidden(dir) { // a TMPDIR under /dev/shm is itself a forbidden bind
+		var err error
+		dir, err = os.MkdirTemp("/tmp", "readonlybind-")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	}
+	data := filepath.Join(dir, "data")
+	require.NoError(t, os.Mkdir(data, 0o755))
+	require.NoError(t, os.Symlink("/dev", filepath.Join(dir, "devlink")))
+	require.NoError(t, os.Symlink(data, filepath.Join(dir, "datalink")))
+	require.NoError(t, os.Symlink(filepath.Join(dir, "absent"), filepath.Join(dir, "dangling")))
+	for src, want := range map[string]bool{
+		filepath.Join(dir, "devlink"):         false,
+		filepath.Join(dir, "devlink", "shm"):  false,
+		filepath.Join(dir, "datalink"):        true,
+		filepath.Join(dir, "datalink", "new"): true,
+		filepath.Join(dir, "dangling"):        false,
+	} {
+		require.Equal(t, want, readOnlyBind(src+":/m:ro"), src)
+	}
 }

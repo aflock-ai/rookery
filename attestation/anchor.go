@@ -882,7 +882,8 @@ func parseAnchorRegistry(b []byte) ([]AnchorRegistryRow, error) {
 	if err := dec.Decode(&doc); err != nil {
 		return nil, err
 	}
-	if dec.More() {
+	// More() is false at a stray "]" or "}"; only EOF ends the document.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("trailing data after the registry document")
 	}
 	if doc.Version != anchorRegistryVersion {

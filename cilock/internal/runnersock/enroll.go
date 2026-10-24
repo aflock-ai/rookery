@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -60,7 +61,9 @@ func ReadEnrollment(dir string) (Enrollment, error) {
 	if err := dec.Decode(&e); err != nil {
 		return Enrollment{}, fmt.Errorf("%s: %w", paths[0], err)
 	}
-	if dec.More() {
+	// More() reports false at a "]" or "}", so `{...}]` would pass it: only
+	// EOF after the one object is the end.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Enrollment{}, fmt.Errorf("%s: trailing data", paths[0])
 	}
 	if !unitName.MatchString(e.Unit) || filepath.Base(paths[0]) != e.Unit+".json" {

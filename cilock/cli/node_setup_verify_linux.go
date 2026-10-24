@@ -88,7 +88,8 @@ func (v nodeVerify) state(ctx context.Context, d nodesetup.Defaults) (nodesetup.
 	if st.Registration != nodestatus.StateLive {
 		return st, nil
 	}
-	return st, v.principal(&st, d)
+	err = v.principal(&st, d)
+	return st, err
 }
 
 // principal fills st from the node's own store: exactly one principal for

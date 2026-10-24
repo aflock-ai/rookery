@@ -125,7 +125,10 @@ func handOff(env Env, a *nodeapprove.Approval, node *user.User) error {
 		{runuser, "-u", nodeunit.NodeUser, "--", "mv", "-f", tmp, filepath.Join(dst, agentStoreFile)},
 	} {
 		if err := run(h, argv[0], argv[1:]...); err != nil {
-			return fmt.Errorf("handing the agent principal to %s: %w", nodeunit.NodeUser, err)
+			// The staged copy goes on failure too: root's own copy is what a
+			// rerun hands off, so this one would only linger (#15290).
+			return errors.Join(fmt.Errorf("handing the agent principal to %s: %w", nodeunit.NodeUser, err),
+				os.RemoveAll(filepath.Join(h.Root, HandoffDir)))
 		}
 	}
 	if err := os.RemoveAll(filepath.Join(h.Root, HandoffDir)); err != nil {

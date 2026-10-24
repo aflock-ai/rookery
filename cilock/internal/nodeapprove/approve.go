@@ -153,6 +153,11 @@ func (c *Client) Wait(ctx context.Context, dir string, ev Evidence, prompt func(
 	if _, err := x509.ParsePKIXPublicKey(ev.EKPublicDER); err != nil {
 		return nil, fmt.Errorf("the endorsement key is not a DER public key: %w", err)
 	}
+	// The answer must name the tenant asked for (decodeApproval); with none
+	// asked for, any tenant would do, so no request goes out without one.
+	if ev.TenantID == "" {
+		return nil, errors.New("a node approval names the tenant it asks in; none was given")
+	}
 	if err := checkAgent(ev.Agent); err != nil {
 		return nil, err
 	}
@@ -436,7 +441,7 @@ func decodeApproval(raw []byte, ekSum, tenantID string) (*Approval, error) {
 		return nil, fmt.Errorf("the platform answered token_type %q, not %q", a.TokenType, approvedType)
 	case a.EKSPKISHA256 != ekSum:
 		return nil, fmt.Errorf("the platform approved EK %q, but this TPM's EK is %s", a.EKSPKISHA256, ekSum)
-	case a.TenantID == "" || (tenantID != "" && a.TenantID != tenantID):
+	case a.TenantID == "" || a.TenantID != tenantID:
 		return nil, fmt.Errorf("the platform approved this TPM in tenant %q, not the requested %q", a.TenantID, tenantID)
 	case a.ApprovalID == "":
 		return nil, errors.New("the platform approved this TPM without naming the approval")

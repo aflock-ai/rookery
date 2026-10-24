@@ -244,7 +244,8 @@ func privilegeChanges(f *failures, lp LaunchPrivilege) {
 // decodes as 0, which reads as "nothing dropped, nothing changed".
 func decodePrivilege(raw json.RawMessage) (LaunchPrivilege, error) {
 	var lp LaunchPrivilege
-	return lp, decodeExact(raw, &lp)
+	err := decodeExact(raw, &lp)
+	return lp, err
 }
 
 // launchPrivilegeV1 is launch-privilege/v1 exactly: v2 without

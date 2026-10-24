@@ -348,6 +348,13 @@ func TestParseAnchorRegistry_Refuses(t *testing.T) {
 		_, err := parseAnchorRegistry(b)
 		require.Error(t, err)
 	})
+	// Decoder.More() is false at a closing delimiter, so it let these pass.
+	for _, tail := range []string{"]", "}"} {
+		t.Run("trailing "+tail, func(t *testing.T) {
+			_, err := parseAnchorRegistry(append(encodeRegistry(t, validRow()), tail...))
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestCanonical_Accepts(t *testing.T) {

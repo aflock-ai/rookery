@@ -147,6 +147,7 @@ func servesTheNode(h nodeinstall.Host, name, p string) string {
 	}
 	props, argvs := map[string]string{}, 0
 	var argv []string
+	exe := ""
 	s := bufio.NewScanner(bytes.NewReader(out))
 	for s.Scan() {
 		k, v, _ := strings.Cut(s.Text(), "=")
@@ -154,9 +155,16 @@ func servesTheNode(h nodeinstall.Host, name, p string) string {
 		if k != "ExecStart" {
 			continue
 		}
-		for _, cmd := range strings.Split(v, "argv[]=")[1:] {
+		parts := strings.Split(v, "argv[]=")
+		for i := 1; i < len(parts); i++ {
 			argvs++
-			argv = strings.Fields(strings.SplitN(cmd, " ; ", 2)[0])
+			argv = strings.Fields(strings.SplitN(parts[i], " ; ", 2)[0])
+			// path= is what systemd executes; argv[0] is only what the
+			// process is told (ExecStart=@path name ... sets them apart).
+			exe = ""
+			if j := strings.LastIndex(parts[i-1], "{ path="); j >= 0 {
+				exe = strings.SplitN(parts[i-1][j+len("{ path="):], " ; ", 2)[0]
+			}
 		}
 	}
 	switch {
@@ -166,7 +174,7 @@ func servesTheNode(h nodeinstall.Host, name, p string) string {
 		return "drop-ins change it"
 	case props["NeedDaemonReload"] != "no":
 		return "systemd has not loaded its current contents"
-	case argvs != 1 || len(argv) < 3 || filepath.Base(argv[0]) != "cilock" || argv[1] != "node" || argv[2] != "serve":
+	case argvs != 1 || len(argv) < 3 || exe != argv[0] || filepath.Base(argv[0]) != "cilock" || argv[1] != "node" || argv[2] != "serve":
 		return "it does not run cilock node serve alone"
 	}
 	return ""

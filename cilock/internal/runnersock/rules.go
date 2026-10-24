@@ -15,8 +15,12 @@
 package runnersock
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -159,12 +163,43 @@ func readOnlyBind(v string) bool {
 		return false
 	}
 	host := hostPath(parts[0])
+	if exposesForbidden(host) {
+		return false
+	}
+	// Docker follows the source's symlinks, so a path that only names a
+	// forbidden directory through a link exposes it all the same (#15338).
+	resolved, ok := resolvedHostPath(host)
+	return ok && !exposesForbidden(hostPath(resolved))
+}
+
+func exposesForbidden(host string) bool {
 	for _, f := range forbiddenHostPaths {
 		if within(host, f) || within(f, host) {
-			return false
+			return true
 		}
 	}
-	return !strings.HasSuffix(host, ".sock")
+	return strings.HasSuffix(host, ".sock")
+}
+
+// resolvedHostPath is p with the symlinks of its longest existing prefix
+// resolved on this host; the rest is a directory Docker would create. A
+// prefix that cannot be read or resolved (a dangling link) is not ok.
+func resolvedHostPath(p string) (string, bool) {
+	rest := ""
+	for cur := p; ; cur = path.Dir(cur) {
+		_, err := os.Lstat(cur)
+		if err == nil {
+			r, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return "", false
+			}
+			return path.Join(r, rest), true
+		}
+		if !errors.Is(err, fs.ErrNotExist) || cur == "/" {
+			return "", false
+		}
+		rest = path.Join(path.Base(cur), rest)
+	}
 }
 
 // hostPath is the absolute path p names, lexically: ".", ".." and repeated
