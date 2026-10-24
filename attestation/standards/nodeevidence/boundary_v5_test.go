@@ -30,6 +30,7 @@ import (
 const (
 	testPlistTemplate = "1111111111111111111111111111111111111111111111111111111111111111"
 	testSeatbelt      = "2222222222222222222222222222222222222222222222222222222222222222"
+	testJobPID        = 4242
 )
 
 // darwinCase is valid(t) carried over to a Mac: the same registration,
@@ -63,11 +64,12 @@ func exampleDarwin(t *testing.T, v4 LaunchBoundary) LaunchBoundaryV5 {
 		Host:    HostDarwin{OS: "darwin", OSVersion: "27.2", Kernel: "26.2.0", Launchd: "7.0.0"},
 		Profile: pr,
 		Agent:   v4.Agent,
-		Session: v4.Session,
+		Session: SessionDarwin{KeySHA256: v4.Session.KeySHA256, KeyCustody: v4.Session.KeyCustody, Principal: v4.Session.Principal,
+			Job: LaunchdJob{Label: LabelPrefix + "agent1", Runs: 1, PID: testJobPID}},
 		Readback: []Fact{{Fact: FactUID, Value: strconv.Itoa(v4.Agent.UID), Status: StatusObserved, Source: "node:/proc_pidinfo"},
 			{Fact: FactStartSocketMode, Value: "0600", Status: StatusObserved, Source: "node:/lstat"},
 			{Fact: FactStartSocketOwnerIsNode, Value: "true", Status: StatusObserved, Source: "node:/lstat"}},
-		Sandbox:  Sandbox{Status: StatusObserved, Source: "node:sandbox_check", NetworkIP: "denied", DeniedPaths: denied},
+		Sandbox:  Sandbox{Status: StatusObserved, Source: "node:sandbox_check", PID: testJobPID, NetworkIP: "denied", DeniedPaths: denied},
 		Egress:   Egress{Mode: EgressModeNone},
 		Coverage: CoverageV5{LaterImages: "not-covered", SameUIDOutsideUnit: "none-at-launch", Descendants: DescendantsES},
 	}
@@ -169,6 +171,18 @@ func TestVerifyRefusesADarwinReceipt(t *testing.T) {
 		{"start socket mode configured", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback[1].Status = StatusConfigured }},
 		{"start socket owner unavailable", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback[2].Status = StatusUnavailable }},
 		{"start socket read by the shim", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback[1].Source = "shim:/lstat" }},
+		// B4: the session names the box's own launchd job (section 2.1).
+		{"job of another box", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.Label = LabelPrefix + "agent2" }},
+		{"job outside the box namespace", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.Label = "com.apple.sshd" }},
+		{"job with no pid", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.PID, c.lb.Sandbox.PID = 0, 0 }},
+		{"job never started", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.Runs = 0 }},
+		// B4m: the sandbox reading binds to the job's pid (M2).
+		{"sandbox read on another pid", CheckMounts, func(_ *testing.T, c *darwinCase) { c.lb.Sandbox.PID = testJobPID + 1 }},
+		{"sandbox read on no pid", CheckMounts, func(_ *testing.T, c *darwinCase) { c.lb.Sandbox.PID = 0 }},
+		// B7 reads the darwin session's key members as it reads v4's.
+		{"session key not the subject", CheckSessionBinding, func(_ *testing.T, c *darwinCase) { c.lb.Session.KeySHA256 = hex64("9") }},
+		{"session key custody", CheckSessionBinding, func(_ *testing.T, c *darwinCase) { c.lb.Session.KeyCustody = "agent" }},
+		{"session principal", CheckSessionBinding, func(_ *testing.T, c *darwinCase) { c.lb.Session.Principal = "" }},
 		// B4m
 		{"sandbox not read", CheckMounts, func(_ *testing.T, c *darwinCase) {
 			c.lb.Sandbox = Sandbox{Status: StatusUnavailable, Source: "node:sandbox_check", NetworkIP: "unknown", DeniedPaths: []SandboxDenied{}}
@@ -275,7 +289,7 @@ func TestBoundaryV5Schema(t *testing.T) {
 		}
 	}
 	unread := func(m map[string]any) {
-		m["sandbox"] = map[string]any{"status": StatusUnavailable, "source": "node:sandbox_check", "network_ip": "unknown", "denied_paths": []any{}}
+		m["sandbox"] = map[string]any{"status": StatusUnavailable, "source": "node:sandbox_check", "pid": 0, "network_ip": "unknown", "denied_paths": []any{}}
 	}
 	cases := []struct {
 		name string
@@ -295,6 +309,12 @@ func TestBoundaryV5Schema(t *testing.T) {
 		{"label outside the namespace", set("profile.label", "com.apple.sshd"), false},
 		{"extra member", set("note", "x"), false},
 		{"v4 mounts member", set("mounts", map[string]any{}), false},
+		{"v4 session cgroup", set("session.cgroup", "/x"), false},
+		{"v4 session main pid", set("session.main_pid", 1), false},
+		{"job pid zero", set("session.job.pid", 0), false},
+		{"job label outside the namespace", set("session.job.label", "com.apple.sshd"), false},
+		{"observed sandbox on pid zero", set("sandbox.pid", 0), false},
+		{"unread sandbox names a pid", func(m map[string]any) { unread(m); set("sandbox.pid", 7)(m) }, false},
 	}
 	for _, tc := range cases {
 		m := asMap(t, c.lb)

@@ -33,14 +33,15 @@ const BoundaryV5PredicateType = "https://aflock.ai/attestations/launch-boundary/
 // descendants client scoped the run (macos-es-observer.md section 5).
 const DescendantsES = "es-descendants"
 
-// LaunchBoundaryV5 is launch-boundary/v5. Launch, Agent, Session, Readback
-// and Egress are v4's types and mean what they mean there.
+// LaunchBoundaryV5 is launch-boundary/v5. Launch, Agent, Readback and Egress
+// are v4's types and mean what they mean there; Session is SessionDarwin
+// (launch-boundary-v5-darwin.md section 2.1).
 type LaunchBoundaryV5 struct {
 	Launch   Launch          `json:"launch"`
 	Host     HostDarwin      `json:"host"`
 	Profile  ProfileSeatbelt `json:"profile"`
 	Agent    Agent           `json:"agent"`
-	Session  Session         `json:"session"`
+	Session  SessionDarwin   `json:"session"`
 	Readback []Fact          `json:"readback"`
 	Sandbox  Sandbox         `json:"sandbox"`
 	Egress   Egress          `json:"egress"`
@@ -70,13 +71,36 @@ type ProfileSeatbelt struct {
 	BoundarySHA256      string `json:"boundary_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
 }
 
+// SessionDarwin is v4's Session on a Mac: the same key, custody and
+// principal, and in place of v4's cgroup and main pid, which have no Mac
+// meaning, the launchd job the node started (section 2.1). B7 reads the
+// first three exactly as it reads v4's.
+type SessionDarwin struct {
+	KeySHA256  string     `json:"key_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
+	KeyCustody string     `json:"key_custody" jsonschema:"enum=node-memory"`
+	Principal  string     `json:"principal" jsonschema:"pattern=^spiffe://[a-z0-9._-]+/tenant/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/agent/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
+	Job        LaunchdJob `json:"job"`
+}
+
+// LaunchdJob is the box's job as `launchctl print system/<label>` read it:
+// its label (B4 darwin: the profile's), its start count, and its pid. Label
+// and runs name one invocation, as InvocationID names a unit's.
+type LaunchdJob struct {
+	Label string `json:"label" jsonschema:"pattern=^com\\.testifysec\\.cilock-agent\\.[a-z_][a-z0-9_-]*$"`
+	Runs  int    `json:"runs" jsonschema:"minimum=1"`
+	PID   int    `json:"pid" jsonschema:"minimum=1"`
+}
+
 // Sandbox is what the node read back of the agent's Seatbelt sandbox with
 // sandbox_check (B4m's darwin form). When status is not observed nothing was
-// read: network_ip is "unknown" and denied_paths is []. A row the node could
+// read: pid is 0, network_ip is "unknown" and denied_paths is []. An
+// observed reading names the pid it read, which B4m requires to be the
+// job's: sandbox_check answers 1 for a dead pid (M2). A row the node could
 // not read is never written as denied.
 type Sandbox struct {
 	Status      string          `json:"status" jsonschema:"enum=observed,enum=unavailable,enum=failed"`
 	Source      string          `json:"source" jsonschema:"enum=node:sandbox_check,enum=shim:sandbox_check"`
+	PID         int             `json:"pid" jsonschema:"minimum=0"`
 	NetworkIP   string          `json:"network_ip" jsonschema:"enum=denied,enum=allowed,enum=unknown"`
 	DeniedPaths []SandboxDenied `json:"denied_paths" jsonschema:"maxItems=64"`
 }
@@ -116,8 +140,9 @@ func (Sandbox) JSONSchemaExtend(s *jsonschema.Schema) {
 	none := uint64(0)
 	s.If = obj(member{statusMember, &jsonschema.Schema{Const: StatusObserved}})
 	s.If.Required = []string{statusMember}
+	s.Then = obj(member{"pid", &jsonschema.Schema{Not: &jsonschema.Schema{Const: 0}}})
 	s.Else = obj(member{"network_ip", &jsonschema.Schema{Const: "unknown"}},
-		member{"denied_paths", &jsonschema.Schema{MaxItems: &none}})
+		member{"denied_paths", &jsonschema.Schema{MaxItems: &none}}, member{"pid", &jsonschema.Schema{Const: 0}})
 }
 
 // BoundaryDigestV5 is profile.boundary_sha256 of a v5 receipt: SHA-256 of

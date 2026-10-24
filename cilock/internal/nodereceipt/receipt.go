@@ -136,7 +136,7 @@ func predicate(l Launch) (nodeevidence.LaunchBoundaryV6, string, error) {
 	return nodeevidence.LaunchBoundaryV6{
 		Launch: nodeevidence.Launch{
 			ID: l.ID, StartedAt: l.StartedAt.UTC().Truncate(time.Second),
-			UIDExclusive: l.SameUIDOutsideUnit == "none-at-launch",
+			UIDExclusive: l.SameUIDOutsideUnit == noneAtLaunch,
 		},
 		Host:    l.Host,
 		Profile: l.Profile,
@@ -173,19 +173,8 @@ func checkAgent(l Launch) error {
 	if l.UID < 1 || len(l.Argv) == 0 || len(l.Cgroup) == 0 || l.Cgroup[0] != '/' || l.MainPID < 1 {
 		return errors.New("receipt: want an agent uid, argv, an absolute cgroup and a main pid")
 	}
-	for _, d := range []string{l.Hello.AgentExeSHA256, l.Hello.CilockExeSHA256, l.Hello.EnvNamesSHA256} {
-		if !hex64RE.MatchString(d) {
-			return errors.New("receipt: hello digests must be lowercase sha256")
-		}
-	}
-	if err := nodeevidence.CheckInterpreters(l.Hello.Interpreters); err != nil {
-		return fmt.Errorf("receipt: hello %w", err)
-	}
-	if !principalRE.MatchString(l.Principal) {
-		return errors.New("receipt: want the agent principal's SPIFFE ID")
-	}
-	if !slices.Contains([]string{"none-at-launch", "present", "unknown"}, l.SameUIDOutsideUnit) {
-		return fmt.Errorf("receipt: same_uid_outside_unit %q", l.SameUIDOutsideUnit)
+	if err := checkHello(l.Hello, l.Principal, l.SameUIDOutsideUnit); err != nil {
+		return err
 	}
 	if err := checkMounts(l.Mounts, l.MainPID); err != nil {
 		return err

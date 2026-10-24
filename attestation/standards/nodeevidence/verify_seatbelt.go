@@ -67,9 +67,12 @@ func openDarwin(payload, predicate []byte) (*LaunchBoundaryV5, error) {
 }
 
 // shared is the v4 view of the members v5 carries unchanged, so the shared
-// checks (B6, B7, B8, and checkPrivilege's launch id) read one shape.
+// checks (B6, B7, B8, and checkPrivilege's launch id) read one shape. Its
+// Session has no cgroup and no main pid: only checkMounts and checkMasked
+// read those, and only checkLinux calls them.
 func (lb *LaunchBoundaryV5) shared() LaunchBoundary {
-	return LaunchBoundary{Launch: lb.Launch, Agent: lb.Agent, Session: lb.Session, Readback: lb.Readback, Egress: lb.Egress}
+	s := Session{KeySHA256: lb.Session.KeySHA256, KeyCustody: lb.Session.KeyCustody, Principal: lb.Session.Principal}
+	return LaunchBoundary{Launch: lb.Launch, Agent: lb.Agent, Session: s, Readback: lb.Readback, Egress: lb.Egress}
 }
 
 // checkDarwin is B4, B4m, B5 and B9 for a v5 receipt.
@@ -84,8 +87,9 @@ func checkDarwin(f *failures, in Inputs, rc receipt, key *ecdsa.PublicKey, p Pol
 		f.add(CheckTPMAttested, "a launch-boundary/v5 receipt needs a Mac-attested node key; the node is %s", af)
 	}
 	checkSeatbeltProfile(f, lb.Profile, p)
+	checkJob(f, lb.Session.Job, lb.Profile)
 	checkStartSocket(f, lb.Readback)
-	checkSandbox(f, lb.Sandbox)
+	checkSandbox(f, lb.Sandbox, lb.Session.Job.PID)
 	checkDarwinReadback(f, lb)
 	checkPrivilege(f, in, rc, key, p)
 	if !lb.Launch.UIDExclusive {
@@ -111,6 +115,13 @@ func checkSeatbeltProfile(f *failures, pr ProfileSeatbelt, p Policy) {
 	}
 	if d, err := BoundaryDigestV5(pr); err != nil || d != pr.BoundarySHA256 {
 		f.add(CheckProfile, "boundary_sha256 %s does not recompute from the darwin profile", pr.BoundarySHA256)
+	}
+}
+
+// B4 darwin: the session's job is this box's, started, with a pid.
+func checkJob(f *failures, j LaunchdJob, pr ProfileSeatbelt) {
+	if j.Label != pr.Label || j.Runs < 1 || j.PID < 1 {
+		f.add(CheckProfile, "session job %q runs %d pid %d is not a started job of the box %q", j.Label, j.Runs, j.PID, pr.Label)
 	}
 }
 
@@ -148,10 +159,13 @@ func checkStartSocket(f *failures, readback []Fact) {
 // B4m darwin: the node read the sandbox, IP networking is denied, and every
 // required denied path is denied, exactly once. Only the node's own reading
 // is Observed; a shim's is Declared and not credited (design decision 3).
-func checkSandbox(f *failures, s Sandbox) {
+func checkSandbox(f *failures, s Sandbox, jobPID int) {
 	if s.Status != StatusObserved || s.Source != "node:sandbox_check" {
 		f.add(CheckMounts, "the sandbox was not observed by the node (%s from %s)", s.Status, s.Source)
 		return
+	}
+	if s.PID < 1 || s.PID != jobPID {
+		f.add(CheckMounts, "the sandbox was read on pid %d, not the box job's pid %d", s.PID, jobPID)
 	}
 	if s.NetworkIP != "denied" {
 		f.add(CheckMounts, "the sandbox allows IP networking (%s)", s.NetworkIP)
