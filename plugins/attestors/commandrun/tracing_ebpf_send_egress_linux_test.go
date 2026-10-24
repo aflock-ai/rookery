@@ -158,6 +158,56 @@ int main(int argc, char **argv) {
         if (sendmmsg(fd, msgs, 2, 0) != 2) { perror("sendmmsg"); return 1; }
         return 0;
     }
+    if (!strcmp(m, "v4-sendmsg") || !strcmp(m, "v4-dns-sendmsg") || !strcmp(m, "v6-sendmsg")) {
+        int six = !strcmp(m, "v6-sendmsg");
+        int fd = socket(six ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) return skip("socket");
+        struct sockaddr_in a = !strcmp(m, "v4-dns-sendmsg") ? v4("192.0.2.54", 53) : v4("192.0.2.5", 7003);
+        struct sockaddr_in6 b = v6("::1", 9995);
+        struct iovec iov = { payload, sizeof(payload) };
+        struct msghdr h;
+        memset(&h, 0, sizeof(h));
+        h.msg_name = six ? (void *)&b : (void *)&a;
+        h.msg_namelen = six ? sizeof(b) : sizeof(a);
+        h.msg_iov = &iov; h.msg_iovlen = 1;
+        sendmsg(fd, &h, 0);
+        return 0;
+    }
+    if (!strcmp(m, "v6-sendmmsg")) {
+        int fd = socket(AF_INET6, SOCK_DGRAM, 0);
+        if (fd < 0) return skip("socket");
+        struct sockaddr_in6 a = v6("::1", 9994), b = v6("::1", 9993);
+        struct iovec iov = { payload, sizeof(payload) };
+        struct mmsghdr msgs[2];
+        memset(msgs, 0, sizeof(msgs));
+        msgs[0].msg_hdr.msg_name = &a; msgs[0].msg_hdr.msg_namelen = sizeof(a);
+        msgs[0].msg_hdr.msg_iov = &iov; msgs[0].msg_hdr.msg_iovlen = 1;
+        msgs[1].msg_hdr.msg_name = &b; msgs[1].msg_hdr.msg_namelen = sizeof(b);
+        msgs[1].msg_hdr.msg_iov = &iov; msgs[1].msg_hdr.msg_iovlen = 1;
+        if (sendmmsg(fd, msgs, 2, 0) != 2) { perror("sendmmsg"); return 1; }
+        return 0;
+    }
+    // Destinations a tracer cannot read: a pointer into nothing as the
+    // sockaddr, as the msghdr, as msg_name, and as the mmsghdr vector. The
+    // kernel refuses each with EFAULT, but a tracer stopped at syscall entry
+    // cannot tell that refusal from a send it failed to read, so each must be
+    // counted as unobservable egress.
+    if (!strcmp(m, "sendto-bad-addr") || !strcmp(m, "sendmsg-bad-hdr") ||
+        !strcmp(m, "sendmsg-bad-name") || !strcmp(m, "sendmmsg-bad-vec")) {
+        int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) return skip("socket");
+        void *bad = (void *)(unsigned long)8;
+        struct iovec iov = { payload, sizeof(payload) };
+        struct msghdr h;
+        memset(&h, 0, sizeof(h));
+        h.msg_name = bad; h.msg_namelen = sizeof(struct sockaddr_in);
+        h.msg_iov = &iov; h.msg_iovlen = 1;
+        if (!strcmp(m, "sendto-bad-addr")) sendto(fd, payload, sizeof(payload), 0, bad, sizeof(struct sockaddr_in));
+        if (!strcmp(m, "sendmsg-bad-hdr")) sendmsg(fd, bad, 0);
+        if (!strcmp(m, "sendmsg-bad-name")) sendmsg(fd, &h, 0);
+        if (!strcmp(m, "sendmmsg-bad-vec")) sendmmsg(fd, bad, 2, 0);
+        return 0;
+    }
     if (!strcmp(m, "local")) {
         // Local IPC only: a datagram socketpair, an unconnected AF_UNIX send
         // to an abstract name, and a netlink request. None of it is egress.
@@ -197,6 +247,7 @@ type sendEgressCase struct {
 	mode     string
 	family   string
 	address  string
+	anyAddr  bool // match any address: the backends render a packet socket's sockaddr_ll differently
 	port     int
 	syscalls []string
 	dns      bool // the destination is also a DNS server, so DNSLookups must name it
@@ -206,11 +257,20 @@ type sendEgressCase struct {
 // returns its processes, or skips when the kernel refused the send.
 func runSendEgressTracee(t *testing.T, mode string) []ProcessInfo {
 	t.Helper()
+	return runSendEgressTraceeUnder(t, "ebpf", mode)
+}
+
+// runSendEgressTraceeUnder is runSendEgressTracee under the named backend,
+// "ebpf" or "ptrace".
+func runSendEgressTraceeUnder(t *testing.T, backend, mode string) []ProcessInfo {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("e2e test")
 	}
-	t.Setenv(EnvVarTraceMode, "ebpf")
-	skipIfNoEBPFCaps(t)
+	t.Setenv(EnvVarTraceMode, backend)
+	if backend == "ebpf" {
+		skipIfNoEBPFCaps(t)
+	}
 
 	dir := t.TempDir()
 	bin := compileC(t, dir, "send_egress", sendEgressCSource)
@@ -248,7 +308,7 @@ func findSendEgress(procs []ProcessInfo, tc sendEgressCase) *NetworkConnection {
 		}
 		for i := range p.Network.Connections {
 			c := &p.Network.Connections[i]
-			if c.Family != tc.family || c.Address != tc.address || c.Port != tc.port {
+			if c.Family != tc.family || (!tc.anyAddr && c.Address != tc.address) || c.Port != tc.port {
 				continue
 			}
 			for _, s := range tc.syscalls {

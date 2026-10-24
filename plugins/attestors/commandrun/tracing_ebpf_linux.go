@@ -1666,13 +1666,13 @@ func recordEBPFSend(pctx *ptraceContext, ev *ebpf.SendEvent) {
 	// sends a non-DNS destination once per process, but every DNS query and
 	// every LRU re-emission would otherwise add a duplicate row.
 	seenKey := sendSeenKey{proc: procInfo, dest: sendDestKey(&conn)}
-	if _, dup := pctx.ebpfSendSeen[seenKey]; dup {
+	if _, dup := pctx.sendSeen[seenKey]; dup {
 		return
 	}
-	if pctx.ebpfSendSeen == nil {
-		pctx.ebpfSendSeen = make(map[sendSeenKey]struct{})
+	if pctx.sendSeen == nil {
+		pctx.sendSeen = make(map[sendSeenKey]struct{})
 	}
-	pctx.ebpfSendSeen[seenKey] = struct{}{}
+	pctx.sendSeen[seenKey] = struct{}{}
 	procInfo.Network.Connections = append(procInfo.Network.Connections, conn)
 }
 

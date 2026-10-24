@@ -169,9 +169,9 @@ type ptraceContext struct {
 	// way (io_uring, an inherited fd). Keyed per process so one process's
 	// connect never hides another's send to the same endpoint.
 	ebpfConnectDests map[sendSeenKey]struct{}
-	// ebpfSendSeen holds the destinations already recorded per process
-	// record by recordEBPFSend.
-	ebpfSendSeen map[sendSeenKey]struct{}
+	// sendSeen holds the destinations already recorded per process record
+	// by a send: recordEBPFSend on the eBPF backend, recordSend on ptrace.
+	sendSeen map[sendSeenKey]struct{}
 	// pendingPathOps holds a rename's or unlink's names from its entry stop until its
 	// exit stop: it is recorded there, and only if the kernel succeeded.
 	pendingPathOps map[int]pendingPathOp
@@ -1807,9 +1807,9 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 			// reached something. Recorded as unobservable, it reaches the
 			// consumer as egress nobody can name.
 			//
-			// connect() specifically, because it is the syscall whose ABSENCE
-			// becomes a hermeticity claim; bind() and sendto() below are not
-			// counted as egress either way.
+			// bind() below may drop an unreadable sockaddr because cilock
+			// never counts bind as egress. The send handlers record an
+			// unreadable destination the way connect() does here.
 			log.Debugf("(tracing) failed to parse connect sockaddr: %v", err)
 			procInfo.Network.Connections = append(procInfo.Network.Connections,
 				UnobservedConnection("connect", int(argArray[0])))
@@ -1844,26 +1844,14 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		conn.FD = int(argArray[0])
 		procInfo.Network.Connections = append(procInfo.Network.Connections, *conn)
 
+	// Sends (#14848, tracing_send_linux.go): every destination a send
+	// names is recorded, and one the tracer cannot read is unobservable.
 	case unix.SYS_SENDTO:
-		// sendto(fd, buf, len, flags, dest_addr, addrlen)
-		// Only record if dest_addr is non-null (UDP sends with explicit destination)
-		if argArray[4] != 0 {
-			procInfo := p.getProcInfo(pid)
-			p.ensureNetwork(procInfo)
-
-			conn, err := p.parseSockaddr(pid, argArray[4], argArray[5], "sendto")
-			if err != nil {
-				log.Debugf("(tracing) failed to parse sendto sockaddr: %v", err)
-				return nil
-			}
-			conn.FD = int(argArray[0])
-			procInfo.Network.Connections = append(procInfo.Network.Connections, *conn)
-		}
-
+		p.handleSendto(pid, int(argArray[0]), argArray[4], argArray[5])
 	case unix.SYS_SENDMSG:
-		procInfo := p.getProcInfo(pid)
-		p.ensureNetwork(procInfo)
-		log.Debugf("(tracing) pid %d called sendmsg on fd %d", pid, int(argArray[0]))
+		p.handleSendmsg(pid, int(argArray[0]), argArray[1])
+	case unix.SYS_SENDMMSG:
+		p.handleSendmmsg(pid, int(argArray[0]), argArray[1], argArray[2])
 
 	// --- File mutation syscalls ---
 
