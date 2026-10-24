@@ -204,7 +204,7 @@ The `shim/index.js` Node entry point downloads the variant binary from `https://
 ## SLSA Build L3: the provenance workflow
 
 :::caution Availability — read before you run this
-The verifier half ships: `cilock verify --slsa-level` is in cilock v4.6.0 and later. The builder half does not, yet: `provenance.yml` is on cilock-action's `main` branch but in no cilock-action release (the latest release, v3.0.8, does not contain it). Pinning an unreleased `main` commit is a development setup, not a supported release. The [standards guidance](./standards-guidance.md) lists L3 as planned for the same reason.
+The verifier half ships: `cilock verify --slsa-level` is in cilock v4.6.0 and later. The builder half ships too: `provenance.yml` is in cilock-action release v4.6.2, byte for byte the file on `main`, so pin a commit that contains it. Even so, the [standards guidance](./standards-guidance.md) and the [support matrix](./support-matrix.mdx#sm-planned-isolated-provenance) still list SLSA Build L3 as planned, because the matrix does not yet count this mode as available. Treat this section as early access, not a supported level.
 :::
 
 When cilock runs inside your build job, the provenance it signs can reach SLSA Build L2 at most. The job's own steps could forge it. For L3, add a second job. It calls the reusable `provenance.yml` workflow, runs none of your code, and signs SLSA v1 provenance with its own Fulcio identity:
