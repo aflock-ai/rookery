@@ -11,6 +11,9 @@ import assert from 'node:assert/strict';
 
 import {
   BEACON_MAX_BYTES,
+  BEACON_TYPES,
+  VIEWPORT_MAX,
+  beaconEvent,
   beaconFromAllowedOrigin,
   boundedId,
   boundedText,
@@ -144,4 +147,35 @@ test('anything that is not an address shows nothing rather than the raw value', 
     '<script>', '::ffff:999.1.1.1', '1.2.3.4::', '::1.2.3', '0:0:0:0:0:0:ffff:192.0.2.9']) {
     assert.equal(coarseIP(ip), '', String(ip));
   }
+});
+
+test('only the kinds the page script sends are events; anything else is refused', () => {
+  assert.deepEqual([...BEACON_TYPES].sort(), ['click', 'copy', 'eng', 'pv', 'search']);
+  for (const t of ['pv', 'eng', 'search', 'click', 'copy']) assert.equal(beaconEvent({ t })?.type, t, t);
+  for (const body of [
+    {}, { t: '' }, { t: 'PV' }, { t: 'pageload' }, { t: 'pv ' }, { t: 'x'.repeat(12) }, { t: ['pv'] }, { t: 1 },
+    { t: '__proto__' }, { t: 'constructor' }, ['pv'], null, 'pv', 7,
+  ]) {
+    assert.equal(beaconEvent(body), null, JSON.stringify(body));
+  }
+});
+
+test('an event keeps only its closed field list, as bounded strings and integers', () => {
+  const ev = beaconEvent({
+    t: 'search', p: '/docs/\u0000x\u001b[31m', r: 'r'.repeat(5000), q: 'q'.repeat(500), d: 'ignored for search',
+    ms: 1e999, sd: -5, vw: JSON.parse('1e999'), vh: '1080', extra: 'dropped', visitor_id: 'forged',
+  });
+  assert.deepEqual(Object.keys(ev).sort(), ['dwell_ms', 'path', 'query', 'referer', 'scroll', 'type', 'vh', 'vw']);
+  assert.equal(ev.path, '/docs/x[31m');
+  assert.equal(ev.referer.length, 256);
+  assert.equal(ev.query.length, 80);
+  assert.equal(ev.dwell_ms, 0);
+  assert.equal(ev.scroll, 0);
+  assert.equal(ev.vw, 0);
+  assert.equal(ev.vh, 1080);
+  assert.equal(beaconEvent({ t: 'pv', vw: 1e9, vh: 2.6 }).vw, VIEWPORT_MAX);
+  assert.equal(beaconEvent({ t: 'pv', vh: 2.6 }).vh, 3);
+  assert.equal(beaconEvent({ t: 'pv', p: { toString: () => '/x' } }).path, '');
+  assert.equal(beaconEvent({ t: 'click', d: 'd'.repeat(500) }).query.length, 200);
+  assert.equal(beaconEvent({ t: 'pv', q: 'not stored for a view' }).query, '');
 });

@@ -70,6 +70,57 @@ export function boundedText(v: unknown, max: number): string {
   return String(v).slice(0, max);
 }
 
+/** The event kinds the page script sends (docusaurus.config.js, send()). */
+export const BEACON_TYPES: ReadonlySet<string> = new Set(['pv', 'eng', 'search', 'click', 'copy']);
+
+/** A viewport side larger than this is not a screen. */
+export const VIEWPORT_MAX = 16384;
+
+/**
+ * A string field with control characters dropped, then cut to `max`, the rule
+ * site/website/functions/api/beacon.ts applies. Anything not a string is ''.
+ */
+export function cleanText(v: unknown, max: number): string {
+  if (typeof v !== 'string') return '';
+  return [...v].filter((ch) => { const c = ch.codePointAt(0) ?? 0; return c > 0x1f && c !== 0x7f && (c < 0x80 || c > 0x9f); })
+    .join('').slice(0, max);
+}
+
+function clampInt(v: unknown, max: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.min(Math.round(n), max)) : 0;
+}
+
+export interface BeaconEvent {
+  type: string; path: string; query: string; referer: string;
+  dwell_ms: number; scroll: number; vw: number; vh: number;
+}
+
+/**
+ * The fields /cl/e stores from a parsed beacon body, from a closed list, or
+ * null when the body is not an event our page sends (judge#12624). An unknown
+ * or missing kind is refused rather than stored under a made-up type, and every
+ * number is a bounded integer (JSON.parse turns 1e999 into Infinity).
+ */
+export function beaconEvent(ev: unknown): BeaconEvent | null {
+  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return null;
+  const e = ev as Record<string, unknown>;
+  if (typeof e.t !== 'string' || !BEACON_TYPES.has(e.t)) return null;
+  const type = e.t;
+  return {
+    type,
+    path: cleanText(e.p, URLISH_MAX),
+    // `query` doubles as the detail field: the search text for type=search, or
+    // the click target / copied snippet for type=click|copy.
+    query: type === 'search' ? cleanText(e.q, 80) : (type === 'click' || type === 'copy') ? cleanText(e.d, 200) : '',
+    referer: cleanText(e.r, URLISH_MAX),
+    dwell_ms: clampInt(e.ms, 86400000),
+    scroll: clampInt(e.sd, 100),
+    vw: clampInt(e.vw, VIEWPORT_MAX),
+    vh: clampInt(e.vh, VIEWPORT_MAX),
+  };
+}
+
 /** First-party tracking cookie. Page JS never reads cl_vid/cl_sid. */
 export function trackingCookie(name: string, value: string, maxAge: number): string {
   return `${name}=${value}; Path=/; Max-Age=${maxAge}; SameSite=Lax; Secure; HttpOnly`;

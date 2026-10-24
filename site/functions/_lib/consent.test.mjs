@@ -241,6 +241,24 @@ test('the page beacon refuses the write past the per-address limit (#12624)', as
   assert.equal(Number(sqlite.prepare('SELECT COUNT(*) c FROM events').get().c), BEACON_LIMIT);
 });
 
+test('the page beacon stores nothing for a body that is not our event: unknown kind, no kind, or over the cap (#12624)', async () => {
+  const { BEACON_MAX_BYTES } = await import('./beacon.ts');
+  const bodies = [
+    '{"t":"pageload","p":"/"}', '{"p":"/"}', '["pv"]', 'not json',
+    JSON.stringify({ t: 'pv', p: '/', pad: 'x'.repeat(BEACON_MAX_BYTES) }),
+  ];
+  for (const body of bodies) {
+    const rec = recorder();
+    const res = await beacon({
+      request: request('/cl/e', { cookie: 'ts_measurement=granted', method: 'POST', headers: { origin: 'https://cilock.dev' }, body }),
+      env: rec.env,
+      waitUntil() {},
+    });
+    assert.equal(res.status, 204, body.slice(0, 40));
+    assert.deepEqual(rec.writes, [], body.slice(0, 40));
+  }
+});
+
 // The install path: curl https://cilock.dev/install.sh | sh, /dl/* and the
 // manifest must answer the same bytes whatever consent cookie rides along.
 const manifest = {

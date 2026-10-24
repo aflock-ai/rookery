@@ -92,6 +92,58 @@ export async function resolveReader(db: D1Database, rid: string): Promise<string
   return row ? String(row.visitor_id) : '';
 }
 
+/**
+ * Rows of each table the journey view reads for one visitor, newest first.
+ * The per-address write limit bounds one address, not one cl_vid: a client can
+ * replay the same cookie from many addresses, so the timeline is capped and the
+ * profile's counts come from aggregates, never from the length of a capped list.
+ */
+export const JOURNEY_ROWS = 2000;
+
+type Row = Record<string, unknown>;
+
+export interface Journey {
+  /** At most `cap` rows each, oldest first. */
+  visits: Row[];
+  events: Row[];
+  /** Exact, over every row the visitor has. */
+  loads: number;
+  eventCount: number;
+  sessions: number;
+  firstSeen: number;
+  internal: boolean;
+}
+
+/**
+ * One visitor's timeline for /dash/journey. `internalPathSql` is the predicate
+ * on visits.path that marks staff traffic (beacon.ts INTERNAL_PATH_SQL; passed
+ * in because this file takes no relative imports). Throws on a database error.
+ */
+export async function loadJourney(db: D1Database, vid: string, internalPathSql: string, cap = JOURNEY_ROWS): Promise<Journey> {
+  const all = (sql: string, ...p: unknown[]) => db.prepare(sql).bind(...p).all().then((r) => (r.results as Row[]).reverse());
+  const [visits, events, agg] = await Promise.all([
+    all(`SELECT ts, session_id, path, referer, ip, asn, network_class, bot_class, country, region, city, as_org, user_agent
+           FROM visits WHERE visitor_id=? ORDER BY ts DESC, id DESC LIMIT ?`, vid, cap),
+    all(`SELECT ts, session_id, type, path, query, dwell_ms, scroll, vw, vh
+           FROM events WHERE visitor_id=? ORDER BY ts DESC, id DESC LIMIT ?`, vid, cap),
+    db.prepare(`SELECT
+        (SELECT COUNT(*) FROM visits WHERE visitor_id=?1) AS loads,
+        (SELECT COUNT(*) FROM events WHERE visitor_id=?1) AS events,
+        (SELECT COUNT(DISTINCT session_id) FROM visits WHERE visitor_id=?1) AS sessions,
+        MIN(COALESCE((SELECT MIN(ts) FROM visits WHERE visitor_id=?1), 9e15),
+            COALESCE((SELECT MIN(ts) FROM events WHERE visitor_id=?1), 9e15)) AS first_seen,
+        EXISTS (SELECT 1 FROM visits WHERE visitor_id=?1 AND ${internalPathSql}) AS internal`).bind(vid).first<Row>(),
+  ]);
+  if (!agg) throw new Error('journey aggregate returned no row');
+  const first = Number(agg.first_seen);
+  return {
+    visits, events,
+    loads: Number(agg.loads), eventCount: Number(agg.events), sessions: Number(agg.sessions),
+    firstSeen: first >= 9e15 ? 0 : first,
+    internal: Number(agg.internal) === 1,
+  };
+}
+
 const PRUNE_TARGETS: { table: string; column: string; cutoff: (now: number) => number }[] = [
   { table: 'visits', column: 'ts', cutoff: (now) => now - RETENTION_MS },
   { table: 'events', column: 'ts', cutoff: (now) => now - RETENTION_MS },

@@ -2,7 +2,8 @@
  * First-party behavioral beacon receiver: POST /cl/e
  *
  * The client beacon (injected in docusaurus.config.js) sends small JSON events:
- *   { t:'pv'|'eng'|'search', p:path, r:referer, ms:dwell, sd:scrollDepth, vw,vh, q?:query }
+ *   { t:'pv'|'eng'|'search'|'click'|'copy', p:path, r:referer, ms:dwell, sd:scrollDepth, vw,vh, q?:query, d?:detail }
+ * Any other kind, and any field not on that list, is dropped (_lib/beacon.ts beaconEvent).
  * cl_vid/cl_sid cookies ride along automatically. We enrich with cf signals and
  * write to Workers Analytics Engine (binding ANALYTICS) and D1. The per-address
  * write limit is counted in D1 (_lib/store.ts), so the DB binding is required.
@@ -12,7 +13,7 @@
  */
 
 import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie } from '../_lib/signals';
-import { BEACON_MAX_BYTES, UA_MAX, beaconFromAllowedOrigin, boundedId, boundedText, readBoundedBody } from '../_lib/beacon';
+import { BEACON_MAX_BYTES, UA_MAX, beaconEvent, beaconFromAllowedOrigin, boundedId, boundedText, readBoundedBody } from '../_lib/beacon';
 import { beaconAllowed } from '../_lib/store';
 
 interface Env {
@@ -39,13 +40,16 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
   // Read at most BEACON_MAX_BYTES bytes; a larger body is not our client's
   // and is never buffered whole (readBoundedBody cancels the stream).
-  let ev: Record<string, unknown> = {};
+  let parsed: unknown;
   try {
     const body = await readBoundedBody(req, BEACON_MAX_BYTES);
     if (body === null) return new Response(null, { status: 204 });
-    ev = JSON.parse(body);
+    parsed = JSON.parse(body);
   } catch { return new Response(null, { status: 204 }); }
-  if (!ev || typeof ev !== 'object') return new Response(null, { status: 204 });
+  // A closed field list and a closed set of kinds (#12624): anything our page
+  // script does not send is not stored.
+  const ev = beaconEvent(parsed);
+  if (!ev) return new Response(null, { status: 204 });
 
   const rawUa = req.headers.get('user-agent') || '';
   const ua = boundedText(rawUa, UA_MAX);
@@ -56,15 +60,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   // headless browser, so it is not evidence of a human (#12624).
   const botClass = classifyBot(cf, rawUa, hasClientHints, networkClass);
 
-  const type = String(ev.t || 'pv').slice(0, 12);
-  // `query` doubles as the detail field: the search text for type=search, or the
-  // click target / copied snippet for type=click|copy.
   const rec = {
-    type,
-    path: String(ev.p || '').slice(0, 256),
-    query: type === 'search' ? String(ev.q || '').slice(0, 80)
-      : (type === 'click' || type === 'copy') ? String(ev.d || '').slice(0, 200) : '',
-    referer: String(ev.r || '').slice(0, 256),
+    ...ev,
     visitor_id: boundedId(readCookie(cookieHeader, 'cl_vid')),
     session_id: boundedId(readCookie(cookieHeader, 'cl_sid')),
     country: cf.country || '',
@@ -74,10 +71,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     bot_class: botClass,
     tls_fp: tlsFp(cf),
     ua,
-    dwell_ms: Math.max(0, Math.min(Number(ev.ms) || 0, 86400000)),
-    scroll: Math.max(0, Math.min(Number(ev.sd) || 0, 100)),
-    vw: Number(ev.vw) || 0,
-    vh: Number(ev.vh) || 0,
   };
 
   console.log(`EVENT ${JSON.stringify(rec)}`);

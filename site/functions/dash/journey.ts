@@ -4,16 +4,16 @@
  * JWT-gated (same Access gate as /dash). Resolves the opaque rid back to a cl_vid at
  * the edge (raw cl_vids never reach the browser), then returns that visitor's full
  * timeline — page loads + beacon events (views, searches, engaged reads) — grouped
- * into sessions, plus a small profile. All-time, capped.
+ * into sessions, plus a small profile. All-time; the timeline holds the newest
+ * JOURNEY_ROWS rows of each kind, the profile counts every row (_lib/store.ts).
  */
 
 import { authedEmail } from '../_lib/access';
 import { pseudonym, readerId } from '../_lib/pseudonym';
-import { coarseIP, isInternalPath } from '../_lib/beacon';
-import { resolveReader } from '../_lib/store';
+import { INTERNAL_PATH_SQL, coarseIP } from '../_lib/beacon';
+import { type Journey, loadJourney, resolveReader } from '../_lib/store';
 
 interface Env { DB?: D1Database }
-type Row = Record<string, unknown>;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -53,23 +53,17 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   const rid = (new URL(context.request.url).searchParams.get('rid') || '').toLowerCase();
   if (!/^[0-9a-f]{16}$/.test(rid)) return json({ error: 'bad rid' }, 400);
 
-  const rows = (sql: string, ...p: unknown[]) =>
-    db.prepare(sql).bind(...p).all().then((r) => r.results as Row[]).catch(() => [] as Row[]);
-
   // Resolve rid -> cl_vid by key. /dash/api records the mapping for every reader it
   // links to, so this never hashes the whole visitor set (#12624).
   let vid = '';
   try { vid = await resolveReader(db, rid); } catch { return json({ error: 'reader lookup failed' }, 503); }
   if (!vid || readerId(vid) !== rid) return json({ rid, found: false });
 
-  const [visits, events] = await Promise.all([
-    rows(`SELECT ts, session_id, path, referer, ip, asn, network_class, bot_class, country, region, city, as_org, user_agent
-            FROM visits WHERE visitor_id=? ORDER BY ts`, vid),
-    rows(`SELECT ts, session_id, type, path, query, dwell_ms, scroll, vw, vh
-            FROM events WHERE visitor_id=? ORDER BY ts`, vid),
-  ]);
+  let journey: Journey;
+  try { journey = await loadJourney(db, vid, INTERNAL_PATH_SQL); } catch { return json({ error: 'journey lookup failed' }, 503); }
+  const { visits, events } = journey;
 
-  const isInternal = visits.some((v) => isInternalPath(String(v.path || '')));
+  const isInternal = journey.internal;
   const lastVisit = visits[visits.length - 1] || {};
   const isBot = String(lastVisit.bot_class || 'human') !== 'human';
 
@@ -106,7 +100,6 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   }
   groups.sort((a, b) => b.start - a.start); // most recent session first
 
-  const sessionCount = new Set(visits.map((v) => String(v.session_id || ''))).size;
   const device = parseUA(lastVisit.user_agent);
   const vpEvent = [...events].reverse().find((e) => Number(e.vw) > 0);
   const viewport = vpEvent ? `${Number(vpEvent.vw)}×${Number(vpEvent.vh)}` : '';
@@ -118,10 +111,10 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     internal: isInternal,
     bot: isBot,
     profile: {
-      loads: visits.length,
-      events: events.length,
-      sessions: sessionCount,
-      firstSeen: items.length ? items[0].ts : 0,
+      loads: journey.loads,
+      events: journey.eventCount,
+      sessions: journey.sessions,
+      firstSeen: journey.firstSeen,
       lastSeen: items.length ? items[items.length - 1].ts : 0,
       network: String(lastVisit.network_class || ''),
       country: String(lastVisit.country || ''),

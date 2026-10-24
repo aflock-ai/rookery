@@ -11,8 +11,9 @@ import { DatabaseSync } from 'node:sqlite';
 
 import {
   BEACON_LIMIT, BEACON_WINDOW_MS, PRUNE_BACKLOG_MS, PRUNE_EVERY_MS, RETENTION_MS, STORE_SCHEMA,
-  beaconAllowed, pruneExpired, rememberReaders, resolveReader,
+  JOURNEY_ROWS, beaconAllowed, loadJourney, pruneExpired, rememberReaders, resolveReader,
 } from './store.ts';
+import { INTERNAL_PATH_SQL } from './beacon.ts';
 import { readerId } from './pseudonym.ts';
 
 const SCHEMA = readFileSync(new URL('../../schema.sql', import.meta.url), 'utf8');
@@ -148,4 +149,41 @@ test('the journey resolves a rid by key, not by scanning every visitor', async (
   assert.ok(db.log.every((l) => l.rows <= 1), 'no statement returned more than one row');
   // A visitor the dashboard never linked to is not found, rather than searched for.
   assert.equal(await resolveReader(db, readerId(vids[0])), '');
+});
+
+test('the journey reads at most JOURNEY_ROWS of each table for one visitor, and still counts every row', async () => {
+  const db = seeded();
+  const vid = '0b7f8a52-1c1e-4c43-9a40-5a8f9b2f6c11';
+  const n = JOURNEY_ROWS + 500;
+  const visit = db.sqlite.prepare('INSERT INTO visits (ts, visitor_id, session_id, path) VALUES (?, ?, ?, ?)');
+  const event = db.sqlite.prepare("INSERT INTO events (ts, visitor_id, session_id, type, path) VALUES (?, ?, ?, 'pv', '/')");
+  for (let i = 0; i < n; i++) {
+    visit.run(1000 + i, vid, `s${i % 7}`, i === 3 ? '/dash/' : '/docs/');
+    event.run(500 + i, vid, `s${i % 7}`);
+  }
+  visit.run(1, 'another-visitor', 's', '/');
+  db.log.length = 0;
+  const j = await loadJourney(db, vid, INTERNAL_PATH_SQL);
+  assert.ok(db.log.every((l) => l.rows <= JOURNEY_ROWS), 'no statement handed back more than the cap');
+  assert.equal(j.visits.length, JOURNEY_ROWS);
+  assert.equal(j.events.length, JOURNEY_ROWS);
+  // The newest rows, oldest first, so the view's "last visit" is the newest one.
+  assert.equal(Number(j.visits.at(-1).ts), 1000 + n - 1);
+  assert.equal(Number(j.visits[0].ts), 1000 + n - JOURNEY_ROWS);
+  assert.equal(j.loads, n);
+  assert.equal(j.eventCount, n);
+  assert.equal(j.sessions, 7);
+  assert.equal(j.firstSeen, 500);
+  // The one /dash/ load is outside the capped window and still marks the visitor internal.
+  assert.equal(j.internal, true);
+});
+
+test('the journey of a visitor with no rows is empty, not internal, and a database error throws', async () => {
+  const j = await loadJourney(seeded(), 'nobody', INTERNAL_PATH_SQL);
+  assert.deepEqual([j.visits, j.events, j.loads, j.eventCount, j.firstSeen, j.internal], [[], [], 0, 0, 0, false]);
+  const db = seeded();
+  db.sqlite.prepare("INSERT INTO visits (ts, visitor_id, path) VALUES (1, 'v', '/dashx')").run();
+  assert.equal((await loadJourney(db, 'v', INTERNAL_PATH_SQL)).internal, false);
+  const broken = { prepare: () => ({ bind: () => ({ all: async () => { throw new Error('D1_ERROR'); }, first: async () => { throw new Error('D1_ERROR'); } }) }) };
+  await assert.rejects(loadJourney(broken, 'v', INTERNAL_PATH_SQL));
 });
