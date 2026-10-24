@@ -316,7 +316,16 @@ const (
 	FactCapAmb        = "cap_amb"
 	FactUID           = "uid"
 	FactNetnsDistinct = "netns_distinct"
+	// FactStartSocketMode and FactStartSocketOwnerIsNode are a darwin box's
+	// start socket as the node lstat'ed it at launch: "0600", and "true"
+	// when its owner uid is the node's own euid (macos-es-observer.md
+	// section 13 (b)). B4 darwin requires both, observed, once.
+	FactStartSocketMode        = "start_socket_mode"
+	FactStartSocketOwnerIsNode = "start_socket_owner_is_node"
 )
+
+// factTrue is a boolean read-back fact's value when it holds.
+const factTrue = "true"
 
 // Fact is one kernel read-back. Source names the reader and the file, e.g.
 // "node:/proc/status" or, under D11, "shim:/proc/self/mountinfo".

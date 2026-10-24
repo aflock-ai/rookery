@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/intoto"
 )
@@ -83,6 +84,7 @@ func checkDarwin(f *failures, in Inputs, rc receipt, key *ecdsa.PublicKey, p Pol
 		f.add(CheckTPMAttested, "a launch-boundary/v5 receipt needs a Mac-attested node key; the node is %s", af)
 	}
 	checkSeatbeltProfile(f, lb.Profile, p)
+	checkStartSocket(f, lb.Readback)
 	checkSandbox(f, lb.Sandbox)
 	checkDarwinReadback(f, lb)
 	checkPrivilege(f, in, rc, key, p)
@@ -109,6 +111,37 @@ func checkSeatbeltProfile(f *failures, pr ProfileSeatbelt, p Policy) {
 	}
 	if d, err := BoundaryDigestV5(pr); err != nil || d != pr.BoundarySHA256 {
 		f.add(CheckProfile, "boundary_sha256 %s does not recompute from the darwin profile", pr.BoundarySHA256)
+	}
+}
+
+// startSocketFacts are the start socket's read-back rows B4 darwin requires
+// and the one value each must have. The socket's owner and mode are the
+// box's authorisation: without them launchd makes it root:daemon 0666 and
+// any uid starts the box (M1, cilockd-node-everywhere.md section 8.1). The
+// template is published with the owner as a placeholder, so this reading of
+// the live socket is the only evidence of who could start the launch.
+var startSocketFacts = []Fact{
+	{Fact: FactStartSocketMode, Value: "0600"},
+	{Fact: FactStartSocketOwnerIsNode, Value: factTrue},
+}
+
+// B4 darwin: each start socket fact read by the node, observed, exactly
+// once, with its one admitted value.
+func checkStartSocket(f *failures, readback []Fact) {
+	for _, want := range startSocketFacts {
+		seen := 0
+		for _, x := range readback {
+			if x.Fact != want.Fact {
+				continue
+			}
+			seen++
+			if x.Status != StatusObserved || !strings.HasPrefix(x.Source, "node:") || x.Value != want.Value {
+				f.add(CheckProfile, "read-back %s = %q (%s from %s), want %q observed by the node", x.Fact, x.Value, x.Status, x.Source, want.Value)
+			}
+		}
+		if seen != 1 {
+			f.add(CheckProfile, "read-back %s appears %d times, want exactly once", want.Fact, seen)
+		}
 	}
 }
 

@@ -322,7 +322,7 @@ func checkReadbackFacts(f *failures, lb LaunchBoundary) {
 		FactCapEff:        isZeroCaps,
 		FactCapAmb:        isZeroCaps,
 		FactUID:           func(v string) bool { return lb.Agent.UID > 0 && v == strconv.Itoa(lb.Agent.UID) },
-		FactNetnsDistinct: func(v string) bool { return v == "true" },
+		FactNetnsDistinct: func(v string) bool { return v == factTrue },
 	}
 	seen := map[string]int{}
 	for _, x := range lb.Readback {

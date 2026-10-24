@@ -59,12 +59,14 @@ func exampleDarwin(t *testing.T, v4 LaunchBoundary) LaunchBoundaryV5 {
 		denied = append(denied, SandboxDenied{Path: p, Status: "denied"})
 	}
 	return LaunchBoundaryV5{
-		Launch:   v4.Launch,
-		Host:     HostDarwin{OS: "darwin", OSVersion: "27.2", Kernel: "26.2.0", Launchd: "7.0.0"},
-		Profile:  pr,
-		Agent:    v4.Agent,
-		Session:  v4.Session,
-		Readback: []Fact{{Fact: FactUID, Value: strconv.Itoa(v4.Agent.UID), Status: StatusObserved, Source: "node:/proc_pidinfo"}},
+		Launch:  v4.Launch,
+		Host:    HostDarwin{OS: "darwin", OSVersion: "27.2", Kernel: "26.2.0", Launchd: "7.0.0"},
+		Profile: pr,
+		Agent:   v4.Agent,
+		Session: v4.Session,
+		Readback: []Fact{{Fact: FactUID, Value: strconv.Itoa(v4.Agent.UID), Status: StatusObserved, Source: "node:/proc_pidinfo"},
+			{Fact: FactStartSocketMode, Value: "0600", Status: StatusObserved, Source: "node:/lstat"},
+			{Fact: FactStartSocketOwnerIsNode, Value: "true", Status: StatusObserved, Source: "node:/lstat"}},
 		Sandbox:  Sandbox{Status: StatusObserved, Source: "node:sandbox_check", NetworkIP: "denied", DeniedPaths: denied},
 		Egress:   Egress{Mode: EgressModeNone},
 		Coverage: CoverageV5{LaterImages: "not-covered", SameUIDOutsideUnit: "none-at-launch", Descendants: DescendantsES},
@@ -148,6 +150,25 @@ func TestVerifyRefusesADarwinReceipt(t *testing.T) {
 			c.redigest(t)
 		}},
 		{"a systemd kind under the v5 type", CheckProfile, func(t *testing.T, c *darwinCase) { c.lb.Profile.Kind = "systemd-unit"; c.redigest(t) }},
+		// B4: the start socket is the box's authorisation (M1): any mode but
+		// 0600, an owner other than the node, or a reading that is not the
+		// node's own, once, admits a launch another uid started.
+		{"start socket mode 0666", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback[1].Value = "0666" }},
+		{"start socket mode 0660", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback[1].Value = "0660" }},
+		{"start socket mode spelled 600", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback[1].Value = "600" }},
+		{"start socket owned by another uid", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback[2].Value = "false" }},
+		{"start socket owner empty", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback[2].Value = "" }},
+		{"start socket mode not read", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback = slices.Delete(c.lb.Readback, 1, 2) }},
+		{"start socket owner not read", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback = c.lb.Readback[:2] }},
+		{"start socket mode read twice", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback = append(c.lb.Readback, c.lb.Readback[1]) }},
+		{"start socket owner read twice, once false", CheckProfile, func(_ *testing.T, c *darwinCase) {
+			f := c.lb.Readback[2]
+			f.Value = "false"
+			c.lb.Readback = append(c.lb.Readback, f)
+		}},
+		{"start socket mode configured", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback[1].Status = StatusConfigured }},
+		{"start socket owner unavailable", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback[2].Status = StatusUnavailable }},
+		{"start socket read by the shim", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Readback[1].Source = "shim:/lstat" }},
 		// B4m
 		{"sandbox not read", CheckMounts, func(_ *testing.T, c *darwinCase) {
 			c.lb.Sandbox = Sandbox{Status: StatusUnavailable, Source: "node:sandbox_check", NetworkIP: "unknown", DeniedPaths: []SandboxDenied{}}
