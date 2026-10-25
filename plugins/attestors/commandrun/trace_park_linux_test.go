@@ -156,13 +156,19 @@ func TestParkedTraceeKilledWhileParkedDoesNotHangTheTrace(t *testing.T) {
 
 // normalizedEvidence is what a verifier reads from the processes of a run,
 // without pids: per process, its program, command line, every opened file with
-// its digest, and the executed-image digest with its label.
+// its digest, and the executed-image digest with its label. A file under /proc
+// is left out: its path names a pid and its bytes describe that one process
+// (Ubuntu 26.04's uutils cat reads /proc/<pid>/maps, #15538), so two runs can
+// never agree on it, parked or not.
 func normalizedEvidence(rc *CommandRun) []string {
 	out := make([]string, 0, len(rc.Processes))
 	for i := range rc.Processes {
 		p := &rc.Processes[i]
 		var files []string
 		for path, d := range p.OpenedFiles {
+			if strings.HasPrefix(path, "/proc/") {
+				continue
+			}
 			files = append(files, fmt.Sprintf("%s=%s", path, firstHex(d)))
 		}
 		sort.Strings(files)
