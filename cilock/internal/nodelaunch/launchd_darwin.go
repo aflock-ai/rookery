@@ -95,7 +95,7 @@ func (l *Launchd) State(ctx context.Context, user string) (UnitState, error) {
 	}
 	st := UnitState{ActiveState: stateInactive, InvocationID: label + "#" + strconv.Itoa(j.Runs)}
 	if j.State == jobRunning {
-		st.ActiveState, st.MainPID = "active", uint32(j.PID) // #nosec G115 -- ParsePrint refuses a pid below 1
+		st.ActiveState, st.MainPID = stateActive, uint32(j.PID) // #nosec G115 -- ParsePrint refuses a pid below 1
 	}
 	return st, nil
 }

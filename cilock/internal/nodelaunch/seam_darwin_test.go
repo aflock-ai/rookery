@@ -19,13 +19,11 @@
 package nodelaunch
 
 import (
-	"context"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,16 +44,6 @@ func unixPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
 	return client, server
-}
-
-// Until 5d-3c lands (macos-es-observer.md section 13.2), a darwin node
-// serves no sign.sock peer: it refuses rather than read a Linux source.
-func TestDarwinSignerPeerRefusesUntilItLands(t *testing.T) {
-	_, server := unixPair(t)
-
-	code, err := (&SignerDoor{}).checkPeer(context.Background(), nil, Launch{UID: 501}, server)
-	require.ErrorIs(t, err, errNoDarwinBackend)
-	require.Equal(t, nodeevidence.RefuseSignerPeer, code)
 }
 
 // The requester is the kernel's: LOCAL_PEERPID for the pid, LOCAL_PEERCRED

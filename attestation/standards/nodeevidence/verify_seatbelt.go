@@ -213,3 +213,19 @@ func checkDarwinReadback(f *failures, lb *LaunchBoundaryV5) {
 		f.add(CheckReadback, "egress mode %q, want none", lb.Egress.Mode)
 	}
 }
+
+// SignerPeerPlacementProven reports whether readback proves every sign.sock
+// peer was inside the box: exactly one signer_peer_placement row, observed
+// by the node, placed by the ES tree. A declared row, a configured,
+// unavailable or failed one, a duplicate, or none at all is not proof, so
+// no row or policy that needs proven placement credits a Mac node today.
+func SignerPeerPlacementProven(readback []Fact) bool {
+	var rows []Fact
+	for _, x := range readback {
+		if x.Fact == FactSignerPeerPlacement {
+			rows = append(rows, x)
+		}
+	}
+	return len(rows) == 1 && rows[0].Status == StatusObserved && strings.HasPrefix(rows[0].Source, "node:") &&
+		rows[0].Value == PlacementESTree
+}

@@ -66,6 +66,9 @@ type Handshake interface {
 // stateInactive is the ActiveState of a unit, or a box job, that is not running.
 const stateInactive = "inactive"
 
+// stateActive is the ActiveState of a unit, or a box job, that is running.
+const stateActive = "active"
+
 // ErrNotQueued: the manager answered the start with an error; no job exists.
 var ErrNotQueued = errors.New("start job not queued")
 

@@ -42,12 +42,20 @@ func (r *Receipts) statement(l Launch, h nodectl.Hello, session *ecdsa.PublicKey
 	return stmt, launch.Principal, err
 }
 
+// signerPlacement is how this node places a sign.sock peer: by its euid and
+// the job alone (checkPeer), so the claim that the peer is in the box is
+// declared, configured by the node and never observed. Only the ES tree,
+// with 5e, can make it proven (nodeevidence.SignerPeerPlacementProven).
+var signerPlacement = nodeevidence.Fact{Fact: nodeevidence.FactSignerPeerPlacement, Value: nodeevidence.PlacementDeclared,
+	Status: nodeevidence.StatusConfigured, Source: "node:/sign.sock"}
+
 // procSource is where the uid row is read from: the kernel's kinfo_proc.
 const procSource = "node:/sysctl/kern.proc.pid"
 
 // readBack is a Mac box's receipt launch: the box prepare named, the job
 // observe recorded with the agent pid the ctl handshake admitted, the start
-// socket's mode and owner, and the agent pid's uids. The sandbox is not read
+// socket's mode and owner, the agent pid's uids, and the sign.sock peer's
+// placement, declared. The sandbox is not read
 // yet (5d-3d2), so it is nil and the receipt says unavailable, which B4m
 // refuses. Nothing reads same_uid_outside_unit on a Mac yet, so it is
 // unknown, which B9 refuses: no Mac launch is credited from this alone.
@@ -80,7 +88,7 @@ func (r *Receipts) readBack(l Launch, h nodectl.Hello, session *ecdsa.PublicKey)
 		Hello: nodeevidence.Hello{Type: nodeevidence.MsgHello, AgentExeSHA256: h.AgentExeSHA256,
 			CilockExeSHA256: h.CilockExeSHA256, EnvNamesSHA256: h.EnvNamesSHA256,
 			Interpreters: []nodeevidence.InterpreterDigest{}},
-		Job: job, Readback: append(facts, uidFact(job.AgentPID)), SameUIDOutsideUnit: "unknown", Principal: principal,
+		Job: job, Readback: append(facts, uidFact(job.AgentPID), signerPlacement), SameUIDOutsideUnit: "unknown", Principal: principal,
 	}, nil
 }
 
@@ -98,8 +106,9 @@ func launchdJob(l Launch) (nodeevidence.LaunchdJob, error) {
 // uidFact is the agent pid's uid as the kernel reports it, observed only
 // when the real, effective and saved uids agree; any other reading fails
 // the row, which B5 refuses.
-func uidFact(pid int) nodeevidence.Fact {
-	p, err := procOf(pid)
+func uidFact(pid int) nodeevidence.Fact { return uidFactOf(procOf(pid)) }
+
+func uidFactOf(p proc, err error) nodeevidence.Fact {
 	switch {
 	case err != nil:
 		return nodeevidence.Fact{Fact: nodeevidence.FactUID, Value: err.Error(), Status: nodeevidence.StatusFailed, Source: procSource}

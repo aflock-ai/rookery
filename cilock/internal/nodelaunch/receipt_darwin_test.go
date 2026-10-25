@@ -101,7 +101,10 @@ func TestDarwinReceiptIsAV5StatementOnTheAgentPid(t *testing.T) {
 	require.Equal(t, r.Mac, p.Host)
 	require.Equal(t, nodeevidence.LaunchdJob{Label: box1, Runs: 4, PID: os.Getppid(), AgentPID: os.Getpid()}, p.Session.Job)
 	require.Equal(t, append(socketFacts, nodeevidence.Fact{Fact: nodeevidence.FactUID, Value: strconv.Itoa(os.Geteuid()),
-		Status: nodeevidence.StatusObserved, Source: procSource}), p.Readback)
+		Status: nodeevidence.StatusObserved, Source: procSource}, signerPlacement), p.Readback)
+	require.False(t, nodeevidence.SignerPeerPlacementProven(p.Readback), "the sign.sock peer's placement is the node's word")
+	require.Equal(t, nodeevidence.Fact{Fact: "signer_peer_placement", Value: "declared", Status: "configured", Source: "node:/sign.sock"},
+		p.Readback[len(p.Readback)-1], "declared, never observed")
 	require.Equal(t, nodeevidence.StatusUnavailable, p.Sandbox.Status)
 	require.Zero(t, p.Sandbox.PID)
 	require.Equal(t, "unknown", p.Coverage.SameUIDOutsideUnit, "nothing reads it on a Mac yet, so B9 refuses")
@@ -136,4 +139,24 @@ func TestDarwinUIDFactFailsWhatItCannotRead(t *testing.T) {
 	f := uidFact(1 << 30) // no such pid
 	require.Equal(t, nodeevidence.StatusFailed, f.Status)
 	require.Equal(t, procSource, f.Source)
+}
+
+// Each uid is compared: a process whose real or saved uid differs from its
+// effective one is neither the agent's (checkCtlPeer) nor an observed uid
+// row (Codex on #15494).
+func TestDarwinEveryUIDMustAgree(t *testing.T) {
+	agent := proc{ppid: 1, ruid: 501, euid: 501, svuid: 501}
+	require.True(t, agent.runsAs(501))
+	require.Equal(t, nodeevidence.Fact{Fact: nodeevidence.FactUID, Value: "501", Status: nodeevidence.StatusObserved, Source: procSource},
+		uidFactOf(agent, nil))
+	for name, p := range map[string]proc{
+		"real uid differs":  {ppid: 1, ruid: 0, euid: 501, svuid: 501},
+		"saved uid differs": {ppid: 1, ruid: 501, euid: 501, svuid: 0},
+		"effective differs": {ppid: 1, ruid: 501, euid: 0, svuid: 501},
+	} {
+		require.False(t, p.runsAs(501), name)
+		f := uidFactOf(p, nil)
+		require.Equal(t, nodeevidence.StatusFailed, f.Status, name)
+	}
+	require.Equal(t, nodeevidence.StatusFailed, uidFactOf(proc{}, errors.New("gone")).Status)
 }

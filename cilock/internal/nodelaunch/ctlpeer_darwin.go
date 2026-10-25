@@ -51,7 +51,7 @@ func (c CtlHandshake) checkCtlPeer(ctx context.Context, peer PeerCred, l *Launch
 	if err != nil {
 		return fmt.Errorf("re-reading the box job: %w", err)
 	}
-	if st.ActiveState != "active" || st.MainPID != l.MainPID || st.InvocationID != l.InvocationID {
+	if st.ActiveState != stateActive || st.MainPID != l.MainPID || st.InvocationID != l.InvocationID {
 		return fmt.Errorf("box job is now %s pid %d (%s), not the started pid %d (%s)", st.ActiveState, st.MainPID, st.InvocationID, l.MainPID, l.InvocationID)
 	}
 	l.AgentPID = peer.PID

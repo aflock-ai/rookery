@@ -55,7 +55,7 @@ func (d *SignerDoor) checkPeer(ctx context.Context, units unitManager, l Launch,
 		return nodeevidence.RefuseSignerPeer, fmt.Errorf("peer pid %d is in cgroup %q, not the launch's %q", peer.PID, cg, l.ControlGroup)
 	}
 	st, err := units.State(ctx, l.User)
-	if err != nil || st.ActiveState != "active" || st.InvocationID != l.InvocationID {
+	if err != nil || st.ActiveState != stateActive || st.InvocationID != l.InvocationID {
 		return nodeevidence.RefuseSignerLaunchEnded, errors.New("the launch's invocation is no longer running")
 	}
 	return "", nil

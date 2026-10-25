@@ -322,6 +322,19 @@ const (
 	// section 13 (b)). B4 darwin requires both, observed, once.
 	FactStartSocketMode        = "start_socket_mode"
 	FactStartSocketOwnerIsNode = "start_socket_owner_is_node"
+	// FactSignerPeerPlacement is how a Mac node places a sign.sock peer in
+	// the box. Today it is PlacementDeclared with status configured: the
+	// node checks only the peer's euid and the job, so the claim is the
+	// node's word. Only PlacementESTree, observed, is proven
+	// (SignerPeerPlacementProven); M6, the ES tree at session end (5e), is
+	// what can produce it (macos-es-observer.md section 13.2).
+	FactSignerPeerPlacement = "signer_peer_placement"
+)
+
+// The values of a signer_peer_placement row.
+const (
+	PlacementDeclared = "declared"
+	PlacementESTree   = "es-tree"
 )
 
 // factTrue is a boolean read-back fact's value when it holds.
