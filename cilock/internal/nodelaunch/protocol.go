@@ -54,6 +54,9 @@ const (
 	CodeStart     = "start"     // systemd did not start the unit or report its main pid
 	CodeHandshake = "handshake" // the shim exchange failed
 	CodeReceipt   = "receipt"   // the read-back, receipt, signature or upload failed
+	// CodeAgentImage: after go, a Mac agent pid did not run the image its
+	// receipt names (ImageViolation); the box is killed.
+	CodeAgentImage = "agent_image"
 )
 
 func refusal(code string, err error) Result {

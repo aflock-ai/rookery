@@ -179,6 +179,9 @@ func checkBox(p nodeevidence.ProfileSeatbelt, j nodeevidence.LaunchdJob) error {
 	if j.AgentPID < 1 || j.AgentPID == j.PID {
 		return fmt.Errorf("receipt: agent pid %d is not a pid other than the job's %d", j.AgentPID, j.PID)
 	}
+	if !cdHashRE.MatchString(j.AgentCDHash) {
+		return fmt.Errorf("receipt: agent cdhash %q is not 40 lowercase hex: an unsigned agent is never named", j.AgentCDHash)
+	}
 	return nil
 }
 

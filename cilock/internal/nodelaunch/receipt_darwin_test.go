@@ -99,7 +99,8 @@ func TestDarwinReceiptIsAV5StatementOnTheAgentPid(t *testing.T) {
 	require.NoError(t, json.Unmarshal(st.Predicate, &p))
 	require.Equal(t, l.Box, p.Profile)
 	require.Equal(t, r.Mac, p.Host)
-	require.Equal(t, nodeevidence.LaunchdJob{Label: box1, Runs: 4, PID: os.Getppid(), AgentPID: os.Getpid()}, p.Session.Job)
+	require.Equal(t, nodeevidence.LaunchdJob{Label: box1, Runs: 4, PID: os.Getppid(), AgentPID: os.Getpid(), AgentCDHash: darwinHello().AgentCDHash},
+		p.Session.Job, "the job names the image the hello measured")
 	require.Equal(t, append(socketFacts, nodeevidence.Fact{Fact: nodeevidence.FactUID, Value: strconv.Itoa(os.Geteuid()),
 		Status: nodeevidence.StatusObserved, Source: procSource}, signerPlacement), p.Readback)
 	require.False(t, nodeevidence.SignerPeerPlacementProven(p.Readback), "the sign.sock peer's placement is the node's word")
@@ -130,6 +131,12 @@ func TestDarwinReceiptRefuses(t *testing.T) {
 		require.Empty(t, *uploaded, "%s: nothing is uploaded", name)
 		require.Empty(t, l.receipt.gitoid, name)
 	}
+
+	r, l, uploaded, _ := macReceipts(t)
+	unsigned := darwinHello()
+	unsigned.AgentCDHash = ""
+	require.ErrorIs(t, r.OnHello(context.Background(), l, unsigned), ErrReceipt, "a receipt never names an unsigned agent")
+	require.Empty(t, *uploaded)
 }
 
 // A uid row the kernel cannot answer for, or answers with uids that

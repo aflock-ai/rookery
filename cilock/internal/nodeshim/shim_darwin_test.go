@@ -19,12 +19,14 @@ package nodeshim
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
@@ -201,4 +203,38 @@ func TestTheDarwinShimRefusesANodeSocketPeerThatIsNotTheNode(t *testing.T) {
 	_ = c.Close()
 	_, err = dialNode(sock, os.Geteuid()+1, 0)
 	require.ErrorContains(t, err, "not the node")
+}
+
+// The node reads EOF as the exec, so the connection must still be open when
+// the shim calls execve: the node, asked from inside Exec, sees no EOF yet.
+func TestTheDarwinShimExecsWithTheNodeConnectionStillOpen(t *testing.T) {
+	trustAll(t)
+	dir := box(t, machOBytes)
+	shimEnd, nodeEnd := net.Pipe()
+	defer nodeEnd.Close()
+	ask, open := make(chan struct{}), make(chan bool)
+	go func() {
+		r := nodectl.NewReader(nodeEnd)
+		var hello nodectl.Hello
+		spec := nodectl.Spec{Type: nodectl.TypeSpec, LaunchID: darwinLID, Argv: []string{filepath.Join(dir, "agent")}}
+		if nodectl.Write(nodeEnd, spec) != nil || nodectl.Read(r, &hello) != nil || nodectl.Write(nodeEnd, nodectl.Verdict{Type: nodectl.TypeGo}) != nil {
+			close(open)
+			return
+		}
+		<-ask
+		_ = nodeEnd.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		var b [1]byte
+		_, err := r.Read(b[:])
+		open <- errors.Is(err, os.ErrDeadlineExceeded)
+	}()
+	call := &darwinExec{}
+	s := shimIn(dir, call)
+	var openAtExec bool
+	s.Exec = func(string, []string, []string) error {
+		ask <- struct{}{}
+		openAtExec = <-open
+		return nil
+	}
+	require.NoError(t, s.resume(shimEnd))
+	require.True(t, openAtExec, "the node must not see EOF before execve")
 }

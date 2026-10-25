@@ -41,7 +41,7 @@ func darwinFixture(t *testing.T) LaunchDarwin {
 		ID: l.ID, StartedAt: l.StartedAt,
 		Host:    nodeevidence.HostDarwin{OS: "darwin", OSVersion: "27.2", Kernel: "27.2.0", Launchd: "7.0.0"},
 		Profile: pr, UID: 502, Argv: l.Argv, Hello: l.Hello, SessionKey: l.SessionKey,
-		Job: nodeevidence.LaunchdJob{Label: pr.Label, Runs: 3, PID: 4242, AgentPID: 4243},
+		Job: nodeevidence.LaunchdJob{Label: pr.Label, Runs: 3, PID: 4242, AgentPID: 4243, AgentCDHash: strings.Repeat("c4", 20)},
 		Readback: []nodeevidence.Fact{
 			{Fact: nodeevidence.FactUID, Value: "502", Status: nodeevidence.StatusObserved, Source: "node:/proc_pidinfo"},
 			{Fact: nodeevidence.FactStartSocketMode, Value: "0600", Status: nodeevidence.StatusObserved, Source: "node:/lstat"},
@@ -116,6 +116,9 @@ func TestStatementV5RefusesWhatItCannotStandBehind(t *testing.T) {
 		"job never started":           func(l *LaunchDarwin) { l.Job.Runs = 0 },
 		"job with no agent pid":       func(l *LaunchDarwin) { l.Job.AgentPID = 0 },
 		"agent pid is the job's":      func(l *LaunchDarwin) { l.Job.AgentPID = l.Job.PID },
+		"an unsigned agent":           func(l *LaunchDarwin) { l.Job.AgentCDHash = "" },
+		"an agent cdhash not hex":     func(l *LaunchDarwin) { l.Job.AgentCDHash = strings.Repeat("C4", 20) },
+		"a sha256 for a cdhash":       func(l *LaunchDarwin) { l.Job.AgentCDHash = strings.Repeat("c4", 32) },
 		"uppercase launch id":         func(l *LaunchDarwin) { l.ID = strings.ToUpper(l.ID) },
 		"no start time":               func(l *LaunchDarwin) { l.StartedAt = time.Time{} },
 		"root agent":                  func(l *LaunchDarwin) { l.UID = 0 },

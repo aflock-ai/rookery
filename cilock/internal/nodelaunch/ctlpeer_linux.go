@@ -19,6 +19,9 @@ package nodelaunch
 import (
 	"context"
 	"fmt"
+	"io"
+
+	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
 )
 
 // checkCtlPeer admits only the unit's main process running as the agent:
@@ -29,3 +32,10 @@ func (CtlHandshake) checkCtlPeer(_ context.Context, peer PeerCred, l *Launch) er
 	}
 	return nil
 }
+
+// checkHello and afterGo hold a Mac agent to its image (ctlpeer_darwin.go).
+// The Linux shim execs the descriptor it measured (safefs.Exec), so there is
+// nothing more to check here.
+func (CtlHandshake) checkHello(Launch, nodectl.Hello) error { return nil }
+
+func (CtlHandshake) afterGo(io.Reader, Launch, nodectl.Hello) error { return nil }

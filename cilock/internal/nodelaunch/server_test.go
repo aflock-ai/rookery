@@ -215,6 +215,9 @@ func TestHandleRefusesBeforeStartAndKillsAfterIt(t *testing.T) {
 		"handshake fails": {func(_ *Server, _ *fakeUnits, h *fakeHandshake, _ map[string][]byte, _ *Request) {
 			h.err = errors.New("shim peer is not the main pid")
 		}, 1, 1, "main pid", CodeHandshake},
+		"agent ran another image after go": {func(_ *Server, _ *fakeUnits, h *fakeHandshake, _ map[string][]byte, _ *Request) {
+			h.err = &ImageViolation{LaunchID: "l", PID: 7, Want: strings.Repeat("a", 40), Got: strings.Repeat("b", 40), Reason: "the pid runs another image"}
+		}, 1, 1, "another image", CodeAgentImage},
 		"go without a receipt": {func(_ *Server, _ *fakeUnits, h *fakeHandshake, _ map[string][]byte, _ *Request) {
 			h.noReceipt = true // a go the caller may not be told about
 		}, 1, 1, "receipt", CodeReceipt},

@@ -165,7 +165,10 @@ func (s Shim) resume(conn net.Conn) error {
 	if err := agent.unchanged(); err != nil { // again, as late as user space can look
 		return err
 	}
-	_ = conn.Close()
+	// The connection stays open, close-on-exec, into execve: the kernel
+	// closes it once the agent image is in place, and that EOF is when the
+	// node holds the pid to agent_cdhash (nodelaunch afterGo). Closing it
+	// here would let the node look while this pid still runs the shim.
 	return s.Exec(agent.path, spec.Argv, env)
 }
 

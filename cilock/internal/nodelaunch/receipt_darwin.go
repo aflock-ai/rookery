@@ -64,6 +64,8 @@ func (r *Receipts) readBack(l Launch, h nodectl.Hello, session *ecdsa.PublicKey)
 	if err != nil {
 		return nodereceipt.LaunchDarwin{}, err
 	}
+	// The image the shim measured and will exec; afterGo holds the pid to it.
+	job.AgentCDHash = h.AgentCDHash
 	sock, err := nodeunit.BoxStartSocket(l.User)
 	if err != nil {
 		return nodereceipt.LaunchDarwin{}, err

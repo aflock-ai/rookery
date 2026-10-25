@@ -27,6 +27,27 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
 )
 
+// ErrAgentImage wraps every ImageViolation.
+var ErrAgentImage = errors.New("agent image")
+
+// ImageViolation is a Mac agent pid that, at the first point after go the
+// node can see its exec, was not running the image its receipt names
+// (job.agent_cdhash). The receipt is already uploaded, so the node kills the
+// box and keeps this for the session-end statement (5e) to carry.
+type ImageViolation struct {
+	LaunchID string
+	PID      int
+	Want     string // job.agent_cdhash
+	Got      string // csops(CS_OPS_CDHASH) on PID; "" when it could not be read
+	Reason   string
+}
+
+func (v *ImageViolation) Error() string {
+	return fmt.Sprintf("agent pid %d of launch %s: %s (want cdhash %s, got %q)", v.PID, v.LaunchID, v.Reason, v.Want, v.Got)
+}
+
+func (v *ImageViolation) Unwrap() error { return ErrAgentImage }
+
 // CtlHandshake is the node's side of the shim control socket. It implements
 // Handshake: Run returns nil only after it has sent go, and it sends go only
 // for a launch whose receipt the platform already holds.
@@ -40,6 +61,9 @@ type CtlHandshake struct {
 	// Units re-reads a Mac box's job after the peer checks; Linux reads
 	// nothing more than the peer.
 	Units unitManager
+	// ShimPath is the image a Mac box's control peer must be running at
+	// hello; "" is nodeunit.DarwinShimPath. Linux reads nothing of it.
+	ShimPath string
 }
 
 // Run listens once on the agent's control socket, accepts exactly one
@@ -95,6 +119,9 @@ func (c CtlHandshake) converse(ctx context.Context, conn net.Conn, l Launch) err
 	if err := hello.Validate(); err != nil {
 		return refuse("hello", err)
 	}
+	if err := c.checkHello(l, hello); err != nil {
+		return refuse("hello", err)
+	}
 	if c.OnHello == nil {
 		return refuse(CodeReceipt, fmt.Errorf("%w: the node issues no receipt", ErrReceipt))
 	}
@@ -109,5 +136,8 @@ func (c CtlHandshake) converse(ctx context.Context, conn net.Conn, l Launch) err
 	// The receipt is uploaded. If go cannot be sent the shim never got it, so the
 	// agent never exec'd and nothing is signed under the session key: no
 	// attestation can bind to that receipt (B7). Handle kills the unit.
-	return nodectl.Write(conn, nodectl.Verdict{Type: nodectl.TypeGo})
+	if err := nodectl.Write(conn, nodectl.Verdict{Type: nodectl.TypeGo}); err != nil {
+		return err
+	}
+	return c.afterGo(r, l, hello)
 }

@@ -20,7 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 
+	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
+	"github.com/aflock-ai/rookery/cilock/internal/sbcheck"
 	"golang.org/x/sys/unix"
 )
 
@@ -56,6 +61,70 @@ func (c CtlHandshake) checkCtlPeer(ctx context.Context, peer PeerCred, l *Launch
 	}
 	l.AgentPID = peer.PID
 	return nil
+}
+
+// checkHello holds the hello to the image it came from (macos-es-observer.md
+// section 13.3): the agent pid must be running the shim, by the cdhash the
+// kernel reports for it, so the measure in the hello is this shim's. And
+// the hello must name the agent by cdhash: an agent with no code signature
+// has nothing the node could hold its pid to after go, so it is refused.
+func (c CtlHandshake) checkHello(l Launch, h nodectl.Hello) error {
+	if h.AgentCDHash == "" {
+		return errors.New("hello names no agent cdhash: an unsigned agent is refused")
+	}
+	shim := c.ShimPath
+	if shim == "" {
+		shim = nodeunit.DarwinShimPath
+	}
+	want, err := imageCDHash(shim)
+	if err != nil {
+		return fmt.Errorf("the shim image %s: %w", shim, err)
+	}
+	if got, err := sbcheck.ProcessCDHash(l.AgentPID); err != nil || got != want {
+		return fmt.Errorf("control peer pid %d runs cdhash %q, not the shim's %s (%v)", l.AgentPID, got, want, err)
+	}
+	return nil
+}
+
+// afterGo holds the agent pid to job.agent_cdhash at the first point the
+// node can see its exec. The shim keeps this connection open, close-on-exec,
+// into its execve, so the kernel closes it, and the node reads EOF, only
+// once the agent image is in place: measured 2026-10-25 on macOS 14.8.9,
+// csops at EOF named the new image and never the old one
+// (macos-es-observer.md section 13.3). A byte instead of EOF, a timeout, or another cdhash is a violation.
+// An agent that execs again before csops runs is not caught here; only the
+// session's ES exec events (5e) see that.
+func (CtlHandshake) afterGo(r io.Reader, l Launch, h nodectl.Hello) error {
+	v := &ImageViolation{LaunchID: l.ID, PID: l.AgentPID, Want: h.AgentCDHash}
+	var b [1]byte
+	if n, err := r.Read(b[:]); n > 0 || !errors.Is(err, io.EOF) {
+		v.Reason = fmt.Sprintf("the shim did not exec after go (read %d bytes, %v)", n, err)
+		return v
+	}
+	got, err := sbcheck.ProcessCDHash(l.AgentPID)
+	switch {
+	case err != nil:
+		v.Reason = "csops: " + err.Error()
+	case got != v.Want:
+		v.Got, v.Reason = got, "the pid runs another image"
+	default:
+		return nil
+	}
+	return v
+}
+
+// imageCDHash is the cdhash an arm64 kernel computes for the file at p.
+func imageCDHash(p string) (string, error) {
+	f, err := os.Open(p) // #nosec G304 -- the node's own root-owned shim path
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	return sbcheck.ImageCDHash(f, st.Size())
 }
 
 // proc is what the kernel reports of a process: its parent and its real,

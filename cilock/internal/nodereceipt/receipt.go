@@ -72,6 +72,7 @@ type Launch struct {
 var (
 	uuidRE   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	hex64RE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	cdHashRE = regexp.MustCompile(`^[0-9a-f]{40}$`) // job.agent_cdhash, B4 darwin (V5-29)
 	factRE   = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	sourceRE = regexp.MustCompile(`^(node|shim):/`)
 	// principalRE is session.principal's schema pattern: the one agent shape

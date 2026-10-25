@@ -255,6 +255,9 @@ func (s *Server) observe(ctx context.Context, l *Launch) (string, error) {
 		if errors.Is(err, ErrReceipt) {
 			return CodeReceipt, err
 		}
+		if errors.Is(err, ErrAgentImage) {
+			return CodeAgentImage, err
+		}
 		return CodeHandshake, err
 	}
 	return "", nil
