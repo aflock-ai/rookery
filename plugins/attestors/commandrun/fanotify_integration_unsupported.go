@@ -16,7 +16,7 @@ type fanotifySession struct{}
 // maybeStartFanotify: fanotify is Linux-only. The outcome is "disabled" so a
 // caller that asks is never told it ran; coverage ignores it for non-Linux
 // backends.
-func maybeStartFanotify(workingDir string, skipHash func(string) bool) (*fanotifySession, fanotifyOutcome, error) {
+func maybeStartFanotify(workingDir string, skipHash func(string) bool, buildTempDir, buildHome string) (*fanotifySession, fanotifyOutcome, error) {
 	return nil, fanotifyOutcome{State: fanotifyDisabled, Reason: "fanotify is Linux-only"}, nil
 }
 
@@ -30,6 +30,11 @@ type fanotifyStatsStub struct {
 	CacheSkips       uint64
 	IgnoreMarksAdded uint64
 	IgnoreMarkErrors uint64
+
+	IgnoreMarksRemoved       uint64
+	IgnoreMarkRemoveErrors   uint64
+	UnobservedRewriteWindows uint64
+	SharedWritesWhileIgnored uint64
 }
 
 func (s *fanotifySession) stop() (map[string][32]byte, map[string][32]byte, map[string]bool, fanotifyStatsStub) {

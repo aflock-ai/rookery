@@ -42,7 +42,7 @@ func newCloseWriteHandler(t *testing.T, root string) *Handler {
 	return &Handler{
 		digests:           make(map[string][32]byte),
 		closeWriteDigests: make(map[string][32]byte),
-		ignoredInodes:     make(map[uint64]struct{}),
+		ignoredInodes:     make(map[inodeKey]ignoreMark),
 		workspaceRoot:     root,
 		hashFn:            hashFD,
 		selfPID:           os.Getpid(),

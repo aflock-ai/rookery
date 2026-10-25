@@ -41,7 +41,7 @@ func TestMaybeStartFanotify_AutoDegradesWithAReason(t *testing.T) {
 	forceFanotifyUnavailable(t)
 	for _, mode := range []string{"", "auto"} {
 		t.Setenv(EnvVarFanotify, mode)
-		s, out, err := maybeStartFanotify(t.TempDir(), nil)
+		s, out, err := maybeStartFanotify(t.TempDir(), nil, "", "")
 		if err != nil || s != nil {
 			t.Fatalf("mode %q: session=%v err=%v; want degrade, not fail", mode, s, err)
 		}
@@ -56,7 +56,7 @@ func TestMaybeStartFanotify_RequiredStillRefuses(t *testing.T) {
 	forceFanotifyUnavailable(t)
 	for _, mode := range []string{"1", "on"} {
 		t.Setenv(EnvVarFanotify, mode)
-		_, _, err := maybeStartFanotify(t.TempDir(), nil)
+		_, _, err := maybeStartFanotify(t.TempDir(), nil, "", "")
 		var fe *fanotifyUnavailableError
 		if !errors.As(err, &fe) {
 			t.Fatalf("mode %q: err = %v; want fanotifyUnavailableError", mode, err)
@@ -67,7 +67,7 @@ func TestMaybeStartFanotify_RequiredStillRefuses(t *testing.T) {
 func TestMaybeStartFanotify_DisabledIsStated(t *testing.T) {
 	for _, mode := range []string{"off", "0", "bogus"} {
 		t.Setenv(EnvVarFanotify, mode)
-		s, out, err := maybeStartFanotify(t.TempDir(), nil)
+		s, out, err := maybeStartFanotify(t.TempDir(), nil, "", "")
 		if err != nil || s != nil || out.State != fanotifyDisabled || out.Reason == "" {
 			t.Fatalf("mode %q: session=%v outcome=%+v err=%v; want disabled with a reason", mode, s, out, err)
 		}

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -89,7 +90,7 @@ var (
 //
 // The probe + activate sequence costs a few syscalls and is safe to
 // call regardless of trace mode; we just gate on the env var.
-func maybeStartFanotify(workingDir string, skipHash func(string) bool) (*fanotifySession, fanotifyOutcome, error) {
+func maybeStartFanotify(workingDir string, skipHash func(string) bool, buildTempDir, buildHome string) (*fanotifySession, fanotifyOutcome, error) {
 	mode := os.Getenv(EnvVarFanotify)
 	switch mode {
 	case "0", "off", "off-explicit":
@@ -154,6 +155,18 @@ func maybeStartFanotify(workingDir string, skipHash func(string) bool) (*fanotif
 	// dominant open volume on cold builds, content-addressed by lockfiles,
 	// and not products. Set before Run starts its goroutine (race-free).
 	h.SkipHash = skipHash
+	// The build's own $TMPDIR is scratch it rewrites files in, so those get
+	// no hash-once mark (#15568).
+	if buildTempDir != "" {
+		h.SetBuildTempDir(buildTempDir, workingDir)
+	}
+	// Tool state a build rewrites through a shared mapping in place: the Go
+	// toolchain's telemetry counters, which every go command maps writable
+	// (measured: the only rewrite windows across the six tracebench
+	// workloads, 4 on go-build). Not inputs, so they get no mark either.
+	if buildHome != "" {
+		h.SetBuildTempDir(filepath.Join(buildHome, ".config", "go", "telemetry"), workingDir)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &fanotifySession{h: h, cancel: cancel, leaveNS: leave}

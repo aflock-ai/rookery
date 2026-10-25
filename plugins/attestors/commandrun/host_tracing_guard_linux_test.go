@@ -60,11 +60,11 @@ func TestRefuseHostGlobalTracingCoversEveryEntryPoint(t *testing.T) {
 		t.Fatalf("auto mode = %v, %v; want ptrace", mode, err)
 	}
 	t.Setenv(EnvVarFanotify, "1")
-	if _, _, err := maybeStartFanotify(t.TempDir(), nil); err == nil {
+	if _, _, err := maybeStartFanotify(t.TempDir(), nil, "", ""); err == nil {
 		t.Fatal("a required fanotify gate must fail, not arm")
 	}
 	t.Setenv(EnvVarFanotify, "auto")
-	s, out, err := maybeStartFanotify(t.TempDir(), nil)
+	s, out, err := maybeStartFanotify(t.TempDir(), nil, "", "")
 	if err != nil || s != nil || out.State != fanotifyUnavailable {
 		t.Fatalf("auto fanotify = %v, %+v, %v; want unavailable and no session", s, out, err)
 	}

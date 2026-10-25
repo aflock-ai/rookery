@@ -81,16 +81,39 @@ func TestDeriveTraceCoverage_LinuxCountersBecomeCountedGaps(t *testing.T) {
 			FanotifyQueueOverflows: 1,
 			FanotifyDigestsCapHit:  4,
 			UnhashedOpensTotal:     5,
+
+			FanotifyIgnoreMarkRemoveErrors: 2,
 		},
 	})
 	k := gapKinds(c)
 	if c.Complete {
 		t.Fatal("counted losses must make coverage incomplete")
 	}
-	for kind, want := range map[string]uint64{GapEventsDropped: 4, GapFanotifyEventsLost: 7, GapOpensUnhashed: 5} {
+	for kind, want := range map[string]uint64{GapEventsDropped: 4, GapFanotifyEventsLost: 9, GapOpensUnhashed: 5} {
 		if k[kind].Count != want {
 			t.Errorf("%s count = %d, want %d (gaps %+v)", kind, k[kind].Count, want, c.Gaps)
 		}
+	}
+}
+
+// Either way a file under a live ignore mark is written, by a close-write
+// the handler saw or a writable shared mapping the eBPF tracer saw, a read
+// may have gone undelivered: a coverage gap (#15568, review of #15574).
+func TestDeriveTraceCoverage_RewritesOfIgnoredFilesAreAWindowGap(t *testing.T) {
+	c := deriveTraceCoverage(traceCoverageInput{
+		Backend:     TraceBackendEBPF,
+		Fanotify:    fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{FanotifyUnobservedRewriteWindows: 3, FanotifySharedWritesWhileIgnored: 2},
+	})
+	if c.Complete || gapKinds(c)[GapFanotifyRewriteWindow].Count != 5 {
+		t.Fatalf("want %s count 5 and complete=false, got %+v", GapFanotifyRewriteWindow, c)
+	}
+	c = deriveTraceCoverage(traceCoverageInput{
+		Backend:  TraceBackendEBPF,
+		Fanotify: fanotifyOutcome{State: fanotifyActive},
+	})
+	if g, ok := gapKinds(c)[GapFanotifyRewriteWindow]; ok {
+		t.Fatalf("no rewrite, yet %+v", g)
 	}
 }
 

@@ -49,9 +49,18 @@ const (
 	GapFanotifyStateUnknown = "fanotify-state-unknown"
 	GapEventsDropped        = "events-dropped"
 	GapFanotifyEventsLost   = "fanotify-events-lost"
-	GapOpensUnhashed        = "opens-unhashed"
-	GapSyscallsUntraced     = "syscalls-untraced"
-	GapSyscallStopsLost     = "syscall-stops-lost"
+	// GapFanotifyRewriteWindow: files outside the workspace and scratch
+	// directories that the fanotify handler had stopped watching after
+	// hashing them (hash-once ignore mark) and that were then written: by a
+	// close-write it handled, or a writable shared mapping the eBPF tracer
+	// saw. A store through a mapping does not wake the kernel, so a read
+	// between it and the handler seeing the write was not delivered and may
+	// be missing from the materials (#15568). Workspace and scratch files
+	// never get the mark, so ordinary builds do not hit it.
+	GapFanotifyRewriteWindow = "fanotify-rewrite-window"
+	GapOpensUnhashed         = "opens-unhashed"
+	GapSyscallsUntraced      = "syscalls-untraced"
+	GapSyscallStopsLost      = "syscall-stops-lost"
 	// GapPathResolvedAtEntry: rename and unlink names the ptrace tracer
 	// resolved through a symlink or `..` at the entry stop, bound to the
 	// filesystem as it was then.
@@ -343,8 +352,10 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 		}
 		addCount(GapEventsDropped, d.RingbufOpenatDrops+d.RingbufReadTapDrops,
 			"eBPF ring-buffer events dropped under pressure; the opens they carried are not in the trace")
-		addCount(GapFanotifyEventsLost, d.FanotifyTimeouts+d.FanotifyQueueOverflows+d.FanotifyDigestsCapHit,
-			"fanotify events timed out, overflowed the kernel queue, or exceeded the digest cap")
+		addCount(GapFanotifyRewriteWindow, d.FanotifySharedWritesWhileIgnored+d.FanotifyUnobservedRewriteWindows,
+			"files outside the workspace and scratch directories that were written while the fanotify handler had stopped watching them (hash-once); a read between a store through a shared mapping and the handler seeing the write was not delivered")
+		addCount(GapFanotifyEventsLost, d.FanotifyTimeouts+d.FanotifyQueueOverflows+d.FanotifyDigestsCapHit+d.FanotifyIgnoreMarkRemoveErrors,
+			"fanotify events timed out, overflowed the kernel queue, exceeded the digest cap, or stayed suppressed after a write (an ignore mark the kernel would not remove)")
 		addCount(GapOpensUnhashed, d.UnhashedOpensTotal,
 			"opens recorded without a content digest (see processes[].unhashedOpens for reasons)")
 		addCount(GapExecCmdlinesUnread, d.ExecCmdlinesUnread,

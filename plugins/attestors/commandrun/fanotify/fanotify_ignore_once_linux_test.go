@@ -98,6 +98,7 @@ func TestIgnoreOnce_SuppressesRepeatOpenPerm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	asIfOutsideTheWorkspace(t, h, dir)
 	defer h.Close()
 	if !h.ignoreOnce {
 		t.Fatal("ignoreOnce not enabled despite env")
@@ -202,6 +203,7 @@ func TestIgnoreOnce_ModifyReArmsTheMaterial(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	asIfOutsideTheWorkspace(t, h, dir)
 	defer h.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -242,4 +244,14 @@ func TestIgnoreOnce_ModifyReArmsTheMaterial(t *testing.T) {
 	cancel()
 	_ = h.Close()
 	wg.Wait()
+}
+
+// asIfOutsideTheWorkspace makes h treat the files the test made in dir as
+// ones the build does not rewrite, which is when hash-once marks them
+// (buildMayRewrite): the workspace becomes dir/ws and there are no scratch
+// roots, so dir's files are outside both.
+func asIfOutsideTheWorkspace(t *testing.T, h *Handler, dir string) {
+	t.Helper()
+	h.workspaceRoot = filepath.Join(dir, "ws")
+	h.tempRoots = nil
 }

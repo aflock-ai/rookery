@@ -44,6 +44,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -97,6 +98,29 @@ type Stats struct {
 	// affect correctness — the file was still hashed; we just keep
 	// getting events for it).
 	IgnoreMarkErrors uint64
+	// IgnoreMarksRemoved counts ignore marks taken off an inode because it
+	// was written (FAN_CLOSE_WRITE, or a writable shared mapping the eBPF
+	// tracer saw). A store through a shared mapping raises no FS_MODIFY, so
+	// the kernel keeps the mark through it; without the removal the build's
+	// next open of the file is never delivered and the file is missing from
+	// the materials (#15568).
+	IgnoreMarksRemoved uint64
+	// UnobservedRewriteWindows counts close-writes of files that held a live
+	// ignore mark: a read of such a file during the in-flight write (between
+	// the write's first store through a shared mapping and its close) was not
+	// delivered. write(2) leaves no window, but the handler cannot tell the
+	// two apart, so every one is a coverage gap (fanotify-rewrite-window).
+	// Workspace and scratch files never hold a mark, so builds rarely hit it.
+	UnobservedRewriteWindows uint64
+	// SharedWritesWhileIgnored counts writable shared mappings (seen by the
+	// eBPF tracer) of files that held a live ignore mark: reads between the
+	// first store and the mark's removal were not delivered. A coverage gap.
+	SharedWritesWhileIgnored uint64
+	// IgnoreMarkRemoveErrors counts removals the kernel refused. The file's
+	// next open is then not delivered, so a material can be missing: the
+	// trace reports it as a coverage gap (fanotify-events-lost), and the
+	// next close-write of the file retries.
+	IgnoreMarkRemoveErrors uint64
 	// ForeignSkips counts permission events released WITHOUT hashing because
 	// the opener was not in the build's process group (buildPgid) — the CI
 	// runner, sibling containers, host daemons. These are not the build's
@@ -123,6 +147,11 @@ type statsAtomic struct {
 	IgnoreMarksAdded atomic.Uint64
 	IgnoreMarkErrors atomic.Uint64
 	ForeignSkips     atomic.Uint64
+
+	IgnoreMarksRemoved       atomic.Uint64
+	IgnoreMarkRemoveErrors   atomic.Uint64
+	UnobservedRewriteWindows atomic.Uint64
+	SharedWritesWhileIgnored atomic.Uint64
 }
 
 func (s *statsAtomic) toStats() Stats {
@@ -141,6 +170,11 @@ func (s *statsAtomic) toStats() Stats {
 		IgnoreMarksAdded: s.IgnoreMarksAdded.Load(),
 		IgnoreMarkErrors: s.IgnoreMarkErrors.Load(),
 		ForeignSkips:     s.ForeignSkips.Load(),
+
+		IgnoreMarksRemoved:       s.IgnoreMarksRemoved.Load(),
+		IgnoreMarkRemoveErrors:   s.IgnoreMarkRemoveErrors.Load(),
+		UnobservedRewriteWindows: s.UnobservedRewriteWindows.Load(),
+		SharedWritesWhileIgnored: s.SharedWritesWhileIgnored.Load(),
 	}
 }
 
@@ -242,6 +276,10 @@ type Handler struct {
 	// marked filesystem (every /tmp/go-build/*.a) would be ruinous. Reads
 	// stay filesystem-wide; only product capture is scoped.
 	workspaceRoot string
+	// tempRoots are scratch directories the build may rewrite files in
+	// (fixedTempRoots, plus the build's $TMPDIR via SetBuildTempDir); such
+	// files get no hash-once mark.
+	tempRoots []string
 	// Per-event handler budget. Default 2s. The kernel imposes NO
 	// per-event timeout on permission events (the opener blocks
 	// uninterruptibly until we respond), so this is OUR self-imposed
@@ -275,8 +313,20 @@ type Handler struct {
 	// notification (a rewritten material gets re-hashed — correctness).
 	ignoreOnce bool
 	// ignoredInodes dedupes the FanotifyMark syscall: once an inode is
-	// ignored we don't re-issue the mark. Guarded by digestMu.
-	ignoredInodes map[uint64]struct{}
+	// ignored we don't re-issue the mark. The value holds the flag that
+	// added the mark, which removing it must use, and the path it was added
+	// through. ignoreMu guards it and is held across the mark syscalls, so an
+	// add and a removal for one inode never interleave (a removal that ran
+	// first would leave the late add's mark).
+	ignoreMu      sync.Mutex
+	ignoredInodes map[inodeKey]ignoreMark
+	// neverIgnore holds the inodes that must not be ignore-marked again
+	// (guarded by ignoreMu): every file closed after writing, and every file
+	// the eBPF tracer saw mapped writable and shared. A write can change
+	// such a file without waking the kernel's ignore mask, so its reads must
+	// always be delivered (#15568). An open queued before the close-write and
+	// handled after it is refused the same way.
+	neverIgnore map[inodeKey]struct{}
 	// legacyIgnoreMask is set once the kernel has refused FAN_MARK_IGNORE
 	// (Linux 6.0) with EINVAL: from then on ignore marks are added with
 	// FAN_MARK_IGNORED_MASK, the flag every fanotify kernel takes (#15560).
@@ -372,10 +422,11 @@ func New(markPath string, mounts ...string) (*Handler, error) {
 		digests:           make(map[string][32]byte),
 		closeWriteDigests: make(map[string][32]byte),
 		workspaceRoot:     markPath,
+		tempRoots:         append(fixedTempRoots(), resolvedRoots(markPath)...),
 		HandlerBudget:     2 * time.Second,
 		MaxDigests:        defaultMaxDigestsFromEnv(),
 		ignoreOnce:        ignoreOnceEnabled(),
-		ignoredInodes:     make(map[uint64]struct{}),
+		ignoredInodes:     make(map[inodeKey]ignoreMark),
 		hashFn:            hashFD,
 		selfPID:           os.Getpid(),
 	}
@@ -802,6 +853,7 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 				} else {
 					h.closeUnrecorded.Store(true)
 				}
+				h.unignoreFD(meta.Fd)
 			}
 			h.stats.ForeignSkips.Add(1)
 			respondIfPerm()
@@ -847,7 +899,7 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 		if h.ignoreOnce && isOpenPerm {
 			var st syscall.Stat_t
 			if syscall.Fstat(int(meta.Fd), &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG {
-				h.maybeIgnoreInode(uint64(st.Ino), realPath)
+				h.maybeIgnoreInode(statInode(&st), realPath, true)
 			}
 		}
 		respondIfPerm()
@@ -857,6 +909,7 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	if isCloseWrite {
 		id, _ := fdFileID(meta.Fd)
 		h.markWritten(realPath, id, seq)
+		h.unignoreFD(meta.Fd)
 	}
 
 	// Product capture (close-write) is scoped to the build workspace —
@@ -959,8 +1012,11 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 
 	// EXPERIMENT (deletable): "hash once" — now that this inode's content
 	// is captured, stop the kernel notifying us about repeat opens of it.
-	if h.ignoreOnce && isOpenPerm {
-		h.maybeIgnoreInode(uint64(stat.Ino), realPath)
+	// Only for a file the build cannot rewrite: a store through a shared
+	// mapping does not clear the mark, so a reread of a rewritten material
+	// would go unseen (#15568).
+	if h.ignoreOnce && isOpenPerm && !h.buildMayRewrite(realPath) {
+		h.maybeIgnoreInode(statInode(&stat), realPath, false)
 	}
 
 	respondIfPerm()
@@ -1173,27 +1229,240 @@ func (h *Handler) unindexLocked(path string) {
 // digest. Dedup via ignoredInodes keeps this to one syscall per inode.
 //
 // EXPERIMENT (deletable along with EnvVarIgnoreOnce / the call site).
-func (h *Handler) maybeIgnoreInode(ino uint64, path string) {
-	if ino == 0 {
+// cache marks a file the handler skips as build cache (SkipHash): it is
+// never a material, so a rewrite of it loses nothing and is no window.
+func (h *Handler) maybeIgnoreInode(ino inodeKey, path string, cache bool) {
+	if ino.ino == 0 {
 		return // fstat failed earlier; can't safely dedup by inode
 	}
-	h.digestMu.Lock()
+	h.ignoreMu.Lock()
+	defer h.ignoreMu.Unlock()
 	if _, done := h.ignoredInodes[ino]; done {
-		h.digestMu.Unlock()
 		return
 	}
-	h.ignoredInodes[ino] = struct{}{}
-	h.digestMu.Unlock()
-
-	if err := h.addIgnoreMark(path); err != nil {
+	if _, never := h.neverIgnore[ino]; never {
+		return
+	}
+	flag, err := h.addIgnoreMark(path)
+	if err != nil {
+		// Not recorded, so a later event for the same inode retries.
 		h.stats.IgnoreMarkErrors.Add(1)
-		// Roll back so a later event for the same inode can retry.
-		h.digestMu.Lock()
-		delete(h.ignoredInodes, ino)
-		h.digestMu.Unlock()
 		return
 	}
+	h.ignoredInodes[ino] = ignoreMark{flag: flag, path: path, cache: cache}
 	h.stats.IgnoreMarksAdded.Add(1)
+}
+
+// buildMayRewrite reports whether the traced build could rewrite the file
+// it just read, in which case it gets no hash-once ignore mark. A store
+// through a shared mapping does not clear an ignore mark, and the writer's
+// close-write reaches the handler after the kernel let a reread through
+// unseen (measured: 5 of 5 immediate rereads after a mapped rewrite lost;
+// a write(2) rewrite clears the mark in the kernel and loses none). The
+// files a build rewrites are its workspace and its scratch directories, so
+// those get no mark; toolchains and system headers keep hash-once.
+//
+// A file outside both that the build rewrites through a shared mapping
+// and reads again before the handler sees the close is the residual: it is
+// counted (UnobservedRewriteWindows), and the eBPF tracer's view of the
+// mapping makes it a coverage gap (SharedWritableMapping). Judging by the
+// build's credentials as well cost 47% on a root-run c-make build (every
+// system header lost hash-once) for that rare case.
+// The workspace is also one of tempRoots in its resolved form (New), since
+// the paths compared are the kernel's resolved ones.
+func (h *Handler) buildMayRewrite(path string) bool {
+	return h.underWorkspace(path) || h.underTempRoot(path)
+}
+
+// SetBuildTempDir names the build's own $TMPDIR (from the command's
+// environment, not cilock's) as a scratch directory whose files get no
+// hash-once mark, beside /tmp, /var/tmp and /dev/shm. Call before Run.
+// A relative dir is the build's, so it is joined to workDir (the build's
+// working directory), and symlinks are resolved, because the paths it is
+// compared with are the kernel's resolved ones.
+func (h *Handler) SetBuildTempDir(dir, workDir string) {
+	if dir == "" {
+		return
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(workDir, dir)
+	}
+	h.tempRoots = append(h.tempRoots, resolvedRoots(dir)...)
+}
+
+// resolvedRoots is dir as given (cleaned) and with symlinks resolved, when
+// that differs: an event names the resolved path, a caller may hold either.
+func resolvedRoots(dir string) []string {
+	dir = filepath.Clean(dir)
+	roots := []string{dir}
+	if r, err := filepath.EvalSymlinks(dir); err == nil && r != dir {
+		roots = append(roots, r)
+	}
+	return roots
+}
+
+// fixedTempRoots are the scratch directories every build may write to;
+// SetBuildTempDir adds the build's $TMPDIR.
+func fixedTempRoots() []string {
+	return []string{"/tmp", "/var/tmp", "/dev/shm"}
+}
+
+// underTempRoot reports whether path is under one of h.tempRoots.
+func (h *Handler) underTempRoot(path string) bool {
+	for _, root := range h.tempRoots {
+		if root == "" {
+			continue
+		}
+		if root = filepath.Clean(root); root == "/" || path == root || strings.HasPrefix(path, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// ignoreMark is a live hash-once mark: the flag it was added with and the
+// path it was added through.
+type ignoreMark struct {
+	flag  uint
+	path  string
+	cache bool // a build-cache file (SkipHash), never a material
+}
+
+// unignoreWritten handles a close-write of inode ino; fd is the event's
+// descriptor for it. The inode is never ignore-marked again. If it held a
+// mark, the mark is removed: the kernel clears an ignore mask on FS_MODIFY,
+// but a store through a shared mapping raises none, so without this the
+// build's next open of the file is never delivered and the file goes
+// missing from the materials (#15568). The mark is removed through fd, the
+// inode the event names, not a path.
+//
+// A close-write that found a live mark is counted as an unobserved rewrite
+// window: a read of the file while that write was in flight (between its
+// first store and this close) may not have been delivered. Nothing here can
+// tell an mmap store from write(2), which leaves no such window, so each is
+// reported as a coverage gap.
+func (h *Handler) unignoreWritten(ino inodeKey, fd int) {
+	h.ignoreMu.Lock()
+	defer h.ignoreMu.Unlock()
+	if !h.ignoreOnce {
+		return
+	}
+	h.blockIgnoreLocked(ino)
+	m, ok := h.ignoredInodes[ino]
+	if !ok {
+		return
+	}
+	if !h.removeMarkLocked(ino, m, fd, "") || h.cacheNow(m, fd) {
+		return
+	}
+	h.stats.UnobservedRewriteWindows.Add(1)
+}
+
+// cacheNow reports whether a marked file is still build cache: it was
+// marked as cache (SkipHash) and the path fd names now is cache too. A file
+// can be renamed out of a cache directory after its mark was added, into
+// the workspace, and a rewrite there is a window like any other. A path
+// that cannot be read, or a second link that may name the file from
+// elsewhere, is not cache.
+func (h *Handler) cacheNow(m ignoreMark, fd int) bool {
+	if !m.cache || h.SkipHash == nil || fd < 0 {
+		return false
+	}
+	var st syscall.Stat_t
+	if syscall.Fstat(fd, &st) != nil || st.Nlink != 1 {
+		return false
+	}
+	p, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd))
+	return err == nil && h.SkipHash(p)
+}
+
+// SharedWritableMapping tells the handler that the build mapped inode (dev,
+// ino) writable and shared, which the eBPF tracer sees. Stores through
+// that mapping do not clear an ignore mark, so the inode is never
+// ignore-marked again, and a live mark is removed. A live mark is counted
+// (SharedWritesWhileIgnored): reads between the first store and the removal
+// were not delivered, a coverage gap the trace reports. dev is st_dev.
+func (h *Handler) SharedWritableMapping(dev, ino uint64) {
+	if h == nil || ino == 0 {
+		return
+	}
+	k := inodeKey{dev: dev, ino: ino}
+	h.ignoreMu.Lock()
+	defer h.ignoreMu.Unlock()
+	if !h.ignoreOnce {
+		return
+	}
+	h.blockIgnoreLocked(k)
+	m, ok := h.ignoredInodes[k]
+	if !ok {
+		return
+	}
+	// Remove through a descriptor for the path only once it is shown to be
+	// this inode: the file may have been renamed since the mark was added,
+	// and a failed or foreign lookup says nothing about the mark. Then the
+	// inode stays on the books (its next close-write removes the mark
+	// through the event's own descriptor) and the refusal is counted. With
+	// no descriptor the file's current path is unknown, so it is not
+	// treated as cache.
+	fd, err := unix.Open(m.path, unix.O_PATH|unix.O_CLOEXEC, 0)
+	if err != nil {
+		h.stats.SharedWritesWhileIgnored.Add(1)
+		h.stats.IgnoreMarkRemoveErrors.Add(1)
+		return
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st syscall.Stat_t
+	if syscall.Fstat(fd, &st) != nil || statInode(&st) != k {
+		h.stats.SharedWritesWhileIgnored.Add(1)
+		h.stats.IgnoreMarkRemoveErrors.Add(1)
+		return
+	}
+	if !h.cacheNow(m, fd) {
+		h.stats.SharedWritesWhileIgnored.Add(1)
+	}
+	h.removeMarkLocked(k, m, fd, "")
+}
+
+func (h *Handler) blockIgnoreLocked(k inodeKey) {
+	if h.neverIgnore == nil {
+		h.neverIgnore = make(map[inodeKey]struct{})
+	}
+	h.neverIgnore[k] = struct{}{}
+}
+
+// removeMarkLocked removes k's mark through dirfd and path (an empty path
+// marks dirfd's own object). ENOENT: the kernel holds no such mark (the
+// inode was evicted, and its mark with it), so nothing is suppressed. Any
+// other refusal keeps the inode on the books so a later write of it
+// retries, and is counted: its reads stay undelivered, a gap unless the
+// file is still build cache, which is never a material.
+func (h *Handler) removeMarkLocked(k inodeKey, m ignoreMark, dirfd int, path string) bool {
+	if err := fanotifyMark(h.fd, unix.FAN_MARK_REMOVE|m.flag, unix.FAN_OPEN_PERM, dirfd, path); err != nil && !errors.Is(err, unix.ENOENT) {
+		if !h.cacheNow(m, dirfd) {
+			h.stats.IgnoreMarkRemoveErrors.Add(1)
+		}
+		return false
+	}
+	delete(h.ignoredInodes, k)
+	h.stats.IgnoreMarksRemoved.Add(1)
+	return true
+}
+
+// inodeKey names an inode across the marked filesystems: an inode number
+// alone repeats on another device, and a close-write there must not take
+// this file's ignore mark off the books.
+type inodeKey struct{ dev, ino uint64 }
+
+func statInode(st *syscall.Stat_t) inodeKey {
+	return inodeKey{dev: uint64(st.Dev), ino: uint64(st.Ino)} //nolint:unconvert // Stat_t field widths differ across GOARCH
+}
+
+// unignoreFD is unignoreWritten for a close-write event's descriptor.
+func (h *Handler) unignoreFD(fd int32) {
+	var st syscall.Stat_t
+	if syscall.Fstat(int(fd), &st) == nil {
+		h.unignoreWritten(statInode(&st), int(fd))
+	}
 }
 
 // addIgnoreMark adds the inode ignore mark for FAN_OPEN_PERM on path.
@@ -1205,16 +1474,17 @@ func (h *Handler) maybeIgnoreInode(ino uint64, path string) {
 // is ignored, and a modify clears the mask (neither SURV flag is passed).
 // FAN_MARK_IGNORE differs only for directory and child events, which these
 // marks never ask about.
-func (h *Handler) addIgnoreMark(path string) error {
-	const add = uint(unix.FAN_MARK_ADD)
+// It returns the flag the mark was added with.
+func (h *Handler) addIgnoreMark(path string) (uint, error) {
 	if !h.legacyIgnoreMask.Load() {
-		err := fanotifyMark(h.fd, add|unix.FAN_MARK_IGNORE, unix.FAN_OPEN_PERM, unix.AT_FDCWD, path)
+		err := fanotifyMark(h.fd, unix.FAN_MARK_ADD|unix.FAN_MARK_IGNORE, unix.FAN_OPEN_PERM, unix.AT_FDCWD, path)
 		if !errors.Is(err, unix.EINVAL) {
-			return err
+			return unix.FAN_MARK_IGNORE, err
 		}
 		h.legacyIgnoreMask.Store(true)
 	}
-	return fanotifyMark(h.fd, add|unix.FAN_MARK_IGNORED_MASK, unix.FAN_OPEN_PERM, unix.AT_FDCWD, path)
+	err := fanotifyMark(h.fd, unix.FAN_MARK_ADD|unix.FAN_MARK_IGNORED_MASK, unix.FAN_OPEN_PERM, unix.AT_FDCWD, path)
+	return unix.FAN_MARK_IGNORED_MASK, err
 }
 
 // underWorkspace reports whether path is at or beneath the build

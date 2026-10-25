@@ -1312,6 +1312,25 @@ type TraceDiagnostics struct {
 	// build = the in-kernel open-storm collapse is working.
 	FanotifyIgnoreMarksAdded uint64 `json:"fanotifyIgnoreMarksAdded,omitempty"`
 	FanotifyIgnoreMarkErrors uint64 `json:"fanotifyIgnoreMarkErrors,omitempty"`
+	// FanotifyIgnoreMarksRemoved counts ignore marks taken off a file that
+	// was written and closed, so its next open is hashed (#15568). Each is a
+	// window: an open of that file between the write and the handler seeing
+	// the close was not delivered, and a read in it is not a material.
+	// FanotifyIgnoreMarkRemoveErrors counts removals the kernel refused;
+	// that file's later reads were not delivered at all.
+	FanotifyIgnoreMarksRemoved     uint64 `json:"fanotifyIgnoreMarksRemoved,omitempty"`
+	FanotifyIgnoreMarkRemoveErrors uint64 `json:"fanotifyIgnoreMarkRemoveErrors,omitempty"`
+	// FanotifyUnobservedRewriteWindows counts files outside the workspace
+	// and scratch directories that were closed after writing while they
+	// held a hash-once ignore mark. A read of such a file during that write
+	// (after a store through a shared mapping, before the handler saw the
+	// close) was not delivered. Part of the fanotify-rewrite-window gap.
+	FanotifyUnobservedRewriteWindows uint64 `json:"fanotifyUnobservedRewriteWindows,omitempty"`
+	// FanotifySharedWritesWhileIgnored counts writable shared mappings, seen
+	// by the eBPF tracer, of files holding a live ignore mark: reads between
+	// the first store and the mark's removal were not delivered. It is the
+	// fanotify-rewrite-window coverage gap.
+	FanotifySharedWritesWhileIgnored uint64 `json:"fanotifySharedWritesWhileIgnored,omitempty"`
 
 	// FsVerityAvailable reports whether fs-verity sealing was active
 	// for this trace's workspace FS. true = the kernel computed and
@@ -1816,8 +1835,10 @@ type CommandRun struct {
 	fanotifyCacheSkips uint64
 	// fanotifyIgnoreMarksAdded / fanotifyIgnoreMarkErrors stash the
 	// "hash once" experiment's inode-ignore-mark counters.
-	fanotifyIgnoreMarksAdded uint64
-	fanotifyIgnoreMarkErrors uint64
+	fanotifyIgnoreMarksAdded                                           uint64
+	fanotifyIgnoreMarkErrors                                           uint64
+	fanotifyIgnoreMarksRemoved, fanotifyIgnoreMarkRemoveErrors         uint64
+	fanotifyUnobservedRewriteWindows, fanotifySharedWritesWhileIgnored uint64
 	// fanotifyOnlyDigests holds paths fanotify hashed that no
 	// process recorded an open for. Surfaced at end-of-trace to
 	// Summary.FanotifyOnlyDigests so no kernel-observed open is lost.
@@ -3156,7 +3177,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// hashed by the kernel-blocking fanotify handler — zero drops
 		// by construction. Falls back to BPF-only if the env var
 		// requests auto-mode and fanotify is unavailable.
-		fanSession, fanOutcome, err := maybeStartFanotify(c.Dir, cacheSkip)
+		fanSession, fanOutcome, err := maybeStartFanotify(c.Dir, cacheSkip, buildEnvValue(c.Env, "TMPDIR"), buildEnvValue(c.Env, "HOME"))
 		if err != nil {
 			return err
 		}
@@ -3293,6 +3314,10 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.fanotifyCacheSkips = fanStats.CacheSkips
 			r.fanotifyIgnoreMarksAdded = fanStats.IgnoreMarksAdded
 			r.fanotifyIgnoreMarkErrors = fanStats.IgnoreMarkErrors
+			r.fanotifyIgnoreMarksRemoved = fanStats.IgnoreMarksRemoved
+			r.fanotifyIgnoreMarkRemoveErrors = fanStats.IgnoreMarkRemoveErrors
+			r.fanotifyUnobservedRewriteWindows = fanStats.UnobservedRewriteWindows
+			r.fanotifySharedWritesWhileIgnored = fanStats.SharedWritesWhileIgnored
 		}
 
 		// Build the AI-agent-friendly summary from the captured
@@ -3358,6 +3383,10 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 				r.Summary.Diagnostics.FanotifyCacheSkips = r.fanotifyCacheSkips
 				r.Summary.Diagnostics.FanotifyIgnoreMarksAdded = r.fanotifyIgnoreMarksAdded
 				r.Summary.Diagnostics.FanotifyIgnoreMarkErrors = r.fanotifyIgnoreMarkErrors
+				r.Summary.Diagnostics.FanotifyIgnoreMarksRemoved = r.fanotifyIgnoreMarksRemoved
+				r.Summary.Diagnostics.FanotifyIgnoreMarkRemoveErrors = r.fanotifyIgnoreMarkRemoveErrors
+				r.Summary.Diagnostics.FanotifyUnobservedRewriteWindows = r.fanotifyUnobservedRewriteWindows
+				r.Summary.Diagnostics.FanotifySharedWritesWhileIgnored = r.fanotifySharedWritesWhileIgnored
 			}
 			if len(r.fanotifyOnlyDigests) > 0 {
 				r.Summary.FanotifyOnlyDigests = r.fanotifyOnlyDigests
@@ -3755,4 +3784,20 @@ func (rc *CommandRun) scriptCaptureMode() ScriptCaptureMode {
 	default:
 		return ScriptCaptureIdentity
 	}
+}
+
+// buildEnvValue is key's value in the build's environment: env as the
+// command will get it (exec.Cmd.Env), or cilock's own when env is nil,
+// which the command then inherits. The last assignment wins, as for exec.
+func buildEnvValue(env []string, key string) string {
+	if env == nil {
+		env = os.Environ()
+	}
+	v := ""
+	for _, kv := range env {
+		if k, val, ok := strings.Cut(kv, "="); ok && k == key {
+			v = val
+		}
+	}
+	return v
 }
