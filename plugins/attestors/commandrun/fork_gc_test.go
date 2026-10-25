@@ -50,26 +50,36 @@ func TestQuiesceCollectorLeavesNoCycleStarting(t *testing.T) {
 
 	var stop atomic.Bool
 	var wg sync.WaitGroup
-	// Two allocators keep the collector cycling. More only grow the heap
-	// while it is off: sixteen on a 16-core host were OOM-killed.
+	// Two allocators keep the collector cycling: with GC percent 1 nearly
+	// every allocation starts a cycle. They are throttled, because while the
+	// collector is off nothing bounds the heap: unthrottled, two of them took
+	// this test to 13.8 GB resident in 10 s (tracebench-1, GOMAXPROCS=2) and
+	// the 2-vCPU kernel-matrix guests hung until their deadline (#15559).
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			var keep [][]byte
 			for !stop.Load() {
-				keep = append(keep, make([]byte, 256<<10))
+				keep = append(keep, make([]byte, 64<<10))
 				if len(keep) > 16 {
 					keep = keep[1:]
 				}
+				time.Sleep(100 * time.Microsecond)
 			}
 		}()
 	}
 	defer func() { stop.Store(true); wg.Wait() }()
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for i := 0; i < 3000 && time.Now().Before(deadline); i++ {
+		began := time.Now()
 		restore := quiesceCollector()
+		// A start waits on this, so it must be quick on a small runner too.
+		if took := time.Since(began); took > time.Second {
+			restore()
+			t.Fatalf("iteration %d: quiescing the collector took %s", i, took)
+		}
 		before := gcPauses()
 		// Long enough for a cycle that slipped past the trigger test to
 		// reach its stop-the-world.
