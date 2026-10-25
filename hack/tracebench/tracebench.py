@@ -245,9 +245,9 @@ def decide(rounds_by_workload, fidelity_ok, seed=7):
             "per_workload": {w: statistics.median(v) for w, v in ratios.items()}}
 
 
-# One compare's bootstrap resamples rounds inside that compare, so it misses the variance between compares:
-# on 2026-10-24 identical binaries came out SLOWER, CI [1.001, 1.044]. A verdict therefore needs this many
-# independent compares (each with its own round order, warm-up and input copies) that agree.
+# On 2026-10-24 a 5-round compare of identical binaries came out SLOWER, CI [1.001, 1.044]. A verdict therefore
+# needs this many independent compares (each with its own round order, warm-up and input copies) that agree.
+# Calibration the same day (README, "Calibrated false-positive rate"): 0 of 20 7-round A/A compares were not NO-CHANGE.
 REPLICATES = 2
 
 

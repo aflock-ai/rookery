@@ -24,13 +24,19 @@ They live in `tracebench.py`, not in the candidate, and a loop that edits them i
 - **Verdict needs confidence.** Score = geometric mean over workloads of the median per-round
   cand/base wall-time ratio (lower is better). A 4000-sample bootstrap over rounds gives a 95% interval.
   ACCEPT only when the whole interval is below 1.0; SLOWER when it is above; otherwise NO-CHANGE.
-- **Verdict needs replication.** That interval resamples rounds inside one compare, so it misses the
-  variance between compares. On 2026-10-24 (tracebench-1, c7i.4xlarge, kernel 7.0.0-1014-aws) one of
-  four A/A runs on identical binaries came out SLOWER, CI [1.001, 1.044], and `file-read` moved 9%
-  between two A/A runs. So every `compare` runs the whole suite `REPLICATES` = 2 times, each with its own
-  warm-up, a fresh round order (seed) and fresh input copies. The verdict is ACCEPT only if both
+- **Verdict needs replication.** On 2026-10-24 (tracebench-1, c7i.4xlarge, kernel 7.0.0-1014-aws) one
+  of four 5-round A/A runs on identical binaries came out SLOWER, CI [1.001, 1.044], and `file-read` moved
+  9% between two A/A runs. So every `compare` runs the whole suite `REPLICATES` = 2 times, each with its
+  own warm-up, a fresh round order (seed) and fresh input copies. The verdict is ACCEPT only if both
   replicates say ACCEPT, and SLOWER only if both say SLOWER. A REJECT-FIDELITY in either rejects. Any
   other mix is NO-CHANGE. `--replicates 1` is for diagnosis only: it can never ACCEPT.
+- **Calibrated false-positive rate** (2026-10-24, tracebench-1, `bin/cilock-main` from 1b73f73ff9,
+  `tb aa main 7` ten times, nothing else on the host): **0 of 20** single 7-round compares and **0 of
+  10** replicated verdicts were anything but NO-CHANGE. With 20 samples that bounds the single-compare
+  rate at 14% (95%, one-sided), not at zero. Scores ran 0.986 to 1.012. The spread between compares
+  (SD 0.61%) was no wider than the bootstrap interval implies (0.74%), so at 7 rounds the interval was
+  not too narrow on this host. Rerun the calibration after changing the host, the round count or the
+  workloads.
 - **Holdout.** `workloads/train/` is what the loop optimizes against. The holdout suite (C++ `make -j`, a
   Python test suite, a large git checkout) lives only on the benchmark host in `~/holdout`, not in this
   repository. The loop must not read or run it. A human runs `tb holdout` on the final candidate, and
