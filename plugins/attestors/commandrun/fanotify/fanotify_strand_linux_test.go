@@ -131,7 +131,7 @@ func TestHandler_ReleasesOpenerWhenHashBlocks(t *testing.T) {
 	// blocking hash. cat's own libs live on '/' (unmarked here), so only the
 	// open of our tmpfs file is gated.
 	child := exec.Command("cat", file)
-	if err := child.Start(); err != nil {
+	if err := startArmed(child); err != nil {
 		t.Fatalf("start child: %v", err)
 	}
 	childPID := child.Process.Pid
@@ -230,7 +230,7 @@ func TestHandler_ForeignOpenerReleasedWithoutHash(t *testing.T) {
 
 	child := exec.Command("cat", file)
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := child.Start(); err != nil {
+	if err := startArmed(child); err != nil {
 		t.Fatalf("start child: %v", err)
 	}
 	childPID := child.Process.Pid

@@ -32,7 +32,7 @@ func buildGroup(t *testing.T, h *Handler) int {
 	t.Helper()
 	leader := exec.Command("/bin/sleep", "600")
 	leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := leader.Start(); err != nil {
+	if err := startArmed(leader); err != nil {
 		t.Fatalf("start group leader: %v", err)
 	}
 	t.Cleanup(func() {
@@ -57,7 +57,7 @@ func catTwice(t *testing.T, h *Handler, target string, pgid int) (uint64, uint64
 			gid, _ := strconv.Atoi(os.Getenv("SUDO_GID"))
 			cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), NoSetGroups: true}
 		}
-		if err := cmd.Run(); err != nil {
+		if err := runArmed(cmd); err != nil {
 			t.Fatalf("cat %s: %v", target, err)
 		}
 		time.Sleep(150 * time.Millisecond) // let the handler drain
@@ -223,7 +223,7 @@ func TestIgnoreOnce_ModifyReArmsTheMaterial(t *testing.T) {
 	before := h.GetStats().EventsHashed
 	cmd := exec.Command("/bin/cat", target)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
-	if err := cmd.Run(); err != nil {
+	if err := runArmed(cmd); err != nil {
 		t.Fatalf("cat %s: %v", target, err)
 	}
 	time.Sleep(150 * time.Millisecond) // let the handler drain

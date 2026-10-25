@@ -66,7 +66,7 @@ func startGroupLeader(t *testing.T, h *Handler) *exec.Cmd {
 	t.Helper()
 	leader := exec.Command("/bin/sleep", "600")
 	leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := leader.Start(); err != nil {
+	if err := startArmed(leader); err != nil {
 		t.Fatalf("start group leader: %v", err)
 	}
 	t.Cleanup(func() {
@@ -235,7 +235,7 @@ func TestCloseWrite_UnprovenSenderAddsNoProduct(t *testing.T) {
 	startGroupLeader(t, h)
 
 	foreign := exec.Command("/bin/sleep", "600")
-	if err := foreign.Start(); err != nil {
+	if err := startArmed(foreign); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(func() { _ = foreign.Process.Kill(); _ = foreign.Wait() })
@@ -244,7 +244,7 @@ func TestCloseWrite_UnprovenSenderAddsNoProduct(t *testing.T) {
 	deliverCloseWrite(t, h, live, foreign.Process.Pid)
 
 	gone := exec.Command("/bin/true")
-	if err := gone.Start(); err != nil {
+	if err := startArmed(gone); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	exited := filepath.Join(root, "exited.txt")
