@@ -466,6 +466,8 @@ type Consumer struct {
 	// where their events' group starts with tracefsGroup.
 	entryProbes, pmuReturns, tracefsReturns []link.Link
 	tracefsGroup                            string
+	// closing is set by the first Close or CloseAsync.
+	closing atomic.Bool
 }
 
 // Open loads the embedded BPF object, attaches kprobes for the
@@ -2028,9 +2030,35 @@ const SendHookSymbol = "security_socket_sendmsg"
 func (c *Consumer) SendHookAttached() bool { return c != nil && c.sendHook }
 
 func (c *Consumer) Close() error {
-	if c == nil {
+	if c == nil || !c.closing.CompareAndSwap(false, true) {
 		return nil
 	}
+	c.release()
+	return nil
+}
+
+// CloseAsync releases the consumer in the background and returns at once, so
+// the caller can spend the ~100 ms the kernel takes to detach the probes on
+// work that does not need them. done, when not nil, is called once the
+// release has finished; on a consumer that is already closing (or closed) it
+// is called at once, so a caller that counts teardowns stays balanced. A Close
+// that follows returns immediately without waiting for the release.
+func (c *Consumer) CloseAsync(done func()) {
+	if c == nil || !c.closing.CompareAndSwap(false, true) {
+		if done != nil {
+			done()
+		}
+		return
+	}
+	go func() {
+		c.release()
+		if done != nil {
+			done()
+		}
+	}()
+}
+
+func (c *Consumer) release() {
 	closers := make([]io.Closer, len(c.links))
 	for i, l := range c.links {
 		closers[i] = l
@@ -2051,7 +2079,6 @@ func (c *Consumer) Close() error {
 		c.coll.Close()
 		c.coll = nil
 	}
-	return nil
 }
 
 // closeAll closes every closer at once and returns when all are closed.

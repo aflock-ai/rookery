@@ -792,7 +792,10 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		log.Errorf("(ebpf) collector unhealthy — the trace did not observe the whole build: %v", health)
 	}
 
-	_ = consumer.Close()
+	// The probes detach in the background, beside the work that follows the
+	// trace; the process waits for that before it exits (AwaitTraceTeardown).
+	traceTeardown.Add(1)
+	consumer.CloseAsync(traceTeardown.Done)
 
 	if waitErr != nil {
 		var exitErr *exec.ExitError

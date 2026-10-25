@@ -27,6 +27,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/keyguard"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/aflock-ai/rookery/cilock/internal/telemetry"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	"github.com/spf13/cobra"
 )
 
@@ -225,6 +226,7 @@ func Execute() {
 	// change the exit code — see internal/updatecheck.
 	upd := startUpdateCheck(os.Args[1:])
 	err := executeArgs(os.Args[1:])
+	commandrun.AwaitTraceTeardown()
 	failed := err != nil && !errors.Is(err, errHelpAdvanced)
 	if failed {
 		// Log the command's real error BEFORE waiting on / printing the
