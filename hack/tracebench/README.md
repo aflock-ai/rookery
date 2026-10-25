@@ -19,6 +19,72 @@ They live in `tracebench.py`, not in the candidate, and a loop that edits them i
   process and exec counts. It must add no coverage gap the baseline did not have, and keep the exit code.
   "Agree on" is computed across all baseline runs, so run-to-run noise (JVM thread names) is not held
   against the candidate, but a real loss always is. **A fidelity failure rejects the candidate at any speed.**
+- **Which files a build records, and which version of a file it last read, can vary too, and the gate is
+  calibrated to it.** git's racy-clean refresh reads a different set of work-tree files every run, untraced
+  as well: four plain runs of one checkout loop under strace read 9000, 9000, 8809 and 4418 distinct files
+  (tracebench-1, 2026-10-25). A file read in several versions is recorded with the last one read. Requiring
+  every file and digest all baseline runs happened to agree on failed an A/A of identical binaries. So for
+  products, materials and subjects, missing files and changed digests are judged over **all replicates'
+  runs pooled** (10 baseline and 10 candidate runs at the default 5 rounds x 2):
+  - Each baseline run is held to the others (leave-one-out): did it miss a file all the others recorded, or
+    record one with another digest than all of them agree on? Where no baseline run did, one missing (or
+    changed) file in any candidate run fails, as before. The training workloads are all like this.
+  - Where some did, two **permutation tests**: the **fewest** files any candidate run misses (or changes),
+    for a loss in every run, and the **number** of candidate runs with any, for a loss in most. The pooled
+    runs are split into baseline and candidate again and again (all splits when there are at most 10000,
+    else 10000 drawn), each split re-judged against its own baseline, and p is the share that score at least
+    as high. No assumption about the shape of the baseline's variation (a fixed bound did assume one, and was
+    wrong: Codex review of #15585).
+  - No test of this kind can see a loss in a few runs: with 3 lossy runs of 10 a side the smallest p any
+    exchangeable test can give is C(17,7)/C(20,10) = 0.105. So it **escalates**. A run's *holes* are the
+    files at least half of the runs that recorded fewer files than it recorded, and it did not. git's racy
+    reads usually leave none (0 in 12 of 12 honest runs in one sample, but see below); a run that dropped
+    files has about as many holes as it dropped (27 to 44 for the 1% build). The score is the candidate runs' holes in all; holes are counted over
+    the whole pool, whichever runs are called baseline, so the permutation test of it is exact. When its p
+    at 10 a side is 0.25 or less (`ESCALATE_P`; 3 lossy runs of 10 can reach no lower than 0.105) and
+    nothing else rejected, that workload is extended to 40 runs a side and judged again over all 40 runs,
+    the added ones included: every per-run check, every test above, and that score as one more test per
+    kind of evidence. (The score alone passed added runs that recorded nothing at all, since empty runs have
+    no holes, and digests changed in them: Codex review of #15585.) The
+    extended test is valid on its own, so the early look only lowers its false-reject rate. With k of 40
+    candidate runs lossy the smallest reachable p is C(80-k, 40-k)/C(80, 40): 0.0027 at k = 8, 9e-05 at 12
+    (30%). A compare whose candidate runs have no holes never escalates.
+  - **Multiplicity.** `SET_ALPHA` = 0.01 is the false-reject rate for the whole compare, not per workload:
+    half goes to the first-stage tests, divided by their number (Bonferroni), and half to the second stage,
+    divided by 15 (`STAGE2_TESTS`, five tests per kind) times the number of workloads, whether or not they
+    escalate. A divisor counting only the workloads that escalated is picked after seeing their p values
+    and breaks the bound (Codex review of #15585: about 1.15% over three null workloads). Each stage draws
+    enough permutations that a p can reach a quarter of its share (`FLOOR_SHARES`): 10000 draws stop at
+    1e-4, and five varying workloads make 60 first-stage tests, whose share is under that.
+  - A recorded file without a digest fails in any run.
+
+  With 5 runs a side (`--replicates 1`) the smallest p is 1/252, above the share of any compare with more
+  than two tests, so no test could reject there. A workload in that state with any p of `ESCALATE_P` or
+  less is extended to 40 a side like an escalated one, rather than passed. The default pools 10 a side.
+
+  Measured on tracebench-1 (2026-10-25, 5 rounds x 2 replicates, code frozen for the batch) on the git
+  checkout loop of #15555 (20k-file repo, sparse checkout of 9000 files, three tags and main switched three
+  times), with cilocks that drop a random 1% of their materials in every run, or the same 1% of paths
+  (by path hash) in every run, or a random 1% in a random 30% of runs:
+
+  What the second stage tests, and its divisor, changed after this batch (Codex rounds 3 and 4). Neither
+  moves a row: no A/A run escalated, the 1% rows were decided at 10 a side, and the one escalated
+  lossy compare had p = 0.52, above any share.
+
+  | compare | result |
+  |---|---|
+  | A/A, git reads vary | NO-CHANGE 3 of 3, escalated 0 of 3 |
+  | drops 1% every run | REJECT-FIDELITY at 10 a side (p = 6e-04) |
+  | drops the same 1% of paths every run (held out: the statistics were not designed on it) | REJECT-FIDELITY at 10 a side (p = 1e-04) |
+  | drops 1% in 30% of runs | **not caught, 0 of 3**: escalated 1 of 3 (+17 min), and at 40 a side p = 0.52 |
+  | git reads pinned: drops the same 1% of paths | REJECT-FIDELITY (strict rule) |
+  | training suite A/A | NO-CHANGE |
+
+  The intermittent loss is not caught on this workload. Honest runs have holes too, sometimes many (141 and
+  291 in two baseline runs), so the hole score cannot tell 3 or 4 lossy runs in 10, or 12 in 40, from the
+  workload's own variation. A loss in every run, scattered or the same files each time, is caught at 10 a
+  side. In batches under earlier versions of the trigger, 30% loss was caught in 2 of 5; those are not
+  counted here because the rule changed after each.
 - **Interleaved timing.** Every round runs plain, base and candidate in a shuffled order, each on a fresh
   copy of the workload's input, after one warm-up of each. Load drift on the host hits all three.
 - **Verdict needs confidence.** Score = geometric mean over workloads of the median per-round

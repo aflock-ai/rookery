@@ -19,6 +19,7 @@ Must run as root on Linux (eBPF). Workloads are bash files defining setup() and 
 """
 import argparse
 import base64
+import itertools
 import json
 import math
 import os
@@ -176,7 +177,13 @@ def recall(products, truth):
 
 def stable(runs):
     """What every baseline run agrees on. Anything that varies between baseline runs (JVM thread names,
-    timestamps in a log) is noise, and the gate does not hold a candidate to it."""
+    timestamps in a log) is noise, and the gate does not hold a candidate to it.
+
+    Which files a build records, and which version of a file it read last, can vary too: git's racy-clean
+    refresh reads a different set of work-tree files every run, traced or not. So the reference also holds,
+    for each baseline run held to the others (leave-one-out), how many files all of them recorded and it
+    did not, and how many it recorded with another digest than all of them agree on. varying_misses() holds
+    the candidate to those."""
     ref = {"exitcode": runs[0]["exitcode"]}
     for k in ("cmdlines", "programs"):
         ref[k] = set.intersection(*(r[k] for r in runs))
@@ -184,14 +191,30 @@ def stable(runs):
         first = runs[0].get(k, {})
         ref[k] = {p: d for p, d in first.items() if all(r.get(k, {}).get(p) == d for r in runs[1:])}
         # A path every baseline run recorded must be recorded, even when its digest varies between runs.
-        ref[k + "_present"] = set.intersection(*(set(r.get(k, {})) for r in runs))
+        keys = [set(r.get(k, {})) for r in runs]
+        ref[k + "_present"] = set.intersection(*keys)
+        ref[k + "_absent_loo"] = [len(set.intersection(*(keys[:i] + keys[i + 1:])) - keys[i])
+                                  for i in range(len(keys))] if len(keys) > 1 else []
+        ref[k + "_changed_loo"] = [_changed_against_others(runs, k, i) for i in range(len(runs))] if len(runs) > 1 else []
     for k in ("processes", "execs"):
         ref[k] = min(r[k] for r in runs)
     return ref
 
 
-def fidelity(ref, cand, base_gaps):
-    """Problems with a candidate receipt against the baseline reference. Empty means it passes."""
+def _changed_against_others(runs, k, i):
+    """How many files baseline run i recorded with another digest than the one every other run agrees on."""
+    others = runs[:i] + runs[i + 1:]
+    mine = runs[i].get(k, {})
+    return sum(1 for p, d in others[0].get(k, {}).items()
+               if p in mine and mine[p] != d and all(r.get(k, {}).get(p) == d for r in others[1:]))
+
+
+def fidelity(ref, cand, base_gaps, alone=True):
+    """Problems with a candidate receipt against the baseline reference. Empty means it passes.
+
+    Missing files and changed digests are judged over a candidate's runs together (varying_misses());
+    alone=True judges this one receipt that way by itself. compare_once() passes alone=False and judges
+    all of the candidate's runs at once."""
     problems = []
     if cand["exitcode"] != ref["exitcode"]:
         problems.append(f"exit code {cand['exitcode']} != {ref['exitcode']}")
@@ -201,19 +224,250 @@ def fidelity(ref, cand, base_gaps):
             problems.append(f"{k} missing {len(missing)}: {sorted(missing)[:3]}")
     for k in ("products", "materials", "subjects"):
         got = cand.get(k, {})
-        bad = [p for p, d in ref.get(k, {}).items() if got.get(p) != d]
-        if bad:
-            problems.append(f"{k} missing or changed {len(bad)}: {sorted(bad)[:3]}")
-        # Present means recorded WITH a digest: an entry that stopped being hashed is not evidence.
-        absent = sorted(p for p in ref.get(k + "_present", set()) - set(bad) if not got.get(p))
-        if absent:
-            problems.append(f"{k} missing or without a digest {len(absent)}: {absent[:3]}")
+        required = ref.get(k + "_present", set()) | set(ref.get(k, {}))
+        # Present means recorded WITH a digest: an entry that stopped being hashed is not evidence. Strict.
+        # A file not recorded at all, or recorded with another digest than every baseline run agreed on, is
+        # judged over all the candidate's runs together, by varying_misses().
+        undigested = sorted(p for p in required if p in got and not got[p])
+        if undigested:
+            problems.append(f"{k} without a digest {len(undigested)}: {undigested[:3]}")
+    if alone:
+        problems += varying_misses(ref, [cand])
     new_gaps = cand["gaps"] - base_gaps
     if new_gaps:
         problems.append(f"new coverage gap {sorted(new_gaps)}")
     for k in ("processes", "execs"):
         if cand[k] < ref[k]:
             problems.append(f"{k} {cand[k]} < {ref[k]}")
+    return problems
+
+
+# A candidate is rejected on missing files (or changed digests) when the chance of an honest split looking
+# that bad is at most this. It is the family-wise rate for one compare: compare() divides it by the number
+# of permutation tests it makes (Bonferroni).
+SET_ALPHA = 0.01
+# Splits of the pooled runs a permutation test draws when there are more than this many to enumerate. At
+# 10 runs a side there are 184756; 10000 draws resolve p to 1e-4. compare() draws more when its Bonferroni
+# share is smaller than FLOOR_SHARES times that.
+PERMUTATIONS = 10000
+# A Monte Carlo p is at least 1 / (draws + 1); compare() draws enough that this floor is at most 1 /
+# FLOOR_SHARES of the Bonferroni share it tests against, so a p can reject however many tests a suite makes.
+FLOOR_SHARES = 4
+
+
+class _Kind:
+    """One kind of evidence (products, materials, subjects) of a pool of runs, as bitmasks over the runs, so
+    a split of the pool into baseline and candidate is cheap to re-judge."""
+
+    def __init__(self, runs, k):
+        self.n = len(runs)
+        paths = sorted(set().union(*(r.get(k, {}) for r in runs)))
+        index = {p: i for i, p in enumerate(paths)}
+        self.paths = paths
+        self.present = [sum(1 << index[p] for p in r.get(k, {})) for r in runs]
+        # A path some runs recorded with different digests: which runs had which digest.
+        self.classes = []
+        for p in paths:
+            by = {}
+            for j, r in enumerate(runs):
+                if p in r.get(k, {}):
+                    by.setdefault(r[k][p], 0)
+                    by[r[k][p]] |= 1 << j
+            if len(by) > 1:
+                self.classes.append((list(by.values()), sum(by.values())))
+
+    def missing(self, base, cand):
+        """For each candidate run, how many files every baseline run recorded and it did not."""
+        core = -1
+        for j in base:
+            core &= self.present[j]
+        return [bin(core & ~self.present[j]).count("1") for j in cand]
+
+    def changed(self, base, cand):
+        """For each candidate run, how many files it recorded with another digest than every baseline run."""
+        bmask = sum(1 << j for j in base)
+        cmask = sum(1 << j for j in cand)
+        counts = [0] * self.n
+        for classes, present in self.classes:
+            for agreed in classes:
+                if bmask & agreed == bmask:
+                    ch = cmask & present & ~agreed
+                    while ch:
+                        low = ch & -ch
+                        counts[low.bit_length() - 1] += 1
+                        ch ^= low
+                    break
+        return [counts[j] for j in cand]
+
+
+def _splits(n, n_cand, seed, draws=PERMUTATIONS):
+    """The candidate halves of the splits a permutation test compares against: all of them when there are
+    at most `draws`, else `draws` drawn with `seed`. The observed split is not among them."""
+    if math.comb(n, n_cand) <= draws:
+        return [list(c) for c in itertools.combinations(range(n), n_cand)], True
+    rng = random.Random(seed)
+    return [sorted(rng.sample(range(n), n_cand)) for _ in range(draws)], False
+
+
+def _permutation_p(stat, n, n_cand, observed, seed, draws=PERMUTATIONS):
+    """Chance that a split of the pooled runs into baseline and candidate, at random, scores at least
+    `observed`: exact over every split when there are few, else Monte Carlo (counting the observed split)."""
+    splits, exact = _splits(n, n_cand, seed, draws)
+    at_least = 0
+    for cand in splits:
+        base = [j for j in range(n) if j not in set(cand)]
+        if stat(base, cand) >= observed:
+            at_least += 1
+    return at_least / len(splits) if exact else (at_least + 1) / (len(splits) + 1)
+
+
+# A workload whose candidate runs do not nest with other runs more than honest splits do, at this p or less
+# at the first size, is extended to ESCALATE_RUNS a side and judged there (see set_findings()).
+ESCALATE_P = 0.25
+# Runs a side an escalated workload is extended to. With k of 40 candidate runs lossy the smallest p an
+# exchangeable test can give is C(80-k, 40-k)/C(80,40): 0.0027 at k = 8, 9e-05 at 12 (30%); at 10 a side, 3 of
+# 10 lossy, it is 0.105.
+ESCALATE_RUNS = 40
+# The per-run marker set_findings() returns when the compare should not decide at its size.
+ESCALATE = "escalate"
+# Permutation tests set_findings() makes for an escalated workload, at most: per kind of evidence, the
+# fewest-misses and runs-with-misses tests for missing files and for changed digests, and the hole test.
+# compare() divides the second stage's half of SET_ALPHA by this times the number of workloads, a divisor
+# fixed before it knows which escalate: one counting only the escalated is chosen after seeing their p
+# values, and over three null workloads that rule rejects about 1.15%, more than all of SET_ALPHA (Codex
+# review of #15585, round 3).
+STAGE2_TESTS = 3 * 5
+
+
+def _hole_ranks(kind, runs):
+    """Rank (ties averaged) of each run's holes: the files at least half of the runs that recorded fewer files
+    than it recorded, and it did not. Reading more or fewer files, as git's racy reads do, leaves none; a run
+    that dropped files it read has about as many as it dropped. Computed over the whole pool, the same
+    whichever runs are called baseline, so a permutation of the ranks is an exact test."""
+    counts, seen, holes = [0] * len(kind.paths), 0, {}
+    size = {j: bin(kind.present[j]).count("1") for j in runs}
+    # Runs of one size are judged together, against strictly smaller runs only, before any of them is
+    # counted: otherwise which of two equal runs came first, a matter of labels, would change the score
+    # (Codex review of #15585).
+    for _, group in itertools.groupby(sorted(runs, key=lambda j: size[j]), key=lambda j: size[j]):
+        group = list(group)
+        need = (seen + 1) // 2
+        for j in group:
+            mask = kind.present[j]
+            holes[j] = sum(1 for i, c in enumerate(counts) if seen and c >= need and not mask >> i & 1)
+        for j in group:
+            m = kind.present[j]
+            while m:
+                low = m & -m
+                counts[low.bit_length() - 1] += 1
+                m ^= low
+        seen += len(group)
+    order = sorted(runs, key=lambda j: holes[j])
+    ranks, i = {}, 0
+    while i < len(order):
+        k = i
+        while k + 1 < len(order) and holes[order[k + 1]] == holes[order[i]]:
+            k += 1
+        for x in order[i:k + 1]:
+            ranks[x] = (i + k) / 2 + 1
+        i = k + 1
+    return ranks, holes
+
+
+def _hole_p(kind, base, cand, seed, draws=PERMUTATIONS):
+    """Permutation p of the candidate runs' holes in all (_hole_ranks()), and that total. A sum, not a rank
+    sum: honest runs have none or a few, a lossy run about as many as it dropped, so the total is carried by
+    the lossy runs and a few of them reach the smallest p their number allows."""
+    _, holes = _hole_ranks(kind, base + cand)
+    total = sum(holes[j] for j in cand)
+    if not total:
+        return 1.0, 0
+    return _permutation_p(lambda b, c: sum(holes[j] for j in c), len(base) + len(cand), len(cand), total,
+                          seed + 2, draws), total
+
+
+def set_findings(base_runs, cand_runs, seed=7, escalated=False, draws=PERMUTATIONS):
+    """How the candidate's runs compare with the baseline's on files every baseline run recorded that a
+    candidate run did not, and files a candidate run recorded with another digest than every baseline run
+    agrees on. Returns (problem or None, p) pairs; p None is a rule with no p, and every pair with a p is one
+    test for compare()'s Bonferroni split.
+
+    - Where no baseline run, held to the others, missed (or changed) any, one in any candidate run fails, as
+      the gate always did.
+    - Otherwise two permutation tests, each over splits of the pooled runs re-judged against their own
+      baseline, so they hold whatever shape the baseline's variation has: the FEWEST misses (or changes) of
+      any candidate run, for a loss in every run, and the NUMBER of candidate runs with any, for a loss in
+      most. Neither can see a loss in a few runs: with 3 such runs of 10 a side the smallest p any
+      exchangeable test can give is C(17,7)/C(20,10) = 0.105.
+    - Escalation, for that. A run's holes are the files most runs that recorded fewer files than it did
+      recorded and it did not (_hole_ranks()): none for git's racy reads, about as many as it dropped for a
+      lossy run. The score is the candidate runs' rank sum of holes, and its permutation p at this size, if
+      ESCALATE_P or less, returns (ESCALATE, None): compare() extends the workload to
+      ESCALATE_RUNS a side and calls this again with `escalated`: every test above again, over all the runs,
+      the added ones too, and that same score as one more test per kind, at most STAGE2_TESTS in all (Codex
+      review of #15585, rounds 3 and 4: the hole test alone passed added runs that recorded nothing, and
+      digests changed in them). The extended test is valid on its own, so stopping early when it would not be reached
+      can only lower its false-reject rate. compare() gives each stage half of SET_ALPHA, the second divided
+      by STAGE2_TESTS for every workload, fixed before any is selected, so the compare's is at most SET_ALPHA;
+      an honest compare of a varying workload escalates about ESCALATE_P of the time."""
+    ref = stable(base_runs)
+    pooled = list(base_runs) + list(cand_runs)
+    base, cand = list(range(len(base_runs))), list(range(len(base_runs), len(pooled)))
+    out = []
+    for k in ("products", "materials", "subjects"):
+        kind = _Kind(pooled, k)
+        if escalated and any(ref.get(k + "_absent_loo", [])):
+            p, holes = _hole_p(kind, base, cand, seed, draws)
+            out.append((f"{k}: candidate runs lack files most smaller runs recorded ({holes} holes in all over"
+                        f" {len(cand)} runs a side, permutation p={p:.2g})" if holes else None, p))
+        required = ref.get(k + "_present", set()) | set(ref.get(k, {}))
+        missing = [sorted(p for p in required if p not in c.get(k, {})) for c in cand_runs]
+        changed = [sorted(p for p, d in ref.get(k, {}).items() if p in c.get(k, {}) and c[k][p] != d) for c in cand_runs]
+        for what, per_run, loo, stat in ((f"{k} missing", missing, ref.get(k + "_absent_loo", []), kind.missing),
+                                         (f"{k} changed", changed, ref.get(k + "_changed_loo", []), kind.changed)):
+            worst = max(per_run, key=len) if per_run else []
+            if not any(loo):
+                if worst:
+                    out.append((f"{what} {len(worst)} in a run, where no baseline run held to the others did:"
+                                f" {worst[:3]}", None))
+                continue
+            counts = stat(base, cand)
+            fewest, hit = (min(counts), sum(1 for x in counts if x)) if counts else (0, 0)
+            p = (_permutation_p(lambda b, c: min(stat(b, c)), len(pooled), len(cand), fewest, seed, draws)
+                 if fewest else 1.0)
+            out.append((f"{what} {fewest} to {len(worst)} in every one of {len(per_run)} runs (permutation"
+                        f" p={p:.2g}): {worst[:3]}" if fewest else None, p))
+            p = (_permutation_p(lambda b, c: sum(1 for x in stat(b, c) if x), len(pooled), len(cand), hit, seed + 1,
+                                draws) if hit else 1.0)
+            out.append((f"{what} in {hit} of {len(per_run)} runs, up to {len(worst)} (permutation p={p:.2g}):"
+                        f" {worst[:3]}" if hit else None, p))
+        if not escalated and any(ref.get(k + "_absent_loo", [])) and _hole_p(kind, base, cand, seed)[0] <= ESCALATE_P:
+            out.append((ESCALATE, None))
+    return out
+
+
+def judge_findings(findings, alpha):
+    """The problems among (problem, p) findings: every problem with no p, and those with p <= alpha."""
+    return [msg for msg, p in findings if msg and msg != ESCALATE and (p is None or p <= alpha)]
+
+
+def varying_misses(ref, cands, base_runs=None, alpha=SET_ALPHA):
+    """Problems with the candidate's runs (see set_findings()). Without the baseline runs themselves only
+    the strict rule can be applied: where no baseline run held to the others missed (or changed) any."""
+    if base_runs is not None:
+        return judge_findings(set_findings(base_runs, cands), alpha)
+    problems = []
+    for k in ("products", "materials", "subjects"):
+        required = ref.get(k + "_present", set()) | set(ref.get(k, {}))
+        for what, per_run, loo in (
+                (f"{k} missing", [sorted(p for p in required if p not in c.get(k, {})) for c in cands],
+                 ref.get(k + "_absent_loo", [])),
+                (f"{k} changed", [sorted(p for p, d in ref.get(k, {}).items() if p in c.get(k, {}) and c[k][p] != d)
+                                  for c in cands], ref.get(k + "_changed_loo", []))):
+            worst = max(per_run, key=len) if per_run else []
+            if worst and not any(loo):
+                problems.append(f"{what} {len(worst)} in a run, where no baseline run held to the others did:"
+                                f" {worst[:3]}")
     return problems
 
 
@@ -384,9 +638,10 @@ def phases(suite, wl, binary, plain_median):
             "tracer_while_running": command - plain_median, "after": total - seen["exec_done"]}
 
 
-def compare_once(suite, wls, bins, n_rounds, seed):
+def compare_once(suite, wls, bins, n_rounds, seed, pool=None):
     """One full compare of the suite: warm-up, then interleaved rounds in an order drawn from `seed`.
-    Returns (rounds by workload, report by workload, fidelity ok)."""
+    Returns (rounds by workload, report by workload, fidelity ok). Each workload's base and candidate
+    evidence is added to `pool`, for compare() to judge missing files over all replicates."""
     rng = random.Random(seed)
     rounds, report, all_ok = {}, {}, True
     for wl in wls:
@@ -409,7 +664,10 @@ def compare_once(suite, wls, bins, n_rounds, seed):
             rs.append(row)
         ref = stable(evs["base"])
         base_gaps = set().union(*(e["gaps"] for e in evs["base"]))
-        problems = sorted({p for e in evs["cand"] for p in fidelity(ref, e, base_gaps)})
+        problems = sorted({p for e in evs["cand"] for p in fidelity(ref, e, base_gaps, alone=False)})
+        if pool is not None:
+            for m in ("base", "cand"):
+                pool.setdefault(wl.stem, {"base": [], "cand": []})[m].extend(evs[m])
         all_ok &= not problems
         rounds[wl.stem] = rs
         med = {m: statistics.median(r[m] for r in rs) for m in ("plain", "base", "cand")}
@@ -421,7 +679,9 @@ def compare_once(suite, wls, bins, n_rounds, seed):
                            "fidelity_problems": problems, "rounds": rs, "written_files": len(truth),
                            "product_recall": rec, "materials_median": mats,
                            "reference": {"cmdlines": len(ref["cmdlines"]), "products": len(ref["products"]),
-                                         "materials": len(ref["materials"]), "processes": ref["processes"]}}
+                                         "materials": len(ref["materials"]), "processes": ref["processes"],
+                                         "absent_loo": {k: ref[k + "_absent_loo"] for k in ("products", "materials", "subjects")},
+                                         "changed_loo": {k: ref[k + "_changed_loo"] for k in ("products", "materials", "subjects")}}}
         print(f"{wl.stem:12} plain {med['plain']:6.2f}s  base {med['base']:6.2f}s ({report[wl.stem]['overhead_base']:.2f}x)"
               f"  cand {med['cand']:6.2f}s ({report[wl.stem]['overhead_cand']:.2f}x)  fidelity {'ok' if not problems else 'FAIL'}",
               flush=True)
@@ -432,6 +692,9 @@ def compare_once(suite, wls, bins, n_rounds, seed):
             if "command" in x:
                 print(f"    {m:4} phases: before {x['before']:5.2f}s  command {x['command']:6.2f}s"
                       f" (tracer {x['tracer_while_running']:+5.2f}s)  after {x['after']:5.2f}s  total {x['total']:6.2f}s")
+        if any(any(ref[k + "_absent_loo"]) or any(ref[k + "_changed_loo"]) for k in ("products", "materials", "subjects")):
+            print(f"    baseline runs vary: held to the others they miss {report[wl.stem]['reference']['absent_loo']}"
+                  f" and change {report[wl.stem]['reference']['changed_loo']}", flush=True)
         for p in problems:
             print(f"    {p}")
     return rounds, report, all_ok
@@ -443,17 +706,84 @@ def compare(args):
     setup(suite, args.only)
     wls = workloads(suite, args.only)
     bins = {"base": pathlib.Path(args.base).resolve(), "cand": pathlib.Path(args.cand).resolve(), "plain": None}
-    reps = []
+    reps, pool = [], {}
     for i, seed in enumerate(replicate_seeds(args.seed, args.replicates), 1):
         print(f"--- replicate {i}/{args.replicates} (round-order seed {seed})", flush=True)
-        rounds, report, ok = compare_once(suite, wls, bins, args.rounds, seed)
+        rounds, report, ok = compare_once(suite, wls, bins, args.rounds, seed, pool)
         v = decide(rounds, ok)
         print(f"replicate {i}: score {v['score']:.3f}  95% CI [{v['ci'][0]:.3f}, {v['ci'][1]:.3f}]"
               f"  -> {v['decision']}", flush=True)
         reps.append({"seed": seed, "verdict": v, "workloads": report})
-    verdict = {"decision": replicated([r["verdict"]["decision"] for r in reps]),
+    # Missing files and changed digests, judged once over every replicate's runs (see set_findings()), with
+    # SET_ALPHA split over every permutation test the compare makes, so the A/A false-reject rate stays at most
+    # SET_ALPHA however many workloads the suite has.
+    findings = {w: set_findings(evs["base"], evs["cand"]) for w, evs in pool.items()}
+    tests = sum(1 for fs in findings.values() for _, p in fs if p is not None)
+    # Half of SET_ALPHA for these tests, half for an escalated second stage, if any.
+    alpha = SET_ALPHA / 2 / max(tests, 1)
+    # A Monte Carlo p is at least 1 / (draws + 1). Over enough tests alpha falls under that and no p could
+    # reject (Codex review of #15585, round 5), so redraw with enough splits (FLOOR_SHARES). How many tests
+    # there are does not depend on the draws.
+    draws = max(PERMUTATIONS, math.ceil(FLOOR_SHARES / alpha))
+    if draws > PERMUTATIONS:
+        findings = {w: set_findings(evs["base"], evs["cand"], draws=draws) for w, evs in pool.items()}
+    # A workload set_findings() escalates, and that nothing above rejects, is not decided at this size: it is
+    # extended to ESCALATE_RUNS a side and judged again with the other half, over STAGE2_TESTS per workload.
+    holes = {}
+    for w, evs in pool.items():
+        kind = _Kind(evs["base"] + evs["cand"], "materials")
+        n = len(evs["base"])
+        p, total = _hole_p(kind, list(range(n)), list(range(n, n + len(evs["cand"]))), 7)
+        per_run = _hole_ranks(kind, list(range(n + len(evs["cand"]))))[1]
+        holes[w] = {"p": p, "base": [per_run[j] for j in range(n)], "cand": [per_run[j] for j in range(n, n + len(evs["cand"]))]}
+    escalated = {}
+    stage2_alpha = SET_ALPHA / 2 / (STAGE2_TESTS * max(len(pool), 1))
+    # Enough draws for that share too.
+    stage2_draws = max(PERMUTATIONS, math.ceil(FLOOR_SHARES / stage2_alpha))
+    for w, fs in findings.items():
+        # So is one whose tests could not reject at this size whatever the runs held: the smallest exact p
+        # is 1 / C(runs, candidate runs), 1/252 at 5 a side, above a share of 0.0025. Without this a
+        # candidate recording nothing, which has no holes, passed (Codex review of #15585, round 6).
+        n_base, n_cand = len(pool[w]["base"]), len(pool[w]["cand"])
+        undecidable = (math.comb(n_base + n_cand, n_cand) * alpha < 1
+                       and any(p is not None and p <= ESCALATE_P for _, p in fs))
+        if (undecidable or any(m == ESCALATE for m, _ in fs)) and not judge_findings(fs, alpha):
+            began, have = time.perf_counter(), len(pool[w]["cand"])
+            more = max(ESCALATE_RUNS - have, 0)
+            print(f"{w}: candidate runs nest with fewer runs than honest splits do; extending to {ESCALATE_RUNS} runs a side"
+                  f" ({more} more rounds)", flush=True)
+            if more:
+                wl = next(x for x in wls if x.stem == w)
+                compare_once(suite, [wl], bins, more, random.Random(w).randrange(1 << 30), pool)
+            escalated[w] = {"runs": len(pool[w]["cand"]), "extra_seconds": round(time.perf_counter() - began, 1)}
+    if escalated:
+        for w in escalated:
+            evs = pool[w]
+            # Every run collected, the extension's included, still answers to the per-run strict checks
+            # (exit code, gaps, digests, counts) against the whole baseline (Codex review of #15585).
+            ref, gaps = stable(evs["base"]), set().union(*(e["gaps"] for e in evs["base"]))
+            strict = sorted({p for e in evs["cand"] for p in fidelity(ref, e, gaps, alone=False)})
+            findings[w] = [(p, None) for p in strict] + set_findings(evs["base"], evs["cand"], escalated=True,
+                                                                     draws=stage2_draws)
+    pooled = {}
+    for w, evs in pool.items():
+        a = stage2_alpha if w in escalated else alpha
+        ps = [p for _, p in findings[w] if p is not None]
+        if ps:
+            print(f"{w}: {len(ps)} pooled tests over {len(evs['cand'])} candidate runs, smallest p {min(ps):.2g}"
+                  f" (alpha {a:.2g})", flush=True)
+        probs = judge_findings(findings[w], a)
+        if probs:
+            pooled[w] = probs
+            print(f"{w}: over all {len(evs['cand'])} candidate runs, fidelity FAIL (alpha {a:.2g})", flush=True)
+            for p in probs:
+                print(f"    {p}", flush=True)
+    decision = replicated([r["verdict"]["decision"] for r in reps])
+    verdict = {"decision": "REJECT-FIDELITY" if pooled else decision,
                "score": _geomean([r["verdict"]["score"] for r in reps]),
-               "replicates": [r["verdict"] for r in reps]}
+               "replicates": [r["verdict"] for r in reps], "pooled_fidelity_problems": pooled,
+               "escalated": escalated, "stage2_alpha": stage2_alpha, "material_holes": holes,
+               "pooled_tests": {w: [[m, p] for m, p in fs if p is not None] for w, fs in findings.items()}}
     result = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "suite": suite.name,
               "base": str(bins["base"]), "cand": str(bins["cand"]), "rounds": args.rounds, "flags": FLAGS,
               "max_attestation_bytes": os.environ["CILOCK_MAX_ATTESTATION_BYTES"],

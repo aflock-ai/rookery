@@ -332,6 +332,334 @@ class Fidelity(unittest.TestCase):
         self.assertTrue(any("exit" in p for p in tb.fidelity(self.ref, evidence(exitcode=1), set())))
 
 
+class VaryingReads(unittest.TestCase):
+    # A large git checkout failed the sealed holdout's A/A (REJECT-FIDELITY on identical binaries). git's
+    # racy-clean refresh reads a different set of work-tree files every run, untraced too: four plain runs
+    # under strace read 9000, 9000, 8809 and 4418 distinct files (tracebench-1, 2026-10-25), and a file read
+    # in several versions is recorded with the last version read. A tracer that drops 1% of reads misses
+    # some common files in every run; an honest run of git misses none in most runs.
+    LIB = {f"/usr/lib/l{i}.so": f"l{i}" for i in range(20)}
+
+    def reads(self, n=100, lib=None, drop=(), alt=(), extra=(), **kw):
+        """A git-like run: it read work-tree files 0..n-1 (fewer when git was faster), minus `drop`."""
+        wt = {f"$RUN/repo/wt/f{i}.txt": f"w{i}" + ("-alt" if i in set(alt) else "")
+              for i in range(n) if i not in set(drop)}
+        wt.update({f"$RUN/repo/x/{e}": "x" for e in extra})
+        return evidence(materials={**(self.LIB if lib is None else lib), **wt}, **kw)
+
+    def judge(self, base, cand):
+        return tb.varying_misses(tb.stable(base), cand, base_runs=base)
+
+    BASE_SIZES = [60, 70, 75, 80, 85, 90, 92, 95, 98, 100]
+
+    def test_an_honest_candidate_passes(self):
+        # Two of ten honest runs read less than every baseline run.
+        base = [self.reads(n) for n in self.BASE_SIZES]
+        self.assertEqual(self.judge(base, [self.reads(n) for n in [50, 55, 65, 70, 80, 85, 90, 95, 99, 100]]), [])
+
+    def test_a_candidate_missing_files_in_every_run_fails(self):
+        base = [self.reads(n) for n in self.BASE_SIZES]
+        lossy = [self.reads(n, drop={7 + i}) for i, n in enumerate([62, 70, 75, 80, 85, 90, 92, 95, 98, 100])]
+        self.assertTrue(any("materials missing 1 to 1 in every one of 10 runs" in p for p in self.judge(base, lossy)))
+
+    def test_a_loss_in_most_runs_is_seen_by_the_count_of_runs(self):
+        base = [self.reads(n) for n in self.BASE_SIZES]
+        most = [self.reads(n, drop={7} if i else ()) for i, n in enumerate(self.BASE_SIZES)]
+        self.assertTrue(any("materials missing in 9 of 10 runs" in p for p in self.judge(base, most)))
+
+    def sizes(self, k, seed):
+        """k distinct run sizes: git's racy reads rarely give two runs the same set."""
+        return random.Random(seed).sample(range(60, 200), k)
+
+    def test_a_loss_in_a_few_runs_escalates_instead_of_deciding(self):
+        # 3 lossy runs of 10: no exchangeable test reaches p 0.01 (the best is 0.105), but the baseline nests
+        # and the lossy runs break it.
+        base = [self.reads(n) for n in self.BASE_SIZES]
+        few = [self.reads(n, drop={7} if i < 3 else ()) for i, n in enumerate([95, 96, 97] + self.BASE_SIZES[3:])]
+        found = tb.set_findings(base, few)
+        self.assertIn((tb.ESCALATE, None), found)
+        self.assertEqual(tb.judge_findings(found, tb.SET_ALPHA), [])
+
+    def test_an_honest_candidate_does_not_escalate(self):
+        base = [self.reads(n) for n in self.BASE_SIZES]
+        self.assertNotIn((tb.ESCALATE, None), tb.set_findings(base, [self.reads(n) for n in self.sizes(10, 1)]))
+
+    def test_escalated_a_loss_in_30_percent_of_runs_is_rejected(self):
+        base = [self.reads(n) for n in self.sizes(40, 2)]
+        cand = [self.reads(n, drop={5 + i % 40} if i % 10 < 3 else ()) for i, n in enumerate(self.sizes(40, 3))]
+        found = tb.set_findings(base, cand, escalated=True)
+        tests = sum(1 for _, p in found if p is not None)
+        self.assertGreater(tests, 0)
+        self.assertTrue(any("lack files" in m for m in tb.judge_findings(found, tb.SET_ALPHA / 2 / tests)))
+
+    def test_escalated_an_honest_candidate_passes(self):
+        base = [self.reads(n) for n in self.sizes(40, 4)]
+        found = tb.set_findings(base, [self.reads(n) for n in self.sizes(40, 5)], escalated=True)
+        tests = sum(1 for _, p in found if p is not None)
+        self.assertGreater(tests, 0)
+        self.assertEqual(tb.judge_findings(found, tb.SET_ALPHA / 2 / tests), [])
+
+    def test_five_runs_a_side_are_judged_exactly(self):
+        base = [self.reads(n) for n in (60, 80, 90, 95, 100)]
+        lossy = [self.reads(n, drop={7}) for n in (62, 80, 90, 95, 100)]
+        found = tb.set_findings(base, lossy)
+        p = [p for msg, p in found if msg and "materials missing" in msg][0]
+        self.assertAlmostEqual(p, 1 / 252)   # only the observed split has every candidate run missing one
+
+    # Codex review of #15585: a fixed bound like 1/C(n, k) assumes scores that do not depend on the split, but
+    # here each split brings its own baseline core. Ten runs, five a side: run i lacks marker i; four more
+    # files are recorded by the run groups below. Whichever group is the baseline, every candidate run misses
+    # two files and every baseline run held to the others one, in 4 of the 252 splits: p = 4/252 > 0.01.
+    def test_the_p_value_rebuilds_the_baseline_for_every_split(self):
+        groups = [{0, 1, 2, 3, 4}, {5, 6, 7, 8, 9}, {0, 1, 5, 6, 7}, {2, 3, 4, 8, 9}]
+        runs = [self.reads(extra=[f"m{j}" for j in range(10) if j != i] + [f"e{g}" for g, m in enumerate(groups) if i in m])
+                for i in range(10)]
+        base, cand = [runs[i] for i in sorted(groups[0])], [runs[i] for i in sorted(groups[1])]
+        found = [(m, p) for m, p in tb.set_findings(base, cand) if m and "materials missing" in m]
+        self.assertTrue(found)
+        self.assertAlmostEqual(found[0][1], 4 / 252)
+        self.assertEqual(self.judge(base, cand), [])
+
+    def test_a_file_that_is_not_a_work_tree_file_counts_the_same(self):
+        lib = dict(self.LIB)
+        del lib["/usr/lib/l3.so"]
+        base = [self.reads(n) for n in self.BASE_SIZES]
+        self.assertTrue(self.judge(base, [self.reads(100, lib=lib) for _ in range(10)]))
+
+    def test_where_the_baseline_runs_agree_one_miss_in_one_run_fails(self):
+        base = [self.reads(), self.reads(), self.reads()]
+        self.assertTrue(any("f5.txt" in p for p in self.judge(base, [self.reads(), self.reads(drop={5})])))
+        self.assertTrue(any("f5.txt" in p for p in tb.fidelity(tb.stable(base), self.reads(drop={5}), set())))
+
+    def test_a_file_only_some_baseline_runs_had_does_not_loosen_the_rule(self):
+        base = [self.reads(), self.reads(), self.reads()]
+        base[0]["materials"]["$RUN/repo/wt/extra.txt"] = "x"
+        self.assertTrue(self.judge(base, [self.reads(), self.reads(drop={5})]))
+
+    def test_a_digest_that_varies_in_every_run_does_not_loosen_the_rule(self):
+        # .git/config differs in every run (it names the run directory); a changed digest elsewhere still fails.
+        base = [self.reads(), self.reads(), self.reads()]
+        for i, r in enumerate(base):
+            r["materials"]["$RUN/repo/.git/config"] = f"cfg{i}"
+        self.assertTrue(any("materials changed" in p for p in self.judge(base, [self.reads(alt=[3])])))
+
+    def test_a_path_without_a_digest_fails_in_any_run(self):
+        base = [self.reads(n) for n in (60, 80, 90, 95, 100)]
+        cand = self.reads(100)
+        cand["materials"]["$RUN/repo/wt/f30.txt"] = None
+        self.assertTrue(any("f30.txt" in p for p in tb.fidelity(tb.stable(base), cand, set(), alone=False)))
+
+    # The digest of a file git read several versions of is the last version it read, so it varies with the
+    # racy reads too: an A/A on the git repro had 5 to 732 such files per run.
+    def test_digests_that_vary_are_judged_like_misses(self):
+        base = [self.reads(alt=range(i * 3, i * 3 + 3)) for i in range(10)]
+        self.assertEqual(tb.stable(base)["materials_changed_loo"], [3] * 10)
+        honest = [self.reads(alt=range(40 + i * 3, 40 + i * 3 + 3)) for i in range(10)]
+        self.assertEqual(self.judge(base, honest), [])
+        bad = [self.reads(alt=range(40 + i * 3, 40 + i * 3 + 3), lib={**self.LIB, "/usr/lib/l1.so": "other"})
+               for i in range(10)]
+        self.assertTrue(any("materials changed" in p for p in self.judge(base, bad)))
+
+    def test_compare_splits_alpha_over_its_tests(self):
+        finding = [("materials missing", 0.0024)]
+        self.assertEqual(tb.judge_findings(finding, tb.SET_ALPHA), ["materials missing"])
+        self.assertEqual(tb.judge_findings(finding, tb.SET_ALPHA / 5), [])
+        self.assertEqual(tb.judge_findings([("strict", None)], 0.0), ["strict"])
+
+    def run_compare(self, cand_run, base_run=None, replicates=tb.REPLICATES):
+        import argparse, json, pathlib, tempfile
+        base_sizes = iter(self.sizes(60, 6))
+        cand_sizes = iter(self.sizes(60, 7))
+        made = [0]
+
+        def fake_once(suite, wls, bins, rounds, seed, pool=None):
+            if not rounds:
+                raise AssertionError("compare_once with 0 rounds: stable() of no runs would crash")
+            for _ in range(rounds):
+                pool.setdefault("git", {"base": [], "cand": []})
+                n = next(base_sizes)
+                pool["git"]["base"].append(base_run(made[0], n) if base_run else self.reads(n))
+                pool["git"]["cand"].append(cand_run(made[0], next(cand_sizes)))
+                made[0] += 1
+            return {"git": [{"plain": 1.0, "base": 2.0, "cand": 2.0}] * 5}, {"git": {}}, True
+
+        saved = (tb.compare_once, tb.setup, tb.workloads)
+        tb.compare_once, tb.setup, tb.workloads = fake_once, lambda *a: None, lambda *a: [pathlib.Path("git.sh")]
+        try:
+            out = pathlib.Path(tempfile.mkdtemp(), "r.json")
+            args = argparse.Namespace(suite=".", only="", base="b", cand="c", rounds=5, seed=None,
+                                      replicates=replicates, out=str(out))
+            tb.compare(args)
+        finally:
+            tb.compare_once, tb.setup, tb.workloads = saved
+        return json.loads(out.read_text())["verdict"], made[0]
+
+    def test_compare_escalates_and_then_rejects_a_loss_in_30_percent_of_runs(self):
+        verdict, runs = self.run_compare(lambda i, n: self.reads(n, drop={5 + i % 40} if i % 10 in (2, 5, 8) else ()))
+        self.assertEqual(runs, tb.ESCALATE_RUNS)
+        self.assertIn("git", verdict["escalated"])
+        self.assertEqual(verdict["decision"], "REJECT-FIDELITY")
+
+    def test_compare_does_not_escalate_an_honest_candidate(self):
+        verdict, runs = self.run_compare(lambda i, n: self.reads(n))
+        self.assertEqual((runs, verdict["escalated"], verdict["decision"]), (10, {}, "NO-CHANGE"))
+
+    # Codex review of #15585, round 2: holes must not depend on which of two equal-sized runs came first.
+    def test_holes_do_not_depend_on_labels(self):
+        # Runs 0 and 1 hold 80 files each, each one the other lacks; run 2 holds 89 and lacks file 6.
+        runs = [self.reads(80), self.reads(81, drop={5}), self.reads(90, drop={6})]
+        for order in ([0, 1, 2], [1, 0, 2], [2, 1, 0]):
+            pool = [runs[i] for i in order]
+            holes = tb._hole_ranks(tb._Kind(pool, "materials"), list(range(3)))[1]
+            self.assertEqual({order[j]: h for j, h in holes.items()}, {0: 0, 1: 0, 2: 1}, order)
+
+    def test_escalation_keeps_the_strict_checks_on_the_added_runs(self):
+        def cand(i, n):
+            r = self.reads(n, drop={5 + i % 40} if i % 10 in (2, 5, 8) else ())
+            if i == 25:
+                r["exitcode"] = 1
+            return r
+        verdict, _ = self.run_compare(cand)
+        self.assertIn("git", verdict["escalated"])
+        self.assertTrue(any("exit code" in p for p in verdict["pooled_fidelity_problems"]["git"]))
+
+    # Codex review of #15585, round 3: the escalated stage must keep the rules for files every baseline run
+    # agrees on. A product every run recorded as "d1", changed or missing in one added run, is a REJECT.
+    def test_escalated_a_consistently_recorded_product_changed_in_one_run_fails(self):
+        base = [self.reads(n) for n in self.sizes(40, 4)]
+        for bad in ({"app": "other"}, {}):
+            cand = [self.reads(n) for n in self.sizes(40, 5)]
+            cand[30]["products"] = bad
+            found = tb.set_findings(base, cand, escalated=True)
+            self.assertTrue(any(m.startswith("products") for m in tb.judge_findings(found, 0.0)), bad)
+
+    # Codex review of #15585, round 3: a stage-2 divisor counting only the workloads that escalated is chosen
+    # after looking at their p values. The divisor is fixed before selection: STAGE2_TESTS per workload.
+    def test_escalated_tests_fit_the_fixed_stage_two_budget(self):
+        base = [self.reads(n) for n in self.sizes(40, 2)]
+        cand = [self.reads(n, drop={5 + i % 40} if i % 10 < 3 else ()) for i, n in enumerate(self.sizes(40, 3))]
+        for k in ("products", "materials", "subjects"):
+            for r in base[:3]:
+                r[k] = {**r[k], "$RUN/vary": "v"}
+        found = tb.set_findings(base, cand, escalated=True)
+        self.assertLessEqual(sum(1 for _, p in found if p is not None), tb.STAGE2_TESTS)
+
+    def test_stage_two_alpha_does_not_depend_on_what_escalated(self):
+        verdict, _ = self.run_compare(lambda i, n: self.reads(n, drop={5 + i % 40} if i % 10 in (2, 5, 8) else ()))
+        self.assertEqual(verdict["stage2_alpha"], tb.SET_ALPHA / 2 / tb.STAGE2_TESTS)
+        verdict, _ = self.run_compare(lambda i, n: self.reads(n))
+        self.assertEqual(verdict["stage2_alpha"], tb.SET_ALPHA / 2 / tb.STAGE2_TESTS)
+
+    # Codex review of #15585, round 4: the second stage keeps the first stage's tests. Three lossy runs of
+    # ten escalate; the 30 added runs record no materials at all. Empty runs have no holes, and enough of
+    # them dilute everyone else's, so the hole test alone passed this.
+    def test_escalation_still_rejects_runs_that_record_nothing(self):
+        def cand(i, n):
+            if i >= 10:
+                return self.reads(n, lib={}, drop=range(n))
+            return self.reads(n, drop={5 + i} if i % 10 in (2, 5, 8) else ())
+        verdict, _ = self.run_compare(cand)
+        self.assertIn("git", verdict["escalated"])
+        self.assertEqual(verdict["decision"], "REJECT-FIDELITY")
+
+    # Codex review of #15585, round 4: one baseline run reads another version of a file, so digests vary and
+    # the strict rule is off; a library corrupted in every added candidate run must still be rejected.
+    def test_escalation_still_rejects_a_digest_changed_in_the_added_runs(self):
+        bad_lib = {**self.LIB, "/usr/lib/l1.so": "corrupt"}
+
+        def cand(i, n):
+            if i >= 10:
+                return self.reads(n, lib=bad_lib)
+            return self.reads(n, drop={5 + i} if i % 10 in (2, 5, 8) else ())
+        verdict, _ = self.run_compare(cand, base_run=lambda i, n: self.reads(n, alt=[3] if i == 0 else ()))
+        self.assertIn("git", verdict["escalated"])
+        self.assertEqual(verdict["decision"], "REJECT-FIDELITY")
+
+    def test_escalation_with_enough_runs_already_adds_none(self):
+        saved = tb.ESCALATE_RUNS
+        tb.ESCALATE_RUNS = 10
+        try:
+            verdict, runs = self.run_compare(lambda i, n: self.reads(n, drop={5 + i % 40} if i % 10 in (2, 5, 8) else ()))
+        finally:
+            tb.ESCALATE_RUNS = saved
+        self.assertEqual(runs, 10)
+        self.assertEqual(verdict["escalated"]["git"]["runs"], 10)
+
+    # Codex review of #15585, round 5: with 60 first-stage tests alpha is 0.005/60, under the 1/10001 floor
+    # of 10000 Monte Carlo draws, so no p could reject. Five workloads whose baselines vary in presence and
+    # digest in every kind; the candidate records nothing at all, which has no holes and never escalates.
+    def test_many_tests_still_reject_a_candidate_that_records_nothing(self):
+        import argparse, json, pathlib, tempfile
+        names = [f"w{i}" for i in range(5)]
+        sizes = iter(self.sizes(100, 8))
+
+        def honest(n, i):
+            files = {f"$RUN/f{j}": f"d{j}" + ("-alt" if j == i else "") for j in range(n)}
+            return evidence(products=dict(files), materials=dict(files), subjects=dict(files))
+
+        def fake_once(suite, wls, bins, rounds, seed, pool=None):
+            for i in range(rounds):
+                for w in names:
+                    pool.setdefault(w, {"base": [], "cand": []})
+                    pool[w]["base"].append(honest(next(sizes) % 40 + 20, len(pool[w]["base"])))
+                    pool[w]["cand"].append(evidence(products={}, materials={}, subjects={}))
+            return {w: [{"plain": 1.0, "base": 2.0, "cand": 2.0}] * 5 for w in names}, {w: {} for w in names}, True
+
+        saved = (tb.compare_once, tb.setup, tb.workloads)
+        tb.compare_once, tb.setup = fake_once, lambda *a: None
+        tb.workloads = lambda *a: [pathlib.Path(f"{w}.sh") for w in names]
+        try:
+            out = pathlib.Path(tempfile.mkdtemp(), "r.json")
+            args = argparse.Namespace(suite=".", only="", base="b", cand="c", rounds=5, seed=None,
+                                      replicates=tb.REPLICATES, out=str(out))
+            tb.compare(args)
+        finally:
+            tb.compare_once, tb.setup, tb.workloads = saved
+        verdict = json.loads(out.read_text())["verdict"]
+        tests = sum(len(t) for t in verdict["pooled_tests"].values())
+        self.assertGreater(tests, 50)
+        self.assertEqual(verdict["escalated"], {})
+        self.assertEqual(sorted(verdict["pooled_fidelity_problems"]), names)
+
+    # Codex review of #15585, round 6: at 5 runs a side the exact p is at least 1/252, above a share of
+    # 0.0025, so no test can reject; a candidate recording nothing has no holes and never escalated. A test
+    # that cannot reach its share at this size does not decide: the workload is extended like any other.
+    def test_five_runs_a_side_extends_when_no_p_could_reject(self):
+        verdict, runs = self.run_compare(lambda i, n: self.reads(n, lib={}, drop=range(n)), replicates=1)
+        self.assertEqual((runs, verdict["decision"]), (tb.ESCALATE_RUNS, "REJECT-FIDELITY"))
+        self.assertIn("git", verdict["escalated"])
+
+    def test_five_runs_a_side_honest_passes(self):
+        verdict, _ = self.run_compare(lambda i, n: self.reads(n), replicates=1)
+        self.assertEqual(verdict["decision"], "NO-CHANGE")
+
+    def test_compare_rejects_on_misses_pooled_over_replicates(self):
+        import argparse, json, pathlib, tempfile
+        sizes = iter(self.BASE_SIZES)
+
+        def fake_once(suite, wls, bins, rounds, seed, pool=None):
+            for _ in range(5):
+                n = next(sizes)
+                pool.setdefault("git", {"base": [], "cand": []})
+                pool["git"]["base"].append(self.reads(n))
+                pool["git"]["cand"].append(self.reads(max(n, 62), drop={7}))
+            return {"git": [{"plain": 1.0, "base": 2.0, "cand": 2.0}] * 5}, {"git": {}}, True
+
+        saved = (tb.compare_once, tb.setup, tb.workloads)
+        tb.compare_once, tb.setup, tb.workloads = fake_once, lambda *a: None, lambda *a: []
+        try:
+            out = pathlib.Path(tempfile.mkdtemp(), "r.json")
+            args = argparse.Namespace(suite=".", only="", base="b", cand="c", rounds=5, seed=None,
+                                      replicates=tb.REPLICATES, out=str(out))
+            rc = tb.compare(args)
+        finally:
+            tb.compare_once, tb.setup, tb.workloads = saved
+        res = json.loads(out.read_text())
+        self.assertEqual(res["verdict"]["decision"], "REJECT-FIDELITY")
+        self.assertIn("git", res["verdict"]["pooled_fidelity_problems"])
+        self.assertEqual(rc, 1)
+
+
 class Decide(unittest.TestCase):
     def rounds(self, ratio, noise, n=12, seed=1):
         r = random.Random(seed)
@@ -405,7 +733,7 @@ class CompareRunsReplicates(unittest.TestCase):
         import argparse, json, pathlib, tempfile
         calls = []
 
-        def fake_once(suite, wls, bins, rounds, seed):
+        def fake_once(suite, wls, bins, rounds, seed, pool=None):
             calls.append(seed)
             ratio = {"ACCEPT": 0.7, "NO-CHANGE": 1.0, "SLOWER": 1.3, "REJECT-FIDELITY": 0.7}[decisions[len(calls) - 1]]
             rs = [{"plain": 1.0, "base": 2.0, "cand": 2.0 * ratio}] * 5
