@@ -325,8 +325,12 @@ type Handler struct {
 	// the eBPF tracer saw mapped writable and shared. A write can change
 	// such a file without waking the kernel's ignore mask, so its reads must
 	// always be delivered (#15568). An open queued before the close-write and
-	// handled after it is refused the same way.
-	neverIgnore map[inodeKey]struct{}
+	// handled after it is refused the same way. Every close-write on the
+	// marked filesystems lands here, a foreign process's included, so it is
+	// capped by MaxDigests; past the cap neverIgnoreFull refuses every new
+	// mark, since an inode no longer remembered as written must not get one.
+	neverIgnore     map[inodeKey]struct{}
+	neverIgnoreFull bool
 	// legacyIgnoreMask is set once the kernel has refused FAN_MARK_IGNORE
 	// (Linux 6.0) with EINVAL: from then on ignore marks are added with
 	// FAN_MARK_IGNORED_MASK, the flag every fanotify kernel takes (#15560).
@@ -1240,7 +1244,7 @@ func (h *Handler) maybeIgnoreInode(ino inodeKey, path string, cache bool) {
 	if _, done := h.ignoredInodes[ino]; done {
 		return
 	}
-	if _, never := h.neverIgnore[ino]; never {
+	if _, never := h.neverIgnore[ino]; never || h.neverIgnoreFull {
 		return
 	}
 	flag, err := h.addIgnoreMark(path)
@@ -1352,7 +1356,7 @@ func (h *Handler) unignoreWritten(ino inodeKey, fd int) {
 	if !ok {
 		return
 	}
-	if !h.removeMarkLocked(ino, m, fd, "") || h.cacheNow(m, fd) {
+	if removed, live := h.removeMarkLocked(ino, m, fd, ""); !removed || !live || h.cacheNow(m, fd) {
 		return
 	}
 	h.stats.UnobservedRewriteWindows.Add(1)
@@ -1363,17 +1367,25 @@ func (h *Handler) unignoreWritten(ino inodeKey, fd int) {
 // can be renamed out of a cache directory after its mark was added, into
 // the workspace, and a rewrite there is a window like any other. A path
 // that cannot be read, or a second link that may name the file from
-// elsewhere, is not cache.
+// elsewhere, is not cache. A file already unlinked (scratch a tool deletes
+// before its close-write is handled) has no name left to be read through
+// and is judged by the one it had.
 func (h *Handler) cacheNow(m ignoreMark, fd int) bool {
 	if !m.cache || h.SkipHash == nil || fd < 0 {
 		return false
 	}
 	var st syscall.Stat_t
-	if syscall.Fstat(fd, &st) != nil || st.Nlink != 1 {
+	if syscall.Fstat(fd, &st) != nil || st.Nlink > 1 {
 		return false
 	}
 	p, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd))
-	return err == nil && h.SkipHash(p)
+	if err != nil {
+		return false
+	}
+	if st.Nlink == 0 {
+		p = strings.TrimSuffix(p, " (deleted)")
+	}
+	return h.SkipHash(p)
 }
 
 // SharedWritableMapping tells the handler that the build mapped inode (dev,
@@ -1417,13 +1429,23 @@ func (h *Handler) SharedWritableMapping(dev, ino uint64) {
 		h.stats.IgnoreMarkRemoveErrors.Add(1)
 		return
 	}
-	if !h.cacheNow(m, fd) {
+	if _, live := h.removeMarkLocked(k, m, fd, ""); live && !h.cacheNow(m, fd) {
 		h.stats.SharedWritesWhileIgnored.Add(1)
 	}
-	h.removeMarkLocked(k, m, fd, "")
 }
 
 func (h *Handler) blockIgnoreLocked(k inodeKey) {
+	if h.neverIgnoreFull {
+		return
+	}
+	if _, ok := h.neverIgnore[k]; ok {
+		return
+	}
+	if h.MaxDigests > 0 && len(h.neverIgnore) >= h.MaxDigests {
+		h.neverIgnoreFull = true
+		h.neverIgnore = nil
+		return
+	}
 	if h.neverIgnore == nil {
 		h.neverIgnore = make(map[inodeKey]struct{})
 	}
@@ -1431,21 +1453,24 @@ func (h *Handler) blockIgnoreLocked(k inodeKey) {
 }
 
 // removeMarkLocked removes k's mark through dirfd and path (an empty path
-// marks dirfd's own object). ENOENT: the kernel holds no such mark (the
-// inode was evicted, and its mark with it), so nothing is suppressed. Any
-// other refusal keeps the inode on the books so a later write of it
-// retries, and is counted: its reads stay undelivered, a gap unless the
-// file is still build cache, which is never a material.
-func (h *Handler) removeMarkLocked(k inodeKey, m ignoreMark, dirfd int, path string) bool {
-	if err := fanotifyMark(h.fd, unix.FAN_MARK_REMOVE|m.flag, unix.FAN_OPEN_PERM, dirfd, path); err != nil && !errors.Is(err, unix.ENOENT) {
+// marks dirfd's own object). removed reports that k is off the books; live
+// that the kernel held the mark, so reads may have been hidden by it.
+// ENOENT: the kernel holds no such mark (the inode was evicted, and its
+// mark with it, and the number may since name another file), so nothing
+// was suppressed. Any other refusal keeps the inode on the books so a later
+// write of it retries, and is counted: its reads stay undelivered, a gap
+// unless the file is still build cache, which is never a material.
+func (h *Handler) removeMarkLocked(k inodeKey, m ignoreMark, dirfd int, path string) (removed, live bool) {
+	err := fanotifyMark(h.fd, unix.FAN_MARK_REMOVE|m.flag, unix.FAN_OPEN_PERM, dirfd, path)
+	if err != nil && !errors.Is(err, unix.ENOENT) {
 		if !h.cacheNow(m, dirfd) {
 			h.stats.IgnoreMarkRemoveErrors.Add(1)
 		}
-		return false
+		return false, false
 	}
 	delete(h.ignoredInodes, k)
 	h.stats.IgnoreMarksRemoved.Add(1)
-	return true
+	return true, err == nil
 }
 
 // inodeKey names an inode across the marked filesystems: an inode number

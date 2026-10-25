@@ -57,6 +57,10 @@ func DefaultCachePatterns() map[string]struct{} {
 		"**/go-build*/**":    {}, // GOCACHE (default ~/.cache/go-build; also /tmp/go-build*)
 		"**/go/pkg/mod/**":   {}, // module cache: download cache AND extracted module source ($GOMODCACHE/<mod>@<ver>/…)
 		"**/go/pkg/sumdb/**": {}, // checksum database cache
+		// Telemetry counters (os.UserConfigDir()/go/telemetry): every go
+		// command rewrites them through a shared mapping. Not inputs, and
+		// recorded or not by which go process opened one last (#15568).
+		"**/.config/go/telemetry/**": {},
 
 		// ─── Python ───
 		"**/__pycache__/**":   {},
@@ -249,6 +253,7 @@ func systemCachePathsFromEnv(keep func(tempRoot bool) bool) []string {
 		{"GOCACHE", suffixWholeTree, false},
 		{"GOMODCACHE", suffixWholeTree, false}, // whole module cache is build-internal: download cache + extracted source
 		{"GOTMPDIR", suffixWholeTree, false},
+		{"XDG_CONFIG_HOME", "/go/telemetry/**", false}, // os.UserConfigDir() when set
 
 		// ─── Rust / Cargo ───
 		{"CARGO_HOME", "/registry/cache/**", false},

@@ -82,3 +82,47 @@ func TestCacheMatcher_GOMODCACHEEnv(t *testing.T) {
 		t.Error("download cache under GOMODCACHE should still be cache")
 	}
 }
+
+// The Go toolchain's telemetry counters (os.UserConfigDir()/go/telemetry)
+// are rewritten through a shared mapping by every go command. They are not
+// build inputs, and whether one is recorded depended on which go process
+// opened it last, so a material set flickered between runs (#15568). They
+// are cache wherever the home is, and under XDG_CONFIG_HOME when set.
+func TestCacheMatcher_GoTelemetry(t *testing.T) {
+	orig := getEnvForCachePath
+	getEnvForCachePath = func(k string) string {
+		if k == "XDG_CONFIG_HOME" {
+			return "/custom/config"
+		}
+		return ""
+	}
+	defer func() { getEnvForCachePath = orig }()
+	env, errs := NewCachePathMatcher(ResolveCachePatterns(CachePatternOptions{DisableDefaults: true}))
+	if len(errs) != 0 {
+		t.Fatalf("pattern compile errors: %v", errs)
+	}
+	if !env.Matches("/custom/config/go/telemetry/local/compile@go1.26.4-go1.26.4-linux-amd64-2026-10-25.v1.count") {
+		t.Error("a telemetry counter under XDG_CONFIG_HOME should be cache")
+	}
+	m, errs := NewCachePathMatcher(ResolveCachePatterns(CachePatternOptions{DisableSystemQuery: true}))
+	if len(errs) != 0 {
+		t.Fatalf("pattern compile errors: %v", errs)
+	}
+	for _, p := range []string{
+		"/root/.config/go/telemetry/local/asm@go1.26.4-go1.26.4-linux-amd64-2026-10-25.v1.count",
+		"/home/runner/.config/go/telemetry/local/weekends",
+		"/home/runner/.config/go/telemetry/mode",
+	} {
+		if !m.Matches(p) {
+			t.Errorf("expected %q to be classified as cache, but it was not", p)
+		}
+	}
+	for _, p := range []string{
+		"/home/runner/work/svc/go/telemetry/counter.go", // a repo's own go/telemetry package
+		"/home/runner/.config/go/env",                   // go env -w settings change the build
+	} {
+		if m.Matches(p) {
+			t.Errorf("expected %q to be a material, but it was classified as cache", p)
+		}
+	}
+}

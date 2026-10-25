@@ -234,6 +234,38 @@ func TestSharedWritableMappingDropsAndBlocksTheMark(t *testing.T) {
 	nilHandler.SharedWritableMapping(1, 7) // nil-safe: no fanotify session
 }
 
+// A build tool's scratch file in a cache root (gcc's /tmp/cc*.s) is often
+// unlinked before its close-write is handled, the event being delivered
+// asynchronously. A deleted file has no other name to be read through, so
+// it is still judged by the path it had: no window. The likely cause of a
+// fanotify-rewrite-window gap on tracebench's c-make in 1 of 2 runs (#15568).
+func TestARewriteOfADeletedCacheFileIsNoWindow(t *testing.T) {
+	prev := fanotifyMark
+	fanotifyMark = func(int, uint, uint64, int, string) error { return nil }
+	t.Cleanup(func() { fanotifyMark = prev })
+	cache := t.TempDir()
+	p := filepath.Join(cache, "cc1.s")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k := statKey(t, p)
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{},
+		SkipHash: func(s string) bool { return strings.HasPrefix(s, cache+"/") }}
+	h.maybeIgnoreInode(k, p, true)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	h.unignoreWritten(k, int(f.Fd()))
+	if s := h.GetStats(); s.UnobservedRewriteWindows != 0 || s.IgnoreMarksRemoved != 1 {
+		t.Fatalf("windows=%d removed=%d, want 0 and 1", s.UnobservedRewriteWindows, s.IgnoreMarksRemoved)
+	}
+}
+
 // The file was renamed since its mark was added, so its old path names
 // nothing (or another file). A lookup that does not reach the inode says
 // nothing about the mark: no removal is tried there, the inode stays on the
@@ -403,5 +435,67 @@ func TestARewriteOfACacheFileIsNoWindow(t *testing.T) {
 				t.Fatalf("mapping: shared=%d, want %d; stats=%+v", s.SharedWritesWhileIgnored, tc.wantWindows, s)
 			}
 		})
+	}
+}
+
+// Every close-write on the marked filesystems, a foreign process's
+// included, puts its inode on the never-ignore list, so on a busy host the
+// list would grow without bound. It is capped by MaxDigests. Past the cap
+// the handler adds no hash-once mark at all: an inode it can no longer
+// remember as written must not be marked, and a mark already live is still
+// removed on its close-write (review of #15574, #15602).
+func TestTheNeverIgnoreListIsBoundedAndFailsClosed(t *testing.T) {
+	var calls []uint
+	prev := fanotifyMark
+	fanotifyMark = func(_ int, flags uint, _ uint64, _ int, _ string) error {
+		calls = append(calls, flags)
+		return nil
+	}
+	t.Cleanup(func() { fanotifyMark = prev })
+	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}, MaxDigests: 3}
+	h.maybeIgnoreInode(inodeKey{1, 100}, "/w/live", false)
+	for i := uint64(1); i <= 10; i++ {
+		h.unignoreWritten(inodeKey{1, i}, -1)
+	}
+	if n := len(h.neverIgnore); n > 3 {
+		t.Fatalf("never-ignore list holds %d inodes past a cap of 3", n)
+	}
+	h.maybeIgnoreInode(inodeKey{1, 50}, "/w/new", false) // not remembered, so not markable
+	h.unignoreWritten(inodeKey{1, 100}, -1)              // the live mark still comes off
+	want := []uint{unix.FAN_MARK_ADD | unix.FAN_MARK_IGNORE, unix.FAN_MARK_REMOVE | unix.FAN_MARK_IGNORE}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("mark calls past the cap = %#x, want %#x", calls, want)
+	}
+}
+
+// The books are keyed by inode number, and a deleted file's mark goes with
+// its inode while the entry stays. When the number comes back on a new file
+// (gcc's /tmp/cc*.s do this within one build, measured on tracebench's
+// c-make), that file's close-write finds the stale entry and the kernel
+// answers ENOENT: there was no mark, so nothing was hidden and no window is
+// counted.
+func TestAStaleEntryForAReusedInodeIsNoWindow(t *testing.T) {
+	prev := fanotifyMark
+	fanotifyMark = func(_ int, flags uint, _ uint64, _ int, _ string) error {
+		if flags&unix.FAN_MARK_REMOVE != 0 {
+			return unix.ENOENT
+		}
+		return nil
+	}
+	t.Cleanup(func() { fanotifyMark = prev })
+	dir := t.TempDir()
+	p := filepath.Join(dir, "header.h")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k := statKey(t, p)
+	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}}
+	h.maybeIgnoreInode(k, p, false)
+	h.unignoreWritten(k, -1)
+	h.ignoredInodes[k] = ignoreMark{path: p} // a second stale entry, for the mapping hook
+	h.SharedWritableMapping(k.dev, k.ino)
+	if s := h.GetStats(); s.UnobservedRewriteWindows != 0 || s.SharedWritesWhileIgnored != 0 || s.IgnoreMarkRemoveErrors != 0 {
+		t.Fatalf("windows=%d shared=%d removeErrors=%d after removals the kernel answered ENOENT, want 0, 0, 0",
+			s.UnobservedRewriteWindows, s.SharedWritesWhileIgnored, s.IgnoreMarkRemoveErrors)
 	}
 }

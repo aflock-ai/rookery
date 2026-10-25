@@ -107,8 +107,9 @@ func TestEBPFMmapIsNamedThroughAReusedAndADup2dFd(t *testing.T) {
 	}
 }
 
-// mmapReuseCSource maps file A, deletes it, creates B (where the filesystem
-// may hand it A's inode number) and maps it, printing both inode numbers.
+// mmapReuseCSource maps file A and deletes it, then creates files until the
+// filesystem hands one A's inode number (up to 256), maps that one, and
+// prints both inode numbers and its path; "a 0 -" when none reused it.
 const mmapReuseCSource = `
 #include <stdio.h>
 #include <fcntl.h>
@@ -132,9 +133,20 @@ static long map(const char *p) {
 int main(int argc, char **argv) {
     long a = map(argv[1]);
     if (a < 0 || unlink(argv[1]) < 0) return 1;
-    long b = map(argv[2]);
-    if (b < 0) return 1;
-    printf("%ld %ld\n", a, b);
+    char p[4096];
+    for (int i = 0; i < 256; i++) {
+        snprintf(p, sizeof p, "%s.%d", argv[2], i);
+        int fd = open(p, O_RDWR | O_CREAT | O_EXCL, 0600);
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) < 0) return 1;
+        close(fd);
+        if ((long)st.st_ino != a) continue;
+        long b = map(p);
+        if (b < 0) return 1;
+        printf("%ld %ld %s\n", a, b, p);
+        return 0;
+    }
+    printf("%ld 0 -\n", a);
     return 0;
 }
 `
@@ -142,8 +154,10 @@ int main(int argc, char **argv) {
 // A filesystem that reuses a deleted file's inode number for a new file
 // must not let the first file's mmap hide the second's (review of #15594):
 // the dedup key carries the inode generation, which ext4, xfs and btrfs
-// change on reuse. Whether this run reused the number is up to the
-// filesystem; the test says which case it measured. (The struct file in
+// change on reuse. The helper creates files until one gets the deleted
+// file's number, so a key of the inode alone fails here; a filesystem that
+// never reuses one (tmpfs) skips, since nothing would be measured (#15597).
+// (The struct file in
 // the key does not separate a close and reopen of one file: the slab hands
 // the next open the same object, and the same inode needs no second event.)
 func TestEBPFMmapOfAFileOnAReusedInodeIsSurfaced(t *testing.T) {
@@ -157,8 +171,11 @@ func TestEBPFMmapOfAFileOnAReusedInodeIsSurfaced(t *testing.T) {
 	a, b := filepath.Join(dir, "a.bin"), filepath.Join(dir, "b.bin")
 	rc := runUnderEBPFRun(t, []string{bin, a, b})
 	var inoA, inoB uint64
-	if _, err := fmt.Sscanf(rc.Stdout, "%d %d", &inoA, &inoB); err != nil {
+	if _, err := fmt.Sscanf(rc.Stdout, "%d %d %s", &inoA, &inoB, &b); err != nil {
 		t.Fatalf("helper output %q: %v", rc.Stdout, err)
+	}
+	if inoB == 0 {
+		t.Skipf("the filesystem under %s did not reuse inode %d in 256 creations: no reuse to measure", dir, inoA)
 	}
 	var named []string
 	for _, p := range rc.Processes {
@@ -171,10 +188,8 @@ func TestEBPFMmapOfAFileOnAReusedInodeIsSurfaced(t *testing.T) {
 	if !slices.Contains(named, a) || !slices.Contains(named, b) {
 		t.Errorf("mmap events %q, want both %s and %s (inodes %d and %d)", named, a, b, inoA, inoB)
 	}
-	if inoA == inoB {
-		t.Logf("the filesystem reused inode %d for the new file, and its mmap was surfaced", inoA)
-	} else {
-		t.Logf("the filesystem gave the new file inode %d, not the deleted one's %d: this run did not exercise reuse", inoB, inoA)
+	if inoA != inoB {
+		t.Fatalf("the helper mapped inode %d as the reuse of %d", inoB, inoA)
 	}
 }
 
