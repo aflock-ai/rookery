@@ -38,12 +38,10 @@ import (
 // plain serial C++ build on main. These tests pin the kernel identity the
 // openat record now carries and the check against the captured descriptor.
 
-// kernelDev encodes a userspace st_dev the way the kernel's s_dev holds it
-// (MKDEV: major << 20 | minor), which is what the BPF program reads.
-func kernelDev(t *testing.T, st os.FileInfo) uint32 {
+// statDev is st's st_dev, the encoding every decoded event's Dev carries.
+func statDev(t *testing.T, st os.FileInfo) uint64 {
 	t.Helper()
-	sys := st.Sys().(*syscall.Stat_t)
-	return unix.Major(uint64(sys.Dev))<<20 | unix.Minor(uint64(sys.Dev))
+	return uint64(st.Sys().(*syscall.Stat_t).Dev) //nolint:unconvert // Stat_t.Dev width differs across GOARCH
 }
 
 // fileGeneration is path's inode generation as FS_IOC_GETVERSION reports it,
@@ -70,7 +68,7 @@ func openedAs(t *testing.T, path string) *OpenatEvent {
 		t.Fatal(err)
 	}
 	sys := st.Sys().(*syscall.Stat_t)
-	return &OpenatEvent{Path: path, Ino: sys.Ino, Dev: kernelDev(t, st), Mode: sys.Mode, Gen: fileGeneration(t, path), SizeAtOpen: uint64(st.Size())}
+	return &OpenatEvent{Path: path, Ino: sys.Ino, Dev: statDev(t, st), Mode: sys.Mode, Gen: fileGeneration(t, path), SizeAtOpen: uint64(st.Size())}
 }
 
 func TestDecodeOpenatEvent_CarriesIdentity(t *testing.T) {
@@ -92,7 +90,7 @@ func TestDecodeOpenatEvent_CarriesIdentity(t *testing.T) {
 	if openatEventSize != 4192 {
 		t.Errorf("openat record is %d bytes; the C struct is 4192", openatEventSize)
 	}
-	if ev.FD != 7 || ev.SizeAtOpen != 1234 || ev.Ino != 0xabcdef0123 || ev.Dev != 259<<20|3 ||
+	if ev.FD != 7 || ev.SizeAtOpen != 1234 || ev.Ino != 0xabcdef0123 || ev.Dev != unix.Mkdev(259, 3) ||
 		ev.Mode != unix.S_IFDIR|0o755 || ev.Gen != 0x5eed1234 ||
 		ev.Comm != "g++" || ev.Path != "/usr/lib/locale/C.utf8/LC_MESSAGES" {
 		t.Errorf("decoded %+v", ev)
@@ -279,7 +277,7 @@ func TestCapturedIsOpened_UnverifiableGenerationIsRefused(t *testing.T) {
 		t.Skip("this kernel reports an inode generation for a pipe")
 	}
 	sys := st.Sys().(*syscall.Stat_t)
-	ev := &OpenatEvent{Ino: sys.Ino, Dev: kernelDev(t, st), Mode: sys.Mode}
+	ev := &OpenatEvent{Ino: sys.Ino, Dev: statDev(t, st), Mode: sys.Mode}
 	if CapturedIsOpened(ev, r) {
 		t.Errorf("a descriptor with no verifiable inode generation must be refused")
 	}

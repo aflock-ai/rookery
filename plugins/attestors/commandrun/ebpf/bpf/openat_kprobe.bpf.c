@@ -220,8 +220,8 @@ struct security_event {
     struct cilock_evt_hdr hdr;
     char  comm[TASK_COMM_LEN];
     __u32 syscall_nr;      // SYS_PTRACE, SYS_MOUNT, SYS_MPROTECT, etc.
-    __u32 _pad;
-    __u64 args[4];         // syscall args 0..3
+    __u32 _pad;            // CILOCK_SEC_MMAP: the mapped file's kernel dev_t
+    __u64 args[4];         // syscall args 0..3 (mmap: prot, flags, fd, ino)
 };
 
 // Read-chunk event. Carries up to READ_CHUNK_BYTES of file bytes the
@@ -1881,14 +1881,26 @@ DEFINE_SECURITY_KPROBE(sendfile64_arm64,   "__arm64_sys_sendfile64",   CILOCK_SE
 #define MAP_ANONYMOUS_FLAG 0x20
 #define PROT_READ_FLAG     0x1
 
-// Per-(pid, fd) dedup so JVM-class workloads (which mmap each JAR
+// Per-(pid, file) dedup so JVM-class workloads (which mmap each JAR
 // multiple times for code/data/rodata sections) don't flood the
-// events ringbuf with duplicate "fd X is mmapped" flags. One
-// SyscallEvent per (pid, fd) is enough diagnostic signal for the
+// events ringbuf with duplicate "this file is mmapped" flags. One
+// SyscallEvent per (pid, file) is enough diagnostic signal for the
 // verifier.
+//
+// The file is the struct file mmap maps and its inode (dev, ino,
+// generation), not the fd number: a (pid, fd) key was never released, so
+// once ld.so had mapped a library through fd 3 every later file a process
+// mapped through fd 3 was dropped, the build's own inputs included
+// (#15576). The struct file pointer separates two opens of one inode
+// lifetime from another lifetime that reused the inode number; the
+// generation separates them where a filesystem reuses both.
 struct mmap_dedup_key {
     __u32 pid;
-    __s32 fd;
+    __u32 dev;
+    __u64 ino;
+    __u64 file;
+    __u32 gen;
+    __u32 _pad;
 };
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -1897,40 +1909,172 @@ struct {
     __type(value, __u8);
 } mmap_seen SEC(".maps");
 
+// mmap_via_vm[1] is set by userspace when kprobe_vm_mmap_pgoff attached:
+// the sys_mmap entry probe then only marks the call for it.
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 2);
+    __type(key, __u32);
+    __type(value, __u32);
+} mmap_via_vm SEC(".maps");
+
+// mmap_syscall marks a thread inside the mmap syscall, with the fd, prot
+// and flags it named, from the sys_mmap entry probe until vm_mmap_pgoff
+// runs (which then needs only its first argument, the file). The
+// kernel also maps files itself (the ELF loader maps the executable and
+// its interpreter during execve); those are not the tracee's mmap reads
+// and carry no fd, so vm_mmap_pgoff reports only a call the syscall made.
+struct mmap_call {
+    __s64 fd;
+    __u64 prot;
+    __u64 flags;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 8192);
+    __type(key, __u32); // thread id
+    __type(value, struct mmap_call);
+} mmap_syscall SEC(".maps");
+
+// MMAP_IDENT_UNVERIFIED (args[0] bit 63): the file was read from the fd
+// table before mmap took its reference (the sys_mmap fallback), so a
+// concurrent dup2 may have swapped it; userspace must not name the event
+// by that identity.
+#define MMAP_IDENT_UNVERIFIED (1ULL << 63)
+
+// emit_mmap_file_once emits a CILOCK_SEC_MMAP security event once per
+// (pid, file): args = prot (bit 63: MMAP_IDENT_UNVERIFIED), flags (high 32
+// bits: the inode generation), fd, inode number; the event's spare word
+// carries the kernel dev_t, so userspace names the file by the inode
+// lifetime the kernel mapped, not by whatever it last saw opened at that
+// fd number.
 static __always_inline void
-emit_mmap_once(__u64 prot, __u64 flags, __u64 fd)
+emit_mmap_file_once(struct file *file, __u64 prot, __u64 flags, __s64 fd, int verified)
 {
-    __u32 pid = (__u32)(bpf_get_current_pid_tgid() & 0xffffffff);
-    struct mmap_dedup_key k = {.pid = pid, .fd = (__s32)fd};
+    if (!file) return;
+    if ((flags & MAP_ANONYMOUS_FLAG) != 0) return;
+    if ((prot & PROT_READ_FLAG) == 0) return;
+    __u32 cur_pid, cur_tgid, cur_ppid;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
+    struct inode *inode = BPF_CORE_READ(file, f_inode);
+    if (!inode) return;
+    struct mmap_dedup_key k = {
+        .pid  = (__u32)(bpf_get_current_pid_tgid() & 0xffffffff),
+        .dev  = (__u32)BPF_CORE_READ(inode, i_sb, s_dev),
+        .ino  = (__u64)BPF_CORE_READ(inode, i_ino),
+        .file = (__u64)file,
+        .gen  = (__u32)BPF_CORE_READ(inode, i_generation),
+    };
     if (bpf_map_lookup_elem(&mmap_seen, &k)) return;
     __u8 one = 1;
     bpf_map_update_elem(&mmap_seen, &k, &one, BPF_ANY);
-    emit_security(CILOCK_SEC_MMAP, prot, flags, fd, 0);
+
+    struct security_event ev = {};
+    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid, cur_ppid);
+    ev.syscall_nr = CILOCK_SEC_MMAP;
+    ev._pad = k.dev;
+    ev.args[0] = (prot & 0xffffffff) | (verified ? 0 : MMAP_IDENT_UNVERIFIED);
+    ev.args[1] = (flags & 0xffffffff) | ((__u64)k.gen << 32);
+    ev.args[2] = (__u64)fd;
+    ev.args[3] = k.ino;
+    bpf_get_current_comm(ev.comm, sizeof(ev.comm));
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
+}
+
+// vm_mmap_pgoff(file, addr, len, prot, flag, pgoff) is where the mmap
+// syscall hands the kernel the struct file it took a reference on, so the
+// file named here is the one mapped even if another thread dup2s over the
+// fd during the call. Userspace attaches it in place of the sys_mmap
+// fallbacks below when the symbol exists.
+SEC("kprobe/vm_mmap_pgoff")
+int BPF_KPROBE(kprobe_vm_mmap_pgoff, struct file *file)
+{
+    __u32 tid = (__u32)(bpf_get_current_pid_tgid() & 0xffffffff);
+    struct mmap_call *call = bpf_map_lookup_elem(&mmap_syscall, &tid);
+    if (!call) return 0; // the kernel's own mapping (execve), not a tracee mmap
+    struct mmap_call c = *call;
+    bpf_map_delete_elem(&mmap_syscall, &tid);
+    emit_mmap_file_once(file, c.prot, c.flags, c.fd, 1);
+    return 0;
+}
+
+// The mmap syscall's return clears its marker, so a call that failed before
+// reaching vm_mmap_pgoff (a bad fd) leaves nothing for the next kernel
+// mapping on this thread (the ELF loader's, in a later execve) to take.
+static __always_inline void
+mmap_syscall_return(void)
+{
+    __u32 tid = (__u32)(bpf_get_current_pid_tgid() & 0xffffffff);
+    bpf_map_delete_elem(&mmap_syscall, &tid);
+}
+
+SEC("kretprobe/__arm64_sys_mmap")
+int BPF_KRETPROBE(kretprobe_mmap_arm64, long ret)
+{
+    mmap_syscall_return();
+    return 0;
+}
+
+SEC("kretprobe/__x64_sys_mmap")
+int BPF_KRETPROBE(kretprobe_mmap_x64, long ret)
+{
+    mmap_syscall_return();
+    return 0;
+}
+
+// mmap_fd_file reads the struct file fd names in the calling task, for the
+// sys_mmap fallback on a kernel without a vm_mmap_pgoff probe point. It
+// reads the descriptor before mmap does, so a concurrent dup2 can make it
+// name another file; vm_mmap_pgoff does not have that race.
+static __always_inline struct file *
+mmap_fd_file(__s64 fd)
+{
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    if (!task || fd < 0) return NULL;
+    struct files_struct *files = BPF_CORE_READ(task, files);
+    if (!files) return NULL;
+    struct fdtable *fdt = BPF_CORE_READ(files, fdt);
+    if (!fdt || (__u64)fd >= (__u64)BPF_CORE_READ(fdt, max_fds)) return NULL;
+    struct file **fd_array = BPF_CORE_READ(fdt, fd);
+    struct file *file = NULL;
+    if (fd_array) bpf_probe_read_kernel(&file, sizeof(file), &fd_array[fd]);
+    return file;
+}
+
+// mmap_syscall_entry records the fd for vm_mmap_pgoff (vm == 1) or, as the
+// fallback, emits from the fd table itself (vm == 0).
+static __always_inline void
+mmap_syscall_entry(__u64 prot, __u64 flags, __s64 fd)
+{
+    __u32 one = 1;
+    __u32 *vm = bpf_map_lookup_elem(&mmap_via_vm, &one);
+    if (vm && *vm) {
+        __u32 cur_pid, cur_tgid, cur_ppid;
+        if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return; // not the build: mark nothing
+        __u32 tid = (__u32)(bpf_get_current_pid_tgid() & 0xffffffff);
+        struct mmap_call c = {.fd = fd, .prot = prot, .flags = flags};
+        bpf_map_update_elem(&mmap_syscall, &tid, &c, BPF_ANY);
+        return;
+    }
+    emit_mmap_file_once(mmap_fd_file(fd), prot, flags, fd, 0);
 }
 
 SEC("kprobe/__arm64_sys_mmap")
 int BPF_KPROBE(kprobe_mmap_arm64, struct pt_regs *regs)
 {
-    __u64 prot  = (__u64)PT_REGS_PARM3_CORE_SYSCALL(regs);
-    __u64 flags = (__u64)PT_REGS_PARM4_CORE_SYSCALL(regs);
-    __u64 fd    = (__u64)PT_REGS_PARM5_CORE_SYSCALL(regs);
-    if ((flags & MAP_ANONYMOUS_FLAG) != 0) return 0;
-    if ((prot & PROT_READ_FLAG) == 0) return 0;
-    if ((__s64)fd < 0) return 0;
-    emit_mmap_once(prot, flags, fd);
+    mmap_syscall_entry((__u64)PT_REGS_PARM3_CORE_SYSCALL(regs),
+                       (__u64)PT_REGS_PARM4_CORE_SYSCALL(regs),
+                       (__s64)PT_REGS_PARM5_CORE_SYSCALL(regs));
     return 0;
 }
 
 SEC("kprobe/__x64_sys_mmap")
 int BPF_KPROBE(kprobe_mmap_x64, struct pt_regs *regs)
 {
-    __u64 prot  = (__u64)PT_REGS_PARM3_CORE_SYSCALL(regs);
-    __u64 flags = (__u64)PT_REGS_PARM4_CORE_SYSCALL(regs);
-    __u64 fd    = (__u64)PT_REGS_PARM5_CORE_SYSCALL(regs);
-    if ((flags & MAP_ANONYMOUS_FLAG) != 0) return 0;
-    if ((prot & PROT_READ_FLAG) == 0) return 0;
-    if ((__s64)fd < 0) return 0;
-    emit_mmap_once(prot, flags, fd);
+    mmap_syscall_entry((__u64)PT_REGS_PARM3_CORE_SYSCALL(regs),
+                       (__u64)PT_REGS_PARM4_CORE_SYSCALL(regs),
+                       (__s64)PT_REGS_PARM5_CORE_SYSCALL(regs));
     return 0;
 }
 

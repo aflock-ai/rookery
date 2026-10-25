@@ -255,6 +255,10 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		EV   *ebpf.OpenatEvent
 	}
 	openPaths := make(map[pidFdKey]*openInfo)
+	// openByInode names every inode the trace saw opened, so an mmap event
+	// (which carries the mapped inode) is named by the file the kernel
+	// mapped even through a dup2'd or reused fd (#15576).
+	openByInode := make(map[ebpfInode]string)
 	// Write-tap content is OFF (write chunks dropped in the loop below) and
 	// the eBPF openat content-hash is skipped when fanotify is active —
 	// fanotify (open-perm, hash-once) is the authoritative content source.
@@ -397,6 +401,9 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 					// overwrites the prior entry.
 					k := pidFdKey{PID: ev.Openat.PID, FD: ev.Openat.FD}
 					openPaths[k] = &openInfo{Path: ev.Openat.Path, EV: ev.Openat}
+					if ev.Openat.Ino != 0 && ev.Openat.Path != "" {
+						openByInode[ebpfInode{dev: ev.Openat.Dev, ino: ev.Openat.Ino, gen: ev.Openat.Gen}] = ev.Openat.Path
+					}
 				}
 				// Hand off to the parallel capture pool. Consumer stays
 				// microsecond-per-event; capturers do os.Open in
@@ -432,16 +439,21 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				// in-flight openPaths table so SyscallEvent.Path /
 				// Detail can carry the human-meaningful target.
 				secEv := ev.Security
+				openAt := func(fd int32) *ebpf.OpenatEvent {
+					if oi := openPaths[pidFdKey{PID: secEv.PID, FD: fd}]; fd >= 0 && oi != nil {
+						return oi.EV
+					}
+					return nil
+				}
 				resolvedPaths := resolveSecurityFds(secEv, func(fd int32) string {
-					if fd < 0 {
-						return ""
+					if oe := openAt(fd); oe != nil {
+						return oe.Path
 					}
-					oi, ok := openPaths[pidFdKey{PID: secEv.PID, FD: fd}]
-					if !ok || oi == nil {
-						return ""
-					}
-					return oi.Path
+					return ""
 				})
+				if secEv.SyscallNr == ebpfSecMmap {
+					resolvedPaths = fdResolvedPaths{Primary: mmapPath(secEv, openAt, openByInode)}
+				}
 				recordEBPFSecurity(pctx, secEv, resolvedPaths)
 			case ev.Write != nil:
 				otherTotal.Add(1)
@@ -1325,6 +1337,38 @@ type fdResolvedPaths struct {
 	// Secondary is the destination side for two-fd transfers
 	// (sendfile in→out, copy_file_range src→dst, splice in→out).
 	Secondary string
+}
+
+// ebpfSecMmap is CILOCK_SEC_MMAP, the security event tag for a file-backed
+// mmap with PROT_READ.
+const ebpfSecMmap = 116
+
+// ebpfInode is a file's identity from an eBPF event: st_dev (converted at
+// decode) and the inode number.
+type ebpfInode struct {
+	dev uint64
+	ino uint64
+	gen uint32
+}
+
+// mmapPath names the file an mmap event mapped. The event carries the
+// mapped inode lifetime (Dev, Args[3], Gen); the fd table's entry is used
+// only when the open it remembers is that inode lifetime, because a reused
+// or dup2'd fd number, or a reused inode number, would otherwise name a
+// different file. Failing that, an open of that inode lifetime in the trace
+// names it. A file the trace never saw opened stays unnamed
+// (recordEBPFSecurity counts it), and so does an event whose identity the
+// kernel side could not verify (IdentityUnverified).
+func mmapPath(ev *ebpf.SecurityEvent, openAt func(fd int32) *ebpf.OpenatEvent, byInode map[ebpfInode]string) string {
+	if ev.IdentityUnverified || ev.Args[3] == 0 {
+		return ""
+	}
+	fd := int32(ev.Args[2]) //nolint:gosec // G115: the low 32 bits are the fd the BPF side read
+	id := ebpfInode{dev: ev.Dev, ino: ev.Args[3], gen: ev.Gen}
+	if oe := openAt(fd); oe != nil && oe.Ino == id.ino && oe.Dev == id.dev && oe.Gen == id.gen {
+		return oe.Path
+	}
+	return byInode[id]
 }
 
 // resolveSecurityFds looks up the file paths the security event's fd

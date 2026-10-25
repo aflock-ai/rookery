@@ -280,12 +280,13 @@ type OpenatEvent struct {
 	PathLen     uint32
 	Flags       uint32 // openat() flags: O_RDONLY/O_WRONLY/O_CREAT/...
 	SizeAtOpen  uint64
-	// Ino, Dev (kernel MKDEV encoding), Mode and Gen (the inode's
+	// Ino, Dev (stat(2)'s st_dev encoding, converted from the kernel's
+	// MKDEV at decode; see userDev), Mode and Gen (the inode's
 	// i_generation, which changes when an inode number is reused) identify
 	// the opened file at openat return; all zero when the kernel could not
 	// read it. See CapturedIsOpened.
 	Ino  uint64
-	Dev  uint32
+	Dev  uint64
 	Mode uint32
 	Gen  uint32
 	Comm string
@@ -380,7 +381,7 @@ type FileOpEvent struct {
 type PathIdent struct {
 	Kind                         uint32 // PathOpRename / PathOpUnlink / PathOpChmod
 	ObjIno, OldDirIno, NewDirIno uint64
-	ObjDev, OldDirDev, NewDirDev uint32
+	ObjDev, OldDirDev, NewDirDev uint64 // st_dev encoding (userDev)
 	OldName, NewName             string
 }
 
@@ -406,7 +407,16 @@ type SecurityEvent struct {
 	EventHeader
 	Comm      string
 	SyscallNr uint32
-	Args      [4]uint64
+	// Dev is the mapped file's device in st_dev encoding (userDev) on an
+	// mmap event, whose Args[3] is its inode number and Gen its inode
+	// generation; zero on every other event. IdentityUnverified marks an
+	// mmap whose file was read from the fd table before mmap took its
+	// reference (no vm_mmap_pgoff probe), so a concurrent dup2 may have
+	// swapped it: it must not be named by that identity.
+	Dev                uint64
+	Gen                uint32
+	IdentityUnverified bool
+	Args               [4]uint64
 }
 
 // bpfObjBytes is the committed object for this GOARCH: bpf_object_amd64.go
@@ -747,6 +757,15 @@ func Open() (*Consumer, error) {
 		}
 		if kprobeSyms[i] == SendHookSymbol {
 			c.sendHook = true
+		}
+		if progName == "kprobe_vm_mmap_pgoff" {
+			// The sys_mmap entry probe now only marks the call; the
+			// file is read where mmap holds it (#15576).
+			if m, ok := coll.Maps["mmap_via_vm"]; ok {
+				if err := m.Put(uint32(1), uint32(1)); err != nil {
+					return nil, fmt.Errorf("enable vm_mmap_pgoff naming: %w", err)
+				}
+			}
 		}
 	}
 	// Attach the sched_process_fork raw tracepoint. This adds child
@@ -1465,7 +1484,10 @@ func archKprobeNames() ([]string, []string) {
 				"kprobe_dup2_x64", "kprobe_dup3_x64",
 				"kprobe_copy_file_range_x64", "kprobe_splice_x64",
 				"kprobe_sendfile_x64", "kprobe_sendfile64_x64",
-				"kprobe_mmap_x64",
+				// mmap: vm_mmap_pgoff names the file mmap maps; the
+				// syscall entry marks the call for it (or emits itself,
+				// from the fd table, where vm_mmap_pgoff cannot be probed).
+				"kprobe_vm_mmap_pgoff", "kprobe_mmap_x64", "kretprobe_mmap_x64",
 				// V2 Phase 8 primary fork hook (Tetragon pattern):
 				// kprobe/wake_up_new_task fires when child task_struct
 				// is fully set up but before the child runs. Hereditary
@@ -1507,7 +1529,7 @@ func archKprobeNames() ([]string, []string) {
 				"__x64_sys_dup2", "__x64_sys_dup3",
 				"__x64_sys_copy_file_range", "__x64_sys_splice",
 				"__x64_sys_sendfile", "__x64_sys_sendfile64",
-				"__x64_sys_mmap",
+				"vm_mmap_pgoff", "__x64_sys_mmap", "__x64_sys_mmap",
 				"wake_up_new_task",
 				"__x64_sys_clone", "__x64_sys_clone3",
 				"__x64_sys_vfork", "__x64_sys_fork",
@@ -1537,7 +1559,7 @@ func archKprobeNames() ([]string, []string) {
 				"kprobe_dup3_arm64",
 				"kprobe_copy_file_range_arm64", "kprobe_splice_arm64",
 				"kprobe_sendfile_arm64", "kprobe_sendfile64_arm64",
-				"kprobe_mmap_arm64",
+				"kprobe_vm_mmap_pgoff", "kprobe_mmap_arm64", "kretprobe_mmap_arm64",
 				// V2 Phase 8 primary fork hook (kernel-internal, arch-neutral).
 				"kprobe_wake_up_new_task",
 				// V2 fork-watch belt:
@@ -1567,7 +1589,7 @@ func archKprobeNames() ([]string, []string) {
 				"__arm64_sys_dup3",
 				"__arm64_sys_copy_file_range", "__arm64_sys_splice",
 				"__arm64_sys_sendfile", "__arm64_sys_sendfile64",
-				"__arm64_sys_mmap",
+				"vm_mmap_pgoff", "__arm64_sys_mmap", "__arm64_sys_mmap",
 				"wake_up_new_task",
 				"__arm64_sys_clone", "__arm64_sys_clone3",
 				"__arm64_sys_read", "__arm64_sys_read",
@@ -1744,14 +1766,27 @@ func decodeFileOpEvent(raw []byte) (*FileOpEvent, error) {
 		ObjIno:    binary.LittleEndian.Uint64(id[0:]),
 		OldDirIno: binary.LittleEndian.Uint64(id[8:]),
 		NewDirIno: binary.LittleEndian.Uint64(id[16:]),
-		ObjDev:    binary.LittleEndian.Uint32(id[24:]),
-		OldDirDev: binary.LittleEndian.Uint32(id[28:]),
-		NewDirDev: binary.LittleEndian.Uint32(id[32:]),
+		ObjDev:    userDev(binary.LittleEndian.Uint32(id[24:])),
+		OldDirDev: userDev(binary.LittleEndian.Uint32(id[28:])),
+		NewDirDev: userDev(binary.LittleEndian.Uint32(id[32:])),
 		Kind:      binary.LittleEndian.Uint32(id[36:]),
 		OldName:   readCStr(id[40 : 40+pathopNameLen]),
 		NewName:   readCStr(id[40+pathopNameLen : 40+2*pathopNameLen]),
 	}
 	return ev, nil
+}
+
+// userDev converts a device number as the BPF program reads it from the
+// kernel's s_dev (MKDEV: major << 20 | minor, 20 minor bits) to stat(2)'s
+// st_dev encoding. Every event is converted here, at decode, so a device
+// from an eBPF event compares equal to the st_dev the ptrace tracer, the
+// fanotify handler and os.Stat report for the same file. Zero stays zero
+// (the kernel could not read the identity).
+func userDev(k uint32) uint64 {
+	if k == 0 {
+		return 0
+	}
+	return unix.Mkdev(k>>20, k&(1<<20-1))
 }
 
 func decodeSecurityEvent(raw []byte) (*SecurityEvent, error) {
@@ -1766,12 +1801,24 @@ func decodeSecurityEvent(raw []byte) (*SecurityEvent, error) {
 		EventHeader: h,
 		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
 		SyscallNr:   binary.LittleEndian.Uint32(raw[syscallOff:]),
+		Dev:         userDev(binary.LittleEndian.Uint32(raw[syscallOff+4:])),
 	}
 	for i := 0; i < 4; i++ {
 		ev.Args[i] = binary.LittleEndian.Uint64(raw[argsOff+i*8:])
 	}
+	if ev.SyscallNr == secMmap {
+		// prot and flags are 32-bit; the BPF side packs the identity flag
+		// into prot's bit 63 and the inode generation into flags' high word.
+		ev.IdentityUnverified = ev.Args[0]>>63 == 1
+		ev.Gen = uint32(ev.Args[1] >> 32)
+		ev.Args[0] &= 0xffffffff
+		ev.Args[1] &= 0xffffffff
+	}
 	return ev, nil
 }
+
+// secMmap is CILOCK_SEC_MMAP in openat_kprobe.bpf.c.
+const secMmap = 116
 
 func decodeWriteEvent(raw []byte) (*WriteEvent, error) {
 	if len(raw) < writeEventSize {
@@ -2043,7 +2090,7 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 		Flags:       binary.LittleEndian.Uint32(raw[flagsOff:]),
 		SizeAtOpen:  binary.LittleEndian.Uint64(raw[sizeOff:]),
 		Ino:         binary.LittleEndian.Uint64(raw[inoOff:]),
-		Dev:         binary.LittleEndian.Uint32(raw[devOff:]),
+		Dev:         userDev(binary.LittleEndian.Uint32(raw[devOff:])),
 		Mode:        binary.LittleEndian.Uint32(raw[modeOff:]),
 		Gen:         binary.LittleEndian.Uint32(raw[genOff:]),
 		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),

@@ -36,14 +36,13 @@ import (
 )
 
 // dirIdent is dir's identity as the kernel's s_dev and i_ino encode it.
-func dirIdent(t *testing.T, dir string) (uint32, uint64) {
+func dirIdent(t *testing.T, dir string) (uint64, uint64) {
 	t.Helper()
 	var st unix.Stat_t
 	if err := unix.Stat(dir, &st); err != nil {
 		t.Fatal(err)
 	}
-	dev := uint64(st.Dev) //nolint:unconvert // Stat_t.Dev width differs across GOARCH
-	return uint32(unix.Major(dev)<<20 | unix.Minor(dev)), st.Ino
+	return uint64(st.Dev), st.Ino //nolint:unconvert // Stat_t.Dev width differs across GOARCH
 }
 
 func newEBPFPctx() *ptraceContext {

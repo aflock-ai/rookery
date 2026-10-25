@@ -18,6 +18,8 @@ package ebpf
 import (
 	"encoding/binary"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // The file_mutation_event layout the kernel emits (#13423): the BTF of the
@@ -61,7 +63,7 @@ func TestDecodeFileOpEventReadsRetAndIdentity(t *testing.T) {
 	if ev.Ret != -2 || !ev.IdentOK || ev.PID != 4242 || ev.Path != "src/a" || ev.Path2 != "src/b" || ev.KName != KNamePath|KNamePath2 {
 		t.Fatalf("decoded %+v", ev)
 	}
-	want := PathIdent{Kind: PathOpRename, ObjIno: 11, OldDirIno: 22, NewDirIno: 33, ObjDev: 1, OldDirDev: 2, NewDirDev: 3, OldName: "a", NewName: "b"}
+	want := PathIdent{Kind: PathOpRename, ObjIno: 11, OldDirIno: 22, NewDirIno: 33, ObjDev: unix.Mkdev(0, 1), OldDirDev: unix.Mkdev(0, 2), NewDirDev: unix.Mkdev(0, 3), OldName: "a", NewName: "b"}
 	if ev.Ident != want {
 		t.Fatalf("ident %+v, want %+v", ev.Ident, want)
 	}

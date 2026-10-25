@@ -278,8 +278,7 @@ func CapturedIsOpened(ev *OpenatEvent, f *os.File) bool {
 	if ev.Mode&unix.S_IFMT != uint32(sys.Mode)&unix.S_IFMT { //nolint:unconvert // Stat_t.Mode width differs across GOARCH
 		return false
 	}
-	dev := uint64(sys.Dev)                                                          //nolint:unconvert // Stat_t.Dev width differs across GOARCH
-	if uint64(sys.Ino) != ev.Ino || unix.Major(dev)<<20|unix.Minor(dev) != ev.Dev { //nolint:unconvert // Stat_t.Ino width differs across GOARCH
+	if uint64(sys.Ino) != ev.Ino || uint64(sys.Dev) != ev.Dev { //nolint:unconvert // Stat_t field widths differ across GOARCH
 		return false
 	}
 	gen, ok := inodeGeneration(f)
