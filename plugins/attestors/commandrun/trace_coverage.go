@@ -85,6 +85,10 @@ const (
 	// which does not go through the tracer's process filter, hashed files the
 	// build's process group opened. The tracer lost the build's opens (#15543).
 	GapOpensUnrecorded = "opens-unrecorded"
+	// GapFilesInherited: regular files the build inherited open from before
+	// the trace. A read or write through such a descriptor makes no open, so
+	// neither the tracer nor fanotify records the file (#15638).
+	GapFilesInherited = "files-inherited"
 	// GapProbeEventsMissed: probe hits the kernel did not run the eBPF
 	// program for, so their events were never emitted. GapProbeMissesUnmeasured:
 	// probes whose missed count the kernel does not report.
@@ -373,6 +377,7 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 				"maxactive, or a probe that fired inside another BPF program); their events were never emitted and are not in the trace")
 		addCount(GapProbeMissesUnmeasured, d.ProbesMissedUnmeasured,
 			"probes whose missed count could not be read (neither link info, Linux 6.7 on, nor tracefs's kprobe_profile); events they skipped are counted nowhere")
+		addCount(GapFilesInherited, uint64(len(d.InheritedFiles)), inheritedFilesDetail(d.InheritedFiles))
 		c.Network = deriveNetworkCoverage(in.Backend, d)
 		if !c.Network.Complete {
 			add(GapNetworkPathsUnobserved, c.Network.Lost, fmt.Sprintf("network paths this trace does not record every "+

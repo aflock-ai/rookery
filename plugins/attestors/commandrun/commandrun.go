@@ -1237,6 +1237,11 @@ type TraceDiagnostics struct {
 	PtraceNameRaces     uint64 `json:"ptraceNameRaces,omitempty"`
 	PtraceNamesUnproven uint64 `json:"ptraceNamesUnproven,omitempty"`
 
+	// InheritedFiles lists the regular files the build inherited open from
+	// before the trace, as "path (fd N, mode)": no tracer or fanotify sees a
+	// read or write through them (#15638). Each is a files-inherited gap.
+	InheritedFiles []string `json:"inheritedFiles,omitempty"`
+
 	// FanotifyAvailable reports whether the fanotify integrity gate
 	// was active for this trace. true = every open under the workspace
 	// mount was synchronously hashed by the kernel-blocking handler;
@@ -1914,6 +1919,8 @@ type CommandRun struct {
 	// after the trace; surfaced as diagnostics.ptraceNameRaces / ...Unproven.
 	ptraceNameRaces     uint64
 	ptraceNamesUnproven uint64
+	// inheritedFiles is taken just before the build starts (inheritedFiles).
+	inheritedFiles []string
 
 	// fanotifyOutcome records whether the fanotify gate ran and, if not,
 	// why. Feeds summary.coverage.
@@ -3229,6 +3236,10 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	}
 	r.guardExecTarget(programSnap, c, programHashSet)
 
+	if r.enableTracing {
+		r.inheritedFiles = inheritedFiles()
+	}
+
 	// Held from the fork until the trace is over (see pinTracerThread).
 	defer pinTracerThread(c)()
 	startErr := startWithoutCollector(c, r.fanotifySession != nil)
@@ -3412,6 +3423,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.PtraceDescendantsUnconfirmed = r.ptraceDescendantsUnconfirmed
 			r.Summary.Diagnostics.PtraceNameRaces = r.ptraceNameRaces
 			r.Summary.Diagnostics.PtraceNamesUnproven = r.ptraceNamesUnproven
+			r.Summary.Diagnostics.InheritedFiles = r.inheritedFiles
 			// Coverage is derived LAST, from the diagnostics just
 			// assembled, so it can never disagree with them.
 			r.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{
