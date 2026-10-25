@@ -37,6 +37,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/internal/hosttracing"
 	"golang.org/x/sys/unix"
 )
 
@@ -792,6 +793,12 @@ func startPathOracle(t *testing.T, dir string, unshare uintptr, dirfdPath string
 	t.Cleanup(func() { _ = in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	out := bufio.NewReader(stdout)
 	if line, _ := out.ReadString('\n'); strings.TrimSpace(line) != "ready" {
+		if strings.Contains(line, "bind mount: permission denied") && selinuxPermissiveForThisTest(t) {
+			_ = in.Close()
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return startPathOracle(t, dir, unshare, dirfdPath, env...)
+		}
 		t.Skipf("child could not set up its namespaces here: %q", line)
 	}
 	o := &pathOracle{pid: cmd.Process.Pid, in: in, out: out}
@@ -800,6 +807,47 @@ func startPathOracle(t *testing.T, dir string, unshare uintptr, dirfdPath string
 		t.Fatalf("oracle child: %q", line)
 	}
 	return o
+}
+
+// selinuxPermissiveForThisTest puts an enforcing SELinux host into permissive
+// mode until t ends, and reports whether it did. RHEL 8 (the kernel matrix's
+// rocky8 cell, and Rocky/RHEL customers) runs enforcing, and its policy
+// refuses a bind mount over /proc/<pid>/fdinfo with EACCES, so the
+// environment that gives the /proc/self/fdinfo cells their teeth could not be
+// set up and those cells went unmeasured on 4.18 (#15560). Permissive mode
+// measures the resolver for a tracee whose domain may make that mount. Only
+// on a host dedicated to these tests, as root; the latest mounton denial is
+// logged as the evidence that SELinux, not the kernel, refused.
+func selinuxPermissiveForThisTest(t *testing.T) bool {
+	t.Helper()
+	const enforce = "/sys/fs/selinux/enforce"
+	if os.Getuid() != 0 {
+		return false
+	}
+	if ok, _ := hosttracing.Isolated(); !ok {
+		return false
+	}
+	if b, err := os.ReadFile(enforce); err != nil || strings.TrimSpace(string(b)) != "1" {
+		return false
+	}
+	if log, err := os.ReadFile("/var/log/audit/audit.log"); err == nil {
+		for _, l := range strings.Split(string(log), "\n") {
+			if strings.Contains(l, "avc:") && strings.Contains(l, "mounton") {
+				t.Logf("SELinux denial: %s", l)
+			}
+		}
+	}
+	if err := os.WriteFile(enforce, []byte("0"), 0); err != nil {
+		t.Logf("cannot set SELinux permissive: %v", err)
+		return false
+	}
+	t.Cleanup(func() {
+		if err := os.WriteFile(enforce, []byte("1"), 0); err != nil {
+			t.Errorf("restore SELinux enforcing: %v", err)
+		}
+	})
+	t.Log("SELinux is enforcing and refused the bind mount; this environment runs permissive")
+	return true
 }
 
 // TestPtracePathOpNameIsTheObjectOrUnplaced is the property #13474's review
