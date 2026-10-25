@@ -132,14 +132,31 @@ func runFormalHandlerCase(t *testing.T, tc formalHandlerCase, pids formalPids, s
 	if err := unix.Pipe2(p[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = unix.Close(p[0]); _ = unix.Close(p[1]) })
+	// A handleEvent that never returns may still write to the pipe, so the
+	// pipe is closed only once it has returned.
+	returned := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-returned:
+			_ = unix.Close(p[0])
+			_ = unix.Close(p[1])
+		default:
+		}
+	})
 
-	var hashed atomic.Bool
+	var hashed, answeredBeforeHash atomic.Bool
 	h := newCloseWriteHandler(t, ws)
 	h.fd = p[1]
 	h.HandlerBudget = formalBudget
 	h.hashFn = func(fd int) ([32]byte, int64, error) {
 		hashed.Store(true)
+		// FAN-1: the answer is the last step, so nothing is on the pipe yet.
+		if pending := []unix.PollFd{{Fd: int32(p[0]), Events: unix.POLLIN}}; func() bool { //nolint:gosec // G115: an fd
+			n, err := unix.Poll(pending, 0)
+			return err == nil && n > 0 && pending[0].Revents&unix.POLLIN != 0
+		}() {
+			answeredBeforeHash.Store(true)
+		}
 		switch e.hash {
 		case "err":
 			return [32]byte{}, 0, errors.New("formal: read error")
@@ -188,9 +205,31 @@ func runFormalHandlerCase(t *testing.T, tc formalHandlerCase, pids formalPids, s
 		meta.Fd = int32(openFormalFile(t, dir, e.fileType))
 	}
 
+	// FAN-4: cilock's own open takes no lock. Held here, any lock on that
+	// path blocks handleEvent past the limit below.
+	if e.self {
+		h.digestMu.Lock()
+		h.ignoreMu.Lock()
+		defer h.digestMu.Unlock()
+		defer h.ignoreMu.Unlock()
+	}
+	limit := formalBudget + formalSlack
 	start := time.Now()
-	h.handleEvent(&meta, h.seq.Add(1))
+	go func() {
+		h.handleEvent(&meta, h.seq.Add(1))
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(limit):
+		// FAN-3 on its own clock: a regressed deadline must fail this case,
+		// not hold the test until the stuck hash is released at the end.
+		t.Fatalf("FAN-3/FAN-4: handleEvent did not return within %v (self=%v hash=%s)", limit, e.self, e.hash)
+	}
 	elapsed := time.Since(start)
+	if answeredBeforeHash.Load() {
+		t.Errorf("FAN-1: the handler answered before it hashed: the answer must be its last step")
+	}
 
 	answers, strays := readFormalResponses(t, p[0], meta.Fd)
 	if answers != tc.wantAnswers {
@@ -202,7 +241,7 @@ func runFormalHandlerCase(t *testing.T, tc formalHandlerCase, pids formalPids, s
 	if hashed.Load() && !tc.mayRead {
 		t.Errorf("FAN-5: the handler read a file it must not (self=%v gate=%s file=%s)", e.self, e.gate, e.fileType)
 	}
-	if limit := formalBudget + formalSlack; elapsed > limit {
+	if elapsed > limit {
 		t.Errorf("FAN-3: handleEvent took %v, more than the budget plus slack (%v)", elapsed, limit)
 	}
 }

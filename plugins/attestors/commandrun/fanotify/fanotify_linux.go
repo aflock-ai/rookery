@@ -128,6 +128,22 @@ type Stats struct {
 	// value is expected and healthy on a busy host; it is the count of opens
 	// we deliberately stayed out of the way of.
 	ForeignSkips uint64
+	// ReaderFailures counts Runs that ended in an error. Each closed the
+	// group fd on the way out, which makes the kernel allow every open still
+	// waiting and stop queueing new ones (fanotify_release), so the build
+	// ran on unobserved from then: a coverage gap, never a hang (#15605).
+	ReaderFailures uint64
+	// KernelDenials counts permission events the kernel answered FAN_DENY
+	// itself because it could not create their fd in this process (EMFILE,
+	// ENFILE): the build's open failed with EPERM. Each is counted, from the
+	// event's fd under FAN_REPORT_FD_ERROR (6.13) or from the EMFILE of a
+	// one-event read before it. The in-flight cap keeps the handler's own fds
+	// from causing them; a count means something else in cilock took the fds.
+	KernelDenials uint64
+	// InflightStalls counts the times the reader waited for workers to
+	// close event fds before reading more (the in-flight cap). The events
+	// stay queued in the kernel meanwhile; the build waits, nothing is lost.
+	InflightStalls uint64
 }
 
 // statsAtomic holds the live counters mutated by worker goroutines.
@@ -152,6 +168,9 @@ type statsAtomic struct {
 	IgnoreMarkRemoveErrors   atomic.Uint64
 	UnobservedRewriteWindows atomic.Uint64
 	SharedWritesWhileIgnored atomic.Uint64
+	ReaderFailures           atomic.Uint64
+	KernelDenials            atomic.Uint64
+	InflightStalls           atomic.Uint64
 }
 
 func (s *statsAtomic) toStats() Stats {
@@ -175,6 +194,9 @@ func (s *statsAtomic) toStats() Stats {
 		IgnoreMarkRemoveErrors:   s.IgnoreMarkRemoveErrors.Load(),
 		UnobservedRewriteWindows: s.UnobservedRewriteWindows.Load(),
 		SharedWritesWhileIgnored: s.SharedWritesWhileIgnored.Load(),
+		ReaderFailures:           s.ReaderFailures.Load(),
+		KernelDenials:            s.KernelDenials.Load(),
+		InflightStalls:           s.InflightStalls.Load(),
 	}
 }
 
@@ -348,6 +370,22 @@ type Handler struct {
 	// when the hash never returns). Named hashFn so it doesn't shadow
 	// the package func hashFD.
 	hashFn func(fd int) (digest [32]byte, n int64, err error)
+	// readFn reads events from the group fd: unix.Read when nil. Tests put a
+	// fake kernel here (formal_reader_helper_linux_test.go).
+	readFn func(fd int, buf []byte) (int, error)
+	// inflight counts events read and not yet finished: each holds an fd the
+	// kernel created in this process's table when it was read. A read never
+	// asks for more than maxInflight-inflight events, because an event whose
+	// fd the kernel cannot create is answered FAN_DENY by the kernel itself
+	// (fanotify_read, #15605). maxInflight <= 0 means defaultMaxInflight.
+	// finished wakes a reader waiting at the cap.
+	inflight    atomic.Int64
+	maxInflight int
+	finished    chan struct{}
+	// fdErrors: the group reports an fd the kernel could not create in the
+	// event (FAN_REPORT_FD_ERROR, Linux 6.13). Without it the reader reads one
+	// event at a time, so a denial is never hidden behind events already read.
+	fdErrors bool
 	// selfPID is os.Getpid(), cached at construction. handleOne skips
 	// (immediately FAN_ALLOWs, never hashes) events whose meta.Pid is our
 	// own PID: cilock's own opens land under the global marks and, if we
@@ -405,7 +443,18 @@ func New(markPath string, mounts ...string) (*Handler, error) {
 	// CAP_SYS_ADMIN if a high-core-count workload ever shows overflows.
 	const fanFlags = unix.FAN_CLASS_CONTENT | unix.FAN_NONBLOCK | unix.FAN_CLOEXEC
 	const eventFlags = unix.O_RDONLY | unix.O_LARGEFILE | unix.O_CLOEXEC
-	fd, err := unix.FanotifyInit(fanFlags, eventFlags)
+	// Every permission event the kernel denies for want of an fd is counted
+	// (#15605). From Linux 6.13 FAN_REPORT_FD_ERROR delivers such an event
+	// with the error in its fd, so a batched read shows each one. Before it,
+	// the read just stops at that event, and a read past its first event
+	// would hide the denial; so the reader takes one event per read there,
+	// and every denial is that read's EMFILE.
+	fdErrors := true
+	fd, err := unix.FanotifyInit(fanFlags|unix.FAN_REPORT_FD_ERROR, eventFlags)
+	if errors.Is(err, unix.EINVAL) {
+		fdErrors = false
+		fd, err = unix.FanotifyInit(fanFlags, eventFlags)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("FanotifyInit: %w", err)
 	}
@@ -438,6 +487,7 @@ func New(markPath string, mounts ...string) (*Handler, error) {
 		ignoredInodes:     make(map[inodeKey]ignoreMark),
 		hashFn:            hashFD,
 		selfPID:           os.Getpid(),
+		fdErrors:          fdErrors,
 	}
 	return h, nil
 }
@@ -581,7 +631,7 @@ func Probe(markPath string) error {
 //  2. Worker: read user's path via /proc/self/fd readlink → fstat
 //     to filter non-regular files → SHA-256 the fd → write
 //     FAN_ALLOW response → close the event fd.
-func (h *Handler) Run(ctx context.Context) error {
+func (h *Handler) Run(ctx context.Context) (err error) {
 	// A starter waiting on Started must never be left waiting: this releases
 	// it if Run returns before it ever polls.
 	defer h.markStarted()
@@ -593,6 +643,22 @@ func (h *Handler) Run(ctx context.Context) error {
 	h.running.Add(1)
 	h.runMu.Unlock()
 	defer h.running.Done()
+	// The group fd is never left open without a reader (#15605). A Run that
+	// returns an error closes it, after its workers have answered what they
+	// hold (the deferred wait below runs first): the kernel then allows every
+	// open still waiting and queues no more, so the build runs on unobserved
+	// (a counted gap) instead of sleeping forever in fanotify_get_response.
+	defer func() {
+		if err != nil {
+			h.abandon(err)
+		}
+	}()
+	if h.maxInflight <= 0 {
+		h.maxInflight = defaultMaxInflight()
+	}
+	if h.finished == nil {
+		h.finished = make(chan struct{}, 1)
+	}
 	// A wake is meant for the Run it stopped. Left readable, it would make
 	// every poll of this Run return at once and spin a core while the build
 	// is quiet, so this Run starts with it cleared. A Close racing this
@@ -634,6 +700,9 @@ func (h *Handler) Run(ctx context.Context) error {
 			defer wg.Done()
 			for e := range work {
 				h.handleEvent(&e.meta, e.seq)
+				if e.meta.Fd >= 0 {
+					h.finish()
+				}
 			}
 		}()
 	}
@@ -674,12 +743,24 @@ func (h *Handler) Run(ctx context.Context) error {
 		if pollFds[0].Revents&unix.POLLIN == 0 {
 			continue
 		}
-		n, err := unix.Read(h.fd, buf)
+		room := h.room(len(buf))
+		if room == 0 {
+			h.awaitRoom(ctx, 200*time.Millisecond)
+			continue
+		}
+		n, err := h.read(buf[:room])
 		if err != nil {
 			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
 				continue
 			}
-			if h.closed.Load() || errors.Is(err, unix.EBADF) {
+			if errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE) {
+				// The kernel denied the event it could not make an fd for.
+				// Count it and read on: ending Run here would turn one
+				// denied open into a hung build.
+				h.lostToFdExhaustion(ctx, 50*time.Millisecond)
+				continue
+			}
+			if h.closed.Load() {
 				return nil
 			}
 			return fmt.Errorf("fanotify read: %w", err)
@@ -688,6 +769,103 @@ func (h *Handler) Run(ctx context.Context) error {
 		// workers do the hashing in parallel.
 		h.processBatchToWorkers(buf[:n], work)
 	}
+}
+
+// eventSize is the size of one event: FAN_EVENT_METADATA_LEN, with no info
+// records (the group reports no FID).
+const eventSize = 24
+
+// defaultMaxInflight is the in-flight cap for this process: a quarter of its
+// soft RLIMIT_NOFILE, at least 16 and at most 1024. Go has already raised the
+// soft limit to the hard one (syscall/rlimit.go); the other three quarters
+// are left to the rest of cilock.
+func defaultMaxInflight() int {
+	var lim unix.Rlimit
+	if unix.Getrlimit(unix.RLIMIT_NOFILE, &lim) != nil || lim.Cur == unix.RLIM_INFINITY {
+		return 1024
+	}
+	return int(min(1024, max(16, lim.Cur/4)))
+}
+
+// room is how many bytes the next read may take: whole events, no more than
+// the in-flight cap has left, at most n bytes.
+func (h *Handler) room(n int) int {
+	free := int64(h.maxInflight) - h.inflight.Load()
+	if free <= 0 {
+		return 0
+	}
+	if !h.fdErrors {
+		free = 1
+	}
+	return int(min(int64(n/eventSize), free)) * eventSize
+}
+
+// awaitRoom waits for a worker to finish an event, ctx to end, or d. The
+// events the reader leaves unread stay queued in the kernel.
+func (h *Handler) awaitRoom(ctx context.Context, d time.Duration) {
+	h.stats.InflightStalls.Add(1)
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-h.finished:
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// lostToFdExhaustion records the one event a read could not make an fd for
+// (fs/notify/fanotify/fanotify_user.c fanotify_read): a permission event the
+// kernel denied, or a close-write it dropped. Without FAN_REPORT_FD_ERROR the
+// reader cannot tell which, so it counts a denial (the gap may over-count,
+// never hide one) and marks close-writes unrecorded, so every held digest is
+// re-checked at harvest. It waits only for an fd of its own to come back: with
+// none in flight nothing will, and a wait would hold every open queued behind
+// this one (2000 queued opens at 50 ms each is a build stalled 100 s).
+func (h *Handler) lostToFdExhaustion(ctx context.Context, d time.Duration) {
+	h.stats.KernelDenials.Add(1)
+	h.closeUnrecorded.Store(true)
+	if h.inflight.Load() > 0 {
+		h.awaitRoom(ctx, d)
+	}
+}
+
+// finish records that a worker has closed an event's fd.
+func (h *Handler) finish() {
+	h.inflight.Add(-1)
+	select {
+	case h.finished <- struct{}{}:
+	default:
+	}
+}
+
+// abandon closes the group fd of a Run that failed, unless Close already
+// has. The kernel answers every waiting permission event FAN_ALLOW and stops
+// queueing (fanotify_release). A close-write may have gone unseen, so every
+// held digest is re-checked at harvest. EBADF means the fd is no longer
+// ours, and its number may already name another file, so it is not closed.
+func (h *Handler) abandon(cause error) {
+	h.stats.ReaderFailures.Add(1)
+	h.closeUnrecorded.Store(true)
+	h.runMu.Lock()
+	first := h.closed.CompareAndSwap(false, true)
+	h.runMu.Unlock()
+	if !first {
+		return
+	}
+	if h.wakeFd > 0 {
+		_ = unix.Close(h.wakeFd)
+	}
+	if !errors.Is(cause, unix.EBADF) {
+		_ = unix.Close(h.fd)
+	}
+}
+
+// read reads events from the group fd.
+func (h *Handler) read(buf []byte) (int, error) {
+	if h.readFn != nil {
+		return h.readFn(h.fd, buf)
+	}
+	return unix.Read(h.fd, buf)
 }
 
 // drainBudget bounds drainQueued.
@@ -709,8 +887,17 @@ func (h *Handler) drainQueued(buf []byte, work chan<- queuedEvent) {
 		if err != nil || n == 0 || pollFds[0].Revents&unix.POLLIN == 0 {
 			return
 		}
-		m, err := unix.Read(h.fd, buf)
+		room := h.room(len(buf))
+		if room == 0 {
+			h.awaitRoom(context.Background(), 10*time.Millisecond)
+			continue
+		}
+		m, err := h.read(buf[:room])
 		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE) {
+			h.lostToFdExhaustion(context.Background(), 10*time.Millisecond)
 			continue
 		}
 		if err != nil {
@@ -737,6 +924,9 @@ func (h *Handler) processBatchToWorkers(data []byte, work chan<- queuedEvent) {
 
 		if meta.Event_len < metadataSize || int(meta.Event_len) > len(data) {
 			break
+		}
+		if meta.Fd >= 0 {
+			h.inflight.Add(1)
 		}
 		work <- queuedEvent{meta: meta, seq: h.seq.Add(1)}
 		data = data[meta.Event_len:]
@@ -823,6 +1013,11 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	// be blocked.
 	if meta.Fd < 0 {
 		h.stats.UnknownFamily.Add(1)
+		if h.fdErrors && meta.Mask&unix.FAN_OPEN_PERM != 0 {
+			// The kernel could not create this event's fd and has answered
+			// it FAN_DENY already (fanotify_read).
+			h.stats.KernelDenials.Add(1)
+		}
 		if meta.Mask&unix.FAN_CLOSE_WRITE != 0 {
 			h.closeUnrecorded.Store(true)
 		}

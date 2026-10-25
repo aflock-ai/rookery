@@ -117,6 +117,31 @@ func TestDeriveTraceCoverage_RewritesOfIgnoredFilesAreAWindowGap(t *testing.T) {
 	}
 }
 
+// #15605: a fanotify reader that failed and a kernel denial are each a named
+// gap, and stalls at the in-flight cap are not (nothing was lost).
+func TestDeriveTraceCoverage_FanotifyReaderFailureAndDenialAreGaps(t *testing.T) {
+	c := deriveTraceCoverage(traceCoverageInput{
+		Backend:  TraceBackendPtrace,
+		Fanotify: fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{FanotifyReaderFailures: 1, FanotifyKernelDenials: 2,
+			FanotifyInflightStalls: 40},
+	})
+	gaps := gapKinds(c)
+	if c.Complete || gaps[GapFanotifyReaderFailed].Count != 1 || gaps[GapFanotifyKernelDenied].Count != 2 {
+		t.Fatalf("want %s 1 and %s 2, complete=false; got %+v", GapFanotifyReaderFailed, GapFanotifyKernelDenied, c)
+	}
+	c = deriveTraceCoverage(traceCoverageInput{
+		Backend:     TraceBackendEBPF,
+		Fanotify:    fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{FanotifyInflightStalls: 40},
+	})
+	for _, k := range []string{GapFanotifyReaderFailed, GapFanotifyKernelDenied} {
+		if g, ok := gapKinds(c)[k]; ok {
+			t.Fatalf("stalls alone gave %+v", g)
+		}
+	}
+}
+
 func TestDeriveTraceCoverage_PtraceIsNeverComplete(t *testing.T) {
 	c := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendPtrace,

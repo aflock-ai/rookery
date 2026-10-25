@@ -35,6 +35,9 @@ type fanotifyStatsStub struct {
 	IgnoreMarkRemoveErrors   uint64
 	UnobservedRewriteWindows uint64
 	SharedWritesWhileIgnored uint64
+	ReaderFailures           uint64
+	KernelDenials            uint64
+	InflightStalls           uint64
 }
 
 func (s *fanotifySession) stop() (map[string][32]byte, map[string][32]byte, map[string]bool, fanotifyStatsStub) {

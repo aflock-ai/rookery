@@ -1336,6 +1336,17 @@ type TraceDiagnostics struct {
 	// the first store and the mark's removal were not delivered. It is the
 	// fanotify-rewrite-window coverage gap.
 	FanotifySharedWritesWhileIgnored uint64 `json:"fanotifySharedWritesWhileIgnored,omitempty"`
+	// FanotifyReaderFailures counts fanotify readers that ended in an error.
+	// Each closed the group fd, so the kernel let every open through
+	// unobserved from then on: the fanotify-reader-failed gap (#15605).
+	FanotifyReaderFailures uint64 `json:"fanotifyReaderFailures,omitempty"`
+	// FanotifyKernelDenials counts reads the kernel failed for want of an fd
+	// in cilock's table; it answered that event FAN_DENY, so one of the
+	// build's opens failed with EPERM: the fanotify-kernel-denied gap.
+	FanotifyKernelDenials uint64 `json:"fanotifyKernelDenials,omitempty"`
+	// FanotifyInflightStalls counts the times the reader waited at its
+	// in-flight cap. Not a gap: the events stayed queued and were read.
+	FanotifyInflightStalls uint64 `json:"fanotifyInflightStalls,omitempty"`
 
 	// FsVerityAvailable reports whether fs-verity sealing was active
 	// for this trace's workspace FS. true = the kernel computed and
@@ -1840,10 +1851,11 @@ type CommandRun struct {
 	fanotifyCacheSkips uint64
 	// fanotifyIgnoreMarksAdded / fanotifyIgnoreMarkErrors stash the
 	// "hash once" experiment's inode-ignore-mark counters.
-	fanotifyIgnoreMarksAdded                                           uint64
-	fanotifyIgnoreMarkErrors                                           uint64
-	fanotifyIgnoreMarksRemoved, fanotifyIgnoreMarkRemoveErrors         uint64
-	fanotifyUnobservedRewriteWindows, fanotifySharedWritesWhileIgnored uint64
+	fanotifyIgnoreMarksAdded                                              uint64
+	fanotifyIgnoreMarkErrors                                              uint64
+	fanotifyIgnoreMarksRemoved, fanotifyIgnoreMarkRemoveErrors            uint64
+	fanotifyUnobservedRewriteWindows, fanotifySharedWritesWhileIgnored    uint64
+	fanotifyReaderFailures, fanotifyKernelDenials, fanotifyInflightStalls uint64
 	// fanotifyOnlyDigests holds paths fanotify hashed that no
 	// process recorded an open for. Surfaced at end-of-trace to
 	// Summary.FanotifyOnlyDigests so no kernel-observed open is lost.
@@ -3329,6 +3341,9 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.fanotifyIgnoreMarkRemoveErrors = fanStats.IgnoreMarkRemoveErrors
 			r.fanotifyUnobservedRewriteWindows = fanStats.UnobservedRewriteWindows
 			r.fanotifySharedWritesWhileIgnored = fanStats.SharedWritesWhileIgnored
+			r.fanotifyReaderFailures = fanStats.ReaderFailures
+			r.fanotifyKernelDenials = fanStats.KernelDenials
+			r.fanotifyInflightStalls = fanStats.InflightStalls
 		}
 
 		// Build the AI-agent-friendly summary from the captured
@@ -3399,6 +3414,12 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 				r.Summary.Diagnostics.FanotifyUnobservedRewriteWindows = r.fanotifyUnobservedRewriteWindows
 				r.Summary.Diagnostics.FanotifySharedWritesWhileIgnored = r.fanotifySharedWritesWhileIgnored
 			}
+			// Recorded whether or not anything was hashed: a reader that
+			// failed before its first event is exactly the run that hashed
+			// nothing.
+			r.Summary.Diagnostics.FanotifyReaderFailures = r.fanotifyReaderFailures
+			r.Summary.Diagnostics.FanotifyKernelDenials = r.fanotifyKernelDenials
+			r.Summary.Diagnostics.FanotifyInflightStalls = r.fanotifyInflightStalls
 			if len(r.fanotifyOnlyDigests) > 0 {
 				r.Summary.FanotifyOnlyDigests = r.fanotifyOnlyDigests
 			}

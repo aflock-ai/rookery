@@ -58,9 +58,17 @@ const (
 	// be missing from the materials (#15568). Workspace and scratch files
 	// never get the mark, so ordinary builds do not hit it.
 	GapFanotifyRewriteWindow = "fanotify-rewrite-window"
-	GapOpensUnhashed         = "opens-unhashed"
-	GapSyscallsUntraced      = "syscalls-untraced"
-	GapSyscallStopsLost      = "syscall-stops-lost"
+	// GapFanotifyReaderFailed: the fanotify reader ended in an error during
+	// the build. It closed the group fd, so the kernel let the build's opens
+	// through from then on, and none of them was observed (#15605).
+	GapFanotifyReaderFailed = "fanotify-reader-failed"
+	// GapFanotifyKernelDenied: the kernel could not create an event's fd in
+	// cilock's fd table and answered that open FAN_DENY itself, so the build
+	// saw EPERM there. The tracer changed what the build did (#15605).
+	GapFanotifyKernelDenied = "fanotify-kernel-denied"
+	GapOpensUnhashed        = "opens-unhashed"
+	GapSyscallsUntraced     = "syscalls-untraced"
+	GapSyscallStopsLost     = "syscall-stops-lost"
 	// GapPathResolvedAtEntry: rename and unlink names the ptrace tracer
 	// resolved through a symlink or `..` at the entry stop, bound to the
 	// filesystem as it was then.
@@ -360,6 +368,10 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"files outside the workspace and scratch directories that were written while the fanotify handler had stopped watching them (hash-once); a read between a store through a shared mapping and the handler seeing the write was not delivered")
 		addCount(GapFanotifyEventsLost, d.FanotifyTimeouts+d.FanotifyQueueOverflows+d.FanotifyDigestsCapHit+d.FanotifyIgnoreMarkRemoveErrors,
 			"fanotify events timed out, overflowed the kernel queue, exceeded the digest cap, or stayed suppressed after a write (an ignore mark the kernel would not remove)")
+		addCount(GapFanotifyReaderFailed, d.FanotifyReaderFailures,
+			"the fanotify reader ended in an error during the build; it closed the group fd so the build was never left waiting, and the build's opens after that point were not observed")
+		addCount(GapFanotifyKernelDenied, d.FanotifyKernelDenials,
+			"the kernel could not give cilock a file descriptor for a fanotify event and denied that open itself; the build saw EPERM there")
 		addCount(GapOpensUnhashed, d.UnhashedOpensTotal,
 			"opens recorded without a content digest (see processes[].unhashedOpens for reasons)")
 		addCount(GapExecCmdlinesUnread, d.ExecCmdlinesUnread,
