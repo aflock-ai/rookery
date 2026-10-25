@@ -37,10 +37,14 @@ type CtlHandshake struct {
 	// so does a nil error that left no uploaded receipt on the launch.
 	OnHello func(ctx context.Context, l Launch, h nodectl.Hello) error
 	Timeout time.Duration
+	// Units re-reads a Mac box's job after the peer checks; Linux reads
+	// nothing more than the peer.
+	Units unitManager
 }
 
 // Run listens once on the agent's control socket, accepts exactly one
-// connection, and talks only to the unit's main process running as the agent.
+// connection, and talks only to the process checkCtlPeer places in the box:
+// the unit's main process on Linux, the job's child on a Mac.
 func (c CtlHandshake) Run(ctx context.Context, l Launch) error {
 	path := c.SocketPath(l.User)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -69,8 +73,8 @@ func (c CtlHandshake) Run(ctx context.Context, l Launch) error {
 	if err != nil {
 		return err
 	}
-	if peer.PID != int(l.MainPID) || peer.UID != l.UID {
-		return fmt.Errorf("control peer is pid %d uid %d, not the unit's main pid %d as uid %d", peer.PID, peer.UID, l.MainPID, l.UID)
+	if err := c.checkCtlPeer(ctx, peer, &l); err != nil {
+		return err
 	}
 	return c.converse(ctx, conn, l)
 }

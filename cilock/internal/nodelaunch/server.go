@@ -48,6 +48,9 @@ type Launch struct {
 	MainPID      uint32
 	ControlGroup string
 	InvocationID string // the unit's invocation when MainPID was read
+	// AgentPID is a Mac box's control peer, the shim that execs the agent,
+	// set by the ctl handshake (checkCtlPeer); Linux's agent is MainPID.
+	AgentPID int
 	// receipt is filled by Receipts.OnHello once the receipt is uploaded. It
 	// is a pointer so the copy the handshake gets writes where Handle reads.
 	receipt *issued

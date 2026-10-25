@@ -26,7 +26,6 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
-	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,18 +48,14 @@ func unixPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	return client, server
 }
 
-// Until the rest of the darwin backend lands (macos-es-observer.md section
-// 13.2, 5d-3b and 5d-3c), a darwin node serves no sign.sock peer and issues
-// no receipt: each refuses rather than read a Linux source.
-func TestDarwinBackendRefusesUntilItLands(t *testing.T) {
+// Until 5d-3c lands (macos-es-observer.md section 13.2), a darwin node
+// serves no sign.sock peer: it refuses rather than read a Linux source.
+func TestDarwinSignerPeerRefusesUntilItLands(t *testing.T) {
 	_, server := unixPair(t)
 
 	code, err := (&SignerDoor{}).checkPeer(context.Background(), nil, Launch{UID: 501}, server)
 	require.ErrorIs(t, err, errNoDarwinBackend)
 	require.Equal(t, nodeevidence.RefuseSignerPeer, code)
-
-	_, err = (&Receipts{}).readBack(Launch{}, nodectl.Hello{}, nil)
-	require.ErrorIs(t, err, errNoDarwinBackend)
 }
 
 // The requester is the kernel's: LOCAL_PEERPID for the pid, LOCAL_PEERCRED

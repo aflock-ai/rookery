@@ -18,25 +18,17 @@ package nodelaunch
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"errors"
 	"net"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
-	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
-	"github.com/aflock-ai/rookery/cilock/internal/nodereceipt"
 )
 
-// errNoDarwinBackend is every darwin backend call until it lands
-// (macos-es-observer.md section 13.2: the receipt in 5d-3b, the sign.sock
-// peer in 5d-3c). Each refuses: nothing is read from a Linux
-// source or filled from configuration.
+// errNoDarwinBackend is the sign.sock peer check until it lands
+// (macos-es-observer.md section 13.2, 5d-3c). It refuses: nothing is read
+// from a Linux source or filled from configuration.
 var errNoDarwinBackend = errors.New("the darwin node backend is not built yet")
 
 func (d *SignerDoor) checkPeer(context.Context, unitManager, Launch, *net.UnixConn) (string, error) {
 	return nodeevidence.RefuseSignerPeer, errNoDarwinBackend
-}
-
-func (r *Receipts) readBack(Launch, nodectl.Hello, *ecdsa.PublicKey) (nodereceipt.Launch, error) {
-	return nodereceipt.Launch{}, errNoDarwinBackend
 }

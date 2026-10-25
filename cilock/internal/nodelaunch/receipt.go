@@ -54,11 +54,14 @@ type issued struct {
 // back, statement, node signature with the TSA's stamp, upload; only then does
 // CtlHandshake send go. The cli wires the host versions, signer, TSA and upload.
 type Receipts struct {
-	Host   nodeevidence.Host
-	Signer cryptoutil.Signer // the node key; the receipt's node-key subject is its public key
+	Host   nodeevidence.Host       // Linux
+	Mac    nodeevidence.HostDarwin // darwin: macOS, kernel and launchd versions
+	Signer cryptoutil.Signer       // the node key; the receipt's node-key subject is its public key
 	TSA    timestamp.Timestamper
 	// Upload is nodereceipt.Upload bound to the node's platform URL and tenant.
 	Upload func(ctx context.Context, envelope []byte) (gitoid string, err error)
+	// StartSocket reads a Mac box's start socket; nil is launchdbox.ReadStartSocket.
+	StartSocket func(path string, euid int) ([]nodeevidence.Fact, error)
 	// Snapshot reads /proc for the main pid; nil is nodereadback.Snapshot.
 	Snapshot func(pid int) (nodereadback.Files, error)
 	// SameUID answers coverage.same_uid_outside_unit; nil is "unknown", never none-at-launch.
@@ -94,11 +97,7 @@ func (r *Receipts) issue(ctx context.Context, l Launch, h nodectl.Hello) (issued
 	if err != nil {
 		return issued{}, err
 	}
-	launch, err := r.readBack(l, h, &session.PublicKey)
-	if err != nil {
-		return issued{}, err
-	}
-	stmt, err := nodereceipt.Statement(launch, pub)
+	stmt, principal, err := r.statement(l, h, &session.PublicKey, pub)
 	if err != nil {
 		return issued{}, err
 	}
@@ -113,7 +112,7 @@ func (r *Receipts) issue(ctx context.Context, l Launch, h nodectl.Hello) (issued
 	if want := nodereceipt.Gitoid(env); gitoid != want {
 		return issued{}, fmt.Errorf("upload answered gitoid %q, the signed bytes are %s", gitoid, want)
 	}
-	return issued{gitoid: gitoid, envelope: env, nodeKey: der, sessionKey: session, principal: launch.Principal}, nil
+	return issued{gitoid: gitoid, envelope: env, nodeKey: der, sessionKey: session, principal: principal}, nil
 }
 
 // signerKey is the signer's own public key and DER SPKI, so the node-key subject is the signing key.
@@ -132,4 +131,19 @@ func signerKey(s cryptoutil.Signer) (crypto.PublicKey, []byte, error) {
 	}
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	return pub, der, err
+}
+
+// principal is the agent principal for user, refusing when none is enrolled.
+func (r *Receipts) principal(user string) (string, error) {
+	if r.Principal == nil {
+		return "", errors.New("no agent principal lookup is configured")
+	}
+	p, err := r.Principal(user)
+	if err != nil {
+		return "", fmt.Errorf("agent principal for %s: %w", user, err)
+	}
+	if p == "" {
+		return "", fmt.Errorf("no agent principal enrolled for %s", user)
+	}
+	return p, nil
 }

@@ -17,15 +17,26 @@
 package nodelaunch
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"errors"
-	"fmt"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
 	"github.com/aflock-ai/rookery/cilock/internal/nodereadback"
 	"github.com/aflock-ai/rookery/cilock/internal/nodereceipt"
 )
+
+// statement is the launch-boundary/v4 statement for l and the principal it
+// names: the read-back of the unit's main process, under nodePub.
+func (r *Receipts) statement(l Launch, h nodectl.Hello, session *ecdsa.PublicKey, nodePub crypto.PublicKey) ([]byte, string, error) {
+	launch, err := r.readBack(l, h, session)
+	if err != nil {
+		return nil, "", err
+	}
+	stmt, err := nodereceipt.Statement(launch, nodePub)
+	return stmt, launch.Principal, err
+}
 
 // readBack turns one snapshot of the unit's main process into the receipt's launch.
 func (r *Receipts) readBack(l Launch, h nodectl.Hello, session *ecdsa.PublicKey) (nodereceipt.Launch, error) {
@@ -78,19 +89,4 @@ func deniedPaths() []nodereadback.DeniedPath {
 		out = append(out, nodereadback.DeniedPath{Path: p, Kind: nodeevidence.DeniedPathKind[p]})
 	}
 	return out
-}
-
-// principal is the agent principal for user, refusing when none is enrolled.
-func (r *Receipts) principal(user string) (string, error) {
-	if r.Principal == nil {
-		return "", errors.New("no agent principal lookup is configured")
-	}
-	p, err := r.Principal(user)
-	if err != nil {
-		return "", fmt.Errorf("agent principal for %s: %w", user, err)
-	}
-	if p == "" {
-		return "", fmt.Errorf("no agent principal enrolled for %s", user)
-	}
-	return p, nil
 }
