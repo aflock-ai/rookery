@@ -102,8 +102,11 @@ static char *runIn(char *const argv[], const char *in, int *status) {
 	return buf;
 }
 
-// run is runIn with the node's go byte.
-static char *run(char *const argv[], int *status) { return runIn(argv, "g", status); }
+// testNonce is the go line's nonce, which every reading must echo.
+#define testNonce "0123456789abcdef0123456789abcdef"
+
+// run is runIn with the node's go byte and a nonce.
+static char *run(char *const argv[], int *status) { return runIn(argv, "g" testNonce, status); }
 
 static void want(const char *name, int ok) {
 	printf("%s %s\n", ok ? "ok  " : "FAIL", name);
@@ -170,7 +173,8 @@ int main(int argc, char **argv) {
 	out = run(checks, &status);
 	printf("     %s", out);
 	want("one reading exits 0", status == 0);
-	want("it names the pid it read", strstr(out, "{\"pid\":") == out && atoi(out + 7) == boxed);
+	want("it echoes the nonce first", strstr(out, "{\"nonce\":\"" testNonce "\",\"pid\":") == out);
+	want("it names the pid it read", atoi(out + strlen("{\"nonce\":\"" testNonce "\",\"pid\":")) == boxed);
 	want("sandboxed: 1", answer(out, 0) == 1);
 	want("the denied file: 1", answer(out, 1) == 1);
 	want("an allowed file: 0 (the positive control)", answer(out, 2) == 0);
@@ -196,6 +200,10 @@ int main(int argc, char **argv) {
 	char *nogo[] = {reader, self, "-", NULL};
 	out = runIn(nogo, "", &status);
 	want("without the go byte: exit 3, nothing printed", status == 3 && out[0] == '\0');
+	out = runIn(nogo, "g", &status);
+	want("go without a nonce: exit 3, nothing printed", status == 3 && out[0] == '\0');
+	out = runIn(nogo, "g0123456789ABCDEF0123456789abcdef", &status);
+	want("a nonce that is not lowercase hex: exit 3, nothing printed", status == 3 && out[0] == '\0');
 	out = runIn(nogo, "x", &status);
 	want("with another byte: exit 3, nothing printed", status == 3 && out[0] == '\0');
 

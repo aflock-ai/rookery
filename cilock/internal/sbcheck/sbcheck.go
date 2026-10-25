@@ -43,7 +43,7 @@ var Reader []byte
 // ReaderCDHash is Reader's cdhash, lowercase hex: the SHA-256 of its one
 // CodeDirectory, cut to 20 bytes, which is what csops(CS_OPS_CDHASH) returns
 // for a process running it. TestReaderCDHashIsThePin holds it to the bytes.
-const ReaderCDHash = "5f19bb188c7df5a9948408bfd10a69a6d3a4457c"
+const ReaderCDHash = "f20d6802c1fd540d13c61362661841c5729cca6c"
 
 const (
 	lcCodeSignature  = 0x1d

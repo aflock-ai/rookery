@@ -29,12 +29,16 @@
 // Every call carries SANDBOX_CHECK_NO_REPORT, so no denial is logged. It
 // prints one JSON line,
 //
-//   {"pid":N,"answers":[{"operation":"...","path":"...","result":R,"errno":E},...]}
+//   {"nonce":"<32 hex>","pid":N,"answers":[{"operation":"...","path":"...","result":R,"errno":E},...]}
 //
 // in argument order ("path" only for a path check; "operation" is "-" for
-// the NULL check), and exits 0. A malformed argument prints nothing and exits
-// 2. It makes no call until it reads the byte 'g' on stdin, and exits 3
-// printing nothing without it: the node starts it, checks the cdhash of the
+// the NULL check), led by "nonce", and exits 0. A malformed argument prints nothing and exits
+// 2. It makes no call until it reads the byte 'g' and then a 32-character
+// lowercase hex nonce on stdin, and exits 3 printing nothing without both. It
+// echoes the nonce, so the node takes only output written by the process that
+// read it: anything else holding stdin (a swapped image's child) could learn
+// the nonce only by taking it from this reader, which then exits 3 (Codex on
+// #15551). Before the go: the node starts it, checks the cdhash of the
 // live pid (csops), and only then lets it read (macos-es-observer.md section
 // 13.4). M2 (cilockd-node-everywhere.md section 8.1) measured that 1 means
 // "denied or not evaluated": a dead pid and a missing path answer 1 with
@@ -160,6 +164,21 @@ int main(int argc, char **argv) {
 	if (read(0, &go, 1) != 1 || go != 'g') {
 		return 3;
 	}
+	char nonce[33];
+	size_t got = 0;
+	while (got < 32) {
+		ssize_t r = read(0, nonce + got, 32 - got);
+		if (r <= 0) {
+			return 3;
+		}
+		got += (size_t)r;
+	}
+	nonce[32] = '\0';
+	for (int i = 0; i < 32; i++) {
+		if (!((nonce[i] >= '0' && nonce[i] <= '9') || (nonce[i] >= 'a' && nonce[i] <= 'f'))) {
+			return 3;
+		}
+	}
 	for (int i = 0; i < n; i++) {
 		struct check *c = &checks[i];
 		const char *op = c->op[0] ? c->op : NULL;
@@ -172,7 +191,7 @@ int main(int argc, char **argv) {
 		}
 		c->err = errno;
 	}
-	printf("{\"pid\":%d,\"answers\":[", (int)pid);
+	printf("{\"nonce\":\"%s\",\"pid\":%d,\"answers\":[", nonce, (int)pid);
 	for (int i = 0; i < n; i++) {
 		struct check *c = &checks[i];
 		printf("%s{\"operation\":", i ? "," : "");
