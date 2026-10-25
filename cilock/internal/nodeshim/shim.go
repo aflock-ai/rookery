@@ -26,6 +26,7 @@ import (
 	"path"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
@@ -39,13 +40,6 @@ import (
 // it, so the agent never inherits a name `cilock run` would refuse; the
 // session key now lives only in the node (alps2-node-signer.md section 7).
 const staleSessionKeyEnv = "CILOCK_SESSION_KEY_FILE" //nolint:gosec // G101: a variable name, not a credential.
-
-// LaunchIDEnv and CollectionDirEnv tell the agent its launch and where to
-// write its collection: <workspace>/.cilock/launches/<launch id>, owner-only.
-const (
-	LaunchIDEnv      = "CILOCK_LAUNCH_ID"
-	CollectionDirEnv = "CILOCK_COLLECTION_DIR"
-)
 
 var launchID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -211,4 +205,14 @@ func peerIs(c net.Conn, uid uint32) error {
 		return fmt.Errorf("node socket peer is uid %d, not cilockd (%d)", cred.Uid, uid)
 	}
 	return nil
+}
+
+func without(env []string, name string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, name+"=") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }

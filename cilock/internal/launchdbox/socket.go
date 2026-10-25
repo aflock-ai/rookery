@@ -52,10 +52,10 @@ var (
 // socket, is a failed row, which B4 refuses.
 func ReadStartSocket(path string, euid int) ([]nodeevidence.Fact, error) {
 	if err := canonical(path); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("start socket: %w", err)
 	}
 	if err := rootOnlyChain(filepath.Dir(path)); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("start socket: %w", err)
 	}
 	fi, err := os.Lstat(path)
 	st, ok := statOf(fi)
@@ -91,38 +91,42 @@ func statOf(fi os.FileInfo) (*syscall.Stat_t, bool) {
 // lets another account change its entries. So no entry the connect will
 // follow can be swapped by anyone but root. Entries above chainTop are not
 // checked (a test's base); in a node chainTop is /.
-func rootOnlyChain(dir string) error {
+func rootOnlyChain(dir string) error { return ownedChain(dir, nil) }
+
+// ownedChain is rootOnlyChain where an entry owned by an account in also is
+// trusted as root's is.
+func ownedChain(dir string, also []int) error {
 	if !filepath.IsAbs(dir) {
-		return fmt.Errorf("start socket directory %s is not absolute", dir)
+		return fmt.Errorf("directory %s is not absolute", dir)
 	}
 	rest := splitPath(dir)
 	cur := "/"
 	for hops := 0; len(rest) > 0; {
 		next := filepath.Join(cur, rest[0])
-		if err := checkUnder(next); err != nil {
+		if err := checkUnder(next, also); err != nil {
 			return err
 		}
 		fi, err := os.Lstat(next)
 		if err != nil {
-			return fmt.Errorf("start socket directory %s: %w", next, err)
+			return fmt.Errorf("directory %s: %w", next, err)
 		}
 		if fi.Mode().Type() != os.ModeSymlink {
 			cur, rest = next, rest[1:]
 			continue
 		}
 		if hops++; hops > maxLinks {
-			return fmt.Errorf("start socket directory %s: more than %d links", dir, maxLinks)
+			return fmt.Errorf("directory %s: more than %d links", dir, maxLinks)
 		}
 		target, err := os.Readlink(next)
 		if err != nil {
-			return fmt.Errorf("start socket directory %s: %w", next, err)
+			return fmt.Errorf("directory %s: %w", next, err)
 		}
 		if filepath.IsAbs(target) {
 			cur = "/"
 		}
 		rest = append(splitPath(target), rest[1:]...)
 	}
-	return checkUnder(cur)
+	return checkUnder(cur, also)
 }
 
 // canonical refuses a path that is not absolute and already clean. The
@@ -131,7 +135,7 @@ func rootOnlyChain(dir string) error {
 // while the kernel resolves it through the link's target (Codex on #15392).
 func canonical(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return fmt.Errorf("start socket path %q: want an absolute, clean path", path)
+		return fmt.Errorf("path %q: want an absolute, clean path", path)
 	}
 	return nil
 }
@@ -154,33 +158,41 @@ func splitPath(p string) []string {
 // other entry, inside chainTop or not, is checked. A ".." is resolved
 // lexically against the walk's current directory, which is already the
 // physical one, links replaced.
-func checkUnder(p string) error {
+func checkUnder(p string, also []int) error {
 	p = filepath.Clean(p)
 	if p != chainTop && (p == "/" || strings.HasPrefix(chainTop, p+"/")) {
 		return nil
 	}
-	return rootOnlyEntry(p)
+	return ownedEntry(p, also)
 }
 
-func rootOnlyEntry(d string) error {
+// trusted: uid is root's, or one of also.
+func trusted(uid uint32, also []int) bool {
+	return int(uid) == rootUID || slices.Contains(also, int(uid))
+}
+
+func ownedEntry(d string, also []int) error {
 	fi, err := os.Lstat(d)
 	st, ok := statOf(fi)
 	switch {
 	case err != nil:
-		return fmt.Errorf("start socket directory %s: %w", d, err)
-	case !ok || int(st.Uid) != rootUID:
-		return fmt.Errorf("start socket path %s is not root's", d)
+		return fmt.Errorf("directory %s: %w", d, err)
+	case !ok || !trusted(st.Uid, also):
+		if len(also) > 0 {
+			return fmt.Errorf("path %s is not root's or the node's", d)
+		}
+		return fmt.Errorf("path %s is not root's", d)
 	case fi.Mode().Type() == os.ModeSymlink:
 		return nil
 	case !fi.IsDir() || fi.Mode().Perm()&0o022 != 0:
-		return fmt.Errorf("start socket directory %s mode %v: want a directory writable by root alone", d, fi.Mode())
+		return fmt.Errorf("directory %s mode %v: want a directory writable by its owner alone", d, fi.Mode())
 	}
 	acl, err := dirACL(d)
 	if err != nil {
-		return fmt.Errorf("start socket directory %s: reading its ACL: %w", d, err)
+		return fmt.Errorf("directory %s: reading its ACL: %w", d, err)
 	}
-	if grant := aclGrant(acl); grant != "" {
-		return fmt.Errorf("start socket directory %s has an ACL entry that lets another account change it: %s", d, grant)
+	if grant := aclGrant(acl, aclChanges); grant != "" {
+		return fmt.Errorf("directory %s has an ACL entry that lets another account change it: %s", d, grant)
 	}
 	return nil
 }
@@ -191,7 +203,7 @@ var aclChanges = []string{"add_file", "add_subdirectory", "delete_child", "delet
 
 // aclGrant returns the first allow entry in an `ls -lde` ACL listing that
 // grants any of aclChanges, or "". Deny entries narrow access and pass.
-func aclGrant(listing string) string {
+func aclGrant(listing string, changes []string) string {
 	for _, line := range strings.Split(listing, "\n") {
 		_, entry, ok := strings.Cut(line, ": ")
 		if !ok || !strings.Contains(entry, " allow ") {
@@ -199,7 +211,7 @@ func aclGrant(listing string) string {
 		}
 		perms := entry[strings.Index(entry, " allow ")+len(" allow "):]
 		for _, p := range strings.Split(perms, ",") {
-			if slices.Contains(aclChanges, strings.TrimSpace(p)) {
+			if slices.Contains(changes, strings.TrimSpace(p)) {
 				return strings.TrimSpace(line)
 			}
 		}

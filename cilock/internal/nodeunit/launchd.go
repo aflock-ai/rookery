@@ -119,6 +119,16 @@ const BoxPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `
 
+// DarwinCtlSocket is user's ctl.sock on a Mac, in the node-owned box
+// directory beside report.sock: the shim connects to it once, before
+// sandbox-exec, and keeps that connection across the exec (M8 leg 3,
+// macos-es-observer.md section 13.3), so the profile need not allow it.
+func DarwinCtlSocket(user string) string { return DarwinBoxDir + "/" + user + "/ctl.sock" }
+
+// DarwinSignSocket is user's sign.sock on a Mac: the one unix path
+// SeatbeltProfile lets the agent connect to.
+func DarwinSignSocket(user string) string { return DarwinBoxDir + "/" + user + "/sign.sock" }
+
 // BoxPlistTemplateSHA256 is the receipt's plist_template_sha256: the
 // lowercase hex SHA-256 of BoxPlistTemplate's bytes, placeholders unexpanded.
 func BoxPlistTemplateSHA256() string { return sha256Hex([]byte(BoxPlistTemplate)) }

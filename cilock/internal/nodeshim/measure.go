@@ -14,12 +14,6 @@
 
 //go:build linux
 
-// Package nodeshim is `cilock node shim`, the first process inside
-// cilock-agent@<user>.service (plan docs/design/planned/alps2-linux-v5.md,
-// sections 3.3 and 5.3). It generates the session key, measures the agent
-// through the descriptor it will exec, reports both to the node, and execs
-// that descriptor only after the node answers go. Every file it touches
-// before exec goes through safefs; lint_test.go holds it to that.
 package nodeshim
 
 import (
@@ -28,14 +22,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
-	"strings"
 
 	"github.com/aflock-ai/rookery/cilock/internal/safefs"
 	"golang.org/x/sys/unix"
 )
-
-const maxExeBytes = 1 << 31
 
 // measured is a file as the shim hashed it, held open by descriptor.
 type measured struct {
@@ -117,26 +107,4 @@ func sumSelf(name string) (string, error) {
 		return "", fmt.Errorf("own image: %w", err)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-// EnvNamesDigest is SHA-256 over the sorted variable names, one per line.
-func EnvNamesDigest(env []string) string {
-	names := make([]string, 0, len(env))
-	for _, kv := range env {
-		name, _, _ := strings.Cut(kv, "=")
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	sum := sha256.Sum256([]byte(strings.Join(names, "\n")))
-	return hex.EncodeToString(sum[:])
-}
-
-func without(env []string, name string) []string {
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		if !strings.HasPrefix(kv, name+"=") {
-			out = append(out, kv)
-		}
-	}
-	return out
 }

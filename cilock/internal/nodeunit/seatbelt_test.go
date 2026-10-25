@@ -18,6 +18,7 @@ package nodeunit
 
 import (
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -78,4 +79,14 @@ func TestSeatbeltProfileParses(t *testing.T) {
 	}
 	out, err := exec.Command("/usr/bin/sandbox-exec", "-p", SeatbeltProfile, "/usr/bin/true").CombinedOutput()
 	require.NoError(t, err, "sandbox-exec: %s", out)
+}
+
+// The sign.sock the darwin shim hands the agent is the one path the
+// published profile lets it connect to, as Seatbelt resolves /var; ctl.sock,
+// beside it, is not, so only the connection made before sandbox-exec reaches it.
+func TestTheProfileAllowsTheDarwinSignSocketAndNotCtl(t *testing.T) {
+	require.Contains(t, SeatbeltProfile, `(path-regex #"^/private/var/db/cilockd-box/[a-z_][-a-z0-9_]*/sign\.sock$")`)
+	allow := regexp.MustCompile(`^/private/var/db/cilockd-box/[a-z_][-a-z0-9_]*/sign\.sock$`)
+	require.True(t, allow.MatchString(seatbeltPath(DarwinSignSocket("agent1"))))
+	require.False(t, allow.MatchString(seatbeltPath(DarwinCtlSocket("agent1"))))
 }

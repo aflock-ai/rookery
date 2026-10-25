@@ -44,7 +44,9 @@ func TestShimTouchesNoFileByPath(t *testing.T) {
 	fset := token.NewFileSet()
 	checked := 0
 	for _, name := range files {
-		if strings.HasSuffix(name, "_test.go") {
+		// A Mac has no fexecve: the darwin shim execs by path, behind
+		// launchdbox.TrustedExecutable instead (measure_darwin.go).
+		if strings.HasSuffix(name, "_test.go") || strings.HasSuffix(name, "_darwin.go") {
 			continue
 		}
 		f, err := parser.ParseFile(fset, name, nil, 0)
