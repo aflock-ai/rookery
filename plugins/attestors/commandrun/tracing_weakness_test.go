@@ -35,6 +35,8 @@ package commandrun
 
 import (
 	"crypto"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -998,13 +1000,12 @@ int main(int argc, char **argv) {
 }
 `
 
-// TestWeakness_WriteTap_CapturesContent asserts that bytes a tracee
-// writes via sys_write are captured in WrittenDigests, with a digest
-// that matches the actual payload. This is the build-output side of
-// the read-tap symmetry: if the verifier needs to know "exactly which
-// bytes did the linker emit," read-tap covers read-back (when the
-// writer re-reads its own output), and write-tap covers the direct
-// emission path.
+// TestWeakness_WriteTap_CapturesContent asserts that a file the tracee
+// writes and closes under eBPF is a product bound to the bytes it holds.
+// It once read ProcessInfo.WrittenDigests, which the removed kernel
+// write-tap filled; no backend fills it now, so that check failed on every
+// kernel while the product itself was recorded (#15576). The product comes
+// from the recorded write (FileOps.Writes) and the trace's output set.
 func TestWeakness_WriteTap_CapturesContent(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e test")
@@ -1017,29 +1018,30 @@ func TestWeakness_WriteTap_CapturesContent(t *testing.T) {
 
 	out := filepath.Join(dir, "writetap-output.bin")
 	content := "V1.5-writetap-symmetric-payload-1234567890"
-	procs := runUnderEBPF(t, []string{bin, out, content})
+	rc := runUnderEBPFRun(t, []string{bin, out, content})
 
-	wantDigest, err := cryptoutil.CalculateDigestSetFromBytes(
-		[]byte(content), []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
-	if err != nil {
-		t.Fatalf("compute expected digest: %v", err)
-	}
+	sum := sha256.Sum256([]byte(content))
+	want := hex.EncodeToString(sum[:])
 
-	var got cryptoutil.DigestSet
-	for _, p := range procs {
-		if ds, ok := p.WrittenDigests[out]; ok {
-			got = ds
-			break
+	wrote := false
+	for _, p := range rc.Processes {
+		if p.FileOps == nil {
+			continue
+		}
+		for _, w := range p.FileOps.Writes {
+			if w.Path == out && w.Bytes == len(content) {
+				wrote = true
+			}
 		}
 	}
-	if got == nil {
-		t.Fatalf("write-tap did NOT record %s in WrittenDigests — kretprobe missed the write or close didn't finalize.\nprocs:\n%s",
-			out, summarizeProcessTree(procs))
+	if !wrote {
+		t.Errorf("the %d-byte write to %s is not in FileOps.Writes.\nprocs:\n%s", len(content), out, summarizeProcessTree(rc.Processes))
 	}
-	for dv, want := range wantDigest {
-		if got[dv] != want {
-			t.Errorf("write-tap digest mismatch for %s: got=%x want=%x",
-				out, got[dv], want)
-		}
+	product, ok := rc.TraceOutputs()[out]
+	if !ok {
+		t.Fatalf("%s, written and closed by the tracee, is not a product of the trace", out)
+	}
+	if got := product.Digest["sha256"]; got != want {
+		t.Errorf("product digest for %s: got=%s want=%s (source %s)", out, got, want, product.Source)
 	}
 }

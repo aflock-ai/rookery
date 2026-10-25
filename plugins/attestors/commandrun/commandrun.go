@@ -906,7 +906,12 @@ type ProcessInfo struct {
 	// field", which otherwise look identical in the signed record.
 	ExeDigestDowngradeReason string                          `json:"exedigestDowngradeReason,omitempty"`
 	OpenedFiles              map[string]cryptoutil.DigestSet `json:"openedfiles,omitempty"`
-	// WrittenDigests carries content digests for files the tracee
+	// WrittenDigests is not filled by any backend: the BPF write-tap that
+	// filled it was removed, and products now come from the recorded writes
+	// (FileOps.Writes), fanotify close-write and the path hash
+	// (TraceOutputs). It decodes from older attestations and keeps the
+	// predicate's shape; do not read it as evidence of a write (#15576).
+	// It carried content digests for files the tracee
 	// WROTE during the trace, captured via the BPF write-tap (kretprobe
 	// on sys_write / pwrite64 returns the bytes the kernel actually
 	// transferred). Keyed by absolute path, value is a digest of the
@@ -1124,6 +1129,11 @@ type TraceDiagnostics struct {
 	EBPFNamesMismatched  uint64 `json:"ebpfNamesMismatched,omitempty"`
 	EBPFNamesUnverified  uint64 `json:"ebpfNamesUnverified,omitempty"`
 	EBPFNamesCheckedLate uint64 `json:"ebpfNamesCheckedLate,omitempty"`
+	// EBPFMmapsUnnamed counts file-backed mmap reads whose file the eBPF
+	// tracer could not name (a descriptor it never saw opened: dup2'd, or
+	// inherited from before the trace). Each is a read of an unknown file,
+	// which may be missing from the materials (#15576).
+	EBPFMmapsUnnamed uint64 `json:"ebpfMmapsUnnamed,omitempty"`
 
 	// EBPFSendHookAttached is true when the security_socket_sendmsg probe
 	// attached, so every send of the build reached the trace (#14821).
@@ -1754,6 +1764,7 @@ type CommandRun struct {
 	execCmdlinesUnread uint64
 	// ebpfNamesUnverified: file mutations the kernel did not name (#13623).
 	ebpfNamesUnverified uint64
+	ebpfMmapsUnnamed    uint64
 	// ebpfSendHookAttached: the security_socket_sendmsg probe attached (#14821).
 	ebpfSendHookAttached  bool
 	execCmdlinesTruncated uint64
@@ -3294,6 +3305,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.ExecCmdlinesUnread = r.execCmdlinesUnread
 			r.Summary.Diagnostics.ExecCmdlinesTruncated = r.execCmdlinesTruncated
 			r.Summary.Diagnostics.EBPFNamesUnverified = r.ebpfNamesUnverified
+			r.Summary.Diagnostics.EBPFMmapsUnnamed = r.ebpfMmapsUnnamed
 			r.Summary.Diagnostics.EBPFSendHookAttached = r.ebpfSendHookAttached
 			r.Summary.Diagnostics.PoolHashesDeferredToFanotify = r.poolHashesDeferred
 			r.Summary.Diagnostics.EventsRejectedByUserspace = r.eventsRejected

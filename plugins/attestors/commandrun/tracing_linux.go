@@ -163,6 +163,10 @@ type ptraceContext struct {
 	// ebpfNamesUnverified is the eBPF backend's counterpart
 	// (recordEBPFFileOp): mutations the kernel did not name (#13623).
 	ebpfNamesUnverified uint64
+	// ebpfMmapsUnnamed counts file-backed mmaps (recordEBPFSecurity) whose
+	// descriptor the tracer could not name: the read is real and its file
+	// is unknown (#15576).
+	ebpfMmapsUnnamed uint64
 	// ebpfConnectDests holds every destination a connect() named, per process
 	// record, so recordEBPFSend can tell a send on a socket that process's
 	// connect() already recorded from one on a socket connected some other

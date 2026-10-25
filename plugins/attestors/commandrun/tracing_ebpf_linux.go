@@ -752,6 +752,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.execCmdlinesUnread = pctx.execCmdlinesUnread
 	r.execCmdlinesTruncated = pctx.execCmdlinesTruncated
 	r.ebpfNamesUnverified = pctx.ebpfNamesUnverified
+	r.ebpfMmapsUnnamed = pctx.ebpfMmapsUnnamed
 	pctx.mu.Unlock()
 	r.poolHashesDeferred = poolHashesDeferred.Load()
 	r.eventsRejected = eventsRejected.Load()
@@ -1392,6 +1393,9 @@ func recordEBPFSecurity(pctx *ptraceContext, ev *ebpf.SecurityEvent, paths fdRes
 		return // filtered out (uninteresting prctl, mprotect without PROT_EXEC, etc.)
 	}
 	se.Timestamp = ts
+	if se.Syscall == "mmap" && se.Path == "" {
+		pctx.ebpfMmapsUnnamed++
+	}
 	procInfo.SyscallEvents = append(procInfo.SyscallEvents, se)
 }
 
