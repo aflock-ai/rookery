@@ -48,7 +48,10 @@ var dropSiteProbes = []struct {
 	perCall int
 }{
 	{"openat kretprobe", "openat", 1},
-	{"kprobe_execve", "execve", 1},
+	// Execs are emitted at tp_btf/sched_process_exec, which fires only for an
+	// exec that succeeded (the entry kprobe is attached only where the
+	// tracepoint cannot be), so this exec must succeed to reach the site.
+	{"exec (tp_btf/sched_process_exec, or kprobe_execve)", "execve", 1},
 	{"kprobe_unlinkat", "unlinkat", 1},
 	{"kprobe_renameat2", "renameat2", 1},
 	{"kprobe_fchmodat", "fchmodat", 1},
@@ -325,7 +328,7 @@ func TestDropSiteHelperProcess(t *testing.T) {
 	ops := map[string]func(){
 		"ready":     func() {},
 		"openat":    func() { _, _ = unix.Openat(unix.AT_FDCWD, missing, unix.O_RDONLY, 0) },
-		"execve":    func() { _ = unix.Exec(missing, []string{missing}, nil) },
+		"execve":    func() { _ = exec.Command("/bin/true").Run() },
 		"unlinkat":  func() { _ = unix.Unlinkat(unix.AT_FDCWD, missing, 0) },
 		"renameat2": func() { _ = unix.Renameat2(unix.AT_FDCWD, missing, unix.AT_FDCWD, missing+"2", 0) },
 		"fchmodat":  func() { _ = unix.Fchmodat(unix.AT_FDCWD, missing, 0o644, 0) },
