@@ -210,6 +210,30 @@ type Handler struct {
 	writtenFile map[fileID]uint64
 	digestFile  map[string]fileID
 	fileDigests map[fileID][]string
+	// writtenAnon is written for the close-writes whose file could not be
+	// identified. Only these, and the file's own close-writes, can have
+	// changed what an open of an identified file read: a close-write of
+	// another file under the same name (git replacing a work-tree file) did
+	// not touch the bytes that open saw.
+	writtenAnon map[string]uint64
+	// closeUnrecorded is set when a close-write may have gone unrecorded (a
+	// queue overflow, an event with no fd, a name that would not resolve).
+	// A digest of a file the harvest can no longer reach stands only on the
+	// close-writes the handler saw, so with this set it does not stand.
+	closeUnrecorded atomic.Bool
+	// superseded holds, per path, the newest open-time digest of each other
+	// identified file read under that name, older than the one in digests.
+	// A path has one digest, the newest open's, but that open may be a
+	// writer's: git's O_CREAT|O_EXCL of a replacement work-tree file is a
+	// FAN_OPEN_PERM like a read, its empty digest takes the slot, and the
+	// replacement's close-write drops it. The read of the file it replaced
+	// still happened, and comes back from here (see dropDigestLocked).
+	// Every entry is older than the path's held digest, and is dropped by
+	// the close-writes that would have dropped it in digests. Capped by
+	// MaxDigests; supersededByFile indexes it by file for those drops.
+	superseded       map[string][]heldDigest
+	supersededByFile map[fileID][]string
+	supersededN      int
 	// seq numbers events in the order they are read from the fanotify fd,
 	// which is the kernel's queue order.
 	seq atomic.Uint64
@@ -678,6 +702,14 @@ func fdFileID(fd int32) (fileID, bool) {
 	}, true
 }
 
+// heldDigest is one open-time digest: the file it was read from and the queue
+// sequence of the open.
+type heldDigest struct {
+	id     fileID
+	seq    uint64
+	digest [32]byte
+}
+
 // queuedEvent is one event and its place in the kernel's queue.
 type queuedEvent struct {
 	meta unix.FanotifyEventMetadata
@@ -701,6 +733,7 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	// event with Fd == FAN_NOFD (a fanotify-specific sentinel = -1).
 	if meta.Mask&unix.FAN_Q_OVERFLOW != 0 {
 		h.stats.QueueOverflows.Add(1)
+		h.closeUnrecorded.Store(true)
 		// No fd to close, no response to write.
 		return
 	}
@@ -710,6 +743,9 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	// be blocked.
 	if meta.Fd < 0 {
 		h.stats.UnknownFamily.Add(1)
+		if meta.Mask&unix.FAN_CLOSE_WRITE != 0 {
+			h.closeUnrecorded.Store(true)
+		}
 		h.respond(meta.Fd, true)
 		return
 	}
@@ -763,6 +799,8 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 				if p, lerr := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", meta.Fd)); lerr == nil {
 					id, _ := fdFileID(meta.Fd)
 					h.markWritten(p, id, seq)
+				} else {
+					h.closeUnrecorded.Store(true)
 				}
 			}
 			h.stats.ForeignSkips.Add(1)
@@ -785,6 +823,9 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	realPath, lerr := os.Readlink(procPath)
 	if lerr != nil {
 		h.stats.HashErrors.Add(1)
+		if isCloseWrite {
+			h.closeUnrecorded.Store(true)
+		}
 		respondIfPerm()
 		return
 	}
@@ -869,10 +910,7 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 			h.stats.DigestsCapHit.Add(1)
 		}
 	}
-	closed, w := h.written[realPath]
-	if c, ok := h.writtenFile[id]; ok {
-		closed, w = max(closed, c), true
-	}
+	closed, w := h.lastCloseLocked(realPath, id)
 	if isOpenPerm && ((w && seq < closed) || (!w && h.writtenFull)) {
 		// Queued before the path's last close-write: these bytes are not
 		// what the file held once written (#14942). Past the cap the
@@ -881,7 +919,11 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 			h.stats.DigestsCapHit.Add(1)
 		}
 	} else if isOpenPerm && seq < h.digestSeq[realPath] {
-		// A later-queued open of this path is already held; it stands.
+		// A later-queued open of this path is already held; it stands. An
+		// open of another file under the name is kept beside it.
+		if held := h.digestFile[realPath]; id != (fileID{}) && held != id {
+			h.stashLocked(realPath, heldDigest{id: id, seq: seq, digest: digest})
+		}
 	} else if isOpenPerm {
 		// Open-time content → read/material.
 		if h.MaxDigests > 0 && len(h.digests) >= h.MaxDigests {
@@ -892,6 +934,10 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 				return
 			}
 		}
+		if held, ok := h.digestFile[realPath]; ok && held != id {
+			h.stashLocked(realPath, heldDigest{id: held, seq: h.digestSeq[realPath], digest: h.digests[realPath]})
+		}
+		h.unstashLocked(realPath, func(e heldDigest) bool { return e.id == id })
 		h.digests[realPath] = digest
 		if h.digestSeq == nil {
 			h.digestSeq = make(map[string]uint64)
@@ -951,6 +997,10 @@ func (h *Handler) markWritten(path string, id fileID, seq uint64) {
 		// index is bounded by the digests it names, so it works past the cap.
 		// A file the set cannot remember could not be checked at harvest, so
 		// every digest of it goes, whatever its order (Codex, #15447 round 3).
+		// Its superseded digests go first, so none is restored below.
+		for _, p := range append([]string(nil), h.supersededByFile[id]...) {
+			h.unstashLocked(p, func(e heldDigest) bool { return e.id == id && (!retained || e.seq < seq) })
+		}
 		for _, p := range append([]string(nil), h.fileDigests[id]...) {
 			if !retained || h.digestSeq[p] < seq {
 				h.dropDigestLocked(p)
@@ -972,15 +1022,123 @@ func (h *Handler) markWritten(path string, id fileID, seq uint64) {
 	} else {
 		h.written[path] = seq
 	}
+	if id == (fileID{}) {
+		// writtenAnon's keys are written's, so written's cap bounds it.
+		if h.writtenAnon == nil {
+			h.writtenAnon = make(map[string]uint64)
+		}
+		h.writtenAnon[path] = max(h.writtenAnon[path], seq)
+		// An unidentified write may have changed any file under the name.
+		h.unstashLocked(path, func(e heldDigest) bool { return e.seq < seq })
+	}
+	// A digest of another identified file under this name was handled above
+	// by file, not by name: this write did not change what it read.
+	if other := h.digestFile[path]; other != (fileID{}) && id != (fileID{}) && other != id {
+		return
+	}
 	if h.digestSeq[path] < h.written[path] {
 		h.dropDigestLocked(path)
 	}
 }
 
+// lastCloseLocked is the queue sequence of the last close-write that can have
+// changed what an open of file id under path read, and whether there was one.
+// For an identified file that is its own close-writes and any unidentified
+// one under the name; for an unidentified file, every close-write under the
+// name. Callers hold digestMu.
+func (h *Handler) lastCloseLocked(path string, id fileID) (uint64, bool) {
+	if id == (fileID{}) {
+		c, ok := h.written[path]
+		return c, ok
+	}
+	c, ok := h.writtenFile[id]
+	if a, aok := h.writtenAnon[path]; aok {
+		c, ok = max(c, a), true
+	}
+	return c, ok
+}
+
+// dropDigestLocked drops path's held digest. The newest superseded digest of
+// another file read under the name, if any, takes its place: it was older
+// than the dropped one only, and the close-writes that invalidate it have
+// already removed it.
 func (h *Handler) dropDigestLocked(path string) {
 	delete(h.digests, path)
 	delete(h.digestSeq, path)
 	h.unindexLocked(path)
+	es := h.superseded[path]
+	if len(es) == 0 {
+		return
+	}
+	best := es[0]
+	for _, e := range es[1:] {
+		if e.seq > best.seq {
+			best = e
+		}
+	}
+	h.unstashLocked(path, func(e heldDigest) bool { return e.id == best.id })
+	h.digests[path] = best.digest
+	h.digestSeq[path] = best.seq
+	h.digestFile[path] = best.id
+	h.fileDigests[best.id] = append(h.fileDigests[best.id], path)
+}
+
+// stashLocked keeps e as a superseded digest of path, replacing an older one
+// of the same file.
+func (h *Handler) stashLocked(path string, e heldDigest) {
+	if e.id == (fileID{}) {
+		return // an unidentified file is tracked by name only, in digests
+	}
+	es := h.superseded[path]
+	for i := range es {
+		if es[i].id == e.id {
+			if e.seq > es[i].seq {
+				es[i] = e
+			}
+			return
+		}
+	}
+	if h.MaxDigests > 0 && h.supersededN >= h.MaxDigests {
+		h.stats.DigestsCapHit.Add(1)
+		return
+	}
+	if h.superseded == nil {
+		h.superseded = make(map[string][]heldDigest)
+		h.supersededByFile = make(map[fileID][]string)
+	}
+	h.superseded[path] = append(es, e)
+	h.supersededByFile[e.id] = append(h.supersededByFile[e.id], path)
+	h.supersededN++
+}
+
+// unstashLocked removes path's superseded digests that drop reports.
+func (h *Handler) unstashLocked(path string, drop func(heldDigest) bool) {
+	es := h.superseded[path]
+	kept := es[:0]
+	for _, e := range es {
+		if !drop(e) {
+			kept = append(kept, e)
+			continue
+		}
+		h.supersededN--
+		ps := h.supersededByFile[e.id]
+		for i, p := range ps {
+			if p == path {
+				ps = append(ps[:i], ps[i+1:]...)
+				break
+			}
+		}
+		if len(ps) == 0 {
+			delete(h.supersededByFile, e.id)
+		} else {
+			h.supersededByFile[e.id] = ps
+		}
+	}
+	if len(kept) == 0 {
+		delete(h.superseded, path)
+	} else {
+		h.superseded[path] = kept
+	}
 }
 
 // unindexLocked forgets which file path's digest came from.
@@ -1199,22 +1357,39 @@ func (h *Handler) respond(eventFd int32, allow bool) {
 func (h *Handler) Digests() map[string][32]byte {
 	h.digestMu.Lock()
 	out := make(map[string][32]byte, len(h.digests))
-	var check []string
+	// After a close-write may have gone unseen, every digest is checked: the
+	// unseen one may have been a write to any file after its read.
+	unrecorded := h.closeUnrecorded.Load()
+	check := map[string]fileID{}
 	for k, v := range h.digests {
 		out[k] = v
-		_, w := h.written[k]
-		if _, wf := h.writtenFile[h.digestFile[k]]; w || wf {
-			check = append(check, k)
+		id := h.digestFile[k]
+		if _, w := h.lastCloseLocked(k, id); w || unrecorded {
+			check[k] = id
 		}
 	}
 	h.digestMu.Unlock()
 	live := h.fd > 0 && !h.closed.Load()
-	for _, k := range check {
+	for k, id := range check {
 		if live {
 			delete(out, k)
 			continue
 		}
-		if now, ok := hashRegularFile(k); !ok || now != out[k] {
+		now, nowID, res := hashRegularFileID(k)
+		// Replaced only when that is shown: nothing under the name, or
+		// another identified file. A failure to re-read the same file, or
+		// a file the filesystem cannot name, proves nothing and drops it.
+		if id != (fileID{}) && (res == rehashGone || (nowID != (fileID{}) && nowID != id)) {
+			// The name no longer leads to the file that was read (git
+			// replaced it), so its bytes cannot be re-read. The open came
+			// after that file's last close-write the handler saw; it stands
+			// unless a close-write may have gone unseen.
+			if unrecorded {
+				delete(out, k)
+			}
+			continue
+		}
+		if res != rehashed || now != out[k] {
 			delete(out, k)
 		}
 	}
@@ -1285,17 +1460,45 @@ func (h *Handler) FinalCloseWriteDigests() (confirmed map[string][32]byte, unres
 // hashRegularFile hashes the regular file at path, never following a final
 // symlink and never blocking on a FIFO. ok is false if it cannot.
 func hashRegularFile(path string) (digest [32]byte, ok bool) {
+	digest, _, res := hashRegularFileID(path)
+	return digest, res == rehashed
+}
+
+// rehashResult is what re-reading a path at harvest found.
+type rehashResult int
+
+const (
+	rehashed     rehashResult = iota // a regular file, hashed
+	rehashGone                       // nothing under the name
+	rehashFailed                     // something there that could not be hashed
+)
+
+// harvestHash hashes what the harvest re-reads; a variable so a test can make
+// it fail.
+var harvestHash = hashFD
+
+// hashRegularFileID is hashRegularFile that also names the file it found
+// (the zero fileID where the filesystem gives none), even when it could not
+// hash it, and says whether the name led to nothing at all.
+func hashRegularFileID(path string) (digest [32]byte, id fileID, res rehashResult) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return digest, id, rehashGone
+	}
 	if err != nil {
-		return digest, false
+		return digest, id, rehashFailed
 	}
 	defer func() { _ = unix.Close(fd) }()
+	id, _ = fdFileID(int32(fd))
 	var st unix.Stat_t
 	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return digest, false
+		return digest, id, rehashFailed
 	}
-	digest, _, err = hashFD(fd)
-	return digest, err == nil
+	digest, _, err = harvestHash(fd)
+	if err != nil {
+		return digest, id, rehashFailed
+	}
+	return digest, id, rehashed
 }
 
 // GetStats returns a snapshot of operational counters.
