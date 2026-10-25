@@ -717,6 +717,8 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.ringbufDropReadTap = rDrops
 	pctx.mu.Lock()
 	r.ebpfSendHookAttached = consumer.SendHookAttached()
+	// Read before Close: the counts live on the links Close releases.
+	r.probeMisses = ebpfProbeMisses(consumer.ProbesMissed())
 	if !r.ebpfSendHookAttached {
 		recordSendHookMissing(pctx)
 	}

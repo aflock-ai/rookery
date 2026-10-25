@@ -66,7 +66,12 @@ const (
 	// GapEventsRejected: events the kernel emitted that the userspace watched
 	// set discarded (their parent pid had not been seen yet). Each one is
 	// evidence the trace does not contain.
-	GapEventsRejected        = "events-rejected-by-userspace"
+	GapEventsRejected = "events-rejected-by-userspace"
+	// GapProbeEventsMissed: probe hits the kernel did not run the eBPF
+	// program for, so their events were never emitted. GapProbeMissesUnmeasured:
+	// probes whose missed count the kernel does not report.
+	GapProbeEventsMissed     = "probe-events-missed"
+	GapProbeMissesUnmeasured = "probe-misses-unmeasured"
 	GapExecCmdlinesTruncated = "exec-cmdlines-truncated"
 	// GapNetworkPathsUnobserved: coverage.network is not complete, so an
 	// empty connection list does not show the build reached no network.
@@ -178,17 +183,28 @@ func (n *NetworkCoverage) missing() []string {
 // io_uring, so it claims no path.
 func deriveNetworkCoverage(backend string, d TraceDiagnostics) *NetworkCoverage {
 	n := &NetworkCoverage{Model: NetworkCoverageModel, Observed: []string{}}
+	var unmeasured uint64
 	switch backend {
 	case TraceBackendEBPF:
 		if d.EBPFSendHookAttached {
 			n.Observed = append(n.Observed, NetworkPathSend)
 		}
-		n.Lost = d.RingbufOpenatDrops + d.EventsRejectedByUserspace
+		n.Lost = d.RingbufOpenatDrops + d.EventsRejectedByUserspace + d.ProbeEventsMissed
+		// A probe whose missed count could not be read may have skipped a
+		// network event, entry probes included (connect, socket, bind): the
+		// network claim cannot be complete over them.
+		unmeasured = d.ProbesMissedUnmeasured + d.EntryProbesMissedUnmeasured
 	case TraceBackendPtrace:
 		n.Lost = d.PtraceSyscallStopsLost + d.EventsRejectedByUserspace
 	}
-	n.Complete = n.Lost == 0 && len(n.missing()) == 0
+	n.settle(unmeasured)
 	return n
+}
+
+// settle sets Complete: nothing lost, no probe left unmeasured, and every
+// network path observed.
+func (n *NetworkCoverage) settle(unmeasuredProbes uint64) {
+	n.Complete = n.Lost == 0 && unmeasuredProbes == 0 && len(n.missing()) == 0
 }
 
 // TraceGap is one known blind spot. Count is set when the gap is a number of
@@ -212,6 +228,26 @@ const ptraceUntracedSyscalls = "the ptrace backend records execve, execveat, ope
 	"open_by_handle_at and the network/file-op syscalls it has handlers for; io_uring file access is not recorded, and an " +
 	"execveat through a descriptor or relative path is recorded without its program path; openat2's O_CREAT and O_TRUNC " +
 	"are read from tracee memory, so a creation or truncation by a read-only openat2 may be missing from the writes"
+
+// ebpfProbeMisses is ebpf.ProbeMisses: what the eBPF consumer read of its
+// probes' missed counts at the end of the trace.
+type ebpfProbeMisses struct {
+	Missed, ReturnsUnmeasured, EntriesUnmeasured uint64
+}
+
+// unmeasuredProbes splits the probes whose missed count could not be read into
+// the ones that are a coverage gap and the ones only listed. An unread return
+// probe is always a gap: returns are what a busy build skips. An unread entry
+// probe (before Linux 6.7 nothing reports its count) misses only on BPF
+// recursion, so it is listed without a gap, unless the run asked for
+// --hardening strict, which promises no unproven completeness claim. Neither
+// fails --require-zero-drops: that gate fails on measured misses.
+func unmeasuredProbes(m ebpfProbeMisses, strict bool) (gap, listed uint64) {
+	if strict {
+		return m.ReturnsUnmeasured + m.EntriesUnmeasured, 0
+	}
+	return m.ReturnsUnmeasured, m.EntriesUnmeasured
+}
 
 // deriveTraceCoverage computes coverage from facts already in the predicate
 // (the backend and diagnostics) plus the fanotify outcome. It is pure so a
@@ -255,6 +291,11 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 		addCount(GapEventsRejected, d.EventsRejectedByUserspace,
 			fmt.Sprintf("events the kernel delivered that userspace discarded because their parent was not yet known "+
 				"(%d of them execs); they are not in the trace", d.ExecsRejectedByUserspace))
+		addCount(GapProbeEventsMissed, d.ProbeEventsMissed,
+			"probe hits the kernel did not run the tracer's program for (a syscall return past the kretprobe's "+
+				"maxactive, or a probe that fired inside another BPF program); their events were never emitted and are not in the trace")
+		addCount(GapProbeMissesUnmeasured, d.ProbesMissedUnmeasured,
+			"probes whose missed count could not be read (neither link info, Linux 6.7 on, nor tracefs's kprobe_profile); events they skipped are counted nowhere")
 		c.Network = deriveNetworkCoverage(in.Backend, d)
 		if !c.Network.Complete {
 			add(GapNetworkPathsUnobserved, c.Network.Lost, fmt.Sprintf("network paths this trace does not record every "+

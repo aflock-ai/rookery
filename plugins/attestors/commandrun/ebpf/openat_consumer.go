@@ -36,11 +36,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -447,6 +449,12 @@ type Consumer struct {
 	rootParentTgid *ebpf.Map      // BPF_MAP_TYPE_ARRAY[1]: u32
 	sentinelNonce  *ebpf.Map      // BPF_MAP_TYPE_ARRAY[1]: u64 per-run sentinel secret
 	ringbufDrops   *ebpf.Map      // BPF_MAP_TYPE_PERCPU_ARRAY[2]: u64 drop counters
+	// The kprobe and kretprobe links (also in links), by where their missed
+	// count can be read (ProbesMissed): entryProbes and pmuReturns through
+	// link info only, tracefsReturns also from tracefs's kprobe_profile,
+	// where their events' group starts with tracefsGroup.
+	entryProbes, pmuReturns, tracefsReturns []link.Link
+	tracefsGroup                            string
 }
 
 // Open loads the embedded BPF object, attaches kprobes for the
@@ -687,6 +695,8 @@ func Open() (*Consumer, error) {
 	}
 
 	progNames, kprobeSyms := archKprobeNames()
+	linkInfoMissed := probeMissedFromLinkInfo()
+	c.tracefsGroup = fmt.Sprintf("cilock_%d_%d", os.Getpid(), consumerSeq.Add(1))
 	attachFailed := 0
 	openatAttached := 0
 	for i, progName := range progNames {
@@ -708,9 +718,18 @@ func Open() (*Consumer, error) {
 		var l link.Link
 		var err error
 		if strings.HasPrefix(progName, "kretprobe_") {
-			l, err = link.Kretprobe(kprobeSyms[i], prog, nil)
+			var viaTracefs bool
+			l, viaTracefs, err = c.attachKretprobe(kprobeSyms[i], prog, linkInfoMissed)
+			if err == nil && viaTracefs {
+				c.tracefsReturns = append(c.tracefsReturns, l)
+			} else if err == nil {
+				c.pmuReturns = append(c.pmuReturns, l)
+			}
 		} else {
 			l, err = link.Kprobe(kprobeSyms[i], prog, nil)
+			if err == nil {
+				c.entryProbes = append(c.entryProbes, l)
+			}
 		}
 		if err != nil {
 			attachFailed++
@@ -893,6 +912,216 @@ func (c *Consumer) RingbufCapacityBytes() int {
 		return 0
 	}
 	return c.reader.BufferSize()
+}
+
+// kretprobeMaxActive is how many calls of one probed syscall may be in
+// flight at once, all tasks together, before the kernel stops running the
+// return probe. Past it each return is skipped and counted only in the
+// probe's own missed count (ProbesMissed). The default (2 x CPUs, 32 on a
+// 16-CPU host) is far too few for a syscall that waits: under fanotify every
+// open waits in the kernel for the permission answer, so a parallel build
+// holds dozens of openat calls in flight, and the openat events of whole
+// process starts (loader, locale and source opens) were lost without a drop
+// on the ring. 4096 is the kernel's maximum (KRETPROBE_MAXACTIVE_MAX).
+var kretprobeMaxActive = 4096 // a var so a test can make it tiny
+
+// waitingReturns are the probed syscalls a caller can sit in for a long time:
+// opens wait for fanotify's permission answer, connect for the peer, and a
+// vfork parent until its child has exec'd (whose own opens wait too). Setting
+// a raised maxactive takes the tracefs kprobe interface, and each tracefs
+// probe costs about 10 ms to remove at the end of a trace (measured on
+// tracebench-1: all 16 return probes through tracefs added 0.2 s to every
+// traced run). So where the kernel reports a probe's missed count through
+// link info (6.7 on), only these go through tracefs, and a miss on another
+// return probe is counted from its link. Before 6.7 every return probe goes
+// through tracefs, whose kprobe_profile is the only place its missed count
+// can be read.
+var waitingReturns = map[string]bool{
+	"openat": true, "openat2": true, "connect": true, "vfork": true,
+}
+
+// consumerSeq numbers the consumers of this process, so each one's tracefs
+// group prefix is its own (two consumers never count each other's misses).
+var consumerSeq atomic.Uint64
+
+// attachKretprobe attaches prog to the return of sym. Through tracefs, with
+// room for kretprobeMaxActive calls in flight, when sym is one of
+// waitingReturns or linkInfoMissed is false; otherwise, or where tracefs is
+// unavailable, through the perf PMU with the kernel default. viaTracefs says
+// which, so ProbesMissed knows where to read the probe's missed count.
+func (c *Consumer) attachKretprobe(sym string, prog *ebpf.Program, linkInfoMissed bool) (l link.Link, viaTracefs bool, err error) {
+	if waitingReturns[syscallOfSymbol(sym)] || !linkInfoMissed {
+		l, err := link.Kretprobe(sym, prog, &link.KprobeOptions{RetprobeMaxActive: kretprobeMaxActive, TraceFSPrefix: c.tracefsGroup})
+		if err == nil {
+			return l, true, nil
+		}
+	}
+	l, err = link.Kretprobe(sym, prog, nil)
+	return l, false, err
+}
+
+// syscallOfSymbol is the syscall a kernel entry symbol names:
+// "__x64_sys_openat" and "__arm64_sys_openat" are both "openat".
+func syscallOfSymbol(sym string) string {
+	if i := strings.Index(sym, "_sys_"); i >= 0 {
+		return sym[i+len("_sys_"):]
+	}
+	return sym
+}
+
+// ProbeMisses is what ProbesMissed found. Missed is how many times, summed
+// over the attached kprobes and kretprobes that could be read, the kernel hit
+// a probe and did not run its program: a return past the kretprobe's
+// maxactive, or a probe that fired while another BPF program ran on the same
+// CPU. Each one is an event that never reached the ring, so no ring drop
+// counter sees it. ReturnsUnmeasured and EntriesUnmeasured count the return
+// and entry probes whose missed count could not be read: nothing is known
+// about what those skipped, and a zero Missed is not complete while either is
+// non-zero. An entry probe misses only on BPF recursion (it has no maxactive),
+// and before Linux 6.7 nothing reports its count.
+type ProbeMisses struct {
+	Missed, ReturnsUnmeasured, EntriesUnmeasured uint64
+}
+
+// ProbesMissed reads every probe's missed count: from link info where the
+// kernel reports it (6.7 on), and for return probes created through tracefs
+// from kprobe_profile on any kernel.
+func (c *Consumer) ProbesMissed() ProbeMisses {
+	var m ProbeMisses
+	if c == nil {
+		return m
+	}
+	linkInfo := probeMissedFromLinkInfo()
+	read := func(links []link.Link, unmeasured *uint64) {
+		for _, l := range links {
+			if n, ok := linkMissed(l, linkInfo); ok {
+				m.Missed += n
+			} else {
+				*unmeasured++
+			}
+		}
+	}
+	read(c.entryProbes, &m.EntriesUnmeasured)
+	read(c.pmuReturns, &m.ReturnsUnmeasured)
+	if len(c.tracefsReturns) > 0 {
+		if linkInfo {
+			read(c.tracefsReturns, &m.ReturnsUnmeasured)
+		} else if n, found, err := readTracefsMissed(c.tracefsGroup); err == nil && found == len(c.tracefsReturns) {
+			m.Missed += n
+		} else {
+			m.ReturnsUnmeasured += uint64(len(c.tracefsReturns))
+		}
+	}
+	return m
+}
+
+// linkMissed is a perf-event probe link's missed count, when the kernel
+// reports one (linkInfo).
+func linkMissed(l link.Link, linkInfo bool) (uint64, bool) {
+	if !linkInfo {
+		return 0, false
+	}
+	info, err := l.Info()
+	if err != nil {
+		return 0, false
+	}
+	pe := info.PerfEvent()
+	if pe == nil {
+		return 0, false
+	}
+	kp := pe.Kprobe()
+	if kp == nil {
+		return 0, false
+	}
+	return kp.Missed, true
+}
+
+// tracefsDirs are where tracefs is mounted, newest location first.
+var tracefsDirs = []string{"/sys/kernel/tracing", "/sys/kernel/debug/tracing"}
+
+// readTracefsMissed sums the missed count of every tracefs kprobe event in a
+// group starting with groupPrefix+"_", and says how many it found.
+// kprobe_profile names only the event, not its group, so it is read beside
+// kprobe_events, which lists the same events in the same order with their
+// groups; kprobe_events is read again afterwards, and a list that changed in
+// between (another tracer adding or removing a probe) is an error rather than
+// a guess.
+func readTracefsMissed(groupPrefix string) (missed uint64, found int, err error) {
+	for _, dir := range tracefsDirs {
+		events, err := os.ReadFile(filepath.Join(dir, "kprobe_events"))
+		if err != nil {
+			continue
+		}
+		profile, err := os.ReadFile(filepath.Join(dir, "kprobe_profile"))
+		if err != nil {
+			return 0, 0, err
+		}
+		again, err := os.ReadFile(filepath.Join(dir, "kprobe_events"))
+		if err != nil {
+			return 0, 0, err
+		}
+		if !bytes.Equal(events, again) {
+			return 0, 0, errors.New("kprobe_events changed while kprobe_profile was read")
+		}
+		return tracefsMissed(string(events), string(profile), groupPrefix)
+	}
+	return 0, 0, errors.New("tracefs is not mounted")
+}
+
+// tracefsMissed pairs kprobe_events lines ("r4096:group/event symbol") with
+// kprobe_profile lines ("event nhit nmissed") in order, and sums nmissed over
+// the events whose group starts with groupPrefix+"_".
+func tracefsMissed(events, profile, groupPrefix string) (missed uint64, found int, err error) {
+	ev := nonEmptyLines(events)
+	pr := nonEmptyLines(profile)
+	if len(ev) != len(pr) {
+		return 0, 0, fmt.Errorf("kprobe_events has %d probes and kprobe_profile %d", len(ev), len(pr))
+	}
+	for i, line := range ev {
+		f := strings.Fields(line)
+		colon, slash := strings.IndexByte(f[0], ':'), strings.IndexByte(f[0], '/')
+		if colon < 0 || slash < colon {
+			return 0, 0, fmt.Errorf("kprobe_events line %q has no group/event", line)
+		}
+		group, event := f[0][colon+1:slash], f[0][slash+1:]
+		p := strings.Fields(pr[i])
+		if len(p) != 3 || p[0] != event {
+			return 0, 0, fmt.Errorf("kprobe_profile line %q does not describe event %q", pr[i], event)
+		}
+		if !strings.HasPrefix(group, groupPrefix+"_") {
+			continue
+		}
+		n, err := strconv.ParseUint(p[2], 10, 64)
+		if err != nil {
+			return 0, 0, fmt.Errorf("kprobe_profile line %q: %w", pr[i], err)
+		}
+		missed += n
+		found++
+	}
+	return missed, found, nil
+}
+
+func nonEmptyLines(s string) []string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.TrimSpace(l) != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// probeMissedFromLinkInfo says whether this kernel reports probe missed
+// counts through link info. A variable so a test can take the pre-6.7 path.
+var probeMissedFromLinkInfo = func() bool { return kernelReportsProbeMissed(unameKernelVersionCode()) }
+
+// kernelReportsProbeMissed reports whether a kernel of this version fills in a
+// perf-event kprobe link's missed count. Link info for perf-event probes came
+// in Linux 6.6 and its missed field in 6.7, so a 6.6 kernel answers the
+// query with a zero that measured nothing. An unreadable version is treated
+// the same way.
+func kernelReportsProbeMissed(code uint32, err error) bool {
+	return err == nil && code >= 6<<16|7<<8
 }
 
 // RingbufDrops returns (openat_drops, read_tap_drops) summed across
@@ -1708,6 +1937,7 @@ func (c *Consumer) Close() error {
 	}
 	closeAll(closers)
 	c.links = nil
+	c.entryProbes, c.pmuReturns, c.tracefsReturns = nil, nil, nil
 	// The reader pointer stays set: Read, Flush and the size probes run on
 	// other goroutines while Close runs (the tracer closes the consumer from
 	// its shutdown path when a flush fails), so clearing the field here would

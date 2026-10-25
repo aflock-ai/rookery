@@ -239,6 +239,16 @@ func WithRequireZeroDrops(require bool) Option {
 	}
 }
 
+// WithHardeningStrict records that the run asked for --hardening strict,
+// which promises no completeness claim the trace cannot prove: the eBPF entry
+// probes whose missed count no source reports (before Linux 6.7) are then a
+// probe-misses-unmeasured gap rather than only listed.
+func WithHardeningStrict(strict bool) Option {
+	return func(cr *CommandRun) {
+		cr.hardeningStrict = strict
+	}
+}
+
 // ZeroDropsError signals that --require-zero-drops was set and the
 // trace observed loss. Wraps a structured breakdown so the operator
 // (and any tooling parsing stderr) can see WHICH counters were
@@ -252,6 +262,7 @@ type ZeroDropsError struct {
 	UnhashedOpensTotal     uint64
 	FallbackHashFailures   uint64
 	FsVeritySealFailures   uint64
+	ProbeEventsMissed      uint64
 }
 
 func (e *ZeroDropsError) Error() string {
@@ -259,10 +270,10 @@ func (e *ZeroDropsError) Error() string {
 		"attestation rejected (--require-zero-drops): "+
 			"bpf-openat-drops=%d bpf-readtap-drops=%d "+
 			"fanotify-timeouts=%d fanotify-queue-overflows=%d fanotify-cap-hit=%d "+
-			"unhashed-opens=%d fallback-hash-failures=%d fsverity-failures=%d",
+			"unhashed-opens=%d fallback-hash-failures=%d fsverity-failures=%d probe-events-missed=%d",
 		e.RingbufOpenatDrops, e.RingbufReadTapDrops,
 		e.FanotifyTimeouts, e.FanotifyQueueOverflows, e.FanotifyDigestsCapHit,
-		e.UnhashedOpensTotal, e.FallbackHashFailures, e.FsVeritySealFailures,
+		e.UnhashedOpensTotal, e.FallbackHashFailures, e.FsVeritySealFailures, e.ProbeEventsMissed,
 	)
 }
 
@@ -273,6 +284,7 @@ func (e *ZeroDropsError) Error() string {
 // What counts as a drop:
 //   - RingbufOpenatDrops > 0: openat events the BPF kernel side lost
 //   - RingbufReadTapDrops > 0: content chunks lost
+//   - ProbeEventsMissed > 0: probe hits the kernel skipped, events never emitted
 //   - FanotifyTimeouts > 0: handler too slow → kernel default-allow
 //   - UnhashedOpensTotal > 0: files we observed opening but couldn't hash
 //   - FallbackHashFailures > 0: aggregate hash failures (silent + recorded)
@@ -322,7 +334,7 @@ func (r *CommandRun) zeroDropsGate() error {
 	if d.RingbufOpenatDrops > 0 || d.RingbufReadTapDrops > 0 || d.PtraceSyscallStopsLost > 0 ||
 		d.FanotifyTimeouts > 0 || d.FanotifyQueueOverflows > 0 ||
 		d.FanotifyDigestsCapHit > 0 ||
-		d.FsVeritySealFailures > 0 {
+		d.FsVeritySealFailures > 0 || d.ProbeEventsMissed > 0 {
 		return &ZeroDropsError{
 			RingbufOpenatDrops:     d.RingbufOpenatDrops,
 			RingbufReadTapDrops:    d.RingbufReadTapDrops,
@@ -332,6 +344,7 @@ func (r *CommandRun) zeroDropsGate() error {
 			UnhashedOpensTotal:     d.UnhashedOpensTotal,
 			FallbackHashFailures:   d.FallbackHashFailures,
 			FsVeritySealFailures:   d.FsVeritySealFailures,
+			ProbeEventsMissed:      d.ProbeEventsMissed,
 		}
 	}
 	return nil
@@ -1129,6 +1142,23 @@ type TraceDiagnostics struct {
 	EventsRejectedByUserspace uint64 `json:"eventsRejectedByUserspace,omitempty"`
 	ExecsRejectedByUserspace  uint64 `json:"execsRejectedByUserspace,omitempty"`
 
+	// ProbeEventsMissed counts the times the kernel hit one of the eBPF
+	// tracer's kprobes or kretprobes and did not run its program (a return
+	// past the kretprobe's maxactive, or a probe that fired while another BPF
+	// program ran on that CPU). Each is an event that never reached the ring,
+	// so the ring drop counters do not see it. The kernel counts per probe,
+	// not per process, so a miss caused by a process outside the build is
+	// counted too. ProbesMissedUnmeasured counts the probes whose missed
+	// count could not be read: nothing is known about what they skipped, and
+	// it is a coverage gap. EntryProbesMissedUnmeasured counts the entry
+	// probes that could not be read before Linux 6.7 (nothing reports their
+	// count there); an entry probe misses only on BPF recursion, so they are
+	// listed without a gap, except under --hardening strict, where they count
+	// in ProbesMissedUnmeasured.
+	ProbeEventsMissed           uint64 `json:"probeEventsMissed,omitempty"`
+	ProbesMissedUnmeasured      uint64 `json:"probesMissedUnmeasured,omitempty"`
+	EntryProbesMissedUnmeasured uint64 `json:"entryProbesMissedUnmeasured,omitempty"`
+
 	// HashFailureSilentDrops counts hash failures that did NOT
 	// produce an UnhashedOpens entry. Two sub-cases (both counted):
 	//   - same path was already cleanly hashed in the same process
@@ -1688,6 +1718,7 @@ type CommandRun struct {
 	prePathsIncomplete bool
 	ignoreExitCode     bool
 	requireZeroDrops   bool
+	hardeningStrict    bool
 
 	// prewalkSkipDirs lists directory base names to skip when
 	// snapshotting pre-trace workspace state. Populated by
@@ -1729,6 +1760,7 @@ type CommandRun struct {
 	poolHashesDeferred    uint64
 	eventsRejected        uint64
 	execsRejected         uint64
+	probeMisses           ebpfProbeMisses
 
 	// fanotifySession holds the active fanotify integrity-gate
 	// handler when CILOCK_FANOTIFY enables it. nil on the BPF-only
@@ -3266,6 +3298,9 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.PoolHashesDeferredToFanotify = r.poolHashesDeferred
 			r.Summary.Diagnostics.EventsRejectedByUserspace = r.eventsRejected
 			r.Summary.Diagnostics.ExecsRejectedByUserspace = r.execsRejected
+			r.Summary.Diagnostics.ProbeEventsMissed = r.probeMisses.Missed
+			r.Summary.Diagnostics.ProbesMissedUnmeasured, r.Summary.Diagnostics.EntryProbesMissedUnmeasured =
+				unmeasuredProbes(r.probeMisses, r.hardeningStrict)
 			// macOS sandbox-report counters, including the size of the
 			// discard pile. Nil (and absent from the wire) everywhere else.
 			r.Summary.Diagnostics.Darwin = r.darwinTraceDiag

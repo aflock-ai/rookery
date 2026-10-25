@@ -973,6 +973,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 			commandrun.WithPrewalkSkipDirs(ro.PrewalkSkipDirs),
 			commandrun.WithPrewalkIncludeDirs(ro.PrewalkIncludeDirs),
 			commandrun.WithRequireZeroDrops(ro.RequireZeroDrops),
+			commandrun.WithHardeningStrict(ro.Hardening == "strict"),
 			commandrun.WithScriptCapture(scriptCapture),
 			commandrun.WithTraceFileContent(ro.TraceFileContent),
 			commandrun.WithInheritCIOIDCCredentials(ro.InheritCIOIDCCredentials),
