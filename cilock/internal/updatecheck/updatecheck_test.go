@@ -342,15 +342,23 @@ func TestReadyResultWinsOverExpiredDeadline(t *testing.T) {
 	// the (immediately-firing) deadline timer ready, select alone would pick
 	// randomly, so this would flake ~50% per iteration without the
 	// non-blocking first receive.
-	var hits atomic.Int64
-	srv := manifestServer(t, "v9.9.9", &hits)
-	for i := 0; i < 10; i++ {
-		cfg := testConfig(srv.URL, t.TempDir(), "4.1.3")
-		cfg.Timeout = 100 * time.Millisecond
-		c := Start(cfg)
-		time.Sleep(250 * time.Millisecond) // outlive the deadline; fetch is local and fast
-		if n := c.Notice(); n == "" {
-			t.Fatalf("iteration %d: ready result must win over the expired deadline", i)
+	//
+	// Both preconditions are set by construction rather than by racing a
+	// real fetch against a sleep: the resolution is already in the channel
+	// and the deadline is already past, so Notice's wait is negative and
+	// its time.After is ready the moment the select runs. Driving this
+	// through Start made the test depend on a local fetch finishing inside
+	// a 100ms client timeout, which a loaded worker misses (#15625, #8525).
+	// 100 iterations leave a select-only Notice a 2^-100 chance to pass.
+	for i := 0; i < 100; i++ {
+		c := &Check{
+			cfg:      testConfig("", "", "4.1.3"),
+			deadline: time.Now().Add(-time.Second),
+			ch:       make(chan string, 1),
+		}
+		c.ch <- "v9.9.9"
+		if n := c.Notice(); !strings.Contains(n, "4.1.3 -> 9.9.9") {
+			t.Fatalf("iteration %d: notice = %q; ready result must win over the expired deadline", i, n)
 		}
 	}
 }
