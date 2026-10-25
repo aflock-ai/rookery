@@ -107,6 +107,23 @@ func TestBoxPathsAreTheVerifiersNames(t *testing.T) {
 	require.Equal(t, DarwinBoxDir+"/agent1", dir)
 }
 
+// The receipt's profile names the box by label and user and both published
+// digests, and its boundary digest is the one B4 recomputes.
+func TestBoxProfileIsTheBoxTheVerifierRecomputes(t *testing.T) {
+	p, err := BoxProfile("agent1")
+	require.NoError(t, err)
+	want := nodeevidence.ProfileSeatbelt{Kind: nodeevidence.ProfileKindLaunchdSeatbelt, Label: nodeevidence.LabelPrefix + "agent1",
+		User: "agent1", PlistTemplateSHA256: goldenBoxPlistSHA256, SeatbeltSHA256: SeatbeltProfileSHA256()}
+	want.BoundarySHA256, err = nodeevidence.BoundaryDigestV5(want)
+	require.NoError(t, err)
+	require.Equal(t, want, p)
+	require.True(t, nodeevidence.IsPublishedPlistTemplate(p.PlistTemplateSHA256))
+	require.True(t, nodeevidence.IsPublishedSeatbeltProfile(p.SeatbeltSHA256))
+
+	_, err = BoxProfile("root")
+	require.Error(t, err)
+}
+
 // The agent name lands inside XML and in paths, so every name the pattern
 // refuses is refused here, and a root socket owner is refused outright.
 func TestRenderBoxPlistRefuses(t *testing.T) {

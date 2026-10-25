@@ -170,3 +170,21 @@ func RenderBoxPlist(user string, nodeUID int) (string, error) {
 	}
 	return strings.NewReplacer(agentPlaceholder, user, ownerPlaceholder, strconv.Itoa(nodeUID)).Replace(BoxPlistTemplate), nil
 }
+
+// BoxProfile is the receipt's profile for user's box: its label and user,
+// the published plist template and Seatbelt profile digests, and
+// boundary_sha256 from nodeevidence.BoundaryDigestV5, the function B4
+// recomputes it with. The node names it only once the installed plist is
+// this template rendered for user (nodelaunch's darwin prepare).
+func BoxProfile(user string) (nodeevidence.ProfileSeatbelt, error) {
+	label, err := BoxLabel(user)
+	if err != nil {
+		return nodeevidence.ProfileSeatbelt{}, err
+	}
+	p := nodeevidence.ProfileSeatbelt{Kind: nodeevidence.ProfileKindLaunchdSeatbelt, Label: label, User: user,
+		PlistTemplateSHA256: BoxPlistTemplateSHA256(), SeatbeltSHA256: SeatbeltProfileSHA256()}
+	if p.BoundarySHA256, err = nodeevidence.BoundaryDigestV5(p); err != nil {
+		return nodeevidence.ProfileSeatbelt{}, err
+	}
+	return p, nil
+}

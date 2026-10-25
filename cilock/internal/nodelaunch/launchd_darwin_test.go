@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"testing"
 	"time"
@@ -69,8 +70,13 @@ func jobPrint(label, state string, pid, runs int, user string) string {
 	return fmt.Sprintf("system/%s = {\n\tstate = %s\n%s\truns = %d\n\tusername = %s\n}\n", label, state, pidLine, runs, user)
 }
 
+// closer is a connected start socket whose Close answers err.
+type closer struct{ err error }
+
+func (c closer) Close() error { return c.err }
+
 func newLaunchd(f *fakeLaunchctl) *Launchd {
-	return &Launchd{Run: f.run, Dial: func(context.Context, string) error { return nil },
+	return &Launchd{Run: f.run, Dial: func(context.Context, string) (io.Closer, error) { return closer{}, nil },
 		Poll: time.Millisecond, Within: 200 * time.Millisecond}
 }
 
@@ -110,7 +116,7 @@ func TestLaunchdStartWaitsForANewRun(t *testing.T) {
 	}}
 	l := newLaunchd(f)
 	var dialed string
-	l.Dial = func(_ context.Context, p string) error { dialed = p; return nil }
+	l.Dial = func(_ context.Context, p string) (io.Closer, error) { dialed = p; return closer{}, nil }
 	require.NoError(t, l.Start(context.Background(), "agent1"))
 	require.Equal(t, "/var/db/cilockd-box/agent1.start.sock", dialed)
 }
@@ -118,15 +124,25 @@ func TestLaunchdStartWaitsForANewRun(t *testing.T) {
 func TestLaunchdStartFailures(t *testing.T) {
 	f := &fakeLaunchctl{prints: []string{jobPrint(box1, "not running", 0, 3, "agent1")}}
 	l := newLaunchd(f)
-	l.Dial = func(context.Context, string) error { return errors.New("connection refused") }
+	l.Dial = func(context.Context, string) (io.Closer, error) { return nil, errors.New("connection refused") }
 	require.ErrorIs(t, l.Start(context.Background(), "agent1"), ErrNotQueued, "no connect, so launchd started nothing")
+
+	// The connect is what starts the job, so a failure after it, closing
+	// the socket included, may leave one running: never ErrNotQueued, so
+	// Handle kills it (Codex on #15475, #15478).
+	f = &fakeLaunchctl{prints: []string{jobPrint(box1, "not running", 0, 3, "agent1")}}
+	l = newLaunchd(f)
+	l.Dial = func(context.Context, string) (io.Closer, error) { return closer{errors.New("close failed")}, nil }
+	err := l.Start(context.Background(), "agent1")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrNotQueued, "connected: the job may have started")
 
 	f = &fakeLaunchctl{prints: []string{jobPrint(box1, "running", 900, 3, "agent1")}}
 	require.ErrorIs(t, newLaunchd(f).Start(context.Background(), "agent1"), ErrNotQueued,
 		"a box already running is not started again, and nothing was connected")
 
 	f = &fakeLaunchctl{prints: []string{jobPrint(box1, "not running", 0, 3, "agent1")}}
-	err := newLaunchd(f).Start(context.Background(), "agent1")
+	err = newLaunchd(f).Start(context.Background(), "agent1")
 	require.Error(t, err, "connected, but no new run within the bound")
 	require.NotErrorIs(t, err, ErrNotQueued, "the job may have started: the caller kills it")
 

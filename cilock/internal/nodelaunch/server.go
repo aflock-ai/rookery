@@ -42,8 +42,9 @@ type Launch struct {
 	User         string
 	UID          int
 	Argv         []string
-	Profile      nodeevidence.Profile
-	StartedAt    time.Time // taken before StartUnit
+	Profile      nodeevidence.Profile         // Linux: the unit's systemd profile
+	Box          nodeevidence.ProfileSeatbelt // darwin: the box's launchd and Seatbelt profile
+	StartedAt    time.Time                    // taken before StartUnit
 	MainPID      uint32
 	ControlGroup string
 	InvocationID string // the unit's invocation when MainPID was read
@@ -205,49 +206,23 @@ func (s *Server) handle(ctx context.Context, peer PeerCred, req Request) (Result
 		NodeKeySPKIDERB64: base64.StdEncoding.EncodeToString(l.receipt.nodeKey)}, e
 }
 
-// prepare checks the unit is idle and runs the published template plus this user's drop-in
-// for this workspace, and hashes those same bytes into the profile.
+// prepare checks the agent's unit or box is idle and runs the published
+// boundary (box, per OS), and resolves the agent's uid.
 func (s *Server) prepare(ctx context.Context, peer PeerCred, req Request) (Launch, error) {
 	st, err := s.Units.State(ctx, req.User)
 	if err != nil {
 		return Launch{}, err
 	}
-	// The files on disk are not what systemd would run until a daemon-reload, so hashing them
-	// would describe a boundary the agent does not get. Refuse before reading any of them.
-	if st.NeedReload {
-		return Launch{}, fmt.Errorf("unit for %s has changed on disk since systemd loaded it; run systemctl daemon-reload", req.User)
-	}
-	if st.ActiveState != stateInactive && st.ActiveState != "failed" {
-		return Launch{}, fmt.Errorf("unit for %s is %s, not inactive", req.User, st.ActiveState)
-	}
-	template, err := s.ReadFile(st.Fragment)
-	if err != nil {
-		return Launch{}, fmt.Errorf("reading %s: %w", st.Fragment, err)
-	}
-	files := make([]nodeunit.DropInFile, 0, len(st.DropIns))
-	for _, p := range st.DropIns {
-		b, err := s.ReadFile(p)
-		if err != nil {
-			return Launch{}, fmt.Errorf("reading %s: %w", p, err)
-		}
-		files = append(files, nodeunit.DropInFile{Path: p, Content: b})
-	}
-	spec, err := nodeunit.CheckUnitFiles(req.User, st.Fragment, template, files)
-	if err != nil {
-		return Launch{}, err
-	}
-	if req.Workspace != "" && spec.Workspace != req.Workspace { // empty means the drop-in's
-		return Launch{}, fmt.Errorf("workspace %s is not the one enabled for %s", req.Workspace, req.User)
-	}
-	profile, err := nodeunit.NewProfile(req.User, template, files)
-	if err != nil {
+	l := Launch{Requester: peer, User: req.User, Argv: req.Argv}
+	if err := s.box(st, req, &l); err != nil {
 		return Launch{}, err
 	}
 	uid, err := s.LookupUID(req.User)
 	if err != nil || uid < minAgentUID {
 		return Launch{}, fmt.Errorf("agent account %s: want a uid >= %d", req.User, minAgentUID)
 	}
-	return Launch{ID: s.NewID(), Requester: peer, User: req.User, UID: uid, Argv: req.Argv, Profile: profile}, nil
+	l.ID, l.UID = s.NewID(), uid
+	return l, nil
 }
 
 // observe records the started unit's main pid and cgroup and runs the
@@ -257,8 +232,8 @@ func (s *Server) observe(ctx context.Context, l *Launch) (string, error) {
 	if err != nil {
 		return CodeStart, err
 	}
-	if st.MainPID == 0 || st.ControlGroup == "" || st.InvocationID == "" {
-		return CodeStart, errors.New("started unit reports no main pid, cgroup or invocation")
+	if err := started(st); err != nil {
+		return CodeStart, err
 	}
 	l.MainPID, l.ControlGroup, l.InvocationID = st.MainPID, st.ControlGroup, st.InvocationID
 	// sign.sock exists before go lets the agent run; it answers once the

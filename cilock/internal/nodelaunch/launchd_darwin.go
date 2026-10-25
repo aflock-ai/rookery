@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -44,8 +45,8 @@ type Launchd struct {
 	// Run runs launchctl with args and returns its stdout; nil runs launchctlPath.
 	Run func(ctx context.Context, args ...string) ([]byte, error)
 	// Dial connects the start socket at path; nil is launchdbox.Start
-	// bounded by Poll and Within, closed once connected.
-	Dial func(ctx context.Context, path string) error
+	// bounded by Poll and Within. Start closes what it returns.
+	Dial func(ctx context.Context, path string) (io.Closer, error)
 	// Poll and Within bound the connect and the wait for the new run.
 	Poll, Within time.Duration
 	// WatchEvery is how often Watch pokes; launchd sends no change signal
@@ -116,8 +117,14 @@ func (l *Launchd) Start(ctx context.Context, user string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNotQueued, err)
 	}
-	if err := l.dial(ctx, path); err != nil {
+	c, err := l.dial(ctx, path)
+	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNotQueued, err)
+	}
+	// Connected: launchd may have started the job, so nothing after this
+	// point is ErrNotQueued, and the caller kills on any error.
+	if err := c.Close(); err != nil {
+		return fmt.Errorf("closing the start socket of %s: %w", label, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.Within)
 	defer cancel()
@@ -137,15 +144,11 @@ func (l *Launchd) Start(ctx context.Context, user string) error {
 	}
 }
 
-func (l *Launchd) dial(ctx context.Context, path string) error {
+func (l *Launchd) dial(ctx context.Context, path string) (io.Closer, error) {
 	if l.Dial != nil {
 		return l.Dial(ctx, path)
 	}
-	c, err := launchdbox.Start(ctx, path, l.Poll, l.Within)
-	if err != nil {
-		return err
-	}
-	return c.Close()
+	return launchdbox.Start(ctx, path, l.Poll, l.Within)
 }
 
 // Kill sends SIGKILL to the job through launchd. The node account is not
