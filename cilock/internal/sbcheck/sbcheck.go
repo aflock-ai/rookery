@@ -30,6 +30,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 )
 
 // Reader is the reader's executable: arm64, signed ad hoc with the hardened
@@ -68,7 +69,11 @@ func le32(b []byte) uint32 { return binary.LittleEndian.Uint32(b) }
 // a CodeDirectory that is not SHA-256: a hash it cannot name exactly is never
 // a match.
 func CDHash(b []byte) (string, error) {
-	cd, err := codeDirectory(b)
+	return cdHashAt(bytes.NewReader(b), int64(len(b)))
+}
+
+func cdHashAt(r io.ReaderAt, size int64) (string, error) {
+	cd, err := codeDirectory(r, size)
 	if err != nil {
 		return "", err
 	}
@@ -78,15 +83,15 @@ func CDHash(b []byte) (string, error) {
 
 // CDFlags is the flags word of b's CodeDirectory, under CDHash's refusals.
 func CDFlags(b []byte) (uint32, error) {
-	cd, err := codeDirectory(b)
+	cd, err := codeDirectory(bytes.NewReader(b), int64(len(b)))
 	if err != nil {
 		return 0, err
 	}
 	return binary.BigEndian.Uint32(cd[cdFlagsOffset:]), nil
 }
 
-func codeDirectory(b []byte) ([]byte, error) {
-	sig, err := signature(b)
+func codeDirectory(r io.ReaderAt, size int64) ([]byte, error) {
+	sig, err := signature(r, size)
 	if err != nil {
 		return nil, err
 	}
@@ -100,9 +105,10 @@ func codeDirectory(b []byte) ([]byte, error) {
 	return cd, nil
 }
 
-// signature is the bytes LC_CODE_SIGNATURE names in b, its one code signature.
-func signature(b []byte) ([]byte, error) {
-	f, err := macho.NewFile(bytes.NewReader(b))
+// signature is the bytes LC_CODE_SIGNATURE names in the size-byte image r,
+// its one code signature.
+func signature(r io.ReaderAt, size int64) ([]byte, error) {
+	f, err := macho.NewFile(io.NewSectionReader(r, 0, size))
 	if err != nil {
 		return nil, err
 	}
@@ -116,16 +122,54 @@ func signature(b []byte) ([]byte, error) {
 		if sig != nil {
 			return nil, errors.New("macho: two code signatures")
 		}
-		off, size := uint64(le32(raw[8:])), uint64(le32(raw[12:]))
-		if off+size > uint64(len(b)) || size < 12 {
+		off, n := uint64(le32(raw[8:])), uint64(le32(raw[12:]))
+		if size < 0 || off+n > uint64(size) || n < 12 {
 			return nil, errors.New("macho: code signature outside the file")
 		}
-		sig = b[off : off+size]
+		sig = make([]byte, n)
+		if _, err := r.ReadAt(sig, int64(off)); err != nil { // #nosec G115 -- off+n is within size, an int64
+			return nil, fmt.Errorf("macho: reading the code signature: %w", err)
+		}
 	}
 	if sig == nil {
 		return nil, errors.New("macho: not code-signed")
 	}
 	return sig, nil
+}
+
+// ImageCDHash is the cdhash an arm64 Mac's kernel computes for the
+// size-byte executable r when it runs it: a thin arm64 image's, or the one
+// arm64 slice's of a fat image (the darwin shim names the agent by it,
+// macos-es-observer.md section 13.3). Under CDHash's refusals, it also
+// refuses a thin image for another cpu and a fat image with no arm64 slice
+// or more than one, where it could not say which the kernel picks.
+func ImageCDHash(r io.ReaderAt, size int64) (string, error) {
+	if ff, err := macho.NewFatFile(io.NewSectionReader(r, 0, size)); err == nil {
+		var slice *macho.FatArch
+		for i := range ff.Arches {
+			if ff.Arches[i].Cpu != macho.CpuArm64 {
+				continue
+			}
+			if slice != nil {
+				return "", errors.New("macho: two arm64 slices")
+			}
+			slice = &ff.Arches[i]
+		}
+		if slice == nil {
+			return "", errors.New("macho: no arm64 slice")
+		}
+		return cdHashAt(io.NewSectionReader(r, int64(slice.Offset), int64(slice.Size)), int64(slice.Size))
+	}
+	f, err := macho.NewFile(io.NewSectionReader(r, 0, size))
+	if err != nil {
+		return "", err
+	}
+	cpu := f.Cpu
+	_ = f.Close()
+	if cpu != macho.CpuArm64 {
+		return "", fmt.Errorf("macho: a %v image, not arm64", cpu)
+	}
+	return cdHashAt(r, size)
 }
 
 // superBlobCodeDirectory is the one CodeDirectory in the signature's

@@ -54,6 +54,9 @@ func TestHelloAndVerdictValidation(t *testing.T) {
 		"short":     func(h *Hello) { h.AgentExeSHA256 = d[:63] },
 		"uppercase": func(h *Hello) { h.CilockExeSHA256 = strings.ToUpper(d) },
 		"no env":    func(h *Hello) { h.EnvNamesSHA256 = "" },
+		"cdhash":    func(h *Hello) { h.AgentCDHash = d[:39] },
+		"cdhash up": func(h *Hello) { h.AgentCDHash = strings.ToUpper(d[:40]) },
+		"cdhash 64": func(h *Hello) { h.AgentCDHash = d },
 	} {
 		h := good
 		mutate(&h)
@@ -63,6 +66,10 @@ func TestHelloAndVerdictValidation(t *testing.T) {
 		require.Error(t, v.Validate(), v)
 	}
 	require.NoError(t, Verdict{Type: TypeRefuse, Code: "readback"}.Validate())
+	// A Mac shim names the agent's cdhash; a Linux shim names none.
+	mac := good
+	mac.AgentCDHash = d[:40]
+	require.NoError(t, mac.Validate())
 }
 
 // A retired G1 shim's hello names the key it wrote into the box. The node

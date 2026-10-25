@@ -17,14 +17,20 @@
 package nodeshim
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
+	"github.com/aflock-ai/rookery/cilock/internal/sbcheck"
 	"github.com/stretchr/testify/require"
 )
 
-var machOBytes = []byte{0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1}
+// machOBytes is a real signed arm64 image: the embedded Seatbelt reader.
+var machOBytes = sbcheck.Reader
 
 // trustAll stands in for TrustedExecutable where a test needs the chain
 // admitted: a test cannot make root-owned directories. launchdbox's own
@@ -61,9 +67,32 @@ func TestDarwinMeasureRefusesAnythingButMachO(t *testing.T) {
 		_, err := measure(exeIn(t, body), nil)
 		require.ErrorContains(t, err, "not a Mach-O", name)
 	}
-	for _, magic := range machO {
-		_, err := measure(exeIn(t, append(magic, 0)), nil)
-		require.NoError(t, err)
+	m, err := measure(exeIn(t, machOBytes), nil)
+	require.NoError(t, err)
+	require.Equal(t, sbcheck.ReaderCDHash, m.cdhash, "named by the cdhash csops will report")
+}
+
+// An image with no code signature has no cdhash to hold the exec to, so it
+// is refused (rcv, 2026-10-25): arm64 macOS runs nothing unsigned anyway.
+func TestDarwinMeasureRefusesAnUnsignedImage(t *testing.T) {
+	trustAll(t)
+	for name, body := range map[string][]byte{
+		"magic only": {0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1},
+		"fat, empty": {0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 0},
+		"no signature": func() []byte {
+			b := slices.Clone(machOBytes)
+			off := 32 // mach_header_64; zero the LC_CODE_SIGNATURE command
+			for i := 0; i < int(binary.LittleEndian.Uint32(b[16:])); i++ {
+				if binary.LittleEndian.Uint32(b[off:]) == 0x1d {
+					b[off] = 0
+				}
+				off += int(binary.LittleEndian.Uint32(b[off+4:]))
+			}
+			return b
+		}(),
+	} {
+		_, err := measure(exeIn(t, body), nil)
+		require.Error(t, err, name)
 	}
 }
 
@@ -83,7 +112,8 @@ func TestDarwinMeasureChecksTheChainOnEveryLook(t *testing.T) {
 	}
 	m, err := measure(p, owners)
 	require.NoError(t, err)
-	require.Len(t, m.sum, 64)
+	want := sha256.Sum256(machOBytes)
+	require.Equal(t, hex.EncodeToString(want[:]), m.sum, "the digest of every byte (Codex on #15527)")
 	before := looks
 	require.NoError(t, m.unchanged())
 	require.Equal(t, before+1, looks)
@@ -98,10 +128,10 @@ func TestDarwinMeasureCatchesASwap(t *testing.T) {
 	for name, swap := range map[string]func(p string){
 		"rename over": func(p string) {
 			other := p + ".new"
-			require.NoError(t, os.WriteFile(other, append(machOBytes, 1), 0o755))
+			require.NoError(t, os.WriteFile(other, append(slices.Clone(machOBytes), 1), 0o755))
 			require.NoError(t, os.Rename(other, p))
 		},
-		"rewrite": func(p string) { require.NoError(t, os.WriteFile(p, append(machOBytes, 2), 0o755)) },
+		"rewrite": func(p string) { require.NoError(t, os.WriteFile(p, append(slices.Clone(machOBytes), 2), 0o755)) },
 	} {
 		p := exeIn(t, machOBytes)
 		m, err := measure(p, nil)

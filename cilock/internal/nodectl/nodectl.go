@@ -59,6 +59,10 @@ type Hello struct {
 	AgentExeSHA256  string `json:"agent_exe_sha256"`
 	CilockExeSHA256 string `json:"cilock_exe_sha256"`
 	EnvNamesSHA256  string `json:"env_names_sha256"`
+	// AgentCDHash is the agent image's cdhash, from its code signature, sent
+	// by the darwin shim only (macos-es-observer.md section 13.3): what the
+	// node expects csops(CS_OPS_CDHASH) to report for the pid after go.
+	AgentCDHash string `json:"agent_cdhash,omitempty"`
 }
 
 // Verdict is go or refuse. Code is set exactly when Type is refuse.
@@ -67,7 +71,10 @@ type Verdict struct {
 	Code string `json:"code,omitempty"`
 }
 
-var hexDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var (
+	hexDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	cdHash    = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
 
 // Validate checks a hello's shape.
 func (h Hello) Validate() error {
@@ -78,6 +85,9 @@ func (h Hello) Validate() error {
 		if !hexDigest.MatchString(d) {
 			return fmt.Errorf("hello %s_sha256 is not a lowercase sha256", name)
 		}
+	}
+	if h.AgentCDHash != "" && !cdHash.MatchString(h.AgentCDHash) {
+		return errors.New("hello agent_cdhash is not a lowercase 20-byte cdhash")
 	}
 	return nil
 }

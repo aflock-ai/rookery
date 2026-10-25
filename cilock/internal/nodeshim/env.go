@@ -26,9 +26,17 @@ package nodeshim
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"regexp"
 	"sort"
 	"strings"
 )
+
+// staleSessionKeyEnv is the retired G1 key-file variable. The shim strips
+// it, so the agent never inherits a name `cilock run` would refuse; the
+// session key now lives only in the node (alps2-node-signer.md section 7).
+const staleSessionKeyEnv = "CILOCK_SESSION_KEY_FILE" //nolint:gosec // G101: a variable name, not a credential.
+
+var launchID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // LaunchIDEnv and CollectionDirEnv tell the agent its launch and where to
 // write its collection: <workspace>/.cilock/launches/<launch id>, owner-only.
@@ -50,4 +58,14 @@ func EnvNamesDigest(env []string) string {
 	sort.Strings(names)
 	sum := sha256.Sum256([]byte(strings.Join(names, "\n")))
 	return hex.EncodeToString(sum[:])
+}
+
+func without(env []string, name string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, name+"=") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }

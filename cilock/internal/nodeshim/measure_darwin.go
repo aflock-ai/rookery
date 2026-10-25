@@ -24,6 +24,7 @@ import (
 	"syscall"
 
 	"github.com/aflock-ai/rookery/cilock/internal/launchdbox"
+	"github.com/aflock-ai/rookery/cilock/internal/sbcheck"
 )
 
 // measured is the agent as the darwin shim hashed it, by path: a Mac has
@@ -36,6 +37,7 @@ type measured struct {
 	owners []int
 	id     fileID
 	sum    string
+	cdhash string // what csops(CS_OPS_CDHASH) must report once the kernel runs it
 }
 
 // fileID is what a rewrite, a rename over, or a replace changes.
@@ -57,14 +59,16 @@ func idOf(fi os.FileInfo) (fileID, bool) {
 // test, which cannot make root-owned directories, can stand in for it.
 var trustedExecutable = launchdbox.TrustedExecutable
 
-// machO are the magics of a Mach-O image the kernel execs directly: a
-// 64-bit thin image (little-endian) and the two fat headers.
-var machO = [][]byte{{0xcf, 0xfa, 0xed, 0xfe}, {0xca, 0xfe, 0xba, 0xbe}, {0xca, 0xfe, 0xba, 0xbf}}
+// machO are the magics of a Mach-O image the darwin shim names: a 64-bit
+// thin image (little-endian) and a fat header.
+var machO = [][]byte{{0xcf, 0xfa, 0xed, 0xfe}, {0xca, 0xfe, 0xba, 0xbe}}
 
 // measure refuses name unless TrustedExecutable admits it, then hashes it
 // through one descriptor, refuses anything but a Mach-O image (a "#!"
 // script would run an interpreter the hello never names, and the receipt
-// records interpreters: []), and checks the path still names that file.
+// records interpreters: []), names it by the cdhash an arm64 kernel will
+// report for it (sbcheck.ImageCDHash, refusing an unsigned image), and
+// checks the path still names that file.
 func measure(name string, owners []int) (*measured, error) {
 	if err := trustedExecutable(name, owners...); err != nil {
 		return nil, err
@@ -86,6 +90,10 @@ func measure(name string, owners []int) (*measured, error) {
 	if n, _ := f.ReadAt(magic, 0); n != 4 || !isMachO(magic) {
 		return nil, fmt.Errorf("%s is not a Mach-O executable", name)
 	}
+	cdhash, err := sbcheck.ImageCDHash(f, fi.Size())
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
 	h := sha256.New()
 	n, err := io.Copy(h, io.NewSectionReader(f, 0, maxExeBytes+1))
 	switch {
@@ -97,7 +105,7 @@ func measure(name string, owners []int) (*measured, error) {
 	if now, err := f.Stat(); err != nil || !sameID(now, id) {
 		return nil, fmt.Errorf("%s changed while it was measured", name)
 	}
-	m := &measured{path: name, owners: owners, id: id, sum: hex.EncodeToString(h.Sum(nil))}
+	m := &measured{path: name, owners: owners, id: id, sum: hex.EncodeToString(h.Sum(nil)), cdhash: cdhash}
 	return m, m.unchanged()
 }
 
