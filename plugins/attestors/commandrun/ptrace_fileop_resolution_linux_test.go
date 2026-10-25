@@ -418,9 +418,12 @@ func startNSChild(t *testing.T, dir string, unshare uintptr, env ...string) int 
 	cmd := exec.Command(self)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: unshare}
+	// A new pid namespace must be a clone flag: unshare(CLONE_NEWPID) moves
+	// only the caller's later children, and a procfs mounted by the caller
+	// itself would still belong to the old namespace.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: unshare &^ syscall.CLONE_NEWPID, Cloneflags: unshare & syscall.CLONE_NEWPID}
 	if os.Getuid() != 0 {
-		cmd.SysProcAttr.Cloneflags = syscall.CLONE_NEWUSER
+		cmd.SysProcAttr.Cloneflags |= syscall.CLONE_NEWUSER
 		cmd.SysProcAttr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}}
 		cmd.SysProcAttr.GidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}}
 	}
@@ -642,11 +645,53 @@ func TestResolveAtKnowsProcfsWhereverItIsMounted(t *testing.T) {
 		}
 	})
 	t.Run("another procfs instance", func(t *testing.T) {
-		pid := startNSChild(t, childDir, syscall.CLONE_NEWNS, newProcEnv+"="+filepath.Join(dir, "newproc"))
-		if got, ok := resolveAtPath(pid, unix.AT_FDCWD, filepath.Join(dir, "newproc", "self", "cwd", "f"), false); ok {
+		newproc := filepath.Join(dir, "newproc")
+		pid := startNSChild(t, childDir, syscall.CLONE_NEWNS, newProcEnv+"="+newproc)
+		got, ok := resolveAtPath(pid, unix.AT_FDCWD, filepath.Join(newproc, "self", "cwd", "f"), false)
+		if sameSuperblockAsProc(t, pid, newproc) {
+			// Before Linux 5.8 every procfs mounted in one pid namespace is
+			// one superblock: the "new" mount is cilock's own instance,
+			// numbering the same pids, so it is read as the tracee's (#15536,
+			// measured on RHEL 8's 4.18: same st_dev).
+			if want := filepath.Join(childDir, "f"); !ok || got != want {
+				t.Errorf("newproc/self/cwd/f = %q (ok=%v) on a kernel where newproc is cilock's procfs, want the tracee's %q", got, ok, want)
+			}
+			return
+		}
+		if ok {
 			t.Errorf("newproc/self/cwd/f = %q placed through a procfs that is not cilock's", got)
 		}
 	})
+	// A container's own /proc: a procfs of another pid namespace. Its pids are
+	// that namespace's, and its superblock is its own on every kernel, so
+	// nothing is placed through it, whatever the kernel version.
+	t.Run("a procfs of another pid namespace", func(t *testing.T) {
+		pidproc := filepath.Join(dir, "pidproc")
+		if err := os.Mkdir(pidproc, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		pid := startNSChild(t, childDir, syscall.CLONE_NEWNS|syscall.CLONE_NEWPID, newProcEnv+"="+pidproc)
+		if sameSuperblockAsProc(t, pid, pidproc) {
+			t.Fatal("a procfs mounted in a new pid namespace shares cilock's superblock; the child is not in its own pid namespace")
+		}
+		if got, ok := resolveAtPath(pid, unix.AT_FDCWD, filepath.Join(pidproc, "self", "cwd", "f"), false); ok {
+			t.Errorf("pidproc/self/cwd/f = %q placed through another pid namespace's procfs", got)
+		}
+	})
+}
+
+// sameSuperblockAsProc reports whether dir, as the tracee pid sees it, is the
+// procfs superblock cilock's /proc is.
+func sameSuperblockAsProc(t *testing.T, pid int, dir string) bool {
+	t.Helper()
+	var theirs, ours unix.Stat_t
+	if err := unix.Stat(fmt.Sprintf("/proc/%d/root%s", pid, dir), &theirs); err != nil {
+		t.Fatalf("stat the tracee's %s: %v", dir, err)
+	}
+	if err := unix.Stat("/proc", &ours); err != nil {
+		t.Fatal(err)
+	}
+	return theirs.Dev == ours.Dev
 }
 
 // Review round 2 on #13474: a chrooted tracee resolves an absolute symlink
@@ -724,9 +769,12 @@ func startPathOracle(t *testing.T, dir string, unshare uintptr, dirfdPath string
 	cmd := exec.Command(self)
 	cmd.Dir = dir
 	cmd.Env = append(append(os.Environ(), env...), oracleEnv+"="+dirfdPath)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: unshare}
+	// A new pid namespace must be a clone flag: unshare(CLONE_NEWPID) moves
+	// only the caller's later children, and a procfs mounted by the caller
+	// itself would still belong to the old namespace.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: unshare &^ syscall.CLONE_NEWPID, Cloneflags: unshare & syscall.CLONE_NEWPID}
 	if os.Getuid() != 0 {
-		cmd.SysProcAttr.Cloneflags = syscall.CLONE_NEWUSER
+		cmd.SysProcAttr.Cloneflags |= syscall.CLONE_NEWUSER
 		cmd.SysProcAttr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}}
 		cmd.SysProcAttr.GidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}}
 	}
