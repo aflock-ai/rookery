@@ -56,6 +56,15 @@ They live in `tracebench.py`, not in the candidate, and a loop that edits them i
     and breaks the bound (Codex review of #15585: about 1.15% over three null workloads). Each stage draws
     enough permutations that a p can reach a quarter of its share (`FLOOR_SHARES`): 10000 draws stop at
     1e-4, and five varying workloads make 60 first-stage tests, whose share is under that.
+  - **The bound leaves out the strict rule.** The 1% covers the permutation tests only. The strict rule (a
+    file every baseline run recorded, or recorded with one digest, missing or changed in any candidate run)
+    has no p and is not calibrated. It can reject an A/A: a path identical binaries record in 90% of runs
+    is in all 10 baseline runs and missing from some candidate run with chance 0.9^10 x (1 - 0.9^10), about
+    23% (computed, not measured; Codex review of #15585). The rule applies only to a kind where no baseline
+    run, held to the others, missed (or changed) anything, so ten baseline runs that all happen to hold
+    such a path switch it on. It did not fire in the 3 git A/A compares or the training-suite A/A below.
+    That is no measured rate: nobody has counted how many paths sit near 90% in those workloads. Not
+    recalibrated yet.
   - A recorded file without a digest fails in any run.
 
   With 5 runs a side (`--replicates 1`) the smallest p is 1/252, above the share of any compare with more
