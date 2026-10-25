@@ -87,6 +87,7 @@ func TestVerifyB5ReadsV1AsADevelopmentObserver(t *testing.T) {
 		t.Helper()
 		m := asMap(t, c.lp)
 		delete(m["observer"].(map[string]any), "signing")
+		delete(m, "root_pid")
 		mut(m)
 		c.ps.PredicateType = PrivilegePredicateTypeV1
 		c.in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", c.ps, m)
@@ -98,12 +99,16 @@ func TestVerifyB5ReadsV1AsADevelopmentObserver(t *testing.T) {
 			t.Fatalf("B5 failures %q, want %s", got, developmentSigned)
 		}
 	})
-	t.Run("dogfood policy credits it", func(t *testing.T) {
+	// v1 names no root, so even the dogfood policy, which credits its
+	// development observer, refuses it on the descent row alone.
+	t.Run("dogfood policy credits its signing, never its descent", func(t *testing.T) {
 		c := newDarwin(t)
 		v1(t, c, func(map[string]any) {})
 		c.p.AcceptedObserverSigning = []string{ObserverSigningDeveloperID, ObserverSigningDevelopment}
-		if got := readbackFailures(Verify(c.in, c.p)); len(got) != 0 {
-			t.Fatalf("a v1 statement under the dogfood policy failed B5: %q", got)
+		got := readbackFailures(Verify(c.in, c.p))
+		if !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "agent pid not under the job") }) ||
+			slices.ContainsFunc(got, func(s string) bool { return !strings.Contains(s, "root_pid") }) {
+			t.Fatalf("a v1 statement under the dogfood policy: B5 failures %q, want only its missing root", got)
 		}
 	})
 	t.Run("a v1 statement claiming developer-id is refused", func(t *testing.T) {

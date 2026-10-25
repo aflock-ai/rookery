@@ -40,6 +40,7 @@ func observedPrivilege(receiptGitoid string) nodeevidence.LaunchPrivilege {
 		Events:   nodeevidence.PrivilegeEvents{Total: 18, Exec: 6, Fork: 6, Exit: 6},
 		Seq:      nodeevidence.PrivilegeSeq{MinMessageVersion: 11},
 		Changes:  []nodeevidence.PrivilegeChange{},
+		RootPID:  4243,
 	}
 }
 

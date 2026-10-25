@@ -37,10 +37,16 @@ import (
 // observed by the macOS Endpoint Security observer
 // (docs/design/planned/macos-es-observer.md section 6). The receipt is signed
 // before the run, so a fact about the whole run cannot be in it. Subjects are
-// SubjectSessionKey and SubjectNodeKey, as on the receipt it names. v2 adds
+// SubjectSessionKey and SubjectNodeKey, as on the receipt it names. v2 added
 // observer.signing, the signing class the node read from the running
-// observer (macos-alps2-es-appattest.md section 5).
-const PrivilegePredicateType = "https://aflock.ai/attestations/launch-privilege/v2"
+// observer (macos-alps2-es-appattest.md section 5). v3 adds root_pid, the
+// process the observer spawned, which B5 holds to session.job.agent_pid
+// (the descent row, macos-es-observer.md section 13.3).
+const PrivilegePredicateType = "https://aflock.ai/attestations/launch-privilege/v3"
+
+// PrivilegePredicateTypeV2 still decodes, as v2, with no root: it can never
+// pass the descent row, so no v5 receipt is credited on it.
+const PrivilegePredicateTypeV2 = "https://aflock.ai/attestations/launch-privilege/v2"
 
 // PrivilegePredicateTypeV1 still verifies, as v1, and is read as
 // ObserverSigningDevelopment: every v1 statement came from the one
@@ -87,6 +93,11 @@ type LaunchPrivilege struct {
 	PrivilegeChanges uint64            `json:"privilege_changes" jsonschema:"minimum=0"`
 	Changes          []PrivilegeChange `json:"changes" jsonschema:"maxItems=64"`
 	ChangesOmitted   uint64            `json:"changes_omitted" jsonschema:"minimum=0"`
+	// RootPID is the process the observer spawned (its report's root_pid):
+	// the shim, which execs the agent in place, so on an honest box it is
+	// session.job.agent_pid. The observer is the job's pid, so equality is
+	// the ES-observed descent of the agent from the job. 0 when not observed.
+	RootPID int64 `json:"root_pid" jsonschema:"minimum=0"`
 }
 
 // PrivilegeObserver names the observer the node checked. CDHash and Signing
@@ -132,7 +143,7 @@ type PrivilegeChange struct {
 	EGID       uint32 `json:"egid" jsonschema:"minimum=0"`
 }
 
-// PrivilegeSchema is the JSON Schema of launch-privilege/v2.
+// PrivilegeSchema is the JSON Schema of launch-privilege/v3.
 func PrivilegeSchema() *jsonschema.Schema { return jsonschema.Reflect(&LaunchPrivilege{}) }
 
 // JSONSchemaExtend makes the statement conditional on status, like
@@ -154,7 +165,8 @@ func (LaunchPrivilege) JSONSchemaExtend(s *jsonschema.Schema) {
 	s.Then = obj(member{"observer", obj(
 		member{"version", &jsonschema.Schema{MinLength: &one}},
 		member{"cdhash", &jsonschema.Schema{MinLength: &one}},
-		member{"signing", &jsonschema.Schema{MinLength: &one}})})
+		member{"signing", &jsonschema.Schema{MinLength: &one}})},
+		member{"root_pid", &jsonschema.Schema{Minimum: json.Number("1")}})
 	s.Else = obj(
 		member{"events", zero("total", "exec", "fork", "exit", "setid", "sudo", "su")},
 		member{"seq", zero("first_global", "dropped", "gaps", "min_message_version")},
@@ -162,7 +174,8 @@ func (LaunchPrivilege) JSONSchemaExtend(s *jsonschema.Schema) {
 		member{"live_overflow", &jsonschema.Schema{Const: false}},
 		member{"privilege_changes", &jsonschema.Schema{Const: 0}},
 		member{"changes_omitted", &jsonschema.Schema{Const: 0}},
-		member{"changes", &jsonschema.Schema{MaxItems: &none}})
+		member{"changes", &jsonschema.Schema{MaxItems: &none}},
+		member{"root_pid", &jsonschema.Schema{Const: 0}})
 }
 
 var (
@@ -216,6 +229,9 @@ func privilegeStream(f *failures, lp LaunchPrivilege) {
 		}
 		rest -= n
 	}
+	if lp.RootPID < 1 {
+		f.add(CheckReadback, "root_pid %d: an observed run names the process the observer spawned", lp.RootPID)
+	}
 	if lp.Outlived != 0 || lp.LiveOverflow {
 		f.add(CheckReadback, "outlived %d, live_overflow %t: a process outlived the run", lp.Outlived, lp.LiveOverflow)
 	}
@@ -246,6 +262,36 @@ func decodePrivilege(raw json.RawMessage) (LaunchPrivilege, error) {
 	var lp LaunchPrivilege
 	err := decodeExact(raw, &lp)
 	return lp, err
+}
+
+// launchPrivilegeV2 is launch-privilege/v2 exactly: v3 without root_pid.
+// It is only ever decoded, never produced.
+type launchPrivilegeV2 struct {
+	LaunchID         string            `json:"launch_id"`
+	ReceiptGitoid    string            `json:"receipt_gitoid"`
+	Status           string            `json:"status"`
+	Observer         PrivilegeObserver `json:"observer"`
+	Events           PrivilegeEvents   `json:"events"`
+	Seq              PrivilegeSeq      `json:"seq"`
+	Outlived         uint64            `json:"outlived"`
+	LiveOverflow     bool              `json:"live_overflow"`
+	PrivilegeChanges uint64            `json:"privilege_changes"`
+	Changes          []PrivilegeChange `json:"changes"`
+	ChangesOmitted   uint64            `json:"changes_omitted"`
+}
+
+// decodePrivilegeV2 reads a v2 predicate exactly, as v2, so a v2 statement
+// that carries root_pid is refused, never read as the root it names.
+func decodePrivilegeV2(raw json.RawMessage) (LaunchPrivilege, error) {
+	var v2 launchPrivilegeV2
+	if err := decodeExact(raw, &v2); err != nil {
+		return LaunchPrivilege{}, err
+	}
+	return LaunchPrivilege{
+		LaunchID: v2.LaunchID, ReceiptGitoid: v2.ReceiptGitoid, Status: v2.Status, Observer: v2.Observer,
+		Events: v2.Events, Seq: v2.Seq, Outlived: v2.Outlived, LiveOverflow: v2.LiveOverflow,
+		PrivilegeChanges: v2.PrivilegeChanges, Changes: v2.Changes, ChangesOmitted: v2.ChangesOmitted,
+	}, nil
 }
 
 // launchPrivilegeV1 is launch-privilege/v1 exactly: v2 without
@@ -383,6 +429,19 @@ func members(raw json.RawMessage, at string) (map[string]json.RawMessage, error)
 	return m, nil
 }
 
+// checkDescent is the row "agent pid not under the job" (V5-25,
+// macos-es-observer.md section 13.3): the job's process is the observer,
+// which spawned root_pid, so the agent must be that process. v1 and v2 name
+// no root and never pass.
+func checkDescent(f *failures, lp LaunchPrivilege, rc receipt) {
+	if rc.Darwin == nil {
+		return
+	}
+	if a := rc.Darwin.Session.Job.AgentPID; a < 1 || lp.RootPID != int64(a) {
+		f.add(CheckReadback, "agent pid not under the job: session.job.agent_pid %d is not root_pid %d, the process the observer spawned", a, lp.RootPID)
+	}
+}
+
 // checkPrivilege (B5 on a launchd-seatbelt profile, in place of the
 // no_new_privs row): exactly one launch-privilege statement (v2, or v1 read
 // as a development observer) for this launch, signed by the receipt's node
@@ -416,6 +475,7 @@ func checkPrivilege(f *failures, in Inputs, rc receipt, key *ecdsa.PublicKey, p 
 	for _, why := range PrivilegeFailures(lp) {
 		f.add(CheckReadback, "%s", why)
 	}
+	checkDescent(f, lp, rc)
 	checkObserverSigning(f, lp, p)
 }
 
@@ -441,6 +501,7 @@ func checkObserverSigning(f *failures, lp LaunchPrivilege, p Policy) {
 // privilegeDecoders are the launch-privilege versions B5 reads, by type.
 var privilegeDecoders = map[string]func(json.RawMessage) (LaunchPrivilege, error){
 	PrivilegePredicateType:   decodePrivilege,
+	PrivilegePredicateTypeV2: decodePrivilegeV2,
 	PrivilegePredicateTypeV1: decodePrivilegeV1,
 }
 

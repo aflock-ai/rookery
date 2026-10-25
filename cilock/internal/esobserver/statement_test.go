@@ -41,6 +41,9 @@ func TestStatementAgreesWithTheReport(t *testing.T) {
 			if lp.LaunchID != testLaunch || lp.ReceiptGitoid != testReceipt || lp.Observer.CDHash != testCDHash {
 				t.Fatalf("statement not bound: %+v", lp)
 			}
+			if lp.Status == StatusObserved && lp.RootPID != int64(rep.RootPID) {
+				t.Fatalf("root_pid %d, the report's %d", lp.RootPID, rep.RootPID)
+			}
 		})
 	}
 }
@@ -79,6 +82,7 @@ func TestStatementNeverCleanerThanTheReport(t *testing.T) {
 		"a signing class no check returns":   func(o *Observation) { o.Signing = "ad-hoc" },
 		"sequence numbers not tracked":       func(o *Observation) { o.Report.SeqTracked = false },
 		"a negative outlived count":          func(o *Observation) { o.Report.Outlived = -1 },
+		"no root pid":                        func(o *Observation) { o.Report.RootPID = 0 },
 		"an observer version with odd bytes": func(o *Observation) { o.Report.ObserverVersion = "0.1.0\n" },
 		"a change row with no pid": func(o *Observation) {
 			o.Report.Changes = []Change{{Kind: "creds"}}
@@ -96,7 +100,7 @@ func TestStatementNeverCleanerThanTheReport(t *testing.T) {
 			if len(nodeevidence.PrivilegeFailures(lp)) == 0 {
 				t.Fatalf("passed B5: %+v", lp)
 			}
-			if lp.Status == StatusObserved || lp.Events != (nodeevidence.PrivilegeEvents{}) || len(lp.Changes) != 0 || lp.Changes == nil {
+			if lp.Status == StatusObserved || lp.Events != (nodeevidence.PrivilegeEvents{}) || len(lp.Changes) != 0 || lp.Changes == nil || lp.RootPID != 0 {
 				t.Fatalf("want a blank statement that is not observed, got %+v", lp)
 			}
 		})

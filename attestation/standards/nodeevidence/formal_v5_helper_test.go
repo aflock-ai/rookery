@@ -40,10 +40,6 @@ type formalV5Case struct {
 	Name string
 	Set  map[string]string // fields that differ from the base, by value label
 	Want []string          // the darwin B-rows the model expects to fail, besides B3
-	// Open5e marks a world whose agent is not an ES-observed descendant of the
-	// job. No v5 field records lineage, so Verify credits it; the model says
-	// the decision's descent requirement is broken. Expected-fail until 5e.
-	Open5e bool
 }
 
 // formalV5Order is the order the model reports B-rows in; B3 is left out
@@ -77,7 +73,7 @@ func runFormalV5(t *testing.T, fields []formalV5Field, cases []formalV5Case) {
 					t.Fatalf("the model names %s=%s, which this helper does not know", k, x)
 				}
 				v[k] = x
-				bytesMove = bytesMove || k != "lineage"
+				bytesMove = true
 			}
 			c := formalV5Build(t, v)
 			if moved := formalV5Fingerprint(c) != baseBytes; moved != bytesMove {
@@ -93,9 +89,6 @@ func runFormalV5(t *testing.T, fields []formalV5Field, cases []formalV5Case) {
 			got := formalV5Rows(t, r)
 			if !slices.Equal(got, tc.Want) {
 				t.Fatalf("failed rows %v, the model expects %v (%+v)", got, tc.Want, r.Failed)
-			}
-			if tc.Open5e {
-				t.Logf("expected-fail until 5e: Verify gives %v for a world whose agent is not an ES-observed descendant of job.pid", got)
 			}
 		})
 	}
@@ -122,10 +115,10 @@ func formalV5Rows(t *testing.T, r Result) []string {
 	return got
 }
 
-// formalV5Fingerprint is what a deviation must move: the signed payload and
-// the published darwin sets.
+// formalV5Fingerprint is what a deviation must move: the signed receipt and
+// launch-privilege payloads and the published darwin sets.
 func formalV5Fingerprint(c *darwinCase) string {
-	return string(c.in.Receipt.Envelope.Payload) + "|" + strings.Join(c.p.PublishedPlistTemplates, ",") +
+	return string(c.in.Receipt.Envelope.Payload) + "|" + string(c.in.Privilege[0].Payload) + "|" + strings.Join(c.p.PublishedPlistTemplates, ",") +
 		"|" + strings.Join(c.p.PublishedSeatbeltProfiles, ",")
 }
 
@@ -308,6 +301,21 @@ func formalV5Build(t *testing.T, v map[string]string) *darwinCase {
 	lb.Egress.Mode = v["egress"]
 	lb.Launch.UIDExclusive = v["uidExclusive"] == "true"
 	lb.Coverage = CoverageV5{LaterImages: v["laterImages"], SameUIDOutsideUnit: v["sameUID"], Descendants: v["descendants"]}
+
+	// B5's descent row: the launch-privilege statement's root_pid, the
+	// process the observer spawned, named against this case's job.
+	switch v["rootPid"] {
+	case "agent":
+		c.lp.RootPID = int64(lb.Session.Job.AgentPID)
+	case "job":
+		c.lp.RootPID = int64(lb.Session.Job.PID)
+	case "other":
+		c.lp.RootPID = 4244
+	case "0":
+		c.lp.RootPID = 0
+	default:
+		bad("rootPid")
+	}
 
 	c.sign(t)
 	if gone := formalV5Absent(agentAbsent, v["agentCDHash"] == "absent"); len(gone) > 0 {

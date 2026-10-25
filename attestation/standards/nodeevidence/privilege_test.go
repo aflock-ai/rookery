@@ -38,6 +38,7 @@ func examplePrivilege() LaunchPrivilege {
 		Events:   PrivilegeEvents{Total: 18, Exec: 6, Fork: 6, Exit: 6},
 		Seq:      PrivilegeSeq{MinMessageVersion: 11},
 		Changes:  []PrivilegeChange{},
+		RootPID:  testAgentPID, // the observer spawned the shim, which became the agent
 	}
 }
 
@@ -101,6 +102,9 @@ func TestPrivilegeSchema(t *testing.T) {
 		{"negative count", set("seq.dropped", -1), false},
 		{"receipt named by a bare digest", set("receipt_gitoid", hex64("a")), false},
 		{"extra member", set("note", "x"), false},
+		{"observed without the root the observer spawned", set("root_pid", 0), false},
+		{"unavailable but names a root", func(m map[string]any) { unavailable(m); set("root_pid", 7)(m) }, false},
+		{"no root_pid member", func(m map[string]any) { delete(m, "root_pid") }, false},
 		{"missing member", func(m map[string]any) { delete(m["seq"].(map[string]any), "dropped") }, false},
 	}
 	for _, c := range cases {
@@ -279,6 +283,24 @@ func TestVerifyB5RefusesTheLaunchPrivilegeStatement(t *testing.T) {
 			lp.PrivilegeChanges, lp.ChangesOmitted = 1, 1
 			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
 		},
+		// The descent row (macos-es-observer.md section 13.3): the agent pid
+		// must be the process the observer, the job's pid, spawned. v5lean's
+		// counterexample: job.pid 4242, agent_pid 4243, and the observer's
+		// root is some other process.
+		"agent pid not under the job": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.RootPID = testAgentPID + 1
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"the observer's root is the job itself": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.RootPID = testAgentPID - 1
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"a v2 statement, which names no root": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			st.PredicateType = PrivilegePredicateTypeV2
+			m := asMap(t, lp)
+			delete(m, "root_pid")
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, m)
+		},
 		"observer unavailable": func(t *testing.T, in *Inputs, st intoto.Statement, _ LaunchPrivilege) {
 			lp := LaunchPrivilege{LaunchID: examplePrivilege().LaunchID, Status: StatusUnavailable, Changes: []PrivilegeChange{}}
 			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
@@ -346,6 +368,23 @@ func TestVerifyB5LinuxPathUnchanged(t *testing.T) {
 	}
 }
 
+// A v2 statement still decodes, exactly as v2, with no root: so it can never
+// pass the descent row, and a v2 statement carrying root_pid is refused.
+func TestDecodePrivilegeV2HasNoRoot(t *testing.T) {
+	m := asMap(t, examplePrivilege())
+	delete(m, "root_pid")
+	got, err := decodePrivilegeV2(json.RawMessage(mustJSON(t, m)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RootPID != 0 || got.Observer.Signing != ObserverSigningDeveloperID {
+		t.Fatalf("decoded %+v", got)
+	}
+	if _, err := decodePrivilegeV2(json.RawMessage(mustJSON(t, examplePrivilege()))); err == nil {
+		t.Fatal("a v2 statement with a root_pid member decoded")
+	}
+}
+
 func TestDecodePrivilegeRoundTrips(t *testing.T) {
 	lp := examplePrivilege()
 	got, err := decodePrivilege(json.RawMessage(mustJSON(t, lp)))
@@ -354,5 +393,16 @@ func TestDecodePrivilegeRoundTrips(t *testing.T) {
 	}
 	if string(mustJSON(t, got)) != string(mustJSON(t, lp)) {
 		t.Fatalf("decoded %+v, want %+v", got, lp)
+	}
+}
+
+// The descent refusal names itself, so a policy reader sees why.
+func TestVerifyB5NamesTheDescentRow(t *testing.T) {
+	in, p, st, lp := seatbelt(t)
+	lp.RootPID = testAgentPID + 1
+	in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+	got := readbackFailures(Verify(in, p))
+	if !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "agent pid not under the job") }) {
+		t.Fatalf("want the descent row, got %q", got)
 	}
 }

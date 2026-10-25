@@ -39,7 +39,7 @@ var (
 //
 // A report Statement cannot carry exactly becomes status failed with zero
 // counts, never a cleaner statement than the report: sequence numbers the
-// observer did not track, a negative outlived count, a change row with no
+// observer did not track, a negative outlived count, no root pid, a change row with no
 // pid, or a version the schema refuses. An observed report with no cdhash or
 // signing class read from the running observer is unavailable.
 func Statement(obs Observation, launchID, receiptGitoid string) nodeevidence.LaunchPrivilege {
@@ -60,7 +60,7 @@ func Statement(obs Observation, launchID, receiptGitoid string) nodeevidence.Lau
 		obs.Signing != nodeevidence.ObserverSigningDeveloperID && obs.Signing != nodeevidence.ObserverSigningDevelopment:
 		lp.Status = StatusUnavailable
 		return lp
-	case !r.SeqTracked, r.Outlived < 0, !versionRe.MatchString(r.ObserverVersion):
+	case !r.SeqTracked, r.Outlived < 0, !versionRe.MatchString(r.ObserverVersion), r.RootPID < 1:
 		lp.Status = StatusFailed
 		return lp
 	}
@@ -79,5 +79,7 @@ func Statement(obs Observation, launchID, receiptGitoid string) nodeevidence.Lau
 	lp.Seq = nodeevidence.PrivilegeSeq{FirstGlobal: r.FirstGlobalSeq, Dropped: r.Dropped, Gaps: r.Gaps, MinMessageVersion: r.MinMessageVersion}
 	lp.Outlived, lp.LiveOverflow = uint64(r.Outlived), r.LiveOverflow // #nosec G115 -- refused above when negative
 	lp.PrivilegeChanges, lp.ChangesOmitted, lp.Changes = r.PrivilegeChanges, r.ChangesOmitted, changes
+	// The process the observer spawned; B5 holds it to job.agent_pid.
+	lp.RootPID = int64(r.RootPID)
 	return lp
 }
