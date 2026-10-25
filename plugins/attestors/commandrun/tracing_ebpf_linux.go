@@ -328,11 +328,28 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		close(evCh)
 	}()
 
+	// Exec hash workers: the program each exec named is hashed here, off
+	// the dispatcher and outside pctx.mu (execProgramHash). The dispatcher
+	// closes execHashCh when it ends, and the trace waits for the workers
+	// before it reads the records.
+	execHashCh := make(chan *execProgramHash, 64*1024)
+	var execHashWG sync.WaitGroup
+	for range max(runtime.NumCPU(), 4) {
+		execHashWG.Add(1)
+		go func() {
+			defer execHashWG.Done()
+			for job := range execHashCh {
+				job.run(pctx)
+			}
+		}()
+	}
+
 	var consumerWG sync.WaitGroup
 	consumerWG.Add(1)
 	go func() {
 		defer consumerWG.Done()
 		defer close(captureCh)
+		defer close(execHashCh)
 
 		// dispatch records one admitted event (see eventAdmission). It
 		// reports false when the trace is stopping.
@@ -392,7 +409,13 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				}
 			case ev.Execve != nil:
 				otherTotal.Add(1)
-				recordEBPFExecve(pctx, ev.Execve)
+				if job := recordEBPFExecveRecord(pctx, ev.Execve); job != nil {
+					select {
+					case execHashCh <- job:
+					case <-stopCh:
+						return false
+					}
+				}
 			case ev.FileOp != nil:
 				otherTotal.Add(1)
 				if ebpfFileOpConsumeHook != nil {
@@ -701,6 +724,10 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// LAST opens, e.g. the final link's crtendS.o, libgcc.a and crtn.o, which
 	// tracebench's correctness harness found missing from 1 to 3 of 5 c-make
 	// receipts on 2026-10-13.
+	// Every exec the dispatcher recorded has its program hashed before the
+	// records are read. execHashCh is closed by then (the dispatcher has
+	// ended), so this ends by channel closure alone.
+	execHashWG.Wait()
 	// finishPools waits for the hasher pool, then closes stopCh
 	// (startOpenPipeline; open_pipeline_test.go holds the order).
 	finishPools()
@@ -1070,6 +1097,56 @@ func opensNoPriorContent(flags uint32) bool {
 // still supply a line for it afterwards, and the count says that line was
 // not the kernel's.
 func recordEBPFExecve(pctx *ptraceContext, ev *ebpf.ExecveEvent) {
+	if job := recordEBPFExecveRecord(pctx, ev); job != nil {
+		job.run(pctx)
+	}
+}
+
+// execProgramHash is the ProgramDigest of one exec, taken after its record.
+// The program is hashed on every exec, as before; the hash runs on the exec
+// hash workers instead of the dispatcher, and outside pctx.mu. Inline, one
+// goroutine hashed cc1 once per compile while holding the lock every other
+// record needs: tracebench's c-make (300 compiles) built in 1.5 s and the
+// trace took 6 s more to drain.
+type execProgramHash struct {
+	rec  *ProcessInfo
+	path string
+}
+
+// run hashes the path and records it beside the program, labelled as the
+// path hash. A record that by now names another program, or already carries a
+// digest, is left alone: Program and ProgramDigest describe the same bytes or
+// the digest stays empty.
+func (j *execProgramHash) run(pctx *ptraceContext) {
+	d, _ := pctx.digestForPath(j.path)
+	pctx.mu.Lock()
+	defer pctx.mu.Unlock()
+	if j.rec.Program != j.path || j.rec.ProgramDigest != nil {
+		return
+	}
+	j.rec.setProgram(j.path, d)
+	// The only digest this backend can stand behind is of the pathname the
+	// caller named. Publish it as ExeDigest so consumers that predate
+	// ExeDigestSource keep seeing a value, but LABEL it, and say WHY it is
+	// not the mapped image: a verifier comparing ExeDigest against an image
+	// allowlist must be able to refuse a path hash, because the path's bytes
+	// can differ from the image the kernel mapped (the file can be replaced
+	// between exec and our open; a symlink can be retargeted).
+	//
+	// The downgrade is unconditional here, not a fallback for a read that
+	// failed. It is a property of where the event comes from — a syscall-
+	// entry kprobe with no kernel identity in it — so it holds even when
+	// /proc/<pid>/exe is perfectly readable. Recording the reason is what
+	// keeps this distinguishable from a producer that simply never populated
+	// the field.
+	if j.rec.ExeDigest == nil && d != nil {
+		j.rec.setExeDigest(d, ExeDigestSourcePathHash, ExeDigestDowngradeNotKernelBound)
+	}
+}
+
+// recordEBPFExecveRecord records the exec and returns the hash of the program
+// it named, for the caller to run (nil when the event named no file).
+func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProgramHash {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 
@@ -1099,18 +1176,18 @@ func recordEBPFExecve(pctx *ptraceContext, ev *ebpf.ExecveEvent) {
 	// prevent.
 	procInfo.setProgram("", nil)
 
-	// Hash the file the syscall caller named. This is ProgramDigest: the
+	// The file the syscall caller named. Its hash is ProgramDigest: the
 	// bytes at the pathname at the moment we opened it. It is NOT the
 	// mapped image; that comes from /proc/<pid>/exe in enrichFromProc.
+	// The path is recorded now with no digest ("this path, digest not
+	// available"), which also keeps enrichFromProc from naming
+	// /proc/<pid>/exe instead; the digest comes from the returned job. A
+	// failed hash leaves the digest nil rather than leaving a digest of
+	// something else beside the name.
+	var job *execProgramHash
 	if ev.Filename != "" {
-		// Paired: the path the caller named and the bytes at that path. A
-		// failed hash leaves the digest nil rather than leaving a digest of
-		// something else beside the name. The ExeDigest fallback that used to
-		// live here is now the labelled downgrade below: assigning a path
-		// hash to ExeDigest without saying so is the exact confusion
-		// ExeDigestSource exists to end.
-		d, _ := pctx.digestForPath(ev.Filename)
-		procInfo.setProgram(ev.Filename, d)
+		procInfo.setProgram(ev.Filename, nil)
+		job = &execProgramHash{rec: procInfo, path: ev.Filename}
 	}
 
 	// /proc enrichment for the actually-loaded binary + environ + cmdline.
@@ -1118,23 +1195,12 @@ func recordEBPFExecve(pctx *ptraceContext, ev *ebpf.ExecveEvent) {
 	// subprocs) /proc may already be gone.
 	enrichFromProc(pctx, procInfo)
 
-	// The only digest this backend can stand behind is of the pathname the
-	// caller named. Publish it as ExeDigest so consumers that predate
-	// ExeDigestSource keep seeing a value, but LABEL it, and say WHY it is
-	// not the mapped image: a verifier comparing ExeDigest against an image
-	// allowlist must be able to refuse a path hash, because the path's bytes
-	// can differ from the image the kernel mapped (the file can be replaced
-	// between exec and our open; a symlink can be retargeted).
-	//
-	// The downgrade is unconditional here, not a fallback for a read that
-	// failed. It is a property of where the event comes from — a syscall-
-	// entry kprobe with no kernel identity in it — so it holds even when
-	// /proc/<pid>/exe is perfectly readable. Recording the reason is what
-	// keeps this distinguishable from a producer that simply never populated
-	// the field.
+	// With no filename, enrichFromProc may have named /proc/<pid>/exe and
+	// hashed it; label that digest the same way (see run).
 	if procInfo.ExeDigest == nil && procInfo.ProgramDigest != nil {
 		procInfo.setExeDigest(procInfo.ProgramDigest, ExeDigestSourcePathHash, ExeDigestDowngradeNotKernelBound)
 	}
+	return job
 }
 
 // fanotifyDigestHolder is what the hasher pool asks before hashing an open
