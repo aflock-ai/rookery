@@ -44,6 +44,11 @@ import (
 const MAX_PATH_LEN = 4096
 
 type ptraceContext struct {
+	// attachStopTaken holds the auto-attached tids whose attach SIGSTOP has
+	// been swallowed (attachStop). A tid leaves it when it is reaped.
+	attachStopTaken map[int]bool
+	// stopSiginfo is ptraceStopSiginfo unless a test replaces it.
+	stopSiginfo         func(tid int) (code, sender int32, ok bool)
 	parentPid           int
 	mainProgram         string
 	processes           map[int]*ProcessInfo
@@ -731,13 +736,12 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 		}
 
 		sig := status.StopSignal()
+		// The signal the stop is resumed with: the program's own signal at a
+		// signal-delivery-stop, and none otherwise (resumeSignal).
+		injectedSig := p.resumeSignal(pid, status)
 		// since we set PTRACE_O_TRACESYSGOOD any traps triggered by ptrace will have its signal set to SIGTRAP|0x80.
-		// If we catch a signal that isn't a ptrace'd signal we want to let the process continue to handle that signal, so we inject the thrown signal back to the process.
-		// If it was a ptrace SIGTRAP we suppress the signal and send 0
-		injectedSig := int(sig)
 		isPtraceTrap := (unix.SIGTRAP | unix.PTRACE_EVENT_STOP) == sig
 		if status.Stopped() && isPtraceTrap {
-			injectedSig = 0
 			p.handleSyscallStop(pid)
 			stopKind = "syscall"
 		}
@@ -747,7 +751,6 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 		// Recording at execve ENTRY instead read the OLD image: the shell's
 		// digest was signed as cat's, labelled mapped-image.
 		if status.Stopped() && sig == unix.SIGTRAP && status.TrapCause() == unix.PTRACE_EVENT_EXEC {
-			injectedSig = 0
 			p.handleExecEvent(pid)
 			stopKind = "exec"
 		}
@@ -3056,6 +3059,92 @@ func (p *ptraceContext) markReaped(tid int) {
 	delete(p.inSyscall, tid)
 	delete(p.fdMutations, tid)
 	delete(p.pendingPathOps, tid)
+	delete(p.attachStopTaken, tid)
+}
+
+// resumeSignal is the signal a stopped tracee is resumed with. Only a
+// signal-delivery-stop carries a signal of the program's, and it is passed on
+// unchanged: swallowing it would change what the program does. Every other
+// stop is resumed with none:
+//
+//   - a syscall-stop (SIGTRAP|0x80 under PTRACE_O_TRACESYSGOOD): the kernel
+//     sends a nonzero resume signal to the tracee (ptrace_report_syscall), so
+//     anything but 0 would be a signal the tracer invented;
+//   - a PTRACE_EVENT stop (fork, vfork, clone, exec, exit): the kernel drops
+//     the resume signal (ptrace_event ignores ptrace_notify's result), so 0
+//     says what happens;
+//   - the attach SIGSTOP of an auto-attached tid (attachStop): the kernel's,
+//     queued for the tracer, never the program's (#15606).
+func (p *ptraceContext) resumeSignal(tid int, status unix.WaitStatus) int {
+	if !status.Stopped() {
+		return 0
+	}
+	sig := status.StopSignal()
+	switch {
+	case sig == unix.SIGTRAP|unix.PTRACE_EVENT_STOP:
+		return 0
+	case sig == unix.SIGTRAP && status.TrapCause() > 0:
+		return 0
+	case sig == unix.SIGSTOP && p.attachStop(tid):
+		return 0
+	}
+	return int(sig)
+}
+
+// attachStop reports whether a SIGSTOP stop of tid is the SIGSTOP the kernel
+// queued when it auto-attached tid (PTRACE_O_TRACEFORK, TRACEVFORK,
+// TRACECLONE without PTRACE_SEIZE: ptrace_init_task adds SIGSTOP to the new
+// task's pending set, with no siginfo). That signal is the tracer's, never the
+// program's, and must not be delivered: delivered, it stops the tid's whole
+// thread group and tells its real parent so (CLD_STOPPED, waitpid
+// WUNTRACED), for a child nobody stopped (#15606).
+//
+// The stop is the attach SIGSTOP when it is a signal-delivery-stop (a
+// group-stop has no siginfo: PTRACE_GETSIGINFO fails) whose siginfo names no
+// sender (SI_USER from pid 0: a signal with no queued siginfo), and tid has not
+// had one swallowed already. A SIGSTOP the program sent carries its sender's
+// pid. One the program sent while the attach SIGSTOP was still pending merged
+// with it (standard signals do not queue) and cannot be told apart.
+func (p *ptraceContext) attachStop(tid int) bool {
+	if tid == p.parentPid || p.attachStopTaken[tid] {
+		return false
+	}
+	info := p.stopSiginfo
+	if info == nil {
+		info = ptraceStopSiginfo
+	}
+	code, sender, ok := info(tid)
+	if !ok || code != siUser || sender != 0 {
+		return false
+	}
+	if p.attachStopTaken == nil {
+		p.attachStopTaken = make(map[int]bool)
+	}
+	p.attachStopTaken[tid] = true
+	return true
+}
+
+// siUser is SI_USER, the si_code of a signal sent by kill(2) or with no
+// queued siginfo.
+const siUser = 0
+
+// ptraceStopSiginfo reads the siginfo of tid's signal-delivery-stop: its
+// si_code and, for SI_USER and SI_TKILL, the sender's pid. ok is false when
+// there is none (a group-stop, or the tid is gone).
+func ptraceStopSiginfo(tid int) (code, sender int32, ok bool) {
+	var raw [128]byte
+	if _, _, errno := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_GETSIGINFO, uintptr(tid), 0,
+		uintptr(unsafe.Pointer(&raw[0])), 0, 0); errno != 0 {
+		return 0, 0, false
+	}
+	code = int32(binary.NativeEndian.Uint32(raw[8:])) //nolint:gosec // G115: si_code is an int
+	// The union after si_signo, si_errno and si_code is pointer-aligned.
+	off := 12
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		off = 16
+	}
+	sender = int32(binary.NativeEndian.Uint32(raw[off:])) //nolint:gosec // G115: si_pid is a pid_t
+	return code, sender, true
 }
 
 // noteThreadGroup records, at a tid's first report, the thread group it
