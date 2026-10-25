@@ -81,3 +81,42 @@ fields were added, and the extended tests catch all 12.
 For the full list of requirements, each tied to its proof, its test case and
 the code it constrains, see the generated specification, `SPEC.md`, in the
 `formal/receipt-v5` directory of the source repository.
+
+## The Linux fanotify tracer never stalls the build
+
+On Linux, cilock can watch a build's file reads with fanotify. For each file the
+build opens, the kernel pauses the build's `open()` and asks cilock for
+permission; cilock reads the file, records its digest, and answers "allow". The
+kernel never gives up waiting on its own, so a question cilock never answers
+stops the build for good.
+
+**What is guaranteed.** For every kind of event cilock can be handed, the model
+proves that a permission question is answered exactly once and as the last
+thing cilock does with it; that a plain notification is never answered; that
+nothing before the answer can take unbounded time (reading the file has a time
+limit, and the answer goes out even when the read never finishes); that cilock's
+own file opens are answered without touching any file, so cilock never waits on
+itself; and that cilock never reads a file it must not, such as another
+program's or a pipe, which would steal the pipe's data or hang.
+
+**How it reaches the code.** The model lists every combination of the nine facts
+the code decides on, 3,072 of them, and proves the list is complete. It writes
+one test case per combination. Each case builds a real event and runs the real
+handler, then checks how many answers it wrote, whether it read the file, and
+how long it took.
+
+**A worked example.** Case `self=true+file=fifo` is a permission question about
+a pipe, asked by cilock's own process. The expected result is one answer and no
+read: the model's rule is that cilock answers its own questions without
+touching the file, and never reads a pipe.
+
+**What is not covered.**
+
+- **Facts taken as given.** How the kernel and Go's runtime behave, and that
+  looking up a file's metadata returns promptly. That last one is false on a
+  stalled network filesystem.
+- **Getting the question to cilock.** If the part of cilock that collects the
+  questions stops, nothing answers them. That is the next part of the model, and
+  it found a bug the code is being fixed for.
+- **Whether every read ends up in the attestation with the right digest.** That
+  is a separate model, still to come, as are the other two Linux tracers.
