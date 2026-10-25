@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -121,6 +122,23 @@ func TestSealedAbsent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A probe that stalls (dsmemberutil waiting on opendirectoryd, ls on a hung
+// mount) is killed at probeTimeout and is an error, so the path it was asked
+// about stays unknown instead of holding the sandbox reading past its bound
+// (Codex on #15577, #15578).
+func TestProbeOutputIsBoundedInTime(t *testing.T) {
+	saved := probeTimeout
+	probeTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { probeTimeout = saved })
+	start := time.Now()
+	_, err := probeOutput("/bin/sleep", "10")
+	require.Error(t, err)
+	require.Less(t, time.Since(start), 5*time.Second, "the stalled probe was not killed")
+	out, err := probeOutput("/bin/echo", "ok")
+	require.NoError(t, err)
+	require.Equal(t, "ok\n", string(out))
 }
 
 // The directory service's answer, on this Mac: this uid is in its primary

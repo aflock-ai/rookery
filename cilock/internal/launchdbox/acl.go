@@ -17,10 +17,26 @@
 package launchdbox
 
 import (
+	"context"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
+
+// probeTimeout bounds each helper a presence probe runs: a stalled one is an
+// error, which leaves the path unknown, never absent. A variable so tests
+// shorten it.
+var probeTimeout = 5 * time.Second
+
+// probeOutput is path's stdout, killed once probeTimeout passes.
+func probeOutput(path string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- callers pass fixed binaries and checked arguments
+	cmd.WaitDelay = time.Second
+	return cmd.Output()
+}
 
 // dirACL is a directory's ACL as `ls -lde` lists it: every line after the
 // mode line, "" when it has none. Go has no ACL call without cgo. Off a Mac
@@ -30,7 +46,7 @@ var dirACL = func(dir string) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", nil
 	}
-	out, err := exec.Command("/bin/ls", "-lde", "--", dir).Output() // #nosec G204 -- fixed binary, the path is one argument
+	out, err := probeOutput("/bin/ls", "-lde", "--", dir)
 	if err != nil {
 		return "", err
 	}

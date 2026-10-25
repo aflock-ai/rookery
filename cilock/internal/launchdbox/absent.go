@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -86,7 +85,7 @@ var groupMember = func(uid int, gid uint32) (bool, error) {
 	if runtime.GOOS != "darwin" {
 		return false, errors.New("no group membership resolver off a Mac")
 	}
-	out, err := exec.Command("/usr/bin/dsmemberutil", "checkmembership", "-u", strconv.Itoa(uid), "-g", strconv.FormatUint(uint64(gid), 10)).Output() // #nosec G204 -- fixed binary, numeric arguments
+	out, err := probeOutput("/usr/bin/dsmemberutil", "checkmembership", "-u", strconv.Itoa(uid), "-g", strconv.FormatUint(uint64(gid), 10))
 	if err != nil {
 		return false, err
 	}
