@@ -221,3 +221,22 @@ func TestDarwinCtlHoldsTheAgentPidToItsCDHashAfterGo(t *testing.T) {
 		require.Len(t, *seen, 1, name)
 	}
 }
+
+// held passes only while the shim is connected and silent: a shim that
+// died (its pid could now be another process) or wrote fails before go.
+func TestDarwinCtlHeldNeedsTheShimConnectedAndSilent(t *testing.T) {
+	shim, node := unixPair(t)
+	require.NoError(t, CtlHandshake{}.held(nodectl.NewReader(node), node))
+
+	_, err := shim.Write([]byte("x"))
+	require.NoError(t, err)
+	require.Error(t, CtlHandshake{}.held(nodectl.NewReader(node), node), "bytes waiting")
+	r := nodectl.NewReader(node)
+	_, err = r.Peek(1)
+	require.NoError(t, err)
+	require.Error(t, CtlHandshake{}.held(r, node), "bytes already buffered")
+
+	shim, node = unixPair(t)
+	require.NoError(t, shim.Close())
+	require.Error(t, CtlHandshake{}.held(nodectl.NewReader(node), node), "the shim is gone")
+}

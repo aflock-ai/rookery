@@ -17,11 +17,14 @@
 package nodelaunch
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"syscall"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
@@ -111,6 +114,37 @@ func (CtlHandshake) afterGo(r io.Reader, l Launch, h nodectl.Hello) error {
 		return nil
 	}
 	return v
+}
+
+// held is M2's rule that a sandbox reading binds to a pid held across it
+// (readSandbox runs in OnHello, before this). The shim is blocked on go, so
+// its end of the connection is open and silent; a shim that died, whose pid
+// could then name another process, has closed it. Anything but EAGAIN on a
+// non-blocking peek, or bytes already buffered, refuses before go.
+func (CtlHandshake) held(r *bufio.Reader, conn net.Conn) error {
+	if r.Buffered() > 0 {
+		return errors.New("the shim wrote before go")
+	}
+	sc, ok := conn.(syscall.Conn)
+	if !ok {
+		return errors.New("the control connection has no descriptor to peek")
+	}
+	raw, err := sc.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var n int
+	var perr error
+	if err := raw.Control(func(fd uintptr) {
+		var b [1]byte
+		n, _, perr = unix.Recvfrom(int(fd), b[:], unix.MSG_PEEK|unix.MSG_DONTWAIT) // #nosec G115 -- a socket fd fits an int
+	}); err != nil {
+		return err
+	}
+	if errors.Is(perr, unix.EAGAIN) {
+		return nil
+	}
+	return fmt.Errorf("the shim is gone or wrote before go (peeked %d bytes, %v)", n, perr)
 }
 
 // imageCDHash is the cdhash an arm64 kernel computes for the file at p.

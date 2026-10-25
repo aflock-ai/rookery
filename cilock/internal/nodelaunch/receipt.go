@@ -62,6 +62,9 @@ type Receipts struct {
 	Upload func(ctx context.Context, envelope []byte) (gitoid string, err error)
 	// StartSocket reads a Mac box's start socket; nil is launchdbox.ReadStartSocket.
 	StartSocket func(path string, euid int) ([]nodeevidence.Fact, error)
+	// Sandbox reads a Mac agent pid's Seatbelt sandbox; nil is the pinned
+	// reader (readSandbox over sbcheck.Read).
+	Sandbox func(pid int, agent string) nodeevidence.Sandbox
 	// Snapshot reads /proc for the main pid; nil is nodereadback.Snapshot.
 	Snapshot func(pid int) (nodereadback.Files, error)
 	// SameUID answers coverage.same_uid_outside_unit; nil is "unknown", never none-at-launch.

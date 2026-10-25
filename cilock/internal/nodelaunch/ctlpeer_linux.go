@@ -17,9 +17,11 @@
 package nodelaunch
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
+	"net"
 
 	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
 )
@@ -39,3 +41,6 @@ func (CtlHandshake) checkCtlPeer(_ context.Context, peer PeerCred, l *Launch) er
 func (CtlHandshake) checkHello(Launch, nodectl.Hello) error { return nil }
 
 func (CtlHandshake) afterGo(io.Reader, Launch, nodectl.Hello) error { return nil }
+
+// held is the darwin sandbox reading's pid hold; Linux reads no sandbox.
+func (CtlHandshake) held(*bufio.Reader, net.Conn) error { return nil }

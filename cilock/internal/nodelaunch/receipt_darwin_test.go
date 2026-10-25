@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -71,6 +72,9 @@ func macReceipts(t *testing.T) (*Receipts, Launch, *[]byte, *string) {
 			return append([]nodeevidence.Fact(nil), socketFacts...), nil
 		},
 		Principal: func(string) (string, error) { return macPrincipal, nil },
+		Sandbox: func(pid int, agent string) nodeevidence.Sandbox {
+			return observedSandbox(pid)
+		},
 	}
 	box, err := nodeunit.BoxProfile("agent1")
 	require.NoError(t, err)
@@ -80,9 +84,14 @@ func macReceipts(t *testing.T) (*Receipts, Launch, *[]byte, *string) {
 	return r, l, uploaded, sockRead
 }
 
+func observedSandbox(pid int) nodeevidence.Sandbox {
+	return nodeevidence.Sandbox{Status: nodeevidence.StatusObserved, Source: sandboxSource, PID: pid, NetworkIP: "denied",
+		DeniedPaths: []nodeevidence.SandboxDenied{{Path: "/var/run/docker.sock", Status: "denied"}, {Path: "/Library/Keychains/System.keychain", Status: "denied"}}}
+}
+
 // The receipt a Mac node issues is a launch-boundary/v5 statement naming the
-// box, the job's run and pid, the agent pid, the start socket's read-back
-// and the agent pid's uid, with the sandbox unread (unavailable until 5d-3d2).
+// box, the job's run and pid, the agent pid, the start socket's read-back,
+// the agent pid's uid and its sandbox as read on that pid.
 func TestDarwinReceiptIsAV5StatementOnTheAgentPid(t *testing.T) {
 	r, l, uploaded, sockRead := macReceipts(t)
 	require.NoError(t, r.OnHello(context.Background(), l, darwinHello()))
@@ -106,8 +115,7 @@ func TestDarwinReceiptIsAV5StatementOnTheAgentPid(t *testing.T) {
 	require.False(t, nodeevidence.SignerPeerPlacementProven(p.Readback), "the sign.sock peer's placement is the node's word")
 	require.Equal(t, nodeevidence.Fact{Fact: "signer_peer_placement", Value: "declared", Status: "configured", Source: "node:/sign.sock"},
 		p.Readback[len(p.Readback)-1], "declared, never observed")
-	require.Equal(t, nodeevidence.StatusUnavailable, p.Sandbox.Status)
-	require.Zero(t, p.Sandbox.PID)
+	require.Equal(t, observedSandbox(os.Getpid()), p.Sandbox, "read on the agent pid")
 	require.Equal(t, "unknown", p.Coverage.SameUIDOutsideUnit, "nothing reads it on a Mac yet, so B9 refuses")
 }
 
@@ -137,6 +145,27 @@ func TestDarwinReceiptRefuses(t *testing.T) {
 	unsigned.AgentCDHash = ""
 	require.ErrorIs(t, r.OnHello(context.Background(), l, unsigned), ErrReceipt, "a receipt never names an unsigned agent")
 	require.Empty(t, *uploaded)
+}
+
+// With no seam the node runs the pinned reader on the agent pid. This test
+// pid has no box sign.sock, so the reading has no 0 control and the row is
+// failed: nothing is written as denied that was not read.
+func TestDarwinReceiptReadsTheSandboxWithThePinnedReader(t *testing.T) {
+	r, l, uploaded, _ := macReceipts(t)
+	r.Sandbox = nil
+	require.NoError(t, r.OnHello(context.Background(), l, darwinHello()))
+	var e dsse.Envelope
+	require.NoError(t, json.Unmarshal(*uploaded, &e))
+	var st intoto.Statement
+	require.NoError(t, json.Unmarshal(e.Payload, &st))
+	var p nodeevidence.LaunchBoundaryV5
+	require.NoError(t, json.Unmarshal(st.Predicate, &p))
+	want := nodeevidence.StatusFailed
+	if runtime.GOARCH != "arm64" {
+		want = nodeevidence.StatusUnavailable // no reader for an Intel Mac
+	}
+	require.Equal(t, want, p.Sandbox.Status)
+	require.Zero(t, p.Sandbox.PID)
 }
 
 // A uid row the kernel cannot answer for, or answers with uids that

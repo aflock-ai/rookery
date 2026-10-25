@@ -17,18 +17,22 @@
 package nodelaunch
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/cilock/internal/launchdbox"
 	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
 	"github.com/aflock-ai/rookery/cilock/internal/nodereceipt"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
+	"github.com/aflock-ai/rookery/cilock/internal/sbcheck"
 )
 
 // statement is the launch-boundary/v5 statement for a Mac box and the
@@ -55,9 +59,8 @@ const procSource = "node:/sysctl/kern.proc.pid"
 // readBack is a Mac box's receipt launch: the box prepare named, the job
 // observe recorded with the agent pid the ctl handshake admitted, the start
 // socket's mode and owner, the agent pid's uids, and the sign.sock peer's
-// placement, declared. The sandbox is not read
-// yet (5d-3d2), so it is nil and the receipt says unavailable, which B4m
-// refuses. Nothing reads same_uid_outside_unit on a Mac yet, so it is
+// placement, declared, and the agent pid's sandbox as the pinned reader
+// read it (readSandbox). Nothing reads same_uid_outside_unit on a Mac yet, so it is
 // unknown, which B9 refuses: no Mac launch is credited from this alone.
 func (r *Receipts) readBack(l Launch, h nodectl.Hello, session *ecdsa.PublicKey) (nodereceipt.LaunchDarwin, error) {
 	job, err := launchdJob(l)
@@ -82,6 +85,7 @@ func (r *Receipts) readBack(l Launch, h nodectl.Hello, session *ecdsa.PublicKey)
 	if err != nil {
 		return nodereceipt.LaunchDarwin{}, err
 	}
+	sandbox := r.sandbox(job.AgentPID, l.User)
 	return nodereceipt.LaunchDarwin{
 		ID: l.ID, StartedAt: l.StartedAt, Host: r.Mac, Profile: l.Box, UID: l.UID, Argv: l.Argv, SessionKey: session,
 		// The ctl hello carries no #! chain; the darwin shim (5d-3s) must
@@ -91,7 +95,28 @@ func (r *Receipts) readBack(l Launch, h nodectl.Hello, session *ecdsa.PublicKey)
 			CilockExeSHA256: h.CilockExeSHA256, EnvNamesSHA256: h.EnvNamesSHA256,
 			Interpreters: []nodeevidence.InterpreterDigest{}},
 		Job: job, Readback: append(facts, uidFact(job.AgentPID), signerPlacement), SameUIDOutsideUnit: "unknown", Principal: principal,
+		Sandbox: sandbox,
 	}, nil
+}
+
+// sandboxTimeout bounds one reading: the reader makes a few syscalls.
+const sandboxTimeout = 10 * time.Second
+
+// sandbox is the reading of the agent pid's Seatbelt sandbox, taken while
+// the shim waits for go. The reader is arm64 only, so an Intel Mac reads
+// nothing and the receipt says unavailable, which B4m refuses.
+func (r *Receipts) sandbox(pid int, agent string) *nodeevidence.Sandbox {
+	if r.Sandbox != nil {
+		s := r.Sandbox(pid, agent)
+		return &s
+	}
+	if runtime.GOARCH != "arm64" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sandboxTimeout)
+	defer cancel()
+	s := readSandbox(ctx, pid, agent, sbcheck.Read, pathExists)
+	return &s
 }
 
 // launchdJob is the receipt's job: the box's label, the run and pid observe

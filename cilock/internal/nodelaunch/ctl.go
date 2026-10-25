@@ -133,6 +133,9 @@ func (c CtlHandshake) converse(ctx context.Context, conn net.Conn, l Launch) err
 	if l.receipt == nil || l.receipt.gitoid == "" {
 		return refuse(CodeReceipt, fmt.Errorf("%w: the read-back returned without an uploaded receipt", ErrReceipt))
 	}
+	if err := c.held(r, conn); err != nil {
+		return refuse("boundary", err)
+	}
 	// The receipt is uploaded. If go cannot be sent the shim never got it, so the
 	// agent never exec'd and nothing is signed under the session key: no
 	// attestation can bind to that receipt (B7). Handle kills the unit.
