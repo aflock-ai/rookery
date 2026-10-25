@@ -94,6 +94,12 @@ type LaunchdJob struct {
 	Runs     int    `json:"runs" jsonschema:"minimum=1"`
 	PID      int    `json:"pid" jsonschema:"minimum=1"`
 	AgentPID int    `json:"agent_pid" jsonschema:"minimum=1"`
+	// AgentCDHash is the cdhash of the image the shim measured and will exec
+	// (hello's agent_cdhash, macos-es-observer.md section 13.3): 40 lowercase
+	// hex, as csops(CS_OPS_CDHASH) reports it. The receipt is signed before
+	// go, so it names the expected image; that the pid ran it is the node's
+	// post-go check and the session's ES exec events (5e).
+	AgentCDHash string `json:"agent_cdhash" jsonschema:"pattern=^[0-9a-f]{40}$"`
 }
 
 // Sandbox is what the node read back of the agent's Seatbelt sandbox with

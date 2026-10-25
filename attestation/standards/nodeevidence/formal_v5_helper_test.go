@@ -194,6 +194,16 @@ func formalV5Build(t *testing.T, v map[string]string) *darwinCase {
 	if !agentAbsent {
 		lb.Session.Job.AgentPID = formalV5Atoi(t, "agentPid", v["agentPid"])
 	}
+	switch v["agentCDHash"] {
+	case "ok", "absent": // absent: a well-formed value, then the member deleted below
+		lb.Session.Job.AgentCDHash = testAgentCDHash
+	case "empty":
+		lb.Session.Job.AgentCDHash = ""
+	case "malformed":
+		lb.Session.Job.AgentCDHash = strings.ToUpper(testAgentCDHash)
+	default:
+		bad("agentCDHash")
+	}
 
 	// B4 start socket and B5 read-back rows, in the fixture's order.
 	reading := func(k string, row Fact) []Fact {
@@ -300,19 +310,33 @@ func formalV5Build(t *testing.T, v map[string]string) *darwinCase {
 	lb.Coverage = CoverageV5{LaterImages: v["laterImages"], SameUIDOutsideUnit: v["sameUID"], Descendants: v["descendants"]}
 
 	c.sign(t)
-	if agentAbsent {
+	if gone := formalV5Absent(agentAbsent, v["agentCDHash"] == "absent"); len(gone) > 0 {
 		// An absent member, not a zero: delete it from the signed predicate.
 		var m map[string]any
 		if err := json.Unmarshal(mustJSON(t, c.lb), &m); err != nil {
 			t.Fatal(err)
 		}
 		job := m["session"].(map[string]any)["job"].(map[string]any)
-		if _, ok := job["agent_pid"]; !ok {
-			t.Fatal("LaunchdJob.AgentPID does not marshal as agent_pid")
+		for _, member := range gone {
+			if _, ok := job[member]; !ok {
+				t.Fatalf("LaunchdJob does not marshal %s", member)
+			}
+			delete(job, member)
 		}
-		delete(job, "agent_pid")
 		c.st.Predicate = mustJSON(t, m)
 		c.in.Receipt.Envelope = signPayload(t, "nodeevidence-test-node", mustJSON(t, c.st))
 	}
 	return c
+}
+
+// formalV5Absent names the session.job members a case deletes.
+func formalV5Absent(agentPid, agentCDHash bool) []string {
+	var gone []string
+	if agentPid {
+		gone = append(gone, "agent_pid")
+	}
+	if agentCDHash {
+		gone = append(gone, "agent_cdhash")
+	}
+	return gone
 }

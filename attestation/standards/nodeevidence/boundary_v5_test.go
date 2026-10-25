@@ -33,6 +33,8 @@ const (
 	testJobPID        = 4242
 	// testAgentPID is the shim, then the agent: the observer's child, never the job itself.
 	testAgentPID = 4243
+	// testAgentCDHash is the agent image's cdhash, as hello names it.
+	testAgentCDHash = "5f19bb188c7df5a9948408bfd10a69a6d3a4457c"
 )
 
 // darwinCase is valid(t) carried over to a Mac: the same registration,
@@ -67,7 +69,7 @@ func exampleDarwin(t *testing.T, v4 LaunchBoundary) LaunchBoundaryV5 {
 		Profile: pr,
 		Agent:   v4.Agent,
 		Session: SessionDarwin{KeySHA256: v4.Session.KeySHA256, KeyCustody: v4.Session.KeyCustody, Principal: v4.Session.Principal,
-			Job: LaunchdJob{Label: LabelPrefix + "agent1", Runs: 1, PID: testJobPID, AgentPID: testAgentPID}},
+			Job: LaunchdJob{Label: LabelPrefix + "agent1", Runs: 1, PID: testJobPID, AgentPID: testAgentPID, AgentCDHash: testAgentCDHash}},
 		Readback: []Fact{{Fact: FactUID, Value: strconv.Itoa(v4.Agent.UID), Status: StatusObserved, Source: "node:/proc_pidinfo"},
 			{Fact: FactStartSocketMode, Value: "0600", Status: StatusObserved, Source: "node:/lstat"},
 			{Fact: FactStartSocketOwnerIsNode, Value: "true", Status: StatusObserved, Source: "node:/lstat"}},
@@ -178,6 +180,8 @@ func TestVerifyRefusesADarwinReceipt(t *testing.T) {
 		{"job outside the box namespace", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.Label = "com.apple.sshd" }},
 		{"job with no pid", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.PID = 0 }},
 		{"job with no agent pid", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.AgentPID, c.lb.Sandbox.PID = 0, 0 }},
+		{"unsigned agent (no cdhash)", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.AgentCDHash = "" }},
+		{"agent cdhash is a sha256", CheckProfile, func(_ *testing.T, c *darwinCase) { c.lb.Session.Job.AgentCDHash = strings.Repeat("a", 64) }},
 		// The job's process is the ES observer, which is never sandboxed
 		// (macos-es-observer.md section 13.3): an agent pid naming it is refused.
 		{"agent pid is the job's (the observer)", CheckProfile, func(_ *testing.T, c *darwinCase) {
@@ -323,6 +327,9 @@ func TestBoundaryV5Schema(t *testing.T) {
 		{"job pid zero", set("session.job.pid", 0), false},
 		{"job agent pid zero", set("session.job.agent_pid", 0), false},
 		{"job agent pid missing", func(m map[string]any) { delete(m["session"].(map[string]any)["job"].(map[string]any), "agent_pid") }, false},
+		{"job agent cdhash missing", func(m map[string]any) { delete(m["session"].(map[string]any)["job"].(map[string]any), "agent_cdhash") }, false},
+		{"job agent cdhash empty", set("session.job.agent_cdhash", ""), false},
+		{"job agent cdhash upper case", set("session.job.agent_cdhash", "5F19BB188C7DF5A9948408BFD10A69A6D3A4457C"), false},
 		{"job label outside the namespace", set("session.job.label", "com.apple.sshd"), false},
 		{"observed sandbox on pid zero", set("sandbox.pid", 0), false},
 		{"unread sandbox names a pid", func(m map[string]any) { unread(m); set("sandbox.pid", 7)(m) }, false},

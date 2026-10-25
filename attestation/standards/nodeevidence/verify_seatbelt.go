@@ -128,7 +128,13 @@ func checkJob(f *failures, j LaunchdJob, pr ProfileSeatbelt) {
 	if j.AgentPID < 1 || j.AgentPID == j.PID {
 		f.add(CheckProfile, "session job agent pid %d is not a pid other than the job's %d", j.AgentPID, j.PID)
 	}
+	if !cdHashRe.MatchString(j.AgentCDHash) {
+		f.add(CheckProfile, "session job agent_cdhash %q is not a 40-hex cdhash: the agent image is unnamed or unsigned", j.AgentCDHash)
+	}
 }
+
+// cdHashRe is a cdhash as csops(CS_OPS_CDHASH) reports it: 20 bytes, lowercase hex.
+var cdHashRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // startSocketFacts are the start socket's read-back rows B4 darwin requires
 // and the one value each must have. The socket's owner and mode are the
