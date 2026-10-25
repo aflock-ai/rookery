@@ -868,28 +868,61 @@ var KnameMountLockSymbol = "mount_lock"
 // kallsymsAddr returns the address of the one core-kernel data symbol named
 // sym in the kallsyms file at path, or 0 when it is absent, hidden (printed
 // as zero), ambiguous, or the file cannot be read. A module symbol
-// ("name [mod]") never matches.
+// ("name [mod]") never matches. A symbol is data when kallsyms types it b, B,
+// d or D, or when its address lies in the kernel's writable data
+// [_sdata, _edata) or bss [__bss_start, __bss_stop): 7.0 types every .data
+// symbol T or t (#15544), the same letters as a function's, so there only the
+// address tells mount_lock from code whose bytes never change.
 func kallsymsAddr(path, sym string) uint64 {
 	f, err := os.Open(path) //nolint:gosec // G304: a fixed procfs path, or a test's file
 	if err != nil {
 		return 0
 	}
 	defer func() { _ = f.Close() }()
-	var found uint64
+	type cand struct {
+		addr uint64
+		typ  string
+	}
+	var cands []cand
+	marks := map[string]uint64{"_sdata": 0, "_edata": 0, "__bss_start": 0, "__bss_stop": 0}
 	s := bufio.NewScanner(f)
 	for s.Scan() {
 		fields := strings.Fields(s.Text())
-		if len(fields) != 3 || fields[2] != sym || !strings.ContainsAny(fields[1], "bBdD") {
+		if len(fields) != 3 {
+			continue
+		}
+		_, mark := marks[fields[2]]
+		if fields[2] != sym && !mark {
 			continue
 		}
 		addr, err := strconv.ParseUint(fields[0], 16, 64)
-		if err != nil || addr == 0 || found != 0 {
-			return 0
+		if err != nil || addr == 0 {
+			if fields[2] == sym {
+				return 0
+			}
+			continue
 		}
-		found = addr
+		if mark {
+			marks[fields[2]] = addr
+		} else {
+			cands = append(cands, cand{addr, fields[1]})
+		}
 	}
 	if s.Err() != nil {
 		return 0
+	}
+	in := func(a uint64, lo, hi string) bool {
+		return marks[lo] != 0 && marks[hi] != 0 && marks[lo] <= a && a < marks[hi]
+	}
+	var found uint64
+	for _, c := range cands {
+		if !strings.ContainsAny(c.typ, "bBdD") && !in(c.addr, "_sdata", "_edata") && !in(c.addr, "__bss_start", "__bss_stop") {
+			continue
+		}
+		if found != 0 {
+			return 0
+		}
+		found = c.addr
 	}
 	return found
 }

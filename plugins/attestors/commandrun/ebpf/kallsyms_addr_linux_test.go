@@ -24,6 +24,12 @@ import (
 // The mount_lock address proves mount crossings (#13623), so every way the
 // file can fail to name exactly one kernel data symbol must yield 0, which
 // leaves those names unproven rather than read through a wrong pointer.
+// knl70 is the section markers of tracebench-1's 7.0.0-1014-aws, as its
+// /proc/kallsyms types them (#15544).
+const knl70 = "ffffffff83200000 T _stext\nffffffff8489ea28 T _etext\nffffffff84a00000 D __start_rodata\n" +
+	"ffffffff85a06000 T __end_rodata\nffffffff85c00000 T _sdata\nffffffff860d62c0 T _edata\n" +
+	"ffffffff86668000 B __bss_start\nffffffff86c00000 B __bss_stop\n"
+
 func TestKallsymsAddrNamesOnlyOneVisibleKernelDataSymbol(t *testing.T) {
 	for _, c := range []struct {
 		name, file string
@@ -36,6 +42,18 @@ func TestKallsymsAddrNamesOnlyOneVisibleKernelDataSymbol(t *testing.T) {
 		{"a function, not data", "ffffffff81000000 T mount_lock\n", 0},
 		{"ambiguous", "ffffffff8a1b2c40 b mount_lock\nffffffff8a1b2d40 d mount_lock\n", 0},
 		{"prefix only", "ffffffff8a1b2c40 b mount_lock_extra\n", 0},
+		// 7.0 (#15544) prints every .data symbol as T or t, so there the
+		// address, inside the kernel's data or bss, is what says data.
+		{"7.0 data typed T", knl70 + "ffffffff85c0b840 T mount_lock\n", 0xffffffff85c0b840},
+		{"7.0 static data typed t", knl70 + "ffffffff85c0b840 t mount_lock\n", 0xffffffff85c0b840},
+		{"7.0 bss", knl70 + "ffffffff86668040 B mount_lock\n", 0xffffffff86668040},
+		{"7.0 a function", knl70 + "ffffffff83300000 T mount_lock\n", 0},
+		{"7.0 rodata", knl70 + "ffffffff84a00040 T mount_lock\n", 0},
+		{"7.0 at _edata", knl70 + "ffffffff860d62c0 T mount_lock\n", 0},
+		{"7.0 at __bss_stop", knl70 + "ffffffff86c00000 T mount_lock\n", 0},
+		{"7.0 ambiguous", knl70 + "ffffffff85c0b840 T mount_lock\nffffffff85c0b880 t mount_lock\n", 0},
+		{"7.0 data without _edata", "ffffffff85c00000 T _sdata\nffffffff85c0b840 T mount_lock\n", 0},
+		{"7.0 markers hidden", "0000000000000000 T _sdata\n0000000000000000 T _edata\nffffffff85c0b840 T mount_lock\n", 0},
 	} {
 		p := filepath.Join(t.TempDir(), "kallsyms")
 		if err := os.WriteFile(p, []byte(c.file), 0o600); err != nil {
