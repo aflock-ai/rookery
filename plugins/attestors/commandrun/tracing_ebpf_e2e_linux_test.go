@@ -30,6 +30,7 @@ package commandrun
 import (
 	"context"
 	"crypto"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,10 +41,16 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 )
 
 // skipIfNoEBPFCaps gates eBPF e2e tests on the actual capability.
-// Probes whether we can load a BPF program; skips if not.
+// Probes whether we can load a BPF program; skips if not. It then asks the
+// kernel for every map and program type the tracer's object needs: a kernel
+// that lacks one (RHEL 8's 4.18 has no BPF task storage) cannot run the
+// tracer, and cilock's auto mode traces with ptrace there, so the test skips
+// and names the feature (#15560). This is a kernel feature, not privilege, so
+// CILOCK_EBPF_REQUIRE_PRIVILEGED does not turn it into a failure.
 func skipIfNoEBPFCaps(t *testing.T) {
 	t.Helper()
 	mode, err := selectTraceMode()
@@ -53,6 +60,21 @@ func skipIfNoEBPFCaps(t *testing.T) {
 	if mode != traceModeEBPF {
 		t.Skip("eBPF mode not selected")
 	}
+	if reason := ebpfKernelSkipReason(ebpf.KernelLacks()); reason != "" {
+		t.Skip(reason)
+	}
+}
+
+// ebpfKernelSkipReason is the skip for a kernel the probe proved cannot load
+// the tracer's object, or "" to run the test. Any inconclusive probe (err)
+// runs it, even when other features were proven missing: the probe could not
+// see the whole object, so the load fails loudly instead of a skip hiding it.
+func ebpfKernelSkipReason(missing []string, err error) string {
+	if len(missing) == 0 || err != nil {
+		return ""
+	}
+	return "this kernel cannot load cilock's eBPF object, it lacks " + strings.Join(missing, ", ") +
+		" (kernel feature probe; cilock traces with ptrace here)"
 }
 
 func defaultHashes() []cryptoutil.DigestValue {
@@ -427,4 +449,21 @@ func summarizeOpenedFiles(procs []ProcessInfo) string {
 		}
 	}
 	return b.String()
+}
+
+// The skip names exactly what the probe found missing, and nothing missing
+// is no skip. The jade kernel matrix accepts this skip on RHEL 8 by its text
+// (kernelmatrix.ExpectedSkips), so the wording is part of the contract.
+func TestEBPFKernelSkipReasonNamesTheMissingFeature(t *testing.T) {
+	if got := ebpfKernelSkipReason(nil, nil); got != "" {
+		t.Fatalf("nothing missing must not skip, got %q", got)
+	}
+	if got := ebpfKernelSkipReason([]string{"map task_storage (TaskStorage)"}, errors.New("probe program x (Kprobe): operation not permitted")); got != "" {
+		t.Fatalf("a missing feature next to an inconclusive probe must not skip, got %q", got)
+	}
+	got := ebpfKernelSkipReason([]string{"map task_storage (TaskStorage)"}, nil)
+	want := "this kernel cannot load cilock's eBPF object, it lacks map task_storage (TaskStorage) (kernel feature probe; cilock traces with ptrace here)"
+	if got != want {
+		t.Fatalf("reason = %q, want %q", got, want)
+	}
 }

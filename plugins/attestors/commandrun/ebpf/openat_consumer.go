@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/features"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
@@ -608,6 +609,11 @@ func Open() (*Consumer, error) {
 		}
 	}
 	if err != nil {
+		// The load error alone can be a bare EINVAL (a map type the kernel
+		// does not have); name the missing feature when the probe can.
+		if missing, _ := kernelLacks(spec, features.HaveMapType, features.HaveProgramType); len(missing) > 0 {
+			return nil, fmt.Errorf("instantiate BPF: this kernel lacks %s: %s", strings.Join(missing, ", "), verboseErr(err))
+		}
 		return nil, fmt.Errorf("instantiate BPF: %s", verboseErr(err))
 	}
 
