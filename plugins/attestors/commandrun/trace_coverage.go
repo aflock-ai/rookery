@@ -14,7 +14,12 @@
 
 package commandrun
 
-import "fmt"
+import (
+	"crypto"
+	"fmt"
+
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+)
 
 // Trace coverage: one place in the signed predicate that says what the tracer
 // that ran could NOT see, with the same field and meaning on every platform.
@@ -67,6 +72,10 @@ const (
 	// set discarded (their parent pid had not been seen yet). Each one is
 	// evidence the trace does not contain.
 	GapEventsRejected = "events-rejected-by-userspace"
+	// GapOpensUnrecorded: the tracer recorded no open at all while fanotify,
+	// which does not go through the tracer's process filter, hashed files the
+	// build's process group opened. The tracer lost the build's opens (#15543).
+	GapOpensUnrecorded = "opens-unrecorded"
 	// GapProbeEventsMissed: probe hits the kernel did not run the eBPF
 	// program for, so their events were never emitted. GapProbeMissesUnmeasured:
 	// probes whose missed count the kernel does not report.
@@ -235,6 +244,60 @@ type ebpfProbeMisses struct {
 	Missed, ReturnsUnmeasured, EntriesUnmeasured uint64
 }
 
+// opensUnrecordedCount is the opens-unrecorded gap's count: the files fanotify
+// hashed for the build that no process recorded, when the trace recorded no
+// open at all, and 0 otherwise. Beside recorded opens a fanotify-only file is
+// not by itself a loss: under fanotify the eBPF hasher drops, by design, an
+// open whose file is already gone when it reaches it (a compiler's temporary),
+// so only the total loss is a gap; the count stays in diagnostics either way.
+func opensUnrecordedCount(d TraceDiagnostics) uint64 {
+	if d.OpensRecorded != 0 {
+		return 0
+	}
+	return d.FanotifyOnlyOpens
+}
+
+// countOpens returns the opens the trace recorded across processes, and the
+// fanotify-only files (path -> hex SHA-256) that are not an exec image: the
+// kernel opens a program, and its ELF interpreter, to exec it; fanotify sees
+// those opens and no tracer records them as opens. A recorded program or image
+// digest is always left out. Interpreters are looked up (loaders, which reads
+// files) only when the trace recorded no open, the one case where the count
+// decides a gap. Images are matched by digest, not path, since the exec names
+// /bin/cat where fanotify reads /usr/bin/cat on a merged-/usr host.
+func countOpens(processes []ProcessInfo, fanotifyOnly map[string]string, loaders func([]ProcessInfo) map[string]bool) (recorded, unrecorded uint64) {
+	images := recordedImageDigests(processes)
+	for i := range processes {
+		recorded += uint64(len(processes[i].OpenedFiles)) + uint64(len(processes[i].UnhashedOpens))
+	}
+	if recorded == 0 && len(fanotifyOnly) > 0 && loaders != nil {
+		for h := range loaders(processes) {
+			images[h] = true
+		}
+	}
+	for _, h := range fanotifyOnly {
+		if !images[h] {
+			unrecorded++
+		}
+	}
+	return recorded, unrecorded
+}
+
+// recordedImageDigests returns the SHA-256 program and image digests the
+// trace recorded for its processes.
+func recordedImageDigests(processes []ProcessInfo) map[string]bool {
+	out := map[string]bool{}
+	sha := cryptoutil.DigestValue{Hash: crypto.SHA256}
+	for i := range processes {
+		for _, ds := range []cryptoutil.DigestSet{processes[i].ProgramDigest, processes[i].ExeDigest} {
+			if h := ds[sha]; h != "" {
+				out[h] = true
+			}
+		}
+	}
+	return out
+}
+
 // unmeasuredProbes splits the probes whose missed count could not be read into
 // the ones that are a coverage gap and the ones only listed. An unread return
 // probe is always a gap: returns are what a busy build skips. An unread entry
@@ -288,6 +351,9 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"execs whose argv the kernel did not deliver; any cmdline recorded for them was read from /proc afterwards and may be absent or the previous image's")
 		addCount(GapExecCmdlinesTruncated, d.ExecCmdlinesTruncated,
 			"execs whose argv exceeded the kernel-side buffer (MAX_ARG_STRLEN, 128 KiB); the recorded cmdline is the prefix that fit")
+		addCount(GapOpensUnrecorded, opensUnrecordedCount(d),
+			"the tracer recorded no open, yet fanotify hashed this many files opened by the build's processes "+
+				"(summary.fanotifyOnlyDigests): the trace lost the build's opens, and its material list is not the build's")
 		addCount(GapEventsRejected, d.EventsRejectedByUserspace,
 			fmt.Sprintf("events the kernel delivered that userspace discarded because their parent was not yet known "+
 				"(%d of them execs); they are not in the trace", d.ExecsRejectedByUserspace))

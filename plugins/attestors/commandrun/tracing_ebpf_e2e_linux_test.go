@@ -251,7 +251,8 @@ func TestEBPF_E2E_MultipleFiles(t *testing.T) {
 
 	// Tracee: read all files via cat
 	args := append([]string{"/bin/cat"}, paths...)
-	procs := runUnderEBPF(t, args)
+	rc := runUnderEBPFRun(t, args)
+	procs := rc.Processes
 
 	captured := map[string]bool{}
 	for _, p := range procs {
@@ -262,9 +263,36 @@ func TestEBPF_E2E_MultipleFiles(t *testing.T) {
 		}
 	}
 	if len(captured) < N {
-		t.Errorf("captured only %d/%d files. procs=%d, opened:\n%s",
-			len(captured), N, len(procs), summarizeOpenedFiles(procs))
+		t.Errorf("captured only %d/%d files. procs=%d, opened:\n%s\n%s",
+			len(captured), N, len(procs), summarizeOpenedFiles(procs), traceLossReport(rc))
 	}
+	// #15543: a trace that lost every open must say so. When fanotify saw the
+	// files the tracer missed, coverage carries opens-unrecorded; a trace
+	// that recorded none and lists no such gap lost them silently.
+	if len(captured) == 0 && rc.Summary != nil && rc.Summary.Diagnostics.FanotifyOnlyOpens > 0 {
+		if c := rc.Summary.Coverage; c == nil || gapKinds(c)[GapOpensUnrecorded].Kind == "" {
+			t.Errorf("no open recorded and coverage lacks %s: the loss is silent", GapOpensUnrecorded)
+		}
+	}
+}
+
+// traceLossReport names the counters that would account for lost opens, so a
+// failure on a kernel-matrix cell says where they went.
+func traceLossReport(rc *CommandRun) string {
+	if rc.Summary == nil {
+		return "no summary"
+	}
+	d := rc.Summary.Diagnostics
+	var gaps []string
+	if rc.Summary.Coverage != nil {
+		for _, g := range rc.Summary.Coverage.Gaps {
+			gaps = append(gaps, fmt.Sprintf("%s=%d", g.Kind, g.Count))
+		}
+	}
+	return fmt.Sprintf("opensRecorded=%d fanotifyOnlyOpens=%d fanotifyEventsHashed=%d ringbufDrops=%d "+
+		"probeEventsMissed=%d probesMissedUnmeasured=%d eventsRejected=%d execsRejected=%d gaps=%v",
+		d.OpensRecorded, d.FanotifyOnlyOpens, d.FanotifyEventsHashed, d.RingbufOpenatDrops,
+		d.ProbeEventsMissed, d.ProbesMissedUnmeasured, d.EventsRejectedByUserspace, d.ExecsRejectedByUserspace, gaps)
 }
 
 // TestEBPF_E2E_DigestMatchesContent asserts that the openat-time

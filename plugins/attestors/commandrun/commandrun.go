@@ -263,6 +263,9 @@ type ZeroDropsError struct {
 	FallbackHashFailures   uint64
 	FsVeritySealFailures   uint64
 	ProbeEventsMissed      uint64
+	// OpensUnrecorded is set when the trace recorded no open while fanotify
+	// hashed this many files the build opened (#15543).
+	OpensUnrecorded uint64
 }
 
 func (e *ZeroDropsError) Error() string {
@@ -270,10 +273,10 @@ func (e *ZeroDropsError) Error() string {
 		"attestation rejected (--require-zero-drops): "+
 			"bpf-openat-drops=%d bpf-readtap-drops=%d "+
 			"fanotify-timeouts=%d fanotify-queue-overflows=%d fanotify-cap-hit=%d "+
-			"unhashed-opens=%d fallback-hash-failures=%d fsverity-failures=%d probe-events-missed=%d",
+			"unhashed-opens=%d fallback-hash-failures=%d fsverity-failures=%d probe-events-missed=%d opens-unrecorded=%d",
 		e.RingbufOpenatDrops, e.RingbufReadTapDrops,
 		e.FanotifyTimeouts, e.FanotifyQueueOverflows, e.FanotifyDigestsCapHit,
-		e.UnhashedOpensTotal, e.FallbackHashFailures, e.FsVeritySealFailures, e.ProbeEventsMissed,
+		e.UnhashedOpensTotal, e.FallbackHashFailures, e.FsVeritySealFailures, e.ProbeEventsMissed, e.OpensUnrecorded,
 	)
 }
 
@@ -331,11 +334,16 @@ func (r *CommandRun) zeroDropsGate() error {
 	// /opt/hostedtoolcache always have a few of these from
 	// startup-race / fast-fork-exec patterns; making them fail-closed
 	// turns require-zero-drops into a permanent red light.
+	//
+	// A trace that recorded no open while fanotify hashed files the build
+	// opened lost them all (opensUnrecorded): a hard drop as well.
+	opensUnrecorded := opensUnrecordedCount(d)
 	if d.RingbufOpenatDrops > 0 || d.RingbufReadTapDrops > 0 || d.PtraceSyscallStopsLost > 0 ||
 		d.FanotifyTimeouts > 0 || d.FanotifyQueueOverflows > 0 ||
 		d.FanotifyDigestsCapHit > 0 ||
-		d.FsVeritySealFailures > 0 || d.ProbeEventsMissed > 0 {
+		d.FsVeritySealFailures > 0 || d.ProbeEventsMissed > 0 || opensUnrecorded > 0 {
 		return &ZeroDropsError{
+			OpensUnrecorded:        opensUnrecorded,
 			RingbufOpenatDrops:     d.RingbufOpenatDrops,
 			RingbufReadTapDrops:    d.RingbufReadTapDrops,
 			FanotifyTimeouts:       d.FanotifyTimeouts,
@@ -1151,6 +1159,20 @@ type TraceDiagnostics struct {
 	// subset. Each discarded event is evidence the trace does not contain.
 	EventsRejectedByUserspace uint64 `json:"eventsRejectedByUserspace,omitempty"`
 	ExecsRejectedByUserspace  uint64 `json:"execsRejectedByUserspace,omitempty"`
+
+	// OpensRecorded counts the opens the trace recorded across every
+	// process: processes[].openedfiles entries plus processes[].unhashedOpens.
+	// FanotifyOnlyOpens counts the distinct files fanotify hashed for an
+	// opener in the build's process group that no traced process recorded
+	// (summary.fanotifyOnlyDigests), leaving out the files the kernel opens
+	// to exec a recorded program (the program, its image, its ELF
+	// interpreter, a #! script's interpreter), which no tracer records as
+	// opens. fanotify does
+	// not go through the tracer's process filter, so when OpensRecorded is 0
+	// and FanotifyOnlyOpens is not, the tracer lost the build's opens
+	// (#15543), and coverage carries the opens-unrecorded gap.
+	OpensRecorded     uint64 `json:"opensRecorded,omitempty"`
+	FanotifyOnlyOpens uint64 `json:"fanotifyOnlyOpens,omitempty"`
 
 	// ProbeEventsMissed counts the times the kernel hit one of the eBPF
 	// tracer's kprobes or kretprobes and did not run its program (a return
@@ -3308,6 +3330,12 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.EBPFMmapsUnnamed = r.ebpfMmapsUnnamed
 			r.Summary.Diagnostics.EBPFSendHookAttached = r.ebpfSendHookAttached
 			r.Summary.Diagnostics.PoolHashesDeferredToFanotify = r.poolHashesDeferred
+			r.Summary.Diagnostics.OpensRecorded, r.Summary.Diagnostics.FanotifyOnlyOpens =
+				countOpens(r.Processes, r.fanotifyOnlyDigests, execLoaderDigests)
+			if d := r.Summary.Diagnostics; d.OpensRecorded == 0 && d.FanotifyOnlyOpens > 0 {
+				log.Errorf("(trace) the tracer recorded no open while fanotify hashed %d files the build opened: "+
+					"the trace lost them (coverage gap %s)", d.FanotifyOnlyOpens, GapOpensUnrecorded)
+			}
 			r.Summary.Diagnostics.EventsRejectedByUserspace = r.eventsRejected
 			r.Summary.Diagnostics.ExecsRejectedByUserspace = r.execsRejected
 			r.Summary.Diagnostics.ProbeEventsMissed = r.probeMisses.Missed

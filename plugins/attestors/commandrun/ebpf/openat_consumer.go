@@ -715,6 +715,8 @@ func Open() (*Consumer, error) {
 	c.tracefsGroup = fmt.Sprintf("cilock_%d_%d", os.Getpid(), consumerSeq.Add(1))
 	attachFailed := 0
 	openatAttached := 0
+	var present []string
+	attachedProgs := map[string]bool{}
 	for i, progName := range progNames {
 		// Skip kprobe_wake_up_new_task when the fentry version already
 		// attached — both firing would double-set the watched-bit and
@@ -729,6 +731,7 @@ func Open() (*Consumer, error) {
 		if !ok {
 			continue // program not in this build
 		}
+		present = append(present, progName)
 		// kretprobe_* programs attach as kretprobes; everything else
 		// is a kprobe on entry.
 		var l link.Link
@@ -752,6 +755,7 @@ func Open() (*Consumer, error) {
 			continue // non-essential syscall absent on this kernel
 		}
 		c.links = append(c.links, l)
+		attachedProgs[progName] = true
 		if strings.Contains(kprobeSyms[i], "_openat") {
 			openatAttached++
 		}
@@ -819,6 +823,16 @@ func Open() (*Consumer, error) {
 		}
 	}
 
+	// An entry probe whose return probe did not attach loses every call of
+	// its syscall without a drop (#15543): refuse an openat-family one, the
+	// opens are the trace, and name any other.
+	for _, p := range unpairedEntries(present, func(n string) bool { return attachedProgs[n] }) {
+		if strings.Contains(p, "_openat") {
+			_ = c.Close()
+			return nil, fmt.Errorf("%s attached without its return probe: every %s call would be lost", p, strings.TrimPrefix(p, "kprobe_"))
+		}
+		fmt.Fprintf(os.Stderr, "cilock-ebpf: WARNING: %s attached without its return probe; that syscall's events are not recorded\n", p)
+	}
 	if openatAttached == 0 {
 		_ = c.Close()
 		return nil, fmt.Errorf("no openat-family kprobes attached for arch=%s (attempted %d, failed %d)",
