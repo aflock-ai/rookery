@@ -95,7 +95,7 @@ func (d *SignerDoor) open(ctx context.Context, units unitManager, l Launch) (*do
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("sign socket: %w", err)
 	}
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	ln, err := net.ListenUnix(unixNet, &net.UnixAddr{Name: path, Net: unixNet})
 	if err != nil {
 		return nil, fmt.Errorf("sign socket: %w", err)
 	}

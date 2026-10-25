@@ -74,7 +74,7 @@ func (c CtlHandshake) Run(ctx context.Context, l Launch) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("control socket: %w", err)
 	}
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	ln, err := net.ListenUnix(unixNet, &net.UnixAddr{Name: path, Net: unixNet})
 	if err != nil {
 		return fmt.Errorf("control socket: %w", err)
 	}

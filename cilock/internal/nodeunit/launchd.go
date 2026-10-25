@@ -125,6 +125,11 @@ const BoxPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 // macos-es-observer.md section 13.3), so the profile need not allow it.
 func DarwinCtlSocket(user string) string { return DarwinBoxDir + "/" + user + "/ctl.sock" }
 
+// DarwinReportSocket is user's report.sock on a Mac, the path the box
+// plist hands the observer as --report-socket: the node listens on it before
+// it starts the box, and the observer connects back to it (5e part 2).
+func DarwinReportSocket(user string) string { return DarwinBoxDir + "/" + user + "/report.sock" }
+
 // DarwinSignSocket is user's sign.sock on a Mac: the one unix path
 // SeatbeltProfile lets the agent connect to.
 func DarwinSignSocket(user string) string { return DarwinBoxDir + "/" + user + "/sign.sock" }

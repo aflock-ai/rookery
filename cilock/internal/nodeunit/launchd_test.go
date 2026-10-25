@@ -72,6 +72,8 @@ func TestBoxPlistRunsTheObserverFirst(t *testing.T) {
 	require.Contains(t, p, "<key>ProgramArguments</key>\n\t<array>\n\t\t<string>"+DarwinObserverPath+"</string>\n"+
 		"\t\t<string>--report-socket</string>\n\t\t<string>/var/db/cilockd-box/agent1/report.sock</string>\n"+
 		"\t\t<string>--</string>\n\t\t<string>"+DarwinShimPath+"</string>\n")
+	require.Contains(t, p, "<string>--report-socket</string>\n\t\t<string>"+DarwinReportSocket("agent1")+"</string>\n",
+		"the observer connects back where the node listens")
 	require.Contains(t, p, "<string>com.testifysec.cilock-agent.agent1</string>")
 	require.Contains(t, p, "<key>UserName</key>\n\t<string>agent1</string>")
 	require.Contains(t, p, "<string>/var/db/cilockd-box/agent1.start.sock</string>")

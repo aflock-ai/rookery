@@ -56,6 +56,9 @@ type Launch struct {
 	receipt *issued
 	// door is the launch's sign.sock, open from before go; nil without a Signer.
 	door *door
+	// observer is a Mac box's report.sock, open from before the start; nil
+	// without an ObserverDoor.
+	observer *observation
 }
 
 // Handshake is the one-shot exchange with the unit's shim (C4); nil means it may exec the agent.
@@ -120,6 +123,9 @@ func (s *Server) Sweep(ctx context.Context) error {
 // killTimeout bounds the Kill after a failure, on a fresh ctx, not the request's.
 const killTimeout = 30 * time.Second
 
+// closeTimeout bounds signing and uploading the statement that closes a launch.
+const closeTimeout = time.Minute
+
 // Server answers launch requests. Who may connect is the socket's mode and group; the
 // requester's credentials are recorded, never trusted for anything else.
 type Server struct {
@@ -133,7 +139,10 @@ type Server struct {
 	Status nodeevidence.NodeStatus
 	// Signer opens each launch's sign.sock; nil launches without one.
 	Signer *SignerDoor
-	busy   sync.Map // agent user -> struct{}
+	// Observer serves a Mac box's report.sock and closes each launch with
+	// its launch-privilege statement; nil (Linux) serves none.
+	Observer *ObserverDoor
+	busy     sync.Map // agent user -> struct{}
 
 	mu   sync.Mutex
 	live map[string]*live // the launch registry: agent user -> its launch until the unit's invocation ends
@@ -146,6 +155,10 @@ type live struct {
 	Launch
 	done chan struct{}
 	end  *nodeevidence.LaunchEnded
+	// privilege is the gitoid of the statement that closed a Mac launch, or
+	// why none was uploaded; set before done closes.
+	privilege    string
+	privilegeErr error
 }
 
 // trackRecheck re-reads the unit when no property change arrives, so a
@@ -180,9 +193,19 @@ func (s *Server) handle(ctx context.Context, peer PeerCred, req Request) (Result
 	if err != nil {
 		return refusal(CodeUnit, err), nil
 	}
+	// The observer connects back as soon as the box starts, so report.sock
+	// listens first; a box whose observer has nowhere to report runs nothing.
+	if s.Observer != nil {
+		o, err := s.Observer.listen(req.User)
+		if err != nil {
+			return refusal(CodeUnit, err), nil
+		}
+		l.observer = o
+	}
 	l.StartedAt, l.receipt = time.Now(), new(issued)
 	code, err := CodeStart, s.Units.Start(ctx, req.User)
 	if errors.Is(err, ErrNotQueued) {
+		l.observer.abandon()
 		return refusal(code, err), nil
 	}
 	if err == nil {
@@ -193,6 +216,7 @@ func (s *Server) handle(ctx context.Context, peer PeerCred, req Request) (Result
 	}
 	if err != nil {
 		l.door.close()
+		l.observer.abandon()
 		kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killTimeout)
 		defer cancel()
 		if kerr := s.Units.Kill(kctx, req.User); kerr != nil {
@@ -242,6 +266,11 @@ func (s *Server) observe(ctx context.Context, l *Launch) (string, error) {
 		return CodeStart, err
 	}
 	l.MainPID, l.ControlGroup, l.InvocationID = st.MainPID, st.ControlGroup, st.InvocationID
+	// The observer spawns the shim only after its go byte, so it is served,
+	// on the job's pid, before the shim's handshake can begin.
+	if l.observer != nil {
+		s.Observer.serve(l.observer, int(st.MainPID))
+	}
 	// sign.sock exists before go lets the agent run; it answers once the
 	// receipt is recorded (door.serve in handle).
 	if s.Signer != nil {
@@ -353,6 +382,11 @@ func (s *Server) drop(e *live) {
 	e.door.close() // returns once nothing is being signed, so the list below is final
 	if e.end != nil {
 		e.end.Collections = e.door.signed()
+	}
+	if e.observer != nil && s.Observer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		e.privilege, e.privilegeErr = s.Observer.close(ctx, e.Launch)
+		cancel()
 	}
 	close(e.done)
 }
