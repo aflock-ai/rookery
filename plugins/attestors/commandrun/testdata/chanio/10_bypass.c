@@ -214,26 +214,34 @@ static void do_splice(const char *in, const char *out) {
 }
 
 // tee duplicates the pipe's contents into a second pipe; the copy is what
-// reaches the output, the original is drained and dropped.
+// reaches the output, the original is drained and dropped. tee may duplicate
+// fewer bytes than the pipe holds, so each pass drains exactly what it copied.
 static void do_tee(const char *in, const char *out) {
     int fd = open(in, O_RDONLY);
     if (fd < 0) die(in);
     int o = open_out(out);
     int a[2], b[2];
     if (pipe(a) < 0 || pipe(b) < 0) die("pipe");
+    static unsigned char sink[65536];
     for (;;) {
         ssize_t s = splice(fd, NULL, a[1], NULL, 65536, 0);
         if (s < 0) die("splice in");
         if (s == 0) break;
-        ssize_t t = tee(a[0], b[1], (size_t)s, 0);
-        if (t != s) die("tee");
-        while (t > 0) {
-            ssize_t w = splice(b[0], NULL, o, NULL, (size_t)t, 0);
-            if (w <= 0) die("splice out");
-            t -= w;
+        while (s > 0) {
+            ssize_t t = tee(a[0], b[1], (size_t)s, 0);
+            if (t <= 0) die("tee");
+            for (ssize_t left = t; left > 0;) {
+                ssize_t w = splice(b[0], NULL, o, NULL, (size_t)left, 0);
+                if (w <= 0) die("splice out");
+                left -= w;
+            }
+            for (ssize_t left = t; left > 0;) {
+                ssize_t r = read(a[0], sink, (size_t)left);
+                if (r <= 0) die("drain");
+                left -= r;
+            }
+            s -= t;
         }
-        static unsigned char sink[65536];
-        if (read(a[0], sink, (size_t)s) != s) die("drain");
     }
     close(fd);
     close(o);

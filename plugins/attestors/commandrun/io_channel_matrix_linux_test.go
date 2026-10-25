@@ -57,6 +57,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"golang.org/x/sys/unix"
 )
 
 // ioChannelPins maps "tracer/channel" to the issue that tracks its known
@@ -64,22 +65,42 @@ import (
 // pinned leaf that captures passes (the loss did not reproduce on that kernel)
 // and says so in its log.
 var ioChannelPins = map[string]int{
-	"ptrace/iouring":         15627,
-	"auto-nonroot/iouring":   15627,
-	"ebpf/iouring":           15636,
-	"fanotify/iouring":       15636,
-	"auto-root/iouring":      15636,
-	"ebpf/legacy-open":       15637,
-	"fanotify/legacy-open":   15637,
-	"auto-root/legacy-open":  15637,
-	"ebpf/plain":             15639,
-	"ebpf/readv-writev":      15639,
-	"ebpf/sendfile":          15639,
-	"ebpf/splice":            15639,
-	"ebpf/tee":               15639,
-	"ebpf/copy-file-range":   15639,
-	"ebpf/mmap-read":         15639,
-	"ebpf/mmap-shared-write": 15639,
+	"ptrace/iouring":              15627,
+	"auto-nonroot/iouring":        15627,
+	"ebpf/iouring":                15636,
+	"fanotify/iouring":            15636,
+	"auto-root/iouring":           15636,
+	"ebpf/legacy-open":            15637,
+	"fanotify/legacy-open":        15637,
+	"auto-root/legacy-open":       15637,
+	"ebpf/plain":                  15639,
+	"ebpf/readv-writev":           15639,
+	"ebpf/sendfile":               15639,
+	"ebpf/splice":                 15639,
+	"ebpf/tee":                    15639,
+	"ebpf/copy-file-range":        15639,
+	"ebpf/mmap-read":              15639,
+	"ebpf/mmap-shared-write":      15639,
+	"ptrace/inherited":            15628,
+	"ptrace/inherited-mmap":       15628,
+	"auto-nonroot/inherited":      15628,
+	"auto-nonroot/inherited-mmap": 15628,
+	"ebpf/inherited":              15638,
+	"ebpf/inherited-mmap":         15638,
+	"fanotify/inherited":          15638,
+	"fanotify/inherited-mmap":     15638,
+	"auto-root/inherited":         15638,
+	"auto-root/inherited-mmap":    15638,
+	"ptrace/hardlink":             15629,
+	"auto-nonroot/hardlink":       15629,
+	"fanotify/hardlink":           15640,
+	"auto-root/hardlink":          15640,
+	"ebpf/open-by-handle":         15637,
+	"fanotify/open-by-handle":     15637,
+	"auto-root/open-by-handle":    15637,
+	"ebpf/opath-proc-reopen":      15639,
+	"ebpf/openat2":                15639,
+	"ebpf/memfd-exec":             15639,
 }
 
 type ioTracer struct {
@@ -139,6 +160,10 @@ type ioChannel struct {
 	// keyword is the word a static, uncounted gap uses to disclaim this
 	// channel (trace_coverage.go ptraceUntracedSyscalls), if any does.
 	keyword string
+	// inherited: the test opens the files before the trace and passes fds.
+	inherited bool
+	// preCreate: outputs exist (with stale bytes) before the trace.
+	preCreate bool
 }
 
 var ioChannels = []ioChannel{
@@ -153,6 +178,15 @@ var ioChannels = []ioChannel{
 	{name: "copy-file-range"},
 	{name: "mmap-read"},
 	{name: "mmap-shared-write"},
+	{name: "opath-proc-reopen"},
+	{name: "openat2"},
+	{name: "open-by-handle", preCreate: true},
+	{name: "memfd-exec", keyword: "execveat"},
+	{name: "inherited", inherited: true},
+	{name: "inherited-mmap", inherited: true},
+	{name: "vfork-exec"},
+	{name: "rename-over", preCreate: true},
+	{name: "hardlink"},
 }
 
 // ioLossGaps are the counted gap kinds that say events or opens were lost.
@@ -259,7 +293,17 @@ func runIOChannel(t *testing.T, tracer, bin string, ch ioChannel, control *ioRes
 	if err := os.WriteFile(in, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if ch.preCreate {
+		for _, p := range []string{out, outx} {
+			if err := os.WriteFile(p, []byte("stale bytes from before the trace\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	argv := []string{bin, ch.name, in, out, outx}
+	if ch.inherited {
+		argv = append(argv[:2], inheritIOFds(t, in, out, outx)...)
+	}
 	makeTraceeWorkspaceAccessible(bin)
 	makeChainTraversable(ws)
 	makeChainTraversable(ext)
@@ -442,6 +486,26 @@ func runIOChannelTraced(t *testing.T, ws string, argv []string) (*CommandRun, er
 		t.Fatalf("traced chanio did not finish within %s: %v", autoTracedDeadline, err)
 	}
 	return rc, err
+}
+
+// inheritIOFds opens the input and both outputs in this process without
+// O_CLOEXEC, so the traced child inherits them: descriptors opened before the
+// trace began (#15586). It returns their numbers as chanio's arguments.
+func inheritIOFds(t *testing.T, in, out, outx string) []string {
+	t.Helper()
+	open := func(p string, flags int) string {
+		fd, err := unix.Open(p, flags, 0o644)
+		if err != nil {
+			t.Fatalf("open %s: %v", p, err)
+		}
+		t.Cleanup(func() { _ = unix.Close(fd) })
+		return strconv.Itoa(fd)
+	}
+	return []string{
+		open(in, unix.O_RDONLY),
+		open(out, unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC),
+		open(outx, unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC),
+	}
 }
 
 // ioChannelContent is 96 KiB plus a tail, unique per run so no digest can
