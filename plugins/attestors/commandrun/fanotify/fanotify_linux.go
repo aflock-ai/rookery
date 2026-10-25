@@ -253,6 +253,10 @@ type Handler struct {
 	// ignoredInodes dedupes the FanotifyMark syscall: once an inode is
 	// ignored we don't re-issue the mark. Guarded by digestMu.
 	ignoredInodes map[uint64]struct{}
+	// legacyIgnoreMask is set once the kernel has refused FAN_MARK_IGNORE
+	// (Linux 6.0) with EINVAL: from then on ignore marks are added with
+	// FAN_MARK_IGNORED_MASK, the flag every fanotify kernel takes (#15560).
+	legacyIgnoreMask atomic.Bool
 
 	// hashFn is the hash SEAM: handleOne calls it (via hashWithDeadline)
 	// to compute the content digest of an event fd. Defaults to the
@@ -1023,8 +1027,7 @@ func (h *Handler) maybeIgnoreInode(ino uint64, path string) {
 	h.ignoredInodes[ino] = struct{}{}
 	h.digestMu.Unlock()
 
-	flags := uint(unix.FAN_MARK_ADD | unix.FAN_MARK_IGNORE)
-	if err := unix.FanotifyMark(h.fd, flags, unix.FAN_OPEN_PERM, unix.AT_FDCWD, path); err != nil {
+	if err := h.addIgnoreMark(path); err != nil {
 		h.stats.IgnoreMarkErrors.Add(1)
 		// Roll back so a later event for the same inode can retry.
 		h.digestMu.Lock()
@@ -1033,6 +1036,27 @@ func (h *Handler) maybeIgnoreInode(ino uint64, path string) {
 		return
 	}
 	h.stats.IgnoreMarksAdded.Add(1)
+}
+
+// addIgnoreMark adds the inode ignore mark for FAN_OPEN_PERM on path.
+// FAN_MARK_IGNORE is Linux 6.0; an older kernel (RHEL 8's 4.18) rejects the
+// unknown flag with EINVAL, and every ignore mark used to fail there, so the
+// experiment was silently off and each repeat open was hashed again (#15560).
+// On EINVAL it retries with FAN_MARK_IGNORED_MASK and keeps using it. For a
+// regular file's inode mark the two mean the same thing: the open-perm event
+// is ignored, and a modify clears the mask (neither SURV flag is passed).
+// FAN_MARK_IGNORE differs only for directory and child events, which these
+// marks never ask about.
+func (h *Handler) addIgnoreMark(path string) error {
+	const add = uint(unix.FAN_MARK_ADD)
+	if !h.legacyIgnoreMask.Load() {
+		err := fanotifyMark(h.fd, add|unix.FAN_MARK_IGNORE, unix.FAN_OPEN_PERM, unix.AT_FDCWD, path)
+		if !errors.Is(err, unix.EINVAL) {
+			return err
+		}
+		h.legacyIgnoreMask.Store(true)
+	}
+	return fanotifyMark(h.fd, add|unix.FAN_MARK_IGNORED_MASK, unix.FAN_OPEN_PERM, unix.AT_FDCWD, path)
 }
 
 // underWorkspace reports whether path is at or beneath the build

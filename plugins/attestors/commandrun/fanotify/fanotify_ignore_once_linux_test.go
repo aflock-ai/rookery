@@ -9,8 +9,10 @@ package fanotify
 
 import (
 	"context"
+	"crypto/sha256"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"syscall"
@@ -163,6 +165,78 @@ func TestIgnoreOnce_DisabledStillRehashes(t *testing.T) {
 	_, delta := catTwice(t, h, target, buildGroup(t, h))
 	if delta == 0 {
 		t.Errorf("control failed: second run hashed 0 new events without ignore-once — the measurement is masked by another dedup, so the suppression test is not meaningful")
+	}
+
+	cancel()
+	_ = h.Close()
+	wg.Wait()
+}
+
+// TestIgnoreOnce_ModifyReArmsTheMaterial is the correctness half of the
+// experiment: the ignore mark is added without survive-modify, so a write
+// clears it and the next open is hashed again. Without that a material
+// rewritten mid-build would keep the digest of its old bytes. It runs on
+// whichever ignore flag the kernel takes (FAN_MARK_IGNORE on 6.0+,
+// FAN_MARK_IGNORED_MASK before, #15560), so the kernel matrix proves the
+// re-arm on each line.
+func TestIgnoreOnce_ModifyReArmsTheMaterial(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("requires root for fanotify")
+	}
+	hosttracing.SkipUnlessIsolated(t) // New marks whole filesystems (#11877)
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o755)
+	skipIfNoFanotify(t, dir)
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+
+	target := dir + "/material.bin"
+	if err := os.WriteFile(target, []byte("before the rewrite"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	chownToSudoInvoker(dir)
+
+	t.Setenv(EnvVarIgnoreOnce, "1")
+	h, err := New(dir)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer h.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); _ = h.Run(ctx) }()
+	time.Sleep(50 * time.Millisecond)
+
+	pgid := buildGroup(t, h)
+	if _, delta := catTwice(t, h, target, pgid); delta != 0 {
+		t.Fatalf("ignore mark did not take: the repeat cat hashed %d events; stats=%+v", delta, h.GetStats())
+	}
+
+	after := []byte("after the rewrite")
+	if err := os.WriteFile(target, after, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := h.GetStats().EventsHashed
+	cmd := exec.Command("/bin/cat", target)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("cat %s: %v", target, err)
+	}
+	time.Sleep(150 * time.Millisecond) // let the handler drain
+
+	stats := h.GetStats()
+	if stats.EventsHashed == before {
+		t.Fatalf("the open after a write was not re-delivered: the ignore mark survived the modify; stats=%+v", stats)
+	}
+	h.digestMu.Lock()
+	got, ok := h.digests[target]
+	h.digestMu.Unlock()
+	if want := sha256.Sum256(after); !ok || got != want {
+		t.Fatalf("digest of %s after the rewrite = %x (held %v), want the new bytes' %x", target, got, ok, want)
 	}
 
 	cancel()
