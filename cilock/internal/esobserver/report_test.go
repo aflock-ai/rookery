@@ -38,6 +38,9 @@ func TestMeasuredReports(t *testing.T) {
 		{"setuid-image.json", "1 privilege changes"},
 		{"setgid-image.json", "1 privilege changes"},
 		{"orphan.json", "1 processes outlived the run"},
+		// The v2 observer built unsigned on macOS 27.2 (2026-10-25): no ES
+		// entitlement, so no client, an empty chain, and nothing run.
+		{"unentitled-v2.json", "not entitled"},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			got := fixture(t, tc.file).Failures()
@@ -231,5 +234,76 @@ func TestParseRowBound(t *testing.T) {
 	}
 	if _, err := Parse(strings.NewReader(rows(base, append(at, row)))); err == nil || !strings.Contains(err.Error(), "bound") {
 		t.Fatalf("%d rows: %v, want the row bound", MaxChanges+1, err)
+	}
+}
+
+// Wire version 2 adds the root's exec chain (macos-es-observer.md section
+// 13.3, step 5e3): one row per exec of the process the observer spawned, in
+// order, with the cdhash ES reported for the new image. Version 1 has no
+// chain and must not carry one; version 2 must.
+func TestParseV2RootExecs(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "plain.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var base map[string]any
+	if err := json.Unmarshal(b, &base); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(cdhash string) map[string]any {
+		return map[string]any{"pid": 52963, "pidversion": 7, "cdhash": cdhash, "cs_flags": 0x2000001}
+	}
+	shim, agent := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	v2 := func(edit func(m map[string]any)) string {
+		m := map[string]any{}
+		for k, v := range base {
+			m[k] = v
+		}
+		m["v"], m["root_execs"], m["root_execs_omitted"] = 2, []any{exec(shim), exec(agent)}, 0
+		edit(m)
+		out, _ := json.Marshal(m)
+		return string(out)
+	}
+	r, err := Parse(strings.NewReader(v2(func(map[string]any) {})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.RootExecs) != 2 || r.RootExecs[0].CDHash != shim || r.RootExecs[1].CDHash != agent || r.RootExecs[1].CSFlags != 0x2000001 {
+		t.Fatalf("root execs %+v", r.RootExecs)
+	}
+	if got := fixture(t, "plain.json"); got.V != 1 || got.RootExecs != nil {
+		t.Fatalf("a v1 report read as %d with chain %+v", got.V, got.RootExecs)
+	}
+	many := make([]any, MaxRootExecs+1)
+	for i := range many {
+		many[i] = exec(agent)
+	}
+	for name, in := range map[string]string{
+		"v2 without the chain":   v2(func(m map[string]any) { delete(m, "root_execs") }),
+		"v2 without the omitted": v2(func(m map[string]any) { delete(m, "root_execs_omitted") }),
+		"v2 chain null":          v2(func(m map[string]any) { m["root_execs"] = nil }),
+		"v1 with a chain":        v2(func(m map[string]any) { m["v"] = 1 }),
+		"cdhash upper case":      v2(func(m map[string]any) { m["root_execs"] = []any{exec(strings.Repeat("B", 40))} }),
+		"cdhash a sha256":        v2(func(m map[string]any) { m["root_execs"] = []any{exec(strings.Repeat("b", 64))} }),
+		"cdhash empty":           v2(func(m map[string]any) { m["root_execs"] = []any{exec("")} }),
+		"row missing its flags": v2(func(m map[string]any) {
+			m["root_execs"] = []any{map[string]any{"pid": 1, "pidversion": 1, "cdhash": agent}}
+		}),
+		"too many rows":           v2(func(m map[string]any) { m["root_execs"] = many }),
+		"more execs than counted": v2(func(m map[string]any) { m["root_execs_omitted"] = 5 }), // 2 + 5 > 6 execs
+		"another root's exec": v2(func(m map[string]any) {
+			m["root_execs"] = []any{exec(shim), map[string]any{"pid": 1, "pidversion": 7, "cdhash": agent, "cs_flags": 0}}
+		}),
+		"an unknown member in a row": v2(func(m map[string]any) {
+			row := exec(agent)
+			row["path"] = "/x"
+			m["root_execs"] = []any{row}
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse(strings.NewReader(in)); err == nil {
+				t.Fatal("parsed")
+			}
+		})
 	}
 }

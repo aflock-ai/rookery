@@ -25,8 +25,15 @@ import (
 // MaxChanges bounds Report.Changes; ChangesOmitted counts the rest.
 const MaxChanges = 64
 
+// MaxRootExecs bounds Report.RootExecs; RootExecsOmitted counts the rest.
+const MaxRootExecs = 16
+
 // maxReport bounds one report line: 64 rows of a 1 KiB path plus the counts.
 const maxReport = 128 << 10
+
+// v2Members are the members wire version 2 adds. A version 1 report carries
+// none of them; a version 2 report carries all of them.
+var v2Members = map[string]bool{"root_execs": true, "root_execs_omitted": true}
 
 // Report statuses. Only observed can pass.
 const (
@@ -69,28 +76,44 @@ type Change struct {
 	Path string `json:"path"`
 }
 
-// Report is wire version 1 (design section 8).
+// RootExec is one exec of the root, the process the observer spawned, as
+// NOTIFY_EXEC reported its target: the pid and pidversion after the exec,
+// the new image's cdhash (40 lowercase hex; ES reports zeros for an image
+// with no code signature) and its codesigning flags (macos-es-observer.md
+// section 13.3, step 5e3).
+type RootExec struct {
+	PID        int    `json:"pid"`
+	PIDVersion uint32 `json:"pidversion"`
+	CDHash     string `json:"cdhash"`
+	CSFlags    uint32 `json:"cs_flags"`
+}
+
+// Report is wire version 1 (design section 8) or 2, which adds the root's
+// exec chain: RootExecs in order, at most MaxRootExecs, and RootExecsOmitted.
+// A version 1 report leaves both zero.
 type Report struct {
-	V                 int      `json:"v"`
-	Observer          string   `json:"observer"`
-	ObserverVersion   string   `json:"observer_version"`
-	Client            string   `json:"client"`
-	Status            string   `json:"status"`
-	Reason            string   `json:"reason"`
-	Baseline          IDs      `json:"baseline"`
-	RootPID           int      `json:"root_pid"`
-	ExitStatus        int      `json:"exit_status"`
-	Events            Events   `json:"events"`
-	MinMessageVersion uint64   `json:"min_message_version"`
-	SeqTracked        bool     `json:"seq_tracked"`
-	FirstGlobalSeq    uint64   `json:"first_global_seq"`
-	Dropped           uint64   `json:"dropped"`
-	Gaps              uint64   `json:"gaps"`
-	Outlived          int      `json:"outlived"`
-	LiveOverflow      bool     `json:"live_overflow"`
-	PrivilegeChanges  uint64   `json:"privilege_changes"`
-	ChangesOmitted    uint64   `json:"changes_omitted"`
-	Changes           []Change `json:"changes"`
+	V                 int        `json:"v"`
+	Observer          string     `json:"observer"`
+	ObserverVersion   string     `json:"observer_version"`
+	Client            string     `json:"client"`
+	Status            string     `json:"status"`
+	Reason            string     `json:"reason"`
+	Baseline          IDs        `json:"baseline"`
+	RootPID           int        `json:"root_pid"`
+	ExitStatus        int        `json:"exit_status"`
+	Events            Events     `json:"events"`
+	MinMessageVersion uint64     `json:"min_message_version"`
+	SeqTracked        bool       `json:"seq_tracked"`
+	FirstGlobalSeq    uint64     `json:"first_global_seq"`
+	Dropped           uint64     `json:"dropped"`
+	Gaps              uint64     `json:"gaps"`
+	Outlived          int        `json:"outlived"`
+	LiveOverflow      bool       `json:"live_overflow"`
+	PrivilegeChanges  uint64     `json:"privilege_changes"`
+	ChangesOmitted    uint64     `json:"changes_omitted"`
+	Changes           []Change   `json:"changes"`
+	RootExecs         []RootExec `json:"root_execs"`
+	RootExecsOmitted  uint64     `json:"root_execs_omitted"`
 }
 
 // Parse reads exactly one report object. It refuses another version, an
@@ -115,7 +138,11 @@ func Parse(r io.Reader) (Report, error) {
 	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
 		return Report{}, errors.New("esobserver: data after the report")
 	}
-	if err := requireFields(raw, reflect.TypeOf(Report{}), "report"); err != nil {
+	skip, err := versionMembers(raw)
+	if err != nil {
+		return Report{}, err
+	}
+	if err := requireFields(raw, reflect.TypeOf(Report{}), "report", skip); err != nil {
 		return Report{}, err
 	}
 	strict := json.NewDecoder(bytes.NewReader(raw))
@@ -127,10 +154,31 @@ func Parse(r io.Reader) (Report, error) {
 	return rep, rep.validate()
 }
 
+// versionMembers reads the report's version and returns the members it
+// must not carry: the v2 members in a version 1 report, which it refuses if
+// present. Any other version is left to validate.
+func versionMembers(raw json.RawMessage) (map[string]bool, error) {
+	m, err := members(raw, "report")
+	if err != nil {
+		return nil, err
+	}
+	var v int
+	if err := json.Unmarshal(m["v"], &v); err != nil || v != 1 {
+		return nil, nil //nolint:nilerr // not version 1: every member is required, and validate checks v
+	}
+	for name := range v2Members {
+		if _, ok := m[name]; ok {
+			return nil, fmt.Errorf("esobserver: a version 1 report has member %q", name)
+		}
+	}
+	return v2Members, nil
+}
+
 // requireFields refuses a value of type t whose JSON lacks a member t names,
 // or holds null for one, at any depth: objects, arrays of objects, and the
-// members an embedded struct contributes.
-func requireFields(raw json.RawMessage, t reflect.Type, at string) error {
+// members an embedded struct contributes. skip names top-level members a
+// version does not carry.
+func requireFields(raw json.RawMessage, t reflect.Type, at string, skip map[string]bool) error {
 	switch t.Kind() {
 	case reflect.Struct:
 		m, err := members(raw, at)
@@ -146,14 +194,14 @@ func requireFields(raw json.RawMessage, t reflect.Type, at string) error {
 				return fmt.Errorf("esobserver: %s has member %q, which is not one of its names exactly", at, name)
 			}
 		}
-		return requireMembers(m, t, at)
+		return requireMembers(m, t, at, skip)
 	case reflect.Slice:
 		var xs []json.RawMessage
 		if err := json.Unmarshal(raw, &xs); err != nil || xs == nil {
 			return fmt.Errorf("esobserver: %s is not an array", at)
 		}
 		for i, x := range xs {
-			if err := requireFields(x, t.Elem(), fmt.Sprintf("%s[%d]", at, i)); err != nil {
+			if err := requireFields(x, t.Elem(), fmt.Sprintf("%s[%d]", at, i), nil); err != nil {
 				return err
 			}
 		}
@@ -199,21 +247,24 @@ func members(raw json.RawMessage, at string) (map[string]json.RawMessage, error)
 	return m, nil
 }
 
-func requireMembers(m map[string]json.RawMessage, t reflect.Type, at string) error {
+func requireMembers(m map[string]json.RawMessage, t reflect.Type, at string, skip map[string]bool) error {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		if f.Anonymous {
-			if err := requireMembers(m, f.Type, at); err != nil {
+			if err := requireMembers(m, f.Type, at, nil); err != nil {
 				return err
 			}
 			continue
 		}
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if skip[name] {
+			continue
+		}
 		v, ok := m[name]
 		if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return fmt.Errorf("esobserver: %s.%s is missing or null", at, name)
 		}
-		if err := requireFields(v, f.Type, at+"."+name); err != nil {
+		if err := requireFields(v, f.Type, at+"."+name, nil); err != nil {
 			return err
 		}
 	}
@@ -222,8 +273,8 @@ func requireMembers(m map[string]json.RawMessage, t reflect.Type, at string) err
 
 func (r Report) validate() error {
 	switch {
-	case r.V != 1:
-		return fmt.Errorf("esobserver: report version %d, want 1", r.V)
+	case r.V != 1 && r.V != 2:
+		return fmt.Errorf("esobserver: report version %d, want 1 or 2", r.V)
 	case r.Observer != "cilock-esobs" || r.Client != "descendants":
 		return fmt.Errorf("esobserver: report from %q client %q, want cilock-esobs descendants", r.Observer, r.Client)
 	case r.Status != StatusObserved && r.Status != StatusUnavailable && r.Status != StatusFailed:
@@ -239,7 +290,41 @@ func (r Report) validate() error {
 			return fmt.Errorf("esobserver: change kind %q", c.Kind)
 		}
 	}
+	return r.validateRootExecs()
+}
+
+// validateRootExecs holds the chain to its bound, to the exec count, and to
+// the root: every row is the root pid's, each cdhash 40 lowercase hex.
+func (r Report) validateRootExecs() error {
+	n := uint64(len(r.RootExecs))
+	switch {
+	case n > MaxRootExecs:
+		return fmt.Errorf("esobserver: %d root exec rows, the bound is %d", n, MaxRootExecs)
+	// Subtract, never add, as for changes.
+	case n > r.Events.Exec || r.RootExecsOmitted > r.Events.Exec-n:
+		return fmt.Errorf("esobserver: %d root exec rows plus %d omitted exceed the %d execs counted", n, r.RootExecsOmitted, r.Events.Exec)
+	}
+	for _, e := range r.RootExecs {
+		if e.PID != r.RootPID {
+			return fmt.Errorf("esobserver: a root exec row names pid %d, not the root %d", e.PID, r.RootPID)
+		}
+		if !isCDHash(e.CDHash) {
+			return fmt.Errorf("esobserver: root exec cdhash %q is not 40 lowercase hex", e.CDHash)
+		}
+	}
 	return nil
+}
+
+func isCDHash(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Failures is every reason the report does not show an observed run with no
