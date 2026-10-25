@@ -284,6 +284,8 @@ func formalV5Build(t *testing.T, v map[string]string) *darwinCase {
 			sb.DeniedPaths = append(sb.DeniedPaths, SandboxDenied{Path: p, Status: "denied"}, SandboxDenied{Path: p, Status: "denied"})
 		case "twiceOneAllowed":
 			sb.DeniedPaths = append(sb.DeniedPaths, SandboxDenied{Path: p, Status: "denied"}, SandboxDenied{Path: p, Status: "allowed"})
+		case "observedAbsent":
+			sb.DeniedPaths = append(sb.DeniedPaths, SandboxDenied{Path: p, Status: DeniedObservedAbsent})
 		default:
 			bad(k)
 		}

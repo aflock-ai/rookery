@@ -168,7 +168,7 @@ func checkStartSocket(f *failures, readback []Fact) {
 }
 
 // B4m darwin: the node read the sandbox, IP networking is denied, and every
-// required denied path is denied, exactly once. Only the node's own reading
+// required denied path is denied or observed absent, exactly once. Only the node's own reading
 // is Observed; a shim's is Declared and not credited (design decision 3).
 func checkSandbox(f *failures, s Sandbox, agentPID int) {
 	if s.Status != StatusObserved || s.Source != "node:sandbox_check" {
@@ -184,7 +184,7 @@ func checkSandbox(f *failures, s Sandbox, agentPID int) {
 	seen := map[string]int{}
 	for _, d := range s.DeniedPaths {
 		seen[d.Path]++
-		if slices.Contains(RequiredDarwinDeniedPaths, d.Path) && d.Status != "denied" {
+		if slices.Contains(RequiredDarwinDeniedPaths, d.Path) && d.Status != "denied" && d.Status != DeniedObservedAbsent {
 			f.add(CheckMounts, "denied path %s is %s in the sandbox", d.Path, d.Status)
 		}
 	}

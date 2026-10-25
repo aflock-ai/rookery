@@ -116,11 +116,21 @@ type Sandbox struct {
 	DeniedPaths []SandboxDenied `json:"denied_paths" jsonschema:"maxItems=64"`
 }
 
-// SandboxDenied is one required denied path and what sandbox_check said.
+// SandboxDenied is one required denied path and what sandbox_check said,
+// or DeniedObservedAbsent when the path does not exist and cannot appear.
 type SandboxDenied struct {
 	Path   string `json:"path" jsonschema:"pattern=^/"`
-	Status string `json:"status" jsonschema:"enum=denied,enum=allowed,enum=unknown"`
+	Status string `json:"status" jsonschema:"enum=denied,enum=allowed,enum=unknown,enum=observed-absent"`
 }
+
+// DeniedObservedAbsent is a required denied path the node itself found
+// missing, before and after the reading: lstat said ENOENT, no ancestor is a
+// symlink, and no ancestor is writable by the agent uid, so the agent cannot
+// make it appear (rcv 2026-10-25). It holds B4m as a denial does: there is
+// nothing to reach. sandbox_check answers 1 for a missing path too (M2), so
+// that answer is never written as denied; "unknown" is kept for a reading
+// that itself failed.
+const DeniedObservedAbsent = "observed-absent"
 
 // CoverageV5 is v4's coverage with the descendants an ES client scoped.
 type CoverageV5 struct {

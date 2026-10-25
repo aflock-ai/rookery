@@ -122,6 +122,22 @@ func TestVerifyDarwinRowsHoldAndB3RefusesATPMNode(t *testing.T) {
 	}
 }
 
+// A required denied path the node observed absent (rcv 2026-10-25: ENOENT, no
+// symlink, no ancestor the agent uid can write) holds B4m as a denial does: a
+// Mac without Docker Desktop has no docker.sock, and refusing it would refuse
+// every such Mac. Only the reading's own failure stays unknown, and refused.
+func TestVerifyDarwinTakesAnObservedAbsentPath(t *testing.T) {
+	for i, p := range RequiredDarwinDeniedPaths {
+		c := newDarwin(t)
+		c.lb.Sandbox.DeniedPaths[i].Status = DeniedObservedAbsent
+		c.sign(t)
+		r := Verify(c.in, c.p)
+		if len(r.Failed) != 1 || r.Failed[0].Check != CheckTPMAttested {
+			t.Fatalf("%s observed absent: want only the B3 refusal, got %+v", p, r.Failed)
+		}
+	}
+}
+
 // Publishing the darwin sets cannot credit a v5 receipt under a non-Mac key
 // (Codex on #14857): every non-darwin attestation format is refused at B3.
 func TestVerifyV5NeedsAMacKey(t *testing.T) {
@@ -332,6 +348,8 @@ func TestBoundaryV5Schema(t *testing.T) {
 		{"job agent cdhash upper case", set("session.job.agent_cdhash", "5F19BB188C7DF5A9948408BFD10A69A6D3A4457C"), false},
 		{"job label outside the namespace", set("session.job.label", "com.apple.sshd"), false},
 		{"observed sandbox on pid zero", set("sandbox.pid", 0), false},
+		{"denied path observed absent", set("sandbox.denied_paths", []any{map[string]any{"path": "/var/run/docker.sock", "status": "observed-absent"}}), true},
+		{"denied path absent (no such status)", set("sandbox.denied_paths", []any{map[string]any{"path": "/var/run/docker.sock", "status": "absent"}}), false},
 		{"unread sandbox names a pid", func(m map[string]any) { unread(m); set("sandbox.pid", 7)(m) }, false},
 	}
 	for _, tc := range cases {
