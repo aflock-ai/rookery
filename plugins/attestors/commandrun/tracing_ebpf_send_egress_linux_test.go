@@ -129,7 +129,10 @@ int main(int argc, char **argv) {
         udp[2] = 0x1f; udp[3] = 0x90;  // dport 8080
         udp[5] = sizeof(udp);
         memcpy(udp + 8, payload, sizeof(payload));
-        if (sendto(fd, udp, sizeof(udp), 0, (struct sockaddr *)&a, sizeof(a)) < 0) return skip("sendto(SOCK_RAW)");
+        // The attempt is the egress the trace records; whether the packet
+        // leaves (an offline host has no route to 192.0.2.0/24) is not
+        // asserted, as for every other unconnected v4 case.
+        if (sendto(fd, udp, sizeof(udp), 0, (struct sockaddr *)&a, sizeof(a)) < 0) perror("sendto(SOCK_RAW), attempt recorded");
         return 0;
     }
     if (!strcmp(m, "packet")) {
@@ -155,7 +158,8 @@ int main(int argc, char **argv) {
         msgs[0].msg_hdr.msg_iov = &iov; msgs[0].msg_hdr.msg_iovlen = 1;
         msgs[1].msg_hdr.msg_name = &b; msgs[1].msg_hdr.msg_namelen = sizeof(b);
         msgs[1].msg_hdr.msg_iov = &iov; msgs[1].msg_hdr.msg_iovlen = 1;
-        if (sendmmsg(fd, msgs, 2, 0) != 2) { perror("sendmmsg"); return 1; }
+        // As for raw: the attempt is recorded, delivery is not asserted.
+        if (sendmmsg(fd, msgs, 2, 0) != 2) perror("sendmmsg, attempt recorded");
         return 0;
     }
     if (!strcmp(m, "v4-sendmsg") || !strcmp(m, "v4-dns-sendmsg") || !strcmp(m, "v6-sendmsg")) {
@@ -277,6 +281,9 @@ func runSendEgressTraceeUnder(t *testing.T, backend, mode string) []ProcessInfo 
 	run := runUnderEBPFRun(t, []string{bin, mode})
 	if run.ExitCode == 77 {
 		t.Skipf("the kernel refused the %s send to the tracee; nothing was sent, so nothing can be asserted", mode)
+	}
+	if run.Stderr != "" {
+		t.Logf("tracee %s stderr: %s", mode, run.Stderr)
 	}
 	if run.ExitCode != 0 {
 		t.Fatalf("tracee %s exited %d", mode, run.ExitCode)

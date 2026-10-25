@@ -816,12 +816,22 @@ func startPathOracle(t *testing.T, dir string, unshare uintptr, dirfdPath string
 // environment that gives the /proc/self/fdinfo cells their teeth could not be
 // set up and those cells went unmeasured on 4.18 (#15560). Permissive mode
 // measures the resolver for a tracee whose domain may make that mount. Only
-// on a host dedicated to these tests, as root; the latest mounton denial is
-// logged as the evidence that SELinux, not the kernel, refused.
+// on a host dedicated to these tests and declared disposable, as root: a
+// t.Cleanup does not run when the binary is killed or times out, so a host
+// that outlives the run could be left permissive (#15582). The kernel
+// matrix guest is discarded after each run and declares
+// COMMANDRUN_TEST_DISPOSABLE_HOST=1. The latest mounton denial is logged as
+// the evidence that SELinux, not the kernel, refused.
+// disposableHostEnv declares a host whose state the run may change because
+// it is thrown away afterwards (the kernel matrix guest). Read with os.Getenv
+// like every COMMANDRUN_TEST_* switch here; the rookery subtree carries no
+// Viper.
+const disposableHostEnv = "COMMANDRUN_TEST_DISPOSABLE_HOST"
+
 func selinuxPermissiveForThisTest(t *testing.T) bool {
 	t.Helper()
 	const enforce = "/sys/fs/selinux/enforce"
-	if os.Getuid() != 0 {
+	if os.Getuid() != 0 || os.Getenv(disposableHostEnv) != "1" {
 		return false
 	}
 	if ok, _ := hosttracing.Isolated(); !ok {
