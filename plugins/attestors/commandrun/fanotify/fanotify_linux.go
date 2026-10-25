@@ -194,6 +194,11 @@ func (s *statsAtomic) toStats() Stats {
 type Handler struct {
 	fd     int
 	closed atomic.Bool
+	// started is closed (Started) once Run is about to poll, or has returned
+	// without polling. Made on first use, so a Handler built without New has
+	// one too.
+	started                   chan struct{}
+	startedInit, startedClose sync.Once
 	// wakeFd is an eventfd Run polls beside fd. Cancelling Run's context
 	// or calling Close writes it, so Run stops at once instead of on its
 	// next poll timeout. Before it, Run noticed a cancel only when poll's
@@ -437,6 +442,22 @@ func New(markPath string, mounts ...string) (*Handler, error) {
 	return h, nil
 }
 
+func (h *Handler) startedChan() chan struct{} {
+	h.startedInit.Do(func() { h.started = make(chan struct{}) })
+	return h.started
+}
+
+func (h *Handler) markStarted() {
+	ch := h.startedChan()
+	h.startedClose.Do(func() { close(ch) })
+}
+
+// Started is closed once Run is about to poll for its first event (its
+// workers are running), or has returned without polling. Events that arrive
+// earlier are not lost, the kernel queues them; a caller that wants the
+// handler answering before it starts the build waits for this.
+func (h *Handler) Started() <-chan struct{} { return h.startedChan() }
+
 // SetBuildPgid records the wrapped build's process group so handleOne can
 // scope the (blocking) hash to the build's own process tree and immediately
 // release every foreign opener — see the buildPgid field doc. Call once,
@@ -561,6 +582,9 @@ func Probe(markPath string) error {
 //     to filter non-regular files → SHA-256 the fd → write
 //     FAN_ALLOW response → close the event fd.
 func (h *Handler) Run(ctx context.Context) error {
+	// A starter waiting on Started must never be left waiting: this releases
+	// it if Run returns before it ever polls.
+	defer h.markStarted()
 	h.runMu.Lock()
 	if h.closed.Load() {
 		h.runMu.Unlock()
@@ -623,6 +647,7 @@ func (h *Handler) Run(ctx context.Context) error {
 	if h.wakeFd > 0 {
 		pollFds = append(pollFds, unix.PollFd{Fd: int32(h.wakeFd), Events: unix.POLLIN})
 	}
+	h.markStarted() // the workers are up and the next call is the first poll
 	for {
 		if h.closed.Load() {
 			return nil

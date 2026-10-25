@@ -74,6 +74,9 @@ func (s *fanotifySession) setBuildPgid(pid int) {
 	s.h.SetBuildPgid(pid)
 }
 
+// handlerStartTimeout bounds the wait for the fanotify handler to start polling.
+const handlerStartTimeout = time.Second
+
 // fanotifyProbe and fanotifyNew are the capability probe and constructor
 // maybeStartFanotify uses; variables so tests can force "unavailable" on a
 // host that has CAP_SYS_ADMIN.
@@ -187,7 +190,14 @@ func maybeStartFanotify(workingDir string, skipHash func(string) bool, buildTemp
 	// period gives the goroutine its first poll cycle before c.Start()
 	// races to fork the tracee.
 	<-ready
-	time.Sleep(50 * time.Millisecond)
+	// Wait until Run is about to poll (its workers are up). This was a fixed
+	// 50 ms sleep on every traced run; the signal takes microseconds. The
+	// bound only keeps a Run that never reports from holding the build back.
+	select {
+	case <-h.Started():
+	case <-time.After(handlerStartTimeout):
+		log.Debugf("(fanotify) handler did not report it was polling within %v; starting the build anyway", handlerStartTimeout)
+	}
 	log.Debugf("(fanotify) integrity gate active on %s", workingDir)
 	return s, fanotifyOutcome{State: fanotifyActive}, nil
 }
