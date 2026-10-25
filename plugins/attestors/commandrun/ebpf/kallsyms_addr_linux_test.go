@@ -53,6 +53,9 @@ func TestKallsymsAddrNamesOnlyOneVisibleKernelDataSymbol(t *testing.T) {
 		{"7.0 at __bss_stop", knl70 + "ffffffff86c00000 T mount_lock\n", 0},
 		{"7.0 ambiguous", knl70 + "ffffffff85c0b840 T mount_lock\nffffffff85c0b880 t mount_lock\n", 0},
 		{"7.0 data without _edata", "ffffffff85c00000 T _sdata\nffffffff85c0b840 T mount_lock\n", 0},
+		{"7.0 past __bss_stop", knl70 + "ffffffffc0002000 T mount_lock\n", 0},
+		{"7.0 below _stext", knl70 + "ffffffff81000000 T mount_lock\n", 0},
+		{"7.0 hidden by kptr_restrict", knl70 + "0000000000000000 T mount_lock\n", 0},
 		{"7.0 markers hidden", "0000000000000000 T _sdata\n0000000000000000 T _edata\nffffffff85c0b840 T mount_lock\n", 0},
 	} {
 		p := filepath.Join(t.TempDir(), "kallsyms")
