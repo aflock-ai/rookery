@@ -631,14 +631,9 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		// when it saw the open, so this never weakens the authoritative
 		// path; it only closes the all-environments capture gap.
 		if openatHashDisabled && ph.file == nil {
-			if s, e := os.Lstat(ev.Path); e != nil || !s.Mode().IsRegular() {
-				return
+			if res, ok := noFdOpenRecord(ev.Path); ok {
+				recordEBPFOpenat(pctx, ev, res)
 			}
-			recordEBPFOpenat(pctx, ev, ebpf.HashResult{
-				Path:   ev.Path,
-				Status: ebpf.TOCTOUError,
-				Reason: "fanotify-authoritative: eBPF openat content hash skipped (no captured fd)",
-			})
 			return
 		}
 		// fanotify hashed this path at open-permission time, before
@@ -1229,6 +1224,28 @@ type fanotifyDigestHolder interface {
 // digest for path. With no session it is always false, so the pool hashes.
 func fanotifyHoldsDigest(h fanotifyDigestHolder, path string) bool {
 	return h != nil && h.HasDigest(path)
+}
+
+// noFdOpenRecord is the record for a readable open the pool leaves to
+// fanotify because it has no captured fd, or false for an open that names no
+// file content (a directory or device). The record is an UnhashedOpen naming
+// fanotify: mergeFanotifyDigests promotes it when fanotify hashed the file,
+// and otherwise it stays, counted as opens-unhashed.
+//
+// A file already gone when the pool reaches it (a read through a hard link
+// removed before exit, a compiler temporary) is recorded the same way. It used
+// to be dropped, which made fanotify suppress the gap eBPF alone counts for
+// that read (#15640): the read was then neither a material nor a gap.
+func noFdOpenRecord(path string) (ebpf.HashResult, bool) {
+	s, err := os.Lstat(path)
+	if err == nil && !s.Mode().IsRegular() {
+		return ebpf.HashResult{}, false
+	}
+	reason := "fanotify-authoritative: eBPF openat content hash skipped (no captured fd)"
+	if err != nil {
+		reason = "fanotify-authoritative: eBPF openat content hash skipped (no captured fd, file gone before the hasher reached it)"
+	}
+	return ebpf.HashResult{Path: path, Status: ebpf.TOCTOUError, Reason: reason}, true
 }
 
 // fanotifyAuthoritativeResult is the record for an open the pool left to
