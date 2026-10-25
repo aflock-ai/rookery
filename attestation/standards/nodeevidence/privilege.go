@@ -41,8 +41,14 @@ import (
 // observer.signing, the signing class the node read from the running
 // observer (macos-alps2-es-appattest.md section 5). v3 adds root_pid, the
 // process the observer spawned, which B5 holds to session.job.agent_pid
-// (the descent row, macos-es-observer.md section 13.3).
-const PrivilegePredicateType = "https://aflock.ai/attestations/launch-privilege/v3"
+// (the descent row, macos-es-observer.md section 13.3). v4 adds root_execs,
+// the root's exec chain by cdhash, which B5 holds to session.job.agent_cdhash
+// (the exec-chain row, V5-30).
+const PrivilegePredicateType = "https://aflock.ai/attestations/launch-privilege/v4"
+
+// PrivilegePredicateTypeV3 still decodes, as v3, with no exec chain: it can
+// never pass the exec-chain row, so no v5 receipt is credited on it.
+const PrivilegePredicateTypeV3 = "https://aflock.ai/attestations/launch-privilege/v3"
 
 // PrivilegePredicateTypeV2 still decodes, as v2, with no root: it can never
 // pass the descent row, so no v5 receipt is credited on it.
@@ -74,6 +80,16 @@ const ProfileKindLaunchdSeatbelt = "launchd-seatbelt"
 // MaxPrivilegeChanges caps LaunchPrivilege.Changes; ChangesOmitted counts the rest.
 const MaxPrivilegeChanges = 64
 
+// MaxRootExecs caps LaunchPrivilege.RootExecs; RootExecsOmitted counts the
+// rest. The observer keeps the same bound (cilock-esobs MAX_ROOT_EXECS).
+const MaxRootExecs = 16
+
+// MaxBoxExecChain is the longest exec chain an honest box's root has: the
+// shim's own posix_spawn if ES reports it, sandbox-exec, the shim resumed
+// under the profile, and the agent (macos-es-observer.md section 13.3, 5e
+// part 3). Without the spawn row it is one shorter.
+const MaxBoxExecChain = 4
+
 // ObserverClientDescendants is the one ES client form v1 knows:
 // es_new_descendants_client, which the kernel scopes to the box's subtree.
 const ObserverClientDescendants = "descendants"
@@ -98,6 +114,21 @@ type LaunchPrivilege struct {
 	// session.job.agent_pid. The observer is the job's pid, so equality is
 	// the ES-observed descent of the agent from the job. 0 when not observed.
 	RootPID int64 `json:"root_pid" jsonschema:"minimum=0"`
+	// RootExecs is the root's exec chain, in order, as the observer saw
+	// each NOTIFY_EXEC of root_pid: at most MaxRootExecs rows, and
+	// RootExecsOmitted counts the rest. Empty when not observed.
+	RootExecs        []PrivilegeExec `json:"root_execs" jsonschema:"maxItems=16"`
+	RootExecsOmitted uint64          `json:"root_execs_omitted" jsonschema:"minimum=0"`
+}
+
+// PrivilegeExec is one exec of the root: the pid and pidversion after it,
+// the new image's cdhash (ES reports zeros for an unsigned image) and its
+// codesigning flags.
+type PrivilegeExec struct {
+	PID        int64  `json:"pid" jsonschema:"minimum=1"`
+	PIDVersion uint32 `json:"pidversion" jsonschema:"minimum=0"`
+	CDHash     string `json:"cdhash" jsonschema:"pattern=^[0-9a-f]{40}$"`
+	CSFlags    uint32 `json:"cs_flags" jsonschema:"minimum=0"`
 }
 
 // PrivilegeObserver names the observer the node checked. CDHash and Signing
@@ -143,7 +174,7 @@ type PrivilegeChange struct {
 	EGID       uint32 `json:"egid" jsonschema:"minimum=0"`
 }
 
-// PrivilegeSchema is the JSON Schema of launch-privilege/v3.
+// PrivilegeSchema is the JSON Schema of launch-privilege/v4.
 func PrivilegeSchema() *jsonschema.Schema { return jsonschema.Reflect(&LaunchPrivilege{}) }
 
 // JSONSchemaExtend makes the statement conditional on status, like
@@ -175,7 +206,9 @@ func (LaunchPrivilege) JSONSchemaExtend(s *jsonschema.Schema) {
 		member{"privilege_changes", &jsonschema.Schema{Const: 0}},
 		member{"changes_omitted", &jsonschema.Schema{Const: 0}},
 		member{"changes", &jsonschema.Schema{MaxItems: &none}},
-		member{"root_pid", &jsonschema.Schema{Const: 0}})
+		member{"root_pid", &jsonschema.Schema{Const: 0}},
+		member{"root_execs", &jsonschema.Schema{MaxItems: &none}},
+		member{"root_execs_omitted", &jsonschema.Schema{Const: 0}})
 }
 
 var (
@@ -235,6 +268,22 @@ func privilegeStream(f *failures, lp LaunchPrivilege) {
 	if lp.Outlived != 0 || lp.LiveOverflow {
 		f.add(CheckReadback, "outlived %d, live_overflow %t: a process outlived the run", lp.Outlived, lp.LiveOverflow)
 	}
+	privilegeExecs(f, lp)
+}
+
+// privilegeExecs: every chain row is an exec of root_pid naming a cdhash, at
+// most MaxRootExecs of them, and the rows plus the omitted count are within
+// events.exec (the observer's own bounds, esobserver.Parse).
+func privilegeExecs(f *failures, lp LaunchPrivilege) {
+	n := uint64(len(lp.RootExecs))
+	if len(lp.RootExecs) > MaxRootExecs || lp.RootExecsOmitted > lp.Events.Exec || n > lp.Events.Exec-lp.RootExecsOmitted {
+		f.add(CheckReadback, "%d root_execs rows plus root_execs_omitted %d, want at most %d rows and no more than events.exec %d", len(lp.RootExecs), lp.RootExecsOmitted, MaxRootExecs, lp.Events.Exec)
+	}
+	for i, x := range lp.RootExecs {
+		if x.PID != lp.RootPID || !cdhashRe.MatchString(x.CDHash) {
+			f.add(CheckReadback, "root_execs[%d] is pid %d cdhash %q, want root_pid %d and 40 lowercase hex", i, x.PID, x.CDHash, lp.RootPID)
+		}
+	}
 }
 
 // privilegeSigning: the observer's signing class is one the node can read.
@@ -255,13 +304,44 @@ func privilegeChanges(f *failures, lp LaunchPrivilege) {
 	}
 }
 
-// decodePrivilege reads a v2 predicate exactly: an unknown member, or a
+// decodePrivilege reads a v4 predicate exactly: an unknown member, or a
 // missing or null one at any depth, is refused. In Go a missing count
 // decodes as 0, which reads as "nothing dropped, nothing changed".
 func decodePrivilege(raw json.RawMessage) (LaunchPrivilege, error) {
 	var lp LaunchPrivilege
 	err := decodeExact(raw, &lp)
 	return lp, err
+}
+
+// launchPrivilegeV3 is launch-privilege/v3 exactly: v4 without the exec
+// chain. It is only ever decoded, never produced.
+type launchPrivilegeV3 struct {
+	LaunchID         string            `json:"launch_id"`
+	ReceiptGitoid    string            `json:"receipt_gitoid"`
+	Status           string            `json:"status"`
+	Observer         PrivilegeObserver `json:"observer"`
+	Events           PrivilegeEvents   `json:"events"`
+	Seq              PrivilegeSeq      `json:"seq"`
+	Outlived         uint64            `json:"outlived"`
+	LiveOverflow     bool              `json:"live_overflow"`
+	PrivilegeChanges uint64            `json:"privilege_changes"`
+	Changes          []PrivilegeChange `json:"changes"`
+	ChangesOmitted   uint64            `json:"changes_omitted"`
+	RootPID          int64             `json:"root_pid"`
+}
+
+// decodePrivilegeV3 reads a v3 predicate exactly, as v3, so a v3 statement
+// that carries an exec chain is refused, never read as the chain it names.
+func decodePrivilegeV3(raw json.RawMessage) (LaunchPrivilege, error) {
+	var v3 launchPrivilegeV3
+	if err := decodeExact(raw, &v3); err != nil {
+		return LaunchPrivilege{}, err
+	}
+	return LaunchPrivilege{
+		LaunchID: v3.LaunchID, ReceiptGitoid: v3.ReceiptGitoid, Status: v3.Status, Observer: v3.Observer,
+		Events: v3.Events, Seq: v3.Seq, Outlived: v3.Outlived, LiveOverflow: v3.LiveOverflow,
+		PrivilegeChanges: v3.PrivilegeChanges, Changes: v3.Changes, ChangesOmitted: v3.ChangesOmitted, RootPID: v3.RootPID,
+	}, nil
 }
 
 // launchPrivilegeV2 is launch-privilege/v2 exactly: v3 without root_pid.
@@ -442,9 +522,53 @@ func checkDescent(f *failures, lp LaunchPrivilege, rc receipt) {
 	}
 }
 
+// checkExecChain is the row "the agent ran last, after the launcher"
+// (V5-30, macos-es-observer.md section 13.3). The root's exec chain must be
+// whole (root_execs_omitted 0) and exactly the box's launcher then the agent:
+// sandbox-exec, the shim resumed under the profile, agent_cdhash; or the same
+// after a row for the shim's own posix_spawn, if ES reports one. Each
+// launcher row must be a published image (PublishedSandboxExecCDHashes,
+// PublishedShimCDHashes), so an interposer that execs the real agent after
+// changing its environment, descriptors or profile is never credited.
+// Nothing may run on that pid after the agent. A malformed agent_cdhash is
+// V5-29's alone; v1 to v3 carry no chain and never pass.
+func checkExecChain(f *failures, lp LaunchPrivilege, rc receipt, p Policy) {
+	if rc.Darwin == nil {
+		return
+	}
+	want := rc.Darwin.Session.Job.AgentCDHash
+	if !cdhashRe.MatchString(want) {
+		return
+	}
+	if lp.RootExecsOmitted != 0 {
+		f.add(CheckReadback, "the root's exec chain omits %d rows, want it whole", lp.RootExecsOmitted)
+		return
+	}
+	x := lp.RootExecs
+	if len(x) == MaxBoxExecChain {
+		if !slices.Contains(p.PublishedShimCDHashes, x[0].CDHash) {
+			f.add(CheckReadback, "the root's exec chain starts with %s, which is not a published shim image", x[0].CDHash)
+		}
+		x = x[1:]
+	}
+	if len(x) != MaxBoxExecChain-1 {
+		f.add(CheckReadback, "the root's exec chain is %d rows, want sandbox-exec, the shim and the agent, after the shim's spawn row if ES reports one", len(lp.RootExecs))
+		return
+	}
+	if !slices.Contains(p.PublishedSandboxExecCDHashes, x[0].CDHash) {
+		f.add(CheckReadback, "the root's exec chain runs %s where sandbox-exec belongs, which is not a published sandbox-exec image", x[0].CDHash)
+	}
+	if !slices.Contains(p.PublishedShimCDHashes, x[1].CDHash) {
+		f.add(CheckReadback, "the root's exec chain runs %s where the shim belongs, which is not a published shim image", x[1].CDHash)
+	}
+	if x[2].CDHash != want {
+		f.add(CheckReadback, "the root's exec chain does not end in agent_cdhash %s: the agent pid did not run the image the receipt names last", want)
+	}
+}
+
 // checkPrivilege (B5 on a launchd-seatbelt profile, in place of the
-// no_new_privs row): exactly one launch-privilege statement (v2, or v1 read
-// as a development observer) for this launch, signed by the receipt's node
+// no_new_privs row): exactly one launch-privilege statement (v4, v3, v2,
+// or v1 read as a development observer) for this launch, signed by the receipt's node
 // key, naming this receipt and its session, showing an observed run with no
 // privilege change by an observer whose signing class the policy credits.
 // No statement is a failure, never "observed, none".
@@ -476,6 +600,7 @@ func checkPrivilege(f *failures, in Inputs, rc receipt, key *ecdsa.PublicKey, p 
 		f.add(CheckReadback, "%s", why)
 	}
 	checkDescent(f, lp, rc)
+	checkExecChain(f, lp, rc, p)
 	checkObserverSigning(f, lp, p)
 }
 
@@ -501,6 +626,7 @@ func checkObserverSigning(f *failures, lp LaunchPrivilege, p Policy) {
 // privilegeDecoders are the launch-privilege versions B5 reads, by type.
 var privilegeDecoders = map[string]func(json.RawMessage) (LaunchPrivilege, error){
 	PrivilegePredicateType:   decodePrivilege,
+	PrivilegePredicateTypeV3: decodePrivilegeV3,
 	PrivilegePredicateTypeV2: decodePrivilegeV2,
 	PrivilegePredicateTypeV1: decodePrivilegeV1,
 }

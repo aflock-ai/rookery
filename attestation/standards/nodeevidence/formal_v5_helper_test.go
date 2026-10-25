@@ -119,7 +119,8 @@ func formalV5Rows(t *testing.T, r Result) []string {
 // launch-privilege payloads and the published darwin sets.
 func formalV5Fingerprint(c *darwinCase) string {
 	return string(c.in.Receipt.Envelope.Payload) + "|" + string(c.in.Privilege[0].Payload) + "|" + strings.Join(c.p.PublishedPlistTemplates, ",") +
-		"|" + strings.Join(c.p.PublishedSeatbeltProfiles, ",")
+		"|" + strings.Join(c.p.PublishedSeatbeltProfiles, ",") + "|" + strings.Join(c.p.PublishedShimCDHashes, ",") +
+		"|" + strings.Join(c.p.PublishedSandboxExecCDHashes, ",")
 }
 
 func formalV5Atoi(t *testing.T, field, s string) int {
@@ -317,6 +318,37 @@ func formalV5Build(t *testing.T, v map[string]string) *darwinCase {
 		c.lp.RootPID = 0
 	default:
 		bad("rootPid")
+	}
+	// B5's exec-chain row: root_execs, on root_pid, against the agent image
+	// the receipt pins (the base's, testAgentCDHash, when agentCDHash is ok).
+	a, other := testAgentCDHash, hex40("9")
+	row := func(cd string) PrivilegeExec { return PrivilegeExec{PID: c.lp.RootPID, CDHash: cd} }
+	launcher := []PrivilegeExec{row(testSandboxExecCDHash), row(testShimCDHash)}
+	c.lp.RootExecsOmitted = 0
+	switch v["execChain"] {
+	case "ok":
+		c.lp.RootExecs = append(launcher, row(a))
+	case "spawnRow":
+		c.lp.RootExecs = append([]PrivilegeExec{row(testShimCDHash)}, append(launcher, row(a))...)
+	case "none":
+		c.lp.RootExecs = []PrivilegeExec{}
+	case "after":
+		c.lp.RootExecs = append(launcher, row(a), row(other))
+	case "twice":
+		c.lp.RootExecs = append(launcher, row(a), row(a))
+	case "omitted":
+		c.lp.RootExecs, c.lp.RootExecsOmitted = append(launcher, row(a)), 1
+	case "long":
+		c.lp.RootExecs = append([]PrivilegeExec{row(testShimCDHash)}, append(launcher, row(other), row(a))...)
+	case "interposer": // an unpublished image (say /bin/sh) where sandbox-exec belongs, which execs the real shim
+		c.lp.RootExecs = []PrivilegeExec{row(other), row(testShimCDHash), row(a)}
+	case "unknownShim":
+		c.lp.RootExecs = []PrivilegeExec{row(testSandboxExecCDHash), row(other), row(a)}
+	case "unpublished": // an honest chain, under a policy that publishes no launcher
+		c.lp.RootExecs = append(launcher, row(a))
+		c.p.PublishedShimCDHashes, c.p.PublishedSandboxExecCDHashes = nil, nil
+	default:
+		bad("execChain")
 	}
 
 	c.sign(t)

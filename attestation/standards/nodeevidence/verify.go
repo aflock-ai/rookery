@@ -144,6 +144,13 @@ type Policy struct {
 	// build runs only on Macs our ES profile lists, so only a policy that
 	// names it (the TestifySec dogfood policy) credits one.
 	AcceptedObserverSigning []string `json:"accepted_observer_signing,omitempty"`
+	// PublishedShimCDHashes and PublishedSandboxExecCDHashes are the launcher
+	// images B5's exec-chain row (V5-30) credits before the agent: the cilock
+	// shim builds, by cdhash, and Apple's /usr/bin/sandbox-exec on each
+	// supported macOS build, by cdhash. Empty publishes nothing, so a verifier
+	// without them credits no Mac's exec chain.
+	PublishedShimCDHashes        []string `json:"published_shim_cdhashes,omitempty"`
+	PublishedSandboxExecCDHashes []string `json:"published_sandbox_exec_cdhashes,omitempty"`
 	// VerifyApproval resolves and verifies the signed approval statement a
 	// registration names by approval_gitoid. Nil refuses every registration
 	// that names one: a gitoid nobody checked is not a ceremony.

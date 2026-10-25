@@ -47,7 +47,7 @@ func Statement(obs Observation, launchID, receiptGitoid string) nodeevidence.Lau
 	lp := nodeevidence.LaunchPrivilege{
 		LaunchID: launchID, ReceiptGitoid: receiptGitoid, Status: r.Status,
 		Observer: nodeevidence.PrivilegeObserver{Client: nodeevidence.ObserverClientDescendants},
-		Changes:  []nodeevidence.PrivilegeChange{},
+		Changes:  []nodeevidence.PrivilegeChange{}, RootExecs: []nodeevidence.PrivilegeExec{},
 	}
 	if r.Status != StatusObserved {
 		if r.Status != StatusUnavailable {
@@ -60,7 +60,8 @@ func Statement(obs Observation, launchID, receiptGitoid string) nodeevidence.Lau
 		obs.Signing != nodeevidence.ObserverSigningDeveloperID && obs.Signing != nodeevidence.ObserverSigningDevelopment:
 		lp.Status = StatusUnavailable
 		return lp
-	case !r.SeqTracked, r.Outlived < 0, !versionRe.MatchString(r.ObserverVersion), r.RootPID < 1:
+	case !r.SeqTracked, r.Outlived < 0, !versionRe.MatchString(r.ObserverVersion), r.RootPID < 1,
+		len(r.RootExecs) > nodeevidence.MaxRootExecs:
 		lp.Status = StatusFailed
 		return lp
 	}
@@ -81,5 +82,11 @@ func Statement(obs Observation, launchID, receiptGitoid string) nodeevidence.Lau
 	lp.PrivilegeChanges, lp.ChangesOmitted, lp.Changes = r.PrivilegeChanges, r.ChangesOmitted, changes
 	// The process the observer spawned; B5 holds it to job.agent_pid.
 	lp.RootPID = int64(r.RootPID)
+	// Its exec chain (report v2; a v1 report has none, which B5 never
+	// credits); B5 holds its last row to job.agent_cdhash.
+	for _, x := range r.RootExecs {
+		lp.RootExecs = append(lp.RootExecs, nodeevidence.PrivilegeExec{PID: int64(x.PID), PIDVersion: x.PIDVersion, CDHash: x.CDHash, CSFlags: x.CSFlags})
+	}
+	lp.RootExecsOmitted = r.RootExecsOmitted
 	return lp
 }

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -88,6 +89,9 @@ func TestStatementNeverCleanerThanTheReport(t *testing.T) {
 			o.Report.Changes = []Change{{Kind: "creds"}}
 			o.Report.PrivilegeChanges, o.Report.ChangesOmitted = 1, 0
 		},
+		"more exec rows than the statement holds": func(o *Observation) {
+			o.Report.V, o.Report.RootExecs = 2, make([]RootExec, nodeevidence.MaxRootExecs+1)
+		},
 		"unavailable":     func(o *Observation) { o.Report.Status = StatusUnavailable },
 		"failed":          func(o *Observation) { o.Report.Status = StatusFailed },
 		"an empty status": func(o *Observation) { o.Report.Status = "" },
@@ -100,10 +104,39 @@ func TestStatementNeverCleanerThanTheReport(t *testing.T) {
 			if len(nodeevidence.PrivilegeFailures(lp)) == 0 {
 				t.Fatalf("passed B5: %+v", lp)
 			}
-			if lp.Status == StatusObserved || lp.Events != (nodeevidence.PrivilegeEvents{}) || len(lp.Changes) != 0 || lp.Changes == nil || lp.RootPID != 0 {
+			if lp.Status == StatusObserved || lp.Events != (nodeevidence.PrivilegeEvents{}) || len(lp.Changes) != 0 || lp.Changes == nil || lp.RootPID != 0 ||
+				lp.RootExecs == nil || len(lp.RootExecs) != 0 || lp.RootExecsOmitted != 0 {
 				t.Fatalf("want a blank statement that is not observed, got %+v", lp)
 			}
 		})
+	}
+}
+
+// A v2 report's exec chain of the root reaches the statement row for row,
+// in order, with its omitted count: B5 reads its last row (V5-30). A v1
+// report has none, and its statement an empty chain, which B5 refuses.
+func TestStatementCarriesTheRootsExecChain(t *testing.T) {
+	o := Observation{Report: fixture(t, "plain.json"), Identity: testID}
+	o.Report.V = 2
+	pid := o.Report.RootPID
+	o.Report.RootExecs = []RootExec{{PID: pid, PIDVersion: 1, CDHash: strings.Repeat("6", 40), CSFlags: 0x2000001},
+		{PID: pid, PIDVersion: 2, CDHash: strings.Repeat("5", 40)}, {PID: pid, PIDVersion: 3, CDHash: strings.Repeat("a", 40), CSFlags: 7}}
+	o.Report.RootExecsOmitted = 2
+	lp := Statement(o, testLaunch, testReceipt)
+	if lp.Status != StatusObserved || lp.Observer.Signing != nodeevidence.ObserverSigningDeveloperID {
+		t.Fatalf("want an observed statement from a developer-id observer, got status %q signing %q", lp.Status, lp.Observer.Signing)
+	}
+	want := []nodeevidence.PrivilegeExec{{PID: int64(pid), PIDVersion: 1, CDHash: strings.Repeat("6", 40), CSFlags: 0x2000001},
+		{PID: int64(pid), PIDVersion: 2, CDHash: strings.Repeat("5", 40)}, {PID: int64(pid), PIDVersion: 3, CDHash: strings.Repeat("a", 40), CSFlags: 7}}
+	if !reflect.DeepEqual(lp.RootExecs, want) || lp.RootExecsOmitted != 2 {
+		t.Fatalf("exec chain %+v omitted %d, want %+v and 2", lp.RootExecs, lp.RootExecsOmitted, want)
+	}
+	v1 := Statement(Observation{Report: fixture(t, "plain.json"), Identity: testID}, testLaunch, testReceipt)
+	if v1.Status != StatusObserved {
+		t.Fatalf("the v1 report's statement is %q, want observed: the empty chain must come from the report, not a refusal", v1.Status)
+	}
+	if v1.RootExecs == nil || len(v1.RootExecs) != 0 {
+		t.Fatalf("a v1 report's chain is %#v, want empty", v1.RootExecs)
 	}
 }
 

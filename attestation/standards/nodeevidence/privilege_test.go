@@ -33,13 +33,30 @@ import (
 func examplePrivilege() LaunchPrivilege {
 	return LaunchPrivilege{
 		LaunchID: "0e9d6b1c-4a0f-4c2e-9a51-6f1d2c3b4a50", ReceiptGitoid: "gitoid:blob:sha256:" + hex64("a"),
-		Status:   StatusObserved,
-		Observer: PrivilegeObserver{Client: ObserverClientDescendants, Version: "0.1.0", CDHash: strings.Repeat("c", 40), Signing: ObserverSigningDeveloperID},
-		Events:   PrivilegeEvents{Total: 18, Exec: 6, Fork: 6, Exit: 6},
-		Seq:      PrivilegeSeq{MinMessageVersion: 11},
-		Changes:  []PrivilegeChange{},
-		RootPID:  testAgentPID, // the observer spawned the shim, which became the agent
+		Status:    StatusObserved,
+		Observer:  PrivilegeObserver{Client: ObserverClientDescendants, Version: "0.1.0", CDHash: strings.Repeat("c", 40), Signing: ObserverSigningDeveloperID},
+		Events:    PrivilegeEvents{Total: 18, Exec: 6, Fork: 6, Exit: 6},
+		Seq:       PrivilegeSeq{MinMessageVersion: 11},
+		Changes:   []PrivilegeChange{},
+		RootPID:   testAgentPID, // the observer spawned the shim, which became the agent
+		RootExecs: []PrivilegeExec{},
 	}
+}
+
+// The cdhashes of the box's launcher images in a test exec chain.
+var (
+	testShimCDHash        = strings.Repeat("5", 40)
+	testSandboxExecCDHash = strings.Repeat("6", 40)
+)
+
+func hex40(c string) string { return strings.Repeat(c, 40) }
+
+// boxChain is an honest box root's exec chain, as ES reports it without a
+// row for the shim's own posix_spawn: sandbox-exec, the resumed shim, the
+// agent (macos-es-observer.md section 13.3).
+func boxChain(agent string) []PrivilegeExec {
+	return []PrivilegeExec{{PID: testAgentPID, CDHash: testSandboxExecCDHash}, {PID: testAgentPID, CDHash: testShimCDHash},
+		{PID: testAgentPID, CDHash: agent}}
 }
 
 func TestPrivilegeSchema(t *testing.T) {
@@ -55,7 +72,8 @@ func TestPrivilegeSchema(t *testing.T) {
 	}
 	unavailable := func(m map[string]any) {
 		lp := LaunchPrivilege{LaunchID: examplePrivilege().LaunchID, ReceiptGitoid: examplePrivilege().ReceiptGitoid,
-			Status: StatusUnavailable, Observer: PrivilegeObserver{Client: ObserverClientDescendants}, Changes: []PrivilegeChange{}}
+			Status: StatusUnavailable, Observer: PrivilegeObserver{Client: ObserverClientDescendants}, Changes: []PrivilegeChange{},
+			RootExecs: []PrivilegeExec{}}
 		for k := range m {
 			delete(m, k)
 		}
@@ -295,14 +313,70 @@ func TestVerifyB5RefusesTheLaunchPrivilegeStatement(t *testing.T) {
 			lp.RootPID = testAgentPID - 1
 			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
 		},
+		// The exec-chain row (V5-30): the agent pid ran agent_cdhash last,
+		// once, after the launcher, and nothing after it.
+		"no exec chain": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.RootExecs = []PrivilegeExec{}
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"an image after the agent": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.RootExecs = append(lp.RootExecs, PrivilegeExec{PID: testAgentPID, CDHash: hex40("9")})
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"the agent exec'd twice": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.RootExecs = append(lp.RootExecs[:len(lp.RootExecs):len(lp.RootExecs)], lp.RootExecs[len(lp.RootExecs)-1])
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"an image between the launcher and the agent": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			x := lp.RootExecs
+			lp.RootExecs = []PrivilegeExec{{PID: testAgentPID, CDHash: testShimCDHash}, x[0], x[1], {PID: testAgentPID, CDHash: hex40("9")}, x[2]}
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"an interposer before the shim": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.RootExecs[0].CDHash = hex40("9") // e.g. /bin/sh, which then execs the real shim
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"an unpublished shim": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.RootExecs[1].CDHash = hex40("9")
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"an unpublished spawn row": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.RootExecs = append([]PrivilegeExec{{PID: testAgentPID, CDHash: hex40("9")}}, lp.RootExecs...)
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"the agent only": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.RootExecs = lp.RootExecs[2:]
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"exec rows omitted": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.RootExecsOmitted = 1
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"an exec row on another pid": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.RootExecs[0].PID = testAgentPID + 1
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"more exec rows than exec events": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			lp.Events.Exec, lp.Events.Total = 2, lp.Events.Total-lp.Events.Exec+2
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		},
+		"a v3 statement, which names no exec chain": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
+			st.PredicateType = PrivilegePredicateTypeV3
+			m := asMap(t, lp)
+			delete(m, "root_execs")
+			delete(m, "root_execs_omitted")
+			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, m)
+		},
 		"a v2 statement, which names no root": func(t *testing.T, in *Inputs, st intoto.Statement, lp LaunchPrivilege) {
 			st.PredicateType = PrivilegePredicateTypeV2
 			m := asMap(t, lp)
 			delete(m, "root_pid")
+			delete(m, "root_execs")
+			delete(m, "root_execs_omitted")
 			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, m)
 		},
 		"observer unavailable": func(t *testing.T, in *Inputs, st intoto.Statement, _ LaunchPrivilege) {
-			lp := LaunchPrivilege{LaunchID: examplePrivilege().LaunchID, Status: StatusUnavailable, Changes: []PrivilegeChange{}}
+			lp := LaunchPrivilege{LaunchID: examplePrivilege().LaunchID, Status: StatusUnavailable, Changes: []PrivilegeChange{}, RootExecs: []PrivilegeExec{}}
 			in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
 		},
 		// A missing count must not decode as "0 dropped".
@@ -373,6 +447,8 @@ func TestVerifyB5LinuxPathUnchanged(t *testing.T) {
 func TestDecodePrivilegeV2HasNoRoot(t *testing.T) {
 	m := asMap(t, examplePrivilege())
 	delete(m, "root_pid")
+	delete(m, "root_execs")
+	delete(m, "root_execs_omitted")
 	got, err := decodePrivilegeV2(json.RawMessage(mustJSON(t, m)))
 	if err != nil {
 		t.Fatal(err)
@@ -382,6 +458,71 @@ func TestDecodePrivilegeV2HasNoRoot(t *testing.T) {
 	}
 	if _, err := decodePrivilegeV2(json.RawMessage(mustJSON(t, examplePrivilege()))); err == nil {
 		t.Fatal("a v2 statement with a root_pid member decoded")
+	}
+}
+
+// A v3 statement still decodes, exactly as v3, with its root and no exec
+// chain: so it can never pass the exec-chain row, and a v3 statement
+// carrying a chain is refused.
+func TestDecodePrivilegeV3HasNoChain(t *testing.T) {
+	lp := examplePrivilege()
+	lp.RootExecs = boxChain(testAgentCDHash)
+	m := asMap(t, lp)
+	delete(m, "root_execs")
+	delete(m, "root_execs_omitted")
+	got, err := decodePrivilegeV3(json.RawMessage(mustJSON(t, m)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RootPID != testAgentPID || got.RootExecs != nil {
+		t.Fatalf("decoded %+v", got)
+	}
+	if _, err := decodePrivilegeV3(json.RawMessage(mustJSON(t, lp))); err == nil {
+		t.Fatal("a v3 statement with root_execs decoded")
+	}
+}
+
+// The chain is read from its end: whether ES reports the shim's own
+// posix_spawn as a first row (unmeasured until an ES-entitled observer runs,
+// 5e part 3), an honest box's chain passes.
+func TestVerifyB5TakesTheChainWithOrWithoutTheSpawnRow(t *testing.T) {
+	for name, chain := range map[string][]PrivilegeExec{
+		"sandbox-exec, shim, agent": boxChain(testAgentCDHash),
+		"shim, sandbox-exec, shim, agent": append([]PrivilegeExec{{PID: testAgentPID, CDHash: testShimCDHash}},
+			boxChain(testAgentCDHash)...),
+	} {
+		in, p, st, lp := seatbelt(t)
+		lp.RootExecs = chain
+		in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+		if got := readbackFailures(Verify(in, p)); len(got) != 0 {
+			t.Fatalf("%s: B5 failed: %q", name, got)
+		}
+	}
+}
+
+// A verifier that publishes no launcher image credits no Mac's exec chain,
+// however honest it looks: the shipped policy pins none yet.
+func TestVerifyB5CreditsNoChainWithoutPublishedLaunchers(t *testing.T) {
+	for name, edit := range map[string]func(*Policy){
+		"no shim":         func(p *Policy) { p.PublishedShimCDHashes = nil },
+		"no sandbox-exec": func(p *Policy) { p.PublishedSandboxExecCDHashes = nil },
+	} {
+		in, p, _, _ := seatbelt(t)
+		edit(&p)
+		if got := readbackFailures(Verify(in, p)); !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "not a published") }) {
+			t.Fatalf("%s: want the launcher refused, got %q", name, got)
+		}
+	}
+}
+
+// The exec-chain refusal names the image the receipt pins.
+func TestVerifyB5NamesTheExecChainRow(t *testing.T) {
+	in, p, st, lp := seatbelt(t)
+	lp.RootExecs[2].CDHash = hex40("9")
+	in.Privilege[0] = signPrivilege(t, "nodeevidence-test-node", st, lp)
+	got := readbackFailures(Verify(in, p))
+	if !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, "does not end in agent_cdhash "+testAgentCDHash) }) {
+		t.Fatalf("want the exec-chain row, got %q", got)
 	}
 }
 

@@ -41,6 +41,8 @@ func observedPrivilege(receiptGitoid string) nodeevidence.LaunchPrivilege {
 		Seq:      nodeevidence.PrivilegeSeq{MinMessageVersion: 11},
 		Changes:  []nodeevidence.PrivilegeChange{},
 		RootPID:  4243,
+		RootExecs: []nodeevidence.PrivilegeExec{{PID: 4243, CDHash: strings.Repeat("e", 40)},
+			{PID: 4243, CDHash: strings.Repeat("d", 40)}},
 	}
 }
 
@@ -83,7 +85,8 @@ func TestPrivilegeStatementRefusesWhatItCannotStandBehind(t *testing.T) {
 	gitoid := "gitoid:blob:sha256:" + strings.Repeat("a", 64)
 	blank := func(status string) nodeevidence.LaunchPrivilege {
 		return nodeevidence.LaunchPrivilege{LaunchID: "0e9d6b1c-4a0f-4c2e-9a51-6f1d2c3b4a50", ReceiptGitoid: gitoid, Status: status,
-			Observer: nodeevidence.PrivilegeObserver{Client: nodeevidence.ObserverClientDescendants}, Changes: []nodeevidence.PrivilegeChange{}}
+			Observer: nodeevidence.PrivilegeObserver{Client: nodeevidence.ObserverClientDescendants}, Changes: []nodeevidence.PrivilegeChange{},
+			RootExecs: []nodeevidence.PrivilegeExec{}}
 	}
 	signed := map[string]func(*nodeevidence.LaunchPrivilege){
 		"a privilege change": func(lp *nodeevidence.LaunchPrivilege) {

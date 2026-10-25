@@ -87,8 +87,11 @@ func newDarwin(t *testing.T) *darwinCase {
 	c := &darwinCase{in: in, p: p, st: st, lb: exampleDarwin(t, v4), uid: v4.Agent.UID}
 	c.p.PublishedPlistTemplates = []string{testPlistTemplate}
 	c.p.PublishedSeatbeltProfiles = []string{testSeatbelt}
+	c.p.PublishedShimCDHashes = []string{testShimCDHash}
+	c.p.PublishedSandboxExecCDHashes = []string{testSandboxExecCDHash}
 	c.lp = examplePrivilege()
 	c.lp.LaunchID, c.lp.ReceiptGitoid = v4.Launch.ID, gitoidPrefix+in.Receipt.Gitoid
+	c.lp.RootExecs = boxChain(testAgentCDHash)
 	c.ps = intoto.Statement{Type: intoto.StatementTypeV1, Subject: slices.Clone(st.Subject), PredicateType: PrivilegePredicateType}
 	c.sign(t)
 	return c

@@ -191,7 +191,7 @@ func TestDarwinNodeClosesUnavailableWithoutAnEntitledObserver(t *testing.T) {
 		lp := r.closedWithin(t)
 		require.Equal(t, nodeevidence.LaunchPrivilege{LaunchID: "launch-1", ReceiptGitoid: "gitoid:blob:sha256:" + strings.Repeat("a", 64),
 			Status: nodeevidence.StatusUnavailable, Observer: nodeevidence.PrivilegeObserver{Client: nodeevidence.ObserverClientDescendants},
-			Changes: []nodeevidence.PrivilegeChange{}}, lp, name)
+			Changes: []nodeevidence.PrivilegeChange{}, RootExecs: []nodeevidence.PrivilegeExec{}}, lp, name)
 	}
 }
 

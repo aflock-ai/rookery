@@ -110,7 +110,7 @@ func checkPrivilegeStatus(lp nodeevidence.LaunchPrivilege) error {
 	}
 	blank := nodeevidence.LaunchPrivilege{LaunchID: lp.LaunchID, ReceiptGitoid: lp.ReceiptGitoid, Status: lp.Status,
 		Observer: nodeevidence.PrivilegeObserver{Client: nodeevidence.ObserverClientDescendants},
-		Changes:  []nodeevidence.PrivilegeChange{}}
+		Changes:  []nodeevidence.PrivilegeChange{}, RootExecs: []nodeevidence.PrivilegeExec{}}
 	got, err := json.Marshal(lp)
 	if err != nil {
 		return err
