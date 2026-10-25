@@ -161,9 +161,12 @@ func imageCDHash(p string) (string, error) {
 	return sbcheck.ImageCDHash(f, st.Size())
 }
 
-// proc is what the kernel reports of a process: its parent and its real,
-// effective and saved uids.
-type proc struct{ ppid, ruid, euid, svuid int }
+// proc is what the kernel reports of a process: its parent, its real,
+// effective and saved uids, and its groups.
+type proc struct {
+	ppid, ruid, euid, svuid int
+	groups                  []int
+}
 
 func (p proc) runsAs(uid int) bool { return p.ruid == uid && p.euid == uid && p.svuid == uid }
 
@@ -178,5 +181,10 @@ func procOf(pid int) (proc, error) {
 		return proc{}, fmt.Errorf("kern.proc.pid names pid %d, not %d", kp.Proc.P_pid, pid)
 	}
 	e := kp.Eproc
-	return proc{ppid: int(e.Ppid), ruid: int(e.Pcred.P_ruid), euid: int(e.Ucred.Uid), svuid: int(e.Pcred.P_svuid)}, nil
+	n := min(max(int(e.Ucred.Ngroups), 0), len(e.Ucred.Groups))
+	groups := make([]int, 0, n)
+	for _, g := range e.Ucred.Groups[:n] {
+		groups = append(groups, int(g))
+	}
+	return proc{ppid: int(e.Ppid), ruid: int(e.Pcred.P_ruid), euid: int(e.Ucred.Uid), svuid: int(e.Pcred.P_svuid), groups: groups}, nil
 }

@@ -115,7 +115,7 @@ func (r *Receipts) sandbox(pid int, agent string) *nodeevidence.Sandbox {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sandboxTimeout)
 	defer cancel()
-	s := readSandbox(ctx, pid, agent, sbcheck.Read, pathExists)
+	s := readSandbox(ctx, pid, agent, sbcheck.Read, agentProbe(procOf(pid)))
 	return &s
 }
 
