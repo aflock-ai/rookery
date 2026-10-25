@@ -63,7 +63,24 @@ import (
 // silent loss. A pinned leaf that still loses skips with the issue number; a
 // pinned leaf that captures passes (the loss did not reproduce on that kernel)
 // and says so in its log.
-var ioChannelPins = map[string]int{}
+var ioChannelPins = map[string]int{
+	"ptrace/iouring":         15627,
+	"auto-nonroot/iouring":   15627,
+	"ebpf/iouring":           15636,
+	"fanotify/iouring":       15636,
+	"auto-root/iouring":      15636,
+	"ebpf/legacy-open":       15637,
+	"fanotify/legacy-open":   15637,
+	"auto-root/legacy-open":  15637,
+	"ebpf/plain":             15639,
+	"ebpf/readv-writev":      15639,
+	"ebpf/sendfile":          15639,
+	"ebpf/splice":            15639,
+	"ebpf/tee":               15639,
+	"ebpf/copy-file-range":   15639,
+	"ebpf/mmap-read":         15639,
+	"ebpf/mmap-shared-write": 15639,
+}
 
 type ioTracer struct {
 	name string
@@ -126,6 +143,16 @@ type ioChannel struct {
 
 var ioChannels = []ioChannel{
 	{name: "plain"},
+	{name: "legacy-open"},
+	{name: "readv-writev"},
+	{name: "iouring", keyword: "io_uring"},
+	{name: "iouring-fixed", keyword: "io_uring"},
+	{name: "sendfile"},
+	{name: "splice"},
+	{name: "tee"},
+	{name: "copy-file-range"},
+	{name: "mmap-read"},
+	{name: "mmap-shared-write"},
 }
 
 // ioLossGaps are the counted gap kinds that say events or opens were lost.
