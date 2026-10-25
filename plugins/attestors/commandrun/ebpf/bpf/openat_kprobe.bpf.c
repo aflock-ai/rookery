@@ -303,6 +303,19 @@ bump_drop(__u32 bucket)
     if (cnt) (*cnt)++;
 }
 
+// map_op_failed reads the result of bpf_map_update_elem (and the other map
+// ops the verifier rewrites into a direct call to the map's ops) as the int it
+// is. Before 6.5 those ops returned int, so on x86 R0 holds the error
+// zero-extended: a full stash's -E2BIG reads back as 0x00000000fffffff9, and
+// a 64-bit "rc < 0" is never true. Measured on 5.15 and 6.1 (kernel matrix,
+// 2026-10-25): every insert into a full stash failed and none was counted.
+// The low 32 bits are the error on every kernel, so the 32-bit sign decides.
+static __always_inline bool
+map_op_failed(long rc)
+{
+    return (int)rc < 0;
+}
+
 // Per-CPU scratch storage for the largest event (file_mutation_event,
 // ~8KB). MAX_PATH exceeds BPF's 512-byte stack limit; scratch keeps
 // the event off-stack.
@@ -721,7 +734,7 @@ stash_openat_args(int dirfd, const char *pathname, __u32 flags)
     __u64 key = bpf_get_current_pid_tgid();
     // Same rule as stash_fileop: an open the full stash cannot hold is lost
     // at the kretprobe, so it is counted here.
-    if (bpf_map_update_elem(&openat_stash_map, &key, s, BPF_ANY) < 0)
+    if (map_op_failed(bpf_map_update_elem(&openat_stash_map, &key, s, BPF_ANY)))
         bump_drop(DROP_BUCKET_OPENAT);
 }
 
@@ -1043,7 +1056,7 @@ stash_fileop(struct file_mutation_event *ev)
     // A full stash (1,024 mutations in flight at once) leaves this one with
     // nothing for the kretprobe to emit: count it as a lost event, so the
     // trace's coverage says a mutation is missing instead of omitting it.
-    if (bpf_map_update_elem(&fileop_stash, &key, ev, BPF_ANY) < 0)
+    if (map_op_failed(bpf_map_update_elem(&fileop_stash, &key, ev, BPF_ANY)))
         bump_drop(DROP_BUCKET_OPENAT);
 }
 

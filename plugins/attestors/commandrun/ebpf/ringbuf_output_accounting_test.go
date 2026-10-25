@@ -93,3 +93,45 @@ func lineNo(n int) string {
 	}
 	return string(b)
 }
+
+// A map op's result is the int its kernel function returned. Before 6.5 those
+// functions were declared int, and the verifier calls them directly, so on x86
+// a failure arrives zero-extended (-E2BIG as 0x00000000fffffff9) and a 64-bit
+// `< 0` never sees it: on 5.15 and 6.1 every insert into a full stash failed
+// uncounted (kernel matrix, 2026-10-25). Every map op whose result is read
+// must go through map_op_failed, which tests the 32-bit sign.
+var (
+	mapOpCall    = regexp.MustCompile(`\bbpf_map_(update|delete|push|pop|peek)_elem\s*\(`)
+	mapOpChecked = regexp.MustCompile(`\bmap_op_failed\s*\(\s*bpf_map_(update|delete|push|pop|peek)_elem\s*\(`)
+	mapOpIgnored = regexp.MustCompile(`^\s*bpf_map_(update|delete|push|pop|peek)_elem\s*\(.*\)\s*;\s*$`)
+)
+
+func TestEveryMapOpResultIsReadAsInt(t *testing.T) {
+	src, err := os.ReadFile("bpf/openat_kprobe.bpf.c")
+	if err != nil {
+		t.Fatalf("read BPF source: %v", err)
+	}
+	var checked int
+	var raw []string
+	for i, line := range strings.Split(string(src), "\n") {
+		code := strings.TrimSpace(strings.SplitN(line, "//", 2)[0])
+		if code == "" || !mapOpCall.MatchString(code) {
+			continue
+		}
+		switch {
+		case mapOpChecked.MatchString(code):
+			checked++
+		case mapOpIgnored.MatchString(code):
+			// The result is discarded, so its width cannot mislead anything.
+		default:
+			raw = append(raw, describeSite(i, line, "map op result read without map_op_failed"))
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no map_op_failed site found; the stash inserts must be checked through it")
+	}
+	if len(raw) > 0 {
+		t.Fatalf("%d map op results are read as a 64-bit value, which is never negative before 6.5:\n%s",
+			len(raw), strings.Join(raw, "\n"))
+	}
+}
