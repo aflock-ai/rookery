@@ -158,8 +158,22 @@ func (s *statsAtomic) toStats() Stats {
 //   - For now: synchronous-per-event. If throughput becomes an issue
 //     we can pool workers later.
 type Handler struct {
-	fd       int
-	closed   atomic.Bool
+	fd     int
+	closed atomic.Bool
+	// wakeFd is an eventfd Run polls beside fd. Cancelling Run's context
+	// or calling Close writes it, so Run stops at once instead of on its
+	// next poll timeout. Before it, Run noticed a cancel only when poll's
+	// 200 ms timeout ran out, and the last fanotify event of a build
+	// arrives as the build exits, so every traced step waited out that
+	// timeout after the build was done: 0.2 s, or 0.4 s whenever the eBPF
+	// detach in between ran past 200 ms (tracebench java-small,
+	// 2026-10-25). 0 when absent (a Handler not made by New).
+	wakeFd int
+	// running counts Run calls in progress, so Close can wait for them to
+	// leave poll before it closes the fds they poll. runMu orders a Run
+	// starting against Close.
+	runMu    sync.Mutex
+	running  sync.WaitGroup
 	stats    statsAtomic
 	digestMu sync.Mutex
 	digests  map[string][32]byte
@@ -318,9 +332,15 @@ func New(markPath string, mounts ...string) (*Handler, error) {
 		_ = unix.Close(fd)
 		return nil, err
 	}
+	wakeFd, err := unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
+	if err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("eventfd: %w", err)
+	}
 
 	h := &Handler{
 		fd:                fd,
+		wakeFd:            wakeFd,
 		digests:           make(map[string][32]byte),
 		closeWriteDigests: make(map[string][32]byte),
 		workspaceRoot:     markPath,
@@ -458,6 +478,38 @@ func Probe(markPath string) error {
 //     to filter non-regular files → SHA-256 the fd → write
 //     FAN_ALLOW response → close the event fd.
 func (h *Handler) Run(ctx context.Context) error {
+	h.runMu.Lock()
+	if h.closed.Load() {
+		h.runMu.Unlock()
+		return nil
+	}
+	h.running.Add(1)
+	h.runMu.Unlock()
+	defer h.running.Done()
+	// A wake is meant for the Run it stopped. Left readable, it would make
+	// every poll of this Run return at once and spin a core while the build
+	// is quiet, so this Run starts with it cleared. A Close racing this
+	// start has already set closed, which the loop checks before it polls.
+	h.clearWake()
+
+	// Wake poll as soon as ctx is cancelled. The loop below then sees
+	// ctx.Done and drains what the kernel already queued. Run waits for
+	// the watcher before it returns, so a wake never lands after Close
+	// has closed wakeFd (and its number may name another file).
+	runDone, watchDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-ctx.Done():
+			h.wake()
+		case <-runDone:
+		}
+	}()
+	defer func() {
+		close(runDone)
+		<-watchDone
+	}()
+
 	const workerChanBuffer = 1024
 	workerCount := runtime.NumCPU()
 	if workerCount < 2 {
@@ -485,6 +537,9 @@ func (h *Handler) Run(ctx context.Context) error {
 
 	buf := make([]byte, 4096)
 	pollFds := []unix.PollFd{{Fd: int32(h.fd), Events: unix.POLLIN}}
+	if h.wakeFd > 0 {
+		pollFds = append(pollFds, unix.PollFd{Fd: int32(h.wakeFd), Events: unix.POLLIN})
+	}
 	for {
 		if h.closed.Load() {
 			return nil
@@ -495,7 +550,9 @@ func (h *Handler) Run(ctx context.Context) error {
 			return nil
 		default:
 		}
-		// Poll with a short timeout so ctx cancellation is responsive.
+		// wakeFd ends this wait on cancel or Close. The timeout is only a
+		// backstop for a Handler without one. Once the wake fd is written
+		// this Run is on its way out, so it is cleared only by the next Run.
 		_, err := unix.Poll(pollFds, 200)
 		if err != nil {
 			if errors.Is(err, unix.EINTR) {
@@ -1222,11 +1279,41 @@ func (h *Handler) GetStats() Stats {
 	return h.stats.toStats()
 }
 
-// Close drops the fanotify mark and closes the fd. Subsequent
-// reads return EBADF and Run returns nil.
+// clearWake resets the eventfd counter. One read takes the whole count;
+// EAGAIN means nothing was pending.
+func (h *Handler) clearWake() {
+	if h.wakeFd > 0 {
+		var buf [8]byte
+		_, _ = unix.Read(h.wakeFd, buf[:])
+	}
+}
+
+// wake ends a Run that is waiting in poll. Writing an eventfd fails only
+// when its counter would overflow, and then it is already readable.
+func (h *Handler) wake() {
+	if h.wakeFd > 0 {
+		var one [8]byte
+		binary.NativeEndian.PutUint64(one[:], 1)
+		_, _ = unix.Write(h.wakeFd, one[:])
+	}
+}
+
+// Close drops the fanotify mark and closes the fd. A Run in progress
+// returns nil, and Close waits for it before closing the fds it polls, so
+// no poll ever runs on a closed (or reused) fd number. Closing the group
+// makes the kernel allow every permission event still unanswered, so no
+// opener is left blocked.
 func (h *Handler) Close() error {
-	if !h.closed.CompareAndSwap(false, true) {
+	h.runMu.Lock()
+	first := h.closed.CompareAndSwap(false, true)
+	h.runMu.Unlock()
+	if !first {
 		return nil
+	}
+	h.wake()
+	h.running.Wait()
+	if h.wakeFd > 0 {
+		_ = unix.Close(h.wakeFd)
 	}
 	return unix.Close(h.fd)
 }
