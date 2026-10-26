@@ -41,6 +41,10 @@ func openForTest(t *testing.T) *Consumer {
 			skipOrFailUnprivileged(t, reason)
 		}
 	}
+	// Registered before any skip a caller might take, so a test that gives up
+	// early does not leave this consumer's probes attached for the tests after
+	// it. Close is a no-op on a consumer already closed.
+	t.Cleanup(func() { _ = c.Close() })
 	return c
 }
 

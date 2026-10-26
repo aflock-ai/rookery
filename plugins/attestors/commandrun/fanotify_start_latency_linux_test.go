@@ -27,26 +27,31 @@ import (
 // maybeStartFanotify waited a fixed 50 ms after launching the handler, on
 // every traced run, to give its goroutine time to reach the first poll. It
 // now waits for the handler to say it is about to poll, which takes
-// microseconds. The limit sits well under the old floor and well over what the
-// arming costs.
+// microseconds. The old wait was a floor under every start, so the fastest of
+// several starts sitting well under it shows the wait is gone, and one start
+// delayed by a busy host cannot fail the test. (That the readiness signal
+// itself fires is pinned directly by fanotify_started_linux_test.go.)
 func TestMaybeStartFanotifyDoesNotWaitAFixedInterval(t *testing.T) {
 	hosttracing.SkipUnlessIsolated(t)
 	t.Setenv(EnvVarFanotify, "auto")
 
-	start := time.Now()
-	s, out, err := maybeStartFanotify(t.TempDir(), nil, "", "")
-	took := time.Since(start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s == nil {
-		t.Skipf("fanotify unavailable here: %s", out.Reason)
-	}
-	defer func() {
+	const starts = 5
+	fastest := time.Duration(1<<63 - 1)
+	for range starts {
+		start := time.Now()
+		s, out, err := maybeStartFanotify(t.TempDir(), nil, "", "")
+		took := time.Since(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s == nil {
+			t.Skipf("fanotify unavailable here: %s", out.Reason)
+		}
 		s.stop()
 		_ = s.leaveMountNS()
-	}()
-	if took > 40*time.Millisecond {
-		t.Fatalf("starting the fanotify session took %v; the handler's readiness signal should make it take a few milliseconds", took)
+		fastest = min(fastest, took)
+	}
+	if fastest > 40*time.Millisecond {
+		t.Fatalf("the fastest of %d fanotify session starts took %v; the handler's readiness signal should make a start take a few milliseconds, where the old fixed wait took at least 50", starts, fastest)
 	}
 }
