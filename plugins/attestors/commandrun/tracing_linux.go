@@ -48,7 +48,11 @@ type ptraceContext struct {
 	// been swallowed (attachStop). A tid leaves it when it is reaped.
 	attachStopTaken map[int]bool
 	// stopSiginfo is ptraceStopSiginfo unless a test replaces it.
-	stopSiginfo         func(tid int) (code, sender int32, ok bool)
+	stopSiginfo func(tid int) (code, sender int32, ok bool)
+	// userspaceServed names, per record, the files recorded unhashed because
+	// a userspace filesystem serves them (ptrace_userspace_fs_linux.go). The
+	// end-of-trace retry leaves them alone for the same reason.
+	userspaceServed     map[*ProcessInfo]map[string]bool
 	parentPid           int
 	mainProgram         string
 	processes           map[int]*ProcessInfo
@@ -997,10 +1001,24 @@ func (p *ptraceContext) recordExec(pid int, program string) {
 	}
 
 	p.beginImageMeasurement(procInfo, program)
+	// An image a userspace filesystem serves (a container rootfs under
+	// fuse-overlayfs) is not read on the tracer thread (#15610): no digest,
+	// counted, rather than a hung build.
+	exePin, ok, served := pinKernelServed(pid, exeLocation)
+	if served {
+		p.recordUserspaceImage(procInfo, exeLocation)
+		return
+	}
 	// Pin the image NOW, with the tracee held at its exec stop, so the bytes
 	// measured are this exec's whatever happens to the pid afterwards
-	// (measureImage checks the name still points at them).
-	pin, err := openForHashing(exeLocation)
+	// (measureImage checks the name still points at them). It is opened
+	// through the object the guard checked.
+	var pin *os.File
+	err = unix.ENOENT
+	if ok {
+		pin, err = openForHashing(pinnedLink(exePin))
+		_ = unix.Close(exePin)
+	}
 	if err != nil {
 		p.applyImageMeasurement(procInfo, program, p.measureImage(nil, exeLocation, program))
 		return
@@ -1079,7 +1097,7 @@ func (p *ptraceContext) retryOpenedFiles() {
 	}
 	for _, procInfo := range roots {
 		for file, digestSet := range procInfo.OpenedFiles {
-			if digestSet != nil {
+			if digestSet != nil || p.userspaceServed[procInfo][file] {
 				continue
 			}
 
@@ -1381,6 +1399,23 @@ func (p *ptraceContext) recordInheritedReads(pid int) {
 // tracee pid now holds.
 func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	fdLink := fmt.Sprintf("/proc/%d/fd/%d", pid, ret)
+	// Nothing below may touch a file a tracee may be serving: not its name,
+	// not its stat, not its bytes (#15610). The check pins the object it
+	// checked, and every access below goes through the pin: a sibling
+	// sharing the descriptor table can put another file, a FUSE one, on the
+	// tracee's number at any moment.
+	pin, ok, served := pinKernelServed(pid, fdLink)
+	if served {
+		p.recordUserspaceOpen(pid, po, fdLink)
+		return
+	}
+	if !ok {
+		p.namesUnproven++
+		p.noteNameEvent(pid, "open", fmt.Sprintf("unproven open: descriptor %d was gone before it could be read; nothing could be recorded for it", ret))
+		return
+	}
+	defer func() { _ = unix.Close(pin) }()
+	obj := pinnedLink(pin)
 	var file string
 	if po.pathless {
 		target, err := os.Readlink(fdLink)
@@ -1419,7 +1454,7 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	// an mmap of it, and O_TRUNC destroys the content with no write at all.
 	// Recorded before the per-process short-circuit below, so a file the
 	// process read and then reopened to overwrite is still a write (#13336).
-	if openGrantsWrite(po.flags) && isRegularFile(fdLink) {
+	if openGrantsWrite(po.flags) && isRegularFile(obj) {
 		p.ensureFileOps(procInfo)
 		recordWriteOnce(procInfo.FileOps, file)
 	}
@@ -1442,14 +1477,14 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		return
 	}
 	if prev != nil {
-		p.recheckReopen(procInfo, file, fdLink, prev)
+		p.recheckReopen(procInfo, file, obj, prev)
 		return
 	}
 	// Pin the descriptor the open returned NOW, on this thread, with the
 	// tracee held: a sibling thread shares the fd table and can close and
 	// reuse the number, so a later open of the link could name another file.
 	// The hash is of the pinned descriptor whenever and wherever it runs.
-	f, err := openForHashing(fdLink)
+	f, err := openForHashing(obj)
 	if err != nil {
 		p.openSeq++
 		p.finishOpen(procInfo, file, p.openSeq, openResult{})
@@ -1480,6 +1515,39 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		return
 	}
 	measure()()
+}
+
+// recordUserspaceOpen records an open of a file a userspace filesystem
+// serves without reading anything of it: its name from the fd link (procfs,
+// which asks the filesystem nothing), a write if the flags grant one, and an
+// unhashed open with reasonUserspaceFS.
+func (p *ptraceContext) recordUserspaceOpen(pid int, po pendingOpen, fdLink string) {
+	file, err := os.Readlink(fdLink)
+	if err != nil || !filepath.IsAbs(file) {
+		file = po.path
+	}
+	if file == "" {
+		p.namesUnproven++
+		return
+	}
+	procInfo := p.getProcInfo(pid)
+	if openGrantsWrite(po.flags) {
+		p.ensureFileOps(procInfo)
+		recordWriteOnce(procInfo.FileOps, file)
+	}
+	if _, seen := procInfo.OpenedFiles[file]; !seen {
+		procInfo.OpenedFiles[file] = nil
+	}
+	if p.userspaceServed == nil {
+		p.userspaceServed = make(map[*ProcessInfo]map[string]bool)
+	}
+	if p.userspaceServed[procInfo] == nil {
+		p.userspaceServed[procInfo] = make(map[string]bool)
+	}
+	if !p.userspaceServed[procInfo][file] {
+		p.userspaceServed[procInfo][file] = true
+		procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: file, Reason: reasonUserspaceFS})
+	}
 }
 
 // openResult is the outcome of hashing one open: the digest and the
@@ -2220,12 +2288,48 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 // the image to still be mapped on both sides of the read.
 func (p *ptraceContext) measureExecutedImage(procInfo *ProcessInfo, exeLocation, program string) {
 	p.beginImageMeasurement(procInfo, program)
+	// A tracee's image is reached through the object its guard checked; a
+	// name that is no tracee's magic link is opened as before.
+	open := exeLocation
+	if pid, ok := procPidOf(exeLocation); ok {
+		exePin, ok, served := pinKernelServed(pid, exeLocation)
+		if served {
+			p.recordUserspaceImage(procInfo, exeLocation)
+			return
+		}
+		if !ok {
+			p.applyImageMeasurement(procInfo, program, p.measureImage(nil, exeLocation, program))
+			return
+		}
+		defer func() { _ = unix.Close(exePin) }()
+		open = pinnedLink(exePin)
+	}
 	var pin *os.File
-	if f, err := openForHashing(exeLocation); err == nil {
+	if f, err := openForHashing(open); err == nil {
 		pin = f
 		defer func() { _ = f.Close() }()
 	}
 	p.applyImageMeasurement(procInfo, program, p.measureImage(pin, exeLocation, program))
+}
+
+// recordUserspaceImage records an exec'd image a userspace filesystem serves:
+// no digest, and an unhashed open naming the image with reasonUserspaceFS.
+func (p *ptraceContext) recordUserspaceImage(procInfo *ProcessInfo, exeLocation string) {
+	name, err := os.Readlink(exeLocation)
+	if err != nil {
+		name = exeLocation
+	}
+	procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: name, Reason: reasonUserspaceFS})
+}
+
+// procPidOf returns the pid of a /proc/<pid>/... path.
+func procPidOf(path string) (int, bool) {
+	rest, ok := strings.CutPrefix(path, "/proc/")
+	if !ok {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.SplitN(rest, "/", 2)[0])
+	return pid, err == nil
 }
 
 // beginImageMeasurement drops the previous exec's answer. It runs at the exec
@@ -2292,12 +2396,26 @@ func (p *ptraceContext) measureImage(pin *os.File, exeLocation, program string) 
 	if program == "" {
 		return m
 	}
-	if m.exe != nil && namesSameFile(exeInfo, program) {
+	// The name the build exec'd is stat'ed and may be read below. A script
+	// on a userspace-served mount run by an interpreter that is not passes
+	// the image guard, so the name is checked on its own (#15610).
+	// It is stat'ed and read through the object its walk resolved and
+	// checked, never by a name walked again.
+	name := program
+	if pid, ok := procPidOf(exeLocation); ok {
+		pin, served := programServed(pid, program)
+		if served {
+			return m
+		}
+		defer func() { _ = unix.Close(pin) }()
+		name = pinnedLink(pin)
+	}
+	if m.exe != nil && namesSameFile(exeInfo, name) {
 		m.program = copyDigestSet(m.exe)
 		return m
 	}
 	// Re-pairs the same path with the digest of that path.
-	m.program, _ = p.digestForPath(program)
+	m.program, _ = p.digestForPath(name)
 	return m
 }
 
@@ -2363,8 +2481,18 @@ func (p *ptraceContext) recordFDWrite(pid, fd, n int) {
 	if path == "" || strings.HasPrefix(path, "pipe:") || strings.HasPrefix(path, "socket:") || strings.HasPrefix(path, "anon_inode:") {
 		return
 	}
-	if fd <= 2 && !isRegularFile(fmt.Sprintf("/proc/%d/fd/%d", pid, fd)) {
-		return
+	// A stdio redirect to a file a userspace filesystem serves is not
+	// stat'ed on the tracer thread (#15610); it is taken as a file.
+	if fd <= 2 {
+		pin, ok, served := pinKernelServed(pid, fmt.Sprintf("/proc/%d/fd/%d", pid, fd))
+		regular := served // taken as a file, never stat'ed (#15610)
+		if ok && !served {
+			regular = isRegularFile(pinnedLink(pin))
+			_ = unix.Close(pin)
+		}
+		if !regular {
+			return
+		}
 	}
 	procInfo := p.getProcInfo(pid)
 	p.ensureFileOps(procInfo)
@@ -2405,7 +2533,7 @@ func resolveAtPath(pid int, dirfd int32, path string, emptyPath bool) (string, b
 		// The base is read, not walked as a link, so reaching it does not
 		// spend the pathname's 40-link budget: the kernel starts the walk AT
 		// that directory.
-		d, ok := readMagicLink(view, traceeBase(pid, dirfd))
+		d, ok := readMagicLink(pid, view, traceeBase(pid, dirfd))
 		if !ok {
 			return path, false
 		}
@@ -2470,7 +2598,8 @@ type atResolver func(pid int, dirfd int32, path string, emptyPath bool) (string,
 // bind-mount over a directory cilock sees unchanged). Names stay the tracee's.
 //
 // ok is false, and nothing is placed, when the tracee's root is not cilock's
-// (chroot, pivot_root: the tracee's "/tmp" is not the record's /tmp), when its
+// (chroot, pivot_root: the tracee's "/tmp" is not the record's /tmp), when a
+// userspace filesystem serves it, when its
 // pid namespace differs (its /proc/self is not the number cilock knows it
 // by), or when any of it cannot be read.
 //
@@ -2489,7 +2618,15 @@ func traceeView(pid int) (string, bool) {
 		return err == nil && os.SameFile(x, y)
 	}
 	proc := fmt.Sprintf("/proc/%d", pid)
-	root, ok := statMount(proc + "/root")
+	// A root a userspace filesystem serves (a container rootfs on
+	// fuse-overlayfs) is not stat'ed on the stop thread: the stat would ask
+	// its server, which may be a tracee waiting for this thread (#15610).
+	rootPin, ok, served := pinKernelServed(pid, proc+"/root")
+	if !ok || served {
+		return "", false
+	}
+	root, ok := statxMountByFD(rootPin, "", unix.AT_EMPTY_PATH)
+	_ = unix.Close(rootPin)
 	if !ok {
 		return "", false
 	}
@@ -2527,20 +2664,152 @@ const (
 // A mount belongs to one namespace, so an equal mount id means the rest of
 // the walk crosses the mounts the tracee sees. A kernel that cannot report
 // the mount id (before 5.8) places nothing through a magic link.
-func readMagicLink(view, link string) (string, bool) {
+func readMagicLink(pid int, view, link string) (string, bool) {
 	target, err := os.Readlink(link)
-	if err != nil || !filepath.IsAbs(target) {
+	if err != nil {
 		return "", false
 	}
-	obj, ok := statMount(link)
-	if !ok {
+	obj, err := unix.Open(link, unix.O_PATH|unix.O_CLOEXEC, 0)
+	if err != nil {
 		return "", false
 	}
-	named, ok := statMount(view + target)
-	if !ok || obj != named {
+	defer func() { _ = unix.Close(obj) }()
+	return magicLinkNames(pid, view, target, obj)
+}
+
+// magicLinkNames reports whether target, the text of a magic link, still
+// names obj, an O_PATH descriptor of the object the link jumps to (opening a
+// magic link O_PATH jumps without a lookup). Neither side is stat'ed until
+// its mount is known kernel-served, and target is walked one checked
+// component at a time (traceeWalk), so nothing here asks a filesystem a
+// tracee may serve (#15610).
+func magicLinkNames(pid int, view, target string, obj int) (string, bool) {
+	w, res := openTraceeWalk(pid, view)
+	if res != walkResolved {
+		return "", false
+	}
+	defer w.close()
+	if !magicLinkNamesInto(pid, w, target, obj) {
 		return "", false
 	}
 	return target, true
+}
+
+// magicLinkNamesInto is magicLinkNames walking target into w, from w's root:
+// on true, w stands on the object obj is, checked by identity, so a walk
+// that carries on from it continues from that very object and never walks
+// the name a second time (a rename in between could make it another).
+func magicLinkNamesInto(pid int, w *traceeWalk, target string, obj int) bool {
+	if !filepath.IsAbs(target) || fdServed(pid, obj) {
+		return false
+	}
+	have, ok := fdObject(obj)
+	if !ok {
+		return false
+	}
+	w.toRoot()
+	for _, c := range strings.Split(target, "/") {
+		if c == "" {
+			continue
+		}
+		fd, res := w.step(pid, c)
+		if res != walkResolved {
+			return false
+		}
+		w.push(fd)
+	}
+	named, ok := fdObject(w.top())
+	return ok && named == have
+}
+
+// fdObject is the identity of the kernel-served object fd refers to. Only
+// for a descriptor whose mount was checked: fstat on a FUSE file asks its
+// server.
+func fdObject(fd int) (mountedObject, bool) {
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil {
+		return mountedObject{}, false
+	}
+	mnt, ok := mountIDOf(os.Getpid(), fd)
+	if !ok {
+		return mountedObject{}, false
+	}
+	return mountedObject{dev: st.Dev, ino: st.Ino, mnt: uint64(mnt)}, true //nolint:gosec // G115: a mount id is not negative
+}
+
+// traceeWalk is a walk of the tracee's tree by descriptor: dirs[0] is its
+// root, each later one a directory the walk entered. Every step looks a
+// name up only in a directory this walk already found kernel-served, so a
+// mount made on a path the walk has passed changes nothing it looks up.
+type traceeWalk struct {
+	dirs []int
+}
+
+// openTraceeWalk starts a walk at the root of view (cilock's root for "").
+func openTraceeWalk(pid int, view string) (*traceeWalk, walkResult) {
+	fd, err := unix.Open(view+"/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, walkFailed
+	}
+	if fdServed(pid, fd) {
+		_ = unix.Close(fd)
+		return nil, walkUnnameable
+	}
+	return &traceeWalk{dirs: []int{fd}}, walkResolved
+}
+
+func (w *traceeWalk) top() int { return w.dirs[len(w.dirs)-1] }
+
+func (w *traceeWalk) push(fd int) { w.dirs = append(w.dirs, fd) }
+
+// up is "..": back to the directory entered before this one (the root's
+// parent is the root).
+func (w *traceeWalk) up() {
+	if len(w.dirs) > 1 {
+		_ = unix.Close(w.top())
+		w.dirs = w.dirs[:len(w.dirs)-1]
+	}
+}
+
+// toRoot is an absolute symlink's restart.
+func (w *traceeWalk) toRoot() {
+	for len(w.dirs) > 1 {
+		w.up()
+	}
+}
+
+func (w *traceeWalk) close() {
+	for _, fd := range w.dirs {
+		_ = unix.Close(fd)
+	}
+	w.dirs = nil
+}
+
+// step opens name c in the current directory, O_PATH and without following
+// a final link: the lookup is in the current directory's filesystem, which
+// the walk found kernel-served, and lands on any mount there without asking
+// the mounted filesystem anything. A landing on a userspace-served mount
+// ends the walk unnameable before anything looks below it (#15610).
+func (w *traceeWalk) step(pid int, c string) (int, walkResult) {
+	fd, err := unix.Openat(w.top(), c, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+			return -1, walkFailed
+		}
+		return -1, walkUnnameable
+	}
+	if fdServed(pid, fd) {
+		_ = unix.Close(fd)
+		return -1, walkUnnameable
+	}
+	return fd, walkResolved
+}
+
+// fdServed reports whether fd's mount is userspace-served (or unknown), from
+// this process's fdinfo and pid's mount table.
+func fdServed(pid, fd int) bool {
+	id, ok := mountIDOf(os.Getpid(), fd)
+	return !ok || servedByMountID(pid, id)
 }
 
 // mountedObject is a file's identity together with the mount it was reached on.
@@ -2700,16 +2969,16 @@ const (
 // cilock's /proc is (same device), and whether dir is that procfs's root
 // (inode 1), the only directory with self and thread-self in it. A directory
 // that cannot be inspected is procfsOther, so nothing is placed through it.
-func procfsAt(dir string) (procfsKind, bool) {
+func procfsAt(dir int) (procfsKind, bool) {
 	var fs unix.Statfs_t
-	if err := unix.Statfs(dir, &fs); err != nil {
+	if err := unix.Fstatfs(dir, &fs); err != nil {
 		return procfsOther, false
 	}
 	if fs.Type != unix.PROC_SUPER_MAGIC {
 		return notProcfs, false
 	}
 	var st, ours unix.Stat_t
-	if unix.Stat(dir, &st) != nil || unix.Stat("/proc", &ours) != nil || st.Dev != ours.Dev {
+	if unix.Fstat(dir, &st) != nil || unix.Stat("/proc", &ours) != nil || st.Dev != ours.Dev {
 		return procfsOther, false
 	}
 	return procfsOurs, st.Ino == 1
@@ -2723,8 +2992,18 @@ func procfsAt(dir string) (procfsKind, bool) {
 // the tracee's: /proc/self is its process (tgid), /proc/thread-self its
 // thread. EvalSymlinks would sign /proc/self/cwd/a under cilock's cwd.
 func resolveForTracee(pid int, view, p string) (string, walkResult) {
+	dest, pin, w := walkTraceeName(pid, view, p, false)
+	_ = pin // -1: not kept
+	return dest, w
+}
+
+// walkTraceeName is resolveForTracee, and with keep it also returns an
+// O_PATH descriptor of the object the walk resolved (the caller closes it):
+// the walk checked that object's mount, and a name walked again afterwards
+// may cross a mount made since.
+func walkTraceeName(pid int, view, p string, keep bool) (string, int, walkResult) {
 	if !filepath.IsAbs(p) {
-		return "", walkFailed
+		return "", -1, walkFailed
 	}
 	tid := strconv.Itoa(pid)
 	self := ""
@@ -2739,6 +3018,11 @@ func resolveForTracee(pid int, view, p string) (string, walkResult) {
 		}
 		return self
 	}
+	w, res := openTraceeWalk(pid, view)
+	if res != walkResolved {
+		return "", -1, res
+	}
+	defer w.close()
 	dest := "/"
 	links := 0
 	rest := p
@@ -2750,14 +3034,15 @@ func resolveForTracee(pid int, view, p string) (string, walkResult) {
 			continue
 		case "..":
 			dest = filepath.Dir(dest)
+			w.up()
 			continue
 		}
 		if c == "self" || c == "thread-self" {
 			// Known by what the directory is, not by its name: procfs
 			// mounted at /altproc has a self too.
-			switch kind, root := procfsAt(view + dest); {
+			switch kind, root := procfsAt(w.top()); {
 			case kind == procfsOther:
-				return "", walkUnnameable
+				return "", -1, walkUnnameable
 			case kind == procfsOurs && root && c == "self":
 				c = selfID()
 			case kind == procfsOurs && root:
@@ -2765,35 +3050,53 @@ func resolveForTracee(pid int, view, p string) (string, walkResult) {
 			}
 		}
 		next := filepath.Join(dest, c)
-		fi, err := os.Lstat(view + next)
-		if err != nil {
-			return "", walkFailed
+		// A lookup on a userspace-served mount is a request to its server,
+		// which may be a tracee waiting for this thread (#15610): step stops
+		// on it, and nothing below it is looked up.
+		fd, res := w.step(pid, c)
+		if res != walkResolved {
+			return "", -1, res
 		}
-		if fi.Mode()&os.ModeSymlink == 0 {
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) != nil {
+			_ = unix.Close(fd)
+			return "", -1, walkFailed
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFLNK {
+			w.push(fd)
 			dest = next
 			continue
 		}
 		if links++; links > maxTraceeLinks {
-			return "", walkFailed
+			_ = unix.Close(fd)
+			return "", -1, walkFailed
 		}
-		target, err := os.Readlink(view + next)
+		target, err := readlinkFd(fd)
+		_ = unix.Close(fd)
 		if err != nil {
-			return "", walkFailed
+			return "", -1, walkFailed
 		}
-		switch kind, atRoot := procfsAt(view + dest); {
+		switch kind, atRoot := procfsAt(w.top()); {
 		case kind == procfsOther:
-			return "", walkUnnameable
+			return "", -1, walkUnnameable
 		case kind == procfsOurs && filepath.IsAbs(target):
 			// A procfs link with an absolute target is a magic link
 			// (fd/N, cwd, root, exe, map_files/<range>, ...): the kernel
 			// jumps to the object itself and the text is only a display
 			// name. Believe it only when it still names that object, or
 			// the op cannot be placed.
-			named, ok := readMagicLink(view, view+next)
-			if !ok {
-				return "", walkUnnameable
+			obj, err := unix.Openat(w.top(), c, unix.O_PATH|unix.O_CLOEXEC, 0)
+			if err != nil {
+				return "", -1, walkUnnameable
 			}
-			dest = named
+			// The walk is rebuilt on the object itself, checked by
+			// identity, and carries on from there.
+			ok := magicLinkNamesInto(pid, w, target, obj)
+			_ = unix.Close(obj)
+			if !ok {
+				return "", -1, walkUnnameable
+			}
+			dest = filepath.Clean(target)
 			continue
 		case kind == procfsOurs && !atRoot:
 			// Every symlink below procfs's root is a magic link, and one
@@ -2803,14 +3106,37 @@ func resolveForTracee(pid int, view, p string) (string, walkResult) {
 			// /proc/<pid>/fd/N with nothing marking it unplaced (review
 			// round 8 on #13474). Only the links at procfs's root (mounts ->
 			// self/mounts, net -> self/net) are ordinary ones.
-			return "", walkUnnameable
+			return "", -1, walkUnnameable
 		}
 		if filepath.IsAbs(target) {
 			dest = "/"
+			w.toRoot()
 		}
 		rest = target + "/" + rest
 	}
-	return dest, walkResolved
+	if !keep {
+		return dest, -1, walkResolved
+	}
+	pin, err := unix.FcntlInt(uintptr(w.top()), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return "", -1, walkUnnameable
+	}
+	return dest, pin, walkResolved
+}
+
+// readlinkFd reads the target of the symlink an O_PATH, no-follow descriptor
+// refers to (readlinkat with an empty name).
+func readlinkFd(fd int) (string, error) {
+	for n := 256; ; n *= 2 {
+		buf := make([]byte, n)
+		m, err := unix.Readlinkat(fd, "", buf)
+		if err != nil {
+			return "", err
+		}
+		if m < n {
+			return string(buf[:m]), nil
+		}
+	}
 }
 
 // readAtPath reads a path argument from the tracee and resolves it. ok is
