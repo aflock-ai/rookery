@@ -2005,6 +2005,7 @@ emit_security(__u32 syscall_nr,
 #define CILOCK_SEC_SENDFILE        115
 #define CILOCK_SEC_MMAP            116
 #define CILOCK_SEC_WRITE_PERM      117
+#define CILOCK_SEC_WROTE           118
 
 // Note: PT_REGS_PARMn_CORE_SYSCALL reads syscall args 1-based; the
 // emit_security helper takes arg0..arg3 in 0-based order.
@@ -2247,6 +2248,66 @@ int BPF_PROG(fentry_security_file_permission, struct file *file, int mask)
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
         bump_drop(DROP_BUCKET_OPENAT);
+    return 0;
+}
+
+// ───── bytes written: the file a write(2) / pwrite64(2) changed ─────
+//
+// The permission hook above fires before the write, so it cannot tell a write
+// that moved bytes from one that moved none (a zero-length write, a failed
+// one). vfs_write's return is the count the kernel transferred, and its file
+// argument is the struct file the kernel resolved for that same call, so a
+// dup2 over the fd cannot make it name another file. One event per
+// (task, file lifetime) whose write returned > 0; anything else emits nothing
+// and the file stays unproven.
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 8192);
+    __type(key, struct mmap_dedup_key);
+    __type(value, __u8);
+} wrote_seen SEC(".maps");
+
+SEC("fexit/vfs_write")
+int BPF_PROG(fexit_vfs_write, struct file *file, const char *buf, size_t count, loff_t *pos, long ret)
+{
+    if (ret <= 0) return 0;
+    __u32 zero = 0;
+    __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
+    if (!enabled || *enabled == 0) return 0;
+    __u64 pid_tgid = bpf_get_current_pid_tgid();
+    if (!task_is_watched((__u32)(pid_tgid & 0xffffffff), (__u32)(pid_tgid >> 32))) return 0;
+    if (!file) return 0;
+    struct inode *inode = BPF_CORE_READ(file, f_inode);
+    if (!inode) return 0;
+    if ((BPF_CORE_READ(inode, i_mode) & S_IFMT_MASK) != S_IFREG_MODE) return 0;
+
+    struct mmap_dedup_key k = {
+        .pid  = (__u32)(pid_tgid & 0xffffffff),
+        .dev  = (__u32)BPF_CORE_READ(inode, i_sb, s_dev),
+        .ino  = (__u64)BPF_CORE_READ(inode, i_ino),
+        .file = (__u64)file,
+        .gen  = (__u32)BPF_CORE_READ(inode, i_generation),
+    };
+    if (bpf_map_lookup_elem(&wrote_seen, &k)) return 0;
+
+    __u32 cur_pid, cur_tgid, cur_ppid;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return 0;
+    struct security_event ev = {};
+    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid, cur_ppid);
+    ev.syscall_nr = CILOCK_SEC_WROTE;
+    ev._pad = k.dev;
+    ev.args[0] = (__u64)ret;
+    ev.args[1] = (__u64)k.gen << 32;
+    ev.args[2] = (__u64)-1;
+    ev.args[3] = k.ino;
+    bpf_get_current_comm(ev.comm, sizeof(ev.comm));
+    // Remember the file only once its event is in the ring: a dropped event
+    // must not suppress the next write's.
+    __u8 one = 1;
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
+    else
+        bpf_map_update_elem(&wrote_seen, &k, &one, BPF_ANY);
     return 0;
 }
 

@@ -963,6 +963,12 @@ type ProcessInfo struct {
 	Network          *NetworkActivity `json:"network,omitempty"`
 	FileOps          *FileActivity    `json:"fileOps,omitempty"`
 	SyscallEvents    []SyscallEvent   `json:"syscallEvents,omitempty"`
+	// writtenInodes are the files (st_dev, st_ino, i_generation) a write by
+	// this process returned > 0 on, as the kernel resolved them for that call
+	// (eBPF fexit/vfs_write). Not attested; TraceOutputs reads it to tell a
+	// file the command wrote from one it only moved or opened, whatever name
+	// each has by then (#15678).
+	writtenInodes map[fileID]struct{}
 	// permittedWrites are the regular files this process asked the kernel for
 	// write permission on (eBPF security_file_permission, MAY_WRITE): the
 	// evidence for writes with no byte-counted event. Not attested; it only
@@ -1855,7 +1861,10 @@ type CommandRun struct {
 	ebpfNamesUnverified uint64
 	ebpfMmapsUnnamed    uint64
 	// ebpfSendHookAttached: the security_socket_sendmsg probe attached (#14821).
-	ebpfSendHookAttached  bool
+	ebpfSendHookAttached bool
+	// writtenFilesSeen: fexit/vfs_write attached, so Processes' writtenInodes
+	// are every file a write moved bytes to (#15678).
+	writtenFilesSeen      bool
 	execCmdlinesTruncated uint64
 	poolHashesDeferred    uint64
 	eventsRejected        uint64
@@ -2542,6 +2551,13 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			claims.dispute(newP)
 		}
 	}
+	// A rename moves the inode and leaves its mtime alone, so a file that was
+	// written under one name and renamed into place carries the mtime of that
+	// write. The write is recorded under the old name, and the records name
+	// paths, not files: reasoning from a rename to the write behind it breaks
+	// on every reuse of a name (mv a b; write a; ...). So the question asked
+	// at export is about the file: was the inode now at this path written?
+	written := newWriteEvidence(countedWrites, rc.writtenFilesSeen, rc.Processes)
 	writtenDigests := claims.digests()
 
 	out := make(map[string]attestation.CaptureEntry, len(writePaths))
@@ -2555,7 +2571,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		// reading the final file failed "mismatched digests"). The survivor
 		// walk below already treats read files this way, but it skips .git and
 		// never leaves the workdir. One that is gone at exit stays out.
-		if readPaths[p] && !rc.writtenInWindowAndSurvives(p, countedWrites[p]) {
+		if readPaths[p] && !rc.writtenInWindowAndSurvives(p, written) {
 			continue
 		}
 		// Cache classification deliberately does NOT happen here.
@@ -2601,7 +2617,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		// every write path (sys_write, mmap+msync, writev,
 		// copy_file_range, rename) updates mtime. Compare against
 		// the snapshot captured in runCmd just before exec.
-		if floor := rc.writeFloor(countedWrites[p]); !floor.IsZero() && info.ModTime().Before(floor) {
+		if floor := rc.writeFloor(written.counted(p, info)); !floor.IsZero() && info.ModTime().Before(floor) {
 			// Pre-existing AND untouched during the trace. Skip:
 			// it's not a product, regardless of what the trace
 			// thought it saw. Don't emit a witness-only entry —
@@ -2705,13 +2721,113 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 // writtenInWindowAndSurvives reports whether p is a regular file at exit whose
 // mtime is not before the trace started (writeFloor): the test the survivor
 // walk uses, widened for a path the command wrote bytes to.
-func (rc *CommandRun) writtenInWindowAndSurvives(p string, counted bool) bool {
+func (rc *CommandRun) writtenInWindowAndSurvives(p string, written writeEvidence) bool {
 	info, err := os.Stat(p)
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	floor := rc.writeFloor(counted)
+	floor := rc.writeFloor(written.counted(p, info))
 	return floor.IsZero() || !info.ModTime().Before(floor)
+}
+
+// readInodeGeneration opens the file at a path and reports its fileID,
+// generation included. Set only where a tracer records written files (Linux eBPF);
+// elsewhere it is nil and no file was recorded to compare with.
+var readInodeGeneration func(path string) (fileID, error)
+
+// errNoGeneration is readInodeGeneration's answer for a filesystem that keeps
+// no generation it will report.
+var errNoGeneration = errors.New("filesystem reports no inode generation")
+
+// fileID names a file by st_dev, st_ino and i_generation.
+type fileID struct {
+	dev, ino uint64
+	gen      uint32
+}
+
+// fileIDOf is the fileID of a stat result, in the encoding the eBPF tracer
+// reports for an open (ebpf.OpenatEvent.Dev and Ino). It reports false where
+// the platform gives a stat no inode.
+func fileIDOf(info os.FileInfo) (fileID, bool) {
+	id, ok := identityFromInfo(info)
+	if !ok || id.ino == 0 {
+		return fileID{}, false
+	}
+	return fileID{dev: id.dev, ino: id.ino}, true
+}
+
+// writeEvidence is what the trace shows the command wrote bytes to. The
+// records name paths, and a name is not a file: write a; mv a b; ln x a leaves
+// a write recorded on a while a holds x and the written file sits at b. And a
+// write record says a write was asked for, not that bytes moved: a zero-length
+// or failed write, an fd dup2'd over since its open, a permission check that
+// came to nothing all leave records. So where the tracer reports, from the
+// return of each write, the file the kernel wrote (fexit/vfs_write: dev, ino,
+// generation), only those files count, at whatever name they have at exit, and
+// no name speaks for anything. Without that hook (ptrace, a kernel the hook
+// does not attach on) the names are all the evidence there is.
+//
+// Identity decides only among paths the trace already names (a write path, a
+// rename or link destination): nothing scans the filesystem for a file whose
+// inode matches. An inode number an unlink freed can be handed to a new file;
+// the generation tells them apart where the filesystem reports one, and where
+// it reports none, whatever holds the reused number was created during the
+// run, so its mtime is not before the start.
+type writeEvidence struct {
+	byName map[string]bool     // nil when files decide
+	files  map[fileID]struct{} // written files, generation included
+	inodes map[fileID]struct{} // the same, generation zeroed
+}
+
+// newWriteEvidence takes the paths written by name and whether the trace
+// reported written files (filesSeen); with them, names do not count.
+func newWriteEvidence(counted map[string]bool, filesSeen bool, procs []ProcessInfo) writeEvidence {
+	w := writeEvidence{files: make(map[fileID]struct{}), inodes: make(map[fileID]struct{})}
+	if !filesSeen {
+		w.byName = counted
+	}
+	for i := range procs {
+		for id := range procs[i].writtenInodes {
+			w.files[id] = struct{}{}
+			id.gen = 0
+			w.inodes[id] = struct{}{}
+		}
+	}
+	return w
+}
+
+// counted reports whether p, which stats as info, was written: as a file the
+// tracer saw bytes reach, or by name where names are the only evidence.
+// Anything that leaves the file at p unidentified (no inode in info, a file
+// that could not be opened to read its generation, or one that is not the
+// file info described) is not a match; only a filesystem that keeps no
+// generation lets dev and ino decide alone.
+func (w writeEvidence) counted(p string, info os.FileInfo) bool {
+	if w.byName[p] {
+		return true
+	}
+	if info == nil {
+		return false
+	}
+	id, ok := fileIDOf(info)
+	if !ok {
+		return false
+	}
+	if _, hit := w.inodes[id]; !hit || readInodeGeneration == nil {
+		return hit
+	}
+	got, err := readInodeGeneration(p)
+	if got.dev != id.dev || got.ino != id.ino {
+		return false
+	}
+	if errors.Is(err, errNoGeneration) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	_, hit := w.files[got]
+	return hit
 }
 
 // mapSharedFlag is MAP_SHARED in an mmap event's flags argument (also set in

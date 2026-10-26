@@ -148,3 +148,23 @@ func TestDecodeMmapSecurityEventUnpacksTheIdentity(t *testing.T) {
 		t.Fatalf("decoded %+v", ev)
 	}
 }
+
+// A wrote event (fexit/vfs_write) carries the count the write returned in
+// args[0] and the written file's generation in args[1]'s high word.
+func TestDecodeWroteSecurityEventUnpacksTheWrittenFile(t *testing.T) {
+	raw := make([]byte, securityEventSize)
+	const syscallOff = 32 + taskCommLen
+	binary.LittleEndian.PutUint32(raw[syscallOff:], SecWrote)
+	binary.LittleEndian.PutUint32(raw[syscallOff+4:], 259<<20|3)
+	binary.LittleEndian.PutUint64(raw[syscallOff+8:], 4096)
+	binary.LittleEndian.PutUint64(raw[syscallOff+16:], 0x1234<<32)
+	binary.LittleEndian.PutUint64(raw[syscallOff+24:], ^uint64(0))
+	binary.LittleEndian.PutUint64(raw[syscallOff+32:], 42)
+	ev, err := decodeSecurityEvent(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Args != [4]uint64{4096, 0, ^uint64(0), 42} || ev.Gen != 0x1234 || ev.Dev != unix.Mkdev(259, 3) {
+		t.Fatalf("decoded %+v", ev)
+	}
+}

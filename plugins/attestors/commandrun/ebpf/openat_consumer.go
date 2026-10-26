@@ -453,7 +453,10 @@ type Consumer struct {
 	pathIdentHooks int
 	// sendHook is true when the security_socket_sendmsg probe attached.
 	// Without it no datagram, raw or packet send is seen (#14821).
-	sendHook       bool
+	sendHook bool
+	// wroteHook is true when fexit/vfs_write attached: every write that moved
+	// bytes to a regular file is reported with the file it reached.
+	wroteHook      bool
 	coll           *ebpf.Collection
 	links          []link.Link
 	reader         *ringbuf.Reader
@@ -692,6 +695,18 @@ func Open() (*Consumer, error) {
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: fentry/security_file_permission attach failed (%s); writes without a byte-counted event get no write-permission evidence\n", verboseErr(err))
 		} else {
 			c.links = append(c.links, l)
+		}
+	}
+
+	// Bytes reaching a regular file (#15678): the file a write returned > 0
+	// on. Without it a written file is known only by name.
+	if prog, ok := coll.Programs["fexit_vfs_write"]; ok {
+		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "cilock-ebpf: fexit/vfs_write attach failed (%s); written files are judged by name only\n", verboseErr(err))
+		} else {
+			c.links = append(c.links, l)
+			c.wroteHook = true
 		}
 	}
 
@@ -1853,7 +1868,7 @@ func decodeSecurityEvent(raw []byte) (*SecurityEvent, error) {
 	for i := 0; i < 4; i++ {
 		ev.Args[i] = binary.LittleEndian.Uint64(raw[argsOff+i*8:])
 	}
-	if ev.SyscallNr == SecWritePerm {
+	if ev.SyscallNr == SecWritePerm || ev.SyscallNr == SecWrote {
 		// Same inode-lifetime layout as an mmap event; the BPF side always
 		// read the identity from the struct file the kernel is checking.
 		ev.Gen = uint32(ev.Args[1] >> 32)
@@ -1877,6 +1892,12 @@ const secMmap = 116
 // write permission on a regular file (security_file_permission, MAY_WRITE).
 // Dev, Gen and Args[3] name the inode lifetime; Args[2] is -1 (no fd).
 const SecWritePerm = 117
+
+// SecWrote is CILOCK_SEC_WROTE: a write(2) or pwrite64(2) by a traced task
+// returned > 0 on a regular file (fexit/vfs_write). Dev, Gen and Args[3] name
+// the inode lifetime of the struct file the kernel wrote; Args[0] is the
+// count returned. It is the only evidence that bytes reached a file.
+const SecWrote = 118
 
 func decodeWriteEvent(raw []byte) (*WriteEvent, error) {
 	if len(raw) < writeEventSize {
@@ -2070,6 +2091,9 @@ const SendHookSymbol = "security_socket_sendmsg"
 // the trace saw none of the build's datagram, raw or packet sends, and the
 // tracer records that as egress it could not observe.
 func (c *Consumer) SendHookAttached() bool { return c != nil && c.sendHook }
+
+// WroteHookAttached reports whether fexit/vfs_write attached (SecWrote events).
+func (c *Consumer) WroteHookAttached() bool { return c != nil && c.wroteHook }
 
 func (c *Consumer) Close() error {
 	if c == nil || !c.closing.CompareAndSwap(false, true) {

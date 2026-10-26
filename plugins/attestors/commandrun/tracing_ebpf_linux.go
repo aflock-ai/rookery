@@ -455,6 +455,8 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				switch secEv.SyscallNr {
 				case ebpf.SecWritePerm:
 					recordEBPFWritePermission(pctx, secEv, openByInode[ebpfInode{dev: secEv.Dev, ino: secEv.Args[3], gen: secEv.Gen}])
+				case ebpf.SecWrote:
+					recordEBPFWrote(pctx, secEv)
 				case ebpfSecMmap:
 					resolvedPaths = fdResolvedPaths{Primary: mmapPath(secEv, openAt, openByInode)}
 					recordEBPFSecurity(pctx, secEv, resolvedPaths)
@@ -757,6 +759,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.ringbufDropReadTap = rDrops
 	pctx.mu.Lock()
 	r.ebpfSendHookAttached = consumer.SendHookAttached()
+	r.writtenFilesSeen = consumer.WroteHookAttached()
 	// Read before Close: the counts live on the links Close releases.
 	r.probeMisses = ebpfProbeMisses(consumer.ProbesMissed())
 	if !r.ebpfSendHookAttached {
@@ -1474,6 +1477,23 @@ func recordEBPFWritePermission(pctx *ptraceContext, ev *ebpf.SecurityEvent, path
 	defer pctx.mu.Unlock()
 	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
 	procInfo.permittedWrites = append(procInfo.permittedWrites, path)
+}
+
+// recordEBPFWrote keeps the file a write returned > 0 on (fexit/vfs_write):
+// the inode lifetime of the struct file the kernel wrote in that call, so no
+// fd rebind, zero-length or failed write can put a file here.
+func recordEBPFWrote(pctx *ptraceContext, ev *ebpf.SecurityEvent) {
+	ino := ev.Args[3]
+	if ino == 0 || ev.Args[0] == 0 {
+		return
+	}
+	pctx.mu.Lock()
+	defer pctx.mu.Unlock()
+	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
+	if procInfo.writtenInodes == nil {
+		procInfo.writtenInodes = make(map[fileID]struct{})
+	}
+	procInfo.writtenInodes[fileID{dev: ev.Dev, ino: ino, gen: ev.Gen}] = struct{}{}
 }
 
 func recordEBPFSecurity(pctx *ptraceContext, ev *ebpf.SecurityEvent, paths fdResolvedPaths) {
