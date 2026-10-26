@@ -1252,6 +1252,14 @@ type TraceDiagnostics struct {
 	// read or write through them (#15638). Each is a files-inherited gap.
 	InheritedFiles []string `json:"inheritedFiles,omitempty"`
 
+	// ClockSteppedBackMs is how far the wall clock fell behind the monotonic
+	// clock over the run, in milliseconds, when it fell behind by more than
+	// clockStepThreshold: a step (NTP, chrony, settimeofday). Products are
+	// judged by file mtime against the start time, so a file written after a
+	// backward step can look older than the start and be missed. It is a
+	// clock-stepped-back gap.
+	ClockSteppedBackMs int64 `json:"clockSteppedBackMs,omitempty"`
+
 	// FanotifyAvailable reports whether the fanotify integrity gate
 	// was active for this trace. true = every open under the workspace
 	// mount was synchronously hashed by the kernel-blocking handler;
@@ -1777,6 +1785,15 @@ type CommandRun struct {
 	// Critical when write-tap misses an overwrite — without this we'd
 	// hash a pre-build file and falsely emit it as a product.
 	traceStartTime time.Time
+
+	// traceStartCoarse is CLOCK_REALTIME_COARSE read just before
+	// traceStartTime (coarseNow; zero where there is no such clock). A file's
+	// mtime is stamped from the coarse clock, which lags the fine clock
+	// traceStartTime came from by up to a tick, so a file the command wrote a
+	// moment after the start can carry an mtime before traceStartTime. A path
+	// the command wrote bytes to is judged against this reading instead
+	// (writeFloor) so that lag cannot drop it as pre-existing (#15639).
+	traceStartCoarse time.Time
 
 	// prePaths is the set of absolute file paths under traceeWorkdir
 	// that existed BEFORE the trace started. Populated by runCmd's
@@ -2437,6 +2454,11 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// is final, so a later rename carry cannot reinstate one side of it.
 	claims := newWriteTapClaims(len(rc.Processes) * 8)
 	writePaths := make(map[string]bool, 256)
+	// countedWrites are the paths some process wrote bytes to: a write the
+	// kernel completed, which changed the file whatever its mtime says. A write
+	// recorded with 0 bytes (an open for write, a link or rename destination)
+	// says the command touched the name, not that the file changed.
+	countedWrites := make(map[string]bool, 64)
 	for i := range rc.Processes {
 		for path, ds := range rc.Processes[i].WrittenDigests {
 			if path == "" {
@@ -2452,7 +2474,11 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		}
 		for _, w := range fo.Writes {
 			if w.Path != "" {
-				writePaths[resolvePath(w.Path)] = true
+				p := resolvePath(w.Path)
+				writePaths[p] = true
+				if w.Bytes > 0 {
+					countedWrites[p] = true
+				}
 			}
 		}
 	}
@@ -2493,7 +2519,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		// reading the final file failed "mismatched digests"). The survivor
 		// walk below already treats read files this way, but it skips .git and
 		// never leaves the workdir. One that is gone at exit stays out.
-		if readPaths[p] && !rc.writtenInWindowAndSurvives(p) {
+		if readPaths[p] && !rc.writtenInWindowAndSurvives(p, countedWrites[p]) {
 			continue
 		}
 		// Cache classification deliberately does NOT happen here.
@@ -2539,7 +2565,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		// every write path (sys_write, mmap+msync, writev,
 		// copy_file_range, rename) updates mtime. Compare against
 		// the snapshot captured in runCmd just before exec.
-		if !rc.traceStartTime.IsZero() && info.ModTime().Before(rc.traceStartTime) {
+		if floor := rc.writeFloor(countedWrites[p]); !floor.IsZero() && info.ModTime().Before(floor) {
 			// Pre-existing AND untouched during the trace. Skip:
 			// it's not a product, regardless of what the trace
 			// thought it saw. Don't emit a witness-only entry —
@@ -2641,13 +2667,33 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 }
 
 // writtenInWindowAndSurvives reports whether p is a regular file at exit whose
-// mtime is not before the trace started: the same test the survivor walk uses.
-func (rc *CommandRun) writtenInWindowAndSurvives(p string) bool {
+// mtime is not before the trace started (writeFloor): the test the survivor
+// walk uses, widened for a path the command wrote bytes to.
+func (rc *CommandRun) writtenInWindowAndSurvives(p string, counted bool) bool {
 	info, err := os.Stat(p)
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	return rc.traceStartTime.IsZero() || !info.ModTime().Before(rc.traceStartTime)
+	floor := rc.writeFloor(counted)
+	return floor.IsZero() || !info.ModTime().Before(floor)
+}
+
+// writeFloor is the instant before which a file's mtime says it was not
+// written during the trace. It is the start itself, except for a path the
+// command wrote bytes to (counted): there it is the coarse reading taken
+// beside the start, since an mtime comes from the coarse clock and lags the
+// fine one by up to a tick (#15639). A completed write is evidence the file
+// changed, so the lag cannot make an untouched file a product. Nothing else
+// gets the wider floor: not the survivor walk, which has no record of the
+// command touching the file, and not a write recorded with 0 bytes (an open
+// for write, a link or rename destination), which a lock file or a database
+// the command only read also leaves behind. A file the harness wrote a moment
+// before the start must not become a product because the command opened it.
+func (rc *CommandRun) writeFloor(counted bool) time.Time {
+	if counted && !rc.traceStartCoarse.IsZero() && rc.traceStartCoarse.Before(rc.traceStartTime) {
+		return rc.traceStartCoarse
+	}
+	return rc.traceStartTime
 }
 
 // TraceCacheArtifacts returns the files the tracee wrote into
@@ -3264,6 +3310,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	// creations. Done immediately before c.Start() so the time
 	// boundary is tight. A walk that could not see everything does not
 	// abort the trace; it marks prePathsIncomplete instead.
+	r.traceStartCoarse = coarseNow() // before the fine reading, so it is never the later of the two
 	r.traceStartTime = time.Now()
 	var prePathsComplete bool
 	r.prePaths, prePathsComplete = snapshotPrePaths(r.traceeWorkdir, r.prewalkSkipDirs, r.prewalkIncludeDirs)
@@ -3473,6 +3520,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.PtraceNameRaces = r.ptraceNameRaces
 			r.Summary.Diagnostics.PtraceNamesUnproven = r.ptraceNamesUnproven
 			r.Summary.Diagnostics.InheritedFiles = uncoveredInheritedFiles(r.inheritedFiles, r.inheritedSeeded)
+			r.Summary.Diagnostics.ClockSteppedBackMs = clockSteppedSince(r.traceStartTime, time.Now()).Milliseconds()
 			r.Summary.Diagnostics.PtraceIOUringDenied = r.ptraceIOUringDenied
 			r.Summary.Diagnostics.PtraceIOUringUntraced = r.ptraceIOUringUntraced
 			// Coverage is derived LAST, from the diagnostics just

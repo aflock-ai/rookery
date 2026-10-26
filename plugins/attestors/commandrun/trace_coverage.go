@@ -100,6 +100,11 @@ const (
 	// the trace. A read or write through such a descriptor makes no open, so
 	// neither the tracer nor fanotify records the file (#15638).
 	GapFilesInherited = "files-inherited"
+	// GapClockSteppedBack: the wall clock fell behind the monotonic clock
+	// during the run (a step by NTP, chrony or settimeofday). A product is a
+	// file whose mtime is not before the start, so one written after a
+	// backward step can look older than the start and be missing (#15639).
+	GapClockSteppedBack = "clock-stepped-back"
 	// GapProbeEventsMissed: probe hits the kernel did not run the eBPF
 	// program for, so their events were never emitted. GapProbeMissesUnmeasured:
 	// probes whose missed count the kernel does not report.
@@ -394,6 +399,11 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 		addCount(GapProbeMissesUnmeasured, d.ProbesMissedUnmeasured,
 			"probes whose missed count could not be read (neither link info, Linux 6.7 on, nor tracefs's kprobe_profile); events they skipped are counted nowhere")
 		addCount(GapFilesInherited, uint64(len(d.InheritedFiles)), inheritedFilesDetail(d.InheritedFiles))
+		if d.ClockSteppedBackMs > 0 {
+			add(GapClockSteppedBack, 1, fmt.Sprintf("the wall clock fell %d ms behind the monotonic clock during the run (a step); "+
+				"products are decided by file mtime against the start time, so files written after the step may look older than "+
+				"the start and be missing from the products", d.ClockSteppedBackMs))
+		}
 		c.Network = deriveNetworkCoverage(in.Backend, d)
 		if !c.Network.Complete {
 			add(GapNetworkPathsUnobserved, c.Network.Lost, fmt.Sprintf("network paths this trace does not record every "+
