@@ -480,6 +480,8 @@ func Open() (*Consumer, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		return nil, fmt.Errorf("remove memlock: %w", err)
 	}
+	// /proc/kallsyms and the heavy programs' kernel BTF are read beside the load, not in line.
+	prefetch := startLoadPrefetch()
 
 	// CILOCK_DEV_BPF_OBJECT_PATH overrides the embedded .bpf.o. This is
 	// the GHA-on-hosted-runner escape hatch: the checked-in BPF object
@@ -588,7 +590,7 @@ func Open() (*Consumer, error) {
 		}
 	}
 
-	coll, err := ebpf.NewCollection(spec)
+	coll, err := newCollectionParallel(spec, prefetch)
 	if err != nil && tryRebuild && looksLikeCOREFailure(err) {
 		// First attempt failed with the CO-RE poison pattern (typically:
 		// shipped .bpf.o was built for a different arch / against a
@@ -615,7 +617,7 @@ func Open() (*Consumer, error) {
 				}
 			}
 		}
-		coll, err = ebpf.NewCollection(spec2)
+		coll, err = newCollectionParallel(spec2, prefetch)
 		if err == nil {
 			fmt.Fprintln(os.Stderr, "cilock-ebpf: rebuilt BPF object loaded successfully")
 		}
@@ -890,7 +892,7 @@ func Open() (*Consumer, error) {
 	// /proc/kallsyms hides from a process without CAP_SYSLOG, the entry stays
 	// zero and those names are counted unproven instead.
 	if cfg, ok := coll.Maps["kname_cfg_map"]; ok {
-		if addr := kallsymsAddr("/proc/kallsyms", KnameMountLockSymbol); addr != 0 {
+		if addr := prefetch.MountLockAddr(); addr != 0 {
 			if err := cfg.Put(uint32(0), addr); err != nil {
 				_ = c.Close()
 				return nil, fmt.Errorf("kname_cfg_map: %w", err)
