@@ -69,6 +69,9 @@ const (
 	GapOpensUnhashed        = "opens-unhashed"
 	GapSyscallsUntraced     = "syscalls-untraced"
 	GapSyscallStopsLost     = "syscall-stops-lost"
+	// GapIOUringUntraced: io_uring rings the build set up or used under the
+	// ptrace tracer, whose reads, writes and opens it cannot record (#15627).
+	GapIOUringUntraced = "io-uring-untraced"
 	// GapPathResolvedAtEntry: rename and unlink names the ptrace tracer
 	// resolved through a symlink or `..` at the entry stop, bound to the
 	// filesystem as it was then.
@@ -255,7 +258,8 @@ type traceCoverageInput struct {
 // (tracing_linux.go handleSyscall). Kept next to the gap so the claim and the
 // code it describes are reviewed together.
 const ptraceUntracedSyscalls = "the ptrace backend records execve, execveat, open, creat, openat, openat2, " +
-	"open_by_handle_at and the network/file-op syscalls it has handlers for; io_uring file access is not recorded, and an " +
+	"open_by_handle_at and the network/file-op syscalls it has handlers for; io_uring is refused (CILOCK_PTRACE_IOURING), " +
+	"or, allowed, its file access is not recorded and is counted in io-uring-untraced; an " +
 	"execveat through a descriptor or relative path is recorded without its program path; openat2's O_CREAT and O_TRUNC " +
 	"are read from tracee memory, so a creation or truncation by a read-only openat2 may be missing from the writes"
 
@@ -406,6 +410,10 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 				"opens whose path, as read from the tracee's memory, named a different file than the kernel opened: the tracee rewrote it in between. The record carries the name from the kernel's side; each one is a tamper attempt")
 			addCount(GapPathNameUnproven, d.PtraceNamesUnproven,
 				"recorded path names that could not be proven to be the kernel's: an open whose file was gone, or whose descriptor a task sharing the table could replace; and every rename and unlink, recorded under the name read at entry, which ptrace cannot prove the kernel used")
+			addCount(GapIOUringUntraced, d.PtraceIOUringUntraced,
+				"io_uring rings set up, mapped or inherited open, and io_uring_enter and io_uring_register calls that ran: the files read and written "+
+					"through them are not in the materials or products (CILOCK_PTRACE_IOURING=deny refuses io_uring instead). I/O a process "+
+					"outside the trace performs for the build is beyond any tracer: docs/design/planned/io-channel-matrix.md, the untraced-collaborator limit")
 			addCount(GapSyscallStopsLost, d.PtraceSyscallStopsLost,
 				"syscall stops whose registers or arguments could not be read (process killed while stopped)")
 			addCount(GapPathResolvedAtEntry, d.PtracePathsResolvedAtEntry,

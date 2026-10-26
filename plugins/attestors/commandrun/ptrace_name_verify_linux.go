@@ -213,6 +213,11 @@ func (p *ptraceContext) noteFDMutation(tid int, r fdRange) {
 		p.fdMutations = make(map[int]fdRange)
 	}
 	p.fdMutations[tid] = r
+	for other := range p.pendingPasses {
+		if other != tid && p.sharesFDTable(other, tid) {
+			p.pendingPasses[other] = true
+		}
+	}
 	for other, po := range p.pendingOpens {
 		if other != tid && p.sharesFDTable(other, tid) {
 			po.addChurn(r)

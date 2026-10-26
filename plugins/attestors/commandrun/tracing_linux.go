@@ -184,6 +184,19 @@ type ptraceContext struct {
 	// inheritedSeeded: the inherited descriptors recordInheritedReads hashed
 	// as reads at attach.
 	inheritedSeeded []inheritedRead
+	// denyIOUring: io_uring_setup is refused with ENOSYS (EnvVarPtraceIOUring).
+	// ioUringSkipped holds the tasks stopped in a refused io_uring_setup
+	// until its exit stop. ioUringDeniedCount counts the refusals, and
+	// ioUringUntraced the rings set up and the io_uring_enter and
+	// io_uring_register calls that ran: I/O through them is not recorded.
+	denyIOUring        bool
+	ioUringSkipped     map[int]unix.Errno
+	ioUringDeniedCount uint64
+	ioUringUntraced    uint64
+	// pendingPasses holds the tasks inside a descriptor-passing call, and
+	// whether a task sharing their table has mutated it since the entry
+	// (notePassEntry).
+	pendingPasses map[int]bool
 	// pendingPathOps holds a rename's or unlink's names from its entry stop until its
 	// exit stop: it is recorded there, and only if the kernel succeeded.
 	pendingPathOps map[int]pendingPathOp
@@ -572,6 +585,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 		tlsPendingFDs:       make(map[string]pendingTLS),
 		fsVerityState:       r.fsVerityState,
 		cacheMatcher:        r.cacheMatcher,
+		denyIOUring:         ptraceIOUringDenied(),
 	}
 
 	// Dispatch on the backend preStartTracingSetup resolved before
@@ -610,6 +624,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	r.ptracePathsResolvedAtEntry = pctx.pathsResolvedAtEntry
 	r.ptraceNameRaces, r.ptraceNamesUnproven = pctx.nameRaces, pctx.namesUnproven
 	r.inheritedSeeded = pctx.inheritedSeeded
+	r.ptraceIOUringDenied, r.ptraceIOUringUntraced = pctx.ioUringDeniedCount, pctx.ioUringUntraced
 	if err != nil {
 		// runCmd waits on the child next. A tracee left in ptrace-stop
 		// would hold that wait forever, and a half-traced build is no
@@ -675,6 +690,7 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 	// stop will report them either: what it can read through them is a
 	// material from this stop, hashed before its first instruction (#15628).
 	p.recordInheritedReads(p.parentPid)
+	p.countInheritedRings(p.parentPid)
 	if err := unix.PtraceSyscall(p.parentPid, 0); err != nil {
 		return err
 	}
@@ -1222,6 +1238,9 @@ func (p *ptraceContext) noteExecStop(pid int) {
 
 // handleSyscallExit handles a syscall-exit stop.
 func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
+	if p.ioUringExit(pid, regs) {
+		return
+	}
 	switch getSyscallId(regs) {
 	case unix.SYS_OPENAT, sysOpen, sysCreat, unix.SYS_OPENAT2, unix.SYS_OPEN_BY_HANDLE_AT:
 		p.handleOpenatExit(pid, regs)
@@ -1987,6 +2006,18 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		}
 
 	// --- Security-sensitive syscalls ---
+
+	case unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER:
+		// io_uring's I/O never makes a syscall this tracer sees (#15627).
+		p.ioUringEntry(pid, regs, unix.ENOSYS)
+	case unix.SYS_RECVMSG, unix.SYS_RECVMMSG, unix.SYS_PIDFD_GETFD, sysSocketcall:
+		p.notePassEntry(pid)
+	case sysMmap:
+		// Mapping a ring's queues is the one step every use of a ring takes,
+		// SQPOLL included, however the descriptor arrived (#15627).
+		if p.isIOUringFD(pid, int(argArray[4])) { //nolint:gosec // an fd register
+			p.ioUringEntry(pid, regs, unix.EACCES)
+		}
 
 	case unix.SYS_MEMFD_CREATE:
 		// memfd_create(name, flags) — fileless execution: creates anonymous executable memory
@@ -3108,6 +3139,8 @@ func (p *ptraceContext) markReaped(tid int) {
 	delete(p.fdMutations, tid)
 	delete(p.pendingPathOps, tid)
 	delete(p.attachStopTaken, tid)
+	delete(p.ioUringSkipped, tid)
+	delete(p.pendingPasses, tid)
 }
 
 // resumeSignal is the signal a stopped tracee is resumed with. Only a

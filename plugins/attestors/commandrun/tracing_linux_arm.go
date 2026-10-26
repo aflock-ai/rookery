@@ -45,6 +45,25 @@ func getSyscallReturn(regs unix.PtraceRegs) int64 {
 	return int64(int32(regs.Uregs[0])) //nolint:gosec // the kernel's signed return in an unsigned register
 }
 
+// ptraceSetSyscall is arm's PTRACE_SET_SYSCALL.
+const ptraceSetSyscall = 23
+
+// skipSyscall makes the stopped tracee's current syscall entry run nothing:
+// arm changes the number with PTRACE_SET_SYSCALL, not the registers.
+func skipSyscall(pid int, _ unix.PtraceRegs) error {
+	_, _, e := unix.Syscall6(unix.SYS_PTRACE, ptraceSetSyscall, uintptr(pid), 0, ^uintptr(0), 0, 0)
+	if e != 0 {
+		return e
+	}
+	return nil
+}
+
+// setSyscallReturn sets the value the tracee's syscall returns, at its exit stop.
+func setSyscallReturn(pid int, regs unix.PtraceRegs, v int64) error {
+	regs.Uregs[0] = uint32(int32(v)) //nolint:gosec // an errno fits
+	return unix.PtraceSetRegs(pid, &regs)
+}
+
 // The legacy path syscalls rename, link, unlink, rmdir, chmod, open and creat exist on this
 // architecture; handleSyscall records them like their *at forms.
 const (
@@ -56,4 +75,7 @@ const (
 	sysOpen   = unix.SYS_OPEN
 	sysCreat  = unix.SYS_CREAT
 	sysLink   = unix.SYS_LINK
+	sysMmap   = unix.SYS_MMAP2
+	// sysSocketcall: arm EABI has recvmsg directly; a number no syscall has.
+	sysSocketcall = 1<<32 - 1
 )

@@ -44,6 +44,18 @@ func getSyscallReturn(regs unix.PtraceRegs) int64 {
 	return int64(regs.Eax)
 }
 
+// skipSyscall makes the stopped tracee's current syscall entry run nothing.
+func skipSyscall(pid int, regs unix.PtraceRegs) error {
+	regs.Orig_eax = -1
+	return unix.PtraceSetRegs(pid, &regs)
+}
+
+// setSyscallReturn sets the value the tracee's syscall returns, at its exit stop.
+func setSyscallReturn(pid int, regs unix.PtraceRegs, v int64) error {
+	regs.Eax = int32(v) //nolint:gosec // an errno fits
+	return unix.PtraceSetRegs(pid, &regs)
+}
+
 // The legacy path syscalls rename, link, unlink, rmdir, chmod, open and creat exist on this
 // architecture; handleSyscall records them like their *at forms.
 const (
@@ -55,4 +67,7 @@ const (
 	sysOpen   = unix.SYS_OPEN
 	sysCreat  = unix.SYS_CREAT
 	sysLink   = unix.SYS_LINK
+	sysMmap   = unix.SYS_MMAP2
+	// sysSocketcall multiplexes recvmsg on 386.
+	sysSocketcall = unix.SYS_SOCKETCALL
 )

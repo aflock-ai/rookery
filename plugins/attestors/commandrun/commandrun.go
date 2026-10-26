@@ -1210,6 +1210,16 @@ type TraceDiagnostics struct {
 	// --require-zero-drops.
 	PtraceSyscallStopsLost uint64 `json:"ptraceSyscallStopsLost,omitempty"`
 
+	// PtraceIOUringDenied counts io_uring_setup, io_uring_enter and
+	// io_uring_register calls the ptrace tracer refused with ENOSYS, so the
+	// build used ordinary syscalls instead (CILOCK_PTRACE_IOURING=deny, the
+	// default; #15627).
+	PtraceIOUringDenied uint64 `json:"ptraceIoUringDenied,omitempty"`
+	// PtraceIOUringUntraced counts rings set up, and io_uring_enter and
+	// io_uring_register calls that succeeded, under the ptrace tracer: I/O
+	// through them is not in the trace. The io-uring-untraced gap.
+	PtraceIOUringUntraced uint64 `json:"ptraceIoUringUntraced,omitempty"`
+
 	// PtracePathsResolvedAtEntry counts rename, unlink and chmod names the ptrace
 	// tracer resolved through a symlink, a procfs link or `..` at the entry
 	// stop: they name what that path reached then, and another process can
@@ -1931,6 +1941,10 @@ type CommandRun struct {
 	// after the trace; surfaced as diagnostics.ptraceNameRaces / ...Unproven.
 	ptraceNameRaces     uint64
 	ptraceNamesUnproven uint64
+	// ptraceIOUringDenied and ptraceIOUringUntraced: diagnostics of the same
+	// names, from the ptrace tracer (EnvVarPtraceIOUring).
+	ptraceIOUringDenied   uint64
+	ptraceIOUringUntraced uint64
 	// inheritedFiles is taken just before the build starts (inheritedFiles).
 	inheritedFiles []string
 	// inheritedSeeded: the inherited descriptors the tracer hashed as reads
@@ -3459,6 +3473,8 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.PtraceNameRaces = r.ptraceNameRaces
 			r.Summary.Diagnostics.PtraceNamesUnproven = r.ptraceNamesUnproven
 			r.Summary.Diagnostics.InheritedFiles = uncoveredInheritedFiles(r.inheritedFiles, r.inheritedSeeded)
+			r.Summary.Diagnostics.PtraceIOUringDenied = r.ptraceIOUringDenied
+			r.Summary.Diagnostics.PtraceIOUringUntraced = r.ptraceIOUringUntraced
 			// Coverage is derived LAST, from the diagnostics just
 			// assembled, so it can never disagree with them.
 			r.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{

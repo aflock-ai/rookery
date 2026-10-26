@@ -17,6 +17,8 @@
 package commandrun
 
 import (
+	"unsafe"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -44,10 +46,36 @@ func getSyscallReturn(regs unix.PtraceRegs) int64 {
 	return int64(regs.Regs[0]) //nolint:gosec // the kernel's signed return in an unsigned register
 }
 
+// ntARMSystemCall is NT_ARM_SYSTEM_CALL, the regset holding the syscall
+// number: arm64 takes a changed number from it, not from x8.
+const ntARMSystemCall = 0x404
+
+// skipSyscall makes the stopped tracee's current syscall entry run nothing:
+// number -1 is no syscall, and the exit stop sets x0 (setSyscallReturn).
+func skipSyscall(pid int, _ unix.PtraceRegs) error {
+	nr := int32(-1)
+	iov := unix.Iovec{Base: (*byte)(unsafe.Pointer(&nr))} //nolint:gosec // G103: the kernel reads 4 bytes
+	iov.SetLen(4)
+	_, _, e := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_SETREGSET, uintptr(pid), ntARMSystemCall, uintptr(unsafe.Pointer(&iov)), 0, 0) //nolint:gosec // G103
+	if e != 0 {
+		return e
+	}
+	return nil
+}
+
+// setSyscallReturn sets the value the tracee's syscall returns, at its exit stop.
+func setSyscallReturn(pid int, regs unix.PtraceRegs, v int64) error {
+	regs.Regs[0] = uint64(v) //nolint:gosec // a negative errno in the unsigned register, as the kernel writes it
+	return unix.PtraceSetRegs(pid, &regs)
+}
+
 // arm64 has no rename, link, unlink, rmdir, chmod, dup2, open or creat syscall (only the *at
 // forms and dup3). These numbers are above any syscall number, so their cases
 // in handleSyscall never match. (Syscall 33 here is mknodat: the literal 33
 // once used for dup2 read a mknodat as a dup2 on arm64.)
+// sysMmap is arm64's mmap, a real syscall here.
+const sysMmap = unix.SYS_MMAP
+
 const (
 	sysRename = 1<<32 + iota
 	sysUnlink
@@ -57,4 +85,5 @@ const (
 	sysOpen
 	sysCreat
 	sysLink
+	sysSocketcall
 )

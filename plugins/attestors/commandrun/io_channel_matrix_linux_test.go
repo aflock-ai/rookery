@@ -35,7 +35,7 @@
 // captured, named and counted pass. declared, wrong and silent fail, unless
 // ioChannelPins pins the (tracer, channel) to its issue, which turns the
 // failure into a skip naming the issue (never a pass). Every leaf logs one
-// IOCHAN line, which docs/design/io-channel-matrix.md tabulates.
+// IOCHAN line, which docs/design/planned/io-channel-matrix.md tabulates.
 //
 // Run as root to cover every tracer (the kernel matrix does):
 //
@@ -65,8 +65,6 @@ import (
 // pinned leaf that captures passes (the loss did not reproduce on that kernel)
 // and says so in its log.
 var ioChannelPins = map[string]int{
-	"ptrace/iouring":           15627,
-	"auto-nonroot/iouring":     15627,
 	"ebpf/iouring":             15636,
 	"fanotify/iouring":         15636,
 	"auto-root/iouring":        15636,
@@ -106,9 +104,12 @@ type ioTracer struct {
 }
 
 var ioTracers = []ioTracer{
+	// io_uring allowed, so the matrix measures what the tracer records of it
+	// (counted); auto-nonroot keeps the default, which refuses it.
 	{"ptrace", func(t *testing.T) {
 		t.Setenv(EnvVarTraceMode, "ptrace")
 		t.Setenv(EnvVarFanotify, "off")
+		t.Setenv(EnvVarPtraceIOUring, "allow")
 	}},
 	{"ebpf", func(t *testing.T) {
 		requireRootForIOChannel(t)
@@ -191,7 +192,7 @@ var ioChannels = []ioChannel{
 var ioLossGaps = map[string]bool{
 	GapEventsDropped: true, GapFanotifyEventsLost: true, GapOpensUnhashed: true,
 	GapOpensUnrecorded: true, GapEventsRejected: true, GapProbeEventsMissed: true,
-	GapSyscallStopsLost: true,
+	GapSyscallStopsLost: true, GapIOUringUntraced: true,
 }
 
 const (
@@ -310,6 +311,9 @@ func runIOChannel(t *testing.T, tracer, bin string, ch ioChannel, control *ioRes
 		if errors.As(attestErr, &fe) {
 			t.Skipf("fanotify unavailable here: %v", attestErr)
 		}
+	}
+	if rc.ExitCode == 77 && rc.Summary != nil && rc.Summary.Diagnostics.PtraceIOUringDenied > 0 {
+		t.Skipf("cilock refused io_uring (%s=deny), as a kernel without it would: %s", EnvVarPtraceIOUring, firstLine(rc.Stderr))
 	}
 	if rc.ExitCode == 77 {
 		t.Skipf("io channel unsupported by this kernel: %s", firstLine(rc.Stderr))
