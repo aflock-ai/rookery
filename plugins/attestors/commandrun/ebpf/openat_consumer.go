@@ -682,6 +682,19 @@ func Open() (*Consumer, error) {
 		c.pathIdentHooks++
 	}
 
+	// Write permission on a regular file by a traced task (#15678): the
+	// evidence for writes no byte-counting kprobe sees (copy_file_range,
+	// sendfile, splice, writev). Best-effort: without it those files are
+	// judged against the strict trace start, as before.
+	if prog, ok := coll.Programs["fentry_security_file_permission"]; ok {
+		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "cilock-ebpf: fentry/security_file_permission attach failed (%s); writes without a byte-counted event get no write-permission evidence\n", verboseErr(err))
+		} else {
+			c.links = append(c.links, l)
+		}
+	}
+
 	// V2 Phase 8 stage 3: try fentry/wake_up_new_task first. fentry
 	// has BTF-typed trusted-pointer args, so the child task_struct
 	// can be passed directly to bpf_task_storage_get and the
@@ -1840,6 +1853,12 @@ func decodeSecurityEvent(raw []byte) (*SecurityEvent, error) {
 	for i := 0; i < 4; i++ {
 		ev.Args[i] = binary.LittleEndian.Uint64(raw[argsOff+i*8:])
 	}
+	if ev.SyscallNr == SecWritePerm {
+		// Same inode-lifetime layout as an mmap event; the BPF side always
+		// read the identity from the struct file the kernel is checking.
+		ev.Gen = uint32(ev.Args[1] >> 32)
+		ev.Args[1] &= 0xffffffff
+	}
 	if ev.SyscallNr == secMmap {
 		// prot and flags are 32-bit; the BPF side packs the identity flag
 		// into prot's bit 63 and the inode generation into flags' high word.
@@ -1853,6 +1872,11 @@ func decodeSecurityEvent(raw []byte) (*SecurityEvent, error) {
 
 // secMmap is CILOCK_SEC_MMAP in openat_kprobe.bpf.c.
 const secMmap = 116
+
+// SecWritePerm is CILOCK_SEC_WRITE_PERM: a traced task asked the kernel for
+// write permission on a regular file (security_file_permission, MAY_WRITE).
+// Dev, Gen and Args[3] name the inode lifetime; Args[2] is -1 (no fd).
+const SecWritePerm = 117
 
 func decodeWriteEvent(raw []byte) (*WriteEvent, error) {
 	if len(raw) < writeEventSize {

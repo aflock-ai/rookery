@@ -452,10 +452,15 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 					}
 					return ""
 				})
-				if secEv.SyscallNr == ebpfSecMmap {
+				switch secEv.SyscallNr {
+				case ebpf.SecWritePerm:
+					recordEBPFWritePermission(pctx, secEv, openByInode[ebpfInode{dev: secEv.Dev, ino: secEv.Args[3], gen: secEv.Gen}])
+				case ebpfSecMmap:
 					resolvedPaths = fdResolvedPaths{Primary: mmapPath(secEv, openAt, openByInode)}
+					recordEBPFSecurity(pctx, secEv, resolvedPaths)
+				default:
+					recordEBPFSecurity(pctx, secEv, resolvedPaths)
 				}
-				recordEBPFSecurity(pctx, secEv, resolvedPaths)
 			case ev.Write != nil:
 				otherTotal.Add(1)
 				// Resolve fd → path from openPaths (the in-flight
@@ -1455,6 +1460,20 @@ func resolveSecurityFds(
 		}
 	}
 	return fdResolvedPaths{}
+}
+
+// recordEBPFWritePermission keeps the path of a regular file a traced task
+// asked the kernel for write permission on. A file the trace never saw
+// opened is unnamed and dropped: the evidence is for outputs, which the
+// command opened.
+func recordEBPFWritePermission(pctx *ptraceContext, ev *ebpf.SecurityEvent, path string) {
+	if path == "" {
+		return
+	}
+	pctx.mu.Lock()
+	defer pctx.mu.Unlock()
+	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
+	procInfo.permittedWrites = append(procInfo.permittedWrites, path)
 }
 
 func recordEBPFSecurity(pctx *ptraceContext, ev *ebpf.SecurityEvent, paths fdResolvedPaths) {

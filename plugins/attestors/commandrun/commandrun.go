@@ -963,6 +963,11 @@ type ProcessInfo struct {
 	Network          *NetworkActivity `json:"network,omitempty"`
 	FileOps          *FileActivity    `json:"fileOps,omitempty"`
 	SyscallEvents    []SyscallEvent   `json:"syscallEvents,omitempty"`
+	// permittedWrites are the regular files this process asked the kernel for
+	// write permission on (eBPF security_file_permission, MAY_WRITE): the
+	// evidence for writes with no byte-counted event. Not attested; it only
+	// widens the mtime floor in TraceOutputs.
+	permittedWrites []string
 
 	// ExitCode is the wait status of the traced process. For cleanly-
 	// exited processes it is the literal exit status. For signal-
@@ -2482,6 +2487,37 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			}
 		}
 	}
+	// A path a traced task asked the kernel for write permission on
+	// (copy_file_range, sendfile, splice, writev: no byte-counted event) is
+	// judged like a counted write. "Attempted", not "landed": the permission
+	// check runs before the write, so a write that then failed counts too. A
+	// false product needs a file whose mtime already sat inside one coarse
+	// tick before the start AND a permitted write the kernel then failed.
+	for i := range rc.Processes {
+		for _, path := range rc.Processes[i].permittedWrites {
+			if p := resolvePath(path); writePaths[p] {
+				countedWrites[p] = true
+			}
+		}
+	}
+	// A shared file mapping of a path the command opened for write is
+	// evidence the bytes may have changed: a store through the mapping is no
+	// write(2), so no probe counts it, yet the kernel allows a writable shared
+	// mapping only on a file opened for writing (and an mprotect upgrade of a
+	// PROT_NONE one the same). Judge it like a counted write. This is
+	// "attempted", not "landed": a shared mapping that never stored widens the
+	// floor too, by one coarse tick, so a false product needs a file whose
+	// mtime already sat in that tick AND a write-opened shared mapping of it.
+	for i := range rc.Processes {
+		for _, ev := range rc.Processes[i].SyscallEvents {
+			if ev.Syscall != "mmap" || ev.Path == "" || len(ev.Args) < 3 || ev.Args[2]&mapSharedFlag == 0 {
+				continue
+			}
+			if p := resolvePath(ev.Path); writePaths[p] {
+				countedWrites[p] = true
+			}
+		}
+	}
 	// Renames: the destination is a write path (the build produced it),
 	// but no digest travels across a rename. The trace does not order a
 	// rename against the writes to its source, or against other renames,
@@ -2677,6 +2713,11 @@ func (rc *CommandRun) writtenInWindowAndSurvives(p string, counted bool) bool {
 	floor := rc.writeFloor(counted)
 	return floor.IsZero() || !info.ModTime().Before(floor)
 }
+
+// mapSharedFlag is MAP_SHARED in an mmap event's flags argument (also set in
+// MAP_SHARED_VALIDATE). Linux's value, which is the only place the tracer
+// reports an mmap from.
+const mapSharedFlag = 0x1
 
 // writeFloor is the instant before which a file's mtime says it was not
 // written during the trace. It is the start itself, except for a path the

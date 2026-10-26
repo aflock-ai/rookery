@@ -2004,6 +2004,7 @@ emit_security(__u32 syscall_nr,
 #define CILOCK_SEC_SPLICE          114
 #define CILOCK_SEC_SENDFILE        115
 #define CILOCK_SEC_MMAP            116
+#define CILOCK_SEC_WRITE_PERM      117
 
 // Note: PT_REGS_PARMn_CORE_SYSCALL reads syscall args 1-based; the
 // emit_security helper takes arg0..arg3 in 0-based order.
@@ -2067,6 +2068,8 @@ DEFINE_SECURITY_KPROBE(sendfile64_arm64,   "__arm64_sys_sendfile64",   CILOCK_SE
 // Surface so verifiers know to treat the digest as TOCTOU-suspect.
 #define MAP_ANONYMOUS_FLAG 0x20
 #define PROT_READ_FLAG     0x1
+#define PROT_WRITE_FLAG    0x2
+#define MAP_SHARED_FLAG    0x1  // MAP_SHARED_VALIDATE (0x3) carries this bit too
 
 // Per-(pid, file) dedup so JVM-class workloads (which mmap each JAR
 // multiple times for code/data/rodata sections) don't flood the
@@ -2140,7 +2143,14 @@ emit_mmap_file_once(struct file *file, __u64 prot, __u64 flags, __s64 fd, int ve
 {
     if (!file) return;
     if ((flags & MAP_ANONYMOUS_FLAG) != 0) return;
-    if ((prot & PROT_READ_FLAG) == 0) return;
+    // A mapping the tracee can read or write, or a shared one whatever its
+    // prot: PROT_WRITE alone is legal (x86 grants read implicitly), and a
+    // PROT_NONE shared mapping can be upgraded to writable by mprotect, which
+    // is only reported for PROT_EXEC. The kernel lets either happen only on a
+    // file opened for writing, so userspace treats the event as write evidence
+    // for that path. A private mapping with neither bit can touch nothing.
+    if ((prot & (PROT_READ_FLAG | PROT_WRITE_FLAG)) == 0 &&
+        (flags & MAP_SHARED_FLAG) == 0) return;
     __u32 cur_pid, cur_tgid, cur_ppid;
     if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
     struct inode *inode = BPF_CORE_READ(file, f_inode);
@@ -2167,6 +2177,77 @@ emit_mmap_file_once(struct file *file, __u64 prot, __u64 flags, __s64 fd, int ve
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
         bump_drop(DROP_BUCKET_OPENAT);
+}
+
+// ───── write permission: evidence a tracked task may write a file ─────
+//
+// write(2) is the only write the byte-counting kprobes see. copy_file_range,
+// sendfile, splice, writev and a store through a shared mapping write a file
+// with no byte-counted event, and the file's mtime can lag the trace start by
+// one coarse clock tick, which drops it as pre-existing (#15639, #15678).
+// Every one of the read/write paths but the mapping asks the kernel for write
+// permission on the destination file first (rw_verify_area, then
+// security_file_permission with MAY_WRITE), so one event per (task, file) is
+// the evidence that the command attempted a write there. "Attempted": the
+// hook runs before the write, so a write that then fails still emits.
+//
+// The filter is ordered by cost so a write by a task we do not trace is a
+// few instructions: the mask test rejects every read, the task-storage lookup
+// rejects an untraced writer, the mode test rejects pipes, sockets and
+// devices, and only then the dedup map and the full filter (which also keeps
+// cilock's own writes out) run, once per (task, file).
+#define MAY_WRITE_MASK  0x2
+#define MAY_APPEND_MASK 0x8
+#define S_IFMT_MASK     0170000
+#define S_IFREG_MODE    0100000
+
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 8192);
+    __type(key, struct mmap_dedup_key);
+    __type(value, __u8);
+} wperm_seen SEC(".maps");
+
+SEC("fentry/security_file_permission")
+int BPF_PROG(fentry_security_file_permission, struct file *file, int mask)
+{
+    if ((mask & (MAY_WRITE_MASK | MAY_APPEND_MASK)) == 0) return 0;
+    __u32 zero = 0;
+    __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
+    if (!enabled || *enabled == 0) return 0;
+    __u64 pid_tgid = bpf_get_current_pid_tgid();
+    if (!task_is_watched((__u32)(pid_tgid & 0xffffffff), (__u32)(pid_tgid >> 32))) return 0;
+    if (!file) return 0;
+    struct inode *inode = BPF_CORE_READ(file, f_inode);
+    if (!inode) return 0;
+    if ((BPF_CORE_READ(inode, i_mode) & S_IFMT_MASK) != S_IFREG_MODE) return 0;
+
+    struct mmap_dedup_key k = {
+        .pid  = (__u32)(pid_tgid & 0xffffffff),
+        .dev  = (__u32)BPF_CORE_READ(inode, i_sb, s_dev),
+        .ino  = (__u64)BPF_CORE_READ(inode, i_ino),
+        .file = (__u64)file,
+        .gen  = (__u32)BPF_CORE_READ(inode, i_generation),
+    };
+    if (bpf_map_lookup_elem(&wperm_seen, &k)) return 0;
+    __u8 one = 1;
+    bpf_map_update_elem(&wperm_seen, &k, &one, BPF_ANY);
+
+    __u32 cur_pid, cur_tgid, cur_ppid;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return 0;
+    struct security_event ev = {};
+    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid, cur_ppid);
+    ev.syscall_nr = CILOCK_SEC_WRITE_PERM;
+    ev._pad = k.dev;
+    // Same layout as CILOCK_SEC_MMAP: the inode lifetime the kernel named, so
+    // userspace names the file by an open of that lifetime and by nothing else.
+    ev.args[1] = (__u64)k.gen << 32;
+    ev.args[2] = (__u64)-1;
+    ev.args[3] = k.ino;
+    bpf_get_current_comm(ev.comm, sizeof(ev.comm));
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
+    return 0;
 }
 
 // vm_mmap_pgoff(file, addr, len, prot, flag, pgoff) is where the mmap
