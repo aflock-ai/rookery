@@ -184,6 +184,7 @@ var ioChannels = []ioChannel{
 	{name: "vfork-exec"},
 	{name: "rename-over", preCreate: true},
 	{name: "hardlink"},
+	{name: "link-out"},
 }
 
 // ioLossGaps are the counted gap kinds that say events or opens were lost.

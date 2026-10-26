@@ -80,10 +80,10 @@ func TestCloseAsyncLeavesNoTracefsProbesBehind(t *testing.T) {
 }
 
 // Loading the programs concurrently must not cost the tracer any hook: the
-// four fentry/security_path_* hooks (the kernel's name for every rename,
-// unlink, rmdir and chmod) are all loaded and attached before Open returns,
+// fentry/security_path_* hooks (the kernel's name for every rename,
+// unlink, rmdir, chmod and link) are all loaded and attached before Open returns,
 // or none is (a kernel without fentry, which the trace then reports).
-func TestOpenAttachesAllFourPathIdentityHooksOrNone(t *testing.T) {
+func TestOpenAttachesAllPathIdentityHooksOrNone(t *testing.T) {
 	c := openForTest(t)
 	defer c.Close()
 	if n := c.PathIdentityHooks(); n != 0 && n != len(heavyPrograms) {

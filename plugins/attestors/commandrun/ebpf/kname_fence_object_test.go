@@ -32,6 +32,7 @@ var knameFenceMin = map[string]int{
 	"fentry_security_path_unlink": 4,
 	"fentry_security_path_rmdir":  4,
 	"fentry_security_path_chmod":  4,
+	"fentry_security_path_link":   4,
 }
 
 // knameFenceMinLoop is the same for the copies that walk under bpf_loop
@@ -42,6 +43,7 @@ var knameFenceMinLoop = map[string]int{
 	"fentry_security_path_unlink" + knameLoopSuffix: 4,
 	"fentry_security_path_rmdir" + knameLoopSuffix:  4,
 	"fentry_security_path_chmod" + knameLoopSuffix:  4,
+	"fentry_security_path_link" + knameLoopSuffix:   4,
 }
 
 func fetchAdds(t *testing.T, obj string) map[string]int {

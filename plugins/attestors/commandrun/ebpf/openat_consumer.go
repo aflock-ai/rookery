@@ -93,6 +93,7 @@ const (
 	// (#14821). DNS is now a classification of an EVT_SENDMSG destination.
 	EVT_WRITE_CHUNK = 15 // chunk of bytes from sys_write — symmetric to EVT_READ_CHUNK
 	EVT_SENDMSG     = 16 // every datagram/raw/packet send, via security_socket_sendmsg
+	EVT_LINKAT      = 17 // link/linkat: Path is the new name, Mode the st_mode of the file linked
 )
 
 // SendDest* say where a SendEvent's Addr came from. They match the C
@@ -342,16 +343,17 @@ type ExecveEvent struct {
 	FromEntry     bool
 }
 
-// FileOpEvent covers SYS_UNLINKAT, SYS_RENAMEAT2, SYS_FCHMODAT. The
-// Op field carries the discriminator (EVT_UNLINKAT / RENAMEAT /
-// FCHMODAT); other fields are populated per-op.
+// FileOpEvent covers SYS_UNLINKAT, SYS_RENAMEAT2, SYS_FCHMODAT, SYS_LINKAT.
+// The Op field carries the discriminator (EVT_UNLINKAT / RENAMEAT /
+// FCHMODAT / LINKAT); other fields are populated per-op.
 //
 //	unlinkat:   Path = pathname, Flags = AT_REMOVEDIR
 //	renameat2:  Path = oldpath,  Path2 = newpath, Flags = renameat2 flags
 //	fchmodat:   Path = pathname, Mode = new mode bits
+//	linkat:     Path = the new name, Mode = st_mode of the file it links to
 type FileOpEvent struct {
 	EventHeader
-	Op    uint32 // EVT_UNLINKAT | EVT_RENAMEAT | EVT_FCHMODAT
+	Op    uint32 // EVT_UNLINKAT | EVT_RENAMEAT | EVT_FCHMODAT | EVT_LINKAT
 	Mode  uint32
 	Flags uint32
 	Comm  string
@@ -374,12 +376,12 @@ type FileOpEvent struct {
 }
 
 // PathIdent is what the kernel acted on, read inside its own path walk
-// (fentry/security_path_rename, _unlink, _rmdir, _chmod): the parent
+// (fentry/security_path_rename, _unlink, _rmdir, _chmod, _link): the parent
 // directory's inode identity and the last component, per side, and the
 // object's inode. Userspace records a user-string name only when its own
 // resolution of that string lands on the same parent and component (#13423).
 type PathIdent struct {
-	Kind                         uint32 // PathOpRename / PathOpUnlink / PathOpChmod
+	Kind                         uint32 // PathOpRename / PathOpUnlink / PathOpChmod / PathOpLink
 	ObjIno, OldDirIno, NewDirIno uint64
 	ObjDev, OldDirDev, NewDirDev uint64 // st_dev encoding (userDev)
 	OldName, NewName             string
@@ -396,6 +398,7 @@ const (
 	PathOpRename uint32 = 1
 	PathOpUnlink uint32 = 2
 	PathOpChmod  uint32 = 3
+	PathOpLink   uint32 = 4
 )
 
 // SecurityEvent covers the long-tail security-relevant syscalls that
@@ -661,10 +664,10 @@ func Open() (*Consumer, error) {
 		}
 	}
 
-	// #13423: the kernel-resolved identity of every rename, unlink and chmod.
-	// Best-effort like security_file_open; without them every file mutation
-	// is recorded unverified and the coverage says so.
-	for _, name := range []string{"fentry_security_path_rename", "fentry_security_path_unlink", "fentry_security_path_rmdir", "fentry_security_path_chmod"} {
+	// #13423: the kernel-resolved identity of every rename, unlink, chmod and
+	// link. Best-effort like security_file_open; without them every file
+	// mutation is recorded unverified and the coverage says so.
+	for _, name := range []string{"fentry_security_path_rename", "fentry_security_path_unlink", "fentry_security_path_rmdir", "fentry_security_path_chmod", "fentry_security_path_link"} {
 		prog, ok := coll.Programs[name]
 		if !ok {
 			continue
@@ -1474,8 +1477,14 @@ func sizeExecScratch(spec *ebpf.CollectionSpec) error {
 	return nil
 }
 
-func archKprobeNames() ([]string, []string) {
-	switch runtime.GOARCH {
+func archKprobeNames() ([]string, []string) { return kprobeNamesFor(runtime.GOARCH) }
+
+// kprobeNamesFor returns the program names and, at the same index, the kernel
+// symbol each attaches to, for one GOARCH. The two slices are parallel: an entry
+// added to one and not the other shifts every later pair, so the tests pair
+// them up by name (TestKprobeProgramsAttachToTheSyscallTheirNameSays).
+func kprobeNamesFor(goarch string) ([]string, []string) {
+	switch goarch {
 	case "amd64":
 		return []string{
 				// openat family — kprobe stashes args, kretprobe emits w/ fd
@@ -1486,9 +1495,11 @@ func archKprobeNames() ([]string, []string) {
 				// file mutations
 				"kprobe_unlinkat_x64", "kprobe_renameat2_x64", "kprobe_renameat_x64", "kprobe_fchmodat_x64",
 				"kprobe_fchmodat2_x64", "kprobe_rename_x64", "kprobe_unlink_x64", "kprobe_rmdir_x64", "kprobe_chmod_x64",
+				"kprobe_linkat_x64", "kprobe_link_x64",
 				// file mutation returns (#13423): the event is emitted here
 				"kretprobe_unlinkat_x64", "kretprobe_renameat2_x64", "kretprobe_renameat_x64", "kretprobe_fchmodat_x64",
 				"kretprobe_fchmodat2_x64", "kretprobe_rename_x64", "kretprobe_unlink_x64", "kretprobe_rmdir_x64", "kretprobe_chmod_x64",
+				"kretprobe_linkat_x64", "kretprobe_link_x64",
 				// write — kprobe stashes args, kretprobe emits chunk(s) on success
 				"kprobe_write_x64", "kretprobe_write_x64",
 				"kprobe_pwrite_x64", "kretprobe_pwrite_x64",
@@ -1535,8 +1546,10 @@ func archKprobeNames() ([]string, []string) {
 				"__x64_sys_execve",
 				"__x64_sys_unlinkat", "__x64_sys_renameat2", "__x64_sys_renameat", "__x64_sys_fchmodat",
 				"__x64_sys_fchmodat2", "__x64_sys_rename", "__x64_sys_unlink", "__x64_sys_rmdir", "__x64_sys_chmod",
+				"__x64_sys_linkat", "__x64_sys_link",
 				"__x64_sys_unlinkat", "__x64_sys_renameat2", "__x64_sys_renameat", "__x64_sys_fchmodat",
 				"__x64_sys_fchmodat2", "__x64_sys_rename", "__x64_sys_unlink", "__x64_sys_rmdir", "__x64_sys_chmod",
+				"__x64_sys_linkat", "__x64_sys_link",
 				"__x64_sys_write", "__x64_sys_write",
 				"__x64_sys_pwrite64", "__x64_sys_pwrite64",
 				"__x64_sys_socket", "__x64_sys_connect", "__x64_sys_bind",
@@ -1564,9 +1577,9 @@ func archKprobeNames() ([]string, []string) {
 				"kprobe_openat2_arm64", "kretprobe_openat2_arm64",
 				"kprobe_execve_arm64",
 				"kprobe_unlinkat_arm64", "kprobe_renameat2_arm64", "kprobe_renameat_arm64", "kprobe_fchmodat_arm64",
-				"kprobe_fchmodat2_arm64",
+				"kprobe_fchmodat2_arm64", "kprobe_linkat_arm64",
 				"kretprobe_unlinkat_arm64", "kretprobe_renameat2_arm64", "kretprobe_renameat_arm64", "kretprobe_fchmodat_arm64",
-				"kretprobe_fchmodat2_arm64",
+				"kretprobe_fchmodat2_arm64", "kretprobe_linkat_arm64",
 				"kprobe_write_arm64", "kretprobe_write_arm64",
 				"kprobe_pwrite_arm64", "kretprobe_pwrite_arm64",
 				"kprobe_socket_arm64", "kprobe_connect_arm64", "kprobe_bind_arm64",
@@ -1594,9 +1607,9 @@ func archKprobeNames() ([]string, []string) {
 				"__arm64_sys_openat2", "__arm64_sys_openat2",
 				"__arm64_sys_execve",
 				"__arm64_sys_unlinkat", "__arm64_sys_renameat2", "__arm64_sys_renameat", "__arm64_sys_fchmodat",
-				"__arm64_sys_fchmodat2",
+				"__arm64_sys_fchmodat2", "__arm64_sys_linkat",
 				"__arm64_sys_unlinkat", "__arm64_sys_renameat2", "__arm64_sys_renameat", "__arm64_sys_fchmodat",
-				"__arm64_sys_fchmodat2",
+				"__arm64_sys_fchmodat2", "__arm64_sys_linkat",
 				"__arm64_sys_write", "__arm64_sys_write",
 				"__arm64_sys_pwrite64", "__arm64_sys_pwrite64",
 				"__arm64_sys_socket", "__arm64_sys_connect", "__arm64_sys_bind",
@@ -1668,7 +1681,7 @@ func decodeEvent(raw []byte) (*Event, error) {
 			return nil, err
 		}
 		return &Event{Type: evtType, Execve: e}, nil
-	case EVT_UNLINKAT, EVT_RENAMEAT, EVT_FCHMODAT:
+	case EVT_UNLINKAT, EVT_RENAMEAT, EVT_FCHMODAT, EVT_LINKAT:
 		f, err := decodeFileOpEvent(raw)
 		if err != nil {
 			return nil, err
@@ -2020,8 +2033,8 @@ func IsFlushedError(err error) bool {
 
 // Close detaches kprobes and frees BPF resources. Safe to call
 // multiple times.
-// PathIdentityHooks reports how many of the four fentry/security_path_*
-// hooks attached. Below four, some file mutations arrive without a
+// PathIdentityHooks reports how many of the five fentry/security_path_*
+// hooks attached. Below five, some file mutations arrive without a
 // kernel-resolved identity and are recorded unverified (#13423).
 func (c *Consumer) PathIdentityHooks() int { return c.pathIdentHooks }
 

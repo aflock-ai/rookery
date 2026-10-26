@@ -28,8 +28,8 @@ import (
 )
 
 // heavyPrograms are the programs whose verification dominates the load: the
-// four fentry/security_path_* hooks inline the mount-aware name walk, and the
-// verifier walks its loops for 86,000 (unlink, rmdir, chmod) to 224,000
+// five fentry/security_path_* hooks inline the mount-aware name walk, and the
+// verifier walks its loops for 86,000 (unlink, rmdir, chmod, link) to 224,000
 // (rename, which walks two names) instructions, 30 to 90 ms apiece on 7.0.
 // Each is loaded on its own so the rest do not wait behind it.
 var heavyPrograms = map[string]bool{
@@ -37,6 +37,7 @@ var heavyPrograms = map[string]bool{
 	"fentry_security_path_unlink": true,
 	"fentry_security_path_rmdir":  true,
 	"fentry_security_path_chmod":  true,
+	"fentry_security_path_link":   true,
 }
 
 // loadPrefetch starts the slow reads a load needs but does not depend on the

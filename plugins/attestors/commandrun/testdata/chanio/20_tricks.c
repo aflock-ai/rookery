@@ -115,6 +115,31 @@ CHANNEL("open-by-handle", do_by_handle)
 CHANNEL("rename-over", rename_over)
 CHANNEL("hardlink", hardlink)
 
+// Only the outputs: the input is read by its own name, so no unlinked alias is
+// opened, and each output is written under a temporary name, linked into place
+// and the temp unlinked. What the build produced is the linked name.
+//
+// It waits past one clock tick before writing. A recorded name with no byte
+// count (a link's destination) is judged by its file's mtime against the start
+// of the trace, and a file written within a tick of the start can carry an
+// mtime from before it (#15639). That is a different loss from the one this
+// channel measures, and it would turn this leaf red at random.
+static void link_out(const char *in, const char *out) {
+    usleep(20 * 1000);
+    int fd = open(in, O_RDONLY);
+    if (fd < 0) die(in);
+    size_t n = read_all(fd, buf);
+    close(fd);
+    char part[4096];
+    snprintf(part, sizeof(part), "%s.partial", out);
+    int o = open_out(part);
+    write_all(o, buf, n);
+    close(o);
+    if (link(part, out) < 0) die("link out");
+    unlink(part);
+}
+CHANNEL("link-out", link_out)
+
 // ---- inherited descriptors (opened by the test, before the trace) -----------
 static void inherited(int infd, int outfd, int use_mmap) {
     size_t n;

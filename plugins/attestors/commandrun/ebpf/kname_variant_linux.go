@@ -26,7 +26,7 @@ import (
 	"github.com/cilium/ebpf/features"
 )
 
-// The four fentry/security_path_* hooks inline the mount-aware name walk, and
+// The five fentry/security_path_* hooks inline the mount-aware name walk, and
 // the verifier checks that loop 64 steps over: 86,000 instructions for unlink,
 // rmdir and chmod, 224,000 for rename (two walks), 30 to 90 ms apiece and the
 // longest part of Open on a 7.0 kernel. bpf_loop (Linux 5.17+) runs the same
@@ -39,6 +39,7 @@ var knameHooks = []string{
 	"fentry_security_path_unlink",
 	"fentry_security_path_rmdir",
 	"fentry_security_path_chmod",
+	"fentry_security_path_link",
 }
 
 // envKnameLoop forces a copy for tests and diagnosis: "0" the in-line walk,

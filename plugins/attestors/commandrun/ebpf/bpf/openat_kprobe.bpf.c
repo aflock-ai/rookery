@@ -54,6 +54,7 @@ enum cilock_event_type {
     // replaced (#14821). Not reused, so an old object cannot be misread.
     EVT_WRITE_CHUNK = 15, // chunk of bytes copied from user buffer on write — symmetric to EVT_READ_CHUNK
     EVT_SENDMSG     = 16, // every datagram/raw/packet send, via security_socket_sendmsg
+    EVT_LINKAT      = 17, // link/linkat: path = the new name, once security_path_link names it
 };
 
 // Common header at the start of every event. event_type is read first
@@ -183,15 +184,17 @@ struct pathop_ident {
     __u32 obj_dev;
     __u32 old_dir_dev;
     __u32 new_dir_dev;
-    __u32 kind;          // PATHOP_RENAME / PATHOP_UNLINK / PATHOP_CHMOD
+    __u32 kind;          // PATHOP_RENAME / PATHOP_UNLINK / PATHOP_CHMOD / PATHOP_LINK
     char  old_name[NAME_LEN]; // last component the kernel acted on
     char  new_name[NAME_LEN]; // rename only
 };
-enum { PATHOP_RENAME = 1, PATHOP_UNLINK = 2, PATHOP_CHMOD = 3 };
+enum { PATHOP_RENAME = 1, PATHOP_UNLINK = 2, PATHOP_CHMOD = 3, PATHOP_LINK = 4 };
 
-// File mutation: unlink, rename, chmod (every spelling) share this layout.
+// File mutation: unlink, rename, chmod, link (every spelling) share this layout.
 // hdr.event_type discriminates. For fchmodat, mode = new mode bits;
-// for renameat2, path2 = the new name. Unused fields are zeroed.
+// for renameat2, path2 = the new name; for linkat, path = the new name and mode
+// = the st_mode of the file it links to (set by security_path_link: userspace
+// records a link only where that is a regular file). Unused fields are zeroed.
 // The entry kprobe stashes it per task; the kretprobe adds ret and, when the
 // security_path_* hook fired for the same task, ident, then emits it.
 // When that hook could walk the object's name itself (kname_walk), it
@@ -1192,6 +1195,64 @@ int BPF_KPROBE(kprobe_renameat_x64, struct pt_regs *regs)
     return 0;
 }
 
+// ───── linkat ──────────────────────────────────────────────────────
+// A hard link gives existing content a new name. Only the new name is read
+// here: it is the name the build produced, and security_path_link replaces it
+// with the kernel's own (the old name is not needed; the kernel hands the hook
+// the dentry it links to). A link outside the workspace is invisible to every
+// other recorder: nothing opens it and the temporary it was linked from is
+// unlinked (#15640).
+
+static __always_inline void
+emit_linkat(const char *newpath, __u32 flags)
+{
+    if (!newpath) return;
+    __u32 cur_pid, cur_tgid, cur_ppid;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
+
+    __u32 z = 0;
+    struct file_mutation_event *ev = bpf_map_lookup_elem(&scratch, &z);
+    if (!ev) return;
+
+    __builtin_memset(ev, 0, sizeof(struct file_mutation_event) - 2*MAX_PATH);
+    fill_hdr(&ev->hdr, EVT_LINKAT, cur_pid, cur_tgid, cur_ppid);
+    ev->mode = 0;
+    ev->flags = flags;
+    bpf_get_current_comm(ev->comm, sizeof(ev->comm));
+    (void)bpf_probe_read_user_str(ev->path, MAX_PATH, newpath);
+    ev->path2[0] = '\0';
+    stash_fileop(ev);
+}
+
+// linkat(olddirfd, oldpath, newdirfd, newpath, flags)
+SEC("kprobe/__arm64_sys_linkat")
+int BPF_KPROBE(kprobe_linkat_arm64, struct pt_regs *regs)
+{
+    const char *newpath = (const char *)PT_REGS_PARM4_CORE_SYSCALL(regs);
+    __u32 flags = (__u32)PT_REGS_PARM5_CORE_SYSCALL(regs);
+    emit_linkat(newpath, flags);
+    return 0;
+}
+
+SEC("kprobe/__x64_sys_linkat")
+int BPF_KPROBE(kprobe_linkat_x64, struct pt_regs *regs)
+{
+    const char *newpath = (const char *)PT_REGS_PARM4_CORE_SYSCALL(regs);
+    __u32 flags = (__u32)PT_REGS_PARM5_CORE_SYSCALL(regs);
+    emit_linkat(newpath, flags);
+    return 0;
+}
+
+// link(oldpath, newpath): the legacy spelling glibc still calls on x86_64.
+// arm64 has none.
+SEC("kprobe/__x64_sys_link")
+int BPF_KPROBE(kprobe_link_x64, struct pt_regs *regs)
+{
+    const char *newpath = (const char *)PT_REGS_PARM2_CORE_SYSCALL(regs);
+    emit_linkat(newpath, 0);
+    return 0;
+}
+
 // ───── fchmodat ────────────────────────────────────────────────────
 
 static __always_inline void
@@ -1306,11 +1367,14 @@ FILEOP_RET("__x64_sys_rename",      kretprobe_rename_x64)
 FILEOP_RET("__x64_sys_fchmodat",    kretprobe_fchmodat_x64)
 FILEOP_RET("__x64_sys_fchmodat2",   kretprobe_fchmodat2_x64)
 FILEOP_RET("__x64_sys_chmod",       kretprobe_chmod_x64)
+FILEOP_RET("__x64_sys_linkat",      kretprobe_linkat_x64)
+FILEOP_RET("__x64_sys_link",        kretprobe_link_x64)
 FILEOP_RET("__arm64_sys_unlinkat",  kretprobe_unlinkat_arm64)
 FILEOP_RET("__arm64_sys_renameat2", kretprobe_renameat2_arm64)
 FILEOP_RET("__arm64_sys_renameat",  kretprobe_renameat_arm64)
 FILEOP_RET("__arm64_sys_fchmodat",  kretprobe_fchmodat_arm64)
 FILEOP_RET("__arm64_sys_fchmodat2", kretprobe_fchmodat2_arm64)
+FILEOP_RET("__arm64_sys_linkat",    kretprobe_linkat_arm64)
 
 // ───── kernel-resolved names: fentry/security_path_* (#13423) ──────
 // The kernel calls these LSM hooks once it has walked the user's path
@@ -1406,7 +1470,7 @@ pathop_ident_commit(struct pathop_ident *id)
 // (an object outside a chroot) fails: d_path would name the first
 // "(deleted)" and the last unreachable.
 
-#define KNAME_PATH  1 // path holds the kernel's name of the source / target
+#define KNAME_PATH  1 // path holds the kernel's name of the source / target (link: the new name)
 #define KNAME_PATH2 2 // path2 holds the kernel's name of the rename destination
 #define KNAME_DEPTH 64
 // Step records kept for one mutation: both walks of a rename, so that every
@@ -1745,7 +1809,7 @@ kname_record(struct dentry *d, const struct path *dir, struct dentry *d2, const 
         ev->kname |= bits;
 }
 
-// The four hooks come in two copies of the same body: the _bl copy walks
+// The five hooks come in two copies of the same body: the _bl copy walks
 // under bpf_loop and loads on Linux 5.17+, the other keeps the loop in line
 // for older kernels. Userspace keeps one (ebpf.selectKnameVariant), so a
 // kernel loads exactly the hooks it can, never fewer.
@@ -1774,6 +1838,35 @@ path_unlink_hook(const struct path *dir, struct dentry *dentry, int via_loop)
     ident_dentry(dentry, &id->obj_ino, &id->obj_dev, id->old_name);
     pathop_ident_commit(id);
     kname_record(dentry, dir, NULL, NULL, via_loop);
+    return 0;
+}
+
+// security_path_link(old_dentry, new_dir, new_dentry): the kernel has walked
+// both names and is about to make the link. Only the new name is walked and
+// reported (as path, KNAME_PATH): the old dentry is the file being linked, so
+// what is recorded about it is its type, which userspace needs because link(2)
+// does not follow a symlink source and the new name can then be a symlink,
+// which is a name, not content the build produced. The source and the new
+// name are on one mount (the kernel refuses a link across mounts), so the new
+// name's walk uses new_dir's mount.
+static __always_inline int
+path_link_hook(struct dentry *old_dentry, const struct path *new_dir,
+               struct dentry *new_dentry, int via_loop)
+{
+    struct pathop_ident *id = pathop_ident_begin(PATHOP_LINK);
+    if (!id) return 0;
+    ident_dir(new_dir, &id->new_dir_ino, &id->new_dir_dev);
+    ident_dentry(old_dentry, &id->obj_ino, &id->obj_dev, id->old_name);
+    __u64 unused_ino = 0; __u32 unused_dev = 0;
+    ident_dentry(new_dentry, &unused_ino, &unused_dev, id->new_name);
+    pathop_ident_commit(id);
+    __u64 key = bpf_get_current_pid_tgid();
+    struct file_mutation_event *ev = bpf_map_lookup_elem(&fileop_stash, &key);
+    if (ev) {
+        struct inode *in = BPF_CORE_READ(old_dentry, d_inode);
+        if (in) ev->mode = (__u32)BPF_CORE_READ(in, i_mode);
+    }
+    kname_record(new_dentry, new_dir, NULL, NULL, via_loop);
     return 0;
 }
 
@@ -1845,6 +1938,20 @@ SEC("fentry/security_path_chmod")
 int BPF_PROG(fentry_security_path_chmod_bl, const struct path *path, umode_t mode)
 {
     return path_chmod_hook(path, 1);
+}
+
+SEC("fentry/security_path_link")
+int BPF_PROG(fentry_security_path_link, struct dentry *old_dentry, const struct path *new_dir,
+             struct dentry *new_dentry)
+{
+    return path_link_hook(old_dentry, new_dir, new_dentry, 0);
+}
+
+SEC("fentry/security_path_link")
+int BPF_PROG(fentry_security_path_link_bl, struct dentry *old_dentry, const struct path *new_dir,
+             struct dentry *new_dentry)
+{
+    return path_link_hook(old_dentry, new_dir, new_dentry, 1);
 }
 
 // ───── security events (memfd_create, ptrace, mount, mprotect, etc.) ─

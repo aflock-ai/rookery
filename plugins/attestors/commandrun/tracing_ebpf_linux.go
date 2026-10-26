@@ -49,6 +49,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -1283,8 +1284,8 @@ func isGroupLeader(pid, tgid uint32) bool {
 // between a call and its naming (#13623); production never sets it.
 var ebpfFileOpConsumeHook func()
 
-// recordEBPFFileOp handles EVT_UNLINKAT, EVT_RENAMEAT, EVT_FCHMODAT at the
-// syscall's return. Mirrors the ptrace handlers in tracing_linux.go and the
+// recordEBPFFileOp handles EVT_UNLINKAT, EVT_RENAMEAT, EVT_FCHMODAT and
+// EVT_LINKAT at the syscall's return. Mirrors the ptrace handlers in tracing_linux.go and the
 // same rule (#13423): a name read out of the tracee's memory is never
 // recorded. A refused call records nothing. A name the kernel walked itself
 // at the call (ev.KName) is recorded; anything else is counted unverified and
@@ -1340,6 +1341,20 @@ func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 			SetExec:   mode&0o111 != 0,
 			Timestamp: ts,
 		})
+	case ebpf.EVT_LINKAT:
+		// A new name for content, not a move: the source keeps its name, so
+		// this is a write of the new name with no byte count, hashed later
+		// from the file that survives, as ptrace records it (#15629, #15640).
+		// link(2) does not follow a symlink source, so the new name can be a
+		// symlink, a device or a FIFO: a name, not content the build produced,
+		// and the product hash would follow it to a file the build never
+		// wrote. The type is the kernel's (the hook read it off the dentry it
+		// linked), not a stat made after the call, which a swap would defeat;
+		// 0 means the hook did not read it, and nothing is recorded.
+		if ev.Mode&syscall.S_IFMT != syscall.S_IFREG {
+			return
+		}
+		recordWriteOnce(procInfo.FileOps, ev.Path)
 	}
 }
 
