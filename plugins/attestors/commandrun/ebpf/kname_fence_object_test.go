@@ -24,14 +24,24 @@ import (
 )
 
 // knameFenceMin is the fewest kname_fence atomics each security_path program
-// carries: two in kname_snap (fs->seq, mount_lock), one per inlined walk (in
-// the loop body, before a dentry's name and parent), one in kname_holds. A
-// rename walks twice.
+// carries: two in kname_snap (fs->seq, mount_lock), one per inlined walk step
+// (in the loop body, before a dentry's name and parent), one in kname_holds. A
+// rename walks twice, and its in-line loop carries the step body twice.
 var knameFenceMin = map[string]int{
 	"fentry_security_path_rename": 5,
 	"fentry_security_path_unlink": 4,
 	"fentry_security_path_rmdir":  4,
 	"fentry_security_path_chmod":  4,
+}
+
+// knameFenceMinLoop is the same for the copies that walk under bpf_loop
+// (name + "_bl"): the step body is one callback however many walks call it,
+// so a rename has the same four as the others.
+var knameFenceMinLoop = map[string]int{
+	"fentry_security_path_rename" + knameLoopSuffix: 4,
+	"fentry_security_path_unlink" + knameLoopSuffix: 4,
+	"fentry_security_path_rmdir" + knameLoopSuffix:  4,
+	"fentry_security_path_chmod" + knameLoopSuffix:  4,
 }
 
 func fetchAdds(t *testing.T, obj string) map[string]int {
@@ -65,9 +75,11 @@ func fetchAdds(t *testing.T, obj string) map[string]int {
 // has none.
 func TestArm64ObjectFencesEveryKernelNameWalk(t *testing.T) {
 	arm := fetchAdds(t, "bpf/openat_kprobe.bpf.o")
-	for prog, want := range knameFenceMin {
-		if got := arm[prog]; got < want {
-			t.Errorf("arm64 %s: %d 64-bit atomic fetch-adds, want at least %d (kname_fence)", prog, got, want)
+	for _, floors := range []map[string]int{knameFenceMin, knameFenceMinLoop} {
+		for prog, want := range floors {
+			if got := arm[prog]; got < want {
+				t.Errorf("arm64 %s: %d 64-bit atomic fetch-adds, want at least %d (kname_fence)", prog, got, want)
+			}
 		}
 	}
 	for prog, got := range fetchAdds(t, "bpf/openat_kprobe_x86.bpf.o") {

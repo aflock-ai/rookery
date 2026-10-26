@@ -19,6 +19,7 @@ package ebpf
 
 import (
 	"encoding/binary"
+	"strings"
 	"testing"
 
 	cebpf "github.com/cilium/ebpf"
@@ -48,7 +49,14 @@ func TestArm64JITFencesEveryKernelNameWalk(t *testing.T) {
 		t.Fatalf("load the embedded object: %s", verboseErr(err))
 	}
 	defer coll.Close()
-	for prog, want := range knameFenceMin {
+	floors := knameFenceMin
+	if kernelRunsBPFLoop() { // embeddedObjectSpec kept the bpf_loop copies, under the hooks' own names
+		floors = map[string]int{}
+		for name, want := range knameFenceMinLoop {
+			floors[strings.TrimSuffix(name, knameLoopSuffix)] = want
+		}
+	}
+	for prog, want := range floors {
 		p := coll.Programs[prog]
 		if p == nil {
 			t.Fatalf("%s not in the object", prog)

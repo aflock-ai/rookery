@@ -1607,69 +1607,107 @@ kname_holds(struct kname_scratch *s)
     return 0;
 }
 
+// kname_walk_step is one step of a walk (a name or a mount crossing). It
+// returns 1 when the walk is over (reached the root, or cannot go on) and 0
+// to take another step. All its state lives in the scratch map, so it is the
+// same function whether the 64 steps are an unrolled loop or the callback of
+// bpf_loop: the verifier then walks this body once instead of once per step
+// and path (the four security_path hooks cost 86,000 to 224,000 verified
+// instructions with the loop in line, about 150 ms of every traced step's
+// startup on 7.0).
+static __always_inline int
+kname_walk_step(struct kname_scratch *s)
+{
+    struct dentry___kname *root_d = (void *)KV(s->root_d);
+    struct vfsmount___kname *root_m = (void *)KV(s->root_m);
+    int mseq_ok = KV(s->mseq_ok);
+    struct dentry___kname *cd = (void *)KV(s->d);
+    struct vfsmount___kname *cv = (void *)KV(s->vmnt);
+    struct mount___kname *cm = (void *)KV(s->m);
+    __u32 off = KV(s->off);
+    if (KV(s->n) >= KNAME_STEPS) return 1; // no room to record this step for kname_holds
+    // A second load, masked: the compiler cannot drop the mask as implied
+    // by the comparison above, and the verifier needs it as the bound.
+    __u32 n = KV(s->n) & (KNAME_STEPS - 1);
+    if (cd == root_d && cv == root_m) {
+        KV(s->done) = 1;
+        return 1;
+    }
+    if (cd == BPF_CORE_READ(cv, mnt_root)) {
+        struct mount___kname *parent = BPF_CORE_READ(cm, mnt_parent);
+        if (!parent || parent == cm) return 1; // the namespace's root, not the task's
+        if (!mseq_ok) return 1; // the topology cannot be shown stable
+        KV(s->crossed) = 1;
+        struct dentry___kname *mp = BPF_CORE_READ(cm, mnt_mountpoint);
+        s->ptr[n] = (__u64)cm | 1;
+        s->val[n] = (__u64)mp;
+        s->par[n] = (__u64)parent;
+        KV(s->n) = n + 1;
+        KV(s->d) = (__u64)mp;
+        KV(s->m) = (__u64)parent;
+        KV(s->vmnt) = (__u64)kname_vfsmount(parent);
+        return 0;
+    }
+    __u32 seq = BPF_CORE_READ(cd, d_seq.seqcount.sequence);
+    if (seq & 1) return 1; // being renamed right now
+    kname_fence(s); // d_seq before the name and parent it guards
+    if (!BPF_CORE_READ(cd, d_hash.pprev)) return 1; // unlinked: no name reaches it
+    struct dentry___kname *parent = BPF_CORE_READ(cd, d_parent);
+    if (!parent || parent == cd) return 1; // disconnected
+    __u32 len = BPF_CORE_READ(cd, d_name.len);
+    const unsigned char *name = BPF_CORE_READ(cd, d_name.name);
+    if (len == 0 || len > 255 || off < len + 1) return 1;
+    off -= len;
+    if (bpf_probe_read_kernel(&s->buf[off & (MAX_PATH - 1)], len & 255, name) < 0) return 1;
+    off -= 1;
+    s->buf[off & (MAX_PATH - 1)] = '/';
+    s->ptr[n] = (__u64)cd;
+    s->val[n] = seq;
+    KV(s->n) = n + 1;
+    KV(s->off) = off;
+    KV(s->d) = (__u64)parent;
+    return 0;
+}
+
+// The bpf_loop callback of kname_walk_step. A real function (its address is
+// taken), so the verifier checks the body once per program. bpf_loop's context
+// must point at the stack, which the scratch (a map value) does not, so the
+// callback finds the scratch itself: the same per-CPU entry the walk's caller
+// holds, because a BPF program does not migrate between CPUs while it runs.
+static __attribute__((noinline)) long
+kname_walk_cb(__u32 idx, void *ctx)
+{
+    (void)idx;
+    (void)ctx;
+    __u32 z = 0;
+    struct kname_scratch *s = bpf_map_lookup_elem(&kname_buf, &z);
+    if (!s) return 1;
+    return kname_walk_step(s);
+}
+
 // kname_walk writes the name of dentry d on mount vmnt, as the calling task
 // sees it from the snapshot's root, into dst, and appends every dentry and
 // mount it read to the snapshot's step records. It returns 1 for a complete
 // walk; nothing it read is trusted until kname_holds, after the last walk.
+// With via_loop the steps run under bpf_loop (Linux 5.17+, chosen at load
+// time: the hooks come in two copies and userspace keeps the one the kernel
+// can load), otherwise as an unrolled loop of the same step.
 static __always_inline int
-kname_walk(struct kname_scratch *s, struct dentry___kname *d, struct vfsmount___kname *vmnt, char *dst)
+kname_walk(struct kname_scratch *s, struct dentry___kname *d, struct vfsmount___kname *vmnt, char *dst, int via_loop)
 {
     if (!d || !vmnt) return 0;
-    struct dentry___kname *root_d = (void *)KV(s->root_d);
-    struct vfsmount___kname *root_m = (void *)KV(s->root_m);
-    int mseq_ok = KV(s->mseq_ok);
     KV(s->d) = (__u64)d;
     KV(s->vmnt) = (__u64)vmnt;
     KV(s->m) = (__u64)vmnt - bpf_core_field_offset(struct mount___kname, mnt);
     KV(s->off) = MAX_PATH - 1;
     KV(s->done) = 0;
     s->buf[MAX_PATH - 1] = '\0';
-    for (int i = 0; i < KNAME_DEPTH; i++) {
-        struct dentry___kname *cd = (void *)KV(s->d);
-        struct vfsmount___kname *cv = (void *)KV(s->vmnt);
-        struct mount___kname *cm = (void *)KV(s->m);
-        __u32 off = KV(s->off);
-        if (KV(s->n) >= KNAME_STEPS) break; // no room to record this step for kname_holds
-        // A second load, masked: the compiler cannot drop the mask as implied
-        // by the comparison above, and the verifier needs it as the bound.
-        __u32 n = KV(s->n) & (KNAME_STEPS - 1);
-        if (cd == root_d && cv == root_m) {
-            KV(s->done) = 1;
-            break;
+    if (via_loop) {
+        bpf_loop(KNAME_DEPTH, kname_walk_cb, NULL, 0);
+    } else {
+        for (int i = 0; i < KNAME_DEPTH; i++) {
+            if (kname_walk_step(s)) break;
         }
-        if (cd == BPF_CORE_READ(cv, mnt_root)) {
-            struct mount___kname *parent = BPF_CORE_READ(cm, mnt_parent);
-            if (!parent || parent == cm) break; // the namespace's root, not the task's
-            if (!mseq_ok) break; // the topology cannot be shown stable
-            KV(s->crossed) = 1;
-            struct dentry___kname *mp = BPF_CORE_READ(cm, mnt_mountpoint);
-            s->ptr[n] = (__u64)cm | 1;
-            s->val[n] = (__u64)mp;
-            s->par[n] = (__u64)parent;
-            KV(s->n) = n + 1;
-            KV(s->d) = (__u64)mp;
-            KV(s->m) = (__u64)parent;
-            KV(s->vmnt) = (__u64)kname_vfsmount(parent);
-            continue;
-        }
-        __u32 seq = BPF_CORE_READ(cd, d_seq.seqcount.sequence);
-        if (seq & 1) break; // being renamed right now
-        kname_fence(s); // d_seq before the name and parent it guards
-        if (!BPF_CORE_READ(cd, d_hash.pprev)) break; // unlinked: no name reaches it
-        struct dentry___kname *parent = BPF_CORE_READ(cd, d_parent);
-        if (!parent || parent == cd) break; // disconnected
-        __u32 len = BPF_CORE_READ(cd, d_name.len);
-        const unsigned char *name = BPF_CORE_READ(cd, d_name.name);
-        if (len == 0 || len > 255 || off < len + 1) break;
-        off -= len;
-        if (bpf_probe_read_kernel(&s->buf[off & (MAX_PATH - 1)], len & 255, name) < 0) break;
-        off -= 1;
-        s->buf[off & (MAX_PATH - 1)] = '/';
-        s->ptr[n] = (__u64)cd;
-        s->val[n] = seq;
-        KV(s->n) = n + 1;
-        KV(s->off) = off;
-        KV(s->d) = (__u64)parent;
     }
     if (!KV(s->done)) return 0;
     __u32 off = KV(s->off) & (MAX_PATH - 1);
@@ -1686,7 +1724,7 @@ kname_walk(struct kname_scratch *s, struct dentry___kname *d, struct vfsmount___
 // cleared first, so a retried lookup (ESTALE) never keeps a name an earlier
 // attempt walked, and neither is set unless the snapshot held to the end.
 static __always_inline void
-kname_record(struct dentry *d, const struct path *dir, struct dentry *d2, const struct path *dir2)
+kname_record(struct dentry *d, const struct path *dir, struct dentry *d2, const struct path *dir2, int via_loop)
 {
     __u64 key = bpf_get_current_pid_tgid();
     struct file_mutation_event *ev = bpf_map_lookup_elem(&fileop_stash, &key);
@@ -1696,20 +1734,24 @@ kname_record(struct dentry *d, const struct path *dir, struct dentry *d2, const 
     if (!s) return;
     __u32 bits = 0;
     struct vfsmount___kname *vmnt = BPF_CORE_READ((struct path___kname *)dir, mnt);
-    if (kname_walk(s, (struct dentry___kname *)d, vmnt, ev->path))
+    if (kname_walk(s, (struct dentry___kname *)d, vmnt, ev->path, via_loop))
         bits |= KNAME_PATH;
     if (d2) {
         struct vfsmount___kname *vmnt2 = BPF_CORE_READ((struct path___kname *)dir2, mnt);
-        if (kname_walk(s, (struct dentry___kname *)d2, vmnt2, ev->path2))
+        if (kname_walk(s, (struct dentry___kname *)d2, vmnt2, ev->path2, via_loop))
             bits |= KNAME_PATH2;
     }
     if (bits && kname_holds(s))
         ev->kname |= bits;
 }
 
-SEC("fentry/security_path_rename")
-int BPF_PROG(fentry_security_path_rename, const struct path *old_dir, struct dentry *old_dentry,
-             const struct path *new_dir, struct dentry *new_dentry, unsigned int flags)
+// The four hooks come in two copies of the same body: the _bl copy walks
+// under bpf_loop and loads on Linux 5.17+, the other keeps the loop in line
+// for older kernels. Userspace keeps one (ebpf.selectKnameVariant), so a
+// kernel loads exactly the hooks it can, never fewer.
+static __always_inline int
+path_rename_hook(const struct path *old_dir, struct dentry *old_dentry,
+                 const struct path *new_dir, struct dentry *new_dentry, int via_loop)
 {
     struct pathop_ident *id = pathop_ident_begin(PATHOP_RENAME);
     if (!id) return 0;
@@ -1719,36 +1761,24 @@ int BPF_PROG(fentry_security_path_rename, const struct path *old_dir, struct den
     __u64 unused_ino = 0; __u32 unused_dev = 0;
     ident_dentry(new_dentry, &unused_ino, &unused_dev, id->new_name);
     pathop_ident_commit(id);
-    kname_record(old_dentry, old_dir, new_dentry, new_dir);
+    kname_record(old_dentry, old_dir, new_dentry, new_dir, via_loop);
     return 0;
 }
 
-SEC("fentry/security_path_unlink")
-int BPF_PROG(fentry_security_path_unlink, const struct path *dir, struct dentry *dentry)
+static __always_inline int
+path_unlink_hook(const struct path *dir, struct dentry *dentry, int via_loop)
 {
     struct pathop_ident *id = pathop_ident_begin(PATHOP_UNLINK);
     if (!id) return 0;
     ident_dir(dir, &id->old_dir_ino, &id->old_dir_dev);
     ident_dentry(dentry, &id->obj_ino, &id->obj_dev, id->old_name);
     pathop_ident_commit(id);
-    kname_record(dentry, dir, NULL, NULL);
+    kname_record(dentry, dir, NULL, NULL, via_loop);
     return 0;
 }
 
-SEC("fentry/security_path_rmdir")
-int BPF_PROG(fentry_security_path_rmdir, const struct path *dir, struct dentry *dentry)
-{
-    struct pathop_ident *id = pathop_ident_begin(PATHOP_UNLINK);
-    if (!id) return 0;
-    ident_dir(dir, &id->old_dir_ino, &id->old_dir_dev);
-    ident_dentry(dentry, &id->obj_ino, &id->obj_dev, id->old_name);
-    pathop_ident_commit(id);
-    kname_record(dentry, dir, NULL, NULL);
-    return 0;
-}
-
-SEC("fentry/security_path_chmod")
-int BPF_PROG(fentry_security_path_chmod, const struct path *path, umode_t mode)
+static __always_inline int
+path_chmod_hook(const struct path *path, int via_loop)
 {
     struct pathop_ident *id = pathop_ident_begin(PATHOP_CHMOD);
     if (!id) return 0;
@@ -1763,8 +1793,58 @@ int BPF_PROG(fentry_security_path_chmod, const struct path *path, umode_t mode)
         ident_dentry(d, &id->obj_ino, &id->obj_dev, id->old_name);
     }
     pathop_ident_commit(id);
-    kname_record(d, path, NULL, NULL);
+    kname_record(d, path, NULL, NULL, via_loop);
     return 0;
+}
+
+SEC("fentry/security_path_rename")
+int BPF_PROG(fentry_security_path_rename, const struct path *old_dir, struct dentry *old_dentry,
+             const struct path *new_dir, struct dentry *new_dentry, unsigned int flags)
+{
+    return path_rename_hook(old_dir, old_dentry, new_dir, new_dentry, 0);
+}
+
+SEC("fentry/security_path_rename")
+int BPF_PROG(fentry_security_path_rename_bl, const struct path *old_dir, struct dentry *old_dentry,
+             const struct path *new_dir, struct dentry *new_dentry, unsigned int flags)
+{
+    return path_rename_hook(old_dir, old_dentry, new_dir, new_dentry, 1);
+}
+
+SEC("fentry/security_path_unlink")
+int BPF_PROG(fentry_security_path_unlink, const struct path *dir, struct dentry *dentry)
+{
+    return path_unlink_hook(dir, dentry, 0);
+}
+
+SEC("fentry/security_path_unlink")
+int BPF_PROG(fentry_security_path_unlink_bl, const struct path *dir, struct dentry *dentry)
+{
+    return path_unlink_hook(dir, dentry, 1);
+}
+
+SEC("fentry/security_path_rmdir")
+int BPF_PROG(fentry_security_path_rmdir, const struct path *dir, struct dentry *dentry)
+{
+    return path_unlink_hook(dir, dentry, 0);
+}
+
+SEC("fentry/security_path_rmdir")
+int BPF_PROG(fentry_security_path_rmdir_bl, const struct path *dir, struct dentry *dentry)
+{
+    return path_unlink_hook(dir, dentry, 1);
+}
+
+SEC("fentry/security_path_chmod")
+int BPF_PROG(fentry_security_path_chmod, const struct path *path, umode_t mode)
+{
+    return path_chmod_hook(path, 0);
+}
+
+SEC("fentry/security_path_chmod")
+int BPF_PROG(fentry_security_path_chmod_bl, const struct path *path, umode_t mode)
+{
+    return path_chmod_hook(path, 1);
 }
 
 // ───── security events (memfd_create, ptrace, mount, mprotect, etc.) ─

@@ -121,7 +121,7 @@ func TestEveryKernelNameWalkReadsOneSnapshotCheckedOnce(t *testing.T) {
 			continue
 		}
 		switch l.fn {
-		case "kname_walk":
+		case "kname_walk_step":
 			walkReads++
 		case "kname_holds":
 		default:
@@ -129,7 +129,7 @@ func TestEveryKernelNameWalkReadsOneSnapshotCheckedOnce(t *testing.T) {
 		}
 	}
 	if walkReads != 3 {
-		t.Errorf("kname_walk reads d_seq, mnt_parent and mnt_mountpoint %d times, want once each (3): a second read is a validation that belongs in kname_holds", walkReads)
+		t.Errorf("kname_walk_step reads d_seq, mnt_parent and mnt_mountpoint %d times, want once each (3): a second read is a validation that belongs in kname_holds", walkReads)
 	}
 	resetSteps := regexp.MustCompile(`KV\(s->n\)\s*=\s*0\b`)
 	for _, l := range lines {
@@ -153,6 +153,26 @@ func TestEveryKernelNameWalkReadsOneSnapshotCheckedOnce(t *testing.T) {
 		}
 		if calls == 0 {
 			t.Errorf("%s is never called: the ratchet no longer sees the walk", callee)
+		}
+	}
+	// One step body serves both walks: the in-line loop and the bpf_loop
+	// callback. If it were copied, the two copies could drift apart, and the
+	// kernel would run whichever it can load. It is called by those two only,
+	// and bpf_loop is used only to run it.
+	stepCall := knameCall("kname_walk_step")
+	stepCalls := map[string]int{}
+	for _, l := range lines {
+		if l.fn != "kname_walk_step" && stepCall.MatchString(l.code) {
+			stepCalls[l.fn]++
+		}
+	}
+	if len(stepCalls) != 2 || stepCalls["kname_walk"] != 1 || stepCalls["kname_walk_cb"] != 1 {
+		t.Errorf("kname_walk_step must be called exactly once by kname_walk and once by kname_walk_cb, got %v", stepCalls)
+	}
+	loopCall := knameCall("bpf_loop")
+	for _, l := range lines {
+		if loopCall.MatchString(l.code) && l.fn != "kname_walk" {
+			t.Errorf("line %d (%s): bpf_loop outside kname_walk: %s", l.n, l.fn, l.code)
 		}
 	}
 	// Every walk takes the snapshot.
@@ -214,7 +234,7 @@ func TestEveryKernelNameWalkReadsOneSnapshotCheckedOnce(t *testing.T) {
 	}
 	fenceBetween("kname_snap", regexp.MustCompile(`fseq = BPF_CORE_READ`), regexp.MustCompile(`root\.dentry`), "fs->seq before the root")
 	fenceBetween("kname_snap", knameCall("kname_mount_seq"), regexp.MustCompile(`KV\(s->fs\)\s*=`), "mount_lock before the walks read any mount")
-	fenceBetween("kname_walk", regexp.MustCompile(`d_seq\.seqcount\.sequence`), regexp.MustCompile(`d_hash|d_parent|d_name`), "d_seq before the name and parent")
+	fenceBetween("kname_walk_step", regexp.MustCompile(`d_seq\.seqcount\.sequence`), regexp.MustCompile(`d_hash|d_parent|d_name`), "d_seq before the name and parent")
 	holdsBody := in("kname_holds")
 	if f, r := firstLine(holdsBody, fence), firstLine(holdsBody, regexp.MustCompile(`BPF_CORE_READ|kname_mount_seq\(`)); f == 0 || r == 0 || f > r {
 		t.Errorf("kname_holds: want kname_fence (line %d) before the first re-read (line %d)", f, r)

@@ -482,6 +482,7 @@ func Open() (*Consumer, error) {
 	}
 	// /proc/kallsyms and the heavy programs' kernel BTF are read beside the load, not in line.
 	prefetch := startLoadPrefetch()
+	loadParallel := func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) { return newCollectionParallel(s, prefetch) }
 
 	// CILOCK_DEV_BPF_OBJECT_PATH overrides the embedded .bpf.o. This is
 	// the GHA-on-hosted-runner escape hatch: the checked-in BPF object
@@ -507,6 +508,7 @@ func Open() (*Consumer, error) {
 	if err := sizeExecScratch(spec); err != nil {
 		return nil, err
 	}
+	knameInline := selectKnameVariant(spec, kernelRunsBPFLoop())
 
 	// The read-tap is permanently off (its content path is removed), so
 	// nothing is ever emitted to read_tap_events. The compiled-in 1 GiB
@@ -590,7 +592,7 @@ func Open() (*Consumer, error) {
 		}
 	}
 
-	coll, err := newCollectionParallel(spec, prefetch)
+	coll, err := loadWithKnameFallback(spec, knameInline, loadParallel)
 	if err != nil && tryRebuild && looksLikeCOREFailure(err) {
 		// First attempt failed with the CO-RE poison pattern (typically:
 		// shipped .bpf.o was built for a different arch / against a
@@ -610,6 +612,7 @@ func Open() (*Consumer, error) {
 		if err := sizeExecScratch(spec2); err != nil {
 			return nil, err
 		}
+		knameInline2 := selectKnameVariant(spec2, kernelRunsBPFLoop())
 		if kverErr == nil {
 			for _, ps := range spec2.Programs {
 				if ps.Type == ebpf.Kprobe {
@@ -617,7 +620,7 @@ func Open() (*Consumer, error) {
 				}
 			}
 		}
-		coll, err = newCollectionParallel(spec2, prefetch)
+		coll, err = loadWithKnameFallback(spec2, knameInline2, loadParallel)
 		if err == nil {
 			fmt.Fprintln(os.Stderr, "cilock-ebpf: rebuilt BPF object loaded successfully")
 		}
