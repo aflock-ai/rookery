@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 	"golang.org/x/sys/unix"
 )
 
@@ -211,6 +212,8 @@ func TestAGatedBuildIsNotKilledByItsOwnRun(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			if mode == "ptrace" {
 				forceEBPFUnavailable(t)
+			} else if reason := ebpfKernelSkipReason(ebpf.KernelLacks()); reason != "" {
+				t.Skip(reason)
 			}
 			t.Setenv(EnvVarTraceMode, mode)
 			t.Setenv(EnvVarFanotify, "1")
@@ -225,9 +228,6 @@ func TestAGatedBuildIsNotKilledByItsOwnRun(t *testing.T) {
 			rc := New(WithCommand([]string{"/bin/sh", "-c", "sleep 2 & wait; sleep 1; echo done > " + filepath.Join(dir, "out")}),
 				WithTracing(true), WithSilent(true))
 			err = rc.Attest(actx)
-			if mode == "ebpf" && err != nil && strings.Contains(err.Error(), "ebpf") {
-				t.Skipf("eBPF unavailable here: %v", err)
-			}
 			if err != nil {
 				t.Fatalf("a gated build was cut short: %v", err)
 			}
