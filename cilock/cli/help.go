@@ -74,7 +74,7 @@ var essentialFlags = map[string][]string{
 		// The same decision for secret findings: recorded either way, and
 		// this makes them fail the run. Behind --help-advanced, the findings
 		// warning pointed at a flag nobody could find (#14622).
-		"attestor-secretscan-fail-on-detection",
+		"attestor-cred-leak-fail-on-detection",
 	},
 	"verify": {
 		"policy", "publickey", flagAttestations, "artifactfile", "bundle",

@@ -24,16 +24,17 @@ import (
 )
 
 const (
-	// Name is the attestor name used in the attestation registry
-	Name = "secretscan"
+	// Name is the attestor name used in the attestation registry. It was
+	// "secretscan" until #11397; cilock still accepts that spelling on -a and
+	// --attestor-secretscan-<option>, with a warning, until 6.0
+	// (cilock/internal/options DeprecatedAttestorNames).
+	Name = "cred-leak"
 
 	// Type is the attestation type URI that identifies this attestor. v0.2
 	// carries no part of a secret and no digest a reader could confirm a
 	// guess against: each finding has a keyed fingerprint instead (#14387,
-	// docs/design/planned/secretscan-finding-redaction.md). The name stays
-	// secretscan until the rename's emitter flip; the type already carries
-	// the new name (cred-leak), as decided there. v0.1 bodies decode through
-	// legacy.go.
+	// docs/design/planned/secretscan-finding-redaction.md). v0.1 bodies
+	// decode through legacy.go.
 	Type = "https://aflock.ai/attestations/cred-leak/v0.2"
 
 	// RunType specifies when this attestor runs in the pipeline

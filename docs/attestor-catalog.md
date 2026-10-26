@@ -62,6 +62,7 @@ Regenerate after adding or renaming an attestor:
 | `asff` | `plugins/attestors/asff` | `https://aflock.ai/attestations/asff/v0.1` |
 | `aws-config` | `plugins/attestors/aws-config` | `https://aflock.ai/attestations/aws-config/v0.1` |
 | `buildpacks` | `plugins/attestors/buildpacks` | `https://aflock.ai/attestations/buildpacks/v0.1` |
+| `cred-leak` | `plugins/attestors/secretscan` | `https://aflock.ai/attestations/cred-leak/v0.2` |
 | `docker-bench` | `plugins/attestors/docker-bench` | `https://aflock.ai/attestations/docker-bench/v0.1` |
 | `docker` | `plugins/attestors/docker` | `https://aflock.ai/attestations/docker/v0.1` |
 | `falco` | `plugins/attestors/falco` | `https://aflock.ai/attestations/falco/v0.1` |
@@ -81,7 +82,6 @@ Regenerate after adding or renaming an attestor:
 | `sarif` | `plugins/attestors/sarif` | `https://aflock.ai/attestations/sarif/v0.1` |
 | `sbom` | `plugins/attestors/sbom` | `https://aflock.ai/attestations/sbom/v0.1` |
 | `scubagoggles` | `plugins/attestors/scubagoggles` | `https://aflock.ai/attestations/scubagoggles/v0.1` |
-| `secretscan` | `plugins/attestors/secretscan` | `https://aflock.ai/attestations/secretscan/v0.1` |
 | `semgrep` | `plugins/attestors/semgrep` | `https://aflock.ai/attestations/semgrep/v0.1` |
 | `sinkhole-flows` | `plugins/attestors/sinkhole-flows` | `https://aflock.ai/attestations/sinkhole-flows/v0.1` |
 | `slsa` | `plugins/attestors/slsa` | `https://slsa.dev/provenance/v1` |

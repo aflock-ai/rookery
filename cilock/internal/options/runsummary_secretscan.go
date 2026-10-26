@@ -47,8 +47,8 @@ func (r SecretScanReport) MarshalJSON() ([]byte, error) {
 // finding.
 const maxListedFindings = 10
 
-// secretScanAttestor is the secretscan attestor's registered name.
-const secretScanAttestor = "secretscan"
+// secretScanAttestor is the secretscan attestor's registered name (cred-leak since #11397).
+const secretScanAttestor = "cred-leak"
 
 // secretScanLine is the findings line for every summary mode, without indent
 // or newline, or "" when there is nothing to report (#14622). Before it,
@@ -76,7 +76,7 @@ func (s *RunSummary) secretScanLine() string {
 	}
 	line := fmt.Sprintf("secretscan: %d %s: %s", len(fs), noun, strings.Join(listed, ", "))
 	if !s.attestorFailed(secretScanAttestor) {
-		line += " (exit code is unchanged; --attestor-secretscan-fail-on-detection fails the run on findings)"
+		line += " (exit code is unchanged; --attestor-cred-leak-fail-on-detection fails the run on findings)"
 	}
 	return line
 }

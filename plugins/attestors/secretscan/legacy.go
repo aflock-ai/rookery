@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	legacyV01Name = "secretscan-v0.1"
+	legacyV01Name = Name + "-v0.1"
 
 	// LegacyV01Type is the predicate type this attestor emitted before
 	// cred-leak/v0.2 (#14387). Every v0.1 envelope already in Archivista keeps

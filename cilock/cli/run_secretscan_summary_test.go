@@ -43,13 +43,13 @@ func plantScript() string {
 // still 0.
 func TestRunSecretScanFindingsReachTheShortSummary(t *testing.T) {
 	skipWithoutSh(t)
-	r := runCilockSummary(t, []string{"CI=true"}, plantScript(), "-a", "secretscan")
+	r := runCilockSummary(t, []string{"CI=true"}, plantScript(), "-a", "cred-leak")
 	require.Equal(t, 0, r.exit, "findings alone never change the exit code:\n%s", r.stderr)
 	stderr := string(r.stderr)
 	// One token can match more than one gitleaks rule, so the count is not pinned.
 	require.Regexp(t, `cilock run: secretscan: \d+ findings?: `, stderr)
 	require.Contains(t, stderr, "app.py:1", stderr)
-	require.Contains(t, stderr, "--attestor-secretscan-fail-on-detection", stderr)
+	require.Contains(t, stderr, "--attestor-cred-leak-fail-on-detection", stderr)
 	require.NotContains(t, stderr, plantedHalfA+plantedHalfB, "the secret never reaches the terminal")
 	require.NotContains(t, string(r.stdout), plantedHalfA+plantedHalfB)
 }
@@ -58,7 +58,7 @@ func TestRunSecretScanFindingsReachTheShortSummary(t *testing.T) {
 // the one thing a quiet CI log must still say.
 func TestRunSecretScanFindingsReachSummaryNone(t *testing.T) {
 	skipWithoutSh(t)
-	r := runCilockSummary(t, []string{"CI=true"}, plantScript(), "-a", "secretscan", "--summary", "none")
+	r := runCilockSummary(t, []string{"CI=true"}, plantScript(), "-a", "cred-leak", "--summary", "none")
 	require.Equal(t, 0, r.exit, string(r.stderr))
 	lines := cilockLines(t, r)
 	var found []string
@@ -72,7 +72,7 @@ func TestRunSecretScanFindingsReachSummaryNone(t *testing.T) {
 
 func TestRunSecretScanFindingsInJSONSummary(t *testing.T) {
 	skipWithoutSh(t)
-	r := runCilockSummary(t, []string{"CI=true"}, plantScript(), "-a", "secretscan", "--json")
+	r := runCilockSummary(t, []string{"CI=true"}, plantScript(), "-a", "cred-leak", "--json")
 	require.Equal(t, 0, r.exit, string(r.stderr))
 	var got struct {
 		SecretScan struct {
@@ -127,5 +127,5 @@ func TestWriteRunReportNonePrintsOnlyFindings(t *testing.T) {
 func TestRunHelpShowsSecretScanFailOnDetection(t *testing.T) {
 	stdout, _, err := executeCmdOutput("run", "--help")
 	require.NoError(t, err)
-	require.Contains(t, stdout, "--attestor-secretscan-fail-on-detection")
+	require.Contains(t, stdout, "--attestor-cred-leak-fail-on-detection")
 }

@@ -119,12 +119,12 @@ var catalogAttestors = map[string]catalogAttestor{
 		Source:  "plugins/attestors/sarif/sarif.go:40,70-74,165-250",
 	},
 	typeLeakScan: {
-		Name: "secretscan", Type: typeLeakScan,
+		Name: "cred-leak", Type: typeLeakScan,
 		Produce:  "nothing: with a diff scope the scan reads the change itself",
 		Reads:    []string{"findings[] (ruleId, location; the secret is a per-run keyed fingerprint, never the value)", "scope.files (products|diff|tree)", "scope.productDigestMismatches[]"},
 		Rules:    []string{ruleSecretscanClean},
 		Source:   "plugins/attestors/secretscan/types.go:37,107-121; scope.go:97-127",
-		RunFlags: []string{"--attestor-secretscan-scope", "diff:origin/<default branch>"},
+		RunFlags: []string{"--attestor-cred-leak-scope", "diff:origin/<default branch>"},
 	},
 	typeGovulncheck: {
 		Name: "govulncheck", Type: typeGovulncheck,
@@ -259,7 +259,7 @@ var catalogGoals = []catalogGoal{
 	{ID: "secrets", Name: "Keep secrets out of code",
 		Attestors:  []string{typeCommandRun, typeLeakScan},
 		Rules:      []string{ruleCommandSucceeded, ruleSecretscanClean},
-		Command:    "anything that exits 0 (`true` is fine): --attestor-secretscan-scope diff:origin/<default branch> scans the change",
+		Command:    "anything that exits 0 (`true` is fine): --attestor-cred-leak-scope diff:origin/<default branch> scans the change",
 		Categories: []detection.Category{detection.CategorySecretScan},
 		Gap:        "Pattern matching can miss secrets; a tree scope re-reports every old finding on every push."},
 	{ID: "provenance", Name: "Record build inputs and outputs",

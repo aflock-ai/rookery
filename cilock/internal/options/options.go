@@ -15,11 +15,13 @@
 package options
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // signerFulcioTokenFlag is the fulcio provider's literal-token flag, which the
@@ -48,6 +50,77 @@ var LiteralSecretFlags = map[string]string{
 		"pass --signer-fulcio-token-path FILE (or /dev/fd/N) instead",
 	"attestor-github-review-token": "a literal token is visible to ps and shell history; " +
 		"set GH_TOKEN or GITHUB_TOKEN, or sign in with `gh auth login`, instead",
+}
+
+// DeprecatedAttestorNames maps an attestor's retired name to the name it is
+// registered under now. The old name keeps working, on -a and as the
+// --attestor-<old>-<option> spelling of every option, with a warning that names
+// the new spelling and DeprecatedAttestorRemoval (#11397,
+// docs/design/rename-secretscan-to-cred-leak.md 4.6). Empty it at the removal;
+// TestSecretscanAliasTripwire (cli) fails once VERSION reaches it.
+var DeprecatedAttestorNames = map[string]string{
+	"secretscan": "cred-leak",
+}
+
+// DeprecatedAttestorRemoval is the release that removes the old names
+// (docs/design/planned/rename-secretscan-l5-timing.md, decision C).
+const DeprecatedAttestorRemoval = "cilock 6.0"
+
+// DeprecatedAttestorNameWarning is the stderr line for -a <old>.
+func DeprecatedAttestorNameWarning(oldName, newName string) string {
+	return fmt.Sprintf("-a %s is deprecated and is removed in %s; use -a %s", oldName, DeprecatedAttestorRemoval, newName)
+}
+
+// ResolveDeprecatedAttestorNames rewrites each retired name in names to its
+// current one and reports each retired name that appeared, once, in order.
+// It never edits names in place: names may share a package default's array.
+func ResolveDeprecatedAttestorNames(names []string) (resolved, used []string) {
+	resolved = make([]string, 0, len(names))
+	seen := map[string]bool{}
+	for _, n := range names {
+		if cur, ok := DeprecatedAttestorNames[n]; ok {
+			if !seen[n] {
+				seen[n] = true
+				used = append(used, n)
+			}
+			n = cur
+		}
+		resolved = append(resolved, n)
+	}
+	return resolved, used
+}
+
+// addDeprecatedAttestorFlag registers --attestor-<old>-<option> as a hidden,
+// deprecated flag sharing the Value of the current flag, so both spellings set
+// the one option the attestor's setter reads. pflag prints the notice to
+// stderr while the command line is parsed.
+func addDeprecatedAttestorFlag(cmd *cobra.Command, prefix, regName, optName string) {
+	if prefix != registry.AttestorFlagPrefix {
+		return
+	}
+	cur := cmd.Flags().Lookup(registry.FlagName(prefix, regName, optName))
+	if cur == nil {
+		return
+	}
+	for oldName, newName := range DeprecatedAttestorNames {
+		if newName != regName {
+			continue
+		}
+		name := registry.FlagName(prefix, oldName, optName)
+		if cmd.Flags().Lookup(name) != nil {
+			continue
+		}
+		cmd.Flags().AddFlag(&pflag.Flag{
+			Name:        name,
+			Usage:       "deprecated: use --" + cur.Name,
+			Value:       cur.Value,
+			DefValue:    cur.DefValue,
+			NoOptDefVal: cur.NoOptDefVal,
+			Hidden:      true,
+			Deprecated: fmt.Sprintf("use --%s; the %s spellings are removed in %s",
+				cur.Name, oldName, DeprecatedAttestorRemoval),
+		})
+	}
 }
 
 type Interface interface {
@@ -126,6 +199,7 @@ func addFlags[T any](prefix string, regName string, options []registry.Configure
 		default:
 			log.Debugf("unrecognized attestor option type: %T", optT)
 		}
+		addDeprecatedAttestorFlag(cmd, prefix, regName, opt.Name())
 	}
 
 	return optSettersMap

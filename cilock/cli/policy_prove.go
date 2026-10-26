@@ -89,7 +89,7 @@ uploads anything, or activates.`,
 
   # Name a command explicitly (JSON array or plain words; no shell parsing), and pass an attestor flag:
   #   cilock policy prove -p .pushgate/policy.json --run tests='["gotestsum","--junitfile","junit.xml","./..."]'
-  cilock policy prove -p .pushgate/policy.json --run-arg=--attestor-secretscan-scope=diff:origin/main
+  cilock policy prove -p .pushgate/policy.json --run-arg=--attestor-cred-leak-scope=diff:origin/main
 
   # One step, argv after --
   cilock policy prove -p .pushgate/policy.json --step app-build -- go build -o bin/app ./cmd/app`,
@@ -119,7 +119,7 @@ uploads anything, or activates.`,
 	f.StringVarP(&o.workdir, "workingdir", "d", "", "Directory each step's command runs in (default: the current directory)")
 	f.StringVar(&o.platformURL, "platform-url", "", "Platform whose enrolled agent the functionary names (default: the cilock default platform)")
 	f.StringArrayVar(&o.runs, "run", nil, "A step's command: <step>=<argv> (repeat); argv is a JSON array or plain words")
-	f.StringArrayVar(&o.runArgs, "run-arg", nil, "Extra flag for every 'cilock run' prove makes, e.g. --run-arg=--attestor-secretscan-scope=diff:origin/main (repeat)")
+	f.StringArrayVar(&o.runArgs, "run-arg", nil, "Extra flag for every 'cilock run' prove makes, e.g. --run-arg=--attestor-cred-leak-scope=diff:origin/main (repeat)")
 	f.StringVar(&o.step, "step", "", "Name the step whose command follows --")
 	f.BoolVar(&o.trace, "trace", false, "Record every step with --trace")
 	f.BoolVar(&o.noNormalize, "no-normalize", false, "Do not fill the functionary or trust placeholders; prove and validate the draft as written")

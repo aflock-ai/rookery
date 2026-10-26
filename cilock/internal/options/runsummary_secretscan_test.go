@@ -34,7 +34,7 @@ func findingsSummary() *RunSummary {
 		Step:           "hygiene",
 		Signer:         "file",
 		WrappedCommand: &WrappedCommand{ExitCode: 0},
-		Attestors:      []AttestorOutcome{{Name: "secretscan", Status: AttestorStatusRan}},
+		Attestors:      []AttestorOutcome{{Name: "cred-leak", Status: AttestorStatusRan}},
 		SecretScan: &SecretScanReport{Findings: []SecretScanFinding{
 			{RuleID: "aws-access-token", Location: "file:app.py", Line: 3},
 			{RuleID: "stripe-access-token", Location: "product:dist/app.py", Line: 4},
@@ -50,7 +50,7 @@ func TestSecretScanFindingsLineInFullSummary(t *testing.T) {
 	findingsSummary().WriteHuman(&b)
 	out := b.String()
 	require.Contains(t, out, "\n  "+wantFindingsLine, out)
-	require.Contains(t, out, "--attestor-secretscan-fail-on-detection", "the line names the flag that makes findings fail the run")
+	require.Contains(t, out, "--attestor-cred-leak-fail-on-detection", "the line names the flag that makes findings fail the run")
 	require.Contains(t, out, "exit code is unchanged")
 }
 
@@ -61,7 +61,7 @@ func TestSecretScanFindingsLineInShortSummary(t *testing.T) {
 	require.Len(t, lines, 2, b.String())
 	require.True(t, strings.HasPrefix(lines[0], "cilock run: step hygiene "), lines[0])
 	require.True(t, strings.HasPrefix(lines[1], "cilock run: "+wantFindingsLine), lines[1])
-	require.Contains(t, lines[1], "--attestor-secretscan-fail-on-detection")
+	require.Contains(t, lines[1], "--attestor-cred-leak-fail-on-detection")
 }
 
 // With fail-on-detection the run already fails on the findings; the line
@@ -72,7 +72,7 @@ func TestSecretScanFindingsLineWhenTheAttestorFailed(t *testing.T) {
 	var b bytes.Buffer
 	s.WriteShort(&b, true, "")
 	require.Contains(t, b.String(), wantFindingsLine)
-	require.NotContains(t, b.String(), "--attestor-secretscan-fail-on-detection")
+	require.NotContains(t, b.String(), "--attestor-cred-leak-fail-on-detection")
 }
 
 func TestSecretScanNoFindingsNoLine(t *testing.T) {

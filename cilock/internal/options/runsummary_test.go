@@ -43,7 +43,7 @@ func sampleSummary() *RunSummary {
 		Attestors: []AttestorOutcome{
 			{Name: "git", Status: AttestorStatusRan},
 			{Name: "sbom", Status: AttestorStatusSkipped, Detail: "no SBOM file found"},
-			{Name: "secretscan", Status: AttestorStatusFailed, Detail: "secret detected"},
+			{Name: "cred-leak", Status: AttestorStatusFailed, Detail: "secret detected"},
 		},
 		WrappedCommand: &WrappedCommand{Args: []string{"go", "build"}, ExitCode: 0},
 	}

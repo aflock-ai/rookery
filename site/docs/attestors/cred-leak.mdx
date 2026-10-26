@@ -1,11 +1,27 @@
 ---
-title: secretscan
-description: The cilock secretscan attestor runs a Gitleaks pattern scan over every product and prior attestor's JSON, with recursive decoding, recording redacted findings into signed in-toto evidence.
+title: "cred-leak"
+description: "The cilock secretscan attestor runs a Gitleaks pattern scan over every product and prior attestor's JSON, with recursive decoding, recording redacted findings into signed in-toto evidence."
 sidebar_position: 22
-examples_repo: 39-secretscan
 ---
 
+{/* GENERATED — do not edit. Source: rookery attestation/detection/docs/cred-leak.doc.md. Regenerate: npm run gen */}
+import AttestorMeta from '@site/src/components/Catalog/AttestorMeta';
+import GeneratedFooter from '@site/src/components/Catalog/GeneratedFooter';
+import VersionedDoc, {VersionPane} from '@site/src/components/Catalog/VersionedDoc';
+import meta_v0_2 from '@catalog/cred-leak.json';
+import meta_v0_1 from '@catalog/cred-leak-v0.1.json';
+
+# `cred-leak` attestor
+
+<VersionedDoc versions={["v0.2","v0.1"]} latest="v0.2">
+
+<VersionPane version="v0.2">
+
 Runs a Gitleaks pattern scan over every product and every prior attestor's JSON, with recursive base64/hex/URL decoding (default 3 layers) so secrets hidden inside encoded blobs still surface.
+
+**Renamed from `secretscan`.** A cilock that does not list `cred-leak` in `cilock attestors list` is older than the rename and takes `-a secretscan` and `--attestor-secretscan-<option>` instead. Newer releases still accept those spellings, with a deprecation warning, until cilock 6.0 removes them.
+
+<AttestorMeta data={meta_v0_2} />
 
 ## What it captures
 
@@ -73,7 +89,7 @@ When any scope flag is set the predicate gains a `scope` object (`files`, `baseR
 
 ## Gotchas
 
-- **v0.1 evidence is still read, and still leaks.** Before `cred-leak/v0.2` the attestor emitted `https://aflock.ai/attestations/secretscan/v0.1`, whose findings carried the first 8 characters of each match, unkeyed digests of each secret and its entropy (#14387). Verifiers decode v0.1 with a verify-only decoder (`secretscan-v0.1`). A policy step naming `secretscan/v0.1` or `cred-leak/v0.1` accepts v0.2 evidence; a step naming `cred-leak/v0.2` refuses v0.1 evidence, which is how a policy asks for findings that cannot confirm a secret. Stored v0.1 envelopes cannot be edited without breaking their signatures: rotate any secret a v0.1 finding reported.
+- **v0.1 evidence is still read, and still leaks.** Before `cred-leak/v0.2` the attestor emitted `https://aflock.ai/attestations/secretscan/v0.1`, whose findings carried the first 8 characters of each match, unkeyed digests of each secret and its entropy (#14387). Verifiers decode v0.1 with a verify-only decoder (`cred-leak-v0.1`). A policy step naming `secretscan/v0.1` or `cred-leak/v0.1` accepts v0.2 evidence; a step naming `cred-leak/v0.2` refuses v0.1 evidence, which is how a policy asks for findings that cannot confirm a secret. Stored v0.1 envelopes cannot be edited without breaking their signatures: rotate any secret a v0.1 finding reported.
 
 - **Fail-closed is strict.** With `--fail-on-detection`, `Attest()` errors not only on findings but also on accumulated scan errors (`scanErrors`). This is intentional (per the source comment): an empty findings list from a crashed Gitleaks call is otherwise indistinguishable from a clean scan, so an attacker who could induce a crash would bypass the guard.
 - **The guard never costs you the evidence.** A detected secret is reported as an `attestation.DetectionError` — "I looked, and I found something you told me to reject." The workflow keeps that attestor's payload in the signed collection, so the run exits non-zero *and* the findings are recorded for post-incident analysis and verify-time policy. A **plain** error from `Attest()` means something different and stronger: the scan COULD NOT RUN, so its incomplete payload is deliberately excluded from the collection rather than being recorded as a clean result. That classification does not depend on `--attestor-secretscan-fail-on-detection`: the flag decides whether a FINDING fails the run, never whether a file the scan could not read does. An empty findings list over files nobody could read is not a clean scan.
@@ -108,7 +124,21 @@ Validated against a real directory tree with `--fail-on-detection` enabled. See 
 
 ## See also
 
-- [Catalog row](../reference/attestor-catalog)
-- [Concepts: secretscan attestor](../concepts/attestors#secretscan-attestor)
-- [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks)
+- [Catalog row](../reference/attestor-catalog.md)
+- [Concepts: secretscan attestor](../concepts/attestors.md#secretscan-attestor)
+- [Defending against supply-chain attacks](../tutorials/defending-against-supply-chain-attacks.md)
 - Upstream: [witness/secretscan.md](https://github.com/in-toto/witness/blob/main/docs/attestors/secretscan.md)
+
+</VersionPane>
+
+<VersionPane version="v0.1">
+
+<AttestorMeta data={meta_v0_1} />
+
+</VersionPane>
+
+</VersionedDoc>
+
+<script type="application/ld+json" dangerouslySetInnerHTML={{__html: "{\"@context\":\"https://schema.org\",\"@type\":\"TechArticle\",\"headline\":\"cred-leak — cilock attestor\",\"description\":\"The cilock secretscan attestor runs a Gitleaks pattern scan over every product and prior attestor's JSON, with recursive decoding, recording redacted findings into signed in-toto evidence.\",\"url\":\"https://cilock.dev/attestors/cred-leak\"}"}} />
+
+<GeneratedFooter name="cred-leak" />

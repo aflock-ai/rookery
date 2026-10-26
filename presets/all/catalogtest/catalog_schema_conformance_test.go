@@ -116,7 +116,7 @@ func TestProductLeaflessPredicateStillValidates(t *testing.T) {
 // that, so a future move of the field behind a custom marshaller (product's
 // exact failure mode) cannot land silently.
 func TestSecretscanPredicateWithConsumedReportsValidatesAgainstSchema(t *testing.T) {
-	a, err := attestation.GetAttestor("secretscan")
+	a, err := attestation.GetAttestor("cred-leak")
 	if err != nil {
 		t.Fatalf("GetAttestor(secretscan): %v", err)
 	}

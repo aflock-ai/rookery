@@ -56,17 +56,20 @@ func takesSecretLiteral(name string) bool {
 var reviewedFlagExemptions = map[string]string{
 	"login --token": "'-' reads stdin and is the documented form; a literal value " +
 		"warns while it is parsed (loginTokenValue, cli/login.go)",
-	"attestor-secretscan-allowlist-regex":    scannerConfigReason,
-	"attestor-secretscan-allowlist-stopword": scannerConfigReason,
-	"attestor-secretscan-exclude-glob":       scannerConfigReason,
-	"attestor-secretscan-include-glob":       scannerConfigReason,
-	"attestor-secretscan-max-decode-layers":  scannerConfigReason,
-	"attestor-secretscan-max-file-size-mb":   scannerConfigReason,
-	"attestor-secretscan-scope":              scannerConfigReason,
 }
 
-const scannerConfigReason = "configures the secretscan attestor: 'secret' is the attestor's name, " +
-	"and the value is scanner configuration, not a credential"
+// renamedAttestorAlias reports whether name is the deprecated
+// --attestor-<old>-<option> spelling of a renamed attestor's flag
+// (options.DeprecatedAttestorNames). Its notice names the new flag, and the
+// old name says "secret" only because the attestor was called secretscan.
+func renamedAttestorAlias(name string) bool {
+	for old := range options.DeprecatedAttestorNames {
+		if strings.HasPrefix(name, "attestor-"+old+"-") {
+			return true
+		}
+	}
+	return false
+}
 
 // TestEverySecretFlagIsDeprecatedOrExempt is the #14210 guard, quantified over
 // the committed surface (TestCLISurfaceSnapshotIsCurrent holds it equal to the
@@ -89,7 +92,7 @@ func TestEverySecretFlagIsDeprecatedOrExempt(t *testing.T) {
 				continue
 			}
 			if f.Deprecated {
-				if _, listed := options.LiteralSecretFlags[f.Name]; !listed {
+				if _, listed := options.LiteralSecretFlags[f.Name]; !listed && !renamedAttestorAlias(f.Name) {
 					violations = append(violations, path+" --"+f.Name+" is deprecated without a notice naming its safe sibling")
 				}
 				continue

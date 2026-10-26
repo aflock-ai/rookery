@@ -232,7 +232,7 @@ func TestAttestorExternalGenerators_SelfContained(t *testing.T) {
 	// external tool is involved. Pre-flight must not warn about them.
 	// (oci is NOT here — its detector recognizes docker/skopeo/crane,
 	// the tools that produce an image; see the _OCI_ToolWrapper test.)
-	for _, name := range []string{"git", "environment", "lockfiles", "secretscan"} {
+	for _, name := range []string{"git", "environment", "lockfiles", "cred-leak"} {
 		assert.Empty(t, attestorExternalGenerators(name),
 			"attestor %q reads workspace state directly; should not have external generators", name)
 	}

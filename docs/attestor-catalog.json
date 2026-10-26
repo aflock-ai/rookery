@@ -962,6 +962,20 @@
       }
     },
     {
+      "name": "cred-leak",
+      "predicate_type": "https://aflock.ai/attestations/cred-leak/v0.2",
+      "run_type": "postproduct",
+      "registered": true,
+      "has_contract": false
+    },
+    {
+      "name": "cred-leak-v0.1",
+      "predicate_type": "https://aflock.ai/attestations/secretscan/v0.1",
+      "run_type": "postproduct",
+      "registered": true,
+      "has_contract": false
+    },
+    {
       "name": "docker",
       "predicate_type": "https://aflock.ai/attestations/docker/v0.1",
       "run_type": "postproduct",
@@ -2057,20 +2071,6 @@
           ]
         }
       }
-    },
-    {
-      "name": "secretscan",
-      "predicate_type": "https://aflock.ai/attestations/cred-leak/v0.2",
-      "run_type": "postproduct",
-      "registered": true,
-      "has_contract": false
-    },
-    {
-      "name": "secretscan-v0.1",
-      "predicate_type": "https://aflock.ai/attestations/secretscan/v0.1",
-      "run_type": "postproduct",
-      "registered": true,
-      "has_contract": false
     },
     {
       "name": "semgrep",

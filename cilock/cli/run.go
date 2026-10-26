@@ -984,6 +984,16 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		attestors = append(attestors, commandrun.New(cmdOpts...))
 	}
 
+	// Every attestor name reaches the registry through this loop, whatever
+	// produced it (-a, detection, --pushgate-demo), so a retired name is
+	// rewritten here, once, before the dedupe below compares att.Name()
+	// (#11397): -a secretscan -a cred-leak builds one attestor.
+	resolvedNames, retired := options.ResolveDeprecatedAttestorNames(ro.Attestations)
+	for _, old := range retired {
+		log.Warnf("%s", options.DeprecatedAttestorNameWarning(old, options.DeprecatedAttestorNames[old]))
+	}
+	ro.Attestations = resolvedNames
+
 	for _, a := range ro.Attestations {
 		if a == attestorCommandRun {
 			log.Warnf("'command-run' is a builtin attestor and cannot be called with --attestations flag")

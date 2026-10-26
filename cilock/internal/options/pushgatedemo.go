@@ -35,7 +35,7 @@ const PushgateDemoFlag = "pushgate-demo"
 
 // pushgateDemoAttestors are recorded in addition to anything -a names. The
 // environment attestor is deliberately not among them: it records variables.
-var pushgateDemoAttestors = []string{"git", "alps-evidence", "secretscan"}
+var pushgateDemoAttestors = []string{"git", "alps-evidence", "cred-leak"}
 
 // AddPushgateDemoFlag registers the hidden flag. Only `cilock run` takes it:
 // attest shares RunOptions but would ignore it. It is not for real use, so it
@@ -62,7 +62,7 @@ func (ro *RunOptions) AddPushgateDemoFlag(cmd *cobra.Command) {
 //     --signer-* flag are refused, since the demo is the only identity here
 //   - no platform: no hosted Fulcio, TSA or Archivista, no session lookup
 //   - uploads the signed collection to <sandbox-url>/upload (Archivista's API)
-//   - records git, alps-evidence and secretscan beside command-run, material
+//   - records git, alps-evidence and cred-leak beside command-run, material
 //     and product; -a adds to that set instead of replacing it
 //   - scans the whole tree; findings are cred-leak/v0.2, which carry no part
 //     of a secret and no digest of one (#14387), so any scan is safe to upload
@@ -101,7 +101,7 @@ func (ro *RunOptions) ApplyPushgateDemo(cmd *cobra.Command, stderr io.Writer) (f
 		{"enable-archivista", on},
 		{"archivista-server", sandbox},
 		{"attestations", strings.Join(ro.pushgateDemoAttestors(cmd), ",")},
-		{"attestor-secretscan-scope", "tree"},
+		{"attestor-cred-leak-scope", "tree"},
 	}
 	for _, kv := range sets {
 		if cmd.Flags().Lookup(kv[0]) == nil {

@@ -461,7 +461,7 @@ func TestCatalogTypesMatchTheRegistry(t *testing.T) {
 		}
 		require.Equal(t, typ, f().Type(), "catalog type for attestor %s", a.Name)
 	}
-	for _, name := range []string{"test-results", "sarif", "secretscan", "govulncheck", "trivy", "slsa", "vex", "github-review", "k8smanifest"} {
+	for _, name := range []string{"test-results", "sarif", "cred-leak", "govulncheck", "trivy", "slsa", "vex", "github-review", "k8smanifest"} {
 		_, ok := attestation.FactoryByName(name)
 		require.True(t, ok, "attestor %s must be registered for this check to mean anything", name)
 	}

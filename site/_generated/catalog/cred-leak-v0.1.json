@@ -1,8 +1,8 @@
 {
-  "name": "secretscan-v0.1",
+  "name": "cred-leak-v0.1",
   "source": "attestor-backed",
   "description": "(no detector.yaml; user-driven or always-on)",
-  "title": "secretscan-v0.1",
+  "title": "cred-leak-v0.1",
   "sidebarPosition": null,
   "examplesRepo": null,
   "categories": [],
