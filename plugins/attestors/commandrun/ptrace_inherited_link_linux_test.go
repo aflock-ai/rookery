@@ -20,6 +20,7 @@ package commandrun
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -59,14 +60,17 @@ func TestPtraceCapturesInheritedReadsAndLinkedOutputs(t *testing.T) {
 			}
 			// The seeded read-only input leaves the gap; the two writable
 			// outputs stay in it (a write through them may make no syscall).
-			var inherited string
-			for _, g := range res.gapKinds {
-				if strings.HasPrefix(g, GapFilesInherited) {
-					inherited = g
+			// Matched by name, not by total: the test process may itself
+			// have inherited other files from its launcher.
+			t.Logf("files-inherited: %q", res.inheritedFiles)
+			for _, want := range []struct {
+				name string
+				in   bool
+			}{{"/ws/input.bin (fd", false}, {"/ws/output.bin (fd", true}, {"/ext/output.bin (fd", true}} {
+				found := slices.ContainsFunc(res.inheritedFiles, func(f string) bool { return strings.Contains(f, want.name) })
+				if found != want.in {
+					t.Errorf("files-inherited %q: %s listed=%v, want %v (the two outputs, not the seeded input)", res.inheritedFiles, want.name, found, want.in)
 				}
-			}
-			if inherited != GapFilesInherited+":2" {
-				t.Errorf("gaps %v: want %s:2 (the two outputs, not the seeded input)", res.gapKinds, GapFilesInherited)
 			}
 		})
 	}

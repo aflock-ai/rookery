@@ -243,6 +243,9 @@ type ioResult struct {
 	outx         string // output outside the workspace
 	countedKinds map[string]bool
 	detail       []string
+	// inheritedFiles is diagnostics.inheritedFiles, the files-inherited
+	// gap's list.
+	inheritedFiles []string
 }
 
 func (r ioResult) report(t *testing.T, tracer, channel string, control *ioResult) {
@@ -332,6 +335,7 @@ func runIOChannel(t *testing.T, tracer, bin string, ch ioChannel, control *ioRes
 	res := ioResult{countedKinds: map[string]bool{}}
 	if rc.Summary != nil {
 		res.backend = rc.Summary.TraceModeDetail
+		res.inheritedFiles = rc.Summary.Diagnostics.InheritedFiles
 	}
 	var gapText []string
 	var declared []string
