@@ -18,6 +18,7 @@
 package ebpf
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
 	"os/exec"
@@ -27,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	cebpf "github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
 )
 
@@ -166,5 +168,48 @@ func TestDecodeWroteSecurityEventUnpacksTheWrittenFile(t *testing.T) {
 	}
 	if ev.Args != [4]uint64{4096, 0, ^uint64(0), 42} || ev.Gen != 0x1234 || ev.Dev != unix.Mkdev(259, 3) {
 		t.Fatalf("decoded %+v", ev)
+	}
+}
+
+// A write-path program whose kernel function is absent, or takes another
+// number of arguments than the program reads, is dropped before load so it
+// cannot fail the collection; the rest stay.
+func TestPruneWriteHooksDropsAbsentAndMisShapedTargets(t *testing.T) {
+	spec := &cebpf.CollectionSpec{Programs: map[string]*cebpf.ProgramSpec{}}
+	for _, name := range WriteHookPrograms() {
+		spec.Programs[name] = &cebpf.ProgramSpec{Name: name}
+	}
+	pruneWriteHooks(spec, func(name string) (int, bool) {
+		switch name {
+		case "vfs_writev":
+			return 0, false // inlined or renamed
+		case "do_splice":
+			return 5, true // another signature
+		case "vfs_write":
+			return 4, true
+		default:
+			return 6, true
+		}
+	})
+	for _, name := range WriteHookPrograms() {
+		_, kept := spec.Programs[name]
+		want := name != "fexit_vfs_writev" && name != "fexit_do_splice"
+		if kept != want {
+			t.Errorf("%s kept = %v, want %v", name, kept, want)
+		}
+	}
+}
+
+// Every write-path program is in the embedded object, so the list and the
+// BPF source cannot drift apart.
+func TestEveryWriteHookIsInTheEmbeddedObject(t *testing.T) {
+	spec, err := cebpf.LoadCollectionSpecFromReader(bytes.NewReader(bpfObjBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range WriteHookPrograms() {
+		if _, ok := spec.Programs[name]; !ok {
+			t.Errorf("%s not in the embedded object", name)
+		}
 	}
 }

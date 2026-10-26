@@ -454,9 +454,9 @@ type Consumer struct {
 	// sendHook is true when the security_socket_sendmsg probe attached.
 	// Without it no datagram, raw or packet send is seen (#14821).
 	sendHook bool
-	// wroteHook is true when fexit/vfs_write attached: every write that moved
-	// bytes to a regular file is reported with the file it reached.
-	wroteHook      bool
+	// wroteHooks are the write-path fexit programs that attached
+	// (WriteHookPrograms); each reports the file its call wrote bytes to.
+	wroteHooks     []string
 	coll           *ebpf.Collection
 	links          []link.Link
 	reader         *ringbuf.Reader
@@ -515,6 +515,8 @@ func Open() (*Consumer, error) {
 		return nil, err
 	}
 	knameInline := selectKnameVariant(spec, kernelRunsBPFLoop())
+	funcArgs := kernelFuncArgs()
+	pruneWriteHooks(spec, funcArgs)
 
 	// The read-tap is permanently off (its content path is removed), so
 	// nothing is ever emitted to read_tap_events. The compiled-in 1 GiB
@@ -619,6 +621,7 @@ func Open() (*Consumer, error) {
 			return nil, err
 		}
 		knameInline2 := selectKnameVariant(spec2, kernelRunsBPFLoop())
+		pruneWriteHooks(spec2, funcArgs)
 		if kverErr == nil {
 			for _, ps := range spec2.Programs {
 				if ps.Type == ebpf.Kprobe {
@@ -698,16 +701,24 @@ func Open() (*Consumer, error) {
 		}
 	}
 
-	// Bytes reaching a regular file (#15678): the file a write returned > 0
-	// on. Without it a written file is known only by name.
-	if prog, ok := coll.Programs["fexit_vfs_write"]; ok {
+	// Bytes reaching a regular file (#15678): one fexit per write path, each
+	// naming the file its call returned > 0 on. A path whose program was
+	// pruned (pruneWriteHooks) or did not attach is missing from
+	// WroteHooksAttached; the caller then treats the run as uncovered.
+	for _, name := range WriteHookPrograms() {
+		hook := strings.Replace(name, "fexit_", "fexit/", 1)
+		prog, ok := coll.Programs[name]
+		if !ok {
+			fmt.Fprintf(os.Stderr, "cilock-ebpf: this kernel has no matching %s; written files are judged by name only\n", hook)
+			continue
+		}
 		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "cilock-ebpf: fexit/vfs_write attach failed (%s); written files are judged by name only\n", verboseErr(err))
-		} else {
-			c.links = append(c.links, l)
-			c.wroteHook = true
+			fmt.Fprintf(os.Stderr, "cilock-ebpf: %s attach failed (%s); written files are judged by name only\n", hook, verboseErr(err))
+			continue
 		}
+		c.links = append(c.links, l)
+		c.wroteHooks = append(c.wroteHooks, name)
 	}
 
 	// V2 Phase 8 stage 3: try fentry/wake_up_new_task first. fentry
@@ -1893,11 +1904,20 @@ const secMmap = 116
 // Dev, Gen and Args[3] name the inode lifetime; Args[2] is -1 (no fd).
 const SecWritePerm = 117
 
-// SecWrote is CILOCK_SEC_WROTE: a write(2) or pwrite64(2) by a traced task
-// returned > 0 on a regular file (fexit/vfs_write). Dev, Gen and Args[3] name
-// the inode lifetime of the struct file the kernel wrote; Args[0] is the
-// count returned. It is the only evidence that bytes reached a file.
+// SecWrote is CILOCK_SEC_WROTE: a write path called by a traced task returned
+// > 0 on a regular file (one of WriteHookPrograms). Dev, Gen and Args[3] name
+// the inode lifetime of the struct file the kernel wrote; Args[0] is the count
+// returned and Args[1] the path (Wrote*).
 const SecWrote = 118
+
+// The write path a SecWrote event came from (WROTE_* in openat_kprobe.bpf.c).
+const (
+	WroteWrite         = 1 // write, pwrite64
+	WroteWritev        = 2 // writev, pwritev, pwritev2
+	WroteCopyFileRange = 3 // copy_file_range
+	WroteSpliceDirect  = 4 // sendfile, copy_file_range's splice fallback
+	WroteSplice        = 5 // splice from a pipe
+)
 
 func decodeWriteEvent(raw []byte) (*WriteEvent, error) {
 	if len(raw) < writeEventSize {
@@ -2092,8 +2112,15 @@ const SendHookSymbol = "security_socket_sendmsg"
 // tracer records that as egress it could not observe.
 func (c *Consumer) SendHookAttached() bool { return c != nil && c.sendHook }
 
-// WroteHookAttached reports whether fexit/vfs_write attached (SecWrote events).
-func (c *Consumer) WroteHookAttached() bool { return c != nil && c.wroteHook }
+// WroteHooksAttached names the write-path programs that attached (SecWrote
+// events). Files decide what the run wrote only when it is every one of
+// WriteHookPrograms.
+func (c *Consumer) WroteHooksAttached() []string {
+	if c == nil {
+		return nil
+	}
+	return c.wroteHooks
+}
 
 func (c *Consumer) Close() error {
 	if c == nil || !c.closing.CompareAndSwap(false, true) {

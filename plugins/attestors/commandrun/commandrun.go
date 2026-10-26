@@ -963,9 +963,9 @@ type ProcessInfo struct {
 	Network          *NetworkActivity `json:"network,omitempty"`
 	FileOps          *FileActivity    `json:"fileOps,omitempty"`
 	SyscallEvents    []SyscallEvent   `json:"syscallEvents,omitempty"`
-	// writtenInodes are the files (st_dev, st_ino, i_generation) a write by
-	// this process returned > 0 on, as the kernel resolved them for that call
-	// (eBPF fexit/vfs_write). Not attested; TraceOutputs reads it to tell a
+	// writtenInodes are the files (st_dev, st_ino, i_generation) a write path
+	// called by this process returned > 0 on, or that it mapped shared and
+	// writable, as the kernel resolved them for that call (eBPF). Not attested; TraceOutputs reads it to tell a
 	// file the command wrote from one it only moved or opened, whatever name
 	// each has by then (#15678).
 	writtenInodes map[fileID]struct{}
@@ -1158,6 +1158,12 @@ type TraceDiagnostics struct {
 	// attached, so every send of the build reached the trace (#14821).
 	// Absent means it did not, or an older producer that had no such probe.
 	EBPFSendHookAttached bool `json:"ebpfSendHookAttached,omitempty"`
+
+	// EBPFWriteHooksMissing names the write-path probes (fexit on vfs_write,
+	// vfs_writev, vfs_copy_file_range, do_splice_direct, do_splice) this
+	// kernel did not take. With any missing, written files were judged by
+	// name rather than by the file each write reached (#15678).
+	EBPFWriteHooksMissing []string `json:"ebpfWriteHooksMissing,omitempty"`
 
 	// PoolHashesDeferredToFanotify counts captured opens the eBPF hasher
 	// pool did not hash because fanotify already held the path's digest,
@@ -1862,9 +1868,12 @@ type CommandRun struct {
 	ebpfMmapsUnnamed    uint64
 	// ebpfSendHookAttached: the security_socket_sendmsg probe attached (#14821).
 	ebpfSendHookAttached bool
-	// writtenFilesSeen: fexit/vfs_write attached, so Processes' writtenInodes
-	// are every file a write moved bytes to (#15678).
-	writtenFilesSeen      bool
+	// writtenFilesSeen: every write-path hook attached, so Processes'
+	// writtenInodes are every file the command wrote bytes to (#15678).
+	writtenFilesSeen bool
+	// writeHooksMissing: the write-path hooks that did not attach; with any,
+	// written files are judged by name.
+	writeHooksMissing     []string
 	execCmdlinesTruncated uint64
 	poolHashesDeferred    uint64
 	eventsRejected        uint64
@@ -2762,10 +2771,12 @@ func fileIDOf(info os.FileInfo) (fileID, bool) {
 // write record says a write was asked for, not that bytes moved: a zero-length
 // or failed write, an fd dup2'd over since its open, a permission check that
 // came to nothing all leave records. So where the tracer reports, from the
-// return of each write, the file the kernel wrote (fexit/vfs_write: dev, ino,
-// generation), only those files count, at whatever name they have at exit, and
-// no name speaks for anything. Without that hook (ptrace, a kernel the hook
-// does not attach on) the names are all the evidence there is.
+// return of every write path, the file the kernel wrote (fexit on vfs_write,
+// vfs_writev, vfs_copy_file_range, do_splice_direct, do_splice: dev, ino,
+// generation), plus the files mapped shared and writable, only those files
+// count, at whatever name they have at exit, and no name speaks for anything.
+// Without every one of those hooks (ptrace, a kernel missing one) the names
+// are all the evidence there is, and the attestation lists the missing hooks.
 //
 // Identity decides only among paths the trace already names (a write path, a
 // rename or link destination): nothing scans the filesystem for a file whose
@@ -3612,6 +3623,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.EBPFNamesUnverified = r.ebpfNamesUnverified
 			r.Summary.Diagnostics.EBPFMmapsUnnamed = r.ebpfMmapsUnnamed
 			r.Summary.Diagnostics.EBPFSendHookAttached = r.ebpfSendHookAttached
+			r.Summary.Diagnostics.EBPFWriteHooksMissing = r.writeHooksMissing
 			r.Summary.Diagnostics.PoolHashesDeferredToFanotify = r.poolHashesDeferred
 			r.Summary.Diagnostics.OpensRecorded, r.Summary.Diagnostics.FanotifyOnlyOpens =
 				countOpens(r.Processes, r.fanotifyOnlyDigests, execLoaderDigests)

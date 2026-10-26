@@ -458,6 +458,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				case ebpf.SecWrote:
 					recordEBPFWrote(pctx, secEv)
 				case ebpfSecMmap:
+					recordEBPFMappedWrite(pctx, secEv)
 					resolvedPaths = fdResolvedPaths{Primary: mmapPath(secEv, openAt, openByInode)}
 					recordEBPFSecurity(pctx, secEv, resolvedPaths)
 				default:
@@ -759,7 +760,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.ringbufDropReadTap = rDrops
 	pctx.mu.Lock()
 	r.ebpfSendHookAttached = consumer.SendHookAttached()
-	r.writtenFilesSeen = consumer.WroteHookAttached()
+	r.setWriteHooks(consumer.WroteHooksAttached())
 	// Read before Close: the counts live on the links Close releases.
 	r.probeMisses = ebpfProbeMisses(consumer.ProbesMissed())
 	if !r.ebpfSendHookAttached {
@@ -1479,12 +1480,33 @@ func recordEBPFWritePermission(pctx *ptraceContext, ev *ebpf.SecurityEvent, path
 	procInfo.permittedWrites = append(procInfo.permittedWrites, path)
 }
 
-// recordEBPFWrote keeps the file a write returned > 0 on (fexit/vfs_write):
-// the inode lifetime of the struct file the kernel wrote in that call, so no
-// fd rebind, zero-length or failed write can put a file here.
+// recordEBPFWrote keeps the file a write path returned > 0 on (one of
+// ebpf.WriteHookPrograms): the inode lifetime of the struct file the kernel
+// wrote in that call, so no fd rebind, zero-length or failed write can put a
+// file here.
 func recordEBPFWrote(pctx *ptraceContext, ev *ebpf.SecurityEvent) {
-	ino := ev.Args[3]
-	if ino == 0 || ev.Args[0] == 0 {
+	if ev.Args[0] == 0 {
+		return
+	}
+	addWrittenFile(pctx, ev, fileID{dev: ev.Dev, ino: ev.Args[3], gen: ev.Gen})
+}
+
+// recordEBPFMappedWrite keeps the file of a shared writable mapping (lld,
+// gold and mold write their output this way). A store through the mapping is
+// no system call, so this is the one channel judged on the attempt: the
+// kernel grants PROT_WRITE on a MAP_SHARED mapping only for a file opened for
+// writing. The identity is the struct file the kernel mapped; one it could
+// not verify names nothing.
+func recordEBPFMappedWrite(pctx *ptraceContext, ev *ebpf.SecurityEvent) {
+	const protWrite, mapShared = 0x2, 0x1
+	if ev.IdentityUnverified || ev.Args[0]&protWrite == 0 || ev.Args[1]&mapShared == 0 {
+		return
+	}
+	addWrittenFile(pctx, ev, fileID{dev: ev.Dev, ino: ev.Args[3], gen: ev.Gen})
+}
+
+func addWrittenFile(pctx *ptraceContext, ev *ebpf.SecurityEvent, id fileID) {
+	if id.ino == 0 {
 		return
 	}
 	pctx.mu.Lock()
@@ -1493,7 +1515,33 @@ func recordEBPFWrote(pctx *ptraceContext, ev *ebpf.SecurityEvent) {
 	if procInfo.writtenInodes == nil {
 		procInfo.writtenInodes = make(map[fileID]struct{})
 	}
-	procInfo.writtenInodes[fileID{dev: ev.Dev, ino: ino, gen: ev.Gen}] = struct{}{}
+	procInfo.writtenInodes[id] = struct{}{}
+}
+
+// writeHooksMissing names the write-path programs not in attached, in
+// ebpf.WriteHookPrograms order.
+func writeHooksMissing(attached []string) []string {
+	have := make(map[string]bool, len(attached))
+	for _, a := range attached {
+		have[a] = true
+	}
+	var missing []string
+	for _, h := range ebpf.WriteHookPrograms() {
+		if !have[h] {
+			missing = append(missing, h)
+		}
+	}
+	return missing
+}
+
+// setWriteHooks records which write paths reported their files. Files decide
+// only when all did: a product written through an unhooked path would
+// otherwise have no evidence and be dropped. With any missing the run judges
+// written files by name, as it did before written files were tracked, and
+// the attestation lists the missing hooks.
+func (r *CommandRun) setWriteHooks(attached []string) {
+	r.writeHooksMissing = writeHooksMissing(attached)
+	r.writtenFilesSeen = len(r.writeHooksMissing) == 0
 }
 
 func recordEBPFSecurity(pctx *ptraceContext, ev *ebpf.SecurityEvent, paths fdResolvedPaths) {

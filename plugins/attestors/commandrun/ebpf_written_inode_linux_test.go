@@ -40,11 +40,20 @@ func TestOnlyBytesTheKernelWroteMakeAFileAProduct(t *testing.T) {
 		ev.Args[3] = f.ino
 		recordEBPFWritePermission(pctx, ev, path)
 	}
-	wrote := func(pctx *ptraceContext, f fileID, ret uint64) {
+	// wrote is the event a write path's fexit emits; the BPF side emits
+	// none when the call returned <= 0, and userspace refuses one too.
+	wrote := func(pctx *ptraceContext, f fileID, ret uint64, op uint64) {
 		ev := &ebpf.SecurityEvent{EventHeader: hdr, SyscallNr: ebpf.SecWrote, Dev: f.dev, Gen: f.gen}
-		ev.Args[0], ev.Args[2], ev.Args[3] = ret, ^uint64(0), f.ino
+		ev.Args[0], ev.Args[1], ev.Args[2], ev.Args[3] = ret, op, ^uint64(0), f.ino
 		recordEBPFWrote(pctx, ev)
 	}
+	// mmap is a file-backed mapping event (the kernel's struct file).
+	mmap := func(pctx *ptraceContext, f fileID, prot, flags uint64) {
+		ev := &ebpf.SecurityEvent{EventHeader: hdr, SyscallNr: ebpfSecMmap, Dev: f.dev, Gen: f.gen}
+		ev.Args[0], ev.Args[1], ev.Args[2], ev.Args[3] = prot, flags, 5, f.ino
+		recordEBPFMappedWrite(pctx, ev)
+	}
+	const protRead, protWrite, mapShared, mapPrivate = 1, 2, 1, 2
 	type files struct {
 		a, b     string // the names the events use for A and B
 		idA, idB fileID
@@ -58,7 +67,7 @@ func TestOnlyBytesTheKernelWroteMakeAFileAProduct(t *testing.T) {
 		{"zero-length write", func(pctx *ptraceContext, f files) {
 			perm(pctx, f.a, f.idA)
 			write(pctx, f.a, 0)
-			wrote(pctx, f.idA, 0) // BPF emits none for ret 0; userspace refuses it too
+			wrote(pctx, f.idA, 0, ebpf.WroteWrite)
 		}, false, false},
 		{"failed write (asked 4096, returned -ENOSPC)", func(pctx *ptraceContext, f files) {
 			perm(pctx, f.a, f.idA)
@@ -67,28 +76,51 @@ func TestOnlyBytesTheKernelWroteMakeAFileAProduct(t *testing.T) {
 		{"fallocate or ftruncate (permission check, no write)", func(pctx *ptraceContext, f files) {
 			perm(pctx, f.a, f.idA)
 		}, false, false},
-		{"writev, copy_file_range, sendfile or splice (no vfs_write)", func(pctx *ptraceContext, f files) {
+		{"writev, copy_file_range, sendfile or splice that moved nothing", func(pctx *ptraceContext, f files) {
 			perm(pctx, f.a, f.idA)
-			write(pctx, f.a, 0)
+			for _, op := range []uint64{ebpf.WroteWritev, ebpf.WroteCopyFileRange, ebpf.WroteSpliceDirect, ebpf.WroteSplice} {
+				wrote(pctx, f.idA, 0, op)
+			}
+		}, false, false},
+		{"writev that moved bytes to A", func(pctx *ptraceContext, f files) {
+			wrote(pctx, f.idA, 4096, ebpf.WroteWritev)
+		}, true, false},
+		{"copy_file_range into A", func(pctx *ptraceContext, f files) {
+			wrote(pctx, f.idA, 4096, ebpf.WroteCopyFileRange)
+		}, true, false},
+		{"sendfile into A", func(pctx *ptraceContext, f files) {
+			wrote(pctx, f.idA, 4096, ebpf.WroteSpliceDirect)
+		}, true, false},
+		{"splice from a pipe into A", func(pctx *ptraceContext, f files) {
+			wrote(pctx, f.idA, 4096, ebpf.WroteSplice)
+		}, true, false},
+		{"shared writable mapping of A (lld, gold, mold)", func(pctx *ptraceContext, f files) {
+			mmap(pctx, f.idA, protRead|protWrite, mapShared)
+		}, true, false},
+		{"private writable mapping of A", func(pctx *ptraceContext, f files) {
+			mmap(pctx, f.idA, protRead|protWrite, mapPrivate)
+		}, false, false},
+		{"shared read-only mapping of A", func(pctx *ptraceContext, f files) {
+			mmap(pctx, f.idA, protRead, mapShared)
 		}, false, false},
 		{"dup2(B's fd, A's fd), then write", func(pctx *ptraceContext, f files) {
 			write(pctx, f.a, 4096) // the stale open cache names A
 			perm(pctx, f.b, f.idB)
-			wrote(pctx, f.idB, 4096)
+			wrote(pctx, f.idB, 4096, ebpf.WroteWrite)
 		}, false, true},
 		{"dup3(B's fd, A's fd, O_CLOEXEC), then write", func(pctx *ptraceContext, f files) {
 			write(pctx, f.a, 4096)
 			perm(pctx, f.b, f.idB)
-			wrote(pctx, f.idB, 4096)
+			wrote(pctx, f.idB, 4096, ebpf.WroteWrite)
 		}, false, true},
 		{"close_range over A's fd, F_DUPFD B onto it, then write", func(pctx *ptraceContext, f files) {
 			write(pctx, f.a, 4096)
-			wrote(pctx, f.idB, 4096)
+			wrote(pctx, f.idB, 4096, ebpf.WroteWrite)
 		}, false, true},
 		{"a write that moved bytes to A", func(pctx *ptraceContext, f files) {
 			perm(pctx, f.a, f.idA)
 			write(pctx, f.a, 4096)
-			wrote(pctx, f.idA, 4096)
+			wrote(pctx, f.idA, 4096, ebpf.WroteWrite)
 		}, true, false},
 	} {
 		for _, renamed := range []bool{false, true} {
@@ -130,5 +162,47 @@ func TestOnlyBytesTheKernelWroteMakeAFileAProduct(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Files decide only when every write path reports the file it wrote. A
+// kernel missing any of those hooks would leave a product written that way
+// with no evidence, so the run falls back to names (nothing is dropped) and
+// says which hooks were missing.
+func TestFilesDecideOnlyWhenEveryWritePathIsHooked(t *testing.T) {
+	all := ebpf.WriteHookPrograms()
+	if len(all) < 5 {
+		t.Fatalf("write hooks = %v, want write, writev, copy_file_range, sendfile and splice", all)
+	}
+	if got := writeHooksMissing(all); len(got) != 0 {
+		t.Fatalf("all hooks attached but missing = %v", got)
+	}
+	for i, drop := range all {
+		attached := append(append([]string{}, all[:i]...), all[i+1:]...)
+		got := writeHooksMissing(attached)
+		if len(got) != 1 || got[0] != drop {
+			t.Errorf("without %s: missing = %v", drop, got)
+		}
+	}
+	if got := writeHooksMissing(nil); len(got) != len(all) {
+		t.Errorf("no hooks: missing = %v", got)
+	}
+}
+
+// With a hook missing, a counted write by name still makes a product, and
+// the attestation names the gap.
+func TestAMissingWriteHookFallsBackToNamesVisibly(t *testing.T) {
+	start := time.Now()
+	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "a.bin")
+	rc := lagRun(dir, start, inodeProc([]FileWrite{{Path: p[0], Bytes: countedWrite}}, nil))
+	rc.setWriteHooks(ebpf.WriteHookPrograms()[1:])
+	if rc.writtenFilesSeen {
+		t.Fatal("files decide with a write hook missing")
+	}
+	if len(rc.writeHooksMissing) != 1 {
+		t.Fatalf("gap not recorded: %v", rc.writeHooksMissing)
+	}
+	if _, ok := rc.TraceOutputs()[p[0]]; !ok {
+		t.Fatal("a product written by name was dropped while a write hook was missing")
 	}
 }

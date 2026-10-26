@@ -2251,15 +2251,29 @@ int BPF_PROG(fentry_security_file_permission, struct file *file, int mask)
     return 0;
 }
 
-// ───── bytes written: the file a write(2) / pwrite64(2) changed ─────
+// ───── bytes written: the file a write path changed ─────
 //
-// The permission hook above fires before the write, so it cannot tell a write
+// The permission hook above fires before a write, so it cannot tell a write
 // that moved bytes from one that moved none (a zero-length write, a failed
-// one). vfs_write's return is the count the kernel transferred, and its file
-// argument is the struct file the kernel resolved for that same call, so a
-// dup2 over the fd cannot make it name another file. One event per
-// (task, file lifetime) whose write returned > 0; anything else emits nothing
-// and the file stays unproven.
+// one). Each fexit below runs on a write path's return: the count the kernel
+// transferred, and the struct file the kernel resolved for that same call, so
+// a dup2 over the fd cannot make it name another file. One event per
+// (task, file lifetime) whose call returned > 0; anything else emits nothing
+// and the file stays unproven. Userspace drops any program whose target the
+// kernel's BTF lacks, or whose argument count differs from the one assumed
+// here, before load, and reports the path as a coverage gap.
+//
+//   vfs_write            write(2), pwrite64(2)
+//   vfs_writev           writev(2), pwritev(2), pwritev2(2)
+//   vfs_copy_file_range  copy_file_range(2): file_out
+//   do_splice_direct     sendfile(2), and copy_file_range's splice fallback: out
+//   do_splice            splice(2) from a pipe into a file: out
+#define WROTE_WRITE        1
+#define WROTE_WRITEV       2
+#define WROTE_COPY_RANGE   3
+#define WROTE_SPLICE_DIR   4
+#define WROTE_SPLICE       5
+
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, 8192);
@@ -2267,19 +2281,19 @@ struct {
     __type(value, __u8);
 } wrote_seen SEC(".maps");
 
-SEC("fexit/vfs_write")
-int BPF_PROG(fexit_vfs_write, struct file *file, const char *buf, size_t count, loff_t *pos, long ret)
+static __always_inline void
+emit_wrote(struct file *file, long ret, __u32 op)
 {
-    if (ret <= 0) return 0;
+    if (ret <= 0) return;
     __u32 zero = 0;
     __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
-    if (!enabled || *enabled == 0) return 0;
+    if (!enabled || *enabled == 0) return;
     __u64 pid_tgid = bpf_get_current_pid_tgid();
-    if (!task_is_watched((__u32)(pid_tgid & 0xffffffff), (__u32)(pid_tgid >> 32))) return 0;
-    if (!file) return 0;
+    if (!task_is_watched((__u32)(pid_tgid & 0xffffffff), (__u32)(pid_tgid >> 32))) return;
+    if (!file) return;
     struct inode *inode = BPF_CORE_READ(file, f_inode);
-    if (!inode) return 0;
-    if ((BPF_CORE_READ(inode, i_mode) & S_IFMT_MASK) != S_IFREG_MODE) return 0;
+    if (!inode) return;
+    if ((BPF_CORE_READ(inode, i_mode) & S_IFMT_MASK) != S_IFREG_MODE) return;
 
     struct mmap_dedup_key k = {
         .pid  = (__u32)(pid_tgid & 0xffffffff),
@@ -2288,16 +2302,16 @@ int BPF_PROG(fexit_vfs_write, struct file *file, const char *buf, size_t count, 
         .file = (__u64)file,
         .gen  = (__u32)BPF_CORE_READ(inode, i_generation),
     };
-    if (bpf_map_lookup_elem(&wrote_seen, &k)) return 0;
+    if (bpf_map_lookup_elem(&wrote_seen, &k)) return;
 
     __u32 cur_pid, cur_tgid, cur_ppid;
-    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return 0;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
     struct security_event ev = {};
     fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid, cur_ppid);
     ev.syscall_nr = CILOCK_SEC_WROTE;
     ev._pad = k.dev;
     ev.args[0] = (__u64)ret;
-    ev.args[1] = (__u64)k.gen << 32;
+    ev.args[1] = (__u64)k.gen << 32 | op;
     ev.args[2] = (__u64)-1;
     ev.args[3] = k.ino;
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
@@ -2308,6 +2322,40 @@ int BPF_PROG(fexit_vfs_write, struct file *file, const char *buf, size_t count, 
         bump_drop(DROP_BUCKET_OPENAT);
     else
         bpf_map_update_elem(&wrote_seen, &k, &one, BPF_ANY);
+}
+
+SEC("fexit/vfs_write")
+int BPF_PROG(fexit_vfs_write, struct file *file, const char *buf, size_t count, loff_t *pos, long ret)
+{
+    emit_wrote(file, ret, WROTE_WRITE);
+    return 0;
+}
+
+SEC("fexit/vfs_writev")
+int BPF_PROG(fexit_vfs_writev, struct file *file, const void *vec, unsigned long vlen, loff_t *pos, int flags, long ret)
+{
+    emit_wrote(file, ret, WROTE_WRITEV);
+    return 0;
+}
+
+SEC("fexit/vfs_copy_file_range")
+int BPF_PROG(fexit_vfs_copy_file_range, struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out, size_t len, unsigned int flags, long ret)
+{
+    emit_wrote(file_out, ret, WROTE_COPY_RANGE);
+    return 0;
+}
+
+SEC("fexit/do_splice_direct")
+int BPF_PROG(fexit_do_splice_direct, struct file *in, loff_t *ppos, struct file *out, loff_t *opos, size_t len, unsigned int flags, long ret)
+{
+    emit_wrote(out, ret, WROTE_SPLICE_DIR);
+    return 0;
+}
+
+SEC("fexit/do_splice")
+int BPF_PROG(fexit_do_splice, struct file *in, loff_t *off_in, struct file *out, loff_t *off_out, size_t len, unsigned int flags, long ret)
+{
+    emit_wrote(out, ret, WROTE_SPLICE);
     return 0;
 }
 
