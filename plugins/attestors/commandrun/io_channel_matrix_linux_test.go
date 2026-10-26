@@ -101,6 +101,8 @@ var ioChannelPins = map[string]int{
 	"ebpf/opath-proc-reopen":      15639,
 	"ebpf/openat2":                15639,
 	"ebpf/memfd-exec":             15639,
+	"ebpf/iouring-fixed":          15639,
+	"ebpf/rename-over":            15639,
 }
 
 type ioTracer struct {
