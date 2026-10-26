@@ -27,7 +27,8 @@ import (
 var forkGCMu sync.Mutex
 
 // startWithoutCollector starts c, and when the fanotify gate is armed it does
-// so with the garbage collector off for exactly the length of the fork.
+// so with the garbage collector off for exactly the length of the fork, and
+// with the child set to die with cilock (dieWithTheGroup).
 //
 // Go forks with clone(CLONE_VFORK|CLONE_VM) and the forking thread cannot be
 // preempted until the child execs. The child's execve opens the binary and
@@ -47,6 +48,7 @@ func startWithoutCollector(c *exec.Cmd, fanotifyArmed bool) error {
 	if !fanotifyArmed {
 		return c.Start()
 	}
+	dieWithTheGroup(c)
 	restore := quiesceCollector()
 	defer restore()
 	return c.Start()

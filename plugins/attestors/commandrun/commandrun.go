@@ -3206,6 +3206,16 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		}
 		r.fanotifySession = fanSession
 		r.fanotifyOutcome = fanOutcome
+		// The group closes on every way out of runCmd, an error return or a
+		// panic included: left open, every process cilock forks afterwards
+		// (later attestors run git, pip, kubectl) holds it until it execs
+		// (#15658). The paths that stop it themselves clear the field.
+		defer func() {
+			if r.fanotifySession != nil {
+				_, _, _, _ = r.fanotifySession.stop()
+				r.fanotifySession = nil
+			}
+		}()
 		// An early return below must not leave this goroutine's thread in
 		// the build's mount namespace; the normal path leaves right after
 		// the fork.
