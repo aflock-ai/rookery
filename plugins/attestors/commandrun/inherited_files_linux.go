@@ -19,9 +19,12 @@ package commandrun
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -29,7 +32,8 @@ import (
 // cilock: every descriptor above stdio without close-on-exec (os/exec replaces
 // 0-2 with the child's own stdio), as "path (fd N, mode)". A read or write
 // through one of them makes no open for any tracer or for fanotify to see, so
-// the trace records it as a coverage gap that names each file (#15638). Called
+// the trace records it as a coverage gap that names each file (#15638), except
+// those a tracer seeded as reads at attach (seedInheritedReads). Called
 // immediately before the build starts.
 func inheritedFiles() []string {
 	ents, err := os.ReadDir("/proc/self/fd")
@@ -66,7 +70,95 @@ func inheritedFiles() []string {
 				mode = "read-write"
 			}
 		}
-		out = append(out, fmt.Sprintf("%s (fd %d, %s)", path, fd, mode))
+		out = append(out, inheritedFileEntry(path, fd, mode))
 	}
 	return out
+}
+
+// seedInheritedReads hashes every regular file pid holds open for reading
+// right now, through its own descriptor, for a tracer to record as a material
+// the way it records an open's exit (#15628). Call it with pid held before
+// its first instruction (ptrace's post-exec stop), so what is hashed is what
+// the build will read; a descriptor opened by the trace itself would be
+// recorded twice, harmlessly. Shared by every Linux tracer.
+//
+// A descriptor is left out, and so stays in the files-inherited gap, when it
+// is write-only or O_PATH (nothing can be read through it), its flags cannot
+// be read, its name is not an absolute path that still names the same file
+// (deleted, another mount namespace, a memfd), or the hash fails. Never a
+// guess: what is returned names a file the descriptor provably refers to.
+func seedInheritedReads(pid int, digest func(*os.File) (cryptoutil.DigestSet, fileIdentity, bool, error)) []inheritedRead {
+	dir := fmt.Sprintf("/proc/%d/fd", pid)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []inheritedRead
+	for _, e := range ents {
+		fd, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		link := dir + "/" + e.Name()
+		acc, ok := fdAccessMode(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, fd))
+		if !ok || acc == unix.O_WRONLY || !isRegularFile(link) {
+			// Not opened at all when it is a device or FIFO: an open of one
+			// can have effects of its own.
+			continue
+		}
+		f, err := openForHashing(link)
+		if err != nil {
+			continue
+		}
+		r, ok := seedOne(f, link, digest)
+		_ = f.Close()
+		if !ok {
+			continue
+		}
+		r.fd, r.readOnly = fd, acc == unix.O_RDONLY
+		out = append(out, r)
+	}
+	return out
+}
+
+// seedOne hashes f, a fresh open of link, and names it by link's target when
+// that path names the same file.
+func seedOne(f *os.File, link string, digest func(*os.File) (cryptoutil.DigestSet, fileIdentity, bool, error)) (inheritedRead, bool) {
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return inheritedRead{}, false
+	}
+	name, err := os.Readlink(link)
+	if err != nil || !filepath.IsAbs(name) || !namesSameFile(info, name) {
+		return inheritedRead{}, false
+	}
+	d, id, idOK, err := digest(f)
+	if err != nil {
+		return inheritedRead{}, false
+	}
+	return inheritedRead{path: name, d: d, id: id, idOK: idOK}, true
+}
+
+// fdAccessMode is the access mode of an open file from its fdinfo "flags:"
+// line, with O_PATH reported as O_WRONLY (no read through it either).
+func fdAccessMode(fdinfo string) (int, bool) {
+	b, err := os.ReadFile(fdinfo) //nolint:gosec // a /proc/<pid>/fdinfo/<fd> path the tracer built
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		v, ok := strings.CutPrefix(line, "flags:")
+		if !ok {
+			continue
+		}
+		f, err := strconv.ParseUint(strings.TrimSpace(v), 8, 32)
+		if err != nil {
+			return 0, false
+		}
+		if int(f)&unix.O_PATH != 0 {
+			return unix.O_WRONLY, true
+		}
+		return int(f) & unix.O_ACCMODE, true //nolint:gosec // parsed with a 32-bit bound
+	}
+	return 0, false
 }

@@ -45,7 +45,7 @@ func getSyscallReturn(regs unix.PtraceRegs) int64 {
 	return int64(int32(regs.Uregs[0])) //nolint:gosec // the kernel's signed return in an unsigned register
 }
 
-// The legacy path syscalls rename, unlink, rmdir, chmod, open and creat exist on this
+// The legacy path syscalls rename, link, unlink, rmdir, chmod, open and creat exist on this
 // architecture; handleSyscall records them like their *at forms.
 const (
 	sysRename = unix.SYS_RENAME
@@ -55,4 +55,5 @@ const (
 	sysDup2   = unix.SYS_DUP2
 	sysOpen   = unix.SYS_OPEN
 	sysCreat  = unix.SYS_CREAT
+	sysLink   = unix.SYS_LINK
 )

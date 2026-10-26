@@ -44,7 +44,7 @@ func getSyscallReturn(regs unix.PtraceRegs) int64 {
 	return int64(regs.Regs[0]) //nolint:gosec // the kernel's signed return in an unsigned register
 }
 
-// arm64 has no rename, unlink, rmdir, chmod, dup2, open or creat syscall (only the *at
+// arm64 has no rename, link, unlink, rmdir, chmod, dup2, open or creat syscall (only the *at
 // forms and dup3). These numbers are above any syscall number, so their cases
 // in handleSyscall never match. (Syscall 33 here is mknodat: the literal 33
 // once used for dup2 read a mknodat as a dup2 on arm64.)
@@ -56,4 +56,5 @@ const (
 	sysDup2
 	sysOpen
 	sysCreat
+	sysLink
 )

@@ -248,7 +248,7 @@ func (p *ptraceContext) sharesFDTable(a, b int) bool {
 	return e != 0 || r == 0
 }
 
-// pendingPathOp is a rename or unlink held from its entry stop to its exit
+// pendingPathOp is a rename, link or unlink held from its entry stop to its exit
 // stop, where it is recorded only if the kernel performed it, under the names
 // read and resolved for the tracee at entry.
 //
@@ -284,7 +284,7 @@ func (p *ptraceContext) keepDelete(pid int, abs string) {
 	p.keepPathOp(pid, pendingPathOp{syscall: "unlink", absOld: abs})
 }
 
-// handlePathOpExit records a rename or unlink at its exit stop. A call the
+// handlePathOpExit records a rename, link or unlink at its exit stop. A call the
 // kernel refused records nothing. One it performed is recorded under the
 // names read at entry, and counted unproven (#13423).
 func (p *ptraceContext) handlePathOpExit(pid int, regs unix.PtraceRegs) {
@@ -300,7 +300,7 @@ func (p *ptraceContext) handlePathOpExit(pid int, regs unix.PtraceRegs) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	p.ensureFileOps(procInfo)
 	switch op.syscall {
-	case "rename":
+	case "rename", "link":
 		absNew := op.absNew
 		// Resolve again now that the destination exists: its parent may have
 		// been created by the same build after the entry read.
@@ -310,6 +310,19 @@ func (p *ptraceContext) handlePathOpExit(pid int, regs unix.PtraceRegs) {
 		if ptraceVerifyNames {
 			p.namesUnproven++
 		}
+		if op.syscall == "link" {
+			// A new name for content, not a move: the source keeps its
+			// name, so this is a write of absNew with no byte count (#15629).
+			// link(2) and linkat(2) without AT_SYMLINK_FOLLOW do not follow
+			// a symlink source, so the new name can be a symlink: that is a
+			// name, not content, and recording it would have the product
+			// hash follow it to a file the build never wrote.
+			if !linkedRegularFile(pid, absNew) {
+				return
+			}
+			recordWriteOnce(procInfo.FileOps, absNew)
+			return
+		}
 		procInfo.FileOps.Renames = append(procInfo.FileOps.Renames, FileRename{OldPath: op.absOld, NewPath: absNew, Timestamp: now})
 	case "unlink":
 		if ptraceVerifyNames {
@@ -317,4 +330,21 @@ func (p *ptraceContext) handlePathOpExit(pid int, regs unix.PtraceRegs) {
 		}
 		procInfo.FileOps.Deletes = append(procInfo.FileOps.Deletes, FileDelete{Path: op.absOld, Timestamp: now})
 	}
+}
+
+// linkedRegularFile reports whether a link's new name, seen from the tracee's
+// filesystem without following it, may be a regular file. A name already gone
+// (a temporary linked and unlinked) is kept: the product walk finds nothing
+// there and records nothing. A name that is a symlink, device, FIFO or
+// directory is not content the build produced.
+func linkedRegularFile(pid int, abs string) bool {
+	view, ok := traceeView(pid)
+	if !ok {
+		view = fmt.Sprintf("/proc/%d/root", pid)
+	}
+	fi, err := os.Lstat(view + abs)
+	if err != nil {
+		return true
+	}
+	return fi.Mode().IsRegular()
 }

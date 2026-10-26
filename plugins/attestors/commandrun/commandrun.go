@@ -1933,6 +1933,10 @@ type CommandRun struct {
 	ptraceNamesUnproven uint64
 	// inheritedFiles is taken just before the build starts (inheritedFiles).
 	inheritedFiles []string
+	// inheritedSeeded: the inherited descriptors the tracer hashed as reads
+	// at attach (seedInheritedReads); the read-only ones leave the
+	// files-inherited gap.
+	inheritedSeeded []inheritedRead
 
 	// fanotifyOutcome records whether the fanotify gate ran and, if not,
 	// why. Feeds summary.coverage.
@@ -3444,7 +3448,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.PtraceDescendantsUnconfirmed = r.ptraceDescendantsUnconfirmed
 			r.Summary.Diagnostics.PtraceNameRaces = r.ptraceNameRaces
 			r.Summary.Diagnostics.PtraceNamesUnproven = r.ptraceNamesUnproven
-			r.Summary.Diagnostics.InheritedFiles = r.inheritedFiles
+			r.Summary.Diagnostics.InheritedFiles = uncoveredInheritedFiles(r.inheritedFiles, r.inheritedSeeded)
 			// Coverage is derived LAST, from the diagnostics just
 			// assembled, so it can never disagree with them.
 			r.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{

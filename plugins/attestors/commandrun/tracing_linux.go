@@ -181,6 +181,9 @@ type ptraceContext struct {
 	// sendSeen holds the destinations already recorded per process record
 	// by a send: recordEBPFSend on the eBPF backend, recordSend on ptrace.
 	sendSeen map[sendSeenKey]struct{}
+	// inheritedSeeded: the inherited descriptors recordInheritedReads hashed
+	// as reads at attach.
+	inheritedSeeded []inheritedRead
 	// pendingPathOps holds a rename's or unlink's names from its entry stop until its
 	// exit stop: it is recorded there, and only if the kernel succeeded.
 	pendingPathOps map[int]pendingPathOp
@@ -606,6 +609,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	r.ptraceSyscallStopsLost = pctx.syscallStopsLost
 	r.ptracePathsResolvedAtEntry = pctx.pathsResolvedAtEntry
 	r.ptraceNameRaces, r.ptraceNamesUnproven = pctx.nameRaces, pctx.namesUnproven
+	r.inheritedSeeded = pctx.inheritedSeeded
 	if err != nil {
 		// runCmd waits on the child next. A tracee left in ptrace-stop
 		// would hold that wait forever, and a half-traced build is no
@@ -667,6 +671,10 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 	// now with the new image loaded, which is exactly the state recordExec
 	// needs to bind the image it measures to this process.
 	p.recordExec(p.parentPid, p.mainProgram)
+	// Descriptors it inherited open were opened before the trace, so no open
+	// stop will report them either: what it can read through them is a
+	// material from this stop, hashed before its first instruction (#15628).
+	p.recordInheritedReads(p.parentPid)
 	if err := unix.PtraceSyscall(p.parentPid, 0); err != nil {
 		return err
 	}
@@ -1217,7 +1225,7 @@ func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
 	switch getSyscallId(regs) {
 	case unix.SYS_OPENAT, sysOpen, sysCreat, unix.SYS_OPENAT2, unix.SYS_OPEN_BY_HANDLE_AT:
 		p.handleOpenatExit(pid, regs)
-	case unix.SYS_RENAMEAT2, unix.SYS_RENAMEAT, sysRename, unix.SYS_UNLINKAT, sysUnlink, sysRmdir:
+	case unix.SYS_RENAMEAT2, unix.SYS_RENAMEAT, sysRename, unix.SYS_UNLINKAT, sysUnlink, sysRmdir, sysLink, unix.SYS_LINKAT:
 		p.handlePathOpExit(pid, regs)
 	case unix.SYS_DUP3, sysDup2, unix.SYS_CLOSE, unix.SYS_CLOSE_RANGE:
 		delete(p.fdMutations, pid)
@@ -1335,6 +1343,19 @@ func (p *ptraceContext) handleOpenatExit(pid int, regs unix.PtraceRegs) {
 		return
 	}
 	p.recordOpenAt(pid, po, ret)
+}
+
+// recordInheritedReads records, for the tracee pid held at its post-exec
+// stop, every file it inherited open for reading as an open of it: a material
+// with the digest taken now (seedInheritedReads). One that cannot be seeded
+// stays in the files-inherited gap, counted and named.
+func (p *ptraceContext) recordInheritedReads(pid int) {
+	p.inheritedSeeded = seedInheritedReads(pid, p.digestFileWithIdentity)
+	procInfo := p.getProcInfo(pid)
+	for _, s := range p.inheritedSeeded {
+		p.openSeq++
+		p.finishOpen(procInfo, s.path, p.openSeq, openResult{d: s.d, id: s.id, idOK: s.idOK, ok: true})
+	}
 }
 
 // recordOpenAt records a successful openat whose descriptor ret the stopped
@@ -1913,6 +1934,17 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 	case unix.SYS_RENAMEAT2:
 		// renameat2(olddirfd, oldpath, newdirfd, newpath, flags)
 		p.recordRename(pid, int32(argArray[0]), argArray[1], int32(argArray[2]), argArray[3]) //nolint:gosec // dirfd registers hold an int
+
+	case sysLink:
+		// link(oldpath, newpath): a write-then-link build (and `ln`) puts
+		// its output in place under the new name, as a rename does (#15629).
+		p.recordLink(pid, unix.AT_FDCWD, argArray[1])
+
+	case unix.SYS_LINKAT:
+		// linkat(olddirfd, oldpath, newdirfd, newpath, flags); with
+		// AT_EMPTY_PATH the source is a descriptor, often an O_TMPFILE the
+		// build wrote. Only the new name matters: it is the product.
+		p.recordLink(pid, int32(argArray[2]), argArray[3]) //nolint:gosec // a dirfd register holds an int
 
 	case sysUnlink, sysRmdir:
 		p.recordDelete(pid, unix.AT_FDCWD, argArray[0])
@@ -2796,6 +2828,22 @@ func (p *ptraceContext) recordRename(pid int, oldDirfd int32, oldAddr uintptr, n
 	// whether it happened and the destination can be checked against the
 	// source (#13423).
 	p.keepRename(pid, oldPath, newDirfd, rawNew, newPath)
+}
+
+// recordLink keeps a hard link's new name until its exit stop, where a link
+// the kernel made becomes a write of that name: the build put content there,
+// and the product is hashed from what survives, as a rename destination's is.
+func (p *ptraceContext) recordLink(pid int, newDirfd int32, newAddr uintptr) {
+	rawNew, err := p.readSyscallReg(pid, newAddr, MAX_PATH_LEN)
+	if err != nil || rawNew == "" {
+		p.syscallStopsLost++
+		return
+	}
+	newPath, ok := p.atPathResolved(pid, newDirfd, rawNew, false, p.walkAtPath)
+	if !ok {
+		return
+	}
+	p.keepPathOp(pid, pendingPathOp{syscall: "link", absNew: newPath, rawNew: rawNew, newDirFD: newDirfd})
 }
 
 func (p *ptraceContext) recordDelete(pid int, dirfd int32, addr uintptr) {
