@@ -114,6 +114,11 @@ const (
 	// GapNetworkPathsUnobserved: coverage.network is not complete, so an
 	// empty connection list does not show the build reached no network.
 	GapNetworkPathsUnobserved = "network-paths-unobserved"
+	// GapWriteHooksMissing: eBPF write-path probes (fexit on vfs_write,
+	// vfs_writev, vfs_copy_file_range, do_splice_direct, do_splice) this
+	// kernel did not take; written files were judged by name, not by the file
+	// each write reached (diagnostics.ebpfWriteHooksMissing, #15678).
+	GapWriteHooksMissing = "write-hooks-missing"
 
 	// macOS sandbox-report backend.
 	GapDiagnosticsMissing       = "diagnostics-missing"
@@ -411,6 +416,9 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 				"reached no network", c.Network.missing(), c.Network.Lost))
 		}
 		if in.Backend == TraceBackendEBPF {
+			addCount(GapWriteHooksMissing, uint64(len(d.EBPFWriteHooksMissing)), fmt.Sprintf("write-path probes this kernel "+
+				"did not take: %v; written files were judged by the name each write was recorded under, not by the file "+
+				"the kernel wrote, so a file renamed over a written name can stand in for it", d.EBPFWriteHooksMissing))
 			addCount(GapPathNameUnproven, d.EBPFNamesUnverified,
 				"renames, unlinks and chmods the kernel did not name (the fentry/security_path_* hooks did not attach, their stash was full, or their walk of the name was too deep, reached an unlinked object, raced a rename or mount change, or crossed a mount with mount_lock unreadable); not recorded")
 		}

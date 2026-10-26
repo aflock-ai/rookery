@@ -305,3 +305,43 @@ func TestDeriveTraceCoverage_UserspaceRejectionsAreAGap(t *testing.T) {
 		t.Fatalf("no rejections must not report %s: %+v", GapEventsRejected, clean.Gaps)
 	}
 }
+
+// An eBPF run missing a write-path hook judged written files by name (no
+// product dropped), which is weaker evidence than the file each write
+// reached: coverage says so, names the missing hooks, and is not complete.
+func TestDeriveTraceCoverage_MissingWriteHookIsAGap(t *testing.T) {
+	missing := []string{"fexit_vfs_writev", "fexit_do_splice"}
+	c := deriveTraceCoverage(traceCoverageInput{
+		Backend:  TraceBackendEBPF,
+		Fanotify: fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{
+			EBPFSendHookAttached:  true,
+			EBPFWriteHooksMissing: missing,
+		},
+	})
+	if c.Complete {
+		t.Fatalf("coverage with write hooks missing reads complete: %+v", c)
+	}
+	g, ok := gapKinds(c)[GapWriteHooksMissing]
+	if !ok {
+		t.Fatalf("no %s gap: %+v", GapWriteHooksMissing, c.Gaps)
+	}
+	if g.Count != uint64(len(missing)) {
+		t.Errorf("gap count = %d, want %d", g.Count, len(missing))
+	}
+	for _, h := range missing {
+		if !strings.Contains(g.Detail, h) {
+			t.Errorf("gap detail does not name %s: %q", h, g.Detail)
+		}
+	}
+
+	// Every hook attached: no such gap.
+	full := deriveTraceCoverage(traceCoverageInput{
+		Backend:     TraceBackendEBPF,
+		Fanotify:    fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true},
+	})
+	if _, ok := gapKinds(full)[GapWriteHooksMissing]; ok {
+		t.Errorf("gap reported with every write hook attached: %+v", full.Gaps)
+	}
+}
