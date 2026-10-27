@@ -213,12 +213,13 @@ func TestAnOpenat2AccessModeIsTheDescriptorsNotTheOpenHowRead(t *testing.T) {
 	}
 }
 
-// The descriptor's mode is only openat2's mode while nothing could have put
-// another open file on it. When a sibling's dup3 could have (here leaving a
-// write-only or O_PATH descriptor in its place), the replacement's mode must
-// not suppress the read: the open is still recorded with its digest, and
-// counted unproven.
-func TestAnOpenat2OnAChurnedDescriptorKeepsItsRead(t *testing.T) {
+// A churned openat2 (a sibling's dup3 could have put another open file, here
+// write-only or O_PATH, on its descriptor) is not named at all: neither the
+// descriptor nor its mode is this open's. It used to be recorded as a read
+// under the path read from tracee memory; now it is counted unproven, as every
+// churned open is (openName, #15822), and the replacement can neither name it
+// nor suppress the count.
+func TestAnOpenat2OnAChurnedDescriptorIsCountedNotNamed(t *testing.T) {
 	pid := os.Getpid()
 	const sib = 1<<22 + 17
 	for _, c := range []struct {
@@ -240,8 +241,8 @@ func TestAnOpenat2OnAChurnedDescriptorKeepsItsRead(t *testing.T) {
 			}
 			p.handleSyscallExit(sib, openFamilyExitRegs(unix.SYS_DUP3, n))
 			p.handleSyscallExit(pid, openFamilyExitRegs(unix.SYS_OPENAT2, n))
-			if digest := p.getProcInfo(pid).OpenedFiles[path]; digest == nil {
-				t.Error("the replacement descriptor's mode suppressed the open's read")
+			if _, named := p.getProcInfo(pid).OpenedFiles[path]; named {
+				t.Error("a churned openat2 was recorded under a name nothing proves")
 			}
 			if p.namesUnproven == 0 {
 				t.Error("a descriptor a sibling could replace was not counted unproven")

@@ -1435,17 +1435,14 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		file = target
 	} else {
 		file = p.openName(pid, po, ret, fdLink)
+		if file == "" {
+			return // churned: counted unproven, and nothing names it
+		}
 	}
 	if po.flagsFromFD {
-		if po.fdChurned(ret) {
-			// A sibling may have put another open file on the descriptor, so
-			// its mode is not this open's either: taken as O_RDWR, so the
-			// open still counts as a read and a write. openName has already
-			// counted the descriptor unproven.
-			po.flags = po.flags&^(unix.O_ACCMODE|unix.O_PATH) | unix.O_RDWR
-		} else {
-			po.flags = fdOpenFlags(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, ret), po.flags)
-		}
+		// Not churned: openName names no churned open, so the descriptor
+		// is still this open's and its mode is the one the kernel set.
+		po.flags = fdOpenFlags(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, ret), po.flags)
 	}
 	procInfo := p.getProcInfo(pid)
 	// An open that grants a write is recorded as a write, whatever the

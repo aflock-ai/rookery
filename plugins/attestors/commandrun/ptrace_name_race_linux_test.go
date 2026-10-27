@@ -246,6 +246,20 @@ func pnrRecordedOpens(rc *CommandRun) map[string]bool {
 	return out
 }
 
+// pnrUnnamedAreCounted: an open the tracer could not name is allowed (a
+// sibling sharing the descriptor table churned it, see openName), but only
+// said out loud: each one is in the unproven count, never silently missing.
+func pnrUnnamedAreCounted(t *testing.T, unnamed int, rc *CommandRun) {
+	t.Helper()
+	if unnamed == 0 {
+		return
+	}
+	if n := rc.Summary.Diagnostics.PtraceNamesUnproven; uint64(unnamed) > n { //nolint:gosec // a count
+		t.Fatalf("%d of %d opens were recorded under no name, and only %d were counted unproven", unnamed, pnrN, n)
+	}
+	t.Logf("%d of %d opens unnamed, counted unproven", unnamed, pnrN)
+}
+
 func pnrCoverageHas(rc *CommandRun, kind string) (TraceGap, bool) {
 	if rc.Summary == nil || rc.Summary.Coverage == nil {
 		return TraceGap{}, false
@@ -258,7 +272,10 @@ func pnrCoverageHas(rc *CommandRun, kind string) (TraceGap, bool) {
 	return TraceGap{}, false
 }
 
-func pnrOpenRace(t *testing.T) (wrong int, rc *CommandRun) {
+// pnrOpenRace returns the opens recorded under the other file's name (wrong)
+// and those recorded under neither (unnamed: allowed only as many as the
+// trace counted unproven).
+func pnrOpenRace(t *testing.T) (wrong, unnamed int, rc *CommandRun) {
 	t.Helper()
 	dir := t.TempDir()
 	for i := 0; i < pnrN; i++ {
@@ -280,18 +297,21 @@ func pnrOpenRace(t *testing.T) (wrong int, rc *CommandRun) {
 		if got == "A" {
 			other = "B"
 		}
-		if !rec[filepath.Join(real, fmt.Sprintf("p%04d_%s", i, got))] || rec[filepath.Join(real, fmt.Sprintf("p%04d_%s", i, other))] {
+		if rec[filepath.Join(real, fmt.Sprintf("p%04d_%s", i, other))] {
 			wrong++
+		} else if !rec[filepath.Join(real, fmt.Sprintf("p%04d_%s", i, got))] {
+			unnamed++
 		}
 	}
-	return wrong, rc
+	return wrong, unnamed, rc
 }
 
 func TestPtraceOpenNamesTheFileTheKernelOpenedNotTheStringItRead(t *testing.T) {
-	wrong, rc := pnrOpenRace(t)
+	wrong, unnamed, rc := pnrOpenRace(t)
 	if wrong != 0 {
 		t.Fatalf("%d of %d racing opens were recorded under a name that is not the file the tracee got", wrong, pnrN)
 	}
+	pnrUnnamedAreCounted(t, unnamed, rc)
 	g, ok := pnrCoverageHas(rc, GapPathNameRace)
 	if !ok || g.Count == 0 {
 		t.Fatalf("the name race was corrected but not reported: coverage gaps %+v", rc.Summary.Coverage.Gaps)
@@ -305,14 +325,15 @@ func TestPtraceOpenRaceControlWithoutVerificationLosesIt(t *testing.T) {
 	prev := ptraceVerifyNames
 	ptraceVerifyNames = false
 	t.Cleanup(func() { ptraceVerifyNames = prev })
-	wrong, _ := pnrOpenRace(t)
+	wrong, _, _ := pnrOpenRace(t)
 	if wrong == 0 {
 		t.Fatalf("0 of %d racing opens were mis-recorded with verification off: this test cannot fail", pnrN)
 	}
 	t.Logf("control: %d of %d racing opens mis-recorded with verification off", wrong, pnrN)
 }
 
-func pnrCwdRace(t *testing.T) (wrong int, rc *CommandRun) {
+// pnrCwdRace counts as pnrOpenRace does.
+func pnrCwdRace(t *testing.T) (wrong, unnamed int, rc *CommandRun) {
 	t.Helper()
 	dir := t.TempDir()
 	for _, d := range []string{"A", "B"} {
@@ -337,18 +358,21 @@ func pnrCwdRace(t *testing.T) (wrong int, rc *CommandRun) {
 		if got == "A" {
 			other = "B"
 		}
-		if !rec[filepath.Join(real, got, fmt.Sprintf("f%04d", i))] || rec[filepath.Join(real, other, fmt.Sprintf("f%04d", i))] {
+		if rec[filepath.Join(real, other, fmt.Sprintf("f%04d", i))] {
 			wrong++
+		} else if !rec[filepath.Join(real, got, fmt.Sprintf("f%04d", i))] {
+			unnamed++
 		}
 	}
-	return wrong, rc
+	return wrong, unnamed, rc
 }
 
 func TestPtraceRelativeOpenNamesTheDirectoryTheKernelUsedNotTheCwdItReadLater(t *testing.T) {
-	wrong, rc := pnrCwdRace(t)
+	wrong, unnamed, rc := pnrCwdRace(t)
 	if wrong != 0 {
 		t.Fatalf("%d of %d relative opens racing a sibling chdir were recorded under the wrong directory", wrong, pnrN)
 	}
+	pnrUnnamedAreCounted(t, unnamed, rc)
 	if g, ok := pnrCoverageHas(rc, GapPathNameRace); !ok || g.Count == 0 {
 		t.Fatalf("the name race was corrected but not reported: %+v", rc.Summary.Coverage.Gaps)
 	}
@@ -358,7 +382,7 @@ func TestPtraceRelativeOpenRaceControlWithoutVerificationLosesIt(t *testing.T) {
 	prev := ptraceVerifyNames
 	ptraceVerifyNames = false
 	t.Cleanup(func() { ptraceVerifyNames = prev })
-	wrong, _ := pnrCwdRace(t)
+	wrong, _, _ := pnrCwdRace(t)
 	if wrong == 0 {
 		t.Fatalf("0 of %d racing relative opens were mis-recorded with verification off: this test cannot fail", pnrN)
 	}
@@ -572,5 +596,49 @@ func TestOpenOfAnObjectWithNoPathIsUnproven(t *testing.T) {
 		int64(fds[0]), fmt.Sprintf("/proc/%d/fd/%d", pid, fds[0]))
 	if p.namesUnproven != 1 {
 		t.Errorf("namesUnproven = %d, want 1: the kernel opened a pipe, so %q is not checked", p.namesUnproven, got)
+	}
+}
+
+// A churned open (a task sharing the descriptor table had a close, dup2,
+// dup3 or close_range in flight) was named from the cwd as read at the exit
+// stop, with nothing checking it. The Go runtime alone makes that churn: a
+// sibling thread closes the descriptor it read /sys/devices/system/cpu/online
+// through, and the opener can be handed that number while the close's exit
+// stop is unread. A CLONE_FS sibling that moved the cwd after the kernel's
+// walk then had another directory's file signed. This is that interleaving
+// held still: the kernel opened B/f (fd 3), the cwd is back in A, and a close
+// covering fd 3 was in flight. A/f must never be the name.
+func TestChurnedOpenIsNeverNamedFromALaterCwd(t *testing.T) {
+	root := realTempDir(t)
+	a, b := filepath.Join(root, "A"), filepath.Join(root, "B")
+	for _, d := range []string{a, b} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "f"), []byte(filepath.Base(d)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const fd = 3
+	pid, _ := standInTracee(t, root, `exec 3<"$1/f" && cd "$2" && echo ready && read -r x`, b, a)
+	p := newDigestTestContext(t)
+	po := pendingOpen{path: "f", dirfd: unix.AT_FDCWD, flags: unix.O_RDONLY}
+	po.addChurn(fdRange{lo: fd, hi: fd})
+	got := p.openName(pid, po, int64(fd), fmt.Sprintf("/proc/%d/fd/%d", pid, fd))
+	if got == filepath.Join(a, "f") {
+		t.Fatalf("openName = %q: the kernel opened %s, and a churned open was named from the cwd read after it", got, filepath.Join(b, "f"))
+	}
+	if p.namesUnproven != 1 {
+		t.Errorf("namesUnproven = %d, want 1: a churned open is never proven", p.namesUnproven)
+	}
+	if got != "" {
+		t.Errorf("openName = %q: a churned open has no name", got)
+	}
+	// Agreement is not proof either (Codex on #15822): the entry saw A, the
+	// kernel walked B, and the sibling then put A/f on the descriptor and
+	// moved the cwd back. Descriptor, cwd and path all say A/f.
+	pid, _ = standInTracee(t, root, `exec 3<"$1/f" && cd "$1" && echo ready && read -r x`, a)
+	if got := p.openName(pid, po, int64(fd), fmt.Sprintf("/proc/%d/fd/%d", pid, fd)); got != "" {
+		t.Errorf("openName = %q: a sibling can put any file on a churned descriptor, the one the name agrees with included", got)
 	}
 }

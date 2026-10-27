@@ -81,14 +81,14 @@ func (p *ptraceContext) noteNameEvent(pid int, syscall, detail string) {
 	})
 }
 
-// openName returns the name an open is recorded under. po is the entry-time
-// view, fdLink is /proc/<pid>/fd/<ret>, and the tracee is stopped at the exit
-// stop, so fdLink (/proc/<pid>/fd/<fd>) is the file the kernel opened unless a
-// task sharing the descriptor table replaced fd since (pendingOpen.churn).
+// openName returns the name an open is recorded under, or "" when it can
+// give none (counted unproven). po is the entry-time view, fdLink is
+// /proc/<pid>/fd/<ret>, and the tracee is stopped at the exit stop, so fdLink
+// (/proc/<pid>/fd/<fd>) is the file the kernel opened unless a task sharing
+// the descriptor table replaced fd since (pendingOpen.churn).
 func (p *ptraceContext) openName(pid int, po pendingOpen, fd int64, fdLink string) string {
-	named := resolveTraceePath(pid, po.dirfd, po.path, fdLink)
 	if !ptraceVerifyNames {
-		return named
+		return resolveTraceePath(pid, po.dirfd, po.path, fdLink)
 	}
 	// The descriptor names the file the kernel opened only while nothing
 	// else could have replaced it. The calling thread is stopped; a task
@@ -96,11 +96,25 @@ func (p *ptraceContext) openName(pid int, po pendingOpen, fd int64, fdLink strin
 	// (after a dup that keeps the opened file) makes the link name whatever
 	// the sibling chose, the entry-time path included (third review of
 	// #13462).
+	//
+	// Such an open used to be named from the cwd as read here, at the exit
+	// stop, with nothing checking it: a CLONE_FS sibling that moved the cwd
+	// after the kernel's walk had that name signed for a file in another
+	// directory. The Go runtime alone makes the churn, closing a descriptor
+	// it read /sys/devices/system/cpu/online through on another thread, so a
+	// relative open racing a chdir was misnamed about once in 60 package
+	// runs on a busy host. Nothing can name it: the cwd and the path string
+	// are the tracee's to move after the kernel read them, and the
+	// descriptor is the sibling's to replace with any file, the one either
+	// of them names included, so even their agreement proves nothing. It is
+	// counted unproven, with an event, and not recorded, as an open named
+	// only by its descriptor already was (recordOpenAt).
 	if po.fdChurned(fd) {
 		p.namesUnproven++
-		p.noteNameEvent(pid, "openat", fmt.Sprintf("unproven open: a task sharing the descriptor table replaced or freed the descriptor while the open of %q ran; its file cannot be named from the descriptor", po.path))
-		return named
+		p.noteNameEvent(pid, "openat", fmt.Sprintf("unproven open: a task sharing the descriptor table replaced or freed a descriptor while the open of %q ran, so neither the descriptor nor the path names the file the kernel opened; not recorded", po.path))
+		return ""
 	}
+	named := resolveTraceePath(pid, po.dirfd, po.path, fdLink)
 	target, err := os.Readlink(fdLink)
 	if err != nil {
 		p.namesUnproven++ // the tracee is gone: nothing to compare against
