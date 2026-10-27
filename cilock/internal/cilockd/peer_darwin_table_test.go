@@ -277,7 +277,14 @@ func TestResolveDarwinPeerRefusesFromTheAttackersSide(t *testing.T) {
 		reason        string
 	}{
 		{"non-loopback peer", good, good, ourLocal, netip.MustParseAddrPort("10.0.0.5:50000"), kinfoSays(501), reasonNotLoopback},
-		{"no row for the tuple", mustParse(t, encodeTable(ourPCB())), good, ourLocal, ourRemote, kinfoSays(501), reasonLookupError},
+		{"no row at all", mustParse(t, encodeTable()), good, ourLocal, ourRemote, kinfoSays(501), reasonLookupError},
+		// macOS 27 shows an unentitled reader only its own process's PCBs:
+		// our ESTABLISHED end is there and the peer's, which the kernel must
+		// hold while ours is ESTABLISHED, is not.
+		{"our end held, the peer's hidden", mustParse(t, encodeTable(ourPCB())), good, ourLocal, ourRemote, kinfoSays(501), reasonTableRestricted},
+		{"our end closing, the peer's gone", mustParse(t, encodeTable(func() fakePCB { p := ourPCB(); p.state = 0; return p }())), good, ourLocal, ourRemote, kinfoSays(501), reasonLookupError},
+		{"our end held, the peer's a flow record", mustParse(t, encodeTable(ourPCB(), with(func(p *fakePCB) { p.so, p.gencnt, p.uid, p.family = 0, 0, 0, 0 }))), good, ourLocal, ourRemote, kinfoSays(0), reasonLookupError},
+		{"another tuple held, ours absent", mustParse(t, encodeTable(func() fakePCB { p := ourPCB(); p.local = netip.MustParseAddrPort("127.0.0.1:1"); return p }())), good, ourLocal, ourRemote, kinfoSays(501), reasonLookupError},
 		{"port reuse: a TIME_WAIT PCB beside the live one", mustParse(t, encodeTable(goodPeerPCB(), tw)), good, ourLocal, ourRemote, kinfoSays(501), reasonPeerAmbiguous},
 		{"TIME_WAIT alone", mustParse(t, encodeTable(tw)), good, ourLocal, ourRemote, kinfoSays(501), reasonPeerNotEstablished},
 		{"CLOSE_WAIT", mustParse(t, encodeTable(with(func(p *fakePCB) { p.state = 5 }))), good, ourLocal, ourRemote, kinfoSays(501), reasonPeerNotEstablished},

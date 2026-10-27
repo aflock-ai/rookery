@@ -20,8 +20,10 @@ package cilockd
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -89,7 +91,10 @@ func TestCD26_DarwinSelfTestPassesAndAShiftedOffsetFails(t *testing.T) {
 
 // TestDarwinLookupNamesAnotherProcess: a client in a separate process of the
 // same uid is named with its own pid, so the answer is the client's socket
-// and not the test's own.
+// and not the test's own. Where the kernel hides other processes' PCBs from
+// this reader (macOS 27, unentitled: macos.md §2.2 step 5), the lookup must
+// instead refuse as table-restricted. Which case holds is read from the raw
+// table here, independently of the lookup, so neither branch is vacuous.
 func TestDarwinLookupNamesAnotherProcess(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -109,6 +114,15 @@ func TestDarwinLookupNamesAnotherProcess(t *testing.T) {
 	}
 	defer func() { _ = srv.Close() }()
 	l := newPcblist()
+	if !tableShowsPeer(t, srv) {
+		_, err := l.peer(t2tcp(t, srv))
+		var pe *PeerError
+		if !errors.As(err, &pe) || pe.Reason != reasonTableRestricted {
+			t.Fatalf("the table hides the client's PCB on %s, but the lookup said %v; want reason %s", osBuild(), err, reasonTableRestricted)
+		}
+		t.Logf("%s hides other processes' PCBs from this reader: refused as %s", osBuild(), pe.Reason)
+		return
+	}
 	dp, err := l.peer(t2tcp(t, srv))
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +134,33 @@ func TestDarwinLookupNamesAnotherProcess(t *testing.T) {
 	if err != nil || c.OS != "darwin" || c.UID != strconv.Itoa(os.Getuid()) || c.VerifiedBy != "pcblist_n" || c.Cookie != strconv.FormatUint(dp.Gencnt, 10) {
 		t.Fatalf("caller %+v %v", c, err)
 	}
+}
+
+// tableShowsPeer reads pcblist_n raw and reports whether it holds the PCB of
+// srv's far end. It requires srv's own end to be there, so a table this
+// process cannot parse or match at all fails here instead of passing as
+// restricted.
+func tableShowsPeer(t *testing.T, srv net.Conn) bool {
+	t.Helper()
+	b, err := unix.SysctlRaw(pcblistOID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := parsePcblistN(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := netip.MustParseAddrPort(srv.LocalAddr().String())
+	remote := netip.MustParseAddrPort(srv.RemoteAddr().String())
+	var ours, peer bool
+	for _, r := range rows {
+		ours = ours || (unmap(r.local) == local && unmap(r.remote) == remote)
+		peer = peer || (unmap(r.local) == remote && unmap(r.remote) == local)
+	}
+	if !ours {
+		t.Fatalf("%s holds no row for our own end %s->%s", pcblistOID, local, remote)
+	}
+	return peer
 }
 
 // TestDarwinLookupDualStackClient: an AF_INET6 socket with IPV6_V6ONLY off,

@@ -14,6 +14,15 @@
 # Measured: with it, builds in different directories are byte-identical on
 # one toolchain, and the ad hoc runtime signature is deterministic too. Across
 # Xcode versions they still differ, hence toolchain.pin.
+#
+# codesign is part of macOS, not of the pinned Command Line Tools, so its
+# defaults are spelled out. codesign-135.40.5 (macOS 27.2) hashes 16 KiB
+# pages and reserves no spare signature space; codesign-75 (macOS 15) and
+# earlier hashed 4 KiB pages and reserved 18000 bytes past the SuperBlob.
+# Both are inside the signed bytes (the CodeDirectory's page hashes, and the
+# __LINKEDIT and LC_CODE_SIGNATURE sizes in page 0), so either default moves
+# the cdhash. Measured: with --pagesize 4096 --signature-size 18000 both
+# versions sign the same ld output to the committed blob, byte for byte.
 
 OUT    ?= build
 BIN    := $(OUT)/cilock-sbcheck
@@ -26,7 +35,7 @@ all: $(BIN)
 $(BIN): sbcheck.c
 	mkdir -p $(OUT)
 	clang $(CFLAGS) -o $@ sbcheck.c
-	codesign -s - -o runtime --force $@
+	codesign -s - -o runtime --force --pagesize 4096 --signature-size 18000 $@
 
 test: $(BIN) test.c
 	clang -O2 -Wall -Wextra -Werror -o $(OUT)/test test.c

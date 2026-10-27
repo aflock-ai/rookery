@@ -288,6 +288,9 @@ func resolveDarwinPeer(local, remote netip.AddrPort, before []pcbRow, kinfoUID f
 	}
 	p, err := onlyPeerPCB(local, remote, before)
 	if err != nil {
+		if peerHidden(local, remote, before) {
+			return darwinPeer{}, peerErr(reasonTableRestricted, "pcblist_n shows our end %s->%s ESTABLISHED but no row for the peer's; this kernel hides other processes' PCBs from this reader", local, remote)
+		}
 		return darwinPeer{}, err
 	}
 	if p.lastPID <= 0 {
@@ -337,4 +340,27 @@ func onlyPeerPCB(local, remote netip.AddrPort, rows []pcbRow) (pcbRow, error) {
 		return pcbRow{}, peerErr(reasonPeerNotEstablished, "pcblist_n state %d", match[0].state)
 	}
 	return match[0], nil
+}
+
+// peerHidden reports whether rows hold no record at all for the peer's end of
+// the tuple while holding our own end as one real, ESTABLISHED socket. While
+// ours is ESTABLISHED the kernel holds the peer's PCB too (a reset peer drops
+// ours out of ESTABLISHED), so such a table is filtered, not racing. Only the
+// first read is judged this way: a peer seen on that read proves this reader
+// is shown it.
+func peerHidden(local, remote netip.AddrPort, rows []pcbRow) bool {
+	ours := 0
+	for _, r := range rows {
+		l, f := unmap(r.local), unmap(r.remote)
+		switch {
+		case l == remote && f == local:
+			return false
+		case l == local && f == remote:
+			if r.flow || r.state != tcpsEstablished {
+				return false
+			}
+			ours++
+		}
+	}
+	return ours == 1
 }

@@ -47,6 +47,12 @@ const (
 	reasonPeerAmbiguous      = "peer-ambiguous"
 	reasonSourcesDisagree    = "sources-disagree"
 	reasonOverflowUID        = "overflowuid"
+	// reasonTableRestricted: the darwin table shows this reader its own end
+	// of the connection but not the peer's, which the kernel must hold while
+	// ours is ESTABLISHED. macOS 27 filters pcblist_n to the caller's own
+	// PCBs for a reader without Apple's private network-statistics
+	// entitlement (macos.md §2.2 step 5).
+	reasonTableRestricted = "table-restricted"
 )
 
 func peerErr(reason, format string, a ...any) *PeerError {
