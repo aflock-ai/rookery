@@ -278,7 +278,7 @@ func TestResolveCachePatternSet_Classes(t *testing.T) {
 		t.Errorf("GOCACHE env pattern must be unconditional, got %v", set.Patterns)
 	}
 	flat := ResolveCachePatterns(CachePatternOptions{})
-	union := append(append([]string{}, set.Patterns...), set.TempRoots...)
+	union := append(append(append([]string{}, set.Patterns...), set.Segments...), set.TempRoots...)
 	sort.Strings(flat)
 	sort.Strings(union)
 	if len(flat) != len(union) {
@@ -341,5 +341,97 @@ func TestResolveCachePatternSet_UnconditionalSourceWinsOverlap(t *testing.T) {
 	m := workdirMatcher(t, CachePatternOptions{}, "/scratch/build")
 	if !m.Matches("/scratch/build/ab/abcdef-d") {
 		t.Errorf("a GOCACHE path inside the workdir must still be cache")
+	}
+}
+
+// TestWorkdirMatcher_ToolCacheSegmentAboveWorkdir is the #15834
+// regression: a checkout under a directory whose NAME matches a
+// tool-cache pattern (/srv/ovf/go-build-1/mod) signed 0 products,
+// because **/go-build*/** matched the segment above the workdir. The
+// default segment patterns describe a tool's layout and only mean
+// something below the workdir, never in the path that leads to it.
+func TestWorkdirMatcher_ToolCacheSegmentAboveWorkdir(t *testing.T) {
+	stubCacheEnv(t, nil)
+	cases := []struct{ workdir, product string }{
+		{"/srv/ovf/go-build-1/mod", "app"},
+		{"/srv/ovf/go-build-1/mod", "cmd/tool/tool"},
+		{"/home/ci/.cache/runner/ws", "dist/app.tar.gz"},
+		{"/build/__pycache__/proj", "out/lib.so"},
+		{"/work/node_modules/.cache/proj", "dist/index.js"},
+		{"/w/cmake-build-release/src", "bin/app"},
+		{"/w/bazel-out/k8/src", "app"},
+		{"/w/.tox/py312/proj", "wheel/x.whl"},
+	}
+	for _, c := range cases {
+		m := workdirMatcher(t, CachePatternOptions{}, c.workdir)
+		p := c.workdir + "/" + c.product
+		if pat, ok := m.MatchedPattern(p); ok {
+			t.Errorf("workdir %s: product %q classified as cache by %q (segment above the workdir)", c.workdir, p, pat)
+		}
+	}
+}
+
+// TestWorkdirMatcher_ToolCacheBelowWorkdirStillCache: with the workdir
+// itself under a go-build* directory, real tool caches INSIDE it and
+// the Go build cache OUTSIDE it are still cache.
+func TestWorkdirMatcher_ToolCacheBelowWorkdirStillCache(t *testing.T) {
+	stubCacheEnv(t, nil)
+	workdir := "/srv/ovf/go-build-1/mod"
+	m := workdirMatcher(t, CachePatternOptions{}, workdir)
+	for _, p := range []string{
+		workdir + "/go-build123/b001/_pkg_.a",
+		workdir + "/.cache/go-build/ab/abcd-d",
+		workdir + "/pkg/__pycache__/m.cpython-312.pyc",
+		workdir + "/x.pyc",
+		workdir + "/target/release/deps/libx.rlib",
+		workdir + "/.git/index",
+		"/tmp/go-build4242/b001/exe/a.out",          // Go's link scratch, outside the workdir
+		"/root/.cache/go-build/ab/abcd-d",           // GOCACHE default
+		"/srv/ovf/go-build-1/other/out.o",           // sibling of the workdir: full path still applies
+		"/srv/ovf/go-build-1/modx/app",              // string-prefix sibling, not under the workdir
+		"/home/u/go/pkg/mod/github.com/x/y@v1/y.go", // module cache
+	} {
+		if !m.Matches(p) {
+			t.Errorf("%q must still be cache", p)
+		}
+	}
+}
+
+// TestWorkdirMatcher_OperatorSegmentPatternUnconditional: an operator
+// --cache-add-pattern stays a full-path match, as for temp roots.
+func TestWorkdirMatcher_OperatorSegmentPatternUnconditional(t *testing.T) {
+	stubCacheEnv(t, nil)
+	workdir := "/srv/vendor/proj"
+	m := workdirMatcher(t, CachePatternOptions{Add: []string{"**/vendor/**"}}, workdir)
+	if !m.Matches(workdir + "/out/app") {
+		t.Errorf("operator-added **/vendor/** must match the full path")
+	}
+}
+
+// TestResolveCachePatternSet_SegmentClass: every built-in **/ default
+// that is not a temp root is a segment pattern, and an operator restating
+// one makes it unconditional.
+func TestResolveCachePatternSet_SegmentClass(t *testing.T) {
+	stubCacheEnv(t, nil)
+	set := ResolveCachePatternSet(CachePatternOptions{})
+	segs := map[string]bool{}
+	for _, p := range set.Segments {
+		segs[p] = true
+	}
+	for _, want := range []string{"**/go-build*/**", "**/.cache/**", "**/__pycache__/**", "**/*.pyc"} {
+		if !segs[want] {
+			t.Errorf("%q should be a segment pattern; got %v", want, set.Segments)
+		}
+	}
+	for _, p := range set.Patterns {
+		if len(p) > 3 && p[:3] == "**/" {
+			t.Errorf("built-in %q left in the unconditional class", p)
+		}
+	}
+	set = ResolveCachePatternSet(CachePatternOptions{Add: []string{"**/go-build*/**"}})
+	for _, p := range set.Segments {
+		if p == "**/go-build*/**" {
+			t.Errorf("operator-restated **/go-build*/** must be unconditional")
+		}
 	}
 }

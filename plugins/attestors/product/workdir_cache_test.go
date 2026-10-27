@@ -244,3 +244,37 @@ func TestTraceAttest_OperatorAddPatternStillWins(t *testing.T) {
 	assert.Equal(t, 1, byPattern[pattern])
 	assert.Contains(t, rec.joined(), pattern+" (1)")
 }
+
+// TestTraceAttest_WorkdirUnderToolCacheNamedDir is #15834: a Go module
+// checked out at <base>/go-build-1/mod signed 0 products, because the
+// default **/go-build*/** matched the go-build-1 segment ABOVE the
+// workdir. The build's output is a product; Go's link scratch
+// (<base>/go-build123/b001/exe/a.out, outside the workdir) and a real
+// in-tree cache are still cache.
+func TestTraceAttest_WorkdirUnderToolCacheNamedDir(t *testing.T) {
+	rec := recordWarnings(t)
+	for _, parent := range []string{"go-build-1", ".cache", "__pycache__", "cmake-build-release"} {
+		t.Run(parent, func(t *testing.T) {
+			base := t.TempDir()
+			workdir := filepath.Join(base, parent, "mod")
+			require.NoError(t, os.MkdirAll(workdir, 0o755))
+
+			product := filepath.Join(workdir, "app")
+			linkScratch := filepath.Join(base, "go-build123", "b001", "exe", "a.out")
+			inTree := filepath.Join(workdir, "pkg", "__pycache__", "m.cpython-312.pyc")
+			outputs := map[string]attestation.CaptureEntry{
+				product:     writeTraced(t, product, "ELF"),
+				linkScratch: writeTraced(t, linkScratch, "ELF-tmp"),
+				inTree:      writeTraced(t, inTree, "pyc"),
+			}
+
+			a := runTraceAttest(t, workdir, outputs)
+
+			require.Len(t, a.Products(), 1, "products: %v", a.Products())
+			assert.Contains(t, a.Products(), product)
+			excluded, _ := a.CacheExcludedProducts()
+			assert.Equal(t, 2, excluded)
+		})
+	}
+	assert.NotContains(t, rec.joined(), "cache classification removed all")
+}

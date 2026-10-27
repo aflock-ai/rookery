@@ -32,9 +32,15 @@ import (
 // the pattern count; matching is O(1) per file (linear scan over
 // compiled globs, short-circuit on first match).
 //
-// Two classes of pattern (see ResolvedCachePatterns):
+// Three classes of pattern (see ResolvedCachePatterns):
 //
-//   - patterns match anywhere.
+//   - patterns match the whole path, anywhere.
+//   - segments (the built-in **/<tool layout> defaults such as
+//     **/go-build*/**) match only the part of a path BELOW the
+//     wrapped command's workdir when the path is inside it, and the
+//     whole path otherwise. A directory above the workdir that happens
+//     to be named go-build-1 or .cache says nothing about the build's
+//     own outputs (#15834).
 //   - tempRoots (/tmp/**, /var/tmp/**, /var/folders/**, $TMPDIR/**,
 //     ...) match anywhere EXCEPT inside the wrapped command's own
 //     workdir. A build that runs from a mktemp -d checkout writes its
@@ -42,6 +48,7 @@ import (
 //     file is cache. With no workdir set the classes are equivalent.
 type CachePathMatcher struct {
 	patterns  []compiledCachePattern
+	segments  []compiledCachePattern
 	tempRoots []compiledCachePattern
 	// workdirs holds the spellings of the wrapped command's workdir
 	// the temp-root exemption compares against: as given, and after
@@ -71,6 +78,7 @@ func NewCachePathMatcher(patterns []string) (*CachePathMatcher, []error) {
 func NewWorkdirCachePathMatcher(set ResolvedCachePatterns, workdir string) (*CachePathMatcher, []error) {
 	m := &CachePathMatcher{
 		patterns:  make([]compiledCachePattern, 0, len(set.Patterns)),
+		segments:  make([]compiledCachePattern, 0, len(set.Segments)),
 		tempRoots: make([]compiledCachePattern, 0, len(set.TempRoots)),
 		workdirs:  workdirSpellings(workdir),
 	}
@@ -86,6 +94,7 @@ func NewWorkdirCachePathMatcher(set ResolvedCachePatterns, workdir string) (*Cac
 		}
 	}
 	compile(&m.patterns, set.Patterns)
+	compile(&m.segments, set.Segments)
 	compile(&m.tempRoots, set.TempRoots)
 	return m, errs
 }
@@ -140,8 +149,10 @@ func (m *CachePathMatcher) Matches(path string) bool {
 
 // MatchedPattern reports the pattern that classifies path as cache,
 // so diagnostics can name the rule that fired. Unconditional patterns
-// are consulted first, then the temp roots unless the path sits in
-// the workdir. Returns ("", false) for a non-cache path.
+// are consulted first, then the segment patterns (against the part
+// below the workdir for an in-tree path), then the temp roots unless
+// the path sits in the workdir. Returns ("", false) for a non-cache
+// path.
 func (m *CachePathMatcher) MatchedPattern(path string) (string, bool) {
 	if m == nil {
 		return "", false
@@ -151,7 +162,16 @@ func (m *CachePathMatcher) MatchedPattern(path string) (string, bool) {
 			return p.src, true
 		}
 	}
-	if len(m.tempRoots) == 0 || m.underWorkdir(path) {
+	rel, inTree := m.belowWorkdir(path)
+	if !inTree {
+		rel = path
+	}
+	for _, p := range m.segments {
+		if p.g.Match(rel) {
+			return p.src, true
+		}
+	}
+	if len(m.tempRoots) == 0 || inTree {
 		return "", false
 	}
 	for _, p := range m.tempRoots {
@@ -162,27 +182,42 @@ func (m *CachePathMatcher) MatchedPattern(path string) (string, bool) {
 	return "", false
 }
 
-// underWorkdir reports whether path is the workdir or inside it, for
-// any recorded spelling. Relative paths are never "under" it: the
-// absolute temp-root globs cannot match them either, so they fall
-// through to the same answer as before.
-func (m *CachePathMatcher) underWorkdir(path string) bool {
+// belowWorkdir returns the part of path below the workdir, with its
+// leading "/" ("/out/app" for <workdir>/out/app, "" for the workdir
+// itself), and whether path is the workdir or inside it, for any
+// recorded spelling. The leading slash keeps **/<name>/** matching a
+// cache directory at the top of the tree (<workdir>/.cache/...).
+// Relative paths are never inside it: the absolute temp-root globs
+// cannot match them either, and the segment patterns see the path
+// as given.
+func (m *CachePathMatcher) belowWorkdir(path string) (string, bool) {
 	if len(m.workdirs) == 0 || !filepath.IsAbs(path) {
-		return false
+		return "", false
 	}
 	for _, wd := range m.workdirs {
-		if path == wd || (strings.HasPrefix(path, wd) && len(path) > len(wd) && path[len(wd)] == '/') {
-			return true
+		if path == wd {
+			return "", true
+		}
+		if strings.HasPrefix(path, wd) && len(path) > len(wd) && path[len(wd)] == '/' {
+			return path[len(wd):], true
 		}
 	}
-	return false
+	return "", false
 }
 
 // ResolvedCachePatterns is the effective pattern list split into
-// the two classes the matcher treats differently.
+// the three classes the matcher treats differently.
 type ResolvedCachePatterns struct {
 	// Patterns classify a matching path as cache wherever it is.
 	Patterns []string
+	// Segments are the built-in defaults that name a tool's directory
+	// layout by segment (**/go-build*/**, **/__pycache__/**, ...).
+	// Inside the wrapped command's workdir they match only the part
+	// below it, so a checkout under /srv/go-build-1/ is not cache
+	// (#15834); outside it they match the whole path as before. An
+	// operator --cache-add-pattern of the same string moves it to
+	// Patterns.
+	Segments []string
 	// TempRoots classify a matching path as cache only OUTSIDE the
 	// wrapped command's workdir. Membership comes from
 	// TempRootCachePatterns plus the TMPDIR/TMP/TEMP env probe; a
@@ -201,19 +236,20 @@ type ResolvedCachePatterns struct {
 //  4. User-allowed patterns are REMOVED from the final set (operator
 //     opt-out for specific defaults/system patterns)
 //
-// The flat list is the union of both ResolveCachePatternSet classes;
+// The flat list is the union of all ResolveCachePatternSet classes;
 // a matcher built from it with NewCachePathMatcher treats every
 // pattern as unconditional (no workdir exemption).
 func ResolveCachePatterns(opts CachePatternOptions) []string {
 	set := ResolveCachePatternSet(opts)
-	out := make([]string, 0, len(set.Patterns)+len(set.TempRoots))
+	out := make([]string, 0, len(set.Patterns)+len(set.Segments)+len(set.TempRoots))
 	out = append(out, set.Patterns...)
+	out = append(out, set.Segments...)
 	out = append(out, set.TempRoots...)
 	return out
 }
 
-// ResolveCachePatternSet is ResolveCachePatterns with the temp-root
-// class kept apart. Both slices are sorted so the first-match
+// ResolveCachePatternSet is ResolveCachePatterns with the segment and
+// temp-root classes kept apart. All slices are sorted so the first-match
 // pattern a diagnostic names is stable between runs.
 func ResolveCachePatternSet(opts CachePatternOptions) ResolvedCachePatterns {
 	all := make(map[string]struct{}, 256)
@@ -224,6 +260,8 @@ func ResolveCachePatternSet(opts CachePatternOptions) ResolvedCachePatterns {
 	// unconditional claim wins: a workdir under /scratch must not
 	// exempt the configured Go cache.
 	uncond := make(map[string]struct{}, 256)
+	// segs records the built-in **/ defaults; see ResolvedCachePatterns.
+	segs := make(map[string]struct{}, 128)
 	if !opts.DisableDefaults {
 		tempRoots := TempRootCachePatterns()
 		for p := range tempRoots {
@@ -231,7 +269,12 @@ func ResolveCachePatternSet(opts CachePatternOptions) ResolvedCachePatterns {
 		}
 		for p := range DefaultCachePatterns() {
 			all[p] = struct{}{}
-			if _, isRoot := tempRoots[p]; !isRoot {
+			if _, isRoot := tempRoots[p]; isRoot {
+				continue
+			}
+			if strings.HasPrefix(p, "**/") {
+				segs[p] = struct{}{}
+			} else {
 				uncond[p] = struct{}{}
 			}
 		}
@@ -253,16 +296,29 @@ func ResolveCachePatternSet(opts CachePatternOptions) ResolvedCachePatterns {
 	for _, p := range opts.Allow {
 		delete(all, p)
 	}
+	return partitionCachePatterns(all, roots, segs, uncond)
+}
+
+// partitionCachePatterns sorts every pattern in all into its class. An
+// unconditional claim from any source beats both the segment and the
+// temp-root class.
+func partitionCachePatterns(all, roots, segs, uncond map[string]struct{}) ResolvedCachePatterns {
 	var set ResolvedCachePatterns
 	for p := range all {
 		_, isRoot := roots[p]
-		if _, isUncond := uncond[p]; isRoot && !isUncond {
+		_, isUncond := uncond[p]
+		_, isSeg := segs[p]
+		switch {
+		case isSeg && !isUncond:
+			set.Segments = append(set.Segments, p)
+		case isRoot && !isUncond:
 			set.TempRoots = append(set.TempRoots, p)
-		} else {
+		default:
 			set.Patterns = append(set.Patterns, p)
 		}
 	}
 	sort.Strings(set.Patterns)
+	sort.Strings(set.Segments)
 	sort.Strings(set.TempRoots)
 	return set
 }
