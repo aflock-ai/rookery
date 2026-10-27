@@ -443,6 +443,12 @@ func TestPinnedObjectSurvivesADup2OntoItsNumber(t *testing.T) {
 // as given. "link/../script" with link -> <fuse>/dir runs through the FUSE
 // mount (the kernel resolves the link before the ".."), so the guard must
 // say served; cleaning the name first would check cwd/script instead.
+//
+// The tracee is a stand-in whose cwd is work, never this process: /proc/<pid>/cwd
+// is the thread-group leader's, and an earlier test can leave the leader on an
+// fs of its own that a chdir here does not move (#14020). Resolved from such a
+// leader both names miss, so the first check passed vacuously and the second
+// failed (#15707).
 func TestRelativeExecNameIsWalkedNotCleaned(t *testing.T) {
 	parent := fuseFixture(t)
 	mnt := filepath.Join(parent, "mnt")
@@ -458,19 +464,18 @@ func TestRelativeExecNameIsWalkedNotCleaned(t *testing.T) {
 	if err := os.Symlink(filepath.Join(mnt, "dir"), filepath.Join(work, "link")); err != nil {
 		t.Fatal(err)
 	}
+	pid, _ := standInTracee(t, work, waitScript)
+	// The same name without the link is a plain kernel file: the walk from
+	// the tracee's cwd reaches it. Checked first, so the served answer below
+	// cannot come from a cwd the walk never found.
+	pin, served := programServed(pid, "script")
+	if served || pin < 0 {
+		t.Fatalf("script from %s: pin %d served %v, want a kernel-served pin", work, pin, served)
+	}
+	_ = unix.Close(pin)
 	m := mountFuse(t, mnt)
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(work); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.Chdir(wd) }()
-	var served bool
 	m.within(t, "the walk of link/../script", func() bool {
-		var pin int
-		pin, served = programServed(os.Getpid(), "link/../script")
+		pin, served = programServed(pid, "link/../script")
 		if !served {
 			_ = unix.Close(pin)
 		}
@@ -479,10 +484,10 @@ func TestRelativeExecNameIsWalkedNotCleaned(t *testing.T) {
 	if !served {
 		t.Fatalf("link/../script from %s, with link into a FUSE mount, came out kernel-served", work)
 	}
-	// The same name without the link is a plain kernel file.
-	pin, served := programServed(os.Getpid(), "script")
+	// Still a kernel file with the mount in place.
+	pin, served = programServed(pid, "script")
 	if served || pin < 0 {
-		t.Fatalf("script from %s: pin %d served %v, want a kernel-served pin", work, pin, served)
+		t.Fatalf("script from %s with %s mounted: pin %d served %v, want a kernel-served pin", work, mnt, pin, served)
 	}
 	_ = unix.Close(pin)
 }

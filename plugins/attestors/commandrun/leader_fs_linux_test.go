@@ -168,6 +168,7 @@ var leaderStateTests = []string{
 	"TestPtraceNameResolvedThroughALinkAtEntryIsCounted",
 	"TestOpenNameReturnsTheNameItValidated",
 	"TestResolveAtPathReportsAnUnreadableBase",
+	"TestRelativeExecNameIsWalkedNotCleaned",
 }
 
 func TestCwdReadingTestsHoldWhenTheLeaderHasItsOwnFS(t *testing.T) {
@@ -188,6 +189,12 @@ func TestCwdReadingTestsHoldWhenTheLeaderHasItsOwnFS(t *testing.T) {
 		t.Fatalf("with the leader on an fs of its own: %v\n%s", err, out)
 	}
 	for _, name := range leaderStateTests {
+		// A test that needs what this host lacks (FUSE) skips in the child
+		// as it does here; that is no proof either way, and no failure.
+		if strings.Contains(string(out), "--- SKIP: "+name+" ") {
+			t.Logf("%s skipped in the child", name)
+			continue
+		}
 		if !strings.Contains(string(out), "--- PASS: "+name+" ") {
 			t.Errorf("%s did not pass with the leader on an fs of its own:\n%s", name, out)
 		}
