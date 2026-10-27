@@ -98,3 +98,71 @@ func TestValidateRootFunctionaryConstraints(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateCertListIsAnd covers #15102. The matcher reads a certConstraint
+// SAN list as AND: every non-empty entry must be met by a distinct value on the
+// one certificate (attestation/policy constraints.go checkSANConstraint), unless
+// some entry is exactly "*". judge-local-ring v1 shipped a functionary whose
+// author meant "this email OR any @testifysec.com address"; it admits no
+// platform-issued certificate, and validate said nothing.
+func TestValidateCertListIsAnd(t *testing.T) {
+	const tenantURI = `"spiffe://example.test/tenant/t/agent/*"`
+	tests := []struct {
+		name  string
+		field string
+		lists string
+		warn  bool
+	}{
+		{name: "exact plus glob email, the live judge-local-ring functionary", field: "emails",
+			lists: `"dnsnames":["*"],"emails":["colek42@gmail.com","*@testifysec.com"],"organizations":["*"],"uris":[` + tenantURI + `]`, warn: true},
+		{name: "two exact emails", field: "emails",
+			lists: `"dnsnames":["*"],"emails":["a@example.test","b@example.test"],"organizations":["*"],"uris":[` + tenantURI + `]`, warn: true},
+		{name: "two tenant uris", field: "uris",
+			lists: `"dnsnames":["*"],"emails":["*"],"organizations":["*"],"uris":[` + tenantURI + `,"spiffe://example.test/tenant/u/agent/*"]`, warn: true},
+		{name: "two dns names", field: "dnsnames",
+			lists: `"dnsnames":["a.example.test","b.example.test"],"emails":["*"],"organizations":["*"],"uris":[` + tenantURI + `]`, warn: true},
+		{name: "two organizations", field: "organizations",
+			lists: `"dnsnames":["*"],"emails":["*"],"organizations":["A","B"],"uris":[` + tenantURI + `]`, warn: true},
+		{name: "a star anywhere allows all, so the list is not AND", field: "emails",
+			lists: `"dnsnames":["*"],"emails":["a@example.test","*"],"organizations":["*"],"uris":[` + tenantURI + `]`},
+		{name: "empty entries are dropped before counting", field: "emails",
+			lists: `"dnsnames":["*"],"emails":["a@example.test",""],"organizations":["*"],"uris":[` + tenantURI + `]`},
+		{name: "one glob entry", field: "emails",
+			lists: `"dnsnames":["*"],"emails":["*@example.test"],"organizations":["*"],"uris":[` + tenantURI + `]`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := `{
+				"expires":"2030-01-01T00:00:00Z",
+				"roots":{"rootA":{"certificate":"Zm9v"}},
+				"steps":{"build":{"name":"build",
+					"functionaries":[{"type":"root","certConstraint":{"roots":["rootA"],"commonname":"*",` + tc.lists + `}}],
+					"attestations":[{"type":"test"}]}}
+			}`
+			result := validateRaw(t, fixture)
+			if !result.Valid {
+				t.Fatalf("a dead functionary is a warning, never an error; errors=%v", result.Errors)
+			}
+			var got []string
+			for _, w := range result.Warnings {
+				if strings.Contains(w, "certConstraint."+tc.field+" lists") {
+					got = append(got, w)
+				}
+			}
+			if !tc.warn {
+				if len(got) > 0 {
+					t.Fatalf("unexpected AND warning: %v", got)
+				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("want one AND warning naming certConstraint.%s; warnings=%v", tc.field, result.Warnings)
+			}
+			for _, want := range []string{"Step 'build', functionary 0", "distinct", "one functionary per"} {
+				if !strings.Contains(got[0], want) {
+					t.Fatalf("warning %q does not say %q", got[0], want)
+				}
+			}
+		})
+	}
+}

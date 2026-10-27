@@ -731,6 +731,43 @@ func validateRootFunctionaryConstraints(stepName string, index int, constraint *
 			result.Warnings = append(result.Warnings, fmt.Sprintf("Step '%s', functionary %d: certConstraint.uris entry %q admits the tenant's ALPS 2 nodes as well as its agents; a node never signs evidence, so pin /tenant/<id>/agent/*", stepName, index, uri))
 		}
 	}
+	warnCertListIsAnd(stepName, index, constraint, result)
+}
+
+// warnCertListIsAnd warns when a SAN list holds more than one entry (#15102).
+// The matcher reads the list as AND, not OR: unless some entry is exactly "*",
+// each non-empty entry, exact or glob, must consume a distinct value on the one
+// signing certificate (attestation/policy constraints.go, checkSANConstraint
+// with hasAllowAll and dropEmpty). A platform Fulcio certificate carries one
+// email or one SPIFFE URI, so a two-entry emails or uris list admits no
+// keyless signer. Authors write such a list meaning "any of these". A warning,
+// never an error: a certificate with several SANs can legitimately satisfy it.
+func warnCertListIsAnd(stepName string, index int, constraint *certConstraint, result *ValidationResult) {
+	lists := []struct {
+		name    string
+		entries []string
+	}{
+		{name: "dnsnames", entries: constraint.DNSNames},
+		{name: "emails", entries: constraint.Emails},
+		{name: "organizations", entries: constraint.Organizations},
+		{name: "uris", entries: constraint.URIs},
+	}
+	for _, list := range lists {
+		var entries []string
+		allowAll := false
+		for _, e := range list.entries {
+			if e == "*" {
+				allowAll = true
+			}
+			if e != "" {
+				entries = append(entries, e)
+			}
+		}
+		if allowAll || len(entries) < 2 {
+			continue
+		}
+		result.Warnings = append(result.Warnings, fmt.Sprintf("Step '%s', functionary %d: certConstraint.%s lists %d entries %q, and every entry must match a distinct value on the same certificate (the list is AND, not OR); a platform Fulcio certificate carries one email or URI, so this functionary admits no keyless signer. For \"any of these\", write one functionary per entry", stepName, index, list.name, len(entries), entries))
+	}
 }
 
 // uriAdmitsTenantNodes reports whether a tenant-scoped SPIFFE constraint
