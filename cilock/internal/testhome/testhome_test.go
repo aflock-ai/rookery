@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -378,6 +379,59 @@ func TestIsolateNoHomeChildHalf(t *testing.T) {
 		}
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("%s exists in a fresh isolated home (err=%v)", p, err)
+		}
+	}
+}
+
+// TestIsolateDropsTheRunnersCIIdentity re-runs this test binary the way a
+// GitHub Actions job starts `go test`: with the runner's CI identity in the
+// environment and no isolation marker. Every variable a CI identity reaches
+// cilock through must be gone by the time a test runs. With
+// ACTIONS_ID_TOKEN_REQUEST_URL left set, `--archivista-oidc` defaulted on and
+// every test that built an Archivista client asked the runner for a job
+// token, failing in the merge queue and nowhere else.
+func TestIsolateDropsTheRunnersCIIdentity(t *testing.T) {
+	if os.Getenv("TESTHOME_CI_CHILD") == "1" {
+		t.Skip("the child half runs in TestIsolateCIChildHalf")
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(binary, "-test.run=^TestIsolateCIChildHalf$", "-test.count=1", "-test.v")
+	child.Env = []string{"TESTHOME_CI_CHILD=1", "TMPDIR=" + os.TempDir(), "HOME=" + os.Getenv("HOME")}
+	for _, k := range AmbientCIIdentityEnv() {
+		child.Env = append(child.Env, k+"=from-the-runner")
+	}
+	out, err := child.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the child saw the runner's CI identity: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestIsolateCIChildHalf") {
+		t.Fatalf("the child half did not run:\n%s", out)
+	}
+}
+
+func TestIsolateCIChildHalf(t *testing.T) {
+	if os.Getenv("TESTHOME_CI_CHILD") != "1" {
+		t.Skip("only TestIsolateDropsTheRunnersCIIdentity runs this")
+	}
+	for _, k := range AmbientCIIdentityEnv() {
+		if v, set := os.LookupEnv(k); set {
+			t.Errorf("%s=%q survived isolation", k, v)
+		}
+	}
+}
+
+// The list names every variable cilock reads a CI identity from.
+func TestAmbientCIIdentityEnvNamesEveryCIIdentitySource(t *testing.T) {
+	names := AmbientCIIdentityEnv()
+	for _, k := range []string{
+		"ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GITHUB_ACTIONS",
+		"GITLAB_CI", "CI_JOB_JWT", "CI_JOB_JWT_V2", "SIGSTORE_ID_TOKEN",
+	} {
+		if !slices.Contains(names, k) {
+			t.Errorf("AmbientCIIdentityEnv() omits %s", k)
 		}
 	}
 }

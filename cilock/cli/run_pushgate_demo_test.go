@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/demokey"
@@ -57,6 +58,12 @@ func demoRepo(t *testing.T) string {
 func TestPushgateDemo(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // a stranger: no stored platform session
 	t.Setenv("CILOCK_SKIP_VERSION_CHECK", "1")
+	// A GitHub Actions job with id-token: write whose token endpoint does not
+	// answer, as on the self-hosted CI runners. The demo signs with the demo key
+	// and nothing else, so the runner's identity is neither requested nor sent.
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "http://127.0.0.1:1/")
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "x")
 	var mu sync.Mutex
 	var uploads [][]byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +137,29 @@ func TestPushgateDemo(t *testing.T) {
 		require.NotContains(t, scan, "AKIA", "no part of the secret")
 		require.NotContains(t, scan, `"secret"`, "no digest of the secret")
 		require.NotContains(t, scan, `"match"`, "no snippet of the secret")
+	})
+
+	t.Run("never mints or sends the runner's CI OIDC token", func(t *testing.T) {
+		var minted atomic.Int32
+		oidc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			minted.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"value":"runner-workflow-oidc"}`))
+		}))
+		defer oidc.Close()
+		t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", oidc.URL+"/req")
+		mu.Lock()
+		uploads = nil
+		mu.Unlock()
+
+		cmd := RunCmd()
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"--pushgate-demo", srv.URL + "/sb", "--step", "hygiene", "--workingdir", demoRepo(t), "--", "sh", "check.sh"})
+		require.NoError(t, cmd.ExecuteContext(t.Context()))
+		require.Zero(t, minted.Load(), "the demo asked the runner for its OIDC token")
+		mu.Lock()
+		defer mu.Unlock()
+		require.Len(t, uploads, 1, "the upload carried an Authorization header")
 	})
 
 	t.Run("refuses a key or signer of its own", func(t *testing.T) {

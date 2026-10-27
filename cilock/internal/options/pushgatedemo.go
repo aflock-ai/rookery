@@ -60,7 +60,8 @@ func (ro *RunOptions) AddPushgateDemoFlag(cmd *cobra.Command) {
 //
 //   - signs with the public demo key (attestation/demokey); -k and every other
 //     --signer-* flag are refused, since the demo is the only identity here
-//   - no platform: no hosted Fulcio, TSA or Archivista, no session lookup
+//   - no platform: no hosted Fulcio, TSA or Archivista, no session lookup,
+//     and no CI job OIDC token, even on a runner that can mint one
 //   - uploads the signed collection to <sandbox-url>/upload (Archivista's API)
 //   - records git, alps-evidence and cred-leak beside command-run, material
 //     and product; -a adds to that set instead of replacing it
@@ -100,6 +101,10 @@ func (ro *RunOptions) ApplyPushgateDemo(cmd *cobra.Command, stderr io.Writer) (f
 		{"offline", on},
 		{"enable-archivista", on},
 		{"archivista-server", sandbox},
+		// --archivista-oidc defaults on whenever the runner can mint a job token,
+		// which would fetch the CI workflow's identity and send it to the
+		// sandbox as the upload bearer. The sandbox takes none.
+		{"archivista-oidc", strconv.FormatBool(false)},
 		{"attestations", strings.Join(ro.pushgateDemoAttestors(cmd), ",")},
 		{"attestor-cred-leak-scope", "tree"},
 	}

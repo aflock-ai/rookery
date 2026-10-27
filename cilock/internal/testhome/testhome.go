@@ -34,6 +34,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/egressguard"
 )
 
@@ -59,7 +60,8 @@ func Main(m *testing.M) int {
 const isolatedEnv = "CILOCK_TESTHOME_ISOLATED"
 
 // Isolate points HOME and XDG_CONFIG_HOME at a new temporary directory and
-// unsets CILOCK_STATE_DIR, so the default cilock store resolves inside it.
+// unsets CILOCK_STATE_DIR, so the default cilock store resolves inside it, and
+// unsets the runner's CI identity (AmbientCIIdentityEnv).
 // It returns that directory and a cleanup that removes it. In a child of an
 // already isolated test binary it changes nothing and returns the inherited
 // HOME with a cleanup that does nothing. Use it directly only from a TestMain
@@ -88,7 +90,24 @@ func Isolate() (string, func(), error) {
 	if err := os.Setenv(isolatedEnv, home); err != nil {
 		return home, cleanup, err
 	}
+	for _, k := range AmbientCIIdentityEnv() {
+		if err := os.Unsetenv(k); err != nil {
+			return home, cleanup, err
+		}
+	}
 	return home, cleanup, os.Unsetenv("CILOCK_STATE_DIR")
+}
+
+// AmbientCIIdentityEnv names the variables through which a CI job hands
+// cilock a workload identity: the OIDC token request credentials
+// (attestation.CIOIDCCredentialEnvVars) and the provider markers
+// auth.CIProviderFromEnv reads. Isolate unsets them, the way it unsets
+// CILOCK_STATE_DIR: on a GitHub Actions runner `--archivista-oidc` defaults
+// on from ACTIONS_ID_TOKEN_REQUEST_URL, and a test that built an Archivista
+// client asked the runner for a job token, which failed the test in CI and
+// nowhere else. A test that wants a CI identity sets one with t.Setenv.
+func AmbientCIIdentityEnv() []string {
+	return append(attestation.CIOIDCCredentialEnvVars(), "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI")
 }
 
 // inheritedIsolation reports whether marker names a live home this harness
