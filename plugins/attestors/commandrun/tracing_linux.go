@@ -176,12 +176,14 @@ type ptraceContext struct {
 	// descriptor the tracer could not name: the read is real and its file
 	// is unknown (#15576).
 	ebpfMmapsUnnamed uint64
-	// ebpfConnectDests holds every destination a connect() named, per process
-	// record, so recordEBPFSend can tell a send on a socket that process's
-	// connect() already recorded from one on a socket connected some other
-	// way (io_uring, an inherited fd). Keyed per process so one process's
-	// connect never hides another's send to the same endpoint.
-	ebpfConnectDests map[sendSeenKey]struct{}
+	// connectDests holds every destination a connect() named, per process
+	// record, so a send on a socket that process's connect() already
+	// recorded can be told from one on a socket connected some other way
+	// (io_uring, an inherited fd, one received over SCM_RIGHTS). Keyed per
+	// process so one process's connect never hides another's send to the
+	// same endpoint. Both backends fill and read it: recordEBPFSend, and
+	// recordConnectedSend on ptrace (#15457).
+	connectDests map[sendSeenKey]struct{}
 	// sendSeen holds the destinations already recorded per process record
 	// by a send: recordEBPFSend on the eBPF backend, recordSend on ptrace.
 	sendSeen map[sendSeenKey]struct{}
@@ -1944,6 +1946,7 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		}
 		conn.FD = int(argArray[0])
 		procInfo.Network.Connections = append(procInfo.Network.Connections, *conn)
+		p.noteConnectDest(procInfo, conn)
 
 		// Track TLS connections for SNI extraction on next write
 		if conn.Port == 443 && (conn.Family == FamilyIPv4 || conn.Family == FamilyIPv6) {
