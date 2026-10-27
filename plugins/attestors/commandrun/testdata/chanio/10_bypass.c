@@ -41,6 +41,31 @@ static void vectored(const char *in, const char *out) {
 }
 CHANNEL("readv-writev", vectored)
 
+// pwritev and pwritev2 at explicit offsets, three iovecs per call, the file
+// offset never moved (#15832).
+static size_t read_whole(const char *in) {
+    int fd = open(in, O_RDONLY);
+    if (fd < 0) die(in);
+    size_t n = read_all(fd, buf);
+    close(fd);
+    return n;
+}
+
+static void positioned(const char *in, const char *out, int v2) {
+    size_t n = read_whole(in);
+    int o = open_out(out);
+    size_t third = n / 3;
+    struct iovec wv[3] = {{buf, third}, {buf + third, third}, {buf + 2 * third, n - 2 * third}};
+    ssize_t w = v2 ? pwritev2(o, wv, 3, 0, 0) : pwritev(o, wv, 3, 0);
+    if (w < 0 && v2 && errno == ENOSYS) unsupported("pwritev2", errno);
+    if (w != (ssize_t)n) die(v2 ? "pwritev2" : "pwritev");
+    close(o);
+}
+static void do_pwritev(const char *in, const char *out) { positioned(in, out, 0); }
+static void do_pwritev2(const char *in, const char *out) { positioned(in, out, 1); }
+CHANNEL("pwritev", do_pwritev)
+CHANNEL("pwritev2", do_pwritev2)
+
 // ---- io_uring (raw syscalls, no liburing) ---------------------------------
 struct ring {
     int fd;
@@ -299,3 +324,35 @@ CHANNEL("tee", do_tee)
 CHANNEL("copy-file-range", do_copy_file_range)
 CHANNEL("mmap-read", mmap_read)
 CHANNEL("mmap-shared-write", mmap_write)
+
+// The other ends of a store through a shared mapping: unmapped with no msync,
+// and left mapped with its descriptor closed after the stores, for exit to
+// unmap (#15832). Neither makes a write(2).
+static unsigned char *map_out(const char *out, size_t n, int *fd) {
+    int o = open(out, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (o < 0) die(out);
+    if (ftruncate(o, (off_t)n) < 0) die("ftruncate");
+    unsigned char *m = mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED, o, 0);
+    if (m == MAP_FAILED) die("mmap shared");
+    *fd = o;
+    return m;
+}
+
+static void mmap_munmap(const char *in, const char *out) {
+    size_t n = read_whole(in);
+    int o;
+    unsigned char *m = map_out(out, n, &o);
+    close(o);
+    memcpy(m, buf, n);
+    munmap(m, n);
+}
+
+static void mmap_close(const char *in, const char *out) {
+    size_t n = read_whole(in);
+    int o;
+    unsigned char *m = map_out(out, n, &o);
+    memcpy(m, buf, n);
+    close(o);
+}
+CHANNEL("mmap-shared-munmap", mmap_munmap)
+CHANNEL("mmap-shared-close", mmap_close)

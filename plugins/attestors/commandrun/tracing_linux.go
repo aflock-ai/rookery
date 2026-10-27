@@ -1246,6 +1246,8 @@ func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
 	case unix.SYS_WRITE, unix.SYS_PWRITE64, unix.SYS_WRITEV, unix.SYS_PWRITEV, unix.SYS_PWRITEV2,
 		unix.SYS_SENDFILE, unix.SYS_SPLICE, unix.SYS_COPY_FILE_RANGE:
 		p.handleWriteExit(pid, regs)
+	case sysMmap:
+		p.handleMapExit(pid, regs)
 	}
 }
 
@@ -2102,6 +2104,7 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		if p.isIOUringFD(pid, int(argArray[4])) { //nolint:gosec // an fd register
 			p.ioUringEntry(pid, regs, unix.EACCES)
 		}
+		p.keepFDMap(pid, argArray[3], int(argArray[4])) //nolint:gosec // an fd register
 
 	case unix.SYS_MEMFD_CREATE:
 		// memfd_create(name, flags) — fileless execution: creates anonymous executable memory
@@ -2526,6 +2529,9 @@ type pendingWrite struct {
 	pin   int
 	id    fileID // dev and ino of pin, generation not read
 	churn []fdRange
+	// mapping: an mmap of the file, MAP_SHARED, kept for handleMapExit; no
+	// byte reaches the file by the call itself.
+	mapping bool
 }
 
 // dropPendingWrite forgets tid's pending write and closes its pin.
@@ -2577,6 +2583,66 @@ func (p *ptraceContext) handleWriteExit(pid int, regs unix.PtraceRegs) {
 	if w.pin >= 0 {
 		p.noteWrittenFile(pid, w)
 	}
+}
+
+// keepFDMap keeps, at an mmap's entry stop, the file a MAP_SHARED mapping of
+// descriptor fd would map, as keepFDWrite keeps a write's (#15832). A store
+// through a shared mapping is no syscall, so the mapping is the only trace of
+// it a ptrace tracer gets.
+func (p *ptraceContext) keepFDMap(pid int, flags uintptr, fd int) {
+	if flags&mapSharedFlag == 0 || flags&unix.MAP_ANONYMOUS != 0 || fd < 0 {
+		return
+	}
+	p.keepFDWrite(pid, fd)
+	if w, ok := p.pendingWrites[pid]; ok {
+		w.mapping = true
+		p.pendingWrites[pid] = w
+	}
+}
+
+// handleMapExit records, for a MAP_SHARED mmap that succeeded on a descriptor
+// open for writing, the file it mapped as one the process may have stored
+// into (ProcessInfo.mappedInodes), as the eBPF backend does from its mmap
+// hook. Any prot counts: mprotect can add PROT_WRITE to a shared mapping of a
+// file opened for writing with no further mmap. It is an attempt, never a
+// counted write: a mapping that stored nothing leaves the same record. So a
+// file written only through one is judged against the coarse start (it is
+// stamped by the coarse clock in the write fault, and was dropped as
+// pre-existing when that stamp fell in the tick before the fine start), and is
+// named unproven (GapProductsUnproven). Before this the ptrace backend kept
+// no record of the mapping at all. One whose descriptor a task sharing the
+// table could have replaced is counted unproven and records nothing.
+func (p *ptraceContext) handleMapExit(pid int, regs unix.PtraceRegs) {
+	w, ok := p.pendingWrites[pid]
+	if !ok || !w.mapping {
+		return
+	}
+	defer p.dropPendingWrite(pid)
+	if r := getSyscallReturn(regs); r < 0 && r >= -4095 {
+		return
+	}
+	if w.pin < 0 {
+		// A file a userspace filesystem serves is never stat'ed (#15610):
+		// nothing names the inode, and its name already stands as a write
+		// attempt from the open that granted the write.
+		return
+	}
+	if churnHas(w.churn, int64(w.fd)) || p.ioUringUntraced > 0 || !p.sameFileAtExit(pid, w) {
+		p.namesUnproven++
+		p.noteNameEvent(pid, "mmap", fmt.Sprintf("unproven mapping: descriptor %d named %q when a shared mmap of it began, and a task sharing the descriptor table replaced it, or could have, before the mmap returned; the mapping is recorded against no file", w.fd, w.path))
+		return
+	}
+	// mmap needs a readable descriptor, so a writable one is O_RDWR. An
+	// fdinfo that cannot be read is taken as O_RDWR: an attempt proves
+	// nothing, and missing one drops a product.
+	if fdOpenFlags(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, w.fd), 0)&unix.O_ACCMODE != unix.O_RDWR {
+		return
+	}
+	rec := p.getProcInfo(pid)
+	if rec.mappedInodes == nil {
+		rec.mappedInodes = make(map[fileID]struct{})
+	}
+	rec.mappedInodes[w.id] = struct{}{}
 }
 
 // sameFileAtExit reports whether pid's descriptor w.fd is, at the exit stop,
@@ -2675,7 +2741,7 @@ func (rec *ProcessInfo) noteWritten(id fileID, birth time.Time) {
 // the write as one of unknown size: bytes may have reached the file, and
 // nothing counts them.
 func (p *ptraceContext) flushPendingWrite(tid int) {
-	if w, ok := p.dropPendingWrite(tid); ok {
+	if w, ok := p.dropPendingWrite(tid); ok && !w.mapping {
 		p.recordFDWrite(tid, w.path, 0)
 	}
 }
