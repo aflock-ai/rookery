@@ -88,6 +88,10 @@ func approve(ctx context.Context, env Env, d Defaults) (*nodeapprove.Approval, e
 		return nil, fmt.Errorf("%w. Nothing was registered; ask the approver why, then run cilock node setup again", err)
 	case errors.Is(err, nodeapprove.ErrExpired):
 		return nil, err
+	case errors.Is(err, nodeapprove.ErrEKAlreadyApproved):
+		// No usable node.json, yet the EK is approved: the node's state was
+		// lost or purged. Another approval could never commit.
+		return nil, fmt.Errorf("this TPM's EK is already approved for tenant %s, so no code was issued; revoke that approval, or restore the node's state, then run cilock node setup again", tenantLabel(d))
 	case ctx.Err() != nil:
 		return nil, errors.New("stopped while waiting for approval; run cilock node setup again to keep waiting on the same code")
 	default:
@@ -179,8 +183,8 @@ func principal(env Env, d Defaults, a *nodeapprove.Approval) error {
 		return err
 	}
 	// Root's copy has lapsed. A node whose own store holds this approval's
-	// principal finished setup earlier; telling whether it is still sound is
-	// #15242's verified-state check, so until then it is refused, not guessed.
+	// principal finished setup earlier, yet the verified-state check before
+	// step 4 found no live registration for it (#15242): refused, not guessed.
 	if held, err := holds(filepath.Join(env.Host.Root, NodeStateDir, "agent", agentStoreFile), a); err != nil {
 		return err
 	} else if held {

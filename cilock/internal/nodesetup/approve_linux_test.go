@@ -55,6 +55,8 @@ type fakeApprover struct {
 	noExpiry    bool
 	activated   []auth.AgentCredential
 	activateErr error
+	// verify is setup's Verifier for the run; nil is notRecorded.
+	verify Verifier
 }
 
 func (a *fakeApprover) activate(platform string, expected auth.AgentCredential) (auth.AgentSigningIdentity, error) {
@@ -124,6 +126,9 @@ func TestRunHostReportsEveryWayTheWaitEnds(t *testing.T) {
 		"expired": {err: nodeapprove.ErrExpired, want: "run cilock node setup again to get a new code"},
 		"ctrl-c":  {cancel: true, want: "run cilock node setup again to keep waiting on the same code"},
 		"refused": {err: fmt.Errorf("invalid_request: ek is not RSA-2048"), want: "waiting for approval: invalid_request"},
+		// No usable node.json, yet the door says this EK is approved (#15242).
+		"ek already approved": {err: fmt.Errorf("asking for a code: %w", nodeapprove.ErrEKAlreadyApproved),
+			want: "this TPM's EK is already approved for tenant acme (" + acme.ID + "), so no code was issued; revoke that approval, or restore the node's state"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newHost(t)
@@ -134,7 +139,7 @@ func TestRunHostReportsEveryWayTheWaitEnds(t *testing.T) {
 			defer cancel()
 			var out strings.Builder
 			a := &fakeApprover{err: tc.err}
-			err := RunHost(Env{Ctx: ctx, Host: f.Host, Out: &out, Approve: a.wait, Activate: a.activate,
+			err := RunHost(Env{Ctx: ctx, Host: f.Host, Out: &out, Approve: a.wait, Activate: a.activate, Verify: notRecorded,
 				ReadEK: func() (EK, error) { return EK{PublicDER: ekDER}, nil }}, defaults())
 			require.ErrorContains(t, err, tc.want)
 			require.NotContains(t, out.String(), "approved in")

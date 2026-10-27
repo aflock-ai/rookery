@@ -78,6 +78,13 @@ type fakePlatform struct {
 	deliver  func(code map[string]any) map[string]any
 	page     string // with userCode, overrides what the code request answers
 	userCode string
+	// refuse, when set, is the code request's whole answer: no code issued.
+	refuse *refusal
+}
+
+type refusal struct {
+	status           int
+	err, description string
 }
 
 type answerSpec struct {
@@ -124,6 +131,12 @@ func (f *fakePlatform) code(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	f.mu.Lock()
 	f.codes++
+	if f.refuse != nil {
+		rf := *f.refuse
+		f.mu.Unlock()
+		writeJSON(w, rf.status, map[string]string{"error": rf.err, "error_description": rf.description})
+		return
+	}
 	f.lastCode = body
 	n := f.codes
 	f.mu.Unlock()
@@ -529,6 +542,38 @@ func TestWaitRefusesACodeOrPageNotFitToShow(t *testing.T) {
 			require.Error(t, err)
 			require.Empty(t, r.shown, "nothing was shown")
 			require.False(t, r.hasPending(t), "nothing was saved")
+		})
+	}
+}
+
+// The device door refuses a code for an EK already approved in the tenant
+// (#15242): setup learns it as ErrEKAlreadyApproved, with no code shown and
+// nothing saved. Only that exact refusal maps; any other 400, or the same
+// words under another status or error code, stays an ordinary refusal.
+func TestWaitNamesAnEKAlreadyApproved(t *testing.T) {
+	const desc = "ek_already_approved: this EK already has a live approval in this tenant; revoke it, or restore the node's state, before asking again"
+	r := newRig(t, approved)
+	r.f.refuse = &refusal{http.StatusBadRequest, "invalid_request", desc}
+	_, err := r.wait(context.Background())
+	require.ErrorIs(t, err, ErrEKAlreadyApproved)
+	require.ErrorContains(t, err, "revoke it, or restore the node's state")
+	require.Empty(t, r.shown, "no code is shown")
+	require.False(t, r.hasPending(t), "nothing is saved to resume")
+	require.Zero(t, r.f.polls)
+
+	for name, rf := range map[string]refusal{
+		"other description": {http.StatusBadRequest, "invalid_request", "node approval request: tenant_id must be a UUID"},
+		"other error code":  {http.StatusBadRequest, "access_denied", desc},
+		"other status":      {http.StatusServiceUnavailable, "invalid_request", desc},
+		"code mid-text":     {http.StatusBadRequest, "invalid_request", "not ek_already_approved: x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, approved)
+			r.f.refuse = &rf
+			_, err := r.wait(context.Background())
+			require.Error(t, err)
+			require.NotErrorIs(t, err, ErrEKAlreadyApproved)
+			require.Empty(t, r.shown)
 		})
 	}
 }

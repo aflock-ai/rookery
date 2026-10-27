@@ -130,11 +130,11 @@ func TestRunHostRerunAfterSuccessNeedsNoNewApproval(t *testing.T) {
 	require.Equal(t, "not a store", string(got))
 }
 
-// #15278 review: a rerun on a node that is already set up is #15242's to
-// answer from verified state. Until then, a node whose own store holds this
-// approval's principal while root's copy has lapsed, or whose own copy has
-// expired, is refused cleanly: no new code, no enroll, nothing dropped and
-// nothing overwritten.
+// #15278 review: a rerun on a node that is already set up is answered from
+// verified state before step 4 (#15242). When that answer is "nothing
+// recorded" yet the node's own store holds this approval's principal while
+// root's copy has lapsed, or whose own copy has expired, it is refused
+// cleanly: no new code, no enroll, nothing dropped and nothing overwritten.
 func TestRunHostRerunAfterRootsCopyExpired(t *testing.T) {
 	f := newHost(t)
 	dir := filepath.Join(f.Root, SetupStateDir)
@@ -162,7 +162,7 @@ func TestRunHostRerunAfterRootsCopyExpired(t *testing.T) {
 		require.NoError(t, err)
 		f.calls = nil
 		_, err = runWith(t, f, defaults(), &fakeApprover{resumed: true})
-		require.ErrorContains(t, err, "this node is already set up; rerun is supported once #15242 lands", name)
+		require.ErrorContains(t, err, "this node already holds agent principal agent-7 for tenant "+acme.ID+", but the platform answered for no live registration of it here", name)
 		require.Equal(t, 1, f.enrolls, "%s: the rerun enrolled again", name)
 		require.Empty(t, callsWith(f, "systemctl restart"), name)
 		require.FileExists(t, filepath.Join(f.Root, SetupStateDir, "approval.json"), "%s: the rerun dropped the approval", name)

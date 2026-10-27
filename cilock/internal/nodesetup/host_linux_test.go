@@ -193,8 +193,12 @@ func runWith(t *testing.T, f *fakeHost, d Defaults, a *fakeApprover) (string, er
 	t.Helper()
 	var out bytes.Buffer
 	t.Setenv("CILOCK_STATE_DIR", t.TempDir()) // restored after: setup points it at root's store
+	verify := a.verify
+	if verify == nil {
+		verify = notRecorded
+	}
 	env := Env{Ctx: context.Background(), Host: f.Host, Out: &out, ReadEK: func() (EK, error) { return EK{PublicDER: ekDER}, nil },
-		Approve: a.wait, Activate: a.activate}
+		Approve: a.wait, Activate: a.activate, Verify: verify}
 	err := RunHost(env, d)
 	return out.String(), err
 }
@@ -236,17 +240,27 @@ func TestRunHostTakesAFreshHostToARegisteredNode(t *testing.T) {
 	}
 }
 
-// A rerun with everything in place changes nothing and succeeds.
+// A rerun with everything in place changes nothing and succeeds: the
+// platform says the registration is live and the principal accepted, so no
+// approval is asked for, nothing is enrolled or handed off, and the node
+// is started (#15242).
 func TestRunHostIsSafeToRepeat(t *testing.T) {
 	f := newHost(t)
 	_, err := runSetup(t, f, defaults())
 	require.NoError(t, err)
 	f.calls = nil
-	_, err = runSetup(t, f, defaults())
+	a := &fakeApprover{verify: liveNode}
+	out, err := runWith(t, f, defaults(), a)
 	require.NoError(t, err)
+	require.Zero(t, a.calls, "a rerun on a live node opened an approval")
+	require.Equal(t, 1, f.enrolls, "a rerun enrolled again")
 	for _, c := range f.calls {
 		require.False(t, strings.HasPrefix(c, "useradd"), "a rerun created an account again: %s", c)
+		require.False(t, strings.Contains(c, HandoffDir), "a rerun handed the principal off again: %s", c)
 	}
+	require.Contains(t, f.calls, "systemctl enable --now "+nodeunit.ServeUnitName, "the node is started")
+	require.Contains(t, out, "already approved: registration gitoid:blob:sha256:reg live in acme ("+acme.ID+"), agent principal agent-7")
+	require.NotContains(t, out, "Code ")
 }
 
 // An existing agent account in a privileged group is refused, nothing is
@@ -334,7 +348,7 @@ func TestRunHostStopsWhenTheEKCannotBeRead(t *testing.T) {
 	f := newHost(t)
 	var out bytes.Buffer
 	a := &fakeApprover{}
-	err := RunHost(Env{Ctx: context.Background(), Host: f.Host, Out: &out, Approve: a.wait,
+	err := RunHost(Env{Ctx: context.Background(), Host: f.Host, Out: &out, Approve: a.wait, Verify: notRecorded,
 		ReadEK: func() (EK, error) { return EK{}, errors.New("tpm busy") }}, defaults())
 	require.ErrorContains(t, err, "tpm busy")
 	require.Zero(t, a.calls, "no approval is asked for without an EK")

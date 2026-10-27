@@ -138,12 +138,13 @@ func handOff(env Env, a *nodeapprove.Approval, node *user.User) error {
 	return nil
 }
 
-// alreadySetUp refuses a rerun on a node that finished setup: whether its
-// registration and principal are still live is read from verified state by
-// #15242, never inferred here from a file.
+// alreadySetUp refuses a rerun whose node holds this approval's principal
+// although the platform answered for no live registration of it in this
+// tenant (#15242 skips steps 4 and 5 only on that verified answer). Whether
+// the principal is still sound is never inferred here from a file.
 func alreadySetUp(a *nodeapprove.Approval) error {
-	return fmt.Errorf("this node is already set up; rerun is supported once #15242 lands. "+
-		"%s holds agent principal %s for tenant %s; check it with cilock node status", nodeunit.NodeUser, a.AgentID, a.TenantID)
+	return fmt.Errorf("this node already holds agent principal %s for tenant %s, but the platform answered for no live registration of it here; "+
+		"check it with cilock node status", a.AgentID, a.TenantID)
 }
 
 // holds reports whether the node's store at p already holds this approval's

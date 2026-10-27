@@ -117,6 +117,15 @@ var ErrDenied = errors.New("the approval was denied")
 // opens a new request.
 var ErrExpired = errors.New("nobody approved this TPM before the code expired; run cilock node setup again to get a new code")
 
+// ErrEKAlreadyApproved is the code request refused because this EK already
+// has a live approval in the tenant asked (the device door's
+// ek_already_approved). No code was issued: a second approval could never
+// commit while the first is live.
+var ErrEKAlreadyApproved = errors.New("this TPM's EK is already approved in this tenant")
+
+// ekAlreadyApprovedCode prefixes the door's error_description for that refusal.
+const ekAlreadyApprovedCode = "ek_already_approved"
+
 // Client talks to one platform. Now and After are the clock, nil meaning the
 // real one; tests drive both. HTTP, when nil, is a 30 second client that
 // follows only same-origin redirects.
@@ -299,7 +308,7 @@ func (c *Client) request(ctx context.Context, ev Evidence, ekSum string, seal *a
 		return nil, fmt.Errorf("asking %s for an approval code: %w", c.BaseURL, err)
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("asking %s for an approval code: %w", c.BaseURL, answerError(status, raw))
+		return nil, fmt.Errorf("asking %s for an approval code: %w", c.BaseURL, codeRefusal(status, raw))
 	}
 	var cr codeResponse
 	if err := json.Unmarshal(raw, &cr); err != nil {
@@ -459,6 +468,18 @@ func (e *oauthError) Error() string {
 		return e.Code + ": " + e.Description
 	}
 	return e.Code
+}
+
+// codeRefusal is the code request's refusal: ErrEKAlreadyApproved for
+// exactly the door's 400 invalid_request "ek_already_approved: ...", and
+// answerError's reading of anything else.
+func codeRefusal(status int, raw []byte) error {
+	err := answerError(status, raw)
+	var oe *oauthError
+	if status == http.StatusBadRequest && errors.As(err, &oe) && oe.Code == "invalid_request" && strings.HasPrefix(oe.Description, ekAlreadyApprovedCode+":") {
+		return fmt.Errorf("%w (%s)", ErrEKAlreadyApproved, oe.Description)
+	}
+	return err
 }
 
 func answerError(status int, raw []byte) error {

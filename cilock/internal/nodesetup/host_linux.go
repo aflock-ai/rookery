@@ -62,8 +62,11 @@ var ErrNoTPM = errors.New("this host has no TPM 2.0 at /dev/tpmrm0, so it cannot
 // the node's directories, add the agent, wait for a human to approve this
 // TPM, have the node account register it and take the principal, and start
 // the node's unit. Each phase is safe to repeat, so a rerun picks up where
-// the last one stopped, the open approval request included. Root never
-// enrolls: the node account runs the enroll command.
+// the last one stopped, the open approval request included. A rerun on a
+// node the platform says is live, principal included, skips the approval and
+// the registration and only starts the node; any other answer for a recorded
+// node refuses before a code is shown (#15242). Root never enrolls: the node
+// account runs the enroll command.
 func RunHost(env Env, d Defaults) error {
 	w := env.Out
 	h := env.Host
@@ -103,6 +106,16 @@ func RunHost(env Env, d Defaults) error {
 	}
 
 	say(w, "\n4/6 Approve this TPM (a tenant owner or admin, with a passkey)\n")
+	live, err := alreadyApproved(env, d)
+	if err != nil {
+		return err
+	}
+	if live {
+		say(w, "\n5/6 Register this node (as %s)\n", nodeunit.NodeUser)
+		say(w, "  ok   already registered; nothing enrolled or handed off\n")
+		say(w, "\n6/6 Start the node (root: %s, run as %s)\n", nodeunit.ServeUnitName, nodeunit.NodeUser)
+		return serve(env, d)
+	}
 	a, err := approve(env.Ctx, env, d)
 	if err != nil {
 		return err

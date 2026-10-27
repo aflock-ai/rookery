@@ -16,7 +16,11 @@
 
 package nodesetup
 
-import "context"
+import (
+	"context"
+	"errors"
+	"fmt"
+)
 
 // RegistrationLive is the self-read's answer for a live registration
 // (nodestatus.StateLive).
@@ -45,3 +49,42 @@ type NodeState struct {
 // Verifier reads NodeState. An error is "could not read", never "not
 // approved".
 type Verifier func(ctx context.Context, d Defaults) (NodeState, error)
+
+// alreadyApproved is step 4's first question (section 8a). True means this
+// node's registration is live and its principal accepted, so steps 4 and 5
+// are skipped and nothing is opened. False means nothing is recorded in this
+// tenant, so the ceremony runs, or resumes, as for a fresh node. Every other
+// answer refuses before a code is shown: a new approval cannot commit while
+// this EK's approval is live, and a read that failed is never "not approved".
+func alreadyApproved(env Env, d Defaults) (bool, error) {
+	if env.Verify == nil {
+		return false, errors.New("could not verify this node's approval: setup has no way to read it, so nothing was opened")
+	}
+	st, err := env.Verify(env.Ctx, d)
+	if err != nil {
+		return false, fmt.Errorf("could not verify this node's approval, so nothing was opened: %w", err)
+	}
+	if !st.Recorded {
+		return false, nil
+	}
+	tenant := tenantLabel(d)
+	if st.Registration != RegistrationLive {
+		if st.Registration == "" {
+			st.Registration = "unanswered"
+		}
+		return false, fmt.Errorf("this node's registration %s in tenant %s is %s, so nothing was opened. "+
+			"Check it with cilock node status; a registration that is not live needs its approval revoked before this TPM can be approved again",
+			st.Gitoid, tenant, st.Registration)
+	}
+	if !st.PrincipalLive {
+		why := st.PrincipalWhy
+		if st.PrincipalID != "" {
+			why = "agent principal " + st.PrincipalID + ": " + why
+		}
+		return false, fmt.Errorf("this node's registration %s in tenant %s is live, but its agent principal is not (%s). "+
+			"A new approval cannot commit while this TPM's approval is live, so nothing was opened. "+
+			"Renew the principal by node-key proof, or revoke the approval, then run cilock node setup again", st.Gitoid, tenant, why)
+	}
+	say(env.Out, "  ok   already approved: registration %s live in %s, agent principal %s accepted by the platform\n", st.Gitoid, tenant, st.PrincipalID)
+	return true, nil
+}
