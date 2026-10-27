@@ -108,7 +108,7 @@ func (d *SignerDoor) open(ctx context.Context, units unitManager, l Launch) (*do
 	ctx, cancel := context.WithCancel(ctx)
 	dr := &door{ln: ln, ready: make(chan struct{}), cancel: cancel}
 	go func() {
-		_ = acceptLoop(ctx, ln, maxLaunchConns, func(c net.Conn) {
+		_ = acceptLoop(ctx, ln, maxSignConns, func(c net.Conn) {
 			uc, ok := c.(*net.UnixConn)
 			if !ok || !dr.enter() {
 				_ = c.Close()

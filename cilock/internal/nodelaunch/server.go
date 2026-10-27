@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -142,7 +143,11 @@ type Server struct {
 	// Observer serves a Mac box's report.sock and closes each launch with
 	// its launch-privilege statement; nil (Linux) serves none.
 	Observer *ObserverDoor
-	busy     sync.Map // agent user -> struct{}
+	// MaxLaunchConns caps node.sock connections whose request is being
+	// judged; 0 means DefaultMaxLaunchConns. One over it is answered
+	// node-busy, never reset.
+	MaxLaunchConns int
+	busy           sync.Map // agent user -> struct{}
 
 	mu   sync.Mutex
 	live map[string]*live // the launch registry: agent user -> its launch until the unit's invocation ends
@@ -393,29 +398,51 @@ func (s *Server) drop(e *live) {
 
 // Serve accepts connections until ctx ends: one request line in, one result line out.
 func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
-	return acceptLoop(ctx, ln, maxLaunchConns, func(c net.Conn) {
+	return serveCapped(ctx, ln, s.maxLaunchConns(), s.answerBusy, func(c net.Conn, release func()) {
 		if uc, ok := c.(*net.UnixConn); ok {
-			s.serveConn(ctx, uc)
+			s.serveConn(ctx, uc, release)
 			return
 		}
 		_ = c.Close()
 	})
 }
 
-func (s *Server) serveConn(ctx context.Context, c *net.UnixConn) {
+func (s *Server) maxLaunchConns() int {
+	if s.MaxLaunchConns > 0 {
+		return s.MaxLaunchConns
+	}
+	return DefaultMaxLaunchConns
+}
+
+// answerBusy refuses a connection over the cap with node-busy, then drains
+// its request so closing does not reset the connection before the client
+// reads the refusal. Its time is bounded by busyReplyTimeout.
+func (s *Server) answerBusy(c net.Conn) {
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(busyReplyTimeout))
+	err := fmt.Errorf("the node is already starting %d launches, its cap; nothing was judged, retry later", s.maxLaunchConns())
+	if writeResult(c, refusal(CodeNodeBusy, err)) != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(c, maxRequestBytes+1))
+}
+
+func (s *Server) serveConn(ctx context.Context, c *net.UnixConn, release func()) {
 	defer func() { _ = c.Close() }()
 	peer, err := peerCred(c)
 	if err != nil {
 		return
 	}
-	s.serve(ctx, c, peer)
+	s.serve(ctx, c, peer, release)
 }
 
 // serve answers one request on c. With Wait, a launch's connection stays
 // open until its invocation ends and then carries launch.ended; when how it
 // ended is unknown, the connection closes with nothing more, so the client
-// reports an unknown end rather than a status nobody saw.
-func (s *Server) serve(ctx context.Context, c net.Conn, peer PeerCred) {
+// reports an unknown end rather than a status nobody saw. The connection's
+// slot is released once the result is written: a --wait connection is
+// bounded by the launch registry, not by the cap. release may be nil.
+func (s *Server) serve(ctx context.Context, c net.Conn, peer PeerCred, release func()) {
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var res Result
 	var e *live
@@ -430,6 +457,9 @@ func (s *Server) serve(ctx context.Context, c net.Conn, peer PeerCred) {
 	_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err := writeResult(c, res); err != nil || e == nil || !req.Wait {
 		return
+	}
+	if release != nil {
+		release()
 	}
 	select {
 	case <-e.done:

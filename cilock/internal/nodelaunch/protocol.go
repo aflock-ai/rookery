@@ -57,6 +57,9 @@ const (
 	// CodeAgentImage: after go, a Mac agent pid did not run the image its
 	// receipt names (ImageViolation); the box is killed.
 	CodeAgentImage = "agent_image"
+	// CodeNodeBusy: node.sock is at its cap of launches being started;
+	// nothing was judged and the same request may be retried later.
+	CodeNodeBusy = nodeevidence.RefuseNodeBusy
 )
 
 func refusal(code string, err error) Result {

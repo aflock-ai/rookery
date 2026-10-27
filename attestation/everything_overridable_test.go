@@ -113,6 +113,12 @@ var deliberateExclusionsWhitelist = map[string]struct{}{
 	// the refusals can be tested without a command tree.
 	"DefaultAgent": {},
 
+	// cilock/internal/nodelaunch: node.sock's cap on launch requests judged
+	// at once. It IS overridable, by `cilock node serve --max-launch-conns`,
+	// but the flag lives in cilock/cli (node_serve_linux.go) and the default
+	// beside the accept loop it sizes.
+	"DefaultMaxLaunchConns": {},
+
 	// Schema versions encode wire-format compatibility. Users do
 	// not change these; bumps go with code changes.
 	"DefaultRegistry": {}, // OCI registry constant for k8smanifest's ref resolver — not a CLI knob, it's the spec-mandated default registry for unqualified image names.

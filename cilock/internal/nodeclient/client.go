@@ -145,6 +145,25 @@ func (e *ExitError) Error() string { return fmt.Sprintf("agent exited with statu
 // ExitCode is read by cilock's Execute.
 func (e *ExitError) ExitCode() int { return e.Code }
 
+// RefusalError is the node's refusal of a launch. Retryable is true only for
+// node-busy: the node judged nothing, so the same request can succeed later.
+// Every other code is a judged answer an unchanged retry repeats.
+type RefusalError struct {
+	LaunchID string
+	Code     string
+	Message  string
+}
+
+func (e *RefusalError) Error() string {
+	if e.Retryable() {
+		return fmt.Sprintf("node refused launch %s: %s (retryable): %s", e.LaunchID, e.Code, e.Message)
+	}
+	return fmt.Sprintf("node refused launch %s: %s: %s", e.LaunchID, e.Code, e.Message)
+}
+
+// Retryable reports whether the same request may be sent again unchanged.
+func (e *RefusalError) Retryable() bool { return e.Code == nodeevidence.RefuseNodeBusy }
+
 // waitEnded reads the node's launch.ended for this launch, prints it, and
 // returns the agent's status as an ExitError when it is not zero. A closed
 // connection or any other message is an error: the agent's end is unknown.
@@ -186,11 +205,15 @@ func launch(nc net.Conn, r *bufio.Reader, o Options, out *outfile) (Started, err
 	}
 	_ = nc.SetDeadline(time.Now().Add(timeout))
 	req := nodeevidence.LaunchRequest{Type: nodeevidence.MsgLaunchRequest, User: o.User, Argv: o.Argv, Workspace: o.Workspace, Wait: o.Wait}
-	if err := json.NewEncoder(nc).Encode(req); err != nil {
-		return Started{}, fmt.Errorf("node socket: %w", err)
-	}
+	// A node over its cap answers node-busy and may close before the request
+	// is written, so a failed write is reported only when no answer follows:
+	// the refusal it already sent is still in the socket to read.
+	werr := json.NewEncoder(nc).Encode(req)
 	var res nodeevidence.LaunchResult
 	if err := readLine(r, &res); err != nil {
+		if werr != nil {
+			return Started{}, fmt.Errorf("node socket: %w", werr)
+		}
 		return Started{}, err
 	}
 	env, err := checkResult(res, o)
@@ -219,7 +242,7 @@ func checkResult(res nodeevidence.LaunchResult, o Options) ([]byte, error) {
 		if res.ReceiptGitoid != "" || res.ReceiptDSSEB64 != "" {
 			return nil, errors.New("node answered both a receipt and a refusal")
 		}
-		return nil, fmt.Errorf("node refused launch %s: %s: %s", res.LaunchID, res.Refusal.Code, res.Refusal.Message)
+		return nil, &RefusalError{LaunchID: res.LaunchID, Code: res.Refusal.Code, Message: res.Refusal.Message}
 	}
 	if !uuidRE.MatchString(res.LaunchID) {
 		return nil, fmt.Errorf("node answered launch id %q, want a lowercase UUID", res.LaunchID)

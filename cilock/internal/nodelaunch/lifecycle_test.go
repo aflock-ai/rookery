@@ -47,7 +47,7 @@ func waitLaunch(t *testing.T, s *Server, wait bool) (*bufio.Reader, <-chan struc
 	go func() {
 		defer close(done)
 		defer func() { _ = srv.Close() }()
-		s.serve(context.Background(), srv, PeerCred{})
+		s.serve(context.Background(), srv, PeerCred{}, nil)
 	}()
 	req := request()
 	req.Wait = wait

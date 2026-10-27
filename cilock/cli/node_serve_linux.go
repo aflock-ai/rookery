@@ -21,9 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/cilock/internal/nodelaunch"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeserve"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeshim"
 	"github.com/spf13/cobra"
@@ -39,6 +41,7 @@ import (
 // expires (docs/design/planned/node-principal-renewal.md section 9).
 func nodeServeCmd() *cobra.Command {
 	var device, stateDir, platformURL, socket, statusSocket string
+	maxLaunchConns := launchCap(nodelaunch.DefaultMaxLaunchConns)
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "EXPERIMENTAL: serve agent launches on the node socket",
@@ -59,6 +62,7 @@ func nodeServeCmd() *cobra.Command {
 				return err
 			}
 			defer closeAll()
+			srv.MaxLaunchConns = int(maxLaunchConns)
 			// Renew the principal before it expires, with the node key, until
 			// serve returns; stopped before closeAll releases the TPM.
 			renewCtx, stopRenew := context.WithCancel(cmd.Context())
@@ -100,8 +104,28 @@ func nodeServeCmd() *cobra.Command {
 	nodeFlags(cmd, &device, &stateDir)
 	cmd.Flags().StringVar(&platformURL, "platform-url", "", "https URL of the platform the node registered with (required)")
 	cmd.Flags().StringVar(&socket, "socket", nodeevidence.NodeSocketPath, "launch socket path")
+	cmd.Flags().Var(&maxLaunchConns, "max-launch-conns",
+		"launch requests judged at once on the launch socket; one past it is refused node-busy (retryable), and a --wait launch frees its slot once started")
 	cmd.Flags().StringVar(&statusSocket, "status-socket", nodeevidence.StatusSocketPath, "read-only node.status socket path (mode 0666)")
 	return cmd
+}
+
+// launchCap is --max-launch-conns: an int refused as it is parsed when it is
+// under 1, so a bad value is a usage error before anything is opened.
+type launchCap int
+
+func (c *launchCap) String() string { return strconv.Itoa(int(*c)) }
+func (c *launchCap) Type() string   { return "int" }
+func (c *launchCap) Set(s string) error {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return err
+	}
+	if n < 1 {
+		return fmt.Errorf("want at least 1, got %d", n)
+	}
+	*c = launchCap(n)
+	return nil
 }
 
 // nodeShimCmd is the unit's ExecStart: it measures the agent, handshakes

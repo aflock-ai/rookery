@@ -19,6 +19,7 @@
 package cli
 
 import (
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -34,5 +35,23 @@ func TestNodeServeAndShimAreGated(t *testing.T) {
 			found := err == nil && c.Name() == sub
 			require.Equal(t, gate == "1", found, "gate %q, node %s", gate, sub)
 		}
+	}
+}
+
+// The launch socket's cap is the node's to set: 256 by default, and a value
+// under 1 is a usage error refused before anything is opened.
+func TestNodeServeLaunchCapFlag(t *testing.T) {
+	t.Setenv("CILOCK_EXPERIMENTAL_NODE", "1")
+	f := nodeServeCmd().Flags().Lookup("max-launch-conns")
+	require.NotNil(t, f)
+	require.Equal(t, "256", f.DefValue)
+	for _, v := range []string{"0", "-1", "x"} {
+		root := New()
+		root.SetArgs([]string{"node", "serve", "--max-launch-conns", v})
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		err := root.Execute()
+		require.ErrorContains(t, err, "max-launch-conns", v)
+		require.Equal(t, exitUsage, exitCodeFor(err), v)
 	}
 }

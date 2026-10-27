@@ -20,29 +20,53 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync"
 	"time"
 )
 
 // Concurrent connections each listener serves. A connection past the cap is
-// closed at once, so no number of idle clients can hold more descriptors
-// than this. node.sock keeps a --wait connection open for the agent's life;
-// one launch per agent user bounds those well below its cap.
+// never handled, so no number of idle clients can hold more descriptors than
+// the cap plus maxBusyReplies. node.sock's cap is the node's to set
+// (Server.MaxLaunchConns, `cilock node serve --max-launch-conns`); a launch
+// holds its slot only while its request is judged, never while --wait waits
+// (serve releases it once the result is written), so the cap bounds launches
+// being started at once, not agents running. Waiting connections are bounded
+// by the launch registry instead: one live launch per enrolled agent.
 const (
-	maxLaunchConns = 64
-	maxStatusConns = 16
+	DefaultMaxLaunchConns = 256
+	maxSignConns          = 64
+	maxStatusConns        = 16
+	// maxBusyReplies bounds the over-cap connections being answered at once;
+	// past it an over-cap connection is closed unanswered, as before.
+	maxBusyReplies = 32
 )
+
+// busyReplyTimeout bounds how long one over-cap connection is held while its
+// refusal is written and its request drained.
+var busyReplyTimeout = 2 * time.Second
 
 // acceptBackoffMax caps the wait after a failed Accept.
 var acceptBackoffMax = time.Second
 
-// acceptLoop serves ln until ctx ends, at most limit connections at a time.
+// acceptLoop serves ln until ctx ends, at most limit connections at a time,
+// closing any connection over the cap unanswered.
+func acceptLoop(ctx context.Context, ln net.Listener, limit int, handle func(net.Conn)) error {
+	return serveCapped(ctx, ln, limit, nil, func(c net.Conn, _ func()) { handle(c) })
+}
+
+// serveCapped serves ln until ctx ends, at most limit connections at a time.
+// handle may call release to give its slot back before it returns; release
+// is idempotent. A connection over the cap goes to busy, when it is not nil
+// and fewer than maxBusyReplies are being answered, and is otherwise closed
+// at once. busy owns the connection and must bound its own time.
 // A failed Accept (EMFILE when descriptors run out, or any other) is retried
 // after a growing pause rather than ending the listener: the socket must
 // outlast a burst that exhausted the process for a moment. Only ctx ending,
 // or the listener being closed, returns.
-func acceptLoop(ctx context.Context, ln net.Listener, limit int, handle func(net.Conn)) error {
+func serveCapped(ctx context.Context, ln net.Listener, limit int, busy func(net.Conn), handle func(c net.Conn, release func())) error {
 	go func() { <-ctx.Done(); _ = ln.Close() }()
 	slots := make(chan struct{}, limit)
+	replies := make(chan struct{}, maxBusyReplies)
 	backoff := 5 * time.Millisecond
 	for {
 		c, err := ln.Accept()
@@ -65,12 +89,32 @@ func acceptLoop(ctx context.Context, ln net.Listener, limit int, handle func(net
 		select {
 		case slots <- struct{}{}:
 		default:
-			_ = c.Close() // over the cap: refused at once, never held
+			refuseOverCap(c, busy, replies)
 			continue
 		}
 		go func() {
-			defer func() { <-slots }()
-			handle(c)
+			var once sync.Once
+			release := func() { once.Do(func() { <-slots }) }
+			defer release()
+			handle(c, release)
 		}()
 	}
+}
+
+// refuseOverCap answers c with busy when a reply slot is free, else closes it.
+func refuseOverCap(c net.Conn, busy func(net.Conn), replies chan struct{}) {
+	if busy == nil {
+		_ = c.Close()
+		return
+	}
+	select {
+	case replies <- struct{}{}:
+	default:
+		_ = c.Close() // even the replies are at their cap: refused unanswered
+		return
+	}
+	go func() {
+		defer func() { <-replies }()
+		busy(c)
+	}()
 }

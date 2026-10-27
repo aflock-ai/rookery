@@ -159,3 +159,89 @@ func TestAcceptLoopOutlastsDescriptorExhaustion(t *testing.T) {
 	_ = ln.Close()
 	require.ErrorIs(t, within(t, eventWait, func() error { return <-errc }), net.ErrClosed)
 }
+
+// Every connection over the cap gets the busy answer, never a bare close,
+// while the held ones keep their slots.
+func TestServeCappedAnswersEveryOverCapConnection(t *testing.T) {
+	const limit, extra = 2, 10
+	ln := newFakeListener()
+	hold := make(chan struct{})
+	defer close(hold)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	busy := func(c net.Conn) { defer func() { _ = c.Close() }(); _, _ = c.Write([]byte("busy\n")) }
+	go func() {
+		_ = serveCapped(ctx, ln, limit, busy, func(c net.Conn, _ func()) { defer func() { _ = c.Close() }(); <-hold })
+	}()
+	answers := make(chan string, limit+extra)
+	for range limit + extra {
+		srv, cli := net.Pipe()
+		ln.next <- srv
+		go func() {
+			b := make([]byte, 5)
+			n, _ := io.ReadFull(cli, b)
+			answers <- string(b[:n])
+		}()
+	}
+	for range extra {
+		require.Equal(t, "busy\n", within(t, eventWait, func() string { return <-answers }))
+	}
+	select {
+	case a := <-answers:
+		t.Fatalf("a held connection was answered %q", a)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// A handler that releases its slot (a --wait launch whose result is written)
+// lets the next connection be served while it keeps running.
+func TestReleaseFreesTheSlotWhileTheHandlerRuns(t *testing.T) {
+	ln := newFakeListener()
+	hold := make(chan struct{})
+	defer close(hold)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handled := make(chan struct{}, 2)
+	busy := func(c net.Conn) { _ = c.Close(); t.Error("a connection was refused after the slot was released") }
+	go func() {
+		_ = serveCapped(ctx, ln, 1, busy, func(c net.Conn, release func()) {
+			defer func() { _ = c.Close() }()
+			release()
+			release() // idempotent: a second call frees nothing more
+			handled <- struct{}{}
+			<-hold
+		})
+	}()
+	srv1, _ := net.Pipe()
+	ln.next <- srv1
+	within(t, eventWait, func() struct{} { <-handled; return struct{}{} })
+	srv2, _ := net.Pipe()
+	ln.next <- srv2
+	within(t, eventWait, func() struct{} { <-handled; return struct{}{} })
+}
+
+// The busy answers are capped too: past maxBusyReplies in flight, an
+// over-cap connection is closed unanswered, so descriptors stay bounded.
+func TestBusyRepliesAreCapped(t *testing.T) {
+	ln := newFakeListener()
+	hold := make(chan struct{})
+	defer close(hold)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	answering := make(chan struct{}, maxBusyReplies)
+	busy := func(c net.Conn) { defer func() { _ = c.Close() }(); answering <- struct{}{}; <-hold }
+	go func() {
+		_ = serveCapped(ctx, ln, 1, busy, func(c net.Conn, _ func()) { defer func() { _ = c.Close() }(); <-hold })
+	}()
+	srv, _ := net.Pipe()
+	ln.next <- srv
+	for range maxBusyReplies {
+		srv, _ := net.Pipe()
+		ln.next <- srv
+		within(t, eventWait, func() struct{} { <-answering; return struct{}{} })
+	}
+	srv, cli := net.Pipe()
+	ln.next <- srv
+	err := within(t, eventWait, func() error { _, err := cli.Read(make([]byte, 1)); return err })
+	require.ErrorIs(t, err, io.EOF, "closed unanswered once the replies are at their cap")
+}

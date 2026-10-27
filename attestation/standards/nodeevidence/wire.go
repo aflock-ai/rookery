@@ -248,6 +248,14 @@ type StatusLaunch struct {
 	StartedAt     time.Time `json:"started_at"`
 }
 
+// RefuseNodeBusy is the launch.result refusal for a connection past the
+// node socket's cap: nothing was judged, and the same request retried later
+// can succeed. It is the one launch refusal a client may retry unchanged.
+const RefuseNodeBusy = "node-busy"
+
+// Refusal is the one shape every node socket refuses with. It carries no
+// retry member: launch clients decode with unknown fields refused, so a new
+// member would break every deployed client. Whether to retry is the code's.
 type Refusal struct {
 	Code    string `json:"code"`
 	Message string `json:"message,omitempty"`
