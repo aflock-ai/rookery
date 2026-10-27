@@ -71,3 +71,21 @@ func TestFromCaptureEntries_NilDigestGoneFileStillDropped(t *testing.T) {
 	out := fromCaptureEntries(entries, true)
 	require.Empty(t, out, "a nil-digest entry for a non-existent file must not be recorded under requireExistsAtExit")
 }
+
+// A path commandrun found gone when it exported its products
+// (trace-write-gone) was checked as nothing. A file that appears at the name
+// afterwards must not be hashed into the product set: that would sign bytes
+// no identity check saw. With removed files asked for, it is listed, with no
+// digest.
+func TestAWrittenPathGoneAtExportIsNeverHashedLater(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "out.dll")
+	require.NoError(t, os.WriteFile(p, []byte("reappeared after the export"), 0o644))
+	entries := map[string]attestation.CaptureEntry{p: {Digest: nil, Source: "trace-write-gone"}}
+
+	_, listed := fromCaptureEntries(entries, true)[p]
+	require.False(t, listed, "a path gone at export became a product from whatever reappeared there")
+
+	got, listed := fromCaptureEntries(entries, false)[p]
+	require.True(t, listed, "with removed files asked for, the gone path is listed")
+	require.Nil(t, got.Digest, "the gone path carries no digest of what reappeared")
+}

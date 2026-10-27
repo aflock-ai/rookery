@@ -119,6 +119,20 @@ const (
 	// kernel did not take; written files were judged by name, not by the file
 	// each write reached (diagnostics.ebpfWriteHooksMissing, #15678).
 	GapWriteHooksMissing = "write-hooks-missing"
+	// GapProductsUnproven: products admitted on their times alone (mtime and
+	// ctime in the trace) that no write the trace saw accounts for
+	// (diagnostics.productsUnproven, productsUnprovenPaths).
+	GapProductsUnproven = "products-unproven"
+	// GapProductsUnverified: the eBPF backend's products admitted with no
+	// written file bound to them by identity: the hooks do not yet capture
+	// a generation or birth time on every filesystem (overlayfs has no
+	// generation), so they are admitted by their times, as before
+	// (diagnostics.productsUnverified, productsUnverifiedPaths).
+	GapProductsUnverified = "products-unverified"
+	// GapProductsBirthBound: products bound to a written file by dev, ino
+	// and birth time alone, on a filesystem without inode generations:
+	// admitted, unproven (diagnostics.productsBirthBound).
+	GapProductsBirthBound = "products-birth-bound"
 
 	// macOS sandbox-report backend.
 	GapDiagnosticsMissing       = "diagnostics-missing"
@@ -444,6 +458,21 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 	default:
 		add(GapTracerUnknown, 0, fmt.Sprintf("tracer %q has no known coverage model", in.Backend))
 	}
+	addCount(GapProductsUnverified, d.ProductsUnverified,
+		"eBPF backend: products admitted by their times with no written file bound to them by identity. The eBPF write "+
+			"hooks report dev, ino and the inode generation but no birth time, and a filesystem with no generation (overlayfs, "+
+			"tmpfs) leaves an inode number that the next file made after an unlink can reuse; such a product may be a file the "+
+			"build wrote, one renamed over a written name, or one only touched. diagnostics.productsUnverifiedPaths names them")
+	addCount(GapProductsBirthBound, d.ProductsBirthBound,
+		"products bound to the file the trace saw written by dev, ino and birth time alone, on a filesystem that keeps no "+
+			"inode generation (overlayfs, tmpfs): admitted whatever their mtime, and unproven (they are in productsUnproven "+
+			"too). Birth times come from the coarse clock, so a file freed and another made in its inode number within one "+
+			"tick is not told apart")
+	addCount(GapProductsUnproven, d.ProductsUnproven,
+		"products admitted on their times alone (mtime and ctime at or after the start) that no write the trace saw "+
+			"accounts for: a process outside the trace wrote them, a write event was lost, or only their metadata changed "+
+			"(touch -d, chmod), which the times cannot tell apart. diagnostics.productsUnprovenPaths names them; a policy "+
+			"that accepts only products the trace saw written refuses them")
 
 	c.Complete = len(c.Gaps) == 0
 	return c

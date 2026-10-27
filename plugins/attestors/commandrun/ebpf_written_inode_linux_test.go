@@ -129,7 +129,7 @@ func TestOnlyBytesTheKernelWroteMakeAFileAProduct(t *testing.T) {
 				name = c.name + "/A renamed to out"
 			}
 			t.Run(name, func(t *testing.T) {
-				start := time.Now()
+				start := lagNow()
 				dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "a.bin", "b.bin")
 				f := files{a: p[0], b: p[1], idA: idOf(t, p[0]), idB: idOf(t, p[1])}
 				atExit := f.a
@@ -192,7 +192,7 @@ func TestFilesDecideOnlyWhenEveryWritePathIsHooked(t *testing.T) {
 // With a hook missing, a counted write by name still makes a product, and
 // the attestation names the gap.
 func TestAMissingWriteHookFallsBackToNamesVisibly(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "a.bin")
 	rc := lagRun(dir, start, inodeProc([]FileWrite{{Path: p[0], Bytes: countedWrite}}, nil))
 	rc.setWriteHooks(ebpf.WriteHookPrograms()[1:])

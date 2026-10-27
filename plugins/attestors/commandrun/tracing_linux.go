@@ -204,6 +204,10 @@ type ptraceContext struct {
 	// pendingPathOps holds a rename's or unlink's names from its entry stop until its
 	// exit stop: it is recorded there, and only if the kernel succeeded.
 	pendingPathOps map[int]pendingPathOp
+	// pendingWrites holds, per task, the write-family call it entered and
+	// has not left: its descriptor, the file the descriptor named at entry
+	// and the descriptor mutations that could replace it (keepFDWrite).
+	pendingWrites map[int]pendingWrite
 	// fdMutations holds, per task, the descriptors a dup2, dup3, close or
 	// close_range it has entered and not yet left can replace or free
 	// (noteFDMutation).
@@ -649,8 +653,6 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 }
 
 func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loop has many distinct event branches that read clearer inline
-	defer p.retryOpenedFiles()
-
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	status := unix.WaitStatus(0)
@@ -705,7 +707,8 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 		}()
 	}
 	p.initPark()
-	// Before retryOpenedFiles and the stats: every parked hash is applied first.
+	defer p.closePendingWrites()
+	// Before the stats: every parked hash is applied first.
 	defer p.waitParked()
 
 	for {
@@ -1085,34 +1088,6 @@ func (p *ptraceContext) keepExecPath(tid int, program string) {
 	p.pendingExec[tid] = program
 }
 
-func (p *ptraceContext) retryOpenedFiles() {
-	// after tracing, look through opened files to try to resolve any newly
-	// created files. The root pid's records are every image it ran, not only
-	// the last: an image a later exec replaced keeps its own opens.
-	roots := []*ProcessInfo{p.getProcInfo(p.parentPid)}
-	for _, rec := range p.replaced {
-		if rec.ProcessID == p.parentPid {
-			roots = append(roots, rec)
-		}
-	}
-	for _, procInfo := range roots {
-		for file, digestSet := range procInfo.OpenedFiles {
-			if digestSet != nil || p.userspaceServed[procInfo][file] {
-				continue
-			}
-
-			newDigest, err := cryptoutil.CalculateDigestSetFromFile(file, p.hash)
-
-			if err != nil {
-				delete(procInfo.OpenedFiles, file)
-				continue
-			}
-
-			procInfo.OpenedFiles[file] = newDigest
-		}
-	}
-}
-
 func (p *ptraceContext) nextSyscall(pid int) error {
 	// Classify first: a tracked stop must flip its thread's state even when
 	// the registers below cannot be read.
@@ -1266,6 +1241,9 @@ func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
 		p.handlePathOpExit(pid, regs)
 	case unix.SYS_DUP3, sysDup2, unix.SYS_CLOSE, unix.SYS_CLOSE_RANGE:
 		delete(p.fdMutations, pid)
+	case unix.SYS_WRITE, unix.SYS_PWRITE64, unix.SYS_WRITEV, unix.SYS_PWRITEV, unix.SYS_PWRITEV2,
+		unix.SYS_SENDFILE, unix.SYS_SPLICE, unix.SYS_COPY_FILE_RANGE:
+		p.handleWriteExit(pid, regs)
 	}
 }
 
@@ -1451,9 +1429,38 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	// an mmap of it, and O_TRUNC destroys the content with no write at all.
 	// Recorded before the per-process short-circuit below, so a file the
 	// process read and then reopened to overwrite is still a write (#13336).
-	if openGrantsWrite(po.flags) && isRegularFile(obj) {
+	regular := isRegularFile(obj)
+	// What the open leaves of earlier content: nothing after O_TRUNC or an
+	// O_CREAT|O_EXCL creation, and nothing to read in a file that is empty
+	// as the open returns (the copy pattern of MSBuild and .NET's File.Copy:
+	// O_RDWR|O_CREAT, then copy_file_range into it). Hashing such an open
+	// as a read made the command's own output a material of itself, its
+	// empty or half-written state.
+	//
+	// This is an approximation of "the command read bytes from it": ptrace
+	// has no read tap, so an O_RDWR open of a non-empty file is still taken
+	// as a read whether or not a byte was read (a store through a mapping
+	// reads nothing the tracer can see). It decides only that an open with
+	// nothing to read is not one.
+	noPriorContent := regular && (opensNoPriorContent(uint32(po.flags)) || //nolint:gosec // open flags fit 32 bits
+		po.flags&unix.O_ACCMODE == unix.O_RDWR && po.flags&unix.O_PATH == 0 && emptyFile(pin))
+	if openGrantsWrite(po.flags) && regular {
 		p.ensureFileOps(procInfo)
 		recordWriteOnce(procInfo.FileOps, file)
+		if po.flags&(unix.O_CREAT|unix.O_EXCL) == unix.O_CREAT|unix.O_EXCL {
+			// The kernel succeeds an O_CREAT|O_EXCL open only if this open
+			// made the file: it is the command's, empty or not. Nothing
+			// weaker counts. An O_CREAT open without O_EXCL may have found
+			// a file a process outside the trace made a moment before (its
+			// birth time in the trace too), and an O_TRUNC one may have
+			// found it empty already: those files stand on the writes the
+			// trace saw into them, or are admitted as unproven. What is
+			// recorded is the file made, not its name: one renamed over
+			// the name later is not it.
+			if id, birth, ok := pinnedFileID(pin); ok {
+				procInfo.noteWritten(id, birth)
+			}
+		}
 	}
 	// Per-process short-circuit: if this process has already recorded a
 	// digest for this exact path, and the file still has the identity it had
@@ -1462,12 +1469,13 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	// O_PATH, write-only or unreadable open) is not skipped: a later open
 	// that reads the file must still record what it read.
 	prev, seen := procInfo.OpenedFiles[file]
-	if po.flags&unix.O_ACCMODE == unix.O_WRONLY || po.flags&unix.O_PATH != 0 {
-		// The build's own write, or a reference with no read: there is no
-		// content the build read. Recorded as opened, without a digest; a
-		// digest an earlier read took stands. Such an open is never a second
-		// read to compare with the first: hashing it would call a file the
-		// build read and then rewrote (O_WRONLY|O_TRUNC) a mutation.
+	if po.flags&unix.O_ACCMODE == unix.O_WRONLY || po.flags&unix.O_PATH != 0 || noPriorContent {
+		// The build's own write, a reference with no read, or an open with
+		// nothing before it to read: there is no content the build read.
+		// Recorded as opened, without a digest; a digest an earlier read took
+		// stands. Such an open is never a second read to compare with the
+		// first: hashing it would call a file the build read and then
+		// rewrote (O_WRONLY|O_TRUNC) a mutation.
 		if !seen {
 			procInfo.OpenedFiles[file] = nil
 		}
@@ -1761,6 +1769,13 @@ func isRegularFile(path string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
+// emptyFile reports whether the open file fd refers to is empty. One that
+// cannot be stat'ed is not taken as empty: its open is hashed as a read.
+func emptyFile(fd int) bool {
+	var st unix.Stat_t
+	return unix.Fstat(fd, &st) == nil && st.Size == 0
+}
+
 // recordWriteOnce records a write to path with no byte count unless the
 // process already has a write to it, as the eBPF backend's write-intent
 // record does.
@@ -1988,23 +2003,24 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 			}
 		}
 		if byteCount > 0 {
-			p.recordFDWrite(pid, fd, byteCount)
+			p.keepFDWrite(pid, fd)
 		}
 
+	// Every write is recorded at its exit stop with the bytes the kernel
+	// says it wrote (handleWriteExit): a write the kernel completed is the
+	// evidence a product rests on, whatever mtime the file is left with.
 	case unix.SYS_WRITEV, unix.SYS_PWRITEV, unix.SYS_PWRITEV2:
-		// The byte count is the sum of an iovec array in tracee memory; it is
-		// recorded as unknown (0) rather than read.
-		p.recordFDWrite(pid, int(argArray[0]), 0)
+		p.keepFDWrite(pid, int(argArray[0]))
 
 	case unix.SYS_SENDFILE:
 		// sendfile(out_fd, in_fd, offset, count)
-		p.recordFDWrite(pid, int(argArray[0]), int(argArray[3])) //nolint:gosec // syscall count register
+		p.keepFDWrite(pid, int(argArray[0]))
 
 	case unix.SYS_SPLICE, unix.SYS_COPY_FILE_RANGE:
 		// splice(fd_in, off_in, fd_out, off_out, len, flags) and
 		// copy_file_range with the same layout: the bytes never pass
-		// through a write(2). coreutils cp copies this way.
-		p.recordFDWrite(pid, int(argArray[2]), int(argArray[4])) //nolint:gosec // syscall count register
+		// through a write(2). coreutils cp and .NET's File.Copy copy this way.
+		p.keepFDWrite(pid, int(argArray[2]))
 
 	case sysRename:
 		// rename(oldpath, newpath): what glibc's rename() calls on amd64,
@@ -2465,18 +2481,225 @@ func (p *ptraceContext) ensureFileOps(procInfo *ProcessInfo) {
 	}
 }
 
-// recordFDWrite records a write of n bytes (0: unknown) through fd. A pipe,
-// socket or anonymous inode is not a file. fd 0-2 count when they are a
-// regular file: `cmd > f` and dd put the file there, and a child inherits
-// it; a terminal or /dev/null there is not a file the build wrote. Other fds
-// keep the earlier rule, which records device files too.
-func (p *ptraceContext) recordFDWrite(pid, fd, n int) {
-	if fd < 0 {
+// keepFDWrite names the file a write by pid through fd goes to, at its entry
+// stop, and keeps it until the exit stop says how many bytes the kernel wrote.
+//
+// The kernel looks the descriptor up after the entry stop, so the name read
+// now is a claim about the write, as an open's path is (#13423). It is bound
+// to the file: the descriptor is pinned here (an O_PATH open of the magic
+// link, which asks no filesystem anything) and its dev and ino read, and at
+// the exit stop the descriptor must still be that file, with no descriptor
+// mutation by a task sharing the table having entered in between
+// (handleWriteExit). A file a userspace filesystem serves is not stat'ed
+// (#15610); its write stands on the mutation check alone.
+func (p *ptraceContext) keepFDWrite(pid, fd int) {
+	path, ok := p.writeTarget(pid, fd)
+	if !ok {
 		return
+	}
+	w := pendingWrite{fd: fd, path: path, pin: -1, churn: p.fdMutationsInFlight(pid)}
+	if pin, ok, served := pinKernelServed(pid, fmt.Sprintf("/proc/%d/fd/%d", pid, fd)); ok && !served {
+		var st unix.Stat_t
+		if unix.Fstat(pin, &st) != nil {
+			_ = unix.Close(pin)
+			return
+		}
+		w.pin, w.id = pin, fileID{dev: uint64(st.Dev), ino: st.Ino} //nolint:unconvert // Dev's width differs across GOARCH
+	} else if !ok {
+		return
+	}
+	if p.pendingWrites == nil {
+		p.pendingWrites = make(map[int]pendingWrite)
+	}
+	p.dropPendingWrite(pid)
+	p.pendingWrites[pid] = w
+}
+
+// pendingWrite is a write-family call's target, kept from entry to exit. pin
+// is -1 for a file a userspace filesystem serves.
+type pendingWrite struct {
+	fd    int
+	path  string
+	pin   int
+	id    fileID // dev and ino of pin, generation not read
+	churn []fdRange
+}
+
+// dropPendingWrite forgets tid's pending write and closes its pin.
+func (p *ptraceContext) dropPendingWrite(tid int) (pendingWrite, bool) {
+	w, ok := p.pendingWrites[tid]
+	if !ok {
+		return w, false
+	}
+	delete(p.pendingWrites, tid)
+	if w.pin >= 0 {
+		_ = unix.Close(w.pin)
+	}
+	return w, true
+}
+
+// closePendingWrites closes the pins of writes whose exit stop never came.
+func (p *ptraceContext) closePendingWrites() {
+	for tid := range p.pendingWrites {
+		p.dropPendingWrite(tid)
+	}
+}
+
+// handleWriteExit records the write kept at entry with the byte count the
+// kernel returned, if the descriptor provably still named the file it named
+// at entry. One that wrote nothing, or failed, records nothing. One whose
+// descriptor a task sharing the table could have replaced (a mutation entered
+// before this exit stop), or that names another file now (a replacement no
+// syscall stop saw: io_uring), records nothing and is counted unproven: the
+// bytes went to a file the trace cannot name.
+func (p *ptraceContext) handleWriteExit(pid int, regs unix.PtraceRegs) {
+	w, ok := p.pendingWrites[pid]
+	if !ok {
+		return
+	}
+	defer p.dropPendingWrite(pid)
+	n := getSyscallReturn(regs)
+	if n <= 0 {
+		return
+	}
+	// io_uring can replace a descriptor and put it back with no syscall
+	// stop at all (a linked close and open), so once a ring has run in the
+	// trace no write's target can be proven (GapIOUringUntraced names it).
+	if churnHas(w.churn, int64(w.fd)) || p.ioUringUntraced > 0 || !p.sameFileAtExit(pid, w) {
+		p.namesUnproven++
+		p.noteNameEvent(pid, "write", fmt.Sprintf("unproven write: descriptor %d named %q when the write began, and a task sharing the descriptor table replaced it, or could have, before the write returned; the %d bytes are recorded against no file", w.fd, w.path, n))
+		return
+	}
+	p.recordFDWrite(pid, w.path, int(n)) //nolint:gosec // a write returns at most MAX_RW_COUNT bytes
+	if w.pin >= 0 {
+		p.noteWrittenFile(pid, w)
+	}
+}
+
+// sameFileAtExit reports whether pid's descriptor w.fd is, at the exit stop,
+// the file pinned at entry. A served file was not pinned: nothing more is
+// known of it than the name, and the mutation check decides.
+func (p *ptraceContext) sameFileAtExit(pid int, w pendingWrite) bool {
+	if w.pin < 0 {
+		return true
+	}
+	pin, ok, served := pinKernelServed(pid, fmt.Sprintf("/proc/%d/fd/%d", pid, w.fd))
+	if !ok || served {
+		return false
+	}
+	defer func() { _ = unix.Close(pin) }()
+	var st unix.Stat_t
+	return unix.Fstat(pin, &st) == nil && uint64(st.Dev) == w.id.dev && st.Ino == w.id.ino //nolint:unconvert // Dev's width differs across GOARCH
+}
+
+// noteWrittenFile records the file the kernel just wrote (st_dev, st_ino,
+// i_generation), from the pin taken at the write's entry and checked at its
+// exit, as the eBPF backend's write hooks do. A product is then the file that
+// was written, at whatever name it has at exit: a build that writes a
+// temporary and renames it into place (go build, cargo, gcc -o) has its
+// output counted at the destination, with no inference from names.
+func (p *ptraceContext) noteWrittenFile(pid int, w pendingWrite) {
+	// Read for every write, not cached per descriptor: a file unlinked and
+	// made again can come back on the same descriptor number with the same
+	// inode number, and only its generation and birth time are new.
+	id, birth, ok := pinnedFileID(w.pin)
+	if !ok || id.dev != w.id.dev || id.ino != w.id.ino {
+		return
+	}
+	p.getProcInfo(pid).noteWritten(id, birth)
+}
+
+// pinnedFileID is the fileID of the regular file pin refers to, generation
+// included where the filesystem reports one, and its birth time (zero where
+// the filesystem reports none).
+func pinnedFileID(pin int) (fileID, time.Time, bool) {
+	f, err := os.OpenFile(pinnedLink(pin), os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+	if err != nil {
+		return fileID{}, time.Time{}, false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return fileID{}, time.Time{}, false
+	}
+	id, ok := fileIDOf(info)
+	if !ok {
+		return fileID{}, time.Time{}, false
+	}
+	birth := fdBirth(int(f.Fd()))                                 //nolint:gosec // a descriptor fits an int
+	gen, err := unix.IoctlGetUint32(int(f.Fd()), fsIocGetVersion) //nolint:gosec // a descriptor fits an int
+	switch {
+	case err == nil:
+		id.gen = gen
+	case errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL):
+		// No generation on this filesystem; counted matches dev and ino.
+	default:
+		return fileID{}, time.Time{}, false
+	}
+	return id, birth, true
+}
+
+// fdBirth is the birth time of the file fd refers to (statx STATX_BTIME,
+// which user space cannot set), or zero where the filesystem reports none.
+func fdBirth(fd int) time.Time {
+	var stx unix.Statx_t
+	if unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BTIME, &stx) != nil || stx.Mask&unix.STATX_BTIME == 0 {
+		return time.Time{}
+	}
+	return time.Unix(stx.Btime.Sec, int64(stx.Btime.Nsec))
+}
+
+// noteWritten files id as a file this process wrote, with its birth time
+// where the filesystem reports one.
+func (rec *ProcessInfo) noteWritten(id fileID, birth time.Time) {
+	if rec.writtenInodes == nil {
+		rec.writtenInodes = make(map[fileID]struct{})
+	}
+	rec.writtenInodes[id] = struct{}{}
+	if birth.IsZero() {
+		return
+	}
+	if rec.writtenBirths == nil {
+		rec.writtenBirths = make(map[fileID]map[time.Time]struct{})
+	}
+	if rec.writtenBirths[id] == nil {
+		rec.writtenBirths[id] = make(map[time.Time]struct{})
+	}
+	rec.writtenBirths[id][birth] = struct{}{}
+}
+
+// flushPendingWrite records, for a task gone before its write's exit stop,
+// the write as one of unknown size: bytes may have reached the file, and
+// nothing counts them.
+func (p *ptraceContext) flushPendingWrite(tid int) {
+	if w, ok := p.dropPendingWrite(tid); ok {
+		p.recordFDWrite(tid, w.path, 0)
+	}
+}
+
+// recordFDWrite records a write of n bytes (0: unknown) to path.
+func (p *ptraceContext) recordFDWrite(pid int, path string, n int) {
+	procInfo := p.getProcInfo(pid)
+	p.ensureFileOps(procInfo)
+	procInfo.FileOps.Writes = append(procInfo.FileOps.Writes, FileWrite{
+		Path:      path,
+		Bytes:     n,
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+}
+
+// writeTarget is the file a write by pid through fd goes to. A pipe, socket
+// or anonymous inode is not a file. fd 0-2 count when they are a regular
+// file: `cmd > f` and dd put the file there, and a child inherits it; a
+// terminal or /dev/null there is not a file the build wrote. Other fds keep
+// the earlier rule, which records device files too.
+func (p *ptraceContext) writeTarget(pid, fd int) (string, bool) {
+	if fd < 0 {
+		return "", false
 	}
 	path := p.resolveFD(pid, fd)
 	if path == "" || strings.HasPrefix(path, "pipe:") || strings.HasPrefix(path, "socket:") || strings.HasPrefix(path, "anon_inode:") {
-		return
+		return "", false
 	}
 	// A stdio redirect to a file a userspace filesystem serves is not
 	// stat'ed on the tracer thread (#15610); it is taken as a file.
@@ -2488,16 +2711,10 @@ func (p *ptraceContext) recordFDWrite(pid, fd, n int) {
 			_ = unix.Close(pin)
 		}
 		if !regular {
-			return
+			return "", false
 		}
 	}
-	procInfo := p.getProcInfo(pid)
-	p.ensureFileOps(procInfo)
-	procInfo.FileOps.Writes = append(procInfo.FileOps.Writes, FileWrite{
-		Path:      path,
-		Bytes:     n,
-		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
-	})
+	return path, true
 }
 
 // resolveAtPath makes a path argument of an *at syscall absolute the way the
@@ -3456,6 +3673,7 @@ func (p *ptraceContext) markReaped(tid int) {
 		p.reaped = make(map[int]bool)
 	}
 	p.reaped[tid] = true
+	p.flushPendingWrite(tid)
 	// The id is free for reuse; a new task under it is looked up afresh.
 	delete(p.threadGroup, tid)
 	delete(p.inSyscall, tid)

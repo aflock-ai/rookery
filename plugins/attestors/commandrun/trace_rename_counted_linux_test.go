@@ -73,11 +73,11 @@ func inodeProc(writes []FileWrite, written []fileID, renames ...FileRename) []Pr
 // lagRun is an eBPF run whose written-file hook attached: written files
 // decide, and names alone count for nothing.
 func lagRun(dir string, start time.Time, procs []ProcessInfo) *CommandRun {
-	return &CommandRun{writtenFilesSeen: true, traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: start.Add(-lagTick), Processes: procs}
+	return &CommandRun{writtenFilesSeen: true, traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: lagCoarse(start), Processes: procs}
 }
 
 func TestRenameDestinationOfAWrittenInodeIsAProductInTheLagWindow(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "out.bin", "out.bin.tmp")
 	dest, tmp := p[0], p[1]
 	rc := lagRun(dir, start, inodeProc([]FileWrite{{Path: tmp, Bytes: countedWrite}}, []fileID{idOf(t, dest)}, FileRename{OldPath: tmp, NewPath: dest}))
@@ -89,7 +89,7 @@ func TestRenameDestinationOfAWrittenInodeIsAProductInTheLagWindow(t *testing.T) 
 // A source that was only opened for write recorded no bytes, so no inode: the
 // destination is a file the command moved (the lock-file case).
 func TestRenameDestinationOfAnOpenOnlySourceStaysStrict(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "out.bin", "out.bin.tmp")
 	dest, tmp := p[0], p[1]
 	rc := lagRun(dir, start, inodeProc([]FileWrite{{Path: tmp}}, nil, FileRename{OldPath: tmp, NewPath: dest}))
@@ -100,7 +100,7 @@ func TestRenameDestinationOfAnOpenOnlySourceStaysStrict(t *testing.T) {
 
 // mv of a file nobody wrote: a pre-existing file moved into place.
 func TestRenameOfAFileThatWasNeverWrittenStaysStrict(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "moved.bin", "orig.bin")
 	dest, src := p[0], p[1]
 	rc := lagRun(dir, start, inodeProc(nil, nil, FileRename{OldPath: src, NewPath: dest}))
@@ -115,7 +115,7 @@ func TestRenameOfAFileThatWasNeverWrittenStaysStrict(t *testing.T) {
 // the source and a rename record, and none may make the destination a product,
 // because the inode at the destination is not a written one.
 func TestRenameDestinationHoldingAnUnwrittenFileStaysStrictWhateverTheNames(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	inWindow := start.Add(-500 * time.Microsecond)
 	for _, c := range []struct {
 		name    string
@@ -150,7 +150,7 @@ func TestRenameDestinationHoldingAnUnwrittenFileStaysStrictWhateverTheNames(t *t
 // a -> b -> c with the write behind a, whatever the order the processes'
 // records arrive in and however many hops: only c's inode matters.
 func TestRenameChainEndsAtTheWrittenInode(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "c.bin", "a.bin", "b.bin")
 	c, a, b := p[0], p[1], p[2]
 	hop1 := ProcessInfo{ProcessID: 1, FileOps: &FileActivity{Writes: []FileWrite{{Path: a, Bytes: countedWrite}}, Renames: []FileRename{{OldPath: a, NewPath: b}}}, writtenInodes: map[fileID]struct{}{idOf(t, c): {}}}
@@ -167,7 +167,7 @@ func TestRenameChainEndsAtTheWrittenInode(t *testing.T) {
 // A swap (a -> b, b -> a) has no loop to terminate: only the file written is a
 // product, and it is whichever name it ended up under.
 func TestRenameSwapAdmitsOnlyTheWrittenFile(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "a.bin", "b.bin")
 	a, b := p[0], p[1]
 	// The bytes were written under a temporary name that is gone by exit.
@@ -185,7 +185,7 @@ func TestRenameSwapAdmitsOnlyTheWrittenFile(t *testing.T) {
 
 // Same inode number on another device is another file.
 func TestWrittenInodeOnAnotherDeviceDoesNotMatch(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "out.bin", "out.bin.tmp")
 	dest, tmp := p[0], p[1]
 	id := idOf(t, dest)
@@ -201,7 +201,7 @@ func TestWrittenInodeOnAnotherDeviceDoesNotMatch(t *testing.T) {
 // written inode number, say) but that no record names as a write, rename or
 // link destination is not found by scanning for the inode.
 func TestWrittenInodeNeverAdmitsAPathTheTraceDoesNotName(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "named.bin", "foreign.bin")
 	named, foreign := p[0], p[1]
 	// named was only opened for write (no bytes), so it has no evidence by name.
@@ -220,7 +220,7 @@ func TestWrittenInodeNeverAdmitsAPathTheTraceDoesNotName(t *testing.T) {
 // written file is b, and a now holds a file the command never wrote. Where the
 // tracer reports written files, the file decides.
 func TestCountedNameHoldingAnotherFileStaysStrict(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "a.bin", "b.bin")
 	a, b := p[0], p[1]
 	procs := inodeProc([]FileWrite{{Path: a, Bytes: countedWrite}}, []fileID{idOf(t, b)}, FileRename{OldPath: a, NewPath: b})
@@ -236,7 +236,7 @@ func TestCountedNameHoldingAnotherFileStaysStrict(t *testing.T) {
 // Without the written-file hook (ptrace, a kernel fexit/vfs_write does not
 // attach on) a counted write's name is the only evidence, and it counts.
 func TestCountedNameCountsWithoutTheWrittenFileHook(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "a.bin")
 	a := p[0]
 	rc := lagRun(dir, start, inodeProc([]FileWrite{{Path: a, Bytes: countedWrite}}, nil))
@@ -250,7 +250,7 @@ func TestCountedNameCountsWithoutTheWrittenFileHook(t *testing.T) {
 // the generation is what changes. Where the filesystem reports one, a written
 // inode number under another generation is another file.
 func TestWrittenInodeOfAnotherGenerationDoesNotMatch(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "out.bin", "out.bin.tmp")
 	dest, tmp := p[0], p[1]
 	if _, err := inodeGeneration(dest); err != nil {

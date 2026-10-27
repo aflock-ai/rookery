@@ -52,9 +52,9 @@ func TestSharedMappingOfAWriteOpenedFileIsAProductInTheLagWindow(t *testing.T) {
 		{"none, upgraded by mprotect", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			start := time.Now()
+			start := lagNow()
 			dir, path := clockWorkspace(t, "mapped.bin", start.Add(-500*time.Microsecond))
-			rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: start.Add(-lagTick),
+			rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: lagCoarse(start),
 				Processes: mmapProc(path, c.prot, mapShared, FileWrite{Path: path})}
 			if _, ok := rc.TraceOutputs()[path]; !ok {
 				t.Fatalf("a shared mapping of a write-opened file (mtime inside the lag window) was dropped: %v", rc.TraceOutputs())
@@ -73,13 +73,13 @@ func TestMappingThatCannotWriteTheFileStaysStrict(t *testing.T) {
 		{"shared mapping of a file never opened for write", mapShared, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			start := time.Now()
+			start := lagNow()
 			dir, path := clockWorkspace(t, "mapped.bin", start.Add(-500*time.Microsecond))
 			var writes []FileWrite
 			if c.opened {
 				writes = []FileWrite{{Path: path}}
 			}
-			rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: start.Add(-lagTick),
+			rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: lagCoarse(start),
 				Processes: mmapProc(path, protRead|protWrite, c.flags, writes...)}
 			if _, ok := rc.TraceOutputs()[path]; ok {
 				t.Fatalf("the floor was widened for a mapping that cannot have written the file: %v", rc.TraceOutputs())
@@ -91,9 +91,9 @@ func TestMappingThatCannotWriteTheFileStaysStrict(t *testing.T) {
 // An mmap event whose file the tracer could not name carries no path and
 // must not widen anything.
 func TestUnnamedSharedMappingWidensNothing(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, path := clockWorkspace(t, "mapped.bin", start.Add(-500*time.Microsecond))
-	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: start.Add(-lagTick),
+	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: lagCoarse(start),
 		Processes: mmapProc("", protRead|protWrite, mapShared, FileWrite{Path: path})}
 	if _, ok := rc.TraceOutputs()[path]; ok {
 		t.Fatalf("an unnamed mapping widened the floor: %v", rc.TraceOutputs())
@@ -107,9 +107,9 @@ func TestUnnamedSharedMappingWidensNothing(t *testing.T) {
 // command never opened for write, and a permission on another path, widen
 // nothing.
 func TestPermittedWriteIsAProductInTheLagWindow(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, path := clockWorkspace(t, "copied.bin", start.Add(-500*time.Microsecond))
-	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: start.Add(-lagTick),
+	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: lagCoarse(start),
 		Processes: []ProcessInfo{{ProcessID: 1, Program: "/usr/bin/cp", FileOps: &FileActivity{Writes: []FileWrite{{Path: path}}}, permittedWrites: []string{path}}}}
 	if _, ok := rc.TraceOutputs()[path]; !ok {
 		t.Fatalf("a permitted write (mtime inside the lag window) was dropped: %v", rc.TraceOutputs())
@@ -117,19 +117,22 @@ func TestPermittedWriteIsAProductInTheLagWindow(t *testing.T) {
 }
 
 func TestPermittedWriteElsewhereWidensNothing(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	dir, path := clockWorkspace(t, "opened.bin", start.Add(-500*time.Microsecond))
-	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: start.Add(-lagTick),
+	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: lagCoarse(start),
 		Processes: []ProcessInfo{{ProcessID: 1, Program: "/usr/bin/cc", FileOps: &FileActivity{Writes: []FileWrite{{Path: path}}}, permittedWrites: []string{filepath.Join(dir, "other.bin")}}}}
 	if _, ok := rc.TraceOutputs()[path]; ok {
 		t.Fatalf("a write permission on another path widened this one: %v", rc.TraceOutputs())
 	}
 }
 
+// The file was last changed (ctime) before the trace: a write permission on
+// its name changed nothing there.
 func TestPermittedWriteBeforeTheCoarseStartIsNotAProduct(t *testing.T) {
-	start := time.Now()
-	dir, path := clockWorkspace(t, "old.bin", start.Add(-time.Hour))
-	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: start.Add(-lagTick),
+	dir, path := clockWorkspace(t, "old.bin", time.Now().Add(-time.Hour))
+	requireCtime(t, path)
+	start := time.Now().Add(100 * time.Millisecond) // after the file's ctime
+	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: lagCoarse(start),
 		Processes: []ProcessInfo{{ProcessID: 1, Program: "/usr/bin/cp", FileOps: &FileActivity{Writes: []FileWrite{{Path: path}}}, permittedWrites: []string{path}}}}
 	if _, ok := rc.TraceOutputs()[path]; ok {
 		t.Fatalf("a file last written an hour before the trace became a product on a write permission: %v", rc.TraceOutputs())

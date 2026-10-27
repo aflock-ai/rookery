@@ -196,16 +196,21 @@ const maxChurnRanges = 64
 var allFDs = fdRange{lo: 0, hi: math.MaxUint32}
 
 // addChurn records r against po, collapsing to allFDs past maxChurnRanges.
-func (po *pendingOpen) addChurn(r fdRange) {
-	if len(po.churn) >= maxChurnRanges {
-		po.churn = []fdRange{allFDs}
-		return
+func (po *pendingOpen) addChurn(r fdRange) { po.churn = addChurnRange(po.churn, r) }
+
+func (po pendingOpen) fdChurned(fd int64) bool { return churnHas(po.churn, fd) }
+
+// addChurnRange adds r to c, collapsing to allFDs past maxChurnRanges.
+func addChurnRange(c []fdRange, r fdRange) []fdRange {
+	if len(c) >= maxChurnRanges {
+		return []fdRange{allFDs}
 	}
-	po.churn = append(po.churn, r)
+	return append(c, r)
 }
 
-func (po pendingOpen) fdChurned(fd int64) bool {
-	for _, r := range po.churn {
+// churnHas reports whether a range in c covers fd.
+func churnHas(c []fdRange, fd int64) bool {
+	for _, r := range c {
 		if r.has(fd) {
 			return true
 		}
@@ -227,6 +232,12 @@ func (p *ptraceContext) noteFDMutation(tid int, r fdRange) {
 		p.fdMutations = make(map[int]fdRange)
 	}
 	p.fdMutations[tid] = r
+	for other, w := range p.pendingWrites {
+		if other != tid && p.sharesFDTable(other, tid) {
+			w.churn = addChurnRange(w.churn, r)
+			p.pendingWrites[other] = w
+		}
+	}
 	for other := range p.pendingPasses {
 		if other != tid && p.sharesFDTable(other, tid) {
 			p.pendingPasses[other] = true

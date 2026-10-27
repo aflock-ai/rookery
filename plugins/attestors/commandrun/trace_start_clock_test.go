@@ -13,6 +13,7 @@ import (
 	"crypto"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,35 @@ import (
 // the start, and nothing else changes.
 
 const lagTick = 4 * time.Millisecond
+
+// lagCoarseOf holds, per fine start lagNow returned, a coarse reading taken
+// just before it.
+var lagCoarseOf sync.Map
+
+// lagNow is a trace start for these tests: the fine clock, with a coarse
+// reading taken beside it (lagCoarse), as runCmd takes them.
+func lagNow() time.Time {
+	c := coarseNow()
+	s := time.Now()
+	lagCoarseOf.Store(s.UnixNano(), c)
+	return s
+}
+
+// lagCoarse is the coarse start paired with start: a tick behind it, or the
+// real coarse reading lagNow took if that is further behind. A file the test
+// makes after start gets its ctime from the real coarse clock, which on a
+// busy VM lags the fine one by more than a tick (kernel matrix, ubuntu 22.04,
+// Linux 5.15): judged against the synthetic tick alone it would look
+// unchanged since before the start.
+func lagCoarse(start time.Time) time.Time {
+	tick := start.Add(-lagTick)
+	if v, ok := lagCoarseOf.Load(start.UnixNano()); ok {
+		if c := v.(time.Time); !c.IsZero() && c.Before(tick) { //nolint:forcetypeassert // only lagNow stores here
+			return c
+		}
+	}
+	return tick
+}
 
 // clockWorkspace is a workspace with one file whose mtime is set exactly.
 func clockWorkspace(t *testing.T, name string, mtime time.Time) (dir, path string) {
@@ -57,12 +87,25 @@ func recordedWriteTo(path string, bytes int) []ProcessInfo {
 
 const countedWrite = 4096
 
+// requireCtime skips where a stat reports no change time (Windows' os.Stat):
+// there a counted write admits the file whatever its times say.
+func requireCtime(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := identityFromInfo(info); !ok {
+		t.Skip("this platform's stat reports no ctime")
+	}
+}
+
 // A write the kernel completed (a byte count) whose file's mtime is behind the
 // fine start reading but not behind the coarse one taken beside it is the
 // command's output: the bytes were written, whatever clock stamped the file.
 func TestRecordedWriteInTheClockLagWindowIsAProduct(t *testing.T) {
-	start := time.Now()
-	coarse := start.Add(-lagTick)
+	start := lagNow()
+	coarse := lagCoarse(start)
 	mtime := start.Add(-500 * time.Microsecond) // after the coarse reading, before the fine one
 	dir, out := clockWorkspace(t, "output.bin", mtime)
 
@@ -74,13 +117,16 @@ func TestRecordedWriteInTheClockLagWindowIsAProduct(t *testing.T) {
 	}
 }
 
-// A file older than the coarse reading is still pre-existing: the window is
-// the clock's lag, not an open door.
+// A file unchanged since before the coarse reading is still pre-existing,
+// whatever write record names it: its ctime, which the kernel sets on every
+// change and utimensat cannot set back, is before the start. (Its mtime alone
+// decides nothing: a copy that keeps its source's mtime was written.)
 func TestRecordedWriteBeforeTheCoarseStartIsNotAProduct(t *testing.T) {
-	start := time.Now()
-	coarse := start.Add(-lagTick)
-	mtime := coarse.Add(-time.Millisecond)
+	mtime := time.Now().Add(-time.Hour)
 	dir, out := clockWorkspace(t, "stale.bin", mtime)
+	requireCtime(t, out)
+	start := time.Now().Add(100 * time.Millisecond) // after the file's ctime
+	coarse := lagCoarse(start)
 
 	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: coarse, Processes: recordedWriteTo(out, countedWrite)}
 	if got := rc.TraceOutputs(); len(got) != 0 {
@@ -89,10 +135,15 @@ func TestRecordedWriteBeforeTheCoarseStartIsNotAProduct(t *testing.T) {
 }
 
 // With no coarse reading (a platform without the clock) the fine start stands,
-// exactly as before.
+// exactly as before: a file last changed (ctime) a moment before it is not a
+// product, whatever write record names it.
 func TestRecordedWriteWithoutACoarseStartUsesTheFineStart(t *testing.T) {
-	start := time.Now()
-	dir, out := clockWorkspace(t, "output.bin", start.Add(-500*time.Microsecond))
+	dir, out := clockWorkspace(t, "output.bin", time.Now())
+	requireCtime(t, out)
+	start := time.Now().Add(100 * time.Millisecond) // after the file's ctime
+	if err := os.Chtimes(out, start.Add(-500*time.Microsecond), start.Add(-500*time.Microsecond)); err != nil {
+		t.Fatal(err)
+	}
 
 	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, Processes: recordedWriteTo(out, countedWrite)}
 	if got := rc.TraceOutputs(); len(got) != 0 {
@@ -108,8 +159,8 @@ func TestRecordedWriteWithoutACoarseStartUsesTheFineStart(t *testing.T) {
 // record against the coarse start would sign an untouched file as a product, so
 // it keeps the fine start (#15677 review).
 func TestUntouchedFileOpenedForWriteInTheLagWindowIsNotAProduct(t *testing.T) {
-	start := time.Now()
-	coarse := start.Add(-lagTick)
+	start := lagNow()
+	coarse := lagCoarse(start)
 	dir, path := clockWorkspace(t, "state.lock", start.Add(-500*time.Microsecond))
 
 	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: coarse, Processes: recordedWriteTo(path, 0)}
@@ -120,8 +171,8 @@ func TestUntouchedFileOpenedForWriteInTheLagWindowIsNotAProduct(t *testing.T) {
 
 // The same file, with the command having written to it: now it is the output.
 func TestTheSameFileWithACountedWriteIsAProduct(t *testing.T) {
-	start := time.Now()
-	coarse := start.Add(-lagTick)
+	start := lagNow()
+	coarse := lagCoarse(start)
 	dir, path := clockWorkspace(t, "state.lock", start.Add(-500*time.Microsecond))
 
 	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: coarse, Processes: recordedWriteTo(path, countedWrite)}
@@ -133,8 +184,8 @@ func TestTheSameFileWithACountedWriteIsAProduct(t *testing.T) {
 // One path with both kinds of record is judged by the stronger: a process that
 // only opened it and another that wrote it.
 func TestACountedWriteByAnyProcessWidensTheFloorForThePath(t *testing.T) {
-	start := time.Now()
-	coarse := start.Add(-lagTick)
+	start := lagNow()
+	coarse := lagCoarse(start)
 	dir, path := clockWorkspace(t, "shared.out", start.Add(-500*time.Microsecond))
 
 	procs := append(recordedWriteTo(path, 0), ProcessInfo{
@@ -152,8 +203,8 @@ func TestACountedWriteByAnyProcessWidensTheFloorForThePath(t *testing.T) {
 // the harness wrote just before the start, inside the lag window, is not
 // turned into a product.
 func TestTheSurvivorWalkStaysStrictInsideTheLagWindow(t *testing.T) {
-	start := time.Now()
-	coarse := start.Add(-lagTick)
+	start := lagNow()
+	coarse := lagCoarse(start)
 	dir, path := clockWorkspace(t, "input.bin", start.Add(-500*time.Microsecond))
 
 	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, traceStartCoarse: coarse}
@@ -165,8 +216,8 @@ func TestTheSurvivorWalkStaysStrictInsideTheLagWindow(t *testing.T) {
 // A file the command both read and wrote is an intermediate unless it survives
 // as written in the window; the window test uses the same floor.
 func TestReadAndWrittenFileInTheLagWindowIsAProduct(t *testing.T) {
-	start := time.Now()
-	coarse := start.Add(-lagTick)
+	start := lagNow()
+	coarse := lagCoarse(start)
 	dir, out := clockWorkspace(t, "config.lock", start.Add(-500*time.Microsecond))
 
 	rc := &CommandRun{
@@ -211,7 +262,7 @@ func TestClockSteppedBack(t *testing.T) {
 // Both readings of a Time from time.Now carry the monotonic clock, so a run
 // that sees no step reports none.
 func TestNoClockStepIsReportedOnAnOrdinaryRun(t *testing.T) {
-	start := time.Now()
+	start := lagNow()
 	time.Sleep(2 * time.Millisecond)
 	if back := clockSteppedSince(start, time.Now()); back != 0 {
 		t.Fatalf("an ordinary run reported the wall clock stepping back by %s", back)

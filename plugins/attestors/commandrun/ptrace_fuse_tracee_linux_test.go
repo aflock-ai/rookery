@@ -232,6 +232,15 @@ func runFuseTracee(t *testing.T, dir string) {
 		rm.Dir = dir
 		_ = rm.Run()
 	}
+	// An unlink of, and a rename onto, the mount point itself: the parent is
+	// not served, the name is. The tracer must not look the name up (to see
+	// which file the call would free) by asking the server. Both fail
+	// (EISDIR, EBUSY); only finishing matters.
+	_ = unix.Unlink(mnt)
+	spare := filepath.Join(dir, "spare")
+	if err := os.WriteFile(spare, nil, 0o600); err == nil {
+		_ = unix.Rename(spare, mnt)
+	}
 }
 
 // fuseUnmount detaches the mount at dir, lazily: a hung server must not keep

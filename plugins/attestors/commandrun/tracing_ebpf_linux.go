@@ -1488,34 +1488,41 @@ func recordEBPFWrote(pctx *ptraceContext, ev *ebpf.SecurityEvent) {
 	if ev.Args[0] == 0 {
 		return
 	}
-	addWrittenFile(pctx, ev, fileID{dev: ev.Dev, ino: ev.Args[3], gen: ev.Gen})
+	addWrittenFile(pctx, ev, fileID{dev: ev.Dev, ino: ev.Args[3], gen: ev.Gen}, false)
 }
 
 // recordEBPFMappedWrite keeps the file of a shared writable mapping (lld,
 // gold and mold write their output this way). A store through the mapping is
 // no system call, so this is the one channel judged on the attempt: the
 // kernel grants PROT_WRITE on a MAP_SHARED mapping only for a file opened for
-// writing. The identity is the struct file the kernel mapped; one it could
+// writing. An attempt is not a write: it widens the mtime floor, and a file
+// admitted on it is unproven. The identity is the struct file the kernel mapped; one it could
 // not verify names nothing.
 func recordEBPFMappedWrite(pctx *ptraceContext, ev *ebpf.SecurityEvent) {
 	const protWrite, mapShared = 0x2, 0x1
 	if ev.IdentityUnverified || ev.Args[0]&protWrite == 0 || ev.Args[1]&mapShared == 0 {
 		return
 	}
-	addWrittenFile(pctx, ev, fileID{dev: ev.Dev, ino: ev.Args[3], gen: ev.Gen})
+	addWrittenFile(pctx, ev, fileID{dev: ev.Dev, ino: ev.Args[3], gen: ev.Gen}, true)
 }
 
-func addWrittenFile(pctx *ptraceContext, ev *ebpf.SecurityEvent, id fileID) {
+// addWrittenFile files id as a file the process wrote, or with mapped as one
+// it mapped shared and writable (an attempt, ProcessInfo.mappedInodes).
+func addWrittenFile(pctx *ptraceContext, ev *ebpf.SecurityEvent, id fileID, mapped bool) {
 	if id.ino == 0 {
 		return
 	}
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
-	if procInfo.writtenInodes == nil {
-		procInfo.writtenInodes = make(map[fileID]struct{})
+	set := &procInfo.writtenInodes
+	if mapped {
+		set = &procInfo.mappedInodes
 	}
-	procInfo.writtenInodes[id] = struct{}{}
+	if *set == nil {
+		*set = make(map[fileID]struct{})
+	}
+	(*set)[id] = struct{}{}
 }
 
 // writeHooksMissing names the write-path programs not in attached, in

@@ -775,6 +775,10 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 // files and removed them" as forensic evidence.
 //
 // Mime-type detection is best-effort.
+// traceWriteGone is the CaptureEntry source commandrun gives a path the
+// trace saw written that was gone when it exported its products.
+const traceWriteGone = "trace-write-gone"
+
 func fromCaptureEntries(entries map[string]attestation.CaptureEntry, requireExistsAtExit bool) map[string]attestation.Product {
 	out := make(map[string]attestation.Product, len(entries))
 	for path, entry := range entries {
@@ -782,6 +786,13 @@ func fromCaptureEntries(entries map[string]attestation.CaptureEntry, requireExis
 		// WithRequireExistsAtExit(false) when they want forensic
 		// completeness over deliverable-only semantics.
 		fi, statErr := os.Stat(path)
+		// A written path the trace found gone at its own export
+		// (trace-write-gone) was checked as nothing: a file at the name now
+		// appeared after, and hashing it would sign bytes no identity check
+		// saw. It is a removed file, whatever is there now.
+		if entry.Source == traceWriteGone && entry.Digest == nil {
+			statErr = os.ErrNotExist
+		}
 		if statErr != nil {
 			if requireExistsAtExit {
 				continue

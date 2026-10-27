@@ -964,11 +964,24 @@ type ProcessInfo struct {
 	FileOps          *FileActivity    `json:"fileOps,omitempty"`
 	SyscallEvents    []SyscallEvent   `json:"syscallEvents,omitempty"`
 	// writtenInodes are the files (st_dev, st_ino, i_generation) a write path
-	// called by this process returned > 0 on, or that it mapped shared and
-	// writable, as the kernel resolved them for that call (eBPF). Not attested; TraceOutputs reads it to tell a
-	// file the command wrote from one it only moved or opened, whatever name
-	// each has by then (#15678).
+	// called by this process returned > 0 on, as the kernel resolved them for
+	// that call (eBPF), or through a descriptor pinned across the call
+	// (ptrace), and the files an O_CREAT|O_EXCL open of it made (ptrace). Not
+	// attested; TraceOutputs reads it to tell a file the command wrote from
+	// one it only moved or opened, whatever name each has by then (#15678).
 	writtenInodes map[fileID]struct{}
+	// writtenBirths are, for written files the tracer identified through a
+	// descriptor it pinned (ptrace), their birth times where the filesystem
+	// reports them. An inode number, and on a filesystem with no generation
+	// the whole fileID, is reused once its file is unlinked; the birth time
+	// of a reused one is the new file's.
+	writtenBirths map[fileID]map[time.Time]struct{}
+	// mappedInodes are the files this process mapped shared and writable
+	// (eBPF). A store through such a mapping is no system call, so the
+	// mapping is the only trace of it; but a mapping that never stored
+	// leaves the same record, so it is an attempt: it widens the mtime floor
+	// and proves no write.
+	mappedInodes map[fileID]struct{}
 	// permittedWrites are the regular files this process asked the kernel for
 	// write permission on (eBPF security_file_permission, MAY_WRITE): the
 	// evidence for writes with no byte-counted event. Not attested; it only
@@ -1337,6 +1350,36 @@ type TraceDiagnostics struct {
 	// attestor in Finalize.
 	ProductsExcludedAsCache   uint64            `json:"productsExcludedAsCache,omitempty"`
 	ProductsExcludedByPattern map[string]uint64 `json:"productsExcludedByPattern,omitempty"`
+
+	// ProductsUnproven counts the products admitted on their times alone
+	// (mtime and ctime at or after the start) that no write the trace saw
+	// accounts for: written by a process outside the trace, through a write
+	// event that was lost, or only touched (touch -d, chmod), which the
+	// times cannot tell apart (GapProductsUnproven). ProductsUnprovenPaths
+	// names the first maxProductsUnprovenPaths of them, sorted; the count is
+	// exact. Set in Finalize.
+	ProductsUnproven      uint64   `json:"productsUnproven,omitempty"`
+	ProductsUnprovenPaths []string `json:"productsUnprovenPaths,omitempty"`
+
+	// ProductsUnverified is the eBPF backend's count of the same products:
+	// admitted with no written file bound to them by identity. It is kept
+	// apart from ProductsUnproven because the eBPF hooks do not yet capture
+	// what binds a write to a file incarnation on every filesystem (an
+	// overlayfs file has no generation, and no birth time is read), so on
+	// such a filesystem every eBPF product is here, admitted as before by its
+	// times (GapProductsUnverified). ProductsUnverifiedPaths names the first
+	// maxProductsUnprovenPaths, sorted.
+	ProductsUnverified      uint64   `json:"productsUnverified,omitempty"`
+	ProductsUnverifiedPaths []string `json:"productsUnverifiedPaths,omitempty"`
+
+	// ProductsBirthBound counts the products bound to a file the trace saw
+	// written by dev, ino and birth time alone, on a filesystem that keeps
+	// no inode generation (overlayfs, tmpfs). They are products whatever
+	// their mtime, and unproven: the birth time comes from the coarse clock,
+	// so a file freed and another made in its inode number within one tick
+	// is not told apart (GapProductsBirthBound). They are counted in
+	// ProductsUnproven too.
+	ProductsBirthBound uint64 `json:"productsBirthBound,omitempty"`
 
 	// FanotifyCacheSkips is the same idea for the fanotify gate: opens
 	// the synchronous handler released without hashing because the path
@@ -1871,6 +1914,12 @@ type CommandRun struct {
 	// writtenFilesSeen: every write-path hook attached, so Processes'
 	// writtenInodes are every file the command wrote bytes to (#15678).
 	writtenFilesSeen bool
+	// productsBirthBound: of the last TraceOutputs' unproven products, those
+	// bound by dev, ino and birth time alone (recordProductsUnproven).
+	productsBirthBound uint64
+	// productsUnproven: the products the last TraceOutputs admitted on their
+	// times alone, sorted (recordProductsUnproven).
+	productsUnproven []string
 	// writeHooksMissing: the write-path hooks that did not attach; with any,
 	// written files are judged by name.
 	writeHooksMissing     []string
@@ -2360,7 +2409,37 @@ func (rc *CommandRun) Finalize(ctx *attestation.AttestationContext) error {
 	rc.Summary.Totals.Products = len(prods)
 	rc.Summary.Totals.CacheArtifacts = len(cache)
 	rc.recordProductCacheExclusions(ctx)
+	rc.recordProductsUnproven()
 	return nil
+}
+
+// maxProductsUnprovenPaths bounds the names kept in the diagnostics; the
+// count beside them is not bounded.
+const maxProductsUnprovenPaths = 32
+
+// recordProductsUnproven puts TraceOutputs' unproven files into the
+// diagnostics and derives coverage again from them, so the gap they make is
+// in the coverage a verifier recomputes. The set is TraceOutputs' candidates,
+// before the product attestor's cache and include/exclude filtering, so a
+// candidate it later drops still counts here: the gap can over-report what
+// the signed product set holds, never under-report it.
+func (rc *CommandRun) recordProductsUnproven() {
+	d := &rc.Summary.Diagnostics
+	n := uint64(len(rc.productsUnproven))
+	paths := append([]string(nil), rc.productsUnproven[:min(len(rc.productsUnproven), maxProductsUnprovenPaths)]...)
+	if rc.resolvedTraceBackend == TraceBackendEBPF {
+		d.ProductsUnverified, d.ProductsUnverifiedPaths = n, paths
+	} else {
+		d.ProductsUnproven, d.ProductsUnprovenPaths = n, paths
+	}
+	d.ProductsBirthBound = rc.productsBirthBound
+	if rc.Summary.Coverage != nil && n+d.ProductsBirthBound > 0 {
+		rc.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{
+			Backend:     rc.resolvedTraceBackend,
+			Diagnostics: rc.Summary.Diagnostics,
+			Fanotify:    rc.fanotifyOutcome,
+		})
+	}
 }
 
 // recordProductCacheExclusions copies the product attestor's "removed
@@ -2477,11 +2556,20 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// is final, so a later rename carry cannot reinstate one side of it.
 	claims := newWriteTapClaims(len(rc.Processes) * 8)
 	writePaths := make(map[string]bool, 256)
-	// countedWrites are the paths some process wrote bytes to: a write the
-	// kernel completed, which changed the file whatever its mtime says. A write
-	// recorded with 0 bytes (an open for write, a link or rename destination)
-	// says the command touched the name, not that the file changed.
+	// countedWrites are the paths some process wrote bytes to by name. A
+	// name is not a file: the file written may have been renamed away and
+	// another put there since. So a count by name proves nothing about the
+	// file at the path at exit; only the written file's identity does
+	// (writeEvidence.counted). Like the attempts below it widens the mtime
+	// floor by the coarse clock's lag, as before #15802. A write recorded
+	// with 0 bytes (an open for write, a link or rename destination) is not
+	// even that.
 	countedWrites := make(map[string]bool, 64)
+	// attemptedWrites are paths with evidence that a write may have happened
+	// and no count of one: a write permission the kernel granted, a writable
+	// shared mapping. They widen the mtime floor by the coarse clock's lag,
+	// as before, and prove nothing: a file admitted on them is unproven.
+	attemptedWrites := make(map[string]bool, 64)
 	for i := range rc.Processes {
 		for path, ds := range rc.Processes[i].WrittenDigests {
 			if path == "" {
@@ -2507,14 +2595,12 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	}
 	// A path a traced task asked the kernel for write permission on
 	// (copy_file_range, sendfile, splice, writev: no byte-counted event) is
-	// judged like a counted write. "Attempted", not "landed": the permission
-	// check runs before the write, so a write that then failed counts too. A
-	// false product needs a file whose mtime already sat inside one coarse
-	// tick before the start AND a permitted write the kernel then failed.
+	// an attempt, not a write: the permission check runs before the write,
+	// and one that then failed or wrote nothing leaves the same record.
 	for i := range rc.Processes {
 		for _, path := range rc.Processes[i].permittedWrites {
 			if p := resolvePath(path); writePaths[p] {
-				countedWrites[p] = true
+				attemptedWrites[p] = true
 			}
 		}
 	}
@@ -2522,17 +2608,16 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// evidence the bytes may have changed: a store through the mapping is no
 	// write(2), so no probe counts it, yet the kernel allows a writable shared
 	// mapping only on a file opened for writing (and an mprotect upgrade of a
-	// PROT_NONE one the same). Judge it like a counted write. This is
-	// "attempted", not "landed": a shared mapping that never stored widens the
-	// floor too, by one coarse tick, so a false product needs a file whose
-	// mtime already sat in that tick AND a write-opened shared mapping of it.
+	// PROT_NONE one the same). It is an attempt: a mapping that never stored
+	// leaves the same record, so it widens the floor by one coarse tick and
+	// proves nothing.
 	for i := range rc.Processes {
 		for _, ev := range rc.Processes[i].SyscallEvents {
 			if ev.Syscall != "mmap" || ev.Path == "" || len(ev.Args) < 3 || ev.Args[2]&mapSharedFlag == 0 {
 				continue
 			}
 			if p := resolvePath(ev.Path); writePaths[p] {
-				countedWrites[p] = true
+				attemptedWrites[p] = true
 			}
 		}
 	}
@@ -2566,10 +2651,25 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// paths, not files: reasoning from a rename to the write behind it breaks
 	// on every reuse of a name (mv a b; write a; ...). So the question asked
 	// at export is about the file: was the inode now at this path written?
-	written := newWriteEvidence(countedWrites, rc.writtenFilesSeen, rc.Processes)
+	written := newWriteEvidence(rc.Processes)
+	if !rc.writtenFilesSeen {
+		// Where the tracer reports files, names count for nothing, the
+		// attempts recorded by name included (the mapped files still widen).
+		for p := range countedWrites {
+			attemptedWrites[p] = true
+		}
+		written.attempted = attemptedWrites
+	}
 	writtenDigests := claims.digests()
 
 	out := make(map[string]attestation.CaptureEntry, len(writePaths))
+	// unproven: products admitted on their times alone (mtime and ctime in
+	// the trace) with no write the trace saw. Named and counted under
+	// GapProductsUnproven so a policy can tell them from proven ones.
+	unproven := make(map[string]bool)
+	// birthBound: of those, the files bound to a written file by dev, ino
+	// and birth time alone (GapProductsBirthBound).
+	birthBound := make(map[string]bool)
 	for p := range writePaths {
 		// Written and read in this step: an intermediate, which the material
 		// inventory already lists with the content it read. If the file
@@ -2582,6 +2682,14 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		// never leaves the workdir. One that is gone at exit stays out.
 		if readPaths[p] && !rc.writtenInWindowAndSurvives(p, written) {
 			continue
+		}
+		if readPaths[p] {
+			if info, err := os.Stat(p); err == nil && !written.counted(p, info) {
+				unproven[p] = true
+				if written.birthBoundAt(p, info) {
+					birthBound[p] = true
+				}
+			}
 		}
 		// Cache classification deliberately does NOT happen here.
 		// Returning the unfiltered write set lets the product attestor
@@ -2608,15 +2716,31 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		// mmap+msync, or the write-tap simply didn't run). Stat +
 		// pathhash for forensic completeness; produces witness-only
 		// entries when the file is gone.
-		info, statErr := os.Stat(p)
-		if statErr != nil {
-			out[p] = attestation.CaptureEntry{
-				Digest: nil,
-				Source: "trace-write-only",
+		// One open decides whether the file is the one the trace saw
+		// written and supplies the bytes hashed (openProductAt). A path
+		// that cannot be opened that way (a symlink, say) is stat'd and
+		// hashed by name, and proves nothing.
+		prod, opened := openProductAt(p, written)
+		var info os.FileInfo
+		if opened {
+			info = prod.info
+		} else {
+			fi, statErr := os.Stat(p)
+			if statErr != nil {
+				// Gone: nothing here was checked. The product attestor
+				// never hashes what reappears at the name later
+				// (trace-write-gone); it lists the path only where
+				// removed files are asked for, with no digest.
+				out[p] = attestation.CaptureEntry{
+					Digest: nil,
+					Source: "trace-write-gone",
+				}
+				continue
 			}
-			continue
+			info = fi
 		}
 		if !info.Mode().IsRegular() {
+			prod.close()
 			continue
 		}
 		// Pre-existence + overwrite detection. Without this, a file
@@ -2626,14 +2750,40 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		// every write path (sys_write, mmap+msync, writev,
 		// copy_file_range, rename) updates mtime. Compare against
 		// the snapshot captured in runCmd just before exec.
-		if floor := rc.writeFloor(written.counted(p, info)); !floor.IsZero() && info.ModTime().Before(floor) {
+		// A file the trace saw written is a product whatever its mtime:
+		// cp -p, tar x and MSBuild's Copy keep their source's. Proven
+		// (counted) where the identity names the incarnation (generation);
+		// bound by birth time alone (birthBound) where the filesystem keeps
+		// no generation, which admits it the same way but proves nothing.
+		// One the trace did not see written is admitted on its times alone.
+		// Everything not counted is named unproven.
+		counted := opened && prod.counted
+		weak := !counted && written.birthBoundAt(p, info)
+		admit := counted || weak
+		if !changedInWindow(info, admit, rc.writeFloor(admit || written.attemptedAt(p, info))) {
 			// Pre-existing AND untouched during the trace. Skip:
 			// it's not a product, regardless of what the trace
 			// thought it saw. Don't emit a witness-only entry —
 			// that would still surface this file in the attestation.
+			prod.close()
 			continue
 		}
-		digest := pathHashIfExists(p, []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
+		var digest map[string]string
+		if opened {
+			digest = prod.digest()
+			prod.close()
+		} else {
+			if beforeProductHash != nil {
+				beforeProductHash(p)
+			}
+			digest = pathHashIfExists(p, []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
+		}
+		if !counted || digest == nil {
+			unproven[p] = true
+		}
+		if weak {
+			birthBound[p] = true
+		}
 		if digest == nil {
 			out[p] = attestation.CaptureEntry{
 				Digest: nil,
@@ -2654,24 +2804,18 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		}
 	}
 
-	// Authoritative product signal: exists-at-exit + modified-in-window.
-	// Any regular file under the tracee's workspace whose mtime is at/after
-	// the command-start instant and that survives at exit is a product the
-	// command produced — even when the (lossy) eBPF write-tap captured NO
-	// write event for it (GitHub's Azure 6.17 kernel dropped entire write
-	// events, e.g. syft's SBOM output) and even when the file was also read
-	// in this step (a one-step build+scan legitimately yields multiple
-	// products — the binary AND its SBOM). This anchors products on
-	// filesystem reality rather than on lossy syscall events. Pure inputs
-	// are excluded for free: a read does not update mtime, so only
-	// written/created files match. Cache classification still runs in the
-	// product attestor (classifyTracePath), so workspace files under cache
-	// patterns are filtered there. Digest comes from the write-tap when we
-	// captured it; otherwise nil and the product attestor hashes the
-	// surviving file at attest time.
-	// CILOCK_DEV_DISABLE_SURVIVOR_WALK is an ablation knob (dev/experiments
-	// only) to isolate the survivor-walk's contribution vs the write-tap /
-	// FAN_CLOSE_WRITE paths. Unset in normal operation.
+	// Survivor walk: a regular file under the tracee's workspace that looks
+	// changed during the trace (mtime and ctime in it) is a product even with
+	// no write event for it: GitHub's Azure 6.17 kernel dropped entire eBPF
+	// write events (syft's SBOM output), and a build server outside the trace
+	// writes with no event at all. It is not proof: `touch -d 2030 input`, or
+	// a chmod plus utimensat, gives an input the build never wrote a fresh
+	// ctime and any mtime. So each one is named (diagnostics.productsUnproven,
+	// GapProductsUnproven), and a policy that wants only products the trace
+	// saw written can refuse them. Digest comes from the write-tap when it
+	// was captured; otherwise nil and the product attestor hashes the
+	// surviving file. CILOCK_DEV_DISABLE_SURVIVOR_WALK skips the walk
+	// (dev/experiments only).
 	if base != "" && !rc.traceStartTime.IsZero() && os.Getenv("CILOCK_DEV_DISABLE_SURVIVOR_WALK") == "" {
 		_ = filepath.Walk(base, func(path string, info os.FileInfo, walkErr error) error {
 			if walkErr != nil {
@@ -2691,7 +2835,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			if _, seen := out[path]; seen {
 				return nil
 			}
-			if info.ModTime().Before(rc.traceStartTime) {
+			if !changedInWindow(info, false, rc.traceStartTime) {
 				return nil
 			}
 			var dm map[string]string
@@ -2701,6 +2845,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 				}
 			}
 			out[path] = attestation.CaptureEntry{Digest: dm, Source: "trace-mtime-survivor"}
+			unproven[path] = true
 			return nil
 		})
 	}
@@ -2724,20 +2869,196 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		out[path] = attestation.CaptureEntry{Digest: nil, Source: "fanotify-close-write-unresolved"}
 	}
 
+	// FAN_CLOSE_WRITE fires on the close of any descriptor opened for
+	// writing, whether or not a byte was written through it, so its digest
+	// is of the final content but its event proves no write: a close-write
+	// product with no write the trace saw is unproven like any other.
+	// Proof binds to bytes read through the descriptor whose identity was
+	// checked: a close-write digest is proven only where that file hashes
+	// to it, and an unresolved one is hashed here, through that descriptor,
+	// rather than by name later in the product attestor.
+	for path, raw := range rc.fanotifyProductDigests {
+		prod, ok := openProductAt(path, written)
+		if !ok || !prod.counted || prod.digest()["sha256"] != fmt.Sprintf("%x", raw[:]) {
+			unproven[path] = true
+		}
+		prod.close()
+	}
+	for path := range rc.fanotifyUnresolvedProducts {
+		prod, ok := openProductAt(path, written)
+		if ok && prod.counted {
+			if d := prod.digest(); d != nil {
+				out[path] = attestation.CaptureEntry{Digest: d, Source: "fanotify-close-write-unresolved"}
+				prod.close()
+				continue
+			}
+		}
+		prod.close()
+		unproven[path] = true
+	}
+	rc.productsUnproven = rc.productsUnproven[:0]
+	rc.productsBirthBound = 0
+	for path := range out {
+		if unproven[path] {
+			rc.productsUnproven = append(rc.productsUnproven, path)
+			if birthBound[path] {
+				rc.productsBirthBound++
+			}
+		}
+	}
+	sort.Strings(rc.productsUnproven)
 	return out
 }
 
-// writtenInWindowAndSurvives reports whether p is a regular file at exit whose
-// mtime is not before the trace started (writeFloor): the test the survivor
-// walk uses, widened for a path the command wrote bytes to.
+// writtenInWindowAndSurvives reports whether p is a regular file at exit that
+// changed during the trace (changedInWindow): written as the trace saw, or
+// with mtime and ctime both in it.
 func (rc *CommandRun) writtenInWindowAndSurvives(p string, written writeEvidence) bool {
 	info, err := os.Stat(p)
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	floor := rc.writeFloor(written.counted(p, info))
-	return floor.IsZero() || !info.ModTime().Before(floor)
+	admit := written.counted(p, info) || written.birthBoundAt(p, info)
+	return changedInWindow(info, admit, rc.writeFloor(admit || written.attemptedAt(p, info)))
 }
+
+// changedInWindow reports whether a file, statted as info, changed at or
+// after floor. mtime is the build's to set (utimensat: cp -p, tar x, MSBuild's
+// Copy and .NET's File.Copy all give a copy its source's mtime), so it never
+// decides alone:
+//
+//   - ctime is set by the kernel on every change, and user space cannot set
+//     it. Where the platform reports it, a file whose ctime is before floor
+//     has not changed since, whatever its mtime says (one set ahead before the
+//     trace, by the harness or anyone else, admits nothing).
+//   - counted is a write the trace saw the kernel make to this file (bytes
+//     written, a truncation, a creation). It admits the file with any mtime.
+//   - Otherwise the mtime must also be at or after floor. Even then the file
+//     only looks changed: a ctime moves on a chmod, a link or a utimensat
+//     too, which change no content, so TraceOutputs names such a product as
+//     unproven.
+//
+// Where ctime is not reported (Windows' stat), counted decides, and mtime
+// decides the rest.
+func changedInWindow(info os.FileInfo, counted bool, floor time.Time) bool {
+	if floor.IsZero() {
+		return true
+	}
+	if id, ok := identityFromInfo(info); ok && time.Unix(id.ctimeSec, id.ctimeNsec).Before(floor) {
+		return false
+	}
+	return counted || !info.ModTime().Before(floor)
+}
+
+// birthBoundAt reports whether the file at p, which stats as info, is a file
+// the trace saw written as far as dev, ino and the birth time ptrace read
+// can tell, on a filesystem that keeps no inode generation: admitted as
+// written, never proof (counted).
+func (w writeEvidence) birthBoundAt(p string, info os.FileInfo) bool {
+	id, ok := fileIDOf(info)
+	if !ok {
+		return false
+	}
+	if _, hit := w.inodes[id]; !hit || !w.bornAsWritten(p, id) || readInodeGeneration == nil {
+		return false
+	}
+	got, err := readInodeGeneration(p)
+	return errors.Is(err, errNoGeneration) && got.dev == id.dev && got.ino == id.ino
+}
+
+// bornAsWritten reports whether the file at p, whose dev and ino are id's,
+// has a birth time some write of that inode recorded. A file whose birth time
+// cannot be read, or is another, is a reuse of the number by a file nobody
+// wrote.
+func (w writeEvidence) bornAsWritten(p string, id fileID) bool {
+	bs := w.births[id]
+	if len(bs) == 0 || readFileBirth == nil {
+		return false
+	}
+	b, ok := readFileBirth(p)
+	if !ok {
+		return false
+	}
+	_, hit := bs[b]
+	return hit
+}
+
+// beforeProductHash, when set (tests), runs between TraceOutputs' identity
+// check of a product and its hash.
+var beforeProductHash func(path string)
+
+// openIdentity opens the file at a path once, read-only, without following a
+// symlink or blocking on a FIFO. Set where written files are recorded by
+// identity (Linux); elsewhere nil, and nothing is proven.
+var openIdentity func(path string) (*os.File, error)
+
+// readFileGeneration reports the fileID of an open file, generation
+// included, or errNoGeneration with dev and ino where the filesystem keeps
+// none. Set with openIdentity.
+var readFileGeneration func(f *os.File) (fileID, error)
+
+// openProduct is one open of a product's path: what TraceOutputs reads about
+// the file (its fstat, whether the trace saw it written) and the bytes it
+// hashes all come from the same descriptor, so a file renamed over the path
+// after the check cannot carry the written file's proof with its own digest.
+type openProduct struct {
+	path    string
+	f       *os.File
+	info    os.FileInfo
+	counted bool
+}
+
+// openProductAt opens p (openIdentity) and checks the open file against the
+// files the trace saw written. ok is false where p cannot be opened that way
+// (gone, a symlink, unreadable, or no opener on this platform): then nothing
+// about p is proven.
+func openProductAt(p string, written writeEvidence) (*openProduct, bool) {
+	if openIdentity == nil {
+		return nil, false
+	}
+	f, err := openIdentity(p)
+	if err != nil {
+		return nil, false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, false
+	}
+	return &openProduct{path: p, f: f, info: info, counted: info.Mode().IsRegular() && written.countedFile(f, info)}, true
+}
+
+// digest hashes the open file (SHA-256), or nil if it cannot be read.
+func (o *openProduct) digest() map[string]string {
+	if o == nil {
+		return nil
+	}
+	if beforeProductHash != nil {
+		beforeProductHash(o.path)
+	}
+	if _, err := o.f.Seek(0, io.SeekStart); err != nil {
+		return nil
+	}
+	ds, err := cryptoutil.CalculateDigestSetFromOpenFileInfo(o.f, o.info, o.path, []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
+	if err != nil {
+		return nil
+	}
+	m, err := ds.ToNameMap()
+	if err != nil {
+		return nil
+	}
+	return m
+}
+
+func (o *openProduct) close() {
+	if o != nil {
+		_ = o.f.Close()
+	}
+}
+
+// readFileBirth reads the birth time of the file at a path. Set where a
+// tracer records birth times of written files (Linux); elsewhere nil.
+var readFileBirth func(path string) (time.Time, bool)
 
 // readInodeGeneration opens the file at a path and reports its fileID,
 // generation included. Set only where a tracer records written files (Linux eBPF);
@@ -2773,8 +3094,9 @@ func fileIDOf(info os.FileInfo) (fileID, bool) {
 // came to nothing all leave records. So where the tracer reports, from the
 // return of every write path, the file the kernel wrote (fexit on vfs_write,
 // vfs_writev, vfs_copy_file_range, do_splice_direct, do_splice: dev, ino,
-// generation), plus the files mapped shared and writable, only those files
-// count, at whatever name they have at exit, and no name speaks for anything.
+// generation), only those files count, at whatever name they have at exit,
+// and no name speaks for anything. A file mapped shared and writable is an
+// attempt (mapped): it widens the mtime floor and counts as no write.
 // Without every one of those hooks (ptrace, a kernel missing one) the names
 // are all the evidence there is, and the attestation lists the missing hooks.
 //
@@ -2785,38 +3107,83 @@ func fileIDOf(info os.FileInfo) (fileID, bool) {
 // it reports none, whatever holds the reused number was created during the
 // run, so its mtime is not before the start.
 type writeEvidence struct {
-	byName map[string]bool     // nil when files decide
-	files  map[fileID]struct{} // written files, generation included
-	inodes map[fileID]struct{} // the same, generation zeroed
+	attempted map[string]bool                   // writes by name, and writes that may have happened: they widen the floor, and prove nothing; nil when files decide
+	files     map[fileID]struct{}               // written files, generation included
+	inodes    map[fileID]struct{}               // the same, generation zeroed
+	mapped    map[fileID]struct{}               // files mapped shared and writable, generation zeroed: an attempt
+	births    map[fileID]map[time.Time]struct{} // birth times of written files, generation zeroed, where known
 }
 
-// newWriteEvidence takes the paths written by name and whether the trace
-// reported written files (filesSeen); with them, names do not count.
-func newWriteEvidence(counted map[string]bool, filesSeen bool, procs []ProcessInfo) writeEvidence {
-	w := writeEvidence{files: make(map[fileID]struct{}), inodes: make(map[fileID]struct{})}
-	if !filesSeen {
-		w.byName = counted
+// attemptedAt reports whether the trace has an attempt at a write to p,
+// which stats as info: by name, as a file mapped shared and writable, or as a
+// written dev and ino with nothing to name the incarnation (slotOnly).
+func (w writeEvidence) attemptedAt(p string, info os.FileInfo) bool {
+	if w.attempted[p] {
+		return true
 	}
+	id, ok := fileIDOf(info)
+	if !ok {
+		return false
+	}
+	_, mapped := w.mapped[id]
+	return mapped || w.slotOnly(p, id)
+}
+
+// slotOnly reports whether a written file's dev and ino match the file at p
+// with nothing to tell whether it is the same incarnation: no birth time
+// recorded for it, and a filesystem that reports no generation. A known
+// generation or birth time that differs is another file, not an attempt.
+func (w writeEvidence) slotOnly(p string, id fileID) bool {
+	if _, hit := w.inodes[id]; !hit || len(w.births[id]) > 0 {
+		return false
+	}
+	if readInodeGeneration == nil {
+		return true
+	}
+	got, err := readInodeGeneration(p)
+	return errors.Is(err, errNoGeneration) && got.dev == id.dev && got.ino == id.ino
+}
+
+// newWriteEvidence gathers the files the processes wrote and mapped. The
+// paths written by name are not evidence of a write to the file at the path
+// at exit; TraceOutputs files them as attempts.
+func newWriteEvidence(procs []ProcessInfo) writeEvidence {
+	w := writeEvidence{files: make(map[fileID]struct{}), inodes: make(map[fileID]struct{}), mapped: make(map[fileID]struct{}),
+		births: make(map[fileID]map[time.Time]struct{})}
 	for i := range procs {
+		for id, bs := range procs[i].writtenBirths {
+			id.gen = 0
+			if w.births[id] == nil {
+				w.births[id] = make(map[time.Time]struct{})
+			}
+			for b := range bs {
+				w.births[id][b] = struct{}{}
+			}
+		}
 		for id := range procs[i].writtenInodes {
 			w.files[id] = struct{}{}
 			id.gen = 0
 			w.inodes[id] = struct{}{}
 		}
+		for id := range procs[i].mappedInodes {
+			id.gen = 0
+			w.mapped[id] = struct{}{}
+		}
 	}
 	return w
 }
 
-// counted reports whether p, which stats as info, was written: as a file the
-// tracer saw bytes reach, or by name where names are the only evidence.
-// Anything that leaves the file at p unidentified (no inode in info, a file
-// that could not be opened to read its generation, or one that is not the
-// file info described) is not a match; only a filesystem that keeps no
-// generation lets dev and ino decide alone.
+// counted reports whether p, which stats as info, was written: whether it is
+// a file the tracer saw bytes reach (eBPF's write hooks, ptrace's descriptor
+// pinned across the write) or one an O_CREAT|O_EXCL open made. A name counts
+// for nothing here (attemptedAt). Dev and ino name a slot that the next file
+// made after an unlink can reuse, so the match must also name the
+// incarnation, and only the inode generation does: a birth time comes from
+// the coarse clock and repeats within a tick (birthBoundAt). Anything that
+// leaves the file at p unidentified (no inode in info, a file that could not
+// be opened to read its generation, one that is not the file info
+// described, or a filesystem that reports no generation) is not a match.
 func (w writeEvidence) counted(p string, info os.FileInfo) bool {
-	if w.byName[p] {
-		return true
-	}
 	if info == nil {
 		return false
 	}
@@ -2824,17 +3191,38 @@ func (w writeEvidence) counted(p string, info os.FileInfo) bool {
 	if !ok {
 		return false
 	}
-	if _, hit := w.inodes[id]; !hit || readInodeGeneration == nil {
-		return hit
+	if _, hit := w.inodes[id]; !hit {
+		return false
+	}
+	if readInodeGeneration == nil {
+		return false
 	}
 	got, err := readInodeGeneration(p)
 	if got.dev != id.dev || got.ino != id.ino {
 		return false
 	}
-	if errors.Is(err, errNoGeneration) {
-		return true
-	}
+	// With no generation, dev, ino and even a birth time (coarse clock) do
+	// not tell the written file from another made in its inode number after
+	// it was freed: birthBoundAt, never proof.
 	if err != nil {
+		return false
+	}
+	_, hit := w.files[got]
+	return hit
+}
+
+// countedFile is counted for an open file, which fstats as info: the
+// identity and generation are read from that descriptor, never by name.
+func (w writeEvidence) countedFile(f *os.File, info os.FileInfo) bool {
+	id, ok := fileIDOf(info)
+	if !ok {
+		return false
+	}
+	if _, hit := w.inodes[id]; !hit || readFileGeneration == nil {
+		return false
+	}
+	got, err := readFileGeneration(f)
+	if err != nil || got.dev != id.dev || got.ino != id.ino {
 		return false
 	}
 	_, hit := w.files[got]
