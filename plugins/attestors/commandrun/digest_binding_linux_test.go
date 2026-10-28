@@ -442,15 +442,19 @@ func TestDigestForPath_NonRegularPathIsNeverHashed(t *testing.T) {
 		t.Skipf("skipping: mkfifo unavailable here: %v", err)
 	}
 	pctx := newDigestTestContext(t)
-	done := make(chan struct{})
+	// The goroutine only sends; the verdict is reported here. If the open
+	// hangs, the test fails and returns while the goroutine is still
+	// blocked, and a t.Error from it then would panic the package.
+	digested := make(chan bool, 1)
 	go func() {
-		defer close(done)
-		if _, ok := pctx.digestForPath(fifo); ok {
-			t.Error("a FIFO must never yield a digest")
-		}
+		_, ok := pctx.digestForPath(fifo)
+		digested <- ok
 	}()
 	select {
-	case <-done:
+	case ok := <-digested:
+		if ok {
+			t.Error("a FIFO must never yield a digest")
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("digestForPath blocked on a FIFO with no writer")
 	}

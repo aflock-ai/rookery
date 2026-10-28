@@ -119,6 +119,20 @@ func runCrossLang(t *testing.T, workingDir string, argv []string, envKV []string
 	// where the build user owns the workspace.
 	makeTraceeWorkspaceAccessible(filepath.Join(workingDir, "_unused"))
 
+	c, err := traceCrossLang(workingDir, argv, t.Logf)
+	if err != nil {
+		t.Fatalf("attestation ctx: %v", err)
+	}
+	c.t = t
+	return c
+}
+
+// traceCrossLang is runCrossLang's trace without the *testing.T setup
+// (environment, skip, workspace ownership), so a test can run several at
+// once from its own goroutines: a goroutine other than the test's must not
+// call t.Fatal, t.Skip or t.Setenv. logf may be called from any goroutine.
+// The returned capture's t is unset.
+func traceCrossLang(workingDir string, argv []string, logf func(string, ...any)) (*xlangCapture, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -129,7 +143,7 @@ func runCrossLang(t *testing.T, workingDir string, argv []string, envKV []string
 		attestation.WithHashes(defaultHashes()),
 	)
 	if err != nil {
-		t.Fatalf("attestation ctx: %v", err)
+		return nil, err
 	}
 
 	silent := true
@@ -146,22 +160,21 @@ func runCrossLang(t *testing.T, workingDir string, argv []string, envKV []string
 	// tracer can distinguish cache/temp from real products.
 	matcher, errs := attestation.NewCachePathMatcher(attestation.ResolveCachePatterns(attestation.CachePatternOptions{}))
 	if len(errs) > 0 {
-		t.Logf("cache matcher had %d invalid patterns (continuing): %v", len(errs), errs[0])
+		logf("cache matcher had %d invalid patterns (continuing): %v", len(errs), errs[0])
 	}
 	rc.SetCacheMatcher(matcher)
 
 	if err := rc.Attest(actx); err != nil {
-		t.Logf("Attest returned (may be expected for non-zero exit): %v", err)
+		logf("Attest returned (may be expected for non-zero exit): %v", err)
 	}
 
 	return &xlangCapture{
-		t:              t,
 		rc:             rc,
 		Materials:      rc.TraceInputs(),
 		Intermediates:  rc.TraceIntermediates(),
 		Products:       rc.TraceOutputs(),
 		CacheArtifacts: rc.TraceCacheArtifacts(),
-	}
+	}, nil
 }
 
 // matchPath matches a capture key against a query in two modes:

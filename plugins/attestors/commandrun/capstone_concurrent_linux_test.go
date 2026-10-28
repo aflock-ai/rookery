@@ -72,6 +72,14 @@ func TestCapstone_ConcurrentAttestations(t *testing.T) {
 		foreignSeen  []string // sentinels from OTHER runs that leaked in
 	}
 
+	// Everything that may fail or skip the test runs here, on the test's
+	// goroutine: the workers below only record errors.
+	dirs := make([]string, N)
+	for i := range dirs {
+		dirs[i] = freshWorkspace(t, fmt.Sprintf("concurrent-%d", i))
+		makeTraceeWorkspaceAccessible(filepath.Join(dirs[i], "_unused"))
+	}
+
 	results := make([]result, N)
 	var wg sync.WaitGroup
 	for i := 0; i < N; i++ {
@@ -86,7 +94,7 @@ func TestCapstone_ConcurrentAttestations(t *testing.T) {
 			// the OTHER workers' sentinels appear in its attestation
 			// (cross-contamination check).
 			r.sentinel = fmt.Sprintf("CONCURRENT-CILOCK-WORKER-%d-SENTINEL-%d", idx, idx*1000+42)
-			dir := freshWorkspace(t, fmt.Sprintf("concurrent-%d", idx))
+			dir := dirs[idx]
 			src := fmt.Sprintf(`#include <stdio.h>
 int main(void) { puts("%s"); return 0; }
 `, r.sentinel)
@@ -94,7 +102,11 @@ int main(void) { puts("%s"); return 0; }
 				r.err = fmt.Errorf("write source: %w", err)
 				return
 			}
-			cap := runCrossLang(t, dir, []string{"cc", "-O0", "-o", "hello", "hello.c"}, nil)
+			cap, err := traceCrossLang(dir, []string{"cc", "-O0", "-o", "hello", "hello.c"}, t.Logf)
+			if err != nil {
+				r.err = err
+				return
+			}
 			if cap.rc.ExitCode != 0 {
 				r.err = fmt.Errorf("build failed (exit=%d) under concurrent attestation", cap.rc.ExitCode)
 				return
