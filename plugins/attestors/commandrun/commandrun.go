@@ -1330,16 +1330,15 @@ type TraceDiagnostics struct {
 	// are missing).
 	FanotifyDigestsCapHit uint64 `json:"fanotifyDigestsCapHit,omitempty"`
 
-	// CacheReadsSkipped is the count of read opens the eBPF hasher
-	// released WITHOUT hashing because the path classified as
-	// build-internal cache/temp (Go module cache, GOCACHE, /tmp). These
-	// are content-addressed storage pinned by lockfiles, not products
-	// and not meaningful materials. Skipping them removes the dominant
-	// hash load on cold builds and avoids churning-cache TOCTOU
-	// failures that would otherwise inflate FallbackHashFailures /
-	// HashFailureSilentDrops. High here + low drops = the optimization
-	// is working as intended, not a sign of lost data.
+	// CacheReadsSkipped was the count of read opens the eBPF hasher
+	// dropped, unrecorded, because the path matched a cache pattern (Go
+	// module cache, GOCACHE, temp): every module-cache dependency read was
+	// lost from the materials. No read is dropped any more and it is no
+	// longer set; it stays so an older attestation still reads.
 	CacheReadsSkipped uint64 `json:"cacheReadsSkipped,omitempty"`
+	// CacheReadsRecorded counts the eBPF tracer's read opens of paths the
+	// cache patterns name, recorded as materials like every other read.
+	CacheReadsRecorded uint64 `json:"cacheReadsRecorded,omitempty"`
 
 	// ProductsExcludedAsCache is the count of traced writes the product
 	// attestor's cache patterns removed from the product set, with
@@ -1381,10 +1380,9 @@ type TraceDiagnostics struct {
 	// ProductsUnproven too.
 	ProductsBirthBound uint64 `json:"productsBirthBound,omitempty"`
 
-	// FanotifyCacheSkips is the same idea for the fanotify gate: opens
-	// the synchronous handler released without hashing because the path
-	// classified as cache/temp. Reduces handler latency → fewer
-	// timeouts / queue overflows.
+	// FanotifyCacheSkips was the fanotify gate's count of opens released
+	// without hashing because the path matched a cache pattern. The gate
+	// no longer skips them (they are materials) and it is no longer set.
 	FanotifyCacheSkips uint64 `json:"fanotifyCacheSkips,omitempty"`
 
 	// FanotifyIgnoreMarksAdded / FanotifyIgnoreMarkErrors report the
@@ -2035,11 +2033,9 @@ type CommandRun struct {
 	// failure count masks real holes or harmless retries.
 	hashSilentByDigest uint64
 	hashSilentByDedup  uint64
-	// cacheReadsSkipped stashes the eBPF hasher's count of read opens
-	// released without hashing because the path classified as
-	// build-internal cache/temp (cacheMatcher). Surfaced into
-	// Summary.Diagnostics so the skip is transparent.
-	cacheReadsSkipped uint64
+	// cacheReadsRecorded stashes the eBPF tracer's count of read opens of
+	// paths the cache patterns name (Summary.Diagnostics.CacheReadsRecorded).
+	cacheReadsRecorded uint64
 
 	// resolvedCaptureMode records which capture-mode the framework
 	// selected for this run ("trace", "walk", "ima"). Populated by
@@ -3862,11 +3858,10 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// Build the cache classifier up front so the trace can consult
 		// it DURING capture (the product attestor's SetCacheMatcher runs
 		// later, after the trace). Same patterns the product attestor
-		// uses, so capture-time skips and product-time classification
-		// agree. fanotify + the eBPF hasher skip these paths to avoid
-		// hashing build-internal cache (Go module cache, GOCACHE, /tmp)
-		// — the dominant open volume on cold builds and the main drop /
-		// overhead source.
+		// uses. They classify what the build WROTE (a cache entry is no
+		// product); a READ under them is a material like any other, so
+		// neither fanotify nor the eBPF hasher skips one: the module cache
+		// holds the dependency source a vulnerability match runs on.
 		// Pinned to the tracee's workdir (c.Dir) so the generic temp-root
 		// patterns do not classify the build's own tree when it runs from
 		// /tmp, /var/tmp or macOS $TMPDIR: otherwise the hasher skips every
@@ -3878,16 +3873,12 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 				r.cacheMatcher = m
 			}
 		}
-		var cacheSkip func(string) bool
-		if r.cacheMatcher != nil {
-			cacheSkip = r.cacheMatcher.Matches
-		}
 		// Optional fanotify integrity gate. When enabled, EVERY
 		// open() of a file under the workspace mount is synchronously
 		// hashed by the kernel-blocking fanotify handler — zero drops
 		// by construction. Falls back to BPF-only if the env var
 		// requests auto-mode and fanotify is unavailable.
-		fanSession, fanOutcome, err := maybeStartFanotify(c.Dir, cacheSkip, buildEnvValue(c.Env, "TMPDIR"), buildEnvValue(c.Env, "HOME"))
+		fanSession, fanOutcome, err := maybeStartFanotify(c.Dir, nil, buildEnvValue(c.Env, "TMPDIR"), buildEnvValue(c.Env, "HOME"))
 		if err != nil {
 			return err
 		}
@@ -4087,7 +4078,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			}
 			r.Summary.Diagnostics.UnhashedOpensTotal = unhashedTotal
 			r.Summary.Diagnostics.HashFailureSilentDrops = r.hashSilentByDigest + r.hashSilentByDedup
-			r.Summary.Diagnostics.CacheReadsSkipped = r.cacheReadsSkipped
+			r.Summary.Diagnostics.CacheReadsRecorded = r.cacheReadsRecorded
 			r.Summary.Diagnostics.ExecCmdlinesUnread = r.execCmdlinesUnread
 			r.Summary.Diagnostics.ExecCmdlinesTruncated = r.execCmdlinesTruncated
 			r.Summary.Diagnostics.EBPFNamesUnverified = r.ebpfNamesUnverified

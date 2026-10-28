@@ -270,9 +270,9 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// fallbackFailures: openat-time path-hash failures on the no-fanotify
 	// fallback path (file gone / perm denied) → an honest nil-digest hole.
 	var fallbackFailures atomic.Uint64
-	// cacheReadsSkipped: read opens released without hashing because the path
-	// classified as build-internal cache/temp (pctx.cacheMatcher).
-	var cacheReadsSkipped atomic.Uint64
+	// cacheReadsRecorded: read opens of paths the cache patterns name (module
+	// cache, GOCACHE, temp), recorded as materials like any other read.
+	var cacheReadsRecorded atomic.Uint64
 	// poolHashesDeferred: captured opens the pool did not hash because
 	// fanotify already held the path's digest (see fanotifyHoldsDigest).
 	var poolHashesDeferred atomic.Uint64
@@ -600,21 +600,14 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		// A readable open that can also change the file is a read AND a
 		// write: record the write here, then hash it as a read below.
 		recordEBPFWriteIntent(pctx, ev)
-		// Build-internal cache/temp reads (Go module cache,
-		// GOCACHE, /tmp scratch) are content-addressed storage
-		// pinned by lockfiles, not meaningful materials. Skip
-		// hashing them: on a cold build they are the bulk of
-		// opens, and they churn (created/renamed in ms) so the
-		// path-hash fallback racemost often FAILS — those
-		// failures otherwise inflate fallbackHashFailures /
-		// hashFailureSilentDrops and break --require-zero-drops.
-		// We do NOT record an open for them (no nil-digest gap).
+		// A read under the cache patterns (Go module cache, GOCACHE,
+		// temp) is a material like any other: the module cache is
+		// where a Go build reads its dependencies' source, the evidence
+		// a vulnerability match runs on. The patterns classify what a
+		// build WROTE; they never drop what it read. Counted so a
+		// verifier can see how much of the read set they cover.
 		if pctx.cacheMatcher != nil && pctx.cacheMatcher.Matches(ev.Path) {
-			cacheReadsSkipped.Add(1)
-			if ph.file != nil {
-				_ = ph.file.Close()
-			}
-			return
+			cacheReadsRecorded.Add(1)
 		}
 		// fanotify is the authoritative content source: don't hash
 		// here, just record the open so fanotify reconciliation can
@@ -780,7 +773,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.fallbackHashFailures = fallbackFailures.Load()
 	r.hashSilentByDigest = hashSilentByDigest.Load()
 	r.hashSilentByDedup = hashSilentByDedup.Load()
-	r.cacheReadsSkipped = cacheReadsSkipped.Load()
+	r.cacheReadsRecorded = cacheReadsRecorded.Load()
 	switch {
 	case oDrops > 0 || rDrops > 0:
 		log.Errorf("(ebpf) RINGBUF DROPS — attestation has gaps: openat=%d read_tap=%d  "+
