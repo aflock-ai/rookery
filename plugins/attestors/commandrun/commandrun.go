@@ -1424,11 +1424,13 @@ type TraceDiagnostics struct {
 	FanotifyKernelDenials uint64 `json:"fanotifyKernelDenials,omitempty"`
 	// FanotifyPreStartEvents counts events the handler read between arming
 	// the marks and learning the build's process group, placed by their
-	// group leader's parent (#15892); FanotifyPreStartUndecided those it
-	// could not place, taken as foreign: the fanotify-pre-start gap.
+	// group leader's parent (#15892); FanotifyPreStartBuild those placed as
+	// the build's; FanotifyPreStartUndecided those it could not place, taken
+	// as foreign: the fanotify-pre-start gap.
 	// FanotifyPreStartWindowMicros is how long that window lasted.
 	FanotifyPreStartEvents       uint64 `json:"fanotifyPreStartEvents,omitempty"`
 	FanotifyPreStartUndecided    uint64 `json:"fanotifyPreStartUndecided,omitempty"`
+	FanotifyPreStartBuild        uint64 `json:"fanotifyPreStartBuild,omitempty"`
 	FanotifyPreStartWindowMicros uint64 `json:"fanotifyPreStartWindowMicros,omitempty"`
 	// FanotifyCloseWritesNoFd counts close-writes the kernel delivered with
 	// no fd: writes to a file the trace cannot name, in fanotify-events-lost.
@@ -1967,6 +1969,7 @@ type CommandRun struct {
 	fanotifyUnobservedRewriteWindows, fanotifySharedWritesWhileIgnored    uint64
 	fanotifyReaderFailures, fanotifyKernelDenials, fanotifyInflightStalls uint64
 	fanotifyPreStartEvents, fanotifyPreStartUndecided                     uint64
+	fanotifyPreStartBuild                                                 uint64
 	fanotifyPreStartWindowNanos, fanotifyCloseWritesNoFd                  uint64
 	// fanotifyOnlyDigests holds paths fanotify hashed that no
 	// process recorded an open for. Surfaced at end-of-trace to
@@ -3990,6 +3993,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.fanotifyInflightStalls = fanStats.InflightStalls
 			r.fanotifyPreStartEvents = fanStats.PreStartEvents
 			r.fanotifyPreStartUndecided = fanStats.PreStartUndecided
+			r.fanotifyPreStartBuild = fanStats.PreStartBuild
 			r.fanotifyPreStartWindowNanos = fanStats.PreStartWindowNanos
 			r.fanotifyCloseWritesNoFd = fanStats.CloseWritesNoFd
 		}
@@ -4071,6 +4075,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.FanotifyInflightStalls = r.fanotifyInflightStalls
 			r.Summary.Diagnostics.FanotifyPreStartEvents = r.fanotifyPreStartEvents
 			r.Summary.Diagnostics.FanotifyPreStartUndecided = r.fanotifyPreStartUndecided
+			r.Summary.Diagnostics.FanotifyPreStartBuild = r.fanotifyPreStartBuild
 			r.Summary.Diagnostics.FanotifyPreStartWindowMicros = r.fanotifyPreStartWindowNanos / 1000
 			r.Summary.Diagnostics.FanotifyCloseWritesNoFd = r.fanotifyCloseWritesNoFd
 			if len(r.fanotifyOnlyDigests) > 0 {

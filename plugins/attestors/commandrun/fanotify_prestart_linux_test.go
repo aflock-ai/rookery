@@ -68,9 +68,18 @@ func TestFanotifyPreStartWindowPlacesTheBuildsOwnEvents(t *testing.T) {
 				t.Fatalf("attest: %v", err)
 			}
 			d := rc.Summary.Diagnostics
-			t.Logf("pre-start window %d µs, %d events placed, %d undecided", d.FanotifyPreStartWindowMicros, d.FanotifyPreStartEvents, d.FanotifyPreStartUndecided)
+			t.Logf("pre-start window %d µs, %d events placed, %d the build's, %d undecided", d.FanotifyPreStartWindowMicros,
+				d.FanotifyPreStartEvents, d.FanotifyPreStartBuild, d.FanotifyPreStartUndecided)
 			if d.FanotifyPreStartWindowMicros == 0 {
 				t.Error("the pre-start window was not measured")
+			}
+			// The build's own exec and loader opens land in the window on
+			// every run (c.Start returns only after the exec). They must be
+			// placed as the build's: a gate that rejected everything as
+			// foreign would leave undecided at 0 too, so that alone proves
+			// nothing (Codex, #15895).
+			if d.FanotifyPreStartBuild == 0 {
+				t.Errorf("no pre-start event was placed as the build's (%d placed in all)", d.FanotifyPreStartEvents)
 			}
 			if d.FanotifyPreStartUndecided != 0 {
 				t.Errorf("%d pre-start events undecided in a plain build", d.FanotifyPreStartUndecided)

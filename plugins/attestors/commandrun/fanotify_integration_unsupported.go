@@ -40,6 +40,7 @@ type fanotifyStatsStub struct {
 	InflightStalls           uint64
 	PreStartEvents           uint64
 	PreStartUndecided        uint64
+	PreStartBuild            uint64
 	PreStartWindowNanos      uint64
 	CloseWritesNoFd          uint64
 }
