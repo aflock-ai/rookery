@@ -262,10 +262,13 @@ func triggerForeignWriter(t *testing.T, ctl string, want, buildPid int) int {
 // control directory TempDir cleanup has already removed, forever.
 func TestForeignWriterDoesNotOutliveItsTest(t *testing.T) {
 	var pid int
-	t.Run("skips before the trigger", func(t *testing.T) {
+	// The subtest ends before the trigger, as an e2e test does when
+	// fanotify.Probe refuses. It returns rather than skips: the kernel
+	// matrix counts every skip as a finding, and what matters here is
+	// only that the test ended and its cleanup ran.
+	t.Run("ends before the trigger", func(t *testing.T) {
 		ctl := t.TempDir()
 		pid = startForeignWriter(t, ctl, filepath.Join(ctl, "target"))
-		t.Skip("as the e2e tests do when fanotify.Probe refuses")
 	})
 	if pid <= 0 {
 		t.Fatal("foreign writer recorded no pid")
