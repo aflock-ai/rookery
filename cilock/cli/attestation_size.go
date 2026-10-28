@@ -106,6 +106,10 @@ func formatStatementTooLarge(e *workflow.StatementTooLargeError) error {
 		fmt.Fprintf(&b, ", so one envelope this size would cost about %.0f s per push", cost)
 	}
 	b.WriteString(".")
+	if len(e.Detached) > 0 {
+		fmt.Fprintf(&b, "\n  already moved into signed companions: %s; the contributors below are what remained",
+			strings.Join(e.Detached, ", "))
+	}
 	if len(e.Contributors) > 0 {
 		b.WriteString("\n  largest contributors:")
 	}

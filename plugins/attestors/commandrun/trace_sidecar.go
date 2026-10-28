@@ -26,6 +26,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/invopop/jsonschema"
 )
@@ -372,4 +373,26 @@ var _ attestation.TraceHydrator = (*SkeletonDecoder)(nil)
 func init() {
 	attestation.RegisterAttestation(skeletonDecoderName, SkeletonType, RunType,
 		func() attestation.Attestor { return newSkeletonDecoder() })
+}
+
+var _ attestation.SizeDetacher = (*CommandRun)(nil)
+
+// DetachForSize moves the trace into its companion whatever its size, because
+// the collection carrying it is over the signing limit (attestation.SizeDetacher).
+// The split threshold only says when a trace is too big ON ITS OWN; a 3.9 MiB
+// trace beside other attestors can still put the statement over. An operator
+// who set the threshold to 0 ("never split") is respected.
+func (rc *CommandRun) DetachForSize() (string, bool) {
+	if rc.traceOut != nil || rc.traceSplitThreshold <= 0 || len(rc.Processes) == 0 {
+		return "", false
+	}
+	saved := rc.traceSplitThreshold
+	rc.traceSplitThreshold = 1
+	err := rc.splitTraceIfLarge()
+	rc.traceSplitThreshold = saved
+	if err != nil {
+		log.Errorf("command-run: %v", err)
+		return "", false
+	}
+	return "command-run process trace", rc.traceOut != nil
 }

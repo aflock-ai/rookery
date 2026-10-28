@@ -228,7 +228,10 @@ type Attestor struct {
 	maxProducts int
 	// coverageGaps is signed in the predicate; limitWarning and
 	// limitContributors are the operator-facing account of the same gap.
-	coverageGaps      []CoverageGap
+	coverageGaps []CoverageGap
+	// treePairs is the product set the tree was built from, kept so
+	// DetachForSize can move the leaves into the inventory after the fact.
+	treePairs         []productPair
 	limitWarning      string
 	limitContributors []contributor
 
@@ -956,6 +959,7 @@ func (a *Attestor) buildTree() error {
 // finishTree runs once the tree is built: the compact inventory, then the
 // over-limit warning, which names that inventory's digest.
 func (a *Attestor) finishTree(pairs []productPair) error {
+	a.treePairs = pairs
 	a.Inventory, a.inventoryBytes = nil, nil
 	if a.compactInventory {
 		if err := a.finishInventory(pairs); err != nil {

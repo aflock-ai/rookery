@@ -123,3 +123,24 @@ func (a *Attestor) HydrateInventory(body []byte) error {
 	a.leaves, a.products, a.inventoryBytes = leaves, products, bytes.Clone(body)
 	return nil
 }
+
+var _ attestation.SizeDetacher = (*Attestor)(nil)
+
+// DetachForSize moves inline leaves into the detached product inventory
+// because the collection carrying them is over the signing limit
+// (attestation.SizeDetacher). Only a compact attestor has an inventory to
+// move them to; a legacy one keeps its inline form.
+func (a *Attestor) DetachForSize() (string, bool) {
+	if !a.compactInventory || a.Inventory != nil || a.TreeSize == 0 {
+		return "", false
+	}
+	saved := a.inlineInventoryBytes
+	a.inlineInventoryBytes = 0
+	err := a.finishInventory(a.treePairs)
+	a.inlineInventoryBytes = saved
+	if err != nil || a.Inventory == nil {
+		a.Inventory, a.inventoryBytes = nil, nil
+		return "", false
+	}
+	return "product leaves", true
+}

@@ -384,3 +384,18 @@ func TestFormatStatementTooLargeStillSaysRedirectWhenStdoutIsTheBulk(t *testing.
 	require.Contains(t, msg, "redirect the noisy stream")
 	require.NotContains(t, msg, "process tree")
 }
+
+// A statement still over the limit after its attestors moved their bulk into
+// companions says so, so the operator reads the breakdown as what REMAINED and
+// does not chase the trace that already moved.
+func TestFormatStatementTooLargeSaysWhatAlreadyMoved(t *testing.T) {
+	msg := formatStatementTooLarge(&workflow.StatementTooLargeError{
+		PredicateType: attestation.CollectionType,
+		Bytes:         5 << 20,
+		Limit:         4 << 20,
+		Detached:      []string{"command-run process trace", "product leaves"},
+		Contributors:  []workflow.StatementContributor{{Type: commandrun.SkeletonType, Bytes: 5 << 20}},
+	}).Error()
+	require.Contains(t, msg, "already moved into signed companions: command-run process trace, product leaves")
+	require.Less(t, strings.Index(msg, "already moved"), strings.Index(msg, "largest contributors"))
+}

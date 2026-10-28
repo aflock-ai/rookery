@@ -124,6 +124,10 @@ type StatementTooLargeError struct {
 	// Contributors lists the largest predicates in the statement, largest
 	// first, at most MaxStatementContributors entries.
 	Contributors []StatementContributor
+	// Detached names what was already moved into signed companions before
+	// the statement was measured again and still refused, so the breakdown is
+	// read as what REMAINED.
+	Detached []string
 }
 
 func (e *StatementTooLargeError) Error() string {

@@ -389,6 +389,15 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 	// from-bundles` sidecar discovery, PR #186).
 	parentSubjects := collectParentSubjects(runCtx, ro.additionalSubjects)
 
+	// A collection over the signing limit first asks its attestors to move
+	// their bulk into signed companions (attestation.SizeDetacher). It runs
+	// here, before the companion loop below, so a companion created now is
+	// signed and ordered ahead of the collection that names it.
+	detached, err := detachForSize(ro, runCtx)
+	if err != nil {
+		return result, err
+	}
+
 	legs := make([]AttestorErrorLeg, 0)
 	for _, r := range runCtx.CompletedAttestors() {
 		if r.Error != nil { //nolint:nestif
@@ -494,26 +503,46 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 		attestorErr = &AttestorRunErrors{Legs: legs}
 	}
 
-	// Filter attestors for collection - exclude those that are exported separately
-	var attestorsForCollection []attestation.CompletedAttestor
+	collectionResult, collectionType := buildCollection(ro, runCtx)
+	if !ro.insecure {
+		collectionResult.SignedEnvelope, err = createAndSignEnvelope(collectionResult.Collection, collectionType, collectionResult.CollectionSubjects, ro.leadingSubjects(), ro.maxStatementBytes, ro.signStatement)
+		var tooLarge *StatementTooLargeError
+		if errors.As(err, &tooLarge) {
+			tooLarge.Detached = detached
+		}
+		if err != nil {
+			return result, fmt.Errorf("failed to sign collection: %w", err)
+		}
+	}
+	result = append(result, collectionResult)
+
+	return result, attestorErr
+}
+
+// collectionMembers is every attestor whose evidence is recordable and that is
+// not exported as its own envelope.
+func collectionMembers(runCtx *attestation.AttestationContext) []attestation.CompletedAttestor {
+	var members []attestation.CompletedAttestor
 	for _, completed := range runCtx.CompletedAttestors() {
 		if !evidenceIsRecordable(completed.Error) {
 			continue
 		}
-
 		// Skip MultiExporter attestors as they export their own attestations
 		if _, ok := completed.Attestor.(attestation.MultiExporter); ok {
 			continue
 		}
-
 		// Skip attestors that implement Exporter and want to be exported separately
 		if exporter, ok := completed.Attestor.(attestation.Exporter); ok && exporter.Export() {
 			continue
 		}
-
-		// Include all other attestors in the collection
-		attestorsForCollection = append(attestorsForCollection, completed)
+		members = append(members, completed)
 	}
+	return members
+}
+
+// buildCollection assembles the collection result from collectionMembers.
+func buildCollection(ro runOptions, runCtx *attestation.AttestationContext) (RunResult, string) {
+	attestorsForCollection := collectionMembers(runCtx)
 
 	var collectionResult RunResult
 	collectionResult.Collection = attestation.NewCollection(ro.stepName, attestorsForCollection)
@@ -532,15 +561,40 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 	// paths so downstream consumers that build unsigned envelopes from
 	// CollectionSubjects see the same set the signed path would have used.
 	collectionResult.CollectionSubjects = mergeCollectionSubjects(collectionResult.Collection.Subjects(), ro.additionalSubjects)
-	if !ro.insecure {
-		collectionResult.SignedEnvelope, err = createAndSignEnvelope(collectionResult.Collection, collectionType, collectionResult.CollectionSubjects, ro.leadingSubjects(), ro.maxStatementBytes, ro.signStatement)
-		if err != nil {
-			return result, fmt.Errorf("failed to sign collection: %w", err)
+	return collectionResult, collectionType
+}
+
+// detachForSize measures the collection statement this run is about to sign
+// and, only when it is over the signing limit, asks every collection attestor
+// that can (attestation.SizeDetacher) to move its bulk into a signed
+// companion. It returns what moved. The collection is rebuilt and measured
+// again when it is signed; a statement still over is refused there, with
+// this list attached. Exported attestors sign their own envelopes and are not
+// asked: their size is their own statement's.
+func detachForSize(ro runOptions, runCtx *attestation.AttestationContext) ([]string, error) {
+	if ro.maxStatementBytes <= 0 {
+		return nil, nil
+	}
+	coll, typ := buildCollection(ro, runCtx)
+	stmt, err := marshalStatement(coll.Collection, typ, coll.CollectionSubjects, ro.leadingSubjects())
+	if err != nil {
+		return nil, fmt.Errorf("measure collection: %w", err)
+	}
+	if len(stmt) <= ro.maxStatementBytes {
+		return nil, nil
+	}
+	var moved []string
+	for _, completed := range collectionMembers(runCtx) {
+		d, ok := completed.Attestor.(attestation.SizeDetacher)
+		if !ok {
+			continue
+		}
+		if what, ok := d.DetachForSize(); ok {
+			log.Infof("statement is %d bytes, over the %d-byte limit: moved the %s into a signed companion", len(stmt), ro.maxStatementBytes, what)
+			moved = append(moved, what)
 		}
 	}
-	result = append(result, collectionResult)
-
-	return result, attestorErr
+	return moved, nil
 }
 
 // signCompanions signs the companion envelopes (attestation.CompanionExporter)

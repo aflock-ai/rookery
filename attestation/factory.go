@@ -150,6 +150,20 @@ type SizeReducer interface {
 	ReduceForSize() bool
 }
 
+// SizeDetacher is implemented by an attestor that can move its bulk out of the
+// statement into a signed companion (it must also be a CompanionExporter),
+// bound to the predicate by digest, losing nothing. command-run moves its
+// process trace; product moves its per-file leaves into its inventory.
+//
+// The workflow asks only when the collection statement it is about to sign is
+// over the signing size limit, once, BEFORE companions are signed, so the
+// companion an attestor creates here is signed and stored ahead of the
+// collection that references it. DetachForSize returns a short name for what
+// moved (for the operator) and whether anything did.
+type SizeDetacher interface {
+	DetachForSize() (moved string, ok bool)
+}
+
 // BackReffer allows attestors to indicate which of their subjects are good candidates
 // to find related attestations.  For example the git attestor's commit hash subject
 // is a good candidate to find all attestation collections that also refer to a specific
