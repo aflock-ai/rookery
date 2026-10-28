@@ -92,7 +92,7 @@ func TestHandler_AnOpenRightAfterStartedIsHashed(t *testing.T) {
 	go func() { _ = h.Run(ctx); close(done) }()
 	<-h.Started()
 	cat := exec.Command("cat", file)
-	if err := runArmed(cat); err != nil { // armed: the guarded start (#15542)
+	if err := runArmed(asBuild(cat)); err != nil { // armed: the guarded start (#15542)
 		t.Fatalf("cat: %v", err)
 	}
 	cancel()

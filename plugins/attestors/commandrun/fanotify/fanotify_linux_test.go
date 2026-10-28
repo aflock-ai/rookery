@@ -142,7 +142,7 @@ func TestHandler_HashesOpenedFile(t *testing.T) {
 			Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), NoSetGroups: true},
 		}
 	}
-	if err := runArmed(cmd); err != nil {
+	if err := runArmed(asBuild(cmd)); err != nil {
 		t.Fatalf("cat: %v", err)
 	}
 
@@ -226,7 +226,7 @@ func TestHandler_SkipHashSkipsMatchingPaths(t *testing.T) {
 				Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), NoSetGroups: true},
 			}
 		}
-		if err := runArmed(cmd); err != nil {
+		if err := runArmed(asBuild(cmd)); err != nil {
 			t.Fatalf("cat %s: %v", f, err)
 		}
 	}
@@ -296,7 +296,7 @@ func TestHandler_ZeroDropUnderBurst(t *testing.T) {
 			Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), NoSetGroups: true},
 		}
 	}
-	if err := runArmed(cmd); err != nil {
+	if err := runArmed(asBuild(cmd)); err != nil {
 		t.Fatalf("sh -c: %v", err)
 	}
 

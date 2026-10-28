@@ -345,3 +345,29 @@ func TestDeriveTraceCoverage_MissingWriteHookIsAGap(t *testing.T) {
 		t.Errorf("gap reported with every write hook attached: %+v", full.Gaps)
 	}
 }
+
+// Events read before the build's process group was known whose sender could
+// not be placed in or out of cilock's tree are a named gap; close-writes the
+// kernel delivered with no fd are fanotify events lost (#15892).
+func TestDeriveTraceCoverage_PreStartUndecidedAndFdlessCloseWritesAreGaps(t *testing.T) {
+	c := deriveTraceCoverage(traceCoverageInput{
+		Backend:  TraceBackendEBPF,
+		Fanotify: fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{
+			FanotifyPreStartUndecided: 2,
+			FanotifyCloseWritesNoFd:   3,
+		},
+	})
+	k := gapKinds(c)
+	if k[GapFanotifyPreStart].Count != 2 {
+		t.Errorf("%s count = %d, want 2 (gaps %+v)", GapFanotifyPreStart, k[GapFanotifyPreStart].Count, c.Gaps)
+	}
+	if k[GapFanotifyEventsLost].Count != 3 {
+		t.Errorf("%s count = %d, want 3 (gaps %+v)", GapFanotifyEventsLost, k[GapFanotifyEventsLost].Count, c.Gaps)
+	}
+	clean := deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF, Fanotify: fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{FanotifyPreStartEvents: 5}})
+	if _, ok := gapKinds(clean)[GapFanotifyPreStart]; ok {
+		t.Error("pre-start events that were all placed are not a gap")
+	}
+}

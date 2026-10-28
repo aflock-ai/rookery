@@ -38,6 +38,10 @@ type fanotifyStatsStub struct {
 	ReaderFailures           uint64
 	KernelDenials            uint64
 	InflightStalls           uint64
+	PreStartEvents           uint64
+	PreStartUndecided        uint64
+	PreStartWindowNanos      uint64
+	CloseWritesNoFd          uint64
 }
 
 func (s *fanotifySession) stop() (map[string][32]byte, map[string][32]byte, map[string]bool, fanotifyStatsStub) {

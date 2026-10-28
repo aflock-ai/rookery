@@ -131,7 +131,7 @@ func TestHandler_ReleasesOpenerWhenHashBlocks(t *testing.T) {
 	// blocking hash. cat's own libs live on '/' (unmarked here), so only the
 	// open of our tmpfs file is gated.
 	child := exec.Command("cat", file)
-	if err := startArmed(child); err != nil {
+	if err := startArmed(asBuild(child)); err != nil {
 		t.Fatalf("start child: %v", err)
 	}
 	childPID := child.Process.Pid

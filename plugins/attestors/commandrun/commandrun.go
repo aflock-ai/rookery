@@ -1422,6 +1422,17 @@ type TraceDiagnostics struct {
 	// in cilock's table; it answered that event FAN_DENY, so one of the
 	// build's opens failed with EPERM: the fanotify-kernel-denied gap.
 	FanotifyKernelDenials uint64 `json:"fanotifyKernelDenials,omitempty"`
+	// FanotifyPreStartEvents counts events the handler read between arming
+	// the marks and learning the build's process group, placed by their
+	// group leader's parent (#15892); FanotifyPreStartUndecided those it
+	// could not place, taken as foreign: the fanotify-pre-start gap.
+	// FanotifyPreStartWindowMicros is how long that window lasted.
+	FanotifyPreStartEvents       uint64 `json:"fanotifyPreStartEvents,omitempty"`
+	FanotifyPreStartUndecided    uint64 `json:"fanotifyPreStartUndecided,omitempty"`
+	FanotifyPreStartWindowMicros uint64 `json:"fanotifyPreStartWindowMicros,omitempty"`
+	// FanotifyCloseWritesNoFd counts close-writes the kernel delivered with
+	// no fd: writes to a file the trace cannot name, in fanotify-events-lost.
+	FanotifyCloseWritesNoFd uint64 `json:"fanotifyCloseWritesNoFd,omitempty"`
 	// FanotifyInflightStalls counts the times the reader waited at its
 	// in-flight cap. Not a gap: the events stayed queued and were read.
 	FanotifyInflightStalls uint64 `json:"fanotifyInflightStalls,omitempty"`
@@ -1955,6 +1966,8 @@ type CommandRun struct {
 	fanotifyIgnoreMarksRemoved, fanotifyIgnoreMarkRemoveErrors            uint64
 	fanotifyUnobservedRewriteWindows, fanotifySharedWritesWhileIgnored    uint64
 	fanotifyReaderFailures, fanotifyKernelDenials, fanotifyInflightStalls uint64
+	fanotifyPreStartEvents, fanotifyPreStartUndecided                     uint64
+	fanotifyPreStartWindowNanos, fanotifyCloseWritesNoFd                  uint64
 	// fanotifyOnlyDigests holds paths fanotify hashed that no
 	// process recorded an open for. Surfaced at end-of-trace to
 	// Summary.FanotifyOnlyDigests so no kernel-observed open is lost.
@@ -3975,6 +3988,10 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.fanotifyReaderFailures = fanStats.ReaderFailures
 			r.fanotifyKernelDenials = fanStats.KernelDenials
 			r.fanotifyInflightStalls = fanStats.InflightStalls
+			r.fanotifyPreStartEvents = fanStats.PreStartEvents
+			r.fanotifyPreStartUndecided = fanStats.PreStartUndecided
+			r.fanotifyPreStartWindowNanos = fanStats.PreStartWindowNanos
+			r.fanotifyCloseWritesNoFd = fanStats.CloseWritesNoFd
 		}
 
 		// Build the AI-agent-friendly summary from the captured
@@ -4052,6 +4069,10 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.FanotifyReaderFailures = r.fanotifyReaderFailures
 			r.Summary.Diagnostics.FanotifyKernelDenials = r.fanotifyKernelDenials
 			r.Summary.Diagnostics.FanotifyInflightStalls = r.fanotifyInflightStalls
+			r.Summary.Diagnostics.FanotifyPreStartEvents = r.fanotifyPreStartEvents
+			r.Summary.Diagnostics.FanotifyPreStartUndecided = r.fanotifyPreStartUndecided
+			r.Summary.Diagnostics.FanotifyPreStartWindowMicros = r.fanotifyPreStartWindowNanos / 1000
+			r.Summary.Diagnostics.FanotifyCloseWritesNoFd = r.fanotifyCloseWritesNoFd
 			if len(r.fanotifyOnlyDigests) > 0 {
 				r.Summary.FanotifyOnlyDigests = r.fanotifyOnlyDigests
 			}

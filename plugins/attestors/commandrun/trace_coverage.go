@@ -66,9 +66,13 @@ const (
 	// cilock's fd table and answered that open FAN_DENY itself, so the build
 	// saw EPERM there. The tracer changed what the build did (#15605).
 	GapFanotifyKernelDenied = "fanotify-kernel-denied"
-	GapOpensUnhashed        = "opens-unhashed"
-	GapSyscallsUntraced     = "syscalls-untraced"
-	GapSyscallStopsLost     = "syscall-stops-lost"
+	// GapFanotifyPreStart: events read before the build's process group was
+	// known whose sender's group leader could not be read, so they were
+	// taken as foreign rather than guessed to be the build's (#15892).
+	GapFanotifyPreStart = "fanotify-pre-start"
+	GapOpensUnhashed    = "opens-unhashed"
+	GapSyscallsUntraced = "syscalls-untraced"
+	GapSyscallStopsLost = "syscall-stops-lost"
 	// GapIOUringUntraced: io_uring rings the build set up or used under the
 	// ptrace tracer, whose reads, writes and opens it cannot record (#15627).
 	GapIOUringUntraced = "io-uring-untraced"
@@ -394,8 +398,10 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"eBPF ring-buffer events dropped under pressure; the opens they carried are not in the trace")
 		addCount(GapFanotifyRewriteWindow, d.FanotifySharedWritesWhileIgnored+d.FanotifyUnobservedRewriteWindows,
 			"files outside the workspace and scratch directories that were written while the fanotify handler had stopped watching them (hash-once); a read between a store through a shared mapping and the handler seeing the write was not delivered")
-		addCount(GapFanotifyEventsLost, d.FanotifyTimeouts+d.FanotifyQueueOverflows+d.FanotifyDigestsCapHit+d.FanotifyIgnoreMarkRemoveErrors,
-			"fanotify events timed out, overflowed the kernel queue, exceeded the digest cap, or stayed suppressed after a write (an ignore mark the kernel would not remove)")
+		addCount(GapFanotifyEventsLost, d.FanotifyTimeouts+d.FanotifyQueueOverflows+d.FanotifyDigestsCapHit+d.FanotifyIgnoreMarkRemoveErrors+d.FanotifyCloseWritesNoFd,
+			"fanotify events timed out, overflowed the kernel queue, exceeded the digest cap, stayed suppressed after a write (an ignore mark the kernel would not remove), or were close-writes delivered with no file descriptor")
+		addCount(GapFanotifyPreStart, d.FanotifyPreStartUndecided,
+			"events read before the build's process group was known whose sender could not be placed inside or outside cilock's process tree; each was taken as another process's, never as the build's")
 		addCount(GapFanotifyReaderFailed, d.FanotifyReaderFailures,
 			"the fanotify reader ended in an error during the build; it closed the group fd so the build was never left waiting, and the build's opens after that point were not observed")
 		addCount(GapFanotifyKernelDenied, d.FanotifyKernelDenials,

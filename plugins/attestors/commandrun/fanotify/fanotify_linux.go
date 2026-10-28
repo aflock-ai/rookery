@@ -37,6 +37,7 @@
 package fanotify
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -144,6 +145,18 @@ type Stats struct {
 	// close event fds before reading more (the in-flight cap). The events
 	// stay queued in the kernel meanwhile; the build waits, nothing is lost.
 	InflightStalls uint64
+	// PreStartEvents counts events the gate placed before SetBuildPgid;
+	// PreStartBuild those taken as the build's (the sender's group leader is
+	// cilock's child); PreStartUndecided those whose leader could not be read,
+	// taken as foreign and counted for the coverage gap.
+	PreStartEvents    uint64
+	PreStartBuild     uint64
+	PreStartUndecided uint64
+	// CloseWritesNoFd counts close-writes the kernel delivered with no fd: a
+	// write to a file the trace cannot name.
+	CloseWritesNoFd uint64
+	// PreStartWindowNanos is the time from arming the marks to SetBuildPgid.
+	PreStartWindowNanos uint64
 }
 
 // statsAtomic holds the live counters mutated by worker goroutines.
@@ -171,6 +184,11 @@ type statsAtomic struct {
 	ReaderFailures           atomic.Uint64
 	KernelDenials            atomic.Uint64
 	InflightStalls           atomic.Uint64
+	PreStartEvents           atomic.Uint64
+	PreStartBuild            atomic.Uint64
+	PreStartUndecided        atomic.Uint64
+	CloseWritesNoFd          atomic.Uint64
+	PreStartWindowNanos      atomic.Uint64
 }
 
 func (s *statsAtomic) toStats() Stats {
@@ -197,6 +215,11 @@ func (s *statsAtomic) toStats() Stats {
 		ReaderFailures:           s.ReaderFailures.Load(),
 		KernelDenials:            s.KernelDenials.Load(),
 		InflightStalls:           s.InflightStalls.Load(),
+		PreStartEvents:           s.PreStartEvents.Load(),
+		PreStartBuild:            s.PreStartBuild.Load(),
+		PreStartUndecided:        s.PreStartUndecided.Load(),
+		CloseWritesNoFd:          s.CloseWritesNoFd.Load(),
+		PreStartWindowNanos:      s.PreStartWindowNanos.Load(),
 	}
 }
 
@@ -392,6 +415,15 @@ type Handler struct {
 	// tried to hash them, we'd re-enter our own permission wait inside the
 	// handler — a self-deadlock under load.
 	selfPID int
+	// scopeBeforeStart: New sets it. Before SetBuildPgid the gate then places
+	// a sender by its group leader's parent (preStartNotBuild) instead of
+	// taking every event as the build's. readPPID reads a process's parent
+	// (procPPID) and getpgid its group (unix.Getpgid); both are variables
+	// for tests.
+	scopeBeforeStart bool
+	armedAt          time.Time
+	readPPID         func(pid int) (int, error)
+	getpgid          func(pid int) (int, error)
 
 	// buildPgid is the process-group id of the wrapped build, set by the
 	// command-run attestor right after the build starts (the build child is a
@@ -487,6 +519,8 @@ func New(markPath string, mounts ...string) (*Handler, error) {
 		ignoredInodes:     make(map[inodeKey]ignoreMark),
 		hashFn:            hashFD,
 		selfPID:           os.Getpid(),
+		scopeBeforeStart:  true,
+		armedAt:           time.Now(),
 		fdErrors:          fdErrors,
 	}
 	return h, nil
@@ -516,6 +550,9 @@ func (h *Handler) Started() <-chan struct{} { return h.startedChan() }
 func (h *Handler) SetBuildPgid(pgid int) {
 	if pgid > 0 {
 		h.buildPgid.Store(int64(pgid))
+		if !h.armedAt.IsZero() {
+			h.stats.PreStartWindowNanos.Store(uint64(time.Since(h.armedAt))) //nolint:gosec // a duration since a past instant is non-negative
+		}
 	}
 }
 
@@ -1019,6 +1056,9 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 			h.stats.KernelDenials.Add(1)
 		}
 		if meta.Mask&unix.FAN_CLOSE_WRITE != 0 {
+			// The file is unknown: a write the trace cannot place, counted
+			// for the coverage gap as well as re-checked at harvest.
+			h.stats.CloseWritesNoFd.Add(1)
 			h.closeUnrecorded.Store(true)
 		}
 		h.respond(meta.Fd, true)
@@ -1062,27 +1102,33 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	// that event is missed). The build child is its own process-group leader
 	// (Setpgid, set by configureProcessReaping), so one Getpgid tells us
 	// whether this opener is ours. Foreign opener → release at once, no hash.
-	// buildPgid==0 means "not set yet" (pre-Start window): hash everything,
-	// preserving the prior behavior until the build's group is known.
+	// buildPgid==0 means "not set yet" (the window between arming the marks
+	// and SetBuildPgid): a handler armed by New places the sender by its
+	// group leader's parent instead (preStartNotBuild), and only a handler
+	// built without New (tests) takes every event as the build's (#15892).
+	notBuild := false
 	if pgid := h.buildPgid.Load(); pgid > 0 {
 		openerPgid, err := unix.Getpgid(int(meta.Pid))
-		if err != nil || int64(openerPgid) != pgid {
-			// Not hashed: the sender cannot be shown to be the build's (it
-			// may simply have exited first). The file still changed, so the
-			// open-time digests queued before this close are dropped.
-			if isCloseWrite {
-				if p, lerr := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", meta.Fd)); lerr == nil {
-					id, _ := fdFileID(meta.Fd)
-					h.markWritten(p, id, seq)
-				} else {
-					h.closeUnrecorded.Store(true)
-				}
-				h.unignoreFD(meta.Fd)
+		notBuild = err != nil || int64(openerPgid) != pgid
+	} else if h.scopeBeforeStart {
+		notBuild = h.preStartNotBuild(int(meta.Pid))
+	}
+	if notBuild {
+		// Not hashed: the sender cannot be shown to be the build's (it
+		// may simply have exited first). The file still changed, so the
+		// open-time digests queued before this close are dropped.
+		if isCloseWrite {
+			if p, lerr := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", meta.Fd)); lerr == nil {
+				id, _ := fdFileID(meta.Fd)
+				h.markWritten(p, id, seq)
+			} else {
+				h.closeUnrecorded.Store(true)
 			}
-			h.stats.ForeignSkips.Add(1)
-			respondIfPerm()
-			return
+			h.unignoreFD(meta.Fd)
 		}
+		h.stats.ForeignSkips.Add(1)
+		respondIfPerm()
+		return
 	}
 
 	if !isOpenPerm && !isCloseWrite {
@@ -2058,4 +2104,74 @@ func (h *Handler) Close() error {
 		_ = unix.Close(h.wakeFd)
 	}
 	return unix.Close(h.fd)
+}
+
+// preStartNotBuild is the build-scope gate before SetBuildPgid. The build is
+// the one child cilock starts as a process-group leader (Setpgid; enforced
+// across rookery by TestOnlyTheBuildIsStartedAsAGroupLeader), so until
+// SetBuildPgid the build's group is the one group whose leader is cilock's
+// child and leads its own group. A sender is the build's only when its group
+// leader L satisfies both: getpgid(L) == L and L's parent is cilock.
+//
+// Why a reused number cannot pass: a process outside cilock's tree never has
+// cilock as parent. A cilock child other than the build (a helper started
+// without Setpgid) is in cilock's own group, so getpgid(L) != L. And while
+// the sender is alive its group exists, so the number L cannot be handed to
+// another process. Anything that cannot be read (the sender or its leader
+// gone, /proc unreadable) is not shown to be the build's: foreign, and counted
+// (PreStartUndecided) for the coverage gap, except a sender that has exited,
+// which is foreign exactly as after SetBuildPgid.
+func (h *Handler) preStartNotBuild(pid int) bool {
+	h.stats.PreStartEvents.Add(1)
+	getpgid := h.getpgid
+	if getpgid == nil {
+		getpgid = unix.Getpgid
+	}
+	leader, err := getpgid(pid)
+	if err != nil {
+		if !errors.Is(err, unix.ESRCH) {
+			h.stats.PreStartUndecided.Add(1)
+		}
+		return true
+	}
+	read := h.readPPID
+	if read == nil {
+		read = procPPID
+	}
+	ppid, err := read(leader)
+	if err != nil {
+		h.stats.PreStartUndecided.Add(1)
+		return true
+	}
+	if ppid != h.selfPID {
+		return true
+	}
+	leads, err := getpgid(leader)
+	if err != nil {
+		h.stats.PreStartUndecided.Add(1)
+		return true
+	}
+	if leads != leader {
+		return true
+	}
+	h.stats.PreStartBuild.Add(1)
+	return false
+}
+
+// procPPID reads pid's parent from /proc/<pid>/stat. The comm field may hold
+// spaces and parentheses, so the fields after it are found from the last ')'.
+func procPPID(pid int) (int, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	i := bytes.LastIndexByte(b, ')')
+	if i < 0 {
+		return 0, fmt.Errorf("/proc/%d/stat: no comm terminator", pid)
+	}
+	f := strings.Fields(string(b[i+1:]))
+	if len(f) < 2 {
+		return 0, fmt.Errorf("/proc/%d/stat: short", pid)
+	}
+	return strconv.Atoi(f[1])
 }

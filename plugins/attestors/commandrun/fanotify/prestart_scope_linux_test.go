@@ -1,0 +1,229 @@
+// jade:ring local
+// Copyright 2026 The Rookery Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build linux
+
+package fanotify
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+// Between arming the marks and learning the build's process group
+// (SetBuildPgid, right after c.Start), the handler cannot ask whether a
+// sender is in the build's group. It used to take every event as the
+// build's there (#15892). Armed the way New arms it (scopeBeforeStart), it
+// takes an event as the build's only when the sender's group leader is a
+// child of cilock: the build is started with Setpgid from cilock, so in that
+// window its group leader is cilock's child and nothing outside cilock's
+// tree is.
+
+func preStartHandler(t *testing.T) (*Handler, string) {
+	t.Helper()
+	root := t.TempDir()
+	h := newCloseWriteHandler(t, filepath.Join(root, "ws"))
+	h.fd = -1 // closed: the harvest may re-read
+	h.scopeBeforeStart = true
+	if err := os.MkdirAll(filepath.Join(root, "ws"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return h, filepath.Join(root, "ws")
+}
+
+func isProduct(h *Handler, path string) bool {
+	confirmed, unresolved := h.FinalCloseWriteDigests()
+	_, ok := confirmed[path]
+	return ok || unresolved[path]
+}
+
+// startCilockChild starts a group leader whose parent is this process (the
+// stand-in for cilock), as the build is started.
+func startCilockChild(t *testing.T) int {
+	t.Helper()
+	c := exec.Command("/bin/sleep", "600")
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := startArmed(c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+	return c.Process.Pid
+}
+
+func TestPreStartCloseByAProcessOutsideCilocksTreeIsForeign(t *testing.T) {
+	h, ws := preStartHandler(t)
+	out := filepath.Join(ws, "out.o")
+	writeFile(t, out, finalDigestV1)
+	deliverCloseWrite(t, h, out, 1) // init: alive, never cilock's child
+	if isProduct(h, out) {
+		t.Fatal("a close-write by a process outside cilock's tree, read before the build's group was known, became a product")
+	}
+	if s := h.GetStats(); s.ForeignSkips != 1 || s.PreStartEvents != 1 || s.PreStartBuild != 0 {
+		t.Fatalf("foreign %d, pre-start %d, pre-start build %d; want 1, 1, 0", s.ForeignSkips, s.PreStartEvents, s.PreStartBuild)
+	}
+}
+
+func TestPreStartCloseByCilocksChildGroupIsTheBuilds(t *testing.T) {
+	h, ws := preStartHandler(t)
+	out := filepath.Join(ws, "out.o")
+	writeFile(t, out, finalDigestV1)
+	deliverCloseWrite(t, h, out, startCilockChild(t))
+	if !isProduct(h, out) {
+		t.Fatal("the build's own close-write, read before SetBuildPgid, was not taken as the build's")
+	}
+	if s := h.GetStats(); s.ForeignSkips != 0 || s.PreStartBuild != 1 || s.PreStartUndecided != 0 {
+		t.Fatalf("foreign %d, pre-start build %d, undecided %d; want 0, 1, 0", s.ForeignSkips, s.PreStartBuild, s.PreStartUndecided)
+	}
+}
+
+// The group leader's parent could not be read: not shown to be the build's,
+// so foreign, and counted for the coverage gap.
+func TestPreStartCloseWhoseLeaderCannotBeReadIsForeignAndCounted(t *testing.T) {
+	h, ws := preStartHandler(t)
+	h.readPPID = func(int) (int, error) { return 0, errors.New("stat unreadable") }
+	out := filepath.Join(ws, "out.o")
+	writeFile(t, out, finalDigestV1)
+	deliverCloseWrite(t, h, out, startCilockChild(t))
+	if isProduct(h, out) {
+		t.Fatal("a close-write whose group leader could not be read became a product")
+	}
+	if s := h.GetStats(); s.PreStartUndecided != 1 || s.ForeignSkips != 1 {
+		t.Fatalf("undecided %d, foreign %d; want 1, 1", s.PreStartUndecided, s.ForeignSkips)
+	}
+}
+
+// After SetBuildPgid the group decides, as before.
+func TestPreStartScopeEndsWhenTheBuildsGroupIsKnown(t *testing.T) {
+	h, ws := preStartHandler(t)
+	h.SetBuildPgid(1) // a group the child is not in
+	out := filepath.Join(ws, "out.o")
+	writeFile(t, out, finalDigestV1)
+	deliverCloseWrite(t, h, out, startCilockChild(t))
+	if isProduct(h, out) {
+		t.Fatal("a close-write outside the build's known group became a product")
+	}
+	if s := h.GetStats(); s.PreStartEvents != 0 {
+		t.Fatalf("pre-start events %d after SetBuildPgid", s.PreStartEvents)
+	}
+}
+
+// A close-write the kernel delivered with no fd: its file is unknown, so it
+// is counted for the coverage gap, not only for the harvest (#15892 (a)).
+func TestCloseWriteWithNoFdIsCounted(t *testing.T) {
+	h, _ := preStartHandler(t)
+	h.handleOne(&unix.FanotifyEventMetadata{Mask: unix.FAN_CLOSE_WRITE, Fd: -1, Pid: 4321})
+	if s := h.GetStats(); s.CloseWritesNoFd != 1 {
+		t.Fatalf("CloseWritesNoFd = %d, want 1", s.CloseWritesNoFd)
+	}
+}
+
+// A cilock child started without Setpgid (any helper cilock runs) is in
+// cilock's own process group, whose leader is not cilock's child: foreign.
+func TestPreStartCloseByACilockChildOutsideTheBuildsGroupIsForeign(t *testing.T) {
+	h, ws := preStartHandler(t)
+	c := exec.Command("/bin/sleep", "600")
+	if err := startArmed(c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+	out := filepath.Join(ws, "out.o")
+	writeFile(t, out, finalDigestV1)
+	deliverCloseWrite(t, h, out, c.Process.Pid)
+	if isProduct(h, out) {
+		t.Fatal("a close-write by a cilock child outside the build's group became a product")
+	}
+	if s := h.GetStats(); s.PreStartBuild != 0 || s.ForeignSkips != 1 {
+		t.Fatalf("pre-start build %d, foreign %d; want 0, 1", s.PreStartBuild, s.ForeignSkips)
+	}
+}
+
+// Every reading the gate can make of a sender in the pre-start window. The
+// numbers are a sender S, its group number L, cilock C, and another pid X.
+// Only "L's parent is cilock and L leads its own group" is the build's. In
+// particular the number L reused by a cilock child that does not lead its
+// own group (the race between reading S's group and reading L) is foreign,
+// and every read error is foreign and counted undecided.
+func TestPreStartGateOverEveryReading(t *testing.T) {
+	const S, L, X = 4001, 4000, 4999
+	errRead := errors.New("unreadable")
+	type reading struct {
+		pgidS   int
+		pgidSE  error
+		ppidL   int // 0 means "cilock"
+		ppidLE  error
+		pgidL   int
+		pgidLE  error
+		build   bool
+		undecid bool
+	}
+	self := 0 // replaced by the handler's selfPID
+	for name, r := range map[string]reading{
+		"the build's group leader":            {pgidS: L, ppidL: self, pgidL: L, build: true},
+		"sender exited":                       {pgidSE: unix.ESRCH},
+		"sender unreadable":                   {pgidSE: errRead, undecid: true},
+		"leader's parent unreadable":          {pgidS: L, ppidLE: errRead, undecid: true},
+		"leader not cilock's child":           {pgidS: L, ppidL: X, pgidL: L},
+		"L reused by a non-leader cilock kid": {pgidS: L, ppidL: self, pgidL: X},
+		"leader's group unreadable":           {pgidS: L, ppidL: self, pgidLE: errRead, undecid: true},
+		"leader exited between reads":         {pgidS: L, ppidL: self, pgidLE: unix.ESRCH, undecid: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := preStartHandler(t)
+			h.getpgid = func(pid int) (int, error) {
+				switch pid {
+				case S:
+					return r.pgidS, r.pgidSE
+				case L:
+					return r.pgidL, r.pgidLE
+				}
+				return 0, unix.ESRCH
+			}
+			h.readPPID = func(pid int) (int, error) {
+				if pid != L {
+					return 0, unix.ESRCH
+				}
+				if r.ppidL == self {
+					return h.selfPID, r.ppidLE
+				}
+				return r.ppidL, r.ppidLE
+			}
+			notBuild := h.preStartNotBuild(S)
+			if notBuild == r.build {
+				t.Fatalf("build = %v, want %v", !notBuild, r.build)
+			}
+			if got := h.GetStats().PreStartUndecided == 1; got != r.undecid {
+				t.Fatalf("undecided = %v, want %v", got, r.undecid)
+			}
+		})
+	}
+}
+
+// asBuild starts cmd the way runCmd starts the build: cilock's child and the
+// leader of its own process group. Handler tests that never call
+// SetBuildPgid rely on it, since before SetBuildPgid only such a group is
+// the build's (preStartNotBuild).
+func asBuild(cmd *exec.Cmd) *exec.Cmd {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
+	return cmd
+}

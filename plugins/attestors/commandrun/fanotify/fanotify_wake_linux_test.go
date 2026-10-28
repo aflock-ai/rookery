@@ -158,7 +158,7 @@ func TestHandler_CancelKeepsQueuedEvents(t *testing.T) {
 	writer := exec.Command("sh", "-c", script)
 	var out bytes.Buffer
 	writer.Stdout, writer.Stderr = &out, &out
-	if err := runArmed(writer); err != nil {
+	if err := runArmed(asBuild(writer)); err != nil {
 		t.Fatalf("writer: %v: %s", err, out.String())
 	}
 	cancel()
@@ -193,7 +193,7 @@ func TestHandler_StopNeverStrandsAnOpener(t *testing.T) {
 	go func() { _ = h.Run(ctx); close(done) }()
 	waitInPoll()
 	child := exec.Command("sh", "-c", fmt.Sprintf(`for i in $(seq 1 3000); do cat %s >/dev/null; done`, file))
-	if err := startArmed(child); err != nil {
+	if err := startArmed(asBuild(child)); err != nil {
 		t.Fatal(err)
 	}
 	childDone := make(chan error, 1)
