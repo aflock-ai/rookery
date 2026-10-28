@@ -11,7 +11,21 @@ package commandrun
 // it's never consulted.
 const EnvVarFanotify = "CILOCK_FANOTIFY"
 
-type fanotifySession struct{}
+type fanotifySession struct {
+	exited     exitedCloserResult
+	closeWatch closeRecorder
+}
+
+// closeRecorder is the eBPF close record, which exists only on Linux.
+type closeRecorder interface{ Close() }
+
+type exitedCloserResult struct {
+	attributed, foreign uint64
+	unread, unrecorded  uint64
+	foreignPaths        []string
+	foreignPids         []int
+	off                 string
+}
 
 // maybeStartFanotify: fanotify is Linux-only. The outcome is "disabled" so a
 // caller that asks is never told it ran; coverage ignores it for non-Linux

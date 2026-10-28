@@ -80,10 +80,7 @@ func TestRingbufDropSites_EveryEmissionOnAFullRingIsCounted(t *testing.T) {
 	if os.Getenv(dropSiteHelperEnv) != "" {
 		t.Skip("helper process")
 	}
-	hasCaps, capEff := bpfLoadCapabilities()
-	if !hasCaps {
-		skipOrFailUnprivileged(t, "runner lacks CAP_SYS_ADMIN and CAP_BPF+CAP_PERFMON ("+capEff+")")
-	}
+	hasCaps, capEff := requireBPF(t)
 	t.Setenv("CILOCK_EBPF_EVENTS_RINGBUF_BYTES", "4096")
 	c, err := Open()
 	if err != nil {
@@ -148,10 +145,7 @@ func TestStashSaturation_EveryUnstashedCallIsCounted(t *testing.T) {
 	if os.Getenv(dropSiteHelperEnv) != "" {
 		t.Skip("helper process")
 	}
-	hasCaps, capEff := bpfLoadCapabilities()
-	if !hasCaps {
-		skipOrFailUnprivileged(t, "runner lacks CAP_SYS_ADMIN and CAP_BPF+CAP_PERFMON ("+capEff+")")
-	}
+	hasCaps, capEff := requireBPF(t)
 	c, err := Open()
 	if err != nil {
 		fail, reason := embeddedLoadVerdict(err, hasCaps)
@@ -201,10 +195,7 @@ func TestPathIdentityIsNeverLeftWithoutAMutation(t *testing.T) {
 	if os.Getenv(dropSiteHelperEnv) != "" {
 		t.Skip("helper process")
 	}
-	hasCaps, capEff := bpfLoadCapabilities()
-	if !hasCaps {
-		skipOrFailUnprivileged(t, "runner lacks CAP_SYS_ADMIN and CAP_BPF+CAP_PERFMON ("+capEff+")")
-	}
+	hasCaps, capEff := requireBPF(t)
 	c, err := Open()
 	if err != nil {
 		fail, reason := embeddedLoadVerdict(err, hasCaps)

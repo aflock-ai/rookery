@@ -52,10 +52,7 @@ func skipOrFailUnprivileged(t *testing.T, reason string) {
 // or a kernel lacking a feature is a skip (#12542 review: the errno alone was
 // a fail-open skip). The parse half is local (embedded_object_linux_test.go).
 func TestEmbeddedObjectLoadsThroughTheVerifier(t *testing.T) {
-	hasCaps, capEff := bpfLoadCapabilities()
-	if !hasCaps {
-		skipOrFailUnprivileged(t, "runner lacks CAP_SYS_ADMIN and CAP_BPF+CAP_PERFMON ("+capEff+")")
-	}
+	hasCaps, capEff := requireBPF(t)
 	spec := embeddedObjectSpec(t)
 	coll, err := cebpf.NewCollection(spec)
 	fail, skipReason := embeddedLoadVerdict(err, hasCaps)

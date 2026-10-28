@@ -157,6 +157,10 @@ type Stats struct {
 	CloseWritesNoFd uint64
 	// PreStartWindowNanos is the time from arming the marks to SetBuildPgid.
 	PreStartWindowNanos uint64
+	// ExitedClosesUnrecorded counts close-writes whose closer had exited
+	// that the handler could not hold for attribution (the MaxDigests cap).
+	// Each also counts as a close that may have gone unrecorded.
+	ExitedClosesUnrecorded uint64
 }
 
 // statsAtomic holds the live counters mutated by worker goroutines.
@@ -189,6 +193,7 @@ type statsAtomic struct {
 	PreStartUndecided        atomic.Uint64
 	CloseWritesNoFd          atomic.Uint64
 	PreStartWindowNanos      atomic.Uint64
+	ExitedClosesUnrecorded   atomic.Uint64
 }
 
 func (s *statsAtomic) toStats() Stats {
@@ -220,6 +225,7 @@ func (s *statsAtomic) toStats() Stats {
 		PreStartUndecided:        s.PreStartUndecided.Load(),
 		CloseWritesNoFd:          s.CloseWritesNoFd.Load(),
 		PreStartWindowNanos:      s.PreStartWindowNanos.Load(),
+		ExitedClosesUnrecorded:   s.ExitedClosesUnrecorded.Load(),
 	}
 }
 
@@ -441,6 +447,20 @@ type Handler struct {
 	// until set (the brief pre-build window): events are hashed, matching the
 	// prior whole-host behavior.
 	buildPgid atomic.Int64
+
+	// closeWriteDelay holds each close-write this long before its closer is
+	// looked up (CloseWriteDelay): a test's way to have the closer
+	// exit first, as it does under load. Zero in every real run.
+	closeWriteDelay time.Duration
+	// exited holds the close-writes whose closer had exited before the event
+	// was read (getpgid: ESRCH), for AttributeExitedClosers to decide once
+	// the build's process tree is known. Guarded by digestMu, capped by
+	// MaxDigests.
+	exited []ExitedClose
+	// exitedBuildPaths are the workspace paths whose last close-write an
+	// exited closer in the build's tree made (AttributeExitedClosers): products
+	// with no event-time digest, returned unresolved. Guarded by digestMu.
+	exitedBuildPaths map[string]bool
 }
 
 // New opens a fanotify group and marks, with FAN_MARK_MOUNT only, the mount
@@ -522,6 +542,7 @@ func New(markPath string, mounts ...string) (*Handler, error) {
 		scopeBeforeStart:  true,
 		armedAt:           time.Now(),
 		fdErrors:          fdErrors,
+		closeWriteDelay:   CloseWriteDelay,
 	}
 	return h, nil
 }
@@ -562,6 +583,12 @@ func (h *Handler) SetBuildPgid(pgid int) {
 // synchronous hashes / −16% wall on a cold Hugo build; −79%/−30% on a
 // synthetic build, correctness-safe). Set to "0"/"off"/"false" to disable.
 const EnvVarIgnoreOnce = "CILOCK_FANO_IGNORE_ONCE"
+
+// CloseWriteDelay holds every close-write that long before the handler looks
+// its closer up, so a closer that exits at once has exited by then. Tests set
+// it (a close-write is a notification, so it holds no process of the build,
+// only a handler worker); New reads it. Zero in every real run.
+var CloseWriteDelay time.Duration
 
 // ignoreOnceEnabled returns whether the hash-once optimization is active.
 // DEFAULT ON: only an explicit off-switch disables it.
@@ -1106,24 +1133,26 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	// and SetBuildPgid): a handler armed by New places the sender by its
 	// group leader's parent instead (preStartNotBuild), and only a handler
 	// built without New (tests) takes every event as the build's (#15892).
-	notBuild := false
+	if isCloseWrite && !isOpenPerm && h.closeWriteDelay > 0 {
+		time.Sleep(h.closeWriteDelay)
+	}
+	notBuild, pidErr := false, error(nil)
 	if pgid := h.buildPgid.Load(); pgid > 0 {
 		openerPgid, err := unix.Getpgid(int(meta.Pid))
-		notBuild = err != nil || int64(openerPgid) != pgid
+		notBuild, pidErr = err != nil || int64(openerPgid) != pgid, err
 	} else if h.scopeBeforeStart {
-		notBuild = h.preStartNotBuild(int(meta.Pid))
+		notBuild, pidErr = h.preStartNotBuild(int(meta.Pid))
 	}
 	if notBuild {
 		// Not hashed: the sender cannot be shown to be the build's (it
 		// may simply have exited first). The file still changed, so the
 		// open-time digests queued before this close are dropped.
 		if isCloseWrite {
-			if p, lerr := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", meta.Fd)); lerr == nil {
-				id, _ := fdFileID(meta.Fd)
-				h.markWritten(p, id, seq)
-			} else {
-				h.closeUnrecorded.Store(true)
-			}
+			// A closer that could not be read (ESRCH: it exited before
+			// this event was read) may be the build's:
+			// AttributeExitedClosers decides once the build's process
+			// tree is known, and counts what it cannot decide.
+			h.closeWriteNotShownBuild(readEventFile(meta.Fd), int(meta.Pid), pidErr, seq)
 			h.unignoreFD(meta.Fd)
 		}
 		h.stats.ForeignSkips.Add(1)
@@ -2001,6 +2030,10 @@ func (h *Handler) FinalCloseWriteDigests() (confirmed map[string][32]byte, unres
 	for k, v := range h.closeWriteDigests {
 		cached[k] = v
 	}
+	exitedBuild := make([]string, 0, len(h.exitedBuildPaths))
+	for p := range h.exitedBuildPaths {
+		exitedBuild = append(exitedBuild, p)
+	}
 	h.digestMu.Unlock()
 
 	live := h.fd > 0 && !h.closed.Load()
@@ -2014,6 +2047,12 @@ func (h *Handler) FinalCloseWriteDigests() (confirmed map[string][32]byte, unres
 			}
 		}
 		unresolved[path] = true
+	}
+	for _, p := range exitedBuild {
+		// Its last close was an exited closer's: no event-time digest stands
+		// for those bytes, an earlier close's included.
+		delete(confirmed, p)
+		unresolved[p] = true
 	}
 	return confirmed, unresolved
 }
@@ -2121,7 +2160,7 @@ func (h *Handler) Close() error {
 // gone, /proc unreadable) is not shown to be the build's: foreign, and counted
 // (PreStartUndecided) for the coverage gap, except a sender that has exited,
 // which is foreign exactly as after SetBuildPgid.
-func (h *Handler) preStartNotBuild(pid int) bool {
+func (h *Handler) preStartNotBuild(pid int) (notBuild bool, senderErr error) {
 	h.stats.PreStartEvents.Add(1)
 	getpgid := h.getpgid
 	if getpgid == nil {
@@ -2132,7 +2171,7 @@ func (h *Handler) preStartNotBuild(pid int) bool {
 		if !errors.Is(err, unix.ESRCH) {
 			h.stats.PreStartUndecided.Add(1)
 		}
-		return true
+		return true, err
 	}
 	read := h.readPPID
 	if read == nil {
@@ -2141,21 +2180,21 @@ func (h *Handler) preStartNotBuild(pid int) bool {
 	ppid, err := read(leader)
 	if err != nil {
 		h.stats.PreStartUndecided.Add(1)
-		return true
+		return true, nil
 	}
 	if ppid != h.selfPID {
-		return true
+		return true, nil
 	}
 	leads, err := getpgid(leader)
 	if err != nil {
 		h.stats.PreStartUndecided.Add(1)
-		return true
+		return true, nil
 	}
 	if leads != leader {
-		return true
+		return true, nil
 	}
 	h.stats.PreStartBuild.Add(1)
-	return false
+	return false, nil
 }
 
 // procPPID reads pid's parent from /proc/<pid>/stat. The comm field may hold

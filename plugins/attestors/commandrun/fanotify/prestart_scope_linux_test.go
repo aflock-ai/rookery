@@ -205,7 +205,7 @@ func TestPreStartGateOverEveryReading(t *testing.T) {
 				}
 				return r.ppidL, r.ppidLE
 			}
-			notBuild := h.preStartNotBuild(S)
+			notBuild, _ := h.preStartNotBuild(S)
 			if notBuild == r.build {
 				t.Fatalf("build = %v, want %v", !notBuild, r.build)
 			}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/log"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/fanotify"
 )
 
@@ -46,6 +47,112 @@ type fanotifySession struct {
 	wg     sync.WaitGroup
 	// leaveNS moves the arming thread out of the build's mount namespace.
 	leaveNS func() error
+	// closeWatch is the eBPF tracer's record of who closed each written
+	// file (ebpf.CloseWatch); nil without one (ptrace, or a kernel where
+	// fentry/__fput would not attach). stop reads it and closes it.
+	closeWatch closeRecorder
+	// exited is what stop decided about close-writes whose closer had
+	// exited before the handler read them.
+	exited exitedCloserResult
+}
+
+// exitedCloserResult is the attribution of exited closers for one run (see
+// fanotify.Handler.AttributeExitedClosers).
+type exitedCloserResult struct {
+	// attributed and foreign count the closes decided each way; foreignPaths
+	// names the foreign ones.
+	attributed, foreign uint64
+	// unread counts the foreign ones (every one: the record shows only the
+	// build's closers, never that one was outside it);
+	// unrecorded counts exited closes the handler could not hold (the
+	// digest cap): never decided either way.
+	unread, unrecorded uint64
+	foreignPaths       []string
+	foreignPids        []int
+	// off names why no exited closer could be attributed ("" when it could).
+	off string
+}
+
+// Why no exited closer could be attributed, as exitedCloserResult.off says.
+const (
+	closerRecordAbsent   = "no-closer-record"       // ptrace, or fentry/__fput would not attach
+	closerRecordOverflow = "closer-record-overflow" // a close the record could not hold
+	closerRecordUnread   = "closer-record-unread"   // the record could not be read, or held no entry, for some close
+)
+
+// closeRecorder is what attribution reads from ebpf.CloseWatch.
+type closeRecorder interface {
+	Lookup(dev, ino uint64, tgid int) (seen ebpf.CloserSeen, ok bool, err error)
+	Overflowed() (uint64, error)
+	Close()
+}
+
+// closerDecision is what the close record shows about one exited close. Its
+// zero value is closerUnread, so a branch that forgets to decide, or one
+// added later, can only ever widen the coverage gap.
+type closerDecision int
+
+const (
+	closerUnread closerDecision = iota // the record did not show the build alone closed it
+	closerBuild                        // the record shows only the build's lineage
+)
+
+// decideExitedClose reads the record for one close. The one positive answer
+// needs a whole entry for that exact (file, pid) with the build's lineage
+// mark and no other closer. Other proves nothing either way: it is a closer
+// with no lineage mark in its task storage, and a build task whose storage
+// the fork could not allocate, or a lookup could not read, carries none
+// either. So every other path (no identity, a lookup error, no entry, Other,
+// an entry with neither mark) is closerUnread, and in the coverage gap.
+func decideExitedClose(w closeRecorder, c fanotify.ExitedClose) closerDecision {
+	if c.Path == "" || (c.Dev == 0 && c.Ino == 0) {
+		return closerUnread
+	}
+	seen, ok, err := w.Lookup(c.Dev, c.Ino, c.Pid)
+	if err == nil && ok && seen.Build && !seen.Other {
+		return closerBuild
+	}
+	return closerUnread
+}
+
+// exitedCloserVerdict decides held exited closes against the close record:
+// a close is the build's when its (file, pid) was closed by a task of the
+// build's fork lineage and by no other. tally, called after the last isBuild,
+// counts every close that is not (the record cannot show a closer to be
+// outside the build, only that it carried no mark) and names why. The record
+// must have been read after the fanotify group closed.
+func exitedCloserVerdict(w closeRecorder) (isBuild func(fanotify.ExitedClose) bool, tally func() (unread uint64, off string)) {
+	recordOff := ""
+	switch {
+	case w == nil:
+		recordOff = closerRecordAbsent
+	default:
+		if n, err := w.Overflowed(); err != nil {
+			recordOff = closerRecordUnread
+		} else if n > 0 {
+			recordOff = closerRecordOverflow
+		}
+	}
+	var unread uint64
+	return func(c fanotify.ExitedClose) bool {
+			d := closerUnread
+			if recordOff == "" {
+				d = decideExitedClose(w, c)
+			}
+			if d == closerBuild {
+				return true
+			}
+			unread++
+			return false
+		}, func() (uint64, string) {
+			switch {
+			case recordOff != "":
+				return unread, recordOff
+			case unread > 0:
+				return unread, closerRecordUnread
+			}
+			return 0, ""
+		}
 }
 
 // leaveMountNS is called on runCmd's goroutine once the build is forked (it
@@ -222,8 +329,28 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	s.wg.Wait()
 	_ = s.h.Close()
 	openDigests = s.h.Digests()
+	// Exited closers are decided before the close-write harvest, from the
+	// close record read now that the group is closed and no close-write can
+	// arrive that the record has not seen.
+	isBuild, tally := exitedCloserVerdict(s.closeWatch)
+	build, foreign := s.h.AttributeExitedClosers(isBuild)
+	if s.closeWatch != nil {
+		s.closeWatch.Close()
+		s.closeWatch = nil
+	}
+	unread, off := tally()
+	s.exited = exitedCloserResult{attributed: uint64(len(build)), foreign: uint64(len(foreign)), unread: unread, off: off}
+	for _, c := range foreign {
+		s.exited.foreignPaths = append(s.exited.foreignPaths, c.Path)
+		s.exited.foreignPids = append(s.exited.foreignPids, c.Pid)
+	}
+	if len(build)+len(foreign) > 0 {
+		log.Debugf("(fanotify) close-writes read after their closer exited: %d the build's, %d not shown to be (attribution off: %q)",
+			len(build), len(foreign), s.exited.off)
+	}
 	closeWriteDigests, closeWriteUnresolved = s.h.FinalCloseWriteDigests()
 	stats = s.h.GetStats()
+	s.exited.unrecorded = stats.ExitedClosesUnrecorded
 	return openDigests, closeWriteDigests, closeWriteUnresolved, stats
 }
 

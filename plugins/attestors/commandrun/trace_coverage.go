@@ -70,9 +70,18 @@ const (
 	// known whose sender's group leader could not be read, so they were
 	// taken as foreign rather than guessed to be the build's (#15892).
 	GapFanotifyPreStart = "fanotify-pre-start"
-	GapOpensUnhashed    = "opens-unhashed"
-	GapSyscallsUntraced = "syscalls-untraced"
-	GapSyscallStopsLost = "syscall-stops-lost"
+	// GapFanotifyClosersUnattributed: close-writes fanotify read after their
+	// closer had exited that the close record did not show to be the build's
+	// alone: no record (the ptrace tracer, a kernel where fentry/__fput would
+	// not attach, a record that overflowed), or one that did not answer for
+	// the close, or that marked a closer with no lineage mark (no proof it
+	// was outside the build: a build task can lose its mark). Each was taken
+	// as a foreign close, never guessed to be the build's; a product among
+	// them has no close-write digest from the trace.
+	GapFanotifyClosersUnattributed = "fanotify-closers-unattributed"
+	GapOpensUnhashed               = "opens-unhashed"
+	GapSyscallsUntraced            = "syscalls-untraced"
+	GapSyscallStopsLost            = "syscall-stops-lost"
 	// GapIOUringUntraced: io_uring rings the build set up or used under the
 	// ptrace tracer, whose reads, writes and opens it cannot record (#15627).
 	GapIOUringUntraced = "io-uring-untraced"
@@ -406,6 +415,13 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"the fanotify reader ended in an error during the build; it closed the group fd so the build was never left waiting, and the build's opens after that point were not observed")
 		addCount(GapFanotifyKernelDenied, d.FanotifyKernelDenials,
 			"the kernel could not give cilock a file descriptor for a fanotify event and denied that open itself; the build saw EPERM there")
+		if n := closersUnattributedGapCount(d); n > 0 {
+			addCount(GapFanotifyClosersUnattributed, n,
+				fmt.Sprintf("close-writes read after their closer had exited that could not be shown to be the build's "+
+					"(no record of who closed the file: %d, %q; held past the digest cap: %d); "+
+					"each was taken as another process's close, never as the build's",
+					d.FanotifyExitedClosesUnread, d.FanotifyExitedCloserAttributionOff, d.FanotifyExitedClosesUnrecorded))
+		}
 		addCount(GapOpensUnhashed, d.UnhashedOpensTotal,
 			"opens recorded without a content digest (see processes[].unhashedOpens for reasons)")
 		addCount(GapExecCmdlinesUnread, d.ExecCmdlinesUnread,
@@ -532,4 +548,11 @@ func orUnstated(s string) string {
 		return "reason not stated"
 	}
 	return s
+}
+
+// closersUnattributedGapCount is how many close-writes read after their
+// closer exited were never shown to be the build's: every one the close
+// record did not attribute (unread), and those held past the digest cap.
+func closersUnattributedGapCount(d TraceDiagnostics) uint64 {
+	return d.FanotifyExitedClosesUnread + d.FanotifyExitedClosesUnrecorded
 }

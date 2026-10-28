@@ -40,6 +40,56 @@ struct fs_struct;
 
 struct files_struct;
 
+struct ns_common {
+	long: 64;
+	long: 64;
+	unsigned int inum;
+	long: 0;
+};
+
+struct pid_namespace;
+
+struct upid {
+	int nr;
+	struct pid_namespace *ns;
+};
+
+struct pid {
+	int: 32;
+	unsigned int level;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	struct upid numbers[0];
+};
+
+struct pid_namespace {
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	long: 64;
+	struct ns_common ns;
+	long: 64;
+};
+
 struct task_struct {
 	long: 64;
 	long: 64;
@@ -366,7 +416,7 @@ struct task_struct {
 	long: 64;
 	long: 64;
 	long: 64;
-	long: 64;
+	struct pid *thread_pid;
 	long: 64;
 	long: 64;
 	long: 64;
@@ -1808,6 +1858,8 @@ typedef u32 __kernel_dev_t;
 
 typedef __kernel_dev_t dev_t;
 
+typedef unsigned int fmode_t;
+
 typedef short unsigned int umode_t;
 
 typedef __kernel_loff_t loff_t;
@@ -1999,7 +2051,8 @@ struct inode;
 struct file {
 	long: 64;
 	long: 64;
-	long: 64;
+	int: 32;
+	fmode_t f_mode;
 	long: 64;
 	long: 64;
 	long: 64;

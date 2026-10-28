@@ -40,10 +40,7 @@ const (
 // counts. It is the step between "the object has a fetch-add" and "the CPU
 // executes a barrier" (#14230).
 func TestArm64JITFencesEveryKernelNameWalk(t *testing.T) {
-	hasCaps, capEff := bpfLoadCapabilities()
-	if !hasCaps {
-		skipOrFailUnprivileged(t, "runner lacks CAP_SYS_ADMIN and CAP_BPF+CAP_PERFMON ("+capEff+")")
-	}
+	requireBPF(t)
 	coll, err := cebpf.NewCollection(embeddedObjectSpec(t))
 	if err != nil {
 		t.Fatalf("load the embedded object: %s", verboseErr(err))

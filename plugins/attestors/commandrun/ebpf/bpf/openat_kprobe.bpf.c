@@ -75,7 +75,7 @@ struct cilock_evt_hdr {
     __u32 pid;
     __u32 tgid;
     __u32 ppid;
-    __u32 _pad1;
+    __u32 ns_tgid; // tgid in cilock's pid namespace (listener_pidns); 0 unknown
 };
 
 // openat event. Header layout matches every other event for uniform
@@ -377,7 +377,14 @@ struct {
 // emit_filter's first descent match.
 struct task_state {
     __u8 watched;
-    __u8 _pad[7];
+    // lineage: forked, through fentry/wake_up_new_task, by a task that had
+    // it, from cilock's own process (which gets it at the bootstrap
+    // sentinel). Unlike watched it is never set from a pid number
+    // (watched_pids keeps numbers past their task's exit, so a process
+    // that reuses one is taken for the build's); it is the only thing the
+    // close record (fentry/__fput) trusts.
+    __u8 lineage;
+    __u8 _pad[6];
 };
 struct {
     __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
@@ -611,6 +618,55 @@ emit_filter(__u32 *out_pid, __u32 *out_tgid, __u32 *out_ppid)
 // namespace.
 #define CILOCK_PR_SET_DUMPABLE 39
 
+// listener_pidns names cilock's own pid namespace: its nsfs inode and its
+// level (0 for the initial namespace). The bootstrap sentinel records it
+// from cilock's own task, so nothing userspace says about namespaces is
+// trusted. fanotify reports a closer's pid in this namespace, and the
+// build's tasks are in it or below it, so each event also carries the
+// task's tgid there (cilock_evt_hdr.ns_tgid).
+struct listener_pidns_cfg {
+    __u64 inum;
+    __u32 level;
+    __u32 set;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct listener_pidns_cfg);
+} listener_pidns SEC(".maps");
+
+// ns_tgid returns the current task's tgid in the listener's pid namespace,
+// read from the group leader's struct pid: numbers[level] is its number in
+// the namespace at that level of its chain. 0 when unset, when the task's
+// chain does not reach that level, or when the namespace there is not the
+// listener's (a task outside it). bpf_get_ns_current_pid_tgid only answers
+// for the task's own namespace, so a build that made a child pid namespace
+// (unshare -p) would get nothing from it.
+#define PIDNS_LEVEL_MAX 32
+static __always_inline __u32
+ns_tgid(void)
+{
+    __u32 zero = 0;
+    struct listener_pidns_cfg *cfg = bpf_map_lookup_elem(&listener_pidns, &zero);
+    if (!cfg || !cfg->set || cfg->level >= PIDNS_LEVEL_MAX)
+        return 0;
+    __u32 level = cfg->level;
+    struct task_struct *t = (struct task_struct *)bpf_get_current_task();
+    struct pid *pid = BPF_CORE_READ(t, group_leader, thread_pid);
+    if (!pid || BPF_CORE_READ(pid, level) < level)
+        return 0;
+    struct upid up = {};
+    if (bpf_probe_read_kernel(&up, sizeof(up),
+            (void *)pid + bpf_core_field_offset(struct pid, numbers) +
+            (__u64)level * bpf_core_type_size(struct upid)))
+        return 0;
+    if (!up.ns || BPF_CORE_READ(up.ns, ns.inum) != cfg->inum)
+        return 0;
+    return (__u32)up.nr;
+}
+
+
 // cilock_sentinel_bootstrap returns 1 when this prctl is cilock's AUTHENTICATED
 // bootstrap sentinel — which the caller MUST NOT record as a syscall event: it
 // carries the per-run secret nonce, and emitting it would both leak the nonce
@@ -643,12 +699,34 @@ cilock_sentinel_bootstrap(__u64 option, __u64 arg2)
 
         bpf_map_update_elem(&root_parent_tgid, &zero, &caller_tgid, BPF_ANY);
 
+        // cilock's active pid namespace: the one its pids are read in.
+        struct task_struct *self = (struct task_struct *)bpf_get_current_task();
+        struct pid *sp = BPF_CORE_READ(self, thread_pid);
+        __u32 lvl = sp ? BPF_CORE_READ(sp, level) : PIDNS_LEVEL_MAX;
+        if (lvl < PIDNS_LEVEL_MAX) {
+            struct upid up = {};
+            if (!bpf_probe_read_kernel(&up, sizeof(up),
+                    (void *)sp + bpf_core_field_offset(struct pid, numbers) +
+                    (__u64)lvl * bpf_core_type_size(struct upid)) && up.ns) {
+                struct listener_pidns_cfg cfg = {
+                    .inum = BPF_CORE_READ(up.ns, ns.inum), .level = lvl, .set = 1,
+                };
+                bpf_map_update_elem(&listener_pidns, &zero, &cfg, BPF_ANY);
+            }
+        }
+
         // Mark cilock itself watched so its direct children match on the fast
         // path immediately (no ancestor-walk needed).
         __u8 one = 1;
         bpf_map_update_elem(&watched_pids, &caller_pid,  &one, BPF_ANY);
         bpf_map_update_elem(&watched_pids, &caller_tgid, &one, BPF_ANY);
         task_set_watched();
+        struct task_struct *me = bpf_get_current_task_btf();
+        if (me) {
+            struct task_state *ts = bpf_task_storage_get(&task_storage, me, NULL, 0);
+            if (ts)
+                ts->lineage = 1;
+        }
     }
     return 1;
 }
@@ -664,7 +742,7 @@ fill_hdr(struct cilock_evt_hdr *h, __u32 evt, __u32 pid, __u32 tgid, __u32 ppid)
     h->pid          = pid;
     h->tgid         = tgid;
     h->ppid         = ppid;
-    h->_pad1        = 0;
+    h->ns_tgid      = ns_tgid();
 }
 
 // ───── openat / openat2 (kprobe+kretprobe pair) ─────────────────────
@@ -2869,6 +2947,90 @@ int BPF_KPROBE(kprobe_security_socket_sendmsg, struct socket *sock, struct msghd
     return 0;
 }
 
+// ───── fentry/__fput — who closed a written file ────────────────
+// fanotify raises FAN_CLOSE_WRITE from __fput (fsnotify_close) with the pid
+// of current, the task that dropped the last reference. When that task has
+// exited before cilock reads the event, the pid is only a number, and a
+// number is reused. So the closer is recorded here, at the same __fput,
+// while it is still current: for every file closed with FMODE_WRITE, by any
+// task, the key (file, closer's tgid in cilock's pid namespace) records
+// whether a closer of the build's fork lineage closed it (build; see
+// task_state.lineage, never a pid lookup) and whether any other did
+// (other). Userspace attributes an exited closer's event to
+// the build only when its key has build set and other clear: a number two
+// processes held, one of them not the build's, has both, however the number
+// came round (a wrap, clone3 set_tid). Each field is only ever set to 1, so
+// a plain store needs no atomic (32-bit atomic or is BPF v3, Linux 5.12). A
+// key that could not be stored is counted in closer_overflow and turns that
+// attribution off.
+#define CILOCK_FMODE_WRITE 0x2
+struct closer_seen {
+    __u32 build;
+    __u32 other;
+};
+struct closer_key {
+    __u64 ino;
+    __u32 dev;     // the kernel's s_dev (MKDEV encoding)
+    __u32 ns_tgid; // the closer's tgid in cilock's pid namespace; 0 outside it
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __uint(max_entries, 262144);
+    __type(key, struct closer_key);
+    __type(value, struct closer_seen);
+} closer_records SEC(".maps");
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u64);
+} closer_overflow SEC(".maps");
+
+SEC("fentry/__fput")
+int BPF_PROG(fentry___fput, struct file *file)
+{
+    if (!file || !(BPF_CORE_READ(file, f_mode) & CILOCK_FMODE_WRITE))
+        return 0;
+    struct inode *inode = BPF_CORE_READ(file, f_inode);
+    if (!inode)
+        return 0;
+    struct closer_key k = {
+        .ino     = BPF_CORE_READ(inode, i_ino),
+        .dev     = (__u32)BPF_CORE_READ(inode, i_sb, s_dev),
+        .ns_tgid = ns_tgid(),
+    };
+    // A closer outside cilock's pid namespace has no number fanotify can
+    // report (pid 0), so no exited-closer event to decide.
+    if (k.ns_tgid == 0)
+        return 0;
+    int build = 0;
+    struct task_struct *cur = bpf_get_current_task_btf();
+    if (cur) {
+        struct task_state *ts = bpf_task_storage_get(&task_storage, cur, NULL, 0);
+        build = ts && ts->lineage;
+    }
+    struct closer_seen *v = bpf_map_lookup_elem(&closer_records, &k);
+    if (!v) {
+        struct closer_seen init = {.build = build ? 1 : 0, .other = build ? 0 : 1};
+        if (!map_op_failed(bpf_map_update_elem(&closer_records, &k, &init, BPF_NOEXIST)))
+            return 0;
+        v = bpf_map_lookup_elem(&closer_records, &k); // another CPU stored it first
+        if (!v) {
+            __u32 zero = 0;
+            __u64 *n = bpf_map_lookup_elem(&closer_overflow, &zero);
+            if (n)
+                __sync_fetch_and_add(n, 1);
+            return 0;
+        }
+    }
+    if (build)
+        v->build = 1;
+    else
+        v->other = 1;
+    return 0;
+}
+
 // ───── kprobe/wake_up_new_task — canonical fork hook ────────────
 //
 // Tetragon-pattern primary fork-watch (V2 Phase 8). Hooked at the
@@ -2987,10 +3149,20 @@ int BPF_PROG(fentry_wake_up_new_task, struct task_struct *p)
     if (child_pid == 0) return 0;
 
     int parent_watched = 0;
+    int parent_lineage = 0;
     {
         struct task_state *pts = bpf_task_storage_get(&task_storage,
             bpf_get_current_task_btf(), NULL, 0);
         if (pts && pts->watched) parent_watched = 1;
+        if (pts && pts->lineage) parent_lineage = 1;
+        // Any thread of cilock's own process (alive for the whole trace,
+        // so its tgid has no other owner): the sentinel marked only the
+        // thread that fired it, and Go may fork from another.
+        __u32 *root = bpf_map_lookup_elem(&root_parent_tgid, &zero);
+        if (root && *root != 0 && parent_tgid == *root) {
+            parent_watched = 1;
+            parent_lineage = 1;
+        }
     }
     if (!parent_watched) {
         if (bpf_map_lookup_elem(&watched_pids, &parent_pid) ||
@@ -3010,7 +3182,7 @@ int BPF_PROG(fentry_wake_up_new_task, struct task_struct *p)
     // accepts it directly. Set the child's watched-bit kernel-side
     // — no lazy promotion needed; the child's first syscall hits
     // task_storage immediately.
-    struct task_state init = {.watched = 1};
+    struct task_state init = {.watched = 1, .lineage = parent_lineage ? 1 : 0};
     bpf_task_storage_get(&task_storage, p, &init,
         BPF_LOCAL_STORAGE_GET_F_CREATE);
 

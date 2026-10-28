@@ -1438,6 +1438,25 @@ type TraceDiagnostics struct {
 	// FanotifyInflightStalls counts the times the reader waited at its
 	// in-flight cap. Not a gap: the events stayed queued and were read.
 	FanotifyInflightStalls uint64 `json:"fanotifyInflightStalls,omitempty"`
+	// FanotifyExitedClosesAttributed and FanotifyExitedClosesForeign count
+	// the close-writes fanotify read after their closer had exited, decided
+	// by the traced process tree: the build's, or not shown to be (a closer
+	// the tracer never saw, a pid number that may have had another owner).
+	// FanotifyExitedCloserAttributionOff names why none could be the build's
+	// this run ("" when they could): no record of who closed each file (the
+	// ptrace tracer, or a kernel where fentry/__fput would not attach), or a
+	// record that overflowed.
+	FanotifyExitedClosesAttributed     uint64 `json:"fanotifyExitedClosesAttributed,omitempty"`
+	FanotifyExitedClosesForeign        uint64 `json:"fanotifyExitedClosesForeign,omitempty"`
+	FanotifyExitedCloserAttributionOff string `json:"fanotifyExitedCloserAttributionOff,omitempty"`
+	// FanotifyExitedClosesUnrecorded counts close-writes read after their
+	// closer had exited that the handler could not hold to decide (the
+	// digest cap): never attributed, so always part of the gap.
+	FanotifyExitedClosesUnrecorded uint64 `json:"fanotifyExitedClosesUnrecorded,omitempty"`
+	// FanotifyExitedClosesUnread counts the foreign exited closes the close
+	// record did not answer for (no record, no entry, a failed lookup, an
+	// unidentified file). A foreign close the record shows is not counted.
+	FanotifyExitedClosesUnread uint64 `json:"fanotifyExitedClosesUnread,omitempty"`
 
 	// FsVerityAvailable reports whether fs-verity sealing was active
 	// for this trace's workspace FS. true = the kernel computed and
@@ -1971,6 +1990,12 @@ type CommandRun struct {
 	fanotifyPreStartEvents, fanotifyPreStartUndecided                     uint64
 	fanotifyPreStartBuild                                                 uint64
 	fanotifyPreStartWindowNanos, fanotifyCloseWritesNoFd                  uint64
+	// closeWatch is the eBPF tracer's record of who closed each written
+	// file, taken before the build starts and handed to the fanotify session
+	// (nil under ptrace); fanotifyExited is what the session decided about
+	// close-writes read after their closer exited.
+	closeWatch     interface{ Close() }
+	fanotifyExited exitedCloserResult
 	// fanotifyOnlyDigests holds paths fanotify hashed that no
 	// process recorded an open for. Surfaced at end-of-trace to
 	// Summary.FanotifyOnlyDigests so no kernel-observed open is lost.
@@ -3826,6 +3851,14 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		if err := r.preStartTracingSetup(c); err != nil {
 			return err
 		}
+		// The close record preStartTracingSetup took, when no fanotify
+		// session took it over.
+		defer func() {
+			if r.closeWatch != nil {
+				r.closeWatch.Close()
+				r.closeWatch = nil
+			}
+		}()
 		// Build the cache classifier up front so the trace can consult
 		// it DURING capture (the product attestor's SetCacheMatcher runs
 		// later, after the trace). Same patterns the product attestor
@@ -3987,8 +4020,14 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// Drain + merge fanotify digests (if enabled). Done BEFORE
 		// summary build so Diagnostics see the merged count.
 		if r.fanotifySession != nil {
-			fanDigests, fanCloseWrite, fanUnresolved, fanStats := r.fanotifySession.stop()
+			sess := r.fanotifySession
+			if w, ok := r.closeWatch.(closeRecorder); ok {
+				sess.closeWatch = w
+				r.closeWatch = nil
+			}
+			fanDigests, fanCloseWrite, fanUnresolved, fanStats := sess.stop()
 			r.fanotifySession = nil
+			r.fanotifyExited = sess.exited
 			merged, only, writeOpenClaimed := mergeFanotifyDigests(r.Processes, fanDigests)
 			r.fanotifyDigestsMerged = uint64(merged)
 			r.fanotifyOnlyDigests = only
@@ -4100,6 +4139,13 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.FanotifyPreStartBuild = r.fanotifyPreStartBuild
 			r.Summary.Diagnostics.FanotifyPreStartWindowMicros = r.fanotifyPreStartWindowNanos / 1000
 			r.Summary.Diagnostics.FanotifyCloseWritesNoFd = r.fanotifyCloseWritesNoFd
+			r.Summary.Diagnostics.FanotifyExitedClosesAttributed = r.fanotifyExited.attributed
+			r.Summary.Diagnostics.FanotifyExitedClosesForeign = r.fanotifyExited.foreign
+			r.Summary.Diagnostics.FanotifyExitedClosesUnrecorded = r.fanotifyExited.unrecorded
+			r.Summary.Diagnostics.FanotifyExitedClosesUnread = r.fanotifyExited.unread
+			if r.fanotifyExited.attributed+r.fanotifyExited.foreign > 0 {
+				r.Summary.Diagnostics.FanotifyExitedCloserAttributionOff = r.fanotifyExited.off
+			}
 			if len(r.fanotifyOnlyDigests) > 0 {
 				r.Summary.FanotifyOnlyDigests = r.fanotifyOnlyDigests
 			}

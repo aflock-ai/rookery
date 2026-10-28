@@ -268,6 +268,11 @@ type EventHeader struct {
 	PID         uint32
 	TGID        uint32
 	PPID        uint32
+	// NsTGID is TGID in cilock's own pid namespace (the kernel side reads
+	// it from the bootstrap sentinel), the namespace fanotify reports pids
+	// in; 0 when the kernel side could not read it. TGID is the kernel-global number, which differs from it when
+	// cilock runs in a container.
+	NsTGID uint32
 }
 
 // OpenatEvent is the Go-side decoding of the BPF openat event.
@@ -276,6 +281,7 @@ type OpenatEvent struct {
 	PID         uint32
 	TGID        uint32
 	PPID        uint32
+	NsTGID      uint32 // see EventHeader.NsTGID
 	Dirfd       int32
 	FD          int32 // kernel-returned fd (>=0 ok, <0 errno) — V1.3
 	PathLen     uint32
@@ -464,8 +470,14 @@ type Consumer struct {
 	watchedPids    *ebpf.Map      // BPF_MAP_TYPE_HASH: pid -> 1
 	filterFlag     *ebpf.Map      // BPF_MAP_TYPE_ARRAY[1]: byte
 	rootParentTgid *ebpf.Map      // BPF_MAP_TYPE_ARRAY[1]: u32
-	sentinelNonce  *ebpf.Map      // BPF_MAP_TYPE_ARRAY[1]: u64 per-run sentinel secret
-	ringbufDrops   *ebpf.Map      // BPF_MAP_TYPE_PERCPU_ARRAY[2]: u64 drop counters
+	// closeLink is fentry/__fput, attached, until TakeCloseWatch hands it
+	// over (release closes it otherwise).
+	closeLink link.Link
+	// lineageForks: fentry/wake_up_new_task is attached, the only hook that
+	// passes the fork lineage the close record trusts from parent to child.
+	lineageForks  bool
+	sentinelNonce *ebpf.Map // BPF_MAP_TYPE_ARRAY[1]: u64 per-run sentinel secret
+	ringbufDrops  *ebpf.Map // BPF_MAP_TYPE_PERCPU_ARRAY[2]: u64 drop counters
 	// The kprobe and kretprobe links (also in links), by where their missed
 	// count can be read (ProbesMissed): entryProbes and pmuReturns through
 	// link info only, tracefsReturns also from tracefs's kprobe_profile,
@@ -735,6 +747,7 @@ func Open() (*Consumer, error) {
 		if err == nil {
 			c.links = append(c.links, l)
 			fentryAttached = true
+			c.lineageForks = true
 		} else {
 			fmt.Fprintf(os.Stderr,
 				"cilock-ebpf: fentry/wake_up_new_task attach failed (%s) — falling back to kprobe\n",
@@ -756,6 +769,17 @@ func Open() (*Consumer, error) {
 			fmt.Fprintf(os.Stderr,
 				"cilock-ebpf: tp_btf/sched_process_exec attach failed (%s); falling back to the execve entry kprobe, so command lines are read from /proc and counted as unread\n",
 				verboseErr(err))
+		}
+	}
+
+	// Who closed each written file (fentry/__fput), for fanotify's
+	// exited-closer attribution. Best-effort: without it no exited closer
+	// is attributed, and the caller records why.
+	if prog, ok := coll.Programs["fentry___fput"]; ok {
+		if l, err := link.AttachTracing(link.TracingOptions{Program: prog}); err == nil {
+			c.closeLink = l
+		} else {
+			fmt.Fprintf(os.Stderr, "cilock-ebpf: fentry/__fput attach failed (%s); a close-write read after its closer exited is not attributed\n", verboseErr(err))
 		}
 	}
 
@@ -1354,6 +1378,107 @@ func (c *Consumer) BootstrapRoot() error {
 	return c.SetRootParentTgid(uint32(os.Getpid())) //nolint:gosec // pid fits u32 by Linux convention
 }
 
+// CloseWatch is the record fentry/__fput keeps of who closed each written
+// file: for a file (device, inode) and a closer's tgid in cilock's pid
+// namespace, whether a task in the traced tree closed it and whether a task
+// outside it did. It is held apart from the Consumer so it can outlive the
+// trace: every close-write fanotify reports was made by an __fput that ran
+// while the watch was attached, so the caller closes it only once the
+// fanotify group is closed.
+type CloseWatch struct {
+	l        link.Link
+	records  *ebpf.Map
+	overflow *ebpf.Map
+}
+
+// CloserSeen is what the watch recorded for one (file, closer tgid).
+type CloserSeen struct {
+	Build, Other bool
+}
+
+// TakeCloseWatch hands over fentry/__fput and its maps; nil when the
+// program did not attach (no BTF, __fput not attachable) or the fork hook
+// that carries the build's lineage is a fallback that cannot (no
+// fentry/wake_up_new_task): a record that marks no closer the build's would
+// only look like one. The Consumer no longer closes them. Call it once,
+// before Close.
+func (c *Consumer) TakeCloseWatch() *CloseWatch {
+	if c == nil || c.closeLink == nil || c.coll == nil || !c.lineageForks {
+		return nil
+	}
+	rec, ok1 := c.coll.Maps["closer_records"]
+	ovf, ok2 := c.coll.Maps["closer_overflow"]
+	if !ok1 || !ok2 {
+		return nil
+	}
+	r, err := rec.Clone()
+	if err != nil {
+		return nil
+	}
+	o, err := ovf.Clone()
+	if err != nil {
+		_ = r.Close()
+		return nil
+	}
+	w := &CloseWatch{l: c.closeLink, records: r, overflow: o}
+	c.closeLink = nil
+	return w
+}
+
+// Lookup returns what was recorded for the file (dev in stat(2)'s
+// encoding, ino) closed by tgid. ok is false when nothing was.
+func (w *CloseWatch) Lookup(dev, ino uint64, tgid int) (seen CloserSeen, ok bool, err error) {
+	if w == nil {
+		return seen, false, fmt.Errorf("no close watch")
+	}
+	key := struct {
+		Ino    uint64
+		Dev    uint32
+		NsTgid uint32
+	}{ino, kernelDev(dev), uint32(tgid)} //nolint:gosec // a tgid fits u32
+	var v struct{ Build, Other uint32 }
+	if err := w.records.Lookup(&key, &v); err != nil {
+		if errors.Is(err, ebpf.ErrKeyNotExist) {
+			return seen, false, nil
+		}
+		return seen, false, err
+	}
+	return CloserSeen{Build: v.Build != 0, Other: v.Other != 0}, true, nil
+}
+
+// Overflowed reports how many closes the watch could not record (its map
+// was full). Any means a close it holds no record of may share a key.
+func (w *CloseWatch) Overflowed() (uint64, error) {
+	if w == nil {
+		return 0, fmt.Errorf("no close watch")
+	}
+	var n uint64
+	zero := uint32(0)
+	if err := w.overflow.Lookup(&zero, &n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// Close detaches fentry/__fput and drops the maps. Nil-safe, idempotent.
+func (w *CloseWatch) Close() {
+	if w == nil {
+		return
+	}
+	for _, c := range []io.Closer{w.l, w.records, w.overflow} {
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+	w.l, w.records, w.overflow = nil, nil, nil
+}
+
+// kernelDev is userDev's inverse: stat(2)'s device number in the kernel's
+// MKDEV encoding (20-bit minor), as s_dev holds it.
+func kernelDev(dev uint64) uint32 {
+	return unix.Major(dev)<<20 | unix.Minor(dev)
+}
+
 // RootGlobalTgid returns the kernel-global root tgid recorded by the sentinel
 // (cilock's own global tgid), or 0 if unset. Userspace seeds its watched-set
 // rootParent from this so it can correlate the global-pid BPF events against
@@ -1775,6 +1900,7 @@ func decodeEventHeader(raw []byte) EventHeader {
 		PID:         binary.LittleEndian.Uint32(raw[16:]),
 		TGID:        binary.LittleEndian.Uint32(raw[20:]),
 		PPID:        binary.LittleEndian.Uint32(raw[24:]),
+		NsTGID:      binary.LittleEndian.Uint32(raw[28:]),
 	}
 }
 
@@ -2156,6 +2282,10 @@ func (c *Consumer) release() {
 	for i, l := range c.links {
 		closers[i] = l
 	}
+	if c.closeLink != nil {
+		closers = append(closers, c.closeLink)
+		c.closeLink = nil
+	}
 	closeAll(closers)
 	c.links = nil
 	c.entryProbes, c.pmuReturns, c.tracefsReturns = nil, nil, nil
@@ -2218,6 +2348,7 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 		PID:         h.PID,
 		TGID:        h.TGID,
 		PPID:        h.PPID,
+		NsTGID:      h.NsTGID,
 		Dirfd:       int32(binary.LittleEndian.Uint32(raw[dirfdOff:])),
 		FD:          int32(binary.LittleEndian.Uint32(raw[fdOff:])),
 		PathLen:     binary.LittleEndian.Uint32(raw[pathLenOff:]),

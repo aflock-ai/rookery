@@ -530,6 +530,11 @@ func (r *CommandRun) preStartTracingSetup(c *exec.Cmd) error {
 		consumer, err := ebpfConsumerStart()
 		if err == nil {
 			r.ebpfConsumer = consumer
+			// fentry/__fput's record of who closed each written file
+			// outlives the trace: fanotify's close-writes are read after it.
+			if w := consumer.TakeCloseWatch(); w != nil {
+				r.closeWatch = w
+			}
 		} else {
 			// The probe only proves bpf(2), a hash map and a kprobe load.
 			// The tracer's programs need more (a task_storage map, Linux
