@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/spf13/cobra"
 )
 
@@ -269,7 +270,9 @@ func ResolveMaxAttestationBytes(cmd *cobra.Command, flagValue ByteSize, env func
 		if raw := env(MaxAttestationBytesEnv); raw != "" {
 			n, err := ParseByteSize(raw)
 			if err != nil {
-				return 0, fmt.Errorf("%s: %w", MaxAttestationBytesEnv, err)
+				return 0, fmt.Errorf("%s: %w (it sets --%s when the flag is not given; default %s, 0 = no limit; see %s)",
+					MaxAttestationBytesEnv, err, MaxAttestationBytesFlag, FormatByteSize(DefaultMaxAttestationBytes),
+					attestation.LargeBuildsAttestationSizeAnchor)
 			}
 			limit, source = n, MaxAttestationBytesEnv
 		}
@@ -279,8 +282,10 @@ func ResolveMaxAttestationBytes(cmd *cobra.Command, flagValue ByteSize, env func
 	}
 	if limit == 0 {
 		// Best effort: a failed warning must not turn into a signing failure.
-		_, _ = fmt.Fprintf(warn, "warning: %s=0: no attestation size limit; the %s default protects push evaluation and is off for this run\n",
-			source, FormatByteSize(DefaultMaxAttestationBytes))
+		_, _ = fmt.Fprintf(warn, "warning: %s=0: no attestation size limit (set by %s or --%s); the %s default protects push evaluation "+
+			"and is off for this run, so a large statement is signed and uploaded whole; see %s\n",
+			source, MaxAttestationBytesEnv, MaxAttestationBytesFlag, FormatByteSize(DefaultMaxAttestationBytes),
+			attestation.LargeBuildsAttestationSizeAnchor)
 	}
 	return int(limit), nil
 }

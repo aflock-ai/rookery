@@ -42,3 +42,13 @@ func SetProductsForTesting(a *Attestor, products map[string]attestation.Product)
 	}
 	a.products = products
 }
+
+// BuildTreeForTesting runs the tree build over the injected products, so
+// cilock/cli can assert the over-limit warning meets the message standard
+// every limit message is held to, without running a full Attest.
+func BuildTreeForTesting(a *Attestor) error {
+	if a == nil {
+		return nil
+	}
+	return a.buildTree()
+}

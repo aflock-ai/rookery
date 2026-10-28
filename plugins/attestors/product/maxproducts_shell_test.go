@@ -85,19 +85,16 @@ func TestErrorMessageNeverEmitsAnUnsafePathIntoACommand(t *testing.T) {
 		a := New(WithMaxProducts(1))
 		SetProductsForTesting(a, productSet(t, map[string]int{name: 5}))
 
-		err := a.buildTree()
-		if err == nil {
-			t.Fatalf("%q: 5 products against a cap of 1 must be refused", name)
-		}
-		line := suggestionLine(err.Error())
+		msg := limitMessageOf(t, a)
+		line := suggestionLine(msg)
 		if line == "" {
 			// Refusing to offer a command for an unsafe path is a correct
 			// outcome — the operator still gets the directory in the report.
 			// Assert the message SAYS it withheld the command, so a matcher
 			// that silently stopped matching cannot pass this sweep vacuously.
-			if !strings.Contains(err.Error(), "no ready-made") {
+			if !strings.Contains(msg, "no ready-made") {
 				t.Errorf("%q: no suggested command and no explanation of why — either the "+
-					"suggestion line moved or the message lost its fallback:\n%s", name, err.Error())
+					"suggestion line moved or the message lost its fallback:\n%s", name, msg)
 			}
 			continue
 		}
@@ -130,11 +127,7 @@ func TestUnsafePathIsStillReportedJustNotAsCommandText(t *testing.T) {
 	a := New(WithMaxProducts(1))
 	SetProductsForTesting(a, productSet(t, map[string]int{name: 5}))
 
-	err := a.buildTree()
-	if err == nil {
-		t.Fatal("must be refused")
-	}
-	msg := err.Error()
+	msg := limitMessageOf(t, a)
 	if !strings.Contains(msg, "deps") {
 		t.Errorf("the offending directory must still appear in the report, or the "+
 			"error stops being actionable:\n%s", msg)
@@ -150,11 +143,8 @@ func TestSafePathsStillGetACommand(t *testing.T) {
 	a := New(WithMaxProducts(1))
 	SetProductsForTesting(a, productSet(t, map[string]int{"web/node_modules": 5}))
 
-	err := a.buildTree()
-	if err == nil {
-		t.Fatal("must be refused")
-	}
-	line := suggestionLine(err.Error())
+	msg := limitMessageOf(t, a)
+	line := suggestionLine(msg)
 	if !strings.Contains(line, "web/node_modules/**") {
 		t.Errorf("an ordinary path must still get a copy-pasteable command; got: %q", line)
 	}
@@ -178,4 +168,19 @@ func extractQuoted(s string) string {
 func stripOurGlobSyntax(s string) string {
 	r := strings.NewReplacer("**", "", "{", "", "}", "", ",", "", "/", "")
 	return r.Replace(s)
+}
+
+// limitMessageOf returns the product-limit message whichever way it surfaced:
+// the refusal (legacy profile) or the warning (compact). Both are built by
+// overLimitMessage, which is what these sweeps are about.
+func limitMessageOf(t *testing.T, a *Attestor) string {
+	t.Helper()
+	if err := a.buildTree(); err != nil {
+		return err.Error()
+	}
+	if msg := a.LimitWarning(); msg != "" {
+		return msg
+	}
+	t.Fatal("over the cap, the attestor must explain itself in a refusal or a warning")
+	return ""
 }

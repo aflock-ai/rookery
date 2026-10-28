@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/aflock-ai/rookery/attestation/workflow"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
@@ -93,11 +94,11 @@ const secondsPerMB = 0.4
 func formatStatementTooLarge(e *workflow.StatementTooLargeError) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "attestation too large: the %s statement is %s (%s bytes), over the %s limit "+
-		"(--%s, or %s). Refusing to sign, write or upload it: the platform parses every envelope "+
+		"(default %s; set %s or --%s, 0 = no limit). Refusing to sign, write or upload it: the platform parses every envelope "+
 		"matching a commit on each push evaluation at ~%.1f s/MB against a 25 s budget",
 		shortPredicateName(e.PredicateType), humanByteCount(e.Bytes), commaBytes(e.Bytes),
-		options.FormatByteSize(int64(e.Limit)), options.MaxAttestationBytesFlag, options.MaxAttestationBytesEnv,
-		secondsPerMB)
+		options.FormatByteSize(int64(e.Limit)), options.FormatByteSize(options.DefaultMaxAttestationBytes),
+		options.MaxAttestationBytesEnv, options.MaxAttestationBytesFlag, secondsPerMB)
 	// Only quote the per-push cost when it is a number worth quoting. Rounding
 	// 0.11 s to "about 0 s per push" reads as "this costs nothing", which
 	// argues against the very limit the sentence is explaining.
@@ -114,6 +115,8 @@ func formatStatementTooLarge(e *workflow.StatementTooLargeError) error {
 			fmt.Fprintf(&b, "\n      %s", remedyForContributor(c))
 		}
 	}
+	fmt.Fprintf(&b, "\n  impact: no attestation was signed, written or uploaded for this step, so a policy that requires it fails; see %s",
+		attestation.LargeBuildsAttestationSizeAnchor)
 	return fmt.Errorf("%s", b.String())
 }
 

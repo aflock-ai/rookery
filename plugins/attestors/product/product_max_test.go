@@ -77,7 +77,7 @@ func productSet(t *testing.T, spec map[string]int) map[string]attestation.Produc
 }
 
 func TestMaxProducts_UnderTheCapIsAccepted(t *testing.T) {
-	a := New(WithMaxProducts(100))
+	a := New(WithMaxProducts(100), WithCompactInventory(0))
 	SetProductsForTesting(a, productSet(t, map[string]int{"dist": 50}))
 
 	if err := a.buildTree(); err != nil {
@@ -85,21 +85,16 @@ func TestMaxProducts_UnderTheCapIsAccepted(t *testing.T) {
 	}
 }
 
-func TestMaxProducts_OverTheCapIsRefusedAndNamesTheCause(t *testing.T) {
-	a := New(WithMaxProducts(100))
+func TestMaxProducts_OverTheCapNamesTheCause(t *testing.T) {
+	a := New(WithMaxProducts(100), WithCompactInventory(0))
 	SetProductsForTesting(a, productSet(t, map[string]int{
 		"node_modules": 400,
 		"dist":         3,
 	}))
 
-	err := a.buildTree()
-	if err == nil {
-		t.Fatal("403 products against a cap of 100 must be refused; a runaway product set " +
-			"that is allowed through produces an envelope no verifier can read")
-	}
-	msg := err.Error()
+	msg := overLimitMessage(t, a)
 
-	// The operator needs four things to act, and an error missing any of them
+	// The operator needs four things to act, and a message missing any of them
 	// sends them to the wrong layer.
 	for _, want := range []string{
 		"403",          // what the count actually was
@@ -114,19 +109,13 @@ func TestMaxProducts_OverTheCapIsRefusedAndNamesTheCause(t *testing.T) {
 		"--" + registry.AttestorFlagName(Name, optMaxProducts),
 	} {
 		if !strings.Contains(msg, want) {
-			t.Errorf("error must mention %q so the operator can act on it; got:\n%s", want, msg)
+			t.Errorf("warning must mention %q so the operator can act on it; got:\n%s", want, msg)
 		}
-	}
-
-	// The dominant directory must be reported ahead of the incidental one,
-	// or the "largest contributors" list is just noise.
-	if strings.Index(msg, "node_modules") > strings.Index(msg, "dist/") && strings.Contains(msg, "dist/") {
-		t.Errorf("contributors must be ranked by count, biggest first; got:\n%s", msg)
 	}
 }
 
 func TestMaxProducts_ZeroDisablesTheCap(t *testing.T) {
-	a := New(WithMaxProducts(0))
+	a := New(WithMaxProducts(0), WithCompactInventory(0))
 	SetProductsForTesting(a, productSet(t, map[string]int{"node_modules": 500}))
 
 	if err := a.buildTree(); err != nil {
@@ -141,18 +130,19 @@ func TestMaxProducts_ZeroDisablesTheCap(t *testing.T) {
 func TestMaxProducts_CountedAfterExclusion(t *testing.T) {
 	products := productSet(t, map[string]int{"node_modules": 400, "dist": 3})
 
-	blocked := New(WithMaxProducts(100))
-	SetProductsForTesting(blocked, products)
-	if err := blocked.buildTree(); err == nil {
-		t.Fatal("precondition: the unfiltered set must exceed the cap")
-	}
+	over := New(WithMaxProducts(100), WithCompactInventory(0))
+	SetProductsForTesting(over, products)
+	_ = overLimitMessage(t, over) // precondition: the unfiltered set crosses the cap
 
-	excluded := New(WithMaxProducts(100), WithExcludeGlob("node_modules/**"))
+	excluded := New(WithMaxProducts(100), WithCompactInventory(0), WithExcludeGlob("node_modules/**"))
 	SetProductsForTesting(excluded, products)
 	compileGlobs(t, excluded)
 	if err := excluded.buildTree(); err != nil {
+		t.Fatal(err)
+	}
+	if len(excluded.CoverageGaps()) != 0 {
 		t.Fatalf("excluding node_modules leaves 3 products, well under the cap of 100, "+
-			"so the fix the error recommends must actually work; got: %v", err)
+			"so the fix the warning recommends must clear the gap; got %+v", excluded.CoverageGaps())
 	}
 }
 

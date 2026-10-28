@@ -394,6 +394,18 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 		if r.Error != nil { //nolint:nestif
 			wrappedErr := fmt.Errorf("attestor %s failed: %w", r.Attestor.Name(), r.Error)
 			legs = append(legs, AttestorErrorLeg{Attestor: r.Attestor.Name(), Err: wrappedErr})
+			// A failure whose evidence is still recorded (a detection: the
+			// wrapped command exited non-zero) puts the attestor in the
+			// collection, so its companions are signed too. Otherwise the
+			// collection names a companion -- command-run's trace -- that was
+			// never written.
+			if evidenceIsRecordable(r.Error) {
+				companions, err := signCompanions(ro, r)
+				if err != nil {
+					return result, err
+				}
+				result = append(result, companions...)
+			}
 		} else {
 			// Companions (attestation.CompanionExporter) FIRST, and as its own
 			// statement rather than a branch of the export chain below.
@@ -411,45 +423,11 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 			// storing results in order store the manifest BEFORE the envelope
 			// that references it — and abort on a failed manifest store before
 			// the collection is ever stored.
-			if companionExporter, ok := r.Attestor.(attestation.CompanionExporter); ok {
-				for _, companion := range companionExporter.Companions() {
-					// Same nil guard as the MultiExporter path: this code has no
-					// recover(), so a nil entry would crash the process.
-					if companion == nil {
-						log.Warnf("CompanionExporter %s returned a nil companion, skipping", r.Attestor.Name())
-						continue
-					}
-
-					var envelope dsse.Envelope
-					var ownSubjects map[string]cryptoutil.DigestSet
-					if subjecter, ok := companion.(attestation.Subjecter); ok {
-						ownSubjects = subjecter.Subjects()
-					}
-
-					if !ro.insecure {
-						// OWN SUBJECTS ONLY — parentSubjects is deliberately not
-						// merged in here. See the CompanionExporter doc comment:
-						// a companion must not be reachable from a commit-keyed
-						// lookup, only by one subject-graph hop from the tree
-						// root it carries.
-						// Companions are exempt from maxStatementBytes (0 here): by the
-						// contract above they are never reached from a commit-keyed
-						// lookup, so a push evaluation never opens one, and each kind
-						// carries its own ceiling (fileinventory.MaxBytes, the material
-						// manifest's inclusionproof.MaxManifestBytes) and its own upload
-						// consent. A 4 MiB ceiling here would refuse --material-manifest
-						// on any repository with a few thousand files.
-						subjects, leading := ro.companionFraming(ownSubjects)
-						envelope, err = createAndSignEnvelope(companion, companion.Type(), subjects, leading, 0, ro.signStatement)
-						if err != nil {
-							return result, fmt.Errorf("failed to sign companion envelope for %s/%s: %w", r.Attestor.Name(), companion.Name(), err)
-						}
-					}
-
-					attestorName := fmt.Sprintf("%s/%s", r.Attestor.Name(), companion.Name())
-					result = append(result, RunResult{SignedEnvelope: envelope, AttestorName: attestorName})
-				}
+			companions, err := signCompanions(ro, r)
+			if err != nil {
+				return result, err
 			}
+			result = append(result, companions...)
 
 			// Check if this is a MultiExporter first
 			if multiExporter, ok := r.Attestor.(attestation.MultiExporter); ok {
@@ -563,6 +541,55 @@ func run(stepName string, opts []RunOption) ([]RunResult, error) { //nolint:goco
 	result = append(result, collectionResult)
 
 	return result, attestorErr
+}
+
+// signCompanions signs the companion envelopes (attestation.CompanionExporter)
+// of one completed attestor whose evidence goes in the collection.
+func signCompanions(ro runOptions, r attestation.CompletedAttestor) ([]RunResult, error) {
+	companionExporter, ok := r.Attestor.(attestation.CompanionExporter)
+	if !ok {
+		return nil, nil
+	}
+	var out []RunResult
+	var err error
+	for _, companion := range companionExporter.Companions() {
+		// Same nil guard as the MultiExporter path: this code has no
+		// recover(), so a nil entry would crash the process.
+		if companion == nil {
+			log.Warnf("CompanionExporter %s returned a nil companion, skipping", r.Attestor.Name())
+			continue
+		}
+
+		var envelope dsse.Envelope
+		var ownSubjects map[string]cryptoutil.DigestSet
+		if subjecter, ok := companion.(attestation.Subjecter); ok {
+			ownSubjects = subjecter.Subjects()
+		}
+
+		if !ro.insecure {
+			// OWN SUBJECTS ONLY — parentSubjects is deliberately not
+			// merged in here. See the CompanionExporter doc comment:
+			// a companion must not be reachable from a commit-keyed
+			// lookup, only by one subject-graph hop from the tree
+			// root it carries.
+			// Companions are exempt from maxStatementBytes (0 here): by the
+			// contract above they are never reached from a commit-keyed
+			// lookup, so a push evaluation never opens one, and each kind
+			// carries its own ceiling (fileinventory.MaxBytes, the material
+			// manifest's inclusionproof.MaxManifestBytes) and its own upload
+			// consent. A 4 MiB ceiling here would refuse --material-manifest
+			// on any repository with a few thousand files.
+			subjects, leading := ro.companionFraming(ownSubjects)
+			envelope, err = createAndSignEnvelope(companion, companion.Type(), subjects, leading, 0, ro.signStatement)
+			if err != nil {
+				return nil, fmt.Errorf("failed to sign companion envelope for %s/%s: %w", r.Attestor.Name(), companion.Name(), err)
+			}
+		}
+
+		attestorName := fmt.Sprintf("%s/%s", r.Attestor.Name(), companion.Name())
+		out = append(out, RunResult{SignedEnvelope: envelope, AttestorName: attestorName})
+	}
+	return out, nil
 }
 
 // checkBeforeSigning asks every attestor that can go stale whether what it

@@ -34,17 +34,13 @@ func firstLine(s string) string {
 }
 
 func TestMaxProducts_SuggestsOnlyWhatBringsTheCountUnderTheCap(t *testing.T) {
-	a := New(WithMaxProducts(100))
+	a := New(WithMaxProducts(100), WithCompactInventory(0))
 	SetProductsForTesting(a, productSet(t, map[string]int{
 		".venv": 400,
 		"tests": 30,
 		"build": 20,
 	}))
-	err := a.buildTree()
-	if err == nil {
-		t.Fatal("450 products against a cap of 100 must be refused")
-	}
-	msg := err.Error()
+	msg := overLimitMessage(t, a)
 	line := suggestionLine(msg)
 	if !strings.Contains(line, "'.venv/**'") {
 		t.Fatalf("excluding .venv alone brings 450 to 50; the suggestion must be exactly that, got line %q in:\n%s", line, msg)
@@ -52,40 +48,36 @@ func TestMaxProducts_SuggestsOnlyWhatBringsTheCountUnderTheCap(t *testing.T) {
 	if strings.Contains(line, "tests/**") || strings.Contains(line, "build/**") {
 		t.Fatalf("the suggestion must not exclude directories it does not need to; got %q", line)
 	}
-	if !strings.Contains(msg, "tests/") {
-		t.Fatalf("the smaller contributors are still listed as diagnostics:\n%s", msg)
-	}
 }
 
 func TestMaxProducts_SuggestsSeveralWhenOneIsNotEnough(t *testing.T) {
-	a := New(WithMaxProducts(100))
+	a := New(WithMaxProducts(100), WithCompactInventory(0))
 	SetProductsForTesting(a, productSet(t, map[string]int{
 		"a": 90,
 		"b": 80,
 		"c": 40,
 	}))
-	err := a.buildTree()
-	if err == nil {
-		t.Fatal("210 products against a cap of 100 must be refused")
-	}
-	line := suggestionLine(err.Error())
+	msg := overLimitMessage(t, a)
+	line := suggestionLine(msg)
 	// Excluding a leaves 120 (> 100); a and b leave 40.
 	if !strings.Contains(line, "'{a/**,b/**}'") {
 		t.Fatalf("want a and b excluded, not c; got %q", line)
 	}
 }
 
-func TestMaxProducts_FirstLineNamesTheFix(t *testing.T) {
-	a := New(WithMaxProducts(100))
+// The first line carries the counts on its own; the fix is on its own line so
+// it can be pasted.
+func TestMaxProducts_WarningNamesTheFix(t *testing.T) {
+	a := New(WithMaxProducts(100), WithCompactInventory(0))
 	SetProductsForTesting(a, productSet(t, map[string]int{".venv": 400, "tests": 3}))
-	err := a.buildTree()
-	if err == nil {
-		t.Fatal("must be refused")
-	}
-	first := firstLine(err.Error())
-	for _, want := range []string{"403", "100", excludeGlobFlag + " '.venv/**'"} {
+	msg := overLimitMessage(t, a)
+	first := firstLine(msg)
+	for _, want := range []string{"403", "100"} {
 		if !strings.Contains(first, want) {
-			t.Errorf("the first line alone must carry %q, because the run summary shows only that line readably; got %q", want, first)
+			t.Errorf("the first line must carry %q; got %q", want, first)
 		}
+	}
+	if !strings.Contains(suggestionLine(msg), excludeGlobFlag+" '.venv/**'") {
+		t.Errorf("the warning must carry the exclude command:\n%s", msg)
 	}
 }

@@ -226,6 +226,11 @@ type Attestor struct {
 	compiledExcludeGlob glob.Glob
 	// maxProducts bounds the recorded product count; 0 disables the check.
 	maxProducts int
+	// coverageGaps is signed in the predicate; limitWarning and
+	// limitContributors are the operator-facing account of the same gap.
+	coverageGaps      []CoverageGap
+	limitWarning      string
+	limitContributors []contributor
 
 	// includeGlobUserSet tracks whether the include-glob came from
 	// explicit user intent (cobra Changed()) or from the default. Only
@@ -872,7 +877,7 @@ func (a *Attestor) buildTree() error {
 	// recommends (--attestor-product-exclude-glob) is measured against the
 	// same set the check rejects. Counting before filtering would print an
 	// error whose own suggested fix could not clear it.
-	if err := a.checkProductCount(pairs); err != nil {
+	if err := a.applyProductLimit(pairs); err != nil {
 		return err
 	}
 
@@ -945,9 +950,24 @@ func (a *Attestor) buildTree() error {
 	a.TreeSize = tree.Size()
 	a.HashAlgorithmField = HashAlgorithm
 	a.ConstructionField = Construction
+	return a.finishTree(pairs)
+}
+
+// finishTree runs once the tree is built: the compact inventory, then the
+// over-limit warning, which names that inventory's digest.
+func (a *Attestor) finishTree(pairs []productPair) error {
 	a.Inventory, a.inventoryBytes = nil, nil
 	if a.compactInventory {
-		return a.finishInventory(pairs)
+		if err := a.finishInventory(pairs); err != nil {
+			return err
+		}
+	}
+	if a.limitWarning = a.overLimitWarning(); a.limitWarning != "" {
+		// One log record per line: a single record carrying newlines is
+		// printed with them escaped, as one unreadable line.
+		for _, line := range strings.Split(a.limitWarning, "\n") {
+			log.Warn(line)
+		}
 	}
 	return nil
 }
@@ -1102,6 +1122,9 @@ type Predicate struct {
 	Construction  string                   `json:"construction"`
 	Leaves        []ProductLeaf            `json:"leaves,omitempty"`
 	Inventory     *fileinventory.Reference `json:"inventory,omitempty"`
+	// CoverageGaps names a limit this run crossed (#15872). Absent unless one
+	// was, so a predicate under every limit is byte-identical to before.
+	CoverageGaps []CoverageGap `json:"coverageGaps,omitempty"`
 }
 
 // MarshalJSON preserves the selected inline or compact representation.
@@ -1112,6 +1135,7 @@ func (a *Attestor) MarshalJSON() ([]byte, error) {
 		HashAlgorithm: a.HashAlgorithmField,
 		Construction:  a.ConstructionField,
 		Inventory:     a.Inventory,
+		CoverageGaps:  a.coverageGaps,
 	}
 	// Hydrated leaves are derived data, never a replacement for a signed reference.
 	if a.Inventory == nil {
@@ -1145,6 +1169,7 @@ func (a *Attestor) UnmarshalJSON(data []byte) error {
 	a.rootBytes = nil
 	a.inventoryBytes = nil
 	a.Inventory = p.Inventory
+	a.coverageGaps = p.CoverageGaps
 	a.MerkleRoot = p.MerkleRoot
 	a.TreeSize = p.TreeSize
 	a.HashAlgorithmField = p.HashAlgorithm

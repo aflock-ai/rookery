@@ -2173,7 +2173,9 @@ func (rc *CommandRun) Attest(ctx *attestation.AttestationContext) error {
 	// v0.2 predicate's _meta.keyGuard.
 	rc.keyGuard = readHardening()
 
-	return rc.splitTraceIfLarge()
+	// Whether the trace moves to a companion is decided in Finalize, on the
+	// final trace, for a failed command too (see Finalize).
+	return nil
 }
 
 func (rc *CommandRun) Data() *CommandRun {
@@ -2412,7 +2414,27 @@ func (rc *CommandRun) SetCacheMatcher(m *attestation.CachePathMatcher) {
 // Tiny cost: O(N) over the captured paths once, where N is the total
 // unique paths (a few × 10K on a Go build). Sub-millisecond.
 func (rc *CommandRun) Finalize(ctx *attestation.AttestationContext) error {
-	if rc == nil || rc.Summary == nil {
+	if rc == nil {
+		return nil
+	}
+	// The split is decided again HERE, on the trace as finalized. Attest's
+	// own decision is skipped when the wrapped command fails (it returns at
+	// runCmd's error), and it predates what this pass writes to the summary,
+	// so a split taken only there either never happened -- the kyverno probe
+	// case: a failed `go get` left a 17.8 MiB inline trace the size limit
+	// refused, so the failed build had no evidence at all -- or froze the
+	// skeleton and companion without the diagnostics below.
+	//
+	// A split error is logged, not returned: the context only logs a Finalize
+	// error, and a failed split leaves the whole trace inline (traceOut stays
+	// nil), so nothing is dropped -- the statement fits or the signing size
+	// limit refuses it with a breakdown. TestFailedSplitKeepsTheWholeTraceInline.
+	defer func() {
+		if serr := rc.splitTraceIfLarge(); serr != nil {
+			log.Errorf("command-run: %v", serr)
+		}
+	}()
+	if rc.Summary == nil {
 		return nil
 	}
 	// Materials = unique paths from reads (deduped across processes).

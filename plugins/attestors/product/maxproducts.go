@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/registry"
 )
 
@@ -37,80 +39,104 @@ const dominantChildShare = 0.8
 // segments names a dependency or build directory in every layout we have seen.
 const maxContributorDepth = 3
 
-// checkProductCount refuses a run whose recorded product set is too large to
-// produce a usable attestation.
+// GapProductsOverLimit names the coverage gap a product set over
+// --attestor-product-max-products records in the predicate (#15872).
+const GapProductsOverLimit = "products-over-limit"
+
+// MaxProductsEnv sets the product count limit when the flag is not given. The
+// CLI resolves it (flag > env > DefaultMaxProducts); it is declared here so
+// every message about the limit names the same variable the CLI reads.
+const MaxProductsEnv = "CILOCK_MAX_PRODUCTS"
+
+// CoverageGap is a limit the run crossed, signed in the predicate so a policy
+// can see it. Every matched product is still recorded: a gap is only ever
+// written where nothing was dropped (see applyProductLimit).
+type CoverageGap struct {
+	Name    string `json:"name" jsonschema:"enum=products-over-limit"`
+	Limit   int    `json:"limit" jsonschema:"minimum=1"`
+	Matched int    `json:"matched" jsonschema:"minimum=0"`
+}
+
+// CoverageGaps returns the gaps this predicate records.
+func (a *Attestor) CoverageGaps() []CoverageGap { return append([]CoverageGap(nil), a.coverageGaps...) }
+
+// LimitWarning is the operator message for a crossed limit, or "".
+func (a *Attestor) LimitWarning() string { return a.limitWarning }
+
+// applyProductLimit handles a product set over the limit (#15872).
 //
-// This is deliberately an ERROR at attest time rather than a warning or a
-// silent truncation. Truncating would sign an attestation that claims to
-// describe the build's products while omitting most of them — a false claim,
-// and the worst of the three options. Warning would leave the operator to
-// discover the problem at push time, which is where it was discovered before
-// this check existed, several layers from the cause.
-func (a *Attestor) checkProductCount(pairs []productPair) error {
+// With a detached inventory (cilock's default compact profile) the run
+// continues and EVERY product is recorded: the per-file list lives in the
+// signed inventory companion, not in the statement, so the limit's original
+// reason -- envelope size -- no longer applies. The predicate records a named
+// gap saying the count crossed the limit, which usually means a dependency
+// tree was recorded as deliverables.
+//
+// Without one (the legacy profile, or a set past the inventory's own entry
+// ceiling) the run is refused, as before. Keeping a subset would sign a
+// truncated product set under the unchanged product/v0.3 contract, and a
+// legacy verifier that ignores coverageGaps would read it as complete.
+func (a *Attestor) applyProductLimit(pairs []productPair) error {
+	a.coverageGaps, a.limitWarning, a.limitContributors = nil, "", nil
 	if a.maxProducts <= 0 || len(pairs) <= a.maxProducts {
 		return nil
 	}
-
 	paths := make([]string, 0, len(pairs))
 	for _, p := range pairs {
 		paths = append(paths, p.normalized)
 	}
-	contributors := topContributors(paths)
-	glob := suggestedExcludeGlob(neededContributors(contributors, len(pairs), a.maxProducts))
-	excludeFlag := registry.AttestorFlagName(Name, optExcludeGlob)
+	a.limitContributors = topContributors(paths)
+	a.coverageGaps = []CoverageGap{{Name: GapProductsOverLimit, Limit: a.maxProducts, Matched: len(pairs)}}
+	if a.compactInventory && len(pairs) <= fileinventory.MaxEntries {
+		return nil
+	}
+	reason := "without a detached product inventory (the legacy evidence profile) the products past the limit " +
+		"could not be recorded, and a truncated set must not be signed as complete"
+	if a.compactInventory {
+		reason = fmt.Sprintf("the product inventory holds at most %d entries", fileinventory.MaxEntries)
+	}
+	msg := a.overLimitMessage(fmt.Sprintf("  impact: the run is refused and no attestation is written: %s.\n", reason))
+	a.coverageGaps = nil
+	return fmt.Errorf("%s", msg)
+}
 
+// overLimitWarning renders the gap for an operator once the tree and the
+// inventory digest are final.
+func (a *Attestor) overLimitWarning() string {
+	if len(a.coverageGaps) == 0 {
+		return ""
+	}
+	g := a.coverageGaps[0]
+	impact := fmt.Sprintf("  impact: none lost. All %d are recorded in the attestation; the predicate records gap %q.\n", g.Matched, g.Name)
+	if a.Inventory != nil && a.Inventory.Digest != "" {
+		impact = fmt.Sprintf("  impact: none lost. All %d are in the signed product inventory (sha256 %s, written beside --outfile as <outfile>-product-inventory.json); the predicate records gap %q.\n",
+			g.Matched, a.Inventory.Digest, g.Name)
+	}
+	return a.overLimitMessage(impact)
+}
+
+// overLimitMessage is the shared shape of every product-limit message: the
+// counts with the setting (env var and flag, current and default value), what
+// the overflow cost, the likely cause with a ready exclude command, and the
+// guide section.
+func (a *Attestor) overLimitMessage(impact string) string {
+	g := a.coverageGaps[0]
+	maxFlag := "--" + registry.AttestorFlagName(Name, optMaxProducts)
+	excludeFlag := "--" + registry.AttestorFlagName(Name, optExcludeGlob)
 	var b strings.Builder
-	// The first line carries the fix on its own: the run summary prints this
-	// error on one line with its newlines escaped, so anything below it reads
-	// as a wall of \x0a there.
-	fmt.Fprintf(&b, "product attestor: %d files matched, which exceeds the limit of %d",
-		len(pairs), a.maxProducts)
-	if glob != "" {
-		fmt.Fprintf(&b, "; exclude the directories responsible with --%s '%s'", excludeFlag, glob)
+	fmt.Fprintf(&b, "product attestor: %d files matched, over the product count limit (limit %d, default %d; set %s or %s, 0 = no limit).\n",
+		g.Matched, g.Limit, DefaultMaxProducts, MaxProductsEnv, maxFlag)
+	b.WriteString(impact)
+	if glob := suggestedExcludeGlob(neededContributors(a.limitContributors, g.Matched, g.Limit)); glob != "" {
+		fmt.Fprintf(&b, "  cause: usually a dependency tree recorded as output; exclude it with %s '%s'\n", excludeFlag, glob)
+	} else if len(a.limitContributors) > 0 {
+		// Unsafe names are diagnostics, never command text: quoted, and no
+		// ready-made command is offered for them.
+		fmt.Fprintf(&b, "  cause: largest contributor %q (%d files); its name has characters a shell would act on, so no ready-made command is offered.\n",
+			a.limitContributors[0].dir, a.limitContributors[0].count)
 	}
-	b.WriteString(".\n\n")
-	b.WriteString("An attestation this large is refused by the evidence store rather than\n")
-	b.WriteString("verified, so the run is stopped here where the cause is still visible.\n")
-	b.WriteString("A product set this size normally means a dependency or build directory\n")
-	b.WriteString("is being recorded as deliverables.\n")
-
-	if len(contributors) > 0 {
-		b.WriteString("\nLargest contributors:\n")
-		unsafe := 0
-		for _, c := range contributors {
-			// An unsafe name is still the diagnostic the operator needs, so it is
-			// always shown -- as a QUOTED Go literal, which escapes control
-			// characters instead of letting them reach the terminal, and which
-			// reads unambiguously as data rather than as something to paste.
-			if shellSafePath(c.dir) {
-				fmt.Fprintf(&b, "  %8d  %s/\n", c.count, c.dir)
-				continue
-			}
-			unsafe++
-			fmt.Fprintf(&b, "  %8d  %q  (unusual characters -- quoted, and left out of the command below)\n",
-				c.count, c.dir)
-		}
-		if glob != "" {
-			// The flag NAME is derived, never typed. An attestor registers
-			// "exclude-glob"; the CLI is the thing that namespaces it, and the
-			// parser only ever accepts the namespaced spelling. See #9230.
-			//
-			// One pattern, not one per directory: the option is bound by
-			// cmd.Flags().String, so pflag keeps the LAST occurrence and
-			// silently discards the rest. suggestedExcludeGlob already emits a
-			// single brace alternation for exactly that reason.
-			fmt.Fprintf(&b, "\nExclude what brings the count under the limit with (one pattern -- the flag is not repeatable):\n  --%s '%s'\n",
-				excludeFlag, glob)
-		}
-		if unsafe > 0 {
-			fmt.Fprintf(&b, "\n%d of these contain characters a shell would act on, so no ready-made\n"+
-				"command is offered for them. Write the pattern yourself after checking the name.\n", unsafe)
-		}
-	}
-
-	fmt.Fprintf(&b, "\nOr raise the limit deliberately with --%s=<n> (0 disables it).",
-		registry.AttestorFlagName(Name, optMaxProducts))
-	return fmt.Errorf("%s", b.String())
+	fmt.Fprintf(&b, "  see %s", attestation.LargeBuildsProductsAnchor)
+	return b.String()
 }
 
 type contributor struct {

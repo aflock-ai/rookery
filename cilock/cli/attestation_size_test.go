@@ -213,9 +213,10 @@ func TestFormatStatementTooLargeSuppressesRemediesForTrivialContributors(t *test
 		"an 8.5 KB git predicate must not be handed the generic remedy")
 
 	// Counted, not inferred: header + "largest contributors:" + four
-	// contributor lines + exactly one remedy. A rule that silently stopped
-	// printing the dominant remedy too would pass every NotContains above.
-	require.Len(t, lines, 7, "one remedy among four contributors:\n%s", msg)
+	// contributor lines + exactly one remedy + the impact line. A rule that
+	// silently stopped printing the dominant remedy too would pass every
+	// NotContains above.
+	require.Len(t, lines, 8, "one remedy among four contributors:\n%s", msg)
 	require.Equal(t, idx("command-run/v0.2")+1, idx("redirect"), "the remedy sits under its attestor")
 
 	// The per-push cost clause is dropped rather than rounded to "about 0 s":

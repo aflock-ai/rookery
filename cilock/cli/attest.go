@@ -77,6 +77,11 @@ flag accepted by ` + "`cilock run`" + ` works identically here.`,
 		SilenceUsage:  true,
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// The same limits `cilock run` resolves: CILOCK_MAX_ATTESTATION_BYTES
+			// and CILOCK_MAX_PRODUCTS apply to attest too.
+			if err := resolveRunLimits(cmd, &o); err != nil {
+				return err
+			}
 			// Inside a launch the node signs; this routes the run offline.
 			ns, err := openNodeSigner(cmd, &o)
 			if err != nil {

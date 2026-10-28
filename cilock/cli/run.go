@@ -636,12 +636,28 @@ func applyNoDefaultAttestors(base []attestation.Attestor, disabled []string) ([]
 // applied before the platform defaults so they count as given. The returned
 // func removes the demo's key file; call it when the run ends.
 func prepareRunInputs(cmd *cobra.Command, o *options.RunOptions) (func(), error) {
-	limit, err := resolveMaxAttestationBytes(cmd, o.MaxAttestationBytes)
-	if err != nil {
+	if err := resolveRunLimits(cmd, o); err != nil {
 		return func() {}, err
 	}
-	o.MaxAttestationBytes = options.ByteSize(limit)
 	return o.ApplyPushgateDemo(cmd, cmd.ErrOrStderr())
+}
+
+// resolveRunLimits settles every size limit a run or attest applies, flag >
+// env > default, before anything runs (docs: the "Large builds" guide).
+func resolveRunLimits(cmd *cobra.Command, o *options.RunOptions) error {
+	limit, err := resolveMaxAttestationBytes(cmd, o.MaxAttestationBytes)
+	if err != nil {
+		return err
+	}
+	o.MaxAttestationBytes = options.ByteSize(limit)
+	n, set, err := options.ResolveMaxProductsEnv(cmd, os.Getenv)
+	if err != nil {
+		return err
+	}
+	if set {
+		o.MaxProductsFromEnv = &n
+	}
+	return nil
 }
 
 //nolint:funlen,gocognit // RunCmd composes flag registration + pre-flight gates inline; refactoring would split closely-related code
@@ -1034,6 +1050,13 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 			return fmt.Errorf("failed to set attestor option for %v: %w", attestor.Type(), err)
 		}
 		attestors[i] = updated
+	}
+	if ro.MaxProductsFromEnv != nil {
+		for _, a := range attestors {
+			if p, ok := a.(*product.Attestor); ok {
+				product.WithMaxProducts(*ro.MaxProductsFromEnv)(p)
+			}
+		}
 	}
 	if compact {
 		for _, a := range attestors {

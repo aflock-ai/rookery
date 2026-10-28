@@ -465,6 +465,11 @@ type RunOptions struct {
 	// before the command runs; see internal/options/attestation_size.go.
 	MaxAttestationBytes ByteSize
 
+	// MaxProductsFromEnv is CILOCK_MAX_PRODUCTS when it set the product
+	// count limit (the flag was not given); nil otherwise. RunE resolves it
+	// before the command runs; see internal/options/max_products.go.
+	MaxProductsFromEnv *int
+
 	// MaterialManifest retains the complete material inventory in the compact
 	// distribution. The legacy profile keeps its detached-manifest behavior.
 	MaterialManifest bool

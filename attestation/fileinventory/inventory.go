@@ -396,7 +396,7 @@ func Verify(ref *Reference, body []byte, kind, root string, treeSize uint64) ([]
 // beside its commitment. A material parent may sign read conflicts: they ride
 // the parent, never the inventory blob, so a verifier that resolves no
 // inventory still sees them (trace-material-read-conflicts.md, 4.4 and 8.2).
-var parentOptionalFields = map[string][]string{"material": {"conflicts"}}
+var parentOptionalFields = map[string][]string{"material": {"conflicts"}, "product": {"coverageGaps"}}
 
 // DecodeParent preserves legacy decoding but makes the new representation closed
 // and unambiguous. dst must be the material or product predicate, not its attestor.
