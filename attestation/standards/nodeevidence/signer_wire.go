@@ -66,6 +66,9 @@ const (
 	RefuseSignerUpload          = "node-signer-upload"
 	RefuseSignerDisabled        = "node-signer-disabled"
 	RefuseSignerStaleSessionKey = "node-signer-stale-session-key"
+	// RefuseSignerThrottled is the platform rate-limiting the node's
+	// credential exchanges; Refusal.RetryAfterSeconds says when to ask again.
+	RefuseSignerThrottled = "node-signer-throttled"
 )
 
 // SignerRefusalCodes is every Refuse* code, the list the catalogue joins.
@@ -73,6 +76,7 @@ var SignerRefusalCodes = []string{
 	RefuseSignerUnreachable, RefuseSignerPeer, RefuseSignerOversize, RefuseSignerRequest, RefuseSignerType,
 	RefuseSignerBinding, RefuseSignerLaunchEnded, RefuseSignerQuota, RefuseSignerBusy, RefuseSignerIdentity,
 	RefuseSignerTimestamp, RefuseSignerUpload, RefuseSignerDisabled, RefuseSignerStaleSessionKey,
+	RefuseSignerThrottled,
 }
 
 // SignRequest is the one request on a connection: MsgSignInfo with no other
@@ -139,6 +143,9 @@ func (r SignResult) Check() error {
 		if !slices.Contains(SignerRefusalCodes, r.Refusal.Code) {
 			return fmt.Errorf("refusal code %q is not a node-signer code", r.Refusal.Code)
 		}
+		if (r.Refusal.Code == RefuseSignerThrottled) != (r.Refusal.RetryAfterSeconds > 0) {
+			return errors.New("retry_after_seconds is a positive count on node-signer-throttled and absent on every other refusal")
+		}
 	case r.EnvelopeB64 == "" || r.Gitoid == "":
 		return errors.New("sign.result needs envelope_b64 and gitoid, or a refusal")
 	}
@@ -187,6 +194,13 @@ func ReadSignLine(r io.Reader, maxLine int, msg any) error {
 	if err != nil {
 		return fmt.Errorf("sign message: want one line: %w", err)
 	}
+	return DecodeSignLine(raw, msg)
+}
+
+// DecodeSignLine decodes one line ReadSignLine (or a reader holding its own
+// cap) has already read: a key named twice in one object, unknown members and
+// trailing data are refused.
+func DecodeSignLine(raw []byte, msg any) error {
 	if err := rejectDuplicateKeys(raw); err != nil {
 		return fmt.Errorf("sign message: %w", err)
 	}

@@ -164,12 +164,24 @@ type KeyAttributes struct {
 	Restricted          bool `json:"restricted"`
 }
 
+// The ek.trust values. EKTrustTenantAllowlist: a human approved the EKpub for
+// the tenant; the comparand is what they declared they compared it to, not a
+// claim the platform checked (D13). EKTrustAWSEC2Verified: the same human
+// approval, and the platform itself asked AWS EC2 GetInstanceTpmEkPub for the
+// declared instance and got this EK back
+// (docs/design/planned/nitrotpm-ekpub-verification.md). Neither is a
+// manufacturer chain.
+const (
+	EKTrustManufacturerChain = "manufacturer-chain"
+	EKTrustTenantAllowlist   = "tenant-ekpub-allowlist"
+	EKTrustAWSEC2Verified    = "aws-ec2-ekpub-verified"
+)
+
 // Endorsement says why the EK is trusted. Comparand and ApprovedBy are set
-// for tenant-ekpub-allowlist; they record what the approver declared, not a
-// claim the platform checked (D13).
+// for both approved values (EKTrustTenantAllowlist, EKTrustAWSEC2Verified).
 type Endorsement struct {
 	SPKISHA256 string    `json:"spki_sha256" jsonschema:"pattern=^[0-9a-f]{64}$"`
-	Trust      string    `json:"trust" jsonschema:"enum=manufacturer-chain,enum=tenant-ekpub-allowlist"`
+	Trust      string    `json:"trust" jsonschema:"enum=manufacturer-chain,enum=tenant-ekpub-allowlist,enum=aws-ec2-ekpub-verified"`
 	Comparand  string    `json:"comparand,omitempty" jsonschema:"enum=aws-ec2-api,enum=manual"`
 	ApprovedBy *Approval `json:"approved_by,omitempty"`
 	// ApprovalGitoid names the signed node-ek-approval statement

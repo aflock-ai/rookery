@@ -85,6 +85,13 @@ type NodeAgent struct {
 	save     func(auth.AgentCredential) error
 	redeem   func(platformURL string, expected auth.AgentCredential, spiffeID string) (auth.AgentSigningIdentity, error)
 	now      func() time.Time
+
+	// cache holds exchanged tokens in memory, per credential (tokencache.go).
+	cache tokenCache
+	// throttled reads a 429 out of an exchange error (auth.AgentExchangeThrottled);
+	// wait waits out a short one. Both are seams for tests.
+	throttled func(error) (time.Duration, bool)
+	wait      func(context.Context, time.Duration) bool
 }
 
 // pinned is one principal the node signs as.
@@ -99,7 +106,8 @@ type pinned struct {
 func LoadNodeAgent(platformURL, tenantID string) (*NodeAgent, error) {
 	a := &NodeAgent{PlatformURL: platformURL, TenantID: tenantID,
 		lookup: auth.LookupAgent, lookupID: lookupActive, exchange: auth.ExchangeAgentCredential,
-		save: auth.SavePendingAgent, redeem: auth.RedeemPendingAgentAs, now: time.Now}
+		save: auth.SavePendingAgent, redeem: auth.RedeemPendingAgentAs, now: time.Now,
+		throttled: auth.AgentExchangeThrottled, wait: sleepCtx}
 	if err := a.start(); err != nil {
 		return nil, err
 	}
@@ -114,7 +122,7 @@ func lookupActive(platformURL, agentID string) (*auth.AgentCredential, error) {
 // makes that safe: the active slot only ever holds a successor that already
 // passed the expected-ID check.
 func (a *NodeAgent) start() error {
-	cred, id, err := a.identity("")
+	cred, id, _, err := a.identity(context.Background(), "")
 	if err != nil {
 		return err
 	}
@@ -124,35 +132,93 @@ func (a *NodeAgent) start() error {
 
 // identity exchanges the current credential, refusing one from a tenant
 // other than the registration's and, unless want is empty, one that answers
-// for any principal but want.
-func (a *NodeAgent) identity(want string) (*auth.AgentCredential, auth.AgentSigningIdentity, error) {
+// for any principal but want. cached reports a token reused from memory.
+//
+// The store is read at every call, cache or not: an agent removed from the
+// node, or replaced under it, loses its cached token here, before anything
+// is signed with it.
+func (a *NodeAgent) identity(ctx context.Context, want string) (*auth.AgentCredential, auth.AgentSigningIdentity, bool, error) {
 	cred, err := a.lookup(a.PlatformURL)
-	if err != nil {
-		return nil, auth.AgentSigningIdentity{}, fmt.Errorf("the node's agent principal: %w", err)
-	}
-	if cred == nil {
-		return nil, auth.AgentSigningIdentity{}, fmt.Errorf("no agent principal is enrolled for this node at %s: as the node account, run "+
+	if err == nil && cred == nil {
+		err = fmt.Errorf("no agent principal is enrolled for this node at %s: as the node account, run "+
 			"CILOCK_STATE_DIR=%s cilock enroll agent --device --device-key tpm --platform-url %s", a.PlatformURL, os.Getenv("CILOCK_STATE_DIR"), a.PlatformURL)
+	} else if err != nil {
+		err = fmt.Errorf("the node's agent principal: %w", err)
 	}
-	id, err := a.exchangeAs(*cred, want)
-	return cred, id, err
+	if err != nil {
+		if a.pin.agentID != "" {
+			a.cache.forgetAgent(a.PlatformURL, a.TenantID, a.pin.agentID)
+		}
+		return nil, auth.AgentSigningIdentity{}, false, err
+	}
+	id, cached, err := a.exchangeAs(ctx, *cred, want)
+	return cred, id, cached, err
 }
 
 // exchangeAs exchanges cred, held to the registration's tenant and, unless
-// want is empty, to exactly the principal want names.
-func (a *NodeAgent) exchangeAs(cred auth.AgentCredential, want string) (auth.AgentSigningIdentity, error) {
+// want is empty, to exactly the principal want names. A token cached for
+// exactly this credential is reused while it has life left; concurrent
+// callers share one exchange; a platform throttle holds every caller off the
+// platform until its Retry-After, waiting out a short one once.
+func (a *NodeAgent) exchangeAs(ctx context.Context, cred auth.AgentCredential, want string) (auth.AgentSigningIdentity, bool, error) {
 	if cred.TenantID != a.TenantID {
-		return auth.AgentSigningIdentity{}, fmt.Errorf("the node's agent principal is enrolled in tenant %s, but the node is registered in tenant %s; "+
+		return auth.AgentSigningIdentity{}, false, fmt.Errorf("the node's agent principal is enrolled in tenant %s, but the node is registered in tenant %s; "+
 			"the node signs only for its own tenant", cred.TenantID, a.TenantID)
 	}
-	id, err := a.exchange(a.PlatformURL, cred)
+	if err := cred.CheckSigningEligibility(a.clock()); err != nil {
+		a.cache.forgetAgent(a.PlatformURL, cred.TenantID, cred.AgentID)
+		return auth.AgentSigningIdentity{}, false, err
+	}
+	key := keyFor(a.PlatformURL, cred)
+	exchange := func() (auth.AgentSigningIdentity, error) { return a.exchange(a.PlatformURL, cred) }
+	var (
+		id     auth.AgentSigningIdentity
+		cached bool
+		err    error
+	)
+	for waited := false; ; waited = true {
+		id, cached, err = a.cache.get(ctx, key, a.clock, exchange, a.throttleOf)
+		var th *nodesigner.ThrottledError
+		if waited || !errors.As(err, &th) || th.RetryAfter > maxThrottleWait || !a.waitFor(ctx, th.RetryAfter) {
+			break
+		}
+	}
 	if err != nil {
-		return auth.AgentSigningIdentity{}, err
+		if auth.IsAgentCredentialRejected(err) {
+			a.cache.forgetAgent(a.PlatformURL, cred.TenantID, cred.AgentID)
+		}
+		return auth.AgentSigningIdentity{}, false, err
 	}
 	if want != "" && id.SPIFFEID != want {
-		return auth.AgentSigningIdentity{}, fmt.Errorf("the node's agent principal is now %s, not the %s its receipts name", id.SPIFFEID, want)
+		a.cache.forget(key)
+		return auth.AgentSigningIdentity{}, false, fmt.Errorf("the node's agent principal is now %s, not the %s its receipts name", id.SPIFFEID, want)
 	}
-	return id, nil
+	return id, cached, nil
+}
+
+// Invalidate is nodesigner.Pipeline.Invalidate: it drops every cached token
+// that answers for principal, so the next signing exchanges afresh.
+func (a *NodeAgent) Invalidate(principal string) { a.cache.forgetPrincipal(principal) }
+
+func (a *NodeAgent) clock() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
+}
+
+func (a *NodeAgent) throttleOf(err error) (time.Duration, bool) {
+	if a.throttled != nil {
+		return a.throttled(err)
+	}
+	return auth.AgentExchangeThrottled(err)
+}
+
+func (a *NodeAgent) waitFor(ctx context.Context, d time.Duration) bool {
+	if a.wait != nil {
+		return a.wait(ctx, d)
+	}
+	return sleepCtx(ctx, d)
 }
 
 // Principal is Receipts.Principal: the one principal, for every agent user.
@@ -169,39 +235,44 @@ func (a *NodeAgent) Principal(string) (string, error) {
 // pin and, until it expires, the one predecessor this process renewed from,
 // so a launch begun before a renewal still signs as the principal its
 // receipt names (section 9 rule 3). No third principal, ever.
-func (a *NodeAgent) Exchange(_ context.Context, principal string) (nodesigner.Identity, error) {
+func (a *NodeAgent) Exchange(ctx context.Context, principal string) (nodesigner.Identity, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	var id auth.AgentSigningIdentity
+	var cached bool
 	var err error
 	switch {
 	case a.pin.spiffeID != "" && principal == a.pin.spiffeID:
-		_, id, err = a.identity(a.pin.spiffeID)
+		_, id, cached, err = a.identity(ctx, a.pin.spiffeID)
 	case a.prev != nil && principal == a.prev.spiffeID:
-		id, err = a.predecessor()
+		id, cached, err = a.predecessor(ctx)
 	default:
 		return nodesigner.Identity{}, fmt.Errorf("the launch names principal %s, not the node's %s", principal, a.pin.spiffeID)
 	}
 	if err != nil {
 		return nodesigner.Identity{}, err
 	}
-	return nodesigner.Identity{Token: id.Token, SPIFFEID: id.SPIFFEID, UploadToken: id.UploadToken}, nil
+	return nodesigner.Identity{Token: id.Token, SPIFFEID: id.SPIFFEID, UploadToken: id.UploadToken, Cached: cached}, nil
 }
 
 // predecessor exchanges the principal this process renewed from, read by
 // its own agent id, until its recorded expiry.
-func (a *NodeAgent) predecessor() (auth.AgentSigningIdentity, error) {
+func (a *NodeAgent) predecessor(ctx context.Context) (auth.AgentSigningIdentity, bool, error) {
 	p := a.prev
-	if !a.now().Before(p.expiresAt) {
-		return auth.AgentSigningIdentity{}, fmt.Errorf("the launch names %s, the node's previous principal, which expired at %s",
+	if !a.clock().Before(p.expiresAt) {
+		a.cache.forgetAgent(a.PlatformURL, a.TenantID, p.agentID)
+		return auth.AgentSigningIdentity{}, false, fmt.Errorf("the launch names %s, the node's previous principal, which expired at %s",
 			p.spiffeID, p.expiresAt.Format(time.RFC3339))
 	}
 	cred, err := a.lookupID(a.PlatformURL, p.agentID)
+	if err == nil && cred == nil {
+		err = fmt.Errorf("the node's previous agent principal %s is no longer in the store", p.spiffeID)
+	} else if err != nil {
+		err = fmt.Errorf("the node's previous agent principal: %w", err)
+	}
 	if err != nil {
-		return auth.AgentSigningIdentity{}, fmt.Errorf("the node's previous agent principal: %w", err)
+		a.cache.forgetAgent(a.PlatformURL, a.TenantID, p.agentID)
+		return auth.AgentSigningIdentity{}, false, err
 	}
-	if cred == nil {
-		return auth.AgentSigningIdentity{}, fmt.Errorf("the node's previous agent principal %s is no longer in the store", p.spiffeID)
-	}
-	return a.exchangeAs(*cred, p.spiffeID)
+	return a.exchangeAs(ctx, *cred, p.spiffeID)
 }

@@ -136,6 +136,13 @@ var deliberateExclusionsWhitelist = map[string]struct{}{
 	// one for the user.
 	"DefaultDevice": {},
 
+	// cilock/internal/nodeserve's defaultThrottle is the hold after an HTTP 429
+	// that named no usable Retry-After. It is the client's half of the
+	// platform's rate limit (judge-api agent_exchange_ratelimit.go), which
+	// answers Retry-After on every 429; raising it only delays signing and
+	// lowering it re-asks a platform that just said no. Not an operator knob.
+	"defaultThrottle": {},
+
 	// nodeevidence's DefaultAllowedDropinKeys is the drop-in `cilock node
 	// enable-agent` writes. The verifier reads the allowed set from the
 	// caller's Policy.AllowedDropinKeys, so this is the documented starting

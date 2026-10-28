@@ -156,8 +156,14 @@ func (ns *nodeSigner) roundTrip(req nodeevidence.SignRequest, maxLine int, answe
 	if err != nil {
 		return err
 	}
-	if _, err := conn.Write(append(line, '\n')); err != nil {
-		return fmt.Errorf("%w (%v)", nodeRefusal(nodeevidence.RefuseSignerUnreachable), err)
+	if _, werr := conn.Write(append(line, '\n')); werr != nil {
+		// A node that refused the request may have answered before it stopped
+		// reading, and a broken write then hides a named refusal behind what
+		// looks like an unreachable signer. Read what it said first.
+		if err := nodeevidence.ReadSignLine(conn, maxLine, answer); err == nil {
+			return nil
+		}
+		return fmt.Errorf("%w (%v)", nodeRefusal(nodeevidence.RefuseSignerUnreachable), werr)
 	}
 	return nodeevidence.ReadSignLine(conn, maxLine, answer)
 }
@@ -202,14 +208,21 @@ func (ns *nodeSigner) sign(payloadType string, statement []byte) (dsse.Envelope,
 		Type: nodeevidence.MsgSignRequest, LaunchID: ns.info.LaunchID, ReceiptGitoid: ns.info.ReceiptGitoid,
 		PayloadType: payloadType, PayloadB64: base64.StdEncoding.EncodeToString(statement),
 	}
+	// sign.info's max_statement_bytes is the collection cap; a companion is
+	// held to its own kind's ceiling, so the answer is bounded by what was sent.
 	var res nodeevidence.SignResult
-	if err := ns.roundTrip(req, nodeevidence.SignResultLineCap(ns.info.MaxStatementBytes), &res); err != nil {
+	if err := ns.roundTrip(req, nodeevidence.SignResultLineCap(max(len(statement), ns.info.MaxStatementBytes)), &res); err != nil {
 		return dsse.Envelope{}, fmt.Errorf("node sign: %w", err)
 	}
 	if err := res.Check(); err != nil {
 		return dsse.Envelope{}, fmt.Errorf("node sign: %w", err)
 	}
 	if res.Refusal != nil {
+		// The node's message is constant text and values it measured (the
+		// size and the limit of an oversize statement), never agent bytes.
+		if res.Refusal.Message != "" {
+			return dsse.Envelope{}, fmt.Errorf("%w: node: %s", nodeRefusal(res.Refusal.Code), res.Refusal.Message)
+		}
 		return dsse.Envelope{}, nodeRefusal(res.Refusal.Code)
 	}
 	if !lowerHex64.MatchString(res.Gitoid) {

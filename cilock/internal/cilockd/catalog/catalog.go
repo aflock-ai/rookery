@@ -44,6 +44,7 @@ const (
 const (
 	bindingCallerIdentity = "caller-identity"
 	bindingRequest        = "request"
+	bindingPrincipal      = "principal"
 	// bindingInstall is failed_binding for every refusal from the install
 	// and uninstall plans.
 	bindingInstall = "install"
@@ -78,7 +79,7 @@ type Entry struct {
 
 var entries = []Entry{
 	{
-		Code: "daemon-caller-unregistered", Actor: ActorHuman, Binding: "principal", Evaluated: true,
+		Code: "daemon-caller-unregistered", Actor: ActorHuman, Binding: bindingPrincipal, Evaluated: true,
 		FirstLine: "this uid has no registration entry on this machine; enroll the agent with cilock enroll agent",
 		Remedy:    "cilock enroll agent (the human completes it in the browser)",
 	},
@@ -172,8 +173,8 @@ var entries = []Entry{
 	},
 	{
 		Code: "node-signer-oversize", Actor: ActorAgent, Binding: bindingRequest, Evaluated: true,
-		FirstLine: "the statement is larger than the node signs; the limit is in sign.info",
-		Remedy:    "narrow what the collection records so the statement fits under max_statement_bytes",
+		FirstLine: "the statement is larger than the node signs for its kind: a collection over max_statement_bytes in sign.info, or a file inventory over its own ceiling",
+		Remedy:    "narrow what the collection records so it fits; the node's message names the size and the limit",
 	},
 	{
 		Code: "node-signer-request", Actor: ActorAgent, Binding: bindingRequest, Evaluated: true,
@@ -206,7 +207,7 @@ var entries = []Entry{
 		Remedy:    "no client action; none: retry once the request in flight has answered",
 	},
 	{
-		Code: "node-signer-identity", Actor: ActorHuman, Binding: "principal", Evaluated: true,
+		Code: "node-signer-identity", Actor: ActorHuman, Binding: bindingPrincipal, Evaluated: true,
 		FirstLine: "the node could not obtain a signing identity for this agent's principal",
 		Remedy:    "no client action; human: as the node account, CILOCK_STATE_DIR=/var/lib/cilockd/node/agent cilock agent status names the principal, which may need re-confirming or re-enrolling",
 	},
@@ -229,6 +230,11 @@ var entries = []Entry{
 		Code: "node-signer-stale-session-key", Actor: ActorOperator, Binding: "environment", Evaluated: true,
 		FirstLine: "CILOCK_SESSION_KEY_FILE is set, which only a retired node shim does; the session key now stays in the node",
 		Remedy:    "no client action; operator: upgrade cilock on the node so the shim no longer writes a session key",
+	},
+	{
+		Code: "node-signer-throttled", Actor: ActorNone, Binding: bindingPrincipal, Evaluated: true, RetryWithoutChanges: true,
+		FirstLine: "the platform is rate-limiting this node's credential exchanges, so the node did not ask it for a signing identity",
+		Remedy:    "no client action; none: retry after retry_after_seconds, the wait the platform named",
 	},
 	// The CI runner socket's refusals (cilockd-slsa-build-l3.md section 5.4),
 	// answered on /run/cilockd/runner.sock. Codes are spelled in

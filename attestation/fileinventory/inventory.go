@@ -34,6 +34,17 @@ const (
 	fieldDigest       = "digest"
 )
 
+const (
+	// StatementFraming bounds the in-toto statement around an inventory
+	// predicate: _type, predicateType, the inventory's own subject and the
+	// subjects a signer leads with (a node's launch receipt).
+	StatementFraming = 4096
+	// MaxStatementBytes is the largest statement carrying one inventory: the
+	// ceiling a signer holds an inventory companion to in place of the
+	// collection cap (cilock's node signer; the local path exempts it).
+	MaxStatementBytes = MaxBytes + StatementFraming
+)
+
 type Reference struct {
 	Schema       string `json:"schema" jsonschema:"enum=https://aflock.ai/attestations/file-inventory/v0.1"`
 	Kind         string `json:"kind" jsonschema:"enum=material,enum=product"`
@@ -70,6 +81,10 @@ func captureScope(mode string) string {
 		return ""
 	}
 }
+
+// SubjectName is the one subject an inventory companion is signed with,
+// "inventory:<kind>", its sha256 the digest of the predicate bytes.
+func SubjectName(kind string) string { return "inventory:" + kind }
 
 func validDigest(d string) bool {
 	if len(d) != 64 {

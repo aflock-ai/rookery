@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -137,9 +138,45 @@ type redactedError struct {
 	// failing our own checks. Callers that decide whether a stored credential
 	// is worth keeping key on this, never on the text.
 	rejected bool
+	// throttled is set when the platform answered 429; retryAfter is its
+	// Retry-After in whole seconds, zero when it sent none usable.
+	throttled  bool
+	retryAfter time.Duration
 }
 
 func (e *redactedError) Error() string { return e.text }
+
+// agentThrottledError marks an exchange the platform's rate limiter refused
+// before examining the credential.
+type agentThrottledError struct {
+	err        error
+	retryAfter time.Duration
+}
+
+func (e *agentThrottledError) Error() string { return e.err.Error() }
+func (e *agentThrottledError) Unwrap() error { return e.err }
+
+// AgentExchangeThrottled reports whether err is the platform rate-limiting
+// the exchange (HTTP 429), and the Retry-After it named, zero when it named
+// none usable. A throttle says nothing about the credential: it is never
+// IsAgentCredentialRejected.
+func AgentExchangeThrottled(err error) (time.Duration, bool) {
+	var r *redactedError
+	if errors.As(err, &r) && r.throttled {
+		return r.retryAfter, true
+	}
+	return 0, false
+}
+
+// parseRetryAfter reads a Retry-After of whole seconds; anything else
+// (absent, an HTTP date, negative, unreadable) is zero.
+func parseRetryAfter(v string) time.Duration {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return time.Duration(n) * time.Second
+}
 
 // agentRejectedError marks an exchange the platform examined and refused.
 type agentRejectedError struct{ err error }
@@ -201,6 +238,8 @@ func ExchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSig
 		// error message has to remember.
 		var rejected *agentRejectedError
 		isRejected := errors.As(err, &rejected)
+		var throttled *agentThrottledError
+		isThrottled := errors.As(err, &throttled)
 		text := redactCredential(err.Error(), cred)
 		// A PLATFORM REFUSAL ENDS THE SAME TWO WAYS A LOCAL EXPIRY DOES.
 		//
@@ -213,7 +252,11 @@ func ExchangeAgentCredential(platformURL string, cred AgentCredential) (AgentSig
 		if isRejected {
 			text += " — " + AgentSigningRemedies
 		}
-		return AgentSigningIdentity{}, &redactedError{text: text, rejected: isRejected}
+		out := &redactedError{text: text, rejected: isRejected}
+		if isThrottled {
+			out.throttled, out.retryAfter = true, throttled.retryAfter
+		}
+		return AgentSigningIdentity{}, out
 	}
 	return id, nil
 }
@@ -441,6 +484,9 @@ func postAgentExchange(platformURL string, cred AgentCredential) (agentExchangeA
 		// misconfigured, any more than because the signer was down.
 		if isPlatformCredentialVerdict(resp.StatusCode, msg) {
 			return agentExchangeAnswer{}, &agentRejectedError{err: err}
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return agentExchangeAnswer{}, &agentThrottledError{err: err, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 		}
 		return agentExchangeAnswer{}, err
 	}

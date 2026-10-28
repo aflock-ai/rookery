@@ -16,6 +16,8 @@ package nodesigner
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +41,33 @@ const MaxSubjects = 10000
 // launch's receipt; never a policy, VSA, receipt, registration or provenance.
 var PredicateTypes = []string{attestation.CollectionType, attestation.CollectionTypeV02, fileinventory.Type}
 
+// inventoryStatementBytes is the ceiling on a file-inventory statement. An
+// inventory is a companion (attestation.CompanionExporter): the local path
+// exempts it from the collection cap and holds it to its own kind's ceiling,
+// fileinventory.MaxBytes on the predicate, and the node holds it to the same
+// number carried through the statement framing. A package variable (not a
+// constant) ONLY so tests can cross it with kilobytes; production never
+// assigns it.
+var inventoryStatementBytes = fileinventory.MaxStatementBytes
+
+// MaxRequestStatementBytes is the largest statement of any kind the node
+// signs given its collection cap: what the request line must be able to
+// carry, and nothing a collection may use.
+func MaxRequestStatementBytes(collectionMax int) int {
+	return max(collectionMax, inventoryStatementBytes)
+}
+
+// statementCeiling is the largest statement of predicateType the node signs:
+// a collection under the node's configured cap, a file inventory under its
+// own kind's ceiling. The type alone earns nothing: an inventory must also
+// pass checkInventory, the shape the local path frames a companion in.
+func statementCeiling(predicateType string, collectionMax int) (int, string) {
+	if predicateType == fileinventory.Type {
+		return inventoryStatementBytes, "file inventory"
+	}
+	return collectionMax, "collection"
+}
+
 // refuse is a failed check: a node-signer code and constant text plus values
 // the node measured, never a string the agent sent.
 func refuse(code, format string, args ...any) *nodeevidence.Refusal {
@@ -52,8 +81,8 @@ func Validate(payloadType string, payload []byte, receiptGitoid string, maxBytes
 	if payloadType != intoto.PayloadType {
 		return refuse(nodeevidence.RefuseSignerType, "payload type is not %s", intoto.PayloadType)
 	}
-	if len(payload) > maxBytes {
-		return refuse(nodeevidence.RefuseSignerOversize, "statement is %d bytes, over %d", len(payload), maxBytes)
+	if limit := MaxRequestStatementBytes(maxBytes); len(payload) > limit {
+		return refuse(nodeevidence.RefuseSignerOversize, "statement is %d bytes, over %d, the largest the node signs", len(payload), limit)
 	}
 	if err := canonicaljson.RejectAmbiguous(payload); err != nil {
 		return refuse(nodeevidence.RefuseSignerRequest, "statement is ambiguous JSON")
@@ -70,13 +99,58 @@ func Validate(payloadType string, payload []byte, receiptGitoid string, maxBytes
 	if json.Unmarshal(m["predicateType"], &predicateType) != nil || !slices.Contains(PredicateTypes, predicateType) {
 		return refuse(nodeevidence.RefuseSignerType, "predicate type is not a collection or a file inventory")
 	}
+	if limit, kind := statementCeiling(predicateType, maxBytes); len(payload) > limit {
+		return refuse(nodeevidence.RefuseSignerOversize, "the %s statement is %d bytes, over its %d byte limit", kind, len(payload), limit)
+	}
 	if p := bytes.TrimSpace(m["predicate"]); len(p) == 0 || p[0] != '{' {
 		return refuse(nodeevidence.RefuseSignerRequest, "predicate is not a JSON object")
 	}
 	if json.Unmarshal(m["subject"], &subjects) != nil {
 		return refuse(nodeevidence.RefuseSignerRequest, "subject is not an array")
 	}
-	return checkSubjects(subjects, receiptGitoid)
+	if r := checkSubjects(subjects, receiptGitoid); r != nil {
+		return r
+	}
+	if predicateType == fileinventory.Type {
+		return checkInventory(m["predicate"], subjects)
+	}
+	return nil
+}
+
+// checkInventory refuses a file-inventory statement the local path would not
+// have framed. A companion is signed with its own subject only
+// (attestation.CompanionExporter; workflow.companionFraming adds the launch
+// receipt under the node): exactly the receipt and inventory:<kind>, whose
+// digest is exactly {sha256: the predicate bytes' sha256}, and a predicate
+// that decodes as an inventory of that kind. So the inventory ceiling buys an
+// agent nothing a real companion would not carry: no parent subject a
+// commit-keyed lookup would find, no collection under another name.
+func checkInventory(predicate json.RawMessage, subjects []json.RawMessage) *nodeevidence.Refusal {
+	if len(subjects) != 2 {
+		return refuse(nodeevidence.RefuseSignerRequest, "a file inventory names %d subjects, want the launch receipt and its own", len(subjects))
+	}
+	sum := sha256.Sum256(predicate)
+	want := hex.EncodeToString(sum[:])
+	for _, raw := range subjects {
+		name, digest, err := subject(raw)
+		if err != nil || name == nodeevidence.SubjectLaunchReceipt {
+			continue // checkSubjects has judged both
+		}
+		for _, kind := range []string{string(attestation.ProductRunType), string(attestation.MaterialRunType)} {
+			if name != fileinventory.SubjectName(kind) {
+				continue
+			}
+			if len(digest) != 1 || digest["sha256"] != want {
+				return refuse(nodeevidence.RefuseSignerRequest, "a file inventory's own subject is not exactly {sha256: its predicate's digest}")
+			}
+			if _, err := fileinventory.Decode(predicate, kind); err != nil {
+				return refuse(nodeevidence.RefuseSignerRequest, "the predicate is not a %s file inventory", kind)
+			}
+			return nil
+		}
+	}
+	return refuse(nodeevidence.RefuseSignerRequest, "a file inventory's own subject is not %s or %s",
+		fileinventory.SubjectName(string(attestation.ProductRunType)), fileinventory.SubjectName(string(attestation.MaterialRunType)))
 }
 
 // exactMembers decodes raw as one object whose member names are exactly

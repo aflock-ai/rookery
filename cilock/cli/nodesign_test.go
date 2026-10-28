@@ -20,6 +20,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -328,4 +329,72 @@ func TestNodeSignInfoForAnotherLaunchRefuses(t *testing.T) {
 	ro := nodeRunOptions(t)
 	_, err := openNodeSigner(&cobra.Command{}, &ro)
 	require.ErrorContains(t, err, "serves launch")
+}
+
+// nodeStatement frames predicate under the launch receipt the way the run
+// does: a collection with a product subject, or a companion with its own.
+func nodeStatement(t *testing.T, predicateType string, predicate []byte, subjects map[string]cryptoutil.DigestSet) []byte {
+	t.Helper()
+	receipt, err := cryptoutil.NewDigestSet(map[string]string{nodeevidence.LaunchReceiptDigest: nodeTestReceipt})
+	require.NoError(t, err)
+	subjects[nodeevidence.SubjectLaunchReceipt] = receipt
+	st, err := intoto.NewStatementV1WithLeadingSubjects(predicateType, predicate, subjects, []string{nodeevidence.SubjectLaunchReceipt})
+	require.NoError(t, err)
+	b, err := json.Marshal(&st)
+	require.NoError(t, err)
+	return b
+}
+
+// The vulnhash build node's failure: a 256-package Debian extract detaches a
+// product inventory of about 40k files, over the 4 MiB collection cap. The
+// node holds a companion to its own kind's ceiling, so it signs.
+func TestNodeSignsAnInventoryCompanionOverTheCollectionCap(t *testing.T) {
+	backend := &nodeTestBackend{signer: nodeTestSigner(t)}
+	dir := nodeLaunch(t, backend, 0)
+	ro := nodeRunOptions(t)
+	ns, err := openNodeSigner(&cobra.Command{}, &ro)
+	require.NoError(t, err)
+
+	entries := make([]fileinventory.Entry, 40000)
+	for i := range entries {
+		sum := sha256.Sum256([]byte{byte(i), byte(i >> 8)})
+		entries[i] = fileinventory.Entry{Path: "usr/share/doc/package-" + strings.Repeat("x", 8) + "/" + hex.EncodeToString(sum[:8]) + "-" + string(rune('a'+i%26)) + ".gz", FileDigest: hex.EncodeToString(sum[:])}
+		entries[i].Path += "/" + strconv.Itoa(i)
+	}
+	_, body, err := fileinventory.Encode("product", "walk", entries)
+	require.NoError(t, err)
+	companion := attestation.NewInventoryCompanion("product", body)
+	predicate, err := json.Marshal(companion)
+	require.NoError(t, err)
+	stmt := nodeStatement(t, fileinventory.Type, predicate, companion.(attestation.Subjecter).Subjects())
+	require.Greater(t, len(stmt), ns.info.MaxStatementBytes, "the fixture must exceed the collection cap")
+
+	env, err := ns.sign(intoto.PayloadType, stmt)
+	require.NoError(t, err)
+	require.Equal(t, stmt, env.Payload)
+	require.FileExists(t, filepath.Join(dir, backend.gitoid+".json"))
+}
+
+// A collection over the cap is refused by the node by name, with the size and
+// the limit, never a broken pipe read as an unreachable signer.
+func TestNodeRefusesAnOversizeCollectionByName(t *testing.T) {
+	backend := &nodeTestBackend{signer: nodeTestSigner(t)}
+	dir := nodeLaunch(t, backend, 0)
+	ro := nodeRunOptions(t)
+	ns, err := openNodeSigner(&cobra.Command{}, &ro)
+	require.NoError(t, err)
+
+	predicate, err := json.Marshal(map[string]string{"pad": strings.Repeat("a", 6<<20)})
+	require.NoError(t, err)
+	stmt := nodeStatement(t, attestation.CollectionType, predicate,
+		map[string]cryptoutil.DigestSet{"product": {cryptoutil.DigestValue{Hash: crypto.SHA256}: strings.Repeat("ab", 32)}})
+
+	_, err = ns.sign(intoto.PayloadType, stmt)
+	require.Error(t, err)
+	require.ErrorContains(t, err, nodeevidence.RefuseSignerOversize)
+	require.NotContains(t, err.Error(), nodeevidence.RefuseSignerUnreachable)
+	require.ErrorContains(t, err, strconv.Itoa(len(stmt)), "the size is named")
+	require.ErrorContains(t, err, strconv.Itoa(4<<20), "the limit is named")
+	require.Zero(t, backend.requests())
+	requireEmptyDir(t, dir)
 }

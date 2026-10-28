@@ -224,6 +224,9 @@ func TestSignResultCheck(t *testing.T) {
 		{"both", SignResult{Type: MsgSignResult, EnvelopeB64: "e", Gitoid: "g", Refusal: &Refusal{Code: RefuseSignerQuota}}, false},
 		{"neither", SignResult{Type: MsgSignResult}, false},
 		{"uncatalogued code", SignResult{Type: MsgSignResult, Refusal: &Refusal{Code: "node-signer-maybe"}}, false},
+		{"throttle with its wait", SignResult{Type: MsgSignResult, Refusal: &Refusal{Code: RefuseSignerThrottled, RetryAfterSeconds: 30}}, true},
+		{"throttle without a wait", SignResult{Type: MsgSignResult, Refusal: &Refusal{Code: RefuseSignerThrottled}}, false},
+		{"a wait on another refusal", SignResult{Type: MsgSignResult, Refusal: &Refusal{Code: RefuseSignerQuota, RetryAfterSeconds: 30}}, false},
 		{"wrong type", SignResult{Type: MsgSignInfoResult, EnvelopeB64: "e", Gitoid: "g"}, false},
 	} {
 		if err := c.r.Check(); (err == nil) != c.ok {
@@ -244,7 +247,7 @@ func TestSignerRefusalCodesAreDistinct(t *testing.T) {
 		}
 		seen[c] = true
 	}
-	if len(seen) != 14 {
-		t.Errorf("%d codes, want the 14 of alps2-node-signer.md section 8", len(seen))
+	if len(seen) != 15 {
+		t.Errorf("%d codes, want the 15 of alps2-node-signer.md section 8", len(seen))
 	}
 }

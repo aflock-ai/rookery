@@ -25,7 +25,7 @@ import (
 
 // MaxInventoryEnvelopeBytes carries the 64 MiB predicate cap through in-toto
 // framing (4 KiB), base64 expansion, and DSSE signature/certificate slack (1 MiB).
-const MaxInventoryEnvelopeBytes int64 = ((fileinventory.MaxBytes + 4096 + 2) / 3 * 4) + (1 << 20)
+const MaxInventoryEnvelopeBytes int64 = ((fileinventory.MaxStatementBytes + 2) / 3 * 4) + (1 << 20)
 
 func validInventoryDigest(digest string) bool {
 	if len(digest) != 64 || digest != strings.ToLower(digest) {

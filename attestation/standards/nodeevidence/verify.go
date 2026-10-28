@@ -114,8 +114,8 @@ type RegistrationFacts struct {
 }
 
 // Policy is the verifier's configuration. PublishedTemplates is the compiled
-// set (D7) plus any --boundary-digest values; AcceptedEKTrust defaults to both
-// trust values (D13). AllowedDropinKeys are the "Section.Key" directives a
+// set (D7) plus any --boundary-digest values; AcceptedEKTrust defaults to every
+// trust value (D13; boundaryjudge.Policy). AllowedDropinKeys are the "Section.Key" directives a
 // per-instance drop-in may carry. It can only narrow: a key B4 has no value
 // rule for (dropinRules) is refused even when listed, because an admitted key
 // whose value nobody checks admits any value.

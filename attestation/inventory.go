@@ -76,6 +76,6 @@ func (a *inventoryCompanion) MarshalJSON() ([]byte, error) {
 func (a *inventoryCompanion) Subjects() map[string]cryptoutil.DigestSet {
 	sum := sha256.Sum256(a.body)
 	return map[string]cryptoutil.DigestSet{
-		"inventory:" + a.kind: {{Hash: crypto.SHA256}: hex.EncodeToString(sum[:])},
+		fileinventory.SubjectName(a.kind): {{Hash: crypto.SHA256}: hex.EncodeToString(sum[:])},
 	}
 }

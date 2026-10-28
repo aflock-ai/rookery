@@ -259,6 +259,9 @@ const RefuseNodeBusy = "node-busy"
 type Refusal struct {
 	Code    string `json:"code"`
 	Message string `json:"message,omitempty"`
+	// RetryAfterSeconds is set only on node-signer-throttled: how long the
+	// platform asked the node to wait before exchanging again.
+	RetryAfterSeconds int `json:"retry_after_seconds,omitempty"`
 }
 
 // Hello is the shim's one message. The exe digests are SHA-256 of the bytes

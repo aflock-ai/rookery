@@ -26,6 +26,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -216,4 +217,120 @@ func TestPipelineRenewsALeafAboutToExpire(t *testing.T) {
 	_, _, r = f.sign()
 	require.Nil(t, r)
 	assert.Equal(t, 2, f.exchanges)
+}
+
+// A throttled exchange is its own refusal, naming how long to wait, so the
+// client can tell "come back in 40s" from "this principal cannot sign".
+func TestPipelineNamesAThrottle(t *testing.T) {
+	f := newPipeline(t)
+	f.p.Exchange = func(context.Context, string) (Identity, error) {
+		return Identity{}, fmt.Errorf("exchange: %w", &ThrottledError{RetryAfter: 40*time.Second + 300*time.Millisecond})
+	}
+	env, _, r := f.sign()
+	require.NotNil(t, r)
+	assert.Nil(t, env)
+	assert.Equal(t, nodeevidence.RefuseSignerThrottled, r.Code)
+	assert.Equal(t, 41, r.RetryAfterSeconds, "rounded up, never early")
+	assert.NoError(t, nodeevidence.SignResult{Type: nodeevidence.MsgSignResult, Refusal: r}.Check())
+}
+
+// A cached identity Fulcio refuses (its token revoked or expired under the
+// node) is forgotten and exchanged afresh, once, inside the same signing.
+func TestPipelineRefreshesACachedIdentityFulcioRefused(t *testing.T) {
+	f := newPipeline(t)
+	var forgot []string
+	f.p.Invalidate = func(p string) { forgot = append(forgot, p) }
+	f.p.Exchange = func(context.Context, string) (Identity, error) {
+		f.exchanges++
+		return Identity{Token: "tok", SPIFFEID: principal, UploadToken: "bearer", Cached: true}, nil
+	}
+	leaves := 0
+	f.p.Leaf = func(_ context.Context, _ string, key *ecdsa.PrivateKey) (*cryptoutil.X509Signer, error) {
+		leaves++
+		if leaves == 1 {
+			return nil, errors.New("401 Unauthorized")
+		}
+		return issueLeaf(t, key, principal), nil
+	}
+	_, _, r := f.sign()
+	require.Nil(t, r)
+	assert.Equal(t, []string{principal}, forgot)
+	assert.Equal(t, 2, f.exchanges)
+}
+
+// A refusal is retried at most once, even when Exchange keeps answering
+// from a cache Invalidate did not empty; a fresh identity is not retried.
+func TestPipelineRetriesARefusedTokenAtMostOnce(t *testing.T) {
+	for name, cached := range map[string]bool{"cached": true, "fresh": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newPipeline(t)
+			var forgot []string
+			f.p.Invalidate = func(p string) { forgot = append(forgot, p) }
+			f.p.Exchange = func(context.Context, string) (Identity, error) {
+				f.exchanges++
+				return Identity{Token: "tok", SPIFFEID: principal, UploadToken: "bearer", Cached: cached}, nil
+			}
+			f.p.Leaf = func(context.Context, string, *ecdsa.PrivateKey) (*cryptoutil.X509Signer, error) {
+				return nil, errors.New("401 Unauthorized")
+			}
+			_, _, r := f.sign()
+			require.NotNil(t, r)
+			assert.Equal(t, nodeevidence.RefuseSignerIdentity, r.Code)
+			want := 1
+			if cached {
+				want = 2
+			}
+			assert.Equal(t, want, f.exchanges)
+			assert.Len(t, forgot, want, "a refused token is always forgotten")
+		})
+	}
+}
+
+// An upload refused under a cached bearer is retried once with a fresh one,
+// the same envelope bytes, and the launch's leaf keeps the fresh bearer.
+func TestPipelineRetriesAnUploadUnderAFreshBearer(t *testing.T) {
+	f := newPipeline(t)
+	var forgot []string
+	f.p.Invalidate = func(p string) { forgot = append(forgot, p) }
+	f.p.Exchange = func(context.Context, string) (Identity, error) {
+		f.exchanges++
+		return Identity{Token: "tok", SPIFFEID: principal, UploadToken: fmt.Sprintf("bearer-%d", f.exchanges), Cached: f.exchanges == 1}, nil
+	}
+	var bearers []string
+	var bodies [][]byte
+	f.p.Upload = func(_ context.Context, bearer string, env dsse.Envelope) (string, error) {
+		bearers = append(bearers, bearer)
+		b, _ := json.Marshal(env)
+		bodies = append(bodies, b)
+		if bearer == "bearer-1" {
+			return "", errors.New("401 Unauthorized")
+		}
+		return blobGitoid(b), nil
+	}
+	env, _, r := f.sign()
+	require.Nil(t, r)
+	assert.Equal(t, []string{"bearer-1", "bearer-2"}, bearers)
+	assert.Equal(t, bodies[0], bodies[1], "the same bytes, uploaded again")
+	assert.Equal(t, bodies[1], env)
+	assert.Equal(t, []string{principal}, forgot)
+
+	_, _, r = f.sign()
+	require.Nil(t, r)
+	assert.Equal(t, "bearer-2", bearers[len(bearers)-1])
+	assert.Equal(t, 2, f.exchanges)
+}
+
+// An upload that fails under a fresh bearer is not retried.
+func TestPipelineDoesNotRetryAFreshBearer(t *testing.T) {
+	f := newPipeline(t)
+	f.p.Invalidate = func(string) { t.Fatal("nothing cached to forget") }
+	uploads := 0
+	f.p.Upload = func(context.Context, string, dsse.Envelope) (string, error) {
+		uploads++
+		return "", errors.New("503")
+	}
+	_, _, r := f.sign()
+	require.NotNil(t, r)
+	assert.Equal(t, nodeevidence.RefuseSignerUpload, r.Code)
+	assert.Equal(t, 1, uploads)
 }

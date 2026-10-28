@@ -207,8 +207,14 @@ func checkEKTrust(f *failures, reg NodeRegistration, p Policy) {
 	if !slices.Contains(p.AcceptedEKTrust, reg.EK.Trust) {
 		f.add(CheckTPMAttested, "EK trust %q is not accepted by this verifier (accepted: %v)", reg.EK.Trust, p.AcceptedEKTrust)
 	}
-	if reg.EK.Trust == "tenant-ekpub-allowlist" && (reg.EK.ApprovedBy == nil || reg.EK.ApprovedBy.IdentityID == "" || reg.EK.ApprovedBy.ApprovedAt.IsZero()) {
+	approved := reg.EK.Trust == EKTrustTenantAllowlist || reg.EK.Trust == EKTrustAWSEC2Verified
+	if approved && (reg.EK.ApprovedBy == nil || reg.EK.ApprovedBy.IdentityID == "" || reg.EK.ApprovedBy.ApprovedAt.IsZero()) {
 		f.add(CheckTPMAttested, "the allowlisted EK names no approver")
+	}
+	// The platform verifies only an AWS instance, so the verified value
+	// with any other comparand is a registration no platform mints.
+	if reg.EK.Trust == EKTrustAWSEC2Verified && reg.EK.Comparand != "aws-ec2-api" {
+		f.add(CheckTPMAttested, "EK trust %q needs comparand aws-ec2-api, not %q", reg.EK.Trust, reg.EK.Comparand)
 	}
 	checkApprovalGitoid(f, p, ApprovalRef{reg.EK.ApprovalGitoid, "ek", reg.EK.SPKISHA256, reg.Node.TenantID})
 }

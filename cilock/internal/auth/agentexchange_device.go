@@ -136,7 +136,11 @@ func fetchAgentExchangeNonce(platformURL string, cred AgentCredential) (string, 
 	defer resp.Body.Close() //nolint:errcheck // best-effort cleanup
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024)) //nolint:errcheck // diagnostic only
-		return "", fmt.Errorf("agent exchange nonce refused by %s (HTTP %d): %q", endpoint, resp.StatusCode, strings.TrimSpace(string(msg)))
+		err := fmt.Errorf("agent exchange nonce refused by %s (HTTP %d): %q", endpoint, resp.StatusCode, strings.TrimSpace(string(msg)))
+		if resp.StatusCode == http.StatusTooManyRequests { // the exchange's own budget (routes.go): a throttle, as there
+			return "", &agentThrottledError{err: err, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+		}
+		return "", err
 	}
 	var out struct {
 		Nonce string `json:"nonce"`

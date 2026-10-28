@@ -124,7 +124,7 @@ func Policy(now time.Time) nodeevidence.Policy {
 		PublishedTemplates:        nodeevidence.PublishedUnitTemplates(),
 		PublishedPlistTemplates:   nodeevidence.PublishedPlistTemplates(),
 		PublishedSeatbeltProfiles: nodeevidence.PublishedSeatbeltProfiles(),
-		AcceptedEKTrust:           []string{"manufacturer-chain", "tenant-ekpub-allowlist"},
+		AcceptedEKTrust:           []string{nodeevidence.EKTrustManufacturerChain, nodeevidence.EKTrustTenantAllowlist, nodeevidence.EKTrustAWSEC2Verified},
 		AllowedDropinKeys:         nodeevidence.DefaultAllowedDropinKeys,
 		Now:                       now,
 	}

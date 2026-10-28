@@ -146,7 +146,7 @@ func Build(device, platformURL string, st *nodeenroll.State, agent *NodeAgent) (
 	// through Fulcio, the platform TSA and Archivista (alps2-node-signer.md 5.2).
 	signer := &nodelaunch.SignerDoor{
 		SocketPath: func(user string) string { return fmt.Sprintf(nodeevidence.SignerSocketPathFormat, user) },
-		Backend: &nodesigner.Pipeline{Exchange: agent.Exchange, Leaf: nodesigner.FulcioLeaf(disc.Signing.FulcioURL),
+		Backend: &nodesigner.Pipeline{Exchange: agent.Exchange, Invalidate: agent.Invalidate, Leaf: nodesigner.FulcioLeaf(disc.Signing.FulcioURL),
 			TSA: tsa, Upload: nodesigner.ArchivistaUpload(disc.ArchivistaURL)},
 		MaxStatementBytes: options.DefaultMaxAttestationBytes,
 	}

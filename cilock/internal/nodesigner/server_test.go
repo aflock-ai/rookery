@@ -132,13 +132,15 @@ func TestSignerSignsTheExactBytesItChecked(t *testing.T) {
 // launch's receipt, exactly as the collection must.
 func TestSignerSignsAFileInventoryBoundToThisLaunch(t *testing.T) {
 	b := &fakeBackend{}
-	payload := statement(func(s map[string]any) { s["predicateType"] = fileinventory.Type })
+	payload := inventoryStatement(t, "product", inventoryBody(t, "product", 3))
 	res := serve(t, newServer(b), request(payload, nil))
 	require.Nil(t, res.Refusal)
 	assert.Equal(t, payload, b.payload)
 }
 
 func TestSignerRefusesEveryRowItOwns(t *testing.T) {
+	// One ceiling for every kind, so "over the cap" is one cap.
+	withInventoryCeiling(t, testMax)
 	setSubjects := func(subjects ...any) func(map[string]any) {
 		return func(s map[string]any) { s["subject"] = subjects }
 	}

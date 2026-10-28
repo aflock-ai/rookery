@@ -25,6 +25,7 @@
 package nodesigner
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"encoding/base64"
@@ -75,6 +76,7 @@ type Server struct {
 
 	once   sync.Once
 	slot   chan struct{}
+	large  chan struct{} // one request line over the collection cap in memory at a time
 	mu     sync.Mutex
 	issued int
 	signed []string // gitoids of the envelopes uploaded for this launch, in order
@@ -90,14 +92,29 @@ func (s *Server) Signed() []string {
 
 // Serve reads one request line from rw and writes one answer line. The
 // caller has already established the peer is this launch, and closes rw.
+//
+// The line is read in two tiers. Up to the collection cap's line, any number
+// of connections at once. Past it only a companion can still fit (its kind's
+// ceiling is larger, see statementCeiling), so the rest is read only after
+// taking the launch's one large slot: the node holds at most one such line
+// per launch in memory, never one per connection. A line over every ceiling
+// is read to its end and discarded, never buffered, and answered as
+// node-signer-oversize: closing on an unread line would break the agent's
+// write and read as an unreachable signer.
 func (s *Server) Serve(ctx context.Context, rw io.ReadWriter) error {
+	s.init()
+	br := bufio.NewReaderSize(rw, 64<<10)
+	raw, release, r, err := s.readRequest(ctx, br)
+	defer release()
+	if r != nil {
+		return write(rw, nodeevidence.SignResult{Type: nodeevidence.MsgSignResult, Refusal: r})
+	}
 	var req nodeevidence.SignRequest
-	if err := nodeevidence.ReadSignLine(rw, nodeevidence.SignRequestLineCap(s.MaxStatementBytes), &req); err != nil {
-		code := nodeevidence.RefuseSignerRequest
-		if errors.Is(err, nodeevidence.ErrSignLineTooLong) {
-			code = nodeevidence.RefuseSignerOversize
-		}
-		return write(rw, refused(code, "the request is not one well-formed sign line"))
+	if err == nil {
+		err = nodeevidence.DecodeSignLine(raw, &req)
+	}
+	if err != nil {
+		return write(rw, refused(nodeevidence.RefuseSignerRequest, "the request is not one well-formed sign line"))
 	}
 	if err := req.Check(); err != nil {
 		return write(rw, refused(nodeevidence.RefuseSignerRequest, "the request's members do not fit its type"))
@@ -146,21 +163,11 @@ func (s *Server) sign(ctx context.Context, req nodeevidence.SignRequest) nodeevi
 // acquire takes the one in-flight slot, waiting up to the quota wait, then
 // spends one of the launch's Quota.
 func (s *Server) acquire(ctx context.Context) (func(), *nodeevidence.Refusal) {
-	s.once.Do(func() { s.slot = make(chan struct{}, 1) })
-	wait := s.Wait
-	if wait == 0 {
-		wait = QuotaWait
+	s.init()
+	release, r := s.take(ctx, s.slot, "another statement is being signed for this launch")
+	if r != nil {
+		return nil, r
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case s.slot <- struct{}{}:
-	case <-timer.C:
-		return nil, &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerBusy, Message: "another statement is being signed for this launch"}
-	case <-ctx.Done():
-		return nil, &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerBusy, Message: "the node stopped while waiting to sign"}
-	}
-	release := func() { <-s.slot }
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.issued >= Quota {
@@ -169,6 +176,111 @@ func (s *Server) acquire(ctx context.Context) (func(), *nodeevidence.Refusal) {
 	}
 	s.issued++
 	return release, nil
+}
+
+func (s *Server) init() {
+	s.once.Do(func() { s.slot, s.large = make(chan struct{}, 1), make(chan struct{}, 1) })
+}
+
+// admitLarge takes the launch's one slot for a request line over the
+// collection cap, waiting as long as a signature would.
+func (s *Server) admitLarge(ctx context.Context) (func(), *nodeevidence.Refusal) {
+	return s.take(ctx, s.large, "another large statement is being read for this launch")
+}
+
+// take waits up to the quota wait for one of slot's places.
+func (s *Server) take(ctx context.Context, slot chan struct{}, busy string) (func(), *nodeevidence.Refusal) {
+	wait := s.Wait
+	if wait == 0 {
+		wait = QuotaWait
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, nil
+	case <-timer.C:
+		return nil, &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerBusy, Message: busy}
+	case <-ctx.Done():
+		return nil, &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerBusy, Message: "the node stopped while waiting to sign"}
+	}
+}
+
+// readRequest reads one request line in the two tiers Serve describes. It
+// returns the line, a release for the large slot (a no-op when none was
+// taken), and either a refusal to answer with or a read error. complete is
+// whether the newline has been read: only an incomplete line is read further
+// or drained, since reading on past a complete one would wait for a newline
+// the agent never sends.
+func (s *Server) readRequest(ctx context.Context, br *bufio.Reader) ([]byte, func(), *nodeevidence.Refusal, error) {
+	noop := func() {}
+	collectionCap := nodeevidence.SignRequestLineCap(s.MaxStatementBytes)
+	limit := MaxRequestStatementBytes(s.MaxStatementBytes)
+	raw, complete, err := readLine(br, nil, collectionCap)
+	if err != nil || len(raw) <= collectionCap {
+		return raw, noop, nil, err
+	}
+	release, r := s.admitLarge(ctx)
+	if r != nil {
+		drainIfOpen(br, complete)
+		return nil, noop, r, nil
+	}
+	if !complete {
+		raw, complete, err = readLine(br, raw, nodeevidence.SignRequestLineCap(limit))
+	}
+	if err != nil || len(raw) <= nodeevidence.SignRequestLineCap(limit) {
+		return raw, release, nil, err
+	}
+	read := int64(len(raw)) + drainIfOpen(br, complete)
+	return nil, release, refuse(nodeevidence.RefuseSignerOversize,
+		"the request line is at least %d bytes, over the %d byte line cap for a statement of at most %d bytes",
+		read, nodeevidence.SignRequestLineCap(limit), limit), nil
+}
+
+// drainIfOpen drains the rest of an incomplete line and reports what it read.
+func drainIfOpen(br *bufio.Reader, complete bool) int64 {
+	if complete {
+		return 0
+	}
+	return drain(br)
+}
+
+// readLine appends br's bytes to buf through the first newline, or until buf
+// holds more than limit bytes, having read at most one buffer past it.
+// complete reports whether the newline was read: a line can end in the very
+// chunk that carries it over limit, and then nothing of it is left to read.
+func readLine(br *bufio.Reader, buf []byte, limit int) (_ []byte, complete bool, _ error) {
+	for {
+		chunk, err := br.ReadSlice('\n')
+		buf = append(buf, chunk...)
+		switch {
+		case err == nil:
+			return buf, true, nil
+		case !errors.Is(err, bufio.ErrBufferFull):
+			return buf, false, err
+		case len(buf) > limit:
+			return buf, false, nil
+		}
+	}
+}
+
+// drainLimit bounds how much of an over-cap line the node reads, and
+// discards, to answer it; past it the node answers anyway. The connection's
+// read deadline bounds the time.
+const drainLimit = 1 << 30
+
+// drain reads and discards br through the next newline, at most drainLimit
+// bytes, and returns how many it read. Nothing is kept.
+func drain(br *bufio.Reader) int64 {
+	var n int64
+	for n < drainLimit {
+		chunk, err := br.ReadSlice('\n')
+		n += int64(len(chunk))
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			break
+		}
+	}
+	return n
 }
 
 func refused(code, msg string) nodeevidence.SignResult {

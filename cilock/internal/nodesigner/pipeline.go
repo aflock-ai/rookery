@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -41,8 +42,19 @@ import (
 
 // Identity is one credential exchange's answer: the short-lived Fulcio
 // token, the SPIFFE ID it signs under, and the Archivista upload bearer.
+// Cached is set when Exchange answered from the node's token cache rather
+// than a new exchange, so a refusal of the token is worth one fresh try.
 type Identity struct {
 	Token, SPIFFEID, UploadToken string
+	Cached                       bool
+}
+
+// ThrottledError is Exchange declining to ask the platform because it is
+// rate-limiting this principal's exchanges; RetryAfter is the wait left.
+type ThrottledError struct{ RetryAfter time.Duration }
+
+func (e *ThrottledError) Error() string {
+	return fmt.Sprintf("the platform is rate-limiting credential exchanges; retry after %s", e.RetryAfter)
 }
 
 // leafMinValidity is how long a cached leaf must still be valid to sign
@@ -58,6 +70,9 @@ type Pipeline struct {
 	// Exchange trades the stored credential of principal for an Identity.
 	// The node wires auth.ExchangeAgentCredential over its custody store.
 	Exchange func(ctx context.Context, principal string) (Identity, error)
+	// Invalidate, when set, drops whatever Exchange cached for principal. The
+	// pipeline calls it when Fulcio or Archivista refuses what Exchange gave.
+	Invalidate func(principal string)
 	// Leaf requests a Fulcio leaf for key under token: the fulcio signer
 	// provider with WithSessionKey.
 	Leaf func(ctx context.Context, token string, key *ecdsa.PrivateKey) (*cryptoutil.X509Signer, error)
@@ -73,6 +88,7 @@ type Pipeline struct {
 type leaf struct {
 	signer *cryptoutil.X509Signer
 	bearer string
+	cached bool // the bearer came from Exchange's cache
 }
 
 // Sign implements Backend.
@@ -94,11 +110,34 @@ func (p *Pipeline) Sign(ctx context.Context, l Launch, payloadType string, paylo
 		return nil, "", &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerUpload, Message: "the envelope could not be encoded"}
 	}
 	want := blobGitoid(body)
-	got, err := p.Upload(ctx, lf.bearer, env)
+	got, err := p.upload(ctx, l, lf, env)
 	if err != nil || strings.TrimPrefix(got, "gitoid:blob:sha256:") != want {
 		return nil, "", &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerUpload, Message: "Archivista did not store exactly the signed envelope"}
 	}
 	return body, want, nil
+}
+
+// upload stores env under the leaf's bearer. A cached bearer Archivista
+// refused (revoked or expired under the node) is forgotten and the same
+// bytes uploaded once more under a fresh one, which the launch's leaf
+// carries from then on.
+func (p *Pipeline) upload(ctx context.Context, l Launch, lf leaf, env dsse.Envelope) (string, error) {
+	got, err := p.Upload(ctx, lf.bearer, env)
+	if err == nil || !lf.cached {
+		return got, err
+	}
+	p.forget(l.Principal)
+	id, xerr := p.Exchange(ctx, l.Principal)
+	if xerr != nil || id.SPIFFEID != l.Principal || id.UploadToken == "" {
+		return got, err
+	}
+	lf.bearer, lf.cached = id.UploadToken, false
+	p.mu.Lock()
+	if cur, ok := p.leaves[l.ID]; ok && cur.signer == lf.signer {
+		p.leaves[l.ID] = lf
+	}
+	p.mu.Unlock()
+	return p.Upload(ctx, lf.bearer, env)
 }
 
 // leaf is the launch's cached leaf while it has leafMinValidity left, or a
@@ -113,6 +152,12 @@ func (p *Pipeline) leaf(ctx context.Context, l Launch) (leaf, *nodeevidence.Refu
 		return cached, nil
 	}
 	lf, err := p.newLeaf(ctx, l)
+	var throttled *ThrottledError
+	if errors.As(err, &throttled) {
+		return leaf{}, &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerThrottled,
+			Message:           "the platform is rate-limiting this node's credential exchanges; retry after retry_after_seconds",
+			RetryAfterSeconds: max(1, int(math.Ceil(throttled.RetryAfter.Seconds())))}
+	}
 	if err != nil {
 		return leaf{}, &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerIdentity,
 			Message: err.Error() + "; check `cilock node status` and re-enroll the agent into node custody if its principal was revoked or expired"}
@@ -138,21 +183,39 @@ func (p *Pipeline) newLeaf(ctx context.Context, l Launch) (leaf, error) {
 	if l.SessionKey == nil || l.Principal == "" {
 		return leaf{}, errors.New("the launch has no session key or principal")
 	}
-	id, err := p.Exchange(ctx, l.Principal)
-	if err != nil {
-		return leaf{}, errors.New("the agent principal's credential exchange failed")
+	for retried := false; ; retried = true {
+		id, err := p.Exchange(ctx, l.Principal)
+		var throttled *ThrottledError
+		if errors.As(err, &throttled) {
+			return leaf{}, throttled
+		}
+		if err != nil {
+			return leaf{}, errors.New("the agent principal's credential exchange failed")
+		}
+		if id.SPIFFEID != l.Principal || id.Token == "" || id.UploadToken == "" {
+			return leaf{}, errors.New("the credential exchange answered for another principal or without a token")
+		}
+		s, err := p.Leaf(ctx, id.Token, l.SessionKey)
+		if err != nil || s == nil || s.Certificate() == nil {
+			// The token may be what Fulcio refused: forget it, and if it came
+			// from the cache, exchange afresh once.
+			p.forget(l.Principal)
+			if id.Cached && !retried {
+				continue
+			}
+			return leaf{}, errors.New("no Fulcio leaf was issued for the session key")
+		}
+		if err := leafNames(s.Certificate(), l); err != nil {
+			return leaf{}, err
+		}
+		return leaf{signer: s, bearer: id.UploadToken, cached: id.Cached}, nil
 	}
-	if id.SPIFFEID != l.Principal || id.Token == "" || id.UploadToken == "" {
-		return leaf{}, errors.New("the credential exchange answered for another principal or without a token")
+}
+
+func (p *Pipeline) forget(principal string) {
+	if p.Invalidate != nil {
+		p.Invalidate(principal)
 	}
-	s, err := p.Leaf(ctx, id.Token, l.SessionKey)
-	if err != nil || s == nil || s.Certificate() == nil {
-		return leaf{}, errors.New("no Fulcio leaf was issued for the session key")
-	}
-	if err := leafNames(s.Certificate(), l); err != nil {
-		return leaf{}, err
-	}
-	return leaf{signer: s, bearer: id.UploadToken}, nil
 }
 
 // leafNames requires the leaf to certify the session key under exactly the
