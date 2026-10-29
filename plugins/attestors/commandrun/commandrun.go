@@ -2468,8 +2468,54 @@ func (rc *CommandRun) Finalize(ctx *attestation.AttestationContext) error {
 	rc.Summary.Totals.Products = len(prods)
 	rc.Summary.Totals.CacheArtifacts = len(cache)
 	rc.recordProductCacheExclusions(ctx)
-	rc.recordProductsUnproven()
+	rc.recordProductsUnproven(ctx)
 	return nil
+}
+
+// completedProducts returns the product attestor's products, when one
+// completed in this run without error.
+func completedProducts(ctx *attestation.AttestationContext) (map[string]attestation.Product, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	for _, c := range ctx.CompletedAttestors() {
+		p, ok := c.Attestor.(interface {
+			Name() string
+			Products() map[string]attestation.Product
+		})
+		if ok && c.Error == nil && p.Name() == "product" {
+			return p.Products(), true
+		}
+	}
+	return nil, false
+}
+
+// signedUnprovenProducts keeps the unproven candidates that are products:
+// keyed as the product attestor keys them, absolute (trace mode) or relative
+// to the working directory (walk mode). haveProducts false keeps them all.
+func signedUnprovenProducts(unproven []string, products map[string]attestation.Product, haveProducts bool, workdir string) []string {
+	if !haveProducts {
+		return unproven
+	}
+	var out []string
+	for _, p := range unproven {
+		abs := p
+		if workdir != "" && !filepath.IsAbs(abs) {
+			abs = filepath.Join(workdir, abs)
+		}
+		_, inAbs := products[abs]
+		_, inRaw := products[p]
+		inRel := false
+		if workdir != "" {
+			if rel, err := filepath.Rel(workdir, abs); err == nil {
+				_, inRel = products[rel]
+			}
+		}
+		if inAbs || inRaw || inRel {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // maxProductsUnprovenPaths bounds the names kept in the diagnostics; the
@@ -2478,14 +2524,17 @@ const maxProductsUnprovenPaths = 32
 
 // recordProductsUnproven puts TraceOutputs' unproven files into the
 // diagnostics and derives coverage again from them, so the gap they make is
-// in the coverage a verifier recomputes. The set is TraceOutputs' candidates,
-// before the product attestor's cache and include/exclude filtering, so a
-// candidate it later drops still counts here: the gap can over-report what
-// the signed product set holds, never under-report it.
-func (rc *CommandRun) recordProductsUnproven() {
+// in the coverage a verifier recomputes. Only the candidates the product
+// attestor kept count: a file it dropped (a GOCACHE entry it classified as
+// cache, an excluded glob) is not a signed product, so whether the run wrote
+// it says nothing about the products (H10). With no product attestor in the
+// run every candidate counts, as before.
+func (rc *CommandRun) recordProductsUnproven(ctx *attestation.AttestationContext) {
 	d := &rc.Summary.Diagnostics
-	n := uint64(len(rc.productsUnproven))
-	paths := append([]string(nil), rc.productsUnproven[:min(len(rc.productsUnproven), maxProductsUnprovenPaths)]...)
+	products, ok := completedProducts(ctx)
+	unproven := signedUnprovenProducts(rc.productsUnproven, products, ok, rc.traceeWorkdir)
+	n := uint64(len(unproven))
+	paths := append([]string(nil), unproven[:min(len(unproven), maxProductsUnprovenPaths)]...)
 	if rc.resolvedTraceBackend == TraceBackendEBPF {
 		d.ProductsUnverified, d.ProductsUnverifiedPaths = n, paths
 	} else {

@@ -178,7 +178,7 @@ func TestProductAdmittedOnTimesAloneMakesCoverageIncomplete(t *testing.T) {
 			if _, ok := rc.TraceOutputs()[touched]; !ok {
 				t.Skip("the touched input is not a product at all; nothing to flag")
 			}
-			rc.recordProductsUnproven()
+			rc.recordProductsUnproven(nil)
 			c := rc.Summary.Coverage
 			if c.Complete {
 				t.Fatalf("a product admitted on its times alone left coverage complete: %+v", c.Gaps)
@@ -428,7 +428,7 @@ func TestBirthBoundProductIsNamed(t *testing.T) {
 	if !slices.Contains(rc.productsUnproven, p) {
 		t.Fatalf("a file bound by birth time alone is not named unproven")
 	}
-	rc.recordProductsUnproven()
+	rc.recordProductsUnproven(nil)
 	gaps := gapKinds(rc.Summary.Coverage)
 	if g, ok := gaps[GapProductsBirthBound]; !ok || g.Count != 1 {
 		t.Fatalf("want a %s gap with count 1: %+v", GapProductsBirthBound, rc.Summary.Coverage.Gaps)
