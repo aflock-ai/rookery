@@ -191,6 +191,7 @@ Local verify: REFUSED by dagger-check: no go/packages/tests/test check in the da
 
 - **Dagger 1.0 is a beta, and these span attributes are not a published schema.** The attestor reads span names and attributes of Dagger v1.0.0-beta.19 and the `test.case.*` attributes of Dagger's Go test runner. If a later Dagger renames one, checks or tests disappear from the record. A policy that requires a named check then refuses; a failed check never reads as passed.
 - **The attestor records what the trace says; it does not prove the trace is true.** Test results are emitted from inside the test container, so the code under test can write them. The signature says "this machine saw this trace".
+- **Any local process can reach the receiver.** It listens on `127.0.0.1` at a random port for the length of the run, without authentication, so another process on the machine that finds the port can send spans too. Run on a machine you trust, as for any evidence signed there.
 - **A cached check is Dagger's claim.** `cached: true` means Dagger reused an earlier result for the same inputs. The tests did not run in this run.
 - **Test results come from Dagger's Go runner.** Other modules' checks are recorded with name, result, cache state and inputs, but report tests only if their runner emits `test.case.name` spans.
 - **The receiver needs loopback.** A wrapped command run in a network namespace without access to the host's `127.0.0.1` cannot reach it, and the record shows `traceReceived: false`.
@@ -199,5 +200,6 @@ Local verify: REFUSED by dagger-check: no go/packages/tests/test check in the da
 
 ## See also
 
+- [Gate on Dagger checks](../guides/gate-pushes-on-dagger-checks): record `dagger check`, prove the policy offline, hand it to Pushgate
 - [`test-results` attestor](../attestors/test-results) for JUnit or CTRF reports from other runners
 - [`command-run` attestor](../attestors/command-run) for the wrapped command's argv and exit code
