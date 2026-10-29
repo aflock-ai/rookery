@@ -17,6 +17,7 @@ package commandrun
 import (
 	"crypto"
 	"fmt"
+	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 )
@@ -308,6 +309,7 @@ const ptraceUntracedSyscalls = "the ptrace backend records execve, execveat, ope
 // probes' missed counts at the end of the trace.
 type ebpfProbeMisses struct {
 	Missed, ReturnsUnmeasured, EntriesUnmeasured uint64
+	By                                           map[string]uint64
 }
 
 // opensUnrecordedCount is the opens-unrecorded gap's count: the files fanotify
@@ -560,4 +562,25 @@ func orUnstated(s string) string {
 // record did not attribute (unread), and those held past the digest cap.
 func closersUnattributedGapCount(d TraceDiagnostics) uint64 {
 	return d.FanotifyExitedClosesUnread + d.FanotifyExitedClosesUnrecorded
+}
+
+// reasonPseudoFS begins the reason of an open of a file on a filesystem the
+// kernel generates (proc, sysfs, cgroup). No package can install a file
+// there, so it is not one of the reads H4 is about (formal/vuln-verdict):
+// recorded, and counted apart from opens-unhashed (countUnhashedOpens).
+const reasonPseudoFS = "pseudo-filesystem"
+
+// countUnhashedOpens returns the unhashed opens that may have read package
+// bytes (opens-unhashed) and, apart, those on a kernel-generated filesystem.
+func countUnhashedOpens(processes []ProcessInfo) (total, pseudo uint64) {
+	for i := range processes {
+		for _, u := range processes[i].UnhashedOpens {
+			if strings.HasPrefix(u.Reason, reasonPseudoFS) {
+				pseudo++
+				continue
+			}
+			total++
+		}
+	}
+	return total, pseudo
 }

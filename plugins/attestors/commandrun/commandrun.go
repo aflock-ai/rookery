@@ -1141,6 +1141,12 @@ type TraceDiagnostics struct {
 	// "file removed before hash" on a temp file) or worth investigating.
 	UnhashedOpensTotal uint64 `json:"unhashedOpensTotal,omitempty"`
 
+	// UnhashedOpensPseudoFS counts the UnhashedOpens entries on a
+	// kernel-generated filesystem (proc, sysfs, cgroup; reason
+	// pseudo-filesystem), which UnhashedOpensTotal leaves out: no package
+	// file can be installed there.
+	UnhashedOpensPseudoFS uint64 `json:"unhashedOpensPseudoFS,omitempty"`
+
 	// ExecCmdlinesUnread counts execs whose argv the kernel did not
 	// deliver (#12594): the entry-kprobe fallback on a kernel without BTF
 	// tracepoints, or a failed read. A cmdline shown for such an exec came
@@ -1217,9 +1223,14 @@ type TraceDiagnostics struct {
 	// count there); an entry probe misses only on BPF recursion, so they are
 	// listed without a gap, except under --hardening strict, where they count
 	// in ProbesMissedUnmeasured.
-	ProbeEventsMissed           uint64 `json:"probeEventsMissed,omitempty"`
-	ProbesMissedUnmeasured      uint64 `json:"probesMissedUnmeasured,omitempty"`
-	EntryProbesMissedUnmeasured uint64 `json:"entryProbesMissedUnmeasured,omitempty"`
+	ProbeEventsMissed uint64 `json:"probeEventsMissed,omitempty"`
+	// ProbeEventsMissedBy splits ProbeEventsMissed by probe (entry:<symbol>
+	// or return:<symbol>) where the kernel reports it per link (Linux 6.7
+	// on): which syscall's events were lost, so the loss is no longer of
+	// unknown type to a reader.
+	ProbeEventsMissedBy         map[string]uint64 `json:"probeEventsMissedBy,omitempty"`
+	ProbesMissedUnmeasured      uint64            `json:"probesMissedUnmeasured,omitempty"`
+	EntryProbesMissedUnmeasured uint64            `json:"entryProbesMissedUnmeasured,omitempty"`
 
 	// HashFailureSilentDrops counts hash failures that did NOT
 	// produce an UnhashedOpens entry. Two sub-cases (both counted):
@@ -4121,11 +4132,9 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			// already cleanly hashed in the same process. Sum of
 			// (silentByDigest + silentByDedup) is the residual after
 			// counting newly-added UnhashedOpens entries.
-			var unhashedTotal uint64
-			for i := range r.Processes {
-				unhashedTotal += uint64(len(r.Processes[i].UnhashedOpens))
-			}
+			unhashedTotal, unhashedPseudo := countUnhashedOpens(r.Processes)
 			r.Summary.Diagnostics.UnhashedOpensTotal = unhashedTotal
+			r.Summary.Diagnostics.UnhashedOpensPseudoFS = unhashedPseudo
 			r.Summary.Diagnostics.HashFailureSilentDrops = r.hashSilentByDigest + r.hashSilentByDedup
 			r.Summary.Diagnostics.CacheReadsRecorded = r.cacheReadsRecorded
 			r.Summary.Diagnostics.ExecCmdlinesUnread = r.execCmdlinesUnread
@@ -4144,6 +4153,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.EventsRejectedByUserspace = r.eventsRejected
 			r.Summary.Diagnostics.ExecsRejectedByUserspace = r.execsRejected
 			r.Summary.Diagnostics.ProbeEventsMissed = r.probeMisses.Missed
+			r.Summary.Diagnostics.ProbeEventsMissedBy = r.probeMisses.By
 			r.Summary.Diagnostics.ProbesMissedUnmeasured, r.Summary.Diagnostics.EntryProbesMissedUnmeasured =
 				unmeasuredProbes(r.probeMisses, r.hardeningStrict)
 			// macOS sandbox-report counters, including the size of the

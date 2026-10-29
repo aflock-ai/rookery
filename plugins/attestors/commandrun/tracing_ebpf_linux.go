@@ -38,8 +38,10 @@
 package commandrun
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -56,6 +58,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
+	"golang.org/x/sys/unix"
 )
 
 // AT_FDCWD is the dirfd value for "current working directory" as used
@@ -265,6 +268,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// fanotify (open-perm, hash-once) is the authoritative content source.
 	// The openat path-hash is retained only as the no-fanotify fallback.
 	openatHashDisabled := r.fanotifySession != nil
+	pseudoFS := readPseudoFSDevs()
 
 	var readTotal, matchedTotal, otherTotal atomic.Uint64
 	// fallbackFailures: openat-time path-hash failures on the no-fanotify
@@ -633,7 +637,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		// when it saw the open, so this never weakens the authoritative
 		// path; it only closes the all-environments capture gap.
 		if openatHashDisabled && ph.file == nil {
-			if res, ok := noFdOpenRecord(ev.Path); ok {
+			if res, ok := noFdOpenRecordEvent(ev, pseudoFS); ok {
 				recordEBPFOpenat(pctx, ev, res)
 			}
 			return
@@ -1229,6 +1233,75 @@ func fanotifyHoldsDigest(h fanotifyDigestHolder, path string) bool {
 	return h != nil && h.HasDigest(path)
 }
 
+// pseudoFSDevs maps the device (stat(2) st_dev encoding) of each proc, sysfs
+// and cgroup mount to its filesystem type.
+type pseudoFSDevs map[uint64]string
+
+var pseudoFSTypes = map[string]bool{"proc": true, "sysfs": true, "cgroup": true, "cgroup2": true}
+
+// parsePseudoFSDevs reads a mountinfo table (proc(5)): field 3 is
+// major:minor, and the filesystem type follows the " - " separator.
+func parsePseudoFSDevs(r io.Reader) pseudoFSDevs {
+	out := pseudoFSDevs{}
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		pre, post, ok := strings.Cut(line, " - ")
+		if !ok {
+			continue
+		}
+		f, tail := strings.Fields(pre), strings.Fields(post)
+		if len(f) < 3 || len(tail) < 1 || !pseudoFSTypes[tail[0]] {
+			continue
+		}
+		maj, mnr, ok := strings.Cut(f[2], ":")
+		if !ok {
+			continue
+		}
+		a, errA := strconv.ParseUint(maj, 10, 32)
+		b, errB := strconv.ParseUint(mnr, 10, 32)
+		if errA != nil || errB != nil {
+			continue
+		}
+		out[unix.Mkdev(uint32(a), uint32(b))] = tail[0]
+	}
+	return out
+}
+
+// readPseudoFSDevs is parsePseudoFSDevs over this process's mount table;
+// empty when it cannot be read, so every open is then judged by its path.
+func readPseudoFSDevs() pseudoFSDevs {
+	f, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return pseudoFSDevs{}
+	}
+	defer func() { _ = f.Close() }()
+	return parsePseudoFSDevs(f)
+}
+
+// noFdOpenRecordEvent is noFdOpenRecord with the kernel's own identity of
+// the opened file: an open the kernel saw open a directory, pipe, socket or
+// device is not a file read even when its name is gone by now, and a file on
+// a kernel-generated filesystem is recorded with reasonPseudoFS. An event
+// with no identity (Mode 0) falls back to the path.
+func noFdOpenRecordEvent(ev *ebpf.OpenatEvent, pseudo pseudoFSDevs) (ebpf.HashResult, bool) {
+	if ev.Mode != 0 && ev.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return ebpf.HashResult{}, false
+	}
+	if ev.Mode != 0 {
+		if fs, ok := pseudo[ev.Dev]; ok {
+			return ebpf.HashResult{Path: ev.Path, Status: ebpf.TOCTOUError,
+				Reason: reasonPseudoFS + " (" + fs + "): kernel-generated content, never a package file"}, true
+		}
+	}
+	return noFdOpenRecord(ev.Path)
+}
+
+// reasonFanotifyAuthoritative begins the reason of every unhashed open the
+// eBPF hasher left to fanotify.
+const reasonFanotifyAuthoritative = "fanotify-authoritative"
+
 // noFdOpenRecord is the record for a readable open the pool leaves to
 // fanotify because it has no captured fd, or false for an open that names no
 // file content (a directory or device). The record is an UnhashedOpen naming
@@ -1244,9 +1317,9 @@ func noFdOpenRecord(path string) (ebpf.HashResult, bool) {
 	if err == nil && !s.Mode().IsRegular() {
 		return ebpf.HashResult{}, false
 	}
-	reason := "fanotify-authoritative: eBPF openat content hash skipped (no captured fd)"
+	reason := reasonFanotifyAuthoritative + ": eBPF openat content hash skipped (no captured fd)"
 	if err != nil {
-		reason = "fanotify-authoritative: eBPF openat content hash skipped (no captured fd, file gone before the hasher reached it)"
+		reason = reasonFanotifyAuthoritative + ": eBPF openat content hash skipped (no captured fd, file gone before the hasher reached it)"
 	}
 	return ebpf.HashResult{Path: path, Status: ebpf.TOCTOUError, Reason: reason}, true
 }
@@ -1258,7 +1331,7 @@ func fanotifyAuthoritativeResult(path string) ebpf.HashResult {
 	return ebpf.HashResult{
 		Path:   path,
 		Status: ebpf.TOCTOUError,
-		Reason: "fanotify-authoritative: eBPF openat content hash skipped (fanotify holds the digest)",
+		Reason: reasonFanotifyAuthoritative + ": eBPF openat content hash skipped (fanotify holds the digest)",
 	}
 }
 

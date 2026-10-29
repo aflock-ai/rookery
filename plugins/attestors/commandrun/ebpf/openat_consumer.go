@@ -1126,6 +1126,9 @@ func syscallOfSymbol(sym string) string {
 // and before Linux 6.7 nothing reports its count.
 type ProbeMisses struct {
 	Missed, ReturnsUnmeasured, EntriesUnmeasured uint64
+	// By is Missed split by probe, entry:<symbol> or return:<symbol>, for the
+	// probes read through link info (none from tracefs's kprobe_profile).
+	By map[string]uint64
 }
 
 // ProbesMissed reads every probe's missed count: from link info where the
@@ -1137,20 +1140,21 @@ func (c *Consumer) ProbesMissed() ProbeMisses {
 		return m
 	}
 	linkInfo := probeMissedFromLinkInfo()
-	read := func(links []link.Link, unmeasured *uint64) {
+	read := func(links []link.Link, unmeasured *uint64, kind string) {
 		for _, l := range links {
-			if n, ok := linkMissed(l, linkInfo); ok {
+			if n, fn, ok := linkMissed(l, linkInfo); ok {
 				m.Missed += n
+				m.addBy(kind+":"+fn, n)
 			} else {
 				*unmeasured++
 			}
 		}
 	}
-	read(c.entryProbes, &m.EntriesUnmeasured)
-	read(c.pmuReturns, &m.ReturnsUnmeasured)
+	read(c.entryProbes, &m.EntriesUnmeasured, "entry")
+	read(c.pmuReturns, &m.ReturnsUnmeasured, "return")
 	if len(c.tracefsReturns) > 0 {
 		if linkInfo {
-			read(c.tracefsReturns, &m.ReturnsUnmeasured)
+			read(c.tracefsReturns, &m.ReturnsUnmeasured, "return")
 		} else if n, found, err := readTracefsMissed(c.tracefsGroup); err == nil && found == len(c.tracefsReturns) {
 			m.Missed += n
 		} else {
@@ -1162,23 +1166,35 @@ func (c *Consumer) ProbesMissed() ProbeMisses {
 
 // linkMissed is a perf-event probe link's missed count, when the kernel
 // reports one (linkInfo).
-func linkMissed(l link.Link, linkInfo bool) (uint64, bool) {
+func linkMissed(l link.Link, linkInfo bool) (uint64, string, bool) {
 	if !linkInfo {
-		return 0, false
+		return 0, "", false
 	}
 	info, err := l.Info()
 	if err != nil {
-		return 0, false
+		return 0, "", false
 	}
 	pe := info.PerfEvent()
 	if pe == nil {
-		return 0, false
+		return 0, "", false
 	}
 	kp := pe.Kprobe()
 	if kp == nil {
-		return 0, false
+		return 0, "", false
 	}
-	return kp.Missed, true
+	return kp.Missed, kp.Function, true
+}
+
+// addBy adds n misses to probe (entry:<symbol> or return:<symbol>), so a
+// trace says which probes missed, not only how many times.
+func (m *ProbeMisses) addBy(probe string, n uint64) {
+	if n == 0 {
+		return
+	}
+	if m.By == nil {
+		m.By = map[string]uint64{}
+	}
+	m.By[probe] += n
 }
 
 // tracefsDirs are where tracefs is mounted, newest location first.
