@@ -395,7 +395,9 @@ The SDLC reason: the artifact you tested and ship is provably the one you built,
                             NO signer, so no rule can compare signers across steps. Pin who signs each step with
                             that step's functionaries instead.
 Every step is required; there is no optional or conditional step. Optional evidence is an external attestation
-with "required": false. To nest one policy's VSA in another, declare an external of the VSA predicate type with
+with "required": false. An attestor that exports (structured-data always; sbom, slsa, link, steampipe with
+--attestor-<name>-export) writes its own envelope, never the step's collection: declare its type under
+externalAttestations, not a step, and pass <outfile>-<attestor>.json to verify with -a. To nest one policy's VSA in another, declare an external of the VSA predicate type with
 childPolicyDigest (sha256 of the child policy payload: only that policy's VSAs decide it, the latest by RFC 3161
 time, so sign the child VSA with --vsa-timestamp-servers) and, to match it by commit, commitSubject (the subject
 prefix, e.g. https://pushgate.dev/v0.1/commithash:; attestation/policy/step.go ExternalAttestation). A VSA that

@@ -91,7 +91,7 @@ A Rego rule reads them as `input.predicate.dataDigest`, `input.predicate.subject
 - **Subject query is required.** Calling `Attest` without `WithSubjectQuery` errors out — there is no default selector.
 - **Source file is re-digested on read.** The attestor recomputes the file digest under the context's hash list and compares it to the product's recorded digest; a mismatch errors with "concurrent write?".
 - **Data is not embedded by default.** Without `WithEmbedData(true)`, only `dataDigest` is signed. Verifiers needing the raw values must keep the source file out-of-band or opt in.
-- **Each envelope is exported standalone.** `Export()` returns true, so per-recipe envelopes are addressable independently rather than merged into the parent Collection — designed for FedRAMP 20x per-KSI VSA consumption.
+- **Each envelope is exported standalone.** `Export()` returns true, so per-recipe envelopes are addressable independently rather than merged into the parent Collection — designed for FedRAMP 20x per-KSI VSA consumption. It follows that a policy step cannot require this type: verify reports `is missing required attestation https://aflock.ai/attestations/structured-data/v0.1`. Require it as an external attestation instead (see [Verifying it](#verifying-it)).
 
 ## CLI example
 
@@ -110,6 +110,48 @@ cilock run --step kratos-identities --offline -k key.pem \
 The structured-data envelope is exported on its own, beside the collection, as `identities.att.json-structured-data.json`. Its subjects are `kratos:identity:<id>` for each id the query selects. Drop `--offline` and `-k` to sign keylessly through the platform instead.
 
 This was run with the released cilock 4.6.2: a two-identity file produced two `kratos:identity:` subjects and a `dataDigest` over the canonical bytes, and the same flags pointed at a file created before the run were refused with `configured data-file "identities.json" not in product list`.
+
+## Verifying it
+
+Because the envelope is exported, a policy names it under `externalAttestations`, not under a step's `attestations`. Rego for an external reads the predicate itself, so the field is `input.dataDigest`, not `input.predicate.dataDigest`:
+
+```json
+{
+  "expires": "2027-01-01T00:00:00Z",
+  "publickeys": { "<keyid>": { "keyid": "<keyid>", "key": "<base64 PEM public key>" } },
+  "externalAttestations": {
+    "kratos-identities": {
+      "name": "kratos-identities",
+      "predicateType": "https://aflock.ai/attestations/structured-data/v0.1",
+      "functionaries": [{ "type": "publickey", "publickeyid": "<keyid>" }],
+      "regopolicies": [{ "name": "has-identities", "module": "<base64 rego>" }]
+    }
+  }
+}
+```
+
+with a module such as:
+
+```rego
+package structured_data
+
+deny[msg] {
+  input.subjectCount < 1
+  msg := "no identities attested"
+}
+```
+
+Pass the exported envelope with `-a` and seed one of its subjects:
+
+```bash
+cilock verify -p policy.signed.json -k key.pub \
+  -a identities.att.json-structured-data.json \
+  -s sha256:<sha256 of abc-123>
+```
+
+The subject digest is the SHA-256 of the identity value alone (`abc-123`), without `--attestor-structured-data-subject-prefix`.
+
+`cilock policy validate` warns when a step lists this type, and `cilock verify` adds the same hint to a "missing required attestation" failure.
 
 ## See also
 

@@ -261,6 +261,7 @@ The build, the policy and the binary are the same as in step 7. Only the signer 
 - **`no valid signatures for the provided verifiers found for keyids`:** the policy does not trust the key that signed the attestation (step 8). Add the public key to `publickeys` and reference it in the step's `functionaries`.
 - **`no collection passed verification for step X`:** no attestation for step X passed: it was not passed to `-a`, it was signed by an untrusted key, or it was recorded under another `--step` name than the one in `policy.steps`.
 - **`missing required attestation`:** the policy lists an attestation type that wasn't produced. Add the attestor to `-a` in your `cilock run`.
+  If the attestor exports (structured-data always; sbom, slsa, link and steampipe with `--attestor-<name>-export`), its statement is in its own envelope, `<outfile>-<attestor>.json`, never in the step's collection. Declare that type under the policy's `externalAttestations` instead of the step, and pass the exported envelope to `cilock verify` with `-a`. `cilock policy validate` warns about this, and `cilock verify` prints the same hint.
 - **`deny: <message>`:** an embedded Rego rule denied the attestation. The message comes from the rule's `deny[msg]` output.
 
 ## 10. Where to next

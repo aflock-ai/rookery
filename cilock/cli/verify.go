@@ -582,6 +582,9 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 				log.Errorf("failed to emit JSON verify verdict: %v", werr)
 			}
 		}
+		if hint := exportedTypeHint(verifyErr, verifiedEvidence.StepResults); hint != "" {
+			verifyErr = fmt.Errorf("%w\n%s", verifyErr, hint)
+		}
 		if trustMismatch != nil {
 			// errors.Join keeps the trust-mismatch error reachable via
 			// errors.As at the top level while preserving the original

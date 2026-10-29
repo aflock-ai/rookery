@@ -600,6 +600,7 @@ func validateDraft(ctx context.Context, doc draftDoc, r *proveReport) {
 		return
 	}
 	result := internalpolicy.ValidateRawPolicy(ctx, raw)
+	warnExportedStepAttestations(raw, result)
 	for _, e := range result.Errors {
 		r.problem("validate: %s", e)
 	}

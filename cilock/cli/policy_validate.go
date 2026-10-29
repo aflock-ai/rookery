@@ -116,12 +116,26 @@ func validatePolicyInput(ctx context.Context, pvo options.PolicyValidateOptions,
 		if pvo.PublicKeyPath != "" {
 			return nil, fmt.Errorf("cannot verify signature on raw (non-DSSE) policy file - policy must be wrapped in DSSE envelope for signature verification")
 		}
-		return policy.ValidateRawPolicy(ctx, policyBytes), nil
+		result := policy.ValidateRawPolicy(ctx, policyBytes)
+		warnExportedStepAttestations(policyBytes, result)
+		return result, nil
 	}
 	if pvo.RequireSigned && len(policyEnvelope.Signatures) == 0 {
 		return nil, fmt.Errorf("--require-signed: the DSSE envelope carries no signatures; sign it with `cilock sign -f policy.json -o policy.signed.json`")
 	}
-	return policy.ValidatePolicy(ctx, policyEnvelope, verifier), nil
+	result := policy.ValidatePolicy(ctx, policyEnvelope, verifier)
+	warnExportedStepAttestations(policyEnvelope.Payload, result)
+	return result, nil
+}
+
+// warnExportedStepAttestations warns about each step attestation an exporting
+// attestor writes to its own envelope (testifysec/judge#15933). A warning,
+// like the certConstraint lints: the policy is well formed, it only fails
+// closed at verify.
+func warnExportedStepAttestations(policyJSON []byte, result *policy.ValidationResult) {
+	for _, e := range exportedStepAttestations(policyJSON) {
+		result.Warnings = append(result.Warnings, e.warning())
+	}
 }
 
 func outputJSON(out io.Writer, result *policy.ValidationResult) error {
