@@ -92,6 +92,7 @@
   "/guides/jenkins-job-identity": "/docs/cilock/guides/jenkins-job-identity",
   "/guides/jenkins-record-and-verify-a-pipeline": "/docs/cilock/guides/jenkins-record-and-verify-a-pipeline",
   "/guides/kyverno-admit-with-a-fresh-vsa": "/docs/cilock/guides/kyverno-admit-with-a-fresh-vsa",
+  "/guides/large-builds": "/docs/cilock/guides/large-builds",
   "/guides/reach-a-supported-level": "/docs/cilock/guides/reach-a-supported-level",
   "/guides/store-attestations-in-archivista": "/docs/cilock/guides/store-attestations-in-archivista",
   "/guides/verify-a-specific-file": "/docs/cilock/guides/verify-a-specific-file",

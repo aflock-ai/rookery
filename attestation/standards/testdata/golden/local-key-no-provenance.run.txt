@@ -31,6 +31,6 @@
         - Sign with a timestamp authority.
           $ cilock run --step <step> --timestamp-servers <tsa-url> -- <command>
       to reach ALPS-2:
-        - Coming: boundary attestation in alps-evidence. Until it ships, run the agent inside the recommended sandbox so the run already has the boundary the attestation will record.
+        - Coming: a node outside the agent that records and signs the boundary. Until it is available, run the agent inside the recommended sandbox so the run already has the boundary the node will record.
           docs: https://pushgate.dev/docs/agent-sandbox
       ALPS-3: requires cilockd (not yet available)

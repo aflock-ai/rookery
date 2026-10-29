@@ -111,6 +111,7 @@ fi && tar xzf "${ARCHIVE}" cilock && chmod +x cilock && ./cilock version
 [`cilock pushgate connect`](../reference/cli.md) sets a
 `pushgate::` push URL, and git runs `git-remote-pushgate` for it. That program is
 cilock under another name: a symbolic link to `cilock` in the same directory.
+Both need CI/lock 4.7.0 or later; 4.6.2 and earlier have neither. From 4.7.0,
 Homebrew, the install script, the `.deb`/`.rpm` packages, the AUR package and the
 Wolfi package create it. After a manual download or a source build, create it
 yourself next to the `cilock` you put on `PATH`:

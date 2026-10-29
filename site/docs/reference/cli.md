@@ -27,10 +27,10 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock doctor` | Read-only preflight: is the environment sane to attest + upload against the platform? |
 | `cilock git configure` | Configure Git commit and tag signing through CI/lock's standard X.509 signing protocol. |
 | `cilock pushgate status` | Show whether the exact current ref and commit were accepted and delivered by Pushgate. |
-| `cilock pushgate connect` | Redeem a Pushgate setup link and push through the gate with the credential kept out of every URL, config value and output. |
-| `cilock pushgate disconnect` | Remove the stored Pushgate push credential and the push URL connect set in this clone. |
-| `cilock pushgate credential` | Git credential helper for the Pushgate push credential; git runs it, for exactly one repository URL. |
-| `cilock node enroll` / `status` | Register this host's TPM with the platform as an ALPS 2 node, and show what an approver compares. |
+| `cilock pushgate connect` | Redeem a Pushgate setup link and push through the gate with the credential kept out of every URL, config value and output. Not in 4.6.2 or earlier; first in 4.7.0. |
+| `cilock pushgate disconnect` | Remove the stored Pushgate push credential and the push URL connect set in this clone. Not in 4.6.2 or earlier; first in 4.7.0. |
+| `cilock pushgate credential` | Git credential helper for the Pushgate push credential; git runs it, for exactly one repository URL. Not in 4.6.2 or earlier; first in 4.7.0. |
+| `cilock node enroll` / `status` | Register this host's TPM with the platform as an ALPS 2 node, and show what an approver compares. Experimental, internal dogfood. Not in 4.6.2 or earlier; first in 4.7.0. |
 | `cilock run [cmd]` | Run a command and record signed attestations about its execution. |
 | `cilock attest` | Record attestations without wrapping a command (sugar for `run -- true`; for consultative/at-rest attestors). |
 | `cilock attest vex` | Author a signed OpenVEX document from a triage decision (validated against the spec before it is signed). |
@@ -44,12 +44,12 @@ CI/lock attestation types use the `https://aflock.ai/attestations/<name>/v0.1` n
 | `cilock policy validate` | Validate a Witness/cilock policy document (schema; signature only with `-k` or `--require-signed`). |
 | `cilock policy draft` | Hydrate a hand-authored policy with the tenant's platform trust roots. Returns it UNSIGNED. |
 | `cilock keyid` | Print the canonical keyid (`hex(sha256(PEM(pub)))`) derived from a public or private key. |
-| `cilock kyverno explain <image@digest>` | Say in plain words why Kyverno would admit or deny an image that carries VSAs. Not in a release yet. |
-| `cilock kyverno policy --keyless` | Render a Kyverno ImageValidatingPolicy that admits on the platform's keyless VSA, with the platform's trust inline. Not in a release yet. |
+| `cilock kyverno explain <image@digest>` | Say in plain words why Kyverno would admit or deny an image that carries VSAs. Not in 4.6.2 or earlier; first in 4.7.0. |
+| `cilock kyverno policy --keyless` | Render a Kyverno ImageValidatingPolicy that admits on the platform's keyless VSA, with the platform's trust inline. Not in 4.6.2 or earlier; first in 4.7.0. |
 | `cilock bundle create` / `inspect` | Build or inspect a portable attestation bundle (tar.gz of DSSE envelopes). |
 | `cilock fetch <gitoid>` | Download any attestation from Archivista by its gitoid, verified against that content address. Added after 4.4.0. |
-| `cilock attach <repo>@sha256:<hex>` | Attach signed attestations to an OCI image: Sigstore bundle referrers by default, or the cosign `.att` tag when the registry has no referrers API. |
-| `cilock download <repo>@sha256:<hex>` | Download the attestations `cilock attach` wrote to an OCI image, as envelopes with their timestamps. |
+| `cilock attach <repo>@sha256:<hex>` | Attach signed attestations to an OCI image: Sigstore bundle referrers by default, or the cosign `.att` tag when the registry has no referrers API. Not in 4.6.2 or earlier; first in 4.7.0. |
+| `cilock download <repo>@sha256:<hex>` | Download the attestations `cilock attach` wrote to an OCI image, as envelopes with their timestamps. Not in 4.6.2 or earlier; first in 4.7.0. |
 | `cilock plan -- <cmd>` | Show which attestors detection would fire for a command, without executing it. |
 | `cilock attestors list` | List every attestor compiled into the binary. |
 | `cilock attestors schema <name>` | Print the JSON schema of a specific attestor's predicate. |
@@ -274,6 +274,8 @@ cilock agent remove 22222222-2222-2222-2222-222222222222
 
 ### `cilock agent bearer`
 
+> Not in CI/lock 4.6.2 or earlier; first in 4.7.0.
+
 Exchange this machine's enrolled agent credential and write the platform bearer the exchange returns, and nothing else, to stdout, for a program reading the pipe (jade uses it to read evidence as the agent). The bearer uploads evidence and reads the evidence of exactly the tenant the agent was enrolled in; it expires with the exchange, two hours at most. The command **refuses to write to a terminal**, so the bearer does not land on a screen. A missing, pending, expired or refused agent exits non-zero with an error naming the agent and its tenant, and writes nothing to stdout. The refresh credential is never written.
 
 | Flag | Default | Description |
@@ -401,6 +403,8 @@ cilock pushgate status --wait --timeout 20m --json
 
 ## `cilock pushgate connect`
 
+> Not in CI/lock 4.6.2 or earlier; first in 4.7.0. On 4.6.2, `cilock pushgate` has only `status`.
+
 Redeems a Pushgate setup link and configures the current clone to push through
 the gate. The push credential goes to CI/lock's owner-only store
 (`pushgate-credentials.json` in the state directory). It never appears in a
@@ -417,7 +421,7 @@ stays on GitHub); otherwise it adds a `pushgate` remote, or replaces the push
 URLs of the one you have. `git remote -v` shows the URL above.
 
 The `pushgate::` prefix makes git run `git-remote-pushgate`, which every CI/lock
-installer links next to `cilock`. On each push it:
+4.7.0 or later installer links next to `cilock`. On each push it:
 
 1. refuses, with nothing sent, unless the store holds a credential for exactly
    the URL git resolved, after any `insteadOf` rewrite;
@@ -473,6 +477,8 @@ git push pushgate HEAD
 
 ## `cilock pushgate disconnect`
 
+> Not in CI/lock 4.6.2 or earlier; first in 4.7.0.
+
 Removes what connect set up. It removes the `pushgate::` push URLs connect
 wrote to this clone (the matching `remote.origin.pushurl`,
 `remote.pushgate.pushurl` or `remote.pushgate.url` value, each by its exact
@@ -501,6 +507,8 @@ cilock pushgate disconnect https://pushgate.dev/gh/acme/api.git
 
 ## `cilock pushgate credential`
 
+> Not in CI/lock 4.6.2 or earlier; first in 4.7.0.
+
 Git's credential helper for the Pushgate push credential. It keeps the
 credential out of the remote URL, Git config and process arguments: the
 credential lives in CI/lock's state directory (`pushgate-credentials.json`,
@@ -525,6 +533,8 @@ printf 'protocol=https\nhost=pushgate.dev\npath=gh/acme/api.git\n\n' \
 
 ## `cilock node enroll`
 
+> Experimental, internal dogfood: ALPS 2 nodes are not available to customers. Not in CI/lock 4.6.2 or earlier; first in 4.7.0. The node launcher commands appear only with `CILOCK_EXPERIMENTAL_NODE=1`, on Linux.
+
 Register this host's TPM with the platform as an ALPS 2 node. A human must
 first approve the host's endorsement key (EK) in a tenant; pass that tenant's
 ID. The command creates an attestation key and a node signing key in the TPM
@@ -538,10 +548,10 @@ reuses the saved keys. The state directory must be owner-only (`0700`, file
 | `--tenant <id>` | (required) | Tenant the EK was approved in. |
 | `--platform-url <url>` | `https://platform.testifysec.com` | Platform to register with. |
 | `--tpm-device <path>` | `/dev/tpmrm0` | TPM device (the kernel resource manager). |
-| `--state-dir <dir>` | `/var/lib/cilock-node` | Private directory for the key blobs and registration. |
+| `--state-dir <dir>` | `/var/lib/cilockd/node` | Private directory for the key blobs and registration. |
 
 ```bash
-sudo -u cilock-node cilock node enroll --tenant <tenant-id>
+sudo -u cilockd cilock node enroll --tenant <tenant-id>
 ```
 
 ## `cilock node status`
@@ -857,7 +867,7 @@ cilock verify ./app -p policy.signed.json -k pub.pem
 
 ## `cilock attach <repo>@sha256:<hex>`
 
-> Attach signed attestations to an OCI image: OCI 1.1 referrers by default, the cosign `.att` tag when the registry has no referrers API.
+> Not in CI/lock 4.6.2 or earlier; first in 4.7.0. Attach signed attestations to an OCI image: OCI 1.1 referrers by default, the cosign `.att` tag when the registry has no referrers API.
 
 Each referrer holds a Sigstore bundle (v0.3). The bundle carries the envelope's RFC 3161 timestamp in its standard field (`verificationMaterial.timestampVerificationData`). `cosign verify-attestation --new-bundle-format` reads it, and so does Kyverno `verifyImages` with `type: SigstoreBundle`. `cosign attach attestation` is not a substitute: it re-encodes the envelope and drops `signatures[].timestamps`, so a policy `timestampConstraint` fails on what it uploads. Design: `docs/design/cilock-oci-attach.md` §8a, §8c and §8d in the platform repository.
 
@@ -1156,7 +1166,7 @@ cilock keyid show --format=json signer.key | jq .
 
 ## `cilock kyverno explain`
 
-> Not in a release yet. Lists the image's referrers, decodes each attached Sigstore bundle, and checks it the way the integrations-catalog Kyverno policy does: `type: SigstoreBundle`, a static key, `verificationResult == PASSED`, and `timeVerified` within `--max-age`. Kyverno gives one message, `no matching signatures found`, both when no VSA is attached and when every VSA is signed by another key; `explain` says which, and also names a `FAILED` VSA, a VSA that is too old, a VSA for another image, and an image over Kyverno's limit of 50 referrers. It mirrors Kyverno: a bundle the trusted keys do not verify is ignored, and every bundle they do verify must pass. Exit `0` would admit, `1` would deny, `2` the registry or a bundle could not be read (never reported as "no VSA"). Registry credentials come from the Docker keychain. It reads the referrers route (the OCI referrers API, or the referrers tag schema where the registry has no API); an image whose VSA was attached as a cosign `.att` tag is not read yet.
+> Not in CI/lock 4.6.2 or earlier; first in 4.7.0. Lists the image's referrers, decodes each attached Sigstore bundle, and checks it the way the integrations-catalog Kyverno policy does: `type: SigstoreBundle`, a static key, `verificationResult == PASSED`, and `timeVerified` within `--max-age`. Kyverno gives one message, `no matching signatures found`, both when no VSA is attached and when every VSA is signed by another key; `explain` says which, and also names a `FAILED` VSA, a VSA that is too old, a VSA for another image, and an image over Kyverno's limit of 50 referrers. It mirrors Kyverno: a bundle the trusted keys do not verify is ignored, and every bundle they do verify must pass. Exit `0` would admit, `1` would deny, `2` the registry or a bundle could not be read (never reported as "no VSA"). Registry credentials come from the Docker keychain. It reads the referrers route (the OCI referrers API, or the referrers tag schema where the registry has no API); an image whose VSA was attached as a cosign `.att` tag is not read yet.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -1172,7 +1182,7 @@ cilock kyverno explain registry.example.com/acme/app@sha256:4f… --keys judge-v
 
 ## `cilock kyverno policy`
 
-> Not in a release yet. `--keyless` prints a Kyverno `ImageValidatingPolicy` (with `--namespace`, a `NamespacedImageValidatingPolicy`) that admits a pod only when each image carries a `PASSED` VSA signed keyless by the platform, about that image's own digest and, with `--policy-digest`, about that policy. It checks every container kind (`containers`, `initContainers`, `ephemeralContainers`) on pod create and update, and on the `pods/ephemeralcontainers` subresource `kubectl debug` writes to. The trust is inline as a Sigstore trusted root built from the platform's discovery document: the Fulcio chain (`signing.trust_bundle_pem`) and the TSA chain (`signing.tsa_cert_chain_url`), with no transparency or CT log, so the policy sets `insecureIgnoreTlog` and `insecureIgnoreSCT` and Kyverno checks the certificate at the RFC 3161 time. No other policy on the cluster changes. It refuses trust material it cannot render whole: not exactly one self-signed Fulcio root, a certificate that does not chain to it, or a TSA chain without exactly one leaf under one root. Kyverno still needs egress to public-good TUF for a keyless attestor. Attach the VSA with `cilock attach --trust-bundle` naming the same `signing.trust_bundle_pem`.
+> Not in CI/lock 4.6.2 or earlier; first in 4.7.0. `--keyless` prints a Kyverno `ImageValidatingPolicy` (with `--namespace`, a `NamespacedImageValidatingPolicy`) that admits a pod only when each image carries a `PASSED` VSA signed keyless by the platform, about that image's own digest and, with `--policy-digest`, about that policy. It checks every container kind (`containers`, `initContainers`, `ephemeralContainers`) on pod create and update, and on the `pods/ephemeralcontainers` subresource `kubectl debug` writes to. The trust is inline as a Sigstore trusted root built from the platform's discovery document: the Fulcio chain (`signing.trust_bundle_pem`) and the TSA chain (`signing.tsa_cert_chain_url`), with no transparency or CT log, so the policy sets `insecureIgnoreTlog` and `insecureIgnoreSCT` and Kyverno checks the certificate at the RFC 3161 time. No other policy on the cluster changes. It refuses trust material it cannot render whole: not exactly one self-signed Fulcio root, a certificate that does not chain to it, or a TSA chain without exactly one leaf under one root. Kyverno still needs egress to public-good TUF for a keyless attestor. Attach the VSA with `cilock attach --trust-bundle` naming the same `signing.trust_bundle_pem`.
 
 | Flag | Default | Description |
 |---|---|---|

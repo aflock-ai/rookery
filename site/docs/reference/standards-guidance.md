@@ -134,7 +134,7 @@ Specification: [ALPS 0.1](https://pushgate.dev/docs/agent-sandbox)
 |---|---|---|---|
 | ALPS-0 | available | The statement is signed and bound to the commit. | The run signed the collection. |
 | ALPS-1 | available | The signing leaf chains to the platform root and names a non-human agent or workload principal, and the envelope is timestamped. | cilock verify, when the signature's own leaf names an agent, a CI workflow or a tenant-registered CI job, chains to the platform root that the platform's discovery trust bundle names and that matches the bundle pinned on first use, and carries a verified timestamp over that signature's key. A name alone is not enough: the same name appears under public Sigstore or a BYO CA. cilock run applies the same rule to the leaf it was just issued but never records a pin, so where none is stored (for example a CI job with no cilock login) it reports ALPS-0 at most. |
-| ALPS-2 | planned | The run happened inside an enforced sandbox, and a non-agent observer signed the boundary it ran in. | Nothing yet: the alps-evidence predicate has no boundary field. See docs/design/alps-2-boundary-attestation.md. |
+| ALPS-2 | planned | The run happened inside an enforced sandbox, and a non-agent observer signed the boundary it ran in. | cilock verify, when the collection's signer carries a boundary report from a platform-registered node with a TPM-attested key, and that report credits the boundary. Experimental and internal dogfood: the node launcher is behind CILOCK_EXPERIMENTAL_NODE and runs on Linux only, and the macOS path does not run end to end, so no customer run presents this evidence yet. |
 | ALPS-3 | future | requires cilockd (not yet available) | Nothing yet. |
 
 ### Next steps
@@ -173,8 +173,8 @@ cilock run --step <step> --timestamp-servers <tsa-url> -- <command>
 
 #### `alps-boundary-attestation` (to ALPS-2, planned)
 
-ALPS 2 needs an enforced sandbox and a non-agent observer that signs the boundary. cilock records no boundary today, so no run can present ALPS 2 evidence yet.
+ALPS 2 needs an enforced sandbox and a non-agent observer that signs the boundary. Only an experimental, internal node records that boundary today, so a customer run cannot present ALPS 2 evidence yet.
 
-**Action:** Coming: boundary attestation in alps-evidence. Until it ships, run the agent inside the recommended sandbox so the run already has the boundary the attestation will record.
+**Action:** Coming: a node outside the agent that records and signs the boundary. Until it is available, run the agent inside the recommended sandbox so the run already has the boundary the node will record.
 
 Docs: https://pushgate.dev/docs/agent-sandbox

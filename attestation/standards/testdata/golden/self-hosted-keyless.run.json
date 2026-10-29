@@ -61,8 +61,8 @@
       "standard": "alps",
       "target_level": "ALPS-2",
       "status": "planned",
-      "why": "ALPS 2 needs an enforced sandbox and a non-agent observer that signs the boundary. cilock records no boundary today, so no run can present ALPS 2 evidence yet.",
-      "action": "Coming: boundary attestation in alps-evidence. Until it ships, run the agent inside the recommended sandbox so the run already has the boundary the attestation will record.",
+      "why": "ALPS 2 needs an enforced sandbox and a non-agent observer that signs the boundary. Only an experimental, internal node records that boundary today, so a customer run cannot present ALPS 2 evidence yet.",
+      "action": "Coming: a node outside the agent that records and signs the boundary. Until it is available, run the agent inside the recommended sandbox so the run already has the boundary the node will record.",
       "actor": "person",
       "docs": "https://pushgate.dev/docs/agent-sandbox"
     }

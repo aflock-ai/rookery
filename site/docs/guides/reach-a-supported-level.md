@@ -10,13 +10,13 @@ Each Supported cell in the [support matrix](../reference/support-matrix.mdx) lin
 
 ## What proves a level {#what-proves-a-level}
 
-CI/lock records and signs evidence. It does not assign a level; its full run summary says so. In CI the summary is one line by default, so pass `--summary full` (or set `CILOCK_SUMMARY=full`) to see that guidance; see [Run summary](../reference/configuration.md#run-summary). A verifier assigns the level, and in CI/lock the verifier is a signed policy that `cilock verify` evaluates. The policy proves a level when it requires these things:
+CI/lock records and signs evidence. `cilock run` reports a ceiling: the most the run's own evidence could support, before anything verifies it. `cilock verify` derives the level from the evidence that passed verification and prints it as a ceiling too, with `verified_level: null`, because no assessor certifies it and nothing enforces an ALPS level today (see [Standards guidance](../reference/standards-guidance.md)). In CI the run summary is one line by default, so pass `--summary full` (or set `CILOCK_SUMMARY=full`) to see that guidance; see [Run summary](../reference/configuration.md#run-summary). This page proves a level with a signed policy that `cilock verify` evaluates. The policy proves a level when it requires these things:
 
 | Level | The policy requires |
 |---|---|
 | SLSA Build L1 | the step's collection contains SLSA provenance (`https://slsa.dev/provenance/v1`) |
 | SLSA Build L2 | Build L1, and the signer is a `root` functionary pinned to your build's workload identity (`uris` and `extensions.Issuer`) under a certificate authority you trust |
-| ALPS 0 | the collection contains `command-run` and `git` for the exact command, result and commit |
+| ALPS 0 | the collection is signed and bound to the commit, which the `git` attestor records; require `command-run` as well when the policy must also cover a command and its result |
 | ALPS 1 | ALPS 0, and the signer is a platform-issued workload or agent identity under the TestifySec Platform Fulcio CA, with an RFC 3161 timestamp |
 
 CI/lock's `slsa` attestor emits predicateType `https://slsa.dev/provenance/v1`, the SLSA v1 type, so SLSA verifiers recognize the provenance. The support matrix lists the Build level each environment reaches.

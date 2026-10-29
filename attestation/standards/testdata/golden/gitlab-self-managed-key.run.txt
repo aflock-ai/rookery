@@ -20,6 +20,6 @@
       to reach ALPS-1:
         - Declare an `id_tokens` entry with audience `sigstore` and sign keyless against the platform Fulcio (no signing key). This works on gitlab.com and on a self-managed GitLab whose issuer the platform Fulcio trusts.
       to reach ALPS-2:
-        - Coming: boundary attestation in alps-evidence. Until it ships, run the agent inside the recommended sandbox so the run already has the boundary the attestation will record.
+        - Coming: a node outside the agent that records and signs the boundary. Until it is available, run the agent inside the recommended sandbox so the run already has the boundary the node will record.
           docs: https://pushgate.dev/docs/agent-sandbox
       ALPS-3: requires cilockd (not yet available)

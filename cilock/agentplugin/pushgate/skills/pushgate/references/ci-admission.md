@@ -70,10 +70,11 @@ discovery, so you never copy certificates by hand. Then:
 
 ## The CI job
 
-- **Credentials:** your human runs `cilock trust github <owner/repo> --verify`
-  once. CI then reads Archivista with the job's GitHub OIDC token
-  (`permissions: id-token: write`); no secret is stored. Prefer a trust scoped to
-  read only.
+- **Credentials:** your human runs `cilock trust github <owner/repo> --scope
+  attestation:read` once. CI then reads Archivista with the job's GitHub OIDC
+  token (`permissions: id-token: write`); no secret is stored. Do not use
+  `--verify` for this job: it adds `attestation:read` to the default
+  `attestation:upload`, so the admission job could also upload.
 - **Command:** `cilock verify -p <signed policy> --subjects sha1:<head sha>
   --enable-archivista --archivista-oidc --format json`, pinning the policy's
   human signer with `--policy-emails` and `--policy-fulcio-oidc-issuer`. Gate on
