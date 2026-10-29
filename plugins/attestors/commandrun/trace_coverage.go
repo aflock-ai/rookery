@@ -186,6 +186,10 @@ type TraceCoverage struct {
 	// backend) means unknown: a policy must never read it as "none".
 	// docs/design/planned/trace-network-coverage.md.
 	Network *NetworkCoverage `json:"network,omitempty"`
+	// Dimensions splits Gaps into files, exec and network, each with its own
+	// complete bit (trace_coverage_dimensions.go). Complete stays the
+	// conjunction of all three.
+	Dimensions *CoverageDimensions `json:"dimensions,omitempty"`
 }
 
 // NetworkCoverageModel versions the network path vocabulary. A model that
@@ -497,6 +501,7 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"that accepts only products the trace saw written refuses them")
 
 	c.Complete = len(c.Gaps) == 0
+	c.Dimensions = coverageDimensions(c.Gaps)
 	return c
 }
 
