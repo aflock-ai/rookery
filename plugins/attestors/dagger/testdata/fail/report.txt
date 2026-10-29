@@ -1,0 +1,22 @@
+TRACE  ✘ FAILED
+dagger check --progress report  3.6s
+! exit code 1
+! dag://?check=go/packages/tests/test&go-package=semver&go-test=TestSuiteLoad&go-test=TestParse&go-test=TestParseRejects&go-test=TestSpecOrdering&go-test=TestBuildMetadataIgnored&go-test=TestNumericBeforeAlphanumeric&go-test=TestMajorDominates: Go tests in semver: exit code: 1
+
+CHECKS  ✘ 1 failed  ✔ 1 passed
+✘ dag://?check=go/packages/tests/test&go-package=semver&go-test=TestSuiteLoad&go-test=TestParse&go-test=TestParseRejects&go-test=TestSpecOrdering&go-test=TestBuildMetadataIgnored&go-test=TestNumericBeforeAlphanumeric&go-test=TestMajorDominates 2.5s ERROR
+  TESTS
+    ✘ github.com/testifysec/dagger-pushgate-demo/semver FAIL
+
+    ✘ github.com/testifysec/dagger-pushgate-demo/semver › TestNumericBeforeAlphanumeric FAIL
+              semver_test.go:52: Compare = 1, want -1
+
+    ✘ github.com/testifysec/dagger-pushgate-demo/semver › TestSpecOrdering FAIL
+              semver_test.go:39: position 1: got 1.0.0-alpha.beta, want 1.0.0-alpha.1 (full: [1.0.0-alpha 1.0.0-alpha.beta 1.0.0-alpha.1 1.0.0-beta 1.0.0-beta.2 1.0.0-beta.11 1.0.0-rc.1 1.0.0])
+
+    ✘ 2 failed
+    ✔ 5 passed
+✔ dag://?check=go/packages/generate/stale&go-package=cmd/semver&go-package=semver 0.5s OK
+
+RUN LOCALLY
+  dagger check "dag://?check=go/packages/tests/test&go-package=semver&go-test=TestSuiteLoad&go-test=TestParse&go-test=TestParseRejects&go-test=TestSpecOrdering&go-test=TestBuildMetadataIgnored&go-test=TestNumericBeforeAlphanumeric&go-test=TestMajorDominates"

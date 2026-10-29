@@ -10,6 +10,7 @@
   "/attestors/command-run": "/docs/cilock/attestors/command-run",
   "/attestors/configuration": "/docs/cilock/attestors/configuration",
   "/attestors/cred-leak": "/docs/cilock/attestors/cred-leak",
+  "/attestors/dagger": "/docs/cilock/attestors/dagger",
   "/attestors/docker": "/docs/cilock/attestors/docker",
   "/attestors/docker-bench": "/docs/cilock/attestors/docker-bench",
   "/attestors/environment": "/docs/cilock/attestors/environment",

@@ -1,0 +1,6 @@
+TRACE  ✔ PASSED
+dagger check --progress report  1.5s
+
+CHECKS  ✔ 2 passed
+✔ dag://?check=go/packages/generate/stale&go-package=cmd/semver&go-package=semver 0.5s OK
+✔ dag://?check=go/packages/tests/test&go-package=semver&go-test=TestSuiteLoad&go-test=TestParse&go-test=TestParseRejects&go-test=TestSpecOrdering&go-test=TestBuildMetadataIgnored&go-test=TestNumericBeforeAlphanumeric&go-test=TestMajorDominates 0.4s OK

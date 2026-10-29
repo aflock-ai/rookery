@@ -1,0 +1,54 @@
+apiVersion: cilock.detection/v0.1
+name: dagger
+description: "Records the checks a `dagger check` run executed (name, pass/fail, cache state, per-test results, input content digests), read from Dagger's OpenTelemetry trace through a loopback-only OTLP receiver."
+
+# unit-test: a Dagger check can also be a lint or a generate-is-fresh check,
+# but the predicate exists for the test checks and their per-test results.
+category: [unit-test]
+
+upstream:
+  name: Dagger
+  source: "https://github.com/dagger/dagger"
+  license: Apache-2.0
+  vendor: Dagger, Inc.
+
+recommended_trace: "off"
+
+# Pre-gate only. The attestor must be running BEFORE the wrapped command
+# starts, because it opens the OTLP receiver the command's exporter is
+# pointed at. A post-gate match (dagger seen in the exec trace) would come
+# after the trace was already sent nowhere, so there is none.
+pre:
+  match:
+    argv_prefix: ["dagger", "check"]
+
+llm_hints:
+  on_match: "Dagger trace captured: each check's name, passed, cached, durationMs, tests[] and inputKey, plus summary counts. Gate on a named check being present AND passed AND reporting at least one passing test; a dagger.toml that filters the tests out still exits 0 with fewer checks. Run with DO_NOT_TRACK=1 and an empty XDG_CONFIG_HOME so Dagger does not also send the trace to Dagger Cloud."
+
+contract:
+  tier: extended
+  predicate_type: https://aflock.ai/attestations/dagger/v0.1
+  run_type: prematerial
+  finalizes: true
+  stability:
+    level: best-effort
+    tool_schema_version: v1.0.0-beta.19
+    notes: >-
+      Reads span names and attributes of Dagger v1.0.0-beta.19 (dagger.io/check.name,
+      dagger.io/check.passed, dagger.io/cache.outcome, dagger.io/dag.content_preferred_digest,
+      exec.processRun with wcprof.exec.argv) and the test.case.* attributes Dagger's Go runner
+      (otelgotest) emits. Dagger 1.0 is a beta and these are not a published schema: a renamed
+      attribute makes checks disappear from the record (a policy that requires a named check
+      then refuses), it never makes a failed check read as passed. Checks are sorted by name
+      and tests by suite and name, so the order is stable; durations and the receiver's request
+      and span counts vary run to run.
+    volatile_fields:
+      - "invocations[].durationMs"
+      - "checks[].durationMs"
+      - "receiver.requests"
+      - "receiver.spans"
+  subjects:
+    - prefix: "dagger:input:"
+      description: "each check's inputKey: sha256 over the sorted sha256 content digests of the host directories the check read, keyed by the check's full dag:// link"
+  schema_required: true
+  credentials: []

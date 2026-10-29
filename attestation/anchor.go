@@ -694,6 +694,7 @@ var lookupOnlySubjects = []SeedDenylistEntry{
 	{Attestor: "oci", Prefix: "imagemanifest:", Note: "derived from a product file; a copied public manifest is not proof the step built that image"},
 	{Attestor: traceCompanionSubject, Prefix: traceCompanionSubject, Note: "the sha256 a command-run/v0.3 skeleton names for its trace companion; it finds the companion and vouches for nothing"},
 	{Attestor: "command-run", Prefix: traceCompanionSubject, Note: "the same key, as the command-run plugin spells it: the companion is signed under its own type, never the collection's"},
+	{Attestor: "dagger", Prefix: "dagger:", Note: "a Dagger check's input content key; it finds earlier evidence for the same content and vouches for nothing"},
 }
 
 // SubjectVouches reports whether a collection statement subject, named as

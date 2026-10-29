@@ -1,0 +1,5 @@
+TRACE  ✔ PASSED
+dagger check --progress report  1.5s
+
+CHECKS  ✔ 1 passed
+✔ dag://?check=go/packages/generate/stale&go-package=cmd/semver 0.4s OK

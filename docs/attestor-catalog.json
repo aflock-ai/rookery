@@ -1,6 +1,6 @@
 {
   "generated_from": "registry+detector.yaml",
-  "attestor_count": 159,
+  "attestor_count": 160,
   "attestors": [
     {
       "name": "alps-evidence",
@@ -147,6 +147,40 @@
       "run_type": "prematerial",
       "registered": true,
       "has_contract": false
+    },
+    {
+      "name": "dagger",
+      "predicate_type": "https://aflock.ai/attestations/dagger/v0.1",
+      "run_type": "prematerial",
+      "category": [
+        "unit-test"
+      ],
+      "tier": "extended",
+      "upstream": {
+        "name": "Dagger",
+        "source": "https://github.com/dagger/dagger",
+        "license": "Apache-2.0",
+        "vendor": "Dagger, Inc."
+      },
+      "registered": true,
+      "subjects": [
+        {
+          "prefix": "dagger:input:",
+          "description": "each check's inputKey: sha256 over the sorted sha256 content digests of the host directories the check read, keyed by the check's full dag:// link"
+        }
+      ],
+      "has_contract": true,
+      "applies_when": {
+        "pre": "argv_prefix:[dagger check]"
+      },
+      "detection": {
+        "pre": {
+          "argv_prefix": [
+            "dagger",
+            "check"
+          ]
+        }
+      }
     },
     {
       "name": "environment",

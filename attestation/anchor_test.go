@@ -996,6 +996,7 @@ var subjectKeyClasses = map[string]struct {
 	"aws-iid":          {"aws", map[string]string{"instanceid:": "vouches", "accountid:": "vouches", "imageid:": "vouches", "privateip:": "vouches"}},
 	"buildpacks":       {"buildpacks", map[string]string{"imagedigest:": "vouches", "imagereference:": "vouches", "runimagedigest:": "input"}},
 	"commandrun":       {"command-run", map[string]string{"file:": "input", "command-run-trace": "lookup"}},
+	"dagger":           {"dagger", map[string]string{"dagger:": "lookup"}},
 	"docker":           {"docker", map[string]string{"imagedigest:": "vouches", "imagereference:": "vouches", "materialdigest:": "input", "materialuri:": "input"}},
 	"docker-bench":     {"docker-bench", map[string]string{"benchmark:": "vouches", "container:": "vouches"}},
 	"falco":            {"falco", map[string]string{"falco-events:": "vouches", "cluster:": "vouches", "rule:": "vouches", "report_file:": "vouches"}},

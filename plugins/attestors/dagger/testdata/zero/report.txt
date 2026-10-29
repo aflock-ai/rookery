@@ -1,0 +1,7 @@
+TRACE  ✘ FAILED
+dagger check --progress report  0.1s
+! no checks selected; use 'dagger check -l' to list available checks
+
+✔ Artifacts.filterTypes(types: ["Check"]): Artifacts! 0.0s
+✔ .values(failFast: false): [ArtifactResult!]! 0.0s
+Error: no checks selected; use 'dagger check -l' to list available checks

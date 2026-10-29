@@ -27,6 +27,7 @@ use (
 	./plugins/attestors/commandrun/ebpf
 	./plugins/attestors/configuration
 	./plugins/attestors/docker
+	./plugins/attestors/dagger
 	./plugins/attestors/docker-bench
 	./plugins/attestors/environment
 	./plugins/attestors/falco

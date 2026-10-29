@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 158,
-  "withDoc": 65,
+  "count": 159,
+  "withDoc": 66,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -663,6 +663,19 @@
       "predicateType": null,
       "runType": null,
       "hasDoc": false
+    },
+    {
+      "name": "dagger",
+      "source": "attestor-backed",
+      "categories": [
+        "unit-test"
+      ],
+      "primaryCategory": "unit-test",
+      "description": "Record what a Dagger 1.0 `dagger check` run executed, read from Dagger's own OpenTelemetry trace, as a signed dagger/v0.1 attestation a Rego policy can read field by field.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/dagger/v0.1",
+      "runType": "prematerial",
+      "hasDoc": true
     },
     {
       "name": "detect-secrets",
