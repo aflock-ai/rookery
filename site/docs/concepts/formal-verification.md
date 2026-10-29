@@ -120,3 +120,41 @@ touching the file, and never reads a pipe.
   it found a bug the code is being fixed for.
 - **Whether every read ends up in the attestation with the right digest.** That
   is a separate model, still to come, as are the other two Linux tracers.
+
+## cilock records, it does not judge
+
+cilock runs inside your build and signs what it saw. A service that later
+decides whether the build is affected by a vulnerability may hold private
+data cilock never sees: which files belong to which package version, which
+versions a vulnerability affects, which files a fix changed. A model checks
+that this split is safe.
+
+**What is guaranteed.** The decision is always "the service, applied to what
+cilock signed", and cilock's half takes none of the private data, so two
+services with different data get the same attestation of the same build.
+Recording everything loses nothing: under plain assumptions about the tracer
+(it records what the build did, and says so when it could not), every fact the
+decision rests on can be computed from the attestation. And a client that
+filters what it records is never free. If the filter uses the private data,
+for example by hashing only files the service already knows, then anyone
+holding a build and its attestation learns, file by file, what the service
+knows. Even filters built only from public knowledge can make the decision
+wrong.
+
+**A worked example.** A Go build links a dependency from its compiled cache
+and never opens the dependency's source. The only trace of the dependency is
+one read of a cache object. A cilock that skipped reads under cache
+directories (an optimisation cilock used to make) signs an attestation with
+no such read, and the service concludes the dependency was never used. With
+the read recorded, the service sees the cache was warm and does not make that
+claim.
+
+**How it reaches the code.** Two tests run on every change to cilock: one
+reads the list of modules linked into the cilock binary and fails if any
+belongs to the private service, and one scans cilock's source and data files
+for the service's private data formats.
+
+**What is not covered.** The cost of recording everything, timing and other
+side channels, what an attestation reveals about your build to the service
+that reads it, and whether the tracer's assumptions hold: those are inputs to
+the model, not results of it.
