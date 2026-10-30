@@ -1398,7 +1398,7 @@ type TraceDiagnostics struct {
 	// no generation: overlayfs, tmpfs), generation-mismatch (one has, under
 	// another generation: a reused inode number), survivor-only (found by
 	// the survivor walk, its name in no record and its inode reached by no
-	// write the trace saw, or not bound by it), digest-mismatch (the
+	// write the trace saw), digest-mismatch (the
 	// written file does not hash to its close-write digest), no-digest (the
 	// written file could not be hashed). They tell "the kernel reported no
 	// write" from "it reported one the file does not match".
@@ -3020,6 +3020,16 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// was captured; otherwise nil and the product attestor hashes the
 	// surviving file. CILOCK_DEV_DISABLE_SURVIVOR_WALK skips the walk
 	// (dev/experiments only).
+	//
+	// A file the walk finds may still be one the kernel saw written, under a
+	// name no event used: written as out/d1/f and then its directory renamed
+	// to d2, or renamed, linked or linkat'd into place by a call whose name
+	// the kernel did not resolve (path-name-unproven). Identity does not
+	// depend on the name, so each one is opened and asked (openProductAt):
+	// the file the trace saw written is proven at whatever name it has, its
+	// bytes hashed through the descriptor that was checked
+	// (trace-write-identity), and unguarded against an outside writer like
+	// any product proven by identity. Everything else is unproven as before.
 	if base != "" && !rc.traceStartTime.IsZero() && os.Getenv("CILOCK_DEV_DISABLE_SURVIVOR_WALK") == "" {
 		_ = filepath.Walk(base, func(path string, info os.FileInfo, walkErr error) error {
 			if walkErr != nil {
@@ -3042,6 +3052,22 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			if !changedInWindow(info, false, rc.traceStartTime) {
 				return nil
 			}
+			prod, opened := openProductAt(path, written)
+			if opened && prod.counted {
+				if d := prod.digest(); d != nil {
+					prod.close()
+					out[path] = attestation.CaptureEntry{Digest: d, Source: "trace-write-identity"}
+					identityBound[path] = true
+					return nil
+				}
+			}
+			why := written.unprovenReason(prod, opened)
+			prod.close()
+			if why == unprovenNotWritten {
+				// No write reached this file and no record names the path:
+				// the times are all there is.
+				why = unprovenSurvivorOnly
+			}
 			var dm map[string]string
 			if ds, ok := writtenDigests[path]; ok {
 				if m, e := ds.ToNameMap(); e == nil {
@@ -3049,17 +3075,6 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 				}
 			}
 			out[path] = attestation.CaptureEntry{Digest: dm, Source: "trace-mtime-survivor"}
-			// The reason still asks the file who it is, so a census can tell
-			// a written inode the walk found (no generation on overlayfs, a
-			// reused number) from a file nothing reported writing. The walk
-			// binds no product by identity, so one that matches is
-			// survivor-only too.
-			prod, opened := openProductAt(path, written)
-			why := written.unprovenReason(prod, opened)
-			prod.close()
-			if why == unprovenNotWritten || why == unprovenNoDigest {
-				why = unprovenSurvivorOnly
-			}
 			markUnproven(path, why)
 			return nil
 		})
@@ -3328,9 +3343,10 @@ func fileIDOf(info os.FileInfo) (fileID, bool) {
 // Without every one of those hooks (ptrace, a kernel missing one) the names
 // are all the evidence there is, and the attestation lists the missing hooks.
 //
-// Identity decides only among paths the trace already names (a write path, a
-// rename or link destination): nothing scans the filesystem for a file whose
-// inode matches. An inode number an unlink freed can be handed to a new file;
+// Identity decides among the paths the trace names (a write path, a rename or
+// link destination, a close-write) and the files the survivor walk finds in
+// the workspace with times in the trace; nothing else is searched for a file
+// whose inode matches. An inode number an unlink freed can be handed to a new file;
 // the generation tells them apart where the filesystem reports one, and where
 // it reports none, whatever holds the reused number was created during the
 // run, so its mtime is not before the start.

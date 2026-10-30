@@ -59,6 +59,61 @@ func writeProduct(t *testing.T, p, content string) {
 
 func hexSum(content string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(content))) }
 
+// A build writes out/d1/f and renames the directory d1 to d2 (tracecheck
+// products P19). The write is recorded under out/d1/f, gone at export; the
+// file now at out/d2/f is the inode the kernel wrote, so it is the build's
+// product and proven, found by the survivor walk at a name no event used. On
+// ext4 it was named unverified, because the walk never asked the file who it is.
+func TestTraceOutputs_DirRenamedProductBoundByIdentity(t *testing.T) {
+	for _, recorded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("writtenInode=%v", recorded), func(t *testing.T) {
+			dir, start := identityWorkspace(t)
+			const content = "linked by the build"
+			old := filepath.Join(dir, "out", "d1", "f")
+			writeProduct(t, old, content)
+			id := idOf(t, old)
+			if err := os.Rename(filepath.Join(dir, "out", "d1"), filepath.Join(dir, "out", "d2")); err != nil {
+				t.Fatal(err)
+			}
+			now := filepath.Join(dir, "out", "d2", "f")
+			proc := ProcessInfo{ProcessID: 1, Program: "/usr/bin/build",
+				FileOps: &FileActivity{Writes: []FileWrite{{Path: old, Bytes: len(content)}}}}
+			if recorded {
+				proc.writtenInodes = map[fileID]struct{}{id: {}}
+			}
+			rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, writtenFilesSeen: true,
+				resolvedTraceBackend: TraceBackendEBPF, Processes: []ProcessInfo{proc}}
+
+			out := rc.TraceOutputs()
+			got, ok := out[now]
+			if !ok {
+				t.Fatalf("the renamed product is not a product: %v", out)
+			}
+			if !recorded {
+				if got.Source != "trace-mtime-survivor" || !slices.Contains(rc.productsUnproven, now) {
+					t.Fatalf("a file no write the trace saw explains is proven: %+v, unproven %v", got, rc.productsUnproven)
+				}
+				if r := rc.productsUnprovenReason[now]; r != unprovenSurvivorOnly {
+					t.Fatalf("reason = %q, want %q", r, unprovenSurvivorOnly)
+				}
+				return
+			}
+			if got.Source != "trace-write-identity" {
+				t.Fatalf("source = %q, want trace-write-identity", got.Source)
+			}
+			if slices.Contains(rc.productsUnproven, now) {
+				t.Fatalf("the written inode, renamed with its directory, is named unproven: %v (%v)", rc.productsUnproven, rc.productsUnprovenReason)
+			}
+			if got.Digest["sha256"] != hexSum(content) {
+				t.Fatalf("digest = %v, want the file's sha256 %s", got.Digest, hexSum(content))
+			}
+			if !slices.Contains(rc.productsIdentityBound, now) {
+				t.Fatalf("a product proven by identity alone is not counted unguarded: %v", rc.productsIdentityBound)
+			}
+		})
+	}
+}
+
 // FAN_CLOSE_WRITE fires on the last close of any descriptor opened for
 // writing, so a path outside the workspace that only fanotify reports (an
 // outsider closed it for write, or a touch moved no bytes) proves nothing until
