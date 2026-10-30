@@ -64,7 +64,7 @@ func TestCoverageDimensions_LostEventsOfUnknownTypeHitEveryDimension(t *testing.
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF, Fanotify: fanotifyOutcome{State: fanotifyActive}, Diagnostics: d})
-			for dim, dc := range map[string]DimensionCoverage{DimensionFiles: c.Dimensions.Files, DimensionExec: c.Dimensions.Exec, DimensionNetwork: c.Dimensions.Network} {
+			for dim, dc := range map[string]DimensionCoverage{DimensionFiles: c.Dimensions.Files, DimensionExec: c.Dimensions.Exec, DimensionNetwork: c.Dimensions.Network, DimensionProducts: c.Dimensions.Products} {
 				if dc.Complete || !slices.Contains(dc.Gaps, name) {
 					t.Errorf("%s = %+v, want incomplete listing %s", dim, dc, name)
 				}
@@ -93,13 +93,13 @@ func TestCoverageDimensions_FileGapStaysInFiles(t *testing.T) {
 	}
 }
 
-// A kind with no stated dimension fails closed: it breaks all three.
+// A kind with no stated dimension fails closed: it breaks all four.
 func TestCoverageDimensions_UnknownKindFailsClosed(t *testing.T) {
 	if got := gapKindDimensions("no-such-kind"); !slices.Equal(got, CoverageDimensionNames()) {
 		t.Fatalf("unknown kind -> %v, want every dimension %v", got, CoverageDimensionNames())
 	}
 	d := coverageDimensions([]TraceGap{{Kind: "no-such-kind"}})
-	if d.Files.Complete || d.Exec.Complete || d.Network.Complete {
+	if d.Files.Complete || d.Exec.Complete || d.Network.Complete || d.Products.Complete {
 		t.Fatalf("unknown kind left a dimension complete: %+v", d)
 	}
 }
@@ -175,5 +175,23 @@ func TestCoverageDimensions_Serialized(t *testing.T) {
 	}
 	if !*back.Dimensions[DimensionFiles].Complete || *back.Dimensions[DimensionNetwork].Complete {
 		t.Errorf("dimensions = %s, want files complete and network not", b)
+	}
+}
+
+// A product the run cannot be shown to have written (products-unverified on
+// overlayfs, which keeps no inode generation) says nothing about which files
+// the build read: it makes products incomplete (H10), never files (H4).
+func TestCoverageDimensions_ProductGapsAreProductsOnly(t *testing.T) {
+	c := deriveTraceCoverage(traceCoverageInput{
+		Backend:     TraceBackendEBPF,
+		Fanotify:    fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, ProductsUnverified: 3, ProductsUnproven: 1},
+	})
+	d := c.Dimensions
+	if !d.Files.Complete || !d.Exec.Complete {
+		t.Fatalf("files %+v exec %+v: a product gap must leave both complete", d.Files, d.Exec)
+	}
+	if d.Products.Complete || !slices.Contains(d.Products.Gaps, GapProductsUnverified) || !slices.Contains(d.Products.Gaps, GapProductsUnproven) {
+		t.Fatalf("products = %+v, want incomplete with both product gaps", d.Products)
 	}
 }

@@ -18,9 +18,10 @@ package commandrun
 // for everything a trace can miss, so the network paths an eBPF trace never
 // records (no accept or receive probe) made every eBPF trace incomplete, file
 // reads included. A verdict drawn from the files a build read needs the files
-// to be complete, not the network; a no-fetch claim needs the network. Each
-// gap kind names the dimensions it makes incomplete, with its reason, and a
-// kind with no entry makes all of them incomplete.
+// to be complete, not the network; a no-fetch claim needs the network; a
+// claim that the products were made by the run (H10, Fresh) needs the
+// products. Each gap kind names the dimensions it makes incomplete, with its
+// reason, and a kind with no entry makes all of them incomplete.
 const (
 	// DimensionFiles: every open, read and write of a file, with the bytes
 	// it held (materials and products).
@@ -29,11 +30,14 @@ const (
 	DimensionExec = "exec"
 	// DimensionNetwork: every way the build reached the network.
 	DimensionNetwork = "network"
+	// DimensionProducts: every product was written by the traced run and is
+	// bound to the write that made it (formal/vuln-verdict H10, Fresh).
+	DimensionProducts = "products"
 )
 
 // CoverageDimensionNames lists the dimensions in their fixed order.
 func CoverageDimensionNames() []string {
-	return []string{DimensionFiles, DimensionExec, DimensionNetwork}
+	return []string{DimensionFiles, DimensionExec, DimensionNetwork, DimensionProducts}
 }
 
 // DimensionCoverage is one dimension of coverage.dimensions. Complete is true
@@ -48,9 +52,10 @@ type DimensionCoverage struct {
 // unknown: a consumer derives it from coverage.gaps with the same table, and
 // a kind it does not know makes every dimension incomplete.
 type CoverageDimensions struct {
-	Files   DimensionCoverage `json:"files"`
-	Exec    DimensionCoverage `json:"exec"`
-	Network DimensionCoverage `json:"network"`
+	Files    DimensionCoverage `json:"files"`
+	Exec     DimensionCoverage `json:"exec"`
+	Network  DimensionCoverage `json:"network"`
+	Products DimensionCoverage `json:"products"`
 }
 
 type gapDimensionEntry struct {
@@ -59,17 +64,18 @@ type gapDimensionEntry struct {
 }
 
 var (
-	dimsFiles   = []string{DimensionFiles}
-	dimsExec    = []string{DimensionExec}
-	dimsNetwork = []string{DimensionNetwork}
-	dimsAll     = []string{DimensionFiles, DimensionExec, DimensionNetwork}
+	dimsFiles    = []string{DimensionFiles}
+	dimsExec     = []string{DimensionExec}
+	dimsNetwork  = []string{DimensionNetwork}
+	dimsProducts = []string{DimensionProducts}
+	dimsAll      = []string{DimensionFiles, DimensionExec, DimensionNetwork, DimensionProducts}
 )
 
 // gapDimensionTable states, for every gap kind this package emits, the
 // dimensions it makes incomplete. A lost event whose type the tracer does not
 // know (a missed probe hit, a ring-buffer drop, an event userspace discarded,
 // a process outside the known tree) may have been an open, an exec or a
-// connect, so it makes all three incomplete. formal/vuln-verdict
+// connect, so it makes all four incomplete. formal/vuln-verdict
 // GapKinds.lean holds the same table.
 var gapDimensionTable = map[string]gapDimensionEntry{
 	GapTracerUnknown: {dimsAll, "no coverage model for the tracer"},
@@ -77,29 +83,29 @@ var gapDimensionTable = map[string]gapDimensionEntry{
 	GapFanotifyDisabled:            {dimsFiles, "file digests are hashed from the path, not at the open"},
 	GapFanotifyUnavailable:         {dimsFiles, "file digests are hashed from the path, not at the open"},
 	GapFanotifyStateUnknown:        {dimsFiles, "no record of whether open-time hashing ran"},
-	GapFanotifyEventsLost:          {dimsFiles, "fanotify open and close-write events were lost"},
+	GapFanotifyEventsLost:          {[]string{DimensionFiles, DimensionProducts}, "fanotify open and close-write events were lost"},
 	GapFanotifyRewriteWindow:       {dimsFiles, "a read of a rewritten file may not have been delivered"},
 	GapFanotifyReaderFailed:        {dimsFiles, "opens after the reader failed were not observed"},
 	GapFanotifyKernelDenied:        {dimsFiles, "an open was denied by the kernel, so the build read differently"},
 	GapFanotifyPreStart:            {dimsFiles, "file events before the build was known were not attributed"},
-	GapFanotifyClosersUnattributed: {dimsFiles, "close-writes not shown to be the build's: products without a digest"},
+	GapFanotifyClosersUnattributed: {dimsProducts, "close-writes not shown to be the build's: products without a digest"},
 	GapOpensUnhashed:               {dimsFiles, "an open was recorded without the bytes it read"},
 	GapOpensUnrecorded:             {dimsFiles, "fanotify saw the build open files the tracer did not record"},
 	GapFilesInherited:              {dimsFiles, "reads through an inherited descriptor make no open"},
 	GapPathNameRace:                {dimsFiles, "a recorded path named other bytes than the kernel opened"},
 	GapPathNameUnproven:            {dimsFiles, "a file name could not be proven to be the kernel's"},
 	GapPathResolvedAtEntry:         {dimsFiles, "a mutation name was resolved before the kernel's lookup"},
-	GapWriteHooksMissing:           {dimsFiles, "writes were judged by name, not by the file written"},
-	GapClockSteppedBack:            {dimsFiles, "products decided by mtime may be missing"},
-	GapProductsUnproven:            {dimsFiles, "products admitted on their times alone"},
-	GapProductsUnverified:          {dimsFiles, "products not bound to a write by identity"},
-	GapProductsBirthBound:          {dimsFiles, "products bound by birth time on a filesystem without generations"},
+	GapWriteHooksMissing:           {dimsProducts, "writes were judged by name, not by the file written"},
+	GapClockSteppedBack:            {dimsProducts, "products decided by mtime may be missing"},
+	GapProductsUnproven:            {dimsProducts, "products admitted on their times alone"},
+	GapProductsUnverified:          {dimsProducts, "products not bound to a write by identity"},
+	GapProductsBirthBound:          {dimsProducts, "products bound by birth time on a filesystem without generations"},
 	GapFileReadsUnobserved:         {dimsFiles, "file reads were not proven delivered"},
 	GapFileReadsScoped:             {dimsFiles, "file reads are observed only under a scope"},
 	GapFileReadsUnproven:           {dimsFiles, "file-read reports whose ownership was not proven"},
 
 	// io_uring reads, writes and connects all bypass the syscall hooks.
-	GapIOUringUntraced: {[]string{DimensionFiles, DimensionNetwork}, "io_uring file and socket I/O is not recorded"},
+	GapIOUringUntraced: {[]string{DimensionFiles, DimensionNetwork, DimensionProducts}, "io_uring file and socket I/O is not recorded"},
 
 	GapExecCmdlinesUnread:     {dimsExec, "an exec's argv was not delivered"},
 	GapExecCmdlinesTruncated:  {dimsExec, "an exec's argv was truncated"},
@@ -149,7 +155,7 @@ func gapKindDimensions(kind string) []string {
 // coverageDimensions splits gaps by dimension, in the order they were added.
 func coverageDimensions(gaps []TraceGap) *CoverageDimensions {
 	d := &CoverageDimensions{}
-	by := map[string]*DimensionCoverage{DimensionFiles: &d.Files, DimensionExec: &d.Exec, DimensionNetwork: &d.Network}
+	by := map[string]*DimensionCoverage{DimensionFiles: &d.Files, DimensionExec: &d.Exec, DimensionNetwork: &d.Network, DimensionProducts: &d.Products}
 	for _, g := range gaps {
 		for _, dim := range gapKindDimensions(g.Kind) {
 			by[dim].Gaps = append(by[dim].Gaps, g.Kind)
