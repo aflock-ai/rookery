@@ -219,9 +219,8 @@ func stopForeignWriter(t *testing.T, pid, pidfd int) {
 	if pidfd >= 0 {
 		defer unix.Close(pidfd)
 		_ = unix.PidfdSendSignal(pidfd, unix.SIGKILL, nil, 0)
-		fds := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}
-		if n, err := unix.Poll(fds, 10_000); err != nil || n == 0 {
-			t.Errorf("foreign writer %d did not exit after SIGKILL: poll %d, %v", pid, n, err)
+		if err := pollReadable(pidfd, time.Now().Add(10*time.Second), unix.Poll); err != nil {
+			t.Errorf("foreign writer %d did not exit after SIGKILL: %v", pid, err)
 		}
 		return
 	}
@@ -233,6 +232,58 @@ func stopForeignWriter(t *testing.T, pid, pidfd int) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// pollReadable waits until fd is readable or the deadline passes. The Go
+// runtime's preemption signal interrupts a blocking poll with EINTR, which is
+// not a verdict on the fd; the wait resumes with the time that is left.
+func pollReadable(fd int, deadline time.Time, poll func([]unix.PollFd, int) (int, error)) error {
+	for {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return errors.New("poll timed out")
+		}
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, err := poll(fds, int(left/time.Millisecond)+1)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errors.New("poll timed out")
+		}
+		return nil
+	}
+}
+
+func TestPollReadableResumesAfterEINTR(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	poll := func(fds []unix.PollFd, timeout int) (int, error) {
+		calls++
+		if calls == 1 {
+			return -1, unix.EINTR
+		}
+		if timeout <= 0 {
+			t.Fatalf("poll resumed with timeout %d", timeout)
+		}
+		return 1, nil
+	}
+	if err := pollReadable(3, time.Now().Add(time.Second), poll); err != nil {
+		t.Fatalf("pollReadable: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("poll called %d times, want 2", calls)
+	}
+	stuck := func([]unix.PollFd, int) (int, error) { return -1, unix.EINTR }
+	if err := pollReadable(3, time.Now().Add(20*time.Millisecond), stuck); err == nil {
+		t.Fatal("a poll that is only ever interrupted must still time out")
+	}
+	if err := pollReadable(3, time.Now().Add(time.Second), func([]unix.PollFd, int) (int, error) { return 0, nil }); err == nil {
+		t.Fatal("a poll that returns nothing ready must report the timeout")
 	}
 }
 
