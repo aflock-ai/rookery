@@ -1291,6 +1291,11 @@ type TraceDiagnostics struct {
 	// io_uring_register calls that succeeded, under the ptrace tracer: I/O
 	// through them is not in the trace. The io-uring-untraced gap.
 	PtraceIOUringUntraced uint64 `json:"ptraceIoUringUntraced,omitempty"`
+	// PtraceClonesUntraced counts clone and clone3 calls under the ptrace
+	// tracer that returned a child the kernel reported no ptrace event for
+	// (CLONE_UNTRACED): that child and its descendants ran outside the
+	// trace. The descendants-unobserved gap.
+	PtraceClonesUntraced uint64 `json:"ptraceClonesUntraced,omitempty"`
 
 	// PtracePathsResolvedAtEntry counts rename, unlink and chmod names the ptrace
 	// tracer resolved through a symlink, a procfs link or `..` at the entry
@@ -2148,6 +2153,8 @@ type CommandRun struct {
 	// names, from the ptrace tracer (EnvVarPtraceIOUring).
 	ptraceIOUringDenied   uint64
 	ptraceIOUringUntraced uint64
+	// ptraceClonesUntraced: diagnostics.ptraceClonesUntraced.
+	ptraceClonesUntraced uint64
 	// inheritedFiles is taken just before the build starts (inheritedFiles).
 	inheritedFiles []string
 	// inheritedSeeded: the inherited descriptors the tracer hashed as reads
@@ -4417,6 +4424,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.ClockSteppedBackMs = clockSteppedSince(r.traceStartTime, time.Now()).Milliseconds()
 			r.Summary.Diagnostics.PtraceIOUringDenied = r.ptraceIOUringDenied
 			r.Summary.Diagnostics.PtraceIOUringUntraced = r.ptraceIOUringUntraced
+			r.Summary.Diagnostics.PtraceClonesUntraced = r.ptraceClonesUntraced
 			// Coverage is derived LAST, from the diagnostics just
 			// assembled, so it can never disagree with them.
 			r.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{

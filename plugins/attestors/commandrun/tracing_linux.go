@@ -202,6 +202,11 @@ type ptraceContext struct {
 	ioUringSkipped     map[int]unix.Errno
 	ioUringDeniedCount uint64
 	ioUringUntraced    uint64
+	// clonesInFlight holds the tasks inside a clone or clone3, from its
+	// entry stop until its fork, vfork or clone event; clonesUntraced counts
+	// the calls that returned a child with no event (noteCloneExit).
+	clonesInFlight map[int]bool
+	clonesUntraced uint64
 	// pendingPasses holds the tasks inside a descriptor-passing call, and
 	// whether a task sharing their table has mutated it since the entry
 	// (notePassEntry).
@@ -654,6 +659,10 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	r.ExitCode = pctx.exitCode
 	r.ptraceDescendantsKilled = pctx.killSurvivors(time.Now().Add(tracerDrainBound))
 	r.ptraceDescendantsUnconfirmed = pctx.survivorsUnconfirmed
+	// After the survivors are reaped: every clone no exit stop or event
+	// resolved is counted, the root's included (drainClonesInFlight).
+	pctx.drainClonesInFlight()
+	r.ptraceClonesUntraced = pctx.clonesUntraced
 
 	if pctx.exitCode != 0 {
 		return pctx.procInfoArray(), &exitStatusError{Code: pctx.exitCode}
@@ -802,6 +811,7 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 		if status.Stopped() && sig == unix.SIGTRAP {
 			switch status.TrapCause() {
 			case unix.PTRACE_EVENT_FORK, unix.PTRACE_EVENT_VFORK, unix.PTRACE_EVENT_CLONE:
+				delete(p.clonesInFlight, pid)
 				if msg, err := unix.PtraceGetEventMsg(pid); err == nil && msg != 0 {
 					child := int(msg) //nolint:gosec // G115: a tid fits in int
 					p.markSeen(child)
@@ -954,6 +964,10 @@ func (p *ptraceContext) handleExecEvent(pid int) {
 		// id, and its old tid is gone with no exit report. Forget it, so a
 		// later task that reuses the id is not filed under this process.
 		p.markReaped(caller)
+		// The old leader died in the exec with no exit report. A clone it
+		// was inside is resolved now, before the exec'ing thread takes its
+		// id and the entry reads as that thread's.
+		p.resolveCloneInFlight(pid)
 		// A non-leader exec takes the leader's tid: the old leader task is gone
 		// without an exit report, and a hash parked under its tid must not
 		// resume whoever holds the tid now.
@@ -1256,6 +1270,8 @@ func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
 		p.handleWriteExit(pid, regs)
 	case sysMmap:
 		p.handleMapExit(pid, regs)
+	case unix.SYS_CLONE, unix.SYS_CLONE3:
+		p.noteCloneExit(pid, regs)
 	}
 }
 
@@ -2149,6 +2165,7 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		})
 
 	case unix.SYS_CLONE, unix.SYS_CLONE3:
+		p.noteCloneEntry(pid)
 		// Track clone flags for namespace manipulation detection
 		flags := int(argArray[0])
 		suspicious := false
@@ -3746,6 +3763,8 @@ func (p *ptraceContext) recordExitStatus(tid int, status unix.WaitStatus) {
 }
 
 func (p *ptraceContext) markReaped(tid int) {
+	// Before the id is forgotten: a task gone inside a clone is counted.
+	p.resolveCloneInFlight(tid)
 	if p.reaped == nil {
 		p.reaped = make(map[int]bool)
 	}

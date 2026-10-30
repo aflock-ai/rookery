@@ -555,6 +555,9 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 				"rename, unlink and chmod names resolved through a symlink or `..` when the call began; another process can change that path before the kernel walks it, so they name what it reached then")
 			addCount(GapDescendantsUnconfirmed, d.PtraceDescendantsUnconfirmed,
 				"processes the command left running were killed but not confirmed dead; one may act after the trace")
+			addCount(GapDescendantsUnobserved, d.PtraceClonesUntraced,
+				"clone or clone3 calls that made a child with CLONE_UNTRACED, which the kernel attaches no tracer to: "+
+					"that child and its descendants ran outside the trace")
 		}
 	case TraceBackendDarwinSandbox:
 		deriveDarwinCoverage(d.Darwin, add, addCount)
