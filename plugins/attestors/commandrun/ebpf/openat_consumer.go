@@ -478,6 +478,11 @@ type Consumer struct {
 	lineageForks  bool
 	sentinelNonce *ebpf.Map // BPF_MAP_TYPE_ARRAY[1]: u64 per-run sentinel secret
 	ringbufDrops  *ebpf.Map // BPF_MAP_TYPE_PERCPU_ARRAY[2]: u64 drop counters
+	openWitness   *ebpf.Map // BPF_MAP_TYPE_PERCPU_ARRAY[4]: u64 open witness buckets
+	// witnessAttached: every WitnessPrograms program (the open witness, which
+	// fills openWitness) is attached. Without it no open outside the
+	// hooked syscalls is counted (OpenWitness reports Attached false).
+	witnessAttached bool
 	// The kprobe and kretprobe links (also in links), by where their missed
 	// count can be read (ProbesMissed): entryProbes and pmuReturns through
 	// link info only, tracefsReturns also from tracefs's kprobe_profile,
@@ -681,6 +686,30 @@ func Open() (*Consumer, error) {
 				verboseErr(err))
 		}
 	}
+
+	// The open witness: fexit on vfs_open and on finish_open (a filesystem's
+	// atomic_open completes there and never reaches vfs_open), counting the
+	// opens the kernel completed for the build outside every hooked open
+	// syscall (OpenWitness). It is attached only with both: with one missing
+	// a class of opens is uncounted, and the coverage says so
+	// (opens-unwitnessed).
+	witnessLinks := 0
+	for _, name := range WitnessPrograms() {
+		prog, ok := coll.Programs[name]
+		if !ok {
+			continue
+		}
+		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+		if err != nil {
+			fmt.Fprintf(os.Stderr,
+				"cilock-ebpf: %s (open witness) attach failed (%s); opens outside the hooked syscalls are not counted\n",
+				strings.Replace(name, "fexit_", "fexit/", 1), verboseErr(err))
+			continue
+		}
+		c.links = append(c.links, l)
+		witnessLinks++
+	}
+	c.witnessAttached = witnessLinks == len(WitnessPrograms())
 
 	// #13423: the kernel-resolved identity of every rename, unlink, chmod and
 	// link. Best-effort like security_file_open; without them every file
@@ -954,6 +983,9 @@ func Open() (*Consumer, error) {
 
 	if drops, ok := coll.Maps["ringbuf_drops"]; ok {
 		c.ringbufDrops = drops
+	}
+	if w, ok := coll.Maps["open_witness"]; ok {
+		c.openWitness = w
 	}
 
 	// The mutation hooks prove a name that crosses a mount only against
@@ -1322,6 +1354,76 @@ func (c *Consumer) RingbufDrops() (openatDrops, readTapDrops uint64, err error) 
 		readTapDrops += v
 	}
 	return openatDrops, readTapDrops, nil
+}
+
+// OpenWitness is what fentry/security_file_open saw: every open the kernel
+// completed for the build's tasks (never cilock's own), by where it came from.
+// The amd64 object hooks only openat and openat2, so an open(2), a creat(2), a
+// compat (ia32) open or an io_uring open run inline by its submitter reaches
+// the kernel with no probe to record it; the witness counts it in Unrecorded.
+//
+// Attached false means the witness did not run whole (a witness program did
+// not attach, or its counters could not be read), so the counts are zero for want of a
+// measurement, not because nothing was missed.
+type OpenWitness struct {
+	Attached bool
+	// InWindow: inside a hooked openat/openat2, so the probes own the open.
+	InWindow uint64
+	// Exec: the exec image or its ELF interpreter (__FMODE_EXEC), recorded by
+	// the exec event.
+	Exec uint64
+	// IOWorker: on an io-wq worker (PF_IO_WORKER), an io_uring open punted off
+	// the submitting task. Not recorded.
+	IOWorker uint64
+	// Unrecorded: none of the above, an open the tracer did not record.
+	Unrecorded uint64
+}
+
+// WitnessPrograms are the fexit programs that together see every completed
+// open (witness_completed_open in openat_kprobe.bpf.c): vfs_open, and
+// finish_open for a filesystem's atomic_open. The witness counts only when
+// all of them attached.
+func WitnessPrograms() []string {
+	return []string{"fexit_vfs_open_witness", "fexit_finish_open_witness"}
+}
+
+// Bucket indexes of the open_witness map (WITNESS_* in openat_kprobe.bpf.c).
+const (
+	witnessInWindow = iota
+	witnessExec
+	witnessIOWorker
+	witnessOther
+	witnessBuckets
+)
+
+// OpenWitness returns the witness counters summed across all CPUs since load.
+// Read it before Close. A missing map or a failed lookup reports Attached
+// false: a zero read from nowhere is never a measurement.
+func (c *Consumer) OpenWitness() OpenWitness {
+	if c == nil || !c.witnessAttached || c.openWitness == nil {
+		return OpenWitness{}
+	}
+	ncpu, err := ebpf.PossibleCPU()
+	if err != nil {
+		return OpenWitness{}
+	}
+	var sums [witnessBuckets]uint64
+	per := make([]uint64, ncpu)
+	for k := uint32(0); k < witnessBuckets; k++ {
+		if err := c.openWitness.Lookup(&k, &per); err != nil {
+			return OpenWitness{}
+		}
+		for _, v := range per {
+			sums[k] += v
+		}
+	}
+	return OpenWitness{
+		Attached:   true,
+		InWindow:   sums[witnessInWindow],
+		Exec:       sums[witnessExec],
+		IOWorker:   sums[witnessIOWorker],
+		Unrecorded: sums[witnessOther],
+	}
 }
 
 // SetRootParentTgid tells the kprobe which parent tgid to expect.

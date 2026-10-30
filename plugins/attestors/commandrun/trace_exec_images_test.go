@@ -64,7 +64,7 @@ func TestCountOpens_LoaderOfAVerifiedProgramIsAnImage(t *testing.T) {
 	c := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendEBPF,
 		Fanotify:    fanotifyOutcome{State: fanotifyActive},
-		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpensRecorded: r, FanotifyOnlyOpens: u},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true, OpensRecorded: r, FanotifyOnlyOpens: u},
 	})
 	if _, ok := gapKinds(c)[GapOpensUnrecorded]; ok {
 		t.Fatalf("a loader-only trace reports %s: %+v", GapOpensUnrecorded, c.Gaps)

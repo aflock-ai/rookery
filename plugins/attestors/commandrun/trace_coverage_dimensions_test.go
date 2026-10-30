@@ -33,7 +33,7 @@ func TestCoverageDimensions_NetworkGapLeavesFilesAndExecComplete(t *testing.T) {
 	c := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendEBPF,
 		Fanotify:    fanotifyOutcome{State: fanotifyActive},
-		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true},
 	})
 	if c.Complete {
 		t.Fatal("the overall bit must stay false while any gap is recorded")
@@ -58,9 +58,9 @@ func TestCoverageDimensions_NetworkGapLeavesFilesAndExecComplete(t *testing.T) {
 // it makes every dimension incomplete.
 func TestCoverageDimensions_LostEventsOfUnknownTypeHitEveryDimension(t *testing.T) {
 	for name, d := range map[string]TraceDiagnostics{
-		GapProbeEventsMissed: {EBPFSendHookAttached: true, ProbeEventsMissed: 3},
-		GapEventsDropped:     {EBPFSendHookAttached: true, RingbufOpenatDrops: 2},
-		GapEventsRejected:    {EBPFSendHookAttached: true, EventsRejectedByUserspace: 5},
+		GapProbeEventsMissed: {EBPFSendHookAttached: true, OpenWitnessAttached: true, ProbeEventsMissed: 3},
+		GapEventsDropped:     {EBPFSendHookAttached: true, OpenWitnessAttached: true, RingbufOpenatDrops: 2},
+		GapEventsRejected:    {EBPFSendHookAttached: true, OpenWitnessAttached: true, EventsRejectedByUserspace: 5},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF, Fanotify: fanotifyOutcome{State: fanotifyActive}, Diagnostics: d})
@@ -79,7 +79,7 @@ func TestCoverageDimensions_FileGapStaysInFiles(t *testing.T) {
 	c := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendEBPF,
 		Fanotify:    fanotifyOutcome{State: fanotifyActive},
-		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, UnhashedOpensTotal: 4},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true, UnhashedOpensTotal: 4},
 	})
 	d := c.Dimensions
 	if d.Files.Complete || !slices.Equal(d.Files.Gaps, []string{GapOpensUnhashed}) {
@@ -153,7 +153,8 @@ func TestCoverageDimensions_EveryGapKindIsMapped(t *testing.T) {
 // coverage.dimensions is written with every dimension and every complete
 // bit, so a false never reads as absent.
 func TestCoverageDimensions_Serialized(t *testing.T) {
-	c := deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF, Fanotify: fanotifyOutcome{State: fanotifyActive}})
+	c := deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF, Fanotify: fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{OpenWitnessAttached: true}})
 	b, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +186,7 @@ func TestCoverageDimensions_ProductGapsAreProductsOnly(t *testing.T) {
 	c := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendEBPF,
 		Fanotify:    fanotifyOutcome{State: fanotifyActive},
-		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, ProductsUnverified: 3, ProductsUnproven: 1},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true, ProductsUnverified: 3, ProductsUnproven: 1},
 	})
 	d := c.Dimensions
 	if !d.Files.Complete || !d.Exec.Complete {

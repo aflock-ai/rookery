@@ -31,7 +31,7 @@ func TestDeriveTraceCoverage_NoRecordedOpenWhileFanotifySawOpensIsAGap(t *testin
 			c := deriveTraceCoverage(traceCoverageInput{
 				Backend:     backend,
 				Fanotify:    fanotifyOutcome{State: fanotifyActive},
-				Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, FanotifyOnlyOpens: 50},
+				Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true, FanotifyOnlyOpens: 50},
 			})
 			g, ok := gapKinds(c)[GapOpensUnrecorded]
 			if !ok || c.Complete {
@@ -52,7 +52,7 @@ func TestDeriveTraceCoverage_FanotifyOnlyOpensBesideRecordedOpensIsNoGap(t *test
 	c := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendEBPF,
 		Fanotify:    fanotifyOutcome{State: fanotifyActive},
-		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpensRecorded: 12, FanotifyOnlyOpens: 1},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true, OpensRecorded: 12, FanotifyOnlyOpens: 1},
 	})
 	if _, ok := gapKinds(c)[GapOpensUnrecorded]; ok {
 		t.Fatalf("recorded opens must not report %s: %+v", GapOpensUnrecorded, c.Gaps)
@@ -60,7 +60,7 @@ func TestDeriveTraceCoverage_FanotifyOnlyOpensBesideRecordedOpensIsNoGap(t *test
 	none := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendEBPF,
 		Fanotify:    fanotifyOutcome{State: fanotifyActive},
-		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true},
 	})
 	if _, ok := gapKinds(none)[GapOpensUnrecorded]; ok {
 		t.Fatalf("a build that opened nothing must not report %s: %+v", GapOpensUnrecorded, none.Gaps)

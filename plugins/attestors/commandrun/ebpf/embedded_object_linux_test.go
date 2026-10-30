@@ -34,6 +34,14 @@ func TestEmbeddedObjectParses(t *testing.T) {
 	if spec.Maps["ringbuf_drops"] == nil {
 		t.Fatal("embedded object has no ringbuf_drops map; the drop counters userspace reads are gone")
 	}
+	if m := spec.Maps["open_witness"]; m == nil || m.MaxEntries != witnessBuckets {
+		t.Fatalf("embedded object's open_witness map is %v, want %d buckets; the open witness userspace reads is gone", m, witnessBuckets)
+	}
+	for _, name := range WitnessPrograms() {
+		if spec.Programs[name] == nil {
+			t.Fatalf("embedded object has no %s program; the open witness no longer sees every completed open", name)
+		}
+	}
 	if spec.Maps["events"] == nil {
 		t.Fatal("embedded object has no events ring")
 	}

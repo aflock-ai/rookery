@@ -84,7 +84,8 @@ const (
 	GapSyscallsUntraced            = "syscalls-untraced"
 	GapSyscallStopsLost            = "syscall-stops-lost"
 	// GapIOUringUntraced: io_uring rings the build set up or used under the
-	// ptrace tracer, whose reads, writes and opens it cannot record (#15627).
+	// ptrace tracer, whose reads, writes and opens it cannot record (#15627),
+	// and, under eBPF, the opens the witness saw run on an io-wq worker.
 	GapIOUringUntraced = "io-uring-untraced"
 	// GapPathResolvedAtEntry: rename and unlink names the ptrace tracer
 	// resolved through a symlink or `..` at the entry stop, bound to the
@@ -106,10 +107,15 @@ const (
 	// set discarded (their parent pid had not been seen yet). Each one is
 	// evidence the trace does not contain.
 	GapEventsRejected = "events-rejected-by-userspace"
-	// GapOpensUnrecorded: the tracer recorded no open at all while fanotify,
-	// which does not go through the tracer's process filter, hashed files the
-	// build's process group opened. The tracer lost the build's opens (#15543).
+	// GapOpensUnrecorded: opens of the build the tracer did not record. Either
+	// the tracer recorded no open at all while fanotify, which does not go
+	// through the tracer's process filter, hashed files the build's process
+	// group opened (#15543), or the eBPF open witness saw the kernel complete
+	// opens outside every hooked open syscall (open, creat, compat).
 	GapOpensUnrecorded = "opens-unrecorded"
+	// GapOpensUnwitnessed: the eBPF open witness (fentry/security_file_open)
+	// did not run, so opens outside the hooked syscalls are not counted.
+	GapOpensUnwitnessed = "opens-unwitnessed"
 	// GapFilesInherited: regular files the build inherited open from before
 	// the trace. A read or write through such a descriptor makes no open, so
 	// neither the tracer nor fanotify records the file (#15638).
@@ -310,6 +316,29 @@ const ptraceUntracedSyscalls = "the ptrace backend records execve, execveat, ope
 	"execveat through a descriptor or relative path is recorded without its program path; openat2's O_CREAT and O_TRUNC " +
 	"are read from tracee memory, so a creation or truncation by a read-only openat2 may be missing from the writes"
 
+// ebpfOpenWitness is ebpf.OpenWitness: what the eBPF consumer's open witness
+// counted (TraceDiagnostics.OpenWitness*).
+type ebpfOpenWitness struct {
+	Attached                             bool
+	InWindow, Exec, IOWorker, Unrecorded uint64
+}
+
+// opensUnrecordedDetail names each non-zero part of the opens-unrecorded
+// count (opensUnrecordedCount, then the witness's).
+func opensUnrecordedDetail(fanotifyOnly, witnessed uint64) string {
+	var parts []string
+	if fanotifyOnly > 0 {
+		parts = append(parts, fmt.Sprintf("%d files fanotify hashed for the build's processes while the tracer recorded no open "+
+			"(summary.fanotifyOnlyDigests): the trace lost the build's opens, and its material list is not the build's", fanotifyOnly))
+	}
+	if witnessed > 0 {
+		parts = append(parts, fmt.Sprintf("%d opens the kernel's security_file_open witnessed for the build's tasks outside any hooked "+
+			"open syscall (open(2), creat(2), a compat call, or io_uring run inline by its submitter), which the tracer did not record: "+
+			"the files they read are not in the materials", witnessed))
+	}
+	return strings.Join(parts, "; ")
+}
+
 // ebpfProbeMisses is ebpf.ProbeMisses: what the eBPF consumer read of its
 // probes' missed counts at the end of the trace.
 type ebpfProbeMisses struct {
@@ -470,9 +499,11 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"execs whose argv the kernel did not deliver; any cmdline recorded for them was read from /proc afterwards and may be absent or the previous image's")
 		addCount(GapExecCmdlinesTruncated, d.ExecCmdlinesTruncated,
 			"execs whose argv exceeded the kernel-side buffer (MAX_ARG_STRLEN, 128 KiB); the recorded cmdline is the prefix that fit")
-		addCount(GapOpensUnrecorded, opensUnrecordedCount(d),
-			"the tracer recorded no open, yet fanotify hashed this many files opened by the build's processes "+
-				"(summary.fanotifyOnlyDigests): the trace lost the build's opens, and its material list is not the build's")
+		fanotifyOnly, witnessed := opensUnrecordedCount(d), uint64(0)
+		if in.Backend == TraceBackendEBPF {
+			witnessed = d.OpenWitnessUnrecorded
+		}
+		addCount(GapOpensUnrecorded, fanotifyOnly+witnessed, opensUnrecordedDetail(fanotifyOnly, witnessed))
 		addCount(GapEventsRejected, d.EventsRejectedByUserspace,
 			fmt.Sprintf("events the kernel delivered that userspace discarded because their parent was not yet known "+
 				"(%d of them execs); they are not in the trace", d.ExecsRejectedByUserspace))
@@ -499,6 +530,14 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 				"the kernel wrote, so a file renamed over a written name can stand in for it", d.EBPFWriteHooksMissing))
 			addCount(GapPathNameUnproven, d.EBPFNamesUnverified,
 				"renames, unlinks and chmods the kernel did not name (the fentry/security_path_* hooks did not attach, their stash was full, or their walk of the name was too deep, reached an unlinked object, raced a rename or mount change, or crossed a mount with mount_lock unreadable); not recorded")
+			addCount(GapIOUringUntraced, d.OpenWitnessIOWorker,
+				"opens the kernel's security_file_open witnessed on an io-wq worker for the build's io_uring rings: the eBPF tracer "+
+					"does not record io_uring, so the files opened, read and written through them are not in the materials or products")
+			if !d.OpenWitnessAttached {
+				add(GapOpensUnwitnessed, 0, "the open witness (fentry/security_file_open) did not attach or its counters could not be "+
+					"read, so opens outside the hooked syscalls (open, creat, compat, io_uring) are not counted: such opens by the build "+
+					"may be missing from the trace with no gap counting them")
+			}
 		}
 		if in.Backend == TraceBackendPtrace {
 			add(GapSyscallsUntraced, 0, ptraceUntracedSyscalls)

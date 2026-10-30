@@ -306,6 +306,87 @@ bump_drop(__u32 bucket)
     if (cnt) (*cnt)++;
 }
 
+// open_witness counts every open the kernel completed for the build (vfs_open
+// or finish_open returned 0; witness_completed_open), by where it came from,
+// so an open no probe recorded still moves a counter. The amd64
+// object hooks only openat and openat2: open(2), creat(2) and the whole ia32
+// compat table are not hooked, and nothing counted them. musl issues SYS_open
+// on x86_64, so an Alpine-based build lost its opens with every loss counter
+// at zero. fentry/security_file_open runs for every successful open whatever
+// the syscall, so it is the witness: for a watched task (never cilock itself)
+// it bumps exactly one bucket per hit.
+//
+//   IN_WINDOW  a hooked open syscall of this thread is in flight (the
+//              kretprobe rank's stash entry, or the fexit ranks' open_inflight
+//              window below), so the probes own the open.
+//   EXEC       f_flags carries __FMODE_EXEC: the exec image or its ELF
+//              interpreter (do_open_execat); recorded by the exec event.
+//   IO_WORKER  the task is an io-wq worker (PF_IO_WORKER): an io_uring open
+//              punted off the submitting task. Reported, not recorded.
+//   OTHER      none of the above: an open the tracer did not record (open,
+//              creat, compat, an io_uring open run inline by the submitter).
+// fentry/security_file_open is not the witness: it runs before the LSM
+// verdict, fanotify's permission answer and f_op->open, so it would count
+// denied opens as lost ones.
+//
+// A stash insert that failed (full map) is already a drop; its hit lands in
+// OTHER too, counted twice, never silently. A stash entry a missed kretprobe
+// left behind makes a later unhooked open by that thread read as IN_WINDOW;
+// the miss itself is counted in the probe miss counters.
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 4);
+    __type(key, __u32);
+    __type(value, __u64);
+} open_witness SEC(".maps");
+
+#define WITNESS_IN_WINDOW 0
+#define WITNESS_EXEC      1
+#define WITNESS_IO_WORKER 2
+#define WITNESS_OTHER     3
+
+// __FMODE_EXEC (include/linux/fs.h: FMODE_EXEC, 0x20 at v6.6, 1 << 5 since):
+// fs/exec.c do_open_execat opens the exec image and the ELF interpreter with
+// open_exec_flags = O_LARGEFILE | O_RDONLY | __FMODE_EXEC, and that open_flag
+// is the file's f_flags at security_file_open. Classified by f_flags, not by
+// task->in_execve: bprm_execve sets in_execve only after the file is open.
+#define CILOCK_FMODE_EXEC   0x20
+// PF_IO_WORKER (include/linux/sched.h): the task is an io-wq worker.
+#define CILOCK_PF_IO_WORKER 0x10
+
+// task->flags matched to the running kernel by name (CO-RE); the committed
+// x86 header is reduced and its task_struct has no flags field.
+struct task_struct___witness {
+    unsigned int flags;
+} __attribute__((preserve_access_index));
+
+// Window a task is inside an open-family syscall. Opened by the fentry (or
+// sys_enter), read and closed by the fexit (or sys_exit). One per task: a
+// syscall never nests.
+#define INFLIGHT_OPEN    1  // window open
+#define INFLIGHT_OPENAT2 2  // the call is openat2: flags come from security_file_open
+#define INFLIGHT_KFLAGS  4  // kflags holds f_flags from security_file_open
+struct open_inflight {
+    __u64 entry_ts;
+    __u32 kflags;
+    __u32 marks;
+    __u32 sfo_hits;   // security_file_open calls inside this window
+    __u32 _pad;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __type(key, int);
+    __type(value, struct open_inflight);
+} open_inflight SEC(".maps");
+
+static __always_inline void
+bump_witness(__u32 bucket)
+{
+    __u64 *cnt = bpf_map_lookup_elem(&open_witness, &bucket);
+    if (cnt) (*cnt)++;
+}
+
 // map_op_failed reads the result of bpf_map_update_elem (and the other map
 // ops the verifier rewrites into a direct call to the map's ops) as the int it
 // is. Before 6.5 those ops returned int, so on x86 R0 holds the error
@@ -3100,6 +3181,12 @@ int BPF_PROG(fentry_security_file_open, struct file *file)
     __u64 pid_tgid = bpf_get_current_pid_tgid();
     __u32 cur_pid  = (__u32)(pid_tgid & 0xFFFFFFFF);
     __u32 cur_tgid = (__u32)(pid_tgid >> 32);
+    // cilock is the observer, never the build (emit_filter): the sentinel
+    // marks its task watched, and without this every hasher open and every
+    // fanotify event fd (dentry_open in cilock's context) would land in
+    // WITNESS_OTHER.
+    __u32 *self_tgid = bpf_map_lookup_elem(&root_parent_tgid, &zero);
+    if (self_tgid && *self_tgid != 0 && cur_tgid == *self_tgid) return 0;
     if (!task_is_watched(cur_pid, cur_tgid)) return 0;
 
     struct dpath_value *v = bpf_map_lookup_elem(&dpath_scratch, &zero);
@@ -3118,6 +3205,77 @@ int BPF_PROG(fentry_security_file_open, struct file *file)
         .file = (__u64)file,
     };
     bpf_map_update_elem(&d_path_stash, &k, v, BPF_ANY);
+    return 0;
+}
+
+// The open witness (open_witness above) counts a completed open at the
+// return of the two functions every open completes through, each the direct
+// caller of do_dentry_open, which runs security_file_open, fanotify's
+// FAN_OPEN_PERM (inside the hook before 6.8, after it since) and f_op->open
+// and returns the first failure: a denied open, an LSM's or fanotify's, and a
+// FIFO with no reader count nothing.
+//
+//   vfs_open     path_openat's do_open (open, openat, openat2, io_uring, the
+//                compat table, exec, an O_PATH open security_file_open never
+//                sees), dentry_open, dentry_create, vfs_tmpfile.
+//   finish_open  a filesystem's atomic_open (NFS, FUSE, CIFS, 9p, ceph):
+//                lookup_open creates and opens in one call and do_open then
+//                skips vfs_open (FMODE_OPENED is set), so an O_CREAT open on
+//                such a filesystem reaches only this one.
+//
+// The two never both run for one open, so one open is one hit; a stacked
+// filesystem's backing-file open (backing_file_open calls do_dentry_open
+// directly) reaches neither. Userspace treats the witness as attached only
+// with BOTH programs attached (OpenWitness.Attached), else the trace carries
+// opens-unwitnessed. A hit on a watched task (never cilock's own tgid) bumps
+// exactly one bucket.
+static __always_inline void
+witness_completed_open(struct file *file)
+{
+    __u32 zero = 0;
+    __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
+    if (!enabled || *enabled == 0) return;
+
+    __u64 pid_tgid = bpf_get_current_pid_tgid();
+    __u32 cur_pid  = (__u32)(pid_tgid & 0xFFFFFFFF);
+    __u32 cur_tgid = (__u32)(pid_tgid >> 32);
+    __u32 *self_tgid = bpf_map_lookup_elem(&root_parent_tgid, &zero);
+    if (self_tgid && *self_tgid != 0 && cur_tgid == *self_tgid) return;
+    if (!task_is_watched(cur_pid, cur_tgid)) return;
+
+    // In a hooked open syscall: the kretprobe rank keeps a stash entry for
+    // this thread (stash_openat_args); the fentry/fexit and sys_enter/sys_exit
+    // ranks keep none and mark the task's open_inflight instead. Either is the
+    // window, so the witness does not depend on which rank captured the open:
+    // tied to the stash alone, every open the fexit rank recorded counted as
+    // unrecorded (stacked with the open capture ranks, 2026-10-30).
+    struct openat_event *s = bpf_map_lookup_elem(&openat_stash_map, &pid_tgid);
+    struct open_inflight *inf = bpf_task_storage_get(&open_inflight,
+        bpf_get_current_task_btf(), 0, 0);
+    if (s || (inf && (inf->marks & INFLIGHT_OPEN))) {
+        bump_witness(WITNESS_IN_WINDOW);
+    } else if (BPF_CORE_READ(file, f_flags) & CILOCK_FMODE_EXEC) {
+        bump_witness(WITNESS_EXEC);
+    } else {
+        struct task_struct___witness *wt = (void *)bpf_get_current_task();
+        if (BPF_CORE_READ(wt, flags) & CILOCK_PF_IO_WORKER)
+            bump_witness(WITNESS_IO_WORKER);
+        else
+            bump_witness(WITNESS_OTHER);
+    }
+}
+
+SEC("fexit/vfs_open")
+int BPF_PROG(fexit_vfs_open_witness, const struct path *path, struct file *file, int ret)
+{
+    if (file && ret == 0) witness_completed_open(file);
+    return 0;
+}
+
+SEC("fexit/finish_open")
+int BPF_PROG(fexit_finish_open_witness, struct file *file, struct dentry *dentry, void *open, int ret)
+{
+    if (file && ret == 0) witness_completed_open(file);
     return 0;
 }
 

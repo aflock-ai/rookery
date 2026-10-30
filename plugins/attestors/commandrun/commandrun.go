@@ -263,8 +263,9 @@ type ZeroDropsError struct {
 	FallbackHashFailures   uint64
 	FsVeritySealFailures   uint64
 	ProbeEventsMissed      uint64
-	// OpensUnrecorded is set when the trace recorded no open while fanotify
-	// hashed this many files the build opened (#15543).
+	// OpensUnrecorded is the opens-unrecorded gap's count: the files fanotify
+	// hashed when the trace recorded no open (#15543), plus the opens the
+	// witness saw outside every hooked open syscall.
 	OpensUnrecorded uint64
 }
 
@@ -336,8 +337,11 @@ func (r *CommandRun) zeroDropsGate() error {
 	// turns require-zero-drops into a permanent red light.
 	//
 	// A trace that recorded no open while fanotify hashed files the build
-	// opened lost them all (opensUnrecorded): a hard drop as well.
-	opensUnrecorded := opensUnrecordedCount(d)
+	// opened lost them all (opensUnrecorded): a hard drop as well, and so is
+	// an open the witness saw the kernel complete outside every hooked open
+	// syscall (OpenWitnessUnrecorded), the same count the opens-unrecorded
+	// gap carries.
+	opensUnrecorded := opensUnrecordedCount(d) + d.OpenWitnessUnrecorded
 	if d.RingbufOpenatDrops > 0 || d.RingbufReadTapDrops > 0 || d.PtraceSyscallStopsLost > 0 ||
 		d.FanotifyTimeouts > 0 || d.FanotifyQueueOverflows > 0 ||
 		d.FanotifyDigestsCapHit > 0 ||
@@ -1239,6 +1243,26 @@ type TraceDiagnostics struct {
 	ProbesMissedUnmeasured      uint64            `json:"probesMissedUnmeasured,omitempty"`
 	EntryProbesMissedUnmeasured uint64            `json:"entryProbesMissedUnmeasured,omitempty"`
 
+	// The open witness (eBPF backend): fentry/security_file_open runs for
+	// every open the kernel completes, whichever syscall made it, and counts
+	// each one by the build's tasks (never cilock's own). The tracer hooks
+	// only openat and openat2 on amd64, so an open(2), a creat(2) or a compat
+	// (ia32) open was lost with no counter moving; musl issues SYS_open on
+	// x86_64. OpenWitnessAttached is false when the witness did not run or
+	// its counters could not be read: then such opens are not counted
+	// (coverage gap opens-unwitnessed). OpenWitnessInWindow counts opens
+	// inside a hooked openat/openat2, OpenWitnessExec the exec images and ELF
+	// interpreters the kernel opened to exec (recorded by the exec events),
+	// OpenWitnessIOWorker the opens run on an io-wq worker for io_uring (not
+	// recorded, coverage gap io-uring-untraced), and OpenWitnessUnrecorded
+	// every other open: one the tracer did not record (coverage gap
+	// opens-unrecorded).
+	OpenWitnessAttached   bool   `json:"openWitnessAttached,omitempty"`
+	OpenWitnessInWindow   uint64 `json:"openWitnessInWindow,omitempty"`
+	OpenWitnessExec       uint64 `json:"openWitnessExec,omitempty"`
+	OpenWitnessIOWorker   uint64 `json:"openWitnessIoWorker,omitempty"`
+	OpenWitnessUnrecorded uint64 `json:"openWitnessUnrecorded,omitempty"`
+
 	// HashFailureSilentDrops counts hash failures that did NOT
 	// produce an UnhashedOpens entry. Two sub-cases (both counted):
 	//   - same path was already cleanly hashed in the same process
@@ -2010,6 +2034,7 @@ type CommandRun struct {
 	eventsRejected        uint64
 	execsRejected         uint64
 	probeMisses           ebpfProbeMisses
+	openWitness           ebpfOpenWitness
 
 	// fanotifySession holds the active fanotify integrity-gate
 	// handler when CILOCK_FANOTIFY enables it. nil on the BPF-only
@@ -4312,6 +4337,18 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.ProbeEventsMissedBy = r.probeMisses.By
 			r.Summary.Diagnostics.ProbesMissedUnmeasured, r.Summary.Diagnostics.EntryProbesMissedUnmeasured =
 				unmeasuredProbes(r.probeMisses, r.hardeningStrict)
+			if r.resolvedTraceBackend == TraceBackendEBPF {
+				r.Summary.Diagnostics.OpenWitnessAttached = r.openWitness.Attached
+				r.Summary.Diagnostics.OpenWitnessInWindow = r.openWitness.InWindow
+				r.Summary.Diagnostics.OpenWitnessExec = r.openWitness.Exec
+				r.Summary.Diagnostics.OpenWitnessIOWorker = r.openWitness.IOWorker
+				r.Summary.Diagnostics.OpenWitnessUnrecorded = r.openWitness.Unrecorded
+				if n := r.openWitness.Unrecorded; n > 0 {
+					log.Errorf("(trace) the kernel opened %d files for the build outside any hooked open syscall "+
+						"(open, creat, compat or io_uring inline); the trace did not record them (coverage gap %s)",
+						n, GapOpensUnrecorded)
+				}
+			}
 			// macOS sandbox-report counters, including the size of the
 			// discard pile. Nil (and absent from the wire) everywhere else.
 			r.Summary.Diagnostics.Darwin = r.darwinTraceDiag

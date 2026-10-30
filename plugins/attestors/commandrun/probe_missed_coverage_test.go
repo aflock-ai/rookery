@@ -93,7 +93,7 @@ func TestUnreadEntryProbesAreAGapOnlyUnderStrict(t *testing.T) {
 // incomplete over them must not fail the gate by another road.
 func TestZeroDropsPassesOnAPre67KernelWithNothingMissed(t *testing.T) {
 	gap, listed := unmeasuredProbes(ebpfProbeMisses{EntriesUnmeasured: 34}, false)
-	d := TraceDiagnostics{EBPFSendHookAttached: true, ProbesMissedUnmeasured: gap, EntryProbesMissedUnmeasured: listed}
+	d := TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true, ProbesMissedUnmeasured: gap, EntryProbesMissedUnmeasured: listed}
 	r := &CommandRun{requireZeroDrops: true, Summary: &TraceSummary{Diagnostics: d}}
 	r.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF, Fanotify: fanotifyOutcome{State: fanotifyActive}, Diagnostics: d})
 	if err := r.zeroDropsGate(); err != nil {
@@ -134,8 +134,8 @@ func TestUnmeasuredProbesKeepNetworkCoverageIncomplete(t *testing.T) {
 		t.Fatalf("3 probes unmeasured: Complete = true (%+v)", n)
 	}
 	for name, d := range map[string]TraceDiagnostics{
-		"return probes unmeasured": {EBPFSendHookAttached: true, ProbesMissedUnmeasured: 2},
-		"entry probes unmeasured":  {EBPFSendHookAttached: true, EntryProbesMissedUnmeasured: 30},
+		"return probes unmeasured": {EBPFSendHookAttached: true, OpenWitnessAttached: true, ProbesMissedUnmeasured: 2},
+		"entry probes unmeasured":  {EBPFSendHookAttached: true, OpenWitnessAttached: true, EntryProbesMissedUnmeasured: 30},
 	} {
 		if nc := deriveNetworkCoverage(TraceBackendEBPF, d); nc.Complete {
 			t.Errorf("%s: network coverage complete (%+v)", name, nc)

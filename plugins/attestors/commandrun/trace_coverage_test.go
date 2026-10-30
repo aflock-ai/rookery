@@ -37,7 +37,7 @@ func TestDeriveTraceCoverage_CleanEBPFWithFanotifyLacksOnlyNetworkPaths(t *testi
 	c := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendEBPF,
 		Fanotify:    fanotifyOutcome{State: fanotifyActive},
-		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true},
 	})
 	if c.Complete || len(c.Gaps) != 1 || c.Gaps[0].Kind != GapNetworkPathsUnobserved || c.Tracer != TraceBackendEBPF {
 		t.Fatalf("clean eBPF+fanotify coverage = %+v, want exactly the %s gap", c, GapNetworkPathsUnobserved)
@@ -339,7 +339,7 @@ func TestDeriveTraceCoverage_MissingWriteHookIsAGap(t *testing.T) {
 	full := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendEBPF,
 		Fanotify:    fanotifyOutcome{State: fanotifyActive},
-		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true},
 	})
 	if _, ok := gapKinds(full)[GapWriteHooksMissing]; ok {
 		t.Errorf("gap reported with every write hook attached: %+v", full.Gaps)

@@ -33,7 +33,7 @@ func TestDeriveTraceCoverage_InheritedFilesAreANamedCountedGap(t *testing.T) {
 			c := deriveTraceCoverage(traceCoverageInput{
 				Backend:     backend,
 				Fanotify:    fanotifyOutcome{State: fanotifyActive},
-				Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, InheritedFiles: files},
+				Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true, InheritedFiles: files},
 			})
 			g, ok := gapKinds(c)[GapFilesInherited]
 			if !ok || c.Complete {
@@ -52,7 +52,7 @@ func TestDeriveTraceCoverage_InheritedFilesAreANamedCountedGap(t *testing.T) {
 	c := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendEBPF,
 		Fanotify:    fanotifyOutcome{State: fanotifyActive},
-		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true},
 	})
 	if _, ok := gapKinds(c)[GapFilesInherited]; ok {
 		t.Fatalf("a build that inherited no file reports %s: %+v", GapFilesInherited, c.Gaps)
@@ -68,7 +68,7 @@ func TestDeriveTraceCoverage_InheritedFilesDetailIsBounded(t *testing.T) {
 	c := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendEBPF,
 		Fanotify:    fanotifyOutcome{State: fanotifyActive},
-		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, InheritedFiles: files},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true, InheritedFiles: files},
 	})
 	g := gapKinds(c)[GapFilesInherited]
 	if g.Count != 100 {
