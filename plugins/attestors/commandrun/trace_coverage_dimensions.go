@@ -100,6 +100,7 @@ var gapDimensionTable = map[string]gapDimensionEntry{
 	GapProductsUnproven:            {dimsProducts, "products admitted on their times alone"},
 	GapProductsUnverified:          {dimsProducts, "products not bound to a write by identity"},
 	GapProductsBirthBound:          {dimsProducts, "products bound by birth time on a filesystem without generations"},
+	GapProductsOutsiderUnguarded:   {dimsProducts, "products bound by inode identity alone: an outside writer is not excluded"},
 	GapFileReadsUnobserved:         {dimsFiles, "file reads were not proven delivered"},
 	GapFileReadsScoped:             {dimsFiles, "file reads are observed only under a scope"},
 	GapFileReadsUnproven:           {dimsFiles, "file-read reports whose ownership was not proven"},

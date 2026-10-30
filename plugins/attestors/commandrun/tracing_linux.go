@@ -176,6 +176,9 @@ type ptraceContext struct {
 	// descriptor the tracer could not name: the read is real and its file
 	// is unknown (#15576).
 	ebpfMmapsUnnamed uint64
+	// writtenFilesRecorded counts the wrote events recordEBPFWrote kept
+	// (TraceDiagnostics.WrittenFilesRecorded).
+	writtenFilesRecorded uint64
 	// connectDests holds every destination a connect() named, per process
 	// record, so a send on a socket that process's connect() already
 	// recorded can be told from one on a socket connected some other way

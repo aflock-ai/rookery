@@ -147,6 +147,11 @@ const (
 	// and birth time alone, on a filesystem without inode generations:
 	// admitted, unproven (diagnostics.productsBirthBound).
 	GapProductsBirthBound = "products-birth-bound"
+	// GapProductsOutsiderUnguarded: products proven by the identity of the
+	// file the trace saw written and nothing else. Nothing in the trace
+	// excludes a process outside it writing the same inode after the build's
+	// last write (diagnostics.productsIdentityOnly).
+	GapProductsOutsiderUnguarded = "products-outsider-unguarded"
 
 	// macOS sandbox-report backend.
 	GapDiagnosticsMissing       = "diagnostics-missing"
@@ -491,6 +496,10 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"hooks report dev, ino and the inode generation but no birth time, and a filesystem with no generation (overlayfs, "+
 			"tmpfs) leaves an inode number that the next file made after an unlink can reuse; such a product may be a file the "+
 			"build wrote, one renamed over a written name, or one only touched. diagnostics.productsUnverifiedPaths names them")
+	addCount(GapProductsOutsiderUnguarded, d.ProductsIdentityOnly,
+		"products bound to a write by inode identity only: nothing in this trace excludes an untraced process writing "+
+			"the same inode after the build's last write (append, truncate, shared-mapping store, hardlink alias), so a "+
+			"product's bytes may not be the build's")
 	addCount(GapProductsBirthBound, d.ProductsBirthBound,
 		"products bound to the file the trace saw written by dev, ino and birth time alone, on a filesystem that keeps no "+
 			"inode generation (overlayfs, tmpfs): admitted whatever their mtime, and unproven (they are in productsUnproven "+

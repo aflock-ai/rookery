@@ -767,6 +767,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.execCmdlinesTruncated = pctx.execCmdlinesTruncated
 	r.ebpfNamesUnverified = pctx.ebpfNamesUnverified
 	r.ebpfMmapsUnnamed = pctx.ebpfMmapsUnnamed
+	r.writtenFilesRecorded = pctx.writtenFilesRecorded
 	pctx.mu.Unlock()
 	r.poolHashesDeferred = poolHashesDeferred.Load()
 	r.eventsRejected = eventsRejected.Load()
@@ -1584,6 +1585,8 @@ func addWrittenFile(pctx *ptraceContext, ev *ebpf.SecurityEvent, id fileID, mapp
 	set := &procInfo.writtenInodes
 	if mapped {
 		set = &procInfo.mappedInodes
+	} else {
+		pctx.writtenFilesRecorded++
 	}
 	if *set == nil {
 		*set = make(map[fileID]struct{})

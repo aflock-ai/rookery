@@ -371,3 +371,33 @@ func TestDeriveTraceCoverage_PreStartUndecidedAndFdlessCloseWritesAreGaps(t *tes
 		t.Error("pre-start events that were all placed are not a gap")
 	}
 }
+
+// A product proven only by the identity of the file the trace saw written is
+// not proven against a writer outside the trace: an append, truncate,
+// shared-mapping store or hardlink alias after the build's last write keeps
+// dev, ino and generation. Both backends bind products this way, so both
+// report it, and it breaks the products dimension (H10) alone.
+func TestDeriveTraceCoverage_IdentityOnlyProductsAreOutsiderUnguarded(t *testing.T) {
+	for _, backend := range []string{TraceBackendEBPF, TraceBackendPtrace} {
+		for _, n := range []uint64{3, 0} {
+			d := TraceDiagnostics{ProductsIdentityOnly: n, EBPFSendHookAttached: true}
+			c := deriveTraceCoverage(traceCoverageInput{Backend: backend, Diagnostics: d, Fanotify: fanotifyOutcome{State: fanotifyActive}})
+			g, ok := gapKinds(c)[GapProductsOutsiderUnguarded]
+			if n == 0 {
+				if ok {
+					t.Fatalf("%s: a gap with no identity-only product: %+v", backend, g)
+				}
+				continue
+			}
+			if !ok || g.Count != n {
+				t.Fatalf("%s: want %s with count %d, got %+v", backend, GapProductsOutsiderUnguarded, n, c.Gaps)
+			}
+			if c.Dimensions.Products.Complete {
+				t.Fatalf("%s: the products dimension is complete beside %s", backend, GapProductsOutsiderUnguarded)
+			}
+			if dims := gapDimensionTable[GapProductsOutsiderUnguarded].dims; len(dims) != 1 || dims[0] != DimensionProducts {
+				t.Fatalf("%s maps to %v, want products only (it gates H10, never the files)", GapProductsOutsiderUnguarded, dims)
+			}
+		}
+	}
+}

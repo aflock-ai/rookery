@@ -1184,6 +1184,13 @@ type TraceDiagnostics struct {
 	// name rather than by the file each write reached (#15678).
 	EBPFWriteHooksMissing []string `json:"ebpfWriteHooksMissing,omitempty"`
 
+	// WrittenFilesRecorded counts the write-path events (a write that moved
+	// bytes, on a file the kernel named by inode) userspace kept, repeats
+	// of one file included. Zero beside unverified products means the
+	// kernel reported no write; non-zero means it reported writes that the
+	// files at the product paths do not match (ProductsUnverifiedBy).
+	WrittenFilesRecorded uint64 `json:"writtenFilesRecorded,omitempty"`
+
 	// PoolHashesDeferredToFanotify counts captured opens the eBPF hasher
 	// pool did not hash because fanotify already held the path's digest,
 	// which overwrites the pool's at merge anyway.
@@ -1381,6 +1388,32 @@ type TraceDiagnostics struct {
 	// maxProductsUnprovenPaths, sorted.
 	ProductsUnverified      uint64   `json:"productsUnverified,omitempty"`
 	ProductsUnverifiedPaths []string `json:"productsUnverifiedPaths,omitempty"`
+
+	// ProductsUnverifiedBy (eBPF) and ProductsUnprovenBy (ptrace) count the
+	// same products by why each is not bound to a write, one reason per
+	// product, so they add up to ProductsUnverified or ProductsUnproven:
+	// not-opened (the file at the path could not be opened as itself: gone,
+	// a symlink, unreadable), not-written (no file the trace saw written has
+	// its dev and ino), no-generation (one has, on a filesystem that reports
+	// no generation: overlayfs, tmpfs), generation-mismatch (one has, under
+	// another generation: a reused inode number), survivor-only (found by
+	// the survivor walk, its name in no record and its inode reached by no
+	// write the trace saw, or not bound by it), digest-mismatch (the
+	// written file does not hash to its close-write digest), no-digest (the
+	// written file could not be hashed). They tell "the kernel reported no
+	// write" from "it reported one the file does not match".
+	ProductsUnverifiedBy map[string]uint64 `json:"productsUnverifiedBy,omitempty"`
+	ProductsUnprovenBy   map[string]uint64 `json:"productsUnprovenBy,omitempty"`
+
+	// ProductsIdentityOnly counts the signed products proven by the identity
+	// of the file the trace saw written (dev, ino, generation) and nothing
+	// else. The identity survives every later write to the inode, so it does
+	// not exclude a process outside the trace that appended to, truncated or
+	// stored through a shared mapping of the file after the build's last
+	// write, or linked it over a product's name: the bytes signed may not be
+	// the build's (GapProductsOutsiderUnguarded). Set in Finalize, both
+	// backends.
+	ProductsIdentityOnly uint64 `json:"productsIdentityOnly,omitempty"`
 
 	// ProductsBirthBound counts the products bound to a file the trace saw
 	// written by dev, ino and birth time alone, on a filesystem that keeps
@@ -1961,6 +1994,14 @@ type CommandRun struct {
 	// productsUnproven: the products the last TraceOutputs admitted on their
 	// times alone, sorted (recordProductsUnproven).
 	productsUnproven []string
+	// productsUnprovenReason: why each of productsUnproven is (one of the
+	// unproven* reasons), for ProductsUnverifiedBy / ProductsUnprovenBy.
+	productsUnprovenReason map[string]string
+	// writtenFilesRecorded: the wrote events recordEBPFWrote kept.
+	writtenFilesRecorded uint64
+	// productsIdentityBound: the products the last TraceOutputs proved by the
+	// identity of the written file alone (ProductsIdentityOnly).
+	productsIdentityBound []string
 	// writeHooksMissing: the write-path hooks that did not attach; with any,
 	// written files are judged by name.
 	writeHooksMissing     []string
@@ -2529,6 +2570,18 @@ func signedUnprovenProducts(unproven []string, products map[string]attestation.P
 	return out
 }
 
+// Why a product is named unproven (TraceDiagnostics.ProductsUnverifiedBy),
+// in the order they are tried: the first that applies is the reason.
+const (
+	unprovenNotOpened          = "not-opened"
+	unprovenNotWritten         = "not-written"
+	unprovenNoGeneration       = "no-generation"
+	unprovenGenerationMismatch = "generation-mismatch"
+	unprovenSurvivorOnly       = "survivor-only"
+	unprovenDigestMismatch     = "digest-mismatch"
+	unprovenNoDigest           = "no-digest"
+)
+
 // maxProductsUnprovenPaths bounds the names kept in the diagnostics; the
 // count beside them is not bounded.
 const maxProductsUnprovenPaths = 32
@@ -2546,13 +2599,21 @@ func (rc *CommandRun) recordProductsUnproven(ctx *attestation.AttestationContext
 	unproven := signedUnprovenProducts(rc.productsUnproven, products, ok, rc.traceeWorkdir)
 	n := uint64(len(unproven))
 	paths := append([]string(nil), unproven[:min(len(unproven), maxProductsUnprovenPaths)]...)
+	var by map[string]uint64
+	for _, p := range unproven {
+		if by == nil {
+			by = make(map[string]uint64)
+		}
+		by[rc.productsUnprovenReason[p]]++
+	}
 	if rc.resolvedTraceBackend == TraceBackendEBPF {
-		d.ProductsUnverified, d.ProductsUnverifiedPaths = n, paths
+		d.ProductsUnverified, d.ProductsUnverifiedPaths, d.ProductsUnverifiedBy = n, paths, by
 	} else {
-		d.ProductsUnproven, d.ProductsUnprovenPaths = n, paths
+		d.ProductsUnproven, d.ProductsUnprovenPaths, d.ProductsUnprovenBy = n, paths, by
 	}
 	d.ProductsBirthBound = rc.productsBirthBound
-	if rc.Summary.Coverage != nil && n+d.ProductsBirthBound > 0 {
+	d.ProductsIdentityOnly = uint64(len(signedUnprovenProducts(rc.productsIdentityBound, products, ok, rc.traceeWorkdir)))
+	if rc.Summary.Coverage != nil && n+d.ProductsBirthBound+d.ProductsIdentityOnly > 0 {
 		rc.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{
 			Backend:     rc.resolvedTraceBackend,
 			Diagnostics: rc.Summary.Diagnostics,
@@ -2786,6 +2847,20 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// the trace) with no write the trace saw. Named and counted under
 	// GapProductsUnproven so a policy can tell them from proven ones.
 	unproven := make(map[string]bool)
+	// reason: why each unproven product is (the unproven* constants). The
+	// first reason recorded for a path stands.
+	reason := make(map[string]string)
+	markUnproven := func(p, why string) {
+		unproven[p] = true
+		if _, ok := reason[p]; !ok {
+			reason[p] = why
+		}
+	}
+	// identityBound: products proven by the identity of the file at the
+	// path alone (counted): nothing in the trace excludes a writer outside it
+	// that reached the same inode after the build's last write
+	// (GapProductsOutsiderUnguarded).
+	identityBound := make(map[string]bool)
 	// birthBound: of those, the files bound to a written file by dev, ino
 	// and birth time alone (GapProductsBirthBound).
 	birthBound := make(map[string]bool)
@@ -2804,7 +2879,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		}
 		if readPaths[p] {
 			if info, err := os.Stat(p); err == nil && !written.counted(p, info) {
-				unproven[p] = true
+				prod, ok := openProductAt(p, written)
+				markUnproven(p, written.unprovenReason(prod, ok))
+				prod.close()
 				if written.birthBoundAt(p, info) {
 					birthBound[p] = true
 				}
@@ -2888,8 +2965,14 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			continue
 		}
 		var digest map[string]string
+		// Why it is unproven, if it is, read from the descriptor before
+		// it closes.
+		why := unprovenNotOpened
 		if opened {
 			digest = prod.digest()
+			if !counted || digest == nil {
+				why = written.unprovenReason(prod, true)
+			}
 			prod.close()
 		} else {
 			if beforeProductHash != nil {
@@ -2898,7 +2981,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			digest = pathHashIfExists(p, []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
 		}
 		if !counted || digest == nil {
-			unproven[p] = true
+			markUnproven(p, why)
+		} else {
+			identityBound[p] = true
 		}
 		if weak {
 			birthBound[p] = true
@@ -2964,7 +3049,18 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 				}
 			}
 			out[path] = attestation.CaptureEntry{Digest: dm, Source: "trace-mtime-survivor"}
-			unproven[path] = true
+			// The reason still asks the file who it is, so a census can tell
+			// a written inode the walk found (no generation on overlayfs, a
+			// reused number) from a file nothing reported writing. The walk
+			// binds no product by identity, so one that matches is
+			// survivor-only too.
+			prod, opened := openProductAt(path, written)
+			why := written.unprovenReason(prod, opened)
+			prod.close()
+			if why == unprovenNotWritten || why == unprovenNoDigest {
+				why = unprovenSurvivorOnly
+			}
+			markUnproven(path, why)
 			return nil
 		})
 	}
@@ -2998,8 +3094,14 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// rather than by name later in the product attestor.
 	for path, raw := range rc.fanotifyProductDigests {
 		prod, ok := openProductAt(path, written)
-		if !ok || !prod.counted || prod.digest()["sha256"] != fmt.Sprintf("%x", raw[:]) {
-			unproven[path] = true
+		if !ok || !prod.counted {
+			markUnproven(path, written.unprovenReason(prod, ok))
+		} else if d := prod.digest(); d == nil {
+			markUnproven(path, unprovenNoDigest)
+		} else if d["sha256"] != fmt.Sprintf("%x", raw[:]) {
+			markUnproven(path, unprovenDigestMismatch)
+		} else {
+			identityBound[path] = true
 		}
 		prod.close()
 	}
@@ -3008,18 +3110,25 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		if ok && prod.counted {
 			if d := prod.digest(); d != nil {
 				out[path] = attestation.CaptureEntry{Digest: d, Source: "fanotify-close-write-unresolved"}
+				identityBound[path] = true
 				prod.close()
 				continue
 			}
 		}
+		markUnproven(path, written.unprovenReason(prod, ok))
 		prod.close()
-		unproven[path] = true
 	}
 	rc.productsUnproven = rc.productsUnproven[:0]
+	rc.productsUnprovenReason = make(map[string]string)
+	rc.productsIdentityBound = rc.productsIdentityBound[:0]
 	rc.productsBirthBound = 0
 	for path := range out {
+		if identityBound[path] && !unproven[path] {
+			rc.productsIdentityBound = append(rc.productsIdentityBound, path)
+		}
 		if unproven[path] {
 			rc.productsUnproven = append(rc.productsUnproven, path)
+			rc.productsUnprovenReason[path] = reason[path]
 			if birthBound[path] {
 				rc.productsBirthBound++
 			}
@@ -3328,6 +3437,36 @@ func (w writeEvidence) counted(p string, info os.FileInfo) bool {
 	}
 	_, hit := w.files[got]
 	return hit
+}
+
+// unprovenReason names why the product open as prod (ok false: it could not
+// be opened as itself) is not proven: the first of the unproven* reasons
+// that applies, read from the descriptor as countedFile reads it. A counted
+// one is unproven only for want of a digest.
+func (w writeEvidence) unprovenReason(prod *openProduct, ok bool) string {
+	if !ok || prod == nil || !prod.info.Mode().IsRegular() {
+		return unprovenNotOpened
+	}
+	if prod.counted {
+		return unprovenNoDigest
+	}
+	id, has := fileIDOf(prod.info)
+	if !has {
+		return unprovenNotOpened
+	}
+	if _, hit := w.inodes[id]; !hit {
+		return unprovenNotWritten
+	}
+	if readFileGeneration == nil {
+		return unprovenNoGeneration
+	}
+	switch _, err := readFileGeneration(prod.f); {
+	case errors.Is(err, errNoGeneration):
+		return unprovenNoGeneration
+	case err != nil:
+		return unprovenNotOpened
+	}
+	return unprovenGenerationMismatch
 }
 
 // countedFile is counted for an open file, which fstats as info: the
@@ -4143,6 +4282,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.EBPFMmapsUnnamed = r.ebpfMmapsUnnamed
 			r.Summary.Diagnostics.EBPFSendHookAttached = r.ebpfSendHookAttached
 			r.Summary.Diagnostics.EBPFWriteHooksMissing = r.writeHooksMissing
+			r.Summary.Diagnostics.WrittenFilesRecorded = r.writtenFilesRecorded
 			r.Summary.Diagnostics.PoolHashesDeferredToFanotify = r.poolHashesDeferred
 			r.Summary.Diagnostics.OpensRecorded, r.Summary.Diagnostics.FanotifyOnlyOpens =
 				countOpens(r.Processes, r.fanotifyOnlyDigests, execLoaderDigests)
