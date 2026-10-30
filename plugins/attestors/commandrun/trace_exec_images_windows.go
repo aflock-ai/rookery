@@ -14,6 +14,9 @@
 
 package commandrun
 
-// execLoaderDigests: Windows has no fanotify, so nothing reaches countOpens's
+// execLoaderNames: Windows has no fanotify, so nothing reaches countOpens's
 // loader lookup.
-func execLoaderDigests([]ProcessInfo) map[string]bool { return nil }
+func execLoaderNames([]ProcessInfo) execNames { return nil }
+
+// programNames: Windows has no fanotify, so no exec image is matched by name.
+func programNames(string) []string { return nil }

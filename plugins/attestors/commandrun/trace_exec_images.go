@@ -36,10 +36,11 @@ import (
 // loss.
 const maxLoaderLookupBytes = 64 << 20
 
-// execLoaderDigests returns the SHA-256 digests of the ELF interpreters the
-// kernel opened to exec the trace's processes (#15596 review: a dynamic
-// program with no DT_NEEDED makes no open syscall, so its loader is the only
-// file fanotify sees).
+// execLoaderNames returns the ELF interpreters the kernel opened to exec the
+// trace's processes (#15596 review: a dynamic program with no DT_NEEDED makes
+// no open syscall, so its loader is the only file fanotify sees), and the
+// interpreters #! scripts named, each under the names it was opened by, with
+// the SHA-256 digest of the bytes read here.
 //
 // Only bytes the trace vouches for name a loader. The program (or, for a #!
 // script, the interpreter the line names) is read once, through one
@@ -50,8 +51,8 @@ const maxLoaderLookupBytes = 64 << 20
 // change (rootOnlyPath) and be a regular file owned by root and writable by
 // nobody else, the shape of every system loader, so a tracee cannot point an
 // exclusion at another file.
-func execLoaderDigests(processes []ProcessInfo) map[string]bool {
-	out := map[string]bool{}
+func execLoaderNames(processes []ProcessInfo) execNames {
+	out := execNames{}
 	sha := cryptoutil.DigestValue{Hash: crypto.SHA256}
 	loaders := map[string]bool{}
 	for i := range processes {
@@ -68,6 +69,11 @@ func execLoaderDigests(processes []ProcessInfo) map[string]bool {
 			if b == nil || !want[imageSHA256Hex(b)] {
 				break
 			}
+			if path != p.Program {
+				for _, name := range programNames(path) {
+					out.add(name, imageSHA256Hex(b))
+				}
+			}
 			if interp := elfInterpreter(b); interp != "" {
 				loaders[interp] = true
 				break
@@ -81,10 +87,40 @@ func execLoaderDigests(processes []ProcessInfo) map[string]bool {
 			continue
 		}
 		if b, _ := readImage(resolved, true); b != nil {
-			out[imageSHA256Hex(b)] = true
+			h := imageSHA256Hex(b)
+			if cleanAbs(l) {
+				out.add(l, h)
+			}
+			out.add(resolved, h)
 		}
 	}
 	return out
+}
+
+// programNames returns the names under which fanotify can report the file an
+// exec of prog opened: prog itself when it is already a clean absolute name,
+// and the file it resolves to when only root could have changed what it
+// leads to (rootOnlyPath; the exec names /bin/cat where fanotify reports
+// /usr/bin/cat on a merged-/usr host). A name is never cleaned lexically: the
+// kernel resolves a symlink before a ".." after it, so /w/link/../tool runs
+// link's target's sibling, not /w/tool (Codex review of #15644). A relative
+// name, or one with "." or ".." components through a path the build could
+// change, gives nothing: the file is then a material, not an image.
+func programNames(prog string) []string {
+	var names []string
+	if cleanAbs(prog) {
+		names = append(names, prog)
+	}
+	if r, ok := rootOnlyPath(prog); ok && (len(names) == 0 || r != names[0]) {
+		names = append(names, r)
+	}
+	return names
+}
+
+// cleanAbs reports whether p is absolute and has no ".", ".." or empty
+// component, so that it names what the kernel resolves without rewriting.
+func cleanAbs(p string) bool {
+	return strings.HasPrefix(p, "/") && filepath.Clean(p) == p
 }
 
 // maxPathLinks bounds the symlinks rootOnlyPath follows, as the kernel's

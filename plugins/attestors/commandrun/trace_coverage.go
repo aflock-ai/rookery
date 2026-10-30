@@ -333,39 +333,70 @@ func opensUnrecordedCount(d TraceDiagnostics) uint64 {
 // countOpens returns the opens the trace recorded across processes, and the
 // fanotify-only files (path -> hex SHA-256) that are not an exec image: the
 // kernel opens a program, and its ELF interpreter, to exec it; fanotify sees
-// those opens and no tracer records them as opens. A recorded program or image
-// digest is always left out. Interpreters are looked up (loaders, which reads
-// files) only when the trace recorded no open, the one case where the count
-// decides a gap. Images are matched by digest, not path, since the exec names
-// /bin/cat where fanotify reads /usr/bin/cat on a merged-/usr host.
-func countOpens(processes []ProcessInfo, fanotifyOnly map[string]string, loaders func([]ProcessInfo) map[string]bool) (recorded, unrecorded uint64) {
-	images := recordedImageDigests(processes)
+// those opens and no tracer records them as opens. A file is an exec image
+// only under a name the exec opened AND with the digest recorded for it
+// (execNames): a byte-identical copy the build read is an open. Interpreters
+// are looked up (loaders, which reads files) only when the trace recorded no
+// open, the one case where the count decides a gap.
+func countOpens(processes []ProcessInfo, fanotifyOnly map[string]string, loaders func([]ProcessInfo) execNames) (recorded, unrecorded uint64) {
+	images := recordedImageNames(processes)
 	for i := range processes {
 		recorded += uint64(len(processes[i].OpenedFiles)) + uint64(len(processes[i].UnhashedOpens))
 	}
 	if recorded == 0 && len(fanotifyOnly) > 0 && loaders != nil {
-		for h := range loaders(processes) {
-			images[h] = true
-		}
+		images.merge(loaders(processes))
 	}
-	for _, h := range fanotifyOnly {
-		if !images[h] {
+	for p, h := range fanotifyOnly {
+		if !images.has(p, h) {
 			unrecorded++
 		}
 	}
 	return recorded, unrecorded
 }
 
-// recordedImageDigests returns the SHA-256 program and image digests the
-// trace recorded for its processes.
-func recordedImageDigests(processes []ProcessInfo) map[string]bool {
-	out := map[string]bool{}
+// execNames maps each name under which the kernel opened a file to exec a
+// recorded process to the SHA-256 digests (hex) that file was recorded or
+// verified to hold. A fanotify-only file is an exec image only when both its
+// name and its digest are here: the digest alone names no file, since the
+// build can read a copy of a program it ran (Codex review of #15644).
+type execNames map[string]map[string]bool
+
+func (n execNames) add(name, h string) {
+	if name == "" || h == "" {
+		return
+	}
+	if n[name] == nil {
+		n[name] = map[string]bool{}
+	}
+	n[name][h] = true
+}
+
+func (n execNames) has(name, h string) bool { return n[name][h] }
+
+func (n execNames) merge(o execNames) {
+	for name, hs := range o {
+		for h := range hs {
+			n.add(name, h)
+		}
+	}
+}
+
+// recordedImageNames returns, for each recorded process, the names its
+// program was opened under (programNames) paired with the program digest the
+// trace recorded for that name. The image digest (ExeDigest) is not paired
+// with them: for a #! script it is the interpreter's, and the script's name
+// can be repointed at a copy of the interpreter the build then reads (Codex
+// review of #15644). An interpreter is an image only under the name the #!
+// line gives, read and verified by execLoaderNames. A record with no program
+// digest names no image: its file stays counted, which errs toward reporting
+// a read.
+func recordedImageNames(processes []ProcessInfo) execNames {
+	out := execNames{}
 	sha := cryptoutil.DigestValue{Hash: crypto.SHA256}
 	for i := range processes {
-		for _, ds := range []cryptoutil.DigestSet{processes[i].ProgramDigest, processes[i].ExeDigest} {
-			if h := ds[sha]; h != "" {
-				out[h] = true
-			}
+		h := processes[i].ProgramDigest[sha]
+		for _, name := range programNames(processes[i].Program) {
+			out.add(name, h)
 		}
 	}
 	return out

@@ -4301,7 +4301,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.WrittenFilesRecorded = r.writtenFilesRecorded
 			r.Summary.Diagnostics.PoolHashesDeferredToFanotify = r.poolHashesDeferred
 			r.Summary.Diagnostics.OpensRecorded, r.Summary.Diagnostics.FanotifyOnlyOpens =
-				countOpens(r.Processes, r.fanotifyOnlyDigests, execLoaderDigests)
+				countOpens(r.Processes, r.fanotifyOnlyDigests, execLoaderNames)
 			if d := r.Summary.Diagnostics; d.OpensRecorded == 0 && d.FanotifyOnlyOpens > 0 {
 				log.Errorf("(trace) the tracer recorded no open while fanotify hashed %d files the build opened: "+
 					"the trace lost them (coverage gap %s)", d.FanotifyOnlyOpens, GapOpensUnrecorded)

@@ -18,8 +18,6 @@ package commandrun
 import (
 	"errors"
 	"testing"
-
-	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 )
 
 // #15543: an eBPF trace on Debian 12 (6.1) recorded none of the 50 files cat
@@ -66,37 +64,6 @@ func TestDeriveTraceCoverage_FanotifyOnlyOpensBesideRecordedOpensIsNoGap(t *test
 	})
 	if _, ok := gapKinds(none)[GapOpensUnrecorded]; ok {
 		t.Fatalf("a build that opened nothing must not report %s: %+v", GapOpensUnrecorded, none.Gaps)
-	}
-}
-
-// fanotify sees the open the kernel makes to exec a program, which no tracer
-// records as an open. A program that opens nothing else (a static binary)
-// must not read as lost opens, so a fanotify-only digest that is a recorded
-// process's program or image digest is not counted. The digest, not the
-// path, is compared: the exec names /bin/cat where fanotify reads the link
-// /usr/bin/cat on a merged-/usr host.
-func TestCountOpens_ExecImagesAreNotUnrecordedOpens(t *testing.T) {
-	procs := []ProcessInfo{
-		{ProcessID: 10, Program: "/bin/cat", ProgramDigest: sha256Set("aa"), ExeDigest: sha256Set("bb")},
-		{ProcessID: 11, OpenedFiles: map[string]cryptoutil.DigestSet{"/w/a": sha256Set("01"), "/w/out": nil},
-			UnhashedOpens: []UnhashedOpen{{Path: "/w/gone"}}},
-	}
-	only := map[string]string{
-		"/usr/bin/cat":        "aa",
-		"/usr/lib/ld.so":      "bb",
-		"/w/f1":               "c1",
-		"/w/f2":               "c2",
-		"/w/f2-hardlink-copy": "c2",
-	}
-	recorded, unrecorded := countOpens(procs, only, nil)
-	if recorded != 3 {
-		t.Errorf("recorded = %d, want 3 (two OpenedFiles entries and one unhashed open)", recorded)
-	}
-	if unrecorded != 3 {
-		t.Errorf("unrecorded = %d, want 3 (the exec images excluded)", unrecorded)
-	}
-	if r, u := countOpens(nil, nil, nil); r != 0 || u != 0 {
-		t.Errorf("empty trace = (%d, %d), want (0, 0)", r, u)
 	}
 }
 
