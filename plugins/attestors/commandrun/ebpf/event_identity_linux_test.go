@@ -185,11 +185,13 @@ func TestPruneWriteHooksDropsAbsentAndMisShapedTargets(t *testing.T) {
 			return 0, false // inlined or renamed
 		case "do_splice":
 			return 5, true // another signature
-		case "vfs_write":
-			return 4, true
-		default:
-			return 6, true
 		}
+		for _, h := range writeHooks {
+			if h.target == name {
+				return h.nargs, true
+			}
+		}
+		return 0, false
 	})
 	for _, name := range WriteHookPrograms() {
 		_, kept := spec.Programs[name]

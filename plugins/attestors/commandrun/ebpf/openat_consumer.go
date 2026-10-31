@@ -477,14 +477,18 @@ type Consumer struct {
 	wroteHooks []string
 	// openHooks are the open-family entry symbols whose entry probe attached
 	// (OpenHooksAttached).
-	openHooks      []string
-	coll           *ebpf.Collection
-	links          []link.Link
-	reader         *ringbuf.Reader
-	readRec        ringbuf.Record // reused across Read() calls (single consumer)
-	watchedPids    *ebpf.Map      // BPF_MAP_TYPE_HASH: pid -> 1
-	filterFlag     *ebpf.Map      // BPF_MAP_TYPE_ARRAY[1]: byte
-	rootParentTgid *ebpf.Map      // BPF_MAP_TYPE_ARRAY[1]: u32
+	openHooks []string
+	// wroteHooksNotInKernel are the write-path programs whose kernel
+	// function this kernel lacks and whose writes go through another hook
+	// (pruneWriteHooks): not applicable, so not missing.
+	wroteHooksNotInKernel []string
+	coll                  *ebpf.Collection
+	links                 []link.Link
+	reader                *ringbuf.Reader
+	readRec               ringbuf.Record // reused across Read() calls (single consumer)
+	watchedPids           *ebpf.Map      // BPF_MAP_TYPE_HASH: pid -> 1
+	filterFlag            *ebpf.Map      // BPF_MAP_TYPE_ARRAY[1]: byte
+	rootParentTgid        *ebpf.Map      // BPF_MAP_TYPE_ARRAY[1]: u32
 	// closeLink is fentry/__fput, attached, until TakeCloseWatch hands it
 	// over (release closes it otherwise).
 	closeLink link.Link
@@ -566,7 +570,7 @@ func Open() (*Consumer, error) {
 	}
 	knameInline := selectKnameVariant(spec, kernelRunsBPFLoop())
 	funcArgs := kernelFuncArgs()
-	bornPruned := pruneForKernel(spec, funcArgs)
+	notInKernel, bornPruned := pruneForKernel(spec, funcArgs)
 	kver, kverErr := unameKernelVersionCode()
 	if kverErr != nil {
 		kver = 0
@@ -677,7 +681,7 @@ func Open() (*Consumer, error) {
 			return nil, err
 		}
 		knameInline2 := selectKnameVariant(spec2, kernelRunsBPFLoop())
-		bornPruned = pruneForKernel(spec2, funcArgs)
+		notInKernel, bornPruned = pruneForKernel(spec2, funcArgs)
 		pruneOpenCapture(spec2, runtime.GOARCH, kver, funcArgs, os.Getenv(openCaptureEnv))
 		if kverErr == nil {
 			for _, ps := range spec2.Programs {
@@ -814,17 +818,27 @@ func Open() (*Consumer, error) {
 	// Bytes reaching a regular file (#15678): one fexit per write path, each
 	// naming the file its call returned > 0 on. A path whose program was
 	// pruned (pruneWriteHooks) or did not attach is missing from
-	// WroteHooksAttached; the caller then treats the run as uncovered.
+	// WroteHooksAttached; the caller then treats the run as uncovered (a
+	// required path) or that channel as unseen.
+	required := RequiredWriteHookPrograms()
+	c.wroteHooksNotInKernel = notInKernel
 	for _, name := range WriteHookPrograms() {
+		if slices.Contains(notInKernel, name) {
+			continue // no such kernel function: its writes go through another hook
+		}
 		hook := strings.Replace(name, "fexit_", "fexit/", 1)
+		effect := "files written only this way are not bound to the file the kernel wrote"
+		if slices.Contains(required, name) {
+			effect = "written files are judged by name only"
+		}
 		prog, ok := coll.Programs[name]
 		if !ok {
-			fmt.Fprintf(os.Stderr, "cilock-ebpf: this kernel has no matching %s; written files are judged by name only\n", hook)
+			fmt.Fprintf(os.Stderr, "cilock-ebpf: this kernel has no matching %s; %s\n", hook, effect)
 			continue
 		}
 		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "cilock-ebpf: %s attach failed (%s); written files are judged by name only\n", hook, verboseErr(err))
+			fmt.Fprintf(os.Stderr, "cilock-ebpf: %s attach failed (%s); %s\n", hook, verboseErr(err), effect)
 			continue
 		}
 		c.links = append(c.links, l)
@@ -2314,6 +2328,14 @@ const (
 	WroteSplice        = 5 // splice from a pipe
 )
 
+// The write paths that name the real file under a stacked filesystem, so one
+// write on overlayfs reports two identities: the overlay's (vfs_write) and
+// the upper layer's (one of these).
+const (
+	WroteIterWrite   = 9  // vfs_iter_write: overlayfs to 6.6, nfsd, loop
+	WroteBackingFile = 10 // backing_file_write_iter: overlayfs 6.8+, fuse passthrough
+)
+
 func decodeWriteEvent(raw []byte) (*WriteEvent, error) {
 	if len(raw) < writeEventSize {
 		return nil, fmt.Errorf("write event too short: %d < %d", len(raw), writeEventSize)
@@ -2515,6 +2537,16 @@ func (c *Consumer) WroteHooksAttached() []string {
 		return nil
 	}
 	return c.wroteHooks
+}
+
+// WroteHooksNotInKernel names the write-path programs not attached because
+// this kernel has no such function and its writes go through another hook
+// (backing_file_write_iter before 6.8): not applicable, not missing.
+func (c *Consumer) WroteHooksNotInKernel() []string {
+	if c == nil {
+		return nil
+	}
+	return c.wroteHooksNotInKernel
 }
 
 func (c *Consumer) Close() error {

@@ -1251,6 +1251,13 @@ type TraceDiagnostics struct {
 	// name rather than by the file each write reached (#15678).
 	EBPFWriteHooksMissing []string `json:"ebpfWriteHooksMissing,omitempty"`
 
+	// EBPFWriteHooksNotInKernel names the write-path probes not attached
+	// because this kernel has no such function and its writes go through
+	// another probe (fexit on backing_file_write_iter before 6.8, where
+	// overlayfs writes through vfs_iter_write). Information only: not missing,
+	// no gap.
+	EBPFWriteHooksNotInKernel []string `json:"ebpfWriteHooksNotInKernel,omitempty"`
+
 	// WrittenFilesRecorded counts the write-path events (a write that moved
 	// bytes, on a file the kernel named by inode) userspace kept, repeats
 	// of one file included. Zero beside unverified products means the
@@ -2107,7 +2114,10 @@ type CommandRun struct {
 	productsIdentityBound []string
 	// writeHooksMissing: the write-path hooks that did not attach; with any,
 	// written files are judged by name.
-	writeHooksMissing     []string
+	writeHooksMissing []string
+	// writeHooksNotInKernel: the channel hooks not applicable on this kernel
+	// (EBPFWriteHooksNotInKernel).
+	writeHooksNotInKernel []string
 	execCmdlinesTruncated uint64
 	poolHashesDeferred    uint64
 	eventsRejected        uint64
@@ -4408,6 +4418,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.EBPFMmapsUnnamed = r.ebpfMmapsUnnamed
 			r.Summary.Diagnostics.EBPFSendHookAttached = r.ebpfSendHookAttached
 			r.Summary.Diagnostics.EBPFWriteHooksMissing = r.writeHooksMissing
+			r.Summary.Diagnostics.EBPFWriteHooksNotInKernel = r.writeHooksNotInKernel
 			r.Summary.Diagnostics.WrittenFilesRecorded = r.writtenFilesRecorded
 			r.Summary.Diagnostics.PoolHashesDeferredToFanotify = r.poolHashesDeferred
 			r.Summary.Diagnostics.OpensRecorded, r.Summary.Diagnostics.FanotifyOnlyOpens =

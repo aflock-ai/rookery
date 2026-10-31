@@ -2920,11 +2920,27 @@ int BPF_PROG(fentry_security_file_permission, struct file *file, int mask)
 //   vfs_copy_file_range  copy_file_range(2): file_out
 //   do_splice_direct     sendfile(2), and copy_file_range's splice fallback: out
 //   do_splice            splice(2) from a pipe into a file: out
+//
+// A stacked filesystem writes its real file through one of two calls, and
+// the struct file each gets is the real one (upper layer, backing file), so
+// its record names the inode on the filesystem under the stack. The outer
+// vfs_write record names the stacked inode (overlayfs: the overlay's dev,
+// generation 0); both land, as two identities of one write, and userspace
+// binds a product on the stack through the real one.
+//
+//   vfs_iter_write          overlayfs 5.10-6.6 (ovl_write_iter), and inside
+//                           backing_file_write_iter from 6.8; also nfsd,
+//                           loop, splice-to-file before 6.5: file
+//   backing_file_write_iter overlayfs 6.8+, fuse passthrough 6.9+: file
+//
+// Ids 6-8 are kept for the fallocate, truncate and reflink channels.
 #define WROTE_WRITE        1
 #define WROTE_WRITEV       2
 #define WROTE_COPY_RANGE   3
 #define WROTE_SPLICE_DIR   4
 #define WROTE_SPLICE       5
+#define WROTE_ITER_WRITE   9
+#define WROTE_BACKING      10
 
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -3008,6 +3024,24 @@ SEC("fexit/do_splice")
 int BPF_PROG(fexit_do_splice, struct file *in, loff_t *off_in, struct file *out, loff_t *off_out, size_t len, unsigned int flags, long ret)
 {
     emit_wrote(out, ret, WROTE_SPLICE);
+    return 0;
+}
+
+// vfs_iter_write(file, iter, ppos, flags): exported at every supported tag.
+SEC("fexit/vfs_iter_write")
+int BPF_PROG(fexit_vfs_iter_write, struct file *file, void *iter, loff_t *ppos, int flags, long ret)
+{
+    emit_wrote(file, ret, WROTE_ITER_WRITE);
+    return 0;
+}
+
+// backing_file_write_iter(file, iter, iocb, ..., ctx): five arguments at
+// every tag that has it, and only the first (the backing file) and the return are read. Absent before 6.8, where
+// userspace prunes it.
+SEC("fexit/backing_file_write_iter")
+int BPF_PROG(fexit_backing_file_write_iter, struct file *file, void *iter, void *iocb, void *arg3, void *bctx, long ret)
+{
+    emit_wrote(file, ret, WROTE_BACKING);
     return 0;
 }
 

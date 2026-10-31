@@ -25,22 +25,38 @@ import (
 // (CILOCK_SEC_WROTE), the kernel function it attaches to, and the argument
 // count the program's BPF_PROG signature assumes: an fexit reads its return
 // value at that index, so a kernel whose function takes another count must
-// not get the program.
+// not get the program. A channel hook covers a path a required hook does not
+// name the real file of; a kernel without it loses that channel only, and the
+// run names it, where a missing required hook turns written files off.
+// absentOK marks a channel whose kernel function exists only on some kernels
+// and whose writes, where it does not exist, go through another hook: a
+// kernel without the function loses nothing, so the hook is not applicable
+// there (not attached, not named missing). Present but pruned for its arity,
+// or failing to attach, it is missing like any other.
 type writeHook struct {
 	prog, target string
 	nargs        int
+	channel      bool
+	absentOK     bool
 }
 
+// The two channel hooks name the real file a stacked filesystem writes
+// through (overlayfs: the upper layer's inode, where vfs_write names the
+// overlay's): vfs_iter_write at every tag, backing_file_write_iter from 6.8.
+// Before 6.8 overlayfs writes its real file through vfs_iter_write, so a
+// kernel without backing_file_write_iter misses no write.
 var writeHooks = []writeHook{
-	{"fexit_vfs_write", "vfs_write", 4},
-	{"fexit_vfs_writev", "vfs_writev", 5},
-	{"fexit_vfs_copy_file_range", "vfs_copy_file_range", 6},
-	{"fexit_do_splice_direct", "do_splice_direct", 6},
-	{"fexit_do_splice", "do_splice", 6},
+	{"fexit_vfs_write", "vfs_write", 4, false, false},
+	{"fexit_vfs_writev", "vfs_writev", 5, false, false},
+	{"fexit_vfs_copy_file_range", "vfs_copy_file_range", 6, false, false},
+	{"fexit_do_splice_direct", "do_splice_direct", 6, false, false},
+	{"fexit_do_splice", "do_splice", 6, false, false},
+	{"fexit_vfs_iter_write", "vfs_iter_write", 4, true, false},
+	{"fexit_backing_file_write_iter", "backing_file_write_iter", 5, true, true},
 }
 
-// WriteHookPrograms names every write-path program, in a fixed order. Files
-// decide what a run wrote only when every one of them attached.
+// WriteHookPrograms names every write-path program, in a fixed order; a
+// missing one is named in the run's diagnostics.
 func WriteHookPrograms() []string {
 	out := make([]string, len(writeHooks))
 	for i, h := range writeHooks {
@@ -49,19 +65,38 @@ func WriteHookPrograms() []string {
 	return out
 }
 
+// RequiredWriteHookPrograms names the write-path programs files decide on:
+// written files are judged by identity only when every one of them attached.
+func RequiredWriteHookPrograms() []string {
+	var out []string
+	for _, h := range writeHooks {
+		if !h.channel {
+			out = append(out, h.prog)
+		}
+	}
+	return out
+}
+
 // pruneWriteHooks deletes from spec every write-path program whose target the
 // kernel lacks (no BTF, the function inlined or renamed) or whose argument
 // count differs from the program's, so one missing function cannot fail the
 // whole collection load. funcArgs reports a kernel function's argument count.
-func pruneWriteHooks(spec *ebpf.CollectionSpec, funcArgs func(name string) (int, bool)) {
+// It returns the absentOK channel programs pruned because the kernel has no
+// such function at all: not applicable on this kernel, never missing.
+func pruneWriteHooks(spec *ebpf.CollectionSpec, funcArgs func(name string) (int, bool)) (notInKernel []string) {
 	for _, h := range writeHooks {
 		if _, ok := spec.Programs[h.prog]; !ok {
 			continue
 		}
-		if n, ok := funcArgs(h.target); !ok || n != h.nargs {
+		n, ok := funcArgs(h.target)
+		if !ok || n != h.nargs {
 			delete(spec.Programs, h.prog)
 		}
+		if !ok && h.channel && h.absentOK {
+			notInKernel = append(notInKernel, h.prog)
+		}
 	}
+	return notInKernel
 }
 
 // pruneForKernel is every pruning Open applies to a spec before loading it:
@@ -69,10 +104,11 @@ func pruneWriteHooks(spec *ebpf.CollectionSpec, funcArgs func(name string) (int,
 // kernel lacks. It returns pruneBornHooks's reasons. A test that hands the
 // embedded object to the kernel prunes through this too (embeddedObjectSpec),
 // or it fails on every kernel that lacks a hook Open would have dropped
-// (security_file_truncate before 6.2).
-func pruneForKernel(spec *ebpf.CollectionSpec, funcArgs func(name string) (int, bool)) map[string]string {
-	pruneWriteHooks(spec, funcArgs)
-	return pruneBornHooks(spec, funcArgs)
+// (security_file_truncate before 6.2). It also returns pruneWriteHooks's
+// not-applicable channel programs.
+func pruneForKernel(spec *ebpf.CollectionSpec, funcArgs func(name string) (int, bool)) (notInKernel []string, born map[string]string) {
+	notInKernel = pruneWriteHooks(spec, funcArgs)
+	return notInKernel, pruneBornHooks(spec, funcArgs)
 }
 
 // kernelFuncArgs is funcArgs from the running kernel's BTF; with no kernel

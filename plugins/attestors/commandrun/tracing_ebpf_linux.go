@@ -47,6 +47,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -757,7 +758,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.ringbufDropReadTap = rDrops
 	pctx.mu.Lock()
 	r.ebpfSendHookAttached = consumer.SendHookAttached()
-	r.setWriteHooks(consumer.WroteHooksAttached())
+	r.setWriteHooks(consumer.WroteHooksAttached(), consumer.WroteHooksNotInKernel())
 	// Read before Close: the counts live on the links Close releases.
 	r.probeMisses = ebpfProbeMisses(consumer.ProbesMissed())
 	r.openWitness = ebpfOpenWitness(consumer.OpenWitness())
@@ -1609,12 +1610,18 @@ func addWrittenFile(pctx *ptraceContext, ev *ebpf.SecurityEvent, id fileID, mapp
 // writeHooksMissing names the write-path programs not in attached, in
 // ebpf.WriteHookPrograms order.
 func writeHooksMissing(attached []string) []string {
+	return writeHooksMissingFrom(ebpf.WriteHookPrograms(), attached)
+}
+
+// writeHooksMissingFrom names the programs of want not in attached, in
+// want's order.
+func writeHooksMissingFrom(want, attached []string) []string {
 	have := make(map[string]bool, len(attached))
 	for _, a := range attached {
 		have[a] = true
 	}
 	var missing []string
-	for _, h := range ebpf.WriteHookPrograms() {
+	for _, h := range want {
 		if !have[h] {
 			missing = append(missing, h)
 		}
@@ -1623,13 +1630,26 @@ func writeHooksMissing(attached []string) []string {
 }
 
 // setWriteHooks records which write paths reported their files. Files decide
-// only when all did: a product written through an unhooked path would
-// otherwise have no evidence and be dropped. With any missing the run judges
-// written files by name, as it did before written files were tracked, and
-// the attestation lists the missing hooks.
-func (r *CommandRun) setWriteHooks(attached []string) {
-	r.writeHooksMissing = writeHooksMissing(attached)
-	r.writtenFilesSeen = len(r.writeHooksMissing) == 0
+// only when every required one did (ebpf.RequiredWriteHookPrograms): a
+// product written through an unhooked byte-counting path would otherwise
+// have no evidence and be dropped, so with any missing the run judges
+// written files by name, as it did before written files were tracked. A
+// missing channel hook leaves files deciding: a product written only that
+// way is unproven, not dropped. Either way the attestation lists every
+// missing hook. notInKernel are the channel hooks whose function this kernel
+// does not have and whose writes go through another hook
+// (backing_file_write_iter before 6.8): not applicable, so not missing; they
+// are listed apart, as information. A required hook is never excused.
+func (r *CommandRun) setWriteHooks(attached, notInKernel []string) {
+	required := ebpf.RequiredWriteHookPrograms()
+	r.writeHooksNotInKernel = nil
+	for _, h := range notInKernel {
+		if !slices.Contains(required, h) {
+			r.writeHooksNotInKernel = append(r.writeHooksNotInKernel, h)
+		}
+	}
+	r.writeHooksMissing = writeHooksMissing(append(append([]string(nil), attached...), r.writeHooksNotInKernel...))
+	r.writtenFilesSeen = len(writeHooksMissingFrom(required, attached)) == 0
 }
 
 func recordEBPFSecurity(pctx *ptraceContext, ev *ebpf.SecurityEvent, paths fdResolvedPaths) {

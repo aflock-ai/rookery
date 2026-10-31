@@ -14,6 +14,7 @@ package commandrun
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -195,7 +196,7 @@ func TestAMissingWriteHookFallsBackToNamesVisibly(t *testing.T) {
 	start := lagNow()
 	dir, p := renameFixture(t, start.Add(-500*time.Microsecond), "a.bin")
 	rc := lagRun(dir, start, inodeProc([]FileWrite{{Path: p[0], Bytes: countedWrite}}, nil))
-	rc.setWriteHooks(ebpf.WriteHookPrograms()[1:])
+	rc.setWriteHooks(ebpf.WriteHookPrograms()[1:], nil)
 	if rc.writtenFilesSeen {
 		t.Fatal("files decide with a write hook missing")
 	}
@@ -204,5 +205,55 @@ func TestAMissingWriteHookFallsBackToNamesVisibly(t *testing.T) {
 	}
 	if _, ok := rc.TraceOutputs()[p[0]]; !ok {
 		t.Fatal("a product written by name was dropped while a write hook was missing")
+	}
+}
+
+// Files decide on the five byte-counting hooks. A missing channel hook is
+// named and leaves files deciding. A channel hook whose function this kernel
+// lacks and whose writes go through another hook (backing_file_write_iter
+// before 6.8) is not applicable: neither missing nor a gap, listed apart. A
+// required hook is never excused that way.
+func TestChannelHooksAreNamedAndOnlyNotInKernelIsExcused(t *testing.T) {
+	const iter, backing = "fexit_vfs_iter_write", "fexit_backing_file_write_iter"
+	all := ebpf.WriteHookPrograms()
+	without := func(drop ...string) []string {
+		var out []string
+		for _, h := range all {
+			if !slices.Contains(drop, h) {
+				out = append(out, h)
+			}
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name               string
+		attached, notInKer []string
+		seen               bool
+		missing, excused   []string
+	}{
+		{"every hook attached", all, nil, true, nil, nil},
+		{"backing_file_write_iter not in the kernel (before 6.8)", without(backing), []string{backing}, true, nil, []string{backing}},
+		{"backing_file_write_iter in the kernel, not attached", without(backing), nil, true, []string{backing}, nil},
+		{"vfs_iter_write not attached", without(iter), nil, true, []string{iter}, nil},
+		{"a required hook claimed not in the kernel", without("fexit_vfs_write"), []string{"fexit_vfs_write"}, false, []string{"fexit_vfs_write"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rc := &CommandRun{}
+			rc.setWriteHooks(c.attached, c.notInKer)
+			if rc.writtenFilesSeen != c.seen {
+				t.Errorf("writtenFilesSeen = %v, want %v", rc.writtenFilesSeen, c.seen)
+			}
+			if !slices.Equal(rc.writeHooksMissing, c.missing) {
+				t.Errorf("missing = %v, want %v", rc.writeHooksMissing, c.missing)
+			}
+			if !slices.Equal(rc.writeHooksNotInKernel, c.excused) {
+				t.Errorf("not in kernel = %v, want %v", rc.writeHooksNotInKernel, c.excused)
+			}
+			cov := deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF,
+				Diagnostics: TraceDiagnostics{EBPFWriteHooksMissing: rc.writeHooksMissing, EBPFWriteHooksNotInKernel: rc.writeHooksNotInKernel}})
+			if _, gap := gapKinds(cov)[GapWriteHooksMissing]; gap != (len(c.missing) > 0) {
+				t.Errorf("%s gap = %v with missing %v", GapWriteHooksMissing, gap, c.missing)
+			}
+		})
 	}
 }
