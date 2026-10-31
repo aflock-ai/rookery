@@ -17,61 +17,116 @@
 package commandrun
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
-
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 )
 
-// eventAdmission decides which kernel events enter the trace. The kernel's
-// filter (emit_filter in openat_kprobe.bpf.c) already walked the event's
-// ancestry; the userspace watched set re-checks it against the pids it has
-// seen, and a process whose parent had emitted nothing yet (a shell
-// subshell that only forks, a JVM launcher) used to be discarded with all
-// its descendants: events-rejected-by-userspace on an ordinary build
-// (#13342). An event whose parent is not yet known is now held, under that
-// parent, until the parent is admitted, and replayed in arrival order.
+// eventAdmission decides how kernel events enter the trace. The kernel
+// already decided which tasks are the build's: emit_filter
+// (openat_kprobe.bpf.c) emits only their events and says in each header how
+// it knew. A task forked by a traced one carries task_storage.lineage, set on
+// the task itself at the fork, and its events carry HdrLineage: descent from
+// the build is proven. A task the kernel matched any other way (watched_pids,
+// its ancestor walk, a failed task-storage read) carries HdrHeuristic.
 //
-// When the trace's pids are this process's own (cilock runs in the host's
-// pid namespace, where the kernel's global pids are the ones /proc names),
-// a held event's ancestry is also read from /proc: a live parent that never
-// emitted an event but descends from a watched process admits the event at
-// once. In a nested pid namespace /proc would name other processes, so only
-// the replay applies.
+// Userspace used to re-decide from the pid numbers it had seen: an event
+// whose parent had not spoken was held under the parent's number, proven when
+// an event with that number was admitted, and rejected if none ever was. In a
+// container (a nested pid namespace) a parent that only forks never speaks,
+// and millions of its descendants' events per Go build were rejected
+// (#13342). And a pid number is not a task: a held event's parent can exit and
+// an unrelated task, even a lineage one, reuse its number, which then
+// "proved" the held event (Codex on #16187 and #16264). The same holds for a
+// number userspace already watches: the task behind it may have exited and
+// the number gone to a process that is not the build's.
 //
-// An event still held when the stream ends is counted as rejected, as
-// before: its ancestry never reached the trace.
+// So nothing is proven by a number. A lineage event is dispatched when it
+// arrives, proven. Every other event is dispatched when it arrives too, in
+// order, flagged HdrUnproven: it is in the trace and its process record says
+// descent unproven (heuristicEvents, groupOnly), so it is never signed as one
+// of the build's materials or products. Nothing is held and nothing is
+// rejected; only an event the trace stopped before recording counts as
+// rejected. A task lifetime identifier in the header (#16198, design #16202)
+// would let a heuristic event be proven; until then it is unproven.
 type eventAdmission struct {
+	// watched caches each admitted task's cwd, which resolves its relative
+	// paths. Its membership proves nothing.
 	watched *watchedSet
-	// held maps a parent tgid to the events waiting for it, in order.
-	held  map[uint32][]*ebpf.Event
-	nHeld int
-	// procRoot is "/proc"; tests point it at a fixture. "" disables the
-	// ancestry read.
-	procRoot string
+
+	// lineageEvents counts events admitted on the kernel's lineage bit.
+	lineageEvents uint64
+	// heuristicEvents counts events admitted without proven descent, and
+	// groupOnly their distinct processes (tgids).
+	heuristicEvents uint64
+	groupOnly       map[uint32]bool
 
 	rejected, execsRejected uint64
 }
 
-// maxHeldEvents bounds the memory the held events can take. Past it an
-// event that cannot be admitted is rejected at once.
-const maxHeldEvents = 1 << 16
-
-// maxAncestryDepth matches emit_filter's ancestor walk.
-const maxAncestryDepth = 6
-
-func newEventAdmission(watched *watchedSet, procRoot string) *eventAdmission {
-	return &eventAdmission{watched: watched, held: map[uint32][]*ebpf.Event{}, procRoot: procRoot}
+func newEventAdmission(watched *watchedSet) *eventAdmission {
+	return &eventAdmission{watched: watched, groupOnly: map[uint32]bool{}}
 }
 
-// hostPidNamespace reports whether the kernel's global pids are this
-// process's own: the BPF sentinel recorded cilock's global tgid as
-// rootParent, and it is our pid.
-func hostPidNamespace(rootParent uint32) bool {
-	return rootParent != 0 && int(rootParent) == os.Getpid()
+// eventNsTGID returns the task's tgid in cilock's own pid namespace, the one
+// its /proc shows; 0 when the kernel could not read it.
+func eventNsTGID(ev *ebpf.Event) uint32 {
+	switch {
+	case ev.Openat != nil:
+		return ev.Openat.NsTGID
+	case ev.Execve != nil:
+		return ev.Execve.NsTGID
+	case ev.FileOp != nil:
+		return ev.FileOp.NsTGID
+	case ev.Security != nil:
+		return ev.Security.NsTGID
+	case ev.Write != nil:
+		return ev.Write.NsTGID
+	case ev.Net != nil:
+		return ev.Net.NsTGID
+	case ev.Send != nil:
+		return ev.Send.NsTGID
+	}
+	return 0
+}
+
+// eventAdmissionFlags returns the header's admission bits.
+func eventAdmissionFlags(ev *ebpf.Event) ebpf.HeaderFlags {
+	switch {
+	case ev.Openat != nil:
+		return ev.Openat.Admission
+	case ev.Execve != nil:
+		return ev.Execve.Admission
+	case ev.FileOp != nil:
+		return ev.FileOp.Admission
+	case ev.Security != nil:
+		return ev.Security.Admission
+	case ev.Write != nil:
+		return ev.Write.Admission
+	case ev.Net != nil:
+		return ev.Net.Admission
+	case ev.Send != nil:
+		return ev.Send.Admission
+	}
+	return 0
+}
+
+// setEventAdmissionFlags writes the header's admission bits on ev.
+func setEventAdmissionFlags(ev *ebpf.Event, f ebpf.HeaderFlags) {
+	switch {
+	case ev.Openat != nil:
+		ev.Openat.Admission = f
+	case ev.Execve != nil:
+		ev.Execve.Admission = f
+	case ev.FileOp != nil:
+		ev.FileOp.Admission = f
+	case ev.Security != nil:
+		ev.Security.Admission = f
+	case ev.Write != nil:
+		ev.Write.Admission = f
+	case ev.Net != nil:
+		ev.Net.Admission = f
+	case ev.Send != nil:
+		ev.Send.Admission = f
+	}
 }
 
 // eventTask returns the task an event came from.
@@ -95,49 +150,40 @@ func eventTask(ev *ebpf.Event) (pid, tgid, ppid uint32, ok bool) {
 	return 0, 0, 0, false
 }
 
-// admit dispatches ev if its task is in the trace, then every held event the
-// admission unblocks; otherwise it holds ev. It reports false when dispatch
-// does (the trace is stopping).
-//
-// Events held for ev's ancestors arrived before ev, and some may be ev's own
-// process's (an open held, then a write admitted once its parent is known):
-// they are replayed first, oldest generation first, so the dispatcher sees
-// each process's syscalls in the order they were made. Without that the
-// write would be recorded before the open that names its descriptor.
+// admit dispatches ev in arrival order: proven when its header carries the
+// kernel's lineage bit, flagged HdrUnproven otherwise, whatever pid numbers
+// userspace has seen. It reports false when dispatch does (the trace is
+// stopping); ev is then counted as rejected.
 func (a *eventAdmission) admit(ev *ebpf.Event, dispatch func(*ebpf.Event) bool) bool {
 	pid, tgid, ppid, ok := eventTask(ev)
 	if !ok {
 		return true // no task: nothing the dispatcher records
 	}
-	// The parent may have joined the watched set without a release (the
-	// hasher's addAndReturnNew), so its held events are replayed here too.
-	replay := []uint32{ppid}
-	if !a.watched.matchAndAdd(pid, tgid, ppid) {
-		ancestors, ok := a.adoptByAncestry(pid, tgid, ppid)
-		if !ok {
-			a.hold(ppid, ev)
-			return true
-		}
-		replay = ancestors // oldest first, ending with ppid
-	}
-	if !a.release(replay, dispatch) {
-		a.reject(ev) // the trace stopped before recording it
-		return false
+	// The cwd snapshot is taken while the task is alive, for either kind.
+	a.watched.addTask(pid, tgid, ppid, eventNsTGID(ev))
+	if !eventAdmissionFlags(ev).Lineage() {
+		return a.admitUnproven(ev, dispatch)
 	}
 	if !dispatch(ev) {
 		a.reject(ev) // the trace stopped before recording it
 		return false
 	}
-	return a.release([]uint32{pid, tgid}, dispatch)
+	a.lineageEvents++
+	return true
 }
 
-func (a *eventAdmission) hold(ppid uint32, ev *ebpf.Event) {
-	if a.nHeld >= maxHeldEvents {
+// admitUnproven dispatches ev flagged: HdrUnproven on the event, so the
+// dispatcher marks the process record, plus the counters.
+func (a *eventAdmission) admitUnproven(ev *ebpf.Event, dispatch func(*ebpf.Event) bool) bool {
+	setEventAdmissionFlags(ev, eventAdmissionFlags(ev)|ebpf.HdrUnproven)
+	if !dispatch(ev) {
 		a.reject(ev)
-		return
+		return false
 	}
-	a.held[ppid] = append(a.held[ppid], ev)
-	a.nHeld++
+	_, tgid, _, _ := eventTask(ev)
+	a.heuristicEvents++
+	a.groupOnly[tgid] = true
+	return true
 }
 
 func (a *eventAdmission) reject(ev *ebpf.Event) {
@@ -145,121 +191,6 @@ func (a *eventAdmission) reject(ev *ebpf.Event) {
 	if ev.Execve != nil {
 		a.execsRejected++
 	}
-}
-
-// release dispatches the events held for each newly admitted task, and
-// transitively for the tasks those events admit.
-func (a *eventAdmission) release(queue []uint32, dispatch func(*ebpf.Event) bool) bool {
-	for len(queue) > 0 {
-		parent := queue[0]
-		queue = queue[1:]
-		evs := a.held[parent]
-		if len(evs) == 0 {
-			continue
-		}
-		delete(a.held, parent)
-		a.nHeld -= len(evs)
-		for i, ev := range evs {
-			pid, tgid, ppid, _ := eventTask(ev)
-			if !a.watched.matchAndAdd(pid, tgid, ppid) {
-				a.hold(ppid, ev) // cannot happen: its parent was just admitted
-				continue
-			}
-			if !dispatch(ev) {
-				// The trace stopped: this event and the rest of the batch
-				// were taken off the held set and will never be recorded,
-				// so they are counted here. Batches still held are counted
-				// by rejectHeld.
-				for _, lost := range evs[i:] {
-					a.reject(lost)
-				}
-				return false
-			}
-			queue = append(queue, pid, tgid)
-		}
-	}
-	return true
-}
-
-// flush runs when the event stream has ended: events whose parent was
-// admitted after they were held (by the hasher's own additions) are
-// dispatched, and the rest are counted as rejected.
-func (a *eventAdmission) flush(dispatch func(*ebpf.Event) bool) {
-	for {
-		var ready []uint32
-		for parent := range a.held {
-			if a.watched.has(parent) {
-				ready = append(ready, parent)
-			}
-		}
-		if len(ready) == 0 {
-			break
-		}
-		if !a.release(ready, dispatch) {
-			return
-		}
-	}
-	a.rejectHeld()
-}
-
-// rejectHeld counts every event still held as rejected.
-func (a *eventAdmission) rejectHeld() {
-	for parent, evs := range a.held {
-		for _, ev := range evs {
-			a.reject(ev)
-		}
-		delete(a.held, parent)
-	}
-	a.nHeld = 0
-}
-
-// adoptByAncestry admits a task whose parent has emitted nothing yet when
-// /proc shows the parent descending from a watched process, as the kernel's
-// ancestor walk did. Every process on the path is added to the watched set,
-// and returned oldest first, starting with the watched ancestor, so the
-// caller can replay what was held for them.
-func (a *eventAdmission) adoptByAncestry(pid, tgid, ppid uint32) ([]uint32, bool) {
-	if a.procRoot == "" || ppid == 0 {
-		return nil, false
-	}
-	chain := []uint32{ppid}
-	cur := ppid
-	for range maxAncestryDepth {
-		next, ok := readPPid(a.procRoot, cur)
-		if !ok || next == 0 || next == cur {
-			return nil, false
-		}
-		if a.watched.has(next) {
-			topDown := []uint32{next}
-			for i := len(chain) - 1; i >= 0; i-- {
-				parent := next
-				if i < len(chain)-1 {
-					parent = chain[i+1]
-				}
-				a.watched.addAndReturnNew(chain[i], parent)
-				topDown = append(topDown, chain[i])
-			}
-			return topDown, a.watched.matchAndAdd(pid, tgid, ppid)
-		}
-		chain = append(chain, next)
-		cur = next
-	}
-	return nil, false
-}
-
-// readPPid reads the PPid line of <procRoot>/<pid>/status.
-func readPPid(procRoot string, pid uint32) (uint32, bool) {
-	b, err := os.ReadFile(filepath.Join(procRoot, fmt.Sprint(pid), "status"))
-	if err != nil {
-		return 0, false
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(line, "PPid:"); ok {
-			n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
-			return uint32(n), err == nil //nolint:gosec // ParseUint bitSize 32 bounds n
-		}
-	}
-	return 0, false
 }
 
 // has reports whether pid is in the watched set.

@@ -115,10 +115,9 @@ const (
 )
 
 // Event sizes — must match the C structs in openat_kprobe.bpf.c. All
-// events share the cilock_evt_hdr (32 bytes); offsets follow.
+// events share the cilock_evt_hdr (cilockHdrSize, event_header.go); offsets
+// follow.
 const (
-	cilockHdrSize = 32
-
 	// openat_event: hdr(32) + dirfd(4) + path_len(4) + flags(4) + pad(4)
 	//             + size_at_open(8) + ino(8) + dev(4) + mode(4) + gen(4) + pad(4)
 	//             + comm(16) + path(4096) = 4192
@@ -266,27 +265,14 @@ type SendEvent struct {
 	Addr     [32]byte // destination sockaddr; zero past NameLen
 }
 
-// EventHeader is the common 24-byte preamble on every BPF event.
-type EventHeader struct {
-	EventType   uint32
-	TimestampNs uint64
-	PID         uint32
-	TGID        uint32
-	PPID        uint32
-	// NsTGID is TGID in cilock's own pid namespace (the kernel side reads
-	// it from the bootstrap sentinel), the namespace fanotify reports pids
-	// in; 0 when the kernel side could not read it. TGID is the kernel-global number, which differs from it when
-	// cilock runs in a container.
-	NsTGID uint32
-}
-
 // OpenatEvent is the Go-side decoding of the BPF openat event.
 type OpenatEvent struct {
 	TimestampNs uint64
 	PID         uint32
 	TGID        uint32
 	PPID        uint32
-	NsTGID      uint32 // see EventHeader.NsTGID
+	NsTGID      uint32      // see EventHeader.NsTGID
+	Admission   HeaderFlags // see EventHeader.Admission
 	Dirfd       int32
 	FD          int32 // kernel-returned fd (>=0 ok, <0 errno) — V1.3
 	PathLen     uint32
@@ -493,8 +479,9 @@ type Consumer struct {
 	// closeLink is fentry/__fput, attached, until TakeCloseWatch hands it
 	// over (release closes it otherwise).
 	closeLink link.Link
-	// lineageForks: fentry/wake_up_new_task is attached, the only hook that
-	// passes the fork lineage the close record trusts from parent to child.
+	// lineageForks: a hook that passes the fork lineage from parent to child
+	// is attached (tp_btf/sched_process_fork or fentry/wake_up_new_task).
+	// The close record trusts that lineage, and so does event admission.
 	lineageForks  bool
 	sentinelNonce *ebpf.Map // BPF_MAP_TYPE_ARRAY[1]: u64 per-run sentinel secret
 	ringbufDrops  *ebpf.Map // BPF_MAP_TYPE_PERCPU_ARRAY[2]: u64 drop counters
@@ -503,6 +490,10 @@ type Consumer struct {
 	// fills openWitness) is attached. Without it no open outside the
 	// hooked syscalls is counted (OpenWitness reports Attached false).
 	witnessAttached bool
+	// forkHooks are the lineage fork hooks that attached and
+	// forkHooksFailed the ones that were tried and did not (AdmissionCapture).
+	forkHooks, forkHooksFailed []string
+	admissionStats             *ebpf.Map // BPF_MAP_TYPE_PERCPU_ARRAY: u64, admission_stats
 	// The kprobe and kretprobe links (also in links), by where their missed
 	// count can be read (ProbesMissed): entryProbes and pmuReturns through
 	// link info only, tracefsReturns also from tracefs's kprobe_profile,
@@ -854,6 +845,25 @@ func Open() (*Consumer, error) {
 	// the kprobe attach below to avoid double-firing. If fentry
 	// fails (older kernel without fentry support, missing BTF),
 	// we fall back to the kprobe.
+	//
+	// tp_btf/sched_process_fork goes first: it marks lineage before the
+	// child can run and needs no trampoline, so it is the lineage hook on a
+	// kernel where fentry cannot attach (arm64 before 6.0). fentry still
+	// attaches beside it for io_uring workers, which never pass that
+	// tracepoint.
+	if prog, ok := coll.Programs["tp_btf_sched_process_fork"]; ok {
+		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+		if err == nil {
+			c.links = append(c.links, l)
+			c.lineageForks = true
+			c.forkHooks = append(c.forkHooks, "tp_btf/sched_process_fork")
+		} else {
+			c.forkHooksFailed = append(c.forkHooksFailed, "tp_btf/sched_process_fork")
+			fmt.Fprintf(os.Stderr,
+				"cilock-ebpf: tp_btf/sched_process_fork attach failed (%s); fork lineage rests on fentry/wake_up_new_task\n",
+				verboseErr(err))
+		}
+	}
 	fentryAttached := false
 	if fentryProg, ok := coll.Programs["fentry_wake_up_new_task"]; ok {
 		l, err := link.AttachTracing(link.TracingOptions{Program: fentryProg})
@@ -861,7 +871,9 @@ func Open() (*Consumer, error) {
 			c.links = append(c.links, l)
 			fentryAttached = true
 			c.lineageForks = true
+			c.forkHooks = append(c.forkHooks, "fentry/wake_up_new_task")
 		} else {
+			c.forkHooksFailed = append(c.forkHooksFailed, "fentry/wake_up_new_task")
 			fmt.Fprintf(os.Stderr,
 				"cilock-ebpf: fentry/wake_up_new_task attach failed (%s) — falling back to kprobe\n",
 				verboseErr(err))
@@ -1012,7 +1024,7 @@ func Open() (*Consumer, error) {
 			c.links = append(c.links, tpLink)
 		} else {
 			// Surface loud: without this the fork-chain watch
-			// propagation falls back to the clone-kretprobe + the
+			// propagation falls back to the other fork hooks + the
 			// ancestor-walk in emit_filter, which has measurable
 			// flake on deep fork trees (~20% of ForkChain tests).
 			// Operators should see this in logs.
@@ -1116,6 +1128,9 @@ func Open() (*Consumer, error) {
 	}
 	if w, ok := coll.Maps["open_witness"]; ok {
 		c.openWitness = w
+	}
+	if stats, ok := coll.Maps[admissionStatsMap]; ok {
+		c.admissionStats = stats
 	}
 
 	// The mutation hooks prove a name that crosses a mount only against
@@ -1233,8 +1248,7 @@ func (c *Consumer) RingbufCapacityBytes() int {
 var kretprobeMaxActive = 4096 // a var so a test can make it tiny
 
 // waitingReturns are the probed syscalls a caller can sit in for a long time:
-// opens wait for fanotify's permission answer, connect for the peer, and a
-// vfork parent until its child has exec'd (whose own opens wait too). Setting
+// opens wait for fanotify's permission answer and connect for the peer. Setting
 // a raised maxactive takes the tracefs kprobe interface, and each tracefs
 // probe costs about 10 ms to remove at the end of a trace (measured on
 // tracebench-1: all 16 return probes through tracefs added 0.2 s to every
@@ -1244,7 +1258,7 @@ var kretprobeMaxActive = 4096 // a var so a test can make it tiny
 // through tracefs, whose kprobe_profile is the only place its missed count
 // can be read.
 var waitingReturns = map[string]bool{
-	"open": true, "openat": true, "openat2": true, "creat": true, "connect": true, "vfork": true,
+	"open": true, "openat": true, "openat2": true, "creat": true, "connect": true,
 }
 
 // consumerSeq numbers the consumers of this process, so each one's tracefs
@@ -1662,9 +1676,9 @@ type CloserSeen struct {
 }
 
 // TakeCloseWatch hands over fentry/__fput and its maps; nil when the
-// program did not attach (no BTF, __fput not attachable) or the fork hook
-// that carries the build's lineage is a fallback that cannot (no
-// fentry/wake_up_new_task): a record that marks no closer the build's would
+// program did not attach (no BTF, __fput not attachable) or no fork hook
+// that carries the build's lineage attached (neither
+// tp_btf/sched_process_fork nor fentry/wake_up_new_task): a record that marks no closer the build's would
 // only look like one. The Consumer no longer closes them. Call it once,
 // before Close.
 func (c *Consumer) TakeCloseWatch() *CloseWatch {
@@ -2151,17 +2165,6 @@ func decodeEvent(raw []byte) (*Event, error) {
 	}
 }
 
-func decodeEventHeader(raw []byte) EventHeader {
-	return EventHeader{
-		EventType:   binary.LittleEndian.Uint32(raw[0:]),
-		TimestampNs: binary.LittleEndian.Uint64(raw[8:]),
-		PID:         binary.LittleEndian.Uint32(raw[16:]),
-		TGID:        binary.LittleEndian.Uint32(raw[20:]),
-		PPID:        binary.LittleEndian.Uint32(raw[24:]),
-		NsTGID:      binary.LittleEndian.Uint32(raw[28:]),
-	}
-}
-
 func decodeExecveEvent(raw []byte) (*ExecveEvent, error) {
 	if len(raw) < execveEventSize {
 		return nil, fmt.Errorf("execve event too short: %d < %d", len(raw), execveEventSize)
@@ -2641,6 +2644,7 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 		TGID:        h.TGID,
 		PPID:        h.PPID,
 		NsTGID:      h.NsTGID,
+		Admission:   h.Admission,
 		Dirfd:       int32(binary.LittleEndian.Uint32(raw[dirfdOff:])),
 		FD:          int32(binary.LittleEndian.Uint32(raw[fdOff:])),
 		PathLen:     binary.LittleEndian.Uint32(raw[pathLenOff:]),

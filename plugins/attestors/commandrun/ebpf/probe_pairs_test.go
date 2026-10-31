@@ -34,7 +34,7 @@ func TestUnpairedEntries(t *testing.T) {
 		"kprobe_creat_ia32", "kretprobe_creat_ia32",
 		"kprobe_execve_x64",
 		"kprobe_write_x64", "kretprobe_write_x64",
-		"kretprobe_vfork_x64",
+		"kretprobe_noentry_x64",
 	}
 	for _, tc := range []struct {
 		name     string
@@ -55,7 +55,7 @@ func TestUnpairedEntries(t *testing.T) {
 			[]string{"kprobe_write_x64"}},
 		// An entry with no return program in the build, and a return with no
 		// entry, are not pairs.
-		{"no partner in the build", []string{"kprobe_execve_x64", "kretprobe_vfork_x64"}, nil},
+		{"no partner in the build", []string{"kprobe_execve_x64", "kretprobe_noentry_x64"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := unpairedEntries(progs, func(p string) bool { return slices.Contains(tc.attached, p) })

@@ -328,6 +328,33 @@ func TestDeriveTraceCoverage_UserspaceRejectionsAreAGap(t *testing.T) {
 	}
 }
 
+// TestDeriveTraceCoverage_EBPFGroupOnlyProcessesAreAGap: processes the kernel
+// admitted by pid-number heuristics alone are in the trace, but their descent
+// from the build is not proven, so coverage says so; their unproven events
+// alone (no process count) do not invent a gap.
+func TestDeriveTraceCoverage_EBPFGroupOnlyProcessesAreAGap(t *testing.T) {
+	c := deriveTraceCoverage(traceCoverageInput{
+		Backend:     TraceBackendEBPF,
+		Fanotify:    fanotifyOutcome{State: fanotifyActive},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, EventsAdmittedUnproven: 40, ProcessesGroupOnly: 2},
+	})
+	if c.Complete {
+		t.Fatal("coverage is complete although 2 processes were admitted without proven descent")
+	}
+	var got *TraceGap
+	for i := range c.Gaps {
+		if c.Gaps[i].Kind == GapProcessesGroupOnly {
+			got = &c.Gaps[i]
+		}
+	}
+	if got == nil || got.Count != 2 || !strings.Contains(got.Detail, "in the trace and flagged") {
+		t.Fatalf("gap %s = %+v, want count 2 saying the events are in the trace", GapProcessesGroupOnly, got)
+	}
+	if _, ok := gapKinds(c)[GapEventsRejected]; ok {
+		t.Fatalf("admitted events must not report %s: %+v", GapEventsRejected, c.Gaps)
+	}
+}
+
 // An eBPF run missing a write-path hook judged written files by name (no
 // product dropped), which is weaker evidence than the file each write
 // reached: coverage says so, names the missing hooks, and is not complete.

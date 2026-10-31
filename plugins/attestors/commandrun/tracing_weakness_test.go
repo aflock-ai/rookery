@@ -50,9 +50,8 @@ import (
 
 // forkChainCSource: each invocation forks itself once, waits, and
 // (at the leaf) opens the sentinel file. We use fork() (which glibc
-// implements via clone()) at every level so this exercises the
-// raw_tp/sched_process_fork tracepoint AND the kretprobe/__x64_sys_clone
-// fallback path added in V2 Phase 1.
+// implements via clone()) at every level so this exercises the fork
+// tracepoints (tp_btf and raw_tp sched_process_fork) and wake_up_new_task.
 //
 // Argv: <self> <depth> <sentinel-path>
 // Depth N → re-execs N-1 times → N+1 distinct pids end-to-end.

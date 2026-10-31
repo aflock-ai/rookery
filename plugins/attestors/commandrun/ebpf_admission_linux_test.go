@@ -18,20 +18,26 @@
 package commandrun
 
 import (
+	"crypto"
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-// #13342 (Adobe F33): the kernel's ancestry filter emitted an event and the
-// userspace watched set discarded it because the event's parent had not
-// emitted anything yet. Every ordinary eBPF build then listed
-// events-rejected-by-userspace, so a policy could not require a gap-free
-// trace. These drive the admission with the event orders a build produces.
+// The kernel decides which tasks belong to the trace: a task forked by a
+// traced one carries task_storage.lineage and every event it emits says so
+// (HdrLineage). Userspace used to re-decide from the pid numbers it had seen,
+// and in a container (a nested pid namespace, where cilock cannot read the
+// kernel's pids from /proc) a parent that only forks never emitted, so its
+// descendants' events were held, then rejected: millions per Go build. These
+// drive the admission with the event orders a build produces.
 
 const testRoot = 100
 
@@ -47,168 +53,270 @@ func threadEv(tid, tgid, ppid uint32) *ebpf.Event {
 	return &ebpf.Event{Write: &ebpf.WriteEvent{EventHeader: ebpf.EventHeader{PID: tid, TGID: tgid, PPID: ppid}}}
 }
 
-// admitAll feeds events in order and returns the pids dispatched, in order.
-func admitAll(t *testing.T, a *eventAdmission, evs ...*ebpf.Event) []uint32 {
-	t.Helper()
-	var got []uint32
-	dispatch := func(ev *ebpf.Event) bool {
-		pid, _, _, _ := eventTask(ev)
-		got = append(got, pid)
-		return true
-	}
-	for _, ev := range evs {
-		if !a.admit(ev, dispatch) {
-			t.Fatal("admit reported a stop")
-		}
-	}
-	a.flush(dispatch)
-	return got
+func writeEv(pid, ppid uint32) *ebpf.Event {
+	return &ebpf.Event{Write: &ebpf.WriteEvent{EventHeader: ebpf.EventHeader{PID: pid, TGID: pid, PPID: ppid}}}
 }
 
-func TestEventAdmissionHoldsAChildUntilItsParentIsSeen(t *testing.T) {
+// flagged sets the header's admission bits on ev.
+func flagged(f ebpf.HeaderFlags, ev *ebpf.Event) *ebpf.Event {
+	switch {
+	case ev.Openat != nil:
+		ev.Openat.Admission = f
+	case ev.Execve != nil:
+		ev.Execve.Admission = f
+	case ev.Write != nil:
+		ev.Write.Admission = f
+	}
+	return ev
+}
+
+func lin(ev *ebpf.Event) *ebpf.Event { return flagged(ebpf.HdrLineage, ev) }
+func heu(ev *ebpf.Event) *ebpf.Event { return flagged(ebpf.HdrHeuristic, ev) }
+
+// tagged records the order events reach the dispatcher as "pid:kind".
+func tagged(ev *ebpf.Event) string {
+	pid, _, _, _ := eventTask(ev)
+	kind := "?"
+	switch {
+	case ev.Openat != nil:
+		kind = "open"
+	case ev.Execve != nil:
+		kind = "exec"
+	case ev.Write != nil:
+		kind = "write"
+	}
+	return fmt.Sprintf("%d:%s", pid, kind)
+}
+
+// recorder is a dispatcher that records what it was handed, in order, and
+// which of it arrived flagged HdrUnproven.
+type recorder struct {
+	got      []string
+	unproven map[string]bool
+}
+
+func (r *recorder) dispatch(ev *ebpf.Event) bool {
+	tag := tagged(ev)
+	r.got = append(r.got, tag)
+	if eventAdmissionFlags(ev).Unproven() {
+		if r.unproven == nil {
+			r.unproven = map[string]bool{}
+		}
+		r.unproven[tag] = true
+	}
+	return true
+}
+
+// feed admits evs in order; it fails the test if admit reports a stop.
+func feed(t *testing.T, a *eventAdmission, r *recorder, evs ...*ebpf.Event) {
+	t.Helper()
+	for _, ev := range evs {
+		require.True(t, a.admit(ev, r.dispatch), "admit reported a stop")
+	}
+}
+
+// A lineage event is the kernel's proof of descent: it is dispatched when it
+// arrives, proven, whatever userspace has seen of its parent. The container
+// case: the parent only forked, so its pid is one this process never saw.
+func TestEventAdmissionDispatchesLineageAtOnce(t *testing.T) {
 	cases := []struct {
 		name string
 		evs  []*ebpf.Event
-		want []uint32
+		want []string
 	}{
 		{
-			// A subshell (101) forks a child (102) before it emits anything.
-			name: "child before parent",
-			evs:  []*ebpf.Event{execEv(102, 101), openEv(102, 101), openEv(101, testRoot)},
-			want: []uint32{101, 102, 102},
+			name: "fork-only parent",
+			evs:  []*ebpf.Event{lin(execEv(102, 101)), lin(openEv(102, 101))},
+			want: []string{"102:exec", "102:open"},
 		},
 		{
-			// Three generations, each silent until after its child acted.
-			name: "grandchildren in reverse",
-			evs:  []*ebpf.Event{openEv(103, 102), openEv(102, 101), openEv(101, testRoot)},
-			want: []uint32{101, 102, 103},
+			name: "deep chain, leaf first",
+			evs:  []*ebpf.Event{lin(openEv(105, 104)), lin(openEv(104, 103)), lin(openEv(103, 102))},
+			want: []string{"105:open", "104:open", "103:open"},
 		},
 		{
-			// A thread of an unseen process is held under the process's
-			// parent and admitted with it.
 			name: "thread of an unseen process",
-			evs:  []*ebpf.Event{threadEv(202, 201, 101), openEv(101, testRoot), openEv(201, 101)},
-			want: []uint32{101, 202, 201},
-		},
-		{
-			name: "in order needs no hold",
-			evs:  []*ebpf.Event{openEv(101, testRoot), openEv(102, 101)},
-			want: []uint32{101, 102},
+			evs:  []*ebpf.Event{lin(threadEv(202, 201, 101)), lin(openEv(201, 101))},
+			want: []string{"202:write", "201:open"},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			a := newEventAdmission(newWatchedSet(testRoot, 0), "")
-			got := admitAll(t, a, tc.evs...)
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("dispatched %v, want %v", got, tc.want)
-			}
-			if a.rejected != 0 {
-				t.Errorf("rejected %d events of the trace's own descendants", a.rejected)
-			}
+			a := newEventAdmission(newWatchedSet(testRoot, 0))
+			var r recorder
+			feed(t, a, &r, tc.evs...)
+			assert.Equal(t, tc.want, r.got, "dispatched on arrival, in arrival order")
+			assert.Empty(t, r.unproven)
+			assert.Zero(t, a.rejected)
+			assert.Zero(t, a.heuristicEvents)
+			assert.Empty(t, a.groupOnly)
+			assert.Equal(t, uint64(len(tc.evs)), a.lineageEvents)
 		})
 	}
 }
 
-// An event whose ancestry never reaches the trace is still rejected and
-// counted, an exec among them separately; nothing of it is dispatched.
-func TestEventAdmissionRejectsWhatNeverJoinsTheTrace(t *testing.T) {
-	a := newEventAdmission(newWatchedSet(testRoot, 0), "")
-	got := admitAll(t, a, execEv(900, 899), openEv(900, 899), openEv(101, testRoot))
-	if !reflect.DeepEqual(got, []uint32{101}) {
-		t.Errorf("dispatched %v, want only the trace's own 101", got)
-	}
-	if a.rejected != 2 || a.execsRejected != 1 {
-		t.Errorf("rejected=%d execs=%d, want 2 and 1", a.rejected, a.execsRejected)
-	}
-}
-
-func TestEventAdmissionBoundsWhatItHolds(t *testing.T) {
-	a := newEventAdmission(newWatchedSet(testRoot, 0), "")
-	evs := make([]*ebpf.Event, 0, maxHeldEvents+3)
-	for i := 0; i < maxHeldEvents+3; i++ {
-		evs = append(evs, openEv(500, 499))
-	}
-	dispatch := func(*ebpf.Event) bool { return true }
-	for _, ev := range evs {
-		a.admit(ev, dispatch)
-	}
-	if a.nHeld != maxHeldEvents || a.rejected != 3 {
-		t.Fatalf("before the stream ends: held=%d rejected=%d, want %d held and the 3 past the bound rejected at once",
-			a.nHeld, a.rejected, maxHeldEvents)
-	}
-	a.flush(dispatch)
-	if a.rejected != maxHeldEvents+3 || a.nHeld != 0 {
-		t.Errorf("after flush: rejected=%d held=%d, want every one of the %d unadmitted events rejected", a.rejected, a.nHeld, maxHeldEvents+3)
+// Every event without the lineage bit (heuristic, or no bit at all from an
+// object or kernel that sets none) is dispatched when it arrives, flagged,
+// whatever its parent: nothing waits, so a process's syscalls reach the
+// dispatcher in the order they were made, and nothing is rejected. Its
+// process is counted once however many events it had.
+func TestEventAdmissionDispatchesEveryOtherEventAtOnceFlagged(t *testing.T) {
+	none := func(ev *ebpf.Event) *ebpf.Event { return ev }
+	for name, mark := range map[string]func(*ebpf.Event) *ebpf.Event{"heuristic": heu, "no admission bit": none} {
+		t.Run(name, func(t *testing.T) {
+			a := newEventAdmission(newWatchedSet(testRoot, 0))
+			var r recorder
+			feed(t, a, &r,
+				mark(execEv(102, 101)), // its parent never seen
+				mark(openEv(102, 101)),
+				mark(openEv(101, testRoot)),
+				mark(threadEv(112, 102, 101)),
+				mark(writeEv(102, 1)), // reparented
+			)
+			want := []string{"102:exec", "102:open", "101:open", "112:write", "102:write"}
+			assert.Equal(t, want, r.got)
+			for _, tag := range want {
+				assert.True(t, r.unproven[tag], "%s dispatched proven", tag)
+			}
+			assert.Equal(t, uint64(5), a.heuristicEvents)
+			assert.Equal(t, map[uint32]bool{101: true, 102: true}, a.groupOnly)
+			assert.Zero(t, a.lineageEvents)
+			assert.Zero(t, a.rejected)
+		})
 	}
 }
 
-// A trace that stops while replaying held events counts every event it took
-// off the held set and did not record, the one dispatch refused included,
-// and the events still held when the dispatcher returns.
-func TestEventAdmissionCountsWhatAStoppedReplayLoses(t *testing.T) {
-	a := newEventAdmission(newWatchedSet(testRoot, 0), "")
-	calls := 0
-	dispatch := func(*ebpf.Event) bool {
-		calls++
-		return calls < 3 // the parent and the first held child go through, then the trace stops
+// A task's heuristic events and its lineage ones keep their order (a write
+// recorded before the open that named its descriptor would be a write to the
+// wrong file), each with its own verdict: the lineage bit proves its own
+// event, never the task's earlier ones. A pid number is not a task: the
+// earlier events may be another process's that exited and left the number.
+func TestEventAdmissionLineageProvesOnlyItsOwnEvent(t *testing.T) {
+	a := newEventAdmission(newWatchedSet(testRoot, 0))
+	var r recorder
+	feed(t, a, &r,
+		heu(openEv(302, 301)),
+		heu(threadEv(312, 302, 301)),
+		lin(writeEv(302, 1)),
+		heu(openEv(500, 1)),  // an unproven process, then
+		lin(writeEv(500, 1)), // a lineage task with its number
+	)
+	assert.Equal(t, []string{"302:open", "312:write", "302:write", "500:open", "500:write"}, r.got)
+	assert.True(t, r.unproven["302:open"] && r.unproven["312:write"] && r.unproven["500:open"], "%v", r.unproven)
+	assert.False(t, r.unproven["302:write"] || r.unproven["500:write"], "a lineage event is proven: %v", r.unproven)
+	assert.Equal(t, uint64(3), a.heuristicEvents)
+	assert.Equal(t, uint64(2), a.lineageEvents)
+}
+
+// The event the dispatcher refuses (the trace is stopping) is the one counted
+// as rejected, an exec among the execs, whichever way it came in; admit
+// reports the stop.
+func TestEventAdmissionCountsWhatAStopLoses(t *testing.T) {
+	for name, mark := range map[string]func(*ebpf.Event) *ebpf.Event{"heuristic": heu, "lineage": lin} {
+		t.Run(name, func(t *testing.T) {
+			a := newEventAdmission(newWatchedSet(testRoot, 0))
+			calls := 0
+			dispatch := func(*ebpf.Event) bool { calls++; return calls < 2 }
+			require.True(t, a.admit(mark(openEv(102, 101)), dispatch))
+			require.False(t, a.admit(mark(execEv(102, 101)), dispatch), "admit never reported the stop")
+			assert.Equal(t, 2, calls)
+			assert.Equal(t, uint64(1), a.rejected)
+			assert.Equal(t, uint64(1), a.execsRejected)
+			assert.Equal(t, uint64(1), a.heuristicEvents+a.lineageEvents, "only the recorded event is counted as admitted")
+		})
 	}
-	ok := true
-	for _, ev := range []*ebpf.Event{
-		openEv(102, 101), execEv(103, 101), openEv(104, 101), // held under 101
-		openEv(202, 201), // held under 201, never released
-		openEv(101, testRoot),
+}
+
+// An unproven event marks its process in the record and the four artifact
+// views leave that process out; a proven process's files stay in.
+func TestUnprovenProcessContributesNoArtifacts(t *testing.T) {
+	rc := &CommandRun{Processes: []ProcessInfo{
+		{ProcessID: 10, OpenedFiles: map[string]cryptoutil.DigestSet{"/in/proven.txt": {cryptoutil.DigestValue{Hash: crypto.SHA256}: "aa"}}},
+		{ProcessID: 11, DescentUnproven: true, OpenedFiles: map[string]cryptoutil.DigestSet{"/in/unproven.txt": {cryptoutil.DigestValue{Hash: crypto.SHA256}: "bb"}},
+			FileOps: &FileActivity{Writes: []FileWrite{{Path: "/out/unproven.bin"}}}},
+	}}
+	for name, m := range map[string]map[string]attestation.CaptureEntry{
+		"inputs": rc.TraceInputs(), "outputs": rc.TraceOutputs(), "cache": rc.TraceCacheArtifacts(), "intermediates": rc.TraceIntermediates(),
 	} {
-		ok = a.admit(ev, dispatch) && ok
+		for path := range m {
+			assert.NotContains(t, path, "unproven", "%s lists a flagged process's file", name)
+		}
 	}
-	if ok {
-		t.Fatal("admit never reported the stop")
+	assert.Contains(t, rc.TraceInputs(), "/in/proven.txt")
+	subjects := (&LegacyDecoder{cmd: rc}).Subjects()
+	assert.Contains(t, subjects, "file:/in/proven.txt")
+	assert.NotContains(t, subjects, "file:/in/unproven.txt")
+}
+
+// Without a lineage bit the old hold applies: an event whose parent is not
+// lineage bit, set at fork on the task itself, does. Each case is a heuristic
+// event whose task or parent number userspace has seen as the build's; each
+// may be an unrelated process that reused that number, so each is admitted
+// flagged, never proven.
+func TestEventAdmissionNoPIDMatchProvesDescent(t *testing.T) {
+	cases := []struct {
+		name string
+		evs  []*ebpf.Event
+		// the heuristic event that must arrive flagged
+		heuristic string
+	}{
+		{
+			// Codex on #16264: an unrelated child's open is held under parent
+			// 899; 899 exits and a lineage task reuses it.
+			name:      "parent pid reused by a lineage task",
+			evs:       []*ebpf.Event{heu(openEv(900, 899)), lin(execEv(899, testRoot))},
+			heuristic: "900:open",
+		},
+		{
+			name:      "parent pid already proven, then reused",
+			evs:       []*ebpf.Event{lin(execEv(899, testRoot)), heu(openEv(900, 899))},
+			heuristic: "900:open",
+		},
+		{
+			name:      "own pid already proven, then reused",
+			evs:       []*ebpf.Event{lin(execEv(899, testRoot)), heu(writeEv(899, 1))},
+			heuristic: "899:write",
+		},
+		{
+			name:      "parent is the trace root's number",
+			evs:       []*ebpf.Event{heu(openEv(901, testRoot))},
+			heuristic: "901:open",
+		},
+		{
+			name:      "parent is cilock's global tgid (the root child)",
+			evs:       []*ebpf.Event{heu(openEv(902, 77))},
+			heuristic: "902:open",
+		},
 	}
-	a.rejectHeld() // what the dispatcher's deferred accounting does
-	if calls != 3 {
-		t.Fatalf("dispatch called %d times, want 3", calls)
-	}
-	// Lost: 103 (refused, an exec) and 104 from the replayed batch, 202 held.
-	if a.rejected != 3 || a.execsRejected != 1 {
-		t.Errorf("rejected=%d execs=%d, want 3 events (1 exec) the trace does not contain", a.rejected, a.execsRejected)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newEventAdmission(newWatchedSet(testRoot, 77))
+			var r recorder
+			feed(t, a, &r, tc.evs...)
+			assert.Contains(t, r.got, tc.heuristic, "the event is recorded")
+			assert.True(t, r.unproven[tc.heuristic], "%s was admitted as proven by a pid match (dispatched %v, flagged %v)", tc.heuristic, r.got, r.unproven)
+			assert.Zero(t, a.rejected)
+		})
 	}
 }
 
-// A parent that never emits but is alive and descends from the trace is
-// found through /proc, the way the kernel's ancestor walk found it.
-func TestEventAdmissionAdoptsALiveSilentParentThroughProc(t *testing.T) {
-	proc := t.TempDir()
-	status := func(pid, ppid int) {
-		d := filepath.Join(proc, fmt.Sprint(pid))
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(d, "status"), []byte(fmt.Sprintf("Name:\tx\nPid:\t%d\nPPid:\t%d\n", pid, ppid)), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	status(301, 300) // silent
-	status(300, testRoot)
-	status(901, 900) // not the trace's
-	status(900, 1)
-	status(1, 0)
+// A task joins the watched set even when its parent was never seen, with its
+// cwd (which resolves its relative paths; membership proves nothing).
+func TestWatchedSetAddTask(t *testing.T) {
+	w := newWatchedSet(testRoot, 0)
+	self := uint32(os.Getpid()) //nolint:gosec // a pid fits in u32
+	w.addTask(self, self, 1, self)
+	assert.True(t, w.has(self))
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	want, err := filepath.EvalSymlinks(wd)
+	require.NoError(t, err)
+	assert.Equal(t, want, w.cwdFor(self))
+	assert.True(t, w.matchAndAdd(self+1_000_000, self+1_000_000, self, 0))
 
-	a := newEventAdmission(newWatchedSet(testRoot, 0), proc)
-	got := admitAll(t, a, openEv(302, 301), openEv(902, 901))
-	if !reflect.DeepEqual(got, []uint32{302}) {
-		t.Errorf("dispatched %v, want 302 only", got)
-	}
-	for _, pid := range []uint32{300, 301, 302} {
-		if !a.watched.has(pid) {
-			t.Errorf("%d not added to the watched set", pid)
-		}
-	}
-	if a.watched.has(900) || a.watched.has(901) {
-		t.Error("a process outside the trace was adopted")
-	}
-	if a.rejected != 1 {
-		t.Errorf("rejected %d, want 1 (the outsider)", a.rejected)
-	}
+	w.addTask(7001, 7000, 6999, 0) // a thread: both ids join
+	assert.True(t, w.has(7001))
+	assert.True(t, w.has(7000))
 }
 
 // silentParentCSource: the traced program forks an intermediate that makes
@@ -272,67 +380,4 @@ func TestEBPFRecordsAChildOfASilentParent(t *testing.T) {
 	if rc.Summary != nil && rc.Summary.Diagnostics.EventsRejectedByUserspace != 0 {
 		t.Errorf("eventsRejectedByUserspace = %d, want 0", rc.Summary.Diagnostics.EventsRejectedByUserspace)
 	}
-}
-
-// tagged records the order events reach the dispatcher as "pid:kind".
-func tagged(ev *ebpf.Event) string {
-	pid, _, _, _ := eventTask(ev)
-	kind := "?"
-	switch {
-	case ev.Openat != nil:
-		kind = "open"
-	case ev.Execve != nil:
-		kind = "exec"
-	case ev.Write != nil:
-		kind = "write"
-	}
-	return fmt.Sprintf("%d:%s", pid, kind)
-}
-
-func writeEv(pid, ppid uint32) *ebpf.Event {
-	return &ebpf.Event{Write: &ebpf.WriteEvent{EventHeader: ebpf.EventHeader{PID: pid, TGID: pid, PPID: ppid}}}
-}
-
-// A process's held events are replayed before its next one whatever admitted
-// its parent: adoption through /proc, or the hasher adding the parent to the
-// watched set with no release. Otherwise a write is recorded before the open
-// that named its descriptor.
-func TestEventAdmissionReplaysHeldEventsBeforeANewerOne(t *testing.T) {
-	t.Run("parent adopted through proc", func(t *testing.T) {
-		proc := t.TempDir()
-		for pid, ppid := range map[int]int{301: 300, 300: 299, 299: 1, 1: 0} {
-			d := filepath.Join(proc, fmt.Sprint(pid))
-			if err := os.MkdirAll(d, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(d, "status"), []byte(fmt.Sprintf("PPid:\t%d\n", ppid)), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		a := newEventAdmission(newWatchedSet(testRoot, 0), proc)
-		var got []string
-		dispatch := func(ev *ebpf.Event) bool { got = append(got, tagged(ev)); return true }
-		// 302's open is held: its ancestry (301, 300, 299) reaches nothing
-		// watched yet. 299 then joins the trace, and 302's write is adopted
-		// through 301 -> 300 -> 299.
-		for _, ev := range []*ebpf.Event{openEv(302, 301), openEv(299, testRoot), writeEv(302, 301)} {
-			a.admit(ev, dispatch)
-		}
-		want := []string{"299:open", "302:open", "302:write"}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("dispatched %v, want %v", got, want)
-		}
-	})
-	t.Run("parent added without a release", func(t *testing.T) {
-		a := newEventAdmission(newWatchedSet(testRoot, 0), "")
-		var got []string
-		dispatch := func(ev *ebpf.Event) bool { got = append(got, tagged(ev)); return true }
-		a.admit(openEv(102, 101), dispatch) // held under 101
-		a.watched.addAndReturnNew(101, testRoot)
-		a.admit(writeEv(102, 101), dispatch)
-		want := []string{"102:open", "102:write"}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("dispatched %v, want %v", got, want)
-		}
-	})
 }

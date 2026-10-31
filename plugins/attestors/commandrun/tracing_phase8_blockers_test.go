@@ -214,9 +214,9 @@ func TestPhase8Blocker_RelativePathFastClose(t *testing.T) {
 // On hyper-forking workloads kretprobes silently miss — Trail of Bits
 // 2023-09 documents this for 6.4.5.
 //
-// Phase 8's canonical fix: switch fork-watch to `kprobe/wake_up_new_task`
-// (Tetragon pattern), drop the four clone-family kretprobes that pressure
-// the pool.
+// Phase 8's fix: fork-watch moved to wake_up_new_task and the fork
+// tracepoints (Tetragon pattern); no clone-family kretprobe draws on the
+// pool any more.
 //
 // We just spawn /bin/true N times — each invocation: fork → execve →
 // exit. Cheap, deterministic, hits both fork and exec kprobes.

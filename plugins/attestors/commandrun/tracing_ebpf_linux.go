@@ -283,11 +283,15 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// poolHashesDeferred: captured opens the pool did not hash because
 	// fanotify already held the path's digest (see fanotifyHoldsDigest).
 	var poolHashesDeferred atomic.Uint64
-	// eventsRejected / execsRejected: events the kernel's ancestry filter
-	// emitted whose ancestry never reached the userspace watched set, even
-	// after they were held for their parent (eventAdmission). Counted so
-	// the receipt says how many it lost instead of losing them silently.
+	// eventsRejected / execsRejected: events the kernel emitted that the
+	// trace stopped before recording (eventAdmission). Counted so the
+	// receipt says how many it lost instead of losing them silently.
 	var eventsRejected, execsRejected atomic.Uint64
+	// eventsAdmittedUnproven / processesGroupOnly: events the kernel matched
+	// by pid-number heuristics whose descent userspace could not prove,
+	// admitted and flagged, and their distinct processes. lineageEvents:
+	// events admitted on the kernel's lineage bit.
+	var eventsAdmittedUnproven, processesGroupOnly, lineageEvents atomic.Uint64
 	var fanHolder fanotifyDigestHolder
 	if r.fanotifySession != nil && r.fanotifySession.h != nil {
 		fanHolder = r.fanotifySession.h
@@ -366,6 +370,11 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		// dispatch records one admitted event (see eventAdmission). It
 		// reports false when the trace is stopping.
 		dispatch := func(ev *ebpf.Event) bool {
+			if eventAdmissionFlags(ev).Unproven() {
+				if pid, tgid, _, ok := eventTask(ev); ok {
+					pctx.markDescentUnproven(processOf(pid, tgid))
+				}
+			}
 			switch {
 			case ev.Openat != nil:
 				matchedTotal.Add(1)
@@ -495,15 +504,13 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			}
 			return true
 		}
-		procRoot := ""
-		if hostPidNamespace(watched.rootParent) {
-			procRoot = "/proc"
-		}
-		adm := newEventAdmission(watched, procRoot)
+		adm := newEventAdmission(watched)
 		defer func() {
-			adm.rejectHeld() // a stopped trace never replays what it held
 			eventsRejected.Add(adm.rejected)
 			execsRejected.Add(adm.execsRejected)
+			eventsAdmittedUnproven.Add(adm.heuristicEvents)
+			processesGroupOnly.Add(uint64(len(adm.groupOnly)))
+			lineageEvents.Add(adm.lineageEvents)
 		}()
 		for ev := range evCh {
 			readTotal.Add(1)
@@ -511,7 +518,6 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				return
 			}
 		}
-		adm.flush(dispatch)
 	}()
 
 	// Capture pool: pulls events from captureCh and opens
@@ -771,6 +777,8 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.setWriteHooks(consumer.WroteHooksAttached(), consumer.WroteHooksNotInKernel())
 	// Read before Close: the counts live on the links Close releases.
 	r.probeMisses = ebpfProbeMisses(consumer.ProbesMissed())
+	admission := consumer.AdmissionCapture()
+	r.admissionCapture = &admission
 	r.openWitness = ebpfOpenWitness(consumer.OpenWitness())
 	r.openHooks = consumer.OpenHooksAttached()
 	// Most counters are diagnostics (ScratchFail is also a ring drop, counted
@@ -799,8 +807,15 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.poolHashesDeferred = poolHashesDeferred.Load()
 	r.eventsRejected = eventsRejected.Load()
 	r.execsRejected = execsRejected.Load()
+	r.eventsAdmittedUnproven = eventsAdmittedUnproven.Load()
+	r.processesGroupOnly = processesGroupOnly.Load()
 	if n := eventsRejected.Load(); n > 0 {
-		fmt.Fprintf(os.Stderr, "cilock-ebpf: %d events (%d execs) discarded by the userspace watched set\n", n, execsRejected.Load())
+		fmt.Fprintf(os.Stderr, "cilock-ebpf: %d events (%d execs) not recorded: the trace stopped before it could record them\n", n, execsRejected.Load())
+	}
+	if n := r.eventsAdmittedUnproven; n > 0 {
+		log.Warnf("(trace) %d events from %d processes admitted by the kernel's pid-number heuristics, descent unproven "+
+			"(%d admitted on lineage); they are in the trace and flagged (coverage gap %s)",
+			n, r.processesGroupOnly, lineageEvents.Load(), GapProcessesGroupOnly)
 	}
 	r.fallbackHashFailures = fallbackFailures.Load()
 	r.hashSilentByDigest = hashSilentByDigest.Load()
@@ -2346,7 +2361,12 @@ func (w *watchedSet) isRootChild(ppid uint32) bool {
 // matchAndAdd resolves this by inlining the add at dispatch time.
 // Verified: 50/50 PASS on TestPhase8Blocker_ForkChainStability after
 // this change (baseline was 24-31/50).
-func (w *watchedSet) matchAndAdd(pid, tgid, ppid uint32) bool {
+//
+// procPID is the task's tgid in the namespace this process's /proc shows
+// (the event header's ns_tgid; 0 when the kernel could not read it): the
+// event's pid and ppid are kernel-global, and in a nested pid namespace
+// /proc/<global pid> is another process or nothing.
+func (w *watchedSet) matchAndAdd(pid, tgid, ppid, procPID uint32) bool {
 	w.mu.RLock()
 	if w.pid[pid] || w.pid[tgid] {
 		w.mu.RUnlock()
@@ -2357,18 +2377,58 @@ func (w *watchedSet) matchAndAdd(pid, tgid, ppid uint32) bool {
 	if !descent {
 		return false
 	}
-	// New descendant — snapshot /proc/<pid>/cwd while it's still alive.
-	// Fast-exit processes (cc1, ld, etc.) take their /proc entry with
-	// them; reading cwd later returns ENOENT. Captured here so relative
-	// openat paths resolve correctly even after the tracee dies.
-	//
-	// Fallback: when /proc/<pid>/cwd is already gone (sub-millisecond
-	// exec+exit, e.g. gcc's `as` invocation), inherit cwd from the
-	// parent's cached snapshot. Children inherit cwd from their parent
-	// on fork; the parent's cached cwd is a correct stand-in.
+	w.add(pid, ppid, procPID)
+	return true
+}
+
+// markDescentUnproven records that pid's events were admitted without
+// proven descent (eventAdmission): the process stays in the trace, flagged,
+// and TraceInputs, TraceOutputs, TraceCacheArtifacts, TraceIntermediates and
+// the legacy subjects leave it out.
+func (p *ptraceContext) markDescentUnproven(pid int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.getProcInfo(pid).DescentUnproven = true
+}
+
+// addTask adds a task the kernel emitted an event for: pid and tgid join the
+// set, each with a cwd snapshot, whatever userspace has seen of ppid, which
+// in a nested pid namespace may be a fork-only parent that never emitted an
+// event. Membership proves nothing (eventAdmission): it keeps the cwd that
+// resolves the task's relative paths.
+func (w *watchedSet) addTask(pid, tgid, ppid, procPID uint32) {
+	w.add(pid, ppid, procPID)
+	if tgid != pid {
+		w.add(tgid, ppid, procPID)
+	}
+}
+
+// add puts pid in the set with a snapshot of its cwd.
+//
+// The snapshot is read from /proc/<procPID>/cwd while the process is still
+// alive, procPID being the task's number in the namespace /proc shows (never
+// the kernel-global pid: in a container that names some other process, whose
+// directory would then resolve this task's relative opens). Fast-exit
+// processes (cc1, ld, etc.) take their /proc entry with them; reading cwd
+// later returns ENOENT. Captured here so relative openat paths resolve
+// correctly even after the tracee dies.
+//
+// Fallback: when /proc/<procPID>/cwd is already gone (sub-millisecond
+// exec+exit, e.g. gcc's `as` invocation), or procPID is unknown (0), inherit
+// cwd from the parent's cached snapshot. Children inherit cwd from their
+// parent on fork; the parent's cached cwd is a correct stand-in.
+func (w *watchedSet) add(pid, ppid, procPID uint32) {
+	w.mu.RLock()
+	known := w.pid[pid]
+	w.mu.RUnlock()
+	if known {
+		return
+	}
 	var cwd string
-	if link, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid)); err == nil {
-		cwd = recordedPath(link) // joined with the (sanitized) event paths
+	if procPID != 0 {
+		if link, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", procPID)); err == nil {
+			cwd = recordedPath(link) // joined with the (sanitized) event paths
+		}
 	}
 	if cwd == "" {
 		w.mu.RLock()
@@ -2381,12 +2441,11 @@ func (w *watchedSet) matchAndAdd(pid, tgid, ppid uint32) bool {
 		w.cwd[pid] = cwd
 	}
 	w.mu.Unlock()
-	return true
 }
 
 // cwdFor returns the cached cwd for pid (snapshotted at first-seen
 // time), or "" if we don't have it. Lookups are reads — fine under
-// contention; matchAndAdd is the only writer.
+// contention; add is the only writer.
 func (w *watchedSet) cwdFor(pid uint32) string {
 	w.mu.RLock()
 	defer w.mu.RUnlock()

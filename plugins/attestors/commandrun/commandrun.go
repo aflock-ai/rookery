@@ -39,6 +39,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/detection"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/redact"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 	"github.com/invopop/jsonschema"
 )
 
@@ -365,10 +366,10 @@ func (r *CommandRun) zeroDropsGate() error {
 // captureDiagnostics is diagnostics.capture from what the trace stashed, nil
 // when nothing was.
 func (r *CommandRun) captureDiagnostics() *CaptureDiagnostics {
-	if r.openCapture == nil && r.writersCapture == nil {
+	if r.openCapture == nil && r.writersCapture == nil && r.admissionCapture == nil {
 		return nil
 	}
-	return &CaptureDiagnostics{Open: r.openCapture, Writers: r.writersCapture}
+	return &CaptureDiagnostics{Open: r.openCapture, Writers: r.writersCapture, Admission: r.admissionCapture}
 }
 
 func New(opts ...Option) *CommandRun {
@@ -925,8 +926,15 @@ type ProcessInfo struct {
 	// exists so a verifier can distinguish "the producer declined to claim
 	// what it could not prove" from "this producer never populated the
 	// field", which otherwise look identical in the signed record.
-	ExeDigestDowngradeReason string                          `json:"exedigestDowngradeReason,omitempty"`
-	OpenedFiles              map[string]cryptoutil.DigestSet `json:"openedfiles,omitempty"`
+	ExeDigestDowngradeReason string `json:"exedigestDowngradeReason,omitempty"`
+	// DescentUnproven: the eBPF tracer admitted this process on the
+	// kernel's pid-number heuristics alone (watched_pids or the ancestor
+	// walk), and userspace never saw its parent proven; a reused pid number
+	// can put a process outside the build here. Its activity is recorded
+	// and flagged (coverage gap processes-group-only) and contributes
+	// nothing to the materials, products, cache artifacts or subjects.
+	DescentUnproven bool                            `json:"descentUnproven,omitempty"`
+	OpenedFiles     map[string]cryptoutil.DigestSet `json:"openedfiles,omitempty"`
 	// WrittenDigests is not filled by any backend: the BPF write-tap that
 	// filled it was removed, and products now come from the recorded writes
 	// (FileOps.Writes), fanotify close-write and the path hash
@@ -1135,6 +1143,9 @@ type CaptureDiagnostics struct {
 	Open *OpenCaptureDiagnostics `json:"open,omitempty"`
 	// Writers is the born ledger's health and verdicts.
 	Writers *WritersDiagnostics `json:"writers,omitempty"`
+	// Admission: how the kernel decided which tasks are the build's (the
+	// fork hooks that attached and the counts they kept).
+	Admission *ebpf.AdmissionCapture `json:"admission,omitempty"`
 }
 
 // OpenCaptureDiagnostics is diagnostics.capture.open, ebpf.OpenCapture plus
@@ -1291,13 +1302,20 @@ type TraceDiagnostics struct {
 	// which overwrites the pool's at merge anyway.
 	PoolHashesDeferredToFanotify uint64 `json:"poolHashesDeferredToFanotify,omitempty"`
 
-	// EventsRejectedByUserspace counts events the kernel's ancestry filter
-	// emitted and the userspace watched set discarded because the event's
-	// parent pid had not been seen yet; ExecsRejectedByUserspace is the exec
-	// subset. Each discarded event is evidence the trace does not contain.
+	// EventsRejectedByUserspace counts events the kernel emitted that were
+	// taken off the stream after the trace stopped, so never recorded;
+	// ExecsRejectedByUserspace is the exec subset. Each is evidence the trace
+	// does not contain. Userspace no longer rejects an event for its parent
+	// being unknown: the kernel's admission stands (EventsAdmittedUnproven).
 	EventsRejectedByUserspace uint64 `json:"eventsRejectedByUserspace,omitempty"`
 	ExecsRejectedByUserspace  uint64 `json:"execsRejectedByUserspace,omitempty"`
-
+	// EventsAdmittedUnproven counts events the kernel matched by pid-number
+	// heuristics (watched_pids or its ancestor walk, not the lineage it marks
+	// at fork) whose descent from the build userspace could not prove either.
+	// They are in the trace, admitted and flagged. ProcessesGroupOnly counts
+	// the distinct processes among them; each is a coverage gap.
+	EventsAdmittedUnproven uint64 `json:"eventsAdmittedUnproven,omitempty"`
+	ProcessesGroupOnly     uint64 `json:"processesGroupOnly,omitempty"`
 	// OpensRecorded counts the opens the trace recorded across every
 	// process: processes[].openedfiles entries plus processes[].unhashedOpens.
 	// FanotifyOnlyOpens counts the distinct files fanotify hashed for an
@@ -2159,9 +2177,16 @@ type CommandRun struct {
 	poolHashesDeferred    uint64
 	eventsRejected        uint64
 	execsRejected         uint64
-	probeMisses           ebpfProbeMisses
-	openWitness           ebpfOpenWitness
-	openHooks             []string
+	// eventsAdmittedUnproven, processesGroupOnly: events admitted on the
+	// kernel's heuristics alone, and their processes (eventAdmission).
+	eventsAdmittedUnproven uint64
+	processesGroupOnly     uint64
+	// admissionCapture: the eBPF consumer's admission report, read before
+	// Close; nil on every other backend.
+	admissionCapture *ebpf.AdmissionCapture
+	probeMisses      ebpfProbeMisses
+	openWitness      ebpfOpenWitness
+	openHooks        []string
 	// openCapture: the open capture the eBPF consumer used, read at
 	// teardown (tracing_ebpf_linux.go); nil on every other backend.
 	openCapture *OpenCaptureDiagnostics
@@ -2525,6 +2550,9 @@ func (rc *CommandRun) TraceInputs() map[string]attestation.CaptureEntry {
 	}
 	reads := make(map[string][]map[string]string, 1024)
 	for i := range rc.Processes {
+		if rc.Processes[i].DescentUnproven {
+			continue // flagged, not evidence of the build's (see ProcessInfo.DescentUnproven)
+		}
 		for path, ds := range rc.Processes[i].OpenedFiles {
 			if ds == nil {
 				// Skip nil-digest entries — the path was opened but
@@ -2854,6 +2882,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// read (or path-hashed) for this path.
 	readPaths := make(map[string]bool, 4096)
 	for i := range rc.Processes {
+		if rc.Processes[i].DescentUnproven {
+			continue // flagged, not evidence of the build's (see ProcessInfo.DescentUnproven)
+		}
 		for path, ds := range rc.Processes[i].OpenedFiles {
 			if path == "" || ds == nil {
 				continue
@@ -2926,6 +2957,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// as before, and prove nothing: a file admitted on them is unproven.
 	attemptedWrites := make(map[string]bool, 64)
 	for i := range rc.Processes {
+		if rc.Processes[i].DescentUnproven {
+			continue // flagged, not evidence of the build's (see ProcessInfo.DescentUnproven)
+		}
 		for path, ds := range rc.Processes[i].WrittenDigests {
 			if path == "" {
 				continue
@@ -2953,6 +2987,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// an attempt, not a write: the permission check runs before the write,
 	// and one that then failed or wrote nothing leaves the same record.
 	for i := range rc.Processes {
+		if rc.Processes[i].DescentUnproven {
+			continue // flagged, not evidence of the build's (see ProcessInfo.DescentUnproven)
+		}
 		for _, path := range rc.Processes[i].permittedWrites {
 			if p := resolvePath(path); writePaths[p] {
 				attemptedWrites[p] = true
@@ -2967,6 +3004,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// leaves the same record, so it widens the floor by one coarse tick and
 	// proves nothing.
 	for i := range rc.Processes {
+		if rc.Processes[i].DescentUnproven {
+			continue // flagged, not evidence of the build's (see ProcessInfo.DescentUnproven)
+		}
 		for _, ev := range rc.Processes[i].SyscallEvents {
 			if ev.Syscall != "mmap" || ev.Path == "" || len(ev.Args) < 3 || ev.Args[2]&mapSharedFlag == 0 {
 				continue
@@ -2987,6 +3027,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// survive. The cost is the kernel-rooted digest on renamed outputs
 	// (write temp, rename into place), which come back as trace-pathhash.
 	for i := range rc.Processes {
+		if rc.Processes[i].DescentUnproven {
+			continue // flagged, not evidence of the build's (see ProcessInfo.DescentUnproven)
+		}
 		fo := rc.Processes[i].FileOps
 		if fo == nil {
 			continue
@@ -3739,6 +3782,9 @@ func (rc *CommandRun) TraceCacheArtifacts() map[string]attestation.CaptureEntry 
 	}
 	readPaths := make(map[string]bool, 4096)
 	for i := range rc.Processes {
+		if rc.Processes[i].DescentUnproven {
+			continue // flagged, not evidence of the build's (see ProcessInfo.DescentUnproven)
+		}
 		for path, ds := range rc.Processes[i].OpenedFiles {
 			if path == "" || ds == nil {
 				continue
@@ -3776,6 +3822,9 @@ func (rc *CommandRun) TraceCacheArtifacts() map[string]attestation.CaptureEntry 
 		}
 	}
 	for i := range rc.Processes {
+		if rc.Processes[i].DescentUnproven {
+			continue // flagged, not evidence of the build's (see ProcessInfo.DescentUnproven)
+		}
 		fo := rc.Processes[i].FileOps
 		if fo == nil {
 			continue
@@ -3804,6 +3853,9 @@ func (rc *CommandRun) TraceIntermediates() map[string]attestation.CaptureEntry {
 	}
 	readPaths := make(map[string]bool, 4096)
 	for i := range rc.Processes {
+		if rc.Processes[i].DescentUnproven {
+			continue // flagged, not evidence of the build's (see ProcessInfo.DescentUnproven)
+		}
 		for path, ds := range rc.Processes[i].OpenedFiles {
 			if path == "" || ds == nil {
 				continue
@@ -3826,6 +3878,9 @@ func (rc *CommandRun) TraceIntermediates() map[string]attestation.CaptureEntry {
 
 	out := make(map[string]attestation.CaptureEntry, 256)
 	for i := range rc.Processes {
+		if rc.Processes[i].DescentUnproven {
+			continue // flagged, not evidence of the build's (see ProcessInfo.DescentUnproven)
+		}
 		fo := rc.Processes[i].FileOps
 		if fo == nil {
 			continue
@@ -4512,6 +4567,8 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			}
 			r.Summary.Diagnostics.EventsRejectedByUserspace = r.eventsRejected
 			r.Summary.Diagnostics.ExecsRejectedByUserspace = r.execsRejected
+			r.Summary.Diagnostics.EventsAdmittedUnproven = r.eventsAdmittedUnproven
+			r.Summary.Diagnostics.ProcessesGroupOnly = r.processesGroupOnly
 			r.Summary.Diagnostics.ProbeEventsMissed = r.probeMisses.Missed
 			r.Summary.Diagnostics.ProbeEventsMissedBy = r.probeMisses.By
 			r.Summary.Diagnostics.ProbesMissedUnmeasured, r.Summary.Diagnostics.EntryProbesMissedUnmeasured =

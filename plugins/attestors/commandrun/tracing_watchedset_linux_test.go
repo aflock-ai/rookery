@@ -28,15 +28,15 @@ func TestWatchedSet_RootParentNestedNamespace(t *testing.T) {
 	w := newWatchedSet(localTracee, cilockGtgid)
 
 	// The tracee (direct child of cilock) is recognised by ppid == rootParent.
-	if !w.matchAndAdd(traceeGpid, traceeGpid, cilockGtgid) {
+	if !w.matchAndAdd(traceeGpid, traceeGpid, cilockGtgid, 0) {
 		t.Fatal("tracee (ppid==rootParent) must match")
 	}
 	// A descendant follows via the now-tracked tracee pid.
-	if !w.matchAndAdd(childGpid, childGpid, traceeGpid) {
+	if !w.matchAndAdd(childGpid, childGpid, traceeGpid, 0) {
 		t.Fatal("descendant of the tracee must match")
 	}
 	// And a grandchild via the worker.
-	if !w.matchAndAdd(grandchild, grandchild, childGpid) {
+	if !w.matchAndAdd(grandchild, grandchild, childGpid, 0) {
 		t.Fatal("grandchild must match via descent")
 	}
 	// cilock itself (pid == rootParent, but ppid is its own shell/launcher) is
@@ -77,7 +77,7 @@ func TestWatchedSet_ZeroRootParent(t *testing.T) {
 	if w.match(200, 200, 0) {
 		t.Error("zero rootParent must not match ppid==0")
 	}
-	if w.matchAndAdd(200, 200, 0) {
+	if w.matchAndAdd(200, 200, 0, 0) {
 		t.Error("zero rootParent must not matchAndAdd ppid==0")
 	}
 }

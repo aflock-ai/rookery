@@ -60,17 +60,17 @@ enum cilock_event_type {
 // Common header at the start of every event. event_type is read first
 // by userspace to dispatch to the right decoder.
 //
-// Layout (24 bytes):
+// Layout (32 bytes; header_layout_test.go holds the Go decoder to it):
 //   u32 event_type   (4 bytes, offset 0)
-//   u32 _hdr_pad     (4, 4)
+//   u32 flags        (4, 4)    -- HDR_LINEAGE or HDR_HEURISTIC, see fill_hdr
 //   u64 timestamp_ns (8, 8)
 //   u32 pid          (4, 16)
 //   u32 tgid         (4, 20)
 //   u32 ppid         (4, 24)
-//   u32 _hdr_pad2    (4, 28)   -- forces 8-byte alignment for subsequent fields
+//   u32 ns_tgid      (4, 28)
 struct cilock_evt_hdr {
     __u32 event_type;
-    __u32 _pad0;
+    __u32 flags;
     __u64 timestamp_ns;
     __u32 pid;
     __u32 tgid;
@@ -390,6 +390,28 @@ static __always_inline void
 bump_witness(__u32 bucket)
 {
     __u64 *cnt = bpf_map_lookup_elem(&open_witness, &bucket);
+    if (cnt) (*cnt)++;
+}
+
+// Admission counters, read by Consumer.AdmissionCapture. A lineage fork
+// whose child got no task storage is a child the kernel will only admit by
+// pid number; LINEAGE_FAIL says how many, so a receipt can show it.
+// Slots 3.. are reserved.
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 8);
+    __type(key, __u32);
+    __type(value, __u64);
+} admission_stats SEC(".maps");
+
+#define ADM_LINEAGE_FAIL    0
+#define ADM_FORKS_MARKED    1
+#define ADM_FORKS_HEURISTIC 2
+
+static __always_inline void
+bump_admission(__u32 slot)
+{
+    __u64 *cnt = bpf_map_lookup_elem(&admission_stats, &slot);
     if (cnt) (*cnt)++;
 }
 
@@ -887,13 +909,24 @@ cilock_sentinel_bootstrap(__u64 option, __u64 arg2)
     return 1;
 }
 
+// How the kernel admitted the emitting task. Userspace admits a lineage
+// event at once; a heuristic one (watched_pids or the ancestor walk, both
+// pid numbers, which a reused pid can satisfy) waits for its parent to be
+// seen and is flagged if it never is.
+#define HDR_LINEAGE   (1u << 0)
+#define HDR_HEURISTIC (1u << 1)
+
 // fill_hdr populates the cilock_evt_hdr with cached pid/tgid/ppid and
 // the current timestamp. Sets the event_type discriminator.
 static __always_inline void
 fill_hdr(struct cilock_evt_hdr *h, __u32 evt, __u32 pid, __u32 tgid, __u32 ppid)
 {
+    struct task_state *ts = NULL;
+    struct task_struct *cur = bpf_get_current_task_btf();
+    if (cur)
+        ts = bpf_task_storage_get(&task_storage, cur, NULL, 0);
     h->event_type   = evt;
-    h->_pad0        = 0;
+    h->flags        = (ts && ts->lineage) ? HDR_LINEAGE : HDR_HEURISTIC;
     h->timestamp_ns = bpf_ktime_get_ns();
     h->pid          = pid;
     h->tgid         = tgid;
@@ -3723,7 +3756,7 @@ int BPF_PROG(fentry___fput, struct file *file)
 // for our use because:
 //   1. Fires LATER in the fork sequence, when the child's data is
 //      stable (vs raw_tp which fires earlier with partial init)
-//   2. No kretprobe slot pressure (unlike __x64_sys_clone kretprobe)
+//   2. No kretprobe slot pressure
 //   3. Single hook covers fork, vfork, clone, clone3 — they all
 //      route through wake_up_new_task
 //
@@ -4705,9 +4738,11 @@ int BPF_KPROBE(kprobe_wake_up_new_task, struct task_struct *p)
 // themselves, and we read `tgid`/`pid` via BPF_CORE_READ — relocated
 // by libbpf against the host BTF.
 //
-// Belt + braces: the clone-family kretprobes below give a second
-// signal in case raw_tp ever misses (e.g., on a host without
-// BPF_PROG_TYPE_RAW_TRACEPOINT support).
+// There is no clone/fork/vfork return probe. Its return value is the
+// child's pid in the CALLER's pid namespace, and watched_pids is keyed by
+// kernel-global pids: inside a container the small namespace numbers name
+// unrelated host tasks, which then matched by number and entered the
+// trace. Every hook that remains reads child->pid/tgid, which are global.
 
 // ───── tp_btf/sched_switch — early-tag the next-to-run task ─────
 //
@@ -4787,6 +4822,66 @@ int BPF_PROG(tp_btf_sched_switch, bool preempt,
     bpf_task_storage_get(&task_storage, next, &init,
         BPF_LOCAL_STORAGE_GET_F_CREATE);
     watched_add_task(next);
+    return 0;
+}
+
+// ───── tp_btf/sched_process_fork — lineage at fork, before the child runs ──
+//
+// kernel_clone fires this tracepoint after copy_process and before
+// wake_up_new_task, so the child is marked before it can be scheduled: it
+// never runs, and never emits, unmarked. Its args are BTF pointers that
+// bpf_task_storage_get accepts (as next is in tp_btf_sched_switch), and a
+// tp_btf program needs no fentry trampoline, so arm64 5.11-5.19, where
+// fentry cannot attach, still gets lineage. Lineage is the only header bit
+// userspace admits on without a pid-number match, so this is the hook that
+// makes a container build (cilock in a nested pid namespace, where no event
+// pid matches cilock's own) admissible event by event.
+//
+// fentry/wake_up_new_task stays: create_io_thread does not go through
+// kernel_clone, and its CREATE is a no-op where this one already made the
+// entry. The watched_pids writes match it for the hooks that read numbers.
+SEC("tp_btf/sched_process_fork")
+int BPF_PROG(tp_btf_sched_process_fork, struct task_struct *parent,
+             struct task_struct *child)
+{
+    if (!child) return 0;
+
+    __u32 zero = 0;
+    __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
+    if (!enabled || *enabled == 0) return 0;
+
+    __u32 parent_tgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
+    if (BPF_CORE_READ(child, pid) == 0) return 0;
+
+    int parent_watched = 0;
+    int parent_lineage = 0;
+    struct task_state *pts = bpf_task_storage_get(&task_storage,
+        bpf_get_current_task_btf(), NULL, 0);
+    if (pts && pts->watched) parent_watched = 1;
+    if (pts && pts->lineage) parent_lineage = 1;
+    // Any thread of cilock's own process: the sentinel marked only the
+    // thread that fired it, and Go may fork from another.
+    __u32 *root = bpf_map_lookup_elem(&root_parent_tgid, &zero);
+    if (root && *root != 0 && parent_tgid == *root) {
+        parent_watched = 1;
+        parent_lineage = 1;
+    }
+    // watched_pids binds each number to its task's start time (#15879), so a
+    // parent that reused a watched number does not match.
+    if (!parent_watched &&
+        watched_has_task((struct task_struct *)bpf_get_current_task()))
+        parent_watched = 1;
+    if (!parent_watched) return 0;
+
+    struct task_state init = {.watched = 1, .lineage = parent_lineage ? 1 : 0};
+    struct task_state *cts = bpf_task_storage_get(&task_storage, child, &init,
+        BPF_LOCAL_STORAGE_GET_F_CREATE);
+    if (parent_lineage)
+        bump_admission(cts ? ADM_FORKS_MARKED : ADM_LINEAGE_FAIL);
+    else
+        bump_admission(ADM_FORKS_HEURISTIC);
+
+    watched_add_task(child);
     return 0;
 }
 

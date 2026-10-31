@@ -117,9 +117,8 @@ const (
 	// file the kernel acted on.
 	GapPathNameUnproven   = "path-name-unproven"
 	GapExecCmdlinesUnread = "exec-cmdlines-unread"
-	// GapEventsRejected: events the kernel emitted that the userspace watched
-	// set discarded (their parent pid had not been seen yet). Each one is
-	// evidence the trace does not contain.
+	// GapEventsRejected: events the kernel emitted that the trace stopped
+	// before recording. Each one is evidence the trace does not contain.
 	GapEventsRejected = "events-rejected-by-userspace"
 	// GapOpensUnrecorded: opens of the build the tracer did not record. Either
 	// the tracer recorded no open at all while fanotify, which does not go
@@ -634,7 +633,7 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			addCount(GapOpensUnrecorded, fanotifyOnly+witnessed+x32, opensUnrecordedDetail(fanotifyOnly, witnessed, x32))
 		}
 		addCount(GapEventsRejected, d.EventsRejectedByUserspace,
-			fmt.Sprintf("events the kernel delivered that userspace discarded because their parent was not yet known "+
+			fmt.Sprintf("events the kernel delivered that the trace stopped before recording "+
 				"(%d of them execs); they are not in the trace", d.ExecsRejectedByUserspace))
 		if openProbeMissesOnly(d.ProbeEventsMissedBy, d.ProbeEventsMissed) {
 			addCount(GapOpenProbeMissed, d.ProbeEventsMissed, fmt.Sprintf("open-syscall probe hits the kernel did "+
@@ -663,6 +662,9 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			addCount(GapWriteHooksMissing, uint64(len(d.EBPFWriteHooksMissing)), fmt.Sprintf("write-path probes this kernel "+
 				"did not take: %v; written files were judged by the name each write was recorded under, not by the file "+
 				"the kernel wrote, so a file renamed over a written name can stand in for it", d.EBPFWriteHooksMissing))
+			addCount(GapProcessesGroupOnly, d.ProcessesGroupOnly,
+				"processes the kernel admitted by pid-number heuristics (watched_pids or the ancestor walk) whose descent "+
+					"from the build userspace could not prove; their events are in the trace and flagged")
 			addCount(GapPathNameUnproven, d.EBPFNamesUnverified,
 				"renames, unlinks and chmods the kernel did not name (the fentry/security_path_* hooks did not attach, their stash was full, or their walk of the name was too deep, reached an unlinked object, raced a rename or mount change, or crossed a mount with mount_lock unreadable); not recorded")
 			addCount(GapIOUringUntraced, d.OpenWitnessIOWorker,

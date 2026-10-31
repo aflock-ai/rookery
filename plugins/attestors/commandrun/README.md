@@ -178,16 +178,22 @@ significant capability:
 - **66 default cache patterns** covering Go, Python, Node, Rust,
   Java/Gradle, C/C++, Docker, Bazel, OS temp dirs. User-extensible
   via `--cache-add-pattern` / `--cache-allow-pattern`.
-- **Process-tree visibility**: `raw_tracepoint/sched_process_fork`
-  (BTF-aware, replaces the stale-on-5.x+ struct-args tracepoint) +
-  clone-family kretprobes. Closes the deep-fork-chain gap where
+- **Process-tree visibility**: `tp_btf/sched_process_fork` and
+  `fentry/wake_up_new_task` carry fork lineage in task storage;
+  `raw_tracepoint/sched_process_fork` keeps the pid set. All read the
+  child's kernel-global pid; a clone return probe would read the
+  caller's namespace pid, which names a host task in a container. Only
+  an event whose task carries the lineage bit is proven the build's; no
+  pid-number match proves anything, so every other event is recorded
+  flagged `descentUnproven` and left out of the materials and products
+  (gap `processes-group-only`). Closes the deep-fork-chain gap where
   `gcc → collect2 → ld` linker output binaries went missing from
   the product set.
 - **Syscall coverage** (kprobes + kretprobes where relevant):
   openat, openat2, read, pread64, write, pwrite64, close, execve,
   renameat (V2 — was missing), renameat2, unlinkat, fchmodat,
   socket, connect, bind, ptrace, mount, mprotect, prctl, setsid,
-  setns, init_module, finit_module, clone, clone3, vfork, fork,
+  setns, init_module, finit_module, clone, clone3,
   dup2, dup3.
 - **mmap-write synthesis**: `gcc`/`ld` write output via mmap, so
   `sys_write` never fires. V2 synthesizes a write event when

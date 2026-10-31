@@ -127,6 +127,9 @@ func (a *LegacyDecoder) Subjects() map[string]cryptoutil.DigestSet {
 	}
 	out := make(map[string]cryptoutil.DigestSet, 64)
 	for i := range a.cmd.Processes {
+		if a.cmd.Processes[i].DescentUnproven {
+			continue
+		}
 		for path, ds := range a.cmd.Processes[i].OpenedFiles {
 			if ds == nil {
 				continue

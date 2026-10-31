@@ -177,15 +177,15 @@ func TestTracefsMissedPairsEventsWithTheirProfileLines(t *testing.T) {
 	events := "r4096:cilock_7_1_a1/_x64_sys_openat __x64_sys_openat\n" +
 		"r4096:other_9/_x64_sys_openat __x64_sys_openat\n" +
 		"r4096:cilock_7_1_b2/_x64_sys_connect __x64_sys_connect\n" +
-		"r4096:cilock_7_11_c3/_x64_sys_vfork __x64_sys_vfork\n"
-	profile := "  _x64_sys_openat   100   5\n  _x64_sys_openat   900   70\n  _x64_sys_connect   3   1\n  _x64_sys_vfork  4  9\n"
+		"r4096:cilock_7_11_c3/_x64_sys_openat2 __x64_sys_openat2\n"
+	profile := "  _x64_sys_openat   100   5\n  _x64_sys_openat   900   70\n  _x64_sys_connect   3   1\n  _x64_sys_openat2  4  9\n"
 	missed, found, err := tracefsMissed(events, profile, "cilock_7_1")
 	if err != nil || missed != 6 || found != 2 {
 		t.Fatalf("tracefsMissed = %d missed, %d found, %v; want 6 from this consumer's two probes only", missed, found, err)
 	}
 	for name, ev := range map[string][2]string{
 		"one profile line short": {events, "  _x64_sys_openat 1 0\n"},
-		"lines out of step":      {events, "  _x64_sys_connect 1 0\n  _x64_sys_openat 1 0\n  _x64_sys_openat 1 0\n  _x64_sys_vfork 1 0\n"},
+		"lines out of step":      {events, "  _x64_sys_connect 1 0\n  _x64_sys_openat 1 0\n  _x64_sys_openat 1 0\n  _x64_sys_openat2 1 0\n"},
 		"no group":               {"r:_x64_sys_openat __x64_sys_openat\n", "  _x64_sys_openat 1 0\n"},
 	} {
 		if _, _, err := tracefsMissed(ev[0], ev[1], "cilock_7_1"); err == nil {
@@ -195,12 +195,12 @@ func TestTracefsMissedPairsEventsWithTheirProfileLines(t *testing.T) {
 }
 
 func TestWaitingReturnsMatchEveryArchitecture(t *testing.T) {
-	for _, sym := range []string{"__x64_sys_openat", "__arm64_sys_openat", "__x64_sys_openat2", "__x64_sys_connect", "__x64_sys_vfork"} {
+	for _, sym := range []string{"__x64_sys_openat", "__arm64_sys_openat", "__x64_sys_openat2", "__x64_sys_connect"} {
 		if !waitingReturns[syscallOfSymbol(sym)] {
 			t.Errorf("%s does not get the raised maxactive", sym)
 		}
 	}
-	for _, sym := range []string{"__x64_sys_unlinkat", "__x64_sys_clone"} {
+	for _, sym := range []string{"__x64_sys_unlinkat", "__x64_sys_clone", "__x64_sys_vfork"} {
 		if waitingReturns[syscallOfSymbol(sym)] {
 			t.Errorf("%s gets the raised maxactive; it returns without waiting", sym)
 		}
