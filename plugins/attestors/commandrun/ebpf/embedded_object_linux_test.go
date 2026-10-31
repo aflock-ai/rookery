@@ -51,11 +51,13 @@ func TestEmbeddedObjectParses(t *testing.T) {
 }
 
 // embeddedObjectSpec is the embedded object as Open loads it: one copy of each
-// security_path hook (selectKnameVariant), the one this kernel can load.
+// security_path hook (selectKnameVariant), the one this kernel can load, and
+// without the hooks whose target this kernel lacks (pruneForKernel).
 func embeddedObjectSpec(t *testing.T) *cebpf.CollectionSpec {
 	t.Helper()
 	spec := embeddedObjectSpecBothVariants(t)
 	selectKnameVariant(spec, kernelRunsBPFLoop())
+	pruneForKernel(spec, kernelFuncArgs())
 	return spec
 }
 

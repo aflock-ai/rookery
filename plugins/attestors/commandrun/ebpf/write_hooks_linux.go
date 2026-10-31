@@ -64,6 +64,17 @@ func pruneWriteHooks(spec *ebpf.CollectionSpec, funcArgs func(name string) (int,
 	}
 }
 
+// pruneForKernel is every pruning Open applies to a spec before loading it:
+// the write-path hooks and the born ledger's taint hooks whose target this
+// kernel lacks. It returns pruneBornHooks's reasons. A test that hands the
+// embedded object to the kernel prunes through this too (embeddedObjectSpec),
+// or it fails on every kernel that lacks a hook Open would have dropped
+// (security_file_truncate before 6.2).
+func pruneForKernel(spec *ebpf.CollectionSpec, funcArgs func(name string) (int, bool)) map[string]string {
+	pruneWriteHooks(spec, funcArgs)
+	return pruneBornHooks(spec, funcArgs)
+}
+
 // kernelFuncArgs is funcArgs from the running kernel's BTF; with no kernel
 // BTF every target is absent.
 func kernelFuncArgs() func(string) (int, bool) {

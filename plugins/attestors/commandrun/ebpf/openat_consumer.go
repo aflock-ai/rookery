@@ -556,8 +556,7 @@ func Open() (*Consumer, error) {
 	}
 	knameInline := selectKnameVariant(spec, kernelRunsBPFLoop())
 	funcArgs := kernelFuncArgs()
-	pruneWriteHooks(spec, funcArgs)
-	bornPruned := pruneBornHooks(spec, funcArgs)
+	bornPruned := pruneForKernel(spec, funcArgs)
 
 	// The read-tap is permanently off (its content path is removed), so
 	// nothing is ever emitted to read_tap_events. The compiled-in 1 GiB
@@ -662,8 +661,7 @@ func Open() (*Consumer, error) {
 			return nil, err
 		}
 		knameInline2 := selectKnameVariant(spec2, kernelRunsBPFLoop())
-		pruneWriteHooks(spec2, funcArgs)
-		bornPruned = pruneBornHooks(spec2, funcArgs)
+		bornPruned = pruneForKernel(spec2, funcArgs)
 		if kverErr == nil {
 			for _, ps := range spec2.Programs {
 				if ps.Type == ebpf.Kprobe {

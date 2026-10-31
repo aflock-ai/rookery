@@ -153,6 +153,7 @@ func TestEachKnameVariantLoadsWhereTheKernelCanRunIt(t *testing.T) {
 		for lname, load := range loaders {
 			spec := embeddedObjectSpecBothVariants(t)
 			selectKnameVariant(spec, useLoop)
+			pruneForKernel(spec, kernelFuncArgs())
 			coll, err := load(spec)
 			if fail, reason := embeddedLoadVerdict(err, hasCaps); fail {
 				t.Fatalf("useLoop=%v loader=%s: the verifier rejected the object (%s): %s", useLoop, lname, capEff, verboseErr(err))
