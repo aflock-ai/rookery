@@ -176,6 +176,17 @@ func runFormalHandlerCase(t *testing.T, tc formalHandlerCase, pids formalPids, s
 	switch e.gate {
 	case "member", "gone":
 		h.SetBuildPgid(unix.Getpgrp())
+		if e.gate == "member" && h.buildLeader.Load() == nil {
+			if !pidfdOpenWorks() {
+				t.Skip(skipWithoutPidfdMsg)
+			}
+			t.Fatalf("no pidfd for this test's group leader %d: gate=member cannot be built here", unix.Getpgrp())
+		}
+	case "leaderRejected":
+		// The build's pgid with no pidfd held for its leader: the gate
+		// fails closed. (A reaped leader takes the same branch.)
+		h.pidfdOpen = func(int, int) (int, error) { return -1, unix.ENOSYS }
+		h.SetBuildPgid(unix.Getpgrp())
 	case "foreign":
 		h.SetBuildPgid(pids.foreignPgid)
 	}

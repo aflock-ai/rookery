@@ -68,6 +68,13 @@ const (
 	// cilock's fd table and answered that open FAN_DENY itself, so the build
 	// saw EPERM there. The tracer changed what the build did (#15605).
 	GapFanotifyKernelDenied = "fanotify-kernel-denied"
+	// GapFanotifyPgidLeaderUnbound: events whose sender was in the build's
+	// process group by number, but cilock held no pidfd for the build's
+	// group leader (pidfd_open needs Linux 5.3; RHEL 8's 4.18 lacks it) and
+	// the sender was not its ptrace tracee, so it could not rule out a later
+	// group that reused the number (#15879). They were treated as foreign:
+	// their files were not hashed for the build.
+	GapFanotifyPgidLeaderUnbound = "fanotify-pgid-leader-unbound"
 	// GapFanotifyPreStart: events read before the build's process group was
 	// known whose sender's group leader could not be read, so they were
 	// taken as foreign rather than guessed to be the build's (#15892).
@@ -596,6 +603,8 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 					"each was taken as another process's close, never as the build's",
 					d.FanotifyExitedClosesUnread, d.FanotifyExitedCloserAttributionOff, d.FanotifyExitedClosesUnrecorded))
 		}
+		addCount(GapFanotifyPgidLeaderUnbound, d.FanotifyPgidLeaderUnbound,
+			"fanotify events from the build's process group that cilock could not tie to the build: the kernel gave it no pidfd for the build's group leader (pidfd_open, Linux 5.3) and the sender was not its ptrace tracee; they were treated as foreign and their files were not hashed for the build")
 		addCount(GapOpensUnhashed, d.UnhashedOpensTotal,
 			"opens recorded without a content digest (see processes[].unhashedOpens for reasons)")
 		if d.Capture != nil && d.Capture.Writers != nil {

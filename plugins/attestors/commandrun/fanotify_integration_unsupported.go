@@ -57,6 +57,7 @@ type fanotifyStatsStub struct {
 	PreStartBuild            uint64
 	PreStartWindowNanos      uint64
 	CloseWritesNoFd          uint64
+	PgidLeaderUnbound        uint64
 }
 
 func (s *fanotifySession) stop() (map[string][32]byte, map[string][32]byte, map[string]bool, fanotifyStatsStub) {

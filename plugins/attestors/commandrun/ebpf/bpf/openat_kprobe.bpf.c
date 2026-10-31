@@ -444,17 +444,83 @@ struct {
 // Watched-PID map (see header doc-comment).
 //
 // V2 Phase 8 (canonical-pattern migration, stage 1): the kernel-side
-// authoritative watched-bit moves to task_storage below. watched_pids
-// remains as the bootstrap channel — userspace registers the root tgid
-// here at startup; emit_filter populates task_storage on the first
-// match so subsequent lookups are constant-time and auto-GC on task
-// exit (no LRU sizing concerns).
+// authoritative watched-bit moves to task_storage below. watched_pids is the
+// channel for the hooks that cannot reach a task's storage (an ancestor read
+// through real_parent, a kprobe argument).
+//
+// #15879: a pid number alone is not a task. Entries are never removed at exit,
+// so once a watched task exits its number can be handed to an unrelated
+// process, which a lookup by number took for the build (and, through
+// task_is_watched and the fork hooks, marked watched for life with its whole
+// subtree). Each entry therefore carries the start time of the task it names,
+// and a lookup matches only the task with that pid AND that start time.
+// start_time is set in copy_process before the task can run or be seen by any
+// hook here, never changes afterwards (de_thread copies the old leader's into
+// the thread that takes its pid), and is in nanoseconds, so a task that reuses
+// the number has a different one. The key is the kernel-global pid; the entry
+// for a tgid carries the group leader's start time.
+struct watched_id {
+    __u64 start_ns;
+};
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 10240);
     __type(key, __u32);
-    __type(value, __u8);
+    __type(value, struct watched_id);
 } watched_pids SEC(".maps");
+
+static __always_inline __u64
+task_start_ns(struct task_struct *t)
+{
+    return BPF_CORE_READ(t, start_time);
+}
+
+static __always_inline __u64
+leader_start_ns(struct task_struct *t)
+{
+    return BPF_CORE_READ(t, group_leader, start_time);
+}
+
+// watched_is reports whether pid names a watched task that started at start_ns.
+static __always_inline int
+watched_is(__u32 pid, __u64 start_ns)
+{
+    struct watched_id *v = bpf_map_lookup_elem(&watched_pids, &pid);
+    return v && v->start_ns == start_ns;
+}
+
+static __always_inline void
+watched_add(__u32 pid, __u64 start_ns)
+{
+    struct watched_id v = {.start_ns = start_ns};
+    bpf_map_update_elem(&watched_pids, &pid, &v, BPF_ANY);
+}
+
+// watched_has_task: t itself, or its thread group, is watched.
+static __always_inline int
+watched_has_task(struct task_struct *t)
+{
+    return watched_is(BPF_CORE_READ(t, pid), task_start_ns(t)) ||
+           watched_is(BPF_CORE_READ(t, tgid), leader_start_ns(t));
+}
+
+// watched_has_process: t's thread group is watched (the ancestor checks).
+static __always_inline int
+watched_has_process(struct task_struct *t)
+{
+    return watched_is(BPF_CORE_READ(t, tgid), leader_start_ns(t));
+}
+
+// watched_add_task marks t and its thread group watched.
+static __always_inline void
+watched_add_task(struct task_struct *t)
+{
+    __u32 pid  = BPF_CORE_READ(t, pid);
+    __u32 tgid = BPF_CORE_READ(t, tgid);
+    watched_add(pid, task_start_ns(t));
+    if (tgid != pid)
+        watched_add(tgid, leader_start_ns(t));
+}
 
 // task_state — per-task storage carrying the canonical watched-bit.
 // Auto-GC'd when the task exits (kernel releases the storage). This
@@ -485,17 +551,17 @@ struct {
 // (bootstrap before task_storage is populated for this task): fall
 // back to watched_pids and cache the result.
 static __always_inline int
-task_is_watched(__u32 pid, __u32 tgid)
+task_is_watched(void)
 {
     struct task_struct *t = bpf_get_current_task_btf();
     if (t) {
         struct task_state *ts = bpf_task_storage_get(&task_storage, t, NULL, 0);
         if (ts && ts->watched) return 1;
     }
-    // Bootstrap: not yet in task_storage but may be in watched_pids
-    // (root tgid registered by userspace).
-    if (bpf_map_lookup_elem(&watched_pids, &pid)) goto cache;
-    if (bpf_map_lookup_elem(&watched_pids, &tgid)) goto cache;
+    // Not yet in task_storage but may be in watched_pids (a kprobe fork
+    // hook marked it), for this very task: the start time must match.
+    struct task_struct *cur = (struct task_struct *)bpf_get_current_task();
+    if (cur && watched_has_task(cur)) goto cache;
     return 0;
 cache:
     if (t) {
@@ -584,8 +650,8 @@ struct {
 // (cur_pid, cur_tgid, cur_ppid) into the out-params so the caller can
 // reuse them without re-querying.
 //
-// Also adds cur_pid to watched_pids on the descent paths so that
-// future syscalls from this process hit the fast (pid-in-map) branch.
+// Also adds the task and its thread group to watched_pids on the descent
+// paths, for its descendants' ancestor walks.
 static __always_inline int
 emit_filter(__u32 *out_pid, __u32 *out_tgid, __u32 *out_ppid)
 {
@@ -618,7 +684,7 @@ emit_filter(__u32 *out_pid, __u32 *out_tgid, __u32 *out_ppid)
     // Fast path: task_storage lookup. Populated on fork by
     // wake_up_new_task and by descent matches below; subsequent
     // syscalls from this task hit this branch and return immediately.
-    if (task_is_watched(cur_pid, cur_tgid)) {
+    if (task_is_watched()) {
         *out_pid  = cur_pid;
         *out_tgid = cur_tgid;
         *out_ppid = cur_ppid;
@@ -648,7 +714,8 @@ emit_filter(__u32 *out_pid, __u32 *out_tgid, __u32 *out_ppid)
     // cargo.coordinator → cargo.worker → rustc with one to spare.
     int matched_by_descent = 0;
     __u32 *root = bpf_map_lookup_elem(&root_parent_tgid, &zero);
-    if (bpf_map_lookup_elem(&watched_pids, &cur_ppid)) {
+    struct task_struct *rparent = t ? BPF_CORE_READ(t, real_parent) : NULL;
+    if (rparent && watched_has_process(rparent)) {
         matched_by_descent = 1;
     } else if (root && cur_ppid == *root && *root != 0) {
         matched_by_descent = 1;
@@ -659,7 +726,7 @@ emit_filter(__u32 *out_pid, __u32 *out_tgid, __u32 *out_ppid)
             if (!ancestor) break;
             __u32 atgid = BPF_CORE_READ(ancestor, tgid);
             if (atgid != 0) {
-                if (bpf_map_lookup_elem(&watched_pids, &atgid)) {
+                if (watched_has_process(ancestor)) {
                     matched_by_descent = 1;
                     break;
                 }
@@ -674,8 +741,11 @@ emit_filter(__u32 *out_pid, __u32 *out_tgid, __u32 *out_ppid)
     if (!matched_by_descent) {
         return 0;
     }
-    __u8 one = 1;
-    bpf_map_update_elem(&watched_pids, &cur_pid, &one, BPF_ANY);
+    // The thread and its thread group: the group's key is what a descendant's
+    // ancestor walk looks up. This is every key userspace used to add back
+    // (AddWatchedPID, removed in #15879) and the tgid besides.
+    if (t)
+        watched_add_task(t);
     task_set_watched();
 
     *out_pid  = cur_pid;
@@ -781,7 +851,6 @@ cilock_sentinel_bootstrap(__u64 option, __u64 arg2)
     __u32 *existing = bpf_map_lookup_elem(&root_parent_tgid, &zero);
     if (!existing || *existing == 0) {
         __u64 pid_tgid    = bpf_get_current_pid_tgid(); /* KERNEL-GLOBAL */
-        __u32 caller_pid  = (__u32)(pid_tgid & 0xffffffff);
         __u32 caller_tgid = (__u32)(pid_tgid >> 32);
 
         bpf_map_update_elem(&root_parent_tgid, &zero, &caller_tgid, BPF_ANY);
@@ -803,10 +872,10 @@ cilock_sentinel_bootstrap(__u64 option, __u64 arg2)
         }
 
         // Mark cilock itself watched so its direct children match on the fast
-        // path immediately (no ancestor-walk needed).
-        __u8 one = 1;
-        bpf_map_update_elem(&watched_pids, &caller_pid,  &one, BPF_ANY);
-        bpf_map_update_elem(&watched_pids, &caller_tgid, &one, BPF_ANY);
+        // path immediately (no ancestor-walk needed). self is cilock's task,
+        // read above.
+        if (self)
+            watched_add_task(self);
         task_set_watched();
         struct task_struct *me = bpf_get_current_task_btf();
         if (me) {
@@ -2869,7 +2938,7 @@ int BPF_PROG(fentry_security_file_permission, struct file *file, int mask)
     __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
     if (!enabled || *enabled == 0) return 0;
     __u64 pid_tgid = bpf_get_current_pid_tgid();
-    if (!task_is_watched((__u32)(pid_tgid & 0xffffffff), (__u32)(pid_tgid >> 32))) return 0;
+    if (!task_is_watched()) return 0;
     if (!file) return 0;
     struct inode *inode = BPF_CORE_READ(file, f_inode);
     if (!inode) return 0;
@@ -2957,7 +3026,7 @@ emit_wrote(struct file *file, long ret, __u32 op)
     __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
     if (!enabled || *enabled == 0) return;
     __u64 pid_tgid = bpf_get_current_pid_tgid();
-    if (!task_is_watched((__u32)(pid_tgid & 0xffffffff), (__u32)(pid_tgid >> 32))) return;
+    if (!task_is_watched()) return;
     if (!file) return;
     struct inode *inode = BPF_CORE_READ(file, f_inode);
     if (!inode) return;
@@ -3937,13 +4006,10 @@ born_lineage(struct born_stats *st, int count)
     struct task_state *ts = bpf_task_storage_get(&task_storage, cur, NULL, 0);
     if (ts)
         return ts->lineage ? 1 : 0;
-    if (count) {
-        __u64 pid_tgid = bpf_get_current_pid_tgid();
-        __u32 pid = (__u32)pid_tgid, tgid = (__u32)(pid_tgid >> 32);
-        if (bpf_map_lookup_elem(&watched_pids, &pid) ||
-            bpf_map_lookup_elem(&watched_pids, &tgid))
-            BORN_COUNT(st, lineage_miss);
-    }
+    // A watched pid counts only for this very task (#15879): the number
+    // alone may be a reused one.
+    if (count && watched_has_task((struct task_struct *)bpf_get_current_task()))
+        BORN_COUNT(st, lineage_miss);
     return 0;
 }
 
@@ -4403,16 +4469,14 @@ int BPF_PROG(fentry_security_file_open, struct file *file)
     __u32 *born_pad = s ? &s->pad : ((inf && (inf->marks & INFLIGHT_OPEN)) ? &inf->born : NULL);
     born_on_open(file, born_pad);
 
-    __u64 pid_tgid = bpf_get_current_pid_tgid();
-    __u32 cur_pid  = (__u32)(pid_tgid & 0xFFFFFFFF);
-    __u32 cur_tgid = (__u32)(pid_tgid >> 32);
+    __u32 cur_tgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
     // cilock is the observer, never the build (emit_filter): the sentinel
     // marks its task watched, and without this every hasher open and every
     // fanotify event fd (dentry_open in cilock's context) would land in
     // WITNESS_OTHER.
     __u32 *self_tgid = bpf_map_lookup_elem(&root_parent_tgid, &zero);
     if (self_tgid && *self_tgid != 0 && cur_tgid == *self_tgid) return 0;
-    if (!task_is_watched(cur_pid, cur_tgid)) return 0;
+    if (!task_is_watched()) return 0;
 
     struct dpath_value *v = bpf_map_lookup_elem(&dpath_scratch, &zero);
     if (!v) return 0;
@@ -4462,11 +4526,10 @@ witness_completed_open(struct file *file)
     if (!enabled || *enabled == 0) return;
 
     __u64 pid_tgid = bpf_get_current_pid_tgid();
-    __u32 cur_pid  = (__u32)(pid_tgid & 0xFFFFFFFF);
     __u32 cur_tgid = (__u32)(pid_tgid >> 32);
     __u32 *self_tgid = bpf_map_lookup_elem(&root_parent_tgid, &zero);
     if (self_tgid && *self_tgid != 0 && cur_tgid == *self_tgid) return;
-    if (!task_is_watched(cur_pid, cur_tgid)) return;
+    if (!task_is_watched()) return;
 
     // In a hooked open syscall: the kretprobe rank keeps a stash entry for
     // this thread (stash_openat_args); the fentry/fexit and sys_enter/sys_exit
@@ -4524,12 +4587,9 @@ int BPF_PROG(fentry_wake_up_new_task, struct task_struct *p)
     if (!enabled || *enabled == 0) return 0;
 
     __u64 pid_tgid = bpf_get_current_pid_tgid();
-    __u32 parent_pid  = (__u32)(pid_tgid & 0xFFFFFFFF);
     __u32 parent_tgid = (__u32)(pid_tgid >> 32);
 
-    __u32 child_pid  = BPF_CORE_READ(p, pid);
-    __u32 child_tgid = BPF_CORE_READ(p, tgid);
-    if (child_pid == 0) return 0;
+    if (BPF_CORE_READ(p, pid) == 0) return 0;
 
     int parent_watched = 0;
     int parent_lineage = 0;
@@ -4548,8 +4608,8 @@ int BPF_PROG(fentry_wake_up_new_task, struct task_struct *p)
         }
     }
     if (!parent_watched) {
-        if (bpf_map_lookup_elem(&watched_pids, &parent_pid) ||
-            bpf_map_lookup_elem(&watched_pids, &parent_tgid)) {
+        struct task_struct *cur = (struct task_struct *)bpf_get_current_task();
+        if (cur && watched_has_task(cur)) {
             parent_watched = 1;
         } else {
             __u32 *root = bpf_map_lookup_elem(&root_parent_tgid, &zero);
@@ -4569,14 +4629,9 @@ int BPF_PROG(fentry_wake_up_new_task, struct task_struct *p)
     bpf_task_storage_get(&task_storage, p, &init,
         BPF_LOCAL_STORAGE_GET_F_CREATE);
 
-    // Also maintain watched_pids for the other fork hooks (raw_tp,
-    // clone-kretprobes) that still consult it. Removable once those
-    // also migrate or are dropped.
-    __u8 one = 1;
-    bpf_map_update_elem(&watched_pids, &child_pid, &one, BPF_ANY);
-    if (child_pid != child_tgid) {
-        bpf_map_update_elem(&watched_pids, &child_tgid, &one, BPF_ANY);
-    }
+    // Also maintain watched_pids for the hooks that read an ancestor or a
+    // task they cannot reach the storage of (emit_filter, sched_switch).
+    watched_add_task(p);
     return 0;
 }
 
@@ -4592,12 +4647,9 @@ int BPF_KPROBE(kprobe_wake_up_new_task, struct task_struct *p)
     // bpf_get_current_pid_tgid returns the PARENT's pid+tgid because
     // wake_up_new_task runs in the parent's kernel context.
     __u64 pid_tgid = bpf_get_current_pid_tgid();
-    __u32 parent_pid  = (__u32)(pid_tgid & 0xFFFFFFFF);
     __u32 parent_tgid = (__u32)(pid_tgid >> 32);
 
-    __u32 child_pid  = BPF_CORE_READ(p, pid);
-    __u32 child_tgid = BPF_CORE_READ(p, tgid);
-    if (child_pid == 0) return 0;
+    if (BPF_CORE_READ(p, pid) == 0) return 0;
 
     // Match parent in watched set. Check parent's task_storage first
     // (canonical fast path — current=parent in this hook), fall back
@@ -4609,8 +4661,8 @@ int BPF_KPROBE(kprobe_wake_up_new_task, struct task_struct *p)
         if (pts && pts->watched) parent_watched = 1;
     }
     if (!parent_watched) {
-        if (bpf_map_lookup_elem(&watched_pids, &parent_pid) ||
-            bpf_map_lookup_elem(&watched_pids, &parent_tgid)) {
+        struct task_struct *cur = (struct task_struct *)bpf_get_current_task();
+        if (cur && watched_has_task(cur)) {
             parent_watched = 1;
         } else {
             __u32 *root = bpf_map_lookup_elem(&root_parent_tgid, &zero);
@@ -4628,11 +4680,7 @@ int BPF_KPROBE(kprobe_wake_up_new_task, struct task_struct *p)
     // direct child task_storage access. Lazy propagation costs one
     // extra map lookup on the child's first syscall, then constant
     // time after that.
-    __u8 one = 1;
-    bpf_map_update_elem(&watched_pids, &child_pid, &one, BPF_ANY);
-    if (child_pid != child_tgid) {
-        bpf_map_update_elem(&watched_pids, &child_tgid, &one, BPF_ANY);
-    }
+    watched_add_task(p);
     return 0;
 }
 
@@ -4698,19 +4746,13 @@ int BPF_PROG(tp_btf_sched_switch, bool preempt,
     struct task_state *ts = bpf_task_storage_get(&task_storage, next, NULL, 0);
     if (ts && ts->watched) return 0;
 
-    __u32 next_pid  = BPF_CORE_READ(next, pid);
-    __u32 next_tgid = BPF_CORE_READ(next, tgid);
-    if (next_pid == 0) return 0; // swapper/idle
+    if (BPF_CORE_READ(next, pid) == 0) return 0; // swapper/idle
 
     // Check next's own pid in watched_pids (wake_up_new_task may have
     // written it but the child's task_storage didn't get set for some
     // reason — e.g. earlier propagation went through kprobe variant
     // which doesn't set task_storage for the child).
-    int matched = 0;
-    if (bpf_map_lookup_elem(&watched_pids, &next_pid) ||
-        bpf_map_lookup_elem(&watched_pids, &next_tgid)) {
-        matched = 1;
-    }
+    int matched = watched_has_task(next);
 
     // Ancestor walk via real_parent. trusted `next` lets us BPF_CORE_READ
     // up the chain — but bpf_task_storage_get on ancestors fails verifier
@@ -4724,7 +4766,7 @@ int BPF_PROG(tp_btf_sched_switch, bool preempt,
             if (!parent) break;
             __u32 ptgid = BPF_CORE_READ(parent, tgid);
             if (ptgid != 0) {
-                if (bpf_map_lookup_elem(&watched_pids, &ptgid)) {
+                if (watched_has_process(parent)) {
                     matched = 1;
                     break;
                 }
@@ -4744,11 +4786,7 @@ int BPF_PROG(tp_btf_sched_switch, bool preempt,
     struct task_state init = {.watched = 1};
     bpf_task_storage_get(&task_storage, next, &init,
         BPF_LOCAL_STORAGE_GET_F_CREATE);
-    __u8 one = 1;
-    bpf_map_update_elem(&watched_pids, &next_pid, &one, BPF_ANY);
-    if (next_tgid != next_pid) {
-        bpf_map_update_elem(&watched_pids, &next_tgid, &one, BPF_ANY);
-    }
+    watched_add_task(next);
     return 0;
 }
 
@@ -4759,105 +4797,20 @@ int raw_tp_sched_process_fork(struct bpf_raw_tracepoint_args *ctx)
     struct task_struct *child  = (struct task_struct *)ctx->args[1];
     if (!parent || !child) return 0;
 
-    __u32 parent_pid  = BPF_CORE_READ(parent, pid);
-    __u32 parent_tgid = BPF_CORE_READ(parent, tgid);
-    __u32 child_pid   = BPF_CORE_READ(child, pid);
-    __u32 child_tgid  = BPF_CORE_READ(child, tgid);
-
     // Match by either pid (LWP, what emit_filter writes) or tgid
-    // (process leader, what the userspace bootstrap registers).
-    if (!bpf_map_lookup_elem(&watched_pids, &parent_pid) &&
-        !bpf_map_lookup_elem(&watched_pids, &parent_tgid)) {
+    // (process leader, what the sentinel registers), for this parent task.
+    if (!watched_has_task(parent))
         return 0;
-    }
 
-    __u8 one = 1;
-    bpf_map_update_elem(&watched_pids, &child_pid, &one, BPF_ANY);
-    if (child_pid != child_tgid)
-        bpf_map_update_elem(&watched_pids, &child_tgid, &one, BPF_ANY);
+    watched_add_task(child);
     return 0;
 }
 
-// ───── clone-family kretprobes — defense-in-depth fork watch ─────
-//
-// Defense in depth alongside raw_tp/sched_process_fork. raw_tp is the
-// canonical primary hook (per Tetragon/Trail of Bits research), but
-// empirically — on Linux 6.8 / aarch64 / colima — removing these
-// kretprobes regressed the ForkChain test pass rate from ~80% to ~50%.
-// They ARE providing real redundancy.
-//
-// Scale risk: kernel default kretprobe pool is 4096 slots. Under
-// hyper-forking workloads (kernel compile, parallel cargo) the pool
-// can exhaust and kretprobes silently miss. We mitigate by setting
-// `KprobeOptions.RetprobeMaxActive=65536` at attach time in the
-// userspace consumer (see openat_consumer.go).
-//
-// Each kretprobe runs in the parent task context — bpf_get_current_pid_tgid()
-// yields the parent's (pid, tgid). The return value is the child's pid.
-
-static __always_inline void
-emit_fork_ret(long ret)
-{
-    if (ret <= 0) return;
-
-    __u32 zero = 0;
-    __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
-    if (!enabled || *enabled == 0) return;
-
-    __u64 pid_tgid = bpf_get_current_pid_tgid();
-    __u32 cur_pid  = (__u32)(pid_tgid & 0xFFFFFFFF);
-    __u32 cur_tgid = (__u32)(pid_tgid >> 32);
-
-    if (!bpf_map_lookup_elem(&watched_pids, &cur_pid) &&
-        !bpf_map_lookup_elem(&watched_pids, &cur_tgid)) {
-        return;
-    }
-
-    __u32 child_pid = (__u32)ret;
-    __u8 one = 1;
-    bpf_map_update_elem(&watched_pids, &child_pid, &one, BPF_ANY);
-}
-
-SEC("kretprobe/__x64_sys_clone")
-int BPF_KRETPROBE(kretprobe_clone_x64, long ret)
-{
-    emit_fork_ret(ret);
-    return 0;
-}
-
-SEC("kretprobe/__x64_sys_clone3")
-int BPF_KRETPROBE(kretprobe_clone3_x64, long ret)
-{
-    emit_fork_ret(ret);
-    return 0;
-}
-
-SEC("kretprobe/__x64_sys_vfork")
-int BPF_KRETPROBE(kretprobe_vfork_x64, long ret)
-{
-    emit_fork_ret(ret);
-    return 0;
-}
-
-SEC("kretprobe/__x64_sys_fork")
-int BPF_KRETPROBE(kretprobe_fork_x64, long ret)
-{
-    emit_fork_ret(ret);
-    return 0;
-}
-
-SEC("kretprobe/__arm64_sys_clone")
-int BPF_KRETPROBE(kretprobe_clone_arm64, long ret)
-{
-    emit_fork_ret(ret);
-    return 0;
-}
-
-SEC("kretprobe/__arm64_sys_clone3")
-int BPF_KRETPROBE(kretprobe_clone3_arm64, long ret)
-{
-    emit_fork_ret(ret);
-    return 0;
-}
+// The clone-family kretprobes that used to follow here are gone (#15879). Their
+// only signal was the syscall's return value: the child's pid in the caller's
+// namespace, with no task behind it, so they could neither name the child's
+// start time nor even its kernel-global pid. wake_up_new_task (fentry, or the
+// kprobe fallback), raw_tp/sched_process_fork and sched_switch each see the
+// child task itself.
 
 char LICENSE[] SEC("license") = "GPL";

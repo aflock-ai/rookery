@@ -77,6 +77,16 @@ func startGroupLeader(t *testing.T, h *Handler) *exec.Cmd {
 	return leader
 }
 
+// startAdmittedGroupLeader is startGroupLeader for a test that needs the gate
+// to admit the leader's own live close-writes. The leader is not traced, so
+// without pidfd_open the gate cannot tie it to the build and fails closed
+// (#15879); such a test skips there.
+func startAdmittedGroupLeader(t *testing.T, h *Handler) *exec.Cmd {
+	t.Helper()
+	skipWithoutPidfd(t)
+	return startGroupLeader(t, h)
+}
+
 // reap kills and waits for cmd, then confirms its pid no longer resolves,
 // which is the state an exited writer's final event is processed in.
 func reap(t *testing.T, cmd *exec.Cmd) int {
@@ -127,7 +137,7 @@ func assertUnresolved(t *testing.T, h *Handler, path string) {
 func TestCloseWrite_ExitedWriterFinalEventDoesNotLeaveEarlierDigest(t *testing.T) {
 	root := t.TempDir()
 	h := newCloseWriteHandler(t, root)
-	writer := startGroupLeader(t, h)
+	writer := startAdmittedGroupLeader(t, h)
 	p := filepath.Join(root, "lib.a")
 
 	writeFile(t, p, finalDigestV1)
@@ -148,7 +158,7 @@ func TestCloseWrite_ExitedWriterFinalEventDoesNotLeaveEarlierDigest(t *testing.T
 func TestCloseWrite_FileChangedAfterLastHashIsNotReportedStale(t *testing.T) {
 	root := t.TempDir()
 	h := newCloseWriteHandler(t, root)
-	leader := startGroupLeader(t, h)
+	leader := startAdmittedGroupLeader(t, h)
 	p := filepath.Join(root, "lib.a")
 
 	writeFile(t, p, finalDigestV1)
@@ -165,7 +175,7 @@ func TestCloseWrite_FileChangedAfterLastHashIsNotReportedStale(t *testing.T) {
 func TestCloseWrite_SameSizeRewriteIsNotReportedStale(t *testing.T) {
 	root := t.TempDir()
 	h := newCloseWriteHandler(t, root)
-	leader := startGroupLeader(t, h)
+	leader := startAdmittedGroupLeader(t, h)
 	p := filepath.Join(root, "lib.a")
 	first := bytes.Repeat([]byte("a"), 64)
 	second := bytes.Repeat([]byte("b"), 64)
@@ -191,7 +201,7 @@ func TestCloseWrite_SameSizeRewriteIsNotReportedStale(t *testing.T) {
 func TestCloseWrite_UnchangedFileKeepsItsDigest(t *testing.T) {
 	root := t.TempDir()
 	h := newCloseWriteHandler(t, root)
-	leader := startGroupLeader(t, h)
+	leader := startAdmittedGroupLeader(t, h)
 	p := filepath.Join(root, "lib.a")
 
 	writeFile(t, p, finalDigestV2)
@@ -208,7 +218,7 @@ func TestCloseWrite_UnchangedFileKeepsItsDigest(t *testing.T) {
 func TestCloseWrite_LiveHandlerConfirmsNothing(t *testing.T) {
 	root := t.TempDir()
 	h := newCloseWriteHandler(t, root)
-	leader := startGroupLeader(t, h)
+	leader := startAdmittedGroupLeader(t, h)
 	p := filepath.Join(root, "lib.a")
 	writeFile(t, p, finalDigestV2)
 	deliverCloseWrite(t, h, p, leader.Process.Pid)

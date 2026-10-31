@@ -187,8 +187,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	}
 
 	// Userspace mirrors the watched set so userspace-side filtering
-	// remains exact and so the cleanup AddWatchedPID calls keep the
-	// in-kernel map in sync as new descendants are observed.
+	// remains exact. It never writes back into the kernel's set (#15879).
 	//
 	// rootParent is cilock's KERNEL-GLOBAL tgid (from the BPF sentinel). In
 	// a nested PID namespace the BPF events carry global pids that never
@@ -592,9 +591,11 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	}
 	hashOpen := func(ph *pendingHash) {
 		ev := ph.ev
-		if watched.addAndReturnNew(ev.PID, ev.PPID) {
-			_ = consumer.AddWatchedPID(ev.PID)
-		}
+		// Userspace mirror only. The kernel already marked this task when it
+		// emitted the event; writing its pid number back into watched_pids
+		// here, after the hash queue, could land once the process had exited
+		// and its number belonged to another one (#15879).
+		watched.addAndReturnNew(ev.PID, ev.PPID)
 		// Filter: fd<0 = openat syscall failed in the tracee
 		// (ENOENT, EACCES, etc.). Nothing was opened; recording
 		// it as a nil-digest entry would be a lie.
@@ -2393,9 +2394,7 @@ func (w *watchedSet) cwdFor(pid uint32) string {
 }
 
 // addAndReturnNew adds (pid, ppid) to the watched set and returns
-// true if pid was newly added. Callers use the return value to push
-// only NEW pids into the BPF watched_pids map, avoiding repeated map
-// updates for already-watched pids.
+// true if pid was newly added.
 func (w *watchedSet) addAndReturnNew(pid, ppid uint32) bool {
 	w.mu.RLock()
 	if w.pid[pid] {

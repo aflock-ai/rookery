@@ -487,7 +487,7 @@ type Consumer struct {
 	links                 []link.Link
 	reader                *ringbuf.Reader
 	readRec               ringbuf.Record // reused across Read() calls (single consumer)
-	watchedPids           *ebpf.Map      // BPF_MAP_TYPE_HASH: pid -> 1
+	watchedPids           *ebpf.Map      // BPF_MAP_TYPE_HASH: pid -> start time of the task it names
 	filterFlag            *ebpf.Map      // BPF_MAP_TYPE_ARRAY[1]: byte
 	rootParentTgid        *ebpf.Map      // BPF_MAP_TYPE_ARRAY[1]: u32
 	// closeLink is fentry/__fput, attached, until TakeCloseWatch hands it
@@ -1760,24 +1760,6 @@ func (c *Consumer) RootGlobalTgid() uint32 {
 	return root
 }
 
-// AddWatchedPID adds a pid to the in-kernel watched set. The kprobe
-// drops events whose pid, tgid, AND ppid are all absent from this
-// set, so adding the tracee's root pid enables capture for it and
-// (via the ppid check) its immediate children. Userspace should
-// continue to call AddWatchedPID as it observes new descendants.
-//
-// Safe to call concurrently.
-func (c *Consumer) AddWatchedPID(pid uint32) error {
-	if c == nil || c.watchedPids == nil {
-		return fmt.Errorf("consumer not initialized")
-	}
-	one := uint8(1)
-	if err := c.watchedPids.Update(&pid, &one, ebpf.UpdateAny); err != nil {
-		return fmt.Errorf("add watched pid %d: %w", pid, err)
-	}
-	return nil
-}
-
 // RemoveWatchedPID drops a pid from the in-kernel watched set, e.g.
 // when a child exits. Missing keys are not an error.
 func (c *Consumer) RemoveWatchedPID(pid uint32) error {
@@ -1971,9 +1953,6 @@ func kprobeNamesFor(goarch string) ([]string, []string) {
 				// it's the canonical fork hook + costs nothing when
 				// attached but unhelpful.
 				"kprobe_wake_up_new_task",
-				// V2 fork-watch belt (defense-in-depth):
-				"kretprobe_clone_x64", "kretprobe_clone3_x64",
-				"kretprobe_vfork_x64", "kretprobe_fork_x64",
 				// V1.4 read-tap (gated by read_tap_enabled map; cheap when off)
 				"kprobe_read_x64", "kretprobe_read_x64",
 				"kprobe_pread64_x64", "kretprobe_pread64_x64",
@@ -2013,8 +1992,6 @@ func kprobeNamesFor(goarch string) ([]string, []string) {
 				"__x64_sys_sendfile", "__x64_sys_sendfile64",
 				"vm_mmap_pgoff", "__x64_sys_mmap", "__x64_sys_mmap",
 				"wake_up_new_task",
-				"__x64_sys_clone", "__x64_sys_clone3",
-				"__x64_sys_vfork", "__x64_sys_fork",
 				"__x64_sys_read", "__x64_sys_read",
 				"__x64_sys_pread64", "__x64_sys_pread64",
 				"__x64_sys_close",
@@ -2044,8 +2021,6 @@ func kprobeNamesFor(goarch string) ([]string, []string) {
 				"kprobe_vm_mmap_pgoff", "kprobe_mmap_arm64", "kretprobe_mmap_arm64",
 				// V2 Phase 8 primary fork hook (kernel-internal, arch-neutral).
 				"kprobe_wake_up_new_task",
-				// V2 fork-watch belt:
-				"kretprobe_clone_arm64", "kretprobe_clone3_arm64",
 				"kprobe_read_arm64", "kretprobe_read_arm64",
 				"kprobe_pread64_arm64", "kretprobe_pread64_arm64",
 				"kprobe_close_arm64",
@@ -2073,7 +2048,6 @@ func kprobeNamesFor(goarch string) ([]string, []string) {
 				"__arm64_sys_sendfile", "__arm64_sys_sendfile64",
 				"vm_mmap_pgoff", "__arm64_sys_mmap", "__arm64_sys_mmap",
 				"wake_up_new_task",
-				"__arm64_sys_clone", "__arm64_sys_clone3",
 				"__arm64_sys_read", "__arm64_sys_read",
 				"__arm64_sys_pread64", "__arm64_sys_pread64",
 				"__arm64_sys_close",

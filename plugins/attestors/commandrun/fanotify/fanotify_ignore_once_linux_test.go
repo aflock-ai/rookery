@@ -30,6 +30,7 @@ import (
 // stops being about the cat runs.
 func buildGroup(t *testing.T, h *Handler) int {
 	t.Helper()
+	skipWithoutPidfd(t)
 	leader := exec.Command("/bin/sleep", "600")
 	leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := startArmed(leader); err != nil {

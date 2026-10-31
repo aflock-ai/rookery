@@ -87,6 +87,7 @@ var gapDimensionTable = map[string]gapDimensionEntry{
 	GapFanotifyRewriteWindow:       {dimsFiles, "a read of a rewritten file may not have been delivered"},
 	GapFanotifyReaderFailed:        {dimsFiles, "opens after the reader failed were not observed"},
 	GapFanotifyKernelDenied:        {dimsFiles, "an open was denied by the kernel, so the build read differently"},
+	GapFanotifyPgidLeaderUnbound:   {dimsFiles, "file events from the build's group could not be tied to the build"},
 	GapFanotifyPreStart:            {dimsFiles, "file events before the build was known were not attributed"},
 	GapFanotifyClosersUnattributed: {dimsProducts, "close-writes not shown to be the build's: products without a digest"},
 	GapOpensUnhashed:               {dimsFiles, "an open was recorded without the bytes it read"},

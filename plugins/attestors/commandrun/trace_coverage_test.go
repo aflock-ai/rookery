@@ -142,6 +142,28 @@ func TestDeriveTraceCoverage_FanotifyReaderFailureAndDenialAreGaps(t *testing.T)
 	}
 }
 
+// #15879: events the pgid gate could not tie to the build (no pidfd for the
+// build's leader) were treated as foreign; the attestation names that.
+func TestDeriveTraceCoverage_PgidLeaderUnboundIsAGap(t *testing.T) {
+	for _, backend := range []string{TraceBackendEBPF, TraceBackendPtrace} {
+		c := deriveTraceCoverage(traceCoverageInput{
+			Backend:     backend,
+			Fanotify:    fanotifyOutcome{State: fanotifyActive},
+			Diagnostics: TraceDiagnostics{FanotifyPgidLeaderUnbound: 3},
+		})
+		if g := gapKinds(c)[GapFanotifyPgidLeaderUnbound]; c.Complete || g.Count != 3 {
+			t.Fatalf("%s: want %s 3, complete=false; got %+v", backend, GapFanotifyPgidLeaderUnbound, c)
+		}
+	}
+	c := deriveTraceCoverage(traceCoverageInput{
+		Backend:  TraceBackendEBPF,
+		Fanotify: fanotifyOutcome{State: fanotifyActive},
+	})
+	if g, ok := gapKinds(c)[GapFanotifyPgidLeaderUnbound]; ok {
+		t.Fatalf("no unbound events, yet %+v", g)
+	}
+}
+
 func TestDeriveTraceCoverage_PtraceIsNeverComplete(t *testing.T) {
 	c := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendPtrace,

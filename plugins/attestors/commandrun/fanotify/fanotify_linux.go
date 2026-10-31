@@ -161,6 +161,12 @@ type Stats struct {
 	// that the handler could not hold for attribution (the MaxDigests cap).
 	// Each also counts as a close that may have gone unrecorded.
 	ExitedClosesUnrecorded uint64
+	// PgidLeaderUnbound counts events whose opener's pgid was the build's
+	// but which could not be proven the build's: the handler holds no pidfd
+	// for the build's leader (pidfd_open, Linux 5.3, missing or failed), and
+	// the opener is not traced by cilock's ptrace tracer thread (or its
+	// TracerPid could not be read). They are treated as foreign (#15879).
+	PgidLeaderUnbound uint64
 }
 
 // statsAtomic holds the live counters mutated by worker goroutines.
@@ -194,6 +200,7 @@ type statsAtomic struct {
 	CloseWritesNoFd          atomic.Uint64
 	PreStartWindowNanos      atomic.Uint64
 	ExitedClosesUnrecorded   atomic.Uint64
+	PgidLeaderUnbound        atomic.Uint64
 }
 
 func (s *statsAtomic) toStats() Stats {
@@ -226,6 +233,7 @@ func (s *statsAtomic) toStats() Stats {
 		CloseWritesNoFd:          s.CloseWritesNoFd.Load(),
 		PreStartWindowNanos:      s.PreStartWindowNanos.Load(),
 		ExitedClosesUnrecorded:   s.ExitedClosesUnrecorded.Load(),
+		PgidLeaderUnbound:        s.PgidLeaderUnbound.Load(),
 	}
 }
 
@@ -447,6 +455,30 @@ type Handler struct {
 	// until set (the brief pre-build window): events are hashed, matching the
 	// prior whole-host behavior.
 	buildPgid atomic.Int64
+	// buildLeader is a pidfd for the task whose pid was buildPgid when
+	// SetBuildPgid ran: the build's group leader. A pgid is a number, and
+	// once the build's whole group is gone the number can be handed to
+	// another process, which can make itself a group leader with it
+	// (#15879). While the leader runs it holds the number, so no other group
+	// can have it; the gate polls the pidfd after reading the opener's pgid. Nil where pidfd_open (Linux 5.3)
+	// is missing or failed. Then, under the ptrace tracer, buildTracer names
+	// the build instead; with neither the gate fails closed and counts
+	// PgidLeaderUnbound. (A start time in clock ticks is not used: it cannot
+	// tell the leader from a group that reused its pid in the same tick.)
+	buildLeader atomic.Pointer[os.File]
+	// pidfdOpen is unix.PidfdOpen; a test makes it fail to stand in for a
+	// kernel without pidfd_open. Nil means unix.PidfdOpen.
+	pidfdOpen func(pid, flags int) (int, error)
+	// buildTracer is the tid of the cilock thread that ptrace-traces the
+	// build's leader, recorded by SetBuildPgid when no pidfd could be taken;
+	// 0 when the leader is not traced by this process (the eBPF tracer).
+	buildTracer atomic.Int64
+	// readTracerPid reads /proc/<pid>/status TracerPid; a test replaces it.
+	// Nil means procTracerPid.
+	readTracerPid func(pid int) (int, error)
+	// pollPidfd reports whether the process behind a pidfd has exited; a test
+	// replaces it. Nil means pidfdExited.
+	pollPidfd func(fd int) (exited bool, err error)
 
 	// closeWriteDelay holds each close-write this long before its closer is
 	// looked up (CloseWriteDelay): a test's way to have the closer
@@ -570,11 +602,148 @@ func (h *Handler) Started() <-chan struct{} { return h.startedChan() }
 // running handler (atomic). A pgid <= 0 is ignored (leaves the gate off).
 func (h *Handler) SetBuildPgid(pgid int) {
 	if pgid > 0 {
+		var leader *os.File
+		open := h.pidfdOpen
+		if open == nil {
+			open = unix.PidfdOpen
+		}
+		if fd, err := open(pgid, 0); err == nil {
+			leader = os.NewFile(uintptr(fd), "build-leader-pidfd")
+		}
+		// Recorded with or without a pidfd: it is what the gate falls back to
+		// when the pidfd cannot be probed.
+		h.buildTracer.Store(h.ownTracerOf(pgid))
+		// Replaced either way, so a leader recorded by an earlier call never
+		// vouches for this pgid.
+		if old := h.buildLeader.Swap(leader); old != nil {
+			_ = old.Close()
+		}
 		h.buildPgid.Store(int64(pgid))
 		if !h.armedAt.IsZero() {
 			h.stats.PreStartWindowNanos.Store(uint64(time.Since(h.armedAt))) //nolint:gosec // a duration since a past instant is non-negative
 		}
 	}
+}
+
+// groupVerdict is the gate's verdict on a pgid that matched the build's.
+type groupVerdict int
+
+const (
+	groupOurs    groupVerdict = iota // the opener is proven the build's
+	groupGone                        // the leader exited: the number may become another group's
+	groupUnbound                     // nothing ties the opener to the build
+)
+
+// buildGroupState decides whether opener, whose pgid matched the build's,
+// is the build's.
+//
+// With a pidfd for the leader, it is polled: a pidfd turns readable when its
+// process exits (Linux 5.3, with pidfd_open), and polling needs no permission
+// over the process. Not readable: the leader is running, holds the pgid
+// number, so no other group can have it. Readable: the leader exited, and
+// once it is reaped the number can lead another group, so the opener is not
+// the build's: a process still running then outlived the command (the
+// tracers kill such survivors). The leader may also be an unreaped zombie
+// whose own last close-writes are read now; handleOne holds a close-write on
+// groupGone as an exited close, so it is decided from the close record or
+// counted, never dropped uncounted. Signal 0 through the pidfd is not used: a
+// seccomp filter or an LSM can answer it EPERM without looking at the
+// process, after it was reaped too.
+//
+// When there is no pidfd, or polling it fails, under the ptrace tracer the
+// opener is the build's when cilock's tracer thread traces it, which no
+// foreign process can arrange; any other answer, a read error included, is
+// unbound. An error is never taken for a live leader.
+func (h *Handler) buildGroupState(opener int) groupVerdict {
+	if f := h.buildLeader.Load(); f != nil {
+		if exited, err := h.leaderExited(f); err == nil {
+			if exited {
+				return groupGone
+			}
+			return groupOurs
+		}
+	}
+	if t := h.buildTracer.Load(); t > 0 {
+		read := h.readTracerPid
+		if read == nil {
+			read = procTracerPid
+		}
+		if tp, err := read(opener); err == nil && int64(tp) == t {
+			return groupOurs
+		}
+	}
+	return groupUnbound
+}
+
+// leaderExited polls the leader's pidfd.
+func (h *Handler) leaderExited(f *os.File) (bool, error) {
+	probe := h.pollPidfd
+	if probe == nil {
+		probe = pidfdExited
+	}
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return false, err
+	}
+	var exited bool
+	var perr error
+	if err := rc.Control(func(fd uintptr) { exited, perr = probe(int(fd)) }); err != nil {
+		return false, err
+	}
+	return exited, perr
+}
+
+// pidfdPollEINTRTries bounds the zero-timeout poll's EINTR retries.
+const pidfdPollEINTRTries = 3
+
+// pidfdExited reports whether the process behind pidfd has exited: a zero
+// timeout poll finds the pidfd readable. POLLNVAL (not a descriptor poll
+// can use) is an error, never an answer. EINTR is retried a bounded number
+// of times and then returned as an error, which the gate never takes for a
+// live leader.
+func pidfdExited(fd int) (bool, error) {
+	pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}} //nolint:gosec // G115: an fd
+	for tries := 0; ; tries++ {
+		n, err := unix.Poll(pfd, 0)
+		if errors.Is(err, unix.EINTR) && tries < pidfdPollEINTRTries {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if pfd[0].Revents&unix.POLLNVAL != 0 {
+			return false, fmt.Errorf("poll pidfd %d: POLLNVAL", fd)
+		}
+		return n > 0 && pfd[0].Revents&(unix.POLLIN|unix.POLLHUP|unix.POLLERR) != 0, nil
+	}
+}
+
+// ownTracerOf returns the tid of the thread of this process that ptrace-traces
+// pid, or 0 when pid is not traced by this process.
+func (h *Handler) ownTracerOf(pid int) int64 {
+	tid, err := procTracerPid(pid)
+	if err != nil || tid <= 0 {
+		return 0
+	}
+	if _, err := os.Stat(fmt.Sprintf("/proc/self/task/%d", tid)); err != nil {
+		return 0
+	}
+	return int64(tid)
+}
+
+// procTracerPid returns the TracerPid line of /proc/<pid>/status: the tid of
+// the thread tracing pid, or 0.
+func procTracerPid(pid int) (int, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "TracerPid:"); ok {
+			return strconv.Atoi(strings.TrimSpace(v))
+		}
+	}
+	return 0, fmt.Errorf("/proc/%d/status: no TracerPid", pid)
 }
 
 // EnvVarIgnoreOnce controls "hash each inode once" — after hashing an
@@ -1140,6 +1309,24 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	if pgid := h.buildPgid.Load(); pgid > 0 {
 		openerPgid, err := unix.Getpgid(int(meta.Pid))
 		notBuild, pidErr = err != nil || int64(openerPgid) != pgid, err
+		if !notBuild {
+			// The leader check comes after getpgid: a leader still running
+			// now held the number when getpgid read it (#15879).
+			switch h.buildGroupState(int(meta.Pid)) {
+			case groupGone:
+				// The leader exited: possibly a zombie cilock has not
+				// reaped yet, still holding the number, and this the
+				// build's own last close. Not provable here, so the close
+				// is held as an exited close (errLeaderExited routes it to
+				// noteExitedClose), decided from the close record or
+				// counted unattributed; never dropped uncounted (Codex r8,
+				// #15886).
+				notBuild, pidErr = true, errLeaderExited
+			case groupUnbound:
+				notBuild = true
+				h.stats.PgidLeaderUnbound.Add(1)
+			}
+		}
 	} else if h.scopeBeforeStart {
 		notBuild, pidErr = h.preStartNotBuild(int(meta.Pid))
 	}
@@ -1829,6 +2016,10 @@ func (h *Handler) underWorkspace(path string) bool {
 // FAN_OPEN_PERM response is never gated on an unbounded read.
 var errHashDeadline = errors.New("fanotify: hash exceeded handler budget")
 
+// errLeaderExited marks a sender whose pgid matched while the build's leader
+// had exited (groupGone): its close is held like a closer that exited.
+var errLeaderExited = errors.New("fanotify: the build's group leader had exited")
+
 // hashWithDeadline computes the content digest of an event fd but bounds the
 // wait by h.HandlerBudget, so the caller can ALWAYS write a FAN_ALLOW response
 // in bounded time even if the underlying read blocks forever (a FIFO/socket
@@ -2139,6 +2330,9 @@ func (h *Handler) Close() error {
 	}
 	h.wake()
 	h.running.Wait()
+	if f := h.buildLeader.Swap(nil); f != nil {
+		_ = f.Close()
+	}
 	if h.wakeFd > 0 {
 		_ = unix.Close(h.wakeFd)
 	}

@@ -1637,6 +1637,11 @@ type TraceDiagnostics struct {
 	// record did not answer for (no record, no entry, a failed lookup, an
 	// unidentified file). A foreign close the record shows is not counted.
 	FanotifyExitedClosesUnread uint64 `json:"fanotifyExitedClosesUnread,omitempty"`
+	// FanotifyPgidLeaderUnbound counts events from the build's pgid that the
+	// gate could not prove were the build's: no pidfd for the build's leader
+	// (pidfd_open, Linux 5.3) and the sender not cilock's ptrace tracee. They
+	// were treated as foreign: the fanotify-pgid-leader-unbound gap (#15879).
+	FanotifyPgidLeaderUnbound uint64 `json:"fanotifyPgidLeaderUnbound,omitempty"`
 
 	// FsVerityAvailable reports whether fs-verity sealing was active
 	// for this trace's workspace FS. true = the kernel computed and
@@ -2197,8 +2202,9 @@ type CommandRun struct {
 	// file, taken before the build starts and handed to the fanotify session
 	// (nil under ptrace); fanotifyExited is what the session decided about
 	// close-writes read after their closer exited.
-	closeWatch     interface{ Close() }
-	fanotifyExited exitedCloserResult
+	closeWatch                interface{ Close() }
+	fanotifyExited            exitedCloserResult
+	fanotifyPgidLeaderUnbound uint64
 	// fanotifyOnlyDigests holds paths fanotify hashed that no
 	// process recorded an open for. Surfaced at end-of-trace to
 	// Summary.FanotifyOnlyDigests so no kernel-observed open is lost.
@@ -4445,6 +4451,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.fanotifySharedWritesWhileIgnored = fanStats.SharedWritesWhileIgnored
 			r.fanotifyReaderFailures = fanStats.ReaderFailures
 			r.fanotifyKernelDenials = fanStats.KernelDenials
+			r.fanotifyPgidLeaderUnbound = fanStats.PgidLeaderUnbound
 			r.fanotifyInflightStalls = fanStats.InflightStalls
 			r.fanotifyPreStartEvents = fanStats.PreStartEvents
 			r.fanotifyPreStartUndecided = fanStats.PreStartUndecided
@@ -4550,6 +4557,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			// nothing.
 			r.Summary.Diagnostics.FanotifyReaderFailures = r.fanotifyReaderFailures
 			r.Summary.Diagnostics.FanotifyKernelDenials = r.fanotifyKernelDenials
+			r.Summary.Diagnostics.FanotifyPgidLeaderUnbound = r.fanotifyPgidLeaderUnbound
 			r.Summary.Diagnostics.FanotifyInflightStalls = r.fanotifyInflightStalls
 			r.Summary.Diagnostics.FanotifyPreStartEvents = r.fanotifyPreStartEvents
 			r.Summary.Diagnostics.FanotifyPreStartUndecided = r.fanotifyPreStartUndecided
