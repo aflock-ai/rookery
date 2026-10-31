@@ -46,6 +46,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/pathenc"
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/features"
 	"github.com/cilium/ebpf/link"
@@ -2208,7 +2209,7 @@ func decodeExecveEvent(raw []byte) (*ExecveEvent, error) {
 	ev := &ExecveEvent{
 		EventHeader:   h,
 		Comm:          readCStr(raw[commOff : commOff+taskCommLen]),
-		Filename:      readCStr(raw[fileOff : fileOff+maxPath]),
+		Filename:      readPath(raw[fileOff : fileOff+maxPath]),
 		Argv:          append([]byte(nil), raw[argvOff:argvOff+argvLen]...),
 		ArgvTruncated: flags&execFlagArgvTruncated != 0,
 		ArgvUnread:    flags&execFlagArgvUnread != 0,
@@ -2238,8 +2239,8 @@ func decodeFileOpEvent(raw []byte) (*FileOpEvent, error) {
 		Flags:       binary.LittleEndian.Uint32(raw[flagsOff:]),
 		KName:       binary.LittleEndian.Uint32(raw[knameOff:]),
 		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
-		Path:        readCStr(raw[pathOff : pathOff+maxPath]),
-		Path2:       readCStr(raw[path2Off : path2Off+maxPath]),
+		Path:        readPath(raw[pathOff : pathOff+maxPath]),
+		Path2:       readPath(raw[path2Off : path2Off+maxPath]),
 		Ret:         int32(binary.LittleEndian.Uint32(raw[retOff:])), //nolint:gosec // the kernel's signed return
 		IdentOK:     binary.LittleEndian.Uint32(raw[retOff+4:]) != 0,
 	}
@@ -2252,8 +2253,8 @@ func decodeFileOpEvent(raw []byte) (*FileOpEvent, error) {
 		OldDirDev: userDev(binary.LittleEndian.Uint32(id[28:])),
 		NewDirDev: userDev(binary.LittleEndian.Uint32(id[32:])),
 		Kind:      binary.LittleEndian.Uint32(id[36:]),
-		OldName:   readCStr(id[40 : 40+pathopNameLen]),
-		NewName:   readCStr(id[40+pathopNameLen : 40+2*pathopNameLen]),
+		OldName:   readPath(id[40 : 40+pathopNameLen]),
+		NewName:   readPath(id[40+pathopNameLen : 40+2*pathopNameLen]),
 	}
 	return ev, nil
 }
@@ -2446,8 +2447,8 @@ func decodeCloseEvent(raw []byte) (*CloseEvent, error) {
 	var path string
 	if pathLen > 0 {
 		// path field is NUL-terminated by bpf_probe_read_kernel — use
-		// readCStr which strips at the first NUL.
-		path = readCStr(raw[pathOff : pathOff+int(pathLen)])
+		// readPath which strips at the first NUL.
+		path = readPath(raw[pathOff : pathOff+int(pathLen)])
 	}
 	return &CloseEvent{
 		EventHeader: h,
@@ -2464,6 +2465,19 @@ func readCStr(b []byte) string {
 		return string(b[:i])
 	}
 	return string(b)
+}
+
+// readPath is readCStr for a path field: the bytes up to the first NUL, in
+// pathenc.SanitizePath's form. A path is bytes, not UTF-8, and a raw Go string of a
+// name like "\xff\xfe" reaches the attestation as U+FFFD under encoding/json,
+// so every path a record carries is escaped here, where it leaves the kernel,
+// exactly as the ptrace tracer escapes it at readSyscallReg. Whatever opens
+// a recorded path unsanitizes it first (pathenc.OSPath).
+func readPath(b []byte) string {
+	if i := indexByte(b, 0); i >= 0 {
+		b = b[:i]
+	}
+	return pathenc.SanitizePath(b)
 }
 
 func indexByte(b []byte, c byte) int {
@@ -2664,7 +2678,7 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 		Gen:         binary.LittleEndian.Uint32(raw[genOff:]),
 		WriterState: uint8(binary.LittleEndian.Uint32(raw[padOff:]) >> 8),
 		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
-		Path:        readCStr(raw[pathOff:min(len(raw), pathOff+maxPath)]),
+		Path:        readPath(raw[pathOff:min(len(raw), pathOff+maxPath)]),
 	}
 	ev.BornGen = ev.Gen
 	if binary.LittleEndian.Uint32(raw[padOff:])&bornKeyNoGen != 0 {

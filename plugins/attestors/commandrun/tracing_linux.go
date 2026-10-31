@@ -370,7 +370,7 @@ func (p *ptraceContext) digestWithIdentity(path string) (d cryptoutil.DigestSet,
 		t0 := time.Now()
 		defer func() { p.stats.addHash(time.Since(t0), 0) }()
 	}
-	f, err := openForHashing(path)
+	f, err := openForHashing(osPath(path)) // recorded paths are sanitized
 	if err != nil {
 		return nil, fileIdentity{}, false, err
 	}

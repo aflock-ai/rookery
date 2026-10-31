@@ -78,6 +78,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/merkle"
+	"github.com/aflock-ai/rookery/attestation/pathenc"
 	"github.com/aflock-ai/rookery/attestation/registry"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	inclusionproof "github.com/aflock-ai/rookery/plugins/attestors/inclusion-proof"
@@ -663,8 +664,9 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 			}
 		}
 		cachePatternOpts := ctx.CachePatterns()
+		// Recorded form: the matcher's prefix test runs on trace paths.
 		cacheMatcher, perrs := attestation.NewWorkdirCachePathMatcher(
-			attestation.ResolveCachePatternSet(cachePatternOpts), matcherWorkdir)
+			attestation.ResolveCachePatternSet(cachePatternOpts), pathenc.Recorded(matcherWorkdir))
 		for _, perr := range perrs {
 			// Soft failure: a bad pattern doesn't block attestation,
 			// just gets logged. Operator sees it and fixes.
@@ -705,7 +707,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 			// cilock-action) matches the right surface.
 			resolved := path
 			if workdir != "" && !filepath.IsAbs(resolved) {
-				resolved = filepath.Join(workdir, resolved)
+				resolved = filepath.Join(pathenc.Recorded(workdir), resolved)
 			}
 
 			decision := classifyTracePath(
@@ -790,10 +792,14 @@ const traceWriteGone = "trace-write-gone"
 func fromCaptureEntries(entries map[string]attestation.CaptureEntry, requireExistsAtExit bool) map[string]attestation.Product {
 	out := make(map[string]attestation.Product, len(entries))
 	for path, entry := range entries {
+		// The key is the trace's recorded name (attestation/pathenc: escaped
+		// on Linux where the bytes are not UTF-8 or hold a backslash); the
+		// file is stat'd, sniffed and hashed by the raw name it stands for.
+		name := pathenc.OS(path)
 		// Exists-at-exit gate. Default-on; callers can opt out via
 		// WithRequireExistsAtExit(false) when they want forensic
 		// completeness over deliverable-only semantics.
-		fi, statErr := os.Stat(path)
+		fi, statErr := os.Stat(name)
 		// A written path the trace found gone at its own export
 		// (trace-write-gone) was checked as nothing: a file at the name now
 		// appeared after, and hashing it would sign bytes no identity check
@@ -810,13 +816,14 @@ func fromCaptureEntries(entries map[string]attestation.CaptureEntry, requireExis
 			out[path] = attestation.Product{MimeType: mimeTypeUnknown, Digest: nil}
 			continue
 		}
-		out[path] = productForSurvivor(path, entry, fi)
+		out[path] = productForSurvivor(name, entry, fi)
 	}
 	return out
 }
 
 // productForSurvivor builds the Product for an entry whose path still
-// exists at process exit (fi is its stat result). It prefers the digest
+// exists at process exit (fi is its stat result). path is the name on disk,
+// not the recorded one. It prefers the digest
 // the tracer captured, but falls back to hashing the surviving file
 // directly when the trace digest is missing or unparseable.
 func productForSurvivor(path string, entry attestation.CaptureEntry, fi os.FileInfo) attestation.Product {

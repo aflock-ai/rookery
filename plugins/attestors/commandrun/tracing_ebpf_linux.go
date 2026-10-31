@@ -87,17 +87,19 @@ func resolveOpenatPath(ev *ebpf.OpenatEvent) string {
 		if err != nil {
 			return ""
 		}
-		base = link
+		base = recordedPath(link)
 	} else if ev.Dirfd >= 0 {
 		// *at-style: resolve against the open dirfd.
 		link, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", ev.PID, ev.Dirfd))
 		if err != nil {
 			return ""
 		}
-		base = link
+		base = recordedPath(link)
 	} else {
 		return ""
 	}
+	// Both sides are in the recorded (sanitized) form, and the escape is
+	// per rune, so the join is the recorded form of the joined raw name.
 	return filepath.Join(base, ev.Path)
 }
 
@@ -126,7 +128,7 @@ func resolveCwdRelative(watched *watchedSet, pid, ppid uint32, path, rootCwd str
 	}
 	if cwd == "" && ppid != 0 {
 		if link, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", ppid)); err == nil {
-			cwd = link
+			cwd = recordedPath(link)
 		}
 	}
 	if cwd == "" {
@@ -175,11 +177,12 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// can outpace our matchAndAdd readlinks for the whole ancestor
 	// chain). c.Dir is set by commandrun.go to the AttestationContext
 	// WorkingDir, which is the directory the user wants traced.
-	rootCwd := c.Dir
+	// Recorded form, as every cwd here is: it is joined with event paths.
+	rootCwd := recordedPath(c.Dir)
 	if rootCwd == "" {
 		// c.Dir empty means inherit cilock's own cwd.
 		if link, err := os.Readlink("/proc/self/cwd"); err == nil {
-			rootCwd = link
+			rootCwd = recordedPath(link)
 		}
 	}
 
@@ -1244,7 +1247,8 @@ type fanotifyDigestHolder interface {
 // fanotifyHoldsDigest reports whether fanotify already holds an open-time
 // digest for path. With no session it is always false, so the pool hashes.
 func fanotifyHoldsDigest(h fanotifyDigestHolder, path string) bool {
-	return h != nil && h.HasDigest(path)
+	// The handler keys its digests by the raw name its readlink returned.
+	return h != nil && h.HasDigest(osPath(path))
 }
 
 // pseudoFSDevs maps the device (stat(2) st_dev encoding) of each proc, sysfs
@@ -1327,7 +1331,7 @@ const reasonFanotifyAuthoritative = "fanotify-authoritative"
 // to be dropped, which made fanotify suppress the gap eBPF alone counts for
 // that read (#15640): the read was then neither a material nor a gap.
 func noFdOpenRecord(path string) (ebpf.HashResult, bool) {
-	s, err := os.Lstat(path)
+	s, err := os.Lstat(osPath(path))
 	if err == nil && !s.Mode().IsRegular() {
 		return ebpf.HashResult{}, false
 	}
@@ -1908,7 +1912,7 @@ func resolveProcFD(pid, fd int) string {
 	if err != nil {
 		return ""
 	}
-	return target
+	return recordedPath(target)
 }
 
 // recordEBPFNet handles EVT_SOCKET, EVT_CONNECT, EVT_BIND. Mirrors
@@ -2251,7 +2255,8 @@ func enrichFromProc(pctx *ptraceContext, procInfo *ProcessInfo) {
 	// makes that unrepresentable rather than merely absent.
 	exePath := procDir + "/exe"
 	if procInfo.Program == "" {
-		if resolved, err := os.Readlink(exePath); err == nil {
+		if link, err := os.Readlink(exePath); err == nil {
+			resolved := recordedPath(link)
 			d, _ := pctx.digestForPath(resolved)
 			procInfo.setProgram(resolved, d)
 		}
@@ -2347,7 +2352,7 @@ func (w *watchedSet) matchAndAdd(pid, tgid, ppid uint32) bool {
 	// on fork; the parent's cached cwd is a correct stand-in.
 	var cwd string
 	if link, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid)); err == nil {
-		cwd = link
+		cwd = recordedPath(link) // joined with the (sanitized) event paths
 	}
 	if cwd == "" {
 		w.mu.RLock()

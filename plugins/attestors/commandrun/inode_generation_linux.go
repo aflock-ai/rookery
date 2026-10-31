@@ -29,7 +29,7 @@ func init() {
 // the stat the caller compares with does), and false where it cannot be read.
 func fileBirth(path string) (time.Time, bool) {
 	var stx unix.Statx_t
-	if unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_BTIME, &stx) != nil || stx.Mask&unix.STATX_BTIME == 0 {
+	if unix.Statx(unix.AT_FDCWD, osPath(path), 0, unix.STATX_BTIME, &stx) != nil || stx.Mask&unix.STATX_BTIME == 0 {
 		return time.Time{}, false
 	}
 	return time.Unix(stx.Btime.Sec, int64(stx.Btime.Nsec)), true
@@ -56,9 +56,10 @@ func inodeGeneration(path string) (fileID, error) {
 }
 
 // openNoFollow opens path read-only without following a final symlink,
-// blocking on a FIFO, or taking a controlling terminal.
+// blocking on a FIFO, or taking a controlling terminal. path is a recorded
+// one, in sanitizePath's form, as is every path fileBirth is handed.
 func openNoFollow(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY, 0) //nolint:gosec // G304: the path is one the tracee wrote
+	return os.OpenFile(osPath(path), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY, 0) //nolint:gosec // G304: the path is one the tracee wrote
 }
 
 // fileGeneration is inodeGeneration for a file already open: dev and ino

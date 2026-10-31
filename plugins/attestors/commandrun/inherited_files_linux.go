@@ -57,7 +57,8 @@ func inheritedFiles() []string {
 		if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
 			continue
 		}
-		path, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
+		link, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
+		path := recordedPath(link)
 		if err != nil {
 			path = "(unnamed)"
 		}
@@ -136,7 +137,8 @@ func seedOne(f *os.File, link string, digest func(*os.File) (cryptoutil.DigestSe
 	if err != nil {
 		return inheritedRead{}, false
 	}
-	return inheritedRead{path: name, d: d, id: id, idOK: idOK}, true
+	// Recorded in the tracers' form, so it joins the paths their events carry.
+	return inheritedRead{path: recordedPath(name), d: d, id: id, idOK: idOK}, true
 }
 
 // fdAccessMode is the access mode of an open file from its fdinfo "flags:"

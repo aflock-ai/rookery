@@ -236,10 +236,12 @@ func (r *CommandRun) recordProgram(c *exec.Cmd, hashes []cryptoutil.DigestValue)
 	}
 
 	m := measureProgramFile(path, programHashes(hashes))
+	// The names are recorded in the tracers' form (recordedPath): a workdir
+	// that is not UTF-8 would otherwise reach the attestation as U+FFFD.
 	r.Program = &ProgramRef{
 		Lookup:           programLookupOf(r.Cmd[0]),
-		Path:             path,
-		RealPath:         m.realPath,
+		Path:             recordedPath(path),
+		RealPath:         recordedPath(m.realPath),
 		RealPathSource:   m.realPathSource,
 		RealPathReason:   m.realPathReason,
 		Digest:           m.digest,
@@ -247,7 +249,7 @@ func (r *CommandRun) recordProgram(c *exec.Cmd, hashes []cryptoutil.DigestValue)
 		File:             m.file,
 		Format:           m.format,
 		Host:             runtime.GOOS + "/" + runtime.GOARCH,
-		Workdir:          workdir,
+		Workdir:          recordedPath(workdir),
 		Checkout:         ProgramCheckout{Relation: CheckoutUnknown, Reason: checkoutReasonNotComputed},
 		Unresolved:       m.unresolved,
 		ExecutionBinding: ScriptBindingUnverified,
@@ -271,8 +273,8 @@ func (r *CommandRun) guardExecTarget(snap programSnapshot, c *exec.Cmd, hashes [
 		m := measureProgramFile(c.Path, programHashes(hashes))
 		r.Program.Wrapper = &ProgramWrapper{
 			Kind:       kind,
-			Path:       c.Path,
-			RealPath:   m.realPath,
+			Path:       recordedPath(c.Path),
+			RealPath:   recordedPath(m.realPath),
 			Digest:     m.digest,
 			SizeBytes:  m.size,
 			File:       m.file,

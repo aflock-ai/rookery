@@ -2835,11 +2835,14 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			base = cwd
 		}
 	}
+	// Recorded paths are sanitized, so the base they join is too; the walk
+	// below reads the raw base from the filesystem.
+	recordedBase := recordedPath(base)
 	resolvePath := func(p string) string {
-		if p == "" || filepath.IsAbs(p) || base == "" {
+		if p == "" || filepath.IsAbs(p) || recordedBase == "" {
 			return p
 		}
-		return filepath.Join(base, p)
+		return filepath.Join(recordedBase, p)
 	}
 
 	// Build a global "path → bytes-as-written digest" map from every
@@ -2998,7 +3001,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			continue
 		}
 		if readPaths[p] {
-			if info, err := os.Stat(p); err == nil && !written.counted(p, info) {
+			if info, err := os.Stat(osPath(p)); err == nil && !written.counted(p, info) {
 				prod, ok := openProductAt(p, written)
 				markUnproven(p, written.unprovenReason(prod, ok))
 				prod.close()
@@ -3041,7 +3044,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		if opened {
 			info = prod.info
 		} else {
-			fi, statErr := os.Stat(p)
+			fi, statErr := os.Stat(osPath(p))
 			if statErr != nil {
 				// Gone: nothing here was checked. The product attestor
 				// never hashes what reappears at the name later
@@ -3151,7 +3154,8 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// (trace-write-identity), and unguarded against an outside writer like
 	// any product proven by identity. Everything else is unproven as before.
 	if base != "" && !rc.traceStartTime.IsZero() && os.Getenv("CILOCK_DEV_DISABLE_SURVIVOR_WALK") == "" {
-		_ = filepath.Walk(base, func(path string, info os.FileInfo, walkErr error) error {
+		_ = filepath.Walk(base, func(raw string, info os.FileInfo, walkErr error) error {
+			path := recordedPath(raw) // the walk reads raw names; out is keyed by recorded ones
 			if walkErr != nil {
 				return nil //nolint:nilerr // best-effort; a stat error on one entry must not abort product capture
 			}
@@ -3277,7 +3281,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 // changed during the trace (changedInWindow): written as the trace saw, or
 // with mtime and ctime both in it.
 func (rc *CommandRun) writtenInWindowAndSurvives(p string, written writeEvidence) bool {
-	info, err := os.Stat(p)
+	info, err := os.Stat(osPath(p))
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
@@ -4058,7 +4062,7 @@ func snapshotPrePaths(root string, extraSkip, includeOverride []string) (_ map[s
 			complete = false
 			return filepath.SkipAll
 		}
-		out[path] = struct{}{}
+		out[recordedPath(path)] = struct{}{} // compared with recorded paths
 		return nil
 	})
 	return out, complete
@@ -4070,7 +4074,7 @@ func snapshotPrePaths(root string, extraSkip, includeOverride []string) (_ map[s
 // then deletes a temp file). The caller decides whether nil should
 // land in the attestation.
 func pathHashIfExists(path string, hashes []cryptoutil.DigestValue) map[string]string {
-	ds, err := cryptoutil.CalculateDigestSetFromFile(path, hashes)
+	ds, err := cryptoutil.CalculateDigestSetFromFile(osPath(path), hashes) // path is a recorded name
 	if err != nil {
 		return nil
 	}

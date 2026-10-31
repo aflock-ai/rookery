@@ -123,7 +123,9 @@ func TestRecordedProgramPathUsesTheLaunchComposition(t *testing.T) {
 	if r.Program == nil {
 		t.Fatal("no program record")
 	}
-	if r.Program.Path != `C:\tools\tool.exe` {
+	// The record holds the recorded form (on a Linux host running this
+	// Windows composition, its backslashes doubled); osPath is the name.
+	if osPath(r.Program.Path) != `C:\tools\tool.exe` {
 		t.Fatalf("path = %q, want the file StartProcess runs, %q", r.Program.Path, `C:\tools\tool.exe`)
 	}
 

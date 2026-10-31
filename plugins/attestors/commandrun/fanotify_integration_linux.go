@@ -328,7 +328,7 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	s.cancel()
 	s.wg.Wait()
 	_ = s.h.Close()
-	openDigests = s.h.Digests()
+	openDigests = recordedKeys(s.h.Digests())
 	// Exited closers are decided before the close-write harvest, from the
 	// close record read now that the group is closed and no close-write can
 	// arrive that the record has not seen.
@@ -341,17 +341,35 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	unread, off := tally()
 	s.exited = exitedCloserResult{attributed: uint64(len(build)), foreign: uint64(len(foreign)), unread: unread, off: off}
 	for _, c := range foreign {
-		s.exited.foreignPaths = append(s.exited.foreignPaths, c.Path)
+		s.exited.foreignPaths = append(s.exited.foreignPaths, recordedPath(c.Path))
 		s.exited.foreignPids = append(s.exited.foreignPids, c.Pid)
 	}
 	if len(build)+len(foreign) > 0 {
 		log.Debugf("(fanotify) close-writes read after their closer exited: %d the build's, %d not shown to be (attribution off: %q)",
 			len(build), len(foreign), s.exited.off)
 	}
-	closeWriteDigests, closeWriteUnresolved = s.h.FinalCloseWriteDigests()
+	confirmed, unresolved := s.h.FinalCloseWriteDigests()
+	closeWriteDigests, closeWriteUnresolved = recordedKeys(confirmed), recordedKeys(unresolved)
 	stats = s.h.GetStats()
 	s.exited.unrecorded = stats.ExitedClosesUnrecorded
 	return openDigests, closeWriteDigests, closeWriteUnresolved, stats
+}
+
+// recordedKeys re-keys a harvest by the recorded form of each path. The
+// handler names files by the raw bytes /proc/self/fd/<fd> reads back, which
+// is what it hands the kernel again when it re-reads them; the tracers record
+// every path in sanitizePath's form, and the merge joins the two by path, so
+// a name that is not UTF-8 would otherwise match nothing and reach the
+// attestation as U+FFFD.
+func recordedKeys[V any](m map[string]V) map[string]V {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]V, len(m))
+	for k, v := range m {
+		out[recordedPath(k)] = v
+	}
+	return out
 }
 
 // mergeFanotifyDigests folds fanotify-captured (path → SHA-256) into

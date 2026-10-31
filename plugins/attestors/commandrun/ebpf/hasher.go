@@ -38,6 +38,7 @@ import (
 	"syscall"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/pathenc"
 	"golang.org/x/sys/unix"
 )
 
@@ -452,8 +453,10 @@ func HashOpenatEventWithMode(ev *OpenatEvent, hashFuncs []cryptoutil.DigestValue
 // descriptor reports (zero, false), and the caller hashes the path, which
 // names ev.Path's own file.
 func hashViaProcFD(fdPath string, ev *OpenatEvent, hashFuncs []cryptoutil.DigestValue) (HashResult, bool) {
-	origPath := ev.Path
-	r := HashResult{Path: origPath}
+	r := HashResult{Path: ev.Path}
+	// ev.Path is recorded in pathenc.SanitizePath's form; the stats name the file
+	// by its raw bytes.
+	origPath := pathenc.OSPath(ev.Path)
 
 	// stat-before via the original path (for TOCTOU comparison).
 	statBefore, err := os.Stat(origPath)
@@ -601,8 +604,9 @@ func hashViaProcFD(fdPath string, ev *OpenatEvent, hashFuncs []cryptoutil.Digest
 // disagreement is an error with no digest, never a weaker label
 // (judge#9044, round 5). The path is still stat'd around the read, but only
 // to surface the weaker "the name moved" signal as TOCTOUSuspect.
-func hashViaPath(path string, hashFuncs []cryptoutil.DigestValue) HashResult {
-	r := HashResult{Path: path}
+func hashViaPath(recorded string, hashFuncs []cryptoutil.DigestValue) HashResult {
+	r := HashResult{Path: recorded}
+	path := pathenc.OSPath(recorded) // the recorded form escapes bytes the kernel sees raw
 
 	statBefore, statBeforeErr := os.Stat(path)
 	if statBeforeErr != nil && errors.Is(statBeforeErr, os.ErrNotExist) {
