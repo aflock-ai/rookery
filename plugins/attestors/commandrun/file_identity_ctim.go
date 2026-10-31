@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build openbsd || dragonfly || solaris || illumos
+//go:build linux || openbsd || dragonfly || solaris || illumos
 
 package commandrun
 
@@ -21,8 +21,13 @@ import (
 	"syscall"
 )
 
-// identityFromInfo reads device, inode and change time from the stat of the
-// open descriptor, as on Linux and macOS (issue #10571).
+// identityFromInfo extracts the kernel identity (device, inode, change time
+// from Stat_t.Ctim) from a stat result (issue #10571). Callers that mean
+// to bind a digest to bytes must pass an fstat of the descriptor the bytes
+// were read through, never a fresh resolution of a name: statting a path and
+// then opening it are two resolutions, and a symlink flipped between them
+// describes one file with another file's stat (Codex review of judge#9044,
+// round 4).
 //
 //nolint:unconvert // Stat_t field widths differ across GOARCH and OS.
 func identityFromInfo(st os.FileInfo) (fileIdentity, bool) {
