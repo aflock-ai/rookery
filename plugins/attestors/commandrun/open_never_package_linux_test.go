@@ -89,7 +89,7 @@ func TestCountUnhashedOpens(t *testing.T) {
 		{Path: "/proc/1/cgroup", Reason: reasonPseudoFS + " (proc)"},
 		{Path: "/work/x", Reason: reasonFanotifyAuthoritative + ": x"},
 	}}, {UnhashedOpens: []UnhashedOpen{{Path: "/y", Reason: "hash failed"}}}}
-	total, pseudo := countUnhashedOpens(procs)
+	total, pseudo, _ := countUnhashedOpens(procs)
 	if total != 2 || pseudo != 1 {
 		t.Fatalf("countUnhashedOpens = %d, %d; want 2 counted, 1 pseudo-filesystem", total, pseudo)
 	}

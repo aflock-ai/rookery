@@ -365,10 +365,10 @@ func (r *CommandRun) zeroDropsGate() error {
 // captureDiagnostics is diagnostics.capture from what the trace stashed, nil
 // when nothing was.
 func (r *CommandRun) captureDiagnostics() *CaptureDiagnostics {
-	if r.openCapture == nil {
+	if r.openCapture == nil && r.writersCapture == nil {
 		return nil
 	}
-	return &CaptureDiagnostics{Open: r.openCapture}
+	return &CaptureDiagnostics{Open: r.openCapture, Writers: r.writersCapture}
 }
 
 func New(opts ...Option) *CommandRun {
@@ -1016,6 +1016,9 @@ type ProcessInfo struct {
 type UnhashedOpen struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"` // e.g. "file removed before hash", "process exited"
+	// writer is the born ledger's view of the open (writer_verdict.go); the
+	// verdict it feeds is in Reason and diagnostics.capture.writers.
+	writer writerSnapshot
 }
 
 // TraceSummary is the AI-agent and operator-friendly index of a
@@ -1121,6 +1124,8 @@ type TraceFileRef struct {
 type CaptureDiagnostics struct {
 	// Open is the open-family capture (openat, openat2, open, creat).
 	Open *OpenCaptureDiagnostics `json:"open,omitempty"`
+	// Writers is the born ledger's health and verdicts.
+	Writers *WritersDiagnostics `json:"writers,omitempty"`
 }
 
 // OpenCaptureDiagnostics is diagnostics.capture.open, ebpf.OpenCapture plus
@@ -1213,6 +1218,13 @@ type TraceDiagnostics struct {
 	// pseudo-filesystem), which UnhashedOpensTotal leaves out: no package
 	// file can be installed there.
 	UnhashedOpensPseudoFS uint64 `json:"unhashedOpensPseudoFS,omitempty"`
+
+	// UnhashedOpensBuildWritten counts the UnhashedOpens entries the born
+	// ledger proved to have read only bytes the build's own tasks wrote
+	// (reason build-written), which UnhashedOpensTotal leaves out: the inputs
+	// behind those bytes are already in the read set. Capture.Writers says
+	// how the ledger fared.
+	UnhashedOpensBuildWritten uint64 `json:"unhashedOpensBuildWritten,omitempty"`
 
 	// ExecCmdlinesUnread counts execs whose argv the kernel did not
 	// deliver (#12594): the entry-kprobe fallback on a kernel without BTF
@@ -2128,6 +2140,9 @@ type CommandRun struct {
 	// openCapture: the open capture the eBPF consumer used, read at
 	// teardown (tracing_ebpf_linux.go); nil on every other backend.
 	openCapture *OpenCaptureDiagnostics
+	// writersCapture: the born ledger's health and verdicts, taken before
+	// the programs detached (applyWriterVerdicts); nil on the ptrace path.
+	writersCapture *WritersDiagnostics
 
 	// fanotifySession holds the active fanotify integrity-gate
 	// handler when CILOCK_FANOTIFY enables it. nil on the BPF-only
@@ -4411,9 +4426,17 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			// already cleanly hashed in the same process. Sum of
 			// (silentByDigest + silentByDedup) is the residual after
 			// counting newly-added UnhashedOpens entries.
-			unhashedTotal, unhashedPseudo := countUnhashedOpens(r.Processes)
+			// After the fanotify merge: an open fanotify hashed keeps its
+			// digest; a credited one still unhashed is build-written, and a
+			// voided one still unhashed is the writers-unproven gap.
+			_, voidedLeft := markBuildWrittenOpens(r.Processes)
+			if r.writersCapture != nil {
+				r.writersCapture.Voided = voidedLeft
+			}
+			unhashedTotal, unhashedPseudo, unhashedBuilt := countUnhashedOpens(r.Processes)
 			r.Summary.Diagnostics.UnhashedOpensTotal = unhashedTotal
 			r.Summary.Diagnostics.UnhashedOpensPseudoFS = unhashedPseudo
+			r.Summary.Diagnostics.UnhashedOpensBuildWritten = unhashedBuilt
 			r.Summary.Diagnostics.HashFailureSilentDrops = r.hashSilentByDigest + r.hashSilentByDedup
 			r.Summary.Diagnostics.CacheReadsRecorded = r.cacheReadsRecorded
 			r.Summary.Diagnostics.ExecCmdlinesUnread = r.execCmdlinesUnread

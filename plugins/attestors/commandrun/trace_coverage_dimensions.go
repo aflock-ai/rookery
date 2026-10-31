@@ -90,6 +90,7 @@ var gapDimensionTable = map[string]gapDimensionEntry{
 	GapFanotifyPreStart:            {dimsFiles, "file events before the build was known were not attributed"},
 	GapFanotifyClosersUnattributed: {dimsProducts, "close-writes not shown to be the build's: products without a digest"},
 	GapOpensUnhashed:               {dimsFiles, "an open was recorded without the bytes it read"},
+	GapWritersUnproven:             {dimsFiles, "reads of build-created files not shown free of outside writers"},
 	GapOpensUnrecorded:             {dimsFiles, "the build opened files the tracer did not record"},
 	GapOpensUnwitnessed:            {dimsFiles, "no witness counted opens outside the hooked open syscalls"},
 	GapFilesInherited:              {dimsFiles, "reads through an inherited descriptor make no open"},

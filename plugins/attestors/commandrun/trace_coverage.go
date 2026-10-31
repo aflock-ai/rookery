@@ -82,8 +82,14 @@ const (
 	// them has no close-write digest from the trace.
 	GapFanotifyClosersUnattributed = "fanotify-closers-unattributed"
 	GapOpensUnhashed               = "opens-unhashed"
-	GapSyscallsUntraced            = "syscalls-untraced"
-	GapSyscallStopsLost            = "syscall-stops-lost"
+	// GapWritersUnproven: unhashed reads of files the build created itself
+	// that the born ledger would have credited as build-written, but the
+	// ledger was off or unhealthy (a hook not attached, a missed hook, an
+	// overflow, a miss count the kernel does not report), so they stay
+	// counted in opens-unhashed (diagnostics.capture.writers).
+	GapWritersUnproven  = "writers-unproven"
+	GapSyscallsUntraced = "syscalls-untraced"
+	GapSyscallStopsLost = "syscall-stops-lost"
 	// GapIOUringUntraced: io_uring rings the build set up or used under the
 	// ptrace tracer, whose reads, writes and opens it cannot record (#15627),
 	// and, under eBPF, the opens the witness saw run on an io-wq worker.
@@ -592,6 +598,11 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 		}
 		addCount(GapOpensUnhashed, d.UnhashedOpensTotal,
 			"opens recorded without a content digest (see processes[].unhashedOpens for reasons)")
+		if d.Capture != nil && d.Capture.Writers != nil {
+			addCount(GapWritersUnproven, d.Capture.Writers.Voided,
+				fmt.Sprintf("reads of files the build created that could not be shown free of outside writers: the born "+
+					"ledger was %s (%s); they stay counted in opens-unhashed", orUnstated(d.Capture.Writers.Mode), orUnstated(d.Capture.Writers.Reason)))
+		}
 		addCount(GapExecCmdlinesUnread, d.ExecCmdlinesUnread,
 			"execs whose argv the kernel did not deliver; any cmdline recorded for them was read from /proc afterwards and may be absent or the previous image's")
 		addCount(GapExecCmdlinesTruncated, d.ExecCmdlinesTruncated,
@@ -768,16 +779,20 @@ func closersUnattributedGapCount(d TraceDiagnostics) uint64 {
 const reasonPseudoFS = "pseudo-filesystem"
 
 // countUnhashedOpens returns the unhashed opens that may have read package
-// bytes (opens-unhashed) and, apart, those on a kernel-generated filesystem.
-func countUnhashedOpens(processes []ProcessInfo) (total, pseudo uint64) {
+// bytes (opens-unhashed) and, apart, those on a kernel-generated filesystem
+// and those the born ledger proved build-written (writer_verdict.go).
+func countUnhashedOpens(processes []ProcessInfo) (total, pseudo, buildWritten uint64) {
 	for i := range processes {
 		for _, u := range processes[i].UnhashedOpens {
-			if strings.HasPrefix(u.Reason, reasonPseudoFS) {
+			switch {
+			case strings.HasPrefix(u.Reason, reasonPseudoFS):
 				pseudo++
-				continue
+			case strings.HasPrefix(u.Reason, reasonBuildWritten):
+				buildWritten++
+			default:
+				total++
 			}
-			total++
 		}
 	}
-	return total, pseudo
+	return total, pseudo, buildWritten
 }

@@ -530,13 +530,19 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		captureWorkers = 16
 	}
 	var captureAttempts, captureSucceeded, captureIdentityRefused atomic.Uint64
+	// CILOCK_DEV_EBPF_NO_FD_CAPTURE=1 makes every capture fail, as a busy
+	// build's fast open-and-close does (the fd is gone from /proc by the time
+	// the pool reaches it): the hasher then takes the no-fd branch, and with
+	// fanotify on a write-open stays unhashed for the born ledger to judge.
+	// Dev-only, for the writer-identity tests; never an operator knob.
+	noFdCapture := os.Getenv("CILOCK_DEV_EBPF_NO_FD_CAPTURE") == "1"
 	captureOpen := func(ph *pendingHash) {
 		ev := ph.ev
 		// Only capture for read-capable opens with a valid
 		// fd. Failed openats (fd<0), write-only, and O_PATH
 		// pass through with file=nil — the hasher handles
 		// those without needing a held fd.
-		if ev.FD >= 0 && !ev.IsWriteOnly() && !ev.IsPathOnly() {
+		if ev.FD >= 0 && !ev.IsWriteOnly() && !ev.IsPathOnly() && !noFdCapture {
 			captureAttempts.Add(1)
 			if f, err := ebpf.CaptureFileForLaterHash(ev.PID, ev.FD); err == nil && f != nil {
 				// The tracee may have closed this fd and opened
@@ -776,6 +782,10 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		log.Warnf("(ebpf) open-capture counters unreadable, diagnostics.capture.open records them as unknown: %v", openCntErr)
 		r.openCapture.CountersUnread = openCntErr.Error()
 	}
+	// The born ledger's verdicts: every open has been recorded (the pools
+	// have ended), the tree is dead, and the ledger's maps and the hooks'
+	// miss counts are still live.
+	r.writersCapture = applyWriterVerdicts(pctx.processes, consumer.WritersCapture(), consumer.BornClean)
 	if !r.ebpfSendHookAttached {
 		recordSendHookMissing(pctx)
 	}
@@ -976,9 +986,12 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 		// /tmp/cc.s many times from many processes; one UnhashedOpen
 		// per path per process is enough signal.
 		alreadyRecorded := false
-		for _, u := range procInfo.UnhashedOpens {
-			if u.Path == res.Path {
+		for i := range procInfo.UnhashedOpens {
+			if u := &procInfo.UnhashedOpens[i]; u.Path == res.Path {
 				alreadyRecorded = true
+				// The one entry stands for every open of the path by this
+				// process, so it keeps the weaker of the two ledger views.
+				u.writer = u.writer.merge(writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}})
 				break
 			}
 		}
@@ -988,6 +1001,7 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 			procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{
 				Path:   res.Path,
 				Reason: res.Reason,
+				writer: writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}},
 			})
 			outcome = recordOutcomeUnhashedAdded
 		}
