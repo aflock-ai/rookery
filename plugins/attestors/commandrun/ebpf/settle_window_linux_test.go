@@ -210,16 +210,13 @@ func TestProbeKillSwitchKeepsTheFullWindow(t *testing.T) {
 func TestSettleForReadWaitsTheProbedWindow(t *testing.T) {
 	withProbe(t, func(string, uint64) (time.Duration, error) { return 2 * time.Millisecond, nil })
 	f, fi := freshFile(t, t.TempDir(), "fresh")
-	if age := time.Since(ctimeOf(t, fi)); age >= settleFloor {
-		t.Skipf("the fixture aged %v before the test could start", age)
-	}
-	sleptBefore := SettleSleptNs.Load()
+	c := stageAge(t, fi) // a slow machine can no longer age it past the window first
 	settled, err := SettleForRead(f)
-	requested := time.Duration(SettleSleptNs.Load() - sleptBefore)
+	requested := c.waited()
 	if err != nil {
 		t.Fatalf("SettleForRead: %v", err)
 	}
-	if got := time.Since(ctimeOf(t, settled)); got < settleFloor {
+	if got := c.ageOf(t, settled); got < settleFloor {
 		t.Fatalf("returned a stat only %v old; the probed window is %v and a bracket on a younger stat cannot see a write inside the tick", got, settleFloor)
 	}
 	if requested >= SettleWindow-5*time.Millisecond {

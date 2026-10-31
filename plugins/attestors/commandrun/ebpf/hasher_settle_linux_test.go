@@ -21,6 +21,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -35,6 +36,39 @@ func ctimeOf(t *testing.T, fi os.FileInfo) time.Time {
 		t.Fatal("no kernel identity on the fixture")
 	}
 	return time.Unix(int64(sys.Ctim.Sec), int64(sys.Ctim.Nsec)) //nolint:unconvert
+}
+
+// stagedAge is the age the staged tests give a fixture on SettleForRead's clock.
+const stagedAge = time.Millisecond
+
+// stagedClock is a settle clock pinned to a fixture's ctime: SettleForRead sees
+// the file exactly stagedAge old however long this machine took to get here,
+// and each wait it asks for advances the clock by that much and is recorded.
+// On the wall clock a slow VM (the rocky8 kernel-matrix cell) aged fixtures
+// past the window before the call, and these tests skipped with no wait seen.
+type stagedClock struct {
+	mu    sync.Mutex
+	now   time.Time
+	slept time.Duration
+}
+
+func stageAge(t *testing.T, fi os.FileInfo) *stagedClock {
+	t.Helper()
+	c := &stagedClock{now: ctimeOf(t, fi).Add(stagedAge)}
+	t.Cleanup(SetSettleClockForTesting(
+		func() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now },
+		func(d time.Duration) { c.mu.Lock(); defer c.mu.Unlock(); c.now = c.now.Add(d); c.slept += d },
+	))
+	return c
+}
+
+// waited is the total sleep SettleForRead asked for; ageOf is fi's age now.
+func (c *stagedClock) waited() time.Duration { c.mu.Lock(); defer c.mu.Unlock(); return c.slept }
+func (c *stagedClock) ageOf(t *testing.T, fi os.FileInfo) time.Duration {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now.Sub(ctimeOf(t, fi))
 }
 
 // TestSettleForRead_WaitsOutAYoungFile is the deterministic seam for round 7.
@@ -55,28 +89,20 @@ func TestSettleForRead_WaitsOutAYoungFile(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	// Precondition: the file really is inside the window, so the wait is
-	// exercised rather than skipped.
 	fi, err := f.Stat()
 	if err != nil {
 		t.Fatal(err)
 	}
-	age := time.Since(ctimeOf(t, fi))
-	if age >= window {
-		t.Skipf("skipping: the fixture aged %v before the test could start, so the wait could not be staged", age)
-	}
-
-	start := time.Now()
+	c := stageAge(t, fi)
 	settled, err := SettleForRead(f)
 	if err != nil {
 		t.Fatalf("an undisturbed young file must settle, not fail: %v", err)
 	}
-	if got := time.Since(ctimeOf(t, settled)); got < window {
+	if got := c.ageOf(t, settled); got < window {
 		t.Fatalf("SettleForRead returned a stat only %v old; a bracket built on it cannot see a write inside the tick (need >= %v, this filesystem's window)", got, window)
 	}
-	owed := window - age
-	if elapsed := time.Since(start); owed >= 2*time.Millisecond && elapsed < owed/2 {
-		t.Fatalf("returned in %v for a file %v old; at least %v of the %v window was still owed", elapsed, age, owed, window)
+	if got, owed := c.waited(), window-stagedAge; got != owed {
+		t.Fatalf("waited %v for a file %v old; exactly %v of the %v window was owed", got, stagedAge, owed, window)
 	}
 }
 
@@ -217,19 +243,16 @@ func TestHashers_YoungFileIsHashedNotDropped(t *testing.T) {
 			if err := os.WriteFile(path, content, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			// No ageing, no quiescing: the file is written and hashed at once,
-			// which before round 7 was the case whose bracket proved nothing.
-			// Read the age as late as possible: a loaded machine can age the
-			// fixture out of the window before the timed call even begins,
-			// and then there is no wait to observe.
+			// No ageing, no quiescing: the file is hashed while young, which
+			// before round 7 was the case whose bracket proved nothing. Its age
+			// is staged on the settle clock, so a slow machine cannot age it
+			// out of the window first.
 			fi, err := os.Stat(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			age := time.Since(ctimeOf(t, fi))
-			start := time.Now()
+			c := stageAge(t, fi)
 			r := producer.run(t, path)
-			elapsed := time.Since(start)
 			if r.Status != TOCTOUStable {
 				t.Fatalf("an undisturbed young file must be hashed and reported stable, got %q (%s)", r.Status, r.Reason)
 			}
@@ -253,19 +276,10 @@ func TestHashers_YoungFileIsHashedNotDropped(t *testing.T) {
 				}
 			}
 			// The producer waited rather than reading straight away: a bracket
-			// opened on an unsettled stat cannot see a same-tick write. The
-			// stats themselves are not exported (a memo keyed on them is the
-			// thing this PR removed), so the wait is asserted through the one
-			// observable it leaves behind.
-			// Assert against the wait that was actually owed. A flat 1 ms
-			// would fail on a fixture with only 0.5 ms left to run, which is
-			// a real outcome on a loaded machine and not a missing wait.
-			owed := window - age
-			if owed < 2*time.Millisecond {
-				t.Skipf("skipping the wait assertion: the fixture was %v old when the call began, leaving only %v to wait out (the digest above was still checked)", age, owed)
-			}
-			if elapsed < owed/2 {
-				t.Fatalf("returned in %v for a file %v old; at least %v of the %v window was still owed", elapsed, age, owed, window)
+			// opened on an unsettled stat cannot see a same-tick write. The wait
+			// owed is exact on the staged clock.
+			if got, owed := c.waited(), window-stagedAge; got != owed {
+				t.Fatalf("waited %v for a file %v old; exactly %v of the %v window was owed", got, stagedAge, owed, window)
 			}
 		})
 	}

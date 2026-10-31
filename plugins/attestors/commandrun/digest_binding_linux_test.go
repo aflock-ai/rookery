@@ -40,6 +40,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -312,35 +313,35 @@ func TestDigestForPath_YoungFileIsWaitedOutNotDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	pctx := newDigestTestContext(t)
-	// Precondition, checked as late as possible: the file must still be
-	// inside the window when the timed call starts, or there is no wait to
-	// observe and a "did it wait" assertion would be measuring nothing. A
-	// loaded machine can age the fixture past the window between the write
-	// above and here.
 	st, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Age the fixture past the window on the wall clock, as a slow VM does
+	// (rocky8 under KVM: "the fixture was 11.7ms old"), then stage it 1 ms old
+	// on the settle clock. The wait must still be taken, in full: the test no
+	// longer depends on how fast the machine got from the write to the call.
+	time.Sleep(window + 5*time.Millisecond)
 	ctim := st.Sys().(*syscall.Stat_t).Ctim
-	age := time.Since(time.Unix(int64(ctim.Sec), int64(ctim.Nsec))) //nolint:unconvert // Timespec field widths differ across GOARCH
-	start := time.Now()
+	const age = time.Millisecond
+	var mu sync.Mutex
+	now := time.Unix(int64(ctim.Sec), int64(ctim.Nsec)).Add(age) //nolint:unconvert // Timespec field widths differ across GOARCH
+	var slept time.Duration
+	t.Cleanup(ebpf.SetSettleClockForTesting(
+		func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
+		func(d time.Duration) { mu.Lock(); defer mu.Unlock(); now = now.Add(d); slept += d },
+	))
 	d, ok := pctx.digestForPath(path)
-	elapsed := time.Since(start)
 	if !ok {
 		t.Fatal("a young but undisturbed file must be hashed after the wait, not dropped")
 	}
 	if got, want := firstHex(d), sha256Hex(t, content); got != want {
 		t.Fatalf("digest = %s, want %s", got, want)
 	}
-	// Assert against the wait that was actually owed. A flat 1 ms would fail
-	// on a fixture that had only 0.5 ms left to run, which is a real outcome
-	// on a loaded machine and not a missing wait.
-	owed := window - age
-	if owed < 2*time.Millisecond {
-		t.Skipf("skipping the wait assertion: the fixture was %v old when the call began, leaving only %v to wait out (the digest above was still checked)", age, owed)
-	}
-	if elapsed < owed/2 {
-		t.Fatalf("returned in %v for a file %v old; at least %v of the %v window was still owed", elapsed, age, owed, window)
+	mu.Lock()
+	defer mu.Unlock()
+	if owed := window - age; slept != owed {
+		t.Fatalf("waited %v for a file %v old; exactly %v of the %v window was owed", slept, age, owed, window)
 	}
 }
 

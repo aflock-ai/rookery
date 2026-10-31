@@ -35,6 +35,28 @@ var SettleSleptNs atomic.Int64
 // SettleSleeps counts the sleeps behind SettleSleptNs.
 var SettleSleeps atomic.Int64
 
+// settleClock is the clock SettleForRead ages a file by and waits on.
+type settleClock struct {
+	now   func() time.Time
+	sleep func(time.Duration)
+}
+
+// clock is the wall clock unless a test has staged one
+// (SetSettleClockForTesting); atomic, so a swap never races a reader.
+var clock atomic.Pointer[settleClock]
+
+func init() { clock.Store(&settleClock{now: time.Now, sleep: time.Sleep}) }
+
+// SetSettleClockForTesting makes SettleForRead read the time from now and wait
+// through sleep, and returns the function that restores the wall clock. It
+// lets a test stage a file's age exactly: on the wall clock a slow machine
+// ages a fixture past the window before the call, and the wait the test sets
+// out to observe never happens. For tests only; nothing in production calls it.
+func SetSettleClockForTesting(now func() time.Time, sleep func(time.Duration)) (restore func()) {
+	prev := clock.Swap(&settleClock{now: now, sleep: sleep})
+	return func() { clock.Store(prev) }
+}
+
 // SettleWindow is how far a file's ctime must be in the past before a
 // bracketed read of it can OBSERVE a write(2) that lands DURING that read.
 //
@@ -102,8 +124,9 @@ func EffectiveSettleWindow(f *os.File) (time.Duration, error) {
 // It returns as soon as the file is already settled, which is the common
 // case: a build mostly reads files it wrote long ago or never wrote at all.
 func SettleForRead(f *os.File) (os.FileInfo, error) {
+	c := clock.Load()
 	for attempt := 0; ; attempt++ {
-		at := time.Now()
+		at := c.now()
 		fi, err := f.Stat()
 		if err != nil {
 			return nil, err
@@ -134,6 +157,6 @@ func SettleForRead(f *os.File) (os.FileInfo, error) {
 		}
 		SettleSleeps.Add(1)
 		SettleSleptNs.Add(int64(wait))
-		time.Sleep(wait)
+		c.sleep(wait)
 	}
 }
