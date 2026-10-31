@@ -1262,6 +1262,12 @@ type TraceDiagnostics struct {
 	OpenWitnessExec       uint64 `json:"openWitnessExec,omitempty"`
 	OpenWitnessIOWorker   uint64 `json:"openWitnessIoWorker,omitempty"`
 	OpenWitnessUnrecorded uint64 `json:"openWitnessUnrecorded,omitempty"`
+	// OpenHooks (eBPF backend) are the open syscalls this trace records: the
+	// kernel entry symbols whose open probes attached, sorted (for example
+	// __x64_sys_openat, __x64_sys_open, __x64_sys_creat, and the ia32 compat
+	// ones where the kernel has them). An open made through any other path is
+	// not recorded; the witness counts it (OpenWitness*).
+	OpenHooks []string `json:"openHooks,omitempty"`
 
 	// HashFailureSilentDrops counts hash failures that did NOT
 	// produce an UnhashedOpens entry. Two sub-cases (both counted):
@@ -2040,6 +2046,7 @@ type CommandRun struct {
 	execsRejected         uint64
 	probeMisses           ebpfProbeMisses
 	openWitness           ebpfOpenWitness
+	openHooks             []string
 
 	// fanotifySession holds the active fanotify integrity-gate
 	// handler when CILOCK_FANOTIFY enables it. nil on the BPF-only
@@ -4350,6 +4357,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 				r.Summary.Diagnostics.OpenWitnessExec = r.openWitness.Exec
 				r.Summary.Diagnostics.OpenWitnessIOWorker = r.openWitness.IOWorker
 				r.Summary.Diagnostics.OpenWitnessUnrecorded = r.openWitness.Unrecorded
+				r.Summary.Diagnostics.OpenHooks = r.openHooks
 				if n := r.openWitness.Unrecorded; n > 0 {
 					log.Errorf("(trace) the kernel opened %d files for the build outside any hooked open syscall "+
 						"(open, creat, compat or io_uring inline); the trace did not record them (coverage gap %s)",

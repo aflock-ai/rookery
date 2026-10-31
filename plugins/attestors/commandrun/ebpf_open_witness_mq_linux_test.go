@@ -100,13 +100,20 @@ func openWitnessTracee(dir string, raw bool) int {
 // programs disabled and returns the run.
 func openWitnessRun(t *testing.T, envVar string) (dir string, rc *CommandRun) {
 	t.Helper()
+	return openTraceeRun(t, envVar, openCaptureSkip)
+}
+
+// openTraceeRun traces the Go tracee with CILOCK_DEV_BPF_SKIP_PROGRAMS set to
+// skip ("" loads every program).
+func openTraceeRun(t *testing.T, envVar, skip string) (dir string, rc *CommandRun) {
+	t.Helper()
 	dir = t.TempDir()
 	for _, name := range []string{"openat", "open"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", openCaptureSkip)
+	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", skip)
 	rc = ebpfRace(t, envVar, dir)
 	if rc.ExitCode != 0 {
 		t.Fatalf("tracee exit %d: an open failed", rc.ExitCode)
@@ -285,6 +292,13 @@ func witnessLibcBuild(t *testing.T, dir, libc string) (bin, reason string) {
 // returns the run and the four file paths (open, creat, openat, fopen).
 func witnessLibcRun(t *testing.T, libc string) (rc *CommandRun, files []string) {
 	t.Helper()
+	return libcTraceeRun(t, libc, openCaptureSkip)
+}
+
+// libcTraceeRun is witnessLibcRun with CILOCK_DEV_BPF_SKIP_PROGRAMS set to
+// skip ("" loads every program).
+func libcTraceeRun(t *testing.T, libc, skip string) (rc *CommandRun, files []string) {
+	t.Helper()
 	t.Setenv(EnvVarTraceMode, "ebpf")
 	skipIfNoEBPFCaps(t)
 	t.Setenv(EnvVarFanotify, "off")
@@ -302,7 +316,7 @@ func witnessLibcRun(t *testing.T, libc string) (rc *CommandRun, files []string) 
 			}
 		}
 	}
-	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", openCaptureSkip)
+	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", skip)
 	rc, err := runAutoTraced(t, dir, append([]string{bin}, files...))
 	if err != nil {
 		t.Fatalf("traced run: %v", err)
@@ -464,6 +478,16 @@ func ia32OpenELF(a, b, c string) []byte {
 // table, which the amd64 object did not hook: three unrecorded opens, now
 // counted by the witness.
 func TestEBPFIA32OpensAreWitnessed(t *testing.T) {
+	rc, _, _, _ := ia32TraceeRun(t, openCaptureSkip)
+	assertWitness(t, rc, 3, false)
+}
+
+// ia32TraceeRun traces ia32OpenELF with CILOCK_DEV_BPF_SKIP_PROGRAMS set to
+// skip ("" loads every program) and returns the run and the paths it opened
+// with open, creat and openat. It skips off amd64 and on a kernel that does
+// not run ia32 binaries.
+func ia32TraceeRun(t *testing.T, skip string) (rc *CommandRun, a, b, c string) {
+	t.Helper()
 	if runtime.GOARCH != "amd64" {
 		t.Skip("the ia32 compat table exists on amd64 only")
 	}
@@ -472,7 +496,7 @@ func TestEBPFIA32OpensAreWitnessed(t *testing.T) {
 	t.Setenv(EnvVarFanotify, "off")
 	dir := t.TempDir()
 	real, _ := filepath.EvalSymlinks(dir)
-	a, b, c := filepath.Join(real, "a"), filepath.Join(real, "b"), filepath.Join(real, "c")
+	a, b, c = filepath.Join(real, "a"), filepath.Join(real, "b"), filepath.Join(real, "c")
 	for _, p := range []string{a, c} {
 		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
@@ -497,7 +521,7 @@ func TestEBPFIA32OpensAreWitnessed(t *testing.T) {
 	if err := os.Remove(b); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", openCaptureSkip)
+	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", skip)
 	rc, err := runAutoTraced(t, dir, []string{bin})
 	if err != nil {
 		t.Fatalf("traced run: %v", err)
@@ -508,5 +532,5 @@ func TestEBPFIA32OpensAreWitnessed(t *testing.T) {
 	if rc.ExitCode != 0 {
 		t.Fatalf("tracee exit %d", rc.ExitCode)
 	}
-	assertWitness(t, rc, 3, false)
+	return rc, a, b, c
 }

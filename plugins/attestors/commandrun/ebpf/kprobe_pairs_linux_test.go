@@ -49,6 +49,12 @@ var spelledDifferently = map[string]string{
 	"kretprobe_pwrite_x64":   "__x64_sys_pwrite64",
 	"kprobe_pwrite_arm64":    "__arm64_sys_pwrite64",
 	"kretprobe_pwrite_arm64": "__arm64_sys_pwrite64",
+	// The ia32 table's open and openat are compat entry points
+	// (syscall_32.tbl: compat_sys_open, compat_sys_openat).
+	"kprobe_open_ia32":      "__ia32_compat_sys_open",
+	"kretprobe_open_ia32":   "__ia32_compat_sys_open",
+	"kprobe_openat_ia32":    "__ia32_compat_sys_openat",
+	"kretprobe_openat_ia32": "__ia32_compat_sys_openat",
 }
 
 func TestKprobeProgramsAttachToTheSyscallTheirNameSays(t *testing.T) {
@@ -59,11 +65,16 @@ func TestKprobeProgramsAttachToTheSyscallTheirNameSays(t *testing.T) {
 				t.Fatalf("%d programs but %d symbols: the lists are parallel", len(progs), len(syms))
 			}
 			for i, prog := range progs {
-				name := programSyscall(prog, tc.arch)
+				arch := tc.arch
+				name := programSyscall(prog, arch)
+				if name == "" && tc.goarch == "amd64" {
+					arch = "ia32"
+					name = programSyscall(prog, arch)
+				}
 				if name == "" {
 					continue
 				}
-				want := "__" + tc.arch + "_sys_" + name
+				want := "__" + arch + "_sys_" + name
 				if w, ok := spelledDifferently[prog]; ok {
 					want = w
 				}
@@ -91,6 +102,31 @@ func TestTheLinkProbesAreInTheAttachLists(t *testing.T) {
 			if !have[w] {
 				t.Errorf("%s: %s is not in the attach list", goarch, w)
 			}
+		}
+	}
+}
+
+// The open-family probes are the ones Open counts as "opens attached", the
+// ones whose unpaired entry it refuses, and the ones OpenHooksAttached names:
+// isOpenFamilySymbol must take exactly the symbols those programs attach to.
+func TestOpenFamilyProgramsAreTheOpenFamilySymbols(t *testing.T) {
+	for _, goarch := range []string{"amd64", "arm64"} {
+		progs, syms := kprobeNamesFor(goarch)
+		n := 0
+		for i, prog := range progs {
+			name := strings.TrimPrefix(strings.TrimPrefix(prog, "kretprobe_"), "kprobe_")
+			name = name[:strings.LastIndex(name, "_")]
+			open := name == "open" || name == "openat" || name == "openat2" || name == "creat"
+			if open {
+				n++
+			}
+			if got := isOpenFamilySymbol(syms[i]); got != open {
+				t.Errorf("%s: %s attaches to %s, isOpenFamilySymbol = %v, want %v", goarch, prog, syms[i], got, open)
+			}
+		}
+		want := map[string]int{"amd64": 16, "arm64": 4}[goarch]
+		if n != want {
+			t.Errorf("%s: %d open-family programs in the attach list, want %d", goarch, n, want)
 		}
 	}
 }

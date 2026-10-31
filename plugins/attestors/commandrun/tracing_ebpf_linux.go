@@ -761,6 +761,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// Read before Close: the counts live on the links Close releases.
 	r.probeMisses = ebpfProbeMisses(consumer.ProbesMissed())
 	r.openWitness = ebpfOpenWitness(consumer.OpenWitness())
+	r.openHooks = consumer.OpenHooksAttached()
 	if !r.ebpfSendHookAttached {
 		recordSendHookMissing(pctx)
 	}

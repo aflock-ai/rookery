@@ -30,6 +30,8 @@ func TestUnpairedEntries(t *testing.T) {
 	progs := []string{
 		"kprobe_openat_x64", "kretprobe_openat_x64",
 		"kprobe_openat2_x64", "kretprobe_openat2_x64",
+		"kprobe_open_x64", "kretprobe_open_x64",
+		"kprobe_creat_ia32", "kretprobe_creat_ia32",
 		"kprobe_execve_x64",
 		"kprobe_write_x64", "kretprobe_write_x64",
 		"kretprobe_vfork_x64",
@@ -40,6 +42,11 @@ func TestUnpairedEntries(t *testing.T) {
 		want     []string
 	}{
 		{"all attached", progs, nil},
+		// open(2) and the ia32 creat pair the same way.
+		{"open return lost", []string{"kprobe_openat_x64", "kretprobe_openat_x64", "kprobe_open_x64",
+			"kprobe_creat_ia32", "kretprobe_creat_ia32"}, []string{"kprobe_open_x64"}},
+		{"ia32 creat return lost", []string{"kprobe_openat_x64", "kretprobe_openat_x64", "kprobe_open_x64",
+			"kretprobe_open_x64", "kprobe_creat_ia32"}, []string{"kprobe_creat_ia32"}},
 		{"openat return lost", []string{"kprobe_openat_x64", "kprobe_openat2_x64", "kretprobe_openat2_x64", "kprobe_execve_x64"},
 			[]string{"kprobe_openat_x64"}},
 		// openat2 absent on the kernel: neither half attached, nothing lost.
@@ -56,5 +63,26 @@ func TestUnpairedEntries(t *testing.T) {
 				t.Fatalf("unpairedEntries = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// isOpenFamilySymbol decides which probes count as "open attached" and which
+// unpaired entries Open refuses. It must take every open-family entry the
+// tracer hooks, on every table, and nothing else.
+func TestIsOpenFamilySymbol(t *testing.T) {
+	for sym, want := range map[string]bool{
+		"__x64_sys_open": true, "__x64_sys_openat": true, "__x64_sys_openat2": true, "__x64_sys_creat": true,
+		"__arm64_sys_openat": true, "__arm64_sys_openat2": true,
+		"__ia32_sys_open": true, "__ia32_sys_openat": true, "__ia32_sys_openat2": true, "__ia32_sys_creat": true,
+		"__ia32_compat_sys_open": true, "__ia32_compat_sys_openat": true,
+		// Not opens, though some share a prefix with one.
+		"__x64_sys_open_by_handle_at": false, "__x64_sys_open_tree": false, "__x64_sys_openat2x": false,
+		"__x64_sys_execve": false, "__x64_sys_close": false, "__x64_sys_write": false,
+		"vm_mmap_pgoff": false, "security_socket_sendmsg": false, "openat": false, "": false,
+		"__x32_compat_sys_open": false,
+	} {
+		if got := isOpenFamilySymbol(sym); got != want {
+			t.Errorf("isOpenFamilySymbol(%q) = %v, want %v", sym, got, want)
+		}
 	}
 }

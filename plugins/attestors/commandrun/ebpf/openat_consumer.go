@@ -38,6 +38,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -470,7 +471,10 @@ type Consumer struct {
 	sendHook bool
 	// wroteHooks are the write-path fexit programs that attached
 	// (WriteHookPrograms); each reports the file its call wrote bytes to.
-	wroteHooks     []string
+	wroteHooks []string
+	// openHooks are the open-family entry symbols whose entry probe attached
+	// (OpenHooksAttached).
+	openHooks      []string
 	coll           *ebpf.Collection
 	links          []link.Link
 	reader         *ringbuf.Reader
@@ -864,6 +868,7 @@ func Open() (*Consumer, error) {
 	openatAttached := 0
 	var present []string
 	attachedProgs := map[string]bool{}
+	symOf := map[string]string{}
 	for i, progName := range progNames {
 		// Skip kprobe_wake_up_new_task when the fentry version already
 		// attached — both firing would double-set the watched-bit and
@@ -879,6 +884,7 @@ func Open() (*Consumer, error) {
 			continue // program not in this build
 		}
 		present = append(present, progName)
+		symOf[progName] = kprobeSyms[i]
 		// kretprobe_* programs attach as kretprobes; everything else
 		// is a kprobe on entry.
 		var l link.Link
@@ -903,8 +909,11 @@ func Open() (*Consumer, error) {
 		}
 		c.links = append(c.links, l)
 		attachedProgs[progName] = true
-		if strings.Contains(kprobeSyms[i], "_openat") {
+		if isOpenFamilySymbol(kprobeSyms[i]) {
 			openatAttached++
+			if !strings.HasPrefix(progName, "kretprobe_") && !slices.Contains(c.openHooks, kprobeSyms[i]) {
+				c.openHooks = append(c.openHooks, kprobeSyms[i])
+			}
 		}
 		if kprobeSyms[i] == SendHookSymbol {
 			c.sendHook = true
@@ -971,10 +980,11 @@ func Open() (*Consumer, error) {
 	}
 
 	// An entry probe whose return probe did not attach loses every call of
-	// its syscall without a drop (#15543): refuse an openat-family one, the
-	// opens are the trace, and name any other.
+	// its syscall without a drop (#15543): refuse an open-family one (open,
+	// openat, openat2, creat, native or ia32), the opens are the trace, and
+	// name any other.
 	for _, p := range unpairedEntries(present, func(n string) bool { return attachedProgs[n] }) {
-		if strings.Contains(p, "_openat") {
+		if isOpenFamilySymbol(symOf[p]) {
 			_ = c.Close()
 			return nil, fmt.Errorf("%s attached without its return probe: every %s call would be lost", p, strings.TrimPrefix(p, "kprobe_"))
 		}
@@ -1159,7 +1169,7 @@ var kretprobeMaxActive = 4096 // a var so a test can make it tiny
 // through tracefs, whose kprobe_profile is the only place its missed count
 // can be read.
 var waitingReturns = map[string]bool{
-	"openat": true, "openat2": true, "connect": true, "vfork": true,
+	"open": true, "openat": true, "openat2": true, "creat": true, "connect": true, "vfork": true,
 }
 
 // consumerSeq numbers the consumers of this process, so each one's tracefs
@@ -1180,6 +1190,16 @@ func (c *Consumer) attachKretprobe(sym string, prog *ebpf.Program, linkInfoMisse
 	}
 	l, err = link.Kretprobe(sym, prog, nil)
 	return l, false, err
+}
+
+// OpenHooksAttached names, sorted, the open-family syscall entries whose
+// probes attached: the open syscalls this trace records. An open through any
+// other syscall is counted by the witness (OpenWitness), not recorded.
+func (c *Consumer) OpenHooksAttached() []string {
+	if c == nil {
+		return nil
+	}
+	return slices.Sorted(slices.Values(c.openHooks))
 }
 
 // syscallOfSymbol is the syscall a kernel entry symbol names:
@@ -1817,6 +1837,16 @@ func kprobeNamesFor(goarch string) ([]string, []string) {
 				// openat family — kprobe stashes args, kretprobe emits w/ fd
 				"kprobe_openat_x64", "kretprobe_openat_x64",
 				"kprobe_openat2_x64", "kretprobe_openat2_x64",
+				// open(2) and creat(2): musl's open, creat and fopen, and
+				// glibc's creat, are these syscalls on x86_64.
+				"kprobe_open_x64", "kretprobe_open_x64",
+				"kprobe_creat_x64", "kretprobe_creat_x64",
+				// the ia32 compat table (CONFIG_IA32_EMULATION; absent
+				// otherwise, best-effort like any optional probe)
+				"kprobe_open_ia32", "kretprobe_open_ia32",
+				"kprobe_creat_ia32", "kretprobe_creat_ia32",
+				"kprobe_openat_ia32", "kretprobe_openat_ia32",
+				"kprobe_openat2_ia32", "kretprobe_openat2_ia32",
 				// execve
 				"kprobe_execve_x64",
 				// file mutations
@@ -1870,6 +1900,15 @@ func kprobeNamesFor(goarch string) ([]string, []string) {
 			[]string{
 				"__x64_sys_openat", "__x64_sys_openat",
 				"__x64_sys_openat2", "__x64_sys_openat2",
+				"__x64_sys_open", "__x64_sys_open",
+				"__x64_sys_creat", "__x64_sys_creat",
+				// syscall_32.tbl routes ia32 open and openat to their compat
+				// entries; __ia32_sys_open and __ia32_sys_openat exist but no
+				// ia32 syscall reaches them.
+				"__ia32_compat_sys_open", "__ia32_compat_sys_open",
+				"__ia32_sys_creat", "__ia32_sys_creat",
+				"__ia32_compat_sys_openat", "__ia32_compat_sys_openat",
+				"__ia32_sys_openat2", "__ia32_sys_openat2",
 				"__x64_sys_execve",
 				"__x64_sys_unlinkat", "__x64_sys_renameat2", "__x64_sys_renameat", "__x64_sys_fchmodat",
 				"__x64_sys_fchmodat2", "__x64_sys_rename", "__x64_sys_unlink", "__x64_sys_rmdir", "__x64_sys_chmod",

@@ -1083,6 +1083,140 @@ int BPF_KRETPROBE(kretprobe_openat2_x64, long ret)
     return 0;
 }
 
+// ───── open(2), creat(2) and the ia32 open family (amd64 only) ─────
+// The amd64 object hooked only openat and openat2, so every other way into
+// the kernel's open path went unrecorded (the open_witness counted it):
+// musl issues SYS_open for open() and fopen() and SYS_creat for creat() on
+// x86_64 (src/internal/syscall.h), glibc's creat() is creat(2) where the arch
+// has one (sysdeps/unix/syscalls.list), and a 32-bit binary goes through the
+// ia32 compat table, which reaches none of the __x64_ entries. These feed the
+// same stash and the same EVT_OPENAT record as openat: open(2) is
+// openat(AT_FDCWD, path, flags), creat(2) is open(path, O_CREAT|O_WRONLY|
+// O_TRUNC) (fs/open.c), so a creat is recorded as the write it is.
+//
+// arm64 has no open or creat (its table starts at openat), and its 32-bit
+// compat table is not hooked here: the witness counts those opens.
+
+#define CILOCK_AT_FDCWD   (-100)
+#define CILOCK_CREAT_FLAGS (00000100 | 00000001 | 00001000) // O_CREAT|O_WRONLY|O_TRUNC
+
+SEC("kprobe/__x64_sys_open")
+int BPF_KPROBE(kprobe_open_x64, struct pt_regs *regs)
+{
+    const char *pathname = (const char *)PT_REGS_PARM1_CORE_SYSCALL(regs);
+    __u32 flags = (__u32)PT_REGS_PARM2_CORE_SYSCALL(regs);
+    stash_openat_args(CILOCK_AT_FDCWD, pathname, flags);
+    return 0;
+}
+
+SEC("kretprobe/__x64_sys_open")
+int BPF_KRETPROBE(kretprobe_open_x64, long ret)
+{
+    emit_openat_ret(ret);
+    return 0;
+}
+
+SEC("kprobe/__x64_sys_creat")
+int BPF_KPROBE(kprobe_creat_x64, struct pt_regs *regs)
+{
+    const char *pathname = (const char *)PT_REGS_PARM1_CORE_SYSCALL(regs);
+    stash_openat_args(CILOCK_AT_FDCWD, pathname, CILOCK_CREAT_FLAGS);
+    return 0;
+}
+
+SEC("kretprobe/__x64_sys_creat")
+int BPF_KRETPROBE(kretprobe_creat_x64, long ret)
+{
+    emit_openat_ret(ret);
+    return 0;
+}
+
+#if defined(__TARGET_ARCH_x86)
+// The ia32 stubs take the same single struct pt_regs * as the x64 ones, but
+// read their arguments from bx, cx, dx, si, di, bp (SC_IA32_REGS_TO_ARGS in
+// arch/x86/include/asm/syscall_wrapper.h), each truncated to 32 bits, not
+// from di, si, dx. The committed x86 header is reduced and its pt_regs has no
+// bx or cx, so they are matched to the running kernel by name (CO-RE). Only
+// the x86 object has these programs: arm64's pt_regs has no bx at all.
+//
+// syscall_32.tbl routes ia32 open and openat to compat_sys_open and
+// compat_sys_openat (they leave O_LARGEFILE to the caller), so those are
+// hooked at __ia32_compat_sys_*; __ia32_sys_open and __ia32_sys_openat exist
+// in kallsyms but no ia32 syscall reaches them. creat and openat2 have no
+// compat entry. All four exist only with CONFIG_IA32_EMULATION; their attach
+// is best-effort like any optional probe, and the witness counts what an
+// unattached one would have recorded.
+struct pt_regs___ia32 {
+    unsigned long bx;
+    unsigned long cx;
+    unsigned long dx;
+} __attribute__((preserve_access_index));
+
+#define IA32_ARG(regs, r) ((__u32)BPF_CORE_READ((struct pt_regs___ia32 *)(regs), r))
+
+SEC("kprobe/__ia32_compat_sys_open")
+int BPF_KPROBE(kprobe_open_ia32, struct pt_regs *regs)
+{
+    const char *pathname = (const char *)(unsigned long)IA32_ARG(regs, bx);
+    stash_openat_args(CILOCK_AT_FDCWD, pathname, IA32_ARG(regs, cx));
+    return 0;
+}
+
+SEC("kretprobe/__ia32_compat_sys_open")
+int BPF_KRETPROBE(kretprobe_open_ia32, long ret)
+{
+    emit_openat_ret(ret);
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_creat")
+int BPF_KPROBE(kprobe_creat_ia32, struct pt_regs *regs)
+{
+    const char *pathname = (const char *)(unsigned long)IA32_ARG(regs, bx);
+    stash_openat_args(CILOCK_AT_FDCWD, pathname, CILOCK_CREAT_FLAGS);
+    return 0;
+}
+
+SEC("kretprobe/__ia32_sys_creat")
+int BPF_KRETPROBE(kretprobe_creat_ia32, long ret)
+{
+    emit_openat_ret(ret);
+    return 0;
+}
+
+SEC("kprobe/__ia32_compat_sys_openat")
+int BPF_KPROBE(kprobe_openat_ia32, struct pt_regs *regs)
+{
+    int dirfd = (int)IA32_ARG(regs, bx);
+    const char *pathname = (const char *)(unsigned long)IA32_ARG(regs, cx);
+    stash_openat_args(dirfd, pathname, IA32_ARG(regs, dx));
+    return 0;
+}
+
+SEC("kretprobe/__ia32_compat_sys_openat")
+int BPF_KRETPROBE(kretprobe_openat_ia32, long ret)
+{
+    emit_openat_ret(ret);
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_openat2")
+int BPF_KPROBE(kprobe_openat2_ia32, struct pt_regs *regs)
+{
+    int dirfd = (int)IA32_ARG(regs, bx);
+    const char *pathname = (const char *)(unsigned long)IA32_ARG(regs, cx);
+    stash_openat2_args(dirfd, pathname);
+    return 0;
+}
+
+SEC("kretprobe/__ia32_sys_openat2")
+int BPF_KRETPROBE(kretprobe_openat2_ia32, long ret)
+{
+    emit_openat_ret(ret);
+    return 0;
+}
+#endif // __TARGET_ARCH_x86
+
 // ───── execve ──────────────────────────────────────────────────────
 // argv[0] is the filename the caller passed. The actual loaded binary
 // is /proc/<pid>/exe which userspace reads on receipt of this event.

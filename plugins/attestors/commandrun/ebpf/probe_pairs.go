@@ -37,3 +37,19 @@ func unpairedEntries(progs []string, attached func(string) bool) []string {
 	}
 	return out
 }
+
+// openFamilySyscalls are the syscalls whose probes record an open: the entry
+// stashes the arguments, the return emits the EVT_OPENAT record.
+var openFamilySyscalls = map[string]bool{"open": true, "openat": true, "openat2": true, "creat": true}
+
+// isOpenFamilySymbol reports whether sym is the kernel entry of an open-family
+// syscall on a table this tracer hooks: __x64_sys_*, __arm64_sys_*,
+// __ia32_sys_* and __ia32_compat_sys_* (the ia32 table's open and openat).
+func isOpenFamilySymbol(sym string) bool {
+	for _, prefix := range []string{"__x64_sys_", "__arm64_sys_", "__ia32_sys_", "__ia32_compat_sys_"} {
+		if name, ok := strings.CutPrefix(sym, prefix); ok {
+			return openFamilySyscalls[name]
+		}
+	}
+	return false
+}
