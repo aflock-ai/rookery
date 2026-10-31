@@ -2721,13 +2721,16 @@ func pinnedFileID(pin int) (fileID, time.Time, bool) {
 	if !ok {
 		return fileID{}, time.Time{}, false
 	}
-	birth := fdBirth(int(f.Fd()))                                 //nolint:gosec // a descriptor fits an int
-	gen, err := unix.IoctlGetUint32(int(f.Fd()), fsIocGetVersion) //nolint:gosec // a descriptor fits an int
+	birth := fdBirth(int(f.Fd())) //nolint:gosec // a descriptor fits an int
+	// The generation the harvest reads (fileGeneration: the ioctl, or the
+	// file handle on tmpfs), so both sides name the incarnation alike.
+	got, err := fileGeneration(f)
 	switch {
-	case err == nil:
-		id.gen = gen
-	case errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL):
-		// No generation on this filesystem; counted matches dev and ino.
+	case err == nil && got.dev == id.dev && got.ino == id.ino:
+		id.gen = got.gen
+	case errors.Is(err, errNoGeneration):
+		// No generation of its own on this filesystem; counted matches dev
+		// and ino.
 	default:
 		return fileID{}, time.Time{}, false
 	}

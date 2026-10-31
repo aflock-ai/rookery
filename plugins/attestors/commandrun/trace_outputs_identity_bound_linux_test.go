@@ -236,14 +236,10 @@ func TestProductsUnverifiedByReason(t *testing.T) {
 	}
 }
 
-// tmpfsWrittenReasonUntilF2 is what a file the kernel saw written on tmpfs
-// reports today: tmpfs keeps an i_generation but answers FS_IOC_GETVERSION
-// with ENOTTY, so dev and ino match and nothing names the incarnation. When
-// the generation comes from name_to_handle_at (DESIGN-products P0.2) the
-// file is proven and this constant goes.
-const tmpfsWrittenReasonUntilF2 = unprovenNoGeneration
-
-func TestProductsUnverifiedByReason_TmpfsNoGeneration(t *testing.T) {
+// tmpfs keeps an i_generation but answers FS_IOC_GETVERSION with ENOTTY; the
+// generation comes from its file handle instead, so a file the kernel wrote
+// there is proven, not named for want of a generation.
+func TestProductsUnverifiedByReason_TmpfsHandleGeneration(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("mounting tmpfs needs root")
 	}
@@ -266,6 +262,7 @@ func TestProductsUnverifiedByReason_TmpfsNoGeneration(t *testing.T) {
 	if !ok {
 		t.Fatal("no identity")
 	}
+	id.gen = shmemGeneration(t, p)
 	proc := ProcessInfo{ProcessID: 1, Program: "/usr/bin/build", writtenInodes: map[fileID]struct{}{id: {}},
 		FileOps: &FileActivity{Writes: []FileWrite{{Path: p, Bytes: len("on tmpfs")}}}}
 	rc := &CommandRun{traceeWorkdir: dir, traceStartTime: start, writtenFilesSeen: true,
@@ -275,8 +272,9 @@ func TestProductsUnverifiedByReason_TmpfsNoGeneration(t *testing.T) {
 		t.Fatal("the written file is not a product")
 	}
 	rc.recordProductsUnproven(nil)
-	if got := rc.Summary.Diagnostics.ProductsUnverifiedBy; got[tmpfsWrittenReasonUntilF2] != 1 || len(got) != 1 {
-		t.Fatalf("productsUnverifiedBy = %v, want {%s: 1}", got, tmpfsWrittenReasonUntilF2)
+	d := rc.Summary.Diagnostics
+	if d.ProductsUnverified != 0 || d.ProductsGenerationSource[genSourceHandle] != 1 {
+		t.Fatalf("productsUnverifiedBy = %v, productsGenerationSource = %v: want proven by its handle", d.ProductsUnverifiedBy, d.ProductsGenerationSource)
 	}
 }
 

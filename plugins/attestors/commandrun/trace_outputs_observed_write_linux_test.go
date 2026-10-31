@@ -341,13 +341,13 @@ func TestReusedInodeNumberIsNotTheWrittenFile(t *testing.T) {
 func stubNoGeneration(t *testing.T) {
 	t.Helper()
 	prev := readFileGeneration
-	readFileGeneration = func(f *os.File) (fileID, error) {
-		id, err := prev(f)
+	readFileGeneration = func(f *os.File) (generation, error) {
+		g, err := prev(f)
 		if err != nil && !errors.Is(err, errNoGeneration) {
-			return id, err
+			return g, err
 		}
-		id.gen = 0
-		return id, errNoGeneration
+		g.id.gen, g.source = 0, genSourceNone
+		return g, errNoGeneration
 	}
 	t.Cleanup(func() { readFileGeneration = prev })
 }
@@ -359,13 +359,13 @@ func stubNoGeneration(t *testing.T) {
 // one written.
 func TestInodeNumberWithoutIncarnationIsNotProof(t *testing.T) {
 	prev := readFileGeneration
-	readFileGeneration = func(f *os.File) (fileID, error) {
-		id, err := prev(f)
+	readFileGeneration = func(f *os.File) (generation, error) {
+		g, err := prev(f)
 		if err != nil && !errors.Is(err, errNoGeneration) {
-			return id, err
+			return g, err
 		}
-		id.gen = 0
-		return id, errNoGeneration
+		g.id.gen, g.source = 0, genSourceNone
+		return g, errNoGeneration
 	}
 	t.Cleanup(func() { readFileGeneration = prev })
 

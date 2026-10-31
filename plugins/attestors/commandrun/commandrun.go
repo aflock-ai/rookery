@@ -1525,8 +1525,9 @@ type TraceDiagnostics struct {
 	// product, so they add up to ProductsUnverified or ProductsUnproven:
 	// not-opened (the file at the path could not be opened as itself: gone,
 	// a symlink, unreadable), not-written (no file the trace saw written has
-	// its dev and ino), no-generation (one has, on a filesystem that reports
-	// no generation: overlayfs, tmpfs), generation-mismatch (one has, under
+	// its dev and ino), no-generation (one has, and neither FS_IOC_GETVERSION
+	// nor a file handle gives the file a generation: overlayfs, a filesystem
+	// with no export operations), generation-mismatch (one has, under
 	// another generation: a reused inode number), survivor-only (found by
 	// the survivor walk, its name in no record and its inode reached by no
 	// write the trace saw), digest-mismatch (the
@@ -1545,6 +1546,12 @@ type TraceDiagnostics struct {
 	// the build's (GapProductsOutsiderUnguarded). Set in Finalize, both
 	// backends.
 	ProductsIdentityOnly uint64 `json:"productsIdentityOnly,omitempty"`
+
+	// ProductsGenerationSource counts the signed products a write the trace
+	// saw reached by dev and ino, by where the file's generation was read:
+	// ioctl (FS_IOC_GETVERSION), handle (the filesystem's file handle:
+	// tmpfs), none (no generation).
+	ProductsGenerationSource map[string]uint64 `json:"productsGenerationSource,omitempty"`
 
 	// ProductsBirthBound counts the products bound to a file the trace saw
 	// written by dev, ino and birth time alone, on a filesystem that keeps
@@ -2133,6 +2140,10 @@ type CommandRun struct {
 	// productsIdentityBound: the products the last TraceOutputs proved by the
 	// identity of the written file alone (ProductsIdentityOnly).
 	productsIdentityBound []string
+	// productsGenSource: where the last TraceOutputs read each product's
+	// generation (genSource*), for products a write reached by dev and ino
+	// (ProductsGenerationSource).
+	productsGenSource map[string]string
 	// writeHooksMissing: the write-path hooks that did not attach; with any,
 	// written files are judged by name.
 	writeHooksMissing []string
@@ -2757,6 +2768,17 @@ func (rc *CommandRun) recordProductsUnproven(ctx *attestation.AttestationContext
 	}
 	d.ProductsBirthBound = rc.productsBirthBound
 	d.ProductsIdentityOnly = uint64(len(signedUnprovenProducts(rc.productsIdentityBound, products, ok, rc.traceeWorkdir)))
+	d.ProductsGenerationSource = nil
+	sourced := make([]string, 0, len(rc.productsGenSource))
+	for p := range rc.productsGenSource {
+		sourced = append(sourced, p)
+	}
+	for _, p := range signedUnprovenProducts(sourced, products, ok, rc.traceeWorkdir) {
+		if d.ProductsGenerationSource == nil {
+			d.ProductsGenerationSource = make(map[string]uint64)
+		}
+		d.ProductsGenerationSource[rc.productsGenSource[p]]++
+	}
 	if rc.Summary.Coverage != nil && n+d.ProductsBirthBound+d.ProductsIdentityOnly > 0 {
 		rc.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{
 			Backend:     rc.resolvedTraceBackend,
@@ -3285,7 +3307,11 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	rc.productsUnprovenReason = make(map[string]string)
 	rc.productsIdentityBound = rc.productsIdentityBound[:0]
 	rc.productsBirthBound = 0
+	rc.productsGenSource = make(map[string]string)
 	for path := range out {
+		if src, ok := written.sources[path]; ok {
+			rc.productsGenSource[path] = src
+		}
 		if identityBound[path] && !unproven[path] {
 			rc.productsIdentityBound = append(rc.productsIdentityBound, path)
 		}
@@ -3384,9 +3410,23 @@ var beforeProductHash func(path string)
 var openIdentity func(path string) (*os.File, error)
 
 // readFileGeneration reports the fileID of an open file, generation
-// included, or errNoGeneration with dev and ino where the filesystem keeps
-// none. Set with openIdentity.
-var readFileGeneration func(f *os.File) (fileID, error)
+// included, and where the generation came from, or errNoGeneration with dev
+// and ino where nothing gives one. Set with openIdentity.
+var readFileGeneration func(f *os.File) (generation, error)
+
+// Where a product's generation came from (TraceDiagnostics.ProductsGenerationSource).
+const (
+	genSourceIoctl  = "ioctl"  // FS_IOC_GETVERSION
+	genSourceHandle = "handle" // the filesystem's file handle (tmpfs)
+	genSourceNone   = "none"   // no generation from either
+)
+
+// generation is what readFileGeneration read of an open file: its st_dev,
+// st_ino and generation, and where the generation came from.
+type generation struct {
+	id     fileID
+	source string
+}
 
 // openProduct is one open of a product's path: what TraceOutputs reads about
 // the file (its fstat, whether the trace saw it written) and the bytes it
@@ -3504,6 +3544,9 @@ type writeEvidence struct {
 	inodes    map[fileID]struct{}               // the same, generation zeroed
 	mapped    map[fileID]struct{}               // files mapped shared and writable, generation zeroed: an attempt
 	births    map[fileID]map[time.Time]struct{} // birth times of written files, generation zeroed, where known
+	// sources: where openProductAt read each product's generation
+	// (genSource*), by product path.
+	sources map[string]string
 }
 
 // attemptedAt reports whether the trace has an attempt at a write to p,
@@ -3541,7 +3584,7 @@ func (w writeEvidence) slotOnly(p string, id fileID) bool {
 // at exit; TraceOutputs files them as attempts.
 func newWriteEvidence(procs []ProcessInfo) writeEvidence {
 	w := writeEvidence{files: make(map[fileID]struct{}), inodes: make(map[fileID]struct{}), mapped: make(map[fileID]struct{}),
-		births: make(map[fileID]map[time.Time]struct{})}
+		births: make(map[fileID]map[time.Time]struct{}), sources: make(map[string]string)}
 	for i := range procs {
 		for id, bs := range procs[i].writtenBirths {
 			id.gen = 0
@@ -3583,24 +3626,18 @@ func (w writeEvidence) counted(p string, info os.FileInfo) bool {
 	if !ok {
 		return false
 	}
-	if _, hit := w.inodes[id]; !hit {
-		return false
-	}
-	if readInodeGeneration == nil {
-		return false
-	}
-	got, err := readInodeGeneration(p)
-	if got.dev != id.dev || got.ino != id.ino {
+	if _, hit := w.inodes[id]; !hit || openIdentity == nil {
 		return false
 	}
 	// With no generation, dev, ino and even a birth time (coarse clock) do
 	// not tell the written file from another made in its inode number after
 	// it was freed: birthBoundAt, never proof.
+	f, err := openIdentity(p)
 	if err != nil {
 		return false
 	}
-	_, hit := w.files[got]
-	return hit
+	defer func() { _ = f.Close() }()
+	return w.countedFile(f, info)
 }
 
 // unprovenReason names why the product open as prod (ok false: it could not
@@ -3644,10 +3681,13 @@ func (w writeEvidence) countedFile(f *os.File, info os.FileInfo) bool {
 		return false
 	}
 	got, err := readFileGeneration(f)
-	if err != nil || got.dev != id.dev || got.ino != id.ino {
+	if got.source != "" && w.sources != nil {
+		w.sources[f.Name()] = got.source
+	}
+	if err != nil || got.id.dev != id.dev || got.id.ino != id.ino {
 		return false
 	}
-	_, hit := w.files[got]
+	_, hit := w.files[got.id]
 	return hit
 }
 

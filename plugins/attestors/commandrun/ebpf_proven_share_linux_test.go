@@ -22,13 +22,14 @@ import (
 )
 
 // The eBPF backend binds a write to a file by dev, ino and the inode
-// generation it reports, and reads no birth time. Where the filesystem keeps
-// no generation (overlayfs, tmpfs) no write is bound, and every product is
-// admitted by its times and named under products-unverified. This runs real
-// writes through every channel on the test's own filesystem and on an
-// overlay mounted over it, asserts each output is still a product (nothing a
-// main-branch eBPF run admits is lost), and logs the share bound to a written
-// file, per filesystem, for the kernel matrix to report.
+// generation it reports, and reads no birth time. The generation comes from
+// FS_IOC_GETVERSION or, where the filesystem has no such ioctl (tmpfs), from
+// its file handle. On overlayfs nothing gives one yet, and every product is
+// named under products-unverified (no-generation). This runs real writes
+// through every channel on the test's own filesystem, on tmpfs and on an
+// overlay, asserts each output is a product, that it is proven where the
+// filesystem gives a generation, and logs the share per filesystem for the
+// kernel matrix to report.
 func TestEBPFProvenShareByFilesystem(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e test")
@@ -37,14 +38,18 @@ func TestEBPFProvenShareByFilesystem(t *testing.T) {
 	skipIfNoEBPFCaps(t)
 	bin := compileC(t, t.TempDir(), "write_channel", writeChannelCSource)
 
-	native := t.TempDir()
-	dirs := map[string]string{"native": native}
+	dirs := map[string]string{"native": t.TempDir()}
+	if d, ok := mountTmpfs(t); ok {
+		dirs["tmpfs"] = d
+	} else {
+		t.Logf("EBPF-PROVEN-SHARE tmpfs: not measured (tmpfs mount refused)")
+	}
 	if ovl, ok := mountOverlay(t); ok {
 		dirs["overlay"] = ovl.merged
 	} else {
 		t.Logf("EBPF-PROVEN-SHARE overlay: not measured (overlay mount refused)")
 	}
-	for _, label := range []string{"native", "overlay"} {
+	for _, label := range []string{"native", "tmpfs", "overlay"} {
 		dir, ok := dirs[label]
 		if !ok {
 			continue
@@ -64,8 +69,15 @@ func TestEBPFProvenShareByFilesystem(t *testing.T) {
 				continue
 			}
 			total++
-			if !slices.Contains(rc.productsUnproven, out) {
+			switch why := rc.productsUnprovenReason[out]; {
+			case !slices.Contains(rc.productsUnproven, out):
 				proven++
+			case slices.Contains([]string{"ext4", "xfs", "btrfs", "tmpfs"}, fs):
+				// ext4, xfs and btrfs answer FS_IOC_GETVERSION; tmpfs's
+				// handle carries its generation.
+				t.Errorf("%s on %s (%s): unverified (%s), want proven", mode, label, fs, why)
+			case fs == "overlayfs" && why != unprovenNoGeneration:
+				t.Errorf("%s on %s (%s): reason %q, want %q", mode, label, fs, why, unprovenNoGeneration)
 			}
 		}
 		t.Logf("EBPF-PROVEN-SHARE %s fs=%s proven=%d/%d", label, fs, proven, total)
@@ -149,6 +161,17 @@ func mountOverlay(t *testing.T) (overlayMount, bool) {
 		t.Fatal(err)
 	}
 	return overlayMount{merged: merged, upper: upper}, true
+}
+
+// mountTmpfs mounts a tmpfs over a fresh temp directory.
+func mountTmpfs(t *testing.T) (string, bool) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := unix.Mount("tmpfs", dir, "tmpfs", 0, "size=16m,mode=0777"); err != nil {
+		return "", false
+	}
+	t.Cleanup(func() { _ = unix.Unmount(dir, unix.MNT_DETACH) })
+	return dir, true
 }
 
 // fsName names the filesystem dir is on, by its statfs magic.
