@@ -28,6 +28,7 @@ contract:
       install metadata, and file digests in sorted path order. Nothing is
       clock- or host-derived; paths are recorded home-relative (~/...), so
       the same tree under two home directories yields the same predicate.
+      A gap reason names the failed operation and its cause, never a path.
     volatile_fields: []
   subjects:
     - prefix: "editor-extension:"

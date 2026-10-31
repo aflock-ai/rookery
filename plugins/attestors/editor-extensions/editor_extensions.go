@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -103,6 +104,7 @@ type Attestor struct {
 
 	files, entries int
 	bytesRead      int64
+	home           string
 }
 
 // Root is one editor's extensions dir. Path is home-relative ("~/...").
@@ -164,11 +166,52 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	return nil
 }
 
+// gap records path as not inventoried. An error argument is reduced to its
+// operation and cause: filesystem errors carry the absolute path, and printed
+// whole they would sign the home directory, and so the username, into the
+// predicate. Path already says where, home-relative. Any home prefix still
+// left in the reason is rewritten to "~" as a backstop for opaque errors.
 func (a *Attestor) gap(path, format string, args ...any) {
-	a.Gaps = append(a.Gaps, Gap{Path: path, Reason: fmt.Sprintf(format, args...)})
+	for i, arg := range args {
+		if err, ok := arg.(error); ok {
+			args[i] = errReason(err)
+		}
+	}
+	reason := fmt.Sprintf(format, args...)
+	if len(a.home) > 1 {
+		reason = strings.ReplaceAll(reason, a.home, "~")
+	}
+	a.Gaps = append(a.Gaps, Gap{Path: path, Reason: reason})
+}
+
+// errReason renders err without the paths that *fs.PathError,
+// *os.LinkError and *os.SyscallError embed, and without the text of any
+// wrapper around them, which may name a path too.
+func errReason(err error) string {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		parts := make([]string, 0, len(j.Unwrap()))
+		for _, e := range j.Unwrap() {
+			parts = append(parts, errReason(e))
+		}
+		return strings.Join(parts, "; ")
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Op + ": " + errReason(pe.Err)
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Op + ": " + errReason(le.Err)
+	}
+	var se *os.SyscallError
+	if errors.As(err, &se) {
+		return se.Syscall + ": " + errReason(se.Err)
+	}
+	return err.Error()
 }
 
 func (a *Attestor) inventory(home string) {
+	a.home = home
 	for _, er := range editorRoots {
 		a.scanRoot(home, er.Editor, er.Rel)
 	}
@@ -256,7 +299,7 @@ func (a *Attestor) walkDir(dir *os.Root, rel, shown string, visit func(dir *os.R
 		return false
 	}
 	if err != nil {
-		fail(rel, "unreadable: "+err.Error())
+		fail(rel, "unreadable: "+errReason(err))
 		return true
 	}
 	for _, d := range entries {
@@ -272,7 +315,7 @@ func (a *Attestor) walkDir(dir *os.Root, rel, shown string, visit func(dir *os.R
 		default:
 			sub, err := openDir(dir, d.Name(), shown+"/"+childRel)
 			if err != nil {
-				fail(childRel, "unreadable: "+err.Error())
+				fail(childRel, "unreadable: "+errReason(err))
 				continue
 			}
 			ok := a.walkDir(sub, childRel, shown, visit, fail)
@@ -372,7 +415,7 @@ func (a *Attestor) scanExtension(editor string, parent *os.Root, name, shown str
 			target, err := dir.Readlink(entry)
 			switch {
 			case err != nil:
-				fail(rel, "unreadable symlink: "+err.Error())
+				fail(rel, "unreadable symlink: "+errReason(err))
 			case !utf8.ValidString(target):
 				fail(rel, "symlink target is not valid UTF-8; not inventoried")
 			default:
@@ -396,7 +439,7 @@ func (a *Attestor) scanExtension(editor string, parent *os.Root, name, shown str
 		ext.Files = append(ext.Files, f)
 	}
 	if dir, err := openDir(parent, name, shown); err != nil {
-		fail("", "unreadable: "+err.Error())
+		fail("", "unreadable: "+errReason(err))
 	} else {
 		if !a.walkDir(dir, "", shown, visit, fail) {
 			a.gap(shown, "entry cap %d reached; walk stopped", a.Limits.MaxEntries)

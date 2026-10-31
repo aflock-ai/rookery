@@ -19,11 +19,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -82,7 +86,23 @@ func inventoryOf(t *testing.T, home string) *Attestor {
 	t.Helper()
 	a := New()
 	a.inventory(home)
+	assertNoAbsolutePathInGaps(t, a, home)
 	return a
+}
+
+// absPath matches a POSIX or Windows absolute path anywhere in a reason.
+var absPath = regexp.MustCompile(`(?:^|[\s:("'=])(?:/|[A-Za-z]:[\\/])`)
+
+// assertNoAbsolutePathInGaps holds the signed predicate free of the home
+// directory and so of the username: a gap reason names what failed, and the
+// gap's Path already names where, home-relative.
+func assertNoAbsolutePathInGaps(t *testing.T, a *Attestor, home string) {
+	t.Helper()
+	for _, g := range a.Gaps {
+		if absPath.MatchString(g.Reason) || (home != "" && strings.Contains(g.Reason, home)) {
+			t.Errorf("gap reason carries an absolute path: %+v", g)
+		}
+	}
 }
 
 func TestDetectorYAMLParses(t *testing.T) {
@@ -493,5 +513,48 @@ func TestInvalidUTF8NamesAreGapsNotCollisions(t *testing.T) {
 		if ea.Complete || !hasGap(a, "not valid UTF-8") {
 			t.Errorf("link=%v: non-UTF-8 name was not a gap: %+v", link, a.Gaps)
 		}
+	}
+}
+
+func TestGapReasonsNeverCarryAnAbsolutePath(t *testing.T) {
+	const home = "/Users/alice"
+	pe := &fs.PathError{Op: "openat", Path: home + "/.cursor/extensions/x/a.js", Err: syscall.EACCES}
+	le := &os.LinkError{Op: "readlink", Old: home + "/.cursor/extensions/x/l", New: "/var/tmp/y", Err: syscall.EINVAL}
+	for name, err := range map[string]error{
+		"path error":         pe,
+		"wrapped path error": fmt.Errorf("reading %s: %w", "/opt/elsewhere/z", pe),
+		"nested path error":  &fs.PathError{Op: "open", Path: home, Err: pe},
+		"link error":         le,
+		"wrapped link error": fmt.Errorf("walk %s: %w", home, le),
+		"syscall error":      os.NewSyscallError("openat", syscall.EACCES),
+		"joined":             errors.Join(pe, le),
+		"opaque with home":   errors.New("stat " + home + "/.cursor: broken"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := New()
+			a.home = home
+			a.gap("~/.cursor/extensions/x", "unreadable: %v", err)
+			assertNoAbsolutePathInGaps(t, a, home)
+			if r := a.Gaps[0].Reason; strings.Contains(r, "alice") || !strings.HasPrefix(r, "unreadable: ") || r == "unreadable: " {
+				t.Errorf("reason %q: want the error kind without the path", r)
+			}
+		})
+	}
+}
+
+func TestUnreadableExtensionsDirGapIsHomeRelative(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX permissions and a non-root user")
+	}
+	home := t.TempDir()
+	root := filepath.Join(home, cursorExt)
+	writeTree(t, filepath.Join(root, cleanDir), claudeFiles("2.1.312"))
+	if err := os.Chmod(root, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0o750) })
+	a := inventoryOf(t, home)
+	if !hasGap(a, "~/.cursor/extensions extensions dir unreadable: ") || !hasGap(a, "permission denied") {
+		t.Errorf("unreadable extensions dir not a gap with its cause: %+v", a.Gaps)
 	}
 }
