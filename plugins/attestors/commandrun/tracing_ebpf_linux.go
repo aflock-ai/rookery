@@ -762,6 +762,16 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.probeMisses = ebpfProbeMisses(consumer.ProbesMissed())
 	r.openWitness = ebpfOpenWitness(consumer.OpenWitness())
 	r.openHooks = consumer.OpenHooksAttached()
+	// Most counters are diagnostics (ScratchFail is also a ring drop, counted
+	// there), but rank 2's x32 count decides a files gap, so a failed read is
+	// recorded as unknown (countersUnread), never as zero; coverage turns it
+	// into an uncounted opens-unrecorded gap on that rank.
+	openCnt, openCntErr := consumer.OpenCaptureCounters()
+	r.openCapture = openCaptureDiagnosticsFrom(consumer.OpenCapture(), openCnt)
+	if openCntErr != nil {
+		log.Warnf("(ebpf) open-capture counters unreadable, diagnostics.capture.open records them as unknown: %v", openCntErr)
+		r.openCapture.CountersUnread = openCntErr.Error()
+	}
 	if !r.ebpfSendHookAttached {
 		recordSendHookMissing(pctx)
 	}
@@ -2401,4 +2411,29 @@ var ebpfConsumerStart = func() (*ebpf.Consumer, error) {
 func traceModeIsAuto() bool {
 	m := strings.ToLower(strings.TrimSpace(os.Getenv(EnvVarTraceMode)))
 	return m == "" || m == "auto"
+}
+
+// openCaptureDiagnosticsFrom is diagnostics.capture.open from what the eBPF
+// consumer reports: the rank that captured the opens, so a matcher knows
+// whether a zero miss count is a measurement (fexit, raw tracepoint) or only
+// as good as where a kretprobe's misses were read.
+func openCaptureDiagnosticsFrom(oc ebpf.OpenCapture, cnt ebpf.OpenCaptureCounters) *OpenCaptureDiagnostics {
+	d := &OpenCaptureDiagnostics{
+		Rank:             oc.Rank,
+		Mechanism:        oc.Mechanism,
+		Symbols:          oc.Symbols,
+		KretprobeSymbols: oc.KretprobeSymbols,
+		MissSource:       oc.MissSource,
+		MaxActive:        oc.MaxActive,
+		Forced:           oc.Forced,
+		ExitNoEntry:      cnt.ExitNoEntry,
+		InflightFail:     cnt.InflightFail,
+		Emitted:          cnt.Emitted,
+		ScratchFail:      cnt.ScratchFail,
+		X32Opens:         cnt.X32Opens,
+	}
+	for _, a := range oc.TriedAndFailed {
+		d.TriedAndFailed = append(d.TriedAndFailed, OpenCaptureAttempt{Rank: a.Rank, Mechanism: a.Mechanism, Reason: a.Reason})
+	}
+	return d
 }

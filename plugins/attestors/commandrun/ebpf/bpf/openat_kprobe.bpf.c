@@ -374,7 +374,10 @@ struct open_inflight {
     __u32 kflags;
     __u32 marks;
     __u32 sfo_hits;   // security_file_open calls inside this window
-    __u32 _pad;
+    // born: the born ledger's bits for this open (WST_* in bits 8-15 and
+    // BORN_KEY_NOGEN), which born_on_open leaves here when no kretprobe stash
+    // entry exists and the exit copies into the record's pad.
+    __u32 born;
 };
 struct {
     __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
@@ -904,6 +907,82 @@ stash_openat_args(int dirfd, const char *pathname, __u32 flags)
         bump_drop(DROP_BUCKET_OPENAT);
 }
 
+// The fixed part of an openat record; path bytes follow, as many as the path
+// has (with its NUL). Userspace accepts any record at least this long.
+#define OPENAT_FIXED __builtin_offsetof(struct openat_event, path)
+
+// open_fill_emit finishes an openat_event whose header, dirfd, flags, comm and
+// user path are already set, then emits it. The kretprobe (stash entry) and the
+// fexit / sys_exit paths (scratch slot) both end here, so the inode identity,
+// the kernel-path replacement and the openat2 O_PATH rule cannot drift between
+// capture ranks. o_path_rule: the open is an openat2 whose flags
+// security_file_open did not supply, inside a window that proves the hook had
+// the chance to (see the note above stash_openat_args). Returns 1 when the ring
+// took the record.
+static __always_inline int
+open_fill_emit(struct openat_event *ev, long ret, int o_path_rule)
+{
+    ev->fd = (int)ret;
+    ev->pad &= 0x1ff00; // keep the born ledger's writer state (WST_*, bits 8-15) and BORN_KEY_NOGEN (bit 16)
+
+    // The descriptor table is read once: size_at_open feeds the read-tap's
+    // full-read detection, and ino/dev/mode/gen tell this file apart from
+    // whatever the tracee opens on the same fd number later. bpf_d_path is
+    // not allowed from kprobes on most kernels, so the absolute path comes
+    // from the stash fentry/security_file_open filled for this (task, file).
+    if ((int)ret >= 0) {
+        struct task_struct *task = bpf_get_current_task_btf();
+        struct file *file = NULL;
+        struct files_struct *files = task ? BPF_CORE_READ(task, files) : NULL;
+        struct fdtable *fdt = files ? BPF_CORE_READ(files, fdt) : NULL;
+        __u32 max_fds = fdt ? BPF_CORE_READ(fdt, max_fds) : 0;
+        if (fdt && (__u32)ret < max_fds) {
+            struct file **fd_array = BPF_CORE_READ(fdt, fd);
+            if (fd_array) bpf_probe_read_kernel(&file, sizeof(file), &fd_array[(int)ret]);
+        }
+        if (file) {
+            struct inode *inode = BPF_CORE_READ(file, f_inode);
+            if (inode) {
+                ev->size_at_open = (__u64)BPF_CORE_READ(inode, i_size);
+                ev->ino          = (__u64)BPF_CORE_READ(inode, i_ino);
+                ev->mode         = (__u32)BPF_CORE_READ(inode, i_mode);
+                ev->dev          = (__u32)BPF_CORE_READ(inode, i_sb, s_dev);
+                ev->gen          = (__u32)BPF_CORE_READ(inode, i_generation);
+            }
+            struct dpath_key k = {
+                .task = (__u64)task,
+                .file = (__u64)file,
+            };
+            struct dpath_value *v = bpf_map_lookup_elem(&d_path_stash, &k);
+            if (v && v->path_len > 0 && v->path_len <= CLOSE_PATH_LEN) {
+                __builtin_memcpy(ev->path, v->path, CLOSE_PATH_LEN);
+                ev->path_len = v->path_len;
+                bpf_map_delete_elem(&d_path_stash, &k);
+            }
+            if (o_path_rule) {
+                __u32 z = 0;
+                __u8 *alive = bpf_map_lookup_elem(&sfo_alive, &z);
+                __u32 live = BPF_CORE_READ(file, f_flags);
+                if (alive && *alive && (live & CILOCK_O_PATH))
+                    ev->flags = live;
+            }
+        }
+    }
+
+    // path_len counts the NUL, so a 4095-byte path reads back as MAX_PATH;
+    // masking with MAX_PATH - 1 would wrap it to 0 and send no path at all.
+    // The wider mask only bounds the value for the verifier; the clamp below
+    // is what keeps the read inside the event.
+    __u64 out = OPENAT_FIXED + (ev->path_len & (2 * MAX_PATH - 1));
+    if (out > sizeof(struct openat_event))
+        out = sizeof(struct openat_event);
+    if (bpf_ringbuf_output(&events, ev, out, 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT);
+    else
+        return 1;
+    return 0;
+}
+
 static __always_inline void
 emit_openat_ret(long ret)
 {
@@ -911,98 +990,8 @@ emit_openat_ret(long ret)
     struct openat_event *ev = bpf_map_lookup_elem(&openat_stash_map, &key);
     if (!ev) return;
 
-    // Patch in the fd from the syscall return value and submit.
-    // ev was fully populated at kprobe time except fd; just update
-    // the one field in-place and emit.
-    ev->fd = (int)ret;
-
-    // Walk fd → struct file → inode → i_size for V1.4 read-tap
-    // full-read detection. Done in kernel here so userspace doesn't
-    // need to stat(2). Best-effort: a failure leaves size_at_open=0
-    // and userspace falls back to path-hash.
-    if ((int)ret >= 0) {
-        struct task_struct *task = (struct task_struct *)bpf_get_current_task();
-        if (task) {
-            struct files_struct *files = BPF_CORE_READ(task, files);
-            if (files) {
-                struct fdtable *fdt = BPF_CORE_READ(files, fdt);
-                __u32 max_fds = 0;
-                if (fdt) max_fds = BPF_CORE_READ(fdt, max_fds);
-                if (fdt && (__u32)ret < max_fds) {
-                    struct file **fd_array = BPF_CORE_READ(fdt, fd);
-                    struct file *file = NULL;
-                    if (fd_array) bpf_probe_read_kernel(&file, sizeof(file), &fd_array[(int)ret]);
-                    if (file) {
-                        struct inode *inode = BPF_CORE_READ(file, f_inode);
-                        if (inode) {
-                            ev->size_at_open = (__u64)BPF_CORE_READ(inode, i_size);
-                            ev->ino          = (__u64)BPF_CORE_READ(inode, i_ino);
-                            ev->mode         = (__u32)BPF_CORE_READ(inode, i_mode);
-                            ev->dev          = (__u32)BPF_CORE_READ(inode, i_sb, s_dev);
-                            ev->gen          = (__u32)BPF_CORE_READ(inode, i_generation);
-                        }
-                        // Absolute-path resolution via bpf_d_path()
-                        // was tried in a V2 draft but the helper is
-                        // restricted from kprobes on most kernels
-                        // (returns "unknown func bpf_d_path"). Path
-                        // resolution moved to userspace: the dispatcher
-                        // reads /proc/<pid>/cwd to make relative paths
-                        // absolute before hashing.
-                    }
-                }
-            }
-        }
-    }
-
-    // openat2: see the note above stash_openat_args. Without the kernel's
-    // flags the stash already holds O_RDWR.
     int openat2_unseen = (ev->pad & OPENAT2_STASH) && !(ev->pad & OPENAT2_KFLAGS);
-    ev->pad &= 0x1ff00; // keep the born ledger's writer state (WST_*, bits 8-15) and BORN_KEY_NOGEN (bit 16)
-
-    // V2 Phase 8 stage 4: if fentry/security_file_open stashed a
-    // canonical absolute path for this (task, file) tuple, replace
-    // the raw bpf_probe_read_user_str path with it. The canonical
-    // path eliminates userspace cwd resolution entirely.
-    if ((int)ret >= 0) {
-        struct task_struct *task = bpf_get_current_task_btf();
-        if (task) {
-            struct files_struct *files = BPF_CORE_READ(task, files);
-            if (files) {
-                struct fdtable *fdt = BPF_CORE_READ(files, fdt);
-                __u32 max_fds2 = 0;
-                if (fdt) max_fds2 = BPF_CORE_READ(fdt, max_fds);
-                if (fdt && (__u32)ret < max_fds2) {
-                    struct file **fd_array = BPF_CORE_READ(fdt, fd);
-                    struct file *file = NULL;
-                    if (fd_array) bpf_probe_read_kernel(&file, sizeof(file), &fd_array[(int)ret]);
-                    if (file) {
-                        struct dpath_key k = {
-                            .task = (__u64)task,
-                            .file = (__u64)file,
-                        };
-                        struct dpath_value *v = bpf_map_lookup_elem(&d_path_stash, &k);
-                        if (v && v->path_len > 0 && v->path_len <= CLOSE_PATH_LEN) {
-                            __builtin_memcpy(ev->path, v->path, CLOSE_PATH_LEN);
-                            ev->path_len = v->path_len;
-                            bpf_map_delete_elem(&d_path_stash, &k);
-                        }
-                        if (openat2_unseen) {
-                            __u32 z = 0;
-                            __u8 *alive = bpf_map_lookup_elem(&sfo_alive, &z);
-                            __u32 live = BPF_CORE_READ(file, f_flags);
-                            if (alive && *alive && (live & CILOCK_O_PATH))
-                                ev->flags = live;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (bpf_ringbuf_output(&events, ev, sizeof(struct openat_event), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
-
-
+    open_fill_emit(ev, ret, openat2_unseen);
     bpf_map_delete_elem(&openat_stash_map, &key);
 }
 
@@ -1216,6 +1205,359 @@ int BPF_KRETPROBE(kretprobe_openat2_ia32, long ret)
     return 0;
 }
 #endif // __TARGET_ARCH_x86
+
+// ───── open family without a return-probe pool (fentry/fexit, raw_tp) ─────
+// The kretprobe above draws a return instance from a pool of maxactive that
+// every in-flight openat on the HOST shares, traced or not. Opens held in the
+// kernel (a fanotify permission answer, a FIFO with no reader) drain it, and
+// each return that finds it empty is an open lost. fexit keeps the call's
+// state on the trampoline's stack and the raw tracepoints have no per-call
+// state at all, so neither has a pool to run out of. Userspace attaches one
+// rank only: fentry/fexit, else the sys_enter/sys_exit tracepoints, else the
+// kprobe pair above.
+//
+// The exit side re-reads the arguments from the syscall's pt_regs instead of
+// carrying them from the entry: nothing in the open path writes di/si/dx (or
+// arm64's orig_x0/x1/x2) before the wrapper returns, and an exit that has no
+// entry (the entry program missed, or the filter turned on mid-call) can then
+// still emit the open. The entry only opens a window that
+// fentry/security_file_open writes the openat2 flags into. The window is
+// open_inflight, defined with the open witness above, which reads it to tell
+// an open these ranks recorded from one no probe saw.
+
+// One openat_event per (CPU, program). The kernel's per-program recursion
+// guard (prog->active) keeps one program from running twice at once on a CPU,
+// but fexit programs run under migrate_disable, not preempt_disable, so on a
+// preemptible kernel a task in one fexit program can be preempted by a task
+// entering a DIFFERENT one on the same CPU. A slot per program is what keeps
+// the second from overwriting the first's half-built event. The raw tracepoint
+// is a single program, so one slot covers it.
+#define OPEN_SLOT_OPENAT  0
+#define OPEN_SLOT_OPENAT2 1
+#define OPEN_SLOT_OPEN    2
+#define OPEN_SLOT_CREAT   3
+#define OPEN_SLOT_RAWTP   4
+#define OPEN_SLOTS        5
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, OPEN_SLOTS);
+    __type(key, __u32);
+    __type(value, struct openat_event);
+} open_exit_scratch SEC(".maps");
+
+// Summed across CPUs by userspace (Consumer.OpenCaptureCounters).
+#define OPENC_EXIT_NO_ENTRY 0 // exit ran, no window: emitted from regs anyway; openat2 flags forced O_RDWR
+#define OPENC_INFLIGHT_FAIL 1 // bpf_task_storage_get(CREATE) returned NULL at entry; exit still emits
+#define OPENC_EXIT_EMITTED  2 // events the fexit/sys_exit path handed to bpf_ringbuf_output successfully
+#define OPENC_SCRATCH_FAIL  3 // scratch slot lookup NULL: the open is LOST, so also bump_drop
+#define OPENC_X32_OPEN      4 // rank 2 saw an x32-tagged open syscall of a watched task (capture unverified)
+#define OPENC_COUNT         5
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, OPENC_COUNT);
+    __type(key, __u32);
+    __type(value, __u64);
+} open_capture_counters SEC(".maps");
+
+static __always_inline void
+open_count(__u32 idx)
+{
+    __u64 *cnt = bpf_map_lookup_elem(&open_capture_counters, &idx);
+    if (cnt) (*cnt)++;
+}
+
+enum { OPEN_KIND_OPENAT, OPEN_KIND_OPENAT2, OPEN_KIND_OPEN, OPEN_KIND_CREAT };
+
+// CILOCK_AT_FDCWD and CILOCK_CREAT_FLAGS (what creat(2) means) are defined with the kprobe open and creat pair above.
+
+static __always_inline void
+open_enter(__u32 marks)
+{
+    __u32 cur_pid, cur_tgid, cur_ppid;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
+
+    struct open_inflight *inf = bpf_task_storage_get(&open_inflight,
+        bpf_get_current_task_btf(), 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
+    if (!inf) {
+        open_count(OPENC_INFLIGHT_FAIL);
+        return;
+    }
+    inf->entry_ts = bpf_ktime_get_ns();
+    inf->kflags   = 0;
+    inf->sfo_hits = 0;
+    inf->born     = 0;
+    inf->marks    = INFLIGHT_OPEN | marks;
+}
+
+static __always_inline void
+open_exit(struct pt_regs *regs, long ret, __u32 slot, int kind)
+{
+    struct task_struct *task = bpf_get_current_task_btf();
+    struct open_inflight *inf = bpf_task_storage_get(&open_inflight, task, 0, 0);
+
+    __u32 cur_pid, cur_tgid, cur_ppid;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) {
+        // A window left open would hand its kflags to a later exit of this
+        // task that had no entry of its own.
+        if (inf) inf->marks = 0;
+        return;
+    }
+
+    __u32 kflags = 0, marks = 0, born = 0;
+    if (inf && (inf->marks & INFLIGHT_OPEN)) {
+        kflags = inf->kflags;
+        marks  = inf->marks;
+        born   = inf->born;
+        inf->marks = 0;
+    } else {
+        open_count(OPENC_EXIT_NO_ENTRY);
+    }
+
+    int dirfd;
+    const char *pathname;
+    __u32 flags;
+    switch (kind) {
+    case OPEN_KIND_OPEN:
+        dirfd    = CILOCK_AT_FDCWD;
+        pathname = (const char *)PT_REGS_PARM1_CORE_SYSCALL(regs);
+        flags    = (__u32)PT_REGS_PARM2_CORE_SYSCALL(regs);
+        break;
+    case OPEN_KIND_CREAT:
+        dirfd    = CILOCK_AT_FDCWD;
+        pathname = (const char *)PT_REGS_PARM1_CORE_SYSCALL(regs);
+        flags    = CILOCK_CREAT_FLAGS;
+        break;
+    default:
+        dirfd    = (int)PT_REGS_PARM1_CORE_SYSCALL(regs);
+        pathname = (const char *)PT_REGS_PARM2_CORE_SYSCALL(regs);
+        flags    = (__u32)PT_REGS_PARM3_CORE_SYSCALL(regs);
+        break;
+    }
+    // Same as stash_openat_args: no pathname, no open, no record.
+    if (!pathname) return;
+
+    // openat2's PARM3 is a struct open_how * (see the note above
+    // stash_openat_args). Without a window, security_file_open had nowhere to
+    // leave the flags, so whether it fired is unknown and the O_PATH rule
+    // cannot be applied.
+    int o_path_rule = 0;
+    if (kind == OPEN_KIND_OPENAT2) {
+        if ((marks & INFLIGHT_OPENAT2) && (marks & INFLIGHT_KFLAGS)) {
+            flags = kflags;
+        } else {
+            flags = CILOCK_O_RDWR;
+            o_path_rule = (marks & INFLIGHT_OPENAT2) != 0;
+        }
+    }
+
+    struct openat_event *ev = bpf_map_lookup_elem(&open_exit_scratch, &slot);
+    if (!ev) {
+        open_count(OPENC_SCRATCH_FAIL);
+        bump_drop(DROP_BUCKET_OPENAT);
+        return;
+    }
+    __builtin_memset(ev, 0, offsetof(struct openat_event, comm));
+    fill_hdr(&ev->hdr, EVT_OPENAT, cur_pid, cur_tgid, cur_ppid);
+    ev->dirfd = dirfd;
+    ev->flags = flags;
+    ev->pad   = born; // the born ledger's state for this open; open_fill_emit keeps those bits
+    bpf_get_current_comm(ev->comm, sizeof(ev->comm));
+    long n = bpf_probe_read_user_str(ev->path, MAX_PATH, pathname);
+    if (n > 0) ev->path_len = (__u32)n;
+
+    if (open_fill_emit(ev, ret, o_path_rule))
+        open_count(OPENC_EXIT_EMITTED);
+}
+
+#if defined(__TARGET_ARCH_x86)
+SEC("fentry/__x64_sys_openat")
+int BPF_PROG(fentry_openat_x64, struct pt_regs *regs)
+{
+    open_enter(0);
+    return 0;
+}
+
+SEC("fexit/__x64_sys_openat")
+int BPF_PROG(fexit_openat_x64, struct pt_regs *regs, long ret)
+{
+    open_exit(regs, ret, OPEN_SLOT_OPENAT, OPEN_KIND_OPENAT);
+    return 0;
+}
+
+SEC("fentry/__x64_sys_openat2")
+int BPF_PROG(fentry_openat2_x64, struct pt_regs *regs)
+{
+    open_enter(INFLIGHT_OPENAT2);
+    return 0;
+}
+
+SEC("fexit/__x64_sys_openat2")
+int BPF_PROG(fexit_openat2_x64, struct pt_regs *regs, long ret)
+{
+    open_exit(regs, ret, OPEN_SLOT_OPENAT2, OPEN_KIND_OPENAT2);
+    return 0;
+}
+
+SEC("fentry/__x64_sys_open")
+int BPF_PROG(fentry_open_x64, struct pt_regs *regs)
+{
+    open_enter(0);
+    return 0;
+}
+
+SEC("fexit/__x64_sys_open")
+int BPF_PROG(fexit_open_x64, struct pt_regs *regs, long ret)
+{
+    open_exit(regs, ret, OPEN_SLOT_OPEN, OPEN_KIND_OPEN);
+    return 0;
+}
+
+SEC("fentry/__x64_sys_creat")
+int BPF_PROG(fentry_creat_x64, struct pt_regs *regs)
+{
+    open_enter(0);
+    return 0;
+}
+
+SEC("fexit/__x64_sys_creat")
+int BPF_PROG(fexit_creat_x64, struct pt_regs *regs, long ret)
+{
+    open_exit(regs, ret, OPEN_SLOT_CREAT, OPEN_KIND_CREAT);
+    return 0;
+}
+#endif
+
+#if defined(__TARGET_ARCH_arm64)
+SEC("fentry/__arm64_sys_openat")
+int BPF_PROG(fentry_openat_arm64, struct pt_regs *regs)
+{
+    open_enter(0);
+    return 0;
+}
+
+SEC("fexit/__arm64_sys_openat")
+int BPF_PROG(fexit_openat_arm64, struct pt_regs *regs, long ret)
+{
+    open_exit(regs, ret, OPEN_SLOT_OPENAT, OPEN_KIND_OPENAT);
+    return 0;
+}
+
+SEC("fentry/__arm64_sys_openat2")
+int BPF_PROG(fentry_openat2_arm64, struct pt_regs *regs)
+{
+    open_enter(INFLIGHT_OPENAT2);
+    return 0;
+}
+
+SEC("fexit/__arm64_sys_openat2")
+int BPF_PROG(fexit_openat2_arm64, struct pt_regs *regs, long ret)
+{
+    open_exit(regs, ret, OPEN_SLOT_OPENAT2, OPEN_KIND_OPENAT2);
+    return 0;
+}
+#endif
+
+// Rank 2: the generic syscall tracepoints, filtered by number. They fire for
+// every syscall on the host, so the number is checked before anything else.
+// arm64 has no open(2) or creat(2).
+#if defined(__TARGET_ARCH_x86)
+#define CILOCK_NR_OPEN    2
+#define CILOCK_NR_CREAT   85
+#define CILOCK_NR_OPENAT  257
+#define CILOCK_NR_OPENAT2 437
+#else
+#define CILOCK_NR_OPENAT  56
+#define CILOCK_NR_OPENAT2 437
+#endif
+
+static __always_inline int
+open_kind_of_nr(long nr)
+{
+    switch (nr) {
+    case CILOCK_NR_OPENAT:  return OPEN_KIND_OPENAT;
+    case CILOCK_NR_OPENAT2: return OPEN_KIND_OPENAT2;
+#if defined(CILOCK_NR_OPEN)
+    case CILOCK_NR_OPEN:    return OPEN_KIND_OPEN;
+    case CILOCK_NR_CREAT:   return OPEN_KIND_CREAT;
+#endif
+    }
+    return -1;
+}
+
+// The reduced x86 header carries neither pt_regs.orig_ax nor thread_info.
+struct pt_regs___cilock_x86 { long unsigned int orig_ax; } __attribute__((preserve_access_index));
+struct thread_info___cilock_x86 { __u32 status; } __attribute__((preserve_access_index));
+struct task_struct___cilock_x86 {
+    struct thread_info___cilock_x86 thread_info;
+} __attribute__((preserve_access_index));
+#define CILOCK_TS_COMPAT 0x0002
+
+// A 32-bit task's syscall numbers come from the ia32 table, where 2 is fork
+// and 85 is readlink: the tracepoint's number means an open only for a native
+// syscall. fexit does not need this, the ia32 entry points are other symbols.
+static __always_inline int
+raw_tp_native_syscall(void)
+{
+#if defined(__TARGET_ARCH_x86)
+    struct task_struct___cilock_x86 *t = (void *)bpf_get_current_task();
+    if (!bpf_core_field_exists(t->thread_info.status))
+        return 1;
+    return !(BPF_CORE_READ(t, thread_info.status) & CILOCK_TS_COMPAT);
+#else
+    return 1;
+#endif
+}
+
+static __always_inline long
+raw_tp_exit_nr(struct pt_regs *regs)
+{
+#if defined(__TARGET_ARCH_x86)
+    return (long)BPF_CORE_READ((struct pt_regs___cilock_x86 *)regs, orig_ax);
+#else
+    return (long)BPF_CORE_READ(regs, syscallno);
+#endif
+}
+
+// An x32 task (64-bit registers, 32-bit pointers) tags its syscall numbers
+// with __X32_SYSCALL_BIT; the common open syscalls below the tag share the
+// x64 wrappers, so the tag is dropped and the open is recorded like any other.
+// ia32 tasks are the other table and are skipped by raw_tp_native_syscall.
+#define CILOCK_X32_SYSCALL_BIT 0x40000000
+static __always_inline long
+raw_tp_open_nr(long nr)
+{
+#if defined(__TARGET_ARCH_x86)
+    if (nr & CILOCK_X32_SYSCALL_BIT) nr &= ~(long)CILOCK_X32_SYSCALL_BIT;
+#endif
+    return nr;
+}
+
+SEC("raw_tracepoint/sys_enter")
+int BPF_PROG(raw_tp_sys_enter_open, struct pt_regs *regs, long id)
+{
+    int kind = open_kind_of_nr(raw_tp_open_nr(id));
+    if (kind < 0 || !raw_tp_native_syscall()) return 0;
+#if defined(__TARGET_ARCH_x86)
+    // No kernel in the test matrix has the x32 ABI, so an x32 open's
+    // capture through this rank is unverified: it is counted, and userspace
+    // records the count as a gap rather than claim the open was captured.
+    if (id & CILOCK_X32_SYSCALL_BIT) {
+        __u32 x_pid, x_tgid, x_ppid;
+        if (emit_filter(&x_pid, &x_tgid, &x_ppid)) open_count(OPENC_X32_OPEN);
+    }
+#endif
+    open_enter(kind == OPEN_KIND_OPENAT2 ? INFLIGHT_OPENAT2 : 0);
+    return 0;
+}
+
+SEC("raw_tracepoint/sys_exit")
+int BPF_PROG(raw_tp_sys_exit_open, struct pt_regs *regs, long ret)
+{
+    int kind = open_kind_of_nr(raw_tp_open_nr(raw_tp_exit_nr(regs)));
+    if (kind < 0 || !raw_tp_native_syscall()) return 0;
+    open_exit(regs, ret, OPEN_SLOT_RAWTP, kind);
+    return 0;
+}
 
 // ───── execve ──────────────────────────────────────────────────────
 // argv[0] is the filename the caller passed. The actual loaded binary
@@ -3534,10 +3876,10 @@ born_load_fence(struct born_stats *st)
 }
 
 static __always_inline void
-born_snap(struct openat_event *s, __u32 wst)
+born_snap(__u32 *pad, __u32 wst)
 {
-    if (s)
-        s->pad = (s->pad & ~(__u32)WST_MASK) | (wst << WST_SHIFT);
+    if (pad)
+        *pad = (*pad & ~(__u32)WST_MASK) | (wst << WST_SHIFT);
 }
 
 // born_lineage reports whether current is of the build's fork lineage. A
@@ -3644,16 +3986,18 @@ born_on_write(struct file *file, int how)
 // born_on_open runs from fentry/security_file_open for every task, after the
 // filter_enabled check: births need lineage, which exists only after the
 // bootstrap sentinel, and a write after the build's tree is dead cannot
-// change what it read. s is this thread's in-flight openat stash, NULL when
-// the openat kprobe did not admit it.
+// change what it read. s is where this open's born state goes: the pad of
+// this thread's in-flight openat stash (the kretprobe rank), the born word of
+// its open_inflight window (the fexit and sys_exit ranks), or NULL when no
+// capture program admitted the open.
 static __always_inline void
-born_on_open(struct file *file, struct openat_event *s)
+born_on_open(struct file *file, __u32 *s)
 {
     // A second security_file_open inside one open is a stacked filesystem
     // opening its backing file (overlayfs). v1 does not pair the two, so the
     // open is WST_MULTI and the lineage side stops; the outside-writer side
     // below still runs, since a taint must never be skipped.
-    int multi = s && ((s->pad & WST_MASK) != 0);
+    int multi = s && ((*s & WST_MASK) != 0);
     if (multi)
         born_snap(s, WST_MULTI);
 
@@ -3676,7 +4020,7 @@ born_on_open(struct file *file, struct openat_event *s)
     struct born_key k = {};
     int nogen = born_key_of(&k, inode);
     if (s && nogen)
-        s->pad |= BORN_KEY_NOGEN;
+        *s |= BORN_KEY_NOGEN;
 
     if (!lineage) {
         // No allowlist here: a key that is absent just misses.
@@ -3991,6 +4335,20 @@ int BPF_PROG(fentry_security_file_open, struct file *file)
     // backing file): more bits only ever mean more write intent.
     __u8 *alive = bpf_map_lookup_elem(&sfo_alive, &zero);
     if (alive && !*alive) *alive = 1;
+
+    // The fexit / sys_exit capture ranks keep no stash; their window is the
+    // task's open_inflight, opened by the entry program of this same syscall.
+    struct open_inflight *inf = bpf_task_storage_get(&open_inflight,
+        bpf_get_current_task_btf(), 0, 0);
+    if (inf && (inf->marks & INFLIGHT_OPEN)) {
+        inf->sfo_hits++;
+        if (inf->marks & INFLIGHT_OPENAT2) {
+            __u32 ff = BPF_CORE_READ(file, f_flags);
+            inf->kflags = (inf->marks & INFLIGHT_KFLAGS) ? (inf->kflags | ff) : ff;
+            inf->marks |= INFLIGHT_KFLAGS;
+        }
+    }
+
     __u64 stash_key = bpf_get_current_pid_tgid();
     struct openat_event *s = bpf_map_lookup_elem(&openat_stash_map, &stash_key);
     if (s && (s->pad & OPENAT2_STASH)) {
@@ -4006,7 +4364,10 @@ int BPF_PROG(fentry_security_file_open, struct file *file)
     if (!enabled || *enabled == 0) return 0;
 
     // Every task, watched or not: an outside writer is by definition unwatched.
-    born_on_open(file, s);
+    // The open's born state goes where its record will be built: the
+    // kretprobe rank's stash entry, else the fexit / sys_exit ranks' window.
+    __u32 *born_pad = s ? &s->pad : ((inf && (inf->marks & INFLIGHT_OPEN)) ? &inf->born : NULL);
+    born_on_open(file, born_pad);
 
     __u64 pid_tgid = bpf_get_current_pid_tgid();
     __u32 cur_pid  = (__u32)(pid_tgid & 0xFFFFFFFF);

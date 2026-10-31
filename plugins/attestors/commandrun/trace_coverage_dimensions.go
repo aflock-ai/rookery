@@ -105,6 +105,9 @@ var gapDimensionTable = map[string]gapDimensionEntry{
 	GapFileReadsUnobserved:         {dimsFiles, "file reads were not proven delivered"},
 	GapFileReadsScoped:             {dimsFiles, "file reads are observed only under a scope"},
 	GapFileReadsUnproven:           {dimsFiles, "file-read reports whose ownership was not proven"},
+	// Every missed probe the kernel named is an open-family syscall's
+	// (openProbeMissesOnly): the probe's name says what was lost.
+	GapOpenProbeMissed: {dimsFiles, "open-syscall return probes the kernel did not run: opens were lost, nothing else"},
 
 	// io_uring reads, writes and connects all bypass the syscall hooks.
 	GapIOUringUntraced: {[]string{DimensionFiles, DimensionNetwork, DimensionProducts}, "io_uring file and socket I/O is not recorded"},

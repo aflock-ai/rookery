@@ -122,6 +122,9 @@ const (
 	//             + size_at_open(8) + ino(8) + dev(4) + mode(4) + gen(4) + pad(4)
 	//             + comm(16) + path(4096) = 4192
 	openatEventSize = cilockHdrSize + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + 4 + taskCommLen + maxPath
+	// openatPathOff is where the path starts: the kernel emits the record at
+	// this many bytes plus the path's length, not the full 4192.
+	openatPathOff = openatEventSize - maxPath
 
 	// execve_event: hdr(32) + comm(16) + argv_len(4) + flags(4) + filename(4096)
 	// = 4152 fixed bytes, then argv_len bytes of argv. The kernel emits the
@@ -512,6 +515,13 @@ type Consumer struct {
 	// bornCfgErr: why born_cfg_map could not be set; non-empty turns the
 	// ledger off (a zero PF_IO_WORKER bit would admit io_uring workers).
 	bornCfgErr string
+	// openCapture is the mechanism that records opens (attachOpenCapture);
+	// openLinks are its fentry/fexit or raw tracepoint programs, whose
+	// recursion_misses ProbesMissed reads. kver is the running kernel's
+	// version code (0 when uname failed), which decides what can be read.
+	openCapture OpenCapture
+	openLinks   []openCaptureLink
+	kver        uint32
 	// closing is set by the first Close or CloseAsync.
 	closing atomic.Bool
 }
@@ -557,6 +567,11 @@ func Open() (*Consumer, error) {
 	knameInline := selectKnameVariant(spec, kernelRunsBPFLoop())
 	funcArgs := kernelFuncArgs()
 	bornPruned := pruneForKernel(spec, funcArgs)
+	kver, kverErr := unameKernelVersionCode()
+	if kverErr != nil {
+		kver = 0
+	}
+	pruneOpenCapture(spec, runtime.GOARCH, kver, funcArgs, os.Getenv(openCaptureEnv))
 
 	// The read-tap is permanently off (its content path is removed), so
 	// nothing is ever emitted to read_tap_events. The compiled-in 1 GiB
@@ -631,7 +646,6 @@ func Open() (*Consumer, error) {
 	// users with only CAP_BPF + CAP_PERFMON fail at NewCollection
 	// with "detecting kernel version: opening mem: ...permission
 	// denied". uname(2) is unprivileged on every Linux that runs BPF.
-	kver, kverErr := unameKernelVersionCode()
 	if kverErr == nil {
 		for _, ps := range spec.Programs {
 			if ps.Type == ebpf.Kprobe {
@@ -640,7 +654,9 @@ func Open() (*Consumer, error) {
 		}
 	}
 
-	coll, err := loadWithKnameFallback(spec, knameInline, loadParallel)
+	coll, err := loadWithOpenCaptureFallback(spec, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
+		return loadWithKnameFallback(s, knameInline, loadParallel)
+	})
 	if err != nil && tryRebuild && looksLikeCOREFailure(err) {
 		// First attempt failed with the CO-RE poison pattern (typically:
 		// shipped .bpf.o was built for a different arch / against a
@@ -662,6 +678,7 @@ func Open() (*Consumer, error) {
 		}
 		knameInline2 := selectKnameVariant(spec2, kernelRunsBPFLoop())
 		bornPruned = pruneForKernel(spec2, funcArgs)
+		pruneOpenCapture(spec2, runtime.GOARCH, kver, funcArgs, os.Getenv(openCaptureEnv))
 		if kverErr == nil {
 			for _, ps := range spec2.Programs {
 				if ps.Type == ebpf.Kprobe {
@@ -669,7 +686,9 @@ func Open() (*Consumer, error) {
 				}
 			}
 		}
-		coll, err = loadWithKnameFallback(spec2, knameInline2, loadParallel)
+		coll, err = loadWithOpenCaptureFallback(spec2, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
+			return loadWithKnameFallback(s, knameInline2, loadParallel)
+		})
 		if err == nil {
 			fmt.Fprintln(os.Stderr, "cilock-ebpf: rebuilt BPF object loaded successfully")
 		}
@@ -684,6 +703,9 @@ func Open() (*Consumer, error) {
 	}
 
 	c := &Consumer{coll: coll}
+	if kverErr == nil {
+		c.kver = kver
+	}
 
 	// Pick the right kprobe symbols for this arch. Attach is
 	// best-effort: kernel modules / CONFIG_*=n disables / older
@@ -859,6 +881,18 @@ func Open() (*Consumer, error) {
 		}
 	}
 
+	// The opens themselves: fentry+fexit on the syscall wrappers where the
+	// kernel has trampolines, else the raw syscall tracepoints, else the
+	// kprobe pair below. A kretprobe draws from a pool shared by every caller
+	// of the syscall on the host, and under load the build's open returns
+	// were skipped by the thousand (FOR-DESIGN.md: 559 to 1.25M per build);
+	// the other two keep the call state on the caller's own stack.
+	if err := c.attachOpenCapture(coll, funcArgs, c.kver); err != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("open capture: %w", err)
+	}
+	openCaptured := c.openCapture.Rank != openCaptureKretprobe
+
 	progNames, kprobeSyms := archKprobeNames()
 	linkInfoMissed := probeMissedFromLinkInfo()
 	c.tracefsGroup = fmt.Sprintf("cilock_%d_%d", os.Getpid(), consumerSeq.Add(1))
@@ -875,6 +909,19 @@ func Open() (*Consumer, error) {
 			continue
 		}
 		if execTracepointAttached && strings.HasPrefix(progName, "kprobe_execve_") {
+			continue
+		}
+		// A kprobe pair on a syscall the fexit or tracepoint path already
+		// records would record every open twice; one on a wrapper rank 1
+		// could not hook (absent from BTF) stays, since a missing BTF entry
+		// does not mean the syscall is gone.
+		if c.openCapture.covers(kprobeSyms[i]) {
+			// The rank records this syscall, so it is an open the trace
+			// records (diagnostics.openHooks) though no kprobe attaches.
+			if _, inBuild := coll.Programs[progName]; inBuild && !strings.HasPrefix(progName, "kretprobe_") &&
+				!slices.Contains(c.openHooks, kprobeSyms[i]) {
+				c.openHooks = append(c.openHooks, kprobeSyms[i])
+			}
 			continue
 		}
 		prog, ok := coll.Programs[progName]
@@ -911,6 +958,13 @@ func Open() (*Consumer, error) {
 			openatAttached++
 			if !strings.HasPrefix(progName, "kretprobe_") && !slices.Contains(c.openHooks, kprobeSyms[i]) {
 				c.openHooks = append(c.openHooks, kprobeSyms[i])
+			}
+		}
+		if strings.HasPrefix(progName, "kretprobe_") && openFamilySyscalls[syscallOfSymbol(kprobeSyms[i])] {
+			if openCaptured {
+				c.openCapture.KretprobeSymbols = append(c.openCapture.KretprobeSymbols, kprobeSyms[i])
+			} else {
+				c.openCapture.Symbols = append(c.openCapture.Symbols, kprobeSyms[i])
 			}
 		}
 		if kprobeSyms[i] == SendHookSymbol {
@@ -988,10 +1042,18 @@ func Open() (*Consumer, error) {
 		}
 		fmt.Fprintf(os.Stderr, "cilock-ebpf: WARNING: %s attached without its return probe; that syscall's events are not recorded\n", p)
 	}
-	if openatAttached == 0 {
+	if openatAttached == 0 && !openCaptured {
 		_ = c.Close()
 		return nil, fmt.Errorf("no openat-family kprobes attached for arch=%s (attempted %d, failed %d)",
 			runtime.GOARCH, len(progNames), attachFailed)
+	}
+	sort.Strings(c.openCapture.KretprobeSymbols)
+	if !openCaptured {
+		sort.Strings(c.openCapture.Symbols)
+		c.openCapture.MissSource = "tracefs"
+		if linkInfoMissed {
+			c.openCapture.MissSource = "link-info"
+		}
 	}
 
 	eventsMap, ok := coll.Maps["events"]
@@ -1221,9 +1283,15 @@ func syscallOfSymbol(sym string) string {
 // and before Linux 6.7 nothing reports its count.
 type ProbeMisses struct {
 	Missed, ReturnsUnmeasured, EntriesUnmeasured uint64
-	// By is Missed split by probe, entry:<symbol> or return:<symbol>, for the
-	// probes read through link info (none from tracefs's kprobe_profile).
+	// By is Missed split by probe: entry:<symbol> or return:<symbol> for the
+	// kprobes read through link info (none from tracefs's kprobe_profile),
+	// exit:<symbol> for an fexit or the sys_exit tracepoint.
 	By map[string]uint64
+	// EntryMissesByProgram counts the fentry and sys_enter programs' misses,
+	// which are not in Missed: the exit still emits the open from the
+	// registers, without the window the entry would have opened (an openat2
+	// then carries O_RDWR for its flags). Listed so no skipped run is hidden.
+	EntryMissesByProgram map[string]uint64
 }
 
 // ProbesMissed reads every probe's missed count: from link info where the
@@ -1245,6 +1313,7 @@ func (c *Consumer) ProbesMissed() ProbeMisses {
 			}
 		}
 	}
+	c.openCaptureMisses(&m)
 	read(c.entryProbes, &m.EntriesUnmeasured, "entry")
 	read(c.pmuReturns, &m.ReturnsUnmeasured, "return")
 	if len(c.tracefsReturns) > 0 {
@@ -2526,8 +2595,10 @@ func closeAll(closers []io.Closer) {
 // decodeOpenatEvent parses the raw ring-buffer bytes per the layout
 // documented in openat_kprobe.bpf.c.
 func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
-	if len(raw) < openatEventSize {
-		return nil, fmt.Errorf("event too short: %d < %d", len(raw), openatEventSize)
+	// The record is emitted at its real length: the fixed part, then the
+	// path up to its NUL. A record shorter than the fixed part is corrupt.
+	if len(raw) < openatPathOff {
+		return nil, fmt.Errorf("event too short: %d < %d", len(raw), openatPathOff)
 	}
 	h := decodeEventHeader(raw)
 	// After hdr (32 bytes): dirfd(4) fd(4) path_len(4) flags(4)
@@ -2561,7 +2632,7 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 		Gen:         binary.LittleEndian.Uint32(raw[genOff:]),
 		WriterState: uint8(binary.LittleEndian.Uint32(raw[padOff:]) >> 8),
 		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
-		Path:        readCStr(raw[pathOff : pathOff+maxPath]),
+		Path:        readCStr(raw[pathOff:min(len(raw), pathOff+maxPath)]),
 	}
 	ev.BornGen = ev.Gen
 	if binary.LittleEndian.Uint32(raw[padOff:])&bornKeyNoGen != 0 {

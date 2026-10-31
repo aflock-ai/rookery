@@ -135,6 +135,10 @@ func TestEBPFDeniedOpenIsNotWitnessedAsUnrecorded(t *testing.T) {
 	stop := denyOpensNamed(t, real, "denied")
 	defer stop()
 	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", openCaptureSkip)
+	// The witness tests need open(2) and creat(2) unhooked. The fexit and raw
+	// tracepoint ranks hook them, so force the kretprobe rank (CILOCK_OPEN_CAPTURE),
+	// whose open and creat kprobes the skip list removes.
+	t.Setenv("CILOCK_OPEN_CAPTURE", "3")
 	rc := ebpfRace(t, openWitnessDeniedEnv, real)
 	if rc.ExitCode != 0 {
 		t.Fatalf("tracee exit %d (11: the denied open did not fail with EPERM, 12: the allowed open failed)", rc.ExitCode)

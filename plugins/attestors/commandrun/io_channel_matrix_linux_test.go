@@ -192,7 +192,7 @@ var ioChannels = []ioChannel{
 // nothing about whether a material or product is missing.
 var ioLossGaps = map[string]bool{
 	GapEventsDropped: true, GapFanotifyEventsLost: true, GapOpensUnhashed: true,
-	GapOpensUnrecorded: true, GapEventsRejected: true, GapProbeEventsMissed: true,
+	GapOpensUnrecorded: true, GapEventsRejected: true, GapProbeEventsMissed: true, GapOpenProbeMissed: true,
 	GapSyscallStopsLost: true, GapIOUringUntraced: true,
 }
 

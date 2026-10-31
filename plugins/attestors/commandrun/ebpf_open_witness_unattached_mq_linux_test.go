@@ -54,6 +54,10 @@ func TestEBPFUnattachedWitnessIsAFilesGap(t *testing.T) {
 				}
 			}
 			t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", openCaptureSkip+","+skipped)
+			// The witness tests need open(2) and creat(2) unhooked. The fexit and raw
+			// tracepoint ranks hook them, so force the kretprobe rank (CILOCK_OPEN_CAPTURE),
+			// whose open and creat kprobes the skip list removes.
+			t.Setenv("CILOCK_OPEN_CAPTURE", "3")
 			rc := ebpfRace(t, openWitnessEnv, dir)
 			if rc.ExitCode != 0 {
 				t.Fatalf("tracee exit %d", rc.ExitCode)

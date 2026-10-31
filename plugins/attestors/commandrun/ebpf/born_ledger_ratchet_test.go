@@ -123,7 +123,9 @@ func TestBornLedgerConstantsMatchBPFSource(t *testing.T) {
 	if sfo == nil {
 		t.Fatal("fentry_security_file_open not found")
 	}
-	born := regexp.MustCompile(`born_on_open\(file, s\);`).FindIndex(sfo)
+	// The second argument is where the open's state goes: the stash entry's
+	// pad or the open_inflight window's born word (born_pad).
+	born := regexp.MustCompile(`born_on_open\(file, [a-z_]+\);`).FindIndex(sfo)
 	watched := regexp.MustCompile(`if \(!task_is_watched\(`).FindIndex(sfo)
 	if born == nil || watched == nil || born[0] > watched[0] {
 		t.Error("born_on_open must be called in fentry_security_file_open before the task_is_watched return")

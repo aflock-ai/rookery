@@ -362,6 +362,15 @@ func (r *CommandRun) zeroDropsGate() error {
 	return nil
 }
 
+// captureDiagnostics is diagnostics.capture from what the trace stashed, nil
+// when nothing was.
+func (r *CommandRun) captureDiagnostics() *CaptureDiagnostics {
+	if r.openCapture == nil {
+		return nil
+	}
+	return &CaptureDiagnostics{Open: r.openCapture}
+}
+
 func New(opts ...Option) *CommandRun {
 	cr := &CommandRun{traceSplitThreshold: DefaultTraceSplitThreshold}
 
@@ -1107,6 +1116,60 @@ type TraceFileRef struct {
 	Count int    `json:"count,omitempty"`
 }
 
+// CaptureDiagnostics is diagnostics.capture: the mechanism each eBPF event
+// family was captured with.
+type CaptureDiagnostics struct {
+	// Open is the open-family capture (openat, openat2, open, creat).
+	Open *OpenCaptureDiagnostics `json:"open,omitempty"`
+}
+
+// OpenCaptureDiagnostics is diagnostics.capture.open, ebpf.OpenCapture plus
+// ebpf.OpenCaptureCounters. Rank 1 (fentry/fexit) and 2 (raw tracepoint) keep
+// no kretprobe instance per call in flight, so a host full of parked opens
+// cannot make them miss; rank 3 (kretprobe, maxactive MaxActive) can, and
+// probe-events-missed or open-probe-missed counts it.
+type OpenCaptureDiagnostics struct {
+	Rank      int    `json:"rank"`
+	Mechanism string `json:"mechanism"`
+	// Symbols are the kernel symbols or syscall names hooked, sorted.
+	Symbols []string `json:"symbols"`
+	// KretprobeSymbols are the open-family wrappers the kprobe pair still
+	// hooks beside rank 1 or 2 (absent from the kernel's BTF, so the fexit
+	// could not), whose misses are read the kretprobe way.
+	KretprobeSymbols []string `json:"kretprobeSymbols,omitempty"`
+	// MissSource is where the missed counts were read: "prog-info",
+	// "link-info", "tracefs", or "none" (nothing reports them on this kernel).
+	MissSource     string               `json:"missSource"`
+	MaxActive      int                  `json:"maxactive,omitempty"`
+	Forced         bool                 `json:"forced,omitempty"`
+	TriedAndFailed []OpenCaptureAttempt `json:"triedAndFailed,omitempty"`
+	// ExitNoEntry: exits that found no entry window and emitted from the
+	// registers (openat2's flags then read as O_RDWR). InflightFail: entries
+	// that could not open a window. Emitted: events the exit path put on the
+	// ring. ScratchFail: opens lost for want of a scratch slot, also counted
+	// in ringbufOpenatDrops.
+	ExitNoEntry  uint64 `json:"exitNoEntry,omitempty"`
+	InflightFail uint64 `json:"inflightFail,omitempty"`
+	Emitted      uint64 `json:"emitted,omitempty"`
+	ScratchFail  uint64 `json:"scratchFail,omitempty"`
+	// X32Opens: x32-tagged open syscalls of the build's tasks the raw
+	// tracepoint rank (2) saw. Their capture there is unverified (no matrix
+	// kernel has the x32 ABI), so coverage counts them as opens-unrecorded.
+	X32Opens uint64 `json:"x32Opens,omitempty"`
+	// CountersUnread is why the counters above could not be read, or "".
+	// When set they are unknown, not zero: rank 2's x32 count then makes an
+	// uncounted opens-unrecorded gap (trace_coverage.go).
+	CountersUnread string `json:"countersUnread,omitempty"`
+}
+
+// OpenCaptureAttempt is a rank tried before the one that ran, and why it
+// could not.
+type OpenCaptureAttempt struct {
+	Rank      int    `json:"rank"`
+	Mechanism string `json:"mechanism"`
+	Reason    string `json:"reason"`
+}
+
 // TraceDiagnostics records data-quality info. Non-zero values mean
 // the attestation has known gaps.
 type TraceDiagnostics struct {
@@ -1263,11 +1326,16 @@ type TraceDiagnostics struct {
 	OpenWitnessIOWorker   uint64 `json:"openWitnessIoWorker,omitempty"`
 	OpenWitnessUnrecorded uint64 `json:"openWitnessUnrecorded,omitempty"`
 	// OpenHooks (eBPF backend) are the open syscalls this trace records: the
-	// kernel entry symbols whose open probes attached, sorted (for example
+	// kernel entry symbols whose open probes attached or whose syscall the
+	// open capture rank records (Capture.Open), sorted (for example
 	// __x64_sys_openat, __x64_sys_open, __x64_sys_creat, and the ia32 compat
 	// ones where the kernel has them). An open made through any other path is
 	// not recorded; the witness counts it (OpenWitness*).
 	OpenHooks []string `json:"openHooks,omitempty"`
+	// Capture records how the tracer captured what it saw, so a matcher
+	// knows which completeness guarantee applies. Nil (absent) for a backend
+	// with no capture choice to report, or an older producer.
+	Capture *CaptureDiagnostics `json:"capture,omitempty"`
 
 	// HashFailureSilentDrops counts hash failures that did NOT
 	// produce an UnhashedOpens entry. Two sub-cases (both counted):
@@ -2047,6 +2115,9 @@ type CommandRun struct {
 	probeMisses           ebpfProbeMisses
 	openWitness           ebpfOpenWitness
 	openHooks             []string
+	// openCapture: the open capture the eBPF consumer used, read at
+	// teardown (tracing_ebpf_linux.go); nil on every other backend.
+	openCapture *OpenCaptureDiagnostics
 
 	// fanotifySession holds the active fanotify integrity-gate
 	// handler when CILOCK_FANOTIFY enables it. nil on the BPF-only
@@ -4364,6 +4435,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 						n, GapOpensUnrecorded)
 				}
 			}
+			r.Summary.Diagnostics.Capture = r.captureDiagnostics()
 			// macOS sandbox-report counters, including the size of the
 			// discard pile. Nil (and absent from the wire) everywhere else.
 			r.Summary.Diagnostics.Darwin = r.darwinTraceDiag

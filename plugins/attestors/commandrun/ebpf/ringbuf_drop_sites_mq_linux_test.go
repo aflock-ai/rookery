@@ -146,6 +146,8 @@ func TestStashSaturation_EveryUnstashedCallIsCounted(t *testing.T) {
 		t.Skip("helper process")
 	}
 	hasCaps, capEff := requireBPF(t)
+	// The openat stash is the kretprobe rank's; the fexit rank keeps no stash.
+	t.Setenv(openCaptureEnv, "3")
 	c, err := Open()
 	if err != nil {
 		fail, reason := embeddedLoadVerdict(err, hasCaps)

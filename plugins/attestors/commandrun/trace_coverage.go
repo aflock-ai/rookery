@@ -17,6 +17,7 @@ package commandrun
 import (
 	"crypto"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -130,6 +131,12 @@ const (
 	// probes whose missed count the kernel does not report.
 	GapProbeEventsMissed     = "probe-events-missed"
 	GapProbeMissesUnmeasured = "probe-misses-unmeasured"
+	// GapOpenProbeMissed: probe-events-missed where the kernel named every
+	// missed probe and each one is an open-family syscall's (openat, openat2,
+	// open, creat). The probe's name says what was lost, so the loss is of
+	// opens alone and only the files dimension is incomplete
+	// (openProbeMissesOnly).
+	GapOpenProbeMissed       = "open-probe-missed"
 	GapExecCmdlinesTruncated = "exec-cmdlines-truncated"
 	// GapNetworkPathsUnobserved: coverage.network is not complete, so an
 	// empty connection list does not show the build reached no network.
@@ -275,7 +282,12 @@ func deriveNetworkCoverage(backend string, d TraceDiagnostics) *NetworkCoverage 
 		if d.EBPFSendHookAttached {
 			n.Observed = append(n.Observed, NetworkPathSend)
 		}
-		n.Lost = d.RingbufOpenatDrops + d.EventsRejectedByUserspace + d.ProbeEventsMissed
+		n.Lost = d.RingbufOpenatDrops + d.EventsRejectedByUserspace
+		// A miss the kernel attributes to open-family probes alone lost no
+		// network event; any other miss may have been a connect or a send.
+		if !openProbeMissesOnly(d.ProbeEventsMissedBy, d.ProbeEventsMissed) {
+			n.Lost += d.ProbeEventsMissed
+		}
 		// A probe whose missed count could not be read may have skipped a
 		// network event, entry probes included (connect, socket, bind): the
 		// network claim cannot be complete over them.
@@ -325,7 +337,7 @@ type ebpfOpenWitness struct {
 
 // opensUnrecordedDetail names each non-zero part of the opens-unrecorded
 // count (opensUnrecordedCount, then the witness's).
-func opensUnrecordedDetail(fanotifyOnly, witnessed uint64) string {
+func opensUnrecordedDetail(fanotifyOnly, witnessed, x32 uint64) string {
 	var parts []string
 	if fanotifyOnly > 0 {
 		parts = append(parts, fmt.Sprintf("%d files fanotify hashed for the build's processes while the tracer recorded no open "+
@@ -336,6 +348,10 @@ func opensUnrecordedDetail(fanotifyOnly, witnessed uint64) string {
 			"open syscall (open(2), creat(2), a compat call, or io_uring run inline by its submitter), which the tracer did not record: "+
 			"the files they read are not in the materials", witnessed))
 	}
+	if x32 > 0 {
+		parts = append(parts, fmt.Sprintf("%d x32-tagged opens the raw tracepoint rank saw (diagnostics.capture.open.x32Opens), "+
+			"whose capture is unverified", x32))
+	}
 	return strings.Join(parts, "; ")
 }
 
@@ -344,6 +360,63 @@ func opensUnrecordedDetail(fanotifyOnly, witnessed uint64) string {
 type ebpfProbeMisses struct {
 	Missed, ReturnsUnmeasured, EntriesUnmeasured uint64
 	By                                           map[string]uint64
+	// EntryMissesByProgram: fentry and sys_enter misses of the open capture
+	// (ranks 1 and 2). They are not in Missed: an exit with no entry window
+	// still emits from the registers.
+	EntryMissesByProgram map[string]uint64
+}
+
+// openFamilySyscalls are the syscalls whose only event is an open. A miss of
+// one of their probes lost an open and nothing else.
+var openFamilySyscalls = map[string]bool{"openat": true, "openat2": true, "open": true, "creat": true}
+
+// openProbeMissesOnly reports whether every missed probe hit is known to be an
+// open-family syscall's, so the loss is files only. by is
+// ProbeEventsMissedBy: keys entry:<symbol>, return:<symbol> (kprobes) or
+// exit:<symbol> (fexit, raw tracepoint). A symbol names its syscall after
+// "_sys_" (__x64_sys_openat, __arm64_sys_openat2), as the loader's
+// syscallOfSymbol reads it. exit:sys_exit, rank 2's raw tracepoint, fires for
+// every syscall and has no "_sys_", so it never qualifies.
+//
+// The sum check is what keeps a mixed set from being misfiled: a miss read
+// from tracefs's kprobe_profile is in total but not in by, so when by does not
+// add up to total some miss is of unknown type and the caller must keep
+// probe-events-missed over every dimension.
+func openProbeMissesOnly(by map[string]uint64, total uint64) bool {
+	if total == 0 || len(by) == 0 {
+		return false
+	}
+	var sum uint64
+	for key, n := range by {
+		kind, sym, ok := strings.Cut(key, ":")
+		if !ok || (kind != "entry" && kind != "return" && kind != "exit") {
+			return false
+		}
+		i := strings.Index(sym, "_sys_")
+		if i < 0 || !openFamilySyscalls[sym[i+len("_sys_"):]] {
+			return false
+		}
+		if sum+n < sum {
+			return false
+		}
+		sum += n
+	}
+	return sum == total
+}
+
+// probeMissesDetail names each missed probe and its count, sorted, for a gap's
+// detail text.
+func probeMissesDetail(by map[string]uint64) string {
+	keys := make([]string, 0, len(by))
+	for k := range by {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s=%d", k, by[k])
+	}
+	return strings.Join(parts, ", ")
 }
 
 // opensUnrecordedCount is the opens-unrecorded gap's count: the files fanotify
@@ -353,10 +426,34 @@ type ebpfProbeMisses struct {
 // open whose file is already gone when it reaches it (a compiler's temporary),
 // so only the total loss is a gap; the count stays in diagnostics either way.
 func opensUnrecordedCount(d TraceDiagnostics) uint64 {
+	n := x32OpensUnverified(d)
 	if d.OpensRecorded != 0 {
+		return n
+	}
+	return n + d.FanotifyOnlyOpens
+}
+
+// x32OpensUnverified is the x32-tagged opens the raw tracepoint rank saw. That
+// rank records an open by its syscall number, and no kernel in the test
+// matrix has the x32 ABI to show the tagged numbers are handled, so they are
+// counted as unrecorded rather than claimed captured. The fexit rank hooks
+// the wrapper the x32 table shares with x64 and compares no number.
+func x32OpensUnverified(d TraceDiagnostics) uint64 {
+	if d.Capture == nil || d.Capture.Open == nil || d.Capture.Open.Rank != 2 {
 		return 0
 	}
-	return d.FanotifyOnlyOpens
+	return d.Capture.Open.X32Opens
+}
+
+// x32CountUnread is why rank 2's x32 count is unknown, or "" when it was read
+// (or the rank is not 2). An unknown count is an uncounted opens-unrecorded
+// gap: reading it as zero would let a failed counter read claim the files
+// complete.
+func x32CountUnread(d TraceDiagnostics) string {
+	if d.Capture == nil || d.Capture.Open == nil || d.Capture.Open.Rank != 2 {
+		return ""
+	}
+	return d.Capture.Open.CountersUnread
 }
 
 // countOpens returns the opens the trace recorded across processes, and the
@@ -499,17 +596,35 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"execs whose argv the kernel did not deliver; any cmdline recorded for them was read from /proc afterwards and may be absent or the previous image's")
 		addCount(GapExecCmdlinesTruncated, d.ExecCmdlinesTruncated,
 			"execs whose argv exceeded the kernel-side buffer (MAX_ARG_STRLEN, 128 KiB); the recorded cmdline is the prefix that fit")
-		fanotifyOnly, witnessed := opensUnrecordedCount(d), uint64(0)
+		x32 := x32OpensUnverified(d)
+		fanotifyOnly, witnessed := opensUnrecordedCount(d)-x32, uint64(0)
 		if in.Backend == TraceBackendEBPF {
 			witnessed = d.OpenWitnessUnrecorded
 		}
-		addCount(GapOpensUnrecorded, fanotifyOnly+witnessed, opensUnrecordedDetail(fanotifyOnly, witnessed))
+		if why := x32CountUnread(d); why != "" {
+			// The x32 count is unknown, not zero: one uncounted gap, naming
+			// whatever else was counted beside it.
+			detail := "the raw tracepoint rank's open-capture counters could not be read (" + why +
+				"), so how many x32-tagged opens it saw, whose capture is unverified, is unknown"
+			if known := opensUnrecordedDetail(fanotifyOnly, witnessed, 0); known != "" {
+				detail += "; also " + known
+			}
+			add(GapOpensUnrecorded, 0, detail)
+		} else {
+			addCount(GapOpensUnrecorded, fanotifyOnly+witnessed+x32, opensUnrecordedDetail(fanotifyOnly, witnessed, x32))
+		}
 		addCount(GapEventsRejected, d.EventsRejectedByUserspace,
 			fmt.Sprintf("events the kernel delivered that userspace discarded because their parent was not yet known "+
 				"(%d of them execs); they are not in the trace", d.ExecsRejectedByUserspace))
-		addCount(GapProbeEventsMissed, d.ProbeEventsMissed,
-			"probe hits the kernel did not run the tracer's program for (a syscall return past the kretprobe's "+
-				"maxactive, or a probe that fired inside another BPF program); their events were never emitted and are not in the trace")
+		if openProbeMissesOnly(d.ProbeEventsMissedBy, d.ProbeEventsMissed) {
+			addCount(GapOpenProbeMissed, d.ProbeEventsMissed, fmt.Sprintf("open-syscall probe hits the kernel did "+
+				"not run the tracer's program for (%s); the opens they would have recorded were never emitted and are "+
+				"not in the trace, so materials may be missing", probeMissesDetail(d.ProbeEventsMissedBy)))
+		} else {
+			addCount(GapProbeEventsMissed, d.ProbeEventsMissed,
+				"probe hits the kernel did not run the tracer's program for (a syscall return past the kretprobe's "+
+					"maxactive, or a probe that fired inside another BPF program); their events were never emitted and are not in the trace")
+		}
 		addCount(GapProbeMissesUnmeasured, d.ProbesMissedUnmeasured,
 			"probes whose missed count could not be read (neither link info, Linux 6.7 on, nor tracefs's kprobe_profile); events they skipped are counted nowhere")
 		addCount(GapFilesInherited, uint64(len(d.InheritedFiles)), inheritedFilesDetail(d.InheritedFiles))

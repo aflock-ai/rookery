@@ -114,6 +114,10 @@ func openTraceeRun(t *testing.T, envVar, skip string) (dir string, rc *CommandRu
 		}
 	}
 	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", skip)
+	// The witness tests need open(2) and creat(2) unhooked. The fexit and raw
+	// tracepoint ranks hook them, so force the kretprobe rank (CILOCK_OPEN_CAPTURE),
+	// whose open and creat kprobes the skip list removes.
+	t.Setenv("CILOCK_OPEN_CAPTURE", "3")
 	rc = ebpfRace(t, envVar, dir)
 	if rc.ExitCode != 0 {
 		t.Fatalf("tracee exit %d: an open failed", rc.ExitCode)
@@ -317,6 +321,10 @@ func libcTraceeRun(t *testing.T, libc, skip string) (rc *CommandRun, files []str
 		}
 	}
 	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", skip)
+	// The witness tests need open(2) and creat(2) unhooked. The fexit and raw
+	// tracepoint ranks hook them, so force the kretprobe rank (CILOCK_OPEN_CAPTURE),
+	// whose open and creat kprobes the skip list removes.
+	t.Setenv("CILOCK_OPEN_CAPTURE", "3")
 	rc, err := runAutoTraced(t, dir, append([]string{bin}, files...))
 	if err != nil {
 		t.Fatalf("traced run: %v", err)
@@ -522,6 +530,10 @@ func ia32TraceeRun(t *testing.T, skip string) (rc *CommandRun, a, b, c string) {
 		t.Fatal(err)
 	}
 	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", skip)
+	// The witness tests need open(2) and creat(2) unhooked. The fexit and raw
+	// tracepoint ranks hook them, so force the kretprobe rank (CILOCK_OPEN_CAPTURE),
+	// whose open and creat kprobes the skip list removes.
+	t.Setenv("CILOCK_OPEN_CAPTURE", "3")
 	rc, err := runAutoTraced(t, dir, []string{bin})
 	if err != nil {
 		t.Fatalf("traced run: %v", err)

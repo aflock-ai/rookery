@@ -39,6 +39,9 @@ func TestOpenatReturnProbeHasRoomForAParallelBuild(t *testing.T) {
 	if !hasCaps {
 		skipOrFailUnprivileged(t, "runner lacks CAP_SYS_ADMIN and CAP_BPF+CAP_PERFMON ("+capEff+")")
 	}
+	// The probe under test is the kretprobe's; another tracer's r4096 line
+	// on a shared host must not stand in for it.
+	t.Setenv(openCaptureEnv, "3")
 	events := ""
 	for _, p := range []string{"/sys/kernel/tracing/kprobe_events", "/sys/kernel/debug/tracing/kprobe_events"} {
 		if _, err := os.Stat(p); err == nil {
@@ -109,6 +112,8 @@ func openWithTinyMaxActive(t *testing.T) *Consumer {
 	prev := kretprobeMaxActive
 	kretprobeMaxActive = 1
 	t.Cleanup(func() { kretprobeMaxActive = prev })
+	// These tests are about the kretprobe pool; the default rank has none.
+	t.Setenv(openCaptureEnv, "3")
 	c, err := Open()
 	if err != nil && strings.HasPrefix(err.Error(), "remove memlock:") {
 		// A container that may not raise RLIMIT_MEMLOCK cannot run the
