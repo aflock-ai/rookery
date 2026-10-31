@@ -17,6 +17,7 @@ package systempackages
 import (
 	"bufio"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -25,6 +26,15 @@ import (
 type RPMBackend struct {
 	osReleaseFile string
 	execCommand   func(name string, arg ...string) *exec.Cmd
+	dbPath        string // pinned rpm database directory ("" = rpm's configured %_dbpath)
+}
+
+// UseDatabase pins rpm to the database directory holding the file at path.
+func (r *RPMBackend) UseDatabase(path string) {
+	r.dbPath = ""
+	if path != "" {
+		r.dbPath = filepath.Dir(path)
+	}
 }
 
 func NewRPMBackend(osReleaseFile string) Backend {
@@ -34,6 +44,13 @@ func NewRPMBackend(osReleaseFile string) Backend {
 	}
 }
 
+// DatabasePaths: none. The rpm database (sqlite, with committed pages possibly still in its write-ahead log, or
+// Berkeley DB) is not parsed here, so no digest can be shown to support the list: it is recorded unbound.
+func (r *RPMBackend) DatabasePaths() []string { return nil }
+
+// ParseDatabase: never called (DatabasePaths is empty).
+func (r *RPMBackend) ParseDatabase([]byte) ([]Package, error) { return nil, nil }
+
 func (r *RPMBackend) DetermineOSInfo() (string, string, string, error) {
 	return determineDistribution(r.osReleaseFile)
 }
@@ -42,7 +59,11 @@ func (r *RPMBackend) GatherPackages() ([]Package, error) {
 	// Security: use absolute path to rpm binary to prevent PATH manipulation
 	// attacks where a malicious "rpm" binary in the PATH could be executed
 	// instead of the system package manager.
-	cmd := r.execCommand("/usr/bin/rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}\n")
+	args := []string{"-qa", "--qf", "%{NAME}\t%{VERSION}\n"}
+	if r.dbPath != "" {
+		args = append([]string{"--dbpath=" + r.dbPath}, args...)
+	}
+	cmd := r.execCommand("/usr/bin/rpm", args...)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, err

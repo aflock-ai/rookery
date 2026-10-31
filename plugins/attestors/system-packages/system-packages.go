@@ -20,6 +20,9 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -46,7 +49,19 @@ type Attestor struct {
 	Version      string               `json:"version"`
 	Packages     []Package            `json:"packages"`
 	Digest       cryptoutil.DigestSet `json:"digest"`
-	backend      Backend
+	// Database is the package database the list was read from, as its path and digest. It is recorded only when
+	// the list parsed from exactly those bytes equals the package manager's answer, so the digest supports every
+	// version listed. A consumer binds the list to a traced build by requiring the build to have read those bytes.
+	// Absent when the backend cannot parse its database (rpm) or the two lists differ.
+	Database *Database `json:"database,omitempty"`
+	backend  Backend
+	dbRoot   string // prefix for DatabasePaths (tests); "" is the real root
+}
+
+// Database names the file a package list was read from.
+type Database struct {
+	Path   string               `json:"path"`
+	Digest cryptoutil.DigestSet `json:"digest"`
 }
 
 type Package struct {
@@ -58,6 +73,12 @@ type Backend interface {
 	DetermineOSInfo() (string, string, string, error)
 	GatherPackages() ([]Package, error)
 	SetExecCommand(cmd func(name string, arg ...string) *exec.Cmd)
+	// DatabasePaths: where this package manager keeps a database the attestor can parse, most specific first.
+	DatabasePaths() []string
+	// UseDatabase pins the query to the database file at path (its directory is the admin dir).
+	UseDatabase(path string)
+	// ParseDatabase lists the installed packages the database bytes record; an error when it could not read them all.
+	ParseDatabase(b []byte) ([]Package, error)
 }
 
 func NewSystemPackagesAttestor() *Attestor {
@@ -153,11 +174,24 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	a.Distribution = dist
 	a.Version = version
 
+	a.Database = nil
+	dbPath, dbBytes := a.readDatabase()
+	if dbPath != "" {
+		a.backend.UseDatabase(filepath.Join(a.dbRoot, dbPath))
+	}
 	packages, err := a.backend.GatherPackages()
 	if err != nil {
 		return err
 	}
 	a.Packages = packages
+	// Bind the list to bytes only when those bytes alone yield it: a database that changed (and maybe changed back)
+	// during the query, or a dpkg journal not yet folded into the status file, makes the two differ.
+	if parsed, perr := a.backend.ParseDatabase(dbBytes); dbPath != "" && perr == nil && samePackages(parsed, packages) {
+		ds, err := cryptoutil.CalculateDigestSetFromBytes(dbBytes, []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
+		if err == nil {
+			a.Database = &Database{Path: dbPath, Digest: ds}
+		}
+	}
 
 	// Define required digest algorithms
 	requiredDigestValues := []cryptoutil.DigestValue{
@@ -184,6 +218,39 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	a.Digest = digest
 
 	return nil
+}
+
+// readDatabase reads the first of the backend's DatabasePaths that is a regular file, once.
+func (a *Attestor) readDatabase() (string, []byte) {
+	for _, p := range a.backend.DatabasePaths() {
+		full := filepath.Join(a.dbRoot, p)
+		fi, err := os.Stat(full)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		b, err := os.ReadFile(full) //nolint:gosec // G304: a fixed package database path
+		if err != nil {
+			return "", nil
+		}
+		return p, b
+	}
+	return "", nil
+}
+
+// samePackages: the two lists hold the same (name, version) pairs, as multisets.
+func samePackages(a, b []Package) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	key := func(ps []Package) []string {
+		out := make([]string, len(ps))
+		for i, p := range ps {
+			out[i] = p.Name + "\x00" + p.Version
+		}
+		sort.Strings(out)
+		return out
+	}
+	return slices.Equal(key(a), key(b))
 }
 
 // Name implements attestation.Attestor.
