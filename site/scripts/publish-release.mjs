@@ -159,10 +159,11 @@ function inventoryStatement(payload) {
   return { statement, predicateBytes };
 }
 
-// Tools published through this lane (release-fanout.yml builds + verifies both).
-// The download UIs and install.sh stay cilock-only by design — they filter by
-// the cilock- name prefix; jctl's front door is the platform /tools page.
-const TOOLS = ['cilock', 'jctl'];
+// Tools published through this lane (release-fanout.yml builds + verifies each).
+// The download UIs and install.sh stay cilock-only by design. They filter by
+// the cilock- name prefix; jctl's front door is the platform /tools page, and
+// jade (darwin only, the factory ratification signer, #16342) has none.
+const TOOLS = ['cilock', 'jctl', 'jade'];
 const TOOL_ALT = TOOLS.join('|');
 
 /** tool/os/arch parsed from <tool>-<version>-<os>-<arch>.tar.gz; nulls for non-binaries. */

@@ -20,7 +20,7 @@ test('offline manifest carries every required companion and refuses missing/misb
     const write = (name, bytes) => writeFileSync(join(dir, name), bytes);
     write('release-policy.json', '{}');
     const expected = new Map();
-    for (const tool of ['cilock', 'jctl']) {
+    for (const tool of ['cilock', 'jctl', 'jade']) {
       const prefix = `${tool}-1.2.3-linux-amd64`;
       write(`${prefix}.tar.gz`, 'archive');
       const names = [];
@@ -44,6 +44,8 @@ test('offline manifest carries every required companion and refuses missing/misb
     const good = run();
     assert.equal(good.status, 0, good.stderr);
     const manifest = JSON.parse(good.stdout.split('Manifest entry that WOULD be written:\n')[1]);
+    // Every tool the release lane ships gets its offline envelopes, jade included (#16342).
+    assert.equal(manifest.verification.attestations.length, expected.size);
     for (const att of manifest.verification.attestations) {
       assert.deepEqual(att.envelopes.map((e) => e.file.replace('v1.2.3/', '')), expected.get(att.binary));
       for (const e of att.envelopes) {
