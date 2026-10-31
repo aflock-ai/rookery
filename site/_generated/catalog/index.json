@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 159,
-  "withDoc": 66,
+  "count": 160,
+  "withDoc": 67,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -728,6 +728,19 @@
       "predicateType": null,
       "runType": null,
       "hasDoc": false
+    },
+    {
+      "name": "editor-extensions",
+      "source": "attestor-backed",
+      "categories": [
+        "asset-inventory"
+      ],
+      "primaryCategory": "asset-inventory",
+      "description": "The cilock editor-extensions attestor signs an inventory of the VS Code, Cursor, Windsurf and VSCodium extensions installed for a user, with a sha256 per file, so a verifier can prove an install matches upstream or flag a tampered one.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/editor-extensions/v0.1",
+      "runType": "prematerial",
+      "hasDoc": true
     },
     {
       "name": "environment",

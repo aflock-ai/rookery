@@ -56,6 +56,7 @@ var envRegistry = []envVar{
 	{"CILOCK_DIST_BASE", "Base URL for the update check and install command, for a mirror of cilock.dev."},
 	{"CILOCK_EBPF_DEBUG", "Deprecated: no effect; use --diagnose or CILOCK_DIAGNOSE."},
 	{"CILOCK_EBPF_EVENTS_RINGBUF_BYTES", "Tuning (Linux): size of the eBPF events ring buffer, rounded down to a power of two."},
+	{"CILOCK_EDITOR_EXTENSIONS_HOME", "Home directory the editor-extensions attestor reads extension dirs under, instead of the user's; relative to the working directory."},
 	{"CILOCK_EXPERIMENTAL_DAEMON", `"1" adds the experimental cilock daemon commands.`},
 	{"CILOCK_EXPERIMENTAL_NODE", `"1" adds the experimental node launcher commands (Linux).`},
 	{"CILOCK_FANOTIFY", "fanotify product capture (Linux): auto, 1/on (required) or off; --hardening sets it when unset."},

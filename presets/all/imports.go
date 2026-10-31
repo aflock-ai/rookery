@@ -29,6 +29,7 @@ import (
 	_ "github.com/aflock-ai/rookery/plugins/attestors/dagger"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/docker"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/docker-bench"
+	_ "github.com/aflock-ai/rookery/plugins/attestors/editor-extensions"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/environment"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/falco"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/gcp-iit"

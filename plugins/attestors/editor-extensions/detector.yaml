@@ -1,0 +1,39 @@
+apiVersion: cilock.detection/v0.1
+name: editor-extensions
+description: "Inventories the extensions installed for VS Code, VS Code Insiders, Cursor, Windsurf and VSCodium (and their remote servers): id, version, target platform, install source and a sha256 per file, so a verifier can prove an install matches upstream or flag a tampered one."
+
+category: [asset-inventory]
+
+# Opt-in. It reads the user's home directory, not the build tree, so it is
+# suggested only when the run names it through its home override or wraps an
+# editor's extension install or listing.
+pre:
+  match:
+    any_of:
+      - env_set: CILOCK_EDITOR_EXTENSIONS_HOME
+      - argv_contains: "--install-extension"
+      - argv_contains: "--list-extensions"
+
+llm_hints:
+  on_match: "Editor extension inventory captured (per-file sha256). Compare it against an upstream reference set to prove 'not affected' or flag a tampered install."
+
+contract:
+  tier: extended
+  predicate_type: https://aflock.ai/attestations/editor-extensions/v0.1
+  run_type: prematerial
+  stability:
+    level: stable
+    notes: >-
+      Every field is read from disk: package.json identity, extensions.json
+      install metadata, and file digests in sorted path order. Nothing is
+      clock- or host-derived; paths are recorded home-relative (~/...), so
+      the same tree under two home directories yields the same predicate.
+    volatile_fields: []
+  subjects:
+    - prefix: "editor-extension:"
+      description: "one per installed extension, keyed editor-extension:<editor>:<publisher.name>@<version>[+<platform>] (or :dir:<name> when package.json gives no identity), digested by the extension's tree_sha256"
+  schema_required: true
+  credentials: []
+  fixtures:
+    - name: cursor-home
+      role: canonical

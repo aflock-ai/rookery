@@ -1,6 +1,6 @@
 {
   "generated_from": "registry+detector.yaml",
-  "attestor_count": 160,
+  "attestor_count": 161,
   "attestors": [
     {
       "name": "alps-evidence",
@@ -178,6 +178,41 @@
           "argv_prefix": [
             "dagger",
             "check"
+          ]
+        }
+      }
+    },
+    {
+      "name": "editor-extensions",
+      "predicate_type": "https://aflock.ai/attestations/editor-extensions/v0.1",
+      "run_type": "prematerial",
+      "category": [
+        "asset-inventory"
+      ],
+      "tier": "extended",
+      "registered": true,
+      "subjects": [
+        {
+          "prefix": "editor-extension:",
+          "description": "one per installed extension, keyed editor-extension:<editor>:<publisher.name>@<version>[+<platform>] (or :dir:<name> when package.json gives no identity), digested by the extension's tree_sha256"
+        }
+      ],
+      "has_contract": true,
+      "applies_when": {
+        "pre": "any_of(argv_contains:--install-extension, argv_contains:--list-extensions, env_set:CILOCK_EDITOR_EXTENSIONS_HOME)"
+      },
+      "detection": {
+        "pre": {
+          "any_of": [
+            {
+              "argv_contains": "--install-extension"
+            },
+            {
+              "argv_contains": "--list-extensions"
+            },
+            {
+              "env_set": "CILOCK_EDITOR_EXTENSIONS_HOME"
+            }
           ]
         }
       }

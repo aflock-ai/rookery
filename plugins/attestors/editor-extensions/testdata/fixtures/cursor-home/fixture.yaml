@@ -1,0 +1,23 @@
+schema_version: "0.1"
+attestor: editor-extensions
+description: >-
+  A synthetic Cursor per-user extensions dir (one extension plus the
+  extensions.json Cursor writes), materialized under home/ and pointed at
+  through CILOCK_EDITOR_EXTENSIONS_HOME, resolved against the working dir.
+  NO EXTERNAL TOOL: the attestor reads the tree in pure Go, so the committed
+  tree IS the artifact. Synthetic bytes only; no real extension is stored.
+setup:
+  mode: env
+  env:
+    CILOCK_EDITOR_EXTENSIONS_HOME: home
+  workdir:
+    - home/.cursor/extensions/extensions.json
+    - home/.cursor/extensions/example.hello-1.0.0/package.json
+    - home/.cursor/extensions/example.hello-1.0.0/dist/extension.js
+expect:
+  predicate_type: https://aflock.ai/attestations/editor-extensions/v0.1
+  run_type: prematerial
+  subjects:
+    match: exact
+    keys:
+      - "editor-extension:cursor:example.hello@1.0.0"

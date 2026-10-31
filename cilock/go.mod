@@ -34,6 +34,7 @@ replace github.com/aflock-ai/rookery/plugins/attestors/docker => ../plugins/atte
 
 replace github.com/aflock-ai/rookery/plugins/attestors/docker-bench => ../plugins/attestors/docker-bench
 
+replace github.com/aflock-ai/rookery/plugins/attestors/editor-extensions => ../plugins/attestors/editor-extensions
 replace github.com/aflock-ai/rookery/plugins/attestors/environment => ../plugins/attestors/environment
 
 replace github.com/aflock-ai/rookery/plugins/attestors/falco => ../plugins/attestors/falco
@@ -174,6 +175,7 @@ require (
 	github.com/aflock-ai/rookery/plugins/attestors/dagger v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/docker v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/docker-bench v0.0.0-00010101000000-000000000000
+	github.com/aflock-ai/rookery/plugins/attestors/editor-extensions v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/environment v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/falco v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/gcp-iit v0.0.0-00010101000000-000000000000

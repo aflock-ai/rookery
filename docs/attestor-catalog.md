@@ -21,6 +21,7 @@ Regenerate after adding or renaming an attestor:
 | `base-ancestry` | `plugins/attestors/base-ancestry` | `https://aflock.ai/attestations/base-ancestry/v0.1` |
 | `configuration` | `plugins/attestors/configuration` | `https://aflock.ai/attestations/configuration/v0.2` |
 | `dagger` | `plugins/attestors/dagger` | `https://aflock.ai/attestations/dagger/v0.1` |
+| `editor-extensions` | `plugins/attestors/editor-extensions` | `https://aflock.ai/attestations/editor-extensions/v0.1` |
 | `environment` | `plugins/attestors/environment` | `https://aflock.ai/attestations/environment/v0.1` |
 | `gcp-iit` | `plugins/attestors/gcp-iit` | `https://aflock.ai/attestations/gcp-iit/v0.1` |
 | `github-review` | `plugins/attestors/github-review` | `https://aflock.ai/attestations/github-review/v0.1` |
