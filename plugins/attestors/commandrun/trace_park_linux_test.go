@@ -30,6 +30,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -360,7 +361,7 @@ func TestParkedOpenHashesThePinnedDescriptorNotTheNumber(t *testing.T) {
 
 	got := procInfo.OpenedFiles[a]
 	if got == nil {
-		t.Fatal("no digest recorded for a.txt")
+		t.Fatalf("no digest recorded for a.txt (%s)", parkOpenDiag(pctx, procInfo, a))
 	}
 	if want := sha256Hex(t, []byte("the file the open returned")); firstHex(got) != want {
 		t.Fatalf("digest of a.txt = %s, want %s: the hash followed the descriptor number to another file", firstHex(got), want)
@@ -784,6 +785,10 @@ func TestEarlierOpenWinsWhateverFinishesFirst(t *testing.T) {
 	// The first open's hash is held until the second has been applied.
 	var calls atomic.Int32
 	firstGo := make(chan struct{})
+	var releaseFirst sync.Once
+	release := func() { releaseFirst.Do(func() { close(firstGo) }) }
+	// A failed setup must not leave a hash goroutine held at the gate.
+	t.Cleanup(release)
 	prev := ptraceHashGate
 	ptraceHashGate = func(kind, p string) {
 		if kind == "open" && calls.Add(1) == 1 {
@@ -832,9 +837,9 @@ func TestEarlierOpenWinsWhateverFinishesFirst(t *testing.T) {
 	}
 	if got, want := firstHex(procInfo.OpenedFiles[path]), sha256Hex(t, second); got != want {
 		_, seen := procInfo.OpenedFiles[path]
-		t.Fatalf("setup: the second open's hash was not applied first (got %q, entry present=%v, hashes started=%d)", got, seen, calls.Load())
+		t.Fatalf("setup: the second open's hash was not applied first (got %q, entry present=%v, hashes started=%d; %s)", got, seen, calls.Load(), parkOpenDiag(pctx, procInfo, path))
 	}
-	close(firstGo)
+	release()
 	pctx.waitParked()
 	if got, want := firstHex(procInfo.OpenedFiles[path]), sha256Hex(t, first); got != want {
 		t.Fatalf("recorded digest = %s (the later open's), want %s (the earlier open's): hash completion order chose the evidence", got, want)
@@ -908,4 +913,14 @@ func TestAHeldExecThatExitedIsNotResumed(t *testing.T) {
 	if pctx.park.heldBy[101] != 0 || len(pctx.park.held) != 0 {
 		t.Fatalf("stale hold state after release: held=%v heldBy=%v", pctx.park.held, pctx.park.heldBy)
 	}
+}
+
+// parkOpenDiag says why an open recorded no digest, for a failure message:
+// the two park tests above failed once on a loaded ubuntu2604 cell (run
+// 41189846092) with the first open never reaching the hash, and the record
+// alone could not say whether the served guard, the name check or the hash
+// had refused it.
+func parkOpenDiag(p *ptraceContext, procInfo *ProcessInfo, path string) string {
+	return fmt.Sprintf("served=%v namesUnproven=%d nameRaces=%d failed=%+v unhashed=%+v events=%+v",
+		p.userspaceServed[procInfo][path], p.namesUnproven, p.nameRaces, p.openFailed[procInfo][path], procInfo.UnhashedOpens, procInfo.SyscallEvents)
 }

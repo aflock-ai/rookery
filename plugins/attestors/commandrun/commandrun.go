@@ -4483,7 +4483,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			fanDigests, fanCloseWrite, fanUnresolved, fanStats := sess.stop()
 			r.fanotifySession = nil
 			r.fanotifyExited = sess.exited
-			merged, only, writeOpenClaimed := mergeFanotifyDigests(r.Processes, fanDigests)
+			merged, only, writeOpenClaimed := mergeFanotifyDigests(r.Processes, fanDigests, sess.closedReaders)
 			r.fanotifyDigestsMerged = uint64(merged)
 			r.fanotifyOnlyDigests = only
 			r.fanotifyWriteOpenClaimed = writeOpenClaimed

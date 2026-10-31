@@ -54,6 +54,11 @@ type fanotifySession struct {
 	// exited is what stop decided about close-writes whose closer had
 	// exited before the handler read them.
 	exited exitedCloserResult
+	// closedReaders are, per path the handler saw closed after a write, the
+	// pids that opened it only after that close-write
+	// (fanotify.Handler.ReadersAfterClose), set by stop for
+	// mergeFanotifyDigests.
+	closedReaders map[string]map[int]bool
 }
 
 // exitedCloserResult is the attribution of exited closers for one run (see
@@ -329,6 +334,7 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	s.wg.Wait()
 	_ = s.h.Close()
 	openDigests = recordedKeys(s.h.Digests())
+	s.closedReaders = recordedKeys(s.h.ReadersAfterClose())
 	// Exited closers are decided before the close-write harvest, from the
 	// close record read now that the group is closed and no close-write can
 	// arrive that the record has not seen.
@@ -396,7 +402,14 @@ func recordedKeys[V any](m map[string]V) map[string]V {
 // these from readPaths, otherwise a written product fanotify happened to hash
 // gets counted as a read and dropped as an "intermediate" (empty product tree
 // on GitHub's Azure runner when fanotify is on and the write-tap fails).
-func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byte) (touched int, fanotifyOnly map[string]string, writeOpenClaimed map[string]bool) {
+//
+// closedReaders holds, per path the handler saw closed after a write, the
+// pids whose every open of it came after the last close-write
+// (fanotify.Handler.ReadersAfterClose). For such a path the handler's digest
+// is of an open queued after that close-write, re-read at harvest, so those
+// pids read those bytes and take it, unless they opened the path with write
+// intent themselves. No other process's record of the path changes.
+func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byte, closedReaders map[string]map[int]bool) (touched int, fanotifyOnly map[string]string, writeOpenClaimed map[string]bool) {
 	if len(fanDigests) == 0 {
 		return 0, nil, nil
 	}
@@ -423,6 +436,24 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 	// that path: collect them before the per-process pass, or a reader walked
 	// before the writer takes the hash (#14942). Each is flagged so
 	// TraceOutputs does not demote the written product to an intermediate.
+	//
+	// A readable write-open of a path the handler saw closed after the write
+	// claims it for every process but the readers whose every open came
+	// after that close-write (closedReaders): the creator's read-back went
+	// through a descriptor opened before its writes, and a reader of an
+	// earlier version read other bytes, but those readers read the digest's.
+	// Claimed for everyone, every object a linker reads and every binary
+	// ld.so maps lost its digest, and the born ledger then credited the read
+	// build-written, so the loss was not even a gap.
+	// scoped: write-opened paths with a recorded close-write, whose digest
+	// only closedReaders take.
+	scoped := map[string]bool{}
+	takes := func(p *ProcessInfo, path string) bool {
+		if writeOpenClaimed[path] || p.wroteOpen(path) {
+			return false
+		}
+		return !scoped[path] || closedReaders[path][p.ProcessID]
+	}
 	claim := func(path string) {
 		if _, ok := dsCache[path]; !ok {
 			return
@@ -440,6 +471,13 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 			}
 		}
 		for path := range processes[i].writeOpens {
+			if _, closed := closedReaders[path]; closed {
+				if _, ok := dsCache[path]; ok {
+					claimed[path] = true
+					scoped[path] = true
+				}
+				continue
+			}
 			claim(path)
 		}
 	}
@@ -451,7 +489,7 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 			for path := range processes[i].OpenedFiles {
 				if ds, ok := dsCache[path]; ok {
 					claimed[path] = true
-					if writeOpenClaimed[path] {
+					if !takes(&processes[i], path) {
 						continue // the write-open's entry stays nil, a reader's keeps its own digest
 					}
 					processes[i].OpenedFiles[path] = ds
@@ -468,7 +506,7 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 		if len(processes[i].UnhashedOpens) > 0 {
 			kept := processes[i].UnhashedOpens[:0]
 			for _, u := range processes[i].UnhashedOpens {
-				if ds, ok := dsCache[u.Path]; ok && !writeOpenClaimed[u.Path] {
+				if ds, ok := dsCache[u.Path]; ok && takes(&processes[i], u.Path) {
 					if processes[i].OpenedFiles == nil {
 						processes[i].OpenedFiles = make(map[string]cryptoutil.DigestSet)
 					}

@@ -263,7 +263,9 @@ func (p *ptraceContext) chmodResolver(follow bool) atResolver {
 	return func(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
 		name, ok := chmodTarget(pid, dirfd, path, emptyPath, follow)
 		if ok {
-			if lex, lok := lexicalAtPath(pid, dirfd, path, emptyPath); !lok || filepath.Clean(lex) != name {
+			// chmodTarget walks the name as given, so the lexical join it is
+			// compared with is too (lexicalAtPathRaw).
+			if lex, lok := lexicalAtPathRaw(pid, dirfd, path, emptyPath); !lok || filepath.Clean(lex) != name {
 				p.pathsResolvedAtEntry++
 			}
 		}

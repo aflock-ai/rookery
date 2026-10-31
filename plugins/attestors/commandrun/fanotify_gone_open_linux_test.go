@@ -72,7 +72,7 @@ func TestGoneOpenStaysCountedUnlessFanotifyHashedIt(t *testing.T) {
 			}
 			recordEBPFOpenat(pctx, ev, res)
 			procs := pctx.procInfoArray()
-			mergeFanotifyDigests(procs, tc.fan)
+			mergeFanotifyDigests(procs, tc.fan, nil)
 			if n := len(procs[0].UnhashedOpens); n != tc.wantCount {
 				t.Fatalf("unhashed opens after the merge = %d, want %d: %+v", n, tc.wantCount, procs[0].UnhashedOpens)
 			}

@@ -146,10 +146,30 @@ func TestHandler_CloseStopsRunPromptly(t *testing.T) {
 // TestHandler_CancelKeepsQueuedEvents: a prompt stop must not cost evidence.
 // A child writes files and exits, the cancel follows at once (as cilock's
 // does once the build has exited), and every close-write the kernel queued
-// before the cancel must still be hashed.
+// before the cancel must still be hashed, or held when its closer had exited.
 func TestHandler_CancelKeepsQueuedEvents(t *testing.T) {
+	cancelKeepsQueuedEvents(t, 200, 0)
+}
+
+// TestHandler_CancelKeepsQueuedEvents_CloserGone is the loaded host's order,
+// staged: every close-write waits before its closer is placed, so the shell
+// has exited when most are read. Each must still be held, not lost. Before
+// the test took held closes into account this failed every run; unstaged it
+// failed on the kernel matrix about once a day, always on out200.
+func TestHandler_CancelKeepsQueuedEvents_CloserGone(t *testing.T) {
+	held := cancelKeepsQueuedEvents(t, 20, 5*time.Millisecond)
+	if held == 0 {
+		t.Fatal("no close-write was read after its closer exited: the stage did not stage it")
+	}
+}
+
+// cancelKeepsQueuedEvents writes files from one shell, cancels the handler
+// once it exits, and requires every close-write queued before the cancel to
+// be hashed or held. It returns how many were held.
+func cancelKeepsQueuedEvents(t *testing.T, files int, delay time.Duration) int {
+	t.Helper()
 	h, mnt := newTmpfsHandler(t, nil)
-	const files = 200
+	h.closeWriteDelay = delay
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = h.Run(ctx); close(done) }()
@@ -168,13 +188,26 @@ func TestHandler_CancelKeepsQueuedEvents(t *testing.T) {
 	if err := h.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	got := h.CloseWriteDigests()
+	// The shell's last close-write is queued just before it exits. Read
+	// after the exit (a loaded host), its closer cannot be placed by pgid
+	// and the handler holds it as an exited close, which stop hands to
+	// AttributeExitedClosers with the eBPF close record. The writer is the
+	// only process here, so its pid is that record. A held close is a path
+	// left to hash at attestation (unresolved), not a lost event: the one
+	// thing this test refuses is a queued close-write that reached neither.
+	pid := writer.Process.Pid
+	h.AttributeExitedClosers(func(c ExitedClose) bool { return c.Pid == pid })
+	got, unresolved := h.FinalCloseWriteDigests()
 	for i := 1; i <= files; i++ {
 		p := filepath.Join(mnt, fmt.Sprintf("out%d", i))
-		if _, ok := got[p]; !ok {
-			t.Fatalf("%s: close-write queued before the cancel was not hashed (%d of %d recorded)", p, len(got), files)
+		if _, ok := got[p]; !ok && !unresolved[p] {
+			t.Fatalf("%s: close-write queued before the cancel was neither hashed nor held (%d of %d hashed, %d held)", p, len(got), files, len(unresolved))
 		}
 	}
+	if len(unresolved) > 0 {
+		t.Logf("%d of %d close-writes were read after their closer exited and held for attestation", len(unresolved), files)
+	}
+	return len(unresolved)
 }
 
 // TestHandler_StopNeverStrandsAnOpener: an open that arrives while Run is

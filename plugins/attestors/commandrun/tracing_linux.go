@@ -2758,6 +2758,12 @@ func (rec *ProcessInfo) noteWriteOpen(path string) {
 	rec.writeOpens[path] = struct{}{}
 }
 
+// wroteOpen reports whether this process opened path with write intent.
+func (rec *ProcessInfo) wroteOpen(path string) bool {
+	_, ok := rec.writeOpens[path]
+	return ok
+}
+
 func (rec *ProcessInfo) noteWritten(id fileID, birth time.Time) {
 	if rec.writtenInodes == nil {
 		rec.writtenInodes = make(map[fileID]struct{})
@@ -2821,7 +2827,9 @@ func (p *ptraceContext) writeTarget(pid, fd int) (string, bool) {
 			return "", false
 		}
 	}
-	return path, true
+	// The link reads raw bytes; the write is recorded beside the open's,
+	// which readSyscallReg sanitized.
+	return recordedPath(path), true
 }
 
 // resolveAtPath makes a path argument of an *at syscall absolute the way the
@@ -2844,7 +2852,16 @@ func (p *ptraceContext) writeTarget(pid, fd int) (string, bool) {
 // (another root or pid namespace), or the walk reached a procfs link whose
 // target cannot be named; the returned path is then the one the build gave, which
 // may be relative or empty.
+//
+// path is in the recorded form readSyscallReg returns, and so is the result;
+// the walk itself runs on the raw bytes (resolveAtPathRaw).
 func resolveAtPath(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
+	r, ok := resolveAtPathRaw(pid, dirfd, osPath(path), emptyPath)
+	return recordedPath(r), ok
+}
+
+// resolveAtPathRaw is resolveAtPath on the tracee's raw bytes.
+func resolveAtPathRaw(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
 	view, ok := traceeView(pid)
 	if !ok {
 		return path, false
@@ -2871,7 +2888,16 @@ func resolveAtPath(pid int, dirfd int32, path string, emptyPath bool) (string, b
 // every symlink kept as named, and a path with `..` joined but never
 // cleaned. It claims no more than that: the name the build gave, placed.
 // ok is false when the base could not be read.
+//
+// Like resolveAtPath it takes and returns the recorded form, and joins the
+// raw bytes.
 func lexicalAtPath(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
+	r, ok := lexicalAtPathRaw(pid, dirfd, osPath(path), emptyPath)
+	return recordedPath(r), ok
+}
+
+// lexicalAtPathRaw is lexicalAtPath on the tracee's raw bytes.
+func lexicalAtPathRaw(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
 	if filepath.IsAbs(path) {
 		if hasDotDot(path) {
 			return path, true

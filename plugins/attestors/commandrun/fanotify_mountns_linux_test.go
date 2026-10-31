@@ -108,7 +108,7 @@ func TestReadThroughUnmarkedMountStaysAGap(t *testing.T) {
 	}}
 	fan := map[string][32]byte{"/usr/lib/libc.so.6": {1}}
 
-	mergeFanotifyDigests(procs, fan)
+	mergeFanotifyDigests(procs, fan, nil)
 
 	if got := procs[0].UnhashedOpens; len(got) != 1 || got[0].Path != "/mnt/private/crtendS.o" {
 		t.Fatalf("UnhashedOpens after merge = %+v; the unmarked read must stay a gap", got)

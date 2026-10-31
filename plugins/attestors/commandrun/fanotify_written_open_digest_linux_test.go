@@ -11,6 +11,8 @@ package commandrun
 import (
 	"crypto"
 	"crypto/sha256"
+	"encoding/hex"
+	"reflect"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -23,7 +25,7 @@ import (
 func TestWrittenOpen_MergeLeavesWriteOpenUnobserved(t *testing.T) {
 	const out = "/ws/out.bin"
 	procs := []ProcessInfo{{ProcessID: 9, OpenedFiles: map[string]cryptoutil.DigestSet{out: nil}}}
-	touched, only, claimed := mergeFanotifyDigests(procs, map[string][32]byte{out: sha256.Sum256(nil)})
+	touched, only, claimed := mergeFanotifyDigests(procs, map[string][32]byte{out: sha256.Sum256(nil)}, nil)
 
 	if ds := procs[0].OpenedFiles[out]; ds != nil {
 		t.Fatalf("write-open now carries open-time digest %v; it must stay unobserved (nil)", ds)
@@ -47,9 +49,11 @@ func TestWrittenOpen_MergeLeavesWriteOpenUnobserved(t *testing.T) {
 // OpenedFiles entry (its read is an unhashed placeholder), yet it is a write
 // of the path like any other: fanotify's one open-time digest, taken at a
 // sibling's read-only open, is not what the creator read back through its
-// own descriptor, and the sibling may have read bytes the creator wrote
-// after that. The merge claims the path from writeOpens and promotes no
-// process's placeholder for it.
+// own descriptor. While the handler has seen no close-write of the path the
+// sibling may have read bytes the creator wrote after that digest, and the
+// handler re-checks only digests of paths it saw closed after a write. The
+// merge claims the path from writeOpens and promotes no process's
+// placeholder for it.
 func TestWrittenOpen_ReadableWriteOpenClaimsThePathForEveryProcess(t *testing.T) {
 	const out = "/root/.cache/go-build/ab/abcd-d"
 	empty := sha256.Sum256([]byte("bytes at the sibling's open"))
@@ -66,7 +70,7 @@ func TestWrittenOpen_ReadableWriteOpenClaimsThePathForEveryProcess(t *testing.T)
 		"creator last":  {sibling(), creator()},
 	} {
 		t.Run(name, func(t *testing.T) {
-			touched, only, claimed := mergeFanotifyDigests(procs, map[string][32]byte{out: empty})
+			touched, only, claimed := mergeFanotifyDigests(procs, map[string][32]byte{out: empty}, nil)
 			for _, p := range procs {
 				if len(p.UnhashedOpens) != 1 || p.OpenedFiles[out] != nil {
 					t.Errorf("pid %d: placeholder promoted with fanotify's open-time hash of a path a process opened O_RDWR: %+v", p.ProcessID, p)
@@ -74,6 +78,91 @@ func TestWrittenOpen_ReadableWriteOpenClaimsThePathForEveryProcess(t *testing.T)
 			}
 			if touched != 0 || len(only) != 0 || !claimed[out] {
 				t.Errorf("touched=%d only=%v claimed=%v; want 0, none, claimed", touched, only, claimed[out])
+			}
+		})
+	}
+}
+
+// Once the handler has seen the path closed after a write, the digest it
+// returns is of an open queued after that close-write, re-read at harvest
+// and still the file's bytes: what a later reader read. That reader takes
+// it, as a compiler's object read by the linker or a copied binary read by
+// ld.so must, or the material is lost: with the born ledger the read is
+// credited build-written and is no gap either (40 of 40 objects missing in
+// TestFanotify_IntermediatesAreDeterministicMaterials; exec-indirect
+// WRONG_DIGEST on main a876803209). The creator's own read-back went
+// through a descriptor it opened before writing, so it still takes nothing,
+// and the path is no write-only claim: the reader's digest is read-evidence.
+func TestWrittenOpen_ReaderAfterAClosedWriteTakesTheDigest(t *testing.T) {
+	const out = "/ws/obj/u0.o"
+	final := sha256.Sum256([]byte("object 0\n"))
+	creator := func() ProcessInfo {
+		p := ProcessInfo{ProcessID: 1, UnhashedOpens: []UnhashedOpen{{Path: out}}}
+		p.noteWriteOpen(out)
+		return p
+	}
+	reader := func() ProcessInfo {
+		return ProcessInfo{ProcessID: 2, UnhashedOpens: []UnhashedOpen{{Path: out}}}
+	}
+	for name, procs := range map[string][]ProcessInfo{
+		"creator first": {creator(), reader()},
+		"creator last":  {reader(), creator()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			touched, only, claimed := mergeFanotifyDigests(procs, map[string][32]byte{out: final}, map[string]map[int]bool{out: {2: true}})
+			for _, p := range procs {
+				switch p.ProcessID {
+				case 1:
+					if len(p.UnhashedOpens) != 1 || p.OpenedFiles[out] != nil {
+						t.Errorf("creator's read-back took the reader's digest: %+v", p)
+					}
+				case 2:
+					if len(p.UnhashedOpens) != 0 || p.OpenedFiles[out][cryptoutil.DigestValue{Hash: crypto.SHA256}] != hex.EncodeToString(final[:]) {
+						t.Errorf("reader after the close-write was not given the digest: %+v", p)
+					}
+				}
+			}
+			if touched != 1 || len(only) != 0 || claimed[out] {
+				t.Errorf("touched=%d only=%v claimed=%v; want 1, none, not claimed", touched, only, claimed[out])
+			}
+		})
+	}
+}
+
+// A close-write does not show that every reader of the path opened it after
+// the write. Process 2 read v1 (its own digest, or a placeholder), the
+// O_RDWR writer replaced it with v2 and closed, and process 3 read v2, the
+// open fanotify's digest is of. Only 3 is among the handler's readers after
+// the close (Handler.ReadersAfterClose): it takes v2, and 2 keeps what it had
+// (Codex on #16341).
+func TestWrittenOpen_ReaderBeforeTheWriteKeepsWhatItRead(t *testing.T) {
+	const out = "/ws/obj/u0.o"
+	v2 := sha256.Sum256([]byte("v2"))
+	own := cryptoutil.DigestSet{{Hash: crypto.SHA256}: "v1-own"}
+	for _, before := range []struct {
+		name string
+		proc ProcessInfo
+	}{
+		{"with its own digest", ProcessInfo{ProcessID: 2, OpenedFiles: map[string]cryptoutil.DigestSet{out: own}}},
+		{"unhashed", ProcessInfo{ProcessID: 2, UnhashedOpens: []UnhashedOpen{{Path: out}}}},
+	} {
+		t.Run(before.name, func(t *testing.T) {
+			writer := ProcessInfo{ProcessID: 1, UnhashedOpens: []UnhashedOpen{{Path: out}}}
+			writer.noteWriteOpen(out)
+			after := ProcessInfo{ProcessID: 3, UnhashedOpens: []UnhashedOpen{{Path: out}}}
+			procs := []ProcessInfo{writer, before.proc, after}
+			touched, _, _ := mergeFanotifyDigests(procs, map[string][32]byte{out: v2}, map[string]map[int]bool{out: {3: true}})
+			if got := procs[1]; !reflect.DeepEqual(got.OpenedFiles, before.proc.OpenedFiles) || len(got.UnhashedOpens) != len(before.proc.UnhashedOpens) {
+				t.Errorf("the reader before the write was changed: %+v", got)
+			}
+			if got := procs[2].OpenedFiles[out][cryptoutil.DigestValue{Hash: crypto.SHA256}]; got != hex.EncodeToString(v2[:]) || len(procs[2].UnhashedOpens) != 0 {
+				t.Errorf("the reader after the close-write was not given v2: %+v", procs[2])
+			}
+			if procs[0].OpenedFiles[out] != nil || len(procs[0].UnhashedOpens) != 1 {
+				t.Errorf("the writer's read-back took a digest: %+v", procs[0])
+			}
+			if touched != 1 {
+				t.Errorf("touched = %d, want 1", touched)
 			}
 		})
 	}
@@ -97,7 +186,7 @@ func TestWrittenOpen_MergeWriteOpenByOneProcessGuardsEveryProcess(t *testing.T) 
 		"writer last":  {reader(), placeholder(), writer()},
 	} {
 		t.Run(name, func(t *testing.T) {
-			touched, only, claimed := mergeFanotifyDigests(procs, map[string][32]byte{out: empty})
+			touched, only, claimed := mergeFanotifyDigests(procs, map[string][32]byte{out: empty}, map[string]map[int]bool{out: {1: true, 2: true, 3: true}})
 			for _, p := range procs {
 				if ds, ok := p.OpenedFiles[out]; ok && ds != nil && ds[cryptoutil.DigestValue{Hash: crypto.SHA256}] != "reader-own" {
 					t.Errorf("pid %d took fanotify's open-time hash %v for a path another process opened to write", p.ProcessID, ds)

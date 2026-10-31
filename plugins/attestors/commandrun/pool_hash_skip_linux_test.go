@@ -58,7 +58,7 @@ func TestPoolHash_SkippedOpenIsPromotedByTheMerge(t *testing.T) {
 	if len(procs) != 1 || len(procs[0].UnhashedOpens) != 1 || procs[0].UnhashedOpens[0].Path != ev.Path {
 		t.Fatalf("skipped open not recorded as a fanotify placeholder: %+v", procs)
 	}
-	touched, only, _ := mergeFanotifyDigests(procs, map[string][32]byte{ev.Path: {7}})
+	touched, only, _ := mergeFanotifyDigests(procs, map[string][32]byte{ev.Path: {7}}, nil)
 	if touched != 1 || len(only) != 0 {
 		t.Fatalf("merge touched %d, fanotify-only %v; the placeholder was not promoted", touched, only)
 	}

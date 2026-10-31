@@ -86,7 +86,19 @@ func (p *ptraceContext) noteNameEvent(pid int, syscall, detail string) {
 // /proc/<pid>/fd/<ret>, and the tracee is stopped at the exit stop, so fdLink
 // (/proc/<pid>/fd/<fd>) is the file the kernel opened unless a task sharing
 // the descriptor table replaced fd since (pendingOpen.churn).
+//
+// po.path is in the recorded (sanitized) form readSyscallReg returns, and so
+// is the name returned. In between the name is resolved and compared as the
+// tracee's raw bytes, which is what the /proc links read: joined as they
+// came, a non-UTF-8 cwd reached the attestation raw in front of a sanitized
+// name, and a name with an escape in it named no file to compare with.
 func (p *ptraceContext) openName(pid int, po pendingOpen, fd int64, fdLink string) string {
+	po.path = osPath(po.path)
+	return recordedPath(p.openNameRaw(pid, po, fd, fdLink))
+}
+
+// openNameRaw is openName on the tracee's raw bytes.
+func (p *ptraceContext) openNameRaw(pid int, po pendingOpen, fd int64, fdLink string) string {
 	if !ptraceVerifyNames {
 		return resolveTraceePath(pid, po.dirfd, po.path, fdLink)
 	}
@@ -159,7 +171,7 @@ func (p *ptraceContext) openName(pid int, po pendingOpen, fd int64, fdLink strin
 	if g := openNameWalkGate; g != nil {
 		g()
 	}
-	if walked, ok := resolveAtPath(pid, po.dirfd, po.path, false); ok && walked != "" {
+	if walked, ok := resolveAtPathRaw(pid, po.dirfd, po.path, false); ok && walked != "" {
 		if walked == target {
 			return walked
 		}
@@ -347,7 +359,7 @@ func (p *ptraceContext) handlePathOpExit(pid int, regs unix.PtraceRegs) {
 			// a symlink source, so the new name can be a symlink: that is a
 			// name, not content, and recording it would have the product
 			// hash follow it to a file the build never wrote.
-			if !linkedRegularFile(pid, absNew) {
+			if !linkedRegularFile(pid, osPath(absNew)) {
 				return
 			}
 			recordWriteOnce(procInfo.FileOps, absNew)

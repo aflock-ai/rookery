@@ -295,6 +295,11 @@ type Handler struct {
 	// any new open-time digest (see markWritten).
 	written     map[string]uint64
 	writtenFull bool
+	// openers holds, per path, the queue sequence of each pid's first
+	// FAN_OPEN_PERM of it, for ReadersAfterClose. Capped like digests: past
+	// the cap, or once an open could not be named, no reader is shown.
+	openers     map[string]map[int]uint64
+	openersLost bool
 	// digestSeq is the queue sequence of the open each digests entry came
 	// from, and written holds each path's last close-write sequence. Workers
 	// handle events in any order; comparing sequences makes the result a
@@ -1364,8 +1369,16 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 		if isCloseWrite {
 			h.closeUnrecorded.Store(true)
 		}
+		if isOpenPerm {
+			h.digestMu.Lock()
+			h.openersLost = true // an open of some path by some pid went unnamed
+			h.digestMu.Unlock()
+		}
 		respondIfPerm()
 		return
+	}
+	if isOpenPerm {
+		h.noteOpener(realPath, int(meta.Pid), seq)
 	}
 
 	// Cache/temp paths are build-internal, content-addressed storage
@@ -2173,6 +2186,55 @@ func (h *Handler) Digests() map[string][32]byte {
 		if res != rehashed || now != out[k] {
 			delete(out, k)
 		}
+	}
+	return out
+}
+
+// noteOpener records pid's open of path at queue sequence seq, keeping the
+// pid's earliest.
+func (h *Handler) noteOpener(path string, pid int, seq uint64) {
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	if h.openers == nil {
+		h.openers = make(map[string]map[int]uint64)
+	}
+	byPid := h.openers[path]
+	if byPid == nil {
+		if h.MaxDigests > 0 && len(h.openers) >= h.MaxDigests {
+			h.openersLost = true
+			return
+		}
+		byPid = make(map[int]uint64)
+		h.openers[path] = byPid
+	}
+	if first, ok := byPid[pid]; !ok || seq < first {
+		byPid[pid] = seq
+	}
+}
+
+// ReadersAfterClose returns, for each path the handler saw closed after a
+// write (FAN_CLOSE_WRITE, anywhere on the marked filesystems), the pids
+// whose every open of it was queued after its last close-write. Digests
+// keeps a digest of such a path only from an open queued after that
+// close-write and re-reads it at harvest, so it is what those pids read; a
+// pid that also opened the path earlier may have read an older version,
+// and is left out. A path whose close-write went unrecorded, or that a cap
+// kept out, is absent, and so is every path once an open went unrecorded.
+func (h *Handler) ReadersAfterClose() map[string]map[int]bool {
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	out := make(map[string]map[int]bool, len(h.written))
+	if h.openersLost || h.writtenFull {
+		return out
+	}
+	for path, closed := range h.written {
+		readers := map[int]bool{}
+		for pid, first := range h.openers[path] {
+			if first > closed {
+				readers[pid] = true
+			}
+		}
+		out[path] = readers
 	}
 	return out
 }

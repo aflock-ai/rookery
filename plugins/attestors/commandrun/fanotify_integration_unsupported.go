@@ -12,8 +12,9 @@ package commandrun
 const EnvVarFanotify = "CILOCK_FANOTIFY"
 
 type fanotifySession struct {
-	exited     exitedCloserResult
-	closeWatch closeRecorder
+	exited        exitedCloserResult
+	closeWatch    closeRecorder
+	closedReaders map[string]map[int]bool
 }
 
 // closeRecorder is the eBPF close record, which exists only on Linux.
@@ -70,6 +71,6 @@ func (s *fanotifySession) leaveMountNS() error { return nil }
 // setBuildPgid is a no-op on non-Linux (no fanotify session exists).
 func (s *fanotifySession) setBuildPgid(pid int) {}
 
-func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byte) (int, map[string]string, map[string]bool) {
+func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byte, closedReaders map[string]map[int]bool) (int, map[string]string, map[string]bool) {
 	return 0, nil, nil
 }

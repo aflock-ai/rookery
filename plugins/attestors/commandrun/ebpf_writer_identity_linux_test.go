@@ -118,9 +118,11 @@ const (
 	// wiRaceChunk is the iterations per build process: recordEBPFOpenat's
 	// per-process dedup scan is linear in the process's unhashed opens.
 	wiRaceChunk = 2000
-	// wiRacePerTrace keeps one trace's births under the born map's cap
-	// (524288), so the ledger stays healthy (an overflow turns it off).
-	wiRacePerTrace = 400000
+	// wiRacePerTrace is the iterations per trace. It keeps one trace's
+	// births far under the born map's cap (524288; an overflow turns the
+	// ledger off), and it splits the default run into several traces, so a
+	// trace whose ledger hook missed a run (below) is one trace of several.
+	wiRacePerTrace = 20000
 )
 
 // TestWriterIdentity runs the born ledger's adversarial scenarios (a-o of the
@@ -166,10 +168,11 @@ func TestWriterIdentity(t *testing.T) {
 		d := wiSubdir(t, base, "b")
 		rc := o.runBuild(t, "b", d, "")
 		expectBuildWrittenOrHashed(t, rc, o, filepath.Join(d, wiTarget), 2)
-		// The parent opened the path O_RDWR, so the merge takes fanotify's
-		// open-time digest (the child's open) for no process: both reads
-		// stay unhashed and credited, none carries a digest.
-		expectNoDigestAt(t, rc, filepath.Join(d, wiTarget), 2)
+		// The parent opened the path O_RDWR, so fanotify's digest (taken at
+		// the child's open, after the parent's close-write) is not what the
+		// parent read back: the parent's read stays unhashed and credited.
+		// The child's open came after that close-write, so it may take it.
+		expectWriterHoldsNoDigest(t, rc, filepath.Join(d, wiTarget))
 	})
 
 	// c: the outsider opens the born file for write and writes. After the
@@ -400,9 +403,18 @@ func testWriterCreatorRace(t *testing.T, o *wiOutsider, d string) {
 		}
 		iters = n
 	}
+	// The control: one chunk with the outsider idle, on names no raced
+	// iteration uses. Every read-back must be credited CREATED_NOW, which is
+	// what makes the property below about a ledger that credits. Raced
+	// iterations themselves need not be credited: the outsider reaches
+	// almost every one (landed=96087 of 100000 on 5.15 and 6.1), and on a
+	// filesystem keyed by (dev, ino) one taint stays with an inode number
+	// for the trace, so a raced trace may credit nothing and be right.
+	testWriterCreatorCalm(t, o, d, uint64(iters))
 	credited := map[uint64]bool{}
 	landed := map[uint64]bool{}
 	var unhashed, raceTaints, reused, taintOpens, births uint64
+	var missedTraces []string
 	for lo := 0; lo < iters; lo += wiRacePerTrace {
 		hi := min(lo+wiRacePerTrace, iters)
 		if err := os.WriteFile(filepath.Join(d, "seq"), make([]byte, 16), 0o644); err != nil {
@@ -410,12 +422,7 @@ func testWriterCreatorRace(t *testing.T, o *wiOutsider, d string) {
 		}
 		rc := o.runBuild(t, "j", d, fmt.Sprintf("%d:%d", lo, hi))
 		w := writersOf(t, rc)
-		requireLedgerOn(t, w)
 		o.assertNotTraced(t, rc)
-		raceTaints += w.RaceTaints
-		reused += w.ReusedKeys
-		taintOpens += w.TaintOpens
-		births += w.Births
 		files := []string{filepath.Join(d, fmt.Sprintf("landed-%d.txt", lo))}
 		for c := lo; c < hi; c += wiRaceChunk {
 			files = append(files, filepath.Join(d, fmt.Sprintf("obs-%d.txt", c)))
@@ -425,6 +432,29 @@ func testWriterCreatorRace(t *testing.T, o *wiOutsider, d string) {
 				landed[i] = true
 			}
 		}
+		if wiLedgerMissedRuns(w) {
+			// A fentry program is preemptible (the trampoline only disables
+			// migration), so on a preemptive kernel (7.0's lazy preemption)
+			// a task preempted inside a ledger hook makes the next task on
+			// that CPU skip it as a recursion. The ledger cannot tell
+			// whether the skipped run was an outsider's open of a born
+			// inode, so it turns itself off for the trace and credits
+			// nothing: assert that, and race on in the next trace.
+			missedTraces = append(missedTraces, fmt.Sprintf("%d:%d %s", lo, hi, w.Reason))
+			for _, p := range rc.Processes {
+				for _, u := range p.UnhashedOpens {
+					if strings.HasPrefix(u.Reason, reasonBuildWritten) {
+						t.Errorf("trace %d:%d: ledger off (%s) yet %s credited build-written", lo, hi, w.Reason, u.Path)
+					}
+				}
+			}
+			continue
+		}
+		requireLedgerOn(t, w)
+		raceTaints += w.RaceTaints
+		reused += w.ReusedKeys
+		taintOpens += w.TaintOpens
+		births += w.Births
 		prefix := filepath.Join(d, "r")
 		for _, p := range rc.Processes {
 			for _, u := range p.UnhashedOpens {
@@ -456,17 +486,89 @@ func testWriterCreatorRace(t *testing.T, o *wiOutsider, d string) {
 	sort.Slice(both, func(a, b int) bool { return both[a] < both[b] })
 	t.Logf("creator race: iterations=%d unhashed=%d credited=%d landed=%d births=%d raceTaints=%d reusedKeys=%d taintOpens=%d",
 		iters, unhashed, len(credited), len(landed), births, raceTaints, reused, taintOpens)
+	if len(missedTraces) > 0 {
+		t.Logf("ledger off for a missed hook run in %d of %d traces: %v",
+			len(missedTraces), (iters+wiRacePerTrace-1)/wiRacePerTrace, missedTraces)
+	}
 	if len(both) > 0 {
 		t.Fatalf("%d iterations were credited build-written although the outsider's write landed on their inode (first %v)",
 			len(both), both[:min(len(both), 20)])
 	}
-	// A property that held over nothing proves nothing.
-	if len(credited) == 0 {
-		t.Fatalf("vacuous: no read-back was credited build-written in %d iterations (%d unhashed); the ledger was never exercised", iters, unhashed)
+	// Where the ledger was off for a missed run in every raced trace (7.0
+	// under lazy preemption: a preempted fentry program is skipped by the
+	// next task on its CPU), what the product does under this race is credit
+	// nothing, and each such trace was checked to credit nothing. The calm
+	// control showed the same ledger credits when nothing races.
+	if len(missedTraces) == (iters+wiRacePerTrace-1)/wiRacePerTrace {
+		t.Logf("the ledger was off for a missed hook run in every raced trace: under this race it credits nothing here")
 	}
 	if len(landed) == 0 {
 		t.Fatalf("vacuous: the outsider's write never landed in %d iterations; the race was never exercised", iters)
 	}
+}
+
+// testWriterCreatorCalm runs one chunk of scenario j from lo with the
+// outsider idle and requires the ledger to credit every read-back. A trace
+// whose ledger went off for a missed hook run (wiLedgerMissedRuns) is run
+// again, up to three times: with no outsider racing, a miss is the host's.
+func testWriterCreatorCalm(t *testing.T, o *wiOutsider, d string, lo uint64) {
+	t.Helper()
+	hi := lo + wiRaceChunk
+	var reasons []string
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := os.WriteFile(filepath.Join(d, "seq"), make([]byte, 16), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rc := o.runBuild(t, "j", d, fmt.Sprintf("%d:%d:calm", lo, hi))
+		w := writersOf(t, rc)
+		o.assertNotTraced(t, rc)
+		if wiLedgerMissedRuns(w) {
+			reasons = append(reasons, w.Reason)
+			continue
+		}
+		requireLedgerOn(t, w)
+		prefix := filepath.Join(d, "r")
+		credited := 0
+		for _, p := range rc.Processes {
+			for _, u := range p.UnhashedOpens {
+				if !strings.HasPrefix(u.Path, prefix) {
+					continue
+				}
+				if !strings.HasPrefix(u.Reason, reasonBuildWritten) || u.writer.state != ebpf.WriterStateCreatedNow {
+					t.Errorf("calm iteration %s not credited CREATED_NOW: %q (snapshot %s)", strings.TrimPrefix(u.Path, prefix), u.Reason, wiStateName(u.writer.state))
+					continue
+				}
+				credited++
+			}
+		}
+		if credited != wiRaceChunk {
+			t.Fatalf("calm control: %d of %d read-backs credited build-written (births=%d taintOpens=%d raceTaints=%d)", credited, wiRaceChunk, w.Births, w.TaintOpens, w.RaceTaints)
+		}
+		return
+	}
+	t.Fatalf("calm control: the ledger was off for a missed hook run in all 3 attempts with nothing racing: %v", reasons)
+}
+
+// wiLedgerMissedRuns reports whether the ledger turned itself off because
+// one of its hooks missed runs (writersMode's "<hook> missed N runs").
+func wiLedgerMissedRuns(w *WritersDiagnostics) bool {
+	return w.Mode != ebpf.WritersModeBornLedger && strings.Contains(w.Reason, " missed ") && strings.HasSuffix(strings.SplitN(w.Reason, ":", 2)[0], " runs")
+}
+
+// wiPinToCPU pins the calling goroutine's thread to one CPU (modulo the
+// CPUs there are), so the build and the outsider do not share one: two
+// openers preempting each other inside a ledger hook is a recursion miss,
+// and a missed run turns the ledger off (wiLedgerMissedRuns). The caller
+// keeps the thread locked for as long as it races.
+func wiPinToCPU(cpu int) {
+	runtime.LockOSThread()
+	n := runtime.NumCPU()
+	if n < 2 {
+		return
+	}
+	var set unix.CPUSet
+	set.Set(cpu % n)
+	_ = unix.SchedSetaffinity(0, &set) // best effort: unpinned, it still races
 }
 
 // wiWant is one scenario's exact expected outcome. Tallies and taint
@@ -744,26 +846,23 @@ func expectBuildWrittenOrHashed(t *testing.T, rc *CommandRun, o *wiOutsider, pat
 	}
 }
 
-// expectNoDigestAt asserts that no process holds a digest for path and that
-// exactly n unhashed build-written entries exist for it across processes.
-func expectNoDigestAt(t *testing.T, rc *CommandRun, path string, n int) {
+// expectWriterHoldsNoDigest asserts that no process that opened path with
+// write intent holds a digest for it: fanotify's one digest of the path was
+// taken at another process's open, not at the one the writer read through.
+func expectWriterHoldsNoDigest(t *testing.T, rc *CommandRun, path string) {
 	t.Helper()
-	built := 0
+	writers := 0
 	for _, p := range rc.Processes {
+		if !p.wroteOpen(path) {
+			continue
+		}
+		writers++
 		if ds, ok := p.OpenedFiles[path]; ok && len(ds) > 0 {
-			t.Errorf("pid %d holds a digest for %s, a path a process opened O_RDWR: %v", p.ProcessID, path, ds)
-		}
-		for _, u := range p.UnhashedOpens {
-			if u.Path == path && strings.HasPrefix(u.Reason, reasonBuildWritten) {
-				built++
-			}
+			t.Errorf("pid %d opened %s with write intent yet holds a digest: %v", p.ProcessID, path, ds)
 		}
 	}
-	if built != n {
-		t.Errorf("build-written entries at %s = %d, want %d", path, built, n)
-	}
-	if got := rc.Summary.Diagnostics.UnhashedOpensBuildWritten; got != uint64(n) {
-		t.Errorf("unhashedOpensBuildWritten = %d, want %d", got, n)
+	if writers == 0 {
+		t.Errorf("no process opened %s with write intent", path)
 	}
 	if t.Failed() {
 		t.Logf("%s", wiPathReport(rc, path))
@@ -1445,33 +1544,33 @@ func wiStartSpinner(dir, seq string) (*wiSpinner, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &wiSpinner{mem: mem}
-	for g := 0; g < 2; g++ {
-		landed := map[uint64]bool{}
-		s.landed = append(s.landed, landed)
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			cur := wiSeqWord(mem)
-			for !s.stop.Load() {
-				c := atomic.LoadUint64(cur) // the build is on iteration c-1
-				if c == 0 {
-					runtime.Gosched()
+	landed := map[uint64]bool{}
+	s := &wiSpinner{mem: mem, landed: []map[uint64]bool{landed}}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		// The last CPU; the build races from the first (wiPinToCPU).
+		wiPinToCPU(runtime.NumCPU() - 1)
+		defer runtime.UnlockOSThread()
+		cur := wiSeqWord(mem)
+		for !s.stop.Load() {
+			c := atomic.LoadUint64(cur) // the build is on iteration c-1
+			if c == 0 {
+				runtime.Gosched()
+				continue
+			}
+			for _, i := range [2]uint64{c - 1, c} {
+				fd, err := unix.Open(dir+"/r"+strconv.FormatUint(i, 10), unix.O_WRONLY|unix.O_CLOEXEC, 0)
+				if err != nil {
 					continue
 				}
-				for _, i := range [2]uint64{c - 1, c} {
-					fd, err := unix.Open(dir+"/r"+strconv.FormatUint(i, 10), unix.O_WRONLY|unix.O_CLOEXEC, 0)
-					if err != nil {
-						continue
-					}
-					if n, _ := unix.Write(fd, []byte("O"+strconv.FormatUint(i, 10)+"\n")); n > 0 {
-						landed[i] = true
-					}
-					_ = unix.Close(fd)
+				if n, _ := unix.Write(fd, []byte("O"+strconv.FormatUint(i, 10)+"\n")); n > 0 {
+					landed[i] = true
 				}
+				_ = unix.Close(fd)
 			}
-		}()
-	}
+		}
+	}()
 	return s, nil
 }
 
@@ -1751,9 +1850,19 @@ func wiReopenRead(p string, flags int, want []byte) error {
 // the iterations [lo,hi) in chunk processes, and stops the spinner, which
 // logs the iterations its writes landed on.
 func wiRaceBuild(dir, sock, arg string) error {
+	calm := strings.HasSuffix(arg, ":calm")
+	arg = strings.TrimSuffix(arg, ":calm")
 	var lo, hi int
 	if _, err := fmt.Sscanf(arg, "%d:%d", &lo, &hi); err != nil || lo >= hi {
 		return fmt.Errorf("race range %q: %v", arg, err)
+	}
+	if calm {
+		// The control: the outsider stays idle.
+		var runErr error
+		for c := lo; c < hi && runErr == nil; c += wiRaceChunk {
+			runErr = wiSpawn("race-chunk", dir, fmt.Sprintf("%d:%d", c, min(c+wiRaceChunk, hi)), nil)
+		}
+		return runErr
 	}
 	if err := wiExpect(sock, "spin "+dir+" "+filepath.Join(dir, "seq")); err != nil {
 		return err
@@ -1783,6 +1892,8 @@ func wiRaceChunkRun(dir, arg string) error {
 	cur := wiSeqWord(mem)
 	seen := map[uint64]bool{}
 	buf := make([]byte, 64)
+	wiPinToCPU(0)
+	defer runtime.UnlockOSThread()
 	for i := lo; i < hi; i++ {
 		atomic.StoreUint64(cur, i+1)
 		p := dir + "/r" + strconv.FormatUint(i, 10)
