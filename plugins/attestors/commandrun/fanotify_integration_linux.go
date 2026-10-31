@@ -413,21 +413,34 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 	}
 	// Track which paths were claimed by at least one process.
 	claimed := make(map[string]bool, len(fanDigests))
-	// A nil OpenedFiles entry is a write-open (recorded for inventory, not a
-	// read). fanotify's open-time hash of a path ANY process opened to write
-	// may be the empty pre-write file, so it upgrades no process's entry for
+	// A nil OpenedFiles entry is a write-only open (recorded for inventory,
+	// not a read), and writeOpens holds every open with write intent, the
+	// readable ones included (O_RDWR, O_CREAT, O_TRUNC, O_APPEND). fanotify's
+	// open-time hash of a path ANY process opened to write may be the empty
+	// pre-write file, or the bytes at one process's open and not another's
+	// (an O_RDWR creator that wrote and read back while a sibling read-only
+	// open gave fanotify its digest), so it upgrades no process's entry for
 	// that path: collect them before the per-process pass, or a reader walked
 	// before the writer takes the hash (#14942). Each is flagged so
 	// TraceOutputs does not demote the written product to an intermediate.
+	claim := func(path string) {
+		if _, ok := dsCache[path]; !ok {
+			return
+		}
+		if writeOpenClaimed == nil {
+			writeOpenClaimed = make(map[string]bool)
+		}
+		writeOpenClaimed[path] = true
+		claimed[path] = true
+	}
 	for i := range processes {
 		for path, existing := range processes[i].OpenedFiles {
-			if _, ok := dsCache[path]; ok && existing == nil {
-				if writeOpenClaimed == nil {
-					writeOpenClaimed = make(map[string]bool)
-				}
-				writeOpenClaimed[path] = true
-				claimed[path] = true
+			if existing == nil {
+				claim(path)
 			}
+		}
+		for path := range processes[i].writeOpens {
+			claim(path)
 		}
 	}
 	for i := range processes {

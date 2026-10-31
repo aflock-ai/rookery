@@ -166,6 +166,10 @@ func TestWriterIdentity(t *testing.T) {
 		d := wiSubdir(t, base, "b")
 		rc := o.runBuild(t, "b", d, "")
 		expectBuildWrittenOrHashed(t, rc, o, filepath.Join(d, wiTarget), 2)
+		// The parent opened the path O_RDWR, so the merge takes fanotify's
+		// open-time digest (the child's open) for no process: both reads
+		// stay unhashed and credited, none carries a digest.
+		expectNoDigestAt(t, rc, filepath.Join(d, wiTarget), 2)
 	})
 
 	// c: the outsider opens the born file for write and writes. After the
@@ -736,6 +740,32 @@ func expectBuildWrittenOrHashed(t *testing.T, rc *CommandRun, o *wiOutsider, pat
 		t.Errorf("no process has any record of %s", path)
 	}
 	if gaps > 0 || records == 0 || t.Failed() {
+		t.Logf("%s", wiPathReport(rc, path))
+	}
+}
+
+// expectNoDigestAt asserts that no process holds a digest for path and that
+// exactly n unhashed build-written entries exist for it across processes.
+func expectNoDigestAt(t *testing.T, rc *CommandRun, path string, n int) {
+	t.Helper()
+	built := 0
+	for _, p := range rc.Processes {
+		if ds, ok := p.OpenedFiles[path]; ok && len(ds) > 0 {
+			t.Errorf("pid %d holds a digest for %s, a path a process opened O_RDWR: %v", p.ProcessID, path, ds)
+		}
+		for _, u := range p.UnhashedOpens {
+			if u.Path == path && strings.HasPrefix(u.Reason, reasonBuildWritten) {
+				built++
+			}
+		}
+	}
+	if built != n {
+		t.Errorf("build-written entries at %s = %d, want %d", path, built, n)
+	}
+	if got := rc.Summary.Diagnostics.UnhashedOpensBuildWritten; got != uint64(n) {
+		t.Errorf("unhashedOpensBuildWritten = %d, want %d", got, n)
+	}
+	if t.Failed() {
 		t.Logf("%s", wiPathReport(rc, path))
 	}
 }

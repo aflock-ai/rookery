@@ -1080,6 +1080,7 @@ func addEBPFWriteIntentLocked(procInfo *ProcessInfo, ev *ebpf.OpenatEvent) {
 	if ev.IsPathOnly() || !isWriteIntentFlags(ev.Flags) {
 		return
 	}
+	procInfo.noteWriteOpen(ev.Path)
 	if procInfo.FileOps == nil {
 		procInfo.FileOps = &FileActivity{}
 	}

@@ -983,6 +983,15 @@ type ProcessInfo struct {
 	// attested; TraceOutputs reads it to tell a file the command wrote from
 	// one it only moved or opened, whatever name each has by then (#15678).
 	writtenInodes map[fileID]struct{}
+	// writeOpens are the regular files this process opened with write
+	// intent (O_WRONLY, O_RDWR, O_CREAT, O_TRUNC or O_APPEND), by the name
+	// the open used. Not attested. mergeFanotifyDigests reads it: fanotify's
+	// one open-time digest of a path any process could have written is not
+	// what any reader of that path read (#14942), so no process's open of
+	// the path takes it. A write-only open also leaves a nil OpenedFiles
+	// entry; a readable write-open leaves its read record instead, which is
+	// why this set exists.
+	writeOpens map[string]struct{}
 	// writtenBirths are, for written files the tracer identified through a
 	// descriptor it pinned (ptrace), their birth times where the filesystem
 	// reports them. An inode number, and on a filesystem with no generation

@@ -43,6 +43,42 @@ func TestWrittenOpen_MergeLeavesWriteOpenUnobserved(t *testing.T) {
 // suspect for every process: a reader's entry, or an unhashed placeholder,
 // must not take it either. Both process orders, since the merge walks them
 // in sequence.
+// A readable write-open (O_RDWR, O_CREAT, O_TRUNC, O_APPEND) leaves no nil
+// OpenedFiles entry (its read is an unhashed placeholder), yet it is a write
+// of the path like any other: fanotify's one open-time digest, taken at a
+// sibling's read-only open, is not what the creator read back through its
+// own descriptor, and the sibling may have read bytes the creator wrote
+// after that. The merge claims the path from writeOpens and promotes no
+// process's placeholder for it.
+func TestWrittenOpen_ReadableWriteOpenClaimsThePathForEveryProcess(t *testing.T) {
+	const out = "/root/.cache/go-build/ab/abcd-d"
+	empty := sha256.Sum256([]byte("bytes at the sibling's open"))
+	creator := func() ProcessInfo {
+		p := ProcessInfo{ProcessID: 1, UnhashedOpens: []UnhashedOpen{{Path: out}}}
+		p.noteWriteOpen(out)
+		return p
+	}
+	sibling := func() ProcessInfo {
+		return ProcessInfo{ProcessID: 2, UnhashedOpens: []UnhashedOpen{{Path: out}}}
+	}
+	for name, procs := range map[string][]ProcessInfo{
+		"creator first": {creator(), sibling()},
+		"creator last":  {sibling(), creator()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			touched, only, claimed := mergeFanotifyDigests(procs, map[string][32]byte{out: empty})
+			for _, p := range procs {
+				if len(p.UnhashedOpens) != 1 || p.OpenedFiles[out] != nil {
+					t.Errorf("pid %d: placeholder promoted with fanotify's open-time hash of a path a process opened O_RDWR: %+v", p.ProcessID, p)
+				}
+			}
+			if touched != 0 || len(only) != 0 || !claimed[out] {
+				t.Errorf("touched=%d only=%v claimed=%v; want 0, none, claimed", touched, only, claimed[out])
+			}
+		})
+	}
+}
+
 func TestWrittenOpen_MergeWriteOpenByOneProcessGuardsEveryProcess(t *testing.T) {
 	const out = "/ws/out.bin"
 	readerDigest := cryptoutil.DigestSet{{Hash: crypto.SHA256}: "reader-own"}

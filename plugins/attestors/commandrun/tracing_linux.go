@@ -1473,6 +1473,7 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	noPriorContent := regular && (opensNoPriorContent(uint32(po.flags)) || //nolint:gosec // open flags fit 32 bits
 		po.flags&unix.O_ACCMODE == unix.O_RDWR && po.flags&unix.O_PATH == 0 && emptyFile(pin))
 	if openGrantsWrite(po.flags) && regular {
+		procInfo.noteWriteOpen(file)
 		p.ensureFileOps(procInfo)
 		recordWriteOnce(procInfo.FileOps, file)
 		if po.flags&(unix.O_CREAT|unix.O_EXCL) == unix.O_CREAT|unix.O_EXCL {
@@ -2745,6 +2746,15 @@ func fdBirth(fd int) time.Time {
 
 // noteWritten files id as a file this process wrote, with its birth time
 // where the filesystem reports one.
+// noteWriteOpen records that this process opened path with write intent
+// (ProcessInfo.writeOpens).
+func (rec *ProcessInfo) noteWriteOpen(path string) {
+	if rec.writeOpens == nil {
+		rec.writeOpens = make(map[string]struct{})
+	}
+	rec.writeOpens[path] = struct{}{}
+}
+
 func (rec *ProcessInfo) noteWritten(id fileID, birth time.Time) {
 	if rec.writtenInodes == nil {
 		rec.writtenInodes = make(map[fileID]struct{})
