@@ -31,14 +31,16 @@ import (
 // five fentry/security_path_* hooks inline the mount-aware name walk, and the
 // verifier walks its loops for 86,000 (unlink, rmdir, chmod, link) to 224,000
 // (rename, which walks two names) instructions, 30 to 90 ms apiece on 7.0.
-// Each is loaded on its own so the rest do not wait behind it.
-var heavyPrograms = map[string]bool{
-	"fentry_security_path_rename": true,
-	"fentry_security_path_unlink": true,
-	"fentry_security_path_rmdir":  true,
-	"fentry_security_path_chmod":  true,
-	"fentry_security_path_link":   true,
-}
+// Each is loaded on its own so the rest do not wait behind it. They are
+// exactly the knameHooks (kname_variant_linux.go), so the set is built from
+// that list rather than kept as a second copy that can drift from it.
+var heavyPrograms = func() map[string]bool {
+	m := make(map[string]bool, len(knameHooks))
+	for _, h := range knameHooks {
+		m[h] = true
+	}
+	return m
+}()
 
 // loadPrefetch starts the slow reads a load needs but does not depend on the
 // programs for, so they run beside the work in front of the load instead of in
