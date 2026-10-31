@@ -296,8 +296,16 @@ type OpenatEvent struct {
 	Dev  uint64
 	Mode uint32
 	Gen  uint32
-	Comm string
-	Path string
+	// WriterState is the born ledger's view of the open at
+	// security_file_open (WriterState* in born_ledger_linux.go).
+	WriterState uint8
+	// BornGen is the generation the born ledger keyed this open's inode
+	// under, the gen BornClean takes for it: Gen, or 0 where the ledger
+	// leaves the generation out of the key (ext2/3/4, whose generation an
+	// outsider can set; openat_event.pad bit 16, BORN_KEY_NOGEN).
+	BornGen uint32
+	Comm    string
+	Path    string
 }
 
 // O_* flag constants matching <fcntl.h>. Mode bits in the openat flags
@@ -489,6 +497,17 @@ type Consumer struct {
 	// where their events' group starts with tracefsGroup.
 	entryProbes, pmuReturns, tracefsReturns []link.Link
 	tracefsGroup                            string
+	// The born ledger (born_ledger_linux.go): its maps (nil in an object
+	// without it), its attached hooks by BornHook* name, and why each hook
+	// that is not attached is not.
+	born, bornStats *ebpf.Map
+	bornProgs       map[string]*ebpf.Program
+	bornWhy         map[string]string
+	// bornSatisfied: hooks the kernel lacks that another required hook covers.
+	bornSatisfied map[string]bool
+	// bornCfgErr: why born_cfg_map could not be set; non-empty turns the
+	// ledger off (a zero PF_IO_WORKER bit would admit io_uring workers).
+	bornCfgErr string
 	// closing is set by the first Close or CloseAsync.
 	closing atomic.Bool
 }
@@ -534,6 +553,7 @@ func Open() (*Consumer, error) {
 	knameInline := selectKnameVariant(spec, kernelRunsBPFLoop())
 	funcArgs := kernelFuncArgs()
 	pruneWriteHooks(spec, funcArgs)
+	bornPruned := pruneBornHooks(spec, funcArgs)
 
 	// The read-tap is permanently off (its content path is removed), so
 	// nothing is ever emitted to read_tap_events. The compiled-in 1 GiB
@@ -639,6 +659,7 @@ func Open() (*Consumer, error) {
 		}
 		knameInline2 := selectKnameVariant(spec2, kernelRunsBPFLoop())
 		pruneWriteHooks(spec2, funcArgs)
+		bornPruned = pruneBornHooks(spec2, funcArgs)
 		if kverErr == nil {
 			for _, ps := range spec2.Programs {
 				if ps.Type == ebpf.Kprobe {
@@ -676,14 +697,51 @@ func Open() (*Consumer, error) {
 	// allowlisted on this kernel's security_file_open), the openat
 	// path falls back to bpf_probe_read_user_str + 4-tier cwd
 	// resolution as before — no functional regression.
+	var sfoAttached *ebpf.Program
+	var sfoErr error
 	if sfoProg, ok := coll.Programs["fentry_security_file_open"]; ok {
 		l, err := link.AttachTracing(link.TracingOptions{Program: sfoProg})
 		if err == nil {
 			c.links = append(c.links, l)
+			sfoAttached = sfoProg
 		} else {
+			sfoErr = err
 			fmt.Fprintf(os.Stderr,
 				"cilock-ebpf: fentry/security_file_open attach failed (%s) — falling back to userspace cwd resolution\n",
 				verboseErr(err))
+		}
+	}
+	// Write permission on a regular file by a traced task (#15678): the
+	// evidence for writes no byte-counting kprobe sees (copy_file_range,
+	// sendfile, splice, writev). Best-effort: without it those files are
+	// judged against the strict trace start, as before.
+	var permAttached *ebpf.Program
+	var permErr error
+	if prog, ok := coll.Programs["fentry_security_file_permission"]; ok {
+		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+		if err != nil {
+			permErr = err
+			fmt.Fprintf(os.Stderr, "cilock-ebpf: fentry/security_file_permission attach failed (%s); writes without a byte-counted event get no write-permission evidence\n", verboseErr(err))
+		} else {
+			c.links = append(c.links, l)
+			permAttached = prog
+		}
+	}
+
+	// The born ledger's taint hooks (security_file_receive,
+	// security_path_truncate). Best-effort: without any of them the ledger
+	// is off and WritersCapture says why.
+	c.attachBornLedger(coll, sfoAttached, permAttached, sfoErr, permErr, bornPruned)
+	// The born ledger's PF_IO_WORKER bit (born_cfg_map): io_uring workers and
+	// SQPOLL threads count as outside the lineage, whichever task made them.
+	switch cfg, ok := coll.Maps["born_cfg_map"]; {
+	case !ok:
+		c.bornCfgErr = "map absent from the loaded object"
+	case kverErr != nil:
+		c.bornCfgErr = "kernel version unknown: " + kverErr.Error()
+	default:
+		if err := cfg.Put(uint32(0), struct{ PFIOWorker, Pad uint32 }{bornPFIOWorker(kver), 0}); err != nil {
+			c.bornCfgErr = err.Error()
 		}
 	}
 
@@ -727,19 +785,6 @@ func Open() (*Consumer, error) {
 		}
 		c.links = append(c.links, l)
 		c.pathIdentHooks++
-	}
-
-	// Write permission on a regular file by a traced task (#15678): the
-	// evidence for writes no byte-counting kprobe sees (copy_file_range,
-	// sendfile, splice, writev). Best-effort: without it those files are
-	// judged against the strict trace start, as before.
-	if prog, ok := coll.Programs["fentry_security_file_permission"]; ok {
-		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "cilock-ebpf: fentry/security_file_permission attach failed (%s); writes without a byte-counted event get no write-permission evidence\n", verboseErr(err))
-		} else {
-			c.links = append(c.links, l)
-		}
 	}
 
 	// Bytes reaching a regular file (#15678): one fexit per write path, each
@@ -2459,6 +2504,7 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 	const devOff = inoOff + 8             // 64
 	const modeOff = devOff + 4            // 68
 	const genOff = modeOff + 4            // 72
+	const padOff = genOff + 4             // 76: bits 8-15 are the writer state, bit 16 BORN_KEY_NOGEN
 	const commOff = genOff + 8            // 80, past gen and pad
 	const pathOff = commOff + taskCommLen // 96
 	ev := &OpenatEvent{
@@ -2476,8 +2522,13 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 		Dev:         userDev(binary.LittleEndian.Uint32(raw[devOff:])),
 		Mode:        binary.LittleEndian.Uint32(raw[modeOff:]),
 		Gen:         binary.LittleEndian.Uint32(raw[genOff:]),
+		WriterState: uint8(binary.LittleEndian.Uint32(raw[padOff:]) >> 8),
 		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
 		Path:        readCStr(raw[pathOff : pathOff+maxPath]),
+	}
+	ev.BornGen = ev.Gen
+	if binary.LittleEndian.Uint32(raw[padOff:])&bornKeyNoGen != 0 {
+		ev.BornGen = 0
 	}
 	return ev, nil
 }

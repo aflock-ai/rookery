@@ -1,0 +1,131 @@
+// jade:ring local
+// Copyright 2026 The Rookery Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build linux
+
+package ebpf
+
+import (
+	"os"
+	"regexp"
+	"strconv"
+	"testing"
+)
+
+// The writer state crosses the ring buffer as a bare byte (openat_event.pad
+// bits 8-15), so a renumbered WST_* in the C source would turn one verdict
+// into another with nothing failing to compile. This ratchet reads the
+// source and holds each define equal to its Go constant, the shift to 8, and
+// the facts the ledger cannot check at load: FMODE_CREATED is a #define, in
+// no kernel's BTF.
+func TestBornLedgerConstantsMatchBPFSource(t *testing.T) {
+	src, err := os.ReadFile("bpf/openat_kprobe.bpf.c")
+	if err != nil {
+		t.Fatalf("read BPF source: %v", err)
+	}
+	define := func(name string) (uint64, bool) {
+		re := regexp.MustCompile(`(?m)^#define\s+` + name + `\s+(0x[0-9A-Fa-f]+|0[0-7]*|[1-9][0-9]*)\b`)
+		m := re.FindSubmatch(src)
+		if m == nil {
+			return 0, false
+		}
+		v, err := strconv.ParseUint(string(m[1]), 0, 64)
+		if err != nil {
+			t.Fatalf("%s: parse %q: %v", name, m[1], err)
+		}
+		return v, true
+	}
+
+	want := map[string]uint8{
+		"WST_NONE":            WriterStateNone,
+		"WST_ABSENT":          WriterStateAbsent,
+		"WST_CREATED_NOW":     WriterStateCreatedNow,
+		"WST_CLEAN_AT_OPEN":   WriterStateCleanAtOpen,
+		"WST_TAINTED_AT_OPEN": WriterStateTaintedAtOpen,
+		"WST_UNSUPPORTED_FS":  WriterStateUnsupportedFS,
+		"WST_MULTI":           WriterStateMulti,
+		"WST_NONREGULAR":      WriterStateNonRegular,
+		"WST_LEDGER_FULL":     WriterStateLedgerFull,
+	}
+	for name, goVal := range want {
+		v, ok := define(name)
+		if !ok {
+			t.Errorf("#define %s not found in bpf/openat_kprobe.bpf.c", name)
+			continue
+		}
+		if v != uint64(goVal) {
+			t.Errorf("%s = %d in C, %d in Go", name, v, goVal)
+		}
+	}
+	// Every WST_ code the source defines has a Go constant.
+	for _, m := range regexp.MustCompile(`(?m)^#define\s+(WST_[A-Z_]+)\s`).FindAllSubmatch(src, -1) {
+		n := string(m[1])
+		if n == "WST_SHIFT" || n == "WST_MASK" {
+			continue
+		}
+		if _, ok := want[n]; !ok {
+			t.Errorf("%s is defined in C with no WriterState constant in Go", n)
+		}
+	}
+
+	fixed := map[string]uint64{
+		"WST_SHIFT":            8,
+		"WST_MASK":             0xff00,
+		"CILOCK_FMODE_CREATED": 0x100000, // v5.10, v6.6 fs.h; 1 << 20 at v7.3
+		"CILOCK_O_TMPFILE":     020000000,
+		"CILOCK_FMODE_WRITE":   0x2,
+		"BORN_KEY_NOGEN":       bornKeyNoGen,
+	}
+	for name, w := range fixed {
+		v, ok := define(name)
+		if !ok {
+			t.Errorf("#define %s not found in bpf/openat_kprobe.bpf.c", name)
+			continue
+		}
+		if v != w {
+			t.Errorf("%s = %#x, want %#x", name, v, w)
+		}
+	}
+
+	// Hooks the userspace mode check requires attached, each by the program
+	// name bornTaintHooks loads it under.
+	for _, sec := range []string{
+		`SEC("fentry/security_file_receive")` + "\nint BPF_PROG(fentry_security_file_receive,",
+		`SEC("fentry/security_path_truncate")` + "\nint BPF_PROG(fentry_security_path_truncate,",
+		`SEC("fexit/drop_nlink")` + "\nint BPF_PROG(fexit_drop_nlink,",
+		`SEC("fexit/clear_nlink")` + "\nint BPF_PROG(fexit_clear_nlink,",
+		`SEC("fexit/set_nlink")` + "\nint BPF_PROG(fexit_set_nlink,",
+	} {
+		if !regexp.MustCompile(regexp.QuoteMeta(sec)).Match(src) {
+			t.Errorf("BPF source lacks %q", sec)
+		}
+	}
+	// The emit path must keep the writer state byte and the key bit, not
+	// zero all of pad.
+	if !regexp.MustCompile(`ev->pad &= 0x1ff00;`).Match(src) {
+		t.Error("emit_openat_ret no longer keeps pad bits 8-16 (ev->pad &= 0x1ff00)")
+	}
+	// The ledger hook runs from security_file_open for every task: before
+	// the watched-task filter returns.
+	sfo := regexp.MustCompile(`(?s)int BPF_PROG\(fentry_security_file_open,.*?\n}\n`).Find(src)
+	if sfo == nil {
+		t.Fatal("fentry_security_file_open not found")
+	}
+	born := regexp.MustCompile(`born_on_open\(file, s\);`).FindIndex(sfo)
+	watched := regexp.MustCompile(`if \(!task_is_watched\(`).FindIndex(sfo)
+	if born == nil || watched == nil || born[0] > watched[0] {
+		t.Error("born_on_open must be called in fentry_security_file_open before the task_is_watched return")
+	}
+}

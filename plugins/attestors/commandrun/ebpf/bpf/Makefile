@@ -60,7 +60,11 @@ CFLAGS ?= \
 
 OBJ := openat_kprobe.bpf.o
 OBJ_X86 := openat_kprobe_x86.bpf.o
-OBJS := $(OBJ) $(OBJ_X86)
+# The test-only x86 object: CILOCK_BORN_TEST_HOLD widens a born-ledger birth's
+# window for TestBornLedger_PendingBirthVouchesForNothing, which loads it by
+# path. Nothing embeds it; the kernel matrix (x86 only) runs the test.
+OBJ_X86_HOLD := openat_kprobe_x86_born_hold.bpf.o
+OBJS := $(OBJ) $(OBJ_X86) $(OBJ_X86_HOLD)
 SRC := openat_kprobe.bpf.c
 
 .PHONY: all bpf-build clean vmlinux vmlinux-x86
@@ -87,6 +91,9 @@ $(OBJ): $(SRC) vmlinux.h
 # source, the same rule the runtime rebuild applies (../rebuild_linux.go).
 $(OBJ_X86): $(SRC) x86/vmlinux.h
 	$(CLANG) $(CFLAGS) -D__TARGET_ARCH_x86 -isystem x86 -c $< -o $@
+
+$(OBJ_X86_HOLD): $(SRC) x86/vmlinux.h
+	$(CLANG) $(CFLAGS) -D__TARGET_ARCH_x86 -DCILOCK_BORN_TEST_HOLD -isystem x86 -c $< -o $@
 
 # Regenerate a header from the host kernel's BTF. Only do this on an
 # intentional refresh — different kernels produce byte-different files, and the
