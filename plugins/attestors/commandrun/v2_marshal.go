@@ -56,6 +56,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -291,42 +293,21 @@ func newV02Interner(p *V02Predicate) *v02Interner {
 	}
 }
 
-func (in *v02Interner) path(s string) int {
-	if s == "" {
-		return -1
-	}
-	if id, ok := in.pathIDs[s]; ok {
-		return id
-	}
-	id := len(in.p.Paths)
-	in.pathIDs[s] = id
-	in.p.Paths = append(in.p.Paths, s)
-	return id
-}
+func (in *v02Interner) path(s string) int    { return intern(in.pathIDs, &in.p.Paths, s) }
+func (in *v02Interner) comm(s string) int    { return intern(in.commIDs, &in.p.Comms, s) }
+func (in *v02Interner) cmdline(s string) int { return intern(in.cmdlineIDs, &in.p.Cmdlines, s) }
 
-func (in *v02Interner) comm(s string) int {
+// intern returns s's index in tbl, appending it on first sight, or -1 for "".
+func intern(ids map[string]int, tbl *[]string, s string) int {
 	if s == "" {
 		return -1
 	}
-	if id, ok := in.commIDs[s]; ok {
+	if id, ok := ids[s]; ok {
 		return id
 	}
-	id := len(in.p.Comms)
-	in.commIDs[s] = id
-	in.p.Comms = append(in.p.Comms, s)
-	return id
-}
-
-func (in *v02Interner) cmdline(s string) int {
-	if s == "" {
-		return -1
-	}
-	if id, ok := in.cmdlineIDs[s]; ok {
-		return id
-	}
-	id := len(in.p.Cmdlines)
-	in.cmdlineIDs[s] = id
-	in.p.Cmdlines = append(in.p.Cmdlines, s)
+	id := len(*tbl)
+	ids[s] = id
+	*tbl = append(*tbl, s)
 	return id
 }
 
@@ -375,13 +356,8 @@ func (in *v02Interner) fileRefs(m map[string]cryptoutil.DigestSet) []V02FileRef 
 	if len(m) == 0 {
 		return nil
 	}
-	paths := make([]string, 0, len(m))
-	for p := range m {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
 	out := make([]V02FileRef, 0, len(m))
-	for _, p := range paths {
+	for _, p := range slices.Sorted(maps.Keys(m)) {
 		out = append(out, V02FileRef{PathID: in.path(p), DigestID: in.digest(m[p])})
 	}
 	return out
@@ -458,13 +434,8 @@ func (in *v02Interner) fsVerity(m map[string]string) []V02FsVerity {
 	if len(m) == 0 {
 		return nil
 	}
-	paths := make([]string, 0, len(m))
-	for p := range m {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
 	out := make([]V02FsVerity, 0, len(m))
-	for _, p := range paths {
+	for _, p := range slices.Sorted(maps.Keys(m)) {
 		out = append(out, V02FsVerity{PathID: in.path(p), Value: m[p]})
 	}
 	return out
@@ -485,25 +456,16 @@ func (in *v02Interner) unhashedOpens(u []UnhashedOpen) []V02UnhashedOpen {
 // v02Deinterner resolves interned ids back to their values during FromV02.
 type v02Deinterner struct{ p *V02Predicate }
 
-func (d v02Deinterner) path(id int) string {
-	if id < 0 || id >= len(d.p.Paths) {
-		return ""
-	}
-	return d.p.Paths[id]
-}
+func (d v02Deinterner) path(id int) string    { return lookup(d.p.Paths, id) }
+func (d v02Deinterner) comm(id int) string    { return lookup(d.p.Comms, id) }
+func (d v02Deinterner) cmdline(id int) string { return lookup(d.p.Cmdlines, id) }
 
-func (d v02Deinterner) comm(id int) string {
-	if id < 0 || id >= len(d.p.Comms) {
+// lookup is tbl[id], or "" for an id outside the table.
+func lookup(tbl []string, id int) string {
+	if id < 0 || id >= len(tbl) {
 		return ""
 	}
-	return d.p.Comms[id]
-}
-
-func (d v02Deinterner) cmdline(id int) string {
-	if id < 0 || id >= len(d.p.Cmdlines) {
-		return ""
-	}
-	return d.p.Cmdlines[id]
+	return tbl[id]
 }
 
 func (d v02Deinterner) digest(id int) cryptoutil.DigestSet {
@@ -518,20 +480,27 @@ func (d v02Deinterner) digest(id int) cryptoutil.DigestSet {
 }
 
 func (d v02Deinterner) fileMap(refs []V02FileRef) map[string]cryptoutil.DigestSet {
+	return pathMap(d, refs, func(r V02FileRef) (int, cryptoutil.DigestSet) { return r.PathID, d.digest(r.DigestID) })
+}
+
+// pathMap rebuilds a path-keyed map from interned refs, skipping refs whose
+// path id does not resolve. Empty normalizes to nil so a corrupt/all-invalid
+// ref list reconstructs the same nil a clean empty input produced (consistent
+// with ToV02 dropping empty maps to a nil slice — see the normalization note
+// on FromV02).
+func pathMap[R, V any](d v02Deinterner, refs []R, entry func(R) (int, V)) map[string]V {
 	if len(refs) == 0 {
 		return nil
 	}
-	out := make(map[string]cryptoutil.DigestSet, len(refs))
+	out := make(map[string]V, len(refs))
 	for _, r := range refs {
-		path := d.path(r.PathID)
+		id, v := entry(r)
+		path := d.path(id)
 		if path == "" {
 			continue
 		}
-		out[path] = d.digest(r.DigestID)
+		out[path] = v
 	}
-	// Normalize empty → nil so a corrupt/all-invalid ref list reconstructs the
-	// same nil a clean empty input produced (consistent with ToV02 dropping
-	// empty maps to a nil slice — see the normalization note on FromV02).
 	if len(out) == 0 {
 		return nil
 	}
@@ -594,21 +563,7 @@ func FromV02(p *V02Predicate) *CommandRun {
 }
 
 func (d v02Deinterner) fsVerityMap(refs []V02FsVerity) map[string]string {
-	if len(refs) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(refs))
-	for _, r := range refs {
-		path := d.path(r.PathID)
-		if path == "" {
-			continue
-		}
-		out[path] = r.Value
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return pathMap(d, refs, func(r V02FsVerity) (int, string) { return r.PathID, r.Value })
 }
 
 func (d v02Deinterner) unhashedOpens(refs []V02UnhashedOpen) []UnhashedOpen {
