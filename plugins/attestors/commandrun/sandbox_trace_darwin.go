@@ -911,8 +911,6 @@ func (s *sandboxSession) sawPID(pid int) bool {
 	return seen
 }
 
-// sawNetworkFromPID reports whether a NETWORK operation from this pid came
-// back through the stream.
 // sawNetworkOpFromPID asks whether ONE SPECIFIC operation class came back from
 // a probe, rather than "any network report at all".
 //
@@ -994,17 +992,6 @@ func freeLoopbackPort() (int, bool) {
 		return 0, false
 	}
 	return addr.Port, true
-}
-
-func (s *sandboxSession) sawNetworkFromPID(pid int) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.events {
-		if s.events[i].pid == pid && isNetworkOp(s.events[i].op) {
-			return true
-		}
-	}
-	return false
 }
 
 // networkCanary proves the channel actually DELIVERS network reports, rather

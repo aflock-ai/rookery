@@ -8,11 +8,8 @@
 package commandrun
 
 import (
-	"crypto"
-	"errors"
 	"os"
 	"sync/atomic"
-	"syscall"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/log"
@@ -25,15 +22,14 @@ import (
 //   - "1" / "on": REQUIRE successful probe; error if FS doesn't support
 const EnvVarFsVerity = "CILOCK_FSVERITY"
 
-// fsVerityState tracks the trace-wide fs-verity sealing operation.
-// Probed once at trace start; the per-product seal calls consult
-// Available to skip the ioctl entirely on unsupported filesystems.
+// fsVerityState records the trace-wide fs-verity probe, made once at trace
+// start. No product is sealed today, so Sealed and SealFailures stay 0; they
+// are kept because Diagnostics reports them.
 type fsVerityState struct {
 	Available    bool
 	ProbeError   error
 	Sealed       atomic.Uint64
 	SealFailures atomic.Uint64
-	Skipped      atomic.Uint64
 }
 
 // probeFsVerity decides whether to enable fs-verity sealing for
@@ -64,51 +60,6 @@ func probeFsVerity(workspaceDir string) (*fsVerityState, error) {
 	state.Available = true
 	log.Debugf("(fsverity) probe OK on %s; sealing enabled", workspaceDir)
 	return state, nil
-}
-
-// sealProduct opportunistically enables fs-verity on the given path
-// and reads back the Merkle root. Returns the hex digest on success
-// (suitable for storing in DigestSet with src: "fs-verity"), or
-// empty string if sealing wasn't possible.
-//
-// Errors are non-fatal: we always update counters and return the
-// caller's previous digest as fallback. Fs-verity is a strict
-// upgrade — if it works, great; if not, the streaming digest stands.
-func (s *fsVerityState) sealProduct(path string) string {
-	if s == nil || !s.Available {
-		if s != nil {
-			s.Skipped.Add(1)
-		}
-		return ""
-	}
-	if err := cryptoutil.EnableVerity(path, 0); err != nil {
-		// EEXIST means already enabled — proceed to read.
-		if !errors.Is(err, syscall.EEXIST) {
-			// Other errors: log + bail. Common: EOPNOTSUPP on some
-			// specific file (e.g., not on the verity-enabled FS).
-			s.SealFailures.Add(1)
-			log.Debugf("(fsverity) EnableVerity %s: %v", path, err)
-			return ""
-		}
-	}
-	hex, err := cryptoutil.VerityHexDigest(path)
-	if err != nil || hex == "" {
-		s.SealFailures.Add(1)
-		log.Debugf("(fsverity) MeasureVerity %s: %v", path, err)
-		return ""
-	}
-	s.Sealed.Add(1)
-	return hex
-}
-
-// fsVeritySHA256DigestValue is the cryptoutil.DigestValue used to
-// tag fs-verity Merkle roots in OpenedFiles / WrittenDigests. The
-// Hash is SHA-256 (the kernel default fs-verity algorithm). We
-// distinguish via map convention: a non-empty entry under this
-// key paired with the existing streaming SHA-256 entry signals
-// "kernel-rooted Merkle root captured."
-func fsVeritySHA256DigestValue() cryptoutil.DigestValue {
-	return cryptoutil.DigestValue{Hash: crypto.SHA256, GitOID: false}
 }
 
 type fsVerityUnavailableError struct {

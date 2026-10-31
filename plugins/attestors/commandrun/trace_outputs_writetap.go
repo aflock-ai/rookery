@@ -71,12 +71,6 @@ func (c *writeTapClaims) dispute(path string) {
 	c.disputed[path] = true
 }
 
-// resolved returns the digest a path resolved to, if it has exactly one.
-func (c *writeTapClaims) resolved(path string) (cryptoutil.DigestSet, bool) {
-	ds, ok := c.digest[path]
-	return ds, ok
-}
-
 // digests returns every resolved path's digest; disputed paths are absent.
 func (c *writeTapClaims) digests() map[string]cryptoutil.DigestSet {
 	return c.digest

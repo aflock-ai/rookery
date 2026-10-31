@@ -108,20 +108,6 @@ func (s *traceStats) add(kind string, d time.Duration) {
 	k.Ns += uint64(d) //nolint:gosec // a duration is not negative
 }
 
-// addSyscall records one trapped syscall that cost d.
-func (s *traceStats) addSyscall(nr uint64, d time.Duration) {
-	if s == nil {
-		return
-	}
-	k := s.Syscalls[nr]
-	if k == nil {
-		k = &kindStat{}
-		s.Syscalls[nr] = k
-	}
-	k.N++
-	k.Ns += uint64(d) //nolint:gosec // a duration is not negative
-}
-
 func (s *traceStats) addWait(d time.Duration) {
 	if s != nil {
 		s.WaitNs += uint64(d) //nolint:gosec // a duration is not negative

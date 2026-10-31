@@ -20,7 +20,3 @@ type fsVerityState struct {
 func probeFsVerity(workspaceDir string) (*fsVerityState, error) {
 	return nil, nil
 }
-
-func (s *fsVerityState) sealProduct(path string) string {
-	return ""
-}
