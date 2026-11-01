@@ -660,9 +660,11 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 				"not run the tracer's program for (%s); the opens they would have recorded were never emitted and are "+
 				"not in the trace, so materials may be missing", probeMissesDetail(d.ProbeEventsMissedBy)))
 		} else {
-			addCount(GapProbeEventsMissed, d.ProbeEventsMissed,
-				"probe hits the kernel did not run the tracer's program for (a syscall return past the kretprobe's "+
-					"maxactive, or a probe that fired inside another BPF program); their events were never emitted and are not in the trace")
+			addCount(GapProbeEventsMissed, d.ProbeEventsMissed, fmt.Sprintf(
+				"probe hits the kernel did not run the tracer's program for (%s: a syscall return past the kretprobe's "+
+					"maxactive, a probe that fired while another BPF program held the CPU, or a trampoline or tracepoint "+
+					"program a preempted task was still inside); their events were never emitted and are not in the trace",
+				probeMissesDetail(d.ProbeEventsMissedBy)))
 		}
 		addCount(GapProbeMissesUnmeasured, d.ProbesMissedUnmeasured,
 			"probes whose missed count could not be read (neither link info, Linux 6.7 on, nor tracefs's kprobe_profile); events they skipped are counted nowhere")

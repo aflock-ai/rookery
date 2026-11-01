@@ -526,6 +526,9 @@ type Consumer struct {
 	// BornHook* name, with their links, whose missed counts add to the
 	// program's.
 	bornKprobes map[string]link.Link
+	// counted: the attached programs whose skipped runs ProbesMissed reads
+	// beside the open capture's and the kprobe links' (tracing_misses_linux.go).
+	counted []countedProg
 	// preempt: whether this kernel can preempt a task inside a trampoline
 	// program (tracing_preempt.go), which moves the open capture to rank 2
 	// and the born ledger's hooks to kprobes.
@@ -761,6 +764,7 @@ func Open() (*Consumer, error) {
 		if dp, ok := coll.Programs["fentry_security_file_open_dpath"]; ok {
 			if l, err := link.AttachTracing(link.TracingOptions{Program: dp}); err == nil {
 				c.links = append(c.links, l)
+				c.countProg("tracing:fentry/security_file_open", dp, nil)
 			} else {
 				fmt.Fprintf(os.Stderr,
 					"cilock-ebpf: fentry/security_file_open (path stash) attach failed (%s) — falling back to userspace cwd resolution\n",
@@ -771,6 +775,7 @@ func Open() (*Consumer, error) {
 		l, err := link.AttachTracing(link.TracingOptions{Program: sfoProg})
 		if err == nil {
 			c.links = append(c.links, l)
+			c.countProg("tracing:fentry/security_file_open", sfoProg, nil)
 			sfoAttached = sfoProg
 		} else {
 			sfoErr = err
@@ -787,6 +792,8 @@ func Open() (*Consumer, error) {
 	var permErr error
 	if prog := c.attachBornKprobe(coll, BornHookPerm); prog != nil {
 		permAttached = prog
+		// Its write-permission events are the trace's, not only the ledger's.
+		c.countProg("tracing:kprobe/security_file_permission", prog, c.bornKprobes[BornHookPerm])
 	} else if prog, ok := coll.Programs["fentry_security_file_permission"]; ok {
 		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
 		if err != nil {
@@ -794,6 +801,7 @@ func Open() (*Consumer, error) {
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: fentry/security_file_permission attach failed (%s); writes without a byte-counted event get no write-permission evidence\n", verboseErr(err))
 		} else {
 			c.links = append(c.links, l)
+			c.countProg("tracing:fentry/security_file_permission", prog, nil)
 			permAttached = prog
 		}
 	}
@@ -823,11 +831,10 @@ func Open() (*Consumer, error) {
 	// (opens-unwitnessed).
 	witnessLinks := 0
 	for _, name := range WitnessPrograms() {
-		prog, ok := coll.Programs[name]
-		if !ok {
+		if _, ok := coll.Programs[name]; !ok {
 			continue
 		}
-		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+		l, err := c.attachTracing(coll, name)
 		if err != nil {
 			fmt.Fprintf(os.Stderr,
 				"cilock-ebpf: %s (open witness) attach failed (%s); opens outside the hooked syscalls are not counted\n",
@@ -854,6 +861,7 @@ func Open() (*Consumer, error) {
 			continue
 		}
 		c.links = append(c.links, l)
+		c.countProg("tracing:"+tracingSection(name), prog, nil)
 		c.pathIdentHooks++
 	}
 
@@ -873,12 +881,11 @@ func Open() (*Consumer, error) {
 		if slices.Contains(required, name) {
 			effect = "written files are judged by name only"
 		}
-		prog, ok := coll.Programs[name]
-		if !ok {
+		if _, ok := coll.Programs[name]; !ok {
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: this kernel has no matching %s; %s\n", hook, effect)
 			continue
 		}
-		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+		l, err := c.attachTracing(coll, name)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: %s attach failed (%s); %s\n", hook, verboseErr(err), effect)
 			continue
@@ -905,6 +912,7 @@ func Open() (*Consumer, error) {
 		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
 		if err == nil {
 			c.links = append(c.links, l)
+			c.countProg("tracing:tp_btf/sched_process_fork", prog, nil)
 			c.lineageForks = true
 			c.forkHooks = append(c.forkHooks, "tp_btf/sched_process_fork")
 		} else {
@@ -919,6 +927,7 @@ func Open() (*Consumer, error) {
 		l, err := link.AttachTracing(link.TracingOptions{Program: fentryProg})
 		if err == nil {
 			c.links = append(c.links, l)
+			c.countProg("tracing:fentry/wake_up_new_task", fentryProg, nil)
 			fentryAttached = true
 			c.lineageForks = true
 			c.forkHooks = append(c.forkHooks, "fentry/wake_up_new_task")
@@ -935,8 +944,8 @@ func Open() (*Consumer, error) {
 	// only when it cannot be, and their events say so, so the receipt
 	// counts every command line the kernel did not deliver.
 	execTracepointAttached := false
-	if execProg, ok := coll.Programs[execTracepointProgram]; ok {
-		l, err := link.AttachTracing(link.TracingOptions{Program: execProg})
+	if _, ok := coll.Programs[execTracepointProgram]; ok {
+		l, err := c.attachTracing(coll, execTracepointProgram)
 		if err == nil {
 			c.links = append(c.links, l)
 			execTracepointAttached = true
@@ -950,8 +959,8 @@ func Open() (*Consumer, error) {
 	// Who closed each written file (fentry/__fput), for fanotify's
 	// exited-closer attribution. Best-effort: without it no exited closer
 	// is attributed, and the caller records why.
-	if prog, ok := coll.Programs["fentry___fput"]; ok {
-		if l, err := link.AttachTracing(link.TracingOptions{Program: prog}); err == nil {
+	if _, ok := coll.Programs["fentry___fput"]; ok {
+		if l, err := c.attachTracing(coll, "fentry___fput"); err == nil {
 			c.closeLink = l
 		} else {
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: fentry/__fput attach failed (%s); a close-write read after its closer exited is not attributed\n", verboseErr(err))
@@ -1012,6 +1021,18 @@ func Open() (*Consumer, error) {
 		// is a kprobe on entry.
 		var l link.Link
 		var err error
+		if tp := coll.Programs[kretprobeTwins[progName]]; tp != nil {
+			// A kprobe session in place of the kretprobe: no instance
+			// pool to drain (tracing_misses_linux.go).
+			sl, serr := link.KprobeMulti(tp, link.KprobeMultiOptions{Symbols: []string{kprobeSyms[i]}, Session: true})
+			if serr == nil {
+				c.links = append(c.links, sl)
+				c.countProg("return:"+kprobeSyms[i], tp, sl)
+				attachedProgs[progName] = true
+				continue
+			}
+			fmt.Fprintf(os.Stderr, "cilock-ebpf: kprobe.session/%s attach failed (%s); the kretprobe stays\n", kprobeSyms[i], verboseErr(serr))
+		}
 		if strings.HasPrefix(progName, "kretprobe_") {
 			var viaTracefs bool
 			l, viaTracefs, err = c.attachKretprobe(kprobeSyms[i], prog, linkInfoMissed)
@@ -1031,6 +1052,14 @@ func Open() (*Consumer, error) {
 			continue // non-essential syscall absent on this kernel
 		}
 		c.links = append(c.links, l)
+		// The link's missed count is read with the kprobe links; the
+		// program's own (another kprobe program running on the CPU, a
+		// map syscall holding bpf_prog_active) only here.
+		kind := "entry:"
+		if strings.HasPrefix(progName, "kretprobe_") {
+			kind = "return:"
+		}
+		c.countProg(kind+kprobeSyms[i], prog, nil)
 		attachedProgs[progName] = true
 		if isOpenFamilySymbol(kprobeSyms[i]) {
 			openatAttached++
@@ -1073,6 +1102,7 @@ func Open() (*Consumer, error) {
 		})
 		if tpErr == nil {
 			c.links = append(c.links, tpLink)
+			c.countProg("tracing:raw_tp/sched_process_fork", forkProg, nil)
 		} else {
 			// Surface loud: without this the fork-chain watch
 			// propagation falls back to the other fork hooks + the
@@ -1100,6 +1130,7 @@ func Open() (*Consumer, error) {
 		switchLink, sErr := link.AttachTracing(link.TracingOptions{Program: switchProg})
 		if sErr == nil {
 			c.links = append(c.links, switchLink)
+			c.countProg("tracing:tp_btf/sched_switch", switchProg, nil)
 		} else {
 			// Non-fatal: existing fork hooks still propagate; the
 			// race window just isn't closed for the rare cases.
@@ -1400,6 +1431,7 @@ func (c *Consumer) ProbesMissed() ProbeMisses {
 		}
 	}
 	c.openCaptureMisses(&m)
+	c.countedMisses(&m)
 	read(c.entryProbes, &m.EntriesUnmeasured, "entry")
 	read(c.pmuReturns, &m.ReturnsUnmeasured, "return")
 	if len(c.tracefsReturns) > 0 {

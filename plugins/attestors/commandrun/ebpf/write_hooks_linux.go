@@ -108,7 +108,9 @@ func pruneWriteHooks(spec *ebpf.CollectionSpec, funcArgs func(name string) (int,
 // not-applicable channel programs.
 func pruneForKernel(spec *ebpf.CollectionSpec, funcArgs func(name string) (int, bool)) (notInKernel []string, born map[string]string) {
 	notInKernel = pruneWriteHooks(spec, funcArgs)
-	return notInKernel, pruneBornHooks(spec, funcArgs)
+	born = pruneBornHooks(spec, funcArgs)
+	pruneTwins(spec, funcArgs)
+	return notInKernel, born
 }
 
 // kernelFuncArgs is funcArgs from the running kernel's BTF; with no kernel

@@ -181,34 +181,69 @@ func bornKprobeOnly() []string {
 	return out
 }
 
-// dropBornKprobeTwins deletes the kprobe split's programs from spec: a kernel
-// that cannot preempt a trampoline program keeps the fentry hooks, and the
+// twinGroups are the programs only a kernel that can preempt a trampoline
+// program uses, in the groups a load failure drops together: the kprobe
+// sessions (their kfuncs changed signature in 7.0) and the born ledger's
+// kprobe split.
+func twinGroups() [][]string {
+	sessions := make([]string, 0, len(tracingTwins)+len(kretprobeTwins))
+	for _, t := range tracingTwins {
+		sessions = append(sessions, t.prog)
+	}
+	for _, t := range kretprobeTwins {
+		sessions = append(sessions, t)
+	}
+	sort.Strings(sessions)
+	return [][]string{sessions, bornKprobeOnly()}
+}
+
+// dropBornKprobeTwins deletes every twin program from spec: a kernel that
+// cannot preempt a trampoline program keeps the trampoline hooks, and the
 // twins would only cost load time (and, before task storage reached kprobe
 // programs, the load itself).
 func dropBornKprobeTwins(spec *ebpf.CollectionSpec) {
-	for _, name := range bornKprobeOnly() {
-		delete(spec.Programs, name)
+	for _, g := range twinGroups() {
+		for _, name := range g {
+			delete(spec.Programs, name)
+		}
 	}
 }
 
-// loadWithBornKprobeFallback loads spec; when the load fails on a program of
-// the kprobe split (a kernel whose kprobe programs may not use task storage,
-// say), it drops them and loads again, so the ledger keeps its fentry hooks
-// and their misses stay counted, instead of the tracer failing to start.
+// loadWithBornKprobeFallback loads spec; when the load fails on a twin
+// program (a kernel whose kprobe programs may not use task storage, or whose
+// session kfuncs differ), it drops that program's group and loads again, so
+// those hooks stay trampoline programs and their misses stay counted, instead
+// of the tracer failing to start.
 func loadWithBornKprobeFallback(spec *ebpf.CollectionSpec, load func(*ebpf.CollectionSpec) (*ebpf.Collection, error)) (*ebpf.Collection, error) {
-	coll, err := load(spec)
-	if err == nil {
-		return coll, nil
-	}
-	text := verboseErr(err)
-	for _, name := range bornKprobeOnly() {
-		if _, ok := spec.Programs[name]; ok && strings.Contains(text, name) {
-			fmt.Fprintf(os.Stderr, "cilock-ebpf: the born ledger's kprobe programs did not load (%s); its hooks stay fentry\n", firstLine(text))
-			dropBornKprobeTwins(spec)
-			return load(spec)
+	for range twinGroups() {
+		coll, err := load(spec)
+		if err == nil {
+			return coll, nil
+		}
+		text := verboseErr(err)
+		g := twinGroupNamedIn(spec, text)
+		if g == nil {
+			return nil, err
+		}
+		fmt.Fprintf(os.Stderr, "cilock-ebpf: twin programs did not load (%s); those hooks stay trampoline programs\n", firstLine(text))
+		for _, name := range g {
+			delete(spec.Programs, name)
 		}
 	}
-	return nil, err
+	return load(spec)
+}
+
+// twinGroupNamedIn is the twin group with a program in spec that the load
+// error names, or nil.
+func twinGroupNamedIn(spec *ebpf.CollectionSpec, text string) []string {
+	for _, g := range twinGroups() {
+		for _, name := range g {
+			if _, ok := spec.Programs[name]; ok && strings.Contains(text, name) {
+				return g
+			}
+		}
+	}
+	return nil
 }
 
 // attachBornKprobe attaches hook's kprobe twin when this kernel can preempt a

@@ -131,7 +131,19 @@ func TestNestedPidNamespaceAdmission(t *testing.T) {
 	// Lost ring or probe events are a different bug; they would make the
 	// count below fail for a reason this test does not name.
 	assert.Zero(t, d.RingbufOpenatDrops, "ring buffer dropped openat events")
-	assert.Zero(t, d.ProbeEventsMissed, "kprobes missed events")
+	// security_file_open's path stash is a fentry on every kernel (bpf_d_path
+	// is for tracing programs only), so on a kernel that can preempt one it
+	// can skip runs; the trace declares them (probe-events-missed). A skipped
+	// stash costs an open its kernel path, not the open, and the exact count
+	// below still catches a path resolved wrongly. Any other miss is a
+	// different bug.
+	var missed uint64
+	for k, n := range d.ProbeEventsMissedBy {
+		if k != "tracing:fentry/security_file_open" {
+			missed += n
+		}
+	}
+	assert.Zero(t, missed, "probes missed events: %v", d.ProbeEventsMissedBy)
 	assert.Zero(t, d.EventsRejectedByUserspace, "events the kernel admitted were rejected by userspace")
 	assert.Zero(t, d.ExecsRejectedByUserspace, "execs the kernel admitted were rejected by userspace")
 	// RED-STRIP-BEGIN fields the fix adds

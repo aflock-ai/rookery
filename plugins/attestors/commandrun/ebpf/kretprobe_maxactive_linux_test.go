@@ -170,6 +170,9 @@ func TestProbesMissedBefore67ReadsKprobeProfile(t *testing.T) {
 	if _, _, err := readTracefsMissed("none"); err != nil {
 		t.Skipf("tracefs unavailable: %v", err)
 	}
+	// Before 6.7 a kernel runs the trampoline hooks (no preempt=lazy), and a
+	// twin's kprobe link could not report its count either.
+	t.Setenv(tracingPreemptEnv, "0")
 	prev := probeMissedFromLinkInfo
 	probeMissedFromLinkInfo = func() bool { return false }
 	t.Cleanup(func() { probeMissedFromLinkInfo = prev })

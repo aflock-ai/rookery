@@ -110,10 +110,10 @@ func TestMmapReturnProbeHasRoomForConcurrentMappers(t *testing.T) {
 	if mmapLink == nil {
 		t.Skip("no mmap return probe attached on this kernel")
 	}
-	before, _, _ := linkMissed(mmapLink, true)
+	before, _ := twinLinkMissed(mmapLink, true)
 	mappers := 4*runtime.NumCPU() + 32
 	mmapConcurrently(t, mappers)
-	after, _, ok := linkMissed(mmapLink, true)
+	after, ok := twinLinkMissed(mmapLink, true)
 	if !ok {
 		t.Fatal("the mmap return probe's missed count is not readable on 6.7+")
 	}
@@ -123,8 +123,15 @@ func TestMmapReturnProbeHasRoomForConcurrentMappers(t *testing.T) {
 	}
 }
 
-// mmapReturnLink is the consumer's mmap return probe link, by either route.
+// mmapReturnLink is the consumer's mmap return probe link, by any route: a
+// kretprobe through the PMU or tracefs, or the kprobe session that replaces
+// it where the kernel has one (kretprobeTwins).
 func mmapReturnLink(c *Consumer) link.Link {
+	for _, p := range c.counted {
+		if p.link != nil && strings.HasPrefix(p.label, "return:") && strings.HasSuffix(p.label, "_sys_mmap") {
+			return p.link
+		}
+	}
 	for _, l := range append(append([]link.Link{}, c.pmuReturns...), c.tracefsReturns...) {
 		if _, fn, ok := linkMissed(l, true); ok && strings.HasSuffix(fn, "_sys_mmap") {
 			return l

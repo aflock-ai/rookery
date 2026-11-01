@@ -3284,6 +3284,42 @@ int BPF_PROG(fexit_backing_file_write_iter, struct file *file, void *iter, void 
     return 0;
 }
 
+// The write hooks as kprobe sessions, for a kernel that can preempt a
+// trampoline program (userspace attaches one set or the other). A fexit runs
+// under migrate_disable only, and a task preempted inside it keeps the
+// program's per-CPU recursion count raised, so every other task's write on
+// that CPU skips it. A session program runs at the function's entry and at
+// its return through fprobe, whose handlers run with preemption off
+// (fprobe_return: preempt_disable_notrace), and the entry's cookie lives on
+// the task's own function-graph stack, so there is no pool to drain. The
+// entry keeps the struct file the call was given; the return emits with the
+// call's result. Both kfuncs take the context from 7.0 on; a kernel whose
+// kfuncs differ fails the twins' load, and userspace keeps the fexits.
+extern bool bpf_session_is_return(void *ctx) __ksym __weak;
+extern __u64 *bpf_session_cookie(void *ctx) __ksym __weak;
+
+#define CILOCK_WROTE_SESSION(name, fn, argn, op)                            \
+    SEC("kprobe.session/" #fn)                                             \
+    int name(struct pt_regs *ctx)                                          \
+    {                                                                      \
+        __u64 *cookie = bpf_session_cookie(ctx);                           \
+        if (!cookie) return 1;                                             \
+        if (!bpf_session_is_return(ctx)) {                                 \
+            *cookie = (__u64)PT_REGS_PARM##argn(ctx);                      \
+            return 0;                                                      \
+        }                                                                  \
+        emit_wrote((struct file *)*cookie, (long)PT_REGS_RC(ctx), op);     \
+        return 0;                                                          \
+    }
+
+CILOCK_WROTE_SESSION(ksession_vfs_write, vfs_write, 1, WROTE_WRITE)
+CILOCK_WROTE_SESSION(ksession_vfs_writev, vfs_writev, 1, WROTE_WRITEV)
+CILOCK_WROTE_SESSION(ksession_vfs_copy_file_range, vfs_copy_file_range, 3, WROTE_COPY_RANGE)
+CILOCK_WROTE_SESSION(ksession_do_splice_direct, do_splice_direct, 3, WROTE_SPLICE_DIR)
+CILOCK_WROTE_SESSION(ksession_do_splice, do_splice, 3, WROTE_SPLICE)
+CILOCK_WROTE_SESSION(ksession_vfs_iter_write, vfs_iter_write, 1, WROTE_ITER_WRITE)
+CILOCK_WROTE_SESSION(ksession_backing_file_write_iter, backing_file_write_iter, 1, WROTE_BACKING)
+
 // vm_mmap_pgoff(file, addr, len, prot, flag, pgoff) is where the mmap
 // syscall hands the kernel the struct file it took a reference on, so the
 // file named here is the one mapped even if another thread dup2s over the
@@ -3322,6 +3358,28 @@ SEC("kretprobe/__x64_sys_mmap")
 int BPF_KRETPROBE(kretprobe_mmap_x64, long ret)
 {
     mmap_syscall_return();
+    return 0;
+}
+
+// The same return as a kprobe session, on a kernel that has them (7.0): a
+// kretprobe draws its return instance from a pool every in-flight mmap on
+// the host shares, and mmaps parked on mmap_lock drain it (39 skipped
+// returns in the ubuntu2604 cell's nested pid namespace test). A skipped
+// return leaves the marker for the next kernel mapping on the thread. The
+// session keeps nothing per call but the task's own function-graph frame.
+SEC("kprobe.session/__arm64_sys_mmap")
+int ksession_mmap_arm64(struct pt_regs *ctx)
+{
+    if (bpf_session_is_return(ctx))
+        mmap_syscall_return();
+    return 0;
+}
+
+SEC("kprobe.session/__x64_sys_mmap")
+int ksession_mmap_x64(struct pt_regs *ctx)
+{
+    if (bpf_session_is_return(ctx))
+        mmap_syscall_return();
     return 0;
 }
 
@@ -3834,8 +3892,8 @@ struct {
     __type(value, __u64);
 } closer_overflow SEC(".maps");
 
-SEC("fentry/__fput")
-int BPF_PROG(fentry___fput, struct file *file)
+static __always_inline int
+fput_hook(struct file *file)
 {
     if (!file || !(BPF_CORE_READ(file, f_mode) & CILOCK_FMODE_WRITE))
         return 0;
@@ -3876,6 +3934,20 @@ int BPF_PROG(fentry___fput, struct file *file)
     else
         v->other = 1;
     return 0;
+}
+
+SEC("fentry/__fput")
+int BPF_PROG(fentry___fput, struct file *file)
+{
+    return fput_hook(file);
+}
+
+// The closer hook as a kprobe, for a kernel that can preempt a trampoline
+// program (see the write hooks' kprobe sessions): it runs with preemption off.
+SEC("kprobe/__fput")
+int BPF_KPROBE(kprobe___fput, struct file *file)
+{
+    return fput_hook(file);
 }
 
 // ───── kprobe/wake_up_new_task — canonical fork hook ────────────
@@ -4840,6 +4912,26 @@ int BPF_PROG(fexit_finish_open_witness, struct file *file, struct dentry *dentry
     if (file && ret == 0) witness_completed_open(file);
     return 0;
 }
+
+// The witness as kprobe sessions, for a kernel that can preempt a trampoline
+// program (see the write hooks' kprobe sessions above).
+#define CILOCK_WITNESS_SESSION(name, fn, argn)                              \
+    SEC("kprobe.session/" #fn)                                             \
+    int name(struct pt_regs *ctx)                                          \
+    {                                                                      \
+        __u64 *cookie = bpf_session_cookie(ctx);                           \
+        if (!cookie) return 1;                                             \
+        if (!bpf_session_is_return(ctx)) {                                 \
+            *cookie = (__u64)PT_REGS_PARM##argn(ctx);                      \
+            return 0;                                                      \
+        }                                                                  \
+        struct file *file = (struct file *)*cookie;                        \
+        if (file && (int)PT_REGS_RC(ctx) == 0) witness_completed_open(file); \
+        return 0;                                                          \
+    }
+
+CILOCK_WITNESS_SESSION(ksession_vfs_open_witness, vfs_open, 2)
+CILOCK_WITNESS_SESSION(ksession_finish_open_witness, finish_open, 1)
 
 // V2 Phase 8 stage 3: fentry/wake_up_new_task. Same semantics as the
 // kprobe below, but fentry args are BTF-typed trusted pointers — so

@@ -24,7 +24,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -100,19 +102,50 @@ func TestEBPFPreemptedProgramsLoseNothing(t *testing.T) {
 			name, rank, total.Opens, emitted, d.ProbeEventsMissed, d.ProbeEventsMissedBy, hook, total.Nivcsw)
 	}
 
+	// preempt-hooks names every program that skipped runs, per pass.
+	hooks := func(name string, d TraceDiagnostics) {
+		keys := make([]string, 0, len(d.ProbeEventsMissedBy))
+		for k := range d.ProbeEventsMissedBy {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Printf("kmx-table: preempt-hooks: %s | %s | %d\n", name, k, d.ProbeEventsMissedBy[k])
+		}
+	}
+	fmt.Printf("kmx-table: preempt-hooks: capture | program | skipped runs\n")
+
 	// The capture as it was before the kernel's preemption model was read:
 	// fexit opens and fentry ledger hooks. Measured, not asserted: on a
 	// kernel that preempts kernel code these count the runs the kernel
 	// skipped, which is what the capture below must not do.
 	t.Run("trampoline capture", func(t *testing.T) {
 		t.Setenv("CILOCK_TRACING_PREEMPTIBLE", "0")
-		d, total := preemptWorkload(t)
+		d, total, _ := preemptWorkload(t)
 		row("trampoline", d, total)
+		hooks("trampoline", d)
 	})
 
-	d, total := preemptWorkload(t)
+	d, total, cov := preemptWorkload(t)
 	row("default", d, total)
-	assert.Zero(t, d.ProbeEventsMissed, "probe runs skipped: %v", d.ProbeEventsMissedBy)
+	hooks("default", d)
+	// Every hook with a twin that runs with preemption off must skip
+	// nothing. The rest (preemptCountedOnly) may skip on a preemptible
+	// kernel, and then the trace must say so.
+	for k, n := range d.ProbeEventsMissedBy {
+		if !preemptCountedOnly(k) {
+			assert.Zero(t, n, "%s skipped runs", k)
+		}
+	}
+	if d.ProbeEventsMissed > 0 {
+		declared := false
+		if cov != nil {
+			for _, g := range cov.Gaps {
+				declared = declared || (g.Kind == GapProbeEventsMissed && g.Count == d.ProbeEventsMissed)
+			}
+		}
+		assert.True(t, declared, "%d skipped runs %v and no %s gap of that count", d.ProbeEventsMissed, d.ProbeEventsMissedBy, GapProbeEventsMissed)
+	}
 	assert.Zero(t, d.ProbesMissedUnmeasured, "probes whose misses could not be read")
 	assert.Zero(t, d.RingbufOpenatDrops, "ring buffer dropped opens")
 	if assert.NotNil(t, d.Capture, "no capture diagnostics") {
@@ -135,9 +168,23 @@ func TestEBPFPreemptedProgramsLoseNothing(t *testing.T) {
 	}
 }
 
+// preemptCountedOnly is a ProbeEventsMissedBy key whose program has no twin,
+// so a preemptible kernel can skip it and the trace counts what it skipped:
+// the fork, exec and path-identity programs, and security_file_open's path
+// stash (bpf_d_path is for tracing programs only).
+func preemptCountedOnly(key string) bool {
+	for _, p := range []string{"tracing:fentry/security_path_", "tracing:fentry/wake_up_new_task", "tracing:tp_btf/sched_process_",
+		"tracing:raw_tp/sched_process_fork", "tracing:fentry/security_file_open"} {
+		if strings.HasPrefix(key, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // preemptWorkload traces the pinned workers once and returns the trace's
-// diagnostics and the workers' own counts.
-func preemptWorkload(t *testing.T) (TraceDiagnostics, preemptWorkerResult) {
+// diagnostics, its coverage and the workers' own counts.
+func preemptWorkload(t *testing.T) (TraceDiagnostics, preemptWorkerResult, *TraceCoverage) {
 	t.Helper()
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o777))
@@ -165,7 +212,7 @@ func preemptWorkload(t *testing.T) (TraceDiagnostics, preemptWorkerResult) {
 	// Vacuity: the workers must actually have taken the CPU from each other.
 	require.GreaterOrEqual(t, total.Nivcsw, int64(20), "the pinned workers were never preempted; the test proved nothing")
 	require.Equal(t, preemptWorkers*(preemptOpens+preemptCreates), total.Opens, "a worker's open failed")
-	return d, total
+	return d, total, rc.Summary.Coverage
 }
 
 // preemptRole is the traced side: the launcher starts the pinned workers and
@@ -208,7 +255,10 @@ func preemptRole(t *testing.T, role string) {
 			continue
 		}
 		// A birth (security_file_open's longest path), a write permission
-		// check and a death: the born ledger's hooks.
+		// check, a write, a close of a written file, a rename and a death:
+		// the born ledger's hooks, the write and closer hooks and the path
+		// identities. Every fourth also forks and execs, for the fork and
+		// exec programs.
 		name := filepath.Join(dir, fmt.Sprintf("w%d-%d", idx, i))
 		fd, err = unix.Openat(unix.AT_FDCWD, name, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC, 0o644)
 		require.NoError(t, err)
@@ -216,7 +266,11 @@ func preemptRole(t *testing.T, role string) {
 		_, err = unix.Write(fd, buf)
 		require.NoError(t, err)
 		_ = unix.Close(fd)
-		require.NoError(t, unix.Unlink(name))
+		require.NoError(t, unix.Rename(name, name+".r"))
+		require.NoError(t, unix.Unlink(name+".r"))
+		if (i/every)%4 == 0 {
+			require.NoError(t, exec.Command("/bin/true").Run())
+		}
 	}
 	var ru unix.Rusage
 	require.NoError(t, unix.Getrusage(unix.RUSAGE_THREAD, &ru))
