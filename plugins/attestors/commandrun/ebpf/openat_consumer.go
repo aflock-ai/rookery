@@ -127,17 +127,21 @@ const (
 	openatPathOff = openatEventSize - maxPath
 
 	// execve_event: hdr(32) + comm(16) + argv_len(4) + flags(4) + filename(4096)
-	// = 4152 fixed bytes, then argv_len bytes of argv. The kernel emits the
-	// record at its actual length (#12594), so execveEventSize is the
-	// minimum, not the maximum.
-	execveEventSize = cilockHdrSize + taskCommLen + 4 + 4 + maxPath
+	// + img_ino(8) + img_dev(4) + kpath_len(4) + kpath(256) = 4424 fixed bytes,
+	// then argv_len bytes of argv. The kernel emits the record at its actual
+	// length (#12594), so execveEventSize is the minimum, not the maximum.
+	execveEventSize = cilockHdrSize + taskCommLen + 4 + 4 + maxPath + 8 + 4 + 4 + execKPathLen
+	// execKPathLen is the kernel-side d_path buffer (CLOSE_PATH_LEN).
+	execKPathLen = 256
 	// execArgvMax is MAX_ARG_STRLEN, the kernel-side argv buffer.
 	execArgvMax = 131072
 
 	// execve_event.flags (#12594).
-	execFlagArgvTruncated = 1 // argv longer than the buffer; what fits was copied
-	execFlagArgvUnread    = 2 // argv not delivered by the kernel; Argv is empty
-	execFlagFromEntry     = 4 // emitted by the syscall-entry kprobe fallback, not the tracepoint
+	execFlagArgvTruncated = 1  // argv longer than the buffer; what fits was copied
+	execFlagArgvUnread    = 2  // argv not delivered by the kernel; Argv is empty
+	execFlagFromEntry     = 4  // emitted by the syscall-entry kprobe fallback, not the tracepoint
+	execFlagKPath         = 8  // kpath is the kernel's d_path of the image the exec opened
+	execFlagImageID       = 16 // img_ino / img_dev identify the image the exec opened
 
 	// execTracepointProgram records execs at tp_btf/sched_process_exec,
 	// after the exec succeeded, with argv from the new mm. When it attaches,
@@ -346,6 +350,16 @@ type ExecveEvent struct {
 	ArgvTruncated bool
 	ArgvUnread    bool
 	FromEntry     bool
+	// KPath is the kernel's d_path of the file the exec opened, taken at
+	// fentry/security_file_open, and ImageIno / ImageDev (ImageIDValid) its
+	// inode. Both are set only when that file is the one the exec ran (no #!
+	// or binfmt_misc interpreter replaced it). An execveat on a descriptor
+	// has Filename "/dev/fd/N[/rel]", a name that in cilock's process is
+	// cilock's descriptor; KPath is then the only name the image has.
+	KPath        string
+	ImageIno     uint64
+	ImageDev     uint64 // stat(2) encoding (userDev)
+	ImageIDValid bool
 }
 
 // FileOpEvent covers SYS_UNLINKAT, SYS_RENAMEAT2, SYS_FCHMODAT, SYS_LINKAT.
@@ -2217,7 +2231,9 @@ func decodeExecveEvent(raw []byte) (*ExecveEvent, error) {
 	const argvLenOff = commOff + taskCommLen
 	const flagsOff = argvLenOff + 4
 	const fileOff = flagsOff + 4
-	const argvOff = fileOff + maxPath
+	const imgOff = fileOff + maxPath
+	const kpathOff = imgOff + 16
+	const argvOff = kpathOff + execKPathLen
 	argvLen := int(binary.LittleEndian.Uint32(raw[argvLenOff:]))
 	if argvLen > execArgvMax {
 		argvLen = execArgvMax // never trust a length past the buffer
@@ -2234,6 +2250,16 @@ func decodeExecveEvent(raw []byte) (*ExecveEvent, error) {
 		ArgvTruncated: flags&execFlagArgvTruncated != 0,
 		ArgvUnread:    flags&execFlagArgvUnread != 0,
 		FromEntry:     flags&execFlagFromEntry != 0,
+	}
+	if flags&execFlagKPath != 0 {
+		if n := int(binary.LittleEndian.Uint32(raw[imgOff+12:])); n > 0 && n <= execKPathLen {
+			ev.KPath = readCStr(raw[kpathOff : kpathOff+n])
+		}
+	}
+	if flags&execFlagImageID != 0 {
+		ev.ImageIno = binary.LittleEndian.Uint64(raw[imgOff:])
+		ev.ImageDev = userDev(binary.LittleEndian.Uint32(raw[imgOff+8:]))
+		ev.ImageIDValid = true
 	}
 	return ev, nil
 }

@@ -18,6 +18,7 @@
 package commandrun
 
 import (
+	"syscall"
 	"testing"
 
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
@@ -33,13 +34,21 @@ import (
 // for it, so anything recorded must have come from the event.
 const execTestDeadPID = 4194303
 
+// execEvent is a tracepoint exec event. Like the kernel's, it carries the
+// identity of the image the exec opened: here the file at filename when the
+// event is made, if there is one.
 func execEvent(pid uint32, filename, comm string, argv string) *ebpf.ExecveEvent {
-	return &ebpf.ExecveEvent{
+	ev := &ebpf.ExecveEvent{
 		EventHeader: ebpf.EventHeader{PID: pid, TGID: pid, PPID: 1},
 		Comm:        comm,
 		Filename:    filename,
 		Argv:        []byte(argv),
 	}
+	var st syscall.Stat_t
+	if filename != "" && syscall.Stat(filename, &st) == nil {
+		ev.ImageIno, ev.ImageDev, ev.ImageIDValid = st.Ino, st.Dev, true
+	}
+	return ev
 }
 
 func TestEBPFExec_CmdlineComesFromTheEventNotProc(t *testing.T) {

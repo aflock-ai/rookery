@@ -229,6 +229,9 @@ type ptraceContext struct {
 	// the tracee held, so it never counts here.
 	execCmdlinesUnread    uint64
 	execCmdlinesTruncated uint64
+	// execImagesUnnamed: eBPF descriptor execs (execveat on an fd) whose
+	// image the kernel did not name; their program is withheld.
+	execImagesUnnamed uint64
 
 	// stopQueue holds the reports nextStop has taken from the kernel and not
 	// yet handed to the loop; stopHead is the next one to hand out.

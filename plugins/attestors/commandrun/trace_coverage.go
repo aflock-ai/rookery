@@ -669,6 +669,10 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			addCount(GapWriteHooksMissing, uint64(len(d.EBPFWriteHooksMissing)), fmt.Sprintf("write-path probes this kernel "+
 				"did not take: %v; written files were judged by the name each write was recorded under, not by the file "+
 				"the kernel wrote, so a file renamed over a written name can stand in for it", d.EBPFWriteHooksMissing))
+			addCount(GapExecsUndigested, d.ExecsUndigested,
+				"execs with no image digest: a program the collector could not hash, an unlinked image (a memfd) whose "+
+					"/proc/<pid>/exe was gone or another inode, or an execveat on a descriptor whose image the kernel did not "+
+					"name, recorded with no program; what those processes ran is not identified")
 			addCount(GapProcessesGroupOnly, d.ProcessesGroupOnly,
 				"processes the kernel admitted by pid-number heuristics (watched_pids or the ancestor walk) whose descent "+
 					"from the build userspace could not prove; their events are in the trace and flagged")
@@ -795,6 +799,19 @@ func closersUnattributedGapCount(d TraceDiagnostics) uint64 {
 // there, so it is not one of the reads H4 is about (formal/vuln-verdict):
 // recorded, and counted apart from opens-unhashed (countUnhashedOpens).
 const reasonPseudoFS = "pseudo-filesystem"
+
+// countExecsUndigested counts the execs a trace holds no image digest for: a
+// recorded program without a ProgramDigest, plus the execs whose program was
+// withheld (unnamed). Each one is coverage gap execs-undigested.
+func countExecsUndigested(processes []ProcessInfo, unnamed uint64) uint64 {
+	n := unnamed
+	for i := range processes {
+		if processes[i].Program != "" && processes[i].ProgramDigest == nil {
+			n++
+		}
+	}
+	return n
+}
 
 // countUnhashedOpens returns the unhashed opens that may have read package
 // bytes (opens-unhashed) and, apart, those on a kernel-generated filesystem

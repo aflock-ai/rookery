@@ -1320,6 +1320,14 @@ type TraceDiagnostics struct {
 	ExecCmdlinesUnread    uint64 `json:"execCmdlinesUnread,omitempty"`
 	ExecCmdlinesTruncated uint64 `json:"execCmdlinesTruncated,omitempty"`
 
+	// ExecsUndigested counts the eBPF backend's execs with no image digest:
+	// a recorded program the collector could not hash (gone before it was
+	// reached, an unlinked image whose process had exited or whose
+	// /proc/<pid>/exe was another inode), and a descriptor exec whose image
+	// the kernel did not name, recorded with no program at all. Each is
+	// coverage gap execs-undigested.
+	ExecsUndigested uint64 `json:"execsUndigested,omitempty"`
+
 	// EBPFNamesUnverified counts renames, unlinks and chmods the kernel did
 	// not name: fentry/security_path_* is not attached on this kernel, its
 	// stash was full, or its walk of the object's name could not finish or
@@ -2259,6 +2267,9 @@ type CommandRun struct {
 	// writersCapture: the born ledger's health and verdicts, taken before
 	// the programs detached (applyWriterVerdicts); nil on the ptrace path.
 	writersCapture *WritersDiagnostics
+
+	// execImagesUnnamed: eBPF descriptor execs whose image had no kernel name.
+	execImagesUnnamed uint64
 
 	// fanotifySession holds the active fanotify integrity-gate
 	// handler when CILOCK_FANOTIFY enables it. nil on the BPF-only
@@ -4624,6 +4635,9 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.CacheReadsRecorded = r.cacheReadsRecorded
 			r.Summary.Diagnostics.ExecCmdlinesUnread = r.execCmdlinesUnread
 			r.Summary.Diagnostics.ExecCmdlinesTruncated = r.execCmdlinesTruncated
+			if r.resolvedTraceBackend == TraceBackendEBPF {
+				r.Summary.Diagnostics.ExecsUndigested = countExecsUndigested(r.Processes, r.execImagesUnnamed)
+			}
 			r.Summary.Diagnostics.EBPFNamesUnverified = r.ebpfNamesUnverified
 			r.Summary.Diagnostics.EBPFMmapsUnnamed = r.ebpfMmapsUnnamed
 			r.Summary.Diagnostics.EBPFSendHookAttached = r.ebpfSendHookAttached

@@ -966,6 +966,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	}
 	r.execCmdlinesUnread = pctx.execCmdlinesUnread
 	r.execCmdlinesTruncated = pctx.execCmdlinesTruncated
+	r.execImagesUnnamed = pctx.execImagesUnnamed
 	r.ebpfNamesUnverified = pctx.ebpfNamesUnverified
 	r.ebpfMmapsUnnamed = pctx.ebpfMmapsUnnamed
 	r.writtenFilesRecorded = pctx.writtenFilesRecorded
@@ -1343,14 +1344,65 @@ func recordEBPFExecve(pctx *ptraceContext, ev *ebpf.ExecveEvent) {
 type execProgramHash struct {
 	rec  *ProcessInfo
 	path string
+	// image, when set, is the exec'd image itself (/proc/<pid>/exe, opened
+	// when the event was recorded), hashed instead of path: the kernel's name
+	// of an unlinked image (a memfd) is reached by no path. ino / dev are the
+	// kernel's identity of the image; any other file is not hashed. With
+	// unlinked set and no image, nothing is hashed: path names no file.
+	unlinked bool
+	image    *os.File
+	ino, dev uint64
+	// idValid: the event carries the kernel's identity of the image (ino,
+	// dev), so whatever path names, the file hashed must be that inode: a
+	// file renamed over it after the exec, or a name that resolves somewhere
+	// else in cilock's process (a symlink to /proc/self/fd/N, an alternate
+	// spelling of a magic link), is not hashed. kernelNamed: path is the
+	// kernel's d_path, never hashed without that identity.
+	kernelNamed bool
+	idValid     bool
+	// fromEntry: the event came from the syscall-entry kprobe fallback, which
+	// carries no identity of any image; only there is the name hashed as a
+	// path (labelled not kernel-bound by run). A tracepoint event with no
+	// identity (an interpreted exec whose first open was not seen) records no
+	// digest.
+	fromEntry bool
 }
 
-// run hashes the path and records it beside the program, labelled as the
+// digest is the digest the job records: of the file at path, or of image
+// when it is the inode the kernel exec'd; nil otherwise.
+func (j *execProgramHash) digest(pctx *ptraceContext) cryptoutil.DigestSet {
+	var d cryptoutil.DigestSet
+	var id fileIdentity
+	var idOK bool
+	var err error
+	switch {
+	case j.unlinked && j.image == nil:
+		return nil
+	case j.unlinked:
+		defer func() { _ = j.image.Close() }()
+		d, id, idOK, err = pctx.digestFileWithIdentity(j.image)
+	case j.idValid:
+		d, id, idOK, err = pctx.digestWithIdentity(j.path)
+	case j.kernelNamed || !j.fromEntry:
+		return nil
+	default:
+		// The syscall-entry fallback: the path hash, labelled not
+		// kernel-bound by run.
+		d, _ = pctx.digestForPath(j.path)
+		return d
+	}
+	if err != nil || !idOK || id.ino != j.ino || id.dev != j.dev {
+		return nil
+	}
+	return d
+}
+
+// run hashes the program and records it beside the program, labelled as the
 // path hash. A record that by now names another program, or already carries a
 // digest, is left alone: Program and ProgramDigest describe the same bytes or
 // the digest stays empty.
 func (j *execProgramHash) run(pctx *ptraceContext) {
-	d, _ := pctx.digestForPath(j.path)
+	d := j.digest(pctx)
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 	if j.rec.Program != j.path || j.rec.ProgramDigest != nil {
@@ -1417,9 +1469,25 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 	// failed hash leaves the digest nil rather than leaving a digest of
 	// something else beside the name.
 	var job *execProgramHash
-	if ev.Filename != "" {
-		procInfo.setProgram(ev.Filename, nil)
-		job = &execProgramHash{rec: procInfo, path: ev.Filename}
+	if name, image, ok := execImageName(ev); !ok {
+		// A descriptor exec with no kernel name of its image: "/dev/fd/N"
+		// would name cilock's descriptor N. The program is withheld and
+		// counted, and /proc is not read: enrichFromProc would name the
+		// image from /proc/<pid>/exe, a link read after the fact.
+		pctx.execImagesUnnamed++
+		return nil
+	} else if name != "" {
+		procInfo.setProgram(name, nil)
+		job = &execProgramHash{rec: procInfo, path: name, unlinked: image, kernelNamed: name != ev.Filename,
+			ino: ev.ImageIno, dev: ev.ImageDev, idValid: ev.ImageIDValid, fromEntry: ev.FromEntry}
+		if image && ev.ImageIDValid {
+			// The image has no path (an unlinked file, a memfd). Open the
+			// process's own image now, while it is most likely alive; the job
+			// hashes it only if it is the inode the kernel exec'd.
+			if f, err := openForHashing(fmt.Sprintf("/proc/%d/exe", procInfo.ProcessID)); err == nil {
+				job.image = f
+			}
+		}
 	}
 
 	// /proc enrichment for the actually-loaded binary + environ + cmdline.
@@ -1433,6 +1501,52 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 		procInfo.setExeDigest(procInfo.ProgramDigest, ExeDigestSourcePathHash, ExeDigestDowngradeNotKernelBound)
 	}
 	return job
+}
+
+// execMagicName reports whether name resolves through a per-process magic
+// link: /dev/fd, /dev/std{in,out,err}, or /proc/{self,thread-self,<pid>}.
+// Read in cilock's process, such a name reaches cilock's files, not the
+// tracee's.
+func execMagicName(name string) bool {
+	name = filepath.Clean(name)
+	if name == "/dev/fd" || strings.HasPrefix(name, "/dev/fd/") {
+		return true
+	}
+	for _, s := range []string{"/dev/stdin", "/dev/stdout", "/dev/stderr"} {
+		if name == s || strings.HasPrefix(name, s+"/") {
+			return true
+		}
+	}
+	rest, ok := strings.CutPrefix(name, "/proc/")
+	if !ok {
+		return false
+	}
+	first, _, _ := strings.Cut(rest, "/")
+	if first == "self" || first == "thread-self" {
+		return true
+	}
+	_, err := strconv.ParseUint(first, 10, 32)
+	return err == nil
+}
+
+// execImageName is the program name an exec event records. The caller's name
+// (Filename) is kept unless it resolves through a per-process magic link
+// (execMagicName): an execveat on a descriptor is named "/dev/fd/N" or
+// "/dev/fd/N/rel" by the kernel, and an exec of /proc/self/fd/N names a magic
+// link, so in cilock's process either names cilock's file. Those take the
+// kernel's d_path of the image (KPath), and are not ok when the event carries
+// none. An ordinary file under /dev or /proc (a binary in /dev/shm) keeps its
+// name. image is true
+// when the kernel's name reaches no file by path (an unlinked image: d_path
+// appends " (deleted)"), so the image must be hashed through the process.
+func execImageName(ev *ebpf.ExecveEvent) (name string, image, ok bool) {
+	if ev.Filename == "" || !execMagicName(ev.Filename) {
+		return ev.Filename, false, true
+	}
+	if ev.KPath == "" {
+		return "", false, false
+	}
+	return ev.KPath, !strings.HasPrefix(ev.KPath, "/") || strings.HasSuffix(ev.KPath, " (deleted)"), true
 }
 
 // fanotifyDigestHolder is what the hasher pool asks before hashing an open

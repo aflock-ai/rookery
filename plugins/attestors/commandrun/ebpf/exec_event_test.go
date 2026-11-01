@@ -24,9 +24,14 @@ import (
 )
 
 // The exec event carries argv from the kernel (#12594): hdr(32) + comm(16) +
-// argv_len(4) + flags(4) + filename(4096) + argv(8192). Userspace never
-// reads /proc/<pid>/cmdline for it again, so the layout is the contract.
+// argv_len(4) + flags(4) + filename(4096) + img_ino(8) + img_dev(4) +
+// kpath_len(4) + kpath(256) + argv. Userspace never reads
+// /proc/<pid>/cmdline for it again, so the layout is the contract.
 func execEventBytes(comm, filename string, argv []byte, flags uint32) []byte {
+	return execEventBytesImage(comm, filename, "", 0, 0, argv, flags)
+}
+
+func execEventBytesImage(comm, filename, kpath string, ino uint64, dev uint32, argv []byte, flags uint32) []byte {
 	raw := make([]byte, execveEventSize+len(argv))
 	binary.LittleEndian.PutUint32(raw[0:], EVT_EXECVE)
 	binary.LittleEndian.PutUint32(raw[16:], 4242) // pid
@@ -36,12 +41,45 @@ func execEventBytes(comm, filename string, argv []byte, flags uint32) []byte {
 	binary.LittleEndian.PutUint32(raw[48:], uint32(len(argv)))
 	binary.LittleEndian.PutUint32(raw[52:], flags)
 	copy(raw[56:56+maxPath], filename)
-	copy(raw[56+maxPath:], argv)
+	img := 56 + maxPath
+	binary.LittleEndian.PutUint64(raw[img:], ino)
+	binary.LittleEndian.PutUint32(raw[img+8:], dev)
+	if kpath != "" {
+		binary.LittleEndian.PutUint32(raw[img+12:], uint32(len(kpath)+1)) // bpf_d_path counts the NUL
+	}
+	copy(raw[img+16:img+16+execKPathLen], kpath)
+	copy(raw[img+16+execKPathLen:], argv)
 	return raw
 }
 
+// execveat on a descriptor names no file: the kernel's filename is
+// "/dev/fd/N[/rel]", which in cilock names cilock's descriptor. The event
+// carries the kernel's own name and inode of the image it opened.
+func TestExecEvent_CarriesTheImageTheKernelOpened(t *testing.T) {
+	argv := []byte("scen\x00")
+	ev, err := decodeExecveEvent(execEventBytesImage("scen", "/dev/fd/3", "/memfd:scen (deleted)", 77, 0x2a, argv,
+		execFlagKPath|execFlagImageID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Filename != "/dev/fd/3" || ev.KPath != "/memfd:scen (deleted)" || !ev.ImageIDValid || ev.ImageIno != 77 || ev.ImageDev != 0x2a {
+		t.Fatalf("image decoded wrong: %+v", ev)
+	}
+	if !bytes.Equal(ev.Argv, argv) {
+		t.Fatalf("argv = %q, want %q", ev.Argv, argv)
+	}
+	// Without the flags the fields are not the kernel's: never decoded.
+	ev, err = decodeExecveEvent(execEventBytesImage("scen", "/dev/fd/3", "/stale", 77, 1, nil, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.KPath != "" || ev.ImageIDValid || ev.ImageIno != 0 {
+		t.Fatalf("unflagged image fields decoded: %+v", ev)
+	}
+}
+
 func TestExecEvent_CarriesArgvFromTheKernel(t *testing.T) {
-	if execveEventSize != 32+16+4+4+maxPath || execArgvMax != 131072 {
+	if execveEventSize != 32+16+4+4+maxPath+8+4+4+256 || execArgvMax != 131072 {
 		t.Fatalf("execveEventSize = %d, execArgvMax = %d: layout changed without this test", execveEventSize, execArgvMax)
 	}
 	argv := []byte("git\x00clone\x00--quiet\x00file:///srv/origin\x00checkout\x00")

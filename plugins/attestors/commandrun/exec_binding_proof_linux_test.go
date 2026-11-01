@@ -89,7 +89,7 @@ func TestEBPFExecve_NeverClaimsMappedImage(t *testing.T) {
 	linkOrSkip(t, exe, named)
 
 	pctx := newDigestTestContext(t)
-	recordEBPFExecve(pctx, &ebpf.ExecveEvent{
+	recordEBPFExecve(pctx, &ebpf.ExecveEvent{FromEntry: true,
 		EventHeader: ebpf.EventHeader{PID: uint32(self), PPID: 1},
 		Comm:        "test",
 		Filename:    named,
@@ -389,7 +389,7 @@ func TestEBPFExecve_ProgramPathAndDigestDescribeTheSameBytes(t *testing.T) {
 	}
 
 	pctx := newDigestTestContext(t)
-	recordEBPFExecve(pctx, &ebpf.ExecveEvent{
+	recordEBPFExecve(pctx, &ebpf.ExecveEvent{FromEntry: true,
 		EventHeader: ebpf.EventHeader{PID: uint32(self), PPID: 1},
 		Comm:        "sh",
 		Filename:    script,
@@ -436,7 +436,7 @@ func TestEBPFExecve_PathHashIsLabelledNotBorrowed(t *testing.T) {
 	// A pid that does not exist: /proc/<pid>/exe is unreadable, exactly the
 	// sub-millisecond-process case the fallback was written for.
 	const deadPID = 2147483000
-	recordEBPFExecve(pctx, &ebpf.ExecveEvent{EventHeader: ebpf.EventHeader{PID: deadPID, PPID: 1}, Comm: "short-lived", Filename: path})
+	recordEBPFExecve(pctx, &ebpf.ExecveEvent{FromEntry: true, EventHeader: ebpf.EventHeader{PID: deadPID, PPID: 1}, Comm: "short-lived", Filename: path})
 
 	pi := pctx.processes[deadPID]
 	if pi == nil {
@@ -499,7 +499,7 @@ func TestEBPFExecve_MappedImageDowngradesWithAReason(t *testing.T) {
 	self := os.Getpid()
 	exe := selfExe(t)
 	pctx := newDigestTestContext(t)
-	recordEBPFExecve(pctx, &ebpf.ExecveEvent{EventHeader: ebpf.EventHeader{PID: uint32(self), PPID: 1}, Comm: "test", Filename: exe})
+	recordEBPFExecve(pctx, &ebpf.ExecveEvent{FromEntry: true, EventHeader: ebpf.EventHeader{PID: uint32(self), PPID: 1}, Comm: "test", Filename: exe})
 
 	pi := pctx.processes[self]
 	if pi == nil {
@@ -535,7 +535,7 @@ func TestEBPFExecve_MappedImageNotAdoptedForAnotherInode(t *testing.T) {
 	copied := filepath.Join(dir, "tool-copy")
 	copyFile(t, exe, copied)
 	pctx := newDigestTestContext(t)
-	recordEBPFExecve(pctx, &ebpf.ExecveEvent{EventHeader: ebpf.EventHeader{PID: uint32(self), PPID: 1}, Comm: "test", Filename: copied})
+	recordEBPFExecve(pctx, &ebpf.ExecveEvent{FromEntry: true, EventHeader: ebpf.EventHeader{PID: uint32(self), PPID: 1}, Comm: "test", Filename: copied})
 
 	pi := pctx.processes[self]
 	if pi == nil {
@@ -759,7 +759,7 @@ func TestEBPFExecve_ASecondExecClearsThePreviousDigest(t *testing.T) {
 	}
 	pctx := newDigestTestContext(t)
 
-	recordEBPFExecve(pctx, &ebpf.ExecveEvent{
+	recordEBPFExecve(pctx, &ebpf.ExecveEvent{FromEntry: true,
 		EventHeader: ebpf.EventHeader{PID: uint32(self), PPID: 1},
 		Comm:        "first", Filename: first,
 	})
@@ -771,7 +771,7 @@ func TestEBPFExecve_ASecondExecClearsThePreviousDigest(t *testing.T) {
 	// Second exec of the same pid, naming an image that no longer exists.
 	// There is no digest to record for it.
 	gone := filepath.Join(dir, "already-cleaned-up")
-	recordEBPFExecve(pctx, &ebpf.ExecveEvent{
+	recordEBPFExecve(pctx, &ebpf.ExecveEvent{FromEntry: true,
 		EventHeader: ebpf.EventHeader{PID: uint32(self), PPID: 1},
 		Comm:        "second", Filename: gone,
 	})

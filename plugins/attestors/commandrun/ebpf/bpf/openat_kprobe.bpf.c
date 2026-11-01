@@ -152,7 +152,7 @@ struct {
 // and said nothing. The syscall-entry kprobes remain as the fallback for a
 // kernel without BTF tracepoints; they emit this layout with argv_len 0 and
 // EXEC_ARGV_UNREAD | EXEC_FROM_ENTRY set, so the gap is counted.
-// Fixed part: 32 (hdr) + 16 (comm) + 4 + 4 + 4096 = 4152 bytes, then argv_len
+// Fixed part: 32 (hdr) + 16 (comm) + 4 + 4 + 4096 + 8 + 4 + 4 + 256 = 4424 bytes, then argv_len
 // bytes of argv. The record is emitted at its actual length, so a short
 // command line costs the ring buffer what it is, not the 128 KiB maximum.
 // 128 KiB is MAX_ARG_STRLEN, the kernel's limit on one argument; a longer
@@ -161,12 +161,27 @@ struct {
 #define EXEC_ARGV_TRUNCATED 1  // argv longer than the buffer; what fits was copied
 #define EXEC_ARGV_UNREAD    2  // argv not delivered by the kernel; argv_len is 0
 #define EXEC_FROM_ENTRY     4  // emitted by the entry kprobe, not the tracepoint
+#define EXEC_KPATH          8  // kpath holds the kernel's d_path of the image the exec opened
+#define EXEC_IMAGE_ID      16  // img_ino / img_dev identify the image the exec opened
+// The image's own name and identity (exec-indirect, 2026-10-30). An execveat
+// on a descriptor has no pathname: the kernel names it "/dev/fd/N" or
+// "/dev/fd/N/rel", which in cilock's process names cilock's descriptor, not the
+// tracee's. kpath is the d_path fentry/security_file_open took of the file the
+// exec ran, and img_ino / img_dev its inode, when bprm->interp still equals
+// bprm->filename. When a #! or binfmt_misc interpreter replaced it, there is
+// no kpath, and img_ino / img_dev are the exec open just before the
+// interpreter's (exec_open_ring): a check on the caller's name, never a name.
+#define EXEC_KPATH_LEN 256
 struct execve_event {
     struct cilock_evt_hdr hdr;
     char comm[TASK_COMM_LEN];
     __u32 argv_len;
     __u32 flags;
     char filename[MAX_PATH];
+    __u64 img_ino;
+    __u32 img_dev;
+    __u32 kpath_len;
+    char kpath[EXEC_KPATH_LEN];
     char argv[EXEC_ARGV_MAX]; // NUL-separated, as /proc/<pid>/cmdline
 };
 
@@ -242,6 +257,7 @@ struct security_event {
 //       + 16384 = 16448 bytes
 
 #define CLOSE_PATH_LEN 256
+_Static_assert(CLOSE_PATH_LEN == EXEC_KPATH_LEN, "kpath is copied whole from a d_path_stash value");
 
 // Write event. Userspace resolves fd → path via /proc/<pid>/fd/<fd>.
 // Total: 24 + 16 + 16 = 56 bytes (no path; cheap; high-frequency)
@@ -385,6 +401,31 @@ struct {
     __type(key, int);
     __type(value, struct open_inflight);
 } open_inflight SEC(".maps");
+
+// The file an interpreted exec named (exec-indirect, Codex rounds 3 and 4).
+// A #! or binfmt_misc handler opens its interpreter while it handles the file
+// the caller named, so that file is the __FMODE_EXEC open immediately before
+// the interpreter's: fentry/security_file_open keeps a task's last
+// EXEC_OPENS such opens in order, and tp_btf/sched_process_exec takes the one
+// before bprm->file (the interpreter) and clears the ring. An open left by a
+// failed exec is never immediately before this exec's interpreter, because
+// this exec opened its own file in between. The ELF interpreter (ld.so) the
+// kernel opens for the interpreter comes after it and is not taken. A ring
+// that no longer holds bprm->file (more than EXEC_OPENS opens) gives no
+// identity, and userspace records no digest (fail closed, counted).
+#define EXEC_OPENS 4
+struct exec_opens {
+    __u64 file[EXEC_OPENS];
+    __u64 ino[EXEC_OPENS];
+    __u32 dev[EXEC_OPENS];
+    __u32 n; // opens recorded since the last exec; slot n % EXEC_OPENS is next
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __type(key, int);
+    __type(value, struct exec_opens);
+} exec_open_ring SEC(".maps");
 
 static __always_inline void
 bump_witness(__u32 bucket)
@@ -1704,6 +1745,10 @@ emit_execve(const char *filename)
     if (!ev) return;
 
     __builtin_memset(ev, 0, __builtin_offsetof(struct execve_event, filename));
+    ev->img_ino = 0;
+    ev->img_dev = 0;
+    ev->kpath_len = 0;
+    ev->kpath[0] = 0;
     fill_hdr(&ev->hdr, EVT_EXECVE, cur_pid, cur_tgid, cur_ppid);
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
     ev->flags = EXEC_ARGV_UNREAD | EXEC_FROM_ENTRY;
@@ -1718,6 +1763,13 @@ emit_execve(const char *filename)
 // arg_start..arg_end is argv exactly as /proc/<pid>/cmdline would show it.
 // A failed execve never gets here, and a second exec on the same pid is a
 // second event. The ancestry filter is the same one every other event uses.
+// The two binprm fields the image capture reads, matched to the running
+// kernel by name (CO-RE); the reduced x86 header keeps only filename.
+struct linux_binprm___img {
+    struct file *file;
+    const char *interp;
+} __attribute__((preserve_access_index));
+
 SEC("tp_btf/sched_process_exec")
 int BPF_PROG(tp_btf_sched_process_exec, struct task_struct *p, pid_t old_pid,
              struct linux_binprm *bprm)
@@ -1738,6 +1790,65 @@ int BPF_PROG(tp_btf_sched_process_exec, struct task_struct *p, pid_t old_pid,
         (void)bpf_probe_read_kernel_str(ev->filename, MAX_PATH, fn);
 
     __u32 flags = 0, len = 0;
+    ev->img_ino = 0;
+    ev->img_dev = 0;
+    ev->kpath_len = 0;
+    ev->kpath[0] = 0;
+    struct linux_binprm___img *b = (void *)bprm;
+    struct file *img = BPF_CORE_READ(b, file);
+    struct exec_opens *eo = bpf_task_storage_get(&exec_open_ring,
+        bpf_get_current_task_btf(), 0, 0);
+    int named = img && fn && (const char *)BPF_CORE_READ(b, interp) == fn;
+    if (!named && img && eo) {
+        // An interpreter replaced the image: the file the caller named is
+        // the exec open just before the interpreter's (bprm->file), and only
+        // when it is the FIRST exec open since the task's last exec. With
+        // nested interpreters (A -> B -> /bin/sh) the open before /bin/sh is
+        // B: taking it would let a caller who swaps A's pathname for a link
+        // to B pass the userspace check with B's bytes (Codex round 6). An
+        // earlier open in the ring (a nested chain, or a failed attempt's
+        // file) means the caller's file cannot be told apart, so no identity
+        // is given and userspace withholds the digest and counts it. The
+        // identity is only ever a check on the name the caller gave, never a
+        // name: no kpath is taken from it, and a descriptor exec, whose name
+        // is no file, records no program (Codex round 5).
+        __u32 n = eo->n;
+#pragma unroll
+        for (__u32 k = 1; k < EXEC_OPENS; k++) {
+            if (k < n && eo->file[(n - k) % EXEC_OPENS] == (__u64)img) {
+                __u32 j = (n - k - 1) % EXEC_OPENS;
+                if (n - k == 1 && eo->ino[j]) {
+                    ev->img_ino = eo->ino[j];
+                    ev->img_dev = eo->dev[j];
+                    flags |= EXEC_IMAGE_ID;
+                }
+                break;
+            }
+        }
+        img = NULL;
+    }
+    if (eo)
+        eo->n = 0;
+    if (img && fn && named) {
+        struct inode *in = BPF_CORE_READ(img, f_inode);
+        if (in) {
+            ev->img_ino = BPF_CORE_READ(in, i_ino);
+            ev->img_dev = (__u32)BPF_CORE_READ(in, i_sb, s_dev);
+            flags |= EXEC_IMAGE_ID;
+        }
+        struct dpath_key k = {
+            .task = (__u64)bpf_get_current_task_btf(),
+            .file = (__u64)img,
+        };
+        struct dpath_value *v = bpf_map_lookup_elem(&d_path_stash, &k);
+        if (v && v->path_len > 0 && v->path_len <= EXEC_KPATH_LEN) {
+            __builtin_memcpy(ev->kpath, v->path, EXEC_KPATH_LEN);
+            ev->kpath_len = v->path_len;
+            flags |= EXEC_KPATH;
+        }
+        if (v)
+            bpf_map_delete_elem(&d_path_stash, &k);
+    }
     struct mm_struct *mm = BPF_CORE_READ(p, mm);
     __u64 start = 0, end = 0;
     if (mm) {
@@ -4596,6 +4707,19 @@ sfo_dpath(struct file *file)
     __u32 *self_tgid = bpf_map_lookup_elem(&root_parent_tgid, &zero);
     if (self_tgid && *self_tgid != 0 && cur_tgid == *self_tgid) return;
     if (!task_is_watched()) return;
+
+    if (BPF_CORE_READ(file, f_flags) & CILOCK_FMODE_EXEC) {
+        struct exec_opens *eo = bpf_task_storage_get(&exec_open_ring,
+            bpf_get_current_task_btf(), 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
+        struct inode *ein = BPF_CORE_READ(file, f_inode);
+        if (eo) {
+            __u32 i = eo->n % EXEC_OPENS;
+            eo->file[i] = (__u64)file;
+            eo->ino[i] = ein ? BPF_CORE_READ(ein, i_ino) : 0;
+            eo->dev[i] = ein ? (__u32)BPF_CORE_READ(ein, i_sb, s_dev) : 0;
+            eo->n++;
+        }
+    }
 
     struct dpath_value *v = bpf_map_lookup_elem(&dpath_scratch, &zero);
     if (!v) return;
