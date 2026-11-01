@@ -1,4 +1,4 @@
-// jade:ring local
+// jade:ring merge-queue
 // Copyright 2026 The Rookery Contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -35,10 +35,17 @@ import (
 // more often than anywhere else. With more threads than 2 x CPUs most of them
 // sit inside mmap at any moment, each holding one instance of the mmap return
 // probe: the state a 7.0 kernel reaches under a build's many short processes,
-// where any task can be preempted inside any syscall.
+// where any task can be preempted inside any syscall. A mapping that fails
+// fails the test: a host that cannot map never builds the load, and a probe
+// that missed nothing under no load proves nothing.
 func mmapConcurrently(t *testing.T, mappers int) {
 	t.Helper()
-	var wg sync.WaitGroup
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		failed   int
+		firstErr error
+	)
 	for range mappers {
 		wg.Add(1)
 		go func() {
@@ -49,12 +56,24 @@ func mmapConcurrently(t *testing.T, mappers int) {
 				b, err := unix.Mmap(-1, 0, 4<<20, unix.PROT_READ|unix.PROT_WRITE,
 					unix.MAP_PRIVATE|unix.MAP_ANONYMOUS|unix.MAP_POPULATE)
 				if err == nil {
-					_ = unix.Munmap(b)
+					err = unix.Munmap(b)
+				}
+				if err != nil {
+					mu.Lock()
+					failed++
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					return
 				}
 			}
 		}()
 	}
 	wg.Wait()
+	if firstErr != nil {
+		t.Fatalf("%d of %d mappers could not complete their mappings (first: %v); the probe never saw the intended load", failed, mappers, firstErr)
+	}
 }
 
 // The mmap return probe ran with the kernel's default room, max(10, 2 x

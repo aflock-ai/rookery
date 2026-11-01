@@ -86,7 +86,11 @@ func TestOpenatReturnProbeHasRoomForAParallelBuild(t *testing.T) {
 func openConcurrently(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
-	var wg sync.WaitGroup
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
 	for g := range 32 {
 		wg.Add(1)
 		go func() {
@@ -95,12 +99,23 @@ func openConcurrently(t *testing.T) {
 			for range 2000 {
 				f, err := os.Create(p)
 				if err == nil {
-					_ = f.Close()
+					err = f.Close()
+				}
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					return
 				}
 			}
 		}()
 	}
 	wg.Wait()
+	if firstErr != nil {
+		t.Fatalf("the concurrent opens did not complete, so the probe never saw the intended load: %v", firstErr)
+	}
 }
 
 func openWithTinyMaxActive(t *testing.T) *Consumer {
