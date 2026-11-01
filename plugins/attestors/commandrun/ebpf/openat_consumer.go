@@ -508,6 +508,14 @@ type Consumer struct {
 	bornWhy         map[string]string
 	// bornSatisfied: hooks the kernel lacks that another required hook covers.
 	bornSatisfied map[string]bool
+	// bornKprobes: the hooks attached as kprobes (bornKprobeTwins), by
+	// BornHook* name, with their links, whose missed counts add to the
+	// program's.
+	bornKprobes map[string]link.Link
+	// preempt: whether this kernel can preempt a task inside a trampoline
+	// program (tracing_preempt.go), which moves the open capture to rank 2
+	// and the born ledger's hooks to kprobes.
+	preempt TracingPreemption
 	// bornCfgErr: why born_cfg_map could not be set; non-empty turns the
 	// ledger off (a zero PF_IO_WORKER bit would admit io_uring workers).
 	bornCfgErr string
@@ -563,6 +571,10 @@ func Open() (*Consumer, error) {
 	knameInline := selectKnameVariant(spec, kernelRunsBPFLoop())
 	funcArgs := kernelFuncArgs()
 	notInKernel, bornPruned := pruneForKernel(spec, funcArgs)
+	preempt := kernelTracingPreemption()
+	if !preempt.Preemptible {
+		dropBornKprobeTwins(spec)
+	}
 	kver, kverErr := unameKernelVersionCode()
 	if kverErr != nil {
 		kver = 0
@@ -651,7 +663,9 @@ func Open() (*Consumer, error) {
 	}
 
 	coll, err := loadWithOpenCaptureFallback(spec, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
-		return loadWithKnameFallback(s, knameInline, loadParallel)
+		return loadWithBornKprobeFallback(s, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
+			return loadWithKnameFallback(s, knameInline, loadParallel)
+		})
 	})
 	if err != nil && tryRebuild && looksLikeCOREFailure(err) {
 		// First attempt failed with the CO-RE poison pattern (typically:
@@ -674,6 +688,9 @@ func Open() (*Consumer, error) {
 		}
 		knameInline2 := selectKnameVariant(spec2, kernelRunsBPFLoop())
 		notInKernel, bornPruned = pruneForKernel(spec2, funcArgs)
+		if !preempt.Preemptible {
+			dropBornKprobeTwins(spec2)
+		}
 		pruneOpenCapture(spec2, runtime.GOARCH, kver, funcArgs, os.Getenv(openCaptureEnv))
 		if kverErr == nil {
 			for _, ps := range spec2.Programs {
@@ -683,7 +700,9 @@ func Open() (*Consumer, error) {
 			}
 		}
 		coll, err = loadWithOpenCaptureFallback(spec2, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
-			return loadWithKnameFallback(s, knameInline2, loadParallel)
+			return loadWithBornKprobeFallback(s, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
+				return loadWithKnameFallback(s, knameInline2, loadParallel)
+			})
 		})
 		if err == nil {
 			fmt.Fprintln(os.Stderr, "cilock-ebpf: rebuilt BPF object loaded successfully")
@@ -698,7 +717,7 @@ func Open() (*Consumer, error) {
 		return nil, fmt.Errorf("instantiate BPF: %s", verboseErr(err))
 	}
 
-	c := &Consumer{coll: coll}
+	c := &Consumer{coll: coll, preempt: preempt}
 	if kverErr == nil {
 		c.kver = kver
 	}
@@ -717,9 +736,24 @@ func Open() (*Consumer, error) {
 	// allowlisted on this kernel's security_file_open), the openat
 	// path falls back to bpf_probe_read_user_str + 4-tier cwd
 	// resolution as before — no functional regression.
+	//
+	// On a kernel that can preempt a trampoline program the hook is split
+	// (attachBornKprobe): its ledger and window part runs as a kprobe, its
+	// d_path stash stays a fentry.
 	var sfoAttached *ebpf.Program
 	var sfoErr error
-	if sfoProg, ok := coll.Programs["fentry_security_file_open"]; ok {
+	if prog := c.attachBornKprobe(coll, BornHookOpen); prog != nil {
+		sfoAttached = prog
+		if dp, ok := coll.Programs["fentry_security_file_open_dpath"]; ok {
+			if l, err := link.AttachTracing(link.TracingOptions{Program: dp}); err == nil {
+				c.links = append(c.links, l)
+			} else {
+				fmt.Fprintf(os.Stderr,
+					"cilock-ebpf: fentry/security_file_open (path stash) attach failed (%s) — falling back to userspace cwd resolution\n",
+					verboseErr(err))
+			}
+		}
+	} else if sfoProg, ok := coll.Programs["fentry_security_file_open"]; ok {
 		l, err := link.AttachTracing(link.TracingOptions{Program: sfoProg})
 		if err == nil {
 			c.links = append(c.links, l)
@@ -737,7 +771,9 @@ func Open() (*Consumer, error) {
 	// judged against the strict trace start, as before.
 	var permAttached *ebpf.Program
 	var permErr error
-	if prog, ok := coll.Programs["fentry_security_file_permission"]; ok {
+	if prog := c.attachBornKprobe(coll, BornHookPerm); prog != nil {
+		permAttached = prog
+	} else if prog, ok := coll.Programs["fentry_security_file_permission"]; ok {
 		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
 		if err != nil {
 			permErr = err
@@ -910,7 +946,8 @@ func Open() (*Consumer, error) {
 
 	// The opens themselves: fentry+fexit on the syscall wrappers where the
 	// kernel has trampolines, else the raw syscall tracepoints, else the
-	// kprobe pair below. A kretprobe draws from a pool shared by every caller
+	// kprobe pair below (the tracepoints first on a kernel that can preempt
+	// a fexit program, c.preempt). A kretprobe draws from a pool shared by every caller
 	// of the syscall on the host, and under load the build's open returns
 	// were skipped by the thousand (FOR-DESIGN.md: 559 to 1.25M per build);
 	// the other two keep the call state on the caller's own stack.

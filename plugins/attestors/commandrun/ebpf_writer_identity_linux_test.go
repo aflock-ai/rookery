@@ -373,7 +373,9 @@ func TestWriterIdentity(t *testing.T) {
 	// healthy ledger would credit is voided, counted as writers-unproven,
 	// and stays in opens-unhashed.
 	t.Run("m_hook_missing_voids", func(t *testing.T) {
-		t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", "fentry_security_path_truncate")
+		// Both spellings of the hook: the kprobe twin runs in its place on a
+		// kernel that can preempt a fentry program.
+		t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", "fentry_security_path_truncate,kprobe_security_path_truncate")
 		d := wiSubdir(t, base, "m")
 		rc := o.runBuild(t, "m", d, "")
 		expectWriters(t, rc, o, filepath.Join(d, wiTarget), wiWant{

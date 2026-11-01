@@ -144,6 +144,7 @@ func (c *Consumer) attachOpenCapture(coll *ebpf.Collection, funcArgs func(string
 		goarch:   runtime.GOARCH,
 		kver:     kver,
 		funcArgs: funcArgs,
+		preempt:  c.preempt,
 		attach: func(rank int, syms []string) error {
 			var err error
 			switch rank {

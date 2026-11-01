@@ -393,7 +393,13 @@ func TestOpenCaptureRecordsTriedAndFailed(t *testing.T) {
 	if oc.Forced {
 		t.Fatal("nothing forced the rank")
 	}
-	if need, ok := trampolineMinVersion(runtime.GOARCH); ok && c.kver >= need {
+	if c.preempt.Preemptible {
+		// Rank 2 first, and the attestation says why rank 1 was not used.
+		if oc.Rank != 2 || len(oc.TriedAndFailed) != 1 || oc.TriedAndFailed[0].Rank != 1 ||
+			!strings.Contains(oc.TriedAndFailed[0].Reason, "can be preempted") {
+			t.Errorf("preemptible kernel (%s): rank %d tried %v", c.preempt.Reason, oc.Rank, oc.TriedAndFailed)
+		}
+	} else if need, ok := trampolineMinVersion(runtime.GOARCH); ok && c.kver >= need {
 		if oc.Rank != 1 || len(oc.TriedAndFailed) != 0 {
 			t.Errorf("kernel %s has trampolines: rank %d tried %v", versionString(c.kver), oc.Rank, oc.TriedAndFailed)
 		}

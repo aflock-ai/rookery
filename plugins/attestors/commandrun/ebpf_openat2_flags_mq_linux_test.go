@@ -126,7 +126,9 @@ func TestEBPFOpenat2IsRecordedWithTheKernelsFlags(t *testing.T) {
 // the returned descriptor says O_PATH, but another thread can dup2 an O_PATH
 // handle over it before the kretprobe reads it.
 func TestEBPFOpenat2WithoutTheKernelsFlagsIsAWrite(t *testing.T) {
-	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", "fentry_security_file_open")
+	// All three spellings of the hook: the fentry, and on a kernel that can
+	// preempt it, the kprobe that carries the flags and the path-stash fentry.
+	t.Setenv("CILOCK_DEV_BPF_SKIP_PROGRAMS", "fentry_security_file_open,kprobe_security_file_open,fentry_security_file_open_dpath")
 	dir, writes := openat2FlagsRun(t)
 	for _, c := range openat2FlagCases() {
 		if !writes[filepath.Join(dir, c.name)] {

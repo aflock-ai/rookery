@@ -20,6 +20,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
+	"sort"
 	"strings"
 
 	"github.com/cilium/ebpf"
@@ -149,6 +151,100 @@ var bornTaintHooks = []bornTaintHook{
 	{BornHookSetNlink, "fexit_set_nlink", "set_nlink", 2},
 }
 
+// bornKprobeTwins are the kprobe programs that replace a ledger hook's fentry
+// on a kernel that can preempt a trampoline program (TracingPreemption), and
+// the kernel function each attaches to. A task preempted inside a fentry
+// keeps the program's per-CPU recursion count raised, so every other task on
+// its CPU that reaches the hook meanwhile is skipped: a missed birth or
+// taint, which turns the ledger off. A kprobe program runs with preemption
+// off. The nlink hooks are fexits (they read the count the helper stored) and
+// have no twin.
+var bornKprobeTwins = map[string]struct{ prog, target string }{
+	BornHookOpen:         {"kprobe_security_file_open", "security_file_open"},
+	BornHookPerm:         {"kprobe_security_file_permission", "security_file_permission"},
+	BornHookReceive:      {"kprobe_security_file_receive", "security_file_receive"},
+	BornHookTruncate:     {"kprobe_security_path_truncate", "security_path_truncate"},
+	BornHookFileTruncate: {"kprobe_security_file_truncate", "security_file_truncate"},
+	BornHookIoctl:        {"kprobe_security_file_ioctl", "security_file_ioctl"},
+	BornHookIoctlCompat:  {"kprobe_security_file_ioctl_compat", "security_file_ioctl_compat"},
+}
+
+// bornKprobeOnly are the programs only the kprobe split uses: the twins and
+// security_file_open's path-stash-only fentry.
+func bornKprobeOnly() []string {
+	out := make([]string, 0, 1+len(bornKprobeTwins))
+	out = append(out, "fentry_security_file_open_dpath")
+	for _, t := range bornKprobeTwins {
+		out = append(out, t.prog)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// dropBornKprobeTwins deletes the kprobe split's programs from spec: a kernel
+// that cannot preempt a trampoline program keeps the fentry hooks, and the
+// twins would only cost load time (and, before task storage reached kprobe
+// programs, the load itself).
+func dropBornKprobeTwins(spec *ebpf.CollectionSpec) {
+	for _, name := range bornKprobeOnly() {
+		delete(spec.Programs, name)
+	}
+}
+
+// loadWithBornKprobeFallback loads spec; when the load fails on a program of
+// the kprobe split (a kernel whose kprobe programs may not use task storage,
+// say), it drops them and loads again, so the ledger keeps its fentry hooks
+// and their misses stay counted, instead of the tracer failing to start.
+func loadWithBornKprobeFallback(spec *ebpf.CollectionSpec, load func(*ebpf.CollectionSpec) (*ebpf.Collection, error)) (*ebpf.Collection, error) {
+	coll, err := load(spec)
+	if err == nil {
+		return coll, nil
+	}
+	text := verboseErr(err)
+	for _, name := range bornKprobeOnly() {
+		if _, ok := spec.Programs[name]; ok && strings.Contains(text, name) {
+			fmt.Fprintf(os.Stderr, "cilock-ebpf: the born ledger's kprobe programs did not load (%s); its hooks stay fentry\n", firstLine(text))
+			dropBornKprobeTwins(spec)
+			return load(spec)
+		}
+	}
+	return nil, err
+}
+
+// attachBornKprobe attaches hook's kprobe twin when this kernel can preempt a
+// trampoline program and the twin loaded, and returns its program; nil means
+// the caller attaches the fentry.
+func (c *Consumer) attachBornKprobe(coll *ebpf.Collection, hook string) *ebpf.Program {
+	t, ok := bornKprobeTwins[hook]
+	if !ok || !c.preempt.Preemptible {
+		return nil
+	}
+	prog, ok := coll.Programs[t.prog]
+	if !ok {
+		return nil
+	}
+	l, err := link.Kprobe(t.target, prog, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cilock-ebpf: kprobe/%s attach failed (%s); the hook stays fentry, whose skipped runs turn the ledger off\n", t.target, verboseErr(err))
+		return nil
+	}
+	c.links = append(c.links, l)
+	if c.bornKprobes == nil {
+		c.bornKprobes = map[string]link.Link{}
+	}
+	c.bornKprobes[hook] = l
+	return prog
+}
+
+// bornHookLabel is the name WritersCapture reports hook under: the BornHook*
+// name, or kprobe/<function> when its kprobe twin ran instead.
+func (c *Consumer) bornHookLabel(hook string) string {
+	if _, ok := c.bornKprobes[hook]; ok {
+		return "kprobe/" + bornKprobeTwins[hook].target
+	}
+	return hook
+}
+
 // bornHookSatisfiedAbsent reports whether a hook the kernel's BTF lacks is
 // covered by another: ftruncate ran security_path_truncate before 6.2 added
 // security_file_truncate, and a 32-bit caller's ioctl ran security_file_ioctl
@@ -263,6 +359,10 @@ func (c *Consumer) attachBornLedger(coll *ebpf.Collection, sfo, perm *ebpf.Progr
 			}
 			continue
 		}
+		if prog := c.attachBornKprobe(coll, h.hook); prog != nil {
+			c.bornProgs[h.hook] = prog
+			continue
+		}
 		prog, ok := coll.Programs[h.prog]
 		if !ok {
 			// An object built before the ledger, or CILOCK_DEV_BPF_SKIP_PROGRAMS.
@@ -322,7 +422,18 @@ func (c *Consumer) WritersCapture() WritersCapture {
 			detail[h] = "stats: " + err.Error()
 			continue
 		}
-		w.HookMisses[h] = st.RecursionMisses
+		n := st.RecursionMisses
+		if l, ok := c.bornKprobes[h]; ok {
+			// A kprobe also misses a hit while another kprobe handler runs
+			// on the CPU (kprobe nmissed), which the program never sees.
+			missed, _, ok := linkMissed(l, probeMissedFromLinkInfo())
+			if !ok {
+				detail[h] = "the kprobe's missed count is not reported by this kernel"
+				continue
+			}
+			n += missed
+		}
+		w.HookMisses[h] = n
 	}
 	w.MissesMeasured = kernelReportsRecursionMisses()
 	if err := c.readBornStats(&w); err != nil {
@@ -340,6 +451,17 @@ func (c *Consumer) WritersCapture() WritersCapture {
 		if d := detail[h]; d != "" && strings.HasPrefix(w.Reason, h+" ") {
 			w.Reason += ": " + d
 			break
+		}
+	}
+	// Name each hook by the program that ran.
+	for h := range c.bornKprobes {
+		label := c.bornHookLabel(h)
+		if n, ok := w.HookMisses[h]; ok {
+			delete(w.HookMisses, h)
+			w.HookMisses[label] = n
+		}
+		if strings.HasPrefix(w.Reason, h+" ") {
+			w.Reason = label + strings.TrimPrefix(w.Reason, h)
 		}
 	}
 	return w

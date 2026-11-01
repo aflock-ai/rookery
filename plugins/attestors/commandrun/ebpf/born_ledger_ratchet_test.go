@@ -117,17 +117,25 @@ func TestBornLedgerConstantsMatchBPFSource(t *testing.T) {
 	if !regexp.MustCompile(`ev->pad &= 0x1ff00;`).Match(src) {
 		t.Error("emit_openat_ret no longer keeps pad bits 8-16 (ev->pad &= 0x1ff00)")
 	}
-	// The ledger hook runs from security_file_open for every task: before
-	// the watched-task filter returns.
-	sfo := regexp.MustCompile(`(?s)int BPF_PROG\(fentry_security_file_open,.*?\n}\n`).Find(src)
-	if sfo == nil {
-		t.Fatal("fentry_security_file_open not found")
+	// The ledger hook runs from security_file_open for every task: in
+	// sfo_core, which has no watched-task filter, and which both the fentry
+	// and its kprobe twin run.
+	core := regexp.MustCompile(`(?s)\nsfo_core\(struct file \*file\)\n{.*?\n}\n`).Find(src)
+	if core == nil {
+		t.Fatal("sfo_core not found")
 	}
 	// The second argument is where the open's state goes: the stash entry's
 	// pad or the open_inflight window's born word (born_pad).
-	born := regexp.MustCompile(`born_on_open\(file, [a-z_]+\);`).FindIndex(sfo)
-	watched := regexp.MustCompile(`if \(!task_is_watched\(`).FindIndex(sfo)
-	if born == nil || watched == nil || born[0] > watched[0] {
-		t.Error("born_on_open must be called in fentry_security_file_open before the task_is_watched return")
+	if !regexp.MustCompile(`born_on_open\(file, [a-z_]+\);`).Match(core) {
+		t.Error("sfo_core must call born_on_open")
+	}
+	if regexp.MustCompile(`task_is_watched\(`).Match(core) {
+		t.Error("sfo_core must not filter on the watched task: an outside writer is unwatched")
+	}
+	for _, prog := range []string{`int BPF_PROG\(fentry_security_file_open,`, `int BPF_KPROBE\(kprobe_security_file_open,`} {
+		body := regexp.MustCompile(`(?s)` + prog + `.*?\n}\n`).Find(src)
+		if body == nil || !regexp.MustCompile(`sfo_core\(file\)`).Match(body) {
+			t.Errorf("%s must run sfo_core", prog)
+		}
 	}
 }

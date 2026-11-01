@@ -29,6 +29,9 @@ import (
 type OpenCapture struct {
 	// Rank is the position in the fallback chain: 1 fentry+fexit on the
 	// syscall wrappers, 2 raw_tracepoint sys_enter/sys_exit, 3 kretprobe.
+	// On a kernel that can preempt a trampoline program (TracingPreemption)
+	// the chain is 2, 1, 3: a task preempted inside the fexit makes every
+	// other task's open on its CPU skip it.
 	Rank int `json:"rank"`
 	// Mechanism names the rank: "fexit", "raw_tracepoint" or "kretprobe".
 	Mechanism string `json:"mechanism"`
@@ -141,6 +144,13 @@ type openCaptureInput struct {
 	kver     uint32
 	funcArgs func(string) (int, bool)
 	attach   func(rank int, syms []string) error
+	// preempt is whether the kernel can preempt a task inside a fexit
+	// program. When it can, rank 2 is tried before rank 1 (unless a rank is
+	// forced): a task preempted inside the fexit makes every other task's
+	// open on its CPU skip the program, a counted loss, and rank 2's handler
+	// runs with preemption off. Rank 1 still comes before rank 3, whose
+	// host-wide instance pool loses more.
+	preempt TracingPreemption
 }
 
 // trampolineMinVersion is the first kernel with BPF trampolines (fentry and
@@ -229,12 +239,22 @@ func planOpenCapture(in openCaptureInput) (int, []OpenCaptureAttempt, error) {
 		return rank, nil, nil
 	}
 	var tried []OpenCaptureAttempt
-	for rank := openCaptureFexit; rank <= openCaptureKretprobe; rank++ {
+	order := []int{openCaptureFexit, openCaptureRawTp, openCaptureKretprobe}
+	if in.preempt.Preemptible {
+		order = []int{openCaptureRawTp, openCaptureFexit, openCaptureKretprobe}
+	}
+	for _, rank := range order {
 		why, err := try(rank)
 		if err != nil {
 			return 0, tried, err
 		}
 		if why == "" {
+			if in.preempt.Preemptible && rank == openCaptureRawTp {
+				// Recorded so the attestation says why the trace did not get
+				// rank 1.
+				tried = append(tried, OpenCaptureAttempt{Rank: openCaptureFexit, Mechanism: openCaptureMechanism[openCaptureFexit],
+					Reason: "not tried: fexit programs can be preempted on this kernel (" + in.preempt.Reason + ")"})
+			}
 			return rank, tried, nil
 		}
 		tried = append(tried, OpenCaptureAttempt{Rank: rank, Mechanism: openCaptureMechanism[rank], Reason: why})

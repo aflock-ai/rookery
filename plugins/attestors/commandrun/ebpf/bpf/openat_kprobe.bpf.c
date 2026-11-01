@@ -2960,8 +2960,8 @@ struct {
 
 static __always_inline void born_on_write(struct file *file, int how);
 
-SEC("fentry/security_file_permission")
-int BPF_PROG(fentry_security_file_permission, struct file *file, int mask)
+static __always_inline int
+file_permission_hook(struct file *file, int mask)
 {
     if ((mask & (MAY_WRITE_MASK | MAY_APPEND_MASK)) == 0) return 0;
     // Every task: the born ledger's taint for a write by a task outside the
@@ -3003,6 +3003,26 @@ int BPF_PROG(fentry_security_file_permission, struct file *file, int mask)
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
         bump_drop(DROP_BUCKET_OPENAT);
     return 0;
+}
+
+SEC("fentry/security_file_permission")
+int BPF_PROG(fentry_security_file_permission, struct file *file, int mask)
+{
+    return file_permission_hook(file, mask);
+}
+
+// The same hook as a kprobe, for a kernel that can preempt a trampoline
+// program (userspace attaches one or the other, never both). A fentry program
+// runs under migrate_disable only, and its per-CPU recursion count
+// (prog->active) stays raised while a task is preempted inside it, so every
+// other task on that CPU that reaches the hook meanwhile is skipped
+// (__bpf_prog_enter_recur, kernel/bpf/trampoline.c). A kprobe program runs
+// with preemption off (trace_call_bpf: cant_sleep), so nothing can be
+// scheduled inside it.
+SEC("kprobe/security_file_permission")
+int BPF_KPROBE(kprobe_security_file_permission, struct file *file, int mask)
+{
+    return file_permission_hook(file, mask);
 }
 
 // ───── bytes written: the file a write path changed ─────
@@ -4340,8 +4360,8 @@ int BPF_PROG(fexit_set_nlink, struct inode *inode, unsigned int nlink)
 
 // SCM_RIGHTS (scm_detach_fds), pidfd_getfd and seccomp addfd hand a task a
 // struct file it never opened, so no security_file_open of its own runs.
-SEC("fentry/security_file_receive")
-int BPF_PROG(fentry_security_file_receive, struct file *file)
+static __always_inline int
+born_on_receive(struct file *file)
 {
     if (!file) return 0;
     __u32 zero = 0;
@@ -4359,10 +4379,16 @@ int BPF_PROG(fentry_security_file_receive, struct file *file)
     return 0;
 }
 
+SEC("fentry/security_file_receive")
+int BPF_PROG(fentry_security_file_receive, struct file *file)
+{
+    return born_on_receive(file);
+}
+
 // truncate(2) writes by path with no open: vfs_truncate takes
 // get_write_access, then security_path_truncate, then do_truncate.
-SEC("fentry/security_path_truncate")
-int BPF_PROG(fentry_security_path_truncate, const struct path *path)
+static __always_inline int
+born_on_path_truncate(const struct path *path)
 {
     if (!path) return 0;
     __u32 zero = 0;
@@ -4377,6 +4403,12 @@ int BPF_PROG(fentry_security_path_truncate, const struct path *path)
     born_key_of(&k, inode);
     born_taint(&k, st, BORN_TAINT_TRUNC);
     return 0;
+}
+
+SEC("fentry/security_path_truncate")
+int BPF_PROG(fentry_security_path_truncate, const struct path *path)
+{
+    return born_on_path_truncate(path);
 }
 
 // ftruncate(2) and io_uring's IORING_OP_FTRUNCATE on a descriptor, 6.2 on
@@ -4439,6 +4471,44 @@ int BPF_PROG(fentry_security_file_ioctl_compat, struct file *file, unsigned int 
     return 0;
 }
 
+// The taint hooks as kprobes, for a kernel that can preempt a trampoline
+// program: userspace attaches these instead of the fentry programs above
+// (kprobe_security_file_permission says why). Same bodies; every read of a
+// kernel object goes through BPF_CORE_READ, which a kprobe needs and a fentry
+// accepts.
+SEC("kprobe/security_file_receive")
+int BPF_KPROBE(kprobe_security_file_receive, struct file *file)
+{
+    return born_on_receive(file);
+}
+
+SEC("kprobe/security_path_truncate")
+int BPF_KPROBE(kprobe_security_path_truncate, const struct path *path)
+{
+    return born_on_path_truncate(path);
+}
+
+SEC("kprobe/security_file_truncate")
+int BPF_KPROBE(kprobe_security_file_truncate, struct file *file)
+{
+    born_on_write(file, BORN_TAINT_TRUNC);
+    return 0;
+}
+
+SEC("kprobe/security_file_ioctl")
+int BPF_KPROBE(kprobe_security_file_ioctl, struct file *file, unsigned int cmd)
+{
+    born_on_ioctl(file, cmd);
+    return 0;
+}
+
+SEC("kprobe/security_file_ioctl_compat")
+int BPF_KPROBE(kprobe_security_file_ioctl_compat, struct file *file, unsigned int cmd)
+{
+    born_on_ioctl(file, cmd);
+    return 0;
+}
+
 // V2 Phase 8 stage 4: fentry/security_file_open + bpf_d_path. The
 // security_file_open hook fires inside the kernel's open path with
 // a fully-resolved struct file *. bpf_d_path on file->f_path returns
@@ -4454,11 +4524,12 @@ int BPF_PROG(fentry_security_file_ioctl_compat, struct file *file, unsigned int 
 // security_file_open), we fall back to the user-provided pathname
 // + userspace cwd resolution as before.
 
-SEC("fentry/security_file_open")
-int BPF_PROG(fentry_security_file_open, struct file *file)
+// sfo_core is the part of the hook that needs no tracing-only helper: the
+// openat2 flags, the open window's counts and the born ledger's open. It
+// reports whether the filter is on, which sfo_dpath also needs.
+static __always_inline int
+sfo_core(struct file *file)
 {
-    if (!file) return 0;
-
     __u32 zero = 0;
 
     // openat2 (#14190): hand the kernel's flags to this thread's in-flight
@@ -4501,25 +4572,34 @@ int BPF_PROG(fentry_security_file_open, struct file *file)
     // kretprobe rank's stash entry, else the fexit / sys_exit ranks' window.
     __u32 *born_pad = s ? &s->pad : ((inf && (inf->marks & INFLIGHT_OPEN)) ? &inf->born : NULL);
     born_on_open(file, born_pad);
+    return 1;
+}
 
+// sfo_dpath stashes the kernel's absolute path of a watched task's open.
+// bpf_d_path is for tracing programs only, so this part stays a fentry on
+// every kernel.
+static __always_inline void
+sfo_dpath(struct file *file)
+{
+    __u32 zero = 0;
     __u32 cur_tgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
     // cilock is the observer, never the build (emit_filter): the sentinel
     // marks its task watched, and without this every hasher open and every
     // fanotify event fd (dentry_open in cilock's context) would land in
     // WITNESS_OTHER.
     __u32 *self_tgid = bpf_map_lookup_elem(&root_parent_tgid, &zero);
-    if (self_tgid && *self_tgid != 0 && cur_tgid == *self_tgid) return 0;
-    if (!task_is_watched()) return 0;
+    if (self_tgid && *self_tgid != 0 && cur_tgid == *self_tgid) return;
+    if (!task_is_watched()) return;
 
     struct dpath_value *v = bpf_map_lookup_elem(&dpath_scratch, &zero);
-    if (!v) return 0;
+    if (!v) return;
     __builtin_memset(v, 0, sizeof(*v));
 
     // Newer kernels declare struct file's f_path const; libbpf's helper
     // prototype takes a non-const struct path *. The cast keeps the
     // -Werror build compiling against both (it failed on 7.0 x86 BTF).
     long n = bpf_d_path((struct path *)&file->f_path, v->path, CLOSE_PATH_LEN);
-    if (n <= 0 || n > CLOSE_PATH_LEN) return 0;
+    if (n <= 0 || n > CLOSE_PATH_LEN) return;
     v->path_len = (__u32)n;
 
     struct dpath_key k = {
@@ -4527,6 +4607,37 @@ int BPF_PROG(fentry_security_file_open, struct file *file)
         .file = (__u64)file,
     };
     bpf_map_update_elem(&d_path_stash, &k, v, BPF_ANY);
+}
+
+SEC("fentry/security_file_open")
+int BPF_PROG(fentry_security_file_open, struct file *file)
+{
+    if (file && sfo_core(file))
+        sfo_dpath(file);
+    return 0;
+}
+
+// On a kernel that can preempt a trampoline program, userspace splits the
+// hook: the kprobe below runs sfo_core with preemption off, so a task
+// preempted in it cannot make another task's birth or taint be skipped
+// (see kprobe_security_file_permission), and this fentry keeps only the path
+// stash. A skipped stash costs the open its kernel path, which userspace then
+// resolves from the pathname, never the open itself.
+SEC("fentry/security_file_open")
+int BPF_PROG(fentry_security_file_open_dpath, struct file *file)
+{
+    __u32 zero = 0;
+    __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
+    if (file && enabled && *enabled)
+        sfo_dpath(file);
+    return 0;
+}
+
+SEC("kprobe/security_file_open")
+int BPF_KPROBE(kprobe_security_file_open, struct file *file)
+{
+    if (file)
+        sfo_core(file);
     return 0;
 }
 
