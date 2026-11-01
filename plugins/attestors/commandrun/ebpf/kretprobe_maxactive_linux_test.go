@@ -195,7 +195,7 @@ func TestTracefsMissedPairsEventsWithTheirProfileLines(t *testing.T) {
 }
 
 func TestWaitingReturnsMatchEveryArchitecture(t *testing.T) {
-	for _, sym := range []string{"__x64_sys_openat", "__arm64_sys_openat", "__x64_sys_openat2", "__x64_sys_connect"} {
+	for _, sym := range []string{"__x64_sys_openat", "__arm64_sys_openat", "__x64_sys_openat2", "__x64_sys_connect", "__x64_sys_mmap", "__arm64_sys_mmap"} {
 		if !waitingReturns[syscallOfSymbol(sym)] {
 			t.Errorf("%s does not get the raised maxactive", sym)
 		}

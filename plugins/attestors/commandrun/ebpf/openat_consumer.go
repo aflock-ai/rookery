@@ -1285,7 +1285,12 @@ func (c *Consumer) RingbufCapacityBytes() int {
 var kretprobeMaxActive = 4096 // a var so a test can make it tiny
 
 // waitingReturns are the probed syscalls a caller can sit in for a long time:
-// opens wait for fanotify's permission answer and connect for the peer. Setting
+// opens wait for fanotify's permission answer, connect for the peer, and mmap
+// for its process's mmap lock, which every other mmap, munmap and mprotect of
+// a threaded build takes for writing. On a 2-CPU guest the default room is 10
+// calls, and on 7.0, which only builds preemptible kernels, a caller
+// preempted inside mmap keeps its instance too: the mmap return probe missed
+// 51 to 192 returns per trace on the ubuntu2604 cell (#16508). Setting
 // a raised maxactive takes the tracefs kprobe interface, and each tracefs
 // probe costs about 10 ms to remove at the end of a trace (measured on
 // tracebench-1: all 16 return probes through tracefs added 0.2 s to every
@@ -1295,7 +1300,7 @@ var kretprobeMaxActive = 4096 // a var so a test can make it tiny
 // through tracefs, whose kprobe_profile is the only place its missed count
 // can be read.
 var waitingReturns = map[string]bool{
-	"open": true, "openat": true, "openat2": true, "creat": true, "connect": true,
+	"open": true, "openat": true, "openat2": true, "creat": true, "connect": true, "mmap": true,
 }
 
 // consumerSeq numbers the consumers of this process, so each one's tracefs
@@ -1340,9 +1345,10 @@ func syscallOfSymbol(sym string) string {
 // ProbeMisses is what ProbesMissed found. Missed is how many times, summed
 // over the attached kprobes and kretprobes that could be read, the kernel hit
 // a probe and did not run its program: a return past the kretprobe's
-// maxactive, or a probe that fired while another BPF program ran on the same
-// CPU. Each one is an event that never reached the ring, so no ring drop
-// counter sees it. ReturnsUnmeasured and EntriesUnmeasured count the return
+// maxactive, or a probe hit while another kprobe's handler ran on the same CPU
+// (the kprobe's nmissed plus the kretprobe's, kernel/trace/trace_kprobe.c
+// trace_kprobe_missed). Each one is an event that never reached the ring, so
+// no ring drop counter sees it. ReturnsUnmeasured and EntriesUnmeasured count the return
 // and entry probes whose missed count could not be read: nothing is known
 // about what those skipped, and a zero Missed is not complete while either is
 // non-zero. An entry probe misses only on BPF recursion (it has no maxactive),
