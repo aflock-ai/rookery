@@ -259,16 +259,20 @@ func inRootLocked(root int, f func() (string, bool), handedOff bool) (name strin
 // chmodResolver is chmodTarget as an atResolver. A name the walk moved off
 // the lexical join is counted in pathsResolvedAtEntry, as a rename's is: it
 // is the filesystem as the entry stop saw it.
+//
+// path is in the recorded form readSyscallReg returns, and so is the name
+// returned. chmodTarget walks the tracee's raw bytes, one name at a time, and
+// names the object by a raw readlink; walked as recorded, a name with an
+// escape in it named no file, and a placed one reached the attestation raw.
 func (p *ptraceContext) chmodResolver(follow bool) atResolver {
 	return func(pid int, dirfd int32, path string, emptyPath bool) (string, bool) {
-		name, ok := chmodTarget(pid, dirfd, path, emptyPath, follow)
+		raw := osPath(path)
+		name, ok := chmodTarget(pid, dirfd, raw, emptyPath, follow)
 		if ok {
-			// chmodTarget walks the name as given, so the lexical join it is
-			// compared with is too (lexicalAtPathRaw).
-			if lex, lok := lexicalAtPathRaw(pid, dirfd, path, emptyPath); !lok || filepath.Clean(lex) != name {
+			if lex, lok := lexicalAtPathRaw(pid, dirfd, raw, emptyPath); !lok || filepath.Clean(lex) != name {
 				p.pathsResolvedAtEntry++
 			}
 		}
-		return name, ok
+		return recordedPath(name), ok
 	}
 }
