@@ -1427,7 +1427,12 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	// fall through to a read that could strand it (the old `err == nil` guard
 	// let a Fstat error fall through to hashFD — a stranding path).
 	var stat syscall.Stat_t
-	if err := syscall.Fstat(int(meta.Fd), &stat); err != nil || stat.Mode&syscall.S_IFMT != syscall.S_IFREG {
+	// A close-write of a file already unlinked is no product either: the
+	// link reads "<path> (deleted)", a name no file has, and keyed by it the
+	// digest came back as a phantom unresolved product. Its write was
+	// marked above; the tracer's write set names the file it was.
+	if err := syscall.Fstat(int(meta.Fd), &stat); err != nil || stat.Mode&syscall.S_IFMT != syscall.S_IFREG ||
+		(isCloseWrite && stat.Nlink == 0) {
 		respondIfPerm()
 		return
 	}
