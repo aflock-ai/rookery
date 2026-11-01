@@ -358,6 +358,23 @@ class T(unittest.TestCase):
         m = manifest([{"proc": "c2", "op": "fd-recv", "digest": D2, "alt_procs": ["p0"]}], procs=procs)
         self.assertEqual(outcomes(score(m, pred)), ["RECORDED"])
 
+    def test_missing_process_exec_claim_counts_beside_a_files_gap(self):
+        # Codex (#16228): a process the trace never saw, whose read a files-only gap covers, while the exec dimension
+        # claims complete: the access is GAP_COVERED (files incomplete), and the exec claim is still FALSE_COMPLETE once
+        procs = [{"id": "p0", "pid": 100, "nspid": [100], "parent": None, "kind": "root", "exe": "/x", "comm": "x"},
+                 {"id": "c1", "pid": 101, "nspid": [101], "parent": "p0", "kind": "fork", "exe": "/x", "comm": "x"}]
+        pred = predicate([(100, 1, [], [])], gaps=[("opens-unrecorded", 1)], complete=False)
+        pred["summary"]["coverage"]["dimensions"] = {"files": {"complete": False, "gaps": ["opens-unrecorded"]},
+                                                     "exec": {"complete": True}}
+        v = score(manifest([{"proc": "c1"}], procs=procs), pred)
+        self.assertEqual(outcomes(v), ["GAP_COVERED"])
+        self.assertEqual(v["counts"]["FALSE_COMPLETE"], 1)
+        self.assertEqual(v["verdict"], "FAIL")
+        # an exec access of that process that already counted the exec claim is not counted twice
+        m = manifest([{"proc": "c1", "op": "exec", "path": "/x", "dimension": "exec"}], procs=procs)
+        v = score(m, predicate([(100, 1, [], [])]))
+        self.assertEqual(v["counts"]["FALSE_COMPLETE"], 1)
+
     def test_missing_with_files_gap_is_gap_covered(self):
         v = score(manifest([{}]), predicate([(100, 1, [], [])], gaps=[("events-dropped", 3)]))
         assert outcomes(v) == ["GAP_COVERED"] and v["verdict"] == "PASS_GAP"

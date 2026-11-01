@@ -25,6 +25,9 @@ FAMILIES = {
     "open-storm": (4, 5), "cpu-saturated": (2, 3), "neighbours": (3, 4), "memory-pressure": (3, 4),
     "consumer-stall": (4, 5), "long-build": (1, 1), "fork-storm": (3, 4), "exec-chain": (3, 4),
     "mounts-ns": (5, 6), "filesystems": (5, 6), "security": (4, 5), "container": (12, 16),
+    # unsealed by Cole 2026-10-30 (6/6 FAIL on main, false completeness); sealed coverage continues under an
+    # undisclosed replacement family in sealed_extra.json, so the sealed count here is 0
+    "exec-indirect": (6, 0),
 }
 # pairs per stratum (a pair = case + case-ctl); v40 has exactly these.
 PAIR_QUOTA = {"debian-fresh": 1, "w1-Packagist": 2, "w1-cachefix": 7, "w1-gem": 2, "w1-maven": 2, "w1-npm": 3, "w1-pypi": 3}

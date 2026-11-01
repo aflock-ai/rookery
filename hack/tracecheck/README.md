@@ -70,6 +70,9 @@ a zero table for those. musl builds add `-idirafter /usr/include` for the
 - A gap the trace lists under a dimension dims.json does not map it to covers nothing there.
 - A process the trace never saw draws on an exec-dimension gap's capacity like an access does, and an access keeps
   its own dimension for the completeness check even when the exec dimension covered it.
+- `exec-indirect` (memfd `execveat(AT_EMPTY_PATH)`, dirfd-relative `execveat`, `ld.so <binary>`) was a sealed
+  family until Cole unsealed it on 2026-10-30 (hz-01 ledger line `unseal`); the sealed split keeps an
+  undisclosed successor.
 
 ## Host safety
 

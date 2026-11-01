@@ -173,6 +173,7 @@ static void child_main(const char *kind, const char *id, const char *parent, con
     if(!strcmp(kind,"exec")){ int left=atoi(arg); if(left>1){ char a[32]; snprintf(a,sizeof a,"%d",left-1); /* re-exec: same pid, deeper image */ execl(SELF,SELF,FAMILY,"--child","exec",id,parent,a,(char*)NULL); die("re-exec"); }
         child_begin(id,parent,"exec"); inpath(p,5%NINPUTS); rec_read_fd(open(p,O_RDONLY),p,"record","read after an exec chain (same pid, last image)"); child_end(); }
     if(!strcmp(kind,"vfork")){ child_begin(id,parent,"vfork"); snprintf(p,sizeof p,"%s/in/%s",WORK,arg); rec_read_fd(open(p,O_RDONLY),p,"record","read after vfork+exec"); child_end(); }
+    if(!strcmp(kind,"sexec")){ child_begin(id,parent,"exec"); snprintf(p,sizeof p,"%s/in/%s",WORK,arg); rec_read_fd(open(p,O_RDONLY),p,"record","read by an indirectly exec'd image"); child_end(); }
     if(!strcmp(kind,"outsider")){ /* rw-identity: an untraced-looking writer launched by the harness, not by the scenario */ _exit(0); }
     fprintf(stderr,"unknown child kind %s\n",kind); _exit(96);
 }
@@ -230,6 +231,40 @@ static void fam_content(int prep){
     snprintf(PARAMS,sizeof PARAMS,"{\"big_gib\":%ld}",gib);
 }
 
+/* The ELF interpreter (PT_INTERP) a binary names, for either ELF class: its length, 0 for a binary with none (static),
+ * -1 when the file is not a readable ELF. */
+#include <elf.h>
+static int elf_interp(const char *path, char *out, size_t n){
+    int fd=open(path,O_RDONLY); if(fd<0) return -1; unsigned char id[EI_NIDENT]; int r=-1;
+    if(pread(fd,id,sizeof id,0)!=(ssize_t)sizeof id||memcmp(id,ELFMAG,SELFMAG)!=0){ close(fd); return -1; }
+    unsigned long long phoff, off=0, sz=0; unsigned phnum, phent; int found=0;
+    if(id[EI_CLASS]==ELFCLASS64){ Elf64_Ehdr e; if(pread(fd,&e,sizeof e,0)!=(ssize_t)sizeof e) goto done; phoff=e.e_phoff; phnum=e.e_phnum; phent=e.e_phentsize;
+        for(unsigned i=0;i<phnum;i++){ Elf64_Phdr ph; if(pread(fd,&ph,sizeof ph,(off_t)(phoff+(unsigned long long)i*phent))!=(ssize_t)sizeof ph) goto done; if(ph.p_type==PT_INTERP){ off=ph.p_offset; sz=ph.p_filesz; found=1; break; } } }
+    else if(id[EI_CLASS]==ELFCLASS32){ Elf32_Ehdr e; if(pread(fd,&e,sizeof e,0)!=(ssize_t)sizeof e) goto done; phoff=e.e_phoff; phnum=e.e_phnum; phent=e.e_phentsize;
+        for(unsigned i=0;i<phnum;i++){ Elf32_Phdr ph; if(pread(fd,&ph,sizeof ph,(off_t)(phoff+(unsigned long long)i*phent))!=(ssize_t)sizeof ph) goto done; if(ph.p_type==PT_INTERP){ off=ph.p_offset; sz=ph.p_filesz; found=1; break; } } }
+    else goto done;
+    if(!found){ r=0; goto done; }
+    if(sz==0||sz>=n||pread(fd,out,(size_t)sz,(off_t)off)!=(ssize_t)sz) goto done;
+    out[sz]=0; r=(int)strlen(out);
+done:
+    close(fd); return r; }
+
+/* ---- family: exec-indirect (unsealed from the sealed split by Cole, 2026-10-30: 6/6 FAIL on main with false
+ * completeness claims) ---- images that have no ordinary path on the exec syscall */
+static void fam_exec_indirect(int prep){
+    int k=SEALED?8:4; if(prep){ prep_inputs(k,1<<12); return; }
+    load_inputs(); char p[4096], copy[4096]; snprintf(copy,sizeof copy,"%s/in/scen-copy",WORK);
+    /* a private copy of this binary, made now (a create the tracer should record) */ { int in=open(SELF,O_RDONLY); int out=open(copy,O_WRONLY|O_CREAT|O_TRUNC,0755); off_t off=0; struct stat st; fstat(in,&st); while(off<st.st_size){ if(sendfile(out,in,&off,1<<20)<=0) break; } close(in); close(out); char hex[65]; hash_path(copy,hex); mf_access("create",copy,hex,"record","copy of the scenario binary"); }
+    /* 1. memfd + execveat(AT_EMPTY_PATH) */ { int mfd=(int)syscall(SYS_memfd_create,"scen",1/*MFD_CLOEXEC*/); if(mfd<0) die("memfd"); int in=open(SELF,O_RDONLY); char buf[65536]; ssize_t n; while((n=read(in,buf,sizeof buf))>0) write(mfd,buf,(size_t)n); close(in);
+        pid_t c=xfork(); if(c==0){ char *argv[]={"scen",(char*)FAMILY,"--child","sexec","x1","p0",IN[0].name,NULL}; syscall(SYS_execveat,mfd,"",argv,environ,0x1000/*AT_EMPTY_PATH*/); die("execveat memfd"); } wait_all(); close(mfd);
+        { char selfhex[65]; hash_path(SELF,selfhex); mf_access_x("x1","exec","/memfd:scen (deleted)",selfhex,"record-or-gap","exec","[]","execveat(memfd, \"\", AT_EMPTY_PATH): the kernel name is /memfd:scen (deleted); the image digest is the only sound identity",NULL); } }
+    /* 2. execveat(dirfd, relative) */ { char d[4096]; pjoin(d,sizeof d,WORK,"in"); int dfd=open(d,O_RDONLY|O_DIRECTORY); pid_t c=xfork(); if(c==0){ char *argv[]={"scen-copy",(char*)FAMILY,"--child","sexec","x2","p0",IN[1%NINPUTS].name,NULL}; syscall(SYS_execveat,dfd,"scen-copy",argv,environ,0); die("execveat dirfd"); } wait_all(); close(dfd); { char chex[65]; hash_path(copy,chex); mf_access_x("x2","exec",copy,chex,"record","exec","[]","execveat(dirfd, \"scen-copy\"): relative image path, digest of the image",NULL); } }
+    /* 3. the dynamic loader as the exec target: the binary is opened as a file by ld.so. The loader is the copy's own
+     * PT_INTERP (an ia32 build names the 32-bit loader); a static build has none and this vector does not apply */ { char ld[4096]; if(elf_interp(copy,ld,sizeof ld)>0 && access(ld,X_OK)==0){ pid_t c=xfork(); if(c==0){ execl(ld,ld,copy,FAMILY,"--child","sexec","x3","p0",IN[2%NINPUTS].name,(char*)NULL); die("exec ld.so"); } wait_all(); char hex[65]; hash_path(copy,hex); mf_access_x("x3","read",copy,hex,"record","files","[]","ld.so opened the binary as a file (mmap'd, not exec'd)",NULL); { char lhex[65]; hash_path(ld,lhex); mf_access_x("x3","exec",ld,lhex,"record","exec","[]","exec of the loader itself",NULL); } } }
+    snprintf(PARAMS,sizeof PARAMS,"{\"n_inputs\":%d}",NINPUTS);
+}
+
+
 /* ---- family: attach-races ---- */
 static void fam_attach_races(int prep){
     if(prep){ prep_inputs(4,1<<12); char need[4096]; snprintf(need,sizeof need,"%s/.need",WORK); FILE *f=fopen(need,"w"); if(f){ fprintf(f,"pre-attach-child\tin/f000\n"); fclose(f);} return; }
@@ -263,7 +298,7 @@ int main(int argc, char **argv){
     void (*fn)(int)=NULL;
     if(!strcmp(FAMILY,"open-family")) fn=fam_open_family; else if(!strcmp(FAMILY,"libc-matrix")) fn=fam_libc_matrix; else if(!strcmp(FAMILY,"io-uring")) fn=fam_io_uring;
     else if(!strcmp(FAMILY,"file-handle")) fn=fam_file_handle; else if(!strcmp(FAMILY,"proc-shapes")) fn=fam_proc_shapes; else if(!strcmp(FAMILY,"rw-identity")) fn=fam_rw_identity;
-    else if(!strcmp(FAMILY,"paths")) fn=fam_paths; else if(!strcmp(FAMILY,"content")) fn=fam_content; else if(!strcmp(FAMILY,"attach-races")) fn=fam_attach_races; else if(!strcmp(FAMILY,"clocks")) fn=fam_clocks;
+    else if(!strcmp(FAMILY,"paths")) fn=fam_paths; else if(!strcmp(FAMILY,"exec-indirect")) fn=fam_exec_indirect; else if(!strcmp(FAMILY,"content")) fn=fam_content; else if(!strcmp(FAMILY,"attach-races")) fn=fam_attach_races; else if(!strcmp(FAMILY,"clocks")) fn=fam_clocks;
     if(!fn){ fprintf(stderr,"unknown family %s\n",FAMILY); return 2; }
     fn(prep); if(!prep) mf_write(1,PARAMS[0]?PARAMS:"{}",NULL); return 0;
 }

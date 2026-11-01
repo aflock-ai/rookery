@@ -601,6 +601,36 @@
    "family": "container",
    "id": "dev/container/0011",
    "seed": 5810525490847773674
+  },
+  {
+   "family": "exec-indirect",
+   "id": "dev/exec-indirect/0000",
+   "seed": 5848030696325837023
+  },
+  {
+   "family": "exec-indirect",
+   "id": "dev/exec-indirect/0001",
+   "seed": 2771305196841472197
+  },
+  {
+   "family": "exec-indirect",
+   "id": "dev/exec-indirect/0002",
+   "seed": 8517643652747625906
+  },
+  {
+   "family": "exec-indirect",
+   "id": "dev/exec-indirect/0003",
+   "seed": 3672622170940784177
+  },
+  {
+   "family": "exec-indirect",
+   "id": "dev/exec-indirect/0004",
+   "seed": 5745348683626743960
+  },
+  {
+   "family": "exec-indirect",
+   "id": "dev/exec-indirect/0005",
+   "seed": 5528049921881976530
   }
  ],
  "families": {
@@ -611,6 +641,7 @@
   "content": 4,
   "cpu-saturated": 2,
   "exec-chain": 3,
+  "exec-indirect": 6,
   "file-handle": 3,
   "filesystems": 5,
   "fork-storm": 3,

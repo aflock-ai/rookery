@@ -329,6 +329,27 @@ class T(unittest.TestCase):
         fails = tracecheck.ci_coverage_failures(res, ["open-family", "paths", "libc-matrix"])
         assert fails == ["paths: no case ran"], fails
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "scen.c builds on Linux only")
+    def test_the_loader_vector_uses_the_binary_s_own_interpreter(self):
+        # Codex #16228 r8: an ia32 build was handed to the x86-64 loader; a static build has no loader to use
+        src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scenarios", "scen.c")
+        with tempfile.TemporaryDirectory() as td:
+            drv = pathlib.Path(td, "drv.c")
+            drv.write_text('#define main scen_main\n#include "%s"\n#undef main\n'
+                           'int main(void){ char b[4096]; int n=elf_interp("/proc/self/exe",b,sizeof b); '
+                           'printf("%%d %%s\\n", n, n>0?b:"-"); return 0; }\n' % src)
+            seen = {}
+            for name, flags in (("dyn", []), ("static", ["-static"]), ("ia32", ["-m32", "-D_FILE_OFFSET_BITS=64"])):
+                exe = os.path.join(td, name)
+                if subprocess.run(["gcc", "-O0", "-pthread", *flags, "-o", exe, str(drv)], capture_output=True).returncode:
+                    continue  # no static libc or no multilib here
+                seen[name] = subprocess.run([exe], capture_output=True, text=True, check=True).stdout.split()
+            assert int(seen["dyn"][0]) > 0 and os.access(seen["dyn"][1], os.X_OK), seen
+            if "static" in seen:
+                assert seen["static"] == ["0", "-"], seen
+            if "ia32" in seen:
+                assert int(seen["ia32"][0]) > 0 and seen["ia32"][1] != seen["dyn"][1], seen
+
     def test_the_ci_budget_reaches_every_family(self):
         # Codex #16206: a 24-case cap taken in order never reached paths
         b = tracecheck.ci_budget(tracecheck.CI_FAMILIES, 24)
