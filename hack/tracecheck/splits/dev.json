@@ -1,0 +1,633 @@
+{
+ "builds": [
+  "/data/gtcorp/cases/w1-cachefix/g-go-runc-cyphar-filepath-securejoin-6b8a45d1",
+  "/data/gtcorp/cases/w1-cachefix/g-go-runc-cyphar-filepath-securejoin-6b8a45d1-ctl",
+  "/data/gtcorp/cases/w1-cachefix/g-go-go-genproto-x-net-22341055",
+  "/data/gtcorp/cases/w1-cachefix/g-go-go-genproto-x-net-22341055-ctl",
+  "/data/gtcorp/cases/w1-cachefix/g-go-google-api-go-client-google-golang-org-protobuf-64b6ee4c",
+  "/data/gtcorp/cases/w1-cachefix/g-go-google-api-go-client-google-golang-org-protobuf-64b6ee4c-ctl",
+  "/data/gtcorp/cases/w1-cachefix/g-go-nats-server-x-crypto-320f730a",
+  "/data/gtcorp/cases/w1-cachefix/g-go-nats-server-x-crypto-320f730a-ctl",
+  "/data/gtcorp/cases/w1-cachefix/g-cr-actix-actix-web-zstd-safe-15fd3ff3",
+  "/data/gtcorp/cases/w1-cachefix/g-cr-actix-actix-web-zstd-safe-15fd3ff3-ctl",
+  "/data/gtcorp/cases/w1-cachefix/g-cr-nical-lyon-smallvec-23a9df72",
+  "/data/gtcorp/cases/w1-cachefix/g-cr-nical-lyon-smallvec-23a9df72-ctl",
+  "/data/gtcorp/cases/w1-cachefix/g-cr-solana-program-associated-token-account-ring-df832dfa",
+  "/data/gtcorp/cases/w1-cachefix/g-cr-solana-program-associated-token-account-ring-df832dfa-ctl",
+  "/data/gtcorp/cases/w1-pypi/g-pypi-azogue-aiopvpc-pillow-056514f8",
+  "/data/gtcorp/cases/w1-pypi/g-pypi-azogue-aiopvpc-pillow-056514f8-ctl",
+  "/data/gtcorp/cases/w1-pypi/g-pypi-apify-apify-client-python-filelock-6e76310d",
+  "/data/gtcorp/cases/w1-pypi/g-pypi-apify-apify-client-python-filelock-6e76310d-ctl",
+  "/data/gtcorp/cases/w1-pypi/g-pypi-vimalloc-flask-jwt-extended-cryptography-dd9fa193",
+  "/data/gtcorp/cases/w1-pypi/g-pypi-vimalloc-flask-jwt-extended-cryptography-dd9fa193-ctl",
+  "/data/gtcorp/cases/w1-npm/g-npm-niklasvh-html2canvas-is-my-json-valid-0e273418",
+  "/data/gtcorp/cases/w1-npm/g-npm-niklasvh-html2canvas-is-my-json-valid-0e273418-ctl",
+  "/data/gtcorp/cases/w1-npm/g-npm-microsoft-applicationinsights-node-js-opentelemetry-instrumentation-5b850d1c",
+  "/data/gtcorp/cases/w1-npm/g-npm-microsoft-applicationinsights-node-js-opentelemetry-instrumentation-5b850d1c-ctl",
+  "/data/gtcorp/cases/w1-npm/g-npm-nestjs-nest-cli-ip-address-24c526ca",
+  "/data/gtcorp/cases/w1-npm/g-npm-nestjs-nest-cli-ip-address-24c526ca-ctl",
+  "/data/gtcorp/cases/w1-gem/g-gem-fastlane-fastlane-webrick-bc098d14",
+  "/data/gtcorp/cases/w1-gem/g-gem-fastlane-fastlane-webrick-bc098d14-ctl",
+  "/data/gtcorp/cases/w1-gem/g-gem-countries-country-select-actionview-c2af409b",
+  "/data/gtcorp/cases/w1-gem/g-gem-countries-country-select-actionview-c2af409b-ctl",
+  "/data/gtcorp/cases/w1-maven/g-mvn-googleapis-google-oauth-java-client-google-oauth-client-22419d60",
+  "/data/gtcorp/cases/w1-maven/g-mvn-googleapis-google-oauth-java-client-google-oauth-client-22419d60-ctl",
+  "/data/gtcorp/cases/w1-maven/g-mvn-spring-projects-spring-hateoas-spring-webmvc-1c26efb8",
+  "/data/gtcorp/cases/w1-maven/g-mvn-spring-projects-spring-hateoas-spring-webmvc-1c26efb8-ctl",
+  "/data/gtcorp/cases/w1-Packagist/g-pk-laminas-laminas-psr7bridge-laminas-laminas-diactoros-fb16b290",
+  "/data/gtcorp/cases/w1-Packagist/g-pk-laminas-laminas-psr7bridge-laminas-laminas-diactoros-fb16b290-ctl",
+  "/data/gtcorp/cases/w1-Packagist/g-pk-swaggest-json-diff-padraic-humbug-get-contents-32f3f48a",
+  "/data/gtcorp/cases/w1-Packagist/g-pk-swaggest-json-diff-padraic-humbug-get-contents-32f3f48a-ctl",
+  "/data/gtcorp/cases/debian-fresh/g-deb13-libpam-modules-20250630-debian-cve-2024-10963",
+  "/data/gtcorp/cases/debian-fresh/g-deb13-libpam-modules-20250630-debian-cve-2024-10963-ctl"
+ ],
+ "cases": [
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0000",
+   "seed": 4589971283074295130
+  },
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0001",
+   "seed": 4491714295326274451
+  },
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0002",
+   "seed": 958381207610654389
+  },
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0003",
+   "seed": 6519476539588043190
+  },
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0004",
+   "seed": 1541729312727807896
+  },
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0005",
+   "seed": 183862135631940033
+  },
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0006",
+   "seed": 57556194058785267
+  },
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0007",
+   "seed": 311594799390380192
+  },
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0008",
+   "seed": 4335984761361335905
+  },
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0009",
+   "seed": 209177207408594258
+  },
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0010",
+   "seed": 5384547233899587962
+  },
+  {
+   "family": "open-family",
+   "id": "dev/open-family/0011",
+   "seed": 2972459720047218842
+  },
+  {
+   "family": "libc-matrix",
+   "id": "dev/libc-matrix/0000",
+   "seed": 4673983744813352909
+  },
+  {
+   "family": "libc-matrix",
+   "id": "dev/libc-matrix/0001",
+   "seed": 1665564184200854430
+  },
+  {
+   "family": "libc-matrix",
+   "id": "dev/libc-matrix/0002",
+   "seed": 7578918496405350361
+  },
+  {
+   "family": "libc-matrix",
+   "id": "dev/libc-matrix/0003",
+   "seed": 3437331709911800776
+  },
+  {
+   "family": "libc-matrix",
+   "id": "dev/libc-matrix/0004",
+   "seed": 1548432545320639675
+  },
+  {
+   "family": "libc-matrix",
+   "id": "dev/libc-matrix/0005",
+   "seed": 8450857133588216290
+  },
+  {
+   "family": "io-uring",
+   "id": "dev/io-uring/0000",
+   "seed": 5587151278976961907
+  },
+  {
+   "family": "io-uring",
+   "id": "dev/io-uring/0001",
+   "seed": 6983736267443727038
+  },
+  {
+   "family": "io-uring",
+   "id": "dev/io-uring/0002",
+   "seed": 4649040284886226778
+  },
+  {
+   "family": "io-uring",
+   "id": "dev/io-uring/0003",
+   "seed": 2996681988465291289
+  },
+  {
+   "family": "file-handle",
+   "id": "dev/file-handle/0000",
+   "seed": 8536261457033797875
+  },
+  {
+   "family": "file-handle",
+   "id": "dev/file-handle/0001",
+   "seed": 8837599179094877392
+  },
+  {
+   "family": "file-handle",
+   "id": "dev/file-handle/0002",
+   "seed": 5499676124540336296
+  },
+  {
+   "family": "proc-shapes",
+   "id": "dev/proc-shapes/0000",
+   "seed": 3289846073577328150
+  },
+  {
+   "family": "proc-shapes",
+   "id": "dev/proc-shapes/0001",
+   "seed": 7429271653471246138
+  },
+  {
+   "family": "proc-shapes",
+   "id": "dev/proc-shapes/0002",
+   "seed": 1811246503885161132
+  },
+  {
+   "family": "proc-shapes",
+   "id": "dev/proc-shapes/0003",
+   "seed": 4903749081571529720
+  },
+  {
+   "family": "proc-shapes",
+   "id": "dev/proc-shapes/0004",
+   "seed": 3359267568855930883
+  },
+  {
+   "family": "proc-shapes",
+   "id": "dev/proc-shapes/0005",
+   "seed": 8776191948690654669
+  },
+  {
+   "family": "proc-shapes",
+   "id": "dev/proc-shapes/0006",
+   "seed": 771856860412077056
+  },
+  {
+   "family": "proc-shapes",
+   "id": "dev/proc-shapes/0007",
+   "seed": 8873320609081121671
+  },
+  {
+   "family": "proc-shapes",
+   "id": "dev/proc-shapes/0008",
+   "seed": 2144444792277443663
+  },
+  {
+   "family": "proc-shapes",
+   "id": "dev/proc-shapes/0009",
+   "seed": 7897613769346081524
+  },
+  {
+   "family": "rw-identity",
+   "id": "dev/rw-identity/0000",
+   "seed": 4455754313447394900
+  },
+  {
+   "family": "rw-identity",
+   "id": "dev/rw-identity/0001",
+   "seed": 3902733304180448138
+  },
+  {
+   "family": "rw-identity",
+   "id": "dev/rw-identity/0002",
+   "seed": 5593874974007745932
+  },
+  {
+   "family": "rw-identity",
+   "id": "dev/rw-identity/0003",
+   "seed": 4205290902478446386
+  },
+  {
+   "family": "rw-identity",
+   "id": "dev/rw-identity/0004",
+   "seed": 4468134775331218553
+  },
+  {
+   "family": "rw-identity",
+   "id": "dev/rw-identity/0005",
+   "seed": 8917460517878882318
+  },
+  {
+   "family": "rw-identity",
+   "id": "dev/rw-identity/0006",
+   "seed": 1268790130386412988
+  },
+  {
+   "family": "rw-identity",
+   "id": "dev/rw-identity/0007",
+   "seed": 5912899669616318633
+  },
+  {
+   "family": "rw-identity",
+   "id": "dev/rw-identity/0008",
+   "seed": 6387659059352120555
+  },
+  {
+   "family": "rw-identity",
+   "id": "dev/rw-identity/0009",
+   "seed": 2789026459614416658
+  },
+  {
+   "family": "paths",
+   "id": "dev/paths/0000",
+   "seed": 4830318918380269049
+  },
+  {
+   "family": "paths",
+   "id": "dev/paths/0001",
+   "seed": 7108868842631941782
+  },
+  {
+   "family": "paths",
+   "id": "dev/paths/0002",
+   "seed": 2382402256383428401
+  },
+  {
+   "family": "paths",
+   "id": "dev/paths/0003",
+   "seed": 5294231807776511031
+  },
+  {
+   "family": "paths",
+   "id": "dev/paths/0004",
+   "seed": 6174507245340943577
+  },
+  {
+   "family": "paths",
+   "id": "dev/paths/0005",
+   "seed": 8258255237590040793
+  },
+  {
+   "family": "paths",
+   "id": "dev/paths/0006",
+   "seed": 6832556966987316121
+  },
+  {
+   "family": "paths",
+   "id": "dev/paths/0007",
+   "seed": 1251744233754959322
+  },
+  {
+   "family": "content",
+   "id": "dev/content/0000",
+   "seed": 8974817769519172418
+  },
+  {
+   "family": "content",
+   "id": "dev/content/0001",
+   "seed": 7093943237584899386
+  },
+  {
+   "family": "content",
+   "id": "dev/content/0002",
+   "seed": 290094744919861703
+  },
+  {
+   "family": "content",
+   "id": "dev/content/0003",
+   "seed": 8038582190616867824
+  },
+  {
+   "family": "attach-races",
+   "id": "dev/attach-races/0000",
+   "seed": 1971870199976577873
+  },
+  {
+   "family": "attach-races",
+   "id": "dev/attach-races/0001",
+   "seed": 3948667959544988025
+  },
+  {
+   "family": "attach-races",
+   "id": "dev/attach-races/0002",
+   "seed": 1542808138989622078
+  },
+  {
+   "family": "attach-races",
+   "id": "dev/attach-races/0003",
+   "seed": 2917559289968169840
+  },
+  {
+   "family": "clocks",
+   "id": "dev/clocks/0000",
+   "seed": 3654063386545950258
+  },
+  {
+   "family": "clocks",
+   "id": "dev/clocks/0001",
+   "seed": 2369132050014975109
+  },
+  {
+   "family": "open-storm",
+   "id": "dev/open-storm/0000",
+   "seed": 8537561042365396766
+  },
+  {
+   "family": "open-storm",
+   "id": "dev/open-storm/0001",
+   "seed": 3694941298550583280
+  },
+  {
+   "family": "open-storm",
+   "id": "dev/open-storm/0002",
+   "seed": 530543798285650972
+  },
+  {
+   "family": "open-storm",
+   "id": "dev/open-storm/0003",
+   "seed": 3331774785538581157
+  },
+  {
+   "family": "cpu-saturated",
+   "id": "dev/cpu-saturated/0000",
+   "seed": 5104014605842274069
+  },
+  {
+   "family": "cpu-saturated",
+   "id": "dev/cpu-saturated/0001",
+   "seed": 3094142663700901874
+  },
+  {
+   "family": "neighbours",
+   "id": "dev/neighbours/0000",
+   "seed": 4906700118656465465
+  },
+  {
+   "family": "neighbours",
+   "id": "dev/neighbours/0001",
+   "seed": 8778156558928579020
+  },
+  {
+   "family": "neighbours",
+   "id": "dev/neighbours/0002",
+   "seed": 640738273810618378
+  },
+  {
+   "family": "memory-pressure",
+   "id": "dev/memory-pressure/0000",
+   "seed": 5786956751787015752
+  },
+  {
+   "family": "memory-pressure",
+   "id": "dev/memory-pressure/0001",
+   "seed": 9033165875235191417
+  },
+  {
+   "family": "memory-pressure",
+   "id": "dev/memory-pressure/0002",
+   "seed": 5431279520548221573
+  },
+  {
+   "family": "consumer-stall",
+   "id": "dev/consumer-stall/0000",
+   "seed": 6128094332084981206
+  },
+  {
+   "family": "consumer-stall",
+   "id": "dev/consumer-stall/0001",
+   "seed": 13246995652570342
+  },
+  {
+   "family": "consumer-stall",
+   "id": "dev/consumer-stall/0002",
+   "seed": 867522591288875987
+  },
+  {
+   "family": "consumer-stall",
+   "id": "dev/consumer-stall/0003",
+   "seed": 1917274281807558479
+  },
+  {
+   "family": "long-build",
+   "id": "dev/long-build/0000",
+   "seed": 7296850135697529961
+  },
+  {
+   "family": "fork-storm",
+   "id": "dev/fork-storm/0000",
+   "seed": 4697051837564141553
+  },
+  {
+   "family": "fork-storm",
+   "id": "dev/fork-storm/0001",
+   "seed": 9067516229753099254
+  },
+  {
+   "family": "fork-storm",
+   "id": "dev/fork-storm/0002",
+   "seed": 4549931977027245741
+  },
+  {
+   "family": "exec-chain",
+   "id": "dev/exec-chain/0000",
+   "seed": 4610179095644354858
+  },
+  {
+   "family": "exec-chain",
+   "id": "dev/exec-chain/0001",
+   "seed": 1564525023835301205
+  },
+  {
+   "family": "exec-chain",
+   "id": "dev/exec-chain/0002",
+   "seed": 5040560471256778385
+  },
+  {
+   "family": "mounts-ns",
+   "id": "dev/mounts-ns/0000",
+   "seed": 5270354408348746514
+  },
+  {
+   "family": "mounts-ns",
+   "id": "dev/mounts-ns/0001",
+   "seed": 462894650551045571
+  },
+  {
+   "family": "mounts-ns",
+   "id": "dev/mounts-ns/0002",
+   "seed": 789381177118136908
+  },
+  {
+   "family": "mounts-ns",
+   "id": "dev/mounts-ns/0003",
+   "seed": 5407027506895288154
+  },
+  {
+   "family": "mounts-ns",
+   "id": "dev/mounts-ns/0004",
+   "seed": 8415968666107069221
+  },
+  {
+   "family": "filesystems",
+   "id": "dev/filesystems/0000",
+   "seed": 8098731847890947834
+  },
+  {
+   "family": "filesystems",
+   "id": "dev/filesystems/0001",
+   "seed": 6081806488809937415
+  },
+  {
+   "family": "filesystems",
+   "id": "dev/filesystems/0002",
+   "seed": 2493172512770820208
+  },
+  {
+   "family": "filesystems",
+   "id": "dev/filesystems/0003",
+   "seed": 2608841718293203924
+  },
+  {
+   "family": "filesystems",
+   "id": "dev/filesystems/0004",
+   "seed": 6964430545665026828
+  },
+  {
+   "family": "security",
+   "id": "dev/security/0000",
+   "seed": 2134638954543003163
+  },
+  {
+   "family": "security",
+   "id": "dev/security/0001",
+   "seed": 8920594439839790949
+  },
+  {
+   "family": "security",
+   "id": "dev/security/0002",
+   "seed": 8847241405815183476
+  },
+  {
+   "family": "security",
+   "id": "dev/security/0003",
+   "seed": 3642191593260995698
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0000",
+   "seed": 8970112972652855582
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0001",
+   "seed": 7726118562862818568
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0002",
+   "seed": 1775929488904193790
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0003",
+   "seed": 5750499681592629187
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0004",
+   "seed": 5953337828371359307
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0005",
+   "seed": 5290121773141351085
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0006",
+   "seed": 4562737867173509324
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0007",
+   "seed": 818634638174426319
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0008",
+   "seed": 7420128418782465353
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0009",
+   "seed": 2105418816082783617
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0010",
+   "seed": 6847358689592353161
+  },
+  {
+   "family": "container",
+   "id": "dev/container/0011",
+   "seed": 5810525490847773674
+  }
+ ],
+ "families": {
+  "attach-races": 4,
+  "clocks": 2,
+  "consumer-stall": 4,
+  "container": 12,
+  "content": 4,
+  "cpu-saturated": 2,
+  "exec-chain": 3,
+  "file-handle": 3,
+  "filesystems": 5,
+  "fork-storm": 3,
+  "io-uring": 4,
+  "libc-matrix": 6,
+  "long-build": 1,
+  "memory-pressure": 3,
+  "mounts-ns": 5,
+  "neighbours": 3,
+  "open-family": 12,
+  "open-storm": 4,
+  "paths": 8,
+  "proc-shapes": 10,
+  "rw-identity": 10,
+  "security": 4
+ },
+ "range": "dev",
+ "split": "dev",
+ "tracecheck_split": 1
+}
