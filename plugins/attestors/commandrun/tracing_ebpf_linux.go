@@ -1375,11 +1375,30 @@ type execProgramHash struct {
 	// identity (an interpreted exec whose first open was not seen) records no
 	// digest.
 	fromEntry bool
+	// kpath: the kernel's d_path of the image when the record keeps the
+	// caller's name. A caller's name that does not reach the image from
+	// cilock's process (a symlink to /proc/self/fd/N reaches cilock's own
+	// descriptor N) is not the program: kpath, checked against the same
+	// identity, names and hashes it instead.
+	kpath string
 }
 
-// digest is the digest the job records: of the file at path, or of image
-// when it is the inode the kernel exec'd; nil otherwise.
-func (j *execProgramHash) digest(pctx *ptraceContext) cryptoutil.DigestSet {
+// digest is the digest the job records and the name it is recorded under:
+// the file at path, or image, when it is the inode the kernel exec'd; else the
+// kernel's name (kpath) when that is the inode; else no digest under path.
+func (j *execProgramHash) digest(pctx *ptraceContext) (cryptoutil.DigestSet, string) {
+	if d := j.digestAt(pctx, j.path); d != nil || !j.idValid || j.unlinked || j.kpath == "" {
+		return d, j.path
+	}
+	if d := j.digestAt(pctx, j.kpath); d != nil {
+		return d, j.kpath
+	}
+	return nil, j.path
+}
+
+// digestAt is the digest of the file at path (or of image) when it is the
+// inode the kernel exec'd; nil otherwise.
+func (j *execProgramHash) digestAt(pctx *ptraceContext, path string) cryptoutil.DigestSet {
 	var d cryptoutil.DigestSet
 	var id fileIdentity
 	var idOK bool
@@ -1391,13 +1410,13 @@ func (j *execProgramHash) digest(pctx *ptraceContext) cryptoutil.DigestSet {
 		defer func() { _ = j.image.Close() }()
 		d, id, idOK, err = pctx.digestFileWithIdentity(j.image)
 	case j.idValid:
-		d, id, idOK, err = pctx.digestWithIdentity(j.path)
+		d, id, idOK, err = pctx.digestWithIdentity(path)
 	case j.kernelNamed || !j.fromEntry:
 		return nil
 	default:
 		// The syscall-entry fallback: the path hash, labelled not
 		// kernel-bound by run.
-		d, _ = pctx.digestForPath(j.path)
+		d, _ = pctx.digestForPath(path)
 		return d
 	}
 	if err != nil || !idOK || id.ino != j.ino || id.dev != j.dev {
@@ -1411,13 +1430,13 @@ func (j *execProgramHash) digest(pctx *ptraceContext) cryptoutil.DigestSet {
 // digest, is left alone: Program and ProgramDigest describe the same bytes or
 // the digest stays empty.
 func (j *execProgramHash) run(pctx *ptraceContext) {
-	d := j.digest(pctx)
+	d, name := j.digest(pctx)
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 	if j.rec.Program != j.path || j.rec.ProgramDigest != nil {
 		return
 	}
-	j.rec.setProgram(j.path, d)
+	j.rec.setProgram(name, d)
 	// The only digest this backend can stand behind is of the pathname the
 	// caller named. Publish it as ExeDigest so consumers that predate
 	// ExeDigestSource keep seeing a value, but LABEL it, and say WHY it is
@@ -1489,6 +1508,9 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 		procInfo.setProgram(name, nil)
 		job = &execProgramHash{rec: procInfo, path: name, unlinked: image, kernelNamed: name != ev.Filename,
 			ino: ev.ImageIno, dev: ev.ImageDev, idValid: ev.ImageIDValid, fromEntry: ev.FromEntry}
+		if name == ev.Filename && ev.KPath != name && strings.HasPrefix(ev.KPath, "/") && !strings.HasSuffix(ev.KPath, " (deleted)") {
+			job.kpath = ev.KPath
+		}
 		if image && ev.ImageIDValid {
 			// The image has no path (an unlinked file, a memfd). Open the
 			// process's own image now, while it is most likely alive; the job

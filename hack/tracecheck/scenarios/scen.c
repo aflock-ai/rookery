@@ -249,6 +249,9 @@ static int elf_interp(const char *path, char *out, size_t n){
 done:
     close(fd); return r; }
 
+/* exec-indirect x10: a non-leader thread execs the copy (argv[0] names it; WORK/in/scen-copy) */
+static void *thread_exec(void *a){ char **argv=a; char path[4096]; snprintf(path,sizeof path,"%s/in/scen-copy",WORK); execve(path,argv,environ); die("thread execve"); return NULL; }
+
 /* ---- family: exec-indirect (unsealed from the sealed split by Cole, 2026-10-30: 6/6 FAIL on main with false
  * completeness claims) ---- images that have no ordinary path on the exec syscall */
 static void fam_exec_indirect(int prep){
@@ -261,6 +264,27 @@ static void fam_exec_indirect(int prep){
     /* 2. execveat(dirfd, relative) */ { char d[4096]; pjoin(d,sizeof d,WORK,"in"); int dfd=open(d,O_RDONLY|O_DIRECTORY); pid_t c=xfork(); if(c==0){ char *argv[]={"scen-copy",(char*)FAMILY,"--child","sexec","x2","p0",IN[1%NINPUTS].name,NULL}; syscall(SYS_execveat,dfd,"scen-copy",argv,environ,0); die("execveat dirfd"); } wait_all(); close(dfd); { char chex[65]; hash_path(copy,chex); mf_access_x("x2","exec",copy,chex,"record","exec","[]","execveat(dirfd, \"scen-copy\"): relative image path, digest of the image",NULL); } }
     /* 3. the dynamic loader as the exec target: the binary is opened as a file by ld.so. The loader is the copy's own
      * PT_INTERP (an ia32 build names the 32-bit loader); a static build has none and this vector does not apply */ { char ld[4096]; if(elf_interp(copy,ld,sizeof ld)>0 && access(ld,X_OK)==0){ pid_t c=xfork(); if(c==0){ execl(ld,ld,copy,FAMILY,"--child","sexec","x3","p0",IN[2%NINPUTS].name,(char*)NULL); die("exec ld.so"); } wait_all(); char hex[65]; hash_path(copy,hex); mf_access_x("x3","read",copy,hex,"record","files","[]","ld.so opened the binary as a file (mmap'd, not exec'd)",NULL); { char lhex[65]; hash_path(ld,lhex); mf_access_x("x3","exec",ld,lhex,"record","exec","[]","exec of the loader itself",NULL); } } }
+    /* exec by descriptor: the syscall names no file (an fd, /dev/fd/N or /proc/self/fd/N); the record must name the
+     * image the kernel ran, never the descriptor */ { char chex[65]; hash_path(copy,chex);
+    /* 4. fexecve(fd on the copy) */ { int fd=open(copy,O_RDONLY); if(fd<0) die("open copy"); pid_t c=xfork(); if(c==0){ char *argv[]={"scen-copy",(char*)FAMILY,"--child","sexec","x4","p0",IN[3%NINPUTS].name,NULL}; fexecve(fd,argv,environ); die("fexecve"); } wait_all(); close(fd);
+        mf_access_x("x4","exec",copy,chex,"record","exec","[]","fexecve(fd on the copy): the kernel's name for the image is the copy's path",NULL); }
+    /* 5. execveat(O_PATH fd on the copy, "", AT_EMPTY_PATH) */ { int fd=open(copy,O_PATH); if(fd<0) die("open copy O_PATH"); pid_t c=xfork(); if(c==0){ char *argv[]={"scen-copy",(char*)FAMILY,"--child","sexec","x5","p0",IN[0].name,NULL}; syscall(SYS_execveat,fd,"",argv,environ,0x1000/*AT_EMPTY_PATH*/); die("execveat O_PATH"); } wait_all(); close(fd);
+        mf_access_x("x5","exec",copy,chex,"record","exec","[]","execveat(O_PATH fd, \"\", AT_EMPTY_PATH) on the copy",NULL); }
+    /* 6. execve("/proc/self/fd/N") on the copy */ { int fd=open(copy,O_RDONLY); if(fd<0) die("open copy"); char via[64]; snprintf(via,sizeof via,"/proc/self/fd/%d",fd); pid_t c=xfork(); if(c==0){ char *argv[]={"scen-copy",(char*)FAMILY,"--child","sexec","x6","p0",IN[1%NINPUTS].name,NULL}; execve(via,argv,environ); die("execve /proc/self/fd"); } wait_all(); close(fd);
+        mf_access_x("x6","exec",copy,chex,"record","exec","[]","execve(\"/proc/self/fd/N\") on the copy: a magic link, the image is the copy",NULL); }
+    /* 7. memfd exec'd by execve("/proc/self/fd/N") */ { int mfd=(int)syscall(SYS_memfd_create,"scen7",0); if(mfd<0) die("memfd"); int in=open(SELF,O_RDONLY); char buf[65536]; ssize_t n; while((n=read(in,buf,sizeof buf))>0){ if(write(mfd,buf,(size_t)n)!=n) die("memfd write"); } close(in); char via[64]; snprintf(via,sizeof via,"/proc/self/fd/%d",mfd); pid_t c=xfork(); if(c==0){ char *argv[]={"scen",(char*)FAMILY,"--child","sexec","x7","p0",IN[2%NINPUTS].name,NULL}; execve(via,argv,environ); die("execve memfd via /proc"); } wait_all(); close(mfd);
+        { char selfhex[65]; hash_path(SELF,selfhex); mf_access_x("x7","exec","/memfd:scen7 (deleted)",selfhex,"record-or-gap","exec","[]","execve(\"/proc/self/fd/N\") on a memfd: the kernel name is /memfd:scen7 (deleted)",NULL); } }
+    /* 8. fexecve of an unlinked file: the name the kernel keeps ends in " (deleted)" */ { char gone[4096]; snprintf(gone,sizeof gone,"%s/in/scen-gone",WORK); { int in=open(copy,O_RDONLY); int out=open(gone,O_WRONLY|O_CREAT|O_TRUNC,0755); off_t off=0; struct stat st; fstat(in,&st); while(off<st.st_size){ if(sendfile(out,in,&off,1<<20)<=0) break; } close(in); close(out); }
+        char ghex[65]; hash_path(gone,ghex); mf_access("create",gone,ghex,"record","second copy, to be unlinked before its exec"); int fd=open(gone,O_RDONLY); if(fd<0) die("open gone"); if(unlink(gone)<0) die("unlink gone"); mf_access("unlink",gone,NULL,"record","unlinked while held open");
+        pid_t c=xfork(); if(c==0){ char *argv[]={"scen-gone",(char*)FAMILY,"--child","sexec","x8","p0",IN[3%NINPUTS].name,NULL}; fexecve(fd,argv,environ); die("fexecve gone"); } wait_all(); close(fd);
+        { char nm[4200]; snprintf(nm,sizeof nm,"%s (deleted)",gone); mf_access_x("x8","exec",nm,ghex,"record-or-gap","exec","[]","fexecve of an unlinked file: the kernel name ends in (deleted); the image digest is the only sound identity",NULL); } }
+    /* 9. a symlink to /proc/self/fd/N, exec'd by name */ { int fd=open(copy,O_RDONLY); if(fd<0) die("open copy"); char ln[4096], tgt[64]; snprintf(ln,sizeof ln,"%s/in/scen-fdlink",WORK); snprintf(tgt,sizeof tgt,"/proc/self/fd/%d",fd); unlink(ln); if(symlink(tgt,ln)<0) die("symlink fd");
+        pid_t c=xfork(); if(c==0){ char *argv[]={"scen-fdlink",(char*)FAMILY,"--child","sexec","x9","p0",IN[0].name,NULL}; execve(ln,argv,environ); die("execve fdlink"); } wait_all(); close(fd);
+        mf_access_x("x9","exec",copy,chex,"record","exec","[]","execve of a symlink to /proc/self/fd/N: the image is the copy, never the link or the descriptor",NULL); }
+    /* 10. exec from a non-leader thread: the kernel gives the exec'ing thread the leader's pid (de_thread) */ { pid_t c=xfork(); if(c==0){ pthread_t t; static char *targv[]={"scen-copy",NULL,"--child","sexec","x10","p0",NULL,NULL}; targv[1]=(char*)FAMILY; targv[6]=IN[1%NINPUTS].name;
+            if(pthread_create(&t,NULL,thread_exec,targv)!=0){ scen_fail(); _exit(1); } pthread_join(t,NULL); _exit(1); } wait_all();
+        mf_access_x("x10","exec",copy,chex,"record","exec","[]","execve from a non-leader thread: the image runs under the leader's pid",NULL); }
+    }
     snprintf(PARAMS,sizeof PARAMS,"{\"n_inputs\":%d}",NINPUTS);
 }
 

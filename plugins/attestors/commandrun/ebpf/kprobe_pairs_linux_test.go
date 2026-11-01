@@ -106,6 +106,29 @@ func TestTheLinkProbesAreInTheAttachLists(t *testing.T) {
 	}
 }
 
+// Every x64 file-mutation probe has an ia32 twin: a 32-bit build's unlink,
+// rename, link and chmod reach only the ia32 table, and without its probes they
+// were recorded by no one while the files dimension claimed complete
+// (tracecheck exec-indirect, ia32 variant).
+func TestEveryFileMutationProbeHasAnIA32Twin(t *testing.T) {
+	progs, _ := kprobeNamesFor("amd64")
+	have := map[string]bool{}
+	for _, p := range progs {
+		have[p] = true
+	}
+	for _, sys := range []string{"unlink", "unlinkat", "rmdir", "rename", "renameat", "renameat2", "link", "linkat",
+		"chmod", "fchmodat", "fchmodat2"} {
+		for _, kind := range []string{"kprobe", "kretprobe"} {
+			if !have[kind+"_"+sys+"_x64"] {
+				t.Errorf("%s_%s_x64 is not in the attach list", kind, sys)
+			}
+			if !have[kind+"_"+sys+"_ia32"] {
+				t.Errorf("%s_%s_ia32 is not in the attach list: an ia32 %s is recorded by no one", kind, sys, sys)
+			}
+		}
+	}
+}
+
 // The open-family probes are the ones Open counts as "opens attached", the
 // ones whose unpaired entry it refuses, and the ones OpenHooksAttached names:
 // isOpenFamilySymbol must take exactly the symbols those programs attach to.

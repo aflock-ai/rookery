@@ -1282,6 +1282,8 @@ struct pt_regs___ia32 {
     unsigned long bx;
     unsigned long cx;
     unsigned long dx;
+    unsigned long si;
+    unsigned long di;
 } __attribute__((preserve_access_index));
 
 #define IA32_ARG(regs, r) ((__u32)BPF_CORE_READ((struct pt_regs___ia32 *)(regs), r))
@@ -2227,6 +2229,105 @@ FILEOP_RET("__arm64_sys_renameat",  kretprobe_renameat_arm64)
 FILEOP_RET("__arm64_sys_fchmodat",  kretprobe_fchmodat_arm64)
 FILEOP_RET("__arm64_sys_fchmodat2", kretprobe_fchmodat2_arm64)
 FILEOP_RET("__arm64_sys_linkat",    kretprobe_linkat_arm64)
+
+#if defined(__TARGET_ARCH_x86)
+// The ia32 table's file mutations (CONFIG_IA32_EMULATION). A 32-bit build's
+// unlink, rename, link and chmod reach these entries, never the x64 ones, so
+// without them its mutations went unrecorded while the trace claimed the files
+// dimension complete (tracecheck exec-indirect, ia32). None has a compat
+// entry: their arguments are pointers and ints, read from bx, cx, dx, si, di
+// as the ia32 open probes read theirs (IA32_ARG). Best-effort like those.
+#define IA32_PTR(regs, r) ((const char *)(unsigned long)IA32_ARG(regs, r))
+
+SEC("kprobe/__ia32_sys_unlink")
+int BPF_KPROBE(kprobe_unlink_ia32, struct pt_regs *regs)
+{
+    emit_unlinkat(IA32_PTR(regs, bx), 0);
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_unlinkat")
+int BPF_KPROBE(kprobe_unlinkat_ia32, struct pt_regs *regs)
+{
+    emit_unlinkat(IA32_PTR(regs, cx), IA32_ARG(regs, dx));
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_rmdir")
+int BPF_KPROBE(kprobe_rmdir_ia32, struct pt_regs *regs)
+{
+    emit_unlinkat(IA32_PTR(regs, bx), 0x200 /* AT_REMOVEDIR */);
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_rename")
+int BPF_KPROBE(kprobe_rename_ia32, struct pt_regs *regs)
+{
+    emit_renameat2(IA32_PTR(regs, bx), IA32_PTR(regs, cx), 0);
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_renameat")
+int BPF_KPROBE(kprobe_renameat_ia32, struct pt_regs *regs)
+{
+    emit_renameat2(IA32_PTR(regs, cx), IA32_PTR(regs, si), 0);
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_renameat2")
+int BPF_KPROBE(kprobe_renameat2_ia32, struct pt_regs *regs)
+{
+    emit_renameat2(IA32_PTR(regs, cx), IA32_PTR(regs, si), IA32_ARG(regs, di));
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_link")
+int BPF_KPROBE(kprobe_link_ia32, struct pt_regs *regs)
+{
+    emit_linkat(IA32_PTR(regs, cx), 0);
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_linkat")
+int BPF_KPROBE(kprobe_linkat_ia32, struct pt_regs *regs)
+{
+    emit_linkat(IA32_PTR(regs, si), IA32_ARG(regs, di));
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_chmod")
+int BPF_KPROBE(kprobe_chmod_ia32, struct pt_regs *regs)
+{
+    emit_fchmodat(IA32_PTR(regs, bx), IA32_ARG(regs, cx));
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_fchmodat")
+int BPF_KPROBE(kprobe_fchmodat_ia32, struct pt_regs *regs)
+{
+    emit_fchmodat(IA32_PTR(regs, cx), IA32_ARG(regs, dx));
+    return 0;
+}
+
+SEC("kprobe/__ia32_sys_fchmodat2")
+int BPF_KPROBE(kprobe_fchmodat2_ia32, struct pt_regs *regs)
+{
+    emit_fchmodat(IA32_PTR(regs, cx), IA32_ARG(regs, dx));
+    return 0;
+}
+
+FILEOP_RET("__ia32_sys_unlink",     kretprobe_unlink_ia32)
+FILEOP_RET("__ia32_sys_unlinkat",   kretprobe_unlinkat_ia32)
+FILEOP_RET("__ia32_sys_rmdir",      kretprobe_rmdir_ia32)
+FILEOP_RET("__ia32_sys_rename",     kretprobe_rename_ia32)
+FILEOP_RET("__ia32_sys_renameat",   kretprobe_renameat_ia32)
+FILEOP_RET("__ia32_sys_renameat2",  kretprobe_renameat2_ia32)
+FILEOP_RET("__ia32_sys_link",       kretprobe_link_ia32)
+FILEOP_RET("__ia32_sys_linkat",     kretprobe_linkat_ia32)
+FILEOP_RET("__ia32_sys_chmod",      kretprobe_chmod_ia32)
+FILEOP_RET("__ia32_sys_fchmodat",   kretprobe_fchmodat_ia32)
+FILEOP_RET("__ia32_sys_fchmodat2",  kretprobe_fchmodat2_ia32)
+#endif // __TARGET_ARCH_x86
 
 // ───── kernel-resolved names: fentry/security_path_* (#13423) ──────
 // The kernel calls these LSM hooks once it has walked the user's path

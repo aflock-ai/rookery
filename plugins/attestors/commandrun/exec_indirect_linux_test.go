@@ -286,3 +286,43 @@ func TestEBPFExec_AnUndigestedExecIsCountedAfterALaterExecReplacesIt(t *testing.
 		t.Fatalf("countExecsUndigested = %d, want 0", n)
 	}
 }
+
+// A caller's name that reaches another file in cilock's process (a symlink to
+// /proc/self/fd/N names cilock's descriptor N, not the caller's) is not the
+// image. When the kernel named the image (KPath) and that path is the inode it
+// exec'd, the record names and hashes it; the caller's name is never recorded
+// beside no digest as if it were the program (tracecheck exec-indirect x9).
+func TestEBPFExec_ACallerNameThatMissesTheImageFallsBackToTheKernelsName(t *testing.T) {
+	image := execHashTestProgram(t, "the image behind a descriptor link")
+	var st syscall.Stat_t
+	if err := syscall.Stat(image, &st); err != nil {
+		t.Fatal(err)
+	}
+	own, err := os.Open("/proc/self/exe")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer func() { _ = own.Close() }()
+	link := filepath.Join(t.TempDir(), "fdlink")
+	if err := os.Symlink("/proc/self/fd/"+strconv.Itoa(int(own.Fd())), link); err != nil {
+		t.Fatal(err)
+	}
+	pctx := newDigestTestContext(t)
+	pi := runExec(pctx, indirectExecEvent(execTestDeadPID, link, image, st.Ino, st.Dev))
+	if pi.Program != image {
+		t.Fatalf("Program = %q, want the kernel's name %q", pi.Program, image)
+	}
+	if got, want := firstHex(pi.ProgramDigest), sha256Hex(t, []byte("the image behind a descriptor link")); got != want {
+		t.Fatalf("ProgramDigest = %s, want %s", got, want)
+	}
+	// A kernel name that is not that inode either is never hashed.
+	other := execHashTestProgram(t, "some other file")
+	pctx = newDigestTestContext(t)
+	pi = runExec(pctx, indirectExecEvent(execTestDeadPID, link, other, st.Ino, st.Dev))
+	if pi.ProgramDigest != nil {
+		t.Fatalf("a kernel name of another inode was hashed: %v", pi.ProgramDigest)
+	}
+	if n := countExecsUndigested(pctx.procInfoArray(), pctx.execImagesUnnamed); n != 1 {
+		t.Fatalf("countExecsUndigested = %d, want 1", n)
+	}
+}

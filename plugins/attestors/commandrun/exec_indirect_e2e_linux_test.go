@@ -20,6 +20,7 @@
 package commandrun
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -53,7 +54,10 @@ func TestEBPF_E2E_DescriptorExecsNameTheirImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := fileSHA256(t, sleep)
-	for _, mode := range []string{"memfd", "dirfd"} {
+	// fdlink: execve of a symlink to /proc/self/fd/N on the image. In cilock's
+	// process that name reaches cilock's own descriptor N, so the record must
+	// fall back to the kernel's name of the image (tracecheck exec-indirect x9).
+	for _, mode := range []string{"memfd", "dirfd", "fdlink"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv(execIndirectHelperEnv, mode+":"+sleep)
 			rc := runUnderEBPFRun(t, []string{os.Args[0], "-test.run=^TestExecIndirectHelper$", "-test.count=1"})
@@ -93,7 +97,7 @@ func TestEBPF_E2E_DescriptorExecsNameTheirImage(t *testing.T) {
 			if mode == "memfd" && !strings.HasPrefix(img.Program, "/memfd:sleep-indirect") {
 				t.Fatalf("Program = %q, want the kernel's memfd name", img.Program)
 			}
-			if mode == "dirfd" && img.Program != sleep {
+			if (mode == "dirfd" || mode == "fdlink") && img.Program != sleep {
 				t.Fatalf("Program = %q, want %q", img.Program, sleep)
 			}
 		})
@@ -259,6 +263,18 @@ func TestExecIndirectHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		fd, name = dfd, filepath.Base(target)
+	case "fdlink":
+		f, err := os.Open(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(t.TempDir(), "fdlink")
+		if err := os.Symlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd()), link); err != nil {
+			t.Fatal(err)
+		}
+		err = syscall.Exec(link, argv, os.Environ())
+		runtime.KeepAlive(f)
+		t.Fatalf("exec %s: %v", link, err)
 	case "script":
 		err := syscall.Exec(target, []string{target}, os.Environ())
 		t.Fatalf("exec %s: %v", target, err)
