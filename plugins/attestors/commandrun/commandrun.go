@@ -260,10 +260,18 @@ type ZeroDropsError struct {
 	FanotifyTimeouts       uint64
 	FanotifyQueueOverflows uint64
 	FanotifyDigestsCapHit  uint64
-	UnhashedOpensTotal     uint64
-	FallbackHashFailures   uint64
-	FsVeritySealFailures   uint64
-	ProbeEventsMissed      uint64
+	// FanotifyIgnoreMarkRemoveErrors and FanotifyCloseWritesNoFd are the
+	// rest of the fanotify-events-lost gap (fanotifyEventsLost).
+	FanotifyIgnoreMarkRemoveErrors uint64
+	FanotifyCloseWritesNoFd        uint64
+	PtraceSyscallStopsLost         uint64
+	// X32CountUnread is why rank 2's x32 open count could not be read: an
+	// unknown count of unrecorded opens (x32CountUnread), not zero.
+	X32CountUnread       string
+	UnhashedOpensTotal   uint64
+	FallbackHashFailures uint64
+	FsVeritySealFailures uint64
+	ProbeEventsMissed    uint64
 	// OpensUnrecorded is the opens-unrecorded gap's count: the files fanotify
 	// hashed when the trace recorded no open (#15543), plus the opens the
 	// witness saw outside every hooked open syscall.
@@ -275,10 +283,14 @@ func (e *ZeroDropsError) Error() string {
 		"attestation rejected (--require-zero-drops): "+
 			"bpf-openat-drops=%d bpf-readtap-drops=%d "+
 			"fanotify-timeouts=%d fanotify-queue-overflows=%d fanotify-cap-hit=%d "+
-			"unhashed-opens=%d fallback-hash-failures=%d fsverity-failures=%d probe-events-missed=%d opens-unrecorded=%d",
+			"fanotify-ignore-mark-remove-errors=%d fanotify-close-writes-no-fd=%d ptrace-syscall-stops-lost=%d "+
+			"unhashed-opens=%d fallback-hash-failures=%d fsverity-failures=%d probe-events-missed=%d opens-unrecorded=%d "+
+			"x32-count-unread=%q",
 		e.RingbufOpenatDrops, e.RingbufReadTapDrops,
 		e.FanotifyTimeouts, e.FanotifyQueueOverflows, e.FanotifyDigestsCapHit,
+		e.FanotifyIgnoreMarkRemoveErrors, e.FanotifyCloseWritesNoFd, e.PtraceSyscallStopsLost,
 		e.UnhashedOpensTotal, e.FallbackHashFailures, e.FsVeritySealFailures, e.ProbeEventsMissed, e.OpensUnrecorded,
+		e.X32CountUnread,
 	)
 }
 
@@ -342,25 +354,78 @@ func (r *CommandRun) zeroDropsGate() error {
 	// an open the witness saw the kernel complete outside every hooked open
 	// syscall (OpenWitnessUnrecorded), the same count the opens-unrecorded
 	// gap carries.
+	//
+	// The fanotify losses are the whole fanotify-events-lost gap
+	// (fanotifyEventsLost), and an x32 open count that could not be read is
+	// an unknown number of unrecorded opens: the gate refuses what the
+	// coverage a verifier recomputes reports lost.
 	opensUnrecorded := opensUnrecordedCount(d) + d.OpenWitnessUnrecorded
+	x32Unread := x32CountUnread(d)
 	if d.RingbufOpenatDrops > 0 || d.RingbufReadTapDrops > 0 || d.PtraceSyscallStopsLost > 0 ||
-		d.FanotifyTimeouts > 0 || d.FanotifyQueueOverflows > 0 ||
-		d.FanotifyDigestsCapHit > 0 ||
-		d.FsVeritySealFailures > 0 || d.ProbeEventsMissed > 0 || opensUnrecorded > 0 {
+		fanotifyEventsLost(d) > 0 ||
+		d.FsVeritySealFailures > 0 || d.ProbeEventsMissed > 0 || opensUnrecorded > 0 || x32Unread != "" {
 		return &ZeroDropsError{
-			OpensUnrecorded:        opensUnrecorded,
-			RingbufOpenatDrops:     d.RingbufOpenatDrops,
-			RingbufReadTapDrops:    d.RingbufReadTapDrops,
-			FanotifyTimeouts:       d.FanotifyTimeouts,
-			FanotifyQueueOverflows: d.FanotifyQueueOverflows,
-			FanotifyDigestsCapHit:  d.FanotifyDigestsCapHit,
-			UnhashedOpensTotal:     d.UnhashedOpensTotal,
-			FallbackHashFailures:   d.FallbackHashFailures,
-			FsVeritySealFailures:   d.FsVeritySealFailures,
-			ProbeEventsMissed:      d.ProbeEventsMissed,
+			OpensUnrecorded:                opensUnrecorded,
+			RingbufOpenatDrops:             d.RingbufOpenatDrops,
+			RingbufReadTapDrops:            d.RingbufReadTapDrops,
+			FanotifyTimeouts:               d.FanotifyTimeouts,
+			FanotifyQueueOverflows:         d.FanotifyQueueOverflows,
+			FanotifyDigestsCapHit:          d.FanotifyDigestsCapHit,
+			FanotifyIgnoreMarkRemoveErrors: d.FanotifyIgnoreMarkRemoveErrors,
+			FanotifyCloseWritesNoFd:        d.FanotifyCloseWritesNoFd,
+			PtraceSyscallStopsLost:         d.PtraceSyscallStopsLost,
+			X32CountUnread:                 x32Unread,
+			UnhashedOpensTotal:             d.UnhashedOpensTotal,
+			FallbackHashFailures:           d.FallbackHashFailures,
+			FsVeritySealFailures:           d.FsVeritySealFailures,
+			ProbeEventsMissed:              d.ProbeEventsMissed,
 		}
 	}
 	return nil
+}
+
+// recordFanotifyDiagnostics copies the fanotify session's counters into d.
+func (r *CommandRun) recordFanotifyDiagnostics(d *TraceDiagnostics) {
+	// Fanotify integrity-gate stats. FanotifyAvailable is
+	// true iff any events were hashed (the handler was active);
+	// merged-count tells verifiers how many BPF digests got
+	// upgraded to kernel-synchronous fanotify digests.
+	if r.fanotifyEventsHashed > 0 || r.fanotifyDigestsMerged > 0 {
+		d.FanotifyAvailable = true
+		d.FanotifyEventsHashed = r.fanotifyEventsHashed
+		d.FanotifyDigestsMerged = r.fanotifyDigestsMerged
+		d.FanotifyCacheSkips = r.fanotifyCacheSkips
+		d.FanotifyIgnoreMarksAdded = r.fanotifyIgnoreMarksAdded
+		d.FanotifyIgnoreMarksRemoved = r.fanotifyIgnoreMarksRemoved
+	}
+	// Recorded whether or not anything was hashed: a reader that
+	// failed before its first event, or a queue that overflowed and
+	// timeouts that took every hash, are exactly the runs that hashed
+	// nothing. Gated on a hash, these losses (fanotify-events-lost,
+	// fanotify-rewrite-window) went unreported in the worst case.
+	d.FanotifyTimeouts = r.fanotifyTimeouts
+	d.FanotifyQueueOverflows = r.fanotifyQueueOverflows
+	d.FanotifyDigestsCapHit = r.fanotifyDigestsCapHit
+	d.FanotifyIgnoreMarkErrors = r.fanotifyIgnoreMarkErrors
+	d.FanotifyIgnoreMarkRemoveErrors = r.fanotifyIgnoreMarkRemoveErrors
+	d.FanotifyUnobservedRewriteWindows = r.fanotifyUnobservedRewriteWindows
+	d.FanotifySharedWritesWhileIgnored = r.fanotifySharedWritesWhileIgnored
+	d.FanotifyReaderFailures = r.fanotifyReaderFailures
+	d.FanotifyKernelDenials = r.fanotifyKernelDenials
+	d.FanotifyPgidLeaderUnbound = r.fanotifyPgidLeaderUnbound
+	d.FanotifyInflightStalls = r.fanotifyInflightStalls
+	d.FanotifyPreStartEvents = r.fanotifyPreStartEvents
+	d.FanotifyPreStartUndecided = r.fanotifyPreStartUndecided
+	d.FanotifyPreStartBuild = r.fanotifyPreStartBuild
+	d.FanotifyPreStartWindowMicros = r.fanotifyPreStartWindowNanos / 1000
+	d.FanotifyCloseWritesNoFd = r.fanotifyCloseWritesNoFd
+	d.FanotifyExitedClosesAttributed = r.fanotifyExited.attributed
+	d.FanotifyExitedClosesForeign = r.fanotifyExited.foreign
+	d.FanotifyExitedClosesUnrecorded = r.fanotifyExited.unrecorded
+	d.FanotifyExitedClosesUnread = r.fanotifyExited.unread
+	if r.fanotifyExited.attributed+r.fanotifyExited.foreign > 0 {
+		d.FanotifyExitedCloserAttributionOff = r.fanotifyExited.off
+	}
 }
 
 // captureDiagnostics is diagnostics.capture from what the trace stashed, nil
@@ -4590,44 +4655,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			// macOS sandbox-report counters, including the size of the
 			// discard pile. Nil (and absent from the wire) everywhere else.
 			r.Summary.Diagnostics.Darwin = r.darwinTraceDiag
-			// Fanotify integrity-gate stats. FanotifyAvailable is
-			// true iff any events were hashed (the handler was active);
-			// merged-count tells verifiers how many BPF digests got
-			// upgraded to kernel-synchronous fanotify digests.
-			if r.fanotifyEventsHashed > 0 || r.fanotifyDigestsMerged > 0 {
-				r.Summary.Diagnostics.FanotifyAvailable = true
-				r.Summary.Diagnostics.FanotifyEventsHashed = r.fanotifyEventsHashed
-				r.Summary.Diagnostics.FanotifyDigestsMerged = r.fanotifyDigestsMerged
-				r.Summary.Diagnostics.FanotifyTimeouts = r.fanotifyTimeouts
-				r.Summary.Diagnostics.FanotifyQueueOverflows = r.fanotifyQueueOverflows
-				r.Summary.Diagnostics.FanotifyDigestsCapHit = r.fanotifyDigestsCapHit
-				r.Summary.Diagnostics.FanotifyCacheSkips = r.fanotifyCacheSkips
-				r.Summary.Diagnostics.FanotifyIgnoreMarksAdded = r.fanotifyIgnoreMarksAdded
-				r.Summary.Diagnostics.FanotifyIgnoreMarkErrors = r.fanotifyIgnoreMarkErrors
-				r.Summary.Diagnostics.FanotifyIgnoreMarksRemoved = r.fanotifyIgnoreMarksRemoved
-				r.Summary.Diagnostics.FanotifyIgnoreMarkRemoveErrors = r.fanotifyIgnoreMarkRemoveErrors
-				r.Summary.Diagnostics.FanotifyUnobservedRewriteWindows = r.fanotifyUnobservedRewriteWindows
-				r.Summary.Diagnostics.FanotifySharedWritesWhileIgnored = r.fanotifySharedWritesWhileIgnored
-			}
-			// Recorded whether or not anything was hashed: a reader that
-			// failed before its first event is exactly the run that hashed
-			// nothing.
-			r.Summary.Diagnostics.FanotifyReaderFailures = r.fanotifyReaderFailures
-			r.Summary.Diagnostics.FanotifyKernelDenials = r.fanotifyKernelDenials
-			r.Summary.Diagnostics.FanotifyPgidLeaderUnbound = r.fanotifyPgidLeaderUnbound
-			r.Summary.Diagnostics.FanotifyInflightStalls = r.fanotifyInflightStalls
-			r.Summary.Diagnostics.FanotifyPreStartEvents = r.fanotifyPreStartEvents
-			r.Summary.Diagnostics.FanotifyPreStartUndecided = r.fanotifyPreStartUndecided
-			r.Summary.Diagnostics.FanotifyPreStartBuild = r.fanotifyPreStartBuild
-			r.Summary.Diagnostics.FanotifyPreStartWindowMicros = r.fanotifyPreStartWindowNanos / 1000
-			r.Summary.Diagnostics.FanotifyCloseWritesNoFd = r.fanotifyCloseWritesNoFd
-			r.Summary.Diagnostics.FanotifyExitedClosesAttributed = r.fanotifyExited.attributed
-			r.Summary.Diagnostics.FanotifyExitedClosesForeign = r.fanotifyExited.foreign
-			r.Summary.Diagnostics.FanotifyExitedClosesUnrecorded = r.fanotifyExited.unrecorded
-			r.Summary.Diagnostics.FanotifyExitedClosesUnread = r.fanotifyExited.unread
-			if r.fanotifyExited.attributed+r.fanotifyExited.foreign > 0 {
-				r.Summary.Diagnostics.FanotifyExitedCloserAttributionOff = r.fanotifyExited.off
-			}
+			r.recordFanotifyDiagnostics(&r.Summary.Diagnostics)
 			if len(r.fanotifyOnlyDigests) > 0 {
 				r.Summary.FanotifyOnlyDigests = r.fanotifyOnlyDigests
 			}

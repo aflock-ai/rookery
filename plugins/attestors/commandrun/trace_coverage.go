@@ -445,6 +445,13 @@ func opensUnrecordedCount(d TraceDiagnostics) uint64 {
 	return n + d.FanotifyOnlyOpens
 }
 
+// fanotifyEventsLost is the fanotify-events-lost gap's count, which the
+// zero-drops gate refuses on too.
+func fanotifyEventsLost(d TraceDiagnostics) uint64 {
+	return d.FanotifyTimeouts + d.FanotifyQueueOverflows + d.FanotifyDigestsCapHit +
+		d.FanotifyIgnoreMarkRemoveErrors + d.FanotifyCloseWritesNoFd
+}
+
 // x32OpensUnverified is the x32-tagged opens the raw tracepoint rank saw. That
 // rank records an open by its syscall number, and no kernel in the test
 // matrix has the x32 ABI to show the tagged numbers are handled, so they are
@@ -587,7 +594,7 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"eBPF ring-buffer events dropped under pressure; the opens they carried are not in the trace")
 		addCount(GapFanotifyRewriteWindow, d.FanotifySharedWritesWhileIgnored+d.FanotifyUnobservedRewriteWindows,
 			"files outside the workspace and scratch directories that were written while the fanotify handler had stopped watching them (hash-once); a read between a store through a shared mapping and the handler seeing the write was not delivered")
-		addCount(GapFanotifyEventsLost, d.FanotifyTimeouts+d.FanotifyQueueOverflows+d.FanotifyDigestsCapHit+d.FanotifyIgnoreMarkRemoveErrors+d.FanotifyCloseWritesNoFd,
+		addCount(GapFanotifyEventsLost, fanotifyEventsLost(d),
 			"fanotify events timed out, overflowed the kernel queue, exceeded the digest cap, stayed suppressed after a write (an ignore mark the kernel would not remove), or were close-writes delivered with no file descriptor")
 		addCount(GapFanotifyPreStart, d.FanotifyPreStartUndecided,
 			"events read before the build's process group was known whose sender could not be placed inside or outside cilock's process tree; each was taken as another process's, never as the build's")
