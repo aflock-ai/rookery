@@ -37,6 +37,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 )
 
 // oddNames are the bytes tracecheck's fam_paths names carry: invalid UTF-8,
@@ -209,7 +210,8 @@ func TestResolveCwdRelativeSanitizesTheReadlinkedCwd(t *testing.T) {
 	w := newWatchedSet(1, 0)
 	for _, cwd := range []string{"/tmp/ws-\xff\\cwd", "/tmp/plain"} {
 		for _, n := range oddNames {
-			got := resolveCwdRelative(w, 999999, 0, sanitizePath([]byte(n)), recordedPath(cwd))
+			ev := &ebpf.OpenatEvent{PID: 999999, Dirfd: atFDCWD, Path: sanitizePath([]byte(n))}
+			got := resolveCwdRelative(w, ev, recordedPath(cwd))
 			if want := sanitizePath([]byte(filepath.Join(cwd, n))); got != want {
 				t.Errorf("cwd %q, name %q: %q, want %q", cwd, n, got, want)
 			}

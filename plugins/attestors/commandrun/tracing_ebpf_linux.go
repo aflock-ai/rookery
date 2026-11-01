@@ -103,22 +103,29 @@ func resolveOpenatPath(ev *ebpf.OpenatEvent) string {
 	return filepath.Join(base, ev.Path)
 }
 
-// resolveCwdRelative resolves a relative path against the tracee's
-// cwd, with a four-tier fallback chain:
-//  1. The tracee's own cached cwd (set at matchAndAdd time).
+// resolveCwdRelative resolves ev's relative path against the opening task's
+// cwd once resolveOpenatPath could not read it live:
+//  1. The task's own cached cwd (set at matchAndAdd time).
 //  2. The parent's cached cwd (children inherit cwd from parent at
-//     fork — the parent's snapshot is a correct stand-in).
+//     fork, so the parent's snapshot is a correct stand-in).
 //  3. /proc/<ppid>/cwd live readlink (parent process is more
-//     durable than its short-lived child like `as`).
-//  4. rootCwd — cilock's own cwd snapshotted at trace start. Tracees
-//     inherit this from cilock at fork-exec; correct unless they
-//     explicitly chdir. Last resort when a fast-fork-and-exit
-//     cascade tore down /proc entries for the entire ancestor
-//     chain before our readlinks landed.
+//     durable than its short-lived child like `as`). Outside a nested
+//     pid namespace only: there the ppid is kernel-global, and
+//     /proc/<ppid> in this procfs is some other process or none.
+//  4. Guesses: rootCwd (cilock's tracee's cwd at trace start, which
+//     tracees inherit unless they chdir) and the cwd last read for a
+//     sibling (a child of the same parent, which inherited the same cwd
+//     unless one of them chdir'd). A parent that only forks never emits,
+//     so its own cwd is never cached, and a child that exits before the
+//     dispatcher reaches its events leaves nothing to read (#16473). A
+//     guess is taken only when its join is the file the kernel opened
+//     (cwdNamesOpened); a join that is provably another file is never
+//     recorded, and the path stays as the build gave it.
 //
 // Returns the resolved absolute path, or path unchanged if already
-// absolute or all four tiers fail.
-func resolveCwdRelative(watched *watchedSet, pid, ppid uint32, path, rootCwd string) string {
+// absolute or every tier fails.
+func resolveCwdRelative(watched *watchedSet, ev *ebpf.OpenatEvent, rootCwd string) string {
+	path, pid, ppid := ev.Path, ev.PID, ev.PPID
 	if path == "" || filepath.IsAbs(path) {
 		return path
 	}
@@ -126,18 +133,59 @@ func resolveCwdRelative(watched *watchedSet, pid, ppid uint32, path, rootCwd str
 	if cwd == "" {
 		cwd = watched.cwdFor(ppid)
 	}
-	if cwd == "" && ppid != 0 {
+	sameNamespace := ev.NsTGID == 0 || ev.NsTGID == ev.TGID
+	if cwd == "" && ppid != 0 && sameNamespace {
 		if link, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", ppid)); err == nil {
 			cwd = recordedPath(link)
 		}
 	}
-	if cwd == "" {
-		cwd = rootCwd
+	if cwd != "" {
+		return filepath.Join(cwd, path)
 	}
-	if cwd == "" {
+	refuted := false
+	for _, guess := range []string{rootCwd, watched.childCwdFor(ppid)} {
+		if guess == "" {
+			continue
+		}
+		switch cwdNamesOpened(ev, filepath.Join(guess, path)) {
+		case nameIsOpened:
+			return filepath.Join(guess, path)
+		case nameIsOther:
+			refuted = true
+		}
+	}
+	if refuted || rootCwd == "" {
 		return path
 	}
-	return filepath.Join(cwd, path)
+	// Nothing could be checked (the file is gone, or the kernel read no
+	// identity): the root's cwd, as before.
+	return filepath.Join(rootCwd, path)
+}
+
+// nameCheck is what cwdNamesOpened learned about a candidate name.
+type nameCheck int
+
+const (
+	nameUnchecked nameCheck = iota // no identity to compare, or the name does not stat
+	nameIsOpened                   // the name is the opened file: same device and inode
+	nameIsOther                    // the name is some other file
+)
+
+// cwdNamesOpened compares the file name resolves to now with the identity
+// the kernel read at ev's open (device, inode, file type).
+func cwdNamesOpened(ev *ebpf.OpenatEvent, name string) nameCheck {
+	if ev.Ino == 0 {
+		return nameUnchecked
+	}
+	var st unix.Stat_t
+	if unix.Stat(osPath(name), &st) != nil {
+		return nameUnchecked
+	}
+	if st.Ino != ev.Ino || uint64(st.Dev) != ev.Dev || //nolint:unconvert // Dev is uint32 on some arches
+		(ev.Mode != 0 && st.Mode&unix.S_IFMT != ev.Mode&unix.S_IFMT) {
+		return nameIsOther
+	}
+	return nameIsOpened
 }
 
 // runEBPFTrace is the eBPF entry point. The child command has already
@@ -393,8 +441,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 					if resolved := resolveOpenatPath(ev.Openat); resolved != "" {
 						ev.Openat.Path = resolved
 					} else if ev.Openat.Dirfd == atFDCWD {
-						ev.Openat.Path = resolveCwdRelative(watched,
-							ev.Openat.PID, ev.Openat.PPID, ev.Openat.Path, rootCwd)
+						ev.Openat.Path = resolveCwdRelative(watched, ev.Openat, rootCwd)
 					}
 				}
 				// V1.4 read-tap: remember (pid, fd) → path so the
@@ -2321,6 +2368,10 @@ type watchedSet struct {
 	// resolve without re-reading /proc/<pid>/cwd, which may be gone
 	// by event-dispatch time for fast-exiting processes (cc1, etc.).
 	cwd map[uint32]string
+	// childCwd is, per parent, the cwd last read live for one of its
+	// children: a checked guess for a sibling whose own cwd and whose
+	// parent's never were (resolveCwdRelative).
+	childCwd map[uint32]string
 }
 
 func newWatchedSet(root int, rootParent uint32) *watchedSet {
@@ -2328,6 +2379,7 @@ func newWatchedSet(root int, rootParent uint32) *watchedSet {
 		pid:        map[uint32]bool{uint32(root): true}, //nolint:gosec // G115: pid fits in u32 by Linux convention
 		rootParent: rootParent,
 		cwd:        map[uint32]string{},
+		childCwd:   map[uint32]string{},
 	}
 }
 
@@ -2425,9 +2477,11 @@ func (w *watchedSet) add(pid, ppid, procPID uint32) {
 		return
 	}
 	var cwd string
+	live := false
 	if procPID != 0 {
 		if link, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", procPID)); err == nil {
 			cwd = recordedPath(link) // joined with the (sanitized) event paths
+			live = true
 		}
 	}
 	if cwd == "" {
@@ -2440,7 +2494,20 @@ func (w *watchedSet) add(pid, ppid, procPID uint32) {
 	if cwd != "" {
 		w.cwd[pid] = cwd
 	}
+	if live && ppid != 0 {
+		w.childCwd[ppid] = cwd
+	}
 	w.mu.Unlock()
+}
+
+// childCwdFor returns the cwd last read live for a child of ppid, or "".
+func (w *watchedSet) childCwdFor(ppid uint32) string {
+	if ppid == 0 {
+		return ""
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.childCwd[ppid]
 }
 
 // cwdFor returns the cached cwd for pid (snapshotted at first-seen

@@ -61,6 +61,10 @@ type nestedPidnsProc struct {
 	Program     string
 	Cmdline     string
 	OpenedProbe bool
+	// Opened is what a cat that did not record the probe recorded instead,
+	// so a failure names where its open went (a wrong cwd, say).
+	Opened   []string `json:",omitempty"`
+	Unhashed []string `json:",omitempty"`
 }
 
 type nestedPidnsResult struct {
@@ -249,7 +253,16 @@ func nestedPidnsInner(t *testing.T, out string) {
 	res.Diagnostics = d
 	for _, p := range rc.Processes {
 		_, opened := p.OpenedFiles[res.Probe]
-		res.Procs = append(res.Procs, nestedPidnsProc{PID: p.ProcessID, PPID: p.ParentPID, Program: p.Program, Cmdline: p.Cmdline, OpenedProbe: opened})
+		proc := nestedPidnsProc{PID: p.ProcessID, PPID: p.ParentPID, Program: p.Program, Cmdline: p.Cmdline, OpenedProbe: opened}
+		if !opened && strings.Contains(p.Cmdline, "probe.txt") {
+			for path := range p.OpenedFiles {
+				proc.Opened = append(proc.Opened, path)
+			}
+			for _, u := range p.UnhashedOpens {
+				proc.Unhashed = append(proc.Unhashed, u.Path+": "+u.Reason)
+			}
+		}
+		res.Procs = append(res.Procs, proc)
 		if res.RootPID == 0 && strings.Contains(p.Cmdline, helper) {
 			res.RootPID = p.ProcessID
 		}

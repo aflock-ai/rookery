@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -431,6 +432,12 @@ func HashOpenatEventWithMode(ev *OpenatEvent, hashFuncs []cryptoutil.DigestValue
 		if res, ok := hashViaProcFD(fdPath, ev, hashFuncs); ok {
 			return res
 		}
+	}
+	// A relative name is one the tracer could not place (the opening
+	// task's cwd was unreadable and no checked guess named the file):
+	// opened here it would name a file in cilock's cwd instead.
+	if !filepath.IsAbs(ev.Path) {
+		return HashResult{Path: ev.Path, Status: TOCTOUError, Reason: "relative name the tracer could not place"}
 	}
 	return hashViaPath(ev.Path, hashFuncs)
 }

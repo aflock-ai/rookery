@@ -46,3 +46,22 @@ func TestHashOpenatEvent_RegularFileNotTagged(t *testing.T) {
 		t.Fatalf("regular file wrongly tagged NonRegular; reason=%q", res.Reason)
 	}
 }
+
+// A relative name the tracer could not place under the opening task's
+// directory names nothing in cilock's own: hashed by path it would sign
+// whatever file of that name sits in cilock's cwd under the build's name.
+// It is an unhashed open, never a digest.
+func TestHashOpenatEvent_RelativeNameIsNotHashed(t *testing.T) {
+	hf := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/probe.txt", []byte("cilock's own"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for _, name := range []string{"probe.txt", "./probe.txt"} {
+		res := HashOpenatEvent(&OpenatEvent{Path: name, FD: -1}, hf)
+		if res.Status != TOCTOUError || res.Digest != nil {
+			t.Errorf("%s: status %q digest %v, want an error and no digest", name, res.Status, res.Digest)
+		}
+	}
+}
