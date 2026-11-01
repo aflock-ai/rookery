@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -58,11 +59,9 @@ type fanotifySession struct {
 	// exited is what stop decided about close-writes whose closer had
 	// exited before the handler read them.
 	exited exitedCloserResult
-	// closedReaders are, per path the handler saw closed after a write, the
-	// pids that opened it only after that close-write
-	// (fanotify.Handler.ReadersAfterClose), set by stop for
+	// order is the handler's open and close-write order, set by stop for
 	// mergeFanotifyDigests.
-	closedReaders map[string]map[int]bool
+	order *fanotifyOrder
 }
 
 // exitedCloserResult is the attribution of exited closers for one run (see
@@ -370,7 +369,10 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	s.lineage.Close()
 	s.lineage = nil
 	openDigests = recordedKeys(s.h.Digests())
-	s.closedReaders = recordedKeys(s.h.ReadersAfterClose())
+	s.order = &fanotifyOrder{readers: recordedKeys(s.h.ReadersAfterClose())}
+	if closed, opens, ok := s.h.OpenOrder(); ok {
+		s.order.closed, s.order.opens = recordedKeys(closed), recordedKeys(opens)
+	}
 	// Exited closers are decided before the close-write harvest, from the
 	// close record read now that the group is closed and no close-write can
 	// arrive that the record has not seen.
@@ -445,7 +447,15 @@ func recordedKeys[V any](m map[string]V) map[string]V {
 // is of an open queued after that close-write, re-read at harvest, so those
 // pids read those bytes and take it, unless they opened the path with write
 // intent themselves. No other process's record of the path changes.
-func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byte, closedReaders map[string]map[int]bool) (touched int, fanotifyOnly map[string]string, writeOpenClaimed map[string]bool) {
+//
+// A process that opened the path with write intent takes it only for a
+// read-back through a separate open after its own last close-write
+// (writerReadsAfterClose).
+func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byte, order *fanotifyOrder) (touched int, fanotifyOnly map[string]string, writeOpenClaimed map[string]bool) {
+	var closedReaders map[string]map[int]bool
+	if order != nil {
+		closedReaders = order.readers
+	}
 	if len(fanDigests) == 0 {
 		return 0, nil, nil
 	}
@@ -485,8 +495,11 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 	// only closedReaders take.
 	scoped := map[string]bool{}
 	takes := func(p *ProcessInfo, path string) bool {
-		if writeOpenClaimed[path] || p.wroteOpen(path) {
+		if writeOpenClaimed[path] {
 			return false
+		}
+		if p.wroteOpen(path) {
+			return scoped[path] && order.writerReadsAfterClose(p, path)
 		}
 		return !scoped[path] || closedReaders[path][p.ProcessID]
 	}
@@ -577,3 +590,50 @@ func (e *fanotifyUnavailableError) Error() string {
 }
 
 func (e *fanotifyUnavailableError) Unwrap() error { return e.cause }
+
+// fanotifyOrder is the handler's view of who opened a written path when
+// (fanotify.Handler.ReadersAfterClose and OpenOrder), keyed by recorded
+// path. closed and opens are nil when the handler could not keep them.
+type fanotifyOrder struct {
+	readers map[string]map[int]bool
+	closed  map[string]uint64
+	opens   map[string]map[int][]uint64
+}
+
+// writerReadsAfterClose reports whether every read p made of path, a path
+// it also opened with write intent, went through a read-only open queued
+// after the path's last close-write: then it read the bytes the handler's
+// digest holds. The process's opens of the path (ProcessInfo.openOrder, in
+// kernel time order) are matched one for one with the handler's opens by
+// its pid, so it holds only when the two counts agree and every open came
+// from one thread, whose syscalls both sides see in the same order.
+func (o *fanotifyOrder) writerReadsAfterClose(p *ProcessInfo, path string) bool {
+	if o == nil || o.closed == nil {
+		return false
+	}
+	closed, ok := o.closed[path]
+	if !ok {
+		return false
+	}
+	recs := p.openOrder[path]
+	seqs := o.opens[path][p.ProcessID]
+	if len(recs) == 0 || len(recs) != len(seqs) {
+		return false
+	}
+	sorted := append([]openOrder(nil), recs...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].ts < sorted[j].ts })
+	reads := 0
+	for i, r := range sorted {
+		if r.tid != sorted[0].tid {
+			return false
+		}
+		if !r.read {
+			continue
+		}
+		if r.write || seqs[i] <= closed {
+			return false
+		}
+		reads++
+	}
+	return reads > 0
+}

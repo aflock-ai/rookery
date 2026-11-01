@@ -63,3 +63,31 @@ func TestReadersAfterClose_OnlyProcessesWhoseEveryOpenFollowedTheLastClose(t *te
 		t.Fatalf("a path the handler saw no close-write of is in ReadersAfterClose")
 	}
 }
+
+// OpenOrder gives, per closed path and pid, every open's queue sequence in
+// order, so the tracer can tell which of a writer's own opens came after its
+// close-write: its create, its close-write, then its read-back is a read of
+// the bytes the digest holds (the paths family's read-back, #16308).
+func TestOpenOrder_EveryOpenOfAPidInQueueOrder(t *testing.T) {
+	ws := t.TempDir()
+	h := newWrittenTestHandler(t, ws)
+	p := filepath.Join(ws, "made")
+	if err := os.WriteFile(p, []byte("built"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deliverOpenPermBy(t, h, p, 7) // the create
+	deliverCloseWrite(t, h, p, 7)
+	deliverOpenPermBy(t, h, p, 7) // the read-back
+	closed, opens, ok := h.OpenOrder()
+	if !ok {
+		t.Fatal("OpenOrder not ok with nothing lost")
+	}
+	c, isClosed := closed[p]
+	if !isClosed {
+		t.Fatalf("%s has no close-write in OpenOrder", p)
+	}
+	seqs := opens[p][7]
+	if len(seqs) != 2 || !(seqs[0] < c && c < seqs[1]) {
+		t.Fatalf("opens of pid 7 = %v around close-write %d; want one before and one after", seqs, c)
+	}
+}

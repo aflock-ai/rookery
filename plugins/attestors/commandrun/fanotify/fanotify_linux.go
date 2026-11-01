@@ -326,10 +326,13 @@ type Handler struct {
 	// any new open-time digest (see markWritten).
 	written     map[string]uint64
 	writtenFull bool
-	// openers holds, per path, the queue sequence of each pid's first
-	// FAN_OPEN_PERM of it, for ReadersAfterClose. Capped like digests: past
-	// the cap, or once an open could not be named, no reader is shown.
-	openers     map[string]map[int]uint64
+	// openers holds, per path and pid, the queue sequence of every
+	// FAN_OPEN_PERM of it in queue order, for OpenOrder and
+	// ReadersAfterClose. Capped like digests, and at maxOpensPerPid per pid:
+	// past the first cap, or once an open could not be named, no order is
+	// shown; past the second that pid's is not (openersFull).
+	openers     map[string]map[int][]uint64
+	openersFull map[string]map[int]bool
 	openersLost bool
 	// digestSeq is the queue sequence of the open each digests entry came
 	// from, and written holds each path's last close-write sequence. Workers
@@ -2206,13 +2209,16 @@ func (h *Handler) Digests() map[string][32]byte {
 	return out
 }
 
-// noteOpener records pid's open of path at queue sequence seq, keeping the
-// pid's earliest.
+// maxOpensPerPid bounds the opens of one path by one pid that OpenOrder
+// keeps; a pid past it has no order for the path.
+const maxOpensPerPid = 64
+
+// noteOpener records pid's open of path at queue sequence seq.
 func (h *Handler) noteOpener(path string, pid int, seq uint64) {
 	h.digestMu.Lock()
 	defer h.digestMu.Unlock()
 	if h.openers == nil {
-		h.openers = make(map[string]map[int]uint64)
+		h.openers = make(map[string]map[int][]uint64)
 	}
 	byPid := h.openers[path]
 	if byPid == nil {
@@ -2220,12 +2226,52 @@ func (h *Handler) noteOpener(path string, pid int, seq uint64) {
 			h.openersLost = true
 			return
 		}
-		byPid = make(map[int]uint64)
+		byPid = make(map[int][]uint64)
 		h.openers[path] = byPid
 	}
-	if first, ok := byPid[pid]; !ok || seq < first {
-		byPid[pid] = seq
+	if len(byPid[pid]) >= maxOpensPerPid {
+		if h.openersFull == nil {
+			h.openersFull = make(map[string]map[int]bool)
+		}
+		if h.openersFull[path] == nil {
+			h.openersFull[path] = make(map[int]bool)
+		}
+		h.openersFull[path][pid] = true
+		return
 	}
+	// Workers handle events out of queue order; keep the list sorted.
+	seqs := append(byPid[pid], seq)
+	for i := len(seqs) - 1; i > 0 && seqs[i] < seqs[i-1]; i-- {
+		seqs[i], seqs[i-1] = seqs[i-1], seqs[i]
+	}
+	byPid[pid] = seqs
+}
+
+// OpenOrder returns, for each path the handler saw closed after a write,
+// the queue sequence of its last close-write (closed) and, per pid, the
+// sequences of every open of it in queue order (opens). ok is false once
+// an open went unrecorded or a cap was hit, and then neither says anything.
+// A pid with more than maxOpensPerPid opens of a path is left out of it.
+func (h *Handler) OpenOrder() (closed map[string]uint64, opens map[string]map[int][]uint64, ok bool) {
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	if h.openersLost || h.writtenFull {
+		return nil, nil, false
+	}
+	closed = make(map[string]uint64, len(h.written))
+	opens = make(map[string]map[int][]uint64, len(h.written))
+	for path, c := range h.written {
+		closed[path] = c
+		byPid := map[int][]uint64{}
+		for pid, seqs := range h.openers[path] {
+			if h.openersFull[path][pid] {
+				continue
+			}
+			byPid[pid] = append([]uint64(nil), seqs...)
+		}
+		opens[path] = byPid
+	}
+	return closed, opens, true
 }
 
 // ReadersAfterClose returns, for each path the handler saw closed after a
@@ -2237,16 +2283,15 @@ func (h *Handler) noteOpener(path string, pid int, seq uint64) {
 // and is left out. A path whose close-write went unrecorded, or that a cap
 // kept out, is absent, and so is every path once an open went unrecorded.
 func (h *Handler) ReadersAfterClose() map[string]map[int]bool {
-	h.digestMu.Lock()
-	defer h.digestMu.Unlock()
-	out := make(map[string]map[int]bool, len(h.written))
-	if h.openersLost || h.writtenFull {
+	closed, opens, ok := h.OpenOrder()
+	out := make(map[string]map[int]bool, len(closed))
+	if !ok {
 		return out
 	}
-	for path, closed := range h.written {
+	for path, c := range closed {
 		readers := map[int]bool{}
-		for pid, first := range h.openers[path] {
-			if first > closed {
+		for pid, seqs := range opens[path] {
+			if len(seqs) > 0 && seqs[0] > c {
 				readers[pid] = true
 			}
 		}

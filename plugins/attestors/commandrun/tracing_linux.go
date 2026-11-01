@@ -2761,6 +2761,14 @@ func (rec *ProcessInfo) noteWriteOpen(path string) {
 	rec.writeOpens[path] = struct{}{}
 }
 
+// noteOpenOrder records one open of path (ProcessInfo.openOrder).
+func (rec *ProcessInfo) noteOpenOrder(path string, o openOrder) {
+	if rec.openOrder == nil {
+		rec.openOrder = make(map[string][]openOrder)
+	}
+	rec.openOrder[path] = append(rec.openOrder[path], o)
+}
+
 // wroteOpen reports whether this process opened path with write intent.
 func (rec *ProcessInfo) wroteOpen(path string) bool {
 	_, ok := rec.writeOpens[path]

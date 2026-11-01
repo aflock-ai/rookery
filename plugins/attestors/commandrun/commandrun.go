@@ -975,6 +975,13 @@ func (pi *ProcessInfo) setExeDigest(digest cryptoutil.DigestSet, source, downgra
 	pi.ExeDigestDowngradeReason = downgradeReason
 }
 
+// openOrder is one open as the eBPF tracer saw it (ProcessInfo.openOrder).
+type openOrder struct {
+	ts          uint64 // kernel time of the open
+	tid         int
+	read, write bool // readable; with write intent
+}
+
 type ProcessInfo struct {
 	Program       string               `json:"program,omitempty"`
 	ProcessID     int                  `json:"processid"`
@@ -1069,6 +1076,11 @@ type ProcessInfo struct {
 	// entry; a readable write-open leaves its read record instead, which is
 	// why this set exists.
 	writeOpens map[string]struct{}
+	// openOrder is, per path, every open of it this process made that the
+	// eBPF tracer saw, by kernel time, thread and access. Not attested.
+	// mergeFanotifyDigests matches it with fanotify's queue order to tell a
+	// writer's read-back after its own close-write (writerReadsAfterClose).
+	openOrder map[string][]openOrder
 	// writtenBirths are, for written files the tracer identified through a
 	// descriptor it pinned (ptrace), their birth times where the filesystem
 	// reports them. An inode number, and on a filesystem with no generation
@@ -4596,7 +4608,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			fanDigests, fanCloseWrite, fanUnresolved, fanStats := sess.stop()
 			r.fanotifySession = nil
 			r.fanotifyExited = sess.exited
-			merged, only, writeOpenClaimed := mergeFanotifyDigests(r.Processes, fanDigests, sess.closedReaders)
+			merged, only, writeOpenClaimed := mergeFanotifyDigests(r.Processes, fanDigests, sess.order)
 			r.fanotifyDigestsMerged = uint64(merged)
 			r.fanotifyOnlyDigests = only
 			r.fanotifyWriteOpenClaimed = writeOpenClaimed

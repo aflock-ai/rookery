@@ -9,6 +9,7 @@
 package commandrun
 
 import (
+	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -151,4 +153,49 @@ int main(int argc, char **argv) {
 			}
 		}
 	}
+}
+
+// TestFanotify_WriterReadBackCarriesTheDigest is tracecheck's paths read-back
+// in one shell: it creates a file, closes it, and reads it back through a
+// new read-only open (`read x < f`). That read came after the shell's own
+// close-write, so it read the bytes fanotify's digest holds, and the record
+// carries them. On d25a55006d (#16308) through ff00150251 it carried no
+// digest and, with the born ledger crediting it build-written, no gap
+// either (WRONG_DIGEST in all 8 paths cases).
+func TestFanotify_WriterReadBackCarriesTheDigest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("e2e test")
+	}
+	if os.Getuid() != 0 {
+		t.Skip("requires root for fanotify FAN_OPEN_PERM (run under sudo)")
+	}
+	t.Setenv(EnvVarTraceMode, "ebpf")
+	t.Setenv(EnvVarFanotify, "1")
+	skipIfNoEBPFCaps(t)
+
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o755)
+	f := filepath.Join(dir, "made")
+	rc := runUnderEBPFRun(t, []string{"/bin/sh", "-c", fmt.Sprintf(`printf built > %[1]s; read x < %[1]s; [ "$x" = built ]`, f)})
+	if rc.ExitCode != 0 {
+		t.Fatalf("exit %d: %s", rc.ExitCode, rc.Stderr)
+	}
+	sum := sha256.Sum256([]byte("built"))
+	want := hex.EncodeToString(sum[:])
+	for _, p := range rc.Processes {
+		if !p.wroteOpen(f) {
+			continue
+		}
+		if got := p.OpenedFiles[f][cryptoutil.DigestValue{Hash: crypto.SHA256}]; got != want {
+			var unhashed []UnhashedOpen
+			for _, u := range p.UnhashedOpens {
+				if u.Path == f {
+					unhashed = append(unhashed, u)
+				}
+			}
+			t.Fatalf("pid %d read %s back after its own close-write; digest %q, want %q (unhashed %+v)", p.ProcessID, f, got, want, unhashed)
+		}
+		return
+	}
+	t.Fatalf("no process recorded a write-open of %s", f)
 }

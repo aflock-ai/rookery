@@ -777,6 +777,15 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			}
 			return
 		}
+		// An O_PATH open reaches no fanotify open event, so it is not one
+		// of the opens writerReadsAfterClose matches.
+		if !ev.IsPathOnly() {
+			pctx.mu.Lock()
+			pctx.getProcInfo(processOf(ev.PID, ev.TGID)).noteOpenOrder(ev.Path, openOrder{
+				ts: ev.TimestampNs, tid: int(ev.PID), read: !ev.IsWriteOnly(), write: isWriteIntentFlags(ev.Flags),
+			})
+			pctx.mu.Unlock()
+		}
 		if ev.IsWriteOnly() || ev.IsPathOnly() || opensNoPriorContent(ev.Flags) {
 			recordEBPFOpenatNoHash(pctx, ev)
 			if ph.file != nil {
