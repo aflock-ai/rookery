@@ -18,7 +18,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -32,7 +31,6 @@ import (
 	"github.com/aflock-ai/rookery/attestation/signer/kms"
 	"github.com/aflock-ai/rookery/attestation/workflow"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
-	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	fulciosigner "github.com/aflock-ai/rookery/plugins/signers/fulcio"
 	"github.com/spf13/cobra"
@@ -122,48 +120,23 @@ func newSignCmd() (*cobra.Command, *options.SignOptions) {
 	}
 
 	so.AddFlags(cmd)
-	cmd.Flags().Bool(humanFlag, false,
-		"Sign as yourself through the platform's browser login (keyless Fulcio, platform TSA), never with a stored or agent credential. "+
-			"Use it to sign anything on a machine where an agent is enrolled.")
+	cmd.Flags().Bool(humanFlag, false, options.HumanFlagUsage)
 	return cmd, so
 }
 
-const humanFlag = "human"
+const humanFlag = options.HumanFlag
 
 // The browser login behind --human (and any other interactive fulcio signer)
 // lands on cilock's own page, not sigstore's default.
 func init() { fulciosigner.InteractiveCallbackHTML = auth.HumanSignCallbackHTML() }
 
-// selectHumanBrowserSigner turns --human into the platform's interactive
-// (browser) Fulcio flow: Fulcio URL, OIDC issuer and client id derived from
-// --platform-url, and the platform TSA so the short-lived certificate still
-// verifies later. Setting the OIDC issuer explicitly is what keeps the keyless
-// exchange from filling the token with a stored credential
-// (options.fulcioSignerNeedsToken), so the person who logs in is the signer.
+// selectHumanBrowserSigner applies `sign --human`; options.SelectHumanBrowserSigner
+// is the one implementation run and attest share.
 func selectHumanBrowserSigner(cmd *cobra.Command, so *options.SignOptions) error {
 	if human, _ := cmd.Flags().GetBool(humanFlag); !human {
 		return nil
 	}
-	if so.Offline || (cmd.Flags().Changed("platform-url") && so.PlatformURL == "") {
-		return errors.New(`--human signs through the platform's browser login; it cannot be combined with --offline or --platform-url ""`)
-	}
-	if len(providersFromFlags("signer", cmd.Flags())) > 0 {
-		return errors.New("--human chooses the signer itself (you, logged in through your browser); drop the -k/--signer-* flag")
-	}
-	pc := platformconfig.Derive(so.PlatformURL)
-	for _, f := range [][2]string{
-		{"signer-fulcio-url", pc.Fulcio},
-		{"signer-fulcio-oidc-issuer", pc.PlatformURL + "/fulcio/oidc"},
-		{"signer-fulcio-oidc-client-id", pc.OIDCClientID},
-	} {
-		if err := cmd.Flags().Set(f[0], f[1]); err != nil {
-			return fmt.Errorf("--human: set %s: %w", f[0], err)
-		}
-	}
-	if len(so.TimestampServers) == 0 {
-		so.TimestampServers = []string{pc.TSA}
-	}
-	return nil
+	return options.SelectHumanBrowserSigner(cmd, so.Offline, so.PlatformURL, &so.TimestampServers)
 }
 
 // explicitSignerIdentity reports whether the caller chose WHO signs: a

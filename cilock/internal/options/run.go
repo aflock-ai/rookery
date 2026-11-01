@@ -99,7 +99,7 @@ func fulcioSignerNeedsToken(cmd *cobra.Command) bool {
 	if localSignerReplacesKeyless(cmd) {
 		return false
 	}
-	for _, name := range []string{signerFulcioTokenFlag, "signer-fulcio-token-path", "signer-fulcio-oidc-issuer"} {
+	for _, name := range []string{signerFulcioTokenFlag, "signer-fulcio-token-path", signerFulcioOIDCIssuerFlag} {
 		if g := cmd.Flags().Lookup(name); g != nil && g.Changed {
 			return false
 		}
@@ -526,6 +526,11 @@ type RunOptions struct {
 	// honours it by clearing PlatformURL before any derivation.
 	Offline bool
 
+	// Human is --human: sign as the person who logs in through the platform's
+	// browser flow, never as an enrolled agent or with a stored session. The
+	// stored `cilock login` session may still upload the evidence.
+	Human bool
+
 	// Countersign signs with every configured signer (--countersign); see
 	// CountersignFlag.
 	Countersign bool
@@ -557,8 +562,9 @@ type RunOptions struct {
 
 	// agentIdentityErr is a FAIL-CLOSED failure on the enrolled-agent path: an
 	// unreadable agent store, a refused credential exchange, or a Fulcio origin
-	// the agent token is not valid at. Callers of ResolvePlatformDefaults must
-	// check AgentIdentityError and abort.
+	// the agent token is not valid at. It also carries a refused --human: a
+	// conflicting signer, or an upload with no login session to make it.
+	// Callers of ResolvePlatformDefaults must check AgentIdentityError and abort.
 	//
 	// Even an unchecked caller cannot sign as the human by accident: a failure
 	// here returns BEFORE the session lookup, so no session token is installed
@@ -696,6 +702,30 @@ func (ro *RunOptions) applyActivePlatformDefault(cmd *cobra.Command) {
 	}
 }
 
+// startResolve opens ResolvePlatformDefaults and reports whether it may go on.
+//
+// --human chooses who signs before anything after it can install a stored or
+// agent token, and refuses --offline / --platform-url "" itself; a refusal is
+// recorded in agentIdentityErr and stops the resolution.
+//
+// --offline is a clear alias for --platform-url "". Clear the platform URL
+// up front so the explicit-disable path takes over; cmd.Flags() is
+// also patched so the Changed("platform-url") check sees the opt-out even
+// when the operator used --offline instead of --platform-url "".
+func (ro *RunOptions) startResolve(cmd *cobra.Command) bool {
+	if ro.Human {
+		if err := ro.selectHumanSigner(cmd); err != nil {
+			ro.agentIdentityErr = err
+			return false
+		}
+	}
+	if ro.Offline {
+		ro.PlatformURL = ""
+		log.Info("--offline: running with no platform (no hosted Fulcio/TSA/Archivista, no session lookup)")
+	}
+	return true
+}
+
 func (ro *RunOptions) ResolvePlatformDefaults(cmd *cobra.Command) {
 	// The agent marker describes THIS resolution; one left by an earlier run in
 	// the same process (in-process CLI tests) must not carry over (#12941).
@@ -708,13 +738,8 @@ func (ro *RunOptions) ResolvePlatformDefaults(cmd *cobra.Command) {
 			ro.UploadInventories = false
 		}
 	}()
-	// --offline is a clear alias for --platform-url "". Clear the platform URL
-	// up front so the explicit-disable path below takes over; cmd.Flags() is
-	// also patched so the Changed("platform-url") check sees the opt-out even
-	// when the operator used --offline instead of --platform-url "".
-	if ro.Offline {
-		ro.PlatformURL = ""
-		log.Info("--offline: running with no platform (no hosted Fulcio/TSA/Archivista, no session lookup)")
+	if !ro.startResolve(cmd) {
+		return
 	}
 
 	ro.applyActivePlatformDefault(cmd)
@@ -823,6 +848,9 @@ func (ro *RunOptions) ResolvePlatformDefaults(cmd *cobra.Command) {
 // so no failure on the agent path can end in a signature attributed to the
 // human. The chosen principal is named in the run summary.
 func (ro *RunOptions) resolvePlatformIdentity(cmd *cobra.Command, pc platformconfig.PlatformConfig) bool {
+	if ro.Human {
+		return ro.resolveHumanUploader(cmd, pc)
+	}
 	agentCred, agentErr := auth.ResolveAgentCredential(ro.PlatformURL)
 	if agentErr != nil {
 		ro.agentIdentityErr = fmt.Errorf("read the enrolled agent credential for %s: %w", ro.PlatformURL, agentErr)
@@ -955,7 +983,7 @@ func (ro *RunOptions) dropDefaultPlatformAttestor(cmd *cobra.Command) bool {
 // operator is bringing their own token — so the pre-flight identity gate must
 // stand down and let signer construction proceed.
 func explicitFulcioTokenSource(cmd *cobra.Command) bool {
-	for _, name := range []string{signerFulcioTokenFlag, "signer-fulcio-token-path", "signer-fulcio-oidc-issuer"} {
+	for _, name := range []string{signerFulcioTokenFlag, "signer-fulcio-token-path", signerFulcioOIDCIssuerFlag} {
 		if g := cmd.Flags().Lookup(name); g != nil && g.Changed {
 			return true
 		}
@@ -1247,7 +1275,10 @@ func (ro *RunOptions) applyPlatformCredential(cmd *cobra.Command, cred *auth.Cre
 	// confirm WHICH tenant/identity the attestation was bound to without
 	// re-reading the credential store.
 	ro.resolvedTenantName = cred.TenantName
-	ro.resolvedSignerEmail = cred.Email
+	if !ro.Human {
+		// Under --human the browser login names the signer, not this session.
+		ro.resolvedSignerEmail = cred.Email
+	}
 	ro.platformPrincipal = &platformPrincipal{Kind: "session", Name: sessionPrincipalName(cred, ro.PlatformURL)}
 
 	// Only attach the platform bearer when uploading to the platform's own
@@ -1307,6 +1338,7 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 			"--offline to run fully offline. Additional key/signer providers can be compiled in — "+
 			"see https://github.com/aflock-ai/rookery/blob/main/docs/signers.md")
 	AddCountersignFlag(cmd, &ro.Countersign)
+	cmd.Flags().BoolVar(&ro.Human, HumanFlag, false, humanRunFlagUsage)
 	cmd.Flags().BoolVar(&ro.Offline, "offline", false,
 		"Run with no platform integration — a clear alias for --platform-url \"\". Drops the hosted "+
 			"Fulcio/TSA/Archivista defaults and skips the session lookup; signing continues with the "+

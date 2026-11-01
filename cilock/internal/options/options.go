@@ -28,6 +28,10 @@ import (
 // keyless paths also look up and fill.
 const signerFulcioTokenFlag = "signer-fulcio-token" //nolint:gosec // G101 false positive: a flag name, not a credential.
 
+// signerFulcioOIDCIssuerFlag is --signer-fulcio-oidc-issuer. Setting it is an
+// explicit token source: the keyless exchange then fills no token.
+const signerFulcioOIDCIssuerFlag = "signer-fulcio-oidc-issuer"
+
 // LiteralSecretFlags is every registry flag that takes a secret as its literal
 // value, mapped to the deprecation notice naming the safe way to pass it
 // (#14210). A flag value is readable by any local user through ps and

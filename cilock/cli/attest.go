@@ -65,7 +65,10 @@ stage and doesn't depend on a wrapped command's outputs.
 
 Behind the scenes this is sugar for ` + "`cilock run -- true`" + ` — every
 flag accepted by ` + "`cilock run`" + ` works identically here.`,
-		Example: `  # Snapshot PR review state for HEAD in the current repo
+		Example: `  # Sign a design sign-off as yourself (browser login), even where an agent is enrolled
+  cilock attest --human -s design-signoff -a git
+
+  # Snapshot PR review state for HEAD in the current repo
   cilock attest -a github-review -k key.pem -o review.bundle.json -s review-head
 
   # Snapshot EC2 instance identity (on an EC2 host, with a cilock built with -tags aws_attestors)
