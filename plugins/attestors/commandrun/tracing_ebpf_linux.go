@@ -68,39 +68,158 @@ import (
 const atFDCWD = -100
 
 // resolveOpenatPath converts a relative openat path to absolute by
-// reading /proc/<pid>/cwd (for dirfd=AT_FDCWD) or /proc/<pid>/fd/<dirfd>
-// (for *at-relative paths). Called at event-arrival time while the
+// reading the opening task's cwd (dirfd=AT_FDCWD) or its descriptor dirfd
+// (*at-relative paths). Called at event-arrival time while the
 // tracee is still mid-syscall — the procfs entries are race-narrow
 // reliable. Returns "" when resolution fails; caller leaves the path
-// as-stashed.
-func resolveOpenatPath(ev *ebpf.OpenatEvent) string {
+// as-stashed. ambiguous reports that the opening thread's view cannot be
+// read: the caller must then keep the path as the build gave it, not resolve
+// it from a cached cwd either.
+//
+// Both are read from the opening thread's own /proc entry: a thread that
+// called unshare(CLONE_FS) or unshare(CLONE_FILES) has its own cwd or
+// descriptor table, which the leader's /proc/<tgid> does not show; and the
+// event's numbers are kernel-global, which in a container name another
+// process or nothing. A thread the trace cannot name exactly is named only
+// through the descriptor its open returned (openedFDPath, checked against the
+// event's inode); otherwise the open is ambiguous, as is one by a thread
+// other than the leader that has exited by the time its event is handled.
+//
+// A path with a `..` component is never cleaned: after a symlink, `..`
+// climbs out of the link's TARGET, so link/../input is other/input when link
+// points into other/, and filepath.Join would name ./input instead. The
+// descriptor the open returned names the file while it is still that file
+// (its inode matches the event's); otherwise the path is placed under its
+// base as the build gave it, which the kernel resolves to the same file.
+func resolveOpenatPath(ev *ebpf.OpenatEvent) (resolved string, ambiguous bool) {
 	if ev == nil || ev.Path == "" {
-		return ""
+		return "", false
 	}
 	if filepath.IsAbs(ev.Path) {
-		return ev.Path
+		return ev.Path, false
 	}
-	var base string
-	if ev.Dirfd == atFDCWD {
-		// AT_FDCWD — resolve against the tracee's cwd.
-		link, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", ev.PID))
-		if err != nil {
-			return ""
+	dirs, exact := eventTaskDirs(ev)
+	if !exact || hasDotDot(ev.Path) {
+		if p, ok := openedFDPath(ev); ok {
+			return p, false
 		}
-		base = recordedPath(link)
-	} else if ev.Dirfd >= 0 {
-		// *at-style: resolve against the open dirfd.
-		link, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", ev.PID, ev.Dirfd))
-		if err != nil {
-			return ""
+		if !exact {
+			return "", true
 		}
-		base = recordedPath(link)
-	} else {
-		return ""
+	}
+	var entry string
+	switch {
+	case ev.Dirfd == atFDCWD:
+		entry = "cwd" // AT_FDCWD — resolve against the tracee's cwd.
+	case ev.Dirfd >= 0:
+		entry = fmt.Sprintf("fd/%d", ev.Dirfd) // *at-style: against the open dirfd.
+	default:
+		return "", false
+	}
+	link, err := os.Readlink(dirs[0] + "/" + entry)
+	if err != nil {
+		// The cached cwd is the leader's view; another thread's may have
+		// been its own, and that thread is gone.
+		return "", ev.PID != ev.TGID
 	}
 	// Both sides are in the recorded (sanitized) form, and the escape is
 	// per rune, so the join is the recorded form of the joined raw name.
-	return filepath.Join(base, ev.Path)
+	return joinTraceePath(recordedPath(link), ev.Path), false
+}
+
+// eventTaskDirs returns the /proc directories, as this process's procfs
+// names them, of the thread that made ev, or of every thread it may be.
+// Outside a nested pid namespace (the header's ns_tgid equals the global
+// tgid, or the kernel could not read it) the event's numbers are this
+// procfs's, so the thread is /proc/<tgid>/task/<tid> exactly. Inside one, the
+// header carries the namespace number of the thread group only: the leader
+// is /proc/<ns_tgid>, and any other thread is one of /proc/<ns_tgid>/task/*,
+// exact false.
+func eventTaskDirs(ev *ebpf.OpenatEvent) (dirs []string, exact bool) {
+	switch {
+	case ev.NsTGID == 0 || ev.NsTGID == ev.TGID:
+		if ev.PID == ev.TGID {
+			return []string{fmt.Sprintf("/proc/%d", ev.TGID)}, true
+		}
+		return []string{fmt.Sprintf("/proc/%d/task/%d", ev.TGID, ev.PID)}, true
+	case ev.PID == ev.TGID:
+		return []string{fmt.Sprintf("/proc/%d", ev.NsTGID)}, true
+	}
+	group := fmt.Sprintf("/proc/%d/task", ev.NsTGID)
+	ents, err := os.ReadDir(group)
+	if err != nil {
+		return nil, false
+	}
+	for _, e := range ents {
+		dirs = append(dirs, group+"/"+e.Name())
+	}
+	return dirs, false
+}
+
+// eventProcPID is the thread group's number in this process's procfs.
+func eventProcPID(ev *ebpf.OpenatEvent) uint32 {
+	if ev.NsTGID != 0 {
+		return ev.NsTGID
+	}
+	return ev.TGID
+}
+
+// openedFDPath names the file ev's open returned through its descriptor,
+// when the descriptor still holds that file: same device and inode as the
+// event recorded. The descriptor is pinned first (an O_PATH open of the
+// thread's fd link, kernel-served files only, #15610) and both its identity
+// and its name are read from the pin, so a tracee that closes the number and
+// opens another file on it in between cannot have the other file's name
+// returned for the checked one. When the opening thread is one of several
+// (eventTaskDirs), any of them whose descriptor holds the event's inode names
+// that same file. A descriptor closed or reused before the pin names nothing.
+func openedFDPath(ev *ebpf.OpenatEvent) (string, bool) {
+	if ev.FD < 0 || ev.Ino == 0 {
+		return "", false
+	}
+	dirs, _ := eventTaskDirs(ev)
+	for _, d := range dirs {
+		if p, ok := pinnedFDName(ev, fmt.Sprintf("%s/fd/%d", d, ev.FD)); ok {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// pinnedFDName pins link and returns the pinned file's name when it is ev's
+// file (device and inode).
+func pinnedFDName(ev *ebpf.OpenatEvent, link string) (string, bool) {
+	pin, ok, served := pinKernelServed(int(eventProcPID(ev)), link)
+	if !ok || served {
+		return "", false
+	}
+	defer func() { _ = unix.Close(pin) }()
+	if g := openedFDPathGate; g != nil {
+		g()
+	}
+	var st unix.Stat_t
+	if unix.Fstat(pin, &st) != nil || st.Ino != ev.Ino || uint64(st.Dev) != ev.Dev { //nolint:unconvert // Dev is uint32 on some arches
+		return "", false
+	}
+	target, err := os.Readlink(pinnedLink(pin))
+	if err != nil || !filepath.IsAbs(target) || strings.HasSuffix(target, " (deleted)") {
+		return "", false
+	}
+	return recordedPath(target), true
+}
+
+// openedFDPathGate, when set, runs inside openedFDPath after the descriptor's
+// identity is checked and before its name is read. Tests use it to replace
+// the descriptor in that window.
+var openedFDPathGate func()
+
+// joinTraceePath places a relative tracee path under base, cleaning it only
+// when it has no `..` component (see resolveOpenatPath).
+func joinTraceePath(base, path string) string {
+	if hasDotDot(path) {
+		return strings.TrimSuffix(base, "/") + "/" + path
+	}
+	return filepath.Join(base, path)
 }
 
 // resolveCwdRelative resolves ev's relative path against the opening task's
@@ -140,16 +259,16 @@ func resolveCwdRelative(watched *watchedSet, ev *ebpf.OpenatEvent, rootCwd strin
 		}
 	}
 	if cwd != "" {
-		return filepath.Join(cwd, path)
+		return joinTraceePath(cwd, path)
 	}
 	refuted := false
 	for _, guess := range []string{rootCwd, watched.childCwdFor(ppid)} {
 		if guess == "" {
 			continue
 		}
-		switch cwdNamesOpened(ev, filepath.Join(guess, path)) {
+		switch cwdNamesOpened(ev, joinTraceePath(guess, path)) {
 		case nameIsOpened:
-			return filepath.Join(guess, path)
+			return joinTraceePath(guess, path)
 		case nameIsOther:
 			refuted = true
 		}
@@ -159,7 +278,7 @@ func resolveCwdRelative(watched *watchedSet, ev *ebpf.OpenatEvent, rootCwd strin
 	}
 	// Nothing could be checked (the file is gone, or the kernel read no
 	// identity): the root's cwd, as before.
-	return filepath.Join(rootCwd, path)
+	return joinTraceePath(rootCwd, path)
 }
 
 // nameCheck is what cwdNamesOpened learned about a candidate name.
@@ -438,9 +557,9 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				// race-narrow enough to be reliable. We also do it for
 				// dirfd != AT_FDCWD by reading /proc/<pid>/fd/<dirfd>.
 				if ev.Openat.Path != "" && !filepath.IsAbs(ev.Openat.Path) {
-					if resolved := resolveOpenatPath(ev.Openat); resolved != "" {
+					if resolved, ambiguous := resolveOpenatPath(ev.Openat); resolved != "" {
 						ev.Openat.Path = resolved
-					} else if ev.Openat.Dirfd == atFDCWD {
+					} else if !ambiguous && ev.Openat.Dirfd == atFDCWD {
 						ev.Openat.Path = resolveCwdRelative(watched, ev.Openat, rootCwd)
 					}
 				}
