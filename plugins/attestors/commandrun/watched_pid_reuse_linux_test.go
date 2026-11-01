@@ -56,8 +56,12 @@ func TestWatchedPidReusedByAForeignProcessIsNotTraced(t *testing.T) {
 			if err := os.WriteFile(sentinel, []byte("foreign\n"), 0o644); err != nil { //nolint:gosec // read by the foreign process
 				t.Fatal(err)
 			}
-			// Started before the trace so it is not cilock's descendant.
-			loop := `while [ ! -s ` + ctl + `/trigger ]; do sleep 0.02; done; ` +
+			// Started before the trace so it is not cilock's descendant. It
+			// also leaves when ctl is removed: an early failure's cleanup
+			// writes trigger, but the TempDir removal right after can delete
+			// it before the next poll, and the loop would spin forever.
+			loop := `while [ -d ` + ctl + ` ] && [ ! -s ` + ctl + `/trigger ]; do sleep 0.02; done; ` +
+				`[ -s ` + ctl + `/trigger ] || exit 0; ` +
 				`read want < ` + ctl + `/trigger; ` +
 				`if [ "$want" -gt 0 ]; then echo $((want - 1)) > /proc/sys/kernel/ns_last_pid; fi; ` +
 				`/bin/sh -c 'echo $$ > ` + ctl + `/ran-as; exec /bin/cat ` + sentinel + ` >/dev/null'; ` +

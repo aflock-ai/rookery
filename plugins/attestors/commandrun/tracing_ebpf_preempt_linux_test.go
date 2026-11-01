@@ -122,11 +122,16 @@ func TestEBPFPreemptedProgramsLoseNothing(t *testing.T) {
 			assert.GreaterOrEqual(t, d.Capture.Open.Emitted, uint64(total.Opens),
 				"the open capture emitted fewer opens than the workers made (rank %d, %s)", d.Capture.Open.Rank, d.Capture.Open.Mechanism)
 		}
-		if w := d.Capture.Writers; w != nil {
-			for hook, n := range w.HookMisses {
-				assert.Zero(t, n, "born ledger hook %s skipped runs (mode %s: %s)", hook, w.Mode, w.Reason)
+		// A ledger that is off or absent reports no misses, so zero misses
+		// proves nothing until the ledger is shown healthy: born-ledger mode
+		// means every hook attached, recursion_misses is measured, and each
+		// hook's count was read and is zero (ebpf.writersMode).
+		t.Run("born ledger", func(t *testing.T) {
+			if d.Capture.Writers == nil {
+				t.Fatal("the eBPF trace carries no diagnostics.capture.writers")
 			}
-		}
+			requireLedgerOn(t, d.Capture.Writers)
+		})
 	}
 }
 

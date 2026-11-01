@@ -371,8 +371,8 @@ func checkWrittenStanding(t *testing.T, rc *CommandRun, p string) {
 		}
 		return
 	}
-	if !unproven || rc.productsBirthBound == 0 {
-		t.Errorf("%s was written on a filesystem without generations: want it unproven and birth-bound (unproven %v, birth-bound %d)", p, unproven, rc.productsBirthBound)
+	if !unproven || len(rc.productsBirthBound) == 0 {
+		t.Errorf("%s was written on a filesystem without generations: want it unproven and birth-bound (unproven %v, birth-bound %v)", p, unproven, rc.productsBirthBound)
 	}
 }
 

@@ -77,7 +77,8 @@ func decideTracingPreemption(config map[string]string, dynamicMode, cmdline stri
 		builtIn = "none"
 	}
 	mode, source := builtIn, "the kernel config"
-	if on("PREEMPT_DYNAMIC") {
+	dynamic := on("PREEMPT_DYNAMIC")
+	if dynamic {
 		switch {
 		case dynamicMode != "":
 			mode, source = dynamicMode, "the running kernel"
@@ -89,6 +90,11 @@ func decideTracingPreemption(config map[string]string, dynamicMode, cmdline stri
 	case "full", "lazy":
 		return yes("preempt=" + mode + " (" + source + ") with CONFIG_PREEMPT_RCU: a task preempted inside a fentry or fexit program makes every other task on its CPU skip it")
 	case "none", "voluntary":
+		if dynamic && dynamicMode == "" {
+			// The boot line and the config say how the kernel started, not
+			// what root has since written to sched/preempt.
+			return yes("preempt=" + mode + " (" + source + ") but CONFIG_PREEMPT_DYNAMIC and the running mode unreadable, so a preemptible kernel is assumed")
+		}
 		return no("preempt=" + mode + " (" + source + ") never preempts kernel code inside a program")
 	}
 	return yes("preemption model unknown, so a preemptible kernel is assumed")

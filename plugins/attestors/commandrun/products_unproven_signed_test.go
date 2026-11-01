@@ -46,3 +46,26 @@ func TestSignedUnprovenProducts(t *testing.T) {
 		t.Errorf("without a product attestor: %v, want all %v", got, unproven)
 	}
 }
+
+// #16568: the birth-bound count fed GapProductsBirthBound from every
+// TraceOutputs candidate, so a GOCACHE file the product attestor excluded
+// still made a products gap. It counts only the signed products, as the
+// unproven count does.
+func TestProductsBirthBoundCountsOnlySignedProducts(t *testing.T) {
+	excluded := "/root/.cache/go-build/00/0002-d"
+	rc := &CommandRun{
+		traceeWorkdir:          "/work",
+		productsUnproven:       []string{excluded},
+		productsUnprovenReason: map[string]string{excluded: unprovenNoGeneration},
+		productsBirthBound:     []string{excluded},
+	}
+	rc.Summary = &TraceSummary{}
+	rc.recordProductsUnprovenFrom(map[string]attestation.Product{"/work/bin/app": {}}, true)
+	if d := rc.Summary.Diagnostics; d.ProductsBirthBound != 0 || d.ProductsUnproven != 0 {
+		t.Errorf("an excluded candidate counted: birth-bound %d, unproven %d, want 0 and 0", d.ProductsBirthBound, d.ProductsUnproven)
+	}
+	rc.recordProductsUnprovenFrom(map[string]attestation.Product{excluded: {}}, true)
+	if got := rc.Summary.Diagnostics.ProductsBirthBound; got != 1 {
+		t.Errorf("a signed birth-bound product: birth-bound %d, want 1", got)
+	}
+}

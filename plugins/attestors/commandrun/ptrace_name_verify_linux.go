@@ -17,6 +17,7 @@
 package commandrun
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -378,7 +379,9 @@ func (p *ptraceContext) handlePathOpExit(pid int, regs unix.PtraceRegs) {
 // filesystem without following it, may be a regular file. A name already gone
 // (a temporary linked and unlinked) is kept: the product walk finds nothing
 // there and records nothing. A name that is a symlink, device, FIFO or
-// directory is not content the build produced.
+// directory is not content the build produced, and neither is one whose type
+// could not be read (EACCES, EIO): the link's name is already counted
+// unproven, so refusing it leaves a gap rather than a write.
 func linkedRegularFile(pid int, abs string) bool {
 	view, ok := traceeView(pid)
 	if !ok {
@@ -386,7 +389,7 @@ func linkedRegularFile(pid int, abs string) bool {
 	}
 	fi, err := os.Lstat(view + abs)
 	if err != nil {
-		return true
+		return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR)
 	}
 	return fi.Mode().IsRegular()
 }

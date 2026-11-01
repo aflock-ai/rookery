@@ -355,6 +355,25 @@ func TestDescendantThatOutlivesTheCommandDoesNotActUntraced(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("tracing needs root")
 	}
+	lateScript := func(dep, late string) string {
+		return "(setsid sh -c 'sleep 1; cat \"" + dep + "\" > \"" + late + "\"' </dev/null >/dev/null 2>&1 &)"
+	}
+	// The control: untraced, the same script must produce late.out, or a
+	// missing late.out below says nothing about the tracer (no setsid, a
+	// failed write).
+	{
+		dir := t.TempDir()
+		dep, late := filepath.Join(dir, "dep"), filepath.Join(dir, "late.out")
+		if err := os.WriteFile(dep, []byte("x\n"), 0o444); err != nil { //nolint:gosec // read-only
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("/bin/sh", "-c", lateScript(dep, late)).CombinedOutput(); err != nil {
+			t.Fatalf("control: %v: %s", err, out)
+		}
+		if !waitFor(late) {
+			t.Fatalf("control: the untraced survivor never wrote %s; the traced cases would prove nothing", late)
+		}
+	}
 	for _, tc := range []struct{ name, mode, fanotify string }{
 		{"ptrace", traceModeNamePtrace, "off"},
 		{"ebpf", "ebpf", "off"},
@@ -376,7 +395,7 @@ func TestDescendantThatOutlivesTheCommandDoesNotActUntraced(t *testing.T) {
 				t.Fatal(err)
 			}
 			late := filepath.Join(ws, "late.out")
-			script := "(setsid sh -c 'sleep 1; cat \"" + dep + "\" > \"" + late + "\"' </dev/null >/dev/null 2>&1 &)"
+			script := lateScript(dep, late)
 			actx, err := attestation.NewContext("redteam-late", []attestation.Attestor{},
 				attestation.WithContext(context.Background()), attestation.WithWorkingDir(ws),
 				attestation.WithHashes(defaultHashes()),
@@ -403,7 +422,12 @@ func TestDescendantThatOutlivesTheCommandDoesNotActUntraced(t *testing.T) {
 			}
 			fi, err := os.Stat(late)
 			if err != nil {
-				return // the survivor never acted after the trace
+				// The control shows the script works, so the survivor was
+				// ended. ptrace says it did that.
+				if tc.mode == traceModeNamePtrace && (rc.Summary == nil || rc.Summary.Diagnostics.PtraceDescendantsKilled == 0) {
+					t.Fatalf("late.out never appeared yet ptrace killed no descendant: the survivor did not start")
+				}
+				return
 			}
 			var gaps []string
 			if rc.Summary != nil && rc.Summary.Coverage != nil {

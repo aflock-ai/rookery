@@ -2215,8 +2215,9 @@ type CommandRun struct {
 	// writtenInodes are every file the command wrote bytes to (#15678).
 	writtenFilesSeen bool
 	// productsBirthBound: of the last TraceOutputs' unproven products, those
-	// bound by dev, ino and birth time alone (recordProductsUnproven).
-	productsBirthBound uint64
+	// bound by dev, ino and birth time alone (recordProductsUnproven counts
+	// the ones the product attestor kept).
+	productsBirthBound []string
 	// productsUnproven: the products the last TraceOutputs admitted on their
 	// times alone, sorted (recordProductsUnproven).
 	productsUnproven []string
@@ -2848,8 +2849,14 @@ const maxProductsUnprovenPaths = 32
 // it says nothing about the products (H10). With no product attestor in the
 // run every candidate counts, as before.
 func (rc *CommandRun) recordProductsUnproven(ctx *attestation.AttestationContext) {
-	d := &rc.Summary.Diagnostics
 	products, ok := completedProducts(ctx)
+	rc.recordProductsUnprovenFrom(products, ok)
+}
+
+// recordProductsUnprovenFrom is recordProductsUnproven over a product set
+// already read; ok false means no product attestor completed.
+func (rc *CommandRun) recordProductsUnprovenFrom(products map[string]attestation.Product, ok bool) {
+	d := &rc.Summary.Diagnostics
 	unproven := signedUnprovenProducts(rc.productsUnproven, products, ok, rc.traceeWorkdir)
 	n := uint64(len(unproven))
 	paths := append([]string(nil), unproven[:min(len(unproven), maxProductsUnprovenPaths)]...)
@@ -2865,7 +2872,7 @@ func (rc *CommandRun) recordProductsUnproven(ctx *attestation.AttestationContext
 	} else {
 		d.ProductsUnproven, d.ProductsUnprovenPaths, d.ProductsUnprovenBy = n, paths, by
 	}
-	d.ProductsBirthBound = rc.productsBirthBound
+	d.ProductsBirthBound = uint64(len(signedUnprovenProducts(rc.productsBirthBound, products, ok, rc.traceeWorkdir)))
 	d.ProductsIdentityOnly = uint64(len(signedUnprovenProducts(rc.productsIdentityBound, products, ok, rc.traceeWorkdir)))
 	d.ProductsGenerationSource = nil
 	sourced := make([]string, 0, len(rc.productsGenSource))
@@ -3420,7 +3427,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	rc.productsUnproven = rc.productsUnproven[:0]
 	rc.productsUnprovenReason = make(map[string]string)
 	rc.productsIdentityBound = rc.productsIdentityBound[:0]
-	rc.productsBirthBound = 0
+	rc.productsBirthBound = rc.productsBirthBound[:0]
 	rc.productsGenSource = make(map[string]string)
 	for path := range out {
 		if src, ok := written.sources[path]; ok {
@@ -3433,7 +3440,7 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			rc.productsUnproven = append(rc.productsUnproven, path)
 			rc.productsUnprovenReason[path] = reason[path]
 			if birthBound[path] {
-				rc.productsBirthBound++
+				rc.productsBirthBound = append(rc.productsBirthBound, path)
 			}
 		}
 	}
