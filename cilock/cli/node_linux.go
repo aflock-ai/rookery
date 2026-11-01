@@ -64,7 +64,7 @@ func nodeEnableAgentCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := nodeinstall.EnableAgent(h, spec); err != nil {
+			if err = nodeinstall.EnableAgent(h, spec); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "cilock node enable-agent: %s may be launched in %s\n", spec.User, spec.Workspace)
@@ -138,7 +138,7 @@ func nodeHostCmd(use, short string, act func(nodeinstall.Host) error) *cobra.Com
 			if err != nil {
 				return err
 			}
-			if err := act(h); err != nil {
+			if err = act(h); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "cilock node %s: done\n", use)

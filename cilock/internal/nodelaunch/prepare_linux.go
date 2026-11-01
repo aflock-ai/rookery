@@ -41,9 +41,9 @@ func (s *Server) box(st UnitState, req Request, l *Launch) error {
 	}
 	files := make([]nodeunit.DropInFile, 0, len(st.DropIns))
 	for _, p := range st.DropIns {
-		b, err := s.ReadFile(p)
-		if err != nil {
-			return fmt.Errorf("reading %s: %w", p, err)
+		b, rerr := s.ReadFile(p)
+		if rerr != nil {
+			return fmt.Errorf("reading %s: %w", p, rerr)
 		}
 		files = append(files, nodeunit.DropInFile{Path: p, Content: b})
 	}

@@ -53,7 +53,7 @@ func claimOutfile(path string) (*outfile, error) {
 		return nil, fmt.Errorf("outfile directory: %w", err)
 	}
 	var st unix.Stat_t
-	if err := unix.Fstat(int(dir.Fd()), &st); err != nil { // #nosec G115 -- an fd fits an int
+	if err = unix.Fstat(int(dir.Fd()), &st); err != nil { // #nosec G115 -- an fd fits an int
 		_ = dir.Close()
 		return nil, fmt.Errorf("outfile directory: %w", err)
 	}

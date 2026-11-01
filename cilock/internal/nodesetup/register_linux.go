@@ -78,7 +78,7 @@ func register(env Env, d Defaults, a *nodeapprove.Approval, node *user.User) err
 		return err
 	}
 	if st == nil {
-		if err := run(h, runuser, "-u", nodeunit.NodeUser, "--", "env", "CILOCK_EXPERIMENTAL_NODE=1",
+		if err = run(h, runuser, "-u", nodeunit.NodeUser, "--", "env", "CILOCK_EXPERIMENTAL_NODE=1",
 			nodeunit.ShimPath, "node", "enroll", "--tenant", d.Tenant.Value, "--platform-url", d.Platform.Value, "--state-dir", NodeStateDir); err != nil {
 			return fmt.Errorf("registering this node as %s: %w", nodeunit.NodeUser, err)
 		}

@@ -87,9 +87,9 @@ func hostView(read func(path string) ([]byte, error), denied []string) ([]byte, 
 	}
 	reals := make([]nodeevidence.DeniedReal, 0, len(denied))
 	for _, p := range denied {
-		r, err := resolve(p)
-		if err != nil {
-			return nil, nil, err
+		r, rerr := resolve(p)
+		if rerr != nil {
+			return nil, nil, rerr
 		}
 		reals = append(reals, r)
 	}
@@ -132,8 +132,8 @@ func resolve(p string) (nodeevidence.DeniedReal, error) {
 func where(p string, hops int) (string, bool, error) {
 	if fd, err := openPath(p); err == nil {
 		defer func() { _ = unix.Close(fd) }()
-		real, err := fdName(fd)
-		return real, err == nil, err
+		real, nerr := fdName(fd)
+		return real, nerr == nil, nerr
 	} else if !leadsNowhere(err) {
 		return "", false, err
 	}
@@ -212,7 +212,7 @@ func readAtIno(dir int, name string) ([]byte, uint64, error) {
 	file := os.NewFile(uintptr(fd), name) // #nosec G115 -- an fd fits a uintptr
 	defer func() { _ = file.Close() }()
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
+	if err = unix.Fstat(fd, &st); err != nil {
 		return nil, 0, fmt.Errorf("reading %s: %w", name, err)
 	}
 	b, err := io.ReadAll(io.LimitReader(file, maxProcFile+1))

@@ -198,9 +198,9 @@ func NewProfile(user string, template []byte, dropins []DropInFile) (nodeevidenc
 		if !dropInPathPattern.MatchString(d.Path) || path.Clean(d.Path) != d.Path {
 			return nodeevidence.Profile{}, fmt.Errorf("drop-in path %q: want a clean ASCII absolute path", d.Path)
 		}
-		dirs, err := parseDirectives(d.Content)
-		if err != nil {
-			return nodeevidence.Profile{}, fmt.Errorf("drop-in %s: %w", d.Path, err)
+		dirs, perr := parseDirectives(d.Content)
+		if perr != nil {
+			return nodeevidence.Profile{}, fmt.Errorf("drop-in %s: %w", d.Path, perr)
 		}
 		p.Dropins = append(p.Dropins, nodeevidence.Dropin{Path: d.Path, SHA256: sha256Hex(d.Content), Directives: dirs})
 	}

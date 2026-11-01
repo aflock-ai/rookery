@@ -45,7 +45,7 @@ func (d *SignerDoor) checkPeer(ctx context.Context, units unitManager, l Launch,
 	before, err1 := proc.StartTime(peer.PID)
 	cg, err2 := proc.Cgroup(peer.PID)
 	after, err3 := proc.StartTime(peer.PID)
-	if err := errors.Join(err1, err2, err3); err != nil {
+	if err = errors.Join(err1, err2, err3); err != nil {
 		return nodeevidence.RefuseSignerPeer, fmt.Errorf("peer pid %d: %w", peer.PID, err)
 	}
 	if before != after {

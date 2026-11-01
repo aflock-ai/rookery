@@ -264,7 +264,7 @@ func checkReceipt(env []byte, nodeKeyB64, launchID string, o Options) error {
 	if err != nil {
 		return err
 	}
-	if err := checkSignature(env, nodeKeyB64, st); err != nil {
+	if err = checkSignature(env, nodeKeyB64, st); err != nil {
 		return err
 	}
 	argv, err := nodeevidence.ArgvDigest(o.Argv)

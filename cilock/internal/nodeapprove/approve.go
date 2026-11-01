@@ -201,7 +201,7 @@ func (c *Client) open(ctx context.Context, dir string, ev Evidence, ekSum string
 	if c.resumable(p, ev, ekSum) {
 		return p, nil, nil
 	}
-	if err := clearPending(dir); err != nil {
+	if err = clearPending(dir); err != nil {
 		return nil, nil, err
 	}
 	seal, err := auth.NewSealKey()

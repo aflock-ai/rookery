@@ -62,9 +62,9 @@ func nodeRunnerServeCmd() *cobra.Command {
 				srv.Jobs.InfraNetworks[n] = true
 			}
 			if callLog != "" {
-				l, closer, err := runnersock.OpenCallLog(callLog)
-				if err != nil {
-					return fmt.Errorf("call log: %w", err)
+				l, closer, lerr := runnersock.OpenCallLog(callLog)
+				if lerr != nil {
+					return fmt.Errorf("call log: %w", lerr)
 				}
 				defer func() { _ = closer.Close() }()
 				srv.Log = l

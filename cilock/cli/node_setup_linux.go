@@ -59,18 +59,18 @@ func nodeSetupCmd() *cobra.Command {
 			// os.Getenv, as cli/daemon.go and cli/git_verify.go do.
 			in.SudoUser = os.Getenv("SUDO_USER")
 			if in.SudoUser != "" {
-				u, err := user.Lookup(in.SudoUser)
-				if err != nil {
-					return fmt.Errorf("looking up %s, who ran sudo: %w", in.SudoUser, err)
+				u, lerr := user.Lookup(in.SudoUser)
+				if lerr != nil {
+					return fmt.Errorf("looking up %s, who ran sudo: %w", in.SudoUser, lerr)
 				}
-				uid, err := strconv.Atoi(u.Uid)
-				if err != nil {
+				uid, lerr := strconv.Atoi(u.Uid)
+				if lerr != nil {
 					return fmt.Errorf("%s has uid %q", in.SudoUser, u.Uid)
 				}
 				// root's own login is read the same way: a regular file root owns.
-				records, current, err := nodesetup.ReadLogin(u.HomeDir, uid)
-				if err != nil {
-					return err
+				records, current, lerr := nodesetup.ReadLogin(u.HomeDir, uid)
+				if lerr != nil {
+					return lerr
 				}
 				in.Session, in.Tenants = nodesetup.SessionFrom(records, current, in.Platform)
 			}

@@ -88,7 +88,7 @@ func (s Shim) Run() (err error) {
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
 	r := nodectl.NewReader(conn)
 	var spec nodectl.Spec
-	if err := nodectl.Read(r, &spec); err != nil {
+	if err = nodectl.Read(r, &spec); err != nil {
 		return err
 	}
 	if spec.Type != nodectl.TypeSpec || len(spec.Argv) == 0 || !path.IsAbs(spec.Argv[0]) || path.Clean(spec.Argv[0]) != spec.Argv[0] {

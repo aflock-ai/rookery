@@ -81,7 +81,7 @@ func (c CtlHandshake) Run(ctx context.Context, l Launch) error {
 	ln.SetUnlinkOnClose(true)
 	defer func() { _ = ln.Close() }()
 	// The directory (0750, the agent's group) decides who can reach the socket.
-	if err := os.Chmod(path, 0o666); err != nil { // #nosec G302 -- guarded by the 0750 directory
+	if err = os.Chmod(path, 0o666); err != nil { // #nosec G302 -- guarded by the 0750 directory
 		return fmt.Errorf("control socket: %w", err)
 	}
 	deadline := time.Now().Add(c.Timeout)

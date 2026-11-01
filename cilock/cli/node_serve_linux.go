@@ -74,7 +74,7 @@ func nodeServeCmd() *cobra.Command {
 				})
 			}()
 			defer func() { stopRenew(); <-renewDone }()
-			if err := srv.Sweep(cmd.Context()); err != nil {
+			if err = srv.Sweep(cmd.Context()); err != nil {
 				return err
 			}
 			ln, err := nodeserve.Listen(socket)

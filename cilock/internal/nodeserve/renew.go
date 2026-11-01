@@ -153,7 +153,7 @@ func (a *NodeAgent) RenewIfDue(ctx context.Context) (bool, error) {
 		EnrolledAt: enrolled, PlatformURL: a.PlatformURL, TenantID: renewed.TenantID, AgentID: renewed.AgentID,
 		RefreshCredential: renewed.Credential, TrustDomain: cur.trustDomain, ExpiresAt: renewed.ExpiresAt,
 	}
-	if err := a.save(successor); err != nil {
+	if err = a.save(successor); err != nil {
 		return false, fmt.Errorf("storing the node's renewed principal: %w", err)
 	}
 	want := "spiffe://" + cur.trustDomain + "/tenant/" + a.TenantID + "/agent/" + renewed.AgentID

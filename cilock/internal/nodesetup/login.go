@@ -93,12 +93,12 @@ func readOwned(home, rel string, uid int) (*loginFile, error) {
 	}
 	parts := strings.Split(rel, "/")
 	for _, c := range parts[:len(parts)-1] {
-		next, err := unix.Openat(dir, c, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		next, oerr := unix.Openat(dir, c, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		_ = unix.Close(dir)
-		if errors.Is(err, unix.ENOENT) {
+		if errors.Is(oerr, unix.ENOENT) {
 			return nil, os.ErrNotExist
-		} else if err != nil {
-			return nil, fmt.Errorf("reading the login at %s: %s is a link or not a directory: %w", p, c, err)
+		} else if oerr != nil {
+			return nil, fmt.Errorf("reading the login at %s: %s is a link or not a directory: %w", p, c, oerr)
 		}
 		dir = next
 	}

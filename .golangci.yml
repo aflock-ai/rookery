@@ -96,6 +96,19 @@ linters:
       check-type-assertions: true
       check-blank: false
 
+    # shadow catches an inner `err :=` that swallows a failure the outer
+    # scope then reports as success (#13878: nodelaunch Handle reported a
+    # failed launch as started). Off by default in govet; strict: false keeps
+    # it to shadows whose outer variable is used after the inner scope.
+    # Scoped to the ALPS 2 node packages below; widen by editing that rule
+    # (#14023).
+    govet:
+      enable:
+        - shadow
+      settings:
+        shadow:
+          strict: false
+
   exclusions:
     paths:
       - ".*\\.pb\\.go$"
@@ -170,6 +183,20 @@ linters:
           - gocyclo
           - nestif
           - funlen
+
+      # govet shadow reports only in the ALPS 2 node packages, where a
+      # dropped error is a security fault (#14023). Widen this path-except
+      # as other packages are cleaned up.
+      - linters:
+          - govet
+        text: "^shadow: "
+        path-except: "cilock/(internal/node[^/]*/|cli/node[^/]*\\.go$)"
+      # Tests are out of scope for now: a shadowed err in a test fails the
+      # test, it does not ship a fail-open.
+      - path: _test\.go
+        linters:
+          - govet
+        text: "^shadow: "
 
       # pip-install classifies packages by repeated domain strings ("wheel",
       # "sdist", "editable") that double as both install-type values AND literal

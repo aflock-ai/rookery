@@ -179,7 +179,7 @@ func Enroll(ctx context.Context, tpm transport.TPM, c *Client, dir, tenantID str
 	blob, err1 := unb64("credential_blob_b64", begin.CredentialBlobB64)
 	seed, err2 := unb64("encrypted_seed_b64", begin.EncryptedSeedB64)
 	nonce, err3 := unb64("certify_nonce_b64", begin.CertifyNonceB64)
-	if err := errors.Join(err1, err2, err3); err != nil {
+	if err = errors.Join(err1, err2, err3); err != nil {
 		return nil, err
 	}
 	if begin.AttemptID == "" || len(nonce) > 64 {

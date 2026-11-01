@@ -233,7 +233,7 @@ func (ns *nodeSigner) sign(payloadType string, statement []byte) (dsse.Envelope,
 		return dsse.Envelope{}, fmt.Errorf("node sign: envelope_b64: %w", err)
 	}
 	var env dsse.Envelope
-	if err := json.Unmarshal(raw, &env); err != nil {
+	if err = json.Unmarshal(raw, &env); err != nil {
 		return dsse.Envelope{}, fmt.Errorf("node sign: envelope: %w", err)
 	}
 	if env.PayloadType != payloadType || !bytes.Equal(env.Payload, statement) || len(env.Signatures) == 0 {

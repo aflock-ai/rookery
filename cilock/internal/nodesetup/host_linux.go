@@ -94,14 +94,14 @@ func RunHost(env Env, d Defaults) error {
 	}
 	for _, dir := range []struct{ path, mode string }{{NodeStateDir, "0700"}, {NodeRuntimeDir, "0755"}} {
 		// The account's own primary gid, never a group assumed to share its name.
-		if err := mkdirAs(h, dir.path, dir.mode, nodeunit.NodeUser, node.Gid); err != nil {
+		if err = mkdirAs(h, dir.path, dir.mode, nodeunit.NodeUser, node.Gid); err != nil {
 			return err
 		}
 	}
 	say(w, "  ok   accounts, template, polkit rule, %s and %s\n", NodeStateDir, NodeRuntimeDir)
 
 	say(w, "\n3/6 Add the agent (root: account and drop-in)\n")
-	if err := addAgent(w, h, d); err != nil {
+	if err = addAgent(w, h, d); err != nil {
 		return err
 	}
 
@@ -180,13 +180,13 @@ func addAgent(w io.Writer, h nodeinstall.Host, d Defaults) error {
 		// useradd --create-home reuses a home that is already there; only one it made is purge's.
 		_, herr := os.Lstat(filepath.Join(h.Root, "/home", name))
 		homeExisted := !errors.Is(herr, os.ErrNotExist)
-		if err := run(h, "useradd", "--create-home", "--user-group", "--shell", "/usr/sbin/nologin", name); err != nil {
+		if err = run(h, "useradd", "--create-home", "--user-group", "--shell", "/usr/sbin/nologin", name); err != nil {
 			return err
 		}
 		if u, err = h.LookupUser(name); err != nil {
 			return fmt.Errorf("looking up agent account %s after creating it: %w", name, err)
 		}
-		if err := nodeinstall.RecordAccount(h, name, !homeExisted && u.HomeDir == "/home/"+name); err != nil {
+		if err = nodeinstall.RecordAccount(h, name, !homeExisted && u.HomeDir == "/home/"+name); err != nil {
 			return err
 		}
 		say(w, "  ok   account %s created (no login shell)\n", name)

@@ -201,9 +201,9 @@ func (s *Server) handle(ctx context.Context, peer PeerCred, req Request) (Result
 	// The observer connects back as soon as the box starts, so report.sock
 	// listens first; a box whose observer has nowhere to report runs nothing.
 	if s.Observer != nil {
-		o, err := s.Observer.listen(req.User)
-		if err != nil {
-			return refusal(CodeUnit, err), nil
+		o, lerr := s.Observer.listen(req.User)
+		if lerr != nil {
+			return refusal(CodeUnit, lerr), nil
 		}
 		l.observer = o
 	}
@@ -249,7 +249,7 @@ func (s *Server) prepare(ctx context.Context, peer PeerCred, req Request) (Launc
 		return Launch{}, err
 	}
 	l := Launch{Requester: peer, User: req.User, Argv: req.Argv}
-	if err := s.box(st, req, &l); err != nil {
+	if err = s.box(st, req, &l); err != nil {
 		return Launch{}, err
 	}
 	uid, err := s.LookupUID(req.User)

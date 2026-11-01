@@ -96,10 +96,10 @@ func (h Host) readCreated() (created, error) {
 	} else if err != nil {
 		return created{}, err
 	}
-	if err := h.rootOnly(full, fi, 0o644); err != nil {
+	if err = h.rootOnly(full, fi, 0o644); err != nil {
 		return created{}, err
 	}
-	if err := h.rootChain(CreatedPath); err != nil {
+	if err = h.rootChain(CreatedPath); err != nil {
 		return created{}, err
 	}
 	b, err := os.ReadFile(full) // #nosec G304 -- the fixed record path under Root

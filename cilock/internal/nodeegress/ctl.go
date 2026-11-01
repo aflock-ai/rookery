@@ -129,7 +129,7 @@ func (c *Ctl) answer(conn net.Conn) {
 	}
 	_ = conn.SetDeadline(time.Now().Add(ctlIOWait))
 	var req CtlRequest
-	if err := nodectl.Read(nodectl.NewReader(conn), &req); err != nil {
+	if err = nodectl.Read(nodectl.NewReader(conn), &req); err != nil {
 		return
 	}
 	reply, err := c.reply(req)
