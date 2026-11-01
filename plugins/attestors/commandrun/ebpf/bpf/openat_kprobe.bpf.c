@@ -2826,13 +2826,18 @@ DEFINE_SECURITY_KPROBE(sendfile64_arm64,   "__arm64_sys_sendfile64",   CILOCK_SE
 // (#15576). The struct file pointer separates two opens of one inode
 // lifetime from another lifetime that reused the inode number; the
 // generation separates them where a filesystem reuses both.
+//
+// `shared` separates a MAP_SHARED mapping from a private one of the same
+// file: userspace reads a shared mapping of a write-opened path as write
+// evidence, and a private mapping first (ld.so, a reader) must not suppress
+// the shared event that follows on the same struct file (#16245).
 struct mmap_dedup_key {
     __u32 pid;
     __u32 dev;
     __u64 ino;
     __u64 file;
     __u32 gen;
-    __u32 _pad;
+    __u32 shared;
 };
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -2903,6 +2908,7 @@ emit_mmap_file_once(struct file *file, __u64 prot, __u64 flags, __s64 fd, int ve
         .ino  = (__u64)BPF_CORE_READ(inode, i_ino),
         .file = (__u64)file,
         .gen  = (__u32)BPF_CORE_READ(inode, i_generation),
+        .shared = (flags & MAP_SHARED_FLAG) != 0,
     };
     if (bpf_map_lookup_elem(&mmap_seen, &k)) return;
     __u8 one = 1;

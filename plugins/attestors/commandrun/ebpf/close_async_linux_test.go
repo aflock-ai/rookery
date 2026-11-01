@@ -117,7 +117,20 @@ func TestCloseAsyncDoesNotWaitForARelease(t *testing.T) {
 	}
 
 	// A consumer mid-release: done at once, no second release, Close returns.
-	c.CloseAsync(func() { done <- struct{}{} })
+	// The call runs off the test goroutine, as the first does: a regression
+	// that waits for the ongoing release must fail here within 5s, not hang
+	// the suite until its timeout (#16245).
+	returned2 := make(chan struct{})
+	go func() {
+		c.CloseAsync(func() { done <- struct{}{} })
+		close(returned2)
+	}()
+	select {
+	case <-returned2:
+	case <-time.After(5 * time.Second):
+		close(g.gate)
+		t.Fatal("a second CloseAsync waited for the release already running")
+	}
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
