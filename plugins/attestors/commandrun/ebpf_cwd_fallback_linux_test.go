@@ -19,6 +19,7 @@ package commandrun
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -27,6 +28,19 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
+
+// processIn starts a process whose cwd is dir and returns its pid. A test
+// cannot stand in with its own pid: /proc/<pid>/cwd is the leader thread's
+// cwd, which a chdir from the test's thread does not reach once any thread
+// of the binary has unshared its fs state (5.15 cell, run 41294176791).
+func processIn(t *testing.T, dir string) uint32 {
+	t.Helper()
+	cmd := exec.Command("sleep", "60")
+	cmd.Dir = dir
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return uint32(cmd.Process.Pid) //nolint:gosec // G115: a pid fits in u32
+}
 
 // relativeOpen is a relative openat event for name whose kernel identity is
 // file's, from a task that has exited (no /proc entry, no cached cwd).
@@ -54,12 +68,10 @@ func TestResolveCwdRelativeTakesASiblingsCwdWhenItNamesTheOpenedFile(t *testing.
 	probe := filepath.Join(work, "probe.txt")
 	require.NoError(t, os.WriteFile(probe, []byte("x\n"), 0o600))
 
-	// The sibling's cwd is read from its live /proc entry; this process
-	// stands in for it.
-	t.Chdir(work)
+	// The sibling's cwd is read from its live /proc entry.
 	const silentParent = 4000000
 	w := newWatchedSet(1, 0)
-	w.add(4000002, silentParent, uint32(os.Getpid())) //nolint:gosec // G115: a pid fits in u32
+	w.add(4000002, silentParent, processIn(t, work))
 	require.Equal(t, recordedPath(work), w.childCwd[silentParent], "the sibling's cwd was not kept for its parent")
 
 	ev := relativeOpen(t, probe, "./probe.txt", silentParent)
@@ -97,20 +109,24 @@ func TestResolveCwdRelativeKeepsTheRootWhenItNamesTheOpenedFile(t *testing.T) {
 
 // In a nested pid namespace the event's ppid is kernel-global, and
 // /proc/<ppid> in cilock's procfs is some other process or none. Its cwd
-// must not resolve the open: here the global ppid is this test's own pid,
-// whose cwd holds a same-named file that is not the one opened.
+// must not resolve the open: here the global ppid is a live process whose
+// cwd holds a same-named file that is not the one opened. Outside a nested
+// namespace the same ppid is read, which proves the refusal is not vacuous.
 func TestResolveCwdRelativeDoesNotReadAGlobalPpidInANestedNamespace(t *testing.T) {
 	work, root := t.TempDir(), t.TempDir()
 	probe := filepath.Join(work, "probe.txt")
 	require.NoError(t, os.WriteFile(probe, []byte("x\n"), 0o600))
 	decoy := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(decoy, "probe.txt"), []byte("decoy\n"), 0o600))
-	t.Chdir(decoy)
+	ppid := processIn(t, decoy)
+	decoyName := recordedPath(filepath.Join(decoy, "probe.txt"))
 
 	w := newWatchedSet(1, 0)
-	ev := relativeOpen(t, probe, "probe.txt", uint32(os.Getpid())) //nolint:gosec // G115: a pid fits in u32
+	host := relativeOpen(t, probe, "probe.txt", ppid)
+	require.Equal(t, decoyName, resolveCwdRelative(w, host, recordedPath(root)), "outside a nested namespace the ppid's cwd is read")
+
+	nested := relativeOpen(t, probe, "probe.txt", ppid)
 	// The task's number in cilock's namespace differs from its global tgid.
-	ev.NsTGID = 7
-	got := resolveCwdRelative(w, ev, recordedPath(root))
-	assert.NotEqual(t, recordedPath(filepath.Join(decoy, "probe.txt")), got, "a global ppid's /proc entry resolved the open")
+	nested.NsTGID = 7
+	assert.NotEqual(t, decoyName, resolveCwdRelative(w, nested, recordedPath(root)), "a global ppid's /proc entry resolved the open")
 }
