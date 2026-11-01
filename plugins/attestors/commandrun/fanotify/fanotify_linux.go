@@ -167,6 +167,29 @@ type Stats struct {
 	// the opener is not traced by cilock's ptrace tracer thread (or its
 	// TracerPid could not be read). They are treated as foreign (#15879).
 	PgidLeaderUnbound uint64
+	// LineageAdmitted counts events admitted because their sender is of the
+	// build's fork lineage (SetBuildLineage, or cilock's ptrace tracer thread
+	// traces it), whatever its process group: a build process that called
+	// setsid or setpgid is admitted here.
+	LineageAdmitted uint64
+	// LineageRejected counts events the lineage source showed are not of the
+	// build's lineage: foreign. Each is a foreign skip too. They are trusted
+	// only as far as the source is: a fork the kernel failed to mark
+	// (ebpf AdmissionCapture.LineageFail) is one of them, so the caller
+	// counts them as a gap when the source reports such a failure.
+	LineageRejected uint64
+	// LineageDisputed counts events whose sender is in the build's process
+	// group but which the lineage source says is not of the build's lineage.
+	// Group membership is not descent (setpgid can join a group), so they are
+	// treated as foreign; a lineage source that missed a build process would
+	// show here, so each is a coverage gap. Each is also counted in
+	// LineageRejected.
+	LineageDisputed uint64
+	// LineageUndecided counts events from a live sender outside the build's
+	// process group whose lineage could not be decided (no lineage source, or
+	// it failed): possibly a setsid child of the build. Treated as foreign
+	// and counted as a coverage gap, never dropped silently.
+	LineageUndecided uint64
 }
 
 // statsAtomic holds the live counters mutated by worker goroutines.
@@ -201,6 +224,10 @@ type statsAtomic struct {
 	PreStartWindowNanos      atomic.Uint64
 	ExitedClosesUnrecorded   atomic.Uint64
 	PgidLeaderUnbound        atomic.Uint64
+	LineageAdmitted          atomic.Uint64
+	LineageRejected          atomic.Uint64
+	LineageDisputed          atomic.Uint64
+	LineageUndecided         atomic.Uint64
 }
 
 func (s *statsAtomic) toStats() Stats {
@@ -234,6 +261,10 @@ func (s *statsAtomic) toStats() Stats {
 		PreStartWindowNanos:      s.PreStartWindowNanos.Load(),
 		ExitedClosesUnrecorded:   s.ExitedClosesUnrecorded.Load(),
 		PgidLeaderUnbound:        s.PgidLeaderUnbound.Load(),
+		LineageAdmitted:          s.LineageAdmitted.Load(),
+		LineageRejected:          s.LineageRejected.Load(),
+		LineageDisputed:          s.LineageDisputed.Load(),
+		LineageUndecided:         s.LineageUndecided.Load(),
 	}
 }
 
@@ -484,6 +515,9 @@ type Handler struct {
 	// pollPidfd reports whether the process behind a pidfd has exited; a test
 	// replaces it. Nil means pidfdExited.
 	pollPidfd func(fd int) (exited bool, err error)
+	// lineage is the build's fork-lineage source (SetBuildLineage): the eBPF
+	// tracer's task_storage.lineage, read through a pidfd. Nil without one.
+	lineage atomic.Pointer[Lineage]
 
 	// closeWriteDelay holds each close-write this long before its closer is
 	// looked up (CloseWriteDelay): a test's way to have the closer
@@ -1300,41 +1334,18 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	// on a prompt SIGCHLD/reap of its step shell, and a fanotify-delayed open
 	// in its reaper path makes .NET's Process.Exited never fire — the step
 	// then hangs to the job timeout (runner ProcessInvoker has no fallback if
-	// that event is missed). The build child is its own process-group leader
-	// (Setpgid, set by configureProcessReaping), so one Getpgid tells us
-	// whether this opener is ours. Foreign opener → release at once, no hash.
-	// buildPgid==0 means "not set yet" (the window between arming the marks
-	// and SetBuildPgid): a handler armed by New places the sender by its
-	// group leader's parent instead (preStartNotBuild), and only a handler
-	// built without New (tests) takes every event as the build's (#15892).
+	// that event is missed). senderNotBuild decides by the build's fork
+	// lineage where a source for it exists (the ptrace tracer, the eBPF
+	// tracer's task storage), else by process group (the build child is its
+	// own group leader: Setpgid, set by configureProcessReaping). Foreign
+	// opener → release at once, no hash. Before SetBuildPgid, with no
+	// lineage answer, a handler armed by New places the sender by its group
+	// leader's parent (preStartNotBuild), and only a handler built without
+	// New (tests) takes every event as the build's (#15892).
 	if isCloseWrite && !isOpenPerm && h.closeWriteDelay > 0 {
 		time.Sleep(h.closeWriteDelay)
 	}
-	notBuild, pidErr := false, error(nil)
-	if pgid := h.buildPgid.Load(); pgid > 0 {
-		openerPgid, err := unix.Getpgid(int(meta.Pid))
-		notBuild, pidErr = err != nil || int64(openerPgid) != pgid, err
-		if !notBuild {
-			// The leader check comes after getpgid: a leader still running
-			// now held the number when getpgid read it (#15879).
-			switch h.buildGroupState(int(meta.Pid)) {
-			case groupGone:
-				// The leader exited: possibly a zombie cilock has not
-				// reaped yet, still holding the number, and this the
-				// build's own last close. Not provable here, so the close
-				// is held as an exited close (errLeaderExited routes it to
-				// noteExitedClose), decided from the close record or
-				// counted unattributed; never dropped uncounted (Codex r8,
-				// #15886).
-				notBuild, pidErr = true, errLeaderExited
-			case groupUnbound:
-				notBuild = true
-				h.stats.PgidLeaderUnbound.Add(1)
-			}
-		}
-	} else if h.scopeBeforeStart {
-		notBuild, pidErr = h.preStartNotBuild(int(meta.Pid))
-	}
+	notBuild, pidErr := h.senderNotBuild(int(meta.Pid))
 	if notBuild {
 		// Not hashed: the sender cannot be shown to be the build's (it
 		// may simply have exited first). The file still changed, so the

@@ -75,6 +75,14 @@ const (
 	// group that reused the number (#15879). They were treated as foreign:
 	// their files were not hashed for the build.
 	GapFanotifyPgidLeaderUnbound = "fanotify-pgid-leader-unbound"
+	// GapFanotifyLineageUndecided: events the fanotify gate could not tie
+	// to the build's fork lineage or rule out of it: a live sender outside
+	// the build's process group with no lineage to read (possibly a build
+	// process that called setsid), a sender in the group the lineage
+	// disowned, or senders the eBPF lineage disowned on a run where it
+	// reported forks it could not mark. Treated as foreign: their files were
+	// not hashed for the build.
+	GapFanotifyLineageUndecided = "fanotify-lineage-undecided"
 	// GapFanotifyPreStart: events read before the build's process group was
 	// known whose sender's group leader could not be read, so they were
 	// taken as foreign rather than guessed to be the build's (#15892).
@@ -611,6 +619,11 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 		}
 		addCount(GapFanotifyPgidLeaderUnbound, d.FanotifyPgidLeaderUnbound,
 			"fanotify events from the build's process group that cilock could not tie to the build: the kernel gave it no pidfd for the build's group leader (pidfd_open, Linux 5.3) and the sender was not its ptrace tracee; they were treated as foreign and their files were not hashed for the build")
+		addCount(GapFanotifyLineageUndecided, fanotifyLineageGapCount(d),
+			fmt.Sprintf("fanotify events whose sender could not be tied to the build's fork lineage or ruled out of it "+
+				"(outside the build's group with no lineage to read: %d; in the group but disowned by the lineage: %d; "+
+				"disowned by an eBPF lineage that reported unmarked forks, the disputed ones included: %d); they were treated as foreign and their files were not hashed for the build",
+				d.FanotifyLineageUndecided, d.FanotifyLineageDisputed, fanotifyLineageRejectedSuspect(d)))
 		addCount(GapOpensUnhashed, d.UnhashedOpensTotal,
 			"opens recorded without a content digest (see processes[].unhashedOpens for reasons)")
 		if d.Capture != nil && d.Capture.Writers != nil {
@@ -830,4 +843,33 @@ func countUnhashedOpens(processes []ProcessInfo) (total, pseudo, buildWritten ui
 		}
 	}
 	return total, pseudo, buildWritten
+}
+
+// fanotifyLineageRejectedSuspect is the fanotify events the eBPF lineage
+// disowned when that lineage cannot be trusted to be complete: the tracer
+// counted forks of the build it could not mark (LineageFail), forks admitted
+// by pid number only (ForksHeuristic), or its counters were not read. A
+// task with no lineage entry then may be the build's. Zero otherwise, and
+// under ptrace (no Admission report), whose lineage is TracerPid.
+func fanotifyLineageRejectedSuspect(d TraceDiagnostics) uint64 {
+	a := d.Capture.admission()
+	if a == nil || d.FanotifyLineageRejected == 0 {
+		return 0
+	}
+	if a.LineageFail > 0 || a.ForksHeuristic > 0 || a.CountersUnread != "" {
+		return d.FanotifyLineageRejected
+	}
+	return 0
+}
+
+// fanotifyLineageGapCount is the fanotify-lineage-undecided count: the
+// undecided events plus the disowned ones in doubt. A disputed event is also
+// a rejected one (senderNotBuild counts it in both), so when every rejection
+// is suspect the disputes are already among them and are not added again.
+// Undecided events are never rejected ones: they had no lineage answer.
+func fanotifyLineageGapCount(d TraceDiagnostics) uint64 {
+	if suspect := fanotifyLineageRejectedSuspect(d); suspect > 0 {
+		return d.FanotifyLineageUndecided + max(suspect, d.FanotifyLineageDisputed)
+	}
+	return d.FanotifyLineageUndecided + d.FanotifyLineageDisputed
 }

@@ -189,6 +189,22 @@ func runFormalHandlerCase(t *testing.T, tc formalHandlerCase, pids formalPids, s
 		h.SetBuildPgid(unix.Getpgrp())
 	case "foreign":
 		h.SetBuildPgid(pids.foreignPgid)
+	case "lineage":
+		// The sender is outside the build's group and of its lineage: the
+		// lineage read alone admits it (a setsid build child, #16395).
+		if !pidfdOpenWorks() {
+			t.Skip(skipWithoutPidfdMsg)
+		}
+		h.SetBuildPgid(pids.foreignPgid)
+		h.SetBuildLineage(func(int) (bool, error) { return true, nil })
+	case "notLineage":
+		// The sender is in the build's group and not of its lineage: foreign,
+		// the dispute counted.
+		if !pidfdOpenWorks() {
+			t.Skip(skipWithoutPidfdMsg)
+		}
+		h.SetBuildPgid(unix.Getpgrp())
+		h.SetBuildLineage(func(int) (bool, error) { return false, nil })
 	}
 
 	meta := unix.FanotifyEventMetadata{Fd: -1}

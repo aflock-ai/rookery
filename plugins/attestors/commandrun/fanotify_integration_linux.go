@@ -51,6 +51,10 @@ type fanotifySession struct {
 	// file (ebpf.CloseWatch); nil without one (ptrace, or a kernel where
 	// fentry/__fput would not attach). stop reads it and closes it.
 	closeWatch closeRecorder
+	// lineage is the eBPF tracer's fork-lineage reader the handler admits
+	// senders by (setBuildLineage); nil under ptrace, whose lineage the
+	// handler reads from TracerPid. stop closes it.
+	lineage *ebpf.LineageReader
 	// exited is what stop decided about close-writes whose closer had
 	// exited before the handler read them.
 	exited exitedCloserResult
@@ -184,6 +188,35 @@ func (s *fanotifySession) setBuildPgid(pid int) {
 		return
 	}
 	s.h.SetBuildPgid(pid)
+}
+
+// lineageSource is the part of the eBPF consumer setBuildLineage reads.
+type lineageSource interface {
+	TakeLineage() *ebpf.LineageReader
+}
+
+// setBuildLineage has the handler admit senders by the eBPF tracer's fork
+// lineage rather than by process group, so a build process that called
+// setsid or setpgid stays the build's (trbugs M4). consumer is the eBPF
+// consumer, or nil (ptrace: the handler reads the lineage from TracerPid).
+// Call before the build starts. No-op on a nil session.
+func (s *fanotifySession) setBuildLineage(consumer any) {
+	if s == nil || s.h == nil {
+		return
+	}
+	src, ok := consumer.(lineageSource)
+	if !ok {
+		return
+	}
+	l := src.TakeLineage()
+	if l == nil {
+		return
+	}
+	if s.lineage != nil {
+		s.lineage.Close()
+	}
+	s.lineage = l
+	s.h.SetBuildLineage(l.Of)
 }
 
 // handlerStartTimeout bounds the wait for the fanotify handler to start polling.
@@ -333,6 +366,9 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	s.cancel()
 	s.wg.Wait()
 	_ = s.h.Close()
+	// No event is read after Close, so the lineage reader has no caller.
+	s.lineage.Close()
+	s.lineage = nil
 	openDigests = recordedKeys(s.h.Digests())
 	s.closedReaders = recordedKeys(s.h.ReadersAfterClose())
 	// Exited closers are decided before the close-write harvest, from the

@@ -413,6 +413,10 @@ func (r *CommandRun) recordFanotifyDiagnostics(d *TraceDiagnostics) {
 	d.FanotifyReaderFailures = r.fanotifyReaderFailures
 	d.FanotifyKernelDenials = r.fanotifyKernelDenials
 	d.FanotifyPgidLeaderUnbound = r.fanotifyPgidLeaderUnbound
+	d.FanotifyLineageAdmitted = r.fanotifyLineage[0]
+	d.FanotifyLineageRejected = r.fanotifyLineage[1]
+	d.FanotifyLineageDisputed = r.fanotifyLineage[2]
+	d.FanotifyLineageUndecided = r.fanotifyLineage[3]
 	d.FanotifyInflightStalls = r.fanotifyInflightStalls
 	d.FanotifyPreStartEvents = r.fanotifyPreStartEvents
 	d.FanotifyPreStartUndecided = r.fanotifyPreStartUndecided
@@ -1213,6 +1217,14 @@ type CaptureDiagnostics struct {
 	Admission *ebpf.AdmissionCapture `json:"admission,omitempty"`
 }
 
+// admission is the eBPF admission report, nil when there is none.
+func (c *CaptureDiagnostics) admission() *ebpf.AdmissionCapture {
+	if c == nil {
+		return nil
+	}
+	return c.Admission
+}
+
 // OpenCaptureDiagnostics is diagnostics.capture.open, ebpf.OpenCapture plus
 // ebpf.OpenCaptureCounters. Rank 1 (fentry/fexit) and 2 (raw tracepoint) keep
 // no kretprobe instance per call in flight, so a host full of parked opens
@@ -1733,6 +1745,18 @@ type TraceDiagnostics struct {
 	// (pidfd_open, Linux 5.3) and the sender not cilock's ptrace tracee. They
 	// were treated as foreign: the fanotify-pgid-leader-unbound gap (#15879).
 	FanotifyPgidLeaderUnbound uint64 `json:"fanotifyPgidLeaderUnbound,omitempty"`
+	// FanotifyLineageAdmitted counts fanotify events admitted because the
+	// sender is of the build's fork lineage (the eBPF tracer's task storage,
+	// or cilock's ptrace tracer traces it), whatever its process group.
+	// FanotifyLineageRejected counts those the lineage showed are not the
+	// build's. FanotifyLineageDisputed counts senders in the build's group
+	// the lineage disowned, and FanotifyLineageUndecided live senders outside
+	// the group whose lineage could not be read: both treated as foreign,
+	// and both the fanotify-lineage-undecided gap.
+	FanotifyLineageAdmitted  uint64 `json:"fanotifyLineageAdmitted,omitempty"`
+	FanotifyLineageRejected  uint64 `json:"fanotifyLineageRejected,omitempty"`
+	FanotifyLineageDisputed  uint64 `json:"fanotifyLineageDisputed,omitempty"`
+	FanotifyLineageUndecided uint64 `json:"fanotifyLineageUndecided,omitempty"`
 
 	// FsVerityAvailable reports whether fs-verity sealing was active
 	// for this trace's workspace FS. true = the kernel computed and
@@ -2307,6 +2331,9 @@ type CommandRun struct {
 	closeWatch                interface{ Close() }
 	fanotifyExited            exitedCloserResult
 	fanotifyPgidLeaderUnbound uint64
+	// fanotifyLineage holds the handler's lineage counters (Stats.Lineage*):
+	// admitted, rejected, disputed, undecided.
+	fanotifyLineage [4]uint64
 	// fanotifyOnlyDigests holds paths fanotify hashed that no
 	// process recorded an open for. Surfaced at end-of-trace to
 	// Summary.FanotifyOnlyDigests so no kernel-observed open is lost.
@@ -4431,6 +4458,9 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		}
 		r.fanotifySession = fanSession
 		r.fanotifyOutcome = fanOutcome
+		// Admit fanotify senders by the eBPF tracer's fork lineage, not by
+		// process group, from the build's first event (trbugs M4).
+		r.fanotifySession.setBuildLineage(r.ebpfConsumer)
 		// The group closes on every way out of runCmd, an error return or a
 		// panic included: left open, every process cilock forks afterwards
 		// (later attestors run git, pip, kubectl) holds it until it execs
@@ -4590,6 +4620,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.fanotifyReaderFailures = fanStats.ReaderFailures
 			r.fanotifyKernelDenials = fanStats.KernelDenials
 			r.fanotifyPgidLeaderUnbound = fanStats.PgidLeaderUnbound
+			r.fanotifyLineage = [4]uint64{fanStats.LineageAdmitted, fanStats.LineageRejected, fanStats.LineageDisputed, fanStats.LineageUndecided}
 			r.fanotifyInflightStalls = fanStats.InflightStalls
 			r.fanotifyPreStartEvents = fanStats.PreStartEvents
 			r.fanotifyPreStartUndecided = fanStats.PreStartUndecided

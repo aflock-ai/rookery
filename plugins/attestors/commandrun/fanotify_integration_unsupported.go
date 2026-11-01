@@ -59,6 +59,10 @@ type fanotifyStatsStub struct {
 	PreStartWindowNanos      uint64
 	CloseWritesNoFd          uint64
 	PgidLeaderUnbound        uint64
+	LineageAdmitted          uint64
+	LineageRejected          uint64
+	LineageDisputed          uint64
+	LineageUndecided         uint64
 }
 
 func (s *fanotifySession) stop() (map[string][32]byte, map[string][32]byte, map[string]bool, fanotifyStatsStub) {
@@ -70,6 +74,8 @@ func (s *fanotifySession) leaveMountNS() error { return nil }
 
 // setBuildPgid is a no-op on non-Linux (no fanotify session exists).
 func (s *fanotifySession) setBuildPgid(pid int) {}
+
+func (s *fanotifySession) setBuildLineage(consumer any) {}
 
 func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byte, closedReaders map[string]map[int]bool) (int, map[string]string, map[string]bool) {
 	return 0, nil, nil

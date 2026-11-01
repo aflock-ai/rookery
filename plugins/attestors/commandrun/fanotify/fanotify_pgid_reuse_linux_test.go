@@ -299,8 +299,11 @@ func TestPgidGateWithoutAPidfdAdmitsCilocksTraceeOnly(t *testing.T) {
 	if _, ok := h.CloseWriteDigests()[out]; ok {
 		t.Fatalf("pid %d leads a group with the build's pgid number, is not cilock's tracee, and was admitted", foreign.Process.Pid)
 	}
-	if got := h.GetStats().PgidLeaderUnbound; got != 1 {
-		t.Fatalf("PgidLeaderUnbound = %d, want 1", got)
+	// The tracer is a lineage source: it says the sender is not the build's,
+	// and the sender holds the build's pgid number, so the disagreement is
+	// counted (a gap), not left to the pgid fallback (#16395).
+	if s := h.GetStats(); s.LineageDisputed != 1 || s.PgidLeaderUnbound != 0 {
+		t.Fatalf("LineageDisputed = %d, PgidLeaderUnbound = %d; want 1 and 0", s.LineageDisputed, s.PgidLeaderUnbound)
 	}
 }
 
