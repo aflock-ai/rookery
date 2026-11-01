@@ -1,0 +1,220 @@
+{
+"tracer-unknown": [
+"files",
+"exec",
+"network"
+],
+"fanotify-disabled": [
+"files"
+],
+"fanotify-unavailable": [
+"files"
+],
+"fanotify-state-unknown": [
+"files"
+],
+"fanotify-events-lost": [
+"files"
+],
+"fanotify-rewrite-window": [
+"files"
+],
+"fanotify-reader-failed": [
+"files"
+],
+"fanotify-kernel-denied": [
+"files"
+],
+"fanotify-pre-start": [
+"files"
+],
+"fanotify-closers-unattributed": [
+"files"
+],
+"opens-unhashed": [
+"files"
+],
+"opens-unrecorded": [
+"files"
+],
+"opens-unnamed": [
+"files"
+],
+"writes-unnamed": [
+"files"
+],
+"files-inherited": [
+"files"
+],
+"path-name-race": [
+"files"
+],
+"path-name-unproven": [
+"files"
+],
+"mutation-name-unproven": [
+"files"
+],
+"path-resolved-at-entry": [
+"files"
+],
+"root-differs": [
+"files"
+],
+"write-hooks-missing": [
+"files"
+],
+"clock-stepped-back": [
+"files"
+],
+"products-unproven": [
+"files"
+],
+"products-unverified": [
+"files"
+],
+"products-birth-bound": [
+"files"
+],
+"file-reads-unobserved": [
+"files"
+],
+"file-reads-scoped": [
+"files"
+],
+"file-reads-unproven": [
+"files"
+],
+"io-uring-untraced": [
+"files",
+"network"
+],
+"exec-cmdlines-unread": [
+"exec"
+],
+"exec-cmdlines-truncated": [
+"exec"
+],
+"exec-success-unconfirmed": [
+"exec"
+],
+"exec-digest-unbound": [
+"files",
+"exec"
+],
+"images-unhashed": [
+"files",
+"exec"
+],
+"execs-undigested": [
+"files",
+"exec"
+],
+"network-paths-unobserved": [
+"network"
+],
+"network-unobserved": [
+"network"
+],
+"network-hosts-unobservable": [
+"network"
+],
+"network-reports-unproven": [
+"network"
+],
+"events-dropped": [
+"files",
+"exec",
+"network"
+],
+"events-rejected-by-userspace": [
+"files",
+"exec",
+"network"
+],
+"probe-events-missed": [
+"files",
+"exec",
+"network"
+],
+"probe-misses-unmeasured": [
+"files",
+"exec",
+"network"
+],
+"syscalls-untraced": [
+"files",
+"exec",
+"network"
+],
+"syscall-stops-lost": [
+"files",
+"exec",
+"network"
+],
+"descendants-unconfirmed-dead": [
+"files",
+"exec",
+"network"
+],
+"diagnostics-missing": [
+"files",
+"exec",
+"network"
+],
+"processes-unproven": [
+"files",
+"exec",
+"network"
+],
+"unproven-execs-omitted": [
+"files",
+"exec",
+"network"
+],
+"ancestry-unresolved": [
+"files",
+"exec",
+"network"
+],
+"descendants-unobserved": [
+"files",
+"exec",
+"network"
+],
+"processes-reparented": [
+"files",
+"exec",
+"network"
+],
+"processes-group-only": [
+"files",
+"exec",
+"network"
+],
+"reports-unattributed": [
+"files",
+"exec",
+"network"
+],
+"reports-unreadable": [
+"files",
+"exec",
+"network"
+],
+"pid-reuse": [
+"files",
+"exec",
+"network"
+],
+"reports-coalesced": [
+"files",
+"exec",
+"network"
+],
+"fork-reports-unmatched": [
+"files",
+"exec",
+"network"
+]
+}
