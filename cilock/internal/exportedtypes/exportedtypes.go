@@ -81,11 +81,14 @@ func Lookup(kinds map[string]Kind, typ string) Kind {
 
 // Fix is the one fix line validate and verify both print for typ.
 func Fix(typ string, kind Kind) string {
-	how := "is always exported to its own envelope"
+	declare := fmt.Sprintf("Declare it under externalAttestations (name, predicateType %q, functionaries, regopolicies; rego input is the predicate itself) "+
+		"and pass the exported envelope (<outfile>-<attestor>.json) to cilock verify with -a.", typ)
 	if kind == May {
-		how = "may be exported to its own envelope (when its attestor runs with --attestor-<name>-export)"
+		// Without the export flag the predicate stays in the collection, so
+		// a step requiring it is valid for those runs.
+		return fmt.Sprintf("%s may be exported to its own envelope (when its attestor runs with --attestor-<name>-export): "+
+			"an exported run moves it out of the step's collection, an unexported run leaves it in. "+
+			"If the step's runs export it, %s Otherwise requiring it in the step is right; use externalAttestations only when export is enabled.", typ, declare)
 	}
-	return fmt.Sprintf("%s %s, never into the step's collection, so a step cannot require it. "+
-		"Declare it under externalAttestations instead (name, predicateType %q, functionaries, regopolicies; rego input is the predicate itself) "+
-		"and pass the exported envelope (<outfile>-<attestor>.json) to cilock verify with -a.", typ, how, typ)
+	return fmt.Sprintf("%s is always exported to its own envelope, never into the step's collection, so a step cannot require it. %s", typ, declare)
 }

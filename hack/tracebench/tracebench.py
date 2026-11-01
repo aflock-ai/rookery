@@ -408,7 +408,9 @@ def set_findings(base_runs, cand_runs, seed=7, escalated=False, draws=PERMUTATIO
       review of #15585, rounds 3 and 4: the hole test alone passed added runs that recorded nothing, and
       digests changed in them). The extended test is valid on its own, so stopping early when it would not be reached
       can only lower its false-reject rate. compare() gives each stage half of SET_ALPHA, the second divided
-      by STAGE2_TESTS for every workload, fixed before any is selected, so the compare's is at most SET_ALPHA;
+      by STAGE2_TESTS for every workload, fixed before any is selected, so the permutation tests' false-reject
+      rate is at most SET_ALPHA (the strict rule has no p and is outside that bound; README "The bound leaves out
+      the strict rule");
       an honest compare of a varying workload escalates about ESCALATE_P of the time."""
     ref = stable(base_runs)
     pooled = list(base_runs) + list(cand_runs)
@@ -715,8 +717,8 @@ def compare(args):
               f"  -> {v['decision']}", flush=True)
         reps.append({"seed": seed, "verdict": v, "workloads": report})
     # Missing files and changed digests, judged once over every replicate's runs (see set_findings()), with
-    # SET_ALPHA split over every permutation test the compare makes, so the A/A false-reject rate stays at most
-    # SET_ALPHA however many workloads the suite has.
+    # SET_ALPHA split over every permutation test the compare makes, so the permutation tests' A/A false-reject
+    # rate stays at most SET_ALPHA however many workloads the suite has. The strict rule is outside that bound.
     findings = {w: set_findings(evs["base"], evs["cand"]) for w, evs in pool.items()}
     tests = sum(1 for fs in findings.values() for _, p in fs if p is not None)
     # Half of SET_ALPHA for these tests, half for an escalated second stage, if any.

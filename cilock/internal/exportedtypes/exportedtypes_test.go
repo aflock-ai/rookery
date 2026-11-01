@@ -43,5 +43,11 @@ func TestFixSaysWhereItBelongs(t *testing.T) {
 	assert.Contains(t, always, structureddata.Type+" is always exported to its own envelope")
 	assert.Contains(t, always, "externalAttestations")
 	assert.Contains(t, always, "with -a")
-	assert.Contains(t, Fix(sbom.Type, May), "may be exported")
+	assert.Contains(t, always, "a step cannot require it")
+	may := Fix(sbom.Type, May)
+	assert.Contains(t, may, "may be exported")
+	// A conditional exporter stays in the collection unless its export is on,
+	// so requiring it in a step is a valid policy then (#16239).
+	assert.NotContains(t, may, "cannot require")
+	assert.Contains(t, may, "only when")
 }
