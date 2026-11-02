@@ -173,17 +173,24 @@ func TestPreStartGateOverEveryReading(t *testing.T) {
 		pgidLE  error
 		build   bool
 		undecid bool
+		held    bool // senderErr set: the close is held for AttributeExitedClosers
 	}
 	self := 0 // replaced by the handler's selfPID
 	for name, r := range map[string]reading{
 		"the build's group leader":            {pgidS: L, ppidL: self, pgidL: L, build: true},
-		"sender exited":                       {pgidSE: unix.ESRCH},
-		"sender unreadable":                   {pgidSE: errRead, undecid: true},
+		"sender exited":                       {pgidSE: unix.ESRCH, held: true},
+		"sender unreadable":                   {pgidSE: errRead, undecid: true, held: true},
 		"leader's parent unreadable":          {pgidS: L, ppidLE: errRead, undecid: true},
 		"leader not cilock's child":           {pgidS: L, ppidL: X, pgidL: L},
 		"L reused by a non-leader cilock kid": {pgidS: L, ppidL: self, pgidL: X},
 		"leader's group unreadable":           {pgidS: L, ppidL: self, pgidLE: errRead, undecid: true},
-		"leader exited between reads":         {pgidS: L, ppidL: self, pgidLE: unix.ESRCH, undecid: true},
+		"leader exited between reads":         {pgidS: L, ppidL: self, pgidLE: unix.ESRCH, undecid: true, held: true},
+		// The sender is its own leader, read between its exit and its reap
+		// (getpgid answers for a zombie) and reaped before its parent is
+		// read: /proc/<L>/stat is gone. As with a sender that exited, its
+		// close may be the build's, so it is held, never dropped (#16657:
+		// TestHandler_CancelKeepsQueuedEvents lost out200 about 1 in 13 runs).
+		"leader reaped before its parent read": {pgidS: L, ppidLE: os.ErrNotExist, undecid: true, held: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _ := preStartHandler(t)
@@ -205,9 +212,12 @@ func TestPreStartGateOverEveryReading(t *testing.T) {
 				}
 				return r.ppidL, r.ppidLE
 			}
-			notBuild, _ := h.preStartNotBuild(S)
+			notBuild, senderErr := h.preStartNotBuild(S)
 			if notBuild == r.build {
 				t.Fatalf("build = %v, want %v", !notBuild, r.build)
+			}
+			if (senderErr != nil) != r.held {
+				t.Fatalf("senderErr = %v: held = %v, want %v", senderErr, senderErr != nil, r.held)
 			}
 			if got := h.GetStats().PreStartUndecided == 1; got != r.undecid {
 				t.Fatalf("undecided = %v, want %v", got, r.undecid)
@@ -226,4 +236,24 @@ func asBuild(cmd *exec.Cmd) *exec.Cmd {
 	}
 	cmd.SysProcAttr.Setpgid = true
 	return cmd
+}
+
+// The whole path for #16657: a close-write whose sender, its own group
+// leader, was reaped between the handler's getpgid and its read of the
+// leader's parent is held for AttributeExitedClosers, so the record can
+// decide it; it was dropped, neither hashed nor held.
+func TestPreStartCloseWhoseLeaderWasReapedIsHeld(t *testing.T) {
+	h, ws := preStartHandler(t)
+	pid := startCilockChild(t)
+	h.readPPID = func(int) (int, error) { return 0, os.ErrNotExist }
+	out := filepath.Join(ws, "out200")
+	writeFile(t, out, finalDigestV1)
+	deliverCloseWrite(t, h, out, pid)
+	build, _ := h.AttributeExitedClosers(func(c ExitedClose) bool { return c.Pid == pid })
+	if len(build) != 1 || build[0].Path != out {
+		t.Fatalf("held build closes %v; the close-write was dropped, neither hashed nor held", build)
+	}
+	if _, unresolved := h.FinalCloseWriteDigests(); !unresolved[out] {
+		t.Fatal("the held close of the build's file is no unresolved product")
+	}
 }

@@ -201,7 +201,7 @@ func cancelKeepsQueuedEvents(t *testing.T, files int, delay time.Duration) int {
 	for i := 1; i <= files; i++ {
 		p := filepath.Join(mnt, fmt.Sprintf("out%d", i))
 		if _, ok := got[p]; !ok && !unresolved[p] {
-			t.Fatalf("%s: close-write queued before the cancel was neither hashed nor held (%d of %d hashed, %d held)", p, len(got), files, len(unresolved))
+			t.Fatalf("%s: close-write queued before the cancel was neither hashed nor held (%d of %d hashed, %d held; stats %+v)", p, len(got), files, len(unresolved), h.GetStats())
 		}
 	}
 	if len(unresolved) > 0 {

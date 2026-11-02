@@ -2475,8 +2475,9 @@ func (h *Handler) Close() error {
 // the sender is alive its group exists, so the number L cannot be handed to
 // another process. Anything that cannot be read (the sender or its leader
 // gone, /proc unreadable) is not shown to be the build's: foreign, and counted
-// (PreStartUndecided) for the coverage gap, except a sender that has exited,
-// which is foreign exactly as after SetBuildPgid.
+// (PreStartUndecided) for the coverage gap. A sender or leader that is gone
+// is returned as senderErr, so its close-write is held for
+// AttributeExitedClosers exactly as after SetBuildPgid (goneErr).
 func (h *Handler) preStartNotBuild(pid int) (notBuild bool, senderErr error) {
 	h.stats.PreStartEvents.Add(1)
 	getpgid := h.getpgid
@@ -2497,7 +2498,7 @@ func (h *Handler) preStartNotBuild(pid int) (notBuild bool, senderErr error) {
 	ppid, err := read(leader)
 	if err != nil {
 		h.stats.PreStartUndecided.Add(1)
-		return true, nil
+		return true, goneErr(err)
 	}
 	if ppid != h.selfPID {
 		return true, nil
@@ -2505,13 +2506,28 @@ func (h *Handler) preStartNotBuild(pid int) (notBuild bool, senderErr error) {
 	leads, err := getpgid(leader)
 	if err != nil {
 		h.stats.PreStartUndecided.Add(1)
-		return true, nil
+		return true, goneErr(err)
 	}
 	if leads != leader {
 		return true, nil
 	}
 	h.stats.PreStartBuild.Add(1)
 	return false, nil
+}
+
+// goneErr is err when it says the process it read is gone (ESRCH, or its
+// /proc entry missing), else nil. A gone leader is a gone sender's case: its
+// close may be the build's, so the caller holds it for
+// AttributeExitedClosers instead of dropping it uncounted. The sender is
+// often its own leader, read between its exit and its reap (getpgid answers
+// for a zombie) and reaped before its parent was read (#16657: the shell's
+// last close-write, lost about 1 in 13 runs of
+// TestHandler_CancelKeepsQueuedEvents).
+func goneErr(err error) error {
+	if errors.Is(err, unix.ESRCH) || errors.Is(err, os.ErrNotExist) {
+		return unix.ESRCH
+	}
+	return nil
 }
 
 // procPPID reads pid's parent from /proc/<pid>/stat. The comm field may hold
