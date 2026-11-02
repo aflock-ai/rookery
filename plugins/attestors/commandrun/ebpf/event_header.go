@@ -20,7 +20,7 @@ import "encoding/binary"
 // (header_layout_test.go) runs on any host that has the committed objects.
 
 // cilockHdrSize is sizeof(struct cilock_evt_hdr); every event starts with it.
-const cilockHdrSize = 32
+const cilockHdrSize = 56
 
 // HeaderFlags is cilock_evt_hdr.flags: how the kernel decided the emitting
 // task belongs to the build. Exactly one bit is set on an event from a
@@ -52,7 +52,25 @@ func (f HeaderFlags) Lineage() bool { return f&HdrLineage != 0 }
 // Heuristic reports HdrHeuristic.
 func (f HeaderFlags) Heuristic() bool { return f&HdrHeuristic != 0 }
 
-// EventHeader is the common 32-byte preamble on every BPF event.
+// TaskLifetime names the tasks behind an event's pid numbers for their
+// lifetimes. A pid, tgid or ppid number is reused once its task is reaped, so
+// it names a task only while that task lives; paired with the task's
+// start_time (monotonic ns, stamped in copy_process before the task can run,
+// never changed afterwards) it names one task for the whole boot (#16198,
+// docs/design/planned/ebpf-task-lifetime-id.md). Zero means the kernel could
+// not read it, never "the same task".
+type TaskLifetime struct {
+	// TaskStart is the emitting thread's start_time: (PID, TaskStart).
+	TaskStart uint64
+	// LeaderStart is its thread group leader's start_time: (TGID, LeaderStart).
+	LeaderStart uint64
+	// ParentStart is the group leader start_time of the process PPID names,
+	// read from the same real_parent as PPID, so the pair cannot name two
+	// different parents: (PPID, ParentStart).
+	ParentStart uint64
+}
+
+// EventHeader is the common 56-byte preamble on every BPF event.
 type EventHeader struct {
 	EventType uint32
 	// Admission is the header's flags word; OpenatEvent.Flags already
@@ -67,6 +85,7 @@ type EventHeader struct {
 	// in; 0 when the kernel side could not read it. TGID is the kernel-global number, which differs from it when
 	// cilock runs in a container.
 	NsTGID uint32
+	TaskLifetime
 }
 
 // Byte offsets of struct cilock_evt_hdr's members. header_layout_test.go
@@ -80,6 +99,9 @@ const (
 	hdrTGIDOff        = 20
 	hdrPPIDOff        = 24
 	hdrNsTGIDOff      = 28
+	hdrTaskStartOff   = 32
+	hdrLeaderStartOff = 40
+	hdrParentStartOff = 48
 )
 
 func decodeEventHeader(raw []byte) EventHeader {
@@ -91,6 +113,11 @@ func decodeEventHeader(raw []byte) EventHeader {
 		TGID:        binary.LittleEndian.Uint32(raw[hdrTGIDOff:]),
 		PPID:        binary.LittleEndian.Uint32(raw[hdrPPIDOff:]),
 		NsTGID:      binary.LittleEndian.Uint32(raw[hdrNsTGIDOff:]),
+		TaskLifetime: TaskLifetime{
+			TaskStart:   binary.LittleEndian.Uint64(raw[hdrTaskStartOff:]),
+			LeaderStart: binary.LittleEndian.Uint64(raw[hdrLeaderStartOff:]),
+			ParentStart: binary.LittleEndian.Uint64(raw[hdrParentStartOff:]),
+		},
 	}
 }
 

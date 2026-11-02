@@ -135,7 +135,7 @@ func TestEventIdentityIsTheFilesStatIdentity(t *testing.T) {
 // syscall's own prot and flags.
 func TestDecodeMmapSecurityEventUnpacksTheIdentity(t *testing.T) {
 	raw := make([]byte, securityEventSize)
-	const syscallOff = 32 + taskCommLen
+	const syscallOff = cilockHdrSize + taskCommLen
 	binary.LittleEndian.PutUint32(raw[syscallOff:], secMmap)
 	binary.LittleEndian.PutUint32(raw[syscallOff+4:], 259<<20|3)
 	binary.LittleEndian.PutUint64(raw[syscallOff+8:], 1|1<<63)           // PROT_READ, unverified
@@ -155,7 +155,7 @@ func TestDecodeMmapSecurityEventUnpacksTheIdentity(t *testing.T) {
 // args[0] and the written file's generation in args[1]'s high word.
 func TestDecodeWroteSecurityEventUnpacksTheWrittenFile(t *testing.T) {
 	raw := make([]byte, securityEventSize)
-	const syscallOff = 32 + taskCommLen
+	const syscallOff = cilockHdrSize + taskCommLen
 	binary.LittleEndian.PutUint32(raw[syscallOff:], SecWrote)
 	binary.LittleEndian.PutUint32(raw[syscallOff+4:], 259<<20|3)
 	binary.LittleEndian.PutUint64(raw[syscallOff+8:], 4096)

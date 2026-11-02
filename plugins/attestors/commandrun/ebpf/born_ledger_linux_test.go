@@ -47,9 +47,9 @@ func TestDecodeOpenatEvent_WriterStateIsPadHighByte(t *testing.T) {
 	} {
 		raw := make([]byte, openatEventSize)
 		binary.LittleEndian.PutUint32(raw[0:], EVT_OPENAT)
-		binary.LittleEndian.PutUint32(raw[72:], 0x5eed1234) // gen, beside pad
-		binary.LittleEndian.PutUint32(raw[76:], tc.pad)
-		copy(raw[80:], "cc1")
+		binary.LittleEndian.PutUint32(raw[96:], 0x5eed1234) // gen, beside pad
+		binary.LittleEndian.PutUint32(raw[100:], tc.pad)
+		copy(raw[104:], "cc1")
 		ev, err := decodeOpenatEvent(raw)
 		if err != nil {
 			t.Fatal(err)

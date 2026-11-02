@@ -23,7 +23,7 @@ import (
 	"testing"
 )
 
-// The exec event carries argv from the kernel (#12594): hdr(32) + comm(16) +
+// The exec event carries argv from the kernel (#12594): hdr(56) + comm(16) +
 // argv_len(4) + flags(4) + filename(4096) + img_ino(8) + img_dev(4) +
 // kpath_len(4) + kpath(256) + argv. Userspace never reads
 // /proc/<pid>/cmdline for it again, so the layout is the contract.
@@ -37,11 +37,13 @@ func execEventBytesImage(comm, filename, kpath string, ino uint64, dev uint32, a
 	binary.LittleEndian.PutUint32(raw[16:], 4242) // pid
 	binary.LittleEndian.PutUint32(raw[20:], 4242) // tgid
 	binary.LittleEndian.PutUint32(raw[24:], 7)    // ppid
-	copy(raw[32:48], comm)
-	binary.LittleEndian.PutUint32(raw[48:], uint32(len(argv)))
-	binary.LittleEndian.PutUint32(raw[52:], flags)
-	copy(raw[56:56+maxPath], filename)
-	img := 56 + maxPath
+	const commOff = cilockHdrSize
+	const argvLenOff = commOff + taskCommLen
+	copy(raw[commOff:argvLenOff], comm)
+	binary.LittleEndian.PutUint32(raw[argvLenOff:], uint32(len(argv)))
+	binary.LittleEndian.PutUint32(raw[argvLenOff+4:], flags)
+	copy(raw[argvLenOff+8:argvLenOff+8+maxPath], filename)
+	img := argvLenOff + 8 + maxPath
 	binary.LittleEndian.PutUint64(raw[img:], ino)
 	binary.LittleEndian.PutUint32(raw[img+8:], dev)
 	if kpath != "" {
@@ -79,7 +81,7 @@ func TestExecEvent_CarriesTheImageTheKernelOpened(t *testing.T) {
 }
 
 func TestExecEvent_CarriesArgvFromTheKernel(t *testing.T) {
-	if execveEventSize != 32+16+4+4+maxPath+8+4+4+256 || execArgvMax != 131072 {
+	if execveEventSize != 56+16+4+4+maxPath+8+4+4+256 || execArgvMax != 131072 {
 		t.Fatalf("execveEventSize = %d, execArgvMax = %d: layout changed without this test", execveEventSize, execArgvMax)
 	}
 	argv := []byte("git\x00clone\x00--quiet\x00file:///srv/origin\x00checkout\x00")
@@ -125,7 +127,7 @@ func TestExecEvent_FlagsAreDistinct(t *testing.T) {
 func TestExecEvent_ArgvLenIsBoundedByTheRecord(t *testing.T) {
 	argv := []byte("a\x00b\x00")
 	raw := execEventBytes("x", "/x", argv, 0)
-	binary.LittleEndian.PutUint32(raw[48:], execArgvMax+100)
+	binary.LittleEndian.PutUint32(raw[cilockHdrSize+taskCommLen:], execArgvMax+100)
 	ev, err := decodeExecveEvent(raw)
 	if err != nil {
 		t.Fatal(err)

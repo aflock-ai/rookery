@@ -27,12 +27,12 @@ import (
 	cebpf "github.com/cilium/ebpf"
 )
 
-// The kernel emits the openat record at its real length: the 96-byte fixed
+// The kernel emits the openat record at its real length: the 120-byte fixed
 // part plus the path up to its NUL.
 func TestDecodeOpenatEventAcceptsRealLengthRecords(t *testing.T) {
 	fixed := make([]byte, openatPathOff)
 	binary.LittleEndian.PutUint32(fixed[0:], EVT_OPENAT)
-	binary.LittleEndian.PutUint32(fixed[36:], 7) // fd
+	binary.LittleEndian.PutUint32(fixed[60:], 7) // fd
 	decode := func(raw []byte) *OpenatEvent {
 		t.Helper()
 		ev, err := decodeOpenatEvent(raw)

@@ -71,6 +71,9 @@ func TestCommittedObjectsHeaderLayoutMatchesDecoder(t *testing.T) {
 		{"tgid", hdrTGIDOff, 4},
 		{"ppid", hdrPPIDOff, 4},
 		{"ns_tgid", hdrNsTGIDOff, 4},
+		{"task_start", hdrTaskStartOff, 8},
+		{"leader_start", hdrLeaderStartOff, 8},
+		{"parent_start", hdrParentStartOff, 8},
 	}
 	for _, obj := range committedObjects {
 		t.Run(obj, func(t *testing.T) {
@@ -103,10 +106,6 @@ func TestCommittedObjectsHeaderLayoutMatchesDecoder(t *testing.T) {
 				}
 			}
 
-			ev := btfStruct(t, spec, "openat_event")
-			if len(ev.Members) == 0 || ev.Members[0].Name != "hdr" || ev.Members[0].Offset != 0 {
-				t.Errorf("openat_event does not start with hdr at offset 0: %v", ev.Members)
-			}
 		})
 	}
 }

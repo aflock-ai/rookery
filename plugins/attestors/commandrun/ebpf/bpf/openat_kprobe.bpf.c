@@ -60,7 +60,7 @@ enum cilock_event_type {
 // Common header at the start of every event. event_type is read first
 // by userspace to dispatch to the right decoder.
 //
-// Layout (32 bytes; header_layout_test.go holds the Go decoder to it):
+// Layout (56 bytes; header_layout_test.go holds the Go decoder to it):
 //   u32 event_type   (4 bytes, offset 0)
 //   u32 flags        (4, 4)    -- HDR_LINEAGE or HDR_HEURISTIC, see fill_hdr
 //   u64 timestamp_ns (8, 8)
@@ -68,6 +68,14 @@ enum cilock_event_type {
 //   u32 tgid         (4, 20)
 //   u32 ppid         (4, 24)
 //   u32 ns_tgid      (4, 28)
+//   u64 task_start   (8, 32)   -- start_time of the task pid names
+//   u64 leader_start (8, 40)   -- start_time of the group leader tgid names
+//   u64 parent_start (8, 48)   -- group leader start_time of the process ppid names
+//
+// A pid number names a task only while that task lives; the kernel reuses it
+// once the task is reaped. (number, start_time) names one task for the boot
+// (#16198, docs/design/planned/ebpf-task-lifetime-id.md), the same pairing
+// watched_pids keys on (#15879). 0 means the field could not be read.
 struct cilock_evt_hdr {
     __u32 event_type;
     __u32 flags;
@@ -76,13 +84,16 @@ struct cilock_evt_hdr {
     __u32 tgid;
     __u32 ppid;
     __u32 ns_tgid; // tgid in cilock's pid namespace (listener_pidns); 0 unknown
+    __u64 task_start;
+    __u64 leader_start;
+    __u64 parent_start;
 };
 
 // openat event. Header layout matches every other event for uniform
 // userspace dispatch on event_type.
-// Total: 32 (hdr) + 4 (dirfd) + 4 (fd) + 4 (path_len) + 4 (flags)
+// Total: 56 (hdr) + 4 (dirfd) + 4 (fd) + 4 (path_len) + 4 (flags)
 //      + 8 (size_at_open) + 8 (ino) + 4 (dev) + 4 (mode) + 4 (gen) + 4 (pad)
-//      + 16 (comm) + 4096 (path) = 4192
+//      + 16 (comm) + 4096 (path) = 4216
 //
 // ino/dev/mode/gen are the opened file's identity at openat return. Userspace
 // later reopens /proc/<pid>/fd/<fd> to hash it; by then the tracee may have
@@ -152,7 +163,7 @@ struct {
 // and said nothing. The syscall-entry kprobes remain as the fallback for a
 // kernel without BTF tracepoints; they emit this layout with argv_len 0 and
 // EXEC_ARGV_UNREAD | EXEC_FROM_ENTRY set, so the gap is counted.
-// Fixed part: 32 (hdr) + 16 (comm) + 4 + 4 + 4096 + 8 + 4 + 4 + 256 = 4424 bytes, then argv_len
+// Fixed part: 56 (hdr) + 16 (comm) + 4 + 4 + 4096 + 8 + 4 + 4 + 256 = 4448 bytes, then argv_len
 // bytes of argv. The record is emitted at its actual length, so a short
 // command line costs the ring buffer what it is, not the 128 KiB maximum.
 // 128 KiB is MAX_ARG_STRLEN, the kernel's limit on one argument; a longer
@@ -218,7 +229,7 @@ enum { PATHOP_RENAME = 1, PATHOP_UNLINK = 2, PATHOP_CHMOD = 3, PATHOP_LINK = 4 }
 // When that hook could walk the object's name itself (kname_walk), it
 // overwrites path / path2 with the kernel's name and sets the KNAME_* bit
 // (#13623); a field without its bit still holds the user string.
-// Total: 32 + 16 + 16 + 4096 + 4096 + 8 + 552 = 8816 bytes
+// Total: 56 + 16 + 16 + 4096 + 4096 + 8 + 552 = 8840 bytes
 struct file_mutation_event {
     struct cilock_evt_hdr hdr;
     __u32 mode;       // fchmodat: new permission bits; others: 0
@@ -253,8 +264,8 @@ struct security_event {
 // Reads larger than READ_CHUNK_BYTES are split into multiple events
 // (sequence in `seq`). Single-threaded fd ordering preserves order.
 //
-// Total = 32 (hdr) + 16 (comm) + 4 (fd) + 4 (seq) + 4 (chunk) + 4 (pad)
-//       + 16384 = 16448 bytes
+// Total = 56 (hdr) + 16 (comm) + 4 (fd) + 4 (seq) + 4 (chunk) + 4 (pad)
+//       + 16384 = 16472 bytes
 
 #define CLOSE_PATH_LEN 256
 _Static_assert(CLOSE_PATH_LEN == EXEC_KPATH_LEN, "kpath is copied whole from a d_path_stash value");
@@ -957,21 +968,36 @@ cilock_sentinel_bootstrap(__u64 option, __u64 arg2)
 #define HDR_LINEAGE   (1u << 0)
 #define HDR_HEURISTIC (1u << 1)
 
-// fill_hdr populates the cilock_evt_hdr with cached pid/tgid/ppid and
-// the current timestamp. Sets the event_type discriminator.
+// fill_hdr populates the cilock_evt_hdr with the cached pid/tgid, the
+// parent, each task's start time and the current timestamp. Sets the
+// event_type discriminator. ppid and parent_start come from one real_parent
+// read, so the pair cannot name two different parents (a reparent between two
+// reads would pair the old parent's number with the reaper's start).
 static __always_inline void
-fill_hdr(struct cilock_evt_hdr *h, __u32 evt, __u32 pid, __u32 tgid, __u32 ppid)
+fill_hdr(struct cilock_evt_hdr *h, __u32 evt, __u32 pid, __u32 tgid)
 {
     struct task_state *ts = NULL;
+    struct task_struct *parent = NULL;
     struct task_struct *cur = bpf_get_current_task_btf();
-    if (cur)
+    h->task_start   = 0;
+    h->leader_start = 0;
+    h->ppid         = 0;
+    h->parent_start = 0;
+    if (cur) {
         ts = bpf_task_storage_get(&task_storage, cur, NULL, 0);
+        h->task_start   = task_start_ns(cur);
+        h->leader_start = leader_start_ns(cur);
+        parent = BPF_CORE_READ(cur, real_parent);
+    }
+    if (parent) {
+        h->ppid         = BPF_CORE_READ(parent, tgid);
+        h->parent_start = leader_start_ns(parent);
+    }
     h->event_type   = evt;
     h->flags        = (ts && ts->lineage) ? HDR_LINEAGE : HDR_HEURISTIC;
     h->timestamp_ns = bpf_ktime_get_ns();
     h->pid          = pid;
     h->tgid         = tgid;
-    h->ppid         = ppid;
     h->ns_tgid      = ns_tgid();
 }
 
@@ -1029,7 +1055,7 @@ stash_openat_args(int dirfd, const char *pathname, __u32 flags)
     // Populate the event as much as we can at entry. The fd field is
     // filled in by the kretprobe; everything else is final.
     __builtin_memset(s, 0, offsetof(struct openat_event, comm));
-    fill_hdr(&s->hdr, EVT_OPENAT, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&s->hdr, EVT_OPENAT, cur_pid, cur_tgid);
     s->dirfd        = dirfd;
     s->fd           = 0; // placeholder; kretprobe fills in
     s->flags        = flags;
@@ -1502,7 +1528,7 @@ open_exit(struct pt_regs *regs, long ret, __u32 slot, int kind)
         return;
     }
     __builtin_memset(ev, 0, offsetof(struct openat_event, comm));
-    fill_hdr(&ev->hdr, EVT_OPENAT, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev->hdr, EVT_OPENAT, cur_pid, cur_tgid);
     ev->dirfd = dirfd;
     ev->flags = flags;
     ev->pad   = born; // the born ledger's state for this open; open_fill_emit keeps those bits
@@ -1751,7 +1777,7 @@ emit_execve(const char *filename)
     ev->img_dev = 0;
     ev->kpath_len = 0;
     ev->kpath[0] = 0;
-    fill_hdr(&ev->hdr, EVT_EXECVE, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev->hdr, EVT_EXECVE, cur_pid, cur_tgid);
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
     ev->flags = EXEC_ARGV_UNREAD | EXEC_FROM_ENTRY;
     (void)bpf_probe_read_user_str(ev->filename, MAX_PATH, filename);
@@ -1783,7 +1809,7 @@ int BPF_PROG(tp_btf_sched_process_exec, struct task_struct *p, pid_t old_pid,
     if (!ev) return 0;
 
     __builtin_memset(ev, 0, __builtin_offsetof(struct execve_event, filename));
-    fill_hdr(&ev->hdr, EVT_EXECVE, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev->hdr, EVT_EXECVE, cur_pid, cur_tgid);
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
 
     ev->filename[0] = 0;
@@ -1955,7 +1981,7 @@ emit_unlinkat(const char *pathname, __u32 flags)
     if (!ev) return;
 
     __builtin_memset(ev, 0, sizeof(struct file_mutation_event) - 2*MAX_PATH);
-    fill_hdr(&ev->hdr, EVT_UNLINKAT, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev->hdr, EVT_UNLINKAT, cur_pid, cur_tgid);
     ev->mode = 0;
     ev->flags = flags;
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
@@ -1996,7 +2022,7 @@ emit_renameat2(const char *oldpath, const char *newpath, __u32 flags)
     if (!ev) return;
 
     __builtin_memset(ev, 0, sizeof(struct file_mutation_event) - 2*MAX_PATH);
-    fill_hdr(&ev->hdr, EVT_RENAMEAT, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev->hdr, EVT_RENAMEAT, cur_pid, cur_tgid);
     ev->mode = 0;
     ev->flags = flags;
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
@@ -2069,7 +2095,7 @@ emit_linkat(const char *newpath, __u32 flags)
     if (!ev) return;
 
     __builtin_memset(ev, 0, sizeof(struct file_mutation_event) - 2*MAX_PATH);
-    fill_hdr(&ev->hdr, EVT_LINKAT, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev->hdr, EVT_LINKAT, cur_pid, cur_tgid);
     ev->mode = 0;
     ev->flags = flags;
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
@@ -2121,7 +2147,7 @@ emit_fchmodat(const char *pathname, __u32 mode)
     if (!ev) return;
 
     __builtin_memset(ev, 0, sizeof(struct file_mutation_event) - 2*MAX_PATH);
-    fill_hdr(&ev->hdr, EVT_FCHMODAT, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev->hdr, EVT_FCHMODAT, cur_pid, cur_tgid);
     ev->mode = mode;
     ev->flags = 0;
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
@@ -2917,7 +2943,7 @@ emit_security(__u32 syscall_nr,
     if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
 
     struct security_event ev = {};
-    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid);
     ev.syscall_nr = syscall_nr;
     ev.args[0] = arg0;
     ev.args[1] = arg1;
@@ -3127,7 +3153,7 @@ emit_mmap_file_once(struct file *file, __u64 prot, __u64 flags, __s64 fd, int ve
     bpf_map_update_elem(&mmap_seen, &k, &one, BPF_ANY);
 
     struct security_event ev = {};
-    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid);
     ev.syscall_nr = CILOCK_SEC_MMAP;
     ev._pad = k.dev;
     ev.args[0] = (prot & 0xffffffff) | (verified ? 0 : MMAP_IDENT_UNVERIFIED);
@@ -3209,7 +3235,7 @@ file_permission_hook(struct file *file, int mask)
     __u32 cur_pid, cur_tgid, cur_ppid;
     if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return 0;
     struct security_event ev = {};
-    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid);
     ev.syscall_nr = CILOCK_SEC_WRITE_PERM;
     ev._pad = k.dev;
     // Same layout as CILOCK_SEC_MMAP: the inode lifetime the kernel named, so
@@ -3315,7 +3341,7 @@ emit_wrote(struct file *file, long ret, __u32 op)
     __u32 cur_pid, cur_tgid, cur_ppid;
     if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
     struct security_event ev = {};
-    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid);
     ev.syscall_nr = CILOCK_SEC_WROTE;
     ev._pad = k.dev;
     ev.args[0] = (__u64)ret;
@@ -3588,7 +3614,7 @@ emit_write(int fd, __u64 bytes)
     if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
 
     struct write_event ev = {};
-    fill_hdr(&ev.hdr, EVT_WRITE, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev.hdr, EVT_WRITE, cur_pid, cur_tgid);
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     ev.fd = fd;
     ev.bytes = bytes;
@@ -3637,7 +3663,7 @@ emit_socket(int family, int type, int protocol)
     if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
 
     struct net_event ev = {};
-    fill_hdr(&ev.hdr, EVT_SOCKET, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev.hdr, EVT_SOCKET, cur_pid, cur_tgid);
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     ev.fd = -1; // socket() return value is in kretprobe; not captured here
     ev.family = family;
@@ -3654,7 +3680,7 @@ emit_connect_or_bind(__u32 evt, int fd, const void *addr_user, __u64 addr_len)
     if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
 
     struct net_event ev = {};
-    fill_hdr(&ev.hdr, evt, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev.hdr, evt, cur_pid, cur_tgid);
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     ev.fd = fd;
     if (addr_user && addr_len > 0) {
@@ -3749,7 +3775,7 @@ emit_connect_ret(int fd, long ret)
     if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
 
     struct net_event ev = {};
-    fill_hdr(&ev.hdr, EVT_CONNECT_RET, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev.hdr, EVT_CONNECT_RET, cur_pid, cur_tgid);
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     ev.fd = fd;
     // Carry return code in `family` slot. Negative values are errno;
@@ -3821,7 +3847,7 @@ int BPF_KRETPROBE(kretprobe_connect_x64, long ret)
 #define SEND_DEST_NONE     3 // no msg_name and no peer the socket names
 #define SEND_DEST_UNREAD   4 // msg_name was set and could not be read
 
-// Total: 32 (hdr) + 16 (comm) + 2 + 2 + 2 + 2 + 4 + 4 + 32 (addr) = 96
+// Total: 56 (hdr) + 16 (comm) + 2 + 2 + 2 + 2 + 4 + 4 + 32 (addr) = 120
 struct send_event {
     struct cilock_evt_hdr hdr;
     char  comm[TASK_COMM_LEN];
@@ -3878,7 +3904,7 @@ emit_send(struct socket *sock, struct msghdr *msg)
     if (type == CILOCK_SOCK_STREAM && !name) return;
 
     struct send_event ev = {};
-    fill_hdr(&ev.hdr, EVT_SENDMSG, cur_pid, cur_tgid, cur_ppid);
+    fill_hdr(&ev.hdr, EVT_SENDMSG, cur_pid, cur_tgid);
     ev.sk_family = family;
     ev.sk_type = type;
 

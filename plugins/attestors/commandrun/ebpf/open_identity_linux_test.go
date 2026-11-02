@@ -75,24 +75,28 @@ func TestDecodeOpenatEvent_CarriesIdentity(t *testing.T) {
 	raw := make([]byte, openatEventSize)
 	binary.LittleEndian.PutUint32(raw[0:], EVT_OPENAT)
 	binary.LittleEndian.PutUint32(raw[16:], 4242)
-	binary.LittleEndian.PutUint32(raw[36:], 7)            // fd
-	binary.LittleEndian.PutUint64(raw[48:], 1234)         // size_at_open
-	binary.LittleEndian.PutUint64(raw[56:], 0xabcdef0123) // ino
-	binary.LittleEndian.PutUint32(raw[64:], 259<<20|3)    // dev (kernel encoding)
-	binary.LittleEndian.PutUint32(raw[68:], unix.S_IFDIR|0o755)
-	binary.LittleEndian.PutUint32(raw[72:], 0x5eed1234) // gen
-	copy(raw[80:], "g++")
-	copy(raw[96:], "/usr/lib/locale/C.utf8/LC_MESSAGES")
+	binary.LittleEndian.PutUint64(raw[32:], 111)          // task_start
+	binary.LittleEndian.PutUint64(raw[40:], 222)          // leader_start
+	binary.LittleEndian.PutUint64(raw[48:], 333)          // parent_start
+	binary.LittleEndian.PutUint32(raw[60:], 7)            // fd
+	binary.LittleEndian.PutUint64(raw[72:], 1234)         // size_at_open
+	binary.LittleEndian.PutUint64(raw[80:], 0xabcdef0123) // ino
+	binary.LittleEndian.PutUint32(raw[88:], 259<<20|3)    // dev (kernel encoding)
+	binary.LittleEndian.PutUint32(raw[92:], unix.S_IFDIR|0o755)
+	binary.LittleEndian.PutUint32(raw[96:], 0x5eed1234) // gen
+	copy(raw[104:], "g++")
+	copy(raw[120:], "/usr/lib/locale/C.utf8/LC_MESSAGES")
 	ev, err := decodeOpenatEvent(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if openatEventSize != 4192 {
-		t.Errorf("openat record is %d bytes; the C struct is 4192", openatEventSize)
+	if openatEventSize != 4216 {
+		t.Errorf("openat record is %d bytes; the C struct is 4216", openatEventSize)
 	}
 	if ev.FD != 7 || ev.SizeAtOpen != 1234 || ev.Ino != 0xabcdef0123 || ev.Dev != unix.Mkdev(259, 3) ||
 		ev.Mode != unix.S_IFDIR|0o755 || ev.Gen != 0x5eed1234 ||
-		ev.Comm != "g++" || ev.Path != "/usr/lib/locale/C.utf8/LC_MESSAGES" {
+		ev.Comm != "g++" || ev.Path != "/usr/lib/locale/C.utf8/LC_MESSAGES" ||
+		ev.TaskLifetime != (TaskLifetime{TaskStart: 111, LeaderStart: 222, ParentStart: 333}) {
 		t.Errorf("decoded %+v", ev)
 	}
 }

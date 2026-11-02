@@ -118,16 +118,16 @@ const (
 // events share the cilock_evt_hdr (cilockHdrSize, event_header.go); offsets
 // follow.
 const (
-	// openat_event: hdr(32) + dirfd(4) + path_len(4) + flags(4) + pad(4)
+	// openat_event: hdr(56) + dirfd(4) + path_len(4) + flags(4) + pad(4)
 	//             + size_at_open(8) + ino(8) + dev(4) + mode(4) + gen(4) + pad(4)
-	//             + comm(16) + path(4096) = 4192
+	//             + comm(16) + path(4096) = 4216
 	openatEventSize = cilockHdrSize + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + 4 + taskCommLen + maxPath
 	// openatPathOff is where the path starts: the kernel emits the record at
-	// this many bytes plus the path's length, not the full 4192.
+	// this many bytes plus the path's length, not the full 4216.
 	openatPathOff = openatEventSize - maxPath
 
-	// execve_event: hdr(32) + comm(16) + argv_len(4) + flags(4) + filename(4096)
-	// + img_ino(8) + img_dev(4) + kpath_len(4) + kpath(256) = 4424 fixed bytes,
+	// execve_event: hdr(56) + comm(16) + argv_len(4) + flags(4) + filename(4096)
+	// + img_ino(8) + img_dev(4) + kpath_len(4) + kpath(256) = 4448 fixed bytes,
 	// then argv_len bytes of argv. The kernel emits the record at its actual
 	// length (#12594), so execveEventSize is the minimum, not the maximum.
 	execveEventSize = cilockHdrSize + taskCommLen + 4 + 4 + maxPath + 8 + 4 + 4 + execKPathLen
@@ -148,36 +148,36 @@ const (
 	// the kprobe_execve_* entry probes are not attached.
 	execTracepointProgram = "tp_btf_sched_process_exec"
 
-	// file_mutation_event: hdr(32) + mode(4) + flags(4) + pad(8)
-	//                    + comm(16) + path(4096) + path2(4096) = 8256
+	// file_mutation_event: hdr(56) + mode(4) + flags(4) + pad(8)
+	//                    + comm(16) + path(4096) + path2(4096) = 8280
 	// file_mutation_event: ... + path2 then ret(4) + ident_ok(4) + pathop_ident (552)
 	fileMutationEventSize = cilockHdrSize + 4 + 4 + 8 + taskCommLen + maxPath + maxPath + 8 + pathopIdentSize
 	// pathop_ident: 3 x u64 + 4 x u32 + 2 x NAME_LEN
 	pathopIdentSize = 24 + 16 + 2*pathopNameLen
 	pathopNameLen   = 256
 
-	// security_event: hdr(32) + comm(16) + syscall_nr(4) + pad(4)
-	//               + args[4*8] = 88
+	// security_event: hdr(56) + comm(16) + syscall_nr(4) + pad(4)
+	//               + args[4*8] = 112
 	securityEventSize = cilockHdrSize + taskCommLen + 4 + 4 + 32
 
-	// write_event: hdr(32) + comm(16) + fd(4) + pad(4) + bytes(8) = 64
+	// write_event: hdr(56) + comm(16) + fd(4) + pad(4) + bytes(8) = 88
 	writeEventSize = cilockHdrSize + taskCommLen + 4 + 4 + 8
 
-	// net_event: hdr(32) + comm(16) + fd(4) + family(4) + type(4)
-	//          + protocol(4) + addr(32) = 96
+	// net_event: hdr(56) + comm(16) + fd(4) + family(4) + type(4)
+	//          + protocol(4) + addr(32) = 120
 	netEventSize = cilockHdrSize + taskCommLen + 4 + 4 + 4 + 4 + 32
 
-	// send_event: hdr(32) + comm(16) + sk_family(2) + sk_type(2)
-	//           + dest_src(2) + pad(2) + namelen(4) + pad(4) + addr(32) = 96
+	// send_event: hdr(56) + comm(16) + sk_family(2) + sk_type(2)
+	//           + dest_src(2) + pad(2) + namelen(4) + pad(4) + addr(32) = 120
 	sendEventSize = cilockHdrSize + taskCommLen + 2 + 2 + 2 + 2 + 4 + 4 + 32
 
-	// read_chunk_event: hdr(32) + comm(16) + fd(4) + seq(4)
-	//                 + chunk_len(4) + pad(4) + data(16384) = 16448
+	// read_chunk_event: hdr(56) + comm(16) + fd(4) + seq(4)
+	//                 + chunk_len(4) + pad(4) + data(16384) = 16472
 	readChunkBytes     = 16384
 	readChunkEventSize = cilockHdrSize + taskCommLen + 4 + 4 + 4 + 4 + readChunkBytes
 
-	// close_event: hdr(32) + comm(16) + fd(4) + path_len(4)
-	//            + size_at_open(8) + path(256) = 320
+	// close_event: hdr(56) + comm(16) + fd(4) + path_len(4)
+	//            + size_at_open(8) + path(256) = 344
 	// V2 Phase 8 stage 2: carries the path INLINE so userspace
 	// dispatcher doesn't need a parallel openPaths cache.
 	closeEventSize = cilockHdrSize + taskCommLen + 4 + 4 + 8 + closePathLen
@@ -277,11 +277,12 @@ type OpenatEvent struct {
 	PPID        uint32
 	NsTGID      uint32      // see EventHeader.NsTGID
 	Admission   HeaderFlags // see EventHeader.Admission
-	Dirfd       int32
-	FD          int32 // kernel-returned fd (>=0 ok, <0 errno) — V1.3
-	PathLen     uint32
-	Flags       uint32 // openat() flags: O_RDONLY/O_WRONLY/O_CREAT/...
-	SizeAtOpen  uint64
+	TaskLifetime
+	Dirfd      int32
+	FD         int32 // kernel-returned fd (>=0 ok, <0 errno) — V1.3
+	PathLen    uint32
+	Flags      uint32 // openat() flags: O_RDONLY/O_WRONLY/O_CREAT/...
+	SizeAtOpen uint64
 	// Ino, Dev (stat(2)'s st_dev encoding, converted from the kernel's
 	// MKDEV at decode; see userDev), Mode and Gen (the inode's
 	// i_generation, which changes when an inode number is reused) identify
@@ -2314,15 +2315,15 @@ func decodeFileOpEvent(raw []byte) (*FileOpEvent, error) {
 		return nil, fmt.Errorf("file_op event too short: %d < %d", len(raw), fileMutationEventSize)
 	}
 	h := decodeEventHeader(raw)
-	// header is 32, then mode(4) + flags(4) + kname(4) + pad(4) + comm(16) + path(4096) + path2(4096)
-	const modeOff = 32
-	const flagsOff = 36
-	const knameOff = 40
-	const commOff = 48
-	const pathOff = commOff + taskCommLen // 64
-	const path2Off = pathOff + maxPath    // 4160
-	const retOff = path2Off + maxPath     // 8256
-	const identOff = retOff + 8           // 8264
+	// After the header: mode(4) + flags(4) + kname(4) + pad(4) + comm(16) + path(4096) + path2(4096)
+	const modeOff = cilockHdrSize
+	const flagsOff = modeOff + 4
+	const knameOff = flagsOff + 4
+	const commOff = knameOff + 8 // past kname and pad
+	const pathOff = commOff + taskCommLen
+	const path2Off = pathOff + maxPath
+	const retOff = path2Off + maxPath
+	const identOff = retOff + 8
 	ev := &FileOpEvent{
 		EventHeader: h,
 		Op:          h.EventType,
@@ -2368,9 +2369,9 @@ func decodeSecurityEvent(raw []byte) (*SecurityEvent, error) {
 		return nil, fmt.Errorf("security event too short: %d < %d", len(raw), securityEventSize)
 	}
 	h := decodeEventHeader(raw)
-	const commOff = 32
-	const syscallOff = commOff + taskCommLen // 48
-	const argsOff = syscallOff + 8           // 56 (4 syscall_nr + 4 pad)
+	const commOff = cilockHdrSize
+	const syscallOff = commOff + taskCommLen
+	const argsOff = syscallOff + 8 // 4 syscall_nr + 4 pad
 	ev := &SecurityEvent{
 		EventHeader: h,
 		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
@@ -2433,9 +2434,9 @@ func decodeWriteEvent(raw []byte) (*WriteEvent, error) {
 		return nil, fmt.Errorf("write event too short: %d < %d", len(raw), writeEventSize)
 	}
 	h := decodeEventHeader(raw)
-	const commOff = cilockHdrSize       // 32
-	const fdOff = commOff + taskCommLen // 48
-	const bytesOff = fdOff + 4 + 4      // 56 (fd + pad)
+	const commOff = cilockHdrSize
+	const fdOff = commOff + taskCommLen // 72
+	const bytesOff = fdOff + 4 + 4      // 80 (fd + pad)
 	return &WriteEvent{
 		EventHeader: h,
 		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
@@ -2496,11 +2497,11 @@ func decodeReadChunkEvent(raw []byte) (*ReadChunkEvent, error) {
 		return nil, fmt.Errorf("read_chunk event too short: %d < %d", len(raw), readChunkEventSize)
 	}
 	h := decodeEventHeader(raw)
-	const commOff = cilockHdrSize       // 32
-	const fdOff = commOff + taskCommLen // 48
-	const seqOff = fdOff + 4            // 52
-	const lenOff = seqOff + 4           // 56
-	const dataOff = lenOff + 4 + 4      // 64 (chunk_len + pad)
+	const commOff = cilockHdrSize
+	const fdOff = commOff + taskCommLen // 72
+	const seqOff = fdOff + 4            // 76
+	const lenOff = seqOff + 4           // 80
+	const dataOff = lenOff + 4 + 4      // 88 (chunk_len + pad)
 	chunkLen := binary.LittleEndian.Uint32(raw[lenOff:])
 	if chunkLen > readChunkBytes {
 		return nil, fmt.Errorf("read_chunk len %d > max %d", chunkLen, readChunkBytes)
@@ -2738,39 +2739,40 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 		return nil, fmt.Errorf("event too short: %d < %d", len(raw), openatPathOff)
 	}
 	h := decodeEventHeader(raw)
-	// After hdr (32 bytes): dirfd(4) fd(4) path_len(4) flags(4)
+	// After hdr (56 bytes): dirfd(4) fd(4) path_len(4) flags(4)
 	// size_at_open(8) ino(8) dev(4) mode(4) gen(4) pad(4) comm(16) path(4096).
-	const dirfdOff = cilockHdrSize        // 32
-	const fdOff = dirfdOff + 4            // 36
-	const pathLenOff = fdOff + 4          // 40
-	const flagsOff = pathLenOff + 4       // 44
-	const sizeOff = flagsOff + 4          // 48
-	const inoOff = sizeOff + 8            // 56
-	const devOff = inoOff + 8             // 64
-	const modeOff = devOff + 4            // 68
-	const genOff = modeOff + 4            // 72
-	const padOff = genOff + 4             // 76: bits 8-15 are the writer state, bit 16 BORN_KEY_NOGEN
-	const commOff = genOff + 8            // 80, past gen and pad
-	const pathOff = commOff + taskCommLen // 96
+	const dirfdOff = cilockHdrSize        // 56
+	const fdOff = dirfdOff + 4            // 60
+	const pathLenOff = fdOff + 4          // 64
+	const flagsOff = pathLenOff + 4       // 68
+	const sizeOff = flagsOff + 4          // 72
+	const inoOff = sizeOff + 8            // 80
+	const devOff = inoOff + 8             // 88
+	const modeOff = devOff + 4            // 92
+	const genOff = modeOff + 4            // 96
+	const padOff = genOff + 4             // 100: bits 8-15 are the writer state, bit 16 BORN_KEY_NOGEN
+	const commOff = genOff + 8            // 104, past gen and pad
+	const pathOff = commOff + taskCommLen // 120
 	ev := &OpenatEvent{
-		TimestampNs: h.TimestampNs,
-		PID:         h.PID,
-		TGID:        h.TGID,
-		PPID:        h.PPID,
-		NsTGID:      h.NsTGID,
-		Admission:   h.Admission,
-		Dirfd:       int32(binary.LittleEndian.Uint32(raw[dirfdOff:])),
-		FD:          int32(binary.LittleEndian.Uint32(raw[fdOff:])),
-		PathLen:     binary.LittleEndian.Uint32(raw[pathLenOff:]),
-		Flags:       binary.LittleEndian.Uint32(raw[flagsOff:]),
-		SizeAtOpen:  binary.LittleEndian.Uint64(raw[sizeOff:]),
-		Ino:         binary.LittleEndian.Uint64(raw[inoOff:]),
-		Dev:         userDev(binary.LittleEndian.Uint32(raw[devOff:])),
-		Mode:        binary.LittleEndian.Uint32(raw[modeOff:]),
-		Gen:         binary.LittleEndian.Uint32(raw[genOff:]),
-		WriterState: uint8(binary.LittleEndian.Uint32(raw[padOff:]) >> 8),
-		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
-		Path:        readPath(raw[pathOff:min(len(raw), pathOff+maxPath)]),
+		TimestampNs:  h.TimestampNs,
+		PID:          h.PID,
+		TGID:         h.TGID,
+		PPID:         h.PPID,
+		NsTGID:       h.NsTGID,
+		Admission:    h.Admission,
+		TaskLifetime: h.TaskLifetime,
+		Dirfd:        int32(binary.LittleEndian.Uint32(raw[dirfdOff:])),
+		FD:           int32(binary.LittleEndian.Uint32(raw[fdOff:])),
+		PathLen:      binary.LittleEndian.Uint32(raw[pathLenOff:]),
+		Flags:        binary.LittleEndian.Uint32(raw[flagsOff:]),
+		SizeAtOpen:   binary.LittleEndian.Uint64(raw[sizeOff:]),
+		Ino:          binary.LittleEndian.Uint64(raw[inoOff:]),
+		Dev:          userDev(binary.LittleEndian.Uint32(raw[devOff:])),
+		Mode:         binary.LittleEndian.Uint32(raw[modeOff:]),
+		Gen:          binary.LittleEndian.Uint32(raw[genOff:]),
+		WriterState:  uint8(binary.LittleEndian.Uint32(raw[padOff:]) >> 8),
+		Comm:         readCStr(raw[commOff : commOff+taskCommLen]),
+		Path:         readPath(raw[pathOff:min(len(raw), pathOff+maxPath)]),
 	}
 	ev.BornGen = ev.Gen
 	if binary.LittleEndian.Uint32(raw[padOff:])&bornKeyNoGen != 0 {

@@ -48,7 +48,7 @@ func TestDecodedPathsAreSanitized(t *testing.T) {
 
 		op := make([]byte, openatEventSize)
 		binary.LittleEndian.PutUint32(op[0:], EVT_OPENAT)
-		copy(op[96:], append(append([]byte(nil), raw...), 0))
+		copy(op[openatPathOff:], append(append([]byte(nil), raw...), 0))
 		ev, err := decodeEvent(op)
 		if err != nil {
 			t.Fatal(err)
@@ -59,8 +59,8 @@ func TestDecodedPathsAreSanitized(t *testing.T) {
 
 		cl := make([]byte, closeEventSize)
 		binary.LittleEndian.PutUint32(cl[0:], EVT_CLOSE)
-		binary.LittleEndian.PutUint32(cl[52:], uint32(len(raw)+1)) //nolint:gosec // a short fixture
-		copy(cl[64:], append(append([]byte(nil), raw...), 0))
+		binary.LittleEndian.PutUint32(cl[cilockHdrSize+taskCommLen+4:], uint32(len(raw)+1)) //nolint:gosec // a short fixture
+		copy(cl[cilockHdrSize+taskCommLen+16:], append(append([]byte(nil), raw...), 0))
 		ev, err = decodeEvent(cl)
 		if err != nil {
 			t.Fatal(err)
@@ -71,10 +71,10 @@ func TestDecodedPathsAreSanitized(t *testing.T) {
 
 		fo := make([]byte, fileMutationEventSize)
 		binary.LittleEndian.PutUint32(fo[0:], EVT_RENAMEAT)
-		copy(fo[48:], "mv\x00")
-		copy(fo[64:], raw)
-		copy(fo[64+maxPath:], append(append([]byte(nil), raw...), 'x'))
-		id := fo[64+2*maxPath+8:]
+		copy(fo[cilockHdrSize+16:], "mv\x00")
+		copy(fo[cilockHdrSize+32:], raw)
+		copy(fo[cilockHdrSize+32+maxPath:], append(append([]byte(nil), raw...), 'x'))
+		id := fo[cilockHdrSize+32+2*maxPath+8:]
 		copy(id[40:], n.raw)
 		ev, err = decodeEvent(fo)
 		if err != nil {

@@ -23,12 +23,12 @@ import (
 )
 
 // The file_mutation_event layout the kernel emits (#13423): the BTF of the
-// built object says struct file_mutation_event is 8816 bytes and pathop_ident
+// built object says struct file_mutation_event is 8840 bytes and pathop_ident
 // 552. A decoder that disagrees reads the identity from the wrong bytes and
 // every name check fails or, worse, passes on garbage.
 func TestFileOpEventLayoutMatchesTheBPFStruct(t *testing.T) {
-	if fileMutationEventSize != 8816 {
-		t.Fatalf("fileMutationEventSize = %d, the BPF struct is 8816", fileMutationEventSize)
+	if fileMutationEventSize != 8840 {
+		t.Fatalf("fileMutationEventSize = %d, the BPF struct is 8840", fileMutationEventSize)
 	}
 	if pathopIdentSize != 552 {
 		t.Fatalf("pathopIdentSize = %d, the BPF struct is 552", pathopIdentSize)
@@ -39,10 +39,10 @@ func TestDecodeFileOpEventReadsRetAndIdentity(t *testing.T) {
 	raw := make([]byte, fileMutationEventSize)
 	binary.LittleEndian.PutUint32(raw[0:], EVT_RENAMEAT)
 	binary.LittleEndian.PutUint32(raw[16:], 4242)                 // pid
-	binary.LittleEndian.PutUint32(raw[40:], KNamePath|KNamePath2) // kname (#13623)
-	copy(raw[64:], "src/a\x00")
-	copy(raw[64+maxPath:], "src/b\x00")
-	retOff := 64 + 2*maxPath
+	binary.LittleEndian.PutUint32(raw[64:], KNamePath|KNamePath2) // kname (#13623)
+	copy(raw[88:], "src/a\x00")
+	copy(raw[88+maxPath:], "src/b\x00")
+	retOff := 88 + 2*maxPath
 	binary.LittleEndian.PutUint32(raw[retOff:], uint32(0xFFFFFFFE)) // -2, ENOENT
 	binary.LittleEndian.PutUint32(raw[retOff+4:], 1)
 	id := raw[retOff+8:]
