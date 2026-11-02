@@ -299,20 +299,30 @@ func TestBornLedger_PendingBirthVouchesForNothing(t *testing.T) {
 	// is a recursion miss, and the ledger switches itself off. Then nothing
 	// may be credited (heldBirths checks that), but the pending property was
 	// not exercised, so the run is repeated on a fresh tracer.
+	// A run in which no reader open returned inside any held window is
+	// vacuous, not a pass: on a loaded host the reader can be scheduled away
+	// for every window (ubuntu2404 run 41270769060, 0 of 4). It too is
+	// repeated on a fresh tracer.
+	var why []string
 	for attempt := 1; attempt <= 3; attempt++ {
-		off := heldBirths(t)
-		if off == "" {
+		off, vacuous := heldBirths(t)
+		switch {
+		case off != "":
+			why = append(why, "the ledger switched off ("+off+"); every lookup was refused")
+		case vacuous != "":
+			why = append(why, vacuous)
+		default:
 			return
 		}
-		t.Logf("attempt %d: the ledger switched off (%s); every lookup was refused", attempt, off)
+		t.Logf("attempt %d: %s", attempt, why[len(why)-1])
 	}
-	t.Fatal("the ledger switched off on every attempt: the pending window was never judged")
+	t.Fatalf("the pending window was never judged in 3 attempts: %s", strings.Join(why, "; "))
 }
 
 // heldBirths is one run of TestBornLedger_PendingBirthVouchesForNothing on a
 // fresh tracer. It returns the reason when the ledger switched itself off,
 // after checking that the off ledger refused every lookup.
-func heldBirths(t *testing.T) (off string) {
+func heldBirths(t *testing.T) (off, vacuous string) {
 	t.Helper()
 	dir, c, opens, build, _ := startBornReuse(t)
 	win, ok := c.coll.Maps["born_test_window_map"]
@@ -329,7 +339,7 @@ func heldBirths(t *testing.T) (off string) {
 		rets   []uint64
 	}
 	var births []birth
-	for i := 0; i < 4; i++ {
+	for i := 0; i < heldBirthCount; i++ {
 		p := filepath.Join(d, strconv.Itoa(i))
 		reader.do(t, "readspin", p)
 		build.do(t, "createempty", p)
@@ -378,7 +388,7 @@ func heldBirths(t *testing.T) (off string) {
 				t.Fatalf("the ledger is off (%s) but BornClean answered %v, %v for %s", wc.Reason, clean, err, ev.Path)
 			}
 		}
-		return wc.Reason
+		return wc.Reason, ""
 	}
 	inside, credited, judged := 0, 0, 0
 	for _, b := range births {
@@ -407,11 +417,16 @@ func heldBirths(t *testing.T) (off string) {
 		}
 	}
 	if inside == 0 {
-		t.Fatalf("no reader open returned inside any of %d judged birth windows (of %d): the run proved nothing", judged, len(births))
+		return "", fmt.Sprintf("no reader open returned inside any of %d judged birth windows (of %d): the run proved nothing", judged, len(births))
 	}
 	t.Logf("%d births (%d judged), %d reader opens returned inside their windows, %d credited", len(births), judged, inside, credited)
-	return ""
+	return "", ""
 }
+
+// heldBirthCount is the births one heldBirths run judges, each its own name
+// and window: a reader scheduled away for one whole window lands in a later
+// one. 4 left every window missed on a loaded ubuntu2404 cell.
+const heldBirthCount = 16
 
 // readsOf waits up to 20s for want read-only opens by pid of the inodes in
 // inos and returns what arrived.
