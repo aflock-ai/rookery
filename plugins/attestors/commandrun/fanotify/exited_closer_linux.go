@@ -30,6 +30,9 @@ type ExitedClose struct {
 	Dev, Ino uint64
 	id       fileID
 	seq      uint64
+	// unlinked: the file had no name left when the event was read, so Path
+	// is "<path> (deleted)", a name no file has (#16383).
+	unlinked bool
 }
 
 // eventFile is what the handler could learn about an event's file from its
@@ -40,6 +43,7 @@ type eventFile struct {
 	path     string
 	id       fileID
 	dev, ino uint64
+	unlinked bool // the fd's file has no link left (st_nlink 0)
 }
 
 func readEventFile(fd int32) eventFile {
@@ -52,6 +56,7 @@ func readEventFile(fd int32) eventFile {
 	if syscall.Fstat(int(fd), &st) == nil {
 		k := statInode(&st)
 		f.dev, f.ino = k.dev, k.ino
+		f.unlinked = st.Nlink == 0
 	}
 	return f
 }
@@ -80,7 +85,7 @@ func (h *Handler) closeWriteNotShownBuild(f eventFile, pid int, pidErr error, se
 // FAN-5). Past MaxDigests the close cannot be held; it is then counted
 // unrecorded and is a close that may have gone unrecorded.
 func (h *Handler) noteExitedClose(f eventFile, pid int, seq uint64) {
-	c := ExitedClose{Path: f.path, Pid: pid, Dev: f.dev, Ino: f.ino, id: f.id, seq: seq}
+	c := ExitedClose{Path: f.path, Pid: pid, Dev: f.dev, Ino: f.ino, id: f.id, seq: seq, unlinked: f.unlinked}
 	h.digestMu.Lock()
 	defer h.digestMu.Unlock()
 	if h.MaxDigests > 0 && len(h.exited) >= h.MaxDigests {
@@ -126,6 +131,12 @@ func (h *Handler) AttributeExitedClosers(isBuild func(ExitedClose) bool) (build,
 	defer h.digestMu.Unlock()
 	for _, c := range build {
 		if !h.underWorkspace(c.Path) || (h.SkipHash != nil && h.SkipHash(c.Path)) {
+			continue
+		}
+		// A file unlinked before the close is no product: the live path
+		// skips it at the same check (handleEvent, #16383), and the name
+		// held here is its "(deleted)" link, which no file has.
+		if c.unlinked {
 			continue
 		}
 		if last, w := h.written[c.Path]; !w || last != c.seq {

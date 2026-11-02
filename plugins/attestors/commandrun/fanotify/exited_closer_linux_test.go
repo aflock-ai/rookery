@@ -204,3 +204,43 @@ func TestEveryExitedCloseLandsInExactlyOneCountedOutcome(t *testing.T) {
 		}
 	}
 }
+
+// A close-write of a file already unlinked is no product (#16383), and that
+// holds when its closer exited before the event was read too: the handler
+// holds the close for AttributeExitedClosers, and the link it read names
+// "<path> (deleted)", a name no file has. Attributed to the build, it came
+// back as an unresolved product under that name (a sh running
+// `exec 3>scratch; rm scratch; ...; exec 3>&-` that exited before the event
+// was read: TestFanotifyCloseWriteOfUnlinkedFileIsNoProduct on ubuntu2404).
+func TestExitedCloseOfAnUnlinkedFileAddsNoProduct(t *testing.T) {
+	h, ws := exitedCloserHandler(t)
+	scratch := filepath.Join(ws, "scratch")
+	w := exec.Command("/bin/sleep", "600")
+	w.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := startArmed(w); err != nil {
+		t.Fatal(err)
+	}
+	mkdirAll(t, ws)
+	writeFile(t, scratch, []byte("scratch"))
+	fd, err := unix.Open(scratch, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(scratch); err != nil {
+		t.Fatal(err)
+	}
+	pid := reap(t, w)
+	h.handleOne(&unix.FanotifyEventMetadata{Mask: unix.FAN_CLOSE_WRITE, Fd: int32(fd), Pid: int32(pid)})
+
+	build, _ := h.AttributeExitedClosers(func(ExitedClose) bool { return true })
+	if len(build) != 1 {
+		t.Fatalf("build closes %v: the exited closer is the build's here", build)
+	}
+	confirmed, unresolved := h.FinalCloseWriteDigests()
+	for p := range unresolved {
+		t.Errorf("unresolved product %q from a close-write of an unlinked file", p)
+	}
+	for p := range confirmed {
+		t.Errorf("product %q from a close-write of an unlinked file", p)
+	}
+}
