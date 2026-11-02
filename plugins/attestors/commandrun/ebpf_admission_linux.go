@@ -45,15 +45,33 @@ import (
 // descent unproven (heuristicEvents, groupOnly), so it is never signed as one
 // of the build's materials or products. Nothing is held and nothing is
 // rejected; only an event the trace stopped before recording counts as
-// rejected. A task lifetime identifier in the header (#16198, design #16202)
-// would let a heuristic event be proven; until then it is unproven.
+// rejected.
+//
+// The header also names each task for its lifetime (#16198): a number paired
+// with its task's start_time, which no later holder of the number shares. A
+// lineage event proves its process, (tgid, leader start), and a heuristic
+// event of that same process is proven: a thread of a build process, or the
+// process's own event whose task-storage read failed (fill_hdr). A later
+// process that reused the tgid has another leader start. A zero start (the
+// kernel could not read it) names nothing.
+//
+// The parent's lifetime (ppid, parent start) proves nothing: a process that
+// entered a build's pid namespace by setns and exited leaves its children to
+// the namespace's init, which may be the build's, so being a proven
+// process's child is not descent from it.
 type eventAdmission struct {
 	// watched caches each admitted task's cwd, which resolves its relative
 	// paths. Its membership proves nothing.
 	watched *watchedSet
 
-	// lineageEvents counts events admitted on the kernel's lineage bit.
-	lineageEvents uint64
+	// provenProcs holds the processes a lineage event proved, each by
+	// (tgid, group leader start_time).
+	provenProcs map[taskLifetime]bool
+
+	// lineageEvents counts events admitted on the kernel's lineage bit, and
+	// lifetimeEvents the heuristic ones proven by a proven process lifetime.
+	lineageEvents  uint64
+	lifetimeEvents uint64
 	// heuristicEvents counts events admitted without proven descent, and
 	// groupOnly their distinct processes (tgids).
 	heuristicEvents uint64
@@ -63,7 +81,42 @@ type eventAdmission struct {
 }
 
 func newEventAdmission(watched *watchedSet) *eventAdmission {
-	return &eventAdmission{watched: watched, groupOnly: map[uint32]bool{}}
+	return &eventAdmission{watched: watched, groupOnly: map[uint32]bool{}, provenProcs: map[taskLifetime]bool{}}
+}
+
+// taskLifetime is a pid number paired with its task's start_time: one task
+// for the boot, where the number alone names whichever task holds it now.
+type taskLifetime struct {
+	num   uint32
+	start uint64
+}
+
+// eventLifetime returns the header's start times.
+func eventLifetime(ev *ebpf.Event) ebpf.TaskLifetime {
+	switch {
+	case ev.Openat != nil:
+		return ev.Openat.TaskLifetime
+	case ev.Execve != nil:
+		return ev.Execve.TaskLifetime
+	case ev.FileOp != nil:
+		return ev.FileOp.TaskLifetime
+	case ev.Security != nil:
+		return ev.Security.TaskLifetime
+	case ev.Write != nil:
+		return ev.Write.TaskLifetime
+	case ev.Net != nil:
+		return ev.Net.TaskLifetime
+	case ev.Send != nil:
+		return ev.Send.TaskLifetime
+	}
+	return ebpf.TaskLifetime{}
+}
+
+// provenByLifetime reports whether ev's process is one a lineage event
+// proved, matched by tgid and group leader start time.
+func (a *eventAdmission) provenByLifetime(ev *ebpf.Event, tgid uint32) bool {
+	s := eventLifetime(ev).LeaderStart
+	return s != 0 && a.provenProcs[taskLifetime{tgid, s}]
 }
 
 // eventNsTGID returns the task's tgid in cilock's own pid namespace, the one
@@ -151,9 +204,10 @@ func eventTask(ev *ebpf.Event) (pid, tgid, ppid uint32, ok bool) {
 }
 
 // admit dispatches ev in arrival order: proven when its header carries the
-// kernel's lineage bit, flagged HdrUnproven otherwise, whatever pid numbers
-// userspace has seen. It reports false when dispatch does (the trace is
-// stopping); ev is then counted as rejected.
+// kernel's lineage bit or comes from a process one proved, flagged
+// HdrUnproven otherwise, whatever pid numbers userspace has seen. It reports
+// false when dispatch does (the trace is stopping); ev is then counted as
+// rejected.
 func (a *eventAdmission) admit(ev *ebpf.Event, dispatch func(*ebpf.Event) bool) bool {
 	pid, tgid, ppid, ok := eventTask(ev)
 	if !ok {
@@ -161,14 +215,24 @@ func (a *eventAdmission) admit(ev *ebpf.Event, dispatch func(*ebpf.Event) bool) 
 	}
 	// The cwd snapshot is taken while the task is alive, for either kind.
 	a.watched.addTask(pid, tgid, ppid, eventNsTGID(ev))
-	if !eventAdmissionFlags(ev).Lineage() {
+	lineage := eventAdmissionFlags(ev).Lineage()
+	if !lineage && !a.provenByLifetime(ev, tgid) {
 		return a.admitUnproven(ev, dispatch)
+	}
+	if lineage {
+		if s := eventLifetime(ev).LeaderStart; s != 0 {
+			a.provenProcs[taskLifetime{tgid, s}] = true
+		}
 	}
 	if !dispatch(ev) {
 		a.reject(ev) // the trace stopped before recording it
 		return false
 	}
-	a.lineageEvents++
+	if lineage {
+		a.lineageEvents++
+	} else {
+		a.lifetimeEvents++
+	}
 	return true
 }
 

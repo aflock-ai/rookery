@@ -457,7 +457,8 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// eventsAdmittedUnproven / processesGroupOnly: events the kernel matched
 	// by pid-number heuristics whose descent userspace could not prove,
 	// admitted and flagged, and their distinct processes. lineageEvents:
-	// events admitted on the kernel's lineage bit.
+	// events admitted proven, on the kernel's lineage bit or from a process
+	// one proved (by its lifetime, #16198).
 	var eventsAdmittedUnproven, processesGroupOnly, lineageEvents atomic.Uint64
 	var fanHolder fanotifyDigestHolder
 	if r.fanotifySession != nil && r.fanotifySession.h != nil {
@@ -676,7 +677,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			execsRejected.Add(adm.execsRejected)
 			eventsAdmittedUnproven.Add(adm.heuristicEvents)
 			processesGroupOnly.Add(uint64(len(adm.groupOnly)))
-			lineageEvents.Add(adm.lineageEvents)
+			lineageEvents.Add(adm.lineageEvents + adm.lifetimeEvents)
 		}()
 		for ev := range evCh {
 			readTotal.Add(1)

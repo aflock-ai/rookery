@@ -300,6 +300,90 @@ func TestEventAdmissionNoPIDMatchProvesDescent(t *testing.T) {
 	}
 }
 
+// life sets the header's start times on ev: the task's own (its leader's
+// too, a single-threaded process being its own leader) and its parent's.
+func life(start, parentStart uint64, ev *ebpf.Event) *ebpf.Event {
+	return lifeOf(start, start, parentStart, ev)
+}
+
+func lifeOf(taskStart, leaderStart, parentStart uint64, ev *ebpf.Event) *ebpf.Event {
+	lt := ebpf.TaskLifetime{TaskStart: taskStart, LeaderStart: leaderStart, ParentStart: parentStart}
+	switch {
+	case ev.Openat != nil:
+		ev.Openat.TaskLifetime = lt
+	case ev.Execve != nil:
+		ev.Execve.TaskLifetime = lt
+	case ev.Write != nil:
+		ev.Write.TaskLifetime = lt
+	}
+	return ev
+}
+
+// A lineage event proves its process for that process's lifetime (#16198):
+// a heuristic event carrying the same (tgid, leader start) is the same
+// process, so it is proven; one carrying the number under another start is a
+// later process that reused it, and stays flagged. The parent's lifetime
+// proves nothing, and a zero start (unread) names no process.
+func TestEventAdmissionProvesByProcessLifetime(t *testing.T) {
+	cases := []struct {
+		name   string
+		evs    []*ebpf.Event
+		target string
+		proven bool
+	}{
+		{
+			name:   "own process, task storage unread",
+			evs:    []*ebpf.Event{lin(life(1000, 10, execEv(899, testRoot))), heu(life(1000, 10, writeEv(899, testRoot)))},
+			target: "899:write", proven: true,
+		},
+		{
+			name:   "own pid reused by a later process",
+			evs:    []*ebpf.Event{lin(life(1000, 10, execEv(899, testRoot))), heu(life(2000, 10, writeEv(899, 1)))},
+			target: "899:write",
+		},
+		{
+			name:   "thread of a proven process",
+			evs:    []*ebpf.Event{lin(life(1000, 10, openEv(500, testRoot))), heu(lifeOf(1500, 1000, 10, threadEv(501, 500, testRoot)))},
+			target: "501:write", proven: true,
+		},
+		{
+			name:   "thread of a later process that reused the tgid",
+			evs:    []*ebpf.Event{lin(life(1000, 10, openEv(500, testRoot))), heu(lifeOf(2500, 2000, 10, threadEv(501, 500, testRoot)))},
+			target: "501:write",
+		},
+		{
+			name:   "child of a proven process",
+			evs:    []*ebpf.Event{lin(life(1000, 10, execEv(899, testRoot))), heu(life(1100, 1000, openEv(900, 899)))},
+			target: "900:open",
+		},
+		{
+			name:   "zero starts",
+			evs:    []*ebpf.Event{lin(execEv(899, testRoot)), heu(writeEv(899, testRoot))},
+			target: "899:write",
+		},
+		{
+			name:   "heuristic before its process was proven",
+			evs:    []*ebpf.Event{heu(life(1000, 10, writeEv(899, testRoot))), lin(life(1000, 10, execEv(899, testRoot)))},
+			target: "899:write",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newEventAdmission(newWatchedSet(testRoot, 0))
+			var r recorder
+			feed(t, a, &r, tc.evs...)
+			require.Contains(t, r.got, tc.target)
+			assert.Equal(t, !tc.proven, r.unproven[tc.target], "dispatched %v, flagged %v", r.got, r.unproven)
+			if tc.proven {
+				assert.Equal(t, uint64(1), a.lifetimeEvents)
+				assert.Zero(t, a.heuristicEvents)
+			} else {
+				assert.Zero(t, a.lifetimeEvents)
+			}
+		})
+	}
+}
+
 // A task joins the watched set even when its parent was never seen, with its
 // cwd (which resolves its relative paths; membership proves nothing).
 func TestWatchedSetAddTask(t *testing.T) {
