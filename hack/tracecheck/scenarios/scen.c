@@ -13,6 +13,7 @@
 #include <sched.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/sendfile.h>
 #include <sys/socket.h>
@@ -251,6 +252,46 @@ done:
 
 /* exec-indirect x10: a non-leader thread execs the copy (argv[0] names it; WORK/in/scen-copy) */
 static void *thread_exec(void *a){ char **argv=a; char path[4096]; snprintf(path,sizeof path,"%s/in/scen-copy",WORK); execve(path,argv,environ); die("thread execve"); return NULL; }
+/* ---- family: swap-identity ---- a path keeps its name while the file behind it changes: every read must carry the
+ * digest of the bytes it actually read, under the name the reader used, whatever happened to the name around it */
+static void sw_make(const char *path, char *hex){ char buf[3000]; size_t n=1000+(size_t)rnd_range(0,1500); fill_random(buf,n); if(write_file(path,buf,n,O_TRUNC)<0) die("sw write"); sha256_hex(buf,n,hex); mf_access("create",path,hex,"record","swap-identity: a file made for the swap"); }
+static void sw_rename(const char *proc, const char *from, const char *to, const char *note){ char ex[4200]; snprintf(ex,sizeof ex,"\"from\":\"%s\"",from); mf_access_x(proc,"rename",to,NULL,"record","files","[]",note,ex); }
+static void sw_in(char *out, const char *name){ snprintf(out,4096,"%s/in/%s",WORK,name); }
+/* A private mount namespace owned by a new user namespace (unshare -Urm): its mounts are locked to it and never reach
+ * the host's. The caller's ids are mapped to themselves. 0 on success. */
+static int sw_userns(void){ uid_t u=geteuid(); gid_t g=getegid(); char m[64];
+    if(unshare(CLONE_NEWUSER|CLONE_NEWNS)<0) return -1;
+    if(write_file("/proc/self/setgroups","deny",4,O_TRUNC)<0) return -1;
+    snprintf(m,sizeof m,"%u %u 1",(unsigned)u,(unsigned)u); if(write_file("/proc/self/uid_map",m,strlen(m),O_TRUNC)<0) return -1;
+    snprintf(m,sizeof m,"%u %u 1",(unsigned)g,(unsigned)g); if(write_file("/proc/self/gid_map",m,strlen(m),O_TRUNC)<0) return -1;
+    return mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL); }
+static void fam_swap_identity(int prep){
+    if(prep){ prep_inputs(2,1<<12); return; }
+    load_inputs(); char a[4096],b[4096],ha[65],hb[65];
+    /* 1. renameat2(RENAME_EXCHANGE): the two names trade inodes */ sw_in(a,"sw-xa"); sw_in(b,"sw-xb"); sw_make(a,ha); sw_make(b,hb); rec_read_fd(open(a,O_RDONLY),a,"record","read before the exchange");
+    if(syscall(SYS_renameat2,AT_FDCWD,a,AT_FDCWD,b,2/*RENAME_EXCHANGE*/)==0){ sw_rename("p0",a,b,"renameat2(RENAME_EXCHANGE)"); rec_read_fd(open(a,O_RDONLY),a,"record","read after the exchange: the other file's bytes"); rec_read_fd(open(b,O_RDONLY),b,"record","read after the exchange: the first file's bytes"); }
+    else mf_access("read",a,hb,"unobserved-ok","RENAME_EXCHANGE not offered by this kernel or filesystem");
+    /* 2. renameat2(RENAME_NOREPLACE), then a refused one onto the same name */ sw_in(a,"sw-na"); sw_in(b,"sw-nb"); sw_make(a,ha);
+    if(syscall(SYS_renameat2,AT_FDCWD,a,AT_FDCWD,b,1/*RENAME_NOREPLACE*/)==0){ sw_rename("p0",a,b,"renameat2(RENAME_NOREPLACE)"); char c[4096],hc[65]; sw_in(c,"sw-nc"); sw_make(c,hc); if(syscall(SYS_renameat2,AT_FDCWD,c,AT_FDCWD,b,1)==0) die("NOREPLACE replaced"); rec_read_fd(open(b,O_RDONLY),b,"record","read after a refused RENAME_NOREPLACE: still the first file"); }
+    else mf_access("read",b,ha,"unobserved-ok","RENAME_NOREPLACE not offered");
+    /* 3. an open file replaced by another inode under the same name */ sw_in(a,"sw-open"); sw_make(a,ha); { int held=open(a,O_RDONLY); if(held<0) die("open held"); char nw[4200]; snprintf(nw,sizeof nw,"%s.new",a); sw_make(nw,hb); if(rename(nw,a)<0) die("rename over held"); sw_rename("p0",nw,a,"rename a new inode over a held-open file");
+        rec_read_fd(held,a,"record","read through a descriptor opened before the replace: the old bytes"); rec_read_fd(open(a,O_RDONLY),a,"record","reopen after the replace: the new bytes"); }
+    /* 4. link plus unlink: the name moves to another inode */ sw_in(a,"sw-la"); sw_in(b,"sw-lb"); sw_make(a,ha); sw_make(b,hb); rec_read_fd(open(a,O_RDONLY),a,"record","read before the link swap");
+    if(unlink(a)<0) die("unlink sw-la"); mf_access("unlink",a,NULL,"record","unlink before relinking the name"); if(link(b,a)<0) die("link sw-lb"); { char ex[4200]; snprintf(ex,sizeof ex,"\"from\":\"%s\"",b); mf_access_x("p0","link",a,NULL,"record","files","[]","link(sw-lb -> sw-la)",ex); }
+    rec_read_fd(open(a,O_RDONLY),a,"record","read after the link swap: the other inode");
+    /* 5. a bind mount over the path, in a private user+mount namespace (never a host mount) */ sw_in(a,"sw-ba"); sw_in(b,"sw-bb"); sw_make(a,ha); sw_make(b,hb);
+    { pid_t c=xfork(); if(c==0){ child_begin("m1","p0","fork"); if(sw_userns()<0||mount(b,a,NULL,MS_BIND,NULL)<0){ mf_access("read",a,hb,"unobserved-ok","no unprivileged user+mount namespace here"); child_end(); }
+            rec_read_fd(open(a,O_RDONLY),a,"record","read through a bind mount of another file over the name, in a private mount namespace"); child_end(); } wait_all(); }
+    rec_read_fd(open(a,O_RDONLY),a,"record","the same name outside that namespace: the original bytes");
+    /* 6. a file made inside a user+mount namespace, over a tmpfs that hides a host file of the same name */ { char d[4096], f[4200], hf[65]; sw_in(d,"sw-ns"); if(mkdir(d,0755)<0&&errno!=EEXIST) die("mkdir sw-ns"); snprintf(f,sizeof f,"%s/f",d); sw_make(f,hf);
+        pid_t c=xfork(); if(c==0){ child_begin("m2","p0","fork"); char hn[65]; if(sw_userns()<0||mount("tmpfs",d,"tmpfs",0,"size=1m")<0){ mf_access("read",f,hf,"unobserved-ok","no unprivileged user+mount namespace here"); child_end(); }
+            sw_make(f,hn); rec_read_fd(open(f,O_RDONLY),f,"record","a file of the host file's name, inside the namespace's tmpfs"); child_end(); } wait_all();
+        rec_read_fd(open(f,O_RDONLY),f,"record","the host file outside that namespace"); }
+    /* 7. a symlink retargeted mid-build: reads resolve to the target of the moment */ { char x[4096],y[4096],l[4096],ln[4200],hx[65],hy[65]; sw_in(x,"sw-tx"); sw_in(y,"sw-ty"); sw_in(l,"sw-link"); sw_make(x,hx); sw_make(y,hy); unlink(l); if(symlink(x,l)<0) die("symlink sw-link");
+        rec_read_fd(open(l,O_RDONLY),x,"record","read through the symlink: its first target"); snprintf(ln,sizeof ln,"%s.new",l); unlink(ln); if(symlink(y,ln)<0) die("symlink sw-link.new"); if(rename(ln,l)<0) die("retarget sw-link"); sw_rename("p0",ln,l,"atomic retarget of the symlink");
+        rec_read_fd(open(l,O_RDONLY),y,"record","read through the retargeted symlink: its new target"); }
+    snprintf(PARAMS,sizeof PARAMS,"{\"shapes\":7}");
+}
 
 /* ---- family: exec-indirect (unsealed from the sealed split by Cole, 2026-10-30: 6/6 FAIL on main with false
  * completeness claims) ---- images that have no ordinary path on the exec syscall */
@@ -322,7 +363,7 @@ int main(int argc, char **argv){
     void (*fn)(int)=NULL;
     if(!strcmp(FAMILY,"open-family")) fn=fam_open_family; else if(!strcmp(FAMILY,"libc-matrix")) fn=fam_libc_matrix; else if(!strcmp(FAMILY,"io-uring")) fn=fam_io_uring;
     else if(!strcmp(FAMILY,"file-handle")) fn=fam_file_handle; else if(!strcmp(FAMILY,"proc-shapes")) fn=fam_proc_shapes; else if(!strcmp(FAMILY,"rw-identity")) fn=fam_rw_identity;
-    else if(!strcmp(FAMILY,"paths")) fn=fam_paths; else if(!strcmp(FAMILY,"exec-indirect")) fn=fam_exec_indirect; else if(!strcmp(FAMILY,"content")) fn=fam_content; else if(!strcmp(FAMILY,"attach-races")) fn=fam_attach_races; else if(!strcmp(FAMILY,"clocks")) fn=fam_clocks;
+    else if(!strcmp(FAMILY,"paths")) fn=fam_paths; else if(!strcmp(FAMILY,"exec-indirect")) fn=fam_exec_indirect; else if(!strcmp(FAMILY,"swap-identity")) fn=fam_swap_identity; else if(!strcmp(FAMILY,"content")) fn=fam_content; else if(!strcmp(FAMILY,"attach-races")) fn=fam_attach_races; else if(!strcmp(FAMILY,"clocks")) fn=fam_clocks;
     if(!fn){ fprintf(stderr,"unknown family %s\n",FAMILY); return 2; }
     fn(prep); if(!prep) mf_write(1,PARAMS[0]?PARAMS:"{}",NULL); return 0;
 }

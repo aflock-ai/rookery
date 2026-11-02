@@ -28,6 +28,9 @@ FAMILIES = {
     # unsealed by Cole 2026-10-30 (6/6 FAIL on main, false completeness); sealed coverage continues under an
     # undisclosed replacement family in sealed_extra.json, so the sealed count here is 0
     "exec-indirect": (6, 0),
+    # DEV shapes for the sealed swap-identity class (a name kept while the file behind it changes); the sealed
+    # family stays undisclosed in sealed_extra.json
+    "swap-identity": (6, 0),
 }
 # pairs per stratum (a pair = case + case-ctl); v40 has exactly these.
 PAIR_QUOTA = {"debian-fresh": 1, "w1-Packagist": 2, "w1-cachefix": 7, "w1-gem": 2, "w1-maven": 2, "w1-npm": 3, "w1-pypi": 3}

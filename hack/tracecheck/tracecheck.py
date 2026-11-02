@@ -38,7 +38,7 @@ VARIANTS = {
     "ia32": ["gcc", "-O1", "-Wall", "-pthread", "-m32", "-D_FILE_OFFSET_BITS=64"],
 }
 CORE_FAMILIES = ["open-family", "libc-matrix", "io-uring", "file-handle", "proc-shapes", "rw-identity", "paths", "content",
-                 "attach-races", "clocks", "exec-indirect"]
+                 "attach-races", "clocks", "exec-indirect", "swap-identity"]
 LIBC_VARIANTS = ["glibc-dynamic", "glibc-static", "musl-static", "musl-dynamic", "ia32"]
 
 LAYOUTS = {}

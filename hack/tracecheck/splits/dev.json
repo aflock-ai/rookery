@@ -631,6 +631,36 @@
    "family": "exec-indirect",
    "id": "dev/exec-indirect/0005",
    "seed": 5528049921881976530
+  },
+  {
+   "family": "swap-identity",
+   "id": "dev/swap-identity/0000",
+   "seed": 5756655737770108044
+  },
+  {
+   "family": "swap-identity",
+   "id": "dev/swap-identity/0001",
+   "seed": 1765176647315274319
+  },
+  {
+   "family": "swap-identity",
+   "id": "dev/swap-identity/0002",
+   "seed": 297518214903793960
+  },
+  {
+   "family": "swap-identity",
+   "id": "dev/swap-identity/0003",
+   "seed": 314398835158261675
+  },
+  {
+   "family": "swap-identity",
+   "id": "dev/swap-identity/0004",
+   "seed": 5676359303532085810
+  },
+  {
+   "family": "swap-identity",
+   "id": "dev/swap-identity/0005",
+   "seed": 3962211549398587979
   }
  ],
  "families": {
@@ -656,7 +686,8 @@
   "paths": 8,
   "proc-shapes": 10,
   "rw-identity": 10,
-  "security": 4
+  "security": 4,
+  "swap-identity": 6
  },
  "range": "dev",
  "split": "dev",
