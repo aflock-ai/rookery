@@ -20,6 +20,7 @@ package ebpf
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"os"
 	"regexp"
 	"strconv"
@@ -381,5 +382,26 @@ func TestBornLedgerObjectShape(t *testing.T) {
 	}
 	if p, ok := spec.Programs["fentry_security_file_open"]; !ok || p.AttachTo != "security_file_open" {
 		t.Error("fentry_security_file_open missing or retargeted")
+	}
+}
+
+// BornClean runs the ledger's health check (WritersCapture) for every file it
+// is asked about, and the check asked the kernel's BTF whether recursion_misses
+// exists each time: a 40 MB parse of /sys/kernel/btf/vmlinux per written file,
+// 320 s of a 372 s traced go-prometheus build on 6.8. The answer is a fact of
+// the running kernel, so it is read once.
+func TestRecursionMissesBTFIsReadOnce(t *testing.T) {
+	loads := 0
+	ask := recursionMissesOnce(func() (*btf.Spec, error) {
+		loads++
+		return nil, errors.New("no kernel BTF in this test")
+	})
+	for range 1000 {
+		if ask() {
+			t.Fatal("unreadable BTF must answer false: a zero fill is not a zero")
+		}
+	}
+	if loads != 1 {
+		t.Fatalf("kernel BTF loaded %d times for 1000 questions, want 1", loads)
 	}
 }

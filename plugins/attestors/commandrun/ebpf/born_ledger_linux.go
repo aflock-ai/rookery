@@ -23,6 +23,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
@@ -537,12 +538,21 @@ func writersMode(attached map[string]bool, lineage, measured bool, misses map[st
 
 // kernelReportsRecursionMisses: on a kernel whose bpf_prog_info has no
 // recursion_misses (before 5.12) the count reads as a zero fill, not a zero.
-func kernelReportsRecursionMisses() bool {
-	spec, err := btf.LoadKernelSpec()
-	if err != nil {
-		return false
-	}
-	return recursionMissesInBTF(spec)
+// WritersCapture asks it on every BornClean, once per written file, and
+// btf.LoadKernelSpec parses the whole vmlinux BTF each time (320 s of a 372 s
+// traced go-prometheus build), so the kernel's answer is read once.
+var kernelReportsRecursionMisses = recursionMissesOnce(btf.LoadKernelSpec)
+
+// recursionMissesOnce answers from load's spec, loading it on the first
+// question only. Unreadable BTF answers false.
+func recursionMissesOnce(load func() (*btf.Spec, error)) func() bool {
+	return sync.OnceValue(func() bool {
+		spec, err := load()
+		if err != nil {
+			return false
+		}
+		return recursionMissesInBTF(spec)
+	})
 }
 
 // recursionMissesInBTF reports whether spec's struct bpf_prog_info has a
