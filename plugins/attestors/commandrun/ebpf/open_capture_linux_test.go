@@ -497,6 +497,10 @@ func TestOpenCaptureHelperProcess(t *testing.T) {
 		var b [1]byte
 		_, _ = unix.Read(fd, b[:])
 		_ = unix.Close(fd)
+	case "unlink-one":
+		if err := unix.Unlink(args[0]); err != nil {
+			t.Fatal(err)
+		}
 	case "args":
 		dir := args[0]
 		fd, err := unix.Openat(unix.AT_FDCWD, filepath.Join(dir, "p-openat"), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)

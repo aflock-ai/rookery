@@ -589,7 +589,7 @@ func Open() (*Consumer, error) {
 	knameInline := selectKnameVariant(spec, kernelRunsBPFLoop())
 	funcArgs := kernelFuncArgs()
 	notInKernel, bornPruned := pruneForKernel(spec, funcArgs)
-	preempt := kernelTracingPreemption()
+	preempt := capturePreemption(kernelTracingPreemption(), probeMissedFromLinkInfo())
 	if !preempt.Preemptible {
 		dropBornKprobeTwins(spec)
 	}
@@ -682,7 +682,9 @@ func Open() (*Consumer, error) {
 
 	coll, err := loadWithOpenCaptureFallback(spec, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
 		return loadWithBornKprobeFallback(s, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
-			return loadWithKnameFallback(s, knameInline, loadParallel)
+			return loadWithReturnFexitFallback(s, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
+				return loadWithKnameFallback(s, knameInline, loadParallel)
+			})
 		})
 	})
 	if err != nil && tryRebuild && looksLikeCOREFailure(err) {
@@ -719,7 +721,9 @@ func Open() (*Consumer, error) {
 		}
 		coll, err = loadWithOpenCaptureFallback(spec2, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
 			return loadWithBornKprobeFallback(s, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
-				return loadWithKnameFallback(s, knameInline2, loadParallel)
+				return loadWithReturnFexitFallback(s, func(s *ebpf.CollectionSpec) (*ebpf.Collection, error) {
+					return loadWithKnameFallback(s, knameInline2, loadParallel)
+				})
 			})
 		})
 		if err == nil {
@@ -1034,7 +1038,19 @@ func Open() (*Consumer, error) {
 			}
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: kprobe.session/%s attach failed (%s); the kretprobe stays\n", kprobeSyms[i], verboseErr(serr))
 		}
-		if strings.HasPrefix(progName, "kretprobe_") {
+		viaFexit := false
+		if fx := coll.Programs[returnFexitName(progName)]; fx != nil && strings.HasPrefix(progName, "kretprobe_") {
+			// Before 6.7 an fexit in place of the kretprobe, so a skipped
+			// return is counted (return_fexit_linux.go).
+			if fl, ferr := link.AttachTracing(link.TracingOptions{Program: fx}); ferr == nil {
+				l, prog, viaFexit = fl, fx, true
+			} else {
+				fmt.Fprintf(os.Stderr, "cilock-ebpf: fexit/%s attach failed (%s); the kretprobe stays\n", kprobeSyms[i], verboseErr(ferr))
+			}
+		}
+		switch {
+		case viaFexit: // attached above
+		case strings.HasPrefix(progName, "kretprobe_"):
 			var viaTracefs bool
 			l, viaTracefs, err = c.attachKretprobe(kprobeSyms[i], prog, linkInfoMissed)
 			if err == nil && viaTracefs {
@@ -1042,7 +1058,7 @@ func Open() (*Consumer, error) {
 			} else if err == nil {
 				c.pmuReturns = append(c.pmuReturns, l)
 			}
-		} else {
+		default:
 			l, err = link.Kprobe(kprobeSyms[i], prog, nil)
 			if err == nil {
 				c.entryProbes = append(c.entryProbes, l)
@@ -1068,7 +1084,7 @@ func Open() (*Consumer, error) {
 				c.openHooks = append(c.openHooks, kprobeSyms[i])
 			}
 		}
-		if strings.HasPrefix(progName, "kretprobe_") && openFamilySyscalls[syscallOfSymbol(kprobeSyms[i])] {
+		if strings.HasPrefix(progName, "kretprobe_") && !viaFexit && openFamilySyscalls[syscallOfSymbol(kprobeSyms[i])] {
 			if openCaptured {
 				c.openCapture.KretprobeSymbols = append(c.openCapture.KretprobeSymbols, kprobeSyms[i])
 			} else {
@@ -1342,9 +1358,10 @@ var kretprobeMaxActive = 4096 // a var so a test can make it tiny
 // tracebench-1: all 16 return probes through tracefs added 0.2 s to every
 // traced run). So where the kernel reports a probe's missed count through
 // link info (6.7 on), only these go through tracefs, and a miss on another
-// return probe is counted from its link. Before 6.7 every return probe goes
-// through tracefs, whose kprobe_profile is the only place its missed count
-// can be read.
+// return probe is counted from its link. Before 6.7 a return probe with an
+// fexit twin is that fexit (return_fexit_linux.go); the rest go through
+// tracefs, whose kprobe_profile is the only place their missed count can be
+// read, and which does not count a run trace_call_bpf skipped.
 var waitingReturns = map[string]bool{
 	"open": true, "openat": true, "openat2": true, "creat": true, "connect": true, "mmap": true,
 }

@@ -163,8 +163,9 @@ func TestProbesMissedReportsReturnsPastMaxActive(t *testing.T) {
 	}
 }
 
-// Before 6.7 no link reports its missed count. Every return probe then goes
-// through tracefs, and its count is read from kprobe_profile; only the entry
+// Before 6.7 no link reports its missed count. Every return probe without an
+// fexit twin (here the forced rank 3's openat pair) then goes through tracefs,
+// and its count is read from kprobe_profile; only the entry
 // probes are unmeasured. (Run on any kernel: the pre-6.7 path is forced.)
 func TestProbesMissedBefore67ReadsKprobeProfile(t *testing.T) {
 	if _, _, err := readTracefsMissed("none"); err != nil {

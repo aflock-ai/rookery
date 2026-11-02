@@ -113,3 +113,30 @@ func TestOpenCapturePlanPreemptibleKernelPrefersRawTracepoint(t *testing.T) {
 		t.Fatalf("forced rank 1 gave rank %d", rank)
 	}
 }
+
+// A kprobe twin is only worth its speed where its skipped runs are counted
+// (link info, 6.7 on). Before that, Debian 12's 6.1 in a container without
+// debugfs reads as "assumed preemptible", and the twins left the born ledger
+// off (security_file_open's misses unread: every open unhashed) and two more
+// probes unmeasured. A trampoline program counts its own skips there.
+func TestCapturePreemptionKeepsTrampolinesWhereKprobeMissesGoUncounted(t *testing.T) {
+	debian12 := decideTracingPreemption(parseKernelConfig(ubuntu2404Config), "", "")
+	if !debian12.Preemptible {
+		t.Fatal("precondition: a dynamic voluntary kernel with its mode unreadable reads as preemptible")
+	}
+	got := capturePreemption(debian12, false)
+	if got.Preemptible || !strings.HasPrefix(got.Reason, debian12.Reason) || !strings.Contains(got.Reason, "before 6.7") {
+		t.Errorf("6.1, mode unreadable: %+v; want the trampoline hooks, with the kernel's reason kept", got)
+	}
+	if got := capturePreemption(debian12, true); got != debian12 {
+		t.Errorf("with link info: %+v, want the kernel's answer unchanged", got)
+	}
+	vol := TracingPreemption{false, "preempt=voluntary"}
+	if got := capturePreemption(vol, false); got != vol {
+		t.Errorf("non-preemptible: %+v, want unchanged", got)
+	}
+	forced := TracingPreemption{true, tracingPreemptEnv + "=1"}
+	if got := capturePreemption(forced, false); got != forced {
+		t.Errorf("forced by %s: %+v, want the force kept", tracingPreemptEnv, got)
+	}
+}

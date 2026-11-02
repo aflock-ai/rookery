@@ -5368,4 +5368,61 @@ int raw_tp_sched_process_fork(struct bpf_raw_tracepoint_args *ctx)
 // kprobe fallback), raw_tp/sched_process_fork and sched_switch each see the
 // child task itself.
 
+// ───── syscall returns as fexit, where a kretprobe's skips go uncounted ─────
+// Before 6.7 the kernel counts nowhere the runs of a kprobe or kretprobe
+// program it skips: trace_call_bpf (kernel/trace/bpf_trace.c) returns early
+// when bpf_prog_active is raised on the CPU (another kprobe, tracepoint or
+// perf program running there, or a map syscall holding it) without touching
+// any counter, and tracefs's kprobe_profile reports only the probe's own
+// misses. A trampoline program's skipped runs are in its recursion_misses
+// (5.12 on). So on such a kernel userspace attaches these in place of the
+// kretprobes of the same names (return_fexit_linux.go): every return that is
+// not recorded is counted. The wrapper's one argument is the user pt_regs, as
+// the open capture's fexit programs have it; the entry kprobes stay.
+#define RET_FEXIT(sym, name, call)                                            \
+    SEC("fexit/" sym)                                                          \
+    int BPF_PROG(name, struct pt_regs *regs, long ret) { call; return 0; }
+
+#if defined(__TARGET_ARCH_x86)
+RET_FEXIT("__x64_sys_unlinkat",       fexitret_unlinkat_x64,   emit_fileop_ret(ret))
+RET_FEXIT("__x64_sys_unlink",         fexitret_unlink_x64,     emit_fileop_ret(ret))
+RET_FEXIT("__x64_sys_rmdir",          fexitret_rmdir_x64,      emit_fileop_ret(ret))
+RET_FEXIT("__x64_sys_renameat2",      fexitret_renameat2_x64,  emit_fileop_ret(ret))
+RET_FEXIT("__x64_sys_renameat",       fexitret_renameat_x64,   emit_fileop_ret(ret))
+RET_FEXIT("__x64_sys_rename",         fexitret_rename_x64,     emit_fileop_ret(ret))
+RET_FEXIT("__x64_sys_fchmodat",       fexitret_fchmodat_x64,   emit_fileop_ret(ret))
+RET_FEXIT("__x64_sys_fchmodat2",      fexitret_fchmodat2_x64,  emit_fileop_ret(ret))
+RET_FEXIT("__x64_sys_chmod",          fexitret_chmod_x64,      emit_fileop_ret(ret))
+RET_FEXIT("__x64_sys_linkat",         fexitret_linkat_x64,     emit_fileop_ret(ret))
+RET_FEXIT("__x64_sys_link",           fexitret_link_x64,       emit_fileop_ret(ret))
+RET_FEXIT("__ia32_sys_unlink",        fexitret_unlink_ia32,    emit_fileop_ret(ret))
+RET_FEXIT("__ia32_sys_unlinkat",      fexitret_unlinkat_ia32,  emit_fileop_ret(ret))
+RET_FEXIT("__ia32_sys_rmdir",         fexitret_rmdir_ia32,     emit_fileop_ret(ret))
+RET_FEXIT("__ia32_sys_rename",        fexitret_rename_ia32,    emit_fileop_ret(ret))
+RET_FEXIT("__ia32_sys_renameat",      fexitret_renameat_ia32,  emit_fileop_ret(ret))
+RET_FEXIT("__ia32_sys_renameat2",     fexitret_renameat2_ia32, emit_fileop_ret(ret))
+RET_FEXIT("__ia32_sys_link",          fexitret_link_ia32,      emit_fileop_ret(ret))
+RET_FEXIT("__ia32_sys_linkat",        fexitret_linkat_ia32,    emit_fileop_ret(ret))
+RET_FEXIT("__ia32_sys_chmod",         fexitret_chmod_ia32,     emit_fileop_ret(ret))
+RET_FEXIT("__ia32_sys_fchmodat",      fexitret_fchmodat_ia32,  emit_fileop_ret(ret))
+RET_FEXIT("__ia32_sys_fchmodat2",     fexitret_fchmodat2_ia32, emit_fileop_ret(ret))
+RET_FEXIT("__ia32_compat_sys_open",   fexitret_open_ia32,      emit_openat_ret(ret))
+RET_FEXIT("__ia32_sys_creat",         fexitret_creat_ia32,     emit_openat_ret(ret))
+RET_FEXIT("__ia32_compat_sys_openat", fexitret_openat_ia32,    emit_openat_ret(ret))
+RET_FEXIT("__ia32_sys_openat2",       fexitret_openat2_ia32,   emit_openat_ret(ret))
+RET_FEXIT("__x64_sys_mmap",           fexitret_mmap_x64,       mmap_syscall_return())
+RET_FEXIT("__x64_sys_connect",        fexitret_connect_x64,    emit_connect_ret(-1, ret))
+#endif
+
+#if defined(__TARGET_ARCH_arm64)
+RET_FEXIT("__arm64_sys_unlinkat",     fexitret_unlinkat_arm64,  emit_fileop_ret(ret))
+RET_FEXIT("__arm64_sys_renameat2",    fexitret_renameat2_arm64, emit_fileop_ret(ret))
+RET_FEXIT("__arm64_sys_renameat",     fexitret_renameat_arm64,  emit_fileop_ret(ret))
+RET_FEXIT("__arm64_sys_fchmodat",     fexitret_fchmodat_arm64,  emit_fileop_ret(ret))
+RET_FEXIT("__arm64_sys_fchmodat2",    fexitret_fchmodat2_arm64, emit_fileop_ret(ret))
+RET_FEXIT("__arm64_sys_linkat",       fexitret_linkat_arm64,    emit_fileop_ret(ret))
+RET_FEXIT("__arm64_sys_mmap",         fexitret_mmap_arm64,      mmap_syscall_return())
+RET_FEXIT("__arm64_sys_connect",      fexitret_connect_arm64,   emit_connect_ret(-1, ret))
+#endif
+
 char LICENSE[] SEC("license") = "GPL";

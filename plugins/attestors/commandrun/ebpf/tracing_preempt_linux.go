@@ -25,9 +25,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// tracingPreemptEnv forces the decision for tests: "1" preemptible, "0" not.
-const tracingPreemptEnv = "CILOCK_TRACING_PREEMPTIBLE"
-
 // kernelTracingPreemption reads the running kernel's answer. A variable so a
 // test can fake the kernel.
 var kernelTracingPreemption = func() TracingPreemption {

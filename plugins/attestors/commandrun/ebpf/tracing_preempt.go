@@ -19,6 +19,9 @@ import (
 	"strings"
 )
 
+// tracingPreemptEnv forces the decision for tests: "1" preemptible, "0" not.
+const tracingPreemptEnv = "CILOCK_TRACING_PREEMPTIBLE"
+
 // TracingPreemption says whether the running kernel can preempt a task inside
 // a BPF trampoline program (fentry, fexit) and why.
 //
@@ -98,6 +101,21 @@ func decideTracingPreemption(config map[string]string, dynamicMode, cmdline stri
 		return no("preempt=" + mode + " (" + source + ") never preempts kernel code inside a program")
 	}
 	return yes("preemption model unknown, so a preemptible kernel is assumed")
+}
+
+// capturePreemption is the decision the capture acts on: the kernel's, except
+// that before 6.7 (kprobeMissesCounted false) a preemptible kernel keeps the
+// trampoline hooks. There nothing counts a kprobe program's skipped runs
+// (trace_call_bpf skips on bpf_prog_active without a counter), so a twin
+// would trade counted gaps for unmeasured ones, while a trampoline program's
+// skips are counted (recursion_misses). A decision forced by
+// CILOCK_TRACING_PREEMPTIBLE stands.
+func capturePreemption(k TracingPreemption, kprobeMissesCounted bool) TracingPreemption {
+	if !k.Preemptible || kprobeMissesCounted || k.Reason == tracingPreemptEnv+"=1" {
+		return k
+	}
+	return TracingPreemption{false, k.Reason + "; but before 6.7 nothing counts a kprobe twin's skipped runs, " +
+		"and a trampoline program's are counted, so the trampoline hooks stay"}
 }
 
 // bootPreemptMode is the preempt= the kernel accepted from cmdline, or "".
