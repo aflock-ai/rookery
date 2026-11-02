@@ -77,6 +77,7 @@ type nestedPidnsResult struct {
 	MaxRSSKiB   int64
 	TracerPID   int
 	Diagnostics json.RawMessage
+	Gaps        []TraceGap
 	Procs       []nestedPidnsProc
 }
 
@@ -131,19 +132,31 @@ func TestNestedPidNamespaceAdmission(t *testing.T) {
 	// Lost ring or probe events are a different bug; they would make the
 	// count below fail for a reason this test does not name.
 	assert.Zero(t, d.RingbufOpenatDrops, "ring buffer dropped openat events")
-	// security_file_open's path stash is a fentry on every kernel (bpf_d_path
-	// is for tracing programs only), so on a kernel that can preempt one it
-	// can skip runs; the trace declares them (probe-events-missed). A skipped
-	// stash costs an open its kernel path, not the open, and the exact count
-	// below still catches a path resolved wrongly. Any other miss is a
-	// different bug.
-	var missed uint64
+	// The programs with no preemption-proof twin (preemptCountedOnly: the
+	// fork, exec and path-identity programs and security_file_open's path
+	// stash) can skip runs on a kernel that preempts tracing programs, 7.0's
+	// preempt=lazy (#16473: tp_btf/sched_process_exec skipped 26 of ~20,000
+	// execs on ubuntu2604). The trace must then declare exactly that many as a
+	// probe-events-missed gap. A skipped exec costs a process its exec record,
+	// not its opens, and the exact counts below still catch an open lost or
+	// resolved wrongly. A miss by any other program is a different bug.
+	var missed, counted uint64
 	for k, n := range d.ProbeEventsMissedBy {
-		if k != "tracing:fentry/security_file_open" {
+		if preemptCountedOnly(k) {
+			counted += n
+		} else {
 			missed += n
 		}
 	}
 	assert.Zero(t, missed, "probes missed events: %v", d.ProbeEventsMissedBy)
+	if counted > 0 {
+		declared := false
+		for _, g := range res.Gaps {
+			declared = declared || (g.Kind == GapProbeEventsMissed && g.Count == d.ProbeEventsMissed)
+		}
+		assert.True(t, declared, "%d skipped runs %v and no %s gap of that count: %+v",
+			d.ProbeEventsMissed, d.ProbeEventsMissedBy, GapProbeEventsMissed, res.Gaps)
+	}
 	assert.Zero(t, d.EventsRejectedByUserspace, "events the kernel admitted were rejected by userspace")
 	assert.Zero(t, d.ExecsRejectedByUserspace, "execs the kernel admitted were rejected by userspace")
 	// RED-STRIP-BEGIN fields the fix adds
@@ -263,6 +276,9 @@ func nestedPidnsInner(t *testing.T, out string) {
 	d, err := json.Marshal(rc.Summary.Diagnostics)
 	require.NoError(t, err)
 	res.Diagnostics = d
+	if rc.Summary.Coverage != nil {
+		res.Gaps = rc.Summary.Coverage.Gaps
+	}
 	for _, p := range rc.Processes {
 		_, opened := p.OpenedFiles[res.Probe]
 		proc := nestedPidnsProc{PID: p.ProcessID, PPID: p.ParentPID, Program: p.Program, Cmdline: p.Cmdline, OpenedProbe: opened}

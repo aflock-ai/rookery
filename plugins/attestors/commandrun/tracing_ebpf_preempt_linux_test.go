@@ -20,6 +20,7 @@ package commandrun
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -222,13 +223,30 @@ func preemptRole(t *testing.T, role string) {
 	if role == "launcher" {
 		self, err := os.Executable()
 		require.NoError(t, err)
+		// A start barrier (#16685). Started one after another, each worker
+		// paid a traced test-binary startup before its loop, so on debian12
+		// the loops barely overlapped and the four saw 10 involuntary
+		// switches between them. Each worker reports ready (a byte on
+		// readyW, its fd 4) and blocks reading goR (fd 3); the launcher closes
+		// goW once all four are ready, so every loop starts together.
+		goR, goW, err := os.Pipe()
+		require.NoError(t, err)
+		readyR, readyW, err := os.Pipe()
+		require.NoError(t, err)
 		cmds := make([]*exec.Cmd, preemptWorkers)
 		for i := range cmds {
 			cmds[i] = exec.Command(self, "-test.run=^TestEBPFPreemptedProgramsLoseNothing$", "-test.count=1")
 			cmds[i].Env = append(os.Environ(), preemptWorkerEnv+"="+strconv.Itoa(i))
 			cmds[i].Stdout, cmds[i].Stderr = os.Stdout, os.Stderr
+			cmds[i].ExtraFiles = []*os.File{goR, readyW}
 			require.NoError(t, cmds[i].Start())
 		}
+		require.NoError(t, goR.Close())
+		require.NoError(t, readyW.Close())
+		ready := make([]byte, preemptWorkers)
+		_, err = io.ReadFull(readyR, ready)
+		require.NoError(t, err, "a worker exited before it was ready")
+		require.NoError(t, goW.Close())
 		for _, c := range cmds {
 			require.NoError(t, c.Wait())
 		}
@@ -240,6 +258,15 @@ func preemptRole(t *testing.T, role string) {
 	var cpus unix.CPUSet
 	cpus.Set(0)
 	require.NoError(t, unix.SchedSetaffinity(0, &cpus))
+	_, err = unix.Write(4, []byte{1})
+	require.NoError(t, err)
+	require.NoError(t, unix.Close(4))
+	_, _ = unix.Read(3, make([]byte, 1)) // EOF once every worker is ready
+	require.NoError(t, unix.Close(3))
+	// Count only the loop's switches: the barrier and the startup before it
+	// must not satisfy the vacuity floor.
+	var before unix.Rusage
+	require.NoError(t, unix.Getrusage(unix.RUSAGE_THREAD, &before))
 
 	read := filepath.Join(dir, "read.txt")
 	buf := make([]byte, 1)
@@ -274,7 +301,7 @@ func preemptRole(t *testing.T, role string) {
 	}
 	var ru unix.Rusage
 	require.NoError(t, unix.Getrusage(unix.RUSAGE_THREAD, &ru))
-	b, err := json.Marshal(preemptWorkerResult{Opens: opens, Nivcsw: ru.Nivcsw})
+	b, err := json.Marshal(preemptWorkerResult{Opens: opens, Nivcsw: ru.Nivcsw - before.Nivcsw})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("worker-%d.json", idx)), b, 0o644))
 }
