@@ -243,8 +243,10 @@ func (a *Attestor) Name() string { return Name }
 // action.yml; labelling that unchanged body v0.2 would fail every release
 // verification without the body changing at all. A body that does carry steps
 // is never labelled v0.1, so no v0.1 consumer sees a shape it cannot read.
+// childEnv is a v0.2 field too: cilock-action records it on every action it
+// wraps, and a docker:// ref carries no action.yml or steps (#13102).
 func (a *Attestor) Type() string {
-	if len(a.ActionYAMLDigest) > 0 || len(a.Steps) > 0 {
+	if len(a.ActionYAMLDigest) > 0 || len(a.Steps) > 0 || a.ChildEnv != nil {
 		return Type
 	}
 	return LegacyV01Type

@@ -46,6 +46,12 @@ func TestTypeFollowsShape(t *testing.T) {
 	withSteps := New()
 	withSteps.Steps = []RunStep{{Index: 0, Name: "build", Shell: "bash"}}
 	assert.Equal(t, Type, withSteps.Type(), "a steps array is a v0.2 field")
+
+	// cilock-action records childEnv on every action it wraps, and a
+	// docker:// ref has no action.yml and no steps (#13102 item 7).
+	withChildEnv := New(WithActionRef("docker://alpine:3"))
+	withChildEnv.ChildEnv = &attestation.ChildEnvRecord{}
+	assert.Equal(t, Type, withChildEnv.Type(), "a childEnv record is a v0.2 field")
 }
 
 // A v0.1-shaped body must serialise exactly as v0.1 did: no new keys, so an
@@ -56,7 +62,7 @@ func TestV01ShapeCarriesNoV02Keys(t *testing.T) {
 	require.NoError(t, err)
 	var keys map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(b, &keys))
-	for _, k := range []string{"steps", "actionyamldigest"} {
+	for _, k := range []string{"steps", "actionyamldigest", "childEnv"} {
 		assert.NotContains(t, keys, k)
 	}
 }
