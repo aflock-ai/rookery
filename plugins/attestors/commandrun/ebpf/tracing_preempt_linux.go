@@ -42,6 +42,10 @@ var kernelTracingPreemption = func() TracingPreemption {
 	return decideTracingPreemption(readKernelConfig(), parseDynamicPreempt(string(mode)), string(cmdline))
 }
 
+// KernelTracingPreemption is the running kernel's answer, the one the
+// capture uses to choose its hooks.
+func KernelTracingPreemption() TracingPreemption { return kernelTracingPreemption() }
+
 // readKernelConfig is the running kernel's .config from /proc/config.gz or
 // /boot/config-<release>, or nil.
 func readKernelConfig() map[string]string {
