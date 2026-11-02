@@ -39,6 +39,7 @@ func execHashTestProgram(t *testing.T, body string) string {
 }
 
 func TestEBPFExec_ProgramHashRunsOutsideTheRecordLock(t *testing.T) {
+	dead := reapedPID(t)
 	prog := execHashTestProgram(t, "#!/bin/sh\necho program\n")
 	pctx := newDigestTestContext(t)
 	hashed, lockFree := false, false
@@ -49,14 +50,14 @@ func TestEBPFExec_ProgramHashRunsOutsideTheRecordLock(t *testing.T) {
 			pctx.mu.Unlock()
 		}
 	}
-	recordEBPFExecve(pctx, execEvent(execTestDeadPID, prog, "prog", prog+"\x00"))
+	recordEBPFExecve(pctx, execEvent(uint32(dead), prog, "prog", prog+"\x00"))
 	if !hashed {
 		t.Fatal("the exec'd program was not hashed")
 	}
 	if !lockFree {
 		t.Fatal("pctx.mu was held while the program was hashed: every other record waits on one exec's read")
 	}
-	pi := pctx.processes[execTestDeadPID]
+	pi := pctx.processes[dead]
 	if got, want := firstHex(pi.ProgramDigest), sha256Hex(t, []byte("#!/bin/sh\necho program\n")); got != want {
 		t.Fatalf("ProgramDigest = %s, want %s", got, want)
 	}
@@ -66,13 +67,14 @@ func TestEBPFExec_ProgramHashRunsOutsideTheRecordLock(t *testing.T) {
 }
 
 func TestEBPFExec_RecordNamesTheProgramBeforeItsHash(t *testing.T) {
+	dead := reapedPID(t)
 	prog := execHashTestProgram(t, "image")
 	pctx := newDigestTestContext(t)
-	job := recordEBPFExecveRecord(pctx, execEvent(execTestDeadPID, prog, "prog", prog+"\x00"))
+	job := recordEBPFExecveRecord(pctx, execEvent(uint32(dead), prog, "prog", prog+"\x00"))
 	if job == nil {
 		t.Fatal("no program hash job for an exec that named a file")
 	}
-	pi := pctx.processes[execTestDeadPID]
+	pi := pctx.processes[dead]
 	if pi.Program != prog || pi.ProgramDigest != nil || pi.ExeDigest != nil {
 		t.Fatalf("before the hash: program=%q digest=%v exe=%v, want the path with no digest yet",
 			pi.Program, pi.ProgramDigest, pi.ExeDigest)
@@ -84,8 +86,9 @@ func TestEBPFExec_RecordNamesTheProgramBeforeItsHash(t *testing.T) {
 }
 
 func TestEBPFExec_NoJobWithoutAFilename(t *testing.T) {
+	dead := reapedPID(t)
 	pctx := newDigestTestContext(t)
-	if job := recordEBPFExecveRecord(pctx, execEvent(execTestDeadPID, "", "x", "x\x00")); job != nil {
+	if job := recordEBPFExecveRecord(pctx, execEvent(uint32(dead), "", "x", "x\x00")); job != nil {
 		t.Fatalf("job = %+v for an exec that named no file", job)
 	}
 }
@@ -94,11 +97,12 @@ func TestEBPFExec_NoJobWithoutAFilename(t *testing.T) {
 // read: the record's Program and ProgramDigest describe the same bytes or the
 // digest stays empty.
 func TestEBPFExec_LateHashDoesNotLandOnAChangedRecord(t *testing.T) {
+	dead := reapedPID(t)
 	prog := execHashTestProgram(t, "first")
 	other := execHashTestProgram(t, "second")
 	pctx := newDigestTestContext(t)
-	job := recordEBPFExecveRecord(pctx, execEvent(execTestDeadPID, prog, "prog", prog+"\x00"))
-	pi := pctx.processes[execTestDeadPID]
+	job := recordEBPFExecveRecord(pctx, execEvent(uint32(dead), prog, "prog", prog+"\x00"))
+	pi := pctx.processes[dead]
 	pi.setProgram(other, nil)
 	job.run(pctx)
 	if pi.Program != other || pi.ProgramDigest != nil || pi.ExeDigest != nil {

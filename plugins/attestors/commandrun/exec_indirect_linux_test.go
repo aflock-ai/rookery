@@ -53,13 +53,14 @@ func runExec(pctx *ptraceContext, ev *ebpf.ExecveEvent) *ProcessInfo {
 // execveat(dirfd, "scen-copy"): the program is the kernel's name of the image,
 // hashed by that name only while it is the inode the kernel exec'd.
 func TestEBPFExec_DirfdExecIsRecordedUnderTheKernelsName(t *testing.T) {
+	dead := reapedPID(t)
 	prog := execHashTestProgram(t, "dirfd image")
 	var st syscall.Stat_t
 	if err := syscall.Stat(prog, &st); err != nil {
 		t.Fatal(err)
 	}
 	pctx := newDigestTestContext(t)
-	pi := runExec(pctx, indirectExecEvent(execTestDeadPID, "/dev/fd/3/scen-copy", prog, st.Ino, st.Dev))
+	pi := runExec(pctx, indirectExecEvent(dead, "/dev/fd/3/scen-copy", prog, st.Ino, st.Dev))
 	if pi.Program != prog {
 		t.Fatalf("Program = %q, want the kernel's name %q", pi.Program, prog)
 	}
@@ -77,7 +78,7 @@ func TestEBPFExec_DirfdExecIsRecordedUnderTheKernelsName(t *testing.T) {
 		t.Fatal(err)
 	}
 	pctx = newDigestTestContext(t)
-	pi = runExec(pctx, indirectExecEvent(execTestDeadPID, "/dev/fd/3/scen-copy", prog, st.Ino, st.Dev))
+	pi = runExec(pctx, indirectExecEvent(dead, "/dev/fd/3/scen-copy", prog, st.Ino, st.Dev))
 	if pi.Program != prog || pi.ProgramDigest != nil || pi.ExeDigest != nil {
 		t.Fatalf("the file renamed over the image was hashed: program=%q digest=%v", pi.Program, pi.ProgramDigest)
 	}
@@ -87,7 +88,7 @@ func TestEBPFExec_DirfdExecIsRecordedUnderTheKernelsName(t *testing.T) {
 
 	// A kernel name with no kernel identity is not hashed either.
 	pctx = newDigestTestContext(t)
-	if pi = runExec(pctx, indirectExecEvent(execTestDeadPID, "/dev/fd/3/scen-copy", prog, 0, 0)); pi.ProgramDigest != nil {
+	if pi = runExec(pctx, indirectExecEvent(dead, "/dev/fd/3/scen-copy", prog, 0, 0)); pi.ProgramDigest != nil {
 		t.Fatalf("a kernel name without an inode was hashed: %v", pi.ProgramDigest)
 	}
 }
@@ -126,12 +127,13 @@ func TestEBPFExec_MemfdExecIsHashedThroughTheProcessImage(t *testing.T) {
 // A file whose name ends " (deleted)" may exist and hold other bytes: a
 // kernel name of an unlinked image is never hashed by path.
 func TestEBPFExec_DeletedImageNameIsNeverHashedByPath(t *testing.T) {
+	dead := reapedPID(t)
 	decoy := filepath.Join(t.TempDir(), "img (deleted)")
 	if err := os.WriteFile(decoy, []byte("decoy"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	pctx := newDigestTestContext(t)
-	pi := runExec(pctx, indirectExecEvent(execTestDeadPID, "/dev/fd/4", decoy, 0, 0))
+	pi := runExec(pctx, indirectExecEvent(dead, "/dev/fd/4", decoy, 0, 0))
 	if pi.Program != decoy || pi.ProgramDigest != nil {
 		t.Fatalf("program=%q digest=%v: the decoy at the deleted image's name was hashed", pi.Program, pi.ProgramDigest)
 	}
@@ -142,6 +144,7 @@ func TestEBPFExec_DeletedImageNameIsNeverHashedByPath(t *testing.T) {
 // counted: "/dev/fd/N" is never recorded, and cilock never hashes its own
 // descriptor N.
 func TestEBPFExec_DescriptorExecWithoutAKernelNameIsWithheldAndCounted(t *testing.T) {
+	dead := reapedPID(t)
 	own, err := os.Open("/proc/self/exe")
 	if err != nil {
 		t.Skip(err)
@@ -150,7 +153,7 @@ func TestEBPFExec_DescriptorExecWithoutAKernelNameIsWithheldAndCounted(t *testin
 	fdName := "/dev/fd/" + strconv.Itoa(int(own.Fd())) // a descriptor cilock really has open: hashing it would succeed
 	for _, name := range []string{fdName, fdName + "/scen-copy", "/proc/self/fd/" + strconv.Itoa(int(own.Fd()))} {
 		pctx := newDigestTestContext(t)
-		pi := runExec(pctx, indirectExecEvent(execTestDeadPID, name, "", 0, 0))
+		pi := runExec(pctx, indirectExecEvent(dead, name, "", 0, 0))
 		if pi.Program != "" || pi.ProgramDigest != nil || pi.ExeDigest != nil {
 			t.Fatalf("%s: program=%q digest=%v exe=%v, want withheld", name, pi.Program, pi.ProgramDigest, pi.ExeDigest)
 		}
@@ -177,10 +180,10 @@ func TestEBPFExec_DescriptorExecWithoutAKernelNameIsWithheldAndCounted(t *testin
 	// first open was not seen) records no digest.
 	prog := execHashTestProgram(t, "plain")
 	pctx := newDigestTestContext(t)
-	if pi := runExec(pctx, indirectExecEvent(execTestDeadPID, prog, "", 0, 0)); pi.Program != prog || pi.ProgramDigest != nil {
+	if pi := runExec(pctx, indirectExecEvent(dead, prog, "", 0, 0)); pi.Program != prog || pi.ProgramDigest != nil {
 		t.Fatalf("tracepoint exec without identity: program=%q digest=%v", pi.Program, pi.ProgramDigest)
 	}
-	entry := indirectExecEvent(execTestDeadPID, prog, "", 0, 0)
+	entry := indirectExecEvent(dead, prog, "", 0, 0)
 	entry.FromEntry = true
 	pctx = newDigestTestContext(t)
 	if pi := runExec(pctx, entry); pi.Program != prog || pi.ProgramDigest == nil {
@@ -219,6 +222,7 @@ func TestEBPFExec_UndigestedExecsAreAGap(t *testing.T) {
 // carry the bytes it reaches here. With the kernel's identity of the image, the
 // hashed file must be that inode, whatever the name.
 func TestEBPFExec_ANameThatResolvesElsewhereInCilockIsNotHashed(t *testing.T) {
+	dead := reapedPID(t)
 	image := execHashTestProgram(t, "the image the kernel exec'd")
 	var st syscall.Stat_t
 	if err := syscall.Stat(image, &st); err != nil {
@@ -234,7 +238,7 @@ func TestEBPFExec_ANameThatResolvesElsewhereInCilockIsNotHashed(t *testing.T) {
 		t.Fatal(err)
 	}
 	pctx := newDigestTestContext(t)
-	pi := runExec(pctx, indirectExecEvent(execTestDeadPID, link, "", st.Ino, st.Dev))
+	pi := runExec(pctx, indirectExecEvent(dead, link, "", st.Ino, st.Dev))
 	if pi.ProgramDigest != nil || pi.ExeDigest != nil {
 		t.Fatalf("a symlink into cilock's descriptors was hashed: digest=%v", pi.ProgramDigest)
 	}
@@ -243,7 +247,7 @@ func TestEBPFExec_ANameThatResolvesElsewhereInCilockIsNotHashed(t *testing.T) {
 	}
 	// The same caller-named exec whose path is the inode the kernel exec'd is hashed.
 	pctx = newDigestTestContext(t)
-	pi = runExec(pctx, indirectExecEvent(execTestDeadPID, image, "", st.Ino, st.Dev))
+	pi = runExec(pctx, indirectExecEvent(dead, image, "", st.Ino, st.Dev))
 	if got, want := firstHex(pi.ProgramDigest), sha256Hex(t, []byte("the image the kernel exec'd")); got != want {
 		t.Fatalf("ProgramDigest = %s, want %s", got, want)
 	}
@@ -254,6 +258,7 @@ func TestEBPFExec_ANameThatResolvesElsewhereInCilockIsNotHashed(t *testing.T) {
 // the replaced one stays in the trace (recordForExec, procInfoArray), so the
 // count over every record still sees it.
 func TestEBPFExec_AnUndigestedExecIsCountedAfterALaterExecReplacesIt(t *testing.T) {
+	dead := reapedPID(t)
 	image := execHashTestProgram(t, "the second program")
 	var st syscall.Stat_t
 	if err := syscall.Stat(image, &st); err != nil {
@@ -269,10 +274,10 @@ func TestEBPFExec_AnUndigestedExecIsCountedAfterALaterExecReplacesIt(t *testing.
 		t.Fatal(err)
 	}
 	pctx := newDigestTestContext(t)
-	if first := runExec(pctx, indirectExecEvent(execTestDeadPID, link, "", st.Ino, st.Dev)); first.ProgramDigest != nil {
+	if first := runExec(pctx, indirectExecEvent(dead, link, "", st.Ino, st.Dev)); first.ProgramDigest != nil {
 		t.Fatalf("the first exec was hashed: %v", first.ProgramDigest)
 	}
-	if pi := runExec(pctx, indirectExecEvent(execTestDeadPID, image, "", st.Ino, st.Dev)); pi.ProgramDigest == nil {
+	if pi := runExec(pctx, indirectExecEvent(dead, image, "", st.Ino, st.Dev)); pi.ProgramDigest == nil {
 		t.Fatal("the second exec was not hashed")
 	}
 	if n := countExecsUndigested(pctx.procInfoArray(), pctx.execImagesUnnamed); n != 1 {
@@ -280,8 +285,8 @@ func TestEBPFExec_AnUndigestedExecIsCountedAfterALaterExecReplacesIt(t *testing.
 	}
 	// A digested exec replaced by another adds nothing.
 	pctx = newDigestTestContext(t)
-	runExec(pctx, indirectExecEvent(execTestDeadPID, image, "", st.Ino, st.Dev))
-	runExec(pctx, indirectExecEvent(execTestDeadPID, image, "", st.Ino, st.Dev))
+	runExec(pctx, indirectExecEvent(dead, image, "", st.Ino, st.Dev))
+	runExec(pctx, indirectExecEvent(dead, image, "", st.Ino, st.Dev))
 	if n := countExecsUndigested(pctx.procInfoArray(), pctx.execImagesUnnamed); n != 0 {
 		t.Fatalf("countExecsUndigested = %d, want 0", n)
 	}
@@ -293,6 +298,7 @@ func TestEBPFExec_AnUndigestedExecIsCountedAfterALaterExecReplacesIt(t *testing.
 // exec'd, the record names and hashes it; the caller's name is never recorded
 // beside no digest as if it were the program (tracecheck exec-indirect x9).
 func TestEBPFExec_ACallerNameThatMissesTheImageFallsBackToTheKernelsName(t *testing.T) {
+	dead := reapedPID(t)
 	image := execHashTestProgram(t, "the image behind a descriptor link")
 	var st syscall.Stat_t
 	if err := syscall.Stat(image, &st); err != nil {
@@ -308,7 +314,7 @@ func TestEBPFExec_ACallerNameThatMissesTheImageFallsBackToTheKernelsName(t *test
 		t.Fatal(err)
 	}
 	pctx := newDigestTestContext(t)
-	pi := runExec(pctx, indirectExecEvent(execTestDeadPID, link, image, st.Ino, st.Dev))
+	pi := runExec(pctx, indirectExecEvent(dead, link, image, st.Ino, st.Dev))
 	if pi.Program != image {
 		t.Fatalf("Program = %q, want the kernel's name %q", pi.Program, image)
 	}
@@ -318,7 +324,7 @@ func TestEBPFExec_ACallerNameThatMissesTheImageFallsBackToTheKernelsName(t *test
 	// A kernel name that is not that inode either is never hashed.
 	other := execHashTestProgram(t, "some other file")
 	pctx = newDigestTestContext(t)
-	pi = runExec(pctx, indirectExecEvent(execTestDeadPID, link, other, st.Ino, st.Dev))
+	pi = runExec(pctx, indirectExecEvent(dead, link, other, st.Ino, st.Dev))
 	if pi.ProgramDigest != nil {
 		t.Fatalf("a kernel name of another inode was hashed: %v", pi.ProgramDigest)
 	}

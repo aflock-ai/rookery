@@ -30,10 +30,6 @@ import (
 // comes from the event, a re-exec starts a new record, and a line the
 // kernel could not read is a counted gap, never a blank.
 
-// A pid above pid_max on any Linux (default 4194304): /proc has nothing
-// for it, so anything recorded must have come from the event.
-const execTestDeadPID = 4194303
-
 // execEvent is a tracepoint exec event. Like the kernel's, it carries the
 // identity of the image the exec opened: here the file at filename when the
 // event is made, if there is one.
@@ -52,10 +48,11 @@ func execEvent(pid uint32, filename, comm string, argv string) *ebpf.ExecveEvent
 }
 
 func TestEBPFExec_CmdlineComesFromTheEventNotProc(t *testing.T) {
+	dead := reapedPID(t)
 	pctx := newDigestTestContext(t)
-	recordEBPFExecve(pctx, execEvent(execTestDeadPID, "/usr/local/go/pkg/tool/linux_amd64/asm", "asm",
+	recordEBPFExecve(pctx, execEvent(uint32(dead), "/usr/local/go/pkg/tool/linux_amd64/asm", "asm",
 		"/usr/local/go/pkg/tool/linux_amd64/asm\x00-p\x00runtime\x00-o\x00/tmp/go-build1/b2/x.o\x00"))
-	pi := pctx.processes[execTestDeadPID]
+	pi := pctx.processes[dead]
 	if pi == nil {
 		t.Fatal("no record for the exec")
 	}
@@ -71,16 +68,17 @@ func TestEBPFExec_CmdlineComesFromTheEventNotProc(t *testing.T) {
 }
 
 func TestEBPFExec_SecondExecOnAPidStartsANewRecord(t *testing.T) {
+	dead := reapedPID(t)
 	pctx := newDigestTestContext(t)
-	recordEBPFExecve(pctx, execEvent(execTestDeadPID, "/bin/sh", "sh", "/bin/sh\x00-c\x00git-upload-pack /srv/origin\x00"))
-	recordEBPFExecve(pctx, execEvent(execTestDeadPID, "/usr/bin/git-upload-pack", "git-upload-pack", "git-upload-pack\x00/srv/origin\x00"))
+	recordEBPFExecve(pctx, execEvent(uint32(dead), "/bin/sh", "sh", "/bin/sh\x00-c\x00git-upload-pack /srv/origin\x00"))
+	recordEBPFExecve(pctx, execEvent(uint32(dead), "/usr/bin/git-upload-pack", "git-upload-pack", "git-upload-pack\x00/srv/origin\x00"))
 	if len(pctx.replaced) != 1 {
 		t.Fatalf("%d replaced records, want 1: sh exec'd git-upload-pack on the same pid", len(pctx.replaced))
 	}
 	if got := pctx.replaced[0].Cmdline; got != "/bin/sh -c git-upload-pack /srv/origin" {
 		t.Fatalf("replaced record Cmdline = %q, want the shell's line", got)
 	}
-	cur := pctx.processes[execTestDeadPID]
+	cur := pctx.processes[dead]
 	if cur.Cmdline != "git-upload-pack /srv/origin" || cur.Comm != "git-upload-pack" {
 		t.Fatalf("current record = %+v, want git-upload-pack's line and comm", cur)
 	}
@@ -90,21 +88,23 @@ func TestEBPFExec_SecondExecOnAPidStartsANewRecord(t *testing.T) {
 }
 
 func TestEBPFExec_UnreadOrTruncatedArgvIsACountedGap(t *testing.T) {
+	dead := reapedPID(t)
+	dead2 := reapedPID(t)
 	pctx := newDigestTestContext(t)
-	unread := execEvent(execTestDeadPID, "/bin/true", "true", "")
+	unread := execEvent(uint32(dead), "/bin/true", "true", "")
 	unread.ArgvUnread = true
 	recordEBPFExecve(pctx, unread)
-	if got := pctx.processes[execTestDeadPID].Cmdline; got != "" {
+	if got := pctx.processes[dead].Cmdline; got != "" {
 		t.Fatalf("Cmdline = %q for an unread argv; a guess is worse than a gap", got)
 	}
 	if pctx.execCmdlinesUnread != 1 {
 		t.Fatalf("execCmdlinesUnread = %d, want 1", pctx.execCmdlinesUnread)
 	}
 
-	trunc := execEvent(execTestDeadPID+1, "/usr/bin/gcc", "gcc", "gcc\x00-c\x00a.c\x00-o\x00a.o\x00-I/very/long")
+	trunc := execEvent(uint32(dead2), "/usr/bin/gcc", "gcc", "gcc\x00-c\x00a.c\x00-o\x00a.o\x00-I/very/long")
 	trunc.ArgvTruncated = true
 	recordEBPFExecve(pctx, trunc)
-	if got := pctx.processes[execTestDeadPID+1].Cmdline; got != "gcc -c a.c -o a.o -I/very/long" {
+	if got := pctx.processes[dead2].Cmdline; got != "gcc -c a.c -o a.o -I/very/long" {
 		t.Fatalf("Cmdline = %q; a truncated argv keeps what was read", got)
 	}
 	if pctx.execCmdlinesTruncated != 1 {
