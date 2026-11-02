@@ -354,7 +354,7 @@ func TestParkedOpenHashesThePinnedDescriptorNotTheNumber(t *testing.T) {
 	if !pctx.park.enabled {
 		t.Skip("parking is switched off in this environment")
 	}
-	pid := os.Getpid()
+	pid := liveThread(t)
 	procInfo := pctx.getProcInfo(pid)
 	pctx.recordOpenAt(pid, pendingOpen{path: a, dirfd: unix.AT_FDCWD, flags: unix.O_RDONLY}, int64(fa.Fd()))
 	pctx.waitParked()
@@ -797,18 +797,12 @@ func TestEarlierOpenWinsWhateverFinishesFirst(t *testing.T) {
 	}
 	t.Cleanup(func() { ptraceHashGate = prev })
 
-	// The second open comes from another thread of this process: a live one,
-	// so /proc/<tid>/fd/<n> resolves to this process's descriptor table (a
-	// guessed tid is not reliably a thread of ours).
-	pid := os.Getpid()
-	tidCh, stop := make(chan int, 1), make(chan struct{})
-	go func() {
-		runtime.LockOSThread()
-		tidCh <- unix.Gettid()
-		<-stop
-	}()
-	sibling := <-tidCh
-	t.Cleanup(func() { close(stop) })
+	// Both opens come from live threads of this process, so
+	// /proc/<tid>/fd/<n> resolves to this process's descriptor table (a
+	// guessed tid is not reliably a thread of ours). Neither is the leader
+	// (liveThread), the second stands for a sibling of the first.
+	pid := liveThread(t)
+	sibling := liveThread(t)
 	pctx.threadGroup = map[int]int{pid: pid, sibling: pid}
 	procInfo := pctx.getProcInfo(pid)
 	pctx.recordOpenAt(pid, pendingOpen{path: path, dirfd: unix.AT_FDCWD, flags: unix.O_RDONLY}, int64(fa.Fd()))
@@ -923,4 +917,35 @@ func TestAHeldExecThatExitedIsNotResumed(t *testing.T) {
 func parkOpenDiag(p *ptraceContext, procInfo *ProcessInfo, path string) string {
 	return fmt.Sprintf("served=%v namesUnproven=%d nameRaces=%d failed=%+v unhashed=%+v events=%+v",
 		p.userspaceServed[procInfo][path], p.namesUnproven, p.nameRaces, p.openFailed[procInfo][path], procInfo.UnhashedOpens, procInfo.SyscallEvents)
+}
+
+// liveThread returns the tid of a thread of this process, never the
+// thread-group leader, held until the test ends: a stand-in tracee whose
+// /proc entries are this process's descriptor table and the test's own
+// mount namespace. The leader's are not reliably either: a test that
+// unshared a mount namespace on a goroutine that landed on the leader leaves
+// it there for good (Go never ends the leader), and its mountinfo then names
+// none of the mounts the test opens files through
+// (TestParkTestsHoldWhenTheLeaderIsInAnotherMountNS).
+func liveThread(t *testing.T) int {
+	t.Helper()
+	tidCh, stop := make(chan int, 1), make(chan struct{})
+	go func() {
+		runtime.LockOSThread()
+		if unix.Gettid() == unix.Getpid() {
+			// On the leader: keep it, and take another thread.
+			go func() {
+				runtime.LockOSThread()
+				tidCh <- unix.Gettid()
+				<-stop
+			}()
+			<-stop
+			return
+		}
+		tidCh <- unix.Gettid()
+		<-stop
+	}()
+	tid := <-tidCh
+	t.Cleanup(func() { close(stop) })
+	return tid
 }

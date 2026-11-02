@@ -50,10 +50,19 @@ const (
 	// and print what that thread resolves /proc/self/cwd/a and
 	// /proc/thread-self/cwd/a to.
 	threadCwdEnv = "COMMANDRUN_TEST_THREAD_CWD"
+	// leaderOwnMountNSEnv moves this test binary's leader into a private
+	// mount namespace of its own before any test runs and keeps the main
+	// goroutine on it: the state a test that unshares CLONE_NEWNS on a
+	// goroutine that landed on the leader leaves (Go never ends the leader,
+	// so it stays there). Mount ids in that namespace are copies with ids
+	// of their own, so the leader's /proc mountinfo names none of the
+	// mounts the test's other threads open files through.
+	leaderOwnMountNSEnv = "COMMANDRUN_TEST_LEADER_OWN_MNTNS"
 )
 
-// leaderHasOwnFS is set in a child started with leaderOwnFSEnv.
-var leaderHasOwnFS bool
+// leaderHasOwnFS is set in a child started with leaderOwnFSEnv, and
+// leaderHasOwnMountNS in one started with leaderOwnMountNSEnv.
+var leaderHasOwnFS, leaderHasOwnMountNS bool
 
 func init() {
 	// init runs on the leader with the main goroutine locked to it, so a
@@ -61,6 +70,20 @@ func init() {
 	if dirs := os.Getenv(threadCwdEnv); dirs != "" {
 		leaderDir, threadDir, _ := strings.Cut(dirs, string(filepath.ListSeparator))
 		os.Exit(printThreadCwdReadings(leaderDir, threadDir))
+	}
+	if os.Getenv(leaderOwnMountNSEnv) != "" {
+		runtime.LockOSThread() // the main goroutine never leaves the leader
+		if err := unix.Unshare(unix.CLONE_NEWNS); err != nil {
+			fmt.Println("unshare mntns:", err)
+			os.Exit(8)
+		}
+		if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+			fmt.Println("unshare mntns: make private:", err)
+			os.Exit(8)
+		}
+		_ = os.Unsetenv(leaderOwnMountNSEnv)
+		leaderHasOwnMountNS = true
+		return
 	}
 	if os.Getenv(leaderOwnFSEnv) == "" {
 		return
@@ -197,6 +220,58 @@ func TestCwdReadingTestsHoldWhenTheLeaderHasItsOwnFS(t *testing.T) {
 		}
 		if !strings.Contains(string(out), "--- PASS: "+name+" ") {
 			t.Errorf("%s did not pass with the leader on an fs of its own:\n%s", name, out)
+		}
+	}
+}
+
+// The harness check for the mount namespace child: the leader's namespace
+// must not be the test's, or the tests run there prove nothing.
+func TestTheLeaderOwnMountNSHarnessDetachesTheLeader(t *testing.T) {
+	if !leaderHasOwnMountNS {
+		t.Skip("runs in the child TestParkTestsHoldWhenTheLeaderIsInAnotherMountNS starts")
+	}
+	leader, err1 := os.Readlink(fmt.Sprintf("/proc/%d/ns/mnt", os.Getpid()))
+	self, err2 := os.Readlink("/proc/thread-self/ns/mnt")
+	if err1 != nil || err2 != nil || leader == self {
+		t.Fatalf("the leader's mount namespace is %q (%v), this thread's %q (%v): they must differ", leader, err1, self, err2)
+	}
+}
+
+// leaderMountNSTests read a file's mount through /proc for a "tracee" that
+// is this test process. On main they named the leader as that tracee, and
+// failed together whenever an earlier test had left the leader in a private
+// mount namespace (ubuntu2604 run 41189846092, ubuntu2204 run 41265242653):
+// the leader's mountinfo knows none of the test threads' mounts, so the
+// served guard took a file on /var/tmp for a FUSE one and hashed nothing.
+var leaderMountNSTests = []string{
+	"TestTheLeaderOwnMountNSHarnessDetachesTheLeader",
+	"TestParkedOpenHashesThePinnedDescriptorNotTheNumber",
+	"TestEarlierOpenWinsWhateverFinishesFirst",
+}
+
+func TestParkTestsHoldWhenTheLeaderIsInAnotherMountNS(t *testing.T) {
+	if leaderHasOwnMountNS {
+		t.Skip("the child runs only leaderMountNSTests")
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("unsharing a mount namespace needs CAP_SYS_ADMIN")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "-test.run=^("+strings.Join(leaderMountNSTests, "|")+")$", "-test.count=1", "-test.v") //nolint:gosec // this test binary
+	cmd.Env = append(os.Environ(), leaderOwnMountNSEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil && strings.HasPrefix(string(out), "unshare mntns:") {
+		t.Skipf("cannot give the leader a mount namespace of its own here: %s", out)
+	}
+	if err != nil {
+		t.Fatalf("with the leader in another mount namespace: %v\n%s", err, out)
+	}
+	for _, name := range leaderMountNSTests {
+		if !strings.Contains(string(out), "--- PASS: "+name+" ") {
+			t.Errorf("%s did not pass with the leader in another mount namespace:\n%s", name, out)
 		}
 	}
 }

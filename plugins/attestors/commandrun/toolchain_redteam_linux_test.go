@@ -133,7 +133,7 @@ func TestMaterialsWhenCilockRunsInAChroot(t *testing.T) {
 		{"ebpf", "ebpf", "off"},
 		{"ebpf+fanotify", "ebpf", "1"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.name, runOffLeader(func(t *testing.T) {
 			useTraceMode(t, tc.mode)
 			// The chroot is the whole host tree bind-mounted under a temp dir, so every path
 			// (this binary, /bin/sh, the dependency) is the same inside as out; only the root moved.
@@ -145,7 +145,15 @@ func TestMaterialsWhenCilockRunsInAChroot(t *testing.T) {
 			// guest's own filesystems (rocky8, #15976). The thread is never
 			// unlocked, so it and its namespace end with the subtest; exec forks
 			// from this thread, so the chrooted child sees the bind.
+			//
+			// Never on the thread-group leader: Go does not end it, so it would stay
+			// in this private namespace for the rest of the binary, and every later
+			// test that reads a mount through /proc/<pid> would see this
+			// namespace's copies, not its own (TestParkTestsHoldWhenTheLeaderIsInAnotherMountNS).
 			runtime.LockOSThread()
+			if unix.Gettid() == unix.Getpid() {
+				t.Fatal("the subtest is on the thread-group leader; runOffLeader should have moved it")
+			}
 			if err := unix.Unshare(unix.CLONE_NEWNS); err != nil {
 				t.Skipf("a private mount namespace for the chroot: %v", err)
 			}
@@ -208,7 +216,27 @@ func TestMaterialsWhenCilockRunsInAChroot(t *testing.T) {
 			case res.Digest != want:
 				t.Errorf("%s material sha256 %s, want %s", dep, res.Digest, want)
 			}
-		})
+		}))
+	}
+}
+
+// runOffLeader runs body as a test that never lands on the thread-group
+// leader. It locks the test goroutine to its thread for all of body. On a
+// thread that is not the leader, body runs there; on the leader, the lock
+// keeps the leader held while body runs as a subtest of its own, whose
+// goroutine then cannot be put there. body's own LockOSThread nests inside,
+// so its thread still ends with its goroutine.
+func runOffLeader(body func(t *testing.T)) func(t *testing.T) {
+	return func(t *testing.T) {
+		runtime.LockOSThread()
+		// Held through body either way: unlocked, the goroutine could move
+		// onto the leader before body locks its own thread (Codex on #16452).
+		defer runtime.UnlockOSThread()
+		if unix.Gettid() != unix.Getpid() {
+			body(t)
+			return
+		}
+		t.Run("off-leader", body)
 	}
 }
 
