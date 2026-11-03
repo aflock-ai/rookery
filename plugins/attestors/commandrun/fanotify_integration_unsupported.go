@@ -80,6 +80,14 @@ func (s *fanotifySession) setBuildLineage(consumer any) {}
 // fanotifyOrder exists only on Linux.
 type fanotifyOrder struct{}
 
+func (o *fanotifyOrder) multiFilePaths() map[string]bool { return nil }
+
+func (o *fanotifyOrder) reusedInodePaths() map[string]bool { return nil }
+
+func (o *fanotifyOrder) identityTrackingOverflowed() bool { return false }
+
+func (o *fanotifyOrder) reusedInodeNumbers() map[[2]uint64]bool { return nil }
+
 func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byte, order *fanotifyOrder) (int, map[string]string, map[string]bool) {
 	return 0, nil, nil
 }

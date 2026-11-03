@@ -20,7 +20,9 @@ import "strings"
 // (ebpf/born_ledger_linux.go). An open of such a file that was never hashed
 // is an UnhashedOpen like any other; what the ledger adds is a verdict on
 // whose bytes it read. When every writer of the inode since its birth was a
-// traced task, the bytes are the build's own derived data and the inputs
+// traced task, and a traced task was seen writing it (an inode only born under
+// the build, with no write observed, is not credited), the bytes are the
+// build's own derived data and the inputs
 // behind them are already in the read set: the open keeps its record, its
 // reason gains the build-written prefix, and it is counted apart from
 // opens-unhashed (countUnhashedOpens), as pseudo-filesystem opens are.
@@ -44,6 +46,10 @@ type writerSnapshot struct {
 	// could not decide a creditable open; it is a gap only while the open
 	// stays unhashed after the merge.
 	credited, voided bool
+	// byNumber: the credit's observed write matched by dev and ino alone, a
+	// generation unknown on one side (writeIndex.covers), so a reuse of the
+	// number voids it (voidAmbiguousWriterCredits).
+	byNumber bool
 }
 
 // markBuildWrittenOpens gives every credited open still unhashed after the
@@ -140,8 +146,10 @@ type WritersDiagnostics struct {
 	// ledger entry (writer unknown), or no snapshot. UnsupportedFS: outside
 	// the allowlisted filesystems (overlayfs among them). Multi: a stacked
 	// open. Voided: creditable, but the ledger was off or could not be read,
-	// and still unhashed after the fanotify merge (VoidedAtVerdict counts
-	// them before it).
+	// or credited on a write of an inode number the name reused (no
+	// generation to tell the files apart, voidAmbiguousWriterCredits), and
+	// still unhashed after the fanotify merge (VoidedAtVerdict counts the
+	// ledger's before it).
 	BuildWritten    uint64 `json:"buildWritten,omitempty"`
 	TaintedAtOpen   uint64 `json:"taintedAtOpen,omitempty"`
 	TaintedLater    uint64 `json:"taintedLater,omitempty"`
@@ -150,4 +158,8 @@ type WritersDiagnostics struct {
 	Multi           uint64 `json:"multi,omitempty"`
 	Voided          uint64 `json:"voided,omitempty"`
 	VoidedAtVerdict uint64 `json:"voidedAtVerdict,omitempty"`
+	// WriteUnobserved counts reads of a born, clean inode no traced process
+	// was seen writing: not credited, so they stay in opens-unhashed. The
+	// credit stands on an observed write, never on the birth alone.
+	WriteUnobserved uint64 `json:"writeUnobserved,omitempty"`
 }

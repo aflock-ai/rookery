@@ -785,6 +785,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			pctx.mu.Lock()
 			pctx.getProcInfo(processOf(ev.PID, ev.TGID)).noteOpenOrder(ev.Path, openOrder{
 				ts: ev.TimestampNs, tid: int(ev.PID), read: !ev.IsWriteOnly(), write: isWriteIntentFlags(ev.Flags),
+				id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.Gen},
 			})
 			pctx.mu.Unlock()
 		}
@@ -1148,11 +1149,23 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 					Detail:    fmt.Sprintf("TOCTOU-mutation: same path, different digest on second open (path=%s)", res.Path),
 					Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 				})
+				// The digest kept is of the first bytes; this read was of
+				// others. It is an unhashed open (counted), so the first
+				// digest never stands for both (tracecheck swap-identity).
+				if !slices.ContainsFunc(procInfo.UnhashedOpens, func(u UnhashedOpen) bool {
+					return u.Path == res.Path && strings.HasPrefix(u.Reason, reasonPathReplaced)
+				}) {
+					procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: res.Path,
+						Reason: reasonPathReplaced + ": another stable digest of this path in the same process; the recorded digest is of the first"})
+				}
 			}
 			// Either equal (no-op) or different (kept first). Do not overwrite.
 			break
 		}
 		procInfo.OpenedFiles[res.Path] = res.Digest
+		// A stable hash is of the open's own file: the hasher checks what it
+		// read against the event's dev and ino.
+		procInfo.noteDigestFrom(res.Path, fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.Gen})
 	case ebpf.TOCTOUSuspect:
 		if existing := procInfo.OpenedFiles[res.Path]; existing == nil {
 			procInfo.OpenedFiles[res.Path] = res.Digest

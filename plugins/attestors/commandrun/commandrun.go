@@ -979,7 +979,8 @@ func (pi *ProcessInfo) setExeDigest(digest cryptoutil.DigestSet, source, downgra
 type openOrder struct {
 	ts          uint64 // kernel time of the open
 	tid         int
-	read, write bool // readable; with write intent
+	read, write bool   // readable; with write intent
+	id          fileID // the file the open reached (dev, ino, gen); zero when unknown
 }
 
 type ProcessInfo struct {
@@ -1081,6 +1082,11 @@ type ProcessInfo struct {
 	// mergeFanotifyDigests matches it with fanotify's queue order to tell a
 	// writer's read-back after its own close-write (writerReadsAfterClose).
 	openOrder map[string][]openOrder
+	// digestFrom is, per path with a digest in OpenedFiles, the file that
+	// digest was hashed from when the tracer knows it (an identity-checked
+	// eBPF hash, or fanotify's file for its digest). Not attested.
+	// markMultiFileReads compares it with the files the opens reached.
+	digestFrom map[string]fileID
 	// writtenBirths are, for written files the tracer identified through a
 	// descriptor it pinned (ptrace), their birth times where the filesystem
 	// reports them. An inode number, and on a filesystem with no generation
@@ -4638,6 +4644,9 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 
 		// Drain + merge fanotify digests (if enabled). Done BEFORE
 		// summary build so Diagnostics see the merged count.
+		var fanMulti, fanReused map[string]bool
+		var fanOverflow bool
+		var fanReusedNumbers map[[2]uint64]bool
 		if r.fanotifySession != nil {
 			sess := r.fanotifySession
 			if w, ok := r.closeWatch.(closeRecorder); ok {
@@ -4678,7 +4687,15 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.fanotifyPreStartBuild = fanStats.PreStartBuild
 			r.fanotifyPreStartWindowNanos = fanStats.PreStartWindowNanos
 			r.fanotifyCloseWritesNoFd = fanStats.CloseWritesNoFd
+			fanMulti = sess.order.multiFilePaths()
+			fanReused = sess.order.reusedInodePaths()
+			fanOverflow = sess.order.identityTrackingOverflowed()
+			fanReusedNumbers = sess.order.reusedInodeNumbers()
 		}
+		// A name that led to more than one file during the run: each
+		// reader's one digest of it stands for one of them (multi_file.go).
+		// After the merge, so its promotion of unhashed opens cannot undo it.
+		markMultiFileReads(r.Processes, multiFilePaths(r.Processes, fanMulti), fanotifyReuse{paths: fanReused, numbers: fanReusedNumbers, overflow: fanOverflow})
 
 		// Build the AI-agent-friendly summary from the captured
 		// Processes data. Runs once, after the trace completes.

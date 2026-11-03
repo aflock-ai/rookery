@@ -40,6 +40,7 @@ func applyWriterVerdicts(procs map[int]*ProcessInfo, cap ebpf.WritersCapture,
 		TaintIoctls: cap.TaintIoctl,
 	}
 	healthy := cap.Mode == ebpf.WritersModeBornLedger
+	written := observedWrites(procs)
 	for _, p := range procs {
 		for i := range p.UnhashedOpens {
 			u := &p.UnhashedOpens[i]
@@ -64,6 +65,7 @@ func applyWriterVerdicts(procs map[int]*ProcessInfo, cap ebpf.WritersCapture,
 				continue
 			}
 			present, clean, err := lookup(u.writer.id.dev, u.writer.id.ino, u.writer.id.gen)
+			covered, byNumber := written.covers(u.writer.id)
 			switch {
 			case err != nil:
 				d.VoidedAtVerdict++
@@ -72,11 +74,86 @@ func applyWriterVerdicts(procs map[int]*ProcessInfo, cap ebpf.WritersCapture,
 				d.Absent++
 			case !clean:
 				d.TaintedLater++
+			case !covered:
+				// Born and clean, but no hook saw the build write it (a tmpfs
+				// mounted in the build's own user namespace over a host file
+				// of the same name): build-written would be a guess, so the
+				// read stays a gap.
+				d.WriteUnobserved++
 			default:
 				d.BuildWritten++
 				u.writer.credited = true
+				u.writer.byNumber = byNumber
 			}
 		}
 	}
 	return d
+}
+
+// writeIndex is, per device and inode number, the generations a traced
+// process was seen writing (writtenInodes) and every non-zero generation the
+// trace saw for that number (those writes and every traced open). A number
+// can be reused, and only the generation tells its files apart.
+type writeIndex struct {
+	written map[devIno]map[uint32]bool
+	seen    map[devIno]map[uint32]bool
+}
+
+type devIno struct{ dev, ino uint64 }
+
+func observedWrites(procs map[int]*ProcessInfo) writeIndex {
+	x := writeIndex{written: map[devIno]map[uint32]bool{}, seen: map[devIno]map[uint32]bool{}}
+	add := func(m map[devIno]map[uint32]bool, id fileID) {
+		k := devIno{id.dev, id.ino}
+		if m[k] == nil {
+			m[k] = map[uint32]bool{}
+		}
+		m[k][id.gen] = true
+	}
+	for _, p := range procs {
+		for id := range p.writtenInodes {
+			add(x.written, id)
+			if id.gen != 0 {
+				add(x.seen, id)
+			}
+		}
+		for _, opens := range p.openOrder {
+			for _, o := range opens {
+				if o.id.ino != 0 && o.id.gen != 0 {
+					add(x.seen, o.id)
+				}
+			}
+		}
+	}
+	return x
+}
+
+// covers reports whether a traced process was seen writing the file id names
+// (the ledger's key: BornGen, which may be 0). With the generation known, a
+// write of that generation covers it, and so does a write whose generation is
+// unknown while the trace saw no other lifetime of the number. With it
+// unknown, any write of the number covers it only while the trace saw one
+// lifetime of the number at most: past that the match is ambiguous, and it
+// fails closed.
+//
+// byNumber says the match stood on dev and ino alone (a generation unknown on
+// either side), which a reuse of the number that the trace did not see by
+// generation can still undo (voidAmbiguousWriterCredits).
+func (x writeIndex) covers(id fileID) (ok, byNumber bool) {
+	k := devIno{id.dev, id.ino}
+	gens := x.written[k]
+	if len(gens) == 0 {
+		return false, false
+	}
+	lifetimes := len(x.seen[k])
+	if id.gen != 0 && !x.seen[k][id.gen] {
+		lifetimes++
+	}
+	if id.gen != 0 && gens[id.gen] {
+		return true, false
+	}
+	if id.gen != 0 {
+		return gens[0] && lifetimes <= 1, true
+	}
+	return lifetimes <= 1, true
 }

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 )
@@ -76,6 +77,7 @@ func TestApplyWriterVerdicts_TruthTable(t *testing.T) {
 				Path: "/root/.cache/go-build/ab/abcd-d", Reason: reasonFanotifyAuthoritative + ": no fd",
 				writer: writerSnapshot{state: c.state, id: fileID{dev: 0x801, ino: 42, gen: 7}},
 			}}}}
+			procs[7].noteWritten(fileID{dev: 0x801, ino: 42, gen: 7}, time.Time{}) // the build's write was seen
 			d := applyWriterVerdicts(procs, c.cap, lookup)
 			got := map[string]uint64{
 				"BuildWritten": d.BuildWritten, "TaintedLater": d.TaintedLater, "TaintedAtOpen": d.TaintedAtOpen,
@@ -192,6 +194,7 @@ func TestRecordEBPFOpenat_VerdictReadsTheLedgerUnderBornGen(t *testing.T) {
 			ev := &ebpf.OpenatEvent{PID: 100, TGID: 100, PPID: 1, Path: "/work/out.bin", Dev: 0x801, Ino: 42,
 				Gen: c.gen, BornGen: c.bornGen, WriterState: ebpf.WriterStateCreatedNow}
 			recordEBPFOpenat(pctx, ev, fanotifyAuthoritativeResult(ev.Path))
+			pctx.processes[100].noteWritten(fileID{dev: 0x801, ino: 42, gen: c.gen}, time.Time{})
 			var asked []uint32
 			d := applyWriterVerdicts(pctx.processes,
 				ebpf.WritersCapture{Mode: ebpf.WritersModeBornLedger, MissesMeasured: true},
@@ -206,6 +209,116 @@ func TestRecordEBPFOpenat_VerdictReadsTheLedgerUnderBornGen(t *testing.T) {
 				t.Fatalf("BuildWritten = %d, want 1 (diagnostics %+v)", d.BuildWritten, d)
 			}
 		})
+	}
+}
+
+// A born, clean inode is build-written only when a traced process was seen
+// writing it: a file the build made but whose write no hook saw (a tmpfs the
+// build mounted in its own user namespace over a host file of the same name)
+// may hold anything. That read stays an unhashed open, counted in
+// opens-unhashed (ruling on tracecheck swap-identity, 2026-11-01).
+func TestABuildWrittenCreditNeedsAnObservedWrite(t *testing.T) {
+	on := ebpf.WritersCapture{Mode: ebpf.WritersModeBornLedger, MissesMeasured: true}
+	id := fileID{dev: 0x801, ino: 42, gen: 7}
+	clean := func(dev, ino uint64, gen uint32) (bool, bool, error) { return true, true, nil }
+	open := func() *ProcessInfo {
+		return &ProcessInfo{ProcessID: 7, UnhashedOpens: []UnhashedOpen{{Path: "/w/ns/f", Reason: reasonFanotifyAuthoritative + ": no fd",
+			writer: writerSnapshot{state: ebpf.WriterStateCreatedNow, id: id}}}}
+	}
+
+	reader := open()
+	d := applyWriterVerdicts(map[int]*ProcessInfo{7: reader}, on, clean)
+	if reader.UnhashedOpens[0].writer.credited || d.BuildWritten != 0 {
+		t.Fatalf("credited with no observed write: credited=%v diagnostics=%+v", reader.UnhashedOpens[0].writer.credited, d)
+	}
+	markBuildWrittenOpens([]ProcessInfo{*reader})
+	if total, _, built := countUnhashedOpens([]ProcessInfo{*reader}); total != 1 || built != 0 {
+		t.Fatalf("countUnhashedOpens = %d unhashed, %d build-written; want the read counted as a gap", total, built)
+	}
+
+	// Another traced process's observed write of the inode is enough, and the
+	// generation the ledger keys by (BornGen, maybe 0) need not match it.
+	reader = open()
+	reader.UnhashedOpens[0].writer.id.gen = 0
+	writer := &ProcessInfo{ProcessID: 8}
+	writer.noteWritten(id, time.Time{})
+	d = applyWriterVerdicts(map[int]*ProcessInfo{7: reader, 8: writer}, on, clean)
+	if !reader.UnhashedOpens[0].writer.credited || d.BuildWritten != 1 {
+		t.Fatalf("not credited with the write observed: diagnostics=%+v", d)
+	}
+	// A write of another inode is not this one's.
+	reader = open()
+	other := &ProcessInfo{ProcessID: 9}
+	other.noteWritten(fileID{dev: 0x801, ino: 43, gen: 7}, time.Time{})
+	if d = applyWriterVerdicts(map[int]*ProcessInfo{7: reader, 9: other}, on, clean); d.BuildWritten != 0 {
+		t.Fatalf("credited on another inode's write: %+v", d)
+	}
+}
+
+// An inode number can be reused: the write the build was seen making to one
+// lifetime of {dev, ino} is not a write of the next file born under that
+// number. With both generations known they must agree; with the open's
+// unknown (BornGen 0) the credit stands only while the trace saw one lifetime
+// of the number, otherwise the match is ambiguous and the read stays a gap.
+func TestABuildWrittenCreditIsForTheWrittenLifetimeOnly(t *testing.T) {
+	on := ebpf.WritersCapture{Mode: ebpf.WritersModeBornLedger, MissesMeasured: true}
+	clean := func(dev, ino uint64, gen uint32) (bool, bool, error) { return true, true, nil }
+	old, nw := fileID{dev: 0x801, ino: 42, gen: 7}, fileID{dev: 0x801, ino: 42, gen: 8}
+	credited := func(read fileID, others ...*ProcessInfo) bool {
+		t.Helper()
+		reader := &ProcessInfo{ProcessID: 1, UnhashedOpens: []UnhashedOpen{{Path: "/w/out", Reason: reasonFanotifyAuthoritative + ": no fd",
+			writer: writerSnapshot{state: ebpf.WriterStateCreatedNow, id: read}}}}
+		procs := map[int]*ProcessInfo{1: reader}
+		for _, o := range others {
+			procs[o.ProcessID] = o
+		}
+		applyWriterVerdicts(procs, on, clean)
+		return reader.UnhashedOpens[0].writer.credited
+	}
+	wrote := func(pid int, id fileID) *ProcessInfo {
+		p := &ProcessInfo{ProcessID: pid}
+		p.noteWritten(id, time.Time{})
+		return p
+	}
+	// The other lifetime's write does not cover this one.
+	if credited(nw, wrote(2, old)) {
+		t.Fatal("a read of gen 8 was credited on a write of gen 7")
+	}
+	if !credited(nw, wrote(2, old), wrote(3, nw)) {
+		t.Fatal("a read of gen 8 was not credited with gen 8's write seen")
+	}
+	// Generation unknown at the open: one lifetime seen, the credit stands;
+	// two seen (here through another process's open), it cannot be matched.
+	unknown := fileID{dev: 0x801, ino: 42}
+	if !credited(unknown, wrote(2, old)) {
+		t.Fatal("a nogen read was not credited with the number's one lifetime written")
+	}
+	sawNew := &ProcessInfo{ProcessID: 4, openOrder: map[string][]openOrder{"/w/out": {{read: true, id: nw}}}}
+	if credited(unknown, wrote(2, old), sawNew) {
+		t.Fatal("a nogen read was credited although the number had two lifetimes")
+	}
+}
+
+// A write whose generation was unknown and a read of generation 8: the
+// trace saw one lifetime, so the credit stands, but on dev and ino alone, and
+// it says so (byNumber) for a reuse the trace did not see by generation to
+// undo. A credit matched by generation does not.
+func TestACreditOnAnUnknownGenerationWriteIsMarkedByNumber(t *testing.T) {
+	on := ebpf.WritersCapture{Mode: ebpf.WritersModeBornLedger, MissesMeasured: true}
+	clean := func(dev, ino uint64, gen uint32) (bool, bool, error) { return true, true, nil }
+	verdict := func(read, wrote fileID) writerSnapshot {
+		r := &ProcessInfo{ProcessID: 1, UnhashedOpens: []UnhashedOpen{{Path: "/w/out", Reason: "x",
+			writer: writerSnapshot{state: ebpf.WriterStateCreatedNow, id: read}}}}
+		w := &ProcessInfo{ProcessID: 2}
+		w.noteWritten(wrote, time.Time{})
+		applyWriterVerdicts(map[int]*ProcessInfo{1: r, 2: w}, on, clean)
+		return r.UnhashedOpens[0].writer
+	}
+	if got := verdict(fileID{dev: 1, ino: 42, gen: 8}, fileID{dev: 1, ino: 42}); !got.credited || !got.byNumber {
+		t.Fatalf("unknown-generation write: %+v, want credited by number", got)
+	}
+	if got := verdict(fileID{dev: 1, ino: 42, gen: 8}, fileID{dev: 1, ino: 42, gen: 8}); !got.credited || got.byNumber {
+		t.Fatalf("same-generation write: %+v, want credited by generation", got)
 	}
 }
 

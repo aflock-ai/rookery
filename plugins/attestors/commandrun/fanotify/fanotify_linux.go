@@ -370,6 +370,31 @@ type Handler struct {
 	// MaxDigests; supersededByFile indexes it by file for those drops.
 	superseded       map[string][]heldDigest
 	supersededByFile map[fileID][]string
+	// multiFile names each path under which open-time events saw more than one
+	// identified file (a rename over it, RENAME_EXCHANGE, unlink plus link).
+	// digests keeps one per name, so a process's read of such a name may have
+	// been of another file than the digest's (MultiFilePaths).
+	multiFile map[string]bool
+	// firstOpenFile is the first identified file an open of each path reached
+	// (noteOpenFile); capped by MaxDigests.
+	firstOpenFile map[string]fileID
+	// openNumbers is, per path, the first file seen under each device and
+	// inode number its opens reached; reusedNumber names each path under which
+	// one number led to two files (another birth time): the number was reused,
+	// and dev/ino alone cannot tell them apart (ReusedInodePaths). openNumbers
+	// holds at most MaxDigests identities in all (openNumbersN).
+	openNumbers  map[string]map[[2]uint64]fileID
+	openNumbersN int
+	reusedNumber map[string]bool
+	// numberFirst is the first file seen under each device and inode number
+	// by any path; reusedNumbers names each number that led to two files
+	// (ReusedInodeNumbers). Capped by MaxDigests numbers.
+	numberFirst   map[[2]uint64]fileID
+	reusedNumbers map[[2]uint64]bool
+	// identityOverflow: a path's opens went untracked in firstOpenFile or
+	// openNumbers (the MaxDigests cap), so MultiFilePaths and
+	// ReusedInodePaths cannot vouch for every path (IdentityTrackingOverflowed).
+	identityOverflow bool
 	supersededN      int
 	// seq numbers events in the order they are read from the fanotify fd,
 	// which is the kernel's queue order.
@@ -1393,6 +1418,9 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	}
 	if isOpenPerm {
 		h.noteOpener(realPath, int(meta.Pid), seq)
+		if id, ok := fdFileID(meta.Fd); ok {
+			h.noteOpenFile(realPath, id)
+		}
 	}
 
 	// Cache/temp paths are build-internal, content-addressed storage
@@ -1494,6 +1522,7 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 		// open of another file under the name is kept beside it.
 		if held := h.digestFile[realPath]; id != (fileID{}) && held != id {
 			h.stashLocked(realPath, heldDigest{id: id, seq: seq, digest: digest})
+			h.noteMultiFileLocked(realPath, held)
 		}
 	} else if isOpenPerm {
 		// Open-time content → read/material.
@@ -1507,6 +1536,9 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 		}
 		if held, ok := h.digestFile[realPath]; ok && held != id {
 			h.stashLocked(realPath, heldDigest{id: held, seq: h.digestSeq[realPath], digest: h.digests[realPath]})
+			if id != (fileID{}) {
+				h.noteMultiFileLocked(realPath, held)
+			}
 		}
 		h.unstashLocked(realPath, func(e heldDigest) bool { return e.id == id })
 		h.digests[realPath] = digest
@@ -1655,6 +1687,157 @@ func (h *Handler) dropDigestLocked(path string) {
 	h.digestSeq[path] = best.seq
 	h.digestFile[path] = best.id
 	h.fileDigests[best.id] = append(h.fileDigests[best.id], path)
+}
+
+// DigestFiles returns, for each path with a digest whose file was identified,
+// that file's device (st_dev encoding) and inode: the file Digests' digest of
+// the path was read from. The map is a copy.
+func (h *Handler) DigestFiles() map[string][2]uint64 {
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	out := make(map[string][2]uint64, len(h.digests))
+	for k := range h.digests {
+		if id := h.digestFile[k]; id != (fileID{}) {
+			out[k] = [2]uint64{id.dev, id.ino}
+		}
+	}
+	return out
+}
+
+// noteOpenFile records the file an open of path reached, before any rule on
+// digests or written paths decides what is kept: a name whose opens reached
+// two identified files is a multi-file path whatever digest it ends up with.
+func (h *Handler) noteOpenFile(path string, id fileID) {
+	if id == (fileID{}) {
+		return
+	}
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	first, seen := h.firstOpenFile[path]
+	switch {
+	case !seen:
+		if h.firstOpenFile == nil {
+			h.firstOpenFile = make(map[string]fileID)
+		}
+		if h.MaxDigests <= 0 || len(h.firstOpenFile) < h.MaxDigests {
+			h.firstOpenFile[path] = id
+		} else {
+			h.identityOverflow = true
+		}
+	case first != id:
+		h.noteMultiFileLocked(path, first)
+	}
+	num := [2]uint64{id.dev, id.ino}
+	h.noteNumberLocked(num, id)
+	switch had, ok := h.openNumbers[path][num]; {
+	case ok && had != id:
+		if h.reusedNumber == nil {
+			h.reusedNumber = make(map[string]bool)
+		}
+		h.reusedNumber[path] = true
+	case !ok:
+		if h.MaxDigests > 0 && h.openNumbersN >= h.MaxDigests {
+			h.identityOverflow = true
+			return
+		}
+		if h.openNumbers == nil {
+			h.openNumbers = make(map[string]map[[2]uint64]fileID)
+		}
+		if h.openNumbers[path] == nil {
+			h.openNumbers[path] = make(map[[2]uint64]fileID)
+		}
+		h.openNumbers[path][num] = id
+		h.openNumbersN++
+	}
+}
+
+// noteNumberLocked records the first file seen under a device and inode
+// number, by any path, and marks the number reused when another birth time
+// comes under it: a file written under one name and deleted can lend its
+// number to a file under another (ReusedInodeNumbers).
+func (h *Handler) noteNumberLocked(num [2]uint64, id fileID) {
+	had, ok := h.numberFirst[num]
+	switch {
+	case ok && had != id:
+		if h.reusedNumbers == nil {
+			h.reusedNumbers = make(map[[2]uint64]bool)
+		}
+		h.reusedNumbers[num] = true
+	case !ok:
+		if h.MaxDigests > 0 && len(h.numberFirst) >= h.MaxDigests {
+			h.identityOverflow = true
+			return
+		}
+		if h.numberFirst == nil {
+			h.numberFirst = make(map[[2]uint64]fileID)
+		}
+		h.numberFirst[num] = id
+	}
+}
+
+// IdentityTrackingOverflowed reports whether the open-time identity of some
+// path went untracked (the MaxDigests cap): MultiFilePaths and
+// ReusedInodePaths are then incomplete, and a reader must take every path as
+// possibly multi-file and reused.
+func (h *Handler) IdentityTrackingOverflowed() bool {
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	return h.identityOverflow
+}
+
+// ReusedInodeNumbers returns the device and inode numbers that led to two
+// files (two birth times) during the run, under any paths: a number is reused
+// across names when a file is deleted and another is created, and a file
+// identity of dev and ino alone cannot say which of them it is. The map is a
+// copy.
+func (h *Handler) ReusedInodeNumbers() map[[2]uint64]bool {
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	out := make(map[[2]uint64]bool, len(h.reusedNumbers))
+	for k := range h.reusedNumbers {
+		out[k] = true
+	}
+	return out
+}
+
+// ReusedInodePaths returns the paths under which one device and inode number
+// led to two files (two birth times) during the run: the number was reused,
+// and a file identity of dev and ino alone (DigestFiles, an eBPF open on a
+// filesystem with no generation) cannot say which of them it is. The map is a
+// copy.
+func (h *Handler) ReusedInodePaths() map[string]bool {
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	out := make(map[string]bool, len(h.reusedNumber))
+	for k := range h.reusedNumber {
+		out[k] = true
+	}
+	return out
+}
+
+// noteMultiFileLocked records that path led to another identified file than
+// held, the file its digest is of.
+func (h *Handler) noteMultiFileLocked(path string, held fileID) {
+	if held == (fileID{}) {
+		return
+	}
+	if h.multiFile == nil {
+		h.multiFile = make(map[string]bool)
+	}
+	h.multiFile[path] = true
+}
+
+// MultiFilePaths returns the paths under which more than one identified file
+// was opened during the run. A process's read of one of them may have been of
+// a file other than the one its digest is of. The map is a copy.
+func (h *Handler) MultiFilePaths() map[string]bool {
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	out := make(map[string]bool, len(h.multiFile))
+	for k := range h.multiFile {
+		out[k] = true
+	}
+	return out
 }
 
 // stashLocked keeps e as a superseded digest of path, replacing an older one

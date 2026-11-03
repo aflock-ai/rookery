@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -369,7 +370,15 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	s.lineage.Close()
 	s.lineage = nil
 	openDigests = recordedKeys(s.h.Digests())
-	s.order = &fanotifyOrder{readers: recordedKeys(s.h.ReadersAfterClose())}
+	s.order = &fanotifyOrder{readers: recordedKeys(s.h.ReadersAfterClose()), multiFile: recordedKeys(s.h.MultiFilePaths()),
+		reusedNumber: recordedKeys(s.h.ReusedInodePaths()), identityOverflow: s.h.IdentityTrackingOverflowed(),
+		reusedNumbers: s.h.ReusedInodeNumbers()}
+	if files := s.h.DigestFiles(); len(files) > 0 {
+		s.order.digestFiles = make(map[string]fileID, len(files))
+		for p, f := range files {
+			s.order.digestFiles[recordedPath(p)] = fileID{dev: f[0], ino: f[1]}
+		}
+	}
 	if closed, opens, ok := s.h.OpenOrder(); ok {
 		s.order.closed, s.order.opens = recordedKeys(closed), recordedKeys(opens)
 	}
@@ -542,6 +551,7 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 						continue // the write-open's entry stays nil, a reader's keeps its own digest
 					}
 					processes[i].OpenedFiles[path] = ds
+					processes[i].noteDigestFrom(path, order.digestFile(path))
 					touched++
 				}
 			}
@@ -555,11 +565,18 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 		if len(processes[i].UnhashedOpens) > 0 {
 			kept := processes[i].UnhashedOpens[:0]
 			for _, u := range processes[i].UnhashedOpens {
+				if strings.HasPrefix(u.Reason, reasonPathReplaced) {
+					// fanotify's one digest of the name is what this read
+					// may not be of: it stays unhashed.
+					kept = append(kept, u)
+					continue
+				}
 				if ds, ok := dsCache[u.Path]; ok && takes(&processes[i], u.Path) {
 					if processes[i].OpenedFiles == nil {
 						processes[i].OpenedFiles = make(map[string]cryptoutil.DigestSet)
 					}
 					processes[i].OpenedFiles[u.Path] = ds
+					processes[i].noteDigestFrom(u.Path, order.digestFile(u.Path))
 					claimed[u.Path] = true
 					touched++
 					continue
@@ -598,6 +615,64 @@ type fanotifyOrder struct {
 	readers map[string]map[int]bool
 	closed  map[string]uint64
 	opens   map[string]map[int][]uint64
+	// multiFile: paths under which more than one file was opened during the
+	// run (fanotify.Handler.MultiFilePaths); see markMultiFileReads.
+	multiFile map[string]bool
+	// digestFiles is, per path, the file fanotify's digest of it was hashed
+	// from (fanotify.Handler.DigestFiles).
+	digestFiles map[string]fileID
+	// reusedNumber: paths under which one dev/ino led to two files
+	// (fanotify.Handler.ReusedInodePaths).
+	reusedNumber map[string]bool
+	// identityOverflow: the handler stopped tracking some path's file
+	// identities (fanotify.Handler.IdentityTrackingOverflowed), so multiFile
+	// and reusedNumber are incomplete.
+	identityOverflow bool
+	// reusedNumbers: dev/ino numbers that led to two files under any names
+	// (fanotify.Handler.ReusedInodeNumbers).
+	reusedNumbers map[[2]uint64]bool
+}
+
+// reusedInodeNumbers is fanotify.Handler.ReusedInodeNumbers; nil without a
+// session.
+func (o *fanotifyOrder) reusedInodeNumbers() map[[2]uint64]bool {
+	if o == nil {
+		return nil
+	}
+	return o.reusedNumbers
+}
+
+// identityTrackingOverflowed reports fanotify.Handler.IdentityTrackingOverflowed;
+// false without a session.
+func (o *fanotifyOrder) identityTrackingOverflowed() bool {
+	return o != nil && o.identityOverflow
+}
+
+// reusedInodePaths is fanotify's set of names under which one inode number
+// led to two files (fanotify.Handler.ReusedInodePaths); nil without a session.
+func (o *fanotifyOrder) reusedInodePaths() map[string]bool {
+	if o == nil {
+		return nil
+	}
+	return o.reusedNumber
+}
+
+// digestFile is the file fanotify's digest of path was hashed from; zero when
+// unknown (no session, or an unidentified file).
+func (o *fanotifyOrder) digestFile(path string) fileID {
+	if o == nil {
+		return fileID{}
+	}
+	return o.digestFiles[path]
+}
+
+// multiFilePaths is fanotify's set of names whose opens reached more than one
+// file (fanotify.Handler.MultiFilePaths); nil without a session.
+func (o *fanotifyOrder) multiFilePaths() map[string]bool {
+	if o == nil {
+		return nil
+	}
+	return o.multiFile
 }
 
 // writerReadsAfterClose reports whether every read p made of path, a path

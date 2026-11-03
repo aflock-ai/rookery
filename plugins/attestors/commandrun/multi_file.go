@@ -1,0 +1,224 @@
+// Copyright 2026 The Rookery Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package commandrun
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+)
+
+// reasonPathReplaced marks a read of a path that led to more than one file
+// during the run. The process's digest of it is of one of those files, so the
+// read may be of another: an unhashed open, counted in opens-unhashed.
+const reasonPathReplaced = "path-replaced"
+
+// multiFilePaths returns the paths whose reads reached more than one file
+// during the run, by the inode each traced open reached (ProcessInfo.openOrder),
+// across every process, together with extra (fanotify's own set). fanotify
+// alone misses them: its hash-once ignore marks silence the open of a file it
+// already hashed, which is every file the build made itself. An open whose file
+// is unknown (zero id) says nothing either way.
+func multiFilePaths(processes []ProcessInfo, extra map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(extra))
+	for p := range extra {
+		out[p] = true
+	}
+	first := map[string]fileID{}
+	for i := range processes {
+		for path, opens := range processes[i].openOrder {
+			for _, o := range opens {
+				if !o.read || o.id == (fileID{}) {
+					continue
+				}
+				switch f, seen := first[path]; {
+				case !seen:
+					first[path] = o.id
+				case f != o.id:
+					out[path] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// noteDigestFrom records the file the digest of path was hashed from.
+func (p *ProcessInfo) noteDigestFrom(path string, id fileID) {
+	if id.ino == 0 {
+		delete(p.digestFrom, path)
+		return
+	}
+	if p.digestFrom == nil {
+		p.digestFrom = make(map[string]fileID)
+	}
+	p.digestFrom[path] = id
+}
+
+// reusedInodePaths returns the paths whose read opens reached one device and
+// inode number in more than one generation: the number was reused under the
+// name (rm out; create out), and only the generation tells the files apart.
+func reusedInodePaths(processes []ProcessInfo) map[string]bool {
+	type num struct{ dev, ino uint64 }
+	gens := map[string]map[num]uint32{}
+	out := map[string]bool{}
+	for i := range processes {
+		for path, opens := range processes[i].openOrder {
+			for _, o := range opens {
+				if !o.read || o.id.ino == 0 || o.id.gen == 0 {
+					continue
+				}
+				k := num{o.id.dev, o.id.ino}
+				if gens[path] == nil {
+					gens[path] = map[num]uint32{}
+				}
+				switch g, seen := gens[path][k]; {
+				case !seen:
+					gens[path][k] = o.id.gen
+				case g != o.id.gen:
+					out[path] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// sameFile reports whether an open reached the file a digest was hashed from.
+// Device and inode must agree. The generation is compared only when both sides
+// have one: the eBPF tracer reports it and fanotify identifies by dev and ino
+// alone, so a hash-time file from one and an open from the other usually agree
+// on those two only. On a name whose inode number was reused (reused), an
+// identity without a generation cannot say which file it is, and it is not
+// taken for the digest's.
+func sameFile(a, b fileID, reused bool) bool {
+	if a.dev != b.dev || a.ino != b.ino {
+		return false
+	}
+	if a.gen != 0 && b.gen != 0 {
+		return a.gen == b.gen
+	}
+	return !reused
+}
+
+// pathReplacedReason returns why p's read of path may be of another file than
+// its recorded digest's, naming the files, or "" when it is not. Known
+// hash-time file: when an open p made for reading reached another inode, or
+// reached one the tracer could not identify on a name that led to more than
+// one file. Unknown: whenever the name led to more than one file (the
+// conservative marking). reused: the name's inode number was reused
+// (reusedInodePaths), so an identity without a generation is not the digest's;
+// numbers: inode numbers reused under any names (fanotify), likewise.
+func (p *ProcessInfo) pathReplacedReason(path string, multi, reused bool, numbers map[[2]uint64]bool) string {
+	from, known := p.digestFrom[path]
+	if !known {
+		if !multi {
+			return ""
+		}
+		return reasonPathReplaced + ": another file was opened under this name during the run, and the file the digest is of is unknown"
+	}
+	for _, o := range p.openOrder[path] {
+		if !o.read {
+			continue
+		}
+		if o.id == (fileID{}) {
+			if multi {
+				return fmt.Sprintf("%s: this process opened an unidentified file under a name that led to more than one; the digest is of dev %d ino %d", reasonPathReplaced, from.dev, from.ino)
+			}
+			continue
+		}
+		if sameFile(o.id, from, reused || numbers[[2]uint64{from.dev, from.ino}]) {
+			continue
+		}
+		if o.id.dev == from.dev && o.id.ino == from.ino {
+			return fmt.Sprintf("%s: this process opened dev %d ino %d gen %d under this name, a reused inode number; the digest is of gen %d (0: unknown)", reasonPathReplaced, o.id.dev, o.id.ino, o.id.gen, from.gen)
+		}
+		return fmt.Sprintf("%s: this process opened dev %d ino %d under this name; the digest is of dev %d ino %d", reasonPathReplaced, o.id.dev, o.id.ino, from.dev, from.ino)
+	}
+	return ""
+}
+
+// fanotifyReuse is what fanotify saw of inode-number reuse, by birth time:
+// the names under which one number led to two files, the numbers that led to
+// two files under any names, and whether it stopped tracking identities (its
+// cap), in which case every name and number is suspect.
+type fanotifyReuse struct {
+	paths    map[string]bool
+	numbers  map[[2]uint64]bool
+	overflow bool
+}
+
+// voidAmbiguousWriterCredits voids every build-written credit of p that stood
+// on dev and ino alone (the ledger's BornGen 0, or a write whose generation
+// was unknown: writerSnapshot.byNumber) when its inode number was
+// reused, under this name or any other, or when fanotify stopped tracking
+// identities: the observed write it stands on (writeIndex.covers, by dev and
+// ino) may have been to the number's other file. A voided open stays a gap
+// (markBuildWrittenOpens counts it with the writers-unproven ones).
+func voidAmbiguousWriterCredits(p *ProcessInfo, reused map[string]bool, fan fanotifyReuse) {
+	for j := range p.UnhashedOpens {
+		u := &p.UnhashedOpens[j]
+		num := [2]uint64{u.writer.id.dev, u.writer.id.ino}
+		if u.writer.credited && (u.writer.id.gen == 0 || u.writer.byNumber) && (fan.overflow || reused[u.Path] || fan.numbers[num]) {
+			u.writer.credited = false
+			u.writer.voided = true
+		}
+	}
+}
+
+// readOpened reports whether the tracer saw p open path for reading.
+func (p *ProcessInfo) readOpened(path string) bool {
+	return slices.ContainsFunc(p.openOrder[path], func(o openOrder) bool { return o.read })
+}
+
+// markMultiFileReads adds, for every process whose read of a path may have
+// been of another file than its recorded digest's (pathReplacedReason), one
+// unhashed open of that path: the digest stands for one file, never for a file
+// the process did not read (tracecheck swap-identity). Paths that led to one
+// file only are left alone unless the process itself reached another inode. A
+// process that only opened the path to write it read nothing from it; one that
+// wrote it and read it too is judged by its reads.
+//
+// fan is what fanotify saw of inode-number reuse (birth times).
+func markMultiFileReads(processes []ProcessInfo, multiFile map[string]bool, fan fanotifyReuse) {
+	reused := reusedInodePaths(processes)
+	for path := range fan.paths {
+		reused[path] = true
+	}
+	fanOverflow := fan.overflow
+	for i := range processes {
+		p := &processes[i]
+		voidAmbiguousWriterCredits(p, reused, fan)
+		for _, path := range slices.Sorted(maps.Keys(p.OpenedFiles)) {
+			if p.OpenedFiles[path] == nil {
+				continue
+			}
+			if _, w := p.writeOpens[path]; w && !p.readOpened(path) {
+				continue // it wrote the name and read nothing through it
+			}
+			why := p.pathReplacedReason(path, multiFile[path] || fanOverflow, reused[path] || fanOverflow, fan.numbers)
+			if why == "" {
+				continue
+			}
+			if slices.ContainsFunc(p.UnhashedOpens, func(u UnhashedOpen) bool {
+				return u.Path == path && strings.HasPrefix(u.Reason, reasonPathReplaced)
+			}) {
+				continue
+			}
+			p.UnhashedOpens = append(p.UnhashedOpens, UnhashedOpen{Path: path, Reason: why})
+		}
+	}
+}
