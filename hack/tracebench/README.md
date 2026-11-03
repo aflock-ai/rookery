@@ -171,6 +171,21 @@ what actually happened, so a baseline that loses evidence is visible. The harnes
 signing limit for every mode alike (`CILOCK_MAX_ATTESTATION_BYTES`), because a customer-sized trace is
 over it and cilock would otherwise refuse to sign.
 
+## Calibrating cilock's self-reported overhead
+
+`calibrate_overhead.py` checks the trace overhead cilock reports about itself
+(`summary.diagnostics.overhead.total`) against the real cost. It reuses `run_once`, so every run gets the
+same fresh input, work directory and run user as a compare. Each round runs one workload three ways in a
+shuffled order: plain, `cilock run` without `--trace`, and traced. True overhead is the median traced wall
+minus the median untraced-cilock wall. The captured fraction is the median self-report over that. It
+changes no rule above and gives no verdict. It is a measurement of the self-report, reported per workload.
+
+```bash
+sudo python3 calibrate_overhead.py --bin ~/bin/cilock-NAME --suite workloads/train --rounds 5 --out cal.json
+```
+
+Results and their meaning: `docs/design/planned/trace-overhead-accounting.md` in the judge repo.
+
 ## The loop
 
 1. Profile the baseline on the workload with the worst overhead.
