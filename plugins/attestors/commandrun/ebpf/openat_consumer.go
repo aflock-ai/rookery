@@ -1677,6 +1677,10 @@ type OpenWitness struct {
 	IOWorker uint64
 	// Unrecorded: none of the above, an open the tracer did not record.
 	Unrecorded uint64
+	// Pidfs: pidfds (pidfs, 6.9+), which pidfs_alloc_file opens through
+	// vfs_open for clone(CLONE_PIDFD) and pidfd_open. A pidfd names a process
+	// and has no bytes to read, so it is no input and not in Unrecorded.
+	Pidfs uint64
 }
 
 // WitnessPrograms are the fexit programs that together see every completed
@@ -1693,6 +1697,7 @@ const (
 	witnessExec
 	witnessIOWorker
 	witnessOther
+	witnessPidfs
 	witnessBuckets
 )
 
@@ -1723,6 +1728,7 @@ func (c *Consumer) OpenWitness() OpenWitness {
 		Exec:       sums[witnessExec],
 		IOWorker:   sums[witnessIOWorker],
 		Unrecorded: sums[witnessOther],
+		Pidfs:      sums[witnessPidfs],
 	}
 }
 

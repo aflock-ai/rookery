@@ -351,8 +351,8 @@ const ptraceUntracedSyscalls = "the ptrace backend records execve, execveat, ope
 // ebpfOpenWitness is ebpf.OpenWitness: what the eBPF consumer's open witness
 // counted (TraceDiagnostics.OpenWitness*).
 type ebpfOpenWitness struct {
-	Attached                             bool
-	InWindow, Exec, IOWorker, Unrecorded uint64
+	Attached                                    bool
+	InWindow, Exec, IOWorker, Unrecorded, Pidfs uint64
 }
 
 // opensUnrecordedDetail names each non-zero part of the opens-unrecorded

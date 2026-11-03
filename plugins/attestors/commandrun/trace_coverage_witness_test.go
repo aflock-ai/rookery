@@ -47,6 +47,8 @@ func TestDeriveTraceCoverage_OpenWitness(t *testing.T) {
 		{"in-window and exec hits are recorded opens", TraceDiagnostics{OpenWitnessAttached: true, OpensRecorded: 4, OpenWitnessInWindow: 9, OpenWitnessExec: 3},
 			want{}},
 		{"all zero and attached", TraceDiagnostics{OpenWitnessAttached: true}, want{}},
+		{"pidfds are no input", TraceDiagnostics{OpenWitnessAttached: true, OpensRecorded: 4, OpenWitnessPidfs: 1504},
+			want{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := deriveTraceCoverage(traceCoverageInput{

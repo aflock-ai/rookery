@@ -1476,12 +1476,16 @@ type TraceDiagnostics struct {
 	// OpenWitnessIOWorker the opens run on an io-wq worker for io_uring (not
 	// recorded, coverage gap io-uring-untraced), and OpenWitnessUnrecorded
 	// every other open: one the tracer did not record (coverage gap
-	// opens-unrecorded).
+	// opens-unrecorded). OpenWitnessPidfs counts the pidfds the build took
+	// (clone with CLONE_PIDFD, pidfd_open): since 6.9 the kernel opens each
+	// one through vfs_open on pidfs, outside any open syscall, but a pidfd
+	// names a process and has no bytes to read, so it is no input and no gap.
 	OpenWitnessAttached   bool   `json:"openWitnessAttached,omitempty"`
 	OpenWitnessInWindow   uint64 `json:"openWitnessInWindow,omitempty"`
 	OpenWitnessExec       uint64 `json:"openWitnessExec,omitempty"`
 	OpenWitnessIOWorker   uint64 `json:"openWitnessIoWorker,omitempty"`
 	OpenWitnessUnrecorded uint64 `json:"openWitnessUnrecorded,omitempty"`
+	OpenWitnessPidfs      uint64 `json:"openWitnessPidfs,omitempty"`
 	// OpenHooks (eBPF backend) are the open syscalls this trace records: the
 	// kernel entry symbols whose open probes attached or whose syscall the
 	// open capture rank records (Capture.Open), sorted (for example
@@ -4727,6 +4731,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 				r.Summary.Diagnostics.OpenWitnessExec = r.openWitness.Exec
 				r.Summary.Diagnostics.OpenWitnessIOWorker = r.openWitness.IOWorker
 				r.Summary.Diagnostics.OpenWitnessUnrecorded = r.openWitness.Unrecorded
+				r.Summary.Diagnostics.OpenWitnessPidfs = r.openWitness.Pidfs
 				r.Summary.Diagnostics.OpenHooks = r.openHooks
 				if n := r.openWitness.Unrecorded; n > 0 {
 					log.Errorf("(trace) the kernel opened %d files for the build outside any hooked open syscall "+

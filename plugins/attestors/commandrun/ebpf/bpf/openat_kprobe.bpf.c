@@ -355,6 +355,15 @@ bump_drop(__u32 bucket)
 //              punted off the submitting task. Reported, not recorded.
 //   OTHER      none of the above: an open the tracer did not record (open,
 //              creat, compat, an io_uring open run inline by the submitter).
+//   PIDFS      the file is a pidfd (pidfs, PID_FS_MAGIC): since v6.9 (commit
+//              cb12fd8e0dab "pidfd: add pidfs") pidfs_alloc_file opens every
+//              pidfd with dentry_open, so clone(CLONE_PIDFD) and pidfd_open
+//              reach vfs_open outside any open syscall. Before 6.9 a pidfd was
+//              an anon_inode file and never reached it. A pidfd names a
+//              process, it has no bytes to read, so it is no input. Go's
+//              os/exec takes one per child since Go 1.23: a go build on 6.18
+//              put 1504 of them in OTHER, each a false opens-unrecorded gap.
+//              Reported, not recorded.
 // fentry/security_file_open is not the witness: it runs before the LSM
 // verdict, fanotify's permission answer and f_op->open, so it would count
 // denied opens as lost ones.
@@ -365,7 +374,7 @@ bump_drop(__u32 bucket)
 // the miss itself is counted in the probe miss counters.
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, 4);
+    __uint(max_entries, 5);
     __type(key, __u32);
     __type(value, __u64);
 } open_witness SEC(".maps");
@@ -374,6 +383,10 @@ struct {
 #define WITNESS_EXEC      1
 #define WITNESS_IO_WORKER 2
 #define WITNESS_OTHER     3
+#define WITNESS_PIDFS     4
+
+// PID_FS_MAGIC (include/uapi/linux/magic.h, v6.9+).
+#define CILOCK_PID_FS_MAGIC 0x50494446UL
 
 // __FMODE_EXEC (include/linux/fs.h: FMODE_EXEC, 0x20 at v6.6, 1 << 5 since):
 // fs/exec.c do_open_execat opens the exec image and the ELF interpreter with
@@ -389,6 +402,11 @@ struct {
 struct task_struct___witness {
     unsigned int flags;
 } __attribute__((preserve_access_index));
+
+// inode->i_sb->s_magic, matched by name (CO-RE), for the PIDFS bucket.
+struct super_block___witness { unsigned long s_magic; } __attribute__((preserve_access_index));
+struct inode___witness { struct super_block___witness *i_sb; } __attribute__((preserve_access_index));
+struct file___witness { struct inode___witness *f_inode; } __attribute__((preserve_access_index));
 
 // Window a task is inside an open-family syscall. Opened by the fentry (or
 // sys_enter), read and closed by the fexit (or sys_exit). One per task: a
@@ -5013,8 +5031,11 @@ witness_completed_open(struct file *file)
     struct openat_event *s = bpf_map_lookup_elem(&openat_stash_map, &pid_tgid);
     struct open_inflight *inf = bpf_task_storage_get(&open_inflight,
         bpf_get_current_task_btf(), 0, 0);
+    struct file___witness *wf = (void *)file;
     if (s || (inf && (inf->marks & INFLIGHT_OPEN))) {
         bump_witness(WITNESS_IN_WINDOW);
+    } else if (BPF_CORE_READ(wf, f_inode, i_sb, s_magic) == CILOCK_PID_FS_MAGIC) {
+        bump_witness(WITNESS_PIDFS);
     } else if (BPF_CORE_READ(file, f_flags) & CILOCK_FMODE_EXEC) {
         bump_witness(WITNESS_EXEC);
     } else {
