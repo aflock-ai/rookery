@@ -602,6 +602,7 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 			processes[i].UnhashedOpens = kept
 		}
 	}
+	touched += readsTheTraceMissed(processes, dsCache, order)
 	// Anything fanotify saw that no process claimed → fanotify-only.
 	for path, h := range hexCache {
 		if !claimed[path] {
@@ -727,4 +728,62 @@ func (o *fanotifyOrder) writerReadsAfterClose(p *ProcessInfo, path string) bool 
 		reads++
 	}
 	return reads > 0
+}
+
+// readsTheTraceMissed gives a build process the digest of a written path
+// fanotify saw it open, every time after the path's last close-write
+// (fanotifyOrder.readers), when the trace has no record of the process
+// opening the path at all. The ptrace tracer records no open it cannot name:
+// a task sharing the descriptor table that frees a descriptor while the open
+// runs leaves it counted unproven and unrecorded. fanotify named the file
+// from the descriptor the kernel handed it, and the handler keeps a digest of
+// such a path only from an open after that close-write, re-read at harvest:
+// the bytes the process read. Without this a written path whose only reader
+// went unrecorded was no material and no fanotify-only read either, since
+// the writer's open claims it. It returns how many entries it added.
+func readsTheTraceMissed(processes []ProcessInfo, dsCache map[string]cryptoutil.DigestSet, order *fanotifyOrder) int {
+	if order == nil || len(order.readers) == 0 {
+		return 0
+	}
+	byPid := make(map[int]int, len(processes))
+	for i := range processes {
+		byPid[processes[i].ProcessID] = i
+	}
+	added := 0
+	for path, readers := range order.readers {
+		ds, ok := dsCache[path]
+		if !ok {
+			continue
+		}
+		for pid := range readers {
+			i, ok := byPid[pid]
+			if !ok || processes[i].recordsOpenOf(path) {
+				continue
+			}
+			if processes[i].OpenedFiles == nil {
+				processes[i].OpenedFiles = make(map[string]cryptoutil.DigestSet)
+			}
+			processes[i].OpenedFiles[path] = ds
+			processes[i].noteDigestFrom(path, order.digestFile(path))
+			added++
+		}
+	}
+	return added
+}
+
+// recordsOpenOf reports whether the trace recorded any open of path by this
+// process: a read (hashed or not) or an open with write intent.
+func (rec *ProcessInfo) recordsOpenOf(path string) bool {
+	if _, ok := rec.OpenedFiles[path]; ok {
+		return true
+	}
+	if rec.wroteOpen(path) {
+		return true
+	}
+	for _, u := range rec.UnhashedOpens {
+		if u.Path == path {
+			return true
+		}
+	}
+	return false
 }
