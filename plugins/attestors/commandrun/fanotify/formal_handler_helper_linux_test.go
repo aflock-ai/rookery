@@ -233,8 +233,9 @@ func runFormalHandlerCase(t *testing.T, tc formalHandlerCase, pids formalPids, s
 	}
 
 	// FAN-4: cilock's own open takes no lock. Held here, any lock on that
-	// path blocks handleEvent past the limit below.
-	if e.self {
+	// path blocks handleEvent past the limit below. A close-write in its name
+	// marks the file written (digestMu), and nothing waits on a notification.
+	if e.self && e.kind != "closeWrite" {
 		h.digestMu.Lock()
 		h.ignoreMu.Lock()
 		defer h.digestMu.Unlock()

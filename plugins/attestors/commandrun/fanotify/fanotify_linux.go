@@ -1409,7 +1409,22 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 	// would make the handler block on a permission event of its own — the
 	// classic fanotify self-deadlock — and under load it strands the whole
 	// worker pool. A permission event from our own PID is released at once.
+	//
+	// A close-write in our name is still a close of the build's file: reading
+	// a tracee's /proc/<pid>/fd/<n> takes a reference on its open file for a
+	// moment (fget_task), and when the tracee closes the file meanwhile our
+	// release is the last one, so the kernel queues its FAN_CLOSE_WRITE with
+	// our pid. The file changed and its last writer is done: it is marked
+	// written, as any close is, and nothing is hashed for it here.
 	if int(meta.Pid) == h.selfPID {
+		if isCloseWrite {
+			if f := readEventFile(meta.Fd); f.path != "" {
+				h.markWritten(f.path, f.id, seq)
+			} else {
+				h.closeUnrecorded.Store(true)
+			}
+			h.unignoreFD(meta.Fd)
+		}
 		respondIfPerm()
 		return
 	}
