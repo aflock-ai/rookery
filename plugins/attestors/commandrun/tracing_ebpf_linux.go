@@ -1482,6 +1482,7 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 
 	procInfo := pctx.recordForExec(processOf(ev.PID, ev.TGID))
 	procInfo.ParentPID = int(ev.PPID)
+	procInfo.execFromEntry = ev.FromEntry
 	if ev.Comm != "" {
 		procInfo.Comm = ev.Comm
 	}

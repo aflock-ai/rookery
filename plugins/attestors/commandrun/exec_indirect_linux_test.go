@@ -191,6 +191,30 @@ func TestEBPFExec_DescriptorExecWithoutAKernelNameIsWithheldAndCounted(t *testin
 	}
 }
 
+// #16847: which probe recorded an exec is a property of that record, not of
+// the trace. A tracepoint exec whose argv the kernel did not deliver raises
+// the trace-wide execCmdlinesUnread exactly as a fallback exec does, so only
+// the record's own flag tells the two apart; and a later exec on the same pid
+// carries its own event's flag, never the previous image's.
+func TestEBPFExec_RecordKnowsWhetherTheFallbackRecordedIt(t *testing.T) {
+	dead := reapedPID(t)
+	prog := execHashTestProgram(t, "provenance")
+	pctx := newDigestTestContext(t)
+	entry := indirectExecEvent(dead, prog, "", 0, 0)
+	entry.FromEntry = true
+	if pi := runExec(pctx, entry); !pi.execFromEntry {
+		t.Fatal("an exec recorded from the syscall-entry fallback is not marked as such")
+	}
+	unread := indirectExecEvent(dead, prog, "", 0, 0)
+	unread.ArgvUnread = true
+	if pi := runExec(pctx, unread); pi.execFromEntry {
+		t.Fatal("a tracepoint exec on a pid the fallback recorded before keeps the fallback mark")
+	}
+	if pctx.execCmdlinesUnread != 1 {
+		t.Fatalf("execCmdlinesUnread = %d, want 1: the tracepoint exec with unread argv is the mixed case", pctx.execCmdlinesUnread)
+	}
+}
+
 // An exec the trace names but holds no image digest for makes the exec
 // dimension incomplete (execs-undigested), and so does a withheld one.
 func TestEBPFExec_UndigestedExecsAreAGap(t *testing.T) {

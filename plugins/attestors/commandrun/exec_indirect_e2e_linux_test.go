@@ -87,8 +87,8 @@ func TestEBPF_E2E_DescriptorExecsNameTheirImage(t *testing.T) {
 					t.Fatalf("program=%q digest=%v with execsUndigested 0: an exec the trace cannot identify, claimed complete",
 						img.Program, img.ProgramDigest)
 				}
-				if rc.execCmdlinesUnread == 0 && rc.openWitness.Attached {
-					t.Fatalf("program=%q digest=%v on a kernel with the exec tracepoint and security_file_open attached",
+				if !img.execFromEntry && rc.openWitness.Attached {
+					t.Fatalf("program=%q digest=%v recorded by the exec tracepoint with security_file_open attached",
 						img.Program, img.ProgramDigest)
 				}
 				return
@@ -152,7 +152,7 @@ func TestEBPF_E2E_DescriptorExecsNameTheirImage(t *testing.T) {
 		if rec == nil {
 			t.Fatal("the nested script exec is in no process record")
 		}
-		if msg := nestedOuterVerdict(rec, rc.Summary, rc.execCmdlinesUnread, sha256Hex(t, []byte(outerBody))); msg != "" {
+		if msg := nestedOuterVerdict(rec, rc.Summary, sha256Hex(t, []byte(outerBody))); msg != "" {
 			t.Fatal(msg)
 		}
 	})
@@ -193,17 +193,19 @@ func TestEBPF_E2E_DescriptorExecsNameTheirImage(t *testing.T) {
 // not. With the exec tracepoint the identity is the first file the exec
 // opened, which is inner, so outer's digest must be withheld and counted.
 // The syscall-entry fallback has no identity and hashes the path the caller
-// named (execProgramHash.digestAt). Its events carry no argv, so a trace with
-// execCmdlinesUnread 0 had the tracepoint for every exec.
-func nestedOuterVerdict(rec *ProcessInfo, sum *TraceSummary, cmdlinesUnread uint64, outerDigest string) string {
+// named (execProgramHash.digestAt). Which of the two recorded rec is rec's own
+// flag: the trace-wide execCmdlinesUnread also counts tracepoint execs whose
+// argv the kernel did not deliver, so another exec could stand in for this
+// one (#16847).
+func nestedOuterVerdict(rec *ProcessInfo, sum *TraceSummary, outerDigest string) string {
 	if rec.ProgramDigest == nil {
 		if sum == nil || sum.Diagnostics.ExecsUndigested == 0 {
 			return "the nested script exec was withheld but not counted in execsUndigested"
 		}
 		return ""
 	}
-	if cmdlinesUnread == 0 {
-		return fmt.Sprintf("outer recorded with digest %s on a kernel with the exec tracepoint: its identity cannot be established",
+	if !rec.execFromEntry {
+		return fmt.Sprintf("outer recorded with digest %s by the exec tracepoint: its identity cannot be established",
 			firstHex(rec.ProgramDigest))
 	}
 	if got := firstHex(rec.ProgramDigest); got != outerDigest {
@@ -223,20 +225,25 @@ func TestNestedOuterVerdict(t *testing.T) {
 	}
 	counted := &TraceSummary{}
 	counted.Diagnostics.ExecsUndigested = 1
+	unread := &TraceSummary{}
+	unread.Diagnostics.ExecCmdlinesUnread = 1
 	for _, c := range []struct {
 		name     string
 		digest   cryptoutil.DigestSet
 		sum      *TraceSummary
-		unread   uint64
+		entry    bool
 		accepted bool
 	}{
-		{"withheld and counted", nil, counted, 0, true},
-		{"withheld, not counted", nil, &TraceSummary{}, 0, false},
-		{"digest with the tracepoint", digestOf("outer"), counted, 0, false},
-		{"fallback path hash of outer", digestOf("outer"), &TraceSummary{}, 1, true},
-		{"fallback, another file's digest", digestOf("inner"), counted, 1, false},
+		{"withheld and counted", nil, counted, false, true},
+		{"withheld, not counted", nil, &TraceSummary{}, false, false},
+		{"digest with the tracepoint", digestOf("outer"), counted, false, false},
+		// The mixed case: another exec's unread argv, counted trace-wide,
+		// says nothing about this record, which the tracepoint recorded.
+		{"tracepoint digest beside unread cmdlines elsewhere", digestOf("outer"), unread, false, false},
+		{"fallback path hash of outer", digestOf("outer"), &TraceSummary{}, true, true},
+		{"fallback, another file's digest", digestOf("inner"), counted, true, false},
 	} {
-		got := nestedOuterVerdict(&ProcessInfo{ProgramDigest: c.digest}, c.sum, c.unread, outer)
+		got := nestedOuterVerdict(&ProcessInfo{ProgramDigest: c.digest, execFromEntry: c.entry}, c.sum, outer)
 		if (got == "") != c.accepted {
 			t.Errorf("%s: verdict %q, want accepted=%v", c.name, got, c.accepted)
 		}
@@ -273,8 +280,8 @@ func execIndirectScript(t *testing.T, mode string) {
 			if rc.Summary == nil || rc.Summary.Diagnostics.ExecsUndigested == 0 {
 				t.Fatalf("script exec recorded with no digest and execsUndigested 0")
 			}
-			if mode != "failed-first" && rc.execCmdlinesUnread == 0 && rc.openWitness.Attached {
-				t.Fatalf("script exec undigested on a kernel with the exec tracepoint and security_file_open attached")
+			if mode != "failed-first" && !p.execFromEntry && rc.openWitness.Attached {
+				t.Fatalf("script exec undigested, recorded by the exec tracepoint with security_file_open attached")
 			}
 			return
 		}

@@ -1061,6 +1061,12 @@ type ProcessInfo struct {
 	Network          *NetworkActivity `json:"network,omitempty"`
 	FileOps          *FileActivity    `json:"fileOps,omitempty"`
 	SyscallEvents    []SyscallEvent   `json:"syscallEvents,omitempty"`
+	// execFromEntry: the eBPF tracer recorded this process's latest exec from
+	// the syscall-entry kprobe fallback, which carries no identity of the
+	// image, not from the exec tracepoint or its finalize_exec twin. Not
+	// attested; it says which probe produced this record, which the
+	// trace-wide execCmdlinesUnread cannot (#16847).
+	execFromEntry bool
 	// writtenInodes are the files (st_dev, st_ino, i_generation) a write path
 	// called by this process returned > 0 on, as the kernel resolved them for
 	// that call (eBPF), or through a descriptor pinned across the call
