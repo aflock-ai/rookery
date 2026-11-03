@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "agents": [
+    {
+      "enrolled_at": "2026-11-01T01:00:00Z",
+      "platform_url": "https://platform.example.com",
+      "tenant_id": "tenant-fixture",
+      "agent_id": "agent-v2-new",
+      "refresh_credential": "fixture-refresh-agent-v2-new",
+      "trust_domain": "platform.example.com",
+      "expires_at": "2099-01-01T00:00:00Z"
+    },
+    {
+      "enrolled_at": "2026-11-01T00:00:00Z",
+      "platform_url": "https://platform.example.com",
+      "tenant_id": "tenant-fixture",
+      "agent_id": "agent-v2-old",
+      "refresh_credential": "fixture-refresh-agent-v2-old",
+      "trust_domain": "platform.example.com",
+      "expires_at": "2099-01-01T00:00:00Z"
+    }
+  ]
+}

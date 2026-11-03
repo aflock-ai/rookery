@@ -1,0 +1,13 @@
+{
+  "agents": {
+    "https://platform.example.com": {
+      "enrolled_at": "2026-11-01T00:00:00Z",
+      "platform_url": "https://platform.example.com",
+      "tenant_id": "tenant-fixture",
+      "agent_id": "agent-v1",
+      "refresh_credential": "fixture-refresh-agent-v1",
+      "trust_domain": "platform.example.com",
+      "expires_at": "2099-01-01T00:00:00Z"
+    }
+  }
+}
