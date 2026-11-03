@@ -1173,6 +1173,13 @@ type TraceSummary struct {
 	// trace_coverage.go and docs/design/trace-coverage.md.
 	Coverage *TraceCoverage `json:"coverage,omitempty"`
 
+	// ToolStateOpens names the unhashed opens of a toolchain's own state
+	// files, with the program that opened them, its digest and the mapping
+	// evidence (tool_state.go). Each is still counted in opens-unhashed:
+	// cilock cannot tell the real toolchain from a program at the same path,
+	// so only a policy that pins the toolchain's digest can admit them.
+	ToolStateOpens []ToolStateOpen `json:"toolStateOpens,omitempty"`
+
 	// InterestingPaths is a short list of paths an agent should
 	// look at first — anything outside the "normal" build paths
 	// (/etc/passwd, /proc/self/environ, etc.) or anything in the
@@ -1338,6 +1345,13 @@ type TraceDiagnostics struct {
 	// behind those bytes are already in the read set. Capture.Writers says
 	// how the ledger fared.
 	UnhashedOpensBuildWritten uint64 `json:"unhashedOpensBuildWritten,omitempty"`
+
+	// UnhashedOpensToolState counts the UnhashedOpens entries that
+	// summary.toolStateOpens names (tool_state.go): Go telemetry counters a
+	// process mapped shared and writable. They stay in UnhashedOpensTotal
+	// and in the opens-unhashed gap; a policy that pins the toolchain's
+	// digest may admit them.
+	UnhashedOpensToolState uint64 `json:"unhashedOpensToolState,omitempty"`
 
 	// ExecCmdlinesUnread counts execs whose argv the kernel did not
 	// deliver (#12594): the entry-kprobe fallback on a kernel without BTF
@@ -2167,6 +2181,9 @@ type CommandRun struct {
 	// OIDC credential variables withheld (see ci_oidc_env.go). Set by runCmd,
 	// carried in the v0.2 `_meta.childEnv` block like keyGuard.
 	childEnv *V02ChildEnv
+	// childEnv0 is the environment the wrapped command was started with;
+	// tool_state.go places the toolchain's state directories from it.
+	childEnv0 []string
 	// inheritCIOIDC is WithInheritCIOIDCCredentials: the explicit opt-out.
 	inheritCIOIDC bool
 
@@ -4381,6 +4398,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	// Built from c.Environ(), not os.Environ(): with Env still nil it applies
 	// os/exec's PWD=<Dir> rewrite, which a hand-built Env would lose.
 	c.Env = r.childEnviron(c.Environ())
+	r.childEnv0 = c.Env
 	// Snapshot the dir the tracee will actually run in, before any
 	// post-exec cwd changes happen on the parent. Used by TraceOutputs
 	// to resolve relative paths in fileOps.Writes / Renames.
@@ -4695,6 +4713,8 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.UnhashedOpensTotal = unhashedTotal
 			r.Summary.Diagnostics.UnhashedOpensPseudoFS = unhashedPseudo
 			r.Summary.Diagnostics.UnhashedOpensBuildWritten = unhashedBuilt
+			r.Summary.ToolStateOpens = collectToolStateOpens(r.Processes, toolStateRules(r.childEnv0))
+			r.Summary.Diagnostics.UnhashedOpensToolState = toolStateOpenCount(r.Summary.ToolStateOpens)
 			r.Summary.Diagnostics.HashFailureSilentDrops = r.hashSilentByDigest + r.hashSilentByDedup
 			r.Summary.Diagnostics.CacheReadsRecorded = r.cacheReadsRecorded
 			r.Summary.Diagnostics.ExecCmdlinesUnread = r.execCmdlinesUnread
