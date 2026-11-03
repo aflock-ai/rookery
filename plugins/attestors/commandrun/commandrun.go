@@ -1360,8 +1360,13 @@ type TraceDiagnostics struct {
 	// EBPFNamesMismatched and EBPFNamesCheckedLate counted names checked by a
 	// stat after the call. Nothing sets them since #13623 named mutations in
 	// the kernel; they stay so the predicate's shape does not change.
-	EBPFNamesMismatched  uint64 `json:"ebpfNamesMismatched,omitempty"`
-	EBPFNamesUnverified  uint64 `json:"ebpfNamesUnverified,omitempty"`
+	EBPFNamesMismatched uint64 `json:"ebpfNamesMismatched,omitempty"`
+	EBPFNamesUnverified uint64 `json:"ebpfNamesUnverified,omitempty"`
+	// EBPFUnnamedRmdirs counts successful directory removals the kernel did
+	// not name (a directory nested too deep to walk). An rmdir only succeeds
+	// on an empty directory, so no file's bytes went with it: counted, and
+	// no files gap, unlike EBPFNamesUnverified.
+	EBPFUnnamedRmdirs    uint64 `json:"ebpfUnnamedRmdirs,omitempty"`
 	EBPFNamesCheckedLate uint64 `json:"ebpfNamesCheckedLate,omitempty"`
 	// EBPFMmapsUnnamed counts file-backed mmap reads whose file the eBPF
 	// tracer could not name (a descriptor it never saw opened: dup2'd, or
@@ -2252,6 +2257,7 @@ type CommandRun struct {
 	execCmdlinesUnread uint64
 	// ebpfNamesUnverified: file mutations the kernel did not name (#13623).
 	ebpfNamesUnverified uint64
+	ebpfUnnamedRmdirs   uint64
 	ebpfMmapsUnnamed    uint64
 	// ebpfSendHookAttached: the security_socket_sendmsg probe attached (#14821).
 	ebpfSendHookAttached bool
@@ -4682,6 +4688,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 				r.Summary.Diagnostics.ExecsUndigested = countExecsUndigested(r.Processes, r.execImagesUnnamed)
 			}
 			r.Summary.Diagnostics.EBPFNamesUnverified = r.ebpfNamesUnverified
+			r.Summary.Diagnostics.EBPFUnnamedRmdirs = r.ebpfUnnamedRmdirs
 			r.Summary.Diagnostics.EBPFMmapsUnnamed = r.ebpfMmapsUnnamed
 			r.Summary.Diagnostics.EBPFSendHookAttached = r.ebpfSendHookAttached
 			r.Summary.Diagnostics.EBPFWriteHooksMissing = r.writeHooksMissing

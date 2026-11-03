@@ -979,6 +979,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.execCmdlinesTruncated = pctx.execCmdlinesTruncated
 	r.execImagesUnnamed = pctx.execImagesUnnamed
 	r.ebpfNamesUnverified = pctx.ebpfNamesUnverified
+	r.ebpfUnnamedRmdirs = pctx.ebpfUnnamedRmdirs
 	r.ebpfMmapsUnnamed = pctx.ebpfMmapsUnnamed
 	r.writtenFilesRecorded = pctx.writtenFilesRecorded
 	pctx.mu.Unlock()
@@ -1803,6 +1804,16 @@ func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 		want |= ebpf.KNamePath2
 	}
 	if ev.KName&want != want {
+		// A successful rmdir removed an empty directory: no file's bytes,
+		// read or written, went with it, so an unnamed one is counted apart
+		// and is no files gap (Cole, 2026-11-02; gnulib's getcwd-path-max
+		// test removes 1,309 directories nested past PATH_MAX, which no
+		// walk can name). A refused one returned above. Any other unnamed
+		// operation, an unlink of a file included, stays unproven.
+		if ev.Op == ebpf.EVT_UNLINKAT && ev.Flags&unix.AT_REMOVEDIR != 0 {
+			pctx.ebpfUnnamedRmdirs++
+			return
+		}
 		pctx.ebpfNamesUnverified++
 		return
 	}

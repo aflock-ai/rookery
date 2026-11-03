@@ -172,6 +172,9 @@ type ptraceContext struct {
 	// ebpfNamesUnverified is the eBPF backend's counterpart
 	// (recordEBPFFileOp): mutations the kernel did not name (#13623).
 	ebpfNamesUnverified uint64
+	// ebpfUnnamedRmdirs: successful directory removals the kernel did not
+	// name (recordEBPFFileOp); counted, no files gap.
+	ebpfUnnamedRmdirs uint64
 	// ebpfMmapsUnnamed counts file-backed mmaps (recordEBPFSecurity) whose
 	// descriptor the tracer could not name: the read is real and its file
 	// is unknown (#15576).
