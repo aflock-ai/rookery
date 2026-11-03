@@ -27,6 +27,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -292,5 +293,47 @@ func TestLineagePlacesPreStartEvents(t *testing.T) {
 	}
 	if s := h.GetStats(); s.PreStartEvents != 2 || s.PreStartBuild != 1 || s.PreStartUndecided != 0 {
 		t.Fatalf("stats %+v: want PreStartEvents 2, PreStartBuild 1, PreStartUndecided 0", s)
+	}
+}
+
+// Under the ptrace tracer a tracee cilock has reaped as its tracer goes back
+// to its real parent as a zombie, with TracerPid 0, until that parent reaps
+// it. Its last close-write can be read in that window. It exited: the close
+// is held for the close record like any exited closer's, never decided
+// foreign by a TracerPid it no longer has (tclimb A/A: a JVM's close in about
+// 1 of 8 runs, counted as a disputed lineage).
+func TestAZombieSenderIsAnExitedCloserNotAForeignOne(t *testing.T) {
+	root := t.TempDir()
+	h := newLineageHandler(t, root)
+	startAdmittedGroupLeader(t, h)
+	// A zombie: started and exited, never waited for.
+	z := exec.Command("/bin/true")
+	if err := startArmed(z); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = z.Wait() })
+	pid := z.Process.Pid
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err == nil && strings.Contains(string(b), ") Z ") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d never became a zombie: %s %v", pid, b, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	h.buildTracer.Store(int64(os.Getpid())) // cilock's tracer thread; the zombie has TracerPid 0
+
+	out := filepath.Join(root, "zombie.out")
+	writeFile(t, out, []byte("closed while exiting\n"))
+	deliverCloseWrite(t, h, out, pid)
+	if s := h.GetStats(); s.LineageRejected != 0 || s.LineageDisputed != 0 {
+		t.Fatalf("stats %+v: a zombie sender was decided foreign by its TracerPid", s)
+	}
+	build, foreign := h.AttributeExitedClosers(func(ExitedClose) bool { return true })
+	if len(build) != 1 || build[0].Path != out {
+		t.Fatalf("a zombie closer's close-write was not held for the close record: build %v foreign %v", build, foreign)
 	}
 }

@@ -816,17 +816,35 @@ func (h *Handler) ownTracerOf(pid int) int64 {
 
 // procTracerPid returns the TracerPid line of /proc/<pid>/status: the tid of
 // the thread tracing pid, or 0.
+//
+// A zombie (State Z, or X while it is torn down) has exited: a tracee the
+// tracer has reaped goes back to its real parent with TracerPid 0 until that
+// parent reaps it, so its TracerPid says nothing about whose it was. It
+// answers ESRCH, as a pid that is gone does, and the caller holds its close for
+// the close record (errSenderGone).
 func procTracerPid(pid int) (int, error) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err != nil {
 		return 0, err
 	}
+	tracer, found := 0, false
 	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "State:"); ok {
+			if st := strings.TrimSpace(v); strings.HasPrefix(st, "Z") || strings.HasPrefix(st, "X") {
+				return 0, fmt.Errorf("/proc/%d/status: %s: %w", pid, st, unix.ESRCH)
+			}
+		}
 		if v, ok := strings.CutPrefix(line, "TracerPid:"); ok {
-			return strconv.Atoi(strings.TrimSpace(v))
+			if tracer, err = strconv.Atoi(strings.TrimSpace(v)); err != nil {
+				return 0, err
+			}
+			found = true
 		}
 	}
-	return 0, fmt.Errorf("/proc/%d/status: no TracerPid", pid)
+	if !found {
+		return 0, fmt.Errorf("/proc/%d/status: no TracerPid", pid)
+	}
+	return tracer, nil
 }
 
 // EnvVarIgnoreOnce controls "hash each inode once" — after hashing an
