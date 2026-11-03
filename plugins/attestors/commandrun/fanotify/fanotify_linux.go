@@ -165,6 +165,9 @@ type Stats struct {
 	CloseWritesNoFd uint64
 	// PreStartWindowNanos is the time from arming the marks to SetBuildPgid.
 	PreStartWindowNanos uint64
+	// PermWait is how long openers waited on the handler's permission
+	// responses (permClock): the trace overhead fanotify put on the build.
+	PermWait PermWait
 	// ExitedClosesUnrecorded counts close-writes whose closer had exited
 	// that the handler could not hold for attribution (the MaxDigests cap).
 	// Each also counts as a close that may have gone unrecorded.
@@ -316,6 +319,7 @@ type Handler struct {
 	runMu    sync.Mutex
 	running  sync.WaitGroup
 	stats    statsAtomic
+	perm     permClock
 	digestMu sync.Mutex
 	digests  map[string][32]byte
 	// closeWriteDigests holds the FINAL content hash of files the tracee
@@ -1011,7 +1015,7 @@ func (h *Handler) Run(ctx context.Context) (err error) {
 		go func() {
 			defer wg.Done()
 			for e := range work {
-				h.handleEvent(&e.meta, e.seq)
+				h.handleEventAt(&e.meta, e.seq, e.readAt)
 				if e.meta.Fd >= 0 {
 					h.finish()
 				}
@@ -1224,6 +1228,7 @@ func (h *Handler) drainQueued(buf []byte, work chan<- queuedEvent) {
 // but writes to a channel instead of handling inline.
 func (h *Handler) processBatchToWorkers(data []byte, work chan<- queuedEvent) {
 	const metadataSize = 24
+	readAt := time.Now() // one clock read per read(2), for permClock
 	for len(data) >= metadataSize {
 		var meta unix.FanotifyEventMetadata
 		meta.Event_len = binary.LittleEndian.Uint32(data[0:])
@@ -1240,7 +1245,12 @@ func (h *Handler) processBatchToWorkers(data []byte, work chan<- queuedEvent) {
 		if meta.Fd >= 0 {
 			h.inflight.Add(1)
 		}
-		work <- queuedEvent{meta: meta, seq: h.seq.Add(1)}
+		e := queuedEvent{meta: meta, seq: h.seq.Add(1)}
+		if meta.Fd >= 0 && meta.Mask&unix.FAN_OPEN_PERM != 0 {
+			e.readAt = readAt
+			h.perm.begin(readAt)
+		}
+		work <- e
 		data = data[meta.Event_len:]
 	}
 }
@@ -1321,10 +1331,24 @@ type heldDigest struct {
 type queuedEvent struct {
 	meta unix.FanotifyEventMetadata
 	seq  uint64
+	// readAt is when the read(2) that returned a permission event came
+	// back, zero for any other event; permClock has begun it.
+	readAt time.Time
 }
 
 // handleEvent is handleOne for the event the kernel queued seq-th.
 func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
+	h.handleEventAt(meta, seq, time.Time{})
+}
+
+// handleEventAt is handleEvent for an event read at readAt. A permission
+// event with a read time is ended in permClock when it returns: every path
+// through here responds to a permission event, and nothing but the event
+// fd's close follows the response.
+func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, readAt time.Time) {
+	if !readAt.IsZero() {
+		defer func() { h.perm.end(readAt, time.Now()) }()
+	}
 	h.stats.EventsReceived.Add(1)
 
 	start := time.Now()
@@ -1520,7 +1544,11 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	// times out a FAN_OPEN_PERM wait, so the response must never be gated on
 	// an unbounded read. On budget expiry we release the opener anyway and
 	// record a coverage gap (HashDeadlines) instead of stranding it.
+	hashStart := time.Now()
 	digest, nBytes, err := h.hashWithDeadline(int(meta.Fd))
+	if isOpenPerm && !readAt.IsZero() {
+		h.perm.addHash(time.Since(hashStart))
+	}
 	if err != nil {
 		if errors.Is(err, errHashDeadline) {
 			h.stats.HashDeadlines.Add(1)
@@ -2677,7 +2705,9 @@ func hashRegularFileID(path string) (digest [32]byte, id fileID, res rehashResul
 
 // GetStats returns a snapshot of operational counters.
 func (h *Handler) GetStats() Stats {
-	return h.stats.toStats()
+	s := h.stats.toStats()
+	s.PermWait = h.perm.snapshot()
+	return s
 }
 
 // clearWake resets the eventfd counter. One read takes the whole count;
