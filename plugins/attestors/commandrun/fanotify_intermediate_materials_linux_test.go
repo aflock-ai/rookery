@@ -176,7 +176,7 @@ func TestFanotify_WriterReadBackCarriesTheDigest(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0o755)
 	f := filepath.Join(dir, "made")
-	rc := runUnderEBPFRun(t, []string{"/bin/sh", "-c", fmt.Sprintf(`printf built > %[1]s; read x < %[1]s; [ "$x" = built ]`, f)})
+	rc := runUnderEBPFRun(t, []string{"/bin/sh", "-c", `printf built > "$1"; read x < "$1"; [ "$x" = built ]`, "sh", f})
 	if rc.ExitCode != 0 {
 		t.Fatalf("exit %d: %s", rc.ExitCode, rc.Stderr)
 	}

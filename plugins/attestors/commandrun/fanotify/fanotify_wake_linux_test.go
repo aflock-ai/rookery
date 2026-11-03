@@ -174,8 +174,8 @@ func cancelKeepsQueuedEvents(t *testing.T, files int, delay time.Duration) int {
 	done := make(chan struct{})
 	go func() { _ = h.Run(ctx); close(done) }()
 	waitInPoll()
-	script := fmt.Sprintf(`for i in $(seq 1 %d); do echo "content $i" > %s/out$i; done`, files, mnt)
-	writer := exec.Command("sh", "-c", script)
+	script := fmt.Sprintf(`for i in $(seq 1 %d); do echo "content $i" > "$1/out$i"; done`, files)
+	writer := exec.Command("sh", "-c", script, "sh", mnt)
 	var out bytes.Buffer
 	writer.Stdout, writer.Stderr = &out, &out
 	if err := runArmed(asBuild(writer)); err != nil {
@@ -225,7 +225,7 @@ func TestHandler_StopNeverStrandsAnOpener(t *testing.T) {
 	done := make(chan struct{})
 	go func() { _ = h.Run(ctx); close(done) }()
 	waitInPoll()
-	child := exec.Command("sh", "-c", fmt.Sprintf(`for i in $(seq 1 3000); do cat %s >/dev/null; done`, file))
+	child := exec.Command("sh", "-c", `for i in $(seq 1 3000); do cat "$1" >/dev/null; done`, "sh", file)
 	if err := startArmed(asBuild(child)); err != nil {
 		t.Fatal(err)
 	}

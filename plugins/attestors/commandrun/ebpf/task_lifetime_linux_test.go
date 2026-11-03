@@ -16,7 +16,6 @@
 package ebpf
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,7 +51,12 @@ func TestHeaderCarriesTaskLifetimes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dir := t.TempDir()
+	// A space and shell metacharacters in the directory: the paths reach the
+	// script as positional parameters, never as script text.
+	dir := filepath.Join(t.TempDir(), "a b;$(x)")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	marker := filepath.Join(dir, "marker")
 	target := filepath.Join(dir, "target")
 	for _, p := range []string{marker, target} {
@@ -62,8 +66,8 @@ func TestHeaderCarriesTaskLifetimes(t *testing.T) {
 	}
 	// The redirect is the shell's own open; the trailing true keeps the
 	// shell from exec'ing the second cat in its own process.
-	script := fmt.Sprintf(": < %s; /bin/cat %s >/dev/null; /bin/cat %s >/dev/null; true", marker, target, target)
-	if out, err := exec.Command("/bin/sh", "-c", script).CombinedOutput(); err != nil {
+	script := `: < "$1"; /bin/cat "$2" >/dev/null; /bin/cat "$2" >/dev/null; true`
+	if out, err := exec.Command("/bin/sh", "-c", script, "sh", marker, target).CombinedOutput(); err != nil {
 		t.Fatalf("sh: %v: %s", err, out)
 	}
 

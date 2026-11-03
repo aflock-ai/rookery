@@ -109,35 +109,51 @@ func TestEBPFExec_ResolveExecRelativeLeavesOtherNamesAlone(t *testing.T) {
 	}
 }
 
-// A `..` name through a symlinked directory (node_modules/.bin/tsc) is joined,
-// not cleaned: lexical cleaning of ".." across a symlink names another file.
+// A `..` name through a symlinked directory (node_modules/.bin/tsc from a
+// linked workspace package) is joined, not cleaned: lexical cleaning of ".."
+// across a symlink names another file. The cwd here is a link into ws/, and
+// the lexically cleaned name holds a decoy; only the kernel's walk reaches
+// the tsc that was exec'd.
 func TestEBPFExec_RelativeDotDotNameIsJoinedNotCleaned(t *testing.T) {
 	dead := reapedPID(t)
 	root := t.TempDir()
-	bin := filepath.Join(root, "node_modules", ".bin")
-	work := filepath.Join(root, "packages", "ui")
-	for _, d := range []string{bin, work} {
+	bin := filepath.Join(root, "ws", "node_modules", ".bin")
+	pkg := filepath.Join(root, "ws", "packages", "ui")
+	decoyBin := filepath.Join(root, "node_modules", ".bin")
+	for _, d := range []string{bin, pkg, decoyBin, filepath.Join(root, "links")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	tsc := filepath.Join(bin, "tsc")
-	if err := os.WriteFile(tsc, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+	work := filepath.Join(root, "links", "ui")
+	if err := os.Symlink(pkg, work); err != nil {
 		t.Fatal(err)
+	}
+	const body = "#!/usr/bin/env node\n// tsc\n"
+	tsc := filepath.Join(bin, "tsc")
+	if err := os.WriteFile(tsc, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(decoyBin, "tsc"), []byte("decoy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const name = "../../node_modules/.bin/tsc"
+	if filepath.Join(work, name) != filepath.Join(decoyBin, "tsc") {
+		t.Fatalf("setup: the cleaned name %q must be the decoy", filepath.Join(work, name))
 	}
 	var st syscall.Stat_t
 	if err := syscall.Stat(tsc, &st); err != nil {
 		t.Fatal(err)
 	}
-	ev := execEvent(uint32(dead), "../../node_modules/.bin/tsc", "tsc", "tsc\x00")
+	ev := execEvent(uint32(dead), name, "tsc", "tsc\x00")
 	ev.ImageIno, ev.ImageDev, ev.ImageIDValid = st.Ino, st.Dev, true
 
 	ev.Filename = resolveExecRelative(ev, []string{work})
-	if want := work + "/../../node_modules/.bin/tsc"; ev.Filename != want {
+	if want := work + "/" + name; ev.Filename != want {
 		t.Fatalf("resolved to %q, want %q", ev.Filename, want)
 	}
 	pi := runExec(newDigestTestContext(t), ev)
-	if pi.ProgramDigest == nil {
-		t.Fatal("the relative tsc exec was left undigested")
+	if got, want := firstHex(pi.ProgramDigest), sha256Hex(t, []byte(body)); got != want {
+		t.Fatalf("ProgramDigest = %s, want the exec'd tsc's %s (program %q)", got, want, pi.Program)
 	}
 }

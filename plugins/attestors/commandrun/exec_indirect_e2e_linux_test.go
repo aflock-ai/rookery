@@ -20,6 +20,7 @@
 package commandrun
 
 import (
+	"crypto"
 	"fmt"
 	"io"
 	"os"
@@ -31,6 +32,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -120,7 +122,8 @@ func TestEBPF_E2E_DescriptorExecsNameTheirImage(t *testing.T) {
 	// inner's; were it taken as the identity, replacing outer's pathname with
 	// a link to inner before cilock hashed it would record inner's bytes as
 	// what the caller ran (Codex round 6). Outer's digest is withheld and
-	// counted; inner's digest never stands for outer.
+	// counted; inner's digest never stands for outer. A kernel without the
+	// exec tracepoint may record outer's path hash (nestedOuterVerdict).
 	t.Run("nested-path", func(t *testing.T) {
 		dir := t.TempDir()
 		inner := filepath.Join(dir, "inner.sh")
@@ -129,7 +132,8 @@ func TestEBPF_E2E_DescriptorExecsNameTheirImage(t *testing.T) {
 			t.Fatal(err)
 		}
 		outer := filepath.Join(dir, "outer")
-		if err := os.WriteFile(outer, []byte("#!"+inner+"\n"), 0o755); err != nil {
+		outerBody := "#!" + inner + "\n"
+		if err := os.WriteFile(outer, []byte(outerBody), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv(execIndirectHelperEnv, "script:"+outer)
@@ -148,11 +152,8 @@ func TestEBPF_E2E_DescriptorExecsNameTheirImage(t *testing.T) {
 		if rec == nil {
 			t.Fatal("the nested script exec is in no process record")
 		}
-		if rec.ProgramDigest != nil {
-			t.Fatalf("outer recorded with digest %s: its identity cannot be established", firstHex(rec.ProgramDigest))
-		}
-		if rc.Summary == nil || rc.Summary.Diagnostics.ExecsUndigested == 0 {
-			t.Fatal("the nested script exec was withheld but not counted in execsUndigested")
+		if msg := nestedOuterVerdict(rec, rc.Summary, rc.execCmdlinesUnread, sha256Hex(t, []byte(outerBody))); msg != "" {
+			t.Fatal(msg)
 		}
 	})
 
@@ -185,6 +186,61 @@ func TestEBPF_E2E_DescriptorExecsNameTheirImage(t *testing.T) {
 			t.Fatal("the descriptor exec of an interpreted file was not counted in execsUndigested")
 		}
 	})
+}
+
+// nestedOuterVerdict judges the record of a nested #! script exec (outer,
+// whose interpreter is another script): "" when it is acceptable, else why
+// not. With the exec tracepoint the identity is the first file the exec
+// opened, which is inner, so outer's digest must be withheld and counted.
+// The syscall-entry fallback has no identity and hashes the path the caller
+// named (execProgramHash.digestAt). Its events carry no argv, so a trace with
+// execCmdlinesUnread 0 had the tracepoint for every exec.
+func nestedOuterVerdict(rec *ProcessInfo, sum *TraceSummary, cmdlinesUnread uint64, outerDigest string) string {
+	if rec.ProgramDigest == nil {
+		if sum == nil || sum.Diagnostics.ExecsUndigested == 0 {
+			return "the nested script exec was withheld but not counted in execsUndigested"
+		}
+		return ""
+	}
+	if cmdlinesUnread == 0 {
+		return fmt.Sprintf("outer recorded with digest %s on a kernel with the exec tracepoint: its identity cannot be established",
+			firstHex(rec.ProgramDigest))
+	}
+	if got := firstHex(rec.ProgramDigest); got != outerDigest {
+		return fmt.Sprintf("outer recorded with digest %s by the syscall-entry fallback, want the path hash of outer %s", got, outerDigest)
+	}
+	return ""
+}
+
+func TestNestedOuterVerdict(t *testing.T) {
+	outer := sha256Hex(t, []byte("outer"))
+	digestOf := func(b string) cryptoutil.DigestSet {
+		ds, err := cryptoutil.CalculateDigestSetFromBytes([]byte(b), []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ds
+	}
+	counted := &TraceSummary{}
+	counted.Diagnostics.ExecsUndigested = 1
+	for _, c := range []struct {
+		name     string
+		digest   cryptoutil.DigestSet
+		sum      *TraceSummary
+		unread   uint64
+		accepted bool
+	}{
+		{"withheld and counted", nil, counted, 0, true},
+		{"withheld, not counted", nil, &TraceSummary{}, 0, false},
+		{"digest with the tracepoint", digestOf("outer"), counted, 0, false},
+		{"fallback path hash of outer", digestOf("outer"), &TraceSummary{}, 1, true},
+		{"fallback, another file's digest", digestOf("inner"), counted, 1, false},
+	} {
+		got := nestedOuterVerdict(&ProcessInfo{ProgramDigest: c.digest}, c.sum, c.unread, outer)
+		if (got == "") != c.accepted {
+			t.Errorf("%s: verdict %q, want accepted=%v", c.name, got, c.accepted)
+		}
+	}
 }
 
 func execIndirectScript(t *testing.T, mode string) {

@@ -64,8 +64,8 @@ func TestLineageFlagOnEveryForkInChildPidNamespace(t *testing.T) {
 	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	script := fmt.Sprintf("for i in $(seq %d); do /bin/cat %s >/dev/null & done; wait", n, target)
-	if out, err := exec.Command("unshare", "-pf", "--mount-proc", "sh", "-c", script).CombinedOutput(); err != nil {
+	script := fmt.Sprintf(`for i in $(seq %d); do /bin/cat "$1" >/dev/null & done; wait`, n)
+	if out, err := exec.Command("unshare", "-pf", "--mount-proc", "sh", "-c", script, "sh", target).CombinedOutput(); err != nil {
 		t.Skipf("unshare -pf --mount-proc: %v: %s", err, out)
 	}
 

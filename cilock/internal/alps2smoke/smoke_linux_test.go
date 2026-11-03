@@ -47,7 +47,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -159,7 +158,7 @@ const productType = "https://aflock.ai/attestations/product/v0.3"
 func runArgs(workdir, product, content string) []string {
 	args := append([]string{"run", "--step", "smoke"}, runAttestors...)
 	return append(args, "--workingdir", workdir, "--",
-		"/bin/sh", "-c", fmt.Sprintf("printf '%%s' '%s' > '%s'", content, product))
+		"/bin/sh", "-c", `printf '%s' "$1" > "$2"`, "sh", content, product)
 }
 
 // agentRun is the agent's command: cilock run, signing through the node.
