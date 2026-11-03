@@ -110,7 +110,7 @@ func TestReleasePolicyInventoryRules(t *testing.T) {
 						good := []attestation.Attestor{detached, empty}
 						bad := []attestation.Attestor{legacy}
 						if a.Type == product.Type {
-							good = []attestation.Attestor{detachedProduct, inlineProduct, emptyProduct}
+							good = productsAdmitted(t, a.RegoPolicies, detachedProduct, inlineProduct, emptyProduct)
 							bad = nil
 						} else if spec.chain {
 							bad = append(bad, omitted)
@@ -166,6 +166,20 @@ func TestReleasePolicyInventoryRules(t *testing.T) {
 			}
 		})
 	}
+}
+
+// productsAdmitted is the product predicates a step must admit. A step that
+// builds something also refuses the valid empty set (judge#16910,
+// product-nonempty); one that does not still admits it.
+func productsAdmitted(t *testing.T, mods []policy.RegoPolicy, detached, inline, empty attestation.Attestor) []attestation.Attestor {
+	t.Helper()
+	for _, m := range mods {
+		if m.Name == "product-nonempty" {
+			require.ErrorContains(t, policy.EvaluateRegoPolicy(empty, mods), "recorded no products")
+			return []attestation.Attestor{detached, inline}
+		}
+	}
+	return []attestation.Attestor{detached, inline, empty}
 }
 
 func TestReleasePolicyInventoryResolution(t *testing.T) {
