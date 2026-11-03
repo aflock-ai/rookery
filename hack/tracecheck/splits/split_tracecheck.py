@@ -31,6 +31,8 @@ FAMILIES = {
     # DEV shapes for the sealed swap-identity class (a name kept while the file behind it changes); the sealed
     # family stays undisclosed in sealed_extra.json
     "swap-identity": (6, 0),
+    # a file replaced or truncated during an open-time hash, outside the workspace and scratch (hash-once marks)
+    "hash-replace": (2, 0),
 }
 # pairs per stratum (a pair = case + case-ctl); v40 has exactly these.
 PAIR_QUOTA = {"debian-fresh": 1, "w1-Packagist": 2, "w1-cachefix": 7, "w1-gem": 2, "w1-maven": 2, "w1-npm": 3, "w1-pypi": 3}

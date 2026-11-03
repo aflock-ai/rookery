@@ -122,6 +122,14 @@ type Stats struct {
 	// trace reports it as a coverage gap (fanotify-events-lost), and the
 	// next close-write of the file retries.
 	IgnoreMarkRemoveErrors uint64
+	// HashRaces counts open-time hashes discarded because the file changed
+	// (size, mtime or ctime) between the open and the end of the hash: the
+	// bytes hashed are no state the file was in. The open is left unhashed.
+	HashRaces uint64
+	// IgnoreMarkRaces counts hash-once marks taken off again because the file
+	// changed before the mark landed: that change raised its modify before the
+	// mark existed, so nothing would have cleared it.
+	IgnoreMarkRaces uint64
 	// ForeignSkips counts permission events released WITHOUT hashing because
 	// the opener was not in the build's process group (buildPgid) — the CI
 	// runner, sibling containers, host daemons. These are not the build's
@@ -214,6 +222,8 @@ type statsAtomic struct {
 	IgnoreMarkRemoveErrors   atomic.Uint64
 	UnobservedRewriteWindows atomic.Uint64
 	SharedWritesWhileIgnored atomic.Uint64
+	HashRaces                atomic.Uint64
+	IgnoreMarkRaces          atomic.Uint64
 	ReaderFailures           atomic.Uint64
 	KernelDenials            atomic.Uint64
 	InflightStalls           atomic.Uint64
@@ -251,6 +261,8 @@ func (s *statsAtomic) toStats() Stats {
 		IgnoreMarkRemoveErrors:   s.IgnoreMarkRemoveErrors.Load(),
 		UnobservedRewriteWindows: s.UnobservedRewriteWindows.Load(),
 		SharedWritesWhileIgnored: s.SharedWritesWhileIgnored.Load(),
+		HashRaces:                s.HashRaces.Load(),
+		IgnoreMarkRaces:          s.IgnoreMarkRaces.Load(),
 		ReaderFailures:           s.ReaderFailures.Load(),
 		KernelDenials:            s.KernelDenials.Load(),
 		InflightStalls:           s.InflightStalls.Load(),
@@ -1259,17 +1271,42 @@ type fileID struct {
 }
 
 func fdFileID(fd int32) (fileID, bool) {
+	id, _, ok := fdFileState(fd)
+	return id, ok
+}
+
+// fdFileState is fdFileID, plus whether the file is still as before showed it
+// (same, by changedSince). One statx serves both, so the check after a hash
+// costs no extra call.
+func fdFileState(fd int32, before ...*syscall.Stat_t) (id fileID, same, ok bool) {
 	var stx unix.Statx_t
-	if unix.Statx(int(fd), "", unix.AT_EMPTY_PATH, unix.STATX_INO|unix.STATX_BTIME, &stx) != nil ||
-		stx.Mask&(unix.STATX_INO|unix.STATX_BTIME) != unix.STATX_INO|unix.STATX_BTIME {
-		return fileID{}, false
+	const want = unix.STATX_INO | unix.STATX_BTIME | unix.STATX_SIZE | unix.STATX_MTIME | unix.STATX_CTIME
+	if unix.Statx(int(fd), "", unix.AT_EMPTY_PATH, want, &stx) != nil {
+		return fileID{}, false, false
+	}
+	if len(before) == 1 && before[0] != nil {
+		same = stx.Mask&(unix.STATX_INO|unix.STATX_SIZE|unix.STATX_MTIME|unix.STATX_CTIME) ==
+			unix.STATX_INO|unix.STATX_SIZE|unix.STATX_MTIME|unix.STATX_CTIME &&
+			!changedSince(before[0], stx.Ino, int64(stx.Size), stx.Mtime, stx.Ctime) //nolint:gosec // st_size is non-negative
+	}
+	if stx.Mask&(unix.STATX_INO|unix.STATX_BTIME) != unix.STATX_INO|unix.STATX_BTIME {
+		return fileID{}, same, false
 	}
 	return fileID{
 		dev:       unix.Mkdev(stx.Dev_major, stx.Dev_minor),
 		ino:       stx.Ino,
 		btimeSec:  stx.Btime.Sec,
 		btimeNsec: stx.Btime.Nsec,
-	}, true
+	}, same, true
+}
+
+// changedSince reports whether a file's inode, size, mtime or ctime differ
+// from before's. A write the coarse timestamp clock cannot tell apart (same
+// size, same tick) passes; multigrain timestamps (Linux 6.13) close that.
+func changedSince(before *syscall.Stat_t, ino uint64, size int64, mtime, ctime unix.StatxTimestamp) bool {
+	return uint64(before.Ino) != ino || before.Size != size || //nolint:unconvert // Stat_t field widths differ across GOARCH
+		before.Mtim.Sec != mtime.Sec || before.Mtim.Nsec != int64(mtime.Nsec) ||
+		before.Ctim.Sec != ctime.Sec || before.Ctim.Nsec != int64(ctime.Nsec)
 }
 
 // heldDigest is one open-time digest: the file it was read from and the queue
@@ -1440,7 +1477,7 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 		if h.ignoreOnce && isOpenPerm {
 			var st syscall.Stat_t
 			if syscall.Fstat(int(meta.Fd), &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG {
-				h.maybeIgnoreInode(statInode(&st), realPath, true)
+				h.maybeIgnoreInode(statInode(&st), int(meta.Fd), realPath, true, nil)
 			}
 		}
 		respondIfPerm()
@@ -1496,7 +1533,15 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	h.stats.EventsHashed.Add(1)
 	h.stats.BytesHashed.Add(uint64(nBytes))
 
-	id, _ := fdFileID(meta.Fd)
+	id, same, _ := fdFileState(meta.Fd, &stat)
+	if isOpenPerm && !same {
+		// The file changed while it was hashed (or cannot be shown not to
+		// have): the digest is of no state it was in, and a hash-once mark
+		// now would outlive the change that raised its modify. Keep neither.
+		h.stats.HashRaces.Add(1)
+		respondIfPerm()
+		return
+	}
 	h.digestMu.Lock()
 	if isCloseWrite {
 		// FINAL written content → product. Authoritative (content at
@@ -1565,8 +1610,17 @@ func (h *Handler) handleEvent(meta *unix.FanotifyEventMetadata, seq uint64) {
 	// Only for a file the build cannot rewrite: a store through a shared
 	// mapping does not clear the mark, so a reread of a rewritten material
 	// would go unseen (#15568).
-	if h.ignoreOnce && isOpenPerm && !h.buildMayRewrite(realPath) {
-		h.maybeIgnoreInode(statInode(&stat), realPath, false)
+	if h.ignoreOnce && isOpenPerm && !h.buildMayRewrite(realPath) &&
+		h.maybeIgnoreInode(statInode(&stat), int(meta.Fd), realPath, false, &stat) {
+		// The file changed before the mark landed, so the bytes the opener
+		// is about to read may not be the ones hashed: the digest this open
+		// saved goes too, and the read is left to the trace as unhashed
+		// (or matched against another file's digest, which #16782 gaps).
+		h.digestMu.Lock()
+		if s, ok := h.digestSeq[realPath]; ok && s == seq && h.digestFile[realPath] == id {
+			h.dropDigestLocked(realPath)
+		}
+		h.digestMu.Unlock()
 	}
 
 	respondIfPerm()
@@ -1932,26 +1986,48 @@ func (h *Handler) unindexLocked(path string) {
 // EXPERIMENT (deletable along with EnvVarIgnoreOnce / the call site).
 // cache marks a file the handler skips as build cache (SkipHash): it is
 // never a material, so a rewrite of it loses nothing and is no window.
-func (h *Handler) maybeIgnoreInode(ino inodeKey, path string, cache bool) {
+//
+// The mark is added through the event fd, so it lands on the inode that was
+// opened (and hashed) even if a rename(2) replaced the name meanwhile: a mark
+// by path would land on the new, never-hashed file and silence its opens.
+// before, when given, is the file's state before the hash; a file changed
+// since then (before the mark landed, so its modify cleared nothing) has the
+// mark taken off again and is never marked again, and it reports true: the
+// caller then keeps no digest of this open either.
+func (h *Handler) maybeIgnoreInode(ino inodeKey, fd int, path string, cache bool, before *syscall.Stat_t) (raced bool) {
 	if ino.ino == 0 {
-		return // fstat failed earlier; can't safely dedup by inode
+		return false // fstat failed earlier; can't safely dedup by inode
 	}
 	h.ignoreMu.Lock()
 	defer h.ignoreMu.Unlock()
 	if _, done := h.ignoredInodes[ino]; done {
-		return
+		return false
 	}
 	if _, never := h.neverIgnore[ino]; never || h.neverIgnoreFull {
-		return
+		return false
 	}
-	flag, err := h.addIgnoreMark(path)
+	flag, err := h.addIgnoreMark(fd)
 	if err != nil {
 		// Not recorded, so a later event for the same inode retries.
 		h.stats.IgnoreMarkErrors.Add(1)
-		return
+		return false
 	}
-	h.ignoredInodes[ino] = ignoreMark{flag: flag, path: path, cache: cache}
+	m := ignoreMark{flag: flag, path: path, cache: cache}
+	h.ignoredInodes[ino] = m
 	h.stats.IgnoreMarksAdded.Add(1)
+	if before == nil {
+		return false
+	}
+	var now syscall.Stat_t
+	if syscall.Fstat(fd, &now) == nil && !changedSince(before, uint64(now.Ino), now.Size, //nolint:unconvert // Stat_t field widths differ across GOARCH
+		unix.StatxTimestamp{Sec: now.Mtim.Sec, Nsec: uint32(now.Mtim.Nsec)},   //nolint:gosec // tv_nsec < 1e9
+		unix.StatxTimestamp{Sec: now.Ctim.Sec, Nsec: uint32(now.Ctim.Nsec)}) { //nolint:gosec // tv_nsec < 1e9
+		return false
+	}
+	h.stats.IgnoreMarkRaces.Add(1)
+	h.removeMarkLocked(ino, m, fd, "")
+	h.blockIgnoreLocked(ino)
+	return true
 }
 
 // buildMayRewrite reports whether the traced build could rewrite the file
@@ -2187,7 +2263,8 @@ func (h *Handler) unignoreFD(fd int32) {
 	}
 }
 
-// addIgnoreMark adds the inode ignore mark for FAN_OPEN_PERM on path.
+// addIgnoreMark adds the inode ignore mark for FAN_OPEN_PERM on the file fd
+// is open on (pathname NULL: the mark names dirfd's own object).
 // FAN_MARK_IGNORE is Linux 6.0; an older kernel (RHEL 8's 4.18) rejects the
 // unknown flag with EINVAL, and every ignore mark used to fail there, so the
 // experiment was silently off and each repeat open was hashed again (#15560).
@@ -2197,15 +2274,15 @@ func (h *Handler) unignoreFD(fd int32) {
 // FAN_MARK_IGNORE differs only for directory and child events, which these
 // marks never ask about.
 // It returns the flag the mark was added with.
-func (h *Handler) addIgnoreMark(path string) (uint, error) {
+func (h *Handler) addIgnoreMark(fd int) (uint, error) {
 	if !h.legacyIgnoreMask.Load() {
-		err := fanotifyMark(h.fd, unix.FAN_MARK_ADD|unix.FAN_MARK_IGNORE, unix.FAN_OPEN_PERM, unix.AT_FDCWD, path)
+		err := fanotifyMark(h.fd, unix.FAN_MARK_ADD|unix.FAN_MARK_IGNORE, unix.FAN_OPEN_PERM, fd, "")
 		if !errors.Is(err, unix.EINVAL) {
 			return unix.FAN_MARK_IGNORE, err
 		}
 		h.legacyIgnoreMask.Store(true)
 	}
-	err := fanotifyMark(h.fd, unix.FAN_MARK_ADD|unix.FAN_MARK_IGNORED_MASK, unix.FAN_OPEN_PERM, unix.AT_FDCWD, path)
+	err := fanotifyMark(h.fd, unix.FAN_MARK_ADD|unix.FAN_MARK_IGNORED_MASK, unix.FAN_OPEN_PERM, fd, "")
 	return unix.FAN_MARK_IGNORED_MASK, err
 }
 

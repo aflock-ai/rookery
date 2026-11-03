@@ -293,6 +293,36 @@ static void fam_swap_identity(int prep){
     snprintf(PARAMS,sizeof PARAMS,"{\"shapes\":7}");
 }
 
+/* ---- family: hash-replace ---- the file behind a name changes while the tracer is still hashing an open of it, in a
+ * directory that is neither the workspace nor scratch (where a tracer may stop watching a file it has hashed once):
+ * every later read must still carry the digest of the bytes it read. The directory comes from the runner
+ * ($TRACECHECK_OUTSIDE), which makes and removes it. Each file is 1 GiB sparse, so an open-time hash takes long
+ * enough for the change to land inside it */
+static void hr_path(char *out, const char *dir, const char *name){ snprintf(out,4096,"%s/%s",dir,name); }
+static void hr_big(const char *path){ int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd<0) die("hr big"); char page[4096]; fill_random(page,sizeof page);
+    if(pwrite(fd,page,sizeof page,0)!=(ssize_t)sizeof page) die("hr pwrite"); if(ftruncate(fd,(off_t)1<<30)<0) die("hr ftruncate"); close(fd); }
+/* a child opens and reads path (recorded as id); the parent changes the file 150 ms after the child said it is about
+ * to open, while an open-time hash of 1 GiB is still running, then reads the name itself */
+static void hr_race(const char *id, const char *path, int (*change)(const char *), const char *note){ int pp[2]; if(pipe(pp)<0) die("pipe");
+    pid_t c=xfork(); if(c==0){ child_begin(id,"p0","fork"); close(pp[0]); if(write(pp[1],"g",1)!=1) _exit(1); close(pp[1]);
+        rec_read_fd(open(path,O_RDONLY),path,"record","an open whose open-time hash the file changes under; the bytes this reader got"); child_end(); }
+    close(pp[1]); char g; if(read(pp[0],&g,1)!=1) die("hr sync"); close(pp[0]); usleep(150000); if(change(path)<0) die("hr change"); wait_all();
+    rec_read_fd(open(path,O_RDONLY),path,"record",note); }
+static char HR_NEW[4096];
+static int hr_rename_over(const char *path){ int r=rename(HR_NEW,path); if(r==0) sw_rename("p0",HR_NEW,path,"rename a new file over the name during the hash"); return r; }
+static int hr_truncate(const char *path){ int r=truncate(path,4096); if(r==0) mf_access("truncate",path,NULL,"record","truncate the file to its first page during the hash"); return r; }
+static void fam_hash_replace(int prep){
+    const char *o=getenv("TRACECHECK_OUTSIDE"); char a[4096],b[4096];
+    if(!o||!*o) die("TRACECHECK_OUTSIDE (the runner makes it)");
+    hr_path(a,o,"hr-rename"); hr_path(b,o,"hr-trunc"); snprintf(HR_NEW,sizeof HR_NEW,"%s.new",a);
+    if(prep){ prep_inputs(1,1<<12); hr_big(a); hr_big(b); char buf[3000]; size_t n=1000+(size_t)rnd_range(0,1500); fill_random(buf,n); if(write_file(HR_NEW,buf,n,O_TRUNC)<0) die("hr new"); return; }
+    load_inputs();
+    /* 1. rename(2) of another file over the name during the hash: the reader holds the old file, the next open of the
+     *    name reaches the new one */ hr_race("h1",a,hr_rename_over,"reopen after the replace: the new file's bytes");
+    /* 2. truncate(2) during the hash: the bytes hashed are no state the file was ever in */ hr_race("h2",b,hr_truncate,"reopen after the truncate: the first page");
+    snprintf(PARAMS,sizeof PARAMS,"{\"shapes\":2}");
+}
+
 /* ---- family: exec-indirect (unsealed from the sealed split by Cole, 2026-10-30: 6/6 FAIL on main with false
  * completeness claims) ---- images that have no ordinary path on the exec syscall */
 static void fam_exec_indirect(int prep){
@@ -363,7 +393,7 @@ int main(int argc, char **argv){
     void (*fn)(int)=NULL;
     if(!strcmp(FAMILY,"open-family")) fn=fam_open_family; else if(!strcmp(FAMILY,"libc-matrix")) fn=fam_libc_matrix; else if(!strcmp(FAMILY,"io-uring")) fn=fam_io_uring;
     else if(!strcmp(FAMILY,"file-handle")) fn=fam_file_handle; else if(!strcmp(FAMILY,"proc-shapes")) fn=fam_proc_shapes; else if(!strcmp(FAMILY,"rw-identity")) fn=fam_rw_identity;
-    else if(!strcmp(FAMILY,"paths")) fn=fam_paths; else if(!strcmp(FAMILY,"exec-indirect")) fn=fam_exec_indirect; else if(!strcmp(FAMILY,"swap-identity")) fn=fam_swap_identity; else if(!strcmp(FAMILY,"content")) fn=fam_content; else if(!strcmp(FAMILY,"attach-races")) fn=fam_attach_races; else if(!strcmp(FAMILY,"clocks")) fn=fam_clocks;
+    else if(!strcmp(FAMILY,"paths")) fn=fam_paths; else if(!strcmp(FAMILY,"exec-indirect")) fn=fam_exec_indirect; else if(!strcmp(FAMILY,"swap-identity")) fn=fam_swap_identity; else if(!strcmp(FAMILY,"hash-replace")) fn=fam_hash_replace; else if(!strcmp(FAMILY,"content")) fn=fam_content; else if(!strcmp(FAMILY,"attach-races")) fn=fam_attach_races; else if(!strcmp(FAMILY,"clocks")) fn=fam_clocks;
     if(!fn){ fprintf(stderr,"unknown family %s\n",FAMILY); return 2; }
     fn(prep); if(!prep) mf_write(1,PARAMS[0]?PARAMS:"{}",NULL); return 0;
 }

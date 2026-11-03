@@ -38,7 +38,8 @@ VARIANTS = {
     "ia32": ["gcc", "-O1", "-Wall", "-pthread", "-m32", "-D_FILE_OFFSET_BITS=64"],
 }
 CORE_FAMILIES = ["open-family", "libc-matrix", "io-uring", "file-handle", "proc-shapes", "rw-identity", "paths", "content",
-                 "attach-races", "clocks", "exec-indirect", "swap-identity"]
+                 "attach-races", "clocks", "exec-indirect", "swap-identity", "hash-replace"]
+OUTSIDE_FAMILIES = {"hash-replace"}
 LIBC_VARIANTS = ["glibc-dynamic", "glibc-static", "musl-static", "musl-dynamic", "ia32"]
 
 LAYOUTS = {}
@@ -150,9 +151,16 @@ def run_case(case_id, family, seed, cilock, out_dir, variant="glibc-dynamic", la
     os.makedirs(out_dir, exist_ok=True)
     scen = os.path.abspath(scen_bin or os.path.join(HERE, "scenarios", "bin", variant, "scen"))
     work = tempfile.mkdtemp(prefix="tc-", dir=os.environ.get("TRACECHECK_WORKROOT", "/var/tmp"))
+    # a directory outside the workspace and every scratch root, for files a tracer may stop watching once hashed;
+    # made only for the families that use it
+    outside = ""
+    if family in OUTSIDE_FAMILIES:
+        outside_root = os.environ.get("TRACECHECK_OUTSIDEROOT", "/var/cache/tracecheck")
+        os.makedirs(outside_root, exist_ok=True)
+        outside = tempfile.mkdtemp(prefix="tc-", dir=outside_root)
     nonce = secrets.token_hex(32)
     mpath = os.path.join(out_dir, "manifest.json")
-    env = dict(os.environ, TRACECHECK_SEED=str(seed), TRACECHECK_RANGE=rng, TRACECHECK_WORK=work, TRACECHECK_MANIFEST=mpath,
+    env = dict(os.environ, TRACECHECK_SEED=str(seed), TRACECHECK_RANGE=rng, TRACECHECK_WORK=work, TRACECHECK_OUTSIDE=outside, TRACECHECK_MANIFEST=mpath,
                TRACECHECK_NONCE=nonce, TRACECHECK_VARIANT=variant)
     meta = {"case": case_id, "family": family, "seed": seed, "variant": variant, "layout": layout, "column": column or os.uname().release,
             "range": rng, "conditions": list(conditions), "capture": capture, "cilock": cilock, "cilock_sha256": sha256_file(cilock), "kernel": os.uname().release,
@@ -161,6 +169,8 @@ def run_case(case_id, family, seed, cilock, out_dir, variant="glibc-dynamic", la
     meta["prep"] = {"exit": prep.returncode, "stderr": prep.stderr[-2000:]}
     if prep.returncode:
         meta["error"] = "prep failed"
+        if outside:
+            shutil.rmtree(outside, ignore_errors=True)
         json.dump(meta, open(os.path.join(out_dir, "meta.json"), "w"), indent=1)
         v = {"case": case_id, "family": family, "column": meta["column"], "verdict": "ERROR", "counts": {}, "error": "prep failed"}
         json.dump(v, open(os.path.join(out_dir, "verdict.json"), "w"), indent=1)
@@ -212,6 +222,8 @@ def run_case(case_id, family, seed, cilock, out_dir, variant="glibc-dynamic", la
     json.dump(meta, open(os.path.join(out_dir, "meta.json"), "w"), indent=1)
     if not keep_work:
         shutil.rmtree(work, ignore_errors=True)
+        if outside:
+            shutil.rmtree(outside, ignore_errors=True)
     return v
 
 

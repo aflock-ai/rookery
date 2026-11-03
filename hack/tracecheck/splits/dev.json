@@ -661,6 +661,16 @@
    "family": "swap-identity",
    "id": "dev/swap-identity/0005",
    "seed": 3962211549398587979
+  },
+  {
+   "family": "hash-replace",
+   "id": "dev/hash-replace/0000",
+   "seed": 1155522337833763564
+  },
+  {
+   "family": "hash-replace",
+   "id": "dev/hash-replace/0001",
+   "seed": 7028640532595243603
   }
  ],
  "families": {
@@ -675,6 +685,7 @@
   "file-handle": 3,
   "filesystems": 5,
   "fork-storm": 3,
+  "hash-replace": 2,
   "io-uring": 4,
   "libc-matrix": 6,
   "long-build": 1,
