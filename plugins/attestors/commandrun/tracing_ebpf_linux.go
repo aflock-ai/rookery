@@ -600,6 +600,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				}
 			case ev.Execve != nil:
 				otherTotal.Add(1)
+				ev.Execve.Filename = resolveExecRelative(ev.Execve, execCwdCandidates(watched, ev.Execve, rootCwd))
 				if job := recordEBPFExecveRecord(pctx, ev.Execve); job != nil {
 					select {
 					case execHashCh <- job:
@@ -1559,6 +1560,57 @@ func execMagicName(name string) bool {
 	}
 	_, err := strconv.ParseUint(first, 10, 32)
 	return err == nil
+}
+
+// resolveExecRelative places a relative exec name ("./configure",
+// "../../node_modules/.bin/tsc") in the exec'ing process's directory. Opened
+// as given it names a file in cilock's own cwd, so the hash job found another
+// file or none and the exec was recorded execs-undigested. With the kernel's
+// identity of the image, the first of cwds where the name is that inode is
+// taken, and none if no cwd holds it: the job then leaves the exec
+// undigested rather than hash another file. Without one, the first cwd known,
+// as a relative open is placed (resolveCwdRelative). The join keeps ".."
+// (joinTraceePath): cleaning it across a symlinked directory names another
+// file. Absolute, empty and descriptor (/dev/fd) names are returned as given.
+func resolveExecRelative(ev *ebpf.ExecveEvent, cwds []string) string {
+	name := ev.Filename
+	if name == "" || filepath.IsAbs(name) || execMagicName(name) {
+		return name
+	}
+	for _, cwd := range cwds {
+		if cwd == "" {
+			continue
+		}
+		cand := joinTraceePath(cwd, name)
+		if !ev.ImageIDValid {
+			return cand
+		}
+		var st unix.Stat_t
+		if unix.Stat(osPath(cand), &st) == nil && st.Ino == ev.ImageIno &&
+			uint64(st.Dev) == ev.ImageDev { //nolint:unconvert // Dev is uint32 on some arches
+			return cand
+		}
+	}
+	return name
+}
+
+// execCwdCandidates is where an exec's relative name may be placed, best
+// first: the process's cwd read now (an exec keeps its cwd, and the event
+// arrives while the new image runs), then the snapshots taken when the task
+// and its parent were first seen, then the trace root's.
+func execCwdCandidates(watched *watchedSet, ev *ebpf.ExecveEvent, rootCwd string) []string {
+	if ev.Filename == "" || filepath.IsAbs(ev.Filename) {
+		return nil
+	}
+	procPID := ev.TGID
+	if ev.NsTGID != 0 {
+		procPID = ev.NsTGID
+	}
+	var live string
+	if link, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", procPID)); err == nil {
+		live = recordedPath(link)
+	}
+	return []string{live, watched.cwdFor(ev.PID), watched.cwdFor(ev.TGID), watched.cwdFor(ev.PPID), rootCwd}
 }
 
 // execImageName is the program name an exec event records. The caller's name
