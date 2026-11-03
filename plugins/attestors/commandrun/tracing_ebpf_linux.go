@@ -954,6 +954,8 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.setWriteHooks(consumer.WroteHooksAttached(), consumer.WroteHooksNotInKernel())
 	// Read before Close: the counts live on the links Close releases.
 	r.probeMisses = ebpfProbeMisses(consumer.ProbesMissed())
+	kp := consumer.KernelPreemption()
+	r.preemption = &kp
 	admission := consumer.AdmissionCapture()
 	r.admissionCapture = &admission
 	r.openWitness = ebpfOpenWitness(consumer.OpenWitness())

@@ -86,7 +86,7 @@ func TestParseDynamicPreempt(t *testing.T) {
 // On a kernel that can preempt a fexit program, the raw syscall tracepoints
 // come first and the attestation says why rank 1 was not used.
 func TestOpenCapturePlanPreemptibleKernelPrefersRawTracepoint(t *testing.T) {
-	preempt := TracingPreemption{true, "preempt=lazy (the running kernel)"}
+	preempt := TracingPreemption{Preemptible: true, Reason: "preempt=lazy (the running kernel)", Mode: "lazy"}
 	a := &attachLog{}
 	rank, tried := planOK(t, openCaptureInput{goarch: "amd64", kver: kver66, funcArgs: x86FuncArgs, attach: a.attach, preempt: preempt})
 	if rank != openCaptureRawTp || !slices.Equal(a.calls, []int{openCaptureRawTp}) {
@@ -131,12 +131,41 @@ func TestCapturePreemptionKeepsTrampolinesWhereKprobeMissesGoUncounted(t *testin
 	if got := capturePreemption(debian12, true); got != debian12 {
 		t.Errorf("with link info: %+v, want the kernel's answer unchanged", got)
 	}
-	vol := TracingPreemption{false, "preempt=voluntary"}
+	vol := TracingPreemption{Preemptible: false, Reason: "preempt=voluntary", Mode: "voluntary"}
 	if got := capturePreemption(vol, false); got != vol {
 		t.Errorf("non-preemptible: %+v, want unchanged", got)
 	}
-	forced := TracingPreemption{true, tracingPreemptEnv + "=1"}
+	forced := TracingPreemption{Preemptible: true, Reason: tracingPreemptEnv + "=1", Mode: "forced"}
 	if got := capturePreemption(forced, false); got != forced {
 		t.Errorf("forced by %s: %+v, want the force kept", tracingPreemptEnv, got)
+	}
+}
+
+// The kernel's preemption model is recorded as a mode, and kprobe skips go
+// uncounted exactly where kernel code can be preempted (or that is not known)
+// and no link reports a kprobe's missed count (before 6.7).
+func TestKprobeSkipsUncountedBefore67OnAPreemptingKernel(t *testing.T) {
+	full := decideTracingPreemption(parseKernelConfig(ubuntu2404Config), "full", "")
+	vol := decideTracingPreemption(parseKernelConfig(ubuntu2404Config), "voluntary", "")
+	unread := decideTracingPreemption(parseKernelConfig(ubuntu2404Config), "", "")
+	rhel := decideTracingPreemption(parseKernelConfig(rhel8Config), "", "")
+	if full.Mode != "full" || vol.Mode != "voluntary" || rhel.Mode != "voluntary" || unread.Mode != "voluntary" {
+		t.Errorf("modes full %q voluntary %q rhel8 %q unread %q", full.Mode, vol.Mode, rhel.Mode, unread.Mode)
+	}
+	for _, tc := range []struct {
+		name     string
+		k        TracingPreemption
+		linkInfo bool
+		want     bool
+	}{
+		{"6.1 preempt=full", full, false, true},
+		{"6.1 mode unreadable, so assumed preemptible", unread, false, true},
+		{"6.1 voluntary", vol, false, false},
+		{"rhel8 4.18 voluntary, no preemptible rcu", rhel, false, false},
+		{"6.7+ preempt=full: link info counts kprobe skips", full, true, false},
+	} {
+		if got := kprobeSkipsUncounted(tc.k, tc.linkInfo); got != tc.want {
+			t.Errorf("%s: kprobeSkipsUncounted = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

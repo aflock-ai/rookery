@@ -17,6 +17,7 @@ package commandrun
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -140,5 +141,24 @@ func TestUnmeasuredProbesKeepNetworkCoverageIncomplete(t *testing.T) {
 		if nc := deriveNetworkCoverage(TraceBackendEBPF, d); nc.Complete {
 			t.Errorf("%s: network coverage complete (%+v)", name, nc)
 		}
+	}
+}
+
+// Before 6.7 on a kernel that preempts kernel code (full or rt, or a mode it
+// could not read), a bpf() map syscall holds bpf_prog_active preemptibly and
+// every kprobe program run on that CPU meanwhile is skipped with no counter:
+// 42-51% of kprobe events lost uncounted on 6.1 preempt=full (kernel lane,
+// FINDINGS #2). An entry probe is then no longer "misses only on BPF
+// recursion": every unread one is a gap, and the gap says why.
+func TestUnreadEntryProbesAreAGapWhenKprobeSkipsGoUncounted(t *testing.T) {
+	m := ebpfProbeMisses{ReturnsUnmeasured: 2, EntriesUnmeasured: 30, KprobeSkipsUncounted: true}
+	if gap, listed := unmeasuredProbes(m, false); gap != 32 || listed != 0 {
+		t.Fatalf("gap %d listed %d, want 32 and 0", gap, listed)
+	}
+	d := TraceDiagnostics{ProbesMissedUnmeasured: 32, KprobeSkipsUncounted: true}
+	c := deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF, Fanotify: fanotifyOutcome{State: fanotifyActive}, Diagnostics: d})
+	g, ok := gapKinds(c)[GapProbeMissesUnmeasured]
+	if !ok || g.Count != 32 || !strings.Contains(g.Detail, "bpf_prog_active") {
+		t.Fatalf("gap %s = %+v, want count 32 naming bpf_prog_active", GapProbeMissesUnmeasured, g)
 	}
 }

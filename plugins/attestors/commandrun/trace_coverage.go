@@ -384,6 +384,9 @@ type ebpfProbeMisses struct {
 	// (ranks 1 and 2). They are not in Missed: an exit with no entry window
 	// still emits from the registers.
 	EntryMissesByProgram map[string]uint64
+	// KprobeSkipsUncounted: no kprobe-family probe is measured on this kernel
+	// (ebpf.ProbeMisses.KprobeSkipsUncounted).
+	KprobeSkipsUncounted bool
 }
 
 // openFamilySyscalls are the syscalls whose only event is an open. A miss of
@@ -560,10 +563,12 @@ func recordedImageNames(processes []ProcessInfo) execNames {
 // probe is always a gap: returns are what a busy build skips. An unread entry
 // probe (before Linux 6.7 nothing reports its count) misses only on BPF
 // recursion, so it is listed without a gap, unless the run asked for
-// --hardening strict, which promises no unproven completeness claim. Neither
-// fails --require-zero-drops: that gate fails on measured misses.
+// --hardening strict, which promises no unproven completeness claim, or the
+// kernel skips kprobe programs uncounted beyond recursion
+// (KprobeSkipsUncounted: before 6.7 on a kernel that preempts kernel code).
+// Neither fails --require-zero-drops: that gate fails on measured misses.
 func unmeasuredProbes(m ebpfProbeMisses, strict bool) (gap, listed uint64) {
-	if strict {
+	if strict || m.KprobeSkipsUncounted {
 		return m.ReturnsUnmeasured + m.EntriesUnmeasured, 0
 	}
 	return m.ReturnsUnmeasured, m.EntriesUnmeasured
@@ -666,8 +671,13 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 					"program a preempted task was still inside); their events were never emitted and are not in the trace",
 				probeMissesDetail(d.ProbeEventsMissedBy)))
 		}
-		addCount(GapProbeMissesUnmeasured, d.ProbesMissedUnmeasured,
-			"probes whose missed count could not be read (neither link info, Linux 6.7 on, nor tracefs's kprobe_profile); events they skipped are counted nowhere")
+		unmeasuredWhy := "probes whose missed count could not be read (neither link info, Linux 6.7 on, nor tracefs's kprobe_profile); events they skipped are counted nowhere"
+		if d.KprobeSkipsUncounted {
+			unmeasuredWhy = "kprobe-family probes on a kernel before 6.7 that preempts kernel code: a bpf() syscall preempted while it " +
+				"holds bpf_prog_active makes every kprobe program on that CPU skip, and before 6.7 nothing counts those skips " +
+				"(42-51% of events lost under map traffic on 6.1 preempt=full); events they skipped are counted nowhere"
+		}
+		addCount(GapProbeMissesUnmeasured, d.ProbesMissedUnmeasured, unmeasuredWhy)
 		addCount(GapFilesInherited, uint64(len(d.InheritedFiles)), inheritedFilesDetail(d.InheritedFiles))
 		if d.ClockSteppedBackMs > 0 {
 			add(GapClockSteppedBack, 1, fmt.Sprintf("the wall clock fell %d ms behind the monotonic clock during the run (a step); "+

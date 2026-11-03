@@ -438,7 +438,7 @@ func (r *CommandRun) captureDiagnostics() *CaptureDiagnostics {
 	if r.openCapture == nil && r.writersCapture == nil && r.admissionCapture == nil {
 		return nil
 	}
-	return &CaptureDiagnostics{Open: r.openCapture, Writers: r.writersCapture, Admission: r.admissionCapture}
+	return &CaptureDiagnostics{Open: r.openCapture, Writers: r.writersCapture, Admission: r.admissionCapture, Preemption: r.preemption}
 }
 
 func New(opts ...Option) *CommandRun {
@@ -1227,6 +1227,10 @@ type CaptureDiagnostics struct {
 	// Admission: how the kernel decided which tasks are the build's (the
 	// fork hooks that attached and the counts they kept).
 	Admission *ebpf.AdmissionCapture `json:"admission,omitempty"`
+	// Preemption is the kernel's preemption model (mode: none, voluntary,
+	// full, lazy, rt or unknown): whether a task inside a trampoline program,
+	// or a bpf() syscall holding bpf_prog_active, can be preempted.
+	Preemption *ebpf.TracingPreemption `json:"preemption,omitempty"`
 }
 
 // admission is the eBPF admission report, nil when there is none.
@@ -1453,6 +1457,11 @@ type TraceDiagnostics struct {
 	ProbeEventsMissedBy         map[string]uint64 `json:"probeEventsMissedBy,omitempty"`
 	ProbesMissedUnmeasured      uint64            `json:"probesMissedUnmeasured,omitempty"`
 	EntryProbesMissedUnmeasured uint64            `json:"entryProbesMissedUnmeasured,omitempty"`
+	// KprobeSkipsUncounted: the kernel (before 6.7, preempting kernel code,
+	// capture.preemption) skips kprobe programs with no counter while a
+	// preempted bpf() syscall holds bpf_prog_active, so every kprobe-family
+	// probe, entry probes included, is in ProbesMissedUnmeasured.
+	KprobeSkipsUncounted bool `json:"kprobeSkipsUncounted,omitempty"`
 
 	// The open witness (eBPF backend): fentry/security_file_open runs for
 	// every open the kernel completes, whichever syscall made it, and counts
@@ -2301,8 +2310,10 @@ type CommandRun struct {
 	// Close; nil on every other backend.
 	admissionCapture *ebpf.AdmissionCapture
 	probeMisses      ebpfProbeMisses
-	openWitness      ebpfOpenWitness
-	openHooks        []string
+	// preemption: the kernel's preemption model, read from the eBPF consumer.
+	preemption  *ebpf.TracingPreemption
+	openWitness ebpfOpenWitness
+	openHooks   []string
 	// openCapture: the open capture the eBPF consumer used, read at
 	// teardown (tracing_ebpf_linux.go); nil on every other backend.
 	openCapture *OpenCaptureDiagnostics
@@ -4709,6 +4720,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.ProbeEventsMissedBy = r.probeMisses.By
 			r.Summary.Diagnostics.ProbesMissedUnmeasured, r.Summary.Diagnostics.EntryProbesMissedUnmeasured =
 				unmeasuredProbes(r.probeMisses, r.hardeningStrict)
+			r.Summary.Diagnostics.KprobeSkipsUncounted = r.probeMisses.KprobeSkipsUncounted
 			if r.resolvedTraceBackend == TraceBackendEBPF {
 				r.Summary.Diagnostics.OpenWitnessAttached = r.openWitness.Attached
 				r.Summary.Diagnostics.OpenWitnessInWindow = r.openWitness.InWindow

@@ -21,6 +21,8 @@ import (
 	"compress/gzip"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 
 	"golang.org/x/sys/unix"
 )
@@ -30,13 +32,62 @@ import (
 var kernelTracingPreemption = func() TracingPreemption {
 	switch os.Getenv(tracingPreemptEnv) {
 	case "1":
-		return TracingPreemption{true, tracingPreemptEnv + "=1"}
+		return TracingPreemption{Preemptible: true, Reason: tracingPreemptEnv + "=1", Mode: "forced"}
 	case "0":
-		return TracingPreemption{false, tracingPreemptEnv + "=0"}
+		return TracingPreemption{Preemptible: false, Reason: tracingPreemptEnv + "=0", Mode: "forced"}
 	}
-	mode, _ := os.ReadFile("/sys/kernel/debug/sched/preempt")
+	return kernelPreemptionFact()
+}
+
+// kernelPreemptionFact is the running kernel's own answer, never the one a
+// test forced: what the coverage records, and what decides whether kprobe
+// skips go uncounted. A variable so a test can fake the kernel.
+var kernelPreemptionFact = func() TracingPreemption {
 	cmdline, _ := os.ReadFile("/proc/cmdline")
-	return decideTracingPreemption(readKernelConfig(), parseDynamicPreempt(string(mode)), string(cmdline))
+	return decideTracingPreemption(readKernelConfig(), parseDynamicPreempt(readPreemptMode()), string(cmdline))
+}
+
+// readPreemptMode is sched/preempt from the mounted debugfs, or, where none is
+// mounted (a container, usually), from one mounted privately; "" when neither
+// can be read.
+func readPreemptMode() string {
+	if b, err := os.ReadFile("/sys/kernel/debug/sched/preempt"); err == nil {
+		return string(b)
+	}
+	return readPreemptModePrivateDebugfs()
+}
+
+// readPreemptModePrivateDebugfs mounts debugfs in a mount namespace of one
+// thread of its own and reads sched/preempt there, so nothing else in the
+// process or on the host sees the mount. The thread stays locked: when its
+// goroutine returns, Go ends the thread and the namespace with it. Without
+// CAP_SYS_ADMIN, or with no debugfs in the kernel, it answers "".
+func readPreemptModePrivateDebugfs() string {
+	out := make(chan string, 1)
+	go func() {
+		runtime.LockOSThread() // never unlocked: the namespace must die with the thread
+		mode := ""
+		defer func() { out <- mode }()
+		if unix.Unshare(unix.CLONE_NEWNS) != nil {
+			return
+		}
+		if unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "") != nil {
+			return
+		}
+		dir, err := os.MkdirTemp("", "cilock-debugfs-")
+		if err != nil {
+			return
+		}
+		defer func() { _ = os.Remove(dir) }()
+		if unix.Mount("debugfs", dir, "debugfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC|unix.MS_RDONLY, "") != nil {
+			return
+		}
+		defer func() { _ = unix.Unmount(dir, unix.MNT_DETACH) }()
+		if b, err := os.ReadFile(filepath.Join(dir, "sched", "preempt")); err == nil {
+			mode = string(b)
+		}
+	}()
+	return <-out
 }
 
 // KernelTracingPreemption is the running kernel's answer, the one the

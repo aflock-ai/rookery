@@ -534,6 +534,9 @@ type Consumer struct {
 	// program (tracing_preempt.go), which moves the open capture to rank 2
 	// and the born ledger's hooks to kprobes.
 	preempt TracingPreemption
+	// kernelPreempt: the running kernel's own preemption model, never a
+	// forced one (KernelPreemption, ProbeMisses.KprobeSkipsUncounted).
+	kernelPreempt TracingPreemption
 	// bornCfgErr: why born_cfg_map could not be set; non-empty turns the
 	// ledger off (a zero PF_IO_WORKER bit would admit io_uring workers).
 	bornCfgErr string
@@ -739,7 +742,7 @@ func Open() (*Consumer, error) {
 		return nil, fmt.Errorf("instantiate BPF: %s", verboseErr(err))
 	}
 
-	c := &Consumer{coll: coll, preempt: preempt}
+	c := &Consumer{coll: coll, preempt: preempt, kernelPreempt: kernelPreemptionFact()}
 	if kverErr == nil {
 		c.kver = kver
 	}
@@ -1427,6 +1430,21 @@ type ProbeMisses struct {
 	// registers, without the window the entry would have opened (an openat2
 	// then carries O_RDWR for its flags). Listed so no skipped run is hidden.
 	EntryMissesByProgram map[string]uint64
+	// KprobeSkipsUncounted: before 6.7, on a kernel that preempts kernel
+	// code, a kprobe or kretprobe program skipped while a preempted bpf()
+	// syscall held bpf_prog_active is counted nowhere (kprobeSkipsUncounted),
+	// so no kprobe-family probe is measured: kprobe_profile does not count
+	// those skips either.
+	KprobeSkipsUncounted bool
+}
+
+// KernelPreemption is the running kernel's preemption model, as the coverage
+// records it.
+func (c *Consumer) KernelPreemption() TracingPreemption {
+	if c == nil {
+		return TracingPreemption{}
+	}
+	return c.kernelPreempt
 }
 
 // ProbesMissed reads every probe's missed count: from link info where the
@@ -1438,6 +1456,7 @@ func (c *Consumer) ProbesMissed() ProbeMisses {
 		return m
 	}
 	linkInfo := probeMissedFromLinkInfo()
+	m.KprobeSkipsUncounted = kprobeSkipsUncounted(c.kernelPreempt, linkInfo)
 	read := func(links []link.Link, unmeasured *uint64, kind string) {
 		for _, l := range links {
 			if n, fn, ok := linkMissed(l, linkInfo); ok {
@@ -1455,13 +1474,26 @@ func (c *Consumer) ProbesMissed() ProbeMisses {
 	if len(c.tracefsReturns) > 0 {
 		if linkInfo {
 			read(c.tracefsReturns, &m.ReturnsUnmeasured, "return")
-		} else if n, found, err := readTracefsMissed(c.tracefsGroup); err == nil && found == len(c.tracefsReturns) {
-			m.Missed += n
 		} else {
-			m.ReturnsUnmeasured += uint64(len(c.tracefsReturns))
+			addTracefsReturnMisses(&m, len(c.tracefsReturns), func() (uint64, int, error) { return readTracefsMissed(c.tracefsGroup) })
 		}
 	}
 	return m
+}
+
+// addTracefsReturnMisses adds the n tracefs return probes' kprobe_profile
+// misses to m.Missed when every probe was read, and counts them unmeasured
+// when not, or when kprobe skips go uncounted (kprobe_profile does not count
+// those): the misses that were read stay counted either way.
+func addTracefsReturnMisses(m *ProbeMisses, n int, read func() (missed uint64, found int, err error)) {
+	missed, found, err := read()
+	measured := err == nil && found == n
+	if measured {
+		m.Missed += missed
+	}
+	if !measured || m.KprobeSkipsUncounted {
+		m.ReturnsUnmeasured += uint64(n)
+	}
 }
 
 // linkMissed is a perf-event probe link's missed count, when the kernel
