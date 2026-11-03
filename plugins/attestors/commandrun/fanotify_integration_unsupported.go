@@ -7,6 +7,12 @@
 
 package commandrun
 
+import (
+	"time"
+
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/fanotify"
+)
+
 // EnvVarFanotify is exported for cross-platform reference; on non-Linux
 // it's never consulted.
 const EnvVarFanotify = "CILOCK_FANOTIFY"
@@ -63,6 +69,7 @@ type fanotifyStatsStub struct {
 	LineageRejected          uint64
 	LineageDisputed          uint64
 	LineageUndecided         uint64
+	PermWait                 fanotify.PermWait
 }
 
 func (s *fanotifySession) stop() (map[string][32]byte, map[string][32]byte, map[string]bool, fanotifyStatsStub) {
@@ -71,6 +78,10 @@ func (s *fanotifySession) stop() (map[string][32]byte, map[string][32]byte, map[
 
 // leaveMountNS is a no-op on non-Linux (no fanotify session exists).
 func (s *fanotifySession) leaveMountNS() error { return nil }
+
+func (s *fanotifySession) runStarted() time.Time { return time.Now() }
+
+func (s *fanotifySession) runEnded() time.Time { return time.Now() }
 
 // setBuildPgid is a no-op on non-Linux (no fanotify session exists).
 func (s *fanotifySession) setBuildPgid(pid int) {}

@@ -2718,6 +2718,13 @@ func hashRegularFileID(path string) (digest [32]byte, id fileID, res rehashResul
 	return digest, id, rehashed
 }
 
+// RunStarted bounds the permission-wait clock to the build's run from now,
+// and returns the time it cut at. RunEnded ends that window the same way.
+func (h *Handler) RunStarted() time.Time { return h.perm.windowStart() }
+
+// RunEnded: see RunStarted.
+func (h *Handler) RunEnded() time.Time { return h.perm.windowEnd() }
+
 // GetStats returns a snapshot of operational counters.
 func (h *Handler) GetStats() Stats {
 	s := h.stats.toStats()

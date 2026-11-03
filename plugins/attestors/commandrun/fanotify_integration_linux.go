@@ -190,6 +190,22 @@ func (s *fanotifySession) setBuildPgid(pid int) {
 	s.h.SetBuildPgid(pid)
 }
 
+// runStarted bounds the fanotify wait clock to the build's run and returns
+// the cut time; with no session it is just now. runEnded likewise.
+func (s *fanotifySession) runStarted() time.Time {
+	if s == nil || s.h == nil {
+		return time.Now()
+	}
+	return s.h.RunStarted()
+}
+
+func (s *fanotifySession) runEnded() time.Time {
+	if s == nil || s.h == nil {
+		return time.Now()
+	}
+	return s.h.RunEnded()
+}
+
 // lineageSource is the part of the eBPF consumer setBuildLineage reads.
 type lineageSource interface {
 	TakeLineage() *ebpf.LineageReader

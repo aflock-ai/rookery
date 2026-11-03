@@ -1523,6 +1523,9 @@ type TraceDiagnostics struct {
 	// knows which completeness guarantee applies. Nil (absent) for a backend
 	// with no capture choice to report, or an older producer.
 	Capture *CaptureDiagnostics `json:"capture,omitempty"`
+	// Overhead is the tracer's account of the time it put on the build's
+	// critical path (overhead.go). Informational; no policy reads it.
+	Overhead *OverheadDiagnostics `json:"overhead,omitempty"`
 
 	// HashFailureSilentDrops counts hash failures that did NOT
 	// produce an UnhashedOpens entry. Two sub-cases (both counted):
@@ -2454,6 +2457,14 @@ type CommandRun struct {
 	// derivation needs to know the backend (and that a trace actually ran),
 	// so this is set from the resolved mode, not the request.
 	resolvedTraceBackend string
+
+	// overhead is the trace's account of its own cost, surfaced as
+	// summary.diagnostics.overhead (overhead.go). bpfRunStats holds BPF
+	// run-time stats on while the opt-in detail is collected.
+	overhead       overheadClock
+	bpfRunStats    io.Closer
+	bpfRunStatsErr error
+	bpfStatsWereOn bool
 
 	// ptraceSyscallStopsLost is copied from the ptrace tracer after the
 	// trace; surfaced as diagnostics.ptraceSyscallStopsLost.
@@ -4474,6 +4485,8 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	programSnap := r.recordProgram(c, programHashSet)
 
 	if r.enableTracing {
+		r.overhead = overheadClock{setupStart: time.Now()}
+		defer r.closeBPFRunStats()
 		enableTracing(c, r.traceFileContent)
 		// For the eBPF mode we MUST attach kprobes before the child
 		// runs, otherwise we race the child's first openat. This
@@ -4555,6 +4568,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			return err
 		}
 		r.fsVerityState = fsvState
+		r.overhead.started = r.fanotifySession.runStarted()
 	}
 	// Downgrade the tracee's uid/gid back to the invoker when cilock
 	// is running under sudo (for BPF / fanotify caps). Otherwise the
@@ -4673,6 +4687,8 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.fanotifyProductDigests = fanCloseWrite
 			r.fanotifyUnresolvedProducts = fanUnresolved
 			r.fanotifyEventsHashed = fanStats.EventsHashed
+			r.overhead.fanotify = &blockedTime{wall: fanStats.PermWait.Wall, sum: fanStats.PermWait.Sum, n: fanStats.PermWait.Events}
+			r.overhead.fanHash = fanStats.PermWait.Hash
 			r.fanotifyTimeouts = fanStats.HandlerTimeouts
 			r.fanotifyQueueOverflows = fanStats.QueueOverflows
 			r.fanotifyDigestsCapHit = fanStats.DigestsCapHit
@@ -4702,6 +4718,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// reader's one digest of it stands for one of them (multi_file.go).
 		// After the merge, so its promotion of unhashed opens cannot undo it.
 		markMultiFileReads(r.Processes, multiFilePaths(r.Processes, fanMulti), fanotifyReuse{paths: fanReused, numbers: fanReusedNumbers, overflow: fanOverflow})
+		r.overhead.detached = time.Now()
 
 		// Build the AI-agent-friendly summary from the captured
 		// Processes data. Runs once, after the trace completes.
@@ -4783,6 +4800,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 				}
 			}
 			r.Summary.Diagnostics.Capture = r.captureDiagnostics()
+			r.Summary.Diagnostics.Overhead = r.overhead.diagnostics(r.resolvedTraceBackend, overheadStatsRequested())
 			// macOS sandbox-report counters, including the size of the
 			// discard pile. Nil (and absent from the wire) everywhere else.
 			r.Summary.Diagnostics.Darwin = r.darwinTraceDiag

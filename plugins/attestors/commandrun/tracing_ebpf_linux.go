@@ -917,11 +917,13 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// returns ringbuf.ErrFlushed once the buffer is drained. The
 	// consumer goroutine exits on that sentinel.
 	waitErr := c.Wait()
+	r.overhead.exited = r.fanotifySession.runEnded()
 	// Disable the kernel-side filter first so no new events are generated,
 	// flush so userspace drains what is left, then read the drop counters
 	// BEFORE closing the consumer (Close releases the underlying maps). Every
 	// failure on that path is kept in collectorErr (#12494).
 	oDrops, rDrops, collectorErr := shutdownCollector(consumer, &drainRequested, consumerWG.Wait)
+	r.collectBPFRunStats(consumer)
 	// shutdownCollector returns only after the dispatcher has finished
 	// (awaitReader), so captureCh is closed and the capture and hasher pools
 	// end by channel closure alone: every queued open reaches the hasher.

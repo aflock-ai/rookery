@@ -262,6 +262,10 @@ type ptraceContext struct {
 	// stats is the tracer thread's profile, nil unless CILOCK_PTRACE_STATS
 	// names a file (tracing_stats_linux.go).
 	stats *traceStats
+	// busy is the tracer loop's wall time not spent waiting for a stop: the
+	// time some tracee was stopped on the tracer (trace overhead,
+	// diagnostics.overhead.ptraceStop). Always on: two clock reads a stop.
+	busy ptraceBusy
 
 	// mu guards the processes map and the ProcessInfo entries within
 	// it. Required for the eBPF tracing path, where multiple hash
@@ -541,6 +545,7 @@ func (r *CommandRun) preStartTracingSetup(c *exec.Cmd) error {
 		return err
 	}
 	if mode == traceModeEBPF && r.ebpfConsumer == nil {
+		r.enableBPFRunStats()
 		consumer, err := ebpfConsumerStart()
 		if err == nil {
 			r.ebpfConsumer = consumer
@@ -649,6 +654,8 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	}
 
 	err := pctx.runTrace()
+	r.overhead.exited = r.fanotifySession.runEnded()
+	r.overhead.ptrace = pctx.busy.blocked()
 	r.ptraceSyscallStopsLost = pctx.syscallStopsLost
 	r.ptracePathsResolvedAtEntry = pctx.pathsResolvedAtEntry
 	r.ptraceNameRaces, r.ptraceNamesUnproven = pctx.nameRaces, pctx.namesUnproven
@@ -685,6 +692,9 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 	if err != nil {
 		return err
 	}
+	// From here the root is stopped on the tracer until it is resumed.
+	p.busy.start = time.Now()
+	defer func() { p.busy.end = time.Now() }()
 	// A child started with PTRACE_TRACEME stops with SIGTRAP after its
 	// execve. Anything else means it was never under ptrace and has already
 	// run (and been reaped) untraced: say so, instead of letting
@@ -737,16 +747,12 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 	defer p.waitParked()
 
 	for {
-		var tWait time.Time
-		if p.stats != nil {
-			tWait = time.Now()
-		}
+		tWait := time.Now()
 		pid, err := p.nextStop(&status)
-		var tHandle time.Time
-		if p.stats != nil {
-			tHandle = time.Now()
-			p.stats.addWait(tHandle.Sub(tWait))
-		}
+		tHandle := time.Now()
+		p.busy.waited += tHandle.Sub(tWait)
+		p.busy.stops++
+		p.stats.addWait(tHandle.Sub(tWait))
 		if err != nil {
 			return err
 		}

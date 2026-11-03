@@ -147,6 +147,69 @@ func TestPermClockCompactionIsExactAndBounded(t *testing.T) {
 	}
 }
 
+// One event held outstanding while 20,000 later ones are answered: nothing
+// can fold past its read, and compaction backs off instead of running on
+// every response (Codex review of #16931). The union stays exact.
+func TestPermClockAHeldEventDoesNotMakeEveryResponseCompact(t *testing.T) {
+	var c permClock
+	c.begin(at(0))
+	const later = 20000
+	for i := 1; i <= later; i++ {
+		c.begin(at(2 * i))
+		c.end(at(2*i), at(2*i+1))
+	}
+	if c.folds > 4 {
+		t.Fatalf("%d compactions for %d responses behind a held event, want a handful", c.folds, later)
+	}
+	if len(c.pending) != 1 || len(c.reads) > c.next {
+		t.Fatalf("pending %d reads %d (next compaction at %d), want only the held read pending and reads bounded",
+			len(c.pending), len(c.reads), c.next)
+	}
+	c.end(at(0), at(1))
+	if got := c.snapshot(); got.Wall != time.Duration(later+1)*time.Millisecond {
+		t.Fatalf("wall = %v, want %v", got.Wall, time.Duration(later+1)*time.Millisecond)
+	}
+}
+
+// Waits count only inside the build's run: a wait that began during setup
+// counts from the start, one still outstanding at the build's exit counts up
+// to it, and one wholly after it not at all (Codex review of #16951).
+func TestPermClockCountsOnlyTheRunWindow(t *testing.T) {
+	var c permClock
+	c.begin(at(0))
+	c.end(at(0), at(5)) // setup, before the run
+	c.begin(at(8))      // spans the start at 10
+	c.mu.Lock()
+	c.startWindowLocked(at(10))
+	c.mu.Unlock()
+	c.end(at(8), at(12))
+	c.begin(at(40)) // still outstanding at the exit at 50
+	c.mu.Lock()
+	c.endWindowLocked(at(50))
+	c.mu.Unlock()
+	c.end(at(40), at(70))
+	c.begin(at(80)) // wholly after the exit
+	c.end(at(80), at(90))
+	if got := c.snapshot(); got.Wall != 12*time.Millisecond {
+		t.Fatalf("wall = %v, want 12ms (10..12 and 40..50)", got.Wall)
+	}
+}
+
+// The window cut also applies to intervals answered before it but not yet
+// folded: one that ends after the exit is cut there.
+func TestPermClockWindowEndCutsHeldIntervals(t *testing.T) {
+	var c permClock
+	c.begin(at(0))
+	c.end(at(0), at(30))
+	c.mu.Lock()
+	c.startWindowLocked(at(0))
+	c.endWindowLocked(at(20))
+	c.mu.Unlock()
+	if got := c.snapshot(); got.Wall != 20*time.Millisecond {
+		t.Fatalf("wall = %v, want 20ms", got.Wall)
+	}
+}
+
 // Many concurrent ends over intervals that overlap into one: the wall is
 // exactly the first read to the latest response.
 func TestPermClockConcurrentUse(t *testing.T) {

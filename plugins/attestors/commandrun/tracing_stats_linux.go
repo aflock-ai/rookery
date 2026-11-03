@@ -224,3 +224,26 @@ func writeStats(path string, shards []*traceStats) {
 	}
 	_ = os.WriteFile(path, b, 0o600) //nolint:gosec // a diagnostics file the operator asked for
 }
+
+// ptraceBusy is the trace overhead the ptrace loop measures on itself: from
+// the root's first stop to the loop's return, less the time spent waiting in
+// nextStop. While the loop is not waiting it is handling a stop, so a tracee
+// is stopped on it. The kernel's own switch into and out of each stop falls
+// in the wait and is not seen.
+type ptraceBusy struct {
+	start, end time.Time
+	waited     time.Duration
+	stops      uint64
+}
+
+// blocked is the busy time, nil when the loop never ran to its end.
+func (b *ptraceBusy) blocked() *blockedTime {
+	if b.start.IsZero() || b.end.Before(b.start) {
+		return nil
+	}
+	busy := b.end.Sub(b.start) - b.waited
+	if busy < 0 {
+		busy = 0
+	}
+	return &blockedTime{wall: busy, sum: busy, n: b.stops}
+}
