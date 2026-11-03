@@ -40,6 +40,12 @@ type writerSnapshot struct {
 	// id is the opened inode under the ledger's key: its gen is the open's
 	// BornGen (0 for an inode the ledger keys without a generation), not Gen.
 	id fileID
+	// gen is the open's own i_generation (OpenatEvent.Gen; 0 unknown). The
+	// ledger keys ext4 without it (an owner can set it there, and the ledger's
+	// taint hooks see that), but it still names which lifetime of a reused
+	// inode number this open read, which is what an observed write must
+	// match (lifetime, writeIndex.covers).
+	gen uint32
 	// credited is the verdict (applyWriterVerdicts): every writer of the
 	// inode was the build's. markBuildWrittenOpens writes it into Reason
 	// once the fanotify merge has promoted what it could. voided: the ledger
@@ -88,6 +94,16 @@ func (w writerSnapshot) creditable() bool {
 	return w.state == writerStateCreatedNow || w.state == writerStateCleanAtOpen
 }
 
+// lifetime is the file the open read: the ledger's key with the open's own
+// generation where the key has none. Its gen is 0 only when the open's
+// generation is unknown too.
+func (w writerSnapshot) lifetime() fileID {
+	if w.id.gen == 0 {
+		return fileID{dev: w.id.dev, ino: w.id.ino, gen: w.gen}
+	}
+	return w.id
+}
+
 // merge is the view of an UnhashedOpen that stands for two opens of one path
 // by one process: creditable only when both were, on the same inode. An
 // outsider that renames its own file over the path the build created makes
@@ -100,8 +116,8 @@ func (w writerSnapshot) merge(o writerSnapshot) writerSnapshot {
 		return w
 	case !o.creditable():
 		return o
-	case w.id != o.id:
-		return writerSnapshot{state: writerStateAbsent, id: w.id}
+	case w.id != o.id || w.lifetime() != o.lifetime():
+		return writerSnapshot{state: writerStateAbsent, id: w.id, gen: w.gen}
 	default:
 		return w
 	}

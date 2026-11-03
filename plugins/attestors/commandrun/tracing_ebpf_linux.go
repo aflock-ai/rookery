@@ -1201,7 +1201,7 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 				alreadyRecorded = true
 				// The one entry stands for every open of the path by this
 				// process, so it keeps the weaker of the two ledger views.
-				u.writer = u.writer.merge(writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}})
+				u.writer = u.writer.merge(writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}, gen: ev.Gen})
 				break
 			}
 		}
@@ -1211,7 +1211,7 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 			procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{
 				Path:   res.Path,
 				Reason: res.Reason,
-				writer: writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}},
+				writer: writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}, gen: ev.Gen},
 			})
 			outcome = recordOutcomeUnhashedAdded
 		}

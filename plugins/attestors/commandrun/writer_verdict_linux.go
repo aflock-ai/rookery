@@ -65,7 +65,7 @@ func applyWriterVerdicts(procs map[int]*ProcessInfo, cap ebpf.WritersCapture,
 				continue
 			}
 			present, clean, err := lookup(u.writer.id.dev, u.writer.id.ino, u.writer.id.gen)
-			covered, byNumber := written.covers(u.writer.id)
+			covered, byNumber := written.covers(u.writer.lifetime())
 			switch {
 			case err != nil:
 				d.VoidedAtVerdict++
@@ -129,9 +129,10 @@ func observedWrites(procs map[int]*ProcessInfo) writeIndex {
 }
 
 // covers reports whether a traced process was seen writing the file id names
-// (the ledger's key: BornGen, which may be 0). With the generation known, a
-// write of that generation covers it, and so does a write whose generation is
-// unknown while the trace saw no other lifetime of the number. With it
+// (writerSnapshot.lifetime: the open's generation, 0 only when unknown). With
+// the generation known, a write of that generation covers it, and so does a
+// write whose generation is unknown while the trace saw no other lifetime of
+// the number. With it
 // unknown, any write of the number covers it only while the trace saw one
 // lifetime of the number at most: past that the match is ambiguous, and it
 // fails closed.

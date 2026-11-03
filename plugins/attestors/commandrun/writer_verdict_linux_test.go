@@ -328,3 +328,79 @@ func TestWriterSnapshotStatesMirrorEBPF(t *testing.T) {
 		t.Fatalf("writer_verdict.go state codes drifted from ebpf.WriterState*: %d %d %d", writerStateCreatedNow, writerStateCleanAtOpen, writerStateAbsent)
 	}
 }
+
+// ext4 is keyed in the ledger without a generation (BornGen 0), yet the open
+// itself carries its inode's generation (OpenatEvent.Gen), and ext4 hands a
+// freed number to the next file at once: a build that creates, writes, reads
+// back and unlinks one file after another reads many lifetimes of one number.
+// Each read is of the lifetime its open names, so the write that covers it is
+// that lifetime's, however many others the trace saw; a write of another
+// lifetime does not. Taking BornGen 0 for an unknown generation failed every
+// such read closed (kernel matrix, TestWriterIdentity g and j, #16924).
+func TestANogenKeyedReadIsMatchedByItsOwnGeneration(t *testing.T) {
+	on := ebpf.WritersCapture{Mode: ebpf.WritersModeBornLedger, MissesMeasured: true}
+	clean := func(dev, ino uint64, gen uint32) (bool, bool, error) {
+		if gen != 0 {
+			t.Errorf("ledger asked under gen %d, want the nogen key 0", gen)
+		}
+		return true, true, nil
+	}
+	gen7, gen8 := fileID{dev: 0x801, ino: 42, gen: 7}, fileID{dev: 0x801, ino: 42, gen: 8}
+	verdict := func(openGen uint32, wrote ...fileID) writerSnapshot {
+		t.Helper()
+		pctx := newDigestTestContext(t)
+		ev := &ebpf.OpenatEvent{PID: 100, TGID: 100, PPID: 1, Path: "/work/r1", Dev: 0x801, Ino: 42,
+			Gen: openGen, BornGen: 0, WriterState: ebpf.WriterStateCreatedNow}
+		recordEBPFOpenat(pctx, ev, fanotifyAuthoritativeResult(ev.Path))
+		for _, id := range wrote {
+			pctx.processes[100].noteWritten(id, time.Time{})
+		}
+		applyWriterVerdicts(pctx.processes, on, clean)
+		return pctx.processes[100].UnhashedOpens[0].writer
+	}
+	// Both lifetimes written, as in a create/write/unlink loop.
+	if got := verdict(8, gen7, gen8); !got.credited || got.byNumber {
+		t.Fatalf("read of gen 8, gens 7 and 8 written: %+v, want credited by generation", got)
+	}
+	if got := verdict(8, gen7); got.credited {
+		t.Fatalf("read of gen 8 credited on gen 7's write: %+v", got)
+	}
+	// The open's generation unknown as well: still ambiguous, a gap.
+	if got := verdict(0, gen7, gen8); got.credited {
+		t.Fatalf("read of an unknown generation credited with two lifetimes written: %+v", got)
+	}
+
+	// fanotify's witness that the number was reused voids a credit that
+	// stood on dev and ino alone, not one matched by the open's generation.
+	reuse := fanotifyReuse{numbers: map[[2]uint64]bool{{0x801, 42}: true}}
+	for _, c := range []struct {
+		name string
+		w    writerSnapshot
+		void bool
+	}{
+		{"matched by the open's generation", writerSnapshot{state: ebpf.WriterStateCreatedNow, id: fileID{dev: 0x801, ino: 42}, gen: 8, credited: true}, false},
+		{"no generation anywhere", writerSnapshot{state: ebpf.WriterStateCreatedNow, id: fileID{dev: 0x801, ino: 42}, credited: true}, true},
+		{"matched by number", writerSnapshot{state: ebpf.WriterStateCreatedNow, id: fileID{dev: 0x801, ino: 42}, gen: 8, credited: true, byNumber: true}, true},
+	} {
+		p := &ProcessInfo{UnhashedOpens: []UnhashedOpen{{Path: "/work/r1", writer: c.w}}}
+		voidAmbiguousWriterCredits(p, nil, reuse)
+		if got := p.UnhashedOpens[0].writer; got.voided != c.void || got.credited == c.void {
+			t.Errorf("%s: %+v, want voided %v", c.name, got, c.void)
+		}
+	}
+}
+
+// Two opens of one path by one process that reached two lifetimes of one
+// ext4 number share the nogen ledger key; the deduplicated entry stands for
+// both, so it is credited for neither.
+func TestDedupOfTwoLifetimesUnderANogenKeyIsAbsent(t *testing.T) {
+	pctx := newDigestTestContext(t)
+	for _, gen := range []uint32{7, 8} {
+		ev := &ebpf.OpenatEvent{PID: 100, TGID: 100, PPID: 1, Path: "/work/out.bin", Dev: 0x801, Ino: 42,
+			Gen: gen, BornGen: 0, WriterState: ebpf.WriterStateCreatedNow}
+		recordEBPFOpenat(pctx, ev, fanotifyAuthoritativeResult(ev.Path))
+	}
+	if got := pctx.processes[100].UnhashedOpens[0].writer.state; got != ebpf.WriterStateAbsent {
+		t.Fatalf("merged writer state = %d, want absent (%d)", got, ebpf.WriterStateAbsent)
+	}
+}

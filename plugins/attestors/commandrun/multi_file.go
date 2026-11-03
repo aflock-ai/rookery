@@ -162,9 +162,9 @@ type fanotifyReuse struct {
 }
 
 // voidAmbiguousWriterCredits voids every build-written credit of p that stood
-// on dev and ino alone (the ledger's BornGen 0, or a write whose generation
-// was unknown: writerSnapshot.byNumber) when its inode number was
-// reused, under this name or any other, or when fanotify stopped tracking
+// on dev and ino alone (a read whose generation is unknown, the ledger's key
+// and the open's both 0, or a write whose generation was unknown:
+// writerSnapshot.byNumber) when its inode number was reused, under this name or any other, or when fanotify stopped tracking
 // identities: the observed write it stands on (writeIndex.covers, by dev and
 // ino) may have been to the number's other file. A voided open stays a gap
 // (markBuildWrittenOpens counts it with the writers-unproven ones).
@@ -172,7 +172,7 @@ func voidAmbiguousWriterCredits(p *ProcessInfo, reused map[string]bool, fan fano
 	for j := range p.UnhashedOpens {
 		u := &p.UnhashedOpens[j]
 		num := [2]uint64{u.writer.id.dev, u.writer.id.ino}
-		if u.writer.credited && (u.writer.id.gen == 0 || u.writer.byNumber) && (fan.overflow || reused[u.Path] || fan.numbers[num]) {
+		if u.writer.credited && (u.writer.lifetime().gen == 0 || u.writer.byNumber) && (fan.overflow || reused[u.Path] || fan.numbers[num]) {
 			u.writer.credited = false
 			u.writer.voided = true
 		}
