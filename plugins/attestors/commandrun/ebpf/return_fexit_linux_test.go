@@ -19,6 +19,7 @@ package ebpf
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	cebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/btf"
 )
 
 // Every kretprobe of the kprobe loop needs an fexit twin on the same symbol,
@@ -159,8 +161,26 @@ func TestReturnsWithoutLinkInfoAreFexitAndMeasured(t *testing.T) {
 	probeMissedFromLinkInfo = func() bool { return false }
 	t.Cleanup(func() { probeMissedFromLinkInfo = prev })
 	c := openWithRank(t, "")
-	if n := len(c.pmuReturns) + len(c.tracefsReturns); n != 0 {
-		t.Errorf("%d return probes still kretprobes; every one with a twin must be an fexit", n)
+	if len(c.pmuReturns) != 0 {
+		t.Errorf("%d return probes through the PMU; before 6.7 every kretprobe goes through tracefs", len(c.pmuReturns))
+	}
+	// A twin the loader pruned (pruneReturnFexits: the wrapper is not one
+	// function of one argument in this kernel's BTF) leaves its kretprobe,
+	// whose misses kprobe_profile counts; any other leftover is a twin that
+	// should have attached.
+	funcArgs := kernelFuncArgs()
+	events := tracefsEventsOf(c.tracefsGroup)
+	if len(events) != len(c.tracefsReturns) {
+		t.Errorf("%d tracefs return probes but %d kprobe_events lines of group %s: %v", len(c.tracefsReturns), len(events), c.tracefsGroup, events)
+	}
+	for _, ev := range events {
+		f := strings.Fields(ev)
+		sym := f[len(f)-1]
+		if n, ok := funcArgs(sym); !ok || n != 1 {
+			t.Logf("%s stays a kretprobe: this kernel's BTF has no one-argument %s (%d, %v; %s)", sym, sym, n, ok, btfFuncsNamed(sym))
+			continue
+		}
+		t.Errorf("%s is still a kretprobe (%s); its fexit twin should have attached", sym, ev)
 	}
 	returns := 0
 	for _, p := range c.counted {
@@ -196,4 +216,47 @@ func TestReturnsWithoutLinkInfoAreFexitAndMeasured(t *testing.T) {
 		return
 	}
 	t.Error("no unlink event: the fexit return did not emit it")
+}
+
+// btfFuncsNamed describes the kernel BTF's functions named name, for a
+// failure message.
+func btfFuncsNamed(name string) string {
+	spec, err := btf.LoadKernelSpec()
+	if err != nil {
+		return "kernel BTF: " + err.Error()
+	}
+	types, err := spec.AnyTypesByName(name)
+	if err != nil {
+		return err.Error()
+	}
+	var out []string
+	for _, ty := range types {
+		if fn, ok := ty.(*btf.Func); ok {
+			if proto, ok := fn.Type.(*btf.FuncProto); ok {
+				out = append(out, fmt.Sprintf("func with %d params", len(proto.Params)))
+				continue
+			}
+		}
+		out = append(out, fmt.Sprintf("%T", ty))
+	}
+	return strings.Join(out, ", ")
+}
+
+// tracefsEventsOf is the kprobe_events lines of group's probes, so a failure
+// names the returns that stayed kretprobes.
+func tracefsEventsOf(group string) []string {
+	var out []string
+	for _, dir := range tracefsDirs {
+		b, err := os.ReadFile(filepath.Join(dir, "kprobe_events"))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if group != "" && strings.Contains(line, ":"+group) {
+				out = append(out, line)
+			}
+		}
+		break
+	}
+	return out
 }

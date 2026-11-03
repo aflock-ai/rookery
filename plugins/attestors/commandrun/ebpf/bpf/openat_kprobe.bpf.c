@@ -1816,10 +1816,13 @@ struct linux_binprm___img {
     const char *interp;
 } __attribute__((preserve_access_index));
 
-SEC("tp_btf/sched_process_exec")
-int BPF_PROG(tp_btf_sched_process_exec, struct task_struct *p, pid_t old_pid,
-             struct linux_binprm *bprm)
+// exec_emit records the exec bprm describes. It runs in the new image's
+// context once the exec can no longer fail: from tp_btf/sched_process_exec,
+// or from its kprobe twin on finalize_exec.
+static __always_inline int
+exec_emit(struct linux_binprm *bprm)
 {
+    struct task_struct *p = bpf_get_current_task_btf();
     __u32 cur_pid, cur_tgid, cur_ppid;
     if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return 0;
 
@@ -1924,6 +1927,31 @@ int BPF_PROG(tp_btf_sched_process_exec, struct task_struct *p, pid_t old_pid,
     if (bpf_ringbuf_output(&events, ev, out, 0) < 0)
         bump_drop(DROP_BUCKET_OPENAT);
     return 0;
+}
+
+SEC("tp_btf/sched_process_exec")
+int BPF_PROG(tp_btf_sched_process_exec, struct task_struct *p, pid_t old_pid,
+             struct linux_binprm *bprm)
+{
+    return exec_emit(bprm);
+}
+
+// The exec tracepoint's twin where the kernel can preempt a tracing program
+// (tracingTwins, #16703): a task preempted inside the tracepoint program
+// keeps its per-CPU recursion count raised, and every other exec on that CPU
+// meanwhile is skipped. A kprobe runs with preemption off. finalize_exec
+// (fs/exec.c, exported) is the last call a binary loader (binfmt_elf,
+// elf_fdpic, flat) makes before it returns success, after begin_new_exec
+// passed the point of no return. It is handed the binprm the tracepoint is:
+// the final image in bprm->file (exec_binprm swapped any #! interpreter in
+// before this loader ran), filename and interp, the new mm with argv set up
+// (create_elf_tables), the new comm and, after de_thread, the leader's pid.
+// Nothing between it and the tracepoint opens a file, so exec_open_ring and
+// d_path_stash hold what the tracepoint would read.
+SEC("kprobe/finalize_exec")
+int BPF_KPROBE(kprobe_finalize_exec, struct linux_binprm *bprm)
+{
+    return exec_emit(bprm);
 }
 
 SEC("kprobe/__arm64_sys_execve")

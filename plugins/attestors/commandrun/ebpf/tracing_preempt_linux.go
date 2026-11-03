@@ -44,7 +44,14 @@ var kernelTracingPreemption = func() TracingPreemption {
 // skips go uncounted. A variable so a test can fake the kernel.
 var kernelPreemptionFact = func() TracingPreemption {
 	cmdline, _ := os.ReadFile("/proc/cmdline")
-	return decideTracingPreemption(readKernelConfig(), parseDynamicPreempt(readPreemptMode()), string(cmdline))
+	config := readKernelConfig()
+	// Only a PREEMPT_DYNAMIC kernel has a running mode (sched/preempt), and
+	// only its decision reads one: elsewhere no debugfs is mounted for it.
+	mode := ""
+	if config["CONFIG_PREEMPT_DYNAMIC"] == "y" {
+		mode = readPreemptMode()
+	}
+	return decideTracingPreemption(config, parseDynamicPreempt(mode), string(cmdline))
 }
 
 // readPreemptMode is sched/preempt from the mounted debugfs, or, where none is
@@ -62,12 +69,24 @@ func readPreemptMode() string {
 // process or on the host sees the mount. The thread stays locked: when its
 // goroutine returns, Go ends the thread and the namespace with it. Without
 // CAP_SYS_ADMIN, or with no debugfs in the kernel, it answers "".
+//
+// Never on the main thread: Go does not end it, it parks it, and it is the
+// thread group leader, so the process's /proc/self (mountinfo, ns/mnt) would
+// describe the private namespace from then on, where no later mount appears
+// (ubuntu2204's kernel matrix: 49 ptrace path and FUSE tests failed so).
 func readPreemptModePrivateDebugfs() string {
 	out := make(chan string, 1)
 	go func() {
 		runtime.LockOSThread() // never unlocked: the namespace must die with the thread
 		mode := ""
 		defer func() { out <- mode }()
+		if unix.Gettid() == unix.Getpid() {
+			// This goroutine holds the main thread while it waits, so the
+			// retry runs on another; the main thread is then given back.
+			mode = readPreemptModePrivateDebugfs()
+			runtime.UnlockOSThread()
+			return
+		}
 		if unix.Unshare(unix.CLONE_NEWNS) != nil {
 			return
 		}
@@ -90,9 +109,15 @@ func readPreemptModePrivateDebugfs() string {
 	return <-out
 }
 
-// KernelTracingPreemption is the running kernel's answer, the one the
-// capture uses to choose its hooks.
+// KernelTracingPreemption is the running kernel's answer.
 func KernelTracingPreemption() TracingPreemption { return kernelTracingPreemption() }
+
+// CaptureTracingPreemption is the answer the capture chooses its hooks by
+// (capturePreemption): Preemptible means the twins replace the trampoline
+// and tracepoint programs that have one.
+func CaptureTracingPreemption() TracingPreemption {
+	return capturePreemption(kernelTracingPreemption(), probeMissedFromLinkInfo())
+}
 
 // readKernelConfig is the running kernel's .config from /proc/config.gz or
 // /boot/config-<release>, or nil.

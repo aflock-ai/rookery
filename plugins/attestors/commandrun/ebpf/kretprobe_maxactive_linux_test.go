@@ -184,8 +184,19 @@ func TestProbesMissedBefore67ReadsKprobeProfile(t *testing.T) {
 	}
 	openConcurrently(t)
 	m := c.ProbesMissed()
-	if m.Missed == 0 || m.ReturnsUnmeasured != 0 {
-		t.Fatalf("ProbesMissed = %+v; want the skipped openat returns counted from kprobe_profile", m)
+	// The kernel's own model, never the forced one, decides whether kprobe
+	// skips go uncounted (#16813). On a kernel that preempts kernel code
+	// (ubuntu2604's preempt=lazy) kprobe_profile misses those, so its counts
+	// stay in Missed and every tracefs return is also unmeasured.
+	if want := c.KernelPreemption().Preemptible; m.KprobeSkipsUncounted != want {
+		t.Fatalf("KprobeSkipsUncounted = %v on a kernel read as %+v, want %v", m.KprobeSkipsUncounted, c.KernelPreemption(), want)
+	}
+	wantUnmeasured := uint64(0)
+	if m.KprobeSkipsUncounted {
+		wantUnmeasured = uint64(len(c.tracefsReturns))
+	}
+	if m.Missed == 0 || m.ReturnsUnmeasured != wantUnmeasured {
+		t.Fatalf("ProbesMissed = %+v; want the skipped openat returns counted from kprobe_profile and %d returns unmeasured", m, wantUnmeasured)
 	}
 	if m.EntriesUnmeasured != uint64(len(c.entryProbes)) || m.EntriesUnmeasured == 0 {
 		t.Fatalf("EntriesUnmeasured = %d, want every entry probe (%d): nothing reports their count before 6.7", m.EntriesUnmeasured, len(c.entryProbes))

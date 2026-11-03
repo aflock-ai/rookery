@@ -62,6 +62,10 @@ func TestCloseAsyncLeavesNoTracefsProbesBehind(t *testing.T) {
 	if events == "" {
 		t.Skip("no tracefs kprobe_events")
 	}
+	// Before 6.7 every other return of the kprobe loop is an fexit (#16766),
+	// so only the forced rank 3's open pair keeps a kretprobe, which goes
+	// through tracefs there (#16848: ubuntu2204 created none and skipped).
+	t.Setenv(openCaptureEnv, "3")
 	c := openForTest(t)
 	group := c.tracefsGroup
 	if b, _ := os.ReadFile(events); !strings.Contains(string(b), group) {

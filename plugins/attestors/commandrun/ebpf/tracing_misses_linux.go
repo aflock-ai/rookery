@@ -117,10 +117,11 @@ const (
 // tracingTwins are the twins outside the born ledger (bornKprobeTwins), by
 // the trampoline program they replace. The fork and path-identity programs
 // have none: they hand the child task or a path to helpers only a tracing
-// program may call, so their misses are counted instead. Nor does the exec
-// tracepoint: its image identity reads the binprm (#16258), which only the
-// BTF tracepoint is handed.
+// program may call, so their misses are counted instead. The exec
+// tracepoint's twin is a kprobe on finalize_exec, which is handed the same
+// binprm its image identity reads (#16258, #16703).
 var tracingTwins = map[string]tracingTwin{
+	execTracepointProgram:           {"kprobe_finalize_exec", "finalize_exec", twinKprobe},
 	"fexit_vfs_write":               {"ksession_vfs_write", "vfs_write", twinSession},
 	"fexit_vfs_writev":              {"ksession_vfs_writev", "vfs_writev", twinSession},
 	"fexit_vfs_copy_file_range":     {"ksession_vfs_copy_file_range", "vfs_copy_file_range", twinSession},

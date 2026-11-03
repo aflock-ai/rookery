@@ -107,7 +107,13 @@ func TestTracingTwinsMatchTheirPrograms(t *testing.T) {
 			t.Errorf("%s: twin %s not in the object", name, tw.prog)
 			continue
 		}
-		if orig.AttachTo != tw.target {
+		if twin.AttachTo != tw.target {
+			t.Errorf("%s: section attaches to %s, the twin table says %s", tw.prog, twin.AttachTo, tw.target)
+		}
+		// A tracepoint's twin is a kprobe on a function handed what the
+		// tracepoint is (the exec tracepoint's: finalize_exec); every other
+		// twin attaches to the function its original does.
+		if orig.AttachType != ebpf.AttachTraceRawTp && orig.AttachTo != tw.target {
 			t.Errorf("%s attaches to %s, its twin to %s", name, orig.AttachTo, tw.target)
 		}
 		if twin.Type != ebpf.Kprobe {

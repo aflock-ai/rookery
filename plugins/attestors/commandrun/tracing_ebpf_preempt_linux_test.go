@@ -64,7 +64,7 @@ const (
 
 type preemptWorkerResult struct {
 	Opens  int   // successful openat calls, creates included
-	Nivcsw int64 // involuntary context switches of the worker's thread
+	Nivcsw int64 // involuntary context switches of the worker's thread in its loop
 }
 
 func TestEBPFPreemptedProgramsLoseNothing(t *testing.T) {
@@ -151,6 +151,14 @@ func TestEBPFPreemptedProgramsLoseNothing(t *testing.T) {
 		}
 		assert.True(t, declared, "%d skipped runs %v and no %s gap of that count", d.ProbeEventsMissed, d.ProbeEventsMissedBy, GapProbeEventsMissed)
 	}
+	// Where the capture runs the twins, execs are recorded by the exec
+	// tracepoint's kprobe twin (kprobe/finalize_exec, #16703), which nothing
+	// preempts, and the tracepoint, which skipped execs here, is not
+	// attached. Its label among the skips means the twin did not attach.
+	if ebpf.CaptureTracingPreemption().Preemptible {
+		assert.NotContains(t, d.ProbeEventsMissedBy, "tracing:tp_btf/sched_process_exec",
+			"execs ran on the tracepoint, not its kprobe twin")
+	}
 	assert.Zero(t, d.ProbesMissedUnmeasured, "probes whose misses could not be read")
 	assert.Zero(t, d.RingbufOpenatDrops, "ring buffer dropped opens")
 	if assert.NotNil(t, d.Capture, "no capture diagnostics") {
@@ -175,8 +183,10 @@ func TestEBPFPreemptedProgramsLoseNothing(t *testing.T) {
 
 // preemptCountedOnly is a ProbeEventsMissedBy key whose program has no twin,
 // so a preemptible kernel can skip it and the trace counts what it skipped:
-// the fork, exec and path-identity programs, and security_file_open's path
-// stash (bpf_d_path is for tracing programs only).
+// the fork and path-identity programs, security_file_open's path stash
+// (bpf_d_path is for tracing programs only), and the exec tracepoint where
+// the capture keeps it (before 6.7, where a kprobe twin's skips go
+// uncounted).
 func preemptCountedOnly(key string) bool {
 	for _, p := range []string{"tracing:fentry/security_path_", "tracing:fentry/wake_up_new_task", "tracing:tp_btf/sched_process_",
 		"tracing:raw_tp/sched_process_fork", "tracing:fentry/security_file_open"} {
@@ -258,6 +268,11 @@ func preemptRole(t *testing.T, role string) {
 	read := filepath.Join(dir, "read.txt")
 	buf := make([]byte, 1)
 	opens := 0
+	// Only the loop's switches count: ones the thread took starting up,
+	// before it was pinned, would meet the floor in preemptWorkload without a
+	// worker ever taking the CPU from another (#16722).
+	var before unix.Rusage
+	require.NoError(t, unix.Getrusage(unix.RUSAGE_THREAD, &before))
 	every := preemptOpens / preemptCreates
 	for i := range preemptOpens {
 		fd, err := unix.Openat(unix.AT_FDCWD, read, unix.O_RDONLY|unix.O_CLOEXEC, 0)
@@ -288,7 +303,7 @@ func preemptRole(t *testing.T, role string) {
 	}
 	var ru unix.Rusage
 	require.NoError(t, unix.Getrusage(unix.RUSAGE_THREAD, &ru))
-	b, err := json.Marshal(preemptWorkerResult{Opens: opens, Nivcsw: ru.Nivcsw})
+	b, err := json.Marshal(preemptWorkerResult{Opens: opens, Nivcsw: ru.Nivcsw - before.Nivcsw})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("worker-%d.json", idx)), b, 0o644))
 }

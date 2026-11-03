@@ -132,11 +132,12 @@ func TestNestedPidNamespaceAdmission(t *testing.T) {
 	// Lost ring or probe events are a different bug; they would make the
 	// count below fail for a reason this test does not name.
 	assert.Zero(t, d.RingbufOpenatDrops, "ring buffer dropped openat events")
-	// The programs with no preemption-proof twin (preemptCountedOnly: the
-	// fork, exec and path-identity programs and security_file_open's path
-	// stash) can skip runs on a kernel that preempts tracing programs, 7.0's
-	// preempt=lazy (#16473: tp_btf/sched_process_exec skipped 26 of ~20,000
-	// execs on ubuntu2604). The trace must then declare exactly that many as a
+	// The programs with no preemption-proof twin in use (preemptCountedOnly:
+	// the fork and path-identity programs, security_file_open's path stash,
+	// and the exec tracepoint before 6.7) can skip runs on a kernel that
+	// preempts tracing programs (#16473: tp_btf/sched_process_exec skipped 26
+	// of ~20,000 execs on ubuntu2604's preempt=lazy before its kprobe twin,
+	// #16703). The trace must then declare exactly that many as a
 	// probe-events-missed gap. A skipped exec costs a process its exec record,
 	// not its opens, and the exact counts below still catch an open lost or
 	// resolved wrongly. A miss by any other program is a different bug.
