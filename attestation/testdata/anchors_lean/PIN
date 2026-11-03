@@ -1,0 +1,4 @@
+repository: aflock-ai/fedramp-lean
+file: FedRAMP/Cilock/Anchors.lean
+commit: 7842610f1830f094c5adeb7060d0959b78518a9e
+lean: 4.35.0 (model toolchain leanprover/lean4:v4.34.1)
