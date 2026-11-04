@@ -29,7 +29,10 @@ type ExitedClose struct {
 	Pid      int
 	Dev, Ino uint64
 	id       fileID
-	seq      uint64
+	// Seq is the close's read sequence: its place in the order the handler
+	// read events from the kernel's queue, which is the order the kernel
+	// queued them (Handler.QueuedThrough).
+	Seq uint64
 	// unlinked: the file had no name left when the event was read, so Path
 	// is "<path> (deleted)", a name no file has (#16383).
 	unlinked bool
@@ -85,7 +88,7 @@ func (h *Handler) closeWriteNotShownBuild(f eventFile, pid int, pidErr error, se
 // FAN-5). Past MaxDigests the close cannot be held; it is then counted
 // unrecorded and is a close that may have gone unrecorded.
 func (h *Handler) noteExitedClose(f eventFile, pid int, seq uint64) {
-	c := ExitedClose{Path: f.path, Pid: pid, Dev: f.dev, Ino: f.ino, id: f.id, seq: seq, unlinked: f.unlinked}
+	c := ExitedClose{Path: f.path, Pid: pid, Dev: f.dev, Ino: f.ino, id: f.id, Seq: seq, unlinked: f.unlinked}
 	h.digestMu.Lock()
 	defer h.digestMu.Unlock()
 	if h.MaxDigests > 0 && len(h.exited) >= h.MaxDigests {
@@ -139,7 +142,7 @@ func (h *Handler) AttributeExitedClosers(isBuild func(ExitedClose) bool) (build,
 		if c.unlinked {
 			continue
 		}
-		if last, w := h.written[c.Path]; !w || last != c.seq {
+		if last, w := h.written[c.Path]; !w || last != c.Seq {
 			continue // a later close of the path decides its bytes
 		}
 		if h.exitedBuildPaths == nil {

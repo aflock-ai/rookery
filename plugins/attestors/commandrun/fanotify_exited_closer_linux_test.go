@@ -359,8 +359,9 @@ func gapCount(rc *CommandRun, kind string) uint64 {
 	return 0
 }
 
-// assertNoRecordFallback checks the ptrace (and no-fentry) behaviour: no
-// exited closer attributed, out.o no product, the gap named and counted.
+// assertNoRecordFallback checks the behaviour without a close record (eBPF
+// without fentry/__fput): no exited closer attributed, out.o no product, the
+// gap named and counted.
 func assertNoRecordFallback(t *testing.T, rc *CommandRun, out string) {
 	t.Helper()
 	ex := rc.fanotifyExited
@@ -388,10 +389,8 @@ func TestExitedWriterOfTheBuildKeepsItsProduct(t *testing.T) {
 			rc := tracedBuild(t, ws, exitedWriterScript, func(pid int) {
 				triggerForeignWriter(t, ctl, 0, pid)
 			})
-			if mode != "ebpf" {
-				assertNoRecordFallback(t, rc, out)
-				return
-			}
+			// Both tracers keep a close record: eBPF's from __fput, ptrace's
+			// from the files each tracee held to write (ptraceCloseRecord).
 			ex := rc.fanotifyExited
 			if slices.Contains(ex.foreignPaths, out) || ex.attributed == 0 {
 				t.Fatalf("out.o not attributed (attributed %d, foreign %v, pids %v)", ex.attributed, ex.foreignPaths, ex.foreignPids)
@@ -419,13 +418,12 @@ func TestExitedWriterOfTheBuildKeepsItsProduct(t *testing.T) {
 // carry one pid on one file: the record holds both a build closer and
 // another, so neither is the build's. However a pid number comes round (a
 // wrap, a nearly full pid space, clone3 set_tid), this is what it looks like
-// to the record, so one honest reuse covers the class.
-// eBPF only: under ptrace there is no close record, so nothing is attributed
-// to begin with (TestExitedWriterOfTheBuildKeepsItsProduct covers that), and a
-// ptrace leg would only ever skip, which the kernel matrix counts as a finding.
+// to the record, so one honest reuse covers the class. Under ptrace the
+// record names only the build's closers, and it is the fence that refuses the
+// foreign close: it was queued after the tracer freed the number
+// (ptraceCloseRecord.NumberHeld).
 func TestExitedWriterWhosePidAForeignWriterReusesIsForeign(t *testing.T) {
-	_ = exitedCloserModes(t)
-	for _, mode := range []string{"ebpf"} {
+	for _, mode := range exitedCloserModes(t) {
 		t.Run(mode, func(t *testing.T) {
 			useTraceMode(t, mode)
 			if _, err := os.Stat("/proc/sys/kernel/ns_last_pid"); err != nil {
@@ -567,10 +565,6 @@ func TestExitedWriterInAChildPidNamespaceIsAttributed(t *testing.T) {
 			out := filepath.Join(ws, "out.o")
 			script := `echo $$ > pid; unshare -p -f sh -c 'echo built > out.o'; while [ ! -e go ]; do sleep 0.05; done`
 			rc := tracedBuild(t, ws, script, func(int) {})
-			if mode != "ebpf" {
-				assertNoRecordFallback(t, rc, out)
-				return
-			}
 			ex := rc.fanotifyExited
 			if ex.off != "" {
 				t.Fatalf("attribution off: %s", ex.off)

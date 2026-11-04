@@ -415,6 +415,14 @@ type Handler struct {
 	// seq numbers events in the order they are read from the fanotify fd,
 	// which is the kernel's queue order.
 	seq atomic.Uint64
+	// seqBroken: an event was read that the read sequence does not count as
+	// exactly one 24-byte event, so QueuedThrough no longer answers.
+	seqBroken atomic.Bool
+	// readMu makes a read and the reservation of its events' sequence one
+	// step for QueuedThrough; batchBase is the sequence before the last
+	// read's first event (read, processBatchToWorkers: the reader only).
+	readMu    sync.Mutex
+	batchBase uint64
 	// workspaceRoot bounds FAN_CLOSE_WRITE hashing to the build workspace:
 	// products live there, and hashing every closed file across the whole
 	// marked filesystem (every /tmp/go-build/*.a) would be ruinous. Reads
@@ -1199,12 +1207,99 @@ func (h *Handler) abandon(cause error) {
 	}
 }
 
-// read reads events from the group fd.
-func (h *Handler) read(buf []byte) (int, error) {
-	if h.readFn != nil {
-		return h.readFn(h.fd, buf)
+// fanotifyEventSize is one event's length: metadata only, since the group
+// reports neither file handles nor pidfds.
+const fanotifyEventSize = 24
+
+// QueuedThrough is an upper fence in the handler's read sequence
+// (ExitedClose.Seq): every event the kernel queued before it was read has a
+// sequence at or below it. It is the events read so far plus the events
+// still queued (FIONREAD), both read under readMu, so no read falls between
+// them. A queued permission event the kernel cancels (its task killed)
+// lowers every later event's sequence, so this bounds earlier events only:
+// it is the ptrace record's fence for a number's first sighting, never for a
+// number being freed (ReadThrough). ok is false when the queue cannot be
+// read, the group is closed, or the read sequence stopped counting events
+// one for one.
+func (h *Handler) QueuedThrough() (fence uint64, ok bool) {
+	h.readMu.Lock()
+	defer h.readMu.Unlock()
+	read := h.seq.Load()
+	n, err := unix.IoctlGetInt(h.fd, unix.TIOCINQ) // FIONREAD: the bytes queued
+	if err != nil || n < 0 || n%fanotifyEventSize != 0 || h.seqBroken.Load() {
+		return 0, false
 	}
-	return unix.Read(h.fd, buf)
+	return read + uint64(n/fanotifyEventSize), true //nolint:gosec // n is non-negative
+}
+
+// ReadThrough is a fence for a number about to be freed: every event queued
+// after it returns has a read sequence above it, even if the kernel drops a
+// queued permission event (fanotify removes one whose waiting task is killed
+// without read(2) ever returning it, so FIONREAD can count an event that
+// never gets a sequence, and QueuedThrough is not safe for this). It waits up
+// to wait for the reader to empty the queue, so every event queued before it
+// is already read and the fence covers them; drained is false when the queue
+// did not empty in time, and the fence is then the events read so far, still
+// below every later event. ok is false when the queue cannot be read or the
+// read sequence stopped counting events one for one.
+func (h *Handler) ReadThrough(wait time.Duration) (fence uint64, drained, ok bool) {
+	deadline := time.Now().Add(wait)
+	for {
+		h.readMu.Lock()
+		read := h.seq.Load()
+		n, err := unix.IoctlGetInt(h.fd, unix.TIOCINQ) // FIONREAD: the bytes queued
+		broken := h.seqBroken.Load()
+		h.readMu.Unlock()
+		if err != nil || broken {
+			return 0, false, false
+		}
+		if n == 0 || !time.Now().Before(deadline) {
+			return read, n == 0, true
+		}
+		time.Sleep(100 * time.Microsecond)
+	}
+}
+
+// read reads events from the group fd and reserves their read sequence
+// (batchBase), under readMu: QueuedThrough, which takes the same lock, never
+// sees events the kernel has handed over that hold no sequence yet.
+func (h *Handler) read(buf []byte) (int, error) {
+	h.readMu.Lock()
+	defer h.readMu.Unlock()
+	var n int
+	var err error
+	if h.readFn != nil {
+		n, err = h.readFn(h.fd, buf)
+	} else {
+		n, err = unix.Read(h.fd, buf)
+	}
+	if n > 0 {
+		k := h.countEvents(buf[:n])
+		h.batchBase = h.seq.Add(k) - k
+	}
+	return n, err
+}
+
+// countEvents counts the events in one read. An event that is not exactly
+// one 24-byte event breaks the read sequence (seqBroken): it no longer
+// counts the queue event for event.
+func (h *Handler) countEvents(data []byte) uint64 {
+	var k uint64
+	for len(data) >= fanotifyEventSize {
+		l := int(binary.LittleEndian.Uint32(data[0:]))
+		if l != fanotifyEventSize {
+			h.seqBroken.Store(true)
+		}
+		if l < fanotifyEventSize || l > len(data) {
+			break
+		}
+		k++
+		data = data[l:]
+	}
+	if len(data) != 0 {
+		h.seqBroken.Store(true)
+	}
+	return k
 }
 
 // drainBudget bounds drainQueued.
@@ -1252,6 +1347,7 @@ func (h *Handler) drainQueued(buf []byte, work chan<- queuedEvent) {
 func (h *Handler) processBatchToWorkers(data []byte, work chan<- queuedEvent) {
 	const metadataSize = 24
 	readAt := time.Now() // one clock read per read(2), for permClock
+	next := h.batchBase
 	for len(data) >= metadataSize {
 		var meta unix.FanotifyEventMetadata
 		meta.Event_len = binary.LittleEndian.Uint32(data[0:])
@@ -1268,7 +1364,9 @@ func (h *Handler) processBatchToWorkers(data []byte, work chan<- queuedEvent) {
 		if meta.Fd >= 0 {
 			h.inflight.Add(1)
 		}
-		e := queuedEvent{meta: meta, seq: h.seq.Add(1)}
+		// The sequence read reserved for this batch, in order.
+		next++
+		e := queuedEvent{meta: meta, seq: next}
 		if meta.Fd >= 0 && meta.Mask&unix.FAN_OPEN_PERM != 0 {
 			e.readAt = readAt
 			h.perm.begin(readAt)

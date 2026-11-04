@@ -84,7 +84,7 @@ type exitedCloserResult struct {
 
 // Why no exited closer could be attributed, as exitedCloserResult.off says.
 const (
-	closerRecordAbsent   = "no-closer-record"       // ptrace, or fentry/__fput would not attach
+	closerRecordAbsent   = "no-closer-record"       // fentry/__fput would not attach, or no tracer kept a record
 	closerRecordOverflow = "closer-record-overflow" // a close the record could not hold
 	closerRecordUnread   = "closer-record-unread"   // the record could not be read, or held no entry, for some close
 )
@@ -94,6 +94,33 @@ type closeRecorder interface {
 	Lookup(dev, ino uint64, tgid int) (seen ebpf.CloserSeen, ok bool, err error)
 	Overflowed() (uint64, error)
 	Close()
+}
+
+// numberRecorder is a close record that knows when the trace freed a pid
+// number (ptraceCloseRecord).
+type numberRecorder interface {
+	NumberHeld(pid int, seq uint64) bool
+}
+
+// queuedThrough is the handler's upper fence (fanotify.Handler.
+// QueuedThrough), for the ptrace close record's first sightings; ok false
+// without a running handler.
+func (s *fanotifySession) queuedThrough() (uint64, bool) {
+	if s == nil || s.h == nil {
+		return 0, false
+	}
+	return s.h.QueuedThrough()
+}
+
+// readThrough is the handler's fence for a number about to be freed
+// (fanotify.Handler.ReadThrough), after waiting up to wait for its queue to
+// empty; ok false without a running handler.
+func (s *fanotifySession) readThrough(wait time.Duration) (uint64, bool) {
+	if s == nil || s.h == nil {
+		return 0, false
+	}
+	f, _, ok := s.h.ReadThrough(wait)
+	return f, ok
 }
 
 // closerDecision is what the close record shows about one exited close. Its
@@ -115,6 +142,12 @@ const (
 // an entry with neither mark) is closerUnread, and in the coverage gap.
 func decideExitedClose(w closeRecorder, c fanotify.ExitedClose) closerDecision {
 	if c.Path == "" || (c.Dev == 0 && c.Ino == 0) {
+		return closerUnread
+	}
+	// A record keyed by pid number alone (the ptrace tracer's) speaks for a
+	// number only while its tracee held it: a close read before the tracee
+	// was seen, or after the number was freed, may be another holder's.
+	if n, ok := w.(numberRecorder); ok && !n.NumberHeld(c.Pid, c.Seq) {
 		return closerUnread
 	}
 	seen, ok, err := w.Lookup(c.Dev, c.Ino, c.Pid)

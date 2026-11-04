@@ -44,6 +44,14 @@ import (
 const MAX_PATH_LEN = 4096
 
 type ptraceContext struct {
+	// closeRecord, when fanotify runs, records at each PTRACE_EVENT_EXIT
+	// stop the files the exiting tracee holds open to write: the close
+	// record for closers that exited before the handler read their close.
+	closeRecord *ptraceCloseRecord
+	// lastWaitFence is the close record's fence read before the last wait4;
+	// reportFence is the one read before the wait that took the report being
+	// served (stopReport.fence).
+	lastWaitFence, reportFence uint64
 	// attachStopTaken holds the auto-attached tids whose attach SIGSTOP has
 	// been swallowed (attachStop). A tid leaves it when it is reaped.
 	attachStopTaken map[int]bool
@@ -666,9 +674,17 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 		// Fall through to the existing ptrace path.
 	}
 
+	if r.fanotifySession != nil && r.closeWatch == nil {
+		pctx.closeRecord = newPtraceCloseRecord(0, r.fanotifySession.readThrough, r.fanotifySession.queuedThrough)
+	}
 	err := pctx.runTrace()
 	r.overhead.exited = r.fanotifySession.runEnded()
 	r.overhead.ptrace = pctx.busy.blocked()
+	if pctx.closeRecord != nil {
+		// Read after the trace, as the eBPF record is: every exit stop the
+		// build made is in it.
+		r.closeWatch = pctx.closeRecord
+	}
 	r.ptraceSyscallStopsLost = pctx.syscallStopsLost
 	r.ptracePathsResolvedAtEntry = pctx.pathsResolvedAtEntry
 	r.ptraceNameRaces, r.ptraceNamesUnproven = pctx.nameRaces, pctx.namesUnproven
@@ -837,6 +853,8 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 		// still has to find it.
 		if status.Stopped() && sig == unix.SIGTRAP {
 			switch status.TrapCause() {
+			case unix.PTRACE_EVENT_EXIT:
+				p.noteHeldAtStop(pid)
 			case unix.PTRACE_EVENT_FORK, unix.PTRACE_EVENT_VFORK, unix.PTRACE_EVENT_CLONE:
 				delete(p.clonesInFlight, pid)
 				if msg, err := unix.PtraceGetEventMsg(pid); err == nil && msg != 0 {
@@ -877,6 +895,73 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 type stopReport struct {
 	pid    int
 	status unix.WaitStatus
+	// fence is the close record's fence read before the wait that took the
+	// report (wait4).
+	fence uint64
+}
+
+// waitBlocking is the blocking wait for the next report. With a close
+// record it peeks first (waitid with WNOWAIT, which takes nothing) and then
+// takes the report it saw with wait4, so an exit is taken only after the
+// fence is read with the task already a zombie: every close-write its exit
+// queued is at or below that fence. A wait4 that blocked would read the fence
+// before the task died, and its exit's closes would land above it.
+func (p *ptraceContext) waitBlocking(status *unix.WaitStatus) (int, error) {
+	if p.closeRecord == nil {
+		pid, err := unix.Wait4(-1, status, unix.WALL, nil)
+		p.reportFence = 0
+		return pid, err
+	}
+	for {
+		var info unix.Siginfo
+		if err := unix.Waitid(unix.P_ALL, 0, &info, unix.WEXITED|unix.WSTOPPED|unix.WALL|unix.WNOWAIT, nil); err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			return 0, err
+		}
+		pid := siginfoPid(&info)
+		var got int
+		var err error
+		if info.Code == cldTrapped || info.Code == cldStopped {
+			// A stop frees nothing, so it needs no fence. Should the task be
+			// killed before it is taken, its exit is recorded with fence 0.
+			got, err = unix.Wait4(pid, status, unix.WALL|unix.WNOHANG, nil)
+			p.reportFence = 0
+		} else {
+			got, err = p.wait4(pid, status, unix.WALL|unix.WNOHANG)
+			p.reportFence = p.lastWaitFence
+		}
+		if err == nil && got == 0 {
+			continue // the report changed under the peek (a kill): look again
+		}
+		return got, err
+	}
+}
+
+// SIGCHLD si_code values (CLD_TRAPPED, CLD_STOPPED): a ptrace stop and a
+// group stop.
+const (
+	cldTrapped = 4
+	cldStopped = 5
+)
+
+// siginfoPid is a SIGCHLD siginfo's si_pid: the first field of the union,
+// which starts after three ints, padded to 8 bytes on a 64-bit kernel.
+func siginfoPid(info *unix.Siginfo) int {
+	off := 12
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		off = 16
+	}
+	return int(*(*int32)(unsafe.Add(unsafe.Pointer(info), off)))
+}
+
+// wait4 is unix.Wait4 for every wait of the trace that can reap a tracee. It
+// reads the close record's fence first (ptraceCloseRecord.waitFence), so a
+// number the call frees is recorded as freed after it.
+func (p *ptraceContext) wait4(pid int, status *unix.WaitStatus, options int) (int, error) {
+	p.lastWaitFence = p.closeRecord.waitFence(p.tgidOf(pid))
+	return unix.Wait4(pid, status, options, nil)
 }
 
 // maxStopBatch bounds one drain so a runaway producer cannot grow the queue
@@ -915,6 +1000,7 @@ func (p *ptraceContext) nextStop(status *unix.WaitStatus) (int, error) {
 		r := p.stopQueue[p.stopHead]
 		p.stopHead++
 		*status = r.status
+		p.reportFence = r.fence
 		return r.pid, nil
 	}
 	p.stopQueue, p.stopHead = p.stopQueue[:0], 0
@@ -938,6 +1024,9 @@ func (p *ptraceContext) nextStop(status *unix.WaitStatus) (int, error) {
 	if p.instantWaits++; p.instantWaits < drainAfterInstantWaits {
 		return pid, nil
 	}
+	// One fence for the batch, read before its first wait: a number any of
+	// them frees is freed after it.
+	fence := p.closeRecord.waitFence(-1)
 	for len(p.stopQueue) < maxStopBatch {
 		var st unix.WaitStatus
 		next, err := unix.Wait4(-1, &st, unix.WALL|unix.WNOHANG, nil)
@@ -947,7 +1036,7 @@ func (p *ptraceContext) nextStop(status *unix.WaitStatus) (int, error) {
 			break
 		}
 		p.markSeen(next)
-		p.stopQueue = append(p.stopQueue, stopReport{next, st})
+		p.stopQueue = append(p.stopQueue, stopReport{next, st, fence})
 	}
 	return pid, nil
 }
@@ -1045,6 +1134,7 @@ func (p *ptraceContext) settleLostStops() {
 // to a different exec attempt, so with no path from the caller the program is
 // recorded as unknown ("") rather than borrowed.
 func (p *ptraceContext) handleExecEvent(pid int) {
+	p.noteHeldAtStop(pid)
 	caller := pid
 	if msg, err := unix.PtraceGetEventMsg(pid); err == nil && msg != 0 {
 		caller = int(msg) //nolint:gosec // G115: a tid fits in int
@@ -1056,6 +1146,9 @@ func (p *ptraceContext) handleExecEvent(pid int) {
 		// A non-leader thread exec'd: the kernel moved it to the leader's
 		// id, and its old tid is gone with no exit report. Forget it, so a
 		// later task that reuses the id is not filed under this process.
+		// The caller's number was freed inside the exec, before any wait
+		// of this tracer: no close in its name is known to be its own.
+		p.closeRecord.noteFreed(caller, 0)
 		p.markReaped(caller)
 		// The old leader died in the exec with no exit report. A clone it
 		// was inside is resolved now, before the exec'ing thread takes its
@@ -1593,6 +1686,7 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		po.flags&unix.O_ACCMODE == unix.O_RDWR && po.flags&unix.O_PATH == 0 && emptyFile(pin))
 	if openGrantsWrite(po.flags) && regular {
 		procInfo.noteWriteOpen(file)
+		p.noteHeldToWrite(pid, pin)
 		p.ensureFileOps(procInfo)
 		recordWriteOnce(procInfo.FileOps, file, pinID(pin))
 		if po.flags&(unix.O_CREAT|unix.O_EXCL) == unix.O_CREAT|unix.O_EXCL {
@@ -3946,6 +4040,9 @@ func (p *ptraceContext) recordExitStatus(tid int, status unix.WaitStatus) {
 }
 
 func (p *ptraceContext) markReaped(tid int) {
+	// The number is free from here: a close in its name read past the fence
+	// of the wait that took this report may be a later holder's.
+	p.closeRecord.noteFreed(tid, p.reportFence)
 	// Before the id is forgotten: a task gone inside a clone is counted.
 	p.resolveCloneInFlight(tid)
 	if p.reaped == nil {
@@ -4150,6 +4247,7 @@ func (p *ptraceContext) killSurvivors(deadline time.Time) uint64 {
 	for _, r := range p.stopQueue[p.stopHead:] {
 		if r.status.Exited() || r.status.Signaled() {
 			p.recordExitStatus(r.pid, r.status)
+			p.reportFence = r.fence
 			p.markReaped(r.pid)
 		}
 	}
@@ -4204,7 +4302,8 @@ func (p *ptraceContext) killSurvivors(deadline time.Time) uint64 {
 		progressed := false
 		for tid := range pending {
 			var status unix.WaitStatus
-			got, err := unix.Wait4(tid, &status, unix.WALL|unix.WNOHANG, nil)
+			got, err := p.wait4(tid, &status, unix.WALL|unix.WNOHANG)
+			p.reportFence = p.lastWaitFence
 			switch {
 			case errors.Is(err, unix.EINTR), err == nil && got == 0:
 				continue
@@ -4380,6 +4479,11 @@ func (p *ptraceContext) markSeen(tid int) {
 	if p.seen == nil {
 		p.seen = make(map[int]bool)
 	}
+	if !p.seen[tid] {
+		// The task exists, so every close a previous holder of its number
+		// queued is at or below the fence read now.
+		p.closeRecord.noteSeen(tid)
+	}
 	p.seen[tid] = true
 }
 
@@ -4408,7 +4512,8 @@ const tracerDrainBound = 5 * time.Second
 func (p *ptraceContext) drainTracees(deadline time.Time) {
 	for time.Now().Before(deadline) {
 		var status unix.WaitStatus
-		pid, err := unix.Wait4(-1, &status, unix.WALL|unix.WNOHANG, nil)
+		pid, err := p.wait4(-1, &status, unix.WALL|unix.WNOHANG)
+		p.reportFence = p.lastWaitFence
 		switch {
 		case errors.Is(err, unix.EINTR):
 			continue

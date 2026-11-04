@@ -252,13 +252,13 @@ func (p *ptraceContext) resumeParked(pid, sig int) error {
 	if peek == nil {
 		peek = func(pid int) (int, unix.WaitStatus, error) {
 			var st unix.WaitStatus
-			n, err := unix.Wait4(pid, &st, unix.WALL|unix.WNOHANG, nil)
+			n, err := p.wait4(pid, &st, unix.WALL|unix.WNOHANG)
 			return n, st, err
 		}
 	}
 	if n, st, err := peek(pid); err == nil && n == pid {
 		p.markSeen(pid)
-		p.stopQueue = append(p.stopQueue, stopReport{pid, st})
+		p.stopQueue = append(p.stopQueue, stopReport{pid, st, p.lastWaitFence})
 		return nil
 	}
 	resume1 := unix.PtraceSyscall
@@ -411,13 +411,15 @@ func (p *ptraceContext) waitStopOrParked(status *unix.WaitStatus) (int, error) {
 			r := p.stopQueue[p.stopHead]
 			p.stopHead++
 			*status = r.status
+			p.reportFence = r.fence
 			return r.pid, nil
 		}
 		if len(p.park.jobs) == 0 {
-			return unix.Wait4(-1, status, unix.WALL, nil)
+			return p.waitBlocking(status)
 		}
-		pid, err := unix.Wait4(-1, status, unix.WALL|unix.WNOHANG, nil)
+		pid, err := p.wait4(-1, status, unix.WALL|unix.WNOHANG)
 		if err != nil || pid != 0 {
+			p.reportFence = p.lastWaitFence
 			return pid, err
 		}
 		// A raw nanosleep, not time.Sleep: the Go scheduler rounds an idle
