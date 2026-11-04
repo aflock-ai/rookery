@@ -25,6 +25,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/fanotify"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/internal/hosttracing"
 )
 
 // A real traced build under each tracer: the events fanotify reads before the
@@ -39,6 +40,7 @@ func TestFanotifyPreStartWindowPlacesTheBuildsOwnEvents(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("fanotify needs root")
 	}
+	hosttracing.SkipUnlessIsolated(t) // the run marks whole filesystems (#11877)
 	for _, mode := range []string{traceModeNamePtrace, "ebpf"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv(EnvVarTraceMode, mode)

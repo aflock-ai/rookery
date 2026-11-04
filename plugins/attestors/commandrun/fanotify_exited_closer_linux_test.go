@@ -34,6 +34,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/fanotify"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/internal/hosttracing"
 )
 
 // A build's compiler writes its output and exits; under load fanotify reads
@@ -68,6 +69,9 @@ func tracedBuild(t *testing.T, ws, script string, during func(buildPid int)) *Co
 	if err := fanotify.Probe(ws); err != nil {
 		t.Skipf("fanotify unavailable: %v", err)
 	}
+	// The run marks whole filesystems; on a shared host as root it is
+	// refused (#11877), so the test skips there instead of failing.
+	hosttracing.SkipUnlessIsolated(t)
 	if err := os.Chmod(ws, 0o777); err != nil { //nolint:gosec // the tracee may run as SUDO_UID
 		t.Fatal(err)
 	}
