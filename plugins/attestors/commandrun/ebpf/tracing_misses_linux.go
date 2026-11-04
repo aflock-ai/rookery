@@ -127,6 +127,9 @@ var tracingTwins = map[string]tracingTwin{
 	"fexit_vfs_copy_file_range":     {"ksession_vfs_copy_file_range", "vfs_copy_file_range", twinSession},
 	"fexit_do_splice_direct":        {"ksession_do_splice_direct", "do_splice_direct", twinSession},
 	"fexit_do_splice":               {"ksession_do_splice", "do_splice", twinSession},
+	"fexit_vfs_fallocate":           {"ksession_vfs_fallocate", "vfs_fallocate", twinSession},
+	"fentry_falloc_lock_modified":   {"kprobe_falloc_lock_modified", "file_modified", twinKprobe},
+	"fentry_falloc_lock_newsize":    {"kprobe_falloc_lock_newsize", "inode_newsize_ok", twinKprobe},
 	"fexit_vfs_iter_write":          {"ksession_vfs_iter_write", "vfs_iter_write", twinSession},
 	"fexit_backing_file_write_iter": {"ksession_backing_file_write_iter", "backing_file_write_iter", twinSession},
 	"fexit_vfs_open_witness":        {"ksession_vfs_open_witness", "vfs_open", twinSession},
@@ -167,6 +170,12 @@ func pruneTwins(spec *ebpf.CollectionSpec, funcArgs func(string) (int, bool)) {
 // whichever attached for ProbesMissed. A twin that will not attach falls back
 // to the trampoline program, whose misses are counted the same way.
 func (c *Consumer) attachTracing(coll *ebpf.Collection, name string) (link.Link, error) {
+	l, _, err := c.attachTracingTwin(coll, name)
+	return l, err
+}
+
+// attachTracingTwin is attachTracing, also saying whether the twin attached.
+func (c *Consumer) attachTracingTwin(coll *ebpf.Collection, name string) (link.Link, bool, error) {
 	if t, ok := tracingTwins[name]; ok && c.preempt.Preemptible {
 		if prog, ok := coll.Programs[t.prog]; ok {
 			var l link.Link
@@ -179,7 +188,7 @@ func (c *Consumer) attachTracing(coll *ebpf.Collection, name string) (link.Link,
 			}
 			if err == nil {
 				c.countProg(label, prog, l)
-				return l, nil
+				return l, true, nil
 			}
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: %s attach failed (%s); %s stays a trampoline program, whose skipped runs are counted\n",
 				strings.TrimPrefix(label, "tracing:"), verboseErr(err), name)
@@ -187,14 +196,14 @@ func (c *Consumer) attachTracing(coll *ebpf.Collection, name string) (link.Link,
 	}
 	prog, ok := coll.Programs[name]
 	if !ok {
-		return nil, fmt.Errorf("program %s is not in the BPF object", name)
+		return nil, false, fmt.Errorf("program %s is not in the BPF object", name)
 	}
 	l, err := link.AttachTracing(link.TracingOptions{Program: prog})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	c.countProg("tracing:"+tracingSection(name), prog, nil)
-	return l, nil
+	return l, false, nil
 }
 
 // tracingSection is a program's section-style name: fexit_vfs_write ->

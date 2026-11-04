@@ -74,9 +74,13 @@ func TestOnlyBytesTheKernelWroteMakeAFileAProduct(t *testing.T) {
 			perm(pctx, f.a, f.idA)
 			write(pctx, f.a, 4096)
 		}, false, false},
-		{"fallocate or ftruncate (permission check, no write)", func(pctx *ptraceContext, f files) {
+		{"ftruncate, or fallocate keeping the size (permission check, no write)", func(pctx *ptraceContext, f files) {
 			perm(pctx, f.a, f.idA)
 		}, false, false},
+		{"fallocate that punched, zeroed or grew A (the kernel changed its bytes)", func(pctx *ptraceContext, f files) {
+			perm(pctx, f.a, f.idA)
+			wrote(pctx, f.idA, 4096, ebpf.WroteFallocate)
+		}, true, false},
 		{"writev, copy_file_range, sendfile or splice that moved nothing", func(pctx *ptraceContext, f files) {
 			perm(pctx, f.a, f.idA)
 			for _, op := range []uint64{ebpf.WroteWritev, ebpf.WroteCopyFileRange, ebpf.WroteSpliceDirect, ebpf.WroteSplice} {

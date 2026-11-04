@@ -3369,6 +3369,7 @@ int BPF_KPROBE(kprobe_security_file_permission, struct file *file, int mask)
 #define WROTE_SPLICE       5
 #define WROTE_ITER_WRITE   9
 #define WROTE_BACKING      10
+#define WROTE_FALLOCATE    11
 
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -3455,6 +3456,254 @@ int BPF_PROG(fexit_do_splice, struct file *in, loff_t *off_in, struct file *out,
     return 0;
 }
 
+// vfs_fallocate(file, mode, offset, len) returns 0 on success, so the event
+// carries len as its count. A hole punched, a range zeroed, collapsed or
+// inserted, or a size grown changes what the file reads. Allocation and
+// unsharing keep the bytes: FALLOC_FL_KEEP_SIZE with nothing but
+// FALLOC_FL_UNSHARE_RANGE never changes them, and without KEEP_SIZE only a
+// range that reaches past the end of the file does (the size grows). A mode
+// bit this file does not know is taken as a change.
+#define CILOCK_FALLOC_FL_KEEP_SIZE     0x01
+#define CILOCK_FALLOC_FL_UNSHARE_RANGE 0x40
+
+// falloc_alloc_only: mode only allocates or unshares; the bytes then change
+// only where the size grows.
+static __always_inline int falloc_alloc_only(int mode)
+{
+    return (mode & ~(CILOCK_FALLOC_FL_KEEP_SIZE | CILOCK_FALLOC_FL_UNSHARE_RANGE)) == 0;
+}
+
+#define CILOCK_FALLOC_FL_PUNCH_HOLE 0x02
+#define CILOCK_FALLOC_FL_ZERO_RANGE 0x10
+
+// The calls decided against the size inside the lock (falloc_kind): an
+// allocation without KEEP_SIZE changes the file only where its range passes
+// the end (it grows it), and a punch, or a zero range with KEEP_SIZE, only
+// where its range starts before the end (a range wholly past it changes no
+// byte and no length). Every other mode is decided by its result alone.
+#define FALLOC_KIND_GROWS 1
+#define FALLOC_KIND_OVERLAPS 2
+
+static __always_inline int falloc_kind(int mode)
+{
+    if (falloc_alloc_only(mode))
+        return (mode & CILOCK_FALLOC_FL_KEEP_SIZE) ? 0 : FALLOC_KIND_GROWS;
+    if (mode == (CILOCK_FALLOC_FL_PUNCH_HOLE | CILOCK_FALLOC_FL_KEEP_SIZE) ||
+        mode == (CILOCK_FALLOC_FL_ZERO_RANGE | CILOCK_FALLOC_FL_KEEP_SIZE))
+        return FALLOC_KIND_OVERLAPS;
+    return 0;
+}
+
+
+// An allocation without FALLOC_FL_KEEP_SIZE changes the file only if it grows
+// it: if offset + len passes the size the file has while the filesystem holds
+// its inode lock for the call. The size at the call's entry or return is no
+// answer, since another task can truncate or write the file before the lock
+// is taken or after it is dropped, and an allocation inside the new size then
+// looks like one that grew the file, or the reverse. So the size is read
+// inside the lock: ext4, xfs and btrfs call file_modified, and tmpfs and btrfs
+// inode_newsize_ok, after taking it and before they allocate (fentry
+// falloc_lock_*). A call whose filesystem reached neither, or whose read was
+// missed, is not decided: it emits nothing and counts as a lost event
+// (bump_drop), so the run carries the gap instead of a write that may not have
+// happened or a silence that may hide one.
+//
+// A punch or a KEEP_SIZE zero range is decided the same way, against the
+// range's start (falloc_kind): one wholly past the end changes nothing.
+//
+// One slot per task: overlayfs's call on its real file runs inside the call
+// on the overlay's, with the same range, so the inner call's read decides
+// both. depth counts the calls open on the task; start and end are the
+// range, kind how it is decided, mixed set when a nested call's differ (then
+// neither is decided).
+struct falloc_slot {
+    __s64 size;
+    __s64 start;
+    __s64 end;
+    __u32 depth;
+    __u8 snapped;
+    __u8 mixed;
+    __u8 kind;
+    __u8 pad;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 4096);
+    __type(key, __u32);
+    __type(value, struct falloc_slot);
+} falloc_calls SEC(".maps");
+
+static __always_inline __u32 falloc_tid(void)
+{
+    return (__u32)(bpf_get_current_pid_tgid() & 0xffffffff);
+}
+
+// falloc_note_entry opens the task's slot for a call decided against the
+// size inside the lock (falloc_kind).
+static __always_inline void falloc_note_entry(int mode, __s64 offset, __s64 len)
+{
+    int kind = falloc_kind(mode);
+    if (!kind)
+        return;
+    __u32 tid = falloc_tid();
+    __s64 end = offset + len;
+    struct falloc_slot *s = bpf_map_lookup_elem(&falloc_calls, &tid);
+    if (s) {
+        s->depth++;
+        if (s->start != offset || s->end != end || s->kind != kind)
+            s->mixed = 1;
+        return;
+    }
+    struct falloc_slot fresh = {.start = offset, .end = end, .depth = 1, .kind = (__u8)kind};
+    bpf_map_update_elem(&falloc_calls, &tid, &fresh, BPF_ANY);
+}
+
+// falloc_lock_size reads the size inside the filesystem's lock, once per
+// slot: the first read is the one taken before anything was allocated.
+static __always_inline void falloc_lock_size(struct inode *inode)
+{
+    __u32 tid = falloc_tid();
+    struct falloc_slot *s = bpf_map_lookup_elem(&falloc_calls, &tid);
+    if (!s || s->snapped || !inode)
+        return;
+    s->size = BPF_CORE_READ(inode, i_size);
+    s->snapped = 1;
+}
+
+SEC("fentry/file_modified")
+int BPF_PROG(fentry_falloc_lock_modified, struct file *file)
+{
+    falloc_lock_size(BPF_CORE_READ(file, f_inode));
+    return 0;
+}
+
+SEC("fentry/inode_newsize_ok")
+int BPF_PROG(fentry_falloc_lock_newsize, struct inode *inode, loff_t offset)
+{
+    falloc_lock_size(inode);
+    return 0;
+}
+
+// The same reads as kprobes, for the twin path (a kernel that can preempt a
+// trampoline program).
+SEC("kprobe/file_modified")
+int kprobe_falloc_lock_modified(struct pt_regs *ctx)
+{
+    struct file *file = (struct file *)PT_REGS_PARM1(ctx);
+    falloc_lock_size(BPF_CORE_READ(file, f_inode));
+    return 0;
+}
+
+SEC("kprobe/inode_newsize_ok")
+int kprobe_falloc_lock_newsize(struct pt_regs *ctx)
+{
+    falloc_lock_size((struct inode *)PT_REGS_PARM1(ctx));
+    return 0;
+}
+
+#define FALLOC_GREW 0
+#define FALLOC_KEPT 1
+#define FALLOC_UNKNOWN 2
+
+// Errors vfs_fallocate and the filesystems return before they take the lock
+// or touch the file: the call changed nothing.
+#define CILOCK_EPERM 1
+#define CILOCK_EBADF 9
+#define CILOCK_ENODEV 19
+#define CILOCK_EISDIR 21
+#define CILOCK_EINVAL 22
+#define CILOCK_ETXTBSY 26
+#define CILOCK_EFBIG 27
+#define CILOCK_ESPIPE 29
+#define CILOCK_EOPNOTSUPP 95
+
+static __always_inline int falloc_refused_early(int ret)
+{
+    switch (-ret) {
+    case CILOCK_EPERM: case CILOCK_EBADF: case CILOCK_ENODEV: case CILOCK_EISDIR:
+    case CILOCK_EINVAL: case CILOCK_ETXTBSY: case CILOCK_EFBIG: case CILOCK_ESPIPE:
+    case CILOCK_EOPNOTSUPP:
+        return 1;
+    }
+    return 0;
+}
+
+// falloc_outcome closes the task's slot and decides the call. Success: a
+// change if the range reached the bytes or the length the size read inside
+// the lock bounds (falloc_kind), kept if not, undecided without that read.
+// Failure: an early refusal kept the file; after the read, a range that did
+// not reach the file kept it and one that did may have changed it part way
+// (ext4 grows the size as it allocates); any other failure is undecided.
+static __always_inline int falloc_outcome(int ret)
+{
+    __u32 tid = falloc_tid();
+    struct falloc_slot *s = bpf_map_lookup_elem(&falloc_calls, &tid);
+    if (!s)
+        return ret != 0 && falloc_refused_early(ret) ? FALLOC_KEPT : FALLOC_UNKNOWN;
+    int snapped = s->snapped && !s->mixed;
+    int grew = s->kind == FALLOC_KIND_OVERLAPS ? s->start < s->size : s->end > s->size;
+    if (s->depth > 1)
+        s->depth--;
+    else
+        bpf_map_delete_elem(&falloc_calls, &tid);
+    if (ret == 0)
+        return !snapped ? FALLOC_UNKNOWN : grew ? FALLOC_GREW : FALLOC_KEPT;
+    if (snapped)
+        return grew ? FALLOC_UNKNOWN : FALLOC_KEPT;
+    return falloc_refused_early(ret) ? FALLOC_KEPT : FALLOC_UNKNOWN;
+}
+
+// falloc_emit_sized emits the write of a call the size inside the lock shows
+// changed the file, and counts one it cannot decide as a lost event.
+static __always_inline void falloc_emit_sized(struct file *file, long count, int ret)
+{
+    int o = falloc_outcome(ret);
+    if (o == FALLOC_UNKNOWN) {
+        bump_drop(DROP_BUCKET_OPENAT);
+        return;
+    }
+    if (o == FALLOC_GREW)
+        emit_wrote(file, count, WROTE_FALLOCATE);
+}
+
+// falloc_emit_changed decides a call whose mode changes what the file reads
+// (punch, zero, collapse, insert, or a bit this file does not know): a write
+// when it succeeded, nothing when it was refused before the filesystem
+// touched the file, and a lost event for any other failure, since the
+// filesystem may have changed bytes or the length before it failed (xfs
+// punches a zeroed range before it allocates it).
+static __always_inline void falloc_emit_changed(struct file *file, long count, int ret)
+{
+    if (ret == 0) {
+        emit_wrote(file, count, WROTE_FALLOCATE);
+        return;
+    }
+    if (!falloc_refused_early(ret))
+        bump_drop(DROP_BUCKET_OPENAT);
+}
+
+SEC("fentry/vfs_fallocate")
+int BPF_PROG(fentry_vfs_fallocate, struct file *file, int mode, loff_t offset, loff_t len)
+{
+    falloc_note_entry(mode, offset, len);
+    return 0;
+}
+
+SEC("fexit/vfs_fallocate")
+int BPF_PROG(fexit_vfs_fallocate, struct file *file, int mode, loff_t offset, loff_t len, int ret)
+{
+    long count = len > 0 ? (long)len : 1;
+    if (falloc_kind(mode)) {
+        falloc_emit_sized(file, count, ret);
+        return 0;
+    }
+    if (falloc_alloc_only(mode))
+        return 0; // KEEP_SIZE: the bytes and the length stay
+    falloc_emit_changed(file, count, ret);
+    return 0;
+}
+
 // vfs_iter_write(file, iter, ppos, flags): exported at every supported tag.
 SEC("fexit/vfs_iter_write")
 int BPF_PROG(fexit_vfs_iter_write, struct file *file, void *iter, loff_t *ppos, int flags, long ret)
@@ -3508,6 +3757,39 @@ CILOCK_WROTE_SESSION(ksession_do_splice_direct, do_splice_direct, 3, WROTE_SPLIC
 CILOCK_WROTE_SESSION(ksession_do_splice, do_splice, 3, WROTE_SPLICE)
 CILOCK_WROTE_SESSION(ksession_vfs_iter_write, vfs_iter_write, 1, WROTE_ITER_WRITE)
 CILOCK_WROTE_SESSION(ksession_backing_file_write_iter, backing_file_write_iter, 1, WROTE_BACKING)
+
+// fallocate's twin: the entry keeps the file only for a mode that can change
+// what the file reads, and opens the task's slot for an allocation without
+// FALLOC_FL_KEEP_SIZE (falloc_note_entry); the return emits on success, and
+// for that allocation only as falloc_outcome decides. Its length is not kept
+// (one cookie per call), so the count is 1.
+SEC("kprobe.session/vfs_fallocate")
+int ksession_vfs_fallocate(struct pt_regs *ctx)
+{
+    __u64 *cookie = bpf_session_cookie(ctx);
+    if (!cookie) return 1;
+    if (!bpf_session_is_return(ctx)) {
+        struct file *file = (struct file *)PT_REGS_PARM1(ctx);
+        int mode = (int)PT_REGS_PARM2(ctx);
+        int keeps = falloc_alloc_only(mode) && (mode & CILOCK_FALLOC_FL_KEEP_SIZE);
+        // The cookie's low bit says the call is decided against the size
+        // inside the lock (falloc_kind; struct file pointers are aligned).
+        __u64 sized = falloc_kind(mode) ? 1 : 0;
+        *cookie = keeps ? 0 : ((__u64)file | sized);
+        if (sized)
+            falloc_note_entry(mode, (__s64)PT_REGS_PARM3(ctx), (__s64)PT_REGS_PARM4(ctx));
+        return 0;
+    }
+    if (!*cookie)
+        return 0;
+    struct file *file = (struct file *)(*cookie & ~1ULL);
+    int ret = (int)PT_REGS_RC(ctx);
+    if (*cookie & 1)
+        falloc_emit_sized(file, 1, ret);
+    else
+        falloc_emit_changed(file, 1, ret);
+    return 0;
+}
 
 // vm_mmap_pgoff(file, addr, len, prot, flag, pgoff) is where the mmap
 // syscall hands the kernel the struct file it took a reference on, so the

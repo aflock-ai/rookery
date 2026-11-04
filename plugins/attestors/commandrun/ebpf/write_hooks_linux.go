@@ -53,8 +53,31 @@ var writeHooks = []writeHook{
 	{"fexit_vfs_copy_file_range", "vfs_copy_file_range", 6, false, false},
 	{"fexit_do_splice_direct", "do_splice_direct", 6, false, false},
 	{"fexit_do_splice", "do_splice", 6, false, false},
+	{"fexit_vfs_fallocate", "vfs_fallocate", 4, false, false},
 	{"fexit_vfs_iter_write", "vfs_iter_write", 4, true, false},
 	{"fexit_backing_file_write_iter", "backing_file_write_iter", 5, true, true},
+}
+
+// writeHookEntry is a program a write hook's return reads. call marks the
+// call's own entry, which a kprobe session twin of the hook replaces.
+type writeHookEntry struct {
+	prog, target string
+	nargs        int
+	call         bool
+}
+
+// writeHookEntries are the programs a write hook's return reads: the
+// fallocate fexit decides an allocation by the size the file had inside the
+// filesystem's lock (file_modified, inode_newsize_ok), against the range its
+// entry kept. Each is pruned when its kernel function is missing, the call's
+// entry also with its hook, and attached with the hook. One that does not
+// load or attach costs a lost event per allocation, never a write.
+var writeHookEntries = map[string][]writeHookEntry{
+	"fexit_vfs_fallocate": {
+		{"fentry_vfs_fallocate", "vfs_fallocate", 4, true},
+		{"fentry_falloc_lock_modified", "file_modified", 1, false},
+		{"fentry_falloc_lock_newsize", "inode_newsize_ok", 2, false},
+	},
 }
 
 // WriteHookPrograms names every write-path program, in a fixed order; a
@@ -91,8 +114,14 @@ func pruneWriteHooks(spec *ebpf.CollectionSpec, funcArgs func(name string) (int,
 			continue
 		}
 		n, ok := funcArgs(h.target)
-		if !ok || n != h.nargs {
+		hookGone := !ok || n != h.nargs
+		if hookGone {
 			delete(spec.Programs, h.prog)
+		}
+		for _, e := range writeHookEntries[h.prog] {
+			if en, eok := funcArgs(e.target); hookGone || !eok || en != e.nargs {
+				delete(spec.Programs, e.prog)
+			}
 		}
 		if !ok && h.channel && h.absentOK {
 			notInKernel = append(notInKernel, h.prog)

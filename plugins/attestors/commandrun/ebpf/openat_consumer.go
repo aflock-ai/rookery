@@ -908,13 +908,29 @@ func Open() (*Consumer, error) {
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: this kernel has no matching %s; %s\n", hook, effect)
 			continue
 		}
-		l, err := c.attachTracing(coll, name)
+		l, twinned, err := c.attachTracingTwin(coll, name)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: %s attach failed (%s); %s\n", hook, verboseErr(err), effect)
 			continue
 		}
 		c.links = append(c.links, l)
 		c.wroteHooks = append(c.wroteHooks, name)
+		for _, e := range writeHookEntries[name] {
+			if e.call && twinned {
+				continue // the session twin opens the call itself
+			}
+			if _, ok := coll.Programs[e.prog]; !ok {
+				fmt.Fprintf(os.Stderr, "cilock-ebpf: this kernel has no matching %s; every allocation that may grow a file counts as a lost event\n", tracingSection(e.prog))
+				continue
+			}
+			el, err := c.attachTracing(coll, e.prog)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "cilock-ebpf: %s attach failed (%s); every allocation that may grow a file counts as a lost event\n",
+					tracingSection(e.prog), verboseErr(err))
+				continue
+			}
+			c.links = append(c.links, el)
+		}
 	}
 
 	// V2 Phase 8 stage 3: try fentry/wake_up_new_task first. fentry
@@ -2484,11 +2500,12 @@ const SecWrote = 118
 
 // The write path a SecWrote event came from (WROTE_* in openat_kprobe.bpf.c).
 const (
-	WroteWrite         = 1 // write, pwrite64
-	WroteWritev        = 2 // writev, pwritev, pwritev2
-	WroteCopyFileRange = 3 // copy_file_range
-	WroteSpliceDirect  = 4 // sendfile, copy_file_range's splice fallback
-	WroteSplice        = 5 // splice from a pipe
+	WroteWrite         = 1  // write, pwrite64
+	WroteWritev        = 2  // writev, pwritev, pwritev2
+	WroteCopyFileRange = 3  // copy_file_range
+	WroteSpliceDirect  = 4  // sendfile, copy_file_range's splice fallback
+	WroteSplice        = 5  // splice from a pipe
+	WroteFallocate     = 11 // fallocate that punched, zeroed, collapsed, inserted or grew; Args[0] is its length
 )
 
 // The write paths that name the real file under a stacked filesystem, so one

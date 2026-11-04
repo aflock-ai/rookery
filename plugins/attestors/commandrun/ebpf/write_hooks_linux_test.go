@@ -32,13 +32,13 @@ import (
 func TestWriteHookProgramsListsTheRealFileWriters(t *testing.T) {
 	want := []string{
 		"fexit_vfs_write", "fexit_vfs_writev", "fexit_vfs_copy_file_range", "fexit_do_splice_direct", "fexit_do_splice",
-		"fexit_vfs_iter_write", "fexit_backing_file_write_iter",
+		"fexit_vfs_fallocate", "fexit_vfs_iter_write", "fexit_backing_file_write_iter",
 	}
 	if got := WriteHookPrograms(); !slices.Equal(got, want) {
 		t.Fatalf("WriteHookPrograms() = %v, want %v", got, want)
 	}
-	if got := RequiredWriteHookPrograms(); !slices.Equal(got, want[:5]) {
-		t.Fatalf("RequiredWriteHookPrograms() = %v, want %v", got, want[:5])
+	if got := RequiredWriteHookPrograms(); !slices.Equal(got, want[:6]) {
+		t.Fatalf("RequiredWriteHookPrograms() = %v, want %v", got, want[:6])
 	}
 }
 

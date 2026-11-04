@@ -1826,7 +1826,7 @@ struct pt_regs {
 	long: 64;
 	long unsigned int r8;
 	long unsigned int ax;
-	long: 64;
+	long unsigned int cx;
 	long unsigned int dx;
 	long unsigned int si;
 	long unsigned int di;
