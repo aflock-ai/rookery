@@ -337,3 +337,82 @@ func TestAZombieSenderIsAnExitedCloserNotAForeignOne(t *testing.T) {
 		t.Fatalf("a zombie closer's close-write was not held for the close record: build %v foreign %v", build, foreign)
 	}
 }
+
+// Each lineage lookup is a bpf(2) map syscall. The syscall holds
+// bpf_prog_active on its CPU, and a task preempted inside it makes every
+// kprobe program that CPU runs meanwhile skip: probe-events-missed, in about
+// 1 tracebench A/A run in 10 (c-make, go-build), and in 8 c-make runs of 40
+// with two threads of map lookups beside the build. The answer never changes
+// for a task (the fork hook sets it before the task runs), so the gate asks
+// once per task and answers its later events from the cache, keyed by the
+// task's pidfs inode, never by its reusable pid number. A kernel without
+// pidfs keeps asking every time.
+func TestTheLineageSourceIsAskedOncePerTask(t *testing.T) {
+	root := t.TempDir()
+	h := newLineageHandler(t, root)
+	startAdmittedGroupLeader(t, h)
+	child := startOutsideGroup(t)
+	stranger := startOutsideGroup(t)
+	inner := lineageOf(t, child.Process.Pid)
+	calls := 0
+	h.SetBuildLineage(func(pidfd int) (bool, error) {
+		calls++
+		return inner(pidfd)
+	})
+	in := filepath.Join(root, "in")
+	writeFile(t, in, []byte("read twice\n"))
+	for i := 0; i < 3; i++ {
+		deliverOpenPermBy(t, h, in, child.Process.Pid)
+		deliverOpenPermBy(t, h, in, stranger.Process.Pid)
+	}
+	s := h.GetStats()
+	if s.LineageAdmitted != 3 || s.LineageRejected != 3 {
+		t.Fatalf("stats %+v: want LineageAdmitted 3 and LineageRejected 3, cached or not", s)
+	}
+	pidfs := onPidfs(t, child.Process.Pid)
+	want := 6
+	if pidfs {
+		want = 2
+	}
+	if calls != want {
+		t.Fatalf("lineage source asked %d times for 6 events of 2 tasks (pidfs %v), want %d", calls, pidfs, want)
+	}
+}
+
+// A lookup that fails is no answer, so it is never cached: the next event
+// from the same task asks again.
+func TestAFailedLineageLookupIsAskedAgain(t *testing.T) {
+	root := t.TempDir()
+	h := newLineageHandler(t, root)
+	startAdmittedGroupLeader(t, h)
+	child := startOutsideGroup(t)
+	calls := 0
+	h.SetBuildLineage(func(int) (bool, error) {
+		calls++
+		return false, unix.EIO
+	})
+	in := filepath.Join(root, "in")
+	writeFile(t, in, []byte("read three times\n"))
+	for i := 0; i < 3; i++ {
+		deliverOpenPermBy(t, h, in, child.Process.Pid)
+	}
+	if calls != 3 {
+		t.Fatalf("lineage source asked %d times for 3 events whose lookups failed, want 3", calls)
+	}
+	if !onPidfs(t, child.Process.Pid) {
+		t.Log("no pidfs on this kernel: nothing is cached, so this proves less")
+	}
+}
+
+// onPidfs reports whether pid's pidfd lives on pidfs (Linux 6.9+), the
+// kernel on which the lineage gate caches.
+func onPidfs(t *testing.T, pid int) bool {
+	t.Helper()
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var fs unix.Statfs_t
+	return unix.Fstatfs(fd, &fs) == nil && int64(fs.Type) == pidfsMagic //nolint:unconvert // Statfs_t.Type width differs across GOARCH
+}

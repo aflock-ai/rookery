@@ -19,6 +19,8 @@ package fanotify
 import (
 	"errors"
 	"io/fs"
+	"math/bits"
+	"sync"
 
 	"golang.org/x/sys/unix"
 )
@@ -92,15 +94,94 @@ func (h *Handler) lineageOf(pid int) (lineageVerdict, error) {
 	if err != nil {
 		return lineageUnknown, nil
 	}
+	key, cacheable := h.lineageSeen.keyOf(fd)
+	if cacheable {
+		if ok, hit := h.lineageSeen.get(key); hit {
+			_ = unix.Close(fd)
+			if ok {
+				return lineageBuild, nil
+			}
+			return lineageForeign, nil
+		}
+	}
 	ok, err := (*f)(fd)
 	_ = unix.Close(fd)
 	switch {
 	case err != nil:
 		return lineageUnknown, nil
 	case ok:
+		if cacheable {
+			h.lineageSeen.put(key, true)
+		}
 		return lineageBuild, nil
 	}
+	if cacheable {
+		h.lineageSeen.put(key, false)
+	}
 	return lineageForeign, nil
+}
+
+// pidfsMagic is the filesystem a pidfd lives on from Linux 6.9 (pidfs).
+const pidfsMagic = 0x50494446
+
+// maxLineageCache bounds the cache; past it every task is looked up.
+const maxLineageCache = 1 << 16
+
+// lineageCache holds the lineage source's answer per task. The fork hook sets
+// a task's lineage before the task runs and nothing changes it after, so one
+// answer per task is the answer for its whole life. The key is the pidfd's
+// inode on pidfs, which names one struct pid and is never handed to another
+// (a 64-bit counter); a pid number is no key, being reused. A kernel whose
+// pidfds are not on pidfs (before 6.9: one shared anon inode) caches
+// nothing, and every event is looked up as before.
+type lineageCache struct {
+	mu     sync.Mutex
+	pidfs  int8 // 0 unknown, 1 pidfs, -1 not
+	answer map[uint64]bool
+}
+
+// keyOf names the task behind pidfd, when its inode can.
+func (c *lineageCache) keyOf(fd int) (uint64, bool) {
+	c.mu.Lock()
+	known := c.pidfs
+	c.mu.Unlock()
+	if known == 0 {
+		var fs unix.Statfs_t
+		known = -1
+		if unix.Fstatfs(fd, &fs) == nil && int64(fs.Type) == pidfsMagic { //nolint:unconvert // Statfs_t.Type width differs across GOARCH
+			known = 1
+		}
+		c.mu.Lock()
+		c.pidfs = known
+		c.mu.Unlock()
+	}
+	if known < 0 || bits.UintSize != 64 {
+		return 0, false // a 32-bit pidfs inode number can repeat
+	}
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Ino == 0 {
+		return 0, false
+	}
+	return st.Ino, true
+}
+
+func (c *lineageCache) get(key uint64) (ok, hit bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ok, hit = c.answer[key]
+	return ok, hit
+}
+
+func (c *lineageCache) put(key uint64, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.answer == nil {
+		c.answer = make(map[uint64]bool)
+	}
+	if len(c.answer) >= maxLineageCache {
+		return
+	}
+	c.answer[key] = ok
 }
 
 // errSenderGone is the gate's pidErr for a sender that exited before its

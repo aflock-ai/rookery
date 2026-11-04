@@ -562,6 +562,11 @@ type Handler struct {
 	// lineage is the build's fork-lineage source (SetBuildLineage): the eBPF
 	// tracer's task_storage.lineage, read through a pidfd. Nil without one.
 	lineage atomic.Pointer[Lineage]
+	// lineageSeen caches the lineage source's answer per task (lineageCache):
+	// every lookup is a bpf(2) map syscall, which holds bpf_prog_active on its
+	// CPU, and a task preempted inside one makes every kprobe program on that
+	// CPU skip (probe-events-missed).
+	lineageSeen lineageCache
 
 	// closeWriteDelay holds each close-write this long before its closer is
 	// looked up (CloseWriteDelay): a test's way to have the closer
