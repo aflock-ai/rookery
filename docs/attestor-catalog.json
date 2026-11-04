@@ -1,6 +1,6 @@
 {
   "generated_from": "registry+detector.yaml",
-  "attestor_count": 161,
+  "attestor_count": 162,
   "attestors": [
     {
       "name": "alps-evidence",
@@ -1288,6 +1288,39 @@
               ]
             }
           ]
+        }
+      }
+    },
+    {
+      "name": "fleet-change",
+      "predicate_type": "https://aflock.ai/attestations/fleet-change/v0.1",
+      "run_type": "postproduct",
+      "category": [
+        "deploy"
+      ],
+      "tier": "extended",
+      "registered": true,
+      "subjects": [
+        {
+          "prefix": "fleet-action:",
+          "description": "the action, digested by the sha256 of its definition (the compiled table entry), so two versions of one action differ"
+        },
+        {
+          "prefix": "fleet-host:",
+          "description": "the host the run addressed, digested by the SSH host key its own connection verified (the SHA256 fingerprint decoded); absent on a local run, which names no host"
+        },
+        {
+          "prefix": "fleet-run:",
+          "description": "the run id, digested by its sha256, so a start statement and its final pair up"
+        }
+      ],
+      "has_contract": true,
+      "applies_when": {
+        "pre": "file_exists:fleet-change.json"
+      },
+      "detection": {
+        "pre": {
+          "file_exists": "fleet-change.json"
         }
       }
     },

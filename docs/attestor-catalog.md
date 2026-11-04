@@ -68,6 +68,7 @@ Regenerate after adding or renaming an attestor:
 | `docker-bench` | `plugins/attestors/docker-bench` | `https://aflock.ai/attestations/docker-bench/v0.1` |
 | `docker` | `plugins/attestors/docker` | `https://aflock.ai/attestations/docker/v0.1` |
 | `falco` | `plugins/attestors/falco` | `https://aflock.ai/attestations/falco/v0.1` |
+| `fleet-change` | `plugins/attestors/fleet-change` | `https://aflock.ai/attestations/fleet-change/v0.1` |
 | `githubwebhook` | `plugins/attestors/githubwebhook` | `https://aflock.ai/attestations/githubwebhook/v0.1` |
 | `go-build` | `plugins/attestors/go-build` | `https://aflock.ai/attestations/go-build/v0.1` |
 | `govulncheck` | `plugins/attestors/govulncheck` | `https://aflock.ai/attestations/govulncheck/v0.1` |

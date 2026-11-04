@@ -32,6 +32,7 @@ import (
 	_ "github.com/aflock-ai/rookery/plugins/attestors/editor-extensions"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/environment"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/falco"
+	_ "github.com/aflock-ai/rookery/plugins/attestors/fleet-change"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/gcp-iit"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/git"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/github"

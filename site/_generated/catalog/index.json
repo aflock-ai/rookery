@@ -1,6 +1,6 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 161,
+  "count": 162,
   "withDoc": 67,
   "emittedBy": {
     "sbom": [
@@ -776,6 +776,19 @@
       "description": "Captures runtime security events from Falco (Cloud Native Computing Foundation runtime threat detection).",
       "emitsFormats": [],
       "predicateType": "https://aflock.ai/attestations/falco/v0.1",
+      "runType": "postproduct",
+      "hasDoc": false
+    },
+    {
+      "name": "fleet-change",
+      "source": "attestor-backed",
+      "categories": [
+        "deploy"
+      ],
+      "primaryCategory": "deploy",
+      "description": "The signed account of one root change jade fleet made on one fleet host: the host by the SSH key that answered, the action by the digest of its definition, the plan, and every step with its status and a redacted, capped output excerpt. A start statement carries the plan before the host is touched; the final names the start it closes.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/fleet-change/v0.1",
       "runType": "postproduct",
       "hasDoc": false
     },

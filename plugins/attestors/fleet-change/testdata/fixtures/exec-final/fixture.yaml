@@ -1,0 +1,21 @@
+schema_version: "0.1"
+attestor: fleet-change
+description: >-
+  A synthetic final record for an `exec` run on mint-hz-01, in the shape
+  jade fleet writes: one planned step, the step that ran with its status,
+  times and redacted output excerpt, a made-up host key fingerprint and
+  digests. NO EXTERNAL TOOL: the attestor reads fleet-change.json in pure
+  Go, so the committed file IS the artifact. Synthetic bytes only.
+setup:
+  mode: workdir
+  workdir:
+    - fleet-change.json
+expect:
+  predicate_type: https://aflock.ai/attestations/fleet-change/v0.1
+  run_type: postproduct
+  subjects:
+    match: exact
+    keys:
+      - "fleet-host:mint-hz-01"
+      - "fleet-action:exec"
+      - "fleet-run:c51e0a61a40394b7"

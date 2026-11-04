@@ -1,0 +1,52 @@
+{
+  "version": "0.1",
+  "run_id": "c51e0a61a40394b7",
+  "phase": "final",
+  "start_gitoid": "0d4fc4a78d3706edccafb665a8b2fdd9309e82c78625bb0f2b8e7bb9e1c4d21c",
+  "host": {
+    "name": "mint-hz-01",
+    "addr": "100.74.171.81",
+    "ssh_host_key": "SHA256:xS3ARKmTTuT/UhdS2xyiWSr28PEHmokYRVn50lz2bDk",
+    "node_spiffe_id": ""
+  },
+  "action": {
+    "name": "exec",
+    "rollback": false,
+    "table_digest": "0d4fc4a78d3706edccafb665a8b2fdd9309e82c78625bb0f2b8e7bb9e1c4d21c",
+    "definition_sha256": "cb8379ac2098aa165029e3938a51da0bcecfc008fd6795f401178647f96c5b34"
+  },
+  "operator": {
+    "user": "example-operator",
+    "machine": "example-laptop",
+    "agent_session": true
+  },
+  "plan": [
+    {
+      "phase": "do",
+      "argv": ["sh", "-c", "nft list ruleset"],
+      "argv_sha256": "4adc23ee8916067eb4cbeb411a18c8e17cc663367b9c04e6ea3a2d71e3a2c565",
+      "argv_bytes": 22,
+      "argv_truncated": false,
+      "redactions": 0
+    }
+  ],
+  "steps": [
+    {
+      "phase": "do",
+      "argv_sha256": "4adc23ee8916067eb4cbeb411a18c8e17cc663367b9c04e6ea3a2d71e3a2c565",
+      "started_at": "2026-11-03T15:14:19Z",
+      "ended_at": "2026-11-03T15:14:20Z",
+      "exit": 0,
+      "output": {
+        "sha256": "622efb452f756744e5a2f6db8c639d97f951529ddfd4b78499cd63b4b906fda7",
+        "bytes": 21,
+        "text": "table inet filter {}\n",
+        "truncated": false,
+        "redactions": 0
+      }
+    }
+  ],
+  "started_at": "2026-11-03T15:14:19Z",
+  "ended_at": "2026-11-03T15:14:20Z",
+  "result": "ran"
+}

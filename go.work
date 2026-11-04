@@ -33,6 +33,7 @@ use (
 	./plugins/attestors/editor-extensions
 	./plugins/attestors/environment
 	./plugins/attestors/falco
+	./plugins/attestors/fleet-change
 	./plugins/attestors/gcp-iit
 	./plugins/attestors/git
 	./plugins/attestors/github
