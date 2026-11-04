@@ -125,7 +125,7 @@ def commitOk (o : Options) (c : Collection) : Bool :=
   | some k => !(gitHashes c).isEmpty && (gitHashes c).all fun h => lower h == lower k
 
 /-! ## Rego context and the gate (`step.go`)
-  -- cite: attestation/policy/step.go:671-1221 sha256:6065694b90fdb23c8e3bb74982f73054761fd05d7af941e7cb75c395ccb596ce
+  -- cite: attestation/policy/step.go:671-1212 sha256:9372f9de4c6b5b605178ad1b2d91a3cba74684251da5605f3c33a22ce36eb9b0
 -/
 
 /-- What Rego sees besides the attestor: input.steps (dependency name ->
@@ -189,9 +189,10 @@ def State.get (st : State) (n : String) : List Envelope := (st.lookup n).getD []
 
 /-- buildStepRegoContext (`step.go`): if every dependency has a passed
     collection, each dependency's collections; otherwise an empty map (Rego
-    still runs, `step.go`). Not modelled: a passed collection carrying
-    different bodies under two spellings of a renamed type makes the engine
-    refuse verification instead (#11397); the model has one spelling per type.
+    still runs, `step.go`). Not modelled: a passed collection carrying two
+    different bodies of one type, under one spelling or several, makes the
+    engine refuse verification instead (#11397, #12402); the model has one
+    body per type.
     -- cite: attestation/policy/step.go:838-888 sha256:8b5b571b670d70d43402f01dfc104c9ba7af489fde115566088cf6216c10ba8e
     -- cite: attestation/policy/step.go:871-888 sha256:7c0b8632150078cbaf00342300154a4ae6c5cbd446908551c4dc4ae33623eaec
     -/
@@ -229,7 +230,7 @@ def phaseFrom (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List
   p.steps.map fun s => (s.name, passedFor rego h p o E s ⟨stepsCtx s prev, extCtx s α⟩)
 
 /-! ## Artifact chain (`policy.go`)
-  -- cite: attestation/policy/policy.go:2364-2806 sha256:92a4844b22a930bddbe40d32c7862c273ea3613aed768996750b6b10c0983bc8
+  -- cite: attestation/policy/policy.go:2393-2863 sha256:7133bb087dbec78b5571eaf024f7ed9c5864415122a912530aaa80b23d478788
 -/
 
 /-- Digest size in bytes for recognized algorithms (hashNames, `digestset.go`).
@@ -275,7 +276,11 @@ def compareOk (mats arts : List (String × DigestSet)) : Bool :=
     modelled: a `Collection` here carries none, and on such collections the
     engine's extra conflict checks (compareEdge, checkConflictsThenRequired)
     never fire, so this is the conflict-free projection of the edge.
-    -- cite: attestation/policy/policy.go:2649-2758 sha256:4d6ee5e242dd95a1f1824369514d50cf6df3e76e2848fa592bd255d69556abd7
+    Nor is a collection two of whose attestors report one path with different
+    digests (Collection.ConflictingArtifacts, #12402): the engine refuses it
+    as a downstream and skips it as an upstream; a model `Collection` has one
+    digest per path.
+    -- cite: attestation/policy/policy.go:2681-2815 sha256:e7078e88400fcb2cafb08299b1758116a9f96e592c14daffb4c00ad496769082
     -/
 def edgeOk (o : Options) (c u : Collection) : Bool :=
   c.leavesOk && u.leavesOk && (!c.materials.isEmpty || c.inlineMaterials) &&

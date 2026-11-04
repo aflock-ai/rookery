@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
@@ -396,6 +397,64 @@ func (c *Collection) Artifacts() map[string]cryptoutil.DigestSet {
 	}
 
 	return allMaterials
+}
+
+// ConflictingArtifacts returns the paths, sorted, that two Materialer
+// attestors of the collection report with different digests, and, when
+// products is set, the paths two Producer attestors do. Materials() and
+// Artifacts() merge them into one map in which the last attestor wins a path,
+// so a reader of that map would see only one of the two (#12402). A product
+// overriding a material of the same path is not a conflict: that is the step
+// rewriting a file it read.
+func (c *Collection) ConflictingArtifacts(products bool) []string {
+	conflicts := make(map[string]struct{})
+	note := func(seen map[string]cryptoutil.DigestSet, path string, ds cryptoutil.DigestSet) {
+		prev, ok := seen[path]
+		if !ok {
+			seen[path] = ds
+			return
+		}
+		if !sameDigests(prev, ds) {
+			conflicts[path] = struct{}{}
+		}
+	}
+	mats := make(map[string]cryptoutil.DigestSet)
+	prods := make(map[string]cryptoutil.DigestSet)
+	for _, attestation := range c.Attestations {
+		if materialer, ok := attestation.Attestation.(Materialer); ok {
+			for k, v := range materialer.Materials() {
+				note(mats, k, v)
+			}
+		}
+		if producer, ok := attestation.Attestation.(Producer); ok && products {
+			for k, v := range producer.Products() {
+				note(prods, k, v.Digest)
+			}
+		}
+	}
+	out := make([]string, 0, len(conflicts))
+	for p := range conflicts {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// sameDigests reports whether two attestors' digests of one path agree:
+// DigestSet.Equal, or byte-identical sets (Equal is false for two empty sets).
+func sameDigests(a, b cryptoutil.DigestSet) bool {
+	if a.Equal(b) {
+		return true
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Collection) Materials() map[string]cryptoutil.DigestSet {

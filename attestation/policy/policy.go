@@ -2658,6 +2658,9 @@ func hydrateDownstreamMaterials(vo *verifyOptions, step Step, passedCollection P
 		if err := downstream.ResolveInventories(inventoryLookup(vo), "material"); err != nil {
 			return downstream, nil, ErrVerifyArtifactsFailed{Reasons: []string{fmt.Sprintf("step %s inventory: %v", step.Name, err)}}
 		}
+		if paths := downstream.ConflictingArtifacts(false); len(paths) > 0 {
+			return downstream, nil, ErrVerifyArtifactsFailed{Reasons: []string{conflictingArtifactsReason("step "+step.Name+" materials", paths)}}
+		}
 	}
 	return downstream, downstream.Materials(), nil
 }
@@ -2724,8 +2727,8 @@ func verifyCollectionArtifacts(_ context.Context, vo *verifyOptions, step Step, 
 			}
 			// Artifacts merges materials and products in BOTH modes. Dropping
 			// unavailable materials could hide a mismatch behind a matching product.
-			if err := upstream.ResolveInventories(inventoryLookup(vo), "all"); err != nil {
-				reasons = append(reasons, fmt.Sprintf("upstream step %s inventory: %v", artifactsFrom, err))
+			if reason := resolveUpstreamArtifacts(vo, &upstream, artifactsFrom); reason != "" {
+				reasons = append(reasons, reason)
 				continue
 			}
 
@@ -2784,6 +2787,31 @@ func verifyCollectionArtifacts(_ context.Context, vo *verifyOptions, step Step, 
 		return err
 	}
 	return checkConflictsThenRequired(step, downstream.MaterialConflicts(), mats, covered)
+}
+
+// resolveUpstreamArtifacts resolves an upstream collection's inventories for
+// Artifacts() and returns why it cannot serve the chain compare, or "".
+func resolveUpstreamArtifacts(vo *verifyOptions, upstream *attestation.Collection, artifactsFrom string) string {
+	if err := upstream.ResolveInventories(inventoryLookup(vo), "all"); err != nil {
+		return fmt.Sprintf("upstream step %s inventory: %v", artifactsFrom, err)
+	}
+	if paths := upstream.ConflictingArtifacts(true); len(paths) > 0 {
+		return conflictingArtifactsReason("upstream step "+artifactsFrom+" artifacts", paths)
+	}
+	return ""
+}
+
+// conflictingArtifactsReason refuses a collection two of whose attestors
+// report one path with different digests (Collection.ConflictingArtifacts):
+// the merged map the chain compare reads keeps only one of them (#12402).
+func conflictingArtifactsReason(what string, paths []string) string {
+	const shown = 5
+	list := paths
+	if len(list) > shown {
+		list = list[:shown]
+	}
+	return fmt.Sprintf("%s: two attestors of one collection report different digests for %d path(s) %v; "+
+		"the chain compare could read only one of them, so this evidence is refused as ambiguous", what, len(paths), list)
 }
 
 // The empty-collection diagnostic (diagnoseEmptyCollectionResult and its

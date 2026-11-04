@@ -212,8 +212,8 @@ func renameCrossStepVerify(t *testing.T, scanBodies ...[2]string) (bool, error) 
 // clean body filled every alias key and the gate passed; now verification
 // refuses the evidence as ambiguous, in either order and for the witness.dev
 // spelling too. Identical bodies are not ambiguous, and single bodies keep
-// their plain verdicts. (Two bodies of ONE spelling keep the first-wins
-// behaviour every type has; the commit-binding tests rely on it.)
+// their plain verdicts. (Two different bodies of ONE spelling are refused the
+// same way: TestCrossStepSameTypeBodiesCannotShadow, #12402.)
 func TestRenameAliasCrossStepRefusesConflictingBodies(t *testing.T) {
 	clean := `{"findings":[]}`
 	dirty := `{"findings":[{"rule":"aws-key"}]}`

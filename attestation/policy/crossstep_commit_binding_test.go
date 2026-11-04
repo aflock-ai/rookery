@@ -85,6 +85,14 @@ func hsecCrossStepPolicy(keyID string, publicKeys map[string]PublicKey) Policy {
 // hsecCrossStepVerify is hsecVerify over the cross-step policy.
 func hsecCrossStepVerify(t *testing.T, arm string, refs []string, opts ...VerifyOption) hsecRun {
 	t.Helper()
+	run, err := hsecCrossStepVerifyErr(t, arm, refs, opts...)
+	require.NoError(t, err)
+	return run
+}
+
+// hsecCrossStepVerifyErr is hsecCrossStepVerify, returning Verify's error.
+func hsecCrossStepVerifyErr(t *testing.T, arm string, refs []string, opts ...VerifyOption) (hsecRun, error) {
+	t.Helper()
 	key := newHsecKey(t)
 	src := newHsecSource(key.verifier, refs...)
 	var vsrc source.VerifiedSourcer = src
@@ -100,8 +108,7 @@ func hsecCrossStepVerify(t *testing.T, arm string, refs []string, opts ...Verify
 		WithSearchDepth(3),
 	}, opts...)
 	accepted, results, err := hsecCrossStepPolicy(key.keyID, nil).Verify(context.Background(), all...)
-	require.NoError(t, err)
-	return hsecRun{accepted: accepted, results: results, src: src}
+	return hsecRun{accepted: accepted, results: results, src: src}, err
 }
 
 // crossStepSeen joins every deny message the build rule produced for ref,
@@ -131,27 +138,41 @@ var hsecCrossStepCases = []struct {
 	// Edges are no longer followed, so the parent and sibling scans, which
 	// used to be reached through C's parenthash edge, are seeded explicitly.
 	seed string
+	// ambiguous: foreign carries two different bodies of one type, so the
+	// unbound control refuses it as ambiguous cross-step evidence (#12402)
+	// instead of letting build pass on whichever body came first.
+	ambiguous bool
 }{
 	// The parent's clean scan, reached through the seeded parent digest.
-	{"parent", []string{"C-build", "C-secrets-dirty", "P-build", "P-secrets-clean"}, "P-secrets-clean", hsecP},
+	{"parent", []string{"C-build", "C-secrets-dirty", "P-build", "P-secrets-clean"}, "P-secrets-clean", hsecP, false},
 	// A sibling (another child of P), reached the same way.
-	{"sibling", []string{"C-build", "C-secrets-dirty", "S-secrets-clean"}, "S-secrets-clean", hsecP},
+	{"sibling", []string{"C-build", "C-secrets-dirty", "S-secrets-clean"}, "S-secrets-clean", hsecP, false},
 	// A child of C, which names C as its parent and so matches the seed.
-	{"child", []string{"C-build", "C-secrets-dirty", "K-secrets-clean"}, "K-secrets-clean", ""},
+	{"child", []string{"C-build", "C-secrets-dirty", "K-secrets-clean"}, "K-secrets-clean", "", false},
 	// A clean scan findable under C's digest that is bound to no commit.
-	{"bound to no commit", []string{"C-build", "C-secrets-dirty", "N-secrets-nogit"}, "N-secrets-nogit", ""},
+	{"bound to no commit", []string{"C-build", "C-secrets-dirty", "N-secrets-nogit"}, "N-secrets-nogit", "", false},
 	// A clean scan that carries git attestations for both C and P.
-	{"bound to C and P", []string{"C-build", "C-secrets-dirty", "D-secrets-twogit"}, "D-secrets-twogit", ""},
+	{"bound to C and P", []string{"C-build", "C-secrets-dirty", "D-secrets-twogit"}, "D-secrets-twogit", "", true},
 }
 
 func TestCommitBinding_CrossStepInputIsBound(t *testing.T) {
 	for _, tc := range hsecCrossStepCases {
 		for _, arm := range hsecArms {
 			t.Run(tc.name+"/"+arm, func(t *testing.T) {
-				unbound := hsecCrossStepVerify(t, arm, tc.refs, hsecSeeds(tc.seed))
-				require.True(t, unbound.accepted, "control: unbound, build must pass on the foreign clean scan; build rejected=%v", unbound.results["build"].Rejected)
-				require.Contains(t, hsecPassedRefs(unbound.results["secrets"]), tc.foreign, "control: the foreign scan must be a passed secrets collection when unbound")
-				require.Contains(t, hsecPassedRefs(unbound.results["build"]), "C-build", "control: C's own build passes on the foreign scan when unbound")
+				if tc.ambiguous {
+					// Control: unbound, the foreign scan is reached and passes
+					// its own step, then is refused as build's Rego input.
+					unbound, err := hsecCrossStepVerifyErr(t, arm, tc.refs, hsecSeeds(tc.seed))
+					require.Error(t, err, "control: unbound, two different bodies of one type must be refused as ambiguous")
+					require.Contains(t, err.Error(), tc.foreign)
+					require.Contains(t, err.Error(), "ambiguous")
+					require.False(t, unbound.accepted)
+				} else {
+					unbound := hsecCrossStepVerify(t, arm, tc.refs, hsecSeeds(tc.seed))
+					require.True(t, unbound.accepted, "control: unbound, build must pass on the foreign clean scan; build rejected=%v", unbound.results["build"].Rejected)
+					require.Contains(t, hsecPassedRefs(unbound.results["secrets"]), tc.foreign, "control: the foreign scan must be a passed secrets collection when unbound")
+					require.Contains(t, hsecPassedRefs(unbound.results["build"]), "C-build", "control: C's own build passes on the foreign scan when unbound")
+				}
 
 				bound := hsecCrossStepVerify(t, arm, tc.refs, hsecSeeds(tc.seed), WithCommitBinding(hsecC))
 				assert.False(t, bound.accepted, "bound to C: build must be judged on C's own dirty scan")

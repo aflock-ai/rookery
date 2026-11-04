@@ -676,45 +676,36 @@ func (f Functionary) enforceCertConstraintAfterKeyIDMatch(verifier cryptoutil.Ve
 }
 
 // collectionBodies remembers, for one collection, the first marshaled body
-// under each spelling of each renamed type's class (#11397).
-type collectionBodies map[string]map[string][]byte
+// under each context key set: a renamed type's class (#11397), or the type
+// itself for every other type.
+type collectionBodies map[string][]byte
 
-// conflicts reports whether body, under spelling attType, differs from a body
-// this collection already carries under ANOTHER spelling of the same renamed
-// class. Every spelling of a renamed class shares one key set in the context
-// (addStepContextBody) and the first body fills it, so a clean cred-leak body
-// would hide a dirty secretscan body beside it from downstream Rego in both
-// views. Identical bodies do not conflict, and a type outside a renamed class
-// never does: two bodies of one spelling keep the first-wins behaviour every
-// type has.
+// conflicts reports whether body, of type attType, differs from a body this
+// collection already carries under the same context key set. The context
+// shows downstream Rego ONE body per key (addStepContextBody), so a second,
+// different body would be hidden there: a clean scan would hide a dirty one
+// placed after it (#12402), and a clean cred-leak body a dirty secretscan
+// body (#11397). The step's own Rego sees every body (#5747); only the
+// cross-step views reduce them to one. Identical bodies do not conflict.
 func (c collectionBodies) conflicts(attType string, body []byte) bool {
-	if len(attestation.RenamedSpellings(attType)) < 2 {
+	key := attType
+	if len(attestation.RenamedSpellings(attType)) >= 2 {
+		// TypeClass, not the canonical type: a cred-leak/v0.2 body and a
+		// secretscan/v0.1 body share the v0.1 keys (#14387).
+		key = attestation.TypeClass(attType)
+	}
+	prev, seen := c[key]
+	if !seen {
+		c[key] = body
 		return false
 	}
-	// TypeClass, not the canonical type: a cred-leak/v0.2 body and a
-	// secretscan/v0.1 body share the v0.1 keys (#14387).
-	class := attestation.TypeClass(attType)
-	bySpelling, ok := c[class]
-	if !ok {
-		bySpelling = map[string][]byte{}
-		c[class] = bySpelling
-	}
-	conflict := false
-	for spelling, prev := range bySpelling {
-		if spelling != attType && !bytes.Equal(prev, body) {
-			conflict = true
-		}
-	}
-	if _, seen := bySpelling[attType]; !seen {
-		bySpelling[attType] = body
-	}
-	return conflict
+	return !bytes.Equal(prev, body)
 }
 
 // collectionContext decodes one collection's attestors into the attestors map
 // of its .collections entry, keying each into stepData as well
-// (addStepContextBody). It returns an error for the first renamed-class
-// conflict it meets (collectionBodies.conflicts); the maps are still filled.
+// (addStepContextBody). It returns an error for the first conflict it meets
+// (collectionBodies.conflicts); the maps are still filled.
 func collectionContext(coll attestation.Collection, stepData map[string]interface{}, depStep, reference string) (map[string]interface{}, error) {
 	attestors := make(map[string]interface{})
 	bodies := collectionBodies{}
@@ -727,8 +718,8 @@ func collectionContext(coll attestation.Collection, stepData map[string]interfac
 			continue
 		}
 		if bodies.conflicts(att.Type, b) && ambiguous == nil {
-			ambiguous = fmt.Errorf("collection %s of step %q carries different bodies under two spellings of %s; "+
-				"the cross-step context could show only one of them, so this evidence is refused as ambiguous (#11397)",
+			ambiguous = fmt.Errorf("collection %s of step %q carries more than one different body of %s; "+
+				"the cross-step context could show only one of them, so this evidence is refused as ambiguous (#11397, #12402)",
 				reference, depStep, attestation.ResolveLegacyType(att.Type))
 		}
 		var data interface{}
@@ -778,9 +769,9 @@ func addStepContextBody(attestors, stepData map[string]interface{}, attType stri
 //     ruled out last-writer-wins because a later collection could shadow the legitimate
 //     one; ordering by reference keeps that property and adds determinism.
 //
-// A passed collection carrying different bodies under two spellings of one
-// renamed type is ambiguous evidence: the context could show downstream Rego
-// only one of them (collectionBodies.conflicts).
+// A passed collection carrying two different bodies of one type (or of two
+// spellings of one renamed type) is ambiguous evidence: the context could show
+// downstream Rego only one of them (collectionBodies.conflicts).
 // buildStepContextChecked returns an error for it, and verification refuses
 // the policy rather than evaluate a context that hides a body.
 func buildStepContext(attestationsFrom []string, resultsByStep map[string]StepResult) map[string]interface{} {
