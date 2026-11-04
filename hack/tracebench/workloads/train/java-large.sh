@@ -7,6 +7,9 @@ setup() {
           printf '}\n'; } >"origin/src/app/G$i.java"
     done
     git -C origin init -q -b main . && git -C origin add . && git -C origin -c user.name=b -c user.email=b@b commit -qm init
+    # One delta-search thread: git's threaded pack-objects names the clone's pack differently in about
+    # 1 untraced clone in 30, and a pack name no baseline run agreed on reads as a lost product.
+    git -C origin config pack.threads 1
 }
 run() {
     git clone --quiet "file://$PWD/origin" checkout
