@@ -1,6 +1,6 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 160,
+  "count": 161,
   "withDoc": 67,
   "emittedBy": {
     "sbom": [
@@ -676,6 +676,19 @@
       "predicateType": "https://aflock.ai/attestations/dagger/v0.1",
       "runType": "prematerial",
       "hasDoc": true
+    },
+    {
+      "name": "design-signoff",
+      "source": "attestor-backed",
+      "categories": [
+        "code-review"
+      ],
+      "primaryCategory": "code-review",
+      "description": "Records a human's sign-off on one design document at one git commit: the full text, its sha256 and git blob id, the decision, conditions and the 21 CFR Part 11 §11.50 fields.",
+      "emitsFormats": [],
+      "predicateType": "https://testifysec.com/attestations/design-signoff/v0.1",
+      "runType": "prematerial",
+      "hasDoc": false
     },
     {
       "name": "detect-secrets",

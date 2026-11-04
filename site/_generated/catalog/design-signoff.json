@@ -1,0 +1,39 @@
+{
+  "name": "design-signoff",
+  "source": "attestor-backed",
+  "description": "Records a human's sign-off on one design document at one git commit: the full text, its sha256 and git blob id, the decision, conditions and the 21 CFR Part 11 §11.50 fields.",
+  "title": "design-signoff",
+  "sidebarPosition": null,
+  "examplesRepo": null,
+  "categories": [
+    "code-review"
+  ],
+  "primaryCategory": "code-review",
+  "upstream": null,
+  "gates": [
+    "pre"
+  ],
+  "recommendedTrace": "off",
+  "triggers": [
+    {
+      "gate": "pre",
+      "kind": "env_set",
+      "value": "CILOCK_DESIGN_SIGNOFF"
+    }
+  ],
+  "emitsFormats": [],
+  "emittedBy": [],
+  "warnings": [],
+  "llmHints": {
+    "on_match": "Design sign-off requested. Run: cilock attest --step design-signoff -a design-signoff --attestor-design-signoff-path <doc> --attestor-design-signoff-signer-name <name> --attestor-design-signoff-signer-email <email>. The attestor refuses a working copy that differs from the committed blob."
+  },
+  "predicateType": "https://testifysec.com/attestations/design-signoff/v0.1",
+  "runType": "prematerial",
+  "defaultOn": false,
+  "runExample": null,
+  "detectionCommand": "CILOCK_DESIGN_SIGNOFF=1 cilock plan --format=json -- echo hi",
+  "positiveSetup": "Set env var CILOCK_DESIGN_SIGNOFF (any value)",
+  "negativeSetup": "Run with env var CILOCK_DESIGN_SIGNOFF UNSET",
+  "docSections": [],
+  "hasDoc": false
+}

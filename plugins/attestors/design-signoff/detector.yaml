@@ -1,0 +1,16 @@
+apiVersion: cilock.detection/v0.1
+name: design-signoff
+description: "Records a human's sign-off on one design document at one git commit: the full text, its sha256 and git blob id, the decision, conditions and the 21 CFR Part 11 §11.50 fields."
+
+category: [code-review]
+
+# Explicit only. A sign-off is a deliberate act with required inputs (the
+# document path and the signer), so it is never auto-detected from the tree:
+# the gate fires only when the operator exports the variable below, and the
+# run still needs the attestor's flags or it refuses.
+pre:
+  match:
+    env_set: CILOCK_DESIGN_SIGNOFF
+
+llm_hints:
+  on_match: "Design sign-off requested. Run: cilock attest --step design-signoff -a design-signoff --attestor-design-signoff-path <doc> --attestor-design-signoff-signer-name <name> --attestor-design-signoff-signer-email <email>. The attestor refuses a working copy that differs from the committed blob."

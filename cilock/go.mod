@@ -30,11 +30,14 @@ replace github.com/aflock-ai/rookery/plugins/attestors/configuration => ../plugi
 
 replace github.com/aflock-ai/rookery/plugins/attestors/dagger => ../plugins/attestors/dagger
 
+replace github.com/aflock-ai/rookery/plugins/attestors/design-signoff => ../plugins/attestors/design-signoff
+
 replace github.com/aflock-ai/rookery/plugins/attestors/docker => ../plugins/attestors/docker
 
 replace github.com/aflock-ai/rookery/plugins/attestors/docker-bench => ../plugins/attestors/docker-bench
 
 replace github.com/aflock-ai/rookery/plugins/attestors/editor-extensions => ../plugins/attestors/editor-extensions
+
 replace github.com/aflock-ai/rookery/plugins/attestors/environment => ../plugins/attestors/environment
 
 replace github.com/aflock-ai/rookery/plugins/attestors/falco => ../plugins/attestors/falco
@@ -173,6 +176,7 @@ require (
 	github.com/aflock-ai/rookery/plugins/attestors/commandrun v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/configuration v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/dagger v0.0.0-00010101000000-000000000000
+	github.com/aflock-ai/rookery/plugins/attestors/design-signoff v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/docker v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/docker-bench v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/editor-extensions v0.0.0-00010101000000-000000000000
@@ -295,6 +299,7 @@ require (
 	github.com/transparency-dev/formats v0.1.1 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
+	github.com/yuin/goldmark v1.7.16 // indirect
 	golang.org/x/time v0.15.0 // indirect
 )
 
