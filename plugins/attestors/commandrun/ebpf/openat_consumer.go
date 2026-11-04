@@ -564,6 +564,14 @@ type Consumer struct {
 	kver        uint32
 	// closing is set by the first Close or CloseAsync.
 	closing atomic.Bool
+	// pre holds the first phase's trampoline attaches until Open's decision
+	// code takes them (parallel_attach_linux.go). preattached is how many it
+	// attached, preattachUnused how many Open did not take, tracingInline
+	// how many trampoline programs Open attached in line, and attachWall the
+	// wall time of Open's attach section.
+	pre                                         map[*ebpf.Program]tracingResult
+	preattached, preattachUnused, tracingInline int
+	attachWall                                  time.Duration
 }
 
 // Open loads the embedded BPF object, attaches kprobes for the
@@ -762,6 +770,26 @@ func Open() (*Consumer, error) {
 		c.kver = kver
 	}
 
+	// First every trampoline program the code below tries first is attached
+	// at once (#17131); the code takes those results via attachTracingProg.
+	attachStart := time.Now()
+	{
+		progNames, kprobeSyms := archKprobeNames()
+		have := func(n string) bool { _, ok := coll.Programs[n]; return ok }
+		plan := tracingAttachPlan(tracingPlanInput{
+			have: have, preempt: c.preempt.Preemptible, goarch: runtime.GOARCH,
+			bornPruned: bornPruned, notInKernel: notInKernel,
+			openCapture: predictOpenCapture(os.Getenv(openCaptureEnv), runtime.GOARCH, c.kver, funcArgs, c.preempt, have),
+			kprobeProgs: progNames, kprobeSyms: kprobeSyms,
+		})
+		progs := make([]*ebpf.Program, len(plan))
+		for i, n := range plan {
+			progs[i] = coll.Programs[n]
+		}
+		c.pre = preattachTracing(progs)
+		c.preattached = len(progs)
+	}
+
 	// Pick the right kprobe symbols for this arch. Attach is
 	// best-effort: kernel modules / CONFIG_*=n disables / older
 	// kernels may lack some syscalls (e.g., clone3 < 5.3). We require
@@ -785,7 +813,7 @@ func Open() (*Consumer, error) {
 	if prog := c.attachBornKprobe(coll, BornHookOpen); prog != nil {
 		sfoAttached = prog
 		if dp, ok := coll.Programs["fentry_security_file_open_dpath"]; ok {
-			if l, err := link.AttachTracing(link.TracingOptions{Program: dp}); err == nil {
+			if l, err := c.attachTracingProg(dp); err == nil {
 				c.links = append(c.links, l)
 				c.countProg("tracing:fentry/security_file_open", dp, nil)
 			} else {
@@ -795,7 +823,7 @@ func Open() (*Consumer, error) {
 			}
 		}
 	} else if sfoProg, ok := coll.Programs["fentry_security_file_open"]; ok {
-		l, err := link.AttachTracing(link.TracingOptions{Program: sfoProg})
+		l, err := c.attachTracingProg(sfoProg)
 		if err == nil {
 			c.links = append(c.links, l)
 			c.countProg("tracing:fentry/security_file_open", sfoProg, nil)
@@ -818,7 +846,7 @@ func Open() (*Consumer, error) {
 		// Its write-permission events are the trace's, not only the ledger's.
 		c.countProg("tracing:kprobe/security_file_permission", prog, c.bornKprobes[BornHookPerm])
 	} else if prog, ok := coll.Programs["fentry_security_file_permission"]; ok {
-		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+		l, err := c.attachTracingProg(prog)
 		if err != nil {
 			permErr = err
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: fentry/security_file_permission attach failed (%s); writes without a byte-counted event get no write-permission evidence\n", verboseErr(err))
@@ -872,12 +900,12 @@ func Open() (*Consumer, error) {
 	// #13423: the kernel-resolved identity of every rename, unlink, chmod and
 	// link. Best-effort like security_file_open; without them every file
 	// mutation is recorded unverified and the coverage says so.
-	for _, name := range []string{"fentry_security_path_rename", "fentry_security_path_unlink", "fentry_security_path_rmdir", "fentry_security_path_chmod", "fentry_security_path_link"} {
+	for _, name := range pathIdentityPrograms {
 		prog, ok := coll.Programs[name]
 		if !ok {
 			continue
 		}
-		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+		l, err := c.attachTracingProg(prog)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "cilock-ebpf: %s attach failed (%s); that file mutation has no kernel identity and is counted, not recorded\n",
 				strings.Replace(name, "fentry_", "fentry/", 1), verboseErr(err))
@@ -948,7 +976,7 @@ func Open() (*Consumer, error) {
 	// attaches beside it for io_uring workers, which never pass that
 	// tracepoint.
 	if prog, ok := coll.Programs["tp_btf_sched_process_fork"]; ok {
-		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+		l, err := c.attachTracingProg(prog)
 		if err == nil {
 			c.links = append(c.links, l)
 			c.countProg("tracing:tp_btf/sched_process_fork", prog, nil)
@@ -963,7 +991,7 @@ func Open() (*Consumer, error) {
 	}
 	fentryAttached := false
 	if fentryProg, ok := coll.Programs["fentry_wake_up_new_task"]; ok {
-		l, err := link.AttachTracing(link.TracingOptions{Program: fentryProg})
+		l, err := c.attachTracingProg(fentryProg)
 		if err == nil {
 			c.links = append(c.links, l)
 			c.countProg("tracing:fentry/wake_up_new_task", fentryProg, nil)
@@ -1076,7 +1104,7 @@ func Open() (*Consumer, error) {
 		if fx := coll.Programs[returnFexitName(progName)]; fx != nil && strings.HasPrefix(progName, "kretprobe_") {
 			// Before 6.7 an fexit in place of the kretprobe, so a skipped
 			// return is counted (return_fexit_linux.go).
-			if fl, ferr := link.AttachTracing(link.TracingOptions{Program: fx}); ferr == nil {
+			if fl, ferr := c.attachTracingProg(fx); ferr == nil {
 				l, prog, viaFexit = fl, fx, true
 			} else {
 				fmt.Fprintf(os.Stderr, "cilock-ebpf: fexit/%s attach failed (%s); the kretprobe stays\n", kprobeSyms[i], verboseErr(ferr))
@@ -1178,7 +1206,7 @@ func Open() (*Consumer, error) {
 	// CONFIG_BPF_LSM=y but bpf isn't in the active LSM list); this
 	// is the closest substitute we can deploy on GHA-class targets.
 	if switchProg, ok := coll.Programs["tp_btf_sched_switch"]; ok {
-		switchLink, sErr := link.AttachTracing(link.TracingOptions{Program: switchProg})
+		switchLink, sErr := c.attachTracingProg(switchProg)
 		if sErr == nil {
 			c.links = append(c.links, switchLink)
 			c.countProg("tracing:tp_btf/sched_switch", switchProg, nil)
@@ -1190,6 +1218,10 @@ func Open() (*Consumer, error) {
 				sErr)
 		}
 	}
+	// End of the attach section: what the first phase attached and the code
+	// above did not take is closed before the filter can be enabled.
+	c.preattachUnused = c.closeUnusedPreattached()
+	c.attachWall = time.Since(attachStart)
 
 	// An entry probe whose return probe did not attach loses every call of
 	// its syscall without a drop (#15543): refuse an open-family one (open,
@@ -2788,6 +2820,8 @@ func (c *Consumer) release() {
 		closers = append(closers, c.closeLink)
 		c.closeLink = nil
 	}
+	// An Open that failed inside its attach section leaves first-phase links.
+	closers = append(closers, c.unusedPreattached()...)
 	closeAll(closers)
 	c.links = nil
 	c.entryProbes, c.pmuReturns, c.tracefsReturns = nil, nil, nil

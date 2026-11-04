@@ -405,7 +405,7 @@ func (c *Consumer) attachBornLedger(coll *ebpf.Collection, sfo, perm *ebpf.Progr
 			c.bornWhy[h.hook] = "not in the loaded BPF object"
 			continue
 		}
-		l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+		l, err := c.attachTracingProg(prog)
 		if err != nil {
 			c.bornWhy[h.hook] = "attach: " + verboseErr(err)
 			continue

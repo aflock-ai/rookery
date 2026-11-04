@@ -198,7 +198,7 @@ func (c *Consumer) attachTracingTwin(coll *ebpf.Collection, name string) (link.L
 	if !ok {
 		return nil, false, fmt.Errorf("program %s is not in the BPF object", name)
 	}
-	l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+	l, err := c.attachTracingProg(prog)
 	if err != nil {
 		return nil, false, err
 	}

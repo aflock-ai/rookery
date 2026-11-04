@@ -149,7 +149,7 @@ func (c *Consumer) attachOpenCapture(coll *ebpf.Collection, funcArgs func(string
 			var err error
 			switch rank {
 			case openCaptureFexit:
-				links, err = attachFexitOpen(coll, runtime.GOARCH, syms)
+				links, err = attachFexitOpen(coll, runtime.GOARCH, syms, c.attachTracingProg)
 			case openCaptureRawTp:
 				links, err = attachRawTpOpen(coll)
 			}
@@ -194,7 +194,7 @@ func (c *Consumer) attachOpenCapture(coll *ebpf.Collection, funcArgs func(string
 // attachFexitOpen attaches the fentry then the fexit of every wrapper in syms.
 // All or nothing: a pair that half-attached would record entries with no exit
 // or exits with no window, so one failure detaches the rank.
-func attachFexitOpen(coll *ebpf.Collection, goarch string, syms []string) ([]openCaptureLink, error) {
+func attachFexitOpen(coll *ebpf.Collection, goarch string, syms []string, attach func(*ebpf.Program) (link.Link, error)) ([]openCaptureLink, error) {
 	want := map[string]bool{}
 	for _, s := range syms {
 		want[s] = true
@@ -219,7 +219,7 @@ func attachFexitOpen(coll *ebpf.Collection, goarch string, syms []string) ([]ope
 			if !ok {
 				return fail(fmt.Errorf("program %s is not in the BPF object", name))
 			}
-			l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+			l, err := attach(prog)
 			if err != nil {
 				return fail(fmt.Errorf("%s: %s", name, verboseErr(err)))
 			}
