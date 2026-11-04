@@ -2208,6 +2208,9 @@ type CommandRun struct {
 	// `_meta.argvKept` block like childEnv.
 	keepArgs []string
 	argvKept *V02ArgvKept
+	// host is the traced run's kernel and process context, read before the
+	// build starts (host_context.go), carried as _meta.host.
+	host *V02Host
 
 	silent        bool
 	materials     map[string]cryptoutil.DigestSet
@@ -2594,6 +2597,12 @@ func (rc *CommandRun) Attest(ctx *attestation.AttestationContext) error {
 		}
 	}
 
+	// Read before the build, so a setting the trace changes (bpf_stats_enabled
+	// under the overhead opt-in) is recorded as the build found it.
+	if rc.enableTracing {
+		rc.host = collectHost(osHostSource())
+	}
+
 	if err := rc.runCmd(ctx); err != nil {
 		return err
 	}
@@ -2676,6 +2685,7 @@ func (rc *CommandRun) UnmarshalJSON(data []byte) error {
 	rc.keyGuard = decoded.keyGuard
 	rc.childEnv = decoded.childEnv
 	rc.argvKept = decoded.argvKept
+	rc.host = decoded.host
 	return nil
 }
 

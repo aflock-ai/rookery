@@ -131,6 +131,8 @@ type V02Meta struct {
 	// of every other record are unchanged and an older decoder ignores it
 	// (docs/design/commandrun-keep-arg.md, option A).
 	ArgvKept *V02ArgvKept `json:"argvKept,omitempty"`
+	// Host is the traced run's host context (host_context.go); additive like argvKept.
+	Host *V02Host `json:"host,omitempty"`
 	// Trace is set only on a command-run/v0.3 skeleton: the signed pointer to
 	// the companion that holds the interned tables and the processes
 	// (trace_sidecar.go).
@@ -372,7 +374,7 @@ func (rc *CommandRun) ToV02() *V02Predicate {
 	}
 
 	v02 := &V02Predicate{
-		Meta:     V02Meta{Version: "v0.2", KeyGuard: rc.keyGuard, ChildEnv: rc.childEnv, ArgvKept: rc.argvKept},
+		Meta:     V02Meta{Version: "v0.2", KeyGuard: rc.keyGuard, ChildEnv: rc.childEnv, ArgvKept: rc.argvKept, Host: rc.host},
 		Cmd:      rc.Cmd,
 		ExitCode: rc.ExitCode,
 		Stdout:   rc.Stdout,
@@ -533,6 +535,7 @@ func FromV02(p *V02Predicate) *CommandRun {
 	rc.keyGuard = p.Meta.KeyGuard
 	rc.childEnv = p.Meta.ChildEnv
 	rc.argvKept = p.Meta.ArgvKept
+	rc.host = p.Meta.Host
 
 	de := v02Deinterner{p: p}
 	rc.Processes = make([]ProcessInfo, 0, len(p.Processes))
