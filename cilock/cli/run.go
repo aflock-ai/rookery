@@ -934,6 +934,16 @@ func runRun(ctx context.Context, ro options.RunOptions, args []string, userSetFl
 	return runRunWith(ctx, ro, args, userSetFlags, signerProviders, nil, signers...)
 }
 
+// humanSignerOptions records on the context that the run signs only through
+// the --human browser login. Only that signer counts: inside a launch the
+// node signs, and without --human an agent, a key or a login session does.
+func humanSignerOptions(human bool, ns *nodeSigner) []attestation.AttestationContextOption {
+	if human && ns == nil {
+		return []attestation.AttestationContextOption{attestation.WithHumanSigner()}
+	}
+	return nil
+}
+
 // runRunWith is runRun with an optional node signer: non-nil, the node signs
 // every statement in place of signers and timestampers, and the collection
 // carries this launch's launch-receipt subject.
@@ -1158,6 +1168,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 	if len(ro.EnvCaptureAllowlist) > 0 {
 		attestationOpts = append(attestationOpts, attestation.WithEnvCaptureAllowlist(ro.EnvCaptureAllowlist))
 	}
+	attestationOpts = append(attestationOpts, humanSignerOptions(ro.Human, ns)...)
 
 	subjectOrder, additionalSubjects, err := parseSubjectFlagsOrdered(ro.Subjects)
 	if err != nil {

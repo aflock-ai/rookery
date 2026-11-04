@@ -296,6 +296,25 @@ type AttestationContext struct {
 	envExcludeKeys                 []string
 	envDisableDefaultSensitiveList bool
 	envCaptureAllowlist            []string
+
+	// humanSigner is set by the CLI when the run signs through the
+	// interactive --human browser login and nothing else (WithHumanSigner).
+	humanSigner bool
+}
+
+// WithHumanSigner records that this run signs only through the --human
+// interactive login, never a stored or enrolled-agent credential. An
+// attestor whose evidence only a person may sign (design-signoff) refuses
+// a run without it.
+func WithHumanSigner() AttestationContextOption {
+	return func(a *AttestationContext) {
+		a.humanSigner = true
+	}
+}
+
+// HumanSigner reports whether the run was started with WithHumanSigner.
+func (ctx *AttestationContext) HumanSigner() bool {
+	return ctx.humanSigner
 }
 
 type Product struct {
