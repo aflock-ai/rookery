@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -31,6 +32,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
+	"github.com/aflock-ai/rookery/cilock/internal/cilockd/catalog"
 	"github.com/aflock-ai/rookery/cilock/internal/nodesigner"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/aflock-ai/rookery/cilock/internal/testhome"
@@ -207,6 +209,41 @@ func TestNodeRefusalWritesNothing(t *testing.T) {
 	})
 	require.ErrorContains(t, err, nodeevidence.RefuseSignerUpload)
 	requireEmptyDir(t, dir)
+}
+
+// A throttled node names its wait in retry_after_seconds; the client's
+// cilockd-refusal: line carries it as retry_after, the instant to wait until,
+// instead of the catalog's own wait or null (#16565). The node's message
+// rides in detail.node, so the line stays one parseable JSON object.
+func TestNodeThrottleCarriesTheNodesWait(t *testing.T) {
+	backend := &nodeTestBackend{refusal: &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerThrottled,
+		Message: "the platform is rate-limiting this node's credential exchanges", RetryAfterSeconds: 41}}
+	nodeLaunch(t, backend, 0)
+	ro := nodeRunOptions(t)
+	ns, err := openNodeSigner(&cobra.Command{}, &ro)
+	require.NoError(t, err)
+	product, err := cryptoutil.NewDigestSet(map[string]string{"sha256": strings.Repeat("ab", 32)})
+	require.NoError(t, err)
+	stmt := nodeStatement(t, attestation.CollectionType, []byte(`{}`), map[string]cryptoutil.DigestSet{"file:out": product})
+	before := time.Now()
+	_, err = ns.sign(intoto.PayloadType, stmt)
+	require.Error(t, err)
+	var obj map[string]any
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		if m, ok := catalog.ParseLine(line); ok {
+			obj = m
+		}
+	}
+	require.NotNil(t, obj, "no cilockd-refusal: line in %q", err.Error())
+	require.Equal(t, nodeevidence.RefuseSignerThrottled, obj["code"])
+	detail, _ := obj["detail"].(map[string]any)
+	require.Equal(t, "the platform is rate-limiting this node's credential exchanges", detail["node"])
+	raw, _ := obj["retry_after"].(string)
+	at, perr := time.Parse(time.RFC3339, raw)
+	require.NoError(t, perr, "retry_after %v", obj["retry_after"])
+	earliest := before.Add(41 * time.Second).Truncate(time.Second)
+	require.False(t, at.Before(earliest), "retry_after %s is earlier than the node's wait", raw)
+	require.False(t, at.After(earliest.Add(5*time.Second)), "retry_after %s is not the node's wait", raw)
 }
 
 // The socket answers sign.info, then the node goes away while the command

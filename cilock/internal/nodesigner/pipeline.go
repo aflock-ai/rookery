@@ -155,7 +155,7 @@ func (p *Pipeline) leaf(ctx context.Context, l Launch) (leaf, *nodeevidence.Refu
 	var throttled *ThrottledError
 	if errors.As(err, &throttled) {
 		return leaf{}, &nodeevidence.Refusal{Code: nodeevidence.RefuseSignerThrottled,
-			Message:           "the platform is rate-limiting this node's credential exchanges; retry after retry_after_seconds",
+			Message:           "the platform is rate-limiting this node's credential exchanges",
 			RetryAfterSeconds: max(1, int(math.Ceil(throttled.RetryAfter.Seconds())))}
 	}
 	if err != nil {

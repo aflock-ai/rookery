@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 )
@@ -41,6 +42,25 @@ func TestEntriesAreComplete(t *testing.T) {
 	}
 }
 
+// A retryable entry that loses its wait is caught too: retry_without_changes
+// true with retry_after null is the shape #16565 found on five codes.
+func TestValidateCatchesARetryWithNoWait(t *testing.T) {
+	mutated := append([]Entry(nil), entries...)
+	n := 0
+	for i := range mutated {
+		if mutated[i].RetryWithoutChanges {
+			mutated[i].RetryAfter = 0
+			n++
+		}
+	}
+	if n == 0 {
+		t.Fatal("no retryable entry is catalogued; the check would pass vacuously")
+	}
+	if got := validate(mutated); len(got) != n {
+		t.Errorf("validate found %d problems for %d retryable entries with no wait: %v", len(got), n, got)
+	}
+}
+
 // Proof 4 of D0: the check goes red on a removed first line, a removed remedy,
 // and a field-rule violation, so it cannot pass vacuously.
 func TestValidateCatchesARemovedFirstLine(t *testing.T) {
@@ -50,6 +70,7 @@ func TestValidateCatchesARemovedFirstLine(t *testing.T) {
 		"remedy removed":     func(e *Entry) { e.Remedy = " " },
 		"retry without none": func(e *Entry) { e.RetryWithoutChanges = true },
 		"unjudged not none":  func(e *Entry) { e.Evaluated = false },
+		"wait on a final":    func(e *Entry) { e.RetryAfter = time.Second },
 	} {
 		mutated := append([]Entry(nil), entries...)
 		mutate(&mutated[0])
@@ -87,6 +108,9 @@ func validate(list []Entry) []string {
 		}
 		if e.RetryWithoutChanges && e.Actor != ActorNone {
 			bad("%s: retry_without_changes true appears only with actor none, not %s", e.Code, e.Actor)
+		}
+		if e.RetryWithoutChanges != (e.RetryAfter > 0) {
+			bad("%s: retry_without_changes %v needs a retry_after exactly when it is true, has wait %v", e.Code, e.RetryWithoutChanges, e.RetryAfter)
 		}
 		if !e.Evaluated && e.Actor != ActorNone {
 			bad("%s: evaluated false pairs only with actor none, not %s", e.Code, e.Actor)
@@ -148,9 +172,12 @@ func TestJoinCatalogWithRunnerSocket(t *testing.T) {
 }
 
 // Render puts the first line first and a parseable cilockd-refusal: line
-// second, carrying the entry's own code, actor and retry.
+// second, carrying the entry's own code, actor and retry. A retryable code
+// carries the instant to wait until, which is the catalog's wait from now and
+// never earlier; every other code carries retry_after null.
 func TestRenderLine(t *testing.T) {
 	for _, e := range All() {
+		before := time.Now()
 		out, err := Render(e.Code, map[string]string{"k": "v"})
 		if err != nil {
 			t.Fatalf("%s: %v", e.Code, err)
@@ -169,12 +196,74 @@ func TestRenderLine(t *testing.T) {
 			rem == nil || rem["actor"] != e.Actor || rem["command"] != nil {
 			t.Fatalf("%s: rendered object %v disagrees with the entry", e.Code, m)
 		}
+		checkRetryAfter(t, e.Code, m, e.RetryWithoutChanges, before, e.RetryAfter)
 	}
 	if _, err := Render("daemon-not-a-code", nil); err == nil {
 		t.Fatal("an uncatalogued code rendered; it must be an error, never an invented refusal")
 	}
 	if _, ok := ParseLine("pushgate-challenge: {}"); ok {
 		t.Fatal("ParseLine accepted another prefix")
+	}
+}
+
+// checkRetryAfter asserts the object's retry_after: null when the code is not
+// retryable, else an RFC 3339 instant no earlier than before+wait and at most
+// a few seconds after it.
+func checkRetryAfter(t *testing.T, code string, m map[string]any, retry bool, before time.Time, wait time.Duration) {
+	t.Helper()
+	raw, present := m["retry_after"]
+	if !present {
+		t.Fatalf("%s: retry_after is missing; it is null or an instant, never absent", code)
+	}
+	if !retry {
+		if raw != nil {
+			t.Fatalf("%s: retry_after %v on a code an unchanged retry cannot clear", code, raw)
+		}
+		return
+	}
+	s, ok := raw.(string)
+	if !ok {
+		t.Fatalf("%s: retry_without_changes true but retry_after is %v", code, raw)
+	}
+	at, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t.Fatalf("%s: retry_after %q is not RFC 3339: %v", code, s, err)
+	}
+	earliest := before.Add(wait).Truncate(time.Second)
+	if at.Before(earliest) || at.After(earliest.Add(5*time.Second)) {
+		t.Fatalf("%s: retry_after %s, want %s or up to 5s after it", code, s, earliest.Format(time.RFC3339))
+	}
+}
+
+// RenderRetryAfter carries the wait the emitter named, not the catalog's, and
+// refuses a wait on a code that is not retryable or a wait that is not
+// positive, since either would put a retry_after where the field rules forbid
+// one.
+func TestRenderRetryAfter(t *testing.T) {
+	before := time.Now()
+	out, err := RenderRetryAfter(nodeevidence.RefuseSignerThrottled, nil, 41*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, line, _ := strings.Cut(out, "\n")
+	m, ok := ParseLine(line)
+	if !ok {
+		t.Fatalf("%q does not parse", out)
+	}
+	checkRetryAfter(t, nodeevidence.RefuseSignerThrottled, m, true, before, 41*time.Second)
+
+	for name, c := range map[string]struct {
+		code string
+		wait time.Duration
+	}{
+		"final code":    {nodeevidence.RefuseSignerQuota, time.Second},
+		"zero wait":     {nodeevidence.RefuseSignerThrottled, 0},
+		"negative wait": {nodeevidence.RefuseSignerThrottled, -time.Second},
+		"uncatalogued":  {"daemon-not-a-code", time.Second},
+	} {
+		if out, err := RenderRetryAfter(c.code, nil, c.wait); err == nil {
+			t.Errorf("%s: rendered %q, want an error", name, out)
+		}
 	}
 }
 

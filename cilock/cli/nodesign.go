@@ -143,6 +143,29 @@ func nodeRefusal(code string) error {
 	return errors.New(msg)
 }
 
+// refusalDetailNode is the detail key that carries the node's own message.
+const refusalDetailNode = "node"
+
+// nodeAnswerRefusal renders a refusal the node answered. Its message goes in
+// detail.node, so the cilockd-refusal: line stays one JSON object a parser
+// reads. A wait the node named (retry_after_seconds, on node-signer-throttled)
+// becomes the line's retry_after in place of the catalog's own wait; a wait on
+// a code that takes none renders the code as catalogued, without it.
+func nodeAnswerRefusal(r *nodeevidence.Refusal) error {
+	var detail map[string]string
+	if r.Message != "" {
+		detail = map[string]string{refusalDetailNode: r.Message}
+	}
+	msg, err := catalog.RenderRetryAfter(r.Code, detail, time.Duration(r.RetryAfterSeconds)*time.Second)
+	if err != nil {
+		msg, err = catalog.Render(r.Code, detail)
+	}
+	if err != nil {
+		return err
+	}
+	return errors.New(msg)
+}
+
 // roundTrip sends one request line and decodes one answer line of at most
 // maxLine bytes. An unreachable socket is node-signer-unreachable.
 func (ns *nodeSigner) roundTrip(req nodeevidence.SignRequest, maxLine int, answer any) error {
@@ -220,10 +243,7 @@ func (ns *nodeSigner) sign(payloadType string, statement []byte) (dsse.Envelope,
 	if res.Refusal != nil {
 		// The node's message is constant text and values it measured (the
 		// size and the limit of an oversize statement), never agent bytes.
-		if res.Refusal.Message != "" {
-			return dsse.Envelope{}, fmt.Errorf("%w: node: %s", nodeRefusal(res.Refusal.Code), res.Refusal.Message)
-		}
-		return dsse.Envelope{}, nodeRefusal(res.Refusal.Code)
+		return dsse.Envelope{}, nodeAnswerRefusal(res.Refusal)
 	}
 	if !lowerHex64.MatchString(res.Gitoid) {
 		return dsse.Envelope{}, errors.New("node sign: gitoid is not 64 lowercase hex digits")

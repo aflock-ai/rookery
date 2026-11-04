@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // LinePrefix starts the machine-readable line, parsed the way
@@ -54,6 +55,13 @@ const (
 	bindingContainer = "container"
 )
 
+// outageWait is the wait the catalog states for a refusal whose emitter names
+// none: a platform or GitLab that did not answer, or a launch's one signing
+// slot that stayed taken. It is the 30s cilockd-ux.md section 5.6 gives the
+// human for an unreadable enrollment ceremony, the other outage a retry once
+// clears.
+const outageWait = 30 * time.Second
+
 // protocolVersion is the Cilockd-Protocol a rendered object carries.
 const protocolVersion = 1
 
@@ -69,6 +77,11 @@ type Entry struct {
 	// RetryWithoutChanges true means wait until retry_after, once; it
 	// appears only with ActorNone.
 	RetryWithoutChanges bool
+	// RetryAfter is the wait Render puts in retry_after, as the instant it
+	// ends, when the emitter names none. It is positive exactly when
+	// RetryWithoutChanges is true (cilockd.md section 4.5: retry true
+	// appears only with a retry_after).
+	RetryAfter time.Duration
 	// FirstLine is the one plain sentence printed before the
 	// cilockd-refusal: line. It is the answer a human reads, so it is never
 	// empty and never more than one line.
@@ -202,7 +215,7 @@ var entries = []Entry{
 		Remedy:    "cilock launch starts a new launch with its own quota",
 	},
 	{
-		Code: "node-signer-busy", Actor: ActorNone, Binding: "quota", Evaluated: true, RetryWithoutChanges: true,
+		Code: "node-signer-busy", RetryAfter: outageWait, Actor: ActorNone, Binding: "quota", Evaluated: true, RetryWithoutChanges: true,
 		FirstLine: "another sign request from this launch is in flight; the node signs one at a time",
 		Remedy:    "no client action; none: retry once the request in flight has answered",
 	},
@@ -212,12 +225,12 @@ var entries = []Entry{
 		Remedy:    "no client action; human: as the node account, CILOCK_STATE_DIR=/var/lib/cilockd/node/agent cilock agent status names the principal, which may need re-confirming or re-enrolling",
 	},
 	{
-		Code: "node-signer-timestamp", Actor: ActorNone, Binding: "timestamp", Evaluated: true, RetryWithoutChanges: true,
+		Code: "node-signer-timestamp", RetryAfter: outageWait, Actor: ActorNone, Binding: "timestamp", Evaluated: true, RetryWithoutChanges: true,
 		FirstLine: "the timestamp authority did not answer, and the node returns no untimestamped envelope",
 		Remedy:    "no client action; none: retry once the platform's timestamp authority answers",
 	},
 	{
-		Code: "node-signer-upload", Actor: ActorNone, Binding: "upload", Evaluated: true, RetryWithoutChanges: true,
+		Code: "node-signer-upload", RetryAfter: outageWait, Actor: ActorNone, Binding: "upload", Evaluated: true, RetryWithoutChanges: true,
 		FirstLine: "the signed envelope could not be stored, so the node discarded it and returns nothing",
 		Remedy:    "no client action; none: retry once the platform accepts uploads",
 	},
@@ -232,9 +245,9 @@ var entries = []Entry{
 		Remedy:    "no client action; operator: upgrade cilock on the node so the shim no longer writes a session key",
 	},
 	{
-		Code: "node-signer-throttled", Actor: ActorNone, Binding: bindingPrincipal, Evaluated: true, RetryWithoutChanges: true,
+		Code: "node-signer-throttled", RetryAfter: outageWait, Actor: ActorNone, Binding: bindingPrincipal, Evaluated: true, RetryWithoutChanges: true,
 		FirstLine: "the platform is rate-limiting this node's credential exchanges, so the node did not ask it for a signing identity",
-		Remedy:    "no client action; none: retry after retry_after_seconds, the wait the platform named",
+		Remedy:    "no client action; none: retry at retry_after, the end of the wait the platform named",
 	},
 	// The CI runner socket's refusals (cilockd-slsa-build-l3.md section 5.4),
 	// answered on /run/cilockd/runner.sock. Codes are spelled in
@@ -265,7 +278,7 @@ var entries = []Entry{
 		Remedy:    "no client action; operator: the runner reported other job facts than the platform holds for its token",
 	},
 	{
-		Code: "runner-gitlab-unavailable", Actor: ActorNone, Binding: "platform", Evaluated: true, RetryWithoutChanges: true,
+		Code: "runner-gitlab-unavailable", RetryAfter: outageWait, Actor: ActorNone, Binding: "platform", Evaluated: true, RetryWithoutChanges: true,
 		FirstLine: "GitLab did not answer the job token lookup, so the job is not hardened",
 		Remedy:    "no client action; none: retry once GitLab answers",
 	},
@@ -382,12 +395,48 @@ type object struct {
 
 // Render returns the two lines a human and a parser read for code: the plain
 // first line, then the cilockd-refusal: line. An uncatalogued code is an
-// error, never a refusal with an invented actor.
+// error, never a refusal with an invented actor. A retryable code's
+// retry_after is the catalog's wait from now.
 func Render(code string, detail map[string]string) (string, error) {
 	e, ok := Lookup(code)
 	if !ok {
 		return "", fmt.Errorf("cilockd catalog: %q is not a catalogued refusal code", code)
 	}
+	return render(e, detail, e.RetryAfter)
+}
+
+// RenderRetryAfter is Render with the wait the emitter named in place of the
+// catalog's. Only a retryable code takes one, and only a positive one: a
+// retry_after anywhere else breaks the field rules a parser follows.
+func RenderRetryAfter(code string, detail map[string]string, wait time.Duration) (string, error) {
+	e, ok := Lookup(code)
+	if !ok {
+		return "", fmt.Errorf("cilockd catalog: %q is not a catalogued refusal code", code)
+	}
+	if !e.RetryWithoutChanges {
+		return "", fmt.Errorf("cilockd catalog: %s is not retryable, so it carries no retry_after", code)
+	}
+	if wait <= 0 {
+		return "", fmt.Errorf("cilockd catalog: %s: wait %v is not positive", code, wait)
+	}
+	return render(e, detail, wait)
+}
+
+// retryAt is the RFC 3339 instant wait from now, rounded up to the second so a
+// client that waits until it never retries early. Zero is no instant.
+func retryAt(wait time.Duration) *string {
+	if wait <= 0 {
+		return nil
+	}
+	at := time.Now().Add(wait).UTC()
+	if t := at.Truncate(time.Second); !t.Equal(at) {
+		at = t.Add(time.Second)
+	}
+	s := at.Format(time.RFC3339)
+	return &s
+}
+
+func render(e Entry, detail map[string]string, wait time.Duration) (string, error) {
 	b, err := json.Marshal(object{
 		Code:                e.Code,
 		Decision:            "REFUSED",
@@ -395,6 +444,7 @@ func Render(code string, detail map[string]string) (string, error) {
 		FailedBinding:       e.Binding,
 		MissingEvidence:     []any{},
 		RetryWithoutChanges: e.RetryWithoutChanges,
+		RetryAfter:          retryAt(wait),
 		Remediation:         remediation{Actor: e.Actor},
 		Detail:              detail,
 		Why:                 e.FirstLine + ". " + e.Remedy,
