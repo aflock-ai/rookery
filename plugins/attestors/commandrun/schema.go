@@ -43,9 +43,19 @@ func admitNullWhereEncodingJSONEmitsIt(defs jsonschema.Definitions, t reflect.Ty
 		return
 	}
 	seen[t] = true
-	def := defs[t.Name()]
+	admitNullInFields(defs, defs[t.Name()], t, seen)
+}
+
+// admitNullInFields applies the rule to t's fields as properties of def. An
+// embedded struct's fields are def's own: encoding/json and invopop both
+// flatten them into the outer object.
+func admitNullInFields(defs jsonschema.Definitions, def *jsonschema.Schema, t reflect.Type, seen map[reflect.Type]bool) {
 	for i := range t.NumField() {
 		f := t.Field(i)
+		if f.Anonymous && f.Tag.Get("json") == "" && f.Type.Kind() == reflect.Struct {
+			admitNullInFields(defs, def, f.Type, seen)
+			continue
+		}
 		if !f.IsExported() {
 			continue
 		}

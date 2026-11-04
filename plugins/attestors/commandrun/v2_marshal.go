@@ -121,7 +121,10 @@ type V02KeyGuard struct {
 // predicate body's first byte. Empty when the document is emitted via plain
 // json.Marshal.
 type V02Meta struct {
-	Version      string       `json:"version"` // "v0.2"
+	Version string `json:"version"` // "v0.2"
+	// WriteColumns names the columns of a coalesced companion's write
+	// records; set only on a trace/v0.2 body (trace_v02.go).
+	WriteColumns []string     `json:"writeColumns,omitempty"`
 	CaptureMode  string       `json:"captureMode,omitempty"`
 	TraceBackend string       `json:"traceBackend,omitempty"`
 	KeyGuard     *V02KeyGuard `json:"keyGuard,omitempty"`
@@ -593,6 +596,12 @@ func MarshalV02WithSections(p *V02Predicate) ([]byte, *V02Predicate, error) {
 	if p == nil {
 		return nil, nil, fmt.Errorf("nil predicate")
 	}
+	return marshalV02Sections(p, p.Processes)
+}
+
+// marshalV02Sections is MarshalV02WithSections with the processes section
+// given separately, so the coalesced companion can write its own process shape.
+func marshalV02Sections(p *V02Predicate, processes any) ([]byte, *V02Predicate, error) {
 
 	type section struct {
 		name string
@@ -629,7 +638,7 @@ func MarshalV02WithSections(p *V02Predicate) ([]byte, *V02Predicate, error) {
 		{"paths", p.Paths, true},
 		{"comms", p.Comms, true},
 		{"cmdlines", p.Cmdlines, len(p.Cmdlines) > 0},
-		{"processes", p.Processes, true},
+		{"processes", processes, true},
 		{"cmd", p.Cmd, len(p.Cmd) > 0},
 		// ALWAYS emitted, including zero. Zero is the only value that ever
 		// reaches here — a non-zero exit fails the attestor and produces no

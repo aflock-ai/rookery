@@ -22,6 +22,9 @@ package attestation
 const (
 	// TraceCompanionType is the companion envelope's predicate URI.
 	TraceCompanionType = "https://aflock.ai/attestations/command-run-trace/v0.1"
+	// TraceCompanionTypeV02 is the coalesced companion: one write record per
+	// process and file (docs/design/planned/trace-overhead-accounting.md).
+	TraceCompanionTypeV02 = "https://aflock.ai/attestations/command-run-trace/v0.2"
 	// TraceCompanionSubject names the companion's one subject, whose sha256 is
 	// the digest of the predicate bytes.
 	TraceCompanionSubject = "command-run-trace"
@@ -40,3 +43,13 @@ const (
 	// certificate slack (1 MiB): the wire bound on fetching one companion.
 	MaxTraceCompanionEnvelopeBytes int64 = ((MaxTraceCompanionBytes + 4096 + 2) / 3 * 4) + (1 << 20)
 )
+
+// TraceCompanionTypes are the companion types a verifier reads. A lookup asks
+// for all of them: which one a skeleton names is checked when the trace is
+// hydrated, against the body's own version.
+var TraceCompanionTypes = []string{TraceCompanionType, TraceCompanionTypeV02}
+
+// IsTraceCompanionType reports whether t is a companion type a verifier reads.
+func IsTraceCompanionType(t string) bool {
+	return t == TraceCompanionType || t == TraceCompanionTypeV02
+}

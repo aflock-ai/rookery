@@ -86,6 +86,10 @@ type V02TraceRef struct {
 	// even if its digest were somehow matched.
 	Processes   int `json:"processes"`
 	OpenedFiles int `json:"openedFiles"`
+	// Type is the companion's predicate type when it is not the first one,
+	// command-run-trace/v0.1, so the skeleton signs which body shape its
+	// digest names (trace_v02.go).
+	Type string `json:"type,omitempty"`
 }
 
 // maxTraceCompanionBytes is the one ceiling the producer and the decoder both
@@ -175,12 +179,16 @@ func skeletonOf(v02 *V02Predicate, body []byte) *V02Predicate {
 	}
 	skel := *v02
 	skel.Meta.Version = "v0.3"
+	skel.Meta.WriteColumns = nil
 	skel.Meta.Sections = nil
 	skel.Meta.Trace = &V02TraceRef{
 		SHA256:      hex.EncodeToString(sum[:]),
 		Bytes:       len(body),
 		Processes:   len(v02.Processes),
 		OpenedFiles: openedFiles,
+	}
+	if v02.Meta.Version == traceBodyVersionV02 {
+		skel.Meta.Trace.Type = attestation.TraceCompanionTypeV02
 	}
 	skel.Digests = []V02DigestEntry{}
 	skel.Paths = []string{}
@@ -277,7 +285,8 @@ func (d *SkeletonDecoder) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("command-run v0.3 unmarshal: _meta.version is %q, not v0.3", s.Meta.Version)
 	}
 	t := s.Meta.Trace
-	if t == nil || !sha256HexRe.MatchString(t.SHA256) || t.Bytes <= 0 || t.Bytes > maxTraceCompanionBytes || t.Processes < 0 {
+	if t == nil || !sha256HexRe.MatchString(t.SHA256) || t.Bytes <= 0 || t.Bytes > maxTraceCompanionBytes || t.Processes < 0 ||
+		(t.Type != "" && t.Type != attestation.TraceCompanionTypeV02) {
 		return errors.New("command-run v0.3 unmarshal: _meta.trace does not name a usable companion")
 	}
 	d.raw = append(d.raw[:0], data...)
@@ -316,19 +325,15 @@ func (d *SkeletonDecoder) HydrateTrace(body []byte) (attestation.Attestor, error
 	if got := hex.EncodeToString(sum[:]); got != d.ref.SHA256 {
 		return nil, fmt.Errorf("%w: companion hashes to %s, the skeleton signs %s", attestation.ErrTraceMismatch, got, d.ref.SHA256)
 	}
-	var head struct {
-		Meta struct {
-			Version string `json:"version"`
-		} `json:"_meta"`
-	}
-	if err := json.Unmarshal(body, &head); err != nil || head.Meta.Version != "v0.2" {
-		return nil, fmt.Errorf("%w: companion is not a command-run v0.2 body", attestation.ErrTraceMismatch)
-	}
-	run := New()
-	if err := run.UnmarshalJSON(body); err != nil {
+	p, err := decodeTraceBody(body)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", attestation.ErrTraceMismatch, err)
 	}
-	if err := skeletonMatches(d.raw, body); err != nil {
+	if want := traceTypeOf(p); d.ref.Type != want {
+		return nil, fmt.Errorf("%w: the skeleton names companion type %q, the body is %q", attestation.ErrTraceMismatch, d.ref.Type, p.Meta.Version)
+	}
+	run := FromV02(p)
+	if err := skeletonMatches(d.raw, p, body); err != nil {
 		return nil, fmt.Errorf("%w: companion disagrees with the skeleton: %w", attestation.ErrTraceMismatch, err)
 	}
 	return run, nil
@@ -341,12 +346,8 @@ func (d *SkeletonDecoder) HydrateTrace(body []byte) (attestation.Attestor, error
 // does not know) can say anything the companion does not. _meta.sections is
 // left out: it is byte offsets into one encoding, and the collection that
 // carried the skeleton may have re-encoded it.
-func skeletonMatches(signed, body []byte) error {
-	var v02 V02Predicate
-	if err := json.Unmarshal(body, &v02); err != nil {
-		return err
-	}
-	rebuilt, _, err := MarshalV02WithSections(skeletonOf(&v02, body))
+func skeletonMatches(signed []byte, v02 *V02Predicate, body []byte) error {
+	rebuilt, _, err := MarshalV02WithSections(skeletonOf(v02, body))
 	if err != nil {
 		return err
 	}

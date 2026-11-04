@@ -749,6 +749,12 @@ type FileWrite struct {
 	Path      string `json:"path"`
 	Bytes     int    `json:"bytes"`
 	Timestamp string `json:"timestamp,omitempty"`
+	// dev and ino are the file the kernel wrote, as the tracer observed it
+	// (0 when it saw none), and calls the records this one stands for (0 is
+	// one). Not on the inline wire: the coalesced companion carries them
+	// (trace_v02.go).
+	dev, ino uint64
+	calls    int
 }
 
 // FileRename records a rename/move operation.
