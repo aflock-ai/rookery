@@ -21,7 +21,7 @@ Top-level `CommandRun` fields (json tags from the struct):
 Each `ProcessInfo` carries: `program`, `processid`, `parentpid`, `programdigest`, `comm`, `cmdline`, `exedigest`, `exedigestSource` (what `exedigest` measures: `mapped-image` is SHA-256 of `/proc/<pid>/exe` read through a single descriptor, claimed only when the backend can PROVE both that the measured file is the image this exec mapped and that the image stayed write-protected across the whole measurement - today only the ptrace backend, which holds the tracee stopped at the execve return; `path-hash` means the value is a copy of `programdigest`, the bytes at the caller-named path when the tracer opened it, which is not proof of what executed; empty means unlabelled, never "mapped image"; a policy comparing `exedigest` against an image allowlist must require `mapped-image`), `exedigestDowngradeReason` (why a backend that would otherwise report the mapped image reported a path hash: `not-kernel-bound` - the exec event carries no kernel identity to bind the measurement to, which is the case for the eBPF backend because its execve event comes from a syscall-entry kprobe fired before the kernel resolves or maps anything, so that backend always downgrades; `unprotected-measurement` - write protection could not be GUARANTEED for the whole measurement, so the bytes hashed need never have executed. This covers the process no longer mapping the image (ETXTBSY lapses once the last executing reference goes away), running on Linux 6.11 or 6.12 where an in-place write to a mapped image is not ETXTBSY-denied, and being unable to determine the kernel version at all - an unknown answer downgrades exactly as a negative one does, because a producer that cannot tell whether writes were possible is in the position of one that knows they were. Empty means no downgrade. It exists so a verifier can tell "the producer declined to claim what it could not prove" from "this producer never populated the field"), `environ`, `specbypassisvuln`, `exitcode` (per-process exit status; for signal-terminated processes uses the shell convention `128 + signal_number`; absent/zero means "still running when trace ended"), `openedfiles` (a `map[path]DigestSet` populated from `openat` syscalls and re-resolved at trace end), plus three nested structures:
 
 - `network` (`NetworkActivity`): `sockets[]`, `connections[]` (each with `syscall`, `family`, `address`, `port`, `fd`, `timestamp`, and `hostname` for TLS SNI from ClientHello on port 443), `dnsLookups[]`.
-- `fileOps` (`FileActivity`): `writes[]` (path resolved via `/proc/pid/fd/N`), `renames[]`, `deletes[]`, `permChanges[]` (mode bits + `setExec`).
+- `fileOps` (`FileActivity`): `writes[]`, `renames[]`, `deletes[]`, `permChanges[]` (mode bits + `setExec`). A write is named by the file behind the descriptor, not by the descriptor number's last open: the eBPF backend reads the file's identity when the write starts, and the ptrace backend pins the descriptor at entry and checks it at exit. `/proc/<pid>/fd/N` is used only when it still names that same file. A write to a socket, pipe or device is not a file write; a write to a regular file through stdout or stderr (a shell's `> out`) is. When a large trace moves to its companion, writes are stored one record per process and file; see [Large builds](../guides/large-builds#the-trace-companion-format-command-run-tracev02).
 - `syscallEvents[]` — notable syscalls: `memfd_create`, `ptrace`, `mount`, `clone` (with namespace flags), `dup2` (socket→stdio = reverse-shell pattern), `mprotect` (PROT_EXEC), `prctl` (PR_SET_NAME / PR_SET_DUMPABLE / PR_SET_NO_NEW_PRIVS), `setsid`, `setns`, `init_module`/`finit_module`.
 
 ## The program record
@@ -134,6 +134,30 @@ Only an element equal to a declared string skips the scrub. A longer element tha
 - **`openedfiles` is populated from `openat`** — and digested at open time, with a retry pass at trace end (`retryOpenedFiles`) for files that didn't exist yet. Files opened-but-never-read still appear.
 - **TLS SNI extraction is best-effort.** The tracer peeks the first write on any fd that connected to port 443 and parses the ClientHello for the `server_name` extension. Only one peek per fd; non-printable hostnames are discarded.
 - **DNS detection is a heuristic** — any `connect()` to port 53 is recorded as a DNS lookup. Non-DNS traffic to port 53 will be misclassified.
+
+## Host context (`_meta.host`)
+
+A traced run (`--trace`) records the machine it ran on in `_meta.host`, read once before the command starts. It is additive under v0.2 and absent from an untraced run. It exists so a reviewer can tell why two traces of the same build differ: a different kernel, a missing capability, a container, or the other tracer.
+
+| Field | What it holds |
+|---|---|
+| `kernel` | `sysname`, `release`, `version`, `machine` from uname, plus `lockdown`, `lsm`, `btf` and `seccompActions`. `cmdline` keeps only allowlisted boot parameters (`mitigations`, `lockdown`, `lsm`, `preempt`, `isolcpus` and similar) with short values; `cmdlineOtherParams` counts the rest |
+| `sysctl` | `kernel.unprivileged_bpf_disabled`, `kernel.perf_event_paranoid`, `kernel.kptr_restrict`, `kernel.bpf_stats_enabled`, `kernel.yama.ptrace_scope`, `net.core.bpf_jit_enable`, `net.core.bpf_jit_harden` |
+| `cpu` | `onlineSet`, `affinity` (CPUs the build may use) and `model` |
+| `cgroup` | `unified` (cgroup v2), `cpuMax`, `memoryMax` |
+| `process` | `capEffective`, `capPermitted`, `seccompMode`, `noNewPrivs` of cilock itself |
+| `virtualization` | `hypervisor`, `dmiVendor`, `dmiProduct`, and `container`: every indicator found (`/.dockerenv`, `/run/.containerenv`, `systemd:<manager>`, `kubernetes`), `[]` when none |
+| `tracer` | `backend` (`ebpf` or `ptrace+seccomp`), `requested` (`CILOCK_TRACE_MODE`, `auto` when unset) and `reason`, such as `auto; eBPF probe passed` or `auto; eBPF unavailable: <why>` |
+| `cilock` | `version`, `revision` and `modified` of the cilock build that signed the trace |
+| `unreadable` | a map from each dotted field name that could not be read to why |
+
+Every value is read back from the host. A value cilock could not read is absent and named in `unreadable`, never recorded as zero or empty. Off Linux only `cilock` is filled and `unreadable.kernel` is `not linux`. The record names no host or user: uname's nodename is never read, the cgroup path is not recorded, and environment variables count only by presence. No policy reads `_meta.host` today; treat it as context for a reviewer, not as a check.
+
+## Trace overhead (`summary.diagnostics.overhead`)
+
+Every traced run on Linux records what the tracer cost the build in `summary.diagnostics.overhead`. `total.seconds` is the wall time the tracer put on the build's critical path: attaching, the time some traced process was blocked on the tracer, and detaching. `total.parts` names what was summed, and `total.ratio` divides it by the untraced-equivalent wall time. The parts are `attach`, `fanotifyWait` (the fanotify permission wait, under both backends), `ptraceStop` (the ptrace tracer loop's busy time) and `detach`.
+
+Each figure has a `status` of `measured` or `not_measured`, and a figure that was not measured carries a `reason` instead of a 0. `CILOCK_TRACE_OVERHEAD_STATS=1` adds the detail: per-event sums (`threadSeconds`), the hashing share of the fanotify wait (`fanotifyHash`), and the eBPF programs' run time (`bpf`). That last one turns on `BPF_ENABLE_STATS`, which is host-wide while held, so it stays opt-in, and it is CPU time across every CPU, never part of the headline. The field is informational; no policy reads it.
 
 ## CLI example
 

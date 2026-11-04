@@ -114,6 +114,36 @@ export CILOCK_MAX_ATTESTATION_BYTES=16MiB   # or --max-attestation-bytes=16MiB
 Each companion is its own signed envelope. The attestation names it by sha256, and a verifier refuses a
 companion whose digest does not match.
 
+A run that splits writes the companion beside `--outfile`, so a traced build large enough to split
+needs `--outfile` even when it only uploads. Without one, cilock refuses the run and says why.
+
+## The trace companion format (`command-run-trace/v0.2`)
+
+The trace companion's predicate type is `https://aflock.ai/attestations/command-run-trace/v0.2`. Its
+body is the full `command-run/v0.2` document with one change: writes are coalesced. The skeleton's
+`_meta.trace.type` names the companion type, and a verifier refuses a body whose `_meta.version`
+disagrees with it.
+
+- `_meta.version` is `trace/v0.2`.
+- `_meta.writeColumns` is `["pathId", "dev", "ino", "calls", "bytes"]`.
+- Each process's `fileOps.writes` holds one five-integer array per process, path and file, instead
+  of one object per `write(2)` call. `pathId` indexes the document's `paths` table, the same
+  interned table the rest of the trace uses. `dev` and `ino` are the file the tracer saw written,
+  both `0` when it saw only a name. `calls` counts the writes merged into the record, and `bytes`
+  sums them; a write of unknown size adds 0.
+- `renames`, `deletes` and `permChanges` keep their v0.2 form.
+
+A verifier expands each record back into the `fileOps.writes` entries a Rego policy reads, so a
+policy written against inline v0.2 traces reads a split trace without changes. A dangling `pathId`,
+a record with zero calls or a malformed column refuses the whole companion; nothing is dropped
+quietly. On a cold build of our own `jade` tool, per-call write records were 63.7 MB of an 81.6 MB
+trace, which is why this version exists.
+
+Verifiers read both `command-run-trace/v0.1` and `v0.2` companions. cilock built from source after
+v4.8.0 signs v0.2 and is not yet in a release on cilock.dev; earlier builds that split sign v0.1. A
+verifier that predates the v0.2 reader refuses a v0.2 body instead of evaluating it, so upgrade
+verifiers before producers.
+
 ## Ceilings that are not configurable
 
 | Ceiling | Value | Why |
