@@ -161,7 +161,7 @@ const (
 	securityEventSize = cilockHdrSize + taskCommLen + 4 + 4 + 32
 
 	// write_event: hdr(56) + comm(16) + fd(4) + pad(4) + bytes(8) = 88
-	writeEventSize = cilockHdrSize + taskCommLen + 4 + 4 + 8
+	writeEventSize = cilockHdrSize + taskCommLen + 4 + 4 + 8 + 8 + 4 + 4
 
 	// net_event: hdr(56) + comm(16) + fd(4) + family(4) + type(4)
 	//          + protocol(4) + addr(32) = 120
@@ -239,6 +239,21 @@ type WriteEvent struct {
 	Comm  string
 	FD    int32
 	Bytes uint64
+	// Dev (stat(2) encoding), Ino, Gen and Mode identify the file the
+	// descriptor held at the syscall's entry; all zero when the kernel
+	// could not read the descriptor table. The write is named by this file,
+	// never by the (tid, fd) pair's last open alone (#17013).
+	Dev  uint64
+	Ino  uint64
+	Gen  uint32
+	Mode uint32
+}
+
+// IsRegularFile reports whether the descriptor held a regular file: a write
+// to a socket, pipe or device is no file write. An unread mode (0) is not
+// known to be anything else, so it passes.
+func (w *WriteEvent) IsRegularFile() bool {
+	return w.Mode == 0 || w.Mode&unix.S_IFMT == unix.S_IFREG
 }
 
 // NetEvent covers socket/connect/bind. Family/type/protocol fields
@@ -2490,13 +2505,21 @@ func decodeWriteEvent(raw []byte) (*WriteEvent, error) {
 	}
 	h := decodeEventHeader(raw)
 	const commOff = cilockHdrSize
-	const fdOff = commOff + taskCommLen // 72
-	const bytesOff = fdOff + 4 + 4      // 80 (fd + pad)
+	const fdOff = commOff + taskCommLen
+	const devOff = fdOff + 4
+	const bytesOff = devOff + 4
+	const inoOff = bytesOff + 8
+	const genOff = inoOff + 8
+	const modeOff = genOff + 4
 	return &WriteEvent{
 		EventHeader: h,
 		Comm:        readCStr(raw[commOff : commOff+taskCommLen]),
 		FD:          int32(binary.LittleEndian.Uint32(raw[fdOff:])),
 		Bytes:       binary.LittleEndian.Uint64(raw[bytesOff:]),
+		Dev:         userDev(binary.LittleEndian.Uint32(raw[devOff:])),
+		Ino:         binary.LittleEndian.Uint64(raw[inoOff:]),
+		Gen:         binary.LittleEndian.Uint32(raw[genOff:]),
+		Mode:        binary.LittleEndian.Uint32(raw[modeOff:]),
 	}, nil
 }
 

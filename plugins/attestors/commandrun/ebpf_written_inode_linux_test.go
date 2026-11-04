@@ -34,7 +34,7 @@ func TestOnlyBytesTheKernelWroteMakeAFileAProduct(t *testing.T) {
 	const pid = 7
 	hdr := ebpf.EventHeader{PID: pid, TGID: pid}
 	write := func(pctx *ptraceContext, path string, bytes uint64) {
-		recordEBPFWrite(pctx, &ebpf.WriteEvent{EventHeader: hdr, FD: 5, Bytes: bytes}, path)
+		recordEBPFWrite(pctx, &ebpf.WriteEvent{EventHeader: hdr, FD: 5, Bytes: bytes}, path, fileID{})
 	}
 	perm := func(pctx *ptraceContext, path string, f fileID) {
 		ev := &ebpf.SecurityEvent{EventHeader: hdr, SyscallNr: ebpf.SecWritePerm, Dev: f.dev, Gen: f.gen}

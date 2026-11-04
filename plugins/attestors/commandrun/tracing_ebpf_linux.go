@@ -412,27 +412,11 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 
 	stopCh := make(chan struct{})
 
-	// Per-(pid, fd) → path map so write/security/close events can resolve
-	// fd → path even when the process exits before dispatch. A reopen of
-	// the same key overwrites the prior entry.
-	//
-	// Keyed by the TASK id, never the tgid, although records are filed by
-	// tgid: threads of one process need not share an fd table (a thread
-	// that calls unshare(CLONE_FILES) keeps its tgid), so a tgid key would
-	// let one thread's fd 3 name another thread's file (#13338 review).
-	type pidFdKey struct {
-		PID uint32
-		FD  int32
-	}
-	type openInfo struct {
-		Path string
-		EV   *ebpf.OpenatEvent
-	}
-	openPaths := make(map[pidFdKey]*openInfo)
-	// openByInode names every inode the trace saw opened, so an mmap event
-	// (which carries the mapped inode) is named by the file the kernel
-	// mapped even through a dup2'd or reused fd (#15576).
-	openByInode := make(map[ebpfInode]string)
+	// The opens the trace saw, by (task, fd) and by inode, so write,
+	// security and mmap events are named even when the process exits
+	// before dispatch (ebpfOpenCache).
+	opens := newEBPFOpenCache()
+	openPaths, openByInode := opens.byFD, opens.byInode
 	// Write-tap content is OFF (write chunks dropped in the loop below) and
 	// the eBPF openat content-hash is skipped when fanotify is active —
 	// fanotify (open-perm, hash-once) is the authoritative content source.
@@ -577,18 +561,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				// short-circuits via IsWriteOnly/IsPathOnly checks
 				// at chunk time, so we don't waste cycles streaming
 				// non-read fds.
-				if ev.Openat.FD >= 0 {
-					// Remember (pid, fd) → path so later write/security/
-					// close events can resolve fd → path even when the
-					// process exits fast and /proc/<pid>/fd/<fd> is gone by
-					// dispatch time. A reopen of the same (pid, fd) simply
-					// overwrites the prior entry.
-					k := pidFdKey{PID: ev.Openat.PID, FD: ev.Openat.FD}
-					openPaths[k] = &openInfo{Path: ev.Openat.Path, EV: ev.Openat}
-					if ev.Openat.Ino != 0 && ev.Openat.Path != "" {
-						openByInode[ebpfInode{dev: ev.Openat.Dev, ino: ev.Openat.Ino, gen: ev.Openat.Gen}] = ev.Openat.Path
-					}
-				}
+				opens.noteOpen(ev.Openat)
 				// Hand off to the parallel capture pool. Consumer stays
 				// microsecond-per-event; capturers do os.Open in
 				// parallel before the tracee can exit.
@@ -650,23 +623,22 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				}
 			case ev.Write != nil:
 				otherTotal.Add(1)
-				// Resolve fd → path from openPaths (the in-flight
-				// (pid, fd) → openat info table). Falls back to
-				// /proc/<pid>/fd/<fd> readlink ONLY if openPaths
-				// doesn't have it (e.g., a short-lived process
-				// that wrote before we saw its openat event).
-				// Without this lookup, fast-exiting writers like
-				// gcc lose their writes because /proc/<pid> is gone
-				// by the time we resolve.
-				var writePath string
-				if oi := openPaths[pidFdKey{PID: ev.Write.PID, FD: ev.Write.FD}]; oi != nil {
-					writePath = oi.Path
+				// A write to a socket, pipe or device is no file write;
+				// through a reused descriptor number it used to be
+				// recorded under the number's last open (cosign's DNS
+				// queries as writes to /etc/hosts, envelope 1907c7d5).
+				if !ev.Write.IsRegularFile() {
+					break
 				}
-				// No identity: the (pid, fd) cache is the open that last
-				// made the descriptor, and a dup2 or close in between
-				// leaves it naming a file this write did not go to. The
-				// write event carries no inode of its own.
-				recordEBPFWrite(pctx, ev.Write, writePath)
+				// Named by the file the kernel read behind the
+				// descriptor, not by the (tid, fd) pair's last open:
+				// writeTarget. recordEBPFWrite falls back to a
+				// /proc/<pid>/fd/<fd> readlink only when the trace
+				// saw no open of the file (a short-lived process that
+				// wrote before its openat event, a descriptor
+				// inherited from outside the trace).
+				writePath, writeID := opens.writeTarget(ev.Write)
+				recordEBPFWrite(pctx, ev.Write, writePath, writeID)
 			case ev.Net != nil:
 				otherTotal.Add(1)
 				recordEBPFNet(pctx, ev.Net)
@@ -2289,23 +2261,33 @@ func classifyEBPFSecurityEvent(ev *ebpf.SecurityEvent, paths fdResolvedPaths) Sy
 	return SyscallEvent{}
 }
 
-// recordEBPFWrite handles EVT_WRITE events. Mirrors the SYS_WRITE/
-// SYS_PWRITE64 ptrace handler: resolve fd → path, skip stdio +
-// pipes + sockets, record (path, bytes) to fileOps.writes.
-//
-// preResolvedPath is the path the dispatcher looked up from its
-// (pid, fd) → openat info map. Empty if the dispatcher couldn't
-// resolve — we fall back to /proc/<pid>/fd/<fd> readlink. The
-// caller's lookup is preferred because /proc disappears when the
-// process exits, which is common for fast writers (gcc, javac, etc.)
-// that complete before our async event handler runs.
-func recordEBPFWrite(pctx *ptraceContext, ev *ebpf.WriteEvent, preResolvedPath string) {
-	if ev.FD <= 2 || ev.Bytes == 0 {
-		return // stdio writes are noise; zero-byte writes are no-ops
+// recordEBPFWrite handles EVT_WRITE events, as the SYS_WRITE/SYS_PWRITE64
+// ptrace handler does: skip stdio, pipes and sockets, record (path, bytes)
+// to fileOps.writes. path is the file writeTarget named and id the identity
+// the kernel read behind the descriptor at the write's entry (zero when it
+// read none). A write the trace cannot name from its opens is named from
+// /proc/<pid>/fd/<fd>, read after the event, so only a name that still is
+// the file the kernel read is taken; a close before dispatch defeats it
+// (fast writers such as gcc finish before this handler runs), and then
+// nothing is recorded by name and the file is in the written set only by
+// identity, through the fexit write hooks (recordEBPFWrote).
+func recordEBPFWrite(pctx *ptraceContext, ev *ebpf.WriteEvent, path string, id fileID) {
+	if ev.Bytes == 0 {
+		return // a zero-byte write is a no-op
 	}
-	path := preResolvedPath
+	// A stdio descriptor is a pipe or a terminal unless the kernel read a
+	// regular file behind it: `cmd > out`, or a shell's `>&N` of an
+	// inherited descriptor, writes the product on fd 1. ptrace records
+	// those too (the fd <= 2 branch of its write handler); a descriptor
+	// the kernel did not identify is taken as the noise it usually is.
+	if ev.FD <= 2 && ev.Mode&unix.S_IFMT != unix.S_IFREG {
+		return
+	}
 	if path == "" {
 		path = resolveProcFD(int(ev.PID), int(ev.FD))
+		if path != "" && id.ino != 0 && !pathIsFile(path, id) {
+			path = ""
+		}
 	}
 	if path == "" {
 		return
@@ -2329,12 +2311,26 @@ func recordEBPFWrite(pctx *ptraceContext, ev *ebpf.WriteEvent, preResolvedPath s
 		Path:      path,
 		Bytes:     int(ev.Bytes), //nolint:gosec // G115: write() count is bounded by SSIZE_MAX
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+		dev:       id.dev,
+		ino:       id.ino,
 	})
 }
 
 // resolveProcFD reads /proc/<pid>/fd/<fd> symlink to resolve the fd
 // to a filesystem path. Returns "" if /proc is gone or the fd is
 // closed.
+// pathIsFile reports whether the file at path now is the file id names
+// (dev and ino; a filesystem reports no generation through stat). A path
+// that cannot be stat'ed, or names another file, is not.
+func pathIsFile(path string, id fileID) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	got, ok := identityFromInfo(info)
+	return ok && got.dev == id.dev && got.ino == id.ino
+}
+
 func resolveProcFD(pid, fd int) string {
 	target, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", pid, fd))
 	if err != nil {

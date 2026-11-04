@@ -270,14 +270,21 @@ struct security_event {
 #define CLOSE_PATH_LEN 256
 _Static_assert(CLOSE_PATH_LEN == EXEC_KPATH_LEN, "kpath is copied whole from a d_path_stash value");
 
-// Write event. Userspace resolves fd → path via /proc/<pid>/fd/<fd>.
-// Total: 24 + 16 + 16 = 56 bytes (no path; cheap; high-frequency)
+// Write event. dev/ino/gen/mode name the file the descriptor held at the
+// syscall's entry (all zero when the descriptor table could not be read), so
+// userspace names the write by the file, not by the (tid, fd) pair's last
+// open: a number reused after a close, dup'd, or inherited by a thread or
+// process that never opened it names another file (#17013).
+// Total: hdr + 16 + 4 + 4 + 8 + 8 + 4 + 4 (no path; cheap; high-frequency)
 struct write_event {
     struct cilock_evt_hdr hdr;
     char  comm[TASK_COMM_LEN];
     __s32 fd;
-    __u32 _pad;
+    __u32 dev;   // i_sb->s_dev, kernel encoding (userspace converts, as for openat)
     __u64 bytes;
+    __u64 ino;
+    __u32 gen;
+    __u32 mode;  // i_mode; S_IFMT tells a regular file from a socket or pipe
 };
 
 // Socket/connect/bind event. Sockaddr captured as raw bytes (max
@@ -1098,6 +1105,22 @@ stash_openat_args(int dirfd, const char *pathname, __u32 flags)
 // has (with its NUL). Userspace accepts any record at least this long.
 #define OPENAT_FIXED __builtin_offsetof(struct openat_event, path)
 
+// current_fd_file is the struct file the current task's descriptor table holds
+// at fd, or NULL when fd is out of range or the table could not be read.
+static __always_inline struct file *
+current_fd_file(struct task_struct *task, int fd)
+{
+    struct file *file = NULL;
+    struct files_struct *files = task ? BPF_CORE_READ(task, files) : NULL;
+    struct fdtable *fdt = files ? BPF_CORE_READ(files, fdt) : NULL;
+    __u32 max_fds = fdt ? BPF_CORE_READ(fdt, max_fds) : 0;
+    if (fdt && fd >= 0 && (__u32)fd < max_fds) {
+        struct file **fd_array = BPF_CORE_READ(fdt, fd);
+        if (fd_array) bpf_probe_read_kernel(&file, sizeof(file), &fd_array[fd]);
+    }
+    return file;
+}
+
 // open_fill_emit finishes an openat_event whose header, dirfd, flags, comm and
 // user path are already set, then emits it. The kretprobe (stash entry) and the
 // fexit / sys_exit paths (scratch slot) both end here, so the inode identity,
@@ -1119,14 +1142,7 @@ open_fill_emit(struct openat_event *ev, long ret, int o_path_rule)
     // from the stash fentry/security_file_open filled for this (task, file).
     if ((int)ret >= 0) {
         struct task_struct *task = bpf_get_current_task_btf();
-        struct file *file = NULL;
-        struct files_struct *files = task ? BPF_CORE_READ(task, files) : NULL;
-        struct fdtable *fdt = files ? BPF_CORE_READ(files, fdt) : NULL;
-        __u32 max_fds = fdt ? BPF_CORE_READ(fdt, max_fds) : 0;
-        if (fdt && (__u32)ret < max_fds) {
-            struct file **fd_array = BPF_CORE_READ(fdt, fd);
-            if (fd_array) bpf_probe_read_kernel(&file, sizeof(file), &fd_array[(int)ret]);
-        }
+        struct file *file = current_fd_file(task, (int)ret);
         if (file) {
             struct inode *inode = BPF_CORE_READ(file, f_inode);
             if (inode) {
@@ -3664,6 +3680,20 @@ emit_write(int fd, __u64 bytes)
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     ev.fd = fd;
     ev.bytes = bytes;
+    // The file behind fd at entry. The kernel's own fdget runs after this
+    // probe, so a dup2 from another thread in between can still swap the
+    // file; the fexit write hooks (emit_wrote) name the file the kernel
+    // wrote and stay the proof. This names the record.
+    struct file *file = current_fd_file(bpf_get_current_task_btf(), fd);
+    if (file) {
+        struct inode *inode = BPF_CORE_READ(file, f_inode);
+        if (inode) {
+            ev.ino  = (__u64)BPF_CORE_READ(inode, i_ino);
+            ev.dev  = (__u32)BPF_CORE_READ(inode, i_sb, s_dev);
+            ev.gen  = (__u32)BPF_CORE_READ(inode, i_generation);
+            ev.mode = (__u32)BPF_CORE_READ(inode, i_mode);
+        }
+    }
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
         bump_drop(DROP_BUCKET_OPENAT);
 }

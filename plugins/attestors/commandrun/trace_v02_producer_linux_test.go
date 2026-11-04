@@ -86,9 +86,12 @@ func TestEBPFWriteThroughAReplacedDescriptorSignsNoIdentity(t *testing.T) {
 	hdr := ebpf.EventHeader{PID: 7, TGID: 7}
 	open := &ebpf.OpenatEvent{PID: 7, TGID: 7, FD: 5, Flags: unix.O_WRONLY | unix.O_CREAT, Path: "/out/a", Dev: 2049, Ino: 31}
 	addEBPFWriteIntentLocked(pctx.getProcInfo(7), open)
-	// fd 5 is dup2'd onto another file; the cache still says /out/a.
+	// fd 5 is dup2'd onto another file and the kernel read no identity
+	// behind it (ino 0), so the pair's last open names the write and the
+	// record carries no identity. With an identity the write is named by
+	// the file instead (TestEBPFWriteIsNamedByTheFileBehindTheDescriptor).
 	for range 3 {
-		recordEBPFWrite(pctx, &ebpf.WriteEvent{EventHeader: hdr, FD: 5, Bytes: 100}, "/out/a")
+		recordEBPFWrite(pctx, &ebpf.WriteEvent{EventHeader: hdr, FD: 5, Bytes: 100}, "/out/a", fileID{})
 	}
 	require.Equal(t, [][]uint64{{2049, 31, 1, 0, 0, 0, 3, 300}}, splitWrites(t, runOf(pctx, 7)),
 		"the open's identity stays on the intent; the writes through the cached fd name no inode")
