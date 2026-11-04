@@ -37,6 +37,12 @@ func TestHostContextReadsThisLinuxHostWithoutNamingIt(t *testing.T) {
 	if h.Kernel.CmdlineOtherParams == nil {
 		t.Errorf("/proc/cmdline was not read: %v", h.Unreadable)
 	}
+	if h.CPU == nil || h.CPU.Affinity < 1 {
+		t.Errorf("cpu = %+v", h.CPU)
+	}
+	if h.Process == nil || h.Process.CapEffective == nil {
+		t.Errorf("process = %+v, unreadable %v", h.Process, h.Unreadable)
+	}
 	b, err := json.Marshal(h)
 	if err != nil {
 		t.Fatal(err)

@@ -160,3 +160,35 @@ func TestPreStartFallsBackToPtraceWhenEBPFCannotStart(t *testing.T) {
 		}
 	})
 }
+
+// The recorded reason names why the backend that ran was chosen: an explicit
+// request, or the probe failure an auto run fell back on.
+func TestSelectTraceModeSaysWhy(t *testing.T) {
+	prev := ebpfProbe
+	t.Cleanup(func() { ebpfProbe = prev })
+	ebpfProbe = func() ebpfProbeResult {
+		return ebpfProbeResult{bpfSyscallExists: true, progLoadError: "operation not permitted"}
+	}
+
+	t.Setenv(EnvVarTraceMode, "ptrace")
+	if mode, why, err := selectTraceModeWithReason(); err != nil || mode != traceModePtrace || why != "requested" {
+		t.Errorf("ptrace request = %v, %q, %v", mode, why, err)
+	}
+	t.Setenv(EnvVarTraceMode, "")
+	mode, why, err := selectTraceModeWithReason()
+	if err != nil || mode != traceModePtrace || why != "auto; eBPF unavailable: BPF_PROG_LOAD failed: operation not permitted" {
+		t.Errorf("auto fallback = %v, %q, %v", mode, why, err)
+	}
+	if traceModeRequested() != "auto" {
+		t.Errorf("unset request reads %q", traceModeRequested())
+	}
+	t.Setenv(EnvVarTraceMode, "ebpf --token=x")
+	if traceModeRequested() != "invalid" {
+		t.Errorf("an unrecognised request reads %q, not invalid", traceModeRequested())
+	}
+	ebpfProbe = func() ebpfProbeResult { return ebpfProbeResult{available: true} }
+	t.Setenv(EnvVarTraceMode, "auto")
+	if mode, why, err := selectTraceModeWithReason(); err != nil || mode != traceModeEBPF || why != "auto; eBPF probe passed" {
+		t.Errorf("auto eBPF = %v, %q, %v", mode, why, err)
+	}
+}

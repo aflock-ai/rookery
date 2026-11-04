@@ -29,7 +29,7 @@ import (
 )
 
 // fakeHost is a Linux host as files; a value that is an error is returned as one.
-func fakeHost(files map[string]any) hostSource {
+func fakeHost(files map[string]any, env map[string]string) hostSource {
 	get := func(name string) ([]byte, error) {
 		switch v := files[name].(type) {
 		case string:
@@ -46,6 +46,8 @@ func fakeHost(files map[string]any) hostSource {
 		uname: func() (string, string, string, string, error) {
 			return "Linux", "6.8.0-1014-aws", "#16-Ubuntu SMP PREEMPT_DYNAMIC", "x86_64", nil
 		},
+		affinity: func() (int, error) { return 16, nil },
+		getenv:   func(k string) (string, bool) { v, ok := env[k]; return v, ok },
 	}
 }
 
@@ -70,7 +72,7 @@ func TestHostCmdlineRecordsOnlyAllowlistedSettings(t *testing.T) {
 		"ima_policy=$(curl)", "lsm=" + strings.Repeat("a", 65), `selinux="` + secret + `"`,
 		"preempt=dynamic", "lockdown=" + secret + "/../x",
 	}, " ")
-	h := collectHost(fakeHost(map[string]any{"/proc/cmdline": cmdline + "\n"}))
+	h := collectHost(fakeHost(map[string]any{"/proc/cmdline": cmdline + "\n"}, nil))
 
 	want := map[string]string{"mitigations": "off", "audit": "1", "nosmt": "", "spectre_v2": "", "preempt": "dynamic"}
 	if !reflect.DeepEqual(h.Kernel.Cmdline, want) {
@@ -94,7 +96,9 @@ func TestHostUnreadableIsAbsentNeverZero(t *testing.T) {
 		"/proc/sys/kernel/kptr_restrict":             "0\n",
 		"/proc/sys/kernel/unprivileged_bpf_disabled": "two\n",
 		"/sys/kernel/btf/vmlinux":                    syscall.EACCES,
-	}))
+		"/sys/fs/cgroup/cgroup.controllers":          "cpu memory",
+		"/proc/self/status":                          "Name:\tcilock\nCapEff:\t0000000000000000\nSeccomp:\t0\nNoNewPrivs:\t0\n",
+	}, nil))
 
 	if _, ok := h.Sysctl["kernel.perf_event_paranoid"]; ok {
 		t.Error("an unreadable sysctl was recorded")
@@ -111,11 +115,65 @@ func TestHostUnreadableIsAbsentNeverZero(t *testing.T) {
 	if h.Kernel.BTF != nil || h.Unreadable["kernel.btf"] != "permission denied" {
 		t.Errorf("btf = %v, unreadable %q: EACCES must not read as absent", h.Kernel.BTF, h.Unreadable["kernel.btf"])
 	}
+	if h.Cgroup.Unified == nil || !*h.Cgroup.Unified {
+		t.Errorf("cgroup.unified = %v", h.Cgroup.Unified)
+	}
 	if h.Kernel.Lockdown != "" || h.Unreadable["kernel.lockdown"] == "" {
 		t.Errorf("lockdown = %q, unreadable %q", h.Kernel.Lockdown, h.Unreadable["kernel.lockdown"])
 	}
-	if s := hostJSON(t, h); strings.Contains(s, "/proc/") || strings.Contains(s, "/sys/") {
+	s := hostJSON(t, h)
+	if !strings.Contains(s, `"capEffective":[]`) {
+		t.Errorf("no capabilities must read as [], not absent: %s", s)
+	}
+	if strings.Contains(s, `"capPermitted":`) || h.Unreadable["process.capPermitted"] == "" {
+		t.Errorf("a missing CapPrm line must be absent and named: %s", s)
+	}
+	if strings.Contains(s, "/proc/") || strings.Contains(s, "/sys/") {
 		t.Errorf("an error carries a path: %s", s)
+	}
+}
+
+func TestHostCapabilitiesAreNamedEveryBit(t *testing.T) {
+	h := collectHost(fakeHost(map[string]any{
+		"/proc/self/status": "CapEff:\t0000200000200001\nCapPrm:\t000001ffffffffff\n",
+	}, nil))
+	if got := *h.Process.CapEffective; !reflect.DeepEqual(got, []string{"CAP_CHOWN", "CAP_SYS_ADMIN", "CAP_45"}) {
+		t.Errorf("capEffective = %v", got)
+	}
+	if got := *h.Process.CapPermitted; len(got) != 41 || got[40] != "CAP_CHECKPOINT_RESTORE" {
+		t.Errorf("capPermitted = %v", got)
+	}
+}
+
+// Container and VM indicators are recorded as facts about their presence:
+// an environment variable's value and a file's free text never are.
+func TestHostVirtualizationRecordsPresenceNotValues(t *testing.T) {
+	h := collectHost(fakeHost(map[string]any{
+		"/.dockerenv":                    "",
+		"/run/systemd/container":         "docker\nTOKEN=leak\n",
+		"/sys/class/dmi/id/sys_vendor":   "Amazon EC2\n",
+		"/sys/class/dmi/id/product_name": strings.Repeat("x", 200),
+		"/proc/cpuinfo":                  "processor\t: 0\nmodel name\t: Intel(R) Xeon(R) Platinum 8488C\nflags\t\t: fpu sse hypervisor avx\n",
+	}, map[string]string{"KUBERNETES_SERVICE_HOST": "10.96.0.1"}))
+	v := h.Virtualization
+	if !reflect.DeepEqual(v.Container, []string{"/.dockerenv", "systemd", "kubernetes"}) {
+		t.Errorf("container = %v", v.Container)
+	}
+	if v.Hypervisor == nil || !*v.Hypervisor || v.DMIVendor != "Amazon EC2" || h.CPU.Model != "Intel(R) Xeon(R) Platinum 8488C" {
+		t.Errorf("virtualization = %+v, cpu = %+v", v, h.CPU)
+	}
+	if v.DMIProduct != "" || h.Unreadable["virtualization.dmiProduct"] != "unexpected value" {
+		t.Errorf("an over-long firmware label was recorded: %q", v.DMIProduct)
+	}
+	for _, leak := range []string{"10.96.0.1", "leak", "xxxx"} {
+		if s := hostJSON(t, h); strings.Contains(s, leak) {
+			t.Errorf("host block carries %q: %s", leak, s)
+		}
+	}
+
+	bare := collectHost(fakeHost(nil, nil))
+	if s := hostJSON(t, bare); !strings.Contains(s, `"container":[]`) {
+		t.Errorf("no indicator must read as [], not absent: %s", s)
 	}
 }
 
@@ -133,8 +191,10 @@ func TestHostRoundTripsAndValidatesAgainstSchema(t *testing.T) {
 	rc.Cmd = []string{"make"}
 	rc.Processes = []ProcessInfo{{ProcessID: 1, Program: "/usr/bin/make"}}
 	rc.host = collectHost(fakeHost(map[string]any{
-		"/proc/cmdline": "mitigations=off quiet",
-	}))
+		"/proc/cmdline":     "mitigations=off quiet",
+		"/proc/self/status": "CapEff:\t0000000000000000\nCapPrm:\t0000000000000000\n",
+	}, nil))
+	rc.host.Tracer = &V02HostTracer{Backend: "ebpf", Requested: "auto", Reason: "auto; eBPF probe passed"}
 
 	body, err := json.Marshal(rc)
 	if err != nil {

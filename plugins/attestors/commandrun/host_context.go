@@ -17,6 +17,8 @@ package commandrun
 import (
 	"errors"
 	"io/fs"
+	"math/bits"
+	"os"
 	"regexp"
 	"runtime/debug"
 	"strconv"
@@ -30,13 +32,19 @@ import (
 //
 // Every value is a read-back. One that could not be read is absent, never
 // zero or empty, and its dotted name is a key of Unreadable. Nothing here
-// names the host or a user: uname's nodename is never read and the boot
-// cmdline is allowlisted.
+// names the host or a user: uname's nodename is never read, the cgroup path
+// is not recorded, the cmdline is allowlisted, and environment variables
+// are recorded by presence only.
 type V02Host struct {
-	Kernel     *V02HostKernel    `json:"kernel,omitempty"`
-	Sysctl     map[string]int    `json:"sysctl,omitempty"`
-	Cilock     *V02HostCilock    `json:"cilock,omitempty"`
-	Unreadable map[string]string `json:"unreadable,omitempty"`
+	Kernel         *V02HostKernel    `json:"kernel,omitempty"`
+	Sysctl         map[string]int    `json:"sysctl,omitempty"`
+	CPU            *V02HostCPU       `json:"cpu,omitempty"`
+	Cgroup         *V02HostCgroup    `json:"cgroup,omitempty"`
+	Process        *V02HostProcess   `json:"process,omitempty"`
+	Virtualization *V02HostVirt      `json:"virtualization,omitempty"`
+	Tracer         *V02HostTracer    `json:"tracer,omitempty"`
+	Cilock         *V02HostCilock    `json:"cilock,omitempty"`
+	Unreadable     map[string]string `json:"unreadable,omitempty"`
 }
 
 type V02HostKernel struct {
@@ -52,6 +60,42 @@ type V02HostKernel struct {
 	SeccompActions     []string          `json:"seccompActions,omitempty"`
 }
 
+type V02HostCPU struct {
+	OnlineSet string `json:"onlineSet,omitempty"`
+	Affinity  int    `json:"affinity,omitempty"`
+	Model     string `json:"model,omitempty"`
+}
+
+type V02HostCgroup struct {
+	// Unified is cgroup v2 (the unified hierarchy) being mounted.
+	Unified   *bool  `json:"unified,omitempty"`
+	CPUMax    string `json:"cpuMax,omitempty"`
+	MemoryMax string `json:"memoryMax,omitempty"`
+}
+
+type V02HostProcess struct {
+	// A pointer so that no capabilities ([]) is told apart from unread (absent).
+	CapEffective *[]string `json:"capEffective,omitempty"`
+	CapPermitted *[]string `json:"capPermitted,omitempty"`
+	SeccompMode  *int      `json:"seccompMode,omitempty"`
+	NoNewPrivs   *bool     `json:"noNewPrivs,omitempty"`
+}
+
+type V02HostVirt struct {
+	Hypervisor *bool  `json:"hypervisor,omitempty"`
+	DMIVendor  string `json:"dmiVendor,omitempty"`
+	DMIProduct string `json:"dmiProduct,omitempty"`
+	// Container is every indicator found; [] when none was.
+	Container []string `json:"container"`
+}
+
+// V02HostTracer says which backend traced the build and why it was the one.
+type V02HostTracer struct {
+	Backend   string `json:"backend,omitempty"`
+	Requested string `json:"requested,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
 type V02HostCilock struct {
 	Version  string `json:"version,omitempty"`
 	Revision string `json:"revision,omitempty"`
@@ -64,6 +108,8 @@ type hostSource struct {
 	readFile func(name string) ([]byte, error)
 	stat     func(name string) error
 	uname    func() (sysname, release, version, machine string, err error)
+	affinity func() (int, error)
+	getenv   func(string) (string, bool)
 }
 
 // hostSysctls are read from /proc/sys as integers.
@@ -87,6 +133,25 @@ var cmdlineAllowed = map[string]bool{
 // recorded.
 var cmdlineValueOK = regexp.MustCompile(`^[A-Za-z0-9,._:=+-]{0,64}$`)
 
+// hostLabelOK bounds a firmware or CPU label: printable ASCII, at most 96.
+var hostLabelOK = regexp.MustCompile(`^[ -~]{1,96}$`)
+
+// containerWordOK bounds /run/systemd/container, which names the manager
+// ("docker", "podman", "lxc") in one word.
+var containerWordOK = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+// capNames are the Linux capability numbers' names (linux/capability.h).
+var capNames = []string{
+	"CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_DAC_READ_SEARCH", "CAP_FOWNER", "CAP_FSETID", "CAP_KILL",
+	"CAP_SETGID", "CAP_SETUID", "CAP_SETPCAP", "CAP_LINUX_IMMUTABLE", "CAP_NET_BIND_SERVICE",
+	"CAP_NET_BROADCAST", "CAP_NET_ADMIN", "CAP_NET_RAW", "CAP_IPC_LOCK", "CAP_IPC_OWNER", "CAP_SYS_MODULE",
+	"CAP_SYS_RAWIO", "CAP_SYS_CHROOT", "CAP_SYS_PTRACE", "CAP_SYS_PACCT", "CAP_SYS_ADMIN", "CAP_SYS_BOOT",
+	"CAP_SYS_NICE", "CAP_SYS_RESOURCE", "CAP_SYS_TIME", "CAP_SYS_TTY_CONFIG", "CAP_MKNOD", "CAP_LEASE",
+	"CAP_AUDIT_WRITE", "CAP_AUDIT_CONTROL", "CAP_SETFCAP", "CAP_MAC_OVERRIDE", "CAP_MAC_ADMIN",
+	"CAP_SYSLOG", "CAP_WAKE_ALARM", "CAP_BLOCK_SUSPEND", "CAP_AUDIT_READ", "CAP_PERFMON", "CAP_BPF",
+	"CAP_CHECKPOINT_RESTORE",
+}
+
 // collectHost reads the host context. It never fails: what it cannot read
 // is named in Unreadable.
 func collectHost(src hostSource) *V02Host {
@@ -98,6 +163,10 @@ func collectHost(src hostSource) *V02Host {
 	c := hostCollector{src: src, h: h}
 	c.kernel()
 	c.sysctls()
+	c.cpu()
+	c.cgroup()
+	c.process()
+	c.virt()
 	if len(h.Unreadable) == 0 {
 		h.Unreadable = nil
 	}
@@ -107,6 +176,24 @@ func collectHost(src hostSource) *V02Host {
 type hostCollector struct {
 	src hostSource
 	h   *V02Host
+}
+
+// label reads a short vendor-set string. Firmware fields are free text an
+// operator can set, so anything but a short printable label is not recorded.
+func (c hostCollector) label(name, path string) string {
+	s, ok := c.read(name, path)
+	if !ok {
+		return ""
+	}
+	switch {
+	case s == "":
+		c.h.Unreadable[name] = "empty"
+	case !hostLabelOK.MatchString(s):
+		c.h.Unreadable[name] = "unexpected value"
+	default:
+		return s
+	}
+	return ""
 }
 
 // read returns the trimmed file, or records name as unreadable.
@@ -176,6 +263,138 @@ func (c hostCollector) sysctls() {
 	}
 }
 
+func (c hostCollector) cpu() {
+	cpu := &V02HostCPU{}
+	if s, ok := c.read("cpu.onlineSet", "/sys/devices/system/cpu/online"); ok {
+		cpu.OnlineSet = s
+	}
+	if n, err := c.src.affinity(); err == nil {
+		cpu.Affinity = n
+	} else {
+		c.h.Unreadable["cpu.affinity"] = errnoText(err)
+	}
+	if s, ok := c.read("cpu.model", "/proc/cpuinfo"); ok {
+		cpu.Model = cpuinfoField(s, "model name")
+		if cpu.Model == "" {
+			cpu.Model = cpuinfoField(s, "CPU part")
+		}
+		switch {
+		case cpu.Model == "":
+			c.h.Unreadable["cpu.model"] = "no such line"
+		case !hostLabelOK.MatchString(cpu.Model):
+			cpu.Model = ""
+			c.h.Unreadable["cpu.model"] = "unexpected value"
+		}
+		if flags := cpuinfoField(s, "flags"); flags != "" {
+			hv := strings.Contains(" "+flags+" ", " hypervisor ")
+			c.virtualization().Hypervisor = &hv
+		}
+	}
+	c.h.CPU = cpu
+}
+
+func (c hostCollector) cgroup() {
+	cg := &V02HostCgroup{Unified: c.exists("cgroup.unified", "/sys/fs/cgroup/cgroup.controllers")}
+	if s, ok := c.read("cgroup.path", "/proc/self/cgroup"); ok {
+		for _, line := range strings.Split(s, "\n") {
+			rest, found := strings.CutPrefix(line, "0::")
+			if !found || strings.Contains(rest, "..") {
+				continue
+			}
+			dir := "/sys/fs/cgroup" + strings.TrimSuffix(rest, "/")
+			if v, ok := c.read("cgroup.cpuMax", dir+"/cpu.max"); ok {
+				cg.CPUMax = v
+			}
+			if v, ok := c.read("cgroup.memoryMax", dir+"/memory.max"); ok {
+				cg.MemoryMax = v
+			}
+		}
+	}
+	c.h.Cgroup = cg
+}
+
+func (c hostCollector) process() {
+	s, ok := c.read("process", "/proc/self/status")
+	if !ok {
+		return
+	}
+	p := &V02HostProcess{}
+	for _, line := range strings.Split(s, "\n") {
+		key, val, _ := strings.Cut(line, ":")
+		val = strings.TrimSpace(val)
+		switch key {
+		case "CapEff":
+			p.CapEffective = c.caps("process.capEffective", val)
+		case "CapPrm":
+			p.CapPermitted = c.caps("process.capPermitted", val)
+		case "Seccomp":
+			if n, err := strconv.Atoi(val); err == nil {
+				p.SeccompMode = &n
+			}
+		case "NoNewPrivs":
+			if n, err := strconv.Atoi(val); err == nil {
+				b := n != 0
+				p.NoNewPrivs = &b
+			}
+		}
+	}
+	for name, got := range map[string]bool{"process.capEffective": p.CapEffective != nil, "process.capPermitted": p.CapPermitted != nil} {
+		if _, noted := c.h.Unreadable[name]; !got && !noted {
+			c.h.Unreadable[name] = "no such line"
+		}
+	}
+	c.h.Process = p
+}
+
+// caps names the bits of a /proc status capability mask; a bit past the
+// table is named by number so it is never dropped.
+func (c hostCollector) caps(name, hex string) *[]string {
+	mask, err := strconv.ParseUint(hex, 16, 64)
+	if err != nil {
+		c.h.Unreadable[name] = "not a capability mask"
+		return nil
+	}
+	out := []string{}
+	for mask != 0 {
+		i := bits.TrailingZeros64(mask)
+		mask &^= 1 << i
+		if i < len(capNames) {
+			out = append(out, capNames[i])
+		} else {
+			out = append(out, "CAP_"+strconv.Itoa(i))
+		}
+	}
+	return &out
+}
+
+func (c hostCollector) virtualization() *V02HostVirt {
+	if c.h.Virtualization == nil {
+		c.h.Virtualization = &V02HostVirt{Container: []string{}}
+	}
+	return c.h.Virtualization
+}
+
+func (c hostCollector) virt() {
+	v := c.virtualization()
+	v.DMIVendor = c.label("virtualization.dmiVendor", "/sys/class/dmi/id/sys_vendor")
+	v.DMIProduct = c.label("virtualization.dmiProduct", "/sys/class/dmi/id/product_name")
+	for _, f := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if e := c.exists("virtualization.container", f); e != nil && *e {
+			v.Container = append(v.Container, f)
+		}
+	}
+	if b, err := c.src.readFile("/run/systemd/container"); err == nil {
+		if w := strings.TrimSpace(string(b)); containerWordOK.MatchString(w) {
+			v.Container = append(v.Container, "systemd:"+w)
+		} else {
+			v.Container = append(v.Container, "systemd")
+		}
+	}
+	if _, ok := c.src.getenv("KUBERNETES_SERVICE_HOST"); ok {
+		v.Container = append(v.Container, "kubernetes")
+	}
+}
+
 // allowlistCmdline keeps the allowlisted parameters, and counts the rest.
 func allowlistCmdline(s string) (map[string]string, *int) {
 	kept := map[string]string{}
@@ -230,6 +449,17 @@ func bracketed(s string) string {
 	return s[i+1 : j]
 }
 
+// cpuinfoField is the first value of key in /proc/cpuinfo.
+func cpuinfoField(s, key string) string {
+	for _, line := range strings.Split(s, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if ok && strings.TrimSpace(k) == key {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
 // errnoText is an error's errno text without the path it was reading.
 func errnoText(err error) string {
 	var pe *fs.PathError
@@ -255,4 +485,17 @@ func cilockBuild() *V02HostCilock {
 		}
 	}
 	return c
+}
+
+// traceModeRequested is CILOCK_TRACE_MODE as the tracer reads it, "auto" when
+// unset, and "invalid" for a value it refuses, so no free text is recorded.
+func traceModeRequested() string {
+	switch v := strings.ToLower(strings.TrimSpace(os.Getenv(EnvVarTraceMode))); v {
+	case "":
+		return "auto"
+	case "auto", "ebpf", "ptrace":
+		return v
+	default:
+		return "invalid"
+	}
 }

@@ -36,5 +36,13 @@ func osHostSource() hostSource {
 			return unix.ByteSliceToString(u.Sysname[:]), unix.ByteSliceToString(u.Release[:]),
 				unix.ByteSliceToString(u.Version[:]), unix.ByteSliceToString(u.Machine[:]), nil
 		},
+		affinity: func() (int, error) {
+			var set unix.CPUSet
+			if err := unix.SchedGetaffinity(0, &set); err != nil {
+				return 0, err
+			}
+			return set.Count(), nil
+		},
+		getenv: os.LookupEnv,
 	}
 }

@@ -88,20 +88,27 @@ func traceModeFromBackend(name string) (traceMode, bool) {
 // includes remediation steps the user can copy-paste into their CI
 // config. Caller should print err.Error() to stderr and exit.
 func selectTraceMode() (traceMode, error) {
+	mode, _, err := selectTraceModeWithReason()
+	return mode, err
+}
+
+// selectTraceModeWithReason is selectTraceMode plus why that backend was
+// chosen, recorded in _meta.host.tracer.reason.
+func selectTraceModeWithReason() (traceMode, string, error) {
 	requested := strings.ToLower(strings.TrimSpace(os.Getenv(EnvVarTraceMode)))
 
 	switch requested {
 	case traceModeNamePtrace:
 		// Explicit opt-in: skip detection.
-		return traceModePtrace, nil
+		return traceModePtrace, "requested", nil
 
 	case "ebpf":
 		// Explicit eBPF: probe; FAIL loudly if unavailable.
 		probe := ebpfProbe()
 		if probe.available {
-			return traceModeEBPF, nil
+			return traceModeEBPF, "requested; eBPF probe passed", nil
 		}
-		return 0, ebpfUnavailableError(probe)
+		return 0, "", ebpfUnavailableError(probe)
 
 	case "", "auto":
 		// Default / auto: probe eBPF; on failure, fall back to ptrace
@@ -111,7 +118,7 @@ func selectTraceMode() (traceMode, error) {
 		// path produced the data. Closes task #79.
 		probe := ebpfProbe()
 		if probe.available {
-			return traceModeEBPF, nil
+			return traceModeEBPF, "auto; eBPF probe passed", nil
 		}
 		// Auto-fallback. Emit a one-line stderr note so the operator
 		// knows why eBPF was skipped; full diagnostic is available
@@ -121,10 +128,10 @@ func selectTraceMode() (traceMode, error) {
 			"cilock-trace: eBPF unavailable (%s); falling back to ptrace+seccomp. "+
 				"For the full probe diagnostic, set CILOCK_TRACE_MODE=ebpf to force a loud failure.\n",
 			probe.summary())
-		return traceModePtrace, nil
+		return traceModePtrace, "auto; eBPF unavailable: " + probe.summary(), nil
 
 	default:
-		return 0, fmt.Errorf("CILOCK_TRACE_MODE=%q is not recognized; valid values: ebpf, ptrace, auto", requested)
+		return 0, "", fmt.Errorf("CILOCK_TRACE_MODE=%q is not recognized; valid values: ebpf, ptrace, auto", requested)
 	}
 }
 

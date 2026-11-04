@@ -2211,6 +2211,8 @@ type CommandRun struct {
 	// host is the traced run's kernel and process context, read before the
 	// build starts (host_context.go), carried as _meta.host.
 	host *V02Host
+	// traceBackendReason says why resolvedTraceBackend was chosen.
+	traceBackendReason string
 
 	silent        bool
 	materials     map[string]cryptoutil.DigestSet
@@ -2605,6 +2607,9 @@ func (rc *CommandRun) Attest(ctx *attestation.AttestationContext) error {
 
 	if err := rc.runCmd(ctx); err != nil {
 		return err
+	}
+	if rc.host != nil {
+		rc.host.Tracer = &V02HostTracer{Backend: rc.resolvedTraceBackend, Requested: traceModeRequested(), Reason: rc.traceBackendReason}
 	}
 
 	// Now that the command has run, the trace can say which of those captured
