@@ -97,6 +97,7 @@ type Predicate struct {
 	Decision   string      `json:"decision" jsonschema:"enum=approve,enum=approve-with-conditions,enum=reject"`
 	Meaning    string      `json:"meaning" jsonschema:"enum=approval,enum=review,enum=responsibility,enum=authorship"`
 	Conditions []Condition `json:"conditions"`
+	Answers    []Answer    `json:"answers"`
 	Signer     Signer      `json:"signer"`
 	SignedAt   string      `json:"signedAt" jsonschema:"format=date-time"`
 	Supersedes string      `json:"supersedes" jsonschema:"pattern=^([0-9a-f]{64})?$"`
