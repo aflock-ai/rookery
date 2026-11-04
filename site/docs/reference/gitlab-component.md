@@ -47,7 +47,7 @@ Defaults below match `cilock-action/gitlab/cilock.gitlab-ci.yml`. Variables set 
 | `CILOCK_HASHES` | `sha256` | Hash algorithms. |
 | `CILOCK_ENABLE_SIGSTORE` | `false` | Enable Sigstore/Fulcio signing. The template does not set it; cilock-action's GitLab parser defaults it to `false`. `CILOCK_FULCIO_URL`, `CILOCK_FULCIO_OIDC_ISSUER`, `CILOCK_FULCIO_OIDC_CLIENT_ID` (default `sigstore`) and `CILOCK_FULCIO_TOKEN` configure it. |
 | `CILOCK_KEY` | (none) | Path to signing key (file signer). `CILOCK_CERTIFICATE` and `CILOCK_INTERMEDIATES` (comma-separated) add a certificate chain. |
-| `CILOCK_KMS_REF` | (none) | KMS signer reference. `CILOCK_KMS_AWS_PROFILE` and `CILOCK_KMS_GCP_CREDENTIALS_FILE` configure it. `CILOCK_VAULT_URL` and `CILOCK_VAULT_TOKEN` select Vault. |
+| `CILOCK_KMS_REF` | (none) | Not supported. No release has applied it, or `CILOCK_KMS_AWS_PROFILE`, `CILOCK_KMS_GCP_CREDENTIALS_FILE`, `CILOCK_VAULT_URL` or `CILOCK_VAULT_TOKEN`: every release so far ignores them, and current source refuses each. Use the `cilock` CLI for KMS or Vault signing. |
 | `CILOCK_OUTFILE` | (none) | Exact path the signed envelope is written to; no suffix or extension is added. Unset prints the envelope to the job log. |
 | `CILOCK_WORKINGDIR` | (none) | Directory the command runs in. `CILOCK_GIT_ALLOW_SUBDIRECTORY: "true"` allows one below the repository root. |
 | `CILOCK_SUBJECTS` | (none) | Extra subjects, one per line. |

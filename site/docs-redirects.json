@@ -13,6 +13,7 @@
   "/attestors/dagger": "/docs/cilock/attestors/dagger",
   "/attestors/docker": "/docs/cilock/attestors/docker",
   "/attestors/docker-bench": "/docs/cilock/attestors/docker-bench",
+  "/attestors/editor-extensions": "/docs/cilock/attestors/editor-extensions",
   "/attestors/environment": "/docs/cilock/attestors/environment",
   "/attestors/gcp-iit": "/docs/cilock/attestors/gcp-iit",
   "/attestors/git": "/docs/cilock/attestors/git",

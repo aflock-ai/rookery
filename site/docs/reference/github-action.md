@@ -87,7 +87,7 @@ One of `command` or `action-ref` is required.
 | Input | Default | Description |
 |---|---|---|
 | `version` | matches action tag | cilock-action release version to download. |
-| `cilock-binary-url` | (none) | Custom URL for a pre-built `cilock` binary. |
+| `cilock-binary-url` | (none) | URL of a pre-built `cilock-action` binary, not the `cilock` CLI. The shim runs it with no arguments and it reads the `INPUT_*` variables itself. No checksum is checked, so you own its integrity. |
 | `cilock-args` | (none) | v1.0.4 applies only the `--attestor-secretscan-*` flags and silently drops the rest. Current source refuses the input. Use the dedicated inputs instead. |
 
 ### Attestation
@@ -135,21 +135,6 @@ Derived from `platform-url` if not explicitly set.
 | `certificate` | (none) | Path to signing certificate. |
 | `intermediates` | (none) | Comma-separated paths to intermediate certificates. |
 
-### KMS
-
-| Input | Default | Description |
-|---|---|---|
-| `kms-aws-profile` | (none) | AWS profile for KMS signing. |
-| `kms-gcp-credentials-file` | (none) | GCP credentials file for KMS signing. |
-| `kms-ref` | (none) | KMS key reference URI (`awskms://...`, `gcpkms://...`, `azurekms://...`, `hashivault://...`). |
-
-### Vault
-
-| Input | Default | Description |
-|---|---|---|
-| `vault-url` | (none) | HashiCorp Vault URL. |
-| `vault-token` | (none) | HashiCorp Vault token. |
-
 ### Timestamps
 
 | Input | Default | Description |
@@ -170,19 +155,16 @@ Derived from `platform-url` if not explicitly set.
 | `product-include-glob` | `*` | Glob for product file inclusion. |
 | `product-exclude-glob` | (none) | Glob for product file exclusion. |
 
-### Attestor exports
+### Declared but not supported
 
-| Input | Default | Description |
-|---|---|---|
-| `attestor-sbom-export` | `false` | Export SBOM as a separate attestation. |
-| `attestor-slsa-export` | `false` | Export SLSA provenance as a separate attestation. |
+The Action signs with Fulcio or a key file only, and it builds no binary. `action.yml` still declares the inputs below, so a value reaches the Action and is refused with an error naming the input. No release has applied them: every release so far parses them and silently ignores them, so a workflow that set `kms-ref` got a Fulcio signature. Current source refuses them, which is not in a published release yet.
 
-### Builder
-
-| Input | Default | Description |
-|---|---|---|
-| `builder-manifest` | (none) | Path to a [rookery-builder](../ecosystem/rookery.md) manifest for a custom binary. |
-| `builder-preset` | (none) | Builder preset: `minimal`, `cicd`, `all`. |
+| Input | Use instead |
+|---|---|
+| `kms-ref`, `kms-aws-profile`, `kms-gcp-credentials-file` | The `cilock` CLI with a KMS signer. |
+| `vault-url`, `vault-token` | The `cilock` CLI with a Vault signer. |
+| `attestor-sbom-export`, `attestor-slsa-export` (`true`) | The `cilock` CLI. Their `false` default is accepted. |
+| `builder-manifest`, `builder-preset` | Build a `cilock-action` binary with [rookery-builder](../ecosystem/rookery.md) and pass `cilock-binary-url`. |
 
 ## Outputs
 
