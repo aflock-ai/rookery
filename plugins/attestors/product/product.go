@@ -745,6 +745,14 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	// filtered to files the tracee touched (collectTracedFileSet),
 	// hash each. This is the v0.1 behavior preserved bit-for-bit.
 	processWasTraced, openedFileSet := collectTracedFileSet(ctx)
+	// An explicit --capture-mode walk asks for the directory, not the trace.
+	// A trace that misses a write would otherwise drop a real product: the
+	// eBPF trace of the release sign step never saw cosign write its bundle
+	// into the walked directory, and the signed product tree was empty
+	// (judge#16910). The trace stays in command-run either way.
+	if ctx.CaptureMode() == attestation.CaptureWalk {
+		processWasTraced, openedFileSet = false, nil
+	}
 
 	digestMap, err := file.RecordArtifacts(
 		ctx.WorkingDir(),
