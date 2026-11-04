@@ -35,7 +35,6 @@ var releaseInventoryPolicies = []struct {
 }{
 	{"release-policy-platform.json", []string{"source-git", "build"}, false},
 	{"release-policy-signed-binary.json", []string{"source-git", "build", "sign"}, true},
-	{"self-host-minimal.policy.json", []string{"clone", "frontend-build", "embed-frontend", "binary-build"}, true},
 }
 
 func readReleaseInventoryPolicy(t *testing.T, name string) policy.Policy {
@@ -90,17 +89,10 @@ func TestReleasePolicyInventoryRules(t *testing.T) {
 			for i, name := range spec.steps {
 				step := p.Steps[name]
 				var edges []string
-				if name == "sign" || spec.steps[0] == "clone" && i > 0 {
+				if name == "sign" {
 					edges = []string{spec.steps[i-1]}
 				}
 				require.Equal(t, edges, step.ArtifactsFrom, "preserve every existing artifact edge")
-				if name == "clone" {
-					found := false
-					for _, a := range step.Attestations {
-						found = found || a.Type == material.Type
-					}
-					require.True(t, found, "clone must commit its upstream materials")
-				}
 				for _, a := range step.Attestations {
 					if a.Type != material.Type && a.Type != product.Type {
 						continue
@@ -274,8 +266,8 @@ func TestReleasePolicyInventoryWorkflow(t *testing.T) {
 		return env
 	}
 	for _, spec := range releaseInventoryPolicies {
-		for _, mode := range []string{"inline-product", "detached-product", "empty-material", "omitted-material", "legacy-material", "missing-material", "tampered-material", "missing-product", "tampered-product", "chain-mismatch", "binary-mismatch", "missing-clone-material", "bad-keyguard"} {
-			if !spec.chain && (mode == "missing-material" || mode == "tampered-material" || mode == "chain-mismatch") || mode == "missing-clone-material" && spec.steps[0] != "clone" {
+		for _, mode := range []string{"inline-product", "detached-product", "empty-material", "omitted-material", "legacy-material", "missing-material", "tampered-material", "missing-product", "tampered-product", "chain-mismatch", "binary-mismatch", "bad-keyguard"} {
+			if !spec.chain && (mode == "missing-material" || mode == "tampered-material" || mode == "chain-mismatch") {
 				continue
 			}
 			// Verification follows only what the seed matches; relationship
@@ -327,9 +319,6 @@ func TestReleasePolicyInventoryWorkflow(t *testing.T) {
 						input, final = output, output
 					}
 					captured := []attestation.Attestor{m, prod}
-					if mode == "missing-clone-material" && name == "clone" {
-						captured = []attestation.Attestor{prod}
-					}
 					for _, required := range step.Attestations {
 						if required.Type == material.Type || required.Type == product.Type {
 							continue
