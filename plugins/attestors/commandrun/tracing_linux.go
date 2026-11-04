@@ -135,6 +135,17 @@ type ptraceContext struct {
 	// diagnostics.ptraceSyscallStopsLost (a hard drop for
 	// --require-zero-drops) and a coverage gap; never fatal.
 	syscallStopsLost uint64
+	// syscallStopsUnneeded counts syscall stops that could not be read and
+	// cost nothing (lostStop): an exit stop of a call the tracer records
+	// nothing for, or an entry stop whose thread was killed there, so the
+	// call never ran.
+	syscallStopsUnneeded uint64
+	// syscallExitRecords is, for each thread from its entry stop until its
+	// exit stop, whether that syscall's exit stop records anything
+	// (exitRecords); heldLostStops are unread stops waiting for the thread's
+	// next report (lostStop).
+	syscallExitRecords map[int]bool
+	heldLostStops      map[int]bool
 
 	// syscallStops says how a syscall stop is told apart as an entry or an
 	// exit. Linux 5.3 and later report it in the ptrace event message
@@ -744,6 +755,7 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 		}()
 	}
 	p.initPark()
+	defer p.settleLostStops()
 	defer p.closePendingWrites()
 	// Before the stats: every parked hash is applied first.
 	defer p.waitParked()
@@ -759,6 +771,7 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 			return err
 		}
 		stopKind := "other"
+		p.resolveLostStop(pid, status)
 		p.markSeen(pid)
 		p.noteThreadGroup(pid)
 		if ptraceLoopFault != nil {
@@ -953,10 +966,76 @@ func (p *ptraceContext) nextStop(status *unix.WaitStatus) (int, error) {
 // exec's path can never survive to name the thread's next exec.
 func (p *ptraceContext) handleSyscallStop(pid int) {
 	delete(p.pendingExec, pid)
+	records, inSyscall := p.syscallExitRecords[pid]
 	if err := p.nextSyscall(pid); err != nil {
-		p.syscallStopsLost++
 		log.Debugf("(tracing) syscall stop for pid %d not recorded: %v", pid, err)
+		p.lostStop(pid, records, inSyscall)
 	}
+}
+
+// lostStop decides what a syscall stop the tracer could not read cost.
+// inSyscall says the thread was inside a syscall since its entry stop, and
+// records whether that syscall's exit records anything (exitRecords).
+//
+// A thread inside a syscall is at that syscall's exit stop. The call has run;
+// what is lost is whatever handleSyscallExit records for it, and for a call
+// it records nothing for (futex, nanosleep, read) nothing is. Any other stop
+// is an entry, or a thread's first stop: the call has not run, and whether it
+// will depends on why the stop could not be read. A thread leaves a ptrace
+// stop without the tracer resuming it only by SIGKILL (a sibling's
+// exit_group, a kill), and a killed thread never runs the syscall it stopped
+// at the entry of (syscall_trace_enter skips it on a fatal signal). So the
+// stop is held until the thread's next report: its exit means the call never
+// ran and nothing was lost; anything else means it may have, and it is
+// counted lost. Under a Go or JVM build, exit_group takes threads out of
+// their stops all the time, and every one used to count.
+func (p *ptraceContext) lostStop(pid int, records, inSyscall bool) {
+	if inSyscall {
+		delete(p.syscallExitRecords, pid)
+		if _, skipped := p.ioUringSkipped[pid]; !records && !skipped {
+			p.syscallStopsUnneeded++
+			return
+		}
+		p.syscallStopsLost++
+		return
+	}
+	if p.heldLostStops[pid] {
+		// A second unread stop: the thread came back to a stop alive, so
+		// the first one may have run its call.
+		p.syscallStopsLost++
+	}
+	if p.heldLostStops == nil {
+		p.heldLostStops = make(map[int]bool)
+	}
+	p.heldLostStops[pid] = true
+}
+
+// resolveLostStop settles pid's held lost stop at its next report: a thread
+// that died there never ran the syscall; one that stopped anywhere else may
+// have.
+func (p *ptraceContext) resolveLostStop(pid int, status unix.WaitStatus) {
+	if !p.heldLostStops[pid] {
+		return
+	}
+	delete(p.heldLostStops, pid)
+	died := status.Exited() || status.Signaled() ||
+		(status.Stopped() && status.StopSignal() == unix.SIGTRAP && status.TrapCause() == unix.PTRACE_EVENT_EXIT)
+	if died {
+		p.syscallStopsUnneeded++
+		return
+	}
+	p.syscallStopsLost++
+}
+
+// settleLostStops settles every lost stop still held when the loop returns:
+// by the thread's report if one is already queued, and otherwise as lost,
+// since nothing then shows the call did not run.
+func (p *ptraceContext) settleLostStops() {
+	for _, r := range p.stopQueue[p.stopHead:] {
+		p.resolveLostStop(r.pid, r.status)
+	}
+	p.syscallStopsLost += uint64(len(p.heldLostStops))
+	p.heldLostStops = nil
 }
 
 // handleExecEvent records a successful exec at its PTRACE_EVENT_EXEC stop.
@@ -1141,10 +1220,18 @@ func (p *ptraceContext) nextSyscall(pid int) error {
 
 	switch {
 	case entry:
+		if p.syscallExitRecords == nil {
+			p.syscallExitRecords = make(map[int]bool)
+		}
+		p.syscallExitRecords[pid] = exitRecords(regs)
 		if err := p.handleSyscall(pid, regs); err != nil {
-			return err
+			// The arguments could not be read: the call will run
+			// unrecorded. Counted here, not held: the thread is not dying.
+			p.syscallStopsLost++
+			return nil
 		}
 	default:
+		delete(p.syscallExitRecords, pid)
 		p.handleSyscallExit(pid, regs)
 	}
 
@@ -1268,6 +1355,24 @@ func (p *ptraceContext) noteExecStop(pid int) {
 }
 
 // handleSyscallExit handles a syscall-exit stop.
+// exitRecords reports whether handleSyscallExit, or ioUringExit before it,
+// does anything at the exit stop of the syscall regs entered: every call in
+// their switches. Kept beside them so a case added there is added here.
+func exitRecords(regs unix.PtraceRegs) bool {
+	switch getSyscallId(regs) {
+	case unix.SYS_OPENAT, sysOpen, sysCreat, unix.SYS_OPENAT2, unix.SYS_OPEN_BY_HANDLE_AT,
+		unix.SYS_RENAMEAT2, unix.SYS_RENAMEAT, sysRename, unix.SYS_UNLINKAT, sysUnlink, sysRmdir, sysLink, unix.SYS_LINKAT,
+		unix.SYS_DUP3, sysDup2, unix.SYS_CLOSE, unix.SYS_CLOSE_RANGE,
+		unix.SYS_WRITE, unix.SYS_PWRITE64, unix.SYS_WRITEV, unix.SYS_PWRITEV, unix.SYS_PWRITEV2,
+		unix.SYS_SENDFILE, unix.SYS_SPLICE, unix.SYS_COPY_FILE_RANGE,
+		sysMmap, unix.SYS_CLONE, unix.SYS_CLONE3,
+		unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER,
+		unix.SYS_RECVMSG, unix.SYS_RECVMMSG, unix.SYS_PIDFD_GETFD, sysSocketcall:
+		return true
+	}
+	return false
+}
+
 func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
 	if p.ioUringExit(pid, regs) {
 		return
@@ -3834,6 +3939,7 @@ func (p *ptraceContext) markReaped(tid int) {
 	// The id is free for reuse; a new task under it is looked up afresh.
 	delete(p.threadGroup, tid)
 	delete(p.inSyscall, tid)
+	delete(p.syscallExitRecords, tid)
 	delete(p.fdMutations, tid)
 	delete(p.pendingPathOps, tid)
 	delete(p.attachStopTaken, tid)

@@ -274,7 +274,8 @@ func TestRunTraceRefusesAnUntracedRoot(t *testing.T) {
 
 // TestLostSyscallStopIsCountedNotFatal: a syscall stop whose registers cannot
 // be read (the process vanished: here, a reaped pid) is a counted gap, never
-// an attestor failure.
+// an attestor failure. Each is held for the thread's next report (lostStop)
+// and, with none coming, counted when the trace ends.
 func TestLostSyscallStopIsCountedNotFatal(t *testing.T) {
 	c := exec.Command("true")
 	if err := c.Run(); err != nil {
@@ -284,6 +285,7 @@ func TestLostSyscallStopIsCountedNotFatal(t *testing.T) {
 	p := &ptraceContext{processes: make(map[int]*ProcessInfo), hash: defaultHashes()}
 	p.handleSyscallStop(gone)
 	p.handleSyscallStop(gone)
+	p.settleLostStops()
 	if p.syscallStopsLost != 2 {
 		t.Fatalf("syscallStopsLost = %d, want 2", p.syscallStopsLost)
 	}
