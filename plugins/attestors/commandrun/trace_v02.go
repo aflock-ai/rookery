@@ -237,3 +237,14 @@ func traceV02Schema() *jsonschema.Schema {
 	admitNullWhereEncodingJSONEmitsIt(s.Definitions, reflect.TypeOf(V02TracePredicate{}), map[reflect.Type]bool{})
 	return s
 }
+
+// hasWrite reports a write record of path and file id (dev and ino; zero is
+// "no identity", its own key).
+func hasWrite(fo *FileActivity, path string, id fileID) bool {
+	for _, w := range fo.Writes {
+		if w.Path == path && w.dev == id.dev && w.ino == id.ino {
+			return true
+		}
+	}
+	return false
+}

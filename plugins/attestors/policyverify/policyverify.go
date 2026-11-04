@@ -200,9 +200,10 @@ func (a *Attestor) SetTraceLookup(lookup func(string) ([]byte, bool)) {
 	a.traceLookup = lookup
 }
 
-// traceCompanionType and traceSubjectName identify a command-run trace
-// companion envelope: its predicate is the full command-run v0.2 body, and its
-// one subject is the sha256 of that predicate. The predicate is held to
+// attestation.TraceCompanionTypes and traceSubjectName identify a command-run
+// trace companion envelope (traceCompanionType is its first version): its
+// predicate is the trace body, and its one subject is the sha256 of that
+// predicate. The predicate is held to
 // attestation.MaxTraceCompanionBytes, the ceiling the producer signs under, so a
 // companion cilock could sign is never one this lookup refuses (#13551).
 const (
@@ -238,7 +239,7 @@ func traceFromCandidate(c source.StatementEnvelope, digest string) ([]byte, bool
 		return nil, false
 	}
 	var stmt intoto.Statement
-	if err := json.Unmarshal(env.Payload, &stmt); err != nil || stmt.PredicateType != traceCompanionType ||
+	if err := json.Unmarshal(env.Payload, &stmt); err != nil || !attestation.IsTraceCompanionType(stmt.PredicateType) ||
 		len(stmt.Predicate) == 0 || len(stmt.Predicate) > attestation.MaxTraceCompanionBytes {
 		return nil, false
 	}
@@ -281,7 +282,7 @@ func sourceTraceLookup(ctx context.Context, src source.Sourcer) func(string) ([]
 		if src == nil || !validTraceDigest(digest) {
 			return nil, false
 		}
-		candidates, err := src.SearchByPredicateType(ctx, []string{traceCompanionType}, []string{digest})
+		candidates, err := src.SearchByPredicateType(ctx, attestation.TraceCompanionTypes, []string{digest})
 		if err != nil {
 			log.Debugf("trace companion lookup %s: %v", digest, err)
 			return nil, false

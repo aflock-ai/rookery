@@ -20,9 +20,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/source"
@@ -84,8 +86,29 @@ func TestTraceLookupReturnsTheBodyThatHashesToTheDigest(t *testing.T) {
 	if sum(got) != digest {
 		t.Errorf("the returned body hashes to %s, not the digest asked for %s", sum(got), digest)
 	}
-	if len(src.asked) != 1 || src.asked[0][0] != traceCompanionType || src.asked[0][1] != digest {
-		t.Errorf("the source was asked %v, want the companion type and the digest", src.asked)
+	want := []string{attestation.TraceCompanionType, attestation.TraceCompanionTypeV02, digest}
+	if len(src.asked) != 1 || !slices.Equal(src.asked[0], want) {
+		t.Errorf("the source was asked %v, want both companion types and the digest %v", src.asked, want)
+	}
+}
+
+// A coalesced companion (command-run-trace/v0.2) is found the same way, and
+// a statement of any other type carrying the same bytes is not.
+func TestTraceLookupFindsTheV02CompanionAndNoOtherType(t *testing.T) {
+	body := []byte(`{"_meta":{"version":"trace/v0.2"}}`)
+	bound, _ := json.Marshal(json.RawMessage(body))
+	digest := sum(bound)
+	other := &traceSource{candidates: []source.StatementEnvelope{
+		traceCandidate(t, "https://aflock.ai/attestations/command-run-trace/v0.9", body, traceSubjectName, digest),
+	}}
+	if _, ok := sourceTraceLookup(context.Background(), other)(digest); ok {
+		t.Fatal("a statement of an unknown trace version was released")
+	}
+	src := &traceSource{candidates: []source.StatementEnvelope{
+		traceCandidate(t, attestation.TraceCompanionTypeV02, body, traceSubjectName, digest),
+	}}
+	if got, ok := sourceTraceLookup(context.Background(), src)(digest); !ok || sum(got) != digest {
+		t.Fatalf("the v0.2 companion was not found: %v", ok)
 	}
 }
 

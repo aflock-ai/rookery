@@ -355,16 +355,20 @@ func searchFingerprint(collectionName string, subjectDigests, attestations []str
 // that asks for one companion by its digest (a file inventory or a command-run
 // trace), or nil for every other query.
 func (s *ArchivistaSource) contentAddressedSearch(predicateTypes, subjectDigests []string) func(context.Context, string) ([]StatementEnvelope, error) {
-	if len(predicateTypes) != 1 || len(subjectDigests) != 1 || !validInventoryDigest(subjectDigests[0]) {
+	if len(predicateTypes) == 0 || len(subjectDigests) != 1 || !validInventoryDigest(subjectDigests[0]) {
 		return nil
 	}
-	switch predicateTypes[0] {
-	case fileinventory.Type:
+	if len(predicateTypes) == 1 && predicateTypes[0] == fileinventory.Type {
 		return s.searchInventory
-	case attestation.TraceCompanionType:
-		return s.searchTrace
 	}
-	return nil
+	// A trace search names companion types only; searchTrace asks for every
+	// version, so asking for one of them never misses the other.
+	for _, t := range predicateTypes {
+		if !attestation.IsTraceCompanionType(t) {
+			return nil
+		}
+	}
+	return s.searchTrace
 }
 
 // SearchByPredicateType queries Archivista for DSSE envelopes whose statement

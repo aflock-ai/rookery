@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -169,4 +170,36 @@ func TestTraceLookupBoundsRetainedBytes(t *testing.T) {
 	require.True(t, ok, "a companion past the byte budget is still returned")
 	require.Equal(t, big, got)
 	require.Equal(t, asked+1, store.asked, "a companion past the byte budget was not retained")
+}
+
+// multiTypeStore answers a search for exactly the companion types.
+type multiTypeStore struct {
+	traceStore
+	want []string
+}
+
+func (s *multiTypeStore) SearchByPredicateType(_ context.Context, types []string, _ []string) ([]StatementEnvelope, error) {
+	if !slices.Equal(types, s.want) {
+		panic("trace lookup asked for the wrong predicate types")
+	}
+	return s.candidates, nil
+}
+
+// TraceLookupTypes releases a body of any type it asked for, and only those.
+func TestTraceLookupTypesReadsEveryCompanionVersionAndNothingElse(t *testing.T) {
+	body := []byte(`{"_meta":{"version":"trace/v0.2"}}`)
+	sum := sha256.Sum256(body)
+	digest := hex.EncodeToString(sum[:])
+	types := []string{testTraceType, "https://aflock.ai/attestations/command-run-trace/v0.2"}
+
+	store := &multiTypeStore{want: types, traceStore: traceStore{candidates: []StatementEnvelope{
+		traceCandidate(t, "https://aflock.ai/attestations/command-run-trace/v0.9", body),
+	}}}
+	_, ok := TraceLookupTypes(context.Background(), store, types, 1<<20)(digest)
+	require.False(t, ok, "a type that was not asked for is not released")
+
+	store.candidates = append(store.candidates, traceCandidate(t, types[1], body))
+	got, ok := TraceLookupTypes(context.Background(), store, types, 1<<20)(digest)
+	require.True(t, ok)
+	require.Equal(t, body, got)
 }

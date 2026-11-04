@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/archivista"
 	"github.com/aflock-ai/rookery/attestation/bundle"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -394,7 +395,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		// adjacency discovers candidates; only the signed digest authorizes them.
 		sidecars, _ := discoverSidecars(path)
 		for _, sidecar := range sidecars {
-			if (sidecar.predicateType != fileinventory.Type && sidecar.predicateType != commandrun.TraceCompanionType) || explicitPaths[sidecar.path] {
+			if (sidecar.predicateType != fileinventory.Type && !attestation.IsTraceCompanionType(sidecar.predicateType)) || explicitPaths[sidecar.path] {
 				continue
 			}
 			raw, err := readCompanionFile(sidecar.path)
@@ -448,7 +449,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		workflow.VerifyWithSubjectDigests(subjects),
 		workflow.VerifyWithMaterialManifests(materialManifests),
 		workflow.VerifyWithInventoryLookup(inventoryLookup),
-		workflow.VerifyWithTraceLookup(source.TraceLookup(ctx, collectionSource, commandrun.TraceCompanionType, commandrun.MaxTraceCompanionBytes)),
+		workflow.VerifyWithTraceLookup(source.TraceLookupTypes(ctx, collectionSource, attestation.TraceCompanionTypes, commandrun.MaxTraceCompanionBytes)),
 		workflow.VerifyWithCollectionSource(collectionSource),
 		workflow.VerifyWithPolicyTimestampAuthorities(trust.timestampVerifiers),
 		workflow.VerifyWithPolicyCARoots(trust.roots),

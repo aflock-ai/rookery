@@ -26,7 +26,7 @@ import (
 // companion's digest, so the real one is never reached.
 func (s *ArchivistaSource) searchTrace(ctx context.Context, digest string) ([]StatementEnvelope, error) {
 	ids, err := s.client.SearchGitoidsByPredicate(ctx, archivista.SearchGitoidByPredicateVariables{
-		PredicateTypes: []string{attestation.TraceCompanionType}, SubjectDigests: []string{digest},
+		PredicateTypes: attestation.TraceCompanionTypes, SubjectDigests: []string{digest},
 	})
 	if err != nil {
 		return nil, err
@@ -45,7 +45,7 @@ func (s *ArchivistaSource) searchTrace(ctx context.Context, digest string) ([]St
 			continue
 		}
 		if stmt, ok := traceStatement(env, digest); ok {
-			return []StatementEnvelope{{Envelope: env, Statement: stmt, Reference: id, Attestor: attestation.NewRawAttestation(attestation.TraceCompanionType, stmt.Predicate)}}, nil
+			return []StatementEnvelope{{Envelope: env, Statement: stmt, Reference: id, Attestor: attestation.NewRawAttestation(stmt.PredicateType, stmt.Predicate)}}, nil
 		}
 	}
 	if lastErr != nil {
@@ -64,7 +64,7 @@ func traceStatement(env dsse.Envelope, digest string) (intoto.Statement, bool) {
 		return intoto.Statement{}, false
 	}
 	var stmt intoto.Statement
-	if err := json.Unmarshal(env.Payload, &stmt); err != nil || stmt.PredicateType != attestation.TraceCompanionType ||
+	if err := json.Unmarshal(env.Payload, &stmt); err != nil || !attestation.IsTraceCompanionType(stmt.PredicateType) ||
 		len(stmt.Predicate) == 0 || len(stmt.Predicate) > attestation.MaxTraceCompanionBytes {
 		return intoto.Statement{}, false
 	}

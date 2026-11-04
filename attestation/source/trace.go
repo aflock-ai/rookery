@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/log"
@@ -27,6 +28,12 @@ import (
 // fetched and returned, so how many digests came first cannot refuse evidence.
 // A store error is not remembered as a miss.
 func TraceLookup(ctx context.Context, src Sourcer, predicateType string, maxBytes int) func(string) ([]byte, bool) {
+	return TraceLookupTypes(ctx, src, []string{predicateType}, maxBytes)
+}
+
+// TraceLookupTypes is TraceLookup over several companion types, which one
+// search asks for together (attestation.TraceCompanionTypes).
+func TraceLookupTypes(ctx context.Context, src Sourcer, predicateTypes []string, maxBytes int) func(string) ([]byte, bool) {
 	cache := map[string][]byte{}
 	missed := map[string]struct{}{}
 	retained := 0
@@ -48,7 +55,7 @@ func TraceLookup(ctx context.Context, src Sourcer, predicateType string, maxByte
 		body, ok, blobAnswered := traceBlob(ctx, src, digest, maxBytes)
 		if !ok {
 			var searched bool
-			body, ok, searched = traceCompanion(ctx, src, predicateType, digest, maxBytes)
+			body, ok, searched = traceCompanion(ctx, src, predicateTypes, digest, maxBytes)
 			if !ok {
 				// Remember a miss only when both stores answered: a store
 				// error is retried on the next ask.
@@ -86,25 +93,25 @@ func traceBlob(ctx context.Context, src Sourcer, digest string, maxBytes int) (b
 // traceCompanion searches src for the companion envelope whose predicate
 // hashes to digest. searched is false when the store could not answer, so the
 // caller does not remember a store error as a miss.
-func traceCompanion(ctx context.Context, src Sourcer, predicateType, digest string, maxBytes int) (body []byte, found, searched bool) {
-	candidates, err := src.SearchByPredicateType(ctx, []string{predicateType}, []string{digest})
+func traceCompanion(ctx context.Context, src Sourcer, predicateTypes []string, digest string, maxBytes int) (body []byte, found, searched bool) {
+	candidates, err := src.SearchByPredicateType(ctx, predicateTypes, []string{digest})
 	if err != nil {
 		log.Debugf("trace companion lookup %s: %v", digest, err)
 		return nil, false, false
 	}
-	body, found = traceAmong(candidates, predicateType, digest, maxBytes)
+	body, found = traceAmong(candidates, predicateTypes, digest, maxBytes)
 	if !found {
 		log.Debugf("trace companion lookup %s: no exact match among %d candidates", digest, len(candidates))
 	}
 	return body, found, true
 }
 
-// traceAmong returns the predicate of the first candidate of predicateType, at
+// traceAmong returns the predicate of the first candidate of one of predicateTypes, at
 // most maxBytes long, whose bytes hash to digest. Every candidate is inspected.
-func traceAmong(candidates []StatementEnvelope, predicateType, digest string, maxBytes int) ([]byte, bool) {
+func traceAmong(candidates []StatementEnvelope, predicateTypes []string, digest string, maxBytes int) ([]byte, bool) {
 	for _, candidate := range candidates {
 		var stmt intoto.Statement
-		if err := json.Unmarshal(candidate.Envelope.Payload, &stmt); err != nil || stmt.PredicateType != predicateType {
+		if err := json.Unmarshal(candidate.Envelope.Payload, &stmt); err != nil || !slices.Contains(predicateTypes, stmt.PredicateType) {
 			continue
 		}
 		if len(stmt.Predicate) == 0 || len(stmt.Predicate) > maxBytes {

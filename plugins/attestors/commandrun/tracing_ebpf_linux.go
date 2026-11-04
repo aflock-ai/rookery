@@ -662,6 +662,10 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 				if oi := openPaths[pidFdKey{PID: ev.Write.PID, FD: ev.Write.FD}]; oi != nil {
 					writePath = oi.Path
 				}
+				// No identity: the (pid, fd) cache is the open that last
+				// made the descriptor, and a dup2 or close in between
+				// leaves it naming a file this write did not go to. The
+				// write event carries no inode of its own.
 				recordEBPFWrite(pctx, ev.Write, writePath)
 			case ev.Net != nil:
 				otherTotal.Add(1)
@@ -1296,17 +1300,17 @@ func addEBPFWriteIntentLocked(procInfo *ProcessInfo, ev *ebpf.OpenatEvent) {
 	if procInfo.FileOps == nil {
 		procInfo.FileOps = &FileActivity{}
 	}
-	// Dedup against any sys_write events for the same path that
-	// might have fired before/after.
-	for _, w := range procInfo.FileOps.Writes {
-		if w.Path == ev.Path {
-			return
-		}
+	// Dedup against any record of the same path and file: a file
+	// unlinked and made again under the name is another file.
+	if hasWrite(procInfo.FileOps, ev.Path, fileID{dev: ev.Dev, ino: ev.Ino}) {
+		return
 	}
 	procInfo.FileOps.Writes = append(procInfo.FileOps.Writes, FileWrite{
 		Path:      ev.Path,
 		Bytes:     0, // unknown at open time; mmap writers never tell us
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+		dev:       ev.Dev,
+		ino:       ev.Ino,
 	})
 }
 
@@ -1871,7 +1875,7 @@ func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 		if ev.Mode&syscall.S_IFMT != syscall.S_IFREG {
 			return
 		}
-		recordWriteOnce(procInfo.FileOps, ev.Path)
+		recordWriteOnce(procInfo.FileOps, ev.Path, fileID{})
 	}
 }
 

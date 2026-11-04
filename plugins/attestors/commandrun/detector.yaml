@@ -22,12 +22,12 @@ contract:
       (default 4 MiB, the default statement limit) is signed as command-run/v0.3, a skeleton that names the
       companion by sha256, and the complete v0.2 body travels as the companion.
     volatile_fields: []
-  # The companion: the complete v0.2 body of a split trace, a separately signed
+  # The companion: the coalesced trace/v0.2 body of a split trace, a separately signed
   # DSSE envelope on its own subject, bound by the digest the skeleton signs.
   # The attestor stays in the collection either way (a companion, not a
   # multi-export); the static gate requires this list to equal the live
   # CompanionTypes().
   companions:
-    - https://aflock.ai/attestations/command-run-trace/v0.1
+    - https://aflock.ai/attestations/command-run-trace/v0.2
   schema_required: true
   credentials: []

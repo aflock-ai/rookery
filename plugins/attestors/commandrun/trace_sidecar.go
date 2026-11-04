@@ -52,9 +52,10 @@ const (
 	// the first constant of that name it finds in the package, which must stay
 	// the v0.2 producer type.
 	SkeletonType = "https://aflock.ai/attestations/command-run/v0.3"
-	// TraceCompanionType is the companion envelope's predicate URI. Its
-	// predicate is the complete v0.2 body.
-	TraceCompanionType = attestation.TraceCompanionType
+	// TraceCompanionType is the companion envelope's predicate URI: the
+	// coalesced trace/v0.2 body (trace_v02.go). Verifiers also read the first
+	// version, attestation.TraceCompanionType, whose body is the v0.2 document.
+	TraceCompanionType = attestation.TraceCompanionTypeV02
 	// TraceCompanionName is the companion attestor's name and its subject.
 	TraceCompanionName = attestation.TraceCompanionSubject
 
@@ -146,10 +147,14 @@ func (rc *CommandRun) splitTraceIfLarge() error {
 	if len(full) <= rc.traceSplitThreshold {
 		return nil
 	}
+	coalesced, view, err := marshalTraceV02(v02)
+	if err != nil {
+		return fmt.Errorf("command-run trace: marshal companion: %w", err)
+	}
 	// The companion statement embeds these bytes through encoding/json, which
 	// compacts and HTML-escapes a RawMessage. Take that form now so the digest
 	// is over the bytes that are signed.
-	body, err := json.Marshal(json.RawMessage(full))
+	body, err := json.Marshal(json.RawMessage(coalesced))
 	if err != nil {
 		return fmt.Errorf("command-run trace: encode companion: %w", err)
 	}
@@ -159,7 +164,7 @@ func (rc *CommandRun) splitTraceIfLarge() error {
 	if len(body) > maxTraceCompanionBytes {
 		return fmt.Errorf("command-run trace: the companion is %d bytes, over the %d-byte ceiling a verifier accepts", len(body), maxTraceCompanionBytes)
 	}
-	skeleton, _, err := MarshalV02WithSections(skeletonOf(v02, body))
+	skeleton, _, err := MarshalV02WithSections(skeletonOf(view, body))
 	if err != nil {
 		return fmt.Errorf("command-run trace: marshal skeleton: %w", err)
 	}
@@ -225,7 +230,7 @@ func (c *traceCompanion) RunType() attestation.RunType { return RunType }
 func (c *traceCompanion) Attest(*attestation.AttestationContext) error {
 	return errors.New("command-run trace is a companion of the command-run attestor and cannot attest directly")
 }
-func (c *traceCompanion) Schema() *jsonschema.Schema { return v02Schema() }
+func (c *traceCompanion) Schema() *jsonschema.Schema { return traceV02Schema() }
 func (c *traceCompanion) MarshalJSON() ([]byte, error) {
 	// encoding/json compacts and HTML-escapes Marshaler output; refuse a body
 	// that would change under the digest subject.

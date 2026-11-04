@@ -363,7 +363,7 @@ func (p *ptraceContext) handlePathOpExit(pid int, regs unix.PtraceRegs) {
 			if !linkedRegularFile(pid, osPath(absNew)) {
 				return
 			}
-			recordWriteOnce(procInfo.FileOps, absNew)
+			recordWriteOnce(procInfo.FileOps, absNew, fileID{})
 			return
 		}
 		procInfo.FileOps.Renames = append(procInfo.FileOps.Renames, FileRename{OldPath: op.absOld, NewPath: absNew, Timestamp: now})

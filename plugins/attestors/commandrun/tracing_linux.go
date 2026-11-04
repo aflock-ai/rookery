@@ -1594,7 +1594,7 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	if openGrantsWrite(po.flags) && regular {
 		procInfo.noteWriteOpen(file)
 		p.ensureFileOps(procInfo)
-		recordWriteOnce(procInfo.FileOps, file)
+		recordWriteOnce(procInfo.FileOps, file, pinID(pin))
 		if po.flags&(unix.O_CREAT|unix.O_EXCL) == unix.O_CREAT|unix.O_EXCL {
 			// The kernel succeeds an O_CREAT|O_EXCL open only if this open
 			// made the file: it is the command's, empty or not. Nothing
@@ -1686,7 +1686,7 @@ func (p *ptraceContext) recordUserspaceOpen(pid int, po pendingOpen, fdLink stri
 	procInfo := p.getProcInfo(pid)
 	if openGrantsWrite(po.flags) {
 		p.ensureFileOps(procInfo)
-		recordWriteOnce(procInfo.FileOps, file)
+		recordWriteOnce(procInfo.FileOps, file, fileID{})
 	}
 	if _, seen := procInfo.OpenedFiles[file]; !seen {
 		procInfo.OpenedFiles[file] = nil
@@ -1925,18 +1925,29 @@ func emptyFile(fd int) bool {
 }
 
 // recordWriteOnce records a write to path with no byte count unless the
-// process already has a write to it, as the eBPF backend's write-intent
-// record does.
-func recordWriteOnce(fo *FileActivity, path string) {
-	for _, w := range fo.Writes {
-		if w.Path == path {
-			return
-		}
+// process already has a write to that path and file, as the eBPF backend's
+// write-intent record does. id is the file opened, zero when it was not
+// stat'ed: a path unlinked and made again is a new file and a new record.
+func recordWriteOnce(fo *FileActivity, path string, id fileID) {
+	if hasWrite(fo, path, id) {
+		return
 	}
 	fo.Writes = append(fo.Writes, FileWrite{
 		Path:      path,
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+		dev:       id.dev,
+		ino:       id.ino,
 	})
+}
+
+// pinID is the dev and ino of a pinned descriptor, zero when there is none
+// or it cannot be stat'ed.
+func pinID(pin int) fileID {
+	var st unix.Stat_t
+	if pin < 0 || unix.Fstat(pin, &st) != nil {
+		return fileID{}
+	}
+	return fileID{dev: uint64(st.Dev), ino: st.Ino} //nolint:unconvert // Dev's width differs across GOARCH
 }
 
 // resolveTraceePath makes an openat path absolute the way the kernel resolved
@@ -2724,7 +2735,7 @@ func (p *ptraceContext) handleWriteExit(pid int, regs unix.PtraceRegs) {
 		p.noteNameEvent(pid, "write", fmt.Sprintf("unproven write: descriptor %d named %q when the write began, and a task sharing the descriptor table replaced it, or could have, before the write returned; the %d bytes are recorded against no file", w.fd, w.path, n))
 		return
 	}
-	p.recordFDWrite(pid, w.path, int(n)) //nolint:gosec // a write returns at most MAX_RW_COUNT bytes
+	p.recordFDWrite(pid, w.path, w.id, int(n)) //nolint:gosec // a write returns at most MAX_RW_COUNT bytes
 	if w.pin >= 0 {
 		p.noteWrittenFile(pid, w)
 	}
@@ -2910,21 +2921,27 @@ func (rec *ProcessInfo) noteWritten(id fileID, birth time.Time) {
 
 // flushPendingWrite records, for a task gone before its write's exit stop,
 // the write as one of unknown size: bytes may have reached the file, and
-// nothing counts them.
+// nothing counts them. It records no identity either: the check that the
+// descriptor still named the pinned file (handleWriteExit) never ran, and a
+// task sharing the table may have replaced it.
 func (p *ptraceContext) flushPendingWrite(tid int) {
 	if w, ok := p.dropPendingWrite(tid); ok && !w.mapping {
-		p.recordFDWrite(tid, w.path, 0)
+		p.recordFDWrite(tid, w.path, fileID{}, 0)
 	}
 }
 
-// recordFDWrite records a write of n bytes (0: unknown) to path.
-func (p *ptraceContext) recordFDWrite(pid int, path string, n int) {
+// recordFDWrite records a write of n bytes (0: unknown) to path, the file id
+// (dev and ino of the descriptor pinned at the write's entry, zero when none
+// was pinned).
+func (p *ptraceContext) recordFDWrite(pid int, path string, id fileID, n int) {
 	procInfo := p.getProcInfo(pid)
 	p.ensureFileOps(procInfo)
 	procInfo.FileOps.Writes = append(procInfo.FileOps.Writes, FileWrite{
 		Path:      path,
 		Bytes:     n,
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+		dev:       id.dev,
+		ino:       id.ino,
 	})
 }
 
