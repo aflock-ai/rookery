@@ -12,6 +12,7 @@ import (
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
+	fulciosigner "github.com/aflock-ai/rookery/plugins/signers/fulcio"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -22,6 +23,13 @@ const HumanFlag = "human"
 // HumanFlagUsage is the help text every command that takes --human shares.
 const HumanFlagUsage = "Sign as yourself through the platform's browser login (keyless Fulcio, platform TSA), never with a stored or agent credential. " +
 	"Use it to sign anything on a machine where an agent is enrolled."
+
+// HumanSignerFlag is --human-signer on sign, run and attest.
+const HumanSignerFlag = "human-signer"
+
+// HumanSignerFlagUsage is the help text for --human-signer.
+const HumanSignerFlagUsage = "With --human: the email of the person expected to sign, sent to the platform's login as the OIDC login_hint. " +
+	"A hint only: it does not constrain the signer, and the certificate names whoever signs in."
 
 // humanRunFlagUsage adds what run and attest do with the evidence: the stored
 // `cilock login` session may upload it and nothing else.
@@ -34,9 +42,12 @@ const humanRunFlagUsage = HumanFlagUsage + " The evidence uploads with your 'cil
 // exchange from filling the token with a stored or agent credential
 // (fulcioSignerNeedsToken), so the person who logs in is the signer.
 //
+// The browser wait is fulciosigner.HumanBrowserLoginWait, with no out-of-band
+// code prompt when it runs out. humanSigner, when set, is sent as login_hint.
+//
 // It refuses --offline, an explicitly empty --platform-url, and any --signer-*
 // flag: --human is the choice of who signs, so a second choice conflicts.
-func SelectHumanBrowserSigner(cmd *cobra.Command, offline bool, platformURL string, timestampServers *[]string) error {
+func SelectHumanBrowserSigner(cmd *cobra.Command, offline bool, platformURL, humanSigner string, timestampServers *[]string) error {
 	if offline || (cmd.Flags().Changed("platform-url") && platformURL == "") {
 		return errors.New(`--human signs through the platform's browser login; it cannot be combined with --offline or --platform-url ""`)
 	}
@@ -44,11 +55,16 @@ func SelectHumanBrowserSigner(cmd *cobra.Command, offline bool, platformURL stri
 		return errors.New("--human chooses the signer itself (you, logged in through your browser); drop the -k/--signer-* flag")
 	}
 	pc := platformconfig.Derive(platformURL)
-	for _, f := range [][2]string{
+	flags := [][2]string{
 		{"signer-fulcio-url", pc.Fulcio},
 		{signerFulcioOIDCIssuerFlag, pc.PlatformURL + "/fulcio/oidc"},
 		{"signer-fulcio-oidc-client-id", pc.OIDCClientID},
-	} {
+		{"signer-fulcio-oidc-browser-wait", fulciosigner.HumanBrowserLoginWait.String()},
+	}
+	if humanSigner != "" {
+		flags = append(flags, [2]string{"signer-fulcio-oidc-login-hint", humanSigner})
+	}
+	for _, f := range flags {
 		if err := cmd.Flags().Set(f[0], f[1]); err != nil {
 			return fmt.Errorf("--human: set %s: %w", f[0], err)
 		}
@@ -58,6 +74,10 @@ func SelectHumanBrowserSigner(cmd *cobra.Command, offline bool, platformURL stri
 	}
 	return nil
 }
+
+// ErrHumanSignerWithoutHuman refuses --human-signer on a run that does not
+// sign through the browser login, where there is no login to hint.
+var ErrHumanSignerWithoutHuman = errors.New("--human-signer names who signs the browser login; it needs --human")
 
 // anySignerFlagChanged mirrors cli.providersFromFlags: any changed signer-*
 // flag selects a signer provider.
@@ -76,7 +96,7 @@ func anySignerFlagChanged(cmd *cobra.Command) bool {
 // flow targets the same platform the rest of the run derives from.
 func (ro *RunOptions) selectHumanSigner(cmd *cobra.Command) error {
 	ro.applyActivePlatformDefault(cmd)
-	return SelectHumanBrowserSigner(cmd, ro.Offline, ro.PlatformURL, &ro.TimestampServers)
+	return SelectHumanBrowserSigner(cmd, ro.Offline, ro.PlatformURL, ro.HumanSigner, &ro.TimestampServers)
 }
 
 // resolveHumanUploader is resolvePlatformIdentity under --human. The enrolled

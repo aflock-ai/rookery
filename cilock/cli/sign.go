@@ -121,6 +121,7 @@ func newSignCmd() (*cobra.Command, *options.SignOptions) {
 
 	so.AddFlags(cmd)
 	cmd.Flags().Bool(humanFlag, false, options.HumanFlagUsage)
+	cmd.Flags().String(options.HumanSignerFlag, "", options.HumanSignerFlagUsage)
 	return cmd, so
 }
 
@@ -133,10 +134,14 @@ func init() { fulciosigner.InteractiveCallbackHTML = auth.HumanSignCallbackHTML(
 // selectHumanBrowserSigner applies `sign --human`; options.SelectHumanBrowserSigner
 // is the one implementation run and attest share.
 func selectHumanBrowserSigner(cmd *cobra.Command, so *options.SignOptions) error {
+	humanSigner, _ := cmd.Flags().GetString(options.HumanSignerFlag)
 	if human, _ := cmd.Flags().GetBool(humanFlag); !human {
+		if humanSigner != "" {
+			return options.ErrHumanSignerWithoutHuman
+		}
 		return nil
 	}
-	return options.SelectHumanBrowserSigner(cmd, so.Offline, so.PlatformURL, &so.TimestampServers)
+	return options.SelectHumanBrowserSigner(cmd, so.Offline, so.PlatformURL, humanSigner, &so.TimestampServers)
 }
 
 // explicitSignerIdentity reports whether the caller chose WHO signs: a

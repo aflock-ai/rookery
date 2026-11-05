@@ -531,6 +531,10 @@ type RunOptions struct {
 	// stored `cilock login` session may still upload the evidence.
 	Human bool
 
+	// HumanSigner is --human-signer: the email sent as login_hint on the
+	// --human browser login.
+	HumanSigner string
+
 	// Countersign signs with every configured signer (--countersign); see
 	// CountersignFlag.
 	Countersign bool
@@ -713,6 +717,10 @@ func (ro *RunOptions) applyActivePlatformDefault(cmd *cobra.Command) {
 // also patched so the Changed("platform-url") check sees the opt-out even
 // when the operator used --offline instead of --platform-url "".
 func (ro *RunOptions) startResolve(cmd *cobra.Command) bool {
+	if !ro.Human && ro.HumanSigner != "" {
+		ro.agentIdentityErr = ErrHumanSignerWithoutHuman
+		return false
+	}
 	if ro.Human {
 		if err := ro.selectHumanSigner(cmd); err != nil {
 			ro.agentIdentityErr = err
@@ -1339,6 +1347,7 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 			"see https://github.com/aflock-ai/rookery/blob/main/docs/signers.md")
 	AddCountersignFlag(cmd, &ro.Countersign)
 	cmd.Flags().BoolVar(&ro.Human, HumanFlag, false, humanRunFlagUsage)
+	cmd.Flags().StringVar(&ro.HumanSigner, HumanSignerFlag, "", HumanSignerFlagUsage)
 	cmd.Flags().BoolVar(&ro.Offline, "offline", false,
 		"Run with no platform integration — a clear alias for --platform-url \"\". Drops the hosted "+
 			"Fulcio/TSA/Archivista defaults and skips the session lookup; signing continues with the "+

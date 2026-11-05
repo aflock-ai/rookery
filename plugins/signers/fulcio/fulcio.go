@@ -45,6 +45,7 @@ import (
 	"github.com/sigstore/sigstore/pkg/oauthflow"
 	"github.com/sigstore/sigstore/pkg/signature"
 	sigo "github.com/sigstore/sigstore/pkg/signature/options"
+	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -54,7 +55,7 @@ import (
 	"gopkg.in/go-jose/go-jose.v2/jwt"
 )
 
-func init() { //nolint:funlen
+func init() { //nolint:funlen,gocognit // a flat list of option setters
 	signer.Register("fulcio", func() signer.SignerProvider { return New() },
 		registry.StringConfigOption(
 			"url",
@@ -154,6 +155,37 @@ func init() { //nolint:funlen
 				return fsp, nil
 			},
 		),
+		registry.StringConfigOption(
+			"oidc-login-hint",
+			"Interactive OIDC only: the expected signer's email, sent to the issuer as the OIDC login_hint (a hint; it does not constrain who signs)",
+			"",
+			func(sp signer.SignerProvider, hint string) (signer.SignerProvider, error) {
+				fsp, ok := sp.(FulcioSignerProvider)
+				if !ok {
+					return sp, fmt.Errorf("provided signer provider is not a fulcio signer provider")
+				}
+
+				WithOidcLoginHint(hint)(&fsp)
+				return fsp, nil
+			},
+		),
+		registry.DurationConfigOption(
+			"oidc-browser-wait",
+			"Interactive OIDC only: how long to wait for the browser sign-in, failing with no out-of-band code prompt when it runs out. 0 keeps sigstore's flow (120s, then a code prompt)",
+			0,
+			func(sp signer.SignerProvider, wait time.Duration) (signer.SignerProvider, error) {
+				fsp, ok := sp.(FulcioSignerProvider)
+				if !ok {
+					return sp, fmt.Errorf("provided signer provider is not a fulcio signer provider")
+				}
+				if wait < 0 {
+					return sp, fmt.Errorf("oidc-browser-wait must not be negative, got %s", wait)
+				}
+
+				WithOidcBrowserWait(wait)(&fsp)
+				return fsp, nil
+			},
+		),
 		registry.BoolConfigOption(
 			"use-http",
 			"Use HTTP/REST API for Fulcio (default: true, works behind any reverse proxy)",
@@ -176,12 +208,35 @@ func init() { //nolint:funlen
 // default page; cilock sets its own so the tab names the product that asked.
 var InteractiveCallbackHTML string
 
-// InteractiveTokenGetter is the token getter the interactive OIDC flow uses.
+// InteractiveTokenGetter is the token getter the interactive OIDC flow uses
+// when the provider sets neither a browser wait nor a login hint.
 func InteractiveTokenGetter() oauthflow.TokenGetter {
-	if InteractiveCallbackHTML == "" {
+	return FulcioSignerProvider{}.interactiveTokenGetter()
+}
+
+// interactiveTokenGetter picks the interactive flow. With OidcBrowserWait set
+// (cilock --human) it is BrowserLoginTokenGetter: that wait, no out-of-band
+// fallback. Otherwise it is sigstore's getter with sigstore's defaults, plus
+// the login hint through its ExtraAuthURLParams when one is set.
+func (fsp FulcioSignerProvider) interactiveTokenGetter() oauthflow.TokenGetter {
+	if fsp.OidcBrowserWait > 0 {
+		page := InteractiveCallbackHTML
+		if page == "" {
+			page = oauthflow.DefaultIDTokenGetter.HTMLPage
+		}
+		return &BrowserLoginTokenGetter{HTMLPage: page, Wait: fsp.OidcBrowserWait, LoginHint: fsp.OidcLoginHint}
+	}
+	if InteractiveCallbackHTML == "" && fsp.OidcLoginHint == "" {
 		return oauthflow.DefaultIDTokenGetter
 	}
-	return &oauthflow.InteractiveIDTokenGetter{HTMLPage: InteractiveCallbackHTML}
+	g := &oauthflow.InteractiveIDTokenGetter{HTMLPage: InteractiveCallbackHTML}
+	if g.HTMLPage == "" {
+		g.HTMLPage = oauthflow.DefaultIDTokenGetter.HTMLPage
+	}
+	if fsp.OidcLoginHint != "" {
+		g.ExtraAuthURLParams = []oauth2.AuthCodeOption{oauth2.SetAuthURLParam("login_hint", fsp.OidcLoginHint)}
+	}
+	return g
 }
 
 type FulcioSignerProvider struct {
@@ -194,6 +249,11 @@ type FulcioSignerProvider struct {
 	UseHTTP         bool
 	// TokenEnv names the GitLab id_tokens variable; "" means DefaultGitLabOIDCVariable.
 	TokenEnv string
+	// OidcLoginHint is sent as the OIDC login_hint on the interactive flow.
+	OidcLoginHint string
+	// OidcBrowserWait, when positive, selects BrowserLoginTokenGetter for the
+	// interactive flow; zero keeps sigstore's.
+	OidcBrowserWait time.Duration
 	// SessionKey, when set, is the ALPS 2 session key the leaf must certify
 	// (WithSessionKey). Nil means a fresh ephemeral key.
 	SessionKey *ecdsa.PrivateKey
@@ -228,6 +288,18 @@ func WithOidcClientID(oidcClientID string) Option {
 func WithToken(tokenOption string) Option {
 	return func(fsp *FulcioSignerProvider) {
 		fsp.Token = tokenOption
+	}
+}
+
+func WithOidcLoginHint(hint string) Option {
+	return func(fsp *FulcioSignerProvider) {
+		fsp.OidcLoginHint = hint
+	}
+}
+
+func WithOidcBrowserWait(wait time.Duration) Option {
+	return func(fsp *FulcioSignerProvider) {
+		fsp.OidcBrowserWait = wait
 	}
 }
 
@@ -346,7 +418,7 @@ func (fsp FulcioSignerProvider) Signer(ctx context.Context) (cryptoutil.Signer, 
 		// launches cilock and a human completes browser auth in their
 		// own session need this to work even when stdin isn't a terminal.
 		log.Infof("Starting interactive OIDC flow (issuer=%s, client=%s) — a browser window will open for human approval", fsp.OidcIssuer, fsp.OidcClientID)
-		tok, err := oauthflow.OIDConnect(fsp.OidcIssuer, fsp.OidcClientID, "", fsp.OidcRedirectUrl, InteractiveTokenGetter())
+		tok, err := oauthflow.OIDConnect(fsp.OidcIssuer, fsp.OidcClientID, "", fsp.OidcRedirectUrl, fsp.interactiveTokenGetter())
 		if err != nil {
 			return nil, fmt.Errorf("interactive OIDC flow failed: %w", err)
 		}
