@@ -161,9 +161,11 @@ function inventoryStatement(payload) {
 
 // Tools published through this lane (release-fanout.yml builds + verifies each).
 // The download UIs and install.sh stay cilock-only by design. They filter by
-// the cilock- name prefix; jctl's front door is the platform /tools page, and
-// jade (darwin only, the factory ratification signer, #16342) has none.
-const TOOLS = ['cilock', 'jctl', 'jade'];
+// the cilock- name prefix; jctl's front door is the platform /tools page,
+// jade (darwin only, the factory ratification signer, #16342) has none, and
+// cilock_action-* (the GitHub Action's binary; the underscore keeps it out of
+// every cilock- filter) is fetched only by the action's shim.
+const TOOLS = ['cilock', 'jctl', 'jade', 'cilock_action'];
 const TOOL_ALT = TOOLS.join('|');
 
 /** tool/os/arch parsed from <tool>-<version>-<os>-<arch>.tar.gz; nulls for non-binaries. */
