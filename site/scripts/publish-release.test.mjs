@@ -44,6 +44,7 @@ test('offline manifest carries every required companion and refuses missing/misb
     const good = run();
     assert.equal(good.status, 0, good.stderr);
     const manifest = JSON.parse(good.stdout.split('Manifest entry that WOULD be written:\n')[1]);
+    assert.equal(manifest.verification.policy, 'v1.2.3/release-policy.json');
     // Every tool the release lane ships gets its offline envelopes, jade included (#16342).
     assert.equal(manifest.verification.attestations.length, expected.size);
     // cilock_action-* (the GitHub Action binary) is parsed as a binary, not a cilock one.
@@ -268,7 +269,7 @@ function bucketHarness(latest) {
   // serve the fake S3 endpoint. s3 options go to fakeS3; env to the child.
   const publish = async (version, extra = [], env = {}, s3opts = {}) => {
     const dir = join(root, version);
-    mkdirSync(dir);
+    mkdirSync(dir, { recursive: true });
     const prefix = `cilock-${version.slice(1)}-linux-amd64`;
     writeFileSync(join(dir, 'release-policy.json'), `policy of ${version}`);
     writeFileSync(join(dir, 'install.sh'), `installer of ${version}`);

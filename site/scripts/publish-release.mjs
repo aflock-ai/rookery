@@ -235,7 +235,9 @@ function decideLatest(version, flag, currentLatest) {
 // the caller's verification gate. A local file is never proof of Archivista upload.
 function buildVerification(dir, allFiles, version, policyName) {
   const v = {};
-  if (allFiles.includes(policyName)) v.policy = `policy/${policyName}`;
+  // The canonical policy/<file> key is a mutable latest pointer. Verification
+  // for a release must remain bound to that release's immutable policy object.
+  if (allFiles.includes(policyName)) v.policy = `${version}/${policyName}`;
   if (allFiles.includes('fulcio-roots.pem')) v.fulcioRoots = `${version}/fulcio-roots.pem`;
   if (allFiles.includes('tsa-chain.pem')) v.tsaChain = `${version}/tsa-chain.pem`;
 

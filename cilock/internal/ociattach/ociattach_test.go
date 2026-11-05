@@ -639,6 +639,49 @@ func TestAttachReportsWhenTheListingStartsToPage(t *testing.T) {
 	require.ErrorContains(t, err, "pages the referrers list")
 }
 
+// Adobe's Artifactory failure mode can acknowledge the write and return a
+// successful referrers response while omitting the newly written VSA. The
+// manifest is directly readable in this fixture, but Kyverno discovers VSAs
+// through the referrers index, so attach must not report success.
+func TestAttachDoesNotTreatAnOmittedReferrerAsConfirmed(t *testing.T) {
+	inner := registry.New(registry.WithReferrersSupport(true), registry.Logger(log.New(io.Discard, "", 0)))
+	var writtenPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/manifests/") {
+			writtenPath = r.URL.Path
+		}
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/referrers/") {
+			w.Header().Set("Content-Type", string(types.OCIImageIndex))
+			_, _ = w.Write([]byte(`{"schemaVersion":2,"mediaType":"` + string(types.OCIImageIndex) + `","manifests":[]}`))
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	img, err := random.Image(256, 1)
+	require.NoError(t, err)
+	tag, err := name.NewTag(strings.TrimPrefix(srv.URL, "http://") + "/app:1")
+	require.NoError(t, err)
+	require.NoError(t, remote.Write(tag, img))
+	h, err := img.Digest()
+	require.NoError(t, err)
+	d := tag.Context().Digest(h.String())
+
+	oldAttempts, oldInterval := settleAttempts, settleInterval
+	settleAttempts, settleInterval = 1, 0
+	t.Cleanup(func() { settleAttempts, settleInterval = oldAttempts, oldInterval })
+
+	tsa := bundletest.NewTSA(t)
+	_, err = Attach(d, vsa(t, tsa, d, "PASSED"), false, Registry{})
+	require.ErrorIs(t, err, ErrNotConfirmed)
+	require.NotEmpty(t, writtenPath, "the fixture must accept the manifest write")
+	resp, err := http.Get(srv.URL + writtenPath)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode, "the written manifest exists even though discovery omitted it")
+}
+
 // The same envelope attached twice is one referrer: the manifest is
 // deterministic, so the second PUT lands on the digest already there, and a
 // read-back that fails the second time takes nothing from the first.
