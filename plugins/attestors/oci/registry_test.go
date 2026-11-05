@@ -492,3 +492,13 @@ func TestAttest_CorruptTarballFailsClosedDespiteRegistryDigests(t *testing.T) {
 	assert.NotErrorIs(t, err, errNoCandidate)
 	assert.Contains(t, err.Error(), "integrity error")
 }
+
+// A pushed reference must name its registry: a namespaced short name leaves
+// the registry implicit, so no subject is minted for it.
+func TestParseRegistryDigests_DropsReferenceWithNoRegistryHost(t *testing.T) {
+	const d = "b21786d94b8e977e2254df67758eee19b1cf94e536fc81b53574f5910fd49967"
+	got := parseRegistryDigests("2026/07/28 10:01:13 acme/app:c1: digest: sha256:" + d + " size: 523\n" +
+		"2026/07/28 10:01:14 localhost:5959/app:c1: digest: sha256:" + d + " size: 523\n")
+	require.Len(t, got, 1)
+	assert.Equal(t, "localhost:5959/app:c1", got[0].Reference)
+}

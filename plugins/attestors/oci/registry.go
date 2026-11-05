@@ -113,7 +113,17 @@ func collectRegistryDigests(ctx *attestation.AttestationContext) []RegistryDiges
 		if data == nil {
 			continue
 		}
-		if data.ExitCode != 0 || !isRegistryPushCommand(data.Cmd) {
+		if data.ExitCode != 0 {
+			continue
+		}
+		// buildah push prints no digest; it writes one to --digestfile.
+		if isBuildahPushCommand(data.Cmd) {
+			if rd, ok := buildahPushDigest(ctx, data.Cmd); ok {
+				found = append(found, rd)
+			}
+			continue
+		}
+		if !isRegistryPushCommand(data.Cmd) {
 			continue
 		}
 		// Both streams matter: `docker push` reports the digest on stdout,
@@ -192,13 +202,18 @@ func parseRegistryDigests(streams ...string) []RegistryDigest {
 // resolveReference turns the token that preceded ": digest:" into a full
 // image reference.
 //
-// crane prints a fully qualified reference there, which is used as-is.
-// docker prints only the tag, which is meaningless without the repository
+// crane prints a fully qualified reference there, which is used as-is, and
+// only when its first component is a registry host: "acme/app:1" names no
+// registry, so the digest is dropped rather than signed against an implicit
+// one. docker prints only the tag, which is meaningless without the repository
 // from the banner — if no banner was seen (truncated or interleaved output)
 // the digest is dropped. An unattributable digest is worse than no digest:
 // it would be signed evidence naming an image we cannot identify.
 func resolveReference(token, currentRepo string) string {
 	if strings.Contains(token, "/") {
+		if !hasExplicitRegistry(token) {
+			return ""
+		}
 		return token
 	}
 	if currentRepo == "" {
