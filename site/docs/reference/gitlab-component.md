@@ -34,7 +34,7 @@ Defaults below match `cilock-action/gitlab/cilock.gitlab-ci.yml`. Variables set 
 |---|---|---|
 | `CILOCK_STEP` | (required) | Step name for the attestation. |
 | `CILOCK_COMMAND` | (required) | Shell command to run. |
-| `CILOCK_ACTION_BASE_URL` | (required, no default) | `https://` directory holding `<version>/cilock-action_<os>_<arch>.tar.gz` and `<version>/checksums.txt`. The job stops before it runs without it. A GitHub release has this layout under `https://github.com/aflock-ai/cilock-action/releases/download`. |
+| `CILOCK_ACTION_BASE_URL` | (required, no default) | `https://` directory of release folders. The job stops before it runs without it. For an exact `CILOCK_VERSION` it first fetches `<version>/cilock_action-<ver>-<os>-<arch>.tar.gz` and its `.sha256`, the layout the release fan-out publishes under `https://cilock.dev/dl` (current source; releases from the fan-out that builds the action onward). It falls back to `<version>/cilock-action_<os>_<arch>.tar.gz` and `<version>/checksums.txt`, the layout of the GitHub releases under `https://github.com/aflock-ai/cilock-action/releases/download` (v4.6.2 and earlier), which is also the only layout `latest` uses. |
 | `CILOCK_VERSION` | `latest` | Directory under `CILOCK_ACTION_BASE_URL` to download from. Pin a full release tag. |
 | `CILOCK_ACTION_REF` | (none) | Run and attest a GitHub Action (`owner/repo@ref`) instead of `CILOCK_COMMAND`. No variable sets the action's inputs. |
 | `CILOCK_ATTESTATIONS` | `environment git gitlab` | Space-separated attestor list (the `cilock-action` shim translates this to the comma-separated form `cilock` expects). |
