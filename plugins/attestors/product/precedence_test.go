@@ -62,7 +62,7 @@ func TestPrecedence_UserIncludeWinsOverDefaultCache(t *testing.T) {
 	includeGlob := mustGlob(t, "/tmp/**")
 
 	got := classifyTracePath(
-		"/tmp/build/argocd",
+		"/tmp/build/argocd", "",
 		includeGlob, true, // user-set: this is the rescue signal
 		nil, // no exclude
 		cacheAllow,
@@ -81,7 +81,7 @@ func TestPrecedence_UserExcludeWinsOverInclude(t *testing.T) {
 	excludeGlob := mustGlob(t, "**/argocd")
 
 	got := classifyTracePath(
-		"/tmp/build/argocd",
+		"/tmp/build/argocd", "",
 		includeGlob, true,
 		excludeGlob,
 		cacheAllow,
@@ -100,7 +100,7 @@ func TestPrecedence_CacheAllowExemptsFromDefaultCache(t *testing.T) {
 	includeGlob := mustGlob(t, "*")
 
 	got := classifyTracePath(
-		"/tmp/build/argocd",
+		"/tmp/build/argocd", "",
 		includeGlob, false, // default include glob, NO user intent
 		nil, // no exclude
 		cacheAllow,
@@ -120,7 +120,7 @@ func TestPrecedence_DefaultCacheDropsWhenNoUserIntent(t *testing.T) {
 	includeGlob := mustGlob(t, "*")
 
 	got := classifyTracePath(
-		"/tmp/argocd",
+		"/tmp/argocd", "",
 		includeGlob, false,
 		nil,
 		cacheAllow,
@@ -139,7 +139,7 @@ func TestPrecedence_NoFiltersKeepsEverything(t *testing.T) {
 	includeGlob := mustGlob(t, "*")
 
 	got := classifyTracePath(
-		"/build/argocd",
+		"/build/argocd", "",
 		includeGlob, false,
 		nil,
 		cacheAllow,
@@ -165,7 +165,7 @@ func TestPrecedence_UserIncludeNarrowsCacheStillCatches(t *testing.T) {
 
 	// /tmp/scratch.txt: doesn't match user include, IS in cache → CACHE.
 	gotCache := classifyTracePath(
-		"/tmp/scratch.txt",
+		"/tmp/scratch.txt", "",
 		includeGlob, true,
 		nil,
 		cacheAllow,
@@ -177,7 +177,7 @@ func TestPrecedence_UserIncludeNarrowsCacheStillCatches(t *testing.T) {
 	// /random/elsewhere.txt: doesn't match include, ISN'T in cache → DROP
 	// (operator narrowed include, so we trust they don't want this).
 	gotDrop := classifyTracePath(
-		"/random/elsewhere.txt",
+		"/random/elsewhere.txt", "",
 		includeGlob, true,
 		nil,
 		cacheAllow,
@@ -197,7 +197,7 @@ func TestPrecedence_DefaultIncludeStarDoesNotOverrideCache(t *testing.T) {
 	includeGlob := mustGlob(t, "*")
 
 	got := classifyTracePath(
-		"/tmp/scratch",
+		"/tmp/scratch", "",
 		includeGlob, false, // default — NOT user intent
 		nil,
 		cacheAllow,

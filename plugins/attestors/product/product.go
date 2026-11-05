@@ -225,6 +225,12 @@ type Attestor struct {
 	compiledIncludeGlob glob.Glob
 	excludeGlob         string
 	compiledExcludeGlob glob.Glob
+	// traceWorkdir and traceAbsWorkdir are the working directory a trace-mode
+	// Attest resolved its paths against, kept so the tree filter matches a
+	// workdir-relative glob the way the trace classification did. Empty in
+	// walk mode, whose product keys are already relative.
+	traceWorkdir    string
+	traceAbsWorkdir string
 	// maxProducts bounds the recorded product count; 0 disables the check.
 	maxProducts int
 	// coverageGaps is signed in the predicate; limitWarning and
@@ -607,6 +613,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 		return fmt.Errorf("product attestor: %w", err)
 	}
 	a.captureMode = "walk"
+	a.traceWorkdir, a.traceAbsWorkdir = "", ""
 
 	if resolved == attestation.CaptureTrace && probe != nil { //nolint:nestif // trace-integration block has inherent nesting over probe outputs
 		a.captureMode = "trace"
@@ -702,16 +709,14 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 			// rename builds (Go, Cargo, GCC -o) write to a temp
 			// absolute path then RENAME(2) to the final target —
 			// the rename target is recorded relative to the tracee's
-			// cwd. Resolve relative trace paths against workdir so
-			// the include-glob (always absolute when set from
-			// cilock-action) matches the right surface.
+			// cwd. Resolve relative trace paths against workdir.
 			resolved := path
 			if workdir != "" && !filepath.IsAbs(resolved) {
 				resolved = filepath.Join(pathenc.Recorded(workdir), resolved)
 			}
 
 			decision := classifyTracePath(
-				resolved,
+				resolved, workdirRelative(resolved, workdir, matcherWorkdir),
 				a.compiledIncludeGlob, a.includeGlobUserSet,
 				a.compiledExcludeGlob,
 				cacheAllowMatcher,
@@ -734,6 +739,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 			}
 		}
 		a.products = fromCaptureEntries(filtered, a.requireExistsAtExit)
+		a.traceWorkdir, a.traceAbsWorkdir = workdir, matcherWorkdir
 		a.droppedByClassification = dropped
 		a.cacheExcluded = cacheExcluded
 		a.cacheExcludedByPattern = cacheByPattern
@@ -1288,12 +1294,18 @@ const (
 // classification. This preserves the existing behavior for operators
 // who never touched the flag.
 //
+// The include and exclude globs match path (absolute) or rel, the path
+// relative to the working directory ("" outside it). Walk mode records
+// relative paths, so a glob like "target/*.jar" is written relative; trace
+// paths are absolute, and matching only path would drop every traced
+// product the moment such a glob is set.
+//
 // Returns classifyProduct / classifyCache / classifyDrop. The caller
 // (Attest's trace path) decides which bucket to put the path in.
 //
 //nolint:gocognit,nestif // five-step precedence with a small nested check for exclude-inside-include; flattening hides the precedence intent
 func classifyTracePath(
-	path string,
+	path, rel string,
 	includeGlob glob.Glob, includeGlobUserSet bool,
 	excludeGlob glob.Glob,
 	cacheAllow *attestation.CachePathMatcher,
@@ -1305,11 +1317,11 @@ func classifyTracePath(
 	//    `go build -o /tmp/out/argocd ./cmd` output even though the
 	//    operator passed --attestor-product-include-glob '/tmp/**'.
 	if includeGlobUserSet && includeGlob != nil {
-		if matched, _ := safeGlobMatch(includeGlob, path); matched {
+		if matched, _ := globMatchEither(includeGlob, path, rel); matched {
 			// Step 2 still applies — even with user-set include,
 			// an explicit exclude wins.
 			if excludeGlob != nil {
-				if exMatched, _ := safeGlobMatch(excludeGlob, path); exMatched {
+				if exMatched, _ := globMatchEither(excludeGlob, path, rel); exMatched {
 					return classifyDrop
 				}
 			}
@@ -1325,7 +1337,7 @@ func classifyTracePath(
 
 	// 2. User exclude-glob always wins for paths it matches.
 	if excludeGlob != nil {
-		if matched, _ := safeGlobMatch(excludeGlob, path); matched {
+		if matched, _ := globMatchEither(excludeGlob, path, rel); matched {
 			return classifyDrop
 		}
 	}
@@ -1346,7 +1358,7 @@ func classifyTracePath(
 	// When the operator passed a narrower include glob, paths that
 	// don't match it AND aren't cache get DROPPED here.
 	if includeGlob != nil {
-		if matched, _ := safeGlobMatch(includeGlob, path); !matched {
+		if matched, _ := globMatchEither(includeGlob, path, rel); !matched {
 			return classifyDrop
 		}
 	}
@@ -1371,6 +1383,34 @@ func safeGlobMatch(g glob.Glob, s string) (matched bool, err error) {
 	return g.Match(s), nil
 }
 
+// globMatchEither reports whether g matches the absolute trace path or, when
+// it is inside the working directory, its relative form.
+func globMatchEither(g glob.Glob, path, rel string) (bool, error) {
+	matched, err := safeGlobMatch(g, path)
+	if matched || err != nil || rel == "" {
+		return matched, err
+	}
+	return safeGlobMatch(g, rel)
+}
+
+// workdirRelative returns resolved relative to the working directory, or ""
+// when it is outside it. Absolute trace paths are compared with the absolute
+// workdir, relative ones (already joined onto workdir as given) with workdir.
+func workdirRelative(resolved, workdir, absWorkdir string) string {
+	base := workdir
+	if filepath.IsAbs(resolved) {
+		base = absWorkdir
+	}
+	if base == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(pathenc.Recorded(base), resolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return rel
+}
+
 type productPair struct {
 	normalized  string
 	originalKey string
@@ -1380,15 +1420,22 @@ func (a *Attestor) includedProductPairs() []productPair {
 	pairs := make([]productPair, 0, len(a.products))
 	for name := range a.products {
 		normalized := inclusionproof.NormalizePath(name)
+		// Trace-mode keys are absolute; a relative glob also matches the
+		// path relative to the workdir, as in classifyTracePath. Without
+		// this the tree dropped every product the classification admitted.
+		rel := ""
+		if a.traceWorkdir != "" {
+			rel = inclusionproof.NormalizePath(workdirRelative(name, a.traceWorkdir, a.traceAbsWorkdir))
+		}
 		if a.compiledExcludeGlob != nil {
-			if matched, err := safeGlobMatch(a.compiledExcludeGlob, normalized); err != nil {
+			if matched, err := globMatchEither(a.compiledExcludeGlob, normalized, rel); err != nil {
 				log.Debugf("exclude glob match error for path %q: %v", normalized, err)
 			} else if matched {
 				continue
 			}
 		}
 		if a.compiledIncludeGlob != nil {
-			if matched, err := safeGlobMatch(a.compiledIncludeGlob, normalized); err != nil {
+			if matched, err := globMatchEither(a.compiledIncludeGlob, normalized, rel); err != nil {
 				log.Debugf("include glob match error for path %q: %v", normalized, err)
 			} else if !matched {
 				continue
