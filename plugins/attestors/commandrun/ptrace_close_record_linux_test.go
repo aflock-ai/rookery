@@ -309,3 +309,60 @@ func TestOnlyANamedGroupsReapWaitsForTheQueue(t *testing.T) {
 		t.Fatalf("waits %v, want [%v 0 0]", waits, freeFenceWait)
 	}
 }
+
+// A process that traces can have children that are not tracees, with their
+// own waiter (an exec.Cmd's Wait). When that waiter takes one between the
+// loop's peek and its take, the take finds no such child (ECHILD). That child
+// was never the loop's, so the loop looks again; it used to end the trace with
+// "no child processes" (kernel-matrix run 41955091239, ubuntu2204 and
+// ubuntu2604, where such a child was a helper process a test had started).
+func TestTheBlockingWaitLooksAgainWhenAnotherWaiterTookTheChild(t *testing.T) {
+	foreign := exec.Command("/bin/true")
+	if err := foreign.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var info unix.Siginfo
+	if err := unix.Waitid(unix.P_PID, foreign.Process.Pid, &info, unix.WEXITED|unix.WNOWAIT, nil); err != nil {
+		t.Fatal(err) // a zombie now, so it is the first report the loop peeks at
+	}
+	release, hold, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("/bin/sh", "-c", "read _")
+	build.Stdin = release
+	if err := build.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = release.Close()
+	defer func() { _ = build.Process.Kill(); _ = hold.Close() }()
+
+	took := false
+	p := &ptraceContext{closeRecord: newPtraceCloseRecord(0, func(time.Duration) (uint64, bool) {
+		if !took {
+			// The other waiter wins the race for the child the loop
+			// peeked at; then the build is let go.
+			took = true
+			var ws unix.WaitStatus
+			if _, err := unix.Wait4(foreign.Process.Pid, &ws, 0, nil); err != nil {
+				t.Errorf("the other waiter could not take its child: %v", err)
+			}
+			_ = hold.Close()
+		}
+		return 0, true
+	}, nil)}
+	for {
+		var ws unix.WaitStatus
+		pid, err := p.waitBlocking(&ws)
+		if err != nil {
+			t.Fatalf("waitBlocking: %v (the build, pid %d, was still to be reported)", err, build.Process.Pid)
+		}
+		if pid == build.Process.Pid {
+			break
+		}
+		// Another child of this test binary: not ours to judge.
+	}
+	if !took {
+		t.Fatal("the fence was never read: the loop did not take the foreign child's exit through wait4")
+	}
+}

@@ -935,6 +935,14 @@ func (p *ptraceContext) waitBlocking(status *unix.WaitStatus) (int, error) {
 		if err == nil && got == 0 {
 			continue // the report changed under the peek (a kill): look again
 		}
+		if errors.Is(err, unix.ECHILD) {
+			// Another waiter in this process took the child between the
+			// peek and the take: a child that is not a tracee, with its
+			// own waiter (an exec.Cmd's Wait). It was never the loop's to
+			// report, so look again; with no children left the peek ends
+			// the loop with ECHILD.
+			continue
+		}
 		return got, err
 	}
 }
