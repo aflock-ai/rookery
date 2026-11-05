@@ -77,7 +77,8 @@ One of `command` or `action-ref` is required.
 | Input | Default | Description |
 |---|---|---|
 | `step` | (required) | Step name for the attestation. |
-| `command` | (none) | Shell command to run. |
+| `command` | (none) | Shell command to run, under `sh -c`. |
+| `argv` | (none) | Program to run with no shell, one argument per line, the program first. The recorded command is exactly this argv, so attestors that check the program (`oci` for `docker push` or `crane`) and policies see it. Use instead of `command`. |
 | `action-ref` | (none) | GitHub Action to wrap (`owner/repo@ref` or `docker://image`). |
 | `action-inputs` | (none) | JSON map of inputs to pass to the wrapped action. |
 | `action-env` | (none) | Additional env vars for the wrapped action (`KEY=VALUE` per line). |
