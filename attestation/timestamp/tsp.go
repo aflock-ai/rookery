@@ -67,6 +67,14 @@ func TimestampWithAllowInsecureHTTP(allow bool) TSPTimestamperOption {
 	}
 }
 
+// ValidateTSAURL reports whether a TSPTimestamper built for rawURL, with the
+// TimestampWithAllowInsecureHTTP opt-in set to allowHTTP, would accept it.
+// Timestamp checks this only at signing time, after the command has run; a
+// caller can check up front and fail before doing the work.
+func ValidateTSAURL(rawURL string, allowHTTP bool) error {
+	return validateTSAURL(rawURL, allowHTTP)
+}
+
 // validateTSAURL is validateURL with the TimestampWithAllowInsecureHTTP opt-in
 // applied: when allowHTTP is set, any http:// or https:// URL with a host is
 // accepted; every other scheme is still refused.

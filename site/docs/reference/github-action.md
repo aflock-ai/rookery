@@ -140,6 +140,18 @@ Derived from `platform-url` if not explicitly set.
 | Input | Default | Description |
 |---|---|---|
 | `timestamp-servers` | derived from `platform-url` | Space-separated TSA URLs. |
+| `timestamp-allow-http` | `false` | Allow an `http://` TSA on a public host (DigiCert's `http://timestamp.digicert.com` answers RFC 3161 on HTTP only). Without it such a URL is refused before the command runs; local and private hosts may use HTTP either way. |
+
+TSA URLs use HTTPS by default. `timestamp-allow-http: "true"` loosens the transport and nothing else. An RFC 3161 token is signed by the TSA, and the Action checks that signature and that the token answers this request's digest and nonce, so an attacker on the network can block a timestamp but cannot forge or alter one. The digest being timestamped does travel in the clear. The CLI flag is `--timestamp-allow-http`; on GitLab set `CILOCK_TIMESTAMP_ALLOW_HTTP=true`.
+
+```yaml
+- uses: testifysec/cilock-action@v1
+  with:
+    step: build
+    command: make build
+    timestamp-servers: http://timestamp.digicert.com
+    timestamp-allow-http: "true"
+```
 
 ### Environment filtering
 
