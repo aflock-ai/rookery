@@ -86,7 +86,7 @@ One of `command` or `action-ref` is required.
 
 | Input | Default | Description |
 |---|---|---|
-| `version` | matches action tag | cilock-action release version to download. |
+| `version` | the release the action commit was mirrored from | Leave it unset to run the binary the pinned commit names: a release commit carries the sha256 of its binaries (`shim/release.json`), so a tag, the major alias or a commit SHA runs exactly that release's verified bytes. Set `vX.Y.Z` to run a different release, checked against its published `.sha256`, or `latest`. Current source; through v4.6.2 a commit SHA or alias downloaded the latest GitHub release. |
 | `cilock-binary-url` | (none) | URL of a pre-built `cilock-action` binary, not the `cilock` CLI. The shim runs it with no arguments and it reads the `INPUT_*` variables itself. No checksum is checked, so you own its integrity. |
 | `cilock-args` | (none) | v1.0.4 applies only the `--attestor-secretscan-*` flags and silently drops the rest. Current source refuses the input. Use the dedicated inputs instead. |
 
@@ -181,7 +181,7 @@ runs:
   main: "shim/index.js"
 ```
 
-The `shim/index.js` Node entry point downloads the variant binary from `https://github.com/aflock-ai/cilock-action/releases/{latest/download | download/<tag>}` and invokes it with the constructed args.
+The `shim/index.js` Node entry point downloads the `cilock-action` binary the release fan-out built and verified, from `https://cilock.dev/dl/<tag>/cilock_action-<version>-<os>-<arch>.tar.gz`, checks it against the sha256 the action commit carries, and runs it with no arguments; the binary reads the `INPUT_*` variables itself. Runners need egress to `cilock.dev`. An unreleased copy of the action (no `shim/release.json`) needs `version: vX.Y.Z`. This is current source; v4.6.2 and earlier download from the action's GitHub releases.
 
 ## SLSA Build L3: the provenance workflow
 
