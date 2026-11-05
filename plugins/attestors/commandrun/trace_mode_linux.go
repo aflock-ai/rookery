@@ -256,8 +256,11 @@ func probeEBPFAvailable() ebpfProbeResult {
 		Insns:    uint64(uintptr(unsafe.Pointer(&insns[0]))),   //nolint:gosec // G103: bpf attr expects userspace pointer as u64
 		License:  uint64(uintptr(unsafe.Pointer(&license[0]))), //nolint:gosec // G103: same
 	}
-	progFd, _, errno := syscall.Syscall(sysBpf, bpfProgLoad,
-		uintptr(unsafe.Pointer(&progAttr)), unsafe.Sizeof(progAttr)) //nolint:gosec // G103: see above
+	progFd, errno := retryEAGAIN(probeLoadAttempts, func() (uintptr, syscall.Errno) {
+		fd, _, e := syscall.Syscall(sysBpf, bpfProgLoad,
+			uintptr(unsafe.Pointer(&progAttr)), unsafe.Sizeof(progAttr)) //nolint:gosec // G103: see above
+		return fd, e
+	})
 	if errno != 0 {
 		r.progLoadError = errno.Error()
 		return r
@@ -266,6 +269,27 @@ func probeEBPFAvailable() ebpfProbeResult {
 
 	r.available = true
 	return r
+}
+
+// probeLoadAttempts bounds the probe's BPF_PROG_LOAD retries on EAGAIN, as
+// libbpf's PROG_LOAD_ATTEMPTS does.
+const probeLoadAttempts = 5
+
+// retryEAGAIN runs call until it returns anything but EAGAIN, at most
+// attempts times. BPF_PROG_LOAD fails with EAGAIN when a signal is pending
+// while the verifier runs (kernel c3494801cd17), and a Go process takes
+// signals all the time (SIGURG preempts goroutines); libbpf retries for that
+// reason (86edaed37963). Without it a root process with every capability read
+// the EAGAIN as "eBPF unavailable" and traced the build with ptrace (#17132).
+func retryEAGAIN(attempts int, call func() (uintptr, syscall.Errno)) (uintptr, syscall.Errno) {
+	var fd uintptr
+	var errno syscall.Errno
+	for range attempts {
+		if fd, errno = call(); errno != unix.EAGAIN {
+			break
+		}
+	}
+	return fd, errno
 }
 
 // ebpfUnavailableError builds the user-facing error explaining how to
