@@ -42,6 +42,16 @@ func TestDefaultListObfuscatesGitHubPAT(t *testing.T) {
 		"SENTRY_DSN",          // *DSN*
 		"DATABASE_URL",        // *DATABASE_URL*
 		"OAUTH_BEARER",        // *OAUTH* / *BEARER*
+		// cilock-action's inputs that carry arbitrary user values into a
+		// wrapped action. The runner exports them as INPUT_<NAME> with the
+		// hyphen kept; cilock-action reads both spellings. The name says
+		// nothing about the secrets inside the JSON / KEY=VALUE blob, so no
+		// glob catches them (docs/design/planned/github-action-input-redaction.md).
+		"INPUT_ACTION-INPUTS",
+		"INPUT_ACTION_INPUTS",
+		"INPUT_ACTION-ENV",
+		"INPUT_ACTION_ENV",
+		"input_action-inputs", // exact keys match case-insensitively
 	}
 
 	for _, key := range mustObfuscate {

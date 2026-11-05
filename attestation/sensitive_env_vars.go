@@ -56,6 +56,17 @@ func DefaultSensitiveEnvList() map[string]struct{} { //nolint:funlen
 		"GITHUB_PAT": {},
 		"GH_PAT":     {},
 
+		// cilock-action inputs that carry arbitrary user values (a JSON map
+		// of inputs, KEY=VALUE lines of env) into a wrapped action, where
+		// `${{ secrets.X }}` is the normal way to pass a token. The runner
+		// exports them as INPUT_<NAME> with the hyphen kept and cilock-action
+		// reads both spellings. Nothing in the name says "secret", so no glob
+		// above catches them (docs/design/planned/github-action-input-redaction.md).
+		"INPUT_ACTION-INPUTS": {},
+		"INPUT_ACTION_INPUTS": {},
+		"INPUT_ACTION-ENV":    {},
+		"INPUT_ACTION_ENV":    {},
+
 		// Explicit list
 		"AWS_ACCESS_KEY_ID":              {},
 		"AWS_SECRET_ACCESS_KEY":          {},

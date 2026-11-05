@@ -26,6 +26,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/attestation/redact"
 	"github.com/invopop/jsonschema"
 )
 
@@ -94,6 +95,10 @@ type RunStep struct {
 }
 
 // Attestor captures metadata about a GitHub Action execution.
+//
+// ActionInputs and ActionOutputs map each name to redact.Marker (or "" for an
+// empty value), never to the value itself; see WithActionInputs. An envelope
+// signed before that change may carry plain values.
 type Attestor struct {
 	ActionRef     string            `json:"actionref"`
 	ActionType    string            `json:"actiontype"`
@@ -156,18 +161,42 @@ func WithActionName(name string) Option {
 	}
 }
 
-// WithActionInputs sets the user-provided action inputs.
+// WithActionInputs records the names of the user-provided action inputs.
+// Every non-empty value is recorded as redact.Marker: the attestor cannot
+// tell which values are secrets (`${{ secrets.X }}` arrives expanded), and a
+// digest of a low-entropy secret would be a dictionary search away from it.
+// The caller's map is not modified; it is the one handed to the action.
+// See docs/design/planned/github-action-input-redaction.md.
 func WithActionInputs(inputs map[string]string) Option {
 	return func(a *Attestor) {
-		a.ActionInputs = inputs
+		a.ActionInputs = redactValues(inputs)
 	}
 }
 
-// WithActionOutputs sets the captured action outputs.
+// WithActionOutputs records the names of the captured action outputs, with
+// values redacted as WithActionInputs does: an action may return a token as
+// an output.
 func WithActionOutputs(outputs map[string]string) Option {
 	return func(a *Attestor) {
-		a.ActionOutputs = outputs
+		a.ActionOutputs = redactValues(outputs)
 	}
+}
+
+// redactValues returns a copy of m with every non-empty value replaced by
+// redact.Marker. An empty value carries no secret and stays empty, so a policy
+// can still tell "given, empty" from "given".
+func redactValues(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		if v != "" {
+			v = redact.Marker
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // WithExitCode sets the exit code from action execution.

@@ -52,8 +52,9 @@ func TestNewWithOptions(t *testing.T) {
 	assert.Equal(t, "actions/checkout@v4", a.ActionRef)
 	assert.Equal(t, "javascript", a.ActionType)
 	assert.Equal(t, "Checkout", a.ActionName)
-	assert.Equal(t, inputs, a.ActionInputs)
-	assert.Equal(t, outputs, a.ActionOutputs)
+	// Names are kept, values redacted: TestInputAndOutputValuesAreNeverRecorded.
+	assert.Equal(t, map[string]string{"token": "******"}, a.ActionInputs)
+	assert.Equal(t, map[string]string{"result": "******"}, a.ActionOutputs)
 	assert.Equal(t, 0, a.ExitCode)
 	assert.Equal(t, "/tmp/actions/checkout", a.ActionDir)
 }

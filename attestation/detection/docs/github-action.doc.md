@@ -16,8 +16,8 @@ Top-level fields:
 - `actionref` — action reference such as `actions/checkout@v4`. Also emitted as a subject (`actionref:<ref>`).
 - `actiontype` — `javascript`, `docker`, or `composite`.
 - `actionname` — `name` field from the action's `action.yml`.
-- `actioninputs` — map of user-provided inputs.
-- `actionoutputs` — map of captured outputs.
+- `actioninputs` — the names of the user-provided inputs. Each non-empty value is recorded as `******`, never as the value: the attestor cannot tell which inputs carry `${{ secrets.X }}`. An empty value stays `""`.
+- `actionoutputs` — the names of the captured outputs, values redacted the same way.
 - `exitcode` — exit code returned by the execute function.
 - `actiondir` — resolved local path of the action on disk.
 - `refpinned` — true if `actionref` was pinned to a commit SHA.
@@ -46,8 +46,8 @@ None. The attestor is configured by the in-process action runner via functional 
   "actionref": "actions/checkout@v4",
   "actiontype": "javascript",
   "actionname": "Checkout",
-  "actioninputs": { "ref": "main" },
-  "actionoutputs": { "ref": "main" },
+  "actioninputs": { "ref": "******", "token": "******" },
+  "actionoutputs": { "ref": "******" },
   "exitcode": 0,
   "actiondir": "/runner/_actions/actions/checkout/v4",
   "refpinned": false,
