@@ -184,7 +184,8 @@ func readInt(t *testing.T, path string) int {
 // its next fork takes that pid (when not 0), enters the build's mount
 // namespace (where the marks are) in that fork, appends to target, records
 // the pid it ran as, and exits. Only builtins run between the allocator write
-// and the fork.
+// and the fork. pid and done are written to a temp name and renamed, so a
+// reader that sees the file never reads it half written.
 func startForeignWriter(t *testing.T, ctl, target string) int {
 	t.Helper()
 	loop := `echo $$ > ` + ctl + `/pid.tmp; mv ` + ctl + `/pid.tmp ` + ctl + `/pid; ` +
@@ -192,7 +193,7 @@ func startForeignWriter(t *testing.T, ctl, target string) int {
 		`read want build < ` + ctl + `/trigger; ` +
 		`if [ "$want" -gt 0 ]; then echo $((want - 1)) > /proc/sys/kernel/ns_last_pid; fi; ` +
 		`nsenter -t "$build" -m -- /bin/sh -c 'echo $$ > ` + ctl + `/ran-as; echo foreign >> ` + target + `'; ` +
-		`echo $? > ` + ctl + `/done`
+		`echo $? > ` + ctl + `/done.tmp; mv ` + ctl + `/done.tmp ` + ctl + `/done`
 	cmd := exec.Command("/bin/sh", "-c", "setsid /bin/sh -c \"$0\" </dev/null >/dev/null 2>&1 &", loop)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("start foreign writer: %v: %s", err, out)
