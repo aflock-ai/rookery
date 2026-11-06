@@ -20,8 +20,10 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 )
@@ -191,4 +193,38 @@ func TestSelectTraceModeSaysWhy(t *testing.T) {
 	if mode, why, err := selectTraceModeWithReason(); err != nil || mode != traceModeEBPF || why != "auto; eBPF probe passed" {
 		t.Errorf("auto eBPF = %v, %q, %v", mode, why, err)
 	}
+}
+
+// The probe's BPF_PROG_LOAD attr carries its program's and license's
+// addresses as integers, which the runtime does not update when it copies a
+// goroutine's stack. They must point at memory that never moves, or a stack
+// grown or shrunk between building the attr and the bpf call leaves the
+// kernel reading freed stack, and the probe reports eBPF unavailable on a
+// host that has it (#17429).
+func TestProbeProgAttrSurvivesAStackMove(t *testing.T) {
+	var marker byte
+	before := uintptr(unsafe.Pointer(&marker))
+	a := newProbeProgAttr()
+	growStack(64)
+	runtime.GC() // shrinks the stack grown above: copied again
+	b := newProbeProgAttr()
+	if uintptr(unsafe.Pointer(&marker)) == before {
+		t.Skip("the stack did not move: nothing shown")
+	}
+	if a.Insns != b.Insns || a.License != b.License {
+		t.Fatalf("the probe attr's addresses moved with the stack (insns %#x then %#x, license %#x then %#x)", a.Insns, b.Insns, a.License, b.License)
+	}
+}
+
+// growStack recurses through n frames of 4 KiB, so the goroutine's stack is
+// copied to a larger one.
+//
+//go:noinline
+func growStack(n int) byte {
+	var pad [4096]byte
+	pad[n%len(pad)] = byte(n)
+	if n == 0 {
+		return pad[0]
+	}
+	return growStack(n-1) + pad[n%len(pad)]
 }

@@ -228,34 +228,7 @@ func probeEBPFAvailable() ebpfProbeResult {
 	_ = syscall.Close(int(mapFd)) //nolint:gosec // G115: kernel fd values fit in int
 
 	// 2. BPF_PROG_LOAD — trivial kprobe program: r0=0; exit.
-	type bpfInsn struct {
-		Code   uint8
-		DstReg uint8
-		Off    int16
-		Imm    int32
-	}
-	insns := []bpfInsn{
-		{Code: 0xb7, Imm: 0}, // BPF_MOV64_IMM(BPF_REG_0, 0)
-		{Code: 0x95},         // BPF_EXIT_INSN
-	}
-	type bpfProgAttr struct {
-		ProgType    uint32
-		InsnCnt     uint32
-		Insns       uint64
-		License     uint64
-		LogLevel    uint32
-		LogSize     uint32
-		LogBuf      uint64
-		KernVersion uint32
-		_pad        uint32
-	}
-	license := []byte("GPL\x00")
-	progAttr := bpfProgAttr{
-		ProgType: bpfProgTypeKprobe,
-		InsnCnt:  uint32(len(insns)),                           //nolint:gosec // G115: insn count for a 2-element slice always fits
-		Insns:    uint64(uintptr(unsafe.Pointer(&insns[0]))),   //nolint:gosec // G103: bpf attr expects userspace pointer as u64
-		License:  uint64(uintptr(unsafe.Pointer(&license[0]))), //nolint:gosec // G103: same
-	}
+	progAttr := newProbeProgAttr()
 	progFd, errno := retryEAGAIN(probeLoadAttempts, func() (uintptr, syscall.Errno) {
 		fd, _, e := syscall.Syscall(sysBpf, bpfProgLoad,
 			uintptr(unsafe.Pointer(&progAttr)), unsafe.Sizeof(progAttr)) //nolint:gosec // G103: see above
@@ -269,6 +242,54 @@ func probeEBPFAvailable() ebpfProbeResult {
 
 	r.available = true
 	return r
+}
+
+// probeInsn is one eBPF instruction (struct bpf_insn).
+type probeInsn struct {
+	Code   uint8
+	DstReg uint8
+	Off    int16
+	Imm    int32
+}
+
+// probeProgAttr is the BPF_PROG_LOAD attr prefix the probe passes.
+type probeProgAttr struct {
+	ProgType    uint32
+	InsnCnt     uint32
+	Insns       uint64
+	License     uint64
+	LogLevel    uint32
+	LogSize     uint32
+	LogBuf      uint64
+	KernVersion uint32
+	_pad        uint32
+}
+
+// The probe's program and license live in package variables: the attr
+// carries their addresses as integers, which the runtime neither keeps alive
+// nor updates. As locals they sat on the goroutine's stack, and a stack the
+// runtime grows or shrinks (a GC at a call's preemption check, between
+// building the attr and the bpf call) is copied elsewhere and the old one
+// freed, so the kernel could read another goroutine's bytes as the program
+// and the probe reported eBPF unavailable on a host that has it (#17429).
+// Package variables never move.
+var (
+	probeInsns = [...]probeInsn{
+		{Code: 0xb7, Imm: 0}, // BPF_MOV64_IMM(BPF_REG_0, 0)
+		{Code: 0x95},         // BPF_EXIT_INSN
+	}
+	probeLicense = [...]byte{'G', 'P', 'L', 0}
+)
+
+// newProbeProgAttr is the attr loading the probe's kprobe program.
+func newProbeProgAttr() probeProgAttr {
+	const bpfProgTypeKprobe = 2
+	return probeProgAttr{
+		ProgType: bpfProgTypeKprobe,
+		InsnCnt:  uint32(len(probeInsns)),
+		Insns:    uint64(uintptr(unsafe.Pointer(&probeInsns[0]))),   //nolint:gosec // G103: bpf attr expects a userspace pointer as u64; the target never moves
+		License:  uint64(uintptr(unsafe.Pointer(&probeLicense[0]))), //nolint:gosec // G103: same
+	}
 }
 
 // probeLoadAttempts bounds the probe's BPF_PROG_LOAD retries on EAGAIN, as

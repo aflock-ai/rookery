@@ -461,6 +461,13 @@ func runUnderEBPFRun(t *testing.T, argv []string) *CommandRun {
 	)
 	if err := rc.Attest(actx); err != nil {
 		t.Logf("Attest returned (may be expected on exit!=0): %v", err)
+		// The eBPF-unavailable help runs past the report's 30-line excerpt,
+		// which cut the one line saying why (#17429): repeat it last.
+		for _, line := range strings.Split(err.Error(), "\n") {
+			if strings.Contains(line, "failed:") || strings.Contains(line, "capEff=") {
+				t.Logf("Attest error detail: %s", strings.TrimSpace(line))
+			}
+		}
 	}
 	return rc
 }
