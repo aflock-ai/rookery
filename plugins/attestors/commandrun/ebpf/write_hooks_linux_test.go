@@ -24,15 +24,19 @@ import (
 	cebpf "github.com/cilium/ebpf"
 )
 
-// The write set is the five byte-counting paths plus the two that name the
-// real file under a stacked filesystem (overlayfs writes its upper file
-// through vfs_iter_write to 6.6 and backing_file_write_iter from 6.8). Only
-// the five are required for files to decide; a missing channel is named, not
-// fatal.
-func TestWriteHookProgramsListsTheRealFileWriters(t *testing.T) {
+// The write set is the six byte-counting paths (fallocate among them, which
+// reports its length) plus five channel programs: truncation, with the
+// fentry on notify_change its fexit needs to tell a call that moved the size
+// from one that left it as it was (O_TRUNC, truncate and ftruncate all reach
+// do_truncate); reflink; and two that name the real file under a stacked
+// filesystem (overlayfs writes its upper file through vfs_iter_write to 6.6
+// and backing_file_write_iter from 6.8). Only the six are required for files
+// to decide; a missing channel is named, not fatal.
+func TestWriteHookProgramsListsEveryChannel(t *testing.T) {
 	want := []string{
 		"fexit_vfs_write", "fexit_vfs_writev", "fexit_vfs_copy_file_range", "fexit_do_splice_direct", "fexit_do_splice",
-		"fexit_vfs_fallocate", "fexit_vfs_iter_write", "fexit_backing_file_write_iter",
+		"fexit_vfs_fallocate", "fexit_do_truncate", "fentry_notify_change", "fexit_vfs_clone_file_range",
+		"fexit_vfs_iter_write", "fexit_backing_file_write_iter",
 	}
 	if got := WriteHookPrograms(); !slices.Equal(got, want) {
 		t.Fatalf("WriteHookPrograms() = %v, want %v", got, want)
@@ -53,6 +57,7 @@ func TestPruneWriteHooksNamesOnlyAbsentOKHooksNotInKernel(t *testing.T) {
 	}{
 		{"backing_file_write_iter", []string{"fexit_backing_file_write_iter"}},
 		{"vfs_iter_write", nil},
+		{"do_truncate", nil},
 		{"vfs_write", nil},
 	} {
 		spec := &cebpf.CollectionSpec{Programs: map[string]*cebpf.ProgramSpec{}}
@@ -73,9 +78,10 @@ func TestPruneWriteHooksNamesOnlyAbsentOKHooksNotInKernel(t *testing.T) {
 		if !slices.Equal(got, c.notInKernel) {
 			t.Errorf("without %s: not in kernel = %v, want %v", c.absent, got, c.notInKernel)
 		}
-		for _, name := range WriteHookPrograms() {
-			if _, kept := spec.Programs[name]; kept != (name != "fexit_"+c.absent) {
-				t.Errorf("without %s: %s kept = %v", c.absent, name, kept)
+		// Every program on the absent target goes, and only those.
+		for _, h := range writeHooks {
+			if _, kept := spec.Programs[h.prog]; kept != (h.target != c.absent) {
+				t.Errorf("without %s: %s kept = %v", c.absent, h.prog, kept)
 			}
 		}
 	}

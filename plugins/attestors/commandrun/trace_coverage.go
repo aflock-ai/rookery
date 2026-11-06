@@ -162,9 +162,12 @@ const (
 	// empty connection list does not show the build reached no network.
 	GapNetworkPathsUnobserved = "network-paths-unobserved"
 	// GapWriteHooksMissing: eBPF write-path probes (fexit on vfs_write,
-	// vfs_writev, vfs_copy_file_range, do_splice_direct, do_splice) this
-	// kernel did not take; written files were judged by name, not by the file
-	// each write reached (diagnostics.ebpfWriteHooksMissing, #15678).
+	// vfs_writev, vfs_copy_file_range, do_splice_direct, do_splice,
+	// vfs_fallocate, and the channels do_truncate and vfs_clone_file_range)
+	// this kernel did not take. A missing byte-counting probe has written
+	// files judged by name, not by the file each write reached; a missing
+	// channel leaves only the files changed through it unbound
+	// (diagnostics.ebpfWriteHooksMissing, #15678).
 	GapWriteHooksMissing = "write-hooks-missing"
 	// GapProductsUnproven: products admitted on their times alone (mtime and
 	// ctime in the trace) that no write the trace saw accounts for
@@ -692,8 +695,10 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 		}
 		if in.Backend == TraceBackendEBPF {
 			addCount(GapWriteHooksMissing, uint64(len(d.EBPFWriteHooksMissing)), fmt.Sprintf("write-path probes this kernel "+
-				"did not take: %v; written files were judged by the name each write was recorded under, not by the file "+
-				"the kernel wrote, so a file renamed over a written name can stand in for it", d.EBPFWriteHooksMissing))
+				"did not take: %v; a file changed only through a missing channel (truncate, reflink) is not "+
+				"bound to the file the kernel changed, and with a byte-counting path missing (write, writev, "+
+				"copy_file_range, sendfile, splice, fallocate) every written file was judged by the name each write was recorded "+
+				"under, so a file renamed over a written name can stand in for it", d.EBPFWriteHooksMissing))
 			addCount(GapExecsUndigested, d.ExecsUndigested,
 				"execs with no image digest: a program the collector could not hash, an unlinked image (a memfd) whose "+
 					"/proc/<pid>/exe was gone or another inode, or an execveat on a descriptor whose image the kernel did not "+

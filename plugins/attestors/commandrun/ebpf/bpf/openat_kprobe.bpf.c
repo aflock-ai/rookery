@@ -3349,6 +3349,22 @@ int BPF_KPROBE(kprobe_security_file_permission, struct file *file, int mask)
 //   do_splice_direct     sendfile(2), and copy_file_range's splice fallback: out
 //   do_splice            splice(2) from a pipe into a file: out
 //
+// Three more paths change a file's bytes without moving any through a write.
+// fallocate and a truncation return 0 on success, so each reports what it
+// changed instead (fallocate's length, 1 for a truncation, which may leave 0
+// bytes and still changed the file); a clone returns its byte count.
+//
+//   vfs_fallocate         fallocate(2): a punch, zero, collapse or insert,
+//                         or an allocation that grew the file, as decided
+//                         by the size inside the filesystem's lock
+//                         (falloc_outcome, WROTE_FALLOCATE)
+//   do_truncate           O_TRUNC opens, truncate(2) and ftruncate(2): all
+//                         three reach it, so one hook sees every truncation;
+//                         only one that moved the size reports, as decided
+//                         under the inode lock in notify_change
+//   vfs_clone_file_range  FICLONE, FICLONERANGE, and copy_file_range's clone
+//                         path: file_out
+//
 // A stacked filesystem writes its real file through one of two calls, and
 // the struct file each gets is the real one (upper layer, backing file), so
 // its record names the inode on the filesystem under the stack. The outer
@@ -3360,13 +3376,14 @@ int BPF_KPROBE(kprobe_security_file_permission, struct file *file, int mask)
 //                           backing_file_write_iter from 6.8; also nfsd,
 //                           loop, splice-to-file before 6.5: file
 //   backing_file_write_iter overlayfs 6.8+, fuse passthrough 6.9+: file
-//
-// Ids 6-8 are kept for the fallocate, truncate and reflink channels.
 #define WROTE_WRITE        1
 #define WROTE_WRITEV       2
 #define WROTE_COPY_RANGE   3
 #define WROTE_SPLICE_DIR   4
 #define WROTE_SPLICE       5
+// Id 6 stays unused: it was kept for fallocate, which landed as 11.
+#define WROTE_TRUNCATE     7
+#define WROTE_CLONE        8
 #define WROTE_ITER_WRITE   9
 #define WROTE_BACKING      10
 #define WROTE_FALLOCATE    11
@@ -3378,17 +3395,24 @@ struct {
     __type(value, __u8);
 } wrote_seen SEC(".maps");
 
+// emit_changed reports a file the call changed, count (nonzero) being what
+// it reports for it. The inode is dentry's when one is given (do_truncate,
+// whose filp may be 0), else file's; file, 0 or not, keys the dedupe.
+// Nothing is read from either until the task is known to be watched: the
+// write paths run for every task on the host.
 static __always_inline void
-emit_wrote(struct file *file, long ret, __u32 op)
+emit_changed(struct file *file, struct dentry *dentry, long count, __u32 op)
 {
-    if (ret <= 0) return;
     __u32 zero = 0;
     __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
     if (!enabled || *enabled == 0) return;
     __u64 pid_tgid = bpf_get_current_pid_tgid();
     if (!task_is_watched()) return;
-    if (!file) return;
-    struct inode *inode = BPF_CORE_READ(file, f_inode);
+    struct inode *inode = 0;
+    if (dentry)
+        inode = BPF_CORE_READ(dentry, d_inode);
+    else if (file)
+        inode = BPF_CORE_READ(file, f_inode);
     if (!inode) return;
     if ((BPF_CORE_READ(inode, i_mode) & S_IFMT_MASK) != S_IFREG_MODE) return;
 
@@ -3407,7 +3431,7 @@ emit_wrote(struct file *file, long ret, __u32 op)
     fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid);
     ev.syscall_nr = CILOCK_SEC_WROTE;
     ev._pad = k.dev;
-    ev.args[0] = (__u64)ret;
+    ev.args[0] = (__u64)count;
     ev.args[1] = (__u64)k.gen << 32 | op;
     ev.args[2] = (__u64)-1;
     ev.args[3] = k.ino;
@@ -3419,6 +3443,14 @@ emit_wrote(struct file *file, long ret, __u32 op)
         bump_drop(DROP_BUCKET_OPENAT);
     else
         bpf_map_update_elem(&wrote_seen, &k, &one, BPF_ANY);
+}
+
+// emit_wrote reports the file of a call that returned a byte count > 0.
+static __always_inline void
+emit_wrote(struct file *file, long ret, __u32 op)
+{
+    if (ret > 0)
+        emit_changed(file, 0, ret, op);
 }
 
 SEC("fexit/vfs_write")
@@ -3704,6 +3736,118 @@ int BPF_PROG(fexit_vfs_fallocate, struct file *file, int mode, loff_t offset, lo
     return 0;
 }
 
+// size_key names one truncation's file: the thread and the inode. A stacked
+// filesystem calls notify_change again on its real dentry from inside the
+// outer call (overlayfs: the upper dentry), and the inner call's verdict
+// must not overwrite or consume the outer one's. The two inodes differ, so
+// the keys do.
+struct size_key {
+    __u64 pid_tgid;
+    __u64 inode;
+};
+
+// truncate_changes_size: by size_key, whether the last notify_change with
+// ATTR_SIZE this thread made on the inode moved its size (1) or not (0),
+// decided under the inode lock (see notify_change_note).
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 4096);
+    __type(key, struct size_key);
+    __type(value, __u8);
+} truncate_changes_size SEC(".maps");
+
+// watched_size_key fills k for inode and the calling thread, for a watched
+// task only: these paths run for every task on the host.
+static __always_inline int
+watched_size_key(struct size_key *k, struct inode *inode)
+{
+    __u32 zero = 0;
+    __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
+    if (!enabled || *enabled == 0 || !inode) return 0;
+    if (!task_is_watched()) return 0;
+    k->pid_tgid = bpf_get_current_pid_tgid();
+    k->inode = (__u64)inode;
+    return 1;
+}
+
+// iattr___cilock is struct iattr's two fields read here, relocated by name
+// against the running kernel (the x86 vmlinux.h does not carry iattr).
+struct iattr___cilock {
+    unsigned int ia_valid;
+    loff_t ia_size;
+} __attribute__((preserve_access_index));
+
+#define CILOCK_ATTR_SIZE (1 << 3) // ATTR_SIZE, include/linux/fs.h
+
+// notify_change(idmap, dentry, attr, delegated) is what do_truncate calls,
+// between inode_lock and inode_unlock on the dentry's inode. Every path that
+// moves i_size holds that lock too (the write paths, fallocate in the
+// filesystems, another truncation), so the size read here is the one this
+// truncation replaces, with no other change able to land in between. The
+// verdict is stored for every ATTR_SIZE call by a watched thread,
+// overwriting any left by an earlier call on the same inode (a stacked
+// filesystem's inner notify_change, which no do_truncate consumes).
+static __always_inline void
+notify_change_note(struct dentry *dentry, struct iattr___cilock *attr)
+{
+    struct size_key k = {};
+    if (!attr || !dentry) return;
+    if (!(BPF_CORE_READ(attr, ia_valid) & CILOCK_ATTR_SIZE)) return;
+    struct inode *inode = BPF_CORE_READ(dentry, d_inode);
+    if (!watched_size_key(&k, inode)) return;
+    __u8 changes = BPF_CORE_READ(attr, ia_size) != BPF_CORE_READ(inode, i_size);
+    bpf_map_update_elem(&truncate_changes_size, &k, &changes, BPF_ANY);
+}
+
+SEC("fentry/notify_change")
+int BPF_PROG(fentry_notify_change, void *idmap, struct dentry *dentry, struct iattr___cilock *attr, void *delegated)
+{
+    notify_change_note(dentry, attr);
+    return 0;
+}
+
+// A truncation changed the file only when it moved the size:
+// ftruncate(fd, its size), truncate(2) to the current size and O_TRUNC on an
+// empty file succeed and leave the bytes as they were. notify_change_note
+// decided that under the inode lock; with no verdict (that hook missing, its
+// entry evicted) nothing is reported, the file then not proven written by
+// this call. The file changed is the dentry's inode: truncate(2) has no
+// struct file, and filp, when an O_TRUNC open or ftruncate(2) passes one,
+// names the same inode (it only keys the dedupe).
+static __always_inline void
+truncate_done(struct dentry *dentry, struct file *filp, int ret)
+{
+    struct size_key k = {};
+    if (!dentry) return;
+    struct inode *inode = BPF_CORE_READ(dentry, d_inode);
+    if (!watched_size_key(&k, inode)) return;
+    __u8 *changes = bpf_map_lookup_elem(&truncate_changes_size, &k);
+    if (!changes) return;
+    __u8 moved = *changes;
+    bpf_map_delete_elem(&truncate_changes_size, &k);
+    if (ret == 0 && moved)
+        emit_changed(filp, dentry, 1, WROTE_TRUNCATE);
+}
+
+// do_truncate's first parameter changed type (user_namespace, then mnt_idmap
+// at 6.3) but not position, so the program reads it as an opaque pointer and
+// never touches it.
+SEC("fexit/do_truncate")
+int BPF_PROG(fexit_do_truncate, void *idmap, struct dentry *dentry, loff_t length, unsigned int time_attrs, struct file *filp, int ret)
+{
+    truncate_done(dentry, filp, ret);
+    return 0;
+}
+
+// vfs_clone_file_range returns the bytes it cloned (or remapped) into
+// file_out, and 0 for an empty range.
+SEC("fexit/vfs_clone_file_range")
+int BPF_PROG(fexit_vfs_clone_file_range, struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out, loff_t len, unsigned int remap_flags, loff_t ret)
+{
+    emit_wrote(file_out, ret, WROTE_CLONE);
+    return 0;
+}
+
 // vfs_iter_write(file, iter, ppos, flags): exported at every supported tag.
 SEC("fexit/vfs_iter_write")
 int BPF_PROG(fexit_vfs_iter_write, struct file *file, void *iter, loff_t *ppos, int flags, long ret)
@@ -3757,6 +3901,31 @@ CILOCK_WROTE_SESSION(ksession_do_splice_direct, do_splice_direct, 3, WROTE_SPLIC
 CILOCK_WROTE_SESSION(ksession_do_splice, do_splice, 3, WROTE_SPLICE)
 CILOCK_WROTE_SESSION(ksession_vfs_iter_write, vfs_iter_write, 1, WROTE_ITER_WRITE)
 CILOCK_WROTE_SESSION(ksession_backing_file_write_iter, backing_file_write_iter, 1, WROTE_BACKING)
+CILOCK_WROTE_SESSION(ksession_vfs_clone_file_range, vfs_clone_file_range, 3, WROTE_CLONE)
+
+// truncation's twins: notify_change's verdict as a kprobe at its entry, and
+// do_truncate as a session whose entry keeps the dentry. The return has no
+// filp (one cookie per call), so the dedupe keys on the inode alone, as it
+// does for truncate(2).
+SEC("kprobe/notify_change")
+int kprobe_notify_change(struct pt_regs *ctx)
+{
+    notify_change_note((struct dentry *)PT_REGS_PARM2(ctx), (struct iattr___cilock *)PT_REGS_PARM3(ctx));
+    return 0;
+}
+
+SEC("kprobe.session/do_truncate")
+int ksession_do_truncate(struct pt_regs *ctx)
+{
+    __u64 *cookie = bpf_session_cookie(ctx);
+    if (!cookie) return 1;
+    if (!bpf_session_is_return(ctx)) {
+        *cookie = (__u64)PT_REGS_PARM2(ctx);
+        return 0;
+    }
+    truncate_done((struct dentry *)*cookie, 0, (int)PT_REGS_RC(ctx));
+    return 0;
+}
 
 // fallocate's twin: the entry keeps the file only for a mode that can change
 // what the file reads, and opens the task's slot for an allocation without

@@ -2038,8 +2038,9 @@ func writeHooksMissingFrom(want, attached []string) []string {
 // product written through an unhooked byte-counting path would otherwise
 // have no evidence and be dropped, so with any missing the run judges
 // written files by name, as it did before written files were tracked. A
-// missing channel hook leaves files deciding: a product written only that
-// way is unproven, not dropped. Either way the attestation lists every
+// missing channel hook (truncation, reflink, the real file under
+// overlayfs) leaves files deciding: a product changed only that way is
+// unproven, not dropped. Either way the attestation lists every
 // missing hook. notInKernel are the channel hooks whose function this kernel
 // does not have and whose writes go through another hook
 // (backing_file_write_iter before 6.8): not applicable, so not missing; they

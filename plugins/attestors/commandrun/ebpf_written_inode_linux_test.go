@@ -261,3 +261,58 @@ func TestChannelHooksAreNamedAndOnlyNotInKernelIsExcused(t *testing.T) {
 		})
 	}
 }
+
+// Only the byte-counting write paths decide whether files decide. A missing
+// channel hook (truncation, reflink, the real file under overlayfs) loses its
+// channel, not the whole written-files mode, and is named beside any missing
+// required hook.
+func TestSetWriteHooksTurnsFilesOffOnlyForARequiredHook(t *testing.T) {
+	all := ebpf.WriteHookPrograms()
+	required := ebpf.RequiredWriteHookPrograms()
+	isRequired := make(map[string]bool, len(required))
+	for _, h := range required {
+		isRequired[h] = true
+	}
+	var channels []string
+	for _, h := range all {
+		if !isRequired[h] {
+			channels = append(channels, h)
+		}
+	}
+	if len(channels) != 5 {
+		t.Fatalf("channel hooks = %v, want do_truncate and notify_change, clone, iter_write and backing_file", channels)
+	}
+	without := func(drop ...string) []string {
+		var out []string
+		for _, h := range all {
+			if !slices.Contains(drop, h) {
+				out = append(out, h)
+			}
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name     string
+		attached []string
+		seen     bool
+		missing  []string
+	}{
+		{"every hook", all, true, nil},
+		{"a required hook missing", without(required[0]), false, []string{required[0]}},
+		{"one channel hook missing", without(channels[1]), true, []string{channels[1]}},
+		{"every channel hook missing", required, true, channels},
+		{"a channel and a required hook missing", without(required[2], channels[0]), false, []string{required[2], channels[0]}},
+		{"nothing attached", nil, false, all},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var rc CommandRun
+			rc.setWriteHooks(c.attached, nil)
+			if rc.writtenFilesSeen != c.seen {
+				t.Errorf("writtenFilesSeen = %v, want %v", rc.writtenFilesSeen, c.seen)
+			}
+			if !slices.Equal(rc.writeHooksMissing, c.missing) {
+				t.Errorf("writeHooksMissing = %v, want %v", rc.writeHooksMissing, c.missing)
+			}
+		})
+	}
+}

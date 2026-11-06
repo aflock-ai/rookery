@@ -24,17 +24,19 @@ import (
 )
 
 // writeHook is one fexit program that reports the file a write path changed
-// (CILOCK_SEC_WROTE), the kernel function it attaches to, and the argument
-// count the program's BPF_PROG signature assumes: an fexit reads its return
-// value at that index, so a kernel whose function takes another count must
-// not get the program. A channel hook covers a path a required hook does not
-// name the real file of; a kernel without it loses that channel only, and the
-// run names it, where a missing required hook turns written files off.
-// absentOK marks a channel whose kernel function exists only on some kernels
-// and whose writes, where it does not exist, go through another hook: a
-// kernel without the function loses nothing, so the hook is not applicable
-// there (not attached, not named missing). Present but pruned for its arity,
-// or failing to attach, it is missing like any other.
+// (CILOCK_SEC_WROTE), or the fentry one of those needs, the kernel function
+// it attaches to, and the argument count the program's BPF_PROG signature
+// assumes: an fexit reads its return value at that index, so a kernel whose
+// function takes another count must not get the program. A channel hook
+// covers a path a required hook does not see the bytes or the real file of
+// (truncate, reflink; the real file under a stacked filesystem); a kernel
+// without it loses that channel only, and the run names it, where a missing
+// required hook turns written files off. absentOK marks a channel whose
+// kernel function exists only on some kernels and whose writes, where it does
+// not exist, go through another hook: a kernel without the function loses
+// nothing, so the hook is not applicable there (not attached, not named
+// missing). Present but pruned for its arity, or failing to attach, it is
+// missing like any other.
 type writeHook struct {
 	prog, target string
 	nargs        int
@@ -42,11 +44,21 @@ type writeHook struct {
 	absentOK     bool
 }
 
-// The two channel hooks name the real file a stacked filesystem writes
-// through (overlayfs: the upper layer's inode, where vfs_write names the
-// overlay's): vfs_iter_write at every tag, backing_file_write_iter from 6.8.
-// Before 6.8 overlayfs writes its real file through vfs_iter_write, so a
-// kernel without backing_file_write_iter misses no write.
+// fentry_notify_change reports nothing itself: it decides under the inode
+// lock whether a truncation moves the size, so fexit_do_truncate can tell a
+// call that changed the file from one that left it as it was (a truncation
+// to the size it already had). Without it fexit_do_truncate reports no
+// truncation, so it is named missing like the channel it serves.
+//
+// Arities are those of 5.15-7.0. At 5.10 do_truncate takes 4 arguments and
+// notify_change 3 (no user namespace before idmapped mounts, 5.12), so both
+// truncation programs are pruned there and the run names them.
+//
+// The last two name the real file a stacked filesystem writes through
+// (overlayfs: the upper layer's inode, where vfs_write names the overlay's):
+// vfs_iter_write at every tag, backing_file_write_iter from 6.8. Before 6.8
+// overlayfs writes its real file through vfs_iter_write, so a kernel without
+// backing_file_write_iter misses no write.
 var writeHooks = []writeHook{
 	{"fexit_vfs_write", "vfs_write", 4, false, false},
 	{"fexit_vfs_writev", "vfs_writev", 5, false, false},
@@ -54,6 +66,9 @@ var writeHooks = []writeHook{
 	{"fexit_do_splice_direct", "do_splice_direct", 6, false, false},
 	{"fexit_do_splice", "do_splice", 6, false, false},
 	{"fexit_vfs_fallocate", "vfs_fallocate", 4, false, false},
+	{"fexit_do_truncate", "do_truncate", 5, true, false},
+	{"fentry_notify_change", "notify_change", 4, true, false},
+	{"fexit_vfs_clone_file_range", "vfs_clone_file_range", 6, true, false},
 	{"fexit_vfs_iter_write", "vfs_iter_write", 4, true, false},
 	{"fexit_backing_file_write_iter", "backing_file_write_iter", 5, true, true},
 }

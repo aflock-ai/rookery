@@ -42,17 +42,21 @@ type writeHookRow struct {
 // the kernel lacks is a fallback (the run judges files by name, visibly:
 // ebpfWriteHooksMissing). A target present with the arity the program reads
 // must attach. A target present with another arity is the program's fault,
-// not the kernel's: the hook is pruned, and that is a finding too. A channel
-// hook marked absentOK whose function the kernel lacks
+// not the kernel's: the hook is pruned, and that is a finding too, except for
+// a channel hook, whose target's signature differs by kernel (do_truncate
+// takes 4 arguments before 5.12): pruned and named, like an absent one. A
+// channel hook marked absentOK whose function the kernel lacks
 // (backing_file_write_iter before 6.8) is not applicable: its writes go
 // through another hook.
 func writeHookVerdict(h writeHook, n int, inBTF, attached bool) writeHookRow {
-	r := writeHookRow{hook: "fexit/" + h.target, target: h.target}
+	r := writeHookRow{hook: strings.Replace(h.prog, "_", "/", 1), target: h.target} // fexit_x -> fexit/x, fentry_x -> fentry/x
 	switch {
 	case attached:
 		r.status, r.detail = "attached", fmt.Sprintf("%d args", n)
 	case h.channel && h.absentOK && !inBTF:
 		r.status, r.detail = "not-applicable", "no such function on this kernel: its writes go through another hook (ebpfWriteHooksNotInKernel)"
+	case h.channel && (!inBTF || n != h.nargs):
+		r.status, r.detail = "fallback", fmt.Sprintf("the kernel's %s (in BTF: %v, %d args) is not the %d-arg function the program reads: pruned, files changed only this way unbound (ebpfWriteHooksMissing)", h.target, inBTF, n, h.nargs)
 	case !inBTF:
 		r.status, r.detail = "fallback", "no BTF function on this kernel: pruned, files judged by name (ebpfWriteHooksMissing)"
 	case n != h.nargs:
@@ -99,9 +103,27 @@ func TestWriteHookVerdict(t *testing.T) {
 			t.Errorf("n=%d inBTF=%v attached=%v: got %s bad=%v, want %s bad=%v", c.n, c.inBTF, c.attached, r.status, r.bad, c.status, c.bad)
 		}
 	}
-	// backing_file_write_iter before 6.8: absent, not applicable. Present
-	// with another arity is still the program's fault.
-	ch := writeHook{"fexit_backing_file_write_iter", "backing_file_write_iter", 5, true, true}
+	// do_truncate at 5.10 and 5.11: 4 args, no user namespace yet: a channel
+	// pruned and named, not the program's fault.
+	ch := writeHook{"fexit_do_truncate", "do_truncate", 5, true, false}
+	for _, c := range []struct {
+		n               int
+		inBTF, attached bool
+		status          string
+		bad             bool
+	}{
+		{5, true, true, "attached", false},
+		{4, true, false, "fallback", false},
+		{0, false, false, "fallback", false},
+		{5, true, false, "MISSING", true},
+	} {
+		r := writeHookVerdict(ch, c.n, c.inBTF, c.attached)
+		if r.status != c.status || r.bad != c.bad {
+			t.Errorf("channel n=%d inBTF=%v attached=%v: got %s bad=%v, want %s bad=%v", c.n, c.inBTF, c.attached, r.status, r.bad, c.status, c.bad)
+		}
+	}
+	// backing_file_write_iter before 6.8: absent, not applicable.
+	bk := writeHook{"fexit_backing_file_write_iter", "backing_file_write_iter", 5, true, true}
 	for _, c := range []struct {
 		n               int
 		inBTF, attached bool
@@ -110,10 +132,10 @@ func TestWriteHookVerdict(t *testing.T) {
 	}{
 		{5, true, true, "attached", false},
 		{0, false, false, "not-applicable", false},
-		{4, true, false, "MISSING", true},
+		{4, true, false, "fallback", false},
 		{5, true, false, "MISSING", true},
 	} {
-		r := writeHookVerdict(ch, c.n, c.inBTF, c.attached)
+		r := writeHookVerdict(bk, c.n, c.inBTF, c.attached)
 		if r.status != c.status || r.bad != c.bad {
 			t.Errorf("channel n=%d inBTF=%v attached=%v: got %s bad=%v, want %s bad=%v", c.n, c.inBTF, c.attached, r.status, r.bad, c.status, c.bad)
 		}

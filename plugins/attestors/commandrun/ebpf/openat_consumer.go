@@ -917,18 +917,18 @@ func Open() (*Consumer, error) {
 	}
 
 	// Bytes reaching a regular file (#15678): one fexit per write path, each
-	// naming the file its call returned > 0 on. A path whose program was
-	// pruned (pruneWriteHooks) or did not attach is missing from
-	// WroteHooksAttached; the caller then treats the run as uncovered (a
-	// required path) or that channel as unseen.
+	// naming the file its call changed. A path whose program was pruned
+	// (pruneWriteHooks) or did not attach is missing from WroteHooksAttached;
+	// the caller then treats the run as uncovered (a required path) or that
+	// channel as unseen.
 	required := RequiredWriteHookPrograms()
 	c.wroteHooksNotInKernel = notInKernel
 	for _, name := range WriteHookPrograms() {
 		if slices.Contains(notInKernel, name) {
 			continue // no such kernel function: its writes go through another hook
 		}
-		hook := strings.Replace(name, "fexit_", "fexit/", 1)
-		effect := "files written only this way are not bound to the file the kernel wrote"
+		hook := strings.Replace(name, "_", "/", 1) // fexit_x -> fexit/x, fentry_x -> fentry/x
+		effect := "files changed only this way are not bound to the file the kernel changed"
 		if slices.Contains(required, name) {
 			effect = "written files are judged by name only"
 		}
@@ -2524,10 +2524,11 @@ const secMmap = 116
 // Dev, Gen and Args[3] name the inode lifetime; Args[2] is -1 (no fd).
 const SecWritePerm = 117
 
-// SecWrote is CILOCK_SEC_WROTE: a write path called by a traced task returned
-// > 0 on a regular file (one of WriteHookPrograms). Dev, Gen and Args[3] name
-// the inode lifetime of the struct file the kernel wrote; Args[0] is the count
-// returned and Args[1] the path (Wrote*).
+// SecWrote is CILOCK_SEC_WROTE: a write path called by a traced task changed
+// a regular file (one of WriteHookPrograms). Dev, Gen and Args[3] name the
+// inode lifetime the kernel changed; Args[0] is nonzero (the count a write
+// path returned, fallocate's length, 1 for a truncation) and Args[1] the path
+// (Wrote*).
 const SecWrote = 118
 
 // The write path a SecWrote event came from (WROTE_* in openat_kprobe.bpf.c).
@@ -2537,6 +2538,8 @@ const (
 	WroteCopyFileRange = 3  // copy_file_range
 	WroteSpliceDirect  = 4  // sendfile, copy_file_range's splice fallback
 	WroteSplice        = 5  // splice from a pipe
+	WroteTruncate      = 7  // O_TRUNC open, truncate, ftruncate that moved the size; Args[0] is 1
+	WroteClone         = 8  // FICLONE, FICLONERANGE, copy_file_range's clone
 	WroteFallocate     = 11 // fallocate that punched, zeroed, collapsed, inserted or grew; Args[0] is its length
 )
 

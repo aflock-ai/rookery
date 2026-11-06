@@ -2317,8 +2317,10 @@ type CommandRun struct {
 	ebpfMmapsUnnamed    uint64
 	// ebpfSendHookAttached: the security_socket_sendmsg probe attached (#14821).
 	ebpfSendHookAttached bool
-	// writtenFilesSeen: every write-path hook attached, so Processes'
-	// writtenInodes are every file the command wrote bytes to (#15678).
+	// writtenFilesSeen: every required write-path hook attached
+	// (ebpf.RequiredWriteHookPrograms), so Processes' writtenInodes are every
+	// file the command wrote bytes to, less any changed only through a
+	// channel whose hook is missing, which writeHooksMissing names (#15678).
 	writtenFilesSeen bool
 	// productsBirthBound: of the last TraceOutputs' unproven products, those
 	// bound by dev, ino and birth time alone (recordProductsUnproven counts
@@ -2339,8 +2341,8 @@ type CommandRun struct {
 	// generation (genSource*), for products a write reached by dev and ino
 	// (ProductsGenerationSource).
 	productsGenSource map[string]string
-	// writeHooksMissing: the write-path hooks that did not attach; with any,
-	// written files are judged by name.
+	// writeHooksMissing: the write-path hooks that did not attach; with a
+	// required one among them, written files are judged by name.
 	writeHooksMissing []string
 	// writeHooksNotInKernel: the channel hooks not applicable on this kernel
 	// (EBPFWriteHooksNotInKernel).
