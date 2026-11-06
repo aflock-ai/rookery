@@ -19,6 +19,7 @@ package commandrun
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -255,17 +256,57 @@ func TestEBPFBindsAWriteToTheWritersFdTable(t *testing.T) {
 // Docker's default seccomp profile does without CAP_SYS_ADMIN: the fixture's
 // worker thread could not get its own fd table, and the tracee would exit 5
 // before the tracer had anything to decide. The probe runs on a locked thread
-// that is never unlocked, so its unshared table dies with it.
+// that is never unlocked, so its unshared table dies with it. Never on the
+// thread-group leader: Go does not end that thread, so its table would stay
+// unshared for the rest of the binary, and every later read of
+// /proc/<pid>/fd would miss what the test opened after it (#17144). A probe
+// that lands there holds it, so the next one gets another thread.
 func requireUnshareFiles(t *testing.T) {
 	t.Helper()
 	errc := make(chan error, 1)
-	go func() {
-		runtime.LockOSThread()
-		errc <- unix.Unshare(unix.CLONE_FILES)
-	}()
-	if err := <-errc; err != nil {
+	onLeader := errors.New("on the leader")
+	release := make(chan struct{})
+	defer close(release)
+	err := onLeader
+	for attempt := 0; attempt < 2 && errors.Is(err, onLeader); attempt++ {
+		go func() {
+			runtime.LockOSThread()
+			if unix.Gettid() == unix.Getpid() {
+				errc <- onLeader
+				<-release
+				runtime.UnlockOSThread() // untouched: the scheduler may have it back
+				return
+			}
+			errc <- unix.Unshare(unix.CLONE_FILES)
+		}()
+		err = <-errc
+	}
+	if errors.Is(err, onLeader) {
+		t.Fatal("no thread other than the leader to probe unshare(CLONE_FILES) on")
+	}
+	if err != nil {
 		var errno unix.Errno
 		_ = errors.As(err, &errno)
 		t.Skipf("unshare(CLONE_FILES) is refused here (errno %d, %v; a default container seccomp profile refuses it), so a thread with its own fd table cannot be built: this is not a pass", int(errno), err)
+	}
+}
+
+// requireUnshareFiles must never unshare the thread-group leader's table. Go
+// does not end the leader when a goroutine exits locked to it, so the copy
+// would last the rest of the binary, and /proc/<pid>/fd (the leader's table)
+// would miss every descriptor opened after it: the peer lookups, the
+// tracer's pins and the exe digests of every later test (#17144).
+func TestRequireUnshareFilesLeavesTheLeadersTableShared(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		requireUnshareFiles(t)
+		fd, err := unix.Open("/dev/null", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd))
+		_ = unix.Close(fd)
+		if err != nil {
+			t.Fatalf("probe %d: a descriptor opened after it is not in the leader's table: %v", i, err)
+		}
 	}
 }
