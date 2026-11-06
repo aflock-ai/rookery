@@ -962,6 +962,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	r.ebpfNamesUnverified = pctx.ebpfNamesUnverified
 	r.ebpfUnnamedRmdirs = pctx.ebpfUnnamedRmdirs
 	r.ebpfMmapsUnnamed = pctx.ebpfMmapsUnnamed
+	r.unnamedMoves = pctx.unnamedMoves
 	r.writtenFilesRecorded = pctx.writtenFilesRecorded
 	pctx.mu.Unlock()
 	r.poolHashesDeferred = poolHashesDeferred.Load()
@@ -1809,6 +1810,7 @@ func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 			return
 		}
 		pctx.ebpfNamesUnverified++
+		keepUnnamedMove(pctx, ev)
 		return
 	}
 	if procInfo.FileOps == nil {
@@ -1849,6 +1851,24 @@ func recordEBPFFileOp(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
 		}
 		recordWriteOnce(procInfo.FileOps, ev.Path, fileID{})
 	}
+}
+
+// keepUnnamedMove keeps where an unnamed rename or link put its object. The
+// name stays unproven, but where the object went does not depend on it: the
+// hook read the destination directory's inode and the last component off the
+// kernel's own dentries (ev.Ident). Export asks the file found there whether
+// it is one the build wrote (findUnnamedMoveProducts). A rename inside a
+// container whose bind mount the walk cannot cross (mount_lock unreadable
+// without CAP_SYSLOG) is how `python -m build --outdir` lost every wheel.
+// Caller holds pctx.mu.
+func keepUnnamedMove(pctx *ptraceContext, ev *ebpf.FileOpEvent) {
+	if (ev.Op != ebpf.EVT_RENAMEAT && ev.Op != ebpf.EVT_LINKAT) || !ev.IdentOK {
+		return
+	}
+	pctx.unnamedMoves = append(pctx.unnamedMoves, unnamedMove{
+		dirDev: ev.Ident.NewDirDev, dirIno: ev.Ident.NewDirIno, name: ev.Ident.NewName,
+		objDev: ev.Ident.ObjDev, objIno: ev.Ident.ObjIno,
+	})
 }
 
 // recordEBPFSecurity handles EVT_SECURITY events for the long-tail

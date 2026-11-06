@@ -2315,6 +2315,9 @@ type CommandRun struct {
 	ebpfNamesUnverified uint64
 	ebpfUnnamedRmdirs   uint64
 	ebpfMmapsUnnamed    uint64
+	// unnamedMoves: destinations of renames and links the kernel did not
+	// name (findUnnamedMoveProducts).
+	unnamedMoves []unnamedMove
 	// ebpfSendHookAttached: the security_socket_sendmsg probe attached (#14821).
 	ebpfSendHookAttached bool
 	// writtenFilesSeen: every required write-path hook attached
@@ -3076,6 +3079,135 @@ func (rc *CommandRun) recordProductCacheExclusions(ctx *attestation.AttestationC
 // only sees content for files the tracee READ). At this point the
 // tracee has exited, files are stable on disk, and a path-hash is
 // race-free.
+// unnamedMove is where a rename or link the kernel could not name put its
+// object, as the fentry/security_path_* hook read it off the kernel's dentries
+// (ebpf.PathIdent): the destination directory's inode, the last component,
+// and the object's inode. None of it is a path, so none of it is recorded as
+// one; it only says where to look at export.
+type unnamedMove struct {
+	dirDev, dirIno uint64
+	name           string
+	objDev, objIno uint64
+}
+
+// unnamedMoveProduct is a product findUnnamedMoveProducts found: counted when
+// the file there is one the trace saw written (proven by identity), otherwise
+// bound by birth time alone and unproven for why.
+type unnamedMoveProduct struct {
+	entry   attestation.CaptureEntry
+	counted bool
+	why     string
+}
+
+// findUnnamedMoveProducts resolves each unnamed move against the directories
+// the trace names: every ancestor of a written path, and the workdir. A
+// directory whose dev and ino are the move's destination, joined with its one
+// component, is opened and asked who it is (openProductAt); it is admitted
+// only if it is the move's object and the trace saw that file written. This
+// runs after the build exited, like the survivor walk, and the name is
+// whatever the file is at now: the proof is the file's identity, never the
+// name. A name that is not a single component, a directory the trace never
+// named, a file already in out, or any other file is left out, and the move
+// stays a path-name-unproven gap either way.
+func (rc *CommandRun) findUnnamedMoveProducts(writePaths map[string]bool, base string, out map[string]attestation.CaptureEntry, written writeEvidence) map[string]unnamedMoveProduct {
+	if len(rc.unnamedMoves) == 0 {
+		return nil
+	}
+	dirs := unnamedMoveDirs(writePaths, base)
+	found := make(map[string]unnamedMoveProduct)
+	for _, m := range rc.unnamedMoves {
+		if m.name == "" || m.name == "." || m.name == ".." || strings.ContainsRune(m.name, '/') {
+			continue
+		}
+		dir, ok := dirs[fileID{dev: m.dirDev, ino: m.dirIno}]
+		if !ok {
+			continue
+		}
+		p := filepath.Join(dir, m.name)
+		if _, seen := out[p]; seen {
+			continue
+		}
+		if _, seen := found[p]; seen {
+			continue
+		}
+		if e, ok := unnamedMoveProductAt(p, m, written); ok {
+			found[p] = e
+		}
+	}
+	return found
+}
+
+// unnamedMoveDirs maps the identity of every directory the trace names (each
+// ancestor of a written path, and the workdir) to its path, stat'd now. Two
+// names for one directory (a bind mount reached by two paths, a symlinked
+// parent) map to the lexically first, never to whichever a map iteration
+// reached first: the name lands in signed evidence, so it must not vary
+// between runs over the same trace.
+func unnamedMoveDirs(writePaths map[string]bool, base string) map[fileID]string {
+	seen := make(map[string]bool)
+	addDir := func(d string) {
+		for ; d != "" && !seen[d]; d = filepath.Dir(d) {
+			seen[d] = true
+		}
+	}
+	if base != "" {
+		addDir(recordedPath(base))
+	}
+	for p := range writePaths {
+		if filepath.IsAbs(p) {
+			addDir(filepath.Dir(p))
+		}
+	}
+	names := make([]string, 0, len(seen))
+	for d := range seen {
+		names = append(names, d)
+	}
+	sort.Strings(names)
+	dirs := make(map[fileID]string, len(names))
+	for _, d := range names {
+		info, err := os.Stat(osPath(d))
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		if id, ok := fileIDOf(info); ok {
+			if _, dup := dirs[id]; !dup {
+				dirs[id] = d
+			}
+		}
+	}
+	return dirs
+}
+
+// unnamedMoveProductAt opens p and admits it only if it is the move's object,
+// a regular file, and one the trace saw written (counted) or, where the
+// filesystem keeps no generation, bound to a written file by birth time.
+func unnamedMoveProductAt(p string, m unnamedMove, written writeEvidence) (unnamedMoveProduct, bool) {
+	prod, opened := openProductAt(p, written)
+	if !opened {
+		return unnamedMoveProduct{}, false
+	}
+	defer prod.close()
+	id, ok := fileIDOf(prod.info)
+	if !ok || id.dev != m.objDev || id.ino != m.objIno || !prod.info.Mode().IsRegular() {
+		return unnamedMoveProduct{}, false
+	}
+	e := unnamedMoveProduct{counted: prod.counted}
+	source := "trace-write-identity"
+	if !e.counted {
+		if !written.birthBoundAt(p, prod.info) {
+			return unnamedMoveProduct{}, false
+		}
+		e.why = written.unprovenReason(prod, true)
+		source = "trace-mtime-survivor"
+	}
+	d := prod.digest()
+	if d == nil {
+		return unnamedMoveProduct{}, false
+	}
+	e.entry = attestation.CaptureEntry{Digest: d, Source: source}
+	return e, true
+}
+
 func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	if rc == nil {
 		return nil
@@ -3503,6 +3635,22 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			markUnproven(path, why)
 			return nil
 		})
+	}
+
+	// A rename or link the kernel could not name moved a file to a
+	// destination the survivor walk may never reach: outside the workdir
+	// (`python -m build --outdir /w/out` renames the wheel out of a temp
+	// directory under /w/out). The hook read that destination's directory
+	// inode and last component, so look there for the file the build wrote.
+	for p, e := range rc.findUnnamedMoveProducts(writePaths, base, out, written) {
+		out[p] = e.entry
+		switch {
+		case e.counted:
+			identityBound[p] = true
+		default:
+			markUnproven(p, e.why)
+			birthBound[p] = true
+		}
 	}
 
 	// FAN_CLOSE_WRITE products: the kernel hashed each written file's FINAL

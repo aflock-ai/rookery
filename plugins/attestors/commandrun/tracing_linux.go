@@ -198,6 +198,10 @@ type ptraceContext struct {
 	// descriptor the tracer could not name: the read is real and its file
 	// is unknown (#15576).
 	ebpfMmapsUnnamed uint64
+	// unnamedMoves: the destinations the kernel's hook read for renames and
+	// links it could not name (recordEBPFFileOp). TraceOutputs looks there,
+	// once the build has exited, for the file the build wrote.
+	unnamedMoves []unnamedMove
 	// writtenFilesRecorded counts the wrote events recordEBPFWrote kept
 	// (TraceDiagnostics.WrittenFilesRecorded).
 	writtenFilesRecorded uint64
