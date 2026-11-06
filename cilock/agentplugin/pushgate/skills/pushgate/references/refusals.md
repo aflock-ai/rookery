@@ -21,6 +21,15 @@ everything after `pushgate-challenge: ` on that line and parse it as JSON.
 
 ## Denied versus missing evidence
 
+- `build-attestation`: the policy requires a traced build ("Require tracing
+  for builds"), and this commit has none that passes. Run its `command`, which
+  is `cilock run --step push-build --trace ... -- <build>`, on Linux. Run the
+  build tool itself (`go build`, `cargo build`, `cmake --build`,
+  `buildah build`), not `make` or a script. Trace only the build. The tests
+  are a separate entry, and they are not traced. Push the same commit again.
+  When a test or metadata entry is not listed beside it, those already passed:
+  do not run them again.
+
 - `release-step-missing`: no evidence for the step on this commit. Run its
   `command` and push again.
 - `release-step-failed`: evidence exists and a rule refused it. `command`
