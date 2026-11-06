@@ -385,3 +385,32 @@ func TestLockfilePatterns(t *testing.T) {
 	assert.Contains(t, patterns, "pnpm-lock.yaml")
 	assert.Contains(t, patterns, "uv.lock")
 }
+
+// Haskell (vulnhash lane hask): cabal's freeze file, stack's lock and cabal's solver plan
+// (dist-newstyle/cache/plan.json: every unit with the sdist sha256 Hackage's TUF index signs).
+// plan.json is only taken at that path: a bare plan.json elsewhere is not cabal's.
+func TestAttestor_Attest_Haskell(t *testing.T) {
+	tempDir := chdirTemp(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(tempDir, "dist-newstyle", "cache"), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(tempDir, "infra"), 0755))
+	files := map[string]string{
+		"cabal.project.freeze":          "constraints: any.aeson ==2.2.3.0\n",
+		"stack.yaml.lock":               "packages: []\n",
+		"dist-newstyle/cache/plan.json": `{"install-plan":[]}`,
+	}
+	for p, c := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(tempDir, p), []byte(c), 0644))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "infra", "plan.json"), []byte(`{"terraform":1}`), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "plan.json"), []byte(`{"terraform":1}`), 0644))
+
+	for _, mode := range []string{"", "recursive"} {
+		attestor := &Attestor{SearchPaths: mode}
+		require.NoError(t, attestor.Attest(&attestation.AttestationContext{}))
+		got := map[string]string{}
+		for _, lf := range attestor.Lockfiles {
+			got[filepath.ToSlash(lf.Filename)] = lf.Content
+		}
+		assert.Equal(t, files, got, "mode %q", mode)
+	}
+}

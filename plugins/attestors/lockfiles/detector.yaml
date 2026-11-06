@@ -1,6 +1,6 @@
 apiVersion: cilock.detection/v0.1
 name: lockfiles
-description: "Captures dependency lockfile contents (npm/yarn/pnpm/go/Cargo/Python/Ruby/PHP/CocoaPods/Gradle) when present in the workspace."
+description: "Captures dependency lockfile contents (npm/yarn/pnpm/go/Cargo/Python/Ruby/PHP/CocoaPods/Gradle/Haskell) when present in the workspace."
 
 category: [dependency-resolve]
 
@@ -20,6 +20,9 @@ pre:
       - file_exists: "composer.lock"
       - file_exists: "Podfile.lock"
       - file_exists: "gradle.lockfile"
+      - file_exists: "cabal.project.freeze"
+      - file_exists: "stack.yaml.lock"
+      - file_exists: "dist-newstyle/cache/plan.json"
 
 llm_hints:
   on_match: "Lockfile contents captured for downstream provenance and SBOM correlation."
@@ -34,7 +37,7 @@ contract:
     volatile_fields: []
   subjects:
     - prefix: "file:"
-      description: "each discovered lockfile, keyed file:<path> (e.g. Gemfile.lock, package-lock.json, yarn.lock, Cargo.lock, poetry.lock, Pipfile.lock, uv.lock, requirements.txt, composer.lock, go.sum, Podfile.lock, gradle.lockfile, pnpm-lock.yaml); path is relative to the search root and digested with SHA256"
+      description: "each discovered lockfile, keyed file:<path> (e.g. Gemfile.lock, package-lock.json, yarn.lock, Cargo.lock, poetry.lock, Pipfile.lock, uv.lock, requirements.txt, composer.lock, go.sum, Podfile.lock, gradle.lockfile, pnpm-lock.yaml, cabal.project.freeze, stack.yaml.lock, dist-newstyle/cache/plan.json); path is relative to the search root and digested with SHA256"
   schema_required: true
   credentials: []
   fixtures:

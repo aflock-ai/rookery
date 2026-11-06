@@ -107,6 +107,12 @@ func lockfilePatterns() []string {
 		"Podfile.lock",      // iOS/macOS (CocoaPods)
 		"gradle.lockfile",   // Gradle
 		"pnpm-lock.yaml",    // Node.js (pnpm)
+		// Haskell: cabal's freeze file, stack's lock, and cabal's solver plan (every
+		// unit with the sdist sha256 Hackage's TUF index signs). plan.json is matched
+		// at its full relative path only: the bare name is not cabal's.
+		"cabal.project.freeze",
+		"stack.yaml.lock",
+		"dist-newstyle/cache/plan.json",
 	}
 }
 
@@ -218,10 +224,7 @@ func globQuote(s string) string {
 // searchRecursive walks the tree under root looking for lockfiles, skipping
 // ignored dirs, and records each match relative to root.
 func (a *Attestor) searchRecursive(root string, patterns []string) error {
-	patternSet := make(map[string]bool, len(patterns))
-	for _, p := range patterns {
-		patternSet[p] = true
-	}
+	m := newPatternMatcher(patterns)
 
 	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -236,15 +239,48 @@ func (a *Attestor) searchRecursive(root string, patterns []string) error {
 			return nil
 		}
 
-		if patternSet[info.Name()] {
-			name, err := filepath.Rel(root, path)
-			if err != nil {
-				return fmt.Errorf("error relativizing %s: %w", path, err)
-			}
-			return a.addLockfile(path, name)
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return fmt.Errorf("error relativizing %s: %w", path, err)
+		}
+		if m.match(info.Name(), rel) {
+			return a.addLockfile(path, rel)
 		}
 		return nil
 	})
+}
+
+// patternMatcher matches a walked file against the lockfile patterns: a bare
+// name matches the file's base name, a pattern with a directory part
+// (dist-newstyle/cache/plan.json) matches the tail of its relative path.
+type patternMatcher struct {
+	names map[string]bool
+	paths []string
+}
+
+func newPatternMatcher(patterns []string) patternMatcher {
+	m := patternMatcher{names: make(map[string]bool, len(patterns))}
+	for _, p := range patterns {
+		if strings.Contains(p, "/") {
+			m.paths = append(m.paths, p)
+			continue
+		}
+		m.names[p] = true
+	}
+	return m
+}
+
+func (m patternMatcher) match(base, rel string) bool {
+	if m.names[base] {
+		return true
+	}
+	slash := filepath.ToSlash(rel)
+	for _, p := range m.paths {
+		if slash == p || strings.HasSuffix(slash, "/"+p) {
+			return true
+		}
+	}
+	return false
 }
 
 // addLockfile reads the lockfile at path, computes its digest, and appends it
