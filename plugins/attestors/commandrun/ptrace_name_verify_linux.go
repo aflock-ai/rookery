@@ -213,22 +213,50 @@ func (po *pendingOpen) addChurn(r fdRange) { po.churn = addChurnRange(po.churn, 
 
 func (po pendingOpen) fdChurned(fd int64) bool { return churnHas(po.churn, fd) }
 
-// addChurnRange adds r to c, collapsing to allFDs past maxChurnRanges.
+// addChurnRange adds r to c, collapsing to allFDs past maxChurnRanges. The
+// collapse keeps it twice: the ranges it replaced were more than one
+// mutation, and churnCount must not read them as one.
 func addChurnRange(c []fdRange, r fdRange) []fdRange {
 	if len(c) >= maxChurnRanges {
-		return []fdRange{allFDs}
+		return []fdRange{allFDs, allFDs}
 	}
 	return append(c, r)
 }
 
 // churnHas reports whether a range in c covers fd.
-func churnHas(c []fdRange, fd int64) bool {
+func churnHas(c []fdRange, fd int64) bool { return churnCount(c, fd) > 0 }
+
+// churnCount is how many of the mutations in c cover fd.
+func churnCount(c []fdRange, fd int64) int {
+	n := 0
 	for _, r := range c {
 		if r.has(fd) {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
+}
+
+// writeChurned reports whether the descriptor of a write-family call, pinned
+// at its entry stop, could have named another file when the kernel looked it
+// up (#17152). A file a userspace filesystem serves was not pinned, so any
+// mutation of its number leaves the write unproven. A pinned one is checked
+// at the exit stop (sameFileAtExit), and one mutation that may have run in
+// between cannot defeat that check: after it frees or replaces the number,
+// only another free or replacement could put the pinned file back on it, and
+// that is a second mutation, with its own entry stop. Opens, dup, fcntl
+// F_DUPFD, accept and the like only fill a free number, and the kernel names
+// the pinned file again through one only if it opens that same inode, which
+// is then the file written either way. So one mutation in flight, typically a
+// sibling thread's close whose exit stop the tracer has not reached yet while
+// this thread reopened the freed number (MSBuild's parallel Copy), leaves the
+// write the pinned file's; two can swap the number away and back.
+func (w pendingWrite) writeChurned() bool {
+	allowed := 1
+	if w.pin < 0 {
+		allowed = 0
+	}
+	return churnCount(w.churn, int64(w.fd)) > allowed
 }
 
 // noteFDMutation runs at the entry stop of a dup2, dup3, close or close_range

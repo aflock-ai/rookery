@@ -14,6 +14,8 @@ package commandrun
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,7 +79,9 @@ func TestPtraceWriteIsNotAttributedThroughAReplacedDescriptor(t *testing.T) {
 			beforeEntry: func(p *ptraceContext, _, _ int) { p.ioUringUntraced = 1 }},
 		{name: "replaced, then put back before the exit stop",
 			between: func(p *ptraceContext, fd, other, sib int) {
+				// Two dup2 calls, each with its own entry stop.
 				p.noteFDMutation(sib, fdRange{lo: uint64(fd), hi: uint64(fd)})
+				p.noteFDMutation(sib+1, fdRange{lo: uint64(fd), hi: uint64(fd)})
 				// The kernel wrote the other file; the number names the
 				// claimed one again by the exit stop.
 				tmp, err := unix.Dup(fd)
@@ -110,7 +114,7 @@ func TestPtraceWriteIsNotAttributedThroughAReplacedDescriptor(t *testing.T) {
 
 			self := os.Getpid()
 			sib := self + 1<<22 // a thread of this process, as the tracer knows it
-			p := &ptraceContext{processes: map[int]*ProcessInfo{}, threadGroup: map[int]int{self: self, sib: self}}
+			p := &ptraceContext{processes: map[int]*ProcessInfo{}, threadGroup: map[int]int{self: self, sib: self, sib + 1: self}}
 			if tc.beforeEntry != nil {
 				tc.beforeEntry(p, cf, sib)
 			}
@@ -218,4 +222,76 @@ func TestPtraceWriteToARecreatedFileRecordsTheNewFile(t *testing.T) {
 		t.Fatalf("the written, recreated file is not a product")
 	}
 	checkWrittenStanding(t, rc, out)
+}
+
+// MSBuild's Copy task, eight threads at once (#17152): one thread closes a
+// descriptor, another opens its output and gets the freed number, and copies
+// into it while the tracer has not yet seen the close's exit stop. The close
+// is then in flight over the write's whole window. One free or replacement of
+// the number cannot make the write reach another file while the number names
+// the pinned file at both ends: to name it again after any change takes a
+// second one, and every one has an entry stop. So the write is the pinned
+// file's. Recording nothing lost the copy from the products with no gap
+// naming it. Two mutations of the number in flight can swap it away and
+// back, and the write stays unproven.
+func TestPtraceWriteBesideAClosedNumberIsTheCopysOwn(t *testing.T) {
+	sys := uint64(unix.SYS_COPY_FILE_RANGE)
+	for _, tc := range []struct {
+		name      string
+		mutations int
+		want      bool
+	}{
+		{"a sibling's close of the number is in flight", 1, true},
+		{"two siblings' mutations of the number are in flight", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkgs, work := realDir(t), realDir(t)
+			src := oldInput(t, pkgs, "DepA.dll", strings.Repeat("MZ dependency ", 2000))
+			dst := filepath.Join(work, "DepA.dll")
+			in, err := unix.Open(src, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Close(in) }()
+			out, err := unix.Open(dst, unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC, 0o744)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Close(out) }()
+
+			self := os.Getpid()
+			p := &ptraceContext{processes: map[int]*ProcessInfo{}, threadGroup: map[int]int{self: self}}
+			for i := 0; i < tc.mutations; i++ {
+				sib := self + (i+1)<<22 // threads of this process, as the tracer knows them
+				p.threadGroup[sib] = self
+				p.noteFDMutation(sib, fdRange{lo: uint64(out), hi: uint64(out)}) //nolint:gosec // a descriptor is not negative
+			}
+			p.keepFDWrite(self, out)
+			n, err := unix.CopyFileRange(in, nil, out, nil, 1<<20, 0)
+			if err != nil || n == 0 {
+				t.Fatalf("copy_file_range: %d, %v", n, err)
+			}
+			p.handleWriteExit(self, openFamilyExitRegs(sys, uint64(n))) //nolint:gosec // n is positive
+			p.fdMutations = nil                                         // the closes' exit stops
+			if err := os.Chtimes(dst, mtimeKeepOld, mtimeKeepOld); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now().Add(-time.Minute)
+			rc := &CommandRun{traceeWorkdir: work, traceStartTime: start, traceStartCoarse: start, Processes: p.procInfoArray()}
+			_, got := rc.TraceOutputs()[dst]
+			if tc.want {
+				if !got {
+					t.Fatalf("the copy is not a product (names unproven %d)", p.namesUnproven)
+				}
+				checkWrittenStanding(t, rc, dst)
+				return
+			}
+			if got && !slices.Contains(rc.productsUnproven, dst) {
+				t.Errorf("a write two mutations could have redirected made %s a proven product", dst)
+			}
+			if p.namesUnproven == 0 {
+				t.Error("the unproven write was not counted")
+			}
+		})
+	}
 }

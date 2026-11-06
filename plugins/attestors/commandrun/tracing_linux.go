@@ -2756,9 +2756,9 @@ func (p *ptraceContext) ensureFileOps(procInfo *ProcessInfo) {
 // now is a claim about the write, as an open's path is (#13423). It is bound
 // to the file: the descriptor is pinned here (an O_PATH open of the magic
 // link, which asks no filesystem anything) and its dev and ino read, and at
-// the exit stop the descriptor must still be that file, with no descriptor
-// mutation by a task sharing the table having entered in between
-// (handleWriteExit). A file a userspace filesystem serves is not stat'ed
+// the exit stop the descriptor must still be that file, with at most one
+// descriptor mutation of its number by a task sharing the table in flight in
+// between (handleWriteExit, pendingWrite.writeChurned). A file a userspace filesystem serves is not stat'ed
 // (#15610); its write stands on the mutation check alone.
 func (p *ptraceContext) keepFDWrite(pid, fd int) {
 	path, ok := p.writeTarget(pid, fd)
@@ -2819,10 +2819,11 @@ func (p *ptraceContext) closePendingWrites() {
 // handleWriteExit records the write kept at entry with the byte count the
 // kernel returned, if the descriptor provably still named the file it named
 // at entry. One that wrote nothing, or failed, records nothing. One whose
-// descriptor a task sharing the table could have replaced (a mutation entered
-// before this exit stop), or that names another file now (a replacement no
-// syscall stop saw: io_uring), records nothing and is counted unproven: the
-// bytes went to a file the trace cannot name.
+// descriptor tasks sharing the table could have replaced and put back (two
+// mutations of its number in flight, pendingWrite.writeChurned), or that
+// names another file now (a replacement, or one no syscall stop saw:
+// io_uring), records nothing and is counted unproven: the bytes went to a
+// file the trace cannot name.
 func (p *ptraceContext) handleWriteExit(pid int, regs unix.PtraceRegs) {
 	w, ok := p.pendingWrites[pid]
 	if !ok {
@@ -2836,7 +2837,7 @@ func (p *ptraceContext) handleWriteExit(pid int, regs unix.PtraceRegs) {
 	// io_uring can replace a descriptor and put it back with no syscall
 	// stop at all (a linked close and open), so once a ring has run in the
 	// trace no write's target can be proven (GapIOUringUntraced names it).
-	if churnHas(w.churn, int64(w.fd)) || p.ioUringUntraced > 0 || !p.sameFileAtExit(pid, w) {
+	if w.writeChurned() || p.ioUringUntraced > 0 || !p.sameFileAtExit(pid, w) {
 		p.namesUnproven++
 		p.noteNameEvent(pid, "write", fmt.Sprintf("unproven write: descriptor %d named %q when the write began, and a task sharing the descriptor table replaced it, or could have, before the write returned; the %d bytes are recorded against no file", w.fd, w.path, n))
 		return
@@ -2889,7 +2890,7 @@ func (p *ptraceContext) handleMapExit(pid int, regs unix.PtraceRegs) {
 		// attempt from the open that granted the write.
 		return
 	}
-	if churnHas(w.churn, int64(w.fd)) || p.ioUringUntraced > 0 || !p.sameFileAtExit(pid, w) {
+	if w.writeChurned() || p.ioUringUntraced > 0 || !p.sameFileAtExit(pid, w) {
 		p.namesUnproven++
 		p.noteNameEvent(pid, "mmap", fmt.Sprintf("unproven mapping: descriptor %d named %q when a shared mmap of it began, and a task sharing the descriptor table replaced it, or could have, before the mmap returned; the mapping is recorded against no file", w.fd, w.path))
 		return

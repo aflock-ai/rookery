@@ -501,6 +501,7 @@ func TestPtraceWrittenFileWithBackdatedMtimeIsAProduct(t *testing.T) {
 				}
 				if _, ok := out[p]; !ok {
 					t.Errorf("%s was written during the trace (mtime kept at %v) but is not a product", p, info.ModTime())
+					dumpNameEvents(t, rc)
 				}
 			}
 			// The copies were created by the command: what it found there was
@@ -695,5 +696,24 @@ func TestPtraceWrittenSlotFreedAndReusedIsNotProven(t *testing.T) {
 				t.Fatalf("a file made at the name after the written file was freed is a proven product")
 			}
 		})
+	}
+}
+
+// dumpNameEvents logs the tracer's name events and counters, which say why
+// a write the command made reached no record.
+func dumpNameEvents(t *testing.T, rc *CommandRun) {
+	t.Helper()
+	t.Logf("name races %d, names unproven %d", rc.ptraceNameRaces, rc.ptraceNamesUnproven)
+	for i := range rc.Processes {
+		for _, ev := range rc.Processes[i].SyscallEvents {
+			if ev.Detail != "" {
+				t.Logf("pid %d %s: %s", rc.Processes[i].ProcessID, ev.Syscall, ev.Detail)
+			}
+		}
+		if fo := rc.Processes[i].FileOps; fo != nil {
+			for _, w := range fo.Writes {
+				t.Logf("pid %d write %s %d bytes", rc.Processes[i].ProcessID, w.Path, w.Bytes)
+			}
+		}
 	}
 }
