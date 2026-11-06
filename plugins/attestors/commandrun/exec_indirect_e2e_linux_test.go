@@ -251,7 +251,12 @@ func TestNestedOuterVerdict(t *testing.T) {
 }
 
 func execIndirectScript(t *testing.T, mode string) {
-	dir := t.TempDir()
+	execIndirectScriptIn(t, mode, t.TempDir())
+}
+
+// execIndirectScriptIn is execIndirectScript with the script and its link in
+// dir, so a caller can put them on a filesystem of its choosing.
+func execIndirectScriptIn(t *testing.T, mode, dir string) {
 	script := filepath.Join(dir, "indirect.sh")
 	body := "#!/bin/sh\nexit 0\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {

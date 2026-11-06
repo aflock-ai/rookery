@@ -401,6 +401,13 @@ struct {
 // is the file's f_flags at security_file_open. Classified by f_flags, not by
 // task->in_execve: bprm_execve sets in_execve only after the file is open.
 #define CILOCK_FMODE_EXEC   0x20
+// FMODE_NOACCOUNT (include/linux/fs.h, 1 << 29 from v5.x through v7.0): the
+// file is the kernel's own and is not counted in nr_files. An overlayfs open
+// sets it on the backing file it opens on the real layer (backing_file_open,
+// with FMODE_BACKING beside it; open_with_fake_path before v6.5), and that
+// open passes security_file_open with the caller's f_flags, __FMODE_EXEC
+// included. Such a file is never the file a caller named.
+#define CILOCK_FMODE_NOACCOUNT (1U << 29)
 // PF_IO_WORKER (include/linux/sched.h): the task is an io-wq worker.
 #define CILOCK_PF_IO_WORKER 0x10
 
@@ -5434,7 +5441,14 @@ sfo_dpath(struct file *file)
     if (self_tgid && *self_tgid != 0 && cur_tgid == *self_tgid) return;
     if (!task_is_watched()) return;
 
-    if (BPF_CORE_READ(file, f_flags) & CILOCK_FMODE_EXEC) {
+    // An overlayfs exec open passes here twice: the overlay file, then the
+    // backing file on the real layer (FMODE_NOACCOUNT). Ringing both put two
+    // opens of the script before the interpreter and two of the interpreter
+    // before ld.so, so exec_emit never found the script as the first exec open
+    // and every #! exec in a container went undigested (execs-undigested).
+    // Only the file the exec itself holds is recorded.
+    if ((BPF_CORE_READ(file, f_flags) & CILOCK_FMODE_EXEC) &&
+        !(BPF_CORE_READ(file, f_mode) & CILOCK_FMODE_NOACCOUNT)) {
         struct exec_opens *eo = bpf_task_storage_get(&exec_open_ring,
             bpf_get_current_task_btf(), 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
         struct inode *ein = BPF_CORE_READ(file, f_inode);
