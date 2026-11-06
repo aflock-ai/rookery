@@ -93,6 +93,11 @@ func (rc *CommandRun) setKeepArgs(declared []string) error {
 // an element that is not exactly a declared string, a superstring or
 // near-miss included, is redacted as today ("Match rules" 1 and 2).
 //
+// A kept element still loses the value of every credential-named query
+// parameter (redact.URLQueryCredentials), read whole as the element is: the
+// exemption is from the userinfo scrub only, so a declaration cannot sign a
+// presigned URL's signature either.
+//
 // It returns the _meta.argvKept record, or nil when nothing was declared.
 func redactArgvKeeping(argv, keepArgs []string) *V02ArgvKept {
 	var rec *V02ArgvKept
@@ -103,25 +108,25 @@ func redactArgvKeeping(argv, keepArgs []string) *V02ArgvKept {
 		masked := redactSensitiveEnvValues(argv[i])
 		scrubbed := redact.URLCredentialsInArg(masked)
 		if rec != nil && scrubbed != masked && slices.Contains(keepArgs, masked) {
-			argv[i] = masked
+			argv[i] = redact.URLQueryCredentials(masked)
 			rec.CmdIndexes = append(rec.CmdIndexes, i)
 			continue
 		}
-		argv[i] = scrubbed
+		argv[i] = redact.URLQueryCredentials(scrubbed)
 	}
 	return rec
 }
 
 // recordedDeclarations is _meta.argvKept.declared: each declaration with the
-// values of sensitive environment variables masked, as every other string the
-// predicate signs is. A declaration that carries an environment secret matches
+// values of sensitive environment variables and of credential-named query
+// parameters masked, as every other string the predicate signs is. A declaration that carries an environment secret matches
 // nothing (rule 3), and its record must not publish that secret either,
 // whether or not any argv element matched. Sorted and deduplicated after the
 // mask, which can make two declarations equal.
 func recordedDeclarations(keepArgs []string) []string {
 	out := make([]string, len(keepArgs))
 	for i, s := range keepArgs {
-		out[i] = redactSensitiveEnvValues(s)
+		out[i] = redact.URLQueryCredentials(redactSensitiveEnvValues(s))
 	}
 	slices.Sort(out)
 	return slices.Compact(out)

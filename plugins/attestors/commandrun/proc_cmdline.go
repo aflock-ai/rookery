@@ -33,6 +33,10 @@ import (
 // top-level process has the same argv as cmd, so without this the password
 // redactArgv takes out of cmd would be signed again in Cmdlines[].
 //
+// Each element also loses the value of every credential-named query
+// parameter, read whole (redact.URLQueryCredentials): the joined line's text
+// pass ends such a value at the line, and here it ends at the element.
+//
 // An element whose redaction names no host ends in "******@". When another
 // element follows, a '/' is written after it, as the text scrub writes one,
 // so the next element is not read as the host.
@@ -52,7 +56,7 @@ func procCmdline(raw string) string {
 		last--
 	}
 	for i, arg := range args {
-		redacted := redact.URLCredentialsInArg(arg)
+		redacted := redact.URLQueryCredentials(redact.URLCredentialsInArg(arg))
 		if redacted != arg && i < last && strings.HasSuffix(redacted, redact.Marker+"@") {
 			redacted += "/"
 		}

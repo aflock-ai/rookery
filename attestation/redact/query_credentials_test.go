@@ -145,3 +145,21 @@ func TestURLQueryCredentialsKeepsNoTailAfterAnyByte(t *testing.T) {
 		}
 	}
 }
+
+func TestURLQueryCredentialsInText(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"rest of the line goes, next line stays", "GET https://h/x?token=t1 200 OK\nnext\n", "GET https://h/x?token=******\nnext\n"},
+		{"crlf", "a https://h/x?sig=s1 b\r\nnext", "a https://h/x?sig=******\r\nnext"},
+		{"lone cr", "https://h/x?sig=s1\rnext", "https://h/x?sig=******\rnext"},
+		{"a later param keeps its own boundary", "https://h/x?token=t1&a=1 rest\n", "https://h/x?token=******&a=1 rest\n"},
+		{"whitespace in an earlier param", "https://h/x?q=hello world&password=my secret\nok", "https://h/x?q=hello world&password=******\nok"},
+		{"one per line", "?token=a\n?token=b\n", "?token=******\n?token=******\n"},
+		{"no credential", "plain=1\nx=2\n", "plain=1\nx=2\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := URLQueryCredentialsInText(tc.in)
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, got, URLQueryCredentialsInText(got), "not idempotent")
+		})
+	}
+}

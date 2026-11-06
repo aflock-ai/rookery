@@ -153,3 +153,32 @@ func isCredentialParam(name string) bool {
 	}
 	return false
 }
+
+// URLQueryCredentialsInText applies URLQueryCredentials to free text, such as
+// a command's stdout or stderr, one line at a time. A credential's value then
+// runs to the next raw '&' or the end of its line, so the rest of that line
+// goes with it and the next line is kept. Read whole, one presigned URL in a
+// build log would take every byte after it up to the next '&', and no URL is
+// printed across a line break. Whitespace inside a line does not end a value,
+// for the reason URLQueryCredentials gives; this is a stricter boundary than
+// URLCredentialsInText's, which ends a URL at any whitespace.
+func URLQueryCredentialsInText(text string) string {
+	if !strings.Contains(text, "=") {
+		return text
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	for len(text) > 0 {
+		end := strings.IndexAny(text, "\n\r")
+		if end < 0 {
+			end = len(text)
+		}
+		out.WriteString(URLQueryCredentials(text[:end]))
+		if end < len(text) {
+			out.WriteByte(text[end]) // the line break itself is never redacted
+			end++
+		}
+		text = text[end:]
+	}
+	return out.String()
+}

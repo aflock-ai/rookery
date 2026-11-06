@@ -5147,9 +5147,13 @@ func redactSensitiveEnvValuesInCmdline(raw string) string {
 //     A credentialed proxy lives under HTTP_PROXY, which is not a secret
 //     name, and a password typed into "curl -x http://u:pw@proxy" was never
 //     in the environment at all. This is the rule the environment attestor
-//     applies to the values it records, read word by word over text.
+//     applies to the values it records, read word by word over text;
+//   - the value of a query parameter named for a credential, as a presigned
+//     URL's X-Amz-Signature is (redact.URLQueryCredentialsInText). Such a
+//     value runs to the next '&' or the end of its line, so the rest of that
+//     line goes with it.
 func redactOutput(s string) string {
-	return redact.URLCredentialsInText(redactSensitiveEnvValues(s))
+	return redact.URLQueryCredentialsInText(redact.URLCredentialsInText(redactSensitiveEnvValues(s)))
 }
 
 // redactArgv masks sensitive env-var values out of an argv slice in place. Used
