@@ -1003,6 +1003,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 			commandrun.WithScriptCapture(scriptCapture),
 			commandrun.WithTraceFileContent(ro.TraceFileContent),
 			commandrun.WithInheritCIOIDCCredentials(ro.InheritCIOIDCCredentials),
+			commandrun.WithWithholdSignerCredentials(signerReadsEnvCredentials(signerProviders)),
 		}
 		if jsonOutput {
 			cmdOpts = append(cmdOpts, commandrun.WithSilent(true))
@@ -2337,6 +2338,16 @@ func isContainerRuntimeSocket(path string) bool {
 		return true
 	}
 	return false
+}
+
+// signerReadsEnvCredentials reports whether a selected signer authenticates
+// with credentials from cilock's environment (the kms provider's AWS chain or
+// VAULT_TOKEN, the vault signer), which the wrapped command must then not
+// inherit: holding them, it could have the key sign anything.
+func signerReadsEnvCredentials(signerProviders map[string]struct{}) bool {
+	_, kms := signerProviders["kms"]
+	_, vault := signerProviders["vault"]
+	return kms || vault
 }
 
 // signerKind names the selected signer provider (file, fulcio, kms, spiffe…)

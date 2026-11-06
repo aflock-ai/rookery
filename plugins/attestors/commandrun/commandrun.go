@@ -2207,6 +2207,8 @@ type CommandRun struct {
 	childEnv0 []string
 	// inheritCIOIDC is WithInheritCIOIDCCredentials: the explicit opt-out.
 	inheritCIOIDC bool
+	// withholdSignerCreds is WithWithholdSignerCredentials.
+	withholdSignerCreds bool
 
 	// keepArgs is --attestor-command-run-keep-arg: the argv elements the
 	// URL-userinfo scrub leaves as they are, sorted and deduplicated

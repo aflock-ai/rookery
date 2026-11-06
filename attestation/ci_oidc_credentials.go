@@ -79,6 +79,10 @@ type ChildEnvRecord struct {
 	// Scrubbed lists the variable NAMES (never values) that were withheld from
 	// the step, sorted.
 	Scrubbed []string `json:"scrubbed,omitempty"`
+	// SignerCredentials is ChildEnvSignerCredentialsWithheld when the KMS or
+	// Vault signer's environment credentials (SignerCredentialEnvVars) were
+	// withheld from the step. Empty means the step inherited them.
+	SignerCredentials string `json:"signerCredentials,omitempty"`
 }
 
 // ChildEnviron returns the environment for a wrapped step built from base:
@@ -96,7 +100,9 @@ func ChildEnviron(base []string, inherit bool) ([]string, *ChildEnvRecord) {
 
 // Merge folds another record for the same step into r: the scrubbed names are
 // unioned, and "inherited" wins, because one inheriting sub-step is enough for
-// the step to hold the credential. A nil r is returned as a copy of other.
+// the step to hold the credential. For the same reason SignerCredentials stays
+// "withheld" only when both records say so. A nil r is returned as a copy of
+// other.
 func (r *ChildEnvRecord) Merge(other *ChildEnvRecord) *ChildEnvRecord {
 	if other == nil {
 		return r
@@ -108,6 +114,9 @@ func (r *ChildEnvRecord) Merge(other *ChildEnvRecord) *ChildEnvRecord {
 	}
 	if other.CIOIDCCredentials == ChildEnvCIOIDCInherited {
 		r.CIOIDCCredentials = ChildEnvCIOIDCInherited
+	}
+	if other.SignerCredentials != r.SignerCredentials {
+		r.SignerCredentials = ""
 	}
 	for _, n := range other.Scrubbed {
 		if !slices.Contains(r.Scrubbed, n) {

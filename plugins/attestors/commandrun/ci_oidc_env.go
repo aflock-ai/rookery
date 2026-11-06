@@ -58,8 +58,22 @@ func (rc *CommandRun) ChildEnv() *V02ChildEnv {
 // from there.
 func (rc *CommandRun) childEnviron(base []string) []string {
 	env, rec := attestation.ChildEnviron(base, rc.inheritCIOIDC)
+	if rc.withholdSignerCreds {
+		env = attestation.WithholdSignerCredentials(env, rec)
+	}
 	rc.childEnv = rec
 	return env
+}
+
+// WithWithholdSignerCredentials withholds the KMS and Vault signers'
+// environment credentials (attestation.SignerCredentialEnvVars: AWS_* and
+// VAULT_TOKEN) from the wrapped command. Set it when the run signs with such
+// a signer: a command holding them can make the same key sign anything. The
+// signed predicate records it as _meta.childEnv.signerCredentials = "withheld".
+func WithWithholdSignerCredentials(withhold bool) Option {
+	return func(cr *CommandRun) {
+		cr.withholdSignerCreds = withhold
+	}
 }
 
 // scrubCIOIDCCredentials is attestation.ScrubCIOIDCCredentials.
