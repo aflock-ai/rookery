@@ -1094,6 +1094,14 @@ type ProcessInfo struct {
 	// mergeFanotifyDigests matches it with fanotify's queue order to tell a
 	// writer's read-back after its own close-write (writerReadsAfterClose).
 	openOrder map[string][]openOrder
+	// listenerPID is the process's number in cilock's own pid namespace, the
+	// number fanotify reports for it (pid_vnr of the reader), when the tracer
+	// records the kernel-global tgid as ProcessID and the two differ: cilock
+	// run in a container with its own pid namespace. 0 when the numbers agree
+	// or the kernel could not read it (eBPF ns_tgid 0). Not attested.
+	// mergeFanotifyDigests joins the handler's per-pid open order by it
+	// (fanotifyPID).
+	listenerPID int
 	// digestFrom is, per path with a digest in OpenedFiles, the file that
 	// digest was hashed from when the tracer knows it (an identity-checked
 	// eBPF hash, or fanotify's file for its digest). Not attested.

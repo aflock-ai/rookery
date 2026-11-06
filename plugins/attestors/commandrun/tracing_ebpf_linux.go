@@ -759,7 +759,11 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		// of the opens writerReadsAfterClose matches.
 		if !ev.IsPathOnly() {
 			pctx.mu.Lock()
-			pctx.getProcInfo(processOf(ev.PID, ev.TGID)).noteOpenOrder(ev.Path, openOrder{
+			rec := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
+			// fanotify names this process by its number in cilock's pid
+			// namespace; in a container that is not the global tgid.
+			rec.noteListenerPID(ev.NsTGID)
+			rec.noteOpenOrder(ev.Path, openOrder{
 				ts: ev.TimestampNs, tid: int(ev.PID), read: !ev.IsWriteOnly(), write: isWriteIntentFlags(ev.Flags),
 				id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.Gen},
 			})

@@ -2994,6 +2994,25 @@ func (rec *ProcessInfo) noteWriteOpen(path string) {
 	rec.writeOpens[path] = struct{}{}
 }
 
+// noteListenerPID records the process's number in cilock's pid namespace
+// (ProcessInfo.listenerPID). 0, or the number ProcessID already holds,
+// records nothing.
+func (rec *ProcessInfo) noteListenerPID(ns uint32) {
+	if ns != 0 && int(ns) != rec.ProcessID {
+		rec.listenerPID = int(ns)
+	}
+}
+
+// fanotifyPID is the number fanotify reports for this process: its number in
+// cilock's pid namespace where the tracer saw one that differs from
+// ProcessID, else ProcessID.
+func (rec *ProcessInfo) fanotifyPID() int {
+	if rec.listenerPID != 0 {
+		return rec.listenerPID
+	}
+	return rec.ProcessID
+}
+
 // noteOpenOrder records one open of path (ProcessInfo.openOrder).
 func (rec *ProcessInfo) noteOpenOrder(path string, o openOrder) {
 	if rec.openOrder == nil {

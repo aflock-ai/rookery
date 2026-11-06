@@ -500,7 +500,9 @@ func recordedKeys[V any](m map[string]V) map[string]V {
 // on GitHub's Azure runner when fanotify is on and the write-tap fails).
 //
 // closedReaders holds, per path the handler saw closed after a write, the
-// pids whose every open of it came after the last close-write
+// pids (as fanotify reports them: ProcessInfo.fanotifyPID, cilock's own pid
+// namespace, not the kernel-global tgid the eBPF tracer records as ProcessID)
+// whose every open of it came after the last close-write
 // (fanotify.Handler.ReadersAfterClose). For such a path the handler's digest
 // is of an open queued after that close-write, re-read at harvest, so those
 // pids read those bytes and take it, unless they opened the path with write
@@ -559,7 +561,7 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 		if p.wroteOpen(path) {
 			return scoped[path] && order.writerReadsAfterClose(p, path)
 		}
-		return !scoped[path] || closedReaders[path][p.ProcessID]
+		return !scoped[path] || closedReaders[path][p.fanotifyPID()]
 	}
 	claim := func(path string) {
 		if _, ok := dsCache[path]; !ok {
@@ -741,7 +743,7 @@ func (o *fanotifyOrder) writerReadsAfterClose(p *ProcessInfo, path string) bool 
 		return false
 	}
 	recs := p.openOrder[path]
-	seqs := o.opens[path][p.ProcessID]
+	seqs := o.opens[path][p.fanotifyPID()]
 	if len(recs) == 0 || len(recs) != len(seqs) {
 		return false
 	}
@@ -780,7 +782,7 @@ func readsTheTraceMissed(processes []ProcessInfo, dsCache map[string]cryptoutil.
 	}
 	byPid := make(map[int]int, len(processes))
 	for i := range processes {
-		byPid[processes[i].ProcessID] = i
+		byPid[processes[i].fanotifyPID()] = i
 	}
 	added := 0
 	for path, readers := range order.readers {
