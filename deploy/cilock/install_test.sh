@@ -96,7 +96,9 @@ fail() { # $1 = case label, $2 = reason; prints the installer's stderr from the 
 }
 
 # A fake "cilock" binary packed into the release tarball.
-printf '#!/bin/sh\necho "cilock %s"\n' "$VERSION" > "$work/cilock"
+# The first line `cilock version` prints, as the real binary prints it
+# (cilock 4.7.1-rc.1: "cilock 4.7.1-rc.1", no leading v).
+printf '#!/bin/sh\necho "cilock %s"\n' "$VERSION_CLEAN" > "$work/cilock"
 chmod +x "$work/cilock"
 
 # macOS `mktemp -d` ignores TMPDIR, so a shim pins the installer's staging
@@ -291,14 +293,25 @@ sign_bundle() {
 GOOD_BUNDLE="$pki/good.bundle"
 sign_bundle "$work/cilock" "$GOOD_BUNDLE"
 # The bad bundles case 13 serves, each with the refusal it must produce.
-SB_SAN="${IDENTITY%tags/}heads/main" sign_bundle "$work/cilock" "$pki/b-main-ref.bundle"
+# Every release is dispatched on main (release-policy-resign.md), so its
+# certificate names refs/heads/main, not the tag: the installer takes it, and
+# binds the version through the verified binary's own `cilock version`.
+MAIN_SIGNER="${IDENTITY%tags/}heads/main"
+MAIN_BUNDLE="$pki/main-ref.bundle"
+SB_SAN="$MAIN_SIGNER" sign_bundle "$work/cilock" "$MAIN_BUNDLE"
+# A genuinely signed binary of ANOTHER release, served as this one: the
+# rollback the tag in the SAN used to stop. Signed both ways.
+mkdir -p "$work/older"; printf '#!/bin/sh\necho "cilock 9.9.8-test"\n' > "$work/older/cilock"; chmod +x "$work/older/cilock"
+SB_SAN="$MAIN_SIGNER" sign_bundle "$work/older/cilock" "$pki/older-main.bundle"
+SB_SAN="$IDENTITY$VERSION" sign_bundle "$work/older/cilock" "$pki/older-tag.bundle"
 SB_SAN="${IDENTITY}v9.9.8-test" sign_bundle "$work/cilock" "$pki/b-other-tag.bundle"
+SB_SAN="${MAIN_SIGNER%main}feature" sign_bundle "$work/cilock" "$pki/b-other-branch.bundle"
 SB_SAN="${IDENTITY/testifysec\/judge/evil/judge}$VERSION" sign_bundle "$work/cilock" "$pki/b-other-repo.bundle"
 SB_ISSUER="https://issuer.example" sign_bundle "$work/cilock" "$pki/b-issuer.bundle"
 SB_CA=evil sign_bundle "$work/cilock" "$pki/b-evil-ca.bundle"
 SB_CLAIM_TIME=1700000000 sign_bundle "$work/cilock" "$pki/b-forged-time.bundle"
 SB_TIME=1000000000 sign_bundle "$work/cilock" "$pki/b-before-cert.bundle"
-bad_bundles="main-ref:signer is not|other-tag:signer is not|other-repo:signer is not|issuer:issuer is not|evil-ca:not issued by the pinned|forged-time:signed entry timestamp does not verify|before-cert:not valid when Rekor logged it"
+bad_bundles="other-branch:signer is not|other-tag:signer is not|other-repo:signer is not|issuer:issuer is not|evil-ca:not issued by the pinned|forged-time:signed entry timestamp does not verify|before-cert:not valid when Rekor logged it"
 
 # A darwin host for case 14: uname says Darwin/arm64, and codesign answers as
 # FAKE_CODESIGN says: adhoc (Go's linker signature only), devid (TestifySec's
@@ -738,6 +751,36 @@ for sh in "${shells[@]}"; do
   tar -C "$work/swap" -czf "$dist/dl/$VERSION/$ARCHIVE" cilock
   sed -i.bak "s/\"sha256\":\"[0-9a-f]*\"/\"sha256\":\"$(sha_of "$dist/dl/$VERSION/$ARCHIVE")\"/" "$dist/dl/manifest.json"
   sig_refuses swapped "is not the signed one"
+  # Signed by the release workflow on main: installs, and says which signer.
+  build_dist "$dist" with-manifest-sha
+  cp "$MAIN_BUNDLE" "$bundle"
+  rm -f "$bin/cilock"
+  if ! run_install "$dist" "$bin" || [ ! -x "$bin/cilock" ]; then
+    fail "13/main-ref/$sh" "a release signed by the release workflow on main did not install"
+  elif ! grep -qF "signature: signer is $MAIN_SIGNER" "$work/err" \
+    || ! grep -qF "version: cilock reports $VERSION_CLEAN, the version requested" "$work/err"; then
+    fail "13/main-ref/$sh" "installed, but did not print the signer and the version check"
+  else
+    pass "13/main-ref/$sh" "installed a release signed on main, version bound by the binary"
+  fi
+  # Another release's genuinely signed binary, served as this version, under
+  # either signer: refused by the version the binary reports.
+  for older in older-main older-tag; do
+    build_dist "$dist" with-manifest-sha
+    tar -C "$work/older" -czf "$dist/dl/$VERSION/$ARCHIVE" cilock
+    sed -i.bak "s/\"sha256\":\"[0-9a-f]*\"/\"sha256\":\"$(sha_of "$dist/dl/$VERSION/$ARCHIVE")\"/" "$dist/dl/manifest.json"
+    cp "$pki/$older.bundle" "$bundle"
+    rm -f "$bin/cilock"
+    if run_install "$dist" "$bin" || [ -e "$bin/cilock" ]; then
+      fail "13/$older/$sh" "installed another release's binary as $VERSION"
+    elif ! grep -qF "cilock reports 9.9.8-test, not the requested $VERSION_CLEAN" "$work/err"; then
+      fail "13/$older/$sh" "refused, but not by the version check"
+    elif staging_left; then
+      fail "13/$older/$sh" "left its staging directory behind after a refusal"
+    else
+      pass "13/$older/$sh" "refused another release's signed binary served as $VERSION"
+    fi
+  done
   build_dist "$dist" with-manifest-sha
   rm -f "$bundle"
   sig_refuses no-bundle "no Sigstore bundle"

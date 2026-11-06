@@ -120,8 +120,13 @@ kBbmLSGtks4L3qX6yYY0zufBnhC8Ur/iy55GhWP/9A/bY2LhC30M9+RYtw==
 REKOR_LOG_ID=c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d
 # END pinned trust root
 
-# Who must have signed: the release workflow, run for the tag being installed.
+# Who must have signed: the release workflow, run for the tag being installed,
+# or run on main, where every release is now dispatched with the tag as input
+# (docs/design/planned/release-policy-resign.md). A main-ref certificate does
+# not name the version, so the version is bound by the verified binary itself:
+# its `cilock version` must equal the version requested (check_version).
 RELEASE_SIGNER='https://github.com/testifysec/judge/.github/workflows/release-fanout.yml@refs/tags/'
+RELEASE_SIGNER_MAIN='https://github.com/testifysec/judge/.github/workflows/release-fanout.yml@refs/heads/main'
 RELEASE_ISSUER='https://token.actions.githubusercontent.com'
 # A Developer ID Application certificate, anchored at Apple, for TestifySec's team.
 APPLE_TEAM_ID='BV6FQB74F8'
@@ -264,6 +269,22 @@ leaf_signed_by() {
   openssl dgst -sha384 -verify "$d/issuer.pub" -signature "$d/leaf-cert.sig" "$d/tbs.der" >/dev/null 2>&1
 }
 
+# check_version BINARY VERSION runs the binary, whose signature has already
+# been verified, and dies unless the first line of its `cilock version` is
+# exactly "cilock VERSION". The signature proves the release workflow built
+# it; this proves it is the release requested, so a genuinely signed older
+# binary served under a newer version is refused (a rollback).
+check_version() {
+  reported="$(CILOCK_SKIP_VERSION_CHECK=true CILOCK_NO_TELEMETRY=1 "$1" version 2>/dev/null | sed -n 1p)" \
+    || reported=""
+  if [ "$reported" != "cilock $2" ]; then
+    shown="${reported#cilock }"
+    [ -n "$shown" ] || shown="no version"
+    die "version check failed: cilock reports ${shown}, not the requested $2"
+  fi
+  log "  version: cilock reports $2, the version requested"
+}
+
 # verify_bundle BINARY BUNDLE VERSION DIR checks the Sigstore bundle the
 # release workflow made for BINARY, offline, against the pinned trust root,
 # and dies on the first check that fails. Each value it relies on is either
@@ -322,8 +343,11 @@ verify_bundle() {
   san="$(printf '%s\n' "$text" | cert_field 'X509v3 Subject Alternative Name:')"
   issuer="$(printf '%s\n' "$text" | cert_field '1.3.6.1.4.1.57264.1.1:')"
   eku="$(printf '%s\n' "$text" | cert_field 'X509v3 Extended Key Usage:')"
-  [ "$san" = "URI:${want_signer}" ] \
-    || die "signature check failed: the signer is not ${want_signer} (the certificate names ${san})"
+  case "$san" in
+    "URI:${want_signer}") ;;
+    "URI:${RELEASE_SIGNER_MAIN}") want_signer="$RELEASE_SIGNER_MAIN" ;;
+    *) die "signature check failed: the signer is not ${want_signer} or ${RELEASE_SIGNER_MAIN} (the certificate names ${san})" ;;
+  esac
   [ "$issuer" = "$RELEASE_ISSUER" ] \
     || die "signature check failed: the signer's OIDC issuer is not ${RELEASE_ISSUER} (the certificate names ${issuer})"
   [ "$eku" = "Code Signing" ] || die "signature check failed: the certificate is not for code signing"
@@ -554,6 +578,7 @@ main() {
   fi
   [ "$signed" -eq 1 ] \
     || die "cilock ${version} for ${os}/${arch} carries no signature (no Sigstore bundle, no Developer ID); refusing"
+  check_version "${tmpdir}/cilock" "$version_clean"
 
   log "  installing to ${bin_dir}/cilock"
   if [ "$use_sudo" = 1 ]; then
