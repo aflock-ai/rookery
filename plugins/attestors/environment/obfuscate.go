@@ -73,7 +73,18 @@ func ObfuscateEnvironmentArray(variables []string, obfuscateList map[string]stru
 			}
 		}
 
-		// Outside the exclude check on purpose: see redact.URLCredentials.
-		onAllowed(key, redact.URLCredentials(val), v)
+		// Outside the exclude check on purpose: see redactValue.
+		onAllowed(key, redactValue(val), v)
 	}
+}
+
+// redactValue removes the credentials a value carries by its SHAPE, whatever
+// its key: the userinfo of a URL (redact.URLCredentials) and the value of a
+// query parameter named for a credential, as a presigned URL's signature is
+// (redact.URLQueryCredentials). It runs for every key, in every capture mode,
+// whether or not the key list is enabled or the key is allowed by name:
+// allowing a key corrects a false positive of the name heuristic, and these
+// rules have no name to be wrong about.
+func redactValue(val string) string {
+	return redact.URLQueryCredentials(redact.URLCredentials(val))
 }
