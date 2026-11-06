@@ -19,6 +19,7 @@ package commandrun
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -169,6 +170,30 @@ func TestTraceV02HydrateRefusesEveryTamperedBody(t *testing.T) {
 		_, err := decodeSkeleton(t, mustJSON(t, skel)).HydrateTrace(bad)
 		require.ErrorIs(t, err, attestation.ErrTraceMismatch, name)
 	}
+}
+
+// An older tracer recorded writes of math.MaxInt bytes (73 in vulnhash-build's
+// Packagist fixture, testdata/trace-detached.json). Summed per file they
+// wrapped negative, and marshalTraceV02 refused its own body, so the run
+// could not sign its split at all. The sum saturates at math.MaxInt: a total
+// that large is "at least this much", never a wrapped or refused one. A
+// negative count is no size, as a call of unknown size is.
+func TestTraceV02WriteBytesSaturateInsteadOfWrapping(t *testing.T) {
+	rc := syntheticTrace(1, 1, 0, "")
+	w := func(n int) FileWrite {
+		return FileWrite{Path: "/cache/x.zip", Bytes: n, Timestamp: "2026-11-04T12:00:00Z", dev: 1, ino: 2}
+	}
+	rc.Processes[0].FileOps = &FileActivity{Writes: []FileWrite{w(math.MaxInt), w(math.MaxInt), w(5), w(-1)}}
+	body, skeleton := splitV02(t, rc)
+
+	view, err := decodeSkeleton(t, skeleton).HydrateTrace(body)
+	require.NoError(t, err)
+	require.Equal(t, []FileWrite{{Path: "/cache/x.zip", Bytes: math.MaxInt, dev: 1, ino: 2, calls: 4}},
+		view.(*CommandRun).Processes[0].FileOps.Writes)
+
+	// Re-encoding the hydrated run gives the signed body back, byte for byte.
+	again, _ := splitV02(t, view.(*CommandRun))
+	require.Equal(t, string(body), string(again))
 }
 
 func TestTraceV02SchemaDescribesTheArrayForm(t *testing.T) {

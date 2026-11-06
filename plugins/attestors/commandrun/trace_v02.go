@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 
@@ -149,7 +150,7 @@ func marshalTraceV02(v02 *V02Predicate) ([]byte, *V02Predicate, error) {
 					tfo.Writes = append(tfo.Writes, V02WriteSet{PathID: id, Dev: w.dev, Ino: w.ino})
 				}
 				tfo.Writes[j].Calls += max(w.calls, 1)
-				tfo.Writes[j].Bytes += w.Bytes
+				tfo.Writes[j].Bytes = addWriteBytes(tfo.Writes[j].Bytes, w.Bytes)
 			}
 			tproc.FileOps = tfo
 		}
@@ -165,6 +166,20 @@ func marshalTraceV02(v02 *V02Predicate) ([]byte, *V02Predicate, error) {
 		return nil, nil, fmt.Errorf("internal: the trace/v0.2 body does not decode: %w", err)
 	}
 	return body, view, nil
+}
+
+// addWriteBytes adds one write's count to a set's total. The total saturates
+// at math.MaxInt rather than wrap (an older tracer recorded math.MaxInt for a
+// single write, and two of them to one file made the body refuse itself), and
+// a negative count adds nothing, as a call of unknown size does.
+func addWriteBytes(total, n int) int {
+	if n <= 0 {
+		return total
+	}
+	if total > math.MaxInt-n {
+		return math.MaxInt
+	}
+	return total + n
 }
 
 // decodeTraceBody reads a companion body of either version into the v0.2
