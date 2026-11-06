@@ -53,6 +53,12 @@ type loadPrefetch struct {
 	mountOnce sync.Once
 	mount     uint64
 
+	// simpleDname is simple_dname's address (the open hook's kprobe names
+	// alloc_file_pseudo files by it), read beside mount_lock.
+	simpleDname chan uint64
+	dnameOnce   sync.Once
+	dname       uint64
+
 	// caches holds the BTF cache of each heavy program's load. A cache is
 	// used by one load only: one decoder shared between concurrent loads is
 	// not safe.
@@ -60,8 +66,10 @@ type loadPrefetch struct {
 }
 
 func startLoadPrefetch() *loadPrefetch {
-	p := &loadPrefetch{mountLock: make(chan uint64, 1), caches: make(map[string]*btf.Cache, len(heavyPrograms))}
+	p := &loadPrefetch{mountLock: make(chan uint64, 1), simpleDname: make(chan uint64, 1),
+		caches: make(map[string]*btf.Cache, len(heavyPrograms))}
 	go func() { p.mountLock <- kallsymsAddr("/proc/kallsyms", KnameMountLockSymbol) }()
+	go func() { p.simpleDname <- kallsymsTextAddr("/proc/kallsyms", KnameSimpleDnameSymbol) }()
 	for name := range heavyPrograms {
 		c := btf.NewCache()
 		p.caches[name] = c
@@ -74,6 +82,12 @@ func startLoadPrefetch() *loadPrefetch {
 func (p *loadPrefetch) MountLockAddr() uint64 {
 	p.mountOnce.Do(func() { p.mount = <-p.mountLock })
 	return p.mount
+}
+
+// SimpleDnameAddr is simple_dname's address, 0 when it cannot be found.
+func (p *loadPrefetch) SimpleDnameAddr() uint64 {
+	p.dnameOnce.Do(func() { p.dname = <-p.simpleDname })
+	return p.dname
 }
 
 // cacheFor is the BTF cache for the load of group: the warmed one of a heavy

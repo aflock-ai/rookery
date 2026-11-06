@@ -183,13 +183,11 @@ func TestEBPFPreemptedProgramsLoseNothing(t *testing.T) {
 
 // preemptCountedOnly is a ProbeEventsMissedBy key whose program has no twin,
 // so a preemptible kernel can skip it and the trace counts what it skipped:
-// the fork and path-identity programs, security_file_open's path stash
-// (bpf_d_path is for tracing programs only), and the exec tracepoint where
-// the capture keeps it (before 6.7, where a kprobe twin's skips go
-// uncounted).
+// the fork and path-identity programs, and the exec tracepoint where the
+// capture keeps it (before 6.7, where a kprobe twin's skips go uncounted).
 func preemptCountedOnly(key string) bool {
 	for _, p := range []string{"tracing:fentry/security_path_", "tracing:fentry/wake_up_new_task", "tracing:tp_btf/sched_process_",
-		"tracing:raw_tp/sched_process_fork", "tracing:fentry/security_file_open"} {
+		"tracing:raw_tp/sched_process_fork"} {
 		if strings.HasPrefix(key, p) {
 			return true
 		}

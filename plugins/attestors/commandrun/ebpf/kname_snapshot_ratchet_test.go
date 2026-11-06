@@ -137,9 +137,11 @@ func TestEveryKernelNameWalkReadsOneSnapshotCheckedOnce(t *testing.T) {
 			t.Errorf("line %d (%s): resets the step records outside kname_snap: %s", l.n, l.fn, l.code)
 		}
 	}
-	// Each of these is called only where the invariant allows.
-	allowed := map[string]string{"kname_walk": "kname_record", "kname_snap": "kname_record", "kname_holds": "kname_record"}
-	for callee, caller := range allowed {
+	// Each of these is called only where the invariant allows: the two
+	// walkers, kname_record (the path identities) and sfo_kname_stash (the
+	// open's path stash, from the security_file_open kprobe).
+	walkers := map[string]bool{"kname_record": true, "sfo_kname_stash": true}
+	for _, callee := range []string{"kname_walk", "kname_snap", "kname_holds"} {
 		re := knameCall(callee)
 		calls := 0
 		for _, l := range lines {
@@ -147,8 +149,8 @@ func TestEveryKernelNameWalkReadsOneSnapshotCheckedOnce(t *testing.T) {
 				continue
 			}
 			calls++
-			if l.fn != caller {
-				t.Errorf("line %d (%s): calls %s; only %s may", l.n, l.fn, callee, caller)
+			if !walkers[l.fn] {
+				t.Errorf("line %d (%s): calls %s; only kname_record and sfo_kname_stash may", l.n, l.fn, callee)
 			}
 		}
 		if calls == 0 {
@@ -178,6 +180,14 @@ func TestEveryKernelNameWalkReadsOneSnapshotCheckedOnce(t *testing.T) {
 	// Every walk takes the snapshot.
 	if sig := firstLine(in("kname_walk"), regexp.MustCompile(`^kname_walk\(struct kname_scratch \*s,`)); sig == 0 {
 		t.Error("kname_walk does not take the snapshot (struct kname_scratch *s) as its first argument")
+	}
+	// In sfo_kname_stash: snapshot, one walk, then one check, and the stash
+	// is written only after it.
+	stash := in("sfo_kname_stash")
+	sSnap, sWalk, sHolds := firstLine(stash, knameCall("kname_snap")), firstLine(stash, knameCall("kname_walk")), firstLine(stash, knameCall("kname_holds"))
+	sWrite := firstLine(stash, regexp.MustCompile(`bpf_map_update_elem\(&d_path_stash`))
+	if sSnap == 0 || !(sSnap < sWalk && sWalk <= sHolds && sHolds < sWrite) || lastLine(stash, knameCall("kname_walk")) != sWalk {
+		t.Errorf("sfo_kname_stash must snapshot (line %d), walk once (%d), check (%d), then stash (%d)", sSnap, sWalk, sHolds, sWrite)
 	}
 	// In kname_record: snapshot first, every walk, then one check, and the
 	// KNAME bits are set only after it.

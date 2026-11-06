@@ -33,7 +33,7 @@ import (
 // for on amd64, twins included: a fully loaded object.
 func planObject() map[string]bool {
 	have := map[string]bool{
-		"fentry_security_file_open": true, "fentry_security_file_open_dpath": true,
+		"fentry_security_file_open":       true,
 		"fentry_security_file_permission": true, "tp_btf_sched_process_fork": true,
 		"fentry_wake_up_new_task": true, execTracepointProgram: true, "fentry___fput": true,
 		"tp_btf_sched_switch": true, rawTpSysEnterProgram: true, rawTpSysExitProgram: true,
@@ -128,7 +128,7 @@ func TestTracingAttachPlanTakesEachHooksFirstChoice(t *testing.T) {
 			returnFexitName("kretprobe_unlinkat_x64"),
 		},
 		[]string{
-			"fentry_security_file_open_dpath", "kprobe_security_file_open",
+			"kprobe_security_file_open",
 			"fentry_open_x64", "fexit_open_x64",
 			returnFexitName("kretprobe_openat_x64"), returnFexitName("kretprobe_mmap_x64"),
 			"ksession_vfs_write", rawTpSysEnterProgram,
@@ -137,14 +137,14 @@ func TestTracingAttachPlanTakesEachHooksFirstChoice(t *testing.T) {
 
 // On a kernel that can preempt one, a hook with a loaded twin tries the twin
 // first (attachBornKprobe, attachTracing), the open capture is rank 2, which
-// covers the native open wrappers, and security_file_open keeps only its
-// path-stash fentry beside the kprobe.
+// covers the native open wrappers, and security_file_open is its kprobe
+// alone.
 func TestTracingAttachPlanLeavesTwinFirstHooksToTheirTwins(t *testing.T) {
 	have := planObject()
 	plan := tracingAttachPlan(planInput(have, true, OpenCapture{Rank: openCaptureRawTp}))
 	wantIn(t, plan,
 		[]string{
-			"fentry_security_file_open_dpath", "fexit_drop_nlink", "fentry_security_path_unlink",
+			"fexit_drop_nlink", "fentry_security_path_unlink",
 			"tp_btf_sched_process_fork", "fentry_wake_up_new_task", "tp_btf_sched_switch",
 			returnFexitName("kretprobe_openat_ia32"), returnFexitName("kretprobe_unlinkat_x64"),
 		},

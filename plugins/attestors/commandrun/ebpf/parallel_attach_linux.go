@@ -153,9 +153,7 @@ func tracingAttachPlan(in tracingPlanInput) []string {
 		add(name)
 	}
 
-	if bornTwinFirst(BornHookOpen) {
-		add("fentry_security_file_open_dpath")
-	} else {
+	if !bornTwinFirst(BornHookOpen) {
 		add("fentry_security_file_open")
 	}
 	if !bornTwinFirst(BornHookPerm) {

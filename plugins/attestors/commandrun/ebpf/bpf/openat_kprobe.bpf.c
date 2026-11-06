@@ -2516,7 +2516,8 @@ pathop_ident_commit(struct pathop_ident *id)
 // longer than NAME_MAX, an unhashed (unlinked) or disconnected dentry, or a
 // chain that reaches the namespace's root without passing the task's root
 // (an object outside a chroot) fails: d_path would name the first
-// "(deleted)" and the last unreachable.
+// "(deleted)" and the last unreachable. The open stash alone takes d_path's
+// name for an unlinked leaf (leaf_ok), " (deleted)" included.
 
 #define KNAME_PATH  1 // path holds the kernel's name of the source / target (link: the new name)
 #define KNAME_PATH2 2 // path2 holds the kernel's name of the rename destination
@@ -2539,11 +2540,13 @@ struct qstr___kname {
     const unsigned char *name;
 };
 struct hlist_bl_node___kname { void *next; void **pprev; };
+struct dentry_operations___kname { void *d_dname; };
 struct dentry___kname {
     struct seqcount_spinlock___kname d_seq;
     struct hlist_bl_node___kname d_hash;
     struct dentry___kname *d_parent;
     struct qstr___kname d_name;
+    const struct dentry_operations___kname *d_op;
 };
 struct vfsmount___kname { struct dentry___kname *mnt_root; };
 struct mount___kname {
@@ -2580,6 +2583,10 @@ struct kname_scratch {
     __u64 fs, root_d, root_m;
     __u32 fseq, mseq, mseq_ok;
     __u32 crossed;           // some walk of this mutation crossed a mount
+    // leaf_ok: the next step may name an unhashed (unlinked) dentry; only the
+    // open stash sets it, for its walk's first step, and only for a leaf it
+    // has already found unlinked.
+    __u32 leaf_ok;
     __u64 fence, fenced;     // kname_fence's atomic target and its fetched value
 };
 #define KV(x) (*(volatile typeof(x) *)&(x))
@@ -2606,9 +2613,23 @@ kname_fence(struct kname_scratch *s)
 #endif
 }
 
+// One scratch per walking program (KNAME_SLOT_*). A trampoline program runs
+// with migration disabled but preemption on: a task preempted halfway through
+// a walk keeps its scratch, and a different program walking on the same CPU
+// in the meantime would overwrite it, and the first walk would then check
+// and record the second's dentries as its own name. A program never runs
+// twice at once on one CPU (its recursion guard skips the second), so a slot
+// of its own is never shared.
+#define KNAME_SLOT_RENAME 0
+#define KNAME_SLOT_UNLINK 1
+#define KNAME_SLOT_RMDIR  2
+#define KNAME_SLOT_CHMOD  3
+#define KNAME_SLOT_LINK   4
+#define KNAME_SLOT_OPEN   5
+#define KNAME_SLOTS       6
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, 1);
+    __uint(max_entries, KNAME_SLOTS);
     __type(key, __u32);
     __type(value, struct kname_scratch);
 } kname_buf SEC(".maps");
@@ -2619,6 +2640,7 @@ struct {
 // crosses a mount is proven.
 struct kname_cfg {
     __u64 mount_lock;
+    __u64 simple_dname; // the function d_path calls for alloc_file_pseudo files
 };
 
 struct {
@@ -2649,11 +2671,10 @@ kname_vfsmount(struct mount___kname *m)
 // and kname_holds checks after the last walk that neither sequence moved. A
 // rename's two names therefore describe one root, never one each.
 static __always_inline struct kname_scratch *
-kname_snap(void)
+kname_snap(__u32 slot)
 {
     if (!bpf_core_field_exists(struct dentry___kname, d_seq)) return NULL;
-    __u32 z = 0;
-    struct kname_scratch *s = bpf_map_lookup_elem(&kname_buf, &z);
+    struct kname_scratch *s = bpf_map_lookup_elem(&kname_buf, &slot);
     if (!s) return NULL;
     struct task_struct___kname *task = (void *)bpf_get_current_task();
     struct fs_struct___kname *fs = BPF_CORE_READ(task, fs);
@@ -2680,6 +2701,7 @@ kname_snap(void)
     KV(s->mseq) = mseq;
     KV(s->mseq_ok) = mseq_ok;
     KV(s->crossed) = 0;
+    KV(s->leaf_ok) = 0;
     KV(s->n) = 0;
     return s;
 }
@@ -2741,6 +2763,8 @@ kname_walk_step(struct kname_scratch *s)
     // A second load, masked: the compiler cannot drop the mask as implied
     // by the comparison above, and the verifier needs it as the bound.
     __u32 n = KV(s->n) & (KNAME_STEPS - 1);
+    __u32 leaf_ok = KV(s->leaf_ok);
+    KV(s->leaf_ok) = 0; // the first step only
     if (cd == root_d && cv == root_m) {
         KV(s->done) = 1;
         return 1;
@@ -2763,7 +2787,12 @@ kname_walk_step(struct kname_scratch *s)
     __u32 seq = BPF_CORE_READ(cd, d_seq.seqcount.sequence);
     if (seq & 1) return 1; // being renamed right now
     kname_fence(s); // d_seq before the name and parent it guards
-    if (!BPF_CORE_READ(cd, d_hash.pprev)) return 1; // unlinked: no name reaches it
+    if (!BPF_CORE_READ(cd, d_hash.pprev)) {
+        // Unlinked: no name reaches it. d_path names the object the way it
+        // was last linked, with " (deleted)" after it; the open stash wants
+        // that name for its leaf (an O_TMPFILE's "#ino", an unlinked file).
+        if (!leaf_ok) return 1;
+    }
     struct dentry___kname *parent = BPF_CORE_READ(cd, d_parent);
     if (!parent || parent == cd) return 1; // disconnected
     __u32 len = BPF_CORE_READ(cd, d_name.len);
@@ -2784,15 +2813,15 @@ kname_walk_step(struct kname_scratch *s)
 // The bpf_loop callback of kname_walk_step. A real function (its address is
 // taken), so the verifier checks the body once per program. bpf_loop's context
 // must point at the stack, which the scratch (a map value) does not, so the
-// callback finds the scratch itself: the same per-CPU entry the walk's caller
-// holds, because a BPF program does not migrate between CPUs while it runs.
+// context is the caller's slot number and the callback finds the scratch
+// itself: the same per-CPU entry the walk's caller holds, because a BPF
+// program does not migrate between CPUs while it runs.
 static __attribute__((noinline)) long
 kname_walk_cb(__u32 idx, void *ctx)
 {
     (void)idx;
-    (void)ctx;
-    __u32 z = 0;
-    struct kname_scratch *s = bpf_map_lookup_elem(&kname_buf, &z);
+    __u32 slot = *(__u32 *)ctx;
+    struct kname_scratch *s = bpf_map_lookup_elem(&kname_buf, &slot);
     if (!s) return 1;
     return kname_walk_step(s);
 }
@@ -2805,7 +2834,8 @@ kname_walk_cb(__u32 idx, void *ctx)
 // time: the hooks come in two copies and userspace keeps the one the kernel
 // can load), otherwise as an unrolled loop of the same step.
 static __always_inline int
-kname_walk(struct kname_scratch *s, struct dentry___kname *d, struct vfsmount___kname *vmnt, char *dst, int via_loop)
+kname_walk(struct kname_scratch *s, struct dentry___kname *d, struct vfsmount___kname *vmnt, char *dst,
+           __u32 dst_size, int via_loop, __u32 slot)
 {
     if (!d || !vmnt) return 0;
     KV(s->d) = (__u64)d;
@@ -2815,7 +2845,8 @@ kname_walk(struct kname_scratch *s, struct dentry___kname *d, struct vfsmount___
     KV(s->done) = 0;
     s->buf[MAX_PATH - 1] = '\0';
     if (via_loop) {
-        bpf_loop(KNAME_DEPTH, kname_walk_cb, NULL, 0);
+        __u32 sl = slot;
+        bpf_loop(KNAME_DEPTH, kname_walk_cb, &sl, 0);
     } else {
         for (int i = 0; i < KNAME_DEPTH; i++) {
             if (kname_walk_step(s)) break;
@@ -2827,7 +2858,10 @@ kname_walk(struct kname_scratch *s, struct dentry___kname *d, struct vfsmount___
         off -= 1;
         s->buf[off] = '/';
     }
-    return bpf_probe_read_kernel_str(dst, MAX_PATH, &s->buf[off & (MAX_PATH - 1)]) > 0;
+    // A name longer than dst holds is no name: never a truncated one.
+    if (MAX_PATH - off > dst_size) return 0;
+    long n = bpf_probe_read_kernel_str(dst, dst_size, &s->buf[off & (MAX_PATH - 1)]);
+    return n > 0 ? (int)n : 0;
 }
 
 // kname_record names the stashed mutation with the kernel's walks, under one
@@ -2836,21 +2870,22 @@ kname_walk(struct kname_scratch *s, struct dentry___kname *d, struct vfsmount___
 // cleared first, so a retried lookup (ESTALE) never keeps a name an earlier
 // attempt walked, and neither is set unless the snapshot held to the end.
 static __always_inline void
-kname_record(struct dentry *d, const struct path *dir, struct dentry *d2, const struct path *dir2, int via_loop)
+kname_record(struct dentry *d, const struct path *dir, struct dentry *d2, const struct path *dir2, int via_loop,
+             __u32 slot)
 {
     __u64 key = bpf_get_current_pid_tgid();
     struct file_mutation_event *ev = bpf_map_lookup_elem(&fileop_stash, &key);
     if (!ev) return;
     ev->kname &= ~(KNAME_PATH | KNAME_PATH2);
-    struct kname_scratch *s = kname_snap();
+    struct kname_scratch *s = kname_snap(slot);
     if (!s) return;
     __u32 bits = 0;
     struct vfsmount___kname *vmnt = BPF_CORE_READ((struct path___kname *)dir, mnt);
-    if (kname_walk(s, (struct dentry___kname *)d, vmnt, ev->path, via_loop))
+    if (kname_walk(s, (struct dentry___kname *)d, vmnt, ev->path, MAX_PATH, via_loop, slot))
         bits |= KNAME_PATH;
     if (d2) {
         struct vfsmount___kname *vmnt2 = BPF_CORE_READ((struct path___kname *)dir2, mnt);
-        if (kname_walk(s, (struct dentry___kname *)d2, vmnt2, ev->path2, via_loop))
+        if (kname_walk(s, (struct dentry___kname *)d2, vmnt2, ev->path2, MAX_PATH, via_loop, slot))
             bits |= KNAME_PATH2;
     }
     if (bits && kname_holds(s))
@@ -2873,19 +2908,19 @@ path_rename_hook(const struct path *old_dir, struct dentry *old_dentry,
     __u64 unused_ino = 0; __u32 unused_dev = 0;
     ident_dentry(new_dentry, &unused_ino, &unused_dev, id->new_name);
     pathop_ident_commit(id);
-    kname_record(old_dentry, old_dir, new_dentry, new_dir, via_loop);
+    kname_record(old_dentry, old_dir, new_dentry, new_dir, via_loop, KNAME_SLOT_RENAME);
     return 0;
 }
 
 static __always_inline int
-path_unlink_hook(const struct path *dir, struct dentry *dentry, int via_loop)
+path_unlink_hook(const struct path *dir, struct dentry *dentry, int via_loop, __u32 slot)
 {
     struct pathop_ident *id = pathop_ident_begin(PATHOP_UNLINK);
     if (!id) return 0;
     ident_dir(dir, &id->old_dir_ino, &id->old_dir_dev);
     ident_dentry(dentry, &id->obj_ino, &id->obj_dev, id->old_name);
     pathop_ident_commit(id);
-    kname_record(dentry, dir, NULL, NULL, via_loop);
+    kname_record(dentry, dir, NULL, NULL, via_loop, slot);
     return 0;
 }
 
@@ -2914,7 +2949,7 @@ path_link_hook(struct dentry *old_dentry, const struct path *new_dir,
         struct inode *in = BPF_CORE_READ(old_dentry, d_inode);
         if (in) ev->mode = (__u32)BPF_CORE_READ(in, i_mode);
     }
-    kname_record(new_dentry, new_dir, NULL, NULL, via_loop);
+    kname_record(new_dentry, new_dir, NULL, NULL, via_loop, KNAME_SLOT_LINK);
     return 0;
 }
 
@@ -2934,7 +2969,7 @@ path_chmod_hook(const struct path *path, int via_loop)
         ident_dentry(d, &id->obj_ino, &id->obj_dev, id->old_name);
     }
     pathop_ident_commit(id);
-    kname_record(d, path, NULL, NULL, via_loop);
+    kname_record(d, path, NULL, NULL, via_loop, KNAME_SLOT_CHMOD);
     return 0;
 }
 
@@ -2955,25 +2990,25 @@ int BPF_PROG(fentry_security_path_rename_bl, const struct path *old_dir, struct 
 SEC("fentry/security_path_unlink")
 int BPF_PROG(fentry_security_path_unlink, const struct path *dir, struct dentry *dentry)
 {
-    return path_unlink_hook(dir, dentry, 0);
+    return path_unlink_hook(dir, dentry, 0, KNAME_SLOT_UNLINK);
 }
 
 SEC("fentry/security_path_unlink")
 int BPF_PROG(fentry_security_path_unlink_bl, const struct path *dir, struct dentry *dentry)
 {
-    return path_unlink_hook(dir, dentry, 1);
+    return path_unlink_hook(dir, dentry, 1, KNAME_SLOT_UNLINK);
 }
 
 SEC("fentry/security_path_rmdir")
 int BPF_PROG(fentry_security_path_rmdir, const struct path *dir, struct dentry *dentry)
 {
-    return path_unlink_hook(dir, dentry, 0);
+    return path_unlink_hook(dir, dentry, 0, KNAME_SLOT_RMDIR);
 }
 
 SEC("fentry/security_path_rmdir")
 int BPF_PROG(fentry_security_path_rmdir_bl, const struct path *dir, struct dentry *dentry)
 {
-    return path_unlink_hook(dir, dentry, 1);
+    return path_unlink_hook(dir, dentry, 1, KNAME_SLOT_RMDIR);
 }
 
 SEC("fentry/security_path_chmod")
@@ -5425,6 +5460,33 @@ sfo_core(struct file *file)
     return 1;
 }
 
+// exec_open_record keeps a watched task's __FMODE_EXEC open in its exec open
+// ring (exec_open_ring), for sched_process_exec's image identity. Both path
+// stashes run it, so the ring is filled whichever program names the open.
+// An overlayfs exec open passes here twice: the overlay file, then the
+// backing file on the real layer (FMODE_NOACCOUNT). Ringing both put two
+// opens of the script before the interpreter and two of the interpreter
+// before ld.so, so exec_emit never found the script as the first exec open
+// and every #! exec in a container went undigested (execs-undigested,
+// #17398). Only the file the exec itself holds is recorded.
+static __always_inline void
+exec_open_record(struct file *file)
+{
+    if (!(BPF_CORE_READ(file, f_flags) & CILOCK_FMODE_EXEC) ||
+        (BPF_CORE_READ(file, f_mode) & CILOCK_FMODE_NOACCOUNT))
+        return;
+    struct exec_opens *eo = bpf_task_storage_get(&exec_open_ring,
+        bpf_get_current_task_btf(), 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
+    struct inode *ein = BPF_CORE_READ(file, f_inode);
+    if (eo) {
+        __u32 i = eo->n % EXEC_OPENS;
+        eo->file[i] = (__u64)file;
+        eo->ino[i] = ein ? BPF_CORE_READ(ein, i_ino) : 0;
+        eo->dev[i] = ein ? (__u32)BPF_CORE_READ(ein, i_sb, s_dev) : 0;
+        eo->n++;
+    }
+}
+
 // sfo_dpath stashes the kernel's absolute path of a watched task's open.
 // bpf_d_path is for tracing programs only, so this part stays a fentry on
 // every kernel.
@@ -5441,25 +5503,7 @@ sfo_dpath(struct file *file)
     if (self_tgid && *self_tgid != 0 && cur_tgid == *self_tgid) return;
     if (!task_is_watched()) return;
 
-    // An overlayfs exec open passes here twice: the overlay file, then the
-    // backing file on the real layer (FMODE_NOACCOUNT). Ringing both put two
-    // opens of the script before the interpreter and two of the interpreter
-    // before ld.so, so exec_emit never found the script as the first exec open
-    // and every #! exec in a container went undigested (execs-undigested).
-    // Only the file the exec itself holds is recorded.
-    if ((BPF_CORE_READ(file, f_flags) & CILOCK_FMODE_EXEC) &&
-        !(BPF_CORE_READ(file, f_mode) & CILOCK_FMODE_NOACCOUNT)) {
-        struct exec_opens *eo = bpf_task_storage_get(&exec_open_ring,
-            bpf_get_current_task_btf(), 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
-        struct inode *ein = BPF_CORE_READ(file, f_inode);
-        if (eo) {
-            __u32 i = eo->n % EXEC_OPENS;
-            eo->file[i] = (__u64)file;
-            eo->ino[i] = ein ? BPF_CORE_READ(ein, i_ino) : 0;
-            eo->dev[i] = ein ? (__u32)BPF_CORE_READ(ein, i_sb, s_dev) : 0;
-            eo->n++;
-        }
-    }
+    exec_open_record(file);
 
     struct dpath_value *v = bpf_map_lookup_elem(&dpath_scratch, &zero);
     if (!v) return;
@@ -5487,27 +5531,107 @@ int BPF_PROG(fentry_security_file_open, struct file *file)
     return 0;
 }
 
-// On a kernel that can preempt a trampoline program, userspace splits the
-// hook: the kprobe below runs sfo_core with preemption off, so a task
-// preempted in it cannot make another task's birth or taint be skipped
-// (see kprobe_security_file_permission), and this fentry keeps only the path
-// stash. A skipped stash costs the open its kernel path, which userspace then
-// resolves from the pathname, never the open itself.
-SEC("fentry/security_file_open")
-int BPF_PROG(fentry_security_file_open_dpath, struct file *file)
+// sfo_append_deleted writes " (deleted)" over the terminating NUL of the n
+// bytes (NUL included) in v->path, as d_path ends an unlinked object's name,
+// and sets path_len. A name it would not fit is no name: -1.
+static __always_inline int
+sfo_append_deleted(struct dpath_value *v, __u32 n)
+{
+    const char sfx[] = " (deleted)";
+    if (n == 0 || n + sizeof(sfx) - 1 > CLOSE_PATH_LEN) return -1;
+    __u32 o = (n - 1) & (CLOSE_PATH_LEN - 1);
+    if (o > CLOSE_PATH_LEN - sizeof(sfx)) return -1;
+    __builtin_memcpy(&v->path[o], sfx, sizeof(sfx));
+    v->path_len = o + sizeof(sfx);
+    return 0;
+}
+
+// sfo_kname_stash is sfo_dpath for the kprobe: the same stash, the name
+// walked in the kernel by kname_walk (the way d_path does, checked under the
+// same sequences the path identities are) instead of by bpf_d_path, which a
+// kprobe may not call. A name that cannot be walked or shown consistent, or
+// is longer than the stash holds, leaves no stash: the open then carries the
+// name the caller passed, as when the stash is missing on any kernel. Where
+// d_path names a file without a walk (an unlinked leaf, a memfd), the stash
+// is d_path's name too, so a 7.0 kprobe and a fentry name it the same.
+static __always_inline void
+sfo_kname_stash(struct file *file, int via_loop)
 {
     __u32 zero = 0;
-    __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
-    if (file && enabled && *enabled)
-        sfo_dpath(file);
+    __u32 cur_tgid = (__u32)(bpf_get_current_pid_tgid() >> 32);
+    __u32 *self_tgid = bpf_map_lookup_elem(&root_parent_tgid, &zero);
+    if (self_tgid && *self_tgid != 0 && cur_tgid == *self_tgid) return;
+    if (!task_is_watched()) return;
+
+    exec_open_record(file);
+
+    struct dpath_value *v = bpf_map_lookup_elem(&dpath_scratch, &zero);
+    if (!v) return;
+    __builtin_memset(v, 0, sizeof(*v));
+    struct kname_scratch *s = kname_snap(KNAME_SLOT_OPEN);
+    if (!s) return;
+    struct dentry___kname *d = (void *)BPF_CORE_READ(file, f_path.dentry);
+    struct vfsmount___kname *vmnt = (void *)BPF_CORE_READ(file, f_path.mnt);
+    if (!d || !vmnt) return;
+    // d_path hands a dentry with a d_dname to it, unless the dentry is its
+    // mount's root. alloc_file_pseudo's (memfd, shmem) is simple_dname:
+    // "/<name> (deleted)", and those dentries are never renamed. Any other
+    // d_dname names the file in a way this walk does not know: no stash.
+    const struct dentry_operations___kname *op = BPF_CORE_READ(d, d_op);
+    void *dname = op ? BPF_CORE_READ(op, d_dname) : 0;
+    if (dname && !(BPF_CORE_READ(d, d_parent) == d && BPF_CORE_READ(vmnt, mnt_root) == d)) {
+        struct kname_cfg *c = bpf_map_lookup_elem(&kname_cfg_map, &zero);
+        if (!c || !c->simple_dname || (__u64)dname != c->simple_dname) return;
+        __u32 len = BPF_CORE_READ(d, d_name.len);
+        const unsigned char *name = BPF_CORE_READ(d, d_name.name);
+        if (len == 0 || len > CLOSE_PATH_LEN - 12) return;
+        v->path[0] = '/';
+        if (bpf_probe_read_kernel(&v->path[1], len & (CLOSE_PATH_LEN - 1), name) < 0) return;
+        if (sfo_append_deleted(v, len + 2) < 0) return;
+    } else {
+        // d_path's d_unlinked: unhashed and not its own parent. It is decided
+        // here, on the leaf itself, and not by the walk: a leaf that is the
+        // task's root (a chroot into a directory since removed) ends the walk
+        // before any step reads it, and d_path still names it "/ (deleted)".
+        // An unlinked dentry is never hashed again, so a leaf found unlinked
+        // here is unlinked for the whole walk; one unlinked after this read
+        // fails the walk's unhashed check, or kname_holds (__d_drop moves its
+        // d_seq), and leaves no stash.
+        int leaf_deleted = !BPF_CORE_READ(d, d_hash.pprev) && BPF_CORE_READ(d, d_parent) != d;
+        KV(s->leaf_ok) = leaf_deleted;
+        int n = kname_walk(s, d, vmnt, v->path, CLOSE_PATH_LEN, via_loop, KNAME_SLOT_OPEN);
+        if (n <= 0 || !kname_holds(s)) return;
+        if (leaf_deleted) {
+            if (sfo_append_deleted(v, (__u32)n) < 0) return;
+        } else {
+            v->path_len = (__u32)n;
+        }
+    }
+
+    struct dpath_key k = {
+        .task = (__u64)bpf_get_current_task_btf(),
+        .file = (__u64)file,
+    };
+    bpf_map_update_elem(&d_path_stash, &k, v, BPF_ANY);
+}
+
+// On a kernel that can preempt a trampoline program the whole hook is this
+// kprobe: sfo_core, then the path stash by kname walk, with preemption off
+// throughout. Two copies, like the path identities (selectKnameVariant): the
+// _bl copy walks under bpf_loop.
+SEC("kprobe/security_file_open")
+int BPF_KPROBE(kprobe_security_file_open, struct file *file)
+{
+    if (file && sfo_core(file))
+        sfo_kname_stash(file, 0);
     return 0;
 }
 
 SEC("kprobe/security_file_open")
-int BPF_KPROBE(kprobe_security_file_open, struct file *file)
+int BPF_KPROBE(kprobe_security_file_open_bl, struct file *file)
 {
-    if (file)
-        sfo_core(file);
+    if (file && sfo_core(file))
+        sfo_kname_stash(file, 1);
     return 0;
 }
 

@@ -40,6 +40,8 @@ var knameHooks = []string{
 	"fentry_security_path_rmdir",
 	"fentry_security_path_chmod",
 	"fentry_security_path_link",
+	// security_file_open's kprobe twin names the open by a walk too.
+	"kprobe_security_file_open",
 }
 
 // envKnameLoop forces a copy for tests and diagnosis: "0" the in-line walk,

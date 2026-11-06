@@ -139,3 +139,33 @@ func TestBornLedgerConstantsMatchBPFSource(t *testing.T) {
 		}
 	}
 }
+
+// Every walking program has a kname scratch slot of its own: a trampoline
+// program preempted halfway through a walk keeps its scratch, and another
+// program walking on that CPU would otherwise overwrite it and have the
+// first record the second's name.
+func TestKnameWalkersHaveTheirOwnScratch(t *testing.T) {
+	src, err := os.ReadFile("bpf/openat_kprobe.bpf.c")
+	if err != nil {
+		t.Fatalf("read BPF source: %v", err)
+	}
+	slots := map[string]string{}
+	for _, m := range regexp.MustCompile(`#define (KNAME_SLOT_[A-Z]+)\s+(\d+)`).FindAllSubmatch(src, -1) {
+		if prev, dup := slots[string(m[2])]; dup {
+			t.Errorf("%s and %s share scratch slot %s", prev, m[1], m[2])
+		}
+		slots[string(m[2])] = string(m[1])
+	}
+	if len(slots) < 6 {
+		t.Errorf("%d kname slots, want one per walking program (6)", len(slots))
+	}
+	if regexp.MustCompile(`kname_snap\(\s*0\s*\)|kname_snap\(\)`).Match(src) {
+		t.Error("a walk takes slot 0 by number, not its program's slot")
+	}
+	for _, prog := range []string{"fentry_security_path_unlink", "fentry_security_path_rmdir"} {
+		body := regexp.MustCompile(`(?s)BPF_PROG\(` + prog + `,.*?\n}\n`).Find(src)
+		if body == nil || !regexp.MustCompile(`KNAME_SLOT_`).Match(body) {
+			t.Errorf("%s shares path_unlink_hook and must pass its own slot", prog)
+		}
+	}
+}

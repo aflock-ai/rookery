@@ -90,7 +90,15 @@ func TestCloseAsyncLeavesNoTracefsProbesBehind(t *testing.T) {
 func TestOpenAttachesAllPathIdentityHooksOrNone(t *testing.T) {
 	c := openForTest(t)
 	defer c.Close()
-	if n := c.PathIdentityHooks(); n != 0 && n != len(heavyPrograms) {
-		t.Fatalf("%d of %d path identity hooks attached", n, len(heavyPrograms))
+	// The path identities are the five security_path walkers; the sixth
+	// kname walker, security_file_open's kprobe twin, names opens.
+	want := 0
+	for _, h := range knameHooks {
+		if strings.HasPrefix(h, "fentry_security_path_") {
+			want++
+		}
+	}
+	if n := c.PathIdentityHooks(); n != 0 && n != want {
+		t.Fatalf("%d of %d path identity hooks attached", n, want)
 	}
 }

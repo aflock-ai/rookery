@@ -170,11 +170,9 @@ var bornKprobeTwins = map[string]struct{ prog, target string }{
 	BornHookIoctlCompat:  {"kprobe_security_file_ioctl_compat", "security_file_ioctl_compat"},
 }
 
-// bornKprobeOnly are the programs only the kprobe split uses: the twins and
-// security_file_open's path-stash-only fentry.
+// bornKprobeOnly are the programs only the kprobe twins use.
 func bornKprobeOnly() []string {
-	out := make([]string, 0, 1+len(bornKprobeTwins))
-	out = append(out, "fentry_security_file_open_dpath")
+	out := make([]string, 0, len(bornKprobeTwins))
 	for _, t := range bornKprobeTwins {
 		out = append(out, t.prog)
 	}

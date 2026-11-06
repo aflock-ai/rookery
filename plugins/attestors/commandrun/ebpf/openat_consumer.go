@@ -805,23 +805,15 @@ func Open() (*Consumer, error) {
 	// path falls back to bpf_probe_read_user_str + 4-tier cwd
 	// resolution as before — no functional regression.
 	//
-	// On a kernel that can preempt a trampoline program the hook is split
-	// (attachBornKprobe): its ledger and window part runs as a kprobe, its
-	// d_path stash stays a fentry.
+	// On a kernel that can preempt a trampoline program the hook is a
+	// kprobe (attachBornKprobe), which names the open by a kname walk in
+	// place of bpf_d_path, a helper only a tracing program may call.
 	var sfoAttached *ebpf.Program
 	var sfoErr error
 	if prog := c.attachBornKprobe(coll, BornHookOpen); prog != nil {
 		sfoAttached = prog
-		if dp, ok := coll.Programs["fentry_security_file_open_dpath"]; ok {
-			if l, err := c.attachTracingProg(dp); err == nil {
-				c.links = append(c.links, l)
-				c.countProg("tracing:fentry/security_file_open", dp, nil)
-			} else {
-				fmt.Fprintf(os.Stderr,
-					"cilock-ebpf: fentry/security_file_open (path stash) attach failed (%s) — falling back to userspace cwd resolution\n",
-					verboseErr(err))
-			}
-		}
+		// Its stash and window are the trace's, not only the ledger's.
+		c.countProg("tracing:kprobe/security_file_open", prog, c.bornKprobes[BornHookOpen])
 	} else if sfoProg, ok := coll.Programs["fentry_security_file_open"]; ok {
 		l, err := c.attachTracingProg(sfoProg)
 		if err == nil {
@@ -1302,9 +1294,13 @@ func Open() (*Consumer, error) {
 	// mount_lock's sequence (kname_walk, #13623). Without its address, which
 	// /proc/kallsyms hides from a process without CAP_SYSLOG, the entry stays
 	// zero and those names are counted unproven instead.
+	// simple_dname's address lets the open hook's kprobe name a memfd or
+	// other alloc_file_pseudo file the way d_path does; without it those
+	// opens get no stashed name.
 	if cfg, ok := coll.Maps["kname_cfg_map"]; ok {
-		if addr := prefetch.MountLockAddr(); addr != 0 {
-			if err := cfg.Put(uint32(0), addr); err != nil {
+		kc := knameCfg{MountLock: prefetch.MountLockAddr(), SimpleDname: prefetch.SimpleDnameAddr()}
+		if kc != (knameCfg{}) {
+			if err := cfg.Put(uint32(0), kc); err != nil {
 				_ = c.Close()
 				return nil, fmt.Errorf("kname_cfg_map: %w", err)
 			}
@@ -1313,6 +1309,16 @@ func Open() (*Consumer, error) {
 
 	return c, nil
 }
+
+// knameCfg is kname_cfg_map's value (struct kname_cfg).
+type knameCfg struct {
+	MountLock   uint64
+	SimpleDname uint64
+}
+
+// KnameSimpleDnameSymbol is the kernel function d_path calls to name an
+// alloc_file_pseudo file ("/memfd:x (deleted)").
+const KnameSimpleDnameSymbol = "simple_dname"
 
 // KnameMountLockSymbol is the kernel symbol whose sequence proves a mount
 // crossing stable. Tests point it at a symbol that does not exist to see a
@@ -1377,6 +1383,54 @@ func kallsymsAddr(path, sym string) uint64 {
 			return 0
 		}
 		found = c.addr
+	}
+	return found
+}
+
+// kallsymsTextAddr returns the address of the one core-kernel function named
+// sym in the kallsyms file at path, or 0 when it is absent, hidden, ambiguous,
+// a module's, typed as data, or the file cannot be read. When the file has
+// the text markers (_stext, _etext) the address must lie between them: 7.0
+// types data T as well (#15544), so there the letter alone says nothing.
+func kallsymsTextAddr(path, sym string) uint64 {
+	f, err := os.Open(path) //nolint:gosec // G304: a fixed procfs path, or a test's file
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = f.Close() }()
+	var stext, etext, found uint64
+	n := 0
+	var cands []uint64
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		fields := strings.Fields(s.Text())
+		if len(fields) != 3 {
+			continue
+		}
+		name := fields[2]
+		if name != sym && name != "_stext" && name != "_etext" {
+			continue
+		}
+		addr, err := strconv.ParseUint(fields[0], 16, 64)
+		switch {
+		case name == "_stext" && err == nil:
+			stext = addr
+		case name == "_etext" && err == nil:
+			etext = addr
+		case name == sym:
+			n++
+			if err != nil || addr == 0 || (fields[1] != "t" && fields[1] != "T") {
+				return 0
+			}
+			cands = append(cands, addr)
+		}
+	}
+	if s.Err() != nil || n != 1 {
+		return 0
+	}
+	found = cands[0]
+	if stext != 0 && etext != 0 && (found < stext || found >= etext) {
+		return 0
 	}
 	return found
 }
