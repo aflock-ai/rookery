@@ -233,6 +233,18 @@ func TestSubjects(t *testing.T) {
 func TestCollectionName(t *testing.T) {
 	assert.Equal(t, "ci-broker-b1", CollectionName(BrokerB1))
 	assert.Equal(t, "ci-broker-b3", CollectionName(BrokerB3))
+	assert.Equal(t, "ci-broker-b5", CollectionName(BrokerB5))
+}
+
+func TestValidateAdmitsEachBroker(t *testing.T) {
+	for _, b := range []string{BrokerB1, BrokerB2, BrokerB3, BrokerB5} {
+		p := validIssuance()
+		p.Broker = b
+		assert.NoError(t, Validate(p), b)
+	}
+	p := validIssuance()
+	p.Broker = "b4"
+	assert.Error(t, Validate(p), "b4, the release signer, keeps no record here")
 }
 
 func TestAttestorContract(t *testing.T) {

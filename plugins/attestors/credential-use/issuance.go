@@ -59,6 +59,7 @@ const (
 	BrokerB1 = "b1" // octo-sts, GitHub installation tokens
 	BrokerB2 = "b2" // the Cloudflare Worker
 	BrokerB3 = "b3" // the Envoy Gateway proxy routes
+	BrokerB5 = "b5" // judge-api's CI test licences (entitlement-ci/v1)
 
 	SubjectPipelinePrefix   = "pipelineurl:"
 	SubjectCredentialPrefix = "ci-credential:" //nolint:gosec // G101: a subject name prefix; the value after it is a sha256, never a credential
@@ -145,9 +146,9 @@ func Validate(p Issuance) error {
 		return fmt.Errorf("record_id %q is not a lowercase UUIDv4", p.RecordID)
 	}
 	switch p.Broker {
-	case BrokerB1, BrokerB2, BrokerB3:
+	case BrokerB1, BrokerB2, BrokerB3, BrokerB5:
 	default:
-		return fmt.Errorf("broker %q is not b1, b2 or b3", p.Broker)
+		return fmt.Errorf("broker %q is not b1, b2, b3 or b5", p.Broker)
 	}
 	if err := ValidateCaller(p.Caller); err != nil {
 		return err
