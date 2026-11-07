@@ -1739,6 +1739,20 @@ type TraceDiagnostics struct {
 	// ProductsUnproven too.
 	ProductsBirthBound uint64 `json:"productsBirthBound,omitempty"`
 
+	// ProductsDropped counts the files left out of the products although the
+	// command opened them for write (a write record by name) and they exist
+	// at exit with a ctime at or after the start, judged on the coarse clock
+	// a ctime comes from: no write the trace saw reached the file, and its
+	// times do not place a change after the fine start, so it may be a file
+	// the command wrote through a path no hook counts (FICLONE into an
+	// existing file, a lost event) or one it only opened (a lock file the
+	// harness wrote a moment before the start). It is not admitted, since
+	// either is possible, and not dropped silently (GapProductsDropped).
+	// ProductsDroppedPaths names the first maxProductsUnprovenPaths, sorted.
+	// Set in Finalize, from TraceOutputs.
+	ProductsDropped      uint64   `json:"productsDropped,omitempty"`
+	ProductsDroppedPaths []string `json:"productsDroppedPaths,omitempty"`
+
 	// FanotifyCacheSkips was the fanotify gate's count of opens released
 	// without hashing because the path matched a cache pattern. The gate
 	// no longer skips them (they are materials) and it is no longer set.
@@ -2340,6 +2354,10 @@ type CommandRun struct {
 	// bound by dev, ino and birth time alone (recordProductsUnproven counts
 	// the ones the product attestor kept).
 	productsBirthBound []string
+	// productsDropped: the paths the last TraceOutputs left out of the
+	// products although the command opened them for write and they changed
+	// during the trace by their ctime (GapProductsDropped), sorted.
+	productsDropped []string
 	// productsUnproven: the products the last TraceOutputs admitted on their
 	// times alone, sorted (recordProductsUnproven).
 	productsUnproven []string
@@ -3021,6 +3039,8 @@ func (rc *CommandRun) recordProductsUnprovenFrom(products map[string]attestation
 		d.ProductsUnproven, d.ProductsUnprovenPaths, d.ProductsUnprovenBy = n, paths, by
 	}
 	d.ProductsBirthBound = uint64(len(signedUnprovenProducts(rc.productsBirthBound, products, ok, rc.traceeWorkdir)))
+	d.ProductsDropped = uint64(len(rc.productsDropped))
+	d.ProductsDroppedPaths = append([]string(nil), rc.productsDropped[:min(len(rc.productsDropped), maxProductsUnprovenPaths)]...)
 	d.ProductsIdentityOnly = uint64(len(signedUnprovenProducts(rc.productsIdentityBound, products, ok, rc.traceeWorkdir)))
 	d.ProductsGenerationSource = nil
 	sourced := make([]string, 0, len(rc.productsGenSource))
@@ -3033,7 +3053,7 @@ func (rc *CommandRun) recordProductsUnprovenFrom(products map[string]attestation
 		}
 		d.ProductsGenerationSource[rc.productsGenSource[p]]++
 	}
-	if rc.Summary.Coverage != nil && n+d.ProductsBirthBound+d.ProductsIdentityOnly > 0 {
+	if rc.Summary.Coverage != nil && n+d.ProductsBirthBound+d.ProductsIdentityOnly+d.ProductsDropped > 0 {
 		rc.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{
 			Backend:     rc.resolvedTraceBackend,
 			Diagnostics: rc.Summary.Diagnostics,
@@ -3431,6 +3451,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 	// birthBound: of those, the files bound to a written file by dev, ino
 	// and birth time alone (GapProductsBirthBound).
 	birthBound := make(map[string]bool)
+	// dropped: write paths left out although their ctime is in the trace
+	// (changedSinceCoarseStart): named under GapProductsDropped.
+	dropped := make(map[string]bool)
 	for p := range writePaths {
 		// Written and read in this step: an intermediate, which the material
 		// inventory already lists with the content it read. If the file
@@ -3442,6 +3465,9 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		// walk below already treats read files this way, but it skips .git and
 		// never leaves the workdir. One that is gone at exit stays out.
 		if readPaths[p] && !rc.writtenInWindowAndSurvives(p, written) {
+			if info, err := os.Stat(osPath(p)); err == nil && rc.changedSinceCoarseStart(info) {
+				dropped[p] = true
+			}
 			continue
 		}
 		if readPaths[p] {
@@ -3528,6 +3554,10 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 			// it's not a product, regardless of what the trace
 			// thought it saw. Don't emit a witness-only entry —
 			// that would still surface this file in the attestation.
+			// One whose ctime is in the trace is named instead.
+			if rc.changedSinceCoarseStart(info) {
+				dropped[p] = true
+			}
 			prod.close()
 			continue
 		}
@@ -3738,7 +3768,34 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		}
 	}
 	sort.Strings(rc.productsUnproven)
+	rc.productsDropped = rc.productsDropped[:0]
+	for p := range dropped {
+		// A cache or temp path is never a user-facing product
+		// (TraceCacheArtifacts), so leaving it out drops nothing.
+		if rc.cacheMatcher != nil && rc.cacheMatcher.Matches(p) {
+			continue
+		}
+		if _, admitted := out[p]; !admitted {
+			rc.productsDropped = append(rc.productsDropped, p)
+		}
+	}
+	sort.Strings(rc.productsDropped)
 	return out
+}
+
+// changedSinceCoarseStart reports whether a file, statted as info, has a
+// ctime at or after the coarse reading taken beside the start (the fine start
+// where there is none): the kernel changed it, data or metadata, within the
+// trace or within the tick before the fine start that a coarse ctime cannot
+// tell from it. TraceOutputs names a write path it leaves out on this
+// (GapProductsDropped). Where the platform reports no ctime it is false.
+func (rc *CommandRun) changedSinceCoarseStart(info os.FileInfo) bool {
+	floor := rc.writeFloor(true)
+	if floor.IsZero() || !info.Mode().IsRegular() {
+		return false
+	}
+	id, ok := identityFromInfo(info)
+	return ok && !time.Unix(id.ctimeSec, id.ctimeNsec).Before(floor)
 }
 
 // writtenInWindowAndSurvives reports whether p is a regular file at exit that
@@ -3938,7 +3995,8 @@ func fileIDOf(info os.FileInfo) (fileID, bool) {
 // or failed write, an fd dup2'd over since its open, a permission check that
 // came to nothing all leave records. So where the tracer reports, from the
 // return of every write path, the file the kernel wrote (fexit on vfs_write,
-// vfs_writev, vfs_copy_file_range, do_splice_direct, do_splice: dev, ino,
+// vfs_writev, vfs_copy_file_range, do_splice_direct, do_splice,
+// vfs_fallocate, vfs_clone_file_range: dev, ino,
 // generation), only those files count, at whatever name they have at exit,
 // and no name speaks for anything. A file mapped shared and writable is an
 // attempt (mapped): it widens the mtime floor and counts as no write.

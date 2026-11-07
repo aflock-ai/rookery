@@ -1274,6 +1274,9 @@ func addEBPFWriteIntentLocked(procInfo *ProcessInfo, ev *ebpf.OpenatEvent) {
 		return
 	}
 	procInfo.noteWriteOpen(ev.Path)
+	if id, ok := ebpfCreatedFile(ev); ok {
+		procInfo.noteWritten(id, time.Time{})
+	}
 	if procInfo.FileOps == nil {
 		procInfo.FileOps = &FileActivity{}
 	}
@@ -1289,6 +1292,28 @@ func addEBPFWriteIntentLocked(procInfo *ProcessInfo, ev *ebpf.OpenatEvent) {
 		dev:       ev.Dev,
 		ino:       ev.Ino,
 	})
+}
+
+// ebpfCreatedFile reports the file an open made, as ptrace credits an
+// O_CREAT|O_EXCL creation (tracing_linux.go, the openGrantsWrite branch): the
+// kernel succeeds that open only if it made the file, and the born ledger's
+// WriterStateCreatedNow says security_file_open saw this open create the
+// inode (FMODE_CREATED). Such a file is the command's whatever filled it,
+// FICLONE included, which no write hook counts (cp --reflink=auto, the
+// coreutils default, opens a new destination O_EXCL and clones into it). An
+// O_CREAT open without either may have found a file made a moment before the
+// start, and proves nothing. The identity is the opened inode's at openat
+// return; an open that failed, or whose inode the kernel could not read, names
+// nothing.
+func ebpfCreatedFile(ev *ebpf.OpenatEvent) (fileID, bool) {
+	const oCreat, oExcl = 0o100, 0o200
+	if ev.FD < 0 || ev.Ino == 0 || ev.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return fileID{}, false
+	}
+	if ev.Flags&(oCreat|oExcl) != oCreat|oExcl && ev.WriterState != ebpf.WriterStateCreatedNow {
+		return fileID{}, false
+	}
+	return fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.Gen}, true
 }
 
 // isWriteIntentFlags reports openat flags that can change the file: write

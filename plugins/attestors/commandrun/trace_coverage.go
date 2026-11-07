@@ -188,6 +188,12 @@ const (
 	// excludes a process outside it writing the same inode after the build's
 	// last write (diagnostics.productsIdentityOnly).
 	GapProductsOutsiderUnguarded = "products-outsider-unguarded"
+	// GapProductsDropped: files the command opened for write, changed during
+	// the trace by their ctime, and left out of the products because no
+	// write the trace saw reached them and their times do not place the
+	// change after the start (diagnostics.productsDropped,
+	// productsDroppedPaths).
+	GapProductsDropped = "products-dropped"
 
 	// macOS sandbox-report backend.
 	GapDiagnosticsMissing       = "diagnostics-missing"
@@ -756,6 +762,11 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			"inode generation (overlayfs, tmpfs): admitted whatever their mtime, and unproven (they are in productsUnproven "+
 			"too). Birth times come from the coarse clock, so a file freed and another made in its inode number within one "+
 			"tick is not told apart")
+	addCount(GapProductsDropped, d.ProductsDropped,
+		"files the command opened for write and that changed during the trace (ctime at or after the coarse start), "+
+			"left out of the products: no write the trace saw reached them (FICLONE into an existing file, a lost event) "+
+			"and their times do not place the change after the fine start, so they may be the build's output or a file "+
+			"it only opened. diagnostics.productsDroppedPaths names them; a product the next step expects may be missing")
 	addCount(GapProductsUnproven, d.ProductsUnproven,
 		"products admitted on their times alone (mtime and ctime at or after the start) that no write the trace saw "+
 			"accounts for: a process outside the trace wrote them, a write event was lost, or only their metadata changed "+
