@@ -213,7 +213,12 @@ func cancelKeepsQueuedEvents(t *testing.T, files int, delay time.Duration) int {
 // TestHandler_StopNeverStrandsAnOpener: an open that arrives while Run is
 // stopping is a permission event someone must answer, or the opener blocks in
 // open() for good. A child opens the marked file in a loop across cancel and
-// Close; it must finish.
+// Close; told to stop after them, it must finish.
+//
+// The loop runs until a file outside the mark appears, not for a fixed count:
+// 3000 cats outlasted the 15 s bound on a loaded 7.0 guest with the shell
+// still running (state "R", #17211), which is slow, not stranded. A stranded
+// opener never reaches the check, so the bound now covers one iteration.
 func TestHandler_StopNeverStrandsAnOpener(t *testing.T) {
 	h, mnt := newTmpfsHandler(t, func(mnt string) {
 		if err := os.WriteFile(filepath.Join(mnt, "input"), []byte("material"), 0o644); err != nil {
@@ -225,7 +230,8 @@ func TestHandler_StopNeverStrandsAnOpener(t *testing.T) {
 	done := make(chan struct{})
 	go func() { _ = h.Run(ctx); close(done) }()
 	waitInPoll()
-	child := exec.Command("sh", "-c", `for i in $(seq 1 3000); do cat "$1" >/dev/null; done`, "sh", file)
+	stop := filepath.Join(t.TempDir(), "stop")
+	child := exec.Command("sh", "-c", `while [ ! -e "$2" ]; do cat "$1" >/dev/null; done`, "sh", file, stop)
 	if err := startArmed(asBuild(child)); err != nil {
 		t.Fatal(err)
 	}
@@ -236,6 +242,9 @@ func TestHandler_StopNeverStrandsAnOpener(t *testing.T) {
 	<-done
 	if err := h.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+	if err := os.WriteFile(stop, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	select {
 	case err := <-childDone:
