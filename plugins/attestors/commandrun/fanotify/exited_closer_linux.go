@@ -15,8 +15,6 @@
 package fanotify
 
 import (
-	"fmt"
-	"os"
 	"syscall"
 )
 
@@ -39,7 +37,7 @@ type ExitedClose struct {
 }
 
 // eventFile is what the handler could learn about an event's file from its
-// fd: a path ("" when /proc/self/fd would not resolve), the file identity the
+// fd: a path ("" when fdPath gives it no name), the file identity the
 // written set keys on, and the (dev, ino) the close record keys on (zero when
 // the fd would not stat).
 type eventFile struct {
@@ -49,9 +47,9 @@ type eventFile struct {
 	unlinked bool // the fd's file has no link left (st_nlink 0)
 }
 
-func readEventFile(fd int32) eventFile {
+func (h *Handler) readEventFile(fd int32) eventFile {
 	var f eventFile
-	if p, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd)); err == nil {
+	if p, ok := h.fdPath(fd); ok {
 		f.path = p
 	}
 	f.id, _ = fdFileID(fd)

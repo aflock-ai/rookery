@@ -128,3 +128,32 @@ func restoreThreadFS(ops threadFSOps, ns, root, cwd int) error {
 	}
 	return nil
 }
+
+// buildRootName is the name readlink of /proc/self/fd gives, on cilock's own
+// threads, to the calling thread's root directory. maybeStartFanotify calls
+// it on the arming thread, inside the build's mount namespace, where that
+// root is the build's (fanotify.Handler.SetBuildRoot). The readlink runs on
+// another goroutine: one never runs on a thread locked to another goroutine,
+// so it runs on a thread with cilock's root, from which the handler's
+// readlinks run too.
+func buildRootName() (string, error) {
+	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", fmt.Errorf("open the build's root directory: %w", err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	type named struct {
+		name string
+		err  error
+	}
+	ch := make(chan named, 1)
+	go func() {
+		n, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd))
+		ch <- named{n, err}
+	}()
+	r := <-ch
+	if r.err != nil {
+		return "", fmt.Errorf("name the build's root directory: %w", r.err)
+	}
+	return r.name, nil
+}

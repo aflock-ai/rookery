@@ -456,6 +456,9 @@ type Handler struct {
 	// addressed by lockfiles — hashing them is wasted work and the
 	// dominant backpressure source. Set before Run; read-only after.
 	SkipHash func(path string) bool
+	// buildRoot is the build's root directory as /proc/self/fd names it
+	// from cilock's own root (SetBuildRoot); "" or "/" when the two agree.
+	buildRoot string
 
 	// ignoreOnce enables the "hash each inode once" EXPERIMENT
 	// (EnvVarIgnoreOnce). After first hashing an inode's open we add an
@@ -1568,7 +1571,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 				h.digestMu.Unlock()
 			}
 			if isCloseWrite {
-				h.closeWriteNotShownBuild(readEventFile(meta.Fd), known, errSenderGone, seq)
+				h.closeWriteNotShownBuild(h.readEventFile(meta.Fd), known, errSenderGone, seq)
 				h.unignoreFD(meta.Fd)
 			}
 			h.stats.ForeignSkips.Add(1)
@@ -1593,7 +1596,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 	// written, as any close is, and nothing is hashed for it here.
 	if int(meta.Pid) == h.selfPID {
 		if isCloseWrite {
-			if f := readEventFile(meta.Fd); f.path != "" {
+			if f := h.readEventFile(meta.Fd); f.path != "" {
 				h.markWritten(f.path, f.id, seq)
 			} else {
 				h.closeUnrecorded.Store(true)
@@ -1634,7 +1637,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 			// this event was read) may be the build's:
 			// AttributeExitedClosers decides once the build's process
 			// tree is known, and counts what it cannot decide.
-			h.closeWriteNotShownBuild(readEventFile(meta.Fd), int(meta.Pid), pidErr, seq)
+			h.closeWriteNotShownBuild(h.readEventFile(meta.Fd), int(meta.Pid), pidErr, seq)
 			h.unignoreFD(meta.Fd)
 		}
 		h.stats.ForeignSkips.Add(1)
@@ -1651,10 +1654,10 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 
 	// Resolve path via /proc/self/fd/<fd> readlink — works because
 	// we OWN this fd (kernel handed it to us). The path is the
-	// canonical kernel-resolved path the tracee actually opened/closed.
-	procPath := fmt.Sprintf("/proc/self/fd/%d", meta.Fd)
-	realPath, lerr := os.Readlink(procPath)
-	if lerr != nil {
+	// canonical kernel-resolved path the tracee actually opened/closed,
+	// relative to the build's root (fdPath).
+	realPath, named := h.fdPath(meta.Fd)
+	if !named {
 		h.stats.HashErrors.Add(1)
 		if isCloseWrite {
 			h.closeUnrecorded.Store(true)
@@ -2285,6 +2288,58 @@ func (h *Handler) SetBuildTempDir(dir, workDir string) {
 	h.tempRoots = append(h.tempRoots, resolvedRoots(dir)...)
 }
 
+// SetBuildRoot tells the handler where the build's root directory is, as
+// readlink of /proc/self/fd names it from cilock's own threads. Call before
+// Run.
+//
+// The handler names each event's file by that readlink, and the kernel
+// resolves it (d_path) up to the READER's root. The build runs in a mount
+// namespace of its own (enterBuildMountNS), whose mounts are copies: when
+// cilock is itself chrooted, the walk up from a build file never meets
+// cilock's root (another namespace's mount) and runs on to the namespace's
+// root, so every name carries the chroot's host path as a prefix
+// (/jail/dep.whl for the build's /dep.whl). The tracers name the same file
+// relative to the build's root (the eBPF walker stops at the task's root), so
+// the digests joined to nothing and the read was no material (#17174).
+// Readlink of the build's root directory runs the same walk, so its name is
+// exactly that prefix.
+func (h *Handler) SetBuildRoot(root string) {
+	h.buildRoot = root
+}
+
+// fdPath names the file fd refers to as the build names it: relative to the
+// build's root. ok is false when /proc/self/fd will not resolve, or when the
+// file is not under the build's root, which no build open reaches except
+// through a descriptor from outside it or a chroot escape. Such a file has no
+// name in the build's tree, so it is left unnamed, as an unreadable link is,
+// never given a name another file may have there.
+func (h *Handler) fdPath(fd int32) (string, bool) {
+	p, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd))
+	if err != nil {
+		return "", false
+	}
+	return underBuildRoot(h.buildRoot, p)
+}
+
+// underBuildRoot is name with the build root's own name removed from its
+// front: "/" for the root itself, root+"/x" as "/x". Removing one fixed prefix
+// is one-to-one, and a name without it is refused rather than passed through,
+// so no two files' names become one. An empty or "/" root keeps every name.
+func underBuildRoot(root, name string) (string, bool) {
+	if root == "" || root == "/" {
+		return name, true
+	}
+	if name == root {
+		return "/", true
+	}
+	// root+"/" would name the root a second time; readlink never gives it.
+	rest, ok := strings.CutPrefix(name, root)
+	if !ok || !strings.HasPrefix(rest, "/") || rest == "/" {
+		return "", false
+	}
+	return rest, true
+}
+
 // resolvedRoots is dir as given (cleaned) and with symlinks resolved, when
 // that differs: an event names the resolved path, a caller may hold either.
 func resolvedRoots(dir string) []string {
@@ -2369,8 +2424,8 @@ func (h *Handler) cacheNow(m ignoreMark, fd int) bool {
 	if syscall.Fstat(fd, &st) != nil || st.Nlink > 1 {
 		return false
 	}
-	p, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd))
-	if err != nil {
+	p, ok := h.fdPath(int32(fd)) //nolint:gosec // a descriptor number
+	if !ok {
 		return false
 	}
 	if st.Nlink == 0 {

@@ -46,8 +46,6 @@ import (
 // skips with the issue number (CILOCK_KNOWN_FAILING=1 makes it fail, to demonstrate the hole);
 // one that captures passes, so the fix shows up as a pass. An unpinned leaf always fails.
 var redteamPins = map[string]int{
-	"TestMaterialsWhenCilockRunsInAChroot/ebpf":                            13480,
-	"TestMaterialsWhenCilockRunsInAChroot/ebpf+fanotify":                   13480,
 	"TestReadByAPrestartedBuildServerIsNotSilent/ptrace":                   15931,
 	"TestReadByAPrestartedBuildServerIsNotSilent/ebpf":                     15931,
 	"TestReadByAPrestartedBuildServerIsNotSilent/ebpf+fanotify":            15931,
@@ -60,7 +58,8 @@ var redteamPins = map[string]int{
 func redteamLoss(t *testing.T, format string, args ...any) {
 	t.Helper()
 	msg := fmt.Sprintf(format, args...)
-	if n, ok := redteamPins[t.Name()]; ok && os.Getenv("CILOCK_KNOWN_FAILING") != "1" {
+	// runOffLeader may run the body as an off-leader subtest: the pin is the leaf's.
+	if n, ok := redteamPins[strings.TrimSuffix(t.Name(), "/off-leader")]; ok && os.Getenv("CILOCK_KNOWN_FAILING") != "1" {
 		t.Skipf("known loss #%d (CILOCK_KNOWN_FAILING=1 fails it): %s", n, msg)
 	}
 	t.Error(msg)
@@ -74,6 +73,7 @@ const redteamReadEnv = "COMMANDRUN_TEST_REDTEAM_READ"
 type redteamReadResult struct {
 	Err          string            `json:"err,omitempty"`
 	Digest       string            `json:"digest,omitempty"`
+	Unhashed     string            `json:"unhashed,omitempty"` // the reason, when the read is an unhashed open
 	FanotifyOnly map[string]string `json:"fanotifyOnly,omitempty"`
 }
 
@@ -105,6 +105,13 @@ func init() {
 	if in, ok := rc.TraceInputs()[file]; ok {
 		res.Digest = in.Digest["sha256"]
 	}
+	for _, p := range rc.Processes {
+		for _, u := range p.UnhashedOpens {
+			if u.Path == file {
+				res.Unhashed = u.Reason
+			}
+		}
+	}
 	if rc.Summary != nil {
 		res.FanotifyOnly = rc.Summary.FanotifyOnlyDigests
 	}
@@ -117,6 +124,15 @@ func init() {
 // material is gone, behind an opens-unhashed gap (#13480). Measured by the matrix on 6.8
 // (cell ps-cilock-in-chroot, a copied root): ptrace 1/1, ebpf 1/1, ebpf+fanotify 0/1. In this
 // test's jail (the host root bind-mounted, #13480's shape) eBPF with fanotify off loses it too.
+//
+// eBPF beside fanotify lost it again in 4 runs of 5 (#17174, kernel-matrix run 42255906862: 24/30
+// on 6.8 and 7.0, 23/30 on 5.15). The build runs in a mount namespace of its own, so fanotify's
+// readlink, made from cilock's root in the other namespace, named every file from the
+// namespace's root, the jail's host path in front; eBPF names it from the build's root. With
+// fanotify on the eBPF hasher leaves a read it could not pin by descriptor to fanotify, so a
+// read whose descriptor was gone before the capture pool reached it was joined to nothing. The
+// no-fd-capture case makes every capture miss (CILOCK_DEV_EBPF_NO_FD_CAPTURE), the ordering that
+// lost, so it fails on every run without the fix.
 func TestMaterialsWhenCilockRunsInAChroot(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e test")
@@ -128,10 +144,14 @@ func TestMaterialsWhenCilockRunsInAChroot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, mode, fanotify string }{
-		{"ptrace", traceModeNamePtrace, "off"},
-		{"ebpf", "ebpf", "off"},
-		{"ebpf+fanotify", "ebpf", "1"},
+	for _, tc := range []struct {
+		name, mode, fanotify string
+		noFdCapture          bool
+	}{
+		{"ptrace", traceModeNamePtrace, "off", false},
+		{"ebpf", "ebpf", "off", false},
+		{"ebpf+fanotify", "ebpf", "1", false},
+		{"ebpf+fanotify-no-fd-capture", "ebpf", "1", true},
 	} {
 		t.Run(tc.name, runOffLeader(func(t *testing.T) {
 			useTraceMode(t, tc.mode)
@@ -187,6 +207,9 @@ func TestMaterialsWhenCilockRunsInAChroot(t *testing.T) {
 
 			cmd := exec.Command(self, "-test.run=^$") //nolint:gosec // this test binary
 			cmd.Env = append(os.Environ(), redteamReadEnv+"="+dep, EnvVarFanotify+"="+tc.fanotify)
+			if tc.noFdCapture {
+				cmd.Env = append(cmd.Env, "CILOCK_DEV_EBPF_NO_FD_CAPTURE=1")
+			}
 			cmd.SysProcAttr = &syscall.SysProcAttr{Chroot: jail}
 			cmd.Dir = "/"
 			out, err := cmd.CombinedOutput()
@@ -211,8 +234,11 @@ func TestMaterialsWhenCilockRunsInAChroot(t *testing.T) {
 			switch {
 			case res.Err != "":
 				t.Fatalf("child: %s\n%s", res.Err, out)
+			case res.Digest == "" && res.Unhashed == "":
+				// Not even a gap: the read vanished from the attestation.
+				t.Errorf("%s read inside the chroot is no material and no unhashed open (fanotify-only digests: %v)", dep, res.FanotifyOnly)
 			case res.Digest == "":
-				redteamLoss(t, "%s read inside the chroot is no material (fanotify-only digests: %v)", dep, res.FanotifyOnly)
+				redteamLoss(t, "%s read inside the chroot is no material, an unhashed open (%s; fanotify-only digests: %v)", dep, res.Unhashed, res.FanotifyOnly)
 			case res.Digest != want:
 				t.Errorf("%s material sha256 %s, want %s", dep, res.Digest, want)
 			}

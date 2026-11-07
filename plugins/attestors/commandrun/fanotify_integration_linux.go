@@ -337,7 +337,14 @@ func maybeStartFanotify(workingDir string, skipHash func(string) bool, buildTemp
 		return nil, fanotifyOutcome{State: fanotifyUnavailable, Reason: err.Error()}, nil
 	}
 
-	h, err := fanotifyNew(workingDir, mounts...)
+	// The build's root as the handler's readlinks name it (SetBuildRoot), read
+	// here, on the arming thread in the build's namespace. Without it the
+	// handler's names cannot be put in the build's terms, so it is not armed.
+	buildRoot, err := buildRootName()
+	var h *fanotify.Handler
+	if err == nil {
+		h, err = fanotifyNew(workingDir, mounts...)
+	}
 	if err != nil {
 		if lerr := leave(); lerr != nil {
 			return nil, fanotifyOutcome{}, fmt.Errorf("leaving the build mount namespace: %w", lerr)
@@ -352,6 +359,7 @@ func maybeStartFanotify(workingDir string, skipHash func(string) bool, buildTemp
 	// dominant open volume on cold builds, content-addressed by lockfiles,
 	// and not products. Set before Run starts its goroutine (race-free).
 	h.SkipHash = skipHash
+	h.SetBuildRoot(buildRoot)
 	// The build's own $TMPDIR is scratch it rewrites files in, so those get
 	// no hash-once mark (#15568).
 	if buildTempDir != "" {
