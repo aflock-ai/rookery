@@ -117,10 +117,10 @@ flag accepted by ` + "`cilock run`" + ` works identically here.`,
 			}
 
 			signerProviders := providersFromFlags("signer", cmd.Flags())
-			signers, err := loadSigners(cmd.Context(),
-				o.SignerOptions,
-				o.KMSSignerProviderOptions,
-				signerProviders)
+			// The attestors run before the signature (cred-leak alone has
+			// taken 404s), so attest re-mints the keyless token at signing
+			// time exactly as run does.
+			signers, err := loadRunSigners(cmd.Context(), &o, signerProviders)
 			if err != nil {
 				return fmt.Errorf("failed to load signers: %w", err)
 			}

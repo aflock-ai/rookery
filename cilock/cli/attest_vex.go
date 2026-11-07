@@ -255,7 +255,7 @@ func (vo *vexAuthorOptions) run(cmd *cobra.Command, o *options.RunOptions) error
 	o.Attestations = appendAttestor(o.Attestations, vex.Name)
 
 	signerProviders := providersFromFlags("signer", cmd.Flags())
-	signers, err := loadSigners(cmd.Context(), o.SignerOptions, o.KMSSignerProviderOptions, signerProviders)
+	signers, err := loadRunSigners(cmd.Context(), o, signerProviders)
 	if err != nil {
 		return fmt.Errorf("failed to load signers: %w", err)
 	}

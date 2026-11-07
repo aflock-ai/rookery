@@ -102,6 +102,17 @@ func withFulcioRetrySleep(sleep func(context.Context, time.Duration) error) sign
 	return func(c *signerLoadConfig) { c.sleep = sleep }
 }
 
+// loadRunSigners is loadSigners for every command built on RunOptions (run,
+// attest, attest vex). Each one signs after its command or attestors finish,
+// so each owes the signing-time token refresher; a platform agent token lives
+// 5 minutes and one cred-leak scan has taken 404s (gov-16962). The sweep in
+// attest_token_refresh_test.go fails if such a command calls loadSigners
+// directly again.
+func loadRunSigners(ctx context.Context, o *options.RunOptions, providers map[string]struct{}, opts ...signerLoadOption) ([]cryptoutil.Signer, error) {
+	opts = append([]signerLoadOption{withFulcioTokenRefresh(o.FulcioTokenRefresher())}, opts...)
+	return loadSigners(ctx, o.SignerOptions, o.KMSSignerProviderOptions, providers, opts...)
+}
+
 // deferredTrustSigner delays construction of a short-lived certificate signer
 // until the first signature is actually produced. A cilock run can legitimately
 // take longer than Fulcio's certificate lifetime; obtaining the certificate

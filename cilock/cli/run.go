@@ -867,8 +867,7 @@ func signAndRun(cmd *cobra.Command, o *options.RunOptions, args []string, ns *no
 	// its signing identity: the certificate is already deferred to first
 	// signature, and this re-mints the token that buys it at the same
 	// moment. Nil for CI, offline, local-key and explicit-token runs.
-	signers, err := loadSigners(cmd.Context(), o.SignerOptions, o.KMSSignerProviderOptions, signerProviders,
-		withFulcioTokenRefresh(o.FulcioTokenRefresher()))
+	signers, err := loadRunSigners(cmd.Context(), o, signerProviders)
 	if err != nil {
 		return fmt.Errorf("failed to load signers: %w", err)
 	}
