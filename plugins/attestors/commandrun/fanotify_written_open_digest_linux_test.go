@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/fanotify"
 )
 
 // #14942 sibling: a write-open the tracer recorded as nil ("opened to write,
@@ -202,7 +203,86 @@ func TestWrittenOpen_WriterReadBackAfterItsCloseTakesTheDigest(t *testing.T) {
 			order := &fanotifyOrder{
 				readers: map[string]map[int]bool{out: {}},
 				closed:  map[string]uint64{out: closed},
-				opens:   map[string]map[int][]uint64{out: {pid: tc.seqs}},
+				opens:   map[string]map[int][]fanotify.Open{out: {pid: queued(tc.seqs...)}},
+			}
+			touched, _, _ := mergeFanotifyDigests(procs, map[string][32]byte{out: built}, order)
+			got := procs[0].OpenedFiles[out][cryptoutil.DigestValue{Hash: crypto.SHA256}] == hex.EncodeToString(built[:]) && len(procs[0].UnhashedOpens) == 0
+			if got != tc.takes || (touched == 1) != tc.takes {
+				t.Fatalf("writer took the digest = %v (touched %d), want %v: %+v", got, touched, tc.takes, procs[0])
+			}
+		})
+	}
+}
+
+// queued is the handler's opens of a path at these queue sequences, with no
+// thread (a group without FAN_REPORT_TID).
+func queued(seqs ...uint64) []fanotify.Open {
+	out := make([]fanotify.Open, len(seqs))
+	for i, s := range seqs {
+		out[i] = fanotify.Open{Seq: s}
+	}
+	return out
+}
+
+// With FAN_REPORT_TID the handler names each open's thread, and the tracer
+// names it in the same pid namespace (openOrder.nsTid), so a writer's opens
+// are paired thread by thread. A JVM, libuv or rustc writes an output on a
+// pool thread and reads it back on another: that read-back takes the digest
+// when it was queued after the last close-write. Across threads a kernel
+// timestamp and a queue position can disagree, so nothing is paired by count
+// alone: Codex's counterexample on #17395 (tracer order W1, W2, R; queue
+// order W1, R, close-write, W2) must refuse.
+func TestWrittenOpen_WriterReadBackPairedThreadByThread(t *testing.T) {
+	const out = "/ws/target/classes/Made.class"
+	built := sha256.Sum256([]byte("built"))
+	const pid, closed = 7, 20
+	w := func(ts uint64, nsTid int) openOrder {
+		return openOrder{ts: ts, tid: 1000 + nsTid, nsTid: nsTid, write: true}
+	}
+	r := func(ts uint64, nsTid int) openOrder {
+		return openOrder{ts: ts, tid: 1000 + nsTid, nsTid: nsTid, read: true}
+	}
+	at := func(seq uint64, tid int) fanotify.Open { return fanotify.Open{Seq: seq, Tid: tid} }
+	for _, tc := range []struct {
+		name    string
+		threads bool
+		opens   []openOrder
+		queued  []fanotify.Open
+		takes   bool
+	}{
+		{"pool thread writes, main thread reads after the close", true,
+			[]openOrder{w(1, 72), r(2, 71)}, []fanotify.Open{at(10, 72), at(30, 71)}, true},
+		{"one thread: create, close, read", true,
+			[]openOrder{w(1, 71), r(2, 71)}, []fanotify.Open{at(10, 71), at(30, 71)}, true},
+		{"Codex: W1 W2 R traced, W1 R close W2 queued", true,
+			[]openOrder{w(1, 72), w(2, 73), r(3, 71)}, []fanotify.Open{at(10, 72), at(15, 71), at(25, 73)}, false},
+		{"the reading thread also read before the close", true,
+			[]openOrder{r(1, 71), w(2, 72), r(3, 71)}, []fanotify.Open{at(5, 71), at(10, 72), at(30, 71)}, false},
+		{"a thread the handler saw open another number of times", true,
+			[]openOrder{w(1, 72), r(2, 71)}, []fanotify.Open{at(10, 72), at(30, 72)}, false},
+		{"the tracer could not name a thread: two threads never pair", true,
+			[]openOrder{w(1, 72), {ts: 2, tid: 1071, read: true}}, []fanotify.Open{at(10, 72), at(30, 71)}, false},
+		{"the tracer could not name its one thread: paired as one thread", true,
+			[]openOrder{{ts: 1, tid: 1071, write: true}, {ts: 2, tid: 1071, read: true}}, []fanotify.Open{at(10, 71), at(30, 71)}, true},
+		{"a write open queued after the close-write", true,
+			[]openOrder{w(1, 72), r(2, 71), w(3, 73)}, []fanotify.Open{at(10, 72), at(30, 71), at(40, 73)}, false},
+		{"the read-back went through a readable write open", true,
+			[]openOrder{w(1, 72), {ts: 2, tid: 1071, nsTid: 71, read: true, write: true}}, []fanotify.Open{at(10, 72), at(30, 71)}, false},
+		{"threads not reported: two threads pair by count only, so never", false,
+			[]openOrder{w(1, 72), r(2, 71)}, queued(10, 30), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := ProcessInfo{ProcessID: pid, UnhashedOpens: []UnhashedOpen{{Path: out}}}
+			p.noteWriteOpen(out)
+			for _, o := range tc.opens {
+				p.noteOpenOrder(out, o)
+			}
+			procs := []ProcessInfo{p}
+			order := &fanotifyOrder{
+				readers: map[string]map[int]bool{out: {}},
+				closed:  map[string]uint64{out: closed},
+				opens:   map[string]map[int][]fanotify.Open{out: {pid: tc.queued}},
+				threads: tc.threads,
 			}
 			touched, _, _ := mergeFanotifyDigests(procs, map[string][32]byte{out: built}, order)
 			got := procs[0].OpenedFiles[out][cryptoutil.DigestValue{Hash: crypto.SHA256}] == hex.EncodeToString(built[:]) && len(procs[0].UnhashedOpens) == 0

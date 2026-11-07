@@ -764,7 +764,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			// namespace; in a container that is not the global tgid.
 			rec.noteListenerPID(ev.NsTGID)
 			rec.noteOpenOrder(ev.Path, openOrder{
-				ts: ev.TimestampNs, tid: int(ev.PID), read: !ev.IsWriteOnly(), write: isWriteIntentFlags(ev.Flags),
+				ts: ev.TimestampNs, tid: int(ev.PID), nsTid: int(ev.NsPID), read: !ev.IsWriteOnly(), write: isWriteIntentFlags(ev.Flags),
 				id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.Gen},
 			})
 			pctx.mu.Unlock()

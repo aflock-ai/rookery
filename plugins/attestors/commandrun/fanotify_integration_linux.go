@@ -430,6 +430,7 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	}
 	if closed, opens, ok := s.h.OpenOrder(); ok {
 		s.order.closed, s.order.opens = recordedKeys(closed), recordedKeys(opens)
+		s.order.threads = s.h.ThreadsReported()
 	}
 	// Exited closers are decided before the close-write harvest, from the
 	// close record read now that the group is closed and no close-write can
@@ -666,7 +667,9 @@ func (e *fanotifyUnavailableError) Unwrap() error { return e.cause }
 type fanotifyOrder struct {
 	readers map[string]map[int]bool
 	closed  map[string]uint64
-	opens   map[string]map[int][]uint64
+	opens   map[string]map[int][]fanotify.Open
+	// threads: each of opens names its thread (fanotify.Handler.ThreadsReported).
+	threads bool
 	// multiFile: paths under which more than one file was opened during the
 	// run (fanotify.Handler.MultiFilePaths); see markMultiFileReads.
 	multiFile map[string]bool
@@ -732,8 +735,13 @@ func (o *fanotifyOrder) multiFilePaths() map[string]bool {
 // after the path's last close-write: then it read the bytes the handler's
 // digest holds. The process's opens of the path (ProcessInfo.openOrder, in
 // kernel time order) are matched one for one with the handler's opens by
-// its pid, so it holds only when the two counts agree and every open came
-// from one thread, whose syscalls both sides see in the same order.
+// its pid, thread by thread: one thread's syscalls are in the same order on
+// both sides, and two threads' are not (a kernel timestamp and a queue
+// position can disagree across CPUs), so equal counts across threads prove
+// nothing about which open was the read. The handler names each open's
+// thread when its group reports threads (fanotifyOrder.threads); without
+// that, or when the tracer could not name a thread in that namespace (eBPF
+// ns_pid 0), only opens all made by one thread are matched.
 func (o *fanotifyOrder) writerReadsAfterClose(p *ProcessInfo, path string) bool {
 	if o == nil || o.closed == nil {
 		return false
@@ -743,26 +751,76 @@ func (o *fanotifyOrder) writerReadsAfterClose(p *ProcessInfo, path string) bool 
 		return false
 	}
 	recs := p.openOrder[path]
-	seqs := o.opens[path][p.fanotifyPID()]
-	if len(recs) == 0 || len(recs) != len(seqs) {
+	opens := o.opens[path][p.fanotifyPID()]
+	if len(recs) == 0 || len(recs) != len(opens) {
 		return false
 	}
+	named := o.threads
+	for _, r := range recs {
+		named = named && r.nsTid != 0 // the tracer could not name the thread in the handler's namespace
+	}
+	if !named {
+		for _, r := range recs {
+			if r.tid != recs[0].tid {
+				return false
+			}
+		}
+		return readsFollowClose(recs, opens, closed)
+	}
+	byTid := map[int][]openOrder{}
+	for _, r := range recs {
+		byTid[r.nsTid] = append(byTid[r.nsTid], r)
+	}
+	opensBy := map[int][]fanotify.Open{}
+	for _, op := range opens {
+		opensBy[op.Tid] = append(opensBy[op.Tid], op)
+	}
+	if len(byTid) != len(opensBy) {
+		return false
+	}
+	reads := 0
+	for tid, rs := range byTid {
+		if len(rs) != len(opensBy[tid]) {
+			return false
+		}
+		n, ok := threadReadsFollowClose(rs, opensBy[tid], closed)
+		if !ok {
+			return false
+		}
+		reads += n
+	}
+	return reads > 0
+}
+
+// readsFollowClose is writerReadsAfterClose for opens one thread made: recs
+// and opens (queue order) are paired one for one in kernel time order.
+func readsFollowClose(recs []openOrder, opens []fanotify.Open, closed uint64) bool {
+	n, ok := threadReadsFollowClose(recs, opens, closed)
+	return ok && n > 0
+}
+
+// threadReadsFollowClose pairs one thread's opens of a path, as the tracer
+// saw them (recs) and as the handler queued them (opens, same length), and
+// counts the reads. ok is false when a read was an open with write intent or
+// was queued at or before the last close-write, or when a write open was
+// queued after it (the close-write that would show its writes done is not
+// the one recorded).
+func threadReadsFollowClose(recs []openOrder, opens []fanotify.Open, closed uint64) (reads int, ok bool) {
 	sorted := append([]openOrder(nil), recs...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].ts < sorted[j].ts })
-	reads := 0
 	for i, r := range sorted {
-		if r.tid != sorted[0].tid {
-			return false
+		if r.write && opens[i].Seq > closed {
+			return 0, false
 		}
 		if !r.read {
 			continue
 		}
-		if r.write || seqs[i] <= closed {
-			return false
+		if r.write || opens[i].Seq <= closed {
+			return 0, false
 		}
 		reads++
 	}
-	return reads > 0
+	return reads, true
 }
 
 // readsTheTraceMissed gives a build process the digest of a written path

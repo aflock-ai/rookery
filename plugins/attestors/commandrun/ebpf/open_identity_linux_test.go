@@ -84,16 +84,17 @@ func TestDecodeOpenatEvent_CarriesIdentity(t *testing.T) {
 	binary.LittleEndian.PutUint32(raw[88:], 259<<20|3)    // dev (kernel encoding)
 	binary.LittleEndian.PutUint32(raw[92:], unix.S_IFDIR|0o755)
 	binary.LittleEndian.PutUint32(raw[96:], 0x5eed1234) // gen
-	copy(raw[104:], "g++")
-	copy(raw[120:], "/usr/lib/locale/C.utf8/LC_MESSAGES")
+	binary.LittleEndian.PutUint32(raw[104:], 31337)     // ns_pid
+	copy(raw[112:], "g++")
+	copy(raw[128:], "/usr/lib/locale/C.utf8/LC_MESSAGES")
 	ev, err := decodeOpenatEvent(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if openatEventSize != 4216 {
-		t.Errorf("openat record is %d bytes; the C struct is 4216", openatEventSize)
+	if openatEventSize != 4224 {
+		t.Errorf("openat record is %d bytes; the C struct is 4224", openatEventSize)
 	}
-	if ev.FD != 7 || ev.SizeAtOpen != 1234 || ev.Ino != 0xabcdef0123 || ev.Dev != unix.Mkdev(259, 3) ||
+	if ev.FD != 7 || ev.NsPID != 31337 || ev.SizeAtOpen != 1234 || ev.Ino != 0xabcdef0123 || ev.Dev != unix.Mkdev(259, 3) ||
 		ev.Mode != unix.S_IFDIR|0o755 || ev.Gen != 0x5eed1234 ||
 		ev.Comm != "g++" || ev.Path != "/usr/lib/locale/C.utf8/LC_MESSAGES" ||
 		ev.TaskLifetime != (TaskLifetime{TaskStart: 111, LeaderStart: 222, ParentStart: 333}) {

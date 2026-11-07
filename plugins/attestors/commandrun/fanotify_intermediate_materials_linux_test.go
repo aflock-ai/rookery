@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -198,4 +199,94 @@ func TestFanotify_WriterReadBackCarriesTheDigest(t *testing.T) {
 		return
 	}
 	t.Fatalf("no process recorded a write-open of %s", f)
+}
+
+// TestFanotify_WriterReadBackOnAnotherThreadCarriesTheDigest is the JVM and
+// libuv shape: a pool thread writes and closes each file, then the main
+// thread reads it back through a new read-only open. Every read came after
+// the file's last close-write, so it read the bytes fanotify's digest holds.
+// Matching the process's opens by count alone cannot show which open was the
+// read once two threads made them, so before the handler named threads
+// (FAN_REPORT_TID) every such read stayed unhashed: Maven's target/classes,
+// npm's extracted package.json, rustc's codegen objects (lane mvnab A/B,
+// 2026-11-06: 0.72 of cilock f8337ee's materials on the same box).
+func TestFanotify_WriterReadBackOnAnotherThreadCarriesTheDigest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("e2e test")
+	}
+	if os.Getuid() != 0 {
+		t.Skip("requires root for fanotify FAN_OPEN_PERM (run under sudo)")
+	}
+	t.Setenv(EnvVarTraceMode, "ebpf")
+	t.Setenv(EnvVarFanotify, "1")
+	skipIfNoEBPFCaps(t)
+
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skipf("cc not available: %v", err)
+	}
+	const files = 16
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o755)
+	bin := compileCWithFlags(t, dir, "poolwriter", `
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+static char path[4096];
+static void *writer(void *arg) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return (void *)1;
+    if (write(fd, path, strlen(path)) < 0) return (void *)1;
+    close(fd);
+    return NULL;
+}
+int main(int argc, char **argv) {
+    for (int i = 0; i < `+fmt.Sprint(files)+`; i++) {
+        snprintf(path, sizeof path, "%s/c%d.class", argv[1], i);
+        pthread_t t;
+        void *rc;
+        if (pthread_create(&t, NULL, writer, NULL) || pthread_join(t, &rc) || rc) return 2;
+        char buf[4096];
+        int fd = open(path, O_RDONLY);
+        if (fd < 0 || read(fd, buf, sizeof buf) < 0) return 3;
+        close(fd);
+    }
+    return 0;
+}
+`, []string{"-pthread"})
+	work := filepath.Join(dir, "classes")
+	if err := os.Mkdir(work, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	rc := runUnderEBPFRun(t, []string{bin, work})
+	if rc.ExitCode != 0 {
+		t.Fatalf("exit %d: %s", rc.ExitCode, rc.Stderr)
+	}
+	var writer *ProcessInfo
+	for i := range rc.Processes {
+		if rc.Processes[i].wroteOpen(filepath.Join(work, "c0.class")) {
+			writer = &rc.Processes[i]
+		}
+	}
+	if writer == nil {
+		t.Fatal("no process recorded a write-open of c0.class")
+	}
+	var missing []string
+	for i := 0; i < files; i++ {
+		f := filepath.Join(work, fmt.Sprintf("c%d.class", i))
+		sum := sha256.Sum256([]byte(f))
+		if got := writer.OpenedFiles[f][cryptoutil.DigestValue{Hash: crypto.SHA256}]; got != hex.EncodeToString(sum[:]) {
+			missing = append(missing, filepath.Base(f))
+		}
+	}
+	if len(missing) > 0 {
+		var reasons []string
+		for _, u := range writer.UnhashedOpens {
+			if filepath.Dir(u.Path) == work {
+				reasons = append(reasons, filepath.Base(u.Path)+": "+u.Reason)
+			}
+		}
+		t.Fatalf("%d of %d read-backs on the main thread carry no digest: %v (unhashed %v)", len(missing), files, missing, reasons)
+	}
 }

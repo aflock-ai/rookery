@@ -985,6 +985,7 @@ func (pi *ProcessInfo) setExeDigest(digest cryptoutil.DigestSet, source, downgra
 type openOrder struct {
 	ts          uint64 // kernel time of the open
 	tid         int
+	nsTid       int    // the thread in cilock's pid namespace, as fanotify names it; 0 unknown
 	read, write bool   // readable; with write intent
 	id          fileID // the file the open reached (dev, ino, gen); zero when unknown
 }

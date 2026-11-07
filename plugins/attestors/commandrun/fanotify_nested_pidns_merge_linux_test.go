@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/fanotify"
 )
 
 // cilock run inside a container (docker's default: its own pid namespace)
@@ -77,7 +78,7 @@ func TestNestedPidNS_WriterReadBackTakesTheDigest(t *testing.T) {
 	order := &fanotifyOrder{
 		readers: map[string]map[int]bool{out: {}},
 		closed:  map[string]uint64{out: 5},
-		opens:   map[string]map[int][]uint64{out: {88: {3, 9}}},
+		opens:   map[string]map[int][]fanotify.Open{out: {88: queued(3, 9)}},
 	}
 	mergeFanotifyDigests(procs, map[string][32]byte{out: final}, order)
 	if got := procs[0].OpenedFiles[out][cryptoutil.DigestValue{Hash: crypto.SHA256}]; got != hex.EncodeToString(final[:]) {

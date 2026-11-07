@@ -342,12 +342,13 @@ type Handler struct {
 	// any new open-time digest (see markWritten).
 	written     map[string]uint64
 	writtenFull bool
-	// openers holds, per path and pid, the queue sequence of every
-	// FAN_OPEN_PERM of it in queue order, for OpenOrder and
-	// ReadersAfterClose. Capped like digests, and at maxOpensPerPid per pid:
-	// past the first cap, or once an open could not be named, no order is
-	// shown; past the second that pid's is not (openersFull).
-	openers     map[string]map[int][]uint64
+	// openers holds, per path and pid, the queue sequence (and, under
+	// FAN_REPORT_TID, the thread) of every FAN_OPEN_PERM of it in queue
+	// order, for OpenOrder and ReadersAfterClose. Capped like digests, and at
+	// maxOpensPerPid per pid: past the first cap, or once an open could not
+	// be named, no order is shown; past the second that pid's is not
+	// (openersFull).
+	openers     map[string]map[int][]Open
 	openersFull map[string]map[int]bool
 	openersLost bool
 	// digestSeq is the queue sequence of the open each digests entry came
@@ -511,6 +512,17 @@ type Handler struct {
 	// event (FAN_REPORT_FD_ERROR, Linux 6.13). Without it the reader reads one
 	// event at a time, so a denial is never hidden behind events already read.
 	fdErrors bool
+	// reportsTID: the group was made with FAN_REPORT_TID (Linux 4.20), so
+	// the kernel names an event's sender by its thread id. handleEvent maps
+	// it to the thread's process (threadGroup) before anything else reads
+	// meta.Pid, and keeps the thread for OpenOrder. readThread reads a
+	// thread's process and start time (procThread); a variable for tests.
+	// threads holds, under tidMu, each thread a permission event proved,
+	// with that event's queue sequence: see threadGroup.
+	reportsTID bool
+	readThread func(tid int) (taskID, error)
+	tidMu      sync.Mutex
+	threads    map[int]provedThread
 	// selfPID is os.Getpid(), cached at construction. handleOne skips
 	// (immediately FAN_ALLOWs, never hashes) events whose meta.Pid is our
 	// own PID: cilock's own opens land under the global marks and, if we
@@ -629,10 +641,19 @@ func New(markPath string, mounts ...string) (*Handler, error) {
 	// the read just stops at that event, and a read past its first event
 	// would hide the denial; so the reader takes one event per read there,
 	// and every denial is that read's EMFILE.
-	fdErrors := true
-	fd, err := unix.FanotifyInit(fanFlags|unix.FAN_REPORT_FD_ERROR, eventFlags)
+	//
+	// FAN_REPORT_TID (Linux 4.20) names each event's sender by its thread, so
+	// a process's opens of a path can be matched with the tracer's thread by
+	// thread (OpenOrder); without it they are matched only when one thread
+	// made them all. A kernel that rejects it gets the group without it.
+	fdErrors, reportsTID := true, true
+	fd, err := unix.FanotifyInit(fanFlags|unix.FAN_REPORT_FD_ERROR|unix.FAN_REPORT_TID, eventFlags)
 	if errors.Is(err, unix.EINVAL) {
 		fdErrors = false
+		fd, err = unix.FanotifyInit(fanFlags|unix.FAN_REPORT_TID, eventFlags)
+	}
+	if errors.Is(err, unix.EINVAL) {
+		reportsTID = false
 		fd, err = unix.FanotifyInit(fanFlags, eventFlags)
 	}
 	if err != nil {
@@ -670,6 +691,7 @@ func New(markPath string, mounts ...string) (*Handler, error) {
 		scopeBeforeStart:  true,
 		armedAt:           time.Now(),
 		fdErrors:          fdErrors,
+		reportsTID:        reportsTID,
 		closeWriteDelay:   CloseWriteDelay,
 	}
 	return h, nil
@@ -1524,6 +1546,38 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 		}
 	}
 
+	// Under FAN_REPORT_TID the sender is a thread: name its process, which is
+	// what every check below reads meta.Pid as, and keep the thread for the
+	// open order. cilock's main thread is its process and needs no read. A
+	// close-write whose thread cannot be shown to be the one that queued it
+	// (gone, or its number now another thread's) is held as an exited
+	// closer's, as a gone process's is, for the close record to decide. The read is of /proc/<tid>/status,
+	// and procfs is never marked (MountPointsToMark), so it queues no event
+	// for a worker to answer.
+	tid := 0
+	if h.reportsTID && meta.Pid > 0 && int(meta.Pid) != h.selfPID {
+		tid = int(meta.Pid)
+		tgid, known, err := h.threadGroup(tid, isOpenPerm, seq)
+		if err != nil {
+			if isOpenPerm {
+				// An open whose opener cannot be named leaves every
+				// process's open order incomplete (Codex on #17488), as an
+				// open readlink could not name does.
+				h.digestMu.Lock()
+				h.openersLost = true
+				h.digestMu.Unlock()
+			}
+			if isCloseWrite {
+				h.closeWriteNotShownBuild(readEventFile(meta.Fd), known, errSenderGone, seq)
+				h.unignoreFD(meta.Fd)
+			}
+			h.stats.ForeignSkips.Add(1)
+			respondIfPerm()
+			return
+		}
+		meta.Pid = int32(tgid) //nolint:gosec // a tgid read from /proc fits the field it came beside
+	}
+
 	// PID self-exclusion: never hash cilock's OWN opens. The handler itself
 	// opens files under the same global marks (the /proc/self/fd readlink
 	// target, hashFD's read, the FanotifyMark ignore-path). Hashing those
@@ -1614,7 +1668,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 		return
 	}
 	if isOpenPerm {
-		h.noteOpener(realPath, int(meta.Pid), seq)
+		h.noteOpener(realPath, int(meta.Pid), tid, seq)
 		if id, ok := fdFileID(meta.Fd); ok {
 			h.noteOpenFile(realPath, id)
 		}
@@ -2637,12 +2691,20 @@ func (h *Handler) Digests() map[string][32]byte {
 // keeps; a pid past it has no order for the path.
 const maxOpensPerPid = 64
 
-// noteOpener records pid's open of path at queue sequence seq.
-func (h *Handler) noteOpener(path string, pid int, seq uint64) {
+// Open is one FAN_OPEN_PERM of a path: its queue sequence and the thread
+// that made it (Tid, 0 unless the group reports threads: ThreadsReported).
+type Open struct {
+	Seq uint64
+	Tid int
+}
+
+// noteOpener records pid's open of path at queue sequence seq by thread tid
+// (0 when the group does not report threads).
+func (h *Handler) noteOpener(path string, pid, tid int, seq uint64) {
 	h.digestMu.Lock()
 	defer h.digestMu.Unlock()
 	if h.openers == nil {
-		h.openers = make(map[string]map[int][]uint64)
+		h.openers = make(map[string]map[int][]Open)
 	}
 	byPid := h.openers[path]
 	if byPid == nil {
@@ -2650,7 +2712,7 @@ func (h *Handler) noteOpener(path string, pid int, seq uint64) {
 			h.openersLost = true
 			return
 		}
-		byPid = make(map[int][]uint64)
+		byPid = make(map[int][]Open)
 		h.openers[path] = byPid
 	}
 	if len(byPid[pid]) >= maxOpensPerPid {
@@ -2664,34 +2726,35 @@ func (h *Handler) noteOpener(path string, pid int, seq uint64) {
 		return
 	}
 	// Workers handle events out of queue order; keep the list sorted.
-	seqs := append(byPid[pid], seq)
-	for i := len(seqs) - 1; i > 0 && seqs[i] < seqs[i-1]; i-- {
-		seqs[i], seqs[i-1] = seqs[i-1], seqs[i]
+	opens := append(byPid[pid], Open{Seq: seq, Tid: tid})
+	for i := len(opens) - 1; i > 0 && opens[i].Seq < opens[i-1].Seq; i-- {
+		opens[i], opens[i-1] = opens[i-1], opens[i]
 	}
-	byPid[pid] = seqs
+	byPid[pid] = opens
 }
 
 // OpenOrder returns, for each path the handler saw closed after a write,
-// the queue sequence of its last close-write (closed) and, per pid, the
-// sequences of every open of it in queue order (opens). ok is false once
-// an open went unrecorded or a cap was hit, and then neither says anything.
-// A pid with more than maxOpensPerPid opens of a path is left out of it.
-func (h *Handler) OpenOrder() (closed map[string]uint64, opens map[string]map[int][]uint64, ok bool) {
+// the queue sequence of its last close-write (closed) and, per pid, every
+// open of it in queue order (opens), each with its thread when the group
+// reports threads (ThreadsReported). ok is false once an open went
+// unrecorded or a cap was hit, and then neither says anything. A pid with
+// more than maxOpensPerPid opens of a path is left out of it.
+func (h *Handler) OpenOrder() (closed map[string]uint64, opens map[string]map[int][]Open, ok bool) {
 	h.digestMu.Lock()
 	defer h.digestMu.Unlock()
 	if h.openersLost || h.writtenFull {
 		return nil, nil, false
 	}
 	closed = make(map[string]uint64, len(h.written))
-	opens = make(map[string]map[int][]uint64, len(h.written))
+	opens = make(map[string]map[int][]Open, len(h.written))
 	for path, c := range h.written {
 		closed[path] = c
-		byPid := map[int][]uint64{}
+		byPid := map[int][]Open{}
 		for pid, seqs := range h.openers[path] {
 			if h.openersFull[path][pid] {
 				continue
 			}
-			byPid[pid] = append([]uint64(nil), seqs...)
+			byPid[pid] = append([]Open(nil), seqs...)
 		}
 		opens[path] = byPid
 	}
@@ -2715,13 +2778,124 @@ func (h *Handler) ReadersAfterClose() map[string]map[int]bool {
 	for path, c := range closed {
 		readers := map[int]bool{}
 		for pid, seqs := range opens[path] {
-			if len(seqs) > 0 && seqs[0] > c {
+			if len(seqs) > 0 && seqs[0].Seq > c {
 				readers[pid] = true
 			}
 		}
 		out[path] = readers
 	}
 	return out
+}
+
+// ThreadsReported reports whether the group names senders by thread
+// (FAN_REPORT_TID), so OpenOrder's opens carry their threads. Nil-safe.
+func (h *Handler) ThreadsReported() bool {
+	return h != nil && h.reportsTID
+}
+
+// maxThreadGroups bounds the thread-to-process cache (Handler.tgidOf).
+const maxThreadGroups = 1 << 16
+
+// taskID names one thread for the boot: its process and its start time
+// (/proc/<tid>/stat starttime). A thread id is reused once its thread exits;
+// a reused number starts at another time.
+type taskID struct {
+	tgid  int
+	start uint64
+}
+
+// provedThread is a thread a permission event showed alive, and that event's
+// queue sequence.
+type provedThread struct {
+	id  taskID
+	seq uint64
+}
+
+// errThreadReplaced is threadGroup's error for a close-write whose thread
+// number now names a thread the handler never saw open anything: it may not
+// be the thread that queued the event.
+var errThreadReplaced = errors.New("fanotify: the sender thread cannot be shown to be the one that queued the event")
+
+// threadGroup maps a sender thread to its process.
+//
+// A permission event's thread waits in the kernel on this handler's answer,
+// so the thread /proc names (readThread) is the sender: its process is taken,
+// and the thread is remembered with its start time.
+//
+// A notification's thread may have exited since the kernel queued it, and the
+// number may name another thread by now, in another process (Codex on
+// #17488). It is taken only when /proc names a thread the handler proved by a
+// permission event queued BEFORE the notification, same number and start
+// time: that thread was alive at that event, before the notification was
+// queued, and is alive now, so it held the number throughout and queued the
+// notification. A proof queued after it (a replacement's open a worker
+// reached first) shows nothing about who queued it. Any other close-write
+// fails (errThreadReplaced, or the read's error) and is held for the close
+// record, which binds a close to its process at close time
+// (AttributeExitedClosers). known is the process last proved for the number,
+// else tid, handed on with the held close; the record decides.
+func (h *Handler) threadGroup(tid int, perm bool, seq uint64) (tgid, known int, err error) {
+	read := h.readThread
+	if read == nil {
+		read = procThread
+	}
+	now, err := read(tid)
+	h.tidMu.Lock()
+	defer h.tidMu.Unlock()
+	proved, seen := h.threads[tid]
+	known = tid
+	if seen {
+		known = proved.id.tgid
+	}
+	if err != nil {
+		return 0, known, err
+	}
+	if perm {
+		if h.threads == nil || len(h.threads) >= maxThreadGroups {
+			h.threads = make(map[int]provedThread)
+		}
+		h.threads[tid] = provedThread{id: now, seq: seq}
+		return now.tgid, now.tgid, nil
+	}
+	if !seen || proved.id != now || proved.seq >= seq {
+		return 0, known, errThreadReplaced
+	}
+	return now.tgid, now.tgid, nil
+}
+
+// procThread reads thread tid's process (/proc/<tid>/status Tgid) and start
+// time (/proc/<tid>/stat starttime, field 22). A thread's id is not listed in
+// /proc but is a valid /proc/<id>. The start time is read first: a status
+// read after it that names the same thread's process is of that thread, or
+// of a later holder whose start differs, which the caller's check refuses.
+func procThread(tid int) (taskID, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", tid))
+	if err != nil {
+		return taskID{}, err
+	}
+	i := bytes.LastIndexByte(b, ')')
+	if i < 0 {
+		return taskID{}, fmt.Errorf("/proc/%d/stat: no comm terminator", tid)
+	}
+	f := strings.Fields(string(b[i+1:]))
+	if len(f) < 20 {
+		return taskID{}, fmt.Errorf("/proc/%d/stat: short", tid)
+	}
+	start, err := strconv.ParseUint(f[19], 10, 64)
+	if err != nil {
+		return taskID{}, fmt.Errorf("/proc/%d/stat starttime: %w", tid, err)
+	}
+	st, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", tid))
+	if err != nil {
+		return taskID{}, err
+	}
+	for _, ln := range strings.Split(string(st), "\n") {
+		if v, ok := strings.CutPrefix(ln, "Tgid:"); ok {
+			g, err := strconv.Atoi(strings.TrimSpace(v))
+			return taskID{tgid: g, start: start}, err
+		}
+	}
+	return taskID{}, fmt.Errorf("/proc/%d/status: no Tgid", tid)
 }
 
 // HasDigest reports whether an open-time digest for path has been captured.

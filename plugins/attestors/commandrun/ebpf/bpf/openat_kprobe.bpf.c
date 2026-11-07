@@ -93,7 +93,7 @@ struct cilock_evt_hdr {
 // userspace dispatch on event_type.
 // Total: 56 (hdr) + 4 (dirfd) + 4 (fd) + 4 (path_len) + 4 (flags)
 //      + 8 (size_at_open) + 8 (ino) + 4 (dev) + 4 (mode) + 4 (gen) + 4 (pad)
-//      + 16 (comm) + 4096 (path) = 4216
+//      + 4 (ns_pid) + 4 (pad2) + 16 (comm) + 4096 (path) = 4224
 //
 // ino/dev/mode/gen are the opened file's identity at openat return. Userspace
 // later reopens /proc/<pid>/fd/<fd> to hash it; by then the tracee may have
@@ -105,6 +105,12 @@ struct cilock_evt_hdr {
 // its bits 8-15 carry the born ledger's writer state (WST_*) and bit 16
 // (BORN_KEY_NOGEN) says the ledger keyed this inode without its generation;
 // the rest are 0.
+//
+// ns_pid is the opening thread's id in cilock's pid namespace (the number
+// fanotify reports under FAN_REPORT_TID), 0 when it could not be read. It
+// pairs each open with the fanotify open event of the same thread, so a
+// writer's read-back on another thread than its write can be placed in the
+// queue (writerReadsAfterClose). pad2 is 0.
 //
 // `flags` captures the openat() flags arg (O_RDONLY/O_WRONLY/O_CREAT/...).
 // `fd` is the kernel-returned file descriptor (>=0 on success, -errno
@@ -124,6 +130,8 @@ struct openat_event {
     __u32 mode;
     __u32 gen;
     __u32 pad;
+    __u32 ns_pid;
+    __u32 pad2;
     char  comm[TASK_COMM_LEN];
     char  path[MAX_PATH];
 };
@@ -899,24 +907,22 @@ struct {
     __type(value, struct listener_pidns_cfg);
 } listener_pidns SEC(".maps");
 
-// ns_tgid returns the current task's tgid in the listener's pid namespace,
-// read from the group leader's struct pid: numbers[level] is its number in
-// the namespace at that level of its chain. 0 when unset, when the task's
-// chain does not reach that level, or when the namespace there is not the
-// listener's (a task outside it). bpf_get_ns_current_pid_tgid only answers
+// ns_nr returns a struct pid's number in the listener's pid namespace:
+// numbers[level] is its number in the namespace at that level of its chain.
+// 0 when unset, when the chain does not reach that level, or when the
+// namespace there is not the listener's (a task outside it). ns_tgid reads it
+// from the current task's group leader. bpf_get_ns_current_pid_tgid only answers
 // for the task's own namespace, so a build that made a child pid namespace
 // (unshare -p) would get nothing from it.
 #define PIDNS_LEVEL_MAX 32
 static __always_inline __u32
-ns_tgid(void)
+ns_nr(struct pid *pid)
 {
     __u32 zero = 0;
     struct listener_pidns_cfg *cfg = bpf_map_lookup_elem(&listener_pidns, &zero);
     if (!cfg || !cfg->set || cfg->level >= PIDNS_LEVEL_MAX)
         return 0;
     __u32 level = cfg->level;
-    struct task_struct *t = (struct task_struct *)bpf_get_current_task();
-    struct pid *pid = BPF_CORE_READ(t, group_leader, thread_pid);
     if (!pid || BPF_CORE_READ(pid, level) < level)
         return 0;
     struct upid up = {};
@@ -927,6 +933,22 @@ ns_tgid(void)
     if (!up.ns || BPF_CORE_READ(up.ns, ns.inum) != cfg->inum)
         return 0;
     return (__u32)up.nr;
+}
+
+static __always_inline __u32
+ns_tgid(void)
+{
+    struct task_struct *t = (struct task_struct *)bpf_get_current_task();
+    return ns_nr(BPF_CORE_READ(t, group_leader, thread_pid));
+}
+
+// ns_pid is ns_tgid for the current thread itself: its id in the listener's
+// pid namespace, the number fanotify names it by under FAN_REPORT_TID.
+static __always_inline __u32
+ns_pid(void)
+{
+    struct task_struct *t = (struct task_struct *)bpf_get_current_task();
+    return ns_nr(BPF_CORE_READ(t, thread_pid));
 }
 
 
@@ -1141,6 +1163,8 @@ open_fill_emit(struct openat_event *ev, long ret, int o_path_rule)
 {
     ev->fd = (int)ret;
     ev->pad &= 0x1ff00; // keep the born ledger's writer state (WST_*, bits 8-15) and BORN_KEY_NOGEN (bit 16)
+    ev->ns_pid = ns_pid();
+    ev->pad2   = 0;
 
     // The descriptor table is read once: size_at_open feeds the read-tap's
     // full-read detection, and ino/dev/mode/gen tell this file apart from

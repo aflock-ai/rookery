@@ -144,3 +144,22 @@ func TestCommittedObjectsCarryAdmissionPrograms(t *testing.T) {
 		})
 	}
 }
+
+// decodeOpenatEvent reads the opening thread's pid-namespace id at a fixed
+// offset; the committed objects must put it there.
+func TestCommittedObjectsOpenatNsPIDMatchesDecoder(t *testing.T) {
+	for _, obj := range committedObjects {
+		t.Run(obj, func(t *testing.T) {
+			ev := btfStruct(t, loadCommittedSpec(t, obj), "openat_event")
+			for _, m := range ev.Members {
+				if m.Name == "ns_pid" {
+					if got := m.Offset.Bytes(); got != cilockHdrSize+48 {
+						t.Errorf("openat_event.ns_pid at offset %d, decoder reads %d", got, cilockHdrSize+48)
+					}
+					return
+				}
+			}
+			t.Errorf("openat_event has no ns_pid member")
+		})
+	}
+}

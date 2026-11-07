@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/fanotify"
 )
 
 // The ptrace tracer records no open it cannot name: a JVM thread freeing a
@@ -42,7 +43,7 @@ func TestAnOpenTheTraceCouldNotNameIsTheFanotifyOpenersRead(t *testing.T) {
 		return &fanotifyOrder{
 			readers: map[string]map[int]bool{src: {2: true}},
 			closed:  map[string]uint64{src: 5},
-			opens:   map[string]map[int][]uint64{src: {1: {3}, 2: {9}}},
+			opens:   map[string]map[int][]fanotify.Open{src: {1: queued(3), 2: queued(9)}},
 		}
 	}
 	for name, procs := range map[string][]ProcessInfo{
@@ -84,7 +85,7 @@ func TestAnUnrecordedOpenerBeforeTheCloseIsNotGivenTheDigest(t *testing.T) {
 	order := &fanotifyOrder{
 		readers: map[string]map[int]bool{src: {}},
 		closed:  map[string]uint64{src: 5},
-		opens:   map[string]map[int][]uint64{src: {1: {3}, 2: {4}}},
+		opens:   map[string]map[int][]fanotify.Open{src: {1: queued(3), 2: queued(4)}},
 	}
 	_, _, _ = mergeFanotifyDigests(procs, map[string][32]byte{src: final}, order)
 	if ds, ok := procs[1].OpenedFiles[src]; ok && ds != nil {

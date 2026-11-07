@@ -120,10 +120,10 @@ const (
 const (
 	// openat_event: hdr(56) + dirfd(4) + path_len(4) + flags(4) + pad(4)
 	//             + size_at_open(8) + ino(8) + dev(4) + mode(4) + gen(4) + pad(4)
-	//             + comm(16) + path(4096) = 4216
-	openatEventSize = cilockHdrSize + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + 4 + taskCommLen + maxPath
+	//             + ns_pid(4) + pad2(4) + comm(16) + path(4096) = 4224
+	openatEventSize = cilockHdrSize + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 4 + 4 + 4 + 4 + 4 + taskCommLen + maxPath
 	// openatPathOff is where the path starts: the kernel emits the record at
-	// this many bytes plus the path's length, not the full 4216.
+	// this many bytes plus the path's length, not the full 4224.
 	openatPathOff = openatEventSize - maxPath
 
 	// execve_event: hdr(56) + comm(16) + argv_len(4) + flags(4) + filename(4096)
@@ -293,6 +293,10 @@ type OpenatEvent struct {
 	NsTGID      uint32      // see EventHeader.NsTGID
 	Admission   HeaderFlags // see EventHeader.Admission
 	TaskLifetime
+	// NsPID is the opening thread's id in cilock's pid namespace, the number
+	// fanotify reports for it under FAN_REPORT_TID; 0 when the kernel side
+	// could not read it. PID is the kernel-global thread id.
+	NsPID      uint32
 	Dirfd      int32
 	FD         int32 // kernel-returned fd (>=0 ok, <0 errno) — V1.3
 	PathLen    uint32
@@ -2926,7 +2930,8 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 	}
 	h := decodeEventHeader(raw)
 	// After hdr (56 bytes): dirfd(4) fd(4) path_len(4) flags(4)
-	// size_at_open(8) ino(8) dev(4) mode(4) gen(4) pad(4) comm(16) path(4096).
+	// size_at_open(8) ino(8) dev(4) mode(4) gen(4) pad(4) ns_pid(4) pad2(4)
+	// comm(16) path(4096).
 	const dirfdOff = cilockHdrSize        // 56
 	const fdOff = dirfdOff + 4            // 60
 	const pathLenOff = fdOff + 4          // 64
@@ -2937,8 +2942,9 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 	const modeOff = devOff + 4            // 92
 	const genOff = modeOff + 4            // 96
 	const padOff = genOff + 4             // 100: bits 8-15 are the writer state, bit 16 BORN_KEY_NOGEN
-	const commOff = genOff + 8            // 104, past gen and pad
-	const pathOff = commOff + taskCommLen // 120
+	const nsPIDOff = padOff + 4           // 104
+	const commOff = nsPIDOff + 8          // 112, past ns_pid and pad2
+	const pathOff = commOff + taskCommLen // 128
 	ev := &OpenatEvent{
 		TimestampNs:  h.TimestampNs,
 		PID:          h.PID,
@@ -2947,6 +2953,7 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 		NsTGID:       h.NsTGID,
 		Admission:    h.Admission,
 		TaskLifetime: h.TaskLifetime,
+		NsPID:        binary.LittleEndian.Uint32(raw[nsPIDOff:]),
 		Dirfd:        int32(binary.LittleEndian.Uint32(raw[dirfdOff:])),
 		FD:           int32(binary.LittleEndian.Uint32(raw[fdOff:])),
 		PathLen:      binary.LittleEndian.Uint32(raw[pathLenOff:]),
