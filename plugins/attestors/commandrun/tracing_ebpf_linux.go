@@ -1386,7 +1386,14 @@ type execProgramHash struct {
 	// unlinked set and no image, nothing is hashed: path names no file.
 	unlinked bool
 	image    *os.File
-	ino, dev uint64
+	// rootImage, when set, is path opened in the exec'ing task's root
+	// (/proc/<pid>/root + path), taken when the event was recorded because
+	// that task's root is not cilock's (a chroot). There the caller's name and
+	// the kernel's d_path are both relative to the task's root, so path opened
+	// in cilock's root names another file or none. Hashed only if it is the
+	// inode the kernel exec'd, like image.
+	rootImage *os.File
+	ino, dev  uint64
 	// idValid: the event carries the kernel's identity of the image (ino,
 	// dev), so whatever path names, the file hashed must be that inode: a
 	// file renamed over it after the exec, or a name that resolves somewhere
@@ -1413,7 +1420,14 @@ type execProgramHash struct {
 // the file at path, or image, when it is the inode the kernel exec'd; else the
 // kernel's name (kpath) when that is the inode; else no digest under path.
 func (j *execProgramHash) digest(pctx *ptraceContext) (cryptoutil.DigestSet, string) {
-	if d := j.digestAt(pctx, j.path); d != nil || !j.idValid || j.unlinked || j.kpath == "" {
+	if j.rootImage != nil {
+		defer func() { _ = j.rootImage.Close() }()
+	}
+	d := j.digestAt(pctx, j.path)
+	if d == nil && j.rootImage != nil && j.idValid && !j.unlinked {
+		d = j.digestOpened(pctx, j.rootImage)
+	}
+	if d != nil || !j.idValid || j.unlinked || j.kpath == "" {
 		return d, j.path
 	}
 	if d := j.digestAt(pctx, j.kpath); d != nil {
@@ -1449,6 +1463,35 @@ func (j *execProgramHash) digestAt(pctx *ptraceContext, path string) cryptoutil.
 		return nil
 	}
 	return d
+}
+
+// digestOpened is the digest of f when f is the inode the kernel exec'd; nil
+// otherwise.
+func (j *execProgramHash) digestOpened(pctx *ptraceContext, f *os.File) cryptoutil.DigestSet {
+	d, id, idOK, err := pctx.digestFileWithIdentity(f)
+	if err != nil || !idOK || id.ino != j.ino || id.dev != j.dev {
+		return nil
+	}
+	return d
+}
+
+// openInTaskRoot opens name as the task pid resolves it, through
+// /proc/<pid>/root, when that task's root is not cilock's; nil when it is the
+// same root (name already resolves the same way here), the task is gone, or
+// the open fails.
+func openInTaskRoot(pid int, name string) *os.File {
+	if !strings.HasPrefix(name, "/") {
+		return nil
+	}
+	root := fmt.Sprintf("/proc/%d/root", pid)
+	if target, err := os.Readlink(root); err != nil || target == "/" {
+		return nil
+	}
+	f, err := openForHashing(root + name)
+	if err != nil {
+		return nil
+	}
+	return f
 }
 
 // run hashes the program and records it beside the program, labelled as the
@@ -1545,6 +1588,10 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 			if f, err := openForHashing(fmt.Sprintf("/proc/%d/exe", procInfo.ProcessID)); err == nil {
 				job.image = f
 			}
+		} else if ev.ImageIDValid {
+			// A chroot'd task names its program relative to its own root.
+			// Open it there now, while the task is most likely alive.
+			job.rootImage = openInTaskRoot(procInfo.ProcessID, name)
 		}
 	}
 
