@@ -2242,6 +2242,9 @@ type CommandRun struct {
 	// host is the traced run's kernel and process context, read before the
 	// build starts (host_context.go), carried as _meta.host.
 	host *V02Host
+	// tracee is what the traced build was started with (dropTracedPrivileges),
+	// carried as _meta.host.tracee.
+	tracee *V02HostTracee
 	// traceBackendReason says why resolvedTraceBackend was chosen.
 	traceBackendReason string
 
@@ -2650,6 +2653,7 @@ func (rc *CommandRun) Attest(ctx *attestation.AttestationContext) error {
 	}
 	if rc.host != nil {
 		rc.host.Tracer = &V02HostTracer{Backend: rc.resolvedTraceBackend, Requested: traceModeRequested(), Reason: rc.traceBackendReason}
+		rc.host.Tracee = rc.tracee
 	}
 
 	// Now that the command has run, the trace can say which of those captured
@@ -4810,11 +4814,22 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		r.fsVerityState = fsvState
 		r.overhead.started = r.fanotifySession.runStarted()
 	}
-	// Downgrade the tracee's uid/gid back to the invoker when cilock
-	// is running under sudo (for BPF / fanotify caps). Otherwise the
-	// build inherits root + caps and can escalate trivially. No-op
-	// when not running as root or SUDO_UID isn't set.
-	applyTraceePrivilegeDrop(c)
+	// A traced build must not hold the tracer's privileges
+	// (dropTracedPrivileges): as root it loses every capability, under sudo
+	// it becomes the invoker, and CILOCK_TRACEE_USER chooses another user.
+	// The record lands in _meta.host.tracee. An untraced run keeps the sudo
+	// downgrade alone, as before.
+	if r.enableTracing {
+		if err := r.dropTracedPrivileges(c); err != nil {
+			return err
+		}
+	} else {
+		applyTraceePrivilegeDrop(c)
+	}
+	// A drop to another user repoints HOME, USER and LOGNAME at it
+	// (setTraceeIdentityEnv); the toolchain state dirs follow what the build
+	// was actually given.
+	r.childEnv0 = c.Env
 
 	// Snapshot the workspace pre-state so TraceOutputs can later
 	// distinguish (a) pre-existing files we never touched (skip),

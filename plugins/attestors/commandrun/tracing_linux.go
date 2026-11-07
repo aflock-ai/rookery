@@ -523,9 +523,12 @@ func applyTraceePrivilegeDrop(c *exec.Cmd) {
 		Gid:         uint32(sudoGid),
 		NoSetGroups: true,
 	}
-	// AmbientCaps left at the zero value — child will not inherit
+	// AmbientCaps left at the zero value: the child will not inherit
 	// any of cilock's elevated capabilities through the ambient set.
 	c.SysProcAttr.AmbientCaps = nil
+	// sudo leaves HOME at root's: a build as the invoker then fails on
+	// mkdir /root/.cache, or writes to root's dirs where it can.
+	setTraceeIdentityEnv(c, uint32(sudoUid))
 
 	// PR_SET_NO_NEW_PRIVS via setpriv(1) prefix. setpriv is part of
 	// util-linux and present on every modern Linux distro. Calling

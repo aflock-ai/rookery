@@ -389,10 +389,12 @@ func TestEBPFSendEgress_IPv6UDPConnected(t *testing.T) {
 
 // (5) A raw IP socket and a packet socket, each sending without connect().
 func TestEBPFSendEgress_RawSocketSendto(t *testing.T) {
+	keepBuildPrivileged(t) // a raw socket needs CAP_NET_RAW
 	runSendEgressCase(t, sendEgressCase{mode: "raw", family: FamilyIPv4, address: "192.0.2.2", port: 0, syscalls: []string{"sendto"}})
 }
 
 func TestEBPFSendEgress_PacketSocketSendto(t *testing.T) {
+	keepBuildPrivileged(t) // a packet socket needs CAP_NET_RAW
 	runSendEgressCase(t, sendEgressCase{mode: "packet", family: socketFamilyName(unix.AF_PACKET), address: "", port: 0, syscalls: []string{"sendto"}})
 }
 

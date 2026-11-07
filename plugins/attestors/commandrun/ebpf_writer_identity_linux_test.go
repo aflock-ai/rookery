@@ -130,6 +130,7 @@ const (
 // snapshot, credited or not, the verdict tallies and ledger counters that
 // must (and must not) move, opens-unhashed and writers-unproven.
 func TestWriterIdentity(t *testing.T) {
+	keepBuildPrivileged(t) // a case mounts an overlay inside the build: CAP_SYS_ADMIN
 	if testing.Short() {
 		t.Skip("e2e test")
 	}

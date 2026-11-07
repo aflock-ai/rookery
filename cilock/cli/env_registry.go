@@ -82,6 +82,7 @@ var envRegistry = []envVar{
 	{"CILOCK_SKIP_VERSION_CHECK", "1 or true (any case) turns the daily update check off."},
 	{"CILOCK_STATE_DIR", "An existing canonical absolute 0700 directory that holds the session and agent credential stores."},
 	{"CILOCK_SUMMARY", "Run summary when --summary is not given: full, short or none."},
+	{"CILOCK_TRACEE_USER", `Linux, tracing as root: <uid>:<gid> runs the traced build as that user; "inherit" keeps cilock's root and capabilities for it. Unset, a root tracer starts the build with no capabilities. Recorded in _meta.host.tracee.`},
 	{"CILOCK_TRACE_MODE", "Tracer backend (Linux): ebpf, ptrace or auto; --capture-mode trace:<backend> is the documented form."},
 	{"DO_NOT_TRACK", "Turns usage telemetry off, as CILOCK_NO_TELEMETRY does."},
 	{"GH_TOKEN", "GitHub API token for the github-review attestor; wins over GITHUB_TOKEN."},

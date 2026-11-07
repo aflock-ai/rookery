@@ -43,6 +43,7 @@ type V02Host struct {
 	Process        *V02HostProcess   `json:"process,omitempty"`
 	Virtualization *V02HostVirt      `json:"virtualization,omitempty"`
 	Tracer         *V02HostTracer    `json:"tracer,omitempty"`
+	Tracee         *V02HostTracee    `json:"tracee,omitempty"`
 	Cilock         *V02HostCilock    `json:"cilock,omitempty"`
 	Unreadable     map[string]string `json:"unreadable,omitempty"`
 }
@@ -94,6 +95,44 @@ type V02HostTracer struct {
 	Backend   string `json:"backend,omitempty"`
 	Requested string `json:"requested,omitempty"`
 	Reason    string `json:"reason,omitempty"`
+}
+
+// Values of V02HostTracee.Drop.
+const (
+	// TraceeDropNone: cilock was not root, so the build has cilock's own uid.
+	TraceeDropNone = "none"
+	// TraceeDropSudo: root under sudo; the build runs as SUDO_UID:SUDO_GID,
+	// under setpriv --no-new-privs when setpriv is on PATH, with the same empty
+	// bounding, inheritable and ambient sets and no_new_privs as the others.
+	TraceeDropSudo = "sudo"
+	// TraceeDropRootCapless: root without a sudo invoker; the build keeps uid 0
+	// and execs with no capabilities, an empty bounding set and no_new_privs.
+	TraceeDropRootCapless = "root-capless"
+	// TraceeDropUser: CILOCK_TRACEE_USER=<uid>:<gid>; the build runs as that
+	// uid and gid with no supplementary groups, no capabilities and
+	// no_new_privs.
+	TraceeDropUser = "user"
+	// TraceeDropInherited: CILOCK_TRACEE_USER=inherit; the build holds
+	// cilock's uid and every capability cilock has (process.capEffective).
+	TraceeDropInherited = "inherited"
+)
+
+// V02HostTracee is what the traced build was started with, so a verifier can
+// tell a build that could reach the tracer from one that could not. Drop
+// names the rule; UID and GID are the credential the build started with. For
+// root-capless, user and sudo, the capability sets and noNewPrivs are read back
+// from the thread the build was forked from, after the drop, and the build
+// inherits them at the fork. Absent on an untraced run and from a producer
+// older than the field: a policy must read absent as inherited, never as
+// dropped.
+type V02HostTracee struct {
+	Drop           string    `json:"drop"`
+	UID            *uint32   `json:"uid,omitempty"`
+	GID            *uint32   `json:"gid,omitempty"`
+	CapBounding    *[]string `json:"capBounding,omitempty"`
+	CapInheritable *[]string `json:"capInheritable,omitempty"`
+	CapAmbient     *[]string `json:"capAmbient,omitempty"`
+	NoNewPrivs     *bool     `json:"noNewPrivs,omitempty"`
 }
 
 type V02HostCilock struct {
@@ -354,17 +393,28 @@ func (c hostCollector) caps(name, hex string) *[]string {
 		c.h.Unreadable[name] = "not a capability mask"
 		return nil
 	}
+	out := capMaskNames(mask)
+	return &out
+}
+
+// capMaskNames names the bits of a capability mask, [] for none.
+func capMaskNames(mask uint64) []string {
 	out := []string{}
 	for mask != 0 {
 		i := bits.TrailingZeros64(mask)
 		mask &^= 1 << i
-		if i < len(capNames) {
-			out = append(out, capNames[i])
-		} else {
-			out = append(out, "CAP_"+strconv.Itoa(i))
-		}
+		out = append(out, capName(i))
 	}
-	return &out
+	return out
+}
+
+// capName names capability number i; past the table it is named by number,
+// so a bit is never dropped.
+func capName(i int) string {
+	if i >= 0 && i < len(capNames) {
+		return capNames[i]
+	}
+	return "CAP_" + strconv.Itoa(i)
 }
 
 func (c hostCollector) virtualization() *V02HostVirt {

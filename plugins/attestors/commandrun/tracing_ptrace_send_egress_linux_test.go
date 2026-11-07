@@ -29,6 +29,7 @@ import (
 // so an unconnected UDP send through either call, or through a destination
 // the tracer failed to read, left the trace reading as no egress.
 func TestPtraceSendEgress(t *testing.T) {
+	keepBuildPrivileged(t) // the raw and packet cases need CAP_NET_RAW
 	cases := []struct {
 		name  string
 		cases []sendEgressCase // one tracee run; every case must be recorded

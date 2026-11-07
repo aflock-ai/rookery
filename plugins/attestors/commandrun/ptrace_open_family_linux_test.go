@@ -268,6 +268,7 @@ func TestThePtraceCoverageGapNamesOpenat2Truncation(t *testing.T) {
 // CAP_DAC_READ_SEARCH in the initial namespace, so unprivileged it fails
 // and only the handler test above covers it.
 func TestEveryOpenFamilySyscallIsRecordedFromATracedProcess(t *testing.T) {
+	keepBuildPrivileged(t) // open_by_handle_at needs CAP_DAC_READ_SEARCH
 	if os.Getenv("OPEN_FAMILY_HELPER_DIR") != "" {
 		t.Skip("helper process")
 	}

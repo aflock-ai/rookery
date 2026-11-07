@@ -121,6 +121,7 @@ type ioURingParams [120]byte
 // (chanio reports it unsupported, exit 77). Allowed, every ring is counted in
 // the io-uring-untraced gap, so the loss is never silent.
 func TestPtraceIOUringIsRefusedOrCounted(t *testing.T) {
+	keepBuildPrivileged(t) // a case takes a ring with pidfd_getfd: CAP_SYS_PTRACE
 	if testing.Short() {
 		t.Skip("e2e test")
 	}

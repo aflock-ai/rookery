@@ -148,10 +148,25 @@ A traced run (`--trace`) records the machine it ran on in `_meta.host`, read onc
 | `process` | `capEffective`, `capPermitted`, `seccompMode`, `noNewPrivs` of cilock itself |
 | `virtualization` | `hypervisor`, `dmiVendor`, `dmiProduct`, and `container`: every indicator found (`/.dockerenv`, `/run/.containerenv`, `systemd:<manager>`, `kubernetes`), `[]` when none |
 | `tracer` | `backend` (`ebpf` or `ptrace+seccomp`), `requested` (`CILOCK_TRACE_MODE`, `auto` when unset) and `reason`, such as `auto; eBPF probe passed` or `auto; eBPF unavailable: <why>` |
+| `tracee` | what the traced build was started with: `drop`, `uid`, `gid`, and for `root-capless`, `user` and `sudo` the `capBounding`, `capInheritable`, `capAmbient` and `noNewPrivs` read back from the thread the build was forked from. See "Traced build privileges" below |
 | `cilock` | `version`, `revision` and `modified` of the cilock build that signed the trace |
 | `unreadable` | a map from each dotted field name that could not be read to why |
 
 Every value is read back from the host. A value cilock could not read is absent and named in `unreadable`, never recorded as zero or empty. Off Linux only `cilock` is filled and `unreadable.kernel` is `not linux`. The record names no host or user: uname's nodename is never read, the cgroup path is not recorded, and environment variables count only by presence. No policy reads `_meta.host` today; treat it as context for a reviewer, not as a check.
+
+### Traced build privileges (`_meta.host.tracee`)
+
+On Linux the tracer holds `CAP_BPF`, `CAP_PERFMON`, `CAP_SYS_ADMIN` and `CAP_SYS_PTRACE`. A build that inherited them could unload or blind the eBPF programs, attach to cilock, or write its memory, so a traced build never starts with them unless the operator says so. `drop` records which rule applied:
+
+| `drop` | When | The build |
+|---|---|---|
+| `root-capless` | cilock runs as root with no sudo invoker: a container (`docker --privileged`, `--cap-add`), a Kubernetes pod | keeps uid 0, so it can still write its own tree, and execs with no capabilities, an empty bounding set and `no_new_privs`. A setuid or file-capability program cannot give them back |
+| `user` | `CILOCK_TRACEE_USER=<uid>:<gid>`, cilock running as root | runs as that uid and gid with no supplementary groups, no capabilities and `no_new_privs` |
+| `sudo` | root under sudo with a non-zero `SUDO_UID` | runs as `SUDO_UID:SUDO_GID`, under `setpriv --no-new-privs` when setpriv is on `PATH`, with the same empty bounding, inheritable and ambient sets and `no_new_privs` as the other drops |
+| `inherited` | `CILOCK_TRACEE_USER=inherit` | keeps cilock's root and every capability in `process.capEffective` |
+| `none` | cilock is not root | has cilock's own uid |
+
+If cilock cannot prove the drop (for example a container without `CAP_SETPCAP` cannot empty the bounding set), the run stops before the build starts and names the remedy. A uid-0 build without capabilities can still read and write files root owns and can signal cilock, so it can stop or kill it. Set `CILOCK_TRACEE_USER` to a build user to close that too. A trace with no `tracee` record comes from an older cilock, and a policy must read it as `inherited`.
 
 ## Trace overhead (`summary.diagnostics.overhead`)
 

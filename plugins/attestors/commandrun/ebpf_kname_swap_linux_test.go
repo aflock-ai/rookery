@@ -468,6 +468,7 @@ func TestEBPFMutationInAMovingMountNamesOnlyWhereItWas(t *testing.T) {
 // knameMoveRun sets up and traces knameMoveChild.
 func knameMoveRun(t *testing.T) (string, *CommandRun) {
 	t.Helper()
+	keepBuildPrivileged(t) // the build moves mounts: CAP_SYS_ADMIN
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -566,6 +567,7 @@ func knameRootChild(root string) int {
 // (review round 3 of #14141), and a rename's two walks share one root (round
 // 4).
 func TestEBPFMutationWhileTheRootChangesNamesOnlyAFullPath(t *testing.T) {
+	keepBuildPrivileged(t) // the build changes its root: CAP_SYS_CHROOT
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

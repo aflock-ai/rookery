@@ -562,6 +562,9 @@ func TestExitedWriterInAChildPidNamespaceIsAttributed(t *testing.T) {
 			if _, err := exec.LookPath("unshare"); err != nil {
 				t.Skip("no unshare")
 			}
+			// unshare -p needs CAP_SYS_ADMIN, which a traced build under a
+			// root tracer no longer has unless the operator keeps it.
+			t.Setenv(traceeUserEnv, traceeUserInherit)
 			ws := t.TempDir()
 			out := filepath.Join(ws, "out.o")
 			script := `echo $$ > pid; unshare -p -f sh -c 'echo built > out.o'; while [ ! -e go ]; do sleep 0.05; done`

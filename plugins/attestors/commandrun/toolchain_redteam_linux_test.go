@@ -492,6 +492,9 @@ func TestReadInsideAChrootIsNotBoundToTheOutsideFile(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("chroot and tracing need root")
 	}
+	// The build calls chroot, which needs CAP_SYS_CHROOT: a traced build under
+	// a root tracer has it only when the operator keeps it.
+	t.Setenv(traceeUserEnv, traceeUserInherit)
 	for _, tc := range []struct{ name, mode, fanotify string }{
 		{"ptrace", traceModeNamePtrace, "off"},
 		{"ebpf", "ebpf", "off"},
