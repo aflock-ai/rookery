@@ -36,6 +36,10 @@ var forkSites = map[string]string{
 		"Pdeathsig while a group is open (dieWithTheGroup)",
 	"ebpf/rebuild_linux.go:rebuildBPFAgainstHostKernel": "eBPF setup, in preStartTracingSetup, before " +
 		"maybeStartFanotify opens the group",
+	"internal/trfuzz/child_linux.go:runChild": "trfuzz test harness, never linked into cilock: it runs as the " +
+		"traced build in its own process and opens no fanotify group",
+	"internal/trfuzz/harness_linux.go:doExec": "trfuzz test harness, never linked into cilock: it runs as the " +
+		"traced build in its own process and opens no fanotify group",
 	"logstream_collector.go:defaultCollectorHost": "called only from darwin code, where no group exists",
 	"sandbox_trace_darwin.go:publishProbe":        "darwin: no fanotify",
 	"sandbox_trace_darwin.go:startHeldProbe":      "darwin: no fanotify",
