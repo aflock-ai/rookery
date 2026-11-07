@@ -28,6 +28,8 @@ replace github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf => ../plu
 
 replace github.com/aflock-ai/rookery/plugins/attestors/configuration => ../plugins/attestors/configuration
 
+replace github.com/aflock-ai/rookery/plugins/attestors/credential-use => ../plugins/attestors/credential-use
+
 replace github.com/aflock-ai/rookery/plugins/attestors/dagger => ../plugins/attestors/dagger
 
 replace github.com/aflock-ai/rookery/plugins/attestors/design-signoff => ../plugins/attestors/design-signoff
@@ -177,6 +179,7 @@ require (
 	github.com/aflock-ai/rookery/plugins/attestors/buildpacks v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/commandrun v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/configuration v0.0.0-00010101000000-000000000000
+	github.com/aflock-ai/rookery/plugins/attestors/credential-use v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/dagger v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/design-signoff v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/docker v0.0.0-00010101000000-000000000000

@@ -26,6 +26,7 @@ use (
 	./plugins/attestors/commandrun
 	./plugins/attestors/commandrun/ebpf
 	./plugins/attestors/configuration
+	./plugins/attestors/credential-use
 	./plugins/attestors/docker
 	./plugins/attestors/dagger
 	./plugins/attestors/design-signoff

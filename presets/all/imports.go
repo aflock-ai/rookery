@@ -26,6 +26,7 @@ import (
 	_ "github.com/aflock-ai/rookery/plugins/attestors/buildpacks"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/configuration"
+	_ "github.com/aflock-ai/rookery/plugins/attestors/credential-use"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/dagger"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/docker"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/docker-bench"
