@@ -244,3 +244,59 @@ func ResolveCaptureMode(
 	}
 	return "", nil, fmt.Errorf("unknown capture mode %q", string(requested))
 }
+
+// TraceInputCoverage is implemented by a CaptureProbe whose trace may not
+// observe the step's INPUTS. The macOS sandbox-report backend is one: its
+// file reads never reach TraceInputs, so a material set taken from it is
+// empty by construction (measured 2026-11-08: material treeSize 0 in 40/40
+// darwin traced builds that read thousands of files). A probe without this
+// method is assumed to observe inputs, as the Linux backends do.
+type TraceInputCoverage interface {
+	TraceObservesInputs() bool
+}
+
+// traceInputsObservable reports whether every trace provider among the
+// completed or registered attestors observes inputs. One blind provider is
+// enough to make trace an unusable source for materials.
+func traceInputsObservable(completed []CompletedAttestor, registered []Attestor) bool {
+	blind := func(a Attestor) bool {
+		probe, ok := a.(CaptureProbe)
+		if !ok || !probe.CanProvide(CaptureTrace) {
+			return false
+		}
+		c, ok := a.(TraceInputCoverage)
+		return ok && !c.TraceObservesInputs()
+	}
+	for _, c := range completed {
+		if c.Attestor != nil && blind(c.Attestor) {
+			return false
+		}
+	}
+	for _, a := range registered {
+		if blind(a) {
+			return false
+		}
+	}
+	return true
+}
+
+// ResolveMaterialCaptureMode is ResolveCaptureMode for the INPUT side. Auto
+// mode falls back to the directory walk when the trace provider cannot
+// observe inputs, so a traced attestation never signs an authoritative empty
+// material set it did not measure. An explicit trace request is refused in
+// that case: the caller asked for a source that cannot answer.
+func ResolveMaterialCaptureMode(
+	requested CaptureMode,
+	completed []CompletedAttestor,
+	registered []Attestor,
+) (CaptureMode, CaptureProbe, error) {
+	resolved, probe, err := ResolveCaptureMode(requested, completed, registered)
+	if err != nil || resolved != CaptureTrace || traceInputsObservable(completed, registered) {
+		return resolved, probe, err
+	}
+	if requested.Normalize() == CaptureAuto {
+		return CaptureWalk, nil, nil
+	}
+	return "", nil, fmt.Errorf("capture-mode=trace requested for materials, but this platform's tracer does not " +
+		"observe file reads as inputs; use --capture-mode walk (or auto) so materials are measured by a directory walk")
+}

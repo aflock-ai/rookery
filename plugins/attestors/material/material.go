@@ -349,7 +349,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	// or trace-mode short-circuit. We don't need the probe handle —
 	// data lands on command-run's processes[] later and product picks
 	// it up. We just skip the expensive walk here.
-	resolved, _, err := attestation.ResolveCaptureMode(
+	resolved, _, err := attestation.ResolveMaterialCaptureMode(
 		ctx.CaptureMode(), ctx.CompletedAttestors(), ctx.RegisteredAttestors())
 	if err != nil {
 		return fmt.Errorf("material attestor: %w", err)
@@ -443,7 +443,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 func (a *Attestor) Finalize(ctx *attestation.AttestationContext) error {
 	// Resolve auto-mode → trace if any completed attestor can supply.
 	// Don't gate on raw ctx.CaptureMode() — auto resolves dynamically.
-	resolved, probe, err := attestation.ResolveCaptureMode(
+	resolved, probe, err := attestation.ResolveMaterialCaptureMode(
 		ctx.CaptureMode(), ctx.CompletedAttestors(), ctx.RegisteredAttestors())
 	if err != nil || resolved != attestation.CaptureTrace || probe == nil {
 		// Walk mode or no provider — Attest already populated the tree

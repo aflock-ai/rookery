@@ -2764,6 +2764,14 @@ func (rc *CommandRun) CanProvide(mode attestation.CaptureMode) bool {
 	return rc.enableTracing
 }
 
+// TraceObservesInputs implements attestation.TraceInputCoverage. The macOS
+// sandbox-report backend records file reads as syscall events with
+// collector-time digests, never in OpenedFiles, so TraceInputs is empty
+// there and materials must come from the walk (ResolveMaterialCaptureMode).
+func (rc *CommandRun) TraceObservesInputs() bool {
+	return runtime.GOOS != "darwin"
+}
+
 // TraceInputs implements attestation.CaptureProbe. Returns one entry
 // per unique file path the tracee opened with read intent, keyed by
 // absolute path. The digest comes from the read-tap streaming hash
