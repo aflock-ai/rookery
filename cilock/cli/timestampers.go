@@ -15,6 +15,9 @@
 package cli
 
 import (
+	"context"
+	"fmt"
+	"io"
 	"net/url"
 	"strings"
 
@@ -38,7 +41,7 @@ func newTimestampers(urls []string, allowHTTP bool) []timestamp.Timestamper {
 				warned = true
 			}
 		}
-		timestampers = append(timestampers, timestamp.NewTimestamper(opts...))
+		timestampers = append(timestampers, explainedTimestamper{timestamp.NewTimestamper(opts...), tsaLogTarget(url)})
 	}
 	return timestampers
 }
@@ -52,4 +55,21 @@ func tsaLogTarget(raw string) string {
 		return "<unparseable TSA URL>"
 	}
 	return u.Scheme + "://" + u.Host
+}
+
+// explainedTimestamper names the timestamp authority and the way out when it fails: the bare transport error
+// ("Post .../api/v1/timestamp: connect: connection refused") said neither which service it was nor what to change.
+type explainedTimestamper struct {
+	timestamp.Timestamper
+	target string
+}
+
+func (e explainedTimestamper) Timestamp(ctx context.Context, r io.Reader) ([]byte, error) {
+	b, err := e.Timestamper.Timestamp(ctx, r)
+	if err != nil {
+		return nil, withExit(exitUnavailable, fmt.Errorf("the timestamp authority %s did not timestamp the signature: %w\n"+
+			"  the attestation was not signed; check that --platform-url (or --timestamp-servers) names a reachable server,\n"+
+			"  or pass --offline to sign with a local key and no platform", e.target, err))
+	}
+	return b, nil
 }

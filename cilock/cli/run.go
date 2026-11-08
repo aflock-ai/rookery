@@ -32,6 +32,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -869,7 +870,7 @@ func signAndRun(cmd *cobra.Command, o *options.RunOptions, args []string, ns *no
 	// moment. Nil for CI, offline, local-key and explicit-token runs.
 	signers, err := loadRunSigners(cmd.Context(), o, signerProviders)
 	if err != nil {
-		return fmt.Errorf("failed to load signers: %w", err)
+		return withExit(exitConfig, fmt.Errorf("failed to load signers: %w", err))
 	}
 
 	// Capture which registry-derived flags the operator
@@ -952,7 +953,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 		return err
 	}
 	if err := refuseTakenEvidencePaths(ro.OutFilePath, compact); err != nil {
-		return err
+		return withExit(exitCantCreat, err)
 	}
 	if err := checkWorkingDir(ro.WorkingDir); err != nil {
 		return err
@@ -1328,7 +1329,12 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 	// SBOM file, etc.) are demoted to warnings and the process exits 0;
 	// only contract violations (signer failure, tracing unsupported,
 	// command exit, etc.) propagate to exit 1. See finding #221.
-	return errors.Join(storageErr, attestorErr)
+	runErr = errors.Join(storageErr, attestorErr)
+	// The wrapped command's own exit code is the process's (exit_codes.go): CI fails the step the way the build did.
+	if runErr != nil && summary.WrappedCommand != nil && summary.WrappedCommand.ExitCode > 0 {
+		return buildExitError{summary.WrappedCommand.ExitCode, runErr}
+	}
+	return runErr
 }
 
 // writeRunReport prints the human run report in the --summary mode (#12581).
@@ -1679,7 +1685,10 @@ func saveRunEnvelope(envelope dsse.Envelope, path string, private, jsonOutput bo
 	}
 	if path != "" && private {
 		if err := writePrivateRunEnvelope(path, body); err != nil {
-			return fmt.Errorf("save run envelope: %w", err)
+			if errors.Is(err, syscall.ENOSPC) {
+				return withExit(exitIOErr, fmt.Errorf("save run envelope: %w", err))
+			}
+			return withExit(exitCantCreat, fmt.Errorf("save run envelope: %w\n  check that the directory of --outfile exists and this user can write it", err))
 		}
 		return nil
 	}
@@ -1748,23 +1757,27 @@ func uploadError(platformURL string, err error) error {
 		// the presented credential; this function never learns whether the
 		// identity is untrusted, unenrolled, or holding a token that expired or
 		// was minted for another audience, so it must not name one (#9358).
-		return fmt.Errorf("upload to %s rejected (%w)\n"+
+		return withExit(exitNoPerm, fmt.Errorf("upload to %s rejected (%w)\n"+
 			"  the server refused the credential presented for this upload; the attestation was signed but not stored.\n"+
 			"  This can mean an expired or wrong-audience token, a revoked or unenrolled identity, or a repo the platform has not been told to trust.\n"+
 			"  If this identity has never uploaded here: %s\n"+
 			"  or sign without uploading via --enable-archivista=false",
-			platformURL, err, options.CITrustHint(os.Getenv, platformURL))
+			platformURL, err, options.CITrustHint(os.Getenv, platformURL)))
+	}
+	code := exitUnavailable
+	if isAuth {
+		code = exitNoPerm
 	}
 	// Deliberately does not claim "after retrying": a terminal status (400, 404,
 	// 422) never entered the retry loop, and retry can be switched off. The
 	// wrapped error already reports "gave up after N attempts" when retries
 	// actually ran, so asserting it here would be wrong in exactly the cases
 	// where an operator most needs the message to be accurate.
-	return fmt.Errorf("failed to store attestation on the platform: %w\n"+
+	return withExit(code, fmt.Errorf("failed to store attestation on the platform: %w\n"+
 		"  the attestation was signed but not stored, so this run produced no platform evidence — re-run `cilock run` to regenerate it\n"+
 		"  if every attempt timed out, raise the per-attempt deadline with --archivista-upload-timeout (more retries cannot lengthen one attempt);\n"+
 		"  tune the retry with --archivista-upload-retries / --archivista-upload-retry-budget, or run with --log-level debug for per-attempt detail",
-		err)
+		err))
 }
 
 // buildRunSummary assembles the structured RunSummary from data the run

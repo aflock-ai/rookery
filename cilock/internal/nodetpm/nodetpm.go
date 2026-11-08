@@ -84,16 +84,19 @@ func createPrimary(t transport.TPM, hierarchy tpm2.TPMHandle, tmpl tpm2.TPMTPubl
 // CreateEK recreates the RSA-2048 EK from the TCG default template (L-1). It is
 // derived from the endorsement seed; on NitroTPM it equals GetInstanceTpmEkPub (T2).
 func CreateEK(t transport.TPM) (*Object, error) {
+	t = retrying(t)
 	return createPrimary(t, tpm2.TPMRHEndorsement, tpm2.RSAEKTemplate)
 }
 
 // CreateSRK creates the ECC P-256 storage root key, the parent of AK and key.
 func CreateSRK(t transport.TPM) (*Object, error) {
+	t = retrying(t)
 	return createPrimary(t, tpm2.TPMRHOwner, tpm2.ECCSRKTemplate)
 }
 
 // CreateKey creates a child of srk from tmpl and returns its wrapped blob.
 func CreateKey(t transport.TPM, srk *Object, tmpl tpm2.TPMTPublic) (*Blob, error) {
+	t = retrying(t)
 	rsp, err := tpm2.Create{
 		ParentHandle: tpm2.AuthHandle{Handle: srk.Handle, Name: srk.Name, Auth: tpm2.PasswordAuth(nil)},
 		InPublic:     tpm2.New2B(tmpl),
@@ -106,6 +109,7 @@ func CreateKey(t transport.TPM, srk *Object, tmpl tpm2.TPMTPublic) (*Blob, error
 
 // Load loads a blob under srk.
 func Load(t transport.TPM, srk *Object, b *Blob) (*Object, error) {
+	t = retrying(t)
 	priv, err := tpm2.Unmarshal[tpm2.TPM2BPrivate](b.Private)
 	if err != nil {
 		return nil, fmt.Errorf("decode private blob: %w", err)
@@ -127,6 +131,7 @@ func Load(t transport.TPM, srk *Object, b *Blob) (*Object, error) {
 
 // Flush unloads o; an already-gone handle is not the caller's failure.
 func Flush(t transport.TPM, o *Object) {
+	t = retrying(t)
 	if o != nil {
 		_, _ = tpm2.FlushContext{FlushHandle: o.Handle}.Execute(t)
 	}
@@ -135,6 +140,7 @@ func Flush(t transport.TPM, o *Object) {
 // ActivateCredential recovers the server's MakeCredential secret. The TPM
 // releases it only if ek decrypts the seed and the blob names ak.
 func ActivateCredential(t transport.TPM, ak, ek *Object, credentialBlob, encryptedSecret []byte) ([]byte, error) {
+	t = retrying(t)
 	rsp, err := tpm2.ActivateCredential{
 		ActivateHandle: tpm2.AuthHandle{Handle: ak.Handle, Name: ak.Name, Auth: tpm2.PasswordAuth(nil)},
 		KeyHandle: tpm2.AuthHandle{Handle: ek.Handle, Name: ek.Name,
@@ -161,6 +167,7 @@ func endorsementPolicy(t transport.TPM, session tpm2.TPMISHPolicy, nonceTPM tpm2
 // Certify returns the marshalled TPMS_ATTEST (key loaded here, extraData =
 // nonce) and the marshalled TPMT_SIGNATURE by ak over it.
 func Certify(t transport.TPM, key, ak *Object, nonce []byte) (attest, sig []byte, err error) {
+	t = retrying(t)
 	rsp, err := tpm2.Certify{
 		ObjectHandle:   tpm2.AuthHandle{Handle: key.Handle, Name: key.Name, Auth: tpm2.PasswordAuth(nil)},
 		SignHandle:     tpm2.AuthHandle{Handle: ak.Handle, Name: ak.Name, Auth: tpm2.PasswordAuth(nil)},
@@ -176,6 +183,7 @@ func Certify(t transport.TPM, key, ak *Object, nonce []byte) (attest, sig []byte
 // Sign signs a SHA-256 digest with an unrestricted ECDSA key and returns an
 // ASN.1 DER signature, the encoding crypto/ecdsa.VerifyASN1 and DSSE use.
 func Sign(t transport.TPM, key *Object, digest []byte) ([]byte, error) {
+	t = retrying(t)
 	if len(digest) != sha256.Size {
 		return nil, fmt.Errorf("sign: digest is %d bytes, want %d", len(digest), sha256.Size)
 	}

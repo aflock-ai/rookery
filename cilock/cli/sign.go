@@ -108,7 +108,7 @@ func newSignCmd() (*cobra.Command, *options.SignOptions) {
 
 			signers, err := loadSigners(cmd.Context(), so.SignerOptions, so.KMSSignerProviderOptions, providersFromFlags("signer", cmd.Flags()))
 			if err != nil {
-				return fmt.Errorf("failed to load signer: %w", err)
+				return withExit(exitConfig, fmt.Errorf("failed to load signer: %w", err))
 			}
 
 			if len(signers) == 1 {

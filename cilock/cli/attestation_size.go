@@ -121,7 +121,7 @@ func formatStatementTooLarge(e *workflow.StatementTooLargeError) error {
 	}
 	fmt.Fprintf(&b, "\n  impact: no attestation was signed, written or uploaded for this step, so a policy that requires it fails; see %s",
 		attestation.LargeBuildsAttestationSizeAnchor)
-	return fmt.Errorf("%s", b.String())
+	return withExit(exitDataErr, fmt.Errorf("%s", b.String()))
 }
 
 // remedyForContributor is remedyFor refined by what filled the contributor.

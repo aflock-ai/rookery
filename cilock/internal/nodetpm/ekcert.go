@@ -63,6 +63,7 @@ func nvBufferMax(t transport.TPM) uint32 {
 // RSA EK, or (nil, nil) when the TPM has none. It returns only the one DER
 // element: some parts pad the index past the certificate.
 func ReadEKCert(t transport.TPM) ([]byte, error) {
+	t = retrying(t)
 	pub, err := tpm2.NVReadPublic{NVIndex: EKCertIndex}.Execute(t)
 	if errors.Is(err, tpm2.TPMRCHandle) {
 		return nil, nil

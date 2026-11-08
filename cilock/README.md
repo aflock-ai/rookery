@@ -255,10 +255,12 @@ even alongside `-a`; `--workload manual` disables detection entirely.
 **Exit-code policy:** cilock splits attestor errors into two classes so CI can
 gate on the exit code:
 
-- **Fatal (exit 1)** — signer failure, the wrapped command exited non-zero,
-  `--trace` requested on an unsupported platform, an inaccessible output path or
-  unparseable key, or any other attestor contract violation. Logged under
-  `Errors:`.
+- **Fatal (non-zero)** — the wrapped command exited non-zero (cilock exits with
+  the command's own code), or a failure of cilock's own: signer or key failure,
+  `--trace` requested on an unsupported platform, an inaccessible output path,
+  an unreachable platform, or any other attestor contract violation. cilock's own
+  failures use sysexits codes 64-78 so they cannot be mistaken for a build's 1 or
+  2; `cilock help exit-codes` lists them. Logged under `Errors:`.
 - **Soft (exit 0)** — an attestor ran fine but had nothing to do (e.g. `sbom`
   with no products, `go-build` with no Go binaries). Logged under `Warnings:`.
 

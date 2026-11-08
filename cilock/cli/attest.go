@@ -122,7 +122,7 @@ flag accepted by ` + "`cilock run`" + ` works identically here.`,
 			// time exactly as run does.
 			signers, err := loadRunSigners(cmd.Context(), &o, signerProviders)
 			if err != nil {
-				return fmt.Errorf("failed to load signers: %w", err)
+				return withExit(exitConfig, fmt.Errorf("failed to load signers: %w", err))
 			}
 
 			// Synthesize a no-op wrapped command. `true` exists on every

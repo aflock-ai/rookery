@@ -17,27 +17,75 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os/exec"
 	"reflect"
 	"strings"
+	"syscall"
+
+	"github.com/aflock-ai/rookery/cilock/internal/nodeclient"
 
 	"github.com/spf13/cobra"
 )
 
-// The exit codes cilock documents (design CLI-6, decided 2026-10-18): verify
-// keeps its published 0/1/2, and a usage error is sysexits' EX_USAGE.
+// The exit codes cilock documents (design CLI-6, decided 2026-10-18; build passthrough and sysexits for cilock's own
+// failures, vhclimb 2026-11-07). verify keeps its published 0/1/2. A command `cilock run` wraps exits with its own code,
+// passed through unchanged because CI depends on it, so every failure that is cilock's OWN uses a sysexits code
+// (64-78) that a build's usual 1 or 2 cannot be mistaken for.
 const (
-	exitFailure = 1
-	exitUsage   = 64
+	exitFailure     = 70 // EX_SOFTWARE: a cilock failure no narrower code below names
+	exitUsage       = 64 // EX_USAGE
+	exitDataErr     = 65 // EX_DATAERR: the evidence itself is refused (an attestation over the size cap)
+	exitNoInput     = 66 // EX_NOINPUT: the command to wrap, or an input file, does not exist
+	exitUnavailable = 69 // EX_UNAVAILABLE: the platform, Archivista or a timestamp authority did not answer
+	exitCantCreat   = 73 // EX_CANTCREAT: an output file could not be created
+	exitIOErr       = 74 // EX_IOERR: writing failed (a full disk)
+	exitNoPerm      = 77 // EX_NOPERM: a server refused the credential presented
+	exitConfig      = 78 // EX_CONFIG: no usable signer or key
 )
 
 // exitTable is the one documented table. `cilock help exit-codes` renders it
 // and the CLI surface extractor reads it, so the two cannot disagree.
 var exitTable = []exitRow{
 	{Code: 0, Meaning: "success"},
-	{Code: exitFailure, Meaning: "failure or refusal"},
-	{Code: 2, Meaning: "verification could not be carried out"},
+	{Code: 1, Meaning: "verify: a policy denied (run: also any code the wrapped command exited with)"},
+	{Code: 2, Meaning: "verify: verification could not be carried out"},
 	{Code: exitUsage, Meaning: "usage error"},
+	{Code: exitDataErr, Meaning: "evidence refused (an attestation over --max-attestation-bytes)"},
+	{Code: exitNoInput, Meaning: "the command to wrap or an input file does not exist"},
+	{Code: exitUnavailable, Meaning: "the platform, Archivista or a timestamp authority did not answer"},
+	{Code: exitFailure, Meaning: "any other cilock failure or refusal"},
+	{Code: exitCantCreat, Meaning: "an output file could not be created"},
+	{Code: exitIOErr, Meaning: "a write failed (disk full)"},
+	{Code: exitNoPerm, Meaning: "a server refused the credential presented"},
+	{Code: exitConfig, Meaning: "no usable signer or key"},
 }
+
+// codedError gives one of cilock's own failures its sysexits code.
+type codedError struct {
+	code int
+	err  error
+}
+
+func (e codedError) Error() string { return e.err.Error() }
+func (e codedError) Unwrap() error { return e.err }
+
+func withExit(code int, err error) error {
+	if err == nil {
+		return nil
+	}
+	return codedError{code, err}
+}
+
+// buildExitError is `cilock run`'s failure when the wrapped command exited non-zero: the process exits with the
+// command's own code (any cilock failure in the same run is still printed).
+type buildExitError struct {
+	code int
+	err  error
+}
+
+func (e buildExitError) Error() string { return e.err.Error() }
+func (e buildExitError) Unwrap() error { return e.err }
 
 // usageError marks an error the command line itself caused: an unknown or
 // malformed flag, a wrong argument count, a missing required flag, or a flag
@@ -54,19 +102,43 @@ func (usageError) ExitCode() int   { return exitUsage }
 // TestUsageErrorsExit64 fails if cobra rewords it.
 const cobraUnknownCommand = "unknown command "
 
-// exitCodeFor is the process exit code for a command's error: a coded error's
-// own code (verify's 1 or 2, a usage error's 64), 64 for cobra's unknown
-// command, and 1 for every other failure. nil is success.
+// exitCodeFor is the process exit code for a command's error, by the error's concrete kind only: the wrapped build's
+// own code, a usage error's 64, verify's 1 or 2, a remote agent's status, a coded cilock failure, and 70 for any other
+// cilock failure. A generic ExitCode() is deliberately not honoured: an *exec.ExitError from a helper cilock ran itself
+// (git, a credential helper) carries that helper's code, which is not the build's and must not pass for it.
 func exitCodeFor(err error) int {
 	if err == nil {
 		return 0
 	}
-	var coded interface{ ExitCode() int }
+	var build buildExitError
+	if errors.As(err, &build) {
+		return build.code
+	}
+	var agent *nodeclient.ExitError
+	if errors.As(err, &agent) {
+		return agent.Code
+	}
+	var usage usageError
+	if errors.As(err, &usage) {
+		return exitUsage
+	}
+	var verify *VerifyExitError
+	if errors.As(err, &verify) {
+		return verify.Code
+	}
+	var coded codedError
 	if errors.As(err, &coded) {
-		return coded.ExitCode()
+		return coded.code
 	}
 	if strings.HasPrefix(err.Error(), cobraUnknownCommand) {
 		return exitUsage
+	}
+	if errors.Is(err, syscall.ENOSPC) {
+		return exitIOErr
+	}
+	var pe *fs.PathError
+	if errors.Is(err, exec.ErrNotFound) || errors.As(err, &pe) && pe.Op == "fork/exec" {
+		return exitNoInput
 	}
 	return exitFailure
 }
@@ -123,11 +195,14 @@ func exitCodesTopicCmd() *cobra.Command {
 		fmt.Fprintf(&b, "  %3d  %s\n", r.Code, r.Meaning)
 	}
 	b.WriteString(`
-A usage error is a command line cilock could not accept: an unknown command
-or flag, a malformed flag value, a wrong number of arguments, a missing
-required flag, or flags that may not be combined. A command's own check of
-its inputs, once parsed, fails with 1. Exit 2 is verify's: the verification
-could not be carried out, as distinct from 1, a policy that denied.`)
+cilock run passes the wrapped command's exit code through unchanged: a build
+that exits 3 makes cilock run exit 3, even when cilock also failed, so a CI
+step fails the way the build did. Every failure that is cilock's own uses a
+sysexits code (64-78), so it cannot be mistaken for a build's 1 or 2. A usage
+error is a command line cilock could not accept: an unknown command or flag,
+a malformed flag value, a wrong number of arguments, a missing required flag,
+or flags that may not be combined. Exits 1 and 2 are otherwise verify's: 1 a
+policy that denied, 2 a verification that could not be carried out.`)
 	return &cobra.Command{
 		Use:               "exit-codes",
 		Short:             "The exit codes cilock returns",

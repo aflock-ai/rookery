@@ -80,7 +80,7 @@ func (d DeviceTPM) ReadNodeKey(b nodetpm.Blob) (NodeKey, error) {
 		return NodeKey{}, err
 	}
 	defer nodetpm.Flush(d.T, key)
-	rsp, err := tpm2.ReadPublic{ObjectHandle: key.Handle}.Execute(d.T)
+	rsp, err := tpm2.ReadPublic{ObjectHandle: key.Handle}.Execute(nodetpm.Retrying(d.T))
 	if err != nil {
 		return NodeKey{}, err
 	}

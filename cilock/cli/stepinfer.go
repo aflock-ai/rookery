@@ -65,10 +65,10 @@ func inferStepName(o *options.RunOptions, args []string) error {
 		return nil
 	case detection.StepAmbiguous:
 		renderStepDiag(os.Stderr, codeStepInferAmbig, args, inf)
-		return fmt.Errorf("--step is required: command maps to more than one step (see %s above)", codeStepInferAmbig)
+		return usageError{fmt.Errorf("--step is required: command maps to more than one step (see %s above); pass --step <name>", codeStepInferAmbig)}
 	default:
 		renderStepDiag(os.Stderr, codeStepInferNoMatch, args, inf)
-		return fmt.Errorf("--step is required: could not infer a step from the command (see %s above)", codeStepInferNoMatch)
+		return usageError{fmt.Errorf("--step is required: could not infer a step from the command (see %s above); pass --step <name>", codeStepInferNoMatch)}
 	}
 }
 

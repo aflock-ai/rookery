@@ -75,6 +75,9 @@ func refuseStaleSessionKeyFile() error {
 // --signer-* flags and the run summary's Signer field spell it.
 const signerProviderFulcio = "fulcio"
 
+// signerProviderFile is the local key file signer (--signer-file-*).
+const signerProviderFile = "file"
+
 func (c signerLoadConfig) clock() time.Time {
 	if c.now != nil {
 		return c.now()
@@ -413,6 +416,11 @@ func loadSigners(ctx context.Context, so options.SignerOptions, ko options.KMSSi
 
 		s, err := sp.Signer(ctx)
 		if err != nil {
+			if signerProvider == signerProviderFile {
+				return nil, fmt.Errorf("failed to create %v signer: %w\n"+
+					"  check that --signer-file-key-path names a PEM private key (RSA, ECDSA or Ed25519) this user can read;\n"+
+					"  a passphrase-protected key also needs --signer-file-key-passphrase-path", signerProvider, err)
+			}
 			return nil, fmt.Errorf("failed to create %v signer: %w", signerProvider, err)
 		}
 
@@ -420,7 +428,9 @@ func loadSigners(ctx context.Context, so options.SignerOptions, ko options.KMSSi
 	}
 
 	if len(signers) == 0 {
-		return signers, fmt.Errorf("failed to load any signers")
+		return signers, errors.New("failed to load any signers\n" +
+			"  cilock needs a signer: pass --signer-file-key-path <private key PEM> for a local key, run `cilock login`\n" +
+			"  to sign keyless through the platform, or pass --signer-fulcio-url with an identity token in CI")
 	}
 
 	return signers, nil
