@@ -12,5 +12,6 @@ setup() {
 run() {
     # The harness runs under sudo, whose secure_path drops /usr/local/go/bin.
     PATH="/usr/local/go/bin:$PATH"
-    cd mod && GOCACHE="$PWD/.gocache" GOFLAGS=-trimpath CGO_ENABLED=0 go build -gcflags=all=-dwarf=false -o app .
+    # Go telemetry counters under the run user's config dir are read in some runs only (F0006): off.
+    cd mod && GOTELEMETRY=off GOCACHE="$PWD/.gocache" GOFLAGS=-trimpath CGO_ENABLED=0 go build -gcflags=all=-dwarf=false -o app .
 }

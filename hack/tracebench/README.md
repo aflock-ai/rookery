@@ -66,6 +66,24 @@ They live in `tracebench.py`, not in the candidate, and a loop that edits them i
     That is no measured rate: nobody has counted how many paths sit near 90% in those workloads. Not
     recalibrated yet.
   - A recorded file without a digest fails in any run.
+  - **Coverage gaps and process/exec counts are judged pooled too** (F0006, tracer-forge Phase 4 bench,
+    2026-11-08). Byte-identical cilock binaries record a named gap in some runs only
+    (`fanotify-closers-unattributed`, `probe-events-missed`, `products-unverified`) and a C build's process
+    count moves by 1 or 2 between runs (6223 to 6225). Held run by run to every baseline run, an A/A of identical
+    binaries came out REJECT-FIDELITY in 28 of 30 compares while its timing was NO-CHANGE in all 30. A compare
+    now makes five more permutation tests per workload, inside the same SET_ALPHA budget (`GAP_COUNT_TESTS`):
+    one for gaps, whose statistic is the largest excess, over all gap kinds, of candidate runs over baseline
+    runs recording that kind; and two per count, the fewest candidate runs' shortfall below the lowest
+    baseline run and the number of candidate runs below it, each re-judged against its own split's baseline.
+    A gap or a lost process in every candidate run is caught at 1/C(2n, n); one in a run or two is not (the
+    same limit as for files). One receipt judged alone (`fidelity(..., alone=True)`) keeps the old per-run rule.
+  - **One path class, the train workloads' `$GOCACHE` roots, is judged statistically even where the baseline
+    runs agree** (`GOCACHE_PATH_PREFIXES`: `$RUN/.gocache/` and `$RUN/mod/.gocache/`, by normalized path
+    prefix; F0006). Go reuses a build-cache entry when it is already there, so identical builds read a different
+    handful of entries per run, and the strict rule rejected 16 of those 30 A/A compares on one such file. A miss
+    under those prefixes goes to the two permutation tests above, over those paths only; every other path keeps
+    the strict rule. **Blind spot: a `$GOCACHE` entry lost in one run, or a few, is not caught.** go-build also
+    runs with `GOTELEMETRY=off` now: Go's telemetry counter files were the other varying reads.
 
   With 5 runs a side (`--replicates 1`) the smallest p is 1/252, above the share of any compare with more
   than two tests, so no test could reject there. A workload in that state with any p of `ESCALATE_P` or

@@ -214,7 +214,8 @@ def fidelity(ref, cand, base_gaps, alone=True):
 
     Missing files and changed digests are judged over a candidate's runs together (varying_misses());
     alone=True judges this one receipt that way by itself. compare_once() passes alone=False and judges
-    all of the candidate's runs at once."""
+    all of the candidate's runs at once, and then coverage gaps and process/exec counts are left to the pooled
+    tests too (_gap_count_findings())."""
     problems = []
     if cand["exitcode"] != ref["exitcode"]:
         problems.append(f"exit code {cand['exitcode']} != {ref['exitcode']}")
@@ -233,12 +234,14 @@ def fidelity(ref, cand, base_gaps, alone=True):
             problems.append(f"{k} without a digest {len(undigested)}: {undigested[:3]}")
     if alone:
         problems += varying_misses(ref, [cand])
-    new_gaps = cand["gaps"] - base_gaps
-    if new_gaps:
-        problems.append(f"new coverage gap {sorted(new_gaps)}")
-    for k in ("processes", "execs"):
-        if cand[k] < ref[k]:
-            problems.append(f"{k} {cand[k]} < {ref[k]}")
+        # A compare judges gaps and process/exec counts over all its runs pooled (set_findings(),
+        # _gap_count_findings()): identical binaries vary in both (F0006). One receipt alone is held to them here.
+        new_gaps = cand["gaps"] - base_gaps
+        if new_gaps:
+            problems.append(f"new coverage gap {sorted(new_gaps)}")
+        for k in ("processes", "execs"):
+            if cand[k] < ref[k]:
+                problems.append(f"{k} {cand[k]} < {ref[k]}")
     return problems
 
 
@@ -253,6 +256,19 @@ PERMUTATIONS = 10000
 # A Monte Carlo p is at least 1 / (draws + 1); compare() draws enough that this floor is at most 1 /
 # FLOOR_SHARES of the Bonferroni share it tests against, so a p can reject however many tests a suite makes.
 FLOOR_SHARES = 4
+
+
+# F0006: the one path class whose misses are judged statistically even where the baseline runs agree. Go reuses
+# a build-cache entry when it is already there, so identical builds read a different handful of entries under
+# their $GOCACHE root per run, and the strict per-file rule rejected A/A compares of identical binaries. These are
+# the train workloads' $GOCACHE roots, by normalized path prefix (real-go: $PWD/.gocache; go-build:
+# mod/.gocache), fixed before the A/A that tests the rule (tracer-forge bench-phase4 REVIEW.md). Every other path
+# keeps the strict rule. Blind spot: a $GOCACHE entry lost in one run, or a few, is not caught.
+GOCACHE_PATH_PREFIXES = ("$RUN/.gocache/", "$RUN/mod/.gocache/")
+
+
+def _in_gocache(path):
+    return path.startswith(GOCACHE_PATH_PREFIXES)
 
 
 class _Kind:
@@ -276,12 +292,15 @@ class _Kind:
             if len(by) > 1:
                 self.classes.append((list(by.values()), sum(by.values())))
 
-    def missing(self, base, cand):
-        """For each candidate run, how many files every baseline run recorded and it did not."""
-        core = -1
+    def missing(self, base, cand, mask=-1):
+        """For each candidate run, how many files every baseline run recorded and it did not (of `mask`'s paths)."""
+        core = mask
         for j in base:
             core &= self.present[j]
         return [bin(core & ~self.present[j]).count("1") for j in cand]
+
+    def gocache_mask(self):
+        return sum(1 << i for i, p in enumerate(self.paths) if _in_gocache(p))
 
     def changed(self, base, cand):
         """For each candidate run, how many files it recorded with another digest than every baseline run."""
@@ -331,12 +350,16 @@ ESCALATE_RUNS = 40
 # The per-run marker set_findings() returns when the compare should not decide at its size.
 ESCALATE = "escalate"
 # Permutation tests set_findings() makes for an escalated workload, at most: per kind of evidence, the
-# fewest-misses and runs-with-misses tests for missing files and for changed digests, and the hole test.
+# fewest-misses and runs-with-misses tests for missing files and for changed digests, and the hole test, plus
+# the gap and count tests (GAP_COUNT_TESTS).
 # compare() divides the second stage's half of SET_ALPHA by this times the number of workloads, a divisor
 # fixed before it knows which escalate: one counting only the escalated is chosen after seeing their p
 # values, and over three null workloads that rule rejects about 1.15%, more than all of SET_ALPHA (Codex
 # review of #15585, round 3).
-STAGE2_TESTS = 3 * 5
+# The gap test and the four count tests (_gap_count_findings()) a compare makes for every workload, whatever
+# the runs show, so the Bonferroni divisor does not depend on the data.
+GAP_COUNT_TESTS = 1 + 2 * 2
+STAGE2_TESTS = 3 * 5 + GAP_COUNT_TESTS
 
 
 def _hole_ranks(kind, runs):
@@ -386,6 +409,59 @@ def _hole_p(kind, base, cand, seed, draws=PERMUTATIONS):
                           seed + 2, draws), total
 
 
+def _gap_count_findings(pooled, n_base, seed, draws=PERMUTATIONS):
+    """Coverage gaps and process/exec counts over a compare's pooled runs (the first n_base the baseline), as
+    (problem or None, p) pairs: always GAP_COUNT_TESTS of them, so compare()'s Bonferroni divisor is fixed.
+
+    F0006 (tracer-forge, 2026-11-08): byte-identical cilock binaries record a named gap in some runs only
+    (fanotify-closers-unattributed, probe-events-missed, products-unverified) and a C build's process count
+    moved by 1 or 2 between runs. Held run by run to every baseline run, an A/A rejected in 28 of 30 compares.
+
+    - Gaps, one test: for each gap kind, how many more candidate runs than baseline runs record it; the
+      statistic is the largest of those excesses, and its permutation p is over splits of the pooled runs, so
+      one test covers every kind however many appear. A gap new in every candidate run reaches
+      1/C(2n, n); one new in a few runs is not seen (the same limit as for files, README).
+    - Counts, two tests per kind (processes, execs), re-judged per split against that split's baseline: the
+      FEWEST runs' shortfall below the lowest baseline run, for a loss in every run, and the NUMBER of
+      candidate runs below it, for a loss in most. A loss in one or two runs is not seen."""
+    n = len(pooled)
+    base, cand = list(range(n_base)), list(range(n_base, n))
+    out = []
+    kinds = {}
+    for j, r in enumerate(pooled):
+        for g in r.get("gaps", ()):
+            kinds[g] = kinds.get(g, 0) | 1 << j
+
+    def excess(c):
+        cmask = sum(1 << j for j in c)
+        return max((2 * bin(m & cmask).count("1") - bin(m).count("1") for m in kinds.values()), default=0)
+
+    top = excess(cand)
+    p = _permutation_p(lambda b, c: excess(c), n, len(cand), top, seed + 3, draws) if top > 0 else 1.0
+    worst = sorted(g for g, m in kinds.items()
+                   if 2 * sum(1 for j in cand if m >> j & 1) - bin(m).count("1") == top) if top > 0 else []
+    out.append((f"coverage gap {worst} in {sum(1 for j in cand if kinds[worst[0]] >> j & 1)} of {len(cand)}"
+                f" candidate runs and {sum(1 for j in base if kinds[worst[0]] >> j & 1)} of {len(base)} baseline"
+                f" runs (permutation p={p:.2g})" if top > 0 else None, p))
+    for k in ("processes", "execs"):
+        vals = [r.get(k, 0) for r in pooled]
+
+        def short(b, c, vals=vals):
+            floor = min(vals[j] for j in b)
+            return [max(0, floor - vals[j]) for j in c]
+
+        d = short(base, cand)
+        fewest, hit = min(d), sum(1 for x in d if x)
+        p = _permutation_p(lambda b, c: min(short(b, c)), n, len(cand), fewest, seed + 4, draws) if fewest else 1.0
+        out.append((f"{k} below every baseline run in all {len(cand)} candidate runs, by {fewest} to {max(d)}"
+                    f" (permutation p={p:.2g})" if fewest else None, p))
+        p = (_permutation_p(lambda b, c: sum(1 for x in short(b, c) if x), n, len(cand), hit, seed + 5, draws)
+             if hit else 1.0)
+        out.append((f"{k} below every baseline run in {hit} of {len(cand)} candidate runs, by up to {max(d)}"
+                    f" (permutation p={p:.2g})" if hit else None, p))
+    return out
+
+
 def set_findings(base_runs, cand_runs, seed=7, escalated=False, draws=PERMUTATIONS):
     """How the candidate's runs compare with the baseline's on files every baseline run recorded that a
     candidate run did not, and files a candidate run recorded with another digest than every baseline run
@@ -429,6 +505,25 @@ def set_findings(base_runs, cand_runs, seed=7, escalated=False, draws=PERMUTATIO
                                          (f"{k} changed", changed, ref.get(k + "_changed_loo", []), kind.changed)):
             worst = max(per_run, key=len) if per_run else []
             if not any(loo):
+                if stat == kind.missing:
+                    # Misses under a $GOCACHE root (GOCACHE_PATH_PREFIXES): the two permutation tests, over those
+                    # paths only; always made here, so the number of tests does not depend on what was missed.
+                    gc = kind.gocache_mask()
+                    g_runs = [[p for p in r if _in_gocache(p)] for r in per_run]
+                    g_worst = max(g_runs, key=len) if g_runs else []
+                    gstat = lambda b, c: kind.missing(b, c, gc)  # noqa: E731
+                    counts = gstat(base, cand)
+                    fewest, hit = (min(counts), sum(1 for x in counts if x)) if counts else (0, 0)
+                    p = (_permutation_p(lambda b, c: min(gstat(b, c)), len(pooled), len(cand), fewest, seed + 6, draws)
+                         if fewest else 1.0)
+                    out.append((f"{what} under $GOCACHE {fewest} to {len(g_worst)} in every one of {len(per_run)} runs"
+                                f" (permutation p={p:.2g}): {g_worst[:3]}" if fewest else None, p))
+                    p = (_permutation_p(lambda b, c: sum(1 for x in gstat(b, c) if x), len(pooled), len(cand), hit,
+                                        seed + 7, draws) if hit else 1.0)
+                    out.append((f"{what} under $GOCACHE in {hit} of {len(per_run)} runs, up to {len(g_worst)}"
+                                f" (permutation p={p:.2g}): {g_worst[:3]}" if hit else None, p))
+                    per_run = [[p for p in r if not _in_gocache(p)] for r in per_run]
+                    worst = max(per_run, key=len) if per_run else []
                 if worst:
                     out.append((f"{what} {len(worst)} in a run, where no baseline run held to the others did:"
                                 f" {worst[:3]}", None))
@@ -445,7 +540,7 @@ def set_findings(base_runs, cand_runs, seed=7, escalated=False, draws=PERMUTATIO
                         f" {worst[:3]}" if hit else None, p))
         if not escalated and any(ref.get(k + "_absent_loo", [])) and _hole_p(kind, base, cand, seed)[0] <= ESCALATE_P:
             out.append((ESCALATE, None))
-    return out
+    return out + _gap_count_findings(pooled, len(base_runs), seed, draws)
 
 
 def judge_findings(findings, alpha):

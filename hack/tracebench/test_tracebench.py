@@ -660,6 +660,109 @@ class VaryingReads(unittest.TestCase):
         self.assertEqual(rc, 1)
 
 
+class VaryingGapsAndCounts(unittest.TestCase):
+    # F0006 (tracer-forge Phase 4 bench, 2026-11-08): an A/A of byte-identical cilock binaries came out
+    # REJECT-FIDELITY in 28 of 30 compares while timing alone was NO-CHANGE in 30 of 30. Named gaps
+    # (fanotify-closers-unattributed, probe-events-missed, products-unverified) showed in some runs only, and a
+    # C build's process count moved by 1 or 2 (6223 to 6225). One candidate run with a gap no baseline run
+    # had, or one count below every baseline run, rejected. A compare now judges both over all runs pooled.
+    def runs(self, n, gap_in=(), gap="probe-events-missed", processes=None, execs=None):
+        return [evidence(gaps={gap} if i in set(gap_in) else set(),
+                         processes=processes[i] if processes else 10, execs=execs[i] if execs else 4)
+                for i in range(n)]
+
+    def judge(self, base, cand, alpha=tb.SET_ALPHA):
+        return tb.judge_findings(tb.set_findings(base, cand), alpha)
+
+    def test_a_gap_in_one_candidate_run_passes(self):
+        self.assertEqual(self.judge(self.runs(14), self.runs(14, gap_in={3})), [])
+
+    def test_a_gap_in_a_few_runs_of_both_sides_passes(self):
+        self.assertEqual(self.judge(self.runs(14, gap_in={1}), self.runs(14, gap_in={2, 9})), [])
+
+    def test_a_new_gap_in_every_candidate_run_fails(self):
+        found = self.judge(self.runs(14), self.runs(14, gap_in=range(14)), alpha=tb.SET_ALPHA / 40)
+        self.assertTrue(any("probe-events-missed" in p for p in found), found)
+
+    def test_a_new_gap_in_most_candidate_runs_fails(self):
+        # 10 of 14: an honest split puts all ten on one side with chance C(14,10)/C(28,10), about 7.6e-05.
+        found = self.judge(self.runs(14), self.runs(14, gap_in=range(10)), alpha=tb.SET_ALPHA / 40)
+        self.assertTrue(any("probe-events-missed" in p for p in found), found)
+
+    def test_gaps_and_counts_are_a_fixed_number_of_tests(self):
+        # compare() splits SET_ALPHA by the number of tests; how many gap kinds a pool shows must not move it.
+        def tests(base, cand):
+            return sum(1 for _, p in tb.set_findings(base, cand) if p is not None)
+        cand = self.runs(10, gap_in={2}, gap="b")
+        cand[5]["gaps"] = {"c", "d"}
+        self.assertEqual(tests(self.runs(10, gap_in={1}, gap="a"), cand), tests(self.runs(10), self.runs(10)))
+        # Where the baseline runs agree, each kind of evidence also makes the two $GOCACHE tests (GoCacheClass).
+        self.assertEqual(tests(self.runs(10), self.runs(10)), tb.GAP_COUNT_TESTS + 3 * 2)
+
+    def test_process_counts_that_wobble_pass(self):
+        rng = random.Random(11)
+        base = self.runs(14, processes=[rng.choice([6223, 6224, 6225]) for _ in range(14)])
+        cand = self.runs(14, processes=[rng.choice([6223, 6224, 6225]) for _ in range(14)])
+        self.assertEqual(self.judge(base, cand), [])
+
+    def test_a_count_below_every_baseline_run_in_one_run_passes(self):
+        self.assertEqual(self.judge(self.runs(14), self.runs(14, processes=[10] * 13 + [9])), [])
+
+    def test_a_process_lost_in_every_candidate_run_fails(self):
+        found = self.judge(self.runs(14), self.runs(14, processes=[9] * 14), alpha=tb.SET_ALPHA / 40)
+        self.assertTrue(any(p.startswith("processes") for p in found), found)
+
+    def test_execs_lost_in_most_candidate_runs_fail(self):
+        found = self.judge(self.runs(14), self.runs(14, execs=[3] * 11 + [4] * 3), alpha=tb.SET_ALPHA / 40)
+        self.assertTrue(any(p.startswith("execs") for p in found), found)
+
+    def test_a_compare_leaves_gaps_and_counts_to_the_pooled_tests(self):
+        ref = tb.stable([evidence()])
+        lossy = evidence(gaps={"opens-unhashed"}, processes=3, execs=1)
+        self.assertEqual(tb.fidelity(ref, lossy, set(), alone=False), [])
+        alone = tb.fidelity(ref, lossy, set())
+        for word in ("gap", "processes", "execs"):
+            self.assertTrue(any(word in p for p in alone), word)
+
+
+class GoCacheClass(unittest.TestCase):
+    # F0006: identical cilock binaries read a different handful of Go build-cache entries per run (go reuses
+    # an action output when it is already there), so one candidate run of 14 missed one $RUN/.gocache/... file
+    # every baseline run recorded and the strict per-file rule rejected (16 of 30 A/A compares, real-go and
+    # go-build). Files under a workload's $GOCACHE root (GOCACHE_PATH_PREFIXES) are judged by the two
+    # permutation tests when some runs miss them; every other path keeps the strict rule.
+    def rec(self, extra=(), gocache=range(20), prefix="$RUN/.gocache/"):
+        m = {"a.c": "m1", **{f"{prefix}{i:02d}/e-d": f"g{i}" for i in gocache}}
+        m.update({p: "x" for p in extra})
+        return evidence(materials=m)
+
+    def judge(self, base, cand, alpha=tb.SET_ALPHA):
+        return tb.judge_findings(tb.set_findings(base, cand), alpha)
+
+    def test_a_gocache_entry_missed_in_one_run_passes(self):
+        cand = [self.rec() for _ in range(13)] + [self.rec(gocache=range(1, 20))]
+        self.assertEqual(self.judge([self.rec() for _ in range(14)], cand), [])
+
+    def test_go_builds_gocache_root_is_in_the_class(self):
+        base = [self.rec(prefix="$RUN/mod/.gocache/") for _ in range(14)]
+        cand = [self.rec(prefix="$RUN/mod/.gocache/") for _ in range(13)] + [self.rec(prefix="$RUN/mod/.gocache/", gocache=range(1, 20))]
+        self.assertEqual(self.judge(base, cand), [])
+
+    def test_a_gocache_entry_missed_in_every_run_fails(self):
+        cand = [self.rec(gocache=range(1, 20)) for _ in range(14)]
+        found = self.judge([self.rec() for _ in range(14)], cand, alpha=tb.SET_ALPHA / 40)
+        self.assertTrue(any(".gocache" in p for p in found), found)
+
+    def test_a_path_outside_the_class_keeps_the_strict_rule(self):
+        for path in ("$RUN/src/x.go", "$RUN/other/.gocache/00/e-d", "/root/.cache/go-build/00/e-d"):
+            base = [self.rec(extra=[path]) for _ in range(14)]
+            cand = [self.rec(extra=[path]) for _ in range(13)] + [self.rec()]
+            self.assertTrue(any(path in p for p in self.judge(base, cand)), path)
+
+    def test_the_class_is_the_two_workloads_gocache_roots(self):
+        self.assertEqual(tb.GOCACHE_PATH_PREFIXES, ("$RUN/.gocache/", "$RUN/mod/.gocache/"))
+
+
 class Decide(unittest.TestCase):
     def rounds(self, ratio, noise, n=12, seed=1):
         r = random.Random(seed)
