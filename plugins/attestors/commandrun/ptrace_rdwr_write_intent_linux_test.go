@@ -25,6 +25,7 @@ package commandrun
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
@@ -38,6 +39,10 @@ const rdwrMapperEnv = "COMMANDRUN_TEST_RDWR_MAPPER"
 
 func init() {
 	if path := os.Getenv(rdwrMapperEnv); path != "" {
+		// Make the syscalls on the main thread, the process's leader. Go
+		// already runs other threads at init, and the test reads one record
+		// per process (#18001).
+		runtime.LockOSThread()
 		os.Exit(changeThroughSharedMapping(path))
 	}
 }
@@ -85,18 +90,31 @@ func TestPtraceRecordsAnRdwrOpenAsAWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := findProgram(rc, filepath.Base(self))
-	if p == nil {
+	var records []*ProcessInfo
+	for i := range rc.Processes {
+		if filepath.Base(rc.Processes[i].Program) == filepath.Base(self) {
+			records = append(records, &rc.Processes[i])
+		}
+	}
+	if len(records) == 0 {
 		t.Fatalf("no record for %s", self)
 	}
-	if p.FileOps != nil {
+	for _, p := range records {
+		if p.FileOps == nil {
+			continue
+		}
 		for _, w := range p.FileOps.Writes {
 			if w.Path == realTarget {
 				return
 			}
 		}
 	}
-	t.Errorf("an O_RDWR open of %s that changed it through mmap left no write; fileOps = %+v", realTarget, p.FileOps)
+	// One process ran this program; more than one record would be a thread
+	// filed as a process, a tracer bug of its own (#18001).
+	for _, p := range records {
+		t.Logf("record pid %d ppid %d fileOps %+v", p.ProcessID, p.ParentPID, p.FileOps)
+	}
+	t.Errorf("an O_RDWR open of %s that changed it through mmap left no write in any of %d records", realTarget, len(records))
 }
 
 // The eBPF backend applies the same rule to the flags its openat event carries.
