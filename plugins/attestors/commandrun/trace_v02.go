@@ -254,12 +254,21 @@ func traceV02Schema() *jsonschema.Schema {
 }
 
 // hasWrite reports a write record of path and file id (dev and ino; zero is
-// "no identity", its own key).
+// "no identity", its own key). It indexes the records appended since its last
+// call instead of scanning them all: a scan made every write-intent open cost
+// one pass over every write the process had recorded, quadratic under the
+// trace's lock, and on a Gradle daemon (a million write records) that lock
+// starved the event dispatcher until the events ring overflowed
+// (apache/pulsar, 1.0M events dropped). The caller holds the lock that
+// guards fo. Records are only ever appended; a shorter slice is re-indexed.
 func hasWrite(fo *FileActivity, path string, id fileID) bool {
-	for _, w := range fo.Writes {
-		if w.Path == path && w.dev == id.dev && w.ino == id.ino {
-			return true
-		}
+	if fo.writeKeys == nil || fo.indexed > len(fo.Writes) {
+		fo.writeKeys, fo.indexed = make(map[writeRecordKey]struct{}, len(fo.Writes)), 0
 	}
-	return false
+	for _, w := range fo.Writes[fo.indexed:] {
+		fo.writeKeys[writeRecordKey{path: w.Path, dev: w.dev, ino: w.ino}] = struct{}{}
+	}
+	fo.indexed = len(fo.Writes)
+	_, ok := fo.writeKeys[writeRecordKey{path: path, dev: id.dev, ino: id.ino}]
+	return ok
 }

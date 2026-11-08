@@ -49,6 +49,8 @@ func TestDeriveTraceCoverage_OpenWitness(t *testing.T) {
 		{"all zero and attached", TraceDiagnostics{OpenWitnessAttached: true}, want{}},
 		{"pidfds are no input", TraceDiagnostics{OpenWitnessAttached: true, OpensRecorded: 4, OpenWitnessPidfs: 1504},
 			want{}},
+		{"a stacked filesystem's layer opens are no input", TraceDiagnostics{OpenWitnessAttached: true, OpensRecorded: 4, OpenWitnessInternal: 319},
+			want{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := deriveTraceCoverage(traceCoverageInput{

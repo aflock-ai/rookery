@@ -189,7 +189,7 @@ func openedFDPath(ev *ebpf.OpenatEvent) (string, bool) {
 // pinnedFDName pins link and returns the pinned file's name when it is ev's
 // file (device and inode).
 func pinnedFDName(ev *ebpf.OpenatEvent, link string) (string, bool) {
-	pin, ok, served := pinKernelServed(int(eventProcPID(ev)), link)
+	pin, ok, served := pinKernelServedIno(int(eventProcPID(ev)), link, ev.Ino)
 	if !ok || served {
 		return "", false
 	}
@@ -932,6 +932,13 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// size or reduce concurrency.
 	r.ringbufDropOpenat = oDrops
 	r.ringbufDropReadTap = rDrops
+	if oDrops > 0 {
+		if by, err := consumer.RingbufDropCauses(); err == nil {
+			r.ringbufDropsBy = by
+		} else {
+			log.Warnf("(ebpf) drop causes unreadable, diagnostics.ringbufDropsBy is absent: %v", err)
+		}
+	}
 	pctx.mu.Lock()
 	r.ebpfSendHookAttached = consumer.SendHookAttached()
 	r.setWriteHooks(consumer.WroteHooksAttached(), consumer.WroteHooksNotInKernel())

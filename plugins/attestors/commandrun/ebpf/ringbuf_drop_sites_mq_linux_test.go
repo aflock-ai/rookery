@@ -46,24 +46,25 @@ var dropSiteProbes = []struct {
 	site    string // the probe whose bpf_ringbuf_output is exercised
 	op      string
 	perCall int
+	cause   string // the ringbuf_drops cause (RingbufDropCauses) the drop lands in
 }{
-	{"openat kretprobe", "openat", 1},
+	{"openat kretprobe", "openat", 1, "ring-open"},
 	// Execs are emitted at tp_btf/sched_process_exec, which fires only for an
 	// exec that succeeded (the entry kprobe is attached only where the
 	// tracepoint cannot be), so this exec must succeed to reach the site.
-	{"exec (tp_btf/sched_process_exec, or kprobe_execve)", "execve", 1},
-	{"kprobe_unlinkat", "unlinkat", 1},
-	{"kprobe_renameat2", "renameat2", 1},
-	{"kprobe_fchmodat", "fchmodat", 1},
-	{"security event (dup3)", "dup3", 1},
-	{"kprobe_write", "write", 1},
-	{"kprobe_socket", "socket", 1},
-	{"kprobe_bind (connect_or_bind)", "bind", 1},
-	{"kretprobe_connect", "connect", 2},
-	{"security_socket_sendmsg (DNS)", "dns", 1},
+	{"exec (tp_btf/sched_process_exec, or kprobe_execve)", "execve", 1, "ring-exec"},
+	{"kprobe_unlinkat", "unlinkat", 1, "ring-fileop"},
+	{"kprobe_renameat2", "renameat2", 1, "ring-fileop"},
+	{"kprobe_fchmodat", "fchmodat", 1, "ring-fileop"},
+	{"security event (dup3)", "dup3", 1, "ring-other"},
+	{"kprobe_write", "write", 1, "ring-write"},
+	{"kprobe_socket", "socket", 1, "ring-net"},
+	{"kprobe_bind (connect_or_bind)", "bind", 1, "ring-net"},
+	{"kretprobe_connect", "connect", 2, "ring-net"},
+	{"security_socket_sendmsg (DNS)", "dns", 1, "ring-net"},
 	// A non-DNS send is deduplicated per process only after the ring took
 	// it, so on a full ring every call is a counted drop, not a silent skip.
-	{"security_socket_sendmsg (deduplicated)", "udp", 1},
+	{"security_socket_sendmsg (deduplicated)", "udp", 1, "ring-net"},
 }
 
 // TestRingbufDropSites_EveryEmissionOnAFullRingIsCounted loads the real BPF
@@ -124,7 +125,7 @@ func TestRingbufDropSites_EveryEmissionOnAFullRingIsCounted(t *testing.T) {
 
 	const calls = 200
 	for _, p := range dropSiteProbes {
-		before := drops(t, c)
+		before, beforeBy := drops(t, c), dropCausesOf(t, c)
 		h.run(t, p.op, calls)
 		got := drops(t, c) - before
 		want := uint64(calls * p.perCall) //nolint:gosec // small constants
@@ -132,7 +133,12 @@ func TestRingbufDropSites_EveryEmissionOnAFullRingIsCounted(t *testing.T) {
 			t.Errorf("%s: %d %s calls on a full ring moved ringbuf_drops[0] by %d, want >= %d",
 				p.site, calls, p.op, got, want)
 		}
+		if gotBy := dropCausesOf(t, c)[p.cause] - beforeBy[p.cause]; gotBy < want {
+			t.Errorf("%s: %d %s calls on a full ring moved cause %s by %d, want >= %d",
+				p.site, calls, p.op, p.cause, gotBy, want)
+		}
 	}
+	assertCausesSumToTotal(t, c)
 }
 
 // TestStashSaturation_EveryUnstashedCallIsCounted fills the entry-to-exit
@@ -179,12 +185,16 @@ func TestStashSaturation_EveryUnstashedCallIsCounted(t *testing.T) {
 	h := startDropSiteHelper(t)
 	const calls = 50
 	for _, op := range []string{"unlinkat", "renameat2", "fchmodat", "openat"} {
-		before := drops(t, c)
+		before, beforeStash := drops(t, c), dropCausesOf(t, c)["stash-full"]
 		h.run(t, op, calls)
 		if got := drops(t, c) - before; got < calls {
 			t.Errorf("%d %s calls with a full stash moved ringbuf_drops[0] by %d, want >= %d", calls, op, got, calls)
 		}
+		if got := dropCausesOf(t, c)["stash-full"] - beforeStash; got < calls {
+			t.Errorf("%d %s calls with a full stash moved cause stash-full by %d, want >= %d", calls, op, got, calls)
+		}
 	}
+	assertCausesSumToTotal(t, c)
 }
 
 // TestPathIdentityIsNeverLeftWithoutAMutation drives fentry/security_path_chmod
@@ -241,6 +251,27 @@ func TestPathIdentityIsNeverLeftWithoutAMutation(t *testing.T) {
 	h.run(t, "fchmodat", 50) // a stashed mutation (ENOENT: no identity at all)
 	if n := left(); n != 0 {
 		t.Errorf("%d identities left in pathop_ident_stash after mutations returned", n)
+	}
+}
+
+func dropCausesOf(t *testing.T, c *Consumer) map[string]uint64 {
+	t.Helper()
+	by, err := c.RingbufDropCauses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return by
+}
+
+// assertCausesSumToTotal: every drop on the events ring has exactly one cause.
+func assertCausesSumToTotal(t *testing.T, c *Consumer) {
+	t.Helper()
+	var sum uint64
+	for _, n := range dropCausesOf(t, c) {
+		sum += n
+	}
+	if total := drops(t, c); sum != total {
+		t.Errorf("drop causes sum to %d, ringbuf_drops[0] is %d: a drop site bumps no cause, or two", sum, total)
 	}
 }
 

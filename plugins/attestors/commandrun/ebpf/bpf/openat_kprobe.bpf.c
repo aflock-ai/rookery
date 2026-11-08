@@ -334,9 +334,17 @@ struct {
 // on the events ring must count its failure; a Go ratchet
 // (../ringbuf_output_accounting_test.go) reads this file and
 // refuses a bpf_ringbuf_output whose return value is discarded.
+//
+// Indexes 2-11 say why each drop in index 0 happened (DROP_WHY_*), one cause
+// per drop: the ring refused the record, by the kind of record it was, or the
+// event was lost before it reached the ring (a full stash map, a fallocate
+// whose outcome could not be decided, a missing scratch slot). Index 0 alone
+// cannot tell a saturated ring from a full stash, and the remedy differs:
+// a 2026-11 top1k re-trace had 41 builds with drops, from 1 to 30,324,392
+// per build, and nothing to say which.
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, 2);
+    __uint(max_entries, 12);
     __type(key, __u32);
     __type(value, __u64);
 } ringbuf_drops SEC(".maps");
@@ -344,11 +352,28 @@ struct {
 #define DROP_BUCKET_OPENAT 0
 #define DROP_BUCKET_READTAP 1
 
+#define DROP_WHY_RING_OPEN   2  // an open record the ring refused
+#define DROP_WHY_RING_EXEC   3  // an exec record
+#define DROP_WHY_RING_FILEOP 4  // a rename, unlink, chmod or link record
+#define DROP_WHY_RING_MMAP   5  // a file mapping record
+#define DROP_WHY_RING_WRITE  6  // a write, write-permission or changed-file record
+#define DROP_WHY_RING_NET    7  // a socket, connect, bind or send record
+#define DROP_WHY_RING_OTHER  8  // any other record (security events)
+#define DROP_WHY_STASH       9  // an entry stash was full, so the exit had nothing to emit
+#define DROP_WHY_FALLOC     10  // a fallocate whose change could not be decided
+#define DROP_WHY_SCRATCH    11  // no per-CPU scratch slot to build the record in
+
+// bump_drop counts one lost event in bucket and, for the events ring, its
+// cause (why, a DROP_WHY_*; 0 for the read-tap ring, which has one cause).
 static __always_inline void
-bump_drop(__u32 bucket)
+bump_drop(__u32 bucket, __u32 why)
 {
     __u64 *cnt = bpf_map_lookup_elem(&ringbuf_drops, &bucket);
     if (cnt) (*cnt)++;
+    if (why) {
+        cnt = bpf_map_lookup_elem(&ringbuf_drops, &why);
+        if (cnt) (*cnt)++;
+    }
 }
 
 // open_witness counts every open the kernel completed for the build (vfs_open
@@ -379,6 +404,24 @@ bump_drop(__u32 bucket)
 //              os/exec takes one per child since Go 1.23: a go build on 6.18
 //              put 1504 of them in OTHER, each a false opens-unrecorded gap.
 //              Reported, not recorded.
+//   INTERNAL   the file is on a kernel-internal mount (mnt_ns is
+//              MNT_NS_INTERNAL) and the task has no io_uring context. A
+//              stacked filesystem opens its layers through mounts it cloned
+//              with clone_private_mount, which no namespace holds: overlayfs's
+//              ovl_path_open (dentry_open) reads each layer of a merged
+//              directory at getdents (ovl_dir_read_merged), checks a directory
+//              is empty at rmdir and rename, and opens the lower file and the
+//              upper temp file to copy a file up at chmod, chown, utimes,
+//              setxattr, truncate, link and rename. All of it runs outside any
+//              open syscall and none of it is the build reading a file: the
+//              build's own open of an overlay file is recorded on the overlay
+//              (its backing-file open never reaches vfs_open). Every container
+//              build counted these: on AL2023 6.18 docker, 112-6,089 per PyPI
+//              build and 6-284 per Maven build (spot top1kr). A file the build
+//              named is never on such a mount, except through a /proc magic
+//              link to one already open there (a memfd, a pipe), which only
+//              io_uring can open outside the hooked syscalls: a task with an
+//              io_uring context keeps OTHER. Reported, not recorded.
 // fentry/security_file_open is not the witness: it runs before the LSM
 // verdict, fanotify's permission answer and f_op->open, so it would count
 // denied opens as lost ones.
@@ -389,7 +432,7 @@ bump_drop(__u32 bucket)
 // the miss itself is counted in the probe miss counters.
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, 5);
+    __uint(max_entries, 6);
     __type(key, __u32);
     __type(value, __u64);
 } open_witness SEC(".maps");
@@ -399,6 +442,11 @@ struct {
 #define WITNESS_IO_WORKER 2
 #define WITNESS_OTHER     3
 #define WITNESS_PIDFS     4
+#define WITNESS_INTERNAL  5
+
+// MNT_NS_INTERNAL (fs/mount.h, ERR_PTR(-EINVAL)): the mnt_ns of a mount no
+// namespace holds, set by kern_mount and clone_private_mount.
+#define CILOCK_MNT_NS_INTERNAL ((void *)-22L)
 
 // PID_FS_MAGIC (include/uapi/linux/magic.h, v6.9+).
 #define CILOCK_PID_FS_MAGIC 0x50494446UL
@@ -428,7 +476,37 @@ struct task_struct___witness {
 // inode->i_sb->s_magic, matched by name (CO-RE), for the PIDFS bucket.
 struct super_block___witness { unsigned long s_magic; } __attribute__((preserve_access_index));
 struct inode___witness { struct super_block___witness *i_sb; } __attribute__((preserve_access_index));
-struct file___witness { struct inode___witness *f_inode; } __attribute__((preserve_access_index));
+struct vfsmount___witness { void *mnt_root; } __attribute__((preserve_access_index));
+struct path___witness { struct vfsmount___witness *mnt; } __attribute__((preserve_access_index));
+struct file___witness {
+    struct inode___witness *f_inode;
+    struct path___witness f_path;
+} __attribute__((preserve_access_index));
+// struct mount embeds the vfsmount (real_mount is container_of); mnt_ns is
+// read through it for the INTERNAL bucket.
+struct mount___witness {
+    struct vfsmount___witness mnt;
+    void *mnt_ns;
+} __attribute__((preserve_access_index));
+// task->io_uring, the task's io_uring context (NULL until it uses a ring).
+struct task_struct___witness_uring { void *io_uring; } __attribute__((preserve_access_index));
+
+// witness_internal_mount reports whether file is on a mount no namespace
+// holds and the current task has no io_uring context (WITNESS_INTERNAL).
+static __always_inline int
+witness_internal_mount(struct file___witness *wf)
+{
+    struct vfsmount___witness *vm = BPF_CORE_READ(wf, f_path.mnt);
+    if (!vm) return 0;
+    struct mount___witness *m = (void *)vm - bpf_core_field_offset(struct mount___witness, mnt);
+    void *ns = BPF_CORE_READ(m, mnt_ns);
+    if (ns != CILOCK_MNT_NS_INTERNAL) return 0;
+    if (bpf_core_field_exists(struct task_struct___witness_uring, io_uring)) {
+        struct task_struct___witness_uring *t = (void *)bpf_get_current_task();
+        if (BPF_CORE_READ(t, io_uring)) return 0;
+    }
+    return 1;
+}
 
 // Window a task is inside an open-family syscall. Opened by the fentry (or
 // sys_enter), read and closed by the fexit (or sys_exit). One per task: a
@@ -1127,7 +1205,7 @@ stash_openat_args(int dirfd, const char *pathname, __u32 flags)
     // Same rule as stash_fileop: an open the full stash cannot hold is lost
     // at the kretprobe, so it is counted here.
     if (map_op_failed(bpf_map_update_elem(&openat_stash_map, &key, s, BPF_ANY)))
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_STASH);
 }
 
 // The fixed part of an openat record; path bytes follow, as many as the path
@@ -1211,7 +1289,7 @@ open_fill_emit(struct openat_event *ev, long ret, int o_path_rule)
     if (out > sizeof(struct openat_event))
         out = sizeof(struct openat_event);
     if (bpf_ringbuf_output(&events, ev, out, 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_OPEN);
     else
         return 1;
     return 0;
@@ -1589,7 +1667,7 @@ open_exit(struct pt_regs *regs, long ret, __u32 slot, int kind)
     struct openat_event *ev = bpf_map_lookup_elem(&open_exit_scratch, &slot);
     if (!ev) {
         open_count(OPENC_SCRATCH_FAIL);
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_SCRATCH);
         return;
     }
     __builtin_memset(ev, 0, offsetof(struct openat_event, comm));
@@ -1819,7 +1897,7 @@ exec_slot(void)
     __u32 cpu = bpf_get_smp_processor_id();
     struct execve_event *ev = bpf_map_lookup_elem(&exec_scratch, &cpu);
     if (!ev)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_SCRATCH);
     return ev;
 }
 
@@ -1848,7 +1926,7 @@ emit_execve(const char *filename)
     (void)bpf_probe_read_user_str(ev->filename, MAX_PATH, filename);
 
     if (bpf_ringbuf_output(&events, ev, EXEC_FIXED_SIZE, 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_EXEC);
 }
 
 // Fires after a SUCCESSFUL exec, in the new task's context: comm is the new
@@ -1972,7 +2050,7 @@ exec_emit(struct linux_binprm *bprm)
     if (out > sizeof(struct execve_event))
         out = sizeof(struct execve_event);
     if (bpf_ringbuf_output(&events, ev, out, 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_EXEC);
     return 0;
 }
 
@@ -2033,7 +2111,7 @@ stash_fileop(struct file_mutation_event *ev)
     // nothing for the kretprobe to emit: count it as a lost event, so the
     // trace's coverage says a mutation is missing instead of omitting it.
     if (map_op_failed(bpf_map_update_elem(&fileop_stash, &key, ev, BPF_ANY)))
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_STASH);
 }
 
 // emit_fileop_ret: at the syscall's return, join the entry-time strings with
@@ -2058,7 +2136,7 @@ emit_fileop_ret(long ret)
         bpf_map_delete_elem(&pathop_ident_stash, &key);
     }
     if (bpf_ringbuf_output(&events, ev, sizeof(struct file_mutation_event), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_FILEOP);
     bpf_map_delete_elem(&fileop_stash, &key);
 }
 
@@ -3079,7 +3157,7 @@ emit_security(__u32 syscall_nr,
     ev.args[3] = arg3;
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_OTHER);
 }
 
 // Cilock-internal event tags. Userspace dispatches on these (not on
@@ -3290,7 +3368,7 @@ emit_mmap_file_once(struct file *file, __u64 prot, __u64 flags, __s64 fd, int ve
     ev.args[3] = k.ino;
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_MMAP);
 }
 
 // ───── write permission: evidence a tracked task may write a file ─────
@@ -3373,7 +3451,7 @@ file_permission_hook(struct file *file, int mask)
     ev.args[3] = k.ino;
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_WRITE);
     return 0;
 }
 
@@ -3506,7 +3584,7 @@ emit_changed(struct file *file, struct dentry *dentry, long count, __u32 op)
     // must not suppress the next write's.
     __u8 one = 1;
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_WRITE);
     else
         bpf_map_update_elem(&wrote_seen, &k, &one, BPF_ANY);
 }
@@ -3758,7 +3836,7 @@ static __always_inline void falloc_emit_sized(struct file *file, long count, int
 {
     int o = falloc_outcome(ret);
     if (o == FALLOC_UNKNOWN) {
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_FALLOC);
         return;
     }
     if (o == FALLOC_GREW)
@@ -3778,7 +3856,7 @@ static __always_inline void falloc_emit_changed(struct file *file, long count, i
         return;
     }
     if (!falloc_refused_early(ret))
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_FALLOC);
 }
 
 SEC("fentry/vfs_fallocate")
@@ -4212,7 +4290,7 @@ emit_write(int fd, __u64 bytes)
         }
     }
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_WRITE);
 }
 
 // write / pwrite64 kprobes emit the write-DETECTION event (emit_write,
@@ -4263,7 +4341,7 @@ emit_socket(int family, int type, int protocol)
     ev.type = type;
     ev.protocol = protocol;
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_NET);
 }
 
 static __always_inline void
@@ -4283,7 +4361,7 @@ emit_connect_or_bind(__u32 evt, int fd, const void *addr_user, __u64 addr_len)
         ev.family = ((__u32)(__u8)ev.addr[0]) | (((__u32)(__u8)ev.addr[1]) << 8);
     }
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_NET);
 }
 
 SEC("kprobe/__arm64_sys_socket")
@@ -4375,7 +4453,7 @@ emit_connect_ret(int fd, long ret)
     // 0 is success; positive is non-standard but recorded literally.
     ev.family = (__u32)(__s32)ret;
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_NET);
 }
 
 SEC("kretprobe/__arm64_sys_connect")
@@ -4544,7 +4622,7 @@ emit_send(struct socket *sock, struct msghdr *msg)
     if (send_is_dns(&ev)) {
         bpf_get_current_comm(ev.comm, sizeof(ev.comm));
         if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
-            bump_drop(DROP_BUCKET_OPENAT);
+            bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_NET);
         return;
     }
 
@@ -4560,7 +4638,7 @@ emit_send(struct socket *sock, struct msghdr *msg)
     bpf_get_current_comm(ev.comm, sizeof(ev.comm));
     __u8 one = 1;
     if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT);
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_NET);
     else
         bpf_map_update_elem(&send_seen, &key, &one, BPF_ANY);
 }
@@ -5713,6 +5791,8 @@ witness_completed_open(struct file *file)
         struct task_struct___witness *wt = (void *)bpf_get_current_task();
         if (BPF_CORE_READ(wt, flags) & CILOCK_PF_IO_WORKER)
             bump_witness(WITNESS_IO_WORKER);
+        else if (witness_internal_mount(wf))
+            bump_witness(WITNESS_INTERNAL);
         else
             bump_witness(WITNESS_OTHER);
     }

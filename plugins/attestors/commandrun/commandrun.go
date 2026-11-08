@@ -868,6 +868,16 @@ type FileActivity struct {
 	Renames     []FileRename     `json:"renames,omitempty"`
 	Deletes     []FileDelete     `json:"deletes,omitempty"`
 	PermChanges []FilePermChange `json:"permChanges,omitempty"`
+
+	// writeKeys indexes Writes[:indexed] by (path, dev, ino) for hasWrite.
+	writeKeys map[writeRecordKey]struct{}
+	indexed   int
+}
+
+// writeRecordKey is what hasWrite matches a write record on.
+type writeRecordKey struct {
+	path     string
+	dev, ino uint64
 }
 
 // ExeDigestSource values. They say what ExeDigest is a digest OF, which a
@@ -1333,6 +1343,13 @@ type TraceDiagnostics struct {
 	// RingbufReadTapDrops is the same for read-tap content events.
 	RingbufReadTapDrops uint64 `json:"ringbufReadTapDrops,omitempty"`
 
+	// RingbufDropsBy splits RingbufOpenatDrops by cause: a record the
+	// events ring refused, by the kind of record (ring-open, ring-exec,
+	// ring-fileop, ring-mmap, ring-write, ring-net, ring-other), or an event
+	// lost before the ring (stash-full, falloc-undecided, scratch-missing).
+	// Absent when the object predates the split or the read failed.
+	RingbufDropsBy map[string]uint64 `json:"ringbufDropsBy,omitempty"`
+
 	// PartialReadFallbacks is the count of files where the tracee
 	// did a partial read (closed before reading the full file) and
 	// the framework fell back to path-hash. Informational only.
@@ -1527,6 +1544,12 @@ type TraceDiagnostics struct {
 	OpenWitnessIOWorker   uint64 `json:"openWitnessIoWorker,omitempty"`
 	OpenWitnessUnrecorded uint64 `json:"openWitnessUnrecorded,omitempty"`
 	OpenWitnessPidfs      uint64 `json:"openWitnessPidfs,omitempty"`
+	// OpenWitnessInternal counts files opened on a kernel-internal mount by a
+	// task with no io_uring context: overlayfs reading the layers of a merged
+	// directory at getdents and copying a file up at chmod, rename and the
+	// like, through the private mounts it cloned. The build's own open of the
+	// overlay file is recorded; these are the filesystem's, so no gap.
+	OpenWitnessInternal uint64 `json:"openWitnessInternal,omitempty"`
 	// OpenHooks (eBPF backend) are the open syscalls this trace records: the
 	// kernel entry symbols whose open probes attached or whose syscall the
 	// open capture rank records (Capture.Open), sorted (for example
@@ -2334,6 +2357,7 @@ type CommandRun struct {
 	// zero on the ptrace path (no ringbuf).
 	ringbufDropOpenat  uint64
 	ringbufDropReadTap uint64
+	ringbufDropsBy     map[string]uint64
 	// execCmdlinesUnread / execCmdlinesTruncated: command lines the
 	// kernel did not deliver whole at exec (#12594). poolHashesDeferred:
 	// captured opens left to fanotify's digest instead of hashed again.
@@ -4996,6 +5020,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		if r.Summary != nil {
 			r.Summary.Diagnostics.RingbufOpenatDrops = r.ringbufDropOpenat
 			r.Summary.Diagnostics.RingbufReadTapDrops = r.ringbufDropReadTap
+			r.Summary.Diagnostics.RingbufDropsBy = r.ringbufDropsBy
 			r.Summary.Diagnostics.PartialReadFallbacks = r.partialReadFallbacks
 			r.Summary.Diagnostics.FallbackHashFailures = r.fallbackHashFailures
 			// Walk processes to count UnhashedOpens entries — explicit
@@ -5055,6 +5080,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 				r.Summary.Diagnostics.OpenWitnessIOWorker = r.openWitness.IOWorker
 				r.Summary.Diagnostics.OpenWitnessUnrecorded = r.openWitness.Unrecorded
 				r.Summary.Diagnostics.OpenWitnessPidfs = r.openWitness.Pidfs
+				r.Summary.Diagnostics.OpenWitnessInternal = r.openWitness.Internal
 				r.Summary.Diagnostics.OpenHooks = r.openHooks
 				if n := r.openWitness.Unrecorded; n > 0 {
 					log.Errorf("(trace) the kernel opened %d files for the build outside any hooked open syscall "+

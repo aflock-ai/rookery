@@ -1777,6 +1777,41 @@ func (c *Consumer) RingbufDrops() (openatDrops, readTapDrops uint64, err error) 
 	return openatDrops, readTapDrops, nil
 }
 
+// dropCauses names the ringbuf_drops indexes past the two totals
+// (DROP_WHY_* in openat_kprobe.bpf.c), in index order from 2.
+var dropCauses = []string{"ring-open", "ring-exec", "ring-fileop", "ring-mmap", "ring-write", "ring-net", "ring-other",
+	"stash-full", "falloc-undecided", "scratch-missing"}
+
+// RingbufDropCauses returns the events ring's drops by cause, the non-zero
+// causes only. Their sum is the openat total RingbufDrops reports. An object
+// without the cause indexes fails the lookup and returns an error: an absent
+// split is never reported as no drops.
+func (c *Consumer) RingbufDropCauses() (map[string]uint64, error) {
+	if c == nil || c.ringbufDrops == nil {
+		return nil, errors.New("ringbuf_drops map unavailable")
+	}
+	ncpu, err := ebpf.PossibleCPU()
+	if err != nil {
+		return nil, fmt.Errorf("possible cpu: %w", err)
+	}
+	per := make([]uint64, ncpu)
+	by := map[string]uint64{}
+	for i, name := range dropCauses {
+		k := uint32(2 + i)
+		if err := c.ringbufDrops.Lookup(&k, &per); err != nil {
+			return nil, fmt.Errorf("lookup drops[%s]: %w", name, err)
+		}
+		var n uint64
+		for _, v := range per {
+			n += v
+		}
+		if n > 0 {
+			by[name] = n
+		}
+	}
+	return by, nil
+}
+
 // OpenWitness is what fentry/security_file_open saw: every open the kernel
 // completed for the build's tasks (never cilock's own), by where it came from.
 // The amd64 object hooks only openat and openat2, so an open(2), a creat(2), a
@@ -1802,6 +1837,12 @@ type OpenWitness struct {
 	// vfs_open for clone(CLONE_PIDFD) and pidfd_open. A pidfd names a process
 	// and has no bytes to read, so it is no input and not in Unrecorded.
 	Pidfs uint64
+	// Internal: files on a kernel-internal mount (MNT_NS_INTERNAL) opened by a
+	// task with no io_uring context: a stacked filesystem's own opens of its
+	// layers (overlayfs's merged-directory readdir and copy-up). The build's
+	// open of the overlay file is the recorded one; these are not in
+	// Unrecorded.
+	Internal uint64
 }
 
 // WitnessPrograms are the fexit programs that together see every completed
@@ -1819,6 +1860,7 @@ const (
 	witnessIOWorker
 	witnessOther
 	witnessPidfs
+	witnessInternal
 	witnessBuckets
 )
 
@@ -1850,6 +1892,7 @@ func (c *Consumer) OpenWitness() OpenWitness {
 		IOWorker:   sums[witnessIOWorker],
 		Unrecorded: sums[witnessOther],
 		Pidfs:      sums[witnessPidfs],
+		Internal:   sums[witnessInternal],
 	}
 }
 

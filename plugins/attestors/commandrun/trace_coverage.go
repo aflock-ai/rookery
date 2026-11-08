@@ -360,8 +360,8 @@ const ptraceUntracedSyscalls = "the ptrace backend records execve, execveat, ope
 // ebpfOpenWitness is ebpf.OpenWitness: what the eBPF consumer's open witness
 // counted (TraceDiagnostics.OpenWitness*).
 type ebpfOpenWitness struct {
-	Attached                                    bool
-	InWindow, Exec, IOWorker, Unrecorded, Pidfs uint64
+	Attached                                              bool
+	InWindow, Exec, IOWorker, Unrecorded, Pidfs, Internal uint64
 }
 
 // opensUnrecordedDetail names each non-zero part of the opens-unrecorded
@@ -434,6 +434,15 @@ func openProbeMissesOnly(by map[string]uint64, total uint64) bool {
 		sum += n
 	}
 	return sum == total
+}
+
+// dropCausesDetail names each drop cause and its count (diagnostics
+// ringbufDropsBy), sorted, or "" when the split was not read.
+func dropCausesDetail(by map[string]uint64) string {
+	if len(by) == 0 {
+		return ""
+	}
+	return " (by cause: " + probeMissesDetail(by) + ")"
 }
 
 // probeMissesDetail names each missed probe and its count, sorted, for a gap's
@@ -613,7 +622,7 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			add(GapFanotifyStateUnknown, 0, "no record of whether the fanotify integrity gate ran")
 		}
 		addCount(GapEventsDropped, d.RingbufOpenatDrops+d.RingbufReadTapDrops,
-			"eBPF ring-buffer events dropped under pressure; the opens they carried are not in the trace")
+			"eBPF events lost before userspace read them; what they carried is not in the trace"+dropCausesDetail(d.RingbufDropsBy))
 		addCount(GapFanotifyRewriteWindow, d.FanotifySharedWritesWhileIgnored+d.FanotifyUnobservedRewriteWindows,
 			"files outside the workspace and scratch directories that were written while the fanotify handler had stopped watching them (hash-once); a read between a store through a shared mapping and the handler seeing the write was not delivered")
 		addCount(GapFanotifyEventsLost, fanotifyEventsLost(d),

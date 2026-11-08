@@ -222,17 +222,30 @@ func readMountinfo(fd int) (userspaceMounts, error) {
 
 // mountIDOf reads the mnt_id of descriptor fd of process pid from procfs.
 func mountIDOf(pid, fd int) (int, bool) {
+	id, _, ok := fdinfoOf(pid, fd)
+	return id, ok
+}
+
+// fdinfoOf reads the mnt_id and the inode number (the "ino:" line, Linux
+// 5.14 on; 0 when the kernel does not write it) of descriptor fd of process
+// pid from procfs. Neither read asks the file's filesystem anything.
+func fdinfoOf(pid, fd int) (mntID int, ino uint64, ok bool) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, fd)) //nolint:gosec // G304: a /proc fdinfo entry
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
 	for _, line := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(line, "mnt_id:"); ok {
+		if v, found := strings.CutPrefix(line, "mnt_id:"); found {
 			id, err := strconv.Atoi(strings.TrimSpace(v))
-			return id, err == nil
+			if err != nil {
+				return 0, 0, false
+			}
+			mntID, ok = id, true
+		} else if v, found := strings.CutPrefix(line, "ino:"); found {
+			ino, _ = strconv.ParseUint(strings.TrimSpace(v), 10, 64)
 		}
 	}
-	return 0, false
+	return mntID, ino, ok
 }
 
 // servedByUserspace reports whether the file a /proc magic link of tracee pid
@@ -257,11 +270,29 @@ func servedByUserspace(pid int, magicLink string) bool {
 // the check and any later use, and the pin cannot. ok is false when there is
 // no file to pin (ENOENT: nothing to read, and nothing is read).
 func pinKernelServed(pid int, magicLink string) (pin int, ok, served bool) {
+	return pinKernelServedIno(pid, magicLink, 0)
+}
+
+// pinKernelServedIno is pinKernelServed for a caller that wants one file:
+// with wantIno set, a pinned object whose inode number (read from the pin's
+// own fdinfo, which asks no filesystem) is another is no file to pin, and is
+// answered before the mount table is consulted. A descriptor number the
+// tracee closed and reused for a socket, pipe or eventfd names a mount no
+// mountinfo lists (sockfs, pipefs, anon_inodefs), and every such lookup read
+// the whole table afresh: on a Gradle build in a container that was 61% of
+// cilock's CPU, on the event dispatcher, and the events ring overflowed
+// (ktorio/ktor, 29.6M events dropped). Without the "ino:" line (before
+// Linux 5.14) the table answers as before.
+func pinKernelServedIno(pid int, magicLink string, wantIno uint64) (pin int, ok, served bool) {
 	fd, err := unix.Open(magicLink, unix.O_PATH|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, false, servedOnOpenError(err)
 	}
-	id, idOK := mountIDOf(os.Getpid(), fd)
+	id, ino, idOK := fdinfoOf(os.Getpid(), fd)
+	if idOK && wantIno != 0 && ino != 0 && ino != wantIno {
+		_ = unix.Close(fd)
+		return -1, false, false
+	}
 	if !idOK || servedByMountID(pid, id) {
 		_ = unix.Close(fd)
 		return -1, true, true
@@ -279,6 +310,9 @@ func pinnedLink(pin int) string {
 // table. An id the cached table does not know is read once more afresh from
 // pid; one still unknown is served.
 func servedByMountID(pid, id int) bool {
+	if servedByMountIDHook != nil {
+		servedByMountIDHook()
+	}
 	for _, fresh := range []bool{false, true} {
 		t, ok := mountsOf(pid, fresh)
 		if !ok {
@@ -290,6 +324,10 @@ func servedByMountID(pid, id int) bool {
 	}
 	return true
 }
+
+// servedByMountIDHook, when set, runs at each servedByMountID call. Tests
+// count the mount-table lookups with it.
+var servedByMountIDHook func()
 
 // servedOnOpenError is the guard's answer when the O_PATH open of the magic
 // link fails. ENOENT means there is no such descriptor or executable, and
