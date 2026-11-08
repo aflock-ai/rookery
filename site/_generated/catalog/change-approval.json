@@ -1,0 +1,39 @@
+{
+  "name": "change-approval",
+  "source": "attestor-backed",
+  "description": "Records a person's approval of one exact change: repository, base and head commit, the digest of the observed changed paths, and the policy release the approval is for.",
+  "title": "change-approval",
+  "sidebarPosition": null,
+  "examplesRepo": null,
+  "categories": [
+    "code-review"
+  ],
+  "primaryCategory": "code-review",
+  "upstream": null,
+  "gates": [
+    "pre"
+  ],
+  "recommendedTrace": "off",
+  "triggers": [
+    {
+      "gate": "pre",
+      "kind": "env_set",
+      "value": "CILOCK_CHANGE_APPROVAL"
+    }
+  ],
+  "emitsFormats": [],
+  "emittedBy": [],
+  "warnings": [],
+  "llmHints": {
+    "on_match": "Change approval requested. Only a person may sign it: cilock attest --human --step change-approval -a change-approval --attestor-change-approval-repository <github.com/o/r> --attestor-change-approval-base <sha> --attestor-change-approval-head <sha> --attestor-change-approval-changes-digest <hex> --attestor-change-approval-release-digest <hex> --attestor-change-approval-signer-email <email>. An agent must never run this."
+  },
+  "predicateType": "https://testifysec.com/attestations/change-approval/v0.1",
+  "runType": "prematerial",
+  "defaultOn": false,
+  "runExample": null,
+  "detectionCommand": "CILOCK_CHANGE_APPROVAL=1 cilock plan --format=json -- echo hi",
+  "positiveSetup": "Set env var CILOCK_CHANGE_APPROVAL (any value)",
+  "negativeSetup": "Run with env var CILOCK_CHANGE_APPROVAL UNSET",
+  "docSections": [],
+  "hasDoc": false
+}

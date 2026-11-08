@@ -22,6 +22,7 @@ import (
 	_ "github.com/aflock-ai/rookery/plugins/attestors/asff"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/base-ancestry"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/buildpacks"
+	_ "github.com/aflock-ai/rookery/plugins/attestors/change-approval"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/commandrun"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/configuration"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/credential-use"

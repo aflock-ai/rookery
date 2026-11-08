@@ -29,6 +29,7 @@ use (
 	./plugins/attestors/credential-use
 	./plugins/attestors/docker
 	./plugins/attestors/dagger
+	./plugins/attestors/change-approval
 	./plugins/attestors/design-signoff
 	./plugins/attestors/docker-bench
 	./plugins/attestors/editor-extensions

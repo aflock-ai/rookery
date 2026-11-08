@@ -32,6 +32,8 @@ replace github.com/aflock-ai/rookery/plugins/attestors/credential-use => ../plug
 
 replace github.com/aflock-ai/rookery/plugins/attestors/dagger => ../plugins/attestors/dagger
 
+replace github.com/aflock-ai/rookery/plugins/attestors/change-approval => ../plugins/attestors/change-approval
+
 replace github.com/aflock-ai/rookery/plugins/attestors/design-signoff => ../plugins/attestors/design-signoff
 
 replace github.com/aflock-ai/rookery/plugins/attestors/docker => ../plugins/attestors/docker
@@ -177,6 +179,7 @@ require (
 	github.com/aflock-ai/rookery/plugins/attestors/aws-iid v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/base-ancestry v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/buildpacks v0.0.0-00010101000000-000000000000
+	github.com/aflock-ai/rookery/plugins/attestors/change-approval v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/commandrun v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/configuration v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/credential-use v0.0.0-00010101000000-000000000000

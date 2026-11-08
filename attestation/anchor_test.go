@@ -997,6 +997,7 @@ var subjectKeyClasses = map[string]struct {
 	"buildpacks":        {"buildpacks", map[string]string{"imagedigest:": "vouches", "imagereference:": "vouches", "runimagedigest:": "input"}},
 	"commandrun":        {"command-run", map[string]string{"file:": "input", "command-run-trace": "lookup"}},
 	"dagger":            {"dagger", map[string]string{"dagger:": "lookup"}},
+	"change-approval":   {"change-approval", map[string]string{"commitsha:": "vouches", "changes:": "vouches"}},
 	"docker":            {"docker", map[string]string{"imagedigest:": "vouches", "imagereference:": "vouches", "materialdigest:": "input", "materialuri:": "input"}},
 	"editor-extensions": {"editor-extensions", map[string]string{"editor-extension:": "lookup"}},
 	"docker-bench":      {"docker-bench", map[string]string{"benchmark:": "vouches", "container:": "vouches"}},

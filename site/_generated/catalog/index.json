@@ -1,6 +1,6 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 162,
+  "count": 163,
   "withDoc": 67,
   "emittedBy": {
     "sbom": [
@@ -417,6 +417,19 @@
       ],
       "predicateType": null,
       "runType": null,
+      "hasDoc": false
+    },
+    {
+      "name": "change-approval",
+      "source": "attestor-backed",
+      "categories": [
+        "code-review"
+      ],
+      "primaryCategory": "code-review",
+      "description": "Records a person's approval of one exact change: repository, base and head commit, the digest of the observed changed paths, and the policy release the approval is for.",
+      "emitsFormats": [],
+      "predicateType": "https://testifysec.com/attestations/change-approval/v0.1",
+      "runType": "prematerial",
       "hasDoc": false
     },
     {

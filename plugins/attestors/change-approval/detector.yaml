@@ -1,0 +1,16 @@
+apiVersion: cilock.detection/v0.1
+name: change-approval
+description: "Records a person's approval of one exact change: repository, base and head commit, the digest of the observed changed paths, and the policy release the approval is for."
+
+category: [code-review]
+
+# Explicit only. An approval is a deliberate act by a person with required
+# inputs, so it is never auto-detected from the tree: the gate fires only when
+# the operator exports the variable below, and the run still needs --human and
+# the attestor's flags or it refuses.
+pre:
+  match:
+    env_set: CILOCK_CHANGE_APPROVAL
+
+llm_hints:
+  on_match: "Change approval requested. Only a person may sign it: cilock attest --human --step change-approval -a change-approval --attestor-change-approval-repository <github.com/o/r> --attestor-change-approval-base <sha> --attestor-change-approval-head <sha> --attestor-change-approval-changes-digest <hex> --attestor-change-approval-release-digest <hex> --attestor-change-approval-signer-email <email>. An agent must never run this."
