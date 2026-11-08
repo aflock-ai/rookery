@@ -1068,6 +1068,21 @@ const (
 // recordEBPFOpenat records one openat event + its hash result into
 // the appropriate ProcessInfo. Concurrent-safe via pctx.mu, which
 // guards both the processes-map and the ProcessInfo entries within.
+// findUnhashed is the first UnhashedOpens entry of the record with this path
+// that match accepts (nil: any), or -1, from the record's index
+// (unhashed_index.go) rather than a scan. Callers hold pctx.mu.
+func (pctx *ptraceContext) findUnhashed(rec *ProcessInfo, path string, match func(*UnhashedOpen) bool) int {
+	if pctx.unhashedIdx == nil {
+		pctx.unhashedIdx = map[*ProcessInfo]*unhashedIndex{}
+	}
+	x := pctx.unhashedIdx[rec]
+	if x == nil {
+		x = &unhashedIndex{}
+		pctx.unhashedIdx[rec] = x
+	}
+	return x.find(rec.UnhashedOpens, path, match)
+}
+
 func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashResult) recordOutcome {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
@@ -1135,9 +1150,9 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 				// The digest kept is of the first bytes; this read was of
 				// others. It is an unhashed open (counted), so the first
 				// digest never stands for both (tracecheck swap-identity).
-				if !slices.ContainsFunc(procInfo.UnhashedOpens, func(u UnhashedOpen) bool {
-					return u.Path == res.Path && strings.HasPrefix(u.Reason, reasonPathReplaced)
-				}) {
+				if pctx.findUnhashed(procInfo, res.Path, func(u *UnhashedOpen) bool {
+					return strings.HasPrefix(u.Reason, reasonPathReplaced)
+				}) < 0 {
 					procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: res.Path,
 						Reason: reasonPathReplaced + ": another stable digest of this path in the same process; the recorded digest is of the first"})
 				}
@@ -1179,14 +1194,12 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 		// /tmp/cc.s many times from many processes; one UnhashedOpen
 		// per path per process is enough signal.
 		alreadyRecorded := false
-		for i := range procInfo.UnhashedOpens {
-			if u := &procInfo.UnhashedOpens[i]; u.Path == res.Path {
-				alreadyRecorded = true
-				// The one entry stands for every open of the path by this
-				// process, so it keeps the weaker of the two ledger views.
-				u.writer = u.writer.merge(writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}, gen: ev.Gen})
-				break
-			}
+		if i := pctx.findUnhashed(procInfo, res.Path, nil); i >= 0 {
+			alreadyRecorded = true
+			// The one entry stands for every open of the path by this
+			// process, so it keeps the weaker of the two ledger views.
+			u := &procInfo.UnhashedOpens[i]
+			u.writer = u.writer.merge(writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}, gen: ev.Gen})
 		}
 		if alreadyRecorded {
 			outcome = recordOutcomeSilentByDedup

@@ -60,7 +60,10 @@ type ptraceContext struct {
 	// userspaceServed names, per record, the files recorded unhashed because
 	// a userspace filesystem serves them (ptrace_userspace_fs_linux.go). The
 	// end-of-trace retry leaves them alone for the same reason.
-	userspaceServed     map[*ProcessInfo]map[string]bool
+	userspaceServed map[*ProcessInfo]map[string]bool
+	// unhashedIdx indexes each record's UnhashedOpens by path for the eBPF
+	// record path's dedup (findUnhashed, unhashed_index.go). Guarded by mu.
+	unhashedIdx         map[*ProcessInfo]*unhashedIndex
 	parentPid           int
 	mainProgram         string
 	processes           map[int]*ProcessInfo
