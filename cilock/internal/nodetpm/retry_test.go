@@ -108,3 +108,23 @@ func TestRetryingIsIdempotent(t *testing.T) {
 	r := retrying(s)
 	assert.Equal(t, r, retrying(r))
 }
+
+// Exactly RETRY, YIELDED and TESTING are sent again. Every other code a 12-bit response can carry, TPM_RC_FAILURE
+// (the TPM is in failure mode) and the format-one codes with handle, session or parameter bits among them, goes back
+// on the first try: a retry there would hide a real refusal behind 3 s of resends.
+func TestRetryableIsExactlyTheResubmitWarnings(t *testing.T) {
+	want := map[tpm2.TPMRC]bool{tpm2.TPMRCRetry: true, tpm2.TPMRCYielded: true, tpm2.TPMRCTesting: true}
+	for rc := tpm2.TPMRC(0); rc <= 0xFFF; rc++ {
+		if got := retryable(rsp(rc)); got != want[rc] {
+			t.Fatalf("retryable(%#x) = %v, want %v", uint32(rc), got, want[rc])
+		}
+	}
+	assert.False(t, retryable(rsp(tpm2.TPMRCFailure)))
+	assert.False(t, retryable(rsp(tpm2.TPMRCRetry|0x10000)), "a code with bits above the 12 the TPM defines")
+
+	s := &scripted{answers: [][]byte{rsp(tpm2.TPMRCFailure), rsp(tpm2.TPMRCSuccess)}}
+	got, err := retrying(s).Send([]byte("cmd"))
+	require.NoError(t, err)
+	assert.Equal(t, rsp(tpm2.TPMRCFailure), got)
+	assert.Len(t, s.sent, 1)
+}
