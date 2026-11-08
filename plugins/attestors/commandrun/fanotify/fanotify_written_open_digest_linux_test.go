@@ -38,6 +38,12 @@ func newWrittenTestHandler(t *testing.T, root string) *Handler {
 	t.Helper()
 	h := newCloseWriteHandler(t, root)
 	h.fd = -1
+	// The tests' thread numbers are made up, so kill(2) on the host would
+	// answer for whatever task holds the number there: as root on a fresh VM
+	// a made-up tid is usually free (gone), unprivileged on a busy host it is
+	// usually some other user's (alive). Every made-up opener is alive unless
+	// the test says otherwise (unnamedOpenerRun, TestGoneOpenerLeavesTheOrder).
+	h.taskGone = func(int) bool { return false }
 	return h
 }
 

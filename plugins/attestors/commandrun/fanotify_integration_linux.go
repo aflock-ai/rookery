@@ -439,6 +439,13 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	if closed, opens, ok := s.h.OpenOrder(); ok {
 		s.order.closed, s.order.opens = recordedKeys(closed), recordedKeys(opens)
 		s.order.threads = s.h.ThreadsReported()
+	} else {
+		// No written path's read-back can be shown to follow its close-write:
+		// every one stays unhashed. Said, because it changes the material set.
+		log.Infof("(fanotify) open order not shown (an open went unnamed or a cap was hit): read-backs of build-written files keep no fanotify digest")
+	}
+	if st := s.h.GetStats(); st.OpenersGone+st.OpenersUnnamed > 0 {
+		log.Infof("(fanotify) permission opens from threads that could not be named: %d gone mid-open (read nothing), %d other (withdraw the open order)", st.OpenersGone, st.OpenersUnnamed)
 	}
 	// Exited closers are decided before the close-write harvest, from the
 	// close record read now that the group is closed and no close-write can

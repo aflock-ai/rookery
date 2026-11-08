@@ -276,18 +276,74 @@ func TestReusedThreadNumberCloseWriteIsHeldNotTaken(t *testing.T) {
 	}
 }
 
-// An open whose thread /proc could not read (EMFILE, a read error) is an
-// open of some process the order does not hold. A reader whose earlier open
-// went unnamed would otherwise look like one that opened the path only after
-// its close-write (Codex round 3 on #17488): no order is shown at all.
+// An open whose thread /proc could not read for a reason other than the
+// thread being gone (EMFILE, a read error) is an open of some process the
+// order does not hold. A reader whose earlier open went unnamed would
+// otherwise look like one that opened the path only after its close-write
+// (Codex round 3 on #17488): no order is shown at all.
 func TestUnnamedOpenerLeavesNoOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		readErr error
+		exists  bool
+	}{
+		{"EMFILE", unix.EMFILE, true},
+		// Codex on #17749: a procfs mounted hidepid=2 answers ENOENT for a
+		// live task the handler may not inspect; the task still exists.
+		{"hidden by procfs, alive", unix.ENOENT, true},
+		{"ESRCH from /proc, alive", unix.ESRCH, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, p := unnamedOpenerRun(t, tc.readErr, !tc.exists)
+			if _, _, ok := h.OpenOrder(); ok {
+				t.Fatal("OpenOrder ok after an open whose opener could not be named")
+			}
+			if r := h.ReadersAfterClose()[p]; r[3] {
+				t.Fatalf("pid 3 opened the path before the close-write too, yet is a reader only after it: %v", r)
+			}
+		})
+	}
+}
+
+// A thread that is gone when its permission event is read exited while its
+// open waited on the handler: the open failed and read nothing, so it leaves
+// no open to order and every other order stands. A node pool thread killed
+// mid-open as its process exited used to withdraw every order of the run, and
+// every read-back of a build-written file lost its digest in some runs only
+// (opennextjs on #17488: 806 or 1186 materials across identical runs).
+func TestGoneOpenerLeavesTheOrder(t *testing.T) {
+	for _, readErr := range []error{unix.ESRCH, unix.ENOENT} {
+		t.Run(readErr.Error(), func(t *testing.T) {
+			h, p := unnamedOpenerRun(t, readErr, true)
+			closed, opens, ok := h.OpenOrder()
+			if !ok {
+				t.Fatal("OpenOrder not ok: a thread killed mid-open withdrew every order")
+			}
+			if _, has := closed[p]; !has {
+				t.Fatalf("%s lost its order", p)
+			}
+			if got := opens[p][3]; len(got) != 1 {
+				t.Fatalf("pid 3's opens = %v, want its one named open", got)
+			}
+			if s := h.GetStats(); s.OpenersGone != 1 || s.OpenersUnnamed != 0 {
+				t.Fatalf("OpenersGone %d, OpenersUnnamed %d; want 1, 0", s.OpenersGone, s.OpenersUnnamed)
+			}
+		})
+	}
+}
+
+// unnamedOpenerRun: thread 31's first open of p cannot be named (readErr), the
+// writer (thread 72) writes and closes p, then thread 31 opens p again.
+func unnamedOpenerRun(t *testing.T, readErr error, gone bool) (*Handler, string) {
+	t.Helper()
 	ws := t.TempDir()
 	h := newWrittenTestHandler(t, ws)
 	h.reportsTID = true
+	h.taskGone = func(tid int) bool { return gone && tid == 31 }
 	readable := false
 	h.readThread = func(tid int) (taskID, error) {
 		if tid == 31 && !readable {
-			return taskID{}, unix.EMFILE
+			return taskID{}, readErr
 		}
 		return taskID{tgid: tid / 10, start: uint64(tid)}, nil
 	}
@@ -295,15 +351,21 @@ func TestUnnamedOpenerLeavesNoOrder(t *testing.T) {
 	if err := os.WriteFile(p, []byte("v1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	deliverOpenPermBy(t, h, p, 31) // the reader reads v1; its thread cannot be read
-	deliverOpenPermBy(t, h, p, 72) // the writer
+	deliverOpenPermBy(t, h, p, 31)
+	deliverOpenPermBy(t, h, p, 72)
 	deliverCloseWrite(t, h, p, 72)
 	readable = true
-	deliverOpenPermBy(t, h, p, 31) // the reader again, after the close-write
-	if _, _, ok := h.OpenOrder(); ok {
-		t.Fatal("OpenOrder ok after an open whose opener could not be named")
+	deliverOpenPermBy(t, h, p, 31)
+	return h, p
+}
+
+// noSuchTask finds this process and finds no task for a number that cannot
+// name one.
+func TestNoSuchTask(t *testing.T) {
+	if noSuchTask(os.Getpid()) {
+		t.Fatal("noSuchTask says this process is gone")
 	}
-	if r := h.ReadersAfterClose()[p]; r[3] {
-		t.Fatalf("pid 3 opened the path before the close-write too, yet is a reader only after it: %v", r)
+	if !noSuchTask(1 << 30) {
+		t.Fatal("noSuchTask found a task numbered 1<<30")
 	}
 }

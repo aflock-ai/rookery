@@ -44,6 +44,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -137,6 +138,12 @@ type Stats struct {
 	// value is expected and healthy on a busy host; it is the count of opens
 	// we deliberately stayed out of the way of.
 	ForeignSkips uint64
+	// OpenersGone counts permission opens whose thread exited while the open
+	// waited on the handler: they read nothing and are left out of the open
+	// order (unnamedOpener). OpenersUnnamed counts the other opens whose
+	// thread could not be mapped to its process: each withdraws every order.
+	OpenersGone    uint64
+	OpenersUnnamed uint64
 	// ReaderFailures counts Runs that ended in an error. Each closed the
 	// group fd on the way out, which makes the kernel allow every open still
 	// waiting and stop queueing new ones (fanotify_release), so the build
@@ -220,6 +227,8 @@ type statsAtomic struct {
 	IgnoreMarksAdded atomic.Uint64
 	IgnoreMarkErrors atomic.Uint64
 	ForeignSkips     atomic.Uint64
+	OpenersGone      atomic.Uint64
+	OpenersUnnamed   atomic.Uint64
 
 	IgnoreMarksRemoved       atomic.Uint64
 	IgnoreMarkRemoveErrors   atomic.Uint64
@@ -259,6 +268,8 @@ func (s *statsAtomic) toStats() Stats {
 		IgnoreMarksAdded: s.IgnoreMarksAdded.Load(),
 		IgnoreMarkErrors: s.IgnoreMarkErrors.Load(),
 		ForeignSkips:     s.ForeignSkips.Load(),
+		OpenersGone:      s.OpenersGone.Load(),
+		OpenersUnnamed:   s.OpenersUnnamed.Load(),
 
 		IgnoreMarksRemoved:       s.IgnoreMarksRemoved.Load(),
 		IgnoreMarkRemoveErrors:   s.IgnoreMarkRemoveErrors.Load(),
@@ -351,6 +362,9 @@ type Handler struct {
 	openers     map[string]map[int][]Open
 	openersFull map[string]map[int]bool
 	openersLost bool
+	// taskGone reports whether no task has a thread number (noSuchTask when
+	// nil); a test replaces it.
+	taskGone func(tid int) bool
 	// digestSeq is the queue sequence of the open each digests entry came
 	// from, and written holds each path's last close-write sequence. Workers
 	// handle events in any order; comparing sequences makes the result a
@@ -1563,12 +1577,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 		tgid, known, err := h.threadGroup(tid, isOpenPerm, seq)
 		if err != nil {
 			if isOpenPerm {
-				// An open whose opener cannot be named leaves every
-				// process's open order incomplete (Codex on #17488), as an
-				// open readlink could not name does.
-				h.digestMu.Lock()
-				h.openersLost = true
-				h.digestMu.Unlock()
+				h.unnamedOpener(tid, err)
 			}
 			if isCloseWrite {
 				h.closeWriteNotShownBuild(h.readEventFile(meta.Fd), known, errSenderGone, seq)
@@ -2751,6 +2760,46 @@ const maxOpensPerPid = 64
 type Open struct {
 	Seq uint64
 	Tid int
+}
+
+// unnamedOpener handles a permission open whose thread could not be mapped to
+// its process. A thread that no longer exists exited while its open waited on
+// this handler's answer, which has not been written yet: a fatal signal ended
+// the wait, the open failed, and nothing was read through it. It leaves no open
+// to order: the tracers record no completed open for it either. Any other
+// failure names a thread that may be alive and about to read: an open of some
+// process the order does not hold, so a reader whose earlier open went unnamed
+// would look like one that opened only after the close-write (Codex round 3 on
+// #17488), and no order is shown at all. Withdrawing every order for a thread
+// killed mid-open (a process exiting with a pool thread waiting here, as npm's
+// node does) cost every read-back of the run its digest, in some runs and not
+// others (opennextjs on #17488: 806 or 1186 materials).
+//
+// A failed /proc read alone does not show the thread gone: a procfs mounted
+// hidepid=2, or one of another pid namespace, hides live tasks (Codex on
+// #17749). The thread is gone only when kill(tid, 0) also finds no task with
+// that number in cilock's pid namespace, the namespace fanotify reports it in:
+// no procfs is consulted, and a number reused since would name a live task.
+func (h *Handler) unnamedOpener(tid int, err error) {
+	taskGone := h.taskGone
+	if taskGone == nil {
+		taskGone = noSuchTask
+	}
+	gone := (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)) && taskGone(tid)
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	if gone {
+		h.stats.OpenersGone.Add(1)
+		return
+	}
+	h.stats.OpenersUnnamed.Add(1)
+	h.openersLost = true
+}
+
+// noSuchTask reports whether no task has number tid in this process's pid
+// namespace: kill(tid, 0) fails ESRCH. EPERM means one exists.
+func noSuchTask(tid int) bool {
+	return errors.Is(unix.Kill(tid, 0), unix.ESRCH)
 }
 
 // noteOpener records pid's open of path at queue sequence seq by thread tid
