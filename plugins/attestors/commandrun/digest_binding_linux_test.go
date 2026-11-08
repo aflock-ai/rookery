@@ -49,25 +49,6 @@ import (
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 )
 
-// stagedWriteDelay is how long a staged writer waits after being released
-// before it rewrites the file under a hash that is already running.
-//
-// It establishes the ordering the torn-read regressions depend on -- the
-// write must BEGIN after the hasher's pre-read fstat -- by margin, not by
-// synchronisation. User space cannot synchronise with an fstat taken inside
-// the hasher, so the writer is parked on a channel released immediately
-// before the call, the file is aged so the settle inside the call is a
-// no-op, and the delay is then far longer than the microseconds between the
-// release and that fstat while still landing well inside a 24 MiB read.
-//
-// If a test using it ever fails with a digest of neither whole content, the
-// overwhelmingly likely cause is the bracket having been weakened. The other
-// explanation is the documented in-flight-write residual (ext4 stamps in
-// file_modified() before copying, so a write that stamped and then stalled
-// past the settle window is invisible), which would require this process to
-// be descheduled for longer than the delay at exactly the wrong moment.
-const stagedWriteDelay = 10 * time.Millisecond
-
 func newDigestTestContext(t *testing.T) *ptraceContext {
 	t.Helper()
 	return &ptraceContext{
@@ -575,15 +556,18 @@ func TestDigestOpenFile_NonRegularDescriptorIsRefused(t *testing.T) {
 //  1. The file is aged past the settle window before each pass, so
 //     digestOpenFile's settle returns at once and its pre-read fstat is
 //     taken within microseconds of the call.
-//  2. The writer is parked on a channel released immediately before that
-//     call and then waits stagedWriteDelay, so its rewrite begins well after
-//     the pre-read fstat.
+//  2. The writer is parked on a channel that testDuringHashedRead releases
+//     from inside the bracket, after the pre-read fstat and before the hash,
+//     so its rewrite begins after that fstat by construction.
 //
-// Step 2 is a MARGIN, not a synchronisation: the fstat happens inside the
-// hasher and user space has nothing to synchronise against, so the ordering
-// is established by making the delay orders of magnitude larger than the gap
-// it has to cover, never by proof. See stagedWriteDelay, which also names
-// the in-flight-write residual as the other explanation for a failure here.
+// Step 2 used to be a MARGIN: the channel was released on the line before
+// the call and the writer slept 10 ms. A vCPU descheduled for longer than
+// that let the write stamp ctime before the fstat. Once that stamp was
+// older than the settle window measured for the filesystem (twice its ctime
+// step, which is short on a HZ=1000 kernel), the settle accepted it and the
+// read overlapped the rest of the 24 MiB copy: the documented in-flight-write
+// residual, seen as a torn digest on rocky8 (#17721). The hook removes the
+// race.
 //
 // A write that begins after a stat taken on a settled file carries a later
 // ctime, so a tear staged this way is one the bracket is supposed to catch.
@@ -648,22 +632,28 @@ func TestDigestForPath_ConcurrentRewriteNeverReturnsATornDigest(t *testing.T) {
 			continue
 		}
 
-		// (2) Fire the rewrite after the hash call has begun. The
-		// goroutine is parked on a channel FIRST, so the only thing
-		// between the signal and the write is the delay; the signal is
-		// sent on the line before the call.
+		// (2) Release the rewrite from inside the bracket, after the
+		// pre-read fstat and before the hash: testDuringHashedRead runs
+		// exactly there. The write therefore begins after that fstat by
+		// construction, however late this goroutine is scheduled. (A
+		// release before the call plus a delay was a margin: a vCPU
+		// descheduled past the delay let the write stamp ctime before the
+		// fstat, and on a filesystem whose settle window is a couple of
+		// ticks the read then overlapped the rest of the copy, #17721.)
 		start := make(chan struct{})
+		var release sync.Once
+		pctx.testDuringHashedRead = func() { release.Do(func() { close(start) }) }
 		written := make(chan struct{})
 		go func() {
 			defer close(written)
 			<-start
-			time.Sleep(stagedWriteDelay)
 			rewrite(i)
 		}()
 
-		close(start)
 		d, err := pctx.digestOpenFile(f)
 		_ = f.Close()
+		// A call refused before the bracket never released the writer.
+		release.Do(func() { close(start) })
 		<-written
 
 		switch {

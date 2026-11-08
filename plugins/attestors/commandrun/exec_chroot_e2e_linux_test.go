@@ -45,6 +45,10 @@ func TestEBPF_E2E_ChrootExecIsDigested(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("chroot needs CAP_SYS_CHROOT")
 	}
+	// The build calls chroot, which needs CAP_SYS_CHROOT: a traced build under
+	// a root tracer has it only when the operator keeps it (#17639). Without
+	// this the helper's chroot fails with EPERM and nothing execs inside it.
+	t.Setenv(traceeUserEnv, traceeUserInherit)
 	root := t.TempDir()
 	self, err := os.ReadFile(os.Args[0])
 	if err != nil {
