@@ -812,9 +812,24 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		// when it saw the open, so this never weakens the authoritative
 		// path; it only closes the all-environments capture gap.
 		if openatHashDisabled && ph.file == nil {
-			if res, ok := noFdOpenRecordEvent(ev, pseudoFS); ok {
-				recordEBPFOpenat(pctx, ev, res)
+			res, ok := noFdOpenRecordEvent(ev, pseudoFS)
+			if !ok {
+				return
 			}
+			// fanotify names a file from cilock's root and the kernel
+			// names the open from the task's: a chrooted task's read is
+			// under a name fanotify holds nothing for, and no merge fills
+			// it (#15947). The identity-bound fallback hashes it through
+			// the task's root, or leaves the gap below. A read that can
+			// also write stays for fanotify and the born ledger, as before.
+			if !isWriteIntentFlags(ev.Flags) && !strings.HasPrefix(res.Reason, reasonPseudoFS) && !fanotifyHoldsDigest(fanHolder, ev.Path) {
+				if h := ebpf.HashOpenatEvent(ev, pctx.hash); h.Status == ebpf.TOCTOUStable || h.Status == ebpf.TOCTOUSuspect {
+					hashedTotal.Add(1)
+					recordEBPFOpenat(pctx, ev, h)
+					return
+				}
+			}
+			recordEBPFOpenat(pctx, ev, res)
 			return
 		}
 		// fanotify hashed this path at open-permission time, before
@@ -856,8 +871,10 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			// gone), was not attempted, or CapturedIsOpened refused
 			// it. HashOpenatEvent reopens the fd only if it is still
 			// the file the openat opened (the same identity check),
-			// and otherwise hashes the path, so a refused capture is
-			// never hashed through the reopened fd.
+			// and otherwise hashes the file at the path, only if it
+			// too is the opened file, so neither a refused capture nor
+			// another file at the name (a chroot's decoy, #15947) is
+			// ever hashed.
 			res = ebpf.HashOpenatEvent(ev, pctx.hash)
 		}
 		hashedTotal.Add(1)

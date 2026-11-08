@@ -105,7 +105,7 @@ func TestBracketRejectionReasonsAreMatched(t *testing.T) {
 			_, _ = f.WriteAt(b, 0)
 			_ = f.Close()
 		}()
-		r := hashViaPath(path, hashFuncs(t))
+		r := hashViaPath(identifiedAs(t, path), hashFuncs(t))
 		if r.Status != TOCTOUError || strings.Contains(r.Reason, "still being written") {
 			continue
 		}
@@ -155,7 +155,7 @@ func TestHashers_StableCarriesADigest(t *testing.T) {
 		t.Fatalf("HashCapturedFile on a quiet file: status = %q (%s)", captured.Status, captured.Reason)
 	}
 
-	viaPath := hashViaPath(path, hashFuncs(t))
+	viaPath := hashViaPath(identifiedAs(t, path), hashFuncs(t))
 	requireStableCarriesADigest(t, "hashViaPath", viaPath)
 	if viaPath.Status != TOCTOUStable {
 		t.Fatalf("hashViaPath on a quiet file: status = %q (%s)", viaPath.Status, viaPath.Reason)
@@ -234,7 +234,7 @@ func TestHashers_TornReadIsAnErrorWithNoDigest(t *testing.T) {
 			return HashCapturedFile(path, f, fi, hashFuncs(t))
 		}},
 		{"hashViaPath", func(t *testing.T, path string) HashResult {
-			return hashViaPath(path, hashFuncs(t))
+			return hashViaPath(identifiedAs(t, path), hashFuncs(t))
 		}},
 	} {
 		t.Run(producer.name, func(t *testing.T) {

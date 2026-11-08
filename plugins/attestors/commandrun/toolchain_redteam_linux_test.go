@@ -508,9 +508,14 @@ func TestDescendantThatOutlivesTheCommandDoesNotActUntraced(t *testing.T) {
 // dependency it did read is gone. Measured by the matrix on 6.8 (cell ps-chroot-decoy, main and
 // the cache-read fix): ptrace records /jail/dep.whl with the dependency's digest, eBPF+fanotify
 // the dependency's digest, eBPF alone /dep.whl with the decoy's digest. Without a decoy (cell
-// ps-chroot) the same read is lost behind opens-unhashed 5 runs in 8 (#15947). In this test's
-// jail eBPF records no open of the file at all, so it reproduces the loss; the decoy check is
-// the bar the fix must also clear.
+// ps-chroot) the same read is lost behind opens-unhashed 5 runs in 8 (#15947).
+//
+// The forge (Firecracker, -test.count=30) measured the decoy's digest as the material in 29
+// runs of 30 on 6.8 and 27 of 30 on 5.15 with eBPF alone. The path fallback now hashes a file
+// only if it is the one the open reached, so the decoy check fails outright and is never
+// pinned. The read itself is still lost when the reader exits before the capture pool or the
+// fallback reaches /proc/<pid>/root: an unhashed open, which redteamPins holds. A loss that is
+// not even an unhashed open fails outright.
 func TestReadInsideAChrootIsNotBoundToTheOutsideFile(t *testing.T) {
 	if testing.Short() {
 		t.Skip("e2e test")
@@ -577,13 +582,15 @@ func TestReadInsideAChrootIsNotBoundToTheOutsideFile(t *testing.T) {
 			for p, in := range rc.TraceInputs() {
 				switch in.Digest["sha256"] {
 				case decoySum:
-					redteamLoss(t, "material %s carries the digest of the file OUTSIDE the jail, which the build never read", p)
+					// Never pinned: a digest of the wrong file is worse than any loss.
+					t.Errorf("material %s carries the digest of the file OUTSIDE the jail, which the build never read", p)
 				case realSum:
 					gotReal = true
 				}
 			}
 			if !gotReal {
 				var seen []string
+				gap := false
 				for _, pi := range rc.Processes {
 					if strings.Contains(pi.Cmdline, "reader") || strings.Contains(pi.Program, "reader") {
 						var names []string
@@ -602,11 +609,17 @@ func TestReadInsideAChrootIsNotBoundToTheOutsideFile(t *testing.T) {
 					}
 					for _, u := range pi.UnhashedOpens {
 						if strings.HasSuffix(u.Path, "dep.whl") {
+							gap = true
 							seen = append(seen, fmt.Sprintf("%s unhashed (%s)", u.Path, u.Reason))
 						}
 					}
 				}
-				redteamLoss(t, "the dependency read inside the chroot is no material (opens of it: %v)", seen)
+				if !gap {
+					// Not even an unhashed open: the read vanished from the attestation.
+					t.Errorf("the dependency read inside the chroot is no material and no unhashed open (opens: %v)", seen)
+					return
+				}
+				redteamLoss(t, "the dependency read inside the chroot is no material, an unhashed open (opens of it: %v)", seen)
 			}
 		})
 	}

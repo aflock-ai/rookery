@@ -228,7 +228,7 @@ func TestHashers_YoungFileIsHashedNotDropped(t *testing.T) {
 			return HashCapturedFile(path, f, fi, hashFuncs(t))
 		}},
 		{"hashViaPath", func(t *testing.T, path string) HashResult {
-			return hashViaPath(path, hashFuncs(t))
+			return hashViaPath(identifiedAs(t, path), hashFuncs(t))
 		}},
 	} {
 		t.Run(producer.name, func(t *testing.T) {

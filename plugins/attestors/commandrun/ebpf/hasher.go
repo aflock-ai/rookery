@@ -415,7 +415,9 @@ func sameStatBasic(a, b os.FileInfo) bool {
 //
 // Fallback: if fd is invalid (negative, meaning openat failed in the
 // tracee) or /proc/<pid>/fd/<fd> isn't readable, fall back to the
-// path. That preserves V1.2 behavior for openat2 + failed-open cases.
+// path, walked in the opening task's root while it lives, and hash the
+// file there only if it is the file the kernel recorded for the open
+// (hashViaPath; #15947).
 func HashOpenatEvent(ev *OpenatEvent, hashFuncs []cryptoutil.DigestValue) HashResult {
 	return HashOpenatEventWithMode(ev, hashFuncs, false)
 }
@@ -439,7 +441,94 @@ func HashOpenatEventWithMode(ev *OpenatEvent, hashFuncs []cryptoutil.DigestValue
 	if !filepath.IsAbs(ev.Path) {
 		return HashResult{Path: ev.Path, Status: TOCTOUError, Reason: "relative name the tracer could not place"}
 	}
-	return hashViaPath(ev.Path, hashFuncs)
+	return hashViaPath(ev, hashFuncs)
+}
+
+// ReasonNotTheOpenedFile is the unhashed-open reason the path fallback
+// records when the file it reached by name is not the file the kernel
+// recorded for the open (#15947).
+const ReasonNotTheOpenedFile = "the file at this name is not the one the open reached"
+
+// openByName opens ev.Path for the path fallback. ev.Path is the name as
+// the opening task resolved it, from ITS root (the kernel's d_path stops
+// at the task's root). A task in a chroot or another rootfs names /x/dep
+// from the jail, and the same name from cilock's root is another file, so
+// the walk first goes through the task's root: openat2 RESOLVE_IN_ROOT on
+// /proc/<pid>/root, which also holds an absolute symlink or ".." inside
+// that root as the kernel did. When the task is gone or the kernel has no
+// openat2, the name is opened from cilock's root. Either way the caller
+// accepts the file only if it is the one the open reached (pathFileIsOpened).
+func openByName(ev *OpenatEvent) (*os.File, error) {
+	if f, ok := openInTaskRoot(ev, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC); ok {
+		return f, nil
+	}
+	return os.OpenFile(pathenc.OSPath(ev.Path), os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: hashing a path the tracee named is this attestor's whole job
+}
+
+// statByName is os.Stat of ev.Path resolved as openByName resolves it.
+func statByName(ev *OpenatEvent) (os.FileInfo, error) {
+	if f, ok := openInTaskRoot(ev, unix.O_PATH|unix.O_CLOEXEC); ok {
+		defer func() { _ = f.Close() }()
+		return f.Stat()
+	}
+	return os.Stat(pathenc.OSPath(ev.Path))
+}
+
+// openInTaskRoot opens ev.Path (recorded form, decoded here) under the
+// opening task's root, and false when the task is gone, the kernel has no
+// openat2, or the name does not resolve there.
+func openInTaskRoot(ev *OpenatEvent, flags int) (*os.File, bool) {
+	pid := ev.NsPID // the thread's number in cilock's procfs
+	if pid == 0 {
+		pid = ev.PID
+	}
+	root, err := os.Open(fmt.Sprintf("/proc/%d/root", pid))
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = root.Close() }()
+	path := pathenc.OSPath(ev.Path)
+	fd, err := unix.Openat2(int(root.Fd()), path, &unix.OpenHow{ //nolint:gosec // a descriptor fits an int
+		Flags:   uint64(flags), //nolint:gosec // open flags are non-negative
+		Resolve: unix.RESOLVE_IN_ROOT,
+	})
+	if err != nil {
+		return nil, false
+	}
+	return os.NewFile(uintptr(fd), path), true //nolint:gosec // fd is a new, valid descriptor
+}
+
+// pathFileIsOpened reports whether st, the fstat of a file reached by name,
+// is the file the kernel recorded for ev's open: the same type, device and
+// inode, and the same inode generation where the filesystem reports one (f
+// answers FS_IOC_GETVERSION). A record with no identity proves nothing.
+//
+// It is weaker than CapturedIsOpened on one axis, on purpose: a filesystem
+// that reports no generation (overlayfs, tmpfs) is accepted on device and
+// inode. The name is all the fallback has on those filesystems (the capture
+// is always refused there), so refusing would turn every read of a
+// container rootfs into a gap. Two live files never share a device and
+// inode, so the chroot decoy and any other file at the name are refused;
+// what is left is an inode number the filesystem reused after the opened
+// file was deleted.
+func pathFileIsOpened(ev *OpenatEvent, f *os.File, st os.FileInfo) bool {
+	if ev.Ino == 0 && ev.Mode == 0 {
+		return false
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	if ev.Mode&unix.S_IFMT != uint32(sys.Mode)&unix.S_IFMT { //nolint:unconvert // Stat_t.Mode width differs across GOARCH
+		return false
+	}
+	if uint64(sys.Ino) != ev.Ino || uint64(sys.Dev) != ev.Dev { //nolint:unconvert // Stat_t field widths differ across GOARCH
+		return false
+	}
+	if gen, ok := inodeGeneration(f); ok && gen != ev.Gen {
+		return false
+	}
+	return true
 }
 
 // hashViaProcFD opens /proc/<pid>/fd/<fd> (the tracee's actual file
@@ -594,8 +683,11 @@ func hashViaProcFD(fdPath string, ev *OpenatEvent, hashFuncs []cryptoutil.Digest
 }
 
 // hashViaPath is the fallback used when fd-based access isn't available:
-// open the path once, and let the descriptor answer every question after
-// that.
+// open the path once (openByName: in the opening task's root while it
+// lives), and let the descriptor answer every question after that. The
+// first is whether it is the file the open reached at all
+// (pathFileIsOpened); another file at the name is an unhashed open with
+// ReasonNotTheOpenedFile, never a digest (#15947).
 //
 // The version this replaces stat'd the name, opened the name again, and
 // then stat'd the name a THIRD time, calling the read TOCTOUStable when the
@@ -611,18 +703,17 @@ func hashViaProcFD(fdPath string, ev *OpenatEvent, hashFuncs []cryptoutil.Digest
 // disagreement is an error with no digest, never a weaker label
 // (judge#9044, round 5). The path is still stat'd around the read, but only
 // to surface the weaker "the name moved" signal as TOCTOUSuspect.
-func hashViaPath(recorded string, hashFuncs []cryptoutil.DigestValue) HashResult {
-	r := HashResult{Path: recorded}
-	path := pathenc.OSPath(recorded) // the recorded form escapes bytes the kernel sees raw
+func hashViaPath(ev *OpenatEvent, hashFuncs []cryptoutil.DigestValue) HashResult {
+	r := HashResult{Path: ev.Path}
 
-	statBefore, statBeforeErr := os.Stat(path)
+	statBefore, statBeforeErr := statByName(ev)
 	if statBeforeErr != nil && errors.Is(statBeforeErr, os.ErrNotExist) {
 		r.Status = TOCTOUMissing
 		r.Reason = "file removed before hash"
 		return r
 	}
 
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: hashing a path the tracee named is this attestor's whole job
+	f, err := openByName(ev)
 	if err != nil {
 		r.Status = TOCTOUError
 		r.Reason = "open: " + err.Error()
@@ -647,6 +738,15 @@ func hashViaPath(recorded string, hashFuncs []cryptoutil.DigestValue) HashResult
 		r.Status = TOCTOUError
 		r.Reason = "non-regular file (pipe/socket/fifo/device); skipped to avoid draining tracee IO"
 		r.NonRegular = true
+		return r
+	}
+	// The name is not the file. Before reading, the descriptor must be the
+	// file the open reached; another file at the name (cilock's file at a
+	// chrooted task's name, a replacement renamed over it) is a gap, never
+	// its digest (#15947).
+	if !pathFileIsOpened(ev, f, fdBefore) {
+		r.Status = TOCTOUError
+		r.Reason = ReasonNotTheOpenedFile
 		return r
 	}
 
@@ -675,7 +775,7 @@ func hashViaPath(recorded string, hashFuncs []cryptoutil.DigestValue) HashResult
 	// Nothing the bracket compares moved across the read. Whether the NAME
 	// still refers to that file is a separate question this path can also
 	// answer, and it is weaker still.
-	statAfter, statAfterErr := os.Stat(path)
+	statAfter, statAfterErr := statByName(ev)
 	switch {
 	case statBeforeErr != nil || statAfterErr != nil:
 		r.Status = TOCTOUSuspect
