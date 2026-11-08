@@ -533,13 +533,17 @@ type Handler struct {
 	// the kernel names an event's sender by its thread id. handleEvent maps
 	// it to the thread's process (threadGroup) before anything else reads
 	// meta.Pid, and keeps the thread for OpenOrder. readThread reads a
-	// thread's process and start time (procThread); a variable for tests.
+	// thread's process and start time (readTask); a variable for tests.
 	// threads holds, under tidMu, each thread a permission event proved,
 	// with that event's queue sequence: see threadGroup.
 	reportsTID bool
 	readThread func(tid int) (taskID, error)
-	tidMu      sync.Mutex
-	threads    map[int]provedThread
+	// readStart and readTgid are procThreadStart and procThreadTgid, variables
+	// for tests; threadGroup uses them when readThread is nil.
+	readStart func(tid int) (uint64, error)
+	readTgid  func(tid int) (int, error)
+	tidMu     sync.Mutex
+	threads   map[int]provedThread
 	// selfPID is os.Getpid(), cached at construction. handleOne skips
 	// (immediately FAN_ALLOWs, never hashes) events whose meta.Pid is our
 	// own PID: cilock's own opens land under the global marks and, if we
@@ -2938,12 +2942,16 @@ var errThreadReplaced = errors.New("fanotify: the sender thread cannot be shown 
 // record, which binds a close to its process at close time
 // (AttributeExitedClosers). known is the process last proved for the number,
 // else tid, handed on with the held close; the record decides.
+//
+// The start time is read for every event, the process only for a thread not
+// already proved with that start time (readTask). A thread's process is fixed
+// for its life: a non-leader that execs takes the leader's number and start
+// time, so it keeps that pair's process. Two lives of one number share a start
+// time only if the pid allocator wraps to that number within one clock tick of
+// the first's exit, which the existing proof (same number, same start) already
+// assumes cannot happen.
 func (h *Handler) threadGroup(tid int, perm bool, seq uint64) (tgid, known int, err error) {
-	read := h.readThread
-	if read == nil {
-		read = procThread
-	}
-	now, err := read(tid)
+	now, err := h.readTask(tid)
 	h.tidMu.Lock()
 	defer h.tidMu.Unlock()
 	proved, seen := h.threads[tid]
@@ -2967,39 +2975,95 @@ func (h *Handler) threadGroup(tid int, perm bool, seq uint64) (tgid, known int, 
 	return now.tgid, now.tgid, nil
 }
 
-// procThread reads thread tid's process (/proc/<tid>/status Tgid) and start
-// time (/proc/<tid>/stat starttime, field 22). A thread's id is not listed in
-// /proc but is a valid /proc/<id>. The start time is read first: a status
-// read after it that names the same thread's process is of that thread, or
-// of a later holder whose start differs, which the caller's check refuses.
-func procThread(tid int) (taskID, error) {
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", tid))
+// readTask names thread tid: its start time, read now, and its process, taken
+// from the proved entry for the same number and start time, else read. The
+// start time is read first: a process read after it that names the same
+// thread's process is of that thread, or of a later holder whose start
+// differs, which threadGroup's check refuses.
+func (h *Handler) readTask(tid int) (taskID, error) {
+	if h.readThread != nil {
+		return h.readThread(tid)
+	}
+	readStart, readTgid := h.readStart, h.readTgid
+	if readStart == nil {
+		readStart = procThreadStart
+	}
+	if readTgid == nil {
+		readTgid = procThreadTgid
+	}
+	start, err := readStart(tid)
 	if err != nil {
 		return taskID{}, err
+	}
+	h.tidMu.Lock()
+	proved, seen := h.threads[tid]
+	h.tidMu.Unlock()
+	if seen && proved.id.start == start {
+		return taskID{tgid: proved.id.tgid, start: start}, nil
+	}
+	g, err := readTgid(tid)
+	if err != nil {
+		return taskID{}, err
+	}
+	return taskID{tgid: g, start: start}, nil
+}
+
+// procFileHead reads up to len(buf) bytes of a /proc file with one open, one
+// read and one close: os.ReadFile's stat and growing reads cost more than the
+// handler's whole per-event decision on an open-heavy build.
+func procFileHead(path string, buf []byte) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	defer unix.Close(fd) //nolint:errcheck // a read-only procfs fd
+	n, err := unix.Read(fd, buf)
+	if err != nil {
+		return nil, &fs.PathError{Op: "read", Path: path, Err: err}
+	}
+	return buf[:n], nil
+}
+
+// procThreadStart reads thread tid's start time (/proc/<tid>/stat starttime,
+// field 22). A thread's id is not listed in /proc but is a valid /proc/<id>.
+// The whole stat line fits the buffer: comm is at most 64 bytes and the 52
+// numeric fields after it at most about 1 KiB.
+func procThreadStart(tid int) (uint64, error) {
+	var buf [2048]byte
+	b, err := procFileHead("/proc/"+strconv.Itoa(tid)+"/stat", buf[:])
+	if err != nil {
+		return 0, err
 	}
 	i := bytes.LastIndexByte(b, ')')
 	if i < 0 {
-		return taskID{}, fmt.Errorf("/proc/%d/stat: no comm terminator", tid)
+		return 0, fmt.Errorf("/proc/%d/stat: no comm terminator", tid)
 	}
 	f := strings.Fields(string(b[i+1:]))
 	if len(f) < 20 {
-		return taskID{}, fmt.Errorf("/proc/%d/stat: short", tid)
+		return 0, fmt.Errorf("/proc/%d/stat: short", tid)
 	}
 	start, err := strconv.ParseUint(f[19], 10, 64)
 	if err != nil {
-		return taskID{}, fmt.Errorf("/proc/%d/stat starttime: %w", tid, err)
+		return 0, fmt.Errorf("/proc/%d/stat starttime: %w", tid, err)
 	}
-	st, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", tid))
+	return start, nil
+}
+
+// procThreadTgid reads thread tid's process (/proc/<tid>/status Tgid). Tgid
+// is the fourth line, after Name (at most 64 bytes, escaped up to 4x), Umask
+// and State, so it lies inside the first 512 bytes.
+func procThreadTgid(tid int) (int, error) {
+	var buf [512]byte
+	b, err := procFileHead("/proc/"+strconv.Itoa(tid)+"/status", buf[:])
 	if err != nil {
-		return taskID{}, err
+		return 0, err
 	}
-	for _, ln := range strings.Split(string(st), "\n") {
+	for _, ln := range strings.Split(string(b), "\n") {
 		if v, ok := strings.CutPrefix(ln, "Tgid:"); ok {
-			g, err := strconv.Atoi(strings.TrimSpace(v))
-			return taskID{tgid: g, start: start}, err
+			return strconv.Atoi(strings.TrimSpace(v))
 		}
 	}
-	return taskID{}, fmt.Errorf("/proc/%d/status: no Tgid", tid)
+	return 0, fmt.Errorf("/proc/%d/status: no Tgid", tid)
 }
 
 // HasDigest reports whether an open-time digest for path has been captured.
