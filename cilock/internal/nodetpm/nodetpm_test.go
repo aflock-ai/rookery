@@ -82,7 +82,7 @@ func TestKeyAttributes(t *testing.T) {
 	n := newNode(t, openTestTPM(t))
 	for name, o := range map[string]*Object{"ak": n.ak, "signing key": n.key} {
 		a := o.Public.ObjectAttributes
-		if !a.FixedTPM || !a.FixedParent || !a.SensitiveDataOrigin || !a.SignEncrypt || a.Decrypt ||
+		if !a.FixedTPM || !a.FixedParent || !a.SensitiveDataOrigin || !a.NoDA || !a.SignEncrypt || a.Decrypt ||
 			a.Restricted != (o == n.ak) {
 			t.Errorf("%s: wrong attributes %+v", name, a)
 		}

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 
@@ -33,6 +34,13 @@ type Blob struct {
 
 // keyTemplate: ECDSA P-256/SHA-256, fixedTPM|fixedParent|sensitiveDataOrigin,
 // so the private part never existed outside this TPM (§4.1 requires all three).
+//
+// noDA: the key's authValue is empty, so dictionary-attack protection guards no
+// secret. What it did do is count every unclean shutdown as a failed
+// authorization (TPM 2.0 Part 1, "Dictionary Attack Protection"), and after a
+// few reboots a TPM in lockout refused a long-lived agent's key until a person
+// cleared it (#18055, A12). The SRK under it is already noDA (go-tpm's
+// ECCSRKTemplate, the TCG template).
 func keyTemplate(restricted bool) tpm2.TPMTPublic {
 	return tpm2.TPMTPublic{
 		Type:    tpm2.TPMAlgECC,
@@ -42,6 +50,7 @@ func keyTemplate(restricted bool) tpm2.TPMTPublic {
 			FixedParent:         true,
 			SensitiveDataOrigin: true,
 			UserWithAuth:        true,
+			NoDA:                true,
 			Restricted:          restricted,
 			SignEncrypt:         true,
 		},
@@ -149,7 +158,7 @@ func ActivateCredential(t transport.TPM, ak, ek *Object, credentialBlob, encrypt
 		Secret:         tpm2.TPM2BEncryptedSecret{Buffer: encryptedSecret},
 	}.Execute(t)
 	if err != nil {
-		return nil, fmt.Errorf("activate credential: %w", err)
+		return nil, authFailure("activate credential", err)
 	}
 	return rsp.CertInfo.Buffer, nil
 }
@@ -175,7 +184,7 @@ func Certify(t transport.TPM, key, ak *Object, nonce []byte) (attest, sig []byte
 		InScheme:       tpm2.TPMTSigScheme{Scheme: tpm2.TPMAlgNull},
 	}.Execute(t)
 	if err != nil {
-		return nil, nil, fmt.Errorf("certify: %w", err)
+		return nil, nil, authFailure("certify", err)
 	}
 	return rsp.CertifyInfo.Bytes(), tpm2.Marshal(rsp.Signature), nil
 }
@@ -194,9 +203,23 @@ func Sign(t transport.TPM, key *Object, digest []byte) ([]byte, error) {
 		Validation: tpm2.TPMTTKHashCheck{Tag: tpm2.TPMSTHashCheck, Hierarchy: tpm2.TPMRHNull},
 	}.Execute(t)
 	if err != nil {
-		return nil, fmt.Errorf("sign: %w", err)
+		return nil, authFailure("sign", err)
 	}
 	return ECDSASignatureDER(rsp.Signature)
+}
+
+// authFailure names op's failure and, for TPM_RC_LOCKOUT, says what happened
+// and what a person can do, keeping the TPM code for errors.Is. Only a key made
+// before keyTemplate set noDA can get here, so the remedy says so.
+func authFailure(op string, err error) error {
+	if !errors.Is(err, tpm2.TPMRCLockout) {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	return fmt.Errorf("%s: the TPM is in dictionary-attack lockout and refuses this key. Every unclean shutdown "+
+		"of this machine counts as a failed authorization, and enough of them lock the TPM out. This key was made "+
+		"by a cilock older than the one that makes keys exempt from lockout (noDA); enroll again to get such a "+
+		"key. To use this key now, clear the lockout with `tpm2_dictionarylockout --clear-lockout` (it needs the "+
+		"TPM's lockout authorization) or wait out the TPM's lockout recovery time: %w", op, err)
 }
 
 // ECDSASignatureDER converts a TPMT_SIGNATURE carrying ECDSA into ASN.1 DER.
