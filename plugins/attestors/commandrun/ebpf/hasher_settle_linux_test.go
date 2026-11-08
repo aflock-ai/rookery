@@ -152,6 +152,15 @@ func TestSettleForRead_ReturnsImmediatelyForAnAgedFile(t *testing.T) {
 // on it forever would stall the trace, so it is refused instead. The refusal
 // is distinct so a caller can report it rather than fold it into a generic
 // stat error.
+//
+// The churn is staged on SettleForRead's own clock rather than raced on the
+// wall clock: every wait it asks for rewrites the file, and "now" is the
+// file's ctime, so each attempt sees a file that was written this instant. A
+// writer goroutine sleeping between writes was a race: SettleForRead waits
+// only the window measured for the filesystem (as little as settleFloor), so
+// a writer descheduled for longer than that let the file settle for real and
+// the call correctly returned a stat (debian12 6.1, kernel-matrix run
+// 42451708455).
 func TestSettleForRead_RefusesAFileThatNeverSettles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "churning")
 	if err := os.WriteFile(path, []byte("churn\n"), 0o644); err != nil {
@@ -163,51 +172,37 @@ func TestSettleForRead_RefusesAFileThatNeverSettles(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			// Keep bumping ctime so the file never leaves the window.
-			w, err := os.OpenFile(path, os.O_WRONLY, 0o644)
+	var waits int
+	var slept time.Duration
+	t.Cleanup(SetSettleClockForTesting(
+		func() time.Time {
+			fi, err := f.Stat()
 			if err != nil {
-				continue
+				t.Fatal(err)
 			}
-			_, _ = w.WriteAt([]byte("churn\n"), 0)
-			_ = w.Close()
-			time.Sleep(time.Millisecond)
-		}
-	}()
-	defer func() { close(stop); <-done }()
+			return ctimeOf(t, fi)
+		},
+		func(d time.Duration) {
+			waits++
+			slept += d
+			// The rewrite lands while SettleForRead waits, as a build
+			// rewriting the file in a loop would.
+			if err := os.WriteFile(path, []byte("churn\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+	))
 
-	start := time.Now()
 	settled, err := SettleForRead(f)
-	elapsed := time.Since(start)
-	if !errors.Is(err, ErrWillNotSettle) {
-		// Before calling this a failure, check the premise on the stat
-		// SettleForRead actually RETURNED -- not on a fresh one. A fresh stat
-		// races the churner: it can be young again by the time we take it
-		// even though the call was correct, which turns a stalled churner
-		// into a spurious failure. The returned stat is the observation the
-		// contract is about: if it was genuinely outside the window, the file
-		// did settle and returning it was right, so the churner stalled and
-		// this run never staged "never settles". If it was inside the window,
-		// SettleForRead broke its contract and that IS the bug.
-		if err == nil && settled != nil {
-			if age := time.Since(ctimeOf(t, settled)); age >= SettleWindow {
-				t.Skipf("skipping: the churner stalled and the file genuinely settled (the returned stat was %v old, >= %v), so 'never settles' was never staged", age, SettleWindow)
-			}
-		}
-		t.Fatalf("error = %v, want ErrWillNotSettle", err)
+	if !errors.Is(err, ErrWillNotSettle) || settled != nil {
+		t.Fatalf("SettleForRead = %v, %v; want no stat and ErrWillNotSettle", settled, err)
 	}
-	// Bounded: settleAttempts waits of at most one window each, plus slack.
-	if max := time.Duration(settleAttempts+2) * SettleWindow; elapsed > max {
-		t.Fatalf("waited %v on a file that never settles; the cap must bound it below %v", elapsed, max)
+	// Bounded: exactly settleAttempts waits, each at most one window.
+	if waits != settleAttempts {
+		t.Fatalf("waited %d times on a file that never settles, want the cap %d", waits, settleAttempts)
+	}
+	if max := time.Duration(settleAttempts) * SettleWindow; slept > max {
+		t.Fatalf("slept %v on a file that never settles; the cap must bound it at %v", slept, max)
 	}
 }
 
