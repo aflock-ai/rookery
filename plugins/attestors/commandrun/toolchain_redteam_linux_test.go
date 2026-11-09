@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/fanotify"
 	"golang.org/x/sys/unix"
 )
 
@@ -149,6 +150,9 @@ func TestMaterialsWhenCilockRunsInAChroot(t *testing.T) {
 		noFdCapture          bool
 	}{
 		{"ptrace", traceModeNamePtrace, "off", false},
+		// ptrace with fanotify named files from cilock's root under a chroot
+		// too, the mismatch #17174's fix (fdPath) also covers.
+		{"ptrace+fanotify", traceModeNamePtrace, "1", false},
 		{"ebpf", "ebpf", "off", false},
 		{"ebpf+fanotify", "ebpf", "1", false},
 		{"ebpf+fanotify-no-fd-capture", "ebpf", "1", true},
@@ -194,6 +198,13 @@ func TestMaterialsWhenCilockRunsInAChroot(t *testing.T) {
 				}
 			})
 			base := t.TempDir()
+			// Root is not enough: a container runner can be uid 0 without
+			// CAP_SYS_ADMIN, where fanotify_init is refused.
+			if tc.fanotify == "1" {
+				if err := fanotify.Probe(base); err != nil {
+					t.Skipf("fanotify unavailable: %v", err)
+				}
+			}
 			if err := os.MkdirAll(filepath.Join(base, "ws"), 0o755); err != nil {
 				t.Fatal(err)
 			}
