@@ -618,6 +618,11 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 		writeOpenClaimed[path] = true
 		claimed[path] = true
 	}
+	// written: every file any traced process opened with write intent, by
+	// name and by identity, whether or not fanotify kept a digest of the path
+	// (claim and scoped hold only those it did). A bound digest is never
+	// credited for one (#18319).
+	written := writeOpenedIn(processes)
 	for i := range processes {
 		for path, existing := range processes[i].OpenedFiles {
 			if existing == nil {
@@ -668,10 +673,16 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 					continue
 				}
 				// An open the eBPF tracer left to fanotify that fanotify
-				// hashed and bound to it (#18220) takes that digest, even
-				// with write intent, where the path's one digest may be of
-				// another process's open (#14942, takes).
-				if strings.HasPrefix(u.Reason, reasonFanotifyAuthoritative) {
+				// hashed and bound to it (#18220) takes that open's digest,
+				// but only when no traced process opened the file with write
+				// intent, under this name or any other (writeOpenedFiles).
+				// The binding says which bytes the open began on, not that
+				// they were still the bytes when it read: a write-open of its
+				// own, or any traced process's, may have written the file
+				// between the hash and the read, and nothing here watches for
+				// that (design 2.4, #18188). Such a read is left to the
+				// path's digest under takes, or stays unhashed (#18319).
+				if strings.HasPrefix(u.Reason, reasonFanotifyAuthoritative) && written.unwritten(&processes[i], u.Path) {
 					if d, ok := processes[i].boundOpenDigest(u.Path, order.boundDigests()); ok {
 						if processes[i].OpenedFiles == nil {
 							processes[i].OpenedFiles = make(map[string]cryptoutil.DigestSet)

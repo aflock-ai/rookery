@@ -49,8 +49,9 @@ func requireEBPFAndFanotify(t *testing.T) {
 // uniquely named temporary, another reads it, and it is deleted, so the
 // filesystem hands the freed inode number to the next round's file under
 // another name (ext4 does at once; mint-x86-2 reused two numbers across all
-// 8 temporaries). Every read is of the file it names and must carry its
-// digest, with no path-replaced gap.
+// 8 temporaries). Every read is of the file it names: it carries that file's
+// digest or stays a build-written read, never another temporary's digest and
+// never a path-replaced gap.
 func TestFanotify_ReadsOfDeletedTemporariesWhoseNumbersAreReusedAreNoGap(t *testing.T) {
 	requireEBPFAndFanotify(t)
 	const rounds = 8
@@ -103,19 +104,31 @@ done
 	// A generation ties a reused number's read to its digest only where no
 	// task can set it (generationFixed); on ext2/3/4 it is the binding of
 	// each read to the permission event it was hashed for (#18197) that does,
-	// so on every filesystem every read carries its digest and none is a gap.
-	read := 0
+	// so on every filesystem no read is a path-replaced gap, and none carries
+	// another temporary's bytes. A read fanotify kept no path digest for is
+	// not given the digest bound to its open: sh opened the file to write, and
+	// nothing proves no write came between that hash and the read (#18319).
+	// It stays unhashed, credited build-written by the born ledger, which is
+	// what main recorded before #18238 too (kernel matrix 42593003845,
+	// debian12 6.1, on ca341ecd6c).
+	read := map[string]bool{}
 	for _, p := range rc.Processes {
 		if p.Comm != "cat" {
 			continue
 		}
+		unhashed := map[string]bool{}
 		for _, u := range p.UnhashedOpens {
-			if filepath.Dir(u.Path) == dir {
-				t.Errorf("pid %d: read of %s is unhashed: %s", p.ProcessID, u.Path, u.Reason)
+			if filepath.Dir(u.Path) != dir {
+				continue
 			}
+			if !strings.HasPrefix(u.Reason, reasonBuildWritten+": ") || !u.writer.credited {
+				t.Errorf("pid %d: read of %s is unhashed and not credited build-written: %s", p.ProcessID, u.Path, u.Reason)
+			}
+			unhashed[u.Path] = true
+			read[u.Path] = true
 		}
 		for path, ds := range p.OpenedFiles {
-			if filepath.Dir(path) != dir {
+			if filepath.Dir(path) != dir || (ds == nil && unhashed[path]) {
 				continue
 			}
 			var i int
@@ -126,11 +139,11 @@ done
 			if got := ds[cryptoutil.DigestValue{Hash: crypto.SHA256}]; got != hex.EncodeToString(sum[:]) {
 				t.Errorf("pid %d: %s digest %q, want %x", p.ProcessID, path, got, sum)
 			}
-			read++
+			read[path] = true
 		}
 	}
-	if read != rounds {
-		t.Fatalf("%d of %d temporaries' reads carry a digest", read, rounds)
+	if len(read) != rounds {
+		t.Fatalf("%d of %d temporaries' reads carry a digest or a build-written credit", len(read), rounds)
 	}
 }
 

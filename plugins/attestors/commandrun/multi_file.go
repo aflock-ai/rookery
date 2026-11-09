@@ -199,6 +199,80 @@ func (p *ProcessInfo) boundOpenDigest(path string, bound map[uint32][32]byte) ([
 	return d, reads
 }
 
+// writeOpenedFiles is every file the traced processes opened with write
+// intent (writeOpenedIn): by the name each was opened under, and by device
+// and inode. A write-open reaches its file under any of the file's names: a
+// temporary renamed over a path, or a hard link to it, is the same file to a
+// descriptor its writer still holds.
+type writeOpenedFiles struct {
+	paths map[string]bool
+	ids   map[[2]uint64]bool
+	// unknown: some write-open's file was not identified, so no file can be
+	// shown to be one that open did not reach.
+	unknown bool
+}
+
+// writeOpenedIn collects writeOpenedFiles from every process: each write-only
+// open (a nil OpenedFiles entry), each path in writeOpens, and the file each
+// write-intent openOrder entry reached. A write-open by name with no
+// identified write-intent open of that name is unknown.
+func writeOpenedIn(processes []ProcessInfo) writeOpenedFiles {
+	w := writeOpenedFiles{paths: map[string]bool{}, ids: map[[2]uint64]bool{}}
+	for i := range processes {
+		p := &processes[i]
+		named := func(path string) {
+			w.paths[path] = true
+			if !slices.ContainsFunc(p.openOrder[path], func(o openOrder) bool { return o.write && o.id != (fileID{}) }) {
+				w.unknown = true
+			}
+		}
+		for path, ds := range p.OpenedFiles {
+			if ds == nil {
+				named(path)
+			}
+		}
+		for path := range p.writeOpens {
+			named(path)
+		}
+		for _, opens := range p.openOrder {
+			for _, o := range opens {
+				if !o.write {
+					continue
+				}
+				if o.id == (fileID{}) {
+					w.unknown = true
+					continue
+				}
+				w.ids[[2]uint64{o.id.dev, o.id.ino}] = true
+			}
+		}
+	}
+	return w
+}
+
+// unwritten reports whether no traced process opened the file p reached at
+// path with write intent: not under this name, and not, by device and inode,
+// under any other. The generation is not compared, so a reused inode number
+// counts as written. With any write-open unidentified, or with some write-open
+// in the run and one of p's opens of path unidentified, it is false.
+func (w writeOpenedFiles) unwritten(p *ProcessInfo, path string) bool {
+	if w.unknown || w.paths[path] {
+		return false
+	}
+	for _, o := range p.openOrder[path] {
+		if o.id == (fileID{}) {
+			if len(w.ids) > 0 {
+				return false
+			}
+			continue
+		}
+		if w.ids[[2]uint64{o.id.dev, o.id.ino}] {
+			return false
+		}
+	}
+	return true
+}
+
 // readsBoundTo reports whether every read open p made of path is bound to a
 // fanotify permission event (openOrder.fanSeq) whose digest is the one p
 // records for path. Such a read is of the digest's bytes whatever its inode
