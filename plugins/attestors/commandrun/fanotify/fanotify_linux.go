@@ -379,6 +379,12 @@ type Handler struct {
 	writtenFile map[fileID]uint64
 	digestFile  map[string]fileID
 	fileDigests map[fileID][]string
+	// digestGen is the inode generation of the descriptor each held digest
+	// was hashed from (FileGeneration), by path beside digestFile. It is kept
+	// per digest, not per fileID: two files that share a number and a birth
+	// time tick are one fileID, and a generation keyed by it would name the
+	// later one for the earlier one's digest.
+	digestGen map[string]uint32
 	// writtenAnon is written for the close-writes whose file could not be
 	// identified. Only these, and the file's own close-writes, can have
 	// changed what an open of an identified file read: a close-write of
@@ -475,6 +481,18 @@ type Handler struct {
 	// addressed by lockfiles — hashing them is wasted work and the
 	// dominant backpressure source. Set before Run; read-only after.
 	SkipHash func(path string) bool
+	// FileGeneration reads the inode generation of the open file fd, whose
+	// st_ino is ino: the i_generation the eBPF tracer reports with an open,
+	// and false where the filesystem gives none. Each held digest keeps the
+	// generation of the descriptor it was hashed from (DigestFiles), so a
+	// read the tracer identified by dev, ino and generation can be tied to
+	// that digest when the inode number was reused under another name. It is
+	// a metadata call on the event's file before the answer
+	// (FS_IOC_GETVERSION, or fstatfs and name_to_handle_at where the
+	// filesystem has no such ioctl), bounded like the handler's statx and
+	// fstat (formal/fanotify-trace, H1). Nil leaves every generation
+	// unknown. Set before Run; read-only after.
+	FileGeneration func(fd int, ino uint64) (uint32, bool)
 	// buildRoot is the build's root directory as /proc/self/fd names it
 	// from cilock's own root (SetBuildRoot); "" or "/" when the two agree.
 	buildRoot string
@@ -1494,6 +1512,7 @@ type heldDigest struct {
 	id     fileID
 	seq    uint64
 	digest [32]byte
+	gen    uint32 // the descriptor's inode generation; 0 unknown
 }
 
 // queuedEvent is one event and its place in the kernel's queue.
@@ -1781,6 +1800,14 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 		respondIfPerm()
 		return
 	}
+	// The generation of the descriptor just hashed: the digest's file in the
+	// eBPF tracer's terms (dev, ino, generation).
+	var gen uint32
+	if isOpenPerm && id != (fileID{}) && h.FileGeneration != nil {
+		if g, ok := h.FileGeneration(int(meta.Fd), stat.Ino); ok {
+			gen = g
+		}
+	}
 	h.digestMu.Lock()
 	if isCloseWrite {
 		// FINAL written content → product. Authoritative (content at
@@ -1805,7 +1832,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 		// A later-queued open of this path is already held; it stands. An
 		// open of another file under the name is kept beside it.
 		if held := h.digestFile[realPath]; id != (fileID{}) && held != id {
-			h.stashLocked(realPath, heldDigest{id: id, seq: seq, digest: digest})
+			h.stashLocked(realPath, heldDigest{id: id, seq: seq, digest: digest, gen: gen})
 			h.noteMultiFileLocked(realPath, held)
 		}
 	} else if isOpenPerm {
@@ -1819,7 +1846,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 			}
 		}
 		if held, ok := h.digestFile[realPath]; ok && held != id {
-			h.stashLocked(realPath, heldDigest{id: held, seq: h.digestSeq[realPath], digest: h.digests[realPath]})
+			h.stashLocked(realPath, heldDigest{id: held, seq: h.digestSeq[realPath], digest: h.digests[realPath], gen: h.digestGen[realPath]})
 			if id != (fileID{}) {
 				h.noteMultiFileLocked(realPath, held)
 			}
@@ -1840,6 +1867,9 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 				h.digestFile[realPath] = id
 				h.fileDigests[id] = append(h.fileDigests[id], realPath)
 			}
+		}
+		if id != (fileID{}) {
+			h.setDigestGenLocked(realPath, gen)
 		}
 	}
 	h.digestMu.Unlock()
@@ -1980,18 +2010,33 @@ func (h *Handler) dropDigestLocked(path string) {
 	h.digestSeq[path] = best.seq
 	h.digestFile[path] = best.id
 	h.fileDigests[best.id] = append(h.fileDigests[best.id], path)
+	h.setDigestGenLocked(path, best.gen)
+}
+
+// setDigestGenLocked records gen as the generation of path's held digest;
+// 0 (unknown) records nothing. Callers hold digestMu.
+func (h *Handler) setDigestGenLocked(path string, gen uint32) {
+	if gen == 0 {
+		delete(h.digestGen, path)
+		return
+	}
+	if h.digestGen == nil {
+		h.digestGen = make(map[string]uint32)
+	}
+	h.digestGen[path] = gen
 }
 
 // DigestFiles returns, for each path with a digest whose file was identified,
-// that file's device (st_dev encoding) and inode: the file Digests' digest of
-// the path was read from. The map is a copy.
-func (h *Handler) DigestFiles() map[string][2]uint64 {
+// that file's device (st_dev encoding), inode and inode generation (0 when
+// FileGeneration gave none): the file Digests' digest of the path was read
+// from. The map is a copy.
+func (h *Handler) DigestFiles() map[string][3]uint64 {
 	h.digestMu.Lock()
 	defer h.digestMu.Unlock()
-	out := make(map[string][2]uint64, len(h.digests))
+	out := make(map[string][3]uint64, len(h.digests))
 	for k := range h.digests {
 		if id := h.digestFile[k]; id != (fileID{}) {
-			out[k] = [2]uint64{id.dev, id.ino}
+			out[k] = [3]uint64{id.dev, id.ino, uint64(h.digestGen[k])}
 		}
 	}
 	return out
@@ -2198,6 +2243,7 @@ func (h *Handler) unindexLocked(path string) {
 		return
 	}
 	delete(h.digestFile, path)
+	delete(h.digestGen, path)
 	ps := h.fileDigests[id]
 	for i, p := range ps {
 		if p == path {

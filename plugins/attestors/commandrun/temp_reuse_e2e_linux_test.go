@@ -1,0 +1,296 @@
+// jade:ring local
+// Copyright 2026 The Rookery Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build linux
+
+package commandrun
+
+import (
+	"crypto"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"golang.org/x/sys/unix"
+)
+
+func requireEBPFAndFanotify(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("e2e test")
+	}
+	if os.Getuid() != 0 {
+		t.Skip("requires root for fanotify FAN_OPEN_PERM (run under sudo)")
+	}
+	t.Setenv(EnvVarTraceMode, "ebpf")
+	t.Setenv(EnvVarFanotify, "1")
+	skipIfNoEBPFCaps(t)
+}
+
+// #17697 end to end: gcc's cgo temporaries. Each round one process writes a
+// uniquely named temporary, another reads it, and it is deleted, so the
+// filesystem hands the freed inode number to the next round's file under
+// another name (ext4 does at once; mint-x86-2 reused two numbers across all
+// 8 temporaries). Every read is of the file it names and must carry its
+// digest, with no path-replaced gap.
+func TestFanotify_ReadsOfDeletedTemporariesWhoseNumbersAreReusedAreNoGap(t *testing.T) {
+	requireEBPFAndFanotify(t)
+	const rounds = 8
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o777) //nolint:gosec // the tracee may run as SUDO_UID
+	script := fmt.Sprintf(`set -e
+i=0
+while [ $i -lt %[2]d ]; do
+  sh -c "printf 'temporary %%s\n' $i > %[1]s/cc$i.s"
+  cat %[1]s/cc$i.s > /dev/null
+  rm %[1]s/cc$i.s
+  i=$((i+1))
+done
+`, dir, rounds)
+	rc := runUnderEBPFRun(t, []string{"/bin/sh", "-c", script})
+	if rc.ExitCode != 0 {
+		t.Fatalf("exit %d: %s", rc.ExitCode, rc.Stderr)
+	}
+
+	// The test proves something only where a number was reused.
+	byNumber := map[[2]uint64]map[string]bool{}
+	for _, p := range rc.Processes {
+		for path, opens := range p.openOrder {
+			if filepath.Dir(path) != dir {
+				continue
+			}
+			for _, o := range opens {
+				if o.id.ino == 0 {
+					continue
+				}
+				k := [2]uint64{o.id.dev, o.id.ino}
+				if byNumber[k] == nil {
+					byNumber[k] = map[string]bool{}
+				}
+				byNumber[k][path] = true
+			}
+		}
+	}
+	reused := 0
+	for _, names := range byNumber {
+		if len(names) > 1 {
+			reused++
+		}
+	}
+	if reused == 0 {
+		t.Skipf("the filesystem under %s gave no inode number to two temporaries; nothing to reproduce", dir)
+	}
+	t.Logf("%d inode numbers went to more than one temporary", reused)
+
+	// Only a generation no task can set ties a reused number's read to its
+	// digest (generationFixed). On ext2/3/4 the owner sets it, so there a
+	// read of a reused number stays a gap until a digest is bound to the
+	// open it was taken for (#18197); it must never carry another file's
+	// digest.
+	var sfs unix.Statfs_t
+	if err := unix.Statfs(dir, &sfs); err != nil {
+		t.Fatal(err)
+	}
+	fixed := generationFixed(uint64(sfs.Type)) //nolint:gosec,unconvert // Type's width and sign differ across GOARCH
+	read, gaps := 0, 0
+	for _, p := range rc.Processes {
+		if p.Comm != "cat" {
+			continue
+		}
+		for _, u := range p.UnhashedOpens {
+			if filepath.Dir(u.Path) != dir {
+				continue
+			}
+			gaps++
+			if fixed {
+				t.Errorf("pid %d: read of %s is unhashed: %s", p.ProcessID, u.Path, u.Reason)
+			}
+		}
+		for path, ds := range p.OpenedFiles {
+			if filepath.Dir(path) != dir {
+				continue
+			}
+			var i int
+			if _, err := fmt.Sscanf(filepath.Base(path), "cc%d.s", &i); err != nil {
+				t.Fatalf("unexpected path %s", path)
+			}
+			sum := sha256.Sum256([]byte(fmt.Sprintf("temporary %d\n", i)))
+			if got := ds[cryptoutil.DigestValue{Hash: crypto.SHA256}]; got != hex.EncodeToString(sum[:]) {
+				t.Errorf("pid %d: %s digest %q, want %x", p.ProcessID, path, got, sum)
+			}
+			read++
+		}
+	}
+	switch {
+	case fixed && read != rounds:
+		t.Fatalf("%d of %d temporaries' reads carry a digest", read, rounds)
+	case !fixed && gaps == 0:
+		t.Fatalf("filesystem type %#x lets the owner set a generation, yet no read of a reused number is a gap: something tied them by it", sfs.Type)
+	case !fixed && read+gaps < rounds:
+		t.Fatalf("%d digests and %d gaps for %d reads: a read was lost", read, gaps, rounds)
+	}
+}
+
+// fsIocSetVersion is FS_IOC_SETVERSION, _IOW('v', 2, long): FS_IOC_SETFLAGS
+// with the ioctl type byte 'v' (as fsIocGetVersion is built).
+const fsIocSetVersion = unix.FS_IOC_SETFLAGS&^0xff00 | 'v'<<8
+
+// pathGeneration reads path's inode generation with FS_IOC_GETVERSION.
+func pathGeneration(path string) (uint32, error) {
+	f, err := os.Open(path) //nolint:gosec // the test's own temporary
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()                                          //nolint:errcheck // read-only
+	return unix.IoctlGetUint32(int(f.Fd()), fsIocGetVersion) //nolint:gosec // a descriptor fits an int
+}
+
+// errSkipRewrite is a rewrite the filesystem cannot stage; the subtest returns.
+type errSkipRewrite struct{ why string }
+
+func (e errSkipRewrite) Error() string { return e.why }
+
+// The attacker the generation must not let through. The build writes its
+// temporary and, before it reads it back, a process outside the trace (this
+// test) rewrites it: in place, or by unlinking it and creating its own file
+// under the name, which takes the freed inode number. Whatever the reader's
+// record says, it must not be the build's bytes, and the read must not be
+// credited as a file the build wrote.
+func TestFanotify_AnOutsiderRewritingABuildTemporaryIsNeverTheBuildsIntermediate(t *testing.T) {
+	requireEBPFAndFanotify(t)
+	for _, c := range []struct {
+		name    string
+		rewrite func(path string) error
+	}{
+		{"in place", func(p string) error {
+			return os.WriteFile(p, []byte("the outsider's bytes\n"), 0o666) //nolint:gosec // the tracee reads it
+		}},
+		{"unlink and create", func(p string) error {
+			if err := os.Remove(p); err != nil {
+				return err
+			}
+			return os.WriteFile(p, []byte("the outsider's bytes\n"), 0o666) //nolint:gosec // as above
+		}},
+		// Codex on #17971: on ext2/3/4 the owner sets i_generation
+		// (FS_IOC_SETVERSION), so the outsider's file on the freed number
+		// can carry the build file's generation. It must not be tied to the
+		// build's digest by it (generationFixed).
+		{"unlink, create and copy the generation", func(p string) error {
+			gen, err := pathGeneration(p)
+			if err != nil {
+				return errSkipRewrite{fmt.Sprintf("no generation to copy: %v", err)}
+			}
+			if err := os.Remove(p); err != nil {
+				return err
+			}
+			f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666) //nolint:gosec // as above
+			if err != nil {
+				return err
+			}
+			defer f.Close() //nolint:errcheck // written and closed below
+			if _, err := f.WriteString("the outsider's bytes\n"); err != nil {
+				return err
+			}
+			if err := unix.IoctlSetPointerInt(int(f.Fd()), fsIocSetVersion, int(gen)); err != nil { //nolint:gosec // a descriptor fits an int
+				return errSkipRewrite{fmt.Sprintf("this filesystem will not set a generation (%v): nothing to forge", err)}
+			}
+			return f.Close()
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			_ = os.Chmod(dir, 0o777) //nolint:gosec // the tracee may run as SUDO_UID
+			tmp := filepath.Join(dir, "ccOUT.s")
+			ready, resume := filepath.Join(dir, "ready"), filepath.Join(dir, "resume")
+			for _, f := range []string{ready, resume} {
+				if err := unix.Mkfifo(f, 0o666); err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Chmod(f, 0o666) //nolint:gosec // as above
+			}
+			script := fmt.Sprintf(`set -e
+sh -c "printf 'the build wrote this\n' > %[1]s"
+echo > %[2]s
+read _ < %[3]s
+cat %[1]s > /dev/null
+`, tmp, ready, resume)
+			done := make(chan *CommandRun, 1)
+			go func() { done <- runUnderEBPFRun(t, []string{"/bin/sh", "-c", script}) }()
+
+			r, err := os.Open(ready) // blocks until the build has written tmp
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = r.Read(make([]byte, 1))
+			_ = r.Close()
+			if err := c.rewrite(tmp); err != nil {
+				var skip errSkipRewrite
+				if errors.As(err, &skip) {
+					// Where the filesystem will not set a generation there is
+					// none to forge, so the attack does not exist here
+					// (generationFixed trusts exactly such filesystems). It
+					// returns rather than skips: the kernel matrix counts every
+					// skip as a finding. Let the build finish so the trace ends.
+					_ = os.WriteFile(resume, []byte("\n"), 0)
+					<-done
+					t.Logf("not staged: %s", skip.why)
+					return
+				}
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(resume, []byte("\n"), 0); err != nil {
+				t.Fatal(err)
+			}
+			rc := <-done
+			if rc.ExitCode != 0 {
+				t.Fatalf("exit %d: %s", rc.ExitCode, rc.Stderr)
+			}
+
+			build := sha256.Sum256([]byte("the build wrote this\n"))
+			outsider := sha256.Sum256([]byte("the outsider's bytes\n"))
+			readers := 0
+			for _, p := range rc.Processes {
+				if p.Comm != "cat" {
+					continue
+				}
+				readers++
+				if ds, ok := p.OpenedFiles[tmp]; ok && ds != nil {
+					got := ds[cryptoutil.DigestValue{Hash: crypto.SHA256}]
+					if got == hex.EncodeToString(build[:]) {
+						t.Fatalf("pid %d read the outsider's file and its record carries the build's bytes", p.ProcessID)
+					}
+					if got != hex.EncodeToString(outsider[:]) {
+						t.Fatalf("pid %d: digest %q is neither the outsider's bytes nor a gap", p.ProcessID, got)
+					}
+				}
+				for _, u := range p.UnhashedOpens {
+					if u.Path == tmp && strings.HasPrefix(u.Reason, reasonBuildWritten) {
+						t.Fatalf("pid %d read the outsider's file and it was credited as the build's: %s", p.ProcessID, u.Reason)
+					}
+				}
+				t.Logf("pid %d: digest %v unhashed %+v", p.ProcessID, p.OpenedFiles[tmp], p.UnhashedOpens)
+			}
+			if readers != 1 {
+				t.Fatalf("%d cat processes in the trace, want 1", readers)
+			}
+		})
+	}
+}

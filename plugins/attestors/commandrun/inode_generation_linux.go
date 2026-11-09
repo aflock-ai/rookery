@@ -91,10 +91,7 @@ func readGeneration(f *os.File) (generation, error) {
 	var ierr error
 	var g generation
 	if err := rc.Control(func(fd uintptr) {
-		id.gen, ierr = unix.IoctlGetUint32(int(fd), fsIocGetVersion) //nolint:gosec // a descriptor fits an int
-		if errors.Is(ierr, unix.ENOTTY) || errors.Is(ierr, unix.EOPNOTSUPP) || errors.Is(ierr, unix.EINVAL) {
-			g, ierr = handleGeneration(int(fd), id.ino, isTmpfs(int(fd))) //nolint:gosec // as above
-		}
+		id.gen, g, ierr = descriptorGeneration(int(fd), id.ino) //nolint:gosec // a descriptor fits an int
 	}); err != nil {
 		return generation{}, err
 	}
@@ -109,4 +106,52 @@ func readGeneration(f *os.File) (generation, error) {
 		return g, nil
 	}
 	return generation{id: id, source: genSourceIoctl}, nil
+}
+
+// descriptorGeneration reads fd's generation from FS_IOC_GETVERSION into gen,
+// or, where the filesystem has no such ioctl (tmpfs, overlayfs: ENOTTY or
+// EOPNOTSUPP), from its file handle into g (handleGeneration). ino is fd's
+// st_ino, which the handle must carry.
+func descriptorGeneration(fd int, ino uint64) (gen uint32, g generation, err error) {
+	gen, err = unix.IoctlGetUint32(fd, fsIocGetVersion)
+	if errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL) {
+		g, err = handleGeneration(fd, ino, isTmpfs(fd))
+	}
+	return gen, g, err
+}
+
+// fdGeneration is the fanotify handler's FileGeneration: the generation of
+// the descriptor it hashed, whose st_ino is ino, as readGeneration reads one,
+// and false where the filesystem gives none, the descriptor could not be
+// asked, or the generation is one an outsider can set (generationFixed).
+func fdGeneration(fd int, ino uint64) (uint32, bool) {
+	var st unix.Statfs_t
+	if unix.Fstatfs(fd, &st) != nil || !generationFixed(uint64(st.Type)) { //nolint:gosec,unconvert // Type's width and sign differ across GOARCH
+		return 0, false
+	}
+	gen, g, err := descriptorGeneration(fd, ino)
+	switch {
+	case err != nil:
+		return 0, false
+	case g.source != "":
+		return g.id.gen, g.id.gen != 0
+	}
+	return gen, gen != 0
+}
+
+// xfsSuperMagic is xfs's statfs f_type (XFS_SUPER_MAGIC).
+const xfsSuperMagic = 0x58465342
+
+// generationFixed reports whether a generation read on a filesystem of this
+// statfs type names one inode: xfs and tmpfs assign it at creation and
+// implement no FS_IOC_SETVERSION. On ext2/3/4, and on anything not listed, it
+// is not taken: FS_IOC_SETVERSION sets it through any descriptor the owner
+// holds (ext2, and ext4 without metadata_csum), so an outsider who creates a
+// file on a freed inode number within one birth-time tick can give it the
+// generation of the file the build hashed, and the digest would be tied to
+// bytes it is not of (Codex on #17971). The born ledger refuses the same
+// generations for the same reason (born_key_of in
+// ebpf/bpf/openat_kprobe.bpf.c keys ext2/3/4 by dev and ino alone).
+func generationFixed(fsType uint64) bool {
+	return fsType == xfsSuperMagic || fsType == tmpfsSuperMagic
 }

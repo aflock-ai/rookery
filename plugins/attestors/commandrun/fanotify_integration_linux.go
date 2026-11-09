@@ -376,6 +376,7 @@ func maybeStartFanotify(workingDir string, skipHash func(string) bool, buildTemp
 	// dominant open volume on cold builds, content-addressed by lockfiles,
 	// and not products. Set before Run starts its goroutine (race-free).
 	h.SkipHash = skipHash
+	h.FileGeneration = fdGeneration
 	h.SetBuildRoot(buildRoot)
 	// The build's own $TMPDIR is scratch it rewrites files in, so those get
 	// no hash-once mark (#15568).
@@ -450,7 +451,7 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	if files := s.h.DigestFiles(); len(files) > 0 {
 		s.order.digestFiles = make(map[string]fileID, len(files))
 		for p, f := range files {
-			s.order.digestFiles[recordedPath(p)] = fileID{dev: f[0], ino: f[1]}
+			s.order.digestFiles[recordedPath(p)] = fileID{dev: f[0], ino: f[1], gen: uint32(f[2])} //nolint:gosec // DigestFiles widens a uint32
 		}
 	}
 	if closed, opens, ok := s.h.OpenOrder(); ok {
@@ -706,7 +707,8 @@ type fanotifyOrder struct {
 	// run (fanotify.Handler.MultiFilePaths); see markMultiFileReads.
 	multiFile map[string]bool
 	// digestFiles is, per path, the file fanotify's digest of it was hashed
-	// from (fanotify.Handler.DigestFiles).
+	// from (fanotify.Handler.DigestFiles), with the generation read from the
+	// hashed descriptor (digestFile says when it counts).
 	digestFiles map[string]fileID
 	// reusedNumber: paths under which one dev/ino led to two files
 	// (fanotify.Handler.ReusedInodePaths).
@@ -746,11 +748,30 @@ func (o *fanotifyOrder) reusedInodePaths() map[string]bool {
 
 // digestFile is the file fanotify's digest of path was hashed from; zero when
 // unknown (no session, or an unidentified file).
+//
+// Its generation, read from the hashed descriptor, ties a read the tracer
+// identified by generation to the digest when the inode number was reused
+// under other names: gcc's deleted temporaries, whose numbers the next
+// compile's temporaries take (#17697). It counts only under a name whose
+// opens fanotify saw reach one file, by birth time, which the owner cannot
+// set. The generation is not that: FS_IOC_SETVERSION sets it on ext2 and on
+// ext4 without metadata_csum (see the born ledger's born_key_of), so a file
+// an outsider created on the freed number under the same name can carry the
+// build's. There fdGeneration gives none at all (generationFixed: only xfs
+// and tmpfs generations are read), and such a read stays a gap until each
+// digest is bound to the open it was taken for (#18197). Under a name that led to two files, or once fanotify stopped
+// tracking identities, the generation is dropped and the file is named by
+// dev and ino alone, which a reused number leaves ambiguous: a gap
+// (pathReplacedReason).
 func (o *fanotifyOrder) digestFile(path string) fileID {
 	if o == nil {
 		return fileID{}
 	}
-	return o.digestFiles[path]
+	id := o.digestFiles[path]
+	if o.identityOverflow || o.multiFile[path] || o.reusedNumber[path] {
+		id.gen = 0
+	}
+	return id
 }
 
 // multiFilePaths is fanotify's set of names whose opens reached more than one
