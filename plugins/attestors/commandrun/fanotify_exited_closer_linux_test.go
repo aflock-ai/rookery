@@ -188,11 +188,20 @@ func readInt(t *testing.T, path string) int {
 // reader that sees the file never reads it half written.
 func startForeignWriter(t *testing.T, ctl, target string) int {
 	t.Helper()
+	return startForeign(t, ctl,
+		`if [ "$want" -gt 0 ]; then echo $((want - 1)) > /proc/sys/kernel/ns_last_pid; fi; `,
+		`/bin/sh -c 'echo $$ > `+ctl+`/ran-as; echo foreign >> `+target+`'`)
+}
+
+// startForeign is startForeignWriter with the step before the fork (pre,
+// shell text that may read $want) and the command run in the build's mount
+// namespace (run, which records the number it ran as in ctl/ran-as) given.
+func startForeign(t *testing.T, ctl, pre, run string) int {
+	t.Helper()
 	loop := `echo $$ > ` + ctl + `/pid.tmp; mv ` + ctl + `/pid.tmp ` + ctl + `/pid; ` +
 		`while [ ! -s ` + ctl + `/trigger ]; do sleep 0.02; done; ` +
-		`read want build < ` + ctl + `/trigger; ` +
-		`if [ "$want" -gt 0 ]; then echo $((want - 1)) > /proc/sys/kernel/ns_last_pid; fi; ` +
-		`nsenter -t "$build" -m -- /bin/sh -c 'echo $$ > ` + ctl + `/ran-as; echo foreign >> ` + target + `'; ` +
+		`read want build < ` + ctl + `/trigger; ` + pre +
+		`nsenter -t "$build" -m -- ` + run + `; ` +
 		`echo $? > ` + ctl + `/done.tmp; mv ` + ctl + `/done.tmp ` + ctl + `/done`
 	cmd := exec.Command("/bin/sh", "-c", "setsid /bin/sh -c \"$0\" </dev/null >/dev/null 2>&1 &", loop)
 	if out, err := cmd.CombinedOutput(); err != nil {

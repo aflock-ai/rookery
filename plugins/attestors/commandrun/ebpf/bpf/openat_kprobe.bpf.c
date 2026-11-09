@@ -4674,7 +4674,8 @@ struct closer_seen {
 struct closer_key {
     __u64 ino;
     __u32 dev;     // the kernel's s_dev (MKDEV encoding)
-    __u32 ns_tgid; // the closer's tgid in cilock's pid namespace; 0 outside it
+    __u32 ns_tgid; // the closer's tgid in cilock's pid namespace, or its thread id
+                   // (fput_hook keys both); 0 outside it
 };
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -4690,6 +4691,42 @@ struct {
     __type(value, __u64);
 } closer_overflow SEC(".maps");
 
+// closer_note sets build or other on k's entry, creating it; a key that
+// cannot be stored is counted in closer_overflow.
+static __always_inline void
+closer_note(struct closer_key *k, int build)
+{
+    struct closer_seen *v = bpf_map_lookup_elem(&closer_records, k);
+    if (!v) {
+        struct closer_seen init = {.build = build ? 1 : 0, .other = build ? 0 : 1};
+        if (!map_op_failed(bpf_map_update_elem(&closer_records, k, &init, BPF_NOEXIST)))
+            return;
+        v = bpf_map_lookup_elem(&closer_records, k); // another CPU stored it first
+        if (!v) {
+            __u32 zero = 0;
+            __u64 *n = bpf_map_lookup_elem(&closer_overflow, &zero);
+            if (n)
+                __sync_fetch_and_add(n, 1);
+            return;
+        }
+    }
+    if (build)
+        v->build = 1;
+    else
+        v->other = 1;
+}
+
+// fput_hook records the close under the closer's tgid and, for a thread
+// that is not its group's leader, under its own id too. fanotify's group is
+// made with FAN_REPORT_TID, so an event names the closing thread, and once
+// its process has exited the handler cannot map that thread to its group: it
+// holds the close under the thread's number (fanotify.Handler.threadGroup).
+// Keyed by tgid alone, such a close found no entry and was never the build's
+// (#18055: the go command, node and uv open on one thread and close on
+// another). A number is a number whichever kind of task holds it, so one key
+// space serves both: any task that held the number, as its thread id or its
+// group's, and closed the file sets its mark there, and a non-build holder
+// still sets other.
 static __always_inline int
 fput_hook(struct file *file)
 {
@@ -4713,24 +4750,12 @@ fput_hook(struct file *file)
         struct task_state *ts = bpf_task_storage_get(&task_storage, cur, NULL, 0);
         build = ts && ts->lineage;
     }
-    struct closer_seen *v = bpf_map_lookup_elem(&closer_records, &k);
-    if (!v) {
-        struct closer_seen init = {.build = build ? 1 : 0, .other = build ? 0 : 1};
-        if (!map_op_failed(bpf_map_update_elem(&closer_records, &k, &init, BPF_NOEXIST)))
-            return 0;
-        v = bpf_map_lookup_elem(&closer_records, &k); // another CPU stored it first
-        if (!v) {
-            __u32 zero = 0;
-            __u64 *n = bpf_map_lookup_elem(&closer_overflow, &zero);
-            if (n)
-                __sync_fetch_and_add(n, 1);
-            return 0;
-        }
+    closer_note(&k, build);
+    __u32 tid = ns_pid();
+    if (tid != 0 && tid != k.ns_tgid) {
+        k.ns_tgid = tid;
+        closer_note(&k, build);
     }
-    if (build)
-        v->build = 1;
-    else
-        v->other = 1;
     return 0;
 }
 

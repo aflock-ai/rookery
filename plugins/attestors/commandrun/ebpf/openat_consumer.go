@@ -1967,8 +1967,9 @@ func (c *Consumer) BootstrapRoot() error {
 }
 
 // CloseWatch is the record fentry/__fput keeps of who closed each written
-// file: for a file (device, inode) and a closer's tgid in cilock's pid
-// namespace, whether a task in the traced tree closed it and whether a task
+// file: for a file (device, inode) and a number in cilock's pid namespace,
+// the closer's tgid or (for a thread that is not its group's leader) its
+// thread id, whether a task in the traced tree closed it and whether a task
 // outside it did. It is held apart from the Consumer so it can outlive the
 // trace: every close-write fanotify reports was made by an __fput that ran
 // while the watch was attached, so the caller closes it only once the
@@ -2014,7 +2015,9 @@ func (c *Consumer) TakeCloseWatch() *CloseWatch {
 }
 
 // Lookup returns what was recorded for the file (dev in stat(2)'s
-// encoding, ino) closed by tgid. ok is false when nothing was.
+// encoding, ino) closed by a task whose tgid or thread id is tgid: fanotify
+// names a close by its thread, and the handler can name a thread's process
+// only while it lives. ok is false when nothing was.
 func (w *CloseWatch) Lookup(dev, ino uint64, tgid int) (seen CloserSeen, ok bool, err error) {
 	if w == nil {
 		return seen, false, fmt.Errorf("no close watch")
