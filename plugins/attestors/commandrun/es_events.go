@@ -194,20 +194,63 @@ type esUIPCConnectEvent struct {
 	File esFile `json:"file"`
 }
 
+// esTargetEvent is the shape of truncate and write: one file the process
+// changed.
+type esTargetEvent struct {
+	Target esFile `json:"target"`
+}
+
+// esCloneEvent is clonefile(2): the destination is target_dir plus
+// target_name, and its bytes are the source's. cargo makes its final binary
+// this way, and uv clones whole package directories out of its cache.
+type esCloneEvent struct {
+	Source     esFile `json:"source"`
+	TargetDir  esFile `json:"target_dir"`
+	TargetName string `json:"target_name"`
+}
+
+// esCopyfileEvent is copyfile(3)'s kernel half: like clone, except that the
+// destination may already exist, and then target_file names it.
+type esCopyfileEvent struct {
+	Source     esFile  `json:"source"`
+	TargetFile *esFile `json:"target_file"`
+	TargetDir  esFile  `json:"target_dir"`
+	TargetName string  `json:"target_name"`
+}
+
+// esExchangedataEvent is exchangedata(2): the two files swap contents.
+type esExchangedataEvent struct {
+	File1 esFile `json:"file1"`
+	File2 esFile `json:"file2"`
+}
+
+// esXPCConnectEvent is a connection to an XPC service: work the build hands
+// to a process outside its subtree.
+type esXPCConnectEvent struct {
+	ServiceName       string `json:"service_name"`
+	ServiceDomainType int    `json:"service_domain_type"`
+}
+
 // esEventBody is the `event` object: exactly one key, named after the event.
 // The name is what routes the event; the numeric event_type is recorded but
 // not relied on, so a renumbering in a new OS cannot misroute silently.
 type esEventBody struct {
-	Exec        *esExecEvent        `json:"exec"`
-	Fork        *esForkEvent        `json:"fork"`
-	Exit        *esExitEvent        `json:"exit"`
-	Open        *esOpenEvent        `json:"open"`
-	Close       *esCloseEvent       `json:"close"`
-	Create      *esCreateEvent      `json:"create"`
-	Rename      *esRenameEvent      `json:"rename"`
-	Unlink      *esUnlinkEvent      `json:"unlink"`
-	Link        *esLinkEvent        `json:"link"`
-	UIPCConnect *esUIPCConnectEvent `json:"uipc_connect"`
+	Exec         *esExecEvent         `json:"exec"`
+	Fork         *esForkEvent         `json:"fork"`
+	Exit         *esExitEvent         `json:"exit"`
+	Open         *esOpenEvent         `json:"open"`
+	Close        *esCloseEvent        `json:"close"`
+	Create       *esCreateEvent       `json:"create"`
+	Rename       *esRenameEvent       `json:"rename"`
+	Unlink       *esUnlinkEvent       `json:"unlink"`
+	Link         *esLinkEvent         `json:"link"`
+	UIPCConnect  *esUIPCConnectEvent  `json:"uipc_connect"`
+	Truncate     *esTargetEvent       `json:"truncate"`
+	Write        *esTargetEvent       `json:"write"`
+	Clone        *esCloneEvent        `json:"clone"`
+	Copyfile     *esCopyfileEvent     `json:"copyfile"`
+	Exchangedata *esExchangedataEvent `json:"exchangedata"`
+	XPCConnect   *esXPCConnectEvent   `json:"xpc_connect"`
 }
 
 // esMessage is es_message_t.
@@ -245,6 +288,18 @@ func (m *esMessage) kind() string {
 		return "link"
 	case e.UIPCConnect != nil:
 		return "uipc_connect"
+	case e.Truncate != nil:
+		return "truncate"
+	case e.Write != nil:
+		return "write"
+	case e.Clone != nil:
+		return "clone"
+	case e.Copyfile != nil:
+		return "copyfile"
+	case e.Exchangedata != nil:
+		return "exchangedata"
+	case e.XPCConnect != nil:
+		return "xpc_connect"
 	}
 	return ""
 }

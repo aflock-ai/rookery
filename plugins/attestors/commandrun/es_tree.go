@@ -85,6 +85,21 @@ type esCounters struct {
 	// Neither gets a digest.
 	ImagesUnhashed uint64
 	ImagesReplaced uint64
+	// UnreadEvents: events of a kind this backend does not decode. The
+	// stream carries only kinds the collector subscribed to, so one is a
+	// subscription this state machine cannot account for, and it refuses.
+	UnreadEvents uint64
+	// PostExecCloses: closes filed on the image before an exec. The kernel
+	// closes close-on-exec descriptors after NOTIFY_EXEC, under the pre-exec
+	// audit token (measured: cargo, macOS 27.2).
+	PostExecCloses uint64
+	// ClonesNotFiles: clones and copies whose source is not a regular file
+	// (uv clones whole package directories). The event names no file; reads
+	// under the destination are recorded as they happen.
+	ClonesNotFiles uint64
+	// XPCConnects: in-tree XPC connects, by service name. The service runs
+	// outside the subtree, so what it does is not in the trace.
+	XPCConnects map[string]uint64
 }
 
 // esRecord is one image of one process; execd is false for the image a fork
@@ -134,6 +149,12 @@ type esState struct {
 	nrec    int
 	capHit  bool
 
+	// preExec maps a token an exec retired to the image it named, for the
+	// closes the kernel delivers under it after the exec. A token is never
+	// reused (pidversion moves on every fork and exec), so an entry can only
+	// ever match that image's own descriptors.
+	preExec map[esToken]*esRecord
+
 	seq *esSeqTracker
 	n   esCounters
 
@@ -144,7 +165,8 @@ type esState struct {
 
 // newESState starts a tree for one run; tracer is cilock's own audit token.
 func newESState(tracer esToken) *esState {
-	return &esState{tracer: tracer, byToken: make(map[esToken]*esProc, 256), seq: newESSeqTracker()}
+	return &esState{tracer: tracer, byToken: make(map[esToken]*esProc, 256),
+		preExec: make(map[esToken]*esRecord), seq: newESSeqTracker()}
 }
 
 // takeJobs hands over the hash jobs made since the last call, in stream
@@ -255,7 +277,12 @@ func (s *esState) applyLocked(m *esMessage, pos uint64) {
 		p.current().info.ExitCode = esExitCode(m.Event.Exit.Stat)
 		delete(s.byToken, actor)
 	case m.kind() == "":
-		// Not an event this backend reads.
+		// A subscribed kind this backend cannot read. Dropping it would
+		// let a clone or a write vanish from the record, so it refuses.
+		s.n.UnreadEvents++
+	case p == nil && m.Event.Close != nil && s.preExec[actor] != nil:
+		s.n.PostExecCloses++
+		s.recordFileEvent(s.preExec[actor], m)
 	case p == nil:
 		s.n.ForeignEvents++
 	default:
@@ -308,10 +335,48 @@ func (s *esState) recordFileEvent(r *esRecord, m *esMessage) {
 	case ev.Link != nil:
 		// A new name for existing bytes is a path the build produced, when
 		// those bytes are a regular file: the link's type is its source's.
+		// Its bytes reach that path with no open, so they are read there:
+		// a dependency linked into an output is an input.
 		if ev.Link.Source.regular() {
 			path := esJoin(ev.Link.TargetDir.Path, ev.Link.TargetFilename)
 			s.recordWrite(r, path, ev.Link.TargetDir.PathTruncated, m.Time)
+			if path != "" && !ev.Link.TargetDir.PathTruncated { // a cut name is counted once, by recordWrite
+				s.queueRead(r, &esFile{Path: path, Stat: ev.Link.Source.Stat})
+			}
 		}
+	case ev.Truncate != nil:
+		if f := &ev.Truncate.Target; f.regular() {
+			s.recordWrite(r, f.Path, f.PathTruncated, m.Time)
+		}
+	case ev.Write != nil:
+		if f := &ev.Write.Target; f.regular() {
+			s.recordWrite(r, f.Path, f.PathTruncated, m.Time)
+		}
+	case ev.Clone != nil:
+		c := ev.Clone
+		s.recordCopy(r, &c.Source, esJoin(c.TargetDir.Path, c.TargetName), c.TargetDir.PathTruncated, m.Time)
+	case ev.Copyfile != nil:
+		c := ev.Copyfile
+		dst, truncated := esJoin(c.TargetDir.Path, c.TargetName), c.TargetDir.PathTruncated
+		if c.TargetFile != nil && c.TargetFile.Path != "" {
+			dst, truncated = c.TargetFile.Path, c.TargetFile.PathTruncated
+		}
+		s.recordCopy(r, &c.Source, dst, truncated, m.Time)
+	case ev.Exchangedata != nil:
+		// Each file now holds the other's bytes: both were written, and
+		// both sets of bytes are inputs no open named, so each file is read
+		// as it is now (the pair of contents is the pair from before).
+		for _, f := range []*esFile{&ev.Exchangedata.File1, &ev.Exchangedata.File2} {
+			if f.regular() {
+				s.recordWrite(r, f.Path, f.PathTruncated, m.Time)
+				s.queueRead(r, f)
+			}
+		}
+	case ev.XPCConnect != nil:
+		if s.n.XPCConnects == nil {
+			s.n.XPCConnects = make(map[string]uint64)
+		}
+		s.n.XPCConnects[ev.XPCConnect.ServiceName]++
 	case ev.Rename != nil:
 		src := ev.Rename.Source
 		dst, dstTruncated, _ := ev.Rename.Destination.path()
@@ -327,6 +392,11 @@ func (s *esState) recordFileEvent(r *esRecord, m *esMessage) {
 		}
 		fo := esFileOps(r.info)
 		fo.Renames = append(fo.Renames, FileRename{OldPath: src.Path, NewPath: dst, Timestamp: m.Time})
+		// The moved file's bytes now sit at dst with no open: a dependency
+		// moved into an output is an input, so it is read there.
+		if src.regular() {
+			s.queueRead(r, &esFile{Path: dst, Stat: src.Stat})
+		}
 	case ev.Unlink != nil:
 		if path, ok := s.namedPath(ev.Unlink.Target.Path, ev.Unlink.Target.PathTruncated); ok {
 			fo := esFileOps(r.info)
@@ -530,6 +600,19 @@ func (s *esState) namedPath(path string, truncated bool) (string, bool) {
 	return path, ok
 }
 
+// recordCopy files a clone or a copyfile: the destination is a write, and the
+// source is a read, because the destination's bytes are the source's and the
+// source (a cache entry, an earlier output) is where they came from. A
+// source that is not a regular file is counted and names nothing.
+func (s *esState) recordCopy(r *esRecord, src *esFile, dst string, dstTruncated bool, ts string) {
+	if !src.regular() {
+		s.n.ClonesNotFiles++
+		return
+	}
+	s.recordWrite(r, dst, dstTruncated, ts)
+	s.queueRead(r, src)
+}
+
 // recordWrite records path as written by the image, once per image.
 func (s *esState) recordWrite(r *esRecord, path string, truncated bool, ts string) {
 	path, ok := s.namedPath(path, truncated)
@@ -583,6 +666,7 @@ func (s *esState) addRecord(p *esProc, r *esRecord) bool {
 // event's Outcome stays empty, as on Linux.
 func (s *esState) recordExec(p *esProc, target esToken, m *esMessage) {
 	ev := m.Event.Exec
+	s.preExec[p.token] = p.current()
 	delete(s.byToken, p.token)
 	p.token = target
 	s.byToken[target] = p
@@ -663,6 +747,10 @@ func (s *esState) refusal() error {
 		return notAttestablef("macOS Endpoint Security tracing: %d event(s) named a process with no pid in its "+
 			"audit token; such a process cannot be placed in or out of the command's tree, so this run is not "+
 			"attestable", s.n.TokensMissing)
+	case s.n.UnreadEvents > 0:
+		return notAttestablef("macOS Endpoint Security tracing: %d event(s) were of a kind this cilock does not "+
+			"read; what they did to the build's files is not in the record, so this run is not attestable",
+			s.n.UnreadEvents)
 	case s.root == nil:
 		return notAttestable("macOS Endpoint Security tracing: no fork or exec in the event stream created the " +
 			"traced command from cilock after the launch boundary, so the tree has no root; this run is not " +
