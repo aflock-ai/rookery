@@ -57,8 +57,9 @@ const (
 	// close-write it handled, or a writable shared mapping the eBPF tracer
 	// saw. A store through a mapping does not wake the kernel, so a read
 	// between it and the handler seeing the write was not delivered and may
-	// be missing from the materials (#15568). Workspace and scratch files
-	// never get the mark, so ordinary builds do not hit it.
+	// be missing from the materials (#15568). Workspace and scratch files,
+	// and files the build's uid or gid may write, never get the mark, so
+	// ordinary builds do not hit it.
 	GapFanotifyRewriteWindow = "fanotify-rewrite-window"
 	// GapFanotifyReaderFailed: the fanotify reader ended in an error during
 	// the build. It closed the group fd, so the kernel let the build's opens

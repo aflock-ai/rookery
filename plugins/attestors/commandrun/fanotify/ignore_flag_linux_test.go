@@ -336,7 +336,7 @@ func TestBuildMayRewrite(t *testing.T) {
 		"/usr/lib/jvm/lib/rt.jar":    false,
 		"/home/u/.m2/repository/x.p": false,
 	} {
-		if got := h.buildMayRewrite(path); got != want {
+		if got := h.buildMayRewrite(path, nil); got != want {
 			t.Errorf("buildMayRewrite(%s) = %v, want %v", path, got, want)
 		}
 	}
@@ -353,14 +353,14 @@ func TestBuildMayRewrite(t *testing.T) {
 	}
 	h = &Handler{workspaceRoot: "/srv/build/ws"}
 	h.SetBuildTempDir(link, "/srv/build/ws")
-	if !h.buildMayRewrite(filepath.Join(resolved, "a.o")) {
+	if !h.buildMayRewrite(filepath.Join(resolved, "a.o"), nil) {
 		t.Errorf("a file in the resolved target of a symlinked $TMPDIR (%s -> %s) was markable", link, resolved)
 	}
 
 	// TMPDIR=/ makes every file scratch.
 	h = &Handler{workspaceRoot: "/srv/build/ws"}
 	h.SetBuildTempDir("/", "/srv/build/ws")
-	if !h.buildMayRewrite("/usr/include/stdio.h") {
+	if !h.buildMayRewrite("/usr/include/stdio.h", nil) {
 		t.Error("TMPDIR=/ left a file markable")
 	}
 }

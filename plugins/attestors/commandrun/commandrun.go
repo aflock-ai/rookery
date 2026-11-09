@@ -4862,6 +4862,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	// (setTraceeIdentityEnv); the toolchain state dirs follow what the build
 	// was actually given.
 	r.childEnv0 = c.Env
+	r.fanotifySession.setBuildCredential(c)
 
 	// Snapshot the workspace pre-state so TraceOutputs can later
 	// distinguish (a) pre-existing files we never touched (skip),

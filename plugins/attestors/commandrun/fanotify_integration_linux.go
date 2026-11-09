@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -221,6 +222,22 @@ func (s *fanotifySession) setBuildPgid(pid int) {
 		return
 	}
 	s.h.SetBuildPgid(pid)
+}
+
+// setBuildCredential tells the handler which user and group c will run the
+// build as (the tracee drop's Credential, else cilock's own effective ids),
+// so a file those may write gets no hash-once mark
+// (fanotify.Handler.SetBuildCredential). Call once the drop is decided,
+// before the build starts. No-op on a nil session.
+func (s *fanotifySession) setBuildCredential(c *exec.Cmd) {
+	if s == nil || s.h == nil {
+		return
+	}
+	uid, gid := uint32(os.Geteuid()), uint32(os.Getegid()) //nolint:gosec // ids fit u32
+	if c.SysProcAttr != nil && c.SysProcAttr.Credential != nil {
+		uid, gid = c.SysProcAttr.Credential.Uid, c.SysProcAttr.Credential.Gid
+	}
+	s.h.SetBuildCredential(uid, gid)
 }
 
 // runStarted bounds the fanotify wait clock to the build's run and returns

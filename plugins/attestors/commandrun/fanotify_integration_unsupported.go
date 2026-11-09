@@ -8,6 +8,7 @@
 package commandrun
 
 import (
+	"os/exec"
 	"time"
 
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/fanotify"
@@ -87,6 +88,8 @@ func (s *fanotifySession) runEnded() time.Time { return time.Now() }
 func (s *fanotifySession) setBuildPgid(pid int) {}
 
 func (s *fanotifySession) setBuildLineage(consumer any) {}
+
+func (s *fanotifySession) setBuildCredential(c *exec.Cmd) {}
 
 // fanotifyOrder exists only on Linux.
 type fanotifyOrder struct{}

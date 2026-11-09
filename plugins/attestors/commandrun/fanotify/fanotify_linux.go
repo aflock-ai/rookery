@@ -112,7 +112,8 @@ type Stats struct {
 	// the write's first store through a shared mapping and its close) was not
 	// delivered. write(2) leaves no window, but the handler cannot tell the
 	// two apart, so every one is a coverage gap (fanotify-rewrite-window).
-	// Workspace and scratch files never hold a mark, so builds rarely hit it.
+	// Workspace and scratch files, and files the build may write
+	// (buildMayWrite), never hold a mark, so builds rarely hit it.
 	UnobservedRewriteWindows uint64
 	// SharedWritesWhileIgnored counts writable shared mappings (seen by the
 	// eBPF tracer) of files that held a live ignore mark: reads between the
@@ -447,6 +448,10 @@ type Handler struct {
 	// (fixedTempRoots, plus the build's $TMPDIR via SetBuildTempDir); such
 	// files get no hash-once mark.
 	tempRoots []string
+	// buildCred is the build's uid and gid as uid<<32|gid, plus one so that
+	// zero means not yet known (SetBuildCredential). A file the build's
+	// credentials may write gets no hash-once mark.
+	buildCred atomic.Uint64
 	// Per-event handler budget. Default 2s. The kernel imposes NO
 	// per-event timeout on permission events (the opener blocks
 	// uninterruptibly until we respond), so this is OUR self-imposed
@@ -1844,7 +1849,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 	// Only for a file the build cannot rewrite: a store through a shared
 	// mapping does not clear the mark, so a reread of a rewritten material
 	// would go unseen (#15568).
-	if h.ignoreOnce && isOpenPerm && !h.buildMayRewrite(realPath) &&
+	if h.ignoreOnce && isOpenPerm && !h.buildMayRewrite(realPath, &stat) &&
 		h.maybeIgnoreInode(statInode(&stat), int(meta.Fd), realPath, false, &stat) {
 		// The file changed before the mark landed, so the bytes the opener
 		// is about to read may not be the ones hashed: the digest this open
@@ -2281,8 +2286,47 @@ func (h *Handler) maybeIgnoreInode(ino inodeKey, fd int, path string, cache bool
 // system header lost hash-once) for that rare case.
 // The workspace is also one of tempRoots in its resolved form (New), since
 // the paths compared are the kernel's resolved ones.
-func (h *Handler) buildMayRewrite(path string) bool {
-	return h.underWorkspace(path) || h.underTempRoot(path)
+//
+// Nor does a file the build's own credentials may write (st, from the open
+// being handled): a build rewrites its caches in place wherever they live
+// (lane 0 baseline, #18055: every window was a cache file outside both,
+// uv's ~/.cache/uv index and go's GOCACHE action entries, and the windows
+// refused 7 of 42 training targets). A file with no mark has every open
+// delivered and hashed, so no read of it can be hidden. A build running as
+// root may write every root-owned file, so for it only world-writable
+// files lose the mark, which keeps hash-once on system headers (the 47%
+// above); its rewrites of the rest stay counted.
+func (h *Handler) buildMayRewrite(path string, st *syscall.Stat_t) bool {
+	return h.underWorkspace(path) || h.underTempRoot(path) || h.buildMayWrite(st)
+}
+
+// SetBuildCredential gives the uid and gid the build runs as. Until it is
+// called no file is taken to be writable by the build. Safe to call while
+// Run handles events.
+func (h *Handler) SetBuildCredential(uid, gid uint32) {
+	h.buildCred.Store((uint64(uid)<<32 | uint64(gid)) + 1)
+}
+
+// buildMayWrite reports whether the mode bits of st let the build's uid or
+// primary gid write the file, or anyone (world-writable). Supplementary
+// groups and capabilities are not read: a file they make writable keeps its
+// mark, and a rewrite of it stays counted.
+func (h *Handler) buildMayWrite(st *syscall.Stat_t) bool {
+	c := h.buildCred.Load()
+	if c == 0 || st == nil {
+		return false
+	}
+	c--
+	uid, gid := uint32(c>>32), uint32(c) //nolint:gosec // the halves SetBuildCredential packed
+	switch {
+	case st.Mode&0o002 != 0:
+		return true
+	case uid == 0:
+		return false
+	case st.Uid == uid && st.Mode&0o200 != 0:
+		return true
+	}
+	return st.Gid == gid && st.Mode&0o020 != 0
 }
 
 // SetBuildTempDir names the build's own $TMPDIR (from the command's
