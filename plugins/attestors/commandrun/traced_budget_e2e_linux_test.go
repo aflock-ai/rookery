@@ -57,6 +57,12 @@ func TestTracedTrivialCommandUnderBudget(t *testing.T) {
 			if c.mode == "ebpf" {
 				skipIfNoEBPFCaps(t)
 			}
+			// An earlier test's background teardown is its cost, not this
+			// run's: drained first, it cannot land inside the measurement. A
+			// kernel-matrix pass that ran TestIOChannelMatrix's eBPF subtests
+			// just before put 4.7 s of their link detach on a ptrace run that
+			// takes 20-60 ms (debian12, 2026-11-08, #17172).
+			AwaitTraceTeardown()
 			start := time.Now()
 			rc := runUnderEBPFRun(t, []string{trueBin})
 			AwaitTraceTeardown() // the process waits for it before exit, so a user does too
