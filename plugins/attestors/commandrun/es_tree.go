@@ -93,6 +93,9 @@ type esCounters struct {
 	// closes close-on-exec descriptors after NOTIFY_EXEC, under the pre-exec
 	// audit token (measured: cargo, macOS 27.2).
 	PostExecCloses uint64
+	// ReadsBuildWritten: unhashed reads of a vnode the build created and
+	// wrote first, given the build-written reason.
+	ReadsBuildWritten uint64
 	// ClonesNotFiles: clones and copies whose source is not a regular file
 	// (uv clones whole package directories). The event names no file; reads
 	// under the destination are recorded as they happen.
@@ -155,6 +158,11 @@ type esState struct {
 	// ever match that image's own descriptors.
 	preExec map[esToken]*esRecord
 
+	// born and written are the vnodes an in-tree process created and was
+	// seen writing, so far in the stream. A read of a vnode in both, made
+	// after both, read bytes the build wrote (esHashJob.buildWritten).
+	born, written map[esVnode]bool
+
 	seq *esSeqTracker
 	n   esCounters
 
@@ -166,7 +174,8 @@ type esState struct {
 // newESState starts a tree for one run; tracer is cilock's own audit token.
 func newESState(tracer esToken) *esState {
 	return &esState{tracer: tracer, byToken: make(map[esToken]*esProc, 256),
-		preExec: make(map[esToken]*esRecord), seq: newESSeqTracker()}
+		preExec: make(map[esToken]*esRecord), born: make(map[esVnode]bool), written: make(map[esVnode]bool),
+		seq: newESSeqTracker()}
 }
 
 // takeJobs hands over the hash jobs made since the last call, in stream
@@ -327,11 +336,13 @@ func (s *esState) recordFileEvent(r *esRecord, m *esMessage) {
 		// its output through mmap).
 		if (ev.Close.Modified || ev.Close.WasMappedWritable) && f.regular() {
 			s.recordWrite(r, f.Path, f.PathTruncated, m.Time)
+			s.noteWritten(f)
 		}
 	case ev.Create != nil:
 		if path, truncated, regular := ev.Create.Destination.path(); regular || truncated || path == "" {
 			s.recordWrite(r, path, truncated, m.Time)
 		}
+		s.noteBorn(ev.Create.Destination)
 	case ev.Link != nil:
 		// A new name for existing bytes is a path the build produced, when
 		// those bytes are a regular file: the link's type is its source's.
@@ -347,10 +358,12 @@ func (s *esState) recordFileEvent(r *esRecord, m *esMessage) {
 	case ev.Truncate != nil:
 		if f := &ev.Truncate.Target; f.regular() {
 			s.recordWrite(r, f.Path, f.PathTruncated, m.Time)
+			s.noteWritten(f)
 		}
 	case ev.Write != nil:
 		if f := &ev.Write.Target; f.regular() {
 			s.recordWrite(r, f.Path, f.PathTruncated, m.Time)
+			s.noteWritten(f)
 		}
 	case ev.Clone != nil:
 		c := ev.Clone
@@ -369,7 +382,8 @@ func (s *esState) recordFileEvent(r *esRecord, m *esMessage) {
 		for _, f := range []*esFile{&ev.Exchangedata.File1, &ev.Exchangedata.File2} {
 			if f.regular() {
 				s.recordWrite(r, f.Path, f.PathTruncated, m.Time)
-				s.queueRead(r, f)
+				s.queueForeignRead(r, f)
+				s.noteWritten(f)
 			}
 		}
 	case ev.XPCConnect != nil:
@@ -429,7 +443,58 @@ func (s *esState) queueRead(r *esRecord, f *esFile) {
 	r.read = true
 	job := esHashJob{kind: esHashRead, path: path, rec: r, seq: s.readSeq}
 	esJobFromStat(&job, f.Stat)
+	if v, ok := esVnodeOf(f); ok {
+		job.buildWritten = s.born[v] && s.written[v]
+	}
 	s.jobs = append(s.jobs, job)
+}
+
+// queueForeignRead queues a read of bytes the build did not write: the
+// contents exchangedata swapped in came from the other file, so a credit the
+// vnode earned before the swap does not carry to them, whatever the ledger
+// already holds for it.
+func (s *esState) queueForeignRead(r *esRecord, f *esFile) {
+	n := len(s.jobs)
+	s.queueRead(r, f)
+	for i := n; i < len(s.jobs); i++ {
+		s.jobs[i].buildWritten = false
+	}
+}
+
+// esVnode is a file's identity on this Mac: APFS assigns inode numbers from a
+// per-volume counter and does not hand a freed one out again, so (dev, ino)
+// names one file for the life of a run.
+type esVnode struct {
+	dev int64
+	ino uint64
+}
+
+func esVnodeOf(f *esFile) (esVnode, bool) {
+	if f == nil || f.Stat == nil || f.Stat.Ino == 0 {
+		return esVnode{}, false
+	}
+	return esVnode{f.Stat.Dev, f.Stat.Ino}, true
+}
+
+// noteBorn records a regular file an in-tree process created. Only the
+// existing-file form carries the new vnode's identity; a new-path create
+// names a directory and a name, so it credits nothing.
+func (s *esState) noteBorn(d *esDestination) {
+	if d == nil || d.ExistingFile == nil || !d.ExistingFile.regular() {
+		return
+	}
+	if v, ok := esVnodeOf(d.ExistingFile); ok {
+		s.born[v] = true
+	}
+}
+
+// noteWritten records a write an in-tree process was seen making: a modified
+// or mapped-writable close, a write, a truncate, an exchangedata. An open
+// for writing is intent, not a write, and credits nothing.
+func (s *esState) noteWritten(f *esFile) {
+	if v, ok := esVnodeOf(f); ok {
+		s.written[v] = true
+	}
 }
 
 // recordHash files a hasher's result on the record the job was made for.
@@ -456,12 +521,12 @@ func (s *esState) recordHash(job esHashJob, res esHashResult) {
 		switch {
 		case job.ino != 0 && !res.IdentityMatched:
 			s.n.ReadsIdentityMismatched++
-			esAddReadGap(r.info, job.path, "the file at the path is not the inode the kernel reported for the open; "+
+			s.readGap(job, "the file at the path is not the inode the kernel reported for the open; "+
 				"it was replaced between the open and the hash, so its digest is not what the tracee read")
 			return
 		case res.ChangedSinceOpen:
 			s.n.ReadsChangedSinceOpen++
-			esAddReadGap(r.info, job.path, "the file changed after the open (its size or ctime differ from what the "+
+			s.readGap(job, "the file changed after the open (its size or ctime differ from what the "+
 				"open event carried); it was rewritten in place before the hash, so its digest is not what the tracee read")
 			return
 		case job.ino == 0 && res.Status == esHashStable:
@@ -475,7 +540,7 @@ func (s *esState) recordHash(job esHashJob, res esHashResult) {
 	switch res.Status {
 	case esHashStable, esHashSuspect:
 		if res.Digest == nil {
-			esAddReadGap(r.info, job.path, "the hasher returned no digest")
+			s.readGap(job, "the hasher returned no digest")
 			return
 		}
 		if r.reads == nil {
@@ -487,11 +552,11 @@ func (s *esState) recordHash(job esHashJob, res esHashResult) {
 	case esHashNonRegular:
 		if job.regular {
 			s.n.ReadsIdentityMismatched++
-			esAddReadGap(r.info, job.path, "the open event named a regular file, but by the hash the path was not a "+
+			s.readGap(job, "the open event named a regular file, but by the hash the path was not a "+
 				"regular file; it was replaced, so what the tracee read is not in the trace")
 		}
 	default:
-		esAddReadGap(r.info, job.path, res.Reason)
+		s.readGap(job, res.Reason)
 	}
 }
 
@@ -516,6 +581,23 @@ func (s *esState) recordExecHash(r *esRecord, job esHashJob, res esHashResult) {
 		downgrade = ExeDigestDowngradeUnprotected
 	}
 	r.info.setExeDigest(res.Digest, ExeDigestSourcePathHash, downgrade)
+}
+
+// readGap records a read the hasher could not bind to the bytes the event
+// saw. When the trace saw an in-tree process create that vnode and write it
+// before the read (job.buildWritten), the bytes read were the build's own
+// derived data and the inputs behind them are in the read set: the reason
+// gains the build-written prefix, which countUnhashedOpens counts apart from
+// opens-unhashed, as the Linux born ledger's credit is (writer_verdict.go).
+// The descendants client sees no writer outside the subtree, so, as with
+// products-outsider-unguarded, an outside process writing the same file
+// between the build's write and its read is not excluded.
+func (s *esState) readGap(job esHashJob, reason string) {
+	if job.buildWritten {
+		s.n.ReadsBuildWritten++
+		reason = reasonBuildWritten + ": " + reason
+	}
+	esAddReadGap(job.rec.info, job.path, reason)
 }
 
 // esAddReadGap records a read whose content is not in the trace. It does not

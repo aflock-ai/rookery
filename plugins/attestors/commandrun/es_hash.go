@@ -56,6 +56,9 @@ type esHashJob struct {
 	// regular is true when the event's stat named a regular file, so a path
 	// that is something else by hash time was replaced.
 	regular bool
+	// buildWritten: the vnode was created and written in the tree before
+	// this read (esState.queueRead), so an unhashed result is build-written.
+	buildWritten bool
 	// seq is the read's position in the stream. Hashes finish in any order;
 	// the material is chosen by seq, so the signed record does not depend on
 	// which one finished first.
