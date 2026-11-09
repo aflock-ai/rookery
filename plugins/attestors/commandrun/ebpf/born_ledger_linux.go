@@ -72,6 +72,10 @@ import (
 // the open's inode with gen 0.
 const bornKeyNoGen = 1 << 16
 
+// openCreated is openat_event.pad bit 17 (OPEN_CREATED): the open created the
+// file.
+const openCreated = 1 << 17
+
 // WriterState values, the ledger's view of an open at security_file_open
 // (openat_event.pad bits 8-15; WST_* in openat_kprobe.bpf.c).
 const (

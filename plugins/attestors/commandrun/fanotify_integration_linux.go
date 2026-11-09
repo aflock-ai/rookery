@@ -667,6 +667,22 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 					kept = append(kept, u)
 					continue
 				}
+				// An open the eBPF tracer left to fanotify that fanotify
+				// hashed and bound to it (#18220) takes that digest, even
+				// with write intent, where the path's one digest may be of
+				// another process's open (#14942, takes).
+				if strings.HasPrefix(u.Reason, reasonFanotifyAuthoritative) {
+					if d, ok := processes[i].boundOpenDigest(u.Path, order.boundDigests()); ok {
+						if processes[i].OpenedFiles == nil {
+							processes[i].OpenedFiles = make(map[string]cryptoutil.DigestSet)
+						}
+						processes[i].OpenedFiles[u.Path] = cryptoutil.DigestSet{
+							cryptoutil.DigestValue{Hash: crypto.SHA256}: hex.EncodeToString(d[:]),
+						}
+						touched++
+						continue
+					}
+				}
 				if ds, ok := dsCache[u.Path]; ok && takes(&processes[i], u.Path) {
 					if processes[i].OpenedFiles == nil {
 						processes[i].OpenedFiles = make(map[string]cryptoutil.DigestSet)

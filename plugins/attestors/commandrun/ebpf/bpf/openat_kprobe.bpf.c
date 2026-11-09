@@ -104,6 +104,7 @@ struct cilock_evt_hdr {
 // file could not be read here. pad keeps the size free of implicit padding;
 // its bits 8-15 carry the born ledger's writer state (WST_*) and bit 16
 // (BORN_KEY_NOGEN) says the ledger keyed this inode without its generation;
+// bit 17 (OPEN_CREATED) says this open created the file (FMODE_CREATED);
 // the rest are 0.
 //
 // ns_pid is the opening thread's id in cilock's pid namespace (the number
@@ -120,6 +121,7 @@ struct cilock_evt_hdr {
 // via /proc/<pid>/fd/<fd> while the tracee's fd is still open — that
 // gives the same open-file-description the tracee will read from,
 // without race on the path.
+#define OPEN_CREATED 0x20000 // openat_event.pad bit 17: see above
 struct openat_event {
     struct cilock_evt_hdr hdr;
     __s32 dirfd;
@@ -1303,6 +1305,11 @@ open_fill_emit(struct openat_event *ev, long ret, int o_path_rule, __u64 entry_t
                 ev->dev          = (__u32)BPF_CORE_READ(inode, i_sb, s_dev);
                 ev->gen          = (__u32)BPF_CORE_READ(inode, i_generation);
                 ev->pad2         = fan_open_take(ev->ns_pid, ev->ino, ev->dev, entry_ts);
+                // FMODE_CREATED (include/linux/fs.h, as CILOCK_FMODE_CREATED below):
+                // this open created the name, so it began on nothing the
+                // process did not write.
+                if (BPF_CORE_READ(file, f_mode) & 0x100000)
+                    ev->pad |= OPEN_CREATED;
             }
             struct dpath_key k = {
                 .task = (__u64)task,

@@ -155,6 +155,32 @@ func (p *ProcessInfo) pathReplacedReason(path string, multi, reused bool, number
 	return ""
 }
 
+// boundOpenDigest is the digest fanotify took for p's opens of path, when
+// every one of them is bound to a permission event (openOrder.fanSeq) the
+// harvest holds, all to the same bytes, at least one reads, and none created
+// the file. Those bytes are what each open began on, and so the only bytes
+// the process read through them that it did not write itself. An open that
+// created the file began on nothing the process did not write: whatever it
+// read back is the process's own writes, which the born ledger proves or the
+// gap keeps (#18220).
+func (p *ProcessInfo) boundOpenDigest(path string, bound map[uint32][32]byte) ([32]byte, bool) {
+	var d [32]byte
+	opens := p.openOrder[path]
+	if len(bound) == 0 || len(opens) == 0 {
+		return d, false
+	}
+	reads := false
+	for i, o := range opens {
+		got, held := bound[o.fanSeq]
+		if o.fanSeq == 0 || !held || o.created || (i > 0 && got != d) {
+			return [32]byte{}, false
+		}
+		d = got
+		reads = reads || o.read
+	}
+	return d, reads
+}
+
 // readsBoundTo reports whether every read open p made of path is bound to a
 // fanotify permission event (openOrder.fanSeq) whose digest is the one p
 // records for path. Such a read is of the digest's bytes whatever its inode

@@ -1001,6 +1001,10 @@ type openOrder struct {
 	// fanSeq is the fanotify permission event this open was hashed for
 	// (ebpf.OpenatEvent.FanSeq), 0 when it is bound to none.
 	fanSeq uint32
+	// created: this open created the file (FMODE_CREATED,
+	// ebpf.OpenatEvent.Created), so it began on nothing the process did not
+	// write itself.
+	created bool
 }
 
 type ProcessInfo struct {

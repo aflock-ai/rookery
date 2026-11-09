@@ -325,8 +325,11 @@ type OpenatEvent struct {
 	// stored it under the opening thread before answering, and the open's exit
 	// took it (fan_open_take, BindFanotifyOpen).
 	FanSeq uint32
-	Comm   string
-	Path   string
+	// Created: this open created the file (FMODE_CREATED; openat_event.pad
+	// bit 17, OPEN_CREATED).
+	Created bool
+	Comm    string
+	Path    string
 }
 
 // O_* flag constants matching <fcntl.h>. Mode bits in the openat flags
@@ -3050,6 +3053,7 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 		Comm:         readCStr(raw[commOff : commOff+taskCommLen]),
 		Path:         readPath(raw[pathOff:min(len(raw), pathOff+maxPath)]),
 	}
+	ev.Created = binary.LittleEndian.Uint32(raw[padOff:])&openCreated != 0
 	ev.BornGen = ev.Gen
 	if binary.LittleEndian.Uint32(raw[padOff:])&bornKeyNoGen != 0 {
 		ev.BornGen = 0

@@ -66,7 +66,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
@@ -91,6 +93,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
 )
 
@@ -229,10 +232,11 @@ func TestWriterIdentity(t *testing.T) {
 	// g: the outsider's file, created before the trace, renamed over the
 	// build's path. The creator's own O_RDWR read-back (of the born inode,
 	// which nobody else wrote) is credited; a child's O_RDWR reopen of the
-	// path reads an inode the ledger never saw: unhashed ABSENT, never
-	// credited. (The reopen is a child's: one process's opens of one path
-	// share a single unhashed entry, which would hide the creator's. It is a
-	// write-open, which the merge never promotes, as in the W1 pattern.)
+	// path reads an inode the ledger never saw: never credited build-written.
+	// fanotify hashed that very open and bound it, so the read carries the
+	// outsider's bytes, the evidence of exactly what it read (boundOpenDigest).
+	// (The reopen is a child's: one process's opens of one path share a
+	// single unhashed entry, which would hide the creator's.)
 	t.Run("g_rename_over_build_path", func(t *testing.T) {
 		d := wiSubdir(t, base, "g")
 		if _, err := wiCall(o.sock, "create "+filepath.Join(d, "q.bin")+" OUTSIDER-g", -1); err != nil {
@@ -242,7 +246,7 @@ func TestWriterIdentity(t *testing.T) {
 		expectWriters(t, rc, o, filepath.Join(d, wiTarget), wiWant{
 			states: []uint8{ebpf.WriterStateCreatedNow}, credited: true,
 			buildWritten: 1, minBirths: 1,
-			child: &wiChildWant{state: ebpf.WriterStateAbsent, unhashed: true},
+			child: &wiChildWant{state: ebpf.WriterStateAbsent, content: "OUTSIDER-g\n"},
 		})
 	})
 
@@ -615,9 +619,12 @@ type wiWant struct {
 type wiChildWant struct {
 	state    uint8
 	credited bool
-	// unhashed: the read must stay an unhashed entry (a write-open, which the
-	// merge never promotes to fanotify's open-time digest).
+	// unhashed: the read must stay an unhashed entry.
 	unhashed bool
+	// content: the read must carry the digest of exactly these bytes, as no
+	// unhashed entry (a write-open of an existing file that fanotify hashed
+	// and bound to the open: its own open's bytes, boundOpenDigest).
+	content string
 }
 
 func expectWriters(t *testing.T, rc *CommandRun, o *wiOutsider, target string, want wiWant) {
@@ -899,6 +906,11 @@ func expectChildRead(t *testing.T, rc *CommandRun, pid int, path string, want wi
 			t.Errorf("child's write-open read of %s left no unhashed entry\n%s", path, wiPathReport(rc, path))
 		} else if ds, ok := proc.OpenedFiles[path]; !ok || len(ds) == 0 {
 			t.Errorf("child read of %s is neither hashed nor unhashed (openedFiles entry %v, present %v)\n%s", path, ds, ok, wiPathReport(rc, path))
+		} else if want.content != "" {
+			sum := sha256.Sum256([]byte(want.content))
+			if got := ds[cryptoutil.DigestValue{Hash: crypto.SHA256}]; got != hex.EncodeToString(sum[:]) {
+				t.Errorf("child read of %s carries %s, want the digest of %q\n%s", path, got, want.content, wiPathReport(rc, path))
+			}
 		}
 	case 1:
 		u := entries[0]
