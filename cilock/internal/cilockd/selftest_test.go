@@ -197,9 +197,13 @@ func TestCD26_AmbiguousSelfTestIsRetriedOnAFreshPair(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			calls := 0
-			pairs := map[string]bool{}
+			// Keyed on the conn, not its address: once a pair closes the
+			// kernel may hand its ephemeral port to the next pair, so two
+			// fresh pairs can share a LocalAddr. The map holds the pointers,
+			// so distinct pairs never compare equal.
+			pairs := map[*net.TCPConn]bool{}
 			err := selfTestSettled(context.Background(), func(client, _ *net.TCPConn) error {
-				pairs[client.LocalAddr().String()] = true
+				pairs[client] = true
 				calls++
 				return c.answers[calls-1]
 			})
