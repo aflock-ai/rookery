@@ -104,6 +104,13 @@ func (w writerSnapshot) lifetime() fileID {
 	return w.id
 }
 
+// apart reports whether w and o are creditable views of two files (another
+// inode, or another lifetime of its number). merge would make them absent,
+// though each may be credited on its own, so the recorder keeps them apart.
+func (w writerSnapshot) apart(o writerSnapshot) bool {
+	return w.creditable() && o.creditable() && (w.id != o.id || w.lifetime() != o.lifetime())
+}
+
 // merge is the view of an UnhashedOpen that stands for two opens of one path
 // by one process: creditable only when both were, on the same inode. An
 // outsider that renames its own file over the path the build created makes

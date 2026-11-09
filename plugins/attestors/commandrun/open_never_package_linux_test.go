@@ -94,3 +94,42 @@ func TestCountUnhashedOpens(t *testing.T) {
 		t.Fatalf("countUnhashedOpens = %d, %d; want 2 counted, 1 pseudo-filesystem", total, pseudo)
 	}
 }
+
+// A namespace descriptor (open("/proc/self/ns/user")) is an nsfs inode, which
+// the kernel makes S_IFREG, and its kernel name is d_dname's "user:[N]", with
+// no leading slash, so it was joined to the cwd and recorded as a regular file
+// gone before the hasher reached it: buildah's ".../t1-make/user:[4026532381]"
+// in training run main-1109, an opens-unhashed gap. nsfs is mounted nowhere a
+// mount table shows (one internal mount), so its device is read from a
+// namespace file of cilock's own, and a file on it is kernel-generated
+// content, never a package file.
+//
+// From the attacker's side the device decides, never the name: a regular file
+// named like a namespace on a real filesystem is still a file read, a gap
+// until hashed.
+func TestANamespaceDescriptorIsAPseudoFilesystemOpen(t *testing.T) {
+	var st unix.Stat_t
+	if err := unix.Stat("/proc/self/ns/user", &st); err != nil {
+		t.Skipf("no user namespace file: %v", err)
+	}
+	pseudo := readPseudoFSDevs()
+	if pseudo[st.Dev] != "nsfs" {
+		t.Fatalf("readPseudoFSDevs()[%d] = %q, want nsfs (%v)", st.Dev, pseudo[st.Dev], pseudo)
+	}
+	for _, tc := range []struct {
+		name       string
+		ev         ebpf.OpenatEvent
+		wantReason string
+	}{
+		{"nsfs descriptor", ebpf.OpenatEvent{Path: "/work/t1-make/user:[4026532381]", Mode: syscall.S_IFREG | 0o444, Dev: st.Dev}, reasonPseudoFS + " (nsfs)"},
+		{"a file named like one on a real filesystem", ebpf.OpenatEvent{Path: "/work/t1-make/user:[4026532381]", Mode: syscall.S_IFREG | 0o644, Dev: unix.Mkdev(253, 1)}, reasonFanotifyAuthoritative},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := tc.ev
+			res, ok := noFdOpenRecordEvent(&ev, pseudo)
+			if !ok || !strings.HasPrefix(res.Reason, tc.wantReason) {
+				t.Fatalf("noFdOpenRecordEvent = %+v, %v; want a record with reason prefix %q", res, ok, tc.wantReason)
+			}
+		})
+	}
+}

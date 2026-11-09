@@ -1107,6 +1107,11 @@ func (pctx *ptraceContext) findUnhashed(rec *ProcessInfo, path string, match fun
 	return x.find(rec.UnhashedOpens, path, match)
 }
 
+// maxWriterViewsPerPath bounds the UnhashedOpens one process keeps for one
+// path, one per file it reached that the born ledger may credit: past it, the
+// last entry stands for every further file, uncreditable.
+const maxWriterViewsPerPath = 8
+
 func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashResult) recordOutcome {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
@@ -1217,22 +1222,24 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 		// Avoid recording the same (path, reason) twice — gcc opens
 		// /tmp/cc.s many times from many processes; one UnhashedOpen
 		// per path per process is enough signal.
-		alreadyRecorded := false
-		if i := pctx.findUnhashed(procInfo, res.Path, nil); i >= 0 {
-			alreadyRecorded = true
-			// The one entry stands for every open of the path by this
-			// process, so it keeps the weaker of the two ledger views.
+		//
+		// An entry stands for every open of the path by this process that
+		// reached its file, keeping the weaker of the ledger views. Two
+		// creditable views of two files (cargo's journal, created and
+		// unlinked twice) are two entries, each judged by its own file;
+		// any other view joins the first entry, and the last of
+		// maxWriterViewsPerPath takes every further file.
+		view := writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}, gen: ev.Gen}
+		seen := 0
+		if i := pctx.findUnhashed(procInfo, res.Path, func(u *UnhashedOpen) bool {
+			seen++
+			return !u.writer.apart(view) || seen >= maxWriterViewsPerPath
+		}); i >= 0 {
 			u := &procInfo.UnhashedOpens[i]
-			u.writer = u.writer.merge(writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}, gen: ev.Gen})
-		}
-		if alreadyRecorded {
+			u.writer = u.writer.merge(view)
 			outcome = recordOutcomeSilentByDedup
 		} else {
-			procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{
-				Path:   res.Path,
-				Reason: res.Reason,
-				writer: writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}, gen: ev.Gen},
-			})
+			procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: res.Path, Reason: res.Reason, writer: view})
 			outcome = recordOutcomeUnhashedAdded
 		}
 	}
@@ -1793,13 +1800,24 @@ func parsePseudoFSDevs(r io.Reader) pseudoFSDevs {
 
 // readPseudoFSDevs is parsePseudoFSDevs over this process's mount table;
 // empty when it cannot be read, so every open is then judged by its path.
+// nsfs is added from a namespace file of this process: its one superblock is
+// an internal mount no mount table lists, and every namespace descriptor (an
+// S_IFREG inode, named "user:[N]" by the kernel) is on it.
 func readPseudoFSDevs() pseudoFSDevs {
-	f, err := os.Open("/proc/self/mountinfo")
-	if err != nil {
-		return pseudoFSDevs{}
+	out := pseudoFSDevs{}
+	if f, err := os.Open("/proc/self/mountinfo"); err == nil {
+		out = parsePseudoFSDevs(f)
+		_ = f.Close()
 	}
-	defer func() { _ = f.Close() }()
-	return parsePseudoFSDevs(f)
+	var st unix.Stat_t
+	var fs unix.Statfs_t
+	const ns = "/proc/self/ns/mnt"
+	if unix.Statfs(ns, &fs) == nil && fs.Type == unix.NSFS_MAGIC && unix.Stat(ns, &st) == nil {
+		if _, listed := out[st.Dev]; !listed {
+			out[st.Dev] = "nsfs"
+		}
+	}
+	return out
 }
 
 // noFdOpenRecordEvent is noFdOpenRecord with the kernel's own identity of

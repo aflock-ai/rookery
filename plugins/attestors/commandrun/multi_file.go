@@ -147,12 +147,30 @@ func (p *ProcessInfo) pathReplacedReason(path string, multi, reused bool, number
 		if sameFile(o.id, from, reused || numbers[[2]uint64{from.dev, from.ino}]) {
 			continue
 		}
+		if p.creditedFile(path, o.id, reused || numbers[[2]uint64{o.id.dev, o.id.ino}]) {
+			continue
+		}
 		if o.id.dev == from.dev && o.id.ino == from.ino {
 			return fmt.Sprintf("%s: this process opened dev %d ino %d gen %d under this name, a reused inode number; the digest is of gen %d (0: unknown)", reasonPathReplaced, o.id.dev, o.id.ino, o.id.gen, from.gen)
 		}
 		return fmt.Sprintf("%s: this process opened dev %d ino %d under this name; the digest is of dev %d ino %d", reasonPathReplaced, o.id.dev, o.id.ino, from.dev, from.ino)
 	}
 	return ""
+}
+
+// creditedFile reports whether p's reads of path through file id are of
+// bytes the build wrote: p's unhashed open of the path that reached id stayed
+// unhashed and the born ledger credited it build-written (every writer of the
+// file was the build's, and a traced write of it was seen). Those reads are
+// accounted for by that credit, not by the path's digest, so the name leading
+// to another file as well does not make them path-replaced. cgo's link creates
+// a.out, the external linker replaces it, and link reads both (#18055). A
+// credit voided by a reused number (voidAmbiguousWriterCredits, which runs
+// first) or of another file accounts for nothing.
+func (p *ProcessInfo) creditedFile(path string, id fileID, reused bool) bool {
+	return slices.ContainsFunc(p.UnhashedOpens, func(u UnhashedOpen) bool {
+		return u.Path == path && u.writer.credited && sameFile(id, u.writer.lifetime(), reused)
+	})
 }
 
 // boundOpenDigest is the digest fanotify took for p's opens of path, when

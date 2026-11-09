@@ -19,6 +19,7 @@ package commandrun
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -137,12 +138,14 @@ func TestApplyWriterVerdicts_CopiesCapture(t *testing.T) {
 	}
 }
 
-// One UnhashedOpen stands for every open of its path by its process
-// (recordEBPFOpenat keeps one per path). It can be credited only when every
-// one of those opens was creditable on the same inode: an outsider that
-// renames its own file over the path the build created makes the build's
-// next open of the path read another inode, and the entry must not keep the
-// first open's CREATED_NOW.
+// One UnhashedOpen stands for every open of its path by its process that
+// reached one file, or that cannot be told apart (recordEBPFOpenat). It can
+// be credited only when every one of those opens was creditable on the same
+// inode: an outsider that renames its own file over the path the build
+// created makes the build's next open of the path read another inode, which
+// the ledger never saw born (absent), and the entry must not keep the first
+// open's CREATED_NOW. Two creditable opens of two files are two entries,
+// each judged by its own file (TestTwoFilesUnderANameAreJudgedApart).
 func TestRecordEBPFOpenat_DedupKeepsTheWeakerWriterSnapshot(t *testing.T) {
 	open := func(pctx *ptraceContext, state uint8, ino uint64) {
 		ev := &ebpf.OpenatEvent{PID: 100, TGID: 100, PPID: 1, Path: "/work/out.bin", Dev: 0x801, Ino: ino, Gen: 1, WriterState: state}
@@ -156,7 +159,6 @@ func TestRecordEBPFOpenat_DedupKeepsTheWeakerWriterSnapshot(t *testing.T) {
 	}{
 		{"same inode, both creditable", ebpf.WriterStateCreatedNow, ebpf.WriterStateCleanAtOpen, 42, ebpf.WriterStateCreatedNow},
 		{"renamed over: another inode, absent", ebpf.WriterStateCreatedNow, ebpf.WriterStateAbsent, 43, ebpf.WriterStateAbsent},
-		{"renamed over: another inode, also born", ebpf.WriterStateCreatedNow, ebpf.WriterStateCleanAtOpen, 43, ebpf.WriterStateAbsent},
 		{"same inode, tainted at the second open", ebpf.WriterStateCleanAtOpen, ebpf.WriterStateTaintedAtOpen, 42, ebpf.WriterStateTaintedAtOpen},
 		{"first open uncreditable stays so", ebpf.WriterStateAbsent, ebpf.WriterStateCreatedNow, 42, ebpf.WriterStateAbsent},
 		{"second open unsupported", ebpf.WriterStateCreatedNow, ebpf.WriterStateUnsupportedFS, 42, ebpf.WriterStateUnsupportedFS},
@@ -390,17 +392,80 @@ func TestANogenKeyedReadIsMatchedByItsOwnGeneration(t *testing.T) {
 	}
 }
 
-// Two opens of one path by one process that reached two lifetimes of one
-// ext4 number share the nogen ledger key; the deduplicated entry stands for
-// both, so it is credited for neither.
-func TestDedupOfTwoLifetimesUnderANogenKeyIsAbsent(t *testing.T) {
-	pctx := newDigestTestContext(t)
-	for _, gen := range []uint32{7, 8} {
-		ev := &ebpf.OpenatEvent{PID: 100, TGID: 100, PPID: 1, Path: "/work/out.bin", Dev: 0x801, Ino: 42,
-			Gen: gen, BornGen: 0, WriterState: ebpf.WriterStateCreatedNow}
-		recordEBPFOpenat(pctx, ev, fanotifyAuthoritativeResult(ev.Path))
+// Two opens of one path by one process that reached two files (cargo's
+// .global-cache-journal, created, written and unlinked twice by one cargo in
+// t1-make/t02 of training run main-1109) were one entry, whose one ledger view
+// could speak for neither file, so a read of nothing but the build's own
+// writes stayed a gap. Each file is now an entry of its own, judged by its own
+// ledger key and its own observed writes. Two lifetimes of one ext4 number
+// share the nogen key, and every outside write to any inode that bore the
+// number taints that key for the rest of the trace (born_on_open: "it never
+// clears it"), so its clean answer holds for both.
+//
+// From the attacker's side: an outsider's write to either file, a lifetime no
+// traced write covers, or a file the ledger never saw born leaves a gap; a
+// view the ledger could not vouch for merges into the entry and takes it
+// down; and a name reopened on file after file stops splitting at
+// maxWriterViewsPerPath, its last entry uncreditable.
+func TestTwoFilesUnderANameAreJudgedApart(t *testing.T) {
+	on := ebpf.WritersCapture{Mode: ebpf.WritersModeBornLedger, MissesMeasured: true}
+	type open struct {
+		ino   uint64
+		gen   uint32
+		state uint8
 	}
-	if got := pctx.processes[100].UnhashedOpens[0].writer.state; got != ebpf.WriterStateAbsent {
-		t.Fatalf("merged writer state = %d, want absent (%d)", got, ebpf.WriterStateAbsent)
+	run := func(opens []open, clean bool, wrote ...fileID) []bool {
+		t.Helper()
+		pctx := newDigestTestContext(t)
+		for _, o := range opens {
+			ev := &ebpf.OpenatEvent{PID: 100, TGID: 100, PPID: 1, Path: "/work/.global-cache-journal", Dev: 0x801, Ino: o.ino,
+				Gen: o.gen, BornGen: 0, WriterState: o.state}
+			recordEBPFOpenat(pctx, ev, fanotifyAuthoritativeResult(ev.Path))
+		}
+		for _, id := range wrote {
+			pctx.processes[100].noteWritten(id, time.Time{})
+		}
+		applyWriterVerdicts(pctx.processes, on, func(uint64, uint64, uint32) (bool, bool, error) { return true, clean, nil })
+		credited := make([]bool, 0, len(pctx.processes[100].UnhashedOpens))
+		for _, u := range pctx.processes[100].UnhashedOpens {
+			credited = append(credited, u.writer.credited)
+		}
+		return credited
+	}
+	created, cleanAt := ebpf.WriterStateCreatedNow, ebpf.WriterStateCleanAtOpen
+	gen7, gen8, other := fileID{dev: 0x801, ino: 42, gen: 7}, fileID{dev: 0x801, ino: 42, gen: 8}, fileID{dev: 0x801, ino: 43, gen: 3}
+	for _, c := range []struct {
+		name  string
+		opens []open
+		clean bool
+		wrote []fileID
+		want  []bool
+	}{
+		{"one number reused, both lifetimes written", []open{{42, 7, created}, {42, 8, created}}, true, []fileID{gen7, gen8}, []bool{true, true}},
+		{"two numbers, both written", []open{{42, 7, created}, {43, 3, created}}, true, []fileID{gen7, other}, []bool{true, true}},
+		{"each file opened twice", []open{{42, 7, created}, {42, 7, cleanAt}, {42, 8, created}, {42, 8, cleanAt}}, true, []fileID{gen7, gen8}, []bool{true, true}},
+		{"an outsider wrote one of them: the key is tainted", []open{{42, 7, created}, {42, 8, created}}, false, []fileID{gen7, gen8}, []bool{false, false}},
+		{"no traced write of the second lifetime", []open{{42, 7, created}, {42, 8, created}}, true, []fileID{gen7}, []bool{true, false}},
+		{"the second open tainted at open", []open{{42, 7, created}, {42, 8, ebpf.WriterStateTaintedAtOpen}}, true, []fileID{gen7, gen8}, []bool{false}},
+		{"an outsider's file renamed over the name", []open{{42, 7, created}, {43, 3, ebpf.WriterStateAbsent}}, true, []fileID{gen7}, []bool{false}},
+		{"a later open of the first file tainted", []open{{42, 7, created}, {42, 8, created}, {42, 7, ebpf.WriterStateTaintedAtOpen}}, true, []fileID{gen7, gen8}, []bool{false, true}},
+		{"generations unknown: the lifetimes cannot be told apart", []open{{42, 0, created}, {42, 0, created}}, true, []fileID{gen7, gen8}, []bool{false}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := run(c.opens, c.clean, c.wrote...); !slices.Equal(got, c.want) {
+				t.Fatalf("credited per entry = %v, want %v", got, c.want)
+			}
+		})
+	}
+
+	many := make([]open, 0, maxWriterViewsPerPath+3)
+	wrote := make([]fileID, 0, maxWriterViewsPerPath+3)
+	for i := range maxWriterViewsPerPath + 3 {
+		many = append(many, open{42, uint32(10 + i), created})
+		wrote = append(wrote, fileID{dev: 0x801, ino: 42, gen: uint32(10 + i)})
+	}
+	got := run(many, true, wrote...)
+	if len(got) != maxWriterViewsPerPath || slices.Contains(got[:len(got)-1], false) || got[len(got)-1] {
+		t.Fatalf("credited per entry = %v, want %d entries, all but the last credited", got, maxWriterViewsPerPath)
 	}
 }

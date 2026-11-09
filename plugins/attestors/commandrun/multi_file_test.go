@@ -17,6 +17,7 @@ package commandrun
 
 import (
 	"crypto"
+	"slices"
 	"strings"
 	"testing"
 
@@ -380,5 +381,71 @@ func TestAByNumberCreditIsVoidedByAReuse(t *testing.T) {
 	}
 	if !procs[0].UnhashedOpens[1].writer.credited {
 		t.Fatal("a credit matched by generation was voided")
+	}
+}
+
+// cgo's link (#18055, lane 8): it creates /tmp/go-build*/b001/exe/a.out
+// O_RDWR (file X), the external linker replaces the name with its own output
+// (file Y), and link reads that back. The digest is Y's; the reads through
+// X are of bytes link wrote itself, which the born ledger credited on the
+// unhashed open X left. Those reads are accounted for, so the name leading
+// to two files is no gap. Training run main-1109: 3 of the 4 non-container
+// binaries still refused were this read.
+//
+// From the attacker's side: the credit is what excuses X, so every way an
+// outsider can touch X or the name must leave the gap. An outsider write to X
+// (the ledger tainted it: no credit), a credit voided by a reused number, a
+// credit of another file than the one the read reached, and a read of a
+// third file nobody credited all stay path-replaced.
+func TestAReadOfTheBuildsOwnFileUnderAReplacedNameIsNotPathReplaced(t *testing.T) {
+	const name = "/tmp/go-build1/b001/exe/a.out"
+	x, y, z := fileID{dev: 1, ino: 92, gen: 5}, fileID{dev: 1, ino: 927, gen: 6}, fileID{dev: 1, ino: 931, gen: 7}
+	d := cryptoutil.DigestSet{{Hash: crypto.SHA256}: "aa"}
+	link := func(w writerSnapshot, reads ...fileID) []ProcessInfo {
+		p := ProcessInfo{ProcessID: 1, OpenedFiles: map[string]cryptoutil.DigestSet{name: d}, openOrder: map[string][]openOrder{},
+			UnhashedOpens: []UnhashedOpen{{Path: name, Reason: "fanotify-authoritative: eBPF openat content hash skipped (fanotify holds the digest)", writer: w}}}
+		p.openOrder[name] = append(p.openOrder[name], openOrder{read: true, write: true, created: true, id: x})
+		for _, id := range reads {
+			p.openOrder[name] = append(p.openOrder[name], openOrder{read: true, id: id})
+		}
+		p.noteDigestFrom(name, y)
+		return []ProcessInfo{p}
+	}
+	credit := writerSnapshot{state: writerStateCreatedNow, id: fileID{dev: 1, ino: 92}, gen: 5, credited: true}
+	replaced := func(procs []ProcessInfo) bool {
+		return slices.ContainsFunc(procs[0].UnhashedOpens, func(u UnhashedOpen) bool { return strings.HasPrefix(u.Reason, reasonPathReplaced) })
+	}
+
+	procs := link(credit, y)
+	markMultiFileReads(procs, multiFilePaths(procs, nil), fanotifyReuse{})
+	if replaced(procs) {
+		t.Fatalf("link's read-back of its own credited file is path-replaced: %+v", procs[0].UnhashedOpens)
+	}
+
+	tainted := credit
+	tainted.credited = false
+	otherFile := credit
+	otherFile.id, otherFile.gen = fileID{dev: 1, ino: 93}, 5
+	otherLifetime := credit
+	otherLifetime.gen = 4
+	for _, c := range []struct {
+		name  string
+		w     writerSnapshot
+		fan   fanotifyReuse
+		reads []fileID
+	}{
+		{"an outsider wrote X: the ledger credits nothing", tainted, fanotifyReuse{}, []fileID{y}},
+		{"the credit is of another inode", otherFile, fanotifyReuse{}, []fileID{y}},
+		{"the credit is of another lifetime of X's number", otherLifetime, fanotifyReuse{}, []fileID{y}},
+		{"X's number was reused and the credit stood on it alone", writerSnapshot{state: writerStateCreatedNow, id: fileID{dev: 1, ino: 92}, credited: true, byNumber: true}, fanotifyReuse{numbers: map[[2]uint64]bool{{1, 92}: true}}, []fileID{y}},
+		{"a third file read under the name", credit, fanotifyReuse{}, []fileID{y, z}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			procs := link(c.w, c.reads...)
+			markMultiFileReads(procs, multiFilePaths(procs, nil), c.fan)
+			if !replaced(procs) {
+				t.Fatalf("no path-replaced gap: %+v", procs[0].UnhashedOpens)
+			}
+		})
 	}
 }
