@@ -181,6 +181,67 @@ func TestMatchGlob(t *testing.T) {
 	}
 }
 
+func TestMatchesUnder(t *testing.T) {
+	for _, c := range []struct {
+		g, dir string
+		want   bool
+	}{
+		{"vendor/**/*.go", "vendor", true},
+		{"**/*.go", "a/b", true},
+		{"cmd/**", "cmd", true},
+		{"cmd/*", "cmd", true},
+		{"cmd/*", "cmd/a", false},
+		{"*.go", "vendor", false},
+		{"lib/*.go", "vendor", false},
+		{"vendor/x/*.go", "vendor", true},
+		{"vendor/x/*.go", "vendor/y", false},
+		{"go.mod", "go.mod", false},
+	} {
+		if got := MatchesUnder(c.g, c.dir); got != c.want {
+			t.Errorf("MatchesUnder(%q, %q) = %v, want %v", c.g, c.dir, got, c.want)
+		}
+	}
+}
+
+// A submodule covered only through a descendant glob (vendor/**/*.go, which
+// the gitlink entry vendor itself does not match) is in the digest: moving
+// its pin, or retargeting a directory symlink there, moves the digest
+// (Codex, #18093 round 5). A gitlink no glob reaches stays out.
+func TestDigestBindsAGitlinkUnderADescendantGlob(t *testing.T) {
+	p := Policy{Targets: []Target{{Name: "api", Inputs: []string{"vendor/**/*.go", "go.mod"}, Command: []string{"go", "build"}, Product: "api"}}}
+	tree := func(mode, pin, otherPin string) []TreeFile {
+		return []TreeFile{
+			{Path: "go.mod", Mode: "100644", Blob: blob1},
+			{Path: "vendor", Mode: mode, Blob: pin},
+			{Path: "tools", Mode: "160000", Blob: otherPin},
+		}
+	}
+	sum := func(tr []TreeFile) Digest {
+		t.Helper()
+		d, err := Digests(repoA, p, tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d["api"]
+	}
+	base := sum(tree("160000", blob1, blob1))
+	if base.Files != 2 {
+		t.Fatalf("files = %d, want go.mod and the vendor gitlink", base.Files)
+	}
+	if sum(tree("160000", blob2, blob1)) == base {
+		t.Error("moving the vendor submodule pin left the digest unchanged")
+	}
+	if sum(tree("120000", blob1, blob1)) == base {
+		t.Error("vendor turning into a symlink left the digest unchanged")
+	}
+	if sum(tree("120000", blob1, blob1)) == sum(tree("120000", blob2, blob1)) {
+		t.Error("retargeting the vendor symlink left the digest unchanged")
+	}
+	if sum(tree("160000", blob1, blob2)) != base {
+		t.Error("a submodule no glob reaches moved the digest")
+	}
+}
+
 func TestValidateRefuses(t *testing.T) {
 	ok := Target{Name: "a", Inputs: []string{"**"}, Command: []string{"make"}, Product: "out"}
 	with := func(f func(*Target)) Policy {

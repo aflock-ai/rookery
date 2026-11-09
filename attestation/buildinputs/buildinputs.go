@@ -92,6 +92,70 @@ func (t Target) Covers(p string) bool {
 	return slices.ContainsFunc(t.Inputs, func(g string) bool { return MatchGlob(g, p) })
 }
 
+// Binds reports whether tree entry f is in t's digest: a covered path, or a
+// gitlink or symlink a glob can reach through. Git tracks a submodule as one
+// gitlink entry and a directory symlink as one link entry, never the files
+// under them, so a glob like vendor/**/*.go selects files the build reads
+// there but not the entry that decides what they are. Without the entry,
+// moving the pin or the link leaves the digest where it was.
+func (t Target) Binds(f TreeFile) bool {
+	if t.Covers(f.Path) {
+		return true
+	}
+	if f.Mode != "160000" && f.Mode != "120000" {
+		return false
+	}
+	return slices.ContainsFunc(t.Inputs, func(g string) bool { return MatchesUnder(g, f.Path) })
+}
+
+// MatchesUnder reports whether a glob can match some path strictly under
+// directory dir. It runs the glob's segments as an automaton over dir's
+// segments; a state short of the glob's end once dir is consumed has at least
+// one more segment to match, and every segment Validate accepts matches some
+// name.
+func MatchesUnder(pattern, dir string) bool {
+	pat := strings.Split(pattern, "/")
+	states := globClosure(pat, map[int]bool{0: true})
+	for _, seg := range strings.Split(dir, "/") {
+		states = globStep(pat, states, seg)
+	}
+	for i := range states {
+		if i < len(pat) {
+			return true
+		}
+	}
+	return false
+}
+
+// globStep is the states after one more segment: a ** keeps its state, a
+// segment that matches moves past it.
+func globStep(pat []string, states map[int]bool, seg string) map[int]bool {
+	next := map[int]bool{}
+	for i := range states {
+		switch {
+		case i >= len(pat):
+		case pat[i] == "**":
+			next[i] = true
+		default:
+			if ok, err := path.Match(pat[i], seg); err == nil && ok {
+				next[i+1] = true
+			}
+		}
+	}
+	return globClosure(pat, next)
+}
+
+// globClosure adds, for every state at a **, the state past it (** takes
+// zero segments).
+func globClosure(pat []string, states map[int]bool) map[int]bool {
+	for i := range pat {
+		if states[i] && pat[i] == "**" {
+			states[i+1] = true
+		}
+	}
+	return states
+}
+
 // MatchGlob reports whether a repository path matches a glob: * and ? match
 // within one segment, ** matches any number of segments. A malformed segment
 // matches nothing; Validate refuses one before it gets here. It runs in
@@ -301,7 +365,7 @@ func Digests(repository string, p Policy, tree []TreeFile) (map[string]Digest, e
 func digest(repository string, t Target, sortedTree []TreeFile, deps map[string]string) Digest {
 	var files []TreeFile
 	for _, f := range sortedTree {
-		if t.Covers(f.Path) {
+		if t.Binds(f) {
 			files = append(files, f)
 		}
 	}
