@@ -1,0 +1,43 @@
+apiVersion: cilock.detection/v0.1
+name: haskell-build
+description: "Records the Haskell units (cabal/stack unit ids) a GHC-built product links, read from the product's bytes, plus the GHC version that compiled it."
+
+category: [build]
+
+upstream:
+  name: Glasgow Haskell Compiler
+  source: "https://www.haskell.org/ghc/"
+  license: BSD-3-Clause
+  vendor: GHC developers
+
+recommended_trace: full
+
+# Fires on a direct cabal/stack/ghc build, or on any command run inside a
+# cabal or stack project. haskell-build reports nothing when no product
+# carries a unit id, so attaching broadly is safe.
+pre:
+  match:
+    any_of:
+      - argv_prefix: ["cabal", "build"]
+      - argv_prefix: ["cabal", "install"]
+      - argv_prefix: ["stack", "build"]
+      - argv_prefix: ["stack", "install"]
+      - argv_prefix: ["ghc"]
+      - file_exists: "cabal.project"
+      - file_exists: "stack.yaml"
+
+contract:
+  tier: extended
+  predicate_type: https://aflock.ai/attestations/haskell-build/v0.1
+  run_type: postproduct
+  stability:
+    level: stable
+    notes: "A deterministic parse of each product's own bytes: products are visited in sorted path order and units are sorted by id. No timestamps, hostnames or tool output are embedded, so the same products give the same predicate."
+  subjects:
+    - prefix: "binary:"
+      description: "each product that carries at least one Haskell unit id, keyed binary:<product path> and digested over the bytes that were parsed"
+  schema_required: true
+  credentials: []
+
+llm_hints:
+  on_match: "Haskell build observed. The haskell-build attestor lists the unit ids each product actually links, read from GHC's constructor descriptions (which survive strip), and the GHC version from its .comment section."

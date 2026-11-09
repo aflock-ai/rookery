@@ -44,6 +44,7 @@ import (
 	_ "github.com/aflock-ai/rookery/plugins/attestors/gitlab-review"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/go-build"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/govulncheck"
+	_ "github.com/aflock-ai/rookery/plugins/attestors/haskell-build"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/inclusion-proof"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/inspec"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/instruction-file"

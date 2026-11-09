@@ -1,0 +1,105 @@
+{
+  "name": "haskell-build",
+  "source": "attestor-backed",
+  "description": "The cilock haskell-build attestor lists the Haskell units (cabal and stack unit ids) each GHC-built product links, read from the product's own bytes, plus the GHC version that compiled it.",
+  "title": "haskell-build",
+  "sidebarPosition": 62,
+  "examplesRepo": null,
+  "categories": [
+    "build"
+  ],
+  "primaryCategory": "build",
+  "upstream": {
+    "name": "Glasgow Haskell Compiler",
+    "source": "https://www.haskell.org/ghc/",
+    "license": "BSD-3-Clause",
+    "vendor": "GHC developers"
+  },
+  "gates": [
+    "pre"
+  ],
+  "recommendedTrace": "full",
+  "triggers": [
+    {
+      "gate": "pre",
+      "kind": "argv_prefix",
+      "value": "cabal build"
+    },
+    {
+      "gate": "pre",
+      "kind": "argv_prefix",
+      "value": "cabal install"
+    },
+    {
+      "gate": "pre",
+      "kind": "argv_prefix",
+      "value": "stack build"
+    },
+    {
+      "gate": "pre",
+      "kind": "argv_prefix",
+      "value": "stack install"
+    },
+    {
+      "gate": "pre",
+      "kind": "argv_prefix",
+      "value": "ghc"
+    },
+    {
+      "gate": "pre",
+      "kind": "file_exists",
+      "value": "cabal.project"
+    },
+    {
+      "gate": "pre",
+      "kind": "file_exists",
+      "value": "stack.yaml"
+    }
+  ],
+  "emitsFormats": [],
+  "emittedBy": [],
+  "warnings": [],
+  "llmHints": {
+    "on_match": "Haskell build observed. The haskell-build attestor lists the unit ids each product actually links, read from GHC's constructor descriptions (which survive strip), and the GHC version from its .comment section."
+  },
+  "predicateType": "https://aflock.ai/attestations/haskell-build/v0.1",
+  "runType": "postproduct",
+  "defaultOn": false,
+  "runExample": "cilock run -- cabal build .",
+  "detectionCommand": "cilock plan --format=json -- cabal build [...]",
+  "positiveSetup": "Invoke cilock with argv starting \"cabal build\"",
+  "negativeSetup": "Invoke cilock with unrelated argv (e.g. `echo unrelated`)",
+  "docSections": [
+    {
+      "slug": "overview",
+      "title": "Overview",
+      "markdown": "Reads each of the step's products and records which Haskell units are linked into it, and the GHC version that compiled it."
+    },
+    {
+      "slug": "what-it-captures",
+      "title": "What it captures",
+      "markdown": "## What it captures\n\nThe attestor runs after products are recorded. A cabal or stack build reads every library in its build plan, so a list of files the build opened says what was available, not what ended up in the program. GHC writes the unit id of each linked library into the executable in two places:\n\n- constructor descriptions, `<unit id>:<Module>:<Constructor>`, which `strip` keeps;\n- z-encoded symbol names such as `aesonzm2zi3zi2zi0zm<hash>_DataziAeson_...`, which `strip` removes.\n\nThis version reads the constructor descriptions only. Symbol-table evidence is planned.\n\nEach product is read once and parsed as ELF; the same bytes are parsed and digested, so the unit list is bound to the subject digest. Constructor descriptions are read only from allocated, non-executable data sections, and the GHC version only from the `.ident` string GHC writes into `.comment`. A file that is not ELF is never evidence, whatever strings it holds.\n\nFields (the `json` tags on `Attestor`, `BinaryInfo` and `Unit`):\n\n- `binaries[]`, sorted by `path`, one per product that carries at least one unit id:\n  - `path`: the product, relative to the working directory.\n  - `ghc_version`: from GHC's `.ident` string in `.comment`, e.g. `9.6.7`; empty when absent.\n  - `units[]`, sorted by `id`:\n    - `id`: the full unit id, e.g. `aeson-2.3.2.0-a931bef6…` (cabal store), `aeson-2.1.2.1-7OPvzW6QotrC573yNTjjB7` (stack), or `containers-0.6.7` (a GHC boot package).\n    - `name`, `version`: parsed from the id.\n    - `evidence`: `con_desc`, the only kind this version reads.\n- `skipped_non_haskell[]`: products that are not ELF executables or shared objects, or ELF files with no unit id.\n- `skipped_unsupported_format[]`: Mach-O and PE products, which this version does not parse.\n- `skipped_unreadable[]`: products that could not be read.\n- `skipped_too_large[]`: products over 2 GiB, not scanned.\n\nWired-in units that GHC records without a version (`base`, `ghc-prim`, `ghc-bignum`) are not listed."
+    },
+    {
+      "slug": "when-to-use",
+      "title": "When to use",
+      "markdown": "## When to use\n\nOn any step that runs `cabal build`, `cabal install`, `stack build` or `ghc`. `strip` does not change what it reads. Auto-detection attaches it on those commands, or when the working directory has a `cabal.project` or `stack.yaml`."
+    },
+    {
+      "slug": "flags",
+      "title": "Flags",
+      "markdown": "## Flags\n\nNone."
+    },
+    {
+      "slug": "output-shape",
+      "title": "Output shape",
+      "markdown": "## Output shape\n\n```json\n{\n  \"binaries\": [\n    {\n      \"path\": \"dist/app\",\n      \"ghc_version\": \"9.6.7\",\n      \"units\": [\n        { \"id\": \"aeson-2.3.2.0-a931bef6…\", \"name\": \"aeson\", \"version\": \"2.3.2.0\", \"evidence\": [\"con_desc\"] },\n        { \"id\": \"containers-0.6.7\", \"name\": \"containers\", \"version\": \"0.6.7\", \"evidence\": [\"con_desc\"] }\n      ]\n    }\n  ],\n  \"skipped_non_haskell\": [\"dist/app.sha256\"]\n}\n```\n\nSubjects: `binary:<path>` for each product listed in `binaries`."
+    },
+    {
+      "slug": "gotchas",
+      "title": "Gotchas",
+      "markdown": "## Gotchas\n\n- **It needs products.** With no products (for example under `cilock attest`) it records an empty predicate and no error.\n- **Products only.** A cabal store or Nix store outside the working directory is not a product, so a build that only populated a store records nothing here.\n- **Linux binaries only.** macOS (Mach-O) and Windows (PE) products are listed in `skipped_unsupported_format`, not read.\n- **A unit with no constructors is invisible.** A library that contributes only functions leaves no constructor description, so this version does not list it. In a measured aeson build, six of the store units (QuickCheck among them) appear only in symbol names."
+    }
+  ],
+  "hasDoc": true
+}

@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 163,
-  "withDoc": 67,
+  "count": 164,
+  "withDoc": 68,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -1071,6 +1071,19 @@
       ],
       "predicateType": null,
       "runType": null,
+      "hasDoc": true
+    },
+    {
+      "name": "haskell-build",
+      "source": "attestor-backed",
+      "categories": [
+        "build"
+      ],
+      "primaryCategory": "build",
+      "description": "The cilock haskell-build attestor lists the Haskell units (cabal and stack unit ids) each GHC-built product links, read from the product's own bytes, plus the GHC version that compiled it.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/haskell-build/v0.1",
+      "runType": "postproduct",
       "hasDoc": true
     },
     {

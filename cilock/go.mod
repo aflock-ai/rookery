@@ -66,6 +66,8 @@ replace github.com/aflock-ai/rookery/plugins/attestors/gitlab => ../plugins/atte
 
 replace github.com/aflock-ai/rookery/plugins/attestors/go-build => ../plugins/attestors/go-build
 
+replace github.com/aflock-ai/rookery/plugins/attestors/haskell-build => ../plugins/attestors/haskell-build
+
 replace github.com/aflock-ai/rookery/plugins/attestors/govulncheck => ../plugins/attestors/govulncheck
 
 replace github.com/aflock-ai/rookery/plugins/attestors/inclusion-proof => ../plugins/attestors/inclusion-proof
@@ -201,6 +203,7 @@ require (
 	github.com/aflock-ai/rookery/plugins/attestors/gitlab-review v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/go-build v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/govulncheck v0.0.0-00010101000000-000000000000
+	github.com/aflock-ai/rookery/plugins/attestors/haskell-build v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/inclusion-proof v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/inspec v0.0.0-00010101000000-000000000000
 	github.com/aflock-ai/rookery/plugins/attestors/instruction-file v0.0.0-00010101000000-000000000000

@@ -33,14 +33,16 @@ import (
 // is neither fixture-proven, listed here, nor classified liveOnly — so a new
 // contracted-but-unproven attestor can't ride green silently.
 //
-// It is currently EMPTY: every contracted attestor is either fixture-proven or
-// liveOnly. (nessus was REMOVED from the catalog — a real .nessus needs a live
-// Tenable plugin feed we can't obtain in CI, and an attestor we can't prove
-// from real output does not belong in a "proven from real runs" catalog. The
-// headless curl record path is preserved in git history if it ever returns.)
+// Every other contracted attestor is fixture-proven or liveOnly. (nessus was
+// REMOVED from the catalog — a real .nessus needs a live Tenable plugin feed
+// we can't obtain in CI, and an attestor we can't prove from real output does
+// not belong in a "proven from real runs" catalog. The headless curl record
+// path is preserved in git history if it ever returns.)
 // Adding an entry here remains the explicit "I owe a fixture" escape hatch; the
 // list can only SHRINK.
-var provenExempt = map[string]string{}
+var provenExempt = map[string]string{
+	"haskell-build": "a GHC-built executable is obtainable (haskell:9.6, cabal install of an aeson program, measured in #17397's end-to-end run); the recorded fixture lands with the follow-up that adds bounded symbol-table evidence (#17388)",
+}
 
 // liveOnly lists attestors that CANNOT be proven by the hermetic replay harness
 // by design — not for lack of a recording, but because Attest() executes a LIVE
