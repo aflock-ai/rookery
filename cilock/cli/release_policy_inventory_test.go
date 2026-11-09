@@ -222,14 +222,17 @@ func TestReleasePolicyInventoryResolution(t *testing.T) {
 }
 
 // releaseFixtureSignReceipt is a JSON string literal: the stdout of a darwin
-// sign run that passed every check sign-receipt.rego asks for.
+// sign run that passed every check sign-receipt.rego asks for: the release
+// signer's receipt (sign-receipt/v0.2, deploy/release-signer), whose
+// signerVersion is the quill version the signer links and whose cdhash the
+// notary ticket repeats.
 var releaseFixtureSignReceipt = func() string {
 	receipt, err := json.Marshal(map[string]any{
 		"tool": "cilock", "goos": "darwin", "goarch": "arm64",
-		"signer": "rcodesign", "signerVersion": "0.29.0",
+		"signer": "release-signer", "signerVersion": "0.7.1",
 		"identifier": "com.testifysec.cilock", "teamId": "BV6FQB74F8",
 		"inputSha256": strings.Repeat("a", 64), "outputSha256": strings.Repeat("b", 64),
-		"verify": "passed",
+		"verify": "passed", "cdhash": strings.Repeat("d", 40),
 		"notary": map[string]any{
 			"submissionId": "bef720b8-3f44-4987-8779-5eacf6ea83cf", "status": "Accepted",
 			"archiveSha256": strings.Repeat("c", 64), "cdhash": strings.Repeat("d", 40),
