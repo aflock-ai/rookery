@@ -497,10 +497,12 @@ func patterns(rs []*regexp.Regexp) []string {
 func (a *Attestor) createDefaultGitleaksConfig() (*detect.Detector, error) {
 	log.Debugf("(attestation/secretscan) using default gitleaks configuration")
 
-	detector, err := detect.NewDetectorDefaultConfig()
+	builtin, err := detect.NewDetectorDefaultConfig()
 	if err != nil {
 		return nil, fmt.Errorf("error creating default gitleaks detector: %w", err)
 	}
+	// Plus cilock's own token shapes (landingrule.go).
+	detector := withBuiltinRules(builtin.Config)
 
 	// Apply manual allowlists if provided
 	if a.allowList != nil {
