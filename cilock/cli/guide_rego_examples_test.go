@@ -58,7 +58,7 @@ func guideRegoModules(t *testing.T) map[string]string {
 		}
 		mods[pkg[1]] = m[1]
 	}
-	for _, want := range []string{"cilock.fanotify", "cilock.trace_complete", "cilock.trace_gaps"} {
+	for _, want := range []string{"cilock.fanotify", "cilock.trace_files_exec", "cilock.trace_gaps"} {
 		if _, ok := mods[want]; !ok {
 			t.Fatalf("guide has no rego block for package %s (found %d blocks)", want, len(mods))
 		}
@@ -76,10 +76,36 @@ func guideCoverageFixture(cov *commandrun.TraceCoverage) *commandrun.CommandRun 
 func TestGuideRegoSnippetsDecideAsDocumented(t *testing.T) {
 	mods := guideRegoModules(t)
 
-	complete := guideCoverageFixture(&commandrun.TraceCoverage{Tracer: commandrun.TraceBackendEBPF, Complete: true})
-	accepted := guideCoverageFixture(&commandrun.TraceCoverage{Tracer: commandrun.TraceBackendPtrace, Gaps: []commandrun.TraceGap{
-		{Kind: commandrun.GapSyscallsUntraced, Detail: "d"}, {Kind: commandrun.GapFanotifyUnavailable, Detail: "d"},
-	}})
+	complete := guideCoverageFixture(&commandrun.TraceCoverage{Tracer: commandrun.TraceBackendEBPF, Complete: true,
+		Dimensions: &commandrun.CoverageDimensions{
+			Files: commandrun.DimensionCoverage{Complete: true}, Exec: commandrun.DimensionCoverage{Complete: true},
+			Network: commandrun.DimensionCoverage{Complete: true}, Products: commandrun.DimensionCoverage{Complete: true},
+		}})
+	// The best trace Linux produces today (cilock as root, eBPF and fanotify
+	// active, measured 2026-11-09): files and exec complete, but
+	// network-paths-unobserved and products-outsider-unguarded are on every
+	// Linux trace, so coverage.complete is false. A guide rule that
+	// refuses this refuses every Linux build.
+	bestLinux := guideCoverageFixture(&commandrun.TraceCoverage{Tracer: commandrun.TraceBackendEBPF,
+		Gaps: []commandrun.TraceGap{
+			{Kind: commandrun.GapNetworkPathsUnobserved, Detail: "d"}, {Kind: commandrun.GapProductsOutsiderUnguarded, Count: 1, Detail: "d"},
+		},
+		Dimensions: &commandrun.CoverageDimensions{
+			Files: commandrun.DimensionCoverage{Complete: true}, Exec: commandrun.DimensionCoverage{Complete: true},
+			Network:  commandrun.DimensionCoverage{Gaps: []string{commandrun.GapNetworkPathsUnobserved}},
+			Products: commandrun.DimensionCoverage{Gaps: []string{commandrun.GapProductsOutsiderUnguarded}},
+		}})
+	accepted := bestLinux
+	// The ptrace fallback: syscalls-untraced marks every dimension incomplete.
+	ptraceAll := []string{commandrun.GapSyscallsUntraced}
+	ptrace := guideCoverageFixture(&commandrun.TraceCoverage{Tracer: commandrun.TraceBackendPtrace,
+		Gaps: []commandrun.TraceGap{{Kind: commandrun.GapSyscallsUntraced, Detail: "d"}, {Kind: commandrun.GapNetworkPathsUnobserved, Detail: "d"}},
+		Dimensions: &commandrun.CoverageDimensions{
+			Files: commandrun.DimensionCoverage{Gaps: ptraceAll}, Exec: commandrun.DimensionCoverage{Gaps: ptraceAll},
+			Network: commandrun.DimensionCoverage{Gaps: ptraceAll}, Products: commandrun.DimensionCoverage{Gaps: ptraceAll},
+		}})
+	// Coverage from a producer older than dimensions.
+	noDimensions := guideCoverageFixture(&commandrun.TraceCoverage{Tracer: commandrun.TraceBackendEBPF, Complete: true})
 	unknownNoDetail := guideCoverageFixture(&commandrun.TraceCoverage{Tracer: commandrun.TraceBackendPtrace, Gaps: []commandrun.TraceGap{
 		{Kind: commandrun.GapSyscallsUntraced}, {Kind: commandrun.GapEventsDropped},
 	}})
@@ -96,13 +122,16 @@ func TestGuideRegoSnippetsDecideAsDocumented(t *testing.T) {
 		rc        *commandrun.CommandRun
 		deny      bool
 	}{
-		{"cilock.trace_complete", "complete", complete, false},
-		{"cilock.trace_complete", "partial", accepted, true},
-		{"cilock.trace_complete", "no coverage", noCoverage, true},
-		{"cilock.trace_complete", "no summary", noSummary, true},
+		{"cilock.trace_files_exec", "complete", complete, false},
+		{"cilock.trace_files_exec", "best linux trace", bestLinux, false},
+		{"cilock.trace_files_exec", "ptrace fallback", ptrace, true},
+		{"cilock.trace_files_exec", "coverage without dimensions", noDimensions, true},
+		{"cilock.trace_files_exec", "no coverage", noCoverage, true},
+		{"cilock.trace_files_exec", "no summary", noSummary, true},
 
 		{"cilock.trace_gaps", "complete", complete, false},
 		{"cilock.trace_gaps", "only accepted gaps", accepted, false},
+		{"cilock.trace_gaps", "ptrace fallback", ptrace, true},
 		{"cilock.trace_gaps", "unknown gap without detail", unknownNoDetail, true},
 		{"cilock.trace_gaps", "gap without kind", kindless, true},
 		{"cilock.trace_gaps", "incomplete, no gaps named", incompleteNoGaps, true},

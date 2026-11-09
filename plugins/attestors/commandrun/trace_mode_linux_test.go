@@ -110,6 +110,12 @@ func TestErrorMessageHumanReadable(t *testing.T) {
 	if !strings.Contains(msg, "euid=1001") {
 		t.Errorf("message should surface the euid")
 	}
+	// cilock-action runs cilock in-process as the runner user, with no
+	// setcap and no sudo (subtrees/cilock-action), so the remediation must
+	// not tell the operator it will grant the capabilities for them.
+	if strings.Contains(msg, "attempts this automatically") || !strings.Contains(msg, "cilock-action does not do this") {
+		t.Errorf("message must not claim cilock-action grants the capabilities; got:\n%s", msg)
+	}
 }
 
 func TestLogTraceModeStartup_DoesntPanic(t *testing.T) {

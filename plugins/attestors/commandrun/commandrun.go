@@ -803,8 +803,12 @@ type SyscallEvent struct {
 	//   - "fanotify-open-time" — kernel-synchronous hash at open;
 	//     TRUSTED at open time, may differ from bytes-the-tracee-
 	//     actually-read for mmap-read files mutated post-open.
-	//   - "bpf-streaming"      — accumulated via read-tap kretprobe;
-	//     IS what the tracee saw.
+	//   - "fanotify-only"      — fanotify hashed the file but the tracer
+	//     recorded no open; the digest is in Summary.FanotifyOnlyDigests.
+	//   - "collector-open-path-hash" — macOS: hashed from the path when
+	//     the collector opened it.
+	// (Read-tap, which produced "bpf-streaming", is permanently off; no
+	// backend sets that value.)
 	//   - "openat-path-hash"   — hashed via /proc/<pid>/fd/<fd> at
 	//     openat time; race window between openat and our hasher.
 	//   - "" (empty)           — no digest captured (mmap-read with

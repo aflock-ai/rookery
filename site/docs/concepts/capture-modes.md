@@ -30,8 +30,8 @@ The walk is simple, deterministic, and works everywhere, but it sees only the *n
 
 On Linux, `--trace` observes the process tree's syscalls so CI/lock knows *which* files were opened (inputs) and written (outputs) — including files outside the working directory — instead of inferring it from a snapshot. There are two backends, selected with the optional `:<backend>` suffix on the trace capture mode:
 
-- **`ptrace+seccomp`** — the portable, always-available backend. A seccomp filter traps the file-relevant syscalls and CI/lock inspects them via `ptrace`. This is what most runs use in practice.
-- **`eBPF`** — a CO-RE eBPF program that observes the same events with less per-syscall overhead, used **when the kernel supports it**.
+- **`ptrace+seccomp`** — the portable fallback. CI/lock stops the traced process at every system call with `ptrace` and records the ones it has handlers for; the name is historical, and no seccomp filter is installed. It needs no capabilities, but it reports the `syscalls-untraced` coverage gap on every run, so its traces are never complete in any coverage dimension.
+- **`eBPF`** — a CO-RE eBPF program that observes the same events with less per-syscall overhead, used when the kernel supports it (Linux 5.11 or later with BTF) and CI/lock holds `CAP_BPF` and `CAP_PERFMON` or runs as root.
 
 `--capture-mode trace:auto` (the default when `--trace` is on) probes eBPF and, if it isn't available, **silently falls back to `ptrace+seccomp`** — so tracing works either way. `--capture-mode trace:ebpf` forces eBPF and fails loudly if it can't load; `--capture-mode trace:ptrace` skips the probe and uses ptrace directly.
 

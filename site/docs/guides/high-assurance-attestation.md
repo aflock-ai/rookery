@@ -65,8 +65,12 @@ CI/lock under `sudo` and does not provide it. Run the `cilock` CLI under
 user through `SUDO_UID`.
 
 **Filesystem support:** ext4, xfs, btrfs (most production filesystems).
-Probes both `FAN_MARK_FILESYSTEM` and `FAN_MARK_MOUNT`; one of them
-works on every supported fs.
+cilock gives the build a mount namespace of its own and puts a
+`FAN_MARK_MOUNT` mark on each of that namespace's mounts, never a
+filesystem mark, so a stalled handler blocks the build and not the host.
+Entering that namespace needs `CAP_SYS_ADMIN` and permission to remount
+`/` as a slave mount (Docker's default AppArmor profile denies it), and
+leaving it needs `CAP_SYS_CHROOT` as well.
 
 **Coverage limits:** see [Known gaps](#known-gaps) below.
 
@@ -146,7 +150,7 @@ provenance per event:
 |--------|-------------|
 | `fanotify-open-time` | Kernel-synchronous hash; race-tight at open time |
 | `openat-path-hash` | Hashed via `/proc/<pid>/fd` at openat time; small race window |
-| `bpf-streaming` | Accumulated via sys_read kretprobe; what the tracee actually saw |
+| `collector-open-path-hash` | macOS: hashed from the path when the collector opened it, not from the bytes the build read |
 | `fanotify-only` | Look up in `summary.fanotifyOnlyDigests` |
 | `` (empty) | No digest captured (mmap-read with no prior hash; zero-copy syscall) |
 
@@ -188,36 +192,60 @@ Counters the attestor omits when they are zero are read with `object.get`
 and a default: the verifier refuses a policy whose deny reads a field the
 attestation does not carry, because such a deny can never fire.
 
-### Requiring a complete trace: `summary.coverage`
+### Requiring trace coverage: `summary.coverage`
 
 Every traced command-run predicate carries `summary.coverage`. It holds the
 tracer that ran (`ebpf`, `ptrace+seccomp`, or `sandbox-exec+oslog` on macOS),
-a `complete` boolean that is always written out, and one `gaps[]` entry for
-each known blind spot, each with a stable `kind`. The ptrace fallback that
-unprivileged containers get, and the macOS tracer, are never `complete`, and
-they say why. A predicate from an older cilock has no `coverage`, so the rule
-below refuses it as well:
+one `gaps[]` entry for each known blind spot, each with a stable `kind`, and
+`dimensions`: whether the trace saw every file read and written (`files`),
+every process and its argv (`exec`), every way the build reached the network
+(`network`), and a write behind every product (`products`).
+
+Do not require `coverage.complete`. It is true only when there are no gaps
+at all, and every Linux trace carries `network-paths-unobserved`: neither
+Linux tracer records every network path (the eBPF tracer has no accept or
+receive probe; the ptrace tracer claims no network path). A rule on
+`complete` therefore refuses every Linux trace, however privileged. macOS
+traces are never complete either. Require the dimensions your decision
+depends on instead. For "which files did this build read, and which programs
+did it run", that is `files` and `exec`; cilock running as root with eBPF and
+fanotify active produces both complete. The ptrace tracer never does: its
+`syscalls-untraced` gap marks every dimension incomplete. A predicate from an
+older cilock has no `coverage`, so the rule below refuses it as well:
 
 ```rego
-package cilock.trace_complete
+package cilock.trace_files_exec
 
 deny[msg] {
-  not input.summary.coverage.complete
-  msg := "trace is incomplete or states no coverage"
+  not input.summary.coverage.dimensions.files.complete
+  msg := "trace does not claim complete file coverage, or records no coverage"
+}
+
+deny[msg] {
+  not input.summary.coverage.dimensions.exec.complete
+  msg := "trace does not claim complete exec coverage, or records no coverage"
 }
 ```
 
-To accept specific known limits, allow the named gap kinds and deny every
-other kind. Denying unknown kinds means a gap kind added later is refused
-until someone reviews it. Iterating `gaps` finds nothing to deny when
-`coverage` is absent or states no gaps, so those cases need rules of their
-own. `object.get` supplies the optional fields, because a message built from
-an undefined field is itself undefined and would silently drop the denial:
+To accept specific known limits instead, allow the named gap kinds and deny
+every other kind. Denying unknown kinds means a gap kind added later is
+refused until someone reviews it. The accepted set below admits the two
+gaps that cilock running as root with eBPF and fanotify still records on
+every Linux trace: `network-paths-unobserved`, and
+`products-outsider-unguarded` (nothing in a trace rules out a process
+outside it writing a product after the build's last write). Drop the
+second if your policy relies on products being bound to the build's
+writes; it then refuses every Linux trace until cilock can prove that.
+Iterating
+`gaps` finds nothing to deny when `coverage` is absent or states no gaps, so
+those cases need rules of their own. `object.get` supplies the optional
+fields, because a message built from an undefined field is itself undefined
+and would silently drop the denial:
 
 ```rego
 package cilock.trace_gaps
 
-accepted_gaps := {"syscalls-untraced", "fanotify-unavailable"}
+accepted_gaps := {"network-paths-unobserved", "products-outsider-unguarded"}
 
 deny[msg] {
   not input.summary.coverage
@@ -253,9 +281,12 @@ whether to accept attestations with them:
    The SyscallEvent records source + destination paths but no
    content digest.
 3. **memfd_create / O_PATH opens** — no path to mark; not captured.
-4. **Files outside the workspace mount** — fanotify marks one mount;
-   system libraries on the rootfs come from BPF read-tap with its
-   drop characteristics.
+4. **Opens fanotify does not hold** — fanotify marks every mount of
+   the build's own mount namespace, so system libraries are covered
+   too. Where fanotify is not running, a file's digest is hashed from
+   its path when the tracer sees the open (the `fanotify-unavailable`
+   or `fanotify-disabled` coverage gap), and a file rewritten in
+   between can be recorded with the wrong digest.
 
 ## Cost profile
 
