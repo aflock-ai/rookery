@@ -763,6 +763,53 @@ class GoCacheClass(unittest.TestCase):
         self.assertEqual(tb.GOCACHE_PATH_PREFIXES, ("$RUN/.gocache/", "$RUN/mod/.gocache/"))
 
 
+class BuildWrittenReads(unittest.TestCase):
+    # F0007 / #18188: setuptools' bdist_wheel creates dist-info/dependency_links.txt, reads it and deletes it within
+    # milliseconds. In 2 of 280 runs cilock could not digest that read and named it instead: an unhashedOpens entry
+    # with reason build-written (the born ledger proved the bytes were the build's own). The strict per-file rule
+    # read that as a missing material. A read cilock names build-written, for that exact path, counts as recorded.
+    # A read missing with no named outcome still fails strictly.
+    P = "$RUN/src/build/bdist.linux-x86_64/wheel/x.dist-info/dependency_links.txt"
+
+    def rec(self, have=True, named=None):
+        m = {"a.c": "m1", **({self.P: "dl"} if have else {})}
+        return evidence(materials=m, build_written=set(named or ()))
+
+    def judge(self, base, cand):
+        return tb.judge_findings(tb.set_findings(base, cand), tb.SET_ALPHA)
+
+    def test_a_read_named_build_written_counts_as_recorded(self):
+        cand = [self.rec() for _ in range(13)] + [self.rec(have=False, named={self.P})]
+        self.assertEqual(self.judge([self.rec() for _ in range(14)], cand), [])
+
+    def test_a_read_missing_with_no_named_outcome_still_fails(self):
+        cand = [self.rec() for _ in range(13)] + [self.rec(have=False)]
+        self.assertTrue(any(self.P in p for p in self.judge([self.rec() for _ in range(14)], cand)))
+
+    def test_the_name_must_be_for_the_exact_path(self):
+        other = "$RUN/src/build/bdist.linux-x86_64/wheel/x.dist-info/top_level.txt"
+        cand = [self.rec() for _ in range(13)] + [self.rec(have=False, named={other})]
+        self.assertTrue(any(self.P in p for p in self.judge([self.rec() for _ in range(14)], cand)))
+
+    def test_a_single_receipt_alone_follows_the_same_rule(self):
+        ref = tb.stable([self.rec(), self.rec()])
+        self.assertEqual(tb.fidelity(ref, self.rec(have=False, named={self.P}), set()), [])
+        self.assertTrue(any(self.P in p for p in tb.fidelity(ref, self.rec(have=False), set())))
+
+    def test_only_materials_are_excused(self):
+        # A product the build wrote is evidence of its own; a build-written read does not stand in for it.
+        base = [evidence(products={"app": "d1"}) for _ in range(14)]
+        cand = [evidence(products={"app": "d1"}) for _ in range(13)] + [evidence(products={}, build_written={"app"})]
+        self.assertTrue(any("app" in p for p in self.judge(base, cand)))
+
+    def test_evidence_reads_build_written_opens_from_the_v02_predicate(self):
+        cr = {"paths": ["/w/run/x.txt", "/w/run/y.txt"],
+              "processes": [{"unhashedOpens": [{"pathId": 0, "reason": "build-written (born ledger)"},
+                                               {"pathId": 1, "reason": "file removed before hash"}]},
+                            {"unhashedOpens": [{"path": "/w/run/z.txt", "reason": "build-written"}]}]}
+        self.assertEqual(tb.build_written_reads(cr, "/w/run"), {"$RUN/x.txt", "$RUN/z.txt"})
+
+
 class Decide(unittest.TestCase):
     def rounds(self, ratio, noise, n=12, seed=1):
         r = random.Random(seed)

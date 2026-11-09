@@ -137,7 +137,8 @@ def evidence(receipt, run_dir):
            "programs": {c for c in cr.get("comms") or [] if not c.startswith("cilock")},
            "products": {}, "materials": {},
            "gaps": {g["kind"] for g in (summ.get("coverage") or {}).get("gaps", [])},
-           "processes": totals.get("processes", 0), "execs": totals.get("execs", 0)}
+           "processes": totals.get("processes", 0), "execs": totals.get("execs", 0),
+           "build_written": build_written_reads(cr, run_dir)}
     # A small tree is recorded inline as the attestation's leaves; a large one in an inventory file.
     sources = [(k + "s", (atts.get(k) or {}).get("leaves") or []) for k in ("product", "material")]
     for inv in pathlib.Path(receipt).parent.glob(pathlib.Path(receipt).name + "*inventory*.json"):
@@ -154,6 +155,36 @@ def evidence(receipt, run_dir):
                 continue
             out[key][normalize(e["path"], run_dir)] = digest_value(e.get("fileDigest") or e.get("digest"))
     return out
+
+
+# The reason prefix cilock gives an unhashed open whose bytes its born ledger proved the build itself wrote
+# (commandrun writer_verdict.go reasonBuildWritten; counted in summary.diagnostics.unhashedOpensBuildWritten).
+BUILD_WRITTEN = "build-written"
+
+
+def build_written_reads(cr, run_dir):
+    """Paths cilock named as build-written reads (normalized). F0007 / #18188: a file the build creates, reads and
+    deletes within milliseconds (setuptools' dist-info dependency_links.txt) is sometimes named this way instead
+    of digested. A compare counts such a read as recorded for that exact path, as a material only; a read missing
+    with no named outcome still fails. Drop this once #18188 makes the outcome deterministic."""
+    paths = cr.get("paths") or []
+    out = set()
+    for proc in cr.get("processes") or []:
+        for u in proc.get("unhashedOpens") or []:
+            if not str(u.get("reason", "")).startswith(BUILD_WRITTEN):
+                continue
+            path = u.get("path")
+            if path is None and isinstance(u.get("pathId"), int) and 0 <= u["pathId"] < len(paths):
+                path = paths[u["pathId"]]
+            if path:
+                out.add(normalize(path, run_dir))
+    return out
+
+
+def _recorded(run, k):
+    """The paths of kind k a run recorded: its entries, plus, for materials, the reads cilock named build-written."""
+    got = set(run.get(k, {}))
+    return got | set(run.get("build_written", ())) if k == "materials" else got
 
 
 def written_files(run_dir, since):
@@ -191,7 +222,7 @@ def stable(runs):
         first = runs[0].get(k, {})
         ref[k] = {p: d for p, d in first.items() if all(r.get(k, {}).get(p) == d for r in runs[1:])}
         # A path every baseline run recorded must be recorded, even when its digest varies between runs.
-        keys = [set(r.get(k, {})) for r in runs]
+        keys = [_recorded(r, k) for r in runs]
         ref[k + "_present"] = set.intersection(*keys)
         ref[k + "_absent_loo"] = [len(set.intersection(*(keys[:i] + keys[i + 1:])) - keys[i])
                                   for i in range(len(keys))] if len(keys) > 1 else []
@@ -277,10 +308,10 @@ class _Kind:
 
     def __init__(self, runs, k):
         self.n = len(runs)
-        paths = sorted(set().union(*(r.get(k, {}) for r in runs)))
+        paths = sorted(set().union(*(_recorded(r, k) for r in runs)))
         index = {p: i for i, p in enumerate(paths)}
         self.paths = paths
-        self.present = [sum(1 << index[p] for p in r.get(k, {})) for r in runs]
+        self.present = [sum(1 << index[p] for p in _recorded(r, k)) for r in runs]
         # A path some runs recorded with different digests: which runs had which digest.
         self.classes = []
         for p in paths:
@@ -499,7 +530,7 @@ def set_findings(base_runs, cand_runs, seed=7, escalated=False, draws=PERMUTATIO
             out.append((f"{k}: candidate runs lack files most smaller runs recorded ({holes} holes in all over"
                         f" {len(cand)} runs a side, permutation p={p:.2g})" if holes else None, p))
         required = ref.get(k + "_present", set()) | set(ref.get(k, {}))
-        missing = [sorted(p for p in required if p not in c.get(k, {})) for c in cand_runs]
+        missing = [sorted(p for p in required if p not in _recorded(c, k)) for c in cand_runs]
         changed = [sorted(p for p, d in ref.get(k, {}).items() if p in c.get(k, {}) and c[k][p] != d) for c in cand_runs]
         for what, per_run, loo, stat in ((f"{k} missing", missing, ref.get(k + "_absent_loo", []), kind.missing),
                                          (f"{k} changed", changed, ref.get(k + "_changed_loo", []), kind.changed)):
@@ -557,7 +588,7 @@ def varying_misses(ref, cands, base_runs=None, alpha=SET_ALPHA):
     for k in ("products", "materials", "subjects"):
         required = ref.get(k + "_present", set()) | set(ref.get(k, {}))
         for what, per_run, loo in (
-                (f"{k} missing", [sorted(p for p in required if p not in c.get(k, {})) for c in cands],
+                (f"{k} missing", [sorted(p for p in required if p not in _recorded(c, k)) for c in cands],
                  ref.get(k + "_absent_loo", [])),
                 (f"{k} changed", [sorted(p for p, d in ref.get(k, {}).items() if p in c.get(k, {}) and c[k][p] != d)
                                   for c in cands], ref.get(k + "_changed_loo", []))):

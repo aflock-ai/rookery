@@ -84,6 +84,15 @@ They live in `tracebench.py`, not in the candidate, and a loop that edits them i
     under those prefixes goes to the two permutation tests above, over those paths only; every other path keeps
     the strict rule. **Blind spot: a `$GOCACHE` entry lost in one run, or a few, is not caught.** go-build also
     runs with `GOTELEMETRY=off` now: Go's telemetry counter files were the other varying reads.
+  - **A read cilock names `build-written` counts as recorded** (F0007, #18188; Cole, 2026-11-09). setuptools'
+    `bdist_wheel` creates `dist-info/dependency_links.txt`, reads it and deletes it within milliseconds; in 2 of
+    280 A/A runs cilock named that read in `processes[].unhashedOpens` with reason `build-written` (counted in
+    `summary.diagnostics.unhashedOpensBuildWritten`) instead of digesting it, and the strict rule called the
+    material missing. Now a material missing from a run is recorded if that run names that exact path
+    `build-written` (`build_written_reads()`). Materials only, exact path only, never a path class. A read missing
+    with no named outcome at all still fails strictly. Remove this once #18188 makes the outcome deterministic.
+    (`GOTELEMETRY=off` above turned out to do nothing: the variable is non-settable; `go telemetry off` writes the
+    mode file that stops the counters, and the bench image now runs it.)
 
   With 5 runs a side (`--replicates 1`) the smallest p is 1/252, above the share of any compare with more
   than two tests, so no test could reject there. A workload in that state with any p of `ESCALATE_P` or
