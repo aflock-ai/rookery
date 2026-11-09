@@ -765,7 +765,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 			rec.noteListenerPID(ev.NsTGID)
 			rec.noteOpenOrder(ev.Path, openOrder{
 				ts: ev.TimestampNs, tid: int(ev.PID), nsTid: int(ev.NsPID), read: !ev.IsWriteOnly(), write: isWriteIntentFlags(ev.Flags),
-				id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.Gen},
+				id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.Gen}, fanSeq: ev.FanSeq,
 			})
 			pctx.mu.Unlock()
 		}

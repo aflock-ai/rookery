@@ -998,6 +998,9 @@ type openOrder struct {
 	nsTid       int    // the thread in cilock's pid namespace, as fanotify names it; 0 unknown
 	read, write bool   // readable; with write intent
 	id          fileID // the file the open reached (dev, ino, gen); zero when unknown
+	// fanSeq is the fanotify permission event this open was hashed for
+	// (ebpf.OpenatEvent.FanSeq), 0 when it is bound to none.
+	fanSeq uint32
 }
 
 type ProcessInfo struct {
@@ -4955,6 +4958,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		var fanMulti, fanReused map[string]bool
 		var fanOverflow bool
 		var fanReusedNumbers map[[2]uint64]bool
+		var fanBound map[uint32][32]byte
 		if r.fanotifySession != nil {
 			sess := r.fanotifySession
 			if w, ok := r.closeWatch.(closeRecorder); ok {
@@ -5001,11 +5005,12 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			fanReused = sess.order.reusedInodePaths()
 			fanOverflow = sess.order.identityTrackingOverflowed()
 			fanReusedNumbers = sess.order.reusedInodeNumbers()
+			fanBound = sess.order.boundDigests()
 		}
 		// A name that led to more than one file during the run: each
 		// reader's one digest of it stands for one of them (multi_file.go).
 		// After the merge, so its promotion of unhashed opens cannot undo it.
-		markMultiFileReads(r.Processes, multiFilePaths(r.Processes, fanMulti), fanotifyReuse{paths: fanReused, numbers: fanReusedNumbers, overflow: fanOverflow})
+		markMultiFileReads(r.Processes, multiFilePaths(r.Processes, fanMulti), fanotifyReuse{paths: fanReused, numbers: fanReusedNumbers, overflow: fanOverflow, bound: fanBound})
 		r.overhead.detached = time.Now()
 
 		// Build the AI-agent-friendly summary from the captured

@@ -110,7 +110,9 @@ struct cilock_evt_hdr {
 // fanotify reports under FAN_REPORT_TID), 0 when it could not be read. It
 // pairs each open with the fanotify open event of the same thread, so a
 // writer's read-back on another thread than its write can be placed in the
-// queue (writerReadsAfterClose). pad2 is 0.
+// queue (writerReadsAfterClose). pad2 (fan_seq) is the read sequence of the
+// fanotify permission event this open was hashed for (fan_open_take), 0 when
+// the open is bound to none.
 //
 // `flags` captures the openat() flags arg (O_RDONLY/O_WRONLY/O_CREAT/...).
 // `fd` is the kernel-returned file descriptor (>=0 on success, -errno
@@ -131,7 +133,7 @@ struct openat_event {
     __u32 gen;
     __u32 pad;
     __u32 ns_pid;
-    __u32 pad2;
+    __u32 pad2; // fan_seq: see above
     char  comm[TASK_COMM_LEN];
     char  path[MAX_PATH];
 };
@@ -1228,6 +1230,46 @@ current_fd_file(struct task_struct *task, int fd)
     return file;
 }
 
+// ───── fan_open_seq: the fanotify permission event an open was hashed for ──
+// The fanotify handler hashes a file while the opening thread is blocked in
+// its open (FAN_OPEN_PERM), and before it answers it stores here, under that
+// thread's id in cilock's pid namespace, the event's read sequence and the
+// file it hashed (fanotify.Handler.BindOpen). The open's exit takes the entry
+// and stamps the record with the sequence, so the read is bound to the digest
+// taken for it, not matched to one by path and inode identity (#18197). The
+// entry counts only when written after this open began (ts, CLOCK_MONOTONIC,
+// the clock bpf_ktime_get_ns reads) and names the file the open reached; any
+// other is dropped, so an entry an exec's open left binds nothing later.
+struct fan_open_val {
+    __u64 seq;
+    __u64 ino;
+    __u64 ts;
+    __u32 dev; // the kernel's s_dev (MKDEV encoding)
+    __u32 pad;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 16384);
+    __type(key, __u32);
+    __type(value, struct fan_open_val);
+} fan_open_seq SEC(".maps");
+
+static __always_inline __u32
+fan_open_take(__u32 nspid, __u64 ino, __u32 dev, __u64 entry_ts)
+{
+    if (!nspid)
+        return 0;
+    struct fan_open_val *v = bpf_map_lookup_elem(&fan_open_seq, &nspid);
+    if (!v)
+        return 0;
+    __u32 seq = 0;
+    if (entry_ts && v->ts >= entry_ts && v->ino == ino && v->dev == dev &&
+        v->seq != 0 && v->seq <= 0xffffffffULL)
+        seq = (__u32)v->seq;
+    bpf_map_delete_elem(&fan_open_seq, &nspid);
+    return seq;
+}
+
 // open_fill_emit finishes an openat_event whose header, dirfd, flags, comm and
 // user path are already set, then emits it. The kretprobe (stash entry) and the
 // fexit / sys_exit paths (scratch slot) both end here, so the inode identity,
@@ -1237,7 +1279,7 @@ current_fd_file(struct task_struct *task, int fd)
 // the chance to (see the note above stash_openat_args). Returns 1 when the ring
 // took the record.
 static __always_inline int
-open_fill_emit(struct openat_event *ev, long ret, int o_path_rule)
+open_fill_emit(struct openat_event *ev, long ret, int o_path_rule, __u64 entry_ts)
 {
     ev->fd = (int)ret;
     ev->pad &= 0x1ff00; // keep the born ledger's writer state (WST_*, bits 8-15) and BORN_KEY_NOGEN (bit 16)
@@ -1260,6 +1302,7 @@ open_fill_emit(struct openat_event *ev, long ret, int o_path_rule)
                 ev->mode         = (__u32)BPF_CORE_READ(inode, i_mode);
                 ev->dev          = (__u32)BPF_CORE_READ(inode, i_sb, s_dev);
                 ev->gen          = (__u32)BPF_CORE_READ(inode, i_generation);
+                ev->pad2         = fan_open_take(ev->ns_pid, ev->ino, ev->dev, entry_ts);
             }
             struct dpath_key k = {
                 .task = (__u64)task,
@@ -1303,7 +1346,8 @@ emit_openat_ret(long ret)
     if (!ev) return;
 
     int openat2_unseen = (ev->pad & OPENAT2_STASH) && !(ev->pad & OPENAT2_KFLAGS);
-    open_fill_emit(ev, ret, openat2_unseen);
+    // The stash's header was filled at the syscall's entry (stash_openat_args).
+    open_fill_emit(ev, ret, openat2_unseen, ev->hdr.timestamp_ns);
     bpf_map_delete_elem(&openat_stash_map, &key);
 }
 
@@ -1618,10 +1662,12 @@ open_exit(struct pt_regs *regs, long ret, __u32 slot, int kind)
     }
 
     __u32 kflags = 0, marks = 0, born = 0;
+    __u64 entry_ts = 0; // 0: no window, so no fanotify binding (fan_open_take)
     if (inf && (inf->marks & INFLIGHT_OPEN)) {
-        kflags = inf->kflags;
-        marks  = inf->marks;
-        born   = inf->born;
+        kflags   = inf->kflags;
+        marks    = inf->marks;
+        born     = inf->born;
+        entry_ts = inf->entry_ts;
         inf->marks = 0;
     } else {
         open_count(OPENC_EXIT_NO_ENTRY);
@@ -1679,7 +1725,7 @@ open_exit(struct pt_regs *regs, long ret, __u32 slot, int kind)
     long n = bpf_probe_read_user_str(ev->path, MAX_PATH, pathname);
     if (n > 0) ev->path_len = (__u32)n;
 
-    if (open_fill_emit(ev, ret, o_path_rule))
+    if (open_fill_emit(ev, ret, o_path_rule, entry_ts))
         open_count(OPENC_EXIT_EMITTED);
 }
 

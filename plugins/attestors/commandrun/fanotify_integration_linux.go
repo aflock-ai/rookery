@@ -261,6 +261,12 @@ type lineageSource interface {
 	TakeLineage() *ebpf.LineageReader
 }
 
+// openBinder is the part of the eBPF consumer setBuildLineage reads to bind
+// each hashed open to its record (ebpf.Consumer.BindFanotifyOpen).
+type openBinder interface {
+	BindFanotifyOpen(nsTid int, seq, dev, ino uint64) error
+}
+
 // setBuildLineage has the handler admit senders by the eBPF tracer's fork
 // lineage rather than by process group, so a build process that called
 // setsid or setpgid stays the build's (trbugs M4). consumer is the eBPF
@@ -269,6 +275,11 @@ type lineageSource interface {
 func (s *fanotifySession) setBuildLineage(consumer any) {
 	if s == nil || s.h == nil {
 		return
+	}
+	if b, ok := consumer.(openBinder); ok {
+		s.h.SetBindOpen(func(tid int, seq, dev, ino uint64) bool {
+			return b.BindFanotifyOpen(tid, seq, dev, ino) == nil
+		})
 	}
 	src, ok := consumer.(lineageSource)
 	if !ok {
@@ -447,7 +458,7 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	openDigests = recordedKeys(s.h.Digests())
 	s.order = &fanotifyOrder{readers: recordedKeys(s.h.ReadersAfterClose()), multiFile: recordedKeys(s.h.MultiFilePaths()),
 		reusedNumber: recordedKeys(s.h.ReusedInodePaths()), identityOverflow: s.h.IdentityTrackingOverflowed(),
-		reusedNumbers: s.h.ReusedInodeNumbers()}
+		reusedNumbers: s.h.ReusedInodeNumbers(), bound: s.h.BoundDigests()}
 	if files := s.h.DigestFiles(); len(files) > 0 {
 		s.order.digestFiles = make(map[string]fileID, len(files))
 		for p, f := range files {
@@ -698,6 +709,9 @@ func (e *fanotifyUnavailableError) Unwrap() error { return e.cause }
 // (fanotify.Handler.ReadersAfterClose and OpenOrder), keyed by recorded
 // path. closed and opens are nil when the handler could not keep them.
 type fanotifyOrder struct {
+	// bound is each bound open's digest by its record's FanSeq
+	// (fanotify.Handler.BoundDigests).
+	bound   map[uint32][32]byte
 	readers map[string]map[int]bool
 	closed  map[string]uint64
 	opens   map[string]map[int][]fanotify.Open
@@ -720,6 +734,15 @@ type fanotifyOrder struct {
 	// reusedNumbers: dev/ino numbers that led to two files under any names
 	// (fanotify.Handler.ReusedInodeNumbers).
 	reusedNumbers map[[2]uint64]bool
+}
+
+// boundDigests is each bound open's digest by its record's FanSeq; nil
+// without a session.
+func (o *fanotifyOrder) boundDigests() map[uint32][32]byte {
+	if o == nil {
+		return nil
+	}
+	return o.bound
 }
 
 // reusedInodeNumbers is fanotify.Handler.ReusedInodeNumbers; nil without a

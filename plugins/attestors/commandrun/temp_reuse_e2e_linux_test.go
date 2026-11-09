@@ -100,27 +100,17 @@ done
 	}
 	t.Logf("%d inode numbers went to more than one temporary", reused)
 
-	// Only a generation no task can set ties a reused number's read to its
-	// digest (generationFixed). On ext2/3/4 the owner sets it, so there a
-	// read of a reused number stays a gap until a digest is bound to the
-	// open it was taken for (#18197); it must never carry another file's
-	// digest.
-	var sfs unix.Statfs_t
-	if err := unix.Statfs(dir, &sfs); err != nil {
-		t.Fatal(err)
-	}
-	fixed := generationFixed(uint64(sfs.Type)) //nolint:gosec,unconvert // Type's width and sign differ across GOARCH
-	read, gaps := 0, 0
+	// A generation ties a reused number's read to its digest only where no
+	// task can set it (generationFixed); on ext2/3/4 it is the binding of
+	// each read to the permission event it was hashed for (#18197) that does,
+	// so on every filesystem every read carries its digest and none is a gap.
+	read := 0
 	for _, p := range rc.Processes {
 		if p.Comm != "cat" {
 			continue
 		}
 		for _, u := range p.UnhashedOpens {
-			if filepath.Dir(u.Path) != dir {
-				continue
-			}
-			gaps++
-			if fixed {
+			if filepath.Dir(u.Path) == dir {
 				t.Errorf("pid %d: read of %s is unhashed: %s", p.ProcessID, u.Path, u.Reason)
 			}
 		}
@@ -139,13 +129,8 @@ done
 			read++
 		}
 	}
-	switch {
-	case fixed && read != rounds:
+	if read != rounds {
 		t.Fatalf("%d of %d temporaries' reads carry a digest", read, rounds)
-	case !fixed && gaps == 0:
-		t.Fatalf("filesystem type %#x lets the owner set a generation, yet no read of a reused number is a gap: something tied them by it", sfs.Type)
-	case !fixed && read+gaps < rounds:
-		t.Fatalf("%d digests and %d gaps for %d reads: a read was lost", read, gaps, rounds)
 	}
 }
 

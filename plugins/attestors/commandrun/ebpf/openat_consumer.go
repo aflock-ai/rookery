@@ -35,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -319,8 +320,13 @@ type OpenatEvent struct {
 	// leaves the generation out of the key (ext2/3/4, whose generation an
 	// outsider can set; openat_event.pad bit 16, BORN_KEY_NOGEN).
 	BornGen uint32
-	Comm    string
-	Path    string
+	// FanSeq is the read sequence (low 32 bits) of the fanotify permission
+	// event this open was hashed for, 0 when it is bound to none: the handler
+	// stored it under the opening thread before answering, and the open's exit
+	// took it (fan_open_take, BindFanotifyOpen).
+	FanSeq uint32
+	Comm   string
+	Path   string
 }
 
 // O_* flag constants matching <fcntl.h>. Mode bits in the openat flags
@@ -2064,6 +2070,35 @@ func (w *CloseWatch) Close() {
 	w.l, w.records, w.overflow = nil, nil, nil
 }
 
+// BindFanotifyOpen stores, for thread nsTid (its id in cilock's pid
+// namespace) blocked in an open, the read sequence of the fanotify
+// permission event the handler hashed that open for and the file it hashed
+// (dev in stat(2)'s encoding, ino). The open's exit takes it into the
+// record's FanSeq when the file matches and the entry was written after the
+// open began (fan_open_take). Call it before answering the event. A sequence
+// past 32 bits binds nothing.
+func (c *Consumer) BindFanotifyOpen(nsTid int, seq, dev, ino uint64) error {
+	if c == nil || c.coll == nil {
+		return fmt.Errorf("no eBPF collection")
+	}
+	m, ok := c.coll.Maps["fan_open_seq"]
+	if !ok {
+		return fmt.Errorf("fan_open_seq not loaded")
+	}
+	if nsTid <= 0 || seq == 0 || seq > math.MaxUint32 {
+		return fmt.Errorf("unbindable open (tid %d, seq %d)", nsTid, seq)
+	}
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
+		return err
+	}
+	v := struct {
+		Seq, Ino, Ts uint64
+		Dev, Pad     uint32
+	}{seq, ino, uint64(ts.Nano()), kernelDev(dev), 0} //nolint:gosec // a monotonic time is positive
+	return m.Update(uint32(nsTid), &v, ebpf.UpdateAny) //nolint:gosec // a thread id fits u32
+}
+
 // kernelDev is userDev's inverse: stat(2)'s device number in the kernel's
 // MKDEV encoding (20-bit minor), as s_dev holds it.
 func kernelDev(dev uint64) uint32 {
@@ -2989,6 +3024,7 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 	const genOff = modeOff + 4            // 96
 	const padOff = genOff + 4             // 100: bits 8-15 are the writer state, bit 16 BORN_KEY_NOGEN
 	const nsPIDOff = padOff + 4           // 104
+	const fanSeqOff = nsPIDOff + 4        // 108: pad2, the fanotify event the open was hashed for
 	const commOff = nsPIDOff + 8          // 112, past ns_pid and pad2
 	const pathOff = commOff + taskCommLen // 128
 	ev := &OpenatEvent{
@@ -3010,6 +3046,7 @@ func decodeOpenatEvent(raw []byte) (*OpenatEvent, error) {
 		Mode:         binary.LittleEndian.Uint32(raw[modeOff:]),
 		Gen:          binary.LittleEndian.Uint32(raw[genOff:]),
 		WriterState:  uint8(binary.LittleEndian.Uint32(raw[padOff:]) >> 8),
+		FanSeq:       binary.LittleEndian.Uint32(raw[fanSeqOff:]),
 		Comm:         readCStr(raw[commOff : commOff+taskCommLen]),
 		Path:         readPath(raw[pathOff:min(len(raw), pathOff+maxPath)]),
 	}

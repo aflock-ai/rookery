@@ -45,6 +45,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -128,6 +129,10 @@ type Stats struct {
 	// (size, mtime or ctime) between the open and the end of the hash: the
 	// bytes hashed are no state the file was in. The open is left unhashed.
 	HashRaces uint64
+	// OpensBound counts open-time hashes BindOpen bound to the open they were
+	// taken for; OpenBindFailures the ones it could not (no record of the
+	// binding: that open falls back to the path join).
+	OpensBound, OpenBindFailures uint64
 	// IgnoreMarkRaces counts hash-once marks taken off again because the file
 	// changed before the mark landed: that change raised its modify before the
 	// mark existed, so nothing would have cleared it.
@@ -236,6 +241,8 @@ type statsAtomic struct {
 	UnobservedRewriteWindows atomic.Uint64
 	SharedWritesWhileIgnored atomic.Uint64
 	HashRaces                atomic.Uint64
+	OpensBound               atomic.Uint64
+	OpenBindFailures         atomic.Uint64
 	IgnoreMarkRaces          atomic.Uint64
 	ReaderFailures           atomic.Uint64
 	KernelDenials            atomic.Uint64
@@ -277,6 +284,8 @@ func (s *statsAtomic) toStats() Stats {
 		UnobservedRewriteWindows: s.UnobservedRewriteWindows.Load(),
 		SharedWritesWhileIgnored: s.SharedWritesWhileIgnored.Load(),
 		HashRaces:                s.HashRaces.Load(),
+		OpensBound:               s.OpensBound.Load(),
+		OpenBindFailures:         s.OpenBindFailures.Load(),
 		IgnoreMarkRaces:          s.IgnoreMarkRaces.Load(),
 		ReaderFailures:           s.ReaderFailures.Load(),
 		KernelDenials:            s.KernelDenials.Load(),
@@ -493,6 +502,11 @@ type Handler struct {
 	// fstat (formal/fanotify-trace, H1). Nil leaves every generation
 	// unknown. Set before Run; read-only after.
 	FileGeneration func(fd int, ino uint64) (uint32, bool)
+	// bindOpenFn is SetBindOpen's function, read by the workers.
+	bindOpenFn atomic.Pointer[func(tid int, seq, dev, ino uint64) bool]
+	// boundDigests is each bound open's digest by the low 32 bits of its
+	// read sequence (BoundDigests), under digestMu.
+	boundDigests map[uint32][32]byte
 	// buildRoot is the build's root directory as /proc/self/fd names it
 	// from cilock's own root (SetBuildRoot); "" or "/" when the two agree.
 	buildRoot string
@@ -1800,6 +1814,9 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 		respondIfPerm()
 		return
 	}
+	if isOpenPerm {
+		h.bindOpen(tid, seq, &stat, digest)
+	}
 	// The generation of the descriptor just hashed: the digest's file in the
 	// eBPF tracer's terms (dev, ino, generation).
 	var gen uint32
@@ -2011,6 +2028,57 @@ func (h *Handler) dropDigestLocked(path string) {
 	h.digestFile[path] = best.id
 	h.fileDigests[best.id] = append(h.fileDigests[best.id], path)
 	h.setDigestGenLocked(path, best.gen)
+}
+
+// SetBindOpen sets the function told of each open the handler hashed,
+// before it answers: the opening thread (as FAN_REPORT_TID names it), the
+// event's read sequence and the file hashed (dev in stat(2)'s encoding,
+// ino). The thread is blocked in that open until the answer, so the eBPF
+// tracer can stamp the open's record with the sequence
+// (ebpf.Consumer.BindFanotifyOpen) and the read is bound to the digest taken
+// for it, with no identity guess (#18197). bind reports whether the binding
+// was stored. Safe while Run handles events; an open hashed before it is set
+// is not bound.
+func (h *Handler) SetBindOpen(bind func(tid int, seq, dev, ino uint64) bool) {
+	h.bindOpenFn.Store(&bind)
+}
+
+// bindOpen binds the open thread tid is blocked in, the one event seq is for,
+// to digest (SetBindOpen). It runs before the answer, so the open's exit sees
+// the binding. tid 0 (no thread named: no FAN_REPORT_TID) and a sequence past
+// 32 bits bind nothing. Past MaxDigests a binding is refused, not stored, so
+// no record carries a sequence the harvest does not hold.
+func (h *Handler) bindOpen(tid int, seq uint64, st *syscall.Stat_t, digest [32]byte) {
+	bind := h.bindOpenFn.Load()
+	if bind == nil || *bind == nil || tid <= 0 || seq == 0 || seq > math.MaxUint32 {
+		return
+	}
+	h.digestMu.Lock()
+	full := h.MaxDigests > 0 && len(h.boundDigests) >= h.MaxDigests
+	h.digestMu.Unlock()
+	if full || !(*bind)(tid, seq, uint64(st.Dev), uint64(st.Ino)) { //nolint:unconvert // Stat_t field widths differ across GOARCH
+		h.stats.OpenBindFailures.Add(1)
+		return
+	}
+	h.digestMu.Lock()
+	if h.boundDigests == nil {
+		h.boundDigests = make(map[uint32][32]byte)
+	}
+	h.boundDigests[uint32(seq)] = digest
+	h.digestMu.Unlock()
+	h.stats.OpensBound.Add(1)
+}
+
+// BoundDigests returns each bound open's digest by the low 32 bits of its
+// read sequence (an open record's FanSeq). The map is a copy.
+func (h *Handler) BoundDigests() map[uint32][32]byte {
+	h.digestMu.Lock()
+	defer h.digestMu.Unlock()
+	out := make(map[uint32][32]byte, len(h.boundDigests))
+	for k, v := range h.boundDigests {
+		out[k] = v
+	}
+	return out
 }
 
 // setDigestGenLocked records gen as the generation of path's held digest;

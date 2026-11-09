@@ -15,10 +15,14 @@
 package commandrun
 
 import (
+	"crypto"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 )
 
 // reasonPathReplaced marks a read of a path that led to more than one file
@@ -151,6 +155,35 @@ func (p *ProcessInfo) pathReplacedReason(path string, multi, reused bool, number
 	return ""
 }
 
+// readsBoundTo reports whether every read open p made of path is bound to a
+// fanotify permission event (openOrder.fanSeq) whose digest is the one p
+// records for path. Such a read is of the digest's bytes whatever its inode
+// number did elsewhere: the handler hashed that very open, with the opener
+// blocked in it (#18197). One unbound read, or one bound to other bytes,
+// leaves the path to pathReplacedReason. A process with no read open of the
+// path, or no SHA-256 digest of it, is not bound.
+func (p *ProcessInfo) readsBoundTo(path string, bound map[uint32][32]byte) bool {
+	if len(bound) == 0 {
+		return false
+	}
+	want, ok := p.OpenedFiles[path][cryptoutil.DigestValue{Hash: crypto.SHA256}]
+	if !ok {
+		return false
+	}
+	reads := 0
+	for _, o := range p.openOrder[path] {
+		if !o.read {
+			continue
+		}
+		d, held := bound[o.fanSeq]
+		if o.fanSeq == 0 || !held || hex.EncodeToString(d[:]) != want {
+			return false
+		}
+		reads++
+	}
+	return reads > 0
+}
+
 // fanotifyReuse is what fanotify saw of inode-number reuse, by birth time:
 // the names under which one number led to two files, the numbers that led to
 // two files under any names, and whether it stopped tracking identities (its
@@ -159,6 +192,10 @@ type fanotifyReuse struct {
 	paths    map[string]bool
 	numbers  map[[2]uint64]bool
 	overflow bool
+	// bound is each bound open's digest by its record's fanSeq
+	// (fanotifyOrder.bound): what that open read, decided in the kernel's
+	// own pairing of the open and its permission event, not by identity.
+	bound map[uint32][32]byte
 }
 
 // voidAmbiguousWriterCredits voids every build-written credit of p that stood
@@ -208,6 +245,9 @@ func markMultiFileReads(processes []ProcessInfo, multiFile map[string]bool, fan 
 			}
 			if _, w := p.writeOpens[path]; w && !p.readOpened(path) {
 				continue // it wrote the name and read nothing through it
+			}
+			if p.readsBoundTo(path, fan.bound) {
+				continue // every read of it is bound to the digest it carries
 			}
 			why := p.pathReplacedReason(path, multiFile[path] || fanOverflow, reused[path] || fanOverflow, fan.numbers)
 			if why == "" {
