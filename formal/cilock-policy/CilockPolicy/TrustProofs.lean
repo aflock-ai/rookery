@@ -118,9 +118,11 @@ validity window. `Sig.ok`, `TsToken.ok` and `Cert.chainsTo` are inputs to this
 model, so "the signature checks" here means exactly "the input said so". -/
 
 /-- What a passing verdict shows about the signer of `e` for step `s`, with no
-    Assumptions. Unlike `SignerEvidence` there is no `tok.time ≤ o.now`: the
-    verdict never compares a TSA time with the clock; only the TsaNotFuture
-    hypothesis supplies that bound. -/
+    Assumptions. Unlike `SignerEvidence` there is no `tok.time ≤ o.now`:
+    triage never compares a TSA time with the clock, and only the TsaNotFuture
+    hypothesis supplies that bound here. The one clock comparison is the
+    timestamp constraint's maxAge (`tscOk`: the earliest time is at most
+    now + 5 minutes), on steps that declare it; see `timestamp_sound`. -/
 def ObservedSigner (h : Hardening) (p : Policy) (s : Step) (e : Envelope) : Prop :=
   ∃ sig ∈ e.sigs, sig.ok = true ∧ ∃ f ∈ s.functionaries,
     fValidate h p.roots f sig.cred = true ∧

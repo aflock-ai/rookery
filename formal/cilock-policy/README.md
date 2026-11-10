@@ -37,11 +37,14 @@ proves that bundle is inhabited exactly when TsaNotFuture holds: `signed`,
 same theorem with no Assumptions, in terms of what the verdict observed (an
 `ok` signature by a functionary-admitted credential; for a certificate, a
 policy root and a policy-TSA time inside the validity window). The only
-difference is the clock bound on the TSA time. Nothing checks it: not this
-model, not `attestation/dsse/verify.go`, and not `attestation/timestamp/tsp.go`
-(modelled in formal/signing-trust, which validates the TSA chain at the
-token's own genTime). A policy TSA that issues a future-dated token is
-trusted, not caught.
+difference is the clock bound on the TSA time. The signer path never checks
+it: not this model's triage, not `attestation/dsse/verify.go`, and not
+`attestation/timestamp/tsp.go` (modelled in formal/signing-trust, which
+validates the TSA chain at the token's own genTime). Only a step with a
+`timestampConstraint.maxAge` compares a TSA time with the clock: it refuses
+when the EARLIEST verified time is after now + 5 minutes
+(`timestamp_constraint.go`, `tscOk`, `timestamp_sound`). On every other step a
+policy TSA that issues a future-dated token is trusted, not caught.
 
 The spec is the asset, not the proofs. If the engine changes, the model can be
 rebuilt from `CilockPolicy/Verify.lean` and its citations in a day. The proofs
