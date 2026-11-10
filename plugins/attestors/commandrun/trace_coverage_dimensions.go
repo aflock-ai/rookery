@@ -109,6 +109,8 @@ var gapDimensionTable = map[string]gapDimensionEntry{
 	GapFileReadsUnobserved:         {dimsFiles, "file reads were not proven delivered"},
 	GapFileReadsScoped:             {dimsFiles, "file reads are observed only under a scope"},
 	GapFileReadsUnproven:           {dimsFiles, "file-read reports whose ownership was not proven"},
+	GapFileReadsLost:               {dimsFiles, "file-read reports the channel dropped, measured by in-band heartbeats"},
+	GapFileReadsRateExceeded:       {dimsFiles, "file-read reports from a process past the rate the channel keeps"},
 	// Every missed probe the kernel named is an open-family syscall's
 	// (openProbeMissesOnly): the probe's name says what was lost.
 	GapOpenProbeMissed: {dimsFiles, "open-syscall return probes the kernel did not run: opens were lost, nothing else"},

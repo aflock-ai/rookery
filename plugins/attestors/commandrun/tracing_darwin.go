@@ -232,6 +232,9 @@ func (rc *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) (
 
 	waitErr := c.Wait()
 	sess.stopWrapWatch()
+	// Stop the read heartbeat before the drain, so the drain's barrier also
+	// delivers the last heartbeats' reports (and they cannot keep it busy).
+	sess.stopReadHeartbeat()
 	if err := rc.recordExitStatus(waitErr); err != nil {
 		return nil, err
 	}
@@ -401,6 +404,12 @@ func (rc *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) (
 		NetworkHostsObservable: false,
 	}
 
+	diag.FileReadRateExceeded = sess.readRateExceededCount()
+	if sent, lost := sess.heartbeatTally(); sent > 0 {
+		diag.FileReadHeartbeats = sent
+		diag.FileReadHeartbeatsLost = lost
+	}
+	diag.FileReadHeartbeatMonitor = sess.heartbeatMonitorFailure()
 	if sess.readCapture != nil {
 		diag.FileReadsObserved = sess.readCapture.proven
 		diag.FileContentScope = sess.readCapture.workdir

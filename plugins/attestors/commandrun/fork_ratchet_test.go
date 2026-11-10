@@ -42,7 +42,7 @@ var forkSites = map[string]string{
 		"traced build in its own process and opens no fanotify group",
 	"logstream_collector.go:defaultCollectorHost": "called only from darwin code, where no group exists",
 	"sandbox_trace_darwin.go:publishProbe":        "darwin: no fanotify",
-	"sandbox_trace_darwin.go:startHeldProbe":      "darwin: no fanotify",
+	"sandbox_trace_darwin.go:startHeldProbeTo":    "darwin: no fanotify",
 	"sandbox_trace_darwin.go:startSandboxSession": "darwin: no fanotify",
 	"sandbox_trace_darwin.go:stopCollectorByPipe": "darwin: no fanotify",
 }

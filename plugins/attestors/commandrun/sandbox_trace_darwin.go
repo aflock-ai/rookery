@@ -478,8 +478,17 @@ type sandboxSession struct {
 	// only in unit-test sessions built without startSandboxSession.
 	reportTag   string
 	readCapture *darwinReadCapture
-	collector   *exec.Cmd
-	stdout      io.ReadCloser
+	// heartbeat is the in-band read-loss probe (sandbox_heartbeat_darwin.go);
+	// heartbeatSeen counts its reports delivered. Guarded by mu.
+	heartbeat        *readHeartbeat
+	heartbeatSeen    uint64
+	heartbeatFailure string // why the read-loss monitor did not measure the whole run ("" when it did)
+	// readRate is each process's read reports in its current one-second
+	// window; readRateExceeded counts process-seconds over readRateCeiling.
+	readRate         map[int]*readRateWindow
+	readRateExceeded uint64
+	collector        *exec.Cmd
+	stdout           io.ReadCloser
 	// stopByClosingPipe is set when the collector runs through sudo. We
 	// cannot signal sudo (its front end runs as root), and a kill that did
 	// land would orphan a root `log stream`; so shutdown closes the pipe
@@ -750,6 +759,7 @@ func startSandboxSession(configs ...darwinReadConfig) (*sandboxSession, error) {
 			log.Debugf("(sandbox-trace) file-read delivery not proven; recording workspace reads best-effort, "+
 				"fileReadsObserved stays false: %v", err)
 		}
+		s.startReadHeartbeat()
 	}
 	return s, nil
 }
@@ -950,6 +960,12 @@ type heldProbe struct {
 // SAME pid, so the pid registered here is the pid that acts, and the
 // incarnation read at registration survives the exec.
 func (s *sandboxSession) startHeldProbe(script string, profiles ...string) (heldProbe, bool) {
+	return s.startHeldProbeTo(nil, script, profiles...)
+}
+
+// startHeldProbeTo is startHeldProbe with the probe's stdout on a pipe the
+// session holds (nil: discarded), for a probe that reports to cilock alone.
+func (s *sandboxSession) startHeldProbeTo(stdout *os.File, script string, profiles ...string) (heldProbe, bool) {
 	profile := s.profileForRun()
 	if len(profiles) > 0 {
 		profile = profiles[0]
@@ -961,6 +977,9 @@ func (s *sandboxSession) startHeldProbe(script string, profiles ...string) (held
 	// #nosec G204 -- fixed binary, fixed profile constant, fixed loopback arguments.
 	c := exec.Command(sandboxExecPath, "-p", profile, "--", "/bin/sh", "-c", script, networkProbePath)
 	c.Stdout, c.Stderr = nil, nil
+	if stdout != nil {
+		c.Stdout = stdout
+	}
 	c.Stdin = r
 	if err := c.Start(); err != nil {
 		_ = r.Close()
@@ -1203,101 +1222,46 @@ func (s *sandboxSession) wrap(c *exec.Cmd) {
 // open fd before anything can replace the file at that path.
 func (s *sandboxSession) read() {
 	defer close(s.readerDone)
+	// The pump only moves lines off the collector's pipe; every decision (and
+	// the file digest a read report triggers) happens on this goroutine. A
+	// consumer that parsed and hashed inline fell behind under bursts, `log
+	// stream` blocked on a full pipe, and the logging system dropped the
+	// reports with no record of it (measured, lane macfz 2026-11-08).
+	q := s.newReadQueue(maxSandboxEvents)
+	go s.pump(q)
+	for {
+		line, ok := q.pop()
+		if !ok {
+			break
+		}
+		s.handleLine(line)
+	}
+}
+
+// newReadQueue is the parser's queue, whose drops count as unreadable
+// records the moment they happen, so a harvest that runs before the
+// collector's EOF already sees them.
+func (s *sandboxSession) newReadQueue(limit int) *lineQueue {
+	q := newLineQueue(limit)
+	q.onDrop = func() {
+		s.mu.Lock()
+		s.unparsed++
+		s.mu.Unlock()
+	}
+	return q
+}
+
+// pump copies the collector's lines into q until the stream ends.
+func (s *sandboxSession) pump(q *lineQueue) {
+	defer q.close()
 	sc := bufio.NewScanner(s.stdout)
-	// Report lines carry full paths; the default 64KiB token limit is
-	// generous but a deep path plus a coalescing prefix can approach it.
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
-		line := sc.Bytes()
-		// `log stream` prints a human banner ("Filtering the log data using
-		// ...") before the ndjson. Anything that is not an object is not
-		// ours to interpret.
-		if len(line) == 0 || line[0] != '{' {
+		b := sc.Bytes()
+		if len(b) == 0 || b[0] != '{' {
 			continue
 		}
-		var rec struct {
-			EventMessage string `json:"eventMessage"`
-			Timestamp    string `json:"timestamp"`
-			// PROVENANCE. Decoded because the message text alone is forgeable:
-			// os_log is an ordinary API, so any process can emit a line that
-			// parses as a sandbox report. Without these fields the tree could
-			// be fabricated with two os_log calls, no key and no privileges —
-			// which was demonstrated end to end against an earlier revision.
-			ProcessImagePath string `json:"processImagePath"`
-			SenderImagePath  string `json:"senderImagePath"`
-			ProcessID        *int   `json:"processID"`
-			UserID           *int   `json:"userID"`
-		}
-		if err := json.Unmarshal(line, &rec); err != nil {
-			s.mu.Lock()
-			s.unparsed++
-			s.mu.Unlock()
-			continue
-		}
-		// A network report ends with the reporting run's tag on its own line.
-		// It is stripped (from network reports only, see splitReportTag)
-		// before anything reads the report, so the grammar
-		// below sees the kernel's line exactly as before, and whether it was
-		// THIS run's tag travels with the event.
-		msg, tag, tagged := splitReportTag(rec.EventMessage)
-		rec.EventMessage = msg
-		ownTag := tagged && s.reportTag != "" && tag == s.reportTag
-		// Only a line SHAPED like a sandbox report is a candidate for the
-		// provenance check: the log predicate is a sender-name match, and an
-		// ordinary framework log line from a user process is not a forgery
-		// attempt, it is just not a report.
-		if !looksLikeSandboxReport(rec.EventMessage) {
-			continue
-		}
-		if !acceptedFromKernel(rec.ProcessImagePath, rec.SenderImagePath, rec.ProcessID, rec.UserID) {
-			s.mu.Lock()
-			s.forged++
-			s.mu.Unlock()
-			continue
-		}
-		if ambiguousHeader(rec.EventMessage) {
-			s.mu.Lock()
-			s.ambiguous++
-			s.mu.Unlock()
-			continue
-		}
-		ev, ok := parseSandboxReport(rec.EventMessage, s.readCapture != nil)
-		if !ok {
-			// A kernel-originated sandbox report this parser could not read
-			// is NOT silently gone: a path with a newline defeats the
-			// anchored grammar, and so would a format change in a new OS.
-			// If its pid can still be read it is recorded as unparseable and
-			// fails the trace when the pid is this build's (or undecidable);
-			// a report about a proven stranger is merely counted.
-			//
-			// Only a line about an operation we TRACE counts. A readable
-			// report naming an operation the profile never asked for
-			// (another sandbox user's mach-lookup, a logged file read) is
-			// irrelevant and must not become a refusal of this build — but a
-			// report about an op we do trace that the strict grammar could
-			// not read is evidence going missing, and takes the path below.
-			if irrelevantReport(rec.EventMessage, s.readCapture != nil) {
-				continue
-			}
-			if pid, isReport := unparseableReportPid(rec.EventMessage); isReport {
-				s.record(sandboxEvent{pid: pid, op: opUnparseable, timestamp: rec.Timestamp})
-			} else {
-				// A kernel report with not even a pid to attribute it by (a
-				// comm with a newline defeats both grammars). Whose it is
-				// cannot be decided, and an undecidable report refuses the
-				// trace at harvest: its exec or connect may be this build's.
-				s.mu.Lock()
-				s.unattributable++
-				s.mu.Unlock()
-			}
-			continue
-		}
-		ev.timestamp = rec.Timestamp
-		ev.ownTag = ownTag
-		if ev.op == opFileRead && s.readCapture == nil {
-			continue
-		}
-		s.record(ev)
+		q.push(append([]byte(nil), b...))
 	}
 	// A closed pipe while stopping is shutdown closing it on purpose
 	// (stopCollectorByPipe), not a reader failure.
@@ -1309,6 +1273,99 @@ func (s *sandboxSession) read() {
 	if !s.stopping.Load() {
 		s.endedEarly.Store(true)
 	}
+}
+
+// handleLine decodes one collector record and records the event it carries.
+func (s *sandboxSession) handleLine(line []byte) {
+	// `log stream` prints a human banner ("Filtering the log data using
+	// ...") before the ndjson. Anything that is not an object is not
+	// ours to interpret.
+	if len(line) == 0 || line[0] != '{' {
+		return
+	}
+	var rec struct {
+		EventMessage string `json:"eventMessage"`
+		Timestamp    string `json:"timestamp"`
+		// PROVENANCE. Decoded because the message text alone is forgeable:
+		// os_log is an ordinary API, so any process can emit a line that
+		// parses as a sandbox report. Without these fields the tree could
+		// be fabricated with two os_log calls, no key and no privileges —
+		// which was demonstrated end to end against an earlier revision.
+		ProcessImagePath string `json:"processImagePath"`
+		SenderImagePath  string `json:"senderImagePath"`
+		ProcessID        *int   `json:"processID"`
+		UserID           *int   `json:"userID"`
+	}
+	if err := json.Unmarshal(line, &rec); err != nil {
+		s.mu.Lock()
+		s.unparsed++
+		s.mu.Unlock()
+		return
+	}
+	// A network report ends with the reporting run's tag on its own line.
+	// It is stripped (from network reports only, see splitReportTag)
+	// before anything reads the report, so the grammar
+	// below sees the kernel's line exactly as before, and whether it was
+	// THIS run's tag travels with the event.
+	msg, tag, tagged := splitReportTag(rec.EventMessage)
+	rec.EventMessage = msg
+	ownTag := tagged && s.reportTag != "" && tag == s.reportTag
+	// Only a line SHAPED like a sandbox report is a candidate for the
+	// provenance check: the log predicate is a sender-name match, and an
+	// ordinary framework log line from a user process is not a forgery
+	// attempt, it is just not a report.
+	if !looksLikeSandboxReport(rec.EventMessage) {
+		return
+	}
+	if !acceptedFromKernel(rec.ProcessImagePath, rec.SenderImagePath, rec.ProcessID, rec.UserID) {
+		s.mu.Lock()
+		s.forged++
+		s.mu.Unlock()
+		return
+	}
+	if ambiguousHeader(rec.EventMessage) {
+		s.mu.Lock()
+		s.ambiguous++
+		s.mu.Unlock()
+		return
+	}
+	ev, ok := parseSandboxReport(rec.EventMessage, s.readCapture != nil)
+	if !ok {
+		// A kernel-originated sandbox report this parser could not read
+		// is NOT silently gone: a path with a newline defeats the
+		// anchored grammar, and so would a format change in a new OS.
+		// If its pid can still be read it is recorded as unparseable and
+		// fails the trace when the pid is this build's (or undecidable);
+		// a report about a proven stranger is merely counted.
+		//
+		// Only a line about an operation we TRACE counts. A readable
+		// report naming an operation the profile never asked for
+		// (another sandbox user's mach-lookup, a logged file read) is
+		// irrelevant and must not become a refusal of this build — but a
+		// report about an op we do trace that the strict grammar could
+		// not read is evidence going missing, and takes the path below.
+		if irrelevantReport(rec.EventMessage, s.readCapture != nil) {
+			return
+		}
+		if pid, isReport := unparseableReportPid(rec.EventMessage); isReport {
+			s.record(sandboxEvent{pid: pid, op: opUnparseable, timestamp: rec.Timestamp})
+		} else {
+			// A kernel report with not even a pid to attribute it by (a
+			// comm with a newline defeats both grammars). Whose it is
+			// cannot be decided, and an undecidable report refuses the
+			// trace at harvest: its exec or connect may be this build's.
+			s.mu.Lock()
+			s.unattributable++
+			s.mu.Unlock()
+		}
+		return
+	}
+	ev.timestamp = rec.Timestamp
+	ev.ownTag = ownTag
+	if ev.op == opFileRead && s.readCapture == nil {
+		return
+	}
+	s.record(ev)
 }
 
 func (s *sandboxSession) record(ev sandboxEvent) {
@@ -1333,6 +1390,17 @@ func (s *sandboxSession) record(ev sandboxEvent) {
 	if ci, isCanary := s.canaryPIDs[ev.pid]; isCanary {
 		ev.canary = s.canaryStillOwnsPID(ev.pid, ci)
 	}
+	if s.noteHeartbeat(ev) {
+		// A heartbeat is the session's own probe reading its own file: never
+		// build activity. It must not touch the drain's quiet clock either:
+		// once the probe is killed its facts are unreadable, and an unknown
+		// pid refreshes the clock, so a backlog of late heartbeat reports on
+		// a loaded machine held the drain open past its deadline (measured,
+		// mint-5 at load 12: two builds refused).
+		ev.canary = true
+		s.events = append(s.events, ev)
+		return
+	}
 	if isExecOp(ev.op) && ev.detail != "" && !ev.denied {
 		// A denied exec loaded no bytes; pinning the path would digest an
 		// image that never ran.
@@ -1343,6 +1411,7 @@ func (s *sandboxSession) record(ev sandboxEvent) {
 		s.noteActivity(ev.pid)
 	}
 	if ev.op == opFileRead && !ev.denied && !ev.canary && s.readCapture != nil {
+		s.noteReadRate(ev)
 		ev.fileSnapshot = s.captureReadEvent(ev)
 	}
 	s.events = append(s.events, ev)
@@ -2264,6 +2333,7 @@ func (s *sandboxSession) shutdown() {
 	if !s.stopping.CompareAndSwap(false, true) {
 		return
 	}
+	s.stopReadHeartbeat()
 	if s.stopByClosingPipe {
 		s.stopCollectorByPipe()
 	} else {
@@ -2385,4 +2455,61 @@ func (s *sandboxSession) harvestLocked() ([]sandboxEvent, error) {
 	out := make([]sandboxEvent, len(s.events))
 	copy(out, s.events)
 	return out, nil
+}
+
+// lineQueue is an unbounded-until-cap FIFO between the pump and the parser.
+// Past the cap a line is dropped and counted, never silently: the count is
+// added to the unreadable-record total, which refuses the trace.
+type lineQueue struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	lines   [][]byte
+	limit   int
+	dropped uint64
+	closed  bool
+	onDrop  func() // called for each dropped line, outside q.mu
+}
+
+func newLineQueue(limit int) *lineQueue {
+	q := &lineQueue{limit: limit}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+func (q *lineQueue) push(b []byte) {
+	q.mu.Lock()
+	if len(q.lines) >= q.limit {
+		q.dropped++
+		drop := q.onDrop
+		q.mu.Unlock()
+		if drop != nil {
+			drop()
+		}
+		return
+	}
+	q.lines = append(q.lines, b)
+	q.cond.Signal()
+	q.mu.Unlock()
+}
+
+func (q *lineQueue) close() {
+	q.mu.Lock()
+	q.closed = true
+	q.cond.Broadcast()
+	q.mu.Unlock()
+}
+
+func (q *lineQueue) pop() ([]byte, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for len(q.lines) == 0 && !q.closed {
+		q.cond.Wait()
+	}
+	if len(q.lines) == 0 {
+		return nil, false
+	}
+	b := q.lines[0]
+	q.lines[0] = nil
+	q.lines = q.lines[1:]
+	return b, true
 }

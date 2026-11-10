@@ -203,6 +203,8 @@ const (
 	GapFileReadsUnobserved      = "file-reads-unobserved"
 	GapFileReadsScoped          = "file-reads-scoped"
 	GapFileReadsUnproven        = "file-reads-unproven"
+	GapFileReadsLost            = "file-reads-lost"
+	GapFileReadsRateExceeded    = "file-reads-rate-exceeded"
 	GapNetworkUnobserved        = "network-unobserved"
 	GapNetworkHostsUnobservable = "network-hosts-unobservable"
 	GapProcessesUnproven        = "processes-unproven"
@@ -804,6 +806,14 @@ func deriveDarwinCoverage(dd *DarwinTraceDiagnostics, add, addCount func(string,
 			"best-effort and not claimed as complete")
 	}
 	addCount(GapFileReadsUnproven, dd.UnprovenFileReadReports, "file-read reports whose ownership could not be proven")
+	addCount(GapFileReadsLost, dd.FileReadHeartbeatsLost, "read heartbeats whose reports never arrived: the report "+
+		"channel dropped reports during this run, so read events are incomplete by an unknown amount")
+	if dd.FileReadsObserved && dd.FileReadHeartbeatMonitor != "" {
+		add(GapFileReadsLost, 0, "the read-loss monitor did not measure the whole run ("+dd.FileReadHeartbeatMonitor+
+			"), so report loss during it is unmeasured and read events are not claimed complete")
+	}
+	addCount(GapFileReadsRateExceeded, dd.FileReadRateExceeded, "100 ms process-windows whose read reports passed the rate above "+
+		"which the report channel drops a process's reports without a record; read events may be incomplete")
 	if !dd.NetworkObserved {
 		add(GapNetworkUnobserved, 0, "the network report channel was not proven to deliver")
 	}

@@ -85,6 +85,12 @@
 "file-reads-unproven": [
 "files"
 ],
+"file-reads-lost": [
+"files"
+],
+"file-reads-rate-exceeded": [
+"files"
+],
 "io-uring-untraced": [
 "files",
 "network"

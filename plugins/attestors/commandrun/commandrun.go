@@ -1924,7 +1924,28 @@ type UnprovenExec struct {
 // evidence, so a verifier needs the size of the discard pile to judge whether
 // a small tree means "little work" or "little attribution".
 type DarwinTraceDiagnostics struct {
-	FileReadsObserved       bool   `json:"fileReadsObserved"`
+	FileReadsObserved bool `json:"fileReadsObserved"`
+	// FileReadHeartbeats counts the in-band read heartbeats the session's
+	// probe completed while the command ran; FileReadHeartbeatsLost counts
+	// the ones whose reports never arrived. Each heartbeat travels the same
+	// report channel as the build's reads, so a lost heartbeat means the
+	// channel dropped reports during this run: the read events (and any
+	// material taken from them) are incomplete by an unknown amount, and the
+	// file-reads-lost coverage gap says so. Zero lost is evidence, not proof:
+	// a loss rate r over n heartbeats goes unseen with probability (1-r)^n.
+	FileReadHeartbeats     uint64 `json:"fileReadHeartbeats,omitempty"`
+	FileReadHeartbeatsLost uint64 `json:"fileReadHeartbeatsLost,omitempty"`
+	// FileReadHeartbeatMonitor is why the read-loss monitor did not measure
+	// the whole run (it could not start, its probe died, its counter was
+	// unreadable); empty when it did. Non-empty is the file-reads-lost gap:
+	// zero lost heartbeats from a monitor that did not run is not evidence.
+	FileReadHeartbeatMonitor string `json:"fileReadHeartbeatMonitor,omitempty"`
+	// FileReadRateExceeded counts 100 ms process-windows in which one process's read
+	// reports passed the rate above which the channel was measured to drop
+	// that process's reports without any record (a loss the heartbeat, being
+	// another process, does not see). Non-zero declares the read events
+	// possibly incomplete (gap file-reads-rate-exceeded).
+	FileReadRateExceeded    uint64 `json:"fileReadRateExceeded,omitempty"`
 	FileReadReports         uint64 `json:"fileReadReports,omitempty"`
 	UnprovenFileReadReports uint64 `json:"unprovenFileReadReports,omitempty"`
 	FileContentScope        string `json:"fileContentScope,omitempty"`
