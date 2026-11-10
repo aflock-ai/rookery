@@ -4262,10 +4262,11 @@ func (p *ptraceContext) killTracees() {
 //
 // A survivor (a backgrounded child, a setsid daemon, a Gradle daemon) would
 // otherwise sit in its next ptrace stop until cilock exits and then run on
-// untraced, acting after the evidence was signed. Under the ptrace
-// seccomp filter (#13436) it would also keep a filter that fails every
-// trapped syscall with ENOSYS once no tracer is attached. Everything it did
-// up to now is in the trace.
+// untraced, acting after the evidence was signed. Everything it did up to now
+// is in the trace. (A seccomp filter would make it worse, since a filtered
+// syscall fails with ENOSYS once no tracer is attached; the ptrace backend
+// installs none today, and the wire value TraceBackendPtrace keeps its
+// "+seccomp" spelling only for compatibility.)
 //
 // The survivors are the tracees the loop has seen and not reaped, and then
 // every task the kernel still lists as traced by this thread. The kernel's

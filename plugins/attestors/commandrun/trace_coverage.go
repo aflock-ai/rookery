@@ -352,13 +352,9 @@ type traceCoverageInput struct {
 }
 
 // ptraceUntracedSyscalls names what the ptrace handler set does not observe
-// (tracing_linux.go handleSyscall). Kept next to the gap so the claim and the
-// code it describes are reviewed together.
-const ptraceUntracedSyscalls = "the ptrace backend records execve, execveat, open, creat, openat, openat2, " +
-	"open_by_handle_at and the network/file-op syscalls it has handlers for; io_uring is refused (CILOCK_PTRACE_IOURING), " +
-	"or, allowed, its file access is not recorded and is counted in io-uring-untraced; an " +
-	"execveat through a descriptor or relative path is recorded without its program path; openat2's O_CREAT and O_TRUNC " +
-	"are read from tracee memory, so a creation or truncation by a read-only openat2 may be missing from the writes"
+// (tracing_linux.go handleSyscall). The text is generated from
+// ptrace_syscall_table.go, which a test holds equal to the handler set.
+var ptraceUntracedSyscalls = ptraceUntracedDetail()
 
 // ebpfOpenWitness is ebpf.OpenWitness: what the eBPF consumer's open witness
 // counted (TraceDiagnostics.OpenWitness*).

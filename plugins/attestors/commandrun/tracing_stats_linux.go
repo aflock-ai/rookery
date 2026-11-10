@@ -44,9 +44,9 @@ type kindStat struct {
 // traceStats is one tracer thread's counters. It is owned by that thread and
 // needs no lock; the shards' stats are summed when the trace ends.
 type traceStats struct {
-	// Kinds: seccomp, syscall_exit, exec, fork, exit, signal, other.
+	// Kinds: the stops the loop classifies: syscall, exec, exit, signal, other.
 	Kinds map[string]*kindStat `json:"kinds"`
-	// Syscalls: the seccomp stops by syscall number.
+	// Syscalls: stops by syscall number. Nothing fills it today.
 	Syscalls map[uint64]*kindStat `json:"syscalls"`
 	// WaitNs: time inside nextStop (blocked, or draining the kernel's queue).
 	WaitNs uint64 `json:"wait_ns"`
