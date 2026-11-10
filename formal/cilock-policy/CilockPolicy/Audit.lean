@@ -18,6 +18,8 @@ namespace CilockPolicy
 -- Theorem 1 / exported
 #print axioms verifyFixed_spec
 #print axioms policy_sound
+#print axioms policy_sound_observed
+#print axioms assumptions_iff_tsaNotFuture
 #print axioms NonVacuity.assumptions_inhabited
 #print axioms NonVacuity.unscoped_tsaNotFuture_refuted
 -- Theorem 2

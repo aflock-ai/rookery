@@ -107,6 +107,67 @@ theorem triage_signer {p : Policy} {o : Options} {E : List Envelope} (A : Assump
   exact ⟨r, by simpa using hr, hpr, A.caHonest e he sig hsig c hc' r (by simpa using hr) hpr,
     tok, htok, A.tsaHonest e he sig hsig tok htok htokok htsa, hnb, hna, A.tsaNotFuture e he sig hsig tok htok htokok htsa⟩
 
+/-! ## The signer, from the verdict alone
+
+`SignerEvidence` is stated in world terms, and its world facts (`signed`,
+`vouches`, `existedAt`) come from the Assumptions, not from the verdict.
+`ObservedSigner` keeps only what the verifier itself observed: a signature
+whose `ok` bit is set, a functionary that admits its credential, a pinned key
+or a certificate chaining to a policy root with a policy-TSA token inside the
+validity window. `Sig.ok`, `TsToken.ok` and `Cert.chainsTo` are inputs to this
+model, so "the signature checks" here means exactly "the input said so". -/
+
+/-- What a passing verdict shows about the signer of `e` for step `s`, with no
+    Assumptions. Unlike `SignerEvidence` there is no `tok.time ≤ o.now`: the
+    verdict never compares a TSA time with the clock; only the TsaNotFuture
+    hypothesis supplies that bound. -/
+def ObservedSigner (h : Hardening) (p : Policy) (s : Step) (e : Envelope) : Prop :=
+  ∃ sig ∈ e.sigs, sig.ok = true ∧ ∃ f ∈ s.functionaries,
+    fValidate h p.roots f sig.cred = true ∧
+    (∀ k, sig.cred = .key k → p.keys.contains k = true) ∧
+    (∀ c, sig.cred = .cert c → ∃ r, c.chainsTo.contains r = true ∧ p.roots.contains r = true ∧
+      ∃ tok ∈ sig.tokens, tok.ok = true ∧ p.tsas.contains tok.tsa = true ∧
+      c.notBefore ≤ tok.time ∧ tok.time ≤ c.notAfter)
+
+theorem triage_observed {h : Hardening} {p : Policy} {o : Options} {s : Step} {e : Envelope}
+    (ht : triage h p o s e = true) : ObservedSigner h p s e := by
+  simp only [triage, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at ht
+  obtain ⟨⟨⟨_, _⟩, hvf⟩, _⟩ := ht
+  obtain ⟨v, hv⟩ := List.exists_mem_of_ne_nil _ hvf
+  simp only [validFunctionaries, List.mem_filter, List.any_eq_true] at hv
+  obtain ⟨hvmem, f, hf, hfv⟩ := hv
+  obtain ⟨sig, hsig, hsv⟩ := mem_verifiers hvmem
+  obtain ⟨hok, hcred, hk, hc⟩ := sigVerifier_spec hsv
+  refine ⟨sig, hsig, hok, f, hf, hcred ▸ hfv, fun k hk' => (hk k hk').1, ?_⟩
+  intro c hc'
+  obtain ⟨_, hroot, htimes, hne⟩ := hc c hc'
+  simp only [List.any_eq_true] at hroot
+  obtain ⟨r, hr, hpr⟩ := hroot
+  obtain ⟨t, htm⟩ := List.exists_mem_of_ne_nil _ hne
+  rw [htimes] at htm
+  obtain ⟨tok, htok, htokok, htsa, hnb, hna, _⟩ := mem_certTimes htm
+  exact ⟨r, by simpa using hr, hpr, tok, htok, htokok, htsa, hnb, hna⟩
+
+/-- The Assumptions bundle is inhabited exactly when TsaNotFuture holds on the
+    evidence. The three world predicates constrain nothing: take each to be
+    `True` and every bridge hypothesis but TsaNotFuture holds trivially. So the
+    only content `SignerEvidence` adds to `ObservedSigner` is the TsaNotFuture
+    bound; "signed", "vouched" and "existed at" name what the bridge hypotheses
+    assert about `Sig.ok`, `Cert.chainsTo` and `TsToken.ok`, and the model
+    establishes none of them. -/
+theorem assumptions_iff_tsaNotFuture {p : Policy} {o : Options} {E : List Envelope} :
+    Nonempty (Assumptions p o E) ↔
+      ∀ e ∈ E, ∀ s ∈ e.sigs, ∀ t ∈ s.tokens, t.ok = true →
+        p.tsas.contains t.tsa = true → t.time ≤ o.now := by
+  constructor
+  · rintro ⟨A⟩; exact A.tsaNotFuture
+  · intro hnf
+    exact ⟨{ signed := fun _ _ => True, existedAt := fun _ _ => True, vouches := fun _ _ => True,
+             sigUnforgeable := fun _ _ _ _ _ => trivial,
+             tsaHonest := fun _ _ _ _ _ _ _ _ => trivial,
+             tsaNotFuture := hnf,
+             caHonest := fun _ _ _ _ _ _ _ _ _ => trivial }⟩
+
 /-! ## V7: the timestamp constraint -/
 
 /-- V7. When a step declares a timestamp constraint, a contributing collection
@@ -206,6 +267,29 @@ theorem policy_sound {rego : Rego} {regoExt : RegoExt} {h : Hardening} {p : Poli
   · intro s hs e he
     have ha := hall s hs e he
     exact ⟨ha, triage_signer A ha.inEvidence ha.triaged⟩
+
+/-- **policy_sound_observed.** `policy_sound` with no Assumptions: what a
+    passing verify shows from the verdict alone. Every survivor carries a
+    signature whose `ok` input is set, by a credential a functionary of its
+    step admits (a pinned key, or a certificate chaining to a policy root with
+    a policy-TSA token inside its validity window). Signature, chain and token
+    checking happen outside this model; this theorem is the honest statement
+    of what the model proves about them. -/
+theorem policy_sound_observed {rego : Rego} {regoExt : RegoExt} {h : Hardening} {p : Policy}
+    {o : Options} {E : List Envelope} (hpass : verifyFixed rego regoExt h p o E = true) :
+    o.now ≤ p.expires + o.skew ∧ validate p = true ∧
+    ∃ α F, JointFixed rego h p o E α F ∧
+      (∀ s ∈ p.steps, ∃ e, e ∈ F.get s.name) ∧
+      (∀ s ∈ p.steps, ∀ e ∈ F.get s.name,
+        Admitted rego h p o E α F s e ∧ ObservedSigner h p s e) ∧
+      (∀ x ∈ p.externals, externalOk regoExt h p o E x = true) := by
+  obtain ⟨hadm, α, F, hF, hne, hall, hext⟩ := verifyFixed_spec hpass
+  simp only [admissible, Bool.and_eq_true, decide_eq_true_eq] at hadm
+  refine ⟨hadm.1.1, hadm.2, α, F, hF, ?_, ?_, hext⟩
+  · intro s hs; exact List.exists_mem_of_ne_nil _ (hne s hs)
+  · intro s hs e he
+    have ha := hall s hs e he
+    exact ⟨ha, triage_observed ha.triaged⟩
 
 /-- Theorem 2 (no cross-step reuse): a survivor of step `s` is a collection
     whose SIGNED name is `s`'s name; with unique step names it can satisfy no

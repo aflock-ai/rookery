@@ -28,6 +28,21 @@ clock), gated with Rego that read only survivors, and chained to a surviving
 upstream collection on every artifactsFrom edge. A master theorem (`cilock_sound`,
 formal/cilock) is meant to consume it.
 
+**Read the signer clause narrowly.** Signature, chain and RFC 3161 checking are
+not in this model: `Sig.ok`, `Cert.chainsTo` and `TsToken.ok` are inputs. The
+world facts in `policy_sound` ("its key holder signed it", "its root vouched for
+it") come from the `Assumptions` bundle, and `assumptions_iff_tsaNotFuture`
+proves that bundle is inhabited exactly when TsaNotFuture holds: `signed`,
+`vouches` and `existedAt` can all be `True`. `policy_sound_observed` states the
+same theorem with no Assumptions, in terms of what the verdict observed (an
+`ok` signature by a functionary-admitted credential; for a certificate, a
+policy root and a policy-TSA time inside the validity window). The only
+difference is the clock bound on the TSA time. Nothing checks it: not this
+model, not `attestation/dsse/verify.go`, and not `attestation/timestamp/tsp.go`
+(modelled in formal/signing-trust, which validates the TSA chain at the
+token's own genTime). A policy TSA that issues a future-dated token is
+trusted, not caught.
+
 The spec is the asset, not the proofs. If the engine changes, the model can be
 rebuilt from `CilockPolicy/Verify.lean` and its citations in a day. The proofs
 then say which properties still hold.
@@ -42,7 +57,7 @@ go test ./attestation/policy -run 'TestFormal(Differential|Holdout)'   # from th
 ```
 
 A clean build (`rm -rf .lake/build && lake build`) takes **13.3 s wall** (measured 2026-09-24) on an
-M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 62
+M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 80
 results. Every one lists only `propext`, `Quot.sound` and `Classical.choice`.
 
 Every Go citation is a `-- cite: <path>:<start>-<end> sha256:<hex>` line at the
@@ -125,7 +140,7 @@ the kernel.
 
 | # | statement | result |
 |---|---|---|
-| 1 | pass ⇒ every step has a survivor that is authorized, anchored, gated, chained, and (under enforce) consumes no untracked material | **proved** (`policy_sound`). Not vacuous: the Assumptions range over the evidence, and `assumptions_inhabited` exhibits them holding for a certificate policy with a TSA that passes (an unscoped TsaNotFuture is refuted by `unscoped_tsaNotFuture_refuted`). **Refuted for as-built**: `Launder.flooded_passes` (#9813). Also: a raw key needs no timestamp, and evidence timestamps are compared with expiry only through `TsaNotFuture` (`timestamp_after_expiry_passes`) |
+| 1 | pass ⇒ every step has a survivor that is authorized, anchored, gated, chained, and (under enforce) consumes no untracked material | **proved** (`policy_sound`; with no Assumptions, `policy_sound_observed`). "Authorized" means an `ok` signature input by an admitted credential; the world predicates add only TsaNotFuture (`assumptions_iff_tsaNotFuture`). Not vacuous: the Assumptions range over the evidence, and `assumptions_inhabited` exhibits them holding for a certificate policy with a TSA that passes (an unscoped TsaNotFuture is refuted by `unscoped_tsaNotFuture_refuted`). **Refuted for as-built**: `Launder.flooded_passes` (#9813). Also: a raw key needs no timestamp, and evidence timestamps are compared with expiry only through `TsaNotFuture` (`timestamp_after_expiry_passes`) |
 | 2 | no cross-step reuse | proved (`no_cross_step`) |
 | 3 | subject binding | proved: a matchable SIGNED subject's algorithm:value key is a normalized seed (`anchor_sound`). The algorithm label is compared (`l2_algorithm_label_compared`; the #9816 gap, fixed by #9863) |
 | 4 | expired never passes; unmatched signer never contributes | proved (`expired_fails_*`, `untrusted_never_triaged`, `unknown_key_no_verifier`) |
