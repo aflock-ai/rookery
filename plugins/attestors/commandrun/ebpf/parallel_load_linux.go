@@ -68,8 +68,16 @@ type loadPrefetch struct {
 func startLoadPrefetch() *loadPrefetch {
 	p := &loadPrefetch{mountLock: make(chan uint64, 1), simpleDname: make(chan uint64, 1),
 		caches: make(map[string]*btf.Cache, len(heavyPrograms))}
-	go func() { p.mountLock <- kallsymsAddr("/proc/kallsyms", KnameMountLockSymbol) }()
-	go func() { p.simpleDname <- kallsymsTextAddr("/proc/kallsyms", KnameSimpleDnameSymbol) }()
+	// kallsyms shows addresses only to an opener with CAP_SYSLOG (or a
+	// lenient kptr_restrict), so these run privileged. Each channel gets its
+	// answer whatever the hook did: an address it could not read is 0, the
+	// "cannot be found" answer the load already handles.
+	go func() {
+		p.mountLock <- privilegedAddr(func() uint64 { return kallsymsAddr("/proc/kallsyms", KnameMountLockSymbol) })
+	}()
+	go func() {
+		p.simpleDname <- privilegedAddr(func() uint64 { return kallsymsTextAddr("/proc/kallsyms", KnameSimpleDnameSymbol) })
+	}()
 	for name := range heavyPrograms {
 		c := btf.NewCache()
 		p.caches[name] = c
@@ -164,18 +172,23 @@ func newCollectionParallel(spec *ebpf.CollectionSpec, prefetch *loadPrefetch) (*
 	for i, group := range shards {
 		wg.Add(1)
 		go func() {
+			// Done outside the hook: a hook that fails before calling the
+			// load still ends the wait, and its error is the shard's.
 			defer wg.Done()
-			progs := make(map[string]*ebpf.ProgramSpec, len(group))
-			for _, n := range group {
-				progs[n] = spec.Programs[n]
-			}
-			opts := ebpf.CollectionOptions{MapReplacements: base.Maps, Cache: prefetch.cacheFor(group)}
-			loaded[i], errs[i] = ebpf.NewCollectionWithOptions(&ebpf.CollectionSpec{
-				Maps:      spec.Maps,
-				Types:     spec.Types,
-				Programs:  progs,
-				ByteOrder: spec.ByteOrder,
-			}, opts)
+			errs[i] = Privileged(func() (err error) {
+				progs := make(map[string]*ebpf.ProgramSpec, len(group))
+				for _, n := range group {
+					progs[n] = spec.Programs[n]
+				}
+				opts := ebpf.CollectionOptions{MapReplacements: base.Maps, Cache: prefetch.cacheFor(group)}
+				loaded[i], err = ebpf.NewCollectionWithOptions(&ebpf.CollectionSpec{
+					Maps:      spec.Maps,
+					Types:     spec.Types,
+					Programs:  progs,
+					ByteOrder: spec.ByteOrder,
+				}, opts)
+				return err
+			})
 		}()
 	}
 	wg.Wait()

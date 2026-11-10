@@ -22,3 +22,6 @@ import "os/exec"
 // there: capability sets and no_new_privs are Linux mechanisms, and
 // _meta.host.tracee stays absent, which a policy reads as inherited.
 func (r *CommandRun) dropTracedPrivileges(*exec.Cmd) error { return nil }
+
+// recordTraceeExec is a no-op off Linux: there is no tracee record to add to.
+func (r *CommandRun) recordTraceeExec(int) {}

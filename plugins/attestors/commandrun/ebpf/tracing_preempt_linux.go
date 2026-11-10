@@ -87,24 +87,28 @@ func readPreemptModePrivateDebugfs() string {
 			runtime.UnlockOSThread()
 			return
 		}
-		if unix.Unshare(unix.CLONE_NEWNS) != nil {
-			return
-		}
-		if unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "") != nil {
-			return
-		}
-		dir, err := os.MkdirTemp("", "cilock-debugfs-")
-		if err != nil {
-			return
-		}
-		defer func() { _ = os.Remove(dir) }()
-		if unix.Mount("debugfs", dir, "debugfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC|unix.MS_RDONLY, "") != nil {
-			return
-		}
-		defer func() { _ = unix.Unmount(dir, unix.MNT_DETACH) }()
-		if b, err := os.ReadFile(filepath.Join(dir, "sched", "preempt")); err == nil {
-			mode = string(b)
-		}
+		// Unsharing and mounting take CAP_SYS_ADMIN; under file capabilities
+		// they run on this thread only, which dies with the namespace.
+		privileged(func() {
+			if unix.Unshare(unix.CLONE_NEWNS) != nil {
+				return
+			}
+			if unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "") != nil {
+				return
+			}
+			dir, err := os.MkdirTemp("", "cilock-debugfs-")
+			if err != nil {
+				return
+			}
+			defer func() { _ = os.Remove(dir) }()
+			if unix.Mount("debugfs", dir, "debugfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC|unix.MS_RDONLY, "") != nil {
+				return
+			}
+			defer func() { _ = unix.Unmount(dir, unix.MNT_DETACH) }()
+			if b, err := os.ReadFile(filepath.Join(dir, "sched", "preempt")); err == nil {
+				mode = string(b)
+			}
+		})
 	}()
 	return <-out
 }

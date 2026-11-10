@@ -11,6 +11,7 @@
 package ebpf
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -45,6 +46,9 @@ func looksLikeCOREFailure(err error) bool {
 // bpf_tracing.h). cilock-action's shim installs them on first run;
 // otherwise the caller's environment must have them on PATH.
 func rebuildBPFAgainstHostKernel() ([]byte, error) {
+	if !RebuildAllowed() {
+		return nil, errors.New("the rebuild is off under file capabilities: it would load what the caller's PATH compiles")
+	}
 	clang, err := exec.LookPath("clang")
 	if err != nil {
 		return nil, fmt.Errorf("clang not on PATH: %w (install: apt install -y clang)", err)

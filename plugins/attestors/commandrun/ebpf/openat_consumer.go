@@ -654,7 +654,9 @@ func Open() (*Consumer, error) {
 	// against /sys/kernel/btf/vmlinux. Auto-on unless explicitly off
 	// via CILOCK_DEV_BPF_REBUILD=off. Requires clang + bpftool + libbpf
 	// headers on the runner — cilock-action's shim installs them.
-	tryRebuild := os.Getenv("CILOCK_DEV_BPF_REBUILD") != "off" && os.Getenv("CILOCK_DEV_BPF_OBJECT_PATH") == ""
+	// Never under file capabilities (RebuildAllowed): it runs clang from the
+	// caller's PATH and loads what comes out.
+	tryRebuild := RebuildAllowed() && os.Getenv("CILOCK_DEV_BPF_REBUILD") != "off" && os.Getenv("CILOCK_DEV_BPF_OBJECT_PATH") == ""
 
 	// Programs that depend on kernel features which may not exist /
 	// not be allowlisted on every kernel. We attempt-attach them

@@ -28,6 +28,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/aflock-ai/rookery/attestation/filecap"
 	"golang.org/x/sys/unix"
 )
 
@@ -76,17 +77,53 @@ import (
 // thread after the drop, and the drop is refused unless the read-back shows
 // what the build needs: an error here stops the run before anything starts.
 func (r *CommandRun) dropTracedPrivileges(c *exec.Cmd) error {
+	euid, uid, gid := traceeIDs()
 	rec, err := dropTracedPrivilegesWith(c, traceeHost{
-		euid:     os.Geteuid(),
-		uid:      os.Getuid(),
-		gid:      os.Getgid(),
+		euid:     euid,
+		uid:      uid,
+		gid:      gid,
+		fileCaps: filecap.Active(),
 		getenv:   os.Getenv,
-		harden:   hardenForkThread,
+		harden:   traceeHarden,
 		sudoDrop: applyTraceePrivilegeDrop,
 	})
 	r.tracee = rec
 	return err
 }
+
+// recordTraceeExec reads the started build's own capability sets into
+// _meta.host.tracee.exec. c.Start() returns only after the child's execve,
+// so this is what the build runs with, not what it was forked with. A build
+// that already exited leaves exec absent and the reason in unreadable.
+func (r *CommandRun) recordTraceeExec(pid int) {
+	if r.tracee == nil || r.tracee.Drop == TraceeDropNone || r.tracee.Drop == TraceeDropInherited {
+		return
+	}
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	var s filecap.Sets
+	if err == nil {
+		s, err = filecap.ParseStatus(string(b))
+	}
+	if err != nil {
+		r.traceeExecUnreadable = err.Error()
+		return
+	}
+	r.tracee.Exec = &V02HostTraceeExec{
+		CapPermitted: capList(s.Permitted), CapEffective: capList(s.Effective),
+		CapInheritable: capList(s.Inheritable), CapAmbient: capList(s.Ambient),
+		CapBounding: capList(s.Bounding), NoNewPrivs: &s.NoNewPrivs,
+	}
+}
+
+// traceeHarden is hardenForkThread; a test of a simulated file-capability
+// run, whose real thread was never dropped, reads the simulation instead.
+var traceeHarden = hardenForkThread
+
+// traceeIDs is cilock's effective uid, real uid and real gid, which pick the
+// drop. A variable for tests that simulate file capabilities (filecap.Simulate)
+// on a root host: a file-capability run is a non-root one, and the simulated
+// sets alone would otherwise meet the root drops.
+var traceeIDs = func() (euid, uid, gid int) { return os.Geteuid(), os.Getuid(), os.Getgid() }
 
 // traceeUserEnv is the explicit override of the traced build's user.
 const traceeUserEnv = "CILOCK_TRACEE_USER"
@@ -99,9 +136,11 @@ const traceeUserInherit = "inherit"
 // run every branch as any user.
 type traceeHost struct {
 	euid, uid, gid int
-	getenv         func(string) string
-	harden         func() (threadPrivs, error)
-	sudoDrop       func(*exec.Cmd)
+	// fileCaps: cilock was exec'd from file capabilities (filecap.Active).
+	fileCaps bool
+	getenv   func(string) string
+	harden   func() (threadPrivs, error)
+	sudoDrop func(*exec.Cmd)
 }
 
 func dropTracedPrivilegesWith(c *exec.Cmd, h traceeHost) (*V02HostTracee, error) {
@@ -128,6 +167,12 @@ func dropTracedPrivilegesWith(c *exec.Cmd, h traceeHost) (*V02HostTracee, error)
 			setTraceeIdentityEnv(c, uid)
 		}
 		return hardenedRecord(TraceeDropUser, uid, gid, h.harden)
+	}
+	if h.fileCaps && h.euid != 0 {
+		// The build keeps the invoking uid. Stage 1 already emptied the
+		// bounding, inheritable and ambient sets on every thread
+		// (fileCapDrop); the read-back here is of the thread it forks from.
+		return hardenedRecord(TraceeDropFileCap, uint32(h.uid), uint32(h.gid), h.harden) //nolint:gosec // G115: ids the kernel handed back
 	}
 	if h.euid != 0 {
 		return &V02HostTracee{Drop: TraceeDropNone, UID: u32(h.uid), GID: u32(h.gid)}, nil

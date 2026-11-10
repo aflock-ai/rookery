@@ -68,7 +68,11 @@ func preattachTracing(progs []*ebpf.Program) map[*ebpf.Program]tracingResult {
 	var wg sync.WaitGroup
 	for i, p := range progs {
 		wg.Go(func() {
-			l, err := attachTracingLink(p)
+			var l link.Link
+			err := Privileged(func() (err error) {
+				l, err = attachTracingLink(p)
+				return err
+			})
 			res[i] = tracingResult{l, err}
 		})
 	}

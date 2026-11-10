@@ -95,6 +95,23 @@ type V02HostTracer struct {
 	Backend   string `json:"backend,omitempty"`
 	Requested string `json:"requested,omitempty"`
 	Reason    string `json:"reason,omitempty"`
+	// Privilege is present when the tracer ran from Linux file capabilities.
+	Privilege *V02HostTracerPrivilege `json:"privilege,omitempty"`
+}
+
+// V02HostTracerPrivilege records a tracer that ran from file capabilities
+// (docs/design/planned/cilock-file-capabilities.md 2.5). Permitted is the set
+// the kernel gave cilock at exec; KeptPastSetup is what the drop before the
+// build kept, only to leave the build's mount namespace; Threads is how many
+// threads the last drop read back; Dropped is true only when the final drop
+// to nothing read back on every thread. Absent when cilock ran as root, under
+// sudo, or with no capabilities.
+type V02HostTracerPrivilege struct {
+	Source        string    `json:"source"`
+	Permitted     *[]string `json:"permitted,omitempty"`
+	KeptPastSetup *[]string `json:"keptPastSetup,omitempty"`
+	Threads       int       `json:"threads,omitempty"`
+	Dropped       bool      `json:"dropped"`
 }
 
 // Values of V02HostTracee.Drop.
@@ -115,6 +132,10 @@ const (
 	// TraceeDropInherited: CILOCK_TRACEE_USER=inherit; the build holds
 	// cilock's uid and every capability cilock has (process.capEffective).
 	TraceeDropInherited = "inherited"
+	// TraceeDropFileCap: cilock ran from file capabilities as the invoking
+	// user; the build keeps that uid and starts with every set empty, an
+	// empty bounding set and no_new_privs (tracer.privilege).
+	TraceeDropFileCap = "file-capabilities"
 )
 
 // V02HostTracee is what the traced build was started with, so a verifier can
@@ -133,6 +154,20 @@ type V02HostTracee struct {
 	CapInheritable *[]string `json:"capInheritable,omitempty"`
 	CapAmbient     *[]string `json:"capAmbient,omitempty"`
 	NoNewPrivs     *bool     `json:"noNewPrivs,omitempty"`
+	// Exec is the build's own sets, read from /proc/<pid>/status once its
+	// execve had returned. Absent when it could not be read (a build that
+	// exited first), with the reason in _meta.host.unreadable["tracee.exec"].
+	Exec *V02HostTraceeExec `json:"exec,omitempty"`
+}
+
+// V02HostTraceeExec is the traced build's capability sets after its exec.
+type V02HostTraceeExec struct {
+	CapPermitted   *[]string `json:"capPermitted"`
+	CapEffective   *[]string `json:"capEffective"`
+	CapInheritable *[]string `json:"capInheritable"`
+	CapAmbient     *[]string `json:"capAmbient"`
+	CapBounding    *[]string `json:"capBounding"`
+	NoNewPrivs     *bool     `json:"noNewPrivs"`
 }
 
 type V02HostCilock struct {

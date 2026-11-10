@@ -37,6 +37,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/detection"
+	"github.com/aflock-ai/rookery/attestation/filecap"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/attestation/redact"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/ebpf"
@@ -2300,6 +2301,9 @@ type CommandRun struct {
 	// tracee is what the traced build was started with (dropTracedPrivileges),
 	// carried as _meta.host.tracee.
 	tracee *V02HostTracee
+	// traceeExecUnreadable is why tracee.exec could not be read
+	// (recordTraceeExec), carried as _meta.host.unreadable["tracee.exec"].
+	traceeExecUnreadable string
 	// traceBackendReason says why resolvedTraceBackend was chosen.
 	traceBackendReason string
 
@@ -2708,8 +2712,15 @@ func (rc *CommandRun) Attest(ctx *attestation.AttestationContext) error {
 		return err
 	}
 	if rc.host != nil {
-		rc.host.Tracer = &V02HostTracer{Backend: rc.resolvedTraceBackend, Requested: traceModeRequested(), Reason: rc.traceBackendReason}
+		rc.host.Tracer = &V02HostTracer{Backend: rc.resolvedTraceBackend, Requested: traceModeRequested(), Reason: rc.traceBackendReason,
+			Privilege: fileCapPrivilege()}
 		rc.host.Tracee = rc.tracee
+		if rc.traceeExecUnreadable != "" {
+			if rc.host.Unreadable == nil {
+				rc.host.Unreadable = map[string]string{}
+			}
+			rc.host.Unreadable["tracee.exec"] = rc.traceeExecUnreadable
+		}
 	}
 
 	// Now that the command has run, the trace can say which of those captured
@@ -4792,17 +4803,36 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	programHashSet := ctx.Hashes()
 	programSnap := r.recordProgram(c, programHashSet)
 
+	// Under file capabilities every exit drops what is left; the normal path
+	// has dropped it already (stage 2 below) and reports a failure itself.
+	if filecap.Active() {
+		defer func() {
+			if err := filecap.DropAllBut(0); err != nil {
+				panic(fmt.Sprintf("cilock could not drop its file capabilities: %v", err))
+			}
+		}()
+	}
+	if !r.enableTracing {
+		if err := fileCapDrop(0); err != nil {
+			return err
+		}
+	}
 	if r.enableTracing {
 		r.overhead = overheadClock{setupStart: time.Now()}
 		defer r.closeBPFRunStats()
 		enableTracing(c, r.traceFileContent)
+		if err := fileCapEnvCheck(); err != nil {
+			return err
+		}
 		// For the eBPF mode we MUST attach kprobes before the child
 		// runs, otherwise we race the child's first openat. This
 		// helper opens the consumer (attaching kprobes) when eBPF
 		// mode is selected, or returns the trace-mode error with
 		// remediation instructions when eBPF was requested but
-		// unavailable. ptrace mode is a no-op.
-		if err := r.preStartTracingSetup(c); err != nil {
+		// unavailable. ptrace mode is a no-op. Under file capabilities it
+		// is one of the few things that runs privileged, and only on its
+		// own thread (filecap.Privileged).
+		if err := filecap.Privileged(func() error { return r.preStartTracingSetup(c) }); err != nil {
 			return err
 		}
 		// The close record preStartTracingSetup took, when no fanotify
@@ -4836,7 +4866,12 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// hashed by the kernel-blocking fanotify handler — zero drops
 		// by construction. Falls back to BPF-only if the env var
 		// requests auto-mode and fanotify is unavailable.
-		fanSession, fanOutcome, err := maybeStartFanotify(c.Dir, nil, buildEnvValue(c.Env, "TMPDIR"), buildEnvValue(c.Env, "HOME"))
+		var fanSession *fanotifySession
+		var fanOutcome fanotifyOutcome
+		err := filecap.Privileged(func() (err error) {
+			fanSession, fanOutcome, err = maybeStartFanotify(c.Dir, nil, buildEnvValue(c.Env, "TMPDIR"), buildEnvValue(c.Env, "HOME"))
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -4858,7 +4893,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// An early return below must not leave this goroutine's thread in
 		// the build's mount namespace; the normal path leaves right after
 		// the fork.
-		defer func() { _ = fanSession.leaveMountNS() }()
+		defer func() { _ = filecap.Privileged(fanSession.leaveMountNS) }()
 		if fanOutcome.State == fanotifyUnavailable {
 			// --hardening standard (the default) degrades here instead of
 			// refusing; say so where the operator will see it, and the
@@ -4866,6 +4901,18 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			fmt.Fprintf(os.Stderr, "cilock-trace: fanotify unavailable (%s); file digests fall back to open-time "+
 				"path hashes. Recorded as summary.coverage gap %q; use --hardening strict to require fanotify.\n",
 				fanOutcome.Reason, GapFanotifyUnavailable)
+		}
+		// Stage 1 under file capabilities: the tracer is loaded and armed,
+		// and from here on cilock reads paths the caller chose (the fs-verity
+		// probe, the pre-walk, the exec target) and forks the build. Every
+		// thread drops every set; only leaving the build's mount namespace,
+		// on this thread after the fork, still needs two capabilities.
+		keep := uint64(0)
+		if fanSession != nil {
+			keep = fileCapNamespaceKeep
+		}
+		if err := fileCapDrop(keep); err != nil {
+			return err
 		}
 		// Optional fs-verity sealing of products. When the FS
 		// supports it, every write-only file gets Merkle-rooted at
@@ -4926,10 +4973,22 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	// this thread goes back to the host's. If it cannot, its root or working
 	// directory may not be cilock's, so the run stops here rather than collect
 	// evidence through it.
-	if leaveErr := r.fanotifySession.leaveMountNS(); leaveErr != nil && startErr == nil {
+	if leaveErr := filecap.Privileged(r.fanotifySession.leaveMountNS); leaveErr != nil && startErr == nil {
 		_ = c.Process.Kill()
 		_ = c.Wait()
 		startErr = fmt.Errorf("restoring cilock's namespace after starting the build: %w", leaveErr)
+	}
+	// Stage 2 under file capabilities: nothing the trace does from here
+	// needs a capability.
+	if startErr == nil {
+		if err := fileCapDrop(0); err != nil {
+			_ = c.Process.Kill()
+			_ = c.Wait()
+			startErr = err
+		}
+	}
+	if startErr == nil && r.enableTracing {
+		r.recordTraceeExec(c.Process.Pid)
 	}
 	if err := startErr; err != nil {
 		// If eBPF was pre-opened but Start failed, release the consumer.
