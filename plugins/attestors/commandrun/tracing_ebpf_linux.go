@@ -2074,11 +2074,14 @@ func resolveSecurityFds(
 			return fdResolvedPaths{Primary: lookup(int32(ev.Args[2]))}
 		}
 	case secCopyFileRange:
-		// Args: a0=fd_in, a1=fd_out
-		if len(ev.Args) >= 2 {
+		// copy_file_range(fd_in, off_in, fd_out, off_out, len, flags):
+		// a0=fd_in, a1=off_in (a pointer), a2=fd_out. Reading fd_out from a1
+		// resolved the offset pointer as a descriptor, so every record
+		// named no destination.
+		if len(ev.Args) >= 3 {
 			return fdResolvedPaths{
 				Primary:   lookup(int32(ev.Args[0])),
-				Secondary: lookup(int32(ev.Args[1])),
+				Secondary: lookup(int32(ev.Args[2])),
 			}
 		}
 	case secSplice:
