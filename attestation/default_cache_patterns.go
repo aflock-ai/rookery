@@ -241,6 +241,7 @@ func systemCachePathsFromEnv(keep func(tempRoot bool) bool) []string {
 	// opposed to the entries below that point at one cache subdirectory of an
 	// otherwise-meaningful root (e.g. CARGO_HOME "/registry/cache/**").
 	const suffixWholeTree = "/**"
+	const cargoTargetDir = "CARGO_TARGET_DIR"
 	entries := []envEntry{
 		// ─── Generic POSIX / XDG ───
 		{"XDG_CACHE_HOME", suffixWholeTree, false},
@@ -258,7 +259,21 @@ func systemCachePathsFromEnv(keep func(tempRoot bool) bool) []string {
 		// ─── Rust / Cargo ───
 		{"CARGO_HOME", "/registry/cache/**", false},
 		{"CARGO_HOME", "/registry/src/**", false},
-		{"CARGO_TARGET_DIR", suffixWholeTree, false},
+		// CARGO_TARGET_DIR moves the whole target directory, and the binaries
+		// cargo ships live in it (<dir>/<profile>/<name>, or under a target
+		// triple). Only cargo's own state there is cache, as for an in-tree
+		// target/ above: the whole tree dropped every shipped binary of
+		// `CARGO_TARGET_DIR=/x cargo build --release` (north star #18055).
+		{cargoTargetDir, "/*/deps/**", false},
+		{cargoTargetDir, "/*/build/**", false},
+		{cargoTargetDir, "/*/.fingerprint/**", false},
+		{cargoTargetDir, "/*/incremental/**", false},
+		{cargoTargetDir, "/*/*/deps/**", false},
+		{cargoTargetDir, "/*/*/build/**", false},
+		{cargoTargetDir, "/*/*/.fingerprint/**", false},
+		{cargoTargetDir, "/*/*/incremental/**", false},
+		{cargoTargetDir, "/.rustc_info.json", false},
+		{cargoTargetDir, "/CACHEDIR.TAG", false},
 
 		// ─── Python ───
 		{"PIP_CACHE_DIR", suffixWholeTree, false},
