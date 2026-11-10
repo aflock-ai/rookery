@@ -85,13 +85,6 @@ type Stats struct {
 	// attestation lacks the path's entry. Non-zero = resource cap
 	// degraded the attestation.
 	DigestsCapHit uint64
-	// CacheSkips counts events the handler released WITHOUT hashing
-	// because the path classified as build-internal cache/temp (via
-	// SkipHash). These are content-addressed storage (Go module cache,
-	// GOCACHE, /tmp scratch) pinned by lockfiles — hashing them adds
-	// no provenance and is the dominant synchronous cost + backpressure
-	// source on cold builds, so we skip them on purpose.
-	CacheSkips uint64
 	// IgnoreMarksAdded counts inode FAN_MARK_IGNORE marks added by the
 	// "hash once" experiment (EnvVarIgnoreOnce). After first hashing an
 	// inode we tell the kernel to stop sending FAN_OPEN_PERM for it
@@ -229,7 +222,6 @@ type statsAtomic struct {
 	UnknownFamily    atomic.Uint64
 	QueueOverflows   atomic.Uint64
 	DigestsCapHit    atomic.Uint64
-	CacheSkips       atomic.Uint64
 	IgnoreMarksAdded atomic.Uint64
 	IgnoreMarkErrors atomic.Uint64
 	ForeignSkips     atomic.Uint64
@@ -272,7 +264,6 @@ func (s *statsAtomic) toStats() Stats {
 		UnknownFamily:    s.UnknownFamily.Load(),
 		QueueOverflows:   s.QueueOverflows.Load(),
 		DigestsCapHit:    s.DigestsCapHit.Load(),
-		CacheSkips:       s.CacheSkips.Load(),
 		IgnoreMarksAdded: s.IgnoreMarksAdded.Load(),
 		IgnoreMarkErrors: s.IgnoreMarkErrors.Load(),
 		ForeignSkips:     s.ForeignSkips.Load(),
@@ -482,14 +473,6 @@ type Handler struct {
 	// counter surfaces the degradation. Zero = unbounded (default
 	// 200_000, set in New).
 	MaxDigests int
-	// SkipHash, when non-nil, is consulted per event with the kernel-
-	// resolved path. Returning true releases the tracee (FAN_ALLOW for
-	// permission events) WITHOUT hashing the file. Used to skip
-	// build-internal cache/temp paths (Go module cache, GOCACHE, /tmp),
-	// which are the bulk of opens on a cold build and are content-
-	// addressed by lockfiles — hashing them is wasted work and the
-	// dominant backpressure source. Set before Run; read-only after.
-	SkipHash func(path string) bool
 	// FileGeneration reads the inode generation of the open file fd, whose
 	// st_ino is ino: the i_generation the eBPF tracer reports with an open,
 	// and false where the filesystem gives none. Each held digest keeps the
@@ -1728,30 +1711,6 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 		}
 	}
 
-	// Cache/temp paths are build-internal, content-addressed storage
-	// (Go module cache, GOCACHE, /tmp scratch). They are neither
-	// products nor meaningful materials — their provenance comes from
-	// lockfiles (go.sum) + the build attestor, not per-file hashes.
-	// Skipping them here removes the dominant synchronous-hash load on
-	// cold builds, cutting handler latency (→ fewer timeouts / queue
-	// overflows) and overall overhead. Release the tracee immediately.
-	if h.SkipHash != nil && h.SkipHash(realPath) {
-		h.stats.CacheSkips.Add(1)
-		// EXPERIMENT (deletable): under "hash once", also tell the kernel
-		// to stop notifying us about this cache inode entirely — the cache
-		// storm (GOCACHE/module cache, the bulk of opens) then collapses at
-		// the kernel boundary instead of crossing it cheaply each time.
-		// Safe: cache files aren't attested, and a modify re-arms the mark.
-		if h.ignoreOnce && isOpenPerm {
-			var st syscall.Stat_t
-			if syscall.Fstat(int(meta.Fd), &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG {
-				h.maybeIgnoreInode(statInode(&st), int(meta.Fd), realPath, true, nil)
-			}
-		}
-		respondIfPerm()
-		return
-	}
-
 	if isCloseWrite {
 		id, _ := fdFileID(meta.Fd)
 		h.markWritten(realPath, id, seq)
@@ -1897,7 +1856,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 	// mapping does not clear the mark, so a reread of a rewritten material
 	// would go unseen (#15568).
 	if h.ignoreOnce && isOpenPerm && !h.buildMayRewrite(realPath, &stat) &&
-		h.maybeIgnoreInode(statInode(&stat), int(meta.Fd), realPath, false, &stat) {
+		h.maybeIgnoreInode(statInode(&stat), int(meta.Fd), realPath, &stat) {
 		// The file changed before the mark landed, so the bytes the opener
 		// is about to read may not be the ones hashed: the digest this open
 		// saved goes too, and the read is left to the trace as unhashed
@@ -2337,9 +2296,6 @@ func (h *Handler) unindexLocked(path string) {
 // digest. Dedup via ignoredInodes keeps this to one syscall per inode.
 //
 // EXPERIMENT (deletable along with EnvVarIgnoreOnce / the call site).
-// cache marks a file the handler skips as build cache (SkipHash): it is
-// never a material, so a rewrite of it loses nothing and is no window.
-//
 // The mark is added through the event fd, so it lands on the inode that was
 // opened (and hashed) even if a rename(2) replaced the name meanwhile: a mark
 // by path would land on the new, never-hashed file and silence its opens.
@@ -2347,7 +2303,7 @@ func (h *Handler) unindexLocked(path string) {
 // since then (before the mark landed, so its modify cleared nothing) has the
 // mark taken off again and is never marked again, and it reports true: the
 // caller then keeps no digest of this open either.
-func (h *Handler) maybeIgnoreInode(ino inodeKey, fd int, path string, cache bool, before *syscall.Stat_t) (raced bool) {
+func (h *Handler) maybeIgnoreInode(ino inodeKey, fd int, path string, before *syscall.Stat_t) (raced bool) {
 	if ino.ino == 0 {
 		return false // fstat failed earlier; can't safely dedup by inode
 	}
@@ -2365,7 +2321,7 @@ func (h *Handler) maybeIgnoreInode(ino inodeKey, fd int, path string, cache bool
 		h.stats.IgnoreMarkErrors.Add(1)
 		return false
 	}
-	m := ignoreMark{flag: flag, path: path, cache: cache}
+	m := ignoreMark{flag: flag, path: path}
 	h.ignoredInodes[ino] = m
 	h.stats.IgnoreMarksAdded.Add(1)
 	if before == nil {
@@ -2544,9 +2500,8 @@ func (h *Handler) underTempRoot(path string) bool {
 // ignoreMark is a live hash-once mark: the flag it was added with and the
 // path it was added through.
 type ignoreMark struct {
-	flag  uint
-	path  string
-	cache bool // a build-cache file (SkipHash), never a material
+	flag uint
+	path string
 }
 
 // unignoreWritten handles a close-write of inode ino; fd is the event's
@@ -2573,36 +2528,10 @@ func (h *Handler) unignoreWritten(ino inodeKey, fd int) {
 	if !ok {
 		return
 	}
-	if removed, live := h.removeMarkLocked(ino, m, fd, ""); !removed || !live || h.cacheNow(m, fd) {
+	if removed, live := h.removeMarkLocked(ino, m, fd, ""); !removed || !live {
 		return
 	}
 	h.stats.UnobservedRewriteWindows.Add(1)
-}
-
-// cacheNow reports whether a marked file is still build cache: it was
-// marked as cache (SkipHash) and the path fd names now is cache too. A file
-// can be renamed out of a cache directory after its mark was added, into
-// the workspace, and a rewrite there is a window like any other. A path
-// that cannot be read, or a second link that may name the file from
-// elsewhere, is not cache. A file already unlinked (scratch a tool deletes
-// before its close-write is handled) has no name left to be read through
-// and is judged by the one it had.
-func (h *Handler) cacheNow(m ignoreMark, fd int) bool {
-	if !m.cache || h.SkipHash == nil || fd < 0 {
-		return false
-	}
-	var st syscall.Stat_t
-	if syscall.Fstat(fd, &st) != nil || st.Nlink > 1 {
-		return false
-	}
-	p, ok := h.fdPath(int32(fd)) //nolint:gosec // a descriptor number
-	if !ok {
-		return false
-	}
-	if st.Nlink == 0 {
-		p = strings.TrimSuffix(p, " (deleted)")
-	}
-	return h.SkipHash(p)
 }
 
 // SharedWritableMapping tells the handler that the build mapped inode (dev,
@@ -2630,9 +2559,7 @@ func (h *Handler) SharedWritableMapping(dev, ino uint64) {
 	// this inode: the file may have been renamed since the mark was added,
 	// and a failed or foreign lookup says nothing about the mark. Then the
 	// inode stays on the books (its next close-write removes the mark
-	// through the event's own descriptor) and the refusal is counted. With
-	// no descriptor the file's current path is unknown, so it is not
-	// treated as cache.
+	// through the event's own descriptor) and the refusal is counted.
 	fd, err := unix.Open(m.path, unix.O_PATH|unix.O_CLOEXEC, 0)
 	if err != nil {
 		h.stats.SharedWritesWhileIgnored.Add(1)
@@ -2646,7 +2573,7 @@ func (h *Handler) SharedWritableMapping(dev, ino uint64) {
 		h.stats.IgnoreMarkRemoveErrors.Add(1)
 		return
 	}
-	if _, live := h.removeMarkLocked(k, m, fd, ""); live && !h.cacheNow(m, fd) {
+	if _, live := h.removeMarkLocked(k, m, fd, ""); live {
 		h.stats.SharedWritesWhileIgnored.Add(1)
 	}
 }
@@ -2675,14 +2602,11 @@ func (h *Handler) blockIgnoreLocked(k inodeKey) {
 // ENOENT: the kernel holds no such mark (the inode was evicted, and its
 // mark with it, and the number may since name another file), so nothing
 // was suppressed. Any other refusal keeps the inode on the books so a later
-// write of it retries, and is counted: its reads stay undelivered, a gap
-// unless the file is still build cache, which is never a material.
+// write of it retries, and is counted: its reads stay undelivered, a gap.
 func (h *Handler) removeMarkLocked(k inodeKey, m ignoreMark, dirfd int, path string) (removed, live bool) {
 	err := fanotifyMark(h.fd, unix.FAN_MARK_REMOVE|m.flag, unix.FAN_OPEN_PERM, dirfd, path)
 	if err != nil && !errors.Is(err, unix.ENOENT) {
-		if !h.cacheNow(m, dirfd) {
-			h.stats.IgnoreMarkRemoveErrors.Add(1)
-		}
+		h.stats.IgnoreMarkRemoveErrors.Add(1)
 		return false, false
 	}
 	delete(h.ignoredInodes, k)

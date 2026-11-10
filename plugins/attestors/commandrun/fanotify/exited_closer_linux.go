@@ -131,7 +131,7 @@ func (h *Handler) AttributeExitedClosers(isBuild func(ExitedClose) bool) (build,
 	h.digestMu.Lock()
 	defer h.digestMu.Unlock()
 	for _, c := range build {
-		if !h.underWorkspace(c.Path) || (h.SkipHash != nil && h.SkipHash(c.Path)) {
+		if !h.underWorkspace(c.Path) {
 			continue
 		}
 		// A file unlinked before the close is no product: the live path

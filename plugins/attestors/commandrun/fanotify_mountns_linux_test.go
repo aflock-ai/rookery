@@ -56,12 +56,12 @@ func TestFanotifyWithoutPrivateMountNamespaceNeverArms(t *testing.T) {
 	f.install(t)
 
 	t.Setenv(EnvVarFanotify, "auto")
-	s, out, err := maybeStartFanotify(t.TempDir(), nil, "", "")
+	s, out, err := maybeStartFanotify(t.TempDir(), "", "")
 	if err != nil || s != nil || out.State != fanotifyUnavailable {
 		t.Fatalf("auto = %v, %+v, %v; want unavailable, no session", s, out, err)
 	}
 	t.Setenv(EnvVarFanotify, "on")
-	if _, _, err := maybeStartFanotify(t.TempDir(), nil, "", ""); err == nil {
+	if _, _, err := maybeStartFanotify(t.TempDir(), "", ""); err == nil {
 		t.Fatal("required fanotify without a private mount namespace must fail")
 	}
 	if f.probed || f.newCalled {
@@ -76,7 +76,7 @@ func TestFanotifyMarksTheBuildNamespaceMountsAndLeavesOnFailure(t *testing.T) {
 	f.install(t)
 	t.Setenv(EnvVarFanotify, "auto")
 
-	_, out, err := maybeStartFanotify(t.TempDir(), nil, "", "")
+	_, out, err := maybeStartFanotify(t.TempDir(), "", "")
 	if err != nil || out.State != fanotifyUnavailable {
 		t.Fatalf("= %+v, %v; want unavailable", out, err)
 	}
@@ -88,7 +88,7 @@ func TestFanotifyMarksTheBuildNamespaceMountsAndLeavesOnFailure(t *testing.T) {
 	}
 
 	f.newCalled, f.leaves, f.probeError = false, 0, errors.New("no mark")
-	_, _, _ = maybeStartFanotify(t.TempDir(), nil, "", "")
+	_, _, _ = maybeStartFanotify(t.TempDir(), "", "")
 	if f.newCalled || f.leaves != 1 {
 		t.Fatalf("after a failed probe: new=%v leaves=%d; want no New and one leave", f.newCalled, f.leaves)
 	}
@@ -165,7 +165,7 @@ func TestFanotifyLeaveFailureIsFatal(t *testing.T) {
 	f := &fakeArming{nsMounts: []string{"/"}, newErr: errors.New("no fanotify"), leaveErr: errors.New("setns: EPERM")}
 	f.install(t)
 	t.Setenv(EnvVarFanotify, "auto")
-	if _, _, err := maybeStartFanotify(t.TempDir(), nil, "", ""); err == nil {
+	if _, _, err := maybeStartFanotify(t.TempDir(), "", ""); err == nil {
 		t.Fatal("a failed namespace restore must fail the run")
 	}
 }
@@ -187,7 +187,7 @@ func TestFanotifySetupFailureWithFailedRestoreIsFatal(t *testing.T) {
 			f := &fakeArming{nsErr: tc.err}
 			f.install(t)
 			t.Setenv(EnvVarFanotify, "auto")
-			s, out, err := maybeStartFanotify(t.TempDir(), nil, "", "")
+			s, out, err := maybeStartFanotify(t.TempDir(), "", "")
 			if tc.fatal {
 				if err == nil || !errors.Is(err, errThreadNotRestored) {
 					t.Fatalf("err = %v, outcome %+v; want a fatal restore error", err, out)

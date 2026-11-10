@@ -43,7 +43,6 @@ type formalEv struct {
 	fdOk     bool
 	self     bool
 	gate     string // member, unset, foreign, gone
-	skip     bool
 	inWs     bool
 	fileType string // regular, fifo
 	hash     string // ok, err, slow
@@ -165,9 +164,6 @@ func runFormalHandlerCase(t *testing.T, tc formalHandlerCase, pids formalPids, s
 			return [32]byte{}, 0, errors.New("formal: released at test end")
 		}
 		return hashFD(fd)
-	}
-	if e.skip {
-		h.SkipHash = func(string) bool { return true }
 	}
 	if e.capFull {
 		h.MaxDigests = 1

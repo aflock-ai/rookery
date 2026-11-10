@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -351,78 +350,6 @@ func TestIgnoreOnce_ARewriteOutsideTheWorkspaceIsReported(t *testing.T) {
 	}
 	if s.UnobservedRewriteWindows == 0 {
 		t.Fatalf("a rewrite of an ignore-marked file was not counted (material held=%v); stats=%+v", held, s)
-	}
-}
-
-// A build-cache file keeps its hash-once mark, and its rewrite is no
-// window while it is cache. Renamed from the cache into the workspace it is
-// a material like any other, so a mapped rewrite plus an immediate reread
-// there, which hash-once can lose, must be reported (review of #15574).
-func TestIgnoreOnce_ARewriteOfAFileRenamedOutOfTheCacheIsReported(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("requires root for fanotify")
-	}
-	hosttracing.SkipUnlessIsolated(t) // New marks whole filesystems (#11877)
-	dir := t.TempDir()
-	_ = os.Chmod(dir, 0o755)
-	skipIfNoFanotify(t, dir)
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
-	}
-	cache, ws := dir+"/cache", dir+"/ws"
-	for _, d := range []string{cache, ws} {
-		if err := os.Mkdir(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cached, target := cache+"/obj", ws+"/obj"
-	before, after := []byte("the bytes before"), []byte("THE BYTES AFTER!")
-	if err := os.WriteFile(cached, before, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	chownToSudoInvoker(dir)
-	t.Setenv(EnvVarIgnoreOnce, "1")
-	h, err := New(dir)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	defer h.Close()
-	asIfOutsideTheWorkspace(t, h, dir)
-	h.SkipHash = func(p string) bool { return strings.HasPrefix(p, cache+"/") }
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { defer wg.Done(); _ = h.Run(ctx) }()
-	time.Sleep(50 * time.Millisecond)
-
-	pgid := buildGroup(t, h)
-	catTwice(t, h, cached, pgid)
-	h.ignoreMu.Lock()
-	m, held := h.ignoredInodes[statKey(t, cached)]
-	h.ignoreMu.Unlock()
-	if !held || !m.cache {
-		t.Skipf("the cache file was not ignore-marked as cache (held=%v); nothing to measure", held)
-	}
-	if err := os.Rename(cached, target); err != nil {
-		t.Fatal(err)
-	}
-	store := exec.Command(os.Args[0], "-test.run=^TestHelperMmapStore$")
-	store.Env = append(os.Environ(), mmapStoreTarget+"="+target, mmapStoreBytes+"="+string(after), rereadEnv+"=1")
-	store.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
-	if out, err := combinedOutputArmed(store); err != nil {
-		t.Fatalf("rewrite: %v\n%s", err, out)
-	}
-	cancel()
-	_ = h.Close()
-	wg.Wait()
-	got, delivered := h.Digests()[target]
-	s := h.GetStats()
-	if delivered && got == sha256.Sum256(after) {
-		t.Logf("the reread was delivered this time; windows counted %d", s.UnobservedRewriteWindows)
-	}
-	if s.UnobservedRewriteWindows == 0 {
-		t.Fatalf("a rewrite of a file renamed out of the cache was not counted (material held=%v); stats=%+v", delivered, s)
 	}
 }
 

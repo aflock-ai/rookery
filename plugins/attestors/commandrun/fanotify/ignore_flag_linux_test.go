@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"syscall"
 	"testing"
 
@@ -36,8 +35,8 @@ func TestIgnoreMarkFallsBackToTheIgnoredMaskWhenTheKernelRejectsFanMarkIgnore(t 
 	t.Cleanup(func() { fanotifyMark = prev })
 
 	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}}
-	h.maybeIgnoreInode(inodeKey{1, 1}, -1, "/w/a", false, nil)
-	h.maybeIgnoreInode(inodeKey{1, 2}, -1, "/w/b", false, nil)
+	h.maybeIgnoreInode(inodeKey{1, 1}, -1, "/w/a", nil)
+	h.maybeIgnoreInode(inodeKey{1, 2}, -1, "/w/b", nil)
 
 	add := uint(unix.FAN_MARK_ADD)
 	want := []uint{add | unix.FAN_MARK_IGNORE, add | unix.FAN_MARK_IGNORED_MASK, add | unix.FAN_MARK_IGNORED_MASK}
@@ -60,8 +59,8 @@ func TestIgnoreMarkUsesFanMarkIgnoreWhereTheKernelTakesIt(t *testing.T) {
 	t.Cleanup(func() { fanotifyMark = prev })
 
 	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}}
-	h.maybeIgnoreInode(inodeKey{1, 1}, -1, "/w/a", false, nil)
-	h.maybeIgnoreInode(inodeKey{1, 2}, -1, "/w/b", false, nil)
+	h.maybeIgnoreInode(inodeKey{1, 1}, -1, "/w/a", nil)
+	h.maybeIgnoreInode(inodeKey{1, 2}, -1, "/w/b", nil)
 
 	f := uint(unix.FAN_MARK_ADD | unix.FAN_MARK_IGNORE)
 	if want := []uint{f, f}; !reflect.DeepEqual(calls, want) {
@@ -88,10 +87,10 @@ func TestCloseWriteOfAnIgnoredInodeRemovesTheMark(t *testing.T) {
 		if legacy {
 			flag = unix.FAN_MARK_IGNORED_MASK
 		}
-		h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", false, nil)
+		h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", nil)
 		h.unignoreWritten(inodeKey{1, 7}, -1)
 		h.unignoreWritten(inodeKey{1, 8}, -1) // never ignored: no call
-		h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", false, nil)
+		h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", nil)
 		fanotifyMark = prev
 
 		want := []uint{unix.FAN_MARK_ADD | flag, unix.FAN_MARK_REMOVE | flag}
@@ -122,7 +121,7 @@ func TestIgnoreMarkRemovalFailureIsCountedAndRetried(t *testing.T) {
 	}
 	t.Cleanup(func() { fanotifyMark = prev })
 	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}}
-	h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", false, nil)
+	h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", nil)
 	h.unignoreWritten(inodeKey{1, 7}, -1)
 	if s := h.GetStats(); s.IgnoreMarkRemoveErrors != 1 || s.IgnoreMarksRemoved != 0 {
 		t.Fatalf("after a refused removal: removeErrors=%d removed=%d, want 1 and 0", s.IgnoreMarkRemoveErrors, s.IgnoreMarksRemoved)
@@ -140,7 +139,7 @@ func TestIgnoreMarkRemovalFailureIsCountedAndRetried(t *testing.T) {
 	}
 
 	removeErr = unix.ENOENT
-	h.maybeIgnoreInode(inodeKey{1, 8}, -1, "/w/b", false, nil)
+	h.maybeIgnoreInode(inodeKey{1, 8}, -1, "/w/b", nil)
 	h.unignoreWritten(inodeKey{1, 8}, -1)
 	if s := h.GetStats(); s.IgnoreMarkRemoveErrors != 1 {
 		t.Fatalf("ENOENT (no such mark) was counted as a refused removal: %d", s.IgnoreMarkRemoveErrors)
@@ -163,12 +162,12 @@ func TestAnOpenQueuedBeforeTheCloseWriteAddsNoMark(t *testing.T) {
 	}
 	t.Cleanup(func() { fanotifyMark = prev })
 	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}}
-	h.unignoreWritten(inodeKey{1, 7}, -1)                      // close-write queued 9th, handled first
-	h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", false, nil) // open queued 5th, handled after
+	h.unignoreWritten(inodeKey{1, 7}, -1)               // close-write queued 9th, handled first
+	h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", nil) // open queued 5th, handled after
 	if len(calls) != 0 {
 		t.Fatalf("an open queued before the close-write added a mark: %#x", calls)
 	}
-	h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", false, nil) // nor an open after it
+	h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", nil) // nor an open after it
 	if len(calls) != 0 {
 		t.Fatalf("a written file was ignore-marked again: %#x", calls)
 	}
@@ -188,7 +187,7 @@ func TestCloseWriteOnAnotherDeviceLeavesTheMark(t *testing.T) {
 	}
 	t.Cleanup(func() { fanotifyMark = prev })
 	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}}
-	h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", false, nil)
+	h.maybeIgnoreInode(inodeKey{1, 7}, -1, "/w/a", nil)
 	h.unignoreWritten(inodeKey{2, 7}, -1) // same number, other filesystem
 	if _, held := h.ignoredInodes[inodeKey{1, 7}]; !held {
 		t.Fatal("a close-write on another device dropped this file's ignore mark from the books")
@@ -219,10 +218,10 @@ func TestSharedWritableMappingDropsAndBlocksTheMark(t *testing.T) {
 	}
 	ka := statKey(t, a)
 	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}}
-	h.maybeIgnoreInode(ka, -1, a, false, nil)
+	h.maybeIgnoreInode(ka, -1, a, nil)
 	h.SharedWritableMapping(ka.dev, ka.ino)
 	h.SharedWritableMapping(ka.dev, ka.ino+1000) // never marked
-	h.maybeIgnoreInode(ka, -1, a, false, nil)
+	h.maybeIgnoreInode(ka, -1, a, nil)
 	want := []uint{unix.FAN_MARK_ADD | unix.FAN_MARK_IGNORE, unix.FAN_MARK_REMOVE | unix.FAN_MARK_IGNORE}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("mark calls = %#x, want %#x", calls, want)
@@ -232,38 +231,6 @@ func TestSharedWritableMappingDropsAndBlocksTheMark(t *testing.T) {
 	}
 	var nilHandler *Handler
 	nilHandler.SharedWritableMapping(1, 7) // nil-safe: no fanotify session
-}
-
-// A build tool's scratch file in a cache root (gcc's /tmp/cc*.s) is often
-// unlinked before its close-write is handled, the event being delivered
-// asynchronously. A deleted file has no other name to be read through, so
-// it is still judged by the path it had: no window. The likely cause of a
-// fanotify-rewrite-window gap on tracebench's c-make in 1 of 2 runs (#15568).
-func TestARewriteOfADeletedCacheFileIsNoWindow(t *testing.T) {
-	prev := fanotifyMark
-	fanotifyMark = func(int, uint, uint64, int, string) error { return nil }
-	t.Cleanup(func() { fanotifyMark = prev })
-	cache := t.TempDir()
-	p := filepath.Join(cache, "cc1.s")
-	if err := os.WriteFile(p, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	k := statKey(t, p)
-	f, err := os.Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{},
-		SkipHash: func(s string) bool { return strings.HasPrefix(s, cache+"/") }}
-	h.maybeIgnoreInode(k, -1, p, true, nil)
-	if err := os.Remove(p); err != nil {
-		t.Fatal(err)
-	}
-	h.unignoreWritten(k, int(f.Fd()))
-	if s := h.GetStats(); s.UnobservedRewriteWindows != 0 || s.IgnoreMarksRemoved != 1 {
-		t.Fatalf("windows=%d removed=%d, want 0 and 1", s.UnobservedRewriteWindows, s.IgnoreMarksRemoved)
-	}
 }
 
 // The file was renamed since its mark was added, so its old path names
@@ -286,7 +253,7 @@ func TestSharedWritableMappingOfARenamedFileKeepsTheMarkOnTheBooks(t *testing.T)
 	}
 	ka := statKey(t, a)
 	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}}
-	h.maybeIgnoreInode(ka, -1, a, false, nil)
+	h.maybeIgnoreInode(ka, -1, a, nil)
 	for _, step := range []func() error{func() error { return os.Rename(a, b) }, func() error { return os.WriteFile(a, nil, 0o600) }} {
 		if err := step(); err != nil {
 			t.Fatal(err)
@@ -365,79 +332,6 @@ func TestBuildMayRewrite(t *testing.T) {
 	}
 }
 
-// A build-cache file (SkipHash) keeps its hash-once mark because it is
-// never a material; its rewrite removes the mark but is no window and no
-// gap: nothing it held could be missing from the materials. Whether it is
-// cache is read from the path it has now, not the one it was marked
-// through: renamed out of the cache, or with a second link that may name it
-// from the workspace, its rewrite is a window like any other (review of
-// #15574).
-func TestARewriteOfACacheFileIsNoWindow(t *testing.T) {
-	prev := fanotifyMark
-	fanotifyMark = func(int, uint, uint64, int, string) error { return nil }
-	t.Cleanup(func() { fanotifyMark = prev })
-	dir := t.TempDir()
-	cache, ws := filepath.Join(dir, "cache"), filepath.Join(dir, "ws")
-	for _, d := range []string{cache, ws} {
-		if err := os.Mkdir(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	skip := func(p string) bool { return strings.HasPrefix(p, cache+"/") }
-	for _, tc := range []struct {
-		name        string
-		move        func(p string) error // after the mark, before the rewrite
-		wantWindows uint64
-	}{
-		{"still in the cache", func(string) error { return nil }, 0},
-		{"renamed into the workspace", func(p string) error { return os.Rename(p, filepath.Join(ws, filepath.Base(p))) }, 1},
-		{"linked into the workspace", func(p string) error { return os.Link(p, filepath.Join(ws, filepath.Base(p))) }, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			name := strings.ReplaceAll(tc.name, " ", "-")
-			p := filepath.Join(cache, name)
-			if err := os.WriteFile(p, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			k := statKey(t, p)
-			h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}, SkipHash: skip}
-			h.maybeIgnoreInode(k, -1, p, true, nil)
-			if err := tc.move(p); err != nil {
-				t.Fatal(err)
-			}
-			cur := p
-			if _, err := os.Stat(p); err != nil {
-				cur = filepath.Join(ws, name)
-			}
-			f, err := os.Open(cur)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
-			h.unignoreWritten(k, int(f.Fd()))
-			if s := h.GetStats(); s.UnobservedRewriteWindows != tc.wantWindows || s.IgnoreMarksRemoved != 1 {
-				t.Fatalf("close-write: windows=%d removed=%d, want %d and 1", s.UnobservedRewriteWindows, s.IgnoreMarksRemoved, tc.wantWindows)
-			}
-
-			// The same through the mapping hook, which finds the file by the
-			// path it was marked through.
-			p2 := p + ".map"
-			if err := os.WriteFile(p2, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			k2 := statKey(t, p2)
-			h.maybeIgnoreInode(k2, -1, p2, true, nil)
-			if err := tc.move(p2); err != nil {
-				t.Fatal(err)
-			}
-			h.SharedWritableMapping(k2.dev, k2.ino)
-			if s := h.GetStats(); s.SharedWritesWhileIgnored != tc.wantWindows {
-				t.Fatalf("mapping: shared=%d, want %d; stats=%+v", s.SharedWritesWhileIgnored, tc.wantWindows, s)
-			}
-		})
-	}
-}
-
 // Every close-write on the marked filesystems, a foreign process's
 // included, puts its inode on the never-ignore list, so on a busy host the
 // list would grow without bound. It is capped by MaxDigests. Past the cap
@@ -453,15 +347,15 @@ func TestTheNeverIgnoreListIsBoundedAndFailsClosed(t *testing.T) {
 	}
 	t.Cleanup(func() { fanotifyMark = prev })
 	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}, MaxDigests: 3}
-	h.maybeIgnoreInode(inodeKey{1, 100}, -1, "/w/live", false, nil)
+	h.maybeIgnoreInode(inodeKey{1, 100}, -1, "/w/live", nil)
 	for i := uint64(1); i <= 10; i++ {
 		h.unignoreWritten(inodeKey{1, i}, -1)
 	}
 	if n := len(h.neverIgnore); n > 3 {
 		t.Fatalf("never-ignore list holds %d inodes past a cap of 3", n)
 	}
-	h.maybeIgnoreInode(inodeKey{1, 50}, -1, "/w/new", false, nil) // not remembered, so not markable
-	h.unignoreWritten(inodeKey{1, 100}, -1)                       // the live mark still comes off
+	h.maybeIgnoreInode(inodeKey{1, 50}, -1, "/w/new", nil) // not remembered, so not markable
+	h.unignoreWritten(inodeKey{1, 100}, -1)                // the live mark still comes off
 	want := []uint{unix.FAN_MARK_ADD | unix.FAN_MARK_IGNORE, unix.FAN_MARK_REMOVE | unix.FAN_MARK_IGNORE}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("mark calls past the cap = %#x, want %#x", calls, want)
@@ -490,7 +384,7 @@ func TestAStaleEntryForAReusedInodeIsNoWindow(t *testing.T) {
 	}
 	k := statKey(t, p)
 	h := &Handler{ignoreOnce: true, ignoredInodes: map[inodeKey]ignoreMark{}}
-	h.maybeIgnoreInode(k, -1, p, false, nil)
+	h.maybeIgnoreInode(k, -1, p, nil)
 	h.unignoreWritten(k, -1)
 	h.ignoredInodes[k] = ignoreMark{path: p} // a second stale entry, for the mapping hook
 	h.SharedWritableMapping(k.dev, k.ino)

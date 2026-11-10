@@ -315,7 +315,7 @@ var (
 //
 // The probe + activate sequence costs a few syscalls and is safe to
 // call regardless of trace mode; we just gate on the env var.
-func maybeStartFanotify(workingDir string, skipHash func(string) bool, buildTempDir, buildHome string) (*fanotifySession, fanotifyOutcome, error) {
+func maybeStartFanotify(workingDir string, buildTempDir, buildHome string) (*fanotifySession, fanotifyOutcome, error) {
 	mode := os.Getenv(EnvVarFanotify)
 	switch mode {
 	case "0", "off", "off-explicit":
@@ -383,10 +383,6 @@ func maybeStartFanotify(workingDir string, skipHash func(string) bool, buildTemp
 		log.Debugf("(fanotify) New failed (auto-mode, continuing without it): %v", err)
 		return nil, fanotifyOutcome{State: fanotifyUnavailable, Reason: err.Error()}, nil
 	}
-	// Skip synchronous hashing of build-internal cache/temp paths — the
-	// dominant open volume on cold builds, content-addressed by lockfiles,
-	// and not products. Set before Run starts its goroutine (race-free).
-	h.SkipHash = skipHash
 	h.FileGeneration = fdGeneration
 	h.SetBuildRoot(buildRoot)
 	// The build's own $TMPDIR is scratch it rewrites files in, so those get

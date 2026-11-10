@@ -395,7 +395,6 @@ func (r *CommandRun) recordFanotifyDiagnostics(d *TraceDiagnostics) {
 		d.FanotifyAvailable = true
 		d.FanotifyEventsHashed = r.fanotifyEventsHashed
 		d.FanotifyDigestsMerged = r.fanotifyDigestsMerged
-		d.FanotifyCacheSkips = r.fanotifyCacheSkips
 		d.FanotifyIgnoreMarksAdded = r.fanotifyIgnoreMarksAdded
 		d.FanotifyIgnoreMarksRemoved = r.fanotifyIgnoreMarksRemoved
 	}
@@ -2484,9 +2483,6 @@ type CommandRun struct {
 	fanotifyTimeouts       uint64
 	fanotifyQueueOverflows uint64
 	fanotifyDigestsCapHit  uint64
-	// fanotifyCacheSkips stashes the count of opens the fanotify gate
-	// released without hashing because the path classified as cache/temp.
-	fanotifyCacheSkips uint64
 	// fanotifyIgnoreMarksAdded / fanotifyIgnoreMarkErrors stash the
 	// "hash once" experiment's inode-ignore-mark counters.
 	fanotifyIgnoreMarksAdded                                              uint64
@@ -4869,7 +4865,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		var fanSession *fanotifySession
 		var fanOutcome fanotifyOutcome
 		err := filecap.Privileged(func() (err error) {
-			fanSession, fanOutcome, err = maybeStartFanotify(c.Dir, nil, buildEnvValue(c.Env, "TMPDIR"), buildEnvValue(c.Env, "HOME"))
+			fanSession, fanOutcome, err = maybeStartFanotify(c.Dir, buildEnvValue(c.Env, "TMPDIR"), buildEnvValue(c.Env, "HOME"))
 			return err
 		})
 		if err != nil {
@@ -5072,7 +5068,6 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.fanotifyTimeouts = fanStats.HandlerTimeouts
 			r.fanotifyQueueOverflows = fanStats.QueueOverflows
 			r.fanotifyDigestsCapHit = fanStats.DigestsCapHit
-			r.fanotifyCacheSkips = fanStats.CacheSkips
 			r.fanotifyIgnoreMarksAdded = fanStats.IgnoreMarksAdded
 			r.fanotifyIgnoreMarkErrors = fanStats.IgnoreMarkErrors
 			r.fanotifyIgnoreMarksRemoved = fanStats.IgnoreMarksRemoved

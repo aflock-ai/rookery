@@ -39,7 +39,7 @@ func TestMaybeStartFanotifyDoesNotWaitAFixedInterval(t *testing.T) {
 	fastest := time.Duration(1<<63 - 1)
 	for range starts {
 		start := time.Now()
-		s, out, err := maybeStartFanotify(t.TempDir(), nil, "", "")
+		s, out, err := maybeStartFanotify(t.TempDir(), "", "")
 		took := time.Since(start)
 		if err != nil {
 			t.Fatal(err)
