@@ -1793,7 +1793,7 @@ type TraceDiagnostics struct {
 	FanotifyCacheSkips uint64 `json:"fanotifyCacheSkips,omitempty"`
 
 	// FanotifyIgnoreMarksAdded / FanotifyIgnoreMarkErrors report the
-	// "hash once" EXPERIMENT (CILOCK_FANO_IGNORE_ONCE): how many inode
+	// "hash once" optimization (on by default; CILOCK_FANO_IGNORE_ONCE turns it off): how many inode
 	// FAN_MARK_IGNORE marks were added (each suppresses repeat
 	// FAN_OPEN_PERM for one inode until it's modified) and how many such
 	// marks failed. High added-count + low EventsHashed on a repeat-heavy
@@ -2484,7 +2484,7 @@ type CommandRun struct {
 	fanotifyQueueOverflows uint64
 	fanotifyDigestsCapHit  uint64
 	// fanotifyIgnoreMarksAdded / fanotifyIgnoreMarkErrors stash the
-	// "hash once" experiment's inode-ignore-mark counters.
+	// "hash once" optimization's inode-ignore-mark counters.
 	fanotifyIgnoreMarksAdded                                              uint64
 	fanotifyIgnoreMarkErrors                                              uint64
 	fanotifyIgnoreMarksRemoved, fanotifyIgnoreMarkRemoveErrors            uint64

@@ -86,7 +86,7 @@ type Stats struct {
 	// degraded the attestation.
 	DigestsCapHit uint64
 	// IgnoreMarksAdded counts inode FAN_MARK_IGNORE marks added by the
-	// "hash once" experiment (EnvVarIgnoreOnce). After first hashing an
+	// "hash once" optimization (EnvVarIgnoreOnce, on by default). After first hashing an
 	// inode we tell the kernel to stop sending FAN_OPEN_PERM for it
 	// (re-armed on modify), collapsing repeat-open storms in-kernel.
 	IgnoreMarksAdded uint64
@@ -494,7 +494,7 @@ type Handler struct {
 	// from cilock's own root (SetBuildRoot); "" or "/" when the two agree.
 	buildRoot string
 
-	// ignoreOnce enables the "hash each inode once" EXPERIMENT
+	// ignoreOnce enables the "hash each inode once" optimization
 	// (EnvVarIgnoreOnce). After first hashing an inode's open we add an
 	// inode FAN_MARK_IGNORE for FAN_OPEN_PERM so the kernel stops
 	// notifying us about repeat opens of that inode — collapsing the
@@ -1850,7 +1850,7 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 	}
 	h.digestMu.Unlock()
 
-	// EXPERIMENT (deletable): "hash once" — now that this inode's content
+	// "hash once" (on by default; EnvVarIgnoreOnce turns it off): now that this inode's content
 	// is captured, stop the kernel notifying us about repeat opens of it.
 	// Only for a file the build cannot rewrite: a store through a shared
 	// mapping does not clear the mark, so a reread of a rewritten material
@@ -2295,7 +2295,7 @@ func (h *Handler) unindexLocked(path string) {
 // rewritten mid-build — "ignore forever" would silently freeze a stale
 // digest. Dedup via ignoredInodes keeps this to one syscall per inode.
 //
-// EXPERIMENT (deletable along with EnvVarIgnoreOnce / the call site).
+// Only reached when ignoreOnce is on (the default; EnvVarIgnoreOnce turns it off).
 // The mark is added through the event fd, so it lands on the inode that was
 // opened (and hashed) even if a rename(2) replaced the name meanwhile: a mark
 // by path would land on the new, never-hashed file and silence its opens.
@@ -2635,7 +2635,7 @@ func (h *Handler) unignoreFD(fd int32) {
 // is open on (pathname NULL: the mark names dirfd's own object).
 // FAN_MARK_IGNORE is Linux 6.0; an older kernel (RHEL 8's 4.18) rejects the
 // unknown flag with EINVAL, and every ignore mark used to fail there, so the
-// experiment was silently off and each repeat open was hashed again (#15560).
+// optimization was silently off and each repeat open was hashed again (#15560).
 // On EINVAL it retries with FAN_MARK_IGNORED_MASK and keeps using it. For a
 // regular file's inode mark the two mean the same thing: the open-perm event
 // is ignored, and a modify clears the mask (neither SURV flag is passed).
