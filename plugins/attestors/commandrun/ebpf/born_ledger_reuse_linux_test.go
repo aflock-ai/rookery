@@ -219,6 +219,57 @@ func TestBornLedger_InodeDeathRetiresTheEntry(t *testing.T) {
 	checkBornVerdicts(t, c, opens, build, verdicts)
 }
 
+// TestBornLedger_RenameKeepsTheProofOfTheInode: the ledger's key is the
+// inode, so a file the build wrote under one name and renamed to another
+// (what go build does with _pkg_.a.tmp) is still the build's when it is read
+// under the new name, and a taint survives the rename. The reverse: an
+// outsider's file renamed over a name the build wrote (or over one that
+// predates the trace) is another inode, and the name's history proves
+// nothing about it.
+func TestBornLedger_RenameKeepsTheProofOfTheInode(t *testing.T) {
+	if os.Getenv(bornReuseHelperEnv) != "" {
+		t.Skip("helper process")
+	}
+	dir, c, opens, build, outsider := startBornReuse(t)
+	var verdicts []bornVerdict
+	{
+		d := mkSub(t, dir, "tmp-then-rename")
+		tmp, dst := filepath.Join(d, "x.tmp"), filepath.Join(d, "x")
+		build.do(t, "create", tmp)
+		build.do(t, "rename", tmp, dst)
+		build.ask(t, "read", dst)
+		verdicts = append(verdicts, bornVerdict{"the build writes x.tmp, renames it to x, reads x", dst, true})
+	}
+	{
+		d := mkSub(t, dir, "taint-then-rename")
+		tmp, dst := filepath.Join(d, "x.tmp"), filepath.Join(d, "x")
+		build.do(t, "create", tmp)
+		outsider.do(t, "write", tmp)
+		build.do(t, "rename", tmp, dst)
+		build.ask(t, "read", dst)
+		verdicts = append(verdicts, bornVerdict{"an outsider writes x.tmp, then the build renames it to x", dst, false})
+	}
+	{
+		d := mkSub(t, dir, "outsider-over-build")
+		x, y := filepath.Join(d, "x"), filepath.Join(d, "y")
+		build.do(t, "create", x)
+		outsider.do(t, "create", y)
+		outsider.do(t, "rename", y, x)
+		build.ask(t, "read", x)
+		verdicts = append(verdicts, bornVerdict{"the build wrote x, an outsider renamed its own y over it", x, false})
+	}
+	{
+		d := mkSub(t, dir, "outsider-over-old")
+		x, y := filepath.Join(d, "x"), filepath.Join(d, "y")
+		outsider.do(t, "create", x)
+		outsider.do(t, "create", y)
+		outsider.do(t, "rename", y, x)
+		build.ask(t, "read", x)
+		verdicts = append(verdicts, bornVerdict{"x predates the trace, an outsider renamed its own y over it", x, false})
+	}
+	checkBornVerdicts(t, c, opens, build, verdicts)
+}
+
 // TestBornLedger_DeathRacingABirthIsNotLost: an outsider unlinks the build's
 // new file while the build's open of it is still in the birth hook. Whichever
 // runs first, the entry must end dead: the death hook may run before the

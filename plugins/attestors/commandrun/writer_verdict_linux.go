@@ -40,6 +40,27 @@ func applyWriterVerdicts(procs map[int]*ProcessInfo, cap ebpf.WritersCapture,
 		TaintIoctls: cap.TaintIoctl,
 	}
 	healthy := cap.Mode == ebpf.WritersModeBornLedger
+	// One ledger read per inode: the unhashed opens and the per-path views
+	// (BuildWrittenReads) of one file share it.
+	type bornKey struct {
+		dev, ino uint64
+		gen      uint32
+	}
+	type bornAnswer struct {
+		present, clean bool
+		err            error
+	}
+	answers := map[bornKey]bornAnswer{}
+	rawLookup := lookup
+	lookup = func(dev, ino uint64, gen uint32) (bool, bool, error) {
+		k := bornKey{dev, ino, gen}
+		if a, ok := answers[k]; ok {
+			return a.present, a.clean, a.err
+		}
+		pr, cl, err := rawLookup(dev, ino, gen)
+		answers[k] = bornAnswer{pr, cl, err}
+		return pr, cl, err
+	}
 	written := observedWrites(procs)
 	for _, p := range procs {
 		for i := range p.UnhashedOpens {
@@ -85,6 +106,22 @@ func applyWriterVerdicts(procs map[int]*ProcessInfo, cap ebpf.WritersCapture,
 				u.writer.credited = true
 				u.writer.byNumber = byNumber
 			}
+		}
+	}
+	// The same verdict for every read path, hashed or not, quietly (the
+	// diagnostics above count the unhashed opens only): BuildWrittenReads.
+	for _, p := range procs {
+		for path, w := range p.readWriters {
+			if !w.creditable() || !healthy {
+				continue
+			}
+			present, clean, err := lookup(w.id.dev, w.id.ino, w.id.gen)
+			covered, byNumber := written.covers(w.lifetime())
+			if err != nil || !present || !clean || !covered {
+				continue
+			}
+			w.credited, w.byNumber = true, byNumber
+			p.readWriters[path] = w
 		}
 	}
 	return d

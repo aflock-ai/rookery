@@ -332,6 +332,15 @@ func voidAmbiguousWriterCredits(p *ProcessInfo, reused map[string]bool, fan fano
 			u.writer.voided = true
 		}
 	}
+	// The same credit, held per read path for BuildWrittenReads.
+	for path, w := range p.readWriters {
+		num := [2]uint64{w.id.dev, w.id.ino}
+		if w.credited && (w.lifetime().gen == 0 || w.byNumber) && (fan.overflow || reused[path] || fan.numbers[num]) {
+			w.credited = false
+			w.voided = true
+			p.readWriters[path] = w
+		}
+	}
 }
 
 // readOpened reports whether the tracer saw p open path for reading.

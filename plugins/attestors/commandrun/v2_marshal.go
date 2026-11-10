@@ -222,10 +222,13 @@ type V02Process struct {
 	WrittenFiles       []V02FileRef      `json:"writtenFiles,omitempty"`
 	FsVerity           []V02FsVerity     `json:"fsVerity,omitempty"`
 	UnhashedOpens      []V02UnhashedOpen `json:"unhashedOpens,omitempty"`
-	Network            *NetworkActivity  `json:"network,omitempty"`
-	FileOps            *FileActivity     `json:"fileOps,omitempty"`
-	Syscalls           []SyscallEvent    `json:"syscalls,omitempty"`
-	ExitCode           int               `json:"exitcode,omitempty"`
+	// BuildWrittenReads are interned path ids of the reads the eBPF born
+	// ledger proved the build's own (ProcessInfo.BuildWrittenReads).
+	BuildWrittenReads []int            `json:"buildWrittenReads,omitempty"`
+	Network           *NetworkActivity `json:"network,omitempty"`
+	FileOps           *FileActivity    `json:"fileOps,omitempty"`
+	Syscalls          []SyscallEvent   `json:"syscalls,omitempty"`
+	ExitCode          int              `json:"exitcode,omitempty"`
 }
 
 // V02Predicate is the top-level v0.2 attestation body. Field order in the
@@ -298,7 +301,19 @@ func newV02Interner(p *V02Predicate) *v02Interner {
 	}
 }
 
-func (in *v02Interner) path(s string) int    { return intern(in.pathIDs, &in.p.Paths, s) }
+func (in *v02Interner) path(s string) int { return intern(in.pathIDs, &in.p.Paths, s) }
+
+// paths interns a list of paths, sorted so the wire is deterministic.
+func (in *v02Interner) paths(ss []string) []int {
+	if len(ss) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(ss))
+	for _, s := range slices.Sorted(slices.Values(ss)) {
+		out = append(out, in.path(s))
+	}
+	return out
+}
 func (in *v02Interner) comm(s string) int    { return intern(in.commIDs, &in.p.Comms, s) }
 func (in *v02Interner) cmdline(s string) int { return intern(in.cmdlineIDs, &in.p.Cmdlines, s) }
 
@@ -410,6 +425,7 @@ func (rc *CommandRun) ToV02() *V02Predicate {
 			WrittenFiles:       in.fileRefs(p.WrittenDigests),
 			FsVerity:           in.fsVerity(p.FsVerityDigests),
 			UnhashedOpens:      in.unhashedOpens(p.UnhashedOpens),
+			BuildWrittenReads:  in.paths(p.BuildWrittenReads),
 			Network:            p.Network,
 			FileOps:            p.FileOps,
 			Syscalls:           p.SyscallEvents,
@@ -461,7 +477,19 @@ func (in *v02Interner) unhashedOpens(u []UnhashedOpen) []V02UnhashedOpen {
 // v02Deinterner resolves interned ids back to their values during FromV02.
 type v02Deinterner struct{ p *V02Predicate }
 
-func (d v02Deinterner) path(id int) string    { return lookup(d.p.Paths, id) }
+func (d v02Deinterner) path(id int) string { return lookup(d.p.Paths, id) }
+
+// paths is the sorted, non-empty paths the ids name.
+func (d v02Deinterner) paths(ids []int) []string {
+	var out []string
+	for _, id := range ids {
+		if s := d.path(id); s != "" {
+			out = append(out, s)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
 func (d v02Deinterner) comm(id int) string    { return lookup(d.p.Comms, id) }
 func (d v02Deinterner) cmdline(id int) string { return lookup(d.p.Cmdlines, id) }
 
@@ -558,6 +586,7 @@ func FromV02(p *V02Predicate) *CommandRun {
 			WrittenDigests:           de.fileMap(vp.WrittenFiles),
 			FsVerityDigests:          de.fsVerityMap(vp.FsVerity),
 			UnhashedOpens:            de.unhashedOpens(vp.UnhashedOpens),
+			BuildWrittenReads:        de.paths(vp.BuildWrittenReads),
 			Network:                  vp.Network,
 			FileOps:                  vp.FileOps,
 			SyscallEvents:            vp.Syscalls,

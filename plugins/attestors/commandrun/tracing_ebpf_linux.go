@@ -1134,6 +1134,13 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 		procInfo.OpenedFiles = make(map[string]cryptoutil.DigestSet)
 	}
 
+	// The ledger's view of this read, kept whatever becomes of its hash: the
+	// proof the bytes were the build's own (BuildWrittenReads) does not
+	// depend on a digest, and an open fanotify later hashes loses its
+	// UnhashedOpens entry, so the view lives here, per path, from the start.
+	view := writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}, gen: ev.Gen}
+	procInfo.noteReadWriter(res.Path, view)
+
 	// Digest write rules:
 	//   - TOCTOUStable: we have a digest across which no change was
 	//     observed -- not a verified one; see ebpf.TOCTOUStable for what
@@ -1229,7 +1236,6 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 		// unlinked twice) are two entries, each judged by its own file;
 		// any other view joins the first entry, and the last of
 		// maxWriterViewsPerPath takes every further file.
-		view := writerSnapshot{state: ev.WriterState, id: fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.BornGen}, gen: ev.Gen}
 		seen := 0
 		if i := pctx.findUnhashed(procInfo, res.Path, func(u *UnhashedOpen) bool {
 			seen++

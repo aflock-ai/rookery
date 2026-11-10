@@ -1055,6 +1055,22 @@ type ProcessInfo struct {
 	// AND read it; classification rules use this split to put outputs
 	// in products and inputs in materials without conflation.
 	WrittenDigests map[string]cryptoutil.DigestSet `json:"writtenDigests,omitempty"`
+	// BuildWrittenReads are the paths this process read whose bytes the
+	// eBPF born ledger proved the build's own: the file was created by a
+	// traced task during the trace, every writer of it since was a traced
+	// task, a traced write of it was seen, and every read of the path by
+	// this process was of that one file. It is a kernel-observed fact about
+	// the inode, not a claim from the path's name, and it holds for hashed
+	// and unhashed reads alike. A reader that places a read of a file
+	// outside the repository (a go build's $WORK/b001/_pkg_.a) must require
+	// it: a path the trace merely also saw written may name a file that
+	// predates the build. Empty on the ptrace backend, which has no ledger.
+	// Sorted. See build_written_reads.go.
+	BuildWrittenReads []string `json:"buildWrittenReads,omitempty"`
+	// readWriters is the ledger's view of each path this process read, the
+	// weakest over its opens (noteReadWriter). Not attested: BuildWrittenReads
+	// is the verdict taken from it.
+	readWriters map[string]writerSnapshot
 	// FsVerityDigests holds kernel-rooted Merkle root digests for
 	// product files where the kernel computed and stored a
 	// fs-verity hash. Keyed by absolute path, value is the
@@ -5094,6 +5110,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// reader's one digest of it stands for one of them (multi_file.go).
 		// After the merge, so its promotion of unhashed opens cannot undo it.
 		markMultiFileReads(r.Processes, multiFilePaths(r.Processes, fanMulti), fanotifyReuse{paths: fanReused, numbers: fanReusedNumbers, overflow: fanOverflow, bound: fanBound})
+		finalizeBuildWrittenReads(r.Processes)
 		r.overhead.detached = time.Now()
 
 		// Build the AI-agent-friendly summary from the captured
