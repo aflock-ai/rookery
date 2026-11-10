@@ -92,6 +92,13 @@ import (
 )
 
 func main() {
+	// Before anything reads a path or the environment: a cilock exec'd from
+	// file capabilities keeps none unless this is a traced run
+	// (docs/design/planned/cilock-file-capabilities.md).
+	if err := cli.EnforceFileCaps(os.Args); err != nil {
+		fmt.Fprintln(os.Stderr, "cilock:", err)
+		os.Exit(cli.FileCapExitCode(err))
+	}
 	if err := loopbackhttp.Install(); err != nil {
 		fmt.Fprintln(os.Stderr, "cilock HTTP transport:", err)
 		os.Exit(1)

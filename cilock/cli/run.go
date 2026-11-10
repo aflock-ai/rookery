@@ -736,6 +736,9 @@ Exit-code policy (finding #221):
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := dropFileCapsUnlessTraced(o.Tracing); err != nil {
+				return err
+			}
 			warnCilockFlagsAfterDash(cmd, args)
 			// Compiled representation errors must refuse before identity resolution
 			// can contact any platform or execute the wrapped command.

@@ -97,7 +97,7 @@ type prover struct {
 // output goes to stderr, so the report on stdout stays first.
 func (p *prover) record(step, kind string, attestors []string, traced bool, argv []string) (string, string) {
 	out := filepath.Join(p.scratch, fmt.Sprintf("%s.%s.json", step, kind))
-	args := []string{"run", proveFlagOffline, "--enable-archivista=false", "-k", p.keyPath, "--step", step, "--material-manifest", "-o", out}
+	args := []string{cmdRun, proveFlagOffline, "--enable-archivista=false", "-k", p.keyPath, "--step", step, "--material-manifest", "-o", out}
 	for _, a := range attestors {
 		args = append(args, "-a", a)
 	}

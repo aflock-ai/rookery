@@ -63,7 +63,7 @@ const (
 // examples_test.go harness parses every documented example, and a stale
 // name here only affects rendering, but a stale example fails CI.
 var essentialFlags = map[string][]string{
-	"run": {
+	cmdRun: {
 		flagStep, flagAttestations, flagOutfile, flagSignerFileKeyPath,
 		"trace", "capture-mode", "enable-archivista", "workingdir", "workload",
 		"output-format", flagJSON, options.SummaryFlag, options.ExplainFlag,
