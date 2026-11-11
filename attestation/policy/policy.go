@@ -231,6 +231,7 @@ type verifyOptions struct {
 	maxSubjectFanout    int
 	aiServerURL         string
 	aiProvider          AiProvider
+	classScope          *ClassScope
 	clockSkewTolerance  time.Duration
 	requireAllArtifacts bool
 	// lazyStepSatisfaction enables within-step stop-at-first-pass on the
@@ -752,6 +753,16 @@ func (p Policy) VerifyWithExternals(ctx context.Context, opts ...VerifyOption) (
 	// from a v0.2 envelope, and only with the value it knows. Refused here,
 	// before any evidence is searched.
 	if err := p.checkStepAbout(); err != nil {
+		return false, nil, nil, err
+	}
+
+	// Step.AppliesTo: refuse what this engine cannot honour, then drop the
+	// steps the class scope does not require. Before any evidence is read.
+	if err := p.checkStepAppliesTo(); err != nil {
+		return false, nil, nil, err
+	}
+	p, err := p.scoped(vo)
+	if err != nil {
 		return false, nil, nil, err
 	}
 

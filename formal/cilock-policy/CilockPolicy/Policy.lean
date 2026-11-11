@@ -4,7 +4,7 @@
   documentation fields (Policy.description, Step.title/description,
   RegoPolicy.checks), which verification never reads.
   -- cite: attestation/policy/policy.go:48-66 sha256:06c10496148ae4114e880433e54a5fb80ea4b77e0e4c79ef14eb2f56887fdc1c
-  -- cite: attestation/policy/step.go:39-138 sha256:2fe9a9d1fba70b0d7cec266a554b9e84509e43bdca551e85d36c375271d496d8
+  -- cite: attestation/policy/step.go:39-145 sha256:5c53383e01635500f3e90cee2fd2d1fd4fbd55fb2aff26405ec7bc496e6239d5
 -/
 import CilockPolicy.Types
 
@@ -64,7 +64,7 @@ deriving DecidableEq, Repr
   the engine treats as no requirement. Threshold is not modelled either: every
   step here leaves it at 0, the any-one-functionary rule `triage` (Trust.lean)
   states; a threshold above 1 only rejects more (checkThreshold, threshold.go).
-  -- cite: attestation/policy/step.go:39-138 sha256:2fe9a9d1fba70b0d7cec266a554b9e84509e43bdca551e85d36c375271d496d8
+  -- cite: attestation/policy/step.go:39-145 sha256:5c53383e01635500f3e90cee2fd2d1fd4fbd55fb2aff26405ec7bc496e6239d5
   -- cite: cilock/internal/policy/validate.go:497-500 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
   -- cite: attestation/policy/policy.go:502 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
 -/
@@ -141,7 +141,7 @@ def Hardening.le (g h : Hardening) : Prop :=
   (g.keyIdCC → h.keyIdCC) ∧ (g.emptyField → h.emptyField) ∧ (g.nameCoherence → h.nameCoherence)
 
 /-- verifyOptions (`policy.go`) plus the verify clock.
-  -- cite: attestation/policy/policy.go:206-242 sha256:03e6e2beb712daf4be296146f833c07cde4cf4c14e642dc3c100fdb8621f4886
+  -- cite: attestation/policy/policy.go:210-247 sha256:ecc63b3753d450c2d021f343ca5d19e98186dd25e7b73fcec0a2101971145a8c
 -/
 structure Options where
   now       : Time

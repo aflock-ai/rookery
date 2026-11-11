@@ -135,6 +135,13 @@ type Step struct {
 	// decoded with json.Unmarshal. cilock's policy commands choose v0.2 when a
 	// step declares About. omitempty keeps every v0.1 document byte-identical.
 	About string `json:"about,omitempty" jsonschema:"title=About,enum=source,description=Grants this step reach; never a requirement. 'source' lets the step also accept evidence about the commit the verified artifact was built from; the step keeps every witness it accepts without it. Requires policy predicate type https://aflock.ai/policy/v0.2."`
+
+	// AppliesTo makes the step required only when the change touches the named
+	// class of a class map. Without it the step is always required. A step that
+	// does not apply is not evaluated and does not count against the policy.
+	// Requires policy predicate type PolicyPredicateV03; see applies_to.go for
+	// the refusals.
+	AppliesTo *StepAppliesTo `json:"appliesTo,omitempty" jsonschema:"title=Applies To,description=Requires this step only when the change touches the named review class. Requires policy predicate type https://aflock.ai/policy/v0.3."`
 }
 
 // ExternalAttestation describes a bare-predicate DSSE envelope (non-Collection)

@@ -19,7 +19,7 @@
   * Rego and AI are one opaque predicate per required attestation (`Rego`).
   * The search is the whole evidence list; the source's own filtering can only
     drop candidates and is re-checked by VerifiedSource (`verified.go`).
-  -- cite: attestation/policy/policy.go:670-763 sha256:1c0fa9d05d664e9dccb0ac5453619a38fb9f5776e8809caad447fbd8e67fad27
+  -- cite: attestation/policy/policy.go:729-832 sha256:af15d520de3b93dee59880acc4fb7b67a8ea069a6b6568f2d3ebaf716956f609
   -- cite: attestation/policy/policy.go:1012 sha256:62092955d6e52ac3eb770c12e61cbf2ee74df798b1d942dc364fb0df5d021b92
   -- cite: attestation/policy/policy.go:1159 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
   -- cite: attestation/policy/policy.go:609-665 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
@@ -532,7 +532,7 @@ def assignments (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (
     applied by `verifyShipped`, so `validate` alone is the pre-#9860 one.
     -- cite: attestation/policy/policy.go:494-582 sha256:808f541fabf44796016402e509198be4ddbd61ef82d8131cc27ab9dfc638b46e
     -- cite: attestation/policy/policy.go:993-999 sha256:33c52bcceab9fb6550e56898a1dd4c8f868985b22fa8f60d39a281598806d5e7
-    -- cite: attestation/policy/decode.go:152-173 sha256:b1bdf78ab77e9be7b918cf7657a02c7dd0cc6775385d65b517a3b176ca69daab
+    -- cite: attestation/policy/decode.go:170-191 sha256:d1fcd4f83fd5efc5058b9a9345422979065e7f10e017640a6489be38f0805852
     -/
 def validSteps : List String → List Step → Bool
   | _, [] => true

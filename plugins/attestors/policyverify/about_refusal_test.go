@@ -248,7 +248,7 @@ func TestR27f_PolicyVersionRefusalsThroughTheAttestor(t *testing.T) {
 		{"aflock v0.1 with about: source", uriPolicyV01, abAbout("source"), policy.ReasonAboutNeedsPolicyV02, ""},
 		{"legacy witness v0.1 with about: source", uriPolicyLegacyV01, abAbout("source"), policy.ReasonAboutNeedsPolicyV02, ""},
 		{"v0.2 with about: seed", uriPolicyV02, abAbout("seed"), policy.ReasonAboutUnknownValue, ""},
-		{"unknown type v0.3 carrying a v0.3 restriction", "https://aflock.ai/policy/v0.3",
+		{"unknown type v0.4 carrying a later restriction", "https://aflock.ai/policy/v0.4",
 			func(doc map[string]any) { abStep(doc, "secrets")["seedMatch"] = "recomputed" }, policy.ReasonPolicyTypeUnknown, ""},
 		{"v0.2 with an unknown member", uriPolicyV02,
 			func(doc map[string]any) { abStep(doc, "secrets")["links"] = []any{map[string]any{"from": "build"}} }, "", `unknown field "links"`},

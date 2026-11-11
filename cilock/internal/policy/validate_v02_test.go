@@ -112,7 +112,7 @@ func TestValidatePolicy_V01WithoutAboutUnchanged(t *testing.T) {
 // Any type but exactly v0.2 is refused with about, not only the two v0.1
 // spellings: a later type is not this validator's to accept.
 func TestValidatePolicy_AboutUnderAnotherTypeIsRefused(t *testing.T) {
-	r := ValidatePolicy(context.Background(), v02Envelope("https://aflock.ai/policy/v0.3", v02Policy("source")), nil)
+	r := ValidatePolicy(context.Background(), v02Envelope("https://aflock.ai/policy/v0.4", v02Policy("source")), nil)
 	require.False(t, r.Valid)
 	require.Contains(t, strings.Join(r.Errors, "\n"), "about-needs-policy-v0.2")
 }

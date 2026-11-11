@@ -105,7 +105,7 @@ theorem external_commit_bound {regoExt : RegoExt} {h : Hardening} {p : Policy} {
 
 /-- About is read only by the refusal check (`decode.go`); every
     per-collection decision is the same with it cleared.
-    -- cite: attestation/policy/decode.go:152-173 sha256:b1bdf78ab77e9be7b918cf7657a02c7dd0cc6775385d65b517a3b176ca69daab
+    -- cite: attestation/policy/decode.go:170-191 sha256:d1fcd4f83fd5efc5058b9a9345422979065e7f10e017640a6489be38f0805852
     -/
 theorem about_irrelevant (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (s : Step) (ctx : Ctx) (a : String) :

@@ -33,6 +33,7 @@ const (
 	policyVersionUnknown policyVersion = iota
 	policyVersionV01
 	policyVersionV02
+	policyVersionV03
 )
 
 // The reasons a policy is refused before any evidence is read. Keep them
@@ -104,11 +105,18 @@ func DecodePolicyEnvelope(payloadType string, payload []byte) (Policy, error) {
 		}
 		p.payloadVersion = policyVersionV02
 		return p, nil
+	case PolicyPredicateV03:
+		p, err := decodePolicyV02(payload)
+		if err != nil {
+			return Policy{}, fmt.Errorf("policy %s: %w", PolicyPredicateV03, explainDecodeError(payload, err))
+		}
+		p.payloadVersion = policyVersionV03
+		return p, nil
 	default:
 		return Policy{}, ErrPolicyRefused{
 			Reason: ReasonPolicyTypeUnknown,
-			Detail: fmt.Sprintf("policy envelope PayloadType %q is not %s, %s or %s",
-				payloadType, PolicyPredicate, LegacyPolicyPredicate, PolicyPredicateV02),
+			Detail: fmt.Sprintf("policy envelope PayloadType %q is not %s, %s, %s or %s",
+				payloadType, PolicyPredicate, LegacyPolicyPredicate, PolicyPredicateV02, PolicyPredicateV03),
 		}
 	}
 }
@@ -171,7 +179,7 @@ func (p Policy) checkStepAbout() error {
 				Detail: fmt.Sprintf("step %q declares about %q; the only value is %q", name, about, StepAboutSource),
 			}
 		}
-		if p.payloadVersion != policyVersionV02 {
+		if p.payloadVersion != policyVersionV02 && p.payloadVersion != policyVersionV03 {
 			return ErrPolicyRefused{
 				Reason: ReasonAboutNeedsPolicyV02,
 				Detail: fmt.Sprintf("step %q declares about, which only a policy decoded from a %s envelope "+

@@ -2,7 +2,7 @@
 -- cite: attestation/policy/policy.go:1821-1971 sha256:253974a2ed336723aff34d27c8700e3bbbe22f2e0a343470f714efbe521718ae
 -- cite: attestation/policy/policy.go:1985-2026 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
--- cite: attestation/policy/policy.go:670-794 sha256:6ccc053d2d2728df1af6732cf03ae543d5b447cae59fa992ebea02ddba01fbc9
+-- cite: attestation/policy/policy.go:729-863 sha256:040f2ca90351d74b9ce1b0e9ed3ed88feebd53f9dbeca6820d918cae3ac4126b
 /-
   CilockEvaluators.Gate: how evaluator verdicts combine.
 
@@ -302,7 +302,7 @@ theorem external_pass_has_witness (required : Bool) (envs : List Envelope) (r : 
       rw [heo]
       cases o <;> simp_all [isPassed]
 
--- cite: attestation/policy/policy.go:670-794 sha256:6ccc053d2d2728df1af6732cf03ae543d5b447cae59fa992ebea02ddba01fbc9
+-- cite: attestation/policy/policy.go:729-863 sha256:040f2ca90351d74b9ce1b0e9ed3ed88feebd53f9dbeca6820d918cae3ac4126b
 /-! ## Aggregation (`VerifyWithExternals`, policy.go) -/
 
 /-- A step's result as the aggregation reads it. `analyze` is
@@ -342,7 +342,7 @@ def extRefused : ExtOutcome → Bool
   | .result false true => true
   | _ => false
 
--- cite: attestation/policy/policy.go:671-703 sha256:27f001d6875f02cd73cb841431156637b283c92056cad3d25d59d510ea8650a3
+-- cite: attestation/policy/policy.go:730-772 sha256:9ecf2257a595f76c02652ed7ea08dc06a6fc47e3222eae05eca8fcc1fe0d6710
 /-- `policyOk` covers everything before evaluation: options, expiry,
 `Validate`, `checkStepAbout`, trust bundles (policy.go). -/
 def verify (policyOk : Bool) (steps : List StepSummary) (exts : List ExtOutcome) : VerifyOutcome :=

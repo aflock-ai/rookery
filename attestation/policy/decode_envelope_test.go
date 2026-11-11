@@ -94,7 +94,7 @@ func TestDecodePolicyEnvelope_TypeAllowlist(t *testing.T) {
 	}
 	for _, pt := range []string{
 		"",
-		"https://aflock.ai/policy/v0.3",
+		"https://aflock.ai/policy/v0.4",
 		"https://aflock.ai/policy/v0.2 ",
 		"HTTPS://AFLOCK.AI/POLICY/V0.2",
 		"https://witness.testifysec.com/policy/v0.2",
