@@ -45,11 +45,13 @@ type Step struct {
 	Description   string        `json:"description,omitempty" jsonschema:"title=Description,description=Plain-language account of what this step's evidence is for (documentation only)"`
 	Functionaries []Functionary `json:"functionaries" jsonschema:"title=Functionaries,description=Authorized signers whose attestations are accepted for this step"`
 	// Threshold is how many DISTINCT functionaries must each have signed the
-	// same collection envelope, each with its own key. 0 (omitted) and 1 keep
+	// same collection envelope, each a different signer. 0 (omitted) and 1 keep
 	// the original rule: any one functionary. A value above 1 turns the list
 	// into N-of-M; set it to len(Functionaries) to require every listed signer.
-	// One key fills at most one slot, however many key IDs, certificates or
-	// functionary entries it matches. See checkThreshold.
+	// One signer fills at most one slot, however many key IDs, certificates or
+	// functionary entries it matches: one key is one signer, and so are
+	// certificates sharing an email, DNS name, workflow URI or named subject, whatever
+	// their keys (keyless signing mints a fresh key per run). See checkThreshold.
 	Threshold        int           `json:"threshold,omitempty" jsonschema:"title=Threshold,description=Number of distinct functionaries that must each sign the same collection with their own key. Omit or set 1 for any one functionary; set it to the number of functionaries to require all of them,minimum=0"`
 	Attestations     []Attestation `json:"attestations" jsonschema:"title=Attestations,description=Required attestation types and their associated policies"`
 	ArtifactsFrom    []string      `json:"artifactsFrom,omitempty" jsonschema:"title=Artifacts From,description=Other step names whose products must match this step's materials"`

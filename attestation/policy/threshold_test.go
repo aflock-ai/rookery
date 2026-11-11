@@ -23,8 +23,11 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"math/big"
+	"net/url"
 	"testing"
 	"time"
 
@@ -33,6 +36,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/source"
+	"github.com/sigstore/fulcio/pkg/certificate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -267,4 +271,160 @@ func TestStepThreshold_Verify(t *testing.T) {
 		res := check(step, stmt)
 		assert.Len(t, res.Passed, 1, "%v", res.Rejected)
 	})
+}
+
+// TestStepThreshold_DistinctSigners: a threshold counts signers, not keys. A
+// keyless (Fulcio) signature gets a fresh key on every run, so one identity
+// can present any number of distinct keys; counting keys let one person meet
+// a two-person rule alone.
+func TestStepThreshold_DistinctSigners(t *testing.T) {
+	ca, caKey, _ := generateSelfSignedCert(t, "ca", nil)
+	bundles := map[string]TrustBundle{"ca": {Root: ca}}
+	signerOrg := func(cn string, orgs []string, emails ...string) cryptoutil.Verifier {
+		leaf, _ := generateLeafCert(t, ca, caKey, cn, orgs, emails, nil)
+		v, err := cryptoutil.NewX509Verifier(leaf, nil, []*x509.Certificate{ca}, time.Now())
+		require.NoError(t, err)
+		return v
+	}
+	signer := func(cn string, emails ...string) cryptoutil.Verifier { return signerOrg(cn, nil, emails...) }
+	byEmail := func(emails ...string) Functionary {
+		return Functionary{Type: "root", CertConstraint: CertConstraint{
+			Roots: []string{"ca"}, Emails: emails, CommonName: "*",
+			DNSNames: []string{}, Organizations: []string{AllowAllConstraint}, URIs: []string{},
+		}}
+	}
+	run := func(step Step, vs ...cryptoutil.Verifier) StepResult {
+		stmt := source.CollectionVerificationResult{
+			Verifiers:          vs,
+			CollectionEnvelope: source.CollectionEnvelope{Statement: intoto.Statement{PredicateType: attestation.CollectionType}},
+		}
+		return step.checkFunctionaries([]source.CollectionVerificationResult{stmt}, bundles)
+	}
+	requireMatched := func(t *testing.T, res StepResult, n int) {
+		t.Helper()
+		assert.Empty(t, res.Passed)
+		require.Len(t, res.Rejected, 1)
+		var thr ErrFunctionaryThresholdNotMet
+		require.ErrorAs(t, res.Rejected[0].Reason, &thr)
+		assert.Equal(t, n, thr.Matched)
+	}
+	corpTwice := Step{Name: "release", Threshold: 2, Functionaries: []Functionary{byEmail("*@corp.com"), byEmail("*@corp.com")}}
+
+	t.Run("one identity on two keyless certs fills one slot", func(t *testing.T) {
+		requireMatched(t, run(corpTwice, signer("", "alice@corp.com"), signer("", "alice@corp.com")), 1)
+	})
+	t.Run("a case variant of the same email is the same signer", func(t *testing.T) {
+		requireMatched(t, run(corpTwice, signer("", "alice@corp.com"), signer("", "ALICE@corp.com")), 1)
+	})
+	t.Run("a pinned and a wildcard functionary cannot both be filled by the pinned person", func(t *testing.T) {
+		step := Step{Name: "release", Threshold: 2, Functionaries: []Functionary{byEmail("alice@corp.com"), byEmail("*@corp.com")}}
+		requireMatched(t, run(step, signer("", "alice@corp.com"), signer("", "alice@corp.com")), 1)
+	})
+	t.Run("two people fill two slots", func(t *testing.T) {
+		res := run(corpTwice, signer("", "alice@corp.com"), signer("", "bob@corp.com"))
+		assert.Len(t, res.Passed, 1, "%v", res.Rejected)
+	})
+	t.Run("a shared subject name is one signer", func(t *testing.T) {
+		requireMatched(t, run(corpTwice, signer("svc-release", "a@corp.com"), signer("svc-release", "b@corp.com")), 1)
+	})
+	t.Run("an empty subject is not a shared identity", func(t *testing.T) {
+		// Fulcio leaves carry no subject; only the SAN names the signer.
+		res := run(corpTwice, signer("", "a@corp.com"), signer("", "b@corp.com"))
+		assert.Len(t, res.Passed, 1, "%v", res.Rejected)
+	})
+	t.Run("an organisation-only subject is not a shared identity", func(t *testing.T) {
+		org := []string{"Corp"}
+		res := run(corpTwice, signerOrg("", org, "a@corp.com"), signerOrg("", org, "b@corp.com"))
+		assert.Len(t, res.Passed, 1, "%v", res.Rejected)
+	})
+}
+
+// A Fulcio CI certificate (one carrying a Build Signer URI) names a
+// workflow; its identity is the workflow, whatever ref it ran at. Two certs
+// from one workflow are one signer whether they ran at a branch, a tag, a
+// commit SHA (a reusable workflow called by SHA) or a ref that itself holds
+// '@', and whatever the workflow file is called.
+func TestStepThreshold_OneWorkflowAtAnyRefIsOneSigner(t *testing.T) {
+	gh := "https://github.com/org/repo/.github/workflows/release.yml"
+	gl := "https://gitlab.com/acme/widget//.gitlab-ci.yml"
+	custom := "https://gitlab.com/acme/widget//ci/pipeline"
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	cases := []struct{ name, wf, a, b string }{
+		{"branch and a ref holding '@'", gh, "@refs/heads/main", "@refs/heads/feature@review"},
+		{"branch and commit SHA", gh, "@refs/heads/main", "@" + sha},
+		{"branch and tag", gh, "@refs/heads/main", "@refs/tags/v1.2.3"},
+		{"a GitLab pipeline by branch and SHA", gl, "@refs/heads/main", "@" + sha},
+		{"a custom workflow file name by branch and SHA", custom, "@refs/heads/main", "@" + sha},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res := uriThreshold(t, c.wf+"@**", true, c.wf+c.a, c.wf+c.b)
+			assert.Empty(t, res.Passed)
+			require.Len(t, res.Rejected, 1)
+			var thr ErrFunctionaryThresholdNotMet
+			require.ErrorAs(t, res.Rejected[0].Reason, &thr)
+			assert.Equal(t, 1, thr.Matched)
+		})
+	}
+}
+
+// A certificate that is not a Fulcio CI certificate says nothing about a
+// ref, so its URIs are identities whole: '@' may be part of the identity.
+// Two such identities are two signers, and a 2-of-2 policy pinned to them
+// must pass, even when the URIs look like workflows.
+func TestStepThreshold_NonCIURIsAreWholeIdentities(t *testing.T) {
+	t.Run("identities carrying '@'", func(t *testing.T) {
+		res := uriThreshold(t, "https://identity.example/build@*", false,
+			"https://identity.example/build@team-a",
+			"https://identity.example/build@team-b")
+		assert.Len(t, res.Passed, 1, "%v", res.Rejected)
+	})
+	t.Run("workflow-shaped URIs without a Build Signer URI", func(t *testing.T) {
+		wf := "https://github.com/org/repo/.github/workflows/release.yml"
+		res := uriThreshold(t, wf+"@**", false, wf+"@refs/heads/main", wf+"@refs/heads/dev")
+		assert.Len(t, res.Passed, 1, "%v", res.Rejected)
+	})
+}
+
+// uriThreshold runs a 2-of-2 step whose functionaries both admit pattern
+// against one fresh-key certificate per URI, each with no subject. With ci,
+// each certificate also carries the URI as its Fulcio Build Signer URI, as a
+// Fulcio CI certificate does.
+func uriThreshold(t *testing.T, pattern string, ci bool, uris ...string) StepResult {
+	t.Helper()
+	ca, caKey, _ := generateSelfSignedCert(t, "ca", nil)
+	vs := make([]cryptoutil.Verifier, 0, len(uris))
+	for i, uri := range uris {
+		u, err := url.Parse(uri)
+		require.NoError(t, err)
+		priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(int64(3 + i)), Subject: pkix.Name{}, URIs: []*url.URL{u},
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		}
+		if ci {
+			exts, err := certificate.Extensions{Issuer: "https://token.actions.githubusercontent.com", BuildSignerURI: uri}.Render()
+			require.NoError(t, err)
+			tmpl.ExtraExtensions = exts
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &priv.PublicKey, caKey)
+		require.NoError(t, err)
+		leaf, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		v, err := cryptoutil.NewX509Verifier(leaf, nil, []*x509.Certificate{ca}, time.Now())
+		require.NoError(t, err)
+		vs = append(vs, v)
+	}
+	byURI := Functionary{Type: "root", CertConstraint: CertConstraint{
+		Roots: []string{"ca"}, URIs: []string{pattern}, CommonName: "*",
+		Emails: []string{}, DNSNames: []string{}, Organizations: []string{AllowAllConstraint},
+	}}
+	step := Step{Name: "release", Threshold: 2, Functionaries: []Functionary{byURI, byURI}}
+	stmt := source.CollectionVerificationResult{
+		Verifiers:          vs,
+		CollectionEnvelope: source.CollectionEnvelope{Statement: intoto.Statement{PredicateType: attestation.CollectionType}},
+	}
+	return step.checkFunctionaries([]source.CollectionVerificationResult{stmt}, map[string]TrustBundle{"ca": {Root: ca}})
 }

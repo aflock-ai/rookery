@@ -16,6 +16,7 @@ package policy
 
 import (
 	"crypto"
+	"crypto/x509"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/source"
+	"github.com/sigstore/fulcio/pkg/certificate"
 )
 
 // ErrFunctionaryThresholdNotMet rejects a collection that was signed by fewer
@@ -40,7 +42,7 @@ type ErrFunctionaryThresholdNotMet struct {
 }
 
 func (e ErrFunctionaryThresholdNotMet) Error() string {
-	msg := fmt.Sprintf("step %s requires signatures from %d distinct functionaries, each with its own key; found %d", e.Step, e.Required, e.Matched)
+	msg := fmt.Sprintf("step %s requires signatures from %d distinct functionaries, each a different signer; found %d", e.Step, e.Required, e.Matched)
 	if len(e.Missing) > 0 {
 		msg += "; no distinct signature satisfied: " + strings.Join(e.Missing, ", ")
 	}
@@ -67,11 +69,13 @@ func validateThreshold(step Step) error {
 // nil here; triageTrustedCollection already required one match.
 //
 // The count is a maximum matching between functionary entries and distinct
-// public keys. A key is identified by its public key material, never by key
-// ID: a key ID is a label the policy or the envelope chose, so one key listed
-// twice (a PEM entry and a KMS reference), or presented once inside a
-// certificate and once raw, is still one signer and fills one slot. A signer
-// whose key cannot be read does not count.
+// signers. A key is identified by its public key material, never by key ID: a
+// key ID is a label the policy or the envelope chose, so one key listed twice
+// (a PEM entry and a KMS reference), or presented once inside a certificate
+// and once raw, is still one signer and fills one slot. Certificates that
+// assert a common identity (email, DNS name, workflow URI, subject) are one
+// signer too, whatever their keys (thresholdCandidates). A signer whose key
+// cannot be read does not count.
 //
 // When the step has a timestampConstraint, each counted signature must meet it
 // with its own verified TSA times. The step-level check only needs one
@@ -99,21 +103,24 @@ func (step Step) checkThreshold(statement source.CollectionVerificationResult, t
 	return ErrFunctionaryThresholdNotMet{Step: step.Name, Required: step.Threshold, Matched: matched, Missing: missing, Notes: notes}
 }
 
-// thresholdCandidates groups the collection's verifiers by public key and
-// returns, per functionary, the set of key indexes that satisfy it, with the
-// number of distinct keys and a note for every verifier set aside.
+// thresholdCandidates groups the collection's verifiers into signers and
+// returns, per functionary, the set of signer indexes that satisfy it, with
+// the number of distinct signers and a note for every verifier set aside.
+//
+// Two verifiers are one signer when they share the public key OR any identity
+// a certificate asserts (signerTokens). A keyless (Fulcio) signature gets a
+// fresh key on every run, so counting keys alone let one person meet a
+// two-person rule by signing twice. Merging on any shared identity errs
+// toward fewer signers: it can only refuse more, never count one person twice.
 func (step Step) thresholdCandidates(statement source.CollectionVerificationResult, trustBundles map[string]TrustBundle, now time.Time) ([][]int, int, []string) {
 	var notes []string
-	keyIndex := map[string]int{}
-	// A slice in verifier order, not a map, so the matching (and which
-	// functionary a refusal names) is the same on every run.
-	eligible := make([][]int, len(step.Functionaries))
-
+	var verifiers []cryptoutil.Verifier
+	var tokens [][]string
 	for _, v := range statement.Verifiers {
 		if v == nil {
 			continue
 		}
-		identity, err := publicKeyIdentity(v)
+		toks, err := signerTokens(v)
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("a signature was not counted: %v", err))
 			continue
@@ -121,22 +128,147 @@ func (step Step) thresholdCandidates(statement source.CollectionVerificationResu
 		if step.TimestampConstraint != nil {
 			kid, _ := v.KeyID()
 			if err := step.TimestampConstraint.Check(statement.VerifiedTimestampsByKeyID[kid], now); err != nil {
-				notes = append(notes, fmt.Sprintf("key %s was not counted: %v", shortKey(identity), err))
+				notes = append(notes, fmt.Sprintf("key %s was not counted: %v", shortKey(strings.TrimPrefix(toks[0], "key:")), err))
 				continue
 			}
 		}
-		idx, ok := keyIndex[identity]
-		if !ok {
-			idx = len(keyIndex)
-			keyIndex[identity] = idx
-		}
+		verifiers = append(verifiers, v)
+		tokens = append(tokens, toks)
+	}
+
+	signerOf, signers := signerGroups(tokens)
+	eligible := make([][]int, len(step.Functionaries))
+	for i, v := range verifiers {
 		for j, f := range step.Functionaries {
-			if !slices.Contains(eligible[j], idx) && f.Validate(v, trustBundles) == nil {
-				eligible[j] = append(eligible[j], idx)
+			if !slices.Contains(eligible[j], signerOf[i]) && f.Validate(v, trustBundles) == nil {
+				eligible[j] = append(eligible[j], signerOf[i])
 			}
 		}
 	}
-	return eligible, len(keyIndex), notes
+	return eligible, signers, notes
+}
+
+// signerGroups joins items that share any token (union-find) and returns each
+// item's group index, numbered in first-seen order so the matching, and which
+// functionary a refusal names, is the same on every run; and the group count.
+func signerGroups(tokens [][]string) ([]int, int) {
+	parent := make([]int, len(tokens))
+	for i := range parent {
+		parent[i] = i
+	}
+	find := func(i int) int {
+		for parent[i] != i {
+			parent[i] = parent[parent[i]]
+			i = parent[i]
+		}
+		return i
+	}
+	firstWith := map[string]int{}
+	for i, toks := range tokens {
+		for _, tok := range toks {
+			j, seen := firstWith[tok]
+			if !seen {
+				firstWith[tok] = i
+				continue
+			}
+			parent[find(i)] = find(j)
+		}
+	}
+	groupOf := make([]int, len(tokens))
+	index := map[int]int{}
+	for i := range tokens {
+		root := find(i)
+		idx, ok := index[root]
+		if !ok {
+			idx = len(index)
+			index[root] = idx
+		}
+		groupOf[i] = idx
+	}
+	return groupOf, len(index)
+}
+
+// signerTokens names what makes two verifiers the same signer. The first token
+// is always the public key ("key:<id>"). A certificate adds every identity it
+// asserts: each SAN email and DNS name (case-folded), each SAN URI, and its
+// subject DN when that names a common name (a Fulcio leaf has no subject at
+// all). A Fulcio CI certificate, one that carries a Build Signer URI, names a
+// workflow: its URIs, and the Build Signer URI itself, count as the workflow
+// whatever ref it ran at (workflowIdentity). Any other certificate's URIs are
+// identities whole, since '@' may be part of the identity there.
+func signerTokens(v cryptoutil.Verifier) ([]string, error) {
+	key, err := publicKeyIdentity(v)
+	if err != nil {
+		return nil, err
+	}
+	tokens := []string{"key:" + key}
+	raw, err := v.Bytes()
+	if err != nil {
+		return tokens, nil //nolint:nilerr // publicKeyIdentity read these bytes already; a raw key has no identity beyond itself
+	}
+	cert, err := cryptoutil.TryParseCertificate(raw)
+	if err != nil || cert == nil {
+		return tokens, nil //nolint:nilerr // not a certificate: a raw key is identified by its key alone
+	}
+	for _, e := range cert.EmailAddresses {
+		tokens = append(tokens, "email:"+strings.ToLower(e))
+	}
+	for _, d := range cert.DNSNames {
+		tokens = append(tokens, "dns:"+strings.ToLower(d))
+	}
+	tokens = append(tokens, uriTokens(cert)...)
+	// Only a subject that names someone: an organisation-only DN ("O=Corp")
+	// is shared by everyone the CA certifies and would merge distinct people.
+	if cert.Subject.CommonName != "" {
+		tokens = append(tokens, "subject:"+cert.Subject.String())
+	}
+	return tokens, nil
+}
+
+// uriTokens returns a certificate's URI identities. On a Fulcio CI
+// certificate (a Build Signer URI is present) each SAN URI and the Build
+// Signer URI become the workflow they name; otherwise each SAN URI is kept
+// whole. An unreadable Fulcio extension block counts as not CI, which keeps
+// URIs whole: that can only count a signer apart, so the threshold check
+// stays as strict as the policy's own constraints, which read the same block.
+func uriTokens(cert *x509.Certificate) []string {
+	ext, err := certificate.ParseExtensions(cert.Extensions)
+	ci := err == nil && ext.BuildSignerURI != ""
+	tokens := make([]string, 0, len(cert.URIs)+1)
+	for _, u := range cert.URIs {
+		s := u.String()
+		if ci {
+			s = workflowIdentity(s)
+		}
+		tokens = append(tokens, "uri:"+s)
+	}
+	if ci {
+		tokens = append(tokens, "uri:"+workflowIdentity(ext.BuildSignerURI))
+	}
+	return tokens
+}
+
+// workflowIdentity reduces a CI workflow URI to the workflow it names. A
+// Fulcio Build Signer URI is "<workflow>@<ref>", where the ref is a branch, a
+// tag or a commit SHA (".../release.yml@refs/heads/main",
+// ".../release.yml@<sha>"), and the workflow file may have any name
+// (".../ci/pipeline@..."). The URI is cut at the FIRST '@' in its path: a
+// ref may itself contain '@' (refs/heads/feature@review), and a workflow
+// path has none. Cutting too early only merges signers, which refuses more
+// and never lets one signer fill two slots.
+func workflowIdentity(s string) string {
+	base := 0
+	if scheme := strings.Index(s, "://"); scheme >= 0 {
+		slash := strings.Index(s[scheme+3:], "/")
+		if slash < 0 {
+			return s
+		}
+		base = scheme + 3 + slash
+	}
+	if at := strings.Index(s[base:], "@"); at >= 0 {
+		return s[:base+at]
+	}
+	return s
 }
 
 // maxFunctionaryMatching pairs functionaries with distinct keys (Kuhn's

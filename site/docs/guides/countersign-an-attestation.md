@@ -80,7 +80,7 @@ One key fills one slot. The same key listed under two key IDs, or presented once
 When too few distinct functionaries signed, the collection is rejected with a reason that names the functionaries no signature satisfied:
 
 ```text
-step build requires signatures from 2 distinct functionaries, each with its own key; found 1;
+step build requires signatures from 2 distinct functionaries, each a different signer; found 1;
 no distinct signature satisfied: functionaries[1] (publickeyid 0f240c81...)
 ```
 

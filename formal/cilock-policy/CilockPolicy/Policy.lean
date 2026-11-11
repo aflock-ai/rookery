@@ -4,7 +4,7 @@
   documentation fields (Policy.description, Step.title/description,
   RegoPolicy.checks), which verification never reads.
   -- cite: attestation/policy/policy.go:48-66 sha256:06c10496148ae4114e880433e54a5fb80ea4b77e0e4c79ef14eb2f56887fdc1c
-  -- cite: attestation/policy/step.go:39-145 sha256:5c53383e01635500f3e90cee2fd2d1fd4fbd55fb2aff26405ec7bc496e6239d5
+  -- cite: attestation/policy/step.go:39-147 sha256:03a4aff46be01aeddf63050d31e9084b1d0e2b282247dae1053f727f8327e9fb
 -/
 import CilockPolicy.Types
 
@@ -64,7 +64,7 @@ deriving DecidableEq, Repr
   the engine treats as no requirement. Threshold is not modelled either: every
   step here leaves it at 0, the any-one-functionary rule `triage` (Trust.lean)
   states; a threshold above 1 only rejects more (checkThreshold, threshold.go).
-  -- cite: attestation/policy/step.go:39-145 sha256:5c53383e01635500f3e90cee2fd2d1fd4fbd55fb2aff26405ec7bc496e6239d5
+  -- cite: attestation/policy/step.go:39-147 sha256:03a4aff46be01aeddf63050d31e9084b1d0e2b282247dae1053f727f8327e9fb
   -- cite: cilock/internal/policy/validate.go:497-500 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
   -- cite: attestation/policy/policy.go:502 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
 -/
