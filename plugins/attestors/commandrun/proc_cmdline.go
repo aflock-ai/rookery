@@ -55,12 +55,17 @@ func procCmdline(raw string) string {
 	for last >= 0 && strings.TrimSpace(args[last]) == "" {
 		last--
 	}
+	secret := secretFlagValues(args)
 	for i, arg := range args {
+		if secret[i] {
+			arg = redact.Marker
+		}
+		// URL scrub first, then the secret-keyed mask (see redactArgvKeeping).
 		redacted := redact.URLQueryCredentials(redact.URLCredentialsInArg(arg))
 		if redacted != arg && i < last && strings.HasSuffix(redacted, redact.Marker+"@") {
 			redacted += "/"
 		}
-		args[i] = redacted
+		args[i] = redactSecretKeyedValue(redacted)
 	}
 	return strings.TrimSpace(strings.Join(args, " "))
 }

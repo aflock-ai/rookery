@@ -54,7 +54,8 @@ func keepArgConfigOption() registry.Configurer {
 		keepArgOption,
 		"An exact argv element the URL-userinfo scrub leaves as it is in the signed cmd, for a "+
 			"build argument that has the user:password@host shape but is not a credential, such as "+
-			"the Maven goal codex:getLatestBuild@secretStoreBuild. Repeatable; each value is one whole "+
+			"the Maven goal codex:getLatestBuild@secret.store, whose dotted execution id reads as a proxy host. "+
+			"Repeatable; each value is one whole "+
 			"element, matched byte for byte. Sensitive environment values are still masked, and the "+
 			"declared strings are recorded in the signed _meta.argvKept. Do not declare a credential.",
 		nil,
@@ -93,6 +94,14 @@ func (rc *CommandRun) setKeepArgs(declared []string) error {
 // an element that is not exactly a declared string, a superstring or
 // near-miss included, is redacted as today ("Match rules" 1 and 2).
 //
+// A positional argument of a Maven invocation is scrubbed by
+// redact.URLCredentialsInMavenArg, which keeps a goal of tight shape
+// (mavenPositionals), and the value of a flag that names a secret is masked
+// whole (secretFlagValues). The secret-keyed mask (redactSecretKeyedValue)
+// runs last, on the URL scrub's output, kept elements included: it rewrites
+// bytes after an '=', and run first it could split a userinfo whose password
+// holds one and hide its at-sign from the URL scrub.
+//
 // A kept element still loses the value of every credential-named query
 // parameter (redact.URLQueryCredentials), read whole as the element is: the
 // exemption is from the userinfo scrub only, so a declaration cannot sign a
@@ -104,15 +113,23 @@ func redactArgvKeeping(argv, keepArgs []string) *V02ArgvKept {
 	if len(keepArgs) > 0 {
 		rec = &V02ArgvKept{Declared: recordedDeclarations(keepArgs), CmdIndexes: []int{}, Cmdlines: argvKeptCmdlinesRedacted}
 	}
+	maven, secret := mavenPositionals(argv), secretFlagValues(argv)
 	for i := range argv {
 		masked := redactSensitiveEnvValues(argv[i])
-		scrubbed := redact.URLCredentialsInArg(masked)
+		if secret[i] {
+			masked = redact.Marker
+		}
+		scrub := redact.URLCredentialsInArg
+		if maven[i] {
+			scrub = redact.URLCredentialsInMavenArg
+		}
+		scrubbed := scrub(masked)
 		if rec != nil && scrubbed != masked && slices.Contains(keepArgs, masked) {
-			argv[i] = redact.URLQueryCredentials(masked)
+			argv[i] = redactSecretKeyedValue(redact.URLQueryCredentials(masked))
 			rec.CmdIndexes = append(rec.CmdIndexes, i)
 			continue
 		}
-		argv[i] = redact.URLQueryCredentials(scrubbed)
+		argv[i] = redactSecretKeyedValue(redact.URLQueryCredentials(scrubbed))
 	}
 	return rec
 }
@@ -126,7 +143,7 @@ func redactArgvKeeping(argv, keepArgs []string) *V02ArgvKept {
 func recordedDeclarations(keepArgs []string) []string {
 	out := make([]string, len(keepArgs))
 	for i, s := range keepArgs {
-		out[i] = redact.URLQueryCredentials(redactSensitiveEnvValues(s))
+		out[i] = redactSecretKeyedValue(redact.URLQueryCredentials(redactSensitiveEnvValues(s)))
 	}
 	slices.Sort(out)
 	return slices.Compact(out)

@@ -28,7 +28,10 @@ import (
 // Every rule below is from docs/design/commandrun-keep-arg.md; each test names
 // the section it pins.
 
-const mavenGoal = "codex:getLatestBuild@secretStoreBuild"
+// mavenGoal is a goal the default scrub still redacts: its execution id has
+// a dot, which a Maven goal the scrub keeps (redact.isMavenGoal) never has, so
+// it is a scheme-less proxy value to the scrub and only a declaration keeps it.
+const mavenGoal = "codex:getLatestBuild@secret.store.build"
 
 // keepArgRun builds a command-run the way `cilock run` does: New, then the
 // registered keep-arg setter (cilock/cli/run.go applies the registry setters
@@ -91,29 +94,29 @@ func TestEveryDeclaredArgvElementIsKeptAndEveryNearMissIsRedacted(t *testing.T) 
 	}
 
 	nearMisses := []string{
-		"Codex:getLatestBuild@secretStoreBuild",          // case
-		" codex:getLatestBuild@secretStoreBuild",         // leading space
-		"codex:getLatestBuild@secretStoreBuild ",         // trailing space
-		"codex:getLatestBuild@secretStoreBuild\t",        // tab
-		"\tcodex:getLatestBuild@secretStoreBuild",        // leading tab
-		"codex:getLatestBuild@secretStoreBuil",           // prefix of the declared string
-		"codex:getLatestBuild@secretStoreBuildx",         // declared string is a prefix
-		"xcodex:getLatestBuild@secretStoreBuild",         // declared string is a suffix
-		"-Dgoal=codex:getLatestBuild@secretStoreBuild",   // substring of a larger element
-		"codex:getLatestBuild@secretStoreBuild:8080",     // with a port
-		"codex:getLatestBuild\u200b@secretStoreBuild",    // zero-width space
-		"\uff43odex:getLatestBuild@secretStoreBuild",     // fullwidth letter, no normalisation
-		"codex:getLatestBuild@secretStoreBuild\n",        // newline
-		"codex:getLatestBuild@secretStoreBuild/",         // trailing slash
-		"http://codex:getLatestBuild@secretStoreBuild",   // with a scheme
-		"codex:getLatestBuild@secretStoreBuild,install",  // comma-joined with another goal
-		"codex:getLatestBuild@secretStoreBuild install",  // space-joined with another goal
-		"codex:getLatestBuild@secretStoreBuild\x00x",     // NUL
-		"codex:getLatestBuild@@secretStoreBuild",         // doubled at-sign
-		"codex:getLatestBuild@secretstorebuild",          // host case
-		"--goal=codex:getLatestBuild@secretStoreBuild",   // flag value
-		"'codex:getLatestBuild@secretStoreBuild'",        // quoted
-		"codex:getLatestBuild@secretStoreBuild;rm -rf /", // trailing shell
+		"Codex:getLatestBuild@secret.store.build",          // case
+		" codex:getLatestBuild@secret.store.build",         // leading space
+		"codex:getLatestBuild@secret.store.build ",         // trailing space
+		"codex:getLatestBuild@secret.store.build\t",        // tab
+		"\tcodex:getLatestBuild@secret.store.build",        // leading tab
+		"codex:getLatestBuild@secret.store.buil",           // prefix of the declared string
+		"codex:getLatestBuild@secret.store.buildx",         // declared string is a prefix
+		"xcodex:getLatestBuild@secret.store.build",         // declared string is a suffix
+		"-Dgoal=codex:getLatestBuild@secret.store.build",   // substring of a larger element
+		"codex:getLatestBuild@secret.store.build:8080",     // with a port
+		"codex:getLatestBuild\u200b@secret.store.build",    // zero-width space
+		"\uff43odex:getLatestBuild@secret.store.build",     // fullwidth letter, no normalisation
+		"codex:getLatestBuild@secret.store.build\n",        // newline
+		"codex:getLatestBuild@secret.store.build/",         // trailing slash
+		"http://codex:getLatestBuild@secret.store.build",   // with a scheme
+		"codex:getLatestBuild@secret.store.build,install",  // comma-joined with another goal
+		"codex:getLatestBuild@secret.store.build install",  // space-joined with another goal
+		"codex:getLatestBuild@secret.store.build\x00x",     // NUL
+		"codex:getLatestBuild@@secret.store.build",         // doubled at-sign
+		"codex:getLatestBuild@Secret.store.build",          // host case
+		"--goal=codex:getLatestBuild@secret.store.build",   // flag value
+		"'codex:getLatestBuild@secret.store.build'",        // quoted
+		"codex:getLatestBuild@secret.store.build;rm -rf /", // trailing shell
 	}
 
 	argv := append([]string{"mvn", "-B", "-f", "pom.xml", "clean", mavenGoal, "install"}, nearMisses...)
@@ -154,7 +157,7 @@ func TestNoDeclarationRedactsAsTodayAndRecordsNothing(t *testing.T) {
 // shaped element, including ones that share bytes with it, redacts as today
 // ("Proposal": "Every other element is redacted exactly as today").
 func TestKeepArgNeverUnredactsAnUndeclaredCredential(t *testing.T) {
-	declared := []string{mavenGoal, "deploy:push@releaseRepo"}
+	declared := []string{mavenGoal, "deploy:push@release.repo"}
 	creds := []string{
 		"https://u:p@host",
 		"https://u:p@host/x",
@@ -162,10 +165,10 @@ func TestKeepArgNeverUnredactsAnUndeclaredCredential(t *testing.T) {
 		"u:pw@proxy:3128",
 		"--proxy=http://u:p@h",
 		"HTTPS_PROXY=u:p@proxy:3128",
-		"codex:hunter2@secretStoreBuild",                 // same host as the declared goal
-		"codex:getLatestBuild@releaseRepo",               // halves of two declarations
-		"deploy:push@secretStoreBuild",                   // the other halves
-		"https://codex:getLatestBuild@secretStoreBuild/", // declared string inside a URL
+		"codex:hunter2@secret.store.build",                 // same host as the declared goal
+		"codex:getLatestBuild@release.repo",                // halves of two declarations
+		"deploy:push@secret.store.build",                   // the other halves
+		"https://codex:getLatestBuild@secret.store.build/", // declared string inside a URL
 	}
 	argv := append([]string{"mvn"}, creds...)
 	rc := keepArgRun(t, declared...)
@@ -216,9 +219,9 @@ func TestKeepArgCannotUnmaskAnEnvironmentSecret(t *testing.T) {
 	t.Setenv("MY_API_TOKEN", secret)
 
 	for _, declared := range []string{
-		secret,                                  // equals the value
-		"codex:" + secret + "@secretStoreBuild", // contains it
-		"https://u:" + secret + "@host",         // contains it, in userinfo
+		secret, // equals the value
+		"codex:" + secret + "@secret.store.build", // contains it
+		"https://u:" + secret + "@host",           // contains it, in userinfo
 	} {
 		for _, argv := range [][]string{
 			{"mvn", declared},  // an element matches the declaration
@@ -342,7 +345,7 @@ func TestArgvKeptRoundTripsAndIsAbsentWhenNothingWasDeclared(t *testing.T) {
 	if wire.Meta.Version != "v0.2" {
 		t.Errorf("_meta.version = %q, want v0.2 (option A: no bump)", wire.Meta.Version)
 	}
-	if got, want := string(wire.Meta.ArgvKept), `{"declared":["codex:getLatestBuild@secretStoreBuild","install"],"cmdIndexes":[2],"cmdlines":"redacted"}`; got != want {
+	if got, want := string(wire.Meta.ArgvKept), `{"declared":["codex:getLatestBuild@secret.store.build","install"],"cmdIndexes":[2],"cmdlines":"redacted"}`; got != want {
 		t.Errorf("_meta.argvKept = %s\nwant             %s", got, want)
 	}
 	if wire.Cmd[2] != mavenGoal {

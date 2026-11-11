@@ -5458,6 +5458,65 @@ func redactSensitiveEnvValues(s string) string {
 	return s
 }
 
+// redactSecretKeyedValue masks the value of an argv element whose key names
+// a secret, as isSensitiveEnvKey reads a variable's name with '.' and '-' read
+// as '_': "-Dpassword=…", "-Dgpg.passphrase=…", "--client-secret=…",
+// "NPM_TOKEN=…" (#13610). The value is a credential typed inline, which
+// redactSensitiveEnvValues cannot see, and the URL scrub sees only when it has
+// a userinfo's shape. The key is kept, so the record still says which property
+// was set. Only an assignment key counts (isAssignmentKey): in
+// "token:c2VjcmV0MQ==@proxy:3128" the first '=' is base64 padding inside a
+// password, and splitting there would sign the password and drop the at-sign
+// the URL scrub needs. Callers run the URL scrub first for the same reason. A
+// key that names a file, path or directory, and a boolean value, are not
+// secrets.
+func redactSecretKeyedValue(arg string) string {
+	key, value, ok := strings.Cut(arg, "=")
+	if !ok || value == "" || value == redact.Marker || value == redactedOutputValue || !isAssignmentKey(key) {
+		return arg
+	}
+	if !isSecretKeyName(key) || strings.EqualFold(value, "true") || strings.EqualFold(value, "false") {
+		return arg
+	}
+	return key + "=" + redact.Marker
+}
+
+// isAssignmentKey reports whether key is a variable, property or flag name:
+// up to two leading '-', then [A-Za-z_][A-Za-z0-9_.-]*. "-Dgpg.passphrase",
+// "--client-secret" and "NPM_TOKEN" are; "token:c2Vj", a URL and a script
+// are not.
+func isAssignmentKey(key string) bool {
+	name := key
+	for range 2 {
+		name = strings.TrimPrefix(name, "-")
+	}
+	if name == "" || !(name[0] == '_' || name[0] >= 'a' && name[0] <= 'z' || name[0] >= 'A' && name[0] <= 'Z') {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		b := name[i]
+		if !(b == '_' || b == '.' || b == '-' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// isSecretKeyName reports whether a key or flag names a secret: isSensitiveEnvKey
+// with '.' and '-' read as '_', unless it names a file, path or directory.
+func isSecretKeyName(key string) bool {
+	name := strings.NewReplacer(".", "_", "-", "_").Replace(strings.ToUpper(key))
+	if !isSensitiveEnvKey(name) {
+		return false
+	}
+	for _, suffix := range []string{"FILE", "PATH", "DIR"} {
+		if strings.HasSuffix(name, suffix) {
+			return false
+		}
+	}
+	return true
+}
+
 // sensitiveEnvValues returns the values redactSensitiveEnvValues masks, in
 // the order it masks them.
 func sensitiveEnvValues() []string {
