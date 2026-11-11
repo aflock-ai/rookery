@@ -19,6 +19,7 @@
 package commandrun
 
 import (
+	"path"
 	"strings"
 	"testing"
 
@@ -44,7 +45,8 @@ func TestTracedExecArgvRedactsURLQueryCredentials(t *testing.T) {
 		if strings.Contains(p.Cmdline, "q7"+secret) {
 			t.Errorf("pid %d Cmdline signs the credential: %q", p.ProcessID, p.Cmdline)
 		}
-		if strings.Contains(p.Cmdline, "X-Amz-Signature=******&X-Amz-Expires=900") {
+		// Only the /bin/true exec counts: the sh -c parent's own argv holds the same redacted text.
+		if path.Base(p.Program) == "true" && strings.Contains(p.Cmdline, "X-Amz-Signature=******&X-Amz-Expires=900") {
 			found = true
 		}
 	}

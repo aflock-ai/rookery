@@ -158,6 +158,7 @@ func TestTraceV02HydrateRefusesEveryTamperedBody(t *testing.T) {
 		"a negative column":   func(s string) string { return strings.Replace(s, `"writes":[[`, `"writes":[[-1,0,0,1,0],[`, 1) },
 		"a fractional column": func(s string) string { return strings.Replace(s, `"writes":[[`, `"writes":[[0,0,0,1.5,0],[`, 1) },
 		"zero calls":          func(s string) string { return strings.Replace(s, `"writes":[[`, `"writes":[[0,0,0,0,0],[`, 1) },
+		"a quoted column":     func(s string) string { return strings.Replace(s, `"writes":[[`, `"writes":[["0",0,0,1,0],[`, 1) },
 		"object writes":       func(s string) string { return strings.Replace(s, `"writes":[[`, `"writes":[{"path":"/x"},[`, 1) },
 		"unknown version":     func(s string) string { return strings.Replace(s, `"trace/v0.2"`, `"trace/v0.3"`, 1) },
 	} {

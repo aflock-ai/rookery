@@ -229,7 +229,8 @@ func checkRetryAfter(t *testing.T, code string, m map[string]any, retry bool, be
 	if err != nil {
 		t.Fatalf("%s: retry_after %q is not RFC 3339: %v", code, s, err)
 	}
-	earliest := before.Add(wait).Truncate(time.Second)
+	// Untruncated: retry_after is rounded up, so it is never before the exact instant (a round-down would be).
+	earliest := before.Add(wait)
 	if at.Before(earliest) || at.After(earliest.Add(5*time.Second)) {
 		t.Fatalf("%s: retry_after %s, want %s or up to 5s after it", code, s, earliest.Format(time.RFC3339))
 	}

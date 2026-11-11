@@ -59,21 +59,20 @@ func (w V02WriteSet) MarshalJSON() ([]byte, error) {
 	return json.Marshal([]any{w.PathID, w.Dev, w.Ino, w.Calls, w.Bytes})
 }
 
-// UnmarshalJSON takes exactly the five columns, each a non-negative integer.
+// UnmarshalJSON takes exactly the five columns, each a non-negative integer
+// literal: json.Number would also take a quoted "0", so each cell is read raw.
 func (w *V02WriteSet) UnmarshalJSON(b []byte) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.UseNumber()
-	var cols []json.Number
-	if err := d.Decode(&cols); err != nil {
+	var cols []json.RawMessage
+	if err := json.Unmarshal(b, &cols); err != nil {
 		return fmt.Errorf("write record: %w", err)
 	}
 	if len(cols) != len(v02WriteColumns) {
 		return fmt.Errorf("write record has %d columns, not %d", len(cols), len(v02WriteColumns))
 	}
 	var u [5]uint64
-	for i, c := range cols {
-		var err error
-		if _, err = fmt.Sscan(c.String(), &u[i]); err != nil || c.String() != fmt.Sprint(u[i]) {
+	for i, raw := range cols {
+		c := string(bytes.TrimSpace(raw))
+		if _, err := fmt.Sscan(c, &u[i]); err != nil || c != fmt.Sprint(u[i]) {
 			return fmt.Errorf("write record column %s is %q, not a non-negative integer", v02WriteColumns[i], c)
 		}
 	}

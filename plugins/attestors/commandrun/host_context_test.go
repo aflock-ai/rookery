@@ -175,6 +175,14 @@ func TestHostVirtualizationRecordsPresenceNotValues(t *testing.T) {
 	if s := hostJSON(t, bare); !strings.Contains(s, `"container":[]`) {
 		t.Errorf("no indicator must read as [], not absent: %s", s)
 	}
+	if _, ok := bare.Unreadable["virtualization.container"]; ok {
+		t.Errorf("an absent /run/systemd/container is not unreadable: %v", bare.Unreadable)
+	}
+	// A systemd container marker that cannot be read is unknown, never "not a container" (#17031).
+	denied := collectHost(fakeHost(map[string]any{"/run/systemd/container": syscall.EACCES}, nil))
+	if denied.Unreadable["virtualization.container"] == "" {
+		t.Errorf("EACCES on /run/systemd/container was dropped: unreadable %v", denied.Unreadable)
+	}
 }
 
 func TestHostOffLinuxSaysSo(t *testing.T) {

@@ -30,6 +30,7 @@ package commandrun
 // driven with raw syscalls so the tracee needs no liburing.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -108,15 +109,20 @@ func init() {
 
 // ioUringOpenTracee opens dir/uring0..uringN-1 through IORING_OP_OPENAT, one
 // submission at a time, and closes each descriptor. Exit codes name the
-// failing step; 20 means io_uring is unavailable (EPERM, ENOSYS).
+// failing step; 20 means io_uring is unavailable (EPERM, ENOSYS), and 21
+// any other io_uring_setup errno, which is a failure, not an absence.
 func ioUringOpenTracee(dir string) int {
 	var p ioUringParams
 	if unsafe.Sizeof(p) != ioringParamsSize {
 		return 30
 	}
 	fd, _, e := syscall.Syscall(sysIoUringSetup, 4, uintptr(unsafe.Pointer(&p)), 0)
-	if e != 0 {
+	if e == syscall.EPERM || e == syscall.ENOSYS {
 		return 20
+	}
+	if e != 0 {
+		fmt.Fprintf(os.Stderr, "io_uring_setup: %v\n", e)
+		return 21
 	}
 	ring := int(fd)
 	sqSize := int(p.sqOff.array) + int(p.sqEntries)*4

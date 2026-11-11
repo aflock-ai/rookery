@@ -530,7 +530,7 @@ def set_findings(base_runs, cand_runs, seed=7, escalated=False, draws=PERMUTATIO
             out.append((f"{k}: candidate runs lack files most smaller runs recorded ({holes} holes in all over"
                         f" {len(cand)} runs a side, permutation p={p:.2g})" if holes else None, p))
         required = ref.get(k + "_present", set()) | set(ref.get(k, {}))
-        missing = [sorted(p for p in required if p not in _recorded(c, k)) for c in cand_runs]
+        missing = [sorted(required - _recorded(c, k)) for c in cand_runs]  # one recorded set per run, not per path
         changed = [sorted(p for p, d in ref.get(k, {}).items() if p in c.get(k, {}) and c[k][p] != d) for c in cand_runs]
         for what, per_run, loo, stat in ((f"{k} missing", missing, ref.get(k + "_absent_loo", []), kind.missing),
                                          (f"{k} changed", changed, ref.get(k + "_changed_loo", []), kind.changed)):
@@ -588,7 +588,7 @@ def varying_misses(ref, cands, base_runs=None, alpha=SET_ALPHA):
     for k in ("products", "materials", "subjects"):
         required = ref.get(k + "_present", set()) | set(ref.get(k, {}))
         for what, per_run, loo in (
-                (f"{k} missing", [sorted(p for p in required if p not in _recorded(c, k)) for c in cands],
+                (f"{k} missing", [sorted(required - _recorded(c, k)) for c in cands],
                  ref.get(k + "_absent_loo", [])),
                 (f"{k} changed", [sorted(p for p, d in ref.get(k, {}).items() if p in c.get(k, {}) and c[k][p] != d)
                                   for c in cands], ref.get(k + "_changed_loo", []))):

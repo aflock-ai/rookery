@@ -468,12 +468,15 @@ func (c hostCollector) virt() {
 			v.Container = append(v.Container, f)
 		}
 	}
+	// Absent is "not a systemd container"; any other read error is unknown, never absence.
 	if b, err := c.src.readFile("/run/systemd/container"); err == nil {
 		if w := strings.TrimSpace(string(b)); containerWordOK.MatchString(w) {
 			v.Container = append(v.Container, "systemd:"+w)
 		} else {
 			v.Container = append(v.Container, "systemd")
 		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		c.h.Unreadable["virtualization.container"] = errnoText(err)
 	}
 	if _, ok := c.src.getenv("KUBERNETES_SERVICE_HOST"); ok {
 		v.Container = append(v.Container, "kubernetes")

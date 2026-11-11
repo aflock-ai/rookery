@@ -7,6 +7,8 @@
 set -eu
 D=${TRACECHECK_SEALED_DIR:-/srv/forge/holdout/tracebench}   # overridden only by test_score_sealed.py
 HB64=$1; CL=$2; NOTE=${3:-}
+# The note lands in one ledger.tsv row: a tab or newline in it would split that row into extra columns or rows.
+NOTE=$(printf '%s' "$NOTE" | tr '\t\n\r' '   ')
 [ -s "$CL" ] || { echo "cilock binary missing: $CL" >&2; exit 2; }
 # Prerequisites (apt: gcc musl-tools gcc-multilib python3 openssl); python >= 3.10; eBPF needs root.
 missing=""

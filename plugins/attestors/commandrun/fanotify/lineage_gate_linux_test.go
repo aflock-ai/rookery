@@ -20,6 +20,7 @@ package fanotify
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -371,7 +372,8 @@ func TestTheLineageSourceIsAskedOncePerTask(t *testing.T) {
 	}
 	pidfs := onPidfs(t, child.Process.Pid)
 	want := 6
-	if pidfs {
+	// The cache keys on the pidfs inode only where it cannot repeat (lineage_linux.go: pidfs and a 64-bit inode).
+	if pidfs && bits.UintSize == 64 {
 		want = 2
 	}
 	if calls != want {

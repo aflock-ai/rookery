@@ -73,7 +73,8 @@ func TestBuildMayWrite(t *testing.T) {
 
 // markTestHandler starts a hash-once handler over dir, as if dir were
 // outside the workspace and every scratch root, with the build running as
-// uid:gid; stop drains it.
+// uid:gid; stop drains it. stop also runs at cleanup, once, so a Fatalf
+// before the caller's stop() still drains the handler.
 func markTestHandler(t *testing.T, dir string, uid, gid uint32) (h *Handler, stop func()) {
 	t.Helper()
 	t.Setenv(EnvVarIgnoreOnce, "1")
@@ -88,11 +89,16 @@ func markTestHandler(t *testing.T, dir string, uid, gid uint32) (h *Handler, sto
 	wg.Add(1)
 	go func() { defer wg.Done(); _ = h.Run(ctx) }()
 	time.Sleep(50 * time.Millisecond)
-	return h, func() {
-		cancel()
-		_ = h.Close()
-		wg.Wait()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			_ = h.Close()
+			wg.Wait()
+		})
 	}
+	t.Cleanup(stop)
+	return h, stop
 }
 
 func markTestDir(t *testing.T) string {

@@ -85,9 +85,9 @@ class Hz01(unittest.TestCase):
     def tearDown(self):
         self._td.cleanup()
 
-    def run_hz01(self, **env):
+    def run_hz01(self, note="note", **env):
         e = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TRACECHECK_SEALED_DIR=str(self.d), **env)
-        return subprocess.run(["sh", str(HZ01), str(self.hb64), str(self.cl), "note"], env=e, capture_output=True, text=True)
+        return subprocess.run(["sh", str(HZ01), str(self.hb64), str(self.cl), note], env=e, capture_output=True, text=True)
 
     def ledger(self):
         p = self.d / "ledger.tsv"
@@ -98,6 +98,14 @@ class Hz01(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("n=1 PASS=1", r.stdout)
         self.assertEqual(len(self.ledger().splitlines()), 1)
+
+    def test_note_with_tabs_and_newlines_stays_one_row(self):
+        r = self.run_hz01(note="a\tb\nscore\tforged")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = self.ledger().splitlines()
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(len(rows[0].split("\t")), 5, rows[0])
+        self.assertTrue(rows[0].endswith("a b score forged"), rows[0])
 
     def test_failed_second_split_is_not_scored(self):
         r = self.run_hz01(FAKE_FAIL="sealed_extra.json")

@@ -77,17 +77,19 @@ func toolStateBody(gaps, entries string, total int) string {
 		`"diagnostics":{"unhashedOpensTotal":` + strconv.Itoa(total) + `},"toolStateOpens":[` + entries + `]}}`
 }
 
-func counter(opener, sha string, count int, mapped bool) string {
+// counter is one tool-state entry; mapped and everyOpen set its two flags
+// independently, so a case can hold one true and the other false.
+func counter(opener, sha string, count int, mapped, everyOpen bool) string {
 	return `{"kind":"go-telemetry","path":"/root/.config/go/telemetry/local/compile@x.count","dev":2049,"ino":7,` +
 		`"mappedSharedWritable":` + map[bool]string{true: "true", false: "false"}[mapped] +
-		`,"everyOpenWritable":` + map[bool]string{true: "true", false: "false"}[mapped] +
+		`,"everyOpenWritable":` + map[bool]string{true: "true", false: "false"}[everyOpen] +
 		`,"opener":"` + opener + `","openerDigest":{"sha256":"` + sha + `"},"count":` + strconv.Itoa(count) + `}`
 }
 
 func TestPinnedGoToolState_PinnedDigestAdmitsTheCounters(t *testing.T) {
 	body := toolStateBody(`"opens-unhashed"`,
-		counter("/usr/local/go/pkg/tool/linux_amd64/compile", goPinned, 1100, true)+","+
-			counter("/usr/local/go/bin/go", goPinned, 40, true), 1140)
+		counter("/usr/local/go/pkg/tool/linux_amd64/compile", goPinned, 1100, true, true)+","+
+			counter("/usr/local/go/bin/go", goPinned, 40, true, true), 1140)
 	if err := evalToolStateGate(t, body, goPinned); err != nil {
 		t.Fatalf("counters kept by the pinned toolchain must be admitted: %v", err)
 	}
@@ -101,28 +103,30 @@ func TestPinnedGoToolState_PinnedDigestAdmitsTheCounters(t *testing.T) {
 // A program at the toolchain's path that is not the pinned toolchain keeps
 // the gap: the path is what a build can fake, the digest is not.
 func TestPinnedGoToolState_UnpinnedBinGoStaysAGap(t *testing.T) {
-	body := toolStateBody(`"opens-unhashed"`, counter("/work/bin/go", goUnpinned, 1, true), 1)
+	body := toolStateBody(`"opens-unhashed"`, counter("/work/bin/go", goUnpinned, 1, true, true), 1)
 	assertToolStateDenied(t, body, goPinned)
 }
 
 func TestPinnedGoToolState_EverythingElseStaysAGap(t *testing.T) {
 	for name, body := range map[string]string{
 		// One unhashed open is not a named counter.
-		"an open beyond the counters": toolStateBody(`"opens-unhashed"`, counter("/usr/local/go/bin/go", goPinned, 3, true), 4),
+		"an open beyond the counters": toolStateBody(`"opens-unhashed"`, counter("/usr/local/go/bin/go", goPinned, 3, true, true), 4),
 		// One counter is kept by an unpinned program.
 		"one opener unpinned": toolStateBody(`"opens-unhashed"`,
-			counter("/usr/local/go/bin/go", goPinned, 3, true)+","+counter("/work/bin/go", goUnpinned, 1, true), 4),
+			counter("/usr/local/go/bin/go", goPinned, 3, true, true)+","+counter("/work/bin/go", goUnpinned, 1, true, true), 4),
 		// No mapping evidence, or a read-only open among the process's opens.
-		"not mapped": toolStateBody(`"opens-unhashed"`, counter("/usr/local/go/bin/go", goPinned, 1, false), 1),
+		"not mapped": toolStateBody(`"opens-unhashed"`, counter("/usr/local/go/bin/go", goPinned, 1, false, false), 1),
+		// Mapped, but one of the process's opens was read-only.
+		"mapped, not every open writable": toolStateBody(`"opens-unhashed"`, counter("/usr/local/go/bin/go", goPinned, 1, true, false), 1),
 		// Another files gap besides the counters.
-		"another gap": toolStateBody(`"opens-unhashed","execs-undigested"`, counter("/usr/local/go/bin/go", goPinned, 1, true), 1),
+		"another gap": toolStateBody(`"opens-unhashed","execs-undigested"`, counter("/usr/local/go/bin/go", goPinned, 1, true, true), 1),
 		// Nothing named.
 		"no entries": toolStateBody(`"opens-unhashed"`, "", 5),
 	} {
 		t.Run(name, func(t *testing.T) { assertToolStateDenied(t, body, goPinned) })
 	}
 	// No pin at all admits nothing.
-	assertToolStateDenied(t, toolStateBody(`"opens-unhashed"`, counter("/usr/local/go/bin/go", goPinned, 1, true), 1), "")
+	assertToolStateDenied(t, toolStateBody(`"opens-unhashed"`, counter("/usr/local/go/bin/go", goPinned, 1, true, true), 1), "")
 }
 
 func TestPinnedGoToolState_CompleteFilesPass(t *testing.T) {

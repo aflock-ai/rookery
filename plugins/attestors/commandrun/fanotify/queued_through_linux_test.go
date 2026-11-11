@@ -10,6 +10,7 @@ package fanotify
 
 import (
 	"encoding/binary"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -173,9 +174,13 @@ func TestReadThroughWaitsForTheQueueToEmpty(t *testing.T) {
 // so and checks nothing.
 func TestACancelledPermissionEventCannotLiftTheFreeFence(t *testing.T) {
 	fan, err := unix.FanotifyInit(unix.FAN_CLASS_CONTENT|unix.FAN_CLOEXEC|unix.FAN_NONBLOCK, unix.O_RDONLY)
-	if err != nil {
+	if errors.Is(err, unix.EPERM) {
+		// Only a missing capability passes (the kernel matrix counts a t.Skip as a gap); any other error is a fault.
 		t.Logf("no permission group here (%v): the cancellation cannot be played", err)
 		return
+	}
+	if err != nil {
+		t.Fatalf("FanotifyInit: %v", err)
 	}
 	defer unix.Close(fan)
 	target := filepath.Join(t.TempDir(), "f")

@@ -140,6 +140,9 @@ func erruxCases(unreach string) []erruxCase {
 		// the wrapped command's own exit code is passed through (a CI step fails the way the build did)
 		{name: "build_exit_nonzero", args: run("--offline", "--", "sh", "-c", "exit 3"), want: 3, needs: []string{"exit"}},
 		{name: "build_exit_two", args: run("--offline", "--", "sh", "-c", "exit 2"), want: 2, needs: []string{"exit"}},
+		// and under the tracer too: a traced build's code is passed through, never cilock's own failure code
+		{name: "traced_build_exit_nonzero", goos: "linux", args: run("--offline", "--trace", "--", "sh", "-c", "exit 3"), want: 3,
+			needs: []string{"exit"}},
 		// a build failure and a cilock failure in one run: the build's code wins
 		{name: "build_fails_and_upload_fails", args: run("--enable-archivista", "--archivista-server", "$UNREACH",
 			"--archivista-upload-retries", "0", "--platform-url", "", "--", "sh", "-c", "exit 1"), want: 1, needs: []string{"exit"}},
@@ -181,6 +184,9 @@ func TestErrUXCorpus(t *testing.T) {
 				// ptrace of one's own child needs no privilege on most kernels, so the mode exists only where
 				// both eBPF and ptrace are denied (a container without CAP_SYS_PTRACE, yama ptrace_scope=3).
 				t.Skip("this host traces without privilege")
+			}
+			if tc.name == "traced_build_exit_nonzero" && !tracedRun(t, filepath.Join(dir, "att.json")) {
+				t.Skip("this host cannot trace, so no traced build ran (trace_without_privilege covers it)")
 			}
 			msg := ""
 			if err != nil {

@@ -241,7 +241,7 @@ func TestNodeThrottleCarriesTheNodesWait(t *testing.T) {
 	raw, _ := obj["retry_after"].(string)
 	at, perr := time.Parse(time.RFC3339, raw)
 	require.NoError(t, perr, "retry_after %v", obj["retry_after"])
-	earliest := before.Add(41 * time.Second).Truncate(time.Second)
+	earliest := before.Add(41 * time.Second) // untruncated: a round-down of retry_after would land before it
 	require.False(t, at.Before(earliest), "retry_after %s is earlier than the node's wait", raw)
 	require.False(t, at.After(earliest.Add(5*time.Second)), "retry_after %s is not the node's wait", raw)
 }

@@ -151,11 +151,13 @@ func TestRPMRecordsNoDatabase(t *testing.T) {
 	require.Empty(t, (&RPMBackend{}).DatabasePaths())
 }
 
-// A database that changed while the list was read binds to neither version of it: no database is recorded.
+// A database that changed while the list was read binds to neither version of it: no database is recorded. The
+// change is the realistic one, an upgrade rewriting an installed package's Version in place while the list reads
+// the new version.
 func TestAttestOmitsDatabaseThatChanged(t *testing.T) {
-	a, statusPath := debianAttestor(t, "Package: dash\n")
+	a, statusPath := debianAttestor(t, "Package: dash\nStatus: install ok installed\nVersion: 0.5.12-2\n")
 	a.backend.SetExecCommand(func(string, ...string) *exec.Cmd {
-		return exec.Command("sh", "-c", `printf 'Package: other\n' >> "$1"; printf 'ii \tdash\t0.5.12-2\n'`, "sh", statusPath)
+		return exec.Command("sh", "-c", `v=$(sed 's/^Version: .*/Version: 0.5.12-3/' "$1") && printf '%s\n' "$v" > "$1"; printf 'ii \tdash\t0.5.12-3\n'`, "sh", statusPath)
 	})
 	require.NoError(t, a.Attest(nil))
 	require.Nil(t, a.Database)

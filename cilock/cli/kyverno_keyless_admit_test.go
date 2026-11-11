@@ -1,4 +1,4 @@
-// jade:ring local
+// jade:ring nightly
 
 //go:build sigstore_verify
 

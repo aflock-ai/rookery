@@ -26,6 +26,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -353,7 +355,8 @@ func TestFallocateThatKeepsTheBytesIsNoWrite(t *testing.T) {
 				// would emit nothing whatever the hook decided.
 				cmd := exec.Command(os.Args[0], "-test.run=^TestFallocateHelperProcess$", "--", //nolint:gosec // re-exec of this test binary
 					target, fmt.Sprint(tc.mode), fmt.Sprint(tc.off), fmt.Sprint(tc.length))
-				if out, err := cmd.CombinedOutput(); err != nil {
+				out, err := cmd.CombinedOutput()
+				if err != nil {
 					// Not a skip (the kernel matrix fails unlisted skips): a mode
 					// this filesystem does not support changed nothing, and there
 					// is nothing to check. Any other failure is the test's.
@@ -400,30 +403,20 @@ func TestFallocateThatKeepsTheBytesIsNoWrite(t *testing.T) {
 				if lost && !undecided {
 					t.Fatalf("fallocate mode %#x [%d, +%d): lost events %d -> %d; the size inside the lock decides it", tc.mode, tc.off, tc.length, before, after)
 				}
-				if n := mapLen(t, c.coll.Maps["falloc_calls"]); n != 0 {
-					t.Fatalf("%d fallocate slots left open after the call returned", n)
+				// Only the helper's own slot: fentry/vfs_fallocate fills the map for every task on the host, so another
+				// process's fallocate in flight is not this call's leak (#17087).
+				m := fallocHelperTidLine.FindSubmatch(out)
+				if m == nil {
+					t.Fatalf("the fallocate helper named no tid: %s", out)
+				}
+				helper, _ := strconv.ParseUint(string(m[1]), 10, 32)
+				slot := make([]byte, c.coll.Maps["falloc_calls"].ValueSize())
+				if err := c.coll.Maps["falloc_calls"].Lookup(uint32(helper), slot); !errors.Is(err, cebpf.ErrKeyNotExist) {
+					t.Fatalf("the helper's fallocate slot (tid %d) is still open after the call returned: %v", helper, err)
 				}
 			})
 		}
 	}
-}
-
-// mapLen counts m's entries.
-func mapLen(t *testing.T, m *cebpf.Map) int {
-	t.Helper()
-	if m == nil {
-		t.Fatal("no such map in the object")
-	}
-	n := 0
-	var k, v []byte
-	it := m.Iterate()
-	for it.Next(&k, &v) {
-		n++
-	}
-	if err := it.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return n
 }
 
 // fallocateUnsupported is the helper's exit code for EOPNOTSUPP: the
@@ -433,11 +426,16 @@ const fallocateUnsupported = 4
 // TestFallocateHelperProcess is the child TestFallocateThatKeepsTheBytesIsNoWrite
 // runs: "-- path mode offset length" on its command line, one fallocate(2).
 // Run without them it does nothing.
+// fallocHelperTidLine is the line the helper prints naming the thread that
+// calls fallocate, the key of its falloc_calls slot.
+var fallocHelperTidLine = regexp.MustCompile(`(?m)^falloc-tid=(\d+)$`)
+
 func TestFallocateHelperProcess(t *testing.T) {
 	i := slices.Index(os.Args, "--")
 	if i < 0 {
 		return // not a skip: the kernel matrix fails unlisted skips
 	}
+	runtime.LockOSThread() // the fallocate runs on this thread, whose tid is printed below
 	args := os.Args[i+1:]
 	if len(args) != 4 {
 		fmt.Fprintf(os.Stderr, "want path mode offset length, got %q\n", args)
@@ -455,6 +453,7 @@ func TestFallocateHelperProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	fmt.Printf("falloc-tid=%d\n", unix.Gettid())
 	if err := unix.Fallocate(int(f.Fd()), uint32(mode), off, n); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		if errors.Is(err, unix.EOPNOTSUPP) {
