@@ -71,6 +71,7 @@ type Attestor struct {
 	maxSubjectFanout   int
 	lazyWitness        bool
 	commitBinding      string
+	classScope         *policy.ClassScope
 	materialManifests  map[string][]byte
 	inventoryLookup    func(string) ([]byte, bool)
 	traceLookup        func(string) ([]byte, bool)
@@ -175,6 +176,12 @@ func (a *Attestor) SetLazyWitness(enabled bool) {
 // whose subject is not a commit.
 func (a *Attestor) SetCommitBinding(commit string) {
 	a.commitBinding = commit
+}
+
+// SetClassScope supplies the review classes the change touches
+// (policy.WithClassScope), which select the policy's class-scoped steps.
+func (a *Attestor) SetClassScope(scope policy.ClassScope) {
+	a.classScope = &scope
 }
 
 // SetMaterialManifests supplies legacy manifests and modern inventories to
@@ -363,6 +370,9 @@ func (a *Attestor) optionalVerifyOpts() []policy.VerifyOption {
 	}
 	if len(a.materialManifests) > 0 {
 		opts = append(opts, policy.WithMaterialManifests(a.materialManifests))
+	}
+	if a.classScope != nil {
+		opts = append(opts, policy.WithClassScope(*a.classScope))
 	}
 	return opts
 }

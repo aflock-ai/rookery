@@ -46,6 +46,20 @@ func TestClassifyFailsClosedOnMalformedPattern(t *testing.T) {
 	}
 }
 
+func TestMalformedPatternMatchesEveryChangedPathAndNoneWhenThereAreNone(t *testing.T) {
+	m := one("[abc", "critical")
+	if got := m.Classify(complete()); len(got.Classes) != 0 || len(got.Hits) != 0 {
+		t.Errorf("complete, no paths: %+v", got)
+	}
+	got := m.Classify(complete(chg("a.go"), chg("b.go")))
+	if !reflect.DeepEqual(got.Classes, []string{"critical"}) || got.Hits[0].MatchedCount != 2 {
+		t.Errorf("complete, two paths: %+v", got)
+	}
+	if got := m.Classify(Observed{}); !reflect.DeepEqual(got.Classes, []string{"critical"}) {
+		t.Errorf("incomplete, no paths must still apply the class: %+v", got)
+	}
+}
+
 func TestClassifyUsesOldAndNewPath(t *testing.T) {
 	m := ClassMap{Entries: []Entry{{"auth/**", []string{"critical"}}, {"docs/**", []string{"docs"}}}}
 	cases := []struct {
@@ -179,7 +193,7 @@ func TestClassifyGoldenVectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &vf); err != nil {
 		t.Fatal(err)
 	}
-	if len(vf.Vectors) < 19 {
+	if len(vf.Vectors) < 20 {
 		t.Fatalf("only %d vectors", len(vf.Vectors))
 	}
 	for _, v := range vf.Vectors {

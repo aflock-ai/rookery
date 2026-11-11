@@ -15,6 +15,7 @@
 package policy
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -55,8 +56,12 @@ const (
 )
 
 // ClassScope is what the caller learned about the change from a class map: the
-// classes it touches, and whether the change list was incomplete. When it is
-// incomplete every conditional step applies.
+// classes it touches, and whether the change list was incomplete. Classes comes
+// from classmap.ClassMap.Classify, which on an incomplete change list returns
+// every class the map names, so an incomplete change applies every step whose
+// class some map entry can reach. A class no entry names holds no path, so its
+// step cannot apply to any complete change either. Incomplete is reported for
+// the record; selection reads Classes only, so a hand-built scope must fill it.
 type ClassScope struct {
 	Classes    []string `json:"classes"`
 	Incomplete bool     `json:"incomplete"`
@@ -99,7 +104,7 @@ func (p Policy) Applicability(s *ClassScope) Applicability {
 
 func (p Policy) stepApplies(name string, s *ClassScope) bool {
 	at := p.Steps[name].AppliesTo
-	if at == nil || s == nil || s.Incomplete {
+	if at == nil || s == nil {
 		return true
 	}
 	return slices.Contains(s.Classes, at.Class)
@@ -164,4 +169,26 @@ func (p Policy) scoped(vo *verifyOptions) (Policy, error) {
 	}
 	p.Steps = kept
 	return p, nil
+}
+
+// StepsDeclaringAppliesTo returns, sorted, the keys of the steps in a policy
+// document that carry an "appliesTo". It reads only steps.<key>.appliesTo, so
+// it works on a hand-authored source that is not yet a complete policy.
+func StepsDeclaringAppliesTo(policyJSON []byte) []string {
+	var doc struct {
+		Steps map[string]struct {
+			AppliesTo *json.RawMessage `json:"appliesTo"`
+		} `json:"steps"`
+	}
+	if json.Unmarshal(policyJSON, &doc) != nil {
+		return nil
+	}
+	var names []string
+	for name, step := range doc.Steps {
+		if step.AppliesTo != nil {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }

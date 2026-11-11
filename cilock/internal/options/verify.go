@@ -92,6 +92,10 @@ type VerifyOptions struct {
 	// and tests). Both or neither.
 	BoundaryReceiptPath  string
 	NodeRegistrationPath string
+	// ClassMapPath and ChangedPathsPath select which class-scoped policy steps
+	// apply (docs/class-map.md). Both or neither.
+	ClassMapPath     string
+	ChangedPathsPath string
 	// PolicyTSAChainPEM holds the platform TSA certificate chain discovered via
 	// the platform's tsa_cert_chain_url, as raw PEM. It supplements
 	// PolicyTimestampServers so a logged-in `cilock verify` can validate the
@@ -553,6 +557,8 @@ func (vo *VerifyOptions) AddFlags(cmd *cobra.Command) {
 	_ = cmd.Flags().MarkDeprecated("policy-ca", "use --policy-ca-roots and --policy-ca-intermediates instead")
 	cmd.Flags().StringVar(&vo.BoundaryReceiptPath, "boundary-receipt", "", "A launch-boundary DSSE envelope to verify the collection's ALPS 2 boundary against (with --node-registration). "+
 		"Offline: the node's revocation is never checked, so the boundary is reported but never credited (revocation_unchecked_offline)")
+	cmd.Flags().StringVar(&vo.ClassMapPath, "class-map", "", "A class map file (JSON) mapping path globs to review classes. With --changed-paths, decides which class-scoped policy steps (appliesTo) are required")
+	cmd.Flags().StringVar(&vo.ChangedPathsPath, "changed-paths", "", "The change under verification as JSON: {\"complete\": true, \"changes\": [{\"path\": ..., \"old_path\": ...}]}. Without \"complete\": true every class-scoped step is required (with --class-map)")
 	cmd.Flags().StringVar(&vo.NodeRegistrationPath, "node-registration", "", "The node-registration DSSE envelope naming the receipt's node key (with --boundary-receipt)")
 
 	cmd.Flags().BoolVar(&vo.NoEmbeddedTrust, "no-embedded-trust", false,

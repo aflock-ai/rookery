@@ -95,6 +95,9 @@ func platformModeConflicts(vo *options.VerifyOptions, flagChanged func(string) b
 	if len(vo.VSATimestampServers) > 0 {
 		conflicts = append(conflicts, "--vsa-timestamp-servers")
 	}
+	if vo.ClassMapPath != "" || vo.ChangedPathsPath != "" {
+		conflicts = append(conflicts, "--class-map/--changed-paths")
+	}
 	if vo.ArchivistaOptions.Enable && (flagChanged("enable-archivista") || flagChanged("enable-archivist")) {
 		conflicts = append(conflicts, "--enable-archivista")
 	}

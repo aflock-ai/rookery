@@ -331,6 +331,8 @@
       "attestations",
       "boundary-receipt",
       "bundle",
+      "changed-paths",
+      "class-map",
       "client",
       "commit",
       "directory-path",

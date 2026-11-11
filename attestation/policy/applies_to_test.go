@@ -98,10 +98,17 @@ func TestAppliesToSelectsStepsByClass(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 
-	// Incomplete change list: every conditional step applies.
-	ok, _, _, err = verifyWith(t, key, pol, buildOnly, WithClassScope(ClassScope{Incomplete: true}))
+	// Incomplete change list: Classify hands over every class the map names, so
+	// the step whose class the map names applies.
+	ok, _, _, err = verifyWith(t, key, pol, buildOnly, WithClassScope(ClassScope{Classes: []string{"critical", "docs"}, Incomplete: true}))
 	require.NoError(t, err)
 	require.False(t, ok)
+
+	// Incomplete, and the map names no "critical": the step cannot apply to any
+	// path, so it is not demanded (the map, not the change list, decides).
+	ok, _, _, err = verifyWith(t, key, pol, buildOnly, WithClassScope(ClassScope{Classes: []string{"docs"}, Incomplete: true}))
+	require.NoError(t, err)
+	require.True(t, ok)
 
 	// Class touched and evidence present.
 	ok, results, _, err = verifyWith(t, key, pol, []string{"C-build", "C-secrets-clean"}, WithClassScope(ClassScope{Classes: []string{"critical"}}))
@@ -138,7 +145,7 @@ func TestAppliesToRefusesAnEmptyClassAndConditionalReferences(t *testing.T) {
 	requireRefused(t, err, ReasonConditionalStepReferenced)
 }
 
-func TestApplicabilityIsMonotoneInClassesAndIncompleteAppliesAll(t *testing.T) {
+func TestApplicabilityIsMonotoneInClassesAndIncompleteAppliesEveryNamedClass(t *testing.T) {
 	steps := map[string]Step{"always": {Name: "always"}}
 	classes := []string{"a", "b", "c", "d"}
 	for _, c := range classes {
@@ -162,9 +169,11 @@ func TestApplicabilityIsMonotoneInClassesAndIncompleteAppliesAll(t *testing.T) {
 			require.True(t, slices.Contains(b.Applied, s), "%v applied under %v but not under the superset %v", s, small, large)
 		}
 		require.Contains(t, a.Applied, "always")
-		full := pol.Applicability(&ClassScope{Incomplete: true})
+		full := pol.Applicability(&ClassScope{Classes: classes, Incomplete: true})
 		require.Len(t, full.Applied, len(steps))
 		require.Empty(t, full.NotApplicable)
+		some := pol.Applicability(&ClassScope{Classes: []string{"a", "c"}, Incomplete: true})
+		require.Equal(t, []string{"always", "s-a", "s-c"}, some.Applied)
 	}
 	a := pol.Applicability(&ClassScope{Classes: []string{"b"}, MapDigest: "sha256:x"})
 	require.Equal(t, []string{"always", "s-b"}, a.Applied)

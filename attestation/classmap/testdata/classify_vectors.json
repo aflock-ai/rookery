@@ -1,5 +1,5 @@
 {
- "spec": "expected is the JSON of ClassMap{entries}.Classify(observed); compare as JSON values. Pattern and paths are lower-cased A-Z only before matching; a pattern that is empty, starts with '/', has an empty, '.' or '..' segment, a malformed segment or a brace or a [! sequence is a hit on any change list; a change list without complete=true hits every class-bearing entry. Glob: * and ? within a segment, [..] classes ([^a] negates), ** as a whole segment for any number of segments.",
+ "spec": "expected is the JSON of ClassMap{entries}.Classify(observed); compare as JSON values. Pattern and paths are lower-cased A-Z only before matching; a pattern that is empty, starts with '/', has an empty, '.' or '..' segment, a malformed segment or a brace or a [! sequence matches every changed path (none, none hit); a change list without complete=true hits every class-bearing entry. Glob: * and ? within a segment, [..] classes ([^a] negates), ** as a whole segment for any number of segments.",
  "vectors": [
   {
    "name": "no_entries",
@@ -467,7 +467,7 @@
    }
   },
   {
-   "name": "malformed_hits_even_with_no_changes",
+   "name": "malformed_with_no_changes_hits_nothing",
    "entries": [
     {
      "pattern": "[abc",
@@ -482,6 +482,27 @@
    },
    "expected": {
     "incomplete": false,
+    "classes": [],
+    "hits": [],
+    "map_digest": "sha256:7fbb2418fbc6ce13fe7166e5771d76021a031e5c091c8c605bec23f4e746fba0"
+   }
+  },
+  {
+   "name": "malformed_with_incomplete_observation_hits",
+   "entries": [
+    {
+     "pattern": "[abc",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": false,
+    "changes": []
+   },
+   "expected": {
+    "incomplete": true,
     "classes": [
      "critical"
     ],

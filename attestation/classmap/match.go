@@ -72,8 +72,10 @@ type Classification struct {
 //   - A rename matches on its old path or its new path.
 //   - Matching ignores ASCII case. Pattern and paths are lower-cased A-Z only.
 //   - Fail closed. A pattern buildinputs.MatchGlob cannot evaluate, or one that
-//     MatchGlob and doublestar read differently, is a hit on any change list,
-//     empty included. See isMalformed.
+//     MatchGlob and doublestar read differently, matches every changed path.
+//     With no changed path there is nothing to hit, so a complete, empty change
+//     list hits nothing; an incomplete one still hits every class. See
+//     isMalformed.
 //   - If the list is not Complete, every entry that has a class is a hit.
 func (m ClassMap) Classify(o Observed) Classification {
 	c := Classification{MapDigest: m.Digest(), Incomplete: !o.Complete, Classes: []string{}, Hits: []Hit{}}
@@ -106,7 +108,7 @@ func (m ClassMap) Classify(o Observed) Classification {
 	return c
 }
 
-// isMalformed reports a pattern that is a hit on any change list. Besides the
+// isMalformed reports a pattern that matches every changed path. Besides the
 // patterns MatchGlob refuses: braces, which it takes literally and so never
 // matches where a brace-expanding glob would, and "[!", which MatchGlob reads as
 // a class containing "!" while doublestar, the matcher watchpoints are written
@@ -138,7 +140,7 @@ func classifyEntry(e Entry, o Observed, changes []loweredChange) (Hit, bool) {
 	var matched []string
 	if o.Complete {
 		matched = matchedPaths(pattern, malformed, o.Changes, changes)
-		if !malformed && len(matched) == 0 {
+		if len(matched) == 0 {
 			return Hit{}, false
 		}
 	}

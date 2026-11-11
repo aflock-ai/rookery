@@ -73,6 +73,7 @@ type verifyOptions struct {
 	maxSubjectFanout             int
 	lazyWitness                  bool
 	commitBinding                string
+	classScope                   *policy.ClassScope
 	materialManifests            map[string][]byte
 	inventoryLookup              func(string) ([]byte, bool)
 	traceLookup                  func(string) ([]byte, bool)
@@ -80,6 +81,13 @@ type verifyOptions struct {
 }
 
 type VerifyOption func(*verifyOptions)
+
+// VerifyWithClassScope supplies which review classes the change under
+// verification touches, so a policy's class-scoped steps (appliesTo) are
+// selected. A verifier that cannot take it is an error, never ignored.
+func VerifyWithClassScope(scope policy.ClassScope) VerifyOption {
+	return func(vo *verifyOptions) { vo.classScope = &scope }
+}
 
 // VerifyWithSigners will configure the provided signers to be used to sign a DSSE envelope with the resulting
 // policyverify attestor. See VerifyWithRunOptions for additional options.
@@ -279,6 +287,13 @@ func applyOptionalVerifyCapabilities(att attestation.Attestor, vo *verifyOptions
 		SetTraceLookup(func(string) ([]byte, bool))
 	}); ok {
 		tl.SetTraceLookup(vo.traceLookup)
+	}
+	if vo.classScope != nil {
+		cs, ok := att.(interface{ SetClassScope(policy.ClassScope) })
+		if !ok {
+			return fmt.Errorf("policyverify attestor %T cannot take a class scope; refusing to verify without it", att)
+		}
+		cs.SetClassScope(*vo.classScope)
 	}
 	cb, ok := att.(interface{ SetCommitBinding(string) })
 	if !ok {

@@ -13,7 +13,8 @@ while the signed policy stays stable.
 |---|---|
 | File format, `classmap.Parse`, `ClassMap.Digest` (package `attestation/classmap`) | available |
 | Matching changed paths against a map (`ClassMap.Classify`) | available |
-| A policy step that names a class (`appliesTo`) and `cilock verify` support | after that |
+| A policy step that names a class (`appliesTo`, policy v0.3) and the engine option that applies it | available |
+| `cilock verify --class-map --changed-paths` | available |
 
 ## File format
 
@@ -47,12 +48,13 @@ can never remove one.
   negation here (write `[^`). A pattern may not
   start with `/` or have an empty, `.` or `..` segment.
 - A pattern that does not compile, that uses braces, or that contains `[!`
-  counts as a hit. Doublestar-style matchers read `[!a]` as negation and this
+  matches every changed path, so a map that cannot be read does not pass a
+  change unchecked. Doublestar-style matchers read `[!a]` as negation and this
   matcher would read it as a class holding `!` and `a`, so a map written for one
-  would match less under the other; the pattern is refused rather than guessed. A map
-  that cannot be read must not pass a change unchecked.
+  would match less under the other; the pattern is refused rather than guessed.
+  With a complete change list that has no paths there is nothing to hit.
 - If the list of changed paths is incomplete (a timeout, or too large to
-  list), every entry counts as a hit.
+  list), every class the map names applies: each class-bearing entry is a hit.
 
 ## Worked example
 
@@ -68,9 +70,7 @@ With the map above:
 | `misc/login.go`, renamed from `auth/login.go` | `critical` (old path matches) |
 
 A policy would then require, for example, a review by a different model for
-class `critical` and leave `docs` alone. The policy step that names a class is
-planned as `appliesTo: {class: "critical"}`. Until it ships, a verifier cannot
-select steps by class.
+class `critical` and leave `docs` alone. See "Policy steps that name a class".
 
 ## Evaluating a change
 
@@ -88,6 +88,65 @@ second implementation. Cost, measured on a worker for 500 entries against 2,000
 changed paths (a quarter of the patterns start with `**/`, which gets no prefix
 shortcut): about 115 ms. Patterns that begin with a literal directory are
 rejected from a path without calling the glob engine.
+
+## Policy steps that name a class
+
+A step in a policy of type `https://aflock.ai/policy/v0.3` may carry
+`"appliesTo": {"class": "critical"}`. The step is then required only when the
+change touches that class. A step with no `appliesTo` is always required.
+
+```json
+"steps": {
+  "build":  { "name": "build", ... },
+  "review": { "name": "review", "appliesTo": {"class": "critical"}, ... }
+}
+```
+
+The caller gives the engine a class scope (`policy.WithClassScope`): the classes
+touched, whether the change list was incomplete, and the map digest. Steps that
+do not apply are dropped before any evidence is read. Rules:
+
+- An incomplete change list makes every class the map names apply, so every
+  conditional step with such a class is required. A class no map entry names
+  holds no path, so its step cannot apply to any complete change either, and an
+  incomplete one does not demand it.
+- No class scope, with conditional steps in the policy, is a refusal
+  (`class-scope-missing`), never "no classes touched".
+- A policy whose steps are all conditional is refused (`all-steps-conditional`):
+  a change that touches no class would pass with no evidence.
+- A step may read a conditional step (`artifactsFrom`, `attestationsFrom`) only
+  from the same class; otherwise it is refused (`conditional-step-referenced`).
+- `appliesTo` outside a v0.3 policy is refused (`applies-to-needs-policy-v0.3`).
+  A verifier built before v0.3 refuses the payload type itself, so it never
+  verifies the policy with the clause dropped.
+- Adding a class to the scope can only add required steps.
+
+`Policy.Applicability(scope)` lists which steps applied and which did not.
+`cilock sign` and `cilock policy publish` choose policy v0.3 on their own when
+a step declares `appliesTo`.
+
+## Verifying with cilock
+
+```
+cilock verify -p policy.signed.json -k policy-pub.pem \
+  --class-map class-map.json --changed-paths changed.json ./artifact
+```
+
+`changed.json` is the change under verification:
+
+```json
+{"complete": true, "changes": [
+  {"path": "auth/login.go", "status": "M"},
+  {"path": "misc/b.go", "old_path": "auth/a.go", "status": "R"}
+]}
+```
+
+Give both flags or neither. Without `"complete": true` every class-scoped step
+is required. Verify logs the map digest, the classes touched and the steps it
+evaluated. Neither file is trusted evidence of anything: a verifier that takes
+the change list from the party being verified decides nothing. Compute it from
+the commits being verified, for example with `git diff --name-status -M BASE
+HEAD`, and treat a diff you could not read in full as incomplete.
 
 ## The map digest
 

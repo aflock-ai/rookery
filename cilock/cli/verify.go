@@ -188,6 +188,10 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		archivistaClient *archivista.Client
 		archivistaRec    *source.RecordingSource
 	)
+	classScope, err := classScopeFromFlags(vo)
+	if err != nil {
+		return err
+	}
 	memSource := source.NewMemorySource()
 	collectionSource = memSource
 
@@ -460,11 +464,15 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	if vo.PolicyMinAssurance != "" {
 		verifyOpts = append(verifyOpts, workflow.VerifyWithPolicyMinAssurance(vo.PolicyMinAssurance))
 	}
+	if classScope != nil {
+		verifyOpts = append(verifyOpts, workflow.VerifyWithClassScope(*classScope))
+	}
 	if len(signers) > 0 {
 		verifyOpts = append(verifyOpts, workflow.VerifyWithSigners(signers...))
 	}
 
 	verifiedEvidence, verifyErr := workflow.Verify(ctx, policyEnvelope, verifiers, verifyOpts...)
+	logClassScope(classScope, verifiedEvidence.StepResults)
 	if archivistaRec != nil {
 		for digest, body := range indexMaterialManifests(archivistaRec.Envelopes()) {
 			materialManifests[digest] = body
