@@ -50,3 +50,4 @@ var VerifyWithKMSProviderOptions = workflow.VerifyWithKMSProviderOptions
 var VerifyWithMaxSubjectFanout = workflow.VerifyWithMaxSubjectFanout
 var VerifyWithLazyWitness = workflow.VerifyWithLazyWitness
 var VerifyWithCommitBinding = workflow.VerifyWithCommitBinding
+var VerifyWithClassScope = workflow.VerifyWithClassScope
