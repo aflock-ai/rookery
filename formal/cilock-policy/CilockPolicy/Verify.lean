@@ -140,15 +140,25 @@ abbrev Rego := Nat → Attestor → Ctx → Bool
 /-- The opaque Rego + AI gate of an external attestation (bare predicate). -/
 abbrev RegoExt := Nat → Collection → Bool
 
+/-- An attestor of type `a` meets a requirement for type `r`: the same type,
+    or `r` is a spelling the engine files `a` under (`Options.typeEqv`). The
+    engine registers each attestor under every `EquivalentTypes` spelling of
+    its type and looks the requirement up by its own type.
+    -- cite: attestation/policy/step.go:1124-1139 sha256:9d61aa8db2e2e8c86233453b4ab5ed671c3ee2b805b0b6640288caa20f7f7694
+    -/
+def typeMeets (o : Options) (a r : String) : Bool :=
+  a == r || o.typeEqv.contains (a, r)
+
 /-- gateOneContext + gateBound: exact name, commit binding, a non-empty
-    requirement list, every required type present, and EVERY attestor of that
-    type passing its gate (no last-writer-wins, `step.go`).
+    requirement list, every required type present (up to `typeMeets`), and
+    EVERY attestor of that type passing its gate (no last-writer-wins,
+    `step.go`).
     -- cite: attestation/policy/step.go:1046-1133 sha256:9b4d37e309319ba112a2d166c8a371cba03e274414e4f5edd3205f00ff568429
     -/
 def gate (rego : Rego) (o : Options) (s : Step) (ctx : Ctx) (c : Collection) : Bool :=
   c.name == s.name && commitOk o c && !s.atts.isEmpty &&
   s.atts.all fun r =>
-    let as := c.attestors.filter (·.type == r.type)
+    let as := c.attestors.filter fun a => typeMeets o a.type r.type
     !as.isEmpty && as.all fun a => rego r.gate a ctx
 
 /-- Everything a candidate must satisfy before the gate: the search's name

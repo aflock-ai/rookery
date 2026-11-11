@@ -77,7 +77,27 @@ const (
 	diffChain  = "https://example.com/chain/v1"
 	diffT0     = "https://example.com/t0/v1"
 	diffT1     = "https://example.com/t1/v1"
+	// Real spellings the engine reads as one type (attestation.EquivalentTypes):
+	// a witness.dev / aflock.ai pair, and a one-way upgrade.
+	diffJenkinsA   = "https://aflock.ai/attestations/jenkins/v0.1"
+	diffJenkinsW   = "https://witness.dev/attestations/jenkins/v0.1"
+	diffCredLeak01 = "https://aflock.ai/attestations/cred-leak/v0.1"
+	diffCredLeak02 = "https://aflock.ai/attestations/cred-leak/v0.2"
 )
+
+// diffTypeEqv is the engine's spelling relation over every attestor type the
+// harness emits, as (attestor type, spelling it also registers under) pairs.
+// The model takes it as input (Options.typeEqv), so the table is the engine's
+// own and never a hand-written copy.
+func diffTypeEqv() [][2]string {
+	var out [][2]string
+	for _, t := range []string{diffT0, diffT1, diffMarker, diffChain, diffJenkinsA, diffJenkinsW, diffCredLeak01, diffCredLeak02} {
+		for _, s := range attestation.EquivalentTypes(t)[1:] {
+			out = append(out, [2]string{t, s})
+		}
+	}
+	return out
+}
 
 var diffGateModules = map[int][]byte{
 	1: []byte(`package diffgate1
@@ -135,6 +155,8 @@ type diffOptions struct {
 	Seeds      []string `json:"seeds"`
 	MaxFanout  int      `json:"maxFanout"`
 	RequireAll bool     `json:"requireAll"`
+	// TypeEqv is diffTypeEqv(); the model reads it as Options.typeEqv.
+	TypeEqv [][2]string `json:"typeEqv,omitempty"`
 }
 type diffSubject struct {
 	Name  string `json:"name"`
@@ -382,14 +404,15 @@ func diffRandomCase(r *mrand.Rand, keys diffKeys, i int) diffCase {
 		c.Options.MaxFanout = 1 + r.Intn(2)
 	}
 	c.Options.RequireAll = r.Intn(5) == 0
-	types := []string{diffT0, diffT1, diffMarker}
+	reqTypes := []string{diffT0, diffT1, diffJenkinsA, diffJenkinsW}
+	types := []string{diffT0, diffT1, diffMarker, diffJenkinsA, diffJenkinsW}
 	for s := 0; s < nSteps; s++ {
 		st := diffStep{Name: names[s], ArtifactsFrom: []string{}, AttestationsFrom: []string{}}
 		for f := 0; f < 1+r.Intn(2); f++ {
 			st.Functionaries = append(st.Functionaries, diffFunctionary{KeyID: pick(keys.ids)})
 		}
 		for a := 0; a < 1+r.Intn(2); a++ {
-			st.Atts = append(st.Atts, diffAtt{Type: types[r.Intn(2)], Gate: r.Intn(3)})
+			st.Atts = append(st.Atts, diffAtt{Type: reqTypes[r.Intn(len(reqTypes))], Gate: r.Intn(3)})
 		}
 		for d := 0; d < s; d++ {
 			if r.Intn(3) == 0 {
@@ -473,7 +496,7 @@ func diffRandomCase(r *mrand.Rand, keys diffKeys, i int) diffCase {
 			env.Subjects = []diffSubject{{Name: "x", Alg: "sha256", Value: seed}}
 		}
 		for a := 0; a < 1+r.Intn(3); a++ {
-			env.Attestors = append(env.Attestors, diffAttestor{Type: types[r.Intn(3)], Body: r.Intn(3)})
+			env.Attestors = append(env.Attestors, diffAttestor{Type: types[r.Intn(len(types))], Body: r.Intn(3)})
 		}
 		env.Materials, env.Products = pathSets(), pathSets()
 		for s := 0; s < 1+r.Intn(2); s++ {
@@ -604,6 +627,10 @@ func TestFormalDifferential(t *testing.T) {
 	for i := 0; i < n; i++ {
 		cases = append(cases, diffRandomCase(r, keys, i))
 	}
+	eqv := diffTypeEqv()
+	for i := range cases {
+		cases[i].Options.TypeEqv = eqv
+	}
 	// The engine ships the round-bounded fix, which the model
 	// states as verifyFix9813.
 	lean := diffLeanVerdicts(t, cases, "--fix9813")
@@ -640,6 +667,56 @@ func TestFormalDifferential(t *testing.T) {
 	t.Logf("differential: %d cases (%d pinned, %d random, seed %d), %d Go passes, %d mismatches; "+
 		"the pre-#9860 semantics differs from the engine on %d case(s)",
 		len(cases), len(cases)-n, n, seed, passes, mismatches, asBuiltDiffers)
+}
+
+// TestFormalDifferentialTypeEqv pins the gate's spelling classes: each case
+// states the engine's verdict, and the model must agree. A witness.dev
+// attestor meets an aflock.ai requirement; cred-leak v0.2 evidence meets a
+// v0.1 requirement and not the reverse; an unrelated type meets nothing. As a
+// sensitivity check, the model WITHOUT the relation must refuse the legacy
+// spelling the engine accepts, or the harness cannot see the relation at all.
+func TestFormalDifferentialTypeEqv(t *testing.T) {
+	keys := newDiffKeys(t, 1)
+	k, seed := keys.ids[0], hex64(0xaa)
+	mk := func(name, req, got string) diffCase {
+		return diffCase{
+			Name: name,
+			Policy: diffPolicy{Expires: 1000, Keys: []string{k}, Steps: []diffStep{{
+				Name: "s0", Functionaries: []diffFunctionary{{KeyID: k}}, Atts: []diffAtt{{Type: req, Gate: 0}},
+				ArtifactsFrom: []string{}, AttestationsFrom: []string{},
+			}}},
+			Options:   diffOptions{Now: 10, Seeds: []string{seed}, TypeEqv: diffTypeEqv()},
+			Hardening: "enforce",
+			Evidence: []diffEnvelope{{
+				Ref: "r", Name: "s0", Subjects: []diffSubject{{Name: "x", Alg: "sha256", Value: seed}},
+				Attestors: []diffAttestor{{Type: got}}, Materials: [][]interface{}{}, Products: [][]interface{}{},
+				Inline: true, Sigs: []diffSig{{Key: k, OK: true}},
+			}},
+		}
+	}
+	cases := []diffCase{
+		mk("legacy-meets-aflock", diffJenkinsA, diffJenkinsW),
+		mk("aflock-meets-legacy", diffJenkinsW, diffJenkinsA),
+		mk("upgrade-reads-old", diffCredLeak01, diffCredLeak02),
+		mk("old-not-upgrade", diffCredLeak02, diffCredLeak01),
+		mk("unrelated-type", diffT0, diffJenkinsA),
+	}
+	want := []bool{true, true, true, false, false}
+	lean := diffLeanVerdicts(t, cases, "--fix9813")
+	for i, c := range cases {
+		got := diffGoVerdict(t, keys, c, false)
+		if got != want[i] {
+			t.Errorf("%s: engine %v, pinned %v", c.Name, got, want[i])
+		}
+		if lean[i] != strconv.FormatBool(got) {
+			t.Errorf("%s: Go %v, Lean %s", c.Name, got, lean[i])
+		}
+	}
+	exact := cases[0]
+	exact.Options.TypeEqv = nil
+	if v := diffLeanVerdicts(t, []diffCase{exact}, "--fix9813"); v[0] != "false" {
+		t.Errorf("sensitivity: the exact-type model must refuse the legacy spelling, got %s", v[0])
+	}
 }
 
 // --- glob matchers ---

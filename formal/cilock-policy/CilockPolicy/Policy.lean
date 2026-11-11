@@ -162,6 +162,16 @@ structure Options where
       -- cite: attestation/policy/hardening.go:117-127 sha256:3fe9cbf9360d47f3087c985c968d068dfd0a5e7d2a22e4e1183c9c6ee5189847
       -/
   enforceUntracked : Bool := true
+  /-- The engine's spelling classes, as directed pairs (attestor type, a
+      spelling it also registers under): `attestation.EquivalentTypes`. The
+      gate files every attestor under each spelling of its type, so a policy
+      naming a witness.dev URI meets the aflock.ai attestation, and an upgraded
+      type reads as the type it upgrades (one way). The relation is an engine
+      constant; the model takes it as input so it is never hand-mirrored, and
+      the differential test passes the engine's own. `[]` is the exact gate.
+      -- cite: attestation/legacy.go:153-197 sha256:58fc8f1846276e36e986b2576013a10c239cf583d2c8489fb2535a619eb63690
+      -/
+  typeEqv : List (String × String) := []
 deriving DecidableEq, Repr
 
 end CilockPolicy

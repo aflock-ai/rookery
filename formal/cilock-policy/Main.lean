@@ -85,7 +85,13 @@ def decodeCase (j : Json) : Except String (Hardening × Policy × CilockPolicy.O
   let warn := (field j "hardening" >>= (·.getStr?)).toOption == some "warn"
   let o : CilockPolicy.Options :=
     { now := natD oj "now" 0, seeds := ← strs oj "seeds", maxFanout := natD oj "maxFanout" 0,
-      requireAll := boolD oj "requireAll" false, enforceUntracked := !warn }
+      requireAll := boolD oj "requireAll" false, enforceUntracked := !warn,
+      -- The engine's EquivalentTypes pairs, computed by the Go test. Absent
+      -- means the exact gate; a test that forgets it disagrees on the
+      -- legacy-spelling pinned case.
+      typeEqv := ← match field oj "typeEqv" with
+        | .ok v => digestSet v
+        | .error _ => pure [] }
   let h := if warn then Hardening.warn
     else Hardening.enforce
   pure (h, p, o, ← (← arr j "evidence").toList.mapM decodeEnvelope)

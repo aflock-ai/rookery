@@ -12,6 +12,7 @@ import CilockPolicy.Holdout
 import CilockPolicy.BoundProof
 import CilockPolicy.NonVacuity
 import CilockPolicy.Draft
+import CilockPolicy.TypeEqv
 
 namespace CilockPolicy
 
@@ -20,6 +21,11 @@ namespace CilockPolicy
 #print axioms policy_sound
 #print axioms policy_sound_observed
 #print axioms assumptions_iff_tsaNotFuture
+#print axioms typeMeets_nil
+#print axioms typeMeets_sound
+#print axioms legacy_spelling_meets
+#print axioms upgrade_one_way
+#print axioms exact_gate_refuses_legacy
 #print axioms NonVacuity.assumptions_inhabited
 #print axioms NonVacuity.unscoped_tsaNotFuture_refuted
 -- Theorem 2

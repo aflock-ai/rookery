@@ -84,7 +84,7 @@ hand-copied flag list: such a list missed EnforceAllowedUntracked, and the test
 then agreed with a model that ignored the flag. The engine runs for
 real from the verified source's output down. The source (DSSE and the subject
 guard) is a fake that applies the same two rules. It uses raw-key signers
-only, and a fixed three-module Rego catalog mirrored in `Main.lean`. The
+only, and a fixed three-module Rego catalog mirrored in `Main.lean`. Every case carries the engine's spelling relation (`diffTypeEqv`), and the random cases mix witness.dev and aflock.ai spellings of one type; `TestFormalDifferentialTypeEqv` pins the class cases against the engine's verdicts and checks that the model without the relation refuses the legacy spelling. The
 engine ships the #9813 fix (#9860), so the reference is `--fix9813`
 (`verifyShipped`: the attestationsFrom ∪ artifactsFrom acyclicity validator,
 then the round-bounded fix). As a sensitivity check, the test requires the
@@ -163,6 +163,7 @@ the kernel.
 | V5 | lazy = eager | proved (`lazy_eq_eager`) |
 | V6 | allowedUntracked enforced | **holds since #9862** under EnforceAllowedUntracked (EnforcedHardening, the cilock CLI and Judge default): an untracked material refuses; warn passes it; a glob excuses it; `*` stays in one segment (`v6_untracked_material`). `a**a` does not excuse `a` (`v6_overlap_not_allowed`), which the engine matches since it left gobwas. requireAll holds (`requireAll_consumes`) |
 | V7 | timestamps | proved (`timestamp_sound`, `verifier_times_tsa`, `triage_skew_irrelevant`). Only TSA-verified times of functionary-matched signatures count. The earliest is judged, the bounds are exact, and the skew option is never read |
+| T1 | type spellings | the gate files an attestor under every `attestation.EquivalentTypes` spelling of its type, as the engine does (`typeMeets`, `Options.typeEqv`). The relation is an input, computed from the engine's own `EquivalentTypes` by the differential test, never a hand copy. Proved: with no relation the gate is the exact-type gate (`typeMeets_nil`), and a different type meets a requirement only through a declared pair (`typeMeets_sound`). By trace: witness.dev and aflock.ai spellings meet both ways (`legacy_spelling_meets`), the cred-leak v0.2 upgrade reads as v0.1 and not the reverse (`upgrade_one_way`); the exact gate the model used before refuses the legacy spelling the engine accepts (`exact_gate_refuses_legacy`) |
 | #9813 bound | the fix converges within len(steps)+1 rounds | **proved** for policies whose step list is a topological order of attestationsFrom ∪ artifactsFrom (`validateAcyclic`): `fix9813_converges`. **Not proved** for every policy the shipped validator accepts: `unionAcyclic` takes an acyclic graph in any order, and `bound_scope_gap` is such a policy outside the theorem; its result is the unique joint fixed point, so it decides exactly as `verifyFixed` (`jointFixed_unique`, `verifyFix9813_eq_verifyFixed`). **Refuted** under the old validator: a combined cycle that settles on PASS after m+1 rounds is refused at 3 (`Bound9813.m3_refused`, `m3_converges_later`, `bound_counterexample_validators`); reproduced on the engine |
 
 VSA emission, VSA-as-evidence and Rego/AI internals belong to the sibling
