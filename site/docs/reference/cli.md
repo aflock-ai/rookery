@@ -117,7 +117,8 @@ In CI (`CI=true` or a detected CI provider) `cilock login` never opens a browser
 # Interactive browser login (binds tenant+product on the approve page)
 cilock login
 
-# CI on GitHub Actions: ambient workflow identity (needs permissions: id-token: write)
+# CI on GitHub Actions: optional (a `cilock trust`ed job runs `cilock run` with no login);
+# use it to bind --product when the repo maps to several products
 cilock login --workflow-identity --platform-url "$PLATFORM_URL"
 
 # CI/headless with an explicit JWT + the tenant+product to bind

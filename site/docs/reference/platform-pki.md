@@ -116,8 +116,9 @@ and agents must not use that path. The platform's explicit, server-observed huma
 for binding a person's signature to the exact bytes signed.
 
 **Uploading binds evidence to your tenant**, so it needs a different credential.
-`cilock login` supplies a human tenant session;
-`cilock login --workflow-identity` exchanges exact workload identity in CI.
+`cilock login` supplies a human tenant session. In CI the job presents its own
+OIDC token, which the platform accepts once a tenant admin has run
+`cilock trust github <owner>/<repo>` (or `trust gitlab`); no login step is needed.
 Neither path changes the principal already bound into the signing certificate.
 
 ```mermaid

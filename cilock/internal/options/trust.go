@@ -169,6 +169,15 @@ func (o *TrustOptions) resolveIdentity(r *ResolvedTrust) error {
 		}
 		r.IssuerURL = deriveIssuer(p, o.Host)
 		r.Subject = fmt.Sprintf(p.subjectGlob, o.Slug)
+		// --subject overrides the template (#18640: it used to be dropped
+		// silently). The provider issuer is shared by every repository on it,
+		// so a bare "*" would trust all of them: refuse it.
+		if s := strings.TrimSpace(o.Subject); s != "" {
+			if s == "*" {
+				return fmt.Errorf("--subject %q would trust every repository on %s; name the repository, e.g. %q", o.Subject, r.IssuerURL, r.Subject)
+			}
+			r.Subject = s
+		}
 		if o.Name == "" {
 			o.Name = p.Name + ":" + o.Slug
 		}

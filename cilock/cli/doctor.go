@@ -16,15 +16,19 @@ package cli
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
+	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/aflock-ai/rookery/platformauth"
 	"github.com/spf13/cobra"
 )
@@ -240,8 +244,86 @@ func checkIdentity(report *DoctorReport, platformURL string, cred *auth.Credenti
 		})
 		return
 	}
+	// A workflow-identity marker (`cilock login --workflow-identity`) stores no
+	// bearer either: the run re-mints the job's token, so check that path too.
+	noBearer := cred == nil || (cred.AuthMode == auth.AuthModeWorkflowOIDC && cred.Token == "")
+	if noBearer && err == nil && agent == nil && doctorWorkflowOIDCAvailable() {
+		// The marker's product is the `login --product` selection; the run
+		// sends it to resolve-binding, so doctor does too.
+		selector := ""
+		if cred != nil {
+			selector = cred.ProductID
+		}
+		checkAmbientCIIdentity(report, platformURL, selector)
+		return
+	}
 	checkLoggedIn(report, platformURL, cred, posture, err)
 	checkUploadAuth(report, cred, archivistaTarget, platformArchivista)
+}
+
+// Ambient CI identity seams; tests stub them.
+var (
+	doctorWorkflowOIDCAvailable = auth.WorkflowOIDCAvailable
+	doctorMintCIToken           = auth.FetchCIOIDCToken
+	doctorResolveBinding        = platformauth.ResolveBinding
+)
+
+// checkAmbientCIIdentity reports a CI job with no stored session but its own
+// OIDC identity (GitHub `id-token: write`, GitLab id_tokens). `cilock run`
+// needs no `cilock login` there: it presents the job's token, and the
+// platform accepts it when a `cilock trust` row matches. Doctor asks the same
+// question the run asks first, resolve-binding with a login-audience token,
+// which reads and never writes. The token is never printed; its `sub` is, so a
+// 401 shows exactly what the trust row must match (#18640).
+func checkAmbientCIIdentity(report *DoctorReport, platformURL, selectorProductID string) {
+	base := strings.TrimRight(auth.NormalizeURL(platformURL), "/")
+	token, err := doctorMintCIToken(platformconfig.Derive(base).OIDCLoginAudience)
+	if err != nil {
+		report.add(DoctorCheck{Name: checkNameLoggedIn, Status: doctorWarn, Detail: "no stored session; this CI job has an OIDC identity but no login-audience token: " + err.Error()})
+		report.add(DoctorCheck{
+			Name: checkNameUploadAuth, Status: doctorWarn,
+			Detail: "could not check the CI identity: " + err.Error(),
+			Hint:   options.CITrustHint(os.Getenv, base),
+		})
+		return
+	}
+	sub := unverifiedSubject(token)
+	report.add(DoctorCheck{Name: checkNameLoggedIn, Status: doctorPass, Detail: "no stored session; `cilock run` authenticates as this CI job's OIDC identity " + sub})
+
+	binding, err := doctorResolveBinding(base, token, selectorProductID)
+	var notTrusted *platformauth.IdentityNotTrustedError
+	switch {
+	case err == nil:
+		report.add(DoctorCheck{Name: checkNameUploadAuth, Status: doctorPass, Detail: fmt.Sprintf(
+			"trusted CI identity %s (tenant %s, product %s)", sub, binding.TenantName, binding.ProductName)})
+	case errors.As(err, &notTrusted):
+		report.add(DoctorCheck{
+			Name: checkNameUploadAuth, Status: doctorFail,
+			Detail: fmt.Sprintf("%s answered %d to resolve-binding: no `cilock trust` row matches subject %s", base, notTrusted.Status, sub),
+			Hint:   options.CITrustHint(os.Getenv, base),
+		})
+	case errors.Is(err, platformauth.ErrBindingUnavailable):
+		report.add(DoctorCheck{Name: checkNameUploadAuth, Status: doctorWarn, Detail: "could not check the CI identity: " + err.Error()})
+	default:
+		report.add(DoctorCheck{Name: checkNameUploadAuth, Status: doctorFail, Detail: "the platform accepted CI identity " + sub + " but the run's product binding fails: " + err.Error()})
+	}
+}
+
+// unverifiedSubject is the `sub` of a JWT, read without verifying it, for
+// display only.
+func unverifiedSubject(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) == 3 {
+		if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
+			var c struct {
+				Sub string `json:"sub"`
+			}
+			if json.Unmarshal(payload, &c) == nil && c.Sub != "" {
+				return c.Sub
+			}
+		}
+	}
+	return "(unknown subject)"
 }
 
 func checkLoggedIn(report *DoctorReport, platformURL string, cred *auth.Credential, posture string, err error) {

@@ -86,6 +86,45 @@ func TestResolve_RejectsInsecureIssuer(t *testing.T) {
 	}
 }
 
+// #18640: `cilock trust github <repo> --subject X` used to drop X and register
+// the template. --subject overrides the template for every provider; the
+// issuer and default name still come from the provider and repository.
+func TestResolve_ProviderHonoursSubjectOverride(t *testing.T) {
+	cases := []struct {
+		provider, slug, subject, issuer string
+	}{
+		{"github", "testifysec/ion-evidence-mock", "repo:testifysec@87545603/ion-evidence-mock@1452747239:*", "https://token.actions.githubusercontent.com"},
+		{"gitlab", "acme/team/app", "project_path:acme/team/app:ref_type:branch:ref:main", "https://gitlab.com"},
+	}
+	for _, tc := range cases {
+		o := &TrustOptions{PlatformURL: testPlatform, Provider: tc.provider, Slug: tc.slug, Subject: tc.subject}
+		r, err := o.Resolve("t")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.provider, err)
+		}
+		if r.Subject != tc.subject {
+			t.Errorf("%s: subject = %q, want the --subject override %q", tc.provider, r.Subject, tc.subject)
+		}
+		if r.IssuerURL != tc.issuer {
+			t.Errorf("%s: issuer = %q, want %q", tc.provider, r.IssuerURL, tc.issuer)
+		}
+		if r.Name != tc.provider+":"+tc.slug {
+			t.Errorf("%s: name = %q", tc.provider, r.Name)
+		}
+	}
+}
+
+// A provider issuer is shared by every repository on it, so a bare "*"
+// subject would trust all of them. The override must still constrain.
+func TestResolve_ProviderRefusesUnconstrainedSubject(t *testing.T) {
+	for _, s := range []string{"*", " * "} {
+		o := &TrustOptions{PlatformURL: testPlatform, Provider: "github", Slug: "a/b", Subject: s}
+		if _, err := o.Resolve("t"); err == nil {
+			t.Errorf("--subject %q with a provider must be refused", s)
+		}
+	}
+}
+
 func TestResolve_VerifyAddsReadScope(t *testing.T) {
 	o := &TrustOptions{PlatformURL: testPlatform, Provider: "github", Slug: "a/b", Verify: true}
 	r, err := o.Resolve("t")
