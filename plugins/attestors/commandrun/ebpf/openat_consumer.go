@@ -128,10 +128,13 @@ const (
 	openatPathOff = openatEventSize - maxPath
 
 	// execve_event: hdr(56) + comm(16) + argv_len(4) + flags(4) + filename(4096)
-	// + img_ino(8) + img_dev(4) + kpath_len(4) + kpath(256) = 4448 fixed bytes,
-	// then argv_len bytes of argv. The kernel emits the record at its actual
-	// length (#12594), so execveEventSize is the minimum, not the maximum.
-	execveEventSize = cilockHdrSize + taskCommLen + 4 + 4 + maxPath + 8 + 4 + 4 + execKPathLen
+	// + img_ino(8) + img_dev(4) + kpath_len(4) + img_ctime_sec(8)
+	// + img_ctime_nsec(4) + pad(4) + img_size(8) + kpath(256) = 4472 fixed
+	// bytes, then argv_len bytes of argv. The kernel emits the record at its
+	// actual length (#12594), so execveEventSize is the minimum, not the maximum.
+	execveEventSize = cilockHdrSize + taskCommLen + 4 + 4 + maxPath + 8 + 4 + 4 + execImageStateLen + execKPathLen
+	// execImageStateLen is img_ctime_sec(8) + img_ctime_nsec(4) + pad(4) + img_size(8).
+	execImageStateLen = 24
 	// execKPathLen is the kernel-side d_path buffer (CLOSE_PATH_LEN).
 	execKPathLen = 256
 	// execArgvMax is MAX_ARG_STRLEN, the kernel-side argv buffer.
@@ -143,6 +146,8 @@ const (
 	execFlagFromEntry     = 4  // emitted by the syscall-entry kprobe fallback, not the tracepoint
 	execFlagKPath         = 8  // kpath is the kernel's d_path of the image the exec opened
 	execFlagImageID       = 16 // img_ino / img_dev identify the image the exec opened
+	execFlagImageState    = 32 // img_ctime_* / img_size are that image inode's state at exec
+	execFlagImageNamed    = 64 // img_ino / img_dev are the named file's own, not an interpreter exec's check
 
 	// execTracepointProgram records execs at tp_btf/sched_process_exec,
 	// after the exec succeeded, with argv from the new mm. When it attaches,
@@ -389,6 +394,20 @@ type ExecveEvent struct {
 	ImageIno     uint64
 	ImageDev     uint64 // stat(2) encoding (userDev)
 	ImageIDValid bool
+	// ImageCtimeSec / ImageCtimeNsec / ImageSize are the image inode's change
+	// time and size as the kernel held them at exec, read where ImageIno is
+	// (ImageStateValid). Set only on the named path (no interpreter) and only
+	// when the running kernel's struct inode has a ctime spelling the program
+	// resolved; otherwise ImageStateValid is false and the fields are zero.
+	// ImageNamed: the identity is of the file the caller named, the image the
+	// loader mapped. False with ImageIDValid set means a #! or binfmt_misc
+	// interpreter replaced the image and the identity is only a check on the
+	// caller's name (no state is captured for it).
+	ImageNamed      bool
+	ImageCtimeSec   int64
+	ImageCtimeNsec  uint32
+	ImageSize       uint64
+	ImageStateValid bool
 }
 
 // FileOpEvent covers SYS_UNLINKAT, SYS_RENAMEAT2, SYS_FCHMODAT, SYS_LINKAT.
@@ -2540,7 +2559,8 @@ func decodeExecveEvent(raw []byte) (*ExecveEvent, error) {
 	const flagsOff = argvLenOff + 4
 	const fileOff = flagsOff + 4
 	const imgOff = fileOff + maxPath
-	const kpathOff = imgOff + 16
+	const stateOff = imgOff + 16
+	const kpathOff = stateOff + execImageStateLen
 	const argvOff = kpathOff + execKPathLen
 	argvLen := int(binary.LittleEndian.Uint32(raw[argvLenOff:]))
 	if argvLen > execArgvMax {
@@ -2568,6 +2588,13 @@ func decodeExecveEvent(raw []byte) (*ExecveEvent, error) {
 		ev.ImageIno = binary.LittleEndian.Uint64(raw[imgOff:])
 		ev.ImageDev = userDev(binary.LittleEndian.Uint32(raw[imgOff+8:]))
 		ev.ImageIDValid = true
+		ev.ImageNamed = flags&execFlagImageNamed != 0
+	}
+	if flags&execFlagImageState != 0 && ev.ImageIDValid { // the state describes the identified inode, never a bare one
+		ev.ImageCtimeSec = int64(binary.LittleEndian.Uint64(raw[stateOff:])) //nolint:gosec // the kernel's time64_t
+		ev.ImageCtimeNsec = binary.LittleEndian.Uint32(raw[stateOff+8:])
+		ev.ImageSize = binary.LittleEndian.Uint64(raw[stateOff+16:])
+		ev.ImageStateValid = true
 	}
 	return ev, nil
 }

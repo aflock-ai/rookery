@@ -175,7 +175,7 @@ struct {
 // and said nothing. The syscall-entry kprobes remain as the fallback for a
 // kernel without BTF tracepoints; they emit this layout with argv_len 0 and
 // EXEC_ARGV_UNREAD | EXEC_FROM_ENTRY set, so the gap is counted.
-// Fixed part: 56 (hdr) + 16 (comm) + 4 + 4 + 4096 + 8 + 4 + 4 + 256 = 4448 bytes, then argv_len
+// Fixed part: 56 (hdr) + 16 (comm) + 4 + 4 + 4096 + 8 + 4 + 4 + 24 + 256 = 4472 bytes, then argv_len
 // bytes of argv. The record is emitted at its actual length, so a short
 // command line costs the ring buffer what it is, not the 128 KiB maximum.
 // 128 KiB is MAX_ARG_STRLEN, the kernel's limit on one argument; a longer
@@ -186,6 +186,8 @@ struct {
 #define EXEC_FROM_ENTRY     4  // emitted by the entry kprobe, not the tracepoint
 #define EXEC_KPATH          8  // kpath holds the kernel's d_path of the image the exec opened
 #define EXEC_IMAGE_ID      16  // img_ino / img_dev identify the image the exec opened
+#define EXEC_IMAGE_STATE   32  // img_ctime_sec / img_ctime_nsec / img_size are the image inode's state at exec
+#define EXEC_IMAGE_NAMED   64  // img_ino / img_dev are the named file's own (bprm->interp == bprm->filename), not an interpreter exec's check
 // The image's own name and identity (exec-indirect, 2026-10-30). An execveat
 // on a descriptor has no pathname: the kernel names it "/dev/fd/N" or
 // "/dev/fd/N/rel", which in cilock's process names cilock's descriptor, not the
@@ -194,6 +196,13 @@ struct {
 // bprm->filename. When a #! or binfmt_misc interpreter replaced it, there is
 // no kpath, and img_ino / img_dev are the exec open just before the
 // interpreter's (exec_open_ring): a check on the caller's name, never a name.
+//
+// img_ctime_sec / img_ctime_nsec / img_size are the same inode's change time
+// and size, read in the same place as img_ino (EXEC_IMAGE_STATE). They exist
+// only on the named path: an interpreter's exec leaves the flag clear, and so
+// does a kernel whose struct inode has none of the three ctime spellings
+// (inode_ctime_read). Userspace compares them with what it hashed to tell
+// that the bytes it hashed are the bytes the loader mapped.
 #define EXEC_KPATH_LEN 256
 struct execve_event {
     struct cilock_evt_hdr hdr;
@@ -204,6 +213,10 @@ struct execve_event {
     __u64 img_ino;
     __u32 img_dev;
     __u32 kpath_len;
+    __u64 img_ctime_sec;
+    __u32 img_ctime_nsec;
+    __u32 img_state_pad;
+    __u64 img_size;
     char kpath[EXEC_KPATH_LEN];
     char argv[EXEC_ARGV_MAX]; // NUL-separated, as /proc/<pid>/cmdline
 };
@@ -1972,6 +1985,10 @@ emit_execve(const char *filename)
     ev->img_ino = 0;
     ev->img_dev = 0;
     ev->kpath_len = 0;
+    ev->img_ctime_sec = 0;
+    ev->img_ctime_nsec = 0;
+    ev->img_state_pad = 0;
+    ev->img_size = 0;
     ev->kpath[0] = 0;
     fill_hdr(&ev->hdr, EVT_EXECVE, cur_pid, cur_tgid);
     bpf_get_current_comm(ev->comm, sizeof(ev->comm));
@@ -1993,6 +2010,56 @@ struct linux_binprm___img {
     struct file *file;
     const char *interp;
 } __attribute__((preserve_access_index));
+
+// The inode's change time has had three spellings. Each flavour names the
+// fields of one; bpf_core_field_exists asks the running kernel's BTF which
+// exists, at load time, so the program never guesses from a version number.
+// The reduced x86 header carries none of them. A kernel with none gets no
+// state (the caller leaves EXEC_IMAGE_STATE clear) and userspace downgrades.
+struct timespec64___ct {
+    __s64 tv_sec;
+    long tv_nsec;
+} __attribute__((preserve_access_index));
+struct inode___ct_ts { struct timespec64___ct i_ctime; } __attribute__((preserve_access_index));
+struct inode___ct_ts2 { struct timespec64___ct __i_ctime; } __attribute__((preserve_access_index));
+struct inode___ct_split {
+    __s64 i_ctime_sec;
+    __u32 i_ctime_nsec;
+} __attribute__((preserve_access_index));
+
+// inode_ctime_read fills sec and nsec with in's change time and returns 1,
+// or returns 0 when no spelling resolves. The split form keeps a flag in the
+// top bit of the nanoseconds word (the multigrain "queried" marker); a real
+// nanosecond count is below 2^30, so the mask yields what stat(2) reports.
+static __always_inline int
+inode_ctime_read(struct inode *in, __u64 *sec, __u32 *nsec)
+{
+    if (bpf_core_field_exists(((struct inode___ct_split *)0)->i_ctime_sec) &&
+        bpf_core_field_exists(((struct inode___ct_split *)0)->i_ctime_nsec)) {
+        struct inode___ct_split *i = (void *)in;
+        *sec = (__u64)BPF_CORE_READ(i, i_ctime_sec);
+        *nsec = (__u32)BPF_CORE_READ(i, i_ctime_nsec) & 0x3fffffff;
+        return 1;
+    }
+    // The existence checks name the same leaf accessors the reads use
+    // (TestEmbeddedObjectRelocatesAgainstThisKernel pairs a read with a check
+    // of the identical field path, so a nested read needs a leaf check).
+    if (bpf_core_field_exists(((struct inode___ct_ts2 *)0)->__i_ctime.tv_sec) &&
+        bpf_core_field_exists(((struct inode___ct_ts2 *)0)->__i_ctime.tv_nsec)) {
+        struct inode___ct_ts2 *i = (void *)in;
+        *sec = (__u64)BPF_CORE_READ(i, __i_ctime.tv_sec);
+        *nsec = (__u32)BPF_CORE_READ(i, __i_ctime.tv_nsec);
+        return 1;
+    }
+    if (bpf_core_field_exists(((struct inode___ct_ts *)0)->i_ctime.tv_sec) &&
+        bpf_core_field_exists(((struct inode___ct_ts *)0)->i_ctime.tv_nsec)) {
+        struct inode___ct_ts *i = (void *)in;
+        *sec = (__u64)BPF_CORE_READ(i, i_ctime.tv_sec);
+        *nsec = (__u32)BPF_CORE_READ(i, i_ctime.tv_nsec);
+        return 1;
+    }
+    return 0;
+}
 
 // exec_emit records the exec bprm describes. It runs in the new image's
 // context once the exec can no longer fail: from tp_btf/sched_process_exec,
@@ -2020,6 +2087,10 @@ exec_emit(struct linux_binprm *bprm)
     ev->img_ino = 0;
     ev->img_dev = 0;
     ev->kpath_len = 0;
+    ev->img_ctime_sec = 0;
+    ev->img_ctime_nsec = 0;
+    ev->img_state_pad = 0;
+    ev->img_size = 0;
     ev->kpath[0] = 0;
     struct linux_binprm___img *b = (void *)bprm;
     struct file *img = BPF_CORE_READ(b, file);
@@ -2061,7 +2132,11 @@ exec_emit(struct linux_binprm *bprm)
         if (in) {
             ev->img_ino = BPF_CORE_READ(in, i_ino);
             ev->img_dev = (__u32)BPF_CORE_READ(in, i_sb, s_dev);
-            flags |= EXEC_IMAGE_ID;
+            flags |= EXEC_IMAGE_ID | EXEC_IMAGE_NAMED;
+            if (inode_ctime_read(in, &ev->img_ctime_sec, &ev->img_ctime_nsec)) {
+                ev->img_size = (__u64)BPF_CORE_READ(in, i_size);
+                flags |= EXEC_IMAGE_STATE;
+            }
         }
         struct dpath_key k = {
             .task = (__u64)bpf_get_current_task_btf(),

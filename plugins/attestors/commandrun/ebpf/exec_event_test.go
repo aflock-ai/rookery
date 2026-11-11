@@ -25,7 +25,8 @@ import (
 
 // The exec event carries argv from the kernel (#12594): hdr(56) + comm(16) +
 // argv_len(4) + flags(4) + filename(4096) + img_ino(8) + img_dev(4) +
-// kpath_len(4) + kpath(256) + argv. Userspace never reads
+// kpath_len(4) + img_ctime_sec(8) + img_ctime_nsec(4) + pad(4) + img_size(8)
+// + kpath(256) + argv. Userspace never reads
 // /proc/<pid>/cmdline for it again, so the layout is the contract.
 func execEventBytes(comm, filename string, argv []byte, flags uint32) []byte {
 	return execEventBytesImage(comm, filename, "", 0, 0, argv, flags)
@@ -49,9 +50,65 @@ func execEventBytesImage(comm, filename, kpath string, ino uint64, dev uint32, a
 	if kpath != "" {
 		binary.LittleEndian.PutUint32(raw[img+12:], uint32(len(kpath)+1)) // bpf_d_path counts the NUL
 	}
-	copy(raw[img+16:img+16+execKPathLen], kpath)
-	copy(raw[img+16+execKPathLen:], argv)
+	copy(raw[img+16+execImageStateLen:img+16+execImageStateLen+execKPathLen], kpath)
+	copy(raw[img+16+execImageStateLen+execKPathLen:], argv)
 	return raw
+}
+
+// withImageState writes the kernel's (ctime, size) into an event built by
+// execEventBytesImage.
+func withImageState(raw []byte, sec int64, nsec uint32, size uint64) []byte {
+	const stateOff = cilockHdrSize + taskCommLen + 4 + 4 + maxPath + 16
+	binary.LittleEndian.PutUint64(raw[stateOff:], uint64(sec))
+	binary.LittleEndian.PutUint32(raw[stateOff+8:], nsec)
+	binary.LittleEndian.PutUint64(raw[stateOff+16:], size)
+	return raw
+}
+
+// The image's change state decodes only under its own flag, and only beside
+// an identity: a state without (dev, ino) names no inode.
+func TestExecEvent_DecodesTheImageState(t *testing.T) {
+	raw := withImageState(execEventBytesImage("tool", "/usr/bin/tool", "", 77, 0x2a, nil, execFlagImageID|execFlagImageNamed|execFlagImageState),
+		1700000000, 123456789, 4096)
+	ev, err := decodeExecveEvent(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ev.ImageNamed || !ev.ImageStateValid || ev.ImageCtimeSec != 1700000000 || ev.ImageCtimeNsec != 123456789 || ev.ImageSize != 4096 {
+		t.Fatalf("state decoded wrong: %+v", ev)
+	}
+	for name, flags := range map[string]uint32{
+		"flag clear":  execFlagImageID,
+		"no identity": execFlagImageState,
+		"neither":     0,
+		"kpath only":  execFlagKPath,
+	} {
+		ev, err := decodeExecveEvent(withImageState(execEventBytesImage("tool", "/usr/bin/tool", "/usr/bin/tool", 77, 0x2a, nil, flags),
+			1700000000, 1, 4096))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.ImageStateValid || ev.ImageCtimeSec != 0 || ev.ImageCtimeNsec != 0 || ev.ImageSize != 0 {
+			t.Errorf("%s: state decoded without the flag and identity: %+v", name, ev)
+		}
+	}
+	// An identity without the named bit is an interpreter exec's check on the caller's name.
+	ev, err = decodeExecveEvent(execEventBytesImage("tool", "/tmp/script", "", 77, 0x2a, nil, execFlagImageID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ev.ImageIDValid || ev.ImageNamed {
+		t.Fatalf("interpreter identity decoded as the named image's: %+v", ev)
+	}
+	// The kpath must still come from after the state, not overlap it.
+	ev, err = decodeExecveEvent(withImageState(execEventBytesImage("tool", "/dev/fd/3", "/memfd:x (deleted)", 77, 1, []byte("x\x00"),
+		execFlagKPath|execFlagImageID|execFlagImageState), 5, 6, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.KPath != "/memfd:x (deleted)" || string(ev.Argv) != "x\x00" || ev.ImageSize != 7 {
+		t.Fatalf("fields after the state shifted: %+v", ev)
+	}
 }
 
 // execveat on a descriptor names no file: the kernel's filename is
@@ -81,7 +138,7 @@ func TestExecEvent_CarriesTheImageTheKernelOpened(t *testing.T) {
 }
 
 func TestExecEvent_CarriesArgvFromTheKernel(t *testing.T) {
-	if execveEventSize != 56+16+4+4+maxPath+8+4+4+256 || execArgvMax != 131072 {
+	if execveEventSize != 56+16+4+4+maxPath+8+4+4+24+256 || execArgvMax != 131072 {
 		t.Fatalf("execveEventSize = %d, execArgvMax = %d: layout changed without this test", execveEventSize, execArgvMax)
 	}
 	argv := []byte("git\x00clone\x00--quiet\x00file:///srv/origin\x00checkout\x00")

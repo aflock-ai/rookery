@@ -63,3 +63,42 @@ func TestCommittedObjectsEventSizesMatchDecoder(t *testing.T) {
 		})
 	}
 }
+
+// execve_event ends in a 128 KiB argv, so its BTF size is the fixed part the
+// decoder checks plus execArgvMax. The image state sits between img_dev /
+// kpath_len and kpath: a field the decoder moved without the program (or the
+// reverse) shifts kpath and argv under every exec record.
+func TestCommittedObjectsExecveEventLayoutMatchesDecoder(t *testing.T) {
+	const imgOff = cilockHdrSize + taskCommLen + 4 + 4 + maxPath
+	want := map[string]uint32{
+		"img_ino":        imgOff,
+		"img_dev":        imgOff + 8,
+		"kpath_len":      imgOff + 12,
+		"img_ctime_sec":  imgOff + 16,
+		"img_ctime_nsec": imgOff + 24,
+		"img_size":       imgOff + 32,
+		"kpath":          imgOff + 16 + execImageStateLen,
+		"argv":           execveEventSize,
+	}
+	for _, obj := range committedObjects {
+		t.Run(obj, func(t *testing.T) {
+			spec := loadCommittedSpec(t, obj)
+			var ev *btf.Struct
+			if err := spec.Types.TypeByName("execve_event", &ev); err != nil {
+				t.Fatal(err)
+			}
+			if int(ev.Size) != execveEventSize+execArgvMax {
+				t.Errorf("execve_event is %d bytes, the decoder reads %d + %d argv", ev.Size, execveEventSize, execArgvMax)
+			}
+			got := map[string]uint32{}
+			for _, m := range ev.Members {
+				got[m.Name] = m.Offset.Bytes()
+			}
+			for name, off := range want {
+				if g, ok := got[name]; !ok || g != off {
+					t.Errorf("execve_event.%s at %d (present %v), the decoder reads %d", name, g, ok, off)
+				}
+			}
+		})
+	}
+}
