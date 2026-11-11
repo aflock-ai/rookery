@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Node 22.18+ strips TypeScript types on import; dist.ts has no relative imports.
-import { contentTypeFor, manifestResponse, serveDownload, serveRootObject } from './dist.ts';
+import { contentTypeFor, manifestResponse, repoKey, serveDownload, serveRepoObject, serveRootObject } from './dist.ts';
 
 const manifest = { schema: 1, latest: 'v1.2.0', versions: [{ version: 'v1.2.0', files: [] }] };
 
@@ -218,5 +218,71 @@ test('no route outside _lib/dist.ts spells an immutable cache', () => {
   for (const file of walk(root)) {
     if (file.endsWith(join('_lib', 'dist.ts'))) continue;
     assert.doesNotMatch(readFileSync(file, 'utf8'), /cacheControl|max-age=31536000|immutable'/, file);
+  }
+});
+
+// The APT and DNF repositories: /apt/<path> and /rpm/<path> serve apt/ and
+// rpm/ from the distribution bucket; /cilock.asc is their signing key.
+test('repository paths map to their prefix and refuse anything that is not a plain file path', () => {
+  assert.equal(repoKey('apt', '/apt/dists/stable/InRelease'), 'apt/dists/stable/InRelease');
+  assert.equal(repoKey('apt', '/apt/pool/main/c/cilock/cilock_4.9.1_amd64.deb'), 'apt/pool/main/c/cilock/cilock_4.9.1_amd64.deb');
+  assert.equal(repoKey('rpm', '/rpm/repodata/repomd.xml.asc'), 'rpm/repodata/repomd.xml.asc');
+  assert.equal(repoKey('rpm', '/rpm/cilock.repo'), 'rpm/cilock.repo');
+  for (const bad of ['/apt/', '/apt', '/apt/dists/', '/apt//dists', '/apt/../install.sh', '/apt/dists/./Release', '/apt/a%2F..%2Fb', '/apt/a\\b']) {
+    assert.equal(repoKey('apt', bad), null, bad);
+  }
+  // A path under one prefix never reaches the other.
+  assert.equal(repoKey('rpm', '/apt/dists/stable/Release'), null);
+});
+
+// Re-running a release for the same version signs the .rpm files again and
+// overwrites their URLs, so no repository object may be cached immutably:
+// every key (package, metadata, key, client file) revalidates within five
+// minutes, and a rewritten object is served at its new bytes.
+test('no repository object is served immutable: every key revalidates within five minutes', async () => {
+  const env = {
+    DIST: bucket({
+      'apt/dists/stable/InRelease': 'Origin: cilock',
+      'apt/pool/main/c/cilock/cilock_4.9.1_amd64.deb': 'deb',
+      'rpm/repodata/repomd.xml': '<repomd/>',
+      'rpm/cilock-4.9.1.x86_64.rpm': 'rpm',
+      'cilock.asc': '-----BEGIN PGP PUBLIC KEY BLOCK-----',
+    }),
+  };
+  const expect = {
+    'apt/dists/stable/InRelease': ['public, max-age=300, must-revalidate', 'application/octet-stream'],
+    'apt/pool/main/c/cilock/cilock_4.9.1_amd64.deb': ['public, max-age=300, must-revalidate', 'application/vnd.debian.binary-package'],
+    'rpm/repodata/repomd.xml': ['public, max-age=300, must-revalidate', 'application/xml'],
+    'rpm/cilock-4.9.1.x86_64.rpm': ['public, max-age=300, must-revalidate', 'application/x-rpm'],
+    'cilock.asc': ['public, max-age=300, must-revalidate', 'application/pgp-keys'],
+  };
+  for (const [key, [cache, type]] of Object.entries(expect)) {
+    for (const method of ['GET', 'HEAD']) {
+      const res = await serveRepoObject(env, method, key);
+      assert.equal(res.status, 200, key);
+      assert.equal(res.headers.get('cache-control'), cache, `${method} ${key}`);
+      assert.doesNotMatch(res.headers.get('cache-control'), /immutable/, `${method} ${key}`);
+      assert.equal(res.headers.get('content-type'), type, `${method} ${key}`);
+      assert.equal(res.headers.get('etag'), `"etag-${key}"`, key);
+      if (method === 'HEAD') assert.equal(res.body, null, key);
+    }
+  }
+  const missing = await serveRepoObject(env, 'GET', 'apt/dists/stable/Release.gpg');
+  assert.equal(missing.status, 404);
+  assert.equal((await serveRepoObject(env, 'POST', 'cilock.asc')).status, 405);
+});
+
+test('repository file names carry specific content types', () => {
+  for (const [name, type] of Object.entries({
+    'Release.gpg': 'application/pgp-signature',
+    'repomd.xml.asc': 'application/pgp-signature',
+    'cilock.asc': 'application/pgp-keys',
+    'Packages.gz': 'application/gzip',
+    'Packages.bz2': 'application/x-bzip2',
+    'primary.xml.gz': 'application/gzip',
+    'cilock.sources': 'text/plain; charset=utf-8',
+    'cilock.repo': 'text/plain; charset=utf-8',
+  })) {
+    assert.equal(contentTypeFor(name), type, name);
   }
 });

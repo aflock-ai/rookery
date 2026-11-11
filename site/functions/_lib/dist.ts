@@ -94,6 +94,16 @@ export function contentTypeFor(name: string): string {
   if (n.endsWith('.txt') || n.endsWith('.sig') || n.endsWith('.pem') || n.endsWith('.cert'))
     return 'text/plain; charset=utf-8';
   if (n.endsWith('.sh')) return 'text/x-shellscript; charset=utf-8';
+  // The APT and DNF repositories (/apt, /rpm) and their key (/cilock.asc).
+  if (n === 'cilock.asc') return 'application/pgp-keys';
+  if (n.endsWith('.asc') || n.endsWith('.gpg')) return 'application/pgp-signature';
+  if (n.endsWith('.deb')) return 'application/vnd.debian.binary-package';
+  if (n.endsWith('.rpm')) return 'application/x-rpm';
+  if (n.endsWith('.xml')) return 'application/xml';
+  if (n.endsWith('.gz')) return 'application/gzip';
+  if (n.endsWith('.bz2')) return 'application/x-bzip2';
+  if (n.endsWith('.xz')) return 'application/x-xz';
+  if (n.endsWith('.sources') || n.endsWith('.repo')) return 'text/plain; charset=utf-8';
   return 'application/octet-stream';
 }
 
@@ -285,6 +295,33 @@ export async function serveRootObject(env: Env, method: string, key: string): Pr
 
   if (method === 'HEAD') return new Response(null, { status: 200, headers });
   return new Response((obj as R2ObjectBody).body, { status: 200, headers });
+}
+
+/**
+ * The APT and DNF repositories live in the same bucket under `apt/` and
+ * `rpm/` (scripts/release/publish-linux-repos.sh): /apt/<path> serves
+ * `apt/<path>`, /rpm/<path> serves `rpm/<path>`. Nothing here is cached
+ * immutably, packages included: a release job that is run again for the same
+ * version signs its .rpm files again (an OpenPGP signature carries the
+ * signing time), overwrites the same URLs, and publishes repodata with the new
+ * checksums. A cache holding the first bytes for a year would fail every
+ * install against that repodata. Every object revalidates against its ETag
+ * after five minutes (ROOT_CACHE_CONTROL), and the metadata is uploaded last.
+ */
+/** The R2 key a repository path names, or null for anything that is not a plain file path. */
+export function repoKey(prefix: 'apt' | 'rpm', pathname: string): string | null {
+  if (!pathname.startsWith(`/${prefix}/`)) return null;
+  const rest = pathname.slice(prefix.length + 2);
+  if (!rest || rest.endsWith('/')) return null;
+  const segments = rest.split('/');
+  // Plain file paths only: no empty segments, no dot segments, no encoded
+  // separators (the path is matched after URL decoding).
+  if (segments.some((s) => s === '' || s === '.' || s === '..' || s.includes('\\') || s.includes('%'))) return null;
+  return `${prefix}/${rest}`;
+}
+
+export async function serveRepoObject(env: Env, method: string, key: string): Promise<Response> {
+  return serveRootObject(env, method, key);
 }
 
 /**
