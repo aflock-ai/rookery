@@ -136,6 +136,15 @@ Derived from `platform-url` if not explicitly set.
 | `certificate` | (none) | Path to signing certificate. |
 | `intermediates` | (none) | Comma-separated paths to intermediate certificates. |
 
+### KMS signer
+
+The key reference's scheme picks the provider. The Action links the AWS KMS provider only, so a `gcpkms://`, `azurekms://` or `hashivault://` reference fails the step before the wrapped command runs. AWS credentials come from the AWS SDK default chain: run [`aws-actions/configure-aws-credentials`](https://github.com/aws-actions/configure-aws-credentials) with GitHub OIDC and an IAM role allowed `kms:Sign`, `kms:GetPublicKey` and `kms:DescribeKey` on the key. The Action reads no AWS secret itself, and `AWS_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_KMS`) points it at a VPC endpoint or LocalStack. With `enable-sigstore` left `true` the envelope carries a Fulcio signature as well; set it to `false` to sign with the KMS key alone. The policy functionary is the key's public key (`aws kms get-public-key`, as PEM).
+
+| Input | Default | Description |
+|---|---|---|
+| `kms-ref` | (none) | Key reference, e.g. `awskms:///alias/my-key` or `awskms:///arn:aws:kms:…:key/…`. |
+| `kms-aws-profile` | (none) | AWS shared-config profile. Empty uses the SDK default chain. |
+
 ### Timestamps
 
 | Input | Default | Description |
@@ -170,11 +179,11 @@ TSA URLs use HTTPS by default. `timestamp-allow-http: "true"` loosens the transp
 
 ### Declared but not supported
 
-The Action signs with Fulcio or a key file only, and it builds no binary. `action.yml` still declares the inputs below, so a value reaches the Action and is refused with an error naming the input. No release has applied them: every release so far parses them and silently ignores them, so a workflow that set `kms-ref` got a Fulcio signature. Current source refuses them, which is not in a published release yet.
+The Action signs with Fulcio, a key file or AWS KMS, and it builds no binary. `action.yml` still declares the inputs below, so a value reaches the Action and is refused with an error naming the input. Releases before the refusal parsed them and silently ignored them.
 
 | Input | Use instead |
 |---|---|
-| `kms-ref`, `kms-aws-profile`, `kms-gcp-credentials-file` | The `cilock` CLI with a KMS signer. |
+| `kms-gcp-credentials-file` | The `cilock` CLI with a GCP KMS signer. |
 | `vault-url`, `vault-token` | The `cilock` CLI with a Vault signer. |
 | `attestor-sbom-export`, `attestor-slsa-export` (`true`) | The `cilock` CLI. Their `false` default is accepted. |
 | `builder-manifest`, `builder-preset` | Build a `cilock-action` binary with [rookery-builder](../ecosystem/rookery.md) and pass `cilock-binary-url`. |
