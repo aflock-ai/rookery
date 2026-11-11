@@ -12,7 +12,7 @@ while the signed policy stays stable.
 | Part | Status |
 |---|---|
 | File format, `classmap.Parse`, `ClassMap.Digest` (package `attestation/classmap`) | available |
-| Matching changed paths against a map | next change |
+| Matching changed paths against a map (`ClassMap.Classify`) | available |
 | A policy step that names a class (`appliesTo`) and `cilock verify` support | after that |
 
 ## File format
@@ -33,7 +33,7 @@ a pattern that does not compile does.
 
 ## How classes resolve
 
-This section describes the matching change that follows. The classes of a
+`ClassMap.Classify` implements this section. The classes of a
 change are the **union** of every entry that matches. There is no ordering, no
 last match wins and no negation. Adding an entry can add classes to a path and
 can never remove one.
@@ -41,9 +41,15 @@ can never remove one.
 - A rename matches on its old path or its new path. A move shown as a delete
   plus an add matches through the delete.
 - Matching ignores ASCII case.
-- Patterns use `*` and `?` within one path segment, `[...]` classes, and `**`
-  as a whole segment for any number of segments. Braces are not supported.
-- A pattern that does not compile, or that uses braces, counts as a hit. A map
+- Patterns use `*` and `?` within one path segment, `[...]` classes (`[^a]`
+  negates), and `**` as a whole segment for any number of segments, zero
+  included, so `a/**` matches `a`. Braces are not supported, and `[!` is not
+  negation here (write `[^`). A pattern may not
+  start with `/` or have an empty, `.` or `..` segment.
+- A pattern that does not compile, that uses braces, or that contains `[!`
+  counts as a hit. Doublestar-style matchers read `[!a]` as negation and this
+  matcher would read it as a class holding `!` and `a`, so a map written for one
+  would match less under the other; the pattern is refused rather than guessed. A map
   that cannot be read must not pass a change unchecked.
 - If the list of changed paths is incomplete (a timeout, or too large to
   list), every entry counts as a hit.
@@ -65,6 +71,23 @@ A policy would then require, for example, a review by a different model for
 class `critical` and leave `docs` alone. The policy step that names a class is
 planned as `appliesTo: {class: "critical"}`. Until it ships, a verifier cannot
 select steps by class.
+
+## Evaluating a change
+
+```go
+c := m.Classify(classmap.Observed{
+    Complete: true, // false, or omitted, means the change list is not whole
+    Changes:  []classmap.Change{{Path: "auth/login.go"}, {Path: "b.go", OldPath: "a.go", Status: "R"}},
+})
+// c.Classes, c.Hits (pattern, why, matched paths), c.MapDigest
+```
+
+`Complete` defaults to false on purpose: a change list nobody vouched for is
+treated as unreadable. `testdata/classify_vectors.json` holds vectors for a
+second implementation. Cost, measured on a worker for 500 entries against 2,000
+changed paths (a quarter of the patterns start with `**/`, which gets no prefix
+shortcut): about 115 ms. Patterns that begin with a literal directory are
+rejected from a path without calling the glob engine.
 
 ## The map digest
 

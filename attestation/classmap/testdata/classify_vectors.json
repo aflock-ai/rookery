@@ -1,0 +1,990 @@
+{
+ "spec": "expected is the JSON of ClassMap{entries}.Classify(observed); compare as JSON values. Pattern and paths are lower-cased A-Z only before matching; a pattern that is empty, starts with '/', has an empty, '.' or '..' segment, a malformed segment or a brace or a [! sequence is a hit on any change list; a change list without complete=true hits every class-bearing entry. Glob: * and ? within a segment, [..] classes ([^a] negates), ** as a whole segment for any number of segments.",
+ "vectors": [
+  {
+   "name": "no_entries",
+   "entries": [],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "a.go",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [],
+    "hits": [],
+    "map_digest": "sha256:4a6a961a17bf3dee9aa35b926bee5aa70d7905450c62ae968743b4fafa70eb55"
+   }
+  },
+  {
+   "name": "simple_hit",
+   "entries": [
+    {
+     "pattern": "auth/**",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "auth/login.go",
+      "status": "M"
+     },
+     {
+      "path": "README.md",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "auth/**",
+      "classes": [
+       "critical"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "auth/login.go"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:042686a01603496e5250215ef47ffca0b05b961838e364f2d3421b0b67d921ab"
+   }
+  },
+  {
+   "name": "union_no_ordering",
+   "entries": [
+    {
+     "pattern": "auth/**",
+     "classes": [
+      "critical",
+      "code"
+     ]
+    },
+    {
+     "pattern": "**/*.go",
+     "classes": [
+      "code"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "auth/x.go",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "code",
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "**/*.go",
+      "classes": [
+       "code"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "auth/x.go"
+      ],
+      "matched_count": 1
+     },
+     {
+      "pattern": "auth/**",
+      "classes": [
+       "code",
+       "critical"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "auth/x.go"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:daaae7f37b36b37f32473ef627bc042f27df1ddade312b2f4f32a469c4c62362"
+   }
+  },
+  {
+   "name": "bang_is_literal",
+   "entries": [
+    {
+     "pattern": "!auth/**",
+     "classes": [
+      "x"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "auth/x.go",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [],
+    "hits": [],
+    "map_digest": "sha256:d92df8c557e62bc19f25ab2a547b630021c9eb74081ce12c31fd2af5a9ef662b"
+   }
+  },
+  {
+   "name": "rename_out_matches_old_path",
+   "entries": [
+    {
+     "pattern": "auth/**",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "misc/l.go",
+      "status": "R",
+      "old_path": "auth/l.go"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "auth/**",
+      "classes": [
+       "critical"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "misc/l.go"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:042686a01603496e5250215ef47ffca0b05b961838e364f2d3421b0b67d921ab"
+   }
+  },
+  {
+   "name": "rename_in_matches_new_path",
+   "entries": [
+    {
+     "pattern": "docs/**",
+     "classes": [
+      "docs"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "docs/a.md",
+      "status": "R",
+      "old_path": "misc/a.md"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "docs"
+    ],
+    "hits": [
+     {
+      "pattern": "docs/**",
+      "classes": [
+       "docs"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "docs/a.md"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:3aa6ecce6a3d16ea57ac45ce6e3e50510e7ee52d8fefbdbcabf221af47e2d463"
+   }
+  },
+  {
+   "name": "delete_plus_add_move",
+   "entries": [
+    {
+     "pattern": "auth/**",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "auth/l.go",
+      "status": "D"
+     },
+     {
+      "path": "misc/l.go",
+      "status": "A"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "auth/**",
+      "classes": [
+       "critical"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "auth/l.go"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:042686a01603496e5250215ef47ffca0b05b961838e364f2d3421b0b67d921ab"
+   }
+  },
+  {
+   "name": "case_insensitive",
+   "entries": [
+    {
+     "pattern": "AUTH/**/*.go",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "Auth/Login.GO",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "AUTH/**/*.go",
+      "classes": [
+       "critical"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "Auth/Login.GO"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:7c97b68dd45074be2f8423a2033af54bbfd2ead96759a79d906027651b9cdd67"
+   }
+  },
+  {
+   "name": "ascii_fold_only",
+   "entries": [
+    {
+     "pattern": "É/**",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "é/x",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [],
+    "hits": [],
+    "map_digest": "sha256:d05b2a8fb000885d3ac920ff1e8609a219aafae490f6ddc79ffd7011f87ebeec"
+   }
+  },
+  {
+   "name": "double_star_matches_zero_segments",
+   "entries": [
+    {
+     "pattern": "a/**",
+     "classes": [
+      "x"
+     ]
+    },
+    {
+     "pattern": "**/b.go",
+     "classes": [
+      "y"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "a",
+      "status": "M"
+     },
+     {
+      "path": "b.go",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "x",
+     "y"
+    ],
+    "hits": [
+     {
+      "pattern": "**/b.go",
+      "classes": [
+       "y"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "b.go"
+      ],
+      "matched_count": 1
+     },
+     {
+      "pattern": "a/**",
+      "classes": [
+       "x"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "a"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:0dd01b1de7f74c5a7c73e874723ab6b592599a8ac7de6b5951d5805c64f112be"
+   }
+  },
+  {
+   "name": "submodule_and_mode_change",
+   "entries": [
+    {
+     "pattern": "vendor/lib",
+     "classes": [
+      "critical"
+     ]
+    },
+    {
+     "pattern": "scripts/*.sh",
+     "classes": [
+      "ops"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "vendor/lib",
+      "status": "M"
+     },
+     {
+      "path": "scripts/run.sh",
+      "status": "T"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical",
+     "ops"
+    ],
+    "hits": [
+     {
+      "pattern": "scripts/*.sh",
+      "classes": [
+       "ops"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "scripts/run.sh"
+      ],
+      "matched_count": 1
+     },
+     {
+      "pattern": "vendor/lib",
+      "classes": [
+       "critical"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "vendor/lib"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:e9ad2597045eb38a1ebe658a98f0d815cfd8d1bec6cceaae2ef3915834931426"
+   }
+  },
+  {
+   "name": "malformed_hits_even_with_no_changes",
+   "entries": [
+    {
+     "pattern": "[abc",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": []
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "[abc",
+      "classes": [
+       "critical"
+      ],
+      "reason": "malformed-pattern",
+      "matched_paths": [],
+      "matched_count": 0
+     }
+    ],
+    "map_digest": "sha256:7fbb2418fbc6ce13fe7166e5771d76021a031e5c091c8c605bec23f4e746fba0"
+   }
+  },
+  {
+   "name": "braces_are_a_hit",
+   "entries": [
+    {
+     "pattern": "{a,b}/x",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "zzz/y.go",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "{a,b}/x",
+      "classes": [
+       "critical"
+      ],
+      "reason": "malformed-pattern",
+      "matched_paths": [
+       "zzz/y.go"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:d691aa0d17380954936f4da02c62fd9500b91e2832e14caff5e9e2589c537c63"
+   }
+  },
+  {
+   "name": "negated_class_is_a_hit",
+   "entries": [
+    {
+     "pattern": "[!a]x",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "zzz",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "[!a]x",
+      "classes": [
+       "critical"
+      ],
+      "reason": "malformed-pattern",
+      "matched_paths": [
+       "zzz"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:b06e68bfd56a21f86b562d31675d2927d0420fc5f67ac280a3f956fd7ed27783"
+   }
+  },
+  {
+   "name": "leading_slash_is_a_hit",
+   "entries": [
+    {
+     "pattern": "/auth/**",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "zzz",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "/auth/**",
+      "classes": [
+       "critical"
+      ],
+      "reason": "malformed-pattern",
+      "matched_paths": [
+       "zzz"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:55ee8d070ce414ef12cd9642cb107706de069e07348a139fa5c5f4a05286822c"
+   }
+  },
+  {
+   "name": "empty_pattern_is_a_hit",
+   "entries": [
+    {
+     "pattern": "",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "zzz",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "",
+      "classes": [
+       "critical"
+      ],
+      "reason": "malformed-pattern",
+      "matched_paths": [
+       "zzz"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:a13a12d93483b36d1eda23e1a52a2c67a292962512e3caf7325ba2e8a79bf79c"
+   }
+  },
+  {
+   "name": "incomplete_hits_every_class_bearing_entry",
+   "entries": [
+    {
+     "pattern": "auth/**",
+     "classes": [
+      "critical"
+     ]
+    },
+    {
+     "pattern": "deploy/**",
+     "classes": [
+      "critical",
+      "ops"
+     ]
+    },
+    {
+     "pattern": "x/**",
+     "classes": []
+    }
+   ],
+   "observed": {
+    "complete": false,
+    "changes": [
+     {
+      "path": "whatever",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": true,
+    "classes": [
+     "critical",
+     "ops"
+    ],
+    "hits": [
+     {
+      "pattern": "auth/**",
+      "classes": [
+       "critical"
+      ],
+      "reason": "incomplete-change-list",
+      "matched_paths": [],
+      "matched_count": 0
+     },
+     {
+      "pattern": "deploy/**",
+      "classes": [
+       "critical",
+       "ops"
+      ],
+      "reason": "incomplete-change-list",
+      "matched_paths": [],
+      "matched_count": 0
+     }
+    ],
+    "map_digest": "sha256:86127db990fadefa5b5c845d6fc07d0cbd29310de75e60119dd4f7dbd1ab01ad"
+   }
+  },
+  {
+   "name": "missing_complete_flag_is_incomplete",
+   "entries": [
+    {
+     "pattern": "auth/**",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "changes": []
+   },
+   "expected": {
+    "incomplete": true,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "auth/**",
+      "classes": [
+       "critical"
+      ],
+      "reason": "incomplete-change-list",
+      "matched_paths": [],
+      "matched_count": 0
+     }
+    ],
+    "map_digest": "sha256:042686a01603496e5250215ef47ffca0b05b961838e364f2d3421b0b67d921ab"
+   }
+  },
+  {
+   "name": "first_20_paths_exact_count",
+   "entries": [
+    {
+     "pattern": "auth/**",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "auth/f00.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f01.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f02.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f03.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f04.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f05.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f06.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f07.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f08.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f09.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f10.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f11.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f12.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f13.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f14.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f15.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f16.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f17.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f18.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f19.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f20.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f21.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f22.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f23.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f24.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f25.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f26.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f27.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f28.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f29.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f30.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f31.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f32.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f33.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f34.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f35.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f36.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f37.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f38.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f39.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f40.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f41.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f42.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f43.go",
+      "status": "M"
+     },
+     {
+      "path": "auth/f44.go",
+      "status": "M"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "auth/**",
+      "classes": [
+       "critical"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "auth/f00.go",
+       "auth/f01.go",
+       "auth/f02.go",
+       "auth/f03.go",
+       "auth/f04.go",
+       "auth/f05.go",
+       "auth/f06.go",
+       "auth/f07.go",
+       "auth/f08.go",
+       "auth/f09.go",
+       "auth/f10.go",
+       "auth/f11.go",
+       "auth/f12.go",
+       "auth/f13.go",
+       "auth/f14.go",
+       "auth/f15.go",
+       "auth/f16.go",
+       "auth/f17.go",
+       "auth/f18.go",
+       "auth/f19.go"
+      ],
+      "matched_count": 45
+     }
+    ],
+    "map_digest": "sha256:042686a01603496e5250215ef47ffca0b05b961838e364f2d3421b0b67d921ab"
+   }
+  }
+ ]
+}

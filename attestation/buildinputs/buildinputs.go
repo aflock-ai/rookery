@@ -190,6 +190,11 @@ func hasControl(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0
 }
 
+// ValidGlob reports why a pattern is not a glob MatchGlob can evaluate. A
+// pattern it refuses matches nothing under MatchGlob, so a caller that must
+// not miss a match treats a refusal as a hit.
+func ValidGlob(g string) error { return validGlob(g) }
+
 func validGlob(g string) error {
 	if g == "" || hasControl(g) || strings.HasPrefix(g, "/") {
 		return errors.New("a glob is a non-empty repository-relative path with no control characters")
