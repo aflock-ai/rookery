@@ -732,21 +732,25 @@ func hashViaPath(ev *OpenatEvent, hashFuncs []cryptoutil.DigestValue) HashResult
 		r.Reason = "pre-read fstat: " + fdBeforeErr.Error()
 		return r
 	}
-	// Refuse non-regular files, judged on the descriptor actually opened.
-	// Reading a pipe/socket/fifo would drain bytes the tracee needs.
+	// The name is not the file. Before reading, the descriptor must be the
+	// file the open reached; another file at the name (cilock's file at a
+	// chrooted task's name, a replacement renamed over it) is a gap, never
+	// its digest (#15947). This comes before the non-regular refusal: a
+	// regular file swapped for a directory or FIFO at its name is still a
+	// gap, and tagged NonRegular the dispatcher would drop it silently
+	// (#17713).
+	if !pathFileIsOpened(ev, f, fdBefore) {
+		r.Status = TOCTOUError
+		r.Reason = ReasonNotTheOpenedFile
+		return r
+	}
+	// Refuse non-regular files, judged on the descriptor actually opened
+	// (and, by the check above, the file the open reached). Reading a
+	// pipe/socket/fifo would drain bytes the tracee needs.
 	if !fdBefore.Mode().IsRegular() {
 		r.Status = TOCTOUError
 		r.Reason = "non-regular file (pipe/socket/fifo/device); skipped to avoid draining tracee IO"
 		r.NonRegular = true
-		return r
-	}
-	// The name is not the file. Before reading, the descriptor must be the
-	// file the open reached; another file at the name (cilock's file at a
-	// chrooted task's name, a replacement renamed over it) is a gap, never
-	// its digest (#15947).
-	if !pathFileIsOpened(ev, f, fdBefore) {
-		r.Status = TOCTOUError
-		r.Reason = ReasonNotTheOpenedFile
 		return r
 	}
 

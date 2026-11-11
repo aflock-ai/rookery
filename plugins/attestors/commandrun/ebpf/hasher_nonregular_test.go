@@ -23,8 +23,9 @@ import (
 func TestHashOpenatEvent_NonRegularTagged(t *testing.T) {
 	hf := []cryptoutil.DigestValue{{Hash: crypto.SHA256}}
 	// FD=-1 forces the path-based hasher (hashViaPath), which stats the
-	// path and refuses non-regular files.
-	res := HashOpenatEvent(&OpenatEvent{Path: "/dev/null", FD: -1}, hf)
+	// path and refuses non-regular files. The record carries /dev/null's
+	// identity, as the kernel's does: a record with none is a gap (#17713).
+	res := HashOpenatEvent(identifiedAs(t, "/dev/null"), hf)
 	if !res.NonRegular {
 		t.Fatalf("/dev/null should be tagged NonRegular; got status=%q reason=%q", res.Status, res.Reason)
 	}

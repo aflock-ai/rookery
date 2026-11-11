@@ -232,3 +232,50 @@ func TestPathFallbackReadsThroughTheTaskRoot(t *testing.T) {
 		}
 	}
 }
+
+// #17713: the inverse of "the decoy's inode recorded as a directory". The
+// open reached a regular file; by the time the fallback hashes, the name is
+// a directory or a FIFO. That is a gap in the record (the material the build
+// read was never hashed), so it must come back as an unhashed open with
+// ReasonNotTheOpenedFile. Tagged NonRegular, the dispatcher drops it as
+// "nothing to hash" and the material vanishes from the attestation.
+func TestPathFallbackRecordsARegularOpenReplacedByANonRegularFile(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		replace func(t *testing.T, path string)
+	}{
+		{"directory", func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"fifo", func(t *testing.T, path string) {
+			if err := unix.Mkfifo(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "dep.whl")
+			if err := os.WriteFile(p, []byte("the dependency the build read\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ev := identifiedAs(t, p)
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			c.replace(t, p)
+
+			res := HashOpenatEvent(ev, hashFuncs(t))
+			if res.Digest != nil {
+				t.Fatalf("a digest was recorded for a %s at the opened file's name", c.name)
+			}
+			if res.NonRegular {
+				t.Fatalf("tagged NonRegular (%s): the dispatcher drops it, so the opened file leaves no gap", res.Reason)
+			}
+			if res.Status != TOCTOUError || res.Reason != ReasonNotTheOpenedFile {
+				t.Fatalf("status %s (%s), want an unhashed open with %q", res.Status, res.Reason, ReasonNotTheOpenedFile)
+			}
+		})
+	}
+}
