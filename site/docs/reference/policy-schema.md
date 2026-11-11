@@ -79,7 +79,7 @@ A certificate passes only if it satisfies every constraint in the object; a fail
 | `dnsnames` | array&lt;string&gt; | Required DNS SANs. |
 | `emails` | array&lt;string&gt; | Required email SANs. |
 | `organizations` | array&lt;string&gt; | Required Organization fields on the subject. |
-| `uris` | array&lt;string&gt; | Required URI SANs, including SPIFFE IDs. |
+| `uris` | array&lt;string&gt; | Required URI SANs, including SPIFFE IDs. An entry with a glob character is matched as a glob, ignoring case. When the pattern contains `@`, as a workflow identity such as `https://github.com/<owner>/<repo>/.github/workflows/*@refs/heads/main` does, `*` and `?` do not match `@` (write `**` to cross it), and only the part before the first `@` ignores case, so the git ref after it (which may itself contain `@`) is matched exactly: that pattern refuses `…@refs/heads/evil@refs/heads/main` and `…@refs/heads/MAIN`. |
 | `roots` | array&lt;string&gt; | Trust roots (Key IDs from policy `roots`) the cert must chain to. |
 | `extensions` | object | Fulcio certificate extensions to match, keyed by the Go field names of Fulcio's `certificate.Extensions` (`Issuer`, `SourceRepositoryURI`, `BuildSignerURI`, …). Values support glob patterns. Key matching ignores case but not underscores. |
 | `requiredpolicyoids` | array&lt;string&gt; | certificatePolicies OIDs (dotted decimal) the leaf must carry; every listed OID must be present. |

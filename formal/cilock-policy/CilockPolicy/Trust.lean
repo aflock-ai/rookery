@@ -45,7 +45,7 @@ def glob (pat v : List Char) : Bool := globMatch (pat.length + v.length + 1) pat
 def certGlob (pat v : List Char) : Bool := (!v.isEmpty || pat == ['*']) && glob pat v
 
 /-! ## Certificate constraint (`constraints.go`)
-  -- cite: attestation/policy/constraints.go:145-711 sha256:77f495e335eade52d8b387a87c18b614f3881a05137f570d107a0498d272a00a
+  -- cite: attestation/policy/constraints.go:145-738 sha256:839449882646d490c1d65c419ea3dbdf47ec1e87ae1d2a7fca1e6bdb5b575ec4
 -/
 
 /-- checkCertConstraintGlob (`constraints.go`): `*` any, empty fails
@@ -69,7 +69,7 @@ def consume : List String → List String → Option (List String)
 /-- assignValueToGlob (`constraints.go`): the first unused glob that
     matches takes the value. Greedy, exactly as the Go loop. `glob` here
     equals `certGlob`: listOk drops empty values before any reach it.
-    -- cite: attestation/policy/constraints.go:626-641 sha256:65b4e504fc9d606749f7294313f2f7e82f65b458efa441aba7e314458d9dc03f
+    -- cite: attestation/policy/constraints.go:662-677 sha256:5e9f7d8ee510b6cad5d274fd50c78e276b11edcbe8f7d969938b8b0fa0a6ebeb
     -/
 def takeGlob : List (String × Bool) → String → Option (List (String × Bool))
   | [], _ => none

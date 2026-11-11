@@ -64,10 +64,17 @@ func (g certGlob) Match(s string) bool {
 // pattern gobwas refuses is refused here too, so the set of accepted
 // constraints is unchanged.
 func compileCertGlob(pattern string) (glob.Glob, error) {
+	return compileCertGlobSep(pattern, 0)
+}
+
+// compileCertGlobSep is compileCertGlob with a separator rune (0 for none)
+// that '*' and '?' do not match and '**' does; see globToRegexp. URI globs
+// that contain '@' compile with '@' so a ref pin stays a ref pin.
+func compileCertGlobSep(pattern string, sep rune) (glob.Glob, error) {
 	if _, err := glob.Compile(pattern); err != nil {
 		return nil, err
 	}
-	expr, err := globToRegexp(pattern, 0)
+	expr, err := globToRegexp(pattern, sep)
 	if err != nil {
 		return nil, err
 	}

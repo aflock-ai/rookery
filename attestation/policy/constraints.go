@@ -643,7 +643,11 @@ func compileGlobs(attribute string, globs []string) ([]glob.Glob, error) {
 	compiled := make([]glob.Glob, len(globs))
 	for i, pattern := range globs {
 		warnGlobOnce("multi|"+attribute+"|"+pattern, "cert %s constraint %q is being matched via GLOB (not exact match); confirm this is intended", attribute, pattern)
-		g, err := compileCertGlob(normalizeGlobValue(pattern))
+		var sep rune
+		if isURIRefGlob(attribute, pattern) {
+			sep = '@'
+		}
+		g, err := compileCertGlobSep(normalizeSANGlobValue(attribute, pattern, pattern), sep)
 		if err != nil {
 			return nil, fmt.Errorf("invalid glob pattern %q for cert %s: %w", pattern, attribute, err)
 		}
@@ -660,7 +664,7 @@ func assignValueToGlob(attribute, value string, globs []string, compiled []glob.
 		if usedGlob[i] {
 			continue
 		}
-		matched, matchErr := boundedGlobMatch(g, normalizeGlobValue(value))
+		matched, matchErr := boundedGlobMatch(g, normalizeSANGlobValue(attribute, globs[i], value))
 		if matchErr != nil {
 			return fmt.Errorf("glob match error for cert %s with pattern %q: %w", attribute, globs[i], matchErr)
 		}
@@ -680,6 +684,29 @@ func assignValueToGlob(attribute, value string, globs []string, compiled []glob.
 // stays byte-exact to preserve existing multi-value policy behavior.
 func normalizeGlobValue(s string) string {
 	return strings.ToLower(s)
+}
+
+// isURIRefGlob reports whether a URI glob names a ref ("…/workflows/*@refs/
+// heads/main"): it contains '@'. Such a pattern compiles with '@' as the
+// separator and is matched with the ref case-sensitive.
+func isURIRefGlob(attribute, pattern string) bool {
+	return attribute == "uri" && strings.ContainsRune(pattern, '@')
+}
+
+// normalizeSANGlobValue is the multi-value glob path's case fold of s (the
+// pattern itself, or a value matched against it). Against a URI ref glob it
+// folds only the part before the first '@': in a workflow identity
+// ("…/.github/workflows/x.yml@refs/heads/main") host, owner and repo are
+// case-insensitive but the git ref is not, and a ref may itself contain '@'
+// ("refs/heads/Release@v1"), so "@refs/heads/MAIN" must not satisfy a pin on
+// main. Against any other pattern the whole of s is folded, as before.
+func normalizeSANGlobValue(attribute, pattern, s string) string {
+	if isURIRefGlob(attribute, pattern) {
+		if at := strings.IndexByte(s, '@'); at >= 0 {
+			return normalizeGlobValue(s[:at]) + s[at:]
+		}
+	}
+	return normalizeGlobValue(s)
 }
 
 // dropEmpty returns a copy of in with all empty-string elements removed. It is
