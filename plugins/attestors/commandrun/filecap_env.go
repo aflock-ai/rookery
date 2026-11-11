@@ -69,6 +69,19 @@ var FileCapEnv = map[string]FileCapEnvRule{
 	"PATHEXT":                 {Why: "Windows program lookup"},
 	"KUBERNETES_SERVICE_HOST": {Why: "presence only, recorded as a container indicator in _meta.host"},
 	"TRFUZZ_CHILD":            {Why: "internal/trfuzz, linked only into cmd/trfuzzrun, never into cilock"},
+	// The macOS read scope's dependency roots (sandbox_files_darwin.go
+	// dependencyReadRoots). Read only on darwin, which has no file
+	// capabilities; each only widens which reads are reported.
+	"HOME":             {Why: "darwin read scope: the home directory's dependency caches"},
+	"npm_config_cache": {Why: "darwin read scope: npm's cache root"},
+	"NPM_CONFIG_CACHE": {Why: "darwin read scope: npm's cache root"},
+	"PIP_CACHE_DIR":    {Why: "darwin read scope: pip's cache root"},
+	"GRADLE_USER_HOME": {Why: "darwin read scope: gradle's cache root"},
+	"GOMODCACHE":       {Why: "darwin read scope: the Go module cache"},
+	"GOPATH":           {Why: "darwin read scope: the Go module cache under GOPATH"},
+	"CARGO_HOME":       {Why: "darwin read scope: cargo's registry root"},
+	"JAVA_HOME":        {Why: "darwin read scope: the JDK's root"},
+	"GOROOT":           {Why: "darwin read scope: the Go toolchain's root"},
 }
 
 // fileCapEnvAliases are the deprecated names the cilock CLI copies onto

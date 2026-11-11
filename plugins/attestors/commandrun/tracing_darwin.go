@@ -413,6 +413,9 @@ func (rc *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) (
 	if sess.readCapture != nil {
 		diag.FileReadsObserved = sess.readCapture.proven
 		diag.FileContentScope = sess.readCapture.workdir
+		for _, d := range sess.readCapture.deps {
+			diag.FileReadDependencyScopes = append(diag.FileReadDependencyScopes, d.dir)
+		}
 	}
 	procs := buildDarwinTree(in, diag)
 	if err := refuseUnobservedRoot(procs, rootPid); err != nil {

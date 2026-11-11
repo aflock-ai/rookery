@@ -88,3 +88,62 @@ func TestExplicitTraceMaterialsRefusedWhenTraceCannotObserveInputs(t *testing.T)
 	}
 	require.Error(t, matErr, "explicit trace capture of materials must refuse when the tracer cannot see inputs")
 }
+
+// fallibleTraceProbe settles input coverage after the run, as the macOS
+// backend does: observes is what it answers once the run is over.
+type fallibleTraceProbe struct {
+	inventoryTraceProbe
+	ran      bool
+	observes bool
+}
+
+func (p *fallibleTraceProbe) Attest(*attestation.AttestationContext) error { p.ran = true; return nil }
+func (p *fallibleTraceProbe) TraceObservesInputs() bool                    { return !p.ran || p.observes }
+func (*fallibleTraceProbe) TraceInputsNeedWalkFallback() bool              { return true }
+
+// A run that declared its reads incomplete commits the walk taken BEFORE the
+// command, never an empty or partial trace set.
+func TestFallibleTraceFallsBackToPreRunWalk(t *testing.T) {
+	dir := workspaceWithFiles(t, 3)
+	a := New()
+	probe := &fallibleTraceProbe{inventoryTraceProbe: inventoryTraceProbe{inputs: map[string]attestation.CaptureEntry{
+		"/deps/a": {Digest: map[string]string{"sha256": digestOf(t, "a")}},
+	}}}
+	ctx, err := attestation.NewContext("fallible-lossy", []attestation.Attestor{a, probe},
+		attestation.WithWorkingDir(dir), attestation.WithCaptureMode(attestation.CaptureAuto))
+	require.NoError(t, err)
+	require.NoError(t, ctx.RunAttestors())
+	require.NoError(t, a.Finalize(ctx))
+	require.Equal(t, uint64(3), a.TreeSize, "lossy reads: the pre-run walk stands")
+	require.NotContains(t, a.Materials(), "/deps/a")
+}
+
+// A run whose reads are complete uses them, and the fallback walk is dropped.
+func TestFallibleTraceUsesTraceWhenComplete(t *testing.T) {
+	dir := workspaceWithFiles(t, 3)
+	a := New()
+	probe := &fallibleTraceProbe{observes: true, inventoryTraceProbe: inventoryTraceProbe{inputs: map[string]attestation.CaptureEntry{
+		"/deps/a": {Digest: map[string]string{"sha256": digestOf(t, "a")}},
+	}}}
+	ctx, err := attestation.NewContext("fallible-complete", []attestation.Attestor{a, probe},
+		attestation.WithWorkingDir(dir), attestation.WithCaptureMode(attestation.CaptureAuto))
+	require.NoError(t, err)
+	require.NoError(t, ctx.RunAttestors())
+	require.NoError(t, a.Finalize(ctx))
+	require.Equal(t, uint64(1), a.TreeSize)
+	require.Contains(t, a.Materials(), "/deps/a")
+}
+
+// An explicit trace request whose run declared incomplete reads gets the
+// pre-run walk, labelled walk: the finalize phase only logs errors, so
+// refusing here would leave an empty set signed as "read nothing".
+func TestFallibleTraceExplicitIncompleteCommitsWalk(t *testing.T) {
+	a := New()
+	probe := &fallibleTraceProbe{}
+	ctx, err := attestation.NewContext("fallible-explicit", []attestation.Attestor{a, probe},
+		attestation.WithWorkingDir(workspaceWithFiles(t, 1)), attestation.WithCaptureMode(attestation.CaptureTrace))
+	require.NoError(t, err)
+	require.NoError(t, ctx.RunAttestors())
+	require.Equal(t, uint64(1), a.TreeSize)
+	require.Equal(t, "walk", a.captureMode)
+}

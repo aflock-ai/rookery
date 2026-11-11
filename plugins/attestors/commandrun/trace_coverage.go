@@ -796,6 +796,7 @@ func deriveDarwinCoverage(dd *DarwinTraceDiagnostics, add, addCount func(string,
 		orUnstated(dd.ExecDigestBinding)+"), not from the image the kernel loaded")
 	if dd.FileReadsObserved {
 		add(GapFileReadsScoped, 0, "file reads are observed only under "+orUnstated(dd.FileContentScope)+
+			scopeSuffix(dd.FileReadDependencyScopes)+
 			" (digests by default; --trace-file-content adds the retained text)")
 	} else {
 		add(GapFileReadsUnobserved, 0, "workspace file-read delivery was not proven, so reads are recorded "+
@@ -916,4 +917,12 @@ func fanotifyLineageGapCount(d TraceDiagnostics) uint64 {
 		return d.FanotifyLineageUndecided + max(suspect, d.FanotifyLineageDisputed)
 	}
 	return d.FanotifyLineageUndecided + d.FanotifyLineageDisputed
+}
+
+// scopeSuffix names the dependency read scopes after the workspace, if any.
+func scopeSuffix(deps []string) string {
+	if len(deps) == 0 {
+		return ""
+	}
+	return " and the dependency roots " + strings.Join(deps, ", ")
 }

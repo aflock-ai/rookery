@@ -1965,6 +1965,11 @@ type DarwinTraceDiagnostics struct {
 	FileReadReports         uint64 `json:"fileReadReports,omitempty"`
 	UnprovenFileReadReports uint64 `json:"unprovenFileReadReports,omitempty"`
 	FileContentScope        string `json:"fileContentScope,omitempty"`
+	// FileReadDependencyScopes are the directories outside the workspace
+	// (dependency caches, toolchain roots) whose reads were also reported,
+	// digest-only. Their read digests become materials when the run declared
+	// no read loss (TraceInputs).
+	FileReadDependencyScopes []string `json:"fileReadDependencyScopes,omitempty"`
 
 	// ExecReports / ForkReports are the reports attributed to this build.
 	ExecReports uint64 `json:"execReports,omitempty"`
@@ -2843,12 +2848,75 @@ func (rc *CommandRun) CanProvide(mode attestation.CaptureMode) bool {
 	return rc.enableTracing
 }
 
-// TraceObservesInputs implements attestation.TraceInputCoverage. The macOS
-// sandbox-report backend records file reads as syscall events with
-// collector-time digests, never in OpenedFiles, so TraceInputs is empty
-// there and materials must come from the walk (ResolveMaterialCaptureMode).
+// TraceObservesInputs implements attestation.TraceInputCoverage. The Linux
+// backends record reads in OpenedFiles. The macOS backend records them as
+// file-read-data events with collector-time digests (darwinReadInputs);
+// before the run it answers for the session it will start, afterwards for
+// what the run declared: false when read reports were unproven or lost, so
+// the material attestor falls back to its pre-run walk.
 func (rc *CommandRun) TraceObservesInputs() bool {
-	return runtime.GOOS != "darwin"
+	if runtime.GOOS != "darwin" {
+		return true
+	}
+	if rc.darwinTraceDiag == nil {
+		return rc.enableTracing
+	}
+	return darwinReadInputsComplete(rc.darwinTraceDiag)
+}
+
+// TraceInputsNeedWalkFallback implements attestation.TraceInputFallback: on
+// macOS, input coverage is settled only after the run.
+func (rc *CommandRun) TraceInputsNeedWalkFallback() bool {
+	return runtime.GOOS == "darwin"
+}
+
+// darwinReadInputsComplete reports whether a macOS run's read events can
+// stand as its inputs: the read channel was proven, the read-loss monitor
+// measured the whole run, and its heartbeats measured no channel loss (the
+// two conditions of gap file-reads-lost). A process past the read-rate ceiling does not
+// void them: it is a declared RISK (gap file-reads-rate-exceeded), and in
+// the 20-project re-run it fired in 19 of 32 runs whose dependency-read sets
+// matched Linux's to within 0.3% (1,437-1,441 vs 1,440 npm cache reads;
+// 3,378 vs 3,378 maven), so treating it as loss threw away good inputs.
+func darwinReadInputsComplete(d *DarwinTraceDiagnostics) bool {
+	return d.FileReadsObserved && d.FileReadHeartbeatMonitor == "" && d.FileReadHeartbeatsLost == 0
+}
+
+// syscallFileReadData is the macOS backend's read event (opFileRead there).
+const syscallFileReadData = "file-read-data"
+
+// collectorOpenSource labels an input whose digest the macOS collector took
+// when it opened the reported path after the report arrived: evidence of the
+// bytes at that path then, not of the bytes the process consumed.
+const collectorOpenSource = "collector-open"
+
+// darwinReadInputs returns each digested read event's path and digest. A
+// snapshot whose status is not a digest of a stable regular file is left out:
+// the path was touched, the process records say so, but there is no content
+// to commit to.
+func (rc *CommandRun) darwinReadInputs() map[string][]map[string]string {
+	if rc.darwinTraceDiag == nil || !darwinReadInputsComplete(rc.darwinTraceDiag) {
+		return nil
+	}
+	out := map[string][]map[string]string{}
+	for i := range rc.Processes {
+		if rc.Processes[i].DescentUnproven {
+			continue
+		}
+		for _, ev := range rc.Processes[i].SyscallEvents {
+			snap := ev.FileAtCollectorOpen
+			if ev.Syscall != syscallFileReadData || snap == nil || len(snap.Digest) == 0 ||
+				(snap.Status != "digest-at-collector-open" && snap.Status != "captured-at-collector-open") {
+				continue
+			}
+			d, err := snap.Digest.ToNameMap()
+			if err != nil {
+				continue
+			}
+			out[ev.Path] = appendDistinctDigest(out[ev.Path], d)
+		}
+	}
+	return out
 }
 
 // TraceInputs implements attestation.CaptureProbe. Returns one entry
@@ -2890,10 +2958,20 @@ func (rc *CommandRun) TraceInputs() map[string]attestation.CaptureEntry {
 			reads[path] = appendDistinctDigest(reads[path], digest)
 		}
 	}
+	collector := rc.darwinReadInputs()
+	for path, ds := range collector {
+		for _, d := range ds {
+			reads[path] = appendDistinctDigest(reads[path], d)
+		}
+	}
 	out := make(map[string]attestation.CaptureEntry, len(reads))
 	for path, ds := range reads {
 		if len(ds) == 1 {
-			out[path] = attestation.CaptureEntry{Digest: ds[0], Source: "trace-readtap"}
+			src := "trace-readtap"
+			if _, ok := collector[path]; ok {
+				src = collectorOpenSource
+			}
+			out[path] = attestation.CaptureEntry{Digest: ds[0], Source: src}
 			continue
 		}
 		log.Warnf("command-run: %s was read with %d different contents in one step; its material matches none of them", path, len(ds))

@@ -300,3 +300,38 @@ func ResolveMaterialCaptureMode(
 	return "", nil, fmt.Errorf("capture-mode=trace requested for materials, but this platform's tracer does not " +
 		"observe file reads as inputs; use --capture-mode walk (or auto) so materials are measured by a directory walk")
 }
+
+// TraceInputFallback is implemented by a trace provider whose input
+// observation is only settled after the command ran: the macOS backend
+// observes reads, but a run may declare that the report channel lost some
+// (heartbeats, rate ceiling). Before the run it answers TraceObservesInputs
+// true; afterwards false if the run's reads are incomplete. The material
+// attestor then needs a workspace walk taken BEFORE the run to fall back on,
+// because a walk taken afterwards would mix in the build's outputs.
+type TraceInputFallback interface {
+	TraceInputsNeedWalkFallback() bool
+}
+
+// TraceNeedsWalkFallback reports whether any trace provider asks for a
+// pre-run walk to fall back on.
+func TraceNeedsWalkFallback(completed []CompletedAttestor, registered []Attestor) bool {
+	need := func(a Attestor) bool {
+		probe, ok := a.(CaptureProbe)
+		if !ok || !probe.CanProvide(CaptureTrace) {
+			return false
+		}
+		f, ok := a.(TraceInputFallback)
+		return ok && f.TraceInputsNeedWalkFallback()
+	}
+	for _, c := range completed {
+		if c.Attestor != nil && need(c.Attestor) {
+			return true
+		}
+	}
+	for _, a := range registered {
+		if need(a) {
+			return true
+		}
+	}
+	return false
+}

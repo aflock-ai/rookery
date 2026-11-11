@@ -61,8 +61,11 @@ type darwinReadConfig struct {
 }
 
 type darwinReadCapture struct {
-	root           *os.Root
-	workdir        string
+	root    *os.Root
+	workdir string
+	// deps are the dependency caches (and toolchain roots) outside the
+	// workspace whose reads are reported too; digest-only, never content.
+	deps           []readScopeRoot
 	proven         bool
 	captureContent bool
 	remaining      int64
@@ -96,7 +99,102 @@ func (s *sandboxSession) configureReadCapture(configs []darwinReadConfig) error 
 	}
 	s.readCapture = &darwinReadCapture{root: root, workdir: dir, captureContent: configs[0].captureContent, remaining: maxReadCaptureBytes}
 	s.profile += fileReadReportRule(dir)
+	for _, d := range dependencyReadRoots(os.Getenv, dir) {
+		r, err := os.OpenRoot(d)
+		if err != nil {
+			continue
+		}
+		s.readCapture.deps = append(s.readCapture.deps, readScopeRoot{dir: d, root: r})
+		s.profile += fileReadReportRule(d)
+	}
 	return nil
+}
+
+// readScopeRoot is one directory outside the workspace whose reads are reported.
+type readScopeRoot struct {
+	dir  string
+	root *os.Root
+}
+
+// dependencyReadRoots lists the dependency caches and toolchain roots whose
+// reads become materials: the files package identification matches live
+// there, not in the workspace (measured: Linux 1,054 identifications, Mac 0,
+// lane macfz 2026-11-08). Only directories that exist, resolved through
+// symlinks, outside the workspace, and not under another listed root.
+func dependencyReadRoots(getenv func(string) string, workdir string) []string {
+	home := getenv("HOME")
+	var cands []string
+	add := func(p string) {
+		if p != "" && filepath.IsAbs(p) {
+			cands = append(cands, p)
+		}
+	}
+	if home != "" {
+		for _, rel := range []string{".m2", ".npm", ".cargo/registry", "Library/Caches/pip", ".gradle/caches", "go/pkg/mod"} {
+			add(filepath.Join(home, rel))
+		}
+	}
+	// The package managers' own cache overrides.
+	add(getenv("npm_config_cache"))
+	add(getenv("NPM_CONFIG_CACHE"))
+	add(getenv("PIP_CACHE_DIR"))
+	add(getenv("GRADLE_USER_HOME"))
+	add(getenv("GOMODCACHE"))
+	if gp := getenv("GOPATH"); gp != "" {
+		add(filepath.Join(strings.Split(gp, string(os.PathListSeparator))[0], "pkg", "mod"))
+	}
+	add(getenv("CARGO_HOME"))
+	add(getenv("JAVA_HOME"))
+	add(getenv("GOROOT"))
+	var out []string
+	for _, c := range cands {
+		r, err := filepath.EvalSymlinks(c)
+		if err != nil {
+			continue
+		}
+		if fi, err := os.Stat(r); err != nil || !fi.IsDir() || within(workdir, r) || within(r, workdir) {
+			continue
+		}
+		dup := false
+		for i, o := range out {
+			if within(o, r) {
+				dup = true
+				break
+			}
+			if within(r, o) {
+				out[i] = r
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// within reports whether path is dir or below it.
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// scopeFor returns the root a reported path is read through: the workspace,
+// or a dependency root. ok is false outside every reported scope.
+func (c *darwinReadCapture) scopeFor(path string) (root *os.Root, rel string, workspace, ok bool) {
+	clean := filepath.Clean(path)
+	if within(c.workdir, clean) {
+		rel, _ = filepath.Rel(c.workdir, clean)
+		return c.root, rel, true, true
+	}
+	for _, d := range c.deps {
+		if within(d.dir, clean) {
+			rel, _ = filepath.Rel(d.dir, clean)
+			return d.root, rel, false, true
+		}
+	}
+	return nil, "", false, false
 }
 
 // baseProfile is this run's profile before its network rule is tagged.
@@ -128,6 +226,9 @@ func (s *sandboxSession) profileForRun() string {
 func (s *sandboxSession) closeReadCapture() {
 	if s.readCapture != nil {
 		_ = s.readCapture.root.Close()
+		for _, d := range s.readCapture.deps {
+			_ = d.root.Close()
+		}
 	}
 }
 
@@ -213,8 +314,8 @@ func (c *darwinReadCapture) snapshotDigest(path string) *FileSnapshot {
 		result.Status = "path-unresolved"
 		return result
 	}
-	rel, err := filepath.Rel(c.workdir, filepath.Clean(path))
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+	scope, rel, _, ok := c.scopeFor(path)
+	if !ok {
 		result.Status = "outside-workspace"
 		return result
 	}
@@ -223,7 +324,7 @@ func (c *darwinReadCapture) snapshotDigest(path string) *FileSnapshot {
 		return result
 	}
 	c.attempts++
-	f, err := c.root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	f, err := scope.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		result.Status = readSnapshotOpenStatus(err)
 		return result
@@ -269,6 +370,9 @@ func (c *darwinReadCapture) snapshotContent(path string) *FileSnapshot {
 	if !filepath.IsAbs(path) {
 		result.Status = "path-unresolved"
 		return result
+	}
+	if _, _, workspace, ok := c.scopeFor(path); ok && !workspace {
+		return c.snapshotDigest(path) // text is retained for the workspace only
 	}
 	rel, err := filepath.Rel(c.workdir, filepath.Clean(path))
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {

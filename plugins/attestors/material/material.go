@@ -268,6 +268,11 @@ type Attestor struct {
 	// digests, taken in the material phase (see bind.go, #9946).
 	bindings []binding                       `json:"-"`
 	bound    map[string]cryptoutil.DigestSet `json:"-"`
+	// walkFallback is the pre-run workspace walk taken in trace mode when the
+	// trace provider settles input coverage only after the run
+	// (attestation.TraceInputFallback). Finalize commits it if the trace's
+	// inputs turn out incomplete; otherwise it is discarded.
+	walkFallback map[string]cryptoutil.DigestSet `json:"-"`
 
 	// conflicts are the signed read conflicts of a decoded predicate: paths
 	// the step read with several contents, which have no leaf. Validated on
@@ -362,30 +367,53 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	}
 
 	if resolved == attestation.CaptureTrace {
-		// Emit an empty Merkle tree (RFC 6962 §2.1: empty input → sha256
-		// of empty string) so verifiers expecting the attestation type
-		// still find a well-formed structure.
-		a.materials = map[string]cryptoutil.DigestSet{}
-		// A non-nil EMPTY slice, not nil: this placeholder is a produced
-		// (authoritative-empty) commitment and must marshal as "leaves":[],
-		// exactly as before. nil is reserved for a predicate decoded without
-		// the key — see MarshalJSON.
-		a.leaves = []MaterialLeaf{}
-		emptyTree, treeErr := merkle.NewTree(nil)
-		if treeErr != nil {
-			return fmt.Errorf("material attestor: empty tree: %w", treeErr)
-		}
-		a.MerkleRoot = hex.EncodeToString(emptyTree.Root())
-		a.TreeSize = emptyTree.Size()
-		a.HashAlgorithmField = HashAlgorithm
-		a.ConstructionField = Construction
-		return a.finishManifestRef()
+		return a.attestTracePlaceholder(ctx)
 	}
 
 	// Walk mode (default + auto-when-trace-unavailable). Same walk
 	// semantics as v0.1: no include/exclude globs (material attestor
 	// captures the entire workdir pre-build), no tracing overlay
 	// (tracing data only matters for products).
+	mats, err := a.walkWorkdir(ctx)
+	if err != nil {
+		return err
+	}
+	return a.commitWalk(mats, "material attestor")
+}
+
+// attestTracePlaceholder is Attest in trace mode: the inputs arrive in
+// Finalize, so it commits an empty placeholder now and, when the tracer may
+// not see every input, takes the walk Finalize falls back to.
+func (a *Attestor) attestTracePlaceholder(ctx *attestation.AttestationContext) error {
+	if attestation.TraceNeedsWalkFallback(ctx.CompletedAttestors(), ctx.RegisteredAttestors()) {
+		mats, err := a.walkWorkdir(ctx)
+		if err != nil {
+			return err
+		}
+		a.walkFallback = mats
+	}
+	// Emit an empty Merkle tree (RFC 6962 §2.1: empty input → sha256
+	// of empty string) so verifiers expecting the attestation type
+	// still find a well-formed structure.
+	a.materials = map[string]cryptoutil.DigestSet{}
+	// A non-nil EMPTY slice, not nil: this placeholder is a produced
+	// (authoritative-empty) commitment and must marshal as "leaves":[],
+	// exactly as before. nil is reserved for a predicate decoded without
+	// the key — see MarshalJSON.
+	a.leaves = []MaterialLeaf{}
+	emptyTree, treeErr := merkle.NewTree(nil)
+	if treeErr != nil {
+		return fmt.Errorf("material attestor: empty tree: %w", treeErr)
+	}
+	a.MerkleRoot = hex.EncodeToString(emptyTree.Root())
+	a.TreeSize = emptyTree.Size()
+	a.HashAlgorithmField = HashAlgorithm
+	a.ConstructionField = Construction
+	return a.finishManifestRef()
+}
+
+// walkWorkdir records every file under the working directory.
+func (a *Attestor) walkWorkdir(ctx *attestation.AttestationContext) (map[string]cryptoutil.DigestSet, error) {
 	mats, err := file.RecordArtifacts(
 		ctx.WorkingDir(),
 		nil,
@@ -398,16 +426,21 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 		nil,
 	)
 	if err != nil {
-		return fmt.Errorf("material attestor: record artifacts: %w", err)
+		return nil, fmt.Errorf("material attestor: record artifacts: %w", err)
 	}
+	return mats, nil
+}
+
+// commitWalk makes a walked set (plus the bound files) the material tree.
+func (a *Attestor) commitWalk(mats map[string]cryptoutil.DigestSet, where string) error {
 	if err := a.mergeBound(mats); err != nil {
-		return fmt.Errorf("material attestor: %w", err)
+		return fmt.Errorf("%s: %w", where, err)
 	}
 
 	a.materials = mats
 	leaves, err := buildLeaves(mats)
 	if err != nil {
-		return fmt.Errorf("material attestor: build leaves: %w", err)
+		return fmt.Errorf("%s: build leaves: %w", where, err)
 	}
 	a.leaves = leaves
 
@@ -416,18 +449,19 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 	// in ONE place (this file) but the wrapper insists on raw bytes.
 	leafDigests, err := decodeLeafHashes(a.leaves)
 	if err != nil {
-		return fmt.Errorf("material attestor: decode leaf hashes: %w", err)
+		return fmt.Errorf("%s: decode leaf hashes: %w", where, err)
 	}
 
 	tree, err := merkle.NewTree(leafDigests)
 	if err != nil {
-		return fmt.Errorf("material attestor: build merkle tree: %w", err)
+		return fmt.Errorf("%s: build merkle tree: %w", where, err)
 	}
 
 	a.MerkleRoot = hex.EncodeToString(tree.Root())
 	a.TreeSize = tree.Size()
 	a.HashAlgorithmField = HashAlgorithm
 	a.ConstructionField = Construction
+	a.captureMode = "walk"
 
 	return a.finishManifestRef()
 }
@@ -445,6 +479,19 @@ func (a *Attestor) Finalize(ctx *attestation.AttestationContext) error {
 	// Don't gate on raw ctx.CaptureMode() — auto resolves dynamically.
 	resolved, probe, err := attestation.ResolveMaterialCaptureMode(
 		ctx.CaptureMode(), ctx.CompletedAttestors(), ctx.RegisteredAttestors())
+	if a.walkFallback != nil && a.TreeSize == 0 {
+		// The trace provider settled its input coverage only now. Incomplete
+		// inputs (auto resolves to walk; an explicit trace request errors):
+		// commit the walk taken before the run, labelled walk. Not an error
+		// return: the finalize phase only logs errors (attestation/context.go,
+		// RunAttestors), which would leave the empty placeholder signed as an
+		// authoritative "read nothing". Complete: the walk is discarded below.
+		fallback := a.walkFallback
+		a.walkFallback = nil
+		if err != nil || resolved != attestation.CaptureTrace {
+			return a.commitWalk(fallback, "material attestor finalize")
+		}
+	}
 	if err != nil || resolved != attestation.CaptureTrace || probe == nil {
 		// Walk mode or no provider — Attest already populated the tree
 		// (or left it empty if trace was supposed to provide).
@@ -471,6 +518,11 @@ func (a *Attestor) Finalize(ctx *attestation.AttestationContext) error {
 	if err := a.mergeBound(mats); err != nil {
 		return fmt.Errorf("material attestor finalize: %w", err)
 	}
+	return a.commitTrace(mats)
+}
+
+// commitTrace commits the trace-derived inputs as the material tree.
+func (a *Attestor) commitTrace(mats map[string]cryptoutil.DigestSet) error {
 	a.materials = mats
 
 	leaves, err := buildLeaves(mats)
