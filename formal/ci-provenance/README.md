@@ -127,6 +127,12 @@ Boundary: a `spiffe:` builder.id with the ALPS 2 node shape takes the Go's
 separate node rule (exact node ID, backed only by a signer certificate whose
 single URI SAN is that ID). The generator emits no `spiffe:` ids, so the
 model does not cover it; `TestNodeBuilderIDNeedsTheNodeAsSigner` does.
+Not modelled: a builder.id that Go's `url.Parse` rejects (an invalid escape
+such as `%zz`) is refused by the Go as `ErrSLSABuilderIDInvalid` before the
+node and workflow rules run, because SLSA types builder.id as a URI. The
+model has no URI parser and decides such an id by the workflow rule alone. The generator emits only ids `url.Parse` accepts, so the two never
+meet; the Go refuses more, never less. `TestUnparseableBuilderIDRefused` pins
+it.
 A key repeated in its exact spelling is refused by the Go, but `Json.parse`
 keeps only one of the two, so exact repeats are outside the generator too and
 are pinned by `TestCheckSLSABuilderIdentityRefusesCollidingKeys` instead.

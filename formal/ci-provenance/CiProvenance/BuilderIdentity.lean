@@ -19,7 +19,7 @@ there a verifier that compares builder.id without the certificate extension is
 refuted; here the engine's check is modelled and bound to the Go by
 `TestFormalDifferentialSLSABuilderIdentity` (attestation/policy).
 
--- cite: attestation/policy/slsa_builder.go:120-253 sha256:956c42dfed45ea4c173d8a1a91d7a66e96008c01bcf81b79179f562f1490fe43
+-- cite: attestation/policy/slsa_builder.go:136-274 sha256:a6a20b88530ae74566976b1479b8cf3f9bde1306b61189067ec8d77d9010aa3f
 
 Modelling boundaries (stated in the README): a builder.id that is a
 `spiffe:` URI with the ALPS 2 node shape (`spiffeid.LooksLikeNode`) is outside

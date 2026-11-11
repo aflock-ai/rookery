@@ -127,3 +127,48 @@ func TestNodeBuilderIDNeedsTheNodeAsSigner(t *testing.T) {
 		require.NoError(t, checkSLSAProvenance(att, []cryptoutil.Verifier{keyOnly}, slsaProvenanceV1PredicateType))
 	})
 }
+
+// TestUnparseableBuilderIDRefused: SLSA v1 requires builder.id to be a URI
+// (TypeURI). Before, checkSLSAProvenance ran the node rule only when url.Parse
+// accepted the id, so "<node id>%zz" skipped it and was admitted with no
+// signer behind it, while "<node id>/x" was refused.
+func TestUnparseableBuilderIDRefused(t *testing.T) {
+	node, err := nodeevidence.NodeSPIFFEID("platform.testifysec.com",
+		"bb84a7e4-9ce3-434b-a0c6-d9e6e247ec16", "0b6f7f8e-2d4c-5a7e-9a1b-3c4d5e6f7a8b")
+	require.NoError(t, err)
+	nodeLeaf := uriLeafVerifier(t, "", node)
+	keyOnly, _ := newECDSAVerifier(t)
+
+	refused := []struct {
+		name    string
+		id      string
+		signers []cryptoutil.Verifier
+	}{
+		{"a node id with a bad escape and no signer", node + "%zz", nil},
+		{"a node id with a bad escape and a bare key", node + "%zz", []cryptoutil.Verifier{keyOnly}},
+		{"a node id with a bad escape, even beside the node's leaf", node + "%zz", []cryptoutil.Verifier{nodeLeaf}},
+		{"an ordinary id with a bad escape", "https://example.com/builder%zz", []cryptoutil.Verifier{keyOnly}},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			att := attestation.NewRawAttestation(slsaProvenanceV1PredicateType, slsaPredicateWithBuilder(tc.id))
+			err := checkSLSAProvenance(att, tc.signers, slsaProvenanceV1PredicateType)
+			var invalid ErrSLSABuilderIDInvalid
+			require.True(t, errors.As(err, &invalid), "want ErrSLSABuilderIDInvalid, got %v", err)
+			require.Equal(t, tc.id, invalid.BuilderID)
+		})
+	}
+
+	t.Run("the node's own leaf still backs the valid node id", func(t *testing.T) {
+		att := attestation.NewRawAttestation(slsaProvenanceV1PredicateType, slsaPredicateWithBuilder(node))
+		require.NoError(t, checkSLSAProvenance(att, []cryptoutil.Verifier{nodeLeaf}, slsaProvenanceV1PredicateType))
+	})
+	t.Run("an ordinary valid id is still admitted", func(t *testing.T) {
+		att := attestation.NewRawAttestation(slsaProvenanceV1PredicateType, slsaPredicateWithBuilder("https://aflock.ai/cilock/inline/github-actions@v1"))
+		require.NoError(t, checkSLSAProvenance(att, []cryptoutil.Verifier{keyOnly}, slsaProvenanceV1PredicateType))
+	})
+	t.Run("a valid escape is still admitted", func(t *testing.T) {
+		att := attestation.NewRawAttestation(slsaProvenanceV1PredicateType, slsaPredicateWithBuilder("https://example.com/builder%20x"))
+		require.NoError(t, checkSLSAProvenance(att, []cryptoutil.Verifier{keyOnly}, slsaProvenanceV1PredicateType))
+	})
+}

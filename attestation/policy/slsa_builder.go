@@ -75,6 +75,22 @@ func (e ErrSLSANodeBuilderUnbacked) Error() string {
 	return fmt.Sprintf("slsa provenance builder.id %q names a node, but no authorized signer's certificate has exactly that node SPIFFE ID as its URI SAN", e.BuilderID)
 }
 
+// ErrSLSABuilderIDInvalid rejects SLSA provenance whose builder.id is not a
+// URI that url.Parse accepts. SLSA v1 types builder.id as a URI (TypeURI), and
+// the node and workflow rules below can only classify an id they can parse:
+// "<node SPIFFE ID>%zz" would otherwise skip the node rule and be admitted
+// with no signer behind it.
+type ErrSLSABuilderIDInvalid struct {
+	BuilderID string
+	Err       error
+}
+
+func (e ErrSLSABuilderIDInvalid) Error() string {
+	return fmt.Sprintf("slsa provenance builder.id %q is not a valid URI: %v", e.BuilderID, e.Err)
+}
+
+func (e ErrSLSABuilderIDInvalid) Unwrap() error { return e.Err }
+
 // nodeBuilderBacked reports whether some signer's certificate has exactly one
 // URI SAN, byte-equal to id. id must already be an exact node SPIFFE ID.
 func nodeBuilderBacked(id string, signers []cryptoutil.Verifier) bool {
@@ -125,7 +141,8 @@ func builderIDClaimsWorkflowIdentity(id string) bool {
 // attestation. predicateTypes are the type names the attestation is known by
 // (its recorded type; for an external, the type the policy asked for and the
 // envelope's statement type). Any of them being the pre-#9827 spelling is
-// ErrSLSALegacyProvenanceType. For SLSA provenance v1 it then enforces
+// ErrSLSALegacyProvenanceType. For SLSA provenance v1 it then refuses a
+// builder.id url.Parse rejects (ErrSLSABuilderIDInvalid), and enforces
 // ErrSLSANodeBuilderUnbacked for a node-looking builder.id and
 // ErrSLSABuilderIdentityUnbacked for a workflow one; signers are the verifiers that satisfied the
 // policy's functionaries, not every signature on the envelope.
@@ -151,7 +168,11 @@ func checkSLSAProvenance(att attestation.Attestor, signers []cryptoutil.Verifier
 	if err != nil {
 		return err
 	}
-	if u, perr := url.Parse(id); perr == nil && spiffeid.LooksLikeNode(u) {
+	u, perr := url.Parse(id)
+	if perr != nil {
+		return ErrSLSABuilderIDInvalid{BuilderID: id, Err: perr}
+	}
+	if spiffeid.LooksLikeNode(u) {
 		if _, _, _, exact := nodeevidence.ParseNodeSPIFFEID(id); !exact || !nodeBuilderBacked(id, signers) {
 			return ErrSLSANodeBuilderUnbacked{BuilderID: id}
 		}
