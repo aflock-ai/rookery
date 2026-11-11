@@ -1,0 +1,95 @@
+{
+ "spec": {
+  "digest": "canonical = 'classmap.tuples.v1\\n' + for each tuple sorted by class then pattern (bytewise, deduped): len(class):class,len(pattern):pattern, ; digest = sha256: + hex(sha256(canonical)); lengths are UTF-8 byte counts"
+ },
+ "digest": [
+  {
+   "name": "empty",
+   "tuples": [],
+   "canonical": "classmap.tuples.v1\n",
+   "digest": "sha256:4a6a961a17bf3dee9aa35b926bee5aa70d7905450c62ae968743b4fafa70eb55"
+  },
+  {
+   "name": "two_classes_unordered",
+   "tuples": [
+    {
+     "pattern": "deploy/**",
+     "class": "critical"
+    },
+    {
+     "pattern": "auth/**",
+     "class": "critical"
+    },
+    {
+     "pattern": "docs/**",
+     "class": "docs"
+    }
+   ],
+   "canonical": "classmap.tuples.v1\n8:critical,7:auth/**,8:critical,9:deploy/**,4:docs,7:docs/**,",
+   "digest": "sha256:97aa1807c9fd48cb486fc064e9e7794a29b716d83467b1dac3eb38da630f363e"
+  },
+  {
+   "name": "duplicates_collapse",
+   "tuples": [
+    {
+     "pattern": "a/**",
+     "class": "x"
+    },
+    {
+     "pattern": "a/**",
+     "class": "x"
+    }
+   ],
+   "canonical": "classmap.tuples.v1\n1:x,4:a/**,",
+   "digest": "sha256:76662eb33947adc89f81ee0a85afd890abfca6bde0fe1fc98425e7f941f65e00"
+  },
+  {
+   "name": "framing_ab_c",
+   "tuples": [
+    {
+     "pattern": "ab",
+     "class": "c"
+    }
+   ],
+   "canonical": "classmap.tuples.v1\n1:c,2:ab,",
+   "digest": "sha256:fe3db1e206c53ff02dab084a6dfb1379b2a113d8d8e27352505d279a1c094d72"
+  },
+  {
+   "name": "framing_a_bc",
+   "tuples": [
+    {
+     "pattern": "a",
+     "class": "bc"
+    }
+   ],
+   "canonical": "classmap.tuples.v1\n2:bc,1:a,",
+   "digest": "sha256:989618002165b874eb5367ebae463d06500396b712c012960482efbe4075fbad"
+  },
+  {
+   "name": "utf8_and_newline",
+   "tuples": [
+    {
+     "pattern": "é/**\n*",
+     "class": "クラス"
+    }
+   ],
+   "canonical": "classmap.tuples.v1\n9:クラス,7:é/**\n*,",
+   "digest": "sha256:c12e13f7911a8dd458a7c660448c9546c55b4def08366275d7fadbda40fc769e"
+  },
+  {
+   "name": "case_is_not_folded",
+   "tuples": [
+    {
+     "pattern": "Auth/**",
+     "class": "critical"
+    },
+    {
+     "pattern": "auth/**",
+     "class": "critical"
+    }
+   ],
+   "canonical": "classmap.tuples.v1\n8:critical,7:Auth/**,8:critical,7:auth/**,",
+   "digest": "sha256:dfca463ecb30d2708634c539412bc43b6f2752f5a5619b06f3613f535c5f936a"
+  }
+ ]
+}
