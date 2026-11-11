@@ -383,11 +383,6 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	//
 	// captureCh and openatCh are deeply buffered (1M each) so neither
 	// pool's slow moments can backpressure the dispatcher.
-	type pendingHash struct {
-		ev   *ebpf.OpenatEvent
-		file *os.File // captured /proc/<pid>/fd/<fd>; nil = capture skipped (write-only/path-only) or failed
-		stat os.FileInfo
-	}
 	// captureCh items carry zero held resources (just the event), so
 	// it's safe to buffer deeply — absorbs dispatcher burst without
 	// blocking the ringbuf consumer.
@@ -685,34 +680,14 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// fanotify on a write-open stays unhashed for the born ledger to judge.
 	// Dev-only, for the writer-identity tests; never an operator knob.
 	noFdCapture := os.Getenv("CILOCK_DEV_EBPF_NO_FD_CAPTURE") == "1"
-	captureOpen := func(ph *pendingHash) {
-		ev := ph.ev
-		// Only capture for read-capable opens with a valid
-		// fd. Failed openats (fd<0), write-only, and O_PATH
-		// pass through with file=nil — the hasher handles
-		// those without needing a held fd.
-		if ev.FD >= 0 && !ev.IsWriteOnly() && !ev.IsPathOnly() && !noFdCapture {
-			captureAttempts.Add(1)
-			if f, err := ebpf.CaptureFileForLaterHash(ev.PID, ev.FD); err == nil && f != nil {
-				// The tracee may have closed this fd and opened
-				// another file on the same number since the openat
-				// returned. A descriptor the kernel record does not
-				// identify is released, and the hasher falls back to
-				// the path as for a failed capture: the path's
-				// content, or nothing, never another file's.
-				if !ebpf.CapturedIsOpened(ev, f) {
-					_ = f.Close()
-					captureIdentityRefused.Add(1)
-				} else {
-					ph.file = f
-					if st, ferr := f.Stat(); ferr == nil {
-						ph.stat = st
-					}
-					captureSucceeded.Add(1)
-				}
-			}
-		}
+	capturer := &openCapturer{
+		fan: fanHolder, hashDisabled: openatHashDisabled, noFd: noFdCapture,
+		grab:         ebpf.CaptureFileForLaterHash,
+		attempts:     &captureAttempts,
+		succeeded:    &captureSucceeded,
+		identityLost: &captureIdentityRefused,
 	}
+	captureOpen := capturer.capture
 	releaseOpen := func(ph *pendingHash) {
 		if ph.file != nil {
 			_ = ph.file.Close()
@@ -811,7 +786,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		// — fanotify still upgrades it to the kernel-synchronous digest
 		// when it saw the open, so this never weakens the authoritative
 		// path; it only closes the all-environments capture gap.
-		if openatHashDisabled && ph.file == nil {
+		if openatHashDisabled && ph.file == nil && !ph.deferred {
 			res, ok := noFdOpenRecordEvent(ev, pseudoFS)
 			if !ok {
 				return
@@ -840,12 +815,8 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		// merge to fill, as the no-fd branch does, and release the
 		// captured fd. A path fanotify does not hold falls through
 		// and is hashed here, as before.
-		if openatHashDisabled && fanotifyHoldsDigest(fanHolder, ev.Path) {
-			if ph.file != nil {
-				_ = ph.file.Close()
-			}
-			poolHashesDeferred.Add(1)
-			recordEBPFOpenat(pctx, ev, fanotifyAuthoritativeResult(ev.Path))
+		if ph.deferred || (openatHashDisabled && fanotifyHoldsDigest(fanHolder, ev.Path)) {
+			recordHeldOpen(pctx, ph, &poolHashesDeferred)
 			return
 		}
 		// There is no per-trace digest memo to consult here, and
@@ -1753,6 +1724,81 @@ func execImageName(ev *ebpf.ExecveEvent) (name string, image, ok bool) {
 		return "", false, false
 	}
 	return ev.KPath, !strings.HasPrefix(ev.KPath, "/") || strings.HasSuffix(ev.KPath, " (deleted)"), true
+}
+
+// pendingHash is one open travelling through the capture and hash pools.
+type pendingHash struct {
+	ev   *ebpf.OpenatEvent
+	file *os.File // captured /proc/<pid>/fd/<fd>; nil = capture skipped (write-only/path-only), failed, or deferred
+	stat os.FileInfo
+	// deferred: the capture pool saw that fanotify already holds this path's
+	// digest and did not open the descriptor; the hasher records the open for
+	// the fanotify merge, as it does for a held path whose fd was captured.
+	deferred bool
+}
+
+// shouldCaptureFD reports whether an open's descriptor is worth pinning for a
+// later hash. Failed, write-only and O_PATH opens are never hashed from a held
+// fd. With fanotify active the pool's hash is skipped for a path fanotify
+// holds (pool_hash_skip_linux_test.go), so pinning it (an open, a fstat and a
+// close on /proc/<pid>/fd) bought nothing and the capture pool spent its time
+// on it instead of on the opens that do need a pinned fd.
+func shouldCaptureFD(ev *ebpf.OpenatEvent, fan fanotifyDigestHolder, hashDisabled, noFd bool) bool {
+	if ev.FD < 0 || ev.IsWriteOnly() || ev.IsPathOnly() || noFd {
+		return false
+	}
+	return !(hashDisabled && fanotifyHoldsDigest(fan, ev.Path))
+}
+
+// openCapturer is the capture pool's work for one open.
+type openCapturer struct {
+	fan          fanotifyDigestHolder
+	hashDisabled bool
+	noFd         bool
+	grab         func(pid uint32, fd int32) (*os.File, error)
+	attempts     *atomic.Uint64
+	succeeded    *atomic.Uint64
+	identityLost *atomic.Uint64
+}
+
+func (c *openCapturer) capture(ph *pendingHash) {
+	ev := ph.ev
+	if !shouldCaptureFD(ev, c.fan, c.hashDisabled, c.noFd) {
+		// A readable open of a path fanotify holds is the one case the hasher
+		// must not mistake for a failed capture.
+		ph.deferred = !c.noFd && ev.FD >= 0 && !ev.IsWriteOnly() && !ev.IsPathOnly() &&
+			c.hashDisabled && fanotifyHoldsDigest(c.fan, ev.Path)
+		return
+	}
+	c.attempts.Add(1)
+	f, err := c.grab(ev.PID, ev.FD)
+	if err != nil || f == nil {
+		return
+	}
+	// The tracee may have closed this fd and opened another file on the same
+	// number since the openat returned. A descriptor the kernel record does not
+	// identify is released, and the hasher falls back to the path as for a
+	// failed capture: the path's content, or nothing, never another file's.
+	if !ebpf.CapturedIsOpened(ev, f) {
+		_ = f.Close()
+		c.identityLost.Add(1)
+		return
+	}
+	ph.file = f
+	if st, ferr := f.Stat(); ferr == nil {
+		ph.stat = st
+	}
+	c.succeeded.Add(1)
+}
+
+// recordHeldOpen records an open the pool leaves to fanotify's digest: it
+// releases any captured fd and files the placeholder the merge promotes.
+func recordHeldOpen(pctx *ptraceContext, ph *pendingHash, deferred *atomic.Uint64) {
+	if ph.file != nil {
+		_ = ph.file.Close()
+	}
+	deferred.Add(1)
+	recordEBPFOpenat(pctx, ph.ev, fanotifyAuthoritativeResult(ph.ev.Path))
 }
 
 // fanotifyDigestHolder is what the hasher pool asks before hashing an open
