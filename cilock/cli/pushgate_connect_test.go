@@ -209,6 +209,34 @@ func TestPushgateConnectSetsOnePushURLAndNoCredentialConfig(t *testing.T) {
 	require.Contains(t, out, "stored in "+filepath.Join(e.stateDir, "pushgate-credentials.json"))
 }
 
+// "-" reads the setup link from stdin, so a caller that holds it (a fleet run
+// relaying it over ssh's stdin) never puts a single-use capability in any
+// process's argv, where another local user could read it and redeem it first.
+// Only the first line counts; an empty one is refused before anything is sent.
+func TestPushgateConnectReadsTheLinkFromStdin(t *testing.T) {
+	e := setupConnect(t)
+	cmd := pushgateConnectCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetIn(strings.NewReader(e.gate.link() + "\r\nignored second line\n"))
+	cmd.SetArgs([]string{"--platform-url", "https://platform.example", "-"})
+	require.NoError(t, cmd.Execute(), out.String())
+	require.NotNil(t, storedCredential(t, e.gate.repoURL()))
+	require.Equal(t, map[string]string{"agent": "cred-1", "setup": "setup-token-1"}, e.gate.redeemed)
+
+	for _, in := range []string{"", "\n", "   \n"} {
+		e := setupConnect(t)
+		cmd := pushgateConnectCmd()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetIn(strings.NewReader(in))
+		cmd.SetArgs([]string{"--platform-url", "https://platform.example", "-"})
+		require.Error(t, cmd.Execute(), "an empty stdin %q was accepted", in)
+		require.Empty(t, e.gate.redeemed, "a link was redeemed from empty stdin %q", in)
+	}
+}
+
 // With delivery, every push URL origin had is replaced by the one gate URL,
 // and its fetch URL stays on GitHub. An old userinfo push URL is gone from
 // origin; one left on another remote is reported by its key, never its text.

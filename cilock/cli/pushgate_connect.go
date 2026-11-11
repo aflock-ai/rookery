@@ -6,6 +6,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -62,12 +63,27 @@ next to cilock) for that URL, and on every push it makes cilock's credential
 helper the only one git asks. Connecting again replaces the stored credential.`,
 		Example: `  # SETUP_LINK is the link your human gave you. It contains "&", so quote it
   # in the shell: cilock pushgate connect 'https://pushgate.dev/gh/...'
-  cilock pushgate connect $SETUP_LINK`,
+  cilock pushgate connect $SETUP_LINK
+
+  # Or pass it on stdin, so it is in no process's arguments
+  cilock pushgate connect - < setup-link.txt`,
 		Args:          cobra.ExactArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runPushgateConnect(cmd.Context(), args[0], platformURL, cmd.OutOrStdout())
+			link := args[0]
+			if link == "-" {
+				// The link from stdin, first line only, so a caller that relays
+				// it never puts a single-use capability in any argv.
+				line, err := bufio.NewReader(io.LimitReader(cmd.InOrStdin(), 8192)).ReadString('\n')
+				if err != nil && !errors.Is(err, io.EOF) {
+					return fmt.Errorf("reading the setup link from stdin: %w", err)
+				}
+				if link = strings.TrimSpace(line); link == "" {
+					return errors.New("no setup link on stdin; nothing was sent")
+				}
+			}
+			return runPushgateConnect(cmd.Context(), link, platformURL, cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().StringVar(&platformURL, "platform-url", "", "Platform whose discovery names the trusted Pushgate origin (default: selected login)")
