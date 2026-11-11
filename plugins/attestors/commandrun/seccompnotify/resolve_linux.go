@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -139,4 +140,55 @@ func readString(pid int, addr uint64) (string, error) {
 		buf = append(buf, chunk[:got]...)
 	}
 	return "", unix.ENAMETOOLONG
+}
+
+// notifPath returns the absolute path a notification names.
+func notifPath(pid int, args [6]uint64, sp spec) (string, error) {
+	if sp.path < 0 { // getdents: the directory is a descriptor
+		return procLink(pid, "fd/"+strconv.Itoa(int(int32(args[0]))))
+	}
+	p, err := readString(pid, args[sp.path])
+	if err != nil {
+		return "", err
+	}
+	dirfd := atFDCWD
+	if sp.dirfd >= 0 {
+		dirfd = int(int32(args[sp.dirfd]))
+	}
+	if p == "" {
+		if sp.emptyArg < 0 || args[sp.emptyArg]&atEmptyPath == 0 {
+			return "", nil
+		}
+		if dirfd == atFDCWD {
+			return procLink(pid, "cwd")
+		}
+		return procLink(pid, "fd/"+strconv.Itoa(dirfd))
+	}
+	if len(p) > 0 && p[0] == '/' {
+		return resolve("", p), nil
+	}
+	anchor := "cwd"
+	if dirfd != atFDCWD {
+		anchor = "fd/" + strconv.Itoa(dirfd)
+	}
+	base, err := procLink(pid, anchor)
+	if err != nil {
+		return "", err
+	}
+	return resolve(base, p), nil
+}
+
+// readU64 reads one little-endian u64 from the process at addr.
+func readU64(pid int, addr uint64) (uint64, error) {
+	var b [8]byte
+	li := []unix.Iovec{{Base: &b[0]}}
+	li[0].SetLen(8)
+	got, err := unix.ProcessVMReadv(pid, li, []unix.RemoteIovec{{Base: uintptr(addr), Len: 8}}, 0)
+	if err != nil {
+		return 0, err
+	}
+	if got != 8 {
+		return 0, unix.EFAULT
+	}
+	return *(*uint64)(unsafe.Pointer(&b[0])), nil
 }

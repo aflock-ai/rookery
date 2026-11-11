@@ -46,6 +46,7 @@ var FileCapEnv = map[string]FileCapEnvRule{
 	"CILOCK_DIAGNOSE":                  refused("loads every eBPF program alone, outside the tracer's plan"),
 	"CILOCK_OPEN_CAPTURE":              refused("selects which open-capture programs load"),
 	"CILOCK_EBPF_EVENTS_RINGBUF_BYTES": refused("sizes a kernel ring buffer"),
+	"CILOCK_SN_SHIM":                   refused("marks the seccomp-notify re-exec; only the recorder sets it, and a caller who does would make cilock a shim"),
 	"CILOCK_SETTLE_PROBE":              refused("switches an eBPF probe"),
 	"CILOCK_TRACING_PREEMPTIBLE":       refused("overrides the kernel preemption answer that picks the hooks"),
 	"CILOCK_HASH_WORKERS":              refused("tuning of the trace's hashers"),
