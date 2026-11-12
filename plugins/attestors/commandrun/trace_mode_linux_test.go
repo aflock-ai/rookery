@@ -86,6 +86,25 @@ func TestSelectTraceMode_UnknownValue(t *testing.T) {
 	}
 }
 
+// seccomp-notify is a cache-key recorder, not a command-run tracer. Naming it
+// as the tracer backend is refused with a pointer to --test-cache, in every
+// spelling, so a case variant or padding cannot slip past into the generic
+// "not recognized" path or, worse, a future alias.
+func TestSelectTraceMode_RefusesSeccompNotify(t *testing.T) {
+	for _, v := range []string{"seccomp-notify", "SECCOMP-NOTIFY", " seccomp-notify ", "Seccomp-Notify"} {
+		t.Run(v, func(t *testing.T) {
+			t.Setenv(EnvVarTraceMode, v)
+			_, err := selectTraceMode()
+			if err == nil {
+				t.Fatal("seccomp-notify must not select a command-run tracer")
+			}
+			if !strings.Contains(err.Error(), "not a command-run tracer: use --test-cache") {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
 // TestErrorMessageHumanReadable does a smoke check that the error
 // message is actually formatted for humans — no raw structs, has
 // numbered remediation steps, mentions the env-var fallback.

@@ -96,6 +96,9 @@ func selectTraceMode() (traceMode, error) {
 // chosen, recorded in _meta.host.tracer.reason.
 func selectTraceModeWithReason() (traceMode, string, error) {
 	requested := strings.ToLower(strings.TrimSpace(os.Getenv(EnvVarTraceMode)))
+	if err := RejectNonTracerBackend(requested); err != nil {
+		return 0, "", fmt.Errorf("%s: %w", EnvVarTraceMode, err)
+	}
 
 	switch requested {
 	case traceModeNamePtrace:

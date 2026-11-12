@@ -951,6 +951,13 @@ func humanSignerOptions(human bool, ns *nodeSigner) []attestation.AttestationCon
 // every statement in place of signers and timestampers, and the collection
 // carries this launch's launch-receipt subject.
 func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userSetFlags map[string]bool, signerProviders map[string]struct{}, ns *nodeSigner, signers ...cryptoutil.Signer) error { //nolint:gocognit,gocyclo,funlen
+	// A recorder that is not a command-run tracer (seccomp-notify) is refused
+	// before any signer, path or attestor is looked at.
+	if _, backend := splitCaptureModeSuffix(ro.CaptureMode); backend != "" {
+		if err := commandrun.RejectNonTracerBackend(backend); err != nil {
+			return fmt.Errorf("--capture-mode: %w", err)
+		}
+	}
 	compact, inlineBytes, err := config.EvidenceDefaults()
 	if err != nil {
 		return err

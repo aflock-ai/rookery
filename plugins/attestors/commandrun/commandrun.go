@@ -5759,3 +5759,22 @@ func buildEnvValue(env []string, key string) string {
 	}
 	return v
 }
+
+// BackendSeccompNotify names the seccomp user-notification read-set recorder.
+// It is a cache-key recorder (entry-only, check-then-use race, no exit values,
+// no exec binding), not a command-run tracer, so it can never be the tracer
+// behind a build attestation.
+const BackendSeccompNotify = "seccomp-notify"
+
+// RejectNonTracerBackend refuses a tracer-backend request that names a
+// recorder which is not a command-run tracer. Both the CILOCK_TRACE_MODE
+// reader and the --capture-mode suffix parser call it, so the two spellings
+// give one answer. The comparison is case-insensitive and trims space: a
+// refusal that a stray capital or blank slips past would be a bypass, not a
+// typo guard.
+func RejectNonTracerBackend(name string) error {
+	if strings.EqualFold(strings.TrimSpace(name), BackendSeccompNotify) {
+		return fmt.Errorf("tracer backend %q is not a command-run tracer: use --test-cache", name)
+	}
+	return nil
+}
