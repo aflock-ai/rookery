@@ -91,6 +91,13 @@ type V02TraceRef struct {
 	// command-run-trace/v0.1, so the skeleton signs which body shape its
 	// digest names (trace_v02.go).
 	Type string `json:"type,omitempty"`
+	// FanotifyOnly is how many entries of summary.fanotifyOnlyDigests the
+	// skeleton left in the companion. Zero means the map stayed in the
+	// skeleton (signed before this field existed, or a run with no such
+	// paths). The verifier rebuilds the skeleton from the companion with the
+	// shape this count implies, so a count that disagrees with the companion,
+	// or a map put back, is refused like any other forged claim.
+	FanotifyOnly int `json:"fanotifyOnly,omitempty"`
 }
 
 // maxTraceCompanionBytes is the one ceiling the producer and the decoder both
@@ -177,6 +184,14 @@ func (rc *CommandRun) splitTraceIfLarge() error {
 // signed pointer to body. The producer signs it and the verifier rebuilds it
 // from the companion, so the two can never disagree about what it holds.
 func skeletonOf(v02 *V02Predicate, body []byte) *V02Predicate {
+	return skeletonBuild(v02, body, true)
+}
+
+// skeletonBuild is skeletonOf with the one choice a verifier must be able to
+// reproduce for skeletons signed before the fanotify-only map moved: with
+// detachFanotify false the map stays in the skeleton, the earlier shape. A
+// 28k-path eBPF build carries 4.3 MB there, which alone filled the statement.
+func skeletonBuild(v02 *V02Predicate, body []byte, detachFanotify bool) *V02Predicate {
 	sum := sha256.Sum256(body)
 	openedFiles := 0
 	for i := range v02.Processes {
@@ -194,6 +209,13 @@ func skeletonOf(v02 *V02Predicate, body []byte) *V02Predicate {
 	}
 	if v02.Meta.Version == traceBodyVersionV02 {
 		skel.Meta.Trace.Type = attestation.TraceCompanionTypeV02
+	}
+	if detachFanotify && v02.Summary != nil && len(v02.Summary.FanotifyOnlyDigests) > 0 {
+		// Copy, never edit: v02.Summary is the run's own summary.
+		summary := *v02.Summary
+		summary.FanotifyOnlyDigests = nil
+		skel.Summary = &summary
+		skel.Meta.Trace.FanotifyOnly = len(v02.Summary.FanotifyOnlyDigests)
 	}
 	skel.Digests = []V02DigestEntry{}
 	skel.Paths = []string{}
@@ -290,7 +312,7 @@ func (d *SkeletonDecoder) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("command-run v0.3 unmarshal: _meta.version is %q, not v0.3", s.Meta.Version)
 	}
 	t := s.Meta.Trace
-	if t == nil || !sha256HexRe.MatchString(t.SHA256) || t.Bytes <= 0 || t.Bytes > maxTraceCompanionBytes || t.Processes < 0 ||
+	if t == nil || !sha256HexRe.MatchString(t.SHA256) || t.Bytes <= 0 || t.Bytes > maxTraceCompanionBytes || t.Processes < 0 || t.FanotifyOnly < 0 ||
 		(t.Type != "" && t.Type != attestation.TraceCompanionTypeV02) {
 		return errors.New("command-run v0.3 unmarshal: _meta.trace does not name a usable companion")
 	}
@@ -338,7 +360,7 @@ func (d *SkeletonDecoder) HydrateTrace(body []byte) (attestation.Attestor, error
 		return nil, fmt.Errorf("%w: the skeleton names companion type %q, the body is %q", attestation.ErrTraceMismatch, d.ref.Type, p.Meta.Version)
 	}
 	run := FromV02(p)
-	if err := skeletonMatches(d.raw, p, body); err != nil {
+	if err := skeletonMatches(d.raw, p, body, d.ref.FanotifyOnly > 0); err != nil {
 		return nil, fmt.Errorf("%w: companion disagrees with the skeleton: %w", attestation.ErrTraceMismatch, err)
 	}
 	return run, nil
@@ -351,8 +373,12 @@ func (d *SkeletonDecoder) HydrateTrace(body []byte) (attestation.Attestor, error
 // does not know) can say anything the companion does not. _meta.sections is
 // left out: it is byte offsets into one encoding, and the collection that
 // carried the skeleton may have re-encoded it.
-func skeletonMatches(signed []byte, v02 *V02Predicate, body []byte) error {
-	rebuilt, _, err := MarshalV02WithSections(skeletonOf(v02, body))
+//
+// detached is whether the signed pointer says the fanotify-only map moved out
+// (_meta.trace.fanotifyOnly > 0). Either way the rebuild must equal what was
+// signed, so picking the wrong shape only ever refuses.
+func skeletonMatches(signed []byte, v02 *V02Predicate, body []byte, detached bool) error {
+	rebuilt, _, err := MarshalV02WithSections(skeletonBuild(v02, body, detached))
 	if err != nil {
 		return err
 	}
