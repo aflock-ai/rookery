@@ -14,12 +14,6 @@ import styles from './download.module.css';
 const MANIFEST_URL = '/dl/manifest.json';
 const INSTALL_CMD = 'curl -fsSL https://cilock.dev/install.sh | bash';
 
-// Trust model: release candidates are signed by the TestifySec STAGING platform;
-// stable (GA) releases are signed by PRODUCTION keys. The published binary bakes
-// in the matching platform trust, so `cilock verify` needs no --policy-* flags.
-const STAGING_PLATFORM = 'https://platform.aws-sandbox-staging.testifysec.dev';
-const PROD_PLATFORM = 'https://platform.testifysec.com';
-
 type ManifestFile = {name: string; sha256: string; size: number; os?: string; arch?: string};
 type AttestationEnvelope = {step: string; file: string; sha256: string};
 type AttestationEntry = {binary: string; os?: string; arch?: string; envelopes: AttestationEnvelope[]};
@@ -32,16 +26,12 @@ type Verification = {
   tsaChain?: string;
   attestations?: AttestationEntry[];
 };
-// `recap` is a short, plain-language "what's new" summary, generated at
-// release-cut and stored in the manifest so the page needs no rebuild per
-// release. PUBLIC + trust-focused by construction — the generator strips any
-// platform URL, customer name, or internal-infra detail (see gen:recap).
 type ManifestVersion = {
   version: string;
   released?: string;
+  commit?: string;
   files: ManifestFile[];
   verification?: Verification;
-  recap?: string;
 };
 type Manifest = {schema: number; latest: string; updated?: string; versions: ManifestVersion[]};
 
@@ -50,36 +40,10 @@ const PLATFORM_LABEL: Record<string, string> = {
   'linux-arm64': 'Linux · ARM64',
   'darwin-amd64': 'macOS · Intel',
   'darwin-arm64': 'macOS · Apple Silicon',
+  'windows-amd64': 'Windows · x86-64',
+  'windows-arm64': 'Windows · ARM64',
 };
 
-// Fallback recaps for releases published before the manifest carried `recap`.
-// Hand-written, PUBLIC, trust-forward — NO platform URLs, customer names, or
-// internal infrastructure. Once a version's manifest entry includes `recap`,
-// that wins and the fallback is unused.
-const RELEASE_RECAPS: Record<string, string> = {
-  'v3.5.1':
-    'Sharper supply-chain guarantees: terminal output is now sanitized against ' +
-    'injection, and every binary is verified against a signed release policy before ' +
-    'it can publish, failing closed when its evidence does not satisfy the policy. Safer ' +
-    'binaries, more reliable releases, fully verifiable offline.',
-};
-
-// Share targets for the release card. The page URL + a public, trust-forward
-// blurb — no internal or customer detail ever reaches a social post.
-const SHARE_PAGE_URL = 'https://cilock.dev/download/';
-const shareBlurb = (v?: string) =>
-  `CI/lock${v ? ' ' + v : ''} — a signed, policy-verified supply-chain CLI. ` +
-  `Every binary is verified against a signed release policy before publish, and you can verify it yourself, fully offline.`;
-// LinkedIn's share-offsite endpoint honors ONLY `url=` — it pulls all card text
-// from the page's OG tags (the legacy shareArticle title/summary params were
-// deprecated ~2018 and are ignored). So the trust pitch must live in og:title /
-// og:description, NOT here.
-const linkedInShareUrl = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(SHARE_PAGE_URL)}`;
-// x.com is the canonical intent host (twitter.com only works via a 307 redirect).
-// X honors prefilled text; the version is sourced live from the manifest so it
-// never goes stale.
-const xShareUrl = (v?: string) =>
-  `https://x.com/intent/tweet?text=${encodeURIComponent(shareBlurb(v))}&url=${encodeURIComponent(SHARE_PAGE_URL)}`;
 
 function fmtReleaseDate(d?: string): string | null {
   if (!d) return null;
@@ -96,7 +60,8 @@ function fmtSize(bytes: number): string {
 
 // Best-effort OS/arch guess from the browser, to highlight the right binary.
 // arm-vs-intel on macOS isn't reliably exposed, so we default Apple to arm64
-// (every Mac since 2020) and note the Intel option in the table.
+// (every Mac since 2020) and note the Intel option in the table. Windows
+// defaults to x86-64 for the same reason.
 function detectPlatform(): string | null {
   if (typeof navigator === 'undefined') return null;
   const ua = (navigator.userAgent || '').toLowerCase();
@@ -104,7 +69,7 @@ function detectPlatform(): string | null {
   const isArm = /aarch64|arm64/.test(ua);
   if (/mac/.test(ua) || /mac/.test(plat)) return 'darwin-arm64';
   if (/linux/.test(ua) || /linux/.test(plat)) return isArm ? 'linux-arm64' : 'linux-amd64';
-  if (/win/.test(ua) || /win/.test(plat)) return 'windows';
+  if (/win/.test(ua) || /win/.test(plat)) return 'windows-amd64';
   return null;
 }
 
@@ -153,73 +118,49 @@ function binFor(ver: ManifestVersion, platform: string): ManifestFile | undefine
 
 // The keyless policy signer identity baked into the release fan-out
 // (release-fanout.yml RELEASE_POLICY_SIGNER_EMAIL + the platform Fulcio OIDC
-// issuer). An offline verify pins these so the signed policy can't be swapped for
-// one signed by a different Fulcio cert.
-const POLICY_SIGNER_EMAIL = 'cole@testifysec.com';
-const fulcioIssuerFor = (platformUrl: string) => `${platformUrl}/fulcio/oidc`;
 
-// basename of an R2 key (e.g. "v3.0.0/fulcio-roots.pem" -> "fulcio-roots.pem").
-const base = (key: string) => key.split('/').pop() ?? key;
+const BREW_FORMULA_URL = 'https://raw.githubusercontent.com/aflock-ai/homebrew-tap/main/Formula/cilock.rb';
+const COSIGN_ISSUER = 'https://token.actions.githubusercontent.com';
 
-// Build the copy-paste FULLY OFFLINE verify command from a version's published
-// verification block, for a specific binary's two envelopes. `--platform-url ""`
-// opts out of all platform/Archivista/discovery access; trust comes only from the
-// published Fulcio roots + TSA chain + signed policy. Returns null when the block
-// lacks the pieces an offline verify needs.
-function offlineVerifyCmd(
-  ver: ManifestVersion,
-  att: AttestationEntry | undefined,
-  platformUrl: string,
-): string | null {
-  const v = ver.verification;
-  if (!v || !att || !v.fulcioRoots || !v.tsaChain || !v.policy) return null;
-  const dl = `/dl/${ver.version}`;
-  const policyName = base(v.policy);
-  const attFiles = att.envelopes.map((e) => base(e.file));
-  const lines = [
-    `# download the binary + all verification material`,
-    `curl -fsSLO https://cilock.dev${dl}/${att.binary}`,
-    `curl -fsSL  https://cilock.dev/${v.policy} -o ${policyName}`,
-    `curl -fsSLO https://cilock.dev/dl/${v.fulcioRoots}`,
-    `curl -fsSLO https://cilock.dev/dl/${v.tsaChain}`,
-    ...attFiles.map((f) => `curl -fsSLO https://cilock.dev${dl}/${f}`),
-    `tar xzf ${att.binary} cilock`,
-    ``,
-    `# verify FULLY OFFLINE — no platform, tenant, or Archivista access`,
-    `cilock verify ./cilock -p ${policyName} \\`,
-    `  --attestations ${attFiles.join(',')} \\`,
-    `  --policy-ca-roots ${base(v.fulcioRoots)} \\`,
-    `  --policy-timestamp-servers ${base(v.tsaChain)} \\`,
-    `  --policy-emails ${POLICY_SIGNER_EMAIL} \\`,
-    `  --policy-fulcio-oidc-issuer ${fulcioIssuerFor(platformUrl)} \\`,
-    `  --platform-url ""`,
-  ];
-  return lines.join('\n');
+// Verification commands for one archive. Every command here was run against the
+// published v4.10.0 artifacts before it was written down; the version, file names
+// and commit are filled in from the live manifest.
+function verifyCmds(ver: ManifestVersion, archive: string): {sum: string; sig: string; prov: string} {
+  const base = `https://cilock.dev/dl/${ver.version}`;
+  const stem = archive.replace(/\.(tar\.gz|zip)$/, '');
+  const tag = ver.version.replace(/\./g, '\\.');
+  const commit = ver.commit ? `sha1:${ver.commit}` : 'sha1:<commit from /dl/manifest.json>';
+  return {
+    sum: [
+      `curl -fsSLO ${base}/${archive}`,
+      `curl -fsSLO ${base}/${archive}.sha256`,
+      `grep " ${archive}\\$" ${archive}.sha256 | shasum -a 256 -c -`,
+    ].join('\n'),
+    sig: [
+      `tar xzf ${archive} cilock`,
+      `curl -fsSLO ${base}/${stem}.cosign.bundle`,
+      `cosign verify-blob \\`,
+      `  --bundle ${stem}.cosign.bundle \\`,
+      `  --certificate-identity-regexp '^https://github\\.com/testifysec/judge/\\.github/workflows/release-fanout\\.yml@refs/(heads/main|tags/${tag})$' \\`,
+      `  --certificate-oidc-issuer ${COSIGN_ISSUER} \\`,
+      `  cilock`,
+    ].join('\n'),
+    prov: [
+      `curl -fsSLO ${base}/${stem}.build.att.json`,
+      `curl -fsSLO ${base}/${stem}.source-git.att.json`,
+      `curl -fsSL https://cilock.dev/policy/release-policy.json -o release-policy.json`,
+      `TRUSTED_CILOCK=/path/to/a/cilock/you/already/trust`,
+      `"$TRUSTED_CILOCK" verify ./cilock \\`,
+      `  --policy release-policy.json \\`,
+      `  --attestations ${stem}.build.att.json \\`,
+      `  --attestations ${stem}.source-git.att.json \\`,
+      `  -s ${commit} \\`,
+      `  --platform-url ""`,
+    ].join('\n'),
+  };
 }
 
-function attFor(ver: ManifestVersion, platform: string): AttestationEntry | undefined {
-  return cilockAtts(ver).find((a) => a.os && a.arch && `${a.os}-${a.arch}` === platform);
-}
-
-// The version's attestation entries for cilock binaries only (the manifest also
-// carries jctl attestation entries with the SAME os/arch values).
-function cilockAtts(ver: ManifestVersion): AttestationEntry[] {
-  return (ver.verification?.attestations ?? []).filter((a) => isCilockFile(a.binary));
-}
-
-// The share-optimized release hero: version + trust signals + the AI changelog
-// recap + install/share actions. Built to be screenshot-worthy for LinkedIn/X AND
-// to read as the page's lede. Every value shown is public + trust-focused — no
-// platform URL, customer, or internal detail is rendered here.
-function ReleaseBanner({
-  ver,
-  recap,
-  isPre,
-}: {
-  ver?: ManifestVersion;
-  recap?: string;
-  isPre: boolean;
-}): React.ReactElement {
+function ReleaseBanner({ver, isPre}: {ver?: ManifestVersion; isPre: boolean}): React.ReactElement {
   const v = ver?.version;
   const released = fmtReleaseDate(ver?.released);
   return (
@@ -233,48 +174,8 @@ function ReleaseBanner({
         {isPre && <span className={styles.preBadge}>pre-release</span>}
         {released && <span className={styles.bannerDate}>released {released}</span>}
       </div>
-
-      <ul className={styles.trustRow}>
-        <li>
-          <span className={styles.check}>✓</span> Keyless-signed
-        </li>
-        <li>
-          <span className={styles.check}>✓</span> Policy-verified before publish
-        </li>
-        <li>
-          <span className={styles.check}>✓</span> Verifiable offline
-        </li>
-      </ul>
-
-      {recap && (
-        <div className={styles.recap}>
-          <div className={styles.recapLabel}>
-            <span className={styles.aiSpark} aria-hidden="true">✦</span> What's new — AI recap
-          </div>
-          <p className={styles.recapText}>{recap}</p>
-        </div>
-      )}
-
       <div className={styles.bannerActions}>
         <CopyCmd cmd={INSTALL_CMD} />
-        <div className={styles.shareBtns}>
-          <a
-            className={styles.shareBtn}
-            href={linkedInShareUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Share on LinkedIn">
-            <span aria-hidden="true">in</span> Share
-          </a>
-          <a
-            className={styles.shareBtn}
-            href={xShareUrl(v)}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Share on X">
-            <span aria-hidden="true">𝕏</span> Share
-          </a>
-        </div>
       </div>
     </section>
   );
@@ -284,6 +185,8 @@ function DownloadInner(): React.ReactElement {
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [platform, setPlatform] = useState<string | null>(null);
+  const [pick, setPick] = useState<string | null>(null);
+  const [brewVersion, setBrewVersion] = useState<string | null>(null);
 
   useEffect(() => {
     setPlatform(detectPlatform());
@@ -291,31 +194,38 @@ function DownloadInner(): React.ReactElement {
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((m: Manifest) => setManifest(m))
       .catch((e) => setError(String(e)));
+    // The tap's formula names the version Homebrew installs; show that, not a guess.
+    fetch(BREW_FORMULA_URL)
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((t) => setBrewVersion(/^\s*version "([^"]+)"/m.exec(t)?.[1] ?? null))
+      .catch(() => setBrewVersion(null));
   }, []);
 
-  // Headline = the latest STABLE release. Until a GA exists, fall back to the
-  // newest version overall (a pre-release) so the page reflects what actually
-  // published instead of a stale `latest` pointer that --no-latest RCs never
-  // move. Everything else (older builds + pre-releases) drops into "Other
-  // releases" below — present but de-emphasized.
+  // Headline = the manifest's `latest` when it is a stable release, else the newest
+  // stable, else the newest version overall (a pre-release).
   const isPre = (s: string) => s.includes('-');
   const byNewest = [...(manifest?.versions ?? [])].sort((a, b) =>
     (b.released ?? '').localeCompare(a.released ?? ''),
   );
-  // Prefer the manifest's authoritative `latest` pointer when it resolves to a
-  // stable release (so the headline matches the install.sh default); else the
-  // newest stable; else the newest version overall (a pre-release).
   const ver =
     byNewest.find((v) => v.version === manifest?.latest && !isPre(v.version)) ??
     byNewest.find((v) => !isPre(v.version)) ??
     byNewest[0];
   const headlinePre = ver ? isPre(ver.version) : false;
-  const verPlatform = headlinePre ? STAGING_PLATFORM : PROD_PLATFORM;
-  const verEnv = headlinePre ? 'staging' : 'production';
   const others = byNewest.filter((v) => v.version !== ver?.version);
   const binaries = (ver?.files ?? []).filter((f) => isCilockFile(f.name) && f.os && f.arch);
-  const mine = ver && platform && platform !== 'windows' ? binFor(ver, platform) : undefined;
+  const unixBinaries = binaries.filter((f) => f.os !== 'windows');
+  const mine = ver && platform ? binFor(ver, platform) : undefined;
   const dlBase = ver ? `/dl/${ver.version}` : '/dl';
+  // The verify commands are filled in for one Linux/macOS archive: the one picked,
+  // else the detected one, else linux-amd64.
+  const target =
+    (ver &&
+      (binFor(ver, pick ?? '') ??
+        (mine && mine.os !== 'windows' ? mine : undefined) ??
+        binFor(ver, 'linux-amd64'))) ||
+    undefined;
+  const cmds = ver && target ? verifyCmds(ver, target.name) : null;
 
   return (
     <main className={styles.wrap}>
@@ -323,61 +233,118 @@ function DownloadInner(): React.ReactElement {
         Download CI/lock
       </Heading>
 
-      {/* Share-optimized release hero: trust signals + AI changelog recap. The
-          recap prefers the manifest's `recap` (generated at release-cut) and
-          falls back to RELEASE_RECAPS for versions that predate the field. */}
-      <ReleaseBanner
-        ver={ver}
-        recap={ver ? ver.recap ?? RELEASE_RECAPS[ver.version] : undefined}
-        isPre={headlinePre}
-      />
+      <ReleaseBanner ver={ver} isPre={headlinePre} />
 
       <p className={styles.lede}>
-        Static, single-file binaries — signed by the TestifySec platform Fulcio + TSA and
-        uploaded only after the release pipeline verifies each one against the signed release
-        policy. Served (and counted) from cilock.dev, never GitHub.
+        Static, single-file binaries for Linux, macOS and Windows, served from cilock.dev. Each
+        one is checked against a signed release policy before it is uploaded, and carries a
+        Sigstore signature you can check yourself. One caveat up front: the macOS and Windows
+        binaries are not signed with an Apple or Microsoft certificate. Details are under{' '}
+        <a href="#how-we-sign">How we sign</a>.
       </p>
 
-      {/* Story 1 — fastest path: one command. */}
       <section className={styles.section}>
         <Heading as="h2" className={styles.sectionTitle}>
-          Quick install
+          Install
         </Heading>
-        <p className={styles.sectionHint}>
-          Auto-detects your OS/arch, resolves the latest version from the manifest, and verifies
-          the SHA-256 against the signed checksums before installing.
-        </p>
-        {/* Copying the install command is the primary Ads conversion signal.
-            Guarded no-op until a label is filled (see adsConversions.ts). */}
+        <Heading as="h3" className={styles.subTitle}>
+          Linux and macOS
+        </Heading>
         <CopyCmd cmd={INSTALL_CMD} big onCopy={() => fireConversion('installCopy', 20)} />
-        <p className={styles.muted} style={{marginTop: '0.6rem'}}>
-          Prefer Homebrew, Docker, or a SHA-pinned GitHub Action?{' '}
-          <Link to="https://testifysec.com/docs/cilock/getting-started/installation">See all install methods →</Link>
+        <p className={styles.sectionHint}>
+          The script picks your OS and architecture and installs the latest stable release (set{' '}
+          <code>CILOCK_VERSION</code> for another one). Before it installs anything it checks the
+          archive's SHA-256 against the manifest, then checks the Sigstore signature on the binary
+          with <code>openssl</code> against a Sigstore root and Rekor key pinned inside the script.
+          It refuses to install unless the signer is <code>release-fanout.yml</code> in{' '}
+          <code>testifysec/judge</code>, run at that version's tag or on <code>main</code>. It does not
+          run <code>cilock verify</code>; that is the last step under{' '}
+          <a href="#verify">Verify your download</a>. The script itself comes from cilock.dev, so
+          read it first: <code>curl -fsSL https://cilock.dev/install.sh</code>.
         </p>
-      </section>
-
-      {/* Story 1b — Homebrew, the friendliest path on macOS/Linux. */}
-      <section className={styles.section}>
-        <Heading as="h2" className={styles.sectionTitle}>
-          Homebrew
+        <Heading as="h3" className={styles.subTitle}>
+          Windows
         </Heading>
         <p className={styles.sectionHint}>
-          On macOS (Intel + Apple Silicon) and Linux (x86_64 + arm64). The tap is public; Homebrew
-          pins each download by SHA-256, and the formula is auto-bumped by the release pipeline.
-        </p>
-        <CopyCmd cmd={'brew install aflock-ai/tap/cilock'} />
-        <p className={styles.muted} style={{marginTop: '0.6rem'}}>
-          Or <code>brew tap aflock-ai/tap</code> then <code>brew install cilock</code>; upgrade with{' '}
-          <code>brew upgrade cilock</code>.
+          There is no install script for Windows. Download the <code>.zip</code> for your
+          architecture from the table below. It holds <code>cilock.exe</code>. The{' '}
+          <Link to="https://testifysec.com/docs/cilock/getting-started/installation#manual-download">
+            PowerShell recipe in the install docs
+          </Link>{' '}
+          downloads it and checks the SHA-256 before extracting.
         </p>
       </section>
 
-      {/* Story 2 — the right binary for me. */}
       <section className={styles.section}>
+        <Heading as="h2" className={styles.sectionTitle}>
+          Package managers
+        </Heading>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th>Channel</th>
+              <th>Platforms</th>
+              <th>Install</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Homebrew tap</td>
+              <td>macOS, Linux (x86-64, ARM64)</td>
+              <td>
+                <code>brew install aflock-ai/tap/cilock</code>
+              </td>
+              <td>Live{brewVersion ? `, formula at v${brewVersion}` : ''}</td>
+            </tr>
+            <tr>
+              <td>install.sh</td>
+              <td>Linux, macOS</td>
+              <td>
+                <code>{INSTALL_CMD}</code>
+              </td>
+              <td>Live{manifest?.latest ? `, installs ${manifest.latest}` : ''}</td>
+            </tr>
+            <tr>
+              <td>Direct download</td>
+              <td>Linux, macOS, Windows</td>
+              <td>
+                <a href="#releases">Archives below</a>
+              </td>
+              <td>Live{ver ? `, ${ver.version}` : ''}</td>
+            </tr>
+            <tr>
+              <td>GitHub Action</td>
+              <td>GitHub Actions runners</td>
+              <td>
+                <Link to="https://testifysec.com/docs/cilock/getting-started/installation#3-github-action">
+                  aflock-ai/cilock-action
+                </Link>
+              </td>
+              <td>Live; pin it to a full commit SHA</td>
+            </tr>
+            <tr>
+              <td>APT and DNF repositories</td>
+              <td>Debian, Ubuntu, Fedora, RHEL</td>
+              <td>None yet</td>
+              <td>
+                Not published. On 2026-11-12 neither <code>cilock.dev/apt</code>, <code>cilock.dev/rpm</code>{' '}
+                nor the repository signing key <code>cilock.dev/cilock.asc</code> was being served.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p className={styles.muted} style={{marginTop: '0.6rem'}}>
+          Homebrew pins every download by SHA-256, and its formula points at the same archives on
+          cilock.dev. Upgrade with <code>brew upgrade cilock</code>.
+        </p>
+      </section>
+
+      <section className={styles.section} id="releases">
         <Heading as="h2" className={styles.sectionTitle}>
           {ver ? (
             <>
-              {headlinePre ? 'Latest pre-release' : 'Latest release'} — {ver.version}
+              {headlinePre ? 'Latest pre-release' : 'Latest release'}: {ver.version}
               {headlinePre && <span className={styles.preBadge}>pre-release</span>}
             </>
           ) : (
@@ -387,16 +354,16 @@ function DownloadInner(): React.ReactElement {
 
         {headlinePre && (
           <p className={styles.sectionHint}>
-            No stable release yet — this is the most recent release candidate. Pin it explicitly
-            with <code>CILOCK_VERSION={ver?.version}</code>.
+            No stable release yet. This is the most recent release candidate. Pin it explicitly
+            with <code>CILOCK_VERSION={ver?.version}</code>. Release candidates are signed by the
+            TestifySec staging platform.
           </p>
         )}
 
         {error && (
           <p className={styles.muted}>
             Couldn't load the live manifest ({error}). Browse all artifacts directly at{' '}
-            <a href="/dl/manifest.json">/dl/manifest.json</a>, or use the quick-install command
-            above.
+            <a href="/dl/manifest.json">/dl/manifest.json</a>.
           </p>
         )}
         {!manifest && !error && <p className={styles.status}>Loading the latest release…</p>}
@@ -414,12 +381,6 @@ function DownloadInner(): React.ReactElement {
               Download
             </a>
           </div>
-        )}
-        {platform === 'windows' && (
-          <p className={styles.muted}>
-            Windows isn't shipped today (the <code>omnitrail</code> attestor is Linux/macOS-only).
-            Use WSL2 and grab the <code>linux-amd64</code> build below.
-          </p>
         )}
 
         {binaries.length > 0 && (
@@ -452,43 +413,210 @@ function DownloadInner(): React.ReactElement {
               </tbody>
             </table>
             <div className={styles.assetLinks}>
-              <span className={styles.muted}>Also in this release:</span>
-              <a href={`${dlBase}/checksums-sha256.txt`}>checksums-sha256.txt</a>
-              <a href="/policy/release-policy.json">signed release policy</a>
-              {ver?.files.some((f) => f.name.endsWith('-sbom.spdx.json')) && (
-                <a href={`${dlBase}/${ver.version.replace(/^v/, 'cilock-')}-sbom.spdx.json`}>SBOM</a>
-              )}
+              <span className={styles.muted}>Beside each archive:</span>
+              <span>
+                <code>.sha256</code>
+              </span>
+              <span>
+                <code>.cosign.bundle</code>
+              </span>
+              <span>
+                <code>.build.att.json</code>
+              </span>
+              <span>
+                <code>.source-git.att.json</code>
+              </span>
+              <span>
+                <code>.vsa.json</code>
+              </span>
+              <a href="/policy/release-policy.json">release policy</a>
               <a href="/dl/manifest.json">full manifest</a>
             </div>
           </>
         )}
       </section>
 
-      {/* Supply Chain Trust Center — the visual provenance story for the headline
+      {/* Supply Chain Trust Center: the visual provenance story for the headline
           build. Renders only when the release published verification material. */}
       {ver?.verification && (
         <TrustCenter
           version={ver.version}
           verification={ver.verification}
           platform={platform}
-          verEnv={verEnv}
+          verEnv={headlinePre ? 'staging' : 'production'}
           binarySha256={mine?.sha256}
         />
       )}
 
-      {/* Other releases — previous builds + pre-releases, present but de-emphasized. */}
+      <section className={styles.section} id="how-we-sign">
+        <Heading as="h2" className={styles.sectionTitle}>
+          How we sign
+        </Heading>
+        <p className={styles.sectionHint}>
+          Two separate signatures cover a release, from two different trust roots, plus a policy
+          gate in front of both.
+        </p>
+        <ol className={styles.steps}>
+          <li>
+            <strong>Build evidence, signed by the TestifySec platform.</strong> The release
+            workflow (<code>release-fanout.yml</code> in <code>testifysec/judge</code>, on GitHub
+            Actions) builds each binary under <code>cilock run</code>. cilock records a{' '}
+            <code>source-git</code> and a <code>build</code> attestation and signs each one
+            keyless: the workflow's GitHub OIDC token is exchanged for a short-lived certificate
+            from the TestifySec platform Fulcio, and an RFC 3161 timestamp from the platform TSA
+            lets the signature verify after the certificate expires. No long-lived signing key is
+            involved. These two files sit beside every archive.
+          </li>
+          <li>
+            <strong>A signed release policy decides what may publish.</strong> The policy
+            (<a href="/policy/release-policy.json">release-policy.json</a>) names the workflow
+            identity, repository and steps a valid release must have. It is itself signed with a
+            short-lived platform certificate for <code>cole@testifysec.com</code>. Before a binary
+            is uploaded the pipeline runs <code>cilock verify</code> against it, and an archive
+            that fails does not publish.
+          </li>
+          <li>
+            <strong>Sigstore signature on the binary.</strong> After that gate, the same workflow
+            signs the <code>cilock</code> binary inside each archive with{' '}
+            <code>cosign sign-blob</code> against public Sigstore (Fulcio and Rekor), using its
+            GitHub identity. The bundle is the <code>.cosign.bundle</code> file. The release
+            pipeline re-verifies each bundle against the final bytes before publishing; if Sigstore
+            is unreachable the archive ships without a bundle and with a{' '}
+            <code>.cosign.failed</code> marker. v4.10.0 has a bundle for all six cilock archives; earlier
+            releases (v4.9.0 and before) have them for Linux only.
+          </li>
+        </ol>
+        <p className={styles.sectionHint}>
+          <strong>What is not signed today.</strong>
+        </p>
+        <ul className={styles.trustPoints}>
+          <li>
+            <strong>No Apple signature or notarization.</strong> The macOS binaries carry only the
+            ad-hoc signature the Go linker adds. <code>spctl --assess --type execute</code> rejects
+            the v4.10.0 Apple Silicon binary. Each macOS archive ships a <code>.sign.skipped</code>{' '}
+            marker that says so.
+          </li>
+          <li>
+            <strong>No Authenticode signature</strong> on <code>cilock.exe</code>, for the same
+            reason. Windows archives ship the same marker. Both gaps exist because signed
+            publishing is switched off in the release workflow
+            (<code>RELEASE_SIGNED_PUBLISH_ENABLED</code> defaults to <code>false</code>) and no OS
+            signing credentials are configured.
+          </li>
+          <li>
+            <strong>The manifest and <code>install.sh</code> are not signed.</strong>{' '}
+            <code>/dl/manifest.json</code> and the <code>.sha256</code> files catch a broken
+            download, not a swapped one. The script's own protection is the Sigstore check
+            described above. <code>install.sh.sig</code> does not exist.
+          </li>
+          <li>
+            <strong>The <code>.vsa.json</code> files are plain JSON</strong>, not signed
+            envelopes: a record of the pipeline's own verify result, not proof you can check.
+          </li>
+          <li>
+            <strong>APT and DNF metadata</strong> will be signed with an OpenPGP key held in AWS
+            KMS, through the release signer. Nothing is published there yet (see the table
+            above).
+          </li>
+        </ul>
+        <p className={styles.muted}>
+          <strong>What it proves:</strong> who built the binary, from which commit, and that the
+          release passed its policy. <strong>What it doesn't prove:</strong> that the code is free
+          of defects, or that the release runner was uncompromised.
+        </p>
+      </section>
+
+      <section className={styles.section} id="verify">
+        <Heading as="h2" className={styles.sectionTitle}>
+          Verify your download
+        </Heading>
+        <p className={styles.sectionHint}>
+          Three checks, each stronger than the last. The commands are filled in for{' '}
+          {target ? <code>{target.name}</code> : 'a Linux or macOS archive'}.
+          {unixBinaries.length > 1 && (
+            <>
+              {' '}
+              Switch archive:{' '}
+              <select
+                className={styles.pick}
+                aria-label="Archive to verify"
+                value={target?.name ?? ''}
+                onChange={(e) => {
+                  const f = unixBinaries.find((b) => b.name === e.target.value);
+                  setPick(f ? `${f.os}-${f.arch}` : null);
+                }}>
+                {unixBinaries.map((f) => (
+                  <option key={f.name} value={f.name}>
+                    {PLATFORM_LABEL[`${f.os}-${f.arch}`] ?? f.name}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+        </p>
+
+        <Heading as="h3" className={styles.subTitle}>
+          1. SHA-256
+        </Heading>
+        <p className={styles.sectionHint}>
+          Confirms the archive matches the published checksum. The <code>.sha256</code> file also
+          lists the attestation files, so the command picks out the archive's own line. On Linux,{' '}
+          <code>sha256sum -c -</code> works in place of <code>shasum -a 256 -c -</code>.
+        </p>
+        {cmds ? <CopyCmd cmd={cmds.sum} /> : <p className={styles.status}>Loading…</p>}
+
+        <Heading as="h3" className={styles.subTitle}>
+          2. Sigstore signature
+        </Heading>
+        <p className={styles.sectionHint}>
+          Needs <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a>.
+          This checks the signature on the extracted binary and its Rekor log entry. The identity
+          pattern accepts the workflow run at this version's tag or on <code>main</code>:
+          v4.10.0 was signed from a run on <code>main</code>.
+        </p>
+        {cmds ? <CopyCmd cmd={cmds.sig} /> : null}
+
+        <Heading as="h3" className={styles.subTitle}>
+          3. Build provenance against the release policy
+        </Heading>
+        <p className={styles.sectionHint}>
+          Checks the binary against the signed policy and the two attestations. Run it with a{' '}
+          <code>cilock</code> you already trust, such as a prior install, and not the one you just
+          downloaded: a tampered binary can report success about itself. The verifier must be a
+          release-built cilock, which carries the platform Fulcio and TSA roots; a source build
+          stops with "must supply a public key, CA certificates, a verifier, or a cilock built with
+          embedded policy trust". <code>--platform-url ""</code> keeps it fully offline.
+        </p>
+        {cmds ? <CopyCmd cmd={cmds.prov} /> : null}
+        <p className={styles.muted} style={{marginTop: '0.6rem'}}>
+          Success ends with <code>Verification succeeded</code> and a line binding the binary's
+          SHA-256 to the <code>build</code> step. On Windows, extract <code>cilock.exe</code> from
+          the zip and use the <code>windows</code> files; cosign and cilock verify take it the
+          same way. Air-gapped variant with explicit trust roots:{' '}
+          <Link to="https://testifysec.com/docs/cilock/getting-started/verify-a-release-offline">
+            Verify a release offline
+          </Link>
+          . All the options, including macOS quarantine:{' '}
+          <Link to="https://testifysec.com/docs/cilock/getting-started/verify-the-cilock-binary">
+            Verify the cilock binary
+          </Link>
+          .
+        </p>
+      </section>
+
+      {/* Other releases: previous builds and pre-releases, de-emphasized. */}
       {others.length > 0 && (
         <section className={styles.section}>
           <Heading as="h2" className={styles.sectionTitle}>
             Other releases
           </Heading>
           <p className={styles.sectionHint}>
-            Previous builds and release candidates. Pre-releases are not the default install —
-            expand a version to grab a specific binary.
+            Previous builds and release candidates. Pre-releases are not the default install.
+            Expand a version to grab a specific archive; each has the same files beside it.
           </p>
           {others.map((v) => {
             const pre = isPre(v.version);
-            const base = `/dl/${v.version}`;
+            const vbase = `/dl/${v.version}`;
             const bins = v.files.filter((f) => isCilockFile(f.name) && f.os && f.arch);
             const day = v.released ? v.released.slice(0, 10) : '';
             return (
@@ -500,11 +628,10 @@ function DownloadInner(): React.ReactElement {
                 </summary>
                 <div className={styles.verFiles}>
                   {bins.map((f) => (
-                    <a key={f.name} href={`${base}/${f.name}`}>
+                    <a key={f.name} href={`${vbase}/${f.name}`}>
                       {PLATFORM_LABEL[`${f.os}-${f.arch}`] ?? `${f.os}-${f.arch}`}
                     </a>
                   ))}
-                  <a href={`${base}/checksums-sha256.txt`}>checksums</a>
                 </div>
               </details>
             );
@@ -512,124 +639,17 @@ function DownloadInner(): React.ReactElement {
         </section>
       )}
 
-      {/* Story 3 — verify what I downloaded. */}
-      <section className={styles.section}>
-        <Heading as="h2" className={styles.sectionTitle}>
-          Verify it's the real thing
-        </Heading>
-        <p className={styles.sectionHint}>
-          {headlinePre ? 'Release candidates are' : 'Stable releases are'} signed by the TestifySec{' '}
-          <strong>{verEnv}</strong> platform (Fulcio + RFC&nbsp;3161 TSA). This binary bakes in the
-          matching trust, so <code>cilock verify</code> needs no <code>--policy-*</code> flags — it
-          pulls the build's signed evidence from the platform and checks it against the release
-          policy published with the binary:
-        </p>
-        <CopyCmd
-          cmd={
-            mine
-              ? `tar xzf ${mine.name} cilock\ncurl -fsSLO https://cilock.dev${dlBase}/release-policy.json\ncilock verify ./cilock --policy release-policy.json --platform-url ${verPlatform} --enable-archivista`
-              : `tar xzf cilock-<version>-<os>-<arch>.tar.gz cilock\ncurl -fsSLO https://cilock.dev/dl/<version>/release-policy.json\ncilock verify ./cilock --policy release-policy.json --platform-url ${verPlatform} --enable-archivista`
-          }
-        />
-        <p className={styles.muted} style={{marginTop: '0.6rem'}}>
-          Release candidates are signed by the TestifySec <strong>staging</strong> platform; stable
-          releases are signed by the <strong>production</strong> platform, with short-lived certificates
-          rather than long-lived keys. The <code>--platform-url</code>{' '}
-          above is the <strong>{verEnv}</strong> platform that signed this release.
-        </p>
-        <div className={styles.verifyBox} style={{marginTop: '1rem'}}>
-          <strong>What that proves</strong>
-          <ul className={styles.trustPoints}>
-            <li>The binary was built by the official TestifySec release pipeline — the workflow's identity is bound into the signing certificate.</li>
-            <li>Signed by the <strong>TestifySec {verEnv} Platform Fulcio</strong>, chained to its Platform Root CA.</li>
-            <li>Countersigned by an <strong>RFC 3161 TSA</strong> — the short-lived signing cert verifies as valid at signing time, long after it expires.</li>
-            <li>It's byte for byte the artifact the publish gate verified against the signed release policy.</li>
-          </ul>
-          <p className={styles.muted} style={{marginTop: '0.75rem', marginBottom: 0}}>
-            <strong>What it doesn't prove:</strong> that the code is free of defects, or that the release
-            runner was uncompromised. It shows who built the binary, from what, and that the release passed its
-            policy.
-          </p>
-          <p className={styles.muted} style={{marginTop: '0.75rem', marginBottom: 0}}>
-            No <code>cilock</code> yet, or want an independent check?{' '}
-            <Link to="https://testifysec.com/docs/cilock/getting-started/verify-the-cilock-binary">
-              SHA-256 + openssl verification →
-            </Link>
-          </p>
-        </div>
-      </section>
-
-      {/* Story 3b — verify FULLY OFFLINE (no platform/tenant/Archivista). */}
-      {ver?.verification && (() => {
-        // Prefer the detected platform; else the first CILOCK binary that has
-        // envelopes (the manifest also carries jctl attestation entries).
-        const firstAtt = cilockAtts(ver)[0];
-        const offlinePlatform =
-          (platform && platform !== 'windows' && attFor(ver, platform) && platform) ||
-          (firstAtt && `${firstAtt.os}-${firstAtt.arch}`);
-        const att = offlinePlatform ? attFor(ver, offlinePlatform) : undefined;
-        const cmd = offlineVerifyCmd(ver, att, verPlatform);
-        const v = ver.verification;
-        if (!cmd) return null;
-        return (
-          <section className={styles.section}>
-            <Heading as="h2" className={styles.sectionTitle}>
-              Verify it offline (no platform needed)
-            </Heading>
-            <p className={styles.sectionHint}>
-              For air-gapped or zero-trust verifiers. Every proof travels with the release: the
-              per-binary DSSE attestation envelopes, the {verEnv} platform Fulcio + Root CA, and the
-              RFC&nbsp;3161 TSA chain. <code>cilock verify --platform-url ""</code> checks the binary
-              against the signed release policy using only those published files — no platform,
-              tenant, or Archivista access:
-            </p>
-            <CopyCmd cmd={cmd} />
-            <div className={styles.assetLinks} style={{marginTop: '0.9rem'}}>
-              <span className={styles.muted}>Verification material:</span>
-              {v.policy && <a href={`/${v.policy}`}>signed release policy</a>}
-              {v.fulcioRoots && <a href={`/dl/${v.fulcioRoots}`}>fulcio-roots.pem</a>}
-              {v.tsaChain && <a href={`/dl/${v.tsaChain}`}>tsa-chain.pem</a>}
-              {att?.envelopes.map((e) => (
-                <a key={e.file} href={`/dl/${e.file}`}>{base(e.file)}</a>
-              ))}
-            </div>
-            <p className={styles.muted} style={{marginTop: '0.6rem'}}>
-              Both the <code>source-git</code> and <code>build</code> envelopes are required — the
-              policy has both steps. Full walkthrough:{' '}
-              <Link to="https://testifysec.com/docs/cilock/getting-started/verify-a-release-offline">Verify a release offline →</Link>
-            </p>
-          </section>
-        );
-      })()}
-
-      {/* Story 4 — CI users. */}
-      <section className={styles.section}>
-        <Heading as="h2" className={styles.sectionTitle}>
-          In GitHub Actions
-        </Heading>
-        <p className={styles.sectionHint}>
-          Don't download in CI — use the Action. It fetches its own full-attestor binary at
-          runtime and wraps your commands.
-        </p>
-        <CopyCmd cmd={`- uses: aflock-ai/cilock-action@v1\n  with:\n    command: go build ./...`} />
-        <p className={styles.muted} style={{marginTop: '0.6rem'}}>
-          <Link to="https://testifysec.com/docs/cilock/tutorials/github-actions-pipeline">GitHub Actions pipeline tutorial →</Link>
-        </p>
-      </section>
-
-      {/* License — CI/lock is open source. */}
       <section className={styles.section}>
         <Heading as="h2" className={styles.sectionTitle}>
           License
         </Heading>
         <p className={styles.sectionHint}>
-          CI/lock is free and open source under the{' '}
-          <a href="https://github.com/aflock-ai/rookery/blob/main/LICENSE">
-            Apache License 2.0
-          </a>
-          . You can use, modify, and redistribute it — including building your own binary from{' '}
-          <Link to="https://testifysec.com/docs/cilock/ecosystem/rookery">rookery</Link>. The default release ships the{' '}
-          <code>file</code> and <code>fulcio</code> signers; everything else is opt-in.
+          CI/lock is open source under the{' '}
+          <a href="https://github.com/aflock-ai/rookery/blob/main/LICENSE">Apache License 2.0</a>.
+          You can build your own binary from{' '}
+          <Link to="https://testifysec.com/docs/cilock/ecosystem/rookery">rookery</Link>. The
+          default release ships the <code>file</code>, <code>fulcio</code> and <code>piv</code>{' '}
+          signers; everything else is opt-in.
         </p>
       </section>
 

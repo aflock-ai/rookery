@@ -255,7 +255,7 @@ details[open] > .verSummary::before {
   font-size: 0.9rem;
 }
 
-/* ── Release banner — share-optimized hero (trust + AI changelog recap) ─── */
+/* ── Release banner: version, date and install command ─── */
 .banner {
   position: relative;
   margin: 0 0 2.5rem;
@@ -317,65 +317,6 @@ details[open] > .verSummary::before {
   font-size: 0.9rem;
 }
 
-.trustRow {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 0.6rem;
-  list-style: none;
-  margin: 0 0 1.25rem;
-  padding: 0;
-}
-
-.trustRow li {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.3rem 0.75rem;
-  border-radius: 999px;
-  font-size: 0.85rem;
-  font-weight: 600;
-  background: color-mix(in srgb, var(--ifm-color-success) 11%, transparent);
-  border: 1px solid color-mix(in srgb, var(--ifm-color-success) 32%, transparent);
-}
-
-.check {
-  color: var(--ifm-color-success);
-  font-weight: 800;
-}
-
-.recap {
-  position: relative;
-  margin: 0 0 1.4rem;
-  padding: 0.1rem 0 0.1rem 1rem;
-  border-left: 3px solid var(--ifm-color-primary);
-}
-
-.recapLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  margin-bottom: 0.4rem;
-  font-size: 0.76rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--ifm-color-emphasis-600);
-}
-
-.aiSpark {
-  color: var(--ifm-color-primary);
-  font-size: 0.85rem;
-}
-
-.recapText {
-  margin: 0;
-  font-size: 1.08rem;
-  line-height: 1.5;
-  color: var(--ifm-color-emphasis-800);
-  max-width: 70ch;
-}
-
 .bannerActions {
   position: relative;
   display: flex;
@@ -389,31 +330,6 @@ details[open] > .verSummary::before {
   min-width: 260px;
 }
 
-.shareBtns {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.shareBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.6rem 0.95rem;
-  border-radius: 8px;
-  border: 1px solid var(--ifm-color-emphasis-300);
-  background: var(--ifm-background-surface-color);
-  color: var(--ifm-color-emphasis-800);
-  font-size: 0.85rem;
-  font-weight: 600;
-  text-decoration: none !important;
-  white-space: nowrap;
-}
-
-.shareBtn:hover {
-  border-color: var(--ifm-color-primary);
-  color: var(--ifm-color-primary);
-}
-
 @media (max-width: 640px) {
   .banner {
     padding: 1.4rem 1.25rem;
@@ -425,11 +341,27 @@ details[open] > .verSummary::before {
   .bannerActions .cmd {
     min-width: 100%;
   }
-  .shareBtns {
-    width: 100%;
-  }
-  .shareBtn {
-    flex: 1;
-    justify-content: center;
-  }
+    }
+
+.subTitle {
+  font-size: 1.05rem;
+  margin: 1.4rem 0 0.4rem;
+}
+
+.steps {
+  margin: 0 0 1rem;
+  padding-left: 1.2rem;
+}
+
+.steps li {
+  margin: 0.6rem 0;
+}
+
+.pick {
+  font: inherit;
+  padding: 0.15rem 0.4rem;
+  border: 1px solid var(--ifm-color-emphasis-300);
+  border-radius: 6px;
+  background: var(--ifm-background-surface-color);
+  color: inherit;
 }
