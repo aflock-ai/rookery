@@ -31,11 +31,25 @@ import (
 const (
 	TrustCacheKey = "cache-key"
 	TrustSecurity = "security"
+	// TrustUnverified is a projection of a trace whose tracer is not one this
+	// package knows, or that carries no coverage record. It is never security.
+	TrustUnverified = "unverified"
 )
 
 // GapNotSecurityGrade is on every cache-key read set, so a consumer that only
 // looks for a clean gap list still refuses it.
 const GapNotSecurityGrade = "not-security-grade"
+
+// Gap kinds a projection from a command-run trace adds, because those tracers
+// never recorded the thing. An empty Probes or Listings list would read as
+// "the command made none"; the gap says "not observed".
+const (
+	GapProbesUnobserved   = "probes-unobserved"
+	GapListingsUnobserved = "listings-unobserved"
+	GapDescentUnproven    = "descent-unproven"
+	GapCoverageMissing    = "coverage-missing"
+	GapCoverageIncomplete = "coverage-incomplete"
+)
 
 // Recorder names.
 const (
