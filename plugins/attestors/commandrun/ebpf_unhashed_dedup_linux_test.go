@@ -64,14 +64,15 @@ func dedupPass(t testing.TB, k int) time.Duration {
 // distinct paths it had failed to hash (1M opens: 74 s of tracer time at 5k
 // files, 232 s at 80k, 73% of the dispatcher in the scan). The per-event cost
 // must not depend on that count. A scan makes 16x the paths cost ~16x per event;
-// the bound below leaves room for cache effects and a noisy host.
+// the bound below (8x, best of 7) leaves room for cache effects and a
+// contended host, which pushed it to 4.2x in the merge queue ring.
 func TestUnhashedOpenDedupCostDoesNotGrowWithDistinctPaths(t *testing.T) {
 	if testing.Short() {
 		t.Skip("timing comparison")
 	}
 	best := func(k int) time.Duration {
 		b := time.Duration(1 << 62)
-		for i := 0; i < 3; i++ {
+		for i := 0; i < 7; i++ {
 			if d := dedupPass(t, k); d < b {
 				b = d
 			}
@@ -79,7 +80,7 @@ func TestUnhashedOpenDedupCostDoesNotGrowWithDistinctPaths(t *testing.T) {
 		return b
 	}
 	small, large := best(1000), best(16000)
-	if ratio := float64(large) / float64(small); ratio > 4 {
+	if ratio := float64(large) / float64(small); ratio > 8 {
 		t.Fatalf("per-event dedup cost %v at 16k distinct unhashed paths vs %v at 1k (%.1fx): it scales with the paths, not the events", large, small, ratio)
 	}
 }

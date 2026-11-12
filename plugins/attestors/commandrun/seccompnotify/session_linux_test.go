@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -112,5 +113,192 @@ func TestReaderFailureIsAGap(t *testing.T) {
 	_ = unix.Close(s.fd) // the reader now polls a bad descriptor
 	if _ = s.Wait(); s.Gaps()[GapCollectorFailed] == 0 {
 		t.Fatalf("a dead reader left no gap: %v", s.Gaps())
+	}
+}
+
+func has(evs []Event, kind, path string, write bool) bool {
+	for _, e := range evs {
+		if e.Kind == kind && e.Path == path && e.Write == write {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRecordsReadAndWriteOpens(t *testing.T) {
+	dir := tempDir(t)
+	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
+	if err := os.WriteFile(in, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := record(t, exec.Command("sh", "-c", "cat "+in+" > "+out))
+	if err != nil {
+		t.Fatalf("sh failed: %v", err)
+	}
+	if !has(s.Events(), "open", in, false) || !has(s.Events(), "open", out, true) {
+		t.Fatalf("want a read open of %s and a write open of %s, got %+v", in, out, s.Events())
+	}
+}
+
+func TestRelativePathResolvesAgainstTheCommandsDirectory(t *testing.T) {
+	dir := tempDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "rel.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("cat", "rel.txt")
+	cmd.Dir = dir
+	s, err := record(t, cmd)
+	if err != nil || !has(s.Events(), "open", filepath.Join(dir, "rel.txt"), false) {
+		t.Fatalf("relative open not resolved to %s (err=%v): %v", dir, err, s.Events())
+	}
+}
+
+// A probe of an absent path is the point of the recorder: the cache key must
+// change when that path later appears. The notification is entry-only, so the
+// record exists whether or not the path does.
+func TestRecordsAProbeOfAMissingPath(t *testing.T) {
+	missing := filepath.Join(tempDir(t), "not-there")
+	s, err := record(t, exec.Command("cat", missing))
+	if err == nil {
+		t.Fatal("cat of a missing file succeeded")
+	}
+	if !has(s.Events(), "open", missing, false) {
+		t.Fatalf("probe of a missing path not recorded: %v", s.Events())
+	}
+}
+
+func TestExecIsRecorded(t *testing.T) {
+	bin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true binary")
+	}
+	bin, _ = filepath.EvalSymlinks(bin)
+	s, rerr := record(t, exec.Command(bin))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	for _, e := range s.Events() {
+		if e.Kind == "exec" && e.Path == bin {
+			return
+		}
+	}
+	t.Fatalf("no exec event for %s: %v", bin, s.Events())
+}
+
+// A tracee killed while the recorder holds its notification must not hang Wait.
+func TestTraceeDeathDoesNotHangWait(t *testing.T) {
+	s := start(t, exec.Command("sh", "-c", "kill -9 $$")) // start may Skip, so not in the goroutine
+	done := make(chan error, 1)
+	go func() { done <- s.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a SIGKILLed shell reported success")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Wait hung after the tracee died")
+	}
+}
+
+func TestStartRefusesBadCommands(t *testing.T) {
+	withFiles := exec.Command("true")
+	withFiles.ExtraFiles = []*os.File{os.Stdin}
+	for name, cmd := range map[string]*exec.Cmd{
+		"missing command": exec.Command("sn-no-such-command-anywhere"),
+		"ExtraFiles":      withFiles,
+	} {
+		if _, err := Start(cmd); err == nil {
+			t.Errorf("%s: Start accepted it", name)
+		}
+	}
+}
+
+// The shim hands the listener over a socket with a receive timeout, which a signal
+// interrupts instead of restarting; a signal-heavy parent must still get the listener.
+func TestRecvListenerSurvivesSignals(t *testing.T) {
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(pair[0]) }()
+	tid := make(chan int, 1)
+	got := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		tid <- unix.Gettid()
+		fd, err := recvListener(pair[0], 15*time.Second)
+		if err == nil {
+			_ = unix.Close(fd)
+		}
+		got <- err
+	}()
+	target := <-tid
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = unix.Tgkill(os.Getpid(), target, unix.SIGURG)
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if err := unix.Sendmsg(pair[1], []byte{0}, unix.UnixRights(0), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = unix.Close(pair[1])
+	if err := <-got; err != nil {
+		t.Fatalf("recvListener under signals: %v", err)
+	}
+}
+
+// Where a listener already exists (a container runtime's, or this very test's),
+// seccomp refuses a second with EBUSY: Start must say unsupported, and a test
+// that starts a session must skip, not hang. Run the hang-prone test inside a session.
+func TestNestedStartSkipsRatherThanHangs(t *testing.T) {
+	inner := exec.Command(os.Args[0], "-test.run=^TestTraceeDeathDoesNotHangWait$", "-test.v")
+	var out bytes.Buffer
+	inner.Stdout = &out
+	outer := start(t, inner)
+	done := make(chan error, 1)
+	go func() { done <- outer.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("inner test failed: %v\n%s", err, &out)
+		}
+		if !strings.Contains(out.String(), "--- SKIP: TestTraceeDeathDoesNotHangWait") {
+			t.Fatalf("the inner test should skip under a session, got:\n%s", &out)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the inner test hung instead of skipping")
+	}
+}
+
+// An interruption just before the deadline must not buy a whole new timeout.
+func TestRecvListenerStaysWithinItsBudgetUnderSignals(t *testing.T) {
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(pair[0]); _ = unix.Close(pair[1]) }()
+	tid := make(chan int, 1)
+	took := make(chan time.Duration, 1)
+	go func() {
+		runtime.LockOSThread()
+		tid <- unix.Gettid()
+		begin := time.Now()
+		_, _ = recvListener(pair[0], 300*time.Millisecond)
+		took <- time.Since(begin)
+	}()
+	target := <-tid
+	time.Sleep(250 * time.Millisecond) // one interruption just before the deadline
+	_ = unix.Tgkill(os.Getpid(), target, unix.SIGURG)
+	if d := <-took; d < 300*time.Millisecond || d > 450*time.Millisecond {
+		t.Fatalf("a 300ms handshake budget took %v under signals", d)
 	}
 }

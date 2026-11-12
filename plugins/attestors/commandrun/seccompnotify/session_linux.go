@@ -75,6 +75,7 @@ const (
 	workers           = 4
 	drainLimit        = 2 * time.Second
 	hupGrace          = 200 * time.Millisecond
+	recvTimeout       = 15 * time.Second // how long the shim has to hand over the listener
 )
 
 type named struct {
@@ -133,7 +134,7 @@ func Start(cmd *exec.Cmd) (*Session, error) {
 		return nil, err
 	}
 	_ = child.Close()
-	fd, err := recvListener(parentEnd)
+	fd, err := recvListener(parentEnd, recvTimeout)
 	_ = unix.Close(parentEnd)
 	if err != nil {
 		_ = cmd.Process.Kill()
@@ -151,11 +152,26 @@ func Start(cmd *exec.Cmd) (*Session, error) {
 }
 
 // recvListener reads the listener from the shim, or why it could not make one.
-func recvListener(sock int) (int, error) {
-	_ = unix.SetsockoptTimeval(sock, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 15})
+// budget bounds the whole wait, signals included.
+func recvListener(sock int, budget time.Duration) (int, error) {
 	buf := make([]byte, 512)
 	oob := make([]byte, unix.CmsgSpace(4))
-	n, oobn, _, _, err := unix.Recvmsg(sock, buf, oob, unix.MSG_CMSG_CLOEXEC)
+	var n, oobn int
+	var err error
+	// A receive with a timeout is never restarted after a signal, so EINTR is
+	// routine: retry with only the time that is left (a zero timeout means forever).
+	for end := time.Now().Add(budget); ; {
+		left := max(time.Until(end), time.Millisecond)
+		tv := unix.NsecToTimeval(left.Nanoseconds())
+		_ = unix.SetsockoptTimeval(sock, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv)
+		if n, oobn, _, _, err = unix.Recvmsg(sock, buf, oob, unix.MSG_CMSG_CLOEXEC); err != unix.EINTR {
+			break
+		}
+		if !time.Now().Before(end) {
+			err = unix.EAGAIN
+			break
+		}
+	}
 	if err != nil {
 		return -1, fmt.Errorf("seccompnotify: shim: %w", err)
 	}
