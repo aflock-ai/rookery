@@ -690,12 +690,32 @@ var consumedSubjects = append(slices.DeleteFunc(slices.Clone(seedDenylist), func
 
 // lookupOnlySubjects are subject keys that exist to find evidence and never
 // vouch for their value.
-var lookupOnlySubjects = []SeedDenylistEntry{
+var lookupOnlySubjects = append([]SeedDenylistEntry{
 	{Attestor: "oci", Prefix: "imagemanifest:", Note: "derived from a product file; a copied public manifest is not proof the step built that image"},
 	{Attestor: traceCompanionSubject, Prefix: traceCompanionSubject, Note: "the sha256 a command-run/v0.3 skeleton names for its trace companion; it finds the companion and vouches for nothing"},
 	{Attestor: "command-run", Prefix: traceCompanionSubject, Note: "the same key, as the command-run plugin spells it: the companion is signed under its own type, never the collection's"},
 	{Attestor: "dagger", Prefix: "dagger:", Note: "a Dagger check's input content key; it finds earlier evidence for the same content and vouches for nothing"},
 	{Attestor: "editor-extensions", Prefix: "editor-extension:", Note: "an installed editor extension's tree digest; it finds every machine carrying that tree and vouches for nothing"},
+}, complianceEvidenceBindings()...)
+
+// complianceEvidenceBindings are the compliance-evidence keys that bind a
+// record to what it is about. Evidence about a commit, PR, repository, account
+// or control finds that record's other evidence; a policy that passed over a
+// screenshot must never vouch for the commit or account the screenshot shows.
+// Only compliance-evidence:<path>, the embedded bytes, vouches.
+func complianceEvidenceBindings() []SeedDenylistEntry {
+	const attestor = "compliance-evidence"
+	assets := []string{"commitsha", "repo", "pr", "accountid", "github-org", "google-domain", "cloudflare-account", "saas-org"}
+	out := make([]SeedDenylistEntry, 0, 3+len(assets))
+	out = append(out,
+		SeedDenylistEntry{Attestor: attestor, Prefix: "compliance-control:", Note: "the control the evidence supports; finds every record for it"},
+		SeedDenylistEntry{Attestor: attestor, Prefix: "audit:", Note: "the audit engagement; finds every record for it"},
+		SeedDenylistEntry{Attestor: attestor, Prefix: "attestation:", Note: "a cited attestation's gitoid; finds the evidence that cites it"},
+	)
+	for _, asset := range assets {
+		out = append(out, SeedDenylistEntry{Attestor: attestor, Prefix: asset + ":", Note: "an asset the evidence is about, not something it produced"})
+	}
+	return out
 }
 
 // SubjectVouches reports whether a collection statement subject, named as

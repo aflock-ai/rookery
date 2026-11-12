@@ -8,6 +8,7 @@
   "/attestors/base-ancestry": "/docs/cilock/attestors/base-ancestry",
   "/attestors/buildpacks": "/docs/cilock/attestors/buildpacks",
   "/attestors/command-run": "/docs/cilock/attestors/command-run",
+  "/attestors/compliance-evidence": "/docs/cilock/attestors/compliance-evidence",
   "/attestors/configuration": "/docs/cilock/attestors/configuration",
   "/attestors/cred-leak": "/docs/cilock/attestors/cred-leak",
   "/attestors/dagger": "/docs/cilock/attestors/dagger",

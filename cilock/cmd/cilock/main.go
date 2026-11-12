@@ -24,6 +24,7 @@ import (
 	_ "github.com/aflock-ai/rookery/plugins/attestors/buildpacks"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/change-approval"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/commandrun"
+	_ "github.com/aflock-ai/rookery/plugins/attestors/compliance-evidence"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/configuration"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/credential-use"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/dagger"

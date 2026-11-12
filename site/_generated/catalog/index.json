@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 164,
-  "withDoc": 68,
+  "count": 165,
+  "withDoc": 69,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -572,6 +572,19 @@
       "predicateType": "https://aflock.ai/attestations/command-run/v0.3",
       "runType": "execute",
       "hasDoc": false
+    },
+    {
+      "name": "compliance-evidence",
+      "source": "attestor-backed",
+      "categories": [
+        "compliance-scan"
+      ],
+      "primaryCategory": "compliance-scan",
+      "description": "The cilock compliance-evidence attestor embeds audit evidence (screenshots, API exports, documents) in a signed attestation, bound to the controls, audit and assets it supports.",
+      "emitsFormats": [],
+      "predicateType": "https://testifysec.com/attestations/compliance-evidence/v0.1",
+      "runType": "postproduct",
+      "hasDoc": true
     },
     {
       "name": "configuration",

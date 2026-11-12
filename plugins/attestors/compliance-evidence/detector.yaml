@@ -1,0 +1,54 @@
+apiVersion: cilock.detection/v0.1
+name: compliance-evidence
+description: "Stores audit evidence (screenshots, API exports, documents) inside the signed attestation: each file named in the run's compliance-evidence.json manifest must be a product of the same run, and its exact bytes, sha256, media type, source and capture time are embedded."
+
+category: [compliance-scan]
+
+# Explicit only. Evidence collection is a deliberate act tied to a named
+# control, so the attestor never fires on its own.
+pre:
+  match:
+    env_set: CILOCK_COMPLIANCE_EVIDENCE
+
+contract:
+  tier: extended
+  predicate_type: https://testifysec.com/attestations/compliance-evidence/v0.1
+  run_type: postproduct
+  exports: true
+  stability:
+    level: stable
+    notes: >-
+      Items, their bytes and digests, and every binding come from the run's
+      products and flags, so the same capture yields the same items and
+      subjects. collectedAt is the attestor's own clock.
+    volatile_fields: [collectedAt]
+  subjects:
+    - prefix: "compliance-evidence:"
+      description: "each embedded file by its manifest path, digested by the sha256 of its exact bytes (vouches for the evidence itself)"
+    - prefix: "compliance-control:"
+      description: "each control the evidence answers, digested by sha256 of the control name (lookup-only)"
+    - prefix: "audit:"
+      description: "the audit the evidence was collected for, digested by sha256 of its name (lookup-only)"
+    - prefix: "commitsha:"
+      description: "a commit the evidence is about, digested by sha256 of the id as github-review spells it (lookup-only)"
+    - prefix: "repo:"
+      description: "an owner/repo the evidence is about, digested by sha256 of that string (lookup-only)"
+    - prefix: "pr:"
+      description: "a pull request the evidence is about; the digest is sha256 of the PR number alone, matching github-review (lookup-only)"
+    - prefix: "accountid:"
+      description: "an AWS account the evidence is about, digested as aws-iid digests it (lookup-only)"
+    - prefix: "github-org:"
+      description: "a GitHub organization the evidence is about (lookup-only)"
+    - prefix: "google-domain:"
+      description: "a Google Workspace domain the evidence is about (lookup-only)"
+    - prefix: "cloudflare-account:"
+      description: "a Cloudflare account the evidence is about (lookup-only)"
+    - prefix: "saas-org:"
+      description: "a vendor:org-id SaaS organization the evidence is about (lookup-only)"
+    - prefix: "attestation:"
+      description: "a cited attestation by gitoid, digested by sha256 of the gitoid string (lookup-only)"
+  schema_required: true
+  credentials: []
+
+llm_hints:
+  on_match: "Compliance evidence requested: cilock run --step <name> -a compliance-evidence --attestor-compliance-evidence-control '<control>' -- <capture command that writes compliance-evidence.json and the files it lists>."

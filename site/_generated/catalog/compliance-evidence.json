@@ -1,0 +1,80 @@
+{
+  "name": "compliance-evidence",
+  "source": "attestor-backed",
+  "description": "The cilock compliance-evidence attestor embeds audit evidence (screenshots, API exports, documents) in a signed attestation, bound to the controls, audit and assets it supports.",
+  "title": "compliance-evidence",
+  "sidebarPosition": 63,
+  "examplesRepo": null,
+  "categories": [
+    "compliance-scan"
+  ],
+  "primaryCategory": "compliance-scan",
+  "upstream": null,
+  "gates": [
+    "pre"
+  ],
+  "recommendedTrace": "off",
+  "triggers": [
+    {
+      "gate": "pre",
+      "kind": "env_set",
+      "value": "CILOCK_COMPLIANCE_EVIDENCE"
+    }
+  ],
+  "emitsFormats": [],
+  "emittedBy": [],
+  "warnings": [],
+  "llmHints": {
+    "on_match": "Compliance evidence requested: cilock run --step <name> -a compliance-evidence --attestor-compliance-evidence-control '<control>' -- <capture command that writes compliance-evidence.json and the files it lists>."
+  },
+  "predicateType": "https://testifysec.com/attestations/compliance-evidence/v0.1",
+  "runType": "postproduct",
+  "defaultOn": false,
+  "runExample": null,
+  "detectionCommand": "CILOCK_COMPLIANCE_EVIDENCE=1 cilock plan --format=json -- echo hi",
+  "positiveSetup": "Set env var CILOCK_COMPLIANCE_EVIDENCE (any value)",
+  "negativeSetup": "Run with env var CILOCK_COMPLIANCE_EVIDENCE UNSET",
+  "docSections": [
+    {
+      "slug": "overview",
+      "title": "Overview",
+      "markdown": "Stores audit evidence inside the signed attestation, so the evidence itself is kept in Archivista, not only its digest. Each record names the controls it supports, the audit it belongs to, and the systems and changes it is about."
+    },
+    {
+      "slug": "what-it-captures",
+      "title": "What it captures",
+      "markdown": "## What it captures\n\nThe command cilock wraps captures the evidence and writes a manifest, `compliance-evidence.json` by default, that lists each file. For every manifest entry the attestor:\n\n1) refuses the entry if the file is not a product of the same run;\n2) re-hashes the file and refuses it if it changed after the run recorded its digest;\n3) embeds the exact bytes (base64 in JSON) with their sha256, media type and size.\n\nFields:\n\n- `controls[]`: the controls the evidence supports, as `<framework>:<id>`, for example `soc2:CC8.1` or `secureframe:Code integration testing`.\n- `audit`: the audit engagement, for example `soc2-2026`.\n- `request`: the auditor's request, verbatim.\n- `assets[]`: `type` and `id` of each system or change the evidence is about.\n- `references[]`: gitoids of other attestations the evidence cites.\n- `collectedAt`: when the attestor read the evidence, RFC 3339 UTC.\n- `items[]`: `path`, `kind` (`screenshot`, `api-response`, `document`, `file`), `source` (the URL or the exact command), `title`, `description`, `capturedAt`, `mediaType`, `size`, `sha256`, `content`.\n\nThe attestor records evidence. It does not decide whether a control passes; write that rule in policy."
+    },
+    {
+      "slug": "when-to-use",
+      "title": "When to use",
+      "markdown": "## When to use\n\nWhen an auditor needs evidence that a tool or a web console cannot export in a signed form: console screenshots, admin-API responses, configuration exports. Run the capture command under `cilock run`, so the same signed record shows the command that captured the evidence and the bytes it produced."
+    },
+    {
+      "slug": "flags",
+      "title": "Flags",
+      "markdown": "## Flags\n\n- `--attestor-compliance-evidence-control`: control the evidence supports. Repeatable; at least one is required.\n- `--attestor-compliance-evidence-audit`: audit engagement.\n- `--attestor-compliance-evidence-request`: the auditor's request.\n- `--attestor-compliance-evidence-asset`: `type=id`. Repeatable. Types: `commitsha`, `repo`, `pr` (`<owner>/<repo>#<number>`), `accountid` (AWS), `github-org`, `google-domain`, `cloudflare-account`, `saas-org` (`<vendor>:<org id>`). Other types are refused, because a misspelled type would bind to nothing.\n- `--attestor-compliance-evidence-reference`: gitoid of a cited attestation. Repeatable.\n- `--attestor-compliance-evidence-manifest`: manifest product path. Default `compliance-evidence.json`.\n- `--attestor-compliance-evidence-max-bytes`: most evidence bytes to embed. Default 2,949,120 bytes (2.8 MiB): base64 grows the bytes by a third, so this is the most raw evidence whose encoding fits under cilock's 4 MiB statement limit with 256 KiB left for item metadata and subjects. Above it the run fails; evidence is never truncated."
+    },
+    {
+      "slug": "output-shape",
+      "title": "Output shape",
+      "markdown": "## Output shape\n\nSubjects, each with a sha256 digest:\n\n- `compliance-evidence:<path>`: digest of the file's bytes, to find the record that holds one exact file.\n- `compliance-control:<control>`, `audit:<audit>`, `attestation:<gitoid>`: digest of the value, to find every record for one control, audit or cited attestation.\n- `<type>:<id>` for each asset: digest of the id. `commitsha:`, `repo:` and `pr:` use the keys and digests of the `github-review` attestor (for `pr:` the digest is of the number alone), and `accountid:` matches `aws-iid`, so evidence joins those records."
+    },
+    {
+      "slug": "gotchas",
+      "title": "Gotchas",
+      "markdown": "## Gotchas\n\n- Evidence is embedded, so envelopes grow with it. A full-page screenshot of a long page is 1 to 1.5 MB, so capture one or two pages per run.\n- A screenshot proves what the browser showed to the signed-in user at capture time. It does not prove the page was not altered in the browser before capture. Pair it with an `api-response` item for the same setting where an API exists.\n- `capturedAt` comes from the capture command. `collectedAt` and the signature timestamp come from cilock."
+    },
+    {
+      "slug": "cli-example",
+      "title": "CLI example",
+      "markdown": "## CLI example\n\n```sh\ncilock run --step soc2-pr-9278 -d out -a compliance-evidence -a github-review \\\n  --attestor-github-review-pr 9278 \\\n  --attestor-compliance-evidence-control 'secureframe:Code integration testing' \\\n  --attestor-compliance-evidence-audit soc2-2026 \\\n  --attestor-compliance-evidence-asset pr=testifysec/judge#9278 \\\n  --attestor-compliance-evidence-asset repo=testifysec/judge \\\n  -- node compliance/scripts/capture-evidence.mjs --out out \\\n     --url https://github.com/testifysec/judge/pull/9278 \\\n     --exec 'pr.json=gh api repos/testifysec/judge/pulls/9278'\n```"
+    },
+    {
+      "slug": "see-also",
+      "title": "See also",
+      "markdown": "## See also\n\n- [`github-review`](./github-review): signed snapshot of a commit's pull request reviews.\n- [Catalog row](../reference/attestor-catalog)"
+    }
+  ],
+  "hasDoc": true
+}

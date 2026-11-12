@@ -35,6 +35,8 @@ var notPresetAttestors = map[string]string{
 	"change-approval": "in cilock since its first PR (docs/design/planned/policy-drafting.md section 6, judge); " +
 		"like design-signoff, the follow-up that adds it to this preset with its catalog entries and output " +
 		"contract removes this line.",
+	"compliance-evidence": "in cilock since its first PR; like change-approval, the follow-up that adds it " +
+		"to this preset with its catalog entries and output contract removes this line.",
 	"design-signoff": "in cilock since its first PR (#16593, design-signoff-attestation.md PR A); " +
 		"the follow-up that adds it to this preset with its catalog entries and output contract " +
 		"removes this line.",
