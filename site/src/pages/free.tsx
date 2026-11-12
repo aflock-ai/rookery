@@ -4,6 +4,7 @@ import Layout from '@theme/Layout';
 import Heading from '@theme/Heading';
 import { fireConversion } from '../lib/adsConversions';
 import { PLATFORM_SIGNUP_URL } from '../lib/platform';
+import { pushgateHref } from '../data/pushgate-links';
 import styles from './index.module.css';
 import f from './free.module.css';
 
@@ -38,7 +39,7 @@ export default function FreePage(): React.ReactElement {
           <div className={styles.sectionInner}>
             <Heading as="h2" className={styles.sectionTitle}>Keep going from the same evidence.</Heading>
             <div className={f.laneGrid}>
-              <div className={f.feature}><Heading as="h3" className={f.featureTitle}>Check the push with Pushgate.</Heading><p className={f.featureBody}>Require evidence before a push enters your repository through the gate.</p><Link to="https://pushgate.dev/pricing">Explore Pushgate plans →</Link></div>
+              <div className={f.feature}><Heading as="h3" className={f.featureTitle}>Check the push with Pushgate.</Heading><p className={f.featureBody}>Require evidence before a push enters your repository through the gate.</p><Link to={pushgateHref("/pricing", "free")}>Explore Pushgate plans →</Link></div>
               <div className={f.feature}><Heading as="h3" className={f.featureTitle}>Manage trust with the platform.</Heading><p className={f.featureBody}>Manage repository gates, policies, and evidence across your team. Connect technical test results to compliance controls.</p><Link to="https://testifysec.com/pricing">Explore platform plans →</Link></div>
             </div>
             <p className={styles.sectionLede}>Current plan limits and commercial terms live on the product pricing pages. CI/lock’s open-source license does not require a paid platform plan.</p>

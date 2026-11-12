@@ -16,6 +16,7 @@ import (
 
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/config"
+	"github.com/aflock-ai/rookery/cilock/internal/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -311,6 +312,7 @@ func printLoginResult(out io.Writer, url, pushgateOrigin string, cred *auth.Cred
 	if pushgateOrigin != "" {
 		_, _ = fmt.Fprintf(out, "\n%s\nThen paste this prompt into your coding agent (Claude Code, Codex, or similar):\n\n%s\n",
 			auth.PushgateConnectLine(pushgateOrigin), auth.PushgateAgentPrompt(pushgateOrigin))
+		_, _ = fmt.Fprintf(out, "\n%s\n", auth.PushgateTryLine(pushgateOrigin, !telemetry.OptedOut()))
 	}
 	if cred.ProductID != "" {
 		lead := "Next, wrap your build so cilock records its first attestation:"

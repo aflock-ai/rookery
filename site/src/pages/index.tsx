@@ -8,6 +8,7 @@ import useBaseUrl from "@docusaurus/useBaseUrl";
 import CastPlayer from "../components/CastPlayer";
 import styles from "./index.module.css";
 import {productFamily} from "../data/product-family.generated";
+import {pushgateHref} from "../data/pushgate-links";
 
 function Hero() {
   return (
@@ -142,7 +143,8 @@ function ConnectedProducts() {
               </span>
               <Heading as="h3">{product.job}</Heading>
               <p>{product.description}</p>
-              <Link to={product.id === "cilock" ? "https://testifysec.com/docs/cilock/getting-started/installation" : product.href}>
+              <Link to={product.id === "cilock" ? "https://testifysec.com/docs/cilock/getting-started/installation"
+                : product.id === "pushgate" ? pushgateHref(product.href, "home") : product.href}>
                 {product.id === "cilock" ? "Get started" : product.cta} →
               </Link>
             </article>

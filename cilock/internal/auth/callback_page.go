@@ -37,6 +37,19 @@ func PushgateConnectLine(origin string) string {
 	return "Next: connect a repository at " + origin + "/ to gate its pushes."
 }
 
+// PushgateTryLine is the one quiet line after the Pushgate next step: the
+// no-account demo, for someone with no repository ready to connect. tagged adds
+// the campaign parameters pushgate.dev's own visit counter reads; it is false
+// when the person opted out of usage telemetry (CILOCK_NO_TELEMETRY or
+// DO_NOT_TRACK), so an opted-out login prints the bare link.
+func PushgateTryLine(origin string, tagged bool) string {
+	link := origin + "/try"
+	if tagged {
+		link += "?utm_source=cilock&utm_medium=cli&utm_campaign=login"
+	}
+	return "No repository ready? See a gated push first, no account needed: " + link
+}
+
 // PushgateAgentPrompt is the prompt a human pastes into their coding agent. It
 // is the sentence Pushgate's own connect page hands out
 // (jade/factory/edge/git/connect.js setupPrompt), pointed at the generic setup

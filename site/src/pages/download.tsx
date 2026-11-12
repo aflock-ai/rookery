@@ -5,6 +5,7 @@ import Heading from '@theme/Heading';
 import Link from '@docusaurus/Link';
 import TrustCenter from '../components/TrustCenter';
 import {fireConversion} from '../lib/adsConversions';
+import {pushgateHref} from '../data/pushgate-links';
 import styles from './download.module.css';
 
 // CI/lock binaries are distributed ONLY from cilock.dev (Cloudflare R2 + the /dl
@@ -272,6 +273,20 @@ function DownloadInner(): React.ReactElement {
             PowerShell recipe in the install docs
           </Link>{' '}
           downloads it and checks the SHA-256 before extracting.
+        </p>
+      </section>
+
+      <section className={styles.section} id="gate-your-agent">
+        <Heading as="h2" className={styles.sectionTitle}>
+          Next: gate your coding agent's pushes
+        </Heading>
+        <p className={styles.sectionHint}>
+          Pushgate stands between a coding agent and GitHub. It refuses a push that cilock did not
+          sign, and it checks the evidence cilock recorded against your policy before the push
+          reaches the repository. Watch one gated push in a sandbox first. It needs no account.
+        </p>
+        <p>
+          <Link to={pushgateHref('/try', 'download')}>Try Pushgate with no account →</Link>
         </p>
       </section>
 

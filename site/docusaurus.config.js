@@ -3,6 +3,7 @@
 import {themes as prismThemes} from 'prism-react-renderer';
 import path from 'node:path';
 import documentationRoutes from './docs-redirects.json';
+import {pushgateHref} from './src/data/pushgate-links.js';
 import {movedRoute} from './functions/_lib/redirect-map.ts';
 
 /** Webpack alias so MDX/TSX can `import data from '@catalog/<name>.json'`. */
@@ -377,7 +378,7 @@ const config = {
             title: 'Ecosystem',
             items: [
               {label: 'TestifySec Platform', href: 'https://www.testifysec.com/product/'},
-              {label: 'Pushgate', href: 'https://pushgate.dev/'},
+              {label: 'Pushgate', href: pushgateHref('/', 'footer')},
               {label: 'All documentation', href: 'https://www.testifysec.com/docs/'},
               {label: 'aflock', href: 'https://aflock.ai'},
               {label: 'Rookery', href: 'https://github.com/aflock-ai/rookery'},

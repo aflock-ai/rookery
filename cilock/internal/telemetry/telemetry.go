@@ -75,6 +75,11 @@ import (
 // this exact token.
 var endpoint = "https://analytics.testifysec.com/cli/t"
 
+// OptedOut reports the person's usage-telemetry opt-out. Other output that
+// would help attribute a visit (campaign parameters on a printed link) honors
+// it too.
+func OptedOut() bool { return optedOut() }
+
 func optedOut() bool {
 	for _, k := range []string{"CILOCK_NO_TELEMETRY", "DO_NOT_TRACK"} {
 		switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {

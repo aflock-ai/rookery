@@ -132,3 +132,32 @@ func TestPrintLoginResultEscapesIDsInEvidenceURL(t *testing.T) {
 		t.Fatalf("want %q in:\n%s", want, out.String())
 	}
 }
+
+// One quiet line points a login with no repository ready at the no-account
+// demo. The campaign parameters are dropped for a person who opted out of
+// usage telemetry, and a platform with no Pushgate prints no such line.
+func TestPrintLoginResultOffersTheDemoOnOneLine(t *testing.T) {
+	for _, tc := range []struct {
+		optOut string
+		want   string
+	}{
+		{"", "https://pushgate.dev/try?utm_source=cilock&utm_medium=cli&utm_campaign=login\n"},
+		{"1", "https://pushgate.dev/try\n"},
+	} {
+		t.Setenv("CILOCK_NO_TELEMETRY", tc.optOut)
+		t.Setenv("DO_NOT_TRACK", "")
+		var out bytes.Buffer
+		printLoginResult(&out, config.DefaultPlatformURL, "https://pushgate.dev", &auth.Credential{
+			AuthMode: auth.AuthModeBrowser, TenantID: "t-1", ProductID: "p-1",
+		})
+		got := out.String()
+		if strings.Count(got, "/try") != 1 || !strings.Contains(got, "no account needed: "+tc.want) {
+			t.Fatalf("opt-out %q: want one demo line ending %q:\n%s", tc.optOut, tc.want, got)
+		}
+	}
+	var none bytes.Buffer
+	printLoginResult(&none, "https://judge.internal.example", "", &auth.Credential{AuthMode: auth.AuthModeBrowser, TenantID: "t-1"})
+	if strings.Contains(none.String(), "/try") {
+		t.Fatalf("a platform without Pushgate was sent to the demo:\n%s", none.String())
+	}
+}
