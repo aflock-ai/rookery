@@ -150,27 +150,38 @@ func classifyEntry(e Entry, o Observed, changes []loweredChange) (Hit, bool) {
 }
 
 // matchedPaths lists, sorted and de-duplicated, the changed paths a pattern
-// hits. A malformed pattern hits every path.
+// hits. It records the path that matched: a rename's old path when only the
+// old path matched, the new path when it matched (alone or with the old one).
+// A malformed pattern hits every path, and records the new path.
 func matchedPaths(pattern string, malformed bool, original []Change, lowered []loweredChange) []string {
 	prefix := literalPrefix(pattern)
 	seen := map[string]struct{}{}
 	var matched []string
 	for i, ch := range original {
-		if ch.Path == "" || (!malformed && !globHits(pattern, prefix, lowered[i].path, lowered[i].old)) {
+		if ch.Path == "" {
 			continue
 		}
-		if _, dup := seen[ch.Path]; !dup {
-			seen[ch.Path] = struct{}{}
-			matched = append(matched, ch.Path)
+		hit := ch.Path
+		if !malformed {
+			newHit := globHit(pattern, prefix, lowered[i].path)
+			if !newHit && !globHit(pattern, prefix, lowered[i].old) {
+				continue
+			}
+			if !newHit {
+				hit = ch.OldPath
+			}
+		}
+		if _, dup := seen[hit]; !dup {
+			seen[hit] = struct{}{}
+			matched = append(matched, hit)
 		}
 	}
 	sort.Strings(matched)
 	return matched
 }
 
-func globHits(pattern, prefix, path, old string) bool {
-	return (path != "" && strings.HasPrefix(path, prefix) && buildinputs.MatchGlob(pattern, path)) ||
-		(old != "" && strings.HasPrefix(old, prefix) && buildinputs.MatchGlob(pattern, old))
+func globHit(pattern, prefix, path string) bool {
+	return path != "" && strings.HasPrefix(path, prefix) && buildinputs.MatchGlob(pattern, path)
 }
 
 // literalPrefix is the part of a pattern before its first metacharacter. Every

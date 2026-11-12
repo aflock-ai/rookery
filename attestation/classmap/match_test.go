@@ -254,3 +254,32 @@ func TestLiteralPrefixOnlySkipsCertainMisses(t *testing.T) {
 		}
 	}
 }
+
+// A hit records the path that matched. A rename out of a pattern's area
+// matched on its OLD path, so naming the new path ("auth/** matched misc/l.go")
+// points a reader at a file the pattern does not cover.
+func TestMatchedPathIsThePathThatMatched(t *testing.T) {
+	rename := func(from, to string) Observed {
+		return Observed{Complete: true, Changes: []Change{{Path: to, OldPath: from, Status: "R"}}}
+	}
+	cases := []struct {
+		name    string
+		pattern string
+		obs     Observed
+		want    []string
+	}{
+		{"rename out: the old path matched", "auth/**", rename("auth/l.go", "misc/l.go"), []string{"auth/l.go"}},
+		{"rename in: the new path matched", "docs/**", rename("misc/a.md", "docs/a.md"), []string{"docs/a.md"}},
+		{"rename within: both match, the new path is recorded", "auth/**", rename("auth/a.go", "auth/b.go"), []string{"auth/b.go"}},
+		{"case: the original spelling is recorded", "auth/**", rename("Auth/L.go", "misc/l.go"), []string{"Auth/L.go"}},
+		{"malformed pattern: every change, new path", "a/{b,c}", rename("x/old.go", "y/new.go"), []string{"y/new.go"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := ClassMap{Entries: []Entry{{Pattern: c.pattern, Classes: []string{"k"}}}}.Classify(c.obs)
+			if len(got.Hits) != 1 || !reflect.DeepEqual(got.Hits[0].MatchedPaths, c.want) {
+				t.Fatalf("hits %+v, want matched_paths %v", got.Hits, c.want)
+			}
+		})
+	}
+}

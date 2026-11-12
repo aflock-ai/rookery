@@ -1,5 +1,5 @@
 {
- "spec": "expected is the JSON of ClassMap{entries}.Classify(observed); compare as JSON values. Pattern and paths are lower-cased A-Z only before matching; a pattern that is empty, starts with '/', has an empty, '.' or '..' segment, a malformed segment or a brace or a [! sequence matches every changed path (none, none hit); a change list without complete=true hits every class-bearing entry. Glob: * and ? within a segment, [..] classes ([^a] negates), ** as a whole segment for any number of segments.",
+ "spec": "expected is the JSON of ClassMap{entries}.Classify(observed); compare as JSON values. Pattern and paths are lower-cased A-Z only before matching; a pattern that is empty, starts with '/', has an empty, '.' or '..' segment, a malformed segment or a brace or a [! sequence matches every changed path (none, none hit); a change list without complete=true hits every class-bearing entry. Glob: * and ? within a segment, [..] classes ([^a] negates), ** as a whole segment for any number of segments. matched_paths lists the path that matched: the old path of a rename when only the old path matched, otherwise the new path (both matching records the new path).",
  "vectors": [
   {
    "name": "no_entries",
@@ -183,7 +183,7 @@
       ],
       "reason": "match",
       "matched_paths": [
-       "misc/l.go"
+       "auth/l.go"
       ],
       "matched_count": 1
      }
@@ -1005,6 +1005,47 @@
      }
     ],
     "map_digest": "sha256:042686a01603496e5250215ef47ffca0b05b961838e364f2d3421b0b67d921ab"
+   }
+  },
+  {
+   "name": "rename_matching_both_records_new_path",
+   "entries": [
+    {
+     "pattern": "**/l.go",
+     "classes": [
+      "critical"
+     ]
+    }
+   ],
+   "observed": {
+    "complete": true,
+    "changes": [
+     {
+      "path": "misc/l.go",
+      "status": "R",
+      "old_path": "auth/l.go"
+     }
+    ]
+   },
+   "expected": {
+    "incomplete": false,
+    "classes": [
+     "critical"
+    ],
+    "hits": [
+     {
+      "pattern": "**/l.go",
+      "classes": [
+       "critical"
+      ],
+      "reason": "match",
+      "matched_paths": [
+       "misc/l.go"
+      ],
+      "matched_count": 1
+     }
+    ],
+    "map_digest": "sha256:8c568a52cb4c9bc0095640599695cc84c1c5a52bf4da54eba449e5341f35e2c9"
    }
   }
  ]
