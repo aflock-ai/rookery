@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Node 22.18+ strips TypeScript types on import; dist.ts has no relative imports.
-import { contentTypeFor, manifestResponse, repoKey, serveDownload, serveRepoObject, serveRootObject } from './dist.ts';
+import { contentTypeFor, isDownloadPagePath, logDownloadPageView, manifestResponse, repoKey, serveDownload, serveRepoObject, serveRootObject, signHubEvent } from './dist.ts';
 
 const manifest = { schema: 1, latest: 'v1.2.0', versions: [{ version: 'v1.2.0', files: [] }] };
 
@@ -285,4 +285,63 @@ test('repository file names carry specific content types', () => {
   })) {
     assert.equal(contentTypeFor(name), type, name);
   }
+});
+
+// cilock.dev /download page visits reach salespot as a signed, identity-free
+// counter event (kind=event, type=pv_download), next to the binary downloads
+// logDownload already relays. Nothing about the visitor rides along.
+function hubContext(env) {
+  const pending = [];
+  return { ctx: { env, waitUntil: (p) => pending.push(p) }, pending };
+}
+
+test('isDownloadPagePath matches the download page only', () => {
+  for (const p of ['/download', '/download/']) assert.equal(isDownloadPagePath(p), true, p);
+  for (const p of ['', '/', '/downloads', '/download/x', '/docs/download', '/dl/latest/cilock', '/DOWNLOAD']) {
+    assert.equal(isDownloadPagePath(p), false, p);
+  }
+});
+
+test('logDownloadPageView posts one signed identity-free event', async () => {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push({ url, init }); return new Response(null, { status: 202 }); };
+  try {
+    const { ctx, pending } = hubContext({ CILOCK_ANALYTICS_HUB_KEY: 'k', CILOCK_ANALYTICS_HUB: 'https://hub.example/ingest/web' });
+    logDownloadPageView(ctx);
+    await Promise.all(pending);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://hub.example/ingest/web');
+    const body = calls[0].init.body;
+    assert.deepEqual(JSON.parse(body), { source: 'cilock.dev', kind: 'event', type: 'pv_download', path: '/download' });
+    const sig = calls[0].init.headers['X-Ingest-Signature'];
+    const ts = Number(/^t=(\d+),v1=[0-9a-f]{64}$/.exec(sig)?.[1]);
+    assert.equal(sig, await signHubEvent('k', body, ts), 'the signature must cover these exact bytes');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('logDownloadPageView sends nothing without the hub key and swallows hub failures', async () => {
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; throw new Error('hub down'); };
+  try {
+    const off = hubContext({});
+    logDownloadPageView(off.ctx);
+    assert.equal(off.pending.length, 0);
+    const down = hubContext({ CILOCK_ANALYTICS_HUB_KEY: 'k' });
+    logDownloadPageView(down.ctx);
+    await Promise.all(down.pending);
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// /cl/e imports '../_lib/dist' without an extension, so its wiring is checked
+// by source: only a human page view of the download page is relayed.
+test('/cl/e relays human /download page views only', () => {
+  const src = readFileSync(new URL('../cl/e.ts', import.meta.url), 'utf8');
+  assert.match(src, /if \(rec\.type === 'pv' && botClass === 'human' && isDownloadPagePath\(rec\.path\)\) logDownloadPageView\(context\);/);
 });

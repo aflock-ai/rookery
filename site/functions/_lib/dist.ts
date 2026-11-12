@@ -223,13 +223,43 @@ export function logDownload(
   });
 
   console.log(`DOWNLOAD ${JSON.stringify({ asset, version: rec.version, endpoint })}`);
+  relayHubEvent(context, body, 'DOWNLOAD');
+}
 
+/**
+ * The download page itself. cilock.dev serves it at /download (Docusaurus,
+ * with or without the trailing slash). Exact match: the path comes from the
+ * beacon body, so anything looser would count other pages.
+ */
+export function isDownloadPagePath(path: string): boolean {
+  return path === '/download' || path === '/download/';
+}
+
+/**
+ * Relay one human /download page view to salespot as an AGGREGATE counter
+ * event (kind=event, type=pv_download), so salespot can show download-page
+ * visits per day next to the binary downloads logDownload reports. Like
+ * logDownload it carries NO visitor identity: no visitor/session id, no IP, no
+ * user agent, no referer. Fixed body, fire-and-forget, never blocks the page.
+ */
+export function logDownloadPageView(context: { env: Env; waitUntil: (p: Promise<unknown>) => void }): void {
+  const body = JSON.stringify({
+    source: 'cilock.dev',
+    kind: 'event',
+    type: 'pv_download',
+    path: '/download',
+  });
+  relayHubEvent(context, body, 'DOWNLOAD_PAGE');
+}
+
+/** Sign and POST one hub event in the background; failures are logged, never thrown. */
+function relayHubEvent(context: { env: Env; waitUntil: (p: Promise<unknown>) => void }, body: string, tag: string): void {
   const secret = context.env.CILOCK_ANALYTICS_HUB_KEY;
   if (!secret) {
-    console.log('DOWNLOAD_HUB_SKIP CILOCK_ANALYTICS_HUB_KEY unset; download not reported');
+    console.log(`${tag}_HUB_SKIP CILOCK_ANALYTICS_HUB_KEY unset; event not reported`);
     return;
   }
-
+  const endpoint = context.env.CILOCK_ANALYTICS_HUB || ANALYTICS_HUB_DEFAULT;
   context.waitUntil(
     signHubEvent(secret, body)
       .then((signature) =>
@@ -240,7 +270,7 @@ export function logDownload(
         }),
       )
       .then(() => undefined)
-      .catch((e) => console.log(`DOWNLOAD_HUB_ERR ${String(e)}`)),
+      .catch((e) => console.log(`${tag}_HUB_ERR ${String(e)}`)),
   );
 }
 

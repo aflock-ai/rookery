@@ -15,8 +15,9 @@
 import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie } from '../_lib/signals';
 import { BEACON_MAX_BYTES, UA_MAX, beaconEvent, beaconFromAllowedOrigin, boundedId, boundedText, readBoundedBody } from '../_lib/beacon';
 import { beaconAllowed } from '../_lib/store';
+import { type Env as HubEnv, isDownloadPagePath, logDownloadPageView } from '../_lib/dist';
 
-interface Env {
+interface Env extends HubEnv {
   ANALYTICS?: AnalyticsEngineDataset;
   DB?: D1Database;
 }
@@ -74,6 +75,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   };
 
   console.log(`EVENT ${JSON.stringify(rec)}`);
+
+  // Download-page visits also go to salespot as an identity-free daily count,
+  // next to the binary downloads logDownload reports. This beacon fires 'pv'
+  // on the first load AND on every in-app route change, so it sees visits that
+  // arrive by clicking through the site; _middleware.ts only sees full loads,
+  // and relaying from both would count a direct load twice.
+  if (rec.type === 'pv' && botClass === 'human' && isDownloadPagePath(rec.path)) logDownloadPageView(context);
 
   if (context.env.ANALYTICS) {
     context.env.ANALYTICS.writeDataPoint({
