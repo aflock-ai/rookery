@@ -65,7 +65,8 @@ def decodeEnvelope (j : Json) : Except String Envelope := do
   let subjects ← (← arr j "subjects").toList.mapM fun s => do
     pure (⟨← (← field s "name").getStr?, ⟨← (← field s "alg").getStr?, ← (← field s "value").getStr?⟩⟩ : Subject)
   let attestors ← (← arr j "attestors").toList.mapM fun a => do
-    pure (⟨← (← field a "type").getStr?, ← (← field a "body").getNat?, none⟩ : Attestor)
+    pure (⟨← (← field a "type").getStr?, ← (← field a "body").getNat?,
+      (field a "commitHash" >>= (·.getStr?)).toOption⟩ : Attestor)
   let sigs ← (← arr j "sigs").toList.mapM fun s => do
     pure (⟨.key (← (← field s "key").getStr?), ← (← field s "ok").getBool?, []⟩ : Sig)
   let c : Collection :=
@@ -86,6 +87,8 @@ def decodeCase (j : Json) : Except String (Hardening × Policy × CilockPolicy.O
   let o : CilockPolicy.Options :=
     { now := natD oj "now" 0, seeds := ← strs oj "seeds", maxFanout := natD oj "maxFanout" 0,
       requireAll := boolD oj "requireAll" false, enforceUntracked := !warn,
+      -- WithCommitBinding: absent is the unbound verify.
+      commit := (field oj "commit" >>= (·.getStr?)).toOption,
       -- The engine's EquivalentTypes pairs, computed by the Go test. Absent
       -- means the exact gate; a test that forgets it disagrees on the
       -- legacy-spelling pinned case.

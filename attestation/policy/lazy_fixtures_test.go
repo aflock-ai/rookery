@@ -47,11 +47,14 @@ const (
 // product leaves, so one type covers both the plain-gate shapes and the
 // artifactsFrom chain shapes.
 type lazyAttestor struct {
-	AttName   string `json:"name"`
-	AttType   string `json:"type"`
-	materials map[string]cryptoutil.DigestSet
-	products  map[string]attestation.Product
-	inline    bool
+	AttName string `json:"name"`
+	AttType string `json:"type"`
+	// CommitHash is a git attestor's commithash; empty is omitted, as an
+	// attestor that is not git carries none.
+	CommitHash string `json:"commithash,omitempty"`
+	materials  map[string]cryptoutil.DigestSet
+	products   map[string]attestation.Product
+	inline     bool
 }
 
 func (a *lazyAttestor) Name() string                                   { return a.AttName }

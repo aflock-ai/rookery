@@ -13,6 +13,7 @@ import CilockPolicy.BoundProof
 import CilockPolicy.NonVacuity
 import CilockPolicy.Draft
 import CilockPolicy.TypeEqv
+import CilockPolicy.CommitSpelling
 
 namespace CilockPolicy
 
@@ -26,6 +27,10 @@ namespace CilockPolicy
 #print axioms legacy_spelling_meets
 #print axioms upgrade_one_way
 #print axioms exact_gate_refuses_legacy
+#print axioms CommitSpelling.witness_git_binds
+#print axioms CommitSpelling.witness_git_other_commit_refuses
+#print axioms CommitSpelling.future_git_is_not_git
+#print axioms CommitSpelling.exact_reading_refuses_witness_git
 #print axioms NonVacuity.assumptions_inhabited
 #print axioms NonVacuity.unscoped_tsaNotFuture_refuted
 -- Theorem 2

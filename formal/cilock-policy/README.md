@@ -60,7 +60,7 @@ go test ./attestation/policy -run 'TestFormal(Differential|Holdout)'   # from th
 ```
 
 A clean build (`rm -rf .lake/build && lake build`) takes **13.3 s wall** (measured 2026-09-24) on an
-M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 80
+M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 89
 results. Every one lists only `propext`, `Quot.sound` and `Classical.choice`.
 
 Every Go citation is a `-- cite: <path>:<start>-<end> sha256:<hex>` line at the
@@ -84,7 +84,7 @@ hand-copied flag list: such a list missed EnforceAllowedUntracked, and the test
 then agreed with a model that ignored the flag. The engine runs for
 real from the verified source's output down. The source (DSSE and the subject
 guard) is a fake that applies the same two rules. It uses raw-key signers
-only, and a fixed three-module Rego catalog mirrored in `Main.lean`. Every case carries the engine's spelling relation (`diffTypeEqv`), and the random cases mix witness.dev and aflock.ai spellings of one type; `TestFormalDifferentialTypeEqv` pins the class cases against the engine's verdicts and checks that the model without the relation refuses the legacy spelling. The
+only, and a fixed three-module Rego catalog mirrored in `Main.lean`. Every case carries the engine's spelling relation (`diffTypeEqv`), and the random cases mix witness.dev and aflock.ai spellings of one type; `TestFormalDifferentialTypeEqv` pins the class cases against the engine's verdicts and checks that the model without the relation refuses the legacy spelling. Commit binding is in the differential too: about a third of random cases bind a commit (`WithCommitBinding`) and carry git attestors of every spelling naming the commit, another, or none; `TestFormalDifferentialCommitBinding` pins six verdicts against the engine. The source is the fake, so this exercises the engine's decoded-collection branch of `witnessCommitHashes`; the signed-payload branch (`signedCommitHashes`) is covered only by the engine's own tests. The
 engine ships the #9813 fix (#9860), so the reference is `--fix9813`
 (`verifyShipped`: the attestationsFrom ∪ artifactsFrom acyclicity validator,
 then the round-bounded fix). As a sensitivity check, the test requires the
@@ -133,6 +133,8 @@ compiles.
 | `Launder.lean`, `TrustCounterexamples.lean`, `LinkingCounterexamples.lean` | kernel-decided traces |
 | `Holdout.lean` | three real policies, encoded after the model |
 | `Bound9813.lean`, `BoundProof.lean` | the #9813 fix's round loop (1c49f05539): its bound for step lists in topological order, a counterexample outside the ordered validator, and the gap to the shipped one |
+| `TypeEqv.lean` | the gate's type spellings (`typeMeets`, `Options.typeEqv`) |
+| `CommitSpelling.lean` | commit binding across git spellings, by trace |
 | `Audit.lean` | `#print axioms` |
 | `Main.lean` | the differential-test entry point |
 
@@ -158,7 +160,7 @@ the kernel.
 | L6 | flood independence on the link graph | as Theorem 7 |
 | V1 | no arbitrary signer | literal form **refuted**: an all-`"*"` functionary passes the static validator and admits anyone from the root (`v1_all_star_admits_anyone`). Proved: under enforce there is no IMPLICIT wildcard (`listOk_nonvacuous`, `fValidate_enforce`); an empty list passes only for an absent field in a constraint that names the signer elsewhere (`listOk_empty_needs_pin`, `fp11_pinned_empty_admits`, `fp11_pinned_empty_forbids_email`). With a flag off: `r3_181_off_admits`, `r3_184_off_admits` |
 | V2 | hardening monotone | proved per functionary (`fValidate_mono`) and at verdict level for the monotone class (`hardening_monotone`). Benign counterexample with a timestamp constraint (`v2_timestamp_counterexample`) |
-| V3 | commit binding | proved for witnesses and externals (`commit_bound`, `external_commit_bound`) |
+| V3 | commit binding | proved for witnesses and externals (`commit_bound`, `external_commit_bound`). A git attestation is read under every spelling the engine resolves to git/v0.1 (`gitHashes` through `typeMeets`): the witness.dev alias binds, every git attestation must name the commit whatever its spelling, and git/v0.2 is not git (`CommitSpelling`). Before, the model read only the aflock.ai spelling, so it refused a witness.dev binding the engine accepts |
 | V4 | about only widens reach | proved: it changes no per-collection decision; outside v0.2 it is refused (`about_irrelevant`, `about_needs_v02`) |
 | V5 | lazy = eager | proved (`lazy_eq_eager`) |
 | V6 | allowedUntracked enforced | **holds since #9862** under EnforceAllowedUntracked (EnforcedHardening, the cilock CLI and Judge default): an untracked material refuses; warn passes it; a glob excuses it; `*` stays in one segment (`v6_untracked_material`). `a**a` does not excuse `a` (`v6_overlap_not_allowed`), which the engine matches since it left gobwas. requireAll holds (`requireAll_consumes`) |
@@ -211,6 +213,19 @@ RejectEmptyConstraintEmptyField is on by default. #9866 then set those lists to
   so the engine's refusal of a path that only cleans to a covered one is not
   modelled. `{…}`, `[…]` and `\` in its globs are literal here.
 - The per-round gate memo (#9860): it replays verdicts and changes none.
+- The gate's `collection.Errors` refusal (`step.go`) is covered, not missing:
+  every error `verifyCandidate` (`attestation/source/verified.go`) attaches
+  (signature failure, no passing verifier, the subject guard, an undecodable
+  signed payload) comes with no passed verifier, so `triage` already refuses
+  the collection. `authorized` cites that function by hash, so an error path
+  that kept its verifiers would fail `jade check formal-citations`.
+- The trace-companion refusal (`gateOneContext`, `ResolveTraces`): a
+  command-run/v0.3 collection whose companion trace cannot be loaded is
+  refused even though it verified. It is refusal-only for that collection,
+  but in the joint fixed point a refused collection is no longer a survivor,
+  so a downstream Rego gate no longer reads it. That is evidence going
+  missing, which the model's guarantees already exclude: they are about the
+  survivors, and the source chooses which evidence to return.
 - The SLSA provenance check (#9827, `checkSLSAProvenance`): a further
   refusal on a collection or external known by the pre-#9827
   `provenance/v1.0` type (by name), or on SLSA v1 provenance whose builder.id

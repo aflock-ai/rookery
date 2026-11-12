@@ -83,6 +83,18 @@ const (
 	diffJenkinsW   = "https://witness.dev/attestations/jenkins/v0.1"
 	diffCredLeak01 = "https://aflock.ai/attestations/cred-leak/v0.1"
 	diffCredLeak02 = "https://aflock.ai/attestations/cred-leak/v0.2"
+	// Git spellings for commit binding: the aflock.ai type, its witness.dev
+	// alias, and a future version that is not git (commit_binding.go).
+	diffGitA    = "https://aflock.ai/attestations/git/v0.1"
+	diffGitW    = "https://witness.dev/attestations/git/v0.1"
+	diffGitNext = "https://aflock.ai/attestations/git/v0.2"
+)
+
+// diffCommitK and diffCommitOther are full sha1 commit ids for commit
+// binding (WithCommitBinding refuses anything shorter).
+var (
+	diffCommitK     = strings.Repeat("ab", 20)
+	diffCommitOther = strings.Repeat("cd", 20)
 )
 
 // diffTypeEqv is the engine's spelling relation over every attestor type the
@@ -91,7 +103,7 @@ const (
 // own and never a hand-written copy.
 func diffTypeEqv() [][2]string {
 	var out [][2]string
-	for _, t := range []string{diffT0, diffT1, diffMarker, diffChain, diffJenkinsA, diffJenkinsW, diffCredLeak01, diffCredLeak02} {
+	for _, t := range []string{diffT0, diffT1, diffMarker, diffChain, diffJenkinsA, diffJenkinsW, diffCredLeak01, diffCredLeak02, diffGitA, diffGitW, diffGitNext} {
 		for _, s := range attestation.EquivalentTypes(t)[1:] {
 			out = append(out, [2]string{t, s})
 		}
@@ -157,6 +169,8 @@ type diffOptions struct {
 	RequireAll bool     `json:"requireAll"`
 	// TypeEqv is diffTypeEqv(); the model reads it as Options.typeEqv.
 	TypeEqv [][2]string `json:"typeEqv,omitempty"`
+	// Commit is WithCommitBinding's commit; empty is the unbound verify.
+	Commit string `json:"commit,omitempty"`
 }
 type diffSubject struct {
 	Name  string `json:"name"`
@@ -164,8 +178,9 @@ type diffSubject struct {
 	Value string `json:"value"`
 }
 type diffAttestor struct {
-	Type string `json:"type"`
-	Body int    `json:"body"`
+	Type       string `json:"type"`
+	Body       int    `json:"body"`
+	CommitHash string `json:"commitHash,omitempty"`
 }
 type diffSig struct {
 	Key string `json:"key"`
@@ -256,7 +271,7 @@ func diffSubjectMatches(subjects []diffSubject, seeds []string, hardenedGit bool
 func diffCVR(keys diffKeys, c diffCase, e diffEnvelope) source.CollectionVerificationResult {
 	atts := make([]attestation.CollectionAttestation, 0, len(e.Attestors)+1)
 	for _, a := range e.Attestors {
-		at := &lazyAttestor{AttName: "b" + strconv.Itoa(a.Body), AttType: a.Type}
+		at := &lazyAttestor{AttName: "b" + strconv.Itoa(a.Body), AttType: a.Type, CommitHash: a.CommitHash}
 		atts = append(atts, attestation.CollectionAttestation{Type: at.Type(), Attestation: at})
 	}
 	prods := map[string]attestation.Product{}
@@ -371,6 +386,9 @@ func diffGoVerdict(t *testing.T, keys diffKeys, c diffCase, streamed bool) bool 
 	if c.Options.RequireAll {
 		opts = append(opts, WithRequireAllArtifacts())
 	}
+	if c.Options.Commit != "" {
+		opts = append(opts, WithCommitBinding(c.Options.Commit))
+	}
 	pass, _, err := pol.Verify(context.Background(), opts...)
 	return err == nil && pass
 }
@@ -404,6 +422,10 @@ func diffRandomCase(r *mrand.Rand, keys diffKeys, i int) diffCase {
 		c.Options.MaxFanout = 1 + r.Intn(2)
 	}
 	c.Options.RequireAll = r.Intn(5) == 0
+	commits := []string{diffCommitK, diffCommitOther, ""}
+	if r.Intn(3) == 0 {
+		c.Options.Commit = diffCommitK
+	}
 	reqTypes := []string{diffT0, diffT1, diffJenkinsA, diffJenkinsW}
 	types := []string{diffT0, diffT1, diffMarker, diffJenkinsA, diffJenkinsW}
 	for s := 0; s < nSteps; s++ {
@@ -497,6 +519,12 @@ func diffRandomCase(r *mrand.Rand, keys diffKeys, i int) diffCase {
 		}
 		for a := 0; a < 1+r.Intn(3); a++ {
 			env.Attestors = append(env.Attestors, diffAttestor{Type: types[r.Intn(len(types))], Body: r.Intn(3)})
+		}
+		// Git attestors under every spelling, naming the bound commit,
+		// another, or none.
+		for g := 0; g < r.Intn(3); g++ {
+			gt := []string{diffGitA, diffGitW, diffGitNext}[r.Intn(3)]
+			env.Attestors = append(env.Attestors, diffAttestor{Type: gt, CommitHash: commits[r.Intn(len(commits))]})
 		}
 		env.Materials, env.Products = pathSets(), pathSets()
 		for s := 0; s < 1+r.Intn(2); s++ {
@@ -716,6 +744,59 @@ func TestFormalDifferentialTypeEqv(t *testing.T) {
 	exact.Options.TypeEqv = nil
 	if v := diffLeanVerdicts(t, []diffCase{exact}, "--fix9813"); v[0] != "false" {
 		t.Errorf("sensitivity: the exact-type model must refuse the legacy spelling, got %s", v[0])
+	}
+}
+
+// TestFormalDifferentialCommitBinding pins commit binding across git
+// spellings: each case states the engine's verdict, and the model must
+// agree. A witness.dev git attestation binds like the aflock.ai one; every git
+// attestation must name the commit whatever its spelling; a future git
+// version is not git; no git attestation is unbound. As a sensitivity check,
+// the model without the spelling relation must refuse the witness.dev case
+// the engine accepts, or the harness cannot see the relation in commit
+// binding at all.
+func TestFormalDifferentialCommitBinding(t *testing.T) {
+	keys := newDiffKeys(t, 1)
+	k, seed := keys.ids[0], hex64(0xaa)
+	mk := func(name string, atts ...diffAttestor) diffCase {
+		return diffCase{
+			Name: name,
+			Policy: diffPolicy{Expires: 1000, Keys: []string{k}, Steps: []diffStep{{
+				Name: "s0", Functionaries: []diffFunctionary{{KeyID: k}}, Atts: []diffAtt{{Type: diffT0, Gate: 0}},
+				ArtifactsFrom: []string{}, AttestationsFrom: []string{},
+			}}},
+			Options:   diffOptions{Now: 10, Seeds: []string{seed}, TypeEqv: diffTypeEqv(), Commit: diffCommitK},
+			Hardening: "enforce",
+			Evidence: []diffEnvelope{{
+				Ref: "r", Name: "s0", Subjects: []diffSubject{{Name: "x", Alg: "sha256", Value: seed}},
+				Attestors: append([]diffAttestor{{Type: diffT0}}, atts...), Materials: [][]interface{}{}, Products: [][]interface{}{},
+				Inline: true, Sigs: []diffSig{{Key: k, OK: true}},
+			}},
+		}
+	}
+	cases := []diffCase{
+		mk("aflock-git-binds", diffAttestor{Type: diffGitA, CommitHash: diffCommitK}),
+		mk("witness-git-binds", diffAttestor{Type: diffGitW, CommitHash: diffCommitK}),
+		mk("witness-git-other-commit-refuses", diffAttestor{Type: diffGitA, CommitHash: diffCommitK}, diffAttestor{Type: diffGitW, CommitHash: diffCommitOther}),
+		mk("future-git-is-not-git", diffAttestor{Type: diffGitNext, CommitHash: diffCommitK}),
+		mk("no-git-is-unbound"),
+		mk("empty-commithash-refuses", diffAttestor{Type: diffGitW}),
+	}
+	want := []bool{true, true, false, false, false, false}
+	lean := diffLeanVerdicts(t, cases, "--fix9813")
+	for i, c := range cases {
+		got := diffGoVerdict(t, keys, c, false)
+		if got != want[i] {
+			t.Errorf("%s: engine %v, pinned %v", c.Name, got, want[i])
+		}
+		if lean[i] != strconv.FormatBool(got) {
+			t.Errorf("%s: Go %v, Lean %s", c.Name, got, lean[i])
+		}
+	}
+	exact := cases[1]
+	exact.Options.TypeEqv = nil
+	if v := diffLeanVerdicts(t, []diffCase{exact}, "--fix9813"); v[0] != "false" {
+		t.Errorf("sensitivity: the exact-type model must refuse the witness.dev git binding, got %s", v[0])
 	}
 }
 

@@ -109,20 +109,36 @@ def anchorHits (seeds : List String) (c : Collection) : List String :=
 /-- payloadMatchesSubjects: at least one matchable signed subject's key is a seed. -/
 def anchored (seeds : List String) (c : Collection) : Bool := !(anchorHits seeds c).isEmpty
 
+/-- An attestor of type `a` meets a requirement for type `r`: the same type,
+    or `r` is a spelling the engine files `a` under (`Options.typeEqv`). The
+    engine registers each attestor under every `EquivalentTypes` spelling of
+    its type and looks the requirement up by its own type.
+    -- cite: attestation/policy/step.go:1124-1139 sha256:9d61aa8db2e2e8c86233453b4ab5ed671c3ee2b805b0b6640288caa20f7f7694
+    -/
+def typeMeets (o : Options) (a r : String) : Bool :=
+  a == r || o.typeEqv.contains (a, r)
+
 /-! ## Commit binding (`commit_binding.go`)
   -- cite: attestation/policy/commit_binding.go:117-161 sha256:759990ff6b7c845a5f64d9a74b44db17cd004635a671c3b0e59f7c358a2011b2
 -/
 
 def gitType : String := "https://aflock.ai/attestations/git/v0.1"
 
-def gitHashes (c : Collection) : List String :=
-  (c.attestors.filter (·.type == gitType)).map (·.commitHash.getD "")
+/-- The commithash of every git attestation, under every spelling the engine
+    resolves to git/v0.1 (`ResolveLegacyType`): the witness.dev alias too, and
+    no other type (a future git version is not git here). For git that class
+    is exactly `typeMeets o _ gitType`, since git/v0.1 has only the alias and
+    no rename, supersession or upgrade.
+    -- cite: attestation/policy/commit_binding.go:27-31 sha256:8eb1bf3478dda82814ea113e31171a3998cd4b98427c8ac60b2cf577c1f8c1a6
+    -/
+def gitHashes (o : Options) (c : Collection) : List String :=
+  (c.attestors.filter fun a => typeMeets o a.type gitType).map (·.commitHash.getD "")
 
 /-- Every git attestation names the commit, and there is at least one. -/
 def commitOk (o : Options) (c : Collection) : Bool :=
   match o.commit with
   | none => true
-  | some k => !(gitHashes c).isEmpty && (gitHashes c).all fun h => lower h == lower k
+  | some k => !(gitHashes o c).isEmpty && (gitHashes o c).all fun h => lower h == lower k
 
 /-! ## Rego context and the gate (`step.go`)
   -- cite: attestation/policy/step.go:671-1212 sha256:9372f9de4c6b5b605178ad1b2d91a3cba74684251da5605f3c33a22ce36eb9b0
@@ -139,15 +155,6 @@ deriving DecidableEq, Repr
 abbrev Rego := Nat → Attestor → Ctx → Bool
 /-- The opaque Rego + AI gate of an external attestation (bare predicate). -/
 abbrev RegoExt := Nat → Collection → Bool
-
-/-- An attestor of type `a` meets a requirement for type `r`: the same type,
-    or `r` is a spelling the engine files `a` under (`Options.typeEqv`). The
-    engine registers each attestor under every `EquivalentTypes` spelling of
-    its type and looks the requirement up by its own type.
-    -- cite: attestation/policy/step.go:1124-1139 sha256:9d61aa8db2e2e8c86233453b4ab5ed671c3ee2b805b0b6640288caa20f7f7694
-    -/
-def typeMeets (o : Options) (a r : String) : Bool :=
-  a == r || o.typeEqv.contains (a, r)
 
 /-- gateOneContext + gateBound: exact name, commit binding, a non-empty
     requirement list, every required type present (up to `typeMeets`), and

@@ -69,7 +69,7 @@ theorem commit_bound {rego : Rego} {regoExt : RegoExt} {h : Hardening} {p : Poli
     (hpass : verifyFixed rego regoExt h p o E = true) :
     ∃ α F, JointFixed rego h p o E α F ∧
       ∀ s ∈ p.steps, ∀ e ∈ F.get s.name,
-        gitHashes e.payload ≠ [] ∧ ∀ g ∈ gitHashes e.payload, lower g = lower k := by
+        gitHashes o e.payload ≠ [] ∧ ∀ g ∈ gitHashes o e.payload, lower g = lower k := by
   obtain ⟨_, α, F, hF, _, hall, _⟩ := verifyFixed_spec hpass
   refine ⟨α, F, hF, fun s hs e he => ?_⟩
   have hg := (hall s hs e he).gated
@@ -89,7 +89,7 @@ theorem commit_bound {rego : Rego} {regoExt : RegoExt} {h : Hardening} {p : Poli
 theorem external_commit_bound {regoExt : RegoExt} {h : Hardening} {p : Policy} {o : Options}
     {E : List Envelope} {x : External} {k : String} (hk : o.commit = some k) {e : Envelope}
     (he : e ∈ extPassed regoExt h p o E x) :
-    e.payload.isCollection = true ∧ gitHashes e.payload ≠ [] ∧ ∀ g ∈ gitHashes e.payload, lower g = lower k := by
+    e.payload.isCollection = true ∧ gitHashes o e.payload ≠ [] ∧ ∀ g ∈ gitHashes o e.payload, lower g = lower k := by
   simp only [extPassed, List.mem_filter, Bool.and_eq_true] at he
   have hb := he.2.1.1.2
   have hv := he.2.1.1.1.2
