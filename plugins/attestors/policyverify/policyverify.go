@@ -474,6 +474,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 	}
 
 	a.stepResults = stepResults
+	logExternalRejections(policyErr, accepted, externalResults)
 
 	a.VerificationSummary, err = verificationSummaryFromResults(ctx, a.policyEnvelope, stepResults, accepted, a.subjectDigestSets)
 	if err != nil {
@@ -489,6 +490,38 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 			attestation.DetectionError{Reason: "the FAILED verification summary is recorded"})
 	}
 	return nil
+}
+
+// logExternalRejections says which external was refused and why when the
+// verify failed without an error naming it. A rejected external the policy
+// does not require fails no verify by itself; the step that reads it does.
+func logExternalRejections(policyErr error, accepted bool, results map[string]policy.ExternalResult) {
+	if policyErr != nil || accepted {
+		return
+	}
+	for _, line := range externalRejectionLines(results) {
+		log.Error(line)
+	}
+}
+
+// externalRejectionLines names each external attestation the policy found and
+// refused, with the rule's own message, in external-name order.
+func externalRejectionLines(results map[string]policy.ExternalResult) []string {
+	names := make([]string, 0, len(results))
+	for name := range results {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var lines []string
+	for _, name := range names {
+		for _, r := range results[name].Unbound {
+			lines = append(lines, fmt.Sprintf("external attestation %q was found but is not bound to the commit: %v", name, r.Reason))
+		}
+		for _, r := range results[name].Rejected {
+			lines = append(lines, fmt.Sprintf("external attestation %q was rejected: %v", name, r.Reason))
+		}
+	}
+	return lines
 }
 
 func logStepResults(stepResults map[string]policy.StepResult) {

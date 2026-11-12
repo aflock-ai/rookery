@@ -136,6 +136,12 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 // Subjects names the head commit the way the review attestors do
 // ("commitsha:<id>", the id as a sha1 digest value), so evidence for the
 // commit finds the approval, and the observed changes by their digest.
+//
+// A sha1 head also gets "<Type>/commithash:<id>". That is the shape an
+// external attestation's commitSubject admits (it must end in "/commithash:"),
+// so a policy that declares commitSubject "<Type>/commithash:" finds the
+// approval when the verify is seeded by the commit (--subjects sha1:<head>).
+// The bare "commitsha:" name cannot be declared there.
 func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 	out := map[string]cryptoutil.DigestSet{}
 	if a.HeadCommit == "" {
@@ -146,6 +152,9 @@ func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 		hash = crypto.SHA256
 	}
 	out["commitsha:"+a.HeadCommit] = cryptoutil.DigestSet{cryptoutil.DigestValue{Hash: hash}: a.HeadCommit}
+	if hash == crypto.SHA1 {
+		out[Type+"/commithash:"+a.HeadCommit] = cryptoutil.DigestSet{cryptoutil.DigestValue{Hash: hash}: a.HeadCommit}
+	}
 	if a.ChangesDigest != "" {
 		out["changes:"+a.ChangesDigest] = cryptoutil.DigestSet{cryptoutil.DigestValue{Hash: crypto.SHA256}: a.ChangesDigest}
 	}
