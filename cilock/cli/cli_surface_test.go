@@ -44,7 +44,7 @@ func TestCLISurfaceSnapshotIsCurrent(t *testing.T) {
 	want, err := os.ReadFile(cliSurfaceFile)
 	require.NoError(t, err)
 	require.Equal(t, string(want), string(got),
-		"cli_surface.json is stale: regenerate with CILOCK_CLI_SURFACE_REGEN=1 and rebuild formal/cilock-cli")
+		"cli_surface.json is stale; fix: jade remote generate (or CILOCK_CLI_SURFACE_REGEN=1, then rebuild formal/cilock-cli)")
 }
 
 // TestCLISurfaceShape pins what the model relies on: valid JSON, the root

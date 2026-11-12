@@ -41,7 +41,7 @@ func TestMCPSurfaceSnapshotIsCurrent(t *testing.T) {
 	want, err := os.ReadFile(mcpSurfaceFile)
 	require.NoError(t, err)
 	require.Equal(t, string(want), string(got),
-		"mcp_surface.json is stale: regenerate with CILOCK_MCP_SURFACE_REGEN=1 and rebuild formal/cilock-cli")
+		"mcp_surface.json is stale; fix: jade remote generate (or CILOCK_MCP_SURFACE_REGEN=1, then rebuild formal/cilock-cli)")
 }
 
 // TestMCPSurfaceToolsCompareExactly is the negative control for the era

@@ -72,7 +72,7 @@ func TestCLISurfaceIsTheProvedOne(t *testing.T) {
 	h := fnv.New64a()
 	_, _ = h.Write(b)
 	require.Equal(t, cliSurfaceProvedDigest, fmt.Sprintf("%016x", h.Sum64()),
-		"cli_surface.json is not the snapshot formal/cilock-cli proved; regenerate Surface.lean and this file, then lake build")
+		"cli_surface.json is not the snapshot formal/cilock-cli proved; fix: jade remote generate (regenerates Surface.lean and this file), then lake build")
 }
 
 // TestCLISurfaceExceptionsHaveReasons names each allowed violation as a subtest.

@@ -134,7 +134,7 @@ func TestCommittedCatalogIsCurrent(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatal("docs/attestor-catalog.json is stale: regenerate it with " +
-			"`cd presets/all && GOWORK=off go run ./cmd/gen-catalog` (or `jade generate`) and commit it")
+			"`jade remote generate` (or `cd presets/all && GOWORK=off go run ./cmd/gen-catalog`) and commit it")
 	}
 }
 
