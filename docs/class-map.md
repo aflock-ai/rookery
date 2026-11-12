@@ -14,7 +14,8 @@ while the signed policy stays stable.
 | File format, `classmap.Parse`, `ClassMap.Digest` (package `attestation/classmap`) | available |
 | Matching changed paths against a map (`ClassMap.Classify`) | available |
 | A policy step that names a class (`appliesTo`, policy v0.3) and the engine option that applies it | available |
-| `cilock verify --class-map --changed-paths` | available |
+| `cilock verify --class-map --changed-paths` (change list derived from git) | available |
+| `cilock verify --unverified-changed-paths FILE` (caller-supplied list, warns, recorded as unverified) | available |
 
 ## File format
 
@@ -129,10 +130,46 @@ a step declares `appliesTo`.
 
 ```
 cilock verify -p policy.signed.json -k policy-pub.pem \
-  --class-map class-map.json --changed-paths changed.json ./artifact
+  --class-map class-map.json --changed-paths --subjects sha1:$(git rev-parse HEAD) ./artifact
 ```
 
-`changed.json` is the change under verification:
+`--changed-paths` takes no file. Verify computes the change list itself, from
+the git repository in the working directory, so the party being verified does
+not supply it:
+
+- base is the merge-base of `HEAD` and `--base-ref`; head is `HEAD`. Without
+  `--base-ref` the base ref is the remote default branch (`origin/HEAD`, else
+  `origin/main`, else `origin/master`).
+- The list comes from `git diff --raw -z -M base head`. Statuses are `A`, `M`,
+  `D`, `R` and `T`; a rename carries its old path, and a mode change shows as
+  `M`.
+- The list describes `HEAD`, so `HEAD` must be the commit under verification:
+  one `--subjects algorithm:hex` must name `HEAD` in full (`sha1:<40 hex>`, or
+  `sha256:<64 hex>` in a sha256 repository). Otherwise the list is incomplete.
+  This stops a checkout of the base from standing in for another commit.
+- Git configuration cannot narrow the list: verify runs `git diff` with
+  `--no-relative` and `--ignore-submodules=none`, so a subdirectory working
+  directory, `diff.relative` or `diff.ignoreSubmodules` change nothing. A
+  submodule update is a changed path.
+- The list is incomplete, so every class-scoped step is required, when
+  anything cannot be read: no repository, no `HEAD`, a base ref that does not
+  resolve, no merge-base (a shallow clone), a git failure or timeout, output
+  over 64 MiB, or a status this reader does not know. Verify logs the reason.
+- On the default branch itself `HEAD` is the base, so the list is empty and
+  complete. Name the parent with `--base-ref` (for example `HEAD~1`) when you
+  verify a commit that has already landed.
+
+Verify logs the map digest, where the change list came from, the classes
+touched and the steps it evaluated. With `--json` the verdict carries
+`changeList` (`source`, `baseRef`, `base`, `head`, `complete`, `count`, and
+`reason` when incomplete).
+
+### Supplying the list yourself
+
+```
+cilock verify -p policy.signed.json -k policy-pub.pem \
+  --class-map class-map.json --unverified-changed-paths changed.json ./artifact
+```
 
 ```json
 {"complete": true, "changes": [
@@ -141,12 +178,13 @@ cilock verify -p policy.signed.json -k policy-pub.pem \
 ]}
 ```
 
-Give both flags or neither. Without `"complete": true` every class-scoped step
-is required. Verify logs the map digest, the classes touched and the steps it
-evaluated. Neither file is trusted evidence of anything: a verifier that takes
-the change list from the party being verified decides nothing. Compute it from
-the commits being verified, for example with `git diff --name-status -M BASE
-HEAD`, and treat a diff you could not read in full as incomplete.
+This reads the file as given. The file is not evidence of anything: whoever
+writes it decides which steps run. Verify prints a warning and the verdict
+records `changeList.source` as `unverified`. Without `"complete": true` every
+class-scoped step is required. `--changed-paths` and `--unverified-changed-paths`
+cannot be combined, `--base-ref` applies only to `--changed-paths`, and either
+needs `--class-map`. The cilockd MCP `verify` tool refuses
+`--unverified-changed-paths`.
 
 ## The map digest
 

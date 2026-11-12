@@ -253,6 +253,11 @@ type VerifyVerdict struct {
 	// PlatformSigner says which identity, if any, an ALPS 2 node registration
 	// was judged against and which pin produced it. Set beside PlatformAnchor.
 	PlatformSigner *PlatformSignerReport `json:"platformSigner,omitempty"`
+	// ChangeList says where the change list behind class-scoped step selection
+	// came from: "derived" from the commits being verified, or "unverified"
+	// when the caller supplied it with --unverified-changed-paths. Absent when
+	// no class map was given.
+	ChangeList *ChangeListReport `json:"changeList,omitempty"`
 }
 
 // PlatformSignerReport names the signer source ("login-session",

@@ -188,7 +188,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		archivistaClient *archivista.Client
 		archivistaRec    *source.RecordingSource
 	)
-	classScope, err := classScopeFromFlags(vo)
+	classScope, changeList, err := classScopeFromFlags(ctx, vo)
 	if err != nil {
 		return err
 	}
@@ -472,7 +472,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	}
 
 	verifiedEvidence, verifyErr := workflow.Verify(ctx, policyEnvelope, verifiers, verifyOpts...)
-	logClassScope(classScope, verifiedEvidence.StepResults)
+	logClassScope(classScope, changeList, verifiedEvidence.StepResults)
 	if archivistaRec != nil {
 		for digest, body := range indexMaterialManifests(archivistaRec.Envelopes()) {
 			materialManifests[digest] = body
@@ -634,6 +634,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		verdict.Standards = guidance
 		verdict.PlatformAnchor = anchorReport
 		verdict.PlatformSigner = signerReport
+		verdict.ChangeList = changeList
 		if werr := writeVerifyVerdictJSON(os.Stdout, verdict); werr != nil {
 			log.Errorf("failed to emit JSON verify verdict: %v", werr)
 		}

@@ -16,6 +16,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,43 +33,92 @@ import (
 const (
 	classMapFileLimit      = 1 << 20
 	changedPathsFileLimit  = 64 << 20
-	classScopeFlagsMessage = "--class-map and --changed-paths must be given together"
+	classScopeFlagsMessage = "--class-map needs the change list: give --changed-paths (derived from the local git repository) or --unverified-changed-paths FILE"
+	bothChangeFlagsMessage = "--changed-paths and --unverified-changed-paths are mutually exclusive: a derived change list and a caller-supplied one cannot be combined"
+	baseRefMessage         = "--base-ref only applies with --changed-paths"
+	unverifiedWarning      = "UNVERIFIED change list: --unverified-changed-paths reads the changed paths from a file the party being verified can write, so it cannot establish which class-scoped steps are required. Use --changed-paths to derive the list from the commits being verified. The verify result records changeList.source=unverified"
 )
 
-// classScopeFromFlags reads the class map and the change list and returns the
-// class scope the policy engine needs. Neither flag set returns nil: a policy
-// with class-scoped steps is then refused by the engine, never read as "no
-// classes touched". Either file that cannot be read or parsed fails the verify.
-func classScopeFromFlags(vo options.VerifyOptions) (*policy.ClassScope, error) {
-	if vo.ClassMapPath == "" && vo.ChangedPathsPath == "" {
-		return nil, nil
+// warnUnverifiedChangeList is a variable so a test can capture the warning.
+var warnUnverifiedChangeList = func(msg string) { log.Warn(msg) }
+
+// classScopeFromFlags builds the class scope the policy engine needs from the
+// class map and the change list. --changed-paths derives the list from the
+// local git repository (base = merge-base of HEAD and --base-ref); the file
+// form is only reachable through --unverified-changed-paths, which warns and
+// is recorded in the returned report. No flag set returns nil: a policy with
+// class-scoped steps is then refused by the engine, never read as "no classes
+// touched". A map or file that cannot be read or parsed fails the verify; a
+// derived list that cannot be read in full is incomplete, so every class applies.
+func classScopeFromFlags(ctx context.Context, vo options.VerifyOptions) (*policy.ClassScope, *ChangeListReport, error) {
+	if err := checkClassScopeFlags(vo); err != nil {
+		return nil, nil, err
 	}
-	if vo.ClassMapPath == "" || vo.ChangedPathsPath == "" {
-		return nil, errors.New(classScopeFlagsMessage)
+	if vo.ClassMapPath == "" && !vo.ChangedPaths && vo.UnverifiedChangedPathsPath == "" {
+		return nil, nil, nil
 	}
 	mapBytes, err := readLimitedFile(vo.ClassMapPath, classMapFileLimit)
 	if err != nil {
-		return nil, fmt.Errorf("--class-map: %w", err)
+		return nil, nil, fmt.Errorf("--class-map: %w", err)
 	}
 	m, err := classmap.Parse(mapBytes)
 	if err != nil {
-		return nil, fmt.Errorf("--class-map %s: %w", vo.ClassMapPath, err)
+		return nil, nil, fmt.Errorf("--class-map %s: %w", vo.ClassMapPath, err)
 	}
-	changeBytes, err := readLimitedFile(vo.ChangedPathsPath, changedPathsFileLimit)
+	observed, report, err := changeListFromFlags(ctx, vo)
 	if err != nil {
-		return nil, fmt.Errorf("--changed-paths: %w", err)
+		return nil, nil, err
 	}
+	c := m.Classify(observed)
+	return &policy.ClassScope{Classes: c.Classes, Incomplete: c.Incomplete, MapDigest: c.MapDigest}, report, nil
+}
+
+// checkClassScopeFlags refuses the flag combinations that would let a
+// caller-supplied list stand in for a derived one, or name no change list.
+func checkClassScopeFlags(vo options.VerifyOptions) error {
+	haveList := vo.ChangedPaths || vo.UnverifiedChangedPathsPath != ""
+	switch {
+	case vo.ChangedPaths && vo.UnverifiedChangedPathsPath != "":
+		return errors.New(bothChangeFlagsMessage)
+	case vo.BaseRef != "" && !vo.ChangedPaths:
+		return errors.New(baseRefMessage)
+	case vo.ClassMapPath == "" && haveList:
+		return errors.New("--changed-paths and --unverified-changed-paths need --class-map")
+	case vo.ClassMapPath != "" && !haveList:
+		return errors.New(classScopeFlagsMessage)
+	}
+	return nil
+}
+
+// changeListFromFlags derives the change list from git (--changed-paths) or
+// reads the caller's file (--unverified-changed-paths, with a warning).
+func changeListFromFlags(ctx context.Context, vo options.VerifyOptions) (classmap.Observed, *ChangeListReport, error) {
+	if vo.ChangedPaths {
+		baseRef := vo.BaseRef
+		if baseRef == "" {
+			baseRef, _ = defaultBaseRef(ctx, ".")
+		}
+		observed, report := deriveChangedPaths(ctx, ".", baseRef, vo.AdditionalSubjects)
+		if report.Reason != "" {
+			log.Warnf("--changed-paths: change list incomplete, every class applies: %s (pass --base-ref to name the base)", report.Reason)
+		}
+		return observed, report, nil
+	}
+	warnUnverifiedChangeList(unverifiedWarning)
 	var observed classmap.Observed
+	changeBytes, err := readLimitedFile(vo.UnverifiedChangedPathsPath, changedPathsFileLimit)
+	if err != nil {
+		return observed, nil, fmt.Errorf("--unverified-changed-paths: %w", err)
+	}
 	dec := json.NewDecoder(bytes.NewReader(changeBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&observed); err != nil {
-		return nil, fmt.Errorf("--changed-paths %s: %w", vo.ChangedPathsPath, err)
+		return observed, nil, fmt.Errorf("--unverified-changed-paths %s: %w", vo.UnverifiedChangedPathsPath, err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("--changed-paths %s: unexpected data after the document", vo.ChangedPathsPath)
+		return observed, nil, fmt.Errorf("--unverified-changed-paths %s: unexpected data after the document", vo.UnverifiedChangedPathsPath)
 	}
-	c := m.Classify(observed)
-	return &policy.ClassScope{Classes: c.Classes, Incomplete: c.Incomplete, MapDigest: c.MapDigest}, nil
+	return observed, &ChangeListReport{Source: ChangeListUnverified, Complete: observed.Complete, Count: len(observed.Changes)}, nil
 }
 
 func readLimitedFile(path string, limit int64) ([]byte, error) {
@@ -89,7 +139,7 @@ func readLimitedFile(path string, limit int64) ([]byte, error) {
 
 // logClassScope records which class decided which steps ran: the map digest,
 // the classes touched, and the steps that were evaluated.
-func logClassScope(scope *policy.ClassScope, evaluated map[string]policy.StepResult) {
+func logClassScope(scope *policy.ClassScope, report *ChangeListReport, evaluated map[string]policy.StepResult) {
 	if scope == nil {
 		return
 	}
@@ -98,5 +148,12 @@ func logClassScope(scope *policy.ClassScope, evaluated map[string]policy.StepRes
 		steps = append(steps, name)
 	}
 	sort.Strings(steps)
-	log.Infof("class scope: map %s, classes %v, incomplete %t, steps evaluated %v", scope.MapDigest, scope.Classes, scope.Incomplete, steps)
+	source := ""
+	if report != nil {
+		source = report.Source
+		if report.Base != "" {
+			source += " " + report.Base + ".." + report.Head
+		}
+	}
+	log.Infof("class scope: map %s, change list %s, classes %v, incomplete %t, steps evaluated %v", scope.MapDigest, source, scope.Classes, scope.Incomplete, steps)
 }

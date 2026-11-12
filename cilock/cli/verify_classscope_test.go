@@ -16,6 +16,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,11 +49,12 @@ func TestClassScopeFromFlags(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			scope, err := classScopeFromFlags(options.VerifyOptions{ClassMapPath: m, ChangedPathsPath: writeTemp(t, "c.json", c.changes)})
+			scope, rep, err := classScopeFromFlags(context.Background(), options.VerifyOptions{ClassMapPath: m, UnverifiedChangedPathsPath: writeTemp(t, "c.json", c.changes)})
 			require.NoError(t, err)
 			require.Equal(t, c.classes, scope.Classes)
 			require.Equal(t, c.inc, scope.Incomplete)
 			require.Contains(t, scope.MapDigest, "sha256:")
+			require.Equal(t, ChangeListUnverified, rep.Source)
 		})
 	}
 }
@@ -61,19 +63,23 @@ func TestClassScopeFromFlagsRefusals(t *testing.T) {
 	m := writeTemp(t, "map.json", testClassMap)
 	c := writeTemp(t, "c.json", `{"complete":true,"changes":[]}`)
 
-	scope, err := classScopeFromFlags(options.VerifyOptions{})
+	scope, rep, err := classScopeFromFlags(context.Background(), options.VerifyOptions{})
 	require.NoError(t, err)
+	require.Nil(t, rep)
 	require.Nil(t, scope, "no flags: no scope, so the engine refuses a class-scoped policy")
 
 	for name, vo := range map[string]options.VerifyOptions{
-		"map only":      {ClassMapPath: m},
-		"changes only":  {ChangedPathsPath: c},
-		"missing map":   {ClassMapPath: filepath.Join(t.TempDir(), "nope"), ChangedPathsPath: c},
-		"bad map":       {ClassMapPath: writeTemp(t, "bad.json", `{"entries":[],"x":1}`), ChangedPathsPath: c},
-		"bad changes":   {ClassMapPath: m, ChangedPathsPath: writeTemp(t, "bad2.json", `{"complete":true,"changes":[],"x":1}`)},
-		"trailing data": {ClassMapPath: m, ChangedPathsPath: writeTemp(t, "bad3.json", `{"complete":true,"changes":[]} {}`)},
+		"map only":       {ClassMapPath: m},
+		"changes only":   {UnverifiedChangedPathsPath: c},
+		"both flags":     {ClassMapPath: m, ChangedPaths: true, UnverifiedChangedPathsPath: c},
+		"derive no map":  {ChangedPaths: true},
+		"base-ref alone": {BaseRef: "origin/main"},
+		"missing map":    {ClassMapPath: filepath.Join(t.TempDir(), "nope"), UnverifiedChangedPathsPath: c},
+		"bad map":        {ClassMapPath: writeTemp(t, "bad.json", `{"entries":[],"x":1}`), UnverifiedChangedPathsPath: c},
+		"bad changes":    {ClassMapPath: m, UnverifiedChangedPathsPath: writeTemp(t, "bad2.json", `{"complete":true,"changes":[],"x":1}`)},
+		"trailing data":  {ClassMapPath: m, UnverifiedChangedPathsPath: writeTemp(t, "bad3.json", `{"complete":true,"changes":[]} {}`)},
 	} {
-		_, err := classScopeFromFlags(vo)
+		_, _, err := classScopeFromFlags(context.Background(), vo)
 		require.Error(t, err, name)
 	}
 }
