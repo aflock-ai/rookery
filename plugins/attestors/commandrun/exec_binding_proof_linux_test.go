@@ -486,15 +486,17 @@ func copyFile(t *testing.T, src, dst string) {
 
 // TestEBPFExecve_MappedImageDowngradesWithAReason replaces what used to be
 // this file's positive control. It asserted that an eBPF execve event whose
-// filename is the running binary yields mapped-image; that assertion is now
-// wrong on purpose.
+// filename is the running binary yields mapped-image; that assertion is wrong
+// for an event that carries no kernel record of the image.
 //
-// The eBPF execve event is emitted from a syscall-ENTRY kprobe and carries no
-// kernel identity (see ExeDigestDowngradeNotKernelBound), so this backend
-// cannot prove the digest describes the image THIS exec mapped, however well
-// the pathname happens to stat. It therefore always downgrades, and the
-// record has to say why. The mapped-image positive control now lives on the
-// primitive that can actually prove it, provenMappedImage.
+// This event is FromEntry: the syscall-ENTRY kprobe fallback, emitted before
+// the kernel has resolved or mapped anything, so it carries no image
+// identity or state (see ExeDigestDowngradeNotKernelBound). It can never be
+// bound to the image THIS exec mapped, however well the pathname happens to
+// stat, so it always downgrades and the record says why. Events from
+// sched_process_exec do carry the kernel's record and can earn mapped-image;
+// that path is covered by exec_image_binding_linux_test.go, and the
+// primitive-level positive control by provenMappedImage.
 func TestEBPFExecve_MappedImageDowngradesWithAReason(t *testing.T) {
 	self := os.Getpid()
 	exe := selfExe(t)

@@ -1423,12 +1423,22 @@ type execProgramHash struct {
 	// kernel's d_path, never hashed without that identity.
 	kernelNamed bool
 	idValid     bool
+	// named: the identity is of the file the caller named (no interpreter
+	// replaced it), the only identity the kernel's state is captured for.
+	// execMono is the event's bpf_ktime_get_ns stamp, CLOCK_MONOTONIC.
+	named    bool
+	execMono uint64
 	// fromEntry: the event came from the syscall-entry kprobe fallback, which
 	// carries no identity of any image; only there is the name hashed as a
 	// path (labelled not kernel-bound by run). A tracepoint event with no
 	// identity (an interpreted exec whose first open was not seen) records no
 	// digest.
 	fromEntry bool
+	// kernel is the kernel's record of the image inode at exec, the comparand
+	// of the mapped-image proof (execImageBound). state.valid is false for an
+	// event that carries none: the entry fallback, an interpreter's identity,
+	// or a kernel whose struct inode the program could not read a ctime from.
+	kernel kernelImageState
 	// kpath: the kernel's d_path of the image when the record keeps the
 	// caller's name. A caller's name that does not reach the image from
 	// cilock's process (a symlink to /proc/self/fd/N reaches cilock's own
@@ -1440,60 +1450,65 @@ type execProgramHash struct {
 // digest is the digest the job records and the name it is recorded under:
 // the file at path, or image, when it is the inode the kernel exec'd; else the
 // kernel's name (kpath) when that is the inode; else no digest under path.
-func (j *execProgramHash) digest(pctx *ptraceContext) (cryptoutil.DigestSet, string) {
+func (j *execProgramHash) digest(pctx *ptraceContext) (cryptoutil.DigestSet, string, hashedImage) {
 	if j.rootImage != nil {
 		defer func() { _ = j.rootImage.Close() }()
 	}
-	d := j.digestAt(pctx, j.path)
+	d, h := j.digestAt(pctx, j.path)
 	if d == nil && j.rootImage != nil && j.idValid && !j.unlinked {
-		d = j.digestOpened(pctx, j.rootImage)
+		d, h = j.digestOpened(pctx, j.rootImage)
 	}
 	if d != nil || !j.idValid || j.unlinked || j.kpath == "" {
-		return d, j.path
+		return d, j.path, h
 	}
-	if d := j.digestAt(pctx, j.kpath); d != nil {
-		return d, j.kpath
+	if d, h := j.digestAt(pctx, j.kpath); d != nil {
+		return d, j.kpath, h
 	}
-	return nil, j.path
+	return nil, j.path, hashedImage{}
 }
 
 // digestAt is the digest of the file at path (or of image) when it is the
 // inode the kernel exec'd; nil otherwise.
-func (j *execProgramHash) digestAt(pctx *ptraceContext, path string) cryptoutil.DigestSet {
-	var d cryptoutil.DigestSet
-	var id fileIdentity
-	var idOK bool
-	var err error
+func (j *execProgramHash) digestAt(pctx *ptraceContext, path string) (cryptoutil.DigestSet, hashedImage) {
 	switch {
 	case j.unlinked && j.image == nil:
-		return nil
+		return nil, hashedImage{}
 	case j.unlinked:
 		defer func() { _ = j.image.Close() }()
-		d, id, idOK, err = pctx.digestFileWithIdentity(j.image)
+		return j.digestOpened(pctx, j.image)
 	case j.idValid:
-		d, id, idOK, err = pctx.digestWithIdentity(path)
+		if pctx.stats != nil {
+			t0 := time.Now()
+			defer func() { pctx.stats.addHash(time.Since(t0), 0) }()
+		}
+		f, err := openForHashing(osPath(path)) // recorded paths are sanitized
+		if err != nil {
+			return nil, hashedImage{}
+		}
+		defer func() { _ = f.Close() }()
+		return j.digestOpened(pctx, f)
 	case j.kernelNamed || !j.fromEntry:
-		return nil
+		return nil, hashedImage{}
 	default:
 		// The syscall-entry fallback: the path hash, labelled not
 		// kernel-bound by run.
-		d, _ = pctx.digestForPath(path)
-		return d
+		d, _ := pctx.digestForPath(path)
+		return d, hashedImage{}
 	}
-	if err != nil || !idOK || id.ino != j.ino || id.dev != j.dev {
-		return nil
-	}
-	return d
 }
 
 // digestOpened is the digest of f when f is the inode the kernel exec'd; nil
-// otherwise.
-func (j *execProgramHash) digestOpened(pctx *ptraceContext, f *os.File) cryptoutil.DigestSet {
+// otherwise. It also reports what the descriptor it hashed was, for the
+// mapped-image proof: the post-read identity the bracket compared equal to
+// the pre-read one, and whether the descriptor is a linked file on a
+// filesystem the kernel serves, asked of the same descriptor and not of a
+// name.
+func (j *execProgramHash) digestOpened(pctx *ptraceContext, f *os.File) (cryptoutil.DigestSet, hashedImage) {
 	d, id, idOK, err := pctx.digestFileWithIdentity(f)
 	if err != nil || !idOK || id.ino != j.ino || id.dev != j.dev {
-		return nil
+		return nil, hashedImage{}
 	}
-	return d
+	return d, hashedImage{id: id, kernelFS: descriptorOnKernelOwnedFS(f)}
 }
 
 // openInTaskRoot opens name as the task pid resolves it, through
@@ -1515,35 +1530,49 @@ func openInTaskRoot(pid int, name string) *os.File {
 	return f
 }
 
-// run hashes the program and records it beside the program, labelled as the
-// path hash. A record that by now names another program, or already carries a
-// digest, is left alone: Program and ProgramDigest describe the same bytes or
-// the digest stays empty.
+// run hashes the program and records it beside the program, and labels the
+// digest it publishes as ExeDigest. A record that by now names another
+// program, or already carries a digest, is left alone: Program and
+// ProgramDigest describe the same bytes or the digest stays empty.
 func (j *execProgramHash) run(pctx *ptraceContext) {
-	d, name := j.digest(pctx)
+	d, name, h := j.digest(pctx)
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 	if j.rec.Program != j.path || j.rec.ProgramDigest != nil {
 		return
 	}
 	j.rec.setProgram(name, d)
-	// The only digest this backend can stand behind is of the pathname the
-	// caller named. Publish it as ExeDigest so consumers that predate
-	// ExeDigestSource keep seeing a value, but LABEL it, and say WHY it is
-	// not the mapped image: a verifier comparing ExeDigest against an image
-	// allowlist must be able to refuse a path hash, because the path's bytes
-	// can differ from the image the kernel mapped (the file can be replaced
-	// between exec and our open; a symlink can be retargeted).
+	// ExeDigest is published whenever there is a digest, so consumers that
+	// predate ExeDigestSource keep seeing a value; the label says what it is.
+	// mapped-image only when execImageBound proves the bytes hashed are the
+	// image the loader mapped. Everything else is a labelled path hash, and
+	// the reason separates the two ways it can be one:
 	//
-	// The downgrade is unconditional here, not a fallback for a read that
-	// failed. It is a property of where the event comes from — a syscall-
-	// entry kprobe with no kernel identity in it — so it holds even when
-	// /proc/<pid>/exe is perfectly readable. Recording the reason is what
-	// keeps this distinguishable from a producer that simply never populated
-	// the field.
+	//   not-kernel-bound: the event has no kernel identity of the image to
+	//   bind to. That is the syscall-entry fallback (no BTF tracepoint and no
+	//   finalize_exec kprobe) and an interpreted exec (#! or binfmt_misc),
+	//   whose identity is a check on the caller's name.
+	//
+	//   unprotected-measurement: the event names the image but the proof did
+	//   not hold: no state captured, the hashed state differs from the
+	//   kernel's, the file changed within 2 seconds of the exec, the
+	//   filesystem is not one the kernel serves, or the kernel is 6.11/6.12.
 	if j.rec.ExeDigest == nil && d != nil {
-		j.rec.setExeDigest(d, ExeDigestSourcePathHash, ExeDigestDowngradeNotKernelBound)
+		src, reason := j.exeLabel(h, execRealtime(j.execMono, pctx.suspendBase))
+		j.rec.setExeDigest(d, src, reason)
 	}
+}
+
+// exeLabel is the ExeDigestSource and downgrade reason for a digest taken
+// from hashed, with execAt the exec's wall-clock time.
+func (j *execProgramHash) exeLabel(hashed hashedImage, execAt time.Time) (source, reason string) {
+	if j.fromEntry || !j.named {
+		return ExeDigestSourcePathHash, ExeDigestDowngradeNotKernelBound
+	}
+	if execImageBound(j.kernel, hashed, execAt, kernelETXTBSYProtection()) {
+		return ExeDigestSourceMappedImage, ""
+	}
+	return ExeDigestSourcePathHash, ExeDigestDowngradeUnprotected
 }
 
 // recordEBPFExecveRecord records the exec and returns the hash of the program
@@ -1598,7 +1627,10 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 	} else if name != "" {
 		procInfo.setProgram(name, nil)
 		job = &execProgramHash{rec: procInfo, path: name, unlinked: image, kernelNamed: name != ev.Filename,
-			ino: ev.ImageIno, dev: ev.ImageDev, idValid: ev.ImageIDValid, fromEntry: ev.FromEntry}
+			ino: ev.ImageIno, dev: ev.ImageDev, idValid: ev.ImageIDValid, fromEntry: ev.FromEntry,
+			named: ev.ImageNamed, execMono: ev.TimestampNs,
+			kernel: kernelImageState{valid: ev.ImageStateValid, dev: ev.ImageDev, ino: ev.ImageIno,
+				ctimeSec: ev.ImageCtimeSec, ctimeNsec: int64(ev.ImageCtimeNsec), size: ev.ImageSize}}
 		if name == ev.Filename && ev.KPath != name && strings.HasPrefix(ev.KPath, "/") && !strings.HasSuffix(ev.KPath, " (deleted)") {
 			job.kpath = ev.KPath
 		}
@@ -1622,7 +1654,8 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 	enrichFromProc(pctx, procInfo)
 
 	// With no filename, enrichFromProc may have named /proc/<pid>/exe and
-	// hashed it; label that digest the same way (see run).
+	// hashed it. That digest has no kernel identity to bind to either, so it
+	// is labelled a path hash that is not kernel-bound.
 	if procInfo.ExeDigest == nil && procInfo.ProgramDigest != nil {
 		procInfo.setExeDigest(procInfo.ProgramDigest, ExeDigestSourcePathHash, ExeDigestDowngradeNotKernelBound)
 	}
@@ -2849,28 +2882,13 @@ func enrichFromProc(pctx *ptraceContext, procInfo *ProcessInfo) {
 		}
 	}
 
-	// NO mapped-image read here. The eBPF backend cannot prove the BOUND
-	// property, so under the rule in exec_binding_linux.go it does not get to
-	// claim the label.
-	//
-	// Its execve event comes from a syscall-ENTRY kprobe
-	// (SEC("kprobe/__x64_sys_execve"), ebpf/bpf/openat_kprobe.bpf.c), fired
-	// before the kernel has resolved, opened or mapped anything. So
-	// ebpf.ExecveEvent carries the caller's pathname STRING and nothing else
-	// — no device, no inode, no kernel identity of any kind. Every comparand
-	// available by the time the event is drained is therefore a fresh
-	// observation of a mutable pathname, and a tracee that replaces that path
-	// and execs again before the drain makes the observation agree with
-	// /proc/<pid>/exe while describing a DIFFERENT image. A userspace exec
-	// counter cannot close it either: it counts events already DRAINED, so a
-	// queued exec is invisible to it (Codex review of judge#9045, round 3).
-	//
-	// Fixing this properly means capturing the executed inode IN THE KERNEL
-	// at exec — a kretprobe on sys_execve reading current->mm->exe_file,
-	// carried in the event beside the filename — and then comparing against a
-	// value the tracee could not have changed after the fact. Until the event
-	// carries it, the honest record here is the path hash, labelled, with the
-	// reason stated.
+	// NO mapped-image read here: this runs for the events that carry no
+	// kernel identity of the image to bind to (the syscall-entry fallback and
+	// an exec with no usable name), and a /proc/<pid>/exe read after the fact
+	// is a fresh observation of a link the tracee can retarget by exec'ing
+	// again before the drain (Codex review of judge#9045, round 3). The
+	// mapped-image label is earned in execProgramHash.run, from the event's
+	// own kernel-captured (dev, ino, ctime, size) of the image.
 	//
 	// /proc/<pid>/exe fills Program in only when the event carried no
 	// filename, and then it sets the path and its digest TOGETHER.

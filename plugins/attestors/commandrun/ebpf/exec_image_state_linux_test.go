@@ -18,6 +18,7 @@
 package ebpf
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -32,8 +33,8 @@ import (
 
 // inodeCtimeFlavour names the spelling of struct inode's change time in the
 // running kernel's BTF, the same three the program's CO-RE flavours try
-// (inode_ctime_read in openat_kprobe.bpf.c). "none" means the program cannot
-// resolve any, and the event must say so by leaving the state flag clear.
+// (inode_ctime_read in openat_kprobe.bpf.c). It fails the test on an inode with
+// none of them.
 func inodeCtimeFlavour(t *testing.T) string {
 	t.Helper()
 	spec, err := btf.LoadKernelSpec()
@@ -44,9 +45,26 @@ func inodeCtimeFlavour(t *testing.T) string {
 	if err := spec.TypeByName("inode", &in); err != nil {
 		t.Skipf("kernel BTF has no struct inode: %v", err)
 	}
-	has := map[string]bool{}
+	names := make([]string, 0, len(in.Members))
 	for _, m := range in.Members {
-		has[m.Name] = true
+		names = append(names, m.Name)
+	}
+	flavour := ctimeFlavourOf(names)
+	if flavour == "none" {
+		// Production still downgrades such a kernel to path-hash, so this is not a
+		// product failure. The test fails because a struct inode with none of the
+		// three known ctime spellings is a layout nobody has looked at, and a
+		// silent early return would let the matrix call that cell green.
+		t.Fatalf("kernel BTF has struct inode but none of i_ctime, __i_ctime, i_ctime_sec+i_ctime_nsec; inspect this kernel's layout")
+	}
+	return flavour
+}
+
+// ctimeFlavourOf names the ctime spelling among a struct inode's member names.
+func ctimeFlavourOf(members []string) string {
+	has := map[string]bool{}
+	for _, m := range members {
+		has[m] = true
 	}
 	switch {
 	case has["i_ctime_sec"] && has["i_ctime_nsec"]:
@@ -160,12 +178,9 @@ func TestEBPFExecRecordsImageState(t *testing.T) {
 	}
 
 	t.Logf("ctime flavour resolved by kernel BTF: %s; state valid on the plain exec: %v", flavour, binEv.ImageStateValid)
-	if flavour == "none" {
-		if binEv.ImageStateValid {
-			t.Fatalf("no ctime field in this kernel's BTF but the event carries state: %+v", binEv)
-		}
-		return
-	}
+	// The matrix report lists test names, not logs: an empty subtest named for
+	// the outcome is how each cell shows which ctime spelling it resolved.
+	t.Run(fmt.Sprintf("btf_ctime=%s,state_valid=%v", flavour, binEv.ImageStateValid), func(*testing.T) {})
 	if !binEv.ImageNamed || scriptEv.ImageNamed {
 		t.Errorf("ImageNamed: plain exec %v (want true), #! exec %v (want false)", binEv.ImageNamed, scriptEv.ImageNamed)
 	}

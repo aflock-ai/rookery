@@ -48,6 +48,9 @@ type ptraceContext struct {
 	// stop the files the exiting tracee holds open to write: the close
 	// record for closers that exited before the handler read their close.
 	closeRecord *ptraceCloseRecord
+	// suspendBase is the suspended time sampled before the child started
+	// (CommandRun.suspendBase), the baseline execRealtime checks against.
+	suspendBase suspendSample
 	// lastWaitFence is the close record's fence read before the last wait4;
 	// reportFence is the one read before the wait that took the report being
 	// served (stopReport.fence).
@@ -594,6 +597,7 @@ func (r *CommandRun) preStartTracingSetup(c *exec.Cmd) error {
 		consumer, err := ebpfConsumerStart()
 		if err == nil {
 			r.ebpfConsumer = consumer
+			r.suspendBase = sampleSuspend()
 			// fentry/__fput's record of who closed each written file
 			// outlives the trace: fanotify's close-writes are read after it.
 			if w := consumer.TakeCloseWatch(); w != nil {
@@ -668,6 +672,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 		cacheMatcher:        r.cacheMatcher,
 		denyIOUring:         ptraceIOUringDenied(),
 		fanotifyArmed:       r.fanotifySession != nil,
+		suspendBase:         r.suspendBase,
 	}
 
 	// Dispatch on the backend preStartTracingSetup resolved before

@@ -899,14 +899,25 @@ type writeRecordKey struct {
 // that needs "what executed" checks this and refuses anything but
 // ExeDigestSourceMappedImage.
 const (
-	// ExeDigestSourceMappedImage: ExeDigest is sha256 of /proc/<pid>/exe,
-	// the file the kernel mapped for this exec, read through a descriptor
-	// whose (device, inode) matched the file the execve event named, with
-	// no further exec of the pid in between (on Linux eBPF, see
-	// mappedImageDigest; the ptrace backend reads it while the tracee is
-	// stopped at the execve return). rename/unlink of the path cannot
-	// change it; an in-place write is ETXTBSY-denied on every kernel
-	// except v6.11 and v6.12.
+	// ExeDigestSourceMappedImage: ExeDigest is the sha256 of the image the
+	// kernel mapped for this exec.
+	//
+	// ptrace backend: read from /proc/<pid>/exe through a descriptor whose
+	// (device, inode) matched the file the execve event named, while the
+	// tracee is stopped at the execve return, so ETXTBSY holds.
+	//
+	// Linux eBPF backend: the exec event carries the kernel's own record of
+	// the image inode at exec (device, inode, ctime, size), captured by
+	// sched_process_exec while the loader held the file against writes. The
+	// bytes are hashed through one descriptor, and the label is given only
+	// when that descriptor's post-read (device, inode, ctime, size) EQUALS
+	// the kernel's record, the image's ctime is at least 2 seconds older than
+	// the exec (so no later write can have reproduced it), the filesystem is
+	// one the kernel serves, and the kernel is not 6.11 or 6.12 (execImageBound,
+	// exec_image_binding_linux.go). A rename or unlink of the path cannot
+	// change what was hashed; a write after the exec moves ctime away from the
+	// record. In-place writes to a mapped image are ETXTBSY-denied on every
+	// kernel except v6.11 and v6.12, which the eBPF backend refuses outright.
 	ExeDigestSourceMappedImage = "mapped-image"
 	// ExeDigestSourcePathHash: the mapped image could not be read and
 	// bound to this exec - the process had already exited, or
@@ -925,18 +936,21 @@ const (
 // downgrade": either ExeDigestSource is mapped-image, or the backend never
 // attempts a mapped-image read at all.
 const (
-	// ExeDigestDowngradeNotKernelBound: the backend cannot prove the file it
-	// measured is the image THIS exec mapped, because its exec event carries
-	// no kernel identity to bind to. The Linux eBPF backend emits execve from
-	// a syscall-ENTRY kprobe (ebpf/bpf/openat_kprobe.bpf.c), before the kernel
-	// has resolved or mapped anything, so ebpf.ExecveEvent carries only the
-	// pathname the caller passed. Every comparand available afterwards is
-	// re-derived from that mutable pathname, and a tracee that replaces it and
-	// execs again before the event is drained makes the re-derived identity
-	// agree with /proc/<pid>/exe while describing a DIFFERENT image. Binding
-	// this properly needs the executed inode captured in the kernel at exec
-	// (a kretprobe on sys_execve reading current->mm->exe_file) and carried in
-	// the event; until the event carries it, the claim is not available here.
+	// ExeDigestDowngradeNotKernelBound: the exec event carries no kernel
+	// identity of the image to bind the measurement to. Two cases remain on
+	// the Linux eBPF backend:
+	//
+	//   - the syscall-entry fallback (EXEC_FROM_ENTRY), used when the kernel
+	//     has neither the sched_process_exec BTF tracepoint nor the
+	//     finalize_exec kprobe. It fires before the kernel has resolved or
+	//     mapped anything, so ebpf.ExecveEvent carries only the pathname the
+	//     caller passed, and every comparand afterwards is re-derived from
+	//     that mutable name;
+	//   - an interpreted exec (#! or binfmt_misc): the image the loader mapped
+	//     is the interpreter, and the identity the event carries is only a
+	//     check on the script the caller named, with no change state.
+	//
+	// A named image whose proof did not hold is ExeDigestDowngradeUnprotected.
 	ExeDigestDowngradeNotKernelBound = "not-kernel-bound"
 	// ExeDigestDowngradeUnprotected: the image could not be shown to have
 	// stayed write-protected across the whole measurement. Opening the image
@@ -2646,6 +2660,19 @@ type CommandRun struct {
 	// into the public type surface; the linux build tags use the
 	// real *ebpf.Consumer.
 	ebpfConsumer ebpfConsumerIface
+
+	// suspendBase is the system's suspended time sampled when the eBPF
+	// consumer opened, before the child started: execRealtime refuses an exec
+	// time converted after a suspend since then (exec_image_binding_linux.go).
+	suspendBase suspendSample
+}
+
+// suspendSample is CLOCK_BOOTTIME minus CLOCK_MONOTONIC: how long the system
+// has been suspended since boot. valid is false when a clock cannot be read
+// (and on platforms that never sample it).
+type suspendSample struct {
+	ns    int64
+	valid bool
 }
 
 // ebpfConsumerIface is the subset of *ebpf.Consumer that CommandRun

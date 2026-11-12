@@ -54,6 +54,8 @@ func newDigestTestContext(t *testing.T) *ptraceContext {
 	return &ptraceContext{
 		processes: make(map[int]*ProcessInfo),
 		hash:      []cryptoutil.DigestValue{{Hash: crypto.SHA256}},
+		// Sampled before any exec, as preStartTracingSetup does.
+		suspendBase: sampleSuspend(),
 	}
 }
 
