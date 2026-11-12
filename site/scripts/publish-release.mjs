@@ -36,6 +36,11 @@
  *                       manifest.json; install.sh prints it as the verify
  *                       command's `-s sha1:<commit>` seed.
  *   --bucket <name>     R2 bucket (default: cilock-dist).
+ *   --prefix <p>        Publish under p/ in the bucket: p/manifest.json and
+ *                       p/<version>/<file>, never a root key. A release
+ *                       rehearsal publishes under rehearsal/ so the root
+ *                       manifest, latest and install.sh never see it;
+ *                       --latest with a prefix refuses.
  *   --policy <file>     Release policy file in --dir to publish (default:
  *                       release-policy.json). Uploaded to policy/<file>.
  *   --latest            Require this version to become "latest" (default: it does
@@ -56,10 +61,9 @@ import { createHash, createHmac } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-const MANIFEST_KEY = 'manifest.json';
 
 function parseArgs(argv) {
-  const out = { bucket: 'cilock-dist', policy: 'release-policy.json', target: '--remote', latest: undefined, dryRun: false };
+  const out = { bucket: 'cilock-dist', prefix: '', policy: 'release-policy.json', target: '--remote', latest: undefined, dryRun: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     switch (a) {
@@ -67,6 +71,7 @@ function parseArgs(argv) {
       case '--version': out.version = argv[++i]; break;
       case '--commit': out.commit = argv[++i]; break;
       case '--bucket': out.bucket = argv[++i]; break;
+      case '--prefix': out.prefix = argv[++i]; if (!out.prefix) die('--prefix needs a value (omit the flag for the bucket root)'); break;
       case '--policy': out.policy = argv[++i]; break;
       case '--latest': out.latest = true; break;
       case '--no-latest': out.latest = false; break;
@@ -304,6 +309,16 @@ if (!opts.dir) die('--dir is required');
 if (!opts.version) die('--version is required');
 if (!existsSync(opts.dir) || !statSync(opts.dir).isDirectory()) die(`--dir not a directory: ${opts.dir}`);
 if (compareSemver(opts.version, opts.version) === null) die(`--version is not a [v]X.Y.Z[-pre] semver: ${opts.version}`);
+// A prefix is a directory name: no slash (one level), no dot segments, and
+// never the root. --latest cannot be honoured under a prefix, since latest
+// and the root files are what a prefix exists to leave alone.
+if (opts.prefix !== '' && !/^[A-Za-z0-9_-]+$/.test(opts.prefix)) die(`--prefix must be one path segment of [A-Za-z0-9_-], got: ${JSON.stringify(opts.prefix)}`);
+if (opts.prefix !== '' && opts.latest === true) die(`--latest refused: a publish under --prefix ${opts.prefix}/ never moves latest or the root files`);
+if (opts.prefix !== '') opts.latest = false;
+// Every key this publish writes is under the prefix (the empty prefix is the
+// bucket root, the release layout).
+const keyOf = (k) => (opts.prefix === '' ? k : `${opts.prefix}/${k}`);
+const MANIFEST_KEY = keyOf('manifest.json');
 // 4.5.0 verifies source checks from the commit, so a downloader's verify command
 // needs the full commit next to the binary; `cilock version` prints only 8 chars.
 if (!/^[0-9a-f]{40}$/.test(opts.commit ?? '')) die(`--commit must be the release's full 40-hex lowercase commit, got: ${JSON.stringify(opts.commit ?? null)}`);
@@ -466,7 +481,7 @@ if (manifest.latest && compareSemver(manifest.latest, manifest.latest) === null)
 const promoteLatest = decideLatest(opts.version, opts.latest, manifest.latest);
 
 // 3b. versioned objects
-for (const name of allFiles) r2Put(join(opts.dir, name), `${opts.version}/${name}`);
+for (const name of allFiles) r2Put(join(opts.dir, name), keyOf(`${opts.version}/${name}`));
 
 // 4. merge + write the manifest, keeping history. It goes BEFORE the root
 // promotions: a failure between the two then leaves the old root installer with
@@ -501,7 +516,7 @@ if (put.status !== 200) die(`writing ${MANIFEST_KEY} failed (HTTP ${put.status})
 
 // 5. root promotions (installer + policy), only for the new latest: these
 // root keys are what the cilock.dev install one-liner runs.
-if (promoteLatest) {
+if (promoteLatest && opts.prefix === '') {
   for (const [name, key] of Object.entries(rootPromotions)) {
     if (allFiles.includes(name)) r2Put(join(opts.dir, name), key);
   }

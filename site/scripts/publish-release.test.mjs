@@ -328,6 +328,37 @@ test('an rc publish lands under its version and never replaces the root installe
   }
 });
 
+test('a rehearsal publish lands under its prefix and touches nothing at the root', async () => {
+  const b = bucketHarness('v1.2.3');
+  try {
+    // The fan-out passes --no-latest --prefix rehearsal for a rehearsal version.
+    const version = 'v1.3.0-rehearsal.0123abcd';
+    const r = await b.publish(version, ['--no-latest', '--prefix', 'rehearsal']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(b.read('install.sh'), 'installer of v1.2.3', 'a rehearsal replaced the root install.sh');
+    assert.equal(b.read('policy/release-policy.json'), 'policy of v1.2.3', 'a rehearsal replaced the root policy');
+    assert.deepEqual(b.manifest(), { schema: 1, latest: 'v1.2.3', versions: [{ version: 'v1.2.3' }] }, 'a rehearsal touched the root manifest');
+    assert.equal(b.read(`${version}/install.sh`), null, 'a rehearsal wrote a versioned key at the root');
+    assert.equal(b.read(`rehearsal/${version}/install.sh`), `installer of ${version}`);
+    const staged = JSON.parse(b.read('rehearsal/manifest.json'));
+    assert.equal(staged.latest, '', 'a rehearsal manifest never names a latest');
+    assert.ok(staged.versions.some((v) => v.version === version));
+    // A second rehearsal merges into the prefixed manifest, not the root one.
+    const again = await b.publish('v1.3.0-rehearsal.89abcdef', ['--no-latest', '--prefix', 'rehearsal']);
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(JSON.parse(b.read('rehearsal/manifest.json')).versions.length, 2);
+    assert.equal(b.manifest().versions.length, 1);
+    // --latest under a prefix refuses; so does a prefix that is not one segment.
+    for (const extra of [['--latest', '--prefix', 'rehearsal'], ['--prefix', 'a/b'], ['--prefix', '..'], ['--prefix', '']]) {
+      const bad = await b.publish('v1.3.0-rehearsal.deadbeef', extra);
+      assert.notEqual(bad.status, 0, `publisher accepted ${extra.join(' ')}`);
+    }
+    assert.equal(b.read('install.sh'), 'installer of v1.2.3');
+  } finally {
+    b.cleanup();
+  }
+});
+
 test('latest and the root files move only forward by semver', async () => {
   const b = bucketHarness('v1.2.3');
   try {
