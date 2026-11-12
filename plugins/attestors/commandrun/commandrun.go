@@ -1625,6 +1625,13 @@ type TraceDiagnostics struct {
 	// (CLONE_UNTRACED): that child and its descendants ran outside the
 	// trace. The descendants-unobserved gap.
 	PtraceClonesUntraced uint64 `json:"ptraceClonesUntraced,omitempty"`
+	// PtraceSetIDBrokered counts execs of a set-id uid/gid map helper
+	// (newuidmap, newgidmap) the ptrace tracer ran itself on a task's behalf,
+	// because the kernel ignores the set-id bit under an unprivileged tracer
+	// (#17182). The task's execve became exit_group(the helper's status);
+	// the helper's path, argv and file digest are recorded on the task,
+	// what the helper did itself is not. The descendants-unobserved gap.
+	PtraceSetIDBrokered uint64 `json:"ptraceSetIdBrokered,omitempty"`
 
 	// PtracePathsResolvedAtEntry counts rename, unlink and chmod names the ptrace
 	// tracer resolved through a symlink, a procfs link or `..` at the entry
@@ -2611,6 +2618,8 @@ type CommandRun struct {
 	ptraceIOUringUntraced uint64
 	// ptraceClonesUntraced: diagnostics.ptraceClonesUntraced.
 	ptraceClonesUntraced uint64
+	// ptraceSetIDBrokered: diagnostics.ptraceSetIdBrokered.
+	ptraceSetIDBrokered uint64
 	// inheritedFiles is taken just before the build starts (inheritedFiles).
 	inheritedFiles []string
 	// inheritedSeeded: the inherited descriptors the tracer hashed as reads
@@ -5307,6 +5316,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.PtraceIOUringDenied = r.ptraceIOUringDenied
 			r.Summary.Diagnostics.PtraceIOUringUntraced = r.ptraceIOUringUntraced
 			r.Summary.Diagnostics.PtraceClonesUntraced = r.ptraceClonesUntraced
+			r.Summary.Diagnostics.PtraceSetIDBrokered = r.ptraceSetIDBrokered
 			// Coverage is derived LAST, from the diagnostics just
 			// assembled, so it can never disagree with them.
 			r.Summary.Coverage = deriveTraceCoverage(traceCoverageInput{

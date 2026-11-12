@@ -41,6 +41,15 @@ const (
 	TraceBackendDarwinSandbox = "sandbox-exec+oslog"
 )
 
+// setIDHelperBrokered names a set-id uid/gid map helper exec the ptrace
+// tracer ran on a task's behalf (#17182): the note on the task's execve
+// event and on its descendants-unobserved count.
+const setIDHelperBrokered = "setid-helper-brokered"
+
+// setIDHelperLaunchFailed names a brokered exec whose helper the tracer could
+// not start: the task exited without any exec having run.
+const setIDHelperLaunchFailed = "setid-helper-launch-failed"
+
 // Gap kinds. Stable vocabulary: a policy matches on these strings.
 const (
 	GapTracerUnknown = "tracer-unknown"
@@ -750,6 +759,9 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 			addCount(GapDescendantsUnobserved, d.PtraceClonesUntraced,
 				"clone or clone3 calls that made a child with CLONE_UNTRACED, which the kernel attaches no tracer to: "+
 					"that child and its descendants ran outside the trace")
+			addCount(GapDescendantsUnobserved, d.PtraceSetIDBrokered,
+				setIDHelperBrokered+": execs of a set-id uid/gid map helper (newuidmap, newgidmap) the tracer ran itself so the "+
+					"kernel would honour the set-id bit: the helper's path, argv, file digest and status are recorded, what it did is not")
 		}
 	case TraceBackendDarwinSandbox:
 		deriveDarwinCoverage(d.Darwin, add, addCount)

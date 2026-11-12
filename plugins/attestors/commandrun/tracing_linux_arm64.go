@@ -53,7 +53,12 @@ const ntARMSystemCall = 0x404
 // skipSyscall makes the stopped tracee's current syscall entry run nothing:
 // number -1 is no syscall, and the exit stop sets x0 (setSyscallReturn).
 func skipSyscall(pid int, _ unix.PtraceRegs) error {
-	nr := int32(-1)
+	return setSyscallNr(pid, -1)
+}
+
+// setSyscallNr replaces the stopped tracee's syscall number at its entry stop.
+func setSyscallNr(pid int, sysno int32) error {
+	nr := sysno
 	iov := unix.Iovec{Base: (*byte)(unsafe.Pointer(&nr))} //nolint:gosec // G103: the kernel reads 4 bytes
 	iov.SetLen(4)
 	_, _, e := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_SETREGSET, uintptr(pid), ntARMSystemCall, uintptr(unsafe.Pointer(&iov)), 0, 0) //nolint:gosec // G103

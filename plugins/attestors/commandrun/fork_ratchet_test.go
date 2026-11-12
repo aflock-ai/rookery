@@ -41,6 +41,8 @@ var forkSites = map[string]string{
 	"internal/trfuzz/harness_linux.go:doExec": "trfuzz test harness, never linked into cilock: it runs as the " +
 		"traced build in its own process and opens no fanotify group",
 	"logstream_collector.go:defaultCollectorHost": "called only from darwin code, where no group exists",
+	"ptrace_setid_broker_linux.go:runSetIDHelper": "the set-id helper the ptrace tracer brokers (#17182): started " +
+		"only through startWithoutCollector, which sets Pdeathsig while a group is open (dieWithTheGroup)",
 	"sandbox_trace_darwin.go:publishProbe":        "darwin: no fanotify",
 	"sandbox_trace_darwin.go:startHeldProbeTo":    "darwin: no fanotify",
 	"sandbox_trace_darwin.go:startSandboxSession": "darwin: no fanotify",

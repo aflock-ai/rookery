@@ -170,6 +170,10 @@ type ptraceContext struct {
 	// syscallInfoOp reads PTRACE_GET_SYSCALL_INFO's op for a stopped tracee;
 	// nil is the kernel's (ptraceSyscallInfoOp). Tests stand in for it.
 	syscallInfoOp func(pid int) (uint8, error)
+	// syscallInfo reads PTRACE_GET_SYSCALL_INFO's op, arch and entry number
+	// for a stopped tracee; nil is the kernel's (ptraceSyscallInfo). Tests
+	// stand in for it.
+	syscallInfo func(pid int) (syscallStopInfo, error)
 
 	// inSyscall is, when syscallStops is syscallStopsTracked, whether each
 	// thread's last syscall stop was an entry, so that its next one is that
@@ -236,6 +240,18 @@ type ptraceContext struct {
 	// the calls that returned a child with no event (noteCloneExit).
 	clonesInFlight map[int]bool
 	clonesUntraced uint64
+	// setIDBrokered counts set-id helper execs the tracer ran on a task's
+	// behalf (ptrace_setid_broker_linux.go). fanotifyArmed: a fanotify group
+	// is open, so a process cilock starts goes through startWithoutCollector.
+	setIDBrokered uint64
+	fanotifyArmed bool
+	// brokeredExit holds the tasks whose execve became exit_group for a
+	// brokered helper. A task that reaches any syscall stop afterwards was not
+	// ended by it (an inherited seccomp filter can refuse exit_group where
+	// execve was allowed): it is killed, never resumed into its own code.
+	brokeredExit map[int]bool
+	// setIDBrokerContinued counts tasks killed for surviving that exit_group.
+	setIDBrokerContinued uint64
 	// pendingPasses holds the tasks inside a descriptor-passing call, and
 	// whether a task sharing their table has mutated it since the entry
 	// (notePassEntry).
@@ -651,6 +667,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 		fsVerityState:       r.fsVerityState,
 		cacheMatcher:        r.cacheMatcher,
 		denyIOUring:         ptraceIOUringDenied(),
+		fanotifyArmed:       r.fanotifySession != nil,
 	}
 
 	// Dispatch on the backend preStartTracingSetup resolved before
@@ -715,6 +732,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	// resolved is counted, the root's included (drainClonesInFlight).
 	pctx.drainClonesInFlight()
 	r.ptraceClonesUntraced = pctx.clonesUntraced
+	r.ptraceSetIDBrokered = pctx.setIDBrokered
 
 	if pctx.exitCode != 0 {
 		return pctx.procInfoArray(), &exitStatusError{Code: pctx.exitCode}
@@ -1073,6 +1091,10 @@ func (p *ptraceContext) nextStop(status *unix.WaitStatus) (int, error) {
 // exec's path can never survive to name the thread's next exec.
 func (p *ptraceContext) handleSyscallStop(pid int) {
 	delete(p.pendingExec, pid)
+	if p.brokeredExit[pid] {
+		p.killContinuedBrokered(pid)
+		return
+	}
 	records, inSyscall := p.syscallExitRecords[pid]
 	if err := p.nextSyscall(pid); err != nil {
 		log.Debugf("(tracing) syscall stop for pid %d not recorded: %v", pid, err)
@@ -1431,6 +1453,45 @@ func ptraceSyscallInfoOp(pid int) (uint8, error) {
 		return 0, errno
 	}
 	return info[0], nil
+}
+
+// syscallStopInfo is the part of struct ptrace_syscall_info the tracer reads:
+// the stop's op, the syscall ABI the kernel dispatched (an AUDIT_ARCH_ value),
+// and, at an entry stop, the syscall number in that ABI's table.
+type syscallStopInfo struct {
+	op   uint8
+	arch uint32
+	nr   uint64
+}
+
+// ptraceSyscallInfo reads PTRACE_GET_SYSCALL_INFO for a stopped tracee. A
+// kernel before 5.3 (RHEL and Rocky Linux 8's 4.18 among them) answers EIO.
+func ptraceSyscallInfo(pid int) (syscallStopInfo, error) {
+	var info [128]byte
+	n, _, errno := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_GET_SYSCALL_INFO, uintptr(pid),
+		uintptr(len(info)), uintptr(unsafe.Pointer(&info[0])), 0, 0) //nolint:gosec // G103: the kernel writes at most len(info) bytes
+	if errno != 0 {
+		return syscallStopInfo{}, errno
+	}
+	return decodeSyscallInfo(info[:min(int(n), len(info))]) //nolint:gosec // G115: n is the kernel's byte count, at most a few hundred
+}
+
+// decodeSyscallInfo reads struct ptrace_syscall_info (include/uapi/linux/ptrace.h):
+// u8 op, 3 bytes of padding, u32 arch, u64 instruction_pointer, u64
+// stack_pointer, then for an entry stop u64 nr. A record too short for the
+// fields its op carries is an error, never a zero arch or number.
+func decodeSyscallInfo(b []byte) (syscallStopInfo, error) {
+	if len(b) < 8 {
+		return syscallStopInfo{}, fmt.Errorf("PTRACE_GET_SYSCALL_INFO returned %d bytes, too few for op and arch", len(b))
+	}
+	info := syscallStopInfo{op: b[0], arch: binary.NativeEndian.Uint32(b[4:8])}
+	if info.op == unix.PTRACE_SYSCALL_INFO_ENTRY {
+		if len(b) < 32 {
+			return syscallStopInfo{}, fmt.Errorf("PTRACE_GET_SYSCALL_INFO returned %d bytes for an entry stop, too few for its number", len(b))
+		}
+		info.nr = binary.NativeEndian.Uint64(b[24:32])
+	}
+	return info, nil
 }
 
 // syscallStopAudit, when set (tests only), makes the tracer track entry and
@@ -2122,6 +2183,10 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 			program = ""
 		}
 		p.keepExecPath(pid, program)
+		// A set-id uid/gid map helper the kernel would run unprivileged
+		// under this trace: run by the tracer, the task's call turned
+		// into exit_group (#17182).
+		p.brokerSetIDHelper(pid, regs, program, argArray[1])
 
 	case unix.SYS_EXECVEAT:
 		// execveat(dirfd, pathname, argv, envp, flags). Handled for the same
@@ -4078,6 +4143,7 @@ func (p *ptraceContext) recordExitStatus(tid int, status unix.WaitStatus) {
 }
 
 func (p *ptraceContext) markReaped(tid int) {
+	delete(p.brokeredExit, tid)
 	// The number is free from here: a close in its name read past the fence
 	// of the wait that took this report may be a later holder's.
 	p.closeRecord.noteFreed(tid, p.reportFence)
