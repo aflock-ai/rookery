@@ -19,9 +19,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1841,6 +1843,79 @@ func newGitHubOIDCTokenSource(audience string, fetch func(string) (string, error
 // given audience. Reuses the same ACTIONS_ID_TOKEN_REQUEST_URL mechanism
 // that Fulcio uses for signing certs.
 func fetchGitHubOIDCToken(audience string) (string, error) {
+	var lastErr error
+	for attempt := 1; attempt <= oidcRetry.Attempts; attempt++ {
+		tok, err := fetchGitHubOIDCTokenOnce(audience)
+		if err == nil {
+			return tok, nil
+		}
+		lastErr = err
+		var te *oidcTransientError
+		if !errors.As(err, &te) || attempt == oidcRetry.Attempts {
+			return "", err
+		}
+		d := te.retryAfter
+		if d <= 0 {
+			d = oidcRetry.backoff(attempt)
+		}
+		log.Warnf("OIDC token request attempt %d of %d failed, retrying in %s: %v", attempt, oidcRetry.Attempts, d, err)
+		oidcSleep(d)
+	}
+	return "", lastErr
+}
+
+// oidcRetryPolicy bounds fetchGitHubOIDCToken. GitHub's token endpoint answers
+// a 504 now and then; a 12-minute traced build died at signing on one
+// (cd run 43435425044) because the old retry window was ~3 s. 8 attempts with
+// exponential backoff 1,2,4,8,16,30,30 s (jittered down by up to half) wait
+// about 1.5 to 3 minutes in all before giving up.
+type oidcRetryPolicy struct {
+	Attempts            int
+	BaseDelay, MaxDelay time.Duration
+}
+
+var (
+	oidcRetry = oidcRetryPolicy{Attempts: 8, BaseDelay: time.Second, MaxDelay: 30 * time.Second}
+	oidcSleep = time.Sleep
+)
+
+// backoff is the wait after failed attempt n (1-based): BaseDelay*2^(n-1)
+// capped at MaxDelay, then jittered into [d/2, d] so parallel jobs do not hit
+// the endpoint in lockstep.
+func (p oidcRetryPolicy) backoff(n int) time.Duration {
+	d := p.BaseDelay
+	for i := 1; i < n && d < p.MaxDelay; i++ {
+		d *= 2
+	}
+	if d > p.MaxDelay {
+		d = p.MaxDelay
+	}
+	half := d / 2
+	return half + time.Duration(rand.Int64N(int64(half)+1)) //nolint:gosec // backoff jitter, not a secret
+}
+
+// oidcTransientError marks an Actions token failure worth retrying: a 5xx, a
+// 429 (retryAfter holds its Retry-After, capped), or a transport failure
+// (timeout, connection reset).
+type oidcTransientError struct {
+	err        error
+	retryAfter time.Duration
+}
+
+func (e *oidcTransientError) Error() string { return e.err.Error() }
+func (e *oidcTransientError) Unwrap() error { return e.err }
+
+// oidcRetryAfter parses a delta-seconds Retry-After, capped at MaxDelay.
+func oidcRetryAfter(h string) time.Duration {
+	secs, err := strconv.Atoi(strings.TrimSpace(h))
+	if err != nil || secs <= 0 {
+		return 0
+	}
+	return min(time.Duration(secs)*time.Second, oidcRetry.MaxDelay)
+}
+
+// fetchGitHubOIDCTokenOnce is one request to the Actions token endpoint.
+func fetchGitHubOIDCTokenOnce(audience string) (string, error) {
 	tokenURL := os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL")
 	if tokenURL == "" {
 		return "", fmt.Errorf("ACTIONS_ID_TOKEN_REQUEST_URL not set (not in GitHub Actions, or missing id-token: write permission)")
@@ -1872,16 +1947,30 @@ func fetchGitHubOIDCToken(audience string) (string, error) {
 	// whole request even though this helper carries no context.
 	// SameOriginRedirect: net/http resends Authorization to the same name on
 	// any port or scheme, and to any subdomain, that a redirect names.
-	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: platformconfig.SameOriginRedirect}
+	// A refused redirect is a policy decision, not a transport blip: not retried.
+	redirectRefused := false
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		rerr := platformconfig.SameOriginRedirect(r, via)
+		redirectRefused = redirectRefused || rerr != nil
+		return rerr
+	}}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("OIDC token request failed: %w", err)
+		err = fmt.Errorf("OIDC token request failed: %w", err)
+		if redirectRefused {
+			return "", err
+		}
+		return "", &oidcTransientError{err: err}
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort cleanup
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return "", fmt.Errorf("OIDC token request returned %d: %s", resp.StatusCode, string(body))
+		err := fmt.Errorf("OIDC token request returned %d: %s", resp.StatusCode, string(body))
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			return "", &oidcTransientError{err: err, retryAfter: oidcRetryAfter(resp.Header.Get("Retry-After"))}
+		}
+		return "", err
 	}
 
 	var tokenResp struct {
