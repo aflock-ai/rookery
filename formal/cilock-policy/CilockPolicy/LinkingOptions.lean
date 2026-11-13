@@ -234,7 +234,12 @@ theorem passedFor_junk {rego : Rego} {h : Hardening} {p : Policy} {o : Options} 
     have : J.filter (authorized h p o s) = [] := by
       rw [List.filter_eq_nil_iff]; intro j hj; simp [(hJ j hj).1 s hs]
     rw [this, List.append_nil]
-  simp only [passedFor, this]
+  have hc : (E ++ J).filter (fanoutCounted h p o s) = E.filter (fanoutCounted h p o s) := by
+    rw [List.filter_append]
+    have : J.filter (fanoutCounted h p o s) = [] := by
+      rw [List.filter_eq_nil_iff]; intro j hj; simp [fanoutCounted, (hJ j hj).1 s hs]
+    rw [this, List.append_nil]
+  simp only [passedFor, this, hc]
 
 theorem phaseFrom_junk {rego : Rego} {h : Hardening} {p : Policy} {o : Options} {E J : List Envelope}
     (hJ : ∀ j ∈ J, Junk h p o j) (α : Assign) (prev : State) :

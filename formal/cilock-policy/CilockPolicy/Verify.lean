@@ -191,11 +191,26 @@ def fanoutAdmit (o : Options) (auth : List Envelope) (e : Envelope) : Bool :=
     decide ((auth.countP fun e' => (anchorHits o.seeds e'.payload).contains d) ≤ o.maxFanout) ||
     o.commit.any fun k => (keyValue d).map Char.toLower == lower k
 
+/-- The collection carries every type the step requires (up to `typeMeets`).
+    The gate implies it (`gate_carries`). -/
+def carriesRequired (o : Options) (s : Step) (c : Collection) : Bool :=
+  s.atts.all fun r => c.attestors.any fun a => typeMeets o a.type r.type
+
+/-- The candidates the fan-out guard counts: authorized for the step AND
+    carrying every type it requires. The engine applies the type half itself
+    (testifysec/judge `fix/fanout-count-required-types`), so its verdict no
+    longer depends on whether the source pre-filters by attestation type
+    (MemorySource does, policy.go passes the step's types to Search). A
+    candidate that lacks a required type can never pass the gate, so it may
+    neither make a digest a hub nor be counted towards one. -/
+def fanoutCounted (h : Hardening) (p : Policy) (o : Options) (s : Step) (e : Envelope) : Bool :=
+  authorized h p o s e && carriesRequired o s e.payload
+
 /-- A step's Passed set for a given Rego context. -/
 def passedFor (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (s : Step) (ctx : Ctx) : List Envelope :=
   let auth := E.filter (authorized h p o s)
-  auth.filter fun e => fanoutAdmit o auth e && gate rego o s ctx e.payload
+  auth.filter fun e => fanoutAdmit o (E.filter (fanoutCounted h p o s)) e && gate rego o s ctx e.payload
 
 /-! ## Step results -/
 

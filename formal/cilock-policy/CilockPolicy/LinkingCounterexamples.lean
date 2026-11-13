@@ -162,18 +162,25 @@ theorem requireAll_consumes {o : Options} (ho : o.requireAll = true) {c u : Coll
 
 /-! ## Theorem 7 with the fan-out guard: PASS -> FAIL (documented) -/
 
-/-- maxFanout = 1. A second AUTHORIZED collection on the same seed, which
-    itself FAILS its gate, makes the seed a hub and demotes the good one
+/-- maxFanout = 1. A second AUTHORIZED collection on the same seed that
+    carries the step's required type makes the seed a hub and demotes both
     (`policy.go` says so). Opt-in; cilock verify never sets it.
     -- cite: attestation/policy/policy.go:1447-1464 sha256:5e9863ea9e233cf1c62b5167d761080b6703e83ca83423931b0aca24adc02a23
     -/
 def fanOpts : Options := { opts with maxFanout := 1 }
 def good : Envelope := env "g" (coll "build")
+def twin : Envelope := env "y" (coll "build")
 def badGate : Envelope := env "x" { coll "build" with attestors := [⟨"other", 0, none⟩] }
 
 theorem fanout_flood_flips :
     verifyFixed rego regoExt .enforce one fanOpts [good] = true ∧
-    verifyFixed rego regoExt .enforce one fanOpts [good, badGate] = false := by decide
+    verifyFixed rego regoExt .enforce one fanOpts [good, twin] = false := by decide
+
+/-- A collection that lacks a required type is not counted (`fanoutCounted`):
+    it cannot pass the gate, and a source that pre-filters by type (MemorySource)
+    never returns it, so it must not make the seed a hub either. -/
+theorem fanout_untyped_not_counted :
+    verifyFixed rego regoExt .enforce one fanOpts [good, badGate] = true := by decide
 
 /-! ## L5: artifactsFrom cycles, and the joint iteration's bound -/
 

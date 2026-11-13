@@ -48,9 +48,45 @@ def pathSets (j : Json) (k : String) : Except String (List (String × DigestSet)
     let xs ← p.getArr?
     pure (← (xs[0]!).getStr?, ← digestSet xs[1]!)
 
+def strsD (j : Json) (k : String) : List String := (strs j k).toOption.getD []
+
+def strD (j : Json) (k : String) : String := ((field j k >>= (·.getStr?)).toOption).getD ""
+
+/-- A functionary: a raw key (`keyId`), or a certificate constraint (`cc`)
+    over the fields the model has (common name, SAN lists, roots). A field the
+    case leaves out is the constraint's zero value. -/
+def decodeFunctionary (f : Json) : Except String Functionary :=
+  match field f "cc" with
+  | .ok c => pure { type := "root", keyId := strD f "keyId",
+                    cc := { cn := strD c "cn", dns := strsD c "dns", emails := strsD c "emails",
+                            orgs := strsD c "orgs", uris := strsD c "uris", roots := strsD c "roots" } }
+  | .error _ => do pure { type := "publickey", keyId := ← (← field f "keyId").getStr? }
+
+/-- A certificate signer as the constraint check reads it. `chainsTo` is the
+    chain fact the Go side minted: the issuing root, or nothing when the
+    leaf's intermediate is not presented. No Fulcio extensions, policy OIDs or
+    assurance values. -/
+def decodeCert (c : Json) : Cert :=
+  { keyId := strD c "keyId", cn := strD c "cn", dns := strsD c "dns", emails := strsD c "emails",
+    orgs := strsD c "orgs", uris := strsD c "uris", exts := [], policyOids := [],
+    chainsTo := strsD c "chainsTo", notBefore := natD c "notBefore" 0, notAfter := natD c "notAfter" 0 }
+
+def decodeToken (t : Json) : Except String TsToken := do
+  pure ⟨← (← field t "tsa").getStr?, ← (← field t "ok").getBool?, ← (← field t "time").getNat?⟩
+
+/-- A signature: a certificate signer when `cert` is present, else the raw
+    key `key`; `tokens` are its RFC 3161 tokens. -/
+def decodeSig (s : Json) : Except String Sig := do
+  let tokens ← match field s "tokens" with
+    | .ok tj => do (← tj.getArr?).toList.mapM decodeToken
+    | .error _ => pure []
+  let cred ← match field s "cert" with
+    | .ok c => pure (Cred.cert (decodeCert c))
+    | .error _ => do pure (Cred.key (← (← field s "key").getStr?))
+  pure ⟨cred, ← (← field s "ok").getBool?, tokens⟩
+
 def decodeStep (j : Json) : Except String Step := do
-  let fs ← (← arr j "functionaries").toList.mapM fun f => do
-    pure ({ type := "publickey", keyId := ← (← field f "keyId").getStr? } : Functionary)
+  let fs ← (← arr j "functionaries").toList.mapM decodeFunctionary
   let atts ← (← arr j "atts").toList.mapM fun a => do
     pure (⟨← (← field a "type").getStr?, ← (← field a "gate").getNat?⟩ : AttReq)
   let tsc : Option TsConstraint :=
@@ -67,8 +103,7 @@ def decodeEnvelope (j : Json) : Except String Envelope := do
   let attestors ← (← arr j "attestors").toList.mapM fun a => do
     pure (⟨← (← field a "type").getStr?, ← (← field a "body").getNat?,
       (field a "commitHash" >>= (·.getStr?)).toOption⟩ : Attestor)
-  let sigs ← (← arr j "sigs").toList.mapM fun s => do
-    pure (⟨.key (← (← field s "key").getStr?), ← (← field s "ok").getBool?, []⟩ : Sig)
+  let sigs ← (← arr j "sigs").toList.mapM decodeSig
   let c : Collection :=
     { name := ← (← field j "name").getStr?, isCollection := true,
       predicateType := "https://aflock.ai/attestation-collection/v0.1", subjects := subjects,
@@ -81,7 +116,8 @@ def decodeCase (j : Json) : Except String (Hardening × Policy × CilockPolicy.O
   let pj ← field j "policy"
   let oj ← field j "options"
   let p : Policy :=
-    { expires := natD pj "expires" 0, roots := [], tsas := [], keys := ← strs pj "keys",
+    { expires := natD pj "expires" 0, roots := strsD pj "roots", tsas := strsD pj "tsas",
+      keys := ← strs pj "keys",
       steps := ← (← arr pj "steps").toList.mapM decodeStep }
   let warn := (field j "hardening" >>= (·.getStr?)).toOption == some "warn"
   let o : CilockPolicy.Options :=

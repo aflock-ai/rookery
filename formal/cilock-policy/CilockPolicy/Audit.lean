@@ -101,6 +101,7 @@ namespace CilockPolicy
 #print axioms LinkingCounterexamples.GitSubject.commit_forms_matchable
 #print axioms LinkingCounterexamples.GitSubject.commit_forms_refused
 #print axioms LinkingCounterexamples.fanout_flood_flips
+#print axioms LinkingCounterexamples.fanout_untyped_not_counted
 #print axioms LinkingCounterexamples.l5_artifact_cycle_passes
 #print axioms LinkingCounterexamples.l5_oscillation_fails_closed
 -- #9813 fix: round bound (1c49f05539)

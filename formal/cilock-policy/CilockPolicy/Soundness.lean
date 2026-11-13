@@ -112,7 +112,8 @@ structure Admitted (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E :
   anchored   : anchored o.seeds e.payload = true
   /-- Functionary triage: DSSE, functionary match, timestamp constraint. -/
   triaged    : triage h p o s e = true
-  fanout     : fanoutAdmit o (E.filter (authorized h p o s)) e = true
+  /-- The fan-out guard, counting only candidates that carry every required type. -/
+  fanout     : fanoutAdmit o (E.filter (fanoutCounted h p o s)) e = true
   /-- The gate ran with input.steps read from SURVIVORS. -/
   gated      : gate rego o s ⟨stepsCtx s F, extCtx s α⟩ e.payload = true
   /-- Every artifactsFrom edge has a surviving upstream partner. -/

@@ -60,7 +60,7 @@ go test ./attestation/policy -run 'TestFormal(Differential|Holdout)'   # from th
 ```
 
 A clean build (`rm -rf .lake/build && lake build`) takes **13.3 s wall** (measured 2026-09-24) on an
-M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 89
+M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 90
 results. Every one lists only `propext`, `Quot.sound` and `Classical.choice`.
 
 Every Go citation is a `-- cite: <path>:<start>-<end> sha256:<hex>` line at the
@@ -81,10 +81,35 @@ hardened-git SHA-1 subject arm (bare, case-folded digest, git namespace; null
 OID, foreign or case-variant namespace, no segment boundary, not hardened). The
 engine runs under `EnforcedHardening()`, read from the engine, never a
 hand-copied flag list: such a list missed EnforceAllowedUntracked, and the test
-then agreed with a model that ignored the flag. The engine runs for
-real from the verified source's output down. The source (DSSE and the subject
-guard) is a fake that applies the same two rules. It uses raw-key signers
-only, and a fixed three-module Rego catalog mirrored in `Main.lean`. Every case carries the engine's spelling relation (`diffTypeEqv`), and the random cases mix witness.dev and aflock.ai spellings of one type; `TestFormalDifferentialTypeEqv` pins the class cases against the engine's verdicts and checks that the model without the relation refuses the legacy spelling. Commit binding is in the differential too: about a third of random cases bind a commit (`WithCommitBinding`) and carry git attestors of every spelling naming the commit, another, or none; `TestFormalDifferentialCommitBinding` pins six verdicts against the engine. The source is the fake, so this exercises the engine's decoded-collection branch of `witnessCommitHashes`; the signed-payload branch (`signedCommitHashes`) is covered only by the engine's own tests. The
+then agreed with a model that ignored the flag. Rego is a fixed three-module
+catalog mirrored in `Main.lean`.
+
+The test has two arms over the same generator. `TestFormalDifferential` hands
+the engine hand-built verification results: DSSE and the subject guard are a
+fake that applies the two rules, raw-key signers only, and like `MemorySource`
+returns only collections carrying every required type. It is fast and carries
+the #9813 sensitivity check. `TestFormalDifferentialRealSource`
+(`formal_diff_real_test.go`) mints every case for real: the statement is
+marshalled and signed with `dsse.Sign`, raw keys by ECDSA keys the policy
+embeds, certificates by leaves under test roots (directly, or through an
+intermediate the signature presents or withholds), each signature carrying
+real RFC 3161 tokens from test TSAs at the case's times. The envelopes go
+through a `MemorySource` and `source.NewVerifiedSource` with the options
+policyverify builds from the policy (its keys, roots and TSAs), so DSSE, chain
+building at the TSA time, the signed-subject guard and the decode of the
+signed payload all run, batch and streamed. The model reads the same case:
+`Sig.ok`, `Cert.chainsTo` and `TsToken.ok` are what the case minted. Beyond
+the raw-key cases it adds random certificate cases (certificate functionaries
+over common name, SAN lists and roots; tokens from listed, unlisted and
+corrupted TSAs inside and outside the validity window; maxAge on a quarter of
+the steps) and 25 pinned ones, each with its intended verdict. The raw-key
+cases are also run through the fake arm, which must agree with the real one.
+As a sensitivity check, a lying source hands back the signed envelope with a
+different projection (the required attestor, or the seed subject, that the
+signed payload lacks): the model and the real arm refuse, and reading the
+projection the way the fake arm reads a source passes. Fulcio extensions,
+policy OIDs and assurance levels are not generated; they keep their own
+differentials (`TestFormalDifferentialAssurance`, the holdout). Every case carries the engine's spelling relation (`diffTypeEqv`), and the random cases mix witness.dev and aflock.ai spellings of one type; `TestFormalDifferentialTypeEqv` pins the class cases against the engine's verdicts and checks that the model without the relation refuses the legacy spelling. Commit binding is in the differential too: about a third of random cases bind a commit (`WithCommitBinding`) and carry git attestors of every spelling naming the commit, another, or none; `TestFormalDifferentialCommitBinding` pins six verdicts against the engine. On the fake arm this exercises the engine's decoded-collection branch of `witnessCommitHashes`; on the real-source arm the git attestors are signed, so the signed-payload branch (`signedCommitHashes`) runs too. The
 engine ships the #9813 fix (#9860), so the reference is `--fix9813`
 (`verifyShipped`: the attestationsFrom ∪ artifactsFrom acyclicity validator,
 then the round-bounded fix). As a sensitivity check, the test requires the
@@ -151,13 +176,13 @@ the kernel.
 | 4 | expired never passes; unmatched signer never contributes | proved (`expired_fails_*`, `untrusted_never_triaged`, `unknown_key_no_verifier`) |
 | 5 | attestationsFrom well-founded | proved (`attestationsFrom_wellFounded`): cyclic or self-referencing policies fail before any search |
 | 6 | order independence | proved (`order_independent`), assuming Rego is blind to input.steps order (the engine sorts by Reference; References assumed unique) |
-| 7 | flood resistance | proved for evidence no step authorizes, in both directions, for both verdicts (`flood_resistant*`). **Refuted** for authorized-but-pruned evidence as-built (#9813), and PASS→FAIL with the fan-out guard on (`fanout_flood_flips`, documented, opt-in) |
+| 7 | flood resistance | proved for evidence no step authorizes, in both directions, for both verdicts (`flood_resistant*`). **Refuted** for authorized-but-pruned evidence as-built (#9813), and PASS→FAIL with the fan-out guard on (`fanout_flood_flips`, documented, opt-in). The guard counts only authorized candidates that carry every required type (`fanoutCounted`), so a collection the gate must refuse cannot make a digest a hub and the verdict does not depend on whether the source pre-filters by type (`fanout_untyped_not_counted`; engine: `fix/fanout-count-required-types`) |
 | L1 | anchor soundness | proved (`anchor_sound`): no BackRef hop exists |
 | L2 | exact digest match | proved for subjects since #9863 (`l2_algorithm_label_compared`; refuted before, #9816); proved-by-trace no downgrade on artifact hops (`l2_no_downgrade`) |
 | L3 | no transitive laundering | proved (`no_laundering`); refuted as-built (#9813) |
 | L4 | BackRef non-forgeability | proved per collection (`l4_backrefs_irrelevant`); BackRefs are never followed (`l4_backref_not_followed`) |
 | L5 | termination and bounds | pruning always reaches its fixed point within fuel (`prune_fixed`). An artifactsFrom cycle passes the joint fixed point, and since #9860 the engine refuses it at validation (`l5_artifact_cycle_passes`). A non-settling joint iteration fails closed (`l5_oscillation_fails_closed`) |
-| L6 | flood independence on the link graph | as Theorem 7 |
+| L6 | flood independence on the link graph | as Theorem 7, including the fan-out count over typed authorized candidates (`fanoutCounted`) |
 | V1 | no arbitrary signer | literal form **refuted**: an all-`"*"` functionary passes the static validator and admits anyone from the root (`v1_all_star_admits_anyone`). Proved: under enforce there is no IMPLICIT wildcard (`listOk_nonvacuous`, `fValidate_enforce`); an empty list passes only for an absent field in a constraint that names the signer elsewhere (`listOk_empty_needs_pin`, `fp11_pinned_empty_admits`, `fp11_pinned_empty_forbids_email`). With a flag off: `r3_181_off_admits`, `r3_184_off_admits` |
 | V2 | hardening monotone | proved per functionary (`fValidate_mono`) and at verdict level for the monotone class (`hardening_monotone`). Benign counterexample with a timestamp constraint (`v2_timestamp_counterexample`) |
 | V3 | commit binding | proved for witnesses and externals (`commit_bound`, `external_commit_bound`). A git attestation is read under every spelling the engine resolves to git/v0.1 (`gitHashes` through `typeMeets`): the witness.dev alias binds, every git attestation must name the commit whatever its spelling, and git/v0.2 is not git (`CommitSpelling`). Before, the model read only the aflock.ai spelling, so it refused a witness.dev binding the engine accepts |

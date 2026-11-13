@@ -102,7 +102,7 @@ theorem stepsCtx_sim (hp : E.Perm E') {s : Step} {st st' : State} (h : Sim E E' 
 /-- A step's Passed set, as one filter over the evidence. -/
 def passedPred (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (s : Step) (ctx : Ctx) (e : Envelope) : Bool :=
-  (fanoutAdmit o (E.filter (authorized h p o s)) e && gate rego o s ctx e.payload) && authorized h p o s e
+  (fanoutAdmit o (E.filter (fanoutCounted h p o s)) e && gate rego o s ctx e.payload) && authorized h p o s e
 
 theorem passedFor_filter (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (s : Step) (ctx : Ctx) : passedFor rego h p o E s ctx = E.filter (passedPred rego h p o E s ctx) := by
@@ -121,7 +121,7 @@ theorem passedPred_perm {rego : Rego} (hr : RegoPermInvariant rego) (hp : E.Perm
     passedPred rego h p o E s c = passedPred rego h p o E' s c' := by
   funext e
   unfold passedPred
-  rw [fanoutAdmit_perm hp o (authorized h p o s) e]
+  rw [fanoutAdmit_perm hp o (fanoutCounted h p o s) e]
   have hg : gate rego o s c e.payload = gate rego o s c' e.payload := by
     unfold gate
     congr 1

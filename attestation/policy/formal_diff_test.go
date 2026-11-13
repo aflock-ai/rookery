@@ -56,13 +56,15 @@ import (
 // cilock-policy-eval`) against this engine, on random cases plus pinned ones.
 // Every disagreement is a model bug or an engine bug.
 //
-// Boundary. The engine runs for real from the verified source's output down:
-// functionary triage, the timestamp constraint, the step gate with real Rego,
-// the step loop, the subject fan-out guard, artifactsFrom pruning, and the
-// verdict. The verified source itself (DSSE and the signed-subject guard) is
-// replaced by a fake that applies the same two rules, with the subject rule
-// calling the exported cryptoutil matchability predicate, because DSSE with
-// real certificates and TSAs is out of scope here. Raw-key functionaries only.
+// Boundary. This arm runs the engine for real from the verified source's
+// output down: functionary triage, the timestamp constraint, the step gate
+// with real Rego, the step loop, the subject fan-out guard, artifactsFrom
+// pruning, and the verdict. The verified source itself is a fake (diffCVR)
+// that applies DSSE and the signed-subject guard as two rules, with raw-key
+// functionaries only. It is fast and keeps the #9813 sensitivity check.
+// TestFormalDifferentialRealSource (formal_diff_real_test.go) runs the same
+// generator through signed envelopes, the real VerifiedSource, certificate
+// signers and RFC 3161 tokens.
 //
 // Skips when `lake` is not on PATH. -formal-diff-n sets the random case count
 // (default 300), -formal-diff-seed the seed (default 1).
@@ -141,8 +143,19 @@ deny[msg] {
 
 // --- the case format shared with Main.lean ---
 
+// diffCC is a certificate constraint over the fields the model has. Only the
+// real-source arm (formal_diff_real_test.go) generates one.
+type diffCC struct {
+	CN     string   `json:"cn,omitempty"`
+	DNS    []string `json:"dns,omitempty"`
+	Emails []string `json:"emails,omitempty"`
+	Orgs   []string `json:"orgs,omitempty"`
+	URIs   []string `json:"uris,omitempty"`
+	Roots  []string `json:"roots,omitempty"`
+}
 type diffFunctionary struct {
-	KeyID string `json:"keyId"`
+	KeyID string  `json:"keyId"`
+	CC    *diffCC `json:"cc,omitempty"`
 }
 type diffAtt struct {
 	Type string `json:"type"`
@@ -160,6 +173,8 @@ type diffStep struct {
 type diffPolicy struct {
 	Expires int        `json:"expires"`
 	Keys    []string   `json:"keys"`
+	Roots   []string   `json:"roots,omitempty"`
+	TSAs    []string   `json:"tsas,omitempty"`
 	Steps   []diffStep `json:"steps"`
 }
 type diffOptions struct {
@@ -182,9 +197,38 @@ type diffAttestor struct {
 	Body       int    `json:"body"`
 	CommitHash string `json:"commitHash,omitempty"`
 }
+
+// diffCert is a certificate signer. The model reads the identity, chainsTo and
+// the validity window; Issuer, Inter and EmbedInter tell the real-source arm
+// how to mint it, and chainsTo is derived from them (diffChainsTo).
+type diffCert struct {
+	KeyID      string   `json:"keyId"`
+	CN         string   `json:"cn,omitempty"`
+	DNS        []string `json:"dns,omitempty"`
+	Emails     []string `json:"emails,omitempty"`
+	Orgs       []string `json:"orgs,omitempty"`
+	URIs       []string `json:"uris,omitempty"`
+	ChainsTo   []string `json:"chainsTo,omitempty"`
+	NotBefore  int      `json:"notBefore"`
+	NotAfter   int      `json:"notAfter"`
+	Issuer     string   `json:"issuer"`
+	Inter      bool     `json:"inter,omitempty"`
+	EmbedInter bool     `json:"embedInter,omitempty"`
+}
+
+// diffToken is an RFC 3161 token on one signature: issued by TSA at Time; OK
+// false means its imprint does not cover the signature.
+type diffToken struct {
+	TSA  string `json:"tsa"`
+	OK   bool   `json:"ok"`
+	Time int    `json:"time"`
+}
+
 type diffSig struct {
-	Key string `json:"key"`
-	OK  bool   `json:"ok"`
+	Key    string      `json:"key"`
+	OK     bool        `json:"ok"`
+	Cert   *diffCert   `json:"cert,omitempty"`
+	Tokens []diffToken `json:"tokens,omitempty"`
 }
 type diffEnvelope struct {
 	Ref       string          `json:"ref"`
@@ -212,11 +256,15 @@ type diffCase struct {
 type diffKeys struct {
 	ids       []string
 	verifiers map[string]cryptoutil.Verifier
+	// signers and pems serve the real-source arm, which signs envelopes and
+	// embeds the policy's keys.
+	signers map[string]cryptoutil.Signer
+	pems    map[string][]byte
 }
 
 func newDiffKeys(t *testing.T, n int) diffKeys {
 	t.Helper()
-	k := diffKeys{verifiers: map[string]cryptoutil.Verifier{}}
+	k := diffKeys{verifiers: map[string]cryptoutil.Verifier{}, signers: map[string]cryptoutil.Signer{}, pems: map[string][]byte{}}
 	for i := 0; i < n; i++ {
 		priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
@@ -227,8 +275,14 @@ func newDiffKeys(t *testing.T, n int) diffKeys {
 		if err != nil {
 			t.Fatal(err)
 		}
+		pem, err := cryptoutil.PublicPemBytes(&priv.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
 		k.ids = append(k.ids, id)
 		k.verifiers[id] = v
+		k.signers[id] = cryptoutil.NewECDSASigner(priv, crypto.SHA256)
+		k.pems[id] = pem
 	}
 	return k
 }
@@ -309,18 +363,37 @@ func diffCVR(keys diffKeys, c diffCase, e diffEnvelope) source.CollectionVerific
 }
 
 // diffSource is a batch-only source; diffStreamSource adds the streamed arm.
+// Like MemorySource it returns only collections that carry every requested
+// attestation type under some EquivalentTypes spelling, so the fan-out guard
+// counts the same candidates here as on the real arm (the model's
+// fanoutCounted).
 type diffSource struct {
 	cvrs []source.CollectionVerificationResult
 }
 
-func (s *diffSource) Search(_ context.Context, name string, _ []string, _ []string) ([]source.CollectionVerificationResult, error) {
+func (s *diffSource) Search(_ context.Context, name string, _ []string, types []string) ([]source.CollectionVerificationResult, error) {
 	var out []source.CollectionVerificationResult
 	for _, c := range s.cvrs {
-		if c.Collection.Name == name {
+		if c.Collection.Name == name && diffCarries(c.Collection, types) {
 			out = append(out, c)
 		}
 	}
 	return out, nil
+}
+
+func diffCarries(c attestation.Collection, types []string) bool {
+	have := map[string]bool{}
+	for _, a := range c.Attestations {
+		for _, t := range attestation.EquivalentTypes(a.Type) {
+			have[t] = true
+		}
+	}
+	for _, t := range types {
+		if !have[t] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *diffSource) SearchByPredicateType(context.Context, []string, []string) ([]source.StatementEnvelope, error) {
@@ -339,13 +412,20 @@ func (s *diffStreamSource) SearchStream(ctx context.Context, name string, d, a [
 	return nil
 }
 
-func diffGoVerdict(t *testing.T, keys diffKeys, c diffCase, streamed bool) bool {
-	t.Helper()
+// diffGoPolicy is the case's policy without trust material: steps, gates and
+// expiry. The real-source arm adds keys, roots and TSAs.
+func diffGoPolicy(c diffCase) Policy {
 	steps := map[string]Step{}
 	for _, s := range c.Policy.Steps {
 		st := Step{Name: s.Name, ArtifactsFrom: s.ArtifactsFrom, AttestationsFrom: s.AttestationsFrom, AllowedUntracked: s.AllowedUntracked}
 		for _, f := range s.Functionaries {
-			st.Functionaries = append(st.Functionaries, Functionary{Type: "publickey", PublicKeyID: f.KeyID})
+			if f.CC == nil {
+				st.Functionaries = append(st.Functionaries, Functionary{Type: "publickey", PublicKeyID: f.KeyID})
+				continue
+			}
+			st.Functionaries = append(st.Functionaries, Functionary{Type: "root", PublicKeyID: f.KeyID, CertConstraint: CertConstraint{
+				CommonName: f.CC.CN, DNSNames: f.CC.DNS, Emails: f.CC.Emails, Organizations: f.CC.Orgs, URIs: f.CC.URIs, Roots: f.CC.Roots,
+			}})
 		}
 		for _, a := range s.Atts {
 			att := Attestation{Type: a.Type}
@@ -363,7 +443,11 @@ func diffGoVerdict(t *testing.T, keys diffKeys, c diffCase, streamed bool) bool 
 	if c.Policy.Expires < c.Options.Now {
 		expires = time.Now().Add(-time.Hour)
 	}
-	pol := Policy{Expires: metav1.Time{Time: expires}, Steps: steps}
+	return Policy{Expires: metav1.Time{Time: expires}, Steps: steps}
+}
+
+func diffGoVerdict(t *testing.T, keys diffKeys, c diffCase, streamed bool) bool {
+	t.Helper()
 	cvrs := make([]source.CollectionVerificationResult, 0, len(c.Evidence))
 	for _, e := range c.Evidence {
 		cvrs = append(cvrs, diffCVR(keys, c, e))
@@ -372,6 +456,11 @@ func diffGoVerdict(t *testing.T, keys diffKeys, c diffCase, streamed bool) bool 
 	if streamed {
 		src = &diffStreamSource{diffSource{cvrs: cvrs}}
 	}
+	return diffGoRun(diffGoPolicy(c), c, src)
+}
+
+// diffGoRun runs Policy.Verify under the case's hardening and options.
+func diffGoRun(pol Policy, c diffCase, src source.VerifiedSourcer) bool {
 	prev := Hardening()
 	if c.Hardening == "warn" {
 		SetHardening(HardeningOptions{})
