@@ -18,8 +18,11 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"runtime/debug"
 	"runtime/metrics"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -76,6 +79,45 @@ var (
 	regoMemoryPoll = 10 * time.Millisecond
 )
 
+// RegoMemoryBudgetEnv names the environment variable that overrides how much
+// the live heap may grow during one Rego evaluation (regoMemoryBudget, 1 GiB
+// by default). The value is a byte count with an optional k, m or g suffix
+// (powers of 1024; "512m", "2g"). Anything else, zero included, is ignored and
+// the default applies: a typo must not turn the guard off.
+const RegoMemoryBudgetEnv = "CILOCK_REGO_MEMORY_BUDGET"
+
+// regoGrowthBudget is regoMemoryBudget unless RegoMemoryBudgetEnv sets a valid
+// override. It is read per evaluation so a test or an embedder can change it.
+func regoGrowthBudget() uint64 {
+	if v, ok := parseByteSize(os.Getenv(RegoMemoryBudgetEnv)); ok {
+		return v
+	}
+	return regoMemoryBudget
+}
+
+// parseByteSize reads "1073741824", "512m", "2G". It rejects empty, zero,
+// negative, fractional and overflowing values.
+func parseByteSize(s string) (uint64, bool) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return 0, false
+	}
+	mult := uint64(1)
+	switch s[len(s)-1] {
+	case 'k':
+		mult, s = 1<<10, s[:len(s)-1]
+	case 'm':
+		mult, s = 1<<20, s[:len(s)-1]
+	case 'g':
+		mult, s = 1<<30, s[:len(s)-1]
+	}
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || n == 0 || n > math.MaxUint64/mult {
+		return 0, false
+	}
+	return n * mult, true
+}
+
 // errRegoMemoryBudget is the cancel cause the watchdog sets.
 var errRegoMemoryBudget = errors.New("rego evaluation exceeded its memory budget")
 
@@ -115,7 +157,7 @@ func heapCeiling() uint64 {
 func withRegoMemoryBudget(parent context.Context) (ctx context.Context, stop func()) {
 	ctx, cancel := context.WithCancelCause(parent)
 	base, _ := heapReading()
-	budget, ceiling := regoMemoryBudget, heapCeiling()
+	budget, ceiling := regoGrowthBudget(), heapCeiling()
 	done := make(chan struct{})
 	go func() {
 		tick := time.NewTicker(regoMemoryPoll)
