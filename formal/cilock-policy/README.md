@@ -231,6 +231,13 @@ RejectEmptyConstraintEmptyField is on by default. #9866 then set those lists to
   model admits.
 - Legacy URI aliases, detached manifests, inventories and the inclusion-proof
   seed bridge (`cilock/cli/inclusion_bridge.go`).
+- How inline leaves fold to the signed root. `Statement.leavesOk` is an
+  observation; the model does not know that `VerifyInlineRoot`
+  (`plugins/attestors/inclusion-proof/inline_root.go`) accepts two leaf
+  constructions, content-only and the pre-#5559 path-bound one, nor the
+  fixed-digest-length argument that keeps them apart. Those are pinned by
+  Go tests (`inline_root_test.go`, the captured path-bound fixtures in the
+  product and material attestors), not by a proof.
 - The artifact pass updates in place in name order; the model updates all
   steps from the state at the start of the pass. Both converge to the same
   greatest fixed point. That equivalence is argued, not mechanized.

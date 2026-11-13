@@ -1018,8 +1018,10 @@ func (a *Attestor) VerifyInlineLeaves() error {
 		return fmt.Errorf("product: inline leaves %d exceeds MaxLeaves=%d", len(a.leaves), inclusionproof.MaxLeaves)
 	}
 	digests := make(map[string]string, len(a.leaves))
+	inline := make([]inclusionproof.InlineLeaf, 0, len(a.leaves))
 	for _, lf := range a.leaves {
 		digests[lf.Path] = lf.FileDigest
+		inline = append(inline, inclusionproof.InlineLeaf{Path: lf.Path, FileDigest: lf.FileDigest, LeafHash: lf.LeafHash})
 	}
 	// Reject duplicate paths: BuildSidecar keys by path, so two signed leaves
 	// sharing a path would silently collapse (last-writer-wins) and hide a leaf
@@ -1028,12 +1030,10 @@ func (a *Attestor) VerifyInlineLeaves() error {
 	if len(digests) != len(a.leaves) {
 		return fmt.Errorf("product: inline leaves contain duplicate paths (%d leaves, %d distinct paths)", len(a.leaves), len(digests))
 	}
-	side, err := inclusionproof.BuildSidecar("product", digests)
-	if err != nil {
-		return fmt.Errorf("product: reconstruct inline leaves: %w", err)
-	}
-	if side.MerkleRoot != a.MerkleRoot {
-		return fmt.Errorf("product: inline leaves reconstruct to root %s but signed merkleRoot is %s", side.MerkleRoot, a.MerkleRoot)
+	// Accepts today's content-only leaves and the pre-#5559 path-bound leaves
+	// still in Archivista; VerifyInlineRoot says why the two cannot be confused.
+	if err := inclusionproof.VerifyInlineRoot(inline, a.MerkleRoot); err != nil {
+		return fmt.Errorf("product: %w", err)
 	}
 	return nil
 }
