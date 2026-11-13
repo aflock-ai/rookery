@@ -23,9 +23,9 @@ theorem consume_covers :
         · exact Or.inr h1
     · cases h
 
-theorem takeGlob_spec :
-    ∀ (gs : List (String × Bool)) (v : String) (gs' : List (String × Bool)), takeGlob gs v = some gs' →
-      (∃ g ∈ gs.map (·.1), glob (lower g) (lower v) = true) ∧ gs'.map (·.1) = gs.map (·.1)
+theorem takeGlob_spec (uri : Bool) :
+    ∀ (gs : List (String × Bool)) (v : String) (gs' : List (String × Bool)), takeGlob uri gs v = some gs' →
+      (∃ g ∈ gs.map (·.1), sanGlob uri g v = true) ∧ gs'.map (·.1) = gs.map (·.1)
   | [], _, _, h => by simp [takeGlob] at h
   | (g, u) :: gs, v, gs', h => by
     simp only [takeGlob] at h
@@ -34,37 +34,37 @@ theorem takeGlob_spec :
       simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
       injection h with h; subst h
       exact ⟨⟨g, List.mem_cons_self, hc.2⟩, rfl⟩
-    · cases hr : takeGlob gs v with
+    · cases hr : takeGlob uri gs v with
       | none => rw [hr] at h; cases h
       | some r =>
         rw [hr] at h; injection h with h; subst h
-        obtain ⟨⟨g', hg', hm⟩, heq⟩ := takeGlob_spec gs v r hr
+        obtain ⟨⟨g', hg', hm⟩, heq⟩ := takeGlob_spec uri gs v r hr
         exact ⟨⟨g', List.mem_cons_of_mem _ hg', hm⟩, by simp [heq]⟩
 
-theorem assignGlobs_covers :
-    ∀ (gs : List (String × Bool)) (vs : List String), assignGlobs gs vs = true →
-      ∀ v ∈ vs, ∃ g ∈ gs.map (·.1), glob (lower g) (lower v) = true
+theorem assignGlobs_covers (uri : Bool) :
+    ∀ (gs : List (String × Bool)) (vs : List String), assignGlobs uri gs vs = true →
+      ∀ v ∈ vs, ∃ g ∈ gs.map (·.1), sanGlob uri g v = true
   | _, [], _, _, hv => absurd hv List.not_mem_nil
   | gs, w :: vs, h, v, hv => by
     simp only [assignGlobs] at h
     split at h
     · cases h
     · rename_i gs' hg
-      obtain ⟨hw, heq⟩ := takeGlob_spec gs w gs' hg
+      obtain ⟨hw, heq⟩ := takeGlob_spec uri gs w gs' hg
       rcases List.mem_cons.mp hv with rfl | hv'
       · exact hw
-      · have := assignGlobs_covers gs' vs h v hv'
+      · have := assignGlobs_covers uri gs' vs h v hv'
         rwa [heq] at this
 
 /-- V1, per field. Under RejectEmptyConstraintEmptyField, in a constraint that
     names no signer on another field, a list constraint is satisfied only by an
     explicit `"*"`, or by a NON-EMPTY constraint list that covers every non-empty
     certificate value (exact entry or glob). There is no implicit wildcard. -/
-theorem listOk_nonvacuous {h : Hardening} (hE : h.emptyField = true) {cons vals : List String}
-    (hok : listOk h false cons vals = true) :
+theorem listOk_nonvacuous {h : Hardening} (hE : h.emptyField = true) {uri : Bool} {cons vals : List String}
+    (hok : listOk h uri false cons vals = true) :
     cons.contains "*" = true ∨
     ((cons.filter (· != "")) ≠ [] ∧
-      ∀ v ∈ vals, v ≠ "" → v ∈ cons ∨ ∃ g ∈ cons, isGlob g = true ∧ glob (lower g) (lower v) = true) := by
+      ∀ v ∈ vals, v ≠ "" → v ∈ cons ∨ ∃ g ∈ cons, isGlob g = true ∧ sanGlob uri g v = true) := by
   unfold listOk at hok
   split at hok
   · exact Or.inl (by assumption)
@@ -81,7 +81,7 @@ theorem listOk_nonvacuous {h : Hardening} (hE : h.emptyField = true) {cons vals 
       · rename_i rest hc
         rcases consume_covers _ _ rest hc v hv' with h1 | h1
         · exact Or.inl (List.mem_filter.mp (List.mem_filter.mp h1).1).1
-        · obtain ⟨g, hg, hm⟩ := assignGlobs_covers _ _ hok v h1
+        · obtain ⟨g, hg, hm⟩ := assignGlobs_covers _ _ _ hok v h1
           simp only [List.map_map, List.mem_map, List.mem_filter, Function.comp] at hg
           obtain ⟨g', ⟨⟨hg'1, _⟩, hg'2⟩, rfl⟩ := hg
           exact Or.inr ⟨g', hg'1, hg'2, hm⟩
@@ -117,16 +117,16 @@ theorem fValidate_enforce {roots : List RootId} {f : Functionary} {cred : Cred}
 /-- The one case an empty list passes under RejectEmptyConstraintEmptyField:
     the certificate has no value for the field, and the constraint names the
     signer elsewhere (docs/design/cert-constraint-empty-san-means-absent.md). -/
-theorem listOk_empty_needs_pin {h : Hardening} (hE : h.emptyField = true) {p : Bool}
+theorem listOk_empty_needs_pin {h : Hardening} (hE : h.emptyField = true) {uri p : Bool}
     {cons vals : List String} (hstar : cons.contains "*" = false) (hcs : cons.filter (· != "") = [])
-    (hok : listOk h p cons vals = true) : p = true ∧ vals.filter (· != "") = [] := by
+    (hok : listOk h uri p cons vals = true) : p = true ∧ vals.filter (· != "") = [] := by
   unfold listOk at hok
   simp only [hstar, hcs, Bool.false_eq_true, ite_false, List.isEmpty_nil, ite_true,
     emptyConstraintOk, hE, Bool.not_true, Bool.or_false, Bool.and_eq_true, List.isEmpty_iff] at hok
   exact ⟨hok.2, hok.1⟩
 
-theorem listOk_mono {g h : Hardening} (hle : Hardening.le g h) {p : Bool} {cons vals : List String}
-    (hok : listOk h p cons vals = true) : listOk g p cons vals = true := by
+theorem listOk_mono {g h : Hardening} (hle : Hardening.le g h) {uri p : Bool} {cons vals : List String}
+    (hok : listOk h uri p cons vals = true) : listOk g uri p cons vals = true := by
   unfold listOk at hok ⊢
   split
   · rfl

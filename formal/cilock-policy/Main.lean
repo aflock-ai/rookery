@@ -138,7 +138,10 @@ def decodeCase (j : Json) : Except String (Hardening × Policy × CilockPolicy.O
 /-- `--glob`: one matcher question per case, `{"kind", "pattern", "value"}`.
     `cert` is certGlob (Trust.lean, the cert-constraint matcher after #9867,
     no case folding); `untracked` is untrackedAllowed (Verify.lean, the
-    allowedUntracked matcher of #9862). -/
+    allowedUntracked matcher of #9862); `uri` is listOk on a one-entry URI
+    SAN list against a one-value certificate (Trust.lean, checkSANConstraint
+    with the ref-glob separator and fold of #18819); `ext` is extFieldOk
+    (Trust.lean, one checkExtensions field, #19467). -/
 def decodeGlob (j : Json) : Except String (String × String × String) := do
   let k ← (← field j "kind").getStr?
   let p ← (← field j "pattern").getStr?
@@ -151,6 +154,8 @@ def globCase (j : Json) : String :=
   | .ok ("untracked", p, v) =>
     let s : Step := { name := "", functionaries := [], atts := [], allowedUntracked := [p] }
     toString (untrackedAllowed s v)
+  | .ok ("uri", p, v) => toString (listOk Hardening.enforce true true [p] [v])
+  | .ok ("ext", p, v) => toString (extFieldOk p v)
   | .ok (k, _, _) => s!"error: unknown kind {k}"
   | .error e => s!"error: {e}"
 

@@ -90,6 +90,7 @@ namespace CilockPolicy
 #print axioms TrustCounterexamples.r3_184_on_refuses
 #print axioms TrustCounterexamples.v2_timestamp_counterexample
 #print axioms TrustCounterexamples.timestamp_after_expiry_passes
+#print axioms TrustCounterexamples.ref_pin_refuses_injection
 #print axioms LinkingCounterexamples.l2_algorithm_label_compared
 #print axioms LinkingCounterexamples.l4_backref_not_followed
 #print axioms LinkingCounterexamples.failed_records_irrelevant

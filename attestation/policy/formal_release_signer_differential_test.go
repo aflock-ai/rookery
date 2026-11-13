@@ -136,7 +136,7 @@ func TestFormalDifferentialReleaseSigner(t *testing.T) {
 		}
 	}
 	// Release/Vectors.lean cases_length: a truncated file must not pass.
-	require.Equal(t, 349, n)
+	require.Equal(t, 372, n)
 	require.Positive(t, admitted)
 	t.Logf("formal:differential: cases=%d admitted=%d", n, admitted)
 }

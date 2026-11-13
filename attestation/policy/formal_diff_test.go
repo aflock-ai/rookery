@@ -44,6 +44,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	metav1 "github.com/aflock-ai/rookery/attestation/policy/metav1"
 	"github.com/aflock-ai/rookery/attestation/source"
+	"github.com/sigstore/fulcio/pkg/certificate"
 
 	"github.com/aflock-ai/rookery/attestation/testkit/leanbuild"
 )
@@ -940,7 +941,84 @@ func diffGlobCases() []diffGlobCase {
 			}
 		}
 	}
+	out = append(out, diffGlobRefCases()...)
 	return append(out, diffGlobGrammarCases()...)
+}
+
+// diffGlobRefCases holds the ref-glob rule (#18819 for URI SANs, #19467 for
+// extensions) to the model: a pattern that contains '@' compiles with '@' as
+// the separator, and a URI SAN glob folds case only before the first '@'. It
+// enumerates every pattern of up to three tokens over {a, A, *, **, ?, @}
+// against every value of up to four characters over {a, A, @}, for both the
+// uri kind (checkSANConstraint on a one-entry URI list, pinned) and the ext
+// kind (checkExtensions on one field), then the realistic pins in
+// diffGlobRefPinned.
+func diffGlobRefCases() []diffGlobCase {
+	tokens := []string{"a", "A", "*", "**", "?", "@"}
+	var pats []string
+	seen := map[string]bool{}
+	var grow func(prefix string, n int)
+	grow = func(prefix string, n int) {
+		if prefix != "" && !seen[prefix] {
+			seen[prefix] = true
+			pats = append(pats, prefix)
+		}
+		if n == 0 {
+			return
+		}
+		for _, t := range tokens {
+			grow(prefix+t, n-1)
+		}
+	}
+	grow("", 3)
+	vals := []string{""}
+	for frontier := []string{""}; len(frontier[0]) < 4; {
+		var next []string
+		for _, v := range frontier {
+			for _, c := range []string{"a", "A", "@"} {
+				next = append(next, v+c)
+			}
+		}
+		vals = append(vals, next...)
+		frontier = next
+	}
+	kinds := []string{"uri", "ext"}
+	out := make([]diffGlobCase, 0, len(kinds)*(len(pats)*len(vals)+len(diffGlobRefPinned)))
+	for _, kind := range kinds {
+		for _, p := range pats {
+			for _, v := range vals {
+				out = append(out, diffGlobCase{Kind: kind, Pattern: p, Value: v})
+			}
+		}
+		for _, c := range diffGlobRefPinned {
+			out = append(out, diffGlobCase{Kind: kind, Pattern: c[0], Value: c[1]})
+		}
+	}
+	return out
+}
+
+// diffGlobRefPinned are workflow-identity questions: the injection a branch
+// name could carry before the separator ("p/.github/workflows/release.yml@
+// refs/heads/main" as the ref of another workflow), the legitimate identity,
+// a ref that differs only in case, a host and owner that differ only in case,
+// '**' crossing '@' on purpose, and a ref that itself contains '@'.
+var diffGlobRefPinned = [][2]string{
+	{"https://github.com/acme/*/.github/workflows/release.yml@refs/heads/main",
+		"https://github.com/acme/evil/.github/workflows/x.yml@refs/heads/p/.github/workflows/release.yml@refs/heads/main"},
+	{"https://github.com/acme/*/.github/workflows/release.yml@refs/heads/main",
+		"https://github.com/acme/app/.github/workflows/release.yml@refs/heads/main"},
+	{"https://github.com/acme/*/.github/workflows/release.yml@refs/heads/main",
+		"https://github.com/acme/app/.github/workflows/release.yml@refs/heads/MAIN"},
+	{"https://github.com/acme/*/.github/workflows/release.yml@refs/heads/main",
+		"https://GitHub.com/Acme/App/.github/workflows/release.yml@refs/heads/main"},
+	{"https://github.com/acme/**@refs/heads/main",
+		"https://github.com/acme/evil/.github/workflows/x.yml@refs/heads/p/.github/workflows/release.yml@refs/heads/main"},
+	{"https://github.com/acme/*",
+		"https://github.com/acme/evil/.github/workflows/x.yml@refs/heads/p/.github/workflows/release.yml@refs/heads/main"},
+	{"https://github.com/acme/app/.github/workflows/*.yml@refs/heads/Release@v*",
+		"https://github.com/acme/app/.github/workflows/cd.yml@refs/heads/Release@v1"},
+	{"https://github.com/acme/app/.github/workflows/*.yml@refs/heads/Release@v*",
+		"https://github.com/acme/app/.github/workflows/cd.yml@refs/heads/release@v1"},
 }
 
 // diffGlobGrammarAlphabet and diffGlobGrammarValues drive the allowedUntracked
@@ -1017,7 +1095,16 @@ func diffGlobGrammarCases() []diffGlobCase {
 
 func diffGoGlob(t *testing.T, c diffGlobCase) bool {
 	t.Helper()
-	if c.Kind == "cert" {
+	switch c.Kind {
+	case "uri":
+		return checkSANConstraint("uri", []string{c.Pattern}, []string{c.Value}, true) == nil
+	case "ext":
+		leaf, err := certificate.Extensions{Issuer: "https://issuer.example", SourceRepositoryURI: c.Value}.Render()
+		if err != nil {
+			t.Fatalf("render %q: %v", c.Value, err)
+		}
+		return CertConstraint{Extensions: certificate.Extensions{SourceRepositoryURI: c.Pattern}}.checkExtensions(leaf) == nil
+	case "cert":
 		g, err := compileCertGlob(c.Pattern)
 		if err != nil {
 			t.Fatalf("compileCertGlob(%q): %v", c.Pattern, err)

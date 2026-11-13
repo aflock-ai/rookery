@@ -44,6 +44,172 @@ def glob (pat v : List Char) : Bool := globMatch (pat.length + v.length + 1) pat
     -/
 def certGlob (pat v : List Char) : Bool := (!v.isEmpty || pat == ['*']) && glob pat v
 
+/-! ### Globs with a separator
+
+globToRegexp (certglob.go) with a separator rune: compileAllowedUntracked
+passes '/', and a URI SAN or extension glob that contains '@' compiles with
+'@' (#18819, #19467). gobwas decides which patterns are valid. The model
+follows the translator element by element:
+
+* a run of two or more `*` is any run of characters; a lone `*` is any run
+  without the separator;
+* `?` is one character other than the separator;
+* `\c` is `c` literally (a trailing `\` is nothing);
+* `[…]` is one character in (or, with `[!…]`, not in) the listed characters,
+  with `\` escapes, or in the range `lo-hi` when the class is exactly
+  `lo-hi`; the separator does not apply to classes, so `[!a]` matches '/';
+  `[]` admits no character and `[!]` any one;
+* `{x,y,…}` is any one alternative, and alternatives nest; outside braces
+  `,` and `}` are literal, and `]` is literal outside a class.
+
+An alternation is expanded into its flat alternatives (RE2 `(?:x|y)z` is
+`xz|yz`), so a pattern is a list of token strings and the matcher needs no
+backtracking state. Which patterns gobwas refuses is not modelled: the
+differential only asks about patterns the engine compiles.
+    -- cite: attestation/policy/allowed_untracked.go:77-88 sha256:1d56ce0e5949e90ad2c4cbd0761134cea605e16fba16b5fae08ffeb490f31cf4
+-/
+
+inductive GlobTok where
+  | lit (c : Char)
+  | star
+  | dstar
+  | one
+  | cls (neg : Bool) (items : List Char) (range : Option (Char × Char))
+  deriving DecidableEq, Repr
+
+def GlobTok.admits : GlobTok → Char → Bool
+  | .cls neg items range, c =>
+    let inSet := match range with
+      | some (lo, hi) => decide (lo ≤ c) && decide (c ≤ hi)
+      | none => items.contains c
+    if neg then !inSet else inSet
+  | _, _ => false
+
+/-- globClass: the body of a class after its `[`, returning the class and
+    what follows its `]`; `none` when it never closes. -/
+def globClassItems : Nat → List Char → Option (List Char × List Char)
+  | 0, _ => none
+  | _ + 1, [] => none
+  | _ + 1, ']' :: rest => some ([], rest)
+  | _ + 1, ['\\'] => none
+  | n + 1, '\\' :: c :: rest => (globClassItems n rest).map fun (xs, r) => (c :: xs, r)
+  | n + 1, c :: rest => (globClassItems n rest).map fun (xs, r) => (c :: xs, r)
+
+def globClass (cs : List Char) : Option (GlobTok × List Char) :=
+  let (neg, body) := match cs with
+    | '!' :: r => (true, r)
+    | r => (false, r)
+  match body with
+  | lo :: '-' :: hi :: ']' :: rest => some (.cls neg [] (some (lo, hi)), rest)
+  | _ :: '-' :: _ :: _ :: _ => none
+  | _ => (globClassItems (body.length + 1) body).map fun (xs, r) => (.cls neg xs none, r)
+
+def globProduct (xs ys : List (List GlobTok)) : List (List GlobTok) :=
+  xs.flatMap fun a => ys.map (a ++ ·)
+
+/-- A run of `*` after the first one: how many more, and what follows. -/
+def globStars : List Char → Nat × List Char
+  | '*' :: r => let (k, rest) := globStars r; (k + 1, rest)
+  | r => (0, r)
+
+mutual
+/-- The flat expansions of a sequence, up to the end (depth 0) or to the `,`
+    or `}` that ends it inside braces (not consumed). -/
+def globSeq : Nat → Bool → List Char → Option (List (List GlobTok) × List Char)
+  | 0, _, _ => none
+  | _ + 1, inner, [] => if inner then none else some ([[]], [])
+  | _ + 1, true, ',' :: r => some ([[]], ',' :: r)
+  | _ + 1, true, '}' :: r => some ([[]], '}' :: r)
+  | n + 1, inner, '{' :: r => do
+    let (alts, r1) ← globAlts n r
+    let (tails, r2) ← globSeq n inner r1
+    pure (globProduct alts tails, r2)
+  | n + 1, inner, '[' :: r => do
+    let (t, r1) ← globClass r
+    let (tails, r2) ← globSeq n inner r1
+    pure (tails.map (t :: ·), r2)
+  | n + 1, inner, '*' :: r =>
+    let (k, r1) := globStars r
+    let t := if k = 0 then GlobTok.star else GlobTok.dstar
+    (globSeq n inner r1).map fun (tails, r2) => (tails.map (t :: ·), r2)
+  | n + 1, inner, '?' :: r =>
+    (globSeq n inner r).map fun (tails, r2) => (tails.map (.one :: ·), r2)
+  | _ + 1, inner, ['\\'] => if inner then none else some ([[]], [])
+  | n + 1, inner, '\\' :: c :: r =>
+    (globSeq n inner r).map fun (tails, r2) => (tails.map (.lit c :: ·), r2)
+  | n + 1, inner, c :: r =>
+    (globSeq n inner r).map fun (tails, r2) => (tails.map (.lit c :: ·), r2)
+
+/-- The alternatives of a brace group after its `{`, through its `}`. -/
+def globAlts : Nat → List Char → Option (List (List GlobTok) × List Char)
+  | 0, _ => none
+  | n + 1, cs => do
+    let (first, r) ← globSeq n true cs
+    match r with
+    | ',' :: r1 => do
+      let (more, r2) ← globAlts n r1
+      pure (first ++ more, r2)
+    | '}' :: r1 => pure (first, r1)
+    | _ => none
+end
+
+/-- The pattern's flat alternatives, or `none` where the translator refuses. -/
+def globParse (g : String) : Option (List (List GlobTok)) :=
+  (globSeq (3 * g.length + 3) false g.toList).map (·.1)
+
+/-- One flat alternative against a value, `sep` the separator. Structural on a
+    fuel of token count + value length + 1, which every call decreases. -/
+def globTokMatch (sep : Char) : Nat → List GlobTok → List Char → Bool
+  | 0, _, _ => false
+  | _ + 1, [], s => s.isEmpty
+  | n + 1, .dstar :: ts, [] => globTokMatch sep n ts []
+  | n + 1, .dstar :: ts, c :: s => globTokMatch sep n ts (c :: s) || globTokMatch sep n (.dstar :: ts) s
+  | n + 1, .star :: ts, [] => globTokMatch sep n ts []
+  | n + 1, .star :: ts, c :: s => globTokMatch sep n ts (c :: s) || (c != sep && globTokMatch sep n (.star :: ts) s)
+  | _ + 1, _ :: _, [] => false
+  | n + 1, .one :: ts, c :: s => c != sep && globTokMatch sep n ts s
+  | n + 1, .lit p :: ts, c :: s => p == c && globTokMatch sep n ts s
+  | n + 1, t :: ts, c :: s => t.admits c && globTokMatch sep n ts s
+
+/-- One pattern against one value, `sep` the separator; a pattern the
+    translator refuses matches nothing. -/
+def sepGlobOn (sep : Char) (g : String) (v : List Char) : Bool :=
+  match globParse g with
+  | some alts => alts.any fun ts => globTokMatch sep (ts.length + v.length + 1) ts v
+  | none => false
+
+/-- A cert glob that names a ref: it contains `@` (isURIRefGlob for a URI SAN
+    pattern, #18819; checkExtensions for an extension pattern, #19467). Such a
+    pattern compiles with `@` as the separator, so `*` and `?` stay on one side
+    of an `@` and only `**` crosses it. -/
+def namesRef (pat : String) : Bool := pat.toList.contains '@'
+
+/-- normalizeSANGlobValue (`constraints.go`) against a URI ref glob: fold what
+    precedes the first `@` (host, owner, repo) and keep the rest, the ref,
+    exactly as given. A ref may itself contain `@`.
+    -- cite: attestation/policy/constraints.go:692-710 sha256:b924dd179e1941851fffdd516c30a39858daba3920357767a3713e7e8069cf0a
+    -/
+def foldRef (s : String) : String :=
+  let (pre, post) := s.toList.span (· != '@')
+  String.ofList (pre.map Char.toLower ++ post)
+
+/-- One SAN glob against one value (compileGlobs and assignValueToGlob,
+    `constraints.go`). In the URI list a ref glob is matched with `@` as the
+    separator, both sides folded only before their first `@`; every other
+    glob is matched with no separator, both sides folded.
+    -- cite: attestation/policy/constraints.go:642-656 sha256:1430367a83f3c2d140d372291c6a569e84b58580d9fb0a927168f450c5fe6979
+    -/
+def sanGlob (uri : Bool) (g v : String) : Bool :=
+  if uri && namesRef g then sepGlobOn '@' (foldRef g) (foldRef v).toList
+  else glob (lower g) (lower v)
+
+/-- One extension glob against one value (checkExtensions, `constraints.go`):
+    never folded; a ref glob is matched with `@` as the separator. The empty
+    value rule of certGlob holds on both arms (a ref glob is never `*`). -/
+def extGlob (pat v : String) : Bool :=
+  if namesRef pat then !v.isEmpty && sepGlobOn '@' pat v.toList
+  else certGlob pat.toList v.toList
+
 /-! ## Certificate constraint (`constraints.go`)
   -- cite: attestation/policy/constraints.go:145-747 sha256:0766a6016bc8cb7f666e70019f0df286647c4e96d5e1d7b88e9892f36ef6a777
 -/
@@ -67,25 +233,25 @@ def consume : List String → List String → Option (List String)
   | e :: es, vs => if vs.contains e then consume es (vs.erase e) else none
 
 /-- assignValueToGlob (`constraints.go`): the first unused glob that
-    matches takes the value. Greedy, exactly as the Go loop. `glob` here
-    equals `certGlob`: listOk drops empty values before any reach it.
+    matches takes the value. Greedy, exactly as the Go loop. `sanGlob` needs
+    no empty-value rule here: listOk drops empty values before any reach it.
     -- cite: attestation/policy/constraints.go:662-677 sha256:5e9f7d8ee510b6cad5d274fd50c78e276b11edcbe8f7d969938b8b0fa0a6ebeb
     -/
-def takeGlob : List (String × Bool) → String → Option (List (String × Bool))
+def takeGlob (uri : Bool) : List (String × Bool) → String → Option (List (String × Bool))
   | [], _ => none
   | (g, u) :: gs, v =>
-    if !u && glob (lower g) (lower v) then some ((g, true) :: gs)
-    else (takeGlob gs v).map ((g, u) :: ·)
+    if !u && sanGlob uri g v then some ((g, true) :: gs)
+    else (takeGlob uri gs v).map ((g, u) :: ·)
 
 /-- matchGlobConstraints (`constraints.go`): every remaining value lands
     on a glob and every glob is used.
     -- cite: attestation/policy/constraints.go:577-604 sha256:349460c8a5bdfb8b560ef11814f0eb7d2940cff8feb8751c6ce528ecf425deeb
     -/
-def assignGlobs : List (String × Bool) → List String → Bool
+def assignGlobs (uri : Bool) : List (String × Bool) → List String → Bool
   | gs, [] => gs.all (·.2)
-  | gs, v :: vs => match takeGlob gs v with
+  | gs, v :: vs => match takeGlob uri gs v with
     | none => false
-    | some gs' => assignGlobs gs' vs
+    | some gs' => assignGlobs uri gs' vs
 
 /-- resolveEmptyConstraint (`constraints.go`).
   -- cite: attestation/policy/constraints.go:493-513 sha256:2b7fff0e3870d8c267a011ced0d10b1dce0869d8995dd4b966350f43a92e384a
@@ -93,10 +259,10 @@ def assignGlobs : List (String × Bool) → List String → Bool
 def emptyConstraintOk (h : Hardening) (pinned : Bool) (vals : List String) : Bool :=
   vals.isEmpty && (pinned || !h.emptyField)
 
-/-- checkCertConstraint (`constraints.go`).
+/-- checkSANConstraint (`constraints.go`); `uri` is the URI SAN list.
   -- cite: attestation/policy/constraints.go:517-596 sha256:ea7f89c880f3e10419805ca17f42a8d5d1675f3b11aaa5381cb017eaefaace43
 -/
-def listOk (h : Hardening) (pinned : Bool) (cons vals : List String) : Bool :=
+def listOk (h : Hardening) (uri : Bool) (pinned : Bool) (cons vals : List String) : Bool :=
   if cons.contains "*" then true
   else
     let cs := cons.filter (· != "")
@@ -105,7 +271,7 @@ def listOk (h : Hardening) (pinned : Bool) (cons vals : List String) : Bool :=
     else
       match consume (cs.filter (fun c => !isGlob c)) vs with
       | none => false
-      | some rest => assignGlobs ((cs.filter isGlob).map (·, false)) rest
+      | some rest => assignGlobs uri ((cs.filter isGlob).map (·, false)) rest
 
 /-- checkTrustBundles (`constraints.go`). The trust bundles are exactly
     the policy's roots (`policy.go`).
@@ -116,15 +282,14 @@ def rootsOk (policyRoots : List RootId) (cons : List RootId) (c : Cert) : Bool :
   if cons.contains "*" then c.chainsTo.any policyRoots.contains
   else cons.any fun r => policyRoots.contains r && c.chainsTo.contains r
 
-/-- checkExtensions (`constraints.go`): empty constraint skipped; exact
-    or glob, NOT lower-cased. A glob containing `@` compiles in the engine
-    with `@` as the separator; this model does not (README, Not modelled),
-    so it admits a superset of what the engine admits.
+/-- checkExtensions (`constraints.go`), one field: empty constraint
+    skipped; exact or glob (`extGlob`), NOT lower-cased.
     -- cite: attestation/policy/constraints.go:370-428 sha256:5bfe3b576cbd0efd4eb368b1be173babbb07acda45a6a9f437f0b6f746f5a355
     -/
-def extOk (c : Cert) (fc : String × String) : Bool :=
-  let v := (c.exts.lookup fc.1).getD ""
-  fc.2 == "" || (if isGlob fc.2 then certGlob fc.2.toList v.toList else fc.2 == v)
+def extFieldOk (con v : String) : Bool :=
+  con == "" || (if isGlob con then extGlob con v else con == v)
+
+def extOk (c : Cert) (fc : String × String) : Bool := extFieldOk fc.2 ((c.exts.lookup fc.1).getD "")
 
 /-! ## Signer assurance (`assurance.go`) -/
 
@@ -180,8 +345,8 @@ def ccPins (cc : CertConstraint) : Bool :=
   -- cite: attestation/policy/constraints.go:163-209 sha256:6948e6aefeabe0f4a48e65dbc83652559f49fd3c1822fe81785baad2d345aa71
 -/
 def ccCheck (h : Hardening) (policyRoots : List RootId) (cc : CertConstraint) (c : Cert) : Bool :=
-  cnOk cc.cn c.cn && listOk h (ccPins cc) cc.dns c.dns && listOk h (ccPins cc) cc.emails c.emails &&
-  listOk h (ccPins cc) cc.orgs c.orgs && listOk h (ccPins cc) cc.uris c.uris && rootsOk policyRoots cc.roots c &&
+  cnOk cc.cn c.cn && listOk h false (ccPins cc) cc.dns c.dns && listOk h false (ccPins cc) cc.emails c.emails &&
+  listOk h false (ccPins cc) cc.orgs c.orgs && listOk h true (ccPins cc) cc.uris c.uris && rootsOk policyRoots cc.roots c &&
   cc.exts.all (extOk c) && cc.oids.all c.policyOids.contains && meetsMin cc.minAssurance c.acr
 
 /-- The x509 arm of Functionary.Validate (`step.go`).

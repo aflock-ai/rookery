@@ -127,8 +127,19 @@ negated classes, ranges, escapes, nested braces, and `}` and `,` outside
 braces): every pattern of up to three characters over
 `a * ? / { } , [ ] ! - \` that the engine compiles, against every clean value
 of up to three characters over `a b / , } -`, plus pinned realistic patterns
-(`vendor/**/*.go`, `/tmp/build/cilock{,.exe}`, `**/[!.]*.go`). That is 296,353
-questions, and none disagree. `v6_re2_grammar` checks the headline answers by
+(`vendor/**/*.go`, `/tmp/build/cilock{,.exe}`, `**/[!.]*.go`). Two more kinds
+hold the ref-glob rule (a URI SAN or extension glob that contains `@`
+compiles with `@` as the separator, #18819 and #19467): `uri` asks
+`listOk` on a one-entry URI list (Go: `checkSANConstraint("uri", …)`) and
+`ext` asks `extFieldOk` (Go: `checkExtensions` on one field), each on every
+pattern of up to three tokens over `a A * ** ? @` against every value of up
+to four characters over `a A @` (the upper-case letter exercises the URI
+fold, which stops at the first `@`), plus pinned workflow identities: the
+injection `…/acme/evil/…/x.yml@refs/heads/p/.github/workflows/release.yml@refs/heads/main`
+against `…/acme/*/…/release.yml@refs/heads/main` (refused), the legitimate
+identity (admitted), a ref that differs only in case, and a ref that
+contains `@`. That is 56,644 more, 352,997 questions in all, and none
+disagree. `v6_re2_grammar` checks the headline answers by
 `decide`.
 
 Run against the gobwas matcher allowedUntracked used before, the same
@@ -217,18 +228,10 @@ RejectEmptyConstraintEmptyField is on by default. #9866 then set those lists to
   Assumptions interpret.
 - Step map key ≠ Step.Name (refused under EnforceStepNameCoherence). The model
   takes them equal. RejectDuplicateRegoPackage is a Rego concern.
-- Globs: `*` and `?` only; `{…}` and `[…]` are literal.
-- URI globs that contain `@`: the engine compiles them with `@` as the
-  separator (`*` and `?` stop at `@`, `**` crosses it) and folds case only
-  before the first `@` of pattern and value (a ref may contain `@`), so a ref pin such as
-  `…/workflows/*@refs/heads/main` is exact on the ref. `listOk`/`certGlob`
-  in `Trust.lean` keep the old semantics (no separator, whole value folded).
-  On the `*`/`?` fragment the model covers, the engine change can only
-  refuse what the model admits.
-- Extension globs that contain `@` (`checkExtensions`) compile with `@` as
-  the separator too, without any case fold. `extOk` in `Trust.lean` keeps the
-  old semantics (no separator); as above, the engine can only refuse what the
-  model admits.
+- Cert globs without `@`: `*` and `?` only; `{…}` and `[…]` are literal. A
+  URI SAN or extension glob with `@` (a ref glob) is read with the whole
+  grammar and `@` as the separator (`sepGlobOn`, the allowedUntracked
+  matcher's translator), as the engine compiles it.
 - Legacy URI aliases, detached manifests, inventories and the inclusion-proof
   seed bridge (`cilock/cli/inclusion_bridge.go`).
 - How inline leaves fold to the signed root. `Statement.leavesOk` is an

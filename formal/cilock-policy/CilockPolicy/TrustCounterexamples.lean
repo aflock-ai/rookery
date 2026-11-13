@@ -121,4 +121,25 @@ theorem timestamp_after_expiry_passes :
     verifyFixed rego regoExt .enforce latePol opts [lateEnv] = true ∧ opts.now ≤ latePol.expires := by
   decide
 
+/-- A ref pin on a reusable workflow, and the identity a branch name can forge
+    against it: acme/evil runs x.yml on a branch named
+    `p/.github/workflows/release.yml@refs/heads/main`. -/
+def refPin : String := "https://github.com/acme/*/.github/workflows/release.yml@refs/heads/main"
+def refInjection : String :=
+  "https://github.com/acme/evil/.github/workflows/x.yml@refs/heads/p/.github/workflows/release.yml@refs/heads/main"
+
+/-- A ref glob keeps its `*` on one side of `@` (#18819 for URI SANs, #19467
+    for extensions): the forged identity is refused on both, the pinned
+    workflow at main is admitted (host and owner case-insensitive in the URI
+    list), and a ref that differs only in case is refused. -/
+theorem ref_pin_refuses_injection :
+    listOk .enforce true true [refPin] [refInjection] = false ∧
+    extFieldOk refPin refInjection = false ∧
+    listOk .enforce true true [refPin]
+      ["https://GitHub.com/Acme/app/.github/workflows/release.yml@refs/heads/main"] = true ∧
+    extFieldOk refPin "https://github.com/acme/app/.github/workflows/release.yml@refs/heads/main" = true ∧
+    listOk .enforce true true [refPin]
+      ["https://github.com/acme/app/.github/workflows/release.yml@refs/heads/MAIN"] = false := by
+  decide +kernel
+
 end CilockPolicy.TrustCounterexamples
