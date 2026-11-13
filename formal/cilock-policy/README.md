@@ -46,6 +46,16 @@ when the EARLIEST verified time is after now + 5 minutes
 (`timestamp_constraint.go`, `tscOk`, `timestamp_sound`). On every other step a
 policy TSA that issues a future-dated token is trusted, not caught.
 
+`maxAge` bounds the TSA time, not the signing time. A token is an unsigned
+attribute over the signature bytes and proves only that the signature existed
+by genTime, so anyone holding an old envelope can replace its token with a
+fresh one and pass `maxAge` (or `notBefore`). `timestamp_sound` is exact about
+the TSA times it is given; it says nothing about when the key signed. Only the
+EnforceTimestampSignerFreshness hardening flag (off by default, not modelled)
+ties `maxAge` and `notBefore` to the signer's credential, and then only as far
+as a certificate's NotBefore bounds its key's use (keyless: one key per
+signature).
+
 The spec is the asset, not the proofs. If the engine changes, the model can be
 rebuilt from `CilockPolicy/Verify.lean` and its citations in a day. The proofs
 then say which properties still hold.
@@ -226,6 +236,12 @@ RejectEmptyConstraintEmptyField is on by default. #9866 then set those lists to
 - Certificate chain building, KMS keys, and RFC 3161 parsing are abstracted
   to observations (`Cert.chainsTo`, `Sig.ok`, `TsToken.ok`) that the
   Assumptions interpret.
+- HardeningOptions.EnforceTimestampSignerFreshness: under `maxAge` or
+  `notBefore` it refuses a raw/KMS-key signer and a certificate whose
+  NotBefore is before now − maxAge − 5 minutes or before notBefore, at the
+  step-level check and per threshold signer.
+  Off by default and outside EnforcedHardening, so the modelled verdict (flag
+  off) is the engine's. On, it can only refuse more.
 - Step map key ≠ Step.Name (refused under EnforceStepNameCoherence). The model
   takes them equal. RejectDuplicateRegoPackage is a Rego concern.
 - Cert globs without `@`: `*` and `?` only; `{…}` and `[…]` are literal. A

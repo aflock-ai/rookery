@@ -45,17 +45,22 @@ const maxClockSkew = 5 * time.Minute
 //
 // Threat model — what this does and does not prove:
 //   - An RFC3161 timestamp cannot prove a LOWER bound on when content was
-//     created; a holder of old signature bytes could obtain a fresh token for
-//     them and omit the original. This confers NO additional power to a
-//     malicious functionary: anyone trusted to sign for the step could equally
-//     re-SIGN stale content with a brand-new (honestly fresh) signature.
-//     Signatures establish provenance, not truth. The constraint therefore
-//     targets the real compliance failure mode — honest pipelines serving
-//     stale evidence (a scanner that stopped running, a cached attestation
-//     being replayed) — where signing and timestamping happen together at
-//     evidence-creation time, making genTime ≈ signing time. Deliberate
-//     evidence fraud by a trusted functionary is out of scope here and is the
-//     domain of functionary constraints, key custody, and audit.
+//     signed. Timestamps are unsigned envelope attributes over the signature
+//     bytes, so ANYONE holding an old envelope (not only a functionary) can
+//     drop its token, get a fresh one from a TSA the policy trusts, and pass
+//     maxAge and notBefore with stale evidence. maxAge therefore bounds the
+//     TSA time, not the signing time. For a raw or KMS key nothing bounds the
+//     signing time from below; for an X.509 signer the chain is checked at the
+//     token's time, so a fresh token can land anywhere in the certificate's
+//     validity. A keyless (Fulcio) certificate is valid for minutes, which
+//     makes its NotBefore a lower bound in practice.
+//     HardeningOptions.EnforceTimestampSignerFreshness (off by default) closes
+//     this for maxAge and notBefore: it refuses raw-key signers and
+//     certificates issued before now − maxAge or before notBefore (a real
+//     bound only for per-signature keys; see the flag). Without it the
+//     constraint catches honest pipelines serving stale evidence as-is (a
+//     scanner that stopped running, an envelope reused unchanged), not a
+//     deliberate re-stamp.
 //   - FAIL-CLOSED: when a constraint is set and the collection carries NO
 //     verified TSA timestamp, the collection is rejected. Untimestamped
 //     evidence has no trustworthy time and cannot satisfy a time constraint.

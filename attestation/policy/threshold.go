@@ -131,6 +131,10 @@ func (step Step) thresholdCandidates(statement source.CollectionVerificationResu
 				notes = append(notes, fmt.Sprintf("key %s was not counted: %v", shortKey(strings.TrimPrefix(toks[0], "key:")), err))
 				continue
 			}
+			if err := step.TimestampConstraint.checkSignerFreshness(v, now); err != nil {
+				notes = append(notes, fmt.Sprintf("key %s was not counted: %v", shortKey(strings.TrimPrefix(toks[0], "key:")), err))
+				continue
+			}
 		}
 		verifiers = append(verifiers, v)
 		tokens = append(tokens, toks)

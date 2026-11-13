@@ -461,7 +461,12 @@ def tscOk (tsc : Option TsConstraint) (times : List Time) (now : Time) : Bool :=
       c.maxAge.all fun m => decide (e ≤ now + maxClockSkew) && decide (now - e ≤ m)
 
 /-! ## Functionary triage (`policy.go`)
-  -- cite: attestation/policy/policy.go:2179-2274 sha256:ca2b3ee27a663d31432e679d359ba069d4e8aede5fbb4325b5ff868fbdb0c141
+  The step-level check is `checkTimestampConstraint`: `Check` on the matched
+  verifiers' times, then a signer-freshness rule that runs only under
+  EnforceTimestampSignerFreshness with maxAge or notBefore set. That flag is off by default and
+  not modelled, so `tscOk` below is the whole check.
+  -- cite: attestation/policy/policy.go:2285-2382 sha256:919fdf6c388ba39a1dc387e17ef82edb3aa081f1a05317e6e38872ae6921af45
+  -- cite: attestation/policy/signer_freshness.go:35-41 sha256:8b9a1b6276631d1d2d7f21d14cba3e9e4a1ca55160ae6bc7b78c86212498b265
   -- cite: attestation/policy/tsa_time.go:36-50 sha256:1fc88b3a0d1ac34db8a3f50cf1444e7b6d565790a3c3a2156bc805ac9c2dd9a5
 -/
 

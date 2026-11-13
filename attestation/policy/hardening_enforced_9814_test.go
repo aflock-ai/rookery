@@ -24,6 +24,17 @@ import (
 // embedder (the cilock CLI, Judge's in-process verifier) installs. A new
 // HardeningOptions field that is not turned on here would silently leave both
 // of them warn-only, so check every field by reflection rather than by name.
+//
+// pendingReplay names the flags that ship off and stay out of EnforcedHardening
+// until a replay of past verifications shows what they would refuse. Each entry
+// leaves on its own decision; it is never a place to park a flag by default.
+var pendingReplay = map[string]string{
+	// Under maxAge or notBefore it refuses every raw/KMS-key signer and every
+	// certificate issued before the bound. A VSA replay of past verifications
+	// decides when it joins EnforcedHardening.
+	"EnforceTimestampSignerFreshness": "VSA replay",
+}
+
 func TestEnforcedHardeningEnablesEveryFlag(t *testing.T) {
 	v := reflect.ValueOf(EnforcedHardening())
 	for i := 0; i < v.NumField(); i++ {
@@ -31,8 +42,19 @@ func TestEnforcedHardeningEnablesEveryFlag(t *testing.T) {
 		if f.Type.Kind() != reflect.Bool {
 			t.Fatalf("HardeningOptions.%s is %s; teach this test and EnforcedHardening what enforced means for it", f.Name, f.Type)
 		}
+		if _, pending := pendingReplay[f.Name]; pending {
+			if v.Field(i).Bool() {
+				t.Errorf("EnforcedHardening turns on %s, which is pending a replay; drop it from pendingReplay in the same change", f.Name)
+			}
+			continue
+		}
 		if !v.Field(i).Bool() {
 			t.Errorf("EnforcedHardening leaves %s off", f.Name)
+		}
+	}
+	for name := range pendingReplay {
+		if _, ok := v.Type().FieldByName(name); !ok {
+			t.Errorf("pendingReplay names %s, which HardeningOptions does not have", name)
 		}
 	}
 	if v.NumField() == 0 {

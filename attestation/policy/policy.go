@@ -491,6 +491,7 @@ func (p Policy) validateStepShape(name string, step Step) error {
 	if err := step.TimestampConstraint.Validate(); err != nil {
 		return fmt.Errorf("step %q: %w", name, err)
 	}
+	warnMaxAgePublicKey(name, step)
 
 	if err := validateThreshold(step); err != nil {
 		return fmt.Errorf("step %q: %w", name, err)
@@ -2297,6 +2298,8 @@ func payloadContentKey(cvr source.CollectionVerificationResult) string {
 //     functionary matched: an unsigned/untrusted envelope is already rejected,
 //     and the constraint must judge the trusted time, not a self-asserted one.
 //     Fail-closed when the collection carries no verified TSA timestamp.
+//     Under EnforceTimestampSignerFreshness, maxAge/notBefore need a signer whose
+//     credential bounds the signing time from below (checkTimestampConstraint).
 func (step Step) triageTrustedCollection(statement source.CollectionVerificationResult) error {
 	if len(statement.ValidFunctionaries) == 0 {
 		reason := fmt.Errorf("no verifiers matched the allowed functionaries for step %s", step.Name)
@@ -2306,7 +2309,7 @@ func (step Step) triageTrustedCollection(statement source.CollectionVerification
 		return reason
 	}
 
-	if err := step.TimestampConstraint.Check(functionaryTimestamps(statement), time.Now()); err != nil {
+	if err := step.checkTimestampConstraint(statement, time.Now()); err != nil {
 		return fmt.Errorf("timestamp constraint failed for step %s: %w", step.Name, err)
 	}
 

@@ -66,8 +66,8 @@ So a policy that signs with a key and lists your TSA still passes a record that 
 }
 ```
 
-- `maxAge` requires a verified timestamp and rejects one older than the duration at verification time.
-- To require a timestamp with no age limit, set only `notBefore` to an early instant, for example `{"notBefore": "1970-01-01T00:00:00Z"}`. At least one of `notBefore`, `notAfter` and `maxAge` must be set.
+- `maxAge` requires a verified timestamp and rejects one older than the duration at verification time. It bounds the timestamp, not the signing. A token can be replaced on an old signature by anyone who has the envelope, so with a `publickey` functionary, as in this example, `maxAge` makes the timestamp mandatory but does not prove the evidence is recent. Sign keylessly when the age matters; see [`timestampConstraint`](../reference/policy-schema.md).
+- To require a timestamp with no age limit, set only `notBefore` to an early instant, for example `{"notBefore": "1970-01-01T00:00:00Z"}`. At least one of `notBefore`, `notAfter` and `maxAge` must be set. An embedder that turns on the `EnforceTimestampSignerFreshness` hardening flag refuses `publickey` signers under `notBefore` as well as `maxAge`, since a key cannot show when it signed.
 
 A step with a constraint rejects an untimestamped collection with `untimestamped evidence cannot satisfy a time constraint (fail-closed)`. The time checked is the RFC 3161 time on a signature that matched one of the step's functionaries, verified against the policy's `timestampauthorities`, never a time the signer wrote into its payload. See [`timestampConstraint`](../reference/policy-schema.md) in the policy reference.
 

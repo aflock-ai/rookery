@@ -96,6 +96,34 @@ type HardeningOptions struct {
 	// sign anything with it, so a real policy that lists it accepts forgeries.
 	// Only the Pushgate try sandbox's verifier turns this off.
 	RejectDemoKey bool
+
+	// EnforceTimestampSignerFreshness makes the lower bounds of a
+	// timestampConstraint (maxAge and notBefore) bound the SIGNING time, not
+	// only the TSA time. An RFC 3161 token proves the signature existed by
+	// genTime, and it is an unsigned attribute over the signature bytes, so
+	// anyone holding an old envelope can drop its token, get a fresh one from a
+	// TSA the policy trusts, and pass maxAge or notBefore with old evidence.
+	// With the flag on, each signer those bounds count must also bound its
+	// signing time from below: an X.509 leaf's NotBefore must be no earlier
+	// than now − maxAge − 5 minutes and no earlier than notBefore (a keyless
+	// certificate, valid for minutes, issued at signing, always is), and a raw
+	// or KMS key signer, which has no such bound, never satisfies either.
+	// notAfter is an upper bound, which the token does prove, and is not read.
+	//
+	// Limit: NotBefore is a real lower bound only when each signature has its
+	// own key (keyless). The certificate is unsigned envelope data too, so for
+	// a CA that re-issues certificates over the same key, a newer certificate
+	// can be swapped onto an old signature, and the bound is only as good as
+	// that CA's key-reuse policy.
+	//
+	// It applies to the step-level check (at least one functionary-matched
+	// signer must qualify) and to every signer a threshold counts. It does not
+	// apply to nested externals (admitExternal): they judge the window against
+	// the signed predicate.timeVerified as well, which a re-stamp cannot move.
+	// Rego that compares input.collection.tsaTime with a bound is the author's
+	// own rule and is not covered. Off by default and not in
+	// EnforcedHardening: a replay of past verifications decides when it joins.
+	EnforceTimestampSignerFreshness bool
 }
 
 // hardening holds the process-wide hardening options. Its zero value is the
@@ -111,9 +139,11 @@ func Hardening() HardeningOptions { return hardening }
 func SetHardening(h HardeningOptions) { hardening = h }
 
 // EnforcedHardening is the full #6266 enforcement set: every hardening flag this
-// package exposes, turned on. It is the single definition that embedders install
+// package exposes, turned on, except EnforceTimestampSignerFreshness, which waits
+// on a replay of past verifications. It is the single definition that embedders install
 // (the cilock CLI by default, Judge's in-process verifier at startup) so the two
-// cannot drift. A new HardeningOptions field must be enabled here.
+// cannot drift. A new HardeningOptions field must be enabled here, unless
+// TestEnforcedHardeningEnablesEveryFlag names it as pending a replay.
 func EnforcedHardening() HardeningOptions {
 	return HardeningOptions{
 		EnforceCertConstraintOnKeyIDMatch: true, // R3_184

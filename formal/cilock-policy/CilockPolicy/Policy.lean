@@ -118,12 +118,14 @@ structure Policy where
 deriving DecidableEq, Repr
 
 /-- HardeningOptions (`hardening.go`). The library default is all false;
-    the cilock CLI sets all true (`hardening.go`). RejectUnknownConstraintMembers
+    the cilock CLI sets all true (`hardening.go`) except
+    EnforceTimestampSignerFreshness, which ships off pending a replay and is not
+    modelled (README, Not modelled). RejectUnknownConstraintMembers
     (#13103) is not modelled: it gates DecodePolicyEnvelope, and this model
     starts from a decoded Policy. RejectDemoKey is not modelled either: it
     refuses the public demo key in PublicKeyVerifiers, before any functionary
     check this model covers.
-    -- cite: attestation/policy/hardening.go:39-99 sha256:bf8e0dfbe6faa1f9bd1e4ea0d8cd5fc8f83857770172f0ff0beecddb0073cd80
+    -- cite: attestation/policy/hardening.go:39-127 sha256:cc5ef62dd5be7a190b9d938b774ff173500d22c3e6d676b79092968821c78286
     -- cite: cilock/cli/hardening.go:48-52 sha256:e4233a0469c9b3f9a113e0fb2284b5c6b53483100d1d3536faecca6de064b192
     -/
 structure Hardening where
