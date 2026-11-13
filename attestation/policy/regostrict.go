@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/open-policy-agent/opa/ast"
 	"github.com/open-policy-agent/opa/rego"
@@ -296,9 +297,54 @@ func (b *probeBuilder) build() error {
 		if !deny && len(b.lintRows) == 0 {
 			continue
 		}
-		if err := b.body(rule.Body, deny); err != nil {
+		if !deny {
+			if err := b.body(nil, rule.Body, false); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := b.branches(rule); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// strictBranchSeq numbers the generated branch rules, so modules that share a
+// package (and so merge their rules) never reuse a name.
+var strictBranchSeq atomic.Int64
+
+// branches probes a deny rule's body and each `else` branch. A branch runs
+// only when every earlier body was undefined, so its probes are guarded by
+// `not` a generated rule per earlier body (__cilock_strict_branch_N).
+func (b *probeBuilder) branches(rule *ast.Rule) error {
+	var guards ast.Body
+	for branch := rule; branch != nil; branch = branch.Else {
+		if err := b.body(guards, branch.Body, true); err != nil {
+			return err
+		}
+		if branch.Else == nil {
+			return nil
+		}
+		name := fmt.Sprintf("__cilock_strict_branch_%d", strictBranchSeq.Add(1))
+		held, err := parseTemplateRule(name + " { true }")
+		if err != nil {
+			return err
+		}
+		// A branch is taken only when its body holds and its value is
+		// defined: `deny = prior { true }` with prior undefined goes on.
+		held.Body = branch.Body.Copy()
+		if branch.Head.Value != nil {
+			held.Body = append(held.Body, ast.Equality.Expr(ast.VarTerm("__cilock_strict_branch_value"), branch.Head.Value.Copy()))
+		}
+		for i, e := range held.Body {
+			e.Index = i
+		}
+		held.Module = b.mod
+		b.mod.Rules = append(b.mod.Rules, held)
+		skipped := ast.NewExpr(ast.VarTerm(name))
+		skipped.Negated = true
+		guards = append(guards, skipped)
 	}
 	return nil
 }
@@ -310,11 +356,12 @@ type bodyState struct {
 	bound   ast.VarSet
 }
 
-func (b *probeBuilder) body(body ast.Body, deny bool) error {
+func (b *probeBuilder) body(guards, body ast.Body, deny bool) error {
 	st := &bodyState{aliases: map[ast.Var]bool{}, bound: ast.NewVarSet()}
 	for j, expr := range body {
 		if b.probeable(expr, deny) {
-			if err := b.probeExpr(body[:j], st, expr); err != nil {
+			prefix := append(append(ast.Body{}, guards...), body[:j]...)
+			if err := b.probeExpr(prefix, st, expr); err != nil {
 				return err
 			}
 		}

@@ -198,6 +198,35 @@ func TestStrictDeny_ADenyIsNotReplacedByARefusal(t *testing.T) {
 	requireDenied(t, evalRaw(t, `{"items":[{"status":"bad"},{}]}`, module))
 }
 
+// A complete deny with `else` branches takes the first branch whose body
+// holds. When the taken branch reads a missing field, the chain falls through
+// to the empty set and admits; that branch's reads are checked like the first
+// body's, but only when it would run: every earlier body undefined.
+func TestStrictDeny_ElseBranchReadIsChecked(t *testing.T) {
+	chain := "package p\n" +
+		"deny = {\"strict mode\"} { input.mode == \"strict\" } " +
+		"else = {\"untagged\"} { input.reftype != \"tag\" } " +
+		"else = set() { true }\n"
+	requireRefusal(t, evalRaw(t, `{"mode":"lax"}`, chain), "input.reftype")
+	require.NoError(t, evalRaw(t, `{"mode":"lax","reftype":"tag"}`, chain))
+	requireDenied(t, evalRaw(t, `{"mode":"lax","reftype":"branch"}`, chain))
+	requireDenied(t, evalRaw(t, `{"mode":"strict"}`, chain))
+
+	// The else branch never ran: the first body held (to the empty set), so
+	// a field only that branch reads is not what decided the admit.
+	held := "package p\n" +
+		"deny = set() { input.mode == \"lax\" } else = {\"untagged\"} { input.reftype != \"tag\" }\n"
+	require.NoError(t, evalRaw(t, `{"mode":"lax"}`, held))
+
+	// A body that holds with an undefined head value does not take its branch:
+	// evaluation goes on to the next one.
+	undefinedHead := "package p\n" +
+		"prior = {\"blocked\"} { false }\n" +
+		"deny = prior { true } else = {\"untagged\"} { input.reftype != \"tag\" } else = set() { true }\n"
+	requireRefusal(t, evalRaw(t, `{}`, undefinedHead), "input.reftype")
+	require.NoError(t, evalRaw(t, `{"reftype":"tag"}`, undefinedHead))
+}
+
 // A read under `with input as ...` is judged on the input the expression
 // sees, not the root: the root carrying the field must not hide a missing one
 // in the override, and the override carrying it must not be refused for the
