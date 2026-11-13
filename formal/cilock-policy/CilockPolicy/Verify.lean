@@ -20,7 +20,7 @@
   * The search is the whole evidence list; the source's own filtering can only
     drop candidates and is re-checked by VerifiedSource (`verified.go`).
   -- cite: attestation/policy/policy.go:729-832 sha256:af15d520de3b93dee59880acc4fb7b67a8ea069a6b6568f2d3ebaf716956f609
-  -- cite: attestation/policy/policy.go:1012 sha256:62092955d6e52ac3eb770c12e61cbf2ee74df798b1d942dc364fb0df5d021b92
+  -- cite: attestation/policy/policy.go:1116 sha256:a4f52c21c37d1b6f4419127ff56907d723d2667ce2ce793be8b0b9901e65dc71
   -- cite: attestation/policy/policy.go:1159 sha256:c2e494e031a8e25b0662fe4d1a69e0567568aa36eaf18bff7f72ddc8fc8d88c0
   -- cite: attestation/policy/policy.go:609-665 sha256:d3d162656defee17a14273bb468cef2b2f65146073be5f3915fd09469454410e
   -- cite: cilock/internal/policy/validate.go:497-500 sha256:16297b0f0b687d9a6ecf5d5b872937a20dd90d2d3c4077e1a1edfeaf55b0ac90
@@ -141,7 +141,7 @@ def commitOk (o : Options) (c : Collection) : Bool :=
   | some k => !(gitHashes o c).isEmpty && (gitHashes o c).all fun h => lower h == lower k
 
 /-! ## Rego context and the gate (`step.go`)
-  -- cite: attestation/policy/step.go:671-1212 sha256:9372f9de4c6b5b605178ad1b2d91a3cba74684251da5605f3c33a22ce36eb9b0
+  -- cite: attestation/policy/step.go:680-1324 sha256:faf3b56a6e84f5e8d0d5c3e2d234c2f8a1477c682250a019bd582d979462c268
 -/
 
 /-- What Rego sees besides the attestor: input.steps (dependency name ->
@@ -225,8 +225,8 @@ def State.get (st : State) (n : String) : List Envelope := (st.lookup n).getD []
     different bodies of one type, under one spelling or several, makes the
     engine refuse verification instead (#11397, #12402); the model has one
     body per type.
-    -- cite: attestation/policy/step.go:838-888 sha256:8b5b571b670d70d43402f01dfc104c9ba7af489fde115566088cf6216c10ba8e
-    -- cite: attestation/policy/step.go:871-888 sha256:7c0b8632150078cbaf00342300154a4ae6c5cbd446908551c4dc4ae33623eaec
+    -- cite: attestation/policy/step.go:956-1032 sha256:94abf316abc4a42aee7fe82211303b57f295b46be9963b4146cfdb0c0e6daf2c
+    -- cite: attestation/policy/step.go:1016-1032 sha256:94de83660b23bf8b9078af4cbbdac98c1957350419ca77a6de8eda9e46fe18e9
     -/
 def stepsCtx (s : Step) (st : State) : List (String × List Collection) :=
   if s.attestationsFrom.all fun d => !(st.get d).isEmpty then
@@ -249,7 +249,7 @@ def extCtx (s : Step) (α : Assign) : List (String × Collection) :=
     every verify whose source cannot name producers or whose policy declares
     no artifactsFrom. A later hop searches a step with extra seeds derived
     from verified consumer materials.
-    -- cite: attestation/policy/policy.go:1033-1193 sha256:9638133d79db8dbcc35a702b8e003a8a1fd276b127adae10050dc2c528471040
+    -- cite: attestation/policy/policy.go:1033-1203 sha256:71316b2f32a0945168e7d21f31b6efac15a1616347f6b04f1d0dbb73ffb4fa4d
     -/
 def phaseAsBuilt (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (α : Assign) : State :=

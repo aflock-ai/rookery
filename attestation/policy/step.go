@@ -711,15 +711,43 @@ func (c collectionBodies) conflicts(attType string, body []byte) bool {
 	return !bytes.Equal(prev, body)
 }
 
-// collectionContext decodes one collection's attestors into the attestors map
-// of its .collections entry, keying each into stepData as well
-// (addStepContextBody). It returns an error for the first conflict it meets
-// (collectionBodies.conflicts); the maps are still filled.
-func collectionContext(coll attestation.Collection, stepData map[string]interface{}, depStep, reference string) (map[string]interface{}, error) {
-	attestors := make(map[string]interface{})
+// conflictKey is the key collectionBodies.conflicts compares bodies under.
+func conflictKey(attType string) string {
+	if len(attestation.RenamedSpellings(attType)) >= 2 {
+		return attestation.TypeClass(attType)
+	}
+	return attType
+}
+
+// collectionContextNeeded decodes one collection's attestors into the
+// attestors map of its .collections entry, keying each into stepData as well
+// (addStepContextBody), and returns the first conflict it meets
+// (collectionBodies.conflicts); the maps are still filled. It decodes only the
+// bodies need asks for (nil asks for all). kept reports whether the collection carries any attestor the full
+// build would have filed, which is what makes the step appear in the context.
+// A body nothing reads is neither decoded nor retained, and when it is the only
+// body of its type in the collection it is not even marshaled: there is
+// nothing for it to conflict with. A second body of a type is always marshaled
+// and compared, read or not.
+func collectionContextNeeded(coll attestation.Collection, stepData map[string]interface{}, depStep, reference string, need *stepsNeed) (attestors map[string]interface{}, kept bool, ambiguous error) {
+	attestors = make(map[string]interface{})
 	bodies := collectionBodies{}
-	var ambiguous error
+	perKey := make(map[string]int, len(coll.Attestations))
 	for _, att := range coll.Attestations {
+		perKey[conflictKey(att.Type)]++
+	}
+	for _, att := range coll.Attestations {
+		wanted := false
+		for _, key := range attestation.RenamedSpellings(att.Type) {
+			if need.wantsType(depStep, key) || need.wantsCollectionAttestation(depStep, key) {
+				wanted = true
+				break
+			}
+		}
+		if !wanted && perKey[conflictKey(att.Type)] == 1 {
+			kept = true
+			continue
+		}
 		// Marshal the attestor to a generic map so Rego can traverse it.
 		b, err := json.Marshal(att.Attestation)
 		if err != nil {
@@ -731,6 +759,10 @@ func collectionContext(coll attestation.Collection, stepData map[string]interfac
 				"the cross-step context could show only one of them, so this evidence is refused as ambiguous (#11397, #12402)",
 				reference, depStep, attestation.ResolveLegacyType(att.Type))
 		}
+		if !wanted {
+			kept = true
+			continue
+		}
 		var data interface{}
 		dec := json.NewDecoder(bytes.NewReader(b))
 		dec.UseNumber()
@@ -738,9 +770,10 @@ func collectionContext(coll attestation.Collection, stepData map[string]interfac
 			log.Debugf("failed to decode attestation %s from step %s: %v", att.Type, depStep, err)
 			continue
 		}
-		addStepContextBody(attestors, stepData, att.Type, data, depStep, reference)
+		kept = true
+		addStepContextBody(attestors, stepData, att.Type, data, depStep, reference, need)
 	}
-	return attestors, ambiguous
+	return attestors, kept, ambiguous
 }
 
 // addStepContextBody keys one decoded attestor body into a collection's
@@ -748,10 +781,13 @@ func collectionContext(coll attestation.Collection, stepData map[string]interfac
 // under every spelling (#11397), so a module keyed on the old type still sees
 // new evidence and the reverse: an undefined key would let a deny rule pass
 // silently. Every other type keeps its single key.
-func addStepContextBody(attestors, stepData map[string]interface{}, attType string, data interface{}, depStep, reference string) {
+func addStepContextBody(attestors, stepData map[string]interface{}, attType string, data interface{}, depStep, reference string, need *stepsNeed) {
 	for _, key := range attestation.RenamedSpellings(attType) {
-		if _, exists := attestors[key]; !exists {
+		if _, exists := attestors[key]; !exists && need.wantsCollectionAttestation(depStep, key) {
 			attestors[key] = data
+		}
+		if !need.wantsType(depStep, key) {
+			continue
 		}
 		// Legacy per-type key: first collection in reference order wins; later
 		// collections never overwrite it (F17, #5746).
@@ -790,14 +826,23 @@ func buildStepContext(attestationsFrom []string, resultsByStep map[string]StepRe
 
 // buildStepContextChecked is buildStepContext, also returning the first
 // ambiguous collection it met (collectionBodies.conflicts).
-func buildStepContextChecked(attestationsFrom []string, resultsByStep map[string]StepResult) (map[string]interface{}, error) { //nolint:gocognit
+func buildStepContextChecked(attestationsFrom []string, resultsByStep map[string]StepResult) (map[string]interface{}, error) {
+	return buildStepContextNeeded(attestationsFrom, resultsByStep, nil)
+}
+
+// buildStepContextNeeded is buildStepContextChecked building only what need
+// says the step's rego can read (rego_steps_need.go). A nil need builds all of
+// it. Every dependent collection is still rehydrated and every attestor body
+// that could be ambiguous is still compared, so the refusal on ambiguous
+// evidence does not depend on what the policy reads.
+func buildStepContextNeeded(attestationsFrom []string, resultsByStep map[string]StepResult, need *stepsNeed) (map[string]interface{}, error) { //nolint:gocognit
 	if len(attestationsFrom) == 0 {
 		return nil, nil
 	}
 	var ambiguous error
 
 	ctx := make(map[string]interface{})
-	for _, depStep := range attestationsFrom {
+	for _, depStep := range uniqueInOrder(attestationsFrom) {
 		result, ok := resultsByStep[depStep]
 		if !ok || len(result.Passed) == 0 {
 			continue
@@ -811,6 +856,7 @@ func buildStepContextChecked(attestationsFrom []string, resultsByStep map[string
 
 		stepData := make(map[string]interface{})
 		collections := make([]interface{}, 0, len(ordered))
+		present := false
 		for _, pc := range ordered {
 			// A gate-compacted collection rehydrates its typed attestors from
 			// the retained raw payload; an uncompacted one is returned as
@@ -821,27 +867,20 @@ func buildStepContextChecked(attestationsFrom []string, resultsByStep map[string
 				log.Debugf("failed to rehydrate collection %s from step %s for rego context: %v", pc.Collection.Reference, depStep, err)
 				continue
 			}
-			attestors, err := collectionContext(coll, stepData, depStep, pc.Collection.Reference)
+			attestors, kept, err := collectionContextNeeded(coll, stepData, depStep, pc.Collection.Reference, need)
 			if err != nil && ambiguous == nil {
 				ambiguous = err
 			}
-			entry := map[string]interface{}{
-				"reference":    pc.Collection.Reference,
-				"name":         coll.Name,
-				"attestations": attestors,
-			}
-			// The verified TSA time, never a payload field: attestor JSON lives
-			// under "attestations", so the signer cannot write this key (#10528).
-			if ts, ok := regoTSATime(pc.Collection); ok {
-				entry[regoTSATimeKey] = ts
-			}
-			collections = append(collections, entry)
+			present = present || kept
+			collections = append(collections, collectionEntry(pc, coll, attestors, depStep, need))
 		}
 		// Backward compatibility: a dependency whose passed collections carry no decodable
 		// attestor has never appeared under input.steps, so `not input.steps.<step>` rules
 		// keep firing for it. The list is attached only when the step key exists at all.
-		if len(stepData) > 0 {
-			stepData[stepCollectionsKey] = collections
+		if present && need.wantsStep(depStep) {
+			if need.wantsCollections(depStep) {
+				stepData[stepCollectionsKey] = collections
+			}
 			ctx[depStep] = stepData
 		}
 	}
@@ -853,6 +892,44 @@ func buildStepContextChecked(attestationsFrom []string, resultsByStep map[string
 		return nil, nil
 	}
 	return ctx, nil
+}
+
+// uniqueInOrder drops repeats, keeping first-listed order. A dependency named
+// twice produced the same context entry twice, the second overwriting the
+// first, after rehydrating and decoding every collection again (#19083).
+func uniqueInOrder(names []string) []string {
+	seen := make(map[string]struct{}, len(names))
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if _, dup := seen[n]; !dup {
+			seen[n] = struct{}{}
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// collectionEntry is one input.steps.<step>.collections element: the fields
+// need asks for, or all of them when need is nil.
+func collectionEntry(pc PassedCollection, coll attestation.Collection, attestors map[string]interface{}, depStep string, need *stepsNeed) map[string]interface{} {
+	entry := map[string]interface{}{}
+	if need.wantsEntryField(depStep, "reference") {
+		entry["reference"] = pc.Collection.Reference
+	}
+	if need.wantsEntryField(depStep, "name") {
+		entry["name"] = coll.Name
+	}
+	if need.wantsAttestationsMap(depStep) {
+		entry["attestations"] = attestors
+	}
+	// The verified TSA time, never a payload field: attestor JSON lives
+	// under "attestations", so the signer cannot write this key (#10528).
+	if need.wantsEntryField(depStep, regoTSATimeKey) {
+		if ts, ok := regoTSATime(pc.Collection); ok {
+			entry[regoTSATimeKey] = ts
+		}
+	}
+	return entry
 }
 
 // stepCollectionsKey is the key under input.steps.<step> that carries the complete,
@@ -885,11 +962,37 @@ func buildStepRegoContext(step Step, resultsByStep map[string]StepResult, extern
 // when a dependency's passed collection is ambiguous evidence
 // (buildStepContextChecked). Verification uses it and refuses on the error.
 func buildStepRegoContextChecked(step Step, resultsByStep map[string]StepResult, externalResults map[string]ExternalResult) (map[string]interface{}, error) {
+	return buildStepRegoContextNeeded(step, resultsByStep, externalResults, nil)
+}
+
+// stepRegoNeed is the part of input.steps the step's rego modules can read.
+// Every expected attestation's modules share one step context, so it is the
+// union over all of them, and a step with no rego modules gets the full need.
+func stepRegoNeed(step Step) *stepsNeed {
+	need := newStepsNeed()
+	hasRego := false
+	for _, expected := range step.Attestations {
+		if len(expected.RegoPolicies) == 0 {
+			continue
+		}
+		hasRego = true
+		need = mergeStepsNeed(need, analyzeStepsNeed(expected.RegoPolicies))
+	}
+	if !hasRego {
+		return fullStepsNeed()
+	}
+	return need
+}
+
+// buildStepRegoContextNeeded is buildStepRegoContextChecked building only the
+// part of the dependencies' context that need says can be read; nil builds it
+// all.
+func buildStepRegoContextNeeded(step Step, resultsByStep map[string]StepResult, externalResults map[string]ExternalResult, need *stepsNeed) (map[string]interface{}, error) {
 	if len(step.AttestationsFrom) == 0 && len(step.ExternalFrom) == 0 {
 		return nil, nil
 	}
 
-	ctx, err := dependencyRegoContext(step, resultsByStep)
+	ctx, err := dependencyRegoContext(step, resultsByStep, need)
 	if err != nil {
 		return nil, err
 	}
@@ -909,7 +1012,7 @@ func buildStepRegoContextChecked(step Step, resultsByStep map[string]StepResult,
 // dependencyRegoContext is the AttestationsFrom part of a step's Rego context:
 // empty until every dependency is verified, and an error when one of their
 // passed collections is ambiguous evidence (buildStepContextChecked).
-func dependencyRegoContext(step Step, resultsByStep map[string]StepResult) (map[string]interface{}, error) {
+func dependencyRegoContext(step Step, resultsByStep map[string]StepResult, need *stepsNeed) (map[string]interface{}, error) {
 	ctx := make(map[string]interface{})
 	if len(step.AttestationsFrom) == 0 {
 		return ctx, nil
@@ -918,7 +1021,7 @@ func dependencyRegoContext(step Step, resultsByStep map[string]StepResult) (map[
 		log.Debugf("step %s: dependency not yet verified: %v", step.Name, err)
 		return ctx, nil
 	}
-	stepCtx, err := buildStepContextChecked(step.AttestationsFrom, resultsByStep)
+	stepCtx, err := buildStepContextNeeded(step.AttestationsFrom, resultsByStep, need)
 	if err != nil {
 		return nil, fmt.Errorf("step %s: %w", step.Name, err)
 	}

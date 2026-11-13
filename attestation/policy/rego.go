@@ -124,7 +124,7 @@ func EvaluateRegoPolicyForPredicateType(attestor attestation.Attestor, predicate
 
 	// Convert the decoded input to OPA terms once; the deny pass and the
 	// missing-field probe both evaluate this value (#19083).
-	parsedInput, err := ast.InterfaceToValue(input)
+	parsedInput, err := regoInputValue(attestorData, stepContext, input)
 	if err != nil {
 		return err
 	}
@@ -330,6 +330,9 @@ func splitStepAndExternalContext(ctx map[string]interface{}) (stepsData, externa
 			if cm, ok := v.(map[string]interface{}); ok {
 				collectionData = cm
 			}
+			continue
+		}
+		if k == preparedStepsContextKey {
 			continue
 		}
 		if k == externalAttestationsContextKey {
