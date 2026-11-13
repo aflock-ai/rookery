@@ -269,6 +269,8 @@ A `deny` rule whose body reads a field the attestation does not carry is undefin
 - every input path a `deny` body reads in a comparison, call, or assignment, for example `input.reftype != "tag"` or `some f in input.findings` (an empty list is fine, a missing one is not);
 - every negation `cilock policy validate` reports as never firing on a missing field, for example `not startswith(input.reftype, "tag")`, including one in a helper rule that `deny` reaches.
 
+A read under `with input as ...` is checked on the input that expression sees, not the attestation's own.
+
 These spellings handle a missing field on purpose and are not refused:
 
 | You mean | Write |

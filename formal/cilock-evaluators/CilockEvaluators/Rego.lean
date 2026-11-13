@@ -408,11 +408,13 @@ def Lit.holds (input : String → Option String) : Lit → Bool
 def denyOf (bodies : List (List Lit)) (input : String → Option String) : DenyValue :=
   .collection (bodies.filter (fun b => b.all (Lit.holds input))).length
 
--- cite: attestation/policy/regostrict.go:421-480 sha256:518e582a9097196dfd4b72c446ea771aca3481d062f9721272614f26e3ce3053
+-- cite: attestation/policy/regostrict.go:449-512 sha256:7c8ec26cce956748b5b23d38f0984d000902b759b51c0f254907009dbc4e65e3
 /-- regostrict.go's probe for one body: for each literal, the literals before
 it hold and its read is undefined (`addProbe`: the body's prefix, then
-`count([1 | v = target]) == 0`). Both literal kinds are probed: a positive
-comparison in a deny body, and a negation the lint reports. -/
+`[] = [1 | v = target]`, under the literal's own `with` modifiers, so
+"undefined" is judged on the input the literal sees; the model's `input` is
+that input). Both literal kinds are probed: a positive comparison in a deny
+body, and a negation the lint reports. -/
 def bodyMisses (input : String → Option String) : List Lit → Bool
   | [] => false
   | l :: ls => (input l.field).isNone || (l.holds input && bodyMisses input ls)

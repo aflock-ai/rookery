@@ -308,17 +308,31 @@ func (b *probeBuilder) body(body ast.Body, deny bool) error {
 	st := &bodyState{aliases: map[ast.Var]bool{}, bound: ast.NewVarSet()}
 	for j, expr := range body {
 		if b.probeable(expr, deny) {
-			refs := st.inputRefs(expr)
-			for _, ref := range refs {
-				if err := b.addProbes(body[:j], ref, st.bound, exprRow(expr)); err != nil {
-					return err
-				}
-			}
-			if expr.Negated && len(refs) > 0 {
-				b.covered[exprRow(expr)] = true
+			if err := b.probeExpr(body[:j], st, expr); err != nil {
+				return err
 			}
 		}
 		st.record(expr)
+	}
+	return nil
+}
+
+// probeExpr adds the probes for expr's reads after prefix: its terms' reads
+// under its `with` modifiers, the modifiers' own reads outside them.
+func (b *probeBuilder) probeExpr(prefix ast.Body, st *bodyState, expr *ast.Expr) error {
+	terms, mods := st.exprReads(expr)
+	for _, ref := range terms {
+		if err := b.addProbes(prefix, ref, st.bound, exprRow(expr), expr.With); err != nil {
+			return err
+		}
+	}
+	for _, ref := range mods {
+		if err := b.addProbes(prefix, ref, st.bound, exprRow(expr), nil); err != nil {
+			return err
+		}
+	}
+	if expr.Negated && len(terms)+len(mods) > 0 {
+		b.covered[exprRow(expr)] = true
 	}
 	return nil
 }
@@ -352,6 +366,20 @@ func (st *bodyState) inputRefs(expr *ast.Expr) []ast.Ref {
 		}
 	})
 	return out
+}
+
+// exprReads splits expr's input reads into those its terms make, which run
+// under its `with` modifiers, and those the modifiers' values make, which
+// read the input outside them (`with input as input.scan` reads the root's
+// scan).
+func (st *bodyState) exprReads(expr *ast.Expr) (terms, mods []ast.Ref) {
+	bare := *expr
+	bare.With = nil
+	terms = st.inputRefs(&bare)
+	for _, w := range expr.With {
+		mods = append(mods, st.inputRefs(ast.NewExpr(w.Value))...)
+	}
+	return terms, mods
 }
 
 // record updates the aliases and bound variables after expr.
@@ -424,7 +452,7 @@ func (st *bodyState) rootedAtInput(t *ast.Term) bool {
 // input.items[_].status (with _ unbound) that is "input.items is undefined"
 // and "for some existing input.items[i], input.items[i].status is
 // undefined".
-func (b *probeBuilder) addProbes(prefix ast.Body, ref ast.Ref, bound ast.VarSet, row int) error {
+func (b *probeBuilder) addProbes(prefix ast.Body, ref ast.Ref, bound ast.VarSet, row int, with []*ast.With) error {
 	var cuts []int
 	for k := 1; k < len(ref); k++ {
 		if v, ok := ref[k].Value.(ast.Var); ok && !bound.Contains(v) {
@@ -438,7 +466,7 @@ func (b *probeBuilder) addProbes(prefix ast.Body, ref ast.Ref, bound ast.VarSet,
 			target = ref[:cuts[s]]
 		}
 		if len(target) >= 2 {
-			if err := b.addProbe(prefix, guard, target, row); err != nil {
+			if err := b.addProbe(prefix, guard, target, row, with); err != nil {
 				return err
 			}
 		}
@@ -449,7 +477,9 @@ func (b *probeBuilder) addProbes(prefix ast.Body, ref ast.Ref, bound ast.VarSet,
 	return nil
 }
 
-func (b *probeBuilder) addProbe(prefix ast.Body, guard, target ast.Ref, row int) error {
+// with is the read's own `with` modifiers: the guard and the check run under
+// them, so a read under `with input as input.scan` is judged on the scan.
+func (b *probeBuilder) addProbe(prefix ast.Body, guard, target ast.Ref, row int, with []*ast.With) error {
 	rule, err := parseTemplateRule(strictProbeRule + "[" + strictMsgVar + "] { true }")
 	if err != nil {
 		return err
@@ -461,14 +491,16 @@ func (b *probeBuilder) addProbe(prefix ast.Body, guard, target ast.Ref, row int)
 	if guard != nil {
 		// Unifying with a fresh variable binds the guard's own variables,
 		// iterating the part of the collection that exists.
-		body = append(body, ast.Equality.Expr(ast.VarTerm(strictGuardVar), ast.RefTerm(guard.Copy()...)))
+		body = append(body, withMods(ast.Equality.Expr(ast.VarTerm(strictGuardVar), ast.RefTerm(guard.Copy()...)), with))
 	}
-	// count([1 | v = target]) == 0 holds exactly when target is undefined for
-	// the current bindings. A negated call would not work: the compiler reads
+	// [] = [1 | v = target] holds exactly when target is undefined for the
+	// current bindings. A negated call would not work: the compiler reads
 	// target outside the `not`, so an undefined target fails the whole body.
+	// It is unification only, which `with` cannot replace, so a `with count
+	// as ...` on the read cannot change the probe's own answer.
 	defined := ast.ArrayComprehensionTerm(ast.IntNumberTerm(1),
 		ast.NewBody(ast.Equality.Expr(ast.VarTerm(strictValueVar), ast.RefTerm(target.Copy()...))))
-	body = append(body, ast.Equal.Expr(ast.CallTerm(ast.RefTerm(ast.VarTerm("count")), defined), ast.IntNumberTerm(0)))
+	body = append(body, withMods(ast.Equality.Expr(ast.ArrayTerm(), defined), with))
 	msg := fmt.Sprintf("%s:%d: deny reads %s", b.module, row, renderRef(target))
 	body = append(body, ast.Equality.Expr(ast.VarTerm(strictMsgVar), ast.StringTerm(msg)))
 	for i, e := range body {
@@ -479,6 +511,14 @@ func (b *probeBuilder) addProbe(prefix ast.Body, guard, target ast.Ref, row int)
 	b.mod.Rules = append(b.mod.Rules, rule)
 	b.probes++
 	return nil
+}
+
+// withMods returns e under copies of with.
+func withMods(e *ast.Expr, with []*ast.With) *ast.Expr {
+	for _, w := range with {
+		e.With = append(e.With, w.Copy())
+	}
+	return e
 }
 
 // parseTemplateRule parses one v0 rule in a scratch package.

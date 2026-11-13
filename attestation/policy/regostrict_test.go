@@ -197,3 +197,31 @@ func TestStrictDeny_ADenyIsNotReplacedByARefusal(t *testing.T) {
 	module := "package p\ndeny[msg] { input.items[_].status != \"ok\"; msg := \"bad\" }\n"
 	requireDenied(t, evalRaw(t, `{"items":[{"status":"bad"},{}]}`, module))
 }
+
+// A read under `with input as ...` is judged on the input the expression
+// sees, not the root: the root carrying the field must not hide a missing one
+// in the override, and the override carrying it must not be refused for the
+// root lacking it.
+func TestStrictDeny_ReadUnderWithIsJudgedOnTheOverriddenInput(t *testing.T) {
+	module := "package p\ndeny[msg] { input.reftype != \"tag\" with input as input.scan; msg := \"not a tag\" }\n"
+	requireRefusal(t, evalRaw(t, `{"reftype":"tag","scan":{}}`, module), "input.reftype")
+	require.NoError(t, evalRaw(t, `{"scan":{"reftype":"tag"}}`, module))
+	requireDenied(t, evalRaw(t, `{"reftype":"tag","scan":{"reftype":"branch"}}`, module))
+	// The override's own value is read on the root input.
+	requireRefusal(t, evalRaw(t, `{"reftype":"tag"}`, module), "input.scan")
+
+	// The iterated form: the guard binds over the overridden collection.
+	items := "package p\ndeny[msg] { input.items[_].status != \"ok\" with input as input.scan; msg := \"bad\" }\n"
+	requireRefusal(t, evalRaw(t, `{"items":[{"status":"ok"}],"scan":{"items":[{"status":"ok"},{}]}}`, items), "input.items")
+	require.NoError(t, evalRaw(t, `{"scan":{"items":[{"status":"ok"}]}}`, items))
+}
+
+// Review #19543: a `with` that replaces a builtin must not reach the probe's
+// own logic, or `with count as mock_count` makes "undefined" read as defined.
+// The probe's logic is unification only, which `with` cannot replace.
+func TestStrictDeny_MockedBuiltinDoesNotSilenceTheProbe(t *testing.T) {
+	module := "package p\nmock_count(_) = 1 { true }\n" +
+		"deny[msg] { count(input.items) > 0 with count as mock_count; msg := \"bad\" }\n"
+	requireRefusal(t, evalRaw(t, `{}`, module), "input.items")
+	requireDenied(t, evalRaw(t, `{"items":[]}`, module))
+}
