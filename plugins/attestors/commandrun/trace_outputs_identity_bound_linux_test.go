@@ -188,7 +188,11 @@ func TestProductsUnverifiedByReason(t *testing.T) {
 		unprovenSurvivorOnly:       1,
 		unprovenGenerationMismatch: 1,
 		unprovenNotWritten:         1,
-		unprovenNotOpened:          1,
+	}
+	// fanGone was unlinked before export: it is no product, so it is no
+	// "not-opened" unproven one either (dropDeleted), and it is counted.
+	if !slices.Equal(rc.productsDeleted, []string{fanGone}) {
+		t.Fatalf("dropped %v, want [%s]", rc.productsDeleted, fanGone)
 	}
 	d := rc.Summary.Diagnostics
 	if fmt.Sprint(d.ProductsUnverifiedBy) != fmt.Sprint(want) {

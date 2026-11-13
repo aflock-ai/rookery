@@ -159,6 +159,26 @@ it, and the predicate type stays `command-run/v0.2`.
 Beyond the schema change, the trace attestor itself has gained
 significant capability:
 
+### Files the build deletes are not products
+
+`TraceOutputs` leaves out every written path the file system finds gone at
+export: the build created (or overwrote) it and removed it before it ended, so
+it is a temp file, not an output (Cole, 2026-11-13). The file system decides,
+never a name and never the order of events, so the rule is the same for Go's
+`$WORK`, `cc`'s `/tmp/ccXXXX`, a temp file renamed into place (its temp name is
+gone, the final name stays), a path deleted and written again (it stays), and a
+build that then fails. Only "not found" and "not a directory" count as gone; a
+path that cannot be statted for another reason stays listed.
+
+The drop is counted, never silent: `summary.diagnostics.productsDeletedBeforeEnd`
+(all of them), `productsDeletedObserved` (the trace also recorded the unlink,
+rmdir of a directory above, or rename away), `productsDeletedPreexisting`
+(existed before the command ran), and `productsDeletedPaths` (the first 32,
+sorted). Both backends already record the removals (ptrace at the exit stop,
+eBPF through `fentry/security_path_*`); the file system is the authority and
+the records say how many drops the trace could explain. The fields are
+additive and omitted at zero, so a trace without them reads as before.
+
 ### eBPF tracer (V1.4 + V2)
 
 - **Openat-time path-hash**: the hasher pool opens

@@ -1899,6 +1899,21 @@ type TraceDiagnostics struct {
 	ProductsDropped      uint64   `json:"productsDropped,omitempty"`
 	ProductsDroppedPaths []string `json:"productsDroppedPaths,omitempty"`
 
+	// ProductsDeletedBeforeEnd counts the files the build wrote and removed
+	// before it ended, left out of the products: a temp file a build deletes
+	// is not an output. The file system at export decides (nothing at the
+	// path), so a path deleted and written again is not counted, and a
+	// failed build is judged the same way. ProductsDeletedObserved is the
+	// part whose removal (unlink, rmdir of a directory above it, or a rename
+	// away) the trace also recorded; ProductsDeletedPreexisting the part that
+	// existed before the command ran. ProductsDeletedPaths names the first
+	// maxProductsUnprovenPaths, sorted; the counts are not bounded. Not a
+	// coverage gap: the files are gone.
+	ProductsDeletedBeforeEnd   uint64   `json:"productsDeletedBeforeEnd,omitempty"`
+	ProductsDeletedObserved    uint64   `json:"productsDeletedObserved,omitempty"`
+	ProductsDeletedPreexisting uint64   `json:"productsDeletedPreexisting,omitempty"`
+	ProductsDeletedPaths       []string `json:"productsDeletedPaths,omitempty"`
+
 	// FanotifyCacheSkips was the fanotify gate's count of opens released
 	// without hashing because the path matched a cache pattern. The gate
 	// no longer skips them (they are materials) and it is no longer set.
@@ -2544,6 +2559,13 @@ type CommandRun struct {
 	// productsUnproven: the products the last TraceOutputs admitted on their
 	// times alone, sorted (recordProductsUnproven).
 	productsUnproven []string
+	// productsDeleted: the paths the last TraceOutputs left out because the
+	// build wrote them and they were gone when it exported (dropDeleted),
+	// sorted. productsDeletedObserved of them have a removal in the trace;
+	// productsDeletedPreexisting existed before the command ran.
+	productsDeleted            []string
+	productsDeletedObserved    uint64
+	productsDeletedPreexisting uint64
 	// productsUnprovenReason: why each of productsUnproven is (one of the
 	// unproven* reasons), for ProductsUnverifiedBy / ProductsUnprovenBy.
 	productsUnprovenReason map[string]string
@@ -3325,6 +3347,10 @@ func (rc *CommandRun) recordProductsUnprovenFrom(products map[string]attestation
 	d.ProductsBirthBound = uint64(len(signedUnprovenProducts(rc.productsBirthBound, products, ok, rc.traceeWorkdir)))
 	d.ProductsDropped = uint64(len(rc.productsDropped))
 	d.ProductsDroppedPaths = append([]string(nil), rc.productsDropped[:min(len(rc.productsDropped), maxProductsUnprovenPaths)]...)
+	d.ProductsDeletedBeforeEnd = uint64(len(rc.productsDeleted))
+	d.ProductsDeletedObserved = rc.productsDeletedObserved
+	d.ProductsDeletedPreexisting = rc.productsDeletedPreexisting
+	d.ProductsDeletedPaths = append([]string(nil), rc.productsDeleted[:min(len(rc.productsDeleted), maxProductsUnprovenPaths)]...)
 	d.ProductsIdentityOnly = uint64(len(signedUnprovenProducts(rc.productsIdentityBound, products, ok, rc.traceeWorkdir)))
 	d.ProductsGenerationSource = nil
 	sourced := make([]string, 0, len(rc.productsGenSource))
@@ -4031,6 +4057,10 @@ func (rc *CommandRun) TraceOutputs() map[string]attestation.CaptureEntry {
 		markUnproven(path, written.unprovenReason(prod, ok))
 		prod.close()
 	}
+	// A path gone at export is not an output, whatever source named it (a
+	// write-tap digest, a close-write digest, a rename destination). Dropped
+	// before the unproven accounting below, so none of that names it.
+	rc.dropDeleted(out, resolvePath)
 	rc.productsUnproven = rc.productsUnproven[:0]
 	rc.productsUnprovenReason = make(map[string]string)
 	rc.productsIdentityBound = rc.productsIdentityBound[:0]

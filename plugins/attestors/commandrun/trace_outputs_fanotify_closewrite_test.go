@@ -12,6 +12,8 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
@@ -23,13 +25,19 @@ import (
 // (lossy write-tap / witness-only) entry for the same path. This is the
 // zero-drop product-content path that doesn't depend on the eBPF write-tap.
 func TestTraceOutputs_FanotifyCloseWriteIsAuthoritativeProduct(t *testing.T) {
-	const p = "/work/hugo-bin"
+	// The file is on disk: a close-write path gone at export is a deleted
+	// temp file, not a product (dropDeleted).
+	work := t.TempDir()
+	p := filepath.Join(work, "hugo-bin")
 	content := []byte("final linked binary bytes")
+	if err := os.WriteFile(p, content, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	sum := sha256.Sum256(content)
 	wantHex := hex.EncodeToString(sum[:])
 
 	rc := &CommandRun{
-		traceeWorkdir:          "/work",
+		traceeWorkdir:          work,
 		fanotifyProductDigests: map[string][32]byte{p: sum},
 	}
 
@@ -54,10 +62,14 @@ func TestTraceOutputs_FanotifyCloseWriteIsAuthoritativeProduct(t *testing.T) {
 // are hashed. Emitting any captured digest here would bind the product to an
 // intermediate version of the file.
 func TestTraceOutputs_UnresolvedCloseWriteCarriesNoDigest(t *testing.T) {
-	const p = "/work/lib.a"
+	work := t.TempDir()
+	p := filepath.Join(work, "lib.a")
+	if err := os.WriteFile(p, []byte("!<arch>\nmore"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	header := sha256.Sum256([]byte("!<arch>\n"))
 	rc := &CommandRun{
-		traceeWorkdir:              "/work",
+		traceeWorkdir:              work,
 		fanotifyUnresolvedProducts: map[string]bool{p: true},
 		Processes: []ProcessInfo{{
 			WrittenDigests: map[string]cryptoutil.DigestSet{
