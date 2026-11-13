@@ -477,3 +477,9 @@ func TestAnUnboundedNameIsMalformed(t *testing.T) {
 		t.Fatalf("a name at the path limit is a name: %v", err)
 	}
 }
+
+func TestOversizedHeadTreesAreRefusedBeforeHashing(t *testing.T) {
+	big := make([]byte, MaxHashBytes/2+1)
+	_, err := LoadHeadTrees([][]byte{big, big})
+	wantReason(t, err, ReasonTooLarge)
+}

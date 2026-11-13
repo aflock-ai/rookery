@@ -1,6 +1,6 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 165,
+  "count": 166,
   "withDoc": 69,
   "emittedBy": {
     "sbom": [
@@ -856,6 +856,17 @@
       "predicateType": "https://aflock.ai/attestations/git/v0.1",
       "runType": "prematerial",
       "hasDoc": true
+    },
+    {
+      "name": "git-changes",
+      "source": "attestor-backed",
+      "categories": [],
+      "primaryCategory": null,
+      "description": "(no detector.yaml; user-driven or always-on)",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/git-changes/v0.1",
+      "runType": "prematerial",
+      "hasDoc": false
     },
     {
       "name": "github",

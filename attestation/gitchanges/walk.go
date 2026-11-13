@@ -67,7 +67,13 @@ type HeadTrees struct {
 // its own id, where no walk will ask for it.
 func LoadHeadTrees(raws [][]byte) (*HeadTrees, error) {
 	h := &HeadTrees{raw: map[OID][]byte{}, parsed: map[OID][]Entry{}}
+	total := 0
 	for _, r := range raws {
+		// Loading hashes and copies every supplied tree, used or not, so the
+		// bytes are bounded here, before the first hash.
+		if total += len(r); total > MaxHashBytes {
+			return nil, fail(ReasonTooLarge, "head trees are over %d bytes", MaxHashBytes)
+		}
 		id, err := HashTree(r)
 		if err != nil {
 			return nil, err
