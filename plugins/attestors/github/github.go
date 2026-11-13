@@ -32,6 +32,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/detection"
+	"github.com/aflock-ai/rookery/attestation/githuboidc"
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/aflock-ai/rookery/plugins/attestors/jwt"
 	"github.com/invopop/jsonschema"
@@ -299,7 +300,7 @@ func fetchToken(tokenURL string, bearer string, audience string) (string, error)
 		return "", fmt.Errorf("error on creating request %w", err)
 	}
 	req.Header.Add("Authorization", "bearer "+bearer)
-	resp, err := tokenHTTPClient.Do(req)
+	resp, err := githuboidc.Do(tokenHTTPClient, req)
 	if err != nil {
 		return "", fmt.Errorf("error on request %w", err)
 	}

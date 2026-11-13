@@ -287,7 +287,12 @@ func applyWorkflowKeylessFulcioToken(cmd *cobra.Command, fulcioURL, audience str
 	}
 	oidcToken, err := ciFulcioToken(cmd, audience)
 	if err != nil {
-		log.Debugf("workflow keyless OIDC mint skipped: %v", err)
+		// Warn, not Debug: this skip leaves no signer selected, and the run then
+		// dies with only "failed to load any signers" (rehearsal 5, run
+		// 43286442030: the source-git step signed, the build step minted nothing).
+		// The error here is the HTTP status of the token endpoint or the missing
+		// permission, never the token itself.
+		log.Warnf("no keyless signer: minting the CI workflow OIDC token failed, so no Fulcio signer is selected: %v", err)
 		return false, nil
 	}
 	// Setting the token selects the fulcio signer; ensureFulcioURL (called by the

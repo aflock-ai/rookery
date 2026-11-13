@@ -26,8 +26,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/githuboidc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/go-jose/go-jose.v2"
@@ -388,7 +390,10 @@ func TestAdversarial_FetchToken_BearerSentToHTTP(t *testing.T) {
 // Severity: LOW
 // =============================================================================
 
-func TestAdversarial_FetchToken_NoRetryOnTransientFailure(t *testing.T) {
+func TestAdversarial_FetchToken_RetriesTransientFailure(t *testing.T) {
+	old := githuboidc.RetryWaits
+	githuboidc.RetryWaits = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { githuboidc.RetryWaits = old })
 	callCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount++
@@ -402,10 +407,10 @@ func TestAdversarial_FetchToken_NoRetryOnTransientFailure(t *testing.T) {
 	defer server.Close()
 	routeTokenServer(t, server)
 
-	_, err := fetchToken(server.URL+"/token", "bearer", "witness")
-	require.Error(t, err)
-	assert.Equal(t, 1, callCount,
-		"BUG: fetchToken made only 1 attempt. No retry logic.")
+	token, err := fetchToken(server.URL+"/token", "bearer", "witness")
+	require.NoError(t, err, "one 503 from the Actions token endpoint must not fail the step")
+	assert.Equal(t, "jwt", token)
+	assert.Equal(t, 2, callCount)
 }
 
 // =============================================================================

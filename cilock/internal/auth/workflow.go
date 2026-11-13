@@ -15,6 +15,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation/githuboidc"
 	"github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/aflock-ai/rookery/platformauth"
 )
@@ -135,7 +136,7 @@ func fetchWorkflowOIDCToken(audience string) (string, error) {
 	// resends Authorization to the same name on any port or scheme, and to any
 	// subdomain, that a redirect names.
 	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: config.SameOriginRedirect}
-	resp, err := client.Do(req)
+	resp, err := githuboidc.Do(client, req)
 	if err != nil {
 		return "", fmt.Errorf("OIDC token request failed: %w", err)
 	}
