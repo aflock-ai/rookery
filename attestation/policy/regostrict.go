@@ -79,12 +79,12 @@ var (
 )
 
 // refuseUndefinedDenyReads is called only after the engine admitted input.
-func refuseUndefinedDenyReads(ctx context.Context, policies []RegoPolicy, input interface{}) error {
+func refuseUndefinedDenyReads(ctx context.Context, policies []RegoPolicy, input interface{}, predicateType string) error {
 	probes := strictProbesCached(policies)
 	if probes.err != nil {
 		return fmt.Errorf("rego: cannot build the missing-field check (%v); refusing (#9820)", probes.err)
 	}
-	missing, err := probes.eval(ctx, input)
+	missing, err := probes.eval(ctx, input, predicateType)
 	if err != nil {
 		return err
 	}
@@ -100,13 +100,15 @@ func refuseUndefinedDenyReads(ctx context.Context, policies []RegoPolicy, input 
 	return fmt.Errorf("rego %s, which this attestation does not carry for the values the deny read, so the deny cannot fire and the policy admits by default; refusing (#9820). Read an optional field with object.get and a default, or test for its absence with `not`", missing[0])
 }
 
-// eval runs every probe against input and returns what they report.
-func (p *strictProbes) eval(ctx context.Context, input interface{}) ([]string, error) {
+// eval runs every probe against input, with the data the deny query had
+// (regoDataStore), and returns what they report.
+func (p *strictProbes) eval(ctx context.Context, input interface{}, predicateType string) ([]string, error) {
 	if p.query == "" {
 		return nil, nil
 	}
 	opts := []func(*rego.Rego){
 		rego.Input(input),
+		rego.Store(regoDataStore(predicateType)),
 		rego.Capabilities(restrictedCapabilities()),
 		rego.StrictBuiltinErrors(true),
 		rego.Query(p.query),

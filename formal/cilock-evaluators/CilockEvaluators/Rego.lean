@@ -1,9 +1,9 @@
--- cite: attestation/policy/rego.go:62-254 sha256:82d10e89ce5c81bed799c989d482678f008f318e433479063af892e218ddccec
+-- cite: attestation/policy/rego.go:63-263 sha256:c1b8bdf0b49e9659e5d84c6b9b9badf3e9d1487a9df0ee3c542d9f80fb0a1740
 -- cite: attestation/policy/rego.go:34-39 sha256:842103b4eef11ae89d6e0fb75474a4d1a430065ebfa01b7c1f5f105babbc4a01
 -- cite: attestation/policy/rego.go:118 sha256:8ba0d3e19b058269478748cefd49715d8105ef20fdab122a0c62ac2c673a451e
 -- cite: attestation/policy/rego.go:190-199 sha256:1be8e5a3a351db3b65c76e25e545df5f729b555495ccc8fc27028daaaf9a4ab6
 -- cite: attestation/policy/regoallow.go:24-31 sha256:44a14ab874136e53c7aa6002846fcadaf5346339eeb7e1c5e71aabc3b5cbdaa7
--- cite: attestation/policy/regostrict.go:81-101 sha256:7f64aa8be20a2e978d2b539e29c9bf3471a9d704542b12fae7df2f6a7d70f653
+-- cite: attestation/policy/regostrict.go:81-101 sha256:688d4d9461d9ec64b83c7667ff980670f760a07fdc41ad00b1f8bfc6669a4fc7
 -- cite: attestation/policy/regorefusal.go:19-31 sha256:ae2c6e5a0682e8067aa4d9a57d3e7168e32ed2af2925665a18b9f287092e7bd1
 -- cite: attestation/policy/regomemory.go:159-168 sha256:00dc3b6870a653d225e499d568f0d6148e1512f93a3ba964f951db1872b3d221
 /-
@@ -58,9 +58,10 @@ structure Module where
   deriving DecidableEq, Repr
 
 -- cite: attestation/policy/regostrict.go:28-58 sha256:c5a1116b0f62cd47dfcf1f768f454db0f22277a44b0e025567054cf029cd45da
--- cite: attestation/policy/regostrict.go:103-123 sha256:0487b743e9426432d4d633754e6df93b34196d2523070fd2f58db5a26a5911fd
+-- cite: attestation/policy/regostrict.go:103-125 sha256:78cac5d2ead756d04a5fd36c1b121cf46d5da4dae47c94cfcc10378794f4122f
 /-- What regostrict.go's missing-field probe reports. It runs only after the
-deny query admitted, against the same input and under the same deadline.
+deny query admitted, against the same input and data (data.rookery.predicateType,
+regoDataStore in rego.go) and under the same deadline.
 * `clean`: no input read an admitting deny body depended on is undefined;
 * `missing`: some such read is undefined, or the probe could not be built or
   evaluated (both are errors, regostrict.go);
@@ -111,8 +112,8 @@ def DenyValue.nonEmpty : DenyValue → Bool
 -- cite: attestation/policy/rego.go:207-209 sha256:c3de20442e68a81e757aaae977cec966e4fa27d3c3924633da910b7d6aca8b65
 -- cite: attestation/policy/rego.go:244-245 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
 -- cite: attestation/policy/rego.go:250-251 sha256:8652ff077745e11f2003b1666ef3c4c0c42d5ff4e3db04531c39cb35eae5ae44
--- cite: attestation/policy/rego.go:121-126 sha256:57c560957a350c92e4d5c7fe8087f3e948e3a8f82f281e73a5ed8824740360b4
--- cite: attestation/policy/regostrict.go:82-101 sha256:7f85cf00e3427d6486044bde567d70cd7fc82643742ef80f07b825712cbf5eeb
+-- cite: attestation/policy/rego.go:125-130 sha256:ae851b08d9139535f2898d20c7fca28e57cfd2d11f0134729cd7779609403ded
+-- cite: attestation/policy/regostrict.go:82-101 sha256:7db40d62f19067203eb0e3859aa80cd416da8367e8016f86905d8154f89f2c55
 /-- The evaluator. `rejectDup` is `Hardening().RejectDuplicateRegoPackage`
 (hardening.go, default false).
 
@@ -290,7 +291,7 @@ theorem nonempty_deny_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · subst h; cases hm
   · rw [h m hm] at hn; cases hn
 
--- cite: attestation/policy/rego.go:121-126 sha256:57c560957a350c92e4d5c7fe8087f3e948e3a8f82f281e73a5ed8824740360b4
+-- cite: attestation/policy/rego.go:125-130 sha256:ae851b08d9139535f2898d20c7fca28e57cfd2d11f0134729cd7779609403ded
 /-- An admit that the missing-field probe does not clear cannot pass: a
 missing read is an error and a probe deadline a refusal (regostrict.go,
 #9869). -/

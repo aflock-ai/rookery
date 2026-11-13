@@ -27,6 +27,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/open-policy-agent/opa/ast"
 	"github.com/open-policy-agent/opa/rego"
+	"github.com/open-policy-agent/opa/storage"
 	"github.com/open-policy-agent/opa/storage/inmem"
 )
 
@@ -126,7 +127,15 @@ func EvaluateRegoPolicyForPredicateType(attestor attestation.Attestor, predicate
 	}
 	// An admit that rests on a deny body reading a missing field is not a
 	// pass (#9820 E1).
-	return refuseUndefinedDenyReads(ctx, policies, input)
+	return refuseUndefinedDenyReads(ctx, policies, input, predicateType)
+}
+
+// regoDataStore is the data document every evaluation of a policy set sees:
+// data.rookery.predicateType. The deny query and the missing-field probe
+// (regostrict.go) both take it from here, so a deny body gated on the
+// predicate type reaches the same reads in both.
+func regoDataStore(predicateType string) storage.Store {
+	return inmem.NewFromObject(map[string]interface{}{"rookery": map[string]interface{}{"predicateType": predicateType}})
 }
 
 // evaluateRegoInput runs the deny query of every module against input and
@@ -138,7 +147,7 @@ func evaluateRegoInput(ctx context.Context, input interface{}, policies []RegoPo
 	denyPaths := map[string]struct{}{}
 	regoOpts := []func(*rego.Rego){
 		rego.Input(input),
-		rego.Store(inmem.NewFromObject(map[string]interface{}{"rookery": map[string]interface{}{"predicateType": predicateType}})),
+		rego.Store(regoDataStore(predicateType)),
 		rego.Capabilities(restrictedCapabilities()),
 		rego.StrictBuiltinErrors(true),
 	}
