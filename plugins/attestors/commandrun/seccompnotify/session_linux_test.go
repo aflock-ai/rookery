@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -96,11 +97,44 @@ func TestBackgroundProcessKeepsWorkingAndIsReported(t *testing.T) {
 
 func fileIs(p, want string) bool { b, _ := os.ReadFile(p); return string(b) == want }
 
+// busyLoop spins on cat until stop appears. It also ends when dir is gone or
+// after busyLoopCap turns: the survivor is meant to outlive the shell, so a
+// test binary that is killed (a cancelled merge group) never runs t.Cleanup
+// and, with only the stop file as its exit, the loop spun for days on the
+// fleet hosts (about 8 cores across hz-03, hz-04 and x86-2, 2026-11-13).
+func busyLoop(dir, stop string) string {
+	return "i=0; while [ -d " + dir + " ] && [ ! -e " + stop + " ] && [ $i -lt " + strconv.Itoa(busyLoopCap) + " ]; do cat /dev/null; i=$((i+1)); done"
+}
+
+const busyLoopCap = 100000
+
+func TestBusyLoopEndsWhenItsDirectoryIsGone(t *testing.T) {
+	dir := tempDir(t)
+	cmd := exec.Command("sh", "-c", busyLoop(dir, filepath.Join(dir, "stop")))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	time.Sleep(200 * time.Millisecond)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatal("the busy loop outlived its directory")
+	}
+}
+
 // A busy survivor holding stdout must not hold Wait (pipe copy, queue drain).
 func TestBusySurvivorHoldingStdoutDoesNotHoldWait(t *testing.T) {
-	stop := filepath.Join(t.TempDir(), "stop")
+	dir := t.TempDir()
+	stop := filepath.Join(dir, "stop")
 	t.Cleanup(func() { _ = os.WriteFile(stop, nil, 0o644) })
-	cmd := exec.Command("sh", "-c", "(while [ ! -e "+stop+" ]; do cat /dev/null; done) &")
+	cmd := exec.Command("sh", "-c", "("+busyLoop(dir, stop)+") &")
 	cmd.Stdout = &bytes.Buffer{}
 	t0 := time.Now()
 	if s, err := record(t, cmd); err != nil || time.Since(t0) > 6*time.Second || s.Gaps()[GapSurvivors] == 0 {
