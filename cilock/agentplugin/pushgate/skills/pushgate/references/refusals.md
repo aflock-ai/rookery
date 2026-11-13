@@ -38,6 +38,23 @@ everything after `pushgate-challenge: ` on that line and parse it as JSON.
   commit, but a missing tool, a network the step cannot reach, or a wrong
   command is fixed by recording the step again and pushing the same commit.
 
+- **The build host's closure does not match the commit's `flake.lock`.** A
+  `release-step-failed` whose detail says the `nix` evidence's `flake.lock` or
+  closure is not the approved one, or that the step ran a `/nix/store` binary
+  outside the approved closure. It means the machine that ran the step is not
+  the environment this commit pins. The evidence is genuine and the rule is
+  doing its job. The sanctioned fix is to bring the host to the commit: have it
+  build and switch to the closure of this commit's `flake.lock` by the
+  project's normal route, check out the commit, record the step again with
+  [the nix wiring](nix.md), and push the same commit. If the lock itself must
+  change, that is a new commit, and approving the new closure is the policy
+  owner's act. If you cannot bring the host to the lock, stop and tell your
+  human which paths differ (`--attestor-nix-full-closure` lists them). Do not
+  edit `flake.lock` to match the host, switch to a profile because its closure
+  passes, override inputs or run `--impure` to steer the result, remove `nix`
+  from the attestor list, or reuse another machine's evidence. Each of those
+  makes the rule pass without making the claim true.
+
 ## Types that need a human
 
 - `release-owner-action`: no command can fix it. Stop and give your human the
