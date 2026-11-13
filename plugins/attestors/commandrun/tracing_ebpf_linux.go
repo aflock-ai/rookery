@@ -330,6 +330,10 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 		_ = consumer.Close()
 		r.ebpfConsumer = nil
 	}()
+	var origin unix.Timespec
+	if unix.ClockGettime(unix.CLOCK_MONOTONIC, &origin) == nil {
+		r.traceOriginNs = uint64(origin.Nano()) //nolint:gosec // G115: CLOCK_MONOTONIC is non-negative
+	}
 
 	// The BPF filter has already been enabled in preStartTracingSetup
 	// with our pid set as root_parent_tgid, so the child's first
@@ -1214,11 +1218,11 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 		}); i >= 0 {
 			u := &procInfo.UnhashedOpens[i]
 			u.writer = u.writer.merge(view)
-			u.joinOpen(ev.Dev, ev.Ino, ev.Created)
+			u.joinOpen(ev.Dev, ev.Ino, ev.Gen, ev.Created, ev.TimestampNs)
 			outcome = recordOutcomeSilentByDedup
 		} else {
 			procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: res.Path, Reason: res.Reason, writer: view,
-				Dev: ev.Dev, Ino: ev.Ino, Created: ev.Created && ev.Ino != 0})
+				Dev: ev.Dev, Ino: ev.Ino, Gen: ev.Gen, OpenNs: ev.TimestampNs, Created: ev.Created && ev.Ino != 0})
 			outcome = recordOutcomeUnhashedAdded
 		}
 	}
@@ -1297,6 +1301,7 @@ func addEBPFWriteIntentLocked(procInfo *ProcessInfo, ev *ebpf.OpenatEvent) {
 		return
 	}
 	procInfo.noteWriteOpen(ev.Path)
+	procInfo.noteWriteSpan(fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.Gen}, ev.TimestampNs, false)
 	if id, ok := ebpfCreatedFile(ev); ok {
 		procInfo.noteWritten(id, time.Time{})
 	}
@@ -2240,6 +2245,7 @@ func addWrittenFile(pctx *ptraceContext, ev *ebpf.SecurityEvent, id fileID, mapp
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
 	procInfo := pctx.getProcInfo(processOf(ev.PID, ev.TGID))
+	procInfo.noteWriteSpan(id, ev.TimestampNs, mapped)
 	set := &procInfo.writtenInodes
 	if mapped {
 		set = &procInfo.mappedInodes
@@ -2296,6 +2302,7 @@ func (r *CommandRun) setWriteHooks(attached, notInKernel []string) {
 	}
 	r.writeHooksMissing = writeHooksMissing(append(append([]string(nil), attached...), r.writeHooksNotInKernel...))
 	r.writtenFilesSeen = len(writeHooksMissingFrom(required, attached)) == 0
+	r.writeSpansComplete = r.writtenFilesSeen && len(r.writeHooksMissing) == 0
 }
 
 func recordEBPFSecurity(pctx *ptraceContext, ev *ebpf.SecurityEvent, paths fdResolvedPaths) {

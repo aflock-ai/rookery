@@ -124,11 +124,15 @@ type V02Meta struct {
 	Version string `json:"version"` // "v0.2"
 	// WriteColumns names the columns of a coalesced companion's write
 	// records; set only on a trace/v0.2 body (trace_v02.go).
-	WriteColumns []string     `json:"writeColumns,omitempty"`
-	CaptureMode  string       `json:"captureMode,omitempty"`
-	TraceBackend string       `json:"traceBackend,omitempty"`
-	KeyGuard     *V02KeyGuard `json:"keyGuard,omitempty"`
-	ChildEnv     *V02ChildEnv `json:"childEnv,omitempty"`
+	WriteColumns []string `json:"writeColumns,omitempty"`
+	// WriteSpanColumns names the columns of each process's writeSpans, and
+	// is set only when the trace saw every write channel: without it no
+	// process's spans are complete (write_spans.go, rule 2, #18055).
+	WriteSpanColumns []string     `json:"writeSpanColumns,omitempty"`
+	CaptureMode      string       `json:"captureMode,omitempty"`
+	TraceBackend     string       `json:"traceBackend,omitempty"`
+	KeyGuard         *V02KeyGuard `json:"keyGuard,omitempty"`
+	ChildEnv         *V02ChildEnv `json:"childEnv,omitempty"`
 	// ArgvKept records --attestor-command-run-keep-arg (keep_arg.go). Additive
 	// under v0.2: absent unless the operator declared a string, so the bytes
 	// of every other record are unchanged and an older decoder ignores it
@@ -194,6 +198,11 @@ type V02UnhashedOpen struct {
 	Dev     uint64 `json:"dev,omitempty"`
 	Ino     uint64 `json:"ino,omitempty"`
 	Created bool   `json:"created,omitempty"`
+	// Gen and OpenNs are UnhashedOpen's: the open's inode generation, and
+	// the kernel time of the earliest open, in nanoseconds since the trace's
+	// origin (write_spans.go). Absent when unknown.
+	Gen    uint32 `json:"gen,omitempty"`
+	OpenNs uint64 `json:"openNs,omitempty"`
 }
 
 // V02ReadEvent is one open that reads (ReadEvent) with its path interned.
@@ -247,6 +256,8 @@ type V02Process struct {
 	// BuildWrittenReads are interned path ids of the reads the eBPF born
 	// ledger proved the build's own (ProcessInfo.BuildWrittenReads).
 	BuildWrittenReads []int `json:"buildWrittenReads,omitempty"`
+	// WriteSpans is ProcessInfo.writeSpans on the wire (write_spans.go).
+	WriteSpans []V02WriteSpan `json:"writeSpans,omitempty"`
 	// ReadEvents and DirCreates are the ptrace backend's order and identity
 	// evidence (ReadEvent, DirCreate). Additive and optional: no version
 	// bump, per the V02PredicateType note; absent means not recorded.
@@ -316,6 +327,9 @@ type v02Interner struct {
 	commIDs    map[string]int
 	cmdlineIDs map[string]int
 	digestIDs  map[string]int
+	// origin is the trace's CommandRun.traceOriginNs: times leave as
+	// nanoseconds since it.
+	origin uint64
 }
 
 func newV02Interner(p *V02Predicate) *v02Interner {
@@ -434,6 +448,10 @@ func (rc *CommandRun) ToV02() *V02Predicate {
 	}
 
 	in := newV02Interner(v02)
+	in.origin = rc.traceOriginNs
+	if rc.writeSpansComplete {
+		v02.Meta.WriteSpanColumns = v02WriteSpanColumns
+	}
 
 	v02.Processes = make([]V02Process, 0, len(rc.Processes))
 	for i := range rc.Processes {
@@ -453,6 +471,7 @@ func (rc *CommandRun) ToV02() *V02Predicate {
 			FsVerity:           in.fsVerity(p.FsVerityDigests),
 			UnhashedOpens:      in.unhashedOpens(p.UnhashedOpens),
 			BuildWrittenReads:  in.paths(p.BuildWrittenReads),
+			WriteSpans:         v02WriteSpans(p, rc.traceOriginNs, rc.writeSpansComplete),
 			ReadEvents:         in.readEvents(p.ReadEvents),
 			DirCreates:         in.dirCreates(p.DirCreates),
 			Network:            p.Network,
@@ -522,7 +541,8 @@ func (in *v02Interner) unhashedOpens(u []UnhashedOpen) []V02UnhashedOpen {
 	}
 	out := make([]V02UnhashedOpen, 0, len(u))
 	for _, e := range u {
-		out = append(out, V02UnhashedOpen{PathID: in.path(e.Path), Reason: e.Reason, Dev: e.Dev, Ino: e.Ino, Created: e.Created})
+		out = append(out, V02UnhashedOpen{PathID: in.path(e.Path), Reason: e.Reason, Dev: e.Dev, Ino: e.Ino, Created: e.Created,
+			Gen: e.Gen, OpenNs: openSinceOrigin(e.OpenNs, in.origin)})
 	}
 	return out
 }
@@ -620,6 +640,7 @@ func FromV02(p *V02Predicate) *CommandRun {
 	rc.childEnv = p.Meta.ChildEnv
 	rc.argvKept = p.Meta.ArgvKept
 	rc.host = p.Meta.Host
+	rc.writeSpansComplete = p.Meta.WriteSpanColumns != nil
 
 	de := v02Deinterner{p: p}
 	rc.Processes = make([]ProcessInfo, 0, len(p.Processes))
@@ -640,6 +661,7 @@ func FromV02(p *V02Predicate) *CommandRun {
 			FsVerityDigests:          de.fsVerityMap(vp.FsVerity),
 			UnhashedOpens:            de.unhashedOpens(vp.UnhashedOpens),
 			BuildWrittenReads:        de.paths(vp.BuildWrittenReads),
+			writeSpans:               writeSpansOf(vp.WriteSpans),
 			ReadEvents:               de.readEvents(vp.ReadEvents),
 			DirCreates:               de.dirCreates(vp.DirCreates),
 			Network:                  vp.Network,
@@ -684,7 +706,7 @@ func (d v02Deinterner) unhashedOpens(refs []V02UnhashedOpen) []UnhashedOpen {
 	}
 	out := make([]UnhashedOpen, 0, len(refs))
 	for _, r := range refs {
-		out = append(out, UnhashedOpen{Path: d.path(r.PathID), Reason: r.Reason, Dev: r.Dev, Ino: r.Ino, Created: r.Created})
+		out = append(out, UnhashedOpen{Path: d.path(r.PathID), Reason: r.Reason, Dev: r.Dev, Ino: r.Ino, Created: r.Created, Gen: r.Gen, OpenNs: r.OpenNs})
 	}
 	return out
 }

@@ -135,31 +135,37 @@ func TestPtraceUnhashedOpensClaimNoCreation(t *testing.T) {
 }
 
 // One entry stands for every open of its path by a process: it keeps
-// created only while every one of them created the same file.
+// created only while every one of them created the same file, its identity
+// only while every one reached the same generation, and the earliest time.
 func TestUnhashedOpenJoinKeepsCreatedOnlyForOneCreatedFile(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		dev     uint64
 		ino     uint64
+		gen     uint32
 		created bool
+		ns      uint64
 		want    UnhashedOpen
 	}{
-		{"same file, created again", 5, 9, true, UnhashedOpen{Dev: 5, Ino: 9, Created: true}},
-		{"same file, found existing", 5, 9, false, UnhashedOpen{Dev: 5, Ino: 9}},
-		{"another inode", 5, 10, true, UnhashedOpen{}},
-		{"another device", 6, 9, true, UnhashedOpen{}},
+		{"same file, created again", 5, 9, 3, true, 200, UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, Created: true, OpenNs: 100}},
+		{"same file, found existing", 5, 9, 3, false, 200, UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, OpenNs: 100}},
+		{"an earlier open", 5, 9, 3, false, 50, UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, OpenNs: 50}},
+		{"another inode", 5, 10, 3, true, 200, UnhashedOpen{OpenNs: 100}},
+		{"another device", 6, 9, 3, true, 200, UnhashedOpen{OpenNs: 100}},
+		{"another generation of the number", 5, 9, 4, true, 200, UnhashedOpen{OpenNs: 100}},
+		{"an open of unknown time", 5, 9, 3, false, 0, UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, OpenNs: 100}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			u := UnhashedOpen{Dev: 5, Ino: 9, Created: true}
-			u.joinOpen(c.dev, c.ino, c.created)
+			u := UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, Created: true, OpenNs: 100}
+			u.joinOpen(c.dev, c.ino, c.gen, c.created, c.ns)
 			if u != c.want {
 				t.Errorf("got %+v, want %+v", u, c.want)
 			}
 		})
 	}
 	unknown := UnhashedOpen{}
-	unknown.joinOpen(5, 9, true)
-	if unknown.Created {
-		t.Errorf("an entry with no identity became created: %+v", unknown)
+	unknown.joinOpen(5, 9, 3, true, 7)
+	if unknown.Created || unknown.Ino != 0 {
+		t.Errorf("an entry with no identity gained one: %+v", unknown)
 	}
 }

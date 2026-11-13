@@ -1184,6 +1184,11 @@ type ProcessInfo struct {
 	// attested; TraceOutputs reads it to tell a file the command wrote from
 	// one it only moved or opened, whatever name each has by then (#15678).
 	writtenInodes map[fileID]struct{}
+	// writeSpans is, per file generation this process changed through any
+	// channel (a write-intent open, a write path, a shared writable
+	// mapping), the eBPF kernel time of its first and last change
+	// (write_spans.go). V02Process.WriteSpans carries it.
+	writeSpans map[fileID]writeSpan
 	// writeOpens are the regular files this process opened with write
 	// intent (O_WRONLY, O_RDWR, O_CREAT, O_TRUNC or O_APPEND), by the name
 	// the open used. Not attested. mergeFanotifyDigests reads it: fanotify's
@@ -1254,6 +1259,14 @@ type UnhashedOpen struct {
 	Dev     uint64 `json:"dev,omitempty"`
 	Ino     uint64 `json:"ino,omitempty"`
 	Created bool   `json:"created,omitempty"`
+	// Gen is the opened inode's i_generation, so a reused inode number reads
+	// as another file; kept, like Dev and Ino, only while every open the
+	// entry stands for reached that generation. OpenNs is the eBPF kernel
+	// time of the earliest of those opens (absolute here; V02UnhashedOpen
+	// carries it from the trace's origin). Both 0 where unknown (rule 2,
+	// #18055).
+	Gen    uint32 `json:"gen,omitempty"`
+	OpenNs uint64 `json:"openNs,omitempty"`
 	// writer is the born ledger's view of the open (writer_verdict.go); the
 	// verdict it feeds is in Reason and diagnostics.capture.writers.
 	writer writerSnapshot
@@ -1264,9 +1277,12 @@ type UnhashedOpen struct {
 // while every open created it. A second open of a file one open created
 // found it existing, so Created never survives a join in practice; the rule
 // is stated for any order of events.
-func (u *UnhashedOpen) joinOpen(dev, ino uint64, created bool) {
-	if u.Ino == 0 || u.Dev != dev || u.Ino != ino {
-		u.Dev, u.Ino, u.Created = 0, 0, false
+func (u *UnhashedOpen) joinOpen(dev, ino uint64, gen uint32, created bool, ns uint64) {
+	if u.OpenNs == 0 || (ns != 0 && ns < u.OpenNs) {
+		u.OpenNs = ns
+	}
+	if u.Ino == 0 || u.Dev != dev || u.Ino != ino || u.Gen != gen {
+		u.Dev, u.Ino, u.Gen, u.Created = 0, 0, 0, false
 		return
 	}
 	u.Created = u.Created && created
@@ -2548,6 +2564,13 @@ type CommandRun struct {
 	// file the command wrote bytes to, less any changed only through a
 	// channel whose hook is missing, which writeHooksMissing names (#15678).
 	writtenFilesSeen bool
+	// writeSpansComplete: every write-path hook attached, the channel hooks
+	// (truncation, reflink, overlayfs) included, so every process's
+	// writeSpans name every change the build made; only then does the trace
+	// carry them (write_spans.go). traceOriginNs is CLOCK_MONOTONIC (the
+	// eBPF clock) at the trace's start, the origin of the times it carries.
+	writeSpansComplete bool
+	traceOriginNs      uint64
 	// productsBirthBound: of the last TraceOutputs' unproven products, those
 	// bound by dev, ino and birth time alone (recordProductsUnproven counts
 	// the ones the product attestor kept).
