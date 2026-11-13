@@ -1990,6 +1990,10 @@ type TraceDiagnostics struct {
 	// counters. Nil on every other platform (and on darwin runs that were
 	// not traced), so it costs a Linux attestation nothing.
 	Darwin *DarwinTraceDiagnostics `json:"darwin,omitempty"`
+
+	// ES carries the macOS Endpoint Security backend's stream record
+	// (es_coverage.go). Nil on every other backend.
+	ES *ESTraceDiagnostics `json:"endpointSecurity,omitempty"`
 }
 
 // UnprovenExec is one observed exec whose process could not be tied to the

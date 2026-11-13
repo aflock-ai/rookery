@@ -39,6 +39,9 @@ const (
 	TraceBackendEBPF          = "ebpf"
 	TraceBackendPtrace        = "ptrace+seccomp"
 	TraceBackendDarwinSandbox = "sandbox-exec+oslog"
+	// TraceBackendEndpointSecurity is the macOS Endpoint Security
+	// descendants client (es_coverage.go).
+	TraceBackendEndpointSecurity = "endpoint-security"
 )
 
 // setIDHelperBrokered names a set-id uid/gid map helper exec the ptrace
@@ -230,6 +233,13 @@ const (
 	GapPIDReuse                 = "pid-reuse"
 	GapReportsCoalesced         = "reports-coalesced"
 	GapForkReportsUnmatched     = "fork-reports-unmatched"
+
+	// macOS Endpoint Security backend (es_coverage.go).
+	GapNetworkInetUnobserved = "network-inet-unobserved"
+	GapXPCServicesUnobserved = "xpc-services-unobserved"
+	GapXPCServicesUnlisted   = "xpc-services-unlisted"
+	GapUnixPeersUnobserved   = "unix-socket-peers-unobserved"
+	GapDescendantsOutlived   = "descendants-outlived"
 )
 
 // TraceCoverage states which tracer produced the trace and every known way
@@ -765,6 +775,8 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 		}
 	case TraceBackendDarwinSandbox:
 		deriveDarwinCoverage(d.Darwin, add, addCount)
+	case TraceBackendEndpointSecurity:
+		deriveESCoverage(d.ES, d, add, addCount)
 	default:
 		add(GapTracerUnknown, 0, fmt.Sprintf("tracer %q has no known coverage model", in.Backend))
 	}

@@ -128,6 +128,11 @@ var gapDimensionTable = map[string]gapDimensionEntry{
 
 	GapNetworkPathsUnobserved:   {dimsNetwork, "network paths the trace does not record every occurrence of"},
 	GapNetworkUnobserved:        {dimsNetwork, "the network report channel was not proven to deliver"},
+	GapNetworkInetUnobserved:    {dimsNetwork, "Endpoint Security has no inet connection event"},
+	GapXPCServicesUnobserved:    {dimsNetwork, "work handed to a listed Apple XPC service is outside the trace"},
+	GapXPCServicesUnlisted:      {[]string{DimensionFiles, DimensionNetwork}, "work handed to an unlisted XPC service is outside the trace"},
+	GapUnixPeersUnobserved:      {dimsAll, "the peer of a unix-socket connect is outside the trace"},
+	GapDescendantsOutlived:      {dimsAll, "processes outlived the command"},
 	GapNetworkHostsUnobservable: {dimsNetwork, "network endpoints carry ports only"},
 	GapNetworkReportsUnproven:   {dimsNetwork, "network reports whose ownership was not decided"},
 
