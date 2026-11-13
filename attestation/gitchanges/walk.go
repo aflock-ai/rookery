@@ -30,6 +30,9 @@ const (
 	MaxPath      = 4096
 	// MaxDelta bounds the inflated delta stream.
 	MaxDelta = 16 << 20
+	// MaxInflated bounds everything one verification inflates or is handed:
+	// the delta, the attestation's head trees and the pack's, together.
+	MaxInflated = 32 << 20
 	// MaxHashBytes bounds the bytes the walk serializes and hashes. A subtree
 	// can be named under many parents, and each visit rebuilds and hashes the
 	// whole directory, so the entry count alone does not bound the work.

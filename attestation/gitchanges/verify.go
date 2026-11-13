@@ -129,19 +129,7 @@ func Verify(att *Attestation, facts Facts, packTrees [][]byte) Result {
 	if err := matchFacts(att, facts); err != nil {
 		return incomplete(err)
 	}
-	delta, err := inflateDelta(att.Delta)
-	if err != nil {
-		return incomplete(err)
-	}
-	raws := append([][]byte(nil), packTrees...)
-	for _, h := range att.HeadTrees {
-		raw, err := inflateTree(h)
-		if err != nil {
-			return incomplete(err)
-		}
-		raws = append(raws, raw)
-	}
-	heads, err := LoadHeadTrees(raws)
+	delta, heads, err := loadProof(att, packTrees)
 	if err != nil {
 		return incomplete(err)
 	}
@@ -153,6 +141,34 @@ func Verify(att *Attestation, facts Facts, packTrees [][]byte) Result {
 		return incomplete(err)
 	}
 	return Result{Complete: true, Changes: changes}
+}
+
+// loadProof inflates the delta and the attestation's head trees and loads them
+// with the pack's. One budget covers everything this verification is handed or
+// inflates: it is spent as the bytes arrive, so a bomb is refused while it
+// inflates, before anything is hashed or parsed.
+func loadProof(att *Attestation, packTrees [][]byte) ([]byte, *HeadTrees, error) {
+	room := &inflateBudget{left: MaxInflated}
+	raws := make([][]byte, 0, len(packTrees)+len(att.HeadTrees))
+	for _, p := range packTrees {
+		if err := room.spend(len(p)); err != nil {
+			return nil, nil, err
+		}
+		raws = append(raws, p)
+	}
+	delta, err := inflateDelta(att.Delta, room)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, h := range att.HeadTrees {
+		raw, err := inflateTree(h, room)
+		if err != nil {
+			return nil, nil, err
+		}
+		raws = append(raws, raw)
+	}
+	heads, err := LoadHeadTrees(raws)
+	return delta, heads, err
 }
 
 func matchFacts(att *Attestation, f Facts) error {
@@ -195,7 +211,7 @@ func payloadSize(att *Attestation) (int, error) {
 
 // inflateDelta decodes the delta field: base64, then a flag byte, then the
 // stream, zlib-compressed when the flag says so. Inflation is bounded.
-func inflateDelta(s string) ([]byte, error) {
+func inflateDelta(s string, room *inflateBudget) ([]byte, error) {
 	if s == "" {
 		return nil, nil
 	}
@@ -205,35 +221,52 @@ func inflateDelta(s string) ([]byte, error) {
 	}
 	switch b[0] {
 	case flagRaw:
+		if err := room.spend(len(b) - 1); err != nil {
+			return nil, err
+		}
 		return b[1:], nil
 	case flagZlib:
-		return inflate(b[1:])
+		return inflate(b[1:], room)
 	}
 	return nil, fail(ReasonDeltaMismatch, "unknown delta flag %d", b[0])
 }
 
-func inflateTree(s string) ([]byte, error) {
+func inflateTree(s string, room *inflateBudget) ([]byte, error) {
 	b, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
 		return nil, fail(ReasonObjectMalform, "a head tree is not base64")
 	}
-	return inflate(b)
+	return inflate(b, room)
 }
 
-func inflate(b []byte) ([]byte, error) {
+// inflateBudget is the bytes a verification may still take in.
+type inflateBudget struct{ left int }
+
+func (r *inflateBudget) spend(n int) error {
+	if n > r.left {
+		return fail(ReasonTooLarge, "more than %d bytes of trees and delta", MaxInflated)
+	}
+	r.left -= n
+	return nil
+}
+
+// inflate reads at most one item's limit and at most what is left of the
+// shared budget, and stops reading the moment either is passed.
+func inflate(b []byte, room *inflateBudget) ([]byte, error) {
 	zr, err := zlib.NewReader(bytes.NewReader(b))
 	if err != nil {
 		return nil, fail(ReasonDeltaMismatch, "not zlib: %v", err)
 	}
 	defer func() { _ = zr.Close() }()
-	out, err := io.ReadAll(io.LimitReader(zr, MaxDelta+1))
+	limit := min(MaxDelta, room.left)
+	out, err := io.ReadAll(io.LimitReader(zr, int64(limit)+1))
 	if err != nil {
 		return nil, fail(ReasonDeltaMismatch, "zlib: %v", err)
 	}
-	if len(out) > MaxDelta {
-		return nil, fail(ReasonTooLarge, "inflates past %d bytes", MaxDelta)
+	if len(out) > limit {
+		return nil, fail(ReasonTooLarge, "inflates past %d bytes", limit)
 	}
-	return out, nil
+	return out, room.spend(len(out))
 }
 
 func deflate(b []byte) []byte {

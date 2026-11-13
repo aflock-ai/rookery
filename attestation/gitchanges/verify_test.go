@@ -16,6 +16,8 @@
 package gitchanges
 
 import (
+	"bytes"
+	"compress/zlib"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -268,4 +270,51 @@ func TestInflationBombIsTooLarge(t *testing.T) {
 			t.Errorf("%s accepted", name)
 		}
 	}
+}
+
+// Several individually valid compressed trees that together inflate past the
+// aggregate budget: each is under MaxDelta and the proof is tiny, so only a
+// running total can refuse it. The refusal must come while inflating, before
+// anything is hashed or parsed.
+func TestAggregateInflationIsBoundedWhileInflating(t *testing.T) {
+	h := newHistory(t)
+	a, f, _ := h.mint(t, h.m)
+	b := wire(t, a)
+	each := MaxInflated/2 - (1 << 20) // 3 of these exceed MaxInflated, 1 does not
+	one := base64.StdEncoding.EncodeToString(deflateBest(make([]byte, each)))
+	b.HeadTrees = []string{one, one, one}
+	if n, _ := payloadSize(b); n > MaxPayload {
+		t.Fatalf("the proof must fit the payload cap to reach inflation: %d bytes", n)
+	}
+	res := Verify(b, f, nil)
+	if res.Complete || res.Reason != ReasonTooLarge {
+		t.Fatalf("%v", res)
+	}
+	// One of them alone is a tree the walk never asked for: not too large.
+	b.HeadTrees = []string{one}
+	if res := Verify(b, f, nil); res.Reason == ReasonTooLarge {
+		t.Fatalf("one tree under the budget was refused as too large: %v", res)
+	}
+}
+
+// Pack trees count against the same budget as the attestation's own.
+func TestPackTreesShareTheInflationBudget(t *testing.T) {
+	h := newHistory(t)
+	a, f, _ := h.mint(t, h.m)
+	b := wire(t, a)
+	one := base64.StdEncoding.EncodeToString(deflateBest(make([]byte, MaxInflated/2)))
+	b.HeadTrees = []string{one}
+	pack := [][]byte{make([]byte, MaxInflated/2+1)}
+	if res := Verify(b, f, pack); res.Reason != ReasonTooLarge {
+		t.Fatalf("%v", res)
+	}
+}
+
+// deflateBest is the smallest zlib stream for b: the shape of a bomb.
+func deflateBest(b []byte) []byte {
+	var buf bytes.Buffer
+	zw, _ := zlib.NewWriterLevel(&buf, zlib.BestCompression)
+	_, _ = zw.Write(b)
+	_ = zw.Close()
+	return buf.Bytes()
 }
