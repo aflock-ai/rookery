@@ -189,6 +189,11 @@ type V02FsVerity struct {
 type V02UnhashedOpen struct {
 	PathID int    `json:"pathId"`
 	Reason string `json:"reason"`
+	// Dev, Ino and Created are UnhashedOpen's: the file the open reached and
+	// whether the open created it (eBPF only; absent when unknown).
+	Dev     uint64 `json:"dev,omitempty"`
+	Ino     uint64 `json:"ino,omitempty"`
+	Created bool   `json:"created,omitempty"`
 }
 
 // V02ReadEvent is one open that reads (ReadEvent) with its path interned.
@@ -517,7 +522,7 @@ func (in *v02Interner) unhashedOpens(u []UnhashedOpen) []V02UnhashedOpen {
 	}
 	out := make([]V02UnhashedOpen, 0, len(u))
 	for _, e := range u {
-		out = append(out, V02UnhashedOpen{PathID: in.path(e.Path), Reason: e.Reason})
+		out = append(out, V02UnhashedOpen{PathID: in.path(e.Path), Reason: e.Reason, Dev: e.Dev, Ino: e.Ino, Created: e.Created})
 	}
 	return out
 }
@@ -679,7 +684,7 @@ func (d v02Deinterner) unhashedOpens(refs []V02UnhashedOpen) []UnhashedOpen {
 	}
 	out := make([]UnhashedOpen, 0, len(refs))
 	for _, r := range refs {
-		out = append(out, UnhashedOpen{Path: d.path(r.PathID), Reason: r.Reason})
+		out = append(out, UnhashedOpen{Path: d.path(r.PathID), Reason: r.Reason, Dev: r.Dev, Ino: r.Ino, Created: r.Created})
 	}
 	return out
 }

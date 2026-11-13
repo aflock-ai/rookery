@@ -1214,9 +1214,11 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 		}); i >= 0 {
 			u := &procInfo.UnhashedOpens[i]
 			u.writer = u.writer.merge(view)
+			u.joinOpen(ev.Dev, ev.Ino, ev.Created)
 			outcome = recordOutcomeSilentByDedup
 		} else {
-			procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: res.Path, Reason: res.Reason, writer: view})
+			procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: res.Path, Reason: res.Reason, writer: view,
+				Dev: ev.Dev, Ino: ev.Ino, Created: ev.Created && ev.Ino != 0})
 			outcome = recordOutcomeUnhashedAdded
 		}
 	}

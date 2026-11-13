@@ -1244,9 +1244,32 @@ type ProcessInfo struct {
 type UnhashedOpen struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"` // e.g. "file removed before hash", "process exited"
+	// Dev and Ino name the file the open reached (dev in stat(2)'s encoding),
+	// and Created says the open created it (FMODE_CREATED), as the eBPF open
+	// event reports them (ebpf.OpenatEvent). Zero and false where the tracer
+	// cannot say (ptrace), and for an entry that stands for opens of more
+	// than one file. Created holds only when every open the entry stands for
+	// created the file, so a verifier may read it as: whatever this process
+	// read through it, it began on nothing (pushpolicy rule 1, #18055).
+	Dev     uint64 `json:"dev,omitempty"`
+	Ino     uint64 `json:"ino,omitempty"`
+	Created bool   `json:"created,omitempty"`
 	// writer is the born ledger's view of the open (writer_verdict.go); the
 	// verdict it feeds is in Reason and diagnostics.capture.writers.
 	writer writerSnapshot
+}
+
+// joinOpen folds one more open of u's path into u's identity: the entry
+// keeps its file only while every open reached that file, and Created only
+// while every open created it. A second open of a file one open created
+// found it existing, so Created never survives a join in practice; the rule
+// is stated for any order of events.
+func (u *UnhashedOpen) joinOpen(dev, ino uint64, created bool) {
+	if u.Ino == 0 || u.Dev != dev || u.Ino != ino {
+		u.Dev, u.Ino, u.Created = 0, 0, false
+		return
+	}
+	u.Created = u.Created && created
 }
 
 // TraceSummary is the AI-agent and operator-friendly index of a
