@@ -44,9 +44,10 @@ import (
 //   - Headroom: the heap's CURRENT size (live plus not-yet-swept objects,
 //     which moves as memory is allocated) may not pass regoHeadroomFraction of
 //     the process's memory limit (GOMEMLIMIT; the judge chart sets it to the
-//     container limit). This needs no GC to report. A process with no limit
-//     (math.MaxInt64, the runtime default) has nothing to measure headroom
-//     against, and only the growth check applies.
+//     container limit). This needs no GC to report. A process with no
+//     GOMEMLIMIT measures against its cgroup memory limit instead
+//     (containermem.go, #19084); one with neither has nothing to measure
+//     headroom against, and only the growth check applies.
 //
 // Go cannot attribute allocations to a goroutine, so both measure the
 // process, not the evaluation: a concurrent evaluation that blows the budget
@@ -145,7 +146,13 @@ func heapReading() (live, current uint64) {
 func heapCeiling() uint64 {
 	limit := debug.SetMemoryLimit(-1) // -1 reads the limit without changing it
 	if limit <= 0 || limit == math.MaxInt64 {
-		return 0
+		// No GOMEMLIMIT: fall back to the container's own limit (#19084), so
+		// the guard acts before the kernel's OOM killer does.
+		c := cachedContainerMemoryLimit()
+		if c == 0 || c > math.MaxInt64 {
+			return 0
+		}
+		limit = int64(c)
 	}
 	return uint64(float64(limit) * regoHeadroomFraction)
 }

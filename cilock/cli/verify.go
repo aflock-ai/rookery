@@ -39,6 +39,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/log"
+	attpolicy "github.com/aflock-ai/rookery/attestation/policy"
 	"github.com/aflock-ai/rookery/attestation/slsa"
 	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/aflock-ai/rookery/attestation/timestamp"
@@ -188,6 +189,10 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		archivistaClient *archivista.Client
 		archivistaRec    *source.RecordingSource
 	)
+	// A container's memory limit is invisible to Go; without GOMEMLIMIT the
+	// kernel OOM-kills a large verify before the Rego memory guard refuses it
+	// (#19084).
+	attpolicy.ApplyContainerMemoryLimit()
 	classScope, changeList, err := classScopeFromFlags(ctx, vo)
 	if err != nil {
 		return err
