@@ -368,6 +368,10 @@ func (p *ptraceContext) handlePathOpExit(pid int, regs unix.PtraceRegs) {
 		return
 	}
 	procInfo := p.getProcInfo(pid)
+	if op.syscall == "mkdir" {
+		p.recordDirCreate(procInfo, op.absOld)
+		return
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	p.ensureFileOps(procInfo)
 	switch op.syscall {
@@ -401,6 +405,20 @@ func (p *ptraceContext) handlePathOpExit(pid int, regs unix.PtraceRegs) {
 		}
 		procInfo.FileOps.Deletes = append(procInfo.FileOps.Deletes, FileDelete{Path: op.absOld, Timestamp: now})
 	}
+}
+
+// recordDirCreate files a mkdir the kernel completed, by name and place in the
+// trace's order, with no identity. A stat of the name after the syscall names
+// whatever is there by then: a process outside the trace can rename another
+// directory over the new one first, and the record would carry that
+// directory's dev and ino as the one mkdir made. ptrace has no proof of the
+// created object, so a reader cannot bind a later open to this mkdir.
+func (p *ptraceContext) recordDirCreate(procInfo *ProcessInfo, abs string) {
+	if ptraceVerifyNames {
+		p.namesUnproven++
+	}
+	p.openSeq++
+	procInfo.DirCreates = append(procInfo.DirCreates, DirCreate{Path: abs, Seq: p.openSeq})
 }
 
 // linkedRegularFile reports whether a link's new name, seen from the tracee's

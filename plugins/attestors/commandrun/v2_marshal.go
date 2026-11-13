@@ -191,6 +191,23 @@ type V02UnhashedOpen struct {
 	Reason string `json:"reason"`
 }
 
+// V02ReadEvent is one open that reads (ReadEvent) with its path interned.
+type V02ReadEvent struct {
+	PathID int    `json:"pathId"`
+	Seq    uint64 `json:"seq"`
+	Dev    uint64 `json:"dev,omitempty"`
+	Ino    uint64 `json:"ino,omitempty"`
+	Dir    bool   `json:"dir,omitempty"`
+}
+
+// V02DirCreate is a completed mkdir (DirCreate) with its path interned.
+type V02DirCreate struct {
+	PathID int    `json:"pathId"`
+	Seq    uint64 `json:"seq"`
+	Dev    uint64 `json:"dev,omitempty"`
+	Ino    uint64 `json:"ino,omitempty"`
+}
+
 // V02Process is the slim per-process record. Path-strings, comms, cmdlines,
 // and digests that v0.1 stored inline are replaced by indices into the
 // interned top-level tables. Single-value ids use -1 to mean "absent"
@@ -224,11 +241,16 @@ type V02Process struct {
 	UnhashedOpens      []V02UnhashedOpen `json:"unhashedOpens,omitempty"`
 	// BuildWrittenReads are interned path ids of the reads the eBPF born
 	// ledger proved the build's own (ProcessInfo.BuildWrittenReads).
-	BuildWrittenReads []int            `json:"buildWrittenReads,omitempty"`
-	Network           *NetworkActivity `json:"network,omitempty"`
-	FileOps           *FileActivity    `json:"fileOps,omitempty"`
-	Syscalls          []SyscallEvent   `json:"syscalls,omitempty"`
-	ExitCode          int              `json:"exitcode,omitempty"`
+	BuildWrittenReads []int `json:"buildWrittenReads,omitempty"`
+	// ReadEvents and DirCreates are the ptrace backend's order and identity
+	// evidence (ReadEvent, DirCreate). Additive and optional: no version
+	// bump, per the V02PredicateType note; absent means not recorded.
+	ReadEvents []V02ReadEvent   `json:"readEvents,omitempty"`
+	DirCreates []V02DirCreate   `json:"dirCreates,omitempty"`
+	Network    *NetworkActivity `json:"network,omitempty"`
+	FileOps    *FileActivity    `json:"fileOps,omitempty"`
+	Syscalls   []SyscallEvent   `json:"syscalls,omitempty"`
+	ExitCode   int              `json:"exitcode,omitempty"`
 }
 
 // V02Predicate is the top-level v0.2 attestation body. Field order in the
@@ -426,6 +448,8 @@ func (rc *CommandRun) ToV02() *V02Predicate {
 			FsVerity:           in.fsVerity(p.FsVerityDigests),
 			UnhashedOpens:      in.unhashedOpens(p.UnhashedOpens),
 			BuildWrittenReads:  in.paths(p.BuildWrittenReads),
+			ReadEvents:         in.readEvents(p.ReadEvents),
+			DirCreates:         in.dirCreates(p.DirCreates),
 			Network:            p.Network,
 			FileOps:            p.FileOps,
 			Syscalls:           p.SyscallEvents,
@@ -448,6 +472,30 @@ func (rc *CommandRun) ToV02() *V02Predicate {
 	}
 
 	return v02
+}
+
+// readEvents interns the path of each ReadEvent, preserving order.
+func (in *v02Interner) readEvents(ev []ReadEvent) []V02ReadEvent {
+	if len(ev) == 0 {
+		return nil
+	}
+	out := make([]V02ReadEvent, 0, len(ev))
+	for _, e := range ev {
+		out = append(out, V02ReadEvent{PathID: in.path(e.Path), Seq: e.Seq, Dev: e.Dev, Ino: e.Ino, Dir: e.Dir})
+	}
+	return out
+}
+
+// dirCreates interns the path of each DirCreate, preserving order.
+func (in *v02Interner) dirCreates(dc []DirCreate) []V02DirCreate {
+	if len(dc) == 0 {
+		return nil
+	}
+	out := make([]V02DirCreate, 0, len(dc))
+	for _, d := range dc {
+		out = append(out, V02DirCreate{PathID: in.path(d.Path), Seq: d.Seq, Dev: d.Dev, Ino: d.Ino})
+	}
+	return out
 }
 
 // fsVerity interns a path→"alg:hex" map into a path-sorted slice.
@@ -587,6 +635,8 @@ func FromV02(p *V02Predicate) *CommandRun {
 			FsVerityDigests:          de.fsVerityMap(vp.FsVerity),
 			UnhashedOpens:            de.unhashedOpens(vp.UnhashedOpens),
 			BuildWrittenReads:        de.paths(vp.BuildWrittenReads),
+			ReadEvents:               de.readEvents(vp.ReadEvents),
+			DirCreates:               de.dirCreates(vp.DirCreates),
 			Network:                  vp.Network,
 			FileOps:                  vp.FileOps,
 			SyscallEvents:            vp.Syscalls,
@@ -595,6 +645,28 @@ func FromV02(p *V02Predicate) *CommandRun {
 		rc.Processes = append(rc.Processes, pi)
 	}
 	return rc
+}
+
+func (d v02Deinterner) readEvents(refs []V02ReadEvent) []ReadEvent {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]ReadEvent, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, ReadEvent{Seq: r.Seq, Path: d.path(r.PathID), Dev: r.Dev, Ino: r.Ino, Dir: r.Dir})
+	}
+	return out
+}
+
+func (d v02Deinterner) dirCreates(refs []V02DirCreate) []DirCreate {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]DirCreate, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, DirCreate{Seq: r.Seq, Path: d.path(r.PathID), Dev: r.Dev, Ino: r.Ino})
+	}
+	return out
 }
 
 func (d v02Deinterner) fsVerityMap(refs []V02FsVerity) map[string]string {

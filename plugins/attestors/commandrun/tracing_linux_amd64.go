@@ -63,6 +63,7 @@ const (
 	sysRename = unix.SYS_RENAME
 	sysUnlink = unix.SYS_UNLINK
 	sysRmdir  = unix.SYS_RMDIR
+	sysMkdir  = unix.SYS_MKDIR
 	sysChmod  = unix.SYS_CHMOD
 	sysDup2   = unix.SYS_DUP2
 	sysOpen   = unix.SYS_OPEN

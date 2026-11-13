@@ -755,6 +755,51 @@ type FileWrite struct {
 	// (trace_v02.go).
 	dev, ino uint64
 	calls    int
+
+	// The ptrace backend's order and identity evidence for an open that
+	// grants a write (recordOpenWrite); absent from the other backends and
+	// from write(2) byte records. A reader places a later read of Path on
+	// this write only if Replaces, the read's Seq (ReadEvent) is greater
+	// than Seq, and the read's Dev and Ino equal these.
+	//
+	// Seq numbers the open in the trace-wide order the tracer handled its
+	// stops (ReadEvent.Seq and DirCreate.Seq count the same events).
+	// Replaces is true only if the open emptied the file: O_TRUNC, or an
+	// O_CREAT|O_EXCL that succeeded (so the file is new). Anything else can
+	// leave earlier bytes in place, and a file empty before an O_CREAT open
+	// is no exception: nothing shows the open emptied it. One record per
+	// path and file: the earliest replacing open's Seq when there was one,
+	// else the first open's.
+	Seq      uint64 `json:"seq,omitempty"`
+	Replaces bool   `json:"replaces,omitempty"`
+	Dev      uint64 `json:"dev,omitempty"`
+	Ino      uint64 `json:"ino,omitempty"`
+}
+
+// ReadEvent is one open that reads, in the order the ptrace tracer handled
+// it. OpenedFiles keeps one digest per path; this keeps every open, so a
+// reader can tell a read of bytes that were there before a write from one
+// after it. Dev and Ino are the object the open returned, taken from the
+// descriptor pinned at the exit stop (a rename over Path later changes what
+// the name leads to, not this). Dir is st_mode S_IFDIR on that object.
+type ReadEvent struct {
+	Seq  uint64 `json:"seq"`
+	Path string `json:"path"`
+	Dev  uint64 `json:"dev,omitempty"`
+	Ino  uint64 `json:"ino,omitempty"`
+	Dir  bool   `json:"dir,omitempty"`
+}
+
+// DirCreate is a mkdir or mkdirat the kernel completed, with Seq from the
+// same counter as ReadEvent.Seq. Dev and Ino are the directory it made only
+// when a backend can prove the created object; the ptrace backend cannot (a
+// stat of the name after the syscall may find a directory renamed over the
+// new one) and leaves them unset, so no read binds to its mkdir.
+type DirCreate struct {
+	Seq  uint64 `json:"seq"`
+	Path string `json:"path"`
+	Dev  uint64 `json:"dev,omitempty"`
+	Ino  uint64 `json:"ino,omitempty"`
 }
 
 // FileRename records a rename/move operation.
@@ -876,6 +921,9 @@ type FileActivity struct {
 	// writeKeys indexes Writes[:indexed] by (path, dev, ino) for hasWrite.
 	writeKeys map[writeRecordKey]struct{}
 	indexed   int
+	// openRec maps a (path, dev, ino) to the index in Writes of its
+	// open-write record (recordOpenWrite).
+	openRec map[writeRecordKey]int
 }
 
 // writeRecordKey is what hasWrite matches a write record on.
@@ -1054,6 +1102,10 @@ type ProcessInfo struct {
 	// nothing to the materials, products, cache artifacts or subjects.
 	DescentUnproven bool                            `json:"descentUnproven,omitempty"`
 	OpenedFiles     map[string]cryptoutil.DigestSet `json:"openedfiles,omitempty"`
+	// ReadEvents has one entry per open that reads, uncollapsed, and
+	// DirCreates one per completed mkdir; ptrace backend only.
+	ReadEvents []ReadEvent `json:"readEvents,omitempty"`
+	DirCreates []DirCreate `json:"dirCreates,omitempty"`
 	// WrittenDigests is not filled by any backend: the BPF write-tap that
 	// filled it was removed, and products now come from the recorded writes
 	// (FileOps.Writes), fanotify close-write and the path hash

@@ -85,6 +85,7 @@ const (
 	sysRename = 1<<32 + iota
 	sysUnlink
 	sysRmdir
+	sysMkdir
 	sysChmod
 	sysDup2
 	sysOpen

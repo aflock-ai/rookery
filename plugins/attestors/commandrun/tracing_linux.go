@@ -1538,7 +1538,7 @@ func (p *ptraceContext) noteExecStop(pid int) {
 func exitRecords(regs unix.PtraceRegs) bool {
 	switch getSyscallId(regs) {
 	case unix.SYS_OPENAT, sysOpen, sysCreat, unix.SYS_OPENAT2, unix.SYS_OPEN_BY_HANDLE_AT,
-		unix.SYS_RENAMEAT2, unix.SYS_RENAMEAT, sysRename, unix.SYS_UNLINKAT, sysUnlink, sysRmdir, sysLink, unix.SYS_LINKAT,
+		unix.SYS_RENAMEAT2, unix.SYS_RENAMEAT, sysRename, unix.SYS_UNLINKAT, sysUnlink, sysRmdir, sysLink, unix.SYS_LINKAT, sysMkdir, unix.SYS_MKDIRAT,
 		unix.SYS_DUP3, sysDup2, unix.SYS_CLOSE, unix.SYS_CLOSE_RANGE,
 		unix.SYS_WRITE, unix.SYS_PWRITE64, unix.SYS_WRITEV, unix.SYS_PWRITEV, unix.SYS_PWRITEV2,
 		unix.SYS_SENDFILE, unix.SYS_SPLICE, unix.SYS_COPY_FILE_RANGE,
@@ -1557,7 +1557,7 @@ func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
 	switch getSyscallId(regs) {
 	case unix.SYS_OPENAT, sysOpen, sysCreat, unix.SYS_OPENAT2, unix.SYS_OPEN_BY_HANDLE_AT:
 		p.handleOpenatExit(pid, regs)
-	case unix.SYS_RENAMEAT2, unix.SYS_RENAMEAT, sysRename, unix.SYS_UNLINKAT, sysUnlink, sysRmdir, sysLink, unix.SYS_LINKAT:
+	case unix.SYS_RENAMEAT2, unix.SYS_RENAMEAT, sysRename, unix.SYS_UNLINKAT, sysUnlink, sysRmdir, sysLink, unix.SYS_LINKAT, sysMkdir, unix.SYS_MKDIRAT:
 		p.handlePathOpExit(pid, regs)
 	case unix.SYS_DUP3, sysDup2, unix.SYS_CLOSE, unix.SYS_CLOSE_RANGE:
 		delete(p.fdMutations, pid)
@@ -1747,6 +1747,10 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		po.flags = fdOpenFlags(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, ret), po.flags)
 	}
 	procInfo := p.getProcInfo(pid)
+	// One number per open stop, shared by its write record and read event:
+	// a replacing write and a read of the same open are not "after" each other.
+	p.openSeq++
+	seq := p.openSeq
 	// An open that grants a write is recorded as a write, whatever the
 	// process does with the descriptor afterwards: the shell and dd move it
 	// onto fd 1, cp copies into it with copy_file_range, ld writes through
@@ -1772,7 +1776,10 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		procInfo.noteWriteOpen(file)
 		p.noteHeldToWrite(pid, pin)
 		p.ensureFileOps(procInfo)
-		recordWriteOnce(procInfo.FileOps, file, pinID(pin))
+		// An openat2 open's O_TRUNC and O_CREAT|O_EXCL come from tracee
+		// memory a racing thread can rewrite (fdOpenFlags), so they do not
+		// prove the open emptied the file.
+		recordOpenWrite(procInfo.FileOps, file, pinID(pin), seq, !po.flagsFromFD && opensNoPriorContent(uint32(po.flags))) //nolint:gosec // open flags fit 32 bits
 		if po.flags&(unix.O_CREAT|unix.O_EXCL) == unix.O_CREAT|unix.O_EXCL {
 			// The kernel succeeds an O_CREAT|O_EXCL open only if this open
 			// made the file: it is the command's, empty or not. Nothing
@@ -1807,6 +1814,7 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		}
 		return
 	}
+	noteReadEvent(procInfo, file, seq, pin)
 	if prev != nil {
 		p.recheckReopen(procInfo, file, obj, prev)
 		return
@@ -1817,14 +1825,11 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	// The hash is of the pinned descriptor whenever and wherever it runs.
 	f, err := openForHashing(obj)
 	if err != nil {
-		p.openSeq++
-		p.finishOpen(procInfo, file, p.openSeq, openResult{})
+		p.finishOpen(procInfo, file, seq, openResult{})
 		return
 	}
 	// The tracee is held for all of the hash; whether the tracer thread waits
 	// too is parking's business (tracing_park_linux.go).
-	p.openSeq++
-	seq := p.openSeq
 	measure := func() func() {
 		defer func() { _ = f.Close() }()
 		if g := ptraceHashGate; g != nil {
@@ -2118,6 +2123,48 @@ func recordWriteOnce(fo *FileActivity, path string, id fileID) {
 	})
 }
 
+// recordOpenWrite records an open that grants a write, like recordWriteOnce,
+// with the order and identity evidence FileWrite.Seq documents. A later open
+// of the same path and file adds no record, but upgrades the first when it is
+// the first to replace the content: a reader needs the earliest replacing
+// open's Seq, and a non-replacing open before it must not hide it.
+func recordOpenWrite(fo *FileActivity, path string, id fileID, seq uint64, replaces bool) {
+	k := writeRecordKey{path: path, dev: id.dev, ino: id.ino}
+	if i, ok := fo.openRec[k]; ok {
+		if w := &fo.Writes[i]; replaces && !w.Replaces {
+			w.Seq, w.Replaces = seq, true
+		}
+		return
+	}
+	if fo.openRec == nil {
+		fo.openRec = make(map[writeRecordKey]int)
+	}
+	fo.openRec[k] = len(fo.Writes)
+	fo.Writes = append(fo.Writes, FileWrite{
+		Path:      path,
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+		dev:       id.dev,
+		ino:       id.ino,
+		Seq:       seq,
+		Replaces:  replaces,
+		Dev:       id.dev,
+		Ino:       id.ino,
+	})
+}
+
+// noteReadEvent records one open that reads: its trace-wide number and the
+// object the pinned descriptor holds (dev, ino, and whether it is a
+// directory), zero and false when the pin cannot be stat'ed.
+func noteReadEvent(procInfo *ProcessInfo, file string, seq uint64, pin int) {
+	ev := ReadEvent{Seq: seq, Path: file}
+	var st unix.Stat_t
+	if pin >= 0 && unix.Fstat(pin, &st) == nil {
+		ev.Dev, ev.Ino = uint64(st.Dev), st.Ino //nolint:unconvert // Dev's width differs across GOARCH
+		ev.Dir = st.Mode&unix.S_IFMT == unix.S_IFDIR
+	}
+	procInfo.ReadEvents = append(procInfo.ReadEvents, ev)
+}
+
 // pinID is the dev and ino of a pinned descriptor, zero when there is none
 // or it cannot be stat'ed.
 func pinID(pin int) fileID {
@@ -2390,6 +2437,14 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 
 	case sysUnlink, sysRmdir:
 		p.recordDelete(pid, unix.AT_FDCWD, argArray[0])
+
+	case sysMkdir:
+		// mkdir(pathname, mode): recorded at the exit stop, if it worked.
+		p.recordMkdir(pid, unix.AT_FDCWD, argArray[0])
+
+	case unix.SYS_MKDIRAT:
+		// mkdirat(dirfd, pathname, mode)
+		p.recordMkdir(pid, int32(argArray[0]), argArray[1]) //nolint:gosec // a dirfd register holds an int
 
 	case unix.SYS_UNLINKAT:
 		// unlinkat(dirfd, pathname, flags)
@@ -3904,6 +3959,16 @@ func (p *ptraceContext) recordDelete(pid int, dirfd int32, addr uintptr) {
 	// Recorded at the exit stop (handlePathOpExit), once the kernel has said
 	// whether it happened (#13423).
 	p.keepDelete(pid, path)
+}
+
+// recordMkdir keeps a mkdir or mkdirat's name until its exit stop, where
+// recordDirCreate files the directory it made.
+func (p *ptraceContext) recordMkdir(pid int, dirfd int32, addr uintptr) {
+	path, ok := p.readAtPath(pid, dirfd, addr, false, p.walkAtPath)
+	if !ok {
+		return
+	}
+	p.keepPathOp(pid, pendingPathOp{syscall: "mkdir", absOld: path})
 }
 
 func (p *ptraceContext) recordPermChange(pid int, path string, mode uint32) {

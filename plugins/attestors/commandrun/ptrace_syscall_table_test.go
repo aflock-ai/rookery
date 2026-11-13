@@ -47,7 +47,7 @@ func TestPtraceUntracedGapNamesUnrecordedMutations(t *testing.T) {
 	}
 	// The mutations the brief called out by name, so a deletion from the table
 	// fails here and not only in review.
-	for _, want := range []string{"truncate", "ftruncate", "fallocate", "symlink", "mkdir", "mknod",
+	for _, want := range []string{"truncate", "ftruncate", "fallocate", "symlink", "mknod",
 		"utimensat", "setxattr", "chown", "FICLONE", "process_vm_writev"} {
 		if !strings.Contains(g.Detail, want) {
 			t.Errorf("the %s gap does not name %s: %q", GapSyscallsUntraced, want, g.Detail)
@@ -58,6 +58,16 @@ func TestPtraceUntracedGapNamesUnrecordedMutations(t *testing.T) {
 // caseNames returns the syscall names of every case in handleSyscall's switch:
 // unix.SYS_FOO is "foo" and an arch alias sysFoo (tracing_linux_<arch>.go) is
 // "foo". The names are the arch-neutral ones the table uses.
+// mkdir and mkdirat are recorded (DirCreate), so they are no gap.
+func TestPtraceRecordsMkdir(t *testing.T) {
+	cases := handleSyscallCaseNames(t)
+	for _, n := range []string{"mkdir", "mkdirat"} {
+		if !cases[n] {
+			t.Errorf("handleSyscall has no case for %s", n)
+		}
+	}
+}
+
 func handleSyscallCaseNames(t *testing.T) map[string]bool {
 	t.Helper()
 	fs := token.NewFileSet()
