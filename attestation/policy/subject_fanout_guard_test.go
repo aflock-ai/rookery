@@ -238,13 +238,13 @@ func TestSubjectFanout_ExpandedClosureAdmitsBackRefEvidence(t *testing.T) {
 	authorized := []PassedCollection{{Collection: source.CollectionVerificationResult{CollectionEnvelope: candidate}}}
 
 	// One seed: the candidate is outside the closure.
-	admitted, rejected := filterHubOnlyPassed(authorized, []string{fanoutCommitDigest}, 8, "")
+	admitted, rejected := filterHubOnlyPassed(authorized, []string{fanoutCommitDigest}, 8, "", nil)
 	assert.Empty(t, admitted, "a candidate outside the closure must not be admitted")
 	require.Len(t, rejected, 1)
 
 	// Two seeds: the caller seeded the upstream digest, and the candidate is
 	// admitted through it.
-	admitted, rejected = filterHubOnlyPassed(authorized, []string{fanoutCommitDigest, upstream}, 8, "")
+	admitted, rejected = filterHubOnlyPassed(authorized, []string{fanoutCommitDigest, upstream}, 8, "", nil)
 	assert.Len(t, admitted, 1, "every seed digest must admit evidence exactly like the first")
 	assert.Empty(t, rejected)
 }

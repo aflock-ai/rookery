@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/source"
 )
@@ -71,12 +72,12 @@ import (
 // guard active, an unmatched candidate is by definition outside the dispatch
 // subject's closure. An empty closure disables the guard for that search
 // (subject-agnostic whole-policy walks).
-func filterHubOnlyPassed(passed []PassedCollection, closure []string, maxFanout int, boundCommit string) (admitted []PassedCollection, rejected []RejectedCollection) {
+func filterHubOnlyPassed(passed []PassedCollection, closure []string, maxFanout int, boundCommit string, required []string) (admitted []PassedCollection, rejected []RejectedCollection) {
 	if maxFanout <= 0 || len(closure) == 0 || len(passed) == 0 {
 		return passed, nil
 	}
 
-	admittingDigests, fanout := closureIntersections(passed, closure)
+	admittingDigests, fanout := closureIntersections(passed, closure, required)
 
 	hubs := make(map[string]struct{})
 	for d, n := range fanout {
@@ -102,8 +103,9 @@ func filterHubOnlyPassed(passed []PassedCollection, closure []string, maxFanout 
 
 // closureIntersections is pass 1 of the guard: for each authorized candidate,
 // the set of its (matchable) subject digests that intersect the closure, plus
-// the per-digest fan-out across this authorized set.
-func closureIntersections(passed []PassedCollection, closure []string) ([]map[string]struct{}, map[string]int) {
+// the per-digest fan-out across the authorized candidates that carry every
+// required type (carriesRequiredTypes).
+func closureIntersections(passed []PassedCollection, closure []string, required []string) ([]map[string]struct{}, map[string]int) {
 	closureSet := make(map[string]struct{}, len(closure))
 	for _, d := range closure {
 		closureSet[cryptoutil.NormalizeSubjectSeed(d)] = struct{}{}
@@ -114,11 +116,56 @@ func closureIntersections(passed []PassedCollection, closure []string) ([]map[st
 	for i, pc := range passed {
 		ds := closureIntersectOne(pc.Collection.CollectionEnvelope, closureSet)
 		admittingDigests[i] = ds
+		if !carriesRequiredTypes(pc.Collection.Collection, required) {
+			continue
+		}
 		for d := range ds {
 			fanout[d]++
 		}
 	}
 	return admittingDigests, fanout
+}
+
+// stepRequiredTypes is the step's required attestation types, the list the
+// engine also hands the source's Search.
+func stepRequiredTypes(s Step) []string {
+	out := make([]string, 0, len(s.Attestations))
+	for _, a := range s.Attestations {
+		out = append(out, a.Type)
+	}
+	return out
+}
+
+// carriesRequiredTypes reports whether a candidate carries every required
+// type, each attestor filed under every attestation.EquivalentTypes spelling
+// of its type exactly as the gate files it (step.go) and MemorySource indexes
+// it.
+//
+// SOURCE INDEPENDENCE. Only such a candidate is counted towards a hub. One
+// that lacks a required type can never pass the gate, and a source that
+// pre-filters by type (MemorySource; Search is handed the step's types) never
+// returns it. Counting it would make the guard's verdict depend on whether the
+// source filters: the same evidence would pass through a filtering source and
+// fail through one that does not. The engine applies the filter itself so the
+// verdict is the filtered one either way. An uncounted candidate is still
+// classified against the hubs; whatever the classification, the gate refuses
+// it.
+func carriesRequiredTypes(c attestation.Collection, required []string) bool {
+	if len(required) == 0 {
+		return true
+	}
+	have := make(map[string]struct{})
+	for _, att := range c.Attestations {
+		for _, spelling := range attestation.EquivalentTypes(att.Type) {
+			have[spelling] = struct{}{}
+		}
+	}
+	for _, t := range required {
+		if _, ok := have[t]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // closureIntersectOne returns one candidate's matchable subject digests that
@@ -187,6 +234,7 @@ func closureIntersectOne(ce source.CollectionEnvelope, closureSet map[string]str
 type fanoutTracker struct {
 	maxFanout   int
 	boundCommit string
+	required    []string
 	closureSet  map[string]struct{}
 	fanout      map[string]int
 }
@@ -211,7 +259,7 @@ func isBoundCommitDigest(digest, boundCommit string) bool {
 
 // newFanoutTracker returns nil when the guard is disabled (non-positive
 // limit or empty closure), mirroring filterHubOnlyPassed's no-op condition.
-func newFanoutTracker(closure []string, maxFanout int, boundCommit string) *fanoutTracker {
+func newFanoutTracker(closure []string, maxFanout int, boundCommit string, required []string) *fanoutTracker {
 	if maxFanout <= 0 || len(closure) == 0 {
 		return nil
 	}
@@ -219,7 +267,7 @@ func newFanoutTracker(closure []string, maxFanout int, boundCommit string) *fano
 	for _, d := range closure {
 		set[cryptoutil.NormalizeSubjectSeed(d)] = struct{}{}
 	}
-	return &fanoutTracker{maxFanout: maxFanout, boundCommit: boundCommit, closureSet: set, fanout: map[string]int{}}
+	return &fanoutTracker{maxFanout: maxFanout, boundCommit: boundCommit, required: required, closureSet: set, fanout: map[string]int{}}
 }
 
 // add records one authorized candidate's subjects, returning its
@@ -231,9 +279,12 @@ func newFanoutTracker(closure []string, maxFanout int, boundCommit string) *fano
 // pipeline's extra gate work at ~maxFanout evaluations per hub digest.
 func (ft *fanoutTracker) add(ce source.CollectionEnvelope) (map[string]struct{}, bool) {
 	ds := closureIntersectOne(ce, ft.closureSet)
+	counted := carriesRequiredTypes(ce.Collection, ft.required)
 	provablyRejected := true
 	for d := range ds {
-		ft.fanout[d]++
+		if counted {
+			ft.fanout[d]++
+		}
 		if ft.fanout[d] <= ft.maxFanout || isBoundCommitDigest(d, ft.boundCommit) {
 			provablyRejected = false
 		}

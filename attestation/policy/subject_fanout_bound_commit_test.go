@@ -154,11 +154,11 @@ func TestSubjectFanout_BoundCommitExemptionIsOnlyTheCommit(t *testing.T) {
 		ce := f.boundCommitCollection(t, fmt.Sprintf("hub-%d", i), fanoutCommitDigest, fanoutHubDigest)
 		authorized = append(authorized, PassedCollection{Collection: source.CollectionVerificationResult{CollectionEnvelope: ce}})
 	}
-	admitted, rejected := filterHubOnlyPassed(authorized, []string{fanoutCommitDigest, fanoutHubDigest}, 32, fanoutCommitDigest)
+	admitted, rejected := filterHubOnlyPassed(authorized, []string{fanoutCommitDigest, fanoutHubDigest}, 32, fanoutCommitDigest, nil)
 	assert.Empty(t, admitted, "a hub digest other than the bound commit is still a hub")
 	assert.Len(t, rejected, 40)
 
-	tracker := newFanoutTracker([]string{fanoutHubDigest}, 32, fanoutCommitDigest)
+	tracker := newFanoutTracker([]string{fanoutHubDigest}, 32, fanoutCommitDigest, nil)
 	var provable int
 	for _, pc := range authorized {
 		if _, rej := tracker.add(pc.Collection.CollectionEnvelope); rej {

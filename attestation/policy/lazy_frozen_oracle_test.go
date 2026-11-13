@@ -237,7 +237,7 @@ func frozenEagerVerifySteps(p Policy, ctx context.Context, vo *verifyOptions, tr
 				// legitimate evidence. False-reject-only; see filterHubOnlyPassed.
 				var hubRejected []RejectedCollection
 				if vo.maxSubjectFanout > 0 {
-					functionaryCheckResults.Passed, hubRejected = filterHubOnlyPassed(functionaryCheckResults.Passed, vo.subjectDigests, vo.maxSubjectFanout, vo.commitBinding)
+					functionaryCheckResults.Passed, hubRejected = filterHubOnlyPassed(functionaryCheckResults.Passed, vo.subjectDigests, vo.maxSubjectFanout, vo.commitBinding, stepRequiredTypes(step))
 				}
 
 				passedCollections := make([]source.CollectionVerificationResult, len(functionaryCheckResults.Passed))
@@ -318,7 +318,7 @@ func frozenEagerVerifyStepStreamed(p Policy, ctx context.Context, streamer sourc
 
 	var authorized []authorizedCandidate
 	var funcRejected []RejectedCollection
-	tracker := newFanoutTracker(vo.subjectDigests, vo.maxSubjectFanout, vo.commitBinding)
+	tracker := newFanoutTracker(vo.subjectDigests, vo.maxSubjectFanout, vo.commitBinding, stepRequiredTypes(step))
 	// AI policies make external server calls from inside the gate. With the
 	// guard active, a provisional gate run on a candidate the final
 	// classification later hub-rejects would be an AI request the batch path
