@@ -45,7 +45,7 @@ def glob (pat v : List Char) : Bool := globMatch (pat.length + v.length + 1) pat
 def certGlob (pat v : List Char) : Bool := (!v.isEmpty || pat == ['*']) && glob pat v
 
 /-! ## Certificate constraint (`constraints.go`)
-  -- cite: attestation/policy/constraints.go:145-738 sha256:839449882646d490c1d65c419ea3dbdf47ec1e87ae1d2a7fca1e6bdb5b575ec4
+  -- cite: attestation/policy/constraints.go:145-747 sha256:0766a6016bc8cb7f666e70019f0df286647c4e96d5e1d7b88e9892f36ef6a777
 -/
 
 /-- checkCertConstraintGlob (`constraints.go`): `*` any, empty fails
@@ -117,8 +117,10 @@ def rootsOk (policyRoots : List RootId) (cons : List RootId) (c : Cert) : Bool :
   else cons.any fun r => policyRoots.contains r && c.chainsTo.contains r
 
 /-- checkExtensions (`constraints.go`): empty constraint skipped; exact
-    or glob, NOT lower-cased.
-    -- cite: attestation/policy/constraints.go:351-400 sha256:d819dead8a7307eb1f6428b7ece2e56b025901dc89038602fe32bff93deb6ee5
+    or glob, NOT lower-cased. A glob containing `@` compiles in the engine
+    with `@` as the separator; this model does not (README, Not modelled),
+    so it admits a superset of what the engine admits.
+    -- cite: attestation/policy/constraints.go:370-428 sha256:5bfe3b576cbd0efd4eb368b1be173babbb07acda45a6a9f437f0b6f746f5a355
     -/
 def extOk (c : Cert) (fc : String × String) : Bool :=
   let v := (c.exts.lookup fc.1).getD ""

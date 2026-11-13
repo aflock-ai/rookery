@@ -225,6 +225,10 @@ RejectEmptyConstraintEmptyField is on by default. #9866 then set those lists to
   in `Trust.lean` keep the old semantics (no separator, whole value folded).
   On the `*`/`?` fragment the model covers, the engine change can only
   refuse what the model admits.
+- Extension globs that contain `@` (`checkExtensions`) compile with `@` as
+  the separator too, without any case fold. `extOk` in `Trust.lean` keeps the
+  old semantics (no separator); as above, the engine can only refuse what the
+  model admits.
 - Legacy URI aliases, detached manifests, inventories and the inclusion-proof
   seed bridge (`cilock/cli/inclusion_bridge.go`).
 - The artifact pass updates in place in name order; the model updates all

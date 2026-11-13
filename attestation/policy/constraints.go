@@ -401,7 +401,16 @@ func (cc CertConstraint) checkExtensions(ext []pkix.Extension) error {
 			continue
 		}
 
-		fieldGlob, err := compileCertGlob(constraint)
+		// A pattern that names a ref ("…/release.yml@refs/heads/main") compiles
+		// with '@' as the separator, as a URI SAN ref glob does (#18819), so
+		// '*' cannot cross into a branch named "p/…/release.yml@refs/heads/main".
+		// Every extension field is a string and the rule only changes patterns
+		// that contain '@', so it applies to all of them. No case fold here.
+		var sep rune
+		if strings.ContainsRune(constraint, '@') {
+			sep = '@'
+		}
+		fieldGlob, err := compileCertGlobSep(constraint, sep)
 		if err != nil {
 			return fmt.Errorf("invalid glob pattern %+q for cert field %s: %w", constraint, field.Name, err)
 		}
