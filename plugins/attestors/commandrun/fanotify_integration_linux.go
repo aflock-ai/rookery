@@ -604,6 +604,26 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 		}
 		return !scoped[path] || closedReaders[path][p.fanotifyPID()]
 	}
+	// declined is why takes refused p the path's digest (or why there was
+	// none to take), in the words a reader of the trace needs to tell an
+	// order the handler disproved from one it could not pair
+	// (docs/design/planned/ebpf-unhashed-open-identity.md, step 1).
+	declined := func(p *ProcessInfo, path string) string {
+		switch {
+		case dsCache[path] == nil:
+			return "fanotify kept no digest of the path"
+		case writeOpenClaimed[path]:
+			return "the path's digest is a write-open's, which no read takes"
+		case p.wroteOpen(path):
+			return "this process opened the path to write and its read-back did not follow its last close-write"
+		case order == nil || order.opens == nil:
+			return "the fanotify handler kept no open order for the path"
+		}
+		if _, seen := order.opens[path][p.fanotifyPID()]; !seen {
+			return "the fanotify handler recorded no open of the path by this process"
+		}
+		return "not every open of the path by this process followed the last close-write"
+	}
 	claim := func(path string) {
 		if _, ok := dsCache[path]; !ok {
 			return
@@ -699,6 +719,9 @@ func mergeFanotifyDigests(processes []ProcessInfo, fanDigests map[string][32]byt
 					claimed[u.Path] = true
 					touched++
 					continue
+				}
+				if strings.HasPrefix(u.Reason, reasonFanotifyAuthoritative) {
+					u.Reason += " [merge declined: " + declined(&processes[i], u.Path) + "]"
 				}
 				kept = append(kept, u)
 			}
