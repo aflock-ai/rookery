@@ -79,12 +79,12 @@ var (
 )
 
 // refuseUndefinedDenyReads is called only after the engine admitted input.
-func refuseUndefinedDenyReads(ctx context.Context, policies []RegoPolicy, input interface{}, predicateType string) error {
+func refuseUndefinedDenyReads(ctx context.Context, policies []RegoPolicy, input interface{}, predicateType string, parsedInput ...ast.Value) error {
 	probes := strictProbesCached(policies)
 	if probes.err != nil {
 		return fmt.Errorf("rego: cannot build the missing-field check (%v); refusing (#9820)", probes.err)
 	}
-	missing, err := probes.eval(ctx, input, predicateType)
+	missing, err := probes.eval(ctx, input, predicateType, parsedInput...)
 	if err != nil {
 		return err
 	}
@@ -94,6 +94,9 @@ func refuseUndefinedDenyReads(ctx context.Context, policies []RegoPolicy, input 
 		}
 	}
 	if len(missing) == 0 {
+		if ctx.Err() != nil {
+			return ErrRegoEvaluationRefused{Code: regoRefusalCode(ctx), cause: ctx.Err()}
+		}
 		return nil
 	}
 	sort.Strings(missing)
@@ -102,7 +105,7 @@ func refuseUndefinedDenyReads(ctx context.Context, policies []RegoPolicy, input 
 
 // eval runs every probe against input, with the data the deny query had
 // (regoDataStore), and returns what they report.
-func (p *strictProbes) eval(ctx context.Context, input interface{}, predicateType string) ([]string, error) {
+func (p *strictProbes) eval(ctx context.Context, input interface{}, predicateType string, parsedInput ...ast.Value) ([]string, error) {
 	if p.query == "" {
 		return nil, nil
 	}
@@ -112,6 +115,9 @@ func (p *strictProbes) eval(ctx context.Context, input interface{}, predicateTyp
 		rego.Capabilities(restrictedCapabilities()),
 		rego.StrictBuiltinErrors(true),
 		rego.Query(p.query),
+	}
+	if len(parsedInput) > 0 {
+		opts[0] = rego.ParsedInput(parsedInput[0])
 	}
 	for _, m := range p.modules {
 		opts = append(opts, rego.ParsedModule(m.Copy()))

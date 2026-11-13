@@ -1,9 +1,9 @@
--- cite: attestation/policy/rego.go:63-263 sha256:c1b8bdf0b49e9659e5d84c6b9b9badf3e9d1487a9df0ee3c542d9f80fb0a1740
+-- cite: attestation/policy/rego.go:63-280 sha256:a1f15951600893a05f1a4b2c91c2012279234c14aa01a7e2073d8eddaf347e43
 -- cite: attestation/policy/rego.go:34-39 sha256:842103b4eef11ae89d6e0fb75474a4d1a430065ebfa01b7c1f5f105babbc4a01
 -- cite: attestation/policy/rego.go:118 sha256:8ba0d3e19b058269478748cefd49715d8105ef20fdab122a0c62ac2c673a451e
--- cite: attestation/policy/rego.go:190-199 sha256:1be8e5a3a351db3b65c76e25e545df5f729b555495ccc8fc27028daaaf9a4ab6
+-- cite: attestation/policy/rego.go:211-225 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
 -- cite: attestation/policy/regoallow.go:24-31 sha256:44a14ab874136e53c7aa6002846fcadaf5346339eeb7e1c5e71aabc3b5cbdaa7
--- cite: attestation/policy/regostrict.go:81-101 sha256:688d4d9461d9ec64b83c7667ff980670f760a07fdc41ad00b1f8bfc6669a4fc7
+-- cite: attestation/policy/regostrict.go:81-104 sha256:71746e6f8ef6776ad79a7db97eef95ecdbb6f338738fae9036b7fba0f86b54b4
 -- cite: attestation/policy/regorefusal.go:19-31 sha256:ae2c6e5a0682e8067aa4d9a57d3e7168e32ed2af2925665a18b9f287092e7bd1
 -- cite: attestation/policy/regomemory.go:159-168 sha256:00dc3b6870a653d225e499d568f0d6148e1512f93a3ba964f951db1872b3d221
 /-
@@ -58,7 +58,7 @@ structure Module where
   deriving DecidableEq, Repr
 
 -- cite: attestation/policy/regostrict.go:28-58 sha256:c5a1116b0f62cd47dfcf1f768f454db0f22277a44b0e025567054cf029cd45da
--- cite: attestation/policy/regostrict.go:103-125 sha256:78cac5d2ead756d04a5fd36c1b121cf46d5da4dae47c94cfcc10378794f4122f
+-- cite: attestation/policy/regostrict.go:106-131 sha256:cf906cf309e184603057806b08fee04e60f1547596982f4e70196d6fc1c0f164
 /-- What regostrict.go's missing-field probe reports. It runs only after the
 deny query admitted, against the same input and data (data.rookery.predicateType,
 regoDataStore in rego.go) and under the same deadline.
@@ -108,12 +108,12 @@ def DenyValue.nonEmpty : DenyValue → Bool
 -- cite: attestation/policy/rego.go:144-147 sha256:fa2694426e2b64f34dd53131bea0cc5716d9ec79a6221e2d82af139eab73128a
 -- cite: attestation/policy/rego.go:160-163 sha256:917cf75f3dc243cd95443572aa04b52e883a1aa7d866c34b0ea37f4026b55356
 -- cite: attestation/policy/rego.go:151-154 sha256:f1124a69976cbfc14aa79c7bf72e8ee3acdadd6fa3d452edc57bd22076239638
--- cite: attestation/policy/rego.go:190-199 sha256:1be8e5a3a351db3b65c76e25e545df5f729b555495ccc8fc27028daaaf9a4ab6
+-- cite: attestation/policy/rego.go:211-225 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
 -- cite: attestation/policy/rego.go:207-209 sha256:c3de20442e68a81e757aaae977cec966e4fa27d3c3924633da910b7d6aca8b65
 -- cite: attestation/policy/rego.go:244-245 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
 -- cite: attestation/policy/rego.go:250-251 sha256:8652ff077745e11f2003b1666ef3c4c0c42d5ff4e3db04531c39cb35eae5ae44
--- cite: attestation/policy/rego.go:125-130 sha256:ae851b08d9139535f2898d20c7fca28e57cfd2d11f0134729cd7779609403ded
--- cite: attestation/policy/regostrict.go:82-101 sha256:7db40d62f19067203eb0e3859aa80cd416da8367e8016f86905d8154f89f2c55
+-- cite: attestation/policy/rego.go:131-136 sha256:8d2bbf330f8b0c46aadeac06035e08b998e6dafa43a94c5e5b1f42fac66848a3
+-- cite: attestation/policy/regostrict.go:82-104 sha256:034a239d47aa6f74ae3381d0c2e6c4c65a2f0029915f1614c5b8d8a3cc445455
 /-- The evaluator. `rejectDup` is `Hardening().RejectDuplicateRegoPackage`
 (hardening.go, default false).
 
@@ -291,7 +291,7 @@ theorem nonempty_deny_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · subst h; cases hm
   · rw [h m hm] at hn; cases hn
 
--- cite: attestation/policy/rego.go:125-130 sha256:ae851b08d9139535f2898d20c7fca28e57cfd2d11f0134729cd7779609403ded
+-- cite: attestation/policy/rego.go:131-136 sha256:8d2bbf330f8b0c46aadeac06035e08b998e6dafa43a94c5e5b1f42fac66848a3
 /-- An admit that the missing-field probe does not clear cannot pass: a
 missing read is an error and a probe deadline a refusal (regostrict.go,
 #9869). -/
@@ -302,7 +302,7 @@ theorem probe_unclean_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · exact hne h
   · exact hp h
 
--- cite: attestation/policy/rego.go:190-199 sha256:1be8e5a3a351db3b65c76e25e545df5f729b555495ccc8fc27028daaaf9a4ab6
+-- cite: attestation/policy/rego.go:211-225 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
 /-- A refusal comes only from the context ending: the deny query or the probe
 ran out of time or of its memory budget (rego.go, regostrict.go,
 regomemory.go). Nothing else the evaluator sees produces `refused`, and

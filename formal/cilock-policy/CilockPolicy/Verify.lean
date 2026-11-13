@@ -249,7 +249,7 @@ def extCtx (s : Step) (α : Assign) : List (String × Collection) :=
     every verify whose source cannot name producers or whose policy declares
     no artifactsFrom. A later hop searches a step with extra seeds derived
     from verified consumer materials.
-    -- cite: attestation/policy/policy.go:1032-1192 sha256:9638133d79db8dbcc35a702b8e003a8a1fd276b127adae10050dc2c528471040
+    -- cite: attestation/policy/policy.go:1033-1193 sha256:9638133d79db8dbcc35a702b8e003a8a1fd276b127adae10050dc2c528471040
     -/
 def phaseAsBuilt (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (α : Assign) : State :=

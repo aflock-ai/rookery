@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"sort"
 	"strings"
@@ -1823,13 +1824,13 @@ func passedCollectionKey(pc PassedCollection) string {
 	}
 	sort.Strings(keyIDs)
 
-	var buf bytes.Buffer
-	writeFramed(&buf, stmt)
+	buf := sha256.New()
+	writeFramed(buf, stmt)
 	for _, kid := range keyIDs {
-		writeFramed(&buf, []byte(kid))
+		writeFramed(buf, []byte(kid))
 	}
-	sum := sha256.Sum256(buf.Bytes())
-	return hex.EncodeToString(sum[:])
+	sum := buf.Sum(nil)
+	return hex.EncodeToString(sum)
 }
 
 // passedCollectionFallbackKey is the deterministic fallback identity used only
@@ -1841,12 +1842,12 @@ func passedCollectionKey(pc PassedCollection) string {
 // It is namespaced so it can never collide with a normal identity key.
 func passedCollectionFallbackKey(cvr source.CollectionVerificationResult) string {
 	env := cvr.Envelope
-	var buf bytes.Buffer
-	writeFramed(&buf, env.Payload)
-	writeFramed(&buf, []byte(env.PayloadType))
+	buf := sha256.New()
+	writeFramed(buf, env.Payload)
+	writeFramed(buf, []byte(env.PayloadType))
 	for _, s := range env.Signatures {
-		writeFramed(&buf, []byte(s.KeyID))
-		writeFramed(&buf, s.Signature)
+		writeFramed(buf, []byte(s.KeyID))
+		writeFramed(buf, s.Signature)
 	}
 	// When the envelope bytes were released upstream (VerifiedSource drops
 	// payload/signatures from results), the hash above is content-free and
@@ -1856,19 +1857,21 @@ func passedCollectionFallbackKey(cvr source.CollectionVerificationResult) string
 	// safe direction (a duplicate survives; a distinct collection is never
 	// swallowed).
 	if len(env.Payload) == 0 && len(env.Signatures) == 0 {
-		writeFramed(&buf, []byte(cvr.Reference))
+		writeFramed(buf, []byte(cvr.Reference))
 	}
-	sum := sha256.Sum256(buf.Bytes())
-	return "fallback:" + hex.EncodeToString(sum[:])
+	sum := buf.Sum(nil)
+	return "fallback:" + hex.EncodeToString(sum)
 }
 
 // writeFramed writes b to buf prefixed with its big-endian uint64 length, so
 // concatenated fields cannot be confused for one another when hashed.
-func writeFramed(buf *bytes.Buffer, b []byte) {
+// Callers supply only infallible in-memory writers (bytes.Buffer or hash.Hash).
+func writeFramed(buf io.Writer, b []byte) {
 	var lenBuf [8]byte
 	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))
-	buf.Write(lenBuf[:])
-	buf.Write(b)
+	// bytes.Buffer and hash.Hash writes never fail.
+	_, _ = buf.Write(lenBuf[:])
+	_, _ = buf.Write(b)
 }
 
 // verifyExternalAttestations runs the external-attestation verification
@@ -2272,13 +2275,13 @@ func payloadContentKey(cvr source.CollectionVerificationResult) string {
 		keyIDs = append(keyIDs, kid)
 	}
 	sort.Strings(keyIDs)
-	var buf bytes.Buffer
-	writeFramed(&buf, cvr.Envelope.Payload)
+	buf := sha256.New()
+	writeFramed(buf, cvr.Envelope.Payload)
 	for _, kid := range keyIDs {
-		writeFramed(&buf, []byte(kid))
+		writeFramed(buf, []byte(kid))
 	}
-	sum := sha256.Sum256(buf.Bytes())
-	return "payload:" + hex.EncodeToString(sum[:])
+	sum := buf.Sum(nil)
+	return "payload:" + hex.EncodeToString(sum)
 }
 
 // checkFunctionaries checks to make sure the signature on each statement corresponds to a trusted functionary for

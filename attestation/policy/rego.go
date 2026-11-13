@@ -122,12 +122,18 @@ func EvaluateRegoPolicyForPredicateType(attestor attestation.Attestor, predicate
 	ctx, stop := withRegoMemoryBudget(ctx)
 	defer stop()
 
-	if err := evaluateRegoInput(ctx, input, policies, attestor.Type(), predicateType); err != nil {
+	// Convert the decoded input to OPA terms once; the deny pass and the
+	// missing-field probe both evaluate this value (#19083).
+	parsedInput, err := ast.InterfaceToValue(input)
+	if err != nil {
+		return err
+	}
+	if err := evaluateRegoInput(ctx, input, policies, attestor.Type(), predicateType, parsedInput); err != nil {
 		return err
 	}
 	// An admit that rests on a deny body reading a missing field is not a
 	// pass (#9820 E1).
-	return refuseUndefinedDenyReads(ctx, policies, input, predicateType)
+	return refuseUndefinedDenyReads(ctx, policies, input, predicateType, parsedInput)
 }
 
 // regoDataStore is the data document every evaluation of a policy set sees:
@@ -142,7 +148,10 @@ func regoDataStore(predicateType string) storage.Store {
 // returns ErrPolicyDenied when any module denies. attestorType only labels
 // errors. ProbeRegoEmptyPredicate shares it so the probe is the verifier's own
 // evaluator, not a copy of it.
-func evaluateRegoInput(ctx context.Context, input interface{}, policies []RegoPolicy, attestorType, predicateType string) error { //nolint:gocognit,gocyclo,funlen
+func evaluateRegoInput(ctx context.Context, input interface{}, policies []RegoPolicy, attestorType, predicateType string, parsedInput ...ast.Value) error { //nolint:gocognit,gocyclo,funlen
+	if ctx.Err() != nil {
+		return ErrRegoEvaluationRefused{Code: regoRefusalCode(ctx), cause: ctx.Err()}
+	}
 	query := ""
 	denyPaths := map[string]struct{}{}
 	regoOpts := []func(*rego.Rego){
@@ -150,6 +159,9 @@ func evaluateRegoInput(ctx context.Context, input interface{}, policies []RegoPo
 		rego.Store(regoDataStore(predicateType)),
 		rego.Capabilities(restrictedCapabilities()),
 		rego.StrictBuiltinErrors(true),
+	}
+	if len(parsedInput) > 0 {
+		regoOpts[0] = rego.ParsedInput(parsedInput[0])
 	}
 	for _, policy := range policies {
 		policyString := string(policy.Module)
@@ -197,6 +209,11 @@ func evaluateRegoInput(ctx context.Context, input interface{}, policies []RegoPo
 	r := rego.New(regoOpts...)
 
 	rs, err := r.Eval(ctx)
+	// The watchdog may have cancelled while OPA prepared the input; a short
+	// query can still return success, which would admit over budget.
+	if ctx.Err() != nil {
+		return ErrRegoEvaluationRefused{Code: regoRefusalCode(ctx), cause: ctx.Err()}
+	}
 	if err != nil {
 		// Out of time or memory (or cancelled) the engine answered nothing. That is a
 		// refusal to answer, which the verifier returns unsigned, not a FAILED

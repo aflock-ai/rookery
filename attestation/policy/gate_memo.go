@@ -69,16 +69,19 @@ func (m *gateMemo) forStep(step string, stepCtx map[string]interface{}) *stepGat
 	if m == nil {
 		return nil
 	}
-	// json.Marshal sorts map keys, and every value in a step context is
-	// decoded JSON, so equal contexts encode to equal bytes.
-	encoded, err := json.Marshal(stepCtx)
-	if err != nil {
+	// encoding/json sorts map keys, and every value in a step context is
+	// decoded JSON, so equal contexts encode to equal bytes. Encoding into
+	// the hash avoids a returned full-document byte slice. The encoder still
+	// buffers a value internally; this is not constant-memory streaming. Its
+	// final newline is deterministic and this memo is verification-local.
+	hasher := sha256.New()
+	if err := json.NewEncoder(hasher).Encode(stepCtx); err != nil {
 		return nil
 	}
-	ctxSum := sha256.Sum256(encoded)
+	ctxSum := hasher.Sum(nil)
 	var prefix bytes.Buffer
 	writeFramed(&prefix, []byte(step))
-	writeFramed(&prefix, ctxSum[:])
+	writeFramed(&prefix, ctxSum)
 	return &stepGate{memo: m, prefix: prefix.Bytes()}
 }
 
