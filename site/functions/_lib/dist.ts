@@ -243,13 +243,57 @@ export function isDownloadPagePath(path: string): boolean {
  * user agent, no referer. Fixed body, fire-and-forget, never blocks the page.
  */
 export function logDownloadPageView(context: { env: Env; waitUntil: (p: Promise<unknown>) => void }): void {
-  const body = JSON.stringify({
-    source: 'cilock.dev',
-    kind: 'event',
-    type: 'pv_download',
-    path: '/download',
-  });
-  relayHubEvent(context, body, 'DOWNLOAD_PAGE');
+  logPageView(context, 'pv_download', false);
+}
+
+/**
+ * The pages whose human views salespot counts per day. A fixed set matched exactly: the path comes from the beacon
+ * body, so anything looser would let a caller count any page. salespot maps
+ * each type to its WebMetric kind (internal/webingest).
+ */
+const COUNTED_PAGES: Record<string, PageViewType> = {
+  '/': 'pv_home',
+  '/download': 'pv_download',
+  '/download/': 'pv_download',
+  '/getting-started/installation': 'pv_install_docs',
+  '/getting-started/installation/': 'pv_install_docs',
+};
+
+export type PageViewType = 'pv_home' | 'pv_download' | 'pv_install_docs';
+
+/** The counter a page view belongs to, or null for a page that is not counted. */
+export function pageViewCounter(path: string): PageViewType | null {
+  return Object.prototype.hasOwnProperty.call(COUNTED_PAGES, path) ? COUNTED_PAGES[path] : null;
+}
+
+/**
+ * Relay one human view of a counted page to salespot as an identity-free
+ * daily counter event: fixed body, no visitor or session id, no IP, no user
+ * agent, no referer. A view by a visitor the site classifies as internal
+ * carries audience=internal so salespot keeps it out of the Funnel; any other
+ * view's body is unchanged.
+ */
+export function logPageView(context: { env: Env; waitUntil: (p: Promise<unknown>) => void }, type: PageViewType, internal: boolean): void {
+  // One literal body per counter: salespot's wire-contract test reads these
+  // bodies out of this file, so every type this function can send is on record.
+  const aud = internal ? { audience: 'internal' } : {};
+  switch (type) {
+    case 'pv_home': {
+      const body = JSON.stringify({ source: 'cilock.dev', kind: 'event', type: 'pv_home', path: '/', ...aud });
+      relayHubEvent(context, body, 'PAGE_VIEW');
+      return;
+    }
+    case 'pv_download': {
+      const body = JSON.stringify({ source: 'cilock.dev', kind: 'event', type: 'pv_download', path: '/download', ...aud });
+      relayHubEvent(context, body, 'DOWNLOAD_PAGE');
+      return;
+    }
+    case 'pv_install_docs': {
+      const body = JSON.stringify({ source: 'cilock.dev', kind: 'event', type: 'pv_install_docs', path: '/getting-started/installation', ...aud });
+      relayHubEvent(context, body, 'PAGE_VIEW');
+      return;
+    }
+  }
 }
 
 /** Sign and POST one hub event in the background; failures are logged, never thrown. */

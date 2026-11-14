@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Node 22.18+ strips TypeScript types on import; dist.ts has no relative imports.
-import { contentTypeFor, isDownloadPagePath, logDownloadPageView, manifestResponse, repoKey, serveDownload, serveRepoObject, serveRootObject, signHubEvent } from './dist.ts';
+import { contentTypeFor, isDownloadPagePath, logDownloadPageView, logPageView, pageViewCounter, manifestResponse, repoKey, serveDownload, serveRepoObject, serveRootObject, signHubEvent } from './dist.ts';
 
 const manifest = { schema: 1, latest: 'v1.2.0', versions: [{ version: 'v1.2.0', files: [] }] };
 
@@ -341,7 +341,43 @@ test('logDownloadPageView sends nothing without the hub key and swallows hub fai
 
 // /cl/e imports '../_lib/dist' without an extension, so its wiring is checked
 // by source: only a human page view of the download page is relayed.
-test('/cl/e relays human /download page views only', () => {
+test('/cl/e relays human page views of the counted pages only, with their audience', () => {
   const src = readFileSync(new URL('../cl/e.ts', import.meta.url), 'utf8');
-  assert.match(src, /if \(rec\.type === 'pv' && botClass === 'human' && isDownloadPagePath\(rec\.path\)\) logDownloadPageView\(context\);/);
+  assert.match(src, /const counter = rec\.type === 'pv' && botClass === 'human' \? pageViewCounter\(rec\.path\) : null;/);
+  assert.match(src, /if \(counter\) logPageView\(context, counter, await isInternalVisitor\(context\.env\.DB, rec\.visitor_id\)\);/);
+});
+
+// The counted pages are a fixed set, matched exactly: the path comes from the
+// beacon body, so a looser match would let a caller mint counts for any page.
+test('pageViewCounter maps exactly the counted pages', () => {
+  const want = {
+    '/download': 'pv_download', '/download/': 'pv_download',
+    '/': 'pv_home',
+    '/getting-started/installation': 'pv_install_docs', '/getting-started/installation/': 'pv_install_docs',
+  };
+  for (const [p, type] of Object.entries(want)) assert.equal(pageViewCounter(p), type, p);
+  for (const p of ['', '//', '/index.html', '/getting-started', '/getting-started/installation/x', '/DOWNLOAD', '/download?x', '/blog']) {
+    assert.equal(pageViewCounter(p), null, p);
+  }
+});
+
+// A view by a visitor the site already classifies as internal (one who has
+// opened /dash) carries audience=internal; any other view is the same body
+// as before, so salespot counts it as external.
+test('logPageView marks internal views and leaves external bodies unchanged', async () => {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push(JSON.parse(init.body)); return new Response(null, { status: 202 }); };
+  try {
+    const { ctx, pending } = hubContext({ CILOCK_ANALYTICS_HUB_KEY: 'k' });
+    logPageView(ctx, 'pv_home', false);
+    logPageView(ctx, 'pv_install_docs', true);
+    await Promise.all(pending);
+    assert.deepEqual(calls, [
+      { source: 'cilock.dev', kind: 'event', type: 'pv_home', path: '/' },
+      { source: 'cilock.dev', kind: 'event', type: 'pv_install_docs', path: '/getting-started/installation', audience: 'internal' },
+    ]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

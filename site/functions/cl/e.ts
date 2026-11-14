@@ -13,9 +13,9 @@
  */
 
 import { type Cf, classifyNetwork, classifyBot, tlsFp, mayMeasure, readCookie } from '../_lib/signals';
-import { BEACON_MAX_BYTES, UA_MAX, beaconEvent, beaconFromAllowedOrigin, boundedId, boundedText, readBoundedBody } from '../_lib/beacon';
+import { BEACON_MAX_BYTES, UA_MAX, beaconEvent, beaconFromAllowedOrigin, boundedId, boundedText, isInternalVisitor, readBoundedBody } from '../_lib/beacon';
 import { beaconAllowed } from '../_lib/store';
-import { type Env as HubEnv, isDownloadPagePath, logDownloadPageView } from '../_lib/dist';
+import { type Env as HubEnv, logPageView, pageViewCounter } from '../_lib/dist';
 
 interface Env extends HubEnv {
   ANALYTICS?: AnalyticsEngineDataset;
@@ -76,12 +76,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
   console.log(`EVENT ${JSON.stringify(rec)}`);
 
-  // Download-page visits also go to salespot as an identity-free daily count,
-  // next to the binary downloads logDownload reports. This beacon fires 'pv'
-  // on the first load AND on every in-app route change, so it sees visits that
-  // arrive by clicking through the site; _middleware.ts only sees full loads,
-  // and relaying from both would count a direct load twice.
-  if (rec.type === 'pv' && botClass === 'human' && isDownloadPagePath(rec.path)) logDownloadPageView(context);
+  // Human views of the counted pages (home, /download, the install docs) also
+  // go to salespot as identity-free daily counts, next to the binary downloads
+  // logDownload reports, tagged internal when the visitor has opened /dash.
+  // This beacon fires 'pv' on the first load AND on every in-app route change,
+  // so it sees visits that arrive by clicking through the site; _middleware.ts
+  // only sees full loads, and relaying from both would count a load twice.
+  const counter = rec.type === 'pv' && botClass === 'human' ? pageViewCounter(rec.path) : null;
+  if (counter) logPageView(context, counter, await isInternalVisitor(context.env.DB, rec.visitor_id));
 
   if (context.env.ANALYTICS) {
     context.env.ANALYTICS.writeDataPoint({

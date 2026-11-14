@@ -176,3 +176,19 @@ export function isInternalPath(p: string): boolean {
 
 /** SQL twin of isInternalPath for a `path` column. */
 export const INTERNAL_PATH_SQL = `(path = '/dash' OR path LIKE '/dash/%')`;
+
+/**
+ * Whether a visitor id has ever opened /dash (behind Cloudflare Access, so a
+ * TestifySec person): the same rule /dash/api uses for its internal segment.
+ * Answers false on no database, no id, or a failed read, so a page-view count
+ * is never dropped for want of a classification; it only loses its tag.
+ */
+export async function isInternalVisitor(db: D1Database | undefined, visitorId: string): Promise<boolean> {
+  if (!db || !visitorId) return false;
+  try {
+    const row = await db.prepare(`SELECT 1 AS one FROM visits WHERE visitor_id = ? AND ${INTERNAL_PATH_SQL} LIMIT 1`).bind(visitorId).first();
+    return !!row;
+  } catch {
+    return false;
+  }
+}

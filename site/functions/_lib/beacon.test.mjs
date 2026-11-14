@@ -18,6 +18,8 @@ import {
   boundedId,
   boundedText,
   coarseIP,
+  INTERNAL_PATH_SQL,
+  isInternalVisitor,
   trackingCookie,
   isInternalPath,
   readBoundedBody,
@@ -178,4 +180,26 @@ test('an event keeps only its closed field list, as bounded strings and integers
   assert.equal(beaconEvent({ t: 'pv', p: { toString: () => '/x' } }).path, '');
   assert.equal(beaconEvent({ t: 'click', d: 'd'.repeat(500) }).query.length, 200);
   assert.equal(beaconEvent({ t: 'pv', q: 'not stored for a view' }).query, '');
+});
+
+// isInternalVisitor: a visitor id that has ever opened /dash (behind Access, so
+// TestifySec only) is internal. It answers false, never throws, when there is
+// no database, no id, or the read fails, so a page-view count is never lost.
+test('isInternalVisitor reads the /dash visit set and fails open to external', async () => {
+  const seen = [];
+  const db = (rows, fail) => ({
+    prepare(sql) {
+      return { bind(...args) { seen.push({ sql, args }); return { async first() { if (fail) throw new Error('d1 down'); return rows; } }; } };
+    },
+  });
+  assert.equal(await isInternalVisitor(db({ one: 1 }), 'vid-1'), true);
+  assert.match(seen[0].sql, /visitor_id = \?/);
+  assert.ok(seen[0].sql.includes(INTERNAL_PATH_SQL));
+  assert.deepEqual(seen[0].args, ['vid-1']);
+  assert.equal(await isInternalVisitor(db(null), 'vid-2'), false);
+  assert.equal(await isInternalVisitor(db(null, true), 'vid-3'), false);
+  assert.equal(await isInternalVisitor(undefined, 'vid-4'), false);
+  const before = seen.length;
+  assert.equal(await isInternalVisitor(db({ one: 1 }), ''), false);
+  assert.equal(seen.length, before, 'no id, no query');
 });
