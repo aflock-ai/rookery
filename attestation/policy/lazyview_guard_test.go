@@ -29,14 +29,24 @@ func TestPageFaultModulesUseInputWith(t *testing.T) {
 		mod  string
 		uses bool
 	}{
-		"plain":                   {"package p\ndeny[m] { input.a == 1; m := \"x\" }\n", false},
-		"with input path":         {"package p\nr { input.a with input.a as 1 }\ndeny[m] { r; m := \"x\" }\n", true},
-		"with deep input path":    {"package p\ndeny[m] { input.steps.b.c with input.steps.b.c as 1; m := \"x\" }\n", true},
-		"with whole input":        {"package p\nr { input.a with input as {\"a\": 1} }\ndeny[m] { r; m := \"x\" }\n", false},
-		"with data":               {"package p\nr { data.x with data.x as 1 }\ndeny[m] { r; m := \"x\" }\n", false},
-		"with in a function":      {"package p\nf(x) { x == input.a with input.a as 2 }\ndeny[m] { f(1); m := \"x\" }\n", true},
-		"with in a comprehension": {"package p\ndeny[m] { xs := [y | y := input.a with input.a as 1]; m := \"x\" }\n", true},
-		"does not parse":          {"package p\ndeny[m] { m := \n", true},
+		"plain":                    {"package p\ndeny[m] { input.a == 1; m := \"x\" }\n", false},
+		"with input path":          {"package p\nr { input.a with input.a as 1 }\ndeny[m] { r; m := \"x\" }\n", true},
+		"with deep input path":     {"package p\ndeny[m] { input.steps.b.c with input.steps.b.c as 1; m := \"x\" }\n", true},
+		"with whole input":         {"package p\nr { input.a with input as {\"a\": 1} }\ndeny[m] { r; m := \"x\" }\n", false},
+		"with data":                {"package p\nr { data.x with data.x as 1 }\ndeny[m] { r; m := \"x\" }\n", false},
+		"with in a function":       {"package p\nf(x) { x == input.a with input.a as 2 }\ndeny[m] { f(1); m := \"x\" }\n", true},
+		"with in a comprehension":  {"package p\ndeny[m] { xs := [y | y := input.a with input.a as 1]; m := \"x\" }\n", true},
+		"alias of an input path":   {"package p\nimport input.scan as scan\nr { scan.failed with scan.failed as 0 }\ndeny[m] { r; m := \"x\" }\n", true},
+		"unaliased import path":    {"package p\nimport input.scan\nr { scan.failed with scan.failed as 0 }\ndeny[m] { r; m := \"x\" }\n", true},
+		"alias replaced whole":     {"package p\nimport input.scan as s\nr { s.failed with s as {\"failed\": 0} }\ndeny[m] { r; m := \"x\" }\n", true},
+		"input alias with path":    {"package p\nimport input as i\nr { i.a with i.a as 1 }\ndeny[m] { r; m := \"x\" }\n", true},
+		"input alias whole":        {"package p\nimport input as i\nr { i.a with i as {\"a\": 1} }\ndeny[m] { r; m := \"x\" }\n", false},
+		"data import with":         {"package p\nimport data.x as x\nr { x with x as 1 }\ndeny[m] { r; m := \"x\" }\n", false},
+		"input then data with":     {"package p\nr { input.a with input.a as 1 }\ns { data.x with data.x as 1 }\ndeny[m] { r; s; m := \"x\" }\n", true},
+		"input then data one rule": {"package p\nr { input.a with input.a as 1 with data.x as 2 }\ns { data.y with data.y as 1 }\ndeny[m] { r; s; m := \"x\" }\n", true},
+		"alias then data with":     {"package p\nimport input.scan as s\nr { s.f with s.f as 0 }\nq { data.y with data.y as 1 }\ndeny[m] { r; q; m := \"x\" }\n", true},
+		"whole then data with":     {"package p\nr { input.a with input as {} }\ns { data.y with data.y as 1 }\ndeny[m] { r; s; m := \"x\" }\n", false},
+		"does not parse":           {"package p\ndeny[m] { m := \n", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, tc.uses, modulesUseInputWith([]RegoPolicy{{Name: "m", Module: []byte(tc.mod)}}))

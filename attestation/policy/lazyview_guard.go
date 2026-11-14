@@ -72,10 +72,12 @@ func modulesUseInputWith(policies []RegoPolicy) bool {
 			uses = true
 			break
 		}
+		inputs := inputImportDepths(mod)
 		ast.WalkWiths(mod, func(w *ast.With) bool {
-			if ref, isRef := w.Target.Value.(ast.Ref); isRef && len(ref) > 1 && ref[0].Equal(ast.InputRootDocument) {
-				uses = true
-			}
+			// Accumulate: WalkWiths only skips this node's children when the
+			// callback returns true, it does not stop sibling traversal, so a
+			// plain assignment lets a later non-input target erase a match.
+			uses = uses || withTargetsInputPath(w.Target.Value, inputs)
 			return uses
 		})
 		if uses {
@@ -88,4 +90,45 @@ func modulesUseInputWith(policies []RegoPolicy) bool {
 		lazyWithCache[key] = uses
 	}
 	return uses
+}
+
+// inputImportDepths maps each name `import input...` binds in mod to the number
+// of terms of the imported path (`import input.scan as s` binds s to 2, `import
+// input as i` binds i to 1). ast.ParseModule leaves an import unresolved, so a
+// `with` target spelled through one of these names is still a path under input.
+func inputImportDepths(mod *ast.Module) map[ast.Var]int {
+	out := map[ast.Var]int{}
+	for _, imp := range mod.Imports {
+		ref, isRef := imp.Path.Value.(ast.Ref)
+		if !isRef || len(ref) == 0 || !ref[0].Equal(ast.InputRootDocument) {
+			continue
+		}
+		if name := imp.Name(); name != "" {
+			out[name] = len(ref)
+		}
+	}
+	return out
+}
+
+// withTargetsInputPath reports whether a `with` target overrides a path under
+// input, directly or through an import alias. The whole document (`input`, or
+// an alias of it with no path after it) is a replacement and is safe.
+func withTargetsInputPath(target ast.Value, inputs map[ast.Var]int) bool {
+	switch t := target.(type) {
+	case ast.Ref:
+		if len(t) == 0 {
+			return false
+		}
+		if t[0].Equal(ast.InputRootDocument) {
+			return len(t) > 1
+		}
+		if v, ok := t[0].Value.(ast.Var); ok {
+			if depth, imported := inputs[v]; imported {
+				return depth+len(t)-1 > 1
+			}
+		}
+	case ast.Var:
+		return inputs[t] > 1
+	}
+	return false
 }
