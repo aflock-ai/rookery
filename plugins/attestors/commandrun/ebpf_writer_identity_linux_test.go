@@ -370,6 +370,66 @@ func TestWriterIdentity(t *testing.T) {
 		expectWriters(t, rc, o, filepath.Join(d, wiTarget), want)
 	})
 
+	// p: the outsider takes the build's own regular-file descriptor with
+	// pidfd_getfd and writes through it: no open, no SCM_RIGHTS. The receive
+	// hook is the only thing that sees it (rule 3, genspoof attack 5).
+	t.Run("p_pidfd_getfd_regular_file", func(t *testing.T) {
+		d := wiSubdir(t, base, "p")
+		rc := o.runBuild(t, "p", d, "")
+		expectWriters(t, rc, o, filepath.Join(d, wiTarget), wiWant{
+			states:       []uint8{ebpf.WriterStateCreatedNow},
+			taintedLater: 1, minBirths: 1, taintRecv: 1, taintPerm: 1,
+		})
+	})
+
+	// q: a file that existed before the trace, hard-linked into the build's
+	// tree and read there, is no entry of the ledger: never credited
+	// (genspoof attack 4, the file coming in).
+	t.Run("q_outside_file_linked_into_tree", func(t *testing.T) {
+		d := wiSubdir(t, base, "q")
+		if _, err := wiCall(o.sock, "create "+filepath.Join(d, "outside.bin")+" OUTSIDER-q", -1); err != nil {
+			t.Fatal(err)
+		}
+		rc := o.runBuild(t, "q", d, "")
+		expectWriters(t, rc, o, filepath.Join(d, wiTarget), wiWant{
+			states: []uint8{ebpf.WriterStateAbsent},
+		})
+	})
+
+	// r: one inode under two paths (a bind mount) has one ledger key: an
+	// outside write through the alias taints the build's file (genspoof
+	// attack 6).
+	t.Run("r_bind_mount_alias_write", func(t *testing.T) {
+		d := wiSubdir(t, base, "r")
+		alias := wiSubdir(t, base, "r-alias")
+		if err := unix.Mount(d, alias, "", unix.MS_BIND, ""); err != nil {
+			t.Skipf("bind mount refused: %v", err)
+		}
+		t.Cleanup(func() { _ = unix.Unmount(alias, unix.MNT_DETACH) })
+		rc := o.runBuild(t, "r", d, alias)
+		expectWriters(t, rc, o, filepath.Join(d, wiTarget), wiWant{
+			states:       []uint8{ebpf.WriterStateCreatedNow},
+			taintedLater: 1, minBirths: 1, taintOpens: 1, taintPerm: 1,
+		})
+	})
+
+	// s: the outsider swaps its own file with the build's (RENAME_EXCHANGE:
+	// no link count changes, the build's inode stays alive under the
+	// outsider's name). The next open of the build's path reaches the
+	// outsider's inode, which the ledger never saw (genspoof attack 3).
+	t.Run("s_rename_exchange_from_outside", func(t *testing.T) {
+		d := wiSubdir(t, base, "s")
+		if _, err := wiCall(o.sock, "create "+filepath.Join(d, "q.bin")+" OUTSIDER-s", -1); err != nil {
+			t.Fatal(err)
+		}
+		rc := o.runBuild(t, "s", d, "")
+		expectWriters(t, rc, o, filepath.Join(d, wiTarget), wiWant{
+			states: []uint8{ebpf.WriterStateCreatedNow}, credited: true,
+			buildWritten: 1, minBirths: 1,
+			child: &wiChildWant{state: ebpf.WriterStateAbsent, unhashed: true},
+		})
+	})
+
 	// m: one ledger hook missing turns the whole ledger off. The read a
 	// healthy ledger would credit is voided, counted as writers-unproven,
 	// and stays in opens-unhashed.
@@ -1443,7 +1503,7 @@ func (s *wiOutsiderState) do(f []string, oob []byte) string {
 		return "err empty command"
 	}
 	argc := map[string]int{"pid": 0, "quit": 0, "create": 2, "openw": 2, "hold": 1, "recvfd": 1,
-		"truncate": 2, "rename": 2, "link": 3, "spin": 2, "stopspin": 1, "uring": 3, "uringpid": 5, "setver": 2}
+		"truncate": 2, "rename": 2, "link": 3, "spin": 2, "stopspin": 1, "uring": 3, "uringpid": 5, "setver": 2, "stealwrite": 3, "exchange": 2}
 	if n, ok := argc[f[0]]; !ok || len(f)-1 != n {
 		return fmt.Sprintf("err bad command %q", strings.Join(f, " "))
 	}
@@ -1492,6 +1552,16 @@ func (s *wiOutsiderState) do(f []string, oob []byte) string {
 		}
 	case "uring", "uringpid":
 		err = wiOutsiderUring(f, oob)
+	case "stealwrite":
+		// pidfd_getfd of the build's own regular-file descriptor, then a
+		// write through the stolen descriptor: no open, no SCM_RIGHTS.
+		var fd int
+		if fd, err = wiPidfdGetfd(f[1], f[2]); err == nil {
+			_, err = unix.Write(fd, []byte(f[3]))
+			_ = unix.Close(fd)
+		}
+	case "exchange":
+		err = unix.Renameat2(unix.AT_FDCWD, f[1], unix.AT_FDCWD, f[2], unix.RENAME_EXCHANGE)
 	case "setver":
 		var changed bool
 		if changed, err = wiSetVersionWrite(f[1], f[2]); err == nil && changed {
@@ -1697,6 +1767,35 @@ func wiBuild(scn, dir, sock, arg string) error {
 			}
 			return os.WriteFile(filepath.Join(dir, wiSetverResult), []byte(strings.TrimPrefix(reply, "ok ")), 0o644)
 		}, []byte("OUTSIDER-o"))
+	case "p":
+		return wiCreateReadBack(p, body, func(fd int) error {
+			reply, err := wiCall(sock, fmt.Sprintf("stealwrite %d %d OUTSIDER-p", os.Getpid(), fd), -1)
+			if err != nil && (strings.Contains(err.Error(), "not implemented") || strings.Contains(err.Error(), "not permitted")) {
+				return wiSkip("pidfd_getfd of the build's descriptor was refused: " + err.Error() + " " + reply)
+			}
+			return err
+		}, []byte("OUTSIDER-p"))
+	case "q":
+		// An outside file hard-linked into the build's tree under a name the
+		// build then reads: it was never born to the build.
+		if err := unix.Link(filepath.Join(dir, "outside.bin"), p); err != nil {
+			return err
+		}
+		return wiReopenRead(p, unix.O_RDWR, []byte("OUTSIDER-q"))
+	case "r":
+		// The outsider writes the born file through a bind mount of its
+		// directory (arg): one inode under two paths.
+		return wiCreateReadBack(p, body, func(int) error {
+			return wiExpect(sock, "openw "+filepath.Join(arg, wiTarget)+" OUTSIDER-r")
+		}, []byte("OUTSIDER-r"))
+	case "s":
+		if err := wiCreateReadBack(p, body, nil, head); err != nil {
+			return err
+		}
+		if err := wiExpect(sock, "exchange "+filepath.Join(dir, "q.bin")+" "+p); err != nil {
+			return err
+		}
+		return wiSpawn("child-read", dir, "rdwr:OUTSIDER-s", nil)
 	case "n", "n2":
 		return wiCreateReadBack(p, body, func(fd int) error {
 			return wiUringHandOff(sock, fd, scn)
