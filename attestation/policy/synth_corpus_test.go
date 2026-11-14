@@ -667,7 +667,7 @@ type synthConfig struct {
 }
 
 type synthRunConfig struct {
-	Split   string        `json:"split"` // train, holdout or all
+	Split   string        `json:"split"` // train, holdout, holdout-v1-contaminated or all
 	Configs []synthConfig `json:"configs"`
 }
 
