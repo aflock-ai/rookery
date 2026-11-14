@@ -230,7 +230,7 @@ func mountIDOf(pid, fd int) (int, bool) {
 // 5.14 on; 0 when the kernel does not write it) of descriptor fd of process
 // pid from procfs. Neither read asks the file's filesystem anything.
 func fdinfoOf(pid, fd int) (mntID int, ino uint64, ok bool) {
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, fd)) //nolint:gosec // G304: a /proc fdinfo entry
+	b, err := procReadFdinfo(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, fd))
 	if err != nil {
 		return 0, 0, false
 	}

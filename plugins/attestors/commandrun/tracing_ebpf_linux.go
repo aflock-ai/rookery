@@ -201,7 +201,7 @@ func pinnedFDName(ev *ebpf.OpenatEvent, link string) (string, bool) {
 	if unix.Fstat(pin, &st) != nil || st.Ino != ev.Ino || uint64(st.Dev) != ev.Dev { //nolint:unconvert // Dev is uint32 on some arches
 		return "", false
 	}
-	target, err := os.Readlink(pinnedLink(pin))
+	target, err := procReadlink(pinnedLink(pin))
 	if err != nil || !filepath.IsAbs(target) || strings.HasSuffix(target, " (deleted)") {
 		return "", false
 	}
@@ -2581,7 +2581,7 @@ func pathIsFile(path string, id fileID) bool {
 }
 
 func resolveProcFD(pid, fd int) string {
-	target, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", pid, fd))
+	target, err := procReadlink(fmt.Sprintf("/proc/%d/fd/%d", pid, fd))
 	if err != nil {
 		return ""
 	}

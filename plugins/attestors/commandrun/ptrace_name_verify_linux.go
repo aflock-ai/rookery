@@ -128,7 +128,7 @@ func (p *ptraceContext) openNameRaw(pid int, po pendingOpen, fd int64, fdLink st
 		return ""
 	}
 	named := resolveTraceePath(pid, po.dirfd, po.path, fdLink)
-	target, err := os.Readlink(fdLink)
+	target, err := procReadlink(fdLink)
 	if err != nil {
 		p.namesUnproven++ // the tracee is gone: nothing to compare against
 		return named

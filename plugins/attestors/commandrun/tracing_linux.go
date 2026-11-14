@@ -1614,7 +1614,7 @@ type pendingOpen struct {
 func fdOpenFlags(fdinfo string, entry int) int {
 	const mode = unix.O_ACCMODE | unix.O_PATH
 	rest := entry &^ mode
-	b, err := os.ReadFile(fdinfo) //nolint:gosec // a /proc/<pid>/fdinfo/<fd> path the tracer built
+	b, err := procReadFdinfo(fdinfo)
 	if err != nil {
 		return rest | unix.O_RDWR
 	}
@@ -1735,7 +1735,7 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	obj := pinnedLink(pin)
 	var file string
 	if po.pathless {
-		target, err := os.Readlink(fdLink)
+		target, err := procReadlink(fdLink)
 		if err != nil || !filepath.IsAbs(target) {
 			p.namesUnproven++
 			p.noteNameEvent(pid, "open", fmt.Sprintf("unproven open: an open by file handle or under RESOLVE_IN_ROOT returned descriptor %d, which names no path (%q); nothing could be recorded for it", ret, target))
@@ -1873,7 +1873,7 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 // which asks the filesystem nothing), a write if the flags grant one, and an
 // unhashed open with reasonUserspaceFS.
 func (p *ptraceContext) recordUserspaceOpen(pid int, po pendingOpen, fdLink string) {
-	file, err := os.Readlink(fdLink)
+	file, err := procReadlink(fdLink)
 	if err != nil || !filepath.IsAbs(file) {
 		file = po.path
 	}
@@ -2155,7 +2155,7 @@ func openGrantsWrite(flags int) bool {
 // follows to the open file) is a regular file. A terminal, /dev/null or a
 // FIFO opened for writing is not a file the build wrote.
 func isRegularFile(path string) bool {
-	fi, err := os.Stat(path)
+	fi, err := procOSStat(path)
 	return err == nil && fi.Mode().IsRegular()
 }
 
@@ -4044,7 +4044,7 @@ func (p *ptraceContext) recordPermChange(pid int, path string, mode uint32) {
 // resolveFD resolves a file descriptor to a path via /proc/pid/fd/N.
 func (p *ptraceContext) resolveFD(pid, fd int) string {
 	link := fmt.Sprintf("/proc/%d/fd/%d", pid, fd)
-	target, err := os.Readlink(link)
+	target, err := procReadlink(link)
 	if err != nil {
 		return ""
 	}

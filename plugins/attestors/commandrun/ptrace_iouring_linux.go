@@ -150,7 +150,7 @@ func (p *ptraceContext) passExit(pid int) {
 }
 
 // fdStat stats a /proc/<pid>/fd entry (a test replaces it).
-var fdStat = unix.Stat
+var fdStat = procStat
 
 // fdFile is a regular file a descriptor names, by device and inode number.
 type fdFile struct{ dev, ino uint64 }

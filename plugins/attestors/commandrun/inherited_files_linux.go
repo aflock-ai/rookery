@@ -57,7 +57,7 @@ func inheritedFiles() []string {
 		if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
 			continue
 		}
-		link, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
+		link, err := procReadlink("/proc/self/fd/" + strconv.Itoa(fd))
 		path := recordedPath(link)
 		if err != nil {
 			path = "(unnamed)"
@@ -129,7 +129,7 @@ func seedOne(f *os.File, link string, digest func(*os.File) (cryptoutil.DigestSe
 	if err != nil || !info.Mode().IsRegular() {
 		return inheritedRead{}, false
 	}
-	name, err := os.Readlink(link)
+	name, err := procReadlink(link)
 	if err != nil || !filepath.IsAbs(name) || !namesSameFile(info, name) {
 		return inheritedRead{}, false
 	}
@@ -144,7 +144,7 @@ func seedOne(f *os.File, link string, digest func(*os.File) (cryptoutil.DigestSe
 // fdAccessMode is the access mode of an open file from its fdinfo "flags:"
 // line, with O_PATH reported as O_WRONLY (no read through it either).
 func fdAccessMode(fdinfo string) (int, bool) {
-	b, err := os.ReadFile(fdinfo) //nolint:gosec // a /proc/<pid>/fdinfo/<fd> path the tracer built
+	b, err := procReadFdinfo(fdinfo)
 	if err != nil {
 		return 0, false
 	}
