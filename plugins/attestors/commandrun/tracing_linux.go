@@ -309,6 +309,9 @@ type ptraceContext struct {
 	// read (a TOCTOU-suspect) depends on an earlier open's hash, which may
 	// finish after it (finishOpen).
 	openFailed map[*ProcessInfo]map[string]openFailure
+	// hashFailed holds, per record and path, why a read open of a regular
+	// file could not be hashed (flushHashFailedReads).
+	hashFailed map[*ProcessInfo]map[string]error
 
 	// stats is the tracer thread's profile, nil unless CILOCK_PTRACE_STATS
 	// names a file (tracing_stats_linux.go).
@@ -745,6 +748,7 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	// Likewise every passing call no exit stop resolved, before the count
 	// is read: a survivor reaped above may have been inside one.
 	pctx.drainPassesInFlight()
+	pctx.flushHashFailedReads()
 	r.ptraceFilesReceived = pctx.filesReceived
 	r.ptraceClonesUntraced = pctx.clonesUntraced
 	r.ptraceSetIDBrokered = pctx.setIDBrokered
@@ -1836,7 +1840,7 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 	// The hash is of the pinned descriptor whenever and wherever it runs.
 	f, err := openForHashing(obj)
 	if err != nil {
-		p.finishOpen(procInfo, file, seq, openResult{})
+		p.finishOpen(procInfo, file, seq, openResult{err: err, regular: regular})
 		return
 	}
 	// The tracee is held for all of the hash; whether the tracer thread waits
@@ -1850,7 +1854,7 @@ func (p *ptraceContext) recordOpenAt(pid int, po pendingOpen, ret int64) {
 		if p.stats != nil {
 			t0 = time.Now()
 		}
-		var r openResult
+		r := openResult{regular: regular}
 		r.d, r.id, r.idOK, r.err = p.digestFileWithIdentity(f)
 		r.ok = r.err == nil
 		if p.stats != nil {
@@ -1907,6 +1911,9 @@ type openResult struct {
 	idOK bool
 	ok   bool
 	err  error
+	// regular: the open named a regular file, so a hash that failed left
+	// bytes the build read unrecorded (flushHashFailedReads).
+	regular bool
 }
 
 // finishOpen records the outcome of hashing the open numbered seq. Hashes of
@@ -1930,6 +1937,9 @@ func (p *ptraceContext) finishOpen(procInfo *ProcessInfo, file string, seq uint6
 		// no digest (digestForPath's contract). Never displaces a digest.
 		if _, seen := procInfo.OpenedFiles[file]; !seen {
 			procInfo.OpenedFiles[file] = nil
+		}
+		if r.regular {
+			p.noteHashFailedRead(procInfo, file, r.err)
 		}
 		if prev != nil && known && prevSeq < seq {
 			p.recordReopenUnhashed(procInfo, file, r.err)
@@ -1960,6 +1970,44 @@ func (p *ptraceContext) finishOpen(procInfo *ProcessInfo, file string, seq uint6
 	}
 	p.openDigestSeq[procInfo][file] = seq
 }
+
+// noteHashFailedRead remembers that a read open of the regular file path
+// could not be hashed.
+func (p *ptraceContext) noteHashFailedRead(procInfo *ProcessInfo, path string, err error) {
+	if err == nil {
+		err = errors.New("the file could not be opened for hashing")
+	}
+	if p.hashFailed == nil {
+		p.hashFailed = make(map[*ProcessInfo]map[string]error)
+	}
+	if p.hashFailed[procInfo] == nil {
+		p.hashFailed[procInfo] = make(map[string]error)
+	}
+	p.hashFailed[procInfo][path] = err
+}
+
+// flushHashFailedReads makes every regular file a process read whose hash
+// failed, and for which no digest stands, an unhashed open: the build read
+// bytes the trace holds no digest of (opens-unhashed). A /proc/<pid>/mem read
+// of another process's file mapping is one (EIO at offset 0), and so is a
+// file another process kept changing across the hash. Kept as a nil digest
+// alone, such an open made no gap (the out-of-band fuzzer, kernel-matrix run
+// 43549230357). Runs once, after every hash has finished.
+func (p *ptraceContext) flushHashFailedReads() {
+	for procInfo, paths := range p.hashFailed {
+		for path, err := range paths {
+			if procInfo.OpenedFiles[path] != nil {
+				continue
+			}
+			procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: path, Reason: reasonHashFailed + ": " + err.Error()})
+		}
+	}
+	p.hashFailed = nil
+}
+
+// reasonHashFailed begins the reason of a read of a regular file whose hash
+// failed.
+const reasonHashFailed = "hash failed"
 
 // openFailure is an open whose hash produced no digest: its event number
 // and why.
