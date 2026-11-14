@@ -236,12 +236,13 @@ func buildStrictProbes(policies []RegoPolicy) *strictProbes {
 	covered := map[string]map[int]bool{}
 	var queries []string
 	seenPkg := map[string]bool{}
+	order := compiledOrder(policies)
 	for _, p := range policies {
 		mod, err := ast.ParseModule(p.Name, string(p.Module))
 		if err != nil || mod == nil {
 			continue
 		}
-		b := &probeBuilder{module: p.Name, mod: mod, lintRows: lintRows[p.Name], covered: map[int]bool{}}
+		b := &probeBuilder{module: p.Name, mod: mod, lintRows: lintRows[p.Name], covered: map[int]bool{}, order: order}
 		if err := b.build(); err != nil {
 			out.err = fmt.Errorf("module %q: %w", p.Name, err)
 			return out
@@ -283,6 +284,8 @@ type probeBuilder struct {
 	lintRows map[int]bool
 	covered  map[int]bool
 	probes   int
+	// order is where OPA's compiler puts each expression (regoorder.go).
+	order orderScope
 }
 
 func (b *probeBuilder) build() error {
@@ -357,6 +360,10 @@ type bodyState struct {
 }
 
 func (b *probeBuilder) body(guards, body ast.Body, deny bool) error {
+	// Walk the body in the order OPA evaluates it (regoorder.go), so a
+	// probe's prefix binds what it uses and an alias bound after its use is
+	// known as one.
+	body = safeOrder(body, b.order)
 	st := &bodyState{aliases: map[ast.Var]bool{}, bound: ast.NewVarSet()}
 	for j, expr := range body {
 		if b.probeable(expr, deny) {

@@ -224,7 +224,6 @@ func synthRegoCases() []synthCase {
 // synthRegoKnown: cases on main that differ from the expected verdict, with triage.
 func init() {
 	synthKnown(map[string]string{
-		"rego/alias-bound-later/good":                    "engine bug: the missing-field probe copies the body prefix without reordering, so a policy that binds an alias after its use is refused as unsafe even when the field is present (false refusal, fail closed)",
 		"rego/helper-rule/elem-missing-sev":              "gap, meant to be closed by #19536 (EnforceRegoStrictHelpers) and #19598 (EnforceRegoTraceUndefined)",
 		"rego/helper-rule/collection-missing":            "gap, meant to be closed by #19536 (EnforceRegoStrictHelpers) and #19598 (EnforceRegoTraceUndefined)",
 		"rego/function/elem-missing-sev":                 "gap, meant to be closed by #19536 and #19598",

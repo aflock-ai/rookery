@@ -254,3 +254,64 @@ func TestStrictDeny_MockedBuiltinDoesNotSilenceTheProbe(t *testing.T) {
 	requireRefusal(t, evalRaw(t, `{}`, module), "input.items")
 	requireDenied(t, evalRaw(t, `{"items":[]}`, module))
 }
+
+// OPA binds a variable wherever the body unifies it, not where it is first
+// written: `s != "ok"; s = input.status` reads input.status first. The probes
+// follow that order. In source order the probe for the read copied
+// `s != "ok"` without what binds s, did not compile, and refused a complete
+// attestation.
+func TestStrictDeny_AliasBoundAfterUseIsResolved(t *testing.T) {
+	module := "package p\ndeny[msg] { s != \"ok\"; s = input.status; msg := \"bad status\" }\n"
+	require.NoError(t, evalRaw(t, `{"status":"ok"}`, module))
+	requireDenied(t, evalRaw(t, `{"status":"broken"}`, module))
+	requireRefusal(t, evalRaw(t, `{}`, module), "input.status")
+
+	// A read through the alias, and an element bound later by iteration.
+	through := "package p\ndeny[msg] { c.ref != \"main\"; c = input.claims; msg := \"not main\" }\n"
+	require.NoError(t, evalRaw(t, `{"claims":{"ref":"main"}}`, through))
+	requireRefusal(t, evalRaw(t, `{"claims":{}}`, through), "ref")
+	iterated := "package p\ndeny[msg] { it.status != \"ok\"; it = input.items[_]; msg := \"bad\" }\n"
+	require.NoError(t, evalRaw(t, `{"items":[{"status":"ok"}]}`, iterated))
+	requireRefusal(t, evalRaw(t, `{"items":[{"status":"ok"},{}]}`, iterated), "status")
+}
+
+// The order must never put a read ahead of a guard OPA evaluates first:
+// that read's probe would then run without the guard and refuse an input the
+// deny never read. Reviews #19710 and #19524: two guards OPA can evaluate in
+// place that the ordering first took for unready.
+func TestStrictDeny_GuardsOPACanEvaluateKeepTheirPlace(t *testing.T) {
+	for name, module := range map[string]string{
+		// Unification binds structurally: x from the right, y from the left.
+		"structural unification": "package p\ndeny[msg] { [x, 1] = [2, y]; x == y; s = input.status; msg := \"bad\" }\n",
+		"object pattern":         "package p\ndeny[msg] { {\"a\": x, \"b\": 1} = {\"a\": 2, \"b\": y}; x == y; s = input.status; msg := \"bad\" }\n",
+		// A user function's trailing argument is its output, as for a builtin.
+		"user function output": "package p\nf(x) = x { true }\ndeny[msg] { f(2, n); n > 5; s = input.status; msg := \"bad\" }\n",
+		// Review #19710 round 3: bindings flow between the element pairs of
+		// one unification (x from the left binds y on the right).
+		"binding within a unification": "package p\ndeny[msg] { [x, y] = [1, x]; x != y; s = input.status; msg := \"bad\" }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, evalRaw(t, `{}`, module), "the guard is false: the deny never reads input.status")
+		})
+	}
+
+	// Review #19524: with the user function's output resolved, the required
+	// read stays ahead of the later guard and is still refused when missing.
+	required := "package p\nf(x) = x { true }\ndeny[msg] { f(input.required, n); input.optional; n > 0; msg := \"bad\" }\n"
+	requireRefusal(t, evalRaw(t, `{}`, required), "input.required")
+
+	// Reviews #19710/#19524 round 3: a function imported under an alias from
+	// another module of the set; its trailing argument is still an output.
+	forgetStrictCaches(t)
+	att := attestation.NewRawAttestation("https://example.com/raw/v1", json.RawMessage(`{}`))
+	require.NoError(t, EvaluateRegoPolicy(att, []RegoPolicy{
+		{Name: "m", Module: []byte("package p\nimport data.lib.f as g\ndeny[msg] { g(2, n); n > 5; s = input.status; msg := \"bad\" }\n")},
+		{Name: "lib", Module: []byte("package lib\nf(x) = x { true }\ndeny[msg] { false; msg := \"never\" }\n")},
+	}), "the imported guard is false: the deny never reads input.status")
+
+	// Review #19524 round 3: a reference into a variable bound later is not
+	// evaluable before the binding; the read through it is judged after it.
+	later := "package p\ndeny[msg] { c.enabled = true; c.status != \"ok\"; c = input.scan; msg := \"bad\" }\n"
+	require.NoError(t, evalRaw(t, `{"scan":{"enabled":true,"status":"ok"}}`, later))
+	requireRefusal(t, evalRaw(t, `{"scan":{"enabled":true}}`, later), "status")
+}
