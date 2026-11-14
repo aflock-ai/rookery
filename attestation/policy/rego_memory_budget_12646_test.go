@@ -88,6 +88,16 @@ func TestRegoMemoryBudget_ALargeHeapNearTheLimitRefusesBeforeAGCReports(t *testi
 
 func requireEveryEntryPointRefusesAHeapBomb(t *testing.T) {
 	t.Helper()
+	// The growth check reads the live heap, which only moves when a GC
+	// completes. With the default GOGC the next GC comes after the heap has
+	// grown by its whole live size, so when earlier tests in the package left
+	// a heap larger than the bomb, the bomb finished and denied before any GC
+	// reported it and the entry point returned no refusal (the flake this
+	// fixes: reproduced with a 640 MiB retained heap). Collect first so the
+	// starting reading is true, and make GCs frequent enough that the bomb
+	// crosses several of them inside the budget.
+	prevGC := debug.SetGCPercent(5)
+	t.Cleanup(func() { debug.SetGCPercent(prevGC) })
 	bomb := []RegoPolicy{{Name: "bomb.rego", Module: []byte(heapBomb)}}
 
 	entryPoints := map[string]func() error{
@@ -105,6 +115,7 @@ func requireEveryEntryPointRefusesAHeapBomb(t *testing.T) {
 	}
 	for name, run := range entryPoints {
 		t.Run(name, func(t *testing.T) {
+			runtime.GC()
 			err := run()
 			var refusal ErrRegoEvaluationRefused
 			require.ErrorAs(t, err, &refusal, "an evaluation past its memory budget produced no verdict")
