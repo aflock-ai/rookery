@@ -52,6 +52,7 @@ var FileCapEnv = map[string]FileCapEnvRule{
 	"CILOCK_HASH_WORKERS":              refused("tuning of the trace's hashers"),
 	// fanotify.
 	"CILOCK_FANOTIFY_MAX_DIGESTS":  refused("tuning of the fanotify handler"),
+	"CILOCK_CLOSE_WRITE_CAP":       refused("tuning of the fanotify handler"),
 	"CILOCK_FANO_IGNORE_ONCE":      refused("changes which fanotify marks are placed"),
 	"COMMANDRUN_TEST_TRACING_HOST": refused("test switch that permits host-wide tracing marks"),
 	// ptrace and accounting.

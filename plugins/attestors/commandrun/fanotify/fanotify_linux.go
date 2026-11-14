@@ -341,6 +341,12 @@ type Handler struct {
 	// (modulo queue overflow, which is counted) and independent of the
 	// lossy eBPF write-tap. Scoped to workspaceRoot to bound overhead.
 	closeWriteDigests map[string][32]byte
+	// closeWrites is every close-write by the build, in or out of the
+	// workspace, with its file generation and hash window
+	// (close_records_linux.go); closeCap bounds the size hashed outside
+	// the workspace (capBytes: 0 reads EnvVarCloseWriteCap).
+	closeWrites []CloseWrite
+	closeCap    int64
 	// written names every path closed after writing, in or out of
 	// workspaceRoot, with the queue sequence of its last close-write.
 	// FAN_OPEN_PERM hashes a file when it is opened, and an O_CREAT output
@@ -485,6 +491,10 @@ type Handler struct {
 	// fstat (formal/fanotify-trace, H1). Nil leaves every generation
 	// unknown. Set before Run; read-only after.
 	FileGeneration func(fd int, ino uint64) (uint32, bool)
+	// CloseGeneration reads the generation a close-write record names its
+	// file by: the i_generation on every filesystem, as the eBPF tracer
+	// reports it (close_records_linux.go).
+	CloseGeneration func(fd int, ino uint64) (uint32, bool)
 	// bindOpenFn is SetBindOpen's function, read by the workers.
 	bindOpenFn atomic.Pointer[func(tid int, seq, dev, ino uint64) bool]
 	// boundDigests is each bound open's digest by the low 32 bits of its
@@ -1722,9 +1732,9 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 	// /tmp/go-build/*.a) would be ruinous, and products live in the
 	// workspace. Reads (open-perm) stay filesystem-wide so materials are
 	// captured wherever they're read from.
-	if isCloseWrite && !isOpenPerm && !h.underWorkspace(realPath) {
-		return // notification, out of scope — no response, nothing to hash
-	}
+	// Outside it a close-write is hashed for its record only
+	// (close_records_linux.go), up to closeCap bytes.
+	inWorkspace := h.underWorkspace(realPath)
 
 	// Skip non-regular files AND any fd we can't stat. Pipes/sockets/devices
 	// must NOT be hashed — reading them drains the tracee's content or blocks
@@ -1747,6 +1757,19 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 	// times out a FAN_OPEN_PERM wait, so the response must never be gated on
 	// an unbounded read. On budget expiry we release the opener anyway and
 	// record a coverage gap (HashDeadlines) instead of stranding it.
+	var rec CloseWrite
+	if isCloseWrite {
+		rec = CloseWrite{Path: realPath, Dev: uint64(stat.Dev), Ino: stat.Ino} //nolint:gosec,unconvert // Stat_t.Dev widths differ by GOARCH
+		if h.CloseGeneration != nil {
+			rec.Gen, _ = h.CloseGeneration(int(meta.Fd), stat.Ino)
+		}
+		if !inWorkspace && stat.Size > h.capBytes() {
+			rec.Reason = overCap(stat.Size)
+			h.noteCloseWrite(rec)
+			return
+		}
+		rec.StartNs = monotonicNs()
+	}
 	hashStart := time.Now()
 	digest, nBytes, err := h.hashWithDeadline(int(meta.Fd))
 	if isOpenPerm && !readAt.IsZero() {
@@ -1765,6 +1788,18 @@ func (h *Handler) handleEventAt(meta *unix.FanotifyEventMetadata, seq uint64, re
 	h.stats.BytesHashed.Add(uint64(nBytes))
 
 	id, same, _ := fdFileState(meta.Fd, &stat)
+	if isCloseWrite {
+		rec.EndNs = monotonicNs()
+		if same {
+			rec.Digest, rec.HasDigest = digest, true
+		} else {
+			rec.Reason = "changed while hashed"
+		}
+		h.noteCloseWrite(rec)
+		if !inWorkspace {
+			return
+		}
+	}
 	if isOpenPerm && !same {
 		// The file changed while it was hashed (or cannot be shown not to
 		// have): the digest is of no state it was in, and a hash-once mark

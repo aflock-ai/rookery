@@ -280,7 +280,10 @@ type V02Predicate struct {
 	Comms     []string         `json:"comms"`
 	Cmdlines  []string         `json:"cmdlines,omitempty"`
 	Processes []V02Process     `json:"processes"`
-	Cmd       []string         `json:"cmd,omitempty"`
+	// CloseWrites is every close-write the fanotify handler hashed or
+	// declined, in or out of the workspace (close_writes.go, #18055).
+	CloseWrites []V02CloseWrite `json:"closeWrites,omitempty"`
+	Cmd         []string        `json:"cmd,omitempty"`
 	// ExitCode is ALWAYS recorded, deliberately without omitempty.
 	//
 	// omitempty on an int drops ZERO — which is precisely the success case, and
@@ -481,6 +484,7 @@ func (rc *CommandRun) ToV02() *V02Predicate {
 		}
 		v02.Processes = append(v02.Processes, vp)
 	}
+	v02.CloseWrites = in.closeWrites(rc.closeWrites)
 
 	// Backfill counts.
 	v02.Meta.Counts.Processes = len(v02.Processes)
@@ -671,6 +675,7 @@ func FromV02(p *V02Predicate) *CommandRun {
 		}
 		rc.Processes = append(rc.Processes, pi)
 	}
+	rc.closeWrites = de.closeWrites(p.CloseWrites)
 	return rc
 }
 
@@ -767,6 +772,7 @@ func marshalV02Sections(p *V02Predicate, processes any) ([]byte, *V02Predicate, 
 		{"comms", p.Comms, true},
 		{"cmdlines", p.Cmdlines, len(p.Cmdlines) > 0},
 		{"processes", processes, true},
+		{"closeWrites", p.CloseWrites, len(p.CloseWrites) > 0},
 		{"cmd", p.Cmd, len(p.Cmd) > 0},
 		// ALWAYS emitted, including zero. Zero is the only value that ever
 		// reaches here — a non-zero exit fails the attestor and produces no

@@ -2571,6 +2571,9 @@ type CommandRun struct {
 	// eBPF clock) at the trace's start, the origin of the times it carries.
 	writeSpansComplete bool
 	traceOriginNs      uint64
+	// closeWrites is the fanotify handler's close-write records
+	// (close_writes.go).
+	closeWrites []closeWriteRecord
 	// productsBirthBound: of the last TraceOutputs' unproven products, those
 	// bound by dev, ino and birth time alone (recordProductsUnproven counts
 	// the ones the product attestor kept).
@@ -5314,6 +5317,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			fanDigests, fanCloseWrite, fanUnresolved, fanStats := sess.stop()
 			r.fanotifySession = nil
 			r.fanotifyExited = sess.exited
+			r.closeWrites = sess.closeWrites
 			merged, only, writeOpenClaimed := mergeFanotifyDigests(r.Processes, fanDigests, sess.order)
 			r.fanotifyDigestsMerged = uint64(merged)
 			r.fanotifyOnlyDigests = only

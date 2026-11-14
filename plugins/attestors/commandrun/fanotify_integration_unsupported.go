@@ -19,9 +19,10 @@ import (
 const EnvVarFanotify = "CILOCK_FANOTIFY"
 
 type fanotifySession struct {
-	exited     exitedCloserResult
-	closeWatch closeRecorder
-	order      *fanotifyOrder
+	closeWrites []closeWriteRecord
+	exited      exitedCloserResult
+	closeWatch  closeRecorder
+	order       *fanotifyOrder
 }
 
 // closeRecorder is the eBPF close record, which exists only on Linux.

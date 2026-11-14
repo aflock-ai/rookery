@@ -72,18 +72,19 @@ func emittedSectionNames(t *testing.T) map[string]bool {
 	t.Helper()
 
 	p := &V02Predicate{
-		Summary:   &TraceSummary{CaptureMode: "test"},
-		Digests:   []V02DigestEntry{{Digests: map[string]string{"sha256": "aa"}}},
-		Paths:     []string{"/tmp/x"},
-		Comms:     []string{"bash"},
-		Cmdlines:  []string{"bash -x"},
-		Processes: []V02Process{{ProcessID: 1}},
-		Cmd:       []string{"bash", "x.sh"},
-		ExitCode:  7,
-		Stdout:    "out",
-		Stderr:    "err",
-		Scripts:   []ScriptRef{{Path: "/tmp/x.sh", Role: RoleInterpreterOperand}},
-		Program:   &ProgramRef{Path: "/usr/bin/bash", ExecutionBinding: ScriptBindingUnverified},
+		Summary:     &TraceSummary{CaptureMode: "test"},
+		Digests:     []V02DigestEntry{{Digests: map[string]string{"sha256": "aa"}}},
+		Paths:       []string{"/tmp/x"},
+		Comms:       []string{"bash"},
+		Cmdlines:    []string{"bash -x"},
+		Processes:   []V02Process{{ProcessID: 1}},
+		CloseWrites: []V02CloseWrite{{PathID: 0, Dev: 1, Ino: 2, Reason: "close-write over cap (9 bytes)"}},
+		Cmd:         []string{"bash", "x.sh"},
+		ExitCode:    7,
+		Stdout:      "out",
+		Stderr:      "err",
+		Scripts:     []ScriptRef{{Path: "/tmp/x.sh", Role: RoleInterpreterOperand}},
+		Program:     &ProgramRef{Path: "/usr/bin/bash", ExecutionBinding: ScriptBindingUnverified},
 	}
 
 	_, out, err := MarshalV02WithSections(p)

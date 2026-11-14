@@ -139,6 +139,24 @@ func fdGeneration(fd int, ino uint64) (uint32, bool) {
 	return gen, gen != 0
 }
 
+// fdAnyGeneration is the i_generation of fd whatever its filesystem, as the
+// eBPF tracer reads it with every open and write: a close-write record names
+// its file by it (rule 2, #18055). On ext4 an owner can set it, which is why
+// fdGeneration does not take it there; a verifier takes a close-write record
+// only for a generation the born ledger credited build-written, and the
+// ledger taints any task's FS_IOC_SETVERSION, so a set generation never
+// reaches that rule.
+func fdAnyGeneration(fd int, ino uint64) (uint32, bool) {
+	gen, g, err := descriptorGeneration(fd, ino)
+	switch {
+	case err != nil:
+		return 0, false
+	case g.source != "":
+		return g.id.gen, g.id.gen != 0
+	}
+	return gen, gen != 0
+}
+
 // xfsSuperMagic is xfs's statfs f_type (XFS_SUPER_MAGIC).
 const xfsSuperMagic = 0x58465342
 

@@ -54,6 +54,8 @@ type fanotifySession struct {
 	// file (ebpf.CloseWatch); nil without one (ptrace, or a kernel where
 	// fentry/__fput would not attach). stop reads it and closes it.
 	closeWatch closeRecorder
+	// closeWrites is the handler's close-write records, read by stop.
+	closeWrites []closeWriteRecord
 	// lineage is the eBPF tracer's fork-lineage reader the handler admits
 	// senders by (setBuildLineage); nil under ptrace, whose lineage the
 	// handler reads from TracerPid. stop closes it.
@@ -384,6 +386,7 @@ func maybeStartFanotify(workingDir string, buildTempDir, buildHome string) (*fan
 		return nil, fanotifyOutcome{State: fanotifyUnavailable, Reason: err.Error()}, nil
 	}
 	h.FileGeneration = fdGeneration
+	h.CloseGeneration = fdAnyGeneration
 	h.SetBuildRoot(buildRoot)
 	// The build's own $TMPDIR is scratch it rewrites files in, so those get
 	// no hash-once mark (#15568).
@@ -493,6 +496,10 @@ func (s *fanotifySession) stop() (openDigests, closeWriteDigests map[string][32]
 	}
 	confirmed, unresolved := s.h.FinalCloseWriteDigests()
 	closeWriteDigests, closeWriteUnresolved = recordedKeys(confirmed), recordedKeys(unresolved)
+	for _, c := range s.h.CloseWrites() {
+		s.closeWrites = append(s.closeWrites, closeWriteRecord{path: recordedPath(c.Path), dev: c.Dev, ino: c.Ino, gen: c.Gen,
+			startNs: c.StartNs, endNs: c.EndNs, digest: c.Digest, hasDigest: c.HasDigest, reason: c.Reason})
+	}
 	stats = s.h.GetStats()
 	s.exited.unrecorded = stats.ExitedClosesUnrecorded
 	return openDigests, closeWriteDigests, closeWriteUnresolved, stats
