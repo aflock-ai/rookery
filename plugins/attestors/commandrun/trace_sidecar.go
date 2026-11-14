@@ -454,6 +454,11 @@ func (rc *CommandRun) DetachForSize() (string, bool) {
 	return "command-run process trace", rc.traceOut != nil
 }
 
+// HydratedType is the type of the run HydrateTrace returns, which is the type
+// the policy sees for this skeleton's body. With HydrateTraceView it satisfies
+// attestation.TraceViewer, which the verifier's page-fault input reads.
+func (d *SkeletonDecoder) HydratedType() string { return Type }
+
 // HydrateTraceView is the policy-visible bytes of the run HydrateTrace would
 // return (json.Marshal of it), checked exactly as HydrateTrace checks, without
 // holding the trace as structs when it can avoid it.

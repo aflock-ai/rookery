@@ -434,3 +434,21 @@ func collectionJSON(t *testing.T, typ string, predicate []byte) []byte {
 	require.NoError(t, err)
 	return b
 }
+
+// The verifier reads a skeleton through attestation.TraceViewer: the type it
+// reports must be the type of what HydrateTrace returns, and the view bytes
+// must be what that run marshals to.
+func TestSkeletonDecoderIsATraceViewer(t *testing.T) {
+	_, skeleton, companion := splitPair(t, "")
+	d := decodeSkeleton(t, skeleton)
+	var v attestation.TraceViewer = d
+	run, err := d.HydrateTrace(companion)
+	require.NoError(t, err)
+	require.Equal(t, run.Type(), v.HydratedType())
+	view, err := v.HydrateTraceView(companion)
+	require.NoError(t, err)
+	require.Equal(t, string(marshalled(t, run)), string(view))
+	again, err := v.HydrateTraceView(companion)
+	require.NoError(t, err)
+	require.Equal(t, string(view), string(again), "the verifier produces a body twice and needs the same bytes")
+}
