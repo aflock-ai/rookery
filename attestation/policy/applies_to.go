@@ -110,6 +110,13 @@ func (p Policy) stepApplies(name string, s *ClassScope) bool {
 	return slices.Contains(s.Classes, at.Class)
 }
 
+// CheckAppliesTo reports, for a policy decoded by DecodePolicyEnvelope, whether
+// its appliesTo clauses are ones this engine can honour (an empty class, every
+// step conditional, a step reading a conditional step of another class). It is
+// the same check verification runs first, so an authoring surface can refuse a
+// draft that every push would be refused for. Nil when the policy has none.
+func (p Policy) CheckAppliesTo() error { return p.checkStepAppliesTo() }
+
 // checkStepAppliesTo refuses, before any evidence is read, a policy whose
 // appliesTo this engine cannot honour: any appliesTo outside a policy decoded
 // from a v0.3 envelope, an empty class, a policy with no unconditional step,
