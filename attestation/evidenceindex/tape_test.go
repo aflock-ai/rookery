@@ -1,0 +1,287 @@
+// jade:ring local
+
+package evidenceindex
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// verifySpans is off for forged tapes: Validate guarantees memory safety, not that a span means the node.
+var verifySpans = true
+
+// validate is replaced by the structural validator's tests when it is present.
+var validate = func(*Tape) error { return nil }
+
+// refDecode is the reference: what the typed path's decode produces.
+func refDecode(data []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data")
+	}
+	return v, nil
+}
+
+var seeds = []string{
+	`{}`, `[]`, `null`, `true`, `false`, `0`, `-0`, `1e400`, `123456789012345678901234567890`, `1.0E-2`,
+	`""`, `"a\u00e9\ud83d\ude00"`, `"\ud800"`, `"\udc00x"`, `"\ud800\u0041"`, `"\ud83d\ud83d\ude00"`,
+	"\"\xff\xfe\"", "\"\xed\xa0\x80\"", "\"\xef\xbf\xbd\"", `"\/\b\f\n\r\t\"\\"`,
+	`{"a":1,"a":2}`, `{"a":{"x":1},"a":[1]}`, `{"a":1,"b":2,"a":3,"c":4,"b":5}`,
+	`{"\u0061":1,"a":2}`, "{\"\xff\":1,\"\xfe\":2}", `{"":1,"\u0000":2}`,
+	` { "k" : [ 1 , 2 , { } , [ ] , "s" ] } `, `[[[[[[]]]]]]`, `[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]`,
+	`{"z":1,"y":2,"x":3,"w":4}`, `{"a":[{"b":null}],"c":true}`,
+	``, ` `, `{`, `[1,]`, `{"a":1,}`, `01`, `1 2`, `"\x"`, "\"\n\"", `nul`, "\xef\xbb\xbf{}", `{"a" 1}`, `[1 2]`,
+}
+
+func check(t testing.TB, data []byte) {
+	t.Helper()
+	ref, refErr := refDecode(data)
+	tp, err := Build(data)
+	if (refErr == nil) != (err == nil) {
+		t.Fatalf("accept mismatch on %q: ref=%v build=%v", data, refErr, err)
+	}
+	if err != nil {
+		return
+	}
+	if err := validate(tp); err != nil {
+		t.Fatalf("validate %q: %v", data, err)
+	}
+	if got := tp.Materialize(); !reflect.DeepEqual(got, ref) {
+		t.Fatalf("materialize mismatch on %q:\n got %#v\nwant %#v", data, got, ref)
+	}
+	sameWalk(t, tp.Root(), MapInput(ref), "$")
+}
+
+// sameWalk walks both implementations through the Node API and compares everything observable.
+func sameWalk(t testing.TB, a, b Node, path string) {
+	t.Helper()
+	if a.Kind() != b.Kind() || a.Len() != b.Len() {
+		t.Fatalf("%s: kind/len %v/%d vs %v/%d", path, a.Kind(), a.Len(), b.Kind(), b.Len())
+	}
+	av, aok := a.Scalar()
+	bv, bok := b.Scalar()
+	if aok != bok || !reflect.DeepEqual(av, bv) {
+		t.Fatalf("%s: scalar %#v/%v vs %#v/%v", path, av, aok, bv, bok)
+	}
+	if path == "$" && !reflect.DeepEqual(a.Materialize(), b.Materialize()) {
+		t.Fatalf("%s: materialize differs", path)
+	}
+	if sp, ok := a.(Spanner); ok && verifySpans && len(path) < 200 && (a.Kind() == KindObject || a.Kind() == KindArray) {
+		raw, ok := sp.Span()
+		if !ok {
+			t.Fatalf("%s: container has no span", path)
+		}
+		if v, err := refDecode(raw); err != nil || !reflect.DeepEqual(v, b.Materialize()) {
+			t.Fatalf("%s: span %.80q does not decode to the node (%v)", path, raw, err)
+		}
+	}
+	switch a.Kind() {
+	case KindObject:
+		var ak, bk []string
+		a.Keys(func(k string) bool { ak = append(ak, k); return true })
+		b.Keys(func(k string) bool { bk = append(bk, k); return true })
+		if !slices.Equal(ak, bk) || !slices.IsSorted(ak) {
+			t.Fatalf("%s: keys %q vs %q", path, ak, bk)
+		}
+		for _, k := range ak {
+			ac, ok1 := a.Get(k)
+			bc, ok2 := b.Get(k)
+			if !ok1 || !ok2 {
+				t.Fatalf("%s: Get(%q) missing %v %v", path, k, ok1, ok2)
+			}
+			sameWalk(t, ac, bc, path+"."+k)
+		}
+		if _, ok := a.Get("\x00absent\xff"); ok {
+			t.Fatalf("%s: phantom key", path)
+		}
+	case KindArray:
+		for i := 0; i < a.Len(); i++ {
+			sameWalk(t, a.At(i), b.At(i), fmt.Sprintf("%s[%d]", path, i))
+		}
+		if a.At(-1) != nil || a.At(a.Len()) != nil {
+			t.Fatalf("%s: At out of range not nil", path)
+		}
+	}
+}
+
+func TestSeeds(t *testing.T) {
+	for _, s := range seeds {
+		check(t, []byte(s))
+	}
+}
+
+func TestDuplicateKeysLastWins(t *testing.T) {
+	tp, err := Build([]byte(`{"a":1,"b":0,"a":{"x":[1]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tp.Root().Len() != 2 {
+		t.Fatalf("len=%d", tp.Root().Len())
+	}
+	a, _ := tp.Root().Get("a")
+	if a.Kind() != KindObject {
+		t.Fatalf("first duplicate won")
+	}
+}
+
+func TestBigNumbersKeepLiteral(t *testing.T) {
+	tp, _ := Build([]byte(`[18446744073709551616, 1.000000000000000000001, -0, 1E+2]`))
+	var got []string
+	for i := 0; i < 4; i++ {
+		v, _ := tp.Root().At(i).Scalar()
+		got = append(got, string(v.(json.Number)))
+	}
+	if !slices.Equal(got, []string{"18446744073709551616", "1.000000000000000000001", "-0", "1E+2"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestDeepNestingMatchesDecoderLimit(t *testing.T) {
+	for _, d := range []int{1, 100, 9999, 10000, 10001, 20000} {
+		check(t, []byte(strings.Repeat("[", d)+strings.Repeat("]", d)))
+	}
+}
+
+func TestEmptyIsInvalid(t *testing.T) {
+	if _, err := Build(nil); !errors.Is(err, ErrInvalidJSON) {
+		t.Fatal(err)
+	}
+}
+
+func TestLargeArrayIndexAndObject(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString(`{"rows":[`)
+	for i := 0; i < 1000; i++ {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		fmt.Fprintf(&sb, `{"k%03d":%d,"s":"v\n%d"}`, 999-i, i, i)
+	}
+	sb.WriteString(`],"stdout":"hi"}`)
+	check(t, []byte(sb.String()))
+}
+
+// genJSON builds random documents including nasty keys and strings.
+func genJSON(r *rand.Rand, depth int, sb *strings.Builder) {
+	str := func() {
+		pool := []string{"a", "b", "ab", "é", "\\n", "\\u00e9", "\\ud83d\\ude00", "\\ud800", "\xff", "\\\"", "k", ""}
+		sb.WriteByte('"')
+		for n := r.Intn(4); n > 0; n-- {
+			sb.WriteString(pool[r.Intn(len(pool))])
+		}
+		sb.WriteByte('"')
+	}
+	switch k := r.Intn(8); {
+	case k < 2 && depth > 0:
+		sb.WriteByte('{')
+		for n := r.Intn(6); n > 0; n-- {
+			str()
+			sb.WriteByte(':')
+			genJSON(r, depth-1, sb)
+			if n > 1 {
+				sb.WriteByte(',')
+			}
+		}
+		sb.WriteByte('}')
+	case k < 4 && depth > 0:
+		sb.WriteByte('[')
+		for n := r.Intn(40); n > 0; n-- {
+			genJSON(r, depth-1, sb)
+			if n > 1 {
+				sb.WriteByte(',')
+			}
+		}
+		sb.WriteByte(']')
+	case k == 5:
+		fmt.Fprintf(sb, "%d", r.Int63()-r.Int63())
+	case k == 6:
+		sb.WriteString([]string{"true", "false", "null", "1.5e10", "-0.0"}[r.Intn(5)])
+	default:
+		str()
+	}
+}
+
+func TestRandomDifferential(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	for i := 0; i < 3000; i++ {
+		var sb strings.Builder
+		genJSON(r, 4, &sb)
+		check(t, []byte(sb.String()))
+	}
+}
+
+func FuzzTapeDifferential(f *testing.F) {
+	for _, s := range seeds {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) { check(t, data) })
+}
+
+// Microbenchmark, not a result: shape of a small attestor body vs a big one.
+func BenchmarkBuild(b *testing.B) {
+	for _, rows := range []int{10, 100000} {
+		var sb strings.Builder
+		sb.WriteString(`{"stdout":"x","trace":[`)
+		for i := 0; i < rows; i++ {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			fmt.Fprintf(&sb, `{"pid":%d,"path":"/usr/lib/x%d.so","digest":{"sha256":"%064d"}}`, i, i, i)
+		}
+		sb.WriteString(`]}`)
+		src := []byte(sb.String())
+		b.Run(fmt.Sprintf("tape/rows=%d/%dB", rows, len(src)), func(b *testing.B) {
+			b.SetBytes(int64(len(src)))
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				tp, _ := Build(src)
+				if i == 0 {
+					b.ReportMetric(float64(tp.Bytes())/float64(len(src)), "tape/src")
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("decode/rows=%d", rows), func(b *testing.B) {
+			b.SetBytes(int64(len(src)))
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_, _ = refDecode(src)
+			}
+		})
+	}
+}
+
+func TestRecordOffsetsDoNotWrapAtTheSourceBound(t *testing.T) {
+	// A source at MaxSourceLen can hold MaxSourceLen one-byte records; the
+	// word offset of the last one must not wrap a uint32.
+	last := uint32(MaxSourceLen)
+	if got := ro(last); got != int(last)*recWords || got < 0 {
+		t.Fatalf("ro(%d) = %d", last, got)
+	}
+	if int64(MaxSourceLen)*recWords > int64(^uint(0)>>1) {
+		t.Fatal("MaxSourceLen times recWords does not fit an int on this platform")
+	}
+}
+
+func TestSparseTapeDoesNotPinASourceSizedAllocation(t *testing.T) {
+	big := []byte(`"` + strings.Repeat("a", 4<<20) + `"`)
+	tp, err := Build(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tp.Bytes() > 1<<10 {
+		t.Fatalf("a one-record tape holds %d bytes", tp.Bytes())
+	}
+}
