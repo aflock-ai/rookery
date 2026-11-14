@@ -131,6 +131,11 @@ const (
 	BornHookDropNlink  = "fexit/drop_nlink"
 	BornHookClearNlink = "fexit/clear_nlink"
 	BornHookSetNlink   = "fexit/set_nlink"
+	// BornHookVMAccess counts process_vm_readv and process_vm_writev by a
+	// build task on a task outside the build (born_stats.vm_cross). It is not
+	// a ledger hook: its absence or a miss leaves the ledger's mode alone and
+	// makes the memory-cross-process gap uncounted (MemoryAccessObserved).
+	BornHookVMAccess = "fexit/mm_access"
 )
 
 // bornHookOrder is the order writersMode checks the hooks in, so the Reason
@@ -154,6 +159,7 @@ var bornTaintHooks = []bornTaintHook{
 	{BornHookDropNlink, "fexit_drop_nlink", "drop_nlink", 1},
 	{BornHookClearNlink, "fexit_clear_nlink", "clear_nlink", 1},
 	{BornHookSetNlink, "fexit_set_nlink", "set_nlink", 2},
+	{BornHookVMAccess, "fexit_mm_access", "mm_access", 2},
 }
 
 // bornKprobeTwins are the kprobe programs that replace a ledger hook's fentry
@@ -352,6 +358,17 @@ type WritersCapture struct {
 	// counts receipts, so Received is a measurement. Otherwise a build task
 	// may have read a file it received and nothing counted it.
 	ReceiptsObserved bool
+	// MemoryCrossProcess counts process_vm_readv and process_vm_writev calls
+	// a build task made, and the kernel granted, on a task outside the build:
+	// bytes copied to or from another address space with no open.
+	// MemoryCrossCounted says the loaded object counts them at all
+	// (born_stats.vm_cross).
+	MemoryCrossProcess uint64
+	MemoryCrossCounted bool
+	// MemoryAccessObserved: the mm_access hook ran on every call (attached,
+	// the kernel reports its recursion misses and they are zero) and the
+	// object counts them, so MemoryCrossProcess is a measurement.
+	MemoryAccessObserved bool
 }
 
 // pruneBornHooks deletes from spec each taint program whose target the kernel
@@ -486,6 +503,7 @@ func (c *Consumer) WritersCapture() WritersCapture {
 		w.HookMisses[h] = n
 	}
 	w.MissesMeasured = kernelReportsRecursionMisses()
+	vmMisses, vmMeasured := c.vmAccessMisses()
 	if err := c.readBornStats(&w); err != nil {
 		w.Mode, w.Reason = WritersModeOff, "read born_stats: "+err.Error()
 		return w
@@ -495,6 +513,10 @@ func (c *Consumer) WritersCapture() WritersCapture {
 	_, recvAttached := c.bornProgs[BornHookReceive]
 	recvMisses, recvMeasured := w.HookMisses[BornHookReceive]
 	w.ReceiptsObserved = recvAttached && recvMeasured && w.MissesMeasured && recvMisses == 0 && w.ReceivedCounted
+	w.MemoryAccessObserved = vmMeasured && w.MissesMeasured && vmMisses == 0 && w.MemoryCrossCounted
+	if vmMeasured {
+		w.HookMisses[BornHookVMAccess] = vmMisses
+	}
 	if c.bornCfgErr != "" {
 		// Without PF_IO_WORKER's bit the program would take an io_uring
 		// worker for a lineage task: fail closed.
@@ -607,8 +629,9 @@ func (c *Consumer) readBornStats(w *WritersCapture) error {
 
 // decodeBornStats reads struct born_stats {overflow, births, eexist,
 // taint_open, taint_recv, taint_trunc, race_taint, lineage_miss, taint_perm,
-// taint_ioctl, deaths, fence, fenced, lineage_recv} into w; an object without
-// lineage_recv leaves ReceivedCounted false.
+// taint_ioctl, deaths, fence, fenced, lineage_recv, vm_cross} into w; an
+// object without lineage_recv leaves ReceivedCounted false, and one without
+// vm_cross MemoryCrossCounted.
 func decodeBornStats(b []byte, w *WritersCapture) error {
 	if len(b) < 8*bornStatsFields {
 		return fmt.Errorf("born_stats value is %d bytes, want at least %d", len(b), 8*bornStatsFields)
@@ -620,11 +643,31 @@ func decodeBornStats(b []byte, w *WritersCapture) error {
 	if len(b) >= 8*(bornStatsReceivedIndex+1) {
 		w.Received, w.ReceivedCounted = binary.NativeEndian.Uint64(b[8*bornStatsReceivedIndex:]), true
 	}
+	if len(b) >= 8*(bornStatsVMCrossIndex+1) {
+		w.MemoryCrossProcess, w.MemoryCrossCounted = binary.NativeEndian.Uint64(b[8*bornStatsVMCrossIndex:]), true
+	}
 	return nil
+}
+
+// vmAccessMisses is the mm_access hook's recursion_misses; measured is false
+// when the hook is not attached or its stats cannot be read.
+func (c *Consumer) vmAccessMisses() (misses uint64, measured bool) {
+	prog := c.bornProgs[BornHookVMAccess]
+	if prog == nil {
+		return 0, false
+	}
+	st, err := prog.Stats()
+	if err != nil {
+		return 0, false
+	}
+	return st.RecursionMisses, true
 }
 
 // bornStatsReceivedIndex is struct born_stats's lineage_recv, in u64 words.
 const bornStatsReceivedIndex = bornStatsFields + 2
+
+// bornStatsVMCrossIndex is struct born_stats's vm_cross, in u64 words.
+const bornStatsVMCrossIndex = bornStatsReceivedIndex + 1
 
 // bornKey is struct born_key {u64 ino; u32 dev; u32 gen} with dev in the
 // kernel's s_dev encoding; dev is the stat encoding OpenatEvent.Dev carries.

@@ -452,7 +452,9 @@ func TestDeriveTraceCoverage_IdentityOnlyProductsAreOutsiderUnguarded(t *testing
 }
 
 // observedReceipts is the writers capture of an eBPF run whose receive hook
-// ran on every receipt and counted none: no files-received gap.
+// ran on every receipt and counted none, and whose mm_access hook ran on
+// every cross-process memory access and counted none: no files-received and
+// no memory-cross-process gap.
 func observedReceipts() *CaptureDiagnostics {
-	return &CaptureDiagnostics{Writers: &WritersDiagnostics{ReceiptsObserved: true}}
+	return &CaptureDiagnostics{Writers: &WritersDiagnostics{ReceiptsObserved: true, MemoryAccessObserved: true}}
 }

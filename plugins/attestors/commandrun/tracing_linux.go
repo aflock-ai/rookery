@@ -265,6 +265,12 @@ type ptraceContext struct {
 	// files those calls added (passExit). The files-received gap.
 	passTables    map[int]map[int]fdFile
 	filesReceived uint64
+	// pendingVM holds each process_vm_readv or process_vm_writev call's
+	// target from its entry stop to its exit stop; memoryCrossProcess counts
+	// the calls that moved bytes to or from a process outside the trace
+	// (ptrace_vm_access_linux.go). The memory-cross-process gap.
+	pendingVM          map[int]pendingVMAccess
+	memoryCrossProcess uint64
 	// pendingPathOps holds a rename's or unlink's names from its entry stop until its
 	// exit stop: it is recorded there, and only if the kernel succeeded.
 	pendingPathOps map[int]pendingPathOp
@@ -748,8 +754,11 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	// Likewise every passing call no exit stop resolved, before the count
 	// is read: a survivor reaped above may have been inside one.
 	pctx.drainPassesInFlight()
+	// And every process_vm_readv or writev no exit stop resolved.
+	pctx.drainVMAccessInFlight()
 	pctx.flushHashFailedReads()
 	r.ptraceFilesReceived = pctx.filesReceived
+	r.ptraceMemoryCrossProcess = pctx.memoryCrossProcess
 	r.ptraceClonesUntraced = pctx.clonesUntraced
 	r.ptraceSetIDBrokered = pctx.setIDBrokered
 
@@ -1559,7 +1568,8 @@ func exitRecords(regs unix.PtraceRegs) bool {
 		unix.SYS_SENDFILE, unix.SYS_SPLICE, unix.SYS_COPY_FILE_RANGE,
 		sysMmap, unix.SYS_CLONE, unix.SYS_CLONE3,
 		unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER,
-		unix.SYS_RECVMSG, unix.SYS_RECVMMSG, unix.SYS_PIDFD_GETFD, sysSocketcall:
+		unix.SYS_RECVMSG, unix.SYS_RECVMMSG, unix.SYS_PIDFD_GETFD, sysSocketcall,
+		unix.SYS_PROCESS_VM_READV, unix.SYS_PROCESS_VM_WRITEV:
 		return true
 	}
 	return false
@@ -1583,6 +1593,8 @@ func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
 		p.handleMapExit(pid, regs)
 	case unix.SYS_CLONE, unix.SYS_CLONE3:
 		p.noteCloneExit(pid, regs)
+	case unix.SYS_PROCESS_VM_READV, unix.SYS_PROCESS_VM_WRITEV:
+		p.vmAccessExit(pid, getSyscallReturn(regs))
 	}
 }
 
@@ -2549,6 +2561,10 @@ func (p *ptraceContext) handleSyscall(pid int, regs unix.PtraceRegs) error { //n
 		p.ioUringEntry(pid, regs, unix.ENOSYS)
 	case unix.SYS_RECVMSG, unix.SYS_RECVMMSG, unix.SYS_PIDFD_GETFD, sysSocketcall:
 		p.notePassEntry(pid)
+	case unix.SYS_PROCESS_VM_READV, unix.SYS_PROCESS_VM_WRITEV:
+		// process_vm_readv(pid, ...): bytes copied from another address
+		// space, with no open and no read of any file (#18055).
+		p.vmAccessEntry(pid, int(int32(argArray[0]))) //nolint:gosec // a pid_t register
 	case sysMmap:
 		// Mapping a ring's queues is the one step every use of a ring takes,
 		// SQPOLL included, however the descriptor arrived (#15627).
@@ -4292,6 +4308,7 @@ func (p *ptraceContext) markReaped(tid int) {
 	delete(p.attachStopTaken, tid)
 	delete(p.ioUringSkipped, tid)
 	p.resolvePassInFlight(tid)
+	p.vmTargetReaped(tid)
 }
 
 // resumeSignal is the signal a stopped tracee is resumed with. Only a

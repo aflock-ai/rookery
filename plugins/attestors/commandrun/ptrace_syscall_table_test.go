@@ -46,9 +46,13 @@ func TestPtraceUntracedGapNamesUnrecordedMutations(t *testing.T) {
 		}
 	}
 	// The mutations the brief called out by name, so a deletion from the table
-	// fails here and not only in review.
+	// fails here and not only in review. process_vm_writev left the list when
+	// it got a handler (#18055): into a process outside the trace it is the
+	// memory-cross-process gap, and into one of the build it can only reach a
+	// file through a shared mapping of a descriptor open for writing, which
+	// that process's mmap recorded whatever its prot (handleMapExit).
 	for _, want := range []string{"truncate", "ftruncate", "fallocate", "symlink", "mknod",
-		"utimensat", "setxattr", "chown", "FICLONE", "process_vm_writev"} {
+		"utimensat", "setxattr", "chown", "FICLONE"} {
 		if !strings.Contains(g.Detail, want) {
 			t.Errorf("the %s gap does not name %s: %q", GapSyscallsUntraced, want, g.Detail)
 		}

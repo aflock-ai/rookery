@@ -234,6 +234,18 @@ func TestDecodeBornStats(t *testing.T) {
 			t.Errorf("%d fields: Received %d counted %v", c.n, got.Received, got.ReceivedCounted)
 		}
 	}
+	for _, c := range []struct {
+		n       int
+		counted bool
+	}{{14, false}, {15, true}} { // 15: vm_cross after lineage_recv
+		var got WritersCapture
+		if err := decodeBornStats(enc(c.n), &got); err != nil {
+			t.Fatalf("%d fields: %v", c.n, err)
+		}
+		if got.MemoryCrossCounted != c.counted || (c.counted && got.MemoryCrossProcess != 15) || (!c.counted && got.MemoryCrossProcess != 0) {
+			t.Errorf("%d fields: MemoryCrossProcess %d counted %v", c.n, got.MemoryCrossProcess, got.MemoryCrossCounted)
+		}
+	}
 	var got WritersCapture
 	if err := decodeBornStats(enc(10), &got); err == nil {
 		t.Error("an 80-byte born_stats decoded: it lacks deaths")

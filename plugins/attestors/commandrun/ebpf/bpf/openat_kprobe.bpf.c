@@ -5052,6 +5052,7 @@ struct born_stats {
     __u64 deaths;       // entries marked dead: the inode's last name went, or it was born nameless
     __u64 fence, fenced;
     __u64 lineage_recv; // regular files a build task received (SCM_RIGHTS, pidfd_getfd, seccomp addfd)
+    __u64 vm_cross;     // process_vm_readv/writev by a build task on a task outside the build
 };
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -5532,6 +5533,35 @@ SEC("fentry/security_file_receive")
 int BPF_PROG(fentry_security_file_receive, struct file *file)
 {
     return born_on_receive(file);
+}
+
+// process_vm_readv and process_vm_writev copy bytes between two address
+// spaces, a file the other process has mapped included, with no open and no
+// read of any file. Both take the other task's mm with mm_access(task,
+// PTRACE_MODE_ATTACH_REALCREDS), the one caller that passes that mode
+// (/proc/<pid>/mem opens with FSCREDS, pidfd_getfd checks ptrace_may_access
+// with no mm). Each call by a build task (emit_filter) that was granted the
+// mm of a task outside the build is counted (vm_cross), and the trace reports
+// it as the memory-cross-process gap. The target is in the build when it is
+// a watched task (pid and start time, so a reused number is not) and is not
+// cilock itself, which is watched to seed the descent but is the observer.
+#define CILOCK_PTRACE_MODE_ATTACH_REALCREDS 0x12 // PTRACE_MODE_ATTACH | PTRACE_MODE_REALCREDS
+#define CILOCK_MAX_ERRNO 4095
+
+SEC("fexit/mm_access")
+int BPF_PROG(fexit_mm_access, struct task_struct *task, unsigned int mode, struct mm_struct *ret)
+{
+    if (mode != CILOCK_PTRACE_MODE_ATTACH_REALCREDS || !task) return 0;
+    if (!ret || (unsigned long)ret >= (unsigned long)-CILOCK_MAX_ERRNO) return 0;
+    __u32 pid, tgid, ppid;
+    if (!emit_filter(&pid, &tgid, &ppid)) return 0;
+    __u32 zero = 0;
+    __u32 *self_tgid = bpf_map_lookup_elem(&root_parent_tgid, &zero);
+    int cilock = self_tgid && *self_tgid != 0 && BPF_CORE_READ(task, tgid) == *self_tgid;
+    if (!cilock && watched_has_task(task)) return 0;
+    struct born_stats *st = bpf_map_lookup_elem(&born_stats, &zero);
+    BORN_COUNT(st, vm_cross);
+    return 0;
 }
 
 // truncate(2) writes by path with no open: vfs_truncate takes

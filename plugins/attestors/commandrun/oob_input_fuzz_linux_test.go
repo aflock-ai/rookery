@@ -73,14 +73,9 @@ func init() {
 // oobHoles maps "backend/technique" to a tracer hole the fuzzer found that
 // is not fixed yet. A hole that still comes out silent skips naming it;
 // CILOCK_KNOWN_FAILING=1 fails it, to show the hole.
-var oobHoles = map[string]string{
-	// The build reads the outside process's file mapping with
-	// process_vm_readv: no descriptor, no open. ptrace has no handler for
-	// the syscall and eBPF no probe, so nothing counts it (kernel-matrix run
-	// 43549230357, every cell). Counting it needs a gap kind and a probe.
-	"ptrace/shared-mmap-vmreadv": "process_vm_readv is not traced",
-	"ebpf/shared-mmap-vmreadv":   "process_vm_readv is not traced",
-}
+// The process_vm_readv hole (kernel-matrix run 43549230357) is closed by the
+// memory-cross-process gap (#18055).
+var oobHoles = map[string]string{}
 
 // oobTechnique is one way in, and the payload it carries.
 type oobTechnique struct {

@@ -1730,6 +1730,11 @@ type TraceDiagnostics struct {
 	// each descriptor new after the call, or every call whose table could not
 	// be compared. The files-received gap.
 	PtraceFilesReceived uint64 `json:"ptraceFilesReceived,omitempty"`
+	// PtraceMemoryCrossProcess counts process_vm_readv and process_vm_writev
+	// calls under the ptrace tracer that moved bytes to or from a process
+	// outside the traced tree, or whose target could not be shown to be in
+	// it. The memory-cross-process gap.
+	PtraceMemoryCrossProcess uint64 `json:"ptraceMemoryCrossProcess,omitempty"`
 	// PtraceClonesUntraced counts clone and clone3 calls under the ptrace
 	// tracer that returned a child the kernel reported no ptrace event for
 	// (CLONE_UNTRACED): that child and its descendants ran outside the
@@ -2764,6 +2769,8 @@ type CommandRun struct {
 	ptraceIOUringUntraced uint64
 	// ptraceFilesReceived: Diagnostics.PtraceFilesReceived.
 	ptraceFilesReceived uint64
+	// ptraceMemoryCrossProcess: Diagnostics.PtraceMemoryCrossProcess.
+	ptraceMemoryCrossProcess uint64
 	// ptraceClonesUntraced: diagnostics.ptraceClonesUntraced.
 	ptraceClonesUntraced uint64
 	// ptraceSetIDBrokered: diagnostics.ptraceSetIdBrokered.
@@ -5486,6 +5493,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.PtraceIOUringDenied = r.ptraceIOUringDenied
 			r.Summary.Diagnostics.PtraceIOUringUntraced = r.ptraceIOUringUntraced
 			r.Summary.Diagnostics.PtraceFilesReceived = r.ptraceFilesReceived
+			r.Summary.Diagnostics.PtraceMemoryCrossProcess = r.ptraceMemoryCrossProcess
 			r.Summary.Diagnostics.PtraceClonesUntraced = r.ptraceClonesUntraced
 			r.Summary.Diagnostics.PtraceSetIDBrokered = r.ptraceSetIDBrokered
 			// Coverage is derived LAST, from the diagnostics just

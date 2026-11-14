@@ -160,6 +160,13 @@ const (
 	// neither the file nor its bytes; and where receipts were not observed at
 	// all, any may have happened (count 0).
 	GapFilesReceived = "files-received"
+	// GapMemoryCrossProcess: process_vm_readv or process_vm_writev calls a
+	// build process made on a process outside the traced tree. They move
+	// bytes between the two address spaces (a file the other process has
+	// mapped included) with no open and no read of any file, so the trace
+	// records neither the bytes nor where they came from; and where those
+	// calls were not observed at all, any may have happened (count 0).
+	GapMemoryCrossProcess = "memory-cross-process"
 	// GapClockSteppedBack: the wall clock fell behind the monotonic clock
 	// during the run (a step by NTP, chrony or settimeofday). A product is a
 	// file whose mtime is not before the start, so one written after a
@@ -722,6 +729,7 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 		addCount(GapProbeMissesUnmeasured, d.ProbesMissedUnmeasured, unmeasuredWhy)
 		addCount(GapFilesInherited, uint64(len(d.InheritedFiles)), inheritedFilesDetail(d.InheritedFiles))
 		filesReceivedGap(in.Backend, d, add, addCount)
+		memoryCrossProcessGap(in.Backend, d, add, addCount)
 		if d.ClockSteppedBackMs > 0 {
 			add(GapClockSteppedBack, 1, fmt.Sprintf("the wall clock fell %d ms behind the monotonic clock during the run (a step); "+
 				"products are decided by file mtime against the start time, so files written after the step may look older than "+
@@ -978,5 +986,30 @@ func filesReceivedGap(backend string, d TraceDiagnostics, add, addCount func(kin
 			return
 		}
 		addCount(GapFilesReceived, w.FilesReceived, why)
+	}
+}
+
+// memoryCrossProcessGap adds the memory-cross-process gap: each
+// process_vm_readv or process_vm_writev a build process made on a process
+// outside the trace, or, on eBPF where those calls were not observed, one
+// uncounted gap.
+func memoryCrossProcessGap(backend string, d TraceDiagnostics, add, addCount func(kind string, count uint64, detail string)) {
+	const why = "process_vm_readv or process_vm_writev calls a build process made on a process outside the trace: " +
+		"they copy bytes to or from another address space, a file it has mapped included, with no open and no read, " +
+		"so neither the bytes nor their source are in the trace"
+	switch backend {
+	case TraceBackendPtrace:
+		addCount(GapMemoryCrossProcess, d.PtraceMemoryCrossProcess, why)
+	case TraceBackendEBPF:
+		var w *WritersDiagnostics
+		if d.Capture != nil {
+			w = d.Capture.Writers
+		}
+		if w == nil || !w.MemoryAccessObserved {
+			add(GapMemoryCrossProcess, 0, "the eBPF hook on mm_access did not run on every cross-process memory access, so a build "+
+				"process may have read another process's memory (process_vm_readv), which no open records")
+			return
+		}
+		addCount(GapMemoryCrossProcess, w.MemoryCrossProcess, why)
 	}
 }

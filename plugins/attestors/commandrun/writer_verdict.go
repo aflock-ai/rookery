@@ -191,4 +191,11 @@ type WritersDiagnostics struct {
 	// receipt, so the count is a measurement (the files-received gap).
 	FilesReceived    uint64 `json:"filesReceived,omitempty"`
 	ReceiptsObserved bool   `json:"receiptsObserved,omitempty"`
+	// MemoryCrossProcess counts the process_vm_readv and process_vm_writev
+	// calls a build process made on a process outside the build, whatever
+	// the ledger's mode; MemoryAccessObserved says the mm_access hook ran on
+	// every such call, so the count is a measurement (the
+	// memory-cross-process gap).
+	MemoryCrossProcess   uint64 `json:"memoryCrossProcess,omitempty"`
+	MemoryAccessObserved bool   `json:"memoryAccessObserved,omitempty"`
 }

@@ -36,7 +36,7 @@ var ptraceRecordedSyscalls = []string{
 	"io_uring_enter", "io_uring_register", "recvmsg", "recvmmsg", "pidfd_getfd", "socketcall",
 	"mmap", "memfd_create", "ptrace", "mount", "clone", "clone3",
 	"dup3", "dup2", "mprotect", "prctl", "setsid", "setns",
-	"init_module", "finit_module",
+	"init_module", "finit_module", "process_vm_readv", "process_vm_writev",
 }
 
 // unrecordedMutation is a call that changes a file or a process and that no
@@ -69,7 +69,6 @@ var ptraceUnrecordedMutations = []unrecordedMutation{
 	{"removexattr", "removes an extended attribute (also lremovexattr, fremovexattr); no record"},
 	{"chown", "changes owner and group by path (also lchown, fchown, fchownat); no record"},
 	{"FICLONE", "ioctl(FICLONE) and FICLONERANGE share another file's blocks into this one: a write with no write syscall"},
-	{"process_vm_writev", "writes another process's memory, including a mapped file's pages, with no write syscall"},
 }
 
 // ptraceUntracedDetail is the syscalls-untraced gap's text: the prose about
