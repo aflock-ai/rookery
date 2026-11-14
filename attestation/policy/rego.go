@@ -124,6 +124,12 @@ func EvaluateRegoPolicyForPredicateType(attestor attestation.Attestor, predicate
 
 	// Convert the decoded input to OPA terms once; the deny pass and the
 	// missing-field probe both evaluate this value (#19083).
+	if lazyInputEnabled.Load() {
+		if !modulesUseInputWith(policies) {
+			return evaluateLazyRego(ctx, input, policies, attestor.Type(), predicateType)
+		}
+		lazyDebugf("evaluation mode=strict (the policy set uses `with input.<path>`) %s", lazyLabel(attestor.Type(), policies))
+	}
 	parsedInput, err := regoInputValue(attestorData, stepContext, input)
 	if err != nil {
 		return err

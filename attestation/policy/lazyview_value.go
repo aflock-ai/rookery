@@ -76,6 +76,7 @@ func (c *lazyCell) bytes() ([]byte, error) {
 	if c.faults != nil {
 		c.faults.Add(1)
 	}
+	lazyFaulted.Add(1)
 	b, err := c.produce()
 	c.done, c.b, c.err = true, b, err
 	if err == nil {
@@ -101,6 +102,7 @@ func (l lazyBody) MarshalJSON() ([]byte, error) {
 // newLazyBody returns a placeholder over raw bytes. faults, when non-nil,
 // counts the cell's first fault (tests and bench output).
 func newLazyBody(raw []byte, faults *atomic.Int64) lazyBody {
+	lazyCreated.Add(1)
 	sum := sha256.Sum256(raw)
 	return lazyBody{cell: &lazyCell{produce: func() ([]byte, error) { return raw, nil }, faults: faults, id: "raw:" + hex.EncodeToString(sum[:])}}
 }
@@ -109,6 +111,7 @@ func newLazyBody(raw []byte, faults *atomic.Int64) lazyBody {
 // (hydration deferred into the placeholder). id must name every input of
 // produce: two deferred bodies with one id must produce the same bytes.
 func newDeferredBody(id string, produce func() ([]byte, error), faults *atomic.Int64) lazyBody {
+	lazyCreated.Add(1)
 	return lazyBody{cell: &lazyCell{produce: produce, faults: faults, id: "def:" + id}}
 }
 

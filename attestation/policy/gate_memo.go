@@ -74,11 +74,18 @@ func (m *gateMemo) forStep(step string, stepCtx map[string]interface{}) *stepGat
 	// the hash avoids a returned full-document byte slice. The encoder still
 	// buffers a value internally; this is not constant-memory streaming. Its
 	// final newline is deterministic and this memo is verification-local.
-	hasher := sha256.New()
-	if err := json.NewEncoder(hasher).Encode(stepCtx); err != nil {
-		return nil
+	var ctxSum []byte
+	ok := false
+	if lazyInputEnabled.Load() {
+		ctxSum, ok = lazyContextSum(stepCtx) // placeholders are keyed by content id, never forced
 	}
-	ctxSum := hasher.Sum(nil)
+	if !ok {
+		hasher := sha256.New()
+		if err := json.NewEncoder(hasher).Encode(stepCtx); err != nil {
+			return nil
+		}
+		ctxSum = hasher.Sum(nil)
+	}
 	var prefix bytes.Buffer
 	writeFramed(&prefix, []byte(step))
 	writeFramed(&prefix, ctxSum)

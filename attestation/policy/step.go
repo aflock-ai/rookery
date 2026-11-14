@@ -382,6 +382,7 @@ func (p PassedCollection) hydratedCollection() (attestation.Collection, error) {
 	if err != nil {
 		return attestation.Collection{}, err
 	}
+	lazyDebugHydrate("hydratedCollection", p.Collection.Reference)
 	hydrated, _, err := coll.ResolveTraces(p.traceBodies())
 	if err != nil {
 		return attestation.Collection{}, fmt.Errorf("rehydrate %s: %w", p.Collection.Reference, err)
@@ -862,17 +863,15 @@ func buildStepContextNeeded(attestationsFrom []string, resultsByStep map[string]
 			// the retained raw payload; an uncompacted one is returned as
 			// stored. A rehydration failure is treated exactly like the
 			// pre-existing marshal/decode failure modes below: log and skip.
-			coll, err := pc.hydratedCollection()
-			if err != nil {
-				log.Debugf("failed to rehydrate collection %s from step %s for rego context: %v", pc.Collection.Reference, depStep, err)
+			entry, kept, err, skip := passedCollectionContext(pc, stepData, depStep, need)
+			if skip {
 				continue
 			}
-			attestors, kept, err := collectionContextNeeded(coll, stepData, depStep, pc.Collection.Reference, need)
 			if err != nil && ambiguous == nil {
 				ambiguous = err
 			}
 			present = present || kept
-			collections = append(collections, collectionEntry(pc, coll, attestors, depStep, need))
+			collections = append(collections, entry)
 		}
 		// Backward compatibility: a dependency whose passed collections carry no decodable
 		// attestor has never appeared under input.steps, so `not input.steps.<step>` rules
@@ -907,6 +906,30 @@ func uniqueInOrder(names []string) []string {
 		}
 	}
 	return out
+}
+
+// passedCollectionContext is one passed collection's part of buildStepContextNeeded:
+// its .collections entry, whether it kept anything, the first conflict, and skip
+// for a collection that cannot be rehydrated. With page-fault input on, trace
+// skeletons stay unhydrated (lazyview_context.go).
+func passedCollectionContext(pc PassedCollection, stepData map[string]interface{}, depStep string, need *stepsNeed) (entry map[string]interface{}, kept bool, ambiguous error, skip bool) {
+	if lazyInputEnabled.Load() {
+		attestors, kept, name, skip, err := lazyCollectionContextNeeded(pc, stepData, depStep, need, lazyStatsSink)
+		if skip {
+			return nil, false, nil, true
+		}
+		return collectionEntry(pc, attestation.Collection{Name: name}, attestors, depStep, need), kept, err, false
+	}
+	// A gate-compacted collection rehydrates its typed attestors from the
+	// retained raw payload; an uncompacted one is returned as stored. A
+	// rehydration failure is logged and the collection skipped.
+	coll, err := pc.hydratedCollection()
+	if err != nil {
+		log.Debugf("failed to rehydrate collection %s from step %s for rego context: %v", pc.Collection.Reference, depStep, err)
+		return nil, false, nil, true
+	}
+	attestors, kept, err := collectionContextNeeded(coll, stepData, depStep, pc.Collection.Reference, need)
+	return collectionEntry(pc, coll, attestors, depStep, need), kept, err, false
 }
 
 // collectionEntry is one input.steps.<step>.collections element: the fields
@@ -1191,6 +1214,7 @@ func (s Step) gateOneContext(ctx context.Context, collection source.CollectionVe
 	// second gate over the same decoded collection nor serialization ever
 	// sees state hydration left behind.
 	signed := collection
+	lazyDebugHydrate("gate", collection.Reference)
 	hydrated, traceBodies, err := collection.Collection.ResolveTraces(traceLookupFrom(ctx))
 	if err != nil {
 		return gateRejected, PassedCollection{}, RejectedCollection{Collection: compactRejected(signed), Reason: err}

@@ -1,0 +1,149 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package policy
+
+// Measurement aid, off unless CILOCK_PAGEFAULT_DEBUG=1 (stderr, nothing else
+// changes): counts placeholders created and faulted per evaluation, and at each
+// new heap peak (+128 MiB) prints the top in-use allocators by function, so a
+// peak can be attributed without a profile file leaving the container.
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"sort"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+const lazyDebugEnv = "CILOCK_PAGEFAULT_DEBUG"
+
+var (
+	lazyDebug      = os.Getenv(lazyDebugEnv) == "1"
+	lazyCreated    atomic.Int64
+	lazyFaulted    atomic.Int64
+	lazyDebugEvals atomic.Int64
+)
+
+func init() {
+	if lazyDebug {
+		runtime.MemProfileRate = 64 << 10
+		go lazyPeakWatch()
+	}
+}
+
+func lazyDebugf(format string, a ...interface{}) {
+	if lazyDebug {
+		fmt.Fprintf(os.Stderr, "pagefault-debug: "+format+"\n", a...)
+	}
+}
+
+// lazyDebugEval reports one lazy evaluation: what it ran, how many placeholders
+// it faulted, and the process-wide counters.
+func lazyDebugEval(label string, faulted int64, err error) {
+	if !lazyDebug {
+		return
+	}
+	n := lazyDebugEvals.Add(1)
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	lazyDebugf("evaluation %d mode=lazy (no strict fallback) %s faulted=%d err=%v | placeholders created=%d faulted=%d heapInuse=%dMiB", n, label, faulted, err, lazyCreated.Load(), lazyFaulted.Load(), m.HeapInuse>>20)
+}
+
+func lazyPeakWatch() {
+	var peak uint64
+	for {
+		time.Sleep(20 * time.Millisecond)
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		if m.HeapAlloc > peak+128<<20 {
+			peak = m.HeapAlloc
+			lazyDebugf("heap peak %d MiB (sys %d MiB)\n%s", peak>>20, m.Sys>>20, lazyTopInuse(12))
+		}
+	}
+}
+
+// lazyTopInuse aggregates the sampled in-use bytes by the innermost frame
+// outside the runtime ("self") and by every frame on the stack ("cum").
+func lazyTopInuse(n int) string {
+	recs := make([]runtime.MemProfileRecord, 4096)
+	cnt, ok := runtime.MemProfile(recs, false)
+	for !ok {
+		recs = make([]runtime.MemProfileRecord, cnt+64)
+		cnt, ok = runtime.MemProfile(recs, false)
+	}
+	self, cum := map[string]int64{}, map[string]int64{}
+	for _, r := range recs[:cnt] {
+		if b := r.InUseBytes(); b > 0 {
+			lazyAttribute(r.Stack(), b, self, cum)
+		}
+	}
+	return "  self:\n" + lazyTop(self, n) + "  cum:\n" + lazyTop(cum, n)
+}
+
+func lazyAttribute(stack []uintptr, b int64, self, cum map[string]int64) {
+	first := true
+	seen := map[string]bool{}
+	for _, pc := range stack {
+		fn := runtime.FuncForPC(pc)
+		if fn == nil {
+			continue
+		}
+		name := fn.Name()
+		if strings.HasPrefix(name, "runtime.") || strings.HasPrefix(name, "reflect.") {
+			continue
+		}
+		if first {
+			self[name] += b
+			first = false
+		}
+		if !seen[name] {
+			seen[name] = true
+			cum[name] += b
+		}
+	}
+}
+
+func lazyTop(m map[string]int64, n int) string {
+	type kv struct {
+		k string
+		v int64
+	}
+	l := make([]kv, 0, len(m))
+	for k, v := range m {
+		l = append(l, kv{k, v})
+	}
+	sort.Slice(l, func(i, j int) bool { return l[i].v > l[j].v })
+	var sb strings.Builder
+	for i, e := range l {
+		if i >= n {
+			break
+		}
+		fmt.Fprintf(&sb, "    %6d MiB  %s\n", e.v>>20, e.k)
+	}
+	return sb.String()
+}
+
+// lazyDebugHydrate names a typed trace hydration and the heap it ran at, so the
+// callers that still hydrate show up next to the evaluations.
+func lazyDebugHydrate(site, reference string) {
+	if !lazyDebug {
+		return
+	}
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	lazyDebugf("typed ResolveTraces at %s collection=%s heapInuse=%dMiB", site, reference, m.HeapInuse>>20)
+}

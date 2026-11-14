@@ -63,27 +63,30 @@ func TestPageFaultModulesUseInputWith(t *testing.T) {
 // lazyGuard turns that into an error: never an admit, and a refusal when the
 // context is done.
 func TestPageFaultGuardMapsAFailedFaultToAnError(t *testing.T) {
-	boom := newDeferredBody("test/boom", func() ([]byte, error) { return nil, errors.New("hydration failed") }, nil)
-	in, err := lazyInputValue(map[string]interface{}{"steps": map[string]interface{}{"build": map[string]interface{}{"trace": boom}}})
-	require.NoError(t, err)
-	eval := func(ctx context.Context) error {
+	run := func(ctx context.Context, cancelDuringFault context.CancelFunc) error {
+		boom := newDeferredBody("test/boom", func() ([]byte, error) {
+			if cancelDuringFault != nil {
+				cancelDuringFault()
+			}
+			return nil, errors.New("hydration failed")
+		}, nil)
+		in, err := lazyInputValue(map[string]interface{}{"steps": map[string]interface{}{"build": map[string]interface{}{"trace": boom}}})
+		require.NoError(t, err)
 		return lazyGuard(ctx, func() error {
 			_, err := rego.New(rego.ParsedInput(in), rego.Query(`data.p.deny`),
-				rego.Module("p.rego", "package p\ndeny[m] { input.steps.build.trace[_]; m := \"x\" }\n")).Eval(ctx)
+				rego.Module("p.rego", "package p\ndeny[m] { input.steps.build.trace[_]; m := \"x\" }\n")).Eval(context.Background())
 			return err
 		})
 	}
-	err = eval(context.Background())
+	err := run(context.Background(), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "page fault")
 	var refused ErrRegoEvaluationRefused
 	require.False(t, errors.As(err, &refused), "a fault under a live context is an error")
 
-	done, cancel := context.WithCancel(context.Background())
-	cancel()
-	in, err = lazyInputValue(map[string]interface{}{"steps": map[string]interface{}{"build": map[string]interface{}{"trace": boom}}})
-	require.NoError(t, err)
-	err = eval(done)
+	// The context ends while the fault runs: the failed fault is a refusal.
+	ctx, cancel := context.WithCancel(context.Background())
+	err = run(ctx, cancel)
 	require.ErrorAs(t, err, &refused)
 	require.Equal(t, "cancelled", refused.Code)
 }

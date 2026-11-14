@@ -157,6 +157,7 @@ type staticRead struct {
 // resolves; an empty object has no key a computed lookup could find, so it
 // does not.
 func everyBindingResolves(cur interface{}, rest ast.Ref) bool {
+	cur = forcePlaceholder(cur)
 	if len(rest) == 0 {
 		return true
 	}
@@ -181,6 +182,7 @@ func everyBindingResolves(cur interface{}, rest ast.Ref) bool {
 }
 
 func everyChild(cur interface{}, rest ast.Ref) bool {
+	cur = forcePlaceholder(cur)
 	var children []interface{}
 	switch c := cur.(type) {
 	case map[string]interface{}:

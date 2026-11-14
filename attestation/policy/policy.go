@@ -1122,7 +1122,9 @@ func (p Policy) verifyStepsRound(ctx context.Context, vo *verifyOptions, trustBu
 			}
 			// Convert input.steps to OPA terms once for this step instead of once
 			// per attestor evaluation (#19083).
-			stepCtx = withPreparedSteps(stepCtx)
+			if !lazyInputEnabled.Load() {
+				stepCtx = withPreparedSteps(stepCtx)
+			}
 			// Gate verdicts replay across fixed-point rounds while this step's
 			// context is unchanged (gateMemo); vo itself when no memo is set.
 			gateVO := vo.withChainedSeeds(step.Name).withStepGate(step.Name, stepCtx)

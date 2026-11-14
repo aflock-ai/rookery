@@ -141,7 +141,7 @@ def commitOk (o : Options) (c : Collection) : Bool :=
   | some k => !(gitHashes o c).isEmpty && (gitHashes o c).all fun h => lower h == lower k
 
 /-! ## Rego context and the gate (`step.go`)
-  -- cite: attestation/policy/step.go:680-1324 sha256:faf3b56a6e84f5e8d0d5c3e2d234c2f8a1477c682250a019bd582d979462c268
+  -- cite: attestation/policy/step.go:681-1348 sha256:16e26d2aa94d2e9b98346f84776d25e9a4f09675418c1fdc81ac293068f91f12
 -/
 
 /-- What Rego sees besides the attestor: input.steps (dependency name ->
@@ -249,7 +249,7 @@ def extCtx (s : Step) (α : Assign) : List (String × Collection) :=
     every verify whose source cannot name producers or whose policy declares
     no artifactsFrom. A later hop searches a step with extra seeds derived
     from verified consumer materials.
-    -- cite: attestation/policy/policy.go:1033-1203 sha256:71316b2f32a0945168e7d21f31b6efac15a1616347f6b04f1d0dbb73ffb4fa4d
+    -- cite: attestation/policy/policy.go:1034-1206 sha256:489cda8dbd1e1d0659996d595442cbb06d0db0dc170f3b671996ddd2eee70ea0
     -/
 def phaseAsBuilt (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (α : Assign) : State :=

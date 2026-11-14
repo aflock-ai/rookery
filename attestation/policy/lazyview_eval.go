@@ -14,7 +14,29 @@
 
 package policy
 
-import "github.com/open-policy-agent/opa/ast"
+import (
+	"context"
+	"fmt"
+	"os"
+	"sync/atomic"
+
+	"github.com/open-policy-agent/opa/ast"
+)
+
+// lazyInputEnabled is the off-by-default switch for page-fault input. Tests flip
+// it; the EvalBackend seam (regoc) replaces it with the router's decision. While
+// it is false none of this runs and every path is today's.
+var lazyInputEnabled atomic.Bool
+
+// lazyInputEnv turns the switch on for a process, for measurement until the
+// EvalBackend router decides. Unset means off.
+const lazyInputEnv = "CILOCK_PAGEFAULT_INPUT"
+
+func init() {
+	if os.Getenv(lazyInputEnv) == "1" {
+		lazyInputEnabled.Store(true)
+	}
+}
 
 // lazyInputValue converts a native input (the shape buildRegoInput returns,
 // possibly holding lazyBody placeholders) into the OPA value an evaluation
@@ -32,4 +54,64 @@ func lazyInputValue(input interface{}) (ast.Value, error) {
 		return ast.LazyObject(m), nil
 	}
 	return ast.InterfaceToValue(input)
+}
+
+// evaluateLazyRego is the deny pass plus the missing-field probe over ONE lazy
+// input object, built here and used by this evaluation only. A failed fault is
+// an evaluation error (lazyGuard), and the static reads of the probe run over
+// the same placeholders, forcing only what a static ref descends into.
+func evaluateLazyRego(ctx context.Context, input interface{}, policies []RegoPolicy, attestorType, predicateType string) error {
+	return lazyGuardDebug(ctx, lazyLabel(attestorType, policies), func() error {
+		parsed, err := lazyInputValue(input)
+		if err != nil {
+			return err
+		}
+		if err := evaluateRegoInput(ctx, input, policies, attestorType, predicateType, parsed); err != nil {
+			return err
+		}
+		return refuseUndefinedDenyReads(ctx, policies, input, predicateType, parsed)
+	})
+}
+
+// forcePlaceholder returns the decoded value a placeholder stands for, so a
+// static read that descends into one sees what the eager input held. A
+// placeholder that cannot be produced panics with the fault, like a fault inside
+// OPA does: it is only reachable under lazyGuard, which turns it into an
+// evaluation error. Reading it as absent would let a terminal failed field count
+// as resolved.
+func forcePlaceholder(v interface{}) interface{} {
+	lb, ok := v.(lazyBody)
+	if !ok {
+		return v
+	}
+	b, err := lb.cell.bytes()
+	if err != nil {
+		panic(fmt.Errorf("page fault: %w", err))
+	}
+	out, err := decodeJSONValue(b)
+	if err != nil {
+		panic(fmt.Errorf("page fault: %w", err))
+	}
+	return out
+}
+
+// lazyStatsSink counts page faults of the contexts built while it is set. Only
+// tests write it.
+var lazyStatsSink *lazyStats
+
+func lazyGuardDebug(ctx context.Context, label string, eval func() error) error {
+	faultedBefore := lazyFaulted.Load()
+	err := lazyGuard(ctx, eval)
+	lazyDebugEval(label, lazyFaulted.Load()-faultedBefore, err)
+	return err
+}
+
+// lazyLabel names an evaluation for the debug output: the attestor type it
+// evaluates and the policy modules it runs.
+func lazyLabel(attestorType string, policies []RegoPolicy) string {
+	names := make([]string, len(policies))
+	for i, p := range policies {
+		names[i] = p.Name
+	}
+	return fmt.Sprintf("attestor=%s modules=%v", attestorType, names)
 }
