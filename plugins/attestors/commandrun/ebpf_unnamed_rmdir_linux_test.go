@@ -44,7 +44,7 @@ func unnamedOp(op, flags uint32, ret int32) ebpf.FileOpEvent {
 func filesCoverage(p *ptraceContext) *TraceCoverage {
 	return deriveTraceCoverage(traceCoverageInput{Backend: TraceBackendEBPF, Fanotify: fanotifyOutcome{State: fanotifyActive},
 		Diagnostics: TraceDiagnostics{EBPFNamesUnverified: p.ebpfNamesUnverified, EBPFUnnamedRmdirs: p.ebpfUnnamedRmdirs,
-			OpenWitnessAttached: true}})
+			OpenWitnessAttached: true, Capture: observedReceipts()}})
 }
 
 func TestEBPFUnnamedRmdirIsCountedNotAFilesGap(t *testing.T) {

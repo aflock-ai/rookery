@@ -128,6 +128,10 @@ func (p *ptraceContext) notePassEntry(pid int) {
 		p.pendingPasses = make(map[int]bool)
 	}
 	p.pendingPasses[pid] = len(p.fdMutationsInFlight(pid)) > 0
+	if p.passTables == nil {
+		p.passTables = make(map[int]map[int]fdFile)
+	}
+	p.passTables[pid] = regularFDs(pid)
 }
 
 // passExit handles the exit stop of a descriptor-passing call. Its return is
@@ -136,10 +140,85 @@ func (p *ptraceContext) notePassEntry(pid int) {
 // an error return proves nothing was installed.
 func (p *ptraceContext) passExit(pid int) {
 	dirty, entered := p.pendingPasses[pid]
+	before := p.passTables[pid]
 	delete(p.pendingPasses, pid)
+	delete(p.passTables, pid)
 	if p.passMayHaveLandedARing(pid, dirty, entered) {
 		p.ioUringUntraced++
 	}
+	p.filesReceived += filesPassedIn(before, regularFDs(pid), entered, dirty)
+}
+
+// fdStat stats a /proc/<pid>/fd entry (a test replaces it).
+var fdStat = unix.Stat
+
+// fdFile is a regular file a descriptor names, by device and inode number.
+type fdFile struct{ dev, ino uint64 }
+
+// regularFDs is the regular files pid's descriptor table holds, by
+// descriptor; nil when the table cannot be read.
+func regularFDs(pid int) map[int]fdFile {
+	dir := fmt.Sprintf("/proc/%d/fd", pid)
+	d, err := os.Open(dir)
+	if err != nil {
+		return nil
+	}
+	names, err := d.Readdirnames(-1)
+	// The directory's own descriptor is in the list when pid is this
+	// process (a test), and is closed below: it is no descriptor of the
+	// task's.
+	own := -1
+	if pid == os.Getpid() {
+		own = int(d.Fd()) //nolint:gosec // a descriptor number
+	}
+	_ = d.Close()
+	if err != nil {
+		return nil
+	}
+	out := make(map[int]fdFile, len(names))
+	for _, name := range names {
+		fd, err := strconv.Atoi(name)
+		if err != nil || fd == own {
+			continue
+		}
+		var st unix.Stat_t
+		if fdStat(dir+"/"+name, &st) != nil {
+			// Closed after the directory read, or unreadable: what it named
+			// is unknown, never "no regular file" (Codex on #19606).
+			return nil
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFREG {
+			continue
+		}
+		out[fd] = fdFile{uint64(st.Dev), st.Ino} //nolint:unconvert // Dev's width differs by arch
+	}
+	return out
+}
+
+// filesPassedIn is how many regular files a descriptor-passing call may have
+// handed the task: each descriptor naming a regular file after the call that
+// named no file, or another one, before it. A call whose entry was not seen
+// or whose table could not be read either side counts one: a received file
+// cannot be ruled out. So does a dirty call (a task sharing the table entered
+// a close, close_range, dup2 or dup3 during it, or had one in flight at its
+// entry): that task could have read a received file and closed it before the
+// exit read the table (Codex on #19606). A task sharing the table that opened
+// a file meanwhile is counted too; that leaves coverage incomplete, never a
+// receipt missed.
+func filesPassedIn(before, after map[int]fdFile, entered, dirty bool) uint64 {
+	if !entered || before == nil || after == nil {
+		return 1
+	}
+	var n uint64
+	for fd, f := range after {
+		if b, ok := before[fd]; !ok || b != f {
+			n++
+		}
+	}
+	if dirty && n == 0 {
+		return 1
+	}
+	return n
 }
 
 // passMayHaveLandedARing decides, at the exit stop of a descriptor-passing
@@ -187,5 +266,30 @@ func (p *ptraceContext) countInheritedRings(pid int) {
 		if fd, err := strconv.Atoi(e.Name()); err == nil && p.isIOUringFD(pid, fd) {
 			p.ioUringUntraced++
 		}
+	}
+}
+
+// resolvePassInFlight runs when tid is gone without reaching its
+// descriptor-passing call's exit stop: reaped, replaced by a sibling's exec,
+// or still inside the call when the trace ends. recvmmsg can install one
+// received file and block for the next message while a sibling reads the
+// file and calls exit_group, which skips the exit stop (Codex on #19606).
+// The table after the call is never read, so the call counts the receipt it
+// cannot rule out, once: it may report a file that was never received, and
+// never misses one.
+func (p *ptraceContext) resolvePassInFlight(tid int) {
+	if _, inside := p.pendingPasses[tid]; !inside {
+		return
+	}
+	delete(p.pendingPasses, tid)
+	delete(p.passTables, tid)
+	p.filesReceived++
+}
+
+// drainPassesInFlight resolves every passing call still open when the trace
+// ends (resolvePassInFlight).
+func (p *ptraceContext) drainPassesInFlight() {
+	for tid := range p.pendingPasses {
+		p.resolvePassInFlight(tid)
 	}
 }

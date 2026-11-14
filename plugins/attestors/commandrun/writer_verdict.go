@@ -185,4 +185,10 @@ type WritersDiagnostics struct {
 	// was seen writing: not credited, so they stay in opens-unhashed. The
 	// credit stands on an observed write, never on the birth alone.
 	WriteUnobserved uint64 `json:"writeUnobserved,omitempty"`
+	// FilesReceived counts the regular files a build process received a
+	// descriptor of (SCM_RIGHTS, pidfd_getfd, seccomp addfd), whatever the
+	// ledger's mode; ReceiptsObserved says the receive hook ran on every
+	// receipt, so the count is a measurement (the files-received gap).
+	FilesReceived    uint64 `json:"filesReceived,omitempty"`
+	ReceiptsObserved bool   `json:"receiptsObserved,omitempty"`
 }

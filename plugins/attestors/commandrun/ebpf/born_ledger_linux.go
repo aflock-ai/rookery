@@ -340,6 +340,18 @@ type WritersCapture struct {
 	// entries marked dead (the inode's last name went, or it was born
 	// nameless).
 	Births, EExist, TaintOpen, TaintRecv, TaintTrunc, RaceTaint, LineageMiss, TaintPerm, TaintIoctl, Deaths uint64
+	// Received counts the regular files a build task (or a watched task whose
+	// lineage could not be read) received a descriptor of: SCM_RIGHTS,
+	// pidfd_getfd, seccomp addfd. Its reads through that descriptor make no
+	// open, so the trace has no record of them. ReceivedCounted says the
+	// loaded object counts them at all (born_stats.lineage_recv).
+	Received        uint64
+	ReceivedCounted bool
+	// ReceiptsObserved: the receive hook ran on every receipt (attached, the
+	// kernel reports its recursion misses and they are zero) and the object
+	// counts receipts, so Received is a measurement. Otherwise a build task
+	// may have read a file it received and nothing counted it.
+	ReceiptsObserved bool
 }
 
 // pruneBornHooks deletes from spec each taint program whose target the kernel
@@ -478,6 +490,11 @@ func (c *Consumer) WritersCapture() WritersCapture {
 		w.Mode, w.Reason = WritersModeOff, "read born_stats: "+err.Error()
 		return w
 	}
+	// Receipts are counted whatever the ledger's mode: without PF_IO_WORKER's
+	// bit an io_uring worker counts as the build's, which counts more.
+	_, recvAttached := c.bornProgs[BornHookReceive]
+	recvMisses, recvMeasured := w.HookMisses[BornHookReceive]
+	w.ReceiptsObserved = recvAttached && recvMeasured && w.MissesMeasured && recvMisses == 0 && w.ReceivedCounted
 	if c.bornCfgErr != "" {
 		// Without PF_IO_WORKER's bit the program would take an io_uring
 		// worker for a lineage task: fail closed.
@@ -590,7 +607,8 @@ func (c *Consumer) readBornStats(w *WritersCapture) error {
 
 // decodeBornStats reads struct born_stats {overflow, births, eexist,
 // taint_open, taint_recv, taint_trunc, race_taint, lineage_miss, taint_perm,
-// taint_ioctl, deaths, ...} into w.
+// taint_ioctl, deaths, fence, fenced, lineage_recv} into w; an object without
+// lineage_recv leaves ReceivedCounted false.
 func decodeBornStats(b []byte, w *WritersCapture) error {
 	if len(b) < 8*bornStatsFields {
 		return fmt.Errorf("born_stats value is %d bytes, want at least %d", len(b), 8*bornStatsFields)
@@ -598,8 +616,15 @@ func decodeBornStats(b []byte, w *WritersCapture) error {
 	for i, f := range []*uint64{&w.Overflow, &w.Births, &w.EExist, &w.TaintOpen, &w.TaintRecv, &w.TaintTrunc, &w.RaceTaint, &w.LineageMiss, &w.TaintPerm, &w.TaintIoctl, &w.Deaths} {
 		*f = binary.NativeEndian.Uint64(b[8*i:])
 	}
+	// lineage_recv follows the two fence words.
+	if len(b) >= 8*(bornStatsReceivedIndex+1) {
+		w.Received, w.ReceivedCounted = binary.NativeEndian.Uint64(b[8*bornStatsReceivedIndex:]), true
+	}
 	return nil
 }
+
+// bornStatsReceivedIndex is struct born_stats's lineage_recv, in u64 words.
+const bornStatsReceivedIndex = bornStatsFields + 2
 
 // bornKey is struct born_key {u64 ino; u32 dev; u32 gen} with dev in the
 // kernel's s_dev encoding; dev is the stat encoding OpenatEvent.Dev carries.

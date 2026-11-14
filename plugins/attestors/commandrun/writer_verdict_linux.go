@@ -37,7 +37,7 @@ func applyWriterVerdicts(procs map[int]*ProcessInfo, cap ebpf.WritersCapture,
 		BornOverflow: cap.Overflow, Births: cap.Births, ReusedKeys: cap.EExist,
 		TaintOpens: cap.TaintOpen, TaintReceives: cap.TaintRecv, TaintTruncates: cap.TaintTrunc,
 		RaceTaints: cap.RaceTaint, LineageMisses: cap.LineageMiss, TaintPermissions: cap.TaintPerm,
-		TaintIoctls: cap.TaintIoctl,
+		TaintIoctls: cap.TaintIoctl, FilesReceived: cap.Received, ReceiptsObserved: cap.ReceiptsObserved,
 	}
 	healthy := cap.Mode == ebpf.WritersModeBornLedger
 	// One ledger read per inode: the unhashed opens and the per-path views

@@ -222,6 +222,18 @@ func TestDecodeBornStats(t *testing.T) {
 			t.Errorf("%d fields: decoded %+v", n, got)
 		}
 	}
+	for _, c := range []struct {
+		n       int
+		counted bool
+	}{{13, false}, {14, true}} { // 14: lineage_recv after the fence words
+		var got WritersCapture
+		if err := decodeBornStats(enc(c.n), &got); err != nil {
+			t.Fatalf("%d fields: %v", c.n, err)
+		}
+		if got.ReceivedCounted != c.counted || (c.counted && got.Received != 14) || (!c.counted && got.Received != 0) {
+			t.Errorf("%d fields: Received %d counted %v", c.n, got.Received, got.ReceivedCounted)
+		}
+	}
 	var got WritersCapture
 	if err := decodeBornStats(enc(10), &got); err == nil {
 		t.Error("an 80-byte born_stats decoded: it lacks deaths")

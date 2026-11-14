@@ -96,6 +96,7 @@ var gapDimensionTable = map[string]gapDimensionEntry{
 	GapOpensUnrecorded:             {dimsFiles, "the build opened files the tracer did not record"},
 	GapOpensUnwitnessed:            {dimsFiles, "no witness counted opens outside the hooked open syscalls"},
 	GapFilesInherited:              {dimsFiles, "reads through an inherited descriptor make no open"},
+	GapFilesReceived:               {dimsFiles, "reads through a received descriptor make no open"},
 	GapPathNameRace:                {dimsFiles, "a recorded path named other bytes than the kernel opened"},
 	GapPathNameUnproven:            {dimsFiles, "a file name could not be proven to be the kernel's"},
 	GapPathResolvedAtEntry:         {dimsFiles, "a mutation name was resolved before the kernel's lookup"},

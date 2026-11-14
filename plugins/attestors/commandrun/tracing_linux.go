@@ -259,6 +259,12 @@ type ptraceContext struct {
 	// whether a task sharing their table has mutated it since the entry
 	// (notePassEntry).
 	pendingPasses map[int]bool
+	// passTables holds, for each task inside a descriptor-passing call, the
+	// regular files its descriptor table held at the entry (regularFDs), or
+	// nil when the table could not be read; filesReceived counts the regular
+	// files those calls added (passExit). The files-received gap.
+	passTables    map[int]map[int]fdFile
+	filesReceived uint64
 	// pendingPathOps holds a rename's or unlink's names from its entry stop until its
 	// exit stop: it is recorded there, and only if the kernel succeeded.
 	pendingPathOps map[int]pendingPathOp
@@ -736,6 +742,10 @@ func (r *CommandRun) trace(c *exec.Cmd, actx *attestation.AttestationContext) ([
 	// After the survivors are reaped: every clone no exit stop or event
 	// resolved is counted, the root's included (drainClonesInFlight).
 	pctx.drainClonesInFlight()
+	// Likewise every passing call no exit stop resolved, before the count
+	// is read: a survivor reaped above may have been inside one.
+	pctx.drainPassesInFlight()
+	r.ptraceFilesReceived = pctx.filesReceived
 	r.ptraceClonesUntraced = pctx.clonesUntraced
 	r.ptraceSetIDBrokered = pctx.setIDBrokered
 
@@ -1199,6 +1209,7 @@ func (p *ptraceContext) handleExecEvent(pid int) {
 		// was inside is resolved now, before the exec'ing thread takes its
 		// id and the entry reads as that thread's.
 		p.resolveCloneInFlight(pid)
+		p.resolvePassInFlight(pid)
 		// A non-leader exec takes the leader's tid: the old leader task is gone
 		// without an exit report, and a hash parked under its tid must not
 		// resume whoever holds the tid now.
@@ -4232,7 +4243,7 @@ func (p *ptraceContext) markReaped(tid int) {
 	delete(p.pendingPathOps, tid)
 	delete(p.attachStopTaken, tid)
 	delete(p.ioUringSkipped, tid)
-	delete(p.pendingPasses, tid)
+	p.resolvePassInFlight(tid)
 }
 
 // resumeSignal is the signal a stopped tracee is resumed with. Only a

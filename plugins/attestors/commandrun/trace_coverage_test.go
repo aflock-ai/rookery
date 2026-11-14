@@ -37,7 +37,7 @@ func TestDeriveTraceCoverage_CleanEBPFWithFanotifyLacksOnlyNetworkPaths(t *testi
 	c := deriveTraceCoverage(traceCoverageInput{
 		Backend:     TraceBackendEBPF,
 		Fanotify:    fanotifyOutcome{State: fanotifyActive},
-		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true},
+		Diagnostics: TraceDiagnostics{EBPFSendHookAttached: true, OpenWitnessAttached: true, Capture: observedReceipts()},
 	})
 	if c.Complete || len(c.Gaps) != 1 || c.Gaps[0].Kind != GapNetworkPathsUnobserved || c.Tracer != TraceBackendEBPF {
 		t.Fatalf("clean eBPF+fanotify coverage = %+v, want exactly the %s gap", c, GapNetworkPathsUnobserved)
@@ -449,4 +449,10 @@ func TestDeriveTraceCoverage_IdentityOnlyProductsAreOutsiderUnguarded(t *testing
 			}
 		}
 	}
+}
+
+// observedReceipts is the writers capture of an eBPF run whose receive hook
+// ran on every receipt and counted none: no files-received gap.
+func observedReceipts() *CaptureDiagnostics {
+	return &CaptureDiagnostics{Writers: &WritersDiagnostics{ReceiptsObserved: true}}
 }

@@ -5051,6 +5051,7 @@ struct born_stats {
     __u64 taint_ioctl;  // taints by a FS_IOC_SETVERSION attempt (any task): the key would change
     __u64 deaths;       // entries marked dead: the inode's last name went, or it was born nameless
     __u64 fence, fenced;
+    __u64 lineage_recv; // regular files a build task received (SCM_RIGHTS, pidfd_getfd, seccomp addfd)
 };
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -5500,6 +5501,11 @@ int BPF_PROG(fexit_set_nlink, struct inode *inode, unsigned int nlink)
 
 // SCM_RIGHTS (scm_detach_fds), pidfd_getfd and seccomp addfd hand a task a
 // struct file it never opened, so no security_file_open of its own runs.
+//
+// A build task that receives a regular file reads it with no open of its own,
+// so nothing records that read: each such receipt is counted (lineage_recv)
+// and the trace reports it as a files-received gap. A watched task whose
+// lineage mark could not be read is counted too: it may be the build's.
 static __always_inline int
 born_on_receive(struct file *file)
 {
@@ -5507,12 +5513,15 @@ born_on_receive(struct file *file)
     __u32 zero = 0;
     __u8 *enabled = bpf_map_lookup_elem(&filter_enabled, &zero);
     if (!enabled || *enabled == 0) return 0;
-    if (!(BPF_CORE_READ(file, f_mode) & CILOCK_FMODE_WRITE)) return 0;
     struct inode *inode = BPF_CORE_READ(file, f_inode);
     if (!inode) return 0;
     if ((BPF_CORE_READ(inode, i_mode) & S_IFMT_MASK) != S_IFREG_MODE) return 0;
     struct born_stats *st = bpf_map_lookup_elem(&born_stats, &zero);
-    if (born_lineage(st, 1)) return 0;
+    int lineage = born_lineage(st, 1);
+    if (lineage || watched_has_task((struct task_struct *)bpf_get_current_task()))
+        BORN_COUNT(st, lineage_recv);
+    if (lineage) return 0;
+    if (!(BPF_CORE_READ(file, f_mode) & CILOCK_FMODE_WRITE)) return 0;
     struct born_key k = {};
     born_key_of(&k, inode);
     born_taint(&k, st, BORN_TAINT_RECV);

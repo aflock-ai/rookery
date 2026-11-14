@@ -154,6 +154,12 @@ const (
 	// the trace. A read or write through such a descriptor makes no open, so
 	// neither the tracer nor fanotify records the file (#15638).
 	GapFilesInherited = "files-inherited"
+	// GapFilesReceived: regular files a build process received a descriptor
+	// of from another process (SCM_RIGHTS, pidfd_getfd, seccomp addfd). Its
+	// reads through that descriptor make no open, so the trace records
+	// neither the file nor its bytes; and where receipts were not observed at
+	// all, any may have happened (count 0).
+	GapFilesReceived = "files-received"
 	// GapClockSteppedBack: the wall clock fell behind the monotonic clock
 	// during the run (a step by NTP, chrony or settimeofday). A product is a
 	// file whose mtime is not before the start, so one written after a
@@ -715,6 +721,7 @@ func deriveTraceCoverage(in traceCoverageInput) *TraceCoverage {
 		}
 		addCount(GapProbeMissesUnmeasured, d.ProbesMissedUnmeasured, unmeasuredWhy)
 		addCount(GapFilesInherited, uint64(len(d.InheritedFiles)), inheritedFilesDetail(d.InheritedFiles))
+		filesReceivedGap(in.Backend, d, add, addCount)
 		if d.ClockSteppedBackMs > 0 {
 			add(GapClockSteppedBack, 1, fmt.Sprintf("the wall clock fell %d ms behind the monotonic clock during the run (a step); "+
 				"products are decided by file mtime against the start time, so files written after the step may look older than "+
@@ -949,4 +956,27 @@ func scopeSuffix(deps []string) string {
 		return ""
 	}
 	return " and the dependency roots " + strings.Join(deps, ", ")
+}
+
+// filesReceivedGap adds the files-received gap: each regular file a build
+// process received a descriptor of (its reads make no open), or, on eBPF
+// where the receive hook did not run on every receipt, one uncounted gap.
+func filesReceivedGap(backend string, d TraceDiagnostics, add, addCount func(kind string, count uint64, detail string)) {
+	const why = "regular files a build process received a descriptor of from another process (SCM_RIGHTS, pidfd_getfd, " +
+		"seccomp addfd): reads through a received descriptor make no open, so neither the file nor the bytes read are in the trace"
+	switch backend {
+	case TraceBackendPtrace:
+		addCount(GapFilesReceived, d.PtraceFilesReceived, why)
+	case TraceBackendEBPF:
+		var w *WritersDiagnostics
+		if d.Capture != nil {
+			w = d.Capture.Writers
+		}
+		if w == nil || !w.ReceiptsObserved {
+			add(GapFilesReceived, 0, "the eBPF receive hook (fentry/security_file_receive) did not run on every descriptor a process "+
+				"received, so a build process may have read a file another process handed it, which no open records")
+			return
+		}
+		addCount(GapFilesReceived, w.FilesReceived, why)
+	}
 }

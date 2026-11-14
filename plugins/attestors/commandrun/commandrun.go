@@ -1725,6 +1725,11 @@ type TraceDiagnostics struct {
 	// io_uring_register calls that succeeded, under the ptrace tracer: I/O
 	// through them is not in the trace. The io-uring-untraced gap.
 	PtraceIOUringUntraced uint64 `json:"ptraceIoUringUntraced,omitempty"`
+	// PtraceFilesReceived counts regular files a traced process received a
+	// descriptor of under the ptrace tracer (recvmsg, recvmmsg, pidfd_getfd):
+	// each descriptor new after the call, or every call whose table could not
+	// be compared. The files-received gap.
+	PtraceFilesReceived uint64 `json:"ptraceFilesReceived,omitempty"`
 	// PtraceClonesUntraced counts clone and clone3 calls under the ptrace
 	// tracer that returned a child the kernel reported no ptrace event for
 	// (CLONE_UNTRACED): that child and its descendants ran outside the
@@ -2757,6 +2762,8 @@ type CommandRun struct {
 	// names, from the ptrace tracer (EnvVarPtraceIOUring).
 	ptraceIOUringDenied   uint64
 	ptraceIOUringUntraced uint64
+	// ptraceFilesReceived: Diagnostics.PtraceFilesReceived.
+	ptraceFilesReceived uint64
 	// ptraceClonesUntraced: diagnostics.ptraceClonesUntraced.
 	ptraceClonesUntraced uint64
 	// ptraceSetIDBrokered: diagnostics.ptraceSetIdBrokered.
@@ -5478,6 +5485,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 			r.Summary.Diagnostics.ClockSteppedBackMs = clockSteppedSince(r.traceStartTime, time.Now()).Milliseconds()
 			r.Summary.Diagnostics.PtraceIOUringDenied = r.ptraceIOUringDenied
 			r.Summary.Diagnostics.PtraceIOUringUntraced = r.ptraceIOUringUntraced
+			r.Summary.Diagnostics.PtraceFilesReceived = r.ptraceFilesReceived
 			r.Summary.Diagnostics.PtraceClonesUntraced = r.ptraceClonesUntraced
 			r.Summary.Diagnostics.PtraceSetIDBrokered = r.ptraceSetIDBrokered
 			// Coverage is derived LAST, from the diagnostics just
