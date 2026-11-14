@@ -186,7 +186,7 @@ func structFields(t reflect.Type) map[string]field {
 		if name == "" {
 			name = f.Name
 		}
-		out[name] = field{typ: f.Type, required: !hasOption(opts, "omitempty")}
+		out[name] = field{typ: f.Type, required: !hasOption(opts, "omitempty") && !hasOption(opts, "omitzero")}
 	}
 	return out
 }

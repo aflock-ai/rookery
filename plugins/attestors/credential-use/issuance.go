@@ -46,6 +46,14 @@ const (
 	IssuanceType    = "https://aflock.ai/attestations/ci-broker-issuance/v0.1"
 	IssuanceVersion = "0.1"
 
+	// IssuanceVersionAgent and IssuanceTypeAgent are the record of a credential
+	// bought by an enrolled agent's workload identity, not a GitHub job
+	// (testifysec/judge docs/design/planned/agent-identity-cf-broker-issuer.md
+	// §2.3). A GitHub record stays 0.1 and byte-identical; a policy pinned to the
+	// 0.1 type never sees an agent shape under it.
+	IssuanceVersionAgent = "0.2"
+	IssuanceTypeAgent    = "https://aflock.ai/attestations/ci-broker-issuance/v0.2"
+
 	// GitHubIssuer is the only issuer a caller token may carry.
 	GitHubIssuer = "https://token.actions.githubusercontent.com"
 	// GitHubServerURL is the prefix of the github attestor's pipelineurl,
@@ -62,6 +70,7 @@ const (
 	BrokerB5 = "b5" // judge-api's CI test licences (entitlement-ci/v1)
 
 	SubjectPipelinePrefix   = "pipelineurl:"
+	SubjectAgentPrefix      = "agent:"
 	SubjectCredentialPrefix = "ci-credential:" //nolint:gosec // G101: a subject name prefix; the value after it is a sha256, never a credential
 )
 
@@ -81,7 +90,10 @@ type Issuance struct {
 	RecordID string `json:"record_id"`
 	Kind     string `json:"kind"`
 	Broker   string `json:"broker"`
-	Caller   Caller `json:"caller"`
+	// Caller is the GitHub job (version 0.1); AgentCaller the enrolled agent
+	// (version 0.2). Exactly one is present, and Validate holds the version to it.
+	Caller      Caller       `json:"caller,omitzero"`
+	AgentCaller *AgentCaller `json:"agent_caller,omitempty"`
 	// CallerTokenSHA256 is the sha256 of the caller token's bytes; the token
 	// itself is never recorded.
 	CallerTokenSHA256 string          `json:"caller_token_sha256"`
@@ -117,12 +129,27 @@ type Caller struct {
 	Exp            int64  `json:"exp"`
 }
 
+// AgentCaller is the verified claims of the platform federation token an
+// enrolled agent presented: the platform's issuer, the broker's audience, and
+// the SPIFFE subject, with the tenant and agent ids it spells.
+type AgentCaller struct {
+	Iss      string `json:"iss"`
+	Aud      string `json:"aud"`
+	Sub      string `json:"sub"`
+	TenantID string `json:"tenant_id"`
+	AgentID  string `json:"agent_id"`
+	Jti      string `json:"jti"`
+	Exp      int64  `json:"exp"`
+}
+
 var (
-	uuidV4     = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	hex64      = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	hex40      = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	decimal    = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
-	repository = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	anyUUID       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	spiffeSubject = regexp.MustCompile(`^spiffe://[a-z0-9][a-z0-9.-]*/tenant/([0-9a-f-]{36})/agent/([0-9a-f-]{36})$`)
+	uuidV4        = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	hex64         = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	hex40         = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	decimal       = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	repository    = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 )
 
 // Decode reads one record strictly (see StrictUnmarshal) and validates it.
@@ -139,8 +166,8 @@ func Decode(b []byte) (Issuance, error) {
 
 // Validate checks every field of a built predicate.
 func Validate(p Issuance) error {
-	if p.Version != IssuanceVersion {
-		return fmt.Errorf("version %q is not %q", p.Version, IssuanceVersion)
+	if p.Version != IssuanceVersion && p.Version != IssuanceVersionAgent {
+		return fmt.Errorf("version %q is not %q or %q", p.Version, IssuanceVersion, IssuanceVersionAgent)
 	}
 	if !uuidV4.MatchString(p.RecordID) {
 		return fmt.Errorf("record_id %q is not a lowercase UUIDv4", p.RecordID)
@@ -150,7 +177,7 @@ func Validate(p Issuance) error {
 	default:
 		return fmt.Errorf("broker %q is not b1, b2, b3 or b5", p.Broker)
 	}
-	if err := ValidateCaller(p.Caller); err != nil {
+	if err := validateCallerFor(p); err != nil {
 		return err
 	}
 	if !hex64.MatchString(p.CallerTokenSHA256) {
@@ -187,6 +214,63 @@ func validateKind(p Issuance) error {
 		}
 	default:
 		return fmt.Errorf("kind %q is not issuance, proxied-call or denial", p.Kind)
+	}
+	return nil
+}
+
+// validateCallerFor holds the version to its caller: 0.1 names a GitHub job and
+// no agent, 0.2 an agent and no GitHub claims at all.
+func validateCallerFor(p Issuance) error {
+	if p.Version == IssuanceVersionAgent {
+		if p.Caller != (Caller{}) {
+			return errors.New("a 0.2 record carries no GitHub caller")
+		}
+		if p.AgentCaller == nil {
+			return errors.New("a 0.2 record names its agent_caller")
+		}
+		return ValidateAgentCaller(*p.AgentCaller)
+	}
+	if p.AgentCaller != nil {
+		return errors.New("a 0.1 record carries no agent_caller")
+	}
+	return ValidateCaller(p.Caller)
+}
+
+// AgentSubjectIDs splits an agent's SPIFFE subject into its tenant and agent
+// ids, refusing any other spelling of it.
+func AgentSubjectIDs(sub string) (tenantID, agentID string, err error) {
+	m := spiffeSubject.FindStringSubmatch(sub)
+	if m == nil || !anyUUID.MatchString(m[1]) || !anyUUID.MatchString(m[2]) {
+		return "", "", fmt.Errorf("agent caller sub %q is not spiffe://<domain>/tenant/<uuid>/agent/<uuid>", sub)
+	}
+	return m[1], m[2], nil
+}
+
+// ValidateAgentCaller checks an agent caller: an https issuer other than
+// GitHub's, and a subject that is exactly the SPIFFE ID of the tenant and agent
+// the record names, in canonical lowercase. The subject is matched whole, so an
+// extra path segment or another spelling of an id is refused.
+func ValidateAgentCaller(c AgentCaller) error {
+	for name, v := range map[string]string{"aud": c.Aud, "sub": c.Sub, "jti": c.Jti} {
+		if err := text("agent caller "+name, v); err != nil {
+			return err
+		}
+	}
+	if !strings.HasPrefix(c.Iss, "https://") || c.Iss == GitHubIssuer {
+		return fmt.Errorf("agent caller iss %q is not a platform https issuer", c.Iss)
+	}
+	if err := text("agent caller iss", c.Iss); err != nil {
+		return err
+	}
+	tenantID, agentID, err := AgentSubjectIDs(c.Sub)
+	if err != nil {
+		return err
+	}
+	if tenantID != c.TenantID || agentID != c.AgentID {
+		return errors.New("agent caller tenant_id or agent_id does not match its sub")
+	}
+	if c.Exp <= 0 {
+		return errors.New("agent caller exp is missing")
 	}
 	return nil
 }
@@ -266,12 +350,20 @@ func CollectionName(broker string) string { return "ci-broker-" + broker }
 // pipelineurl (sha256 of the URL, as the github attestor computes it), and,
 // for an issuance, the credential by its token hash.
 func SubjectsOf(p Issuance) (map[string]cryptoutil.DigestSet, error) {
-	url := PipelineURL(p.Caller.Repository, p.Caller.RunID)
-	run, err := cryptoutil.CalculateDigestSetFromBytes([]byte(url), []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
-	if err != nil {
-		return nil, fmt.Errorf("pipelineurl digest: %w", err)
+	name, who := SubjectPipelinePrefix, ""
+	if p.Version == IssuanceVersionAgent {
+		if p.AgentCaller == nil {
+			return nil, errors.New("a 0.2 record names its agent_caller")
+		}
+		name, who = SubjectAgentPrefix, p.AgentCaller.Sub
+	} else {
+		who = PipelineURL(p.Caller.Repository, p.Caller.RunID)
 	}
-	subjects := map[string]cryptoutil.DigestSet{SubjectPipelinePrefix + url: run}
+	run, err := cryptoutil.CalculateDigestSetFromBytes([]byte(who), []cryptoutil.DigestValue{{Hash: crypto.SHA256}})
+	if err != nil {
+		return nil, fmt.Errorf("caller subject digest: %w", err)
+	}
+	subjects := map[string]cryptoutil.DigestSet{name + who: run}
 	if p.Kind == KindIssuance {
 		subjects[SubjectCredentialPrefix+p.TokenSHA256] = cryptoutil.DigestSet{
 			cryptoutil.DigestValue{Hash: crypto.SHA256}: p.TokenSHA256,
@@ -293,8 +385,13 @@ var (
 
 func NewAttestor(p Issuance) *Attestor { return &Attestor{Issuance: p} }
 
-func (a *Attestor) Name() string                 { return IssuanceName }
-func (a *Attestor) Type() string                 { return IssuanceType }
+func (a *Attestor) Name() string { return IssuanceName }
+func (a *Attestor) Type() string {
+	if a.Version == IssuanceVersionAgent {
+		return IssuanceTypeAgent
+	}
+	return IssuanceType
+}
 func (a *Attestor) RunType() attestation.RunType { return attestation.PostProductRunType }
 
 // Attest refuses: the record writer builds this predicate from a verified
