@@ -192,11 +192,18 @@ func skeletonOf(v02 *V02Predicate, body []byte) *V02Predicate {
 // detachFanotify false the map stays in the skeleton, the earlier shape. A
 // 28k-path eBPF build carries 4.3 MB there, which alone filled the statement.
 func skeletonBuild(v02 *V02Predicate, body []byte, detachFanotify bool) *V02Predicate {
-	sum := sha256.Sum256(body)
 	openedFiles := 0
 	for i := range v02.Processes {
 		openedFiles += len(v02.Processes[i].OpenedFiles)
 	}
+	return skeletonBuildCounted(v02, len(v02.Processes), openedFiles, body, detachFanotify)
+}
+
+// skeletonBuildCounted is skeletonBuild for a caller that counted the
+// processes and their wire openedFiles entries itself (the streaming path
+// never holds them); v02.Processes is not read.
+func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []byte, detachFanotify bool) *V02Predicate {
+	sum := sha256.Sum256(body)
 	skel := *v02
 	skel.Meta.Version = "v0.3"
 	skel.Meta.WriteColumns = nil
@@ -204,7 +211,7 @@ func skeletonBuild(v02 *V02Predicate, body []byte, detachFanotify bool) *V02Pred
 	skel.Meta.Trace = &V02TraceRef{
 		SHA256:      hex.EncodeToString(sum[:]),
 		Bytes:       len(body),
-		Processes:   len(v02.Processes),
+		Processes:   processes,
 		OpenedFiles: openedFiles,
 	}
 	if v02.Meta.Version == traceBodyVersionV02 {
@@ -342,15 +349,8 @@ func (d *SkeletonDecoder) TraceDigest() string {
 // document, and that the skeleton is exactly the one this companion produces
 // (skeletonMatches). The skeleton is not changed, on success or failure.
 func (d *SkeletonDecoder) HydrateTrace(body []byte) (attestation.Attestor, error) {
-	if d.ref == nil {
-		return nil, errors.New("command-run v0.3: no skeleton decoded")
-	}
-	if len(body) != d.ref.Bytes {
-		return nil, fmt.Errorf("%w: companion is %d bytes, the skeleton signs %d", attestation.ErrTraceMismatch, len(body), d.ref.Bytes)
-	}
-	sum := sha256.Sum256(body)
-	if got := hex.EncodeToString(sum[:]); got != d.ref.SHA256 {
-		return nil, fmt.Errorf("%w: companion hashes to %s, the skeleton signs %s", attestation.ErrTraceMismatch, got, d.ref.SHA256)
+	if err := d.checkCompanionBytes(body); err != nil {
+		return nil, err
 	}
 	p, err := decodeTraceBody(body)
 	if err != nil {
@@ -366,6 +366,22 @@ func (d *SkeletonDecoder) HydrateTrace(body []byte) (attestation.Attestor, error
 	return run, nil
 }
 
+// checkCompanionBytes is the length and digest binding: the first two checks
+// of HydrateTrace, shared with the streaming view so the refusals are one text.
+func (d *SkeletonDecoder) checkCompanionBytes(body []byte) error {
+	if d.ref == nil {
+		return errors.New("command-run v0.3: no skeleton decoded")
+	}
+	if len(body) != d.ref.Bytes {
+		return fmt.Errorf("%w: companion is %d bytes, the skeleton signs %d", attestation.ErrTraceMismatch, len(body), d.ref.Bytes)
+	}
+	sum := sha256.Sum256(body)
+	if got := hex.EncodeToString(sum[:]); got != d.ref.SHA256 {
+		return fmt.Errorf("%w: companion hashes to %s, the skeleton signs %s", attestation.ErrTraceMismatch, got, d.ref.SHA256)
+	}
+	return nil
+}
+
 // skeletonMatches rebuilds the skeleton the producer would have signed for
 // this companion (skeletonOf) and requires the signed one to be that skeleton,
 // key for key, so no claim the skeleton carries (program, scripts, summary, key
@@ -378,7 +394,16 @@ func (d *SkeletonDecoder) HydrateTrace(body []byte) (attestation.Attestor, error
 // (_meta.trace.fanotifyOnly > 0). Either way the rebuild must equal what was
 // signed, so picking the wrong shape only ever refuses.
 func skeletonMatches(signed []byte, v02 *V02Predicate, body []byte, detached bool) error {
-	rebuilt, _, err := MarshalV02WithSections(skeletonBuild(v02, body, detached))
+	openedFiles := 0
+	for i := range v02.Processes {
+		openedFiles += len(v02.Processes[i].OpenedFiles)
+	}
+	return skeletonMatchesCounted(signed, v02, len(v02.Processes), openedFiles, body, detached)
+}
+
+// skeletonMatchesCounted is skeletonMatches over counts (see skeletonBuildCounted).
+func skeletonMatchesCounted(signed []byte, v02 *V02Predicate, processes, openedFiles int, body []byte, detached bool) error {
+	rebuilt, _, err := MarshalV02WithSections(skeletonBuildCounted(v02, processes, openedFiles, body, detached))
 	if err != nil {
 		return err
 	}
@@ -427,4 +452,47 @@ func (rc *CommandRun) DetachForSize() (string, bool) {
 		return "", false
 	}
 	return "command-run process trace", rc.traceOut != nil
+}
+
+// HydrateTraceView is the policy-visible bytes of the run HydrateTrace would
+// return (json.Marshal of it), checked exactly as HydrateTrace checks, without
+// holding the trace as structs when it can avoid it.
+//
+// It streams the companion once (StreamNormalize's pass) and verifies the
+// signed skeleton from the counts that pass collects. It never decides a
+// refusal itself: whenever the stream cannot vouch for the result, or any
+// check fails, it runs HydrateTrace and returns its answer, so every refusal
+// (ErrTraceMismatch and its text, decode errors) is the typed path's own, and a
+// hostile companion costs what it costs today.
+func (d *SkeletonDecoder) HydrateTraceView(body []byte) ([]byte, error) {
+	if err := d.checkCompanionBytes(body); err != nil {
+		return nil, err
+	}
+	if view, ok := d.streamView(body); ok {
+		return view, nil
+	}
+	run, err := d.HydrateTrace(body)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(run)
+}
+
+// streamView is the streaming happy path of HydrateTraceView: ok only when the
+// stream vouches for the companion and the signed skeleton is the one it
+// produces. ok=false decides nothing; the caller asks the typed path.
+func (d *SkeletonDecoder) streamView(body []byte) ([]byte, bool) {
+	st, ok := streamNormalize(body)
+	if !ok {
+		return nil, false
+	}
+	want := ""
+	if st.head.Meta.Version == traceBodyVersionV02 {
+		want = attestation.TraceCompanionTypeV02
+	}
+	if d.ref.Type != want ||
+		skeletonMatchesCounted(d.raw, &st.head, st.nproc, st.opened, body, d.ref.FanotifyOnly > 0) != nil {
+		return nil, false
+	}
+	return st.view, true
 }

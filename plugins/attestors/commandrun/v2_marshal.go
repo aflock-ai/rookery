@@ -333,6 +333,8 @@ type v02Interner struct {
 	// origin is the trace's CommandRun.traceOriginNs: times leave as
 	// nanoseconds since it.
 	origin uint64
+	// spansComplete is the trace's CommandRun.writeSpansComplete.
+	spansComplete bool
 }
 
 func newV02Interner(p *V02Predicate) *v02Interner {
@@ -452,52 +454,18 @@ func (rc *CommandRun) ToV02() *V02Predicate {
 
 	in := newV02Interner(v02)
 	in.origin = rc.traceOriginNs
+	in.spansComplete = rc.writeSpansComplete
 	if rc.writeSpansComplete {
 		v02.Meta.WriteSpanColumns = v02WriteSpanColumns
 	}
 
 	v02.Processes = make([]V02Process, 0, len(rc.Processes))
 	for i := range rc.Processes {
-		p := &rc.Processes[i]
-		vp := V02Process{
-			ProcessID:          p.ProcessID,
-			ParentPID:          p.ParentPID,
-			CommID:             in.comm(p.Comm),
-			ExecPathID:         in.path(p.Program),
-			CmdlineID:          in.cmdline(p.Cmdline),
-			ProgramDigestID:    in.digest(p.ProgramDigest),
-			ExeDigestID:        in.digest(p.ExeDigest),
-			ExeDigestSource:    p.ExeDigestSource,
-			ExeDigestDowngrade: p.ExeDigestDowngradeReason,
-			OpenedFiles:        in.fileRefs(p.OpenedFiles),
-			WrittenFiles:       in.fileRefs(p.WrittenDigests),
-			FsVerity:           in.fsVerity(p.FsVerityDigests),
-			UnhashedOpens:      in.unhashedOpens(p.UnhashedOpens),
-			BuildWrittenReads:  in.paths(p.BuildWrittenReads),
-			WriteSpans:         v02WriteSpans(p, rc.traceOriginNs, rc.writeSpansComplete),
-			ReadEvents:         in.readEvents(p.ReadEvents),
-			DirCreates:         in.dirCreates(p.DirCreates),
-			Network:            p.Network,
-			FileOps:            p.FileOps,
-			Syscalls:           p.SyscallEvents,
-			ExitCode:           p.ExitCode,
-		}
-		v02.Processes = append(v02.Processes, vp)
+		v02.Processes = append(v02.Processes, in.process(&rc.Processes[i]))
 	}
 	v02.CloseWrites = in.closeWrites(rc.closeWrites)
 
-	// Backfill counts.
-	v02.Meta.Counts.Processes = len(v02.Processes)
-	v02.Meta.Counts.UniquePaths = len(v02.Paths)
-	v02.Meta.Counts.UniqueDigests = len(v02.Digests)
-	v02.Meta.Counts.UniqueComms = len(v02.Comms)
-	v02.Meta.Counts.UniqueCmdlines = len(v02.Cmdlines)
-	if rc.Summary != nil {
-		v02.Meta.Counts.Materials = rc.Summary.Totals.Materials
-		v02.Meta.Counts.Intermediates = rc.Summary.Totals.Intermediates
-		v02.Meta.Counts.Products = rc.Summary.Totals.Products
-		v02.Meta.Counts.CacheArtifacts = rc.Summary.Totals.CacheArtifacts
-	}
+	backfillCounts(v02, rc.Summary, len(v02.Processes))
 
 	return v02
 }
@@ -865,4 +833,49 @@ func marshalV02Sections(p *V02Predicate, processes any) ([]byte, *V02Predicate, 
 	}
 
 	return final, p, nil
+}
+
+// process interns one traced process into the wire shape. The interner keeps
+// its tables across calls, so ids depend on the order processes are fed in;
+// ToV02 and the streaming normalizer (normalize_stream.go) both go through it.
+func (in *v02Interner) process(p *ProcessInfo) V02Process {
+	return V02Process{
+		ProcessID:          p.ProcessID,
+		ParentPID:          p.ParentPID,
+		CommID:             in.comm(p.Comm),
+		ExecPathID:         in.path(p.Program),
+		CmdlineID:          in.cmdline(p.Cmdline),
+		ProgramDigestID:    in.digest(p.ProgramDigest),
+		ExeDigestID:        in.digest(p.ExeDigest),
+		ExeDigestSource:    p.ExeDigestSource,
+		ExeDigestDowngrade: p.ExeDigestDowngradeReason,
+		OpenedFiles:        in.fileRefs(p.OpenedFiles),
+		WrittenFiles:       in.fileRefs(p.WrittenDigests),
+		FsVerity:           in.fsVerity(p.FsVerityDigests),
+		UnhashedOpens:      in.unhashedOpens(p.UnhashedOpens),
+		BuildWrittenReads:  in.paths(p.BuildWrittenReads),
+		WriteSpans:         v02WriteSpans(p, in.origin, in.spansComplete),
+		ReadEvents:         in.readEvents(p.ReadEvents),
+		DirCreates:         in.dirCreates(p.DirCreates),
+		Network:            p.Network,
+		FileOps:            p.FileOps,
+		Syscalls:           p.SyscallEvents,
+		ExitCode:           p.ExitCode,
+	}
+}
+
+// backfillCounts fills _meta.counts once the tables are final.
+func backfillCounts(v02 *V02Predicate, sum *TraceSummary, processes int) {
+	v02.Meta.Counts.Processes = processes
+	v02.Meta.Counts.UniquePaths = len(v02.Paths)
+	v02.Meta.Counts.UniqueDigests = len(v02.Digests)
+	v02.Meta.Counts.UniqueComms = len(v02.Comms)
+	v02.Meta.Counts.UniqueCmdlines = len(v02.Cmdlines)
+	if sum != nil {
+		v02.Meta.Counts.Materials = sum.Totals.Materials
+		v02.Meta.Counts.Intermediates = sum.Totals.Intermediates
+		v02.Meta.Counts.Products = sum.Totals.Products
+		v02.Meta.Counts.CacheArtifacts = sum.Totals.CacheArtifacts
+	}
+
 }
