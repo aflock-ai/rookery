@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	agentTenant = "bb84a7e4-9ce3-434b-a0c6-d9e6e247ec16"
+	agentTenant = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	agentID     = "11111111-2222-4333-8444-555555555555"
 	agentSub    = "spiffe://platform.testifysec.com/tenant/" + agentTenant + "/agent/" + agentID
 )
