@@ -57,6 +57,9 @@ const (
 	recWords    = 4
 	flagDecode  = 1 << 8 // string needs unquoting (escape or invalid UTF-8)
 	noIdx       = ^uint32(0)
+	flagChunked = 1 << 9 // array stored as element spans (Options.ChunkMinElems)
+	depthShift  = 12     // a chunked array's absolute nesting depth, in bits 12 to 15 of its record word 0
+	depthMask   = 0xf << depthShift
 	arrayIdxMin = 16 // arrays at least this long get an O(1) At index
 )
 
@@ -65,7 +68,35 @@ type Tape struct {
 	src  []byte
 	recs []uint32
 	kidx []uint32
+	opts Options
+	// depth0 is the nesting depth this tape's root sits at inside the source
+	// it was cut from: zero for a tape built by Build, the chunked array's depth
+	// for an element tape. Child builds start there, so the maxChunkDepth budget
+	// is spent once across every chunk boundary, not once per chunk.
+	depth0 int
 }
+
+// Options tune how a tape is built. The zero value indexes everything.
+type Options struct {
+	// ChunkMinElems, when positive, stores an array of at least that many
+	// elements (found at nesting depth at most maxChunkDepth) as one
+	// (start,end) span per element and no records. An element is indexed into
+	// its own small tape only when a reader asks for it (Index, Each, At), so a
+	// 90 MB array of process records costs 8 bytes per element until it is
+	// walked, and a walk holds one element's tape at a time. Every observable
+	// (Kind, Len, Keys, Scalar, Materialize, Span) is unchanged; the price is
+	// one small build per element access.
+	ChunkMinElems int
+
+	// scan, when set (tests), accumulates the bytes every chunk boundary scan
+	// reads, across this build and every child build made from it.
+	scan *int
+}
+
+// maxChunkDepth bounds the nesting depth at which Build looks for arrays to
+// chunk. The boundary scan reads an array's whole subtree, so without a bound a
+// hostile 10,000-deep nest would be scanned once per level.
+const maxChunkDepth = 8
 
 // SourceLen returns the length of the bytes the tape indexes.
 func (t *Tape) SourceLen() int { return len(t.src) }
@@ -79,15 +110,20 @@ type entry struct {
 }
 
 type builder struct {
-	src  []byte
-	recs []uint32
-	kidx []uint32
-	ents []entry
-	kids []uint32
+	src   []byte
+	recs  []uint32
+	kidx  []uint32
+	ents  []entry
+	kids  []uint32
+	opts  Options
+	depth int
 }
 
 // Build indexes src. src must not be modified while the Tape is in use.
-func Build(src []byte) (*Tape, error) {
+func Build(src []byte) (*Tape, error) { return BuildWith(src, Options{}) }
+
+// BuildWith is Build with options.
+func BuildWith(src []byte, o Options) (*Tape, error) {
 	if len(src) > MaxSourceLen {
 		return nil, ErrTooLarge
 	}
@@ -96,12 +132,26 @@ func Build(src []byte) (*Tape, error) {
 	if !json.Valid(src) {
 		return nil, ErrInvalidJSON
 	}
-	b := &builder{src: src, recs: make([]uint32, 0, recWords*(8+len(src)/16))}
-	pos := b.value(skipWS(src, 0))
-	if skipWS(src, pos) != len(src) {
+	t := buildValid(src, o, 0)
+	if t == nil {
 		return nil, ErrInvalidJSON
 	}
-	return &Tape{src: src, recs: fit(b.recs), kidx: fit(b.kidx)}, nil
+	return t, nil
+}
+
+// buildValid indexes src, which is already known to be one valid JSON value
+// (Build checked the whole source, and a chunked element is a slice of it).
+func buildValid(src []byte, o Options, depth0 int) *Tape {
+	hint := 8 + len(src)/16
+	if o.ChunkMinElems > 0 && len(src) > 1<<20 {
+		hint = 4096 // most of a big source will be chunked spans, not records
+	}
+	b := &builder{src: src, recs: make([]uint32, 0, recWords*hint), opts: o, depth: depth0}
+	pos := b.value(skipWS(src, 0))
+	if skipWS(src, pos) != len(src) {
+		return nil
+	}
+	return &Tape{src: src, recs: fit(b.recs), kidx: fit(b.kidx), opts: o, depth0: depth0}
 }
 
 func skipWS(s []byte, i int) int {
@@ -170,6 +220,13 @@ func (b *builder) str(pos int) int {
 }
 
 func (b *builder) array(pos int) int {
+	b.depth++
+	defer func() { b.depth-- }()
+	if b.opts.ChunkMinElems > 0 && b.depth <= maxChunkDepth {
+		if end, ok := b.chunked(pos); ok {
+			return end
+		}
+	}
 	h := u32(len(b.kidx))
 	self := b.push(kArray, h, 0)
 	b.kidx = append(b.kidx, u32(pos), 0, noIdx)
@@ -201,7 +258,106 @@ func (b *builder) array(pos int) int {
 	return pos
 }
 
+// chunked tries to store the array at pos as element spans. It reports false,
+// having written nothing, when the array has fewer than ChunkMinElems elements.
+func (b *builder) chunked(pos int) (int, bool) {
+	s := b.src
+	p := skipWS(s, pos+1)
+	if s[p] == ']' {
+		return 0, false
+	}
+	var spans []uint32
+	for {
+		start := p
+		p = skipValue(s, p)
+		b.countScan(p - start)
+		spans = append(spans, u32(start), u32(p))
+		p = skipWS(s, p)
+		if s[p] == ']' {
+			break
+		}
+		p = skipWS(s, p+1) // ','
+		if len(spans)/2 < b.opts.ChunkMinElems {
+			continue
+		}
+		// Enough elements: stop deciding, collect the rest.
+		for {
+			start := p
+			p = skipValue(s, p)
+			b.countScan(p - start)
+			spans = append(spans, u32(start), u32(p))
+			p = skipWS(s, p)
+			if s[p] == ']' {
+				goto done
+			}
+			p = skipWS(s, p+1)
+		}
+	}
+done:
+	n := len(spans) / 2
+	if n < b.opts.ChunkMinElems {
+		return 0, false
+	}
+	h := u32(len(b.kidx))
+	self := b.push(kArray|flagChunked|u32(b.depth)<<depthShift, h, u32(n))
+	b.kidx = append(b.kidx, u32(pos), u32(p+1), u32(len(b.kidx)+3))
+	b.kidx = append(b.kidx, spans...)
+	b.recs[ro(self)+3] = u32(len(b.recs) / recWords)
+	return p + 1, true
+}
+
+// skipValue returns the position after the valid JSON value starting at i.
+func skipValue(s []byte, i int) int {
+	switch s[i] {
+	case '"':
+		return skipString(s, i)
+	case '{', '[':
+		return skipContainer(s, i)
+	}
+	return skipScalar(s, i)
+}
+
+// skipContainer returns the position after the object or array opening at i,
+// stepping over strings so a bracket inside one is not counted.
+func skipContainer(s []byte, i int) int {
+	depth := 0
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '"':
+			i = skipString(s, i) - 1
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return i
+}
+
+// skipScalar returns the position after the number, true, false or null at i.
+func skipScalar(s []byte, i int) int {
+	for i < len(s) && s[i] != ',' && s[i] != '}' && s[i] != ']' &&
+		s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r' {
+		i++
+	}
+	return i
+}
+
+// skipString returns the position after the string whose opening quote is at i.
+func skipString(s []byte, i int) int {
+	for i++; s[i] != '"'; i++ {
+		if s[i] == '\\' {
+			i++
+		}
+	}
+	return i + 1
+}
+
 func (b *builder) object(pos int) int {
+	b.depth++
+	defer func() { b.depth-- }()
 	h := u32(len(b.kidx))
 	self := b.push(kObject, h, 0)
 	b.kidx = append(b.kidx, u32(pos), 0, 0)
@@ -356,4 +512,11 @@ func fit(s []uint32) []uint32 {
 		return slices.Clone(s)
 	}
 	return s
+}
+
+// countScan adds n bytes to the test counter, when one is set.
+func (b *builder) countScan(n int) {
+	if b.opts.scan != nil {
+		*b.opts.scan += n
+	}
 }

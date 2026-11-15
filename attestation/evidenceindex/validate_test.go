@@ -21,11 +21,11 @@ func TestCorruptTapeNeverPanicsAfterValidate(t *testing.T) {
 	for i := 0; i < 4000; i++ {
 		var sb strings.Builder
 		genJSON(r, 4, &sb)
-		tp, err := Build([]byte(sb.String()))
+		tp, err := BuildWith([]byte(sb.String()), chunkModes[i%len(chunkModes)])
 		if err != nil {
 			continue
 		}
-		c := &Tape{src: tp.src, recs: slices.Clone(tp.recs), kidx: slices.Clone(tp.kidx)}
+		c := &Tape{src: tp.src, recs: slices.Clone(tp.recs), kidx: slices.Clone(tp.kidx), opts: tp.opts}
 		switch r.Intn(3) {
 		case 0:
 			c.recs[r.Intn(len(c.recs))] ^= 1 << uint(r.Intn(32))

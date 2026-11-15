@@ -33,20 +33,24 @@ type Node interface {
 }
 
 // Root returns the root node of the tape.
-func (t *Tape) Root() Node { return tapeNode{t, 0} }
+func (t *Tape) Root() Node { return Ref{t, 0} }
 
 // Materialize decodes the whole tape; equal (reflect.DeepEqual) to the
 // json.Decoder+UseNumber result for the same source.
-func (t *Tape) Materialize() any { return tapeNode{t, 0}.Materialize() }
+func (t *Tape) Materialize() any { return Ref{t, 0}.Materialize() }
 
-type tapeNode struct {
+// Ref is a tape node as a plain 16-byte value: no interface, no allocation per
+// step. It implements Node, and the Ref-returning methods (Field, Index, Each,
+// EachField) are the allocation-free way to walk a large tape; the Node methods
+// box each result.
+type Ref struct {
 	t *Tape
 	i uint32
 }
 
-func (n tapeNode) rec() []uint32 { return n.t.recs[ro(n.i) : ro(n.i)+recWords] }
+func (n Ref) rec() []uint32 { return n.t.recs[ro(n.i) : ro(n.i)+recWords] }
 
-func (n tapeNode) Kind() Kind {
+func (n Ref) Kind() Kind {
 	switch n.rec()[0] & 0xff {
 	case kObject:
 		return KindObject
@@ -62,7 +66,7 @@ func (n tapeNode) Kind() Kind {
 	return KindNull
 }
 
-func (n tapeNode) Len() int {
+func (n Ref) Len() int {
 	r := n.rec()
 	if k := r[0] & 0xff; k == kObject || k == kArray {
 		return int(r[2])
@@ -70,7 +74,7 @@ func (n tapeNode) Len() int {
 	return 0
 }
 
-func (n tapeNode) Get(key string) (Node, bool) {
+func (n Ref) Get(key string) (Node, bool) {
 	r := n.rec()
 	if r[0]&0xff != kObject {
 		return nil, false
@@ -82,12 +86,12 @@ func (n tapeNode) Get(key string) (Node, bool) {
 		return bytes.Compare(keyBytes(n.t.src, n.t.recs, idx[j]-1), k) >= 0
 	})
 	if j < len(idx) && bytes.Equal(keyBytes(n.t.src, n.t.recs, idx[j]-1), k) {
-		return tapeNode{n.t, idx[j]}, true
+		return Ref{n.t, idx[j]}, true
 	}
 	return nil, false
 }
 
-func (n tapeNode) Keys(yield func(string) bool) {
+func (n Ref) Keys(yield func(string) bool) {
 	r := n.rec()
 	if r[0]&0xff != kObject {
 		return
@@ -100,22 +104,14 @@ func (n tapeNode) Keys(yield func(string) bool) {
 	}
 }
 
-func (n tapeNode) At(i int) Node {
-	r := n.rec()
-	if r[0]&0xff != kArray || i < 0 || i >= int(r[2]) {
-		return nil
+func (n Ref) At(i int) Node {
+	if v, ok := n.Index(i); ok {
+		return v
 	}
-	if e := n.t.kidx[r[1]+2]; e != noIdx {
-		return tapeNode{n.t, n.t.kidx[int(e)+i]}
-	}
-	c := n.i + 1
-	for ; i > 0; i-- {
-		c = tapeNode{n.t, c}.next()
-	}
-	return tapeNode{n.t, c}
+	return nil
 }
 
-func (n tapeNode) next() uint32 {
+func (n Ref) next() uint32 {
 	r := n.rec()
 	if k := r[0] & 0xff; k == kObject || k == kArray {
 		return r[3]
@@ -123,7 +119,7 @@ func (n tapeNode) next() uint32 {
 	return n.i + 1
 }
 
-func (n tapeNode) Scalar() (any, bool) {
+func (n Ref) Scalar() (any, bool) {
 	r := n.rec()
 	switch r[0] & 0xff {
 	case kString:
@@ -140,22 +136,26 @@ func (n tapeNode) Scalar() (any, bool) {
 	return nil, false
 }
 
-func (n tapeNode) Materialize() any {
+func (n Ref) Materialize() any {
 	r := n.rec()
 	switch r[0] & 0xff {
 	case kObject:
 		m := make(map[string]any, r[2])
 		// Members in source order so a later duplicate overwrites an earlier one.
 		for c := n.i + 1; c < r[3]; {
-			vn := tapeNode{n.t, c + 1}
+			vn := Ref{n.t, c + 1}
 			m[string(keyBytes(n.t.src, n.t.recs, c))] = vn.Materialize()
 			c = vn.next()
 		}
 		return m
 	case kArray:
 		a := make([]any, 0, r[2])
+		if r[0]&flagChunked != 0 {
+			n.Each(func(_ int, v Ref) bool { a = append(a, v.Materialize()); return true })
+			return a
+		}
 		for c := n.i + 1; c < r[3]; {
-			cn := tapeNode{n.t, c}
+			cn := Ref{n.t, c}
 			a = append(a, cn.Materialize())
 			c = cn.next()
 		}
@@ -168,7 +168,7 @@ func (n tapeNode) Materialize() any {
 // Span returns the verbatim JSON text of a container's subtree (a slice of
 // the source, not a copy) and false for scalars. It is what a lazy consumer
 // hands to a decoder when it finally needs the subtree.
-func (n tapeNode) Span() ([]byte, bool) {
+func (n Ref) Span() ([]byte, bool) {
 	r := n.rec()
 	if k := r[0] & 0xff; k != kObject && k != kArray {
 		return nil, false

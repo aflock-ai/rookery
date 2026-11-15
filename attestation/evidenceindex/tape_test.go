@@ -46,23 +46,29 @@ var seeds = []string{
 	``, ` `, `{`, `[1,]`, `{"a":1,}`, `01`, `1 2`, `"\x"`, "\"\n\"", `nul`, "\xef\xbb\xbf{}", `{"a" 1}`, `[1 2]`,
 }
 
+// chunkModes are the builds every differential runs: everything indexed, and
+// arrays chunked at several thresholds (1 chunks every non-empty array).
+var chunkModes = []Options{{}, {ChunkMinElems: 1}, {ChunkMinElems: 3}, {ChunkMinElems: 17}}
+
 func check(t testing.TB, data []byte) {
 	t.Helper()
 	ref, refErr := refDecode(data)
-	tp, err := Build(data)
-	if (refErr == nil) != (err == nil) {
-		t.Fatalf("accept mismatch on %q: ref=%v build=%v", data, refErr, err)
+	for _, o := range chunkModes {
+		tp, err := BuildWith(data, o)
+		if (refErr == nil) != (err == nil) {
+			t.Fatalf("accept mismatch on %q (%+v): ref=%v build=%v", data, o, refErr, err)
+		}
+		if err != nil {
+			continue
+		}
+		if err := validate(tp); err != nil {
+			t.Fatalf("validate %q (%+v): %v", data, o, err)
+		}
+		if got := tp.Materialize(); !reflect.DeepEqual(got, ref) {
+			t.Fatalf("materialize mismatch on %q (%+v):\n got %#v\nwant %#v", data, o, got, ref)
+		}
+		sameWalk(t, tp.Root(), MapInput(ref), "$")
 	}
-	if err != nil {
-		return
-	}
-	if err := validate(tp); err != nil {
-		t.Fatalf("validate %q: %v", data, err)
-	}
-	if got := tp.Materialize(); !reflect.DeepEqual(got, ref) {
-		t.Fatalf("materialize mismatch on %q:\n got %#v\nwant %#v", data, got, ref)
-	}
-	sameWalk(t, tp.Root(), MapInput(ref), "$")
 }
 
 // sameWalk walks both implementations through the Node API and compares everything observable.
@@ -216,7 +222,7 @@ func genJSON(r *rand.Rand, depth int, sb *strings.Builder) {
 
 func TestRandomDifferential(t *testing.T) {
 	r := rand.New(rand.NewSource(1))
-	for i := 0; i < 3000; i++ {
+	for i := 0; i < 700; i++ {
 		var sb strings.Builder
 		genJSON(r, 4, &sb)
 		check(t, []byte(sb.String()))

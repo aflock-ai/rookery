@@ -22,8 +22,11 @@ func (in TapeInput) Tape() *Tape { return in.t }
 
 // NewTapeInput indexes src, which must already be the normalized
 // policy-visible JSON. It fails closed: any error means "use the typed path".
-func NewTapeInput(src []byte) (TapeInput, error) {
-	t, err := Build(src)
+func NewTapeInput(src []byte) (TapeInput, error) { return NewTapeInputWith(src, Options{}) }
+
+// NewTapeInputWith is NewTapeInput with build options (see Options.ChunkMinElems).
+func NewTapeInputWith(src []byte, o Options) (TapeInput, error) {
+	t, err := BuildWith(src, o)
 	if err != nil {
 		return TapeInput{}, err
 	}
@@ -51,3 +54,17 @@ func (in mapInput) Root() Node { return MapInput(in.v) }
 
 // NewMapInput wraps today's generic decoded value as an Input.
 func NewMapInput(v any) Input { return mapInput{v} }
+
+// Viewer is implemented by an attestor that already holds its policy-visible
+// JSON (commandrun's HydrateTraceLazy result): the tape is built straight from
+// those bytes, with no typed run and no generic map in between.
+type Viewer interface{ PolicyView() []byte }
+
+// NewTapeInputFromView indexes a Viewer's bytes. The Viewer must outlive the
+// input: the tape borrows the bytes.
+func NewTapeInputFromView(v Viewer) (TapeInput, error) { return NewTapeInput(v.PolicyView()) }
+
+// NewTapeInputFromViewWith is NewTapeInputFromView with build options.
+func NewTapeInputFromViewWith(v Viewer, o Options) (TapeInput, error) {
+	return NewTapeInputWith(v.PolicyView(), o)
+}

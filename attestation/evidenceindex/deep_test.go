@@ -70,3 +70,74 @@ func TestBuildWorkScalesLinearly(t *testing.T) {
 		}
 	}
 }
+
+// chunkWork builds src with chunking and then does each thing a consumer can do
+// to the tape (Validate, Materialize, a full Each/EachField walk that indexes
+// every element), returning the bytes the chunk boundary scans read during the
+// build and during each operation, across every child tape made along the way.
+func chunkWork(t *testing.T, src []byte, min int) map[string]int {
+	t.Helper()
+	var sc int
+	took := func() int { n := sc; sc = 0; return n }
+	tp, err := BuildWith(src, Options{ChunkMinElems: min, scan: &sc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]int{"build": took()}
+	if err := tp.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	out["validate"] = took()
+	_ = tp.Materialize()
+	out["materialize"] = took()
+	var walk func(r Ref)
+	walk = func(r Ref) {
+		r.Each(func(_ int, v Ref) bool { walk(v); return true })
+		r.EachField(func(_ []byte, v Ref) bool { walk(v); return true })
+	}
+	walk(tp.Ref())
+	out["walk"] = took()
+	return out
+}
+
+// The chunk boundary scan reads a whole subtree per chunkable array, so it is
+// the one place a hostile nest could go quadratic. maxChunkDepth is a budget
+// spent once across the whole nesting, including across chunk boundaries (a
+// child tape starts at its array's depth). Assert, with a counter and no clock,
+// that during the build, Validate, Materialize and a full walk, each, no byte was
+// scanned more than maxChunkDepth times, and that the total doubles when the input does.
+func TestChunkScanWorkIsBoundedAcrossChildTapes(t *testing.T) {
+	shapes := map[string]func(n int) string{
+		"objects": func(n int) string { return strings.Repeat(`{"a":`, n) + "1" + strings.Repeat("}", n) },
+		"arrays": func(n int) string {
+			return strings.Repeat("[", n) + strings.Repeat("1,", 8*n) + "1" + strings.Repeat("]", n)
+		},
+		"mixed": func(n int) string { return strings.Repeat(`{"a":[`, n) + "1" + strings.Repeat("]}", n) },
+		"wide":  func(n int) string { return "[" + strings.Repeat(`{"k":[1,2,3]},`, 8*n) + "1]" },
+		"padded": func(n int) string {
+			return strings.Repeat("[", n) + `"` + strings.Repeat("x", 64*n) + `"` + strings.Repeat("]", n)
+		},
+	}
+	for name, mk := range shapes {
+		for _, min := range []int{1, 64} {
+			prev := 0
+			for step, n := range []int{500, 1000, 2000} {
+				src := []byte(mk(n))
+				ops := chunkWork(t, src, min)
+				sc := 0
+				for op, bytes := range ops {
+					sc += bytes
+					if limit := (maxChunkDepth + 1) * len(src); bytes > limit {
+						t.Errorf("%s min=%d n=%d: %s scanned %d bytes of a %d byte source, over %d passes", name, min, n, op, bytes, len(src), maxChunkDepth+1)
+					}
+				}
+				if step > 0 && prev > 0 {
+					if ratio := float64(sc) / float64(prev); ratio > 2.3 {
+						t.Errorf("%s min=%d n=%d: scanned bytes grew %.2fx for a 2x larger input (%d -> %d)", name, min, n, ratio, prev, sc)
+					}
+				}
+				prev = sc
+			}
+		}
+	}
+}

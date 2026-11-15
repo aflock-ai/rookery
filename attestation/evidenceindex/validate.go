@@ -1,6 +1,7 @@
 package evidenceindex
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"unicode/utf8"
@@ -62,6 +63,9 @@ func (t *Tape) checkString(r []uint32) bool {
 }
 
 func (t *Tape) checkArray(r []uint32, i, nrec uint32, depth int) (uint32, bool) {
+	if r[0]&^depthMask == kArray|flagChunked {
+		return t.checkChunked(r, i, nrec)
+	}
 	if r[0] != kArray || r[3] <= i || r[3] > nrec {
 		return 0, false
 	}
@@ -162,4 +166,36 @@ func validStringBody(raw []byte) bool {
 		}
 	}
 	return true
+}
+
+// checkChunked validates a chunked array: the header, that the element spans
+// are in range, in order, non-overlapping and bracketed by the array's own
+// delimiters, and that each element is a valid single JSON value that indexes
+// to a tape that itself validates. Elements are built and dropped one at a
+// time, so this holds one element's tape at once.
+func (t *Tape) checkChunked(r []uint32, i, nrec uint32) (uint32, bool) {
+	if r[3] != i+1 || r[3] > nrec || r[2] == 0 {
+		return 0, false
+	}
+	e, ok := t.header(r, '[', ']')
+	if !ok || e == noIdx || uint64(e)+2*uint64(r[2]) > uint64(len(t.kidx)) {
+		return 0, false
+	}
+	prev := t.kidx[r[1]]
+	for j := uint32(0); j < r[2]; j++ {
+		st, en := t.kidx[e+2*j], t.kidx[e+2*j+1]
+		if st <= prev || st >= en || int(en) > len(t.src) || en > t.kidx[r[1]+1] {
+			return 0, false
+		}
+		sub := t.src[st:en]
+		if !json.Valid(sub) {
+			return 0, false
+		}
+		m := buildValid(sub, t.opts, int(r[0]&depthMask)>>depthShift)
+		if m == nil || m.Validate() != nil {
+			return 0, false
+		}
+		prev = en - 1
+	}
+	return r[3], true
 }
