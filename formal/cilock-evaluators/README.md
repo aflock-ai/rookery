@@ -174,6 +174,11 @@ against the code of #9869 to #9873.
   Rego and AI. It can only reject, and `Gate.gate_passed_iff` does not list it
   as a conjunct. Under nested semantics (`Nested.externalLatest`) the refusal is recorded as that candidate's failed verdict, so a refused latest candidate still decides (`TestLatestExternalRefusedBySLSACheckStillDecides`). Its decision is modelled in `formal/ci-provenance`
   (`BuilderIdentity.lean`, `TestFormalDifferentialSLSABuilderIdentity`).
+- **Opt-in Rego hardening.** `HardeningOptions.EnforceRegoTraceUndefined`
+  adds an observer on the engine's own evaluation (`regotrace.go`) beside the
+  probe rules as the missing-field check after an admit, and either refuses.
+  It is off by default and not in `EnforcedHardening`. The model takes the
+  combined report as an input, so `Rego.missing_read_never_passes` holds with it on or off.
 - **Signed predicateType.** Rego modules also read `data.rookery.predicateType`
   (#9827). The model's per-package `deny` value is already whatever OPA
   returned on that input, so nothing here changes.

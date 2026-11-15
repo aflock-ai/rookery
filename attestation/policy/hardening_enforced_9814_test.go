@@ -33,6 +33,12 @@ var pendingReplay = map[string]string{
 	// certificate issued before the bound. A VSA replay of past verifications
 	// decides when it joins EnforcedHardening.
 	"EnforceTimestampSignerFreshness": "VSA replay",
+
+	// Swaps the syntactic missing-field check for an observer on the engine's
+	// own evaluation (docs/design/planned/rego-trace-undefined.md). The replay
+	// found no flip on the one tenant corpus, which exercises one policy
+	// shape, so a wider replay decides when it joins.
+	"EnforceRegoTraceUndefined": "VSA replay",
 }
 
 func TestEnforcedHardeningEnablesEveryFlag(t *testing.T) {

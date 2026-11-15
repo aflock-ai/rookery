@@ -139,7 +139,7 @@ func EvaluateRegoPolicyForPredicateType(attestor attestation.Attestor, predicate
 	}
 	// An admit that rests on a deny body reading a missing field is not a
 	// pass (#9820 E1).
-	return refuseUndefinedDenyReads(ctx, policies, input, predicateType, parsedInput)
+	return refuseUndefinedReads(ctx, policies, input, predicateType, parsedInput)
 }
 
 // regoDataStore is the data document every evaluation of a policy set sees:

@@ -124,6 +124,15 @@ type HardeningOptions struct {
 	// own rule and is not covered. Off by default and not in
 	// EnforcedHardening: a replay of past verifications decides when it joins.
 	EnforceTimestampSignerFreshness bool
+
+	// EnforceRegoTraceUndefined (docs/design/planned/rego-trace-undefined.md) adds an
+	// observer on the engine's own evaluation (regotrace.go) beside the
+	// syntactic missing-field check (regostrict.go): an admit that rests on a
+	// deny body, or a helper, function or comprehension it reaches, reading a
+	// field the attestation lacks is refused, with the same error, when
+	// either check refuses. Off, the verdicts are today's. Not in
+	// EnforcedHardening: a replay of past verifications decides when it joins.
+	EnforceRegoTraceUndefined bool
 }
 
 // hardening holds the process-wide hardening options. Its zero value is the

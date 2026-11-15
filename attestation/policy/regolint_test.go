@@ -352,6 +352,11 @@ func everyHardening() HardeningOptions {
 	var h HardeningOptions
 	v := reflect.ValueOf(&h).Elem()
 	for i := 0; i < v.NumField(); i++ {
+		// The study flag swaps the check under test; TestTraceAgreesWithLintTable
+		// runs this table with it on.
+		if v.Type().Field(i).Name == "EnforceRegoTraceUndefined" {
+			continue
+		}
 		if v.Field(i).Kind() == reflect.Bool {
 			v.Field(i).SetBool(true)
 		}
