@@ -501,3 +501,35 @@ test('an edge that compresses the manifest read and weakens its ETag does not fa
     b.cleanup();
   }
 });
+
+test('offline manifest carries the command-run trace companion a v0.3 skeleton names and refuses it missing or misbound', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-trace-'));
+  try {
+    const write = (name, bytes) => writeFileSync(join(dir, name), bytes);
+    const prefix = 'cilock-1.2.3-linux-amd64';
+    const traceDigest = hash('trace-predicate');
+    write('release-policy.json', '{}');
+    write(`${prefix}.tar.gz`, 'archive');
+    write(`${prefix}.source-git.att.json`, envelope({ predicateType: 'https://aflock.ai/attestation-collection/v0.1', predicate: { name: 'source-git', attestations: [] } }));
+    write(`${prefix}.build.att.json`, envelope({ predicateType: 'https://aflock.ai/attestation-collection/v0.1', predicate: { name: 'build', attestations: [{ type: 'https://aflock.ai/attestations/command-run/v0.3', attestation: { _meta: { trace: { sha256: traceDigest, bytes: 15, type: 'https://aflock.ai/attestations/command-run-trace/v0.2' } } } }] } }));
+    const companion = `${prefix}.build.att.json-command-run-command-run-trace.json`;
+    const run = () => spawnSync(process.execPath, [new URL('./publish-release.mjs', import.meta.url).pathname, '--dir', dir, '--version', 'v1.2.3', '--commit', COMMIT, '--dry-run'], { encoding: 'utf8' });
+    const absent = run();
+    assert.notEqual(absent.status, 0, 'a v0.3 skeleton without its companion must not publish');
+    assert.match(absent.stderr, /missing required trace companion/);
+    write(companion, envelope({ predicateType: 'https://aflock.ai/attestations/command-run-trace/v0.2', subject: [{ name: 'command-run-trace', digest: { sha256: hash('other') } }] }));
+    const mismatched = run();
+    assert.notEqual(mismatched.status, 0);
+    assert.match(mismatched.stderr, /does not match its parent/);
+    write(companion, envelope({ predicateType: 'https://aflock.ai/attestations/command-run-trace/v0.2', subject: [{ name: 'command-run-trace', digest: { sha256: traceDigest } }] }));
+    const good = run();
+    assert.equal(good.status, 0, good.stderr);
+    const manifest = JSON.parse(good.stdout.split('Manifest entry that WOULD be written:\n')[1]);
+    const envs = manifest.verification.attestations[0].envelopes;
+    assert.deepEqual(envs.map((e) => e.file.replace('v1.2.3/', '')), [`${prefix}.source-git.att.json`, `${prefix}.build.att.json`, companion]);
+    assert.equal(envs[2].step, 'build');
+    assert.equal(envs[2].kind, 'command-run-trace');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

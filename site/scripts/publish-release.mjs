@@ -288,6 +288,29 @@ function buildVerification(dir, allFiles, version, policyName) {
         envelopes.push({ step, kind, predicateType: inventoryType, file: `${version}/${companion}`, sha256: sha256Hex(join(dir, companion)) });
       }
     }
+    // A command-run/v0.3 skeleton names its trace by digest (_meta.trace) and the
+    // verifier refuses it when the companion envelope is not beside it, so a
+    // downloader's offline verify needs the companion as much as the parent.
+    for (const env of [...envelopes]) {
+      if (env.kind) continue;
+      const name = env.file.slice(version.length + 1);
+      const parent = JSON.parse(Buffer.from(JSON.parse(readFileSync(join(dir, name), 'utf8')).payload, 'base64').toString('utf8'));
+      const run = parent.predicate?.attestations?.find((a) => /^https:\/\/aflock\.ai\/attestations\/command-run\/v0\.[23]$/.test(a.type));
+      const ref = run?.attestation?._meta?.trace;
+      if (!ref) continue; // Inline trace: nothing detached.
+      const companion = `${name}-command-run-command-run-trace.json`;
+      if (!allFiles.includes(companion)) die(`${name}: missing required trace companion ${companion}`);
+      let statement;
+      try {
+        statement = JSON.parse(Buffer.from(JSON.parse(readFileSync(join(dir, companion), 'utf8')).payload, 'base64').toString('utf8'));
+      } catch (error) {
+        die(`${companion}: invalid trace companion statement: ${error.message}`);
+      }
+      if (!statement.subject?.some((s) => s.name === 'command-run-trace' && s.digest?.sha256 === ref.sha256)) {
+        die(`${companion}: trace companion does not match its parent reference`);
+      }
+      envelopes.push({ step: env.step, kind: 'command-run-trace', predicateType: statement.predicateType, file: `${version}/${companion}`, sha256: sha256Hex(join(dir, companion)) });
+    }
     const entry = {
       binary: tarball,
       os,
