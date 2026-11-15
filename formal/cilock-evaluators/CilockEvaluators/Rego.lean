@@ -1,4 +1,4 @@
--- cite: attestation/policy/rego.go:63-286 sha256:81194eb93642ad5182da0574192a5a4ae747c8e703b931829d3fcfe971a8c772
+-- cite: attestation/policy/rego.go:63-293 sha256:cab0da18a42b90815a2f96e7be9c096975670def1c00ab6a7840d91d5013947a
 -- cite: attestation/policy/rego.go:34-39 sha256:842103b4eef11ae89d6e0fb75474a4d1a430065ebfa01b7c1f5f105babbc4a01
 -- cite: attestation/policy/rego.go:118 sha256:8ba0d3e19b058269478748cefd49715d8105ef20fdab122a0c62ac2c673a451e
 -- cite: attestation/policy/rego.go:211-225 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
@@ -112,7 +112,7 @@ def DenyValue.nonEmpty : DenyValue → Bool
 -- cite: attestation/policy/rego.go:207-209 sha256:c3de20442e68a81e757aaae977cec966e4fa27d3c3924633da910b7d6aca8b65
 -- cite: attestation/policy/rego.go:244-245 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
 -- cite: attestation/policy/rego.go:250-251 sha256:8652ff077745e11f2003b1666ef3c4c0c42d5ff4e3db04531c39cb35eae5ae44
--- cite: attestation/policy/rego.go:131-136 sha256:fa0da8627d315a1921701d15faf1b3a15eade461b1a765e1202092f9677ee4fd
+-- cite: attestation/policy/rego.go:131-144 sha256:348639fb483d1d589a7deaa38329a23902d9911cdec1746017a4554fa2f6b7f2
 -- cite: attestation/policy/regostrict.go:82-104 sha256:034a239d47aa6f74ae3381d0c2e6c4c65a2f0029915f1614c5b8d8a3cc445455
 /-- The evaluator. `rejectDup` is `Hardening().RejectDuplicateRegoPackage`
 (hardening.go, default false).
@@ -291,7 +291,7 @@ theorem nonempty_deny_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · subst h; cases hm
   · rw [h m hm] at hn; cases hn
 
--- cite: attestation/policy/rego.go:131-136 sha256:fa0da8627d315a1921701d15faf1b3a15eade461b1a765e1202092f9677ee4fd
+-- cite: attestation/policy/rego.go:131-144 sha256:348639fb483d1d589a7deaa38329a23902d9911cdec1746017a4554fa2f6b7f2
 /-- An admit that the missing-field probe does not clear cannot pass: a
 missing read is an error and a probe deadline a refusal (regostrict.go,
 #9869). -/

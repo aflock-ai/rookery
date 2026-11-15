@@ -134,12 +134,19 @@ func EvaluateRegoPolicyForPredicateType(attestor attestation.Attestor, predicate
 	if err != nil {
 		return err
 	}
-	if err := evaluateRegoInput(ctx, input, policies, attestor.Type(), predicateType, parsedInput); err != nil {
+	// The deny query, then (only on an admit) the missing-field check: an
+	// admit that rests on a deny body reading a missing field is not a pass
+	// (#9820 E1). Both run behind the evaluation-backend seam (evalbackend.go).
+	res, err := regoBackends.Eval(ctx, EvalRequest{
+		Set:           NewPolicySet(policies),
+		AttestorType:  attestor.Type(),
+		PredicateType: predicateType,
+		Input:         NewMapInput(input, parsedInput),
+	})
+	if err != nil {
 		return err
 	}
-	// An admit that rests on a deny body reading a missing field is not a
-	// pass (#9820 E1).
-	return refuseUndefinedReads(ctx, policies, input, predicateType, parsedInput)
+	return res.Err(attestor.Type())
 }
 
 // regoDataStore is the data document every evaluation of a policy set sees:
