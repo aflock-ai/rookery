@@ -20,6 +20,7 @@ import (
 	"os"
 	"sync/atomic"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/open-policy-agent/opa/ast"
 )
 
@@ -36,6 +37,21 @@ func init() {
 	if os.Getenv(lazyInputEnv) == "1" {
 		lazyInputEnabled.Store(true)
 	}
+}
+
+// resolveTracesFor is Collection.ResolveTraces behind the page-fault switch: with
+// it on, a skeleton that offers HydrateTraceLazy is hydrated into the verified
+// document instead of typed structs. Every check and refusal is the typed
+// path's (held by the commandrun differential and the call-site tests); only
+// the concrete type behind a resolved entry changes. The gate and
+// hydratedCollection (so the artifact-chain and chain-reach readers) come
+// through here; the attest-time and trace-scoring consumers call HydrateTrace
+// directly and stay eager.
+func resolveTracesFor(c attestation.Collection, lookup func(string) ([]byte, bool)) (attestation.Collection, map[string][]byte, error) {
+	if lazyInputEnabled.Load() {
+		return c.ResolveTracesLazy(lookup)
+	}
+	return c.ResolveTraces(lookup)
 }
 
 // lazyInputValue converts a native input (the shape buildRegoInput returns,

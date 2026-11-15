@@ -565,6 +565,27 @@ var (
 // what a gate retains comes from what it resolved, never from state an
 // earlier gate left behind.
 func (c Collection) ResolveTraces(lookup func(sha256 string) ([]byte, bool)) (Collection, map[string][]byte, error) {
+	return c.resolveTraces(lookup, false)
+}
+
+// lazyTraceHydrator is a TraceHydrator that can also return its hydrated run as
+// the policy-visible document alone (commandrun.SkeletonDecoder.HydrateTraceLazy:
+// every check HydrateTrace makes, the same refusals, the same Name, Type,
+// RunType, Schema and json.Marshal bytes, but not a typed run).
+type lazyTraceHydrator interface {
+	HydrateTraceLazy(predicate []byte) (Attestor, error)
+}
+
+// ResolveTracesLazy is ResolveTraces for a verifier that only reads the
+// document of each hydrated run, never its typed fields (the page-fault switch,
+// CILOCK_PAGEFAULT_INPUT). A hydrator without HydrateTraceLazy is hydrated as
+// ResolveTraces does, so the result differs only in the concrete type behind a
+// resolved entry, never in its Name, Type, schema, marshal bytes or refusal.
+func (c Collection) ResolveTracesLazy(lookup func(sha256 string) ([]byte, bool)) (Collection, map[string][]byte, error) {
+	return c.resolveTraces(lookup, true)
+}
+
+func (c Collection) resolveTraces(lookup func(sha256 string) ([]byte, bool), lazy bool) (Collection, map[string][]byte, error) {
 	out := c
 	var bodies map[string][]byte
 	for i := range c.Attestations {
@@ -581,7 +602,13 @@ func (c Collection) ResolveTraces(lookup func(sha256 string) ([]byte, bool)) (Co
 		if !found {
 			return Collection{}, nil, fmt.Errorf("%s: %w: no companion with digest %s among the loaded envelopes", c.Attestations[i].Type, ErrTraceNotResolved, digest)
 		}
-		view, err := h.HydrateTrace(body)
+		var view Attestor
+		var err error
+		if lh, ok := h.(lazyTraceHydrator); ok && lazy {
+			view, err = lh.HydrateTraceLazy(body)
+		} else {
+			view, err = h.HydrateTrace(body)
+		}
 		if err != nil {
 			return Collection{}, nil, fmt.Errorf("%s: %w", c.Attestations[i].Type, err)
 		}

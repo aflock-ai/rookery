@@ -383,7 +383,7 @@ func (p PassedCollection) hydratedCollection() (attestation.Collection, error) {
 		return attestation.Collection{}, err
 	}
 	lazyDebugHydrate("hydratedCollection", p.Collection.Reference)
-	hydrated, _, err := coll.ResolveTraces(p.traceBodies())
+	hydrated, _, err := resolveTracesFor(coll, p.traceBodies())
 	if err != nil {
 		return attestation.Collection{}, fmt.Errorf("rehydrate %s: %w", p.Collection.Reference, err)
 	}
@@ -1215,7 +1215,7 @@ func (s Step) gateOneContext(ctx context.Context, collection source.CollectionVe
 	// sees state hydration left behind.
 	signed := collection
 	lazyDebugHydrate("gate", collection.Reference)
-	hydrated, traceBodies, err := collection.Collection.ResolveTraces(traceLookupFrom(ctx))
+	hydrated, traceBodies, err := resolveTracesFor(collection.Collection, traceLookupFrom(ctx))
 	if err != nil {
 		return gateRejected, PassedCollection{}, RejectedCollection{Collection: compactRejected(signed), Reason: err}
 	}
