@@ -82,8 +82,9 @@ type EvalRequest struct {
 
 // EvalResult is a backend's answer when it produced one. Denied means a deny
 // rule fired (Deny may be empty: a non-empty deny whose elements all failed to
-// serialize is still a denial). Missing is the strict probe's findings and is
-// filled only when the deny query admitted, as today.
+// serialize is still a denial). Missing is for a backend that reports missing-field findings itself.
+// The Router's own probe (sharedAdmitChecks) returns its refusal as an error
+// and leaves Missing empty; no backend need fill it.
 type EvalResult struct {
 	Denied  bool
 	Deny    []string
@@ -122,8 +123,8 @@ var regoBackends = NewRouter(topdownBackend{})
 // NewTopdownBackend returns today's evaluator behind the seam.
 func NewTopdownBackend() EvalBackend { return topdownBackend{} }
 
-// topdownBackend is today's behaviour: evaluateRegoInput, then (only on
-// admit) the strict missing-field probe.
+// topdownBackend is today's deny evaluation (evaluateRegoInput). The checks
+// that must hold for every backend run in Router.Eval, not here.
 type topdownBackend struct{}
 
 // Name implements EvalBackend.
@@ -146,22 +147,6 @@ func (topdownBackend) Eval(ctx context.Context, req EvalRequest) (EvalResult, er
 		}
 		return EvalResult{}, err
 	}
-	// The missing-field check (probes, plus the trace observer when
-	// EnforceRegoTraceUndefined is on) is topdown's own and returns its refusal
-	// as the error it always has; Missing stays empty for this backend.
-	var p0 ast.Value
-	if len(parsed) > 0 {
-		p0 = parsed[0]
-	} else {
-		v, cerr := ast.InterfaceToValue(input)
-		if cerr != nil {
-			return EvalResult{}, cerr
-		}
-		p0 = v
-	}
-	if err := refuseUndefinedReads(ctx, req.Set.Policies, input, req.PredicateType, p0); err != nil {
-		return EvalResult{}, err
-	}
 	return EvalResult{}, nil
 }
 
@@ -175,8 +160,21 @@ type Router struct {
 // NewRouter builds a router over backends in preference order.
 func NewRouter(backends ...EvalBackend) *Router { return &Router{backends: backends} }
 
-// Eval routes one evaluation.
+// Eval routes one evaluation and applies the checks every backend is subject
+// to, once, around the chosen backend (a backend returns its deny answer and
+// cannot skip them):
+//
+//   - before: the duplicate-package hardening (#6266), when enabled;
+//   - after an admit: the missing-field probe plus the EnforceRegoTraceUndefined
+//     observer (refuseUndefinedReads, #9820), and the deadline/memory refusal
+//     for an evaluation whose context ended (regoRefusalCode).
+//
+// A denial is returned as the backend produced it. A backend that reports
+// Missing itself is also refused through EvalResult.Err.
 func (r *Router) Eval(ctx context.Context, req EvalRequest) (EvalResult, error) {
+	if err := rejectDuplicatePackages(req.Set.Policies); err != nil {
+		return EvalResult{}, err
+	}
 	for _, b := range r.backends {
 		if !b.Supports(req.Set) {
 			continue
@@ -185,9 +183,48 @@ func (r *Router) Eval(ctx context.Context, req EvalRequest) (EvalResult, error) 
 		if errors.Is(err, ErrUnsupportedAtRuntime) {
 			continue
 		}
-		return res, err
+		if err != nil || res.Denied || len(res.Missing) > 0 {
+			return res, err
+		}
+		return EvalResult{}, sharedAdmitChecks(ctx, req)
 	}
 	return EvalResult{}, fmt.Errorf("rego: no evaluation backend supports this policy set")
+}
+
+// sharedAdmitChecks is what an admit must still pass, whichever backend
+// produced it.
+func sharedAdmitChecks(ctx context.Context, req EvalRequest) error {
+	input := req.Input.Value()
+	p := req.Input.Parsed()
+	if p == nil {
+		v, err := ast.InterfaceToValue(input)
+		if err != nil {
+			return err
+		}
+		p = v
+	}
+	return refuseUndefinedReads(ctx, req.Set.Policies, input, req.PredicateType, p)
+}
+
+// rejectDuplicatePackages is the #6266 hardening for every backend. Off by
+// default. A module that does not parse is left for the backend to report.
+func rejectDuplicatePackages(policies []RegoPolicy) error {
+	if !Hardening().RejectDuplicateRegoPackage {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	for _, policy := range policies {
+		m, err := ast.ParseModule(policy.Name, string(policy.Module))
+		if err != nil || m.Package == nil {
+			continue
+		}
+		path := m.Package.Path.String()
+		if _, dup := seen[path]; dup {
+			return fmt.Errorf("duplicate rego package name %v across modules; OPA merges same-package rules which can shadow each other — give each module a distinct package (#6266)", m.Package.Path)
+		}
+		seen[path] = struct{}{}
+	}
+	return nil
 }
 
 // Shadow runs Primary and, only when the primary has answered and the context
