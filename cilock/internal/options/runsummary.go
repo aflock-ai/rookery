@@ -137,6 +137,9 @@ type RunSummary struct {
 	// Without a trace, network behavior is unknown. Set by buildRunSummary from
 	// the commandrun attestor.
 	Tracing string `json:"tracing,omitempty"`
+	// TracerReason says why the slow ptrace backend ran instead of eBPF. Set
+	// only when Tracing is "ptrace"; empty otherwise.
+	TracerReason string `json:"tracer_reason,omitempty"`
 	// NOT A SIGNED PREDICATE FIELD. This struct is cilock's run summary,
 	// written to stdout/stderr for an operator and a CI job; nothing in this
 	// repo signs it, stores it, or verifies against it. So widening what
@@ -473,6 +476,7 @@ func (s *RunSummary) WriteHuman(w io.Writer) { //nolint:gocyclo // straight-line
 	// Narrow network observations from command tracing. They are printed as
 	// observations, never promoted into a hermeticity or standards claim.
 	b.WriteString(s.buildEvidenceLine())
+	b.WriteString(s.tracerBackendLine())
 	b.WriteString(s.traceCoverageLine())
 	// Standards assessments remain separate from authentication strength. AAL
 	// describes the platform session; it is not a SLSA or ALPS level.
@@ -560,6 +564,20 @@ func (s *RunSummary) buildEvidenceLine() string {
 	}
 	return fmt.Sprintf("  network:    external egress observed (%s trace: %s); hermeticity not assessed\n",
 		s.Tracing, networkEgressHint(s.displayedEgress(s.ShowHostAddresses)))
+}
+
+// tracerBackendLine names the ptrace backend and why eBPF was not used, or ""
+// for any other run. The framed warning at trace start has the detail; this
+// keeps the cost visible in the summary a CI log ends with.
+func (s *RunSummary) tracerBackendLine() string {
+	if s.Tracing != "ptrace" {
+		return ""
+	}
+	why := s.TracerReason
+	if why == "" {
+		why = "reason not recorded"
+	}
+	return fmt.Sprintf("  tracer:     backend=ptrace (slow, up to ~10x an untraced build on compile-heavy work): %s\n", why)
 }
 
 // HostAddressLabel stands in for this machine's own interface address in a

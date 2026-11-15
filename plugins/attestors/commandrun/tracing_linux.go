@@ -603,7 +603,7 @@ func applyTraceePrivilegeDrop(c *exec.Cmd) {
 // but unavailable so runCmd can short-circuit before forking the
 // child.
 func (r *CommandRun) preStartTracingSetup(c *exec.Cmd) error {
-	mode, reason, err := selectTraceModeWithReason()
+	mode, reason, why, err := selectTraceModeDetailed()
 	if err != nil {
 		return err
 	}
@@ -628,9 +628,7 @@ func (r *CommandRun) preStartTracingSetup(c *exec.Cmd) error {
 			if !traceModeIsAuto() {
 				return fmt.Errorf("eBPF tracing requested but failed to attach kprobes: %w", err)
 			}
-			fmt.Fprintf(os.Stderr,
-				"cilock-trace: eBPF passed the probe but the tracer could not start (%v); falling back to ptrace+seccomp. "+
-					"Set CILOCK_TRACE_MODE=ebpf to make this a hard error.\n", err)
+			why = &ptraceWhy{kind: ptraceWhyTracerFail, startErr: err}
 			mode = traceModePtrace
 			reason = "auto; eBPF probe passed but the tracer could not start: " + err.Error()
 		}
@@ -641,6 +639,9 @@ func (r *CommandRun) preStartTracingSetup(c *exec.Cmd) error {
 	// backend and traced by the other.
 	r.resolvedTraceBackend = mode.String()
 	r.traceBackendReason = reason
+	if mode == traceModePtrace && why != nil {
+		warnPtraceBackend(*why)
+	}
 	configureTraceeForMode(c, mode)
 	// V2: read-tap is ON BY DEFAULT in trace mode. It's the only mode
 	// that produces correct digests for short-lived processes opening

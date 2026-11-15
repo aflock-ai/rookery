@@ -4987,6 +4987,10 @@ func pathHashIfExists(path string, hashes []cryptoutil.DigestValue) map[string]s
 	return nameMap
 }
 
+// TraceBackendReason says why the resolved trace backend was chosen ("" when
+// none was resolved), for the run summary.
+func (rc *CommandRun) TraceBackendReason() string { return rc.traceBackendReason }
+
 func (rc *CommandRun) TracingEnabled() bool {
 	return rc.enableTracing
 }

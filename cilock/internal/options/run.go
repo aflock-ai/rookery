@@ -1387,7 +1387,7 @@ func (ro *RunOptions) AddFlags(cmd *cobra.Command) {
 			"Trace modes accept an optional ':<backend>' suffix: "+
 			"'trace:ebpf' = require eBPF, fail loudly if unavailable; "+
 			"'trace:ptrace' = use ptrace+seccomp, skip eBPF probe; "+
-			"'trace:auto' = probe eBPF then fall back to ptrace silently (recommended default).")
+			"'trace:auto' = probe eBPF, else fall back to ptrace with a loud WARNING (ptrace is much slower; the default).")
 	cmd.Flags().StringSliceVar(&ro.CacheAddPatterns, "cache-add-pattern", nil,
 		"Add a glob pattern to the cache/temp classifier. Files written by the tracee "+
 			"matching any cache pattern are surfaced as cache artifacts, not products. "+

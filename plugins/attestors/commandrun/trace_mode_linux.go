@@ -95,46 +95,50 @@ func selectTraceMode() (traceMode, error) {
 // selectTraceModeWithReason is selectTraceMode plus why that backend was
 // chosen, recorded in _meta.host.tracer.reason.
 func selectTraceModeWithReason() (traceMode, string, error) {
+	mode, reason, _, err := selectTraceModeDetailed()
+	return mode, reason, err
+}
+
+// selectTraceModeDetailed is selectTraceModeWithReason plus, when it chose
+// ptrace, the structured reason the ptrace warning prints (nil for eBPF).
+// It prints nothing: preStartTracingSetup warns once, after it has also
+// seen whether the eBPF tracer started.
+func selectTraceModeDetailed() (traceMode, string, *ptraceWhy, error) {
 	requested := strings.ToLower(strings.TrimSpace(os.Getenv(EnvVarTraceMode)))
 	if err := RejectNonTracerBackend(requested); err != nil {
-		return 0, "", fmt.Errorf("%s: %w", EnvVarTraceMode, err)
+		return 0, "", nil, fmt.Errorf("%s: %w", EnvVarTraceMode, err)
 	}
 
 	switch requested {
 	case traceModeNamePtrace:
 		// Explicit opt-in: skip detection.
-		return traceModePtrace, "requested", nil
+		return traceModePtrace, "requested", &ptraceWhy{kind: ptraceWhyRequested}, nil
 
 	case "ebpf":
 		// Explicit eBPF: probe; FAIL loudly if unavailable.
 		probe := ebpfProbe()
 		if probe.available {
-			return traceModeEBPF, "requested; eBPF probe passed", nil
+			return traceModeEBPF, "requested; eBPF probe passed", nil, nil
 		}
-		return 0, "", ebpfUnavailableError(probe)
+		return 0, "", nil, ebpfUnavailableError(probe)
 
 	case "", "auto":
 		// Default / auto: probe eBPF; on failure, fall back to ptrace
-		// silently. Operators get tracing either way. The chosen
+		// (with the loud ptrace warning). Operators get tracing either way. The chosen
 		// backend is logged in logTraceModeStartup and recorded in
 		// the attestation, so downstream verifiers can tell which
 		// path produced the data. Closes task #79.
 		probe := ebpfProbe()
 		if probe.available {
-			return traceModeEBPF, "auto; eBPF probe passed", nil
+			return traceModeEBPF, "auto; eBPF probe passed", nil, nil
 		}
-		// Auto-fallback. Emit a one-line stderr note so the operator
-		// knows why eBPF was skipped; full diagnostic is available
-		// via --diagnose. ebpfUnavailableError already produces a
-		// readable summary — strip multi-line formatting.
-		fmt.Fprintf(os.Stderr,
-			"cilock-trace: eBPF unavailable (%s); falling back to ptrace+seccomp. "+
-				"For the full probe diagnostic, set CILOCK_TRACE_MODE=ebpf to force a loud failure.\n",
-			probe.summary())
-		return traceModePtrace, "auto; eBPF unavailable: " + probe.summary(), nil
+		// Auto-fallback. The framed ptrace warning (warnPtraceBackend)
+		// carries the probe result; full diagnostic: CILOCK_TRACE_MODE=ebpf.
+		return traceModePtrace, "auto; eBPF unavailable: " + probe.summary(),
+			&ptraceWhy{kind: ptraceWhyProbe, probe: probe}, nil
 
 	default:
-		return 0, "", fmt.Errorf("CILOCK_TRACE_MODE=%q is not recognized; valid values: ebpf, ptrace, auto", requested)
+		return 0, "", nil, fmt.Errorf("CILOCK_TRACE_MODE=%q is not recognized; valid values: ebpf, ptrace, auto", requested)
 	}
 }
 
@@ -378,7 +382,6 @@ func logTraceModeStartup(mode traceMode, requested string) {
 	case traceModePtrace:
 		if requested == traceModeNamePtrace {
 			fmt.Fprintf(os.Stderr, "cilock: tracing mode = ptrace+seccomp (explicitly requested via CILOCK_TRACE_MODE=ptrace)\n")
-			fmt.Fprintf(os.Stderr, "cilock: note: eBPF mode is significantly faster — see https://docs.cilock.dev/tracing#ebpf if your environment supports it\n")
 		} else {
 			fmt.Fprintf(os.Stderr, "cilock: tracing mode = ptrace+seccomp\n")
 		}

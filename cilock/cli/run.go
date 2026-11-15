@@ -1938,6 +1938,9 @@ func stampNetworkObservation(s *options.RunSummary, attestors []attestation.Atte
 			return
 		}
 		s.Tracing = mode
+		if mode == "ptrace" {
+			s.TracerReason = cr.TraceBackendReason()
+		}
 		if cr.Summary != nil && cr.Summary.Coverage != nil {
 			cov := cr.Summary.Coverage
 			tc := &options.TraceCoverageSummary{Tracer: cov.Tracer, Complete: cov.Complete}
