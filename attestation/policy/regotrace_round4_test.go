@@ -70,7 +70,7 @@ func TestTraceRound4_CompleteAlternativesStayForgiven(t *testing.T) {
 }
 
 // The aggregate case reads its field in a helper, which the probe check does
-// not follow (EnforceRegoStrictHelpers, #19536): it admits with the flag off,
+// not follow (#19536 proposed that and was closed for this observer): it admits with the flag off,
 // as today, and the observer refuses it with the flag on.
 func TestTraceRound4_AggregateNegationRefusedWithTheFlag(t *testing.T) {
 	att := rawAttestationFor(`{}`)

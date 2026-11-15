@@ -224,12 +224,12 @@ func synthRegoCases() []synthCase {
 // synthRegoKnown: cases on main that differ from the expected verdict, with triage.
 func init() {
 	synthKnown(map[string]string{
-		"rego/helper-rule/elem-missing-sev":              "gap, meant to be closed by #19536 (EnforceRegoStrictHelpers) and #19598 (EnforceRegoTraceUndefined)",
-		"rego/helper-rule/collection-missing":            "gap, meant to be closed by #19536 (EnforceRegoStrictHelpers) and #19598 (EnforceRegoTraceUndefined)",
-		"rego/function/elem-missing-sev":                 "gap, meant to be closed by #19536 and #19598",
-		"rego/comprehension-count/elem-missing-sev":      "gap, meant to be closed by #19536 and #19598",
-		"rego/comprehension-count/collection-missing":    "gap, meant to be closed by #19536 and #19598",
-		"rego/comprehension-optional/collection-missing": "gap, meant to be closed by #19536 and #19598",
+		"rego/helper-rule/elem-missing-sev":              "gap with the flags off; EnforceRegoTraceUndefined (#19598) closes it (#19536 was closed as subsumed)",
+		"rego/helper-rule/collection-missing":            "gap with the flags off; EnforceRegoTraceUndefined (#19598) closes it (#19536 was closed as subsumed)",
+		"rego/function/elem-missing-sev":                 "gap with the flags off; EnforceRegoTraceUndefined (#19598) closes it",
+		"rego/comprehension-count/elem-missing-sev":      "gap with the flags off; EnforceRegoTraceUndefined (#19598) closes it",
+		"rego/comprehension-count/collection-missing":    "gap with the flags off; EnforceRegoTraceUndefined (#19598) closes it",
+		"rego/comprehension-optional/collection-missing": "gap with the flags off; EnforceRegoTraceUndefined (#19598) closes it",
 		"rego/ordering-gt/null":                          "gap, meant to be closed by #19524 (EnforceRegoComparableTypes)",
 		"rego/ordering-gt/false":                         "gap, meant to be closed by #19524 (EnforceRegoComparableTypes)",
 		"rego/ordering-lt/string":                        "gap, meant to be closed by #19524 (EnforceRegoComparableTypes)",

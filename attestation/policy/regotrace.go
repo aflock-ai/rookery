@@ -60,8 +60,8 @@ import (
 // the flags the syntactic family uses.
 type traceMode struct {
 	// Reached counts reads made in helper rules, functions and
-	// comprehensions the deny reaches (EnforceRegoStrictHelpers). Off, only
-	// reads in a deny rule's own body count.
+	// comprehensions the deny reaches (the mode EnforceRegoTraceUndefined
+	// runs). Off, only reads in a deny rule's own body count.
 	Reached bool
 }
 
