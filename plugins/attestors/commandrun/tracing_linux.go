@@ -282,6 +282,10 @@ type ptraceContext struct {
 	// close_range it has entered and not yet left can replace or free
 	// (noteFDMutation).
 	fdMutations map[int]fdRange
+	// fdMutationsResumed: the tasks in fdMutations the tracer has resumed
+	// from that call's entry stop (noteResumed). Only such a call can have
+	// run, and only it can have finished (fdMutationSettled).
+	fdMutationsResumed map[int]bool
 
 	// eBPF only (#12594): execs whose argv the kernel did not deliver, and
 	// execs whose argv was longer than the kernel-side buffer. Each becomes
@@ -941,6 +945,8 @@ func (p *ptraceContext) runTrace() error { //nolint:gocognit // ptrace event loo
 		}
 		if err := unix.PtraceSyscall(pid, injectedSig); err != nil {
 			log.Debugf("(tracing) got error from ptrace syscall: %v", err)
+		} else {
+			p.noteResumed(pid)
 		}
 		if p.stats != nil {
 			p.stats.addResume(time.Since(tResume))
@@ -1587,6 +1593,7 @@ func (p *ptraceContext) handleSyscallExit(pid int, regs unix.PtraceRegs) {
 		p.handlePathOpExit(pid, regs)
 	case unix.SYS_DUP3, sysDup2, unix.SYS_CLOSE, unix.SYS_CLOSE_RANGE:
 		delete(p.fdMutations, pid)
+		delete(p.fdMutationsResumed, pid)
 	case unix.SYS_WRITE, unix.SYS_PWRITE64, unix.SYS_WRITEV, unix.SYS_PWRITEV, unix.SYS_PWRITEV2,
 		unix.SYS_SENDFILE, unix.SYS_SPLICE, unix.SYS_COPY_FILE_RANGE:
 		p.handleWriteExit(pid, regs)
@@ -2972,7 +2979,8 @@ func (p *ptraceContext) keepFDWrite(pid, fd int) {
 	if !ok {
 		return
 	}
-	w := pendingWrite{fd: fd, path: path, pin: -1, churn: p.fdMutationsInFlight(pid)}
+	churn, by := p.fdMutationsOf(pid, fd)
+	w := pendingWrite{fd: fd, path: path, pin: -1, churn: churn, churnBy: by}
 	if pin, ok, served := pinKernelServed(pid, fmt.Sprintf("/proc/%d/fd/%d", pid, fd)); ok && !served {
 		var st unix.Stat_t
 		if unix.Fstat(pin, &st) != nil {
@@ -2998,6 +3006,8 @@ type pendingWrite struct {
 	pin   int
 	id    fileID // dev and ino of pin, generation not read
 	churn []fdRange
+	// churnBy names who made each mutation in churn, for the note.
+	churnBy []string
 	// mapping: an mmap of the file, MAP_SHARED, kept for handleMapExit; no
 	// byte reaches the file by the call itself.
 	mapping bool
@@ -3044,15 +3054,30 @@ func (p *ptraceContext) handleWriteExit(pid int, regs unix.PtraceRegs) {
 	// io_uring can replace a descriptor and put it back with no syscall
 	// stop at all (a linked close and open), so once a ring has run in the
 	// trace no write's target can be proven (GapIOUringUntraced names it).
-	if w.writeChurned() || p.ioUringUntraced > 0 || !p.sameFileAtExit(pid, w) {
+	if why := p.writeUnproven(pid, w); why != "" {
 		p.namesUnproven++
-		p.noteNameEvent(pid, "write", fmt.Sprintf("unproven write: descriptor %d named %q when the write began, and a task sharing the descriptor table replaced it, or could have, before the write returned; the %d bytes are recorded against no file", w.fd, w.path, n))
+		p.noteNameEvent(pid, "write", fmt.Sprintf("unproven write: descriptor %d named %q when the write began, and a task sharing the descriptor table replaced it, or could have, before the write returned (%s); the %d bytes are recorded against no file", w.fd, w.path, why, n))
 		return
 	}
 	p.recordFDWrite(pid, w.path, w.id, int(n)) //nolint:gosec // a write returns at most MAX_RW_COUNT bytes
 	if w.pin >= 0 {
 		p.noteWrittenFile(pid, w)
 	}
+}
+
+// writeUnproven is why a write kept at entry cannot be proven the pinned
+// file's at its exit stop, or "" when it can. The reason goes into the
+// note, so a refused trace says which check failed.
+func (p *ptraceContext) writeUnproven(pid int, w pendingWrite) string {
+	switch {
+	case w.writeChurned():
+		return fmt.Sprintf("%d mutations of the number in flight, pinned %v: %s", churnCount(w.churn, int64(w.fd)), w.pin >= 0, strings.Join(w.churnBy, "; "))
+	case p.ioUringUntraced > 0:
+		return "an io_uring ran in the trace"
+	case !p.sameFileAtExit(pid, w):
+		return "the number named another file at the exit stop"
+	}
+	return ""
 }
 
 // keepFDMap keeps, at an mmap's entry stop, the file a MAP_SHARED mapping of
@@ -4305,6 +4330,7 @@ func (p *ptraceContext) markReaped(tid int) {
 	delete(p.inSyscall, tid)
 	delete(p.syscallExitRecords, tid)
 	delete(p.fdMutations, tid)
+	delete(p.fdMutationsResumed, tid)
 	delete(p.pendingPathOps, tid)
 	delete(p.attachStopTaken, tid)
 	delete(p.ioUringSkipped, tid)

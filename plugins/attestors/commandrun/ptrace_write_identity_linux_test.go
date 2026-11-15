@@ -12,7 +12,9 @@
 package commandrun
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -293,5 +295,255 @@ func TestPtraceWriteBesideAClosedNumberIsTheCopysOwn(t *testing.T) {
 				t.Error("the unproven write was not counted")
 			}
 		})
+	}
+}
+
+// A Go build (cmd/go, compile, link) is dozens of threads on one descriptor
+// table, opening and closing other files the whole time a write to the cache
+// is held between its entry and exit stops. On a two-core runner the tracer
+// reached the write's exit stop after more than maxChurnRanges of those
+// mutations, the write's ranges collapsed to "every descriptor, twice", and
+// the write was counted unproven although no mutation touched its number.
+// The judge then refused the trace ("write" with no path), main's
+// TestRealGoBuildUnplacedReadsDoNotRise in the merge queue (run 43332912691).
+// A write's descriptor is known at entry, so only mutations of that number
+// can redirect it: any number of mutations of other numbers leaves it proven,
+// and two of its own still leave it unproven.
+func TestPtraceWriteIsNotUnprovenByMutationsOfOtherNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		ownInFlight int // mutations of the write's number, in flight at entry
+		others      int // mutations of other numbers, before entry and during the write
+		want        bool
+	}{
+		{"many siblings mutate other numbers", 0, 4 * maxChurnRanges, true},
+		{"one mutation of the number, many of others", 1, 4 * maxChurnRanges, true},
+		{"two mutations of the number, many of others", 2, 4 * maxChurnRanges, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := realDir(t)
+			dst := filepath.Join(work, "_pkg_.a")
+			out, err := unix.Open(dst, unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC, 0o644)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Close(out) }()
+
+			self := os.Getpid()
+			p := &ptraceContext{processes: map[int]*ProcessInfo{}, threadGroup: map[int]int{self: self}}
+			sib := func(i int) int { s := self + (i+1)<<22; p.threadGroup[s] = self; return s }
+			other := fdRange{lo: uint64(out) + 1, hi: uint64(out) + 1} //nolint:gosec // a descriptor is not negative
+			for i := 0; i < tc.ownInFlight; i++ {
+				p.noteFDMutation(sib(i), fdRange{lo: uint64(out), hi: uint64(out)}) //nolint:gosec // a descriptor is not negative
+			}
+			for i := 0; i < tc.others; i++ { // in flight when the write enters
+				p.noteFDMutation(sib(tc.ownInFlight+i), other)
+			}
+			p.keepFDWrite(self, out)
+			for i := 0; i < tc.others; i++ { // entered while the write is held
+				p.noteFDMutation(sib(tc.ownInFlight+tc.others+i), other)
+			}
+			n, err := unix.Write(out, []byte("!<arch>\n"))
+			if err != nil || n == 0 {
+				t.Fatalf("write: %d, %v", n, err)
+			}
+			p.handleWriteExit(self, openFamilyExitRegs(uint64(unix.SYS_WRITE), uint64(n))) //nolint:gosec // n is positive
+			p.fdMutations = nil
+			if tc.want {
+				if p.namesUnproven != 0 {
+					t.Fatalf("a write whose number no mutation touched was counted unproven (%d)", p.namesUnproven)
+				}
+				if events := p.getProcInfo(self).SyscallEvents; len(events) != 0 {
+					t.Fatalf("a proven write left a pathless event: %+v", events)
+				}
+				return
+			}
+			if p.namesUnproven == 0 {
+				t.Error("a write two mutations of its number could have redirected was not counted unproven")
+			}
+			// The note says which check failed, so a refused trace is
+			// diagnosable from its log alone.
+			events := p.getProcInfo(self).SyscallEvents
+			if len(events) != 1 || events[0].Path != "" || !strings.Contains(events[0].Detail, "(2 mutations of the number in flight, pinned true: task ") || !strings.Contains(events[0].Detail, "had it in flight when the write began (thread group ") {
+				t.Errorf("unproven write note: %+v", events)
+			}
+		})
+	}
+}
+
+// A close, dup2 or dup3 whose entry stop the tracer saw and resumed has run
+// once its task is stopped again, though the tracer has not handled that
+// exit stop yet: a task resumed from an entry stop next stops at or after the
+// call's exit. Merge queue run 43383279777 (a two-core runner) refused a cold
+// go build three times out of three for a compile's _pkg_.a write on
+// descriptor 7, counted unproven for "2 mutations of the number in flight":
+// two closes of 7, already run (7 was free when the compile opened _pkg_.a),
+// whose exit stops the tracer had not reached. Such a mutation is settled and
+// cannot redirect the write. One the tracer has not resumed (parked at its
+// entry stop), or whose task is still running, can, and still counts; so do
+// mutations entered after the write's entry stop.
+func TestPtraceWriteIsNotUnprovenBySettledMutations(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		resumed bool // the tracer resumed both siblings from their entry stops
+		halted  bool // both siblings are in a stop now
+		during  int  // mutations of the number entered while the write is held
+		want    bool
+	}{
+		{"two resumed mutations whose tasks are stopped", true, true, 0, true},
+		{"two resumed mutations whose tasks still run", true, false, 0, false},
+		{"two mutations parked at their entry stops", false, true, 0, false},
+		{"settled mutations, then two entered during the write", true, true, 2, false},
+		{"settled mutations, then one entered during the write", true, true, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := taskHalted
+			taskHalted = func(int) bool { return tc.halted }
+			t.Cleanup(func() { taskHalted = prev })
+
+			work := realDir(t)
+			out, err := unix.Open(filepath.Join(work, "_pkg_.a"), unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC, 0o644)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Close(out) }()
+			own := fdRange{lo: uint64(out), hi: uint64(out)} //nolint:gosec // a descriptor is not negative
+
+			self := os.Getpid()
+			p := &ptraceContext{processes: map[int]*ProcessInfo{}, threadGroup: map[int]int{self: self}}
+			sib := func(i int) int { s := self + (i+1)<<22; p.threadGroup[s] = self; return s }
+			for i := 0; i < 2; i++ {
+				p.noteFDMutation(sib(i), own)
+				if tc.resumed {
+					p.noteResumed(sib(i))
+				}
+			}
+			p.keepFDWrite(self, out)
+			for i := 0; i < tc.during; i++ {
+				p.noteFDMutation(sib(2+i), own)
+				p.noteResumed(sib(2 + i))
+			}
+			n, err := unix.Write(out, []byte("!<arch>\n"))
+			if err != nil || n == 0 {
+				t.Fatalf("write: %d, %v", n, err)
+			}
+			p.handleWriteExit(self, openFamilyExitRegs(uint64(unix.SYS_WRITE), uint64(n))) //nolint:gosec // n is positive
+			if got := p.namesUnproven == 0; got != tc.want {
+				t.Fatalf("write proven = %v, want %v (events %+v)", got, tc.want, p.getProcInfo(self).SyscallEvents)
+			}
+		})
+	}
+}
+
+// taskHalted reads the kernel's own state of a task: a stopped one is
+// halted, a sleeping or running one is not, and one that is gone, or whose
+// stat names another task, is not either (its tid may be another PID
+// namespace's, or reused).
+func TestTaskHaltedReadsTheTaskState(t *testing.T) {
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep")
+	}
+	cmd := exec.Command(sleep, "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	waitHalted := func(want bool) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for taskHalted(pid) != want {
+			if time.Now().After(deadline) {
+				t.Fatalf("taskHalted(%d) never became %v", pid, want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	waitHalted(false)
+	if err := unix.Kill(pid, unix.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	waitHalted(true)
+	if err := unix.Kill(pid, unix.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	waitHalted(false)
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	if taskHalted(pid) {
+		t.Errorf("a reaped task, whose stat is gone, read as halted")
+	}
+}
+
+// An open has the same exposure: a sibling's close of the number the open is
+// handed, already run but its exit stop unread, made the open churned and
+// unrecorded. The Go runtime does this at start (it closes the descriptor it
+// read /sys/devices/system/cpu/online through on another thread), and an
+// O_CREAT|O_EXCL open churned that way is never bound to the file it made,
+// which is how the merge queue's run 43383279777 left an empty file made with
+// O_EXCL unbound by birth time. A settled mutation ran before the open's
+// entry stop and is left out; one still able to run, or entered after the
+// open's entry stop, is kept.
+func TestPtraceOpenIsNotChurnedBySettledMutations(t *testing.T) {
+	const fd = 3
+	for _, tc := range []struct {
+		name            string
+		resumed, halted bool
+		during          bool // a mutation of fd entered while the open is held
+		want            bool // churned
+	}{
+		{"resumed and stopped: settled", true, true, false, false},
+		{"resumed and still running", true, false, false, true},
+		{"parked at its entry stop", false, true, false, true},
+		{"settled, then one entered during the open", true, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := taskHalted
+			taskHalted = func(int) bool { return tc.halted }
+			t.Cleanup(func() { taskHalted = prev })
+			self := os.Getpid()
+			sib := self + 1<<22
+			p := &ptraceContext{processes: map[int]*ProcessInfo{}, threadGroup: map[int]int{self: self, sib: self, sib + 1: self}}
+			p.noteFDMutation(sib, fdRange{lo: fd, hi: fd})
+			if tc.resumed {
+				p.noteResumed(sib)
+			}
+			p.keepPendingOpen(self, pendingOpen{path: "f", dirfd: unix.AT_FDCWD, flags: unix.O_RDONLY})
+			if tc.during {
+				p.noteFDMutation(sib+1, fdRange{lo: fd, hi: fd})
+			}
+			if got := p.pendingOpens[self].fdChurned(fd); got != tc.want {
+				t.Fatalf("churned = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Codex, #19515: the note an unproven write leaves names who had its descriptor
+// in flight, and the note is attested evidence: the same mutations must give
+// the same words. More mutations than maxChurnBy are named in task id order,
+// whatever order the tracer's map yields them in.
+func TestFdMutationsOfNamesTheSameTasksInTaskIDOrder(t *testing.T) {
+	self := os.Getpid()
+	p := &ptraceContext{processes: map[int]*ProcessInfo{}, threadGroup: map[int]int{self: self}}
+	const fd = 7
+	var tids []int
+	for i := 0; i < 3*maxChurnBy; i++ {
+		s := self + (i+1)<<22
+		p.threadGroup[s] = self
+		p.noteFDMutation(s, fdRange{lo: fd, hi: fd})
+		tids = append(tids, s)
+	}
+	slices.Sort(tids)
+	want := make([]string, 0, maxChurnBy)
+	for _, tid := range tids[:maxChurnBy] {
+		want = append(want, fmt.Sprintf("task %d had it in flight when the write began (thread group %d)", tid, self))
+	}
+	for i := 0; i < 100; i++ { // Go randomises map order on every range
+		_, by := p.fdMutationsOf(self, fd)
+		if !slices.Equal(by, want) {
+			t.Fatalf("run %d: named %q, want the %d lowest task ids %q", i, by, maxChurnBy, want)
+		}
 	}
 }

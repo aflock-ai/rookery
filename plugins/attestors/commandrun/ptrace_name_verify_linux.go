@@ -17,11 +17,15 @@
 package commandrun
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -205,6 +209,9 @@ func fdArg(reg uintptr) uint64 { return uint64(uint32(reg)) } //nolint:gosec // 
 // one a sibling could have replaced, so the open is unproven, never trusted.
 const maxChurnRanges = 64
 
+// maxChurnBy bounds the mutations a pending write names in its note.
+const maxChurnBy = 4
+
 // allFDs is every descriptor a task can hold.
 var allFDs = fdRange{lo: 0, hi: math.MaxUint32}
 
@@ -273,9 +280,19 @@ func (p *ptraceContext) noteFDMutation(tid int, r fdRange) {
 		p.fdMutations = make(map[int]fdRange)
 	}
 	p.fdMutations[tid] = r
+	delete(p.fdMutationsResumed, tid) // at its entry stop: not yet run
 	for other, w := range p.pendingWrites {
-		if other != tid && p.sharesFDTable(other, tid) {
+		// A write's number is known at entry: only a mutation of it can
+		// redirect the write (writeChurned counts no other), and keeping the
+		// rest let a busy sibling collapse the ranges to every descriptor.
+		if other == tid || !r.has(int64(w.fd)) {
+			continue
+		}
+		if shared, how := p.fdTableShared(other, tid); shared {
 			w.churn = addChurnRange(w.churn, r)
+			if len(w.churnBy) < maxChurnBy {
+				w.churnBy = append(w.churnBy, fmt.Sprintf("task %d entered it during the write (%s)", tid, how))
+			}
 			p.pendingWrites[other] = w
 		}
 	}
@@ -294,29 +311,126 @@ func (p *ptraceContext) noteFDMutation(tid int, r fdRange) {
 
 // fdMutationsInFlight is, for an open entering in tid, the descriptor
 // mutations already entered and not yet left by tasks sharing its table: one
-// of them can run after the open installs its descriptor.
+// of them can run after the open installs its descriptor. One that has
+// settled (fdMutationSettled) ran before this entry stop and cannot.
 func (p *ptraceContext) fdMutationsInFlight(tid int) []fdRange {
 	var po pendingOpen
-	for other, r := range p.fdMutations {
-		if other != tid && p.sharesFDTable(tid, other) {
-			po.addChurn(r) // the same bound as later additions
+	for _, other := range p.sortedFDMutationTasks() {
+		if other != tid && !p.fdMutationSettled(other) && p.sharesFDTable(tid, other) {
+			po.addChurn(p.fdMutations[other]) // the same bound as later additions
 		}
 	}
 	return po.churn
+}
+
+// fdMutationsOf is fdMutationsInFlight for a call whose descriptor is
+// known at entry: only the mutations that cover fd, bounded the same way,
+// and who made each, for the note an unproven write leaves. A mutation that
+// has settled (fdMutationSettled) is left out: it ran before this entry stop,
+// so the descriptor pinned now is already what it left.
+func (p *ptraceContext) fdMutationsOf(tid, fd int) (churn []fdRange, by []string) {
+	for _, other := range p.sortedFDMutationTasks() {
+		r := p.fdMutations[other]
+		if other == tid || !r.has(int64(fd)) || p.fdMutationSettled(other) {
+			continue
+		}
+		if shared, how := p.fdTableShared(tid, other); shared {
+			churn = addChurnRange(churn, r)
+			if len(by) < maxChurnBy {
+				by = append(by, fmt.Sprintf("task %d had it in flight when the write began (%s)", other, how))
+			}
+		}
+	}
+	return churn, by
+}
+
+// sortedFDMutationTasks is the tasks with a descriptor mutation in flight, in
+// task id order. The bounded ranges and the named tasks of a note are attested
+// evidence, so the same mutations must give the same words and ranges: a map's
+// iteration order is random, and once more than maxChurnBy or maxChurnRanges
+// tasks match, which ones are kept depends on it.
+func (p *ptraceContext) sortedFDMutationTasks() []int {
+	return slices.Sorted(maps.Keys(p.fdMutations))
+}
+
+// noteResumed records that the tracer resumed tid from a stop. Resumed from
+// the entry stop of a descriptor mutation, the call may now run.
+func (p *ptraceContext) noteResumed(tid int) {
+	if _, ok := p.fdMutations[tid]; !ok {
+		return
+	}
+	if p.fdMutationsResumed == nil {
+		p.fdMutationsResumed = make(map[int]bool)
+	}
+	p.fdMutationsResumed[tid] = true
+}
+
+// fdMutationSettled reports whether tid's descriptor mutation, whose entry
+// stop the tracer saw and resumed, has finished although its exit stop is not
+// handled yet. Under PTRACE_SYSCALL a task resumed from a syscall-entry-stop
+// stops next at that syscall's exit stop, at a signal-delivery or group stop
+// on the way back to user space, or at PTRACE_EVENT_EXIT: each after the
+// kernel has run (or abandoned) the call, and dup2, dup3, close and
+// close_range change the table before any of them, and none of the four is
+// restarted after a signal (close turns ERESTARTSYS into EINTR). ptrace_resume
+// wakes the task before it returns, so a task in a stop now is in a later
+// one. A task in a stop leaves it only when this tracer resumes it, or dead,
+// and its next call has its own entry stop. So a resumed mutation whose task
+// is stopped or dead can change no descriptor any more: it ran before the
+// caller's entry stop (an open's or a write's), and what the caller pins and
+// the kernel installs come after it. A busy tracer reaches those exit stops
+// late: on a two-core runner (merge queue run 43383279777) two closes of a Go
+// compile's descriptor 7, already run, since 7 was free for the compile to
+// open _pkg_.a on, were counted against every write to it. A mutation the
+// tracer has not resumed (parked at its entry stop) is never settled.
+func (p *ptraceContext) fdMutationSettled(tid int) bool {
+	return p.fdMutationsResumed[tid] && taskHalted(tid)
+}
+
+// taskHalted reports whether /proc/<tid>/stat names task tid in a stop (t
+// or T) or dead (Z or X). Anything else is false: a running or sleeping task,
+// and a stat that cannot be read (a /proc of another PID namespace has no
+// such entry, or another task's), whose task may still be in the call. A
+// variable for tests.
+var taskHalted = func(tid int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", tid))
+	if err != nil {
+		return false
+	}
+	// "pid (comm) S ...": comm may hold spaces and parentheses, so the
+	// state follows the last ')'.
+	i := bytes.LastIndexByte(b, ')')
+	if i < 0 || i+2 >= len(b) || !bytes.HasPrefix(b, []byte(strconv.Itoa(tid)+" (")) {
+		return false
+	}
+	switch b[i+2] {
+	case 't', 'T', 'Z', 'X':
+		return true
+	}
+	return false
 }
 
 // sharesFDTable reports whether tasks a and b use one descriptor table:
 // threads of one process do, and so does a clone with CLONE_FILES, which
 // kcmp(KCMP_FILES) tells. A kcmp that fails is taken as shared.
 func (p *ptraceContext) sharesFDTable(a, b int) bool {
+	shared, _ := p.fdTableShared(a, b)
+	return shared
+}
+
+// fdTableShared is sharesFDTable with how it decided, for a note.
+func (p *ptraceContext) fdTableShared(a, b int) (bool, string) {
 	if ga, ok := p.threadGroup[a]; ok {
 		if gb, ok := p.threadGroup[b]; ok && ga == gb {
-			return true
+			return true, fmt.Sprintf("thread group %d", ga)
 		}
 	}
 	const kcmpFiles = 2
 	r, _, e := unix.Syscall6(unix.SYS_KCMP, uintptr(a), uintptr(b), kcmpFiles, 0, 0, 0)
-	return e != 0 || r == 0
+	if e != 0 {
+		return true, fmt.Sprintf("kcmp failed (%v), taken as shared", e)
+	}
+	return r == 0, "kcmp"
 }
 
 // pendingPathOp is a rename, link or unlink held from its entry stop to its exit
