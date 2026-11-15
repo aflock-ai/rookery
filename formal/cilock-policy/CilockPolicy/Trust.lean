@@ -460,14 +460,16 @@ def tscOk (tsc : Option TsConstraint) (times : List Time) (now : Time) : Bool :=
       c.notBefore.all (· ≤ e) && c.notAfter.all (e ≤ ·) &&
       c.maxAge.all fun m => decide (e ≤ now + maxClockSkew) && decide (now - e ≤ m)
 
-/-! ## Functionary triage (`policy.go`)
-  The step-level check is `checkTimestampConstraint`: `Check` on the matched
-  verifiers' times, then a signer-freshness rule that runs only under
-  EnforceTimestampSignerFreshness with maxAge or notBefore set. That flag is off by default and
-  not modelled, so `tscOk` below is the whole check.
-  -- cite: attestation/policy/policy.go:2285-2382 sha256:919fdf6c388ba39a1dc387e17ef82edb3aa081f1a05317e6e38872ae6921af45
-  -- cite: attestation/policy/signer_freshness.go:35-41 sha256:8b9a1b6276631d1d2d7f21d14cba3e9e4a1ca55160ae6bc7b78c86212498b265
-  -- cite: attestation/policy/tsa_time.go:36-50 sha256:1fc88b3a0d1ac34db8a3f50cf1444e7b6d565790a3c3a2156bc805ac9c2dd9a5
+/-! ## Signer freshness (`signer_freshness.go`)
+
+EnforceTimestampSignerFreshness. A TSA token bounds the signing time from
+above only, and it is an unsigned attribute over the signature bytes, so a
+holder of an old envelope can re-timestamp it. With the flag on, a step whose
+timestampConstraint sets maxAge or notBefore needs a functionary-matched
+signer whose credential bounds its signing time from below. notAfter is an
+upper bound, which a token does prove, so it is not read.
+  -- cite: attestation/policy/hardening.go:100-126 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
+  -- cite: attestation/policy/hardening.go:150-166 sha256:7885baf50a77dec70587431631c5b1af4af4678690523f06a8e9aec2b19f7b6d
 -/
 
 /-- The verifiers that match some functionary of the step (ValidFunctionaries). -/
@@ -475,12 +477,74 @@ def validFunctionaries (h : Hardening) (p : Policy) (fs : List Functionary) (e :
     List Verifier :=
   (verifiers p e).filter fun v => fs.any fun f => fValidate h p.roots f v.cred
 
+/-- signerFreshnessApplies: the flag is on and the constraint sets a lower
+    bound on the signing time (maxAge or notBefore).
+    -- cite: attestation/policy/signer_freshness.go:72-74 sha256:f002aee3858225d6c78673159f3edc22f630406f6395aa5b629dd759222c0de6
+    -/
+def freshnessApplies (h : Hardening) (c : TsConstraint) : Bool :=
+  h.sigFresh && (c.maxAge.isSome || c.notBefore.isSome)
+
+/-- checkSignerFreshness for one signer's credential. A raw or KMS key has no
+    lower bound on its signing time and never passes. An X.509 leaf cannot
+    have signed before its NotBefore: that must be no earlier than
+    now − maxAge − 5 minutes (stated as `nb + maxAge + skew < now` refuses, the
+    same inequality without a truncated subtraction) and no earlier than the
+    constraint's notBefore. The model's `Cert` always has a certificate.
+    -- cite: attestation/policy/signer_freshness.go:101-125 sha256:9bc4a5fecc9f7369c4d4f67405202649a81e8764f47bc6fa4bf1368fe537054c
+    -/
+def signerFresh (c : TsConstraint) (now : Time) : Cred → Bool
+  | .key _ => false
+  | .cert x =>
+    c.maxAge.all (fun m => !decide (x.notBefore + m + maxClockSkew < now)) &&
+    c.notBefore.all (fun nb => decide (nb ≤ x.notBefore))
+
+/-- One signer of the step-level loop: its credential bounds the signing time
+    and ITS OWN verified times, which the engine keys by key id (every passing
+    verifier of that key, matched or not), meet the whole constraint.
+    -- cite: attestation/policy/signer_freshness.go:35-66 sha256:501c1f1bc71da9718b3b391163c3c5a67bda487289474dcc8170beba53a2b53e
+    -- cite: attestation/source/verified.go:587-602 sha256:52b1160fd086e3743db92574b528d3dd59ea861a41e4c8e26c2a1ed27cfee04b
+    -- cite: attestation/source/verified.go:729-745 sha256:8745bbb13e7c74bae47b24e22158827d5fb71f06d265f88faf53f805956c28c5
+    -/
+def signerPasses (c : TsConstraint) (now : Time) (allv : List Verifier) (v : Verifier) : Bool :=
+  signerFresh c now v.cred &&
+  tscOk (some c) ((allv.filter (·.cred.keyId == v.cred.keyId)).flatMap (·.times)) now
+
+/-- The step-level loop over the functionary-matched verifiers: a key id seen
+    before is skipped (the first verifier of a key speaks for it), and the
+    first signer that passes admits. -/
+def freshAny (c : TsConstraint) (now : Time) (allv : List Verifier) :
+    List Verifier → List KeyId → Bool
+  | [], _ => false
+  | v :: vs, seen =>
+    if seen.contains v.cred.keyId then freshAny c now allv vs seen
+    else signerPasses c now allv v || freshAny c now allv vs (v.cred.keyId :: seen)
+
+/-- The signer-freshness half of checkTimestampConstraint: true when the flag
+    does not read the step's constraint, else some functionary-matched signer
+    passes. `Check` on the matched times (`tscOk`) is the other half. -/
+def signerFreshOk (h : Hardening) (p : Policy) (s : Step) (e : Envelope) (now : Time) : Bool :=
+  match s.tsc with
+  | none => true
+  | some c => !freshnessApplies h c || freshAny c now (verifiers p e) (validFunctionaries h p s.functionaries e) []
+
+/-! ## Functionary triage (`policy.go`)
+  The step-level check is `checkTimestampConstraint`: `Check` on the matched
+  verifiers' times (`tscOk`), then the signer-freshness rule (`signerFreshOk`),
+  which reads the constraint only under EnforceTimestampSignerFreshness with
+  maxAge or notBefore set. With the flag off `signerFreshOk` is true and the
+  check is `tscOk` alone.
+  -- cite: attestation/policy/policy.go:2285-2382 sha256:919fdf6c388ba39a1dc387e17ef82edb3aa081f1a05317e6e38872ae6921af45
+  -- cite: attestation/policy/tsa_time.go:36-50 sha256:1fc88b3a0d1ac34db8a3f50cf1444e7b6d565790a3c3a2156bc805ac9c2dd9a5
+-/
+
 /-- triageOne: collection predicate type with admissible failure records
     (`isCollection`, #10618), some verifier, some functionary match,
-    and the timestamp constraint judged on the matched verifiers' times only. -/
+    and the timestamp constraint judged on the matched verifiers' times only,
+    then, under the flag, on the matched signers' credentials. -/
 def triage (h : Hardening) (p : Policy) (o : Options) (s : Step) (e : Envelope) : Bool :=
   e.payload.isCollection && !(verifiers p e).isEmpty &&
   !(validFunctionaries h p s.functionaries e).isEmpty &&
+  signerFreshOk h p s e o.now &&
   tscOk s.tsc ((validFunctionaries h p s.functionaries e).flatMap (·.times)) o.now
 
 end CilockPolicy

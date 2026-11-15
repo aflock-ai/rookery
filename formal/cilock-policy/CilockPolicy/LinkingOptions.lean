@@ -138,13 +138,21 @@ theorem lazy_eq_eager (rego : Rego) (regoExt : RegoExt) (h : Hardening) (p : Pol
 def Monotone (p : Policy) (o : Options) : Prop :=
   NoAttFrom p ∧ (∀ s ∈ p.steps, s.externalFrom = [] ∧ s.tsc = none) ∧ o.maxFanout = 0
 
-theorem passedFor_mono {rego : Rego} {g h : Hardening} (hle : Hardening.le g h) {p : Policy}
-    {o : Options} {E : List Envelope} {s : Step} {ctx : Ctx} (hts : s.tsc = none) (hf : o.maxFanout = 0)
+/-- A candidate set shrinks when triage only refuses: the part of
+    `passedFor_mono` that does not care why. -/
+theorem passedFor_mono_of {rego : Rego} {g h : Hardening} {p : Policy}
+    {o : Options} {E : List Envelope} {s : Step} {ctx : Ctx} (hf : o.maxFanout = 0)
+    (htri : ∀ e, triage h p o s e = true → triage g p o s e = true)
     {e : Envelope} (he : e ∈ passedFor rego h p o E s ctx) : e ∈ passedFor rego g p o E s ctx := by
   simp only [passedFor, List.mem_filter, Bool.and_eq_true, authorized, fanoutAdmit, hf,
     beq_self_eq_true, Bool.true_or] at he ⊢
   obtain ⟨⟨hE, ⟨hn, ha⟩, ht⟩, _, hg⟩ := he
-  exact ⟨⟨hE, ⟨hn, ha⟩, triage_mono hle hts ht⟩, trivial, hg⟩
+  exact ⟨⟨hE, ⟨hn, ha⟩, htri e ht⟩, trivial, hg⟩
+
+theorem passedFor_mono {rego : Rego} {g h : Hardening} (hle : Hardening.le g h) {p : Policy}
+    {o : Options} {E : List Envelope} {s : Step} {ctx : Ctx} (hts : s.tsc = none) (hf : o.maxFanout = 0)
+    {e : Envelope} (he : e ∈ passedFor rego h p o E s ctx) : e ∈ passedFor rego g p o E s ctx :=
+  passedFor_mono_of hf (fun _ => triage_mono hle hts) he
 
 theorem get_phaseFrom_any {rego : Rego} {h : Hardening} {p : Policy} {o : Options} {E : List Envelope}
     {α : Assign} {prev : State} {n : String} {e : Envelope}
@@ -159,14 +167,20 @@ theorem get_phaseFrom_any {rego : Rego} {h : Hardening} {p : Policy} {o : Option
     rw [hf] at he
     exact ⟨s, List.mem_of_find?_eq_some hf, rfl, by simpa using he⟩
 
-theorem phaseFrom_mono {rego : Rego} {g h : Hardening} (hle : Hardening.le g h) {p : Policy}
-    {o : Options} {E : List Envelope} {α : Assign} {prev : State} (hm : Monotone p o) :
+theorem phaseFrom_mono_of {rego : Rego} {g h : Hardening} {p : Policy}
+    {o : Options} {E : List Envelope} {α : Assign} {prev : State} (hf : o.maxFanout = 0)
+    (htri : ∀ s ∈ p.steps, ∀ e, triage h p o s e = true → triage g p o s e = true) :
     State.le (phaseFrom rego h p o E α prev) (phaseFrom rego g p o E α prev) := by
   intro n e he
   obtain ⟨s, hs, hfind, hmem⟩ := get_phaseFrom_any he
   unfold State.get phaseFrom
   rw [lookup_map_name, hfind]
-  simpa using passedFor_mono hle (hm.2.1 s hs).2 hm.2.2 hmem
+  simpa using passedFor_mono_of hf (htri s hs) hmem
+
+theorem phaseFrom_mono {rego : Rego} {g h : Hardening} (hle : Hardening.le g h) {p : Policy}
+    {o : Options} {E : List Envelope} {α : Assign} {prev : State} (hm : Monotone p o) :
+    State.le (phaseFrom rego h p o E α prev) (phaseFrom rego g p o E α prev) :=
+  phaseFrom_mono_of hm.2.2 fun s hs _ => triage_mono hle (hm.2.1 s hs).2
 
 theorem assignments_noExtFrom {regoExt : RegoExt} {h : Hardening} {p : Policy} {o : Options}
     {E : List Envelope} (hn : ∀ s ∈ p.steps, s.externalFrom = []) :
@@ -192,20 +206,26 @@ theorem externalOk_mono {regoExt : RegoExt} {g h : Hardening} (hle : Hardening.l
     exact ⟨hE, ⟨⟨⟨hpt, hvn⟩, hb⟩, v, hv, f, hf, fValidate_mono hle hfv⟩, hr⟩
   · right; exact hx
 
-/-- V2 (verdict level) for the monotone class: turning any hardening flag ON
-    never turns a FAIL into a PASS. Outside the class it can, benignly, when
-    the collection a stricter flag drops was the one making a gate fail
-    (`v2_timestamp_counterexample`; an attestationsFrom Rego can do the same). -/
-theorem hardening_monotone {rego : Rego} {regoExt : RegoExt} {g h : Hardening} (hle : Hardening.le g h)
-    {p : Policy} {o : Options} {E : List Envelope} (hm : Monotone p o)
+/-- The shapes whose verdict is monotone in each step's candidate set, with a
+    timestamp constraint allowed: no attestationsFrom, no externalFrom, no
+    fan-out. (`Monotone` also forbids a timestamp constraint, which a flag that
+    changes which functionaries match can turn around.) -/
+def MonotoneTs (p : Policy) (o : Options) : Prop :=
+  NoAttFrom p ∧ (∀ s ∈ p.steps, s.externalFrom = []) ∧ o.maxFanout = 0
+
+/-- The verdict is monotone when every step's triage is: the shared body of
+    `hardening_monotone` and `sigFresh_monotone`. `hle` covers the externals. -/
+theorem verifyAsBuilt_mono_of {rego : Rego} {regoExt : RegoExt} {g h : Hardening} (hle : Hardening.le g h)
+    {p : Policy} {o : Options} {E : List Envelope} (hm : MonotoneTs p o)
+    (htri : ∀ s ∈ p.steps, ∀ e, triage h p o s e = true → triage g p o s e = true)
     (hpass : verifyAsBuilt rego regoExt h p o E = true) : verifyAsBuilt rego regoExt g p o E = true := by
-  have hn : ∀ s ∈ p.steps, s.externalFrom = [] := fun s hs => (hm.2.1 s hs).1
+  have hn : ∀ s ∈ p.steps, s.externalFrom = [] := hm.2.1
   simp only [verifyAsBuilt, Bool.and_eq_true, List.any_eq_true, assignments_noExtFrom hn,
     List.mem_singleton, exists_eq_left] at hpass ⊢
   refine ⟨hpass.1, ?_⟩
   have hv := hpass.2
   rw [phaseAsBuilt_eq hm.1 []] at hv ⊢
-  have hv' := verdictOn_mono (prune_mono (phaseFrom_mono (α := []) (prev := []) hle hm)) hv
+  have hv' := verdictOn_mono (prune_mono (phaseFrom_mono_of (α := []) (prev := []) hm.2.2 htri)) hv
   simp only [verdictOn, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true',
     List.isEmpty_eq_false_iff, Bool.or_eq_true, List.any_eq_true] at hv' ⊢
   refine ⟨⟨hv'.1.1, fun x hx => externalOk_mono hle (hv'.1.2 x hx)⟩, ?_⟩
@@ -218,6 +238,16 @@ theorem hardening_monotone {rego : Rego} {regoExt : RegoExt} {g h : Hardening} (
     simp only [extPassed, List.mem_filter, Bool.and_eq_true, List.any_eq_true] at he ⊢
     obtain ⟨hE, ⟨⟨⟨hpt, hvn⟩, hb⟩, v, hv, f, hf, hfv⟩, hr⟩ := he
     exact ⟨hE, ⟨⟨⟨hpt, hvn⟩, hb⟩, v, hv, f, hf, fValidate_mono hle hfv⟩, hr⟩
+
+/-- V2 (verdict level) for the monotone class: turning any hardening flag ON
+    never turns a FAIL into a PASS. Outside the class it can, benignly, when
+    the collection a stricter flag drops was the one making a gate fail
+    (`v2_timestamp_counterexample`; an attestationsFrom Rego can do the same). -/
+theorem hardening_monotone {rego : Rego} {regoExt : RegoExt} {g h : Hardening} (hle : Hardening.le g h)
+    {p : Policy} {o : Options} {E : List Envelope} (hm : Monotone p o)
+    (hpass : verifyAsBuilt rego regoExt h p o E = true) : verifyAsBuilt rego regoExt g p o E = true :=
+  verifyAsBuilt_mono_of hle ⟨hm.1, fun s hs => (hm.2.1 s hs).1, hm.2.2⟩
+    (fun s hs _ => triage_mono hle (hm.2.1 s hs).2) hpass
 
 /-! ## Theorem 7 / L6: flood resistance -/
 

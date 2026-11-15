@@ -90,7 +90,7 @@ def SignerEvidence {p : Policy} {o : Options} {E : List Envelope} (A : Assumptio
 theorem triage_signer {p : Policy} {o : Options} {E : List Envelope} (A : Assumptions p o E) {h : Hardening} {s : Step}
     {e : Envelope} (he : e ∈ E) (ht : triage h p o s e = true) : SignerEvidence A h s e := by
   simp only [triage, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at ht
-  obtain ⟨⟨⟨_, _⟩, hvf⟩, _⟩ := ht
+  obtain ⟨⟨⟨⟨_, _⟩, hvf⟩, _⟩, _⟩ := ht
   obtain ⟨v, hv⟩ := List.exists_mem_of_ne_nil _ hvf
   simp only [validFunctionaries, List.mem_filter, List.any_eq_true] at hv
   obtain ⟨hvmem, f, hf, hfv⟩ := hv
@@ -134,7 +134,7 @@ def ObservedSigner (h : Hardening) (p : Policy) (s : Step) (e : Envelope) : Prop
 theorem triage_observed {h : Hardening} {p : Policy} {o : Options} {s : Step} {e : Envelope}
     (ht : triage h p o s e = true) : ObservedSigner h p s e := by
   simp only [triage, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at ht
-  obtain ⟨⟨⟨_, _⟩, hvf⟩, _⟩ := ht
+  obtain ⟨⟨⟨⟨_, _⟩, hvf⟩, _⟩, _⟩ := ht
   obtain ⟨v, hv⟩ := List.exists_mem_of_ne_nil _ hvf
   simp only [validFunctionaries, List.mem_filter, List.any_eq_true] at hv
   obtain ⟨hvmem, f, hf, hfv⟩ := hv
@@ -225,7 +225,7 @@ theorem untrusted_never_triaged {h : Hardening} {p : Policy} {o : Options} {s : 
   · rfl
   · exfalso
     simp only [triage, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at ht
-    obtain ⟨v, hv⟩ := List.exists_mem_of_ne_nil _ ht.1.2
+    obtain ⟨v, hv⟩ := List.exists_mem_of_ne_nil _ ht.1.1.2
     simp only [validFunctionaries, List.mem_filter, List.any_eq_true] at hv
     obtain ⟨hvmem, f, hf, hfv⟩ := hv
     obtain ⟨sig, hsig, hsv⟩ := mem_verifiers hvmem

@@ -170,6 +170,13 @@ type diffStep struct {
 	AttestationsFrom []string          `json:"attestationsFrom"`
 	AllowedUntracked []string          `json:"allowedUntracked"`
 	MaxAge           *int              `json:"maxAge,omitempty"`
+	// NotBefore and NotAfter are model seconds on the case clock (the instant
+	// the case's envelopes are minted from, minus Options.Now). Only
+	// TestFormalDifferentialSignerFreshness sets them: it writes the absolute
+	// instants into the engine's policy from the same base it mints with
+	// (diffFreshPolicy), which diffGoPolicy cannot know.
+	NotBefore *int `json:"notBefore,omitempty"`
+	NotAfter  *int `json:"notAfter,omitempty"`
 }
 type diffPolicy struct {
 	Expires int        `json:"expires"`
@@ -250,6 +257,10 @@ type diffCase struct {
 	Options   diffOptions    `json:"options"`
 	Hardening string         `json:"hardening"`
 	Evidence  []diffEnvelope `json:"evidence"`
+	// SignerFreshness turns EnforceTimestampSignerFreshness on over the base
+	// hardening ("enforce" or "warn"). The flag is outside EnforcedHardening,
+	// so a case that omits it runs with it off.
+	SignerFreshness bool `json:"signerFreshness,omitempty"`
 }
 
 // --- the Go side ---
@@ -463,11 +474,12 @@ func diffGoVerdict(t *testing.T, keys diffKeys, c diffCase, streamed bool) bool 
 // diffGoRun runs Policy.Verify under the case's hardening and options.
 func diffGoRun(pol Policy, c diffCase, src source.VerifiedSourcer) bool {
 	prev := Hardening()
+	h := holdoutEnforce
 	if c.Hardening == "warn" {
-		SetHardening(HardeningOptions{})
-	} else {
-		SetHardening(holdoutEnforce)
+		h = HardeningOptions{}
 	}
+	h.EnforceTimestampSignerFreshness = c.SignerFreshness
+	SetHardening(h)
 	defer SetHardening(prev)
 	opts := []VerifyOption{WithVerifiedSource(src), WithSubjectDigests(c.Options.Seeds)}
 	if c.Options.MaxFanout > 0 {

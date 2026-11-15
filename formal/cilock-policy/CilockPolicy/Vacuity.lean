@@ -190,7 +190,7 @@ theorem fValidate_mono {g h : Hardening} (hle : Hardening.le g h) {roots : List 
 theorem triage_mono {g h : Hardening} (hle : Hardening.le g h) {p : Policy} {o : Options}
     {s : Step} {e : Envelope} (hts : s.tsc = none) (hok : triage h p o s e = true) :
     triage g p o s e = true := by
-  simp only [triage, hts, tscOk, Bool.and_true, Bool.and_eq_true, Bool.not_eq_true',
+  simp only [triage, hts, tscOk, signerFreshOk, Bool.and_true, Bool.and_eq_true, Bool.not_eq_true',
     List.isEmpty_eq_false_iff] at hok ⊢
   refine ⟨hok.1, ?_⟩
   obtain ⟨v, hv⟩ := List.exists_mem_of_ne_nil _ hok.2

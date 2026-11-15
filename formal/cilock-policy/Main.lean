@@ -89,10 +89,14 @@ def decodeStep (j : Json) : Except String Step := do
   let fs ← (← arr j "functionaries").toList.mapM decodeFunctionary
   let atts ← (← arr j "atts").toList.mapM fun a => do
     pure (⟨← (← field a "type").getStr?, ← (← field a "gate").getNat?⟩ : AttReq)
+  -- A step carries a timestampConstraint when it sets maxAge, notBefore,
+  -- notAfter or any mix (seconds on the case clock); absent for none.
+  let maxAge : Option Nat := (field j "maxAge" >>= (·.getNat?)).toOption
+  let notBefore : Option Nat := (field j "notBefore" >>= (·.getNat?)).toOption
+  let notAfter : Option Nat := (field j "notAfter" >>= (·.getNat?)).toOption
   let tsc : Option TsConstraint :=
-    match field j "maxAge" >>= (·.getNat?) with
-    | .ok m => some { maxAge := some m }
-    | .error _ => none
+    if maxAge.isSome || notBefore.isSome || notAfter.isSome then
+      some { maxAge := maxAge, notBefore := notBefore, notAfter := notAfter } else none
   pure { name := ← (← field j "name").getStr?, functionaries := fs, atts := atts,
          artifactsFrom := ← strs j "artifactsFrom", attestationsFrom := ← strs j "attestationsFrom", tsc := tsc,
          allowedUntracked := (strs j "allowedUntracked").toOption.getD [] }
@@ -131,8 +135,10 @@ def decodeCase (j : Json) : Except String (Hardening × Policy × CilockPolicy.O
       typeEqv := ← match field oj "typeEqv" with
         | .ok v => digestSet v
         | .error _ => pure [] }
-  let h := if warn then Hardening.warn
-    else Hardening.enforce
+  -- EnforceTimestampSignerFreshness is outside EnforcedHardening, so a case
+  -- turns it on by name, under either base.
+  let h := { (if warn then Hardening.warn else Hardening.enforce) with
+             sigFresh := boolD j "signerFreshness" false }
   pure (h, p, o, ← (← arr j "evidence").toList.mapM decodeEnvelope)
 
 /-- `--glob`: one matcher question per case, `{"kind", "pattern", "value"}`.

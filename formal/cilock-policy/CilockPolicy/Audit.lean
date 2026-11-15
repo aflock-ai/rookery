@@ -14,6 +14,7 @@ import CilockPolicy.NonVacuity
 import CilockPolicy.Draft
 import CilockPolicy.TypeEqv
 import CilockPolicy.CommitSpelling
+import CilockPolicy.SignerFreshness
 
 namespace CilockPolicy
 
@@ -78,6 +79,19 @@ namespace CilockPolicy
 #print axioms assurance_examples
 #print axioms policy_signer_min_assurance
 #print axioms triage_skew_irrelevant
+-- V8: EnforceTimestampSignerFreshness
+#print axioms SignerFreshness.triage_needs_fresh_cert
+#print axioms SignerFreshness.retimestamp_refused
+#print axioms SignerFreshness.retimestamp_refused_expired
+#print axioms SignerFreshness.retimestamp_refused_notBefore
+#print axioms SignerFreshness.raw_key_refused
+#print axioms SignerFreshness.sigFresh_triage_mono
+#print axioms SignerFreshness.sigFresh_monotone
+#print axioms SignerFreshness.restamp_flag_decides
+#print axioms SignerFreshness.keyless_passes_flagged
+#print axioms SignerFreshness.raw_key_flag_decides
+#print axioms SignerFreshness.restamp_refused_by_theorem
+#print axioms SignerFreshness.skew_boundary
 -- Counterexamples (kernel-decided traces)
 #print axioms Launder.control_fails
 #print axioms Launder.flooded_passes

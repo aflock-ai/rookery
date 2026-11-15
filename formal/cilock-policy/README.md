@@ -50,11 +50,17 @@ policy TSA that issues a future-dated token is trusted, not caught.
 attribute over the signature bytes and proves only that the signature existed
 by genTime, so anyone holding an old envelope can replace its token with a
 fresh one and pass `maxAge` (or `notBefore`). `timestamp_sound` is exact about
-the TSA times it is given; it says nothing about when the key signed. Only the
-EnforceTimestampSignerFreshness hardening flag (off by default, not modelled)
-ties `maxAge` and `notBefore` to the signer's credential, and then only as far
-as a certificate's NotBefore bounds its key's use (keyless: one key per
-signature).
+the TSA times it is given; it says nothing about when the key signed. The
+EnforceTimestampSignerFreshness hardening flag (`Hardening.sigFresh`, off by
+default and outside EnforcedHardening, so `Hardening.enforce` leaves it off)
+ties `maxAge` and `notBefore` to the signer's credential, and is modelled
+(`SignerFreshness.lean`): `retimestamp_refused` (an envelope whose matched
+signers all hold a certificate issued before now − maxAge − 5 minutes fails the
+step whatever tokens it carries), `raw_key_refused`, and `sigFresh_monotone`.
+It holds only as far as a certificate's NotBefore bounds its key's use
+(keyless: one key per signature); the certificate is unsigned envelope data
+too, so a CA that re-issues certificates over one key lets a newer certificate
+ride on an old signature, and the model takes the certificate as presented.
 
 The spec is the asset, not the proofs. If the engine changes, the model can be
 rebuilt from `CilockPolicy/Verify.lean` and its citations in a day. The proofs
@@ -70,7 +76,7 @@ go test ./attestation/policy -run 'TestFormal(Differential|Holdout)'   # from th
 ```
 
 A clean build (`rm -rf .lake/build && lake build`) takes **13.3 s wall** (measured 2026-09-24) on an
-M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 90
+M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 103
 results. Every one lists only `propext`, `Quot.sound` and `Classical.choice`.
 
 Every Go citation is a `-- cite: <path>:<start>-<end> sha256:<hex>` line at the
@@ -125,6 +131,21 @@ engine ships the #9813 fix (#9860), so the reference is `--fix9813`
 then the round-bounded fix). As a sensitivity check, the test requires the
 pre-#9860 as-built model (no flag) to disagree with the engine on the #9813
 trace.
+
+`TestFormalDifferentialSignerFreshness` (`formal_diff_freshness_test.go`) runs
+EnforceTimestampSignerFreshness on the real source: a grid of six timestamp
+constraints (maxAge, notBefore, both, notAfter only, maxAge with notAfter, none)
+by 25 signer shapes (a certificate issued long before, 60 seconds either side of
+the now − maxAge − 5 minutes bound, at and just before the policy's notBefore,
+and keyless-fresh, each with a token at two times; a raw key with a token, a
+stale token and none; stale and fresh certificates side by side, with the fresh
+one unmatched; a fresh certificate whose own token is late beside a raw key)
+by the flag on and off, plus 600 random cases with the flag mostly on and
+notBefore and notAfter added. It pins eleven verdicts, requires that the flag
+never turns a grid FAIL into a PASS, and, as a sensitivity check, requires a
+model with the flag stripped to disagree with the engine. The clock-dependent
+bound is exercised with a 60 second margin, since the engine reads `time.Now()`
+a moment after the case's base; the exact boundary is `skew_boundary`.
 
 `TestFormalDifferentialGlobs` runs `cilock-policy-eval --glob` against the two
 matchers the verdict reads: the cert-constraint matcher (`certGlob`, RE2 since
@@ -181,6 +202,7 @@ compiles.
 | `Bound9813.lean`, `BoundProof.lean` | the #9813 fix's round loop (1c49f05539): its bound for step lists in topological order, a counterexample outside the ordered validator, and the gap to the shipped one |
 | `TypeEqv.lean` | the gate's type spellings (`typeMeets`, `Options.typeEqv`) |
 | `CommitSpelling.lean` | commit binding across git spellings, by trace |
+| `SignerFreshness.lean` | EnforceTimestampSignerFreshness: re-timestamp defence, raw-key refusal, monotonicity, non-vacuity |
 | `Audit.lean` | `#print axioms` |
 | `Main.lean` | the differential-test entry point |
 
@@ -211,6 +233,7 @@ the kernel.
 | V5 | lazy = eager | proved (`lazy_eq_eager`) |
 | V6 | allowedUntracked enforced | **holds since #9862** under EnforceAllowedUntracked (EnforcedHardening, the cilock CLI and Judge default): an untracked material refuses; warn passes it; a glob excuses it; `*` stays in one segment (`v6_untracked_material`). `a**a` does not excuse `a` (`v6_overlap_not_allowed`), which the engine matches since it left gobwas. requireAll holds (`requireAll_consumes`) |
 | V7 | timestamps | proved (`timestamp_sound`, `verifier_times_tsa`, `triage_skew_irrelevant`). Only TSA-verified times of functionary-matched signatures count. The earliest is judged, the bounds are exact, and the skew option is never read |
+| V8 | signer freshness (flag on) | proved: with the flag on and a `maxAge` or `notBefore`, a step that triages has a functionary-matched certificate signer whose NotBefore is at least now − maxAge − 5 minutes and at least notBefore, and whose own verified times meet the constraint (`triage_needs_fresh_cert`); so an envelope whose matched signers all hold certificates issued before the bound fails whatever tokens it carries (`retimestamp_refused`, `_expired`, `_notBefore`), and a raw or KMS key never passes (`raw_key_refused`). The flag only refuses (`sigFresh_triage_mono`, and at verdict level `sigFresh_monotone` for steps with no attestationsFrom, externalFrom or fan-out, a timestamp constraint allowed). Not vacuous: the same re-stamped envelope passes with the flag off and fails on (`restamp_flag_decides`, `restamp_refused_by_theorem`), a raw key likewise (`raw_key_flag_decides`), a keyless certificate passes with it on (`keyless_passes_flagged`), and the 5-minute boundary is exact (`skew_boundary`) |
 | T1 | type spellings | the gate files an attestor under every `attestation.EquivalentTypes` spelling of its type, as the engine does (`typeMeets`, `Options.typeEqv`). The relation is an input, computed from the engine's own `EquivalentTypes` by the differential test, never a hand copy. Proved: with no relation the gate is the exact-type gate (`typeMeets_nil`), and a different type meets a requirement only through a declared pair (`typeMeets_sound`). By trace: witness.dev and aflock.ai spellings meet both ways (`legacy_spelling_meets`), the cred-leak v0.2 upgrade reads as v0.1 and not the reverse (`upgrade_one_way`); the exact gate the model used before refuses the legacy spelling the engine accepts (`exact_gate_refuses_legacy`) |
 | #9813 bound | the fix converges within len(steps)+1 rounds | **proved** for policies whose step list is a topological order of attestationsFrom ∪ artifactsFrom (`validateAcyclic`): `fix9813_converges`. **Not proved** for every policy the shipped validator accepts: `unionAcyclic` takes an acyclic graph in any order, and `bound_scope_gap` is such a policy outside the theorem; its result is the unique joint fixed point, so it decides exactly as `verifyFixed` (`jointFixed_unique`, `verifyFix9813_eq_verifyFixed`). **Refuted** under the old validator: a combined cycle that settles on PASS after m+1 rounds is refused at 3 (`Bound9813.m3_refused`, `m3_converges_later`, `bound_counterexample_validators`); reproduced on the engine |
 
@@ -236,12 +259,18 @@ RejectEmptyConstraintEmptyField is on by default. #9866 then set those lists to
 - Certificate chain building, KMS keys, and RFC 3161 parsing are abstracted
   to observations (`Cert.chainsTo`, `Sig.ok`, `TsToken.ok`) that the
   Assumptions interpret.
-- HardeningOptions.EnforceTimestampSignerFreshness: under `maxAge` or
-  `notBefore` it refuses a raw/KMS-key signer and a certificate whose
-  NotBefore is before now − maxAge − 5 minutes or before notBefore, at the
-  step-level check and per threshold signer.
-  Off by default and outside EnforcedHardening, so the modelled verdict (flag
-  off) is the engine's. On, it can only refuse more.
+- HardeningOptions.EnforceTimestampSignerFreshness is modelled (`Hardening.sigFresh`,
+  `signerFresh`, `signerFreshOk`, Trust.lean), with these gaps. The model has one
+  non-certificate credential, `Cred.key`, for both a raw and a KMS key; the
+  engine treats every verifier that is not an X.509 verifier alike, so the two
+  agree. A maxAge that is not a Go duration is not a case (the engine fails
+  closed, the model's maxAge is a number). The differential mints a fresh key
+  per leaf, so two signatures by one key id (the engine's per-key dedupe and
+  merged times) are not exercised against the real source. Threshold signers are
+  not modelled (every step leaves it at 0), so the per-threshold-signer arm of
+  the flag is not covered. Nested externals are out of the flag's scope in the
+  engine and out of this model. Rego that reads `input.collection.tsaTime`
+  is the author's own rule and is not covered.
 - Step map key ≠ Step.Name (refused under EnforceStepNameCoherence). The model
   takes them equal. RejectDuplicateRegoPackage is a Rego concern.
 - Cert globs without `@`: `*` and `?` only; `{…}` and `[…]` are literal. A

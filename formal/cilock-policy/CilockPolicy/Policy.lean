@@ -119,8 +119,9 @@ deriving DecidableEq, Repr
 
 /-- HardeningOptions (`hardening.go`). The library default is all false;
     the cilock CLI sets all true (`hardening.go`) except
-    EnforceTimestampSignerFreshness, which ships off pending a replay and is not
-    modelled (README, Not modelled). RejectUnknownConstraintMembers
+    EnforceTimestampSignerFreshness (`sigFresh`), which ships off pending a
+    replay: it is outside EnforcedHardening, so `Hardening.enforce` leaves it
+    false. RejectUnknownConstraintMembers
     (#13103) is not modelled: it gates DecodePolicyEnvelope, and this model
     starts from a decoded Policy. RejectDemoKey is not modelled either: it
     refuses the public demo key in PublicKeyVerifiers, before any functionary
@@ -130,20 +131,23 @@ deriving DecidableEq, Repr
     input.
     -- cite: attestation/policy/hardening.go:39-166 sha256:c1efa714327cfd318121cad11ea838275aa78900ca09ad5afcfc9f8ab521deaf
     -- cite: cilock/cli/hardening.go:48-52 sha256:e4233a0469c9b3f9a113e0fb2284b5c6b53483100d1d3536faecca6de064b192
+    -- cite: attestation/policy/hardening.go:100-126 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
     -/
 structure Hardening where
   keyIdCC       : Bool   -- EnforceCertConstraintOnKeyIDMatch (R3_184)
   emptyField    : Bool   -- RejectEmptyConstraintEmptyField   (R3_181)
   dupRego       : Bool   -- RejectDuplicateRegoPackage (Rego internals: evaluator model)
   nameCoherence : Bool   -- EnforceStepNameCoherence (R3_185/187/209)
+  sigFresh      : Bool   -- EnforceTimestampSignerFreshness (signer credential bounds maxAge/notBefore)
 deriving DecidableEq, Repr
 
-def Hardening.enforce : Hardening := ⟨true, true, true, true⟩
-def Hardening.warn    : Hardening := ⟨false, false, false, false⟩
+def Hardening.enforce : Hardening := ⟨true, true, true, true, false⟩
+def Hardening.warn    : Hardening := ⟨false, false, false, false, false⟩
 
 /-- `h` is at least as strict as `g` on every flag. -/
 def Hardening.le (g h : Hardening) : Prop :=
-  (g.keyIdCC → h.keyIdCC) ∧ (g.emptyField → h.emptyField) ∧ (g.nameCoherence → h.nameCoherence)
+  (g.keyIdCC → h.keyIdCC) ∧ (g.emptyField → h.emptyField) ∧ (g.nameCoherence → h.nameCoherence) ∧
+    (g.sigFresh → h.sigFresh)
 
 /-- verifyOptions (`policy.go`) plus the verify clock.
   -- cite: attestation/policy/policy.go:210-247 sha256:ecc63b3753d450c2d021f343ca5d19e98186dd25e7b73fcec0a2101971145a8c
