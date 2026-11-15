@@ -469,7 +469,7 @@ timestampConstraint sets maxAge or notBefore needs a functionary-matched
 signer whose credential bounds its signing time from below. notAfter is an
 upper bound, which a token does prove, so it is not read.
   -- cite: attestation/policy/hardening.go:100-126 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
-  -- cite: attestation/policy/hardening.go:150-166 sha256:7885baf50a77dec70587431631c5b1af4af4678690523f06a8e9aec2b19f7b6d
+  -- cite: attestation/policy/hardening.go:162-178 sha256:28066bda4ec0e6ae3f479ef9616ff2374789b1fac71fa24ed46ea0c013c1f2c5
 -/
 
 /-- The verifiers that match some functionary of the step (ValidFunctionaries). -/

@@ -166,8 +166,9 @@ func NewRouter(backends ...EvalBackend) *Router { return &Router{backends: backe
 //
 //   - before: the duplicate-package hardening (#6266), when enabled;
 //   - after an admit: the missing-field probe plus the EnforceRegoTraceUndefined
-//     observer (refuseUndefinedReads, #9820), and the deadline/memory refusal
-//     for an evaluation whose context ended (regoRefusalCode).
+//     observer (refuseUndefinedReads, #9820), the EnforceRegoComparableTypes
+//     check (refuseMistypedIfEnforced), and the deadline/memory refusal for an
+//     evaluation whose context ended (regoRefusalCode).
 //
 // A denial is returned as the backend produced it. A backend that reports
 // Missing itself is also refused through EvalResult.Err.
@@ -203,7 +204,10 @@ func sharedAdmitChecks(ctx context.Context, req EvalRequest) error {
 		}
 		p = v
 	}
-	return refuseUndefinedReads(ctx, req.Set.Policies, input, req.PredicateType, p)
+	if err := refuseUndefinedReads(ctx, req.Set.Policies, input, req.PredicateType, p); err != nil {
+		return err
+	}
+	return refuseMistypedIfEnforced(ctx, req.Set.Policies, input, req.PredicateType, p)
 }
 
 // rejectDuplicatePackages is the #6266 hardening for every backend. Off by

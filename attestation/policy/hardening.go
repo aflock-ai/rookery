@@ -97,6 +97,18 @@ type HardeningOptions struct {
 	// Only the Pushgate try sandbox's verifier turns this off.
 	RejectDemoKey bool
 
+	// EnforceRegoComparableTypes refuses an admit when evaluating the deny
+	// rules ran an ordering comparison (<, <=, >, >=, in any spelling) whose
+	// two operands are of different types. Rego orders mixed types by type
+	// rather than failing, so `input.critical > 0` is false for null or
+	// false and `input.approvals < 2` is false for "1": the deny never fires.
+	// The check sees the operands' values at evaluation time (regotypes.go)
+	// and names the comparison's source and both types. Explicit coercion
+	// (to_number) or a type guard (is_number) passes. Not in
+	// EnforcedHardening yet: a replay of past verifications decides when it
+	// joins.
+	EnforceRegoComparableTypes bool
+
 	// EnforceTimestampSignerFreshness makes the lower bounds of a
 	// timestampConstraint (maxAge and notBefore) bound the SIGNING time, not
 	// only the TSA time. An RFC 3161 token proves the signature existed by
@@ -148,8 +160,8 @@ func Hardening() HardeningOptions { return hardening }
 func SetHardening(h HardeningOptions) { hardening = h }
 
 // EnforcedHardening is the full #6266 enforcement set: every hardening flag this
-// package exposes, turned on, except EnforceTimestampSignerFreshness, which waits
-// on a replay of past verifications. It is the single definition that embedders install
+// package exposes, turned on, except the flags that wait on a replay of past
+// verifications. It is the single definition that embedders install
 // (the cilock CLI by default, Judge's in-process verifier at startup) so the two
 // cannot drift. A new HardeningOptions field must be enabled here, unless
 // TestEnforcedHardeningEnablesEveryFlag names it as pending a replay.

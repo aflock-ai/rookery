@@ -132,7 +132,10 @@ Order, as in the Go code:
 8. some `deny` non-empty: deny (rego.go);
 9. otherwise the admit goes to the missing-field probe: clean passes, a
    missing read is an error, a deadline or memory budget is refused
-   (regostrict.go, #9869). -/
+   (regostrict.go, #9869). This is the default hardening. With
+   EnforceRegoComparableTypes on, a clean admit can still be refused by the
+   comparison type check (regotypes.go), which is not modelled; it only
+   turns a pass into a refusal. -/
 def eval (rejectDup : Bool) (mods : List Module) (run : OpaRun) : Verdict :=
   if mods.isEmpty then .pass
   else if mods.any (fun m => !m.parses) then .error

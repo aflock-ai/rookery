@@ -125,11 +125,11 @@ deriving DecidableEq, Repr
     (#13103) is not modelled: it gates DecodePolicyEnvelope, and this model
     starts from a decoded Policy. RejectDemoKey is not modelled either: it
     refuses the public demo key in PublicKeyVerifiers, before any functionary
-    check this model covers. EnforceRegoTraceUndefined (off, pending a replay)
-    adds an observer beside the missing-field check that runs after an admit,
-    and either refuses; the evaluator model takes the combined report as an
-    input.
-    -- cite: attestation/policy/hardening.go:39-166 sha256:c1efa714327cfd318121cad11ea838275aa78900ca09ad5afcfc9f8ab521deaf
+    check this model covers. EnforceRegoComparableTypes and
+    EnforceRegoTraceUndefined (both off, pending a replay) only add Rego
+    refusals beside the missing-field check that runs after an admit; the
+    evaluator model takes the combined report as an input.
+    -- cite: attestation/policy/hardening.go:39-178 sha256:fdb45eddd7d927030b32c34692dbc7c4fb589dd3a01612fca5ef9b597219a654
     -- cite: cilock/cli/hardening.go:48-52 sha256:e4233a0469c9b3f9a113e0fb2284b5c6b53483100d1d3536faecca6de064b192
     -- cite: attestation/policy/hardening.go:100-126 sha256:418f22a49c2ea2b2d85a833441e240f82141fb5b4d076ba7bf91f10b92ea3c1d
     -/
@@ -168,7 +168,7 @@ structure Options where
       EnforcedHardening, which the cilock CLI and Judge install. The library
       zero value (`Hardening.warn`) has it off, and the oracle turns it off
       for a "warn" case (Main.lean).
-      -- cite: attestation/policy/hardening.go:117-127 sha256:3fe9cbf9360d47f3087c985c968d068dfd0a5e7d2a22e4e1183c9c6ee5189847
+      -- cite: attestation/policy/hardening.go:131-141 sha256:3fe9cbf9360d47f3087c985c968d068dfd0a5e7d2a22e4e1183c9c6ee5189847
       -/
   enforceUntracked : Bool := true
   /-- The engine's spelling classes, as directed pairs (attestor type, a

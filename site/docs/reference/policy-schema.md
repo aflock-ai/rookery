@@ -282,6 +282,10 @@ These spellings handle a missing field on purpose and are not refused:
 
 There is no setting that turns this off.
 
+### Comparisons across types
+
+Rego orders values of different types by type (null, boolean, number, string, array, object, set) instead of failing, so `input.critical > 0` is false when `critical` is `null` or `false`, and `input.approvals < 2` is false when `approvals` is the string `"1"`. The deny does not fire and the collection passes. A library embedder can opt in to refusing that admit with `policy.HardeningOptions.EnforceRegoComparableTypes`: when no module denies, the verifier evaluates the deny rules again and watches every `<`, `<=`, `>` or `>=` they run, however it is written (an infix operator, `lt(a, b, out)`, inside a comprehension, an `every`, a `some ... in` domain, a helper or a function), and refuses the collection when one compared two values of different types, with an error naming the comparison's source line and both values. Convert the value (`to_number(input.approvals) < 2`) or check its type first (`is_number(input.critical)`) and the check passes. Equality is not checked, and a comparison the evaluation never reached is not judged. The flag is off in `cilock verify` and the Judge platform until a replay of past verifications shows what it would refuse.
+
 ## `aipolicy` object
 
 An `aipolicy` has two mutually exclusive forms. **Exactly one of `prompt` or `decision` must be set** — both, or neither, is a policy error and verification refuses before any request leaves the process.

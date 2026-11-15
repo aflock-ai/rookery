@@ -33,6 +33,9 @@ var pendingReplay = map[string]string{
 	// certificate issued before the bound. A VSA replay of past verifications
 	// decides when it joins EnforcedHardening.
 	"EnforceTimestampSignerFreshness": "VSA replay",
+	// Refuses admits that rest on a mixed-type ordering comparison; a VSA
+	// replay shows how many past admits that is.
+	"EnforceRegoComparableTypes": "VSA replay",
 
 	// Swaps the syntactic missing-field check for an observer on the engine's
 	// own evaluation (docs/design/planned/rego-trace-undefined.md). The replay
