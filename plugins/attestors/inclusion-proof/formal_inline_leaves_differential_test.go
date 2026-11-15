@@ -116,6 +116,8 @@ func engineVerdict(leaves []InlineLeaf, root string) string {
 	// message here would let the explicit check be deleted unnoticed.
 	case strings.Contains(msg, "file digest is not hex"), strings.Contains(msg, "file digest decodes to"):
 		return "bad-digest"
+	case strings.Contains(msg, "inline leaves contain duplicate paths"):
+		return "dup-path"
 	case strings.Contains(msg, "inline leaves reconstruct to root"):
 		return "root-mismatch"
 	case strings.Contains(msg, "recorded leafHash"):
@@ -170,7 +172,7 @@ func TestFormalInlineLeavesDifferential(t *testing.T) {
 	for _, c := range cases {
 		seen[c.Expect] = true
 	}
-	for _, want := range []string{"noop", "accepted-content", "accepted-path", "bad-digest", "root-mismatch", "leaf-hash-mismatch"} {
+	for _, want := range []string{"noop", "accepted-content", "accepted-path", "bad-digest", "dup-path", "root-mismatch", "leaf-hash-mismatch"} {
 		if !seen[want] {
 			t.Errorf("no case expects %q", want)
 		}

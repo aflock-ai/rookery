@@ -47,7 +47,7 @@ type InlineLeaf struct {
 //     predicate mixing the two is refused.
 //
 // The producer is unchanged and emits content-only only. Callers enforce the
-// MaxLeaves cap and reject duplicate paths before calling.
+// MaxLeaves cap before calling; duplicate paths are refused here too.
 func VerifyInlineRoot(leaves []InlineLeaf, signedRoot string) error {
 	if len(leaves) == 0 {
 		return nil
@@ -67,6 +67,13 @@ func VerifyInlineRoot(leaves []InlineLeaf, signedRoot string) error {
 		}
 		raws[i] = raw
 		digests[lf.Path] = lf.FileDigest
+	}
+	// The path-to-digest map keeps the last digest for a repeated path, which
+	// would hide the earlier leaf from the content-only root, and sort.Slice
+	// does not define the order of equal paths for the path-bound one. Refuse
+	// here so no caller can skip the guard.
+	if len(digests) != len(leaves) {
+		return fmt.Errorf("inline leaves contain duplicate paths (%d leaves, %d distinct paths)", len(leaves), len(digests))
 	}
 
 	side, err := BuildSidecar("inline", digests)

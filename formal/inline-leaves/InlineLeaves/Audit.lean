@@ -27,7 +27,7 @@ namespace InlineLeaves
 #print axioms no_dual_recorded_mixed
 -- 3. soundness
 #print axioms content_sound
-#print axioms content_sound_nodup
+#print axioms content_sound_unconditional
 #print axioms pathBound_sound
 -- 4. the 34-byte confusion attack
 #print axioms confusion_coincides
@@ -47,7 +47,7 @@ namespace InlineLeaves
 #print axioms captured_fixture_verifies
 #print axioms captured_fixture_content_variant
 -- the boundary, and the instance
-#print axioms dup_path_hides_leaf
+#print axioms dup_path_refused
 #print axioms sha256_sized
 #print axioms sha256_no_dual_recorded
 -- the SHA-256 vectors
@@ -57,6 +57,7 @@ namespace InlineLeaves
 #print axioms mem_canon
 #print axioms sortByPath_perm
 #print axioms lastWins_of_nodup
+#print axioms lastWins_of_distinct
 -- the same list, as a build-failing check (`#print` alone cannot fail)
 #core_axioms mth_eq
   mth_inj
@@ -71,7 +72,7 @@ namespace InlineLeaves
   mixed_refused
   no_dual_recorded_mixed
   content_sound
-  content_sound_nodup
+  content_sound_unconditional
   pathBound_sound
   confusion_coincides
   confusable_refused
@@ -88,7 +89,7 @@ namespace InlineLeaves
   real_mixed_root_refused
   captured_fixture_verifies
   captured_fixture_content_variant
-  dup_path_hides_leaf
+  dup_path_refused
   sha256_sized
   sha256_no_dual_recorded
   sha256_empty_nist
@@ -96,5 +97,6 @@ namespace InlineLeaves
   mem_canon
   sortByPath_perm
   lastWins_of_nodup
+  lastWins_of_distinct
 
 end InlineLeaves

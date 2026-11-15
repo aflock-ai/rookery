@@ -90,7 +90,7 @@ theorem badDigest_of_length (L : List Leaf) (s : Option Bytes) (l : Leaf) (hl : 
 theorem accepted_spec {L : List Leaf} {s : Option Bytes} {c : Cons}
     (h : verify H L s = .accepted c) :
     L ≠ [] ∧ (∀ l ∈ L, l.digest.length = 32) ∧ Rebuilds H L s c ∧
-      recordedOk (preOf H c) L = true := by
+      recordedOk (preOf H c) L = true ∧ pathsDistinct L = true := by
   unfold verify at h
   have fin : ∀ (h0 : ¬ L.isEmpty = true) (h1 : ¬ (L.any fun l => l.digest.length != 32) = true),
       L ≠ [] ∧ ∀ l ∈ L, l.digest.length = 32 := by
@@ -108,23 +108,27 @@ theorem accepted_spec {L : List Leaf} {s : Option Bytes} {c : Cons}
     · rename_i h1
       obtain ⟨hne, hd⟩ := fin h0 h1
       split at h
-      · rename_i h2
+      · exact absurd h (by simp)
+      · rename_i h1b
+        have hdist : pathsDistinct L = true := by simpa using h1b
         split at h
-        · rename_i h3
-          cases h
-          exact ⟨hne, hd, (by show s = some (contentRoot H L); simpa using h2), h3⟩
-        · exact absurd h (by simp)
-      · rename_i h2
-        split at h
-        · rename_i h4
+        · rename_i h2
           split at h
-          · rename_i h5
+          · rename_i h3
             cases h
-            refine ⟨hne, hd, ⟨?_, ?_⟩, h5⟩
-            · simpa using (Bool.and_eq_true_iff.1 h4).1
-            · simpa using (Bool.and_eq_true_iff.1 h4).2
+            exact ⟨hne, hd, (by show s = some (contentRoot H L); simpa using h2), h3, hdist⟩
           · exact absurd h (by simp)
-        · exact absurd h (by simp)
+        · rename_i h2
+          split at h
+          · rename_i h4
+            split at h
+            · rename_i h5
+              cases h
+              refine ⟨hne, hd, ⟨?_, ?_⟩, h5, hdist⟩
+              · simpa using (Bool.and_eq_true_iff.1 h4).1
+              · simpa using (Bool.and_eq_true_iff.1 h4).2
+            · exact absurd h (by simp)
+          · exact absurd h (by simp)
 
 /-- Mixed trees refused: whatever construction rebuilds the root, a recorded
     leafHash that is not that construction's pre-hash makes verification fail
@@ -132,7 +136,7 @@ theorem accepted_spec {L : List Leaf} {s : Option Bytes} {c : Cons}
 theorem mixed_recorded_refused {L : List Leaf} {s : Option Bytes} {c : Cons}
     (hbad : recordedOk (preOf H c) L = false) : verify H L s ≠ .accepted c := by
   intro h
-  have := (accepted_spec h).2.2.2
+  have := (accepted_spec h).2.2.2.1
   rw [hbad] at this
   exact Bool.false_ne_true this
 
@@ -193,7 +197,7 @@ theorem mixed_refused (hs : Sized H) (hcr : ¬ Collision H) {L : List Leaf} {s :
     (hc : Rebuilds H L s c) (hbad : recordedOk (preOf H c) L = false) (c' : Cons) :
     verify H L s ≠ .accepted c' := by
   intro h
-  obtain ⟨_, _, hr', hrec'⟩ := accepted_spec h
+  obtain ⟨_, _, hr', hrec', _⟩ := accepted_spec h
   by_cases hcc : c = c'
   · subst hcc
     rw [hbad] at hrec'
@@ -211,7 +215,7 @@ theorem no_dual_recorded_mixed (hcr : ¬ Collision H) {L : List Leaf} {s : Optio
     (r1 : l1.recorded = some (contentLeafPre H l1)) (r2 : l2.recorded = some (pathLeafPre H l2))
     (c : Cons) : verify H L s ≠ .accepted c := by
   intro h
-  obtain ⟨_, _, _, hrec⟩ := accepted_spec h
+  obtain ⟨_, _, _, hrec, _⟩ := accepted_spec h
   have key : ∀ l ∈ L, ∀ x, l.recorded = some x → x = preOf H c l := by
     intro l hl x hx
     have := List.all_eq_true.1 hrec l hl
@@ -244,14 +248,15 @@ theorem content_sound (hs : Sized H) {L : List Leaf} {D : List Bytes}
     · exact Or.inr hc
   · exact Or.inr hc
 
-/-- Content-only soundness for the callers' contract (distinct paths): the
-    leaves' digests are exactly `D`. -/
-theorem content_sound_nodup (hs : Sized H) {L : List Leaf} {D : List Bytes}
-    (hnd : (L.map Leaf.path).Nodup)
+/-- Content-only soundness with no precondition on the caller: the guard is
+    inside `verify`, so an accepted list has distinct paths and its digests
+    are exactly the members of `D`, or the hash has a collision. -/
+theorem content_sound_unconditional (hs : Sized H) {L : List Leaf} {D : List Bytes}
     (h : verify H L (some (mth H ((canon D).map (contentPre H)))) = .accepted .content) :
     (∀ x, x ∈ L.map Leaf.digest ↔ x ∈ D) ∨ Collision H := by
+  have hdist := (accepted_spec h).2.2.2.2
   rcases content_sound hs h with h' | h'
-  · left; rwa [lastWins_of_nodup L hnd] at h'
+  · left; rwa [lastWins_of_distinct L hdist] at h'
   · exact Or.inr h'
 
 /-- Path-bound soundness. If the signer built the root from the (path,
@@ -341,18 +346,19 @@ theorem confusable_refused (p d : Bytes) (hd : d.length = 32) (path : Bytes) (re
 
 /-- A content-only tree built the way the producer builds it verifies. -/
 theorem content_complete {L : List Leaf} (hne : L ≠ []) (hd : ∀ l ∈ L, l.digest.length = 32)
-    (hrec : recordedOk (contentLeafPre H) L = true) :
+    (hdist : pathsDistinct L = true) (hrec : recordedOk (contentLeafPre H) L = true) :
     verify H L (some (contentRoot H L)) = .accepted .content := by
   have hn : L.isEmpty = false := by cases L with | nil => exact absurd rfl hne | cons _ _ => rfl
   have ha : L.any (fun l => l.digest.length != 32) = false := by
     rw [List.any_eq_false]; intro l hl; simpa using hd l hl
-  simp [verify, hn, ha, hrec]
+  simp [verify, hn, ha, hdist, hrec]
 
 /-- A legacy path-bound tree verifies, given collision resistance (needed
     only so the content-only reconstruction cannot coincide with it). -/
 theorem pathBound_complete (hs : Sized H) (hcr : ¬ Collision H) {L : List Leaf} {r : Bytes}
     (hne : L ≠ []) (hd : ∀ l ∈ L, l.digest.length = 32)
-    (hr : pathRoot H L = some r) (hrec : recordedOk (pathLeafPre H) L = true) :
+    (hdist : pathsDistinct L = true) (hr : pathRoot H L = some r)
+    (hrec : recordedOk (pathLeafPre H) L = true) :
     verify H L (some r) = .accepted .pathBound := by
   have hn : L.isEmpty = false := by cases L with | nil => exact absurd rfl hne | cons _ _ => rfl
   have ha : L.any (fun l => l.digest.length != 32) = false := by
@@ -362,23 +368,27 @@ theorem pathBound_complete (hs : Sized H) (hcr : ¬ Collision H) {L : List Leaf}
     · rfl
     · have heq : some r = some (contentRoot H L) := by simpa using hh
       exact (rebuilds_unique hs hcr hne hd heq ⟨by rw [hr]; simp, by rw [hr]⟩).elim
-  simp [verify, hn, ha, hnc, hr, hrec]
+  simp [verify, hn, ha, hdist, hnc, hr, hrec]
 
-/-! ### The boundary: duplicate paths -/
+/-! ### Duplicate paths: the guard is `verify`'s own -/
 
-/-- `VerifyInlineRoot` is sound only for leaves with distinct paths, which
-    `product` and `material` enforce before calling it (the
-    `len(digests) != len(leaves)` guard). Called directly with a repeated
-    path, a leaf whose digest is under no root verifies: the path-to-digest
-    map keeps the last digest and drops the first. -/
+/-- A repeated path is refused inside `verify`, whatever the hash, the root
+    and the recorded hashes. Before the guard (the code at #19523) a repeated
+    path let an earlier leaf's digest sit under no root and the call return
+    nil: the path-to-digest map keeps the last digest. `product` and
+    `material` still refuse repeated paths first, for an earlier and more
+    specific error. -/
 -- cite: plugins/attestors/product/product.go:1026-1032 sha256:b3f28ac8419e959e33b1f9f519d8b49abbdd83a4c26bc089ad858100167aced2
 -- cite: plugins/attestors/material/material.go:798-804 sha256:c03df3511534bddce14306ea3f1aba1684fbb4a00ab9e02431d030d99641b6f7
-theorem dup_path_hides_leaf (d1 d2 : Bytes) (hd1 : d1.length = 32) (hd2 : d2.length = 32)
-    (p : Bytes) :
-    verify H [⟨p, d1, none⟩, ⟨p, d2, none⟩] (some (contentRoot H [⟨p, d2, none⟩])) =
-      .accepted .content := by
-  have h := content_complete (H := H) (L := [⟨p, d1, none⟩, ⟨p, d2, none⟩]) (by simp)
-    (by intro l hl; simp at hl; rcases hl with rfl | rfl <;> assumption) (by simp [recordedOk])
-  simpa [contentRoot, lastWins] using h
+theorem dup_path_refused {L : List Leaf} (s : Option Bytes) (hd : ∀ l ∈ L, l.digest.length = 32)
+    (hdup : ¬ pathsDistinct L = true) : verify H L s = .dupPath := by
+  have hn : L.isEmpty = false := by
+    cases L with
+    | nil => exact absurd rfl hdup
+    | cons _ _ => rfl
+  have ha : L.any (fun l => l.digest.length != 32) = false := by
+    rw [List.any_eq_false]; intro l hl; simpa using hd l hl
+  have hb : (!pathsDistinct L) = true := by simpa using hdup
+  simp [verify, hn, ha, hb]
 
 end InlineLeaves

@@ -21,14 +21,14 @@ theorem that needs it concludes `... ∨ Collision H`, and a corollary assumes
 | `accepted_spec` | `accepted c` means `c` rebuilt the root and every recorded leafHash is `c`'s pre-hash |
 | `mixed_recorded_refused`, `mixed_refused`, `no_dual_recorded_mixed` | a mixed tree is never accepted |
 | `rebuilds_unique` | under no collision the two constructions cannot both rebuild one root |
-| `content_sound`, `content_sound_nodup` | content-only acceptance means the digest set is exactly the signed one |
+| `content_sound`, `content_sound_unconditional` | content-only acceptance means the digest set is exactly the signed one, with no precondition on the caller |
 | `pathBound_sound` | path-bound acceptance means the (path, digest) multiset is exactly the signed one |
 | `confusion_coincides`, `confusable_refused`, `badDigest_of_length` | the 34-byte "digest" `path ‖ 0x00 ‖ D` would hash to the path-bound leaf of `(path, D)`; the length check refuses it for every hash and every root |
 | `attack_would_reproduce_root`, `attack_refused` | the same at real SHA-256, decided by the kernel |
 | `content_complete`, `pathBound_complete` | a producer-built tree of either construction verifies |
 | `real_*`, `captured_fixture_*`, `honest_path_bound_verifies` | real SHA-256 trees, mixed trees, and the captured production fixture, decided by the kernel |
-| `dup_path_hides_leaf` | the boundary: with a repeated path a leaf escapes the root (both callers refuse repeated paths first) |
-| `mem_canon`, `sortByPath_perm`, `lastWins_of_nodup` | what the sort, dedup and path-to-digest map preserve |
+| `dup_path_refused` | `VerifyInlineRoot` refuses any repeated path itself (at #19523 a repeated path let a leaf escape the root; the callers refused it first) |
+| `mem_canon`, `sortByPath_perm`, `lastWins_of_distinct` | what the sort, dedup and path-to-digest map preserve |
 
 Every theorem depends only on Lean's core axioms (`propext`, `Quot.sound`,
 `Classical.choice`); `InlineLeaves/Audit.lean` prints them on every build and

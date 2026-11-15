@@ -77,6 +77,20 @@ theorem lastWins_mem : ∀ (L : List Leaf) (x : Leaf), x ∈ lastWins L → x �
       · exact List.mem_cons_self
       · exact List.mem_cons_of_mem _ (lastWins_mem t x h)
 
+/-- The guard in `verify` (`pathsDistinct`) leaves nothing for the
+    path-to-digest map to drop. -/
+theorem lastWins_of_distinct : ∀ L : List Leaf, pathsDistinct L = true → lastWins L = L
+  | [], _ => rfl
+  | l :: t, h => by
+    simp only [pathsDistinct, Bool.and_eq_true, Bool.not_eq_true'] at h
+    simp only [lastWins, h.1]
+    simp [lastWins_of_distinct t h.2]
+
+/-- Not distinct, in the form the refusal theorem needs. -/
+theorem not_distinct_nonempty : ∀ L : List Leaf, ¬ pathsDistinct L = true → L ≠ []
+  | [], h => absurd rfl h
+  | _ :: _, _ => by simp
+
 /-! ### Injectivity -/
 
 /-- Equal hashes of equal-length-32-tailed strings: the path-bound preimage

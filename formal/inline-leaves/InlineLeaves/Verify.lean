@@ -29,11 +29,11 @@ deriving DecidableEq, Repr
 
 /-- Content-only (#5559 on): the leaf pre-hash is the hash of the 32-byte
     digest alone. -/
--- cite: plugins/attestors/inclusion-proof/inline_root.go:77-80 sha256:1870e73ef43a58797ec5d74ff4cba8d288bb62a1124f46c1fdce3246c6a407f9
+-- cite: plugins/attestors/inclusion-proof/inline_root.go:84-87 sha256:1870e73ef43a58797ec5d74ff4cba8d288bb62a1124f46c1fdce3246c6a407f9
 def contentPre (H : Bytes → Bytes) (d : Bytes) : Bytes := H d
 
 /-- Path-bound (before #5559): `sha256(path ‖ 0x00 ‖ rawDigest)`. -/
--- cite: plugins/attestors/inclusion-proof/inline_root.go:92-98 sha256:0417471b538286b3fced6d8d67c69dba26b7fad00e08081069d856b249c44f89
+-- cite: plugins/attestors/inclusion-proof/inline_root.go:99-105 sha256:0417471b538286b3fced6d8d67c69dba26b7fad00e08081069d856b249c44f89
 def pathPre (H : Bytes → Bytes) (p d : Bytes) : Bytes := H (p ++ [0] ++ d)
 
 /-- The bytes each construction hashes to make a leaf. -/
@@ -102,7 +102,7 @@ def contentRoot (H : Bytes → Bytes) (L : List Leaf) : Bytes :=
 
 /-- The root of the path-bound tree: one leaf per path, sorted by path, no
     digest merging; refused (`none`) when any path is empty. -/
--- cite: plugins/attestors/inclusion-proof/inline_root.go:102-120 sha256:0ea1591338dd04282ad71ef272faa83771e450b82ff5b76aff5fd105dcf12e26
+-- cite: plugins/attestors/inclusion-proof/inline_root.go:109-127 sha256:0ea1591338dd04282ad71ef272faa83771e450b82ff5b76aff5fd105dcf12e26
 def pathRoot (H : Bytes → Bytes) (L : List Leaf) : Option Bytes :=
   if L.any (fun l => l.path.isEmpty) then none
   else some (mth H ((sortByPath L).map (fun l => pathPre H l.path l.digest)))
@@ -118,17 +118,24 @@ inductive Verdict where
   | noop               -- no inline leaves: nothing to verify, returns nil
   | accepted (c : Cons)
   | badDigest          -- a digest is not hex or not 32 bytes
+  | dupPath            -- two leaves share a path
   | rootMismatch       -- neither construction reproduces the signed root
   | leafHashMismatch   -- a recorded leafHash is not the matching construction's
 deriving DecidableEq, Repr
 
 /-- Every recorded leafHash equals this construction's pre-hash. Absent
     (`none`) is skipped. -/
--- cite: plugins/attestors/inclusion-proof/inline_root.go:122-132 sha256:ea5df0b3c3f11b14c06072d650f2e33cf34afe404952577982a097ff69ba89c7
+-- cite: plugins/attestors/inclusion-proof/inline_root.go:129-139 sha256:ea5df0b3c3f11b14c06072d650f2e33cf34afe404952577982a097ff69ba89c7
 def recordedOk (pre : Leaf → Bytes) (L : List Leaf) : Bool :=
   L.all fun l => match l.recorded with
     | none => true
     | some h => h == pre l
+
+/-- No two leaves share a path (the `len(digests) != len(leaves)` guard). -/
+-- cite: plugins/attestors/inclusion-proof/inline_root.go:75-77 sha256:ec28f1342ec2f98e3a92fe4a45a0113785d58e2852245f87ed65d9ff77ad8ac3
+def pathsDistinct : List Leaf → Bool
+  | [] => true
+  | l :: t => !(t.any (fun m => m.path == l.path)) && pathsDistinct t
 
 def contentLeafPre (H : Bytes → Bytes) (l : Leaf) : Bytes := contentPre H l.digest
 def pathLeafPre (H : Bytes → Bytes) (l : Leaf) : Bytes := pathPre H l.path l.digest
@@ -136,10 +143,11 @@ def pathLeafPre (H : Bytes → Bytes) (l : Leaf) : Bytes := pathPre H l.path l.d
 /-- `VerifyInlineRoot`, on decoded leaves. `signed` is the signed root;
     `none` is a root no reconstruction can equal (a string that is not the
     lowercase hex of any byte string). -/
--- cite: plugins/attestors/inclusion-proof/inline_root.go:51-88 sha256:1a250b3a23552e34edad6563636694f5876f89ac8ef9361757e8ee0ab8d97079
+-- cite: plugins/attestors/inclusion-proof/inline_root.go:51-95 sha256:da04a02d5ed37334c2d35c1d9149d32b634a64a45322b98fe14fd94db51708a8
 def verify (H : Bytes → Bytes) (L : List Leaf) (signed : Option Bytes) : Verdict :=
   if L.isEmpty then .noop
   else if L.any (fun l => l.digest.length != 32) then .badDigest
+  else if !pathsDistinct L then .dupPath
   else if signed == some (contentRoot H L) then
     (if recordedOk (contentLeafPre H) L then .accepted .content else .leafHashMismatch)
   else if pathRoot H L != none && signed == pathRoot H L then

@@ -68,6 +68,7 @@ def Verdict.name : Verdict → String
   | .accepted .content => "accepted-content"
   | .accepted .pathBound => "accepted-path"
   | .badDigest => "bad-digest"
+  | .dupPath => "dup-path"
   | .rootMismatch => "root-mismatch"
   | .leafHashMismatch => "leaf-hash-mismatch"
 

@@ -211,3 +211,26 @@ func TestVerifyInlineRoot_NonHexDigestRefused(t *testing.T) {
 func TestVerifyInlineRoot_EmptyIsNoop(t *testing.T) {
 	require.NoError(t, VerifyInlineRoot(nil, ""))
 }
+
+// VerifyInlineRoot owns the distinct-paths guard (the callers keep theirs, for
+// an earlier and more specific error). The content-only map keeps the LAST
+// digest for a path, so with a repeated path an earlier leaf's digest is under
+// no root: before the guard, this predicate verified.
+func TestVerifyInlineRoot_DuplicatePathRefused(t *testing.T) {
+	a := hex.EncodeToString(digestOf("first"))
+	b := hex.EncodeToString(digestOf("second"))
+
+	// Content-only: the signed root covers only the second leaf.
+	side, err := BuildSidecar("test", map[string]string{"same.go": b})
+	require.NoError(t, err)
+	dup := []InlineLeaf{{Path: "same.go", FileDigest: a}, {Path: "same.go", FileDigest: b}}
+	require.ErrorContains(t, VerifyInlineRoot(dup, side.MerkleRoot), "duplicate paths")
+
+	// Path-bound: the order of equal paths is not defined by sort.Slice.
+	root := rootOf(t, [][]byte{pathBoundLeaf("same.go", digestOf("first")), pathBoundLeaf("same.go", digestOf("second"))})
+	require.ErrorContains(t, VerifyInlineRoot(dup, root), "duplicate paths")
+
+	// Distinct paths are untouched.
+	leaves, okRoot := contentFixture(t, threeFiles)
+	require.NoError(t, VerifyInlineRoot(leaves, okRoot))
+}

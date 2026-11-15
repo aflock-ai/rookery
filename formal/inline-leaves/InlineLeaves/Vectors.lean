@@ -215,18 +215,19 @@ def tamperCases : List Case :=
       ⟨s!"pathbound-altered-root-{n}", "tamper", p, flipLast pr, "root-mismatch"⟩,
       ⟨s!"pathbound-empty-path-{n}", "tamper", setAt p 0 { (p[0]!) with path := [] }, pr, "root-mismatch"⟩ ]
 
-/-- Repeated paths: the callers refuse these before calling; called directly
-    the content-only map keeps the last digest for a path. -/
+/-- Repeated paths are refused by `VerifyInlineRoot` itself (before the guard
+    the content-only map kept the last digest for a path and a leaf escaped
+    the root). A bad digest elsewhere is still reported first. -/
 def dupPathCases : List Case :=
   let p := "same.go".toUTF8.toList
   let a := lf p (dg 1)
   let b := lf p (dg 2)
   let c := lf p (dg 3)
-  [ ⟨"dup-path-content-last-wins", "dup-path", [a, b], croot [b], "accepted-content"⟩,
-    ⟨"dup-path-content-first-not-covered", "dup-path", [a, b], croot [a], "root-mismatch"⟩,
-    ⟨"dup-path-three-content", "dup-path", [a, b, c], croot [c], "accepted-content"⟩,
-    ⟨"dup-path-pathbound-given-order", "dup-path", [a, b], proot [a, b], "accepted-path"⟩,
-    ⟨"dup-path-pathbound-three", "dup-path", [a, b, c], proot [a, b, c], "accepted-path"⟩ ]
+  [ ⟨"dup-path-content-last-wins", "dup-path", [a, b], croot [b], "dup-path"⟩,
+    ⟨"dup-path-content-first-not-covered", "dup-path", [a, b], croot [a], "dup-path"⟩,
+    ⟨"dup-path-three-content", "dup-path", [a, b, c], croot [c], "dup-path"⟩,
+    ⟨"dup-path-pathbound-given-order", "dup-path", [a, b], proot [a, b], "dup-path"⟩,
+    ⟨"dup-path-pathbound-three", "dup-path", [a, b, c], proot [a, b, c], "dup-path"⟩ ]
 
 def edgeCases : List Case :=
   let L := mkLeaves 4 (fun _ _ => "")
