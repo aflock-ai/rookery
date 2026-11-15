@@ -1,0 +1,648 @@
+{
+  "merkleRoot": "1d74a0f302742f33b0e14b94b5dd5a0e9327fe05088aadf5f24464d649636a09",
+  "treeSize": 128,
+  "hashAlgorithm": "sha256",
+  "construction": "RFC6962",
+  "leaves": [
+    {
+      "path": "README.md",
+      "fileDigest": "598a3b902730f322491b5bedb2dd8e6300d296d6020688f7b9855066c72485e0",
+      "leafHash": "62c5eb6ec717dd0ac95ab2aa326f02b50a5fa34b58b0b0a97215900b94debdae"
+    },
+    {
+      "path": "cli/adversarial_test.go",
+      "fileDigest": "47a37a03b42d3c413e6d04e26c359667c7b0d877c9cab4795ccda7a000c810b5",
+      "leafHash": "5c8c16153e4d41f02bd102841fca6d482ad929cec8ccefd8b9953aa6a973de57"
+    },
+    {
+      "path": "cli/attest.go",
+      "fileDigest": "0494777ccfe6e61f148fc89659cb9d748acf3b78e32fa3e4cefaf13524f28680",
+      "leafHash": "447695c90363f8d0d2edb46c00c2388838bdbbc40d6e00005d2a7e27a5ffd901"
+    },
+    {
+      "path": "cli/attestor_hint_test.go",
+      "fileDigest": "1e8f04a09c5a184ec374372a35c9755b821969e475a6d0d3b2c3762e2a0c92eb",
+      "leafHash": "bbd7b0420d8511d516da98946ba60ccb6a9f5ce31bb7885e0698d9605eab9875"
+    },
+    {
+      "path": "cli/attestors.go",
+      "fileDigest": "cc0f3c5a5d9f39d1560993c9681f94e3b8452c7c0bd25048603626feb23f96ee",
+      "leafHash": "6d48183857c4f1028c988801cfebdf6b54d4eec91abc015c23d204efeb37afb3"
+    },
+    {
+      "path": "cli/bundle.go",
+      "fileDigest": "84cf34683b8fa81675e8aaabb41387f002d9c4864b33578dca0f83ff99f1db58",
+      "leafHash": "3e9c992c230d869b98018b9b947cdec2d3c3785c06784f09d7a1a71d5b4853d8"
+    },
+    {
+      "path": "cli/bundle_test.go",
+      "fileDigest": "379b9201e6da62145e37828fe270dc1f90863b5d85cfb6a05d90e58c44b879a4",
+      "leafHash": "ae0e259f47924e12bed3896b1281888d0f3987619008dd2a3bfe136b077a1e4c"
+    },
+    {
+      "path": "cli/completion.go",
+      "fileDigest": "a890132e6e7283ebe46724c76fe3cac87382f44d6403eecf3329169715615bf5",
+      "leafHash": "60daf1f841375b2bd378f5dab4f5cb962aecf4b779deed5b89ba914b64c15207"
+    },
+    {
+      "path": "cli/config.go",
+      "fileDigest": "5b7294f6d16650cc290ca0d037c7a11ca3e7a1a4756496aeb7720705e225a6c2",
+      "leafHash": "99557930e08fb2bfb315fec8b41705b496546223ff28444e10806a9ac3885097"
+    },
+    {
+      "path": "cli/consolidation_test.go",
+      "fileDigest": "f4ad212f41f5626858f52512f94294b6b1c6983abeababca4092e4de27e7c89c",
+      "leafHash": "ec57465127ad878899541fb606b5a296ccfb3fbdfb45554084a7a345fea1eddc"
+    },
+    {
+      "path": "cli/doctor.go",
+      "fileDigest": "5ccac19b600b81d7aa4009380aec24e7c6b8f5484bcdc99e1f04d26117143c76",
+      "leafHash": "7bdfbf59992964ed087751c93bdb59770ef5ca9cd6a487de7df61d06c5cd3f9c"
+    },
+    {
+      "path": "cli/doctor_test.go",
+      "fileDigest": "97c42b9e360a8c27e0f1abfc9e056a405f6489522d8708e549395a8fe0c07096",
+      "leafHash": "d0142b153d03c05f296c101eef29005a54c3e98d35d13e1c8a4e1581c727c5c0"
+    },
+    {
+      "path": "cli/examples_test.go",
+      "fileDigest": "40496eee64bf91717b36c646ebb374135979dc5bcee21e2de82e85486ac62de3",
+      "leafHash": "7d2bd1d25d83ae9b4784c4335a11092c36760e00af58071a00237f66e1356ef7"
+    },
+    {
+      "path": "cli/help.go",
+      "fileDigest": "55988a69ef8af2a98de228535aeb586866ab625dce456e47fdb8d6bd148ab124",
+      "leafHash": "89dc0b4e95ba631dd9110d83e54c22ed679a1fa48715a1ede036da4e051285e1"
+    },
+    {
+      "path": "cli/inclusion_bridge.go",
+      "fileDigest": "34db234a0036b8c8b271c0571b863cf50428d255510a996628d570e793af5154",
+      "leafHash": "c779db7ad21c2cc9835377a4106a18837a6032e4e0eb5410d66500aa054a2374"
+    },
+    {
+      "path": "cli/inclusion_bridge_archivista_test.go",
+      "fileDigest": "d5427a5519049841ca158bad5d04145e1e826135a076277ec2d2ce9998d092bb",
+      "leafHash": "d9e31e398e8588034e37184ad7fdc7f6d5860b0722d36dcb00fe51d631390fd6"
+    },
+    {
+      "path": "cli/inclusion_bridge_test.go",
+      "fileDigest": "e2989225d7ba14cb8e2bb16dfc3e1ed60ec880fbf6a570d4820caf01178cf15a",
+      "leafHash": "5f6112a062579c0c09cae2726c33b5693c93d6b7e4900e488af7413103a5b2fe"
+    },
+    {
+      "path": "cli/keyid.go",
+      "fileDigest": "012b20e383d3c168c9ae6da55e9cb6c4640934d2fb02d90773510eff64d96efa",
+      "leafHash": "78a386e88ffd6a7f715f60b44110ca26d56b59b87eb0d6232c9a62b54b603cf3"
+    },
+    {
+      "path": "cli/keyid_test.go",
+      "fileDigest": "5317f0b83bd5d01d7724f9f7ef5df072ae09a995d394e6999f78036d87be05c9",
+      "leafHash": "051805373a8c72439b4ae6f660562b566643081b998ba94e7b545f79fa70366b"
+    },
+    {
+      "path": "cli/keyloader.go",
+      "fileDigest": "8ce93616ababc1cf6432d8e8867f694f05ea5bd30260d00ec74236a8bf6f63bd",
+      "leafHash": "38e72cd633115e0ce418fc4e6b7155aa4e89388295333ac24bfb06529d82b484"
+    },
+    {
+      "path": "cli/license.go",
+      "fileDigest": "f820cded0dc0be5203f0dfc96cdefbfab566136a3c6ef2abb428d45483030e3e",
+      "leafHash": "1b0e3c44e4337744a62cc41a89b9bd2aec4903186f5f6dbd94f90f5d6938bbc7"
+    },
+    {
+      "path": "cli/log.go",
+      "fileDigest": "4d1d6e627b88856f4283e9566c6e3f4dfbdb69272e407a276ea6c268faecff49",
+      "leafHash": "a74a870178c2f1a5b56e08add658bced522bae0b0f01bc54a3fdc507ba8d0077"
+    },
+    {
+      "path": "cli/login.go",
+      "fileDigest": "8d7925f9d2595688a8837f8764bede6ad863313eb760620fc6aa98f2b17a096e",
+      "leafHash": "a612f0a580c91b7aae331fb2547726c13f7bb6af4b7ea9e9b0c0c0d5096a278b"
+    },
+    {
+      "path": "cli/login_test.go",
+      "fileDigest": "09b10e9b30469fa198d1d3d47fe335280889c6f254a4ece8ce5bf7a6ee29bbba",
+      "leafHash": "4aae3902e5382498e748f3bb19922cc479b4293c482b272282674ade26f74fbb"
+    },
+    {
+      "path": "cli/login_tier_test.go",
+      "fileDigest": "19f0e9314137df185e15496f7249aeefaeb0855fdb455c07fd06bae88d6a5abc",
+      "leafHash": "9093af5b815fbfa77db16c79ecdc50939326fc257b875d3104bd23170e2db82c"
+    },
+    {
+      "path": "cli/no_default_attestor_test.go",
+      "fileDigest": "c947dbbe064b928565279215ea21ed7417d9c7ea6b70c401fe89ac3e060d6e86",
+      "leafHash": "dab32f718d0f9490909be00fb50028e22f38f863baf5d080e944c82361be5a64"
+    },
+    {
+      "path": "cli/plan.go",
+      "fileDigest": "b1cdf73a06f12d6a9881d3dcc9a5a1cee13e78c3bdcda3df71d53aea6255c022",
+      "leafHash": "e580fef3c01c20d120d99a2d617ce788d9e02ddd40f86e21f796c505b7b5b084"
+    },
+    {
+      "path": "cli/plan_test.go",
+      "fileDigest": "f2d161571b623d47abe4d80b0fa04a0788ac078624fa4c97f142554f97c982c2",
+      "leafHash": "43dea9da1368fe0b2db7cf55861c45e82ab40abdcdca49ece46876ee0284cf48"
+    },
+    {
+      "path": "cli/policy.go",
+      "fileDigest": "c1427fbd0e1a625f7d46b8fa608c5956e79ff4005c7a7d057a6737520557c79a",
+      "leafHash": "bdaeb0ccb6ef36173abf7830cc9adac4b3e6e9b0c21a3c900c6bfd5edc5788a7"
+    },
+    {
+      "path": "cli/policy_from_bundles.go",
+      "fileDigest": "b3f53c15b6eda9ca85888589974ec782db611fdbc17abba2289449f217ce28ff",
+      "leafHash": "5cf246c221ab72507e98f1eb08e6becdb3351bda946efb01bcd6d23357182cb7"
+    },
+    {
+      "path": "cli/policy_from_bundles_edges_test.go",
+      "fileDigest": "1882adcf20127a33ac6939fadb59e507ed06c58ed308ddf67ae568d48cc0df71",
+      "leafHash": "d313447ffd47679a8f82bdd293a46510a2016c26e39c5a8226d1efe3858d1fc8"
+    },
+    {
+      "path": "cli/policy_from_bundles_test.go",
+      "fileDigest": "e4805afbd9dbbbe64be0921d50f854664059ff624181abe7967813d2635dd7ff",
+      "leafHash": "d9f69aaf0f9b3867e581072170e4bd5705aa0c612379d7994953f5814a87e3a2"
+    },
+    {
+      "path": "cli/policy_signer_gate_test.go",
+      "fileDigest": "0d9466f6c94e025c701e100fbf6a2747594eb4c3fd5a8d60984eacae813a653c",
+      "leafHash": "a3e949324aa5241b024e2273cdb686bba2fe1dfd91985509a295e139cda9f5f4"
+    },
+    {
+      "path": "cli/policy_validate.go",
+      "fileDigest": "ecedff1111b3da904a56061653dcba6f40682e16125ddf6d74ffe7cc9fa3e0d1",
+      "leafHash": "be55b146e9805d99321126e034a510f5bba17efea7c68ef19fd8af9c9e22ee5b"
+    },
+    {
+      "path": "cli/prove.go",
+      "fileDigest": "501121783ac62d0b0de422c2edef818b9f3ae6da99c895ee3e5e9879fe925448",
+      "leafHash": "931cc53c604600b61030d7952a8670e1e1fb6131b874931e4e8169dd528b59bb"
+    },
+    {
+      "path": "cli/prove_chain.go",
+      "fileDigest": "271cc34b83932fef01e41945e01564900563ba1a09d40c5c7a4ecc112c2c198d",
+      "leafHash": "37fc571c6876ee7bc02d314e547efe27f2e49abfbabaa93085d64c4cf058fdc9"
+    },
+    {
+      "path": "cli/prove_test.go",
+      "fileDigest": "00c57192becb8b209596017fa174fbbe3e9a7590a23246196888441b6d0ba1c2",
+      "leafHash": "ad51ddec5a022e05a17bca3d65896cca025cbbd6f8608675a12b7927ace5b26a"
+    },
+    {
+      "path": "cli/root.go",
+      "fileDigest": "b4469a30b61f307f6c05cc7c876d68cd823a0da3dd0c6232935a184402285697",
+      "leafHash": "1d9102dfed893a8b7a1f12665aa6da28e2ddf44f431597e041baad2998375d36"
+    },
+    {
+      "path": "cli/run.go",
+      "fileDigest": "4509f18a3a6fbbe6efc182759ecce92d6d698eb7b0f7decad7f04b1614d29d1a",
+      "leafHash": "e7505a5f10e5314d8c48b029b3fa516193ebcf02053d153beef5c5cb0dde3fd9"
+    },
+    {
+      "path": "cli/run_empty_bundle_test.go",
+      "fileDigest": "793384cc0132193ecfb965c4f26b21f26a19b74cbfb838a5541976c430d65152",
+      "leafHash": "c61e4b9b898734a0e4d143fb8632f3497b75e4964368eaebc6c6b291da8599e0"
+    },
+    {
+      "path": "cli/run_exit_code_test.go",
+      "fileDigest": "bf76de3290dea65ab078d4b20a3c7f0468436ae7ab5cfa55621db690a058402c",
+      "leafHash": "2a367f93645235eaaa1c0f3c7a2ce14627f860b78c45bc319508ba264eee8353"
+    },
+    {
+      "path": "cli/run_not_uploaded_warning_test.go",
+      "fileDigest": "416c7b1a64ad29936c53b265017466e26b3a5779b2110d2db3dce5283d5fdb3d",
+      "leafHash": "15cf613b4b4603d9b9306daf258e52a94bddd057a781ed917e02e1f671024a42"
+    },
+    {
+      "path": "cli/run_slsa_test.go",
+      "fileDigest": "adc2ced9c3dda8094fbe8565188d1208afba97e290f628e4506bc0f3a2e9e5f1",
+      "leafHash": "8a212a0b6d27b2296d3060fa8554448c97f0063ad2323fa50325808be97b284e"
+    },
+    {
+      "path": "cli/sign.go",
+      "fileDigest": "628489d74d6419998f475a0414a17ed544a905137f34692845a076de371b8f1f",
+      "leafHash": "a0a53852502a14271c5e32acbb892da6167f24f639ffcc055a593c28dad40da6"
+    },
+    {
+      "path": "cli/stepinfer.go",
+      "fileDigest": "51695789fe19815c9c7bfb93dc168947d03268e66017b7d77dc9113e7e23067b",
+      "leafHash": "9146f70f643b62a0a9eddb5647b61dfd4c3b6dbb2c46dcdd32f8011ae72da8b1"
+    },
+    {
+      "path": "cli/stepinfer_test.go",
+      "fileDigest": "3067650df91b53d7ae883d436e414a4a339b6b3b96f93a79fb018dd0fa6905b0",
+      "leafHash": "f8a00197e37fa8412914920afc419d8ab112d6ba5b73d0f2e214872127aa0d69"
+    },
+    {
+      "path": "cli/subjects.go",
+      "fileDigest": "f4b772683f590684b07e0fb5c0244b0863c12fad35c168d6970045de431be335",
+      "leafHash": "ca590651f50700f23ce671c9b806198db454ebad6a299a5bb316ee47a68e0b05"
+    },
+    {
+      "path": "cli/subjects_test.go",
+      "fileDigest": "3ecf013cbf27c2628304fdf60887e1119e45aa8890d2958263c758f41797145b",
+      "leafHash": "673d56311c908d841174a4314705947844a98dc3f469fd422bf7547586f4fad6"
+    },
+    {
+      "path": "cli/telemetry_smoke_test.go",
+      "fileDigest": "e8f304adcf3a94ed1ba415d40b4c9f88f84bbcea7501048a797575a6ec91a595",
+      "leafHash": "38a19a638ff311d99a6f4bccee3b973c84429cde6af9197a0a38ce2df33e3b7e"
+    },
+    {
+      "path": "cli/tools.go",
+      "fileDigest": "7d8bd5947608d488b5e0a8122274c47813d02f52e4b58489294d0f9032aa2c97",
+      "leafHash": "f0ab33dc90cbb7d18c121ce95d1d8a995f17fdf5554256d965d9a2e6957e3286"
+    },
+    {
+      "path": "cli/tools_show.go",
+      "fileDigest": "10bc3100bfc3356bd0943e36822179c98b094d8eb2c8b3ba20589c6d6d623f78",
+      "leafHash": "d4a1abd8d2f379ccab1c7a8eecd13bac94c276f0561fa98e2c6a442f8c15ee2c"
+    },
+    {
+      "path": "cli/trust.go",
+      "fileDigest": "5846da4dd679b1ab4a94c945d0c0b807065901435632ad229a880adb8344aa7b",
+      "leafHash": "514d6e8f4210818e5578bf88ed91cbee0f3f52affb94c57e2ca85c1dd7ee17df"
+    },
+    {
+      "path": "cli/trust_preflight_test.go",
+      "fileDigest": "9425e22a256b018adc0c5f7ce7b108312ac44f801f22be8797dae5d4ef29e774",
+      "leafHash": "4e6aeb0c4048f6d6a7aa83af37147595e269c4af6de1286a5ae104668fec420f"
+    },
+    {
+      "path": "cli/use.go",
+      "fileDigest": "90b1504aedaf90055a6bf20b461378025d28c42b468419ece1cab51779b3d240",
+      "leafHash": "9a36b4f2024712693710dce74863acd9dd7c76afec020ed96aad0dd591e37467"
+    },
+    {
+      "path": "cli/use_test.go",
+      "fileDigest": "6a21b40b6d34dbd85d82eab2e932630e0306ce9b05b3c8a5d02a8092973d9c3a",
+      "leafHash": "6e694306856b6b14f722bd9a67212533fce07385c7bf1087726e17d94e188165"
+    },
+    {
+      "path": "cli/verify.go",
+      "fileDigest": "50b712d61884c939498d82d5868ec161f4a1671239987d4e3bf6027bbcdf9e2b",
+      "leafHash": "f846a1ce601401f716d1fad19eccb064a7de31ca1574e033a852b6fcec6ce3b9"
+    },
+    {
+      "path": "cli/verify_bundle_test.go",
+      "fileDigest": "fba9d02dee695016610264be048048133cd63355bc077ebcf51b07afefc7dd3b",
+      "leafHash": "f9e22f52d07c937440419b0bf8cef16ff4bf89ec9f7fd972e021ecf8a0fbf3f9"
+    },
+    {
+      "path": "cli/verify_chain.go",
+      "fileDigest": "756565a0daf3120e377ec28484b43783371726b0e0aa6dbd7c78b6b9fff899ec",
+      "leafHash": "ebef3283b82eaf0c8f3bf3484f2c339a2f1921e535c2f606b3c113299e5b1506"
+    },
+    {
+      "path": "cli/verify_test.go",
+      "fileDigest": "f5ed87422ceb5b673fb0b00d968627540c2d205c774389146c48b1851e5a78fc",
+      "leafHash": "a49ca0575d26c95151143204efa6a71ceb8de25fe20e4410a82a3e0b67cf24f6"
+    },
+    {
+      "path": "cli/verify_verdict.go",
+      "fileDigest": "1ff33b3d070d4feddec0e3479742745e54da5e40e080d144113e74ad7c5fb00d",
+      "leafHash": "149236e70e3c44221c5c5bf86b18fa7518f963ed39d830608811fb54259e3736"
+    },
+    {
+      "path": "cli/verify_verdict_test.go",
+      "fileDigest": "f94af90d334c0a2fa6ca4e614eac86b2e34bf2e677c80dae982c39241665dff8",
+      "leafHash": "0897d508430e96be17023c3b32f333887374aed8978de0883e0730ee4369191c"
+    },
+    {
+      "path": "cli/version.go",
+      "fileDigest": "ea6a58ea678da28a144d92b136faedd90aa44f4e911ac4425b66f904239405e6",
+      "leafHash": "b1f2e5bc7de699c8f7722a6144b2a8fc49ce43bf37bc25f68b17a840712993ed"
+    },
+    {
+      "path": "cli/workload_autodetect_test.go",
+      "fileDigest": "de9ace8130978f98c70556ad07c46c958790b7872f9b51315edbe7d97719615c",
+      "leafHash": "c7297e210568565c54c72ee2f39243861bfd91ab29fb89a2a7d17915373c4fe6"
+    },
+    {
+      "path": "cmd/cilock/main.go",
+      "fileDigest": "98675313e10a95aa8a2e73dcd03a19948cf62099f01409ce138e3106c5429990",
+      "leafHash": "dff9f2fc179bc4a9ea5b4b363339b3724702a3f6e22d3db509b1012168b70e56"
+    },
+    {
+      "path": "go.mod",
+      "fileDigest": "b73806fe7a30ef44d80f720d458712b9cf0b5f9bcc9a98d36d71d73ca752f133",
+      "leafHash": "b93f41203cde24b580d9f184f747797f68c3744551ac8320dc90ee8270d4b791"
+    },
+    {
+      "path": "go.sum",
+      "fileDigest": "67e7503fbfca4acfcdeeaace3e7f5e547f0762fec46e5492c71140c7f53da8f4",
+      "leafHash": "e1107e11e4846dff33174b12362d4b9587b69492bd2f3794daeda36ae8880763"
+    },
+    {
+      "path": "internal/attestors/platform/platform.go",
+      "fileDigest": "1ee199d6c23c9b0b0106931402472f58966e56377cf0a98a53859e4cd26fd9be",
+      "leafHash": "5efcc15edfdb03723d63da45c642034cf5345fcc2c3fb928316d6d0b38729101"
+    },
+    {
+      "path": "internal/attestors/platform/platform_ambient_test.go",
+      "fileDigest": "e48eb3bd9f9ccdbe1ebe4fe45c7cf406fd982f9f8b25d674b02473de7d3ba0e4",
+      "leafHash": "02d8d698a909298d5224483ad49045fa7850eb15c2fb8e65714620482c9e437f"
+    },
+    {
+      "path": "internal/auth/browser.go",
+      "fileDigest": "cd4da8ac934461d94971564ebc77f63807509814d2cd24361522ce13dc576621",
+      "leafHash": "6f1a01ca6660626e3858904474fbd18472844c86745a7e8bbb6a89e55673d9b4"
+    },
+    {
+      "path": "internal/auth/browser_test.go",
+      "fileDigest": "a8f0eae9f935573311a94ea707fe4c5605c2e1143fd979f4df487aa3682c6531",
+      "leafHash": "33bc79e5d43061c140497fae72c71acae6ba8de8be06590182dabbce1e8a7f07"
+    },
+    {
+      "path": "internal/auth/scope.go",
+      "fileDigest": "85f3bb426ddaaa2c5f4a1d3bca96a60072d70f09c68be9df2e679c38d5a6d402",
+      "leafHash": "f9cfce48a517640aeb16ba1bcd53d87d801f3bcb70540b47497047cfd33b097d"
+    },
+    {
+      "path": "internal/auth/scope_test.go",
+      "fileDigest": "58a732cb883ce9d6a7d0ff86297306a118114c196ec276d77329e10ce058ddee",
+      "leafHash": "c09c34da9323d4d82e4d0ac4acba9192091a2f981a66fff6ce8af1db3603b83d"
+    },
+    {
+      "path": "internal/auth/signtoken.go",
+      "fileDigest": "332bbb41277ee5545d9c0a09c48cfec1eb5a0dc8442c111e3f2a3b8fb4397f26",
+      "leafHash": "0f1fac7b1c12cdc98fc9e9b733a098ffd283b40c3c061f50f6ecc1abfbc6e878"
+    },
+    {
+      "path": "internal/auth/signtoken_test.go",
+      "fileDigest": "57ad2e99362a66410ef765fce32de63d582985bd8ff7c7634c480884d8bb32ce",
+      "leafHash": "12b22ecda861fd818acc2aa192fb276f7564342e027e6bbb8301f8faa54056fe"
+    },
+    {
+      "path": "internal/auth/store.go",
+      "fileDigest": "9d310ab68495ee23d266ec5ebc6514ca69d7700708493f28f1a1caa531a0038a",
+      "leafHash": "547febded38509e6a3d862075fb3f52f7c9a231c0cd9b9a0446f6a85f40ded0e"
+    },
+    {
+      "path": "internal/auth/store_test.go",
+      "fileDigest": "54afe4b85f59e8fbd4bcc56c7d1c31cd54296b36f388917568f274f39fb4f887",
+      "leafHash": "be797ddd23a32e8b0487ced03fea92ab22180537523cba6b531658fe557111ac"
+    },
+    {
+      "path": "internal/auth/workflow.go",
+      "fileDigest": "57faf674a99c796e08830a9af7a8ddd8aabb644967c84227b0b9d44dc617fc6a",
+      "leafHash": "a77c0e9f45931c58b44174eb869ebd3c4d9898c60bb4cf64efa996139d3e3a1a"
+    },
+    {
+      "path": "internal/auth/workflow_test.go",
+      "fileDigest": "3621f8d903159ace9bd843690febb0a0ec6352be928ae84be9b03a68021d0f8d",
+      "leafHash": "b7f5def10ffa39967835ae4b193ea53c0b7b871abe615136ef23fd0cc19f6981"
+    },
+    {
+      "path": "internal/config/discovery.go",
+      "fileDigest": "368a7050af06642738c8e36f03f2a24cddf59a4f1591f013af0c91a84a5eae81",
+      "leafHash": "a783d6818849b28b00017737dfb9fcbf973d5eab17869bba0ad87f4884232847"
+    },
+    {
+      "path": "internal/config/discovery_test.go",
+      "fileDigest": "be6dfae1a8e03d0157f0fd838e3949b376ffa376e005db12db2e8a1f6286caf9",
+      "leafHash": "34273a94ec187af8fa91979e9e507236eb08224520e0dced2d43f9c9b6379cb2"
+    },
+    {
+      "path": "internal/config/platform.go",
+      "fileDigest": "7e67db039c026f240b64e10f4cbf82bc89f5f4e3f709626ebf641fb45dc85e7c",
+      "leafHash": "ef8e671fcc3678691214135111836b56e692d746d6a98e9e939bceaac5b8d2eb"
+    },
+    {
+      "path": "internal/config/platform_login_test.go",
+      "fileDigest": "305ae1a44cefc0e884461c61ff0142d700b3b875b76cba059180e7822f026533",
+      "leafHash": "b9375ec43d43d314ad69c61f0dfe56511ef2a6431a8f0e84cf295552f8271d2c"
+    },
+    {
+      "path": "internal/embeddedtrust/embeddedtrust.go",
+      "fileDigest": "6d94579e0bc8fcc6a4ad1b7c904749c15752eb8227aa115133d420150c92c8f4",
+      "leafHash": "2c0bf17ecc7b952e46e9050c69665fa5364a039fcd6aba1c392879fdf15e198b"
+    },
+    {
+      "path": "internal/embeddedtrust/embeddedtrust_test.go",
+      "fileDigest": "7d987e0dac7d096cd5dcfcfc397b7419b75e4d55fc9f551fc1362cbd4bdb4bc2",
+      "leafHash": "832cad787c25b0b543de0cc39bb2c3d1791a5f8809b0275f53d071236010ae55"
+    },
+    {
+      "path": "internal/embeddedtrust/trust.json",
+      "fileDigest": "ab5e5e2684a48a58790def68e6e96258bd377762ac2c8e5744548b57b2bf1e52",
+      "leafHash": "9d6ea9aa4831e301f17e4d5ddd09ae0c01ab03815ec26e5e2913640760bd25b7"
+    },
+    {
+      "path": "internal/keyguard/keyguard.go",
+      "fileDigest": "b58b486e5f4fc764383580d4d27b05b627c07d4779b5f6e7fe5d6ecbbd36e7d4",
+      "leafHash": "8699e3c07770589fa7950315f8aaf4920505fc2b50a1df74790662a2cbe5af0d"
+    },
+    {
+      "path": "internal/keyguard/keyguard_linux.go",
+      "fileDigest": "292d8f5930dbbbde76b80b130ba3a11d1b213c4ed30f038c0446a8f4fe4578b5",
+      "leafHash": "a6f337e6ffd68d3e9a324eb5ddbf071e8c4dd5434af1942056c24c51be09badd"
+    },
+    {
+      "path": "internal/keyguard/keyguard_other.go",
+      "fileDigest": "6626c744491aa78c4bb2afb98991b94c5515cad9a4d022a5bb56e43090d521f8",
+      "leafHash": "e9b713c5fc51b2f8410dde290bb06004355a90229682c5a0cf3b9203198bcd35"
+    },
+    {
+      "path": "internal/keyguard/keyguard_tamper_linux_test.go",
+      "fileDigest": "9828dcd30df062147ed12d86d4484dfccb6e4b5e7520a06210c342121bd0f8a1",
+      "leafHash": "c6c5fe88742919cc7a6eab5dee86bc62a1eb2b92cb11b7565a7ce9ed95d0ef5d"
+    },
+    {
+      "path": "internal/options/offline_flag_test.go",
+      "fileDigest": "788b6f072ebf24ec5e400f8a7e32ad01c96b25460d5a3c9904905e968494e89a",
+      "leafHash": "fd9c7424174e7654d7245d1852cc20884b3ae9d0e8e4f8460a1fc76dcef33dd7"
+    },
+    {
+      "path": "internal/options/options.go",
+      "fileDigest": "c3984bd047d1088578f056cb8297595798c5c386bb3ba1b11802a888740bdb97",
+      "leafHash": "92ce98b2d15226fb4e0cbce640f4e99ea95dded72d0e145864ce5db54bf13ead"
+    },
+    {
+      "path": "internal/options/policy.go",
+      "fileDigest": "4c3f045c9425d0c4d3b3634835c770738508289e9f7b22b244ad38f40e37f3dd",
+      "leafHash": "7a9aa90ddd209cdbebd24a79bb4ee545f75c12cb7e4c2d816f87d64fe0899746"
+    },
+    {
+      "path": "internal/options/preflight_identity_test.go",
+      "fileDigest": "b91ffb54dcf58ffa5ade351197ece42381b5088f0da5d0918315a531f3963277",
+      "leafHash": "50a1f2eea841fd38a9654a10cbc447c65d31d8977823d7ab933f876eae1106da"
+    },
+    {
+      "path": "internal/options/resolve.go",
+      "fileDigest": "483c858452916e593cbd0d46d228ff18be6b0e08982a00cb4ffa3c325469a527",
+      "leafHash": "ec8c727a67e589fec60c0bed268b444f705e7d8b67d58d9cf85b228f396a27ca"
+    },
+    {
+      "path": "internal/options/resolve_ambient_test.go",
+      "fileDigest": "7fced79ce35edaa066f3ca7b87ef69dacd61e183ebf19f7057f9402f6b16c550",
+      "leafHash": "97e90cb2d8e65bd61687646f04e041f46e7dae735ae42e60d1ac297c30793507"
+    },
+    {
+      "path": "internal/options/resolve_platform_test.go",
+      "fileDigest": "9439507ee6cd19f9c91fca4ae0a87ba91863a46b31edaf6c9d96be8725906474",
+      "leafHash": "49b69577c3c350c7c13699ddb298f97ee94cd81e37fecdcfed67b0f414cca333"
+    },
+    {
+      "path": "internal/options/resolve_test.go",
+      "fileDigest": "6fc2d756d0f717de3234c64df43fb0a1d73db57c2f8b986f22f99c5096b06fc1",
+      "leafHash": "8a4e0197241ce0953782002be3e40b9b002982ee409d829f94e6e2cbd7209236"
+    },
+    {
+      "path": "internal/options/root.go",
+      "fileDigest": "f1e1765fd447016eb28ada61eaa46f56b0393385e2ac87b74df65f63588cdf3f",
+      "leafHash": "954094e0945cbbf65de4236379cec179cd575f2ad7564f2709ecce353d6188a1"
+    },
+    {
+      "path": "internal/options/run.go",
+      "fileDigest": "fc208d55b5303325f92e7679f4defaf260f1078d5ba23a7d3f6560cd55452e7e",
+      "leafHash": "e84000a978221ae37155d2af46f38874f9ca7365ed7609710ffcd9034959413e"
+    },
+    {
+      "path": "internal/options/run_nonfulcio_signer_test.go",
+      "fileDigest": "590f31e5c6013b7acf8d38fb540559417adc80e523551a2aad1a19036868745a",
+      "leafHash": "98ef08a9d74b250a048fdfc4c686105397b482e62172fc69597a1bf1c00a2b49"
+    },
+    {
+      "path": "internal/options/run_sameorigin_test.go",
+      "fileDigest": "de5b11f1556e45d434dbd70ef85af98de9d95e1870d6ed76cb5bb7f483fd2b6a",
+      "leafHash": "f53308054c6242cddeb658a7c7bb4dda8dfb20e33e0683ae5d06a6eecc397a4a"
+    },
+    {
+      "path": "internal/options/run_signtoken_test.go",
+      "fileDigest": "d855ddf0648c24f3d19f67276260be256f58e5d2859b6205c290e8d8978309d6",
+      "leafHash": "13c5dacc547696e8a0ef28277039056e92f807468154389e741ae83941b93bc0"
+    },
+    {
+      "path": "internal/options/run_workflow_keyless_test.go",
+      "fileDigest": "3a366a8e4bd0dc16c49fee10cb40ee5b9f3c2b76a9dd908d7c48f9a7e824c1be",
+      "leafHash": "f3ae83afc806735dc07b9d5ad4bc957f260bb6cfea41479067da2a090297979c"
+    },
+    {
+      "path": "internal/options/runsummary.go",
+      "fileDigest": "180c1a1302623425379c64bc983ef01168a9fa6b516d786c9f302273f5017414",
+      "leafHash": "6f121336c18b6390d7345c4e9a6b3096c047d75ad4b3bdc17aaa0b2228287882"
+    },
+    {
+      "path": "internal/options/runsummary_test.go",
+      "fileDigest": "930723d18f36cd1a5115b803aa389562e061583a071315de9bc5c32efc46ca8f",
+      "leafHash": "1ef5c6fd3443a7ee62d3f45fc2b590fdbe8c884db3c6eac42da5a7b8edc34cf4"
+    },
+    {
+      "path": "internal/options/sign.go",
+      "fileDigest": "d0b995c4c960446eae1c52fb2f026ef0cc55823653ee8e21bf7f89bc6757fed9",
+      "leafHash": "a7277f3f33a104616931c46f23ffe05ab26aabf9e2c76f60b2b5148a8a35c588"
+    },
+    {
+      "path": "internal/options/sign_signtoken_test.go",
+      "fileDigest": "5688d37cac83b25e4521dcfb9606cbc8d70e0d8bbbc61026092a2c38e591878f",
+      "leafHash": "7bae0456dc0147e4a642be2645a3bb43595f39f2c2621e57a524393b2b61f4a3"
+    },
+    {
+      "path": "internal/options/sign_workflow_keyless_test.go",
+      "fileDigest": "afb7264a39845d5eceb7f710b727eb6d3060629523ea505c354100238dc1a1bb",
+      "leafHash": "f3b25d10be48dd1e74880aee51551f8fc380f9c569006f5c5783c52f2309a8e0"
+    },
+    {
+      "path": "internal/options/signers.go",
+      "fileDigest": "9837839b52a26d1730d49e56507b2aae76f6396daea2a01b7066510d642078ea",
+      "leafHash": "eebcc3b12f53adbd9aafae45d8ae2334b268c3accebc23f1e2a9f4be7d13bcc8"
+    },
+    {
+      "path": "internal/options/trust.go",
+      "fileDigest": "ce86a4b3586060a9baa111d1b00dc0646455b76a11a879d082e667dd53ae1c09",
+      "leafHash": "65317ce5c41f07c0ee54470d13ae97fefd358cefecb73f207b43cc760f1e2b72"
+    },
+    {
+      "path": "internal/options/trust_test.go",
+      "fileDigest": "b3f9acddb61595e47e3063e0444c6210703b252103c079ac32c2515f7153954b",
+      "leafHash": "02d3a82a54aa3572fe4e0e3541f604d42da63fb623b286400ead83888e847fcf"
+    },
+    {
+      "path": "internal/options/verifiers.go",
+      "fileDigest": "8220ca5c27a30fd2643b268063bab6c4149b61c5f8e4571f874a55267b2a2f1e",
+      "leafHash": "ab267ec006b7c1e3fa2861312f863d0b02d8901ffdc8df0ea4d2856d0cc118aa"
+    },
+    {
+      "path": "internal/options/verify.go",
+      "fileDigest": "b05781706bcdcb0714be101c36a775ec29a8d24a1886c5a9732a8c1caaad0c97",
+      "leafHash": "bce443998df3a0622cc63e05165084691cd58f3415a088ecc8a506049f286c15"
+    },
+    {
+      "path": "internal/options/verify_discovery_test.go",
+      "fileDigest": "5a2bd5172c05e2956f1531958252657f57dfb30a36d79140d20acc62530b9800",
+      "leafHash": "ccb9c0a0e2beab3710acac932a025178342bd9e05d9f0db18c2bbcb2e3c46067"
+    },
+    {
+      "path": "internal/policy/policy.go",
+      "fileDigest": "b0469382b565fae407278f8b9c49ce2c1cd61d9c1048e8df8f727729447d3f8a",
+      "leafHash": "12acc3bfdf4b57c2dea1238c4edb69f9abf706d28ccc8c7a2f4eb1e109999c3b"
+    },
+    {
+      "path": "internal/policy/validate.go",
+      "fileDigest": "85fd6085c1156ab1d09332f0aff0a7552803a027456c1efffa3e8bc5b01604dd",
+      "leafHash": "4160174bd81e17d5ef9bf1b39a53b5dd4a8024cd8393f3a66de0424b83cf8bff"
+    },
+    {
+      "path": "internal/policy/validate_security_test.go",
+      "fileDigest": "211162a2e023fe1e4c2154886592907b90ac67e44c35774d28802301f40be60a",
+      "leafHash": "60f9fdeddd84d4f8fb2aef3f636e085dc5c240e4b2065545a8e397b82161ab8b"
+    },
+    {
+      "path": "internal/policy/validate_test.go",
+      "fileDigest": "8de864c3a5f98b6cd361735b8235b2c8feecf66b719c4689342d0776dae8c9f5",
+      "leafHash": "54f198a3540ded226e225ea29598118f1c19bbd81eea538584d213be00bc826f"
+    },
+    {
+      "path": "internal/policy/validate_ux_test.go",
+      "fileDigest": "8e0f861531e37aa6b992adf8241ddbc07199f488584c8633bded52ab3b151be3",
+      "leafHash": "1d77c5a9fcca1abdc62ff7876cab0ac8eaa72f967c5cf026d658f4c96a2dc063"
+    },
+    {
+      "path": "internal/telemetry/endpoint_testhook.go",
+      "fileDigest": "41b2049b7071d8184ba034e5b45cecc0a95aa6510e916564154581e167501db0",
+      "leafHash": "bbbbbce4b5d7c91375c00b949e341bc9288580f0509bd5b5c393d15ec425b45d"
+    },
+    {
+      "path": "internal/telemetry/telemetry.go",
+      "fileDigest": "f27e468e398c86029bacf259ee0e32b179a113c12e56e5eb8b6f6a50beabc860",
+      "leafHash": "ed0539a74e1e9867d4398dddbc24db9a01ab9fb34125d539b2d9cb155f372434"
+    },
+    {
+      "path": "internal/telemetry/telemetry_test.go",
+      "fileDigest": "8fd6cca4ba8a2f187bd36dabf858fa13d914a5adc1d8cff23f128dd37167fa0b",
+      "leafHash": "e79908b2b3a52d8254cb5ace20ace2979dc52d4e11843da6deaee4cdf6d8fda3"
+    },
+    {
+      "path": "test/compat_test.go",
+      "fileDigest": "15ba1413312e4e0839b65b450751db678a7783bace19dcc44c7e685b763abcda",
+      "leafHash": "06434df68b0ebed7eea15109605b8bcd9f8e85bd35acf275bf5c44efe4a79fcd"
+    },
+    {
+      "path": "test/compat_test.sh",
+      "fileDigest": "eb65452f323b2f4557319312fbd8aab657b6878617a0d0005f0dc83c7dda4e60",
+      "leafHash": "2397126628cf0352dbd600e2844d04d79c1a3ce9c9af9be498217d3bf879958f"
+    },
+    {
+      "path": "test/inclusion_verify_e2e.sh",
+      "fileDigest": "53d9180ace07ce2011509bbe1e126c52ed92a91fbeb8391db345730be3ea2ecc",
+      "leafHash": "40edd921ac8e5de382d13bb093f4d4ef3e0efe9a8fd2ba5f6fb546c53246e2a8"
+    },
+    {
+      "path": "test/inline_leaf_multileaf_verify_e2e.sh",
+      "fileDigest": "e1597bb2f3b603bce305d4ca3cfe16e81d76f7fc8a74e23067107b7d9246458d",
+      "leafHash": "01229540476f752b39b6e2999899deba7fdf0b83ffe72ef75bb100f45adcde62"
+    },
+    {
+      "path": "test/isolated_workdir_verify_e2e.sh",
+      "fileDigest": "9216d21f442e90804cc6c18b04dc1fd91588a399942e1dd317d3ba261685c663",
+      "leafHash": "b4f096ca8cb1474274728f52ec97fc47232f556d4c4a7f8d3df02b022022c982"
+    },
+    {
+      "path": "test/multistep_verify_e2e.sh",
+      "fileDigest": "415b5e0afd4a05dc7fbc2d76e2a0bae0a51f8191b1daf5a2e1d90994a5c91ceb",
+      "leafHash": "929c1916cf8c9c6b09d408fe1aad2f528e3d928db594b2f034f470d1a829a124"
+    }
+  ]
+}

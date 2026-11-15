@@ -1,0 +1,13 @@
+{
+  "merkleRoot": "dd2aa26dd403141af414772355d1482ff08b8e4abff2ee7336126f604397f9e2",
+  "treeSize": 1,
+  "hashAlgorithm": "sha256",
+  "construction": "RFC6962",
+  "leaves": [
+    {
+      "path": "cilock",
+      "fileDigest": "5f970b71f5d1b2968a3a7186cf7a75055fb4e32da381587985e44ec1308a29e7",
+      "leafHash": "7ed8802cb4cb443ebf2f910055b7ab2b106c0412459ee2cf7153bbc426b78120"
+    }
+  ]
+}
