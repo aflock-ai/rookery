@@ -85,7 +85,7 @@ func evaluateLazyRego(ctx context.Context, input interface{}, policies []RegoPol
 		if err := evaluateRegoInput(ctx, input, policies, attestorType, predicateType, parsed); err != nil {
 			return err
 		}
-		return refuseUndefinedDenyReads(ctx, policies, input, predicateType, parsed)
+		return refuseUndefinedReads(ctx, policies, input, predicateType, parsed)
 	})
 }
 
