@@ -263,6 +263,30 @@ func BenchmarkBuild(b *testing.B) {
 	}
 }
 
+func TestInputsAgree(t *testing.T) {
+	type body struct {
+		A string         `json:"a"`
+		B []int          `json:"b"`
+		C map[string]any `json:"c"`
+	}
+	v := body{A: "x<y>& ", B: []int{1, 2, 3}, C: map[string]any{"k": nil, "j": 1.5}}
+	ti, raw, err := FromMarshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := refDecode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameWalk(t, ti.Root(), NewMapInput(ref).Root(), "$")
+	if err := ti.Tape().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewTapeInput([]byte(`{"a":`)); err == nil {
+		t.Fatal("truncated source accepted")
+	}
+}
+
 func TestRecordOffsetsDoNotWrapAtTheSourceBound(t *testing.T) {
 	// A source at MaxSourceLen can hold MaxSourceLen one-byte records; the
 	// word offset of the last one must not wrap a uint32.
