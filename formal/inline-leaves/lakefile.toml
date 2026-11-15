@@ -1,0 +1,7 @@
+name = "inline-leaves"
+version = "0.1.0"
+defaultTargets = ["InlineLeaves"]
+
+[[lean_lib]]
+name = "InlineLeaves"
+roots = ["InlineLeaves"]
