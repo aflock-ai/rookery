@@ -141,7 +141,7 @@ def commitOk (o : Options) (c : Collection) : Bool :=
   | some k => !(gitHashes o c).isEmpty && (gitHashes o c).all fun h => lower h == lower k
 
 /-! ## Rego context and the gate (`step.go`)
-  -- cite: attestation/policy/step.go:681-1348 sha256:1f4223c2741c7cdf6d974476986a8925e71ba431039c96b86b70dcadfe98d46b
+  -- cite: attestation/policy/step.go:681-1351 sha256:4812a428a9c1637de48c1950a4b61d9de82f49d4f19346ea8fbc1fe1f28d0eeb
 -/
 
 /-- What Rego sees besides the attestor: input.steps (dependency name ->
@@ -160,7 +160,7 @@ abbrev RegoExt := Nat → Collection → Bool
     requirement list, every required type present (up to `typeMeets`), and
     EVERY attestor of that type passing its gate (no last-writer-wins,
     `step.go`).
-    -- cite: attestation/policy/step.go:1046-1133 sha256:9b4d37e309319ba112a2d166c8a371cba03e274414e4f5edd3205f00ff568429
+    -- cite: attestation/policy/step.go:1231-1321 sha256:44ac0175d5265ab37781ce132200546d8ecd6ae8ed18642e4628003328977863
     -/
 def gate (rego : Rego) (o : Options) (s : Step) (ctx : Ctx) (c : Collection) : Bool :=
   c.name == s.name && commitOk o c && !s.atts.isEmpty &&

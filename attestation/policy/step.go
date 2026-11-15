@@ -1290,7 +1290,10 @@ func (s Step) gateOneContext(ctx context.Context, collection source.CollectionVe
 		// one (no last-writer-wins bypass).
 		for _, entry := range attestors {
 			attestor := entry.Attestation
-			if err := EvaluateRegoPolicyForPredicateType(attestor, entry.Type, expected.RegoPolicies, stepContext); err != nil {
+			debugFaulted := lazyFaulted.Load()
+			evalErr := EvaluateRegoPolicyForPredicateType(attestor, entry.Type, expected.RegoPolicies, stepContext)
+			lazyDebugStepEval(s.Name, entry.Type, expected.RegoPolicies, stepContext != nil, lazyFaulted.Load()-debugFaulted, evalErr)
+			if err := evalErr; err != nil {
 				passed = false
 				reasons = append(reasons, err)
 				// A deterministic rejection cannot be repaired by inference;

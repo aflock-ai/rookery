@@ -147,3 +147,31 @@ func lazyDebugHydrate(site, reference string) {
 	runtime.ReadMemStats(&m)
 	lazyDebugf("typed ResolveTraces at %s collection=%s heapInuse=%dMiB", site, reference, m.HeapInuse>>20)
 }
+
+// lazyDebugStepEval is the one line per gate evaluation that names the step, the
+// attestor type and the modules, whether the evaluation ran lazy or strict and
+// why, and how many placeholders it faulted. The evaluation's own attestor body
+// is always decoded in full (the policy reads it as input.<fields>), so a step
+// whose rego reads its own trace is strict about that body even with the switch
+// on; only the cross-step context (input.steps) is lazy. cilock logs none of
+// this otherwise.
+func lazyDebugStepEval(step, attestorType string, policies []RegoPolicy, hasContext bool, faulted int64, err error) {
+	if !lazyDebug || len(policies) == 0 {
+		return
+	}
+	mode, reason := lazyStepMode(policies, hasContext)
+	lazyDebugf("step=%s %s mode=%s reason=%q faulted=%d verdict=%v", step, lazyLabel(attestorType, policies), mode, reason, faulted, err == nil)
+}
+
+// lazyStepMode says how a gate evaluation runs with the current switch, and why.
+func lazyStepMode(policies []RegoPolicy, hasContext bool) (mode, reason string) {
+	switch {
+	case !lazyInputEnabled.Load():
+		return "strict", "switch off"
+	case modulesUseInputWith(policies):
+		return "strict", "the policy set uses `with input.<path>`"
+	case !hasContext:
+		return "lazy", "no cross-step context: the attestor's own body is decoded in full"
+	}
+	return "lazy", "cross-step context is placeholders; the attestor's own body is decoded in full"
+}
