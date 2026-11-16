@@ -30,7 +30,7 @@ def pol : Policy := basePolicy [srcStep, scanStep, gateStep]
 def source : Envelope := env "source-1" (coll "source" [] [] [("app.bin", [("sha256", builtD)])])
 /-- A clean scan of a DIFFERENT input: its material chain does not link. -/
 def scanClean : Envelope :=
-  env "a-scan-clean" (coll "scan" [⟨"clean", 1, none⟩] [("app.bin", [("sha256", otherD)])])
+  env "a-scan-clean" (coll "scan" [⟨"clean", 1, none, .absent⟩] [("app.bin", [("sha256", otherD)])])
 /-- The scan of the real input: the chain links, no clean result. -/
 def scanReal : Envelope := env "b-scan-real" (coll "scan" [] [("app.bin", [("sha256", builtD)])])
 def gateC : Envelope := env "gate-1" (coll "gate")

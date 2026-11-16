@@ -30,20 +30,20 @@ def coll (as : List Attestor) : Collection :=
     backRefs := [] }
 
 /-- A witness.dev git attestation naming the commit binds the collection. -/
-theorem witness_git_binds : commitOk opts (coll [⟨gitW, 0, some k⟩]) = true := by decide
+theorem witness_git_binds : commitOk opts (coll [⟨gitW, 0, some k, .absent⟩]) = true := by decide
 
 /-- Every git attestation must name the commit, whatever its spelling: an
     aflock git for the commit beside a witness.dev git for another commit is
     not bound. -/
 theorem witness_git_other_commit_refuses :
-    commitOk opts (coll [⟨gitType, 0, some k⟩, ⟨gitW, 0, some other⟩]) = false := by decide
+    commitOk opts (coll [⟨gitType, 0, some k, .absent⟩, ⟨gitW, 0, some other, .absent⟩]) = false := by decide
 
 /-- A future git version is not a git attestation: alone, it binds nothing. -/
-theorem future_git_is_not_git : commitOk opts (coll [⟨gitNext, 0, some k⟩]) = false := by decide
+theorem future_git_is_not_git : commitOk opts (coll [⟨gitNext, 0, some k, .absent⟩]) = false := by decide
 
 /-- Without the relation (the exact-type reading the model used before), the
     witness.dev spelling the engine accepts is refused. -/
 theorem exact_reading_refuses_witness_git :
-    commitOk { opts with typeEqv := [] } (coll [⟨gitW, 0, some k⟩]) = false := by decide
+    commitOk { opts with typeEqv := [] } (coll [⟨gitW, 0, some k, .absent⟩]) = false := by decide
 
 end CilockPolicy.CommitSpelling

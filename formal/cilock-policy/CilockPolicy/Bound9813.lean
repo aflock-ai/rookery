@@ -99,10 +99,10 @@ def path (i : Nat) : String := ["x0", "x1", "x2", "x3", "x4"].getD i "x"
 def dig (i : Nat) : String := ["d0", "d1", "d2", "d3", "d4"].getD i "d"
 
 def aEnv (i : Nat) : Envelope :=
-  env (path i) { coll "a" [⟨"mark", i, none⟩] [(path i, [("sha256", dig i)])] with
-    attestors := [⟨attT, i, none⟩, ⟨"mark", i, none⟩] }
+  env (path i) { coll "a" [⟨"mark", i, none, .absent⟩] [(path i, [("sha256", dig i)])] with
+    attestors := [⟨attT, i, none, .absent⟩, ⟨"mark", i, none, .absent⟩] }
 def bEnv (i : Nat) : Envelope :=
-  env (dig i) { coll "b" [] [] [(path i, [("sha256", dig i)])] with attestors := [⟨attT, i, none⟩] }
+  env (dig i) { coll "b" [] [] [(path i, [("sha256", dig i)])] with attestors := [⟨attT, i, none, .absent⟩] }
 
 def evidence (m : Nat) : List Envelope := (List.range (m + 1)).flatMap fun i => [aEnv i, bEnv i]
 

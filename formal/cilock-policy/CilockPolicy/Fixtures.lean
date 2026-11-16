@@ -24,7 +24,7 @@ def sigK : Sig := ⟨.key "k", true, []⟩
 def coll (n : String) (extra : List Attestor := []) (mats prods : List (String × DigestSet) := []) :
     Collection :=
   { name := n, isCollection := true, predicateType := "https://aflock.ai/attestation-collection/v0.1",
-    subjects := [seedSubject], hardenedGit := false, attestors := ⟨attT, 0, none⟩ :: extra,
+    subjects := [seedSubject], hardenedGit := false, attestors := ⟨attT, 0, none, .absent⟩ :: extra,
     materials := mats, products := prods, leavesOk := true, inlineMaterials := true, backRefs := [] }
 
 def env (ref : String) (c : Collection) (sigs : List Sig := [sigK]) : Envelope := ⟨ref, c, sigs⟩

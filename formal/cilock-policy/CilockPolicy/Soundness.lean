@@ -121,6 +121,9 @@ structure Admitted (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E :
   /-- No untracked material: under EnforceAllowedUntracked every material is
       an artifact of a surviving upstream partner or allow-listed (#9815). -/
   untracked  : untrackedOk o F s e.payload = true
+  /-- The SLSA provenance check (#9827) passed on every attestation of the
+      collection against this step's functionary-matched signers (Slsa.lean). -/
+  slsaOk     : o.slsa = true → stepSlsaOk h p s e = true
 
 theorem survivor_admitted {rego : Rego} {h : Hardening} {p : Policy} {o : Options}
     {E : List Envelope} {α : Assign} {F : State} (hF : JointFixed rego h p o E α F)
@@ -133,12 +136,14 @@ theorem survivor_admitted {rego : Rego} {h : Hardening} {p : Policy} {o : Option
     rw [← get_phaseFrom rego h o E α F hv hs]
     exact mem_prune (hF ▸ he)
   simp only [passedFor, List.mem_filter, Bool.and_eq_true] at hmem
-  obtain ⟨⟨hE, hauth⟩, hfan, hgate⟩ := hmem
+  obtain ⟨⟨hE, hauth⟩, ⟨hfan, hgate⟩, hslsa⟩ := hmem
   simp only [authorized, Bool.and_eq_true, beq_iff_eq] at hauth
   simp only [keep, Bool.and_eq_true, List.all_eq_true, List.any_eq_true] at hkeep
-  refine ⟨hE, hauth.1.1, hauth.1.2, hauth.2, hfan, hgate, ?_, hkeep.2⟩
-  intro d hd
-  exact hkeep.1 d hd
+  refine ⟨hE, hauth.1.1, hauth.1.2, hauth.2, hfan, hgate, ?_, hkeep.2, ?_⟩
+  · intro d hd
+    exact hkeep.1 d hd
+  · intro ho
+    simpa [ho] using hslsa
 
 /-! ## Theorem 1 (fixed semantics) -/
 

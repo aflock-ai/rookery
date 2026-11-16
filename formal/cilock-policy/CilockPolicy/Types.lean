@@ -90,6 +90,32 @@ structure Sig where
   tokens : List TsToken
 deriving DecidableEq, Repr
 
+/-- What `checkSLSAProvenance` reads off the body of an attestation known by
+    the SLSA provenance v1 type: `runDetails.builder.id`, read by exact key
+    (`slsaBuilderID`), then classified by `url.Parse`, `spiffeid.LooksLikeNode`
+    and `nodeevidence.ParseNodeSPIFFEID`. The JSON walk and the classifiers are
+    observations here, as `Sig.ok` is: formal/ci-provenance models the walk and
+    the workflow-identity test, and the differential feeds this model the
+    classification the engine's own functions compute. A body with no
+    `runDetails`, `builder` or `id` (or a null one) is `absent`: no claim.
+    -- cite: attestation/policy/slsa_builder.go:206-239 sha256:5284b254ca5e741214935870322d3a66819e836960a27c9fb40a7284b09c88ec
+    -/
+inductive Builder where
+  /-- No builder id (an absent or null runDetails, builder or id): no claim. -/
+  | absent
+  /-- A body, runDetails or builder that is not an object, or an id that is not a string. -/
+  | malformed
+  /-- A key on the path spelled twice or in another case (ErrSLSABuilderKeyAmbiguous). -/
+  | ambiguous
+  /-- An id `url.Parse` rejects (ErrSLSABuilderIDInvalid). -/
+  | invalid
+  /-- An id `spiffeid.LooksLikeNode` reads as an ALPS 2 node; `exact` is
+      `ParseNodeSPIFFEID` accepting it. -/
+  | node (id : String) (exact : Bool)
+  /-- Any other id, which parses and does not look like a node. -/
+  | id (s : String)
+deriving DecidableEq, Repr
+
 /-- One attestor inside a collection. `body` is an opaque content id: Rego and
     AI are modelled as opaque predicates over it. `commitHash` is the git
     attestor's `commithash` (`commit_binding.go`).
@@ -99,6 +125,9 @@ structure Attestor where
   type       : String
   body       : Nat
   commitHash : Option String
+  /-- The builder of an attestation whose type is SLSA provenance v1; read
+  by nothing else (`checkSLSAProvenance`, Slsa.lean). -/
+  builder    : Builder := .absent
 deriving DecidableEq, Repr
 
 /-- A failed-attestor record: the attestor's name and a fixed failure class.
@@ -143,6 +172,10 @@ structure Collection where
   -- cite: attestation/collection.go:157 sha256:4d352b5100ca8b62c7466452a6989d5457d94e7f0a9c33d17fe17f3fe90bdb9c
   -/
   failed         : List FailedRecord := []
+  /-- For an external candidate (a bare predicate): the builder its
+  predicate carries, read the way an attestor's is. Unused for a step
+  collection. -/
+  predBuilder    : Builder := .absent
 deriving DecidableEq, Repr
 
 /-- A DSSE envelope as a source returns it. `ref` is source-provided

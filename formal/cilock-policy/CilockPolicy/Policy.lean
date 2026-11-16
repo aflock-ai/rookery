@@ -181,6 +181,12 @@ structure Options where
       -- cite: attestation/legacy.go:153-197 sha256:58fc8f1846276e36e986b2576013a10c239cf583d2c8489fb2535a619eb63690
       -/
   typeEqv : List (String × String) := []
+  /-- The SLSA provenance check (#9827, Slsa.lean) is on. The engine has no
+      switch for it: it always runs. This is the reference the monotonicity
+      theorem and the differential's sensitivity check compare against (the
+      engine before #9827), and every verdict the engine is held to leaves it
+      on. -/
+  slsa : Bool := true
 deriving DecidableEq, Repr
 
 end CilockPolicy

@@ -200,4 +200,50 @@ theorem triage_mono {g h : Hardening} (hle : Hardening.le g h) {p : Policy} {o :
   simp only [validFunctionaries, List.mem_filter, List.any_eq_true]
   exact ⟨hvm, f, hf, fValidate_mono hle hfv⟩
 
+/-! ## The SLSA provenance check is monotone in its signers (Slsa.lean)
+
+More matched signers can only back more claims, and turning a hardening flag on
+only removes matched signers, so a stricter verify refuses at least what a
+weaker one refuses. These feed `hardening_monotone` and `sigFresh_monotone`. -/
+
+theorem workflowBacked_mono {id : String} {sig sig' : List Verifier}
+    (hs : ∀ v ∈ sig, v ∈ sig') (h : workflowBacked id sig = true) : workflowBacked id sig' = true := by
+  simp only [workflowBacked, List.any_eq_true] at h ⊢
+  obtain ⟨v, hv, hb⟩ := h
+  exact ⟨v, hs v hv, hb⟩
+
+theorem nodeBacked_mono {id : String} {sig sig' : List Verifier}
+    (hs : ∀ v ∈ sig, v ∈ sig') (h : nodeBacked id sig = true) : nodeBacked id sig' = true := by
+  simp only [nodeBacked, List.any_eq_true] at h ⊢
+  obtain ⟨v, hv, hb⟩ := h
+  exact ⟨v, hs v hv, hb⟩
+
+theorem slsaOk_mono {types : List String} {b : Builder} {sig sig' : List Verifier}
+    (hs : ∀ v ∈ sig, v ∈ sig') (h : slsaOk types b sig = true) : slsaOk types b sig' = true := by
+  unfold slsaOk slsaRefusal at h ⊢
+  by_cases hl : types.any (· == slsaLegacyType) = true
+  · simp [hl] at h
+  · by_cases hp : (!types.any (· == slsaV1Type)) = true
+    · simp [hl, hp]
+    · simp only [hl, hp, Bool.false_eq_true, ite_false] at h ⊢
+      cases b <;> simp_all
+      · exact nodeBacked_mono hs h.2
+      · exact fun hc => workflowBacked_mono hs (h hc)
+
+theorem validFunctionaries_mono {g h : Hardening} (hle : Hardening.le g h) {p : Policy}
+    {fs : List Functionary} {e : Envelope} {v : Verifier}
+    (hv : v ∈ validFunctionaries h p fs e) : v ∈ validFunctionaries g p fs e := by
+  simp only [validFunctionaries, List.mem_filter, List.any_eq_true] at hv ⊢
+  obtain ⟨hvm, f, hf, hfv⟩ := hv
+  exact ⟨hvm, f, hf, fValidate_mono hle hfv⟩
+
+theorem stepSlsaOk_mono {g h : Hardening} (hle : Hardening.le g h) {p : Policy} {s : Step}
+    {e : Envelope} (hok : stepSlsaOk h p s e = true) : stepSlsaOk g p s e = true := by
+  simp only [stepSlsaOk, List.all_eq_true] at hok ⊢
+  exact fun a ha => slsaOk_mono (fun v hv => validFunctionaries_mono hle hv) (hok a ha)
+
+theorem extSlsaOk_mono {g h : Hardening} (hle : Hardening.le g h) {p : Policy} {x : External}
+    {e : Envelope} (hok : extSlsaOk h p x e = true) : extSlsaOk g p x e = true :=
+  slsaOk_mono (fun v hv => validFunctionaries_mono hle hv) hok
+
 end CilockPolicy

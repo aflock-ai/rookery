@@ -140,19 +140,22 @@ def Monotone (p : Policy) (o : Options) : Prop :=
 
 /-- A candidate set shrinks when triage only refuses: the part of
     `passedFor_mono` that does not care why. -/
-theorem passedFor_mono_of {rego : Rego} {g h : Hardening} {p : Policy}
+theorem passedFor_mono_of {rego : Rego} {g h : Hardening} (hle : Hardening.le g h) {p : Policy}
     {o : Options} {E : List Envelope} {s : Step} {ctx : Ctx} (hf : o.maxFanout = 0)
     (htri : ∀ e, triage h p o s e = true → triage g p o s e = true)
     {e : Envelope} (he : e ∈ passedFor rego h p o E s ctx) : e ∈ passedFor rego g p o E s ctx := by
   simp only [passedFor, List.mem_filter, Bool.and_eq_true, authorized, fanoutAdmit, hf,
     beq_self_eq_true, Bool.true_or] at he ⊢
-  obtain ⟨⟨hE, ⟨hn, ha⟩, ht⟩, _, hg⟩ := he
-  exact ⟨⟨hE, ⟨hn, ha⟩, htri e ht⟩, trivial, hg⟩
+  obtain ⟨⟨hE, ⟨hn, ha⟩, ht⟩, ⟨_, hg⟩, hsl⟩ := he
+  refine ⟨⟨hE, ⟨hn, ha⟩, htri e ht⟩, ⟨trivial, hg⟩, ?_⟩
+  cases ho : o.slsa
+  · rfl
+  · simpa [ho] using stepSlsaOk_mono hle (by simpa [ho] using hsl)
 
 theorem passedFor_mono {rego : Rego} {g h : Hardening} (hle : Hardening.le g h) {p : Policy}
     {o : Options} {E : List Envelope} {s : Step} {ctx : Ctx} (hts : s.tsc = none) (hf : o.maxFanout = 0)
     {e : Envelope} (he : e ∈ passedFor rego h p o E s ctx) : e ∈ passedFor rego g p o E s ctx :=
-  passedFor_mono_of hf (fun _ => triage_mono hle hts) he
+  passedFor_mono_of hle hf (fun _ => triage_mono hle hts) he
 
 theorem get_phaseFrom_any {rego : Rego} {h : Hardening} {p : Policy} {o : Options} {E : List Envelope}
     {α : Assign} {prev : State} {n : String} {e : Envelope}
@@ -167,7 +170,7 @@ theorem get_phaseFrom_any {rego : Rego} {h : Hardening} {p : Policy} {o : Option
     rw [hf] at he
     exact ⟨s, List.mem_of_find?_eq_some hf, rfl, by simpa using he⟩
 
-theorem phaseFrom_mono_of {rego : Rego} {g h : Hardening} {p : Policy}
+theorem phaseFrom_mono_of {rego : Rego} {g h : Hardening} (hle : Hardening.le g h) {p : Policy}
     {o : Options} {E : List Envelope} {α : Assign} {prev : State} (hf : o.maxFanout = 0)
     (htri : ∀ s ∈ p.steps, ∀ e, triage h p o s e = true → triage g p o s e = true) :
     State.le (phaseFrom rego h p o E α prev) (phaseFrom rego g p o E α prev) := by
@@ -175,12 +178,12 @@ theorem phaseFrom_mono_of {rego : Rego} {g h : Hardening} {p : Policy}
   obtain ⟨s, hs, hfind, hmem⟩ := get_phaseFrom_any he
   unfold State.get phaseFrom
   rw [lookup_map_name, hfind]
-  simpa using passedFor_mono_of hf (htri s hs) hmem
+  simpa using passedFor_mono_of hle hf (htri s hs) hmem
 
 theorem phaseFrom_mono {rego : Rego} {g h : Hardening} (hle : Hardening.le g h) {p : Policy}
     {o : Options} {E : List Envelope} {α : Assign} {prev : State} (hm : Monotone p o) :
     State.le (phaseFrom rego h p o E α prev) (phaseFrom rego g p o E α prev) :=
-  phaseFrom_mono_of hm.2.2 fun s hs _ => triage_mono hle (hm.2.1 s hs).2
+  phaseFrom_mono_of hle hm.2.2 fun s hs _ => triage_mono hle (hm.2.1 s hs).2
 
 theorem assignments_noExtFrom {regoExt : RegoExt} {h : Hardening} {p : Policy} {o : Options}
     {E : List Envelope} (hn : ∀ s ∈ p.steps, s.externalFrom = []) :
@@ -202,8 +205,11 @@ theorem externalOk_mono {regoExt : RegoExt} {g h : Hardening} (hle : Hardening.l
     obtain ⟨e, he⟩ := List.exists_mem_of_ne_nil _ hx
     apply List.ne_nil_of_mem (a := e)
     simp only [extPassed, List.mem_filter, Bool.and_eq_true, List.any_eq_true] at he ⊢
-    obtain ⟨hE, ⟨⟨⟨hpt, hvn⟩, hb⟩, v, hv, f, hf, hfv⟩, hr⟩ := he
-    exact ⟨hE, ⟨⟨⟨hpt, hvn⟩, hb⟩, v, hv, f, hf, fValidate_mono hle hfv⟩, hr⟩
+    obtain ⟨hE, ⟨⟨⟨⟨hsl, hpt⟩, hvn⟩, hb⟩, v, hv, f, hf, hfv⟩, hr⟩ := he
+    refine ⟨hE, ⟨⟨⟨⟨?_, hpt⟩, hvn⟩, hb⟩, v, hv, f, hf, fValidate_mono hle hfv⟩, hr⟩
+    cases ho : o.slsa
+    · rfl
+    · simpa [ho] using extSlsaOk_mono hle (by simpa [ho] using hsl)
   · right; exact hx
 
 /-- The shapes whose verdict is monotone in each step's candidate set, with a
@@ -225,7 +231,7 @@ theorem verifyAsBuilt_mono_of {rego : Rego} {regoExt : RegoExt} {g h : Hardening
   refine ⟨hpass.1, ?_⟩
   have hv := hpass.2
   rw [phaseAsBuilt_eq hm.1 []] at hv ⊢
-  have hv' := verdictOn_mono (prune_mono (phaseFrom_mono_of (α := []) (prev := []) hm.2.2 htri)) hv
+  have hv' := verdictOn_mono (prune_mono (phaseFrom_mono_of hle (α := []) (prev := []) hm.2.2 htri)) hv
   simp only [verdictOn, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true',
     List.isEmpty_eq_false_iff, Bool.or_eq_true, List.any_eq_true] at hv' ⊢
   refine ⟨⟨hv'.1.1, fun x hx => externalOk_mono hle (hv'.1.2 x hx)⟩, ?_⟩
@@ -236,8 +242,11 @@ theorem verifyAsBuilt_mono_of {rego : Rego} {regoExt : RegoExt} {g h : Hardening
     obtain ⟨e, he⟩ := List.exists_mem_of_ne_nil _ hxp
     apply List.ne_nil_of_mem (a := e)
     simp only [extPassed, List.mem_filter, Bool.and_eq_true, List.any_eq_true] at he ⊢
-    obtain ⟨hE, ⟨⟨⟨hpt, hvn⟩, hb⟩, v, hv, f, hf, hfv⟩, hr⟩ := he
-    exact ⟨hE, ⟨⟨⟨hpt, hvn⟩, hb⟩, v, hv, f, hf, fValidate_mono hle hfv⟩, hr⟩
+    obtain ⟨hE, ⟨⟨⟨⟨hsl, hpt⟩, hvn⟩, hb⟩, v, hv, f, hf, hfv⟩, hr⟩ := he
+    refine ⟨hE, ⟨⟨⟨⟨?_, hpt⟩, hvn⟩, hb⟩, v, hv, f, hf, fValidate_mono hle hfv⟩, hr⟩
+    cases ho : o.slsa
+    · rfl
+    · simpa [ho] using extSlsaOk_mono hle (by simpa [ho] using hsl)
 
 /-- V2 (verdict level) for the monotone class: turning any hardening flag ON
     never turns a FAIL into a PASS. Outside the class it can, benignly, when
@@ -284,7 +293,7 @@ theorem extPassed_junk {regoExt : RegoExt} {h : Hardening} {p : Policy} {o : Opt
     extPassed regoExt h p o (E ++ J) x = extPassed regoExt h p o E x := by
   unfold extPassed
   rw [List.filter_append]
-  have : J.filter (fun e => e.payload.predicateType == x.predicateType && !(verifiers p e).isEmpty &&
+  have : J.filter (fun e => (!o.slsa || extSlsaOk h p x e) && e.payload.predicateType == x.predicateType && !(verifiers p e).isEmpty &&
       extBound p o e && (verifiers p e).any (fun v => x.functionaries.any fun f => fValidate h p.roots f v.cred) &&
       regoExt x.gate e.payload) = [] := by
     rw [List.filter_eq_nil_iff]; intro j hj; simp [(hJ j hj).2 x hx]

@@ -68,7 +68,8 @@ def decodeFunctionary (f : Json) : Except String Functionary :=
     assurance values. -/
 def decodeCert (c : Json) : Cert :=
   { keyId := strD c "keyId", cn := strD c "cn", dns := strsD c "dns", emails := strsD c "emails",
-    orgs := strsD c "orgs", uris := strsD c "uris", exts := [], policyOids := [],
+    orgs := strsD c "orgs", uris := strsD c "uris",
+    exts := (match strD c "buildSignerURI" with | "" => [] | v => [(buildSignerKey, v)]), policyOids := [],
     chainsTo := strsD c "chainsTo", notBefore := natD c "notBefore" 0, notAfter := natD c "notAfter" 0 }
 
 def decodeToken (t : Json) : Except String TsToken := do
@@ -101,12 +102,27 @@ def decodeStep (j : Json) : Except String Step := do
          artifactsFrom := ← strs j "artifactsFrom", attestationsFrom := ← strs j "attestationsFrom", tsc := tsc,
          allowedUntracked := (strs j "allowedUntracked").toOption.getD [] }
 
+/-- An attestor's SLSA builder as the case classifies it (Slsa.lean): the Go
+    test computes `kind` from the engine's own `url.Parse`, `LooksLikeNode` and
+    `ParseNodeSPIFFEID`, never a hand copy. Absent means no claim. -/
+def decodeBuilder (a : Json) : Builder :=
+  match field a "builder" with
+  | .error _ => .absent
+  | .ok b =>
+    match strD b "kind" with
+    | "malformed" => .malformed
+    | "ambiguous" => .ambiguous
+    | "invalid" => .invalid
+    | "node" => .node (strD b "id") (boolD b "exact" false)
+    | "id" => .id (strD b "id")
+    | _ => .absent
+
 def decodeEnvelope (j : Json) : Except String Envelope := do
   let subjects ← (← arr j "subjects").toList.mapM fun s => do
     pure (⟨← (← field s "name").getStr?, ⟨← (← field s "alg").getStr?, ← (← field s "value").getStr?⟩⟩ : Subject)
   let attestors ← (← arr j "attestors").toList.mapM fun a => do
     pure (⟨← (← field a "type").getStr?, ← (← field a "body").getNat?,
-      (field a "commitHash" >>= (·.getStr?)).toOption⟩ : Attestor)
+      (field a "commitHash" >>= (·.getStr?)).toOption, decodeBuilder a⟩ : Attestor)
   let sigs ← (← arr j "sigs").toList.mapM decodeSig
   let c : Collection :=
     { name := ← (← field j "name").getStr?, isCollection := true,
@@ -126,7 +142,7 @@ def decodeCase (j : Json) : Except String (Hardening × Policy × CilockPolicy.O
   let warn := (field j "hardening" >>= (·.getStr?)).toOption == some "warn"
   let o : CilockPolicy.Options :=
     { now := natD oj "now" 0, seeds := ← strs oj "seeds", maxFanout := natD oj "maxFanout" 0,
-      requireAll := boolD oj "requireAll" false, enforceUntracked := !warn,
+      requireAll := boolD oj "requireAll" false, enforceUntracked := !warn, slsa := boolD oj "slsa" true,
       -- WithCommitBinding: absent is the unbound verify.
       commit := (field oj "commit" >>= (·.getStr?)).toOption,
       -- The engine's EquivalentTypes pairs, computed by the Go test. Absent

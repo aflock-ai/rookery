@@ -15,6 +15,9 @@ import CilockPolicy.Draft
 import CilockPolicy.TypeEqv
 import CilockPolicy.CommitSpelling
 import CilockPolicy.SignerFreshness
+import CilockPolicy.SlsaProofs
+import CilockPolicy.AuditCmd
+import CilockPolicy.Negative
 
 namespace CilockPolicy
 
@@ -137,5 +140,179 @@ namespace CilockPolicy
 #print axioms Draft.slot_member_reported
 #print axioms Draft.slot_element_reported
 #print axioms Draft.slot_string_iff
+
+-- SLSA provenance (#9827) composed into the verdict (Slsa.lean, SlsaProofs.lean)
+#print axioms slsaOk_mono
+#print axioms stepSlsaOk_mono
+#print axioms extSlsaOk_mono
+#print axioms validFunctionaries_mono
+#print axioms SlsaProofs.slsaOk_backed
+#print axioms SlsaProofs.validFunctionaries_admitted
+#print axioms SlsaProofs.stepSlsaOk_backed
+#print axioms SlsaProofs.extSlsaOk_backed
+#print axioms SlsaProofs.slsa_sound
+#print axioms SlsaProofs.legacy_refused
+#print axioms SlsaProofs.legacy_never_survives
+#print axioms SlsaProofs.slsa_ignores_requirements
+#print axioms SlsaProofs.keys_back_nothing
+#print axioms SlsaProofs.key_signed_claim_refused
+#print axioms SlsaProofs.node_inexact_refused
+#print axioms SlsaProofs.passedFor_slsa_mono
+#print axioms SlsaProofs.extPassed_slsa_mono
+#print axioms SlsaProofs.externalOk_slsa_mono
+#print axioms SlsaProofs.phaseFrom_slsa_mono
+#print axioms SlsaProofs.prune_slsa
+#print axioms SlsaProofs.slsa_monotone
+#print axioms SlsaProofs.provenance_backed_passes
+#print axioms SlsaProofs.provenance_unbacked_refused
+#print axioms SlsaProofs.slsa_check_decides
+#print axioms SlsaProofs.legacy_trace_refused
+#print axioms SlsaProofs.unmatched_signer_does_not_back
+#print axioms SlsaProofs.key_signed_claim_trace
+#print axioms SlsaProofs.node_trace
+#print axioms SlsaProofs.unreadable_builders_refused
+#print axioms SlsaProofs.external_trace
+#print axioms SlsaProofs.external_legacy_trace
+#print axioms SlsaProofs.external_optional_refused
+#print axioms survivor_admitted
+
+-- Every theorem above must rest on Lean's core three axioms: `#core_axioms` fails the build
+-- otherwise (AuditCmd.lean; Negative.lean shows it refusing a foreign axiom).
+#core_axioms verifyFixed_spec
+  policy_sound
+  policy_sound_observed
+  assumptions_iff_tsaNotFuture
+  typeMeets_nil
+  typeMeets_sound
+  legacy_spelling_meets
+  upgrade_one_way
+  exact_gate_refuses_legacy
+  CommitSpelling.witness_git_binds
+  CommitSpelling.witness_git_other_commit_refuses
+  CommitSpelling.future_git_is_not_git
+  CommitSpelling.exact_reading_refuses_witness_git
+  NonVacuity.assumptions_inhabited
+  NonVacuity.unscoped_tsaNotFuture_refuted
+  no_cross_step
+  anchor_sound
+  expired_fails_fixed
+  expired_fails_asBuilt
+  untrusted_never_triaged
+  unknown_key_no_verifier
+  attestationsFrom_wellFounded
+  prune_fixed
+  prune_keep
+  order_independent
+  flood_resistant
+  flood_resistant_asBuilt
+  no_laundering
+  listOk_nonvacuous
+  listOk_empty_needs_pin
+  fValidate_enforce
+  fValidate_mono
+  triage_mono
+  hardening_monotone
+  commit_bound
+  external_commit_bound
+  about_irrelevant
+  about_needs_v02
+  lazy_eq_eager
+  LinkingCounterexamples.requireAll_consumes
+  timestamp_sound
+  verifier_times_tsa
+  meetsMin_sound
+  absent_never_meets
+  repeated_never_meets
+  unknown_min_never_meets
+  ccCheck_min_assurance
+  assurance_examples
+  policy_signer_min_assurance
+  triage_skew_irrelevant
+  SignerFreshness.triage_needs_fresh_cert
+  SignerFreshness.retimestamp_refused
+  SignerFreshness.retimestamp_refused_expired
+  SignerFreshness.retimestamp_refused_notBefore
+  SignerFreshness.raw_key_refused
+  SignerFreshness.sigFresh_triage_mono
+  SignerFreshness.sigFresh_monotone
+  SignerFreshness.restamp_flag_decides
+  SignerFreshness.keyless_passes_flagged
+  SignerFreshness.raw_key_flag_decides
+  SignerFreshness.restamp_refused_by_theorem
+  SignerFreshness.skew_boundary
+  Launder.control_fails
+  Launder.flooded_passes
+  Launder.scanClean_pruned
+  Launder.fixed_flooded_fails
+  TrustCounterexamples.v1_all_star_admits_anyone
+  TrustCounterexamples.r3_181_off_admits
+  TrustCounterexamples.r3_181_on_refuses
+  TrustCounterexamples.r3_184_off_admits
+  TrustCounterexamples.r3_184_on_refuses
+  TrustCounterexamples.v2_timestamp_counterexample
+  TrustCounterexamples.timestamp_after_expiry_passes
+  TrustCounterexamples.ref_pin_refuses_injection
+  LinkingCounterexamples.l2_algorithm_label_compared
+  LinkingCounterexamples.l4_backref_not_followed
+  LinkingCounterexamples.failed_records_irrelevant
+  LinkingCounterexamples.failed_record_denies_like_omission
+  LinkingCounterexamples.v6_untracked_material
+  LinkingCounterexamples.v6_overlap_not_allowed
+  LinkingCounterexamples.v6_re2_grammar
+  LinkingCounterexamples.GitSubject.null_oid_not_matchable
+  LinkingCounterexamples.GitSubject.commit_forms_matchable
+  LinkingCounterexamples.GitSubject.commit_forms_refused
+  LinkingCounterexamples.fanout_flood_flips
+  LinkingCounterexamples.fanout_untyped_not_counted
+  LinkingCounterexamples.l5_artifact_cycle_passes
+  LinkingCounterexamples.l5_oscillation_fails_closed
+  fix9813_converges
+  verifyFix9813_eq_verifyFixed
+  jointFixed_unique
+  bound_counterexample_validators
+  bound_scope_gap
+  Bound9813.m2_passes
+  Bound9813.m3_refused
+  Bound9813.m3_converges_later
+  Holdout.dr_prediction
+  Holdout.release_prediction
+  Holdout.release_prediction_after_9866
+  Holdout.shm_prediction
+  Draft.slot_member_reported
+  Draft.slot_element_reported
+  Draft.slot_string_iff
+  slsaOk_mono
+  stepSlsaOk_mono
+  extSlsaOk_mono
+  validFunctionaries_mono
+  SlsaProofs.slsaOk_backed
+  SlsaProofs.validFunctionaries_admitted
+  SlsaProofs.stepSlsaOk_backed
+  SlsaProofs.extSlsaOk_backed
+  SlsaProofs.slsa_sound
+  SlsaProofs.legacy_refused
+  SlsaProofs.legacy_never_survives
+  SlsaProofs.slsa_ignores_requirements
+  SlsaProofs.keys_back_nothing
+  SlsaProofs.key_signed_claim_refused
+  SlsaProofs.node_inexact_refused
+  SlsaProofs.passedFor_slsa_mono
+  SlsaProofs.extPassed_slsa_mono
+  SlsaProofs.externalOk_slsa_mono
+  SlsaProofs.phaseFrom_slsa_mono
+  SlsaProofs.prune_slsa
+  SlsaProofs.slsa_monotone
+  SlsaProofs.provenance_backed_passes
+  SlsaProofs.provenance_unbacked_refused
+  SlsaProofs.slsa_check_decides
+  SlsaProofs.legacy_trace_refused
+  SlsaProofs.unmatched_signer_does_not_back
+  SlsaProofs.key_signed_claim_trace
+  SlsaProofs.node_trace
+  SlsaProofs.unreadable_builders_refused
+  SlsaProofs.external_trace
+  SlsaProofs.external_legacy_trace
+  SlsaProofs.external_optional_refused
+  survivor_admitted
 
 end CilockPolicy

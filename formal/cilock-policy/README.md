@@ -6,7 +6,8 @@ covers DSSE signature checks against the policy's keys, roots and timestamp
 authorities, functionaries and certificate constraints, the hardening flags,
 the timestamp constraint, the signed-subject anchor, the step gate (Rego and AI
 are one opaque predicate), attestationsFrom, artifactsFrom pruning, externals,
-commit binding, the subject fan-out guard, the lazy witness and `about`.
+commit binding, the subject fan-out guard, the lazy witness and `about`, and the
+SLSA provenance check (#9827) on every collection attestation and every external.
 
 The model has two verdicts over the same pieces:
 
@@ -75,9 +76,12 @@ jade check formal-citations           # recompute every cite: hash
 go test ./attestation/policy -run 'TestFormal(Differential|Holdout)'   # from the rookery root
 ```
 
-A clean build (`rm -rf .lake/build && lake build`) takes **13.3 s wall** (measured 2026-09-24) on an
-M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 103
-results. Every one lists only `propext`, `Quot.sound` and `Classical.choice`.
+A clean build (`rm -rf .lake/build && lake build`) takes **21.0 s wall** (measured 2026-11-16) on an
+M-series Mac. `CilockPolicy/Audit.lean` prints `#print axioms` for 136
+results. Every one lists only `propext`, `Quot.sound` and `Classical.choice`,
+and a `#core_axioms` command (`AuditCmd.lean`) over the same list fails the build on
+any other axiom; `Negative.lean` builds a theorem on a foreign constant and asserts the
+command rejects it.
 
 Every Go citation is a `-- cite: <path>:<start>-<end> sha256:<hex>` line at the
 end of its comment block. The path is
@@ -203,7 +207,10 @@ compiles.
 | `TypeEqv.lean` | the gate's type spellings (`typeMeets`, `Options.typeEqv`) |
 | `CommitSpelling.lean` | commit binding across git spellings, by trace |
 | `SignerFreshness.lean` | EnforceTimestampSignerFreshness: re-timestamp defence, raw-key refusal, monotonicity, non-vacuity |
-| `Audit.lean` | `#print axioms` |
+| `Slsa.lean` | the SLSA provenance check (#9827): `slsaRefusal`, `stepSlsaOk` (every attestation, the step's matched signers), `extSlsaOk` |
+| `SlsaProofs.lean` | `slsa_sound`, the refusals, monotonicity, and the traces |
+| `AuditCmd.lean`, `Negative.lean` | `#core_axioms` (fails the build on a non-core axiom) and its negative test |
+| `Audit.lean` | `#print axioms` and `#core_axioms` |
 | `Main.lean` | the differential-test entry point |
 
 ## Results
@@ -234,6 +241,7 @@ the kernel.
 | V6 | allowedUntracked enforced | **holds since #9862** under EnforceAllowedUntracked (EnforcedHardening, the cilock CLI and Judge default): an untracked material refuses; warn passes it; a glob excuses it; `*` stays in one segment (`v6_untracked_material`). `a**a` does not excuse `a` (`v6_overlap_not_allowed`), which the engine matches since it left gobwas. requireAll holds (`requireAll_consumes`) |
 | V7 | timestamps | proved (`timestamp_sound`, `verifier_times_tsa`, `triage_skew_irrelevant`). Only TSA-verified times of functionary-matched signatures count. The earliest is judged, the bounds are exact, and the skew option is never read |
 | V8 | signer freshness (flag on) | proved: with the flag on and a `maxAge` or `notBefore`, a step that triages has a functionary-matched certificate signer whose NotBefore is at least now − maxAge − 5 minutes and at least notBefore, and whose own verified times meet the constraint (`triage_needs_fresh_cert`); so an envelope whose matched signers all hold certificates issued before the bound fails whatever tokens it carries (`retimestamp_refused`, `_expired`, `_notBefore`), and a raw or KMS key never passes (`raw_key_refused`). The flag only refuses (`sigFresh_triage_mono`, and at verdict level `sigFresh_monotone` for steps with no attestationsFrom, externalFrom or fan-out, a timestamp constraint allowed). Not vacuous: the same re-stamped envelope passes with the flag off and fails on (`restamp_flag_decides`, `restamp_refused_by_theorem`), a raw key likewise (`raw_key_flag_decides`), a keyless certificate passes with it on (`keyless_passes_flagged`), and the 5-minute boundary is exact (`skew_boundary`) |
+| V9 | SLSA provenance (#9827) | proved: a passing verify has a joint fixed point on which every attestation of every surviving collection, required by its step or not, is backed (`slsa_sound`): no `provenance/v1.0` type (`legacy_refused`, `legacy_never_survives`), a builder that reads and parses, a node id only when exact and a functionary-matched certificate has exactly it as its one URI SAN, a workflow identity only when a functionary-matched certificate carries it as its Build Signer URI. A certificate that matches no functionary and a raw key back nothing (`keys_back_nothing`, `key_signed_claim_refused`). It only refuses (`slsa_monotone`, `passedFor_slsa_mono`, `extPassed_slsa_mono`), and the refusal never reads `step.atts` (`slsa_ignores_requirements`). Externals: a required one has a backed passing candidate. Not vacuous: backed provenance passes, the same evidence with another workflow's signer is refused and passes with the check off (`provenance_backed_passes`, `provenance_unbacked_refused`, `slsa_check_decides`), and so for the legacy type, an unmatched certificate, a raw key, node exact / inexact / two URI SANs / URI only in the extension, unreadable builders and externals |
 | T1 | type spellings | the gate files an attestor under every `attestation.EquivalentTypes` spelling of its type, as the engine does (`typeMeets`, `Options.typeEqv`). The relation is an input, computed from the engine's own `EquivalentTypes` by the differential test, never a hand copy. Proved: with no relation the gate is the exact-type gate (`typeMeets_nil`), and a different type meets a requirement only through a declared pair (`typeMeets_sound`). By trace: witness.dev and aflock.ai spellings meet both ways (`legacy_spelling_meets`), the cred-leak v0.2 upgrade reads as v0.1 and not the reverse (`upgrade_one_way`); the exact gate the model used before refuses the legacy spelling the engine accepts (`exact_gate_refuses_legacy`) |
 | #9813 bound | the fix converges within len(steps)+1 rounds | **proved** for policies whose step list is a topological order of attestationsFrom ∪ artifactsFrom (`validateAcyclic`): `fix9813_converges`. **Not proved** for every policy the shipped validator accepts: `unionAcyclic` takes an acyclic graph in any order, and `bound_scope_gap` is such a policy outside the theorem; its result is the unique joint fixed point, so it decides exactly as `verifyFixed` (`jointFixed_unique`, `verifyFix9813_eq_verifyFixed`). **Refuted** under the old validator: a combined cycle that settles on PASS after m+1 rounds is refused at 3 (`Bound9813.m3_refused`, `m3_converges_later`, `bound_counterexample_validators`); reproduced on the engine |
 
@@ -310,11 +318,17 @@ RejectEmptyConstraintEmptyField is on by default. #9866 then set those lists to
   so a downstream Rego gate no longer reads it. That is evidence going
   missing, which the model's guarantees already exclude: they are about the
   survivors, and the source chooses which evidence to return.
-- The SLSA provenance check (#9827, `checkSLSAProvenance`): a further
-  refusal on a collection or external known by the pre-#9827
-  `provenance/v1.0` type (by name), or on SLSA v1 provenance whose builder.id
-  claims a workflow identity no satisfying signer's Build Signer URI carries. It can only reject. It is modelled on its own, and bound by a
-  differential, in `formal/ci-provenance` (`BuilderIdentity.lean`); it is not
-  composed into `verifyFixed` here.
+- The SLSA provenance check (#9827, `checkSLSAProvenance`) is composed into
+  `verifyFixed` (`Slsa.lean`), with these gaps. The JSON walk that reads
+  `runDetails.builder.id` and the classifiers (`url.Parse`, `LooksLikeNode`,
+  `ParseNodeSPIFFEID`) are observations (`Attestor.builder`), as `Sig.ok` is; the
+  walk is modelled and differential-tested in `formal/ci-provenance`, and the
+  classes the differential here feeds the model come from the engine's own functions.
+  Lower-casing is ASCII (Go folds the Kelvin sign). A certificate URI is compared
+  as the string the case gives, where Go compares `url.URL.String()`.
+  The externals arm is proved and traced but not run against the engine
+  (`Main.lean` decodes no externals), and the nested latest-decides marking
+  (`mark(false)`) and `env.Attestor == nil` are not modelled. `Options.slsa` is a
+  model switch the engine does not have, for monotonicity and the sensitivity check.
 - `data.rookery.predicateType` (#9827): Rego is an opaque predicate here, so
   the signed type the verifier hands it is part of that opaque input.

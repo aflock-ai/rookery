@@ -27,7 +27,7 @@
   -- cite: attestation/policy/policy.go:502 sha256:5839f38abbb0838072bd486680ea33d28649db7abff272bc900592e4c49a76a6
   -- cite: attestation/source/verified.go:555-653 sha256:ebe732f29f7a3a25d162c67d82f70711e9e41b071151d904b08d34c852acef56
 -/
-import CilockPolicy.Trust
+import CilockPolicy.Slsa
 
 namespace CilockPolicy
 
@@ -210,7 +210,8 @@ def fanoutCounted (h : Hardening) (p : Policy) (o : Options) (s : Step) (e : Env
 def passedFor (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (s : Step) (ctx : Ctx) : List Envelope :=
   let auth := E.filter (authorized h p o s)
-  auth.filter fun e => fanoutAdmit o (E.filter (fanoutCounted h p o s)) e && gate rego o s ctx e.payload
+  auth.filter fun e => fanoutAdmit o (E.filter (fanoutCounted h p o s)) e && gate rego o s ctx e.payload &&
+    (!o.slsa || stepSlsaOk h p s e)
 
 /-! ## Step results -/
 
@@ -385,7 +386,7 @@ def extBound (p : Policy) (o : Options) (e : Envelope) : Bool :=
 
 def extPassed (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (x : External) : List Envelope :=
-  E.filter fun e => e.payload.predicateType == x.predicateType && !(verifiers p e).isEmpty &&
+  E.filter fun e => (!o.slsa || extSlsaOk h p x e) && e.payload.predicateType == x.predicateType && !(verifiers p e).isEmpty &&
     extBound p o e && (verifiers p e).any (fun v => x.functionaries.any fun f => fValidate h p.roots f v.cred) &&
     regoExt x.gate e.payload
 

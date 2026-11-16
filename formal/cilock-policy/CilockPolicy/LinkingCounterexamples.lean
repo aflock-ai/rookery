@@ -75,7 +75,7 @@ theorem failed_records_irrelevant (h : Hardening) (p : Policy) (o : Options) (s 
 /-- The collection a run signs when the attestor producing `attT` failed: it
     carries another attestor, and on v0.2 a record that `attT`'s attestor was
     attempted. -/
-def withoutAttT : Collection := { coll "build" with attestors := [⟨"other", 0, none⟩] }
+def withoutAttT : Collection := { coll "build" with attestors := [⟨"other", 0, none, .absent⟩] }
 def failedOmitted : Envelope := env "o" withoutAttT
 def failedRecorded : Envelope :=
   env "r" { withoutAttT with predicateType := "https://aflock.ai/attestation-collection/v0.2",
@@ -170,7 +170,7 @@ theorem requireAll_consumes {o : Options} (ho : o.requireAll = true) {c u : Coll
 def fanOpts : Options := { opts with maxFanout := 1 }
 def good : Envelope := env "g" (coll "build")
 def twin : Envelope := env "y" (coll "build")
-def badGate : Envelope := env "x" { coll "build" with attestors := [⟨"other", 0, none⟩] }
+def badGate : Envelope := env "x" { coll "build" with attestors := [⟨"other", 0, none, .absent⟩] }
 
 theorem fanout_flood_flips :
     verifyFixed rego regoExt .enforce one fanOpts [good] = true ∧
