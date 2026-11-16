@@ -45,8 +45,11 @@ product predicate carries a named coverage gap a policy can read:
 
 A gap is only written when every matched product is recorded. With the **legacy** profile there is
 no inventory to hold the overflow, and signing a subset would claim a complete product set that is
-not, so the run is refused with the same message. A set past the inventory's own ceiling (1,000,000
-entries) is refused the same way.
+not, so the run is refused with the same message. A set whose inventory would pass the inventory's own
+64 MiB ceiling is refused too, with a message that gives the product count and inventory size. Each
+entry costs about 130 bytes plus the length of its path, so the ceiling arrives at roughly 380,000
+products with short absolute paths and fewer with long ones, well before the 1,000,000-entry cap (see
+[Ceilings that are not configurable](#ceilings-that-are-not-configurable)).
 
 **What to do.** Exclude the dependency tree, so the product set is what the build actually ships:
 

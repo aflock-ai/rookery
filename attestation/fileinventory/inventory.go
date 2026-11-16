@@ -275,6 +275,22 @@ func validateEntries(entries []Entry) error {
 	return nil
 }
 
+// ErrTooLarge is Encode's refusal of a payload past MaxBytes. It carries the
+// numbers an operator needs: how many entries made how many bytes, against
+// which limit. The size check that Reference.Validate also runs exists to
+// catch a corrupt reference, so its message ("invalid digest or byte count")
+// is the wrong one for an inventory that is simply too big.
+type ErrTooLarge struct {
+	Kind    string
+	Entries int
+	Bytes   int
+}
+
+func (e *ErrTooLarge) Error() string {
+	return fmt.Sprintf("file inventory: the %s inventory of %d entries is %d bytes (%.1f MiB), over its %d-byte (64 MiB) limit",
+		e.Kind, e.Entries, e.Bytes, float64(e.Bytes)/(1<<20), MaxBytes)
+}
+
 func NewOmitted(kind, mode string, count int) *Reference {
 	return &Reference{Schema: Type, Kind: kind, State: StateOmitted, FileCount: count, CaptureMode: mode, CaptureScope: captureScope(mode)}
 }
@@ -291,6 +307,9 @@ func Encode(kind, mode string, entries []Entry) (*Reference, []byte, error) {
 	body, err := json.Marshal(Payload{Schema: Type, Kind: kind, Entries: entries})
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(body) > MaxBytes {
+		return nil, nil, &ErrTooLarge{Kind: kind, Entries: len(entries), Bytes: len(body)}
 	}
 	sum := sha256.Sum256(body)
 	ref := NewOmitted(kind, mode, len(entries))

@@ -9,11 +9,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
+	"github.com/aflock-ai/rookery/attestation/registry"
 )
 
 var (
@@ -75,6 +77,10 @@ func (a *Attestor) finishInventory(pairs []productPair) error {
 	}
 	ref, body, err := fileinventory.Encode("product", mode, entries)
 	if err != nil {
+		var tooLarge *fileinventory.ErrTooLarge
+		if errors.As(err, &tooLarge) {
+			return inventoryTooLargeError(tooLarge)
+		}
 		return err
 	}
 	if _, err := fileinventory.Verify(ref, body, "product", a.MerkleRoot, a.TreeSize); err != nil {
@@ -82,6 +88,22 @@ func (a *Attestor) finishInventory(pairs []productPair) error {
 	}
 	a.Inventory, a.inventoryBytes = ref, body
 	return nil
+}
+
+// inventoryTooLargeError explains a product set whose inventory would pass the
+// 64 MiB file-inventory ceiling. Unlike the product count limit, this ceiling
+// has no setting: it bounds what a verifier decodes. So the message says the
+// numbers, that the run is refused, and what shrinks the set, and links the
+// guide's non-configurable ceilings. The cause stays wrapped for errors.As.
+func inventoryTooLargeError(e *fileinventory.ErrTooLarge) error {
+	excludeFlag := "--" + registry.AttestorFlagName(Name, optExcludeGlob)
+	includeFlag := "--" + registry.AttestorFlagName(Name, optIncludeGlob)
+	return fmt.Errorf("product attestor: %d products need a %.1f MiB product inventory, over its 64 MiB ceiling; "+
+		"the run is refused and no attestation is written.\n"+
+		"  this ceiling is not configurable: record fewer products. Exclude the trees that hold them with %s, "+
+		"select what the build ships with %s, or split the build into several cilock run steps.\n"+
+		"  see %s\n  (%w)",
+		e.Entries, float64(e.Bytes)/(1<<20), excludeFlag, includeFlag, attestation.LargeBuildsCeilingsAnchor, e)
 }
 
 func (a *Attestor) InventoryBytes() ([]byte, error) {

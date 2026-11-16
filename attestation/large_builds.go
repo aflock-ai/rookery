@@ -16,4 +16,7 @@ const (
 	LargeBuildsProductsAnchor = LargeBuildsDoc + "#product-count-limit"
 	// LargeBuildsAttestationSizeAnchor is the statement size limit's section.
 	LargeBuildsAttestationSizeAnchor = LargeBuildsDoc + "#attestation-size-limit"
+	// LargeBuildsCeilingsAnchor is the section on the ceilings no setting
+	// raises (file inventory entries and size, trace companion size).
+	LargeBuildsCeilingsAnchor = LargeBuildsDoc + "#ceilings-that-are-not-configurable"
 )
