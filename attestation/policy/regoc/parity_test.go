@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/evidenceindex"
 	"github.com/open-policy-agent/opa/ast"
 	"github.com/open-policy-agent/opa/rego"
 	"github.com/open-policy-agent/opa/storage/inmem"
@@ -111,6 +112,32 @@ func checkParity(t *testing.T, prog *Program, c parityCase) {
 	default:
 		if !reflect.DeepEqual(want, got.Values) {
 			t.Errorf("%s: values differ\n topdown:  %#v\n compiled: %#v", c.name, want, got.Values)
+		}
+	}
+	checkTapeParity(t, prog, c, got, gerr)
+}
+
+// checkTapeParity evaluates the same input as bytes on an evidence tape, whole
+// and chunked at two elements (so every array walk goes through the chunked
+// path), and requires exactly the answer MapInput gave: the same values or the
+// same error. Input that is not a tape's input (the build refuses it) is skipped.
+func checkTapeParity(t *testing.T, prog *Program, c parityCase, want Result, werr error) {
+	t.Helper()
+	for _, o := range []evidenceindex.Options{{}, {ChunkMinElems: 2}} {
+		tape, err := evidenceindex.BuildWith([]byte(c.input), o)
+		if err != nil {
+			return
+		}
+		got, gerr := prog.Eval(context.Background(), TapeInput(tape), Options{PredicateType: "https://example.com/pt", Strict: true})
+		switch {
+		case (werr == nil) != (gerr == nil):
+			t.Errorf("%s (tape chunk=%d): MapInput err=%v tape err=%v", c.name, o.ChunkMinElems, werr, gerr)
+		case werr != nil:
+			if werr.Error() != gerr.Error() {
+				t.Errorf("%s (tape chunk=%d): error text differs\n map:  %v\n tape: %v", c.name, o.ChunkMinElems, werr, gerr)
+			}
+		case !reflect.DeepEqual(want.Values, got.Values):
+			t.Errorf("%s (tape chunk=%d): values differ\n map:  %#v\n tape: %#v", c.name, o.ChunkMinElems, want.Values, got.Values)
 		}
 	}
 }

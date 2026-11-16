@@ -921,17 +921,18 @@ func refuseUndefinedByTrace(ctx context.Context, policies []RegoPolicy, input in
 // so the call site in rego.go stays one line (the formal model cites that
 // span).
 func refuseUndefinedReads(ctx context.Context, policies []RegoPolicy, input interface{}, predicateType string, parsedInput ast.Value) error {
-	return refuseUndefinedWithProbe(ctx, policies, input, predicateType, refuseUndefinedDenyReads(ctx, policies, input, predicateType, parsedInput))
+	return refuseUndefinedWithProbe(ctx, policies, func() interface{} { return input }, predicateType, refuseUndefinedDenyReads(ctx, policies, input, predicateType, parsedInput))
 }
 
 // refuseUndefinedWithProbe is refuseUndefinedReads given the probe's answer, so
 // a backend that computes the probe itself (AdmitProber) shares the observer
-// and the way the two refusals combine.
-func refuseUndefinedWithProbe(ctx context.Context, policies []RegoPolicy, input interface{}, predicateType string, probeErr error) error {
+// and the way the two refusals combine. input is a function so a backend that
+// holds the evidence as a tape does not materialize it unless the observer runs.
+func refuseUndefinedWithProbe(ctx context.Context, policies []RegoPolicy, input func() interface{}, predicateType string, probeErr error) error {
 	if !Hardening().EnforceRegoTraceUndefined {
 		return probeErr
 	}
-	traceErr := refuseUndefinedByTrace(ctx, policies, input, predicateType, traceMode{Reached: true})
+	traceErr := refuseUndefinedByTrace(ctx, policies, input(), predicateType, traceMode{Reached: true})
 	switch {
 	case probeErr == nil:
 		return traceErr

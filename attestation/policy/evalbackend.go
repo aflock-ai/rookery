@@ -279,7 +279,7 @@ func sharedAdmitChecks(ctx context.Context, req EvalRequest, b EvalBackend) erro
 // else topdown's) and the EnforceRegoTraceUndefined observer.
 func missingFieldChecks(ctx context.Context, req EvalRequest, b EvalBackend) error {
 	if p, ok := b.(AdmitProber); ok {
-		return refuseUndefinedWithProbe(ctx, req.Set.Policies, req.Input.Value(), req.PredicateType, p.Probe(ctx, req))
+		return refuseUndefinedWithProbe(ctx, req.Set.Policies, req.Input.Value, req.PredicateType, p.Probe(ctx, req))
 	}
 	parsed, err := parsedOrConvert(req)
 	if err != nil {

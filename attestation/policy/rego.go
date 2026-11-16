@@ -85,6 +85,15 @@ func EvaluateRegoPolicyForPredicateType(attestor attestation.Attestor, predicate
 		return fmt.Errorf("attestor must not be nil")
 	}
 
+	// An attestor that already holds its policy-visible JSON is read where it
+	// lies when the compiled backend can answer (evalbackend_tape.go).
+	set := NewPolicySet(policies)
+	if ev, why := tapeInputFor(attestor, stepContext, set); ev != nil {
+		return evaluateRegoTape(attestor, predicateType, policies, set, ev)
+	} else if why != "" {
+		lazyDebugf("route tape not used: %s %s", why, lazyLabel(attestor.Type(), policies))
+	}
+
 	attestorJSON, err := json.Marshal(attestor)
 	if err != nil {
 		return err
@@ -126,7 +135,6 @@ func EvaluateRegoPolicyForPredicateType(attestor attestation.Attestor, predicate
 	// input compose per evaluation: an evaluation whose cross-step context holds
 	// page-fault placeholders stays lazy; any other (Adobe's build step) is
 	// compiled when supported, then lazy, then topdown (evalbackend_switch.go).
-	set := NewPolicySet(policies)
 	placeholders := lazyInputEnabled.Load() && hasLazyPlaceholders(stepContext)
 	router, compiled, why := routerFor(set, placeholders)
 	started := time.Now()

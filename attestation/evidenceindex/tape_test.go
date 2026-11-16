@@ -35,6 +35,31 @@ func refDecode(data []byte) (any, error) {
 	return v, nil
 }
 
+// rawMarshal is what a hydrated command-run hands json.Marshal on the ordinary
+// path: the view bytes, through MarshalJSON.
+type rawMarshal []byte
+
+func (r rawMarshal) MarshalJSON() ([]byte, error) { return r, nil }
+
+// refOrdinary is the whole ordinary path over the same bytes, step for step:
+// json.Marshal (which validates and compacts MarshalJSON's output), then the
+// decoder with UseNumber. The tape path must accept exactly what this accepts and
+// materialize exactly what this decodes: a functionary controls these bytes, so a
+// byte string the two read differently is an attack, not a curiosity.
+func refOrdinary(data []byte) (any, error) {
+	b, err := json.Marshal(rawMarshal(data))
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
 var seeds = []string{
 	`{}`, `[]`, `null`, `true`, `false`, `0`, `-0`, `1e400`, `123456789012345678901234567890`, `1.0E-2`,
 	`""`, `"a\u00e9\ud83d\ude00"`, `"\ud800"`, `"\udc00x"`, `"\ud800\u0041"`, `"\ud83d\ud83d\ude00"`,
@@ -43,6 +68,11 @@ var seeds = []string{
 	`{"\u0061":1,"a":2}`, "{\"\xff\":1,\"\xfe\":2}", `{"":1,"\u0000":2}`,
 	` { "k" : [ 1 , 2 , { } , [ ] , "s" ] } `, `[[[[[[]]]]]]`, `[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]`,
 	`{"z":1,"y":2,"x":3,"w":4}`, `{"a":[{"b":null}],"c":true}`,
+	`{"a":1} x`, `{"a":1}{}`, "[1]\n", "[1]\n\n", `[1]]`, `-01`, `.5`, `1.`, `+1`, `1e`, `-`, `0x10`, `NaN`, `Infinity`, `-Infinity`,
+	"\"\u2028\u2029\"", "\"\xe2\x80\xa8\"", `"<>&"`, `"\u003c\u003e\u0026"`, "\"\xc0\xaf\"", "\"\xf4\x90\x80\x80\"", "\"\x7f\"", `"\u0000"`, "\"\t\"",
+	`{"a":{"a":{"a":1,"a":2},"a":3},"a":4}`, `[{"k":1,"k":2},{"k":2,"k":1}]`, `{"a":1e999,"b":-1e999,"c":0.0000000000000000000001}`,
+	`{"a":"\ud800\udc00","b":"\ud800","c":"\udc00\ud800"}`, `[1,2,3]garbage`, `{"a":1}` + "\x00", "\x00{}", `/*c*/{}`, `{"a":1//c
+}`,
 	``, ` `, `{`, `[1,]`, `{"a":1,}`, `01`, `1 2`, `"\x"`, "\"\n\"", `nul`, "\xef\xbb\xbf{}", `{"a" 1}`, `[1 2]`,
 }
 
@@ -53,6 +83,15 @@ var chunkModes = []Options{{}, {ChunkMinElems: 1}, {ChunkMinElems: 3}, {ChunkMin
 func check(t testing.TB, data []byte) {
 	t.Helper()
 	ref, refErr := refDecode(data)
+	// Three readers of the same bytes must agree on acceptance: json.Valid, the
+	// strict decoder, and the ordinary path (Marshal then Decode).
+	ord, ordErr := refOrdinary(data)
+	if valid := json.Valid(data); valid != (refErr == nil) || valid != (ordErr == nil) {
+		t.Fatalf("readers disagree on %q: json.Valid=%v decoder=%v ordinary=%v", data, valid, refErr, ordErr)
+	}
+	if refErr == nil && !reflect.DeepEqual(ref, ord) {
+		t.Fatalf("decoder and ordinary path decode %q differently:\n %#v\n %#v", data, ref, ord)
+	}
 	for _, o := range chunkModes {
 		tp, err := BuildWith(data, o)
 		if (refErr == nil) != (err == nil) {
@@ -63,6 +102,9 @@ func check(t testing.TB, data []byte) {
 		}
 		if err := validate(tp); err != nil {
 			t.Fatalf("validate %q (%+v): %v", data, o, err)
+		}
+		if got := tp.Materialize(); !reflect.DeepEqual(got, ord) {
+			t.Fatalf("tape differs from the ordinary path on %q (%+v):\n got %#v\nwant %#v", data, o, got, ord)
 		}
 		if got := tp.Materialize(); !reflect.DeepEqual(got, ref) {
 			t.Fatalf("materialize mismatch on %q (%+v):\n got %#v\nwant %#v", data, o, got, ref)
@@ -226,6 +268,41 @@ func TestRandomDifferential(t *testing.T) {
 		var sb strings.Builder
 		genJSON(r, 4, &sb)
 		check(t, []byte(sb.String()))
+	}
+}
+
+// TestMutatedSeedsDifferential is the fuzz corpus run on every go test: each seed
+// and each generated document with random byte edits (flip, insert, delete,
+// duplicate a span, truncate), checked by the same three-reader differential.
+func TestMutatedSeedsDifferential(t *testing.T) {
+	r := rand.New(rand.NewSource(7))
+	pool := []string{}
+	pool = append(pool, seeds...)
+	for i := 0; i < 80; i++ {
+		var sb strings.Builder
+		genJSON(r, 4, &sb)
+		pool = append(pool, sb.String())
+	}
+	special := []byte("\"\\/{}[],:-+.eE0123456789\x00\x7f\xff\xc0\xed\xa0 \t\n\r")
+	for round := 0; round < 3000; round++ {
+		b := []byte(pool[r.Intn(len(pool))])
+		for n := 1 + r.Intn(3); n > 0 && len(b) > 0; n-- {
+			i := r.Intn(len(b))
+			switch r.Intn(5) {
+			case 0:
+				b[i] = special[r.Intn(len(special))]
+			case 1:
+				b = append(b[:i], append([]byte{special[r.Intn(len(special))]}, b[i:]...)...)
+			case 2:
+				b = append(b[:i], b[i+1:]...)
+			case 3:
+				j := i + r.Intn(len(b)-i)
+				b = append(b[:j], append(append([]byte{}, b[i:j]...), b[j:]...)...)
+			default:
+				b = b[:i]
+			}
+		}
+		check(t, b)
 	}
 }
 
