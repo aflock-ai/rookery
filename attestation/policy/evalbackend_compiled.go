@@ -136,8 +136,8 @@ func (b *compiledBackend) buildProbe(ctx context.Context, set PolicySet) (*regoc
 		if line == "" {
 			continue
 		}
-		pkg := strings.TrimSuffix(strings.TrimPrefix(line, "data."), "."+strictProbeRule)
-		eps = append(eps, regoc.Entrypoint{Package: pkg, Rule: strictProbeRule})
+		pkg := strings.TrimSuffix(strings.TrimPrefix(line, "data."), "."+probes.rule)
+		eps = append(eps, regoc.Entrypoint{Package: pkg, Rule: probes.rule})
 	}
 	mods := make([]regoc.Module, len(probes.modules))
 	for i, m := range probes.modules {

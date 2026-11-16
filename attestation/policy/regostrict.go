@@ -20,7 +20,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/open-policy-agent/opa/ast"
 	"github.com/open-policy-agent/opa/rego"
@@ -58,20 +57,91 @@ import (
 //
 // There is no warn mode: a policy that trips this has to be fixed.
 
-const (
-	strictProbeRule = "__cilock_strict_probe"
-	strictGuardVar  = "__cilock_strict_guard"
-	strictValueVar  = "__cilock_strict_value"
-	strictMsgVar    = "__cilock_strict_msg"
-)
+// strictNames are the identifiers the probes add to a policy's package and
+// bodies. They share one prefix, picked per policy set so that no variable,
+// rule name or string in any module of the set starts with it (#19943). A
+// policy that spells a generated name can then neither merge a rule into a
+// probe's nor bind a probe's variable. A fixed reserved prefix would only
+// make that unlikely: Rego lets a policy write any identifier.
+type strictNames struct {
+	prefix                         string
+	probe, guard, value, msg, bval string
+	branches                       int
+}
+
+// strictNameBase is the prefix tried first; a taken one gets a number.
+const strictNameBase = "__cilock_strict"
+
+func newStrictNames(mods []*ast.Module) *strictNames {
+	used := policyIdentifiers(mods)
+	prefix := strictNameBase + "_"
+	for k := 1; prefixTaken(used, prefix); k++ {
+		prefix = fmt.Sprintf("%s%d_", strictNameBase, k)
+	}
+	return &strictNames{
+		prefix: prefix,
+		probe:  prefix + "probe",
+		guard:  prefix + "guard",
+		value:  prefix + "value",
+		msg:    prefix + "msg",
+		bval:   prefix + "branch_value",
+	}
+}
+
+// branch returns a fresh name for a generated branch rule. Modules that share
+// a package merge their rules, so the count is per set, not per module.
+func (n *strictNames) branch() string {
+	n.branches++
+	return fmt.Sprintf("%sbranch_%d", n.prefix, n.branches)
+}
+
+// prefixTaken reports whether any identifier starts with prefix. Each
+// identifier blocks at most one numbered prefix (the character after the
+// number is "_"), so the search ends within len(used)+1 tries.
+func prefixTaken(used map[string]bool, prefix string) bool {
+	for id := range used {
+		if strings.HasPrefix(id, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// policyIdentifiers returns every variable and string in mods: rule names,
+// rule head paths (`a.b := 1`, which the AST visitors do not walk), package
+// paths, import aliases, body variables and string keys. A generated name
+// equal to none of them is no rule, package or variable the policy wrote.
+func policyIdentifiers(mods []*ast.Module) map[string]bool {
+	used := map[string]bool{}
+	vis := ast.NewGenericVisitor(func(x any) bool {
+		switch v := x.(type) {
+		case ast.Var:
+			used[string(v)] = true
+		case ast.String:
+			used[string(v)] = true
+		}
+		return false
+	})
+	for _, m := range mods {
+		vis.Walk(m)
+		for _, r := range m.Rules {
+			for rule := r; rule != nil; rule = rule.Else {
+				vis.Walk(rule.Head.Ref())
+			}
+		}
+	}
+	return used
+}
 
 // strictProbes is the augmented module set for one policy set: the parsed
 // modules with probe rules added, and the query that collects every probe.
 type strictProbes struct {
 	modules []*ast.Module
-	query   string
-	static  []staticRead
-	err     error
+	// rule is the generated probe rule's name in every package.
+	rule   string
+	query  string
+	static []staticRead
+	err    error
 }
 
 var (
@@ -239,22 +309,33 @@ func buildStrictProbes(policies []RegoPolicy) *strictProbes {
 	var queries []string
 	seenPkg := map[string]bool{}
 	order := compiledOrder(policies)
+	var names []string
+	var mods []*ast.Module
 	for _, p := range policies {
 		mod, err := ast.ParseModule(p.Name, string(p.Module))
 		if err != nil || mod == nil {
 			continue
 		}
-		b := &probeBuilder{module: p.Name, mod: mod, lintRows: lintRows[p.Name], covered: map[int]bool{}, order: order}
+		names = append(names, p.Name)
+		mods = append(mods, mod)
+	}
+	// The names are picked after reading every module: modules that share a
+	// package share the rules the probes add.
+	gen := newStrictNames(mods)
+	out.rule = gen.probe
+	for i, mod := range mods {
+		name := names[i]
+		b := &probeBuilder{module: name, mod: mod, names: gen, lintRows: lintRows[name], covered: map[int]bool{}, order: order}
 		if err := b.build(); err != nil {
-			out.err = fmt.Errorf("module %q: %w", p.Name, err)
+			out.err = fmt.Errorf("module %q: %w", name, err)
 			return out
 		}
-		covered[p.Name] = b.covered
+		covered[name] = b.covered
 		out.modules = append(out.modules, mod)
 		pkg := mod.Package.Path.String()
 		if b.probes > 0 && !seenPkg[pkg] {
 			seenPkg[pkg] = true
-			queries = append(queries, pkg+"."+strictProbeRule)
+			queries = append(queries, pkg+"."+gen.probe)
 		}
 	}
 	out.query = strings.Join(queries, "\n")
@@ -283,6 +364,7 @@ func uncoveredFindings(findings []RegoFailOpenFinding, covered map[string]map[in
 type probeBuilder struct {
 	module   string
 	mod      *ast.Module
+	names    *strictNames
 	lintRows map[int]bool
 	covered  map[int]bool
 	probes   int
@@ -315,13 +397,9 @@ func (b *probeBuilder) build() error {
 	return nil
 }
 
-// strictBranchSeq numbers the generated branch rules, so modules that share a
-// package (and so merge their rules) never reuse a name.
-var strictBranchSeq atomic.Int64
-
 // branches probes a deny rule's body and each `else` branch. A branch runs
 // only when every earlier body was undefined, so its probes are guarded by
-// `not` a generated rule per earlier body (__cilock_strict_branch_N).
+// `not` a generated rule per earlier body (strictNames.branch).
 func (b *probeBuilder) branches(rule *ast.Rule) error {
 	var guards ast.Body
 	for branch := rule; branch != nil; branch = branch.Else {
@@ -331,7 +409,7 @@ func (b *probeBuilder) branches(rule *ast.Rule) error {
 		if branch.Else == nil {
 			return nil
 		}
-		name := fmt.Sprintf("__cilock_strict_branch_%d", strictBranchSeq.Add(1))
+		name := b.names.branch()
 		held, err := parseTemplateRule(name + " { true }")
 		if err != nil {
 			return err
@@ -340,7 +418,7 @@ func (b *probeBuilder) branches(rule *ast.Rule) error {
 		// defined: `deny = prior { true }` with prior undefined goes on.
 		held.Body = branch.Body.Copy()
 		if branch.Head.Value != nil {
-			held.Body = append(held.Body, ast.Equality.Expr(ast.VarTerm("__cilock_strict_branch_value"), branch.Head.Value.Copy()))
+			held.Body = append(held.Body, ast.Equality.Expr(ast.VarTerm(b.names.bval), branch.Head.Value.Copy()))
 		}
 		for i, e := range held.Body {
 			e.Index = i
@@ -542,7 +620,7 @@ func (b *probeBuilder) addProbes(prefix ast.Body, ref ast.Ref, bound ast.VarSet,
 // with is the read's own `with` modifiers: the guard and the check run under
 // them, so a read under `with input as input.scan` is judged on the scan.
 func (b *probeBuilder) addProbe(prefix ast.Body, guard, target ast.Ref, row int, with []*ast.With) error {
-	rule, err := parseTemplateRule(strictProbeRule + "[" + strictMsgVar + "] { true }")
+	rule, err := parseTemplateRule(b.names.probe + "[" + b.names.msg + "] { true }")
 	if err != nil {
 		return err
 	}
@@ -553,7 +631,7 @@ func (b *probeBuilder) addProbe(prefix ast.Body, guard, target ast.Ref, row int,
 	if guard != nil {
 		// Unifying with a fresh variable binds the guard's own variables,
 		// iterating the part of the collection that exists.
-		body = append(body, withMods(ast.Equality.Expr(ast.VarTerm(strictGuardVar), ast.RefTerm(guard.Copy()...)), with))
+		body = append(body, withMods(ast.Equality.Expr(ast.VarTerm(b.names.guard), ast.RefTerm(guard.Copy()...)), with))
 	}
 	// [] = [1 | v = target] holds exactly when target is undefined for the
 	// current bindings. A negated call would not work: the compiler reads
@@ -561,10 +639,10 @@ func (b *probeBuilder) addProbe(prefix ast.Body, guard, target ast.Ref, row int,
 	// It is unification only, which `with` cannot replace, so a `with count
 	// as ...` on the read cannot change the probe's own answer.
 	defined := ast.ArrayComprehensionTerm(ast.IntNumberTerm(1),
-		ast.NewBody(ast.Equality.Expr(ast.VarTerm(strictValueVar), ast.RefTerm(target.Copy()...))))
+		ast.NewBody(ast.Equality.Expr(ast.VarTerm(b.names.value), ast.RefTerm(target.Copy()...))))
 	body = append(body, withMods(ast.Equality.Expr(ast.ArrayTerm(), defined), with))
 	msg := fmt.Sprintf("%s:%d: deny reads %s", b.module, row, renderRef(target))
-	body = append(body, ast.Equality.Expr(ast.VarTerm(strictMsgVar), ast.StringTerm(msg)))
+	body = append(body, ast.Equality.Expr(ast.VarTerm(b.names.msg), ast.StringTerm(msg)))
 	for i, e := range body {
 		e.Index = i
 	}
