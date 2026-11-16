@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/internal/phasetrace"
 	"github.com/open-policy-agent/opa/ast"
 )
 
@@ -48,6 +49,7 @@ func init() {
 // through here; the attest-time and trace-scoring consumers call HydrateTrace
 // directly and stay eager.
 func resolveTracesFor(c attestation.Collection, lookup func(string) ([]byte, bool)) (attestation.Collection, map[string][]byte, error) {
+	defer phasetrace.Begin("hydrate collection %q (hydration #%d of this name)", c.Name, phasetrace.Count("hydrate:"+c.Name))()
 	if lazyInputEnabled.Load() {
 		return c.ResolveTracesLazy(lookup)
 	}

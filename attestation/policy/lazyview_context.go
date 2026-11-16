@@ -32,6 +32,7 @@ import (
 	"sync/atomic"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/internal/phasetrace"
 	"github.com/aflock-ai/rookery/attestation/log"
 )
 
@@ -164,7 +165,9 @@ func lazyHydratedBody(att attestation.CollectionAttestation, hydrator attestatio
 
 	// No viewer: hydrate once, marshal, and keep only the bytes. The typed
 	// structs are garbage when this returns; nothing is decoded generically.
+	endPhase := phaseHydrate("typed HydrateTrace for the cross-step context", depStep, att.Type)
 	view, err := hydrator.HydrateTrace(body)
+	endPhase()
 	if err != nil {
 		log.Debugf("failed to rehydrate attestation %s from step %s for rego context: %v", att.Type, depStep, err)
 		return attestorBody{}, lazySkipCollection
@@ -183,7 +186,10 @@ func lazyHydratedBody(att attestation.CollectionAttestation, hydrator attestatio
 }
 
 func lazyViewedBody(att attestation.CollectionAttestation, viewer attestation.TraceViewer, body []byte, identity, depStep string, stats *lazyStats) (attestorBody, lazyOutcome) {
-	produce := func() ([]byte, error) { return viewer.HydrateTraceView(body) }
+	produce := func() ([]byte, error) {
+		defer phaseHydrate("HydrateTraceView for the cross-step context", depStep, att.Type)()
+		return viewer.HydrateTraceView(body)
+	}
 	first, err := produce()
 	if err != nil {
 		log.Debugf("failed to rehydrate attestation %s from step %s for rego context: %v", att.Type, depStep, err)
@@ -397,7 +403,9 @@ func lazyEffectiveType(att attestation.CollectionAttestation, traces func(string
 	if !found {
 		return att.Type
 	}
+	endPhase := phaseHydrate("typed HydrateTrace only to learn the effective type", "", att.Type)
 	view, err := hydrator.HydrateTrace(body)
+	endPhase()
 	if err != nil {
 		return att.Type
 	}
@@ -431,4 +439,11 @@ func lazyUnreadSkeletonFails(att attestation.CollectionAttestation, traces func(
 	}
 	_, err := hydratedBytes(hydrator, body)
 	return err != nil
+}
+
+// phaseHydrate is the phase trace's mark around one hydration of a companion in
+// the cross-step context, numbered per step and type so that a second hydration
+// of the same body shows as #2 (CILOCK_PAGEFAULT_DEBUG=phases; free when unset).
+func phaseHydrate(what, depStep, attType string) func() {
+	return phasetrace.Begin("%s step=%q type=%s (hydration #%d of this step and type)", what, depStep, attType, phasetrace.Count("ctx:"+depStep+"|"+attType))
 }

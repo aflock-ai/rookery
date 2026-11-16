@@ -27,12 +27,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/aflock-ai/rookery/attestation/internal/phasetrace"
 )
 
 const lazyDebugEnv = "CILOCK_PAGEFAULT_DEBUG"
 
 var (
-	lazyDebug      = os.Getenv(lazyDebugEnv) == "1"
+	lazyDebug      = phasetrace.HasToken(os.Getenv(lazyDebugEnv), "1")
 	lazyCreated    atomic.Int64
 	lazyFaulted    atomic.Int64
 	lazyDebugEvals atomic.Int64
