@@ -159,7 +159,7 @@ The first stage of both Jenkinsfiles installs CI/lock into a tool folder of the 
             echo "cilock $CILOCK_VERSION already installed at $CILOCK, sha256 matches"
           else
             mkdir -p "$CILOCK_DIR"                                  # install.sh does not create it
-            curl -fsSLo "$CILOCK_DIR/install.sh" https://cilock.dev/install.sh
+            curl -fsSLo "$CILOCK_DIR/install.sh" "https://cilock.dev/dl/$CILOCK_VERSION/install.sh"
             echo "$CILOCK_INSTALLER_SHA256  $CILOCK_DIR/install.sh" | sha256sum -c -   # adapted: verify before it runs
             CILOCK_VERSION="$CILOCK_VERSION" CILOCK_BIN_DIR="$CILOCK_DIR" sh "$CILOCK_DIR/install.sh"
             rm -f "$CILOCK_DIR/install.sh"
@@ -184,7 +184,7 @@ To put CI/lock in the agent image instead, add these lines to its Dockerfile. Th
 FROM <your agent image>
 USER root
 RUN mkdir -p /opt/cilock \
- && curl -fsSLo /tmp/cilock-install.sh https://cilock.dev/install.sh \
+ && curl -fsSLo /tmp/cilock-install.sh https://cilock.dev/dl/v4.7.0-rc.2/install.sh \
  && echo "362c3635624d95b0dcf906736bf77a295789648c4481f0ddc7ee7f3aed55323a  /tmp/cilock-install.sh" | sha256sum -c - \
  && CILOCK_VERSION=v4.7.0-rc.2 CILOCK_BIN_DIR=/opt/cilock sh /tmp/cilock-install.sh \
  && rm /tmp/cilock-install.sh
