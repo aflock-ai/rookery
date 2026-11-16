@@ -40,6 +40,7 @@ func eBPFShapedRun(t *testing.T, fanotifyOnly int) *CommandRun {
 		rc.Summary.FanotifyOnlyDigests[p] = strings.Repeat("ab", 32)
 	}
 	rc.traceSplitThreshold = 1024
+	rc.traceSkeletonNext = true // these tests hold the newest shape; the default is skeletonCompat
 	require.NoError(t, rc.splitTraceIfLarge())
 	require.NotNil(t, rc.traceOut, "the run must split or this test proves nothing")
 	return rc
@@ -130,7 +131,7 @@ func TestSkeletonSignedBeforeTheMapMovedStillHydrates(t *testing.T) {
 	body := rc.traceOut.body
 	_, view, err := marshalTraceV02(rc.ToV02())
 	require.NoError(t, err)
-	legacy, _, err := MarshalV02WithSections(skeletonBuild(view, body, false))
+	legacy, _, err := MarshalV02WithSections(skeletonBuild(view, body, skeletonNextAttached))
 	require.NoError(t, err)
 	require.Contains(t, string(legacy), "fanotifyOnlyDigests", "the earlier shape keeps the map")
 	require.NotContains(t, string(legacy), `"fanotifyOnly":`)

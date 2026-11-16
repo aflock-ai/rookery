@@ -125,6 +125,29 @@ func traceSplitConfigOption() registry.Configurer {
 	)
 }
 
+// TraceSkeletonNextEnv set to "1" signs the command-run/v0.3 skeleton in the
+// newest shape (skeletonNext: fanotify-only digests moved to the companion,
+// closeWrites, write-span columns and deleted-product diagnostics in the
+// skeleton). Off by default: the skeleton keeps the shape the latest released
+// cilock verifier reads, so a release is not refused by the earlier GA that
+// judges it. Turn it on only once a released cilock reads the new shape. An
+// environment variable rather than a flag keeps it out of the CLI surface and
+// the docs catalog, which a flag would add to for a switch with one planned
+// lifetime.
+const TraceSkeletonNextEnv = "CILOCK_COMMAND_RUN_SKELETON_NEXT"
+
+// WithTraceSkeletonNext signs the skeleton in the newest shape (skeletonNext).
+func WithTraceSkeletonNext(on bool) Option {
+	return func(rc *CommandRun) { rc.traceSkeletonNext = on }
+}
+
+func (rc *CommandRun) skeletonShape() skeletonShape {
+	if rc.traceSkeletonNext {
+		return skeletonNext
+	}
+	return skeletonCompat
+}
+
 // WithTraceSplitThreshold sets the v0.2 body size above which the trace moves
 // to a companion. Zero or less never splits.
 func WithTraceSplitThreshold(n int) Option {
@@ -171,7 +194,7 @@ func (rc *CommandRun) splitTraceIfLarge() error {
 	if len(body) > maxTraceCompanionBytes {
 		return fmt.Errorf("command-run trace: the companion is %d bytes, over the %d-byte ceiling a verifier accepts", len(body), maxTraceCompanionBytes)
 	}
-	skeleton, _, err := MarshalV02WithSections(skeletonOf(view, body))
+	skeleton, _, err := MarshalV02WithSections(skeletonBuild(view, body, rc.skeletonShape()))
 	if err != nil {
 		return fmt.Errorf("command-run trace: marshal skeleton: %w", err)
 	}
@@ -179,30 +202,68 @@ func (rc *CommandRun) splitTraceIfLarge() error {
 	return nil
 }
 
+// skeletonShape is which of the skeleton shapes a producer signs and a
+// verifier accepts. A verifier rebuilds the skeleton from the companion and
+// requires the signed one to be it key for key, so a skeleton that carries a
+// field the pinned GA verifier does not know is refused by that verifier even
+// with the exact companion in hand (nightly rehearsal 43570987847: cilock 4.10.0
+// against a skeleton from main). The release gate is judged by an earlier GA
+// (deploy/dist/release-verifier.json, the two-release rule), so the shape a
+// release build signs is the one that GA reads until a newer GA ships.
+type skeletonShape int
+
+const (
+	// skeletonCompat is the shape cilock 4.10.0 reads: the fanotify-only map
+	// stays in summary, and the fields added after 4.10.0 are left out of the
+	// skeleton (they remain in the digest-bound companion, which is where a
+	// policy reads them): closeWrites, meta.writeSpanColumns and
+	// summary.diagnostics.productsDeleted*. The default.
+	skeletonCompat skeletonShape = iota
+	// skeletonNext moves the fanotify-only map to the companion and keeps every
+	// field in the skeleton (#19465, #19570, #19561, #19711). Opt in with
+	// --attestor-command-run-trace-skeleton-next once a GA verifier reads it.
+	skeletonNext
+	// skeletonNextAttached is skeletonNext with the fanotify-only map still in
+	// the skeleton. A verifier accepts it because a run with no fanotify-only
+	// paths signs it under skeletonNext: the signed pointer cannot tell the two
+	// apart, and the shape is only ever compared, never trusted.
+	skeletonNextAttached
+)
+
 // skeletonOf is the v0.3 skeleton of a v0.2 document whose companion predicate
-// is body: every claim the document makes, less the trace tables, plus the
-// signed pointer to body. The producer signs it and the verifier rebuilds it
-// from the companion, so the two can never disagree about what it holds.
+// is body, in the default shape: every claim the document makes, less the trace
+// tables, plus the signed pointer to body. The producer signs it and the
+// verifier rebuilds it from the companion, so the two can never disagree about
+// what it holds.
 func skeletonOf(v02 *V02Predicate, body []byte) *V02Predicate {
-	return skeletonBuild(v02, body, true)
+	return skeletonBuild(v02, body, skeletonCompat)
 }
 
-// skeletonBuild is skeletonOf with the one choice a verifier must be able to
-// reproduce for skeletons signed before the fanotify-only map moved: with
-// detachFanotify false the map stays in the skeleton, the earlier shape. A
-// 28k-path eBPF build carries 4.3 MB there, which alone filled the statement.
-func skeletonBuild(v02 *V02Predicate, body []byte, detachFanotify bool) *V02Predicate {
+// skeletonBuild is skeletonOf in a chosen shape, the one choice a verifier must
+// be able to reproduce for skeletons signed in an earlier shape. A 28k-path eBPF
+// build carries 4.3 MB of fanotify-only digests in summary, which alone fills
+// the statement, so skeletonCompat is the shape a very large build can outgrow.
+func skeletonBuild(v02 *V02Predicate, body []byte, shape skeletonShape) *V02Predicate {
 	openedFiles := 0
 	for i := range v02.Processes {
 		openedFiles += len(v02.Processes[i].OpenedFiles)
 	}
-	return skeletonBuildCounted(v02, len(v02.Processes), openedFiles, body, detachFanotify)
+	return skeletonBuildCounted(v02, len(v02.Processes), openedFiles, body, shape)
+}
+
+// skeletonShapesFor is the shapes a verifier tries for a signed pointer. A
+// pointer that counts fanotify-only digests can only be skeletonNext.
+func skeletonShapesFor(detached bool) []skeletonShape {
+	if detached {
+		return []skeletonShape{skeletonNext}
+	}
+	return []skeletonShape{skeletonCompat, skeletonNextAttached}
 }
 
 // skeletonBuildCounted is skeletonBuild for a caller that counted the
 // processes and their wire openedFiles entries itself (the streaming path
 // never holds them); v02.Processes is not read.
-func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []byte, detachFanotify bool) *V02Predicate {
+func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []byte, shape skeletonShape) *V02Predicate {
 	sum := sha256.Sum256(body)
 	skel := *v02
 	skel.Meta.Version = "v0.3"
@@ -217,7 +278,19 @@ func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []
 	if v02.Meta.Version == traceBodyVersionV02 {
 		skel.Meta.Trace.Type = attestation.TraceCompanionTypeV02
 	}
-	if detachFanotify && v02.Summary != nil && len(v02.Summary.FanotifyOnlyDigests) > 0 {
+	if shape == skeletonCompat {
+		skel.Meta.WriteSpanColumns = nil
+		skel.CloseWrites = nil
+		if skel.Summary != nil {
+			summary := *skel.Summary
+			summary.Diagnostics.ProductsDeletedBeforeEnd = 0
+			summary.Diagnostics.ProductsDeletedObserved = 0
+			summary.Diagnostics.ProductsDeletedPreexisting = 0
+			summary.Diagnostics.ProductsDeletedPaths = nil
+			skel.Summary = &summary
+		}
+	}
+	if shape == skeletonNext && v02.Summary != nil && len(v02.Summary.FanotifyOnlyDigests) > 0 {
 		// Copy, never edit: v02.Summary is the run's own summary.
 		summary := *v02.Summary
 		summary.FanotifyOnlyDigests = nil
@@ -402,27 +475,35 @@ func skeletonMatches(signed []byte, v02 *V02Predicate, body []byte, detached boo
 }
 
 // skeletonMatchesCounted is skeletonMatches over counts (see skeletonBuildCounted).
+// It accepts the signed skeleton when it is the one any shape the signed pointer
+// allows (skeletonShapesFor) rebuilds from the companion.
 func skeletonMatchesCounted(signed []byte, v02 *V02Predicate, processes, openedFiles int, body []byte, detached bool) error {
-	rebuilt, _, err := MarshalV02WithSections(skeletonBuildCounted(v02, processes, openedFiles, body, detached))
-	if err != nil {
-		return err
-	}
-	var want, got map[string]any
-	if err := json.Unmarshal(rebuilt, &want); err != nil {
-		return err
-	}
+	var got map[string]any
 	if err := json.Unmarshal(signed, &got); err != nil {
 		return err
 	}
-	for _, m := range []map[string]any{want, got} {
-		if meta, ok := m["_meta"].(map[string]any); ok {
-			delete(meta, "sections")
+	dropSections(got)
+	for _, shape := range skeletonShapesFor(detached) {
+		rebuilt, _, err := MarshalV02WithSections(skeletonBuildCounted(v02, processes, openedFiles, body, shape))
+		if err != nil {
+			return err
+		}
+		var want map[string]any
+		if err := json.Unmarshal(rebuilt, &want); err != nil {
+			return err
+		}
+		dropSections(want)
+		if reflect.DeepEqual(want, got) {
+			return nil
 		}
 	}
-	if !reflect.DeepEqual(want, got) {
-		return errors.New("the skeleton is not the one its companion produces")
+	return errors.New("the skeleton is not the one its companion produces")
+}
+
+func dropSections(m map[string]any) {
+	if meta, ok := m["_meta"].(map[string]any); ok {
+		delete(meta, "sections")
 	}
-	return nil
 }
 
 var _ attestation.TraceHydrator = (*SkeletonDecoder)(nil)

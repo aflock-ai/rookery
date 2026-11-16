@@ -50,6 +50,7 @@ func goldenLines(t testing.TB) []string {
 			t.Fatal(err)
 		}
 		rc.traceSplitThreshold = 1024
+		rc.traceSkeletonNext = true // the golden pins the newest skeleton shape; skeletonCompat is the default (trace_skeleton_shape_test.go)
 		if err := rc.splitTraceIfLarge(); err != nil || rc.traceOut == nil {
 			t.Fatalf("split: %v", err)
 		}

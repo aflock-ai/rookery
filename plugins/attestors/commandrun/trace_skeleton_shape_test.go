@@ -1,0 +1,113 @@
+// Copyright 2026 TestifySec, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// jade:ring local
+
+package commandrun
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/aflock-ai/rookery/attestation"
+	"github.com/stretchr/testify/require"
+)
+
+// Nightly rehearsal 43570987847: the release gate is judged by the pinned GA
+// cilock (deploy/dist/release-verifier.json), which rebuilds the skeleton from
+// the companion and refuses one that carries a field it does not know
+// ("the skeleton is not the one its companion produces"). Fields added to the
+// skeleton after that GA (#19465, #19570, #19561, #19711) therefore stay out of
+// the skeleton by default (skeletonCompat) and are signed only on opt in.
+
+// newestFieldsRun is eBPFShapedRun with every field a skeleton gained after
+// cilock 4.10.0 set, so the shapes differ in all of them.
+func newestFieldsRun(t *testing.T, next bool) *CommandRun {
+	t.Helper()
+	rc := syntheticTrace(300, 40, 0, "")
+	rc.Summary = &TraceSummary{CaptureMode: "ebpf", TraceModeDetail: "ebpf+fanotify"}
+	rc.Summary.FanotifyOnlyDigests = map[string]string{"/root/go/pkg/mod/x/a.go": "ab", "/root/go/pkg/mod/x/b.go": "cd"}
+	rc.Summary.Diagnostics.ProductsDeletedBeforeEnd = 2
+	rc.Summary.Diagnostics.ProductsDeletedObserved = 1
+	rc.Summary.Diagnostics.ProductsDeletedPaths = []string{"/tmp/gone"}
+	rc.closeWrites = []closeWriteRecord{{path: "/tmp/build/out", dev: 1, ino: 2, gen: 3, startNs: 4, endNs: 5, hasDigest: true}}
+	rc.traceSplitThreshold = 1024
+	rc.traceSkeletonNext = next
+	require.NoError(t, rc.splitTraceIfLarge())
+	require.NotNil(t, rc.traceOut, "the run must split or this test proves nothing")
+	return rc
+}
+
+func TestDefaultSkeletonOmitsTheFieldsAddedAfterTheReleasedVerifier(t *testing.T) {
+	rc := newestFieldsRun(t, false)
+	sk := string(rc.traceOut.skeleton)
+	for _, absent := range []string{`"closeWrites"`, `"writeSpanColumns"`, `"productsDeletedBeforeEnd"`, `"productsDeletedObserved"`, `"productsDeletedPaths"`, `"fanotifyOnly":`} {
+		require.NotContains(t, sk, absent, "the default skeleton is the shape the released verifier reads")
+	}
+	require.Contains(t, sk, `"fanotifyOnlyDigests"`, "the map stays in the skeleton, where the released verifier looks for it")
+	// Left out of the skeleton, kept in the companion a policy reads.
+	body := string(rc.traceOut.body)
+	require.Contains(t, body, `"closeWrites"`)
+	require.Contains(t, body, `"productsDeletedBeforeEnd"`)
+	require.Contains(t, body, `"fanotifyOnlyDigests"`)
+
+	hydrated, err := decodeSkeleton(t, rc.traceOut.skeleton).HydrateTrace(rc.traceOut.body)
+	require.NoError(t, err)
+	got := hydrated.(*CommandRun)
+	require.Equal(t, rc.Summary.FanotifyOnlyDigests, got.Summary.FanotifyOnlyDigests)
+	require.Equal(t, uint64(2), got.Summary.Diagnostics.ProductsDeletedBeforeEnd, "the companion's value reaches the policy")
+}
+
+func TestOptedInSkeletonCarriesTheNewestFieldsAndStillHydrates(t *testing.T) {
+	rc := newestFieldsRun(t, true)
+	sk := string(rc.traceOut.skeleton)
+	for _, present := range []string{`"closeWrites"`, `"productsDeletedBeforeEnd"`, `"fanotifyOnly":`} {
+		require.Contains(t, sk, present)
+	}
+	require.NotContains(t, sk, `"fanotifyOnlyDigests"`)
+	_, err := decodeSkeleton(t, rc.traceOut.skeleton).HydrateTrace(rc.traceOut.body)
+	require.NoError(t, err)
+}
+
+func TestSkeletonShapeIsChosenByTheEnvironmentSwitch(t *testing.T) {
+	t.Setenv(TraceSkeletonNextEnv, "1")
+	require.True(t, New().traceSkeletonNext)
+	t.Setenv(TraceSkeletonNextEnv, "")
+	require.False(t, New().traceSkeletonNext, "off unless asked")
+	require.True(t, New(WithTraceSkeletonNext(true)).traceSkeletonNext)
+}
+
+// The default shape is not a place to slip a claim in: a field the shape leaves
+// out, put back by hand, is a second claim under one signature.
+func TestDefaultSkeletonWithTheNewestFieldsPutBackIsRefused(t *testing.T) {
+	rc := newestFieldsRun(t, false)
+	for name, put := range map[string]func(m map[string]any){
+		"closeWrites":      func(m map[string]any) { m["closeWrites"] = []any{} },
+		"writeSpanColumns": func(m map[string]any) { m["_meta"].(map[string]any)["writeSpanColumns"] = []any{"dev"} },
+		"fanotifyOnly":     func(m map[string]any) { m["_meta"].(map[string]any)["trace"].(map[string]any)["fanotifyOnly"] = 2 },
+	} {
+		var m map[string]any
+		require.NoError(t, json.Unmarshal(rc.traceOut.skeleton, &m))
+		put(m)
+		raw, err := json.Marshal(m)
+		require.NoError(t, err)
+		d := newSkeletonDecoder()
+		if err := json.Unmarshal(raw, d); err != nil {
+			continue
+		}
+		_, err = d.HydrateTrace(rc.traceOut.body)
+		require.Truef(t, errors.Is(err, attestation.ErrTraceMismatch), "%s was hydrated (err %v)", name, err)
+	}
+}

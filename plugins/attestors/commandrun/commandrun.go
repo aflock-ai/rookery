@@ -442,7 +442,7 @@ func (r *CommandRun) captureDiagnostics() *CaptureDiagnostics {
 }
 
 func New(opts ...Option) *CommandRun {
-	cr := &CommandRun{traceSplitThreshold: DefaultTraceSplitThreshold}
+	cr := &CommandRun{traceSplitThreshold: DefaultTraceSplitThreshold, traceSkeletonNext: os.Getenv(TraceSkeletonNextEnv) == "1"}
 
 	for _, opt := range opts {
 		opt(cr)
@@ -2401,6 +2401,9 @@ type CommandRun struct {
 	// (trace_sidecar.go); trace is non-nil only on a run that split.
 	traceSplitThreshold int
 	traceOut            *traceSplit
+	// traceSkeletonNext signs the skeleton in the newest shape (skeletonNext);
+	// off, the shape the latest released verifier reads.
+	traceSkeletonNext bool
 
 	Cmd      []string `json:"cmd"`
 	ExitCode int      `json:"exitcode"`

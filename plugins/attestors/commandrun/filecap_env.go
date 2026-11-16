@@ -62,9 +62,10 @@ var FileCapEnv = map[string]FileCapEnvRule{
 	"CILOCK_TRACE_OVERHEAD_STATS": refused("turns on kernel-wide BPF run statistics"),
 	"CILOCK_TRACEE_USER":          refused("chooses the build's user, which needs root"),
 	// Modes: cilock's own fixed behaviours, never a program.
-	"CILOCK_TRACE_MODE": {Values: []string{"", "auto", "ebpf", "ptrace"}, Why: "the tracer backend"},
-	"CILOCK_FANOTIFY":   {Values: []string{"", "auto", "1", "on", "0", "off"}, Why: "whether fanotify is used or required"},
-	"CILOCK_FSVERITY":   {Values: []string{"", "auto", "1", "on", "0", "off"}, Why: "whether products are fs-verity sealed"},
+	"CILOCK_TRACE_MODE":                {Values: []string{"", "auto", "ebpf", "ptrace"}, Why: "the tracer backend"},
+	"CILOCK_FANOTIFY":                  {Values: []string{"", "auto", "1", "on", "0", "off"}, Why: "whether fanotify is used or required"},
+	"CILOCK_COMMAND_RUN_SKELETON_NEXT": {Values: []string{"", "0", "1"}, Why: "which of two fixed command-run skeleton shapes is signed"},
+	"CILOCK_FSVERITY":                  {Values: []string{"", "auto", "1", "on", "0", "off"}, Why: "whether products are fs-verity sealed"},
 	// Not knobs.
 	"SUDO_UID":                {Why: "read only when cilock is root, which file capabilities are not"},
 	"SUDO_GID":                {Why: "read only when cilock is root, which file capabilities are not"},
