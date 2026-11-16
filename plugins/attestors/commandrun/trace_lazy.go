@@ -39,6 +39,10 @@ func (v *tracedView) Attest(*attestation.AttestationContext) error {
 	return errors.New("command-run trace view is verify-only and cannot attest")
 }
 
+// PolicyView is the view bytes themselves, not a copy: a verifier that indexes
+// them (evidenceindex.Viewer) must not modify them.
+func (v *tracedView) PolicyView() []byte { return v.view }
+
 // MarshalJSON returns the view. encoding/json compacts it again, which is a
 // no-op on the already compact, already HTML-escaped bytes HydrateTraceView
 // returns.

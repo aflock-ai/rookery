@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"maps"
 	"math/rand"
+	"reflect"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/evidenceindex"
 	"github.com/stretchr/testify/require"
 )
 
@@ -104,5 +106,34 @@ func TestHydratedRunImplementsNoVerifyTimeCapability(t *testing.T) {
 		"ManifestWithholder": func(a any) bool { _, ok := a.(attestation.ManifestWithholder); return ok },
 	} {
 		require.False(t, probe(rc), "*CommandRun implements %s; the lazy view would drop it from the verifier", name)
+	}
+}
+
+// The lazy result hands its bytes to evidenceindex without a copy, and those
+// bytes are exactly what json.Marshal of the typed run produces.
+func TestLazyViewIsAnEvidenceIndexViewer(t *testing.T) {
+	rc := syntheticTrace(60, 8, 0, "<&>")
+	rc.traceSplitThreshold = 1024
+	require.NoError(t, rc.splitTraceIfLarge())
+	d := newSkeletonDecoder()
+	require.NoError(t, json.Unmarshal(rc.traceOut.skeleton, d))
+	lazy, err := d.HydrateTraceLazy(rc.traceOut.body)
+	require.NoError(t, err)
+	typed, err := d.HydrateTrace(rc.traceOut.body)
+	require.NoError(t, err)
+	want, err := json.Marshal(typed)
+	require.NoError(t, err)
+	v, ok := lazy.(evidenceindex.Viewer)
+	require.True(t, ok, "the lazy result must implement evidenceindex.Viewer")
+	require.Equal(t, string(want), string(v.PolicyView()))
+	for _, o := range []evidenceindex.Options{{}, {ChunkMinElems: 1}, {ChunkMinElems: 16}} {
+		in, err := evidenceindex.NewTapeInputFromViewWith(v, o)
+		require.NoError(t, err)
+		require.NoError(t, in.Tape().Validate())
+		var ref any
+		dec := json.NewDecoder(bytes.NewReader(want))
+		dec.UseNumber()
+		require.NoError(t, dec.Decode(&ref))
+		require.True(t, reflect.DeepEqual(ref, in.Tape().Materialize()), "tape of the view differs from decoding it (%+v)", o)
 	}
 }

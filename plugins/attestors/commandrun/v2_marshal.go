@@ -709,6 +709,13 @@ func marshalV02Sections(p *V02Predicate, processes any) ([]byte, *V02Predicate, 
 		body []byte
 	}
 	mkSection := func(name string, v interface{}) (section, error) {
+		// A pre-encoded section (the streaming normalizer's processes) is used
+		// as is: its elements were each produced by json.Marshal, so the
+		// compact-and-escape pass json.Marshal would run over a RawMessage is
+		// the identity, and skipping it saves a copy of an 89 MB section.
+		if raw, ok := v.(json.RawMessage); ok {
+			return section{name: name, body: raw}, nil
+		}
 		b, err := json.Marshal(v)
 		if err != nil {
 			return section{}, fmt.Errorf("marshal %s: %w", name, err)

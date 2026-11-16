@@ -144,6 +144,7 @@ func streamNormalize(body []byte) (*streamed, bool) {
 			}
 			in = newV02Interner(&tbl)
 			in.origin, in.spansComplete = hr.traceOriginNs, hr.writeSpansComplete
+			procBuf = make([]byte, 0, len(body)+len(body)/8) // the view is about 1.1x the companion
 			procBuf = append(procBuf, '[')
 			for dec.More() {
 				pi, pok := decodeOne(dec)
