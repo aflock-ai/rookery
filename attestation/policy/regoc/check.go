@@ -13,7 +13,7 @@ import (
 // adding a corpus case first.
 var allowedBuiltins = map[string]bool{
 	// comparison and arithmetic
-	"equal": true, "neq": true, "lt": true, "lte": true, "gt": true, "gte": true,
+	"equal": true, opNeq: true, opLt: true, opLte: true, opGt: true, opGte: true,
 	"plus": true, "minus": true, "mul": true, "div": true, "rem": true, "abs": true,
 	// aggregates
 	"count": true, "sum": true, "max": true, "min": true, "sort": true,

@@ -46,7 +46,9 @@ func FuzzJoinVsTopdown(f *testing.F) {
 
 func fuzzPolicy(rng *rand.Rand) (string, int) {
 	key := rng.Intn(3)
-	cmp := []string{"", "a[2] < b[2]", "a[2] != b[2]", "a[2] == b[2]", "a[0] <= b[0]"}[rng.Intn(5)]
+	cmp := []string{"", "a[2] < b[2]", "a[2] != b[2]", "a[2] == b[2]", "a[0] <= b[0]",
+		"a[2] > b[2]", "a[2] >= b[2]", "b[2] < a[2]", "b[1] <= a[1]", "a[1] != b[1]", "b[0] > a[0]", "x := a[2]; y := b[2]; x < y",
+		"a[2] < b[2]; a[1] != b[1]"}[rng.Intn(13)]
 	l, r := fmt.Sprintf("a[%d]", key), fmt.Sprintf("b[%d]", key)
 	if rng.Intn(2) == 0 {
 		l, r = r, l
