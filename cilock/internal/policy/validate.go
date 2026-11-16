@@ -734,6 +734,11 @@ func validateRootFunctionaryConstraints(stepName string, index int, constraint *
 			result.Warnings = append(result.Warnings, fmt.Sprintf("Step '%s', functionary %d: certConstraint.uris entry %q admits the tenant's ALPS 2 nodes as well as its agents; a node never signs evidence, so pin /tenant/<id>/agent/*", stepName, index, uri))
 		}
 	}
+	for _, uri := range constraint.URIs {
+		if suggestion, ok := attpolicy.URIGlobMissingRef(uri); ok {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Step '%s', functionary %d: certConstraint.uris entry %q has no '@', so its trailing '*' matches any ref and any workflow file whose name starts with the same text; for this workflow at any ref write %q", stepName, index, uri, suggestion))
+		}
+	}
 	warnCertListIsAnd(stepName, index, constraint, result)
 }
 

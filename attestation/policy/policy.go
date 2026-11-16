@@ -492,6 +492,7 @@ func (p Policy) validateStepShape(name string, step Step) error {
 		return fmt.Errorf("step %q: %w", name, err)
 	}
 	warnMaxAgePublicKey(name, step)
+	warnURIGlobMissingRef(name, step)
 
 	if err := validateThreshold(step); err != nil {
 		return fmt.Errorf("step %q: %w", name, err)
