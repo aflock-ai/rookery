@@ -139,6 +139,7 @@ type run struct {
 	ticks    uint32
 	retv     val
 	depth    int
+	jidx     map[joinKey]*joinIndex
 }
 
 func (r *run) newFrame(n int) []val { return make([]val, n) }

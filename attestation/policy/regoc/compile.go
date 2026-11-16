@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/bundle"
@@ -77,6 +78,8 @@ type Program struct {
 	// Unsupported is non-empty when the static walk found something this
 	// interpreter does not implement. Eval refuses such a program.
 	unsupported string
+	// joinPats caches the self-join recognizer per ScanStmt (join.go).
+	joinPats sync.Map
 }
 
 type fn struct {

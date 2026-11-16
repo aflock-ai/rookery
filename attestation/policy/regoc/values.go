@@ -229,6 +229,13 @@ func (r *run) scan(f []val, s *ir.ScanStmt) (int, error) { //nolint:gocognit,goc
 			return nil
 		})
 	case ast.Set:
+		if jp := r.p.joinFor(s); jp != nil {
+			var handled bool
+			handled, stop, c, err = r.scanJoin(f, jp, x, step)
+			if handled || err != nil {
+				break
+			}
+		}
 		_ = x.Iter(func(t *ast.Term) error {
 			stop, c, err = step(t.Value, t.Value)
 			if stop {
