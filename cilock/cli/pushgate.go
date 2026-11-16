@@ -102,6 +102,7 @@ type pushgateStatusOptions struct {
 	ref          string
 	commit       string
 	wait         bool
+	queue        bool
 	timeout      time.Duration
 	pollInterval time.Duration
 	json         bool
@@ -137,6 +138,28 @@ type pushgateDeliveryStatus struct {
 	RetentionExpiresAt *string `json:"retention_expires_at,omitempty"`
 	Detail             *string `json:"detail,omitempty"`
 	Remediation        *string `json:"remediation,omitempty"`
+	// Delivery is present only when the caller asked with queue=1 and the push
+	// is queued. The default body stays closed so an older edge and an older
+	// cilock keep agreeing.
+	Delivery *pushgateQueue `json:"delivery,omitempty"`
+}
+
+// pushgateQueue is the read-only "why has this not landed" block.
+type pushgateQueue struct {
+	Unavailable      bool             `json:"unavailable,omitempty"`
+	QueuePosition    int              `json:"queue_position,omitempty"`
+	QueuedInRepo     int              `json:"queued_in_repository,omitempty"`
+	QueuedAheadOnRef int              `json:"queued_ahead_on_ref,omitempty"`
+	NextAttemptAt    *string          `json:"next_attempt_at,omitempty"`
+	NextAttemptBasis string           `json:"next_attempt_basis,omitempty"`
+	Backoff          *pushgateBackoff `json:"backoff,omitempty"`
+}
+
+type pushgateBackoff struct {
+	Kind        string  `json:"kind"`
+	HTTPStatus  int     `json:"http_status,omitempty"`
+	Consecutive int     `json:"consecutive"`
+	Until       *string `json:"until,omitempty"`
 }
 
 // pushgateDisplayName is how the product is named where a person reads it —
@@ -206,6 +229,7 @@ command is read-only.`,
 	f.DurationVar(&o.pollInterval, "poll-interval", defaultPushgatePoll, "Status polling interval")
 	_ = f.MarkHidden("poll-interval")
 	f.BoolVar(&o.json, "json", false, "Emit the final status as one JSON object")
+	f.BoolVar(&o.queue, "queue", false, "For a queued push also show its queue position, any GitHub throttle and the next attempt time (read-only)")
 	return cmd
 }
 
@@ -226,7 +250,7 @@ func runPushgateStatus(cmd *cobra.Command, o *pushgateStatusOptions) error {
 
 	previous := ""
 	for {
-		status, fetchErr := fetchPushgateStatus(ctx, endpoint, username, password, ref, commit)
+		status, fetchErr := fetchPushgateStatusQueue(ctx, endpoint, username, password, ref, commit, o.queue)
 		if fetchErr != nil {
 			return fetchErr
 		}
@@ -718,6 +742,10 @@ func parsePushgateCredentialFill(out string, want *url.URL) (username, password 
 }
 
 func fetchPushgateStatus(ctx context.Context, endpoint, username, password, ref, commit string) (*pushgateDeliveryStatus, error) {
+	return fetchPushgateStatusQueue(ctx, endpoint, username, password, ref, commit, false)
+}
+
+func fetchPushgateStatusQueue(ctx context.Context, endpoint, username, password, ref, commit string, queue bool) (*pushgateDeliveryStatus, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, errors.New("invalid Pushgate status endpoint")
@@ -725,6 +753,9 @@ func fetchPushgateStatus(ctx context.Context, endpoint, username, password, ref,
 	q := u.Query()
 	q.Set("ref", ref)
 	q.Set("commit", commit)
+	if queue {
+		q.Set("queue", "1")
+	}
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -771,6 +802,9 @@ func validatePushgateStatus(s *pushgateDeliveryStatus, ref, commit string) error
 	if s.Attempts < 0 || !validStatusIdentifier(s.PushID) ||
 		!validStatusTime(s.AdmittedAt) || !validStatusTime(s.DeliveredAt) || !validStatusTime(s.RetentionExpiresAt) ||
 		!validStatusText(s.Detail, 300) || !validStatusText(s.Remediation, 500) {
+		return errors.New("the Pushgate status contained unsafe or malformed fields")
+	}
+	if !validPushgateQueue(s.Delivery) {
 		return errors.New("the Pushgate status contained unsafe or malformed fields")
 	}
 	if err := validatePushgateTerminalFlag(s); err != nil {
@@ -906,7 +940,35 @@ func writePushgateStatus(w io.Writer, status *pushgateDeliveryStatus, jsonOut bo
 			}
 		}
 	}
-	return nil
+	return writePushgateQueue(w, status.Delivery)
+}
+
+func writePushgateQueue(w io.Writer, q *pushgateQueue) error {
+	if q == nil {
+		return nil
+	}
+	if q.Unavailable {
+		_, err := fmt.Fprintln(w, "  queue:     unavailable (the delivery queue could not be read; try again)")
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "  queue:     %d of %d in this repository (%d ahead on this ref)\n", q.QueuePosition, q.QueuedInRepo, q.QueuedAheadOnRef); err != nil {
+		return err
+	}
+	if q.Backoff != nil {
+		until := ""
+		if q.Backoff.Until != nil {
+			until = *q.Backoff.Until
+		}
+		if _, err := fmt.Fprintf(w, "  backoff:   %s (HTTP %d, %d in a row) until %s\n", q.Backoff.Kind, q.Backoff.HTTPStatus, q.Backoff.Consecutive, until); err != nil {
+			return err
+		}
+	}
+	if q.NextAttemptAt != nil {
+		_, err := fmt.Fprintf(w, "  next try:  %s (%s)\n", *q.NextAttemptAt, q.NextAttemptBasis)
+		return err
+	}
+	_, err := fmt.Fprintln(w, "  next try:  next minute sweep")
+	return err
 }
 
 func validPushgateCommit(value string) bool {
@@ -981,4 +1043,18 @@ func validRefShape(name string) bool {
 		}
 	}
 	return true
+}
+
+func validPushgateQueue(q *pushgateQueue) bool {
+	if q == nil {
+		return true
+	}
+	if q.QueuePosition < 0 || q.QueuedInRepo < 0 || q.QueuedAheadOnRef < 0 || !validStatusTime(q.NextAttemptAt) {
+		return false
+	}
+	if q.NextAttemptBasis != "" && q.NextAttemptBasis != "backoff_until" && q.NextAttemptBasis != "next_minute_sweep" {
+		return false
+	}
+	b := q.Backoff
+	return b == nil || (validStatusTime(b.Until) && (b.Kind == "github_throttle" || b.Kind == "pacing") && b.Consecutive >= 0)
 }

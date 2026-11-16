@@ -454,3 +454,36 @@ func TestPushgateRefTableMatchesTheEdge(t *testing.T) {
 		require.Equal(t, tc.want, validPushgateRef(tc.ref), "validPushgateRef(%q)", tc.ref)
 	}
 }
+
+func TestPushgateStatusQueueReadback(t *testing.T) {
+	originalClient := pushgateStatusHTTPClient
+	t.Cleanup(func() { pushgateStatusHTTPClient = originalClient })
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.Query().Get("queue")
+		_, _ = w.Write([]byte(`{"version":"v1","ref":"refs/heads/main","commit":"` + statusTestCommit + `","verdict":"accepted","state":"queued","terminal":false,` +
+			`"delivery":{"queue_position":3,"queued_in_repository":5,"queued_ahead_on_ref":1,"next_attempt_at":"2026-11-16T05:33:53.943Z","next_attempt_basis":"backoff_until",` +
+			`"backoff":{"kind":"github_throttle","http_status":429,"consecutive":2,"until":"2026-11-16T05:33:53.943Z"}}}`))
+	}))
+	defer srv.Close()
+	pushgateStatusHTTPClient = srv.Client()
+	pushgateStatusHTTPClient.CheckRedirect = originalClient.CheckRedirect
+
+	status, err := fetchPushgateStatusQueue(context.Background(), srv.URL, "pushgate", "secret", "refs/heads/main", statusTestCommit, true)
+	require.NoError(t, err)
+	require.Equal(t, "1", gotQuery)
+	require.NotNil(t, status.Delivery)
+	require.Equal(t, 3, status.Delivery.QueuePosition)
+
+	var out bytes.Buffer
+	require.NoError(t, writePushgateStatus(&out, status, false))
+	for _, want := range []string{"queue:", "3 of 5", "github_throttle", "2026-11-16T05:33:53.943Z"} {
+		require.Contains(t, out.String(), want)
+	}
+
+	// Not asked for: the parameter is absent, so an older edge sees the request it always saw.
+	gotQuery = "unset"
+	_, err = fetchPushgateStatus(context.Background(), srv.URL, "pushgate", "secret", "refs/heads/main", statusTestCommit)
+	require.NoError(t, err)
+	require.Equal(t, "", gotQuery)
+}
