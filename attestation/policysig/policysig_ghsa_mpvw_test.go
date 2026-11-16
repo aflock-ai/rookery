@@ -116,7 +116,14 @@ func TestExtensionsPinIdentity(t *testing.T) {
 		VerifyWithPolicyFulcioCertExtensions(certificate.Extensions{Issuer: "*"}))
 	require.False(t, extensionsPinIdentity(wildcard), "a wildcard-only extension does not pin identity")
 
-	concrete := NewVerifyPolicySignatureOptions(
+	issuerOnly := NewVerifyPolicySignatureOptions(
 		VerifyWithPolicyFulcioCertExtensions(certificate.Extensions{Issuer: "https://accounts.google.com"}))
-	require.True(t, extensionsPinIdentity(concrete), "a concrete extension value pins identity")
+	require.False(t, extensionsPinIdentity(issuerOnly), "an issuer names no signer, so it does not pin identity")
+
+	concrete := NewVerifyPolicySignatureOptions(
+		VerifyWithPolicyFulcioCertExtensions(certificate.Extensions{
+			Issuer:              "https://token.actions.githubusercontent.com",
+			SourceRepositoryURI: "https://github.com/org/repo",
+		}))
+	require.True(t, extensionsPinIdentity(concrete), "a concrete identity extension value pins identity")
 }

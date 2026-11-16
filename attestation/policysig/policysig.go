@@ -124,20 +124,28 @@ func VerifyWithPolicyCertConstraints(commonName string, dnsNames []string, email
 }
 
 // extensionsPinIdentity reports whether the caller configured at least one
-// Fulcio certificate extension constraint that actually PINS identity — a
-// concrete value, not empty and not the all-wildcard "*". Only such a
-// constraint is a valid opt-in to X.509 policy-signer trust without SAN
-// constraints (GHSA-mpvw-hw8p-7x27).
+// Fulcio certificate extension constraint that actually PINS identity: a
+// concrete value, not empty and not the all-wildcard "*", on a field that names
+// the signer. Only such a constraint is a valid opt-in to X.509 policy-signer
+// trust without SAN constraints (GHSA-mpvw-hw8p-7x27).
 //
 // A wildcard-only extension (e.g. certificate.Extensions{Issuer: "*"}) is NOT a
 // pin: downstream constraint matching glob-accepts "*", so treating it as an
 // opt-in would let any cert chaining to a trusted CA be accepted as a policy
-// signer — exactly the bypass this guard exists to prevent.
+// signer, which is the bypass this guard exists to prevent.
+//
+// Neither is a concrete value on a field every signer under the issuer can
+// carry. The OIDC issuer names who issued the token, not whose token it was:
+// every GitHub Actions workflow in every repository gets
+// Issuer=https://token.actions.githubusercontent.com. Triggers, refs, runner
+// environment, visibility and commit digests (shared by every fork) are the
+// same kind of field. Only identityExtensionFields count, so a field Fulcio
+// adds later does not pin until it is reviewed and listed.
 func extensionsPinIdentity(vo *VerifyPolicySignatureOptions) bool {
 	rv := reflect.ValueOf(vo.fulcioCertExtensions)
-	for i := 0; i < rv.NumField(); i++ {
-		f := rv.Field(i)
-		if f.Kind() != reflect.String {
+	for _, name := range identityExtensionFields {
+		f := rv.FieldByName(name)
+		if !f.IsValid() || f.Kind() != reflect.String {
 			continue
 		}
 		if s := f.String(); s != "" && s != policy.AllowAllConstraint {
@@ -145,6 +153,23 @@ func extensionsPinIdentity(vo *VerifyPolicySignatureOptions) bool {
 		}
 	}
 	return false
+}
+
+// identityExtensionFields names the Fulcio extensions that identify a
+// specific signer: a repository, its owner, a workflow file, a run, or the
+// token subject. They are looked up by name because the module graph builds
+// this package against more than one fulcio (judge-api replaces it with
+// subtrees/fulcio, whose Extensions has no Subject field).
+var identityExtensionFields = []string{
+	"GithubWorkflowRepository",
+	"BuildSignerURI",
+	"SourceRepositoryURI",
+	"SourceRepositoryIdentifier",
+	"SourceRepositoryOwnerURI",
+	"SourceRepositoryOwnerIdentifier",
+	"BuildConfigURI",
+	"RunInvocationURI",
+	"Subject",
 }
 
 func allWildcard(vo *VerifyPolicySignatureOptions) bool {
@@ -228,7 +253,7 @@ func policyFunctionaryForVerifier(vo *VerifyPolicySignatureOptions, verifier dss
 	}
 
 	if !vo.certConstraintsSet && !extensionsPinIdentity(vo) {
-		log.Warnf("policy signer %s presents an X.509 identity but no certificate constraints or Fulcio extensions were configured; refusing to trust an unconstrained CA cert as a policy signer (use VerifyWithPolicyCertConstraints / VerifyWithPolicyFulcioCertExtensions)", kid)
+		log.Warnf("policy signer %s presents an X.509 identity but no certificate constraints or identity-naming Fulcio extensions were configured (an OIDC issuer alone names no signer); refusing to trust an unconstrained CA cert as a policy signer (use VerifyWithPolicyCertConstraints / VerifyWithPolicyFulcioCertExtensions)", kid)
 		return policy.Functionary{}, nil, true
 	}
 

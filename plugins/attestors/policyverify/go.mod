@@ -7,6 +7,7 @@ replace github.com/aflock-ai/rookery/attestation => ../../../attestation
 require (
 	github.com/aflock-ai/rookery/attestation v0.0.0-00010101000000-000000000000
 	github.com/invopop/jsonschema v0.13.0
+	github.com/sigstore/fulcio v1.8.6
 	github.com/stretchr/testify v1.11.1
 )
 
@@ -44,7 +45,6 @@ require (
 	github.com/prometheus/procfs v0.20.1 // indirect
 	github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
-	github.com/sigstore/fulcio v1.8.6 // indirect
 	github.com/sirupsen/logrus v1.9.4 // indirect
 	github.com/tchap/go-patricia/v2 v2.3.3 // indirect
 	github.com/transparency-dev/merkle v0.0.2 // indirect
