@@ -64,6 +64,8 @@ func (r *run) fastBuiltin(name string, args []val) (val, bool) {
 		return nil, false
 	}
 	switch name {
+	case "regex.match":
+		return fastRegexMatch(args)
 	case "object.get":
 		if len(args) != 3 {
 			return nil, false
@@ -92,4 +94,23 @@ func (r *run) fastBuiltin(name string, args []val) (val, bool) {
 var predicateKind = map[string]Kind{
 	"is_object": KindObject, "is_array": KindArray, "is_string": KindString,
 	"is_number": KindNumber, "is_boolean": KindBool, "is_null": KindNull,
+}
+
+// fastRegexMatch answers regex.match for the literal pattern shapes
+// literalMatch knows, over two strings; everything else is OPA's.
+func fastRegexMatch(args []val) (val, bool) {
+	if len(args) != 2 || litOff.Load() {
+		return nil, false
+	}
+	pat, ok1 := args[0].(ast.String)
+	str, ok2 := args[1].(ast.String)
+	if !ok1 || !ok2 {
+		return nil, false
+	}
+	m, ok := literalMatch(string(pat), string(str))
+	if !ok {
+		return nil, false
+	}
+	litHits.Add(1)
+	return ast.Boolean(m), true
 }
