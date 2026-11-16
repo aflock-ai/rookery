@@ -561,19 +561,13 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 		a.ParentHashes = append(a.ParentHashes, parent.String())
 	}
 
-	tags, err := repo.TagObjects()
+	tagObjects, err := tagsPointingAt(repo, head.Hash())
 	if err != nil {
-		return fmt.Errorf("get tags error: %s", err)
+		return err
 	}
 
 	var tagList []Tag
-
-	err = tags.ForEach(func(t *object.Tag) error {
-		// check if the tag points to the head
-		if t.Target.String() != head.Hash().String() {
-			return nil
-		}
-
+	for _, t := range tagObjects {
 		tagList = append(tagList, Tag{
 			Name:         t.Name,
 			TaggerName:   t.Tagger.Name,
@@ -582,10 +576,6 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 			PGPSignature: t.PGPSignature,
 			Message:      t.Message,
 		})
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("iterate tags error: %s", err)
 	}
 	a.Tags = tagList
 
@@ -618,6 +608,62 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 	}
 
 	return nil
+}
+
+// tagsPointingAt returns the annotated tag objects whose target is the commit
+// at head, found by following each ref under refs/tags. repo.TagObjects()
+// answers the same question by decoding every tag object in every pack, which
+// on a 1.1M-object repository took 15 to 100 s of every cilock run's git
+// attestor. A tag object no ref reaches is not a tag in git's sense (git tag
+// -l never lists it) and is no longer recorded. The result is sorted by name
+// and holds each tag object once.
+func tagsPointingAt(repo *git.Repository, head plumbing.Hash) ([]*object.Tag, error) {
+	refs, err := repo.Tags()
+	if err != nil {
+		return nil, fmt.Errorf("get tags error: %w", err)
+	}
+	seen := make(map[plumbing.Hash]bool)
+	var found []*object.Tag
+	err = refs.ForEach(func(ref *plumbing.Reference) error {
+		return walkTagChain(repo, ref.Hash(), head, seen, &found)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("iterate tags error: %w", err)
+	}
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].Name != found[j].Name {
+			return found[i].Name < found[j].Name
+		}
+		return found[i].Hash.String() < found[j].Hash.String()
+	})
+	return found, nil
+}
+
+// walkTagChain follows tag objects from h, appending each whose target is head.
+// There is no depth cap: a cap would silently drop the innermost tag of a deep
+// chain from signed evidence. seen ends a cycle and shares work between refs
+// that reach the same chain.
+func walkTagChain(repo *git.Repository, h, head plumbing.Hash, seen map[plumbing.Hash]bool, found *[]*object.Tag) error {
+	for {
+		tag, err := repo.TagObject(h)
+		if errors.Is(err, plumbing.ErrObjectNotFound) {
+			return nil // a lightweight tag: the ref names a commit directly
+		}
+		if err != nil {
+			return err
+		}
+		if seen[tag.Hash] {
+			return nil
+		}
+		seen[tag.Hash] = true
+		if tag.Target == head {
+			*found = append(*found, tag)
+		}
+		if tag.TargetType != plumbing.TagObject {
+			return nil
+		}
+		h = tag.Target
+	}
 }
 
 func GoGitGetStatus(repo *git.Repository) (map[string]Status, error) {
