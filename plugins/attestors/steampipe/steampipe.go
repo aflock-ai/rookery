@@ -404,12 +404,15 @@ func parseSteampipeOutput(body []byte) (parsedQuery, bool) {
 	if err := json.Unmarshal(body, &rows); err == nil {
 		return parsedQuery{id: "anonymous", parsedRows: rows}, true
 	}
-	// Try the {rows: [...]} wrapper.
+	// Try the {rows: [...]} wrapper. A rows array is the marker, empty or
+	// not: steampipe writes "rows": [] for a query that matched nothing, and
+	// that empty inventory is signed. JSON without a rows array (a
+	// package.json, "rows": null) is not steampipe output.
 	var wrap struct {
 		ID   string           `json:"id"`
 		Rows []map[string]any `json:"rows"`
 	}
-	if err := json.Unmarshal(body, &wrap); err == nil && len(wrap.Rows) > 0 {
+	if err := json.Unmarshal(body, &wrap); err == nil && wrap.Rows != nil {
 		id := wrap.ID
 		if id == "" {
 			id = "anonymous"
