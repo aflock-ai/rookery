@@ -1,4 +1,4 @@
--- cite: attestation/policy/rego.go:63-293 sha256:cab0da18a42b90815a2f96e7be9c096975670def1c00ab6a7840d91d5013947a
+-- cite: attestation/policy/rego.go:63-308 sha256:b2e5b71eebbea71f26865ccba0886a9d4850d79c4e537ef97eb523bd938d2b88
 -- cite: attestation/policy/rego.go:34-39 sha256:842103b4eef11ae89d6e0fb75474a4d1a430065ebfa01b7c1f5f105babbc4a01
 -- cite: attestation/policy/rego.go:118 sha256:8ba0d3e19b058269478748cefd49715d8105ef20fdab122a0c62ac2c673a451e
 -- cite: attestation/policy/rego.go:211-225 sha256:985676c09008eb653213ac0f4510783342629726187a2163150a1a88e14df3f2
@@ -6,6 +6,19 @@
 -- cite: attestation/policy/regostrict.go:81-104 sha256:71746e6f8ef6776ad79a7db97eef95ecdbb6f338738fae9036b7fba0f86b54b4
 -- cite: attestation/policy/regorefusal.go:19-31 sha256:ae2c6e5a0682e8067aa4d9a57d3e7168e32ed2af2925665a18b9f287092e7bd1
 -- cite: attestation/policy/regomemory.go:159-168 sha256:00dc3b6870a653d225e499d568f0d6148e1512f93a3ba964f951db1872b3d221
+/-
+  Scope: this model describes the evaluation through the router with the
+  compiled backend switch (CILOCK_COMPILED_REGO) OFF, the default, where
+  `OpaRun` is topdown's answer. It does not cover the page-fault input path
+  (CILOCK_PAGEFAULT_INPUT, evaluateLazyRego), which with the switch off
+  returns before the router. With the switch on, an evaluation may be
+  answered by the compiled backend (attestation/policy/regoc) behind the same
+  router and the same shared checks, including an evaluation that page-fault
+  input would otherwise have taken; that path is not modelled either. Its
+  equivalence to topdown is held by the differentials in attestation/policy
+  (formal_differential_compiled_test.go, evalbackend_hardening_matrix_test.go),
+  not by a theorem.
+-/
 /-
   CilockEvaluators.Rego: `EvaluateRegoPolicy` / `evaluateRegoInput`
   (attestation/policy/rego.go), with the checks it runs before and after the
@@ -112,7 +125,7 @@ def DenyValue.nonEmpty : DenyValue → Bool
 -- cite: attestation/policy/rego.go:207-209 sha256:c3de20442e68a81e757aaae977cec966e4fa27d3c3924633da910b7d6aca8b65
 -- cite: attestation/policy/rego.go:244-245 sha256:fe7d27bcaff68433465a646333cfe7e5c3ef9c8138d4cfd31cad0646ebda2a1e
 -- cite: attestation/policy/rego.go:250-251 sha256:8652ff077745e11f2003b1666ef3c4c0c42d5ff4e3db04531c39cb35eae5ae44
--- cite: attestation/policy/rego.go:131-144 sha256:348639fb483d1d589a7deaa38329a23902d9911cdec1746017a4554fa2f6b7f2
+-- cite: attestation/policy/rego.go:151-165 sha256:2ede75a1235d45a16c344e63d15ff1f3639b5e1b1bdc04d868de27b7a68e369a
 -- cite: attestation/policy/regostrict.go:82-104 sha256:034a239d47aa6f74ae3381d0c2e6c4c65a2f0029915f1614c5b8d8a3cc445455
 /-- The evaluator. `rejectDup` is `Hardening().RejectDuplicateRegoPackage`
 (hardening.go, default false).
@@ -294,7 +307,7 @@ theorem nonempty_deny_rejects (rd : Bool) (mods : List Module) (run : OpaRun)
   · subst h; cases hm
   · rw [h m hm] at hn; cases hn
 
--- cite: attestation/policy/rego.go:131-144 sha256:348639fb483d1d589a7deaa38329a23902d9911cdec1746017a4554fa2f6b7f2
+-- cite: attestation/policy/rego.go:151-165 sha256:2ede75a1235d45a16c344e63d15ff1f3639b5e1b1bdc04d868de27b7a68e369a
 /-- An admit that the missing-field probe does not clear cannot pass: a
 missing read is an error and a probe deadline a refusal (regostrict.go,
 #9869). -/

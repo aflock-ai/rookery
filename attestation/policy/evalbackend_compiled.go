@@ -42,7 +42,9 @@ type compiledBackend struct {
 
 // NewCompiledBackend returns the compiled-IR backend. maxSets bounds how many
 // signed policy sets stay compiled.
-func NewCompiledBackend(maxSets int) EvalBackend {
+func NewCompiledBackend(maxSets int) EvalBackend { return newCompiledBackend(maxSets) }
+
+func newCompiledBackend(maxSets int) *compiledBackend {
 	return &compiledBackend{cache: regoc.NewCache(maxSets * 2)}
 }
 

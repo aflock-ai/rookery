@@ -122,27 +122,42 @@ func EvaluateRegoPolicyForPredicateType(attestor attestation.Attestor, predicate
 	ctx, stop := withRegoMemoryBudget(ctx)
 	defer stop()
 
-	// Convert the decoded input to OPA terms once; the deny pass and the
-	// missing-field probe both evaluate this value (#19083).
-	if lazyInputEnabled.Load() {
+	// Pick the engine for THIS evaluation. The compiled backend and page-fault
+	// input compose per evaluation: an evaluation whose cross-step context holds
+	// page-fault placeholders stays lazy; any other (Adobe's build step) is
+	// compiled when supported, then lazy, then topdown (evalbackend_switch.go).
+	set := NewPolicySet(policies)
+	placeholders := lazyInputEnabled.Load() && hasLazyPlaceholders(stepContext)
+	router, compiled, why := routerFor(set, placeholders)
+	started := time.Now()
+	if lazyInputEnabled.Load() && !compiled {
 		if !modulesUseInputWith(policies) {
-			return evaluateLazyRego(ctx, input, policies, attestor.Type(), predicateType)
+			lazyChosen.Add(1)
+			err := evaluateLazyRego(ctx, input, policies, attestor.Type(), predicateType)
+			lazyRouteDebug("lazy", why, attestor.Type(), policies, started)
+			return err
 		}
 		lazyDebugf("evaluation mode=strict (the policy set uses `with input.<path>`) %s", lazyLabel(attestor.Type(), policies))
 	}
-	parsedInput, err := regoInputValue(attestorData, stepContext, input)
-	if err != nil {
-		return err
+	// Convert the decoded input to OPA terms once; the deny pass and the
+	// missing-field probe both evaluate this value (#19083).
+	var parsedInput ast.Value
+	if !compiled {
+		var err error
+		if parsedInput, err = regoInputValue(attestorData, stepContext, input); err != nil {
+			return err
+		}
 	}
 	// The deny query, then (only on an admit) the missing-field check: an
 	// admit that rests on a deny body reading a missing field is not a pass
 	// (#9820 E1). Both run behind the evaluation-backend seam (evalbackend.go).
-	res, err := regoBackends.Eval(ctx, EvalRequest{
-		Set:           NewPolicySet(policies),
+	res, route, err := router.EvalTraced(ctx, EvalRequest{
+		Set:           set,
 		AttestorType:  attestor.Type(),
 		PredicateType: predicateType,
 		Input:         NewMapInput(input, parsedInput),
 	})
+	lazyRouteDebug(route.Backend, routeReason(why, route), attestor.Type(), policies, started)
 	if err != nil {
 		return err
 	}

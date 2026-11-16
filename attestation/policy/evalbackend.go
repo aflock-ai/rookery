@@ -180,20 +180,38 @@ func NewRouter(backends ...EvalBackend) *Router { return &Router{backends: backe
 // A denial is returned as the backend produced it. A backend that reports
 // Missing itself is also refused through EvalResult.Err.
 func (r *Router) Eval(ctx context.Context, req EvalRequest) (EvalResult, error) {
+	res, _, err := r.EvalTraced(ctx, req)
+	return res, err
+}
+
+// RouteTrace says which backend answered one evaluation and which declined it
+// first (Supports false, or ErrUnsupportedAtRuntime with its reason). It is for
+// the debug output that proves which path ran.
+type RouteTrace struct {
+	Backend  string
+	Declined []string
+}
+
+// EvalTraced is Eval plus the route taken.
+func (r *Router) EvalTraced(ctx context.Context, req EvalRequest) (EvalResult, RouteTrace, error) {
+	var tr RouteTrace
 	if err := rejectDuplicatePackages(req.Set.Policies); err != nil {
-		return EvalResult{}, err
+		return EvalResult{}, tr, err
 	}
 	for _, b := range r.backends {
 		if !b.Supports(req.Set) {
+			tr.Declined = append(tr.Declined, b.Name()+": unsupported policy set")
 			continue
 		}
 		res, err := evalWithChecks(ctx, b, req)
 		if errors.Is(err, ErrUnsupportedAtRuntime) {
+			tr.Declined = append(tr.Declined, b.Name()+": "+err.Error())
 			continue
 		}
-		return res, err
+		tr.Backend = b.Name()
+		return res, tr, err
 	}
-	return EvalResult{}, fmt.Errorf("rego: no evaluation backend supports this policy set")
+	return EvalResult{}, tr, fmt.Errorf("rego: no evaluation backend supports this policy set")
 }
 
 // AdmitProber is optionally implemented by a backend that can run the
@@ -219,8 +237,19 @@ func EvalChecked(ctx context.Context, b EvalBackend, req EvalRequest) (EvalResul
 // evalWithChecks runs one backend and the checks that follow its answer. A
 // backend's error, denial or own Missing findings are final; an admit goes
 // through sharedAdmitChecks.
-func evalWithChecks(ctx context.Context, b EvalBackend, req EvalRequest) (EvalResult, error) {
-	res, err := b.Eval(ctx, req)
+func evalWithChecks(ctx context.Context, b EvalBackend, req EvalRequest) (res EvalResult, err error) {
+	// A backend other than topdown that panics must never read as an admit: it
+	// is an evaluation error, which the caller refuses on. Topdown, the path
+	// every evaluation took before this seam, keeps propagating its panics, so
+	// the default behaviour is unchanged.
+	if _, isTopdown := b.(topdownBackend); !isTopdown {
+		defer func() {
+			if r := recover(); r != nil {
+				res, err = EvalResult{}, fmt.Errorf("rego: evaluation backend %s panicked: %v; refusing", b.Name(), r)
+			}
+		}()
+	}
+	res, err = b.Eval(ctx, req)
 	if err != nil || res.Denied || len(res.Missing) > 0 {
 		return res, err
 	}
