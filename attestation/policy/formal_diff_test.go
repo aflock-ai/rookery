@@ -194,6 +194,9 @@ type diffOptions struct {
 	TypeEqv [][2]string `json:"typeEqv,omitempty"`
 	// Commit is WithCommitBinding's commit; empty is the unbound verify.
 	Commit string `json:"commit,omitempty"`
+	// SLSA false makes the model skip the provenance check (#9827), which
+	// the engine always runs: the sensitivity reference only. Absent is on.
+	SLSA *bool `json:"slsa,omitempty"`
 }
 type diffSubject struct {
 	Name  string `json:"name"`
@@ -204,24 +207,41 @@ type diffAttestor struct {
 	Type       string `json:"type"`
 	Body       int    `json:"body"`
 	CommitHash string `json:"commitHash,omitempty"`
+	// Raw, when set, is the attestor's signed body verbatim (real-source arm
+	// only). Builder is the model's reading of it: the SLSA builder class
+	// (Slsa.lean), set only by TestFormalDifferentialSLSAProvenance.
+	Raw     string       `json:"-"`
+	Builder *diffBuilder `json:"builder,omitempty"`
+}
+
+// diffBuilder is Attestor.builder in the model: absent, malformed, ambiguous,
+// invalid, node (ID, Exact) or id (ID).
+type diffBuilder struct {
+	Kind  string `json:"kind"`
+	ID    string `json:"id,omitempty"`
+	Exact bool   `json:"exact,omitempty"`
 }
 
 // diffCert is a certificate signer. The model reads the identity, chainsTo and
 // the validity window; Issuer, Inter and EmbedInter tell the real-source arm
 // how to mint it, and chainsTo is derived from them (diffChainsTo).
 type diffCert struct {
-	KeyID      string   `json:"keyId"`
-	CN         string   `json:"cn,omitempty"`
-	DNS        []string `json:"dns,omitempty"`
-	Emails     []string `json:"emails,omitempty"`
-	Orgs       []string `json:"orgs,omitempty"`
-	URIs       []string `json:"uris,omitempty"`
-	ChainsTo   []string `json:"chainsTo,omitempty"`
-	NotBefore  int      `json:"notBefore"`
-	NotAfter   int      `json:"notAfter"`
-	Issuer     string   `json:"issuer"`
-	Inter      bool     `json:"inter,omitempty"`
-	EmbedInter bool     `json:"embedInter,omitempty"`
+	KeyID     string   `json:"keyId"`
+	CN        string   `json:"cn,omitempty"`
+	DNS       []string `json:"dns,omitempty"`
+	Emails    []string `json:"emails,omitempty"`
+	Orgs      []string `json:"orgs,omitempty"`
+	URIs      []string `json:"uris,omitempty"`
+	ChainsTo  []string `json:"chainsTo,omitempty"`
+	NotBefore int      `json:"notBefore"`
+	NotAfter  int      `json:"notAfter"`
+	// BuildSignerURI is the Fulcio Build Signer URI extension (OID
+	// 1.3.6.1.4.1.57264.1.9) the real arm stamps into the leaf; the model
+	// reads it as the certificate's BuildSignerURI field.
+	BuildSignerURI string `json:"buildSignerURI,omitempty"`
+	Issuer         string `json:"issuer"`
+	Inter          bool   `json:"inter,omitempty"`
+	EmbedInter     bool   `json:"embedInter,omitempty"`
 }
 
 // diffToken is an RFC 3161 token on one signature: issued by TSA at Time; OK

@@ -151,6 +151,21 @@ model with the flag stripped to disagree with the engine. The clock-dependent
 bound is exercised with a 60 second margin, since the engine reads `time.Now()`
 a moment after the case's base; the exact boundary is `skew_boundary`.
 
+`TestFormalDifferentialSLSAProvenance` (`formal_diff_slsa_test.go`) runs the SLSA provenance
+check (#9827) on the real source: the step requires one attestation and the collection carries
+one or two extra ones, SLSA v1, the pre-#9827 `v1.0` type, or an unrelated type with a
+provenance-shaped body, with every builder class (absent, null, malformed, ambiguous key,
+invalid URI, workflow ids in four spellings, an empty id, node ids exact and not) signed by
+certificates under test roots that carry a Fulcio Build Signer URI and/or URI SANs (a matched
+certificate, an unmatched one, a certificate whose extension names a node, one with two URI
+SANs, a raw key). The `id` / `node` / `invalid` classes are computed from the engine's own
+`url.Parse`, `LooksLikeNode` and `ParseNodeSPIFFEID`. 1,002 cases (684 grid over 19 builder
+shapes by 3 types by 12 signer shapes, 300 random, 18 pinned verdicts), batch and streamed
+arms, **0 mismatches**; 745 carry provenance (108 admitted, 637 refused); 541 are refused
+only by the check, and a model with `Options.slsa` off disagrees with the engine on those 541,
+so the harness sees the check. It also requires that the check never turns a fail into a pass.
+Externals are not in this arm: `Main.lean` decodes none, so `extSlsaOk` is proved and traced.
+
 `TestFormalDifferentialGlobs` runs `cilock-policy-eval --glob` against the two
 matchers the verdict reads: the cert-constraint matcher (`certGlob`, RE2 since
 #9867) and the allowedUntracked matcher (`untrackedAllowed`, the same RE2

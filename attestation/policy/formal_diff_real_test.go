@@ -48,6 +48,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/source"
 	"github.com/aflock-ai/rookery/attestation/timestamp"
+	"github.com/sigstore/fulcio/pkg/certificate"
 )
 
 // formal:differential cilock-policy TestFormalDifferentialRealSource
@@ -252,6 +253,13 @@ func (w *diffRealWorld) signer(t *testing.T, base time.Time, s diffSig) cryptout
 		NotBefore:      diffAt(base, c.NotBefore), NotAfter: diffAt(base, c.NotAfter),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 	}
+	if c.BuildSignerURI != "" {
+		exts, err := certificate.Extensions{Issuer: "https://token.actions.githubusercontent.com", BuildSignerURI: c.BuildSignerURI}.Render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl.ExtraExtensions = exts
+	}
 	for _, u := range c.URIs {
 		pu, err := url.Parse(u)
 		if err != nil {
@@ -291,6 +299,9 @@ func diffPayload(t *testing.T, e diffEnvelope) []byte {
 		body, err := json.Marshal(&lazyAttestor{AttName: "b" + strconv.Itoa(a.Body), AttType: a.Type, CommitHash: a.CommitHash})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if a.Raw != "" {
+			body = []byte(a.Raw)
 		}
 		atts = append(atts, attestation.CollectionAttestation{Type: a.Type, Attestation: attestation.NewRawAttestation(a.Type, body)})
 	}
