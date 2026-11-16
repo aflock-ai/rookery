@@ -34,7 +34,7 @@ type joinPat struct {
 }
 
 type joinKey struct {
-	set ast.Set
+	set termSet
 	k   ast.Number
 }
 
@@ -228,7 +228,7 @@ func joinHash(v val) (string, bool) {
 
 // scanJoin runs the inner scan over the candidate elements only. handled is
 // false when the nested loop must run instead; nothing has then been entered.
-func (r *run) scanJoin(f []val, p *joinPat, set ast.Set, step func(k, v val) (bool, int, error)) (handled, stop bool, c int, err error) {
+func (r *run) scanJoin(f []val, p *joinPat, set termSet, step func(k, v val) (bool, int, error)) (handled, stop bool, c int, err error) {
 	// The three statements the naive loop runs first, once per outer element
 	// instead of once per pair. They are pure.
 	if c, err = r.stmt(f, p.outerKeyNum); err != nil || c != ctlDone {
@@ -269,7 +269,7 @@ func (r *run) scanJoin(f []val, p *joinPat, set ast.Set, step func(k, v val) (bo
 	return true, false, 0, nil
 }
 
-func (r *run) joinIndexFor(set ast.Set, kc ast.Number) (*joinIndex, error) {
+func (r *run) joinIndexFor(set termSet, kc ast.Number) (*joinIndex, error) {
 	key := joinKey{set, kc}
 	if idx, ok := r.jidx[key]; ok && idx.n == set.Len() {
 		return idx, nil

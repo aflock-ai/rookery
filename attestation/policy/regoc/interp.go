@@ -255,7 +255,11 @@ func (r *run) stmt(f []val, s ir.Stmt) (int, error) { //nolint:gocyclo,gocognit,
 	case *ir.MakeObjectStmt:
 		f[s.Target] = ast.NewObject()
 	case *ir.MakeSetStmt:
-		f[s.Target] = ast.NewSet()
+		if setOff.Load() {
+			f[s.Target] = ast.NewSet()
+		} else {
+			f[s.Target] = newMSet()
+		}
 	case *ir.IsDefinedStmt:
 		if f[s.Source] == nil {
 			return undef, nil
@@ -276,7 +280,9 @@ func (r *run) stmt(f []val, s ir.Stmt) (int, error) { //nolint:gocyclo,gocognit,
 		}
 	case *ir.IsSetStmt:
 		v := r.opnd(f, s.Source)
-		if _, ok := v.(ast.Set); !ok {
+		switch v.(type) {
+		case ast.Set, *mSet:
+		default:
 			return undef, nil
 		}
 	case *ir.EqualStmt:
@@ -328,12 +334,18 @@ func (r *run) stmt(f []val, s ir.Stmt) (int, error) { //nolint:gocyclo,gocognit,
 		}
 		o.Insert(kt, ast.NewTerm(vv))
 	case *ir.SetAddStmt:
-		set, ok := f[s.Set].(ast.Set)
 		v := r.opnd(f, s.Value)
-		if !ok || v == nil {
+		if v == nil {
 			return undef, nil
 		}
-		set.Add(ast.NewTerm(r.toAST(v)))
+		switch set := f[s.Set].(type) {
+		case *mSet:
+			set.add(ast.NewTerm(r.toAST(v)))
+		case ast.Set:
+			set.Add(ast.NewTerm(r.toAST(v)))
+		default:
+			return undef, nil
+		}
 	case *ir.ResultSetAddStmt:
 		r.results = append(r.results, r.toAST(f[s.Value]))
 	case *ir.NopStmt:

@@ -50,6 +50,8 @@ func (r *run) toAST(v val) ast.Value {
 		return av
 	case *mArray:
 		return ast.NewArray(x.ts...)
+	case *mSet:
+		return x.asSet()
 	case ast.Value:
 		return x
 	}
@@ -152,6 +154,12 @@ func (r *run) dot(src, key val) val { //nolint:gocognit,gocyclo // one case per 
 			return kt.Value
 		}
 		return nil
+	case *mSet:
+		kv := r.toAST(key)
+		if x.contains(kv) {
+			return kv
+		}
+		return nil
 	}
 	return nil
 }
@@ -167,6 +175,8 @@ func (r *run) length(v val) (int, bool) {
 	case ast.Object:
 		return x.Len(), true
 	case ast.Set:
+		return x.Len(), true
+	case *mSet:
 		return x.Len(), true
 	case ast.String:
 		return utf8.RuneCountInString(string(x)), true
@@ -228,21 +238,10 @@ func (r *run) scan(f []val, s *ir.ScanStmt) (int, error) { //nolint:gocognit,goc
 			}
 			return nil
 		})
+	case *mSet:
+		stop, c, err = r.scanSet(f, s, x, step)
 	case ast.Set:
-		if jp := r.p.joinFor(s); jp != nil {
-			var handled bool
-			handled, stop, c, err = r.scanJoin(f, jp, x, step)
-			if handled || err != nil {
-				break
-			}
-		}
-		_ = x.Iter(func(t *ast.Term) error {
-			stop, c, err = step(t.Value, t.Value)
-			if stop {
-				return errStop
-			}
-			return nil
-		})
+		stop, c, err = r.scanSet(f, s, x, step)
 	default:
 		// scalar: the block never executes
 	}
@@ -253,6 +252,26 @@ func (r *run) scan(f []val, s *ir.ScanStmt) (int, error) { //nolint:gocognit,goc
 		return c, nil
 	}
 	return ctlDone, nil
+}
+
+// scanSet scans a set's elements, over the candidates of a recognized join when
+// there is one and the whole set otherwise.
+func (r *run) scanSet(f []val, s *ir.ScanStmt, set termSet, step func(k, v val) (bool, int, error)) (stop bool, c int, err error) {
+	if jp := r.p.joinFor(s); jp != nil {
+		var handled bool
+		handled, stop, c, err = r.scanJoin(f, jp, set, step)
+		if handled || err != nil {
+			return stop, c, err
+		}
+	}
+	_ = set.Iter(func(t *ast.Term) error {
+		stop, c, err = step(t.Value, t.Value)
+		if stop {
+			return errStop
+		}
+		return nil
+	})
+	return stop, c, err
 }
 
 var errStop = fmt.Errorf("stop")
