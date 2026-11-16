@@ -219,7 +219,7 @@ func enrollDeviceBound(cmd *cobra.Command, url string, params auth.EnrollParams,
 	}
 	// Activation is the first device-bound exchange, made at once: the
 	// platform refuses it once the principal is deviceKeyActivationWindow old.
-	activated, err := activateEnrolledAgent(url, *res.Cred)
+	activated, err := pinAndActivate(url, *res.Cred)
 	if err != nil {
 		return nil, none, fmt.Errorf("the device-bound agent principal was delivered but not activated, and the platform refuses activation %s after enrollment; "+
 			"if this does not clear, remove it and enroll again: %w", deviceKeyActivationWindow, err)

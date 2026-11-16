@@ -32,6 +32,7 @@ func stubEnrollCeremony(t *testing.T, cred *auth.AgentCredential, ceremonyErr er
 		return cred, ceremonyErr
 	}
 	t.Cleanup(func() { browserEnroll = prev })
+	stubEnrollPin(t)
 	pinEnrollEnv(t, map[string]string{}, "darwin")
 	return &got
 }
@@ -46,8 +47,18 @@ func pinEnrollEnv(t *testing.T, env map[string]string, goos string) {
 	t.Cleanup(func() { enrollGetenv, enrollGOOS = prevEnv, prevOS })
 }
 
+// stubEnrollPin keeps ceremony-ordering tests off the network: the pin has its
+// own tests in enroll_pin_test.go.
+func stubEnrollPin(t *testing.T) {
+	t.Helper()
+	prev := pinEnrollTrust
+	pinEnrollTrust = func(string, auth.AgentCredential) error { return nil }
+	t.Cleanup(func() { pinEnrollTrust = prev })
+}
+
 func stubDeviceCeremony(t *testing.T, res *auth.DeviceEnrollResult, ceremonyErr error) *auth.EnrollParams {
 	t.Helper()
+	stubEnrollPin(t)
 	var got auth.EnrollParams
 	prev := deviceEnroll
 	deviceEnroll = func(_ context.Context, _ string, p auth.EnrollParams, prompt auth.DevicePrompt) (*auth.DeviceEnrollResult, error) {

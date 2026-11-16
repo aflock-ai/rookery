@@ -45,6 +45,7 @@ func stubDeviceKey(t *testing.T, activateErr error) *deviceKeyStubs {
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	s := &deviceKeyStubs{signer: k}
+	stubEnrollPin(t)
 	prevCreate, prevActivate, prevOpener := createDeviceKey, activateEnrolledAgent, auth.AgentDeviceKeyOpener
 	createDeviceKey = func(custody, _ string) (*deviceKeyHandle, error) {
 		s.custody = custody

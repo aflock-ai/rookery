@@ -6,6 +6,9 @@
 package cli
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -57,6 +60,9 @@ var (
 	browserEnroll         = auth.BrowserEnroll
 	deviceEnroll          = auth.DeviceEnroll
 	activateEnrolledAgent = auth.ActivateEnrolledAgent
+	// pinEnrollTrust records the platform trust pin on the delivered
+	// credential before it is activated (judge#13873).
+	pinEnrollTrust = realPinEnrollTrust
 	// What useDeviceFlow reads, so a test pins the environment instead of
 	// inheriting whether its runner is an SSH session with no display.
 	enrollGetenv = os.Getenv
@@ -246,8 +252,54 @@ func enrollAndActivate(cmd *cobra.Command, url string, params auth.EnrollParams,
 	if err != nil {
 		return nil, auth.AgentSigningIdentity{}, err
 	}
-	activated, err := activateEnrolledAgent(url, *res.Cred)
+	activated, err := pinAndActivate(url, *res.Cred)
 	return res, activated, err
+}
+
+// pinAndActivate takes the platform trust pin on the delivered (still pending)
+// credential, then activates it. The pin is a trust boundary set at human
+// activation: without one, `cilock run` never reports ALPS-1 on this machine,
+// because the run-side anchor reads pins and never adopts a network bundle.
+func pinAndActivate(url string, cred auth.AgentCredential) (auth.AgentSigningIdentity, error) {
+	if err := pinEnrollTrust(url, cred); err != nil {
+		return auth.AgentSigningIdentity{}, err
+	}
+	return activateEnrolledAgent(url, cred)
+}
+
+// realPinEnrollTrust fetches the platform's signing trust bundle the way
+// `git verify` does and compare-and-sets its SHA-256 on cred, the pending
+// credential this ceremony delivered. A bundle that disagrees with a pin
+// already stored (this agent's or the human session's), or any failure to
+// obtain or record one, refuses the enrollment and discards the pending
+// credential so a later `cilock run` cannot redeem an enrollment that was
+// refused. A previously active identity is never touched.
+func realPinEnrollTrust(url string, cred auth.AgentCredential) error {
+	err := pinPendingTrust(url, cred)
+	if err == nil {
+		return nil
+	}
+	if _, delErr := auth.DeletePendingAgentIf(cred); delErr != nil {
+		err = fmt.Errorf("%w (and the pending credential could not be discarded: %v)", err, delErr)
+	}
+	return fmt.Errorf("enrollment refused, nothing was activated: %w", err)
+}
+
+func pinPendingTrust(url string, cred auth.AgentCredential) error {
+	platformURL := config.Derive(url).PlatformURL
+	disc, err := discoverPlatform(platformURL)
+	if err != nil {
+		return fmt.Errorf("discover platform signing trust: %w", err)
+	}
+	if disc == nil || disc.Signing == nil || disc.Signing.TrustBundlePEM == "" {
+		return errors.New("platform discovery advertised no Fulcio trust bundle to pin")
+	}
+	human, err := auth.LookupAnyIncludingExpired(platformURL)
+	if err != nil {
+		return fmt.Errorf("resolve platform trust pin: %w", err)
+	}
+	sum := sha256.Sum256([]byte(disc.Signing.TrustBundlePEM))
+	return applyGitVerifyPin(platformURL, &cred, human, hex.EncodeToString(sum[:]))
 }
 
 // writeEnrollApprover names who approved and into which organization. The
