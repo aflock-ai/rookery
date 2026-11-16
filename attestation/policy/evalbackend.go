@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/aflock-ai/rookery/attestation/policy/regoc"
 	"github.com/open-policy-agent/opa/ast"
 )
 
@@ -55,6 +56,9 @@ func NewPolicySet(policies []RegoPolicy) PolicySet {
 type EvidenceInput interface {
 	Value() any
 	Parsed() ast.Value
+	// Node is the lazy view the compiled backend walks. MapInput adapts the
+	// same decoded value; an evidence tape implements it without building Value.
+	Node() regoc.Node
 }
 
 // MapInput wraps a decoded generic JSON input (json.Number numbers).
@@ -71,6 +75,9 @@ func (m *MapInput) Value() any { return m.v }
 
 // Parsed returns the pre-converted document, or nil.
 func (m *MapInput) Parsed() ast.Value { return m.parsed }
+
+// Node returns the lazy view of the same value.
+func (m *MapInput) Node() regoc.Node { return regoc.MapInput(m.v) }
 
 // EvalRequest is one evaluation.
 type EvalRequest struct {
@@ -180,34 +187,92 @@ func (r *Router) Eval(ctx context.Context, req EvalRequest) (EvalResult, error) 
 		if !b.Supports(req.Set) {
 			continue
 		}
-		res, err := b.Eval(ctx, req)
+		res, err := evalWithChecks(ctx, b, req)
 		if errors.Is(err, ErrUnsupportedAtRuntime) {
 			continue
 		}
-		if err != nil || res.Denied || len(res.Missing) > 0 {
-			return res, err
-		}
-		return EvalResult{}, sharedAdmitChecks(ctx, req)
+		return res, err
 	}
 	return EvalResult{}, fmt.Errorf("rego: no evaluation backend supports this policy set")
 }
 
-// sharedAdmitChecks is what an admit must still pass, whichever backend
-// produced it.
-func sharedAdmitChecks(ctx context.Context, req EvalRequest) error {
-	input := req.Input.Value()
-	p := req.Input.Parsed()
-	if p == nil {
-		v, err := ast.InterfaceToValue(input)
-		if err != nil {
-			return err
-		}
-		p = v
+// AdmitProber is optionally implemented by a backend that can run the
+// missing-field probe over the input it already reads, without the AST topdown
+// builds for it. Probe returns what refuseUndefinedDenyReads returns. The
+// Router still decides to run the probe and the trace observer; a backend only
+// chooses how the probe is computed.
+type AdmitProber interface {
+	Probe(ctx context.Context, req EvalRequest) error
+}
+
+// EvalChecked runs one backend and the Router's shared checks over its answer,
+// without routing: ErrUnsupportedAtRuntime comes back as is. It is for
+// differential harnesses that count what the compiled backend declined; the
+// product path is Router.Eval.
+func EvalChecked(ctx context.Context, b EvalBackend, req EvalRequest) (EvalResult, error) {
+	if err := rejectDuplicatePackages(req.Set.Policies); err != nil {
+		return EvalResult{}, err
 	}
-	if err := refuseUndefinedReads(ctx, req.Set.Policies, input, req.PredicateType, p); err != nil {
+	return evalWithChecks(ctx, b, req)
+}
+
+// evalWithChecks runs one backend and the checks that follow its answer. A
+// backend's error, denial or own Missing findings are final; an admit goes
+// through sharedAdmitChecks.
+func evalWithChecks(ctx context.Context, b EvalBackend, req EvalRequest) (EvalResult, error) {
+	res, err := b.Eval(ctx, req)
+	if err != nil || res.Denied || len(res.Missing) > 0 {
+		return res, err
+	}
+	return EvalResult{}, sharedAdmitChecks(ctx, req, b)
+}
+
+// sharedAdmitChecks is what an admit must still pass, whichever backend
+// produced it: the probe (the backend's own if it offers one, else topdown's)
+// the EnforceRegoTraceUndefined observer and the EnforceRegoComparableTypes check.
+func sharedAdmitChecks(ctx context.Context, req EvalRequest, b EvalBackend) error {
+	if err := missingFieldChecks(ctx, req, b); err != nil {
 		return err
 	}
-	return refuseMistypedIfEnforced(ctx, req.Set.Policies, input, req.PredicateType, p)
+	// EnforceRegoComparableTypes (regotypes.go): off by default; on, it builds the
+	// OPA terms of the input it needs.
+	if !Hardening().EnforceRegoComparableTypes {
+		return nil
+	}
+	parsed, err := parsedOrConvert(req)
+	if err != nil {
+		return err
+	}
+	return refuseMistypedIfEnforced(ctx, req.Set.Policies, req.Input.Value(), req.PredicateType, parsed)
+}
+
+// missingFieldChecks is the #9820 probe (the backend's own if it offers one,
+// else topdown's) and the EnforceRegoTraceUndefined observer.
+func missingFieldChecks(ctx context.Context, req EvalRequest, b EvalBackend) error {
+	if p, ok := b.(AdmitProber); ok {
+		return refuseUndefinedWithProbe(ctx, req.Set.Policies, req.Input.Value(), req.PredicateType, p.Probe(ctx, req))
+	}
+	parsed, err := parsedOrConvert(req)
+	if err != nil {
+		return err
+	}
+	return refuseUndefinedReads(ctx, req.Set.Policies, req.Input.Value(), req.PredicateType, parsed)
+}
+
+// topdownProbe is refuseUndefinedDenyReads over the request's input.
+func topdownProbe(ctx context.Context, req EvalRequest) error {
+	parsed, err := parsedOrConvert(req)
+	if err != nil {
+		return err
+	}
+	return refuseUndefinedDenyReads(ctx, req.Set.Policies, req.Input.Value(), req.PredicateType, parsed)
+}
+
+func parsedOrConvert(req EvalRequest) (ast.Value, error) {
+	if p := req.Input.Parsed(); p != nil {
+		return p, nil
+	}
+	return ast.InterfaceToValue(req.Input.Value())
 }
 
 // rejectDuplicatePackages is the #6266 hardening for every backend. Off by

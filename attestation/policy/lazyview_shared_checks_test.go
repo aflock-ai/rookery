@@ -83,12 +83,13 @@ func TestLazyEvaluationRunsEveryRouterCheck(t *testing.T) {
 // it here with the reason and a differential like
 // TestLazyEvaluationRunsEveryRouterCheck.
 var evaluationCheckCallers = map[string]string{
-	"evalbackend.go:evaluateRegoInput":      "topdownBackend.Eval, the shared entry's backend",
-	"evalbackend.go:refuseUndefinedReads":   "sharedAdmitChecks, the router's admit checks",
-	"lazyview_eval.go:evaluateRegoInput":    "the lazy deny pass, held to the router's checks by TestLazyEvaluationRunsEveryRouterCheck. It skips Router.Eval's rejectDuplicatePackages (evalbackend.go) and relies on the second copy of that check inside evaluateRegoInput (rego.go): removing the 'redundant' one must fail this matrix",
-	"lazyview_eval.go:refuseUndefinedReads": "the lazy admit probe; held to the router's checks by TestLazyEvaluationRunsEveryRouterCheck",
-	"regolint.go:evaluateRegoInput":         "ProbeRegoEmptyPredicate, the lint probe, deliberately the verifier's own evaluator",
-	"regotrace.go:refuseUndefinedDenyReads": "inside refuseUndefinedReads, the probe plus the observer",
+	"evalbackend.go:evaluateRegoInput":        "topdownBackend.Eval, the shared entry's backend",
+	"evalbackend.go:refuseUndefinedReads":     "sharedAdmitChecks, the router's admit checks",
+	"evalbackend.go:refuseUndefinedDenyReads": "topdownProbe, the compiled backend's own fallback for the probe when its interpreter cannot answer; held to the router's checks by TestHardeningFlagsTimesBackends (compiled router vs topdown router, every flag, pinned verdicts)",
+	"lazyview_eval.go:evaluateRegoInput":      "the lazy deny pass, held to the router's checks by TestLazyEvaluationRunsEveryRouterCheck. It skips Router.Eval's rejectDuplicatePackages (evalbackend.go) and relies on the second copy of that check inside evaluateRegoInput (rego.go): removing the 'redundant' one must fail this matrix",
+	"lazyview_eval.go:refuseUndefinedReads":   "the lazy admit probe; held to the router's checks by TestLazyEvaluationRunsEveryRouterCheck",
+	"regolint.go:evaluateRegoInput":           "ProbeRegoEmptyPredicate, the lint probe, deliberately the verifier's own evaluator",
+	"regotrace.go:refuseUndefinedDenyReads":   "inside refuseUndefinedReads, the probe plus the observer",
 }
 
 func TestEvaluationChecksAreCalledOnlyFromTheSharedEntryOrANamedVariant(t *testing.T) {
