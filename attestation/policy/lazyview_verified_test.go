@@ -38,6 +38,10 @@ type kvSkeleton struct {
 	// spare is the extra capacity every view it hydrates is returned with, and
 	// sentinel is where a write past the view's length would land.
 	spare *[]byte
+	// Claim, when set, is the run tag the skeleton says the companion holds;
+	// hydrating it against a companion without that tag refuses it, as
+	// skeletonMatches does for a skeleton whose claims differ from the body.
+	Claim string
 }
 
 func (k *kvSkeleton) Name() string                                   { return "kv-skeleton" }
@@ -54,6 +58,9 @@ func (k *kvSkeleton) MarshalJSON() ([]byte, error) {
 func (k *kvSkeleton) check(body []byte) error {
 	sum := sha256.Sum256(body)
 	if hex.EncodeToString(sum[:]) != k.Digest {
+		return attestation.ErrTraceMismatch
+	}
+	if k.Claim != "" && !bytes.Contains(body, []byte(`"`+k.Claim+`"`)) {
 		return attestation.ErrTraceMismatch
 	}
 	return nil
