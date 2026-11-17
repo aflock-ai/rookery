@@ -246,6 +246,34 @@ func TestWriterIdentity(t *testing.T) {
 		})
 	})
 
+	// tmp-rename: lld's output pattern with an outside write in between (#18055 rule
+	// 3, the lld a.out). The build creates t.bin.tmp and reads it back, the
+	// outsider writes the .tmp, the build renames it over t.bin, and a child
+	// reopens t.bin. The ledger keys the inode, not the name: the .tmp's
+	// taint follows the file through the rename, so the child's read is
+	// TAINTED_AT_OPEN and nothing is credited under either name (a
+	// path-replaced gap then carries no credit either).
+	t.Run("tmp_rename_outsider_writes_tmp_before_rename", func(t *testing.T) {
+		d := wiSubdir(t, base, "tmp-rename")
+		rc := o.runBuild(t, "tmp-rename", d, "")
+		// Two verdicts: the build's own .tmp open, tainted later by the
+		// outsider's write, and the child's reopen under the new name,
+		// tainted at open.
+		expectWriters(t, rc, o, filepath.Join(d, wiTarget+".tmp"), wiWant{
+			states:       []uint8{ebpf.WriterStateCreatedNow},
+			taintedLater: 1, taintedAtOpen: 1, minBirths: 1, taintOpens: 1, taintPerm: 1,
+			child:     &wiChildWant{state: ebpf.WriterStateTaintedAtOpen, unhashed: true},
+			childPath: filepath.Join(d, wiTarget),
+		})
+		for _, pr := range rc.Processes {
+			for _, u := range pr.UnhashedOpens {
+				if u.WriterCredit != "" {
+					t.Errorf("pid %d: %s carries writerCredit %q after an outside write", pr.ProcessID, u.Path, u.WriterCredit)
+				}
+			}
+		}
+	})
+
 	t.Run("h_hardlink_write", func(t *testing.T) {
 		d := wiSubdir(t, base, "h")
 		rc := o.runBuild(t, "h", d, "")
@@ -667,6 +695,8 @@ type wiWant struct {
 	// process (pid in the scenario dir's child.pid); the target is then the
 	// entry of every other process.
 	child *wiChildWant
+	// childPath is the path the child read, when it is not the target.
+	childPath string
 }
 
 // wiChildWant is the child's read of the target path: either promoted to
@@ -699,7 +729,11 @@ func expectWriters(t *testing.T, rc *CommandRun, o *wiOutsider, target string, w
 		if childPid, err = strconv.Atoi(strings.TrimSpace(string(b))); err != nil {
 			t.Fatalf("child pid %q: %v", b, err)
 		}
-		expectChildRead(t, rc, childPid, target, *want.child)
+		childPath := target
+		if want.childPath != "" {
+			childPath = want.childPath
+		}
+		expectChildRead(t, rc, childPid, childPath, *want.child)
 	}
 
 	var targets []UnhashedOpen
@@ -1699,6 +1733,17 @@ func wiBuild(scn, dir, sock, arg string) error {
 			return err
 		}
 		return wiSpawn("child-read", dir, "rdonly:B-b-build-bytes", nil)
+	case "tmp-rename":
+		tmp := p + ".tmp"
+		if err := wiCreateReadBack(tmp, body, func(int) error {
+			return wiExpect(sock, "openw "+tmp+" OUTSIDER-tmp-rename")
+		}, []byte("OUTSIDER-tmp-rename")); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, p); err != nil {
+			return err
+		}
+		return wiSpawn("child-read", dir, "rdwr:OUTSIDER-tmp-rename", nil)
 	case "c-later":
 		return wiCreateReadBack(p, body, func(int) error {
 			return wiExpect(sock, "openw "+p+" OUTSIDER-c-later")

@@ -385,7 +385,47 @@ func markMultiFileReads(processes []ProcessInfo, multiFile map[string]bool, fan 
 			}) {
 				continue
 			}
-			p.UnhashedOpens = append(p.UnhashedOpens, UnhashedOpen{Path: path, Reason: why})
+			u := UnhashedOpen{Path: path, Reason: why}
+			if v, id, ok := p.creditedReplacement(path); ok {
+				// The ledger's verdict on the file every read reached rides
+				// on the gap; markBuildWrittenOpens writes it into Reason
+				// and writerCredit (#18055 rule 3, the lld a.out).
+				u.Dev, u.Ino, u.Gen, u.writer = id.dev, id.ino, id.gen, v
+			}
+			p.UnhashedOpens = append(p.UnhashedOpens, u)
 		}
 	}
+}
+
+// creditedReplacement is the born ledger's verdict on the one file every
+// read open of path by p reached, when the ledger credited p's reads of the
+// path (readWriters: the weakest view over every read open, so two files
+// under the name are never credited) by that file's own generation. lld
+// renames its new output over a.out and opens the old one only to delete it
+// in the background; the old a.out was born to a build process as
+// a.out.tmp, renamed, and no outside task could write it (an outside write,
+// truncate or receipt under either name taints the inode, and an outside
+// file renamed over the name was never born to the build). A credit by
+// inode number alone (byNumber) or with no generation could be another
+// lifetime of the number, and is never carried.
+func (p *ProcessInfo) creditedReplacement(path string) (writerSnapshot, fileID, bool) {
+	v, ok := p.readWriters[path]
+	if !ok || !v.credited || v.byNumber {
+		return writerSnapshot{}, fileID{}, false
+	}
+	id := v.lifetime()
+	if id.gen == 0 {
+		return writerSnapshot{}, fileID{}, false
+	}
+	reads := 0
+	for _, o := range p.openOrder[path] {
+		if !o.read {
+			continue
+		}
+		if o.id != id {
+			return writerSnapshot{}, fileID{}, false
+		}
+		reads++
+	}
+	return v, id, reads > 0
 }

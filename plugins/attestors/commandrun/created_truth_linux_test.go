@@ -18,9 +18,11 @@
 package commandrun
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -38,6 +40,8 @@ set -C; : > $d/new-excl; set +C
 printf 'x' > $d/staged
 mv $d/staged $d/target
 : <> $d/target
+exec 3<> $d/reopen; printf 'x' >&3; exec 3>&-
+exec 4<> $d/reopen; exec 4>&-
 `
 
 // createdTruth is the kernel's answer for the one open the script makes of
@@ -49,6 +53,20 @@ var createdTruth = map[string]bool{
 	"existing-trunc":      false, // O_TRUNC empties a file it did not create
 	"staged":              true,  // the file rename-over then moves
 	"target":              false, // after rename-over, the name leads to an inode an earlier open made
+}
+
+// reopenedTruth is the kernel's answer for each open of "reopen", in order:
+// the first creates it, the second (the same shell, O_RDWR|O_CREAT again)
+// finds it existing. Go's build cache opens an entry it just wrote this way.
+var reopenedTruth = []bool{true, false}
+
+// generationBegunBy is, per path at the end of the run, whether the shell
+// created the generation the name leads to: its write spans of that
+// generation say created exactly then.
+var generationBegunBy = map[string]bool{
+	"new-rdwr-creat": true, "existing-rdwr-creat": false, "new-excl": true, "existing-trunc": false,
+	"target": true, // staged's inode, which the shell created, renamed over
+	"reopen": true,
 }
 
 func createdTruthFixture(t *testing.T) string {
@@ -78,9 +96,40 @@ func TestEBPFCreatedMatchesTheKernel(t *testing.T) {
 		t.Fatalf("exit %d: %s", rc.ExitCode, rc.Stderr)
 	}
 	seen := map[string]bool{}
+	seenReopenEntry := false
+	ids := map[fileID]string{}
+	for name := range generationBegunBy {
+		id := idOf(t, filepath.Join(dir, name))
+		ids[fileID{dev: id.dev, ino: id.ino}] = name
+	}
+	spansSeen := map[string]bool{}
 	for _, p := range rc.Processes {
+		for id, s := range p.writeSpans {
+			name, ok := ids[fileID{dev: id.dev, ino: id.ino}]
+			if !ok {
+				continue
+			}
+			spansSeen[name] = true
+			if s.created != generationBegunBy[name] {
+				t.Errorf("pid %d: write span of %s (gen %d) created=%v, the kernel says %v", p.ProcessID, name, id.gen, s.created, generationBegunBy[name])
+			}
+		}
 		for path, opens := range p.openOrder {
 			if filepath.Dir(path) != dir {
+				continue
+			}
+			if filepath.Base(path) == "reopen" {
+				seen["reopen"] = true
+				ordered := slices.SortedFunc(slices.Values(opens), func(a, b openOrder) int { return cmp.Compare(a.ts, b.ts) })
+				if len(ordered) != len(reopenedTruth) {
+					t.Errorf("pid %d %s: %d opens recorded, the script makes %d", p.ProcessID, path, len(ordered), len(reopenedTruth))
+					continue
+				}
+				for i, o := range ordered {
+					if o.created != reopenedTruth[i] {
+						t.Errorf("pid %d %s open %d: created=%v, the kernel says %v", p.ProcessID, path, i, o.created, reopenedTruth[i])
+					}
+				}
 				continue
 			}
 			want, known := createdTruth[filepath.Base(path)]
@@ -98,7 +147,14 @@ func TestEBPFCreatedMatchesTheKernel(t *testing.T) {
 			if filepath.Dir(u.Path) != dir {
 				continue
 			}
-			if u.Created && !createdTruth[filepath.Base(u.Path)] {
+			if filepath.Base(u.Path) == "reopen" {
+				// Both opens are one entry; the generation began with the
+				// earliest, which created it.
+				seenReopenEntry = true
+				if !u.Created {
+					t.Errorf("pid %d: the entry for %s, whose earliest open created it, lost created", p.ProcessID, u.Path)
+				}
+			} else if u.Created && !createdTruth[filepath.Base(u.Path)] {
 				t.Errorf("pid %d: unhashed open of %s carries created, which no open of it was", p.ProcessID, u.Path)
 			}
 			if u.Created {
@@ -111,6 +167,18 @@ func TestEBPFCreatedMatchesTheKernel(t *testing.T) {
 	for name := range createdTruth {
 		if !seen[name] {
 			t.Errorf("the trace recorded no open of %s, so its created flag went unchecked", name)
+		}
+	}
+	if !seen["reopen"] {
+		t.Error("the trace recorded no open of reopen, so its created flags went unchecked")
+	}
+	if !seenReopenEntry {
+		// Hashed (fanotify promoted it): there is no entry to lose created.
+		t.Log("reopen left no unhashed entry; the join is covered by TestUnhashedOpenJoinKeepsCreatedOnlyForOneCreatedFile")
+	}
+	for name := range generationBegunBy {
+		if !spansSeen[name] {
+			t.Errorf("no write span of %s, so the span's created flag went unchecked", name)
 		}
 	}
 }
@@ -148,8 +216,13 @@ func TestUnhashedOpenJoinKeepsCreatedOnlyForOneCreatedFile(t *testing.T) {
 		want    UnhashedOpen
 	}{
 		{"same file, created again", 5, 9, 3, true, 200, UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, Created: true, OpenNs: 100}},
-		{"same file, found existing", 5, 9, 3, false, 200, UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, OpenNs: 100}},
-		{"an earlier open", 5, 9, 3, false, 50, UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, OpenNs: 50}},
+		// A later open of the generation the earliest open made: it began
+		// on nothing, so the entry stays created (Go's cache reopening an
+		// entry it just wrote; #18055 rule 3, the 60 opens that lost it).
+		{"same file, found existing later", 5, 9, 3, false, 200, UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, Created: true, OpenNs: 100}},
+		{"an earlier open that did not create it", 5, 9, 3, false, 50, UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, OpenNs: 50}},
+		{"an earlier open that created it", 5, 9, 3, true, 50, UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, Created: true, OpenNs: 50}},
+		{"found existing at the same time", 5, 9, 3, false, 100, UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, OpenNs: 100}},
 		{"another inode", 5, 10, 3, true, 200, UnhashedOpen{OpenNs: 100}},
 		{"another device", 6, 9, 3, true, 200, UnhashedOpen{OpenNs: 100}},
 		{"another generation of the number", 5, 9, 4, true, 200, UnhashedOpen{OpenNs: 100}},
@@ -158,14 +231,58 @@ func TestUnhashedOpenJoinKeepsCreatedOnlyForOneCreatedFile(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			u := UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, Created: true, OpenNs: 100}
 			u.joinOpen(c.dev, c.ino, c.gen, c.created, c.ns)
+			u.fold = openFold{}
 			if u != c.want {
 				t.Errorf("got %+v, want %+v", u, c.want)
 			}
 		})
 	}
+	// With no generation a reused inode number would match: created holds
+	// only while every open created the file.
+	nogen := UnhashedOpen{Dev: 5, Ino: 9, Created: true, OpenNs: 100}
+	nogen.joinOpen(5, 9, 0, false, 200)
+	if nogen.Created {
+		t.Errorf("generation 0: a later open that found the file existing kept created: %+v", nogen)
+	}
 	unknown := UnhashedOpen{}
 	unknown.joinOpen(5, 9, 3, true, 7)
 	if unknown.Created || unknown.Ino != 0 {
 		t.Errorf("an entry with no identity gained one: %+v", unknown)
+	}
+}
+
+// The join is order-free: every order of the same opens gives one entry.
+// With any open's time unknown the order of the opens is unknown too, so
+// created holds only while every open created the file (Codex on #19583:
+// (false, ?), (false, 100), (true, 50) came out created in that order and
+// not created with the unknown-time open last).
+func TestUnhashedOpenJoinIsTheSameInEveryOrder(t *testing.T) {
+	type open struct {
+		created bool
+		ns      uint64
+	}
+	for _, c := range []struct {
+		name  string
+		opens []open
+		want  bool
+	}{
+		{"an open of unknown time", []open{{false, 0}, {false, 100}, {true, 50}}, false},
+		{"every open created it, one of unknown time", []open{{true, 0}, {true, 100}, {true, 50}}, true},
+		{"the earliest created it", []open{{false, 200}, {false, 100}, {true, 50}}, true},
+		{"the earliest found it", []open{{true, 200}, {true, 100}, {false, 50}}, false},
+		{"two earliest, one found it", []open{{true, 50}, {true, 100}, {false, 50}}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+				first := c.opens[order[0]]
+				u := UnhashedOpen{Dev: 5, Ino: 9, Gen: 3, Created: first.created, OpenNs: first.ns}
+				for _, i := range order[1:] {
+					u.joinOpen(5, 9, 3, c.opens[i].created, c.opens[i].ns)
+				}
+				if u.Created != c.want || u.OpenNs != 50 {
+					t.Errorf("order %v: created=%v openNs=%d, want created=%v", order, u.Created, u.OpenNs, c.want)
+				}
+			}
+		})
 	}
 }

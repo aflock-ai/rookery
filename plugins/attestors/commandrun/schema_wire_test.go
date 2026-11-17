@@ -109,3 +109,43 @@ func TestSchemaValidatesTheSignedV02Predicate(t *testing.T) {
 		}
 	}
 }
+
+// A write span's schema takes what its decoder takes: the seven columns, or
+// the six a trace from before the created column carries, so a consumer
+// that validates against the schema reads an older trace too (Codex on
+// #19583). Five and eight columns are refused by both.
+func TestWriteSpanSchemaTakesTheSixColumnsTheDecoderTakes(t *testing.T) {
+	raw, err := json.Marshal(V02WriteSpan{}.JSONSchema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	c.Draft = jsonschema.Draft2020
+	if err := c.AddResource("write-span.schema.json", bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := c.Compile("write-span.schema.json")
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	for _, row := range []struct {
+		json string
+		ok   bool
+	}{
+		{`[1,2,3,4,5,0,1]`, true},
+		{`[1,2,3,4,5,0]`, true},
+		{`[1,2,3,4,5]`, false},
+		{`[1,2,3,4,5,0,1,0]`, false},
+	} {
+		var v any
+		if err := json.Unmarshal([]byte(row.json), &v); err != nil {
+			t.Fatal(err)
+		}
+		var s V02WriteSpan
+		decoded := s.UnmarshalJSON([]byte(row.json)) == nil
+		valid := compiled.Validate(v) == nil
+		if decoded != row.ok || valid != row.ok {
+			t.Errorf("%s: decoder took it %v, schema took it %v, want %v", row.json, decoded, valid, row.ok)
+		}
+	}
+}

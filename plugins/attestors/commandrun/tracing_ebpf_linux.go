@@ -1301,9 +1301,10 @@ func addEBPFWriteIntentLocked(procInfo *ProcessInfo, ev *ebpf.OpenatEvent) {
 		return
 	}
 	procInfo.noteWriteOpen(ev.Path)
-	procInfo.noteWriteSpan(fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.Gen}, ev.TimestampNs, false)
-	if id, ok := ebpfCreatedFile(ev); ok {
-		procInfo.noteWritten(id, time.Time{})
+	_, created := ebpfCreatedFile(ev)
+	procInfo.noteWriteSpanCreated(fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.Gen}, ev.TimestampNs, false, created || ev.Created)
+	if created {
+		procInfo.noteWritten(fileID{dev: ev.Dev, ino: ev.Ino, gen: ev.Gen}, time.Time{})
 	}
 	if procInfo.FileOps == nil {
 		procInfo.FileOps = &FileActivity{}

@@ -135,15 +135,18 @@ func TestV02WriteSpansFromTheOriginOnlyWhenComplete(t *testing.T) {
 	p.noteWriteSpan(fileID{dev: 1, ino: 2, gen: 3}, 1_000_100, false)
 	p.noteWriteSpan(fileID{dev: 1, ino: 2, gen: 3}, 1_000_900, true)
 	p.noteWriteSpan(fileID{dev: 1, ino: 0, gen: 3}, 1_000_900, false)
+	p.noteWriteSpanCreated(fileID{dev: 1, ino: 4, gen: 5}, 1_000_200, false, true)
+	p.noteWriteSpan(fileID{dev: 1, ino: 4, gen: 5}, 1_000_300, false)
 	got := v02WriteSpans(&p, 1_000_000, true)
-	want := []V02WriteSpan{{Dev: 1, Ino: 2, Gen: 3, FirstNs: 100, LastNs: 900, Mapped: true}}
+	want := []V02WriteSpan{{Dev: 1, Ino: 2, Gen: 3, FirstNs: 100, LastNs: 900, Mapped: true},
+		{Dev: 1, Ino: 4, Gen: 5, FirstNs: 200, LastNs: 300, Created: true}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	if s := v02WriteSpans(&p, 1_000_000, false); s != nil {
 		t.Errorf("an incomplete run carried spans %+v", s)
 	}
-	for _, raw := range []string{`[1,2,3,4,5,0]`, `[1,2,3,4,5,1]`} {
+	for _, raw := range []string{`[1,2,3,4,5,0,0]`, `[1,2,3,4,5,1,0]`, `[1,2,3,4,5,0,1]`} {
 		var s V02WriteSpan
 		if err := s.UnmarshalJSON([]byte(raw)); err != nil {
 			t.Errorf("%s: %v", raw, err)
@@ -152,7 +155,11 @@ func TestV02WriteSpansFromTheOriginOnlyWhenComplete(t *testing.T) {
 			t.Errorf("%s round-trips as %s", raw, b)
 		}
 	}
-	for _, raw := range []string{`[1,2,3,4,5]`, `[1,2,3,4,5,2]`, `[1,2,4294967296,4,5,0]`, `[1,2,3,4,"5",0]`, `[1,2,3,-4,5,0]`} {
+	var legacy V02WriteSpan
+	if err := legacy.UnmarshalJSON([]byte(`[1,2,3,4,5,1]`)); err != nil || legacy.Created || !legacy.Mapped {
+		t.Errorf("a six-column span (before the created column) decoded as %+v, %v", legacy, err)
+	}
+	for _, raw := range []string{`[1,2,3,4,5]`, `[1,2,3,4,5,0,0,0]`, `[1,2,3,4,5,2,0]`, `[1,2,3,4,5,0,2]`, `[1,2,4294967296,4,5,0,0]`, `[1,2,3,4,"5",0,0]`, `[1,2,3,-4,5,0,0]`} {
 		var s V02WriteSpan
 		if s.UnmarshalJSON([]byte(raw)) == nil {
 			t.Errorf("%s decoded", raw)

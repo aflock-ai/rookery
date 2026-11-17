@@ -1267,17 +1267,42 @@ type UnhashedOpen struct {
 	// #18055).
 	Gen    uint32 `json:"gen,omitempty"`
 	OpenNs uint64 `json:"openNs,omitempty"`
+	// WriterCredit says how the born ledger credited a build-written open
+	// (writer_verdict.go): "generation" when the observed write that credit
+	// stands on named the open's own generation, "number" when it matched by
+	// device and inode number alone (a generation unknown on one side), which
+	// a reuse of the number could fool. Empty on an open not credited.
+	WriterCredit string `json:"writerCredit,omitempty"`
 	// writer is the born ledger's view of the open (writer_verdict.go); the
 	// verdict it feeds is in Reason and diagnostics.capture.writers.
 	writer writerSnapshot
+	// fold is what joinOpen must remember across joins to stay order-free.
+	fold openFold
+}
+
+// openFold is the state joinOpen keeps beyond the exported fields: every
+// folded open's created ANDed, and whether any open's time was unknown,
+// which leaves the order of the opens unknown too. folded says it is set.
+type openFold struct {
+	folded, createdByAll, timeUnknown bool
 }
 
 // joinOpen folds one more open of u's path into u's identity: the entry
-// keeps its file only while every open reached that file, and Created only
-// while every open created it. A second open of a file one open created
-// found it existing, so Created never survives a join in practice; the rule
-// is stated for any order of events.
+// keeps its file only while every open reached that file. Created then says
+// the file's generation began with the entry's EARLIEST open, which created
+// it: a later open of the same generation (Go's cache reopening the entry it
+// just wrote) reads a file that began on nothing, so the join keeps Created.
+// That needs a known generation and the order of the opens; with generation
+// 0 (a reused inode number would match) or any open's time unknown, Created
+// holds only while every open created the file. The result is the same in
+// every order of the joins.
 func (u *UnhashedOpen) joinOpen(dev, ino uint64, gen uint32, created bool, ns uint64) {
+	if !u.fold.folded {
+		u.fold = openFold{folded: true, createdByAll: u.Created, timeUnknown: u.OpenNs == 0}
+	}
+	u.fold.createdByAll = u.fold.createdByAll && created
+	u.fold.timeUnknown = u.fold.timeUnknown || ns == 0
+	earliest := u.OpenNs
 	if u.OpenNs == 0 || (ns != 0 && ns < u.OpenNs) {
 		u.OpenNs = ns
 	}
@@ -1285,7 +1310,16 @@ func (u *UnhashedOpen) joinOpen(dev, ino uint64, gen uint32, created bool, ns ui
 		u.Dev, u.Ino, u.Gen, u.Created = 0, 0, 0, false
 		return
 	}
-	u.Created = u.Created && created
+	switch {
+	case gen == 0 || u.fold.timeUnknown:
+		u.Created = u.fold.createdByAll
+	case ns < earliest:
+		// This open comes first: the generation began with it or before it.
+		u.Created = created
+	case ns == earliest:
+		u.Created = u.Created && created
+	}
+	// ns > earliest: a later open of the generation the earliest one made.
 }
 
 // TraceSummary is the AI-agent and operator-friendly index of a

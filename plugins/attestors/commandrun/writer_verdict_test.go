@@ -139,3 +139,34 @@ func TestWritersDiagnosticsJSONShape(t *testing.T) {
 		t.Errorf("empty diagnostics carry a capture object: %s", b)
 	}
 }
+
+// A credited open names how its credit was decided: by the generation the
+// observed write named, or by inode number alone (byNumber, or a lifetime
+// with no generation), which a verifier may refuse. An open not credited
+// names none, and the field survives the v0.2 wire.
+func TestMarkBuildWrittenOpensNamesTheCredit(t *testing.T) {
+	gen := writerSnapshot{credited: true, id: fileID{dev: 1, ino: 2, gen: 3}}
+	procs := []ProcessInfo{{UnhashedOpens: []UnhashedOpen{
+		{Path: "/gen", Reason: "x", writer: gen},
+		{Path: "/bynumber", Reason: "x", writer: writerSnapshot{credited: true, byNumber: true, id: fileID{dev: 1, ino: 2, gen: 3}}},
+		{Path: "/nogen", Reason: "x", writer: writerSnapshot{credited: true, id: fileID{dev: 1, ino: 2}}},
+		{Path: "/opengen", Reason: "x", writer: writerSnapshot{credited: true, id: fileID{dev: 1, ino: 2}, gen: 7}},
+		{Path: "/notcredited", Reason: "x"},
+	}}}
+	markBuildWrittenOpens(procs)
+	want := map[string]string{"/gen": writerCreditGeneration, "/bynumber": writerCreditNumber, "/nogen": writerCreditNumber,
+		"/opengen": writerCreditGeneration, "/notcredited": ""}
+	for _, u := range procs[0].UnhashedOpens {
+		if u.WriterCredit != want[u.Path] {
+			t.Errorf("%s: writerCredit %q, want %q", u.Path, u.WriterCredit, want[u.Path])
+		}
+	}
+	pred := &V02Predicate{}
+	wire := newV02Interner(pred).unhashedOpens(procs[0].UnhashedOpens)
+	back := v02Deinterner{p: pred}.unhashedOpens(wire)
+	for i, u := range back {
+		if u.WriterCredit != procs[0].UnhashedOpens[i].WriterCredit {
+			t.Errorf("%s: writerCredit %q after the wire, was %q", u.Path, u.WriterCredit, procs[0].UnhashedOpens[i].WriterCredit)
+		}
+	}
+}

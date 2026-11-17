@@ -73,11 +73,27 @@ func markBuildWrittenOpens(processes []ProcessInfo) (built, voided uint64) {
 			}
 			if u.writer.credited && !strings.HasPrefix(u.Reason, reasonBuildWritten) {
 				u.Reason = reasonBuildWritten + ": " + u.Reason
+				u.WriterCredit = writerCreditOf(u.writer)
 				built++
 			}
 		}
 	}
 	return built, voided
+}
+
+// WriterCredit values (UnhashedOpen.WriterCredit).
+const (
+	writerCreditGeneration = "generation"
+	writerCreditNumber     = "number"
+)
+
+// writerCreditOf is how w's credit was decided: by generation, or by inode
+// number alone (byNumber, or a lifetime with no generation).
+func writerCreditOf(w writerSnapshot) string {
+	if w.byNumber || w.lifetime().gen == 0 {
+		return writerCreditNumber
+	}
+	return writerCreditGeneration
 }
 
 // Writer states a verdict can credit (ebpf.WriterStateCreatedNow and

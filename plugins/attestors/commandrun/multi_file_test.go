@@ -449,3 +449,80 @@ func TestAReadOfTheBuildsOwnFileUnderAReplacedNameIsNotPathReplaced(t *testing.T
 		})
 	}
 }
+
+// The lld a.out (#18055 rule 3, lever 1): lld opens the previous probe's
+// output only to delete it, a file a build process created as a.out.tmp and
+// renamed. The path-replaced gap for that read carries the born ledger's
+// verdict on the file the read reached, so pushpolicy's ledger rule can
+// place it, but only for a credit by that file's own generation, with every
+// read of the name reaching that one file. Each other case stays a plain
+// path-replaced gap with no identity and no credit.
+func TestAPathReplacedGapCarriesTheLedgersCreditByGeneration(t *testing.T) {
+	const name = "/tmp/go-link-1/a.out"
+	old, digestOf := fileID{dev: 1, ino: 281639, gen: 3837288661}, fileID{dev: 1, ino: 281639}
+	d := cryptoutil.DigestSet{{Hash: crypto.SHA256}: "aa"}
+	lld := func(view writerSnapshot, reads ...fileID) []ProcessInfo {
+		p := ProcessInfo{ProcessID: 1, OpenedFiles: map[string]cryptoutil.DigestSet{name: d}, openOrder: map[string][]openOrder{}}
+		for _, id := range reads {
+			p.openOrder[name] = append(p.openOrder[name], openOrder{read: true, id: id})
+		}
+		p.noteDigestFrom(name, digestOf)
+		p.noteReadWriter(name, view)
+		return []ProcessInfo{p}
+	}
+	byGen := writerSnapshot{state: writerStateCleanAtOpen, id: fileID{dev: 1, ino: 281639}, gen: old.gen, credited: true}
+	gap := func(t *testing.T, procs []ProcessInfo) UnhashedOpen {
+		t.Helper()
+		markMultiFileReads(procs, multiFilePaths(procs, nil), fanotifyReuse{numbers: map[[2]uint64]bool{{1, 281639}: true}})
+		markBuildWrittenOpens(procs)
+		for _, u := range procs[0].UnhashedOpens {
+			if u.Path == name {
+				return u
+			}
+		}
+		t.Fatalf("no gap for %s: %+v", name, procs[0].UnhashedOpens)
+		return UnhashedOpen{}
+	}
+
+	u := gap(t, lld(byGen, old))
+	if !strings.HasPrefix(u.Reason, reasonBuildWritten+": "+reasonPathReplaced) || u.WriterCredit != writerCreditGeneration ||
+		u.Dev != old.dev || u.Ino != old.ino || u.Gen != old.gen {
+		t.Fatalf("a read of a file the ledger credited by generation: %+v, want the build-written path-replaced gap of %+v by generation", u, old)
+	}
+
+	byNumber := byGen
+	byNumber.byNumber = true
+	noGen := byGen
+	noGen.gen = 0
+	tainted := byGen
+	tainted.credited = false
+	absent := writerSnapshot{state: writerStateAbsent, id: fileID{dev: 1, ino: 281700}, gen: 9}
+	other := fileID{dev: 1, ino: 281700, gen: 9}
+	for _, c := range []struct {
+		name  string
+		view  writerSnapshot
+		reads []fileID
+	}{
+		// An outside process renames its own file over a.out: the read
+		// reaches an inode the ledger never saw born (scenario g of
+		// TestWriterIdentity: the child's read is ABSENT).
+		{"an outside file renamed over the name", absent, []fileID{other}},
+		// The credit stood on the inode number alone.
+		{"a byNumber credit", byNumber, []fileID{old}},
+		{"a credit with no generation", noGen, []fileID{old}},
+		// An outside writer touched a.out.tmp before the rename: the
+		// ledger taints the inode under any name, so nothing is credited
+		// (scenario p of TestWriterIdentity).
+		{"an outside writer tainted the .tmp", tainted, []fileID{old}},
+		// The name led this process to two files.
+		{"a read of another file under the name too", byGen, []fileID{old, other}},
+		{"a read whose file is unknown", byGen, []fileID{old, {}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			u := gap(t, lld(c.view, c.reads...))
+			if !strings.HasPrefix(u.Reason, reasonPathReplaced) || u.WriterCredit != "" || u.Ino != 0 || u.writer.credited {
+				t.Errorf("gap %+v: want a plain path-replaced gap with no identity and no credit", u)
+			}
+		})
+	}
+}
