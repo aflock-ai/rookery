@@ -53,6 +53,17 @@ type tapeEvidence struct {
 
 func newTapeEvidence(in evidenceindex.TapeInput) *tapeEvidence { return &tapeEvidence{in: in} }
 
+// NewTapeEvidence indexes src, the policy-visible JSON, as an EvidenceInput the
+// compiled backend reads in place (chunked as the product path chunks it). It
+// is for differential harnesses; the product builds the tape from the attestor.
+func NewTapeEvidence(src []byte) (EvidenceInput, error) {
+	in, err := evidenceindex.NewTapeInputWith(src, evidenceindex.Options{ChunkMinElems: tapeChunkMinElems})
+	if err != nil {
+		return nil, err
+	}
+	return newTapeEvidence(in), nil
+}
+
 // Value implements EvidenceInput.
 func (t *tapeEvidence) Value() any {
 	t.once.Do(func() {
