@@ -136,6 +136,54 @@ func everyChildNode(cur regoc.Node, rest ast.Ref) bool {
 	return false
 }
 
+// root is the tape's root as a Ref, the allocation-free way to walk it.
+func (t *tapeEvidence) root() evidenceindex.Ref { return t.in.Tape().Ref() }
+
+// everyBindingResolvesRef is everyBindingResolvesNode over a tape Ref: the same
+// answer without boxing a Node per step, which is the cost on a trace's
+// process array (one element per process).
+func everyBindingResolvesRef(cur evidenceindex.Ref, rest ast.Ref) bool {
+	if len(rest) == 0 {
+		return true
+	}
+	switch key := rest[0].Value.(type) {
+	case ast.String:
+		next, ok := cur.Field(string(key))
+		return ok && everyBindingResolvesRef(next, rest[1:])
+	case ast.Number:
+		idx, isInt := key.Int()
+		if !isInt || idx < 0 {
+			return false
+		}
+		next, ok := cur.Index(idx)
+		return ok && everyBindingResolvesRef(next, rest[1:])
+	default:
+		return everyChildRef(cur, rest[1:])
+	}
+}
+
+func everyChildRef(cur evidenceindex.Ref, rest ast.Ref) bool {
+	ok := true
+	switch cur.Kind() {
+	case evidenceindex.KindObject:
+		if cur.Len() == 0 {
+			return false
+		}
+		cur.EachField(func(_ []byte, child evidenceindex.Ref) bool {
+			ok = everyBindingResolvesRef(child, rest)
+			return ok
+		})
+		return ok
+	case evidenceindex.KindArray:
+		cur.Each(func(_ int, child evidenceindex.Ref) bool {
+			ok = everyBindingResolvesRef(child, rest)
+			return ok
+		})
+		return ok
+	}
+	return false
+}
+
 // tapeInputFor decides whether one evaluation reads its evidence from a tape:
 // the compiled switch is on, the attestor already holds its policy-visible JSON
 // (evidenceindex.Viewer, the lazily hydrated command-run), the evaluation has

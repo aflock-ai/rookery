@@ -216,10 +216,19 @@ func (b *compiledBackend) Probe(ctx context.Context, req EvalRequest) error {
 	if replay {
 		return topdownProbe(ctx, req)
 	}
-	node := req.Input.Node()
-	for _, s := range cp.probes.static {
-		if !everyBindingResolvesNode(node, s.ref[1:]) {
-			missing = append(missing, s.msg)
+	if te, ok := req.Input.(*tapeEvidence); ok {
+		root := te.root()
+		for _, s := range cp.probes.static {
+			if !everyBindingResolvesRef(root, s.ref[1:]) {
+				missing = append(missing, s.msg)
+			}
+		}
+	} else {
+		node := req.Input.Node()
+		for _, s := range cp.probes.static {
+			if !everyBindingResolvesNode(node, s.ref[1:]) {
+				missing = append(missing, s.msg)
+			}
 		}
 	}
 	if len(missing) == 0 {
