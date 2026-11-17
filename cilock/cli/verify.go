@@ -408,7 +408,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		loadedEnvelopes = append(loadedEnvelopes, env)
 		// Local inventory retention is independent of upload consent. Filename
 		// adjacency discovers candidates; only the signed digest authorizes them.
-		sidecars, _ := discoverSidecars(path)
+		sidecars, _ := discoverSidecarsExcept(path, explicitPaths)
 		for _, sidecar := range sidecars {
 			if (sidecar.predicateType != fileinventory.Type && !attestation.IsTraceCompanionType(sidecar.predicateType)) || explicitPaths[sidecar.path] {
 				continue

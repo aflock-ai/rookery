@@ -895,7 +895,7 @@ func extractLeafConstraintFields(leafPEM []byte) (commonName string, emails, uri
 	return cert.Subject.CommonName, cert.EmailAddresses, uris, cert.DNSNames, cert.Subject.Organization, issuer
 }
 
-// discoverSidecars finds export-sidecar DSSE envelopes adjacent to the
+// discoverSidecarSet finds export-sidecar DSSE envelopes adjacent to the
 // main bundle. cilock's --attestor-*-export flags emit one envelope per
 // exported attestor at `<mainPath>-<exportname>.json`. Each sidecar is
 // itself a bare-predicate DSSE that the witness Policy must reference
@@ -912,14 +912,28 @@ func extractLeafConstraintFields(leafPEM []byte) (commonName string, emails, uri
 // Returns an empty slice (not an error) when no sidecars are found.
 // Errors decoding a candidate file are silently skipped — finding the
 // main bundle should not fail because a corrupted neighbor exists.
-func discoverSidecars(mainPath string) ([]sidecarSummary, error) {
-	set, err := discoverSidecarSet(mainPath)
+//
+// The set also keeps the candidates it could not read, so a caller that needs
+// one of them can say why it is missing.
+func discoverSidecarSet(mainPath string) (sidecarSet, error) {
+	return discoverSidecarSetExcept(mainPath, nil)
+}
+
+// discoverSidecarsExcept is discoverSidecarSet that does not read or decode any
+// candidate whose path is in skip. `cilock verify` is given its evidence files
+// with -a and then ignores every neighbour that is itself an -a argument, so
+// discovering those (the decode of a 125 MB trace envelope among them) was work
+// whose result was thrown away. A skipped candidate is neither found nor
+// rejected; every other candidate is read and decoded exactly as before.
+func discoverSidecarsExcept(mainPath string, skip map[string]bool) ([]sidecarSummary, error) {
+	set, err := discoverSidecarSetExcept(mainPath, skip)
 	return set.found, err
 }
 
-// discoverSidecarSet is discoverSidecars keeping the candidates it could not
-// read, so a caller that needs one of them can say why it is missing.
-func discoverSidecarSet(mainPath string) (sidecarSet, error) {
+// discoverSidecarSetExcept is discoverSidecarSet without the candidates in skip.
+// A skip entry matches the candidate's path as the verify loop compares it: the
+// directory of mainPath joined with the candidate's name.
+func discoverSidecarSetExcept(mainPath string, skip map[string]bool) (sidecarSet, error) {
 	dir := filepath.Dir(mainPath)
 	base := filepath.Base(mainPath)
 	entries, err := os.ReadDir(dir)
@@ -943,9 +957,13 @@ func discoverSidecarSet(mainPath string) (sidecarSet, error) {
 		// match the `<base>-*.json` pattern (they use `.<kind>.json`),
 		// so the prefix check above already excludes them — but we'll
 		// also validate by attempting a DSSE decode below.
-		side, err := readSidecar(filepath.Join(dir, name), strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json"))
+		candidate := filepath.Join(dir, name)
+		if skip[candidate] {
+			continue
+		}
+		side, err := readSidecar(candidate, strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json"))
 		if err != nil {
-			rejected = append(rejected, sidecarReject{path: filepath.Join(dir, name), reason: err})
+			rejected = append(rejected, sidecarReject{path: candidate, reason: err})
 			continue
 		}
 		out = append(out, side)
