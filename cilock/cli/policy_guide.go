@@ -402,6 +402,8 @@ childPolicyDigest (sha256 of the child policy payload: only that policy's VSAs d
 time, so sign the child VSA with --vsa-timestamp-servers) and, to match it by commit, commitSubject (the subject
 prefix, e.g. https://pushgate.dev/v0.1/commithash:; attestation/policy/step.go ExternalAttestation). A VSA that
 cilock verify --subjects sha1:<sha> writes is named sha1:<sha>, so commitSubject does not match it.
+cilock verify signs a FAILED VSA too, so a VSA external refuses any verificationResult but PASSED before its rego
+runs; set "admitFailedVerdicts": true on the external only when its rego must see FAILED children.
 Add a chained step: cilock policy template -p <draft> --add-step test-built --goal tests --artifacts-from app-build
 Record producers first: a step's artifactsFrom and attestationsFrom read evidence its upstream already recorded.`
 

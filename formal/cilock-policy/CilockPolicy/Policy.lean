@@ -89,7 +89,7 @@ deriving DecidableEq, Repr
   and neither are ChildPolicyDigest and TimestampConstraint (nested externals,
   where the newest admitted VSA decides; modelled in formal/cilock-evaluators
   Nested.lean). Every external here sets none of them: the stock semantics.
-  -- cite: attestation/policy/step.go:142-178 sha256:3a8647febb9c0925dd706a7ae9bfd091ae97c36926832dcbc55e391cb190c574
+  -- cite: attestation/policy/step.go:158-201 sha256:5c97217a3f687a067d016a01294063001211dd0cf5bb5f52ba1685530dbdcefa
 -/
 structure External where
   name          : String

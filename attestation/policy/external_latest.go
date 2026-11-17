@@ -17,7 +17,6 @@ package policy
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"time"
@@ -59,18 +58,10 @@ func (e ExternalAttestation) ValidateNested() error {
 }
 
 // vsaPolicyDigest reads predicate.policy.digest.sha256 from a signed statement.
+// Exact keys (signedString): a case-variant duplicate cannot stand in.
 func vsaPolicyDigest(payload []byte) string {
-	var st struct {
-		Predicate struct {
-			Policy struct {
-				Digest map[string]string `json:"digest"`
-			} `json:"policy"`
-		} `json:"predicate"`
-	}
-	if err := json.Unmarshal(payload, &st); err != nil {
-		return ""
-	}
-	return st.Predicate.Policy.Digest["sha256"]
+	d, _, _ := signedString(payload, "predicate", "policy", "digest", "sha256")
+	return d
 }
 
 // externalTime is the earliest TSA-verified time among the functionary-matched
@@ -148,17 +139,13 @@ func admitExternal(ext ExternalAttestation, env source.StatementEnvelope, functi
 // statement. Absent or malformed is a refusal: the candidate has no signed
 // time to be ordered by.
 func vsaTimeVerified(payload []byte) (time.Time, error) {
-	var st struct {
-		Predicate struct {
-			TimeVerified string `json:"timeVerified"`
-		} `json:"predicate"`
-	}
-	if err := json.Unmarshal(payload, &st); err != nil {
+	tv, _, err := signedString(payload, "predicate", "timeVerified")
+	if err != nil {
 		return time.Time{}, fmt.Errorf("the latest child VSA decides this external, and this envelope's statement does not decode: %w", err)
 	}
-	t, err := time.Parse(time.RFC3339, st.Predicate.TimeVerified)
+	t, err := time.Parse(time.RFC3339, tv)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("the latest child VSA decides this external, so it needs a signed RFC 3339 predicate.timeVerified; got %q (fail-closed)", st.Predicate.TimeVerified)
+		return time.Time{}, fmt.Errorf("the latest child VSA decides this external, so it needs a signed RFC 3339 predicate.timeVerified; got %q (fail-closed)", tv)
 	}
 	return t, nil
 }

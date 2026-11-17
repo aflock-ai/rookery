@@ -964,6 +964,18 @@ deny[msg] { t := time.parse_rfc3339_ns(input.timeVerified); t < %d; msg := "stal
 	return nil
 }
 
+// modelConsumer names the Lean consumer the engine's external behaves as. The
+// engine refuses a non-PASSED verdict before any Rego unless the external sets
+// admitFailedVerdicts (vsa_verdict.go), so by default an external with no Rego
+// is the model's result-only consumer; result-only and exact already deny a
+// non-PASSED verdict, so the refusal does not change them.
+func modelConsumer(consumer string, admitFailed bool) string {
+	if consumer == "none" && !admitFailed {
+		return "resultOnly"
+	}
+	return consumer
+}
+
 //nolint:gocyclo,funlen // builds one random externals-only policy and its candidate VSAs
 func TestFormalDifferentialVSA(t *testing.T) {
 	bin := diffOracle(t)
@@ -1040,13 +1052,15 @@ func TestFormalDifferentialVSA(t *testing.T) {
 			consumer := []string{"none", "resultOnly", "exact"}[r.IntN(3)]
 			expected := []string{"d1", "d2"}[r.IntN(2)]
 			required := r.IntN(3) > 0
+			admitFailed := r.IntN(2) == 0
 			name := fmt.Sprintf("e%d", e)
 			p.ExternalAttestations[name] = ExternalAttestation{
 				Name: name, PredicateType: vsaPredicateType, Required: required,
-				Functionaries: []Functionary{{PublicKeyID: keyA}},
-				RegoPolicies:  consumerRego(consumer, expected, now, window),
+				Functionaries:       []Functionary{{PublicKeyID: keyA}},
+				RegoPolicies:        consumerRego(consumer, expected, now, window),
+				AdmitFailedVerdicts: admitFailed,
 			}
-			c.Externals = append(c.Externals, vsaExtJSON{Required: required, Consumer: consumer, Expected: expected, Candidates: cands})
+			c.Externals = append(c.Externals, vsaExtJSON{Required: required, Consumer: modelConsumer(consumer, admitFailed), Expected: expected, Candidates: cands})
 		}
 		src := &stepAwareVerifiedSource{byPredicate: map[string][]source.StatementEnvelope{vsaPredicateType: envs}}
 		pass, _, _, err := p.VerifyWithExternals(context.Background(), WithVerifiedSource(src), WithSubjectDigests([]string{"sha256:" + requested}))
@@ -1168,13 +1182,15 @@ func TestFormalDifferentialNestedVSA(t *testing.T) {
 			consumer := []string{"none", "resultOnly", "exact"}[r.IntN(3)]
 			expected := digests[r.IntN(2)]
 			required := r.IntN(4) > 0
+			admitFailed := r.IntN(2) == 0
 			name := fmt.Sprintf("e%d", e)
 			ext := ExternalAttestation{
 				Name: name, PredicateType: vsaPredicateType, Required: required,
-				Functionaries: []Functionary{{PublicKeyID: keyA}},
-				RegoPolicies:  consumerRego(consumer, expected, now, window),
+				Functionaries:       []Functionary{{PublicKeyID: keyA}},
+				RegoPolicies:        consumerRego(consumer, expected, now, window),
+				AdmitFailedVerdicts: admitFailed,
 			}
-			xj := vsaExtJSON{Required: required, Consumer: consumer, Expected: expected, Candidates: cands}
+			xj := vsaExtJSON{Required: required, Consumer: modelConsumer(consumer, admitFailed), Expected: expected, Candidates: cands}
 			maxAge := window
 			switch r.IntN(4) {
 			case 0: // child only

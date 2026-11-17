@@ -2046,6 +2046,12 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 				continue
 			}
 
+			if err := checkVerdict(name, ext.AdmitFailedVerdicts, env.Statement.PredicateType, env.Envelope.Payload); err != nil {
+				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
+				mark(false)
+				continue
+			}
+
 			if err := EvaluateRegoPolicyForPredicateType(env.Attestor, env.Statement.PredicateType, ext.RegoPolicies, nil); err != nil {
 				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: err})
 				mark(false)

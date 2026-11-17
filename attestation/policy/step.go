@@ -191,6 +191,13 @@ type ExternalAttestation struct {
 	// external passes only if every admitted envelope at the latest verified time
 	// passed, so an older passing VSA cannot mask a newer failing one.
 	TimestampConstraint *TimestampConstraint `json:"timestampConstraint,omitempty" jsonschema:"title=Timestamp Constraint,description=Time window on the TSA-verified signing time of the external envelope; the latest admitted envelope decides"`
+
+	// AdmitFailedVerdicts hands a verification summary (SLSA VSA or Pushgate
+	// verdict) whose signed verificationResult is not PASSED to this
+	// external's Rego and AI policies. By default such an envelope is
+	// refused before any policy runs (vsa_verdict.go): cilock signs FAILED
+	// VSAs too, so a signature alone says nothing about the verdict.
+	AdmitFailedVerdicts bool `json:"admitFailedVerdicts,omitempty" jsonschema:"title=Admit Failed Verdicts,description=When true a verification summary whose verificationResult is not PASSED reaches this external's Rego and AI policies; by default it is refused"`
 }
 
 // UnmarshalJSON applies the documented default for Required: when the "required"

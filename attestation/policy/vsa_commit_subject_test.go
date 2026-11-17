@@ -186,7 +186,8 @@ func TestVsaBindingFailedVerdictStillFails(t *testing.T) {
 			var rejected ErrExternalAttestationRejected
 			require.ErrorAs(t, err, &rejected)
 			msg := err.Error()
-			assert.Contains(t, msg, "verdict is not PASSED")
+			// The engine refuses the FAILED verdict before the Rego runs (vsa_verdict.go).
+			assert.Contains(t, msg, `signed verificationResult is "FAILED"`)
 			assert.Contains(t, msg, "sha1:"+vsaBindingCommit, "names the requested subject")
 			assert.Contains(t, msg, "1 candidate", "names the candidate count")
 			assert.Contains(t, msg, vsaBindingPrefix+vsaBindingCommit+" (sha1)", "names the candidate's signed subjects")
