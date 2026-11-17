@@ -58,7 +58,22 @@ cilock run --attestor-product-exclude-glob '{**/,}{node_modules,.venv,vendor}/**
 ```
 
 The exclude flag takes ONE pattern; repeating it keeps only the last. Put every tree in one brace
-alternation. If the build really does ship more files than the limit, raise it:
+alternation.
+
+With `--trace`, products are recorded by absolute path. Name each tree with a leading `**/` so it
+matches wherever it sits, including outside the working directory (npm's `~/.npm`, Maven's `~/.m2`):
+
+```bash
+cilock run --trace --attestor-product-exclude-glob '{**/node_modules/**,**/.npm/**}' -- mvn -B install
+```
+
+Do not write a single name as `{**/,}node_modules/**`: the glob library compiles that form to a
+pattern that matches nothing. Never exclude a directory that holds the working directory (a home
+directory such as `/home/jenkins/**` on a CI agent): that drops the build's own output too. The
+over-limit message never suggests one; when the largest directory holds the working directory, it
+names the dependency folders it found instead, or offers no command.
+
+If the build really does ship more files than the limit, raise it:
 
 ```bash
 export CILOCK_MAX_PRODUCTS=50000      # or --attestor-product-max-products=50000

@@ -21,7 +21,9 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
+	"github.com/aflock-ai/rookery/attestation/pathenc"
 	"github.com/aflock-ai/rookery/attestation/registry"
+	inclusionproof "github.com/aflock-ai/rookery/plugins/attestors/inclusion-proof"
 )
 
 // maxContributorsShown bounds the "largest contributors" list. Three is enough
@@ -77,7 +79,7 @@ func (a *Attestor) LimitWarning() string { return a.limitWarning }
 // truncated product set under the unchanged product/v0.3 contract, and a
 // legacy verifier that ignores coverageGaps would read it as complete.
 func (a *Attestor) applyProductLimit(pairs []productPair) error {
-	a.coverageGaps, a.limitWarning, a.limitContributors = nil, "", nil
+	a.coverageGaps, a.limitWarning, a.limitContributors, a.limitDependencies = nil, "", nil, nil
 	if a.maxProducts <= 0 || len(pairs) <= a.maxProducts {
 		return nil
 	}
@@ -86,6 +88,7 @@ func (a *Attestor) applyProductLimit(pairs []productPair) error {
 		paths = append(paths, p.normalized)
 	}
 	a.limitContributors = topContributors(paths)
+	a.limitDependencies = dependencyContributors(paths, a.limitWorkdir())
 	a.coverageGaps = []CoverageGap{{Name: GapProductsOverLimit, Limit: a.maxProducts, Matched: len(pairs)}}
 	if a.compactInventory && len(pairs) <= fileinventory.MaxEntries {
 		return nil
@@ -127,7 +130,10 @@ func (a *Attestor) overLimitMessage(impact string) string {
 	fmt.Fprintf(&b, "product attestor: %d files matched, over the product count limit (limit %d, default %d; set %s or %s, 0 = no limit).\n",
 		g.Matched, g.Limit, DefaultMaxProducts, MaxProductsEnv, maxFlag)
 	b.WriteString(impact)
-	if glob := suggestedExcludeGlob(neededContributors(a.limitContributors, g.Matched, g.Limit)); glob != "" {
+	needed := neededContributors(a.limitContributors, g.Matched, g.Limit)
+	if holder, ok := holdingWorkdir(needed, a.limitWorkdir()); ok {
+		a.writeWorkdirCause(&b, holder, g, excludeFlag)
+	} else if glob := suggestedExcludeGlob(needed); glob != "" {
 		fmt.Fprintf(&b, "  cause: usually a dependency tree recorded as output; exclude it with %s '%s'\n", excludeFlag, glob)
 	} else if len(a.limitContributors) > 0 {
 		// Unsafe names are diagnostics, never command text: quoted, and no
@@ -139,9 +145,161 @@ func (a *Attestor) overLimitMessage(impact string) string {
 	return b.String()
 }
 
+// writeWorkdirCause renders the cause line when the directory the counts
+// point at also holds the working directory: a traced build under a home
+// directory, with a dependency tree installed inside it. `<dir>/**` would
+// exclude the build's own output, so it is named, never offered.
+func (a *Attestor) writeWorkdirCause(b *strings.Builder, holder contributor, g CoverageGap, excludeFlag string) {
+	where := "the file system root"
+	if holder.dir != "" && holder.dir != "/" {
+		where = fmt.Sprintf("%q", holder.dir)
+	}
+	glob := dependencyExcludeGlob(a.limitDependencies)
+	if glob == "" {
+		includeFlag := "--" + registry.AttestorFlagName(Name, optIncludeGlob)
+		fmt.Fprintf(b, "  cause: most of these files are under %s, which also holds the working directory, so no ready-made "+
+			"exclude is offered: excluding it would drop the build's own output. Exclude the folder that holds the "+
+			"dependencies, or select what the build ships with %s.\n", where, includeFlag)
+		return
+	}
+	fmt.Fprintf(b, "  cause: usually a dependency tree recorded as output. Most of these files are under %s, "+
+		"which also holds the working directory, so excluding all of it would drop the build's own output.\n", where)
+	fmt.Fprintf(b, "  dependency folders seen: %s; exclude them with %s '%s'%s\n",
+		describeContributors(a.limitDependencies), excludeFlag, glob, remainingNote(a.limitDependencies, g))
+}
+
 type contributor struct {
 	dir   string
 	count int
+}
+
+// dependencyDirNames are directory names that package managers and build
+// tools fill with dependencies. A product under one of them is almost always
+// an installed dependency recorded as output, so the over-limit hint can name
+// them and offer to exclude them by name, which keeps the build's own output
+// even when they sit inside the working directory.
+var dependencyDirNames = map[string]bool{
+	"node_modules":     true,
+	".npm":             true,
+	".yarn":            true,
+	".pnpm-store":      true,
+	"bower_components": true,
+	".venv":            true,
+	"site-packages":    true,
+	".gradle":          true,
+	".m2":              true,
+}
+
+// dependencyContributors counts products by the outermost dependency directory
+// name on their path (count-descending, then name), so `a/node_modules/b/node_modules/c`
+// counts once, for node_modules. A name the working directory itself sits
+// under is skipped: excluding it by name would exclude the working directory.
+func dependencyContributors(paths []string, workdir string) []contributor {
+	onWorkdir := make(map[string]bool)
+	for _, seg := range strings.Split(workdir, "/") {
+		if dependencyDirNames[seg] {
+			onWorkdir[seg] = true
+		}
+	}
+	counts := make(map[string]int)
+	for _, p := range paths {
+		segs := strings.Split(p, "/")
+		for _, seg := range segs[:len(segs)-1] {
+			if dependencyDirNames[seg] && !onWorkdir[seg] {
+				counts[seg]++
+				break
+			}
+		}
+	}
+	out := make([]contributor, 0, len(counts))
+	for name, n := range counts {
+		out = append(out, contributor{dir: name, count: n})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].count != out[j].count {
+			return out[i].count > out[j].count
+		}
+		return out[i].dir < out[j].dir
+	})
+	return out
+}
+
+// describeContributors lists "node_modules (11338 files), .npm (1)".
+func describeContributors(cs []contributor) string {
+	parts := make([]string, 0, len(cs))
+	for i, c := range cs {
+		if i == 0 {
+			parts = append(parts, fmt.Sprintf("%s (%d files)", c.dir, c.count))
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s (%d)", c.dir, c.count))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// remainingNote says when excluding the named dependency folders would still
+// leave the set over the limit, so the operator is not surprised by a second
+// warning.
+func remainingNote(cs []contributor, g CoverageGap) string {
+	left := g.Matched
+	for _, c := range cs {
+		left -= c.count
+	}
+	if left <= g.Limit {
+		return ""
+	}
+	return fmt.Sprintf(" (that leaves %d, still over the limit of %d)", left, g.Limit)
+}
+
+// dependencyExcludeGlob renders an exclude pattern that matches the named
+// dependency directories anywhere on an absolute traced path:
+// `**/node_modules/**`, or `{**/node_modules/**,**/.npm/**}` for several. The
+// names come from dependencyDirNames, never from the build, so they are safe
+// as command text.
+//
+// Not `{**/,}node_modules/**`: gobwas/glob compiles that single-alternative
+// prefix form to a pattern that matches nothing, absolute or relative, and
+// `{**/,}{node_modules,.npm}/**` matches only relative paths
+// (TestDependencyExcludeGlobMatchesTracedPaths pins this).
+func dependencyExcludeGlob(cs []contributor) string {
+	parts := make([]string, 0, len(cs))
+	for _, c := range cs {
+		parts = append(parts, "**/"+c.dir+"/**")
+	}
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return parts[0]
+	default:
+		return "{" + strings.Join(parts, ",") + "}"
+	}
+}
+
+// holdingWorkdir returns the first contributor whose `<dir>/**` would also
+// exclude the working directory (it is the working directory or one of its
+// ancestors). workdir is "" when the products are workdir-relative (walk mode),
+// where no contributor can hold it.
+func holdingWorkdir(cs []contributor, workdir string) (contributor, bool) {
+	if workdir == "" {
+		return contributor{}, false
+	}
+	for _, c := range cs {
+		if c.dir == "" || c.dir == "/" || c.dir == workdir || strings.HasPrefix(workdir, c.dir+"/") {
+			return c, true
+		}
+	}
+	return contributor{}, false
+}
+
+// limitWorkdir is the working directory in the form trace-mode product keys
+// use (recorded, slash-separated, no trailing slash), or "" in walk mode,
+// whose keys are relative to it.
+func (a *Attestor) limitWorkdir() string {
+	if a.traceAbsWorkdir == "" {
+		return ""
+	}
+	return strings.TrimRight(inclusionproof.NormalizePath(pathenc.Recorded(a.traceAbsWorkdir)), "/")
 }
 
 // neededContributors returns the shortest prefix of the (count-descending)

@@ -241,6 +241,10 @@ type Attestor struct {
 	treePairs         []productPair
 	limitWarning      string
 	limitContributors []contributor
+	// limitDependencies counts the over-limit products by the dependency
+	// directory name (node_modules, .npm, ...) on their path, for the hint
+	// when the largest contributor also holds the working directory.
+	limitDependencies []contributor
 
 	// includeGlobUserSet tracks whether the include-glob came from
 	// explicit user intent (cobra Changed()) or from the default. Only
