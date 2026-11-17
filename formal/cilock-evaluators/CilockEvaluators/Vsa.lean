@@ -2,6 +2,7 @@
 -- cite: attestation/workflow/verify.go:333-374 sha256:1b564f1b0bc171a10413ba640db8972cb1c30cb8b2bde719e8d6fb12cb2418ce
 -- cite: plugins/attestors/vsa/vsa.go:38 sha256:ea4b5f26d671802f212f2452002bcb25afa9797036154c0f16af56a2abc26f6f
 -- cite: plugins/attestors/vsa/vsa.go:121-133 sha256:a2eb3e2dba50cd06617a6a7dfeba23ae9cd575f715bb008749c71eb5ae7f92dc
+-- cite: attestation/policy/vsa_verdict.go:43-61 sha256:e5457f0b1716983e52c91e07e60ec079c4e8d3bdccc4621649866543e6ebdc95
 /-
   CilockEvaluators.Vsa: Verification Summary Attestations.
 
@@ -14,10 +15,18 @@
   policyverify factory, which owns the type; plugins/attestors/vsa/vsa.go is
   the same shape registered by name only). The typed factory decodes the
   predicate and checks nothing. Acceptance is the external-envelope gate of
-  Gate.lean: signature, subject binding, functionary, the consumer's own Rego
-  and AI policies. What a consumer learns about the upstream policy, result
-  and time therefore depends on what its Rego checks. `ExactPolicyRego` below
-  names that obligation.
+  Gate.lean: signature, subject binding, functionary, the engine's verdict
+  check (`checkVerdict`, vsa_verdict.go), the consumer's own Rego and AI
+  policies.
+
+  The verdict check refuses a verification summary whose signed
+  `verificationResult` is not PASSED before any Rego runs, unless the external
+  sets `admitFailedVerdicts`. So on the default path (`admitFailed = false`)
+  the engine alone guarantees the admitted VSA reports PASSED, whatever the
+  consumer's Rego says (`accepts_default_passed`). On the opt-in path the
+  result, like the policy digest and the age on either path, depends on what
+  the consumer's Rego checks. `ExactPolicyRego` and `PolicyFreshRego` below
+  name those obligations.
 -/
 import CilockEvaluators.Gate
 
@@ -207,51 +216,106 @@ structure Candidate where
   deriving DecidableEq, Repr
 
 -- cite: attestation/policy/policy.go:1830-1841 sha256:f100b55459c88dd720341e0520bbfce7ea9953388dbc3c2b1340ff49ff4c60f0
+-- cite: attestation/policy/step.go:195-200 sha256:e5068a82df70415b14e303359949503199d0613bfe205f26dfcbd0ec092fd22c
+-- cite: attestation/policy/policy.go:2049-2053 sha256:b3abeb61bff19173498785b69ef5ce38bf09aeca4e75977ceaa6b38a69d674bc
+-- cite: attestation/policy/vsa_verdict.go:25-33 sha256:80099323d9cfd1c48eb64b359fd806844f2e68cf3aff90b36229592b1b0d63e2
+-- cite: attestation/policy/vsa_verdict.go:43-61 sha256:e5457f0b1716983e52c91e07e60ec079c4e8d3bdccc4621649866543e6ebdc95
 /-- The consumer's view of a candidate as a `Gate.Envelope`: signature errors
 and subject-unbound both surface as envelope errors (policy.go);
 no commit binding and no declared `commitSubject`, so `commitUnbound` is
 false; the consumer's Rego over the predicate; its AI policies (none, for the
-VSA gates modelled here). -/
-def toEnvelope (allowed : VerifierIdentity → Bool) (requested : Subject) (consumer : Vsa → Verdict)
-    (c : Candidate) : Gate.Envelope :=
+VSA gates modelled here).
+
+`admitFailed` is the external's `admitFailedVerdicts` (step.go). Unless it is
+set, `checkVerdict` (vsa_verdict.go) refuses a candidate whose signed
+`verificationResult` is not exactly `PASSED`, before Rego and AI run. The
+model's `Result` has two values: `failed` stands for every non-PASSED reading
+(FAILED, absent, lower-case, a payload that does not decode), which the engine
+refuses alike. -/
+def toEnvelope (allowed : VerifierIdentity → Bool) (admitFailed : Bool) (requested : Subject)
+    (consumer : Vsa → Verdict) (c : Candidate) : Gate.Envelope :=
   { sigErrors := !(c.sigOk && c.vsa.subjects.contains requested)
     subjectUnbound := !c.vsa.subjects.contains requested
     commitUnbound := false
     signerAllowed := allowed c.signer
     hasAttestor := true
+    verdictRefused := !admitFailed && c.vsa.result != Result.passed
     regoV := consumer c.vsa
     aiV := .pass }
 
 /-- The downstream external gate accepts this VSA. -/
-def accepts (allowed : VerifierIdentity → Bool) (requested : Subject) (consumer : Vsa → Verdict)
-    (c : Candidate) : Prop :=
-  Gate.envGate (toEnvelope allowed requested consumer c) = .passed
+def accepts (allowed : VerifierIdentity → Bool) (admitFailed : Bool) (requested : Subject)
+    (consumer : Vsa → Verdict) (c : Candidate) : Prop :=
+  Gate.envGate (toEnvelope allowed admitFailed requested consumer c) = .passed
 
 /-- The engine's own guarantees, whatever the consumer's Rego: a verified
 signature, the requested subject among the signed subjects, an allowed
-signer, and a passing consumer Rego. Nothing about the VSA's result, policy
-digest or time is checked by the engine itself. -/
-theorem accepts_iff (allowed : VerifierIdentity → Bool) (requested : Subject)
+signer, a PASSED result unless the external opted in with `admitFailed`, and
+a passing consumer Rego. Nothing about the VSA's policy digest or time is
+checked by the engine itself, and on the opt-in path nothing about its
+result either. -/
+theorem accepts_iff (allowed : VerifierIdentity → Bool) (admitFailed : Bool) (requested : Subject)
     (consumer : Vsa → Verdict) (c : Candidate) :
-    accepts allowed requested consumer c ↔
+    accepts allowed admitFailed requested consumer c ↔
       c.sigOk = true ∧ requested ∈ c.vsa.subjects ∧ allowed c.signer = true ∧
-        consumer c.vsa = .pass := by
+        (admitFailed = false → c.vsa.result = .passed) ∧ consumer c.vsa = .pass := by
   unfold accepts
   rw [Gate.envGate_passed_iff]
+  have hv : ((!admitFailed && c.vsa.result != Result.passed) = false) ↔
+      (admitFailed = false → c.vsa.result = Result.passed) := by
+    cases admitFailed <;> cases c.vsa.result <;> first | decide | simp
   simp only [toEnvelope, Bool.not_eq_false', Bool.and_eq_true, List.contains_iff_mem, and_true,
-    true_and]
+    true_and, hv]
   constructor
-  · intro ⟨⟨h1, h2⟩, h3, h4⟩; exact ⟨h1, h2, h3, h4⟩
-  · intro ⟨h1, h2, h3, h4⟩; exact ⟨⟨h1, h2⟩, h3, h4⟩
+  · intro ⟨⟨h1, h2⟩, h3, h4, h5⟩; exact ⟨h1, h2, h3, h4, h5⟩
+  · intro ⟨h1, h2, h3, h4, h5⟩; exact ⟨⟨h1, h2⟩, h3, h4, h5⟩
+
+/-- **The default path (E6).** An external that does not set `admitFailedVerdicts`
+accepts only a VSA whose result is PASSED, for ANY consumer Rego, including no
+Rego at all. No premise on the consumer, and no `ExactPolicyRego`. -/
+theorem accepts_default_passed (allowed : VerifierIdentity → Bool) (requested : Subject)
+    (consumer : Vsa → Verdict) (c : Candidate)
+    (h : accepts allowed false requested consumer c) : c.vsa.result = .passed :=
+  ((accepts_iff allowed false requested consumer c).1 h).2.2.2.1 rfl
+
+/-- The default path, exactly: signature, subject, signer, PASSED, consumer Rego. -/
+theorem accepts_default_iff (allowed : VerifierIdentity → Bool) (requested : Subject)
+    (consumer : Vsa → Verdict) (c : Candidate) :
+    accepts allowed false requested consumer c ↔
+      c.sigOk = true ∧ requested ∈ c.vsa.subjects ∧ allowed c.signer = true ∧
+        c.vsa.result = .passed ∧ consumer c.vsa = .pass := by
+  rw [accepts_iff]
+  constructor
+  · intro ⟨h1, h2, h3, h4, h5⟩; exact ⟨h1, h2, h3, h4 rfl, h5⟩
+  · intro ⟨h1, h2, h3, h4, h5⟩; exact ⟨h1, h2, h3, fun _ => h4, h5⟩
+
+/-- The opt-in path (`admitFailedVerdicts: true`), exactly: the verdict check is
+off, so the result is whatever the consumer's Rego makes of it. This is the
+model's former `accepts_iff`. -/
+theorem accepts_optin_iff (allowed : VerifierIdentity → Bool) (requested : Subject)
+    (consumer : Vsa → Verdict) (c : Candidate) :
+    accepts allowed true requested consumer c ↔
+      c.sigOk = true ∧ requested ∈ c.vsa.subjects ∧ allowed c.signer = true ∧
+        consumer c.vsa = .pass := by
+  rw [accepts_iff]
+  constructor
+  · intro ⟨h1, h2, h3, _, h5⟩; exact ⟨h1, h2, h3, h5⟩
+  · intro ⟨h1, h2, h3, h5⟩; exact ⟨h1, h2, h3, fun h => absurd h (by decide), h5⟩
 
 /-- Which identity produced which VSA body. Abstract: a relation on the world. -/
 structure World where
   produced : VerifierIdentity → Vsa → Prop
+  /-- The candidates a verify in this world is actually handed. -/
+  presented : Candidate → Prop
 
 /-- The trust assumptions, named and separate from every definition.
 
-* `unforgeable`: a verified DSSE signature (Fulcio chain + TSA, or a pinned
-  key) means `signer` produced exactly these bytes.
+* `unforgeable`: for a candidate the verify is handed, a verified DSSE
+  signature (Fulcio chain + TSA, or a pinned key) means `signer` produced
+  exactly these bytes. It is scoped to `presented` candidates: stated over
+  every `Candidate`, it contradicts `honestVerifier` for any allowed signer
+  (take a VSA no run emits) and the bundle is unsatisfiable
+  (`Witness.unscoped_assumptions_unsatisfiable`).
 * `honestVerifier`: an identity the consumer allows signs only VSAs that
   `emit` produced from a real run of this verifier. This is where a consumer
   trusts the upstream verifier binary; nothing checks it cryptographically.
@@ -262,7 +326,7 @@ fail-closed on every answer shape (Ai.lean), and `Ai.Contract`, once a
 premise about the in-process provider code, is now enforced by
 `EvaluateAIPolicyWithProvider` for any provider (`Ai.checked_contract`). -/
 structure Assumptions (hash : String → Digest) (W : World) (allowed : VerifierIdentity → Bool) : Prop where
-  unforgeable : ∀ c : Candidate, c.sigOk = true → W.produced c.signer c.vsa
+  unforgeable : ∀ c : Candidate, W.presented c → c.sigOk = true → W.produced c.signer c.vsa
   honestVerifier : ∀ id v, allowed id = true → W.produced id v → ∃ r, emit hash r = some v
   digestInjective : ∀ p q, hash p = hash q → p = q
 
@@ -273,42 +337,95 @@ def ExactPolicyRego (consumer : Vsa → Verdict) (expected : PolicyDigest) (now 
   ∀ v, consumer v = .pass →
     v.result = .passed ∧ v.policyDigest = expected ∧ v.timeVerified ≤ now ∧ now ≤ v.timeVerified + window
 
-/-- **vsa_exact_policy_sound.** Under the assumptions, and for a consumer whose
-Rego checks exact policy, result and freshness, an accepted VSA is about the
-requested subject, was signed by an allowed verifier, reports PASSED, names
-the byte-identical expected policy digest, and is fresh. -/
-theorem vsa_exact_policy_sound (hash : String → Digest) (W : World)
-    (allowed : VerifierIdentity → Bool) (A : Assumptions hash W allowed)
+/-- What a consumer's Rego must still check, on either path: the policy digest
+and the freshness window. (The engine checks neither.) -/
+def PolicyFreshRego (consumer : Vsa → Verdict) (expected : PolicyDigest) (now window : Timestamp) : Prop :=
+  ∀ v, consumer v = .pass →
+    v.policyDigest = expected ∧ v.timeVerified ≤ now ∧ now ≤ v.timeVerified + window
+
+theorem ExactPolicyRego.fresh {consumer : Vsa → Verdict} {expected : PolicyDigest} {now window : Timestamp}
+    (h : ExactPolicyRego consumer expected now window) : PolicyFreshRego consumer expected now window :=
+  fun v hv => (h v hv).2
+
+/-- The shared core of E6. An accepted candidate is about the requested subject,
+signed by an allowed verifier, reports PASSED, names the expected policy digest
+and is fresh, given that the consumer's Rego checks digest and freshness and
+that the result is guaranteed one of two ways: the external is on the default
+path (the engine refuses a non-PASSED verdict), or the consumer's Rego checks
+the result itself. -/
+theorem vsa_sound_core (hash : String → Digest) (W : World)
+    (allowed : VerifierIdentity → Bool) (A : Assumptions hash W allowed) (admitFailed : Bool)
     (consumer : Vsa → Verdict) (expected : PolicyDigest) (now window : Timestamp)
-    (hrego : ExactPolicyRego consumer expected now window)
-    (requested : Subject) (c : Candidate) (h : accepts allowed requested consumer c) :
+    (hfresh : PolicyFreshRego consumer expected now window)
+    (hres : admitFailed = false ∨ ∀ v, consumer v = .pass → v.result = .passed)
+    (requested : Subject) (c : Candidate) (hp : W.presented c)
+    (h : accepts allowed admitFailed requested consumer c) :
     requested ∈ c.vsa.subjects ∧ allowed c.signer = true ∧ W.produced c.signer c.vsa ∧
       c.vsa.result = .passed ∧ c.vsa.policyDigest = expected ∧
       c.vsa.timeVerified ≤ now ∧ now ≤ c.vsa.timeVerified + window := by
-  obtain ⟨hsig, hsub, hal, hcons⟩ := (accepts_iff allowed requested consumer c).1 h
-  obtain ⟨hres, hdig, ht1, ht2⟩ := hrego c.vsa hcons
-  exact ⟨hsub, hal, A.unforgeable c hsig, hres, hdig, ht1, ht2⟩
+  obtain ⟨hsig, hsub, hal, himp, hcons⟩ := (accepts_iff allowed admitFailed requested consumer c).1 h
+  obtain ⟨hdig, ht1, ht2⟩ := hfresh c.vsa hcons
+  have hr : c.vsa.result = .passed := by
+    rcases hres with h0 | h1
+    · exact himp h0
+    · exact h1 c.vsa hcons
+  exact ⟨hsub, hal, A.unforgeable c hp hsig, hr, hdig, ht1, ht2⟩
 
-/-- **E7, non-amplification.** Under the same premises an accepted VSA stands
-for a real upstream run that ACCEPTED, under a policy whose exact payload has
-the expected digest (so, by collision resistance, the byte-identical policy),
-about the requested subject (as a seed, or as the policy subject itself). No
-FAILED verdict and no other policy's verdict can stand in for it. -/
-theorem vsa_non_amplification (hash : String → Digest) (W : World)
-    (allowed : VerifierIdentity → Bool) (A : Assumptions hash W allowed)
+/-- **vsa_exact_policy_sound.** Under the assumptions, and for a consumer whose
+Rego checks exact policy, result and freshness, an accepted VSA is about the
+requested subject, was signed by an allowed verifier, reports PASSED, names
+the byte-identical expected policy digest, and is fresh. Holds on either path:
+this is the opt-in theorem (`admitFailed = true` leaves the result to the
+Rego). -/
+theorem vsa_exact_policy_sound (hash : String → Digest) (W : World)
+    (allowed : VerifierIdentity → Bool) (A : Assumptions hash W allowed) (admitFailed : Bool)
     (consumer : Vsa → Verdict) (expected : PolicyDigest) (now window : Timestamp)
     (hrego : ExactPolicyRego consumer expected now window)
-    (requested : Subject) (c : Candidate) (h : accepts allowed requested consumer c) :
+    (requested : Subject) (c : Candidate) (hp : W.presented c)
+    (h : accepts allowed admitFailed requested consumer c) :
+    requested ∈ c.vsa.subjects ∧ allowed c.signer = true ∧ W.produced c.signer c.vsa ∧
+      c.vsa.result = .passed ∧ c.vsa.policyDigest = expected ∧
+      c.vsa.timeVerified ≤ now ∧ now ≤ c.vsa.timeVerified + window :=
+  vsa_sound_core hash W allowed A admitFailed consumer expected now window hrego.fresh
+    (Or.inr fun v hv => (hrego v hv).1) requested c hp h
+
+/-- **vsa_default_policy_sound (E6, default path).** The same conclusion for an
+external that does not set `admitFailedVerdicts`, with the consumer's Rego
+required to check only digest and freshness. Its result clause is not
+assumed: the engine's verdict check supplies it, so a consumer with no
+result check, or no Rego beyond digest and freshness, still yields PASSED. -/
+theorem vsa_default_policy_sound (hash : String → Digest) (W : World)
+    (allowed : VerifierIdentity → Bool) (A : Assumptions hash W allowed)
+    (consumer : Vsa → Verdict) (expected : PolicyDigest) (now window : Timestamp)
+    (hfresh : PolicyFreshRego consumer expected now window)
+    (requested : Subject) (c : Candidate) (hp : W.presented c)
+    (h : accepts allowed false requested consumer c) :
+    requested ∈ c.vsa.subjects ∧ allowed c.signer = true ∧ W.produced c.signer c.vsa ∧
+      c.vsa.result = .passed ∧ c.vsa.policyDigest = expected ∧
+      c.vsa.timeVerified ≤ now ∧ now ≤ c.vsa.timeVerified + window :=
+  vsa_sound_core hash W allowed A false consumer expected now window hfresh (Or.inl rfl)
+    requested c hp h
+
+/-- The core of E7: an accepted VSA stands for a real upstream run that
+ACCEPTED, under a policy whose exact payload has the expected digest, about the
+requested subject (as a seed, or as the policy subject itself). -/
+theorem vsa_non_amplification_core (hash : String → Digest) (W : World)
+    (allowed : VerifierIdentity → Bool) (A : Assumptions hash W allowed) (admitFailed : Bool)
+    (consumer : Vsa → Verdict) (expected : PolicyDigest) (now window : Timestamp)
+    (hfresh : PolicyFreshRego consumer expected now window)
+    (hres : admitFailed = false ∨ ∀ v, consumer v = .pass → v.result = .passed)
+    (requested : Subject) (c : Candidate) (hp : W.presented c)
+    (h : accepts allowed admitFailed requested consumer c) :
     ∃ r : Run, emit hash r = some c.vsa ∧ r.outcome = .accepted true ∧ r.policySigOk = true ∧
       hash r.policyPayload = expected ∧
       (∀ p, hash p = expected → p = r.policyPayload) ∧
       (requested ∈ r.seeds ∨ requested = ⟨hash r.policyPayload⟩) := by
-  obtain ⟨hsub, hal, hprod, hres, hdig, _, _⟩ :=
-    vsa_exact_policy_sound hash W allowed A consumer expected now window hrego requested c h
+  obtain ⟨hsub, hal, hprod, hr0, hdig, _, _⟩ :=
+    vsa_sound_core hash W allowed A admitFailed consumer expected now window hfresh hres requested c hp h
   obtain ⟨r, hr⟩ := A.honestVerifier c.signer c.vsa hal hprod
   obtain ⟨hsig, _, hpd, _, _, _, hpass, _⟩ := emit_sound hash r c.vsa hr
   have hpayload : hash r.policyPayload = expected := by rw [← hpd, hdig]
-  refine ⟨r, hr, hpass.1 hres, hsig, hpayload, fun p hp => A.digestInjective p _ (hp.trans hpayload.symm), ?_⟩
+  refine ⟨r, hr, hpass.1 hr0, hsig, hpayload, fun p hp => A.digestInjective p _ (hp.trans hpayload.symm), ?_⟩
   -- the subjects of an emitted VSA are the seeds plus the policy subject
   unfold emit at hr
   split at hr
@@ -319,6 +436,41 @@ theorem vsa_non_amplification (hash : String → Digest) (W : World)
       rw [← hr] at hsub
       simp only [List.mem_append, List.mem_singleton] at hsub
       exact hsub
+
+/-- **E7, non-amplification.** Under the same premises as `vsa_exact_policy_sound`
+an accepted VSA stands for a real upstream run that ACCEPTED, under a policy
+whose exact payload has the expected digest (so, by collision resistance, the
+byte-identical policy), about the requested subject. No FAILED verdict and no
+other policy's verdict can stand in for it. -/
+theorem vsa_non_amplification (hash : String → Digest) (W : World)
+    (allowed : VerifierIdentity → Bool) (A : Assumptions hash W allowed) (admitFailed : Bool)
+    (consumer : Vsa → Verdict) (expected : PolicyDigest) (now window : Timestamp)
+    (hrego : ExactPolicyRego consumer expected now window)
+    (requested : Subject) (c : Candidate) (hp : W.presented c)
+    (h : accepts allowed admitFailed requested consumer c) :
+    ∃ r : Run, emit hash r = some c.vsa ∧ r.outcome = .accepted true ∧ r.policySigOk = true ∧
+      hash r.policyPayload = expected ∧
+      (∀ p, hash p = expected → p = r.policyPayload) ∧
+      (requested ∈ r.seeds ∨ requested = ⟨hash r.policyPayload⟩) :=
+  vsa_non_amplification_core hash W allowed A admitFailed consumer expected now window hrego.fresh
+    (Or.inr fun v hv => (hrego v hv).1) requested c hp h
+
+/-- **E7, default path.** The same, for an external that does not set
+`admitFailedVerdicts`, with no result check in the consumer's Rego: the engine
+refuses the FAILED verdict, so only an upstream run that accepted can stand
+behind an admitted VSA. -/
+theorem vsa_default_non_amplification (hash : String → Digest) (W : World)
+    (allowed : VerifierIdentity → Bool) (A : Assumptions hash W allowed)
+    (consumer : Vsa → Verdict) (expected : PolicyDigest) (now window : Timestamp)
+    (hfresh : PolicyFreshRego consumer expected now window)
+    (requested : Subject) (c : Candidate) (hp : W.presented c)
+    (h : accepts allowed false requested consumer c) :
+    ∃ r : Run, emit hash r = some c.vsa ∧ r.outcome = .accepted true ∧ r.policySigOk = true ∧
+      hash r.policyPayload = expected ∧
+      (∀ p, hash p = expected → p = r.policyPayload) ∧
+      (requested ∈ r.seeds ∨ requested = ⟨hash r.policyPayload⟩) :=
+  vsa_non_amplification_core hash W allowed A false consumer expected now window hfresh (Or.inl rfl)
+    requested c hp h
 
 -- cite: plugins/attestors/policyverify/policyverify.go:213-215 sha256:672211eddcc08ff32c400251d051e025b4f9e2ff9b792f734e5e2c7db682ec8a
 /-- The policy subject: every VSA of a policy names that policy's digest as a
@@ -341,5 +493,157 @@ theorem policy_subject_matches_every_artifact (hash : String → Digest) (r₁ r
     · split at h₂
       · simp at h₂
       · simp only [Option.some.injEq] at h₂; rw [← h₂, hp]; simp
+
+/-! ## Witnesses
+
+The premises of E6 and E7 are satisfiable, and each new theorem has a concrete
+instance. One upstream run accepted and emitted a PASSED VSA, another run
+failed and emitted a FAILED one; both are signed by the one allowed signer
+and about the same artifact. -/
+
+namespace Witness
+
+def art : Subject := ⟨⟨"artifact"⟩⟩
+def ci : VerifierIdentity := ⟨"ci"⟩
+def allowedCi (v : VerifierIdentity) : Bool := v == ci
+abbrev witHash : String → Digest := Digest.mk
+
+def passedRun : Run :=
+  { policyPayload := "policy", policyUri := "p", policySigOk := true, decodeOk := true,
+    seeds := [art], outcome := .accepted true, now := 100, passedInputs := [], rejectedInputs := [] }
+def failedRun : Run := { passedRun with outcome := .accepted false }
+
+def passedVsa : Vsa :=
+  ⟨[art, ⟨witHash "policy"⟩], "p", witHash "policy", "aflock", 100, [], .passed⟩
+def failedVsa : Vsa := { passedVsa with result := .failed }
+
+theorem passedVsa_emitted : emit witHash passedRun = some passedVsa := by decide
+theorem failedVsa_emitted : emit witHash failedRun = some failedVsa := by decide
+
+abbrev witWorld : World :=
+  { produced := fun id v => id = ci ∧ (v = passedVsa ∨ v = failedVsa)
+    presented := fun c => c.sigOk = true ∧ c.signer = ci ∧ (c.vsa = passedVsa ∨ c.vsa = failedVsa) }
+
+/-- The trust assumptions hold in this world: a signed, presented candidate is
+one `ci` signed, and `ci` signs only VSAs a real run emitted. -/
+theorem witAssumptions : Assumptions witHash witWorld allowedCi where
+  unforgeable c hp _ := by
+    obtain ⟨_, h2, h3⟩ := hp
+    show c.signer = ci ∧ (c.vsa = passedVsa ∨ c.vsa = failedVsa)
+    exact ⟨h2, h3⟩
+  honestVerifier id v _ hp := by
+    obtain ⟨_, h | h⟩ := hp
+    · exact ⟨passedRun, by rw [h]; exact passedVsa_emitted⟩
+    · exact ⟨failedRun, by rw [h]; exact failedVsa_emitted⟩
+  digestInjective p q h := Digest.mk.inj h
+
+def goodCand : Candidate := ⟨passedVsa, ci, true⟩
+def failedCand : Candidate := ⟨failedVsa, ci, true⟩
+
+/-- No Rego at all. -/
+def noRego : Vsa → Verdict := fun _ => .pass
+
+/-- Digest and freshness, and no result check. -/
+def freshOnly (v : Vsa) : Verdict :=
+  if v.policyDigest = witHash "policy" ∧ v.timeVerified ≤ 100 ∧ 100 ≤ v.timeVerified + 3600
+  then .pass else .deny
+
+/-- Result, digest and freshness: the template's shape. -/
+def exactRego (v : Vsa) : Verdict :=
+  if v.result = .passed ∧ v.policyDigest = witHash "policy" ∧ v.timeVerified ≤ 100 ∧
+      100 ≤ v.timeVerified + 3600
+  then .pass else .deny
+
+theorem freshOnly_fresh : PolicyFreshRego freshOnly (witHash "policy") 100 3600 := by
+  intro v hv
+  unfold freshOnly at hv
+  split at hv
+  · assumption
+  · exact absurd hv (by decide)
+
+theorem exactRego_exact : ExactPolicyRego exactRego (witHash "policy") 100 3600 := by
+  intro v hv
+  unfold exactRego at hv
+  split at hv
+  · assumption
+  · exact absurd hv (by decide)
+
+/-- Default path, E6 (`accepts_default_passed`): a FAILED VSA is refused with no
+Rego at all, and with a Rego that checks only digest and freshness and would
+admit it. Before #20633 the engine accepted both. -/
+theorem failed_default_refused :
+    ¬ accepts allowedCi false art noRego failedCand ∧
+      ¬ accepts allowedCi false art freshOnly failedCand := by
+  unfold accepts; decide
+
+/-- Opt-in path: the same FAILED VSA reaches the Rego and is admitted by one
+that does not check the result, and refused by one that does. -/
+theorem failed_optin_follows_rego :
+    accepts allowedCi true art noRego failedCand ∧
+      accepts allowedCi true art freshOnly failedCand ∧
+      ¬ accepts allowedCi true art exactRego failedCand := by
+  unfold accepts; decide
+
+/-- The default path still accepts a PASSED VSA. -/
+theorem passed_default_accepted :
+    accepts allowedCi false art noRego goodCand ∧ accepts allowedCi false art freshOnly goodCand := by
+  unfold accepts; decide
+
+theorem passed_optin_accepted : accepts allowedCi true art exactRego goodCand := by
+  unfold accepts; decide
+
+/-- `vsa_default_policy_sound` is not vacuous: its premises hold and its
+conclusion is the PASSED, fresh, expected-policy VSA. The consumer's Rego has no
+result clause. -/
+theorem default_sound_inhabited :
+    art ∈ goodCand.vsa.subjects ∧ allowedCi goodCand.signer = true ∧
+      witWorld.produced goodCand.signer goodCand.vsa ∧
+      goodCand.vsa.result = .passed ∧ goodCand.vsa.policyDigest = witHash "policy" ∧
+      goodCand.vsa.timeVerified ≤ 100 ∧ 100 ≤ goodCand.vsa.timeVerified + 3600 :=
+  vsa_default_policy_sound witHash witWorld allowedCi witAssumptions freshOnly (witHash "policy")
+    100 3600 freshOnly_fresh art goodCand ⟨rfl, rfl, Or.inl rfl⟩ passed_default_accepted.2
+
+/-- `vsa_default_non_amplification` is not vacuous. -/
+theorem default_non_amplification_inhabited :
+    ∃ r : Run, emit witHash r = some goodCand.vsa ∧ r.outcome = .accepted true := by
+  obtain ⟨r, h1, h2, _⟩ :=
+    vsa_default_non_amplification witHash witWorld allowedCi witAssumptions freshOnly
+      (witHash "policy") 100 3600 freshOnly_fresh art goodCand ⟨rfl, rfl, Or.inl rfl⟩
+      passed_default_accepted.2
+  exact ⟨r, h1, h2⟩
+
+/-- The opt-in theorems (`vsa_exact_policy_sound`, `vsa_non_amplification`) are
+not vacuous either. -/
+theorem optin_sound_inhabited :
+    goodCand.vsa.result = .passed ∧
+      ∃ r : Run, emit witHash r = some goodCand.vsa ∧ r.outcome = .accepted true := by
+  refine ⟨?_, ?_⟩
+  · exact (vsa_exact_policy_sound witHash witWorld allowedCi witAssumptions true exactRego
+      (witHash "policy") 100 3600 exactRego_exact art goodCand ⟨rfl, rfl, Or.inl rfl⟩
+      passed_optin_accepted).2.2.2.1
+  · obtain ⟨r, h1, h2, _⟩ :=
+      vsa_non_amplification witHash witWorld allowedCi witAssumptions true exactRego
+        (witHash "policy") 100 3600 exactRego_exact art goodCand ⟨rfl, rfl, Or.inl rfl⟩
+        passed_optin_accepted
+    exact ⟨r, h1, h2⟩
+
+/-- A VSA no run emits: its verifier id is not the constant `aflock`. -/
+def bogusVsa : Vsa := ⟨[], "", ⟨""⟩, "not-aflock", 0, [], .passed⟩
+
+/-- Why `unforgeable` is scoped to presented candidates. Stated over every
+candidate, it needs `produced` to hold for any signed VSA of an allowed signer,
+and `honestVerifier` then needs a run to have emitted a VSA whose verifier id
+is not `aflock`. So the unscoped pair is unsatisfiable as soon as one signer is
+allowed, and every theorem resting on it would hold vacuously. -/
+theorem unscoped_assumptions_unsatisfiable (hash : String → Digest)
+    (produced : VerifierIdentity → Vsa → Prop) (allowed : VerifierIdentity → Bool)
+    (id : VerifierIdentity) (hid : allowed id = true)
+    (unforgeable : ∀ c : Candidate, c.sigOk = true → produced c.signer c.vsa)
+    (honest : ∀ id v, allowed id = true → produced id v → ∃ r, emit hash r = some v) : False := by
+  obtain ⟨r, hr⟩ := honest id bogusVsa hid (unforgeable ⟨bogusVsa, id, true⟩ rfl)
+  obtain ⟨_, _, _, _, hv, _⟩ := emit_sound hash r bogusVsa hr
+  exact absurd (show "not-aflock" = "aflock" from hv) (by decide)
+
+end Witness
 
 end CilockEvaluators.Vsa

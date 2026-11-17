@@ -67,7 +67,7 @@ theorem h2_refusals :
 optional external whose Rego always denies. The test expects `pass = false`
 with NO error. -/
 theorem h3_optional_rejected_external_fails :
-    let env := fun (v : Verdict) => (⟨false, false, false, true, true, v, .pass⟩ : Gate.Envelope)
+    let env := fun (v : Verdict) => (⟨false, false, false, true, true, false, v, .pass⟩ : Gate.Envelope)
     let accept := Gate.external true [env .pass]
     let deny := Gate.external false [env .deny]
     Gate.verify true [] [accept, deny] = .accepted false := by

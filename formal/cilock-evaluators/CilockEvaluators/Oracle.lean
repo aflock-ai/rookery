@@ -214,7 +214,9 @@ def decodeVsa (j : Json) : D Vsa.Vsa := do
   return ⟨subjects, ← str j "policyUri", ⟨← str j "policyDigest"⟩, "aflock", ← nat j "timeVerified", [], result⟩
 
 /-- What each consumer Rego the driver emits is specified to do.
-* `none`: no Rego modules at all (the engine then applies no content check);
+* `none`: no Rego modules at all (the engine then applies no content check;
+  a non-PASSED verdict is still refused by the engine's own verdict check
+  unless the external's `admitFailed` is set, which `toEnvelope` models);
 * `resultOnly`: deny unless `verificationResult == "PASSED"`;
 * `exact`: deny unless PASSED, `policy.digest.sha256 == expected`, and
   `now - window <= timeVerified <= now`. -/
@@ -238,13 +240,14 @@ def vsaCase (j : Json) : D String := do
   let window ← nat j "window"
   let exts ← (← arr j "externals").mapM (fun e => do
     let consumer := consumerOf (← str e "consumer") (← str e "expected") now window
+    let admitFailed ← optBool e "admitFailed"
     let cands ← (← arr e "candidates").mapM (fun c => do
       let vc : Vsa.Candidate := ⟨← decodeVsa (← field c "vsa"), ⟨← str c "signer"⟩, ← bool c "sigOk"⟩
       let stamped : List Nat ← match c.getObjVal? "stamped" with
         | .error _ => pure []
         | .ok v => do (← v.getArr?).toList.mapM (·.getNat?)
       -- The nested view: the stock envelope plus what admission reads.
-      return (⟨Vsa.toEnvelope allowed requested consumer vc, vc.vsa.policyDigest,
+      return (⟨Vsa.toEnvelope allowed admitFailed requested consumer vc, vc.vsa.policyDigest,
         some vc.vsa.timeVerified, stamped⟩ : Nested.Candidate))
     let child : Option Digest ← match e.getObjVal? "child" with
       | .error _ | .ok Json.null => pure none

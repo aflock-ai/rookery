@@ -932,6 +932,10 @@ type vsaExtJSON struct {
 	Consumer   string        `json:"consumer"`
 	Expected   string        `json:"expected"`
 	Candidates []vsaCandJSON `json:"candidates"`
+	// AdmitFailed is the external's admitFailedVerdicts. The model's external
+	// gate carries the engine's verdict check (vsa_verdict.go) itself, so the
+	// consumer is the one the Rego text states, with no remapping.
+	AdmitFailed bool `json:"admitFailed"`
 	// Child and MaxAge: childPolicyDigest and timestampConstraint.maxAge.
 	Child  *string `json:"child,omitempty"`
 	MaxAge *int64  `json:"maxAge,omitempty"`
@@ -962,18 +966,6 @@ deny[msg] { t := time.parse_rfc3339_ns(input.timeVerified); t < %d; msg := "stal
 `, expected, nowNs, oldest))}}
 	}
 	return nil
-}
-
-// modelConsumer names the Lean consumer the engine's external behaves as. The
-// engine refuses a non-PASSED verdict before any Rego unless the external sets
-// admitFailedVerdicts (vsa_verdict.go), so by default an external with no Rego
-// is the model's result-only consumer; result-only and exact already deny a
-// non-PASSED verdict, so the refusal does not change them.
-func modelConsumer(consumer string, admitFailed bool) string {
-	if consumer == "none" && !admitFailed {
-		return "resultOnly"
-	}
-	return consumer
 }
 
 //nolint:gocyclo,funlen // builds one random externals-only policy and its candidate VSAs
@@ -1060,7 +1052,7 @@ func TestFormalDifferentialVSA(t *testing.T) {
 				RegoPolicies:        consumerRego(consumer, expected, now, window),
 				AdmitFailedVerdicts: admitFailed,
 			}
-			c.Externals = append(c.Externals, vsaExtJSON{Required: required, Consumer: modelConsumer(consumer, admitFailed), Expected: expected, Candidates: cands})
+			c.Externals = append(c.Externals, vsaExtJSON{Required: required, Consumer: consumer, Expected: expected, Candidates: cands, AdmitFailed: admitFailed})
 		}
 		src := &stepAwareVerifiedSource{byPredicate: map[string][]source.StatementEnvelope{vsaPredicateType: envs}}
 		pass, _, _, err := p.VerifyWithExternals(context.Background(), WithVerifiedSource(src), WithSubjectDigests([]string{"sha256:" + requested}))
@@ -1190,7 +1182,7 @@ func TestFormalDifferentialNestedVSA(t *testing.T) {
 				RegoPolicies:        consumerRego(consumer, expected, now, window),
 				AdmitFailedVerdicts: admitFailed,
 			}
-			xj := vsaExtJSON{Required: required, Consumer: modelConsumer(consumer, admitFailed), Expected: expected, Candidates: cands}
+			xj := vsaExtJSON{Required: required, Consumer: consumer, Expected: expected, Candidates: cands, AdmitFailed: admitFailed}
 			maxAge := window
 			switch r.IntN(4) {
 			case 0: // child only

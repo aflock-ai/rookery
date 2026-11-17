@@ -15,6 +15,8 @@ open CilockEvaluators
 #print axioms Gate.evaluators_fail_closed
 #print axioms Vsa.vsa_exact_policy_sound
 #print axioms Vsa.vsa_non_amplification
+#print axioms Vsa.vsa_default_policy_sound
+#print axioms Vsa.vsa_default_non_amplification
 
 -- E1
 #print axioms Rego.eval_pass_iff
@@ -72,6 +74,22 @@ open CilockEvaluators
 #print axioms Vsa.emit_external_unmet_failed
 #print axioms Vsa.emit_sound
 #print axioms Vsa.accepts_iff
+#print axioms Vsa.accepts_default_passed
+#print axioms Vsa.accepts_default_iff
+#print axioms Vsa.accepts_optin_iff
+#print axioms Vsa.vsa_sound_core
+#print axioms Vsa.vsa_non_amplification_core
+#print axioms Vsa.ExactPolicyRego.fresh
+#print axioms Gate.env_verdict_refusal_rejects
+#print axioms Vsa.Witness.witAssumptions
+#print axioms Vsa.Witness.failed_default_refused
+#print axioms Vsa.Witness.failed_optin_follows_rego
+#print axioms Vsa.Witness.passed_default_accepted
+#print axioms Vsa.Witness.passed_optin_accepted
+#print axioms Vsa.Witness.default_sound_inhabited
+#print axioms Vsa.Witness.default_non_amplification_inhabited
+#print axioms Vsa.Witness.optin_sound_inhabited
+#print axioms Vsa.Witness.unscoped_assumptions_unsatisfiable
 #print axioms Vsa.policy_subject_matches_every_artifact
 -- Holdout
 #print axioms Holdout.h1_thresholds

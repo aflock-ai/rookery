@@ -209,6 +209,15 @@ structure Envelope where
   /-- Some verifier matched some functionary (policy.go). -/
   signerAllowed : Bool
   hasAttestor : Bool
+  -- cite: attestation/policy/vsa_verdict.go:43-61 sha256:e5457f0b1716983e52c91e07e60ec079c4e8d3bdccc4621649866543e6ebdc95
+  -- cite: attestation/policy/policy.go:2049-2053 sha256:b3abeb61bff19173498785b69ef5ce38bf09aeca4e75977ceaa6b38a69d674bc
+  /-- `checkVerdict` refused the candidate: a SLSA or Pushgate verification
+  summary whose signed `predicate.verificationResult` is not exactly `PASSED`,
+  on an external that does not set `admitFailedVerdicts` (vsa_verdict.go). The
+  check runs after the signer and attestor checks and before Rego and AI, and
+  it is a plain rejection, not an evaluation refusal. Any other predicate type
+  never sets it. -/
+  verdictRefused : Bool
   regoV : Verdict
   aiV : Verdict
   deriving DecidableEq, Repr
@@ -227,6 +236,7 @@ def envGate (e : Envelope) : EnvOutcome :=
   else if e.commitUnbound then .unbound
   else if !e.signerAllowed then .rejected false
   else if !e.hasAttestor then .rejected false
+  else if e.verdictRefused then .rejected false
   else if e.regoV != .pass then .rejected (e.regoV == .refused)
   else if e.aiV != .pass then .rejected (e.aiV == .refused)
   else .passed
@@ -234,10 +244,10 @@ def envGate (e : Envelope) : EnvOutcome :=
 theorem envGate_passed_iff (e : Envelope) :
     envGate e = .passed ↔
       e.sigErrors = false ∧ e.commitUnbound = false ∧ e.signerAllowed = true ∧
-        e.hasAttestor = true ∧ e.regoV = .pass ∧ e.aiV = .pass := by
+        e.hasAttestor = true ∧ e.verdictRefused = false ∧ e.regoV = .pass ∧ e.aiV = .pass := by
   unfold envGate
   cases e.sigErrors <;> cases e.commitUnbound <;> cases e.signerAllowed <;> cases e.hasAttestor <;>
-    simp <;> (try split) <;> simp_all <;> (try split) <;> simp_all
+    cases e.verdictRefused <;> simp <;> (try split) <;> simp_all <;> (try split) <;> simp_all
 
 /-- A Rego evaluation of an external that ran out of its deadline is a
 refused rejection, not a completed one: the reason is an
@@ -245,8 +255,18 @@ refused rejection, not a completed one: the reason is an
 regorefusal.go, #9872). -/
 theorem env_rego_deadline_refuses (e : Envelope) (hs : e.sigErrors = false)
     (hc : e.commitUnbound = false) (ha : e.signerAllowed = true) (hat : e.hasAttestor = true)
+    (hv : e.verdictRefused = false)
     (hr : e.regoV = .refused) : envGate e = .rejected true := by
-  simp [envGate, hs, hc, ha, hat, hr]
+  simp [envGate, hs, hc, ha, hat, hv, hr]
+
+/-- A refused verdict is a rejection whatever Rego and AI would say: the
+check runs before both, so an evaluator that would admit (or that is never
+run) cannot rescue the candidate. It is a completed rejection, not an
+evaluation refusal. -/
+theorem env_verdict_refusal_rejects (e : Envelope) (hs : e.sigErrors = false)
+    (hc : e.commitUnbound = false) (ha : e.signerAllowed = true) (hat : e.hasAttestor = true)
+    (hv : e.verdictRefused = true) : envGate e = .rejected false := by
+  simp [envGate, hs, hc, ha, hat, hv]
 
 -- cite: attestation/policy/policy.go:1980-2026 sha256:1e6932d747251682ee2597d3e8eedbf3681482b57fab66b900550f42af858ab4
 -- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
@@ -418,7 +438,7 @@ theorem refusal_is_not_a_verdict (policyOk : Bool) (steps : List StepSummary) (e
 makes the verify a refusal, not a completed FAILED verdict: `refusedAIResults`
 returns the `ErrRegoEvaluationRefused` (policy.go, #9872). -/
 theorem optional_external_rego_deadline_is_refusal :
-    let env : Envelope := ⟨false, false, false, true, true, .refused, .pass⟩
+    let env : Envelope := ⟨false, false, false, true, true, false, .refused, .pass⟩
     verify true [] [external false [env]] = .failed true := by
   decide
 

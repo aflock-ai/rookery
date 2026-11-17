@@ -393,7 +393,7 @@ theorem parent_sound (now : Timestamp) (xs : List (External × List Candidate))
 
 /-- A stock-shaped candidate: signature fine, allowed signer, Rego verdict `v`. -/
 def cand (d : String) (v : Verdict) (signed : Option Timestamp) (stamped : List Timestamp) : Candidate :=
-  ⟨⟨false, false, false, true, true, v, .pass⟩, ⟨d⟩, signed, stamped⟩
+  ⟨⟨false, false, false, true, true, false, v, .pass⟩, ⟨d⟩, signed, stamped⟩
 
 def childA : External := { required := true, child := some ⟨"a"⟩, maxAge := some 3600 }
 def stockA : External := { required := true }
