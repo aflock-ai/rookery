@@ -5,6 +5,7 @@ package regoc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/open-policy-agent/opa/v1/topdown"
 )
 
 // Adobe's three build-step policies (../testdata/adobe_build, shared with the policy package tests, as the job signs
@@ -135,6 +138,15 @@ func mutateTrace(rng *rand.Rand, m map[string]any) {
 	}
 }
 
+// isStrictBuiltinTypeError is the one error class a fall-back may be: a builtin
+// type error (eval_type_error) the interpreter raised under strict builtin
+// errors, in a body topdown's index pruned. A panic, a conflict, cancellation or
+// any other error is not a designed divergence and must not pass as one.
+func isStrictBuiltinTypeError(err error) bool {
+	var te *topdown.Error
+	return errors.As(err, &te) && te.Code == topdown.TypeErr
+}
+
 // checkOrFallBack is checkParity except for the one divergence the adapter
 // absorbs by design: the interpreter raises a strict builtin error in a rule body
 // topdown's index pruned (evalbackend_compiled.go mapErr hands the case to
@@ -147,6 +159,11 @@ func checkOrFallBack(t *testing.T, prog *Program, c parityCase) (fellBack bool) 
 	_, werr := topdownRef(context.Background(), c.mods, c.eps, in, "https://example.com/pt")
 	got, gerr := prog.Eval(context.Background(), MapInput(in), Options{PredicateType: "https://example.com/pt", Strict: true})
 	if werr == nil && gerr != nil {
+		if !isStrictBuiltinTypeError(gerr) {
+			t.Errorf("%s: topdown answered but the interpreter failed with something other than a strict builtin type error: %v", c.name, gerr)
+			return true
+		}
+		t.Logf("handed back to topdown: %s: %v", c.name, gerr)
 		checkTapeParity(t, prog, c, got, gerr)
 		return true
 	}
@@ -244,4 +261,25 @@ func TestAdobeFuzzTimed(t *testing.T) {
 	}
 	wg.Wait()
 	t.Logf("ADOBEFUZZ seed=%d seconds=%d execs=%d handed_back=%d mismatches=%v", seed, secs, execs.Load(), handedBack.Load(), t.Failed())
+}
+
+// The fall-back exception is exactly strict builtin type errors, nothing wider.
+func TestFallBackAcceptsOnlyStrictBuiltinTypeErrors(t *testing.T) {
+	typeErr := &topdown.Error{Code: topdown.TypeErr, Message: "object.get: operand 1 must be object but got number"}
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"a strict builtin type error":                 {typeErr, true},
+		"one wrapped with context":                    {fmt.Errorf("evaluating: %w", typeErr), true},
+		"a conflict":                                  {&topdown.Error{Code: topdown.ConflictErr, Message: "complete rules must not produce multiple outputs"}, false},
+		"an internal error":                           {&topdown.Error{Code: topdown.InternalErr, Message: "boom"}, false},
+		"a plain error":                               {errors.New("something else"), false},
+		"the unsupported-at-runtime sentinel (panic)": {fmt.Errorf("%w: panic: boom", ErrUnsupportedAtRuntime), false},
+		"cancellation":                                {context.Canceled, false},
+	} {
+		if got := isStrictBuiltinTypeError(tc.err); got != tc.want {
+			t.Errorf("%s: isStrictBuiltinTypeError = %v, want %v", name, got, tc.want)
+		}
+	}
 }
