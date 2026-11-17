@@ -299,7 +299,13 @@ func (a *Attestor) limitWorkdir() string {
 	if a.traceAbsWorkdir == "" {
 		return ""
 	}
-	return strings.TrimRight(inclusionproof.NormalizePath(pathenc.Recorded(a.traceAbsWorkdir)), "/")
+	w := strings.TrimRight(inclusionproof.NormalizePath(pathenc.Recorded(a.traceAbsWorkdir)), "/")
+	if w == "" {
+		// The filesystem root trims to nothing, which is the walk-mode sentinel: keep it as "/" so a traced
+		// build started at / is still protected from an exclude that would drop its own output.
+		return "/"
+	}
+	return w
 }
 
 // neededContributors returns the shortest prefix of the (count-descending)
