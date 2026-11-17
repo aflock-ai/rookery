@@ -401,6 +401,7 @@ func pruneBornHooks(spec *ebpf.CollectionSpec, funcArgs func(name string) (int, 
 // attached; pruned is pruneBornHooks's result.
 func (c *Consumer) attachBornLedger(coll *ebpf.Collection, sfo, perm *ebpf.Program, sfoErr, permErr error, pruned map[string]string) {
 	c.born, c.bornStats = coll.Maps["born"], coll.Maps["born_stats"]
+	c.unreadFiles = coll.Maps["unread_files"]
 	c.bornProgs = map[string]*ebpf.Program{}
 	c.bornWhy = map[string]string{}
 	c.bornSatisfied = map[string]bool{}

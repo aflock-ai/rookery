@@ -613,6 +613,8 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 					recordEBPFWritePermission(pctx, secEv, openByInode[ebpfInode{dev: secEv.Dev, ino: secEv.Args[3], gen: secEv.Gen}])
 				case ebpf.SecWrote:
 					recordEBPFWrote(pctx, secEv)
+				case ebpf.SecUnread:
+					recordEBPFUnread(pctx, secEv)
 				case ebpfSecMmap:
 					recordEBPFMappedWrite(pctx, secEv)
 					resolvedPaths = fdResolvedPaths{Primary: mmapPath(secEv, openAt, openByInode)}
@@ -956,6 +958,16 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// have ended), the tree is dead, and the ledger's maps and the hooks'
 	// miss counts are still live.
 	r.writersCapture = applyWriterVerdicts(pctx.processes, consumer.WritersCapture(), consumer.BornClean)
+	// The unread reports are evidence only while every marking hook ran on
+	// every call; otherwise none is kept, and no open is marked unread.
+	if ok, why := consumer.UnreadObserved(); ok {
+		r.unreadReleases = pctx.unreadReleases
+	} else {
+		r.unreadUnobserved = why
+		if len(pctx.unreadReleases) > 0 {
+			log.Debugf("(ebpf) %d unread-open reports dropped: %s", len(pctx.unreadReleases), why)
+		}
+	}
 	if !r.ebpfSendHookAttached {
 		recordSendHookMissing(pctx)
 	}
@@ -3182,4 +3194,20 @@ func openCaptureDiagnosticsFrom(oc ebpf.OpenCapture, cnt ebpf.OpenCaptureCounter
 		d.TriedAndFailed = append(d.TriedAndFailed, OpenCaptureAttempt{Rank: a.Rank, Mechanism: a.Mechanism, Reason: a.Reason})
 	}
 	return d
+}
+
+// recordEBPFUnread keeps one open the kernel reported released unread
+// (ebpf.SecUnread), keyed as openOrder names the open: its thread, its
+// record's kernel time and its file.
+func recordEBPFUnread(pctx *ptraceContext, ev *ebpf.SecurityEvent) {
+	k := unreadRelease{tid: int(ev.Args[0]), ts: ev.Args[2], id: fileID{dev: ev.Dev, ino: ev.Args[3], gen: ev.Gen}}
+	if k.id.ino == 0 || k.ts == 0 {
+		return
+	}
+	pctx.mu.Lock()
+	defer pctx.mu.Unlock()
+	if pctx.unreadReleases == nil {
+		pctx.unreadReleases = map[unreadRelease]bool{}
+	}
+	pctx.unreadReleases[k] = true
 }

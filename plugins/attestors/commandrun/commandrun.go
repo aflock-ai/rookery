@@ -1273,6 +1273,12 @@ type UnhashedOpen struct {
 	// device and inode number alone (a generation unknown on one side), which
 	// a reuse of the number could fool. Empty on an open not credited.
 	WriterCredit string `json:"writerCredit,omitempty"`
+	// Unread: a path-replaced open whose every read-intent open by this
+	// process the eBPF tracer saw released with no read, mapping, clone or
+	// ioctl through it, by any task (unread_open.go). The process took no
+	// byte of the file through those opens, so the digest it lacks would have
+	// stood for nothing it read. False where not proven.
+	Unread bool `json:"unread,omitempty"`
 	// writer is the born ledger's view of the open (writer_verdict.go); the
 	// verdict it feeds is in Reason and diagnostics.capture.writers.
 	writer writerSnapshot
@@ -2679,6 +2685,13 @@ type CommandRun struct {
 	// writersCapture: the born ledger's health and verdicts, taken before
 	// the programs detached (applyWriterVerdicts); nil on the ptrace path.
 	writersCapture *WritersDiagnostics
+	// unreadReleases: the opens the eBPF tracer saw released unread, kept
+	// only when it observed every marking hook (markUnreadOpens); nil on
+	// every other backend.
+	unreadReleases map[unreadRelease]bool
+	// unreadUnobserved: why the eBPF tracer kept no unread reports (the
+	// consumer's UnreadObserved reason); empty when it kept them.
+	unreadUnobserved string
 
 	// execImagesUnnamed: eBPF descriptor execs whose image had no kernel name.
 	execImagesUnnamed uint64
@@ -5415,6 +5428,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		// reader's one digest of it stands for one of them (multi_file.go).
 		// After the merge, so its promotion of unhashed opens cannot undo it.
 		markMultiFileReads(r.Processes, multiFilePaths(r.Processes, fanMulti), fanotifyReuse{paths: fanReused, numbers: fanReusedNumbers, overflow: fanOverflow, bound: fanBound})
+		markUnreadOpens(r.Processes, r.unreadReleases)
 		finalizeBuildWrittenReads(r.Processes)
 		r.overhead.detached = time.Now()
 

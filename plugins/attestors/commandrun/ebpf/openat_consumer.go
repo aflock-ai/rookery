@@ -524,6 +524,12 @@ type Consumer struct {
 	// wroteHooks are the write-path fexit programs that attached
 	// (WriteHookPrograms); each reports the file its call wrote bytes to.
 	wroteHooks []string
+	// mmapViaVM: kprobe/vm_mmap_pgoff attached, the probe every mapping of
+	// a file passes, whose struct file the unread marks read (UnreadObserved).
+	mmapViaVM bool
+	// unreadFiles is the loaded object's unread_files map: nil on an object
+	// that tracks no unread opens, which then reports none (UnreadObserved).
+	unreadFiles *ebpf.Map
 	// openHooks are the open-family entry symbols whose entry probe attached
 	// (OpenHooksAttached).
 	openHooks []string
@@ -1183,6 +1189,7 @@ func Open() (*Consumer, error) {
 			c.sendHook = true
 		}
 		if progName == "kprobe_vm_mmap_pgoff" {
+			c.mmapViaVM = true
 			// The sys_mmap entry probe now only marks the call; the
 			// file is read where mmap holds it (#15576).
 			if m, ok := coll.Maps["mmap_via_vm"]; ok {
@@ -2670,7 +2677,7 @@ func decodeSecurityEvent(raw []byte) (*SecurityEvent, error) {
 	for i := 0; i < 4; i++ {
 		ev.Args[i] = binary.LittleEndian.Uint64(raw[argsOff+i*8:])
 	}
-	if ev.SyscallNr == SecWritePerm || ev.SyscallNr == SecWrote {
+	if ev.SyscallNr == SecWritePerm || ev.SyscallNr == SecWrote || ev.SyscallNr == SecUnread {
 		// Same inode-lifetime layout as an mmap event; the BPF side always
 		// read the identity from the struct file the kernel is checking.
 		ev.Gen = uint32(ev.Args[1] >> 32)

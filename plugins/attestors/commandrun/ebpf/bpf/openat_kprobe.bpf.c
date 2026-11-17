@@ -1285,6 +1285,135 @@ fan_open_take(__u32 nspid, __u64 ino, __u32 dev, __u64 entry_ts)
     return seq;
 }
 
+// ───── unread opens: a read-intent open nothing read through ─────
+// lld's unlinkAsync opens the previous output at its -o path O_RDONLY,
+// unlinks the name and closes the descriptor on another thread, never
+// reading it. Userspace can say such an open gave its process no byte only if
+// the kernel saw every way a byte can leave an open file description. Each
+// passes a hook that is handed the struct file: rw_verify_area's
+// security_file_permission(MAY_READ) for read, readv, pread, splice,
+// sendfile, copy_file_range, io_uring reads and kernel_read;
+// vm_mmap_pgoff for a mapping; vfs_clone_file_range for a FICLONE source
+// (remap_verify_area stopped asking the LSM hook in 6.8); and
+// security_file_ioctl for any ioctl. So a traced task's read-intent open is
+// tracked by its struct file from security_file_open, which runs before the
+// descriptor exists (no thread can read through it unseen), to __fput, where
+// its last reference drops; any of those hooks marks it, whichever task
+// calls; and __fput reports it only if unmarked (CILOCK_SEC_UNREAD). The
+// open's exit binds the entry to the open's own record (its thread and time),
+// only when the descriptor it returns holds the very file this thread's
+// security_file_open tracked last, so a dup2 racing the exit binds nothing.
+// Every failure (a full map, a missed hook, a dropped event) loses a report
+// and never makes one.
+#define CILOCK_SEC_UNREAD     119
+#define CILOCK_FMODE_READ     0x1
+#define CILOCK_MAY_READ       0x4
+#define CILOCK_FMODE_NOACCT   (1U << 29) // FMODE_NOACCOUNT: a stacked fs's backing file
+struct unread_val {
+    __u64 task;    // the opening task, until the open's exit binds the entry
+    __u64 ts;      // the open record's hdr.timestamp_ns; 0 until bound
+    __u64 ino;
+    __u32 dev;     // the kernel's s_dev (MKDEV encoding)
+    __u32 gen;
+    __u32 tid;     // the open record's hdr.pid
+    __u32 touched; // read, mapped, cloned from or ioctl'd through
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __uint(max_entries, 65536);
+    __type(key, __u64); // struct file *
+    __type(value, struct unread_val);
+} unread_files SEC(".maps");
+// unread_pending: the file this task's security_file_open tracked last, for
+// the open's exit to bind (keyed by struct task_struct *).
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __uint(max_entries, 16384);
+    __type(key, __u64);
+    __type(value, __u64);
+} unread_pending SEC(".maps");
+
+// unread_track starts tracking file, opened by the current task, when that
+// task is the build's and the open can read a regular file.
+static __always_inline void
+unread_track(struct file *file)
+{
+    __u32 zero = 0;
+    __u32 *self_tgid = bpf_map_lookup_elem(&root_parent_tgid, &zero);
+    if (self_tgid && *self_tgid != 0 && (__u32)(bpf_get_current_pid_tgid() >> 32) == *self_tgid)
+        return;
+    if (!task_is_watched()) return;
+    __u32 mode = BPF_CORE_READ(file, f_mode);
+    if (!(mode & CILOCK_FMODE_READ) || (mode & CILOCK_FMODE_NOACCT)) return;
+    struct inode *inode = BPF_CORE_READ(file, f_inode);
+    if (!inode || (BPF_CORE_READ(inode, i_mode) & 0170000) != 0100000) return;
+    __u64 task = (__u64)bpf_get_current_task_btf();
+    __u64 key = (__u64)file;
+    struct unread_val v = {
+        .task = task,
+        .ino  = BPF_CORE_READ(inode, i_ino),
+        .dev  = (__u32)BPF_CORE_READ(inode, i_sb, s_dev),
+        .gen  = (__u32)BPF_CORE_READ(inode, i_generation),
+    };
+    if (!map_op_failed(bpf_map_update_elem(&unread_files, &key, &v, BPF_ANY)))
+        bpf_map_update_elem(&unread_pending, &task, &key, BPF_ANY);
+}
+
+// unread_touch marks file read through, if it is tracked.
+static __always_inline void
+unread_touch(struct file *file)
+{
+    __u64 key = (__u64)file;
+    struct unread_val *v = bpf_map_lookup_elem(&unread_files, &key);
+    if (v) v->touched = 1;
+}
+
+// unread_bind ties the current task's tracked open to the record the open's
+// exit emits, when the descriptor holds the file security_file_open tracked.
+static __always_inline void
+unread_bind(struct file *file, __u64 ts, __u32 tid)
+{
+    __u64 task = (__u64)bpf_get_current_task_btf();
+    __u64 *pending = bpf_map_lookup_elem(&unread_pending, &task);
+    if (!pending) return;
+    __u64 key = *pending;
+    bpf_map_delete_elem(&unread_pending, &task);
+    if (key != (__u64)file) return;
+    struct unread_val *v = bpf_map_lookup_elem(&unread_files, &key);
+    if (v && v->task == task && v->ts == 0) {
+        v->tid = tid;
+        v->ts = ts;
+    }
+}
+
+// unread_release ends file's tracking at its last reference and reports a
+// bound open nothing read through.
+static __always_inline void
+unread_release(struct file *file)
+{
+    __u64 key = (__u64)file;
+    struct unread_val *v = bpf_map_lookup_elem(&unread_files, &key);
+    if (!v) return;
+    struct unread_val c = *v;
+    bpf_map_delete_elem(&unread_files, &key);
+    if (c.ts == 0 || c.touched) return;
+    __u32 cur_pid, cur_tgid, cur_ppid;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
+    struct security_event ev = {};
+    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid);
+    ev.syscall_nr = CILOCK_SEC_UNREAD;
+    ev._pad = c.dev;
+    ev.args[0] = c.tid;
+    ev.args[1] = (__u64)c.gen << 32; // CILOCK_SEC_WRITE_PERM's identity layout
+    ev.args[2] = c.ts;
+    ev.args[3] = c.ino;
+    bpf_get_current_comm(ev.comm, sizeof(ev.comm));
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_WRITE);
+}
+
 // open_fill_emit finishes an openat_event whose header, dirfd, flags, comm and
 // user path are already set, then emits it. The kretprobe (stash entry) and the
 // fexit / sys_exit paths (scratch slot) both end here, so the inode identity,
@@ -1324,6 +1453,7 @@ open_fill_emit(struct openat_event *ev, long ret, int o_path_rule, __u64 entry_t
                 if (BPF_CORE_READ(file, f_mode) & 0x100000)
                     ev->pad |= OPEN_CREATED;
             }
+            unread_bind(file, ev->hdr.timestamp_ns, ev->hdr.pid);
             struct dpath_key k = {
                 .task = (__u64)task,
                 .file = (__u64)file,
@@ -3541,6 +3671,7 @@ static __always_inline void born_on_write(struct file *file, int how);
 static __always_inline int
 file_permission_hook(struct file *file, int mask)
 {
+    if (mask & CILOCK_MAY_READ) unread_touch(file);
     if ((mask & (MAY_WRITE_MASK | MAY_APPEND_MASK)) == 0) return 0;
     // Every task: the born ledger's taint for a write by a task outside the
     // build, through any descriptor (born_on_write, below).
@@ -4116,6 +4247,7 @@ int BPF_PROG(fexit_do_truncate, void *idmap, struct dentry *dentry, loff_t lengt
 SEC("fexit/vfs_clone_file_range")
 int BPF_PROG(fexit_vfs_clone_file_range, struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out, loff_t len, unsigned int remap_flags, loff_t ret)
 {
+    unread_touch(file_in);
     emit_wrote(file_out, ret, WROTE_CLONE);
     return 0;
 }
@@ -4173,7 +4305,21 @@ CILOCK_WROTE_SESSION(ksession_do_splice_direct, do_splice_direct, 3, WROTE_SPLIC
 CILOCK_WROTE_SESSION(ksession_do_splice, do_splice, 3, WROTE_SPLICE)
 CILOCK_WROTE_SESSION(ksession_vfs_iter_write, vfs_iter_write, 1, WROTE_ITER_WRITE)
 CILOCK_WROTE_SESSION(ksession_backing_file_write_iter, backing_file_write_iter, 1, WROTE_BACKING)
-CILOCK_WROTE_SESSION(ksession_vfs_clone_file_range, vfs_clone_file_range, 3, WROTE_CLONE)
+
+// The clone twin also marks the source read (unread_touch) at its entry.
+SEC("kprobe.session/vfs_clone_file_range")
+int ksession_vfs_clone_file_range(struct pt_regs *ctx)
+{
+    __u64 *cookie = bpf_session_cookie(ctx);
+    if (!cookie) return 1;
+    if (!bpf_session_is_return(ctx)) {
+        unread_touch((struct file *)PT_REGS_PARM1(ctx));
+        *cookie = (__u64)PT_REGS_PARM3(ctx);
+        return 0;
+    }
+    emit_wrote((struct file *)*cookie, (long)PT_REGS_RC(ctx), WROTE_CLONE);
+    return 0;
+}
 
 // truncation's twins: notify_change's verdict as a kprobe at its entry, and
 // do_truncate as a session whose entry keeps the dentry. The return has no
@@ -4240,6 +4386,7 @@ int ksession_vfs_fallocate(struct pt_regs *ctx)
 SEC("kprobe/vm_mmap_pgoff")
 int BPF_KPROBE(kprobe_vm_mmap_pgoff, struct file *file)
 {
+    if (file) unread_touch(file);
     __u32 tid = (__u32)(bpf_get_current_pid_tgid() & 0xffffffff);
     struct mmap_call *call = bpf_map_lookup_elem(&mmap_syscall, &tid);
     if (!call) return 0; // the kernel's own mapping (execve), not a tracee mmap
@@ -4858,6 +5005,7 @@ closer_note(struct closer_key *k, int build)
 static __always_inline int
 fput_hook(struct file *file)
 {
+    if (file) unread_release(file);
     if (!file || !(BPF_CORE_READ(file, f_mode) & CILOCK_FMODE_WRITE))
         return 0;
     struct inode *inode = BPF_CORE_READ(file, f_inode);
@@ -5620,6 +5768,7 @@ int BPF_PROG(fentry_security_file_truncate, struct file *file)
 static __always_inline void
 born_on_ioctl(struct file *file, unsigned int cmd)
 {
+    unread_touch(file);
     if (cmd != CILOCK_FS_IOC_SETVERSION && cmd != CILOCK_FS_IOC32_SETVERSION &&
         cmd != CILOCK_EXT4_IOC_SETVERSION && cmd != CILOCK_EXT4_IOC32_SETVERSION)
         return;
@@ -5751,6 +5900,7 @@ sfo_core(struct file *file)
     // kretprobe rank's stash entry, else the fexit / sys_exit ranks' window.
     __u32 *born_pad = s ? &s->pad : ((inf && (inf->marks & INFLIGHT_OPEN)) ? &inf->born : NULL);
     born_on_open(file, born_pad);
+    unread_track(file);
     return 1;
 }
 

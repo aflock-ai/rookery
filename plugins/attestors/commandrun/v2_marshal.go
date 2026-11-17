@@ -206,6 +206,9 @@ type V02UnhashedOpen struct {
 	// WriterCredit is UnhashedOpen's: how the born ledger credited a
 	// build-written open ("generation" or "number"); absent on any other.
 	WriterCredit string `json:"writerCredit,omitempty"`
+	// Unread is UnhashedOpen's: every read open the entry stands for was
+	// released unread (eBPF only; absent when not proven).
+	Unread bool `json:"unread,omitempty"`
 }
 
 // V02ReadEvent is one open that reads (ReadEvent) with its path interned.
@@ -517,7 +520,7 @@ func (in *v02Interner) unhashedOpens(u []UnhashedOpen) []V02UnhashedOpen {
 	out := make([]V02UnhashedOpen, 0, len(u))
 	for _, e := range u {
 		out = append(out, V02UnhashedOpen{PathID: in.path(e.Path), Reason: e.Reason, Dev: e.Dev, Ino: e.Ino, Created: e.Created,
-			Gen: e.Gen, OpenNs: openSinceOrigin(e.OpenNs, in.origin), WriterCredit: e.WriterCredit})
+			Gen: e.Gen, OpenNs: openSinceOrigin(e.OpenNs, in.origin), WriterCredit: e.WriterCredit, Unread: e.Unread})
 	}
 	return out
 }
@@ -683,7 +686,7 @@ func (d v02Deinterner) unhashedOpens(refs []V02UnhashedOpen) []UnhashedOpen {
 	out := make([]UnhashedOpen, 0, len(refs))
 	for _, r := range refs {
 		out = append(out, UnhashedOpen{Path: d.path(r.PathID), Reason: r.Reason, Dev: r.Dev, Ino: r.Ino, Created: r.Created, Gen: r.Gen, OpenNs: r.OpenNs,
-			WriterCredit: r.WriterCredit})
+			WriterCredit: r.WriterCredit, Unread: r.Unread})
 	}
 	return out
 }

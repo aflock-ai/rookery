@@ -208,6 +208,10 @@ type ptraceContext struct {
 	// descriptor the tracer could not name: the read is real and its file
 	// is unknown (#15576).
 	ebpfMmapsUnnamed uint64
+	// unreadReleases are the opens the eBPF tracer reported released unread
+	// (ebpf.SecUnread), by opening thread, open time and file
+	// (markUnreadOpens).
+	unreadReleases map[unreadRelease]bool
 	// unnamedMoves: the destinations the kernel's hook read for renames and
 	// links it could not name (recordEBPFFileOp). TraceOutputs looks there,
 	// once the build has exited, for the file the build wrote.
