@@ -18,6 +18,8 @@ The adversary is whoever controls the agent process, including the agent and
 its model harness (contract Appendix B). Evidence items are Booleans a
 verifier checks ("the item verified"); Unknown is `false`.
 -/
+import NonVacuity
+
 
 namespace CiProvenance
 
@@ -128,7 +130,7 @@ structure Adversary where
 /-- ALPS 1 today rests on this: the harness reports what really happened and
 runs the genuine CI/lock. It is a hypothesis about the harness, never
 something evidence can establish. -/
-def HarnessFaithful (adv : Adversary) (t : Facts) : Prop := adv.claim = t
+@[hypothesis] def HarnessFaithful (adv : Adversary) (t : Facts) : Prop := adv.claim = t
 
 /-- What the verifier reads. -/
 structure Evidence where

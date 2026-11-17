@@ -16,6 +16,7 @@ import CilockPolicy.TrustCounterexamples
 import CilockPolicy.TrustProofs
 import CilockPolicy.Order
 import CilockPolicy.LinkingOptions
+import NonVacuity
 
 namespace CilockPolicy.NonVacuity
 open CilockPolicy CilockPolicy.Fixtures CilockPolicy.TrustCounterexamples
@@ -53,7 +54,7 @@ theorem unscoped_tsaNotFuture_refuted :
 
 /-- `policy_sound`'s hypotheses are jointly satisfiable for a certificate
     policy with a TSA, so its conclusion is not vacuously true there. -/
-theorem assumptions_inhabited :
+@[witness Assumptions] theorem assumptions_inhabited :
     ∃ E, latePol.tsas ≠ [] ∧ verifyFixed rego regoExt .enforce latePol opts E = true ∧
       Nonempty (Assumptions latePol opts E) :=
   ⟨[goodEnv], certificate_policy_passes.1, certificate_policy_passes.2, ⟨goodAssumptions⟩⟩
@@ -73,7 +74,7 @@ theorem monoPol_passes :
 /-- The fixture Rego reads `input.steps` only through `any`, so it is blind
     to the order of each list: `RegoPermInvariant` is satisfiable by a Rego
     that reads its context, not only by a constant. -/
-theorem rego_permInvariant_inhabited : RegoPermInvariant rego := by
+@[witness RegoPermInvariant] theorem rego_permInvariant_inhabited : RegoPermInvariant rego := by
   intro g a c c' ⟨_, hs⟩
   have key : ∀ (l l' : List (String × List Collection)),
       SimL (fun (x y : String × List Collection) => x.1 = y.1 ∧ x.2.Perm y.2) l l' →
@@ -107,7 +108,7 @@ where
 /-- `hardening_monotone`, `sigFresh_monotone` and `slsa_monotone` hold their
     shape hypotheses of a policy the verdict passes under the stricter
     setting, so the weaker setting passing is a conclusion, not a vacuity. -/
-theorem monotone_inhabited :
+@[witness Monotone MonotoneTs] theorem monotone_inhabited :
     Monotone monoPol opts ∧ MonotoneTs monoPol opts ∧ Hardening.le .warn .enforce ∧
       verifyAsBuilt rego regoExt .enforce monoPol opts [monoEnv] = true ∧
       verifyAsBuilt rego regoExt .warn monoPol opts [monoEnv] = true := by
@@ -120,7 +121,7 @@ theorem monotone_inhabited :
 /-- `flood_resistant_asBuilt`: junk is a non-empty list that really is junk to
     this policy, and the verdict on the flooded evidence is the passing
     verdict of the clean evidence. -/
-theorem flood_inhabited :
+@[witness Junk] theorem flood_inhabited :
     Junk .enforce monoPol opts junkEnv ∧
       verifyAsBuilt rego regoExt .enforce monoPol opts ([monoEnv] ++ [junkEnv]) = true := by
   refine ⟨by unfold Junk; decide, ?_⟩

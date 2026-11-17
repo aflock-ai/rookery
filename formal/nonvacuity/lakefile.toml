@@ -1,0 +1,12 @@
+name = "nonvacuity"
+version = "0.1.0"
+defaultTargets = ["NonVacuity", "nonvacuity"]
+
+[[lean_lib]]
+name = "NonVacuity"
+roots = ["NonVacuity", "NonVacuity.Good", "NonVacuity.Negative", "NonVacuity.Audit", "NonVacuity.Hidden", "NonVacuity.Outside", "NonVacuity.ExtHyp", "NonVacuity.FakeExt"]
+
+[[lean_exe]]
+name = "nonvacuity"
+root = "NonVacuityMain"
+supportInterpreter = true

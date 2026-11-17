@@ -1,3 +1,5 @@
+import NonVacuity
+
 /-!
 # SLSA Build L3 through an isolated provenance workflow
 
@@ -194,7 +196,7 @@ def Issued (w : World) (c : Cert) : Prop :=
 
 /-- The evidence can be produced in world `w`: every certificate in it
 was issued for a job GitHub ran, or by a compromised CA. -/
-def Producible (w : World) (e : Evidence) : Prop :=
+@[hypothesis] def Producible (w : World) (e : Evidence) : Prop :=
   Issued w e.signer ∧ ∀ b ∈ e.builds, Issued w b.cert
 
 /-- A job the adversary controls: anything other than the pinned workflow
@@ -206,11 +208,11 @@ def controlled (pol : Policy) (j : Job) : Bool :=
 /-! ## Assumptions, named -/
 
 /-- The CA of every root the policy trusts issues only for real jobs. -/
-def RootsHonest (w : World) (pol : Policy) : Prop :=
+@[hypothesis] def RootsHonest (w : World) (pol : Policy) : Prop :=
   ∀ r ∈ pol.roots, w.compromised r = false
 
 /-- GitHub's event semantics: a writer-only event is never outsider-triggered. -/
-def GithubEvents (w : World) : Prop :=
+@[hypothesis] def GithubEvents (w : World) : Prop :=
   ∀ j ∈ w.jobs, j.claims.event.allowed = true → j.outsiderTriggered = false
 
 /-! ## The main theorem -/
@@ -497,7 +499,7 @@ says yes: the trusted root is honest, writer-only events are not outsider
 triggered, the evidence is producible, and the verifier accepts it. With
 `pull_request_target_accepted` and `other_repo_reaches_l3` (accepted by a weaker
 verifier, refused by `l3Accept`) the conclusion is not trivially true either. -/
-theorem l3_hypotheses_inhabited :
+@[witness RootsHonest GithubEvents Producible] theorem l3_hypotheses_inhabited :
     RootsHonest (honestWorld []) pol ∧ GithubEvents (honestWorld []) ∧
       Producible (honestWorld []) honestEvidence ∧ l3Accept pol honestEvidence = true := by
   refine ⟨?_, ?_, honest_world_producible, honest_accepted⟩

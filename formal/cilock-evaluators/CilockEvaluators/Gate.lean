@@ -19,6 +19,7 @@
 -/
 import CilockEvaluators.Rego
 import CilockEvaluators.Ai
+import NonVacuity
 
 namespace CilockEvaluators.Gate
 
@@ -444,12 +445,12 @@ theorem optional_external_rego_deadline_is_refusal :
 
 /-! ## The instantiated statement: the real evaluators plugged in -/
 
-/-- @hypothesis The evaluators are the modelled ones: Rego is `Rego.eval` over the
+/-- The evaluators are the modelled ones: Rego is `Rego.eval` over the
 attestation's modules under some OPA run, AI is `Ai.gate` over the
 attestation's AI policies under some provider outcome. No premise on the
 provider: `EvaluateAIPolicyWithProvider` enforces the provider contract
 itself (`Ai.checked_contract`, #9873). -/
-structure RealEvaluators (ev : Evaluators) : Prop where
+@[hypothesis] structure RealEvaluators (ev : Evaluators) : Prop where
   rego : ∀ a e, ∃ rd run, ev.rego a e = Rego.eval rd e.rego run ∧
     (ev.rego a e = .pass → e.rego = [] ∨ ∀ m ∈ e.rego, run.deny m.pkg = .collection 0)
   ai : ∀ a e, ∃ out, ev.ai a e = Ai.gate e.ai out ∧
@@ -525,7 +526,7 @@ def realColl : Collection := ⟨"build", false, [⟨1, "t"⟩]⟩
 /-- `evaluators_fail_closed` is not vacuous: `RealEvaluators` holds of two
 evaluator pairs, the gate passes under the clean run, and refuses under the
 denying one. -/
-theorem realEvaluators_inhabited :
+@[witness RealEvaluators] theorem realEvaluators_inhabited :
     RealEvaluators (realEv cleanRun) ∧ RealEvaluators (realEv denyRun) ∧
       gate (realEv cleanRun) realStep realColl = .passed ∧
       gate (realEv denyRun) realStep realColl ≠ .passed :=

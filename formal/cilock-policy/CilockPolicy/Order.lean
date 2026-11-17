@@ -14,6 +14,7 @@
   -- cite: attestation/source/memory.go:85-87 sha256:9c3f0ac460d94fbf85a0b217369e3809ac787a24c629bf6256c469a84042e57d
 -/
 import CilockPolicy.LinkingOptions
+import NonVacuity
 
 namespace CilockPolicy
 
@@ -39,7 +40,7 @@ def CtxSim (c c' : Ctx) : Prop :=
 /-- The Rego engine reads `input.steps` in an order-blind way:
     contexts that differ only by a permutation of each step's list get the
     same answer. -/
-def RegoPermInvariant (rego : Rego) : Prop :=
+@[hypothesis] def RegoPermInvariant (rego : Rego) : Prop :=
   ∀ g a c c', CtxSim c c' → rego g a c = rego g a c'
 
 variable {E E' : List Envelope}

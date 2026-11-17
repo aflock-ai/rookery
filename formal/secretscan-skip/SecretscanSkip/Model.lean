@@ -16,6 +16,8 @@
   relation the operating system and git impose. The theorems then say what a
   skip implies about the ground truth.
 -/
+import NonVacuity
+
 
 namespace SecretscanSkip
 
@@ -71,7 +73,7 @@ structure Facts where
     real file: with no symlink along the path and no submodule boundary above
     it, they are the same name in the same repository, so git answers the same
     for both. -/
-def WellFormed (f : Facts) : Prop :=
+@[hypothesis] def WellFormed (f : Facts) : Prop :=
   f.parentSymlink = false → f.finalSymlink = false → f.underGitlink = false →
     f.nestedRepo = false → f.spelledTracked = f.tracked
 

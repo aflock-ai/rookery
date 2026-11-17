@@ -308,7 +308,7 @@ structure World where
   /-- The candidates a verify in this world is actually handed. -/
   presented : Candidate → Prop
 
-/-- @hypothesis The trust assumptions, named and separate from every definition.
+/-- The trust assumptions, named and separate from every definition.
 
 * `unforgeable`: for a candidate the verify is handed, a verified DSSE
   signature (Fulcio chain + TSA, or a pinned key) means `signer` produced
@@ -325,15 +325,15 @@ AI provider honesty is NOT assumed anywhere: the AI side is modelled as
 fail-closed on every answer shape (Ai.lean), and `Ai.Contract`, once a
 premise about the in-process provider code, is now enforced by
 `EvaluateAIPolicyWithProvider` for any provider (`Ai.checked_contract`). -/
-structure Assumptions (hash : String → Digest) (W : World) (allowed : VerifierIdentity → Bool) : Prop where
+@[hypothesis] structure Assumptions (hash : String → Digest) (W : World) (allowed : VerifierIdentity → Bool) : Prop where
   unforgeable : ∀ c : Candidate, W.presented c → c.sigOk = true → W.produced c.signer c.vsa
   honestVerifier : ∀ id v, allowed id = true → W.produced id v → ∃ r, emit hash r = some v
   digestInjective : ∀ p q, hash p = hash q → p = q
 
-/-- @hypothesis The consumer's Rego admits a VSA only when it reports PASSED, names
+/-- The consumer's Rego admits a VSA only when it reports PASSED, names
 exactly the expected policy digest, and was produced inside the freshness
 window ending at the consumer's `now`. -/
-def ExactPolicyRego (consumer : Vsa → Verdict) (expected : PolicyDigest) (now window : Timestamp) : Prop :=
+@[hypothesis] def ExactPolicyRego (consumer : Vsa → Verdict) (expected : PolicyDigest) (now window : Timestamp) : Prop :=
   ∀ v, consumer v = .pass →
     v.result = .passed ∧ v.policyDigest = expected ∧ v.timeVerified ≤ now ∧ now ≤ v.timeVerified + window
 
@@ -646,10 +646,10 @@ theorem unscoped_assumptions_unsatisfiable (hash : String → Digest)
 
 /-- `Assumptions` is inhabited, on the world every `*_inhabited` theorem above
 uses. -/
-theorem assumptions_inhabited : Assumptions witHash witWorld allowedCi := witAssumptions
+@[witness Assumptions] theorem assumptions_inhabited : Assumptions witHash witWorld allowedCi := witAssumptions
 
 /-- `ExactPolicyRego` is inhabited by a consumer that also admits something. -/
-theorem exactPolicyRego_inhabited : ExactPolicyRego exactRego (witHash "policy") 100 3600 :=
+@[witness ExactPolicyRego] theorem exactPolicyRego_inhabited : ExactPolicyRego exactRego (witHash "policy") 100 3600 :=
   exactRego_exact
 
 end Witness

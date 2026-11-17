@@ -2,6 +2,7 @@
   SecretscanSkip.Theorems: what a skip implies about the file itself.
 -/
 import SecretscanSkip.Model
+import NonVacuity
 
 namespace SecretscanSkip
 
@@ -270,7 +271,7 @@ theorem round0_breaks_untracked :
 /-- `skip_implies_untracked` and `tracked_never_skipped` are not vacuous:
 `WellFormed` holds of a skipped file (cilock's own stream), and of a tracked
 file with the same shape that is NOT skipped. -/
-theorem wellFormed_inhabited :
+@[witness WellFormed] theorem wellFormed_inhabited :
     WellFormed recordedOwnStream ∧ skip recordedOwnStream = true ∧
       recordedOwnStream.tracked = false ∧
       WellFormed { recordedOwnStream with tracked := true, spelledTracked := true } ∧

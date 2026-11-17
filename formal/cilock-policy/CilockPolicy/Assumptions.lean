@@ -14,13 +14,14 @@
   cilock-generic: no tenant, platform or product concept appears.
 -/
 import CilockPolicy.Verify
+import NonVacuity
 
 namespace CilockPolicy
 
 /-- The world facts the verdict is about, and the hypotheses that connect the
     verifier's observations on evidence `E` to them, for one policy and one
     verify clock. -/
-structure Assumptions (p : Policy) (o : Options) (E : List Envelope) where
+@[hypothesis] structure Assumptions (p : Policy) (o : Options) (E : List Envelope) where
   /-- The holder of key `k` signed this collection. -/
   signed : KeyId → Collection → Prop
   /-- The signature existed at this time. -/

@@ -8,3 +8,7 @@ name = "SecretscanSkip"
 [[lean_exe]]
 name = "secretscan-skip-oracle"
 root = "OracleMain"
+
+[[require]]
+name = "nonvacuity"
+path = "../nonvacuity"

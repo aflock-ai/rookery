@@ -8,3 +8,7 @@ name = "CilockEvaluators"
 [[lean_exe]]
 name = "cilock-evaluators-oracle"
 root = "OracleMain"
+
+[[require]]
+name = "nonvacuity"
+path = "../nonvacuity"

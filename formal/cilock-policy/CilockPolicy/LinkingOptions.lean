@@ -4,6 +4,7 @@
 -/
 import CilockPolicy.Linking
 import CilockPolicy.Vacuity
+import NonVacuity
 
 namespace CilockPolicy
 
@@ -135,7 +136,7 @@ theorem lazy_eq_eager (rego : Rego) (regoExt : RegoExt) (h : Hardening) (p : Pol
 
 /-- The shapes whose verdict is monotone in each step's candidate set: no
     attestationsFrom, no externalFrom, no timestamp constraint, no fan-out. -/
-def Monotone (p : Policy) (o : Options) : Prop :=
+@[hypothesis] def Monotone (p : Policy) (o : Options) : Prop :=
   NoAttFrom p ∧ (∀ s ∈ p.steps, s.externalFrom = [] ∧ s.tsc = none) ∧ o.maxFanout = 0
 
 /-- A candidate set shrinks when triage only refuses: the part of
@@ -216,7 +217,7 @@ theorem externalOk_mono {regoExt : RegoExt} {g h : Hardening} (hle : Hardening.l
     timestamp constraint allowed: no attestationsFrom, no externalFrom, no
     fan-out. (`Monotone` also forbids a timestamp constraint, which a flag that
     changes which functionaries match can turn around.) -/
-def MonotoneTs (p : Policy) (o : Options) : Prop :=
+@[hypothesis] def MonotoneTs (p : Policy) (o : Options) : Prop :=
   NoAttFrom p ∧ (∀ s ∈ p.steps, s.externalFrom = []) ∧ o.maxFanout = 0
 
 /-- The verdict is monotone when every step's triage is: the shared body of
@@ -261,7 +262,7 @@ theorem hardening_monotone {rego : Rego} {regoExt : RegoExt} {g h : Hardening} (
 /-! ## Theorem 7 / L6: flood resistance -/
 
 /-- Evidence that no step authorizes and no external searches for. -/
-def Junk (h : Hardening) (p : Policy) (o : Options) (j : Envelope) : Prop :=
+@[hypothesis] def Junk (h : Hardening) (p : Policy) (o : Options) (j : Envelope) : Prop :=
   (∀ s ∈ p.steps, authorized h p o s j = false) ∧
   (∀ x ∈ p.externals, (j.payload.predicateType == x.predicateType) = false)
 

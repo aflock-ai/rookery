@@ -8,3 +8,7 @@ name = "CilockPolicy"
 [[lean_exe]]
 name = "cilock-policy-eval"
 root = "Main"
+
+[[require]]
+name = "nonvacuity"
+path = "../nonvacuity"

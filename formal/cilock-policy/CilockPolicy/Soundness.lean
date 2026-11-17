@@ -4,6 +4,7 @@
 -/
 import CilockPolicy.Lemmas
 import CilockPolicy.Assumptions
+import NonVacuity
 
 namespace CilockPolicy
 
@@ -103,7 +104,7 @@ theorem fixLoop_fixed (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (
 
 /-- Everything the engine checked about collection `e` for step `s`, with the
     Rego context read from the final survivors `F`. -/
-structure Admitted (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
+@[conclusion] structure Admitted (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List Envelope)
     (α : Assign) (F : State) (s : Step) (e : Envelope) : Prop where
   inEvidence : e ∈ E
   /-- No cross-step reuse: the signed collection is named for this step. -/

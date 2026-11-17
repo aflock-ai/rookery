@@ -14,12 +14,15 @@
   concludes `CollidesOn H S` for the finite list `S` of pre-images it hashes,
   and a corollary assumes `¬ CollidesOn H S`, which can hold of SHA-256.
 -/
+import NonVacuity
+
 namespace InlineLeaves
+open NonVacuity
 
 abbrev Bytes := List UInt8
 
-/-- @hypothesis Every output of `H` is 32 bytes (SHA-256's digest size). -/
-def Sized (H : Bytes → Bytes) : Prop := ∀ x, (H x).length = 32
+/-- Every output of `H` is 32 bytes (SHA-256's digest size). -/
+@[hypothesis] def Sized (H : Bytes → Bytes) : Prop := ∀ x, (H x).length = 32
 
 /-- `H` has a collision: two distinct inputs with one output. Collision
     resistance of SHA-256 is the claim that nobody can exhibit one. -/
@@ -119,11 +122,11 @@ theorem eq_or_collision {H : Bytes → Bytes} {x y : Bytes} (h : H x = H y) :
 theorem sized_not_collision_free {H : Bytes → Bytes} (hs : Sized H) : ¬ ¬ Collision H :=
   fun h => h (sized_collision hs)
 
-/-- @hypothesis `H` collides on the inputs in `S`. Unlike `Collision H`, this can be
+/-- `H` collides on the inputs in `S`. Unlike `Collision H`, this can be
     false of a 32-byte-output hash: `S` is a finite list the theorem names
     (the pre-images the verifier actually hashes), so `¬ CollidesOn H S` is
     a checkable fact about `H` and `S`, not a claim about all inputs. -/
-def CollidesOn (H : Bytes → Bytes) (S : List Bytes) : Prop :=
+@[hypothesis negated] def CollidesOn (H : Bytes → Bytes) (S : List Bytes) : Prop :=
   ∃ x ∈ S, ∃ y ∈ S, x ≠ y ∧ H x = H y
 
 instance {H : Bytes → Bytes} {S : List Bytes} : Decidable (CollidesOn H S) :=

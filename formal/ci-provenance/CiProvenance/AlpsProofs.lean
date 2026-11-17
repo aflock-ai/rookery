@@ -1,4 +1,5 @@
 import CiProvenance.Alps
+import NonVacuity
 
 /-!
 # ALPS guarantees, level by level
@@ -324,7 +325,7 @@ theorem alps3_needs_hw_root_trust :
 faithful harness, derived level at least 1) hold of the code as built, and the
 conclusion is then a fact about that deployment. The unfaithful harness of
 `alps1_unfaithful_harness` is the case the same theorem refuses to cover. -/
-theorem alps1_guarantee_inhabited :
+@[witness HarnessFaithful] theorem alps1_guarantee_inhabited :
     ∃ (adv : Adversary), TrustBase.honest.fulcio = true ∧ TrustBase.honest.tsa = true ∧
       HarnessFaithful adv realRun ∧
       (deriveAlps (emit asBuilt TrustBase.honest adv realRun)).atLeast .l1 = true ∧

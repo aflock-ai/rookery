@@ -26,3 +26,7 @@ text = true
 name = "InlineLeaves"
 roots = ["InlineLeaves", "InlineLeaves.Gate"]
 needs = ["vectors", "fixture-product", "fixture-material"]
+
+[[require]]
+name = "nonvacuity"
+path = "../nonvacuity"

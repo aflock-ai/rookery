@@ -11,6 +11,7 @@ import InlineLeaves.Sha256
 import InlineLeaves.Hex
 
 namespace InlineLeaves
+open NonVacuity
 open Sha256
 
 /-! ### SHA-256 meets the one structural hypothesis -/
@@ -215,14 +216,14 @@ theorem sha256_no_dual_recorded {l l' : Leaf}
   hcr (no_dual_recorded hl hl' hc hp)
 
 /-- `Sized` is inhabited by the real hash. -/
-theorem sized_inhabited : Sized sha256 := sha256_sized
+@[witness Sized] theorem sized_inhabited : Sized sha256 := sha256_sized
 
 /-- The scoped collision-freeness the corollaries assume is satisfiable at
     SHA-256 on every scope they name: `pathBound_complete` and `mixed_refused`
     (`scopeL`), `no_dual_recorded_mixed` (`leafInputs`), `content_sound` and
     `pathBound_sound` (`contentScope`, `pathScope`), `no_dual_leaf_hash`
     (the two-element scope). Each is decided by the kernel. -/
-theorem collidesOn_inhabited :
+@[witness CollidesOn] theorem collidesOn_inhabited :
     ¬ CollidesOn sha256 (scopeL sha256 tree3) ∧ ¬ CollidesOn sha256 (scopeL sha256 mixedL) ∧
       ¬ CollidesOn sha256 (leafInputs dualL) ∧
       ¬ CollidesOn sha256 (contentScope sha256 tree2 D2) ∧
