@@ -15,8 +15,9 @@ build error, on the elaborated environment, by fully qualified name.
 | `#nonvacuity Root` | the same check as an ADVISORY command (this package's self-tests, a model's own Audit file). Not the gate: it sees only what its file imports, selects by name prefix and `#guard_msgs` swallows its failure |
 
 **No project opts in.** `jade check formal` runs the executable over EVERY formal
-Lean project, with the module list it enumerates (every built module, bar the
-entry points of the project's executables), and trusts only the exit status
+Lean project, with the module list it enumerates (every built module; an
+executable's entry point, a module that defines `main`, and a module importing
+one run each on their own, since two `main`s cannot share an import), and trusts only the exit status
 (`jade/cmd/check_formal_nonvacuity.go`). A project that is neither wired (a
 `[[require]]` of `nonvacuity`, read with a real TOML parser; any read or parse
 error fails) nor on the checked-in exemption list
