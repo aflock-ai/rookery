@@ -56,10 +56,12 @@ func setupFulcioTestService(t *testing.T) (*dummyCAClientService, string) {
 	if err != nil {
 		t.Fatalf("failed to listen: %v", err)
 	}
-	client, err := newClient("https://localhost", lis.Addr().(*net.TCPAddr).Port, true)
+	conn, err := newClient("https://localhost", lis.Addr().(*net.TCPAddr).Port, true)
 	if err != nil {
 		t.Fatalf("failed to create client: %v", err)
 	}
+	t.Cleanup(func() { _ = conn.Close() })
+	client := fulciopb.NewCAClient(conn)
 	service.client = client
 	go func() {
 		if err := service.server.Serve(lis); err != nil {
@@ -82,9 +84,10 @@ func TestNewClient(t *testing.T) {
 	require.Error(t, err)
 
 	// test when connection to Fulcio succeeds
-	client, err := newClient("https://fulcio.url", 0, false)
+	conn, err := newClient("https://fulcio.url", 0, false)
 	require.NoError(t, err)
-	require.NotNil(t, client)
+	require.NotNil(t, conn)
+	require.NoError(t, conn.Close())
 }
 
 type dummyCAClientService struct {
@@ -330,10 +333,12 @@ func setupRetryFulcioTestService(t *testing.T, maxFailures int32) (*retryCAClien
 	if err != nil {
 		t.Fatalf("failed to listen: %v", err)
 	}
-	client, err := newClient("https://localhost", lis.Addr().(*net.TCPAddr).Port, true)
+	conn, err := newClient("https://localhost", lis.Addr().(*net.TCPAddr).Port, true)
 	if err != nil {
 		t.Fatalf("failed to create client: %v", err)
 	}
+	t.Cleanup(func() { _ = conn.Close() })
+	client := fulciopb.NewCAClient(conn)
 	service.client = client
 	go func() {
 		if err := service.server.Serve(lis); err != nil {
@@ -434,8 +439,10 @@ func TestGetCertNonRetryableErrors(t *testing.T) {
 		lis, err := net.Listen("tcp", "localhost:0")
 		require.NoError(t, err)
 
-		client, err := newClient("https://localhost", lis.Addr().(*net.TCPAddr).Port, true)
+		conn, err := newClient("https://localhost", lis.Addr().(*net.TCPAddr).Port, true)
 		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		client := fulciopb.NewCAClient(conn)
 
 		go func() {
 			if err := service.server.Serve(lis); err != nil {

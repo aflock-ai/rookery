@@ -307,9 +307,10 @@ func TestAudit_F3_TokenURLLoggedAtInfoLevel(t *testing.T) {
 
 func TestAudit_F4_InsecureModeTLSConfig(t *testing.T) {
 	// Test that insecure mode works
-	client, err := newClient("http://localhost", 8080, true)
+	conn, err := newClient("http://localhost", 8080, true)
 	require.NoError(t, err)
-	require.NotNil(t, client)
+	require.NotNil(t, conn)
+	require.NoError(t, conn.Close())
 
 	t.Log("CONFIRMED F-4: Insecure mode (HTTP scheme) disables all TLS verification. " +
 		"In the gRPC path, InsecureSkipVerify TLS config is created but unused " +
@@ -373,30 +374,8 @@ func TestAudit_F5_HTTPModeNoRetry(t *testing.T) {
 		"FIX: Add retry logic to getCertHTTP matching getCert's behavior.")
 }
 
-// =============================================================================
-// FINDING F-6: gRPC connection never closed (LOW - resource leak)
-//
-// In fulcio.go newClient(), a gRPC connection is created:
-//   conn, err := grpc.NewClient(...)
-//   return fulciopb.NewCAClient(conn), nil
-//
-// The connection is never closed. The conn object is wrapped in the CAClient
-// and the original conn reference is lost. There's no cleanup code.
-//
-// For a one-shot operation like certificate signing, this is acceptable
-// since the process typically exits soon after. But if the signer is used
-// in a long-running service that creates multiple Fulcio signers, each
-// new signer would leak a gRPC connection.
-// =============================================================================
-
-func TestAudit_F6_GRPCConnectionNeverClosed(t *testing.T) {
-	t.Log("CONFIRMED F-6: gRPC connection created in newClient() (line 562) is " +
-		"never closed. The conn is wrapped in fulciopb.NewCAClient and the " +
-		"original conn reference is lost. " +
-		"Severity: LOW for CLI tools, MEDIUM for long-running services. " +
-		"FIX: Return the conn alongside the client, and close it when done. " +
-		"Or use grpc.NewClient with a context that gets cancelled.")
-}
+// FINDING F-6 (gRPC connection never closed) is fixed: Signer closes the
+// connection it dials. TestSignerClosesItsFulcioConnection holds it.
 
 // =============================================================================
 // FINDING F-7: UnsafeClaimsWithoutVerification used intentionally (INFO)

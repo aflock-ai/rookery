@@ -66,9 +66,10 @@ import (
 
 func TestSecurity_R3_260_Fulcio_NoHTTPSEnforcement(t *testing.T) {
 	// Verify that http:// URLs are accepted by newClient.
-	client, err := newClient("http://localhost", 8080, true)
+	conn, err := newClient("http://localhost", 8080, true)
 	require.NoError(t, err, "http:// URL should be accepted (no HTTPS enforcement)")
-	require.NotNil(t, client)
+	require.NotNil(t, conn)
+	require.NoError(t, conn.Close())
 
 	// Verify that Signer() accepts http:// URLs and derives isInsecure=true.
 	fsp := New(WithFulcioURL("http://evil-mitm-proxy.example.com:8080"))

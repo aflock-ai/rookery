@@ -435,12 +435,17 @@ func (fsp FulcioSignerProvider) Signer(ctx context.Context) (cryptoutil.Signer, 
 			return nil, fmt.Errorf("failed to obtain certificate from Fulcio: %w", err)
 		}
 	} else {
-		fClient, err := newClient(scheme+"://"+u.Host, port, isInsecure)
+		conn, err := newClient(scheme+"://"+u.Host, port, isInsecure)
 		if err != nil {
 			return nil, err
 		}
+		// The connection exists for this one certificate. A long-running
+		// caller that builds a signer per job (judge-api signs every
+		// server-minted attestation this way) otherwise keeps every
+		// ClientConn's goroutines alive for the life of the process.
+		defer func() { _ = conn.Close() }()
 		log.Infof("Requesting signing certificate from Fulcio at %s", scheme+"://"+u.Host)
-		certResp, err = getCert(ctx, key, fClient, raw)
+		certResp, err = getCert(ctx, key, fulciopb.NewCAClient(conn), raw)
 		if err != nil {
 			return nil, fmt.Errorf("failed to obtain certificate from Fulcio: %w", err)
 		}
@@ -673,7 +678,8 @@ func getCert(ctx context.Context, key *ecdsa.PrivateKey, fc fulciopb.CAClient, t
 	return sc, nil
 }
 
-func newClient(fulcioURL string, fulcioPort int, isInsecure bool) (fulciopb.CAClient, error) {
+// newClient dials Fulcio. The caller owns the connection and closes it.
+func newClient(fulcioURL string, fulcioPort int, isInsecure bool) (*grpc.ClientConn, error) {
 	if isInsecure {
 		log.Infof("Fulcio client is running in insecure mode")
 	}
@@ -713,9 +719,7 @@ func newClient(fulcioURL string, fulcioPort int, isInsecure bool) (fulciopb.CACl
 	if err != nil {
 		return nil, err
 	}
-
-	// Create the Fulcio client
-	return fulciopb.NewCAClient(conn), nil
+	return conn, nil
 }
 
 // getCertHTTP requests a signing certificate from Fulcio using the HTTP/REST API
