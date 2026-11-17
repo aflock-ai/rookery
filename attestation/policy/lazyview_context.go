@@ -465,5 +465,8 @@ func lazyUnreadSkeletonFails(att attestation.CollectionAttestation, traces func(
 // the cross-step context, numbered per step and type so that a second hydration
 // of the same body shows as #2 (CILOCK_PAGEFAULT_DEBUG=phases; free when unset).
 func phaseHydrate(what, depStep, attType string) func() {
+	if !phasetrace.Enabled() {
+		return func() {} // nothing is formatted or boxed with the trace off
+	}
 	return phasetrace.Begin("%s step=%q type=%s (hydration #%d of this step and type)", what, depStep, attType, phasetrace.Count("ctx:"+depStep+"|"+attType))
 }

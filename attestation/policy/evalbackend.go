@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/aflock-ai/rookery/attestation/internal/phasetrace"
 	"github.com/aflock-ai/rookery/attestation/policy/regoc"
 	"github.com/open-policy-agent/opa/ast"
 )
@@ -194,6 +195,14 @@ type RouteTrace struct {
 
 // EvalTraced is Eval plus the route taken.
 func (r *Router) EvalTraced(ctx context.Context, req EvalRequest) (EvalResult, RouteTrace, error) {
+	end := phasetrace.Span("rego eval", req.AttestorType)
+	res, tr, err := r.evalTraced(ctx, req)
+	end(tr.Backend)
+	return res, tr, err
+}
+
+// evalTraced is EvalTraced without its phase span.
+func (r *Router) evalTraced(ctx context.Context, req EvalRequest) (EvalResult, RouteTrace, error) {
 	var tr RouteTrace
 	if err := rejectDuplicatePackages(req.Set.Policies); err != nil {
 		return EvalResult{}, tr, err

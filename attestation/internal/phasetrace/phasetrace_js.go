@@ -35,3 +35,8 @@ func Mark(string, ...any) {}
 func Begin(string, ...any) func() { return noop }
 
 func noop() {}
+
+func noopEnd(string) {}
+
+// Span returns a no-op in a js build.
+func Span(string, string) func(string) { return noopEnd }

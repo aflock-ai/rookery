@@ -127,3 +127,31 @@ func (w *teeWriter) Write(p []byte) (int, error) {
 	w.keep.Write(p)
 	return w.slow.Write(p)
 }
+
+// With the trace off a Span formats and boxes nothing: the call sites of the
+// verifier pay one atomic load, and no allocation, per stage.
+func TestSpanOffAllocatesNothing(t *testing.T) {
+	capture(t, false)
+	allocs := testing.AllocsPerRun(1000, func() {
+		end := Span("load attestation files", "")
+		end("")
+		end = Span("rego eval", "a detail")
+		end("backend")
+	})
+	if allocs != 0 {
+		t.Fatalf("an off Span allocated %v times per run, want 0", allocs)
+	}
+}
+
+func TestSpanOnPrintsBeginAndEndWithDetails(t *testing.T) {
+	b := capture(t, true)
+	end := Span("rego eval", "attestor=command-run")
+	end("compiled")
+	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines: %q", len(lines), b.String())
+	}
+	if !strings.Contains(lines[0], "begin rego eval attestor=command-run |") || !strings.Contains(lines[1], "end rego eval attestor=command-run compiled |") {
+		t.Fatalf("lines = %q", lines)
+	}
+}

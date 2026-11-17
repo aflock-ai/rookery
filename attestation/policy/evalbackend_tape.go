@@ -22,6 +22,7 @@ import (
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/evidenceindex"
+	"github.com/aflock-ai/rookery/attestation/internal/phasetrace"
 	"github.com/aflock-ai/rookery/attestation/policy/regoc"
 	"github.com/open-policy-agent/opa/ast"
 )
@@ -212,7 +213,9 @@ func tapeInputFor(attestor attestation.Attestor, stepContext []map[string]interf
 	if !regoCompiled.Supports(set) {
 		return nil, "compiled backend does not support the policy set: " + regoCompiled.programs(context.Background(), set).whyNot
 	}
+	endTape := phasetrace.Span("tape build", attestor.Type())
 	in, err := evidenceindex.NewTapeInputFromViewWith(v, evidenceindex.Options{ChunkMinElems: tapeChunkMinElems})
+	endTape("")
 	if err != nil {
 		return nil, "tape build failed: " + err.Error()
 	}

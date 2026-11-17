@@ -21,7 +21,6 @@ import (
 	"sync/atomic"
 
 	"github.com/aflock-ai/rookery/attestation"
-	"github.com/aflock-ai/rookery/attestation/internal/phasetrace"
 	"github.com/open-policy-agent/opa/ast"
 )
 
@@ -50,11 +49,19 @@ func init() {
 // signed collection without hydrating. The attest-time and trace-scoring
 // consumers call HydrateTrace directly and stay eager.
 func resolveTracesFor(c attestation.Collection, lookup func(string) ([]byte, bool)) (attestation.Collection, map[string][]byte, error) {
-	defer phasetrace.Begin("hydrate collection %q (hydration #%d of this name)", c.Name, phasetrace.Count("hydrate:"+c.Name))()
+	end := hydrateSpan(c.Name)
+	var (
+		hydrated attestation.Collection
+		bodies   map[string][]byte
+		err      error
+	)
 	if lazyInputEnabled.Load() {
-		return c.ResolveTracesLazy(lookup)
+		hydrated, bodies, err = c.ResolveTracesLazy(lookup)
+	} else {
+		hydrated, bodies, err = c.ResolveTraces(lookup)
 	}
-	return c.ResolveTraces(lookup)
+	end(traceSizes(hydrated, bodies))
+	return hydrated, bodies, err
 }
 
 // lazyInputValue converts a native input (the shape buildRegoInput returns,

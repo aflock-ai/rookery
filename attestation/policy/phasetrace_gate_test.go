@@ -18,10 +18,12 @@
 package policy
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/internal/phasetrace"
 	"github.com/stretchr/testify/require"
 )
@@ -79,4 +81,55 @@ func TestPhaseTraceChangesNothingButStderr(t *testing.T) {
 	}
 	require.Contains(t, onLines, "end hydrate collection")
 	require.Contains(t, onLines, "liveAfterGC=")
+}
+
+// The hydration span's end line carries what the retention bound needs: the
+// bytes of the companions the skeletons resolved against, next to the bytes of
+// the view the hydrated run holds.
+func TestHydrationSpanReportsCompanionAndViewSizes(t *testing.T) {
+	body, digest := companionFor("/usr/bin/cc", "/etc/hostname")
+	sk := attestation.Collection{Name: "build", Attestations: []attestation.CollectionAttestation{{Type: fakeTraceType, Attestation: &fakeTrace{Digest: digest}}}}
+	lookup := func(d string) ([]byte, bool) { return body, d == digest }
+	lazyInputEnabled.Store(true)
+	defer lazyInputEnabled.Store(false)
+	lines, restore := phasetrace.Capture(true)
+	defer restore()
+
+	_, _, err := resolveTracesFor(sk, lookup)
+	require.NoError(t, err)
+	out := lines()
+	require.Contains(t, out, `begin hydrate collection "build" (hydration #`)
+	// The test double holds no policy view, so the view count is 0; the
+	// companion is the body that was looked up.
+	require.Contains(t, out, fmt.Sprintf("companions=1(%dB) views=0(0B)", len(body)), out)
+}
+
+// sizedView is a hydrated run that holds its policy-visible document, as the
+// lazy command-run view does.
+type sizedView struct{ *fakeLazyView }
+
+func (s sizedView) PolicyView() []byte { return s.doc }
+
+func TestTraceSizesCountsCompanionAndViewBytes(t *testing.T) {
+	_, restore := phasetrace.Capture(true)
+	defer restore()
+	hydrated := attestation.Collection{Name: "build", Attestations: []attestation.CollectionAttestation{
+		{Type: fakeInlineType, Attestation: sizedView{&fakeLazyView{doc: []byte(`{"paths":["/a"]}`)}}},
+		{Type: fakeInlineType, Attestation: &fakeLazyView{doc: []byte("not counted: no policy view")}},
+	}}
+	got := traceSizes(hydrated, map[string][]byte{"d1": make([]byte, 100), "d2": make([]byte, 28)})
+	require.Equal(t, "companions=2(128B) views=1(16B)", got)
+}
+
+// With the trace off the hydration marks format, box and walk nothing.
+func TestHydrationMarksOffAllocateNothing(t *testing.T) {
+	_, restore := phasetrace.Capture(false)
+	defer restore()
+	var hydrated attestation.Collection
+	allocs := testing.AllocsPerRun(1000, func() {
+		end := hydrateSpan("build")
+		end(traceSizes(hydrated, nil))
+		phaseHydrate("typed HydrateTrace", "build", "command-run")()
+	})
+	require.Zero(t, allocs, "the hydration marks allocated with the trace off")
 }

@@ -115,6 +115,35 @@ func Begin(format string, a ...any) func() {
 
 func noop() {}
 
+// noopEnd is what Span hands back when the trace is off, shared so that it
+// allocates nothing.
+func noopEnd(string) {}
+
+// Span marks the start of a stage and returns the function that marks its end,
+// which takes a detail that is only known then (the backend that answered, a
+// count). Unlike Begin it takes plain strings, not a format and arguments: a
+// caller boxes and formats nothing, so with the trace off a Span costs one
+// atomic load and no allocation (TestSpanOffAllocatesNothing).
+//
+//	end := phasetrace.Span("load attestation files", "")
+//	... the stage ...
+//	end("")
+func Span(label, detail string) func(endDetail string) {
+	if !on.Load() {
+		return noopEnd
+	}
+	l := spanLabel(label, detail)
+	Mark("begin %s", l)
+	return func(endDetail string) { Mark("end %s", spanLabel(l, endDetail)) }
+}
+
+func spanLabel(label, detail string) string {
+	if detail == "" {
+		return label
+	}
+	return label + " " + detail
+}
+
 func mib(s metrics.Sample) uint64 {
 	if s.Value.Kind() != metrics.KindUint64 {
 		return 0

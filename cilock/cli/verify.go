@@ -39,6 +39,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/log"
+	"github.com/aflock-ai/rookery/attestation/phasetrace"
 	attpolicy "github.com/aflock-ai/rookery/attestation/policy"
 	"github.com/aflock-ai/rookery/attestation/slsa"
 	"github.com/aflock-ai/rookery/attestation/source"
@@ -184,6 +185,7 @@ func prepareVerifyOptions(cmd *cobra.Command, vo *options.VerifyOptions, args []
 }
 
 func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []cryptoutil.Verifier, signers []cryptoutil.Signer, signerPinnedByFlags bool) error { //nolint:gocognit,gocyclo,funlen
+	endSetup := phasetrace.Span("verify setup (trust, boundary evidence, policy load)", "")
 	var (
 		collectionSource source.Sourcer
 		archivistaClient *archivista.Client
@@ -302,7 +304,9 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	if err != nil {
 		return fmt.Errorf("failed to open policy file: %w", err)
 	}
+	endSetup("")
 
+	endSubjects := phasetrace.Span("verify subject digests", "")
 	subjects := []cryptoutil.DigestSet{}
 	const fileURIScheme = "file"
 	vsaSubjects := make(map[string]cryptoutil.DigestSet)
@@ -379,10 +383,12 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	if len(subjects) == 0 {
 		return buildNoSubjectError(vo)
 	}
+	endSubjects("")
 
 	// Track every envelope we explicitly load so --output-bundle can emit a
 	// portable replay artifact at the end. Archivista-fetched envelopes are
 	// captured separately via the RecordingSource wrapper above.
+	endLoad := phasetrace.Span("verify load evidence envelopes", "")
 	var loadedEnvelopes []dsse.Envelope
 	explicitPaths := make(map[string]bool, len(vo.AttestationFilePaths))
 	for _, path := range vo.AttestationFilePaths {
@@ -429,12 +435,14 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		}
 		loadedEnvelopes = append(loadedEnvelopes, envs...)
 	}
+	endLoad("")
 
 	// Detached material manifests carried by the envelopes we just loaded. The
 	// engine matches each to its collection by the digest that collection's
 	// SIGNED predicate names, so an unrelated manifest in the same bundle can
 	// never stand in for the right one. Empty for every inline collection,
 	// which is today's default.
+	endExpand := phasetrace.Span("verify index manifests and expand subjects", "")
 	materialManifests := indexMaterialManifests(loadedEnvelopes)
 	remoteInventories := source.InventoryLookup(ctx, collectionSource)
 	inventoryLookup := func(digest string) ([]byte, bool) {
@@ -453,6 +461,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 	// the configured source, which is memory-only when Archivista is disabled.
 	// The bridge validates the parent commitment; the engine verifies its signer.
 	subjects = expandSubjectsWithInventoryLookup(subjects, loadedEnvelopes, vo.ArtifactFilePath, artifactFileDigestHex, inventoryLookup)
+	endExpand("")
 
 	verifyOpts := []workflow.VerifyOption{
 		workflow.VerifyWithSubjectDigests(subjects),
@@ -476,13 +485,16 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		verifyOpts = append(verifyOpts, workflow.VerifyWithSigners(signers...))
 	}
 
+	endWorkflow := phasetrace.Span("verify workflow.Verify (policy signature, search, every step)", "")
 	verifiedEvidence, verifyErr := workflow.Verify(ctx, policyEnvelope, verifiers, verifyOpts...)
+	endWorkflow("")
 	logClassScope(classScope, changeList, verifiedEvidence.StepResults)
 	if archivistaRec != nil {
 		for digest, body := range indexMaterialManifests(archivistaRec.Envelopes()) {
 			materialManifests[digest] = body
 		}
 	}
+	endBinding := phasetrace.Span("verify artifact binding", "")
 	var artifactBindingErr error
 	if verifyErr == nil {
 		// Every artifact the operator pointed at (file or directory) must be
@@ -509,6 +521,8 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		artifactBindingErr = requireVSASubjectBindings(vsaSubjects, verifiedEvidence.StepResults, materialManifests, inventoryLookup)
 		verifyErr = artifactBindingErr
 	}
+	endBinding("")
+	defer phasetrace.Span("verify output bundle, VSA, report", "")("")
 
 	// Write the bundle BEFORE the VSA so a single verify can emit both even on
 	// failure. Like the VSA, a bundle is useful on a FAILED verify — it lets

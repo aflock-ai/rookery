@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/internal/phasetrace"
 )
 
@@ -176,4 +177,42 @@ func lazyStepMode(policies []RegoPolicy, hasContext bool) (mode, reason string) 
 		return "lazy", "no cross-step context: the attestor's own body is decoded in full"
 	}
 	return "lazy", "cross-step context is placeholders; the attestor's own body is decoded in full"
+}
+
+// hydrateSpan is the phase trace's span around one hydration of a collection's
+// trace companions, numbered per collection name so that a second hydration of
+// the same collection shows as #2. With the trace off it is one atomic load and
+// allocates nothing: the label is built only when it is on.
+func hydrateSpan(name string) func(endDetail string) {
+	if !phasetrace.Enabled() {
+		return phasetrace.Span("", "")
+	}
+	return phasetrace.Span(fmt.Sprintf("hydrate collection %q (hydration #%d of this name)", name, phasetrace.Count("hydrate:"+name)), "")
+}
+
+// policyViewer is a hydrated run that holds its policy-visible document (the
+// lazy command-run view).
+type policyViewer interface{ PolicyView() []byte }
+
+// traceSizes is the end detail of a hydration span: how many bytes of
+// companions the collection's skeletons resolved against and how many bytes of
+// policy-visible view the hydrated run holds, so a retained view can be put
+// beside the companion it came from (the A2 retention bound). Empty when the
+// trace is off, so nothing is walked.
+func traceSizes(hydrated attestation.Collection, bodies map[string][]byte) string {
+	if !phasetrace.Enabled() {
+		return ""
+	}
+	companions, companionBytes := len(bodies), 0
+	for _, b := range bodies {
+		companionBytes += len(b)
+	}
+	views, viewBytes := 0, 0
+	for _, a := range hydrated.Attestations {
+		if v, ok := a.Attestation.(policyViewer); ok {
+			views++
+			viewBytes += len(v.PolicyView())
+		}
+	}
+	return fmt.Sprintf("companions=%d(%dB) views=%d(%dB)", companions, companionBytes, views, viewBytes)
 }
