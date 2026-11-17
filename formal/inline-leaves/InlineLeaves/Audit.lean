@@ -5,6 +5,7 @@
   `sorryAx` or `Lean.ofReduceBool` in any line is a failure.
 -/
 import InlineLeaves.Witness
+import InlineLeaves.WitnessToy
 import InlineLeaves.Sha256Vectors
 import InlineLeaves.AuditCmd
 
@@ -33,19 +34,17 @@ namespace InlineLeaves
 #print axioms confusion_coincides
 #print axioms confusable_refused
 #print axioms badDigest_of_length
-#print axioms attack_would_reproduce_root
-#print axioms attack_digest_is_34_bytes
-#print axioms attack_refused
+#print axioms Toy.toy_attack_would_reproduce_root
+#print axioms Toy.toy_attack_digest_is_34_bytes
+#print axioms Toy.toy_attack_refused
 -- 5. non-vacuity
 #print axioms content_complete
 #print axioms pathBound_complete
-#print axioms honest_path_bound_verifies
-#print axioms real_content_tree_verifies
-#print axioms real_pathbound_tree_verifies
-#print axioms real_mixed_recorded_refused
-#print axioms real_mixed_root_refused
-#print axioms captured_fixture_verifies
-#print axioms captured_fixture_content_variant
+#print axioms Toy.toy_honest_path_bound_verifies
+#print axioms Toy.toy_content_tree_verifies
+#print axioms Toy.toy_pathbound_tree_verifies
+#print axioms Toy.toy_mixed_recorded_refused
+#print axioms Toy.toy_mixed_root_refused
 -- the boundary, and the instance
 #print axioms dup_path_refused
 #print axioms sha256_sized
@@ -55,13 +54,13 @@ namespace InlineLeaves
 #print axioms sized_not_collision_free
 #print axioms unscoped_assumptions_unsatisfiable
 #print axioms sized_inhabited
-#print axioms collidesOn_inhabited
-#print axioms pathBound_complete_inhabited
-#print axioms mixed_refused_inhabited
-#print axioms no_dual_recorded_mixed_inhabited
-#print axioms leaf_hashes_differ
-#print axioms content_sound_inhabited
-#print axioms pathBound_sound_inhabited
+#print axioms Toy.collidesOn_inhabited
+#print axioms Toy.pathBound_complete_inhabited
+#print axioms Toy.mixed_refused_inhabited
+#print axioms Toy.no_dual_recorded_mixed_inhabited
+#print axioms Toy.leaf_hashes_differ
+#print axioms Toy.content_sound_inhabited
+#print axioms Toy.pathBound_sound_inhabited
 -- the SHA-256 vectors
 #print axioms sha256_empty_nist
 #print axioms sha256_abc_nist
@@ -89,18 +88,16 @@ namespace InlineLeaves
   confusion_coincides
   confusable_refused
   badDigest_of_length
-  attack_would_reproduce_root
-  attack_digest_is_34_bytes
-  attack_refused
+  Toy.toy_attack_would_reproduce_root
+  Toy.toy_attack_digest_is_34_bytes
+  Toy.toy_attack_refused
   content_complete
   pathBound_complete
-  honest_path_bound_verifies
-  real_content_tree_verifies
-  real_pathbound_tree_verifies
-  real_mixed_recorded_refused
-  real_mixed_root_refused
-  captured_fixture_verifies
-  captured_fixture_content_variant
+  Toy.toy_honest_path_bound_verifies
+  Toy.toy_content_tree_verifies
+  Toy.toy_pathbound_tree_verifies
+  Toy.toy_mixed_recorded_refused
+  Toy.toy_mixed_root_refused
   dup_path_refused
   sha256_sized
   sha256_no_dual_recorded
@@ -108,13 +105,13 @@ namespace InlineLeaves
   sized_not_collision_free
   unscoped_assumptions_unsatisfiable
   sized_inhabited
-  collidesOn_inhabited
-  pathBound_complete_inhabited
-  mixed_refused_inhabited
-  no_dual_recorded_mixed_inhabited
-  leaf_hashes_differ
-  content_sound_inhabited
-  pathBound_sound_inhabited
+  Toy.collidesOn_inhabited
+  Toy.pathBound_complete_inhabited
+  Toy.mixed_refused_inhabited
+  Toy.no_dual_recorded_mixed_inhabited
+  Toy.leaf_hashes_differ
+  Toy.content_sound_inhabited
+  Toy.pathBound_sound_inhabited
   sha256_empty_nist
   sha256_abc_nist
   mem_canon

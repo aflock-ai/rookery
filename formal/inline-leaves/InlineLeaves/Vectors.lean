@@ -321,29 +321,39 @@ def caseJson (c : Case) (verdict : String) : String :=
 
 def verdictOf (c : Case) : String := (verifyStr sha256 c.leaves c.root).name
 
-/-- The model must agree with what each case was built to show. -/
-def intentGate (cs : List Case) : IO Unit := do
-  for c in cs do
+/-- The model must agree with what each case was built to show. Each verdict
+    is computed once and reused for the output. -/
+def intentGate (cs : List Case) : IO (List String) := do
+  cs.mapM fun c => do
     let v := verdictOf c
     unless v == c.intent do
       throw <| IO.userError s!"case {c.name}: the model says {v}, the case was built to show {c.intent}"
+    pure v
 
 def vectorsJson : IO String := do
   let cs ← allCases
-  intentGate cs
-  let body := ",\n".intercalate (cs.map fun c => caseJson c (verdictOf c))
+  let vs ← intentGate cs
+  let body := ",\n".intercalate ((cs.zip vs).map fun (c, v) => caseJson c v)
   pure ("{\"cases\":[\n" ++ body ++ "\n]}\n")
 
 /-- Staleness gate: the committed vectors must be exactly this model's. Run
-    by the model's Gate module; nothing skips it. -/
+    by `lake exe stale-gate`, which `jade check formal` runs after the build. -/
 def staleGate : IO Unit := do
   let path : System.FilePath := project_root% / "vectors" / "inline-leaves.json"
   let committed ← IO.FS.readFile path
   let fresh ← vectorsJson
   unless committed == fresh do
-    throw <| IO.userError s!"{path} is stale; regenerate: lake env lean --run InlineLeaves/Vectors.lean > vectors/inline-leaves.json"
+    throw <| IO.userError s!"{path} is stale; regenerate: lake exe stale-gate --print > vectors/inline-leaves.json"
 
 end InlineLeaves.Vectors
 
-def main : IO Unit := do
-  IO.print (← InlineLeaves.Vectors.vectorsJson)
+/-- `lake exe stale-gate` checks the committed vectors (exit 1 when stale or
+    when a case's verdict differs from its intent); `--print` writes them. -/
+def main (args : List String) : IO UInt32 := do
+  if args == ["--print"] then
+    IO.print (← InlineLeaves.Vectors.vectorsJson)
+  else if args.isEmpty then
+    InlineLeaves.Vectors.staleGate
+  else
+    throw <| IO.userError "usage: stale-gate [--print]"
+  pure 0

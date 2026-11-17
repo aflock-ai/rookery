@@ -3,8 +3,9 @@ version = "0.1.0"
 defaultTargets = ["InlineLeaves"]
 
 # The committed differential vectors and the two captured fixtures are build
-# INPUTS: editing them re-runs the staleness gate in InlineLeaves/Vectors.lean,
-# which fails when the vectors are not exactly what the model generates.
+# INPUTS of the staleness gate (the `stale-gate` executable below, which `jade
+# check formal` runs after the build): it fails when the vectors are not
+# exactly what the model generates.
 [[input_file]]
 name = "vectors"
 path = "vectors/inline-leaves.json"
@@ -20,12 +21,18 @@ name = "fixture-material"
 path = "fixtures/pathbound_v03_material_predicate.json"
 text = true
 
-# Vectors defines `main` (the generator), so it is a separate root rather
-# than an import of InlineLeaves.lean.
 [[lean_lib]]
 name = "InlineLeaves"
-roots = ["InlineLeaves", "InlineLeaves.Gate"]
-needs = ["vectors", "fixture-product", "fixture-material"]
+roots = ["InlineLeaves"]
+
+# The staleness gate and the generator, as native code. It was an `#eval` in
+# the build, where the interpreter ran the model's SHA-256 over every case
+# (43 s of a 46 s build). `lake exe stale-gate` checks the committed vectors;
+# `lake exe stale-gate --print > vectors/inline-leaves.json` regenerates them.
+# Vectors defines `main`, so it is its own root, not an import of InlineLeaves.
+[[lean_exe]]
+name = "stale-gate"
+root = "InlineLeaves.Vectors"
 
 [[require]]
 name = "nonvacuity"

@@ -5,6 +5,7 @@ import InlineLeaves.Theorems
 import InlineLeaves.Sha256
 import InlineLeaves.Hex
 import InlineLeaves.Witness
+import InlineLeaves.WitnessToy
 import InlineLeaves.Audit
 import InlineLeaves.Sha256Vectors
 import InlineLeaves.AuditCmd
