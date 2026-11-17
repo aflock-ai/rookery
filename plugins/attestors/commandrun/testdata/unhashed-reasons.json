@@ -1,0 +1,22 @@
+[
+ {
+  "reason": "path-replaced: this process opened dev 64769 ino 282478 under this name; the digest is of dev 64769 ino 282481",
+  "qualifier": "",
+  "base": "path-replaced"
+ },
+ {
+  "reason": "build-written: path-replaced: this process opened dev 64769 ino 282478 under this name; the digest is of dev 64769 ino 282481",
+  "qualifier": "build-written",
+  "base": "path-replaced"
+ },
+ {
+  "reason": "path-replaced: this process opened dev 64769 ino 281639 gen 325732149 under this name, a reused inode number; the digest is of gen 0 (0: unknown)",
+  "qualifier": "",
+  "base": "path-replaced"
+ },
+ {
+  "reason": "build-written: path-replaced: this process opened dev 64769 ino 281639 gen 325732149 under this name, a reused inode number; the digest is of gen 0 (0: unknown)",
+  "qualifier": "build-written",
+  "base": "path-replaced"
+ }
+]
