@@ -3,33 +3,121 @@
 package evidenceindex
 
 import (
-	"encoding/json"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
 )
 
+// The deep and wide hostile shapes build in linear time. The test is a ratio, not
+// a bound: each shape is built, validated and materialized at a quarter of its
+// full size and at full size, in the same process, interleaved, best of three
+// each, and the full-size time must stay under 8x the quarter-size time (linear
+// is about 4x, quadratic about 16x). A loaded worker slows both sizes alike, so
+// the ratio holds where an absolute bound (a multiple of json.Valid) did not: it
+// failed a merge-queue mint at 28 to 46 s under load. TestBuildWorkScalesLinearly
+// is the counter-based proof of the same property; this one watches the clock
+// through the whole path a consumer runs (Build, Validate, Materialize).
+//
+// A ratio is vacuous when its baseline is too small to measure, so each shape is
+// repeated inside the timed region until the quarter-size run takes at least
+// minBaseline (the same repeat count is used at both sizes); a shape that cannot
+// reach it fails the test instead of passing without checking anything. The
+// repeat count is calibrated to three times the floor, so a lucky best-of-three
+// stays above it. The garbage collector is off inside each timed sample (and a
+// collection runs before it, outside the clock): it scans every
+// goroutine stack in full each cycle, and a 10,000-deep walk has a stack that
+// grows with the input, which adds depth-proportional work to the Go runtime's
+// cost (not the tape's) and pushed a linear shape to 7.8x in one measurement.
+//
+// Equivalence with the decoder is checked once per shape at full size, untimed:
+// that check builds path strings that grow with depth, so timing it would measure
+// the test's own quadratic copying, not the tape.
 func TestDeepShapesAreLinear(t *testing.T) {
-	shapes := map[string]string{
-		"objects": strings.Repeat(`{"a":`, 10000) + "1" + strings.Repeat("}", 10000),
-		"arrays":  strings.Repeat("[1,", 9999) + "1" + strings.Repeat("]", 9999),
-		"mixed":   strings.Repeat(`{"a":[`, 5000) + "1" + strings.Repeat("]}", 5000),
-		"dupkeys": "{" + strings.Repeat(`"a":1,`, 100000) + `"a":2}`,
+	const (
+		minBaseline = 5 * time.Millisecond
+		calibrate   = 3 * minBaseline
+		maxRatio    = 8.0
+		maxReps     = 4096
+	)
+	// GC is off only inside a timed sample (run below) and restored after it. A
+	// soft memory limit is the backstop if one sample allocates more than its
+	// share, and a sample that ends with a heap over maxHeap fails the test.
+	const maxHeap = 1 << 30
+	origGC := debug.SetGCPercent(-1)
+	debug.SetGCPercent(origGC)
+	prevLimit := debug.SetMemoryLimit(maxHeap)
+	t.Cleanup(func() {
+		debug.SetGCPercent(origGC)
+		debug.SetMemoryLimit(prevLimit)
+		runtime.GC()
+	})
+	var peak uint64
+	// gcOff is true for the shapes with a deep stack, where the collector's stack
+	// scans add depth-proportional work. It is false for the wide shape: with no
+	// deep stack the collector costs it nothing, and measured with the collector
+	// off the ratio rose from 4.9x to 10.6x (a heap that grows without collection
+	// pays for fresh pages, which scales worse than the work).
+	shapes := map[string]struct {
+		full  int
+		gcOff bool
+		mk    func(n int) string
+	}{
+		"objects": {10000, true, func(n int) string { return strings.Repeat(`{"a":`, n) + "1" + strings.Repeat("}", n) }},
+		"arrays":  {9999, true, func(n int) string { return strings.Repeat("[1,", n) + "1" + strings.Repeat("]", n) }},
+		"mixed":   {5000, true, func(n int) string { return strings.Repeat(`{"a":[`, n) + "1" + strings.Repeat("]}", n) }},
+		"dupkeys": {100000, false, func(n int) string { return "{" + strings.Repeat(`"a":1,`, n) + `"a":2}` }},
 	}
-	for name, s := range shapes {
-		// Coarse backstop only: TestBuildWorkScalesLinearly proves linearity with
-		// work counters. This catches a gross blow-up (quadratic is 10^5 times a
-		// json.Valid pass here) and stays loose enough for a loaded worker, where
-		// a linear walk has been measured at 40 to 3,700 times.
-		v := time.Now()
-		json.Valid([]byte(s))
-		base := max(time.Since(v), time.Millisecond)
+	run := func(t *testing.T, src []byte, reps int, gcOff bool) time.Duration {
+		t.Helper()
+		runtime.GC() // outside the timed region: every sample starts from a collected heap
+		if gcOff {
+			debug.SetGCPercent(-1)
+		}
 		start := time.Now()
-		check(t, []byte(s))
+		for i := 0; i < reps; i++ {
+			tp, err := BuildWith(src, Options{})
+			if err != nil {
+				debug.SetGCPercent(origGC)
+				t.Fatal(err)
+			}
+			if err := tp.Validate(); err != nil {
+				debug.SetGCPercent(origGC)
+				t.Fatal(err)
+			}
+			_ = tp.Materialize()
+		}
 		d := time.Since(start)
-		t.Logf("%s: %v, %.0fx json.Valid", name, d, float64(d)/float64(base))
-		if d > 30000*base {
-			t.Errorf("%s took %v, %.0fx a json.Valid pass", name, d, float64(d)/float64(base))
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m) // outside the timed region
+		debug.SetGCPercent(origGC)
+		peak = max(peak, m.HeapAlloc)
+		if m.HeapAlloc > maxHeap {
+			t.Fatalf("a timed sample ended with %d MiB of heap (%d repeats), over %d MiB", m.HeapAlloc>>20, reps, maxHeap>>20)
+		}
+		return d
+	}
+	for name, sh := range shapes {
+		small, large := []byte(sh.mk(sh.full/4)), []byte(sh.mk(sh.full))
+		check(t, large)
+		reps := 1
+		for run(t, small, reps, sh.gcOff) < calibrate && reps < maxReps {
+			reps *= 2
+		}
+		bestS, bestL := time.Duration(1<<62), time.Duration(1<<62)
+		for i := 0; i < 3; i++ {
+			bestS = min(bestS, run(t, small, reps, sh.gcOff))
+			bestL = min(bestL, run(t, large, reps, sh.gcOff))
+		}
+		if bestS < minBaseline {
+			t.Errorf("%s: the quarter-size baseline is %v after %d repeats, under %v: the ratio would be vacuous", name, bestS, reps, minBaseline)
+			continue
+		}
+		ratio := float64(bestL) / float64(bestS)
+		t.Logf("%s: x%d repeats, n=%d %v, n=%d %v, ratio %.1fx (linear ~4x, quadratic ~16x), gcOff=%v, peak HeapAlloc so far %d MiB", name, reps, sh.full/4, bestS, sh.full, bestL, ratio, sh.gcOff, peak>>20)
+		if ratio > maxRatio {
+			t.Errorf("%s: 4x the input took %.1fx the time (%v -> %v); linear is about 4x", name, ratio, bestS, bestL)
 		}
 	}
 }
