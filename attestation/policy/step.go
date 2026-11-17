@@ -397,6 +397,46 @@ func (p PassedCollection) hydratedCollection() (attestation.Collection, error) {
 	return hydrated, nil
 }
 
+// chainCollection is hydratedCollection for the artifact-chain readers. With the
+// page-fault switch off it IS hydratedCollection. With it on it returns the
+// signed collection (inline leaves, materials, products) without hydrating the
+// trace companions: a command-run trace implements none of the interfaces those
+// readers use (Materialer, Producer, Subjecter, BackReffer, the inventory ones),
+// and normalising a 100 MB companion per call, many calls per verify, was most
+// of the time after the policy had passed. The companion's bytes were checked
+// against its skeleton at the gate; only the lookup is repeated here, so a
+// collection that reached this point without its companion (checkFunctionaries
+// builds those) is refused with the error hydration gives.
+func (p PassedCollection) chainCollection() (attestation.Collection, error) {
+	if !lazyInputEnabled.Load() {
+		return p.hydratedCollection()
+	}
+	coll, err := p.signedCollection()
+	if err != nil {
+		return attestation.Collection{}, err
+	}
+	lookup := p.traceBodies()
+	for i := range coll.Attestations {
+		h, ok := coll.Attestations[i].Attestation.(attestation.TraceHydrator)
+		if !ok {
+			continue
+		}
+		if _, found := lookup(h.TraceDigest()); !found {
+			return attestation.Collection{}, fmt.Errorf("rehydrate %s: %s: %w: no companion with digest %s among the loaded envelopes",
+				p.Collection.Reference, coll.Attestations[i].Type, attestation.ErrTraceNotResolved, h.TraceDigest())
+		}
+	}
+	return coll, nil
+}
+
+// ChainCollection is chainCollection for callers outside the package that read
+// a passed collection's leaves, products and inventories and nothing of a
+// trace's document (the verdict's binding checks). HydratedCollection stays the
+// one that resolves the companions.
+func (p PassedCollection) ChainCollection() (attestation.Collection, error) {
+	return p.chainCollection()
+}
+
 // signedCollection is the collection as signed: stored, or re-decoded from
 // the retained raw payload when compaction dropped the bodies.
 func (p PassedCollection) signedCollection() (attestation.Collection, error) {

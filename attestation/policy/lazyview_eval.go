@@ -45,9 +45,10 @@ func init() {
 // document instead of typed structs. Every check and refusal is the typed
 // path's (held by the commandrun differential and the call-site tests); only
 // the concrete type behind a resolved entry changes. The gate and
-// hydratedCollection (so the artifact-chain and chain-reach readers) come
-// through here; the attest-time and trace-scoring consumers call HydrateTrace
-// directly and stay eager.
+// hydratedCollection come through here; chainCollection (the artifact-chain and
+// chain-reach readers) does only with the switch off, and with it on reads the
+// signed collection without hydrating. The attest-time and trace-scoring
+// consumers call HydrateTrace directly and stay eager.
 func resolveTracesFor(c attestation.Collection, lookup func(string) ([]byte, bool)) (attestation.Collection, map[string][]byte, error) {
 	defer phasetrace.Begin("hydrate collection %q (hydration #%d of this name)", c.Name, phasetrace.Count("hydrate:"+c.Name))()
 	if lazyInputEnabled.Load() {

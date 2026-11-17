@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -631,6 +632,11 @@ func (c *Collection) ResolveInventories(lookup func(string) ([]byte, bool), requ
 	if requiredKind != "" && requiredKind != string(MaterialRunType) && requiredKind != string(ProductRunType) && requiredKind != "all" {
 		return fmt.Errorf("invalid required inventory kind %q", requiredKind)
 	}
+	// resolveInventory stores the resolved attestor back into its slot. The
+	// slice may be shared with a stored collection (PassedCollection.chainCollection
+	// returns the signed collection's own Attestations when it was not
+	// compacted), so write into a copy and leave the caller's slice as it was.
+	c.Attestations = slices.Clone(c.Attestations)
 	for i := range c.Attestations {
 		if err := c.Attestations[i].resolveInventory(lookup, requiredKind); err != nil {
 			return err

@@ -101,3 +101,31 @@ func TestResolveInventoriesExactBodyAndErrors(t *testing.T) {
 	require.Error(t, c.ResolveInventories(nil, ""))
 	require.Error(t, c.ResolveInventories(nil, "typo"))
 }
+
+// ResolveInventories stores each resolved attestor back into its slot. A
+// collection read from a passed (uncompacted, no Envelope.Payload) collection
+// shares its Attestations slice with the stored one, so the write must land in
+// a copy: the stored slot keeps the attestor it held.
+func TestResolveInventoriesDoesNotWriteIntoASharedAttestationsSlice(t *testing.T) {
+	for _, kind := range []string{"material", "product"} {
+		t.Run(kind, func(t *testing.T) {
+			digest := sha256.Sum256([]byte("artifact"))
+			prehash := sha256.Sum256(digest[:])
+			tree, err := merkle.NewTree([][]byte{prehash[:]})
+			require.NoError(t, err)
+			ref, body, err := fileinventory.Encode(kind, "walk", []fileinventory.Entry{{Path: "a", FileDigest: hex.EncodeToString(digest[:])}})
+			require.NoError(t, err)
+			data, err := json.Marshal(map[string]any{"merkleRoot": hex.EncodeToString(tree.Root()), "treeSize": 1, "hashAlgorithm": "sha256", "construction": "RFC6962", "inventory": ref})
+			require.NoError(t, err)
+			raw := NewRawAttestation("https://aflock.ai/attestations/"+kind+"/v0.3", data)
+			stored := *collectionWith(raw)
+			reader := stored // what chainCollection hands a reader: the same backing array
+			require.NoError(t, reader.ResolveInventories(func(string) ([]byte, bool) { return body, true }, kind))
+
+			require.Same(t, raw, stored.Attestations[0].Attestation, "the stored collection's slot was overwritten")
+			require.NotSame(t, raw, reader.Attestations[0].Attestation, "the reader's own copy carries the resolved attestor")
+			require.Len(t, reader.Artifacts(), 1)
+			require.Empty(t, stored.Artifacts(), "the stored collection stays unresolved")
+		})
+	}
+}

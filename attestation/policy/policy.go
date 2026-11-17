@@ -2656,7 +2656,7 @@ func hydrateDownstreamMaterials(vo *verifyOptions, step Step, passedCollection P
 	// Uncompacted collections come back as stored. Fail CLOSED on a
 	// rehydration error: an artifact chain that cannot re-read its own signed
 	// materials must not pass.
-	downstream, err := passedCollection.hydratedCollection()
+	downstream, err := passedCollection.chainCollection()
 	if err != nil {
 		return downstream, nil, ErrVerifyArtifactsFailed{Reasons: []string{err.Error()}}
 	}
@@ -2750,7 +2750,7 @@ func verifyCollectionArtifacts(_ context.Context, vo *verifyOptions, step Step, 
 			// signer (or bug) committing a root that doesn't match the leaves,
 			// which would otherwise let the chain compare run on attacker-chosen
 			// data.
-			upstream, uerr := testCollection.hydratedCollection()
+			upstream, uerr := testCollection.chainCollection()
 			if uerr != nil {
 				collection.Warnings = append(collection.Warnings, fmt.Sprintf("upstream step %s for step %s: %v", artifactsFrom, step.Name, uerr))
 				reasons = append(reasons, fmt.Sprintf("upstream step %s: %v", artifactsFrom, uerr))

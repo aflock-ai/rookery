@@ -19,8 +19,10 @@ import (
 
 // The page-fault switch (CILOCK_PAGEFAULT_INPUT) hydrates a skeleton through
 // HydrateTraceLazy at every trace call site: the step gate, hydratedCollection
-// (the artifactsFrom reader in policy.go, the chain-reach reader in
-// chain_reach.go) and Collection.ResolveTraces. Whatever the skeleton's
+// and Collection.ResolveTraces. The artifactsFrom readers in policy.go and the
+// chain-reach reader in chain_reach.go go through chainCollection, which is
+// hydratedCollection with the switch off and the signed collection with it on
+// (chain_collection_test.go holds that pair to each other). Whatever the skeleton's
 // companion is, a switch-on verify must reach the verdict, the refusal class and
 // the refusal text the switch-off verify reaches. fakeTrace stands in for
 // commandrun.SkeletonDecoder; the real decoder is held to the same equality by
@@ -199,10 +201,11 @@ func TestTraceCallSitesMatchTypedOnMutatedCompanions(t *testing.T) {
 					require.Greater(t, lazyCalls, callsBefore, "the switch on must take the lazy path")
 				}
 
-				// Sites 2-4: hydratedCollection (artifactsFrom 2652/2746 and
-				// chain_reach 381 all read the collection through it) over a
-				// passed collection that retained the companions, including
-				// one that retained the wrong ones.
+				// Sites 2-4: the artifactsFrom readers (policy.go 2652/2746)
+				// and chain_reach 381 read through chainCollection; hydrated-
+				// Collection is read beside it, over a passed collection that
+				// retained the companions, including one that retained the
+				// wrong ones.
 				reader := func(on bool) tgOutcome {
 					lazyInputEnabled.Store(on)
 					defer lazyInputEnabled.Store(false)

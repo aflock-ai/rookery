@@ -263,7 +263,7 @@ def phaseFrom (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List
   p.steps.map fun s => (s.name, passedFor rego h p o E s ⟨stepsCtx s prev, extCtx s α⟩)
 
 /-! ## Artifact chain (`policy.go`)
-  -- cite: attestation/policy/policy.go:2393-2863 sha256:7133bb087dbec78b5571eaf024f7ed9c5864415122a912530aaa80b23d478788
+  -- cite: attestation/policy/policy.go:2423-2893 sha256:0d795ad2129b84c2eb5625cd7b2d439165ae7845565de4c008579946201bd65c
 -/
 
 /-- Digest size in bytes for recognized algorithms (hashNames, `digestset.go`).
@@ -313,7 +313,7 @@ def compareOk (mats arts : List (String × DigestSet)) : Bool :=
     digests (Collection.ConflictingArtifacts, #12402): the engine refuses it
     as a downstream and skips it as an upstream; a model `Collection` has one
     digest per path.
-    -- cite: attestation/policy/policy.go:2681-2815 sha256:e7078e88400fcb2cafb08299b1758116a9f96e592c14daffb4c00ad496769082
+    -- cite: attestation/policy/policy.go:2711-2845 sha256:b6368f94da3a78fa0dd419c8850305e0b0fc6064be29bc6c24148ee498173427
     -/
 def edgeOk (o : Options) (c u : Collection) : Bool :=
   c.leavesOk && u.leavesOk && (!c.materials.isEmpty || c.inlineMaterials) &&

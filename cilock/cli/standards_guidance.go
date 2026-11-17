@@ -410,7 +410,7 @@ func verifyObservationsWith(results map[string]policy.StepResult, anchor []*x509
 // boundary verdict.
 func passedCollectionObservations(pc policy.PassedCollection, anchor []*x509.Certificate, bc *boundaryContext) []standards.Observations {
 	base := standards.Observations{Signed: true, Principal: standards.PrincipalKey}
-	if coll, err := pc.HydratedCollection(); err == nil {
+	if coll, err := pc.ChainCollection(); err == nil {
 		for _, a := range coll.Attestations {
 			if strings.HasPrefix(a.Type, slsaProvenancePrefix) {
 				base.Provenance = true

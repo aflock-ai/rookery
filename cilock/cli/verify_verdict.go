@@ -69,7 +69,7 @@ func requireArtifactBinding(qualified string, results map[string]policy.StepResu
 	modern := false
 	for _, result := range results {
 		for _, pc := range result.Passed {
-			coll, err := pc.HydratedCollection()
+			coll, err := pc.ChainCollection()
 			if err != nil {
 				return err
 			}
@@ -142,7 +142,7 @@ func addProducedDigests(bound map[string]bool, pc policy.PassedCollection, manif
 			}
 		}
 	}
-	coll, err := pc.HydratedCollection()
+	coll, err := pc.ChainCollection()
 	if err != nil {
 		return err
 	}
@@ -426,7 +426,7 @@ func appendCollectionBindings(out []subjectBinding, seen, want map[string]struct
 	// set lives in those bodies — reading the compact form would silently
 	// skip every leaf binding. The accessor re-decodes from the retained
 	// signed payload on demand.
-	coll, err := pc.HydratedCollection()
+	coll, err := pc.ChainCollection()
 	if err != nil {
 		log.Debugf("failed to hydrate collection %s for leaf bindings: %v", pc.Collection.Reference, err)
 		return out

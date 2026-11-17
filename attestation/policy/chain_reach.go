@@ -378,7 +378,7 @@ func producedAConsumedFile(vo *verifyOptions, consumer Step, kc, pc PassedCollec
 	if err != nil {
 		return false
 	}
-	producer, err := pc.hydratedCollection()
+	producer, err := pc.chainCollection()
 	if err != nil || producer.VerifyInlineLeaves() != nil {
 		return false
 	}
