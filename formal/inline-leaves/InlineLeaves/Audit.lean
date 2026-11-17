@@ -50,6 +50,18 @@ namespace InlineLeaves
 #print axioms dup_path_refused
 #print axioms sha256_sized
 #print axioms sha256_no_dual_recorded
+-- the scoped collision claims: the unscoped form is unsatisfiable, the scoped one is inhabited
+#print axioms sized_collision
+#print axioms sized_not_collision_free
+#print axioms unscoped_assumptions_unsatisfiable
+#print axioms sized_inhabited
+#print axioms collidesOn_inhabited
+#print axioms pathBound_complete_inhabited
+#print axioms mixed_refused_inhabited
+#print axioms no_dual_recorded_mixed_inhabited
+#print axioms leaf_hashes_differ
+#print axioms content_sound_inhabited
+#print axioms pathBound_sound_inhabited
 -- the SHA-256 vectors
 #print axioms sha256_empty_nist
 #print axioms sha256_abc_nist
@@ -92,6 +104,17 @@ namespace InlineLeaves
   dup_path_refused
   sha256_sized
   sha256_no_dual_recorded
+  sized_collision
+  sized_not_collision_free
+  unscoped_assumptions_unsatisfiable
+  sized_inhabited
+  collidesOn_inhabited
+  pathBound_complete_inhabited
+  mixed_refused_inhabited
+  no_dual_recorded_mixed_inhabited
+  leaf_hashes_differ
+  content_sound_inhabited
+  pathBound_sound_inhabited
   sha256_empty_nist
   sha256_abc_nist
   mem_canon

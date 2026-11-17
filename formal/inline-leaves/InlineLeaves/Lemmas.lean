@@ -102,16 +102,22 @@ theorem pathPreimage_inj {p p' d d' : Bytes} (hd : d.length = 32) (hd' : d'.leng
   exact ⟨List.append_cancel_right h1, h2⟩
 
 theorem map_inj_or_collision {H : Bytes → Bytes} :
-    ∀ (l l' : List Bytes), l.map H = l'.map H → l = l' ∨ Collision H
+    ∀ (l l' : List Bytes), l.map H = l'.map H → l = l' ∨ CollidesOn H (l ++ l')
   | [], [], _ => Or.inl rfl
   | [], _ :: _, h => by simp at h
   | _ :: _, [], h => by simp at h
   | x :: xs, y :: ys, h => by
     simp only [List.map_cons, List.cons.injEq] at h
-    rcases eq_or_collision h.1 with hxy | hc
+    have hx : x ∈ (x :: xs) ++ (y :: ys) := List.mem_append_left _ List.mem_cons_self
+    have hy : y ∈ (x :: xs) ++ (y :: ys) := List.mem_append_right _ List.mem_cons_self
+    rcases eq_or_collidesOn hx hy h.1 with hxy | hc
     · rcases map_inj_or_collision xs ys h.2 with hl | hc
       · exact Or.inl (by rw [hxy, hl])
-      · exact Or.inr hc
+      · refine Or.inr (collidesOn_mono ?_ hc)
+        intro z hz
+        rcases List.mem_append.1 hz with hz | hz
+        · exact List.mem_append_left _ (List.mem_cons_of_mem _ hz)
+        · exact List.mem_append_right _ (List.mem_cons_of_mem _ hz)
     · exact Or.inr hc
 
 end InlineLeaves
