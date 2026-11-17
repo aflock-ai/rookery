@@ -1,4 +1,4 @@
--- cite: attestation/policy/step.go:1176-1351 sha256:afc458ec1291e8c940e5dee0ad844303594e508c076850f3e9975a8d9d34d890
+-- cite: attestation/policy/step.go:1223-1411 sha256:2b55d0fbee6fef729d6ae10675fe514f55237590512543905dc04ed4582365e6
 -- cite: attestation/policy/policy.go:1942-2098 sha256:30aae121f412b45de11d096a3f2cdcf15126c314a641641989fb9497fc930b55
 -- cite: attestation/policy/policy.go:1985-2026 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
@@ -96,7 +96,7 @@ def anyRefused (ev : Evaluators) (c : Collection) (s : Step) : Bool :=
   s.expected.any (fun e => (attestorsOf c e.type).any
     (fun a => (attestorVerdicts ev a e).any (fun v => v == .refused)))
 
--- cite: attestation/policy/step.go:1176-1351 sha256:afc458ec1291e8c940e5dee0ad844303594e508c076850f3e9975a8d9d34d890
+-- cite: attestation/policy/step.go:1223-1411 sha256:2b55d0fbee6fef729d6ae10675fe514f55237590512543905dc04ed4582365e6
 -- cite: attestation/policy/regorefusal.go:32-44 sha256:93d80ba472d31d6108b51b5208b745b9172ce7a943358feca21eed76028dd87f
 -- cite: attestation/policy/step.go:1030-1033 sha256:2e634f1aa948679a297ead28197c9e38d1f45a71bc5784800b0b355fde847122
 -- cite: attestation/policy/step.go:1047-1055 sha256:89df68265d5e72f6745d75a94e8a3cf7832c739989594eb18f5ca7b84f31c08d

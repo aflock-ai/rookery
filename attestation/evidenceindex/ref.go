@@ -101,7 +101,7 @@ func (n Ref) Text() ([]byte, bool) {
 	r := n.rec()
 	switch r[0] & 0xff {
 	case kNumber:
-		return n.t.src[r[1] : r[1]+r[2]], true
+		return n.t.src[r[1] : r[1]+r[2] : r[1]+r[2]], true
 	case kString:
 		return keyBytes(n.t.src, n.t.recs, n.i), true
 	}

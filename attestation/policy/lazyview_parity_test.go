@@ -65,7 +65,7 @@ func lvPassed(ref, name string, atts []attestation.CollectionAttestation, compan
 	cvr.Reference = ref
 	pc := PassedCollection{Collection: cvr}
 	if len(traces) > 0 {
-		pc.traces = traces
+		pc.traces = forgeVerifiedTraces(traces)
 	}
 	return pc
 }

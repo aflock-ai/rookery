@@ -153,14 +153,14 @@ func lazyHydratedBody(att attestation.CollectionAttestation, hydrator attestatio
 	if _, viewed := hydrator.(attestation.TraceViewer); !wanted && viewed {
 		// Only the ambiguity check can read this body: identity decides when
 		// two skeletons are the same, and bytes hydrates on demand.
-		return attestorBody{attType: hydratedType(att, hydrator), identity: identity, bytes: func() ([]byte, error) { return hydratedBytes(hydrator, body) }}, lazyOK
+		return attestorBody{attType: hydratedType(att, hydrator), identity: identity, bytes: func() ([]byte, error) { return hydratedBytes(hydrator, traces, body) }}, lazyOK
 	}
 
 	// A hydrator that can produce the policy-visible bytes without holding the
 	// trace as structs: take them once to learn the shape and the small claims,
 	// drop the big members, and produce them again on the first touch.
 	if viewer, ok := att.Attestation.(attestation.TraceViewer); ok {
-		return lazyViewedBody(att, viewer, body, identity, depStep, stats)
+		return lazyViewedBody(att, viewer, traces, body, identity, depStep, stats)
 	}
 
 	// No viewer: hydrate once, marshal, and keep only the bytes. The typed
@@ -185,8 +185,11 @@ func lazyHydratedBody(att attestation.CollectionAttestation, hydrator attestatio
 	return attestorBody{attType: view.Type(), identity: identity, bytes: func() ([]byte, error) { return b, nil }, value: value}, lazyOK
 }
 
-func lazyViewedBody(att attestation.CollectionAttestation, viewer attestation.TraceViewer, body []byte, identity, depStep string, stats *lazyStats) (attestorBody, lazyOutcome) {
+func lazyViewedBody(att attestation.CollectionAttestation, viewer attestation.TraceViewer, traces func(string) ([]byte, bool), body []byte, identity, depStep string, stats *lazyStats) (attestorBody, lazyOutcome) {
 	produce := func() ([]byte, error) {
+		if view, kept := keptView(viewer, traces); kept {
+			return view, nil
+		}
 		defer phaseHydrate("HydrateTraceView for the cross-step context", depStep, att.Type)()
 		return viewer.HydrateTraceView(body)
 	}
@@ -295,10 +298,27 @@ func hydratedType(att attestation.CollectionAttestation, hydrator attestation.Tr
 	return att.Type
 }
 
+// keptView is the bytes the gate already produced for this companion
+// (keepTraceViews), if it kept any. The view is read-only.
+func keptView(v attestation.TraceViewer, traces func(string) ([]byte, bool)) ([]byte, bool) {
+	if h, ok := v.(attestation.TraceHydrator); ok && traces != nil {
+		return traces(traceViewKey(h.TraceDigest()))
+	}
+	return nil, false
+}
+
+// viewedBytes is v.HydrateTraceView(body), or the kept view when there is one.
+func viewedBytes(v attestation.TraceViewer, traces func(string) ([]byte, bool), body []byte) ([]byte, error) {
+	if view, kept := keptView(v, traces); kept {
+		return view, nil
+	}
+	return v.HydrateTraceView(body)
+}
+
 // hydratedBytes is the typed marshal of a hydrated companion.
-func hydratedBytes(hydrator attestation.TraceHydrator, body []byte) ([]byte, error) {
+func hydratedBytes(hydrator attestation.TraceHydrator, traces func(string) ([]byte, bool), body []byte) ([]byte, error) {
 	if v, ok := hydrator.(attestation.TraceViewer); ok {
-		return v.HydrateTraceView(body)
+		return viewedBytes(v, traces, body)
 	}
 	view, err := hydrator.HydrateTrace(body)
 	if err != nil {
@@ -437,7 +457,7 @@ func lazyUnreadSkeletonFails(att attestation.CollectionAttestation, traces func(
 	if !found {
 		return true
 	}
-	_, err := hydratedBytes(hydrator, body)
+	_, err := hydratedBytes(hydrator, traces, body)
 	return err != nil
 }
 

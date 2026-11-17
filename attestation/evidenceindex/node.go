@@ -173,7 +173,8 @@ func (n Ref) Span() ([]byte, bool) {
 	if k := r[0] & 0xff; k != kObject && k != kArray {
 		return nil, false
 	}
-	return n.t.src[n.t.kidx[r[1]]:n.t.kidx[r[1]+1]], true
+	lo, hi := n.t.kidx[r[1]], n.t.kidx[r[1]+1]
+	return n.t.src[lo:hi:hi], true // clamped: an append must not write the source
 }
 
 // Spanner is implemented by tape nodes. MapInput nodes do not implement it.

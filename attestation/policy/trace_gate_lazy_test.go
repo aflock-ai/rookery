@@ -209,7 +209,7 @@ func TestTraceCallSitesMatchTypedOnMutatedCompanions(t *testing.T) {
 				reader := func(on bool) tgOutcome {
 					lazyInputEnabled.Store(on)
 					defer lazyInputEnabled.Store(false)
-					pc := PassedCollection{Collection: cvr, traces: bodies}
+					pc := PassedCollection{Collection: cvr, traces: forgeVerifiedTraces(bodies)}
 					pc.Collection.Reference = "ref"
 					o := tgOutcome{}
 					c, err := pc.hydratedCollection()

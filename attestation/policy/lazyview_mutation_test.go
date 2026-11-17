@@ -133,7 +133,7 @@ func TestPageFaultMutatedEvidenceMatchesEager(t *testing.T) {
 					mk := func() map[string]StepResult {
 						pc := lvPassed("a", "build", mu.atts(d1, d2, light))
 						if c := mu.comps(b1, b2, d1, d2); c != nil {
-							pc.traces = c
+							pc.traces = forgeVerifiedTraces(c)
 						}
 						pc2 := lvPassed("b", "build", []attestation.CollectionAttestation{lvRaw("image", `{"id":"z"}`)})
 						return map[string]StepResult{"build": {Passed: []PassedCollection{pc, pc2}}}

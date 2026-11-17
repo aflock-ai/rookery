@@ -141,7 +141,7 @@ def commitOk (o : Options) (c : Collection) : Bool :=
   | some k => !(gitHashes o c).isEmpty && (gitHashes o c).all fun h => lower h == lower k
 
 /-! ## Rego context and the gate (`step.go`)
-  -- cite: attestation/policy/step.go:681-1351 sha256:4812a428a9c1637de48c1950a4b61d9de82f49d4f19346ea8fbc1fe1f28d0eeb
+  -- cite: attestation/policy/step.go:714-1411 sha256:fcfea68c8f0358b78890e66190818b650ad52d981561ca2ca7028d7292f36d26
 -/
 
 /-- What Rego sees besides the attestor: input.steps (dependency name ->
@@ -263,7 +263,7 @@ def phaseFrom (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List
   p.steps.map fun s => (s.name, passedFor rego h p o E s ⟨stepsCtx s prev, extCtx s α⟩)
 
 /-! ## Artifact chain (`policy.go`)
-  -- cite: attestation/policy/policy.go:2423-2893 sha256:0d795ad2129b84c2eb5625cd7b2d439165ae7845565de4c008579946201bd65c
+  -- cite: attestation/policy/policy.go:2429-2899 sha256:0d795ad2129b84c2eb5625cd7b2d439165ae7845565de4c008579946201bd65c
 -/
 
 /-- Digest size in bytes for recognized algorithms (hashNames, `digestset.go`).
@@ -313,7 +313,7 @@ def compareOk (mats arts : List (String × DigestSet)) : Bool :=
     digests (Collection.ConflictingArtifacts, #12402): the engine refuses it
     as a downstream and skips it as an upstream; a model `Collection` has one
     digest per path.
-    -- cite: attestation/policy/policy.go:2711-2845 sha256:b6368f94da3a78fa0dd419c8850305e0b0fc6064be29bc6c24148ee498173427
+    -- cite: attestation/policy/policy.go:2717-2851 sha256:b6368f94da3a78fa0dd419c8850305e0b0fc6064be29bc6c24148ee498173427
     -/
 def edgeOk (o : Options) (c u : Collection) : Bool :=
   c.leavesOk && u.leavesOk && (!c.materials.isEmpty || c.inlineMaterials) &&

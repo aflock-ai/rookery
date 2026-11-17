@@ -144,7 +144,7 @@ func TestChainCollectionLazySwitchDifferential(t *testing.T) {
 				read := func(on bool) (tgOutcome, error, error) {
 					lazyInputEnabled.Store(on)
 					defer lazyInputEnabled.Store(false)
-					pc := PassedCollection{Collection: cvr, traces: bodies}
+					pc := PassedCollection{Collection: cvr, traces: forgeVerifiedTraces(bodies)}
 					pc.Collection.Reference = "ref"
 					o := tgOutcome{}
 					_, herr := pc.hydratedCollection()

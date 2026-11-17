@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // verifySpans is off for forged tapes: Validate guarantees memory safety, not that a span means the node.
@@ -391,4 +393,36 @@ func TestSparseTapeDoesNotPinASourceSizedAllocation(t *testing.T) {
 	if tp.Bytes() > 1<<10 {
 		t.Fatalf("a one-record tape holds %d bytes", tp.Bytes())
 	}
+}
+
+// The source a tape indexes is the kept view of a trace, shared by every reader
+// of a passed collection. No reader here writes it, and the slices that alias it
+// (Span, Text, Field keys) are capacity-clamped so an append cannot write past
+// them into the next bytes of the view.
+func TestTapeReadersCannotScribbleOnTheSource(t *testing.T) {
+	src := []byte(`{"alpha":[1,2,{"x":"yy"}],"beta":{"gamma":"delta","n":12345},"esc\n":"vé"}`)
+	backing := bytes.Clone(src)
+	tape, err := Build(backing)
+	require.NoError(t, err)
+	junk := []byte("XXXXXXXXXXXXXXXX")
+
+	var walk func(r Ref)
+	walk = func(r Ref) {
+		if sp, ok := r.Span(); ok {
+			require.Equal(t, len(sp), cap(sp), "Span capacity reaches past the subtree")
+			_ = append(sp, junk...)
+		}
+		if tx, ok := r.Text(); ok {
+			_ = append(tx, junk...)
+		}
+		r.EachField(func(key []byte, v Ref) bool {
+			_ = append(key, junk...)
+			walk(v)
+			return true
+		})
+		r.Each(func(_ int, v Ref) bool { walk(v); return true })
+	}
+	walk(tape.Ref())
+	_ = tape.Materialize()
+	require.Equal(t, src, backing, "a reader or an append rewrote the source")
 }

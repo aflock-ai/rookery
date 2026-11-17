@@ -128,7 +128,7 @@ func decodeJSONValue(b []byte) (interface{}, error) {
 }
 
 // lazyMember is one top-level member of a JSON object: the decoded key and the
-// member's value bytes, a sub-slice of the source (no copy).
+// member's value bytes, a capacity-clamped sub-slice of the source (no copy).
 type lazyMember struct {
 	key string
 	raw []byte
@@ -199,7 +199,9 @@ func readMember(src []byte, i int) (lazyMember, int, bool) {
 	if !good {
 		return lazyMember{}, 0, false
 	}
-	return lazyMember{key: key, raw: src[i:vend]}, vend, true
+	// Capacity-clamped: src is the shared kept view of a trace, and an append on
+	// a member must reallocate, not write the bytes after it.
+	return lazyMember{key: key, raw: src[i:vend:vend]}, vend, true
 }
 
 func skipSpace(b []byte, i int) int {

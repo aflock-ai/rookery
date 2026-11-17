@@ -365,9 +365,10 @@ type PassedCollection struct {
 	// traces holds the command-run trace companions the gate resolved this
 	// collection's skeletons with, by sha256. The stored collection is the
 	// signed one, skeletons included; hydratedCollection applies these so the
-	// cross-step Rego input reads the trace, not the skeleton. Nil for a
-	// collection with no v0.3 command-run.
-	traces map[string][]byte
+	// cross-step Rego input reads the trace, not the skeleton. The type can
+	// only come from verifyTraces (see verifiedTraces); empty for a collection
+	// with no v0.3 command-run.
+	traces verifiedTraces
 
 	// contentKey is the pass-time content identity (payloadContentKey),
 	// computed while the verified payload and signer set are in hand so the
@@ -456,10 +457,7 @@ func (p PassedCollection) signedCollection() (attestation.Collection, error) {
 
 // traceBodies is the lookup over the companions retained at gate time.
 func (p PassedCollection) traceBodies() func(string) ([]byte, bool) {
-	return func(digest string) ([]byte, bool) {
-		body, ok := p.traces[digest]
-		return body, ok
-	}
+	return p.traces.lookup()
 }
 
 // HydratedCollection is the public form of hydratedCollection: the COMPLETE
@@ -1262,7 +1260,7 @@ func (s Step) gateOneContext(ctx context.Context, collection source.CollectionVe
 	// sees state hydration left behind.
 	signed := collection
 	lazyDebugHydrate("gate", collection.Reference)
-	hydrated, traceBodies, err := resolveTracesFor(collection.Collection, traceLookupFrom(ctx))
+	hydrated, traceBodies, err := verifyTraces(collection.Collection, traceLookupFrom(ctx))
 	if err != nil {
 		return gateRejected, PassedCollection{}, RejectedCollection{Collection: compactRejected(signed), Reason: err}
 	}

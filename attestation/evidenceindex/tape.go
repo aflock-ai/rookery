@@ -420,7 +420,8 @@ func keyBytes(src []byte, recs []uint32, rec uint32) []byte {
 	r := recs[ro(rec) : ro(rec)+recWords]
 	raw := src[r[1] : r[1]+r[2]]
 	if r[0]&flagDecode == 0 {
-		return raw
+		// Aliases the shared source: clamped so an append reallocates.
+		return raw[:len(raw):len(raw)]
 	}
 	return unquote(raw)
 }

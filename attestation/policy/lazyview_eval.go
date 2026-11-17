@@ -44,8 +44,8 @@ func init() {
 // it on, a skeleton that offers HydrateTraceLazy is hydrated into the verified
 // document instead of typed structs. Every check and refusal is the typed
 // path's (held by the commandrun differential and the call-site tests); only
-// the concrete type behind a resolved entry changes. The gate and
-// hydratedCollection come through here; chainCollection (the artifact-chain and
+// the concrete type behind a resolved entry changes. The gate (through
+// verifyTraces) and hydratedCollection come through here; chainCollection (the artifact-chain and
 // chain-reach readers) does only with the switch off, and with it on reads the
 // signed collection without hydrating. The attest-time and trace-scoring
 // consumers call HydrateTrace directly and stay eager.
