@@ -36,6 +36,9 @@ abbrev Sim (E E' : List Envelope) : State → State → Prop := SimL (SimEntry E
 def CtxSim (c c' : Ctx) : Prop :=
   c.ext = c'.ext ∧ SimL (fun (x y : String × List Collection) => x.1 = y.1 ∧ x.2.Perm y.2) c.steps c'.steps
 
+/-- The Rego engine reads `input.steps` in an order-blind way:
+    contexts that differ only by a permutation of each step's list get the
+    same answer. -/
 def RegoPermInvariant (rego : Rego) : Prop :=
   ∀ g a c c', CtxSim c c' → rego g a c = rego g a c'
 

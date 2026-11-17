@@ -267,4 +267,15 @@ theorem round0_breaks_untracked :
   have := h finalSymlinkTrackedStream finalSymlinkTrackedStream_wf round0_skipped_tracked.1
   exact absurd this (by decide)
 
+/-- `skip_implies_untracked` and `tracked_never_skipped` are not vacuous:
+`WellFormed` holds of a skipped file (cilock's own stream), and of a tracked
+file with the same shape that is NOT skipped. -/
+theorem wellFormed_inhabited :
+    WellFormed recordedOwnStream ∧ skip recordedOwnStream = true ∧
+      recordedOwnStream.tracked = false ∧
+      WellFormed { recordedOwnStream with tracked := true, spelledTracked := true } ∧
+      skip { recordedOwnStream with tracked := true, spelledTracked := true } = false := by
+  unfold WellFormed
+  decide
+
 end SecretscanSkip

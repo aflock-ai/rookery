@@ -211,7 +211,7 @@ compiles.
 | `Trust.lean` | DSSE, functionary validation, certificate constraint, timestamp constraint, triage |
 | `Verify.lean` | subject anchor, gate, step phase, artifact pruning, externals, both verdicts |
 | `Assumptions.lean` | the named cryptographic and third-party hypotheses, over the evidence being verified |
-| `NonVacuity.lean` | a certificate policy with a TSA where a verify passes and the Assumptions hold |
+| `NonVacuity.lean` | a certificate policy with a TSA where a verify passes and the Assumptions hold; and, for the theorems with a shape or Rego hypothesis, a policy and evidence where `RegoPermInvariant` (`rego_permInvariant_inhabited`, `order_independent_inhabited`), `Monotone`/`MonotoneTs` (`monotone_inhabited`) and `Junk` (`flood_inhabited`) hold and the verdict is `true` |
 | `Lemmas.lean`, `Soundness.lean` | pruning facts; Theorem 1 for the fixed semantics |
 | `TrustProofs.lean` | `policy_sound`, Theorems 2 and 4, V7 |
 | `Vacuity.lean` | V1, V2 at the functionary level |

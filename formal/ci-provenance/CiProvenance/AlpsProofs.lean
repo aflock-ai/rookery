@@ -320,4 +320,17 @@ theorem alps3_needs_hw_root_trust :
     deriveAlps (emit d { TrustBase.honest with hwRoot := false } { unfaithful with forge := true } realRun) = .l3 ∧
       d.hwKey = false := ⟨rfl, rfl⟩
 
+/-- `alps1_guarantee` is not vacuous: its hypotheses (an honest CA and TSA, a
+faithful harness, derived level at least 1) hold of the code as built, and the
+conclusion is then a fact about that deployment. The unfaithful harness of
+`alps1_unfaithful_harness` is the case the same theorem refuses to cover. -/
+theorem alps1_guarantee_inhabited :
+    ∃ (adv : Adversary), TrustBase.honest.fulcio = true ∧ TrustBase.honest.tsa = true ∧
+      HarnessFaithful adv realRun ∧
+      (deriveAlps (emit asBuilt TrustBase.honest adv realRun)).atLeast .l1 = true ∧
+      asBuilt.keyless = true ∧ asBuilt.humanSession = false := by
+  refine ⟨⟨false, realRun⟩, rfl, rfl, rfl, ?_, rfl, rfl⟩
+  have := asBuilt_is_alps1 ⟨false, realRun⟩ realRun
+  rw [this]; rfl
+
 end CiProvenance

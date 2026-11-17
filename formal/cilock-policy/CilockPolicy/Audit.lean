@@ -37,6 +37,10 @@ namespace CilockPolicy
 #print axioms CommitSpelling.exact_reading_refuses_witness_git
 #print axioms NonVacuity.assumptions_inhabited
 #print axioms NonVacuity.unscoped_tsaNotFuture_refuted
+#print axioms NonVacuity.rego_permInvariant_inhabited
+#print axioms NonVacuity.order_independent_inhabited
+#print axioms NonVacuity.monotone_inhabited
+#print axioms NonVacuity.flood_inhabited
 -- Theorem 2
 #print axioms no_cross_step
 -- Theorem 3 / L1
@@ -193,6 +197,10 @@ namespace CilockPolicy
   CommitSpelling.exact_reading_refuses_witness_git
   NonVacuity.assumptions_inhabited
   NonVacuity.unscoped_tsaNotFuture_refuted
+  NonVacuity.rego_permInvariant_inhabited
+  NonVacuity.order_independent_inhabited
+  NonVacuity.monotone_inhabited
+  NonVacuity.flood_inhabited
   no_cross_step
   anchor_sound
   expired_fails_fixed

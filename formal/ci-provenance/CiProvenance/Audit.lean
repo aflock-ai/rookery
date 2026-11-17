@@ -15,6 +15,7 @@ open CiProvenance
 #print axioms alps1_who
 #print axioms harness_faithful_what
 #print axioms alps1_guarantee
+#print axioms alps1_guarantee_inhabited
 #print axioms asBuilt_is_alps1
 #print axioms asBuilt_content_is_harness_report
 #print axioms alps1_unfaithful_harness
@@ -67,6 +68,7 @@ open CiProvenance.L3 in #print axioms l3_sound_platform
 open CiProvenance.L3 in #print axioms l3_sound_public
 open CiProvenance.L3 in #print axioms honest_accepted
 open CiProvenance.L3 in #print axioms honest_world_producible
+open CiProvenance.L3 in #print axioms l3_hypotheses_inhabited
 open CiProvenance.L3 in #print axioms tag_pinned_swapped
 open CiProvenance.L3 in #print axioms caller_inputs_into_fields
 open CiProvenance.L3 in #print axioms other_run_outputs_mixed_in

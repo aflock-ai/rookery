@@ -192,6 +192,8 @@ covers a provenance job that leaks its token or signs caller inputs. -/
 def Issued (w : World) (c : Cert) : Prop :=
   w.compromised c.root = true ∨ ∃ j ∈ w.jobs, c.ext = deriveExt j.claims
 
+/-- The evidence can be produced in world `w`: every certificate in it
+was issued for a job GitHub ran, or by a compromised CA. -/
 def Producible (w : World) (e : Evidence) : Prop :=
   Issued w e.signer ∧ ∀ b ∈ e.builds, Issued w b.cert
 
@@ -489,5 +491,17 @@ theorem honest_world_producible : Producible (honestWorld []) honestEvidence := 
   simp [honestEvidence] at hb
   subst hb
   exact Or.inr ⟨buildJob, by simp [honestWorld], rfl⟩
+
+/-- Every hypothesis of `l3_sound` holds at once, on a world where `l3Accept`
+says yes: the trusted root is honest, writer-only events are not outsider
+triggered, the evidence is producible, and the verifier accepts it. With
+`pull_request_target_accepted` and `other_repo_reaches_l3` (accepted by a weaker
+verifier, refused by `l3Accept`) the conclusion is not trivially true either. -/
+theorem l3_hypotheses_inhabited :
+    RootsHonest (honestWorld []) pol ∧ GithubEvents (honestWorld []) ∧
+      Producible (honestWorld []) honestEvidence ∧ l3Accept pol honestEvidence = true := by
+  refine ⟨?_, ?_, honest_world_producible, honest_accepted⟩
+  · intro r _; rfl
+  · unfold GithubEvents honestWorld buildJob provJob; decide
 
 end CiProvenance.L3

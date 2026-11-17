@@ -10,6 +10,7 @@ open SecretscanSkip
 
 #print axioms skip_proven
 #print axioms skip_implies_untracked
+#print axioms wellFormed_inhabited
 #print axioms tracked_never_skipped
 #print axioms skip_implies_own
 #print axioms symlink_never_skipped
