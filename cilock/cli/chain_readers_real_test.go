@@ -84,6 +84,10 @@ type crdOutcome struct {
 	Pass     bool
 	Rejected string
 	Facts    string
+	// Types is the concrete attestor type ChainCollection and HydratedCollection
+	// return for the trace. It differs by design between the switch off and on,
+	// so it is compared separately from the rest of the outcome.
+	Types string
 }
 
 // crdFacts is what the chain readers read of a collection.
@@ -155,6 +159,7 @@ func crdRun(t *testing.T, mu crdMutation) crdOutcome {
 	require.NoError(t, cerr)
 	require.Equal(t, crdFacts(hyd), crdFacts(chain), "%s: the chain reader reads what the hydrated collection holds", mu.name)
 	o.Facts = crdFacts(chain)
+	o.Types = fmt.Sprintf("chain=%T hydrated=%T", chain.Attestations[0].Attestation, hyd.Attestations[0].Attestation)
 
 	bound := map[string]bool{}
 	addErr := addProducedDigests(bound, pc, manifestIndex{}, nil)
@@ -216,7 +221,17 @@ func TestChainReadersMatchHydrationWithTheRealDecoder(t *testing.T) {
 	require.Len(t, off, len(crdMutations()))
 	passed := 0
 	for name, want := range off {
-		require.Equal(t, want, on[name], "%s: the chain readers differ with the switch on", name)
+		wantRest, onRest := want, on[name]
+		wantRest.Types, onRest.Types = "", ""
+		require.Equal(t, wantRest, onRest, "%s: the chain readers differ with the switch on", name)
+		if want.Pass {
+			// The real decoder: with the switch off the chain reader returns the
+			// hydrated typed run, exactly what HydratedCollection returns; with it
+			// on, the signed skeleton, while HydratedCollection resolves it to the lazy
+			// view.
+			require.Equal(t, "chain=*commandrun.CommandRun hydrated=*commandrun.CommandRun", want.Types, "%s: switch off, ChainCollection hydrates", name)
+			require.Equal(t, "chain=*commandrun.SkeletonDecoder hydrated=*commandrun.tracedView", on[name].Types, "%s: switch on, ChainCollection reads the signed skeleton", name)
+		}
 		if want.Pass {
 			passed++
 			require.NotEmpty(t, want.Facts, name)
