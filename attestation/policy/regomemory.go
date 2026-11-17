@@ -165,9 +165,12 @@ func withRegoMemoryBudget(parent context.Context) (ctx context.Context, stop fun
 	ctx, cancel := context.WithCancelCause(parent)
 	base, _ := heapReading()
 	budget, ceiling := regoGrowthBudget(), heapCeiling()
+	// Read the interval here, in the caller's goroutine: the watchdog goroutine
+	// must not read the package variable (a test that lowers it would race).
+	poll := regoMemoryPoll
 	done := make(chan struct{})
 	go func() {
-		tick := time.NewTicker(regoMemoryPoll)
+		tick := time.NewTicker(poll)
 		defer tick.Stop()
 		for {
 			select {
