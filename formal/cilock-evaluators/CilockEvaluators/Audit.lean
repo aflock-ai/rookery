@@ -90,6 +90,9 @@ open CilockEvaluators
 #print axioms Vsa.Witness.default_non_amplification_inhabited
 #print axioms Vsa.Witness.optin_sound_inhabited
 #print axioms Vsa.Witness.unscoped_assumptions_unsatisfiable
+#print axioms Vsa.Witness.assumptions_inhabited
+#print axioms Vsa.Witness.exactPolicyRego_inhabited
+#print axioms Gate.realEvaluators_inhabited
 #print axioms Vsa.policy_subject_matches_every_artifact
 -- Holdout
 #print axioms Holdout.h1_thresholds

@@ -308,7 +308,7 @@ structure World where
   /-- The candidates a verify in this world is actually handed. -/
   presented : Candidate → Prop
 
-/-- The trust assumptions, named and separate from every definition.
+/-- @hypothesis The trust assumptions, named and separate from every definition.
 
 * `unforgeable`: for a candidate the verify is handed, a verified DSSE
   signature (Fulcio chain + TSA, or a pinned key) means `signer` produced
@@ -330,7 +330,7 @@ structure Assumptions (hash : String → Digest) (W : World) (allowed : Verifier
   honestVerifier : ∀ id v, allowed id = true → W.produced id v → ∃ r, emit hash r = some v
   digestInjective : ∀ p q, hash p = hash q → p = q
 
-/-- The consumer's Rego admits a VSA only when it reports PASSED, names
+/-- @hypothesis The consumer's Rego admits a VSA only when it reports PASSED, names
 exactly the expected policy digest, and was produced inside the freshness
 window ending at the consumer's `now`. -/
 def ExactPolicyRego (consumer : Vsa → Verdict) (expected : PolicyDigest) (now window : Timestamp) : Prop :=
@@ -643,6 +643,14 @@ theorem unscoped_assumptions_unsatisfiable (hash : String → Digest)
   obtain ⟨r, hr⟩ := honest id bogusVsa hid (unforgeable ⟨bogusVsa, id, true⟩ rfl)
   obtain ⟨_, _, _, _, hv, _⟩ := emit_sound hash r bogusVsa hr
   exact absurd (show "not-aflock" = "aflock" from hv) (by decide)
+
+/-- `Assumptions` is inhabited, on the world every `*_inhabited` theorem above
+uses. -/
+theorem assumptions_inhabited : Assumptions witHash witWorld allowedCi := witAssumptions
+
+/-- `ExactPolicyRego` is inhabited by a consumer that also admits something. -/
+theorem exactPolicyRego_inhabited : ExactPolicyRego exactRego (witHash "policy") 100 3600 :=
+  exactRego_exact
 
 end Witness
 

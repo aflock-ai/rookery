@@ -444,7 +444,7 @@ theorem optional_external_rego_deadline_is_refusal :
 
 /-! ## The instantiated statement: the real evaluators plugged in -/
 
-/-- The evaluators are the modelled ones: Rego is `Rego.eval` over the
+/-- @hypothesis The evaluators are the modelled ones: Rego is `Rego.eval` over the
 attestation's modules under some OPA run, AI is `Ai.gate` over the
 attestation's AI policies under some provider outcome. No premise on the
 provider: `EvaluateAIPolicyWithProvider` enforces the provider contract
@@ -502,5 +502,35 @@ theorem evaluators_fail_closed (ev : Evaluators) (hreal : RealEvaluators ev)
     rcases himp hai with h' | h'
     · exact Or.inl h'
     · exact Or.inr ⟨out, hev, h'⟩
+
+/-! ### The hypothesis is satisfiable, and the gate both passes and refuses under it -/
+
+/-- An OPA run with no fault, an empty `deny` for every package, a clean probe. -/
+def cleanRun : Rego.OpaRun :=
+  ⟨false, false, fun _ => .collection 0, fun _ => none, .clean⟩
+
+/-- The same run, but package `p` denies with one message. -/
+def denyRun : Rego.OpaRun :=
+  ⟨false, false, fun _ => .collection 1, fun _ => none, .clean⟩
+
+/-- The modelled evaluators on those runs, with no AI policy and an empty,
+successful provider outcome. -/
+def realEv (run : Rego.OpaRun) : Evaluators :=
+  ⟨fun _ e => Rego.eval false e.rego run, fun _ e => Ai.gate e.ai ⟨[], none⟩⟩
+
+def realMod : Rego.Module := ⟨"m", "p", true, false⟩
+def realStep : Step := ⟨"build", [⟨"t", [realMod], []⟩]⟩
+def realColl : Collection := ⟨"build", false, [⟨1, "t"⟩]⟩
+
+/-- `evaluators_fail_closed` is not vacuous: `RealEvaluators` holds of two
+evaluator pairs, the gate passes under the clean run, and refuses under the
+denying one. -/
+theorem realEvaluators_inhabited :
+    RealEvaluators (realEv cleanRun) ∧ RealEvaluators (realEv denyRun) ∧
+      gate (realEv cleanRun) realStep realColl = .passed ∧
+      gate (realEv denyRun) realStep realColl ≠ .passed :=
+  ⟨realEvaluators_of _ (fun _ e => ⟨false, cleanRun, rfl⟩) (fun _ e => ⟨⟨[], none⟩, rfl⟩),
+   realEvaluators_of _ (fun _ e => ⟨false, denyRun, rfl⟩) (fun _ e => ⟨⟨[], none⟩, rfl⟩),
+   by decide, by decide⟩
 
 end CilockEvaluators.Gate
