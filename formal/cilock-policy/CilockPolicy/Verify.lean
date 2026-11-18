@@ -263,7 +263,7 @@ def phaseFrom (rego : Rego) (h : Hardening) (p : Policy) (o : Options) (E : List
   p.steps.map fun s => (s.name, passedFor rego h p o E s ⟨stepsCtx s prev, extCtx s α⟩)
 
 /-! ## Artifact chain (`policy.go`)
-  -- cite: attestation/policy/policy.go:2429-2899 sha256:0d795ad2129b84c2eb5625cd7b2d439165ae7845565de4c008579946201bd65c
+  -- cite: attestation/policy/policy.go:2432-2902 sha256:0d795ad2129b84c2eb5625cd7b2d439165ae7845565de4c008579946201bd65c
 -/
 
 /-- Digest size in bytes for recognized algorithms (hashNames, `digestset.go`).
@@ -313,7 +313,7 @@ def compareOk (mats arts : List (String × DigestSet)) : Bool :=
     digests (Collection.ConflictingArtifacts, #12402): the engine refuses it
     as a downstream and skips it as an upstream; a model `Collection` has one
     digest per path.
-    -- cite: attestation/policy/policy.go:2717-2851 sha256:b6368f94da3a78fa0dd419c8850305e0b0fc6064be29bc6c24148ee498173427
+    -- cite: attestation/policy/policy.go:2720-2854 sha256:b6368f94da3a78fa0dd419c8850305e0b0fc6064be29bc6c24148ee498173427
     -/
 def edgeOk (o : Options) (c u : Collection) : Bool :=
   c.leavesOk && u.leavesOk && (!c.materials.isEmpty || c.inlineMaterials) &&
@@ -374,7 +374,7 @@ def pruneLoop (p : Policy) (o : Options) : Nat → State → State
 def prune (p : Policy) (o : Options) (st : State) : State := pruneLoop p o (size st + 1) st
 
 /-! ## Externals (`policy.go`)
-  -- cite: attestation/policy/policy.go:1898-2156 sha256:65cb389d2b4d4830edb31fe1e3428c486257fd9671d2e42fb886b1c526296f23
+  -- cite: attestation/policy/policy.go:1901-2159 sha256:65cb389d2b4d4830edb31fe1e3428c486257fd9671d2e42fb886b1c526296f23
 -/
 
 /-- An external candidate is bound when DSSE passes... the substitution guard
@@ -424,7 +424,7 @@ def assignments (regoExt : RegoExt) (h : Hardening) (p : Policy) (o : Options) (
     self-reference" for a list given in topological order. Validate also
     refuses an artifactsFrom cycle now (#9860); that check is `unionAcyclic`,
     applied by `verifyShipped`, so `validate` alone is the pre-#9860 one.
-    -- cite: attestation/policy/policy.go:494-582 sha256:808f541fabf44796016402e509198be4ddbd61ef82d8131cc27ab9dfc638b46e
+    -- cite: attestation/policy/policy.go:556-647 sha256:b3be7cd70f1ac42867653e92d673006442d1befe01e5545c53aed1ff8a47919a
     -- cite: attestation/policy/policy.go:993-999 sha256:33c52bcceab9fb6550e56898a1dd4c8f868985b22fa8f60d39a281598806d5e7
     -- cite: attestation/policy/decode.go:170-191 sha256:d1fcd4f83fd5efc5058b9a9345422979065e7f10e017640a6489be38f0805852
     -/

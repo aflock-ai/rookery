@@ -17,6 +17,8 @@
 package policy
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,12 +47,30 @@ func TestRootFunctionaryWarnsOnURIGlobMissingRef(t *testing.T) {
 			if saw != c.warn {
 				t.Fatalf("uri %q: warned=%v, want %v: %v", c.uri, saw, c.warn, r.Warnings)
 			}
-			if c.warn && !strings.Contains(got, `"`+wf+`release.yml@*"`) {
-				t.Fatalf("the warning must suggest release.yml@*: %v", r.Warnings)
+			if c.warn && (!strings.Contains(got, `"`+wf+`release.yml@refs/heads/main"`) || !strings.Contains(got, `"`+wf+`release.yml@*"`)) {
+				t.Fatalf("the warning must name an explicit ref and release.yml@*: %v", r.Warnings)
 			}
 			if !r.Valid || len(r.Errors) != 0 {
 				t.Fatalf("a warning must not invalidate the policy: %v", r.Errors)
 			}
 		})
+	}
+}
+
+// TestExternalFunctionaryWarnsOnURIGlobMissingRef: an external attestation's
+// root functionary gets the same warning as a step's, naming the external.
+func TestExternalFunctionaryWarnsOnURIGlobMissingRef(t *testing.T) {
+	const uri = "https://github.com/org/repo/.github/workflows/gate.yaml*"
+	doc := `{"expires":"2099-01-01T00:00:00Z","externalAttestations":{"release-gate":{"name":"release-gate",` +
+		`"predicateType":"https://slsa.dev/verification_summary/v1","functionaries":[{"type":"root","certConstraint":` +
+		`{"commonname":"*","dnsnames":["*"],"emails":["*"],"organizations":["*"],"roots":["*"],"uris":["` + uri + `"]}}]}}}`
+	r := ValidateRawPolicy(context.Background(), []byte(doc))
+	want := `External attestation "release-gate", functionary 0: certConstraint.uris entry "` + uri + `" has no '@', ` +
+		`so its trailing '*' matches any ref and any workflow file whose name starts with the same text; ` +
+		`pin the ref that should sign, for example "https://github.com/org/repo/.github/workflows/gate.yaml@refs/heads/main", ` +
+		`or write "https://github.com/org/repo/.github/workflows/gate.yaml@*" to allow any ref that contains no '@' ` +
+		`(not "@**": it also matches a different workflow file whose name contains '@'); a glob matches the part before '@' ignoring case, so "@*" also admits a workflow file whose name differs only in case; the exact ref does not`
+	if !slices.Contains(r.Warnings, want) {
+		t.Fatalf("want warning %q, got %v", want, r.Warnings)
 	}
 }

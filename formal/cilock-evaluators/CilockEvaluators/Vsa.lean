@@ -2,7 +2,7 @@
 -- cite: attestation/workflow/verify.go:333-374 sha256:1b564f1b0bc171a10413ba640db8972cb1c30cb8b2bde719e8d6fb12cb2418ce
 -- cite: plugins/attestors/vsa/vsa.go:38 sha256:ea4b5f26d671802f212f2452002bcb25afa9797036154c0f16af56a2abc26f6f
 -- cite: plugins/attestors/vsa/vsa.go:121-133 sha256:a2eb3e2dba50cd06617a6a7dfeba23ae9cd575f715bb008749c71eb5ae7f92dc
--- cite: attestation/policy/vsa_verdict.go:43-61 sha256:e5457f0b1716983e52c91e07e60ec079c4e8d3bdccc4621649866543e6ebdc95
+-- cite: attestation/policy/vsa_verdict.go:45-63 sha256:2992443a6b5141bc790b0a80df21c270c761fff1655e67c05d8caf724560d1f7
 /-
   CilockEvaluators.Vsa: Verification Summary Attestations.
 
@@ -217,9 +217,9 @@ structure Candidate where
 
 -- cite: attestation/policy/policy.go:1830-1841 sha256:f100b55459c88dd720341e0520bbfce7ea9953388dbc3c2b1340ff49ff4c60f0
 -- cite: attestation/policy/step.go:195-200 sha256:e5068a82df70415b14e303359949503199d0613bfe205f26dfcbd0ec092fd22c
--- cite: attestation/policy/policy.go:2049-2053 sha256:b3abeb61bff19173498785b69ef5ce38bf09aeca4e75977ceaa6b38a69d674bc
--- cite: attestation/policy/vsa_verdict.go:25-33 sha256:80099323d9cfd1c48eb64b359fd806844f2e68cf3aff90b36229592b1b0d63e2
--- cite: attestation/policy/vsa_verdict.go:43-61 sha256:e5457f0b1716983e52c91e07e60ec079c4e8d3bdccc4621649866543e6ebdc95
+-- cite: attestation/policy/policy.go:2052-2056 sha256:b3abeb61bff19173498785b69ef5ce38bf09aeca4e75977ceaa6b38a69d674bc
+-- cite: attestation/policy/vsa_verdict.go:27-35 sha256:80099323d9cfd1c48eb64b359fd806844f2e68cf3aff90b36229592b1b0d63e2
+-- cite: attestation/policy/vsa_verdict.go:45-63 sha256:2992443a6b5141bc790b0a80df21c270c761fff1655e67c05d8caf724560d1f7
 /-- The consumer's view of a candidate as a `Gate.Envelope`: signature errors
 and subject-unbound both surface as envelope errors (policy.go);
 no commit binding and no declared `commitSubject`, so `commitUnbound` is

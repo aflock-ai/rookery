@@ -17,7 +17,9 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // verdictPredicatePrefixes name the verification-summary predicate families:
@@ -55,9 +57,54 @@ func checkVerdict(name string, admitFailed bool, predicateType string, payload [
 		got = "<absent>"
 	}
 	if got != passedVerdict {
-		return fmt.Errorf("external attestation %q: signed verificationResult is %q, not %s; a FAILED verification summary is still signed, so it never satisfies an external unless the external sets admitFailedVerdicts", name, got, passedVerdict)
+		return ErrExternalVerdictNotPassed{External: name, Result: got}
 	}
 	return nil
+}
+
+// ErrExternalVerdictNotPassed is checkVerdict's refusal. A customer reads it
+// after upgrading, so it names the change, the external by its policy name,
+// the signed value that caused it, and both fixes, with the opt-in's
+// condition stated before the opt-in. The required-external error clips a
+// refused candidate's reason at maxExternalDiagnosticReason, so the displayed
+// values are bounded (the result is signer-supplied) and the whole message
+// always fits: a clip can never leave the opt-in without its condition.
+type ErrExternalVerdictNotPassed struct {
+	// External is the external attestation's name in the policy.
+	External string
+	// Result is the signed verificationResult, or "<absent>".
+	Result string
+}
+
+// The quoted values shown in the refusal are bounded in bytes after quoting,
+// since quoting can expand a control byte fourfold.
+const (
+	maxVerdictDisplayExternal = 72
+	maxVerdictDisplayResult   = 40
+)
+
+func (e ErrExternalVerdictNotPassed) Error() string {
+	name := quoteClipped(e.External, maxVerdictDisplayExternal)
+	return fmt.Sprintf("external attestation %[1]s: signed verificationResult is %[2]s, not %[3]s. "+
+		"Since cilock v4.11.0 an external refuses a non-%[3]s verification summary even when an allowed functionary signed it "+
+		"(earlier versions admitted it unless Rego denied it). "+
+		"Fix: make the run that produced it pass. Only if this external's regopolicies deny every result you do not accept, "+
+		`set "admitFailedVerdicts": true on externalAttestations %[1]s`,
+		name, quoteClipped(e.Result, maxVerdictDisplayResult), passedVerdict)
+}
+
+// quoteClipped quotes s as %q does and, when the quoted form is longer than
+// n bytes, cuts it on a rune boundary and closes it with `…"`.
+func quoteClipped(s string, n int) string {
+	q := strconv.Quote(s)
+	if len(q) <= n {
+		return q
+	}
+	cut := n - len(`…"`)
+	for cut > 0 && !utf8.RuneStart(q[cut]) {
+		cut--
+	}
+	return q[:cut] + `…"`
 }
 
 // signedString reads the string at an exact key path in a signed JSON

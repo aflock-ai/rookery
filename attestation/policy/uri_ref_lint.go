@@ -14,7 +14,10 @@
 
 package policy
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // URIGlobMissingRef reports a cert uri glob that ends a workflow file name in
 // a bare '*' and has no '@' (#19843), such as
@@ -23,9 +26,14 @@ import "strings"
 //
 // Without '@' the pattern is not a ref glob (isURIRefGlob), so the trailing
 // '*' matches any ref and also any workflow file whose name starts with
-// "release.yml" ("release.yml-other.yml@…"). The author almost always meant
-// this workflow at any ref, which is spelled "release.yml@*"; that is the
-// suggestion returned.
+// "release.yml" ("release.yml-other.yml@…"). The suggestion returned is
+// "…/release.yml@*": in a ref glob '*' crosses '/' but not '@', so it admits
+// this workflow at any ref without an '@' and refuses a ref that has one
+// (fails closed). "@**" is never suggested: it crosses '@', so it also admits
+// a different workflow file whose name continues past an '@'
+// ("release.yml@audit.yml@refs/heads/main"). A glob matches the part before
+// the first '@' ignoring case, so "@*" also admits "Release.yml"; an exact pin does not.
+// URIGlobMissingRefAdvice names an explicit ref first and says both.
 //
 // It flags only a '*' that directly follows a ".yml" or ".yaml" file name.
 // A directory glob ("…/repo/*") or a SPIFFE ID ("…/agent/*") has no ref to
@@ -45,20 +53,34 @@ func URIGlobMissingRef(pattern string) (suggestion string, ok bool) {
 	return base + "@*", true
 }
 
+// URIGlobMissingRefAdvice is the warning text after the owner and index, for
+// a uri and the suggestion URIGlobMissingRef returned for it. Both the load
+// warning and `cilock policy validate` print it, so the two cannot drift.
+func URIGlobMissingRefAdvice(uri, suggestion string) string {
+	workflow := strings.TrimSuffix(suggestion, "@*")
+	return fmt.Sprintf("certConstraint.uris entry %q has no '@', so its trailing '*' matches any ref and any workflow file whose name starts with the same text; "+
+		"pin the ref that should sign, for example %q, or write %q to allow any ref that contains no '@' "+
+		"(not \"@**\": it also matches a different workflow file whose name contains '@'); "+
+		"a glob matches the part before '@' ignoring case, so \"@*\" also admits a workflow file whose name differs only in case; the exact ref does not",
+		uri, workflow+"@refs/heads/main", suggestion)
+}
+
 const uriMissingRefWarnKey = "uri-missing-ref|"
 
 // warnURIGlobMissingRef warns once per process, at policy load, for each
-// functionary uri that URIGlobMissingRef flags. It never refuses the policy.
-func warnURIGlobMissingRef(name string, step Step) {
-	for i, f := range step.Functionaries {
+// functionary uri that URIGlobMissingRef flags. owner names where the
+// functionaries sit in the policy, by the policy's own names: `step "build"`
+// or `external attestation "release-gate"`. It never refuses the policy.
+func warnURIGlobMissingRef(owner string, functionaries []Functionary) {
+	for i, f := range functionaries {
 		for _, uri := range f.CertConstraint.URIs {
 			suggestion, ok := URIGlobMissingRef(uri)
 			if !ok {
 				continue
 			}
-			warnGlobOnce(uriMissingRefWarnKey+name+"|"+uri,
-				"step %q functionary %d: certConstraint.uris entry %q has no '@', so its trailing '*' matches any ref and any workflow file whose name starts with the same text; for this workflow at any ref write %q (#19843)",
-				name, i, uri, suggestion)
+			warnGlobOnce(uriMissingRefWarnKey+owner+"|"+uri,
+				"%s functionary %d: %s. This is a warning: the policy still verifies as written",
+				owner, i, URIGlobMissingRefAdvice(uri, suggestion))
 		}
 	}
 }

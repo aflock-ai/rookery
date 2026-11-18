@@ -492,7 +492,7 @@ func (p Policy) validateStepShape(name string, step Step) error {
 		return fmt.Errorf("step %q: %w", name, err)
 	}
 	warnMaxAgePublicKey(name, step)
-	warnURIGlobMissingRef(name, step)
+	warnURIGlobMissingRef(fmt.Sprintf("step %q", name), step.Functionaries)
 
 	if err := validateThreshold(step); err != nil {
 		return fmt.Errorf("step %q: %w", name, err)
@@ -580,6 +580,9 @@ func (p Policy) Validate() error { //nolint:gocognit,gocyclo
 	}
 	if err := p.validateExternalAiPolicies(); err != nil {
 		return err
+	}
+	for _, name := range sortedNames(p.ExternalAttestations) {
+		warnURIGlobMissingRef(fmt.Sprintf("external attestation %q", name), p.ExternalAttestations[name].Functionaries)
 	}
 
 	// DFS cycle detection.

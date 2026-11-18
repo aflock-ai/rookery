@@ -222,15 +222,27 @@ func VerifyPolicySignature(ctx context.Context, envelope dsse.Envelope, vo *Veri
 
 	if !passed {
 		// The signature(s) chained to a trusted root, but no signer's
-		// cert identity matched the configured constraints. Surface the
-		// ACTUAL identities so the operator knows exactly what to pass.
-		if hint := policyVerifierIdentityHint(passedPolicyVerifiers); hint != "" {
+		// cert identity matched the configured constraints. Show the
+		// identity that signed so the operator can compare it with the one
+		// that should have; the fix never tells them to trust what is shown,
+		// because it is the identity this check just refused.
+		hint := policyVerifierIdentityHint(passedPolicyVerifiers)
+		if hint != "" && !vo.certConstraintsSet && !extensionsPinIdentity(vo) {
 			return fmt.Errorf("policy signature verified against a trusted CA root, but the signer identity matched no configured policy verifier.\n"+
 				"  signer identity: %s\n"+
-				"  fix: pass --policy-uris (and/or --policy-emails) matching the URI/email above; --policy-fulcio-oidc-issuer defaults to GitHub Actions", hint)
+				"  cause: no certificate constraint or Fulcio extension that names a signer is configured. An OIDC issuer (or a trigger, ref or runner field) is shared by every workflow under that issuer, so since cilock v4.11.0 it no longer pins the policy signer on its own.\n"+
+				"  fix: configure the identity that should sign your policies, taken from your own records (for example your policy-signing workflow), not from this message. "+
+				"CLI: --policy-uris or --policy-emails. Library: VerifyWithPolicyCertConstraints with that workflow's exact URI SAN, or BuildSignerURI (workflow and ref) in VerifyWithPolicyFulcioCertExtensions; SourceRepositoryURI and GithubWorkflowRepository admit any workflow in that repository, and the owner fields any repository of that owner. "+
+				"If the signer identity above is not that identity, the policy was signed by someone else: do not trust it", hint)
+		}
+		if hint != "" {
+			return fmt.Errorf("policy signature verified against a trusted CA root, but the signer identity matched no configured policy verifier.\n"+
+				"  signer identity: %s\n"+
+				"  fix: set --policy-uris (and/or --policy-emails) to the identity that should sign your policies, taken from your own records, not from this message; --policy-fulcio-oidc-issuer defaults to GitHub Actions. Library callers: check the values you passed to VerifyWithPolicyCertConstraints and VerifyWithPolicyFulcioCertExtensions against those records. "+
+				"If the signer identity above is not that identity, the policy was signed by someone else: do not trust it", hint)
 		}
 		return fmt.Errorf("no policy verifiers passed verification: the policy signature chained to a trusted root, " +
-			"but no signer matched the configured identity constraints (set --policy-uris / --policy-emails to the signer's SAN)")
+			"but no signer matched the configured identity constraints (set --policy-uris / --policy-emails to the SAN of the identity that should sign your policies)")
 	}
 
 	return nil

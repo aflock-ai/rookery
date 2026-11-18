@@ -107,6 +107,8 @@ CI/lock shares witness's DSSE + in-toto envelope format, but interop is **asymme
 | `cilock` binary | A specific release version, not `:latest`, in any production-bound workflow. |
 | Custom binaries built via the rookery builder | Pin every plugin module to a path-prefixed tag. |
 
+Before moving a pin forward, read the policy changes for the versions you cross. v4.11.0 changes how external verification summaries and policy signer options are judged: see [Changes in v4.11.0](./policy-schema.md#changes-in-v4110).
+
 ## What's not covered
 
 - **Blocking network egress.** With `--trace`, CI/lock records network activity (connections, DNS lookups, TLS SNI hostnames) so a policy can fail the step, but it does not block traffic while the step runs. Pair with [StepSecurity Harden-Runner](https://github.com/step-security/harden-runner) for inline blocking.

@@ -1,5 +1,5 @@
 -- cite: attestation/policy/step.go:1223-1411 sha256:2b55d0fbee6fef729d6ae10675fe514f55237590512543905dc04ed4582365e6
--- cite: attestation/policy/policy.go:1942-2098 sha256:30aae121f412b45de11d096a3f2cdcf15126c314a641641989fb9497fc930b55
+-- cite: attestation/policy/policy.go:1945-2101 sha256:30aae121f412b45de11d096a3f2cdcf15126c314a641641989fb9497fc930b55
 -- cite: attestation/policy/policy.go:1985-2026 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
 -- cite: attestation/policy/policy.go:729-863 sha256:040f2ca90351d74b9ce1b0e9ed3ed88feebd53f9dbeca6820d918cae3ac4126b
@@ -182,7 +182,7 @@ theorem no_shadowing (ev : Evaluators) (s : Step) (c : Collection) (e : Expected
     gate ev s c ≠ .passed :=
   gate_fail_closed ev s c e he bad hbad (Or.inl hb)
 
--- cite: attestation/policy/policy.go:1898-2156 sha256:65cb389d2b4d4830edb31fe1e3428c486257fd9671d2e42fb886b1c526296f23
+-- cite: attestation/policy/policy.go:1901-2159 sha256:65cb389d2b4d4830edb31fe1e3428c486257fd9671d2e42fb886b1c526296f23
 /-! ## External attestations (policy.go)
 
 The stock semantics. An external that sets childPolicyDigest or
@@ -210,8 +210,8 @@ structure Envelope where
   /-- Some verifier matched some functionary (policy.go). -/
   signerAllowed : Bool
   hasAttestor : Bool
-  -- cite: attestation/policy/vsa_verdict.go:43-61 sha256:e5457f0b1716983e52c91e07e60ec079c4e8d3bdccc4621649866543e6ebdc95
-  -- cite: attestation/policy/policy.go:2049-2053 sha256:b3abeb61bff19173498785b69ef5ce38bf09aeca4e75977ceaa6b38a69d674bc
+  -- cite: attestation/policy/vsa_verdict.go:45-63 sha256:2992443a6b5141bc790b0a80df21c270c761fff1655e67c05d8caf724560d1f7
+  -- cite: attestation/policy/policy.go:2052-2056 sha256:b3abeb61bff19173498785b69ef5ce38bf09aeca4e75977ceaa6b38a69d674bc
   /-- `checkVerdict` refused the candidate: a SLSA or Pushgate verification
   summary whose signed `predicate.verificationResult` is not exactly `PASSED`,
   on an external that does not set `admitFailedVerdicts` (vsa_verdict.go). The

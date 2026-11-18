@@ -376,7 +376,7 @@ and a certificate signer's constraint carries the minimum into `ccCheck`. The
 identity arm (SAN relaxation, GHSA-mpvw-hw8p-7x27) enters as `cc`. -/
 
 /-- policyFunctionaryForVerifier + Functionary.Validate for one signer.
-    -- cite: attestation/policysig/policysig.go:244-298 sha256:736469b7c5e02b6da612c1fe9b415466393c36961712700ed1a233efc5a52a2e
+    -- cite: attestation/policysig/policysig.go:256-310 sha256:736469b7c5e02b6da612c1fe9b415466393c36961712700ed1a233efc5a52a2e
     -/
 def policySignerOk (h : Hardening) (policyRoots : List RootId) (minAssurance : String)
     (cc : CertConstraint) : Cred → Bool

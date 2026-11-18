@@ -469,6 +469,9 @@ func validateExternalAttestations(policy *policyDocument, result *ValidationResu
 			result.Errors = append(result.Errors, fmt.Sprintf("External attestation '%s': must define at least one functionary", name))
 			result.Valid = false
 		}
+		for i, f := range ext.Functionaries {
+			warnURIGlobMissingRef(fmt.Sprintf("External attestation %q", name), i, f.CertConstraint, result)
+		}
 		if ext.CommitSubject == "" {
 			continue
 		}
@@ -735,12 +738,21 @@ func validateRootFunctionaryConstraints(stepName string, index int, constraint *
 			result.Warnings = append(result.Warnings, fmt.Sprintf("Step '%s', functionary %d: certConstraint.uris entry %q admits the tenant's ALPS 2 nodes as well as its agents; a node never signs evidence, so pin /tenant/<id>/agent/*", stepName, index, uri))
 		}
 	}
+	warnURIGlobMissingRef(fmt.Sprintf("Step %q", stepName), index, constraint, result)
+	warnCertListIsAnd(stepName, index, constraint, result)
+}
+
+// warnURIGlobMissingRef adds the attpolicy.URIGlobMissingRef finding for each
+// flagged uri. owner names the step or external by its policy name.
+func warnURIGlobMissingRef(owner string, index int, constraint *certConstraint, result *ValidationResult) {
+	if constraint == nil {
+		return
+	}
 	for _, uri := range constraint.URIs {
 		if suggestion, ok := attpolicy.URIGlobMissingRef(uri); ok {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("Step '%s', functionary %d: certConstraint.uris entry %q has no '@', so its trailing '*' matches any ref and any workflow file whose name starts with the same text; for this workflow at any ref write %q", stepName, index, uri, suggestion))
+			result.Warnings = append(result.Warnings, fmt.Sprintf("%s, functionary %d: %s", owner, index, attpolicy.URIGlobMissingRefAdvice(uri, suggestion)))
 		}
 	}
-	warnCertListIsAnd(stepName, index, constraint, result)
 }
 
 // warnCertListIsAnd warns when a SAN list holds more than one entry (#15102).

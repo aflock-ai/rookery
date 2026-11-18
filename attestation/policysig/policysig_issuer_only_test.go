@@ -189,3 +189,58 @@ func TestSecurity_IssuerPlusSharedFieldsDoesNotPinSigner(t *testing.T) {
 	require.Error(t, VerifyPolicySignature(context.Background(), env, vo),
 		"issuer plus fields every workflow carries (runner environment, trigger) still names no signer")
 }
+
+// goldenIssuerOnlyRefusal is the error a library caller gets when its options
+// pin the policy signer by OIDC issuer alone (#20625). It keeps the phrase
+// callers already match ("matched no configured policy verifier"), shows the
+// refused signer's identity for comparison, says what changed, and names the
+// option to set to the caller's own trusted signer, never to the one shown.
+const goldenIssuerOnlyRefusal = "policy signature verified against a trusted CA root, but the signer identity matched no configured policy verifier.\n" +
+	"  signer identity: uri=https://github.com/other-org/other-repo/.github/workflows/release.yml@refs/heads/main, issuer=" + ghaIssuer + "\n" +
+	"  cause: no certificate constraint or Fulcio extension that names a signer is configured. An OIDC issuer (or a trigger, ref or runner field) is shared by every workflow under that issuer, so since cilock v4.11.0 it no longer pins the policy signer on its own.\n" +
+	"  fix: configure the identity that should sign your policies, taken from your own records (for example your policy-signing workflow), not from this message. " +
+	"CLI: --policy-uris or --policy-emails. Library: VerifyWithPolicyCertConstraints with that workflow's exact URI SAN, or BuildSignerURI (workflow and ref) in VerifyWithPolicyFulcioCertExtensions; SourceRepositoryURI and GithubWorkflowRepository admit any workflow in that repository, and the owner fields any repository of that owner. " +
+	"If the signer identity above is not that identity, the policy was signed by someone else: do not trust it"
+
+// TestMismatchedSignerRefusalMessage pins the refusal when the configured pin
+// names a different signer. The identity shown is the one that was refused,
+// so the fix must send the reader to their own records, never to it.
+func TestMismatchedSignerRefusalMessage(t *testing.T) {
+	env, root, inter, fakeTS := issuerOnlyEnvelope(t)
+	vo := NewVerifyPolicySignatureOptions(
+		VerifyWithPolicyCARoots([]*x509.Certificate{root}),
+		VerifyWithPolicyCAIntermediates([]*x509.Certificate{inter}),
+		VerifyWithPolicyTimestampAuthorities([]timestamp.TimestampVerifier{fakeTS}),
+		VerifyWithPolicyFulcioCertExtensions(certificate.Extensions{Issuer: ghaIssuer, SourceRepositoryURI: "https://github.com/trusted-org/trusted-repo"}),
+	)
+	err := VerifyPolicySignature(context.Background(), env, vo)
+	require.Error(t, err)
+	require.Equal(t, "policy signature verified against a trusted CA root, but the signer identity matched no configured policy verifier.\n"+
+		"  signer identity: uri=https://github.com/other-org/other-repo/.github/workflows/release.yml@refs/heads/main, issuer="+ghaIssuer+"\n"+
+		"  fix: set --policy-uris (and/or --policy-emails) to the identity that should sign your policies, taken from your own records, not from this message; --policy-fulcio-oidc-issuer defaults to GitHub Actions. Library callers: check the values you passed to VerifyWithPolicyCertConstraints and VerifyWithPolicyFulcioCertExtensions against those records. "+
+		"If the signer identity above is not that identity, the policy was signed by someone else: do not trust it", err.Error())
+}
+
+// TestIssuerOnlyRefusalMessage pins the refusal text for issuer-only options,
+// for issuer plus shared fields, and for no extension at all, which all
+// refuse for the same reason.
+func TestIssuerOnlyRefusalMessage(t *testing.T) {
+	env, root, inter, fakeTS := issuerOnlyEnvelope(t)
+	for name, ext := range map[string]certificate.Extensions{
+		"issuer only":        {Issuer: ghaIssuer},
+		"issuer plus shared": {Issuer: ghaIssuer, RunnerEnvironment: "github-hosted", BuildTrigger: "push"},
+		"no extension":       {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vo := NewVerifyPolicySignatureOptions(
+				VerifyWithPolicyCARoots([]*x509.Certificate{root}),
+				VerifyWithPolicyCAIntermediates([]*x509.Certificate{inter}),
+				VerifyWithPolicyTimestampAuthorities([]timestamp.TimestampVerifier{fakeTS}),
+				VerifyWithPolicyFulcioCertExtensions(ext),
+			)
+			err := VerifyPolicySignature(context.Background(), env, vo)
+			require.Error(t, err)
+			require.Equal(t, goldenIssuerOnlyRefusal, err.Error())
+		})
+	}
+}

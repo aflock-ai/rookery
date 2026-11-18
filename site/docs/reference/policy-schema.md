@@ -79,7 +79,7 @@ A certificate passes only if it satisfies every constraint in the object; a fail
 | `dnsnames` | array&lt;string&gt; | Required DNS SANs. |
 | `emails` | array&lt;string&gt; | Required email SANs. |
 | `organizations` | array&lt;string&gt; | Required Organization fields on the subject. |
-| `uris` | array&lt;string&gt; | Required URI SANs, including SPIFFE IDs. An entry with a glob character is matched as a glob, ignoring case. When the pattern contains `@`, as a workflow identity such as `https://github.com/<owner>/<repo>/.github/workflows/*@refs/heads/main` does, `*` and `?` do not match `@` (write `**` to cross it), and only the part before the first `@` ignores case, so the git ref after it (which may itself contain `@`) is matched exactly: that pattern refuses `…@refs/heads/evil@refs/heads/main` and `…@refs/heads/MAIN`. |
+| `uris` | array&lt;string&gt; | Required URI SANs, including SPIFFE IDs. An entry with a glob character is matched as a glob, ignoring case. When the pattern contains `@`, as a workflow identity such as `https://github.com/<owner>/<repo>/.github/workflows/*@refs/heads/main` does, `*` and `?` do not match `@` (write `**` to cross it), and only the part before the first `@` ignores case, so the git ref after it (which may itself contain `@`) is matched exactly: that pattern refuses `…@refs/heads/evil@refs/heads/main` and `…@refs/heads/MAIN`. A pattern with no `@` that ends a workflow file in `*`, such as `…/workflows/release.yml*`, also matches `release.yml-other.yml@…`; cilock warns about it when the policy loads and suggests an explicit ref (`…/workflows/release.yml@refs/heads/main`) or `…/workflows/release.yml@*`. |
 | `roots` | array&lt;string&gt; | Trust roots (Key IDs from policy `roots`) the cert must chain to. |
 | `extensions` | object | Fulcio certificate extensions to match, keyed by the Go field names of Fulcio's `certificate.Extensions` (`Issuer`, `SourceRepositoryURI`, `BuildSignerURI`, …). Values support glob patterns, matched case-sensitively; when a pattern contains `@`, `*` and `?` do not match `@` (write `**` to cross it), so `https://github.com/<owner>/*/.github/workflows/release.yml@refs/heads/main` refuses a branch named `p/.github/workflows/release.yml@refs/heads/main`. Key matching ignores case but not underscores. |
 | `requiredpolicyoids` | array&lt;string&gt; | certificatePolicies OIDs (dotted decimal) the leaf must carry; every listed OID must be present. |
@@ -130,6 +130,7 @@ A bare-predicate DSSE envelope (not wrapped in a `Collection`) that the policy t
 | `functionaries` | array&lt;`functionary`&gt; | Identities trusted to sign this envelope. Same shape as a step's functionaries — public-key or X.509 with cert constraints. |
 | `regopolicies` | array&lt;`regopolicy`&gt; | Rego policies evaluated against the bare predicate body (the Rego `input` *is* the predicate itself, not the surrounding Statement). |
 | `aipolicies` | array&lt;`aipolicy`&gt; | AI policies evaluated against the bare predicate. |
+| `admitFailedVerdicts` | bool | Default `false`. A verification summary (SLSA VSA `https://slsa.dev/verification_summary/*` or Pushgate `https://pushgate.dev/verification_summary/*`) whose signed `verificationResult` is not exactly `PASSED` is refused before this external's `regopolicies` and `aipolicies` run, even when an allowed functionary signed it: `cilock verify` signs a FAILED summary too. Set `true` only when this external's Rego is written to judge a failed result. Since v4.11.0; see [Changes in v4.11.0](#changes-in-v4110). |
 | `required` | bool | When `true` (default), verification fails if no matching envelope is supplied. When `false`, absence is tolerated and the named predicate is simply absent from `input.external`. Use `false` for optional evidence (e.g. an inclusion-proof that's only emitted on demand). |
 | `commitSubject` | string | Optional. The exact subject-name prefix that names a commit for **this** external, e.g. `https://pushgate.dev/v0.1/commithash:` for a Pushgate VSA. SHA-1 subjects are refused as match keys by default (they are not collision-resistant). Setting this lets one signed subject spelled exactly `<commitSubject><40-hex sha>`, with a `sha1` digest of that same value, match a requested commit (`cilock verify --subjects sha1:<sha>`), and under commit binding (`--commit <sha>`) binds the envelope to that commit. The prefix is compared case-exact; only the hex digest is case-folded; the null object id never matches. It applies to this external only (a second external of the same `predicateType` without it gets no SHA-1 match) and never to an attestation collection. Accepted shape: printable ASCII with no whitespace, at most 256 bytes, an absolute URL with a lower-case scheme and a host, ending in `/commithash:`. |
 
@@ -551,6 +552,54 @@ deny[msg] {
 ```
 
 The full worked example — including the build/scan steps and the `cilock verify` recipe — lives at [`multi-step-attestationsFrom`](https://github.com/aflock-ai/attestor-compliance-examples/tree/main/multi-step-attestationsFrom) in the examples repo.
+
+## Changes in v4.11.0
+
+Three policy changes in v4.11.0 can make a policy that passed on v4.10 fail or warn. Each message names the part of your policy that caused it and the fix. Keep the new version and apply the fix: the old behaviour is the less secure one.
+
+### A FAILED verification summary no longer satisfies an external
+
+Before v4.11.0, an `externalAttestations` entry for a SLSA VSA or Pushgate verification summary accepted any summary an allowed functionary signed, unless a Rego module denied it. A child run that failed still signs its summary (with `verificationResult: "FAILED"`), so a parent policy with no Rego on the external passed on a failed child. Now `cilock verify` refuses it and exits 1:
+
+```text
+required external attestation "release-gate" (predicateType=https://slsa.dev/verification_summary/v1) rejected by all 1 matching envelopes: ...
+refused: external attestation "release-gate": signed verificationResult is "FAILED", not PASSED. Since cilock v4.11.0 an external refuses a non-PASSED verification summary even when an allowed functionary signed it ...
+```
+
+Fix it one of two ways:
+
+- Make the run that produced the summary pass. This is the right fix when the parent should accept only a passing child.
+- If the external's `regopolicies` are written to judge a failed result (for example, to accept a FAILED summary only for a named exception), set `"admitFailedVerdicts": true` on that entry of `externalAttestations`. With it set, a summary passes on any `verificationResult` those Rego modules do not deny, so they must deny every result you do not accept.
+
+The result is read from the signed bytes by its exact key, `verificationResult`. A summary that also carries a key that differs only in case (`VerificationResult`) is judged by `verificationResult` alone.
+
+### An OIDC issuer alone no longer pins a policy signer (library callers)
+
+This affects Go code that calls `policysig.VerifyPolicySignature`, `workflow.Verify`, or the go-witness compatibility `witness.Verify` with `VerifyWithPolicyFulcioCertExtensions` set to an issuer only (or an issuer plus shared fields such as a trigger, ref or runner environment) and no `VerifyWithPolicyCertConstraints`. An issuer is the same for every workflow it issues tokens for, so it does not identify a signer, and such a call now refuses every keyless policy signer. To fix it, configure the identity that is supposed to sign your policies, taken from your own records (for example, the URI of your policy-signing workflow). Pick the narrowest pin that fits:
+
+| Pin | Admits |
+|---|---|
+| `VerifyWithPolicyCertConstraints` with the workflow's exact URI SAN, or `BuildSignerURI` | That workflow file at that ref. Use this for a policy-signing workflow. |
+| `SourceRepositoryURI`, `SourceRepositoryIdentifier`, `GithubWorkflowRepository` | Any workflow in that repository. |
+| `SourceRepositoryOwnerURI`, `SourceRepositoryOwnerIdentifier` | Any workflow in any repository of that owner. |
+
+The error shows the identity that signed the policy so you can compare the two. Do not copy that identity into your configuration: it is the signer the check refused. If it is not the signer you expect, someone else signed the policy and you should not trust it. `cilock verify` is not affected: it always passes certificate constraints (`--policy-uris`, `--policy-emails`).
+
+### Warning: a workflow uri glob without `@`
+
+A `certConstraint.uris` entry such as `https://github.com/acme/app/.github/workflows/release.yml*` matches every ref of `release.yml`, and also any workflow file whose name starts with `release.yml`. cilock now warns when the policy loads, and `cilock policy validate` lists it under warnings, for steps and external attestations:
+
+```text
+step "build" functionary 1: certConstraint.uris entry "https://github.com/acme/app/.github/workflows/release.yml*" has no '@', ... pin the ref that should sign, for example "https://github.com/acme/app/.github/workflows/release.yml@refs/heads/main", or write "https://github.com/acme/app/.github/workflows/release.yml@*" to allow any ref that contains no '@' (not "@**": it also matches a different workflow file whose name contains '@'); a glob matches the part before '@' ignoring case, so "@*" also admits a workflow file whose name differs only in case; the exact ref does not. This is a warning: the policy still verifies as written
+```
+
+The functionary number counts from 0. Matching is unchanged. To remove the warning, pin the ref that signs (`…/release.yml@refs/heads/main`), or write `…/release.yml@*` for any ref. In a ref glob (a pattern that contains `@`) `*` matches `/` but not `@`, so `…/release.yml@refs/tags/v*` admits this workflow at release tags, and `@*` refuses the rare ref that contains an `@`. Do not write `@**`: it also matches `…/release.yml@audit.yml@refs/heads/main`, a different workflow file. A glob matches the part before the first `@` ignoring case and the ref after it exactly, so `…/release.yml@*` and `…/release.yml@refs/tags/v*` also admit `…/Release.yml` at the same ref. An entry with no glob character, such as `…/release.yml@refs/heads/main`, is compared exactly and does not. If your repository can hold two workflow files whose names differ only in case, pin an exact ref, or pin `BuildSignerURI` in `extensions`, whose values are matched case-sensitively.
+
+### No action needed
+
+- Rego `deny` bodies that bind a variable after they use it (`s != "ok"; s = input.status`) were refused with `var s is unsafe` on a complete attestation. They now evaluate as OPA does.
+- A policy whose Rego names a rule or variable starting with `__cilock_strict` no longer changes the result of the missing-field check.
+- The comparison-type check (`EnforceRegoComparableTypes`) and the undefined-read trace (`EnforceRegoTraceUndefined`) are off in `cilock verify` and the platform.
 
 ## See also
 
