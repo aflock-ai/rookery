@@ -904,7 +904,7 @@ func traceUndefinedReads(ctx context.Context, policies []RegoPolicy, input inter
 func refuseUndefinedByTrace(ctx context.Context, policies []RegoPolicy, input interface{}, predicateType string, mode traceMode) error {
 	missing, err := traceUndefinedReads(ctx, policies, input, predicateType, mode)
 	if err != nil {
-		return fmt.Errorf("rego: trace check failed to evaluate (%v); refusing (#9820)", err)
+		return fmt.Errorf("rego: trace check failed to evaluate (%w); refusing (#9820)", err)
 	}
 	if len(missing) == 0 {
 		return nil
@@ -946,5 +946,5 @@ func refuseUndefinedWithProbe(ctx context.Context, policies []RegoPolicy, input 
 	if errors.As(traceErr, &refused) {
 		return traceErr
 	}
-	return fmt.Errorf("%s; the trace check also refuses: %s", probeErr.Error(), traceErr.Error())
+	return fmt.Errorf("%w; the trace check also refuses: %w", probeErr, traceErr)
 }
