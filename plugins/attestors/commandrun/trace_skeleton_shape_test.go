@@ -42,6 +42,15 @@ func newestFieldsRun(t *testing.T, next bool) *CommandRun {
 	rc.Summary.Diagnostics.ProductsDeletedBeforeEnd = 2
 	rc.Summary.Diagnostics.ProductsDeletedObserved = 1
 	rc.Summary.Diagnostics.ProductsDeletedPaths = []string{"/tmp/gone"}
+	// release-fanout 44173941360 (v4.11.0-rc.1): the pinned 4.10.0 refused every
+	// artifact because these reached the default skeleton.
+	rc.Summary.Diagnostics.PtraceFilesReceived = 1
+	rc.Summary.Diagnostics.PtraceMemoryCrossProcess = 1
+	rc.Summary.Diagnostics.PtraceSetIDBrokered = 1
+	rc.Summary.Diagnostics.ES = &ESTraceDiagnostics{}
+	rc.Summary.Diagnostics.Capture = &CaptureDiagnostics{Writers: &WritersDiagnostics{
+		FilesReceived: 1, ReceiptsObserved: true, MemoryCrossProcess: 1, MemoryAccessObserved: true,
+	}}
 	rc.closeWrites = []closeWriteRecord{{path: "/tmp/build/out", dev: 1, ino: 2, gen: 3, startNs: 4, endNs: 5, hasDigest: true}}
 	rc.traceSplitThreshold = 1024
 	rc.traceSkeletonNext = next
@@ -53,7 +62,9 @@ func newestFieldsRun(t *testing.T, next bool) *CommandRun {
 func TestDefaultSkeletonOmitsTheFieldsAddedAfterTheReleasedVerifier(t *testing.T) {
 	rc := newestFieldsRun(t, false)
 	sk := string(rc.traceOut.skeleton)
-	for _, absent := range []string{`"closeWrites"`, `"writeSpanColumns"`, `"productsDeletedBeforeEnd"`, `"productsDeletedObserved"`, `"productsDeletedPaths"`, `"fanotifyOnly":`} {
+	for _, absent := range []string{`"closeWrites"`, `"writeSpanColumns"`, `"productsDeletedBeforeEnd"`, `"productsDeletedObserved"`, `"productsDeletedPaths"`, `"fanotifyOnly":`,
+		`"ptraceFilesReceived"`, `"ptraceMemoryCrossProcess"`, `"ptraceSetIdBrokered"`, `"endpointSecurity"`,
+		`"filesReceived"`, `"receiptsObserved"`, `"memoryCrossProcess"`, `"memoryAccessObserved"`} {
 		require.NotContains(t, sk, absent, "the default skeleton is the shape the released verifier reads")
 	}
 	require.Contains(t, sk, `"fanotifyOnlyDigests"`, "the map stays in the skeleton, where the released verifier looks for it")
@@ -68,6 +79,10 @@ func TestDefaultSkeletonOmitsTheFieldsAddedAfterTheReleasedVerifier(t *testing.T
 	got := hydrated.(*CommandRun)
 	require.Equal(t, rc.Summary.FanotifyOnlyDigests, got.Summary.FanotifyOnlyDigests)
 	require.Equal(t, uint64(2), got.Summary.Diagnostics.ProductsDeletedBeforeEnd, "the companion's value reaches the policy")
+	require.Equal(t, uint64(1), got.Summary.Diagnostics.PtraceFilesReceived, "a gap counter left out of the skeleton still reaches the policy")
+	require.NotNil(t, got.Summary.Diagnostics.ES)
+	require.True(t, got.Summary.Diagnostics.Capture.Writers.ReceiptsObserved)
+	require.True(t, rc.Summary.Diagnostics.Capture.Writers.ReceiptsObserved, "building the skeleton must not edit the run's own summary")
 }
 
 func TestOptedInSkeletonCarriesTheNewestFieldsAndStillHydrates(t *testing.T) {
@@ -97,6 +112,9 @@ func TestDefaultSkeletonWithTheNewestFieldsPutBackIsRefused(t *testing.T) {
 		"closeWrites":      func(m map[string]any) { m["closeWrites"] = []any{} },
 		"writeSpanColumns": func(m map[string]any) { m["_meta"].(map[string]any)["writeSpanColumns"] = []any{"dev"} },
 		"fanotifyOnly":     func(m map[string]any) { m["_meta"].(map[string]any)["trace"].(map[string]any)["fanotifyOnly"] = 2 },
+		"ptraceFilesReceived": func(m map[string]any) {
+			m["summary"].(map[string]any)["diagnostics"].(map[string]any)["ptraceFilesReceived"] = 1
+		},
 	} {
 		var m map[string]any
 		require.NoError(t, json.Unmarshal(rc.traceOut.skeleton, &m))

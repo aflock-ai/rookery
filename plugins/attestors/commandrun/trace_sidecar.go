@@ -216,8 +216,13 @@ const (
 	// skeletonCompat is the shape cilock 4.10.0 reads: the fanotify-only map
 	// stays in summary, and the fields added after 4.10.0 are left out of the
 	// skeleton (they remain in the digest-bound companion, which is where a
-	// policy reads them): closeWrites, meta.writeSpanColumns and
-	// summary.diagnostics.productsDeleted*. The default.
+	// policy reads them): closeWrites, meta.writeSpanColumns,
+	// summary.diagnostics.productsDeleted*, ptraceFilesReceived,
+	// ptraceMemoryCrossProcess, ptraceSetIdBrokered, endpointSecurity and
+	// capture.writers' filesReceived, receiptsObserved, memoryCrossProcess and
+	// memoryAccessObserved (release-fanout 44173941360 refused v4.11.0-rc.1 on
+	// these; the full list is every json key path V02Predicate gained after
+	// v4.10.0). The default.
 	skeletonCompat skeletonShape = iota
 	// skeletonNext moves the fanotify-only map to the companion and keeps every
 	// field in the skeleton (#19465, #19570, #19561, #19711). Opt in with
@@ -287,6 +292,20 @@ func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []
 			summary.Diagnostics.ProductsDeletedObserved = 0
 			summary.Diagnostics.ProductsDeletedPreexisting = 0
 			summary.Diagnostics.ProductsDeletedPaths = nil
+			summary.Diagnostics.PtraceFilesReceived = 0
+			summary.Diagnostics.PtraceMemoryCrossProcess = 0
+			summary.Diagnostics.PtraceSetIDBrokered = 0
+			summary.Diagnostics.ES = nil
+			if c := summary.Diagnostics.Capture; c != nil && c.Writers != nil {
+				// Copy, never edit: both pointers are the run's own.
+				capture, writers := *c, *c.Writers
+				writers.FilesReceived = 0
+				writers.ReceiptsObserved = false
+				writers.MemoryCrossProcess = 0
+				writers.MemoryAccessObserved = false
+				capture.Writers = &writers
+				summary.Diagnostics.Capture = &capture
+			}
 			skel.Summary = &summary
 		}
 	}
