@@ -27,6 +27,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	attpolicy "github.com/aflock-ai/rookery/attestation/policy"
+	"github.com/aflock-ai/rookery/attestation/signer/kms"
 	"github.com/aflock-ai/rookery/cilock/internal/canonicaljson"
 	"github.com/open-policy-agent/opa/ast"
 )
@@ -844,13 +845,47 @@ func validatePublicKeys(policy *policyDocument, result *ValidationResult) {
 			result.Valid = false
 		}
 
-		if keyEntry.Key != "" {
-			if _, err := base64.StdEncoding.DecodeString(keyEntry.Key); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("Public key '%s': key is not valid base64: %v", keyID, err))
-				result.Valid = false
-			}
+		validatePublicKeyMaterial(keyID, keyEntry, result)
+	}
+}
+
+// validatePublicKeyMaterial refuses an entry `cilock verify` cannot build a verifier
+// from, with the same parser it uses (cryptoutil.NewVerifierFromReader). An empty
+// key is not it: `cilock policy from-bundles` without -k writes a signer with no
+// key material, and verify then fails every artifact with "invalid pem block"
+// (#14636). The one empty key that verifies is a KMS key ID, which verify resolves
+// through the provider named by the ID (attestation/policy.PublicKeyVerifiers). A
+// value that is only line breaks decodes to zero bytes without error, so the
+// decoded bytes are what is checked, not the string.
+func validatePublicKeyMaterial(keyID string, keyEntry publicKeyEntry, result *ValidationResult) {
+	raw, err := base64.StdEncoding.DecodeString(keyEntry.Key)
+	switch {
+	case err != nil:
+		result.Errors = append(result.Errors, fmt.Sprintf("Public key '%s': key is not valid base64: %v", keyID, err))
+		result.Valid = false
+	case len(raw) == 0 && isKMSKeyID(keyEntry.KeyID):
+		// No embedded PEM: verify resolves a KMS key through its provider. The test is on the
+		// decoded bytes, as verify's is, so "" and "\r\n" are the same entry.
+	case len(bytes.TrimSpace(raw)) == 0:
+		result.Errors = append(result.Errors, fmt.Sprintf("Public key '%s': no key material (pass -k to `cilock policy from-bundles`, or fill in the PEM)", keyID))
+		result.Valid = false
+	default:
+		if _, err := cryptoutil.NewVerifierFromReader(bytes.NewReader(raw)); err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("Public key '%s': key is not a PEM public key `cilock verify` can load: %v", keyID, err))
+			result.Valid = false
 		}
 	}
+}
+
+// isKMSKeyID reports whether a key ID names a KMS key (awskms://, gcpkms://, ...),
+// the way attestation/policy does.
+func isKMSKeyID(keyID string) bool {
+	for _, prefix := range kms.SupportedProviders() {
+		if strings.HasPrefix(keyID, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateRoots(policy *policyDocument, placeholderRoots map[string]bool, result *ValidationResult) {

@@ -710,7 +710,7 @@ func TestPolicyValidateInvalidOutputFormat(t *testing.T) {
 	polFile := filepath.Join(dir, "policy.json")
 	// This is valid JSON but an incomplete policy -- validation will catch errors
 	// but the output format "xml" is not validated.
-	writeFile(t, polFile, `{"expires":"2030-01-01T00:00:00Z","steps":{"s":{"name":"s","functionaries":[{"type":"publickey","publickeyid":"k1"}],"attestations":[{"type":"t"}]}},"publickeys":{"k1":{"keyid":"k1","key":""}}}`)
+	writeFile(t, polFile, `{"expires":"2030-01-01T00:00:00Z","steps":{"s":{"name":"s","functionaries":[{"type":"publickey","publickeyid":"k1"}],"attestations":[{"type":"t"}]}},"publickeys":{"k1":{"keyid":"k1","key":"LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}}}`)
 
 	// The code does not validate --output; "xml" falls through to text.
 	// This test documents that behavior -- it is a potential improvement.
@@ -1665,7 +1665,7 @@ func TestAdversarial_VerifyWithEmptyVerifierProviders(t *testing.T) {
 func TestAdversarial_PolicyValidateOutputFormatValues(t *testing.T) {
 	dir := t.TempDir()
 	polFile := filepath.Join(dir, "policy.json")
-	writeFile(t, polFile, `{"expires":"2030-01-01T00:00:00Z","steps":{"s":{"name":"s","functionaries":[{"type":"publickey","publickeyid":"k1"}],"attestations":[{"type":"t"}]}},"publickeys":{"k1":{"keyid":"k1","key":""}}}`)
+	writeFile(t, polFile, `{"expires":"2030-01-01T00:00:00Z","steps":{"s":{"name":"s","functionaries":[{"type":"publickey","publickeyid":"k1"}],"attestations":[{"type":"t"}]}},"publickeys":{"k1":{"keyid":"k1","key":"LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}}}`)
 
 	tests := []struct {
 		name   string

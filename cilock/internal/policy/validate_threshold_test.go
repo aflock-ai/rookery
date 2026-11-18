@@ -40,8 +40,8 @@ func TestValidateRawPolicy_StepThreshold(t *testing.T) {
 				Threshold:    threshold,
 			}},
 			PublicKeys: map[string]publicKeyEntry{
-				"key-1": {KeyID: "key-1"},
-				"key-2": {KeyID: "key-2"},
+				"key-1": {KeyID: "key-1", Key: "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="},
+				"key-2": {KeyID: "key-2", Key: "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="},
 			},
 		}
 		data, err := json.Marshal(doc)

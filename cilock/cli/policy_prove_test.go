@@ -144,7 +144,7 @@ func TestProveNormalizesAHandWrittenDraft(t *testing.T) {
 				map[string]any{"name": "exit", "module": module(commandSucceededModule)},
 			}}},
 		}},
-		"publickeys": map[string]any{"abc": map[string]any{"keyid": "abc", "key": ""}},
+		"publickeys": map[string]any{"abc": map[string]any{"keyid": "abc", "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}},
 		"roots":      map[string]any{"evidence-root": map[string]any{"certificate": "LS0tLS1CRUdJTg=="}},
 	}
 	require.NoError(t, saveDraft(e.draft, doc, false))

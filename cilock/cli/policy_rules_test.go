@@ -85,7 +85,7 @@ func TestSeededRulesFailClosedOnEmptyPredicate(t *testing.T) {
 						map[string]any{"name": id, "module": base64.StdEncoding.EncodeToString([]byte(src))},
 					}}},
 				}},
-				"publickeys": map[string]any{"k": map[string]any{"keyid": "k", "key": ""}},
+				"publickeys": map[string]any{"k": map[string]any{"keyid": "k", "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}},
 			}
 			raw, err := json.Marshal(doc)
 			require.NoError(t, err)

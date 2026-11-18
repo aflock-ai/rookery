@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	rpolicy "github.com/aflock-ai/rookery/attestation/policy"
+	"github.com/aflock-ai/rookery/attestation/signer/kms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -57,7 +58,7 @@ func TestValidateRawPolicy_ValidMinimalPolicy(t *testing.T) {
 			},
 		},
 		PublicKeys: map[string]publicKeyEntry{
-			"key-1": {KeyID: "key-1", Key: ""},
+			"key-1": {KeyID: "key-1", Key: "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="},
 		},
 	}
 
@@ -85,7 +86,7 @@ func TestValidateRawPolicy_StepNameMismatch(t *testing.T) {
 			},
 		},
 		PublicKeys: map[string]publicKeyEntry{
-			"key-1": {KeyID: "key-1"},
+			"key-1": {KeyID: "key-1", Key: "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="},
 		},
 	}
 
@@ -111,7 +112,7 @@ func TestValidateRawPolicy_MissingFunctionaries(t *testing.T) {
 			},
 		},
 		PublicKeys: map[string]publicKeyEntry{
-			"key-1": {KeyID: "key-1"},
+			"key-1": {KeyID: "key-1", Key: "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="},
 		},
 	}
 
@@ -139,7 +140,7 @@ func TestValidateRawPolicy_ExpiredPolicy(t *testing.T) {
 			},
 		},
 		PublicKeys: map[string]publicKeyEntry{
-			"key-1": {KeyID: "key-1"},
+			"key-1": {KeyID: "key-1", Key: "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="},
 		},
 	}
 
@@ -175,7 +176,7 @@ func TestValidateRawPolicy_UndefinedKeyReference(t *testing.T) {
 			},
 		},
 		PublicKeys: map[string]publicKeyEntry{
-			"key-1": {KeyID: "key-1"},
+			"key-1": {KeyID: "key-1", Key: "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="},
 		},
 	}
 
@@ -213,7 +214,7 @@ func TestValidateRawPolicy_AttestationsFromDeserialization(t *testing.T) {
 			}
 		},
 		"publickeys": {
-			"key-1": {"keyid": "key-1"}
+			"key-1": {"keyid": "key-1", "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}
 		}
 	}`
 
@@ -257,7 +258,7 @@ func TestValidateRawPolicy_AttestationsFromDeserialization(t *testing.T) {
 			}
 		},
 		"publickeys": {
-			"key-1": {"keyid": "key-1"}
+			"key-1": {"keyid": "key-1", "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}
 		}
 	}`
 
@@ -293,7 +294,7 @@ func TestValidateRawPolicy_CircularAttestationsFrom(t *testing.T) {
 			}
 		},
 		"publickeys": {
-			"key-1": {"keyid": "key-1"}
+			"key-1": {"keyid": "key-1", "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}
 		}
 	}`
 
@@ -325,7 +326,7 @@ func combinedCyclePolicy(aFrom, bFrom string) []byte {
 			}
 		},
 		"publickeys": {
-			"key-1": {"keyid": "key-1"}
+			"key-1": {"keyid": "key-1", "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}
 		}
 	}`)
 }
@@ -373,7 +374,7 @@ func TestValidateRawPolicy_NoSteps(t *testing.T) {
 		"expires": "2030-01-01T00:00:00Z",
 		"steps": {},
 		"publickeys": {
-			"key-1": {"keyid": "key-1"}
+			"key-1": {"keyid": "key-1", "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}
 		}
 	}`
 
@@ -412,7 +413,7 @@ func TestValidateRawPolicy_InvalidFunctionaryType(t *testing.T) {
 			}
 		},
 		"publickeys": {
-			"key-1": {"keyid": "key-1"}
+			"key-1": {"keyid": "key-1", "key": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}
 		}
 	}`
 
@@ -443,7 +444,7 @@ func TestValidateRawPolicy_TestResultsFlatInputWarns(t *testing.T) {
 					}},
 				},
 			},
-			PublicKeys: map[string]publicKeyEntry{"key-1": {KeyID: "key-1", Key: ""}},
+			PublicKeys: map[string]publicKeyEntry{"key-1": {KeyID: "key-1", Key: "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}},
 		}
 		data, err := json.Marshal(policy)
 		require.NoError(t, err)
@@ -483,7 +484,7 @@ func TestValidateRawPolicy_TestResultsFlatInputWarns(t *testing.T) {
 				}},
 			},
 		},
-		PublicKeys: map[string]publicKeyEntry{"key-1": {KeyID: "key-1", Key: ""}},
+		PublicKeys: map[string]publicKeyEntry{"key-1": {KeyID: "key-1", Key: "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}},
 	}
 	data, err := json.Marshal(other)
 	require.NoError(t, err)
@@ -562,7 +563,7 @@ func regoPolicyDoc(t *testing.T, modules ...string) []byte {
 				Attestations:  []attestation{{Type: "https://witness.dev/attestations/github/v0.1", RegoPolicies: rps}},
 			},
 		},
-		PublicKeys: map[string]publicKeyEntry{"key-1": {KeyID: "key-1", Key: ""}},
+		PublicKeys: map[string]publicKeyEntry{"key-1": {KeyID: "key-1", Key: "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}},
 	}
 	data, err := json.Marshal(doc)
 	require.NoError(t, err)
@@ -685,5 +686,65 @@ func TestValidateRawPolicy_LintsTheAttestationModuleSet(t *testing.T) {
 		assert.Contains(t, joinedLines(res.Warnings), "input.ref")
 		assert.Contains(t, joinedLines(res.Warnings), "rule-0")
 		assert.NotContains(t, joinedLines(res.Warnings), "does not compile")
+	}
+}
+
+// #14636: `cilock policy from-bundles` without -k writes publickeys[].key as
+// null, and validate used to pass it; cilock verify then failed on every
+// artifact with "invalid pem block". An entry with no key material can never
+// verify anything, so validate refuses it, raw and signed alike.
+func TestValidateRefusesPublicKeyWithoutMaterial(t *testing.T) {
+	for name, entry := range map[string]string{
+		"null key":   `{"keyid": "key-1", "key": null}`,
+		"absent key": `{"keyid": "key-1"}`,
+		"empty key":  `{"keyid": "key-1", "key": ""}`,
+		// base64 skips line breaks, so these decode to zero bytes without error.
+		"line breaks only":      `{"keyid": "key-1", "key": "\n\n"}`,
+		"carriage returns only": `{"keyid": "key-1", "key": "\r\n\r\n"}`,
+		"base64 of whitespace":  `{"keyid": "key-1", "key": "IAkKDQ=="}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			keys := `"publickeys": {"key-1": ` + entry + `},`
+			raw := `{"expires": "2099-01-01T00:00:00Z", ` + keys + `
+				"steps": {"build": {"name": "build",
+					"functionaries": [{"type": "publickey", "publickeyid": "key-1"}],
+					"attestations": [{"type": "https://aflock.ai/attestations/command-run/v0.1"}]}}}`
+			res := ValidateRawPolicy(context.Background(), []byte(raw))
+			assert.False(t, res.Valid, "a publickeys entry with no key material must be refused")
+			assert.Contains(t, strings.Join(res.Errors, "\n"), "no key material")
+		})
+	}
+}
+
+// A value that is not a PEM public key cannot build the verifier cilock verify
+// builds, so it is refused with the same parser; a real PEM key and a KMS key ID
+// with no embedded PEM (verified through the provider) stay valid.
+func TestValidatePublicKeyMaterialUsesTheVerifiersParser(t *testing.T) {
+	policyWith := func(keyID, key string) []byte {
+		return []byte(`{"expires": "2099-01-01T00:00:00Z",
+			"publickeys": {"` + keyID + `": {"keyid": "` + keyID + `", "key": "` + key + `"}},
+			"steps": {"build": {"name": "build",
+				"functionaries": [{"type": "publickey", "publickeyid": "` + keyID + `"}],
+				"attestations": [{"type": "https://aflock.ai/attestations/command-run/v0.1"}]}}}`)
+	}
+	pubKey := "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="
+	for name, c := range map[string]struct {
+		keyID, key string
+		valid      bool
+	}{
+		"three zero bytes":         {"key-1", "AAAA", false},
+		"not a PEM":                {"key-1", "aGVsbG8gd29ybGQ=", false},
+		"a PEM public key":         {"key-1", pubKey, true},
+		"empty key, KMS key ID":    {"fakekms://key", "", true},
+		"line breaks, KMS key ID":  {"fakekms://key", "\\r\\n", true},
+		"whitespace bytes, KMS ID": {"fakekms://key", "IAkKDQ==", false},
+		"junk key, KMS key ID":     {"fakekms://key", "AAAA", false},
+		"empty key, not a KMS ID":  {"nokms://key", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kms.AddProvider("fakekms://", nil, nil)
+			res := ValidateRawPolicy(context.Background(), policyWith(c.keyID, c.key))
+			assert.Equal(t, c.valid, res.Valid, "errors: %v", res.Errors)
+		})
 	}
 }

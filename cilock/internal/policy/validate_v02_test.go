@@ -41,7 +41,7 @@ func v02Policy(about string) []byte {
 	return []byte(`{"expires":"2030-01-01T00:00:00Z","steps":{"build":{"name":"build",` + aboutField +
 		`"functionaries":[{"type":"publickey","publickeyid":"key-1"}],` +
 		`"attestations":[{"type":"https://aflock.ai/attestations/command-run/v0.1"}]}},` +
-		`"publickeys":{"key-1":{"keyid":"key-1","key":""}}}`)
+		`"publickeys":{"key-1":{"keyid":"key-1","key":"LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFdFJGVXRuR01rM1p1OTZ6ZkxEdGxrZzRRY0M3WQpCRWZnMlI3UGh1TXRzbTd3VGVPUVM2REJaM0VrVkdHdFVycU9GZVJCQk5IcFRjZkVPMjNQRGNYTXhRPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=="}}}`)
 }
 
 func v02Envelope(payloadType string, payload []byte) dsse.Envelope {
