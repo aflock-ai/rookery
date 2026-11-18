@@ -142,7 +142,7 @@ func checkTapeParity(t *testing.T, prog *Program, c parityCase, want Result, wer
 	}
 }
 
-func mustCompile(t *testing.T, mods []Module, eps []Entrypoint) *Program {
+func mustCompile(t testing.TB, mods []Module, eps []Entrypoint) *Program {
 	t.Helper()
 	p, err := Compile(context.Background(), mods, eps, nil)
 	if err != nil {

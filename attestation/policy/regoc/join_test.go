@@ -142,31 +142,41 @@ func TestJoinIntegerKeysAllNarrowed(t *testing.T) {
 	}
 }
 
-// TestJoinTimings reports the self-join at Maven-like sizes (distinct keys, no
-// matches) with the join on and off. Run with -v.
-func TestJoinTimings(t *testing.T) {
+// BenchmarkJoin measures the self-join at Maven-like sizes (distinct keys, no
+// matches) with the join on and off. It is opt-in (go test -bench Join) because
+// the nested loop is quadratic: at 100,000 rows it runs for minutes, which a
+// local-ring test must not. TestJoinIntegerKeysAllNarrowed and the parity tests
+// are the regression coverage. An evaluation error fails the benchmark.
+func BenchmarkJoin(b *testing.B) {
 	eps := []Entrypoint{{Package: joinPkg, Rule: "deny"}}
 	mods := []Module{{Name: "j.rego", Source: joinPolicy}}
-	p := mustCompile(t, mods, eps)
+	p := mustCompile(b, mods, eps)
 	defer joinOff.Store(false)
 	for _, n := range []int{1000, 10000, 100000} {
 		var rows []string
 		for i := 0; i < n; i++ {
 			rows = append(rows, fmt.Sprintf("[%d,%d,%d]", i, i, i))
 		}
-		in := decode(t, `{"rows":[`+strings.Join(rows, ",")+`]}`)
-		run := func(off bool, limit time.Duration) string {
-			joinOff.Store(off)
-			ctx, cancel := context.WithTimeout(context.Background(), limit)
-			defer cancel()
-			t0 := time.Now()
-			res, err := p.Eval(ctx, MapInput(in), Options{Strict: true})
-			d := time.Since(t0).Round(time.Millisecond)
-			if err != nil {
-				return fmt.Sprintf("%v err=%.60v", d, err)
+		in := decode(b, `{"rows":[`+strings.Join(rows, ",")+`]}`)
+		for _, mode := range []struct {
+			name  string
+			off   bool
+			limit time.Duration
+		}{{"join", false, 120 * time.Second}, {"nested", true, 60 * time.Second}} {
+			if mode.off && n > 10000 {
+				continue // the nested loop at 100,000 rows exceeds any sane bound
 			}
-			return fmt.Sprintf("%v denies=%d", d, len(res.Values[0].([]any)))
+			b.Run(fmt.Sprintf("rows=%d/%s", n, mode.name), func(b *testing.B) {
+				joinOff.Store(mode.off)
+				for i := 0; i < b.N; i++ {
+					ctx, cancel := context.WithTimeout(context.Background(), mode.limit)
+					_, err := p.Eval(ctx, MapInput(in), Options{Strict: true})
+					cancel()
+					if err != nil {
+						b.Fatalf("rows=%d %s: %v", n, mode.name, err)
+					}
+				}
+			})
 		}
-		t.Logf("rows=%d join=%s nested=%s", n, run(false, 120*time.Second), run(true, 60*time.Second))
 	}
 }
