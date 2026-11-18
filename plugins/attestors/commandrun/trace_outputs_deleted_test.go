@@ -30,6 +30,14 @@ func sha(hex string) cryptoutil.DigestSet {
 
 const hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+// goneDir returns a path under the test's own temp dir that nothing creates,
+// so "absent at export" is a fact about this test and not about whatever else
+// is in /tmp on the machine (#19712).
+func goneDir(t *testing.T, name string) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), name)
+}
+
 func writeReal(t *testing.T, p, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -44,23 +52,24 @@ func writeReal(t *testing.T, p, body string) {
 // removed by one RemoveAll of the work dir; the binary is renamed into place.
 func TestTraceOutputs_DeletedWorkDirIsNotAProduct(t *testing.T) {
 	workdir := t.TempDir()
+	scratch := goneDir(t, "go-build123")
 	bin := filepath.Join(workdir, "bin", "server")
 	writeReal(t, bin, "ELF")
 	const n = 500
 	writes := make([]FileWrite, 0, n+1)
 	digests := map[string]cryptoutil.DigestSet{}
 	for i := range n {
-		p := fmt.Sprintf("/tmp/go-build123/b%03d/_pkg_.a", i)
+		p := fmt.Sprintf("%s/b%03d/_pkg_.a", scratch, i)
 		writes = append(writes, FileWrite{Path: p, Bytes: 10})
 		digests[p] = sha(hex64)
 	}
-	writes = append(writes, FileWrite{Path: "/tmp/go-build123/b001/exe/a.out", Bytes: 3})
+	writes = append(writes, FileWrite{Path: scratch + "/b001/exe/a.out", Bytes: 3})
 	rc := &CommandRun{
 		traceeWorkdir: workdir,
 		Processes: []ProcessInfo{{ProcessID: 10, WrittenDigests: digests, FileOps: &FileActivity{
 			Writes:  writes,
-			Renames: []FileRename{{OldPath: "/tmp/go-build123/b001/exe/a.out", NewPath: "bin/server"}},
-			Deletes: []FileDelete{{Path: "/tmp/go-build123"}},
+			Renames: []FileRename{{OldPath: scratch + "/b001/exe/a.out", NewPath: "bin/server"}},
+			Deletes: []FileDelete{{Path: scratch}},
 		}}},
 	}
 	out := rc.TraceOutputs()
@@ -79,14 +88,15 @@ func TestTraceOutputs_DeletedWorkDirIsNotAProduct(t *testing.T) {
 // writes the output.
 func TestTraceOutputs_CCTempFilesAreNotProducts(t *testing.T) {
 	workdir := t.TempDir()
+	scratch := goneDir(t, "cc")
 	app := filepath.Join(workdir, "app")
 	writeReal(t, app, "ELF")
 	rc := &CommandRun{
 		traceeWorkdir: workdir,
 		Processes: []ProcessInfo{
 			{ProcessID: 1, FileOps: &FileActivity{
-				Writes:  []FileWrite{{Path: "/tmp/ccAbC123.s", Bytes: 9}, {Path: "/tmp/ccXyZ456.o", Bytes: 9}},
-				Deletes: []FileDelete{{Path: "/tmp/ccAbC123.s"}, {Path: "/tmp/ccXyZ456.o"}},
+				Writes:  []FileWrite{{Path: scratch + "/ccAbC123.s", Bytes: 9}, {Path: scratch + "/ccXyZ456.o", Bytes: 9}},
+				Deletes: []FileDelete{{Path: scratch + "/ccAbC123.s"}, {Path: scratch + "/ccXyZ456.o"}},
 			}},
 			{ProcessID: 2, FileOps: &FileActivity{Writes: []FileWrite{{Path: app, Bytes: 3}}}},
 		},
@@ -128,21 +138,22 @@ func TestTraceOutputs_DeletedThenRecreatedStays(t *testing.T) {
 // rule holds; the exit code does not change what is on disk.
 func TestTraceOutputs_DeletedThenBuildFails(t *testing.T) {
 	workdir := t.TempDir()
+	scratch := goneDir(t, "cc")
 	partial := filepath.Join(workdir, "partial.o")
 	writeReal(t, partial, "half")
 	rc := &CommandRun{
 		ExitCode:      2,
 		traceeWorkdir: workdir,
 		Processes: []ProcessInfo{{ProcessID: 1, FileOps: &FileActivity{
-			Writes:  []FileWrite{{Path: "/tmp/ccGone.o", Bytes: 9}, {Path: partial, Bytes: 4}},
-			Deletes: []FileDelete{{Path: "/tmp/ccGone.o"}},
+			Writes:  []FileWrite{{Path: scratch + "/ccGone.o", Bytes: 9}, {Path: partial, Bytes: 4}},
+			Deletes: []FileDelete{{Path: scratch + "/ccGone.o"}},
 		}}},
 	}
 	out := rc.TraceOutputs()
 	if _, ok := out[partial]; !ok || len(out) != 1 {
 		t.Fatalf("want only the surviving %s, got %v", partial, keys(out))
 	}
-	if !slices.Equal(rc.productsDeleted, []string{"/tmp/ccGone.o"}) {
+	if !slices.Equal(rc.productsDeleted, []string{scratch + "/ccGone.o"}) {
 		t.Errorf("dropped %v", rc.productsDeleted)
 	}
 }
@@ -173,10 +184,11 @@ func TestTraceOutputs_PreexistingFileDeletedIsCountedApart(t *testing.T) {
 // did not see the removal.
 func TestTraceOutputs_GoneWithNoDeleteRecordIsUnobserved(t *testing.T) {
 	workdir := t.TempDir()
+	gone := goneDir(t, "x") + "/y"
 	rc := &CommandRun{
 		traceeWorkdir: workdir,
-		Processes: []ProcessInfo{{ProcessID: 1, WrittenDigests: map[string]cryptoutil.DigestSet{"/tmp/x/y": sha(hex64)},
-			FileOps: &FileActivity{Writes: []FileWrite{{Path: "/tmp/x/y", Bytes: 1}}}}},
+		Processes: []ProcessInfo{{ProcessID: 1, WrittenDigests: map[string]cryptoutil.DigestSet{gone: sha(hex64)},
+			FileOps: &FileActivity{Writes: []FileWrite{{Path: gone, Bytes: 1}}}}},
 	}
 	if out := rc.TraceOutputs(); len(out) != 0 {
 		t.Fatalf("want no products, got %v", keys(out))
