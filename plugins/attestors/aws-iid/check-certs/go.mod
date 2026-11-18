@@ -2,4 +2,4 @@ module check-certs
 
 go 1.26.3
 
-require golang.org/x/net v0.60.0
+require golang.org/x/net v0.62.0

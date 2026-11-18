@@ -36,16 +36,16 @@ import (
 	"testing"
 	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
 	fulciopb "github.com/sigstore/fulcio/pkg/generated/protobuf"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.step.sm/crypto/jose"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"github.com/go-jose/go-jose/v3/jwt"
+	"github.com/go-jose/go-jose/v4/jwt"
 )
 
 func setupFulcioTestService(t *testing.T) (*dummyCAClientService, string) {
@@ -157,7 +157,9 @@ func generateTestToken(email string, subject string) string {
 		Subject string `json:"sub"`
 	}
 
-	key := []byte("test-secret")
+	// go-jose v4 refuses an HS256 key shorter than 256 bits (RFC 7518 3.2).
+	// The token is parsed without verification, so the value is arbitrary.
+	key := []byte("test-secret-at-least-32-bytes-long")
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: key}, nil)
 	if err != nil {
 		log.Fatal(err)
@@ -174,7 +176,10 @@ func generateTestToken(email string, subject string) string {
 	claims.Audience = []string{"sigstore"}
 
 	builder := jwt.Signed(signer).Claims(claims)
-	signedToken, _ := builder.CompactSerialize()
+	signedToken, err := builder.Serialize()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	return signedToken
 }
