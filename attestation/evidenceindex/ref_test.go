@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 )
 
 func refDoc(n int) []byte {
@@ -168,12 +167,19 @@ func mustIndex(t *testing.T, r Ref, i int) Ref {
 // A hostile deep nest must not make the chunk boundary scan quadratic.
 func TestChunkScanIsBoundedOnDeepNests(t *testing.T) {
 	src := []byte(strings.Repeat("[", 9000) + strings.Repeat("1,", 500000) + "1" + strings.Repeat("]", 9000))
-	start := time.Now()
-	if _, err := BuildWith(src, Options{ChunkMinElems: 1}); err != nil {
+	// Count the bytes the boundary scans read instead of timing the build: a
+	// wall-clock bound depends on machine load, the counter does not. No byte may
+	// be scanned more than maxChunkDepth times (TestChunkScanWorkIsBoundedAcrossChildTapes).
+	var scanned int
+	if _, err := BuildWith(src, Options{ChunkMinElems: 1, scan: &scanned}); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("deep nest took %v", d)
+	// A counter that stopped being updated would leave scanned at zero and pass the bound below.
+	if scanned == 0 {
+		t.Fatal("the boundary scan recorded no bytes: the counter is disconnected from the scan")
+	}
+	if limit := (maxChunkDepth + 1) * len(src); scanned > limit {
+		t.Fatalf("deep nest scanned %d bytes of a %d byte source, over %d passes", scanned, len(src), maxChunkDepth+1)
 	}
 }
 
