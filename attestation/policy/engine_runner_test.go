@@ -255,18 +255,44 @@ func TestEngineRunner(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestEngineRunnerChild$", "-test.timeout=240m")
 			cmd.Env = append(os.Environ(), "ENGINE_RUNNER_ENGINE="+engine, "ENGINE_RUNNER_RUN="+strconv.Itoa(run))
 			out, err := cmd.CombinedOutput()
-			line := ""
-			for _, l := range strings.Split(string(out), "\n") {
-				if strings.HasPrefix(l, "RESULT ") {
-					line = l
-				}
-			}
-			if line == "" {
-				line = fmt.Sprintf("RESULT engine=%s run=%d FAILED err=%v output=%.300q", engine, run, err, out)
+			line, ok := runnerResultLine(engine, run, out, err)
+			if !ok {
+				t.Errorf("engine runner child failed: %s", line)
 			}
 			summary = append(summary, line)
 			t.Log(line)
 		}
 	}
-	_ = os.WriteFile(r.out+".summary", []byte(strings.Join(summary, "\n")+"\n"), 0o600)
+	if err := os.WriteFile(r.out+".summary", []byte(strings.Join(summary, "\n")+"\n"), 0o600); err != nil {
+		t.Errorf("write engine runner summary: %v", err)
+	}
+}
+
+// runnerResultLine picks the child's RESULT line out of its output. ok is
+// false when the child failed (non-zero exit) or printed no RESULT line, so a
+// harness whose every child failed cannot pass (#20649).
+func runnerResultLine(engine string, run int, out []byte, err error) (line string, ok bool) {
+	for _, l := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(l, "RESULT ") {
+			line = l
+		}
+	}
+	if line == "" {
+		return fmt.Sprintf("RESULT engine=%s run=%d FAILED err=%v output=%.300q", engine, run, err, out), false
+	}
+	return line, err == nil
+}
+
+func TestRunnerResultLineFlagsAFailedChild(t *testing.T) {
+	good := []byte("noise\nRESULT engine=x run=1 verdict=ok\n")
+	if line, ok := runnerResultLine("x", 1, good, nil); !ok || !strings.HasPrefix(line, "RESULT engine=x") {
+		t.Errorf("clean child: %q ok=%v", line, ok)
+	}
+	if _, ok := runnerResultLine("x", 1, good, errors.New("exit status 1")); ok {
+		t.Error("a child that printed RESULT and then exited non-zero must fail the harness")
+	}
+	line, ok := runnerResultLine("x", 2, []byte("panic: boom"), errors.New("exit status 2"))
+	if ok || !strings.Contains(line, "FAILED") {
+		t.Errorf("child with no RESULT line: %q ok=%v", line, ok)
+	}
 }
