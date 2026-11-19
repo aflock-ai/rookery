@@ -1,0 +1,70 @@
+{
+  "name": "code-review",
+  "source": "attestor-backed",
+  "description": "The cilock code-review attestor signs the result of a direct code review (one reviewer session's verdict on one exact diff) as its own in-toto statement bound to the reviewed commit.",
+  "title": "code-review",
+  "sidebarPosition": 37,
+  "examplesRepo": null,
+  "categories": [
+    "code-review"
+  ],
+  "primaryCategory": "code-review",
+  "upstream": {
+    "name": "jade review worker-run (direct code review on a mint worker)",
+    "source": "https://github.com/testifysec/judge/blob/main/docs/design/direct-review-mode.md",
+    "license": "Apache-2.0",
+    "vendor": "TestifySec"
+  },
+  "gates": [
+    "pre"
+  ],
+  "recommendedTrace": "off",
+  "triggers": [
+    {
+      "gate": "pre",
+      "kind": "env_set",
+      "value": "CODE_REVIEW_RESULT"
+    }
+  ],
+  "emitsFormats": [],
+  "emittedBy": [],
+  "warnings": [],
+  "llmHints": {
+    "on_match": "A direct code review result is being signed. It is exported as its own statement with one subject, https://aflock.ai/attestations/code-review/v0.1/commithash:<head> with sha1=<head>, which a policy external commitSubject binds on. A policy admits a push only on verdict APPROVED with scope full, the config sha on the target branch's history, pinned prompt and rubric digests, a signer enrolled as a reviewer who is not the pusher, and the newest such attestation for the head (formal/direct-review in testifysec/judge). CHANGES_REQUESTED and INCOMPLETE results are recorded as they are and never admit."
+  },
+  "predicateType": "https://aflock.ai/attestations/code-review/v0.1",
+  "runType": "prematerial",
+  "defaultOn": false,
+  "runExample": null,
+  "detectionCommand": "CODE_REVIEW_RESULT=1 cilock plan --format=json -- echo hi",
+  "positiveSetup": "Set env var CODE_REVIEW_RESULT (any value)",
+  "negativeSetup": "Run with env var CODE_REVIEW_RESULT UNSET",
+  "docSections": [
+    {
+      "slug": "overview",
+      "title": "Overview",
+      "markdown": "Reads the result JSON a direct-review runner wrote (`jade review worker-run` in testifysec/judge), checks its shape, and exports it as a bare in-toto statement, never inside a collection."
+    },
+    {
+      "slug": "what-it-captures",
+      "title": "What it captures",
+      "markdown": "## What it captures\n\nThe predicate is the runner's result field for field. A field the attestor does not know is refused, never dropped.\n\n- `head`, `base`: the 40-hex commits of the reviewed diff.\n- `verdict`: `APPROVED`, `CHANGES_REQUESTED` or `INCOMPLETE`. `severity`, `scope` (`full` or `partial`).\n- `config`: `source` (always `default-branch`), `mainSha`, `promptDigest`, `rubricDigest`, `model`, `effort`, `threatModel`, `threatModelDigest`, `requestedModel`, `servedModel`, `servedModelSource`.\n- `execution`: `shellTool`, `sandbox`, `diffInline`, `checkout`.\n- `reviewer` (`account`, `session`) and `requester` (`agent`, `session`).\n- `transcriptDigest`, `findingsDigest`, `codexExit`, `reason`, `diffBytes`, `worker`, `startedAt`, `finishedAt`, `phases`.\n- `timeVerified`: `finishedAt` as RFC 3339, the signed time a policy orders reviews of one head by.\n\nOne subject: `https://aflock.ai/attestations/code-review/v0.1/commithash:<head>` with digest `sha1=<head>`. Base and main are not subjects, so a digest search never finds the review as evidence about another commit.\n\nThe attestor records every verdict as it is. It does not decide whether a push is admitted; write that rule in policy."
+    },
+    {
+      "slug": "when-to-use",
+      "title": "When to use",
+      "markdown": "## When to use\n\nOn the machine that ran the review, signed by the reviewer's own identity:\n\n```\ncilock attest --step code-review -a code-review --attestor-code-review-result review.json\n```"
+    },
+    {
+      "slug": "flags",
+      "title": "Flags",
+      "markdown": "## Flags\n\n- `--attestor-code-review-result <path>`: the runner's result JSON. Default: `$CODE_REVIEW_RESULT`."
+    },
+    {
+      "slug": "how-a-verifier-consumes-this",
+      "title": "How a verifier consumes this",
+      "markdown": "## How a verifier consumes this\n\nA policy external of `predicateType` `https://aflock.ai/attestations/code-review/v0.1` with `commitSubject` `https://aflock.ai/attestations/code-review/v0.1/commithash:` binds the statement to the pushed commit, its functionaries pin the reviewer identities, and a `timestampConstraint` makes the newest review of the head decide."
+    }
+  ],
+  "hasDoc": true
+}

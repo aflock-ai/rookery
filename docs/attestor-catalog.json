@@ -1,6 +1,6 @@
 {
   "generated_from": "registry+detector.yaml",
-  "attestor_count": 164,
+  "attestor_count": 165,
   "attestors": [
     {
       "name": "alps-evidence",
@@ -138,6 +138,34 @@
       "detection": {
         "pre": {
           "file_exists": ".git/HEAD"
+        }
+      }
+    },
+    {
+      "name": "code-review",
+      "predicate_type": "https://aflock.ai/attestations/code-review/v0.1",
+      "run_type": "prematerial",
+      "category": [
+        "code-review"
+      ],
+      "upstream": {
+        "name": "jade review worker-run (direct code review on a mint worker)",
+        "source": "https://github.com/testifysec/judge/blob/main/docs/design/direct-review-mode.md",
+        "license": "Apache-2.0",
+        "vendor": "TestifySec"
+      },
+      "registered": true,
+      "has_contract": false,
+      "applies_when": {
+        "pre": "all_of(env_set:CODE_REVIEW_RESULT)"
+      },
+      "detection": {
+        "pre": {
+          "all_of": [
+            {
+              "env_set": "CODE_REVIEW_RESULT"
+            }
+          ]
         }
       }
     },

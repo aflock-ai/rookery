@@ -1,0 +1,26 @@
+apiVersion: cilock.detection/v0.1
+name: code-review
+description: "Records the result of a direct code review: one reviewer session's verdict on one exact diff (base..head) under a reviewer configuration read from the default branch, as the runner (`jade review worker-run`) wrote it. Set CODE_REVIEW_RESULT or --attestor-code-review-result to the result JSON."
+
+category: [code-review]
+
+upstream:
+  name: jade review worker-run (direct code review on a mint worker)
+  source: "https://github.com/testifysec/judge/blob/main/docs/design/direct-review-mode.md"
+  license: Apache-2.0
+  vendor: TestifySec
+
+recommended_trace: "off"
+
+# Pre-gate: fires when the runner's result file is named in the environment.
+# The flag form (--attestor-code-review-result) is chosen explicitly and needs
+# no detection.
+pre:
+  match:
+    all_of:
+      - env_set: CODE_REVIEW_RESULT
+
+# No output contract yet: the contract and its real-run fixture come with the
+# worker signing PR, once a mint worker has produced a real review result.
+llm_hints:
+  on_match: "A direct code review result is being signed. It is exported as its own statement with one subject, https://aflock.ai/attestations/code-review/v0.1/commithash:<head> with sha1=<head>, which a policy external commitSubject binds on. A policy admits a push only on verdict APPROVED with scope full, the config sha on the target branch's history, pinned prompt and rubric digests, a signer enrolled as a reviewer who is not the pusher, and the newest such attestation for the head (formal/direct-review in testifysec/judge). CHANGES_REQUESTED and INCOMPLETE results are recorded as they are and never admit."

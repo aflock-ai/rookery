@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 166,
-  "withDoc": 69,
+  "count": 167,
+  "withDoc": 70,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -511,6 +511,19 @@
       "predicateType": null,
       "runType": null,
       "hasDoc": false
+    },
+    {
+      "name": "code-review",
+      "source": "attestor-backed",
+      "categories": [
+        "code-review"
+      ],
+      "primaryCategory": "code-review",
+      "description": "The cilock code-review attestor signs the result of a direct code review (one reviewer session's verdict on one exact diff) as its own in-toto statement bound to the reviewed commit.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/code-review/v0.1",
+      "runType": "prematerial",
+      "hasDoc": true
     },
     {
       "name": "codebuild-aws",

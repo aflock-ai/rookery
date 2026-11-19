@@ -7,6 +7,7 @@
   "/attestors/aws-config": "/docs/cilock/attestors/aws-config",
   "/attestors/base-ancestry": "/docs/cilock/attestors/base-ancestry",
   "/attestors/buildpacks": "/docs/cilock/attestors/buildpacks",
+  "/attestors/code-review": "/docs/cilock/attestors/code-review",
   "/attestors/command-run": "/docs/cilock/attestors/command-run",
   "/attestors/compliance-evidence": "/docs/cilock/attestors/compliance-evidence",
   "/attestors/configuration": "/docs/cilock/attestors/configuration",
