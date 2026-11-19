@@ -601,25 +601,33 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 				log.Error("Archivista refused the request (401): --offline (or an empty --platform-url) turns off the platform session, so nothing authenticates the evidence lookup. Drop it to use your `cilock login` session, or point --archivista-server at a store that needs no credentials.")
 			}
 		}
+		causes := verifyErr
+		if hint := exportedTypeHint(verifyErr, verifiedEvidence.StepResults); hint != "" {
+			verifyErr = fmt.Errorf("%w\n%s", verifyErr, hint)
+		}
+		wrapped := fmt.Errorf("failed to verify policy: %w", verifyErr)
+		if trustMismatch != nil {
+			// errors.Join keeps the trust-mismatch error reachable via
+			// errors.As at the top level while preserving the original
+			// verifyErr chain for existing callers.
+			wrapped = fmt.Errorf("failed to verify policy: %w", errors.Join(trustMismatch, verifyErr))
+		}
+		exitErr := &VerifyExitError{Code: code, Err: &verifyRejectionError{err: wrapped, steps: verifiedEvidence.StepResults}}
 		if vo.OutputJSON() {
 			jv := VerifyVerdict{Passed: false, Verdict: verdict, PlatformAnchor: anchorReport, PlatformSigner: signerReport}
 			if verdict == VerdictError {
-				jv.Error = verifyErr.Error()
+				jv.Error = causes.Error()
+			} else {
+				jv.Error = exitErr.Error()
+				jv.Summary, _, _ = strings.Cut(jv.Error, "\n")
+				jv.Steps = denialSteps(verifiedEvidence.StepResults)
+				jv.Externals = denialExternals(causes)
 			}
 			if werr := writeVerifyVerdictJSON(os.Stdout, jv); werr != nil {
 				log.Errorf("failed to emit JSON verify verdict: %v", werr)
 			}
 		}
-		if hint := exportedTypeHint(verifyErr, verifiedEvidence.StepResults); hint != "" {
-			verifyErr = fmt.Errorf("%w\n%s", verifyErr, hint)
-		}
-		if trustMismatch != nil {
-			// errors.Join keeps the trust-mismatch error reachable via
-			// errors.As at the top level while preserving the original
-			// verifyErr chain for existing callers.
-			return &VerifyExitError{Code: code, Err: &verifyRejectionError{err: fmt.Errorf("failed to verify policy: %w", errors.Join(trustMismatch, verifyErr)), steps: verifiedEvidence.StepResults}}
-		}
-		return &VerifyExitError{Code: code, Err: &verifyRejectionError{err: fmt.Errorf("failed to verify policy: %w", verifyErr), steps: verifiedEvidence.StepResults}}
+		return exitErr
 	}
 
 	log.Info("Verification succeeded")

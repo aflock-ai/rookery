@@ -223,8 +223,19 @@ type VerifyVerdict struct {
 	// or an evaluator refused to answer; exit 2). A gate can tell an outage from a
 	// denial without parsing prose, and must fail closed on both.
 	Verdict string `json:"verdict"`
-	// Error is the reason for an "error" verdict.
+	// Error is the reason for an "error" verdict. On a "denied" verdict it is
+	// exactly the error the command returns. It does not repeat what the
+	// steps recorded (a rego deny message, a functionary refusal): that is in
+	// Steps.
 	Error string `json:"error,omitempty"`
+	// Summary is the first line of Error on a "denied" verdict.
+	Summary string `json:"summary,omitempty"`
+	// Steps are the refused steps of a "denied" verdict, by name, each with
+	// the text of every rejection it recorded, unclassified and in order.
+	Steps []DenialStep `json:"steps,omitempty"`
+	// Externals are the refused or missing required externals of a "denied"
+	// verdict, by name, each with the text of every candidate refusal.
+	Externals []DenialExternal `json:"externals,omitempty"`
 	// Step is the (first) policy step whose collection passed and bound the
 	// supplied artifact. Empty when no supplied artifact digest matched a
 	// passing step's subject (e.g. the policy passed on a subject the operator

@@ -15,6 +15,7 @@
 package policy
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -70,6 +71,47 @@ func (e ErrCollectionValidationFailed) Error() string {
 }
 
 func (e ErrCollectionValidationFailed) Unwrap() []error { return e.Reasons }
+
+// ErrNoFunctionaryMatched is a signature-verified envelope whose signers
+// matched none of the allowed functionaries: of step Step, or of the external
+// attestation External when that is set. Warnings (step) and Causes
+// (external) say why each functionary refused the signer.
+//
+// The rendered message is byte-identical to the fmt.Errorf calls it replaces;
+// operators and log matchers know this wording.
+type ErrNoFunctionaryMatched struct {
+	Step     string
+	External string
+	Warnings []string
+	Causes   []error
+}
+
+func (e ErrNoFunctionaryMatched) Error() string {
+	if e.External != "" {
+		msg := fmt.Sprintf("no verifiers matched with allowed functionaries for external attestation %q", e.External)
+		if len(e.Causes) > 0 {
+			msg += ": " + errors.Join(e.Causes...).Error()
+		}
+		return msg
+	}
+	msg := fmt.Sprintf("no verifiers matched the allowed functionaries for step %s", e.Step)
+	if len(e.Warnings) > 0 {
+		msg += ": " + strings.Join(e.Warnings, "; ")
+	}
+	return msg
+}
+
+func (e ErrNoFunctionaryMatched) Unwrap() []error { return e.Causes }
+
+// Fix names what the policy author changes so the signer is accepted.
+func (e ErrNoFunctionaryMatched) Fix() string {
+	where := fmt.Sprintf("step %q", e.Step)
+	if e.External != "" {
+		where = fmt.Sprintf("external attestation %q", e.External)
+	}
+	return "add the signer's key or certificate identity to the functionaries of " + where +
+		", or sign with an identity those functionaries already allow"
+}
 
 type ErrNoPassedCollections struct {
 	Step string

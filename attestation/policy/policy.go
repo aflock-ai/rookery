@@ -2006,11 +2006,7 @@ func (p Policy) verifyExternalAttestations(ctx context.Context, vo *verifyOption
 			}
 
 			if len(validFunctionaries) == 0 {
-				reason := fmt.Errorf("no verifiers matched with allowed functionaries for external attestation %q", name)
-				if len(functionaryErrs) > 0 {
-					reason = fmt.Errorf("%w: %w", reason, errors.Join(functionaryErrs...))
-				}
-				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: reason})
+				er.Rejected = append(er.Rejected, RejectedExternal{Envelope: env, Reason: ErrNoFunctionaryMatched{External: name, Causes: functionaryErrs}})
 				continue
 			}
 
@@ -2324,11 +2320,7 @@ func payloadContentKey(cvr source.CollectionVerificationResult) string {
 //     credential bounds the signing time from below (checkTimestampConstraint).
 func (step Step) triageTrustedCollection(statement source.CollectionVerificationResult) error {
 	if len(statement.ValidFunctionaries) == 0 {
-		reason := fmt.Errorf("no verifiers matched the allowed functionaries for step %s", step.Name)
-		if len(statement.Warnings) > 0 {
-			reason = fmt.Errorf("%w: %s", reason, strings.Join(statement.Warnings, "; "))
-		}
-		return reason
+		return ErrNoFunctionaryMatched{Step: step.Name, Warnings: statement.Warnings}
 	}
 
 	if err := step.checkTimestampConstraint(statement, time.Now()); err != nil {

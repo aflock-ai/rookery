@@ -113,7 +113,7 @@ def admission (now : Timestamp) (x : External) (c : Candidate) : Admission :=
       else .admitted sg
     | _, _ => .rejected
 
--- cite: attestation/policy/policy.go:1824-1906 sha256:863a20aef8109ad07ab14b804ed1c0c3a17f3a639ac5314cb741ad5bb99851ad
+-- cite: attestation/policy/policy.go:1945-2023 sha256:cac9b6b49e0994ae55cb6d336f29e146969b7dc3f48de34cffe033e3baaae25a
 /-- What the envelope gate decides before admission runs: signature and
 subject errors, commit unbinding, and the functionary check (policy.go). -/
 def pre (e : Gate.Envelope) : Option Gate.EnvOutcome :=
