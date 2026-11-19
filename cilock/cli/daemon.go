@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd"
 	"github.com/spf13/cobra"
 )
@@ -105,7 +106,7 @@ func daemonStatusCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				_, _ = fmt.Fprintln(out, string(b))
+				_, _ = fmt.Fprintln(out, string(actionsjson.Escape(b)))
 			} else {
 				_, _ = fmt.Fprintf(out, "%s %s %s\n", doctorMark(check.Status), check.Name, check.Detail)
 			}

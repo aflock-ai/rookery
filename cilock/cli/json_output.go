@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/embeddedtrust"
 )
@@ -32,7 +33,7 @@ const jsonFlag = "json"
 const jsonFlagUsage = "Emit one JSON object instead of text"
 
 func writeJSON(out io.Writer, v any) error {
-	enc := json.NewEncoder(out)
+	enc := json.NewEncoder(actionsjson.NewWriter(out))
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
 }

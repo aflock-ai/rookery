@@ -29,6 +29,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/intoto"
 	"github.com/aflock-ai/rookery/attestation/log"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/spf13/cobra"
@@ -187,7 +188,7 @@ func runBundleInspect(path string, jsonOut bool, out io.Writer) error {
 
 	mani := r.Manifest()
 	if jsonOut {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(actionsjson.NewWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(mani)
 	}

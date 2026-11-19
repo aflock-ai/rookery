@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 )
 
 // The native build runs the same verifyCore from the command line, for the
@@ -21,7 +23,7 @@ import (
 func main() {
 	if len(os.Args) == 4 && os.Args[1] == "check" {
 		res := checkCore(context.Background(), readArg(os.Args[2]), readArg(os.Args[3]))
-		_ = json.NewEncoder(os.Stdout).Encode(res)
+		_ = json.NewEncoder(actionsjson.NewWriter(os.Stdout)).Encode(res)
 		if !res.Enforceable {
 			os.Exit(1)
 		}
@@ -36,7 +38,7 @@ func main() {
 		atts = append(atts, readArg(p))
 	}
 	res := verifyCore(context.Background(), readArg(os.Args[1]), readArg(os.Args[2]), atts, os.Args[3])
-	_ = json.NewEncoder(os.Stdout).Encode(res)
+	_ = json.NewEncoder(actionsjson.NewWriter(os.Stdout)).Encode(res)
 	if !res.Passed {
 		os.Exit(1)
 	}

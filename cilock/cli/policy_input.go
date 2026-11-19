@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/spf13/cobra"
 )
 
@@ -108,7 +109,7 @@ func runPolicyInput(out io.Writer, path, attestor string) error {
 				return fmt.Errorf("%s attestation is not JSON: %w", a.Type, err)
 			}
 			pretty.WriteByte('\n')
-			_, err := out.Write(pretty.Bytes())
+			_, err := out.Write(actionsjson.Escape(pretty.Bytes()))
 			return err
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 )
@@ -116,7 +117,7 @@ func writeAgentStatusJSON(out io.Writer, platformURL string, cred, pending *auth
 			status.Status = "expired"
 		}
 	}
-	if err := json.NewEncoder(out).Encode(status); err != nil {
+	if err := json.NewEncoder(actionsjson.NewWriter(out)).Encode(status); err != nil {
 		return fmt.Errorf("write agent status JSON: %w", err)
 	}
 	if ineligible != nil {

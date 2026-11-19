@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeinstall"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeunit"
 	"github.com/spf13/cobra"
@@ -110,7 +111,7 @@ func writeDoctor(w io.Writer, checks []nodeinstall.Check, asJSON bool) error {
 		failed = failed || c.Status == "fail"
 	}
 	if asJSON {
-		enc := json.NewEncoder(w)
+		enc := json.NewEncoder(actionsjson.NewWriter(w))
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(checks); err != nil {
 			return err

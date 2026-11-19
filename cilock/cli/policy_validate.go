@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 	"github.com/aflock-ai/rookery/cilock/internal/policy"
 	"github.com/spf13/cobra"
@@ -139,7 +140,7 @@ func warnExportedStepAttestations(policyJSON []byte, result *policy.ValidationRe
 }
 
 func outputJSON(out io.Writer, result *policy.ValidationResult) error {
-	encoder := json.NewEncoder(out)
+	encoder := json.NewEncoder(actionsjson.NewWriter(out))
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(result); err != nil {
 		return fmt.Errorf("failed to encode JSON output: %w", err)

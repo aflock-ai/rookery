@@ -29,6 +29,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/intoto"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/aflock-ai/rookery/cilock/internal/assurance"
 	"github.com/aflock-ai/rookery/cilock/internal/canonicaljson"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
@@ -183,7 +184,7 @@ func runVerifyEnvelope(vo options.VerifyOptions, flags *pflag.FlagSet, out io.Wr
 	}
 	v.Passed, v.Signer, v.Assurance, v.SignedAt = true, signer, level, signedAt.UTC()
 	if vo.OutputJSON() {
-		return json.NewEncoder(out).Encode(v)
+		return json.NewEncoder(actionsjson.NewWriter(out)).Encode(v)
 	}
 	_, err = fmt.Fprintf(out, "verified: approval signed by %s\n  assurance: %s\n  connection: %s\n  subject: %s\n"+
 		"  presets: %q -> %q\n  signed at: %s (RFC 3161 timestamp)\n%s\n",

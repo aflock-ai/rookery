@@ -34,6 +34,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/policy"
 	"github.com/aflock-ai/rookery/attestation/source"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	gitattestor "github.com/aflock-ai/rookery/plugins/attestors/git"
 )
 
@@ -432,7 +433,7 @@ func writeAuthoredPolicy(stdout io.Writer, pol *policy.Policy, outputPath string
 		return fmt.Errorf("marshal policy: %w", err)
 	}
 	if outputPath == "" || outputPath == "-" {
-		_, err := stdout.Write(append(encoded, '\n'))
+		_, err := stdout.Write(actionsjson.Escape(append(encoded, '\n')))
 		return err
 	}
 	return os.WriteFile(outputPath, append(encoded, '\n'), 0o600)

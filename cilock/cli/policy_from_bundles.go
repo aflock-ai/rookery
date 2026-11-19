@@ -43,6 +43,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/fileinventory"
 	"github.com/aflock-ai/rookery/attestation/policy"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 )
 
 const (
@@ -303,7 +304,7 @@ func runPolicyFromBundlesAnchored(stdout, stderr io.Writer, bundlePaths, pubKeyP
 	}
 
 	if outputPath == "-" {
-		if _, err := stdout.Write(append(encoded, '\n')); err != nil {
+		if _, err := stdout.Write(actionsjson.Escape(append(encoded, '\n'))); err != nil {
 			return err
 		}
 	} else if err := os.WriteFile(outputPath, append(encoded, '\n'), 0o600); err != nil {

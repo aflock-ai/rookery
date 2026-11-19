@@ -26,6 +26,7 @@ import (
 	"sync"
 
 	"github.com/aflock-ai/rookery/attestation/log"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/aflock-ai/rookery/cilock/internal/options"
 )
 
@@ -332,7 +333,7 @@ func bindingLabel(policy, bindingID string) string {
 // VSA is exactly what an auditor wants.
 func renderPlatformGate(vo options.VerifyOptions, g *platformGate, stdout, stderr io.Writer) error {
 	if vo.OutputJSON() {
-		if err := json.NewEncoder(stdout).Encode(g.toJSON(vo.PlatformURL)); err != nil {
+		if err := json.NewEncoder(actionsjson.NewWriter(stdout)).Encode(g.toJSON(vo.PlatformURL)); err != nil {
 			return fmt.Errorf("encode platform verdict: %w", err)
 		}
 	} else {

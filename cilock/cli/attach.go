@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 
 	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/aflock-ai/rookery/cilock/internal/jfrogevd"
 	"github.com/aflock-ai/rookery/cilock/internal/ociattach"
 	"github.com/aflock-ai/rookery/cilock/internal/ocibundle"
@@ -326,7 +327,7 @@ func printAttachResults(cmd *cobra.Command, results []attachResult, output strin
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(actionsjson.Escape(b)))
 		return err
 	}
 	for _, r := range results {

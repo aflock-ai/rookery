@@ -33,6 +33,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/policy"
 	"github.com/aflock-ai/rookery/attestation/slsa/l3"
 	"github.com/aflock-ai/rookery/attestation/standards"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 )
 
@@ -577,7 +578,7 @@ func writeVerifyVerdictJSON(w io.Writer, v VerifyVerdict) error {
 	if err != nil {
 		return fmt.Errorf("marshal verify verdict: %w", err)
 	}
-	if _, err := w.Write(append(b, '\n')); err != nil {
+	if _, err := w.Write(actionsjson.Escape(append(b, '\n'))); err != nil {
 		return fmt.Errorf("write verify verdict: %w", err)
 	}
 	return nil

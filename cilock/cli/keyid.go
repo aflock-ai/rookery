@@ -22,6 +22,7 @@ import (
 	"os"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/spf13/cobra"
 )
 
@@ -177,7 +178,7 @@ func collectKeyids(paths []string) (results []keyidEntry, anyError bool) {
 // rendering of the rest.
 func renderKeyids(out, errOut io.Writer, results []keyidEntry, asJSON bool) error {
 	if asJSON {
-		enc := json.NewEncoder(out)
+		enc := json.NewEncoder(actionsjson.NewWriter(out))
 		enc.SetIndent("", "  ")
 		return enc.Encode(results)
 	}

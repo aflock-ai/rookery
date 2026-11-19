@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
@@ -137,7 +138,7 @@ func isSHA256Hex(s string) bool {
 
 func printKyvernoExplanation(w io.Writer, ex kyvernoExplanation, format string) error {
 	if format == flagJSON {
-		enc := json.NewEncoder(w)
+		enc := json.NewEncoder(actionsjson.NewWriter(w))
 		enc.SetIndent("", "  ")
 		return enc.Encode(ex)
 	}

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
 	"github.com/spf13/cobra"
@@ -205,7 +206,7 @@ command is read-only.`,
 			err := runPushgateStatus(cmd, o)
 			var reported *pushgateStatusReportedError
 			if err != nil && o.json && !errors.As(err, &reported) {
-				_ = json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+				_ = json.NewEncoder(actionsjson.NewWriter(cmd.OutOrStdout())).Encode(map[string]any{
 					"version": "v1",
 					"error": map[string]string{
 						"code": "pushgate_status_failed", "message": err.Error(),
@@ -919,7 +920,7 @@ func writePushgateRefNotes(w io.Writer, status *pushgateDeliveryStatus, o *pushg
 
 func writePushgateStatus(w io.Writer, status *pushgateDeliveryStatus, jsonOut bool) error {
 	if jsonOut {
-		return json.NewEncoder(w).Encode(status)
+		return json.NewEncoder(actionsjson.NewWriter(w)).Encode(status)
 	}
 	if _, err := fmt.Fprintf(w, pushgateDisplayName+" delivery\n  ref:       %s\n  commit:    %s\n  state:     %s\n", status.Ref, status.Commit, status.State); err != nil {
 		return err

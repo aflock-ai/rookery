@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation/detection"
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/spf13/cobra"
 )
 
@@ -212,7 +213,7 @@ func envSliceToMap(env []string) map[string]string {
 }
 
 func writePlanJSON(w interface{ Write([]byte) (int, error) }, env planEnvelope) error {
-	enc := json.NewEncoder(asWriter(w))
+	enc := json.NewEncoder(actionsjson.NewWriter(asWriter(w)))
 	enc.SetIndent("", "  ")
 	return enc.Encode(env)
 }

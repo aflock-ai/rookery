@@ -25,6 +25,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/aflock-ai/rookery/cilock/internal/actionsjson"
 	"github.com/aflock-ai/rookery/cilock/internal/auth"
 	"github.com/aflock-ai/rookery/cilock/internal/cilockd/mcptools"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
@@ -445,7 +446,7 @@ func writeDoctorJSON(w io.Writer, report *DoctorReport) error {
 	if err != nil {
 		return fmt.Errorf("marshal doctor report: %w", err)
 	}
-	if _, err := w.Write(append(b, '\n')); err != nil {
+	if _, err := w.Write(actionsjson.Escape(append(b, '\n'))); err != nil {
 		return fmt.Errorf("write doctor report: %w", err)
 	}
 	return nil
