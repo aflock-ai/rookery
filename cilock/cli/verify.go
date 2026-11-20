@@ -25,9 +25,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -574,7 +576,8 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		if verifiedEvidence.StepResults != nil {
 			log.Error("Verification failed")
 			log.Error("Evidence:")
-			for step, result := range verifiedEvidence.StepResults {
+			for _, step := range slices.Sorted(maps.Keys(verifiedEvidence.StepResults)) {
+				result := verifiedEvidence.StepResults[step]
 				log.Errorf("Step: %q", step)
 				if len(result.Passed) > 0 {
 					log.Infof("Passed with evidence: %q", result.Passed[0].Collection.Reference)
@@ -602,7 +605,8 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 			}
 		}
 		causes := verifyErr
-		if hint := exportedTypeHint(verifyErr, verifiedEvidence.StepResults); hint != "" {
+		hint := exportedTypeHint(verifyErr, verifiedEvidence.StepResults)
+		if hint != "" {
 			verifyErr = fmt.Errorf("%w\n%s", verifyErr, hint)
 		}
 		wrapped := fmt.Errorf("failed to verify policy: %w", verifyErr)
@@ -612,7 +616,14 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 			// verifyErr chain for existing callers.
 			wrapped = fmt.Errorf("failed to verify policy: %w", errors.Join(trustMismatch, verifyErr))
 		}
-		exitErr := &VerifyExitError{Code: code, Err: &verifyRejectionError{err: wrapped, steps: verifiedEvidence.StepResults}}
+		rejection := &verifyRejectionError{err: wrapped, steps: verifiedEvidence.StepResults}
+		exitErr := &VerifyExitError{Code: code, Err: rejection}
+		if verdict != VerdictError && !vo.OutputJSON() {
+			r := &denialReport{steps: denialSteps(verifiedEvidence.StepResults), externals: denialExternals(causes), hint: hint}
+			if len(r.steps) > 0 || len(r.externals) > 0 {
+				rejection.report = r
+			}
+		}
 		if vo.OutputJSON() {
 			jv := VerifyVerdict{Passed: false, Verdict: verdict, PlatformAnchor: anchorReport, PlatformSigner: signerReport}
 			if verdict == VerdictError {

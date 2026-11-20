@@ -15,9 +15,14 @@
 package cli
 
 import (
+	"bytes"
+	"io"
 	"os"
+	"runtime"
 
+	"github.com/aflock-ai/rookery/attestation/log"
 	"github.com/sirupsen/logrus"
+	"golang.org/x/term"
 )
 
 type logrusLogger struct {
@@ -46,8 +51,58 @@ func newLoggerWith(noColor string) *logrusLogger {
 		DisableColors:          noColor != "",
 	}
 
-	l.SetFormatter(f)
+	l.SetFormatter(markerSafeFormatter{f})
 	return &logrusLogger{l: l, format: f}
+}
+
+// markerSafeFormatter writes the GitHub Actions legacy command marker "##["
+// as #\x23[ in every formatted line. Log messages carry text from policies
+// and evidence (a rego deny message in a rejection reason), and the Actions
+// runner reads "##[" anywhere in a line as a command, quoted or not. It
+// rewrites the formatted line, after quoting, so the escape sits inside a
+// quoted field and unquotes back to "##[", while a message that held the
+// text `#\x23[` was quoted to `#\\x23[` and stays distinct. A line without
+// the marker is unchanged.
+//
+// That is the one escape writeUntrusted's lines get that a log line still
+// needs: every line starts "level=", so none begins with "::", and the
+// formatter %q-quotes a message holding a control character, a separator or
+// a bidi control. It applies on every runner, not only under GITHUB_ACTIONS:
+// a log is often replayed into another CI, the escape is visible, and cilock
+// logs no "##[" of its own. Its one intentional workflow command (::error,
+// evidenceloss.go) is written straight to the stream, not through the logger.
+//
+// With colours on (a terminal, or ForceColors) logrus writes the message
+// unquoted, so there the message's control characters are escaped first
+// (escapeControls), as quoting does otherwise.
+type markerSafeFormatter struct{ *logrus.TextFormatter }
+
+func (f markerSafeFormatter) Format(e *logrus.Entry) ([]byte, error) {
+	if f.colored(e.Logger.Out) {
+		if msg := escapeControls(e.Message); msg != e.Message {
+			escaped := *e
+			escaped.Message = msg
+			e = &escaped
+		}
+	}
+	b, err := f.TextFormatter.Format(e)
+	if !bytes.Contains(b, []byte("##[")) {
+		return b, err
+	}
+	return bytes.ReplaceAll(b, []byte("##["), []byte(`#\x23[`)), err
+}
+
+// colored is logrus's own choice (TextFormatter.isColored, unexported): forced,
+// or a terminal off Windows, unless colours are disabled.
+func (f markerSafeFormatter) colored(out io.Writer) bool {
+	if f.DisableColors {
+		return false
+	}
+	if f.ForceColors {
+		return true
+	}
+	file, ok := out.(*os.File)
+	return ok && runtime.GOOS != "windows" && term.IsTerminal(int(file.Fd())) //nolint:gosec // G115: a file descriptor fits an int
 }
 
 func (l *logrusLogger) SetLevel(levelStr string) error {
@@ -58,6 +113,13 @@ func (l *logrusLogger) SetLevel(levelStr string) error {
 
 	l.l.SetLevel(level)
 	return nil
+}
+
+// debugLogging reports whether the CLI logger is at --log-level debug or
+// finer. Any other logger (a test's capture, the silent one) is not.
+func debugLogging() bool {
+	l, ok := log.GetLogger().(*logrusLogger)
+	return ok && l.l.IsLevelEnabled(logrus.DebugLevel)
 }
 
 func (l *logrusLogger) Errorf(format string, args ...interface{}) {

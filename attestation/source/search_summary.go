@@ -2,6 +2,8 @@ package source
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -29,10 +31,17 @@ import (
 // type + structural check, deliberately with NO runtime rejection, so a
 // regression in scope discipline shows up here as a growing scope_size before
 // it shows up as a database incident.
+//
+// The collection name comes from the policy and the line goes straight to
+// stderr, so the GitHub Actions legacy command marker "##[" in it is written
+// as #\x23[ (the runner reads "##[" anywhere in a line). The marker is
+// replaced after quoting, so the field still unquotes to the name and a name
+// holding the text `#\x23[` (quoted `#\\x23[`) stays distinct; quoting covers
+// control characters.
 func searchSummary(collectionName, mode string, scopeSize, candidates, verifiedOK int, started time.Time) string {
 	return fmt.Sprintf(
-		"[verified-source] search collection=%q mode=%s scope_size=%d candidates=%d verified_ok=%d duration_ms=%d",
-		collectionName, mode, scopeSize, candidates, verifiedOK, time.Since(started).Milliseconds())
+		"[verified-source] search collection=%s mode=%s scope_size=%d candidates=%d verified_ok=%d duration_ms=%d",
+		strings.ReplaceAll(strconv.Quote(collectionName), "##[", `#\x23[`), mode, scopeSize, candidates, verifiedOK, time.Since(started).Milliseconds())
 }
 
 // verifiedOKCount counts results whose envelope passed signature verification

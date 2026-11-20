@@ -39,6 +39,7 @@ import (
 // So the first line goes through the logger (keeping the level=error prefix
 // every other cilock failure has) and the remaining lines are written raw.
 func TestMultiLineErrorsRenderWithRealNewlines(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "") // the bracket writeUntrusted adds there is tested on its own
 	err := formatStatementTooLarge(&workflow.StatementTooLargeError{
 		PredicateType: "https://aflock.ai/attestations/collection/v0.1",
 		Bytes:         49_380_120,

@@ -45,6 +45,9 @@ import (
 type verifyRejectionError struct {
 	err   error
 	steps map[string]policy.StepResult
+	// report is set on a text-format denial with a step or external to
+	// name; reportCommandError prints it.
+	report *denialReport
 }
 
 func (e *verifyRejectionError) Error() string { return e.err.Error() }

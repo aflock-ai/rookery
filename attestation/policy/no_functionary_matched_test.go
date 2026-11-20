@@ -56,6 +56,8 @@ func TestErrNoFunctionaryMatchedErrorUnchanged(t *testing.T) {
 		{"step, warnings", oldStep("build", warnings), ErrNoFunctionaryMatched{Step: "build", Warnings: warnings}},
 		{"external, no causes", oldExternal("release-gate", nil), ErrNoFunctionaryMatched{External: "release-gate"}},
 		{"external, causes", oldExternal("release-gate", causes), ErrNoFunctionaryMatched{External: "release-gate", Causes: causes}},
+		{"external, nil causes", oldExternal("release-gate", []error{nil, nil}), ErrNoFunctionaryMatched{External: "release-gate", Causes: []error{nil, nil}}},
+		{"external, a nil cause", oldExternal("release-gate", []error{nil, causes[0]}), ErrNoFunctionaryMatched{External: "release-gate", Causes: []error{nil, causes[0]}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.old.Error(), tc.got.Error())
@@ -64,4 +66,11 @@ func TestErrNoFunctionaryMatchedErrorUnchanged(t *testing.T) {
 
 	// The external causes stay reachable, as they were through %w.
 	assert.ErrorIs(t, ErrNoFunctionaryMatched{External: "x", Causes: causes}, causes[1])
+
+	// Nil causes neither panic a walker nor show up in the tree.
+	assert.Empty(t, ErrNoFunctionaryMatched{External: "x", Causes: []error{nil, nil}}.Unwrap())
+	assert.Equal(t, []error{causes[0]}, ErrNoFunctionaryMatched{External: "x", Causes: []error{nil, causes[0], nil}}.Unwrap())
+	var target ErrNoPassedCollections
+	assert.False(t, errors.As(ErrNoFunctionaryMatched{External: "x", Causes: []error{nil, nil}}, &target))
+	assert.ErrorIs(t, ErrNoFunctionaryMatched{External: "x", Causes: []error{nil, causes[0]}}, causes[0])
 }

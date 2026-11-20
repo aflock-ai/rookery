@@ -3,6 +3,7 @@ package source
 import (
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,30 @@ func TestSearchSummary_KeyValueFormIsParseable(t *testing.T) {
 	line := searchSummary(`name with spaces`, "slice", 1, 2, 2, time.Now())
 	if !strings.Contains(line, `collection="name with spaces"`) {
 		t.Fatalf("collection not quoted; a space would shear the record: %s", line)
+	}
+}
+
+// The collection name comes from a policy and the line goes straight to
+// stderr: a GitHub Actions legacy command marker in it is neutralized, and a
+// newline stays quoted. The field still unquotes to the name, and a name
+// holding the escape's own text stays distinct.
+func TestSearchSummary_NeutralizesWorkflowCommands(t *testing.T) {
+	field := func(name string) string {
+		line := searchSummary(name, "slice", 1, 2, 2, time.Now())
+		if strings.Contains(line, "##[") || strings.Contains(line, "\n") {
+			t.Fatalf("workflow command not neutralized: %q", line)
+		}
+		f, _, _ := strings.Cut(strings.TrimPrefix(line, "[verified-source] search collection="), " mode=")
+		return f
+	}
+	marker, text := "b##[group]x\n::error::y", `b#\x23[group]x`
+	if got := field(marker); got != `"b#\x23[group]x\n::error::y"` {
+		t.Fatalf("field = %s", got)
+	}
+	for _, name := range []string{marker, text} {
+		if got, err := strconv.Unquote(field(name)); err != nil || got != name {
+			t.Fatalf("field %s unquotes to %q (%v), want %q", field(name), got, err, name)
+		}
 	}
 }
 

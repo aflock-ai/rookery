@@ -90,7 +90,9 @@ func (e ErrNoFunctionaryMatched) Error() string {
 	if e.External != "" {
 		msg := fmt.Sprintf("no verifiers matched with allowed functionaries for external attestation %q", e.External)
 		if len(e.Causes) > 0 {
-			msg += ": " + errors.Join(e.Causes...).Error()
+			// %w of a nil join (Causes all nil) renders "%!w(<nil>)", as the
+			// fmt.Errorf this replaced did, instead of panicking.
+			return fmt.Errorf("%s: %w", msg, errors.Join(e.Causes...)).Error()
 		}
 		return msg
 	}
@@ -101,7 +103,17 @@ func (e ErrNoFunctionaryMatched) Error() string {
 	return msg
 }
 
-func (e ErrNoFunctionaryMatched) Unwrap() []error { return e.Causes }
+// Unwrap skips nil causes, as the %w it replaced did: a nil in an
+// Unwrap() []error tree is a trap for every errors.As walker.
+func (e ErrNoFunctionaryMatched) Unwrap() []error {
+	out := make([]error, 0, len(e.Causes))
+	for _, c := range e.Causes {
+		if c != nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
 
 // Fix names what the policy author changes so the signer is accepted.
 func (e ErrNoFunctionaryMatched) Fix() string {

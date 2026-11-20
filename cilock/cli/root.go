@@ -259,15 +259,32 @@ func Execute() {
 //
 // logf and raw are injected so the split is testable without capturing the
 // process's stderr; production passes log.Error and os.Stderr.
+//
+// A denied text-format verify carries its steps and externals
+// (denialReport): they are printed under the first line, and the rest of the
+// error, the same causes on one long line, is written only at debug level.
 func reportCommandError(err error, logf func(string), raw io.Writer) {
 	first, rest, found := strings.Cut(err.Error(), "\n")
 	logf(first)
+	var rejection *verifyRejectionError
+	if errors.As(err, &rejection) && rejection.report != nil && rejection.Error() == err.Error() {
+		debug := debugLogging()
+		block, report := "", *rejection.report
+		if found && debug {
+			// The full text already ends with the hint.
+			block, report.hint = escapeLines(rest, "\n")+"\n", ""
+		}
+		writeUntrusted(raw, block+denialReportText(&report, found && !debug))
+		return
+	}
 	if !found {
 		return
 	}
-	// Best effort: stderr is already the failure channel, and a write error
-	// here has nowhere left to be reported.
-	_, _ = fmt.Fprintln(raw, rest)
+	// The rest can carry text from a policy or evidence (an external's rego
+	// deny message), so each line is escaped (escapeLine) and the block goes
+	// through writeUntrusted. A line with nothing to escape is printed
+	// unchanged, and err.Error() is not touched.
+	writeUntrusted(raw, escapeLines(rest, "\n")+"\n")
 }
 
 func preRoot(cmd *cobra.Command, ro *options.RootOptions, logger *logrusLogger, cpuProfileFile **os.File) error {
