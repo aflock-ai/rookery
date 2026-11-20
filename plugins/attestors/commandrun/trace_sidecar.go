@@ -452,6 +452,9 @@ func (d *SkeletonDecoder) HydrateTrace(body []byte) (attestation.Attestor, error
 		return nil, fmt.Errorf("%w: the skeleton names companion type %q, the body is %q", attestation.ErrTraceMismatch, d.ref.Type, p.Meta.Version)
 	}
 	run := FromV02(p)
+	if run == nil {
+		return nil, fmt.Errorf("%w: the companion names a path or digest outside its tables", attestation.ErrTraceMismatch)
+	}
 	if err := skeletonMatches(d.raw, p, body, d.ref.FanotifyOnly > 0); err != nil {
 		return nil, fmt.Errorf("%w: companion disagrees with the skeleton: %w", attestation.ErrTraceMismatch, err)
 	}

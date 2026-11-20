@@ -55,10 +55,16 @@ package commandrun
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"math"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 )
@@ -190,6 +196,131 @@ type V02FsVerity struct {
 // V02UnhashedOpen references an interned path plus the reason the open could
 // not be hashed, preserving v0.1's UnhashedOpens (a security-relevant gap a
 // verifier must judge).
+// V02VersionRead is a VersionRead with its path and digest interned. Both ids
+// are required: UnmarshalJSON refuses an entry without them, or with one that
+// is null, fractional or negative, rather than reading it as 0, which names
+// another path's and another digest's entry.
+type V02VersionRead struct {
+	PathID   int    `json:"pathId"`
+	DigestID int    `json:"digestId"`
+	Dev      uint64 `json:"dev,omitempty"`
+	Ino      uint64 `json:"ino,omitempty"`
+	Gen      uint32 `json:"gen,omitempty"`
+	OpenNs   uint64 `json:"openNs,omitempty"`
+}
+
+// versionReadFields are V02VersionRead's JSON names, matched exactly:
+// encoding/json folds case, so "PathId" beside "pathId" would otherwise pick
+// one silently (Codex on #21012).
+var versionReadFields = map[string]bool{"pathId": true, "digestId": true, "dev": true, "ino": true, "gen": true, "openNs": true}
+
+// maxVersionReadValue bounds every versionReads number at 2^53-1, the largest
+// integer a JSON reader decoding numbers as float64 (pushpolicy) holds
+// exactly, so both readers accept and refuse the same entries. Times are
+// already since the trace's origin (sinceOrigin), well below it.
+const maxVersionReadValue = 1<<53 - 1
+
+// representable is n when every reader of a versionReads entry holds it
+// exactly, else 0 (unknown).
+func representable(n uint64) uint64 {
+	if n > maxVersionReadValue {
+		return 0
+	}
+	return n
+}
+
+// versionReadObject reads one entry's members in order, refusing a key not
+// spelled exactly as versionReadFields names it or given twice: a decode into
+// a map keeps the last of two digestIds silently (Codex on #21012).
+func versionReadObject(b []byte) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, fmt.Errorf("versionReads entry is not an object")
+	}
+	out := map[string]json.RawMessage{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("versionReads entry: %w", err)
+		}
+		k, _ := t.(string)
+		if !versionReadFields[k] {
+			return nil, fmt.Errorf("versionReads entry: unknown field %q", k)
+		}
+		if _, dup := out[k]; dup {
+			return nil, fmt.Errorf("versionReads entry: %s given twice", k)
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, fmt.Errorf("versionReads entry: %s: %w", k, err)
+		}
+		out[k] = v
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, fmt.Errorf("versionReads entry: %w", err)
+	}
+	return out, nil
+}
+
+// UnmarshalJSON decodes a V02VersionRead. It refuses a key not spelled
+// exactly as above, a missing pathId or digestId, and any id or identity
+// field that is not a bare non-negative integer, rather than reading it as 0,
+// which names another path's and another digest's entry.
+func (v *V02VersionRead) UnmarshalJSON(b []byte) error {
+	raw, err := versionReadObject(b)
+	if err != nil {
+		return err
+	}
+	whole := func(name string, required bool, bits int) (uint64, error) {
+		n, present := raw[name]
+		if !present {
+			if required {
+				return 0, fmt.Errorf("versionReads entry: %s is required", name)
+			}
+			return 0, nil
+		}
+		// The numbers a float64 reader (pushpolicy) takes, so the two agree:
+		// a JSON number, not a string or null, whole, non-negative, within
+		// the field's width and at most 2^53-1, where float64 is exact. 1.0
+		// and 1e0 are 1 here as there (Codex on #21012).
+		lit := bytes.TrimSpace(n)
+		if len(lit) == 0 || (lit[0] != '-' && (lit[0] < '0' || lit[0] > '9')) {
+			return 0, fmt.Errorf("versionReads entry: %s %s is not a number", name, n)
+		}
+		f, err := strconv.ParseFloat(string(lit), 64)
+		// The field's own width bounds it too: an id is an int index (31
+		// bits, so it never wraps on a 32-bit int), gen a uint32.
+		limit := math.Min(float64(maxVersionReadValue), math.Exp2(float64(bits))-1)
+		if err != nil || f < 0 || f != math.Trunc(f) || f > limit {
+			return 0, fmt.Errorf("versionReads entry: %s %s is not a whole number of at most %d bits (and below 2^53)", name, n, bits)
+		}
+		return uint64(f), nil
+	}
+	var out V02VersionRead
+	var pathID, digestID, gen uint64
+	if pathID, err = whole("pathId", true, 31); err != nil {
+		return err
+	}
+	if digestID, err = whole("digestId", true, 31); err != nil {
+		return err
+	}
+	if out.Dev, err = whole("dev", false, 64); err != nil {
+		return err
+	}
+	if out.Ino, err = whole("ino", false, 64); err != nil {
+		return err
+	}
+	if gen, err = whole("gen", false, 32); err != nil {
+		return err
+	}
+	if out.OpenNs, err = whole("openNs", false, 64); err != nil {
+		return err
+	}
+	out.PathID, out.DigestID, out.Gen = int(pathID), int(digestID), uint32(gen)
+	*v = out
+	return nil
+}
+
 type V02UnhashedOpen struct {
 	PathID int    `json:"pathId"`
 	Reason string `json:"reason"`
@@ -267,12 +398,142 @@ type V02Process struct {
 	// ReadEvents and DirCreates are the ptrace backend's order and identity
 	// evidence (ReadEvent, DirCreate). Additive and optional: no version
 	// bump, per the V02PredicateType note; absent means not recorded.
-	ReadEvents []V02ReadEvent   `json:"readEvents,omitempty"`
-	DirCreates []V02DirCreate   `json:"dirCreates,omitempty"`
-	Network    *NetworkActivity `json:"network,omitempty"`
-	FileOps    *FileActivity    `json:"fileOps,omitempty"`
-	Syscalls   []SyscallEvent   `json:"syscalls,omitempty"`
-	ExitCode   int              `json:"exitcode,omitempty"`
+	ReadEvents []V02ReadEvent `json:"readEvents,omitempty"`
+	DirCreates []V02DirCreate `json:"dirCreates,omitempty"`
+	// VersionReads is ProcessInfo.VersionReads on the wire. Additive and
+	// optional: absent means none.
+	VersionReads []V02VersionRead `json:"versionReads,omitempty"`
+	Network      *NetworkActivity `json:"network,omitempty"`
+	FileOps      *FileActivity    `json:"fileOps,omitempty"`
+	Syscalls     []SyscallEvent   `json:"syscalls,omitempty"`
+	ExitCode     int              `json:"exitcode,omitempty"`
+}
+
+// keysOnce refuses a command-run body in which any object, at any depth,
+// names a key twice, compared as Go's decoder matches field names: decoded
+// (an escape is its character) and under Unicode simple folding ("ſ" is "s").
+// The decoder keeps the last of two such keys, so a second "processes" or
+// "versionReads" would replace the first and erase its reads (Codex on
+// #21012). pushpolicy refuses the same bytes (RejectDuplicateKeys). Every
+// decoder of a body (CommandRun.UnmarshalJSON, decodeTraceBody,
+// StreamNormalize) runs it first.
+func keysOnce(body []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	var stack []*keyFrame
+	for {
+		t, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if n := len(stack); n > 0 && stack[n-1].keys != nil && stack[n-1].wantsKey {
+			if d, isDelim := t.(json.Delim); isDelim && d == '}' {
+				stack = popFrame(stack)
+				continue
+			}
+			k, _ := t.(string)
+			fk := foldKey(k)
+			// Go's decoder takes any folding of a field name; pushpolicy
+			// takes the exact one. versionReads must be spelled exactly, so
+			// both readers read the same bytes the same way.
+			if fk == foldedVersionReads && k != "versionReads" {
+				return fmt.Errorf("key %q is a misspelling of versionReads", k)
+			}
+			if stack[n-1].keys[fk] {
+				return fmt.Errorf("key %q given twice in one object", k)
+			}
+			stack[n-1].keys[fk] = true
+			stack[n-1].wantsKey = false
+			continue
+		}
+		switch t {
+		case json.Delim('{'):
+			stack = append(stack, &keyFrame{keys: map[string]bool{}, wantsKey: true})
+		case json.Delim('['):
+			stack = append(stack, &keyFrame{})
+		case json.Delim('}'), json.Delim(']'):
+			stack = popFrame(stack)
+		default:
+			valueDone(stack)
+		}
+	}
+}
+
+// foldedVersionReads is "versionReads" under foldKey.
+var foldedVersionReads = foldKey("versionReads")
+
+// keyFrame is one open object (keys set) or array (keys nil) in keysOnce.
+type keyFrame struct {
+	keys     map[string]bool
+	wantsKey bool
+}
+
+// popFrame closes the innermost frame; the value it was is done.
+func popFrame(stack []*keyFrame) []*keyFrame {
+	stack = stack[:len(stack)-1]
+	valueDone(stack)
+	return stack
+}
+
+// valueDone records that the innermost object's current value has ended, so
+// its next token is a key.
+func valueDone(stack []*keyFrame) {
+	if n := len(stack); n > 0 && stack[n-1].keys != nil {
+		stack[n-1].wantsKey = true
+	}
+}
+
+// foldKey is k under Unicode simple folding: each rune replaced by the least
+// rune of its fold orbit, so two keys Go's decoder matches to one field are
+// equal here.
+func foldKey(k string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		return least
+	}, k)
+}
+
+// versionReadRefs refuses a process whose versionReads entry names a path or
+// digest outside the body's tables (either bound), or a digest entry whose
+// sha256 is not 64 lowercase hex digits: a
+// read with no path or no digest is no read, and is never exposed as one
+// (Codex on #21012).
+func versionReadRefs(vp *V02Process, paths []string, digests []V02DigestEntry) error {
+	for _, r := range vp.VersionReads {
+		if r.PathID < 0 || r.PathID >= len(paths) || paths[r.PathID] == "" || r.DigestID < 0 || r.DigestID >= len(digests) ||
+			!isSHA256Hex(digests[r.DigestID].Digests["sha256"]) {
+			return fmt.Errorf("process %d has a versionReads entry naming path %d, digest %d, outside the tables", vp.ProcessID, r.PathID, r.DigestID)
+		}
+	}
+	return nil
+}
+
+// isSHA256Hex reports whether h is a sha256 in lowercase hex: 64 digits.
+func isSHA256Hex(h string) bool {
+	if len(h) != 64 {
+		return false
+	}
+	for _, c := range h {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// versionReadRefsOf is versionReadRefs for every process of p.
+func versionReadRefsOf(p *V02Predicate) error {
+	for i := range p.Processes {
+		if err := versionReadRefs(&p.Processes[i], p.Paths, p.Digests); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // V02Predicate is the top-level v0.2 attestation body. Field order in the
@@ -476,6 +737,23 @@ func (rc *CommandRun) ToV02() *V02Predicate {
 	return v02
 }
 
+// versionReads interns the path and digest of each VersionRead, in order.
+func (in *v02Interner) versionReads(vr []VersionRead) []V02VersionRead {
+	if len(vr) == 0 {
+		return nil
+	}
+	out := make([]V02VersionRead, 0, len(vr))
+	for _, r := range vr {
+		// A number past maxVersionReadValue is one a float64 reader cannot
+		// hold, and the decoder refuses it: such an identity field is
+		// emitted as unknown (absent), never as a value no reader can take
+		// back (Codex on #21012).
+		out = append(out, V02VersionRead{PathID: in.path(r.Path), DigestID: in.digest(r.Digest),
+			Dev: representable(r.Dev), Ino: representable(r.Ino), Gen: r.Gen, OpenNs: representable(r.OpenNs)})
+	}
+	return out
+}
+
 // readEvents interns the path of each ReadEvent, preserving order.
 func (in *v02Interner) readEvents(ev []ReadEvent) []V02ReadEvent {
 	if len(ev) == 0 {
@@ -602,8 +880,11 @@ func pathMap[R, V any](d v02Deinterner, refs []R, entry func(R) (int, V)) map[st
 // place, and the Go nil/empty-map distinction has no observable meaning for a
 // verifier (len/range/lookup behave identically). Both directions normalize to
 // nil so the round-trip is consistent.
+//
+// A predicate whose versionReads names a path or digest outside its tables is
+// refused (nil), the conversion boundary every decoder passes through.
 func FromV02(p *V02Predicate) *CommandRun {
-	if p == nil {
+	if p == nil || versionReadRefsOf(p) != nil {
 		return nil
 	}
 	rc := New()
@@ -641,6 +922,7 @@ func FromV02(p *V02Predicate) *CommandRun {
 			BuildWrittenReads:        de.paths(vp.BuildWrittenReads),
 			writeSpans:               writeSpansOf(vp.WriteSpans),
 			ReadEvents:               de.readEvents(vp.ReadEvents),
+			VersionReads:             de.versionReads(vp.VersionReads),
 			DirCreates:               de.dirCreates(vp.DirCreates),
 			Network:                  vp.Network,
 			FileOps:                  vp.FileOps,
@@ -651,6 +933,17 @@ func FromV02(p *V02Predicate) *CommandRun {
 	}
 	rc.closeWrites = de.closeWrites(p.CloseWrites)
 	return rc
+}
+
+func (d v02Deinterner) versionReads(refs []V02VersionRead) []VersionRead {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]VersionRead, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, VersionRead{Path: d.path(r.PathID), Digest: d.digest(r.DigestID), Dev: r.Dev, Ino: r.Ino, Gen: r.Gen, OpenNs: r.OpenNs})
+	}
+	return out
 }
 
 func (d v02Deinterner) readEvents(refs []V02ReadEvent) []ReadEvent {
@@ -870,6 +1163,7 @@ func (in *v02Interner) process(p *ProcessInfo) V02Process {
 		BuildWrittenReads:  in.paths(p.BuildWrittenReads),
 		WriteSpans:         v02WriteSpans(p, in.origin, in.spansComplete),
 		ReadEvents:         in.readEvents(p.ReadEvents),
+		VersionReads:       in.versionReads(p.VersionReads),
 		DirCreates:         in.dirCreates(p.DirCreates),
 		Network:            p.Network,
 		FileOps:            p.FileOps,

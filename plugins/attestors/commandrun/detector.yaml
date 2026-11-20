@@ -21,6 +21,21 @@ contract:
       order of opened files vary between runs. A trace over the split threshold
       (default 4 MiB, the default statement limit) is signed as command-run/v0.3, a skeleton that names the
       companion by sha256, and the complete v0.2 body travels as the companion.
+      versionReads ({pathId, digestId, dev, ino, gen, openNs}) is the reader
+      half only: a process that read two versions of one path (go's build-ID
+      rewrite of a link output, then its copy) may carry the version openedFiles
+      does not name, each a read of its own digest. No capture path emits it
+      yet; until the eBPF read-timing producer lands, a trace never carries it
+      and records only the final digest. Additive on v0.2. pushpolicy refuses a
+      record with a field it does not know; this attestor's own decoder (and an
+      older rookery) skips unknown fields, so a verifier that must see both
+      versions needs a pushpolicy reader at schema 8 or later.
+      Every number in an entry is read the way a float64 JSON reader reads it
+      (Cole, 2026-11-19): a JSON number that is whole after conversion,
+      non-negative, within the field's width (ids 31 bits, gen 32) and at most
+      2^53-1. Integers up to 2^53-1 are exact in float64, so two spellings of
+      one value (1, 1.0, 1e0) name the same entry and no spelling names another;
+      a key given twice anywhere in the trace refuses it.
     volatile_fields: []
   # The companion: the coalesced trace/v0.2 body of a split trace, a separately signed
   # DSSE envelope on its own subject, bound by the digest the skeleton signs.

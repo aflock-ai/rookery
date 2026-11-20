@@ -195,6 +195,9 @@ func decodeTraceBody(body []byte) (*V02Predicate, error) {
 	if err := json.Unmarshal(body, &head); err != nil {
 		return nil, fmt.Errorf("companion is not a command-run body: %w", err)
 	}
+	if err := keysOnce(body); err != nil {
+		return nil, err
+	}
 	switch head.Meta.Version {
 	case "v0.2":
 		if head.Meta.WriteColumns != nil {
@@ -202,6 +205,9 @@ func decodeTraceBody(body []byte) (*V02Predicate, error) {
 		}
 		var p V02Predicate
 		if err := json.Unmarshal(body, &p); err != nil {
+			return nil, err
+		}
+		if err := versionReadRefsOf(&p); err != nil {
 			return nil, err
 		}
 		return &p, nil

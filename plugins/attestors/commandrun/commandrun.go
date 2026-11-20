@@ -790,6 +790,19 @@ type ReadEvent struct {
 	Dir  bool   `json:"dir,omitempty"`
 }
 
+// VersionRead is one read of a version of Path: Digest is the content the
+// open began on, and Dev, Ino and Gen the file it reached. OpenNs is the
+// kernel time of the open, in nanoseconds since the trace's origin
+// (write_spans.go); 0 when unknown.
+type VersionRead struct {
+	Path   string               `json:"path"`
+	Digest cryptoutil.DigestSet `json:"digest"`
+	Dev    uint64               `json:"dev,omitempty"`
+	Ino    uint64               `json:"ino,omitempty"`
+	Gen    uint32               `json:"gen,omitempty"`
+	OpenNs uint64               `json:"openNs,omitempty"`
+}
+
 // DirCreate is a mkdir or mkdirat the kernel completed, with Seq from the
 // same counter as ReadEvent.Seq. Dev and Ino are the directory it made only
 // when a backend can prove the created object; the ptrace backend cannot (a
@@ -1105,7 +1118,13 @@ type ProcessInfo struct {
 	// ReadEvents has one entry per open that reads, uncollapsed, and
 	// DirCreates one per completed mkdir; ptrace backend only.
 	ReadEvents []ReadEvent `json:"readEvents,omitempty"`
-	DirCreates []DirCreate `json:"dirCreates,omitempty"`
+	// VersionReads are this process's reads of a version of a path other
+	// than the one OpenedFiles names, each with that version's digest: go's
+	// read of link's a.out through its own build-ID rewrite open, beside the
+	// rewritten bytes it then copies out (docs/design/planned/
+	// ebpf-unhashed-open-identity.md, step 2). Additive on v0.2.
+	VersionReads []VersionRead `json:"versionReads,omitempty"`
+	DirCreates   []DirCreate   `json:"dirCreates,omitempty"`
 	// WrittenDigests is not filled by any backend: the BPF write-tap that
 	// filled it was removed, and products now come from the recorded writes
 	// (FileOps.Writes), fanotify close-write and the path hash
@@ -3026,8 +3045,14 @@ func (rc *CommandRun) MarshalJSON() ([]byte, error) {
 // CommandRun, so verify-time consumers reading Data() (link, slsa, rego) see
 // the same trace the producer recorded.
 func (rc *CommandRun) UnmarshalJSON(data []byte) error {
+	if err := keysOnce(data); err != nil {
+		return fmt.Errorf("command-run v0.2 unmarshal: %w", err)
+	}
 	var p V02Predicate
 	if err := json.Unmarshal(data, &p); err != nil {
+		return fmt.Errorf("command-run v0.2 unmarshal: %w", err)
+	}
+	if err := versionReadRefsOf(&p); err != nil {
 		return fmt.Errorf("command-run v0.2 unmarshal: %w", err)
 	}
 	decoded := FromV02(&p)
