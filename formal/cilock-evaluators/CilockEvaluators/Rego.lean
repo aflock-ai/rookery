@@ -430,7 +430,7 @@ def Lit.holds (input : String → Option String) : Lit → Bool
 def denyOf (bodies : List (List Lit)) (input : String → Option String) : DenyValue :=
   .collection (bodies.filter (fun b => b.all (Lit.holds input))).length
 
--- cite: attestation/policy/regostrict.go:591-654 sha256:59c55551fc33616d3395c00d8db53d2c1671c092a27d91dcff71d714b6c1111e
+-- cite: attestation/policy/regostrict.go:591-655 sha256:9e42c2b0d1e5a7feae38a8839814353dd69e21a07ea1067671892739231406b1
 /-- regostrict.go's probe for one body: for each literal, the literals before
 it hold and its read is undefined (`addProbe`: the body's prefix, then
 `[] = [1 | v = target]`, under the literal's own `with` modifiers, so

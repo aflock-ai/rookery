@@ -643,6 +643,7 @@ func (b *probeBuilder) addProbe(prefix ast.Body, guard, target ast.Ref, row int,
 	body = append(body, withMods(ast.Equality.Expr(ast.ArrayTerm(), defined), with))
 	msg := fmt.Sprintf("%s:%d: deny reads %s", b.module, row, renderRef(target))
 	body = append(body, ast.Equality.Expr(ast.VarTerm(b.names.msg), ast.StringTerm(msg)))
+	body = dropUnusedDeclarations(body)
 	for i, e := range body {
 		e.Index = i
 	}
@@ -651,6 +652,55 @@ func (b *probeBuilder) addProbe(prefix ast.Body, guard, target ast.Ref, row int,
 	b.mod.Rules = append(b.mod.Rules, rule)
 	b.probes++
 	return nil
+}
+
+// dropUnusedDeclarations removes from body each symbol of a bare `some x`
+// that no other expression of body mentions. A probe copies the deny body's
+// prefix but checks only part of the read, so a variable declared there can
+// go unused, and OPA refuses to compile a declared variable nothing uses
+// (#19750). A declaration nothing uses binds nothing, so dropping it changes
+// no answer. `some x in coll` binds x and is kept whole.
+func dropUnusedDeclarations(body ast.Body) ast.Body {
+	used := declarationUses(body)
+	out := body[:0]
+	for _, e := range body {
+		some, isSome := e.Terms.(*ast.SomeDecl)
+		if !isSome {
+			out = append(out, e)
+			continue
+		}
+		var keep []*ast.Term
+		for _, sym := range some.Symbols {
+			if v, isVar := sym.Value.(ast.Var); !isVar || used.Contains(v) {
+				keep = append(keep, sym)
+			}
+		}
+		if len(keep) > 0 {
+			some.Symbols = keep
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// declarationUses is every variable body mentions outside a bare `some`
+// symbol: a bare symbol is the declaration itself, while `some v in xs[i]`
+// uses i.
+func declarationUses(body ast.Body) ast.VarSet {
+	vis := ast.NewVarVisitor()
+	for _, e := range body {
+		some, isSome := e.Terms.(*ast.SomeDecl)
+		if !isSome {
+			vis.Walk(e)
+			continue
+		}
+		for _, sym := range some.Symbols {
+			if _, isCall := sym.Value.(ast.Call); isCall {
+				vis.Walk(sym)
+			}
+		}
+	}
+	return vis.Vars()
 }
 
 // withMods returns e under copies of with.

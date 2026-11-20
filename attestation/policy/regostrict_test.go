@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/open-policy-agent/opa/ast"
 	"github.com/stretchr/testify/require"
 )
 
@@ -314,4 +315,45 @@ func TestStrictDeny_GuardsOPACanEvaluateKeepTheirPlace(t *testing.T) {
 	later := "package p\ndeny[msg] { c.enabled = true; c.status != \"ok\"; c = input.scan; msg := \"bad\" }\n"
 	require.NoError(t, evalRaw(t, `{"scan":{"enabled":true,"status":"ok"}}`, later))
 	requireRefusal(t, evalRaw(t, `{"scan":{"enabled":true}}`, later), "status")
+}
+
+// listAttestor carries an array, so a deny can iterate it with a declared
+// variable.
+type listAttestor struct {
+	lintAttestor
+	A []int `json:"a,omitempty"`
+}
+
+// A `some v` declared before the read and used only by it is left out of the
+// probe that checks the collection itself, which does not mention v. Copying
+// the declaration made the probe module fail to compile ("declared var v1
+// unused"), and an admitted policy was refused (#19750).
+func TestStrictDeny_DeclaredVarUnusedByAProbeDoesNotRefuse(t *testing.T) {
+	forgetStrictCaches(t)
+	module := "package gen.p\ndeny[msg] { some v1; input.a[v1] > 100; msg := \"m\" }\n"
+	eval := func(att attestation.Attestor) error {
+		return EvaluateRegoPolicy(att, []RegoPolicy{{Name: "m", Module: []byte(module)}})
+	}
+
+	require.NoError(t, eval(&listAttestor{A: []int{1}}))
+	requireDenied(t, eval(&listAttestor{A: []int{1, 101}}))
+	requireRefusal(t, eval(&listAttestor{}), "input.a")
+
+	// The same with a declared variable that only a later expression reads.
+	forgetStrictCaches(t)
+	module = "package gen.p\ndeny[msg] { some v1, w; input.a[v1] > 100; w = v1; msg := sprintf(\"%v\", [w]) }\n"
+	require.NoError(t, eval(&listAttestor{A: []int{1}}))
+	requireDenied(t, eval(&listAttestor{A: []int{101}}))
+	requireRefusal(t, eval(&listAttestor{}), "input.a")
+}
+
+// A variable a membership declaration reads (`some item in input.groups[i]`)
+// is used: dropping `some i` would let i resolve to a package rule of the
+// same name and narrow the probe to the group that rule names.
+func TestDropUnusedDeclarationsKeepsAVarAMembershipReads(t *testing.T) {
+	mod, err := ast.ParseModuleWithOpts("m", "package p\nimport rego.v1\nr if { some i, unused; some item in input.groups[i]; item > 1 }\n", ast.ParserOptions{})
+	require.NoError(t, err)
+	body := dropUnusedDeclarations(mod.Rules[0].Body.Copy())
+	require.Equal(t, "some i", body[0].String())
+	require.Len(t, body, 3)
 }
