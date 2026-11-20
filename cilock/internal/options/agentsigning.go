@@ -141,7 +141,7 @@ func applyAgentKeylessFulcioToken(cmd *cobra.Command, platformURL, fulcioURL str
 				"Drop --signer-fulcio-url, or run without the agent credential",
 			platformURL, cur, fulcioURL)
 	}
-	id, err := auth.ExchangeAgentCredential(platformURL, cred)
+	id, err := exchangeWaitingOnThrottle(platformURL, cred)
 	if err != nil {
 		return nil, nil, err
 	}
