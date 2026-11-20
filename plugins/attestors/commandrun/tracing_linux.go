@@ -212,6 +212,10 @@ type ptraceContext struct {
 	// (ebpf.SecUnread), by opening thread, open time and file
 	// (markUnreadOpens).
 	unreadReleases map[unreadRelease]bool
+	// readOrders are the releases of opens with write intent, or of an inode
+	// a traced task write-opened, by the open they name (ebpf.SecReadOrder,
+	// read_order.go).
+	readOrders map[unreadRelease]readOrder
 	// unnamedMoves: the destinations the kernel's hook read for renames and
 	// links it could not name (recordEBPFFileOp). TraceOutputs looks there,
 	// once the build has exited, for the file the build wrote.

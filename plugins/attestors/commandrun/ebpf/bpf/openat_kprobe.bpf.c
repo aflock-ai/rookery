@@ -1305,8 +1305,28 @@ fan_open_take(__u32 nspid, __u64 ino, __u32 dev, __u64 entry_ts)
 // security_file_open tracked last, so a dup2 racing the exit binds nothing.
 // Every failure (a full map, a missed hook, a dropped event) loses a report
 // and never makes one.
+//
+// The same tracking times the reads (CILOCK_SEC_READ_ORDER), for the one
+// question a bound digest cannot answer: did every byte the open read come
+// before anything wrote the file? __fput runs only after the last reference
+// drops, and a read holds one for its whole duration, so the release's time
+// (the event header's) is an upper bound on every read the open ever made. A
+// read-order record is emitted at release for an open with write intent, and
+// for a read-only open of an inode some traced task has opened with write
+// intent earlier in the run (inode_wopen), so a build's read of a link
+// output before the same build rewrites it in place is timed too. An open
+// of an inode nobody write-opened before is not: no earlier writer, nothing
+// to rewrite. A missing record means "not shown", never "shown".
 #define CILOCK_SEC_UNREAD     119
+#define CILOCK_SEC_READ_ORDER 120
 #define CILOCK_FMODE_READ     0x1
+#ifndef CILOCK_FMODE_WRITE
+#define CILOCK_FMODE_WRITE    0x2
+#endif
+// unread_val.flags and the flags a read-order record carries (args[0] >> 32).
+#define UV_READ    0x1 // a read passed security_file_permission(MAY_READ)
+#define UV_OTHER   0x2 // mapped, cloned from or ioctl'd: bytes left with no time
+#define UV_WINTENT 0x4 // the open had write intent (f_mode & FMODE_WRITE)
 #define CILOCK_MAY_READ       0x4
 #define CILOCK_FMODE_NOACCT   (1U << 29) // FMODE_NOACCOUNT: a stacked fs's backing file
 struct unread_val {
@@ -1317,6 +1337,13 @@ struct unread_val {
     __u32 gen;
     __u32 tid;     // the open record's hdr.pid
     __u32 touched; // read, mapped, cloned from or ioctl'd through
+    __u32 flags;   // UV_WINTENT, set when tracking starts and never changed
+    // Set once, each its own byte: two tasks marking one open at the same
+    // time lose neither (a shared word's |= is not atomic here, and the
+    // atomic forms need -mcpu=v3, which the x86 object does not use).
+    __u8  read_seen;  // a read passed security_file_permission(MAY_READ)
+    __u8  other_seen; // mapped, cloned from or ioctl'd
+    __u16 _pad;       // explicit: the verifier rejects an uninitialised tail
 };
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -1334,9 +1361,27 @@ struct {
     __type(key, __u64);
     __type(value, __u64);
 } unread_pending SEC(".maps");
+// inode_wopen: the inodes a traced task opened with write intent during the
+// run, by device, number and generation. A full map loses an entry, so a
+// later read-only open of that inode goes untimed (a record missing, never
+// one made).
+struct inode_wkey {
+    __u64 ino;
+    __u32 dev;
+    __u32 gen;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __uint(max_entries, 65536);
+    __type(key, struct inode_wkey);
+    __type(value, __u8);
+} inode_wopen SEC(".maps");
 
 // unread_track starts tracking file, opened by the current task, when that
-// task is the build's and the open can read a regular file.
+// task is the build's and the open can read a regular file. An open with
+// write intent also enters its inode in inode_wopen, whether or not it can
+// read.
 static __always_inline void
 unread_track(struct file *file)
 {
@@ -1346,28 +1391,57 @@ unread_track(struct file *file)
         return;
     if (!task_is_watched()) return;
     __u32 mode = BPF_CORE_READ(file, f_mode);
-    if (!(mode & CILOCK_FMODE_READ) || (mode & CILOCK_FMODE_NOACCT)) return;
+    if (mode & CILOCK_FMODE_NOACCT) return;
     struct inode *inode = BPF_CORE_READ(file, f_inode);
     if (!inode || (BPF_CORE_READ(inode, i_mode) & 0170000) != 0100000) return;
+    struct inode_wkey ik = {
+        .ino = BPF_CORE_READ(inode, i_ino),
+        .dev = (__u32)BPF_CORE_READ(inode, i_sb, s_dev),
+        .gen = (__u32)BPF_CORE_READ(inode, i_generation),
+    };
+    if (mode & CILOCK_FMODE_WRITE) {
+        __u8 one = 1;
+        bpf_map_update_elem(&inode_wopen, &ik, &one, BPF_ANY);
+    }
+    if (!(mode & CILOCK_FMODE_READ)) return;
     __u64 task = (__u64)bpf_get_current_task_btf();
     __u64 key = (__u64)file;
     struct unread_val v = {
-        .task = task,
-        .ino  = BPF_CORE_READ(inode, i_ino),
-        .dev  = (__u32)BPF_CORE_READ(inode, i_sb, s_dev),
-        .gen  = (__u32)BPF_CORE_READ(inode, i_generation),
+        .task  = task,
+        .ino   = ik.ino,
+        .dev   = ik.dev,
+        .gen   = ik.gen,
+        .flags = (mode & CILOCK_FMODE_WRITE) ? UV_WINTENT : 0,
+        ._pad  = 0,
     };
     if (!map_op_failed(bpf_map_update_elem(&unread_files, &key, &v, BPF_ANY)))
         bpf_map_update_elem(&unread_pending, &task, &key, BPF_ANY);
 }
 
-// unread_touch marks file read through, if it is tracked.
+// unread_touch marks file mapped, cloned from or ioctl'd through, if it is
+// tracked: bytes that left it with no time to order them by.
 static __always_inline void
 unread_touch(struct file *file)
 {
     __u64 key = (__u64)file;
     struct unread_val *v = bpf_map_lookup_elem(&unread_files, &key);
-    if (v) v->touched = 1;
+    if (v) {
+        v->touched = 1;
+        v->other_seen = 1;
+    }
+}
+
+// unread_read marks file read through security_file_permission(MAY_READ),
+// if it is tracked.
+static __always_inline void
+unread_read(struct file *file)
+{
+    __u64 key = (__u64)file;
+    struct unread_val *v = bpf_map_lookup_elem(&unread_files, &key);
+    if (v) {
+        v->touched = 1;
+        v->read_seen = 1;
+    }
 }
 
 // unread_bind ties the current task's tracked open to the record the open's
@@ -1388,8 +1462,31 @@ unread_bind(struct file *file, __u64 ts, __u32 tid)
     }
 }
 
-// unread_release ends file's tracking at its last reference and reports a
-// bound open nothing read through.
+// unread_emit sends one security event naming the bound open c: the opening
+// thread (args[0], flags above bit 32), the file, and the open record's time.
+static __always_inline void
+unread_emit(struct unread_val *c, __u32 nr, __u64 flags)
+{
+    __u32 cur_pid, cur_tgid, cur_ppid;
+    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
+    struct security_event ev = {};
+    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid);
+    ev.syscall_nr = nr;
+    ev._pad = c->dev;
+    ev.args[0] = (__u64)c->tid | (flags << 32);
+    ev.args[1] = (__u64)c->gen << 32; // CILOCK_SEC_WRITE_PERM's identity layout
+    ev.args[2] = c->ts;
+    ev.args[3] = c->ino;
+    bpf_get_current_comm(ev.comm, sizeof(ev.comm));
+    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
+        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_WRITE);
+}
+
+// unread_release ends file's tracking at its last reference. It reports a
+// bound open nothing read through (CILOCK_SEC_UNREAD), and a bound open with
+// write intent, or of an inode a traced task opened with write intent
+// earlier, with how it was read (CILOCK_SEC_READ_ORDER); the event's time is
+// the release.
 static __always_inline void
 unread_release(struct file *file)
 {
@@ -1398,20 +1495,17 @@ unread_release(struct file *file)
     if (!v) return;
     struct unread_val c = *v;
     bpf_map_delete_elem(&unread_files, &key);
-    if (c.ts == 0 || c.touched) return;
-    __u32 cur_pid, cur_tgid, cur_ppid;
-    if (!emit_filter(&cur_pid, &cur_tgid, &cur_ppid)) return;
-    struct security_event ev = {};
-    fill_hdr(&ev.hdr, EVT_SECURITY, cur_pid, cur_tgid);
-    ev.syscall_nr = CILOCK_SEC_UNREAD;
-    ev._pad = c.dev;
-    ev.args[0] = c.tid;
-    ev.args[1] = (__u64)c.gen << 32; // CILOCK_SEC_WRITE_PERM's identity layout
-    ev.args[2] = c.ts;
-    ev.args[3] = c.ino;
-    bpf_get_current_comm(ev.comm, sizeof(ev.comm));
-    if (bpf_ringbuf_output(&events, &ev, sizeof(ev), 0) < 0)
-        bump_drop(DROP_BUCKET_OPENAT, DROP_WHY_RING_WRITE);
+    if (c.ts == 0) return;
+    if (!c.touched)
+        unread_emit(&c, CILOCK_SEC_UNREAD, 0);
+    int timed = (c.flags & UV_WINTENT) != 0;
+    if (!timed) {
+        struct inode_wkey ik = { .ino = c.ino, .dev = c.dev, .gen = c.gen };
+        timed = bpf_map_lookup_elem(&inode_wopen, &ik) != NULL;
+    }
+    if (timed)
+        unread_emit(&c, CILOCK_SEC_READ_ORDER,
+                    (c.flags & UV_WINTENT) | (c.read_seen ? UV_READ : 0) | (c.other_seen ? UV_OTHER : 0));
 }
 
 // open_fill_emit finishes an openat_event whose header, dirfd, flags, comm and
@@ -3671,7 +3765,7 @@ static __always_inline void born_on_write(struct file *file, int how);
 static __always_inline int
 file_permission_hook(struct file *file, int mask)
 {
-    if (mask & CILOCK_MAY_READ) unread_touch(file);
+    if (mask & CILOCK_MAY_READ) unread_read(file);
     if ((mask & (MAY_WRITE_MASK | MAY_APPEND_MASK)) == 0) return 0;
     // Every task: the born ledger's taint for a write by a task outside the
     // build, through any descriptor (born_on_write, below).

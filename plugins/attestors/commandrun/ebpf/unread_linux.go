@@ -27,6 +27,36 @@ import "slices"
 // reference, which may be another.
 const SecUnread = 119
 
+// SecReadOrder is CILOCK_SEC_READ_ORDER: a traced task's bound open was
+// released (its last reference dropped) and either had write intent or
+// reached an inode a traced task had opened with write intent earlier in
+// the run. Args[0]'s low 32 bits are the opening thread's id and its high 32
+// the ReadOrder* flags; Args[2] is the kernel time of the open's own record
+// and Dev, Gen and Args[3] name the file, as for SecUnread. The event's own
+// time (EventHeader.TimestampNs) is the release: no read through the open was
+// still running after it, because a read holds a reference to the file until
+// it returns. A lost record loses the open's timing, never makes one.
+const SecReadOrder = 120
+
+// The flags of a SecReadOrder event (UV_* in openat_kprobe.bpf.c).
+const (
+	// ReadOrderRead: some task passed the open's security_file_permission
+	// check with MAY_READ. The hook runs before the I/O, so an EOF or a failed
+	// read sets it too: it says a read began, not that bytes moved.
+	ReadOrderRead = 0x1
+	// ReadOrderOther: some task mapped, cloned from or ioctl'd the open,
+	// moving bytes with no time to order them by.
+	ReadOrderOther = 0x2
+	// ReadOrderWriteIntent: the open had write intent.
+	ReadOrderWriteIntent = 0x4
+)
+
+// ReadOrderTid is the opening thread of a SecReadOrder event.
+func (e *SecurityEvent) ReadOrderTid() int { return int(uint32(e.Args[0])) }
+
+// ReadOrderFlags are the ReadOrder* flags of a SecReadOrder event.
+func (e *SecurityEvent) ReadOrderFlags() uint32 { return uint32(e.Args[0] >> 32) }
+
 // unreadCloneHook is the program that marks a FICLONE source: from 6.8
 // remap_verify_area no longer asks security_file_permission.
 const unreadCloneHook = "fexit_vfs_clone_file_range"

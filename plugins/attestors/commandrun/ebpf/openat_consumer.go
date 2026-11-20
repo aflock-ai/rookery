@@ -2677,7 +2677,7 @@ func decodeSecurityEvent(raw []byte) (*SecurityEvent, error) {
 	for i := 0; i < 4; i++ {
 		ev.Args[i] = binary.LittleEndian.Uint64(raw[argsOff+i*8:])
 	}
-	if ev.SyscallNr == SecWritePerm || ev.SyscallNr == SecWrote || ev.SyscallNr == SecUnread {
+	if ev.SyscallNr == SecWritePerm || ev.SyscallNr == SecWrote || ev.SyscallNr == SecUnread || ev.SyscallNr == SecReadOrder {
 		// Same inode-lifetime layout as an mmap event; the BPF side always
 		// read the identity from the struct file the kernel is checking.
 		ev.Gen = uint32(ev.Args[1] >> 32)

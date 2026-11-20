@@ -2708,6 +2708,9 @@ type CommandRun struct {
 	// only when it observed every marking hook (markUnreadOpens); nil on
 	// every other backend.
 	unreadReleases map[unreadRelease]bool
+	// readOrders: the tracer's read-order reports (read_order.go), kept only
+	// while it observed every marking hook, as unreadReleases is.
+	readOrders map[unreadRelease]readOrder
 	// unreadUnobserved: why the eBPF tracer kept no unread reports (the
 	// consumer's UnreadObserved reason); empty when it kept them.
 	unreadUnobserved string

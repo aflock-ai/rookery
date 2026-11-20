@@ -615,6 +615,8 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 					recordEBPFWrote(pctx, secEv)
 				case ebpf.SecUnread:
 					recordEBPFUnread(pctx, secEv)
+				case ebpf.SecReadOrder:
+					recordEBPFReadOrder(pctx, secEv)
 				case ebpfSecMmap:
 					recordEBPFMappedWrite(pctx, secEv)
 					resolvedPaths = fdResolvedPaths{Primary: mmapPath(secEv, openAt, openByInode)}
@@ -962,6 +964,7 @@ func (r *CommandRun) runEBPFTrace(c *exec.Cmd, actx *attestation.AttestationCont
 	// every call; otherwise none is kept, and no open is marked unread.
 	if ok, why := consumer.UnreadObserved(); ok {
 		r.unreadReleases = pctx.unreadReleases
+		r.readOrders = pctx.readOrders
 	} else {
 		r.unreadUnobserved = why
 		if len(pctx.unreadReleases) > 0 {
@@ -3210,4 +3213,26 @@ func recordEBPFUnread(pctx *ptraceContext, ev *ebpf.SecurityEvent) {
 		pctx.unreadReleases = map[unreadRelease]bool{}
 	}
 	pctx.unreadReleases[k] = true
+}
+
+// recordEBPFReadOrder keeps one release the kernel reported with how the open
+// was read (ebpf.SecReadOrder), keyed as openOrder names the open. The event's
+// own time is the release.
+func recordEBPFReadOrder(pctx *ptraceContext, ev *ebpf.SecurityEvent) {
+	k := unreadRelease{tid: ev.ReadOrderTid(), ts: ev.Args[2], id: fileID{dev: ev.Dev, ino: ev.Args[3], gen: ev.Gen}}
+	if k.id.ino == 0 || k.ts == 0 || ev.TimestampNs == 0 {
+		return
+	}
+	f := ev.ReadOrderFlags()
+	pctx.mu.Lock()
+	defer pctx.mu.Unlock()
+	if pctx.readOrders == nil {
+		pctx.readOrders = map[unreadRelease]readOrder{}
+	}
+	pctx.readOrders[k] = readOrder{
+		releaseNs:   ev.TimestampNs,
+		read:        f&ebpf.ReadOrderRead != 0,
+		other:       f&ebpf.ReadOrderOther != 0,
+		writeIntent: f&ebpf.ReadOrderWriteIntent != 0,
+	}
 }
