@@ -111,6 +111,11 @@ type RegistrationFacts struct {
 	SignerChainsToAnchor bool      `json:"signer_chains_to_anchor"`
 	TimestampedAt        time.Time `json:"timestamped_at"`
 	Revocation           string    `json:"revocation"`
+	// Unverified is why the registration did not verify under the anchor as
+	// the platform signer, one reason per missing or failing input, when
+	// that is known (judge#15295). Set only with SignerChainsToAnchor false;
+	// B2 reports these instead of blaming the anchor.
+	Unverified []string `json:"unverified,omitempty"`
 }
 
 // Policy is the verifier's configuration. PublishedTemplates is the compiled

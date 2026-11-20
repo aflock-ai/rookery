@@ -36,7 +36,9 @@ import (
 	"github.com/aflock-ai/rookery/attestation/intoto"
 )
 
-// B1 to B9 (alps2-linux-v5.md §3.2); every check runs, zero input fails.
+// B1 to B9 (alps2-linux-v5.md §3.2); every check runs, zero input fails,
+// except that a registration known not to verify (Unverified) is refused by
+// B2 with its reasons and one B1 row, since B3-B9 would read nothing.
 
 var hex64re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -128,6 +130,9 @@ func openReceipt(f *failures, in Inputs, key *ecdsa.PublicKey) receipt {
 func verify(in Inputs, p Policy) Result {
 	var f failures
 	rg := in.Registration
+	if !rg.SignerChainsToAnchor && len(rg.Unverified) > 0 {
+		return unverifiedRegistration(rg)
+	}
 	key, nodeDigest := nodeKey(&f, rg)
 	rc := openReceipt(&f, in, key)
 	lb := rc.Predicate
@@ -149,6 +154,20 @@ func verify(in Inputs, p Policy) Result {
 	checkReceiptTime(&f, in, rc)
 
 	return Result{Credited: len(f) == 0, Failed: f, EKTrust: rg.Predicate.EKTrust()}
+}
+
+// unverifiedRegistration refuses a registration that did not verify under
+// the anchor and says why, input by input (judge#15295). Its predicate is not
+// evidence, so no node key opens the receipt, and every B3-B9 row would only
+// restate that; B1 says the receipt was not checked instead. Refused: B2
+// always fails here.
+func unverifiedRegistration(rg RegistrationFacts) Result {
+	var f failures
+	for _, why := range rg.Unverified {
+		f.add(CheckRegistration, "%s", why)
+	}
+	f.add(CheckReceiptSignature, "the receipt is not checked: the node registration did not verify, so it names no node key to check it under")
+	return Result{Credited: false, Failed: f, EKTrust: rg.Predicate.EKTrust()}
 }
 
 // checkLinux is B4, B4m, B5 and B9 for a v4 receipt (a systemd unit).

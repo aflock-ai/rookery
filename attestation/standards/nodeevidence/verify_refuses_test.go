@@ -18,6 +18,7 @@ package nodeevidence
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -332,5 +333,34 @@ func TestVerifyCreditsTheValidInput(t *testing.T) {
 	}
 	if r.EKTrust != "tenant-ekpub-allowlist" {
 		t.Fatalf("EKTrust = %q", r.EKTrust)
+	}
+}
+
+// A registration that did not verify under the anchor, with the reason named
+// (judge#15295): B2 states each reason, B1 says the receipt was not checked,
+// and no B3-B9 row restates a receipt nobody could open. Still refused.
+func TestVerifyUnverifiedRegistrationNamesItsReasonAlone(t *testing.T) {
+	in, p := valid(t)
+	in.Registration.SignerChainsToAnchor = false
+	in.Registration.Unverified = []string{"reason one", "reason two"}
+	r := Verify(in, p)
+	if r.Credited {
+		t.Fatal("an unverified registration was credited")
+	}
+	want := []Failure{
+		{Check: CheckRegistration, Reason: "reason one"},
+		{Check: CheckRegistration, Reason: "reason two"},
+		{Check: CheckReceiptSignature, Reason: "the receipt is not checked: the node registration did not verify, so it names no node key to check it under"},
+	}
+	if !slices.Equal(r.Failed, want) {
+		t.Fatalf("failed %+v, want exactly %+v", r.Failed, want)
+	}
+
+	// No reason recorded (a vector, no evidence): every check still runs.
+	in.Registration.Unverified = nil
+	if r := Verify(in, p); r.Credited || !slices.ContainsFunc(r.Failed, func(f Failure) bool {
+		return f.Check == CheckRegistration && strings.Contains(f.Reason, "pinned platform anchor")
+	}) {
+		t.Fatalf("an unanchored registration with no reason: %+v", r.Failed)
 	}
 }

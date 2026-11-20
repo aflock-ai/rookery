@@ -38,6 +38,7 @@ import (
 	"github.com/aflock-ai/rookery/attestation/dsse"
 	"github.com/aflock-ai/rookery/attestation/gitoid"
 	"github.com/aflock-ai/rookery/attestation/intoto"
+	"github.com/aflock-ai/rookery/attestation/standards/boundaryjudge"
 	"github.com/aflock-ai/rookery/attestation/standards/nodeevidence"
 	"github.com/aflock-ai/rookery/attestation/timestamp"
 	platformconfig "github.com/aflock-ai/rookery/cilock/internal/config"
@@ -178,4 +179,94 @@ func TestRegistrationFactsRequiresThePlatformSigner(t *testing.T) {
 	require.True(t, ev.registration.SignerChainsToAnchor)
 	_, err = loadBoundaryEvidence(context.Background(), options.VerifyOptions{BoundaryReceiptPath: filepath.Join(dir, "absent.json"), NodeRegistrationPath: gp}, anchor, tsv)
 	require.ErrorContains(t, err, "--boundary-receipt")
+}
+
+// An anchor-pinned verify names the input it is missing (judge#15295). The
+// root pin alone supplies neither the platform signer identity nor timestamp
+// trust, and the registration's Fulcio leaf is short-lived, so it cannot
+// verify; the refusal must name those two inputs, never blame the root that
+// was pinned correctly, and must not bury them under B3-B9 rows restating a
+// receipt that could not be opened. The verdict stays a refusal throughout.
+func TestAnchorPinnedRegistrationNamesTheMissingInput(t *testing.T) {
+	caKey, ca := mintBoundaryCA(t)
+	_, other := mintBoundaryCA(t)
+	ts := timestamp.FakeTimestamper{T: vectorCollectionTime}
+	want := platformconfig.PlatformSigner{SAN: "platform-signer@platform.example", Issuer: "https://platform.example/fulcio/oidc"}
+	key, cert := mintBoundaryCert(t, ca, caKey, func(c *x509.Certificate) {
+		c.EmailAddresses = []string{want.SAN}
+		exts, err := certificate.Extensions{Issuer: want.Issuer}.Render()
+		require.NoError(t, err)
+		c.ExtraExtensions = exts
+	})
+	pred, err := json.Marshal(nodeevidence.NodeRegistration{Node: nodeevidence.RegisteredNode{TenantID: vectorTenant}})
+	require.NoError(t, err)
+	st, err := intoto.NewStatement(nodeevidence.RegistrationPredicateType, pred, map[string]cryptoutil.DigestSet{
+		nodeevidence.SubjectNodeKey: {cryptoutil.DigestValue{Hash: crypto.SHA256}: strings.Repeat("d", 64)},
+	})
+	require.NoError(t, err)
+	payload, err := json.Marshal(st)
+	require.NoError(t, err)
+	x, err := cryptoutil.NewX509Signer(cryptoutil.NewECDSASigner(key, crypto.SHA256), cert, nil, []*x509.Certificate{ca})
+	require.NoError(t, err)
+	reg, err := dsse.Sign(intoto.PayloadType, bytes.NewReader(payload), dsse.SignWithSigners(x), dsse.SignWithTimestampers(ts))
+	require.NoError(t, err)
+
+	const (
+		signerFix = "--platform-signer-san and --platform-signer-issuer"
+		tsaFix    = "--policy-timestamp-servers"
+		chain     = "does not chain to the pinned platform anchor"
+	)
+	tsa := []timestamp.TimestampVerifier{ts}
+	for name, tc := range map[string]struct {
+		anchor    []*x509.Certificate
+		signer    platformconfig.PlatformSigner
+		tsv       []timestamp.TimestampVerifier
+		has, lack []string
+	}{
+		"root only":                     {[]*x509.Certificate{ca}, platformconfig.PlatformSigner{}, nil, []string{signerFix, tsaFix}, []string{chain}},
+		"root and signer":               {[]*x509.Certificate{ca}, want, nil, []string{tsaFix}, []string{signerFix, chain}},
+		"root and signer, foreign TSA":  {[]*x509.Certificate{ca}, want, []timestamp.TimestampVerifier{timestamp.FakeTimestamper{T: vectorCollectionTime.Add(time.Hour)}}, []string{"none of the node registration's timestamps verifies", tsaFix}, []string{signerFix, chain}},
+		"another root, signer and TSA":  {[]*x509.Certificate{other}, want, tsa, []string{chain}, []string{signerFix, tsaFix}},
+		"another root, nothing else":    {[]*x509.Certificate{other}, platformconfig.PlatformSigner{}, nil, []string{chain, signerFix}, []string{tsaFix}},
+		"root, another signer, and TSA": {[]*x509.Certificate{ca}, platformconfig.PlatformSigner{SAN: "x@platform.example", Issuer: want.Issuer}, tsa, []string{"not by the pinned platform signer"}, []string{signerFix, tsaFix, chain}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := registrationFacts(reg, tc.anchor, tc.signer, tc.tsv)
+			require.False(t, f.SignerChainsToAnchor)
+			require.Empty(t, f.Subjects)
+			why := strings.Join(f.Unverified, "\n")
+			for _, s := range tc.has {
+				require.Contains(t, why, s)
+			}
+			for _, s := range tc.lack {
+				require.NotContains(t, why, s)
+			}
+			require.NotContains(t, why, "not signed by the pinned platform anchor", "the anchor is not blamed for an input it does not supply")
+
+			rep := boundaryjudge.Report(boundaryjudge.Collection{Leaf: cert, Times: []time.Time{vectorCollectionTime}}, boundaryjudge.Evidence{
+				Receipt: nodeevidence.ReceiptFacts{Envelope: reg, TimestampedAt: vectorCollectionTime}, Registration: f,
+			}, vectorCollectionTime)
+			require.False(t, rep.Credited, "fail closed: only the reason changes")
+			require.Empty(t, rep.Notes, "no revocation fix line under a registration that never verified")
+			var b2 []string
+			for _, fl := range rep.Failed {
+				switch fl.Check {
+				case string(nodeevidence.CheckRegistration):
+					b2 = append(b2, fl.Reason)
+				case string(nodeevidence.CheckReceiptSignature):
+					require.Contains(t, fl.Reason, "the node registration did not verify")
+				default:
+					t.Errorf("%s row restates an unopened receipt: %s", fl.Check, fl.Reason)
+				}
+			}
+			require.Equal(t, f.Unverified, b2)
+		})
+	}
+
+	// Root, signer and TSA: the registration verifies; nothing is missing.
+	f := registrationFacts(reg, []*x509.Certificate{ca}, want, tsa)
+	require.True(t, f.SignerChainsToAnchor)
+	require.Empty(t, f.Unverified)
+	require.Equal(t, vectorCollectionTime, f.TimestampedAt)
+	require.Equal(t, vectorTenant, f.Predicate.Node.TenantID)
 }

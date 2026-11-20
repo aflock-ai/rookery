@@ -109,7 +109,9 @@ func Report(c Collection, ev Evidence, now time.Time) *standards.BoundaryReport 
 		Receipt:      standards.BoundaryRef{Gitoid: ev.ReceiptGitoid},
 		Registration: standards.BoundaryRef{Gitoid: ev.RegistrationGitoid},
 	}
-	if ev.Registration.Revocation == nodeevidence.RevocationUnknown {
+	// A registration that never verified has no revocation state to fix:
+	// the note's fix line would sit under the B2 rows naming what is missing.
+	if ev.Registration.Revocation == nodeevidence.RevocationUnknown && len(ev.Registration.Unverified) == 0 {
 		rep.Notes = append(rep.Notes, "revocation_unchecked_offline")
 	}
 	for _, fl := range r.Failed {
@@ -240,16 +242,16 @@ func RegistrationFacts(env dsse.Envelope, anchor []*x509.Certificate, signer Sig
 		return f
 	}
 	checked, err := env.Verify(dsse.VerifyWithRoots(anchor...), dsse.VerifyWithTimestampVerifiers(tsv...))
-	if err != nil {
-		return f
-	}
-	for _, c := range checked {
-		if x, ok := c.Verifier.(*cryptoutil.X509Verifier); ok && c.Error == nil && IsPlatformSigner(x.Certificate(), signer) {
-			f.SignerChainsToAnchor = true
-			f.TimestampedAt = Earliest(c.VerifiedTimestamps)
+	if err == nil {
+		for _, c := range checked {
+			if x, ok := c.Verifier.(*cryptoutil.X509Verifier); ok && c.Error == nil && IsPlatformSigner(x.Certificate(), signer) {
+				f.SignerChainsToAnchor = true
+				f.TimestampedAt = Earliest(c.VerifiedTimestamps)
+			}
 		}
 	}
 	if !f.SignerChainsToAnchor {
+		f.Unverified = unverifiedReasons(env, anchor, signer, tsv, err)
 		return f
 	}
 	var st intoto.Statement
@@ -267,6 +269,93 @@ func RegistrationFacts(env dsse.Envelope, anchor []*x509.Certificate, signer Sig
 		f.Subjects = subj
 	}
 	return f
+}
+
+// unverifiedReasons names why env did not verify under anchor as the platform
+// signer, one reason per input, so a refusal says what to pass instead of
+// blaming the anchor (judge#15295): the anchor pin supplies neither the signer
+// identity nor timestamp trust, and a short-lived Fulcio leaf verifies only at
+// a trusted signing time. Diagnostic only: it reads the unverified leaf to
+// tell those apart and never credits anything; verifyErr is env.Verify's.
+func unverifiedReasons(env dsse.Envelope, anchor []*x509.Certificate, signer Signer, tsv []timestamp.TimestampVerifier, verifyErr error) []string {
+	var why []string
+	if signer.SAN == "" || signer.Issuer == "" {
+		why = append(why, "no platform signer identity is pinned to check the node registration's signer against: "+
+			"pass --platform-signer-san and --platform-signer-issuer, or verify from a `cilock login` session")
+	}
+	leaf, inters, err := signatureChain(env)
+	if err != nil {
+		return append(why, fmt.Sprintf("the node registration does not verify under the pinned platform anchor: %v", err))
+	}
+	chainErr := chainsAtIssuance(leaf, inters, anchor)
+	switch {
+	case chainErr != nil:
+		why = append(why, fmt.Sprintf("the node registration's signer certificate does not chain to the pinned platform anchor: %v", chainErr))
+	case len(tsv) == 0:
+		why = append(why, "no timestamp authority is trusted, so the node registration's short-lived signer certificate "+
+			"cannot be checked at its signing time: pass --policy-timestamp-servers, or verify from a `cilock login` session")
+	case !anyTimestampVerifies(env.Signatures[0], tsv):
+		why = append(why, "none of the node registration's timestamps verifies under the trusted timestamp authorities (--policy-timestamp-servers)")
+	case verifyErr != nil:
+		why = append(why, fmt.Sprintf("the node registration does not verify under the pinned platform anchor: %v", verifyErr))
+	case len(why) == 0 && !IsPlatformSigner(leaf, signer):
+		why = append(why, fmt.Sprintf("the node registration is signed under the pinned platform anchor, but not by the pinned platform signer (san %q, issuer %q)",
+			signer.SAN, signer.Issuer))
+	}
+	if len(why) == 0 {
+		why = append(why, "the node registration is not signed by the pinned platform anchor")
+	}
+	return why
+}
+
+// signatureChain is the leaf and intermediates of env's one signature.
+func signatureChain(env dsse.Envelope) (*x509.Certificate, []*x509.Certificate, error) {
+	if len(env.Signatures) != 1 {
+		return nil, nil, fmt.Errorf("it carries %d signatures, want one", len(env.Signatures))
+	}
+	sig := env.Signatures[0]
+	leaf, err := cryptoutil.TryParseCertificate(sig.Certificate)
+	if err != nil {
+		return nil, nil, fmt.Errorf("its signer certificate: %w", err)
+	}
+	var inters []*x509.Certificate
+	for _, raw := range sig.Intermediates {
+		if c, err := cryptoutil.TryParseCertificate(raw); err == nil {
+			inters = append(inters, c)
+		}
+	}
+	return leaf, inters, nil
+}
+
+// chainsAtIssuance checks leaf against anchor for code signing at the leaf's
+// own NotBefore, a time it was valid at, so an expired short-lived leaf is told
+// apart from one that never chained.
+func chainsAtIssuance(leaf *x509.Certificate, inters, anchor []*x509.Certificate) error {
+	roots, pool := x509.NewCertPool(), x509.NewCertPool()
+	for _, c := range anchor {
+		if c != nil {
+			roots.AddCert(c)
+		}
+	}
+	for _, c := range inters {
+		pool.AddCert(c)
+	}
+	_, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: pool, CurrentTime: leaf.NotBefore,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}})
+	return err
+}
+
+// anyTimestampVerifies reports whether any of sig's timestamps verifies over
+// its signature under one of tsv.
+func anyTimestampVerifies(sig dsse.Signature, tsv []timestamp.TimestampVerifier) bool {
+	for _, ts := range sig.Timestamps {
+		for _, v := range tsv {
+			if _, err := v.Verify(context.Background(), bytes.NewReader(ts.Data), bytes.NewReader(sig.Signature)); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // IsPlatformSigner reports whether c is the published platform signer: no URI
