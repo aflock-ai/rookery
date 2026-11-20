@@ -574,34 +574,24 @@ func TestEBPFExecve_MappedImageNotAdoptedForAnotherInode(t *testing.T) {
 //
 // Read the skip as "not staged here", never as a pass.
 func TestProvenMappedImage_MappedRewriteIsNeverServedAStaleDigest(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "image")
 	a := bytes.Repeat([]byte("A"), mappedPageSize)
 	b := bytes.Repeat([]byte("B"), mappedPageSize)
-
-	m := stageDirtyMapping(t, path, a)
-	before := statKeyOf(t, path)
 
 	pctx := newDigestTestContext(t)
 	guaranteed := func() imageProtection { return protectionGuaranteed }
 
-	first, ok := pctx.provenMappedImage(path, guaranteed)
-	if !ok {
-		t.Fatal("first measurement: refused an aged, settled, undisturbed image")
-	}
-	if got, want := firstHex(first), sha256Hex(t, a); got != want {
-		t.Fatalf("first measurement: got %s want %s", got, want)
-	}
-
-	// The silent rewrite. No syscall, no write fault (the pages are already
-	// dirty), so nothing a stat can see moves.
-	copy(m, b)
-
-	if after := statKeyOf(t, path); before != after {
-		t.Skipf("skipping: the stats moved across the mapped rewrite (before=%+v after=%+v), so the attack was not staged on "+
-			"this run (most likely writeback re-armed the write fault). An UNMEASURED run, not evidence that the attack is "+
-			"unavailable here; see TestMappedWrite_ChangesContentWithoutMovingAnyStatField.", before, after)
-	}
+	// The silent rewrite happens inside stageSilentRewrite: no syscall, no
+	// write fault (the pages are already dirty), so nothing a stat can see
+	// moves. An attempt where something did move is re-staged on a fresh file.
+	path := stageSilentRewrite(t, t.TempDir(), "image", a, b, func(path string) {
+		first, ok := pctx.provenMappedImage(path, guaranteed)
+		if !ok {
+			t.Fatal("first measurement: refused an aged, settled, undisturbed image")
+		}
+		if got, want := firstHex(first), sha256Hex(t, a); got != want {
+			t.Fatalf("first measurement: got %s want %s", got, want)
+		}
+	})
 
 	second, ok := pctx.provenMappedImage(path, guaranteed)
 	if !ok {

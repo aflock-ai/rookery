@@ -44,6 +44,7 @@ package commandrun
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -138,6 +139,44 @@ func stageDirtyMapping(t *testing.T, path string, content []byte) []byte {
 	return m
 }
 
+// silentRewriteAttempts bounds how many fresh files a test stages before it
+// reports an unmeasured run. Writeback can clean and write-protect the dirty
+// pages at any moment, which re-arms the write fault, so one staging under a
+// loaded kernel-matrix guest sometimes moves ctime by a few tens of ms. A skip
+// in this package is a matrix finding, so a single disturbed staging turned a
+// cell red on code that never changed (#18047). Each attempt is independent;
+// the attack is staged when any one of them leaves every stat field in place.
+const silentRewriteAttempts = 5
+
+// stageSilentRewrite stages a dirty mapping of a fresh file under dir holding
+// a, calls measure on it while it still holds a, then rewrites it to b through
+// the mapping. It answers the path of the first attempt whose rewrite moved no
+// stat field. When every attempt was disturbed it skips, printing the last
+// attempt's stats: an UNMEASURED run, never a pass.
+func stageSilentRewrite(t *testing.T, dir, name string, a, b []byte, measure func(path string)) string {
+	t.Helper()
+	var before, after statKey
+	for i := range silentRewriteAttempts {
+		path := filepath.Join(dir, fmt.Sprintf("%s-%d", name, i))
+		m := stageDirtyMapping(t, path, a)
+		before = statKeyOf(t, path)
+		measure(path)
+		// The silent rewrite: stores into pages that are already dirty and
+		// already writable in the PTE. No fault, so no file_update_time.
+		copy(m, b)
+		if after = statKeyOf(t, path); before == after {
+			return path
+		}
+		t.Logf("attempt %d of %d: the stats moved across the mapped rewrite (before=%+v after=%+v); staging a fresh file",
+			i+1, silentRewriteAttempts, before, after)
+	}
+	t.Skipf("skipping: the stats moved across the mapped rewrite on all %d attempts (last before=%+v after=%+v), so this run did not stage the case. "+
+		"That is an UNMEASURED run, not a refutation: the likeliest cause is writeback having cleaned and write-protected the pages "+
+		"between the two stores, which re-arms the fault. It does not show that this kernel or filesystem stamps stores through an "+
+		"established mapping, and nothing here licenses relying on mapped writes being observable.", silentRewriteAttempts, before, after)
+	return ""
+}
+
 // waitPastSettleWindow sleeps until `path`'s ctime is comfortably outside
 // ebpf.SettleWindow, so a read of it settles immediately and the production
 // code is exercised on its aged path rather than its waiting one.
@@ -165,25 +204,11 @@ func waitPastSettleWindow(t *testing.T, path string) {
 // the two stores, which re-arms the fault. Treat a skip as an unmeasured
 // run, never as evidence that mapped stores are observable.
 func TestMappedWrite_ChangesContentWithoutMovingAnyStatField(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "mapped")
 	a := bytes.Repeat([]byte("A"), mappedPageSize)
 	b := bytes.Repeat([]byte("B"), mappedPageSize)
 
-	m := stageDirtyMapping(t, path, a)
-	before := statKeyOf(t, path)
-
-	// The second write: stores into pages that are already dirty and
-	// already writable in the PTE. No fault, so no file_update_time.
-	copy(m, b)
-
+	path := stageSilentRewrite(t, t.TempDir(), "mapped", a, b, func(string) {})
 	after := statKeyOf(t, path)
-	if before != after {
-		t.Skipf("skipping: the stats moved across the second store (before=%+v after=%+v), so this run did not stage the case. "+
-			"That is an UNMEASURED run, not a refutation: the likeliest cause is writeback having cleaned and write-protected the pages "+
-			"between the two stores, which re-arms the fault. It does not show that this kernel or filesystem stamps stores through an "+
-			"established mapping, and nothing here licenses relying on mapped writes being observable.", before, after)
-	}
 
 	// The bytes really did change: mmap and read(2) share the page cache on
 	// Linux, so a reader sees B with no msync.
@@ -209,30 +234,19 @@ func TestMappedWrite_ChangesContentWithoutMovingAnyStatField(t *testing.T) {
 // B's bytes. The only implementation that passes is one that does not serve
 // digests from a memo at all.
 func TestDigestBinding_MappedRewriteIsNeverServedAStaleDigest(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "tool")
 	a := bytes.Repeat([]byte("A"), mappedPageSize)
 	b := bytes.Repeat([]byte("B"), mappedPageSize)
 
-	m := stageDirtyMapping(t, path, a)
-	before := statKeyOf(t, path)
-
 	pctx := newDigestTestContext(t)
-	first, ok := pctx.digestForPath(path)
-	if !ok {
-		t.Fatal("first hash: no digest for an aged, settled, undisturbed file")
-	}
-	if got, want := firstHex(first), sha256Hex(t, a); got != want {
-		t.Fatalf("first hash: got %s want %s", got, want)
-	}
-
-	copy(m, b)
-
-	if after := statKeyOf(t, path); before != after {
-		t.Skipf("skipping: the stats moved across the mapped rewrite (before=%+v after=%+v), so the attack was not staged on this run "+
-			"(most likely writeback re-armed the write fault). An UNMEASURED run, not evidence that the attack is unavailable here; "+
-			"see TestMappedWrite_ChangesContentWithoutMovingAnyStatField.", before, after)
-	}
+	path := stageSilentRewrite(t, t.TempDir(), "tool", a, b, func(path string) {
+		first, ok := pctx.digestForPath(path)
+		if !ok {
+			t.Fatal("first hash: no digest for an aged, settled, undisturbed file")
+		}
+		if got, want := firstHex(first), sha256Hex(t, a); got != want {
+			t.Fatalf("first hash: got %s want %s", got, want)
+		}
+	})
 
 	second, ok := pctx.digestForPath(path)
 	if !ok {
