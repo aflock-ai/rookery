@@ -21,8 +21,29 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestDetect(t *testing.T) {
+	tree := []TreeFile{
+		{Path: "go.mod"}, {Path: "web/package.json"}, {Path: "pnpm-lock.yaml"},
+		{Path: "vendor/x/go.mod"}, {Path: "crates/a/Cargo.toml"}, {Path: "Dockerfile"},
+	}
+	d := Detect(t.TempDir(), "mono", tree)
+	names := make([]string, 0, len(d.Policy.Targets))
+	for _, tg := range d.Policy.Targets {
+		names = append(names, tg.Name)
+	}
+	// web has no readable package.json in the temp dir, so it is asked about,
+	// not made a target; vendor/ is a dependency.
+	if got := strings.Join(names, ","); got != "crates-a,mono-image" {
+		t.Fatalf("targets %s", got)
+	}
+	if len(d.Questions) == 0 {
+		t.Fatal("no questions")
+	}
+}
 
 // A submodule whose .gitmodules says ignore = all and that is checked out at
 // another commit is still dirty: Tree records HEAD's gitlink, so a trace of

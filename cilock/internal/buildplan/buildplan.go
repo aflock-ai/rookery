@@ -13,21 +13,25 @@
 // limitations under the License.
 
 // Package buildplan is the client half of the per-target trace policy: it
-// reads the committed tree and reports what of it is dirty. The policy types
-// and the input digest are rookery's attestation/buildinputs, the one
-// implementation the platform also uses
+// reads the committed tree, reports what of it is dirty, and drafts a policy
+// from the repository's build roots. The policy types and the input digest
+// are rookery's attestation/buildinputs, the one implementation the platform
+// also uses
 // (docs/design/planned/per-target-trace-policy.md).
 package buildplan
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"go/build"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -380,4 +384,186 @@ func parseNameStatusZ(out []byte) []string {
 		i += n
 	}
 	return paths
+}
+
+// Question is something init could not decide and an agent must answer.
+type Question struct {
+	Target string `json:"target,omitempty"`
+	Ask    string `json:"ask"`
+}
+
+// Draft is init's proposal.
+type Draft struct {
+	Policy    Policy     `json:"policy"`
+	Questions []Question `json:"questions"`
+}
+
+var nameClean = regexp.MustCompile(`[^a-z0-9._-]+`)
+
+func targetName(dir, fallback string) string {
+	base := dir
+	if dir == "." || dir == "" {
+		base = fallback
+	}
+	n := strings.Trim(nameClean.ReplaceAllString(strings.ToLower(strings.ReplaceAll(base, "/", "-")), "-"), "-.")
+	if n == "" {
+		n = "root"
+	}
+	return n
+}
+
+func under(dir, p string) string {
+	if dir == "." || dir == "" {
+		return p
+	}
+	return dir + "/" + p
+}
+
+func dedupe(s []string) []string {
+	var out []string
+	for _, v := range s {
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// relUp is the path from dir back to the repository root, with a trailing slash.
+func relUp(dir string) string {
+	if dir == "." || dir == "" {
+		return ""
+	}
+	return strings.Repeat("../", strings.Count(dir, "/")+1)
+}
+
+var replaceLocal = regexp.MustCompile(`(?m)^\s*(?:replace\s+)?\S+(?:\s+v\S+)?\s+=>\s+(\.{1,2}/\S*)`)
+
+// goLocalReplaces is every repository directory a go.mod's replace points at.
+func goLocalReplaces(root, dir string) []string {
+	b, err := os.ReadFile(path.Join(root, dir, "go.mod")) //nolint:gosec // a tracked path of the repository being drafted
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, m := range replaceLocal.FindAllStringSubmatch(string(b), -1) {
+		target := path.Clean(path.Join(dir, m[1]))
+		if !strings.HasPrefix(target, "..") {
+			out = append(out, under(target, "**/*.go"), under(target, "go.mod"))
+		}
+	}
+	return out
+}
+
+// goHasMain reports whether the module in dir has a main package that its
+// drafted go build ./... builds. A main package ./... skips (testdata/,
+// vendor/, a _ or . directory, a nested module) builds no product, so a
+// module whose only main is a fixture is a library (Codex, #18100).
+func goHasMain(root, dir string, tree []TreeFile, has map[string]bool) bool {
+	for _, f := range tree {
+		if !strings.HasSuffix(f.Path, ".go") || strings.HasSuffix(f.Path, "_test.go") || !inGoPackages(dir, f.Path, has) {
+			continue
+		}
+		// go build ./... compiles a file only when its build constraints
+		// and GOOS/GOARCH name suffix select it: a //go:build ignore
+		// generator in package main builds nothing (Codex, #19081).
+		if ok, err := build.Default.MatchFile(path.Join(root, path.Dir(f.Path)), path.Base(f.Path)); err != nil || !ok {
+			continue
+		}
+		b, err := os.ReadFile(path.Join(root, f.Path)) //nolint:gosec // a tracked path of the repository being drafted
+		if err == nil && regexp.MustCompile(`(?m)^package main\b`).Match(b) {
+			return true
+		}
+	}
+	return false
+}
+
+// inGoPackages reports whether file belongs to a package the pattern ./...
+// matches when run in the module at modDir: go skips directories named
+// testdata or vendor, those beginning with _ or ., and nested modules.
+func inGoPackages(modDir, file string, has map[string]bool) bool {
+	rel := file
+	if modDir != "." {
+		if !strings.HasPrefix(file, modDir+"/") {
+			return false
+		}
+		rel = strings.TrimPrefix(file, modDir+"/")
+	}
+	d := path.Dir(rel)
+	if d == "." {
+		return true
+	}
+	segs := strings.Split(d, "/")
+	for i, seg := range segs {
+		if seg == "testdata" || seg == "vendor" || strings.HasPrefix(seg, "_") || strings.HasPrefix(seg, ".") {
+			return false
+		}
+		if has[under(modDir, strings.Join(segs[:i+1], "/")+"/go.mod")] {
+			return false
+		}
+	}
+	return true
+}
+
+// nodeLockIn is the lockfile in dir and the package manager it names.
+func nodeLockIn(has map[string]bool, dir string) (string, string) {
+	switch {
+	case has[under(dir, "pnpm-lock.yaml")]:
+		return under(dir, "pnpm-lock.yaml"), "pnpm"
+	case has[under(dir, "yarn.lock")]:
+		return under(dir, "yarn.lock"), "yarn"
+	case has[under(dir, "package-lock.json")]:
+		return under(dir, "package-lock.json"), "npm"
+	}
+	return "", "npm"
+}
+
+// packageJSON is what drafting reads from a package.json, parsed as JSON: a
+// pattern over the text stops at a brace or quote inside a script's value
+// (Codex, #18100).
+type packageJSON struct {
+	Name           string            `json:"name"`
+	Scripts        map[string]string `json:"scripts"`
+	Workspaces     json.RawMessage   `json:"workspaces"`
+	PackageManager string            `json:"packageManager"`
+}
+
+func readPackageJSON(root, dir string) (packageJSON, bool) {
+	var p packageJSON
+	b, err := os.ReadFile(path.Join(root, dir, "package.json")) //nolint:gosec // a tracked path of the repository being drafted
+	if err != nil || json.Unmarshal(b, &p) != nil {
+		return packageJSON{}, false
+	}
+	return p, true
+}
+
+// nodePackageName is a package.json's name, or "" when it has none. Only a
+// name a shell can carry inside single quotes is returned.
+func nodePackageName(root, dir string) string {
+	p, _ := readPackageJSON(root, dir)
+	if strings.ContainsAny(p.Name, "'\\") {
+		return ""
+	}
+	return p.Name
+}
+
+// nodeScripts is a package.json's script names, sorted, and whether it is a
+// workspace root.
+func nodeScripts(root, dir string) ([]string, bool) {
+	p, ok := readPackageJSON(root, dir)
+	if !ok {
+		return nil, false
+	}
+	names := make([]string, 0, len(p.Scripts))
+	for n := range p.Scripts {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	ws := len(p.Workspaces) > 0 && string(p.Workspaces) != "null" || fileExists(path.Join(root, dir, "pnpm-workspace.yaml"))
+	return names, ws
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }

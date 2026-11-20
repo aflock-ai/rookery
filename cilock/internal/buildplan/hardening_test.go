@@ -21,8 +21,71 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
+
+// A tracked directory named like a command substitution is a path in the
+// drafted command, never a command: running the draft's sh -c creates no
+// marker (Codex, #18100).
+func TestDraftedShellCommandsQuoteRepositoryPaths(t *testing.T) {
+	root := t.TempDir()
+	evil := "$(touch " + filepath.Join(root, "marker") + ")"
+	tree := []TreeFile{{Path: evil + "/CMakeLists.txt"}}
+	d := Detect(root, "mono", tree)
+	ran := 0
+	for _, tg := range d.Policy.Targets {
+		if len(tg.Command) != 3 || tg.Command[0] != "sh" || !strings.Contains(tg.Command[2], "touch") {
+			continue
+		}
+		// Replace every program with true so only the shell's own
+		// expansion could create the marker.
+		script := strings.NewReplacer("cmake", "true").Replace(tg.Command[2])
+		if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
+			t.Fatalf("%q: %v %s", script, err, out)
+		}
+		ran++
+	}
+	if ran == 0 {
+		t.Fatalf("no drafted sh -c command named the directory: %+v", d.Policy.Targets)
+	}
+	if _, err := os.Stat(filepath.Join(root, "marker")); err == nil {
+		t.Fatal("a repository path was executed by the drafted command")
+	}
+	if got := shq("it's"); got != `'it'\''s'` {
+		t.Fatalf("shq(it's) = %s", got)
+	}
+}
+
+// Three directories that normalise to one name, and an existing suffixed
+// name, never collide, and each command and product carries the name its
+// target ended up with.
+func TestDraftNamesNeverCollide(t *testing.T) {
+	x := &detector{names: map[string]int{}}
+	got := make([]string, 0, 4)
+	for _, base := range []string{"a-b", "a-b-2", "a-b", "a-b"} {
+		name := x.unique(base)
+		x.add(Target{Name: name})
+		got = append(got, name)
+	}
+	want := []string{"a-b", "a-b-2", "a-b-3", "a-b-4"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("names %v, want %v", got, want)
+	}
+	root := t.TempDir()
+	tree := []TreeFile{{Path: "a.b/Dockerfile"}, {Path: "a_b/Dockerfile"}, {Path: "A.B/Dockerfile"}}
+	d := Detect(root, "mono", tree)
+	seen := map[string]bool{}
+	for _, tg := range d.Policy.Targets {
+		if seen[tg.Name] {
+			t.Fatalf("two targets named %s", tg.Name)
+		}
+		seen[tg.Name] = true
+		if !strings.Contains(tg.Product, tg.Name) {
+			t.Errorf("target %s writes %s, which another target's name built", tg.Name, tg.Product)
+		}
+	}
+}
 
 // Dirty reads raw paths: a rename names both, a name with a space or a
 // quote is not git's quoted display text.
