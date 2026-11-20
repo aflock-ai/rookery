@@ -18,8 +18,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/registry"
@@ -118,10 +120,64 @@ func formatStatementTooLarge(e *workflow.StatementTooLargeError) error {
 		if i == 0 || e.Bytes <= 0 || float64(c.Bytes)/float64(e.Bytes) >= remedyShare {
 			fmt.Fprintf(&b, "\n      %s", remedyForContributor(c))
 		}
+		if len(c.Members) > 0 {
+			fmt.Fprintf(&b, "\n      members over %s:", humanByteCount(workflow.MemberReportBytes))
+		}
+		for _, m := range c.Members {
+			fmt.Fprintf(&b, "\n        %10s  %s", humanByteCount(m.Bytes), printableName(m.Name))
+			if m.Count >= 0 {
+				fmt.Fprintf(&b, " (%s entries)", commaBytes(m.Count))
+			}
+		}
 	}
 	fmt.Fprintf(&b, "\n  impact: no attestation was signed, written or uploaded for this step, so a policy that requires it fails; see %s",
 		attestation.LargeBuildsAttestationSizeAnchor)
 	return withExit(exitDataErr, fmt.Errorf("%s", b.String()))
+}
+
+// refuseOversizedRun renders a `cilock run` refusal and, when the run had an
+// outfile, writes the refused statement next to it as <outfile>.refused, so
+// the field that grew can be read instead of guessed. The file is the bare
+// statement JSON: never signed, never uploaded, never at the outfile's own
+// path, where a consumer would take it for evidence.
+func refuseOversizedRun(e *workflow.StatementTooLargeError, outFile string) error {
+	err := formatStatementTooLarge(e)
+	if outFile == "" || len(e.Statement) == 0 {
+		return err
+	}
+	refused := outFile + ".refused"
+	note := "the refused statement (unsigned, not uploaded) is at " + refused + " for inspection"
+	if fi, lerr := os.Lstat(outFile); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		// A link can reach the sidecar by routes no path comparison sees
+		// (a directory alias, for one); then the sidecar would overwrite the
+		// file behind the evidence or be read as the evidence. Do not guess.
+		note = fmt.Sprintf("not writing the refused statement: %s is a symlink, and a sidecar beside it could be read as, or overwrite, the evidence it points at", outFile)
+	} else if werr := writeFileReplacing(refused, e.Statement); werr != nil {
+		note = fmt.Sprintf("could not write the refused statement to %s: %v", refused, werr)
+	}
+	return withExit(exitDataErr, fmt.Errorf("%w\n  %s", err, note))
+}
+
+// writeFileReplacing writes data to a fresh 0600 file beside path and renames
+// it over path. The path is predictable, so whatever already sits there is
+// replaced, never written through: a planted symlink is not followed onto its
+// target, and an existing file's permissions are not inherited.
+func writeFileReplacing(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(data)
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmp.Name(), path)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return werr
 }
 
 // remedyForContributor is remedyFor refined by what filled the contributor.
@@ -150,7 +206,7 @@ func remedyForContributor(c workflow.StatementContributor) string {
 	}
 	for _, f := range c.Fields[1:] {
 		if float64(f.Bytes)/float64(c.Bytes) >= remedyShare {
-			fmt.Fprintf(&b, "; %s %s", f.Name, humanByteCount(f.Bytes))
+			fmt.Fprintf(&b, "; %s %s", printableName(f.Name), humanByteCount(f.Bytes))
 		}
 	}
 	fmt.Fprintf(&b, ". It records every process the command ran with the files each opened, so it grows with the "+
@@ -195,6 +251,19 @@ func attestorFamily(typeURI string) string {
 	return segs[len(segs)-2]
 }
 
+// printableName returns s, or s Go-quoted when it holds anything that is not
+// a printable character. Names in a refusal are decoded from the statement,
+// which `cilock sign` reads from a file, so a key can carry a terminal escape
+// or a newline that would otherwise reach the terminal or forge a report line.
+func printableName(s string) string {
+	for _, r := range s {
+		if r == utf8.RuneError || !strconv.IsPrint(r) {
+			return strconv.Quote(s)
+		}
+	}
+	return s
+}
+
 // shortPredicateName is the operator-facing form of a predicate type:
 // https://aflock.ai/attestations/material/v0.3 -> material/v0.3.
 func shortPredicateName(typeURI string) string {
@@ -203,9 +272,9 @@ func shortPredicateName(typeURI string) string {
 	}
 	segs := strings.Split(strings.TrimRight(typeURI, "/"), "/")
 	if len(segs) >= 2 {
-		return segs[len(segs)-2] + "/" + segs[len(segs)-1]
+		return printableName(segs[len(segs)-2] + "/" + segs[len(segs)-1])
 	}
-	return segs[len(segs)-1]
+	return printableName(segs[len(segs)-1])
 }
 
 // humanByteCount renders a byte count the way an operator reads one.

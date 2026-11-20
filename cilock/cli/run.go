@@ -1224,7 +1224,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 	// uploaded either, or the evidence store gets half a run that looks whole.
 	var tooLarge *workflow.StatementTooLargeError
 	if errors.As(runErr, &tooLarge) {
-		return formatStatementTooLarge(tooLarge)
+		return refuseOversizedRun(tooLarge, ro.OutFilePath)
 	}
 	// Don't return immediately on error — write whatever results were
 	// produced first (e.g. secretscan findings), then return the error.

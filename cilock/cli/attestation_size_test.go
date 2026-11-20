@@ -19,10 +19,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -398,4 +402,218 @@ func TestFormatStatementTooLargeSaysWhatAlreadyMoved(t *testing.T) {
 	}).Error()
 	require.Contains(t, msg, "already moved into signed companions: command-run process trace, product leaves")
 	require.Less(t, strings.Index(msg, "already moved"), strings.Index(msg, "largest contributors"))
+}
+
+// CD run 43935640754 (2026-11-16) was refused at 4.5 MiB with command-run's
+// "summary" at 4.4 MiB and nothing more specific, so nobody could tell which
+// summary member grew. The refusal now lists every nested member over 64 KiB
+// by path, largest first. The list name is one cilock has never heard of: the
+// breakdown is read off the JSON, never off a table of known field names.
+func TestRefusalNamesTheOversizedSummaryMember(t *testing.T) {
+	list := make([]string, 4000)
+	for i := range list {
+		list[i] = fmt.Sprintf("/nix/store/%040d/lib/libfoo.so", i)
+	}
+	listJSON, err := json.Marshal(list)
+	require.NoError(t, err)
+	require.Greater(t, len(listJSON), 128<<10)
+	cr, err := json.Marshal(map[string]any{
+		"cmd": []string{"go", "build", "./..."},
+		"summary": map[string]any{
+			"processCount": 12,
+			"diagnostics":  map[string]any{"unboundedThing": json.RawMessage(listJSON), "smallThing": []int{1, 2, 3}},
+		},
+	})
+	require.NoError(t, err)
+	predicate, err := json.Marshal(map[string]any{"name": "build", "attestations": []map[string]any{
+		{"type": commandrun.Type, "attestation": json.RawMessage(cr)},
+	}})
+	require.NoError(t, err)
+	stmt, err := json.Marshal(map[string]any{"_type": intoto.StatementType, "predicateType": attestation.CollectionType,
+		"subject": []any{}, "predicate": json.RawMessage(predicate)})
+	require.NoError(t, err)
+
+	so := options.SignOptions{OutFilePath: filepath.Join(t.TempDir(), "signed.json"), DataType: intoto.PayloadType, MaxAttestationBytes: 64 << 10}
+	err = signBytes(context.Background(), so, stmt, &fakeSignerForTesting{})
+	require.Error(t, err)
+	require.Equal(t, exitDataErr, exitCodeFor(err))
+	msg := err.Error()
+	lines, line := msgLines(t, msg)
+	member := line("summary.diagnostics.unboundedThing")
+	require.Contains(t, lines[member], humanByteCount(len(listJSON)), "the member is named with its size")
+	require.Contains(t, lines[member], "4,000 entries")
+	parent := -1
+	for i, l := range lines {
+		if strings.HasSuffix(l, " summary.diagnostics") {
+			parent = i
+		}
+	}
+	require.NotEqual(t, -1, parent, "summary.diagnostics itself is over 64 KiB and listed:\n%s", msg)
+	require.Less(t, parent, member, "largest first: the parent outranks the list inside it")
+	require.NotContains(t, msg, "smallThing", "members under 64 KiB are not listed")
+	require.NotContains(t, msg, "processCount")
+}
+
+// A refused run writes the statement it would have signed to
+// <outfile>.refused so the oversized field can be read, and names that path.
+// The statement is unsigned, the outfile itself is never written, nothing is
+// uploaded, and the exit code stays EX_DATAERR.
+func TestRunWritesTheRefusedStatementUnsignedAndUploadsNothing(t *testing.T) {
+	inventoryProfile(t, "compact", "131072")
+	ro, _, key := inventoryRunFixture(t)
+	var uploads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		uploads.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	out := filepath.Join(t.TempDir(), "run.json")
+
+	cmd := RunCmd()
+	cmd.SetArgs([]string{"--platform-url", "", "--enable-archivista", "--archivista-server", srv.URL, "--step", "probe",
+		"-a", "material,product", "-k", key, "--workingdir", ro.WorkingDir, "--capture-mode", "walk",
+		"--max-attestation-bytes", "256", "-o", out, "--", "true"})
+	err := cmd.ExecuteContext(t.Context())
+	srv.Close()
+	require.ErrorContains(t, err, "attestation too large")
+	require.Equal(t, exitDataErr, exitCodeFor(err))
+	require.Contains(t, err.Error(), out+".refused", "the message names where the refused statement went")
+	require.NoFileExists(t, out, "the refused statement is never written as the attestation")
+	require.Zero(t, uploads.Load(), "nothing is uploaded")
+
+	raw, err := os.ReadFile(out + ".refused")
+	require.NoError(t, err)
+	var stmt map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &stmt))
+	require.Contains(t, stmt, "predicate", "it holds the in-toto statement itself")
+	require.JSONEq(t, `"`+attestation.CollectionType+`"`, string(stmt["predicateType"]))
+	require.NotContains(t, stmt, "signatures", "it is not a DSSE envelope: nothing was signed")
+	require.NotContains(t, stmt, "payloadType")
+	require.Greater(t, len(raw), 256, "it is the statement that was over the limit")
+}
+
+// The .refused path is predictable, so whatever already sits there must not
+// steer the write: a symlink planted at it (here aimed at the evidence
+// outfile) is replaced, never followed, and a pre-existing world-readable
+// file is replaced by a fresh 0600 one rather than overwritten in place with
+// its old permissions.
+func TestRefusedStatementDoesNotFollowOrInheritWhatIsAlreadyThere(t *testing.T) {
+	stmt := []byte(`{"predicateType":"x","predicate":{}}`)
+	e := &workflow.StatementTooLargeError{PredicateType: "x", Bytes: len(stmt), Limit: 1, Statement: stmt}
+
+	t.Run("symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		out := filepath.Join(dir, "run.json")
+		require.NoError(t, os.WriteFile(out, []byte("evidence"), 0o644))
+		require.NoError(t, os.Symlink(out, out+".refused"))
+
+		err := refuseOversizedRun(e, out)
+		require.Contains(t, err.Error(), "is at "+out+".refused")
+
+		got, rerr := os.ReadFile(out)
+		require.NoError(t, rerr)
+		require.Equal(t, "evidence", string(got), "the symlink's target is untouched")
+		fi, lerr := os.Lstat(out + ".refused")
+		require.NoError(t, lerr)
+		require.True(t, fi.Mode().IsRegular(), "the symlink was replaced by a regular file")
+		require.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+		got, rerr = os.ReadFile(out + ".refused")
+		require.NoError(t, rerr)
+		require.Equal(t, stmt, got)
+	})
+
+	t.Run("existing file keeps no permissions", func(t *testing.T) {
+		dir := t.TempDir()
+		out := filepath.Join(dir, "run.json")
+		require.NoError(t, os.WriteFile(out+".refused", []byte("old"), 0o644))
+		require.NoError(t, os.Chmod(out+".refused", 0o644))
+
+		refuseOversizedRun(e, out) //nolint:errcheck // the file is what is under test
+		fi, lerr := os.Lstat(out + ".refused")
+		require.NoError(t, lerr)
+		require.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+		got, rerr := os.ReadFile(out + ".refused")
+		require.NoError(t, rerr)
+		require.Equal(t, stmt, got)
+		entries, derr := os.ReadDir(dir)
+		require.NoError(t, derr)
+		require.Len(t, entries, 1, "no temporary file is left behind")
+	})
+}
+
+// An evidence outfile that is a symlink is never written beside: a link can
+// reach <outfile>.refused by routes no path comparison sees (through a
+// directory alias, for one), and then the sidecar would either overwrite the
+// file backing the evidence or be read as the evidence. Whatever the link
+// points at is left exactly as it was, and the message says why.
+func TestRefusedStatementIsNotWrittenBesideASymlinkedOutfile(t *testing.T) {
+	stmt := []byte(`{"predicateType":"x","predicate":{}}`)
+	e := &workflow.StatementTooLargeError{PredicateType: "x", Bytes: len(stmt), Limit: 1, Statement: stmt}
+	for name, link := range map[string]func(dir, out string){
+		"dangling to the sidecar": func(_, out string) {
+			require.NoError(t, os.Symlink(filepath.Base(out)+".refused", out))
+		},
+		"chain to the sidecar": func(dir, out string) {
+			require.NoError(t, os.Symlink(out+".refused", filepath.Join(dir, "hop")))
+			require.NoError(t, os.Symlink("hop", out))
+		},
+		"through a directory alias onto existing evidence": func(dir, out string) {
+			require.NoError(t, os.WriteFile(out+".refused", []byte("evidence"), 0o644))
+			require.NoError(t, os.Symlink(".", filepath.Join(dir, "alias")))
+			require.NoError(t, os.Symlink(filepath.Join("alias", filepath.Base(out)+".refused"), out))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			out := filepath.Join(dir, "run.json")
+			link(dir, out)
+			before, _ := os.ReadFile(out + ".refused")
+
+			err := refuseOversizedRun(e, out)
+			require.Equal(t, exitDataErr, exitCodeFor(err))
+			require.Contains(t, err.Error(), "not writing the refused statement")
+			require.Contains(t, err.Error(), out+" is a symlink")
+			after, _ := os.ReadFile(out + ".refused")
+			require.Equal(t, before, after, "whatever the outfile points at is untouched")
+			fi, lerr := os.Lstat(out)
+			require.NoError(t, lerr)
+			require.NotZero(t, fi.Mode()&os.ModeSymlink, "the outfile link itself is untouched")
+		})
+	}
+}
+
+// Member and field names are decoded from the statement, which `cilock sign`
+// takes from a file: a key holding a terminal escape or a newline must not
+// reach the operator's terminal raw or forge a line of the report.
+func TestFormatStatementTooLargeEscapesControlCharactersInNames(t *testing.T) {
+	e := &workflow.StatementTooLargeError{
+		PredicateType: attestation.CollectionType, Bytes: 10 << 20, Limit: 1 << 20,
+		Contributors: []workflow.StatementContributor{{
+			Type: commandrun.Type, Bytes: 9 << 20,
+			Fields: []workflow.StatementField{
+				{Name: "processes", Bytes: 5 << 20, Count: -1},
+				{Name: "evil\x1b[2Jfield", Bytes: 4 << 20, Count: -1},
+			},
+			Members: []workflow.StatementField{{Name: "summary.bad\nline\x1b]0;x\x07.ok", Bytes: 200 << 10, Count: -1}},
+		}},
+	}
+	msg := formatStatementTooLarge(e).Error()
+	require.NotContains(t, msg, "\x1b")
+	require.NotContains(t, msg, "\x07")
+	require.NotContains(t, msg, "bad\nline")
+	require.Contains(t, msg, `"summary.bad\nline\x1b]0;x\a.ok"`,
+		"a name not built by the walker (which quotes per component) is quoted whole")
+	require.Contains(t, msg, `"evil\x1b[2Jfield"`)
+}
+
+// The contributor's predicate type is read from the same file as the names.
+func TestFormatStatementTooLargeEscapesControlCharactersInTypes(t *testing.T) {
+	e := &workflow.StatementTooLargeError{
+		PredicateType: "https://x/a\x1b[31m/v1", Bytes: 2 << 20, Limit: 1 << 20,
+		Contributors: []workflow.StatementContributor{{Type: "https://x/b\nforged/v1", Bytes: 1 << 20}},
+	}
+	msg := formatStatementTooLarge(e).Error()
+	require.NotContains(t, msg, "\x1b")
+	require.NotContains(t, msg, "b\nforged")
+	require.Contains(t, msg, `"a\x1b[31m/v1"`)
 }

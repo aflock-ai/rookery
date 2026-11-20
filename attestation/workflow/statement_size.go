@@ -15,10 +15,15 @@
 package workflow
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Statement size limit.
@@ -68,7 +73,19 @@ type StatementContributor struct {
 	// largest first, at most MaxContributorFields. Empty when the
 	// contributor is not a JSON object.
 	Fields []StatementField
+	// Members are the nested object members, below the top level, whose
+	// JSON is over MemberReportBytes, named by dotted path, largest first, at
+	// most MaxContributorMembers. They are found by walking the JSON, so a
+	// field that grows without bound is named without anyone having listed it.
+	Members []StatementField
 }
+
+// MemberReportBytes is the size a nested member must exceed to be listed in
+// StatementContributor.Members.
+const MemberReportBytes = 64 << 10
+
+// MaxContributorMembers bounds StatementContributor.Members.
+const MaxContributorMembers = 20
 
 // MaxContributorFields bounds StatementContributor.Fields.
 const MaxContributorFields = 3
@@ -90,25 +107,222 @@ func contributorFields(attestation json.RawMessage) []StatementField {
 	}
 	fields := make([]StatementField, 0, len(obj))
 	for name, raw := range obj {
-		f := StatementField{Name: name, Bytes: len(raw), Count: -1}
-		if len(raw) > 0 && raw[0] == '[' {
-			var list []json.RawMessage
-			if json.Unmarshal(raw, &list) == nil {
-				f.Count = len(list)
-			}
-		}
-		fields = append(fields, f)
+		fields = append(fields, measureField(name, raw))
 	}
+	sortFields(fields)
+	if len(fields) > MaxContributorFields {
+		fields = fields[:MaxContributorFields]
+	}
+	return fields
+}
+
+// contributorMembers walks the objects under one attestor's top-level fields
+// and returns every member over MemberReportBytes. It never names anything
+// inside a list, whose entries have no name to report.
+//
+// It is one pass of the tokenizer over the bytes: each member's size is the
+// distance between where its value starts and ends, and its dotted path is a
+// chain of parent links built only for the members that make the final list.
+// Decoding each level into a map instead re-copies the whole subtree once per
+// level, so a large leaf under deep nesting costs depth times its size on a
+// statement that has already been refused for being too big.
+func contributorMembers(attestation json.RawMessage) []StatementField {
+	w := memberWalker{src: attestation}
+	dec := json.NewDecoder(bytes.NewReader(attestation))
+	// A number too big for a float64 (1e400) is valid JSON; keep it as text.
+	dec.UseNumber()
+	for {
+		before := int(dec.InputOffset())
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil || !w.token(tok, before, int(dec.InputOffset())) {
+			return nil
+		}
+	}
+	return w.members()
+}
+
+// memberNode is one named object member: its key and its parent's node, -1
+// for a top-level field.
+type memberNode struct {
+	parent int
+	name   string
+}
+
+// memberFrame is one open object or list.
+type memberFrame struct {
+	object  bool
+	node    int  // this container's memberNode, -1 for the root or anything unnamed
+	named   bool // members directly inside get names (an object reached only through objects)
+	record  bool // this container is itself a reportable member
+	start   int
+	count   int
+	key     string
+	wantKey bool
+}
+
+// memberCandidate is a member over MemberReportBytes whose path is not built
+// yet. start is its offset, so ties can be broken in document order.
+type memberCandidate struct {
+	node, bytes, count, start int
+}
+
+type memberWalker struct {
+	src        []byte
+	nodes      []memberNode
+	candidates []memberCandidate
+	stack      []memberFrame
+}
+
+// token consumes one decoder token that began at or after before and ended at
+// end. It returns false when the attestor is not a JSON object.
+func (w *memberWalker) token(tok json.Token, before, end int) bool {
+	d, isDelim := tok.(json.Delim)
+	switch {
+	case len(w.stack) == 0:
+		if !isDelim || d != '{' {
+			return false
+		}
+		w.stack = append(w.stack, memberFrame{object: true, node: -1, named: true, wantKey: true})
+	case isDelim && (d == '}' || d == ']'):
+		w.closeContainer(end)
+	case w.top().object && w.top().wantKey:
+		w.top().key, _ = tok.(string)
+		w.top().wantKey = false
+	default:
+		w.value(d, isDelim, w.valueStart(before), end)
+	}
+	return true
+}
+
+func (w *memberWalker) top() *memberFrame { return &w.stack[len(w.stack)-1] }
+
+// valueStart skips the separator and whitespace the decoder leaves before a value.
+func (w *memberWalker) valueStart(i int) int {
+	for i < len(w.src) && strings.IndexByte(" \t\r\n:,", w.src[i]) >= 0 {
+		i++
+	}
+	return i
+}
+
+// value handles a value starting at start: a scalar ending at end, or the
+// opening delimiter of a container.
+func (w *memberWalker) value(d json.Delim, isDelim bool, start, end int) {
+	top := w.top()
+	id, record := -1, false
+	if top.object && top.named {
+		w.nodes = append(w.nodes, memberNode{parent: top.node, name: top.key})
+		id, record = len(w.nodes)-1, len(w.stack) > 1
+	} else if !top.object {
+		top.count++
+	}
+	if isDelim {
+		w.stack = append(w.stack, memberFrame{object: d == '{', node: id, named: d == '{' && id >= 0,
+			record: record, start: start, wantKey: d == '{'})
+		return
+	}
+	if record && end-start > MemberReportBytes {
+		w.candidates = append(w.candidates, memberCandidate{node: id, bytes: end - start, count: -1, start: start})
+	}
+	if top.object {
+		top.wantKey = true
+	}
+}
+
+func (w *memberWalker) closeContainer(end int) {
+	f := w.stack[len(w.stack)-1]
+	w.stack = w.stack[:len(w.stack)-1]
+	if f.record && end-f.start > MemberReportBytes {
+		count := -1
+		if !f.object {
+			count = f.count
+		}
+		w.candidates = append(w.candidates, memberCandidate{node: f.node, bytes: end - f.start, count: count, start: f.start})
+	}
+	if len(w.stack) > 0 && w.top().object {
+		w.top().wantKey = true
+	}
+}
+
+// members keeps the largest MaxContributorMembers candidates, ties in
+// document order, and only then builds their paths, so a long shared prefix
+// is copied at most MaxContributorMembers times.
+func (w *memberWalker) members() []StatementField {
+	c := w.candidates
+	sort.Slice(c, func(i, j int) bool {
+		if c[i].bytes != c[j].bytes {
+			return c[i].bytes > c[j].bytes
+		}
+		return c[i].start < c[j].start
+	})
+	if len(c) > MaxContributorMembers {
+		c = c[:MaxContributorMembers]
+	}
+	members := make([]StatementField, 0, len(c))
+	for _, m := range c {
+		var parts []string
+		for n := m.node; n >= 0; n = w.nodes[n].parent {
+			parts = append(parts, memberComponent(w.nodes[n].name))
+		}
+		slices.Reverse(parts)
+		members = append(members, StatementField{Name: strings.Join(parts, "."), Bytes: m.bytes, Count: m.count})
+	}
+	sortFields(members)
+	return members
+}
+
+// MaxMemberKeyBytes bounds each key as rendered in a member path, so twenty
+// results under one huge key do not become twenty copies of it.
+const MaxMemberKeyBytes = 256
+
+// memberComponent renders one key of a dotted member path. A key that is
+// longer than MaxMemberKeyBytes is cut on a rune boundary and marked with an
+// ellipsis; one holding a dot, a quote, or anything unprintable (or one that
+// was cut) is Go-quoted, so a path reads back unambiguously and a key decoded
+// from the statement cannot put a terminal escape or a newline in the report.
+func memberComponent(key string) string {
+	quote := false
+	if len(key) > MaxMemberKeyBytes {
+		cut := MaxMemberKeyBytes
+		for cut > 0 && !utf8.RuneStart(key[cut]) {
+			cut--
+		}
+		key, quote = key[:cut]+"\u2026", true
+	}
+	for _, r := range key {
+		if r == '.' || r == '"' || r == utf8.RuneError || !strconv.IsPrint(r) {
+			quote = true
+			break
+		}
+	}
+	if quote {
+		return strconv.Quote(key)
+	}
+	return key
+}
+
+// measureField is one field's size, with its entry count when it is a list.
+func measureField(name string, raw json.RawMessage) StatementField {
+	f := StatementField{Name: name, Bytes: len(raw), Count: -1}
+	if len(raw) > 0 && raw[0] == '[' {
+		var list []json.RawMessage
+		if json.Unmarshal(raw, &list) == nil {
+			f.Count = len(list)
+		}
+	}
+	return f
+}
+
+// sortFields orders fields largest first, ties by name so runs agree.
+func sortFields(fields []StatementField) {
 	sort.Slice(fields, func(i, j int) bool {
 		if fields[i].Bytes != fields[j].Bytes {
 			return fields[i].Bytes > fields[j].Bytes
 		}
 		return fields[i].Name < fields[j].Name
 	})
-	if len(fields) > MaxContributorFields {
-		fields = fields[:MaxContributorFields]
-	}
-	return fields
 }
 
 // StatementTooLargeError is returned instead of a signed envelope when a
@@ -128,6 +342,9 @@ type StatementTooLargeError struct {
 	// the statement was measured again and still refused, so the breakdown is
 	// read as what REMAINED.
 	Detached []string
+	// Statement is the refused statement JSON, unsigned. A caller may write it
+	// out for diagnosis; it must never be signed or uploaded.
+	Statement []byte
 }
 
 func (e *StatementTooLargeError) Error() string {
@@ -151,6 +368,7 @@ func CheckStatementSize(stmtJSON []byte, predicateType string, limit int) error 
 		Bytes:         len(stmtJSON),
 		Limit:         limit,
 		Contributors:  StatementContributors(stmtJSON),
+		Statement:     stmtJSON,
 	}
 }
 
@@ -182,6 +400,7 @@ func StatementContributors(stmtJSON []byte) []StatementContributor {
 	for _, entry := range collection.Attestations {
 		contributors = append(contributors, StatementContributor{
 			Type: entry.Type, Bytes: len(entry.Attestation), Fields: contributorFields(entry.Attestation),
+			Members: contributorMembers(entry.Attestation),
 		})
 	}
 	// Largest first; ties broken by type so the order is stable across runs.
