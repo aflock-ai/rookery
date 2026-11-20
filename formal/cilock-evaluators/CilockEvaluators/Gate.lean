@@ -1,5 +1,5 @@
 -- cite: attestation/policy/step.go:1223-1411 sha256:2b55d0fbee6fef729d6ae10675fe514f55237590512543905dc04ed4582365e6
--- cite: attestation/policy/policy.go:1945-2097 sha256:a39f012258c8f25888704a7cc9b87ac48a39d5dada938e6fc34675a7ecf26a0b
+-- cite: attestation/policy/policy.go:1945-2097 sha256:e4e1990e80ea08f56ee7095a4c2cea689d25b9615e06f1fb6d423ec0669ef5a3
 -- cite: attestation/policy/policy.go:2111-2152 sha256:48e5293f2cc102e1f9594652dfb2ae9ecdea6e7fdbe38e652c6aebe2cdc85bf9
 -- cite: attestation/policy/step.go:557-562 sha256:351b4b76ec382062d9d27820da19248c21615a0b0b689b0a5cca2805348efffc
 -- cite: attestation/policy/policy.go:729-863 sha256:040f2ca90351d74b9ce1b0e9ed3ed88feebd53f9dbeca6820d918cae3ac4126b
@@ -182,7 +182,7 @@ theorem no_shadowing (ev : Evaluators) (s : Step) (c : Collection) (e : Expected
     gate ev s c ≠ .passed :=
   gate_fail_closed ev s c e he bad hbad (Or.inl hb)
 
--- cite: attestation/policy/policy.go:1901-2155 sha256:444cad6f27082cf8d4999e1da8179def169ec8345ab02b928b0724007463ef10
+-- cite: attestation/policy/policy.go:1901-2155 sha256:7195b997fb7f9dfd99a7e215e535fd9defd3963984458fa7917c7a3bf55710e2
 /-! ## External attestations (policy.go)
 
 The stock semantics. An external that sets childPolicyDigest or

@@ -328,6 +328,9 @@ func evaluateRegoInput(ctx context.Context, input interface{}, policies []RegoPo
 // The external-attestation context travels through the same map as steps
 // context under the reserved key externalAttestationsContextKey so callers
 // only pass one map; this helper lifts it out.
+// regoAttestationKey is where the predicate sits in a wrapped rego input.
+const regoAttestationKey = "attestation"
+
 func buildRegoInput(attestorData interface{}, stepContext []map[string]interface{}) interface{} {
 	if len(stepContext) == 0 || stepContext[0] == nil {
 		return attestorData
@@ -341,6 +344,11 @@ func buildRegoInput(attestorData interface{}, stepContext []map[string]interface
 	// visible. Behavior is unchanged.
 	log.Warn("cross-step rego input shape active; legacy modules referencing top-level input fields (e.g. input.name) will silently not match (#6266)")
 	stepsData, externalData, collectionData := splitStepAndExternalContext(stepContext[0])
+	if signers, ok := stepContext[0][signersContextKey]; ok {
+		// An external's own input: the predicate and the verified signers,
+		// nothing else. Engine-owned, so a predicate key cannot stand in.
+		return map[string]interface{}{regoAttestationKey: attestorData, "signers": signers}
+	}
 	wrapped := map[string]interface{}{
 		"attestation": attestorData,
 		"steps":       stepsData,
@@ -368,7 +376,7 @@ func splitStepAndExternalContext(ctx map[string]interface{}) (stepsData, externa
 			}
 			continue
 		}
-		if k == preparedStepsContextKey {
+		if k == preparedStepsContextKey || k == signersContextKey {
 			continue
 		}
 		if k == externalAttestationsContextKey {

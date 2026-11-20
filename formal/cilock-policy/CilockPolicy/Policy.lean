@@ -88,8 +88,9 @@ deriving DecidableEq, Repr
 /-- ExternalAttestation (`step.go`). CommitSubject (#10067) is not modelled,
   and neither are ChildPolicyDigest and TimestampConstraint (nested externals,
   where the newest admitted VSA decides; modelled in formal/cilock-evaluators
-  Nested.lean). Every external here sets none of them: the stock semantics.
-  -- cite: attestation/policy/step.go:158-201 sha256:5c97217a3f687a067d016a01294063001211dd0cf5bb5f52ba1685530dbdcefa
+  Nested.lean). Every external here sets none of them, nor signerInput (which only adds the verified
+  signers to the rego input): the stock semantics.
+  -- cite: attestation/policy/step.go:158-201 sha256:89216642d78699cc4101a11f8aeae8f0ac69358bb31c93e10e300bde51ba46ac
 -/
 structure External where
   name          : String

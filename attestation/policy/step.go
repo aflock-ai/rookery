@@ -198,6 +198,15 @@ type ExternalAttestation struct {
 	// refused before any policy runs (vsa_verdict.go): cilock signs FAILED
 	// VSAs too, so a signature alone says nothing about the verdict.
 	AdmitFailedVerdicts bool `json:"admitFailedVerdicts,omitempty" jsonschema:"title=Admit Failed Verdicts,description=When true a verification summary whose verificationResult is not PASSED reaches this external's Rego and AI policies; by default it is refused"`
+
+	// SignerInput hands this external's Rego the verified signer beside the
+	// predicate. The input becomes {attestation, signers}: input.attestation is
+	// the bare predicate and input.signers lists what the engine read off each
+	// functionary-matched verifier (signerFacts). A predicate is whatever its
+	// signer wrote, so a rule that must tell a person at aal2 from an agent
+	// cannot read it there; it reads it from the certificate the functionary
+	// check accepted. Off (the default) keeps the bare-predicate input.
+	SignerInput bool `json:"signerInput,omitempty" jsonschema:"title=Signer Input,description=When true the external's Rego input is {attestation, signers}: the bare predicate plus the verified facts (emails, uris, assurance level) of each functionary-matched signer"`
 }
 
 // UnmarshalJSON applies the documented default for Required: when the "required"

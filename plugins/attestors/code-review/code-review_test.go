@@ -127,3 +127,73 @@ func TestAttestNeedsAResultFile(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no result file")
 }
+
+// A person's approval (docs/design/planned/review-human-approval.md): the same
+// predicate type, with an approval block instead of the worker's configuration.
+// What makes it a person's is the certificate that signs it, which the policy
+// reads; the attestor only records the shape.
+func humanResult(mut func(map[string]any)) []byte {
+	m := map[string]any{
+		"head": strings.Repeat("a", 40), "verdict": "APPROVED", "severity": "clean", "scope": "full",
+		"approval":   map[string]any{"kind": "review", "reason": "read the diff; the finding is a false positive"},
+		"finishedAt": 1790874709,
+	}
+	if mut != nil {
+		mut(m)
+	}
+	b, _ := json.Marshal(m)
+	return b
+}
+
+func TestLoadRecordsAPersonsApproval(t *testing.T) {
+	a := New()
+	require.NoError(t, a.Load(humanResult(nil)))
+	require.NotNil(t, a.Approval)
+	assert.Equal(t, "review", a.Approval.Kind)
+	assert.Equal(t, "read the diff; the finding is a false positive", a.Approval.Reason)
+	assert.Equal(t, "APPROVED", a.Verdict)
+	assert.Equal(t, "2026-10-01T17:11:49Z", a.TimeVerified)
+	head := strings.Repeat("a", 40)
+	subjects := a.Subjects()
+	require.Len(t, subjects, 1)
+	assert.Equal(t, head, subjects["https://aflock.ai/attestations/code-review/v0.1/commithash:"+head][cryptoutil.DigestValue{Hash: crypto.SHA1}],
+		"the approval is bound to the exact head like a worker's review")
+	assert.True(t, a.Export())
+}
+
+func TestLoadAPersonsBypassIsRecorded(t *testing.T) {
+	a := New()
+	require.NoError(t, a.Load(humanResult(func(m map[string]any) {
+		m["approval"] = map[string]any{"kind": "bypass", "reason": "the review worker is down and this is a hotfix"}
+		m["scope"] = "none"
+	})))
+	assert.Equal(t, "bypass", a.Approval.Kind)
+	assert.Equal(t, "none", a.Scope)
+}
+
+func TestLoadRefusesAnApprovalThatCannotDescribeOne(t *testing.T) {
+	for name, mut := range map[string]func(map[string]any){
+		"unknown kind":     func(m map[string]any) { m["approval"] = map[string]any{"kind": "stamp", "reason": "r"} },
+		"no reason":        func(m map[string]any) { m["approval"] = map[string]any{"kind": "review"} },
+		"blank reason":     func(m map[string]any) { m["approval"] = map[string]any{"kind": "review", "reason": "   "} },
+		"approval not obj": func(m map[string]any) { m["approval"] = "yes" },
+		"head not a sha":   func(m map[string]any) { m["head"] = "HEAD" },
+		"no head":          func(m map[string]any) { delete(m, "head") },
+		"no verdict":       func(m map[string]any) { delete(m, "verdict") },
+		"no severity":      func(m map[string]any) { delete(m, "severity") },
+		"no finishedAt":    func(m map[string]any) { delete(m, "finishedAt") },
+		"bad verdict":      func(m map[string]any) { m["verdict"] = "LGTM" },
+		"unknown field":    func(m map[string]any) { m["approvedBy"] = "cole@example.com" },
+		"base not a sha":   func(m map[string]any) { m["base"] = "main" },
+	} {
+		assert.Error(t, New().Load(humanResult(mut)), name)
+	}
+}
+
+// The approval shape is chosen by the presence of the block, so a worker's
+// result that carries one is held to the person's shape: the configuration,
+// execution and session fields it carries are unknown there and refused.
+func TestAnApprovalDoesNotWeakenTheWorkerShape(t *testing.T) {
+	assert.Error(t, New().Load(result(func(m map[string]any) { m["approval"] = map[string]any{"kind": "review", "reason": "x"} })),
+		"a worker result with an approval block carries fields the person's shape does not know")
+}

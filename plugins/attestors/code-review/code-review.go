@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/aflock-ai/rookery/attestation"
@@ -120,6 +121,23 @@ type Requester struct {
 	Session string `json:"session"`
 }
 
+// Approval marks a result as a person's approval of the head, not a worker's
+// review (docs/design/planned/review-human-approval.md). Kind is review (the
+// person read the diff) or bypass (the person accepted the commit without a
+// review). The signer's certificate, not this block, says who the person is.
+type Approval struct {
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+}
+
+// approvalKey is the top-level member that marks a result as a person's approval.
+const approvalKey = "approval"
+
+const (
+	ApprovalReview = "review"
+	ApprovalBypass = "bypass"
+)
+
 // Attestor is the predicate. Its exported fields are the runner's result,
 // copied field for field once validated.
 type Attestor struct {
@@ -143,6 +161,9 @@ type Attestor struct {
 	StartedAt        int64          `json:"startedAt"`
 	FinishedAt       int64          `json:"finishedAt"`
 	Phases           map[string]int `json:"phases"`
+	// Approval is set only on a person's approval, which carries no worker
+	// configuration, execution or sessions.
+	Approval *Approval `json:"approval,omitempty"`
 	// TimeVerified is FinishedAt as RFC 3339: the signed time a gate orders
 	// attestations for one head by (the newest decides; attestation/policy
 	// external_latest.go reads predicate.timeVerified). It is derived from
@@ -212,6 +233,14 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error {
 // review. The checks are the predicate's shape, not the policy's verdict:
 // an INCOMPLETE or CHANGES_REQUESTED result is recorded as it is.
 func (a *Attestor) Load(raw []byte) error {
+	// A person's approval has its own shape, chosen by the presence of the
+	// approval key; a worker result is held to the worker's.
+	var probe map[string]json.RawMessage
+	if json.Unmarshal(raw, &probe) == nil {
+		if _, ok := probe[approvalKey]; ok {
+			return a.loadApproval(raw)
+		}
+	}
 	// A field the attestor does not know is refused, never dropped: the
 	// signed predicate is the runner's result field for field.
 	var r Attestor
@@ -227,6 +256,95 @@ func (a *Attestor) Load(raw []byte) error {
 	flag := a.resultFlag
 	*a = r
 	a.resultFlag = flag
+	return nil
+}
+
+// approvalFields are the top-level members a person's approval may carry.
+var approvalFields = map[string]bool{
+	"head": true, "base": true, "verdict": true, "severity": true, "scope": true,
+	approvalKey: true, "startedAt": true, "finishedAt": true,
+}
+
+// approvalRequiredFields are what a person's approval must state.
+var approvalRequiredFields = [][]string{
+	{"head"}, {"verdict"}, {"severity"}, {"scope"}, {approvalKey, "kind"}, {approvalKey, "reason"}, {"finishedAt"},
+}
+
+// loadApproval reads a person's approval. The worker's configuration,
+// execution and session fields are absent by design; the unknown-field refusal
+// is the same, so a result cannot smuggle a claim the policy would not read.
+func (a *Attestor) loadApproval(raw []byte) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return fmt.Errorf("result is not a code-review approval: %w", err)
+	}
+	for k := range keys {
+		if !approvalFields[k] {
+			return fmt.Errorf("approval field %q is not one a person's approval carries (a worker's configuration, execution and sessions are not claimed by a person)", k)
+		}
+	}
+	for _, path := range approvalRequiredFields {
+		if err := requirePath(raw, path); err != nil {
+			return err
+		}
+	}
+	var r Attestor
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil {
+		return fmt.Errorf("result is not a code-review approval: %w", err)
+	}
+	if err := r.approvalShape(); err != nil {
+		return err
+	}
+	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
+	flag := a.resultFlag
+	*a = r
+	a.resultFlag = flag
+	return nil
+}
+
+// requirePath refuses a result whose member at path is absent or null.
+func requirePath(raw []byte, path []string) error {
+	cur := raw
+	for i, key := range path {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(cur, &obj); err != nil || obj == nil {
+			return fmt.Errorf("approval field %s is not an object", strings.Join(path[:i], "."))
+		}
+		v, ok := obj[key]
+		if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return fmt.Errorf("approval field %s is missing or null", strings.Join(path[:i+1], "."))
+		}
+		cur = v
+	}
+	return nil
+}
+
+// approvalShape is the person's-approval counterpart of shape.
+func (r *Attestor) approvalShape() error {
+	if r.Approval == nil {
+		return errors.New("approval is not an object")
+	}
+	checks := []struct {
+		bad bool
+		msg string
+	}{
+		{!shaRe.MatchString(r.Head), "head is not a 40-hex commit"},
+		{r.Base != "" && !shaRe.MatchString(r.Base), "base is not a 40-hex commit"},
+		{r.Verdict != VerdictApproved && r.Verdict != VerdictChangesRequested,
+			fmt.Sprintf("an approval's verdict %q is not APPROVED or CHANGES_REQUESTED", r.Verdict)},
+		{r.Severity == "", "severity is empty"},
+		{r.Approval.Kind != ApprovalReview && r.Approval.Kind != ApprovalBypass,
+			fmt.Sprintf("approval.kind %q is not review or bypass", r.Approval.Kind)},
+		{strings.TrimSpace(r.Approval.Reason) == "", "approval.reason is blank"},
+		{r.FinishedAt <= 0, "finishedAt is not a unix time"},
+	}
+	for _, c := range checks {
+		if c.bad {
+			return errors.New(c.msg)
+		}
+	}
 	return nil
 }
 
