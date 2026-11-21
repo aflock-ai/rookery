@@ -47,7 +47,8 @@ type mockVault struct {
 
 func newMockVault(t *testing.T, keyType string) *mockVault {
 	t.Helper()
-	m := &mockVault{keyType: keyType, signature: "vault:v1:fakesig"}
+	// Transit answers vault:v<version>:<base64 signature>; base64("fakesig").
+	m := &mockVault{keyType: keyType, signature: "vault:v1:ZmFrZXNpZw=="}
 
 	mux := http.NewServeMux()
 
@@ -140,7 +141,7 @@ func TestSign_ECDSA_OmitsSignatureAlgorithm(t *testing.T) {
 			if err != nil {
 				t.Fatalf("sign returned error: %v", err)
 			}
-			if string(sig) != "vault:v1:fakesig" {
+			if string(sig) != "fakesig" {
 				t.Fatalf("unexpected signature: %q", sig)
 			}
 
@@ -295,5 +296,78 @@ func TestDiscoverKeyType_VaultError(t *testing.T) {
 
 	if _, err := c.sign(context.Background(), []byte("12345678901234567890123456789012"), crypto.SHA256); err == nil {
 		t.Errorf("expected sign to fail when key metadata lookup fails")
+	}
+}
+
+// Transit returns a signature in its wire form, vault:v<version>:<base64>.
+// The signer must hand back the raw signature bytes: a DSSE envelope carrying
+// the wire form verifies under no public key, so offline verification against
+// the functionary key fails. A reply that is not in the wire form is refused.
+func TestSign_ReturnsRawSignatureNotVaultWireForm(t *testing.T) {
+	m := newMockVault(t, "ecdsa-p256")
+	c := newTestClient(t, m)
+	sig, err := c.sign(context.Background(), []byte("12345678901234567890123456789012"), crypto.SHA256)
+	if err != nil {
+		t.Fatalf("sign returned error: %v", err)
+	}
+	if string(sig) != "fakesig" {
+		t.Fatalf("sign must decode vault:v1:<base64>; got %q", sig)
+	}
+
+	for _, bad := range []string{"fakesig", "vault:v1:not base64!", "vault:vX:ZmFrZXNpZw==", "vault:v1:"} {
+		m.mu.Lock()
+		m.signature = bad
+		m.mu.Unlock()
+		if _, err := c.sign(context.Background(), []byte("12345678901234567890123456789012"), crypto.SHA256); err == nil {
+			t.Errorf("sign accepted a signature not in Transit's wire form: %q", bad)
+		}
+	}
+}
+
+// verify takes the raw signature an envelope carries and sends Transit its
+// wire form, naming the configured key version or, with none, the key's
+// latest version. A signature already in the wire form passes through.
+func TestVerify_SendsRawSignatureInVaultWireForm(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version int32
+		sig     string
+		want    string
+	}{
+		{name: "configured version", version: 3, sig: "fakesig", want: "vault:v3:ZmFrZXNpZw=="},
+		{name: "latest version", version: 0, sig: "fakesig", want: "vault:v1:ZmFrZXNpZw=="},
+		{name: "wire form passes through", version: 1, sig: "vault:v1:ZmFrZXNpZw==", want: "vault:v1:ZmFrZXNpZw=="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMockVault(t, "ecdsa-p256")
+			c := newTestClient(t, m)
+			c.keyVersion = tc.version
+			if err := c.verify(context.Background(), bytes.NewReader([]byte("hello")), []byte(tc.sig), crypto.SHA256); err != nil {
+				t.Fatalf("verify returned error: %v", err)
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if got := m.verifyReq["signature"]; got != tc.want {
+				t.Errorf("verify sent signature %v, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A verifier pinned to one key version refuses a signature in wire form from
+// another version, without asking Vault: Vault would accept any version of the
+// key, and the pin says which versions the policy trusts.
+func TestVerify_PinnedVersionRefusesWireFormFromAnotherVersion(t *testing.T) {
+	m := newMockVault(t, "ecdsa-p256")
+	c := newTestClient(t, m)
+	c.keyVersion = 3
+	err := c.verify(context.Background(), bytes.NewReader([]byte("hello")), []byte("vault:v1:ZmFrZXNpZw=="), crypto.SHA256)
+	if err == nil {
+		t.Fatal("verify accepted a v1 signature under a verifier pinned to v3")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.verifyReq != nil {
+		t.Errorf("Vault was asked to verify a signature the pin excludes: %v", m.verifyReq)
 	}
 }

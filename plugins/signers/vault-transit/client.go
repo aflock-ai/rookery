@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +54,10 @@ var (
 	referenceRegex = regexp.MustCompile(`^hashivault://(?P<path>\w(([\w-.]+)?\w)?)$`)
 )
 
+// signatureWireRegex is Transit's signature encoding,
+// vault:v<key version>:<base64 signature>.
+var signatureWireRegex = regexp.MustCompile(`^vault:v([0-9]+):([A-Za-z0-9+/]+={0,2})$`)
+
 func ValidReference(ref string) error {
 	if !referenceRegex.MatchString(ref) {
 		return errReference
@@ -79,6 +84,16 @@ type client struct {
 	keyTypeOnce sync.Once
 	keyType     string
 	keyTypeErr  error
+	// pinnedVersion is the one key version this client signs with and
+	// publishes the public key of: the configured version, else the key's
+	// latest_version at discovery. Pinned so a rotation while the process
+	// runs cannot leave the signature and the public key on two versions.
+	pinnedVersion int64
+	// versions are the key versions the discovery read listed, newest
+	// first. A signature without a version (the raw bytes sign returns) is
+	// checked against each until Vault accepts one, so a signature made
+	// before a rotation still verifies through Vault after it.
+	versions []int64
 }
 
 // transitPathRegex validates the transit secrets engine path. Only allows
@@ -141,32 +156,62 @@ func newClient(ctx context.Context, opts *clientOptions) (*client, error) {
 // so we only make one extra round-trip per process. Used to pick the correct
 // signature_algorithm parameter for sign/verify.
 func (c *client) discoverKeyType(ctx context.Context) (string, error) {
-	c.keyTypeOnce.Do(func() {
-		resp, err := c.client.Logical().ReadWithContext(
-			ctx,
-			fmt.Sprintf("/%v/keys/%v", c.transitSecretsEnginePath, c.keyPath),
-		)
-		if err != nil {
-			c.keyTypeErr = fmt.Errorf("could not read key type: %w", err)
-			return
-		}
-		if resp == nil || resp.Data == nil {
-			c.keyTypeErr = fmt.Errorf("empty response from vault keys read")
-			return
-		}
-		t, ok := resp.Data["type"]
-		if !ok {
-			c.keyTypeErr = fmt.Errorf("no type in key response")
-			return
-		}
-		ts, ok := t.(string)
-		if !ok {
-			c.keyTypeErr = fmt.Errorf("unexpected type value in key response: %T", t)
-			return
-		}
-		c.keyType = ts
-	})
+	c.keyTypeOnce.Do(func() { c.keyTypeErr = c.loadKey(ctx) })
 	return c.keyType, c.keyTypeErr
+}
+
+// loadKey reads the key once and records its type, its versions and the
+// version every sign and verify of this process uses.
+func (c *client) loadKey(ctx context.Context) error {
+	resp, err := c.client.Logical().ReadWithContext(
+		ctx,
+		fmt.Sprintf("/%v/keys/%v", c.transitSecretsEnginePath, c.keyPath),
+	)
+	if err != nil {
+		return fmt.Errorf("could not read key type: %w", err)
+	}
+	if resp == nil || resp.Data == nil {
+		return fmt.Errorf("empty response from vault keys read")
+	}
+	t, ok := resp.Data["type"]
+	if !ok {
+		return fmt.Errorf("no type in key response")
+	}
+	ts, ok := t.(string)
+	if !ok {
+		return fmt.Errorf("unexpected type value in key response: %T", t)
+	}
+	c.keyType = ts
+	var latest int64
+	if n, ok := resp.Data["latest_version"].(json.Number); ok {
+		latest, _ = n.Int64()
+	}
+	c.versions = keyVersions(resp.Data["keys"])
+	c.pinnedVersion = int64(c.keyVersion)
+	if c.pinnedVersion == 0 {
+		c.pinnedVersion = latest
+	}
+	if c.pinnedVersion <= 0 {
+		return fmt.Errorf("key %s has no version to sign with: none configured and no latest_version in the key response", c.keyPath)
+	}
+	return nil
+}
+
+// keyVersions lists the positive version numbers of a key read's "keys" map,
+// newest first.
+func keyVersions(raw any) []int64 {
+	keys, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	var versions []int64
+	for k := range keys {
+		if v, err := strconv.ParseInt(k, 10, 64); err == nil && v > 0 {
+			versions = append(versions, v)
+		}
+	}
+	sort.Slice(versions, func(i, j int) bool { return versions[i] > versions[j] })
+	return versions
 }
 
 // signatureAlgorithmFor returns the Vault Transit signature_algorithm value
@@ -199,7 +244,7 @@ func (c *client) sign(ctx context.Context, digest []byte, hashFunc crypto.Hash) 
 	payload := map[string]interface{}{
 		"input":       base64.StdEncoding.Strict().EncodeToString(digest),
 		"prehashed":   true,
-		"key_version": c.keyVersion,
+		"key_version": c.pinnedVersion,
 	}
 	if algo, send := signatureAlgorithmFor(keyType); send {
 		payload["signature_algorithm"] = algo
@@ -226,7 +271,24 @@ func (c *client) sign(ctx context.Context, digest []byte, hashFunc crypto.Hash) 
 		return nil, fmt.Errorf("invalid signature in response")
 	}
 
-	return []byte(sigStr), nil
+	// Transit answers vault:v<version>:<base64>. The envelope must carry the
+	// signature bytes themselves, the ones the key's public key verifies;
+	// the wire form verifies under no key.
+	m := signatureWireRegex.FindStringSubmatch(sigStr)
+	if m == nil {
+		return nil, fmt.Errorf("signature from vault is not in the form vault:v<version>:<base64>")
+	}
+	// The public key this signer publishes is the pinned version's; a
+	// signature by any other version would not verify under it.
+	if m[1] != strconv.FormatInt(c.pinnedVersion, 10) {
+		return nil, fmt.Errorf("vault signed with key version %s, not the pinned version %d", m[1], c.pinnedVersion)
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(m[2])
+	if err != nil {
+		return nil, fmt.Errorf("could not decode signature from vault: %w", err)
+	}
+
+	return raw, nil
 }
 
 func (c *client) verify(ctx context.Context, r io.Reader, sig []byte, hashFunc crypto.Hash) error {
@@ -245,9 +307,56 @@ func (c *client) verify(ctx context.Context, r io.Reader, sig []byte, hashFunc c
 		return err
 	}
 
+	// sign returns the raw signature; Transit verifies only its wire form,
+	// which names a key version. A signature already in the wire form is
+	// sent as it is. Otherwise the configured version is the only candidate;
+	// with none configured the signing version is not recorded, so every
+	// version the key lists is tried, newest first, until Vault accepts one.
+	candidates, err := c.verifyCandidates(sig)
+	if err != nil {
+		return err
+	}
+
+	var lastErr error
+	for _, wire := range candidates {
+		err := c.verifyWire(ctx, digest, wire, keyType, hashStr)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+	}
+	return lastErr
+}
+
+// verifyCandidates lists the wire-form signatures to offer Vault for sig.
+func (c *client) verifyCandidates(sig []byte) ([]string, error) {
+	if m := signatureWireRegex.FindStringSubmatch(string(sig)); m != nil {
+		// A pinned verifier accepts only its own version: Vault would accept
+		// a valid signature from any version of the key, and the pin is what
+		// says which versions the policy trusts.
+		if c.keyVersion > 0 && m[1] != strconv.Itoa(int(c.keyVersion)) {
+			return nil, fmt.Errorf("signature is from key version %s, but this verifier is pinned to version %d", m[1], c.keyVersion)
+		}
+		return []string{string(sig)}, nil
+	}
+	versions := c.versions
+	if c.keyVersion > 0 {
+		versions = []int64{int64(c.keyVersion)}
+	} else if len(versions) == 0 {
+		versions = []int64{c.pinnedVersion}
+	}
+	candidates := make([]string, 0, len(versions))
+	for _, v := range versions {
+		candidates = append(candidates, fmt.Sprintf("vault:v%d:%s", v, base64.StdEncoding.EncodeToString(sig)))
+	}
+	return candidates, nil
+}
+
+// verifyWire asks Vault to verify one wire-form signature over digest.
+func (c *client) verifyWire(ctx context.Context, digest []byte, wire, keyType, hashStr string) error {
 	payload := map[string]interface{}{
 		"input":     base64.StdEncoding.Strict().EncodeToString(digest),
-		"signature": string(sig),
+		"signature": wire,
 		"prehashed": true,
 	}
 	if algo, send := signatureAlgorithmFor(keyType); send {
@@ -286,6 +395,11 @@ func (c *client) verify(ctx context.Context, r io.Reader, sig []byte, hashFunc c
 }
 
 func (c *client) getPublicKeyBytes(ctx context.Context) ([]byte, error) {
+	// The version is pinned by discovery, the same one sign uses, so the
+	// public key and the signatures always name one key version.
+	if _, err := c.discoverKeyType(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := c.client.Logical().ReadWithContext(
 		ctx,
 		fmt.Sprintf("/%v/keys/%v", c.transitSecretsEnginePath, c.keyPath),
@@ -299,20 +413,7 @@ func (c *client) getPublicKeyBytes(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("empty response from vault keys read")
 	}
 
-	keyVersion := strconv.FormatInt(int64(c.keyVersion), 10)
-	if keyVersion == "0" {
-		latestVersion, ok := resp.Data["latest_version"]
-		if !ok {
-			return nil, fmt.Errorf("latest key version not in response")
-		}
-
-		latestVersionNum, ok := latestVersion.(json.Number)
-		if !ok {
-			return nil, fmt.Errorf("latest version not a number")
-		}
-
-		keyVersion = latestVersionNum.String()
-	}
+	keyVersion := strconv.FormatInt(c.pinnedVersion, 10)
 
 	keys, ok := resp.Data["keys"]
 	if !ok {

@@ -136,14 +136,50 @@ Derived from `platform-url` if not explicitly set.
 | `certificate` | (none) | Path to signing certificate. |
 | `intermediates` | (none) | Comma-separated paths to intermediate certificates. |
 
-### KMS signer
+### KMS signer (AWS KMS)
 
-The key reference's scheme picks the provider. The Action links the AWS KMS provider only, so a `gcpkms://`, `azurekms://` or `hashivault://` reference fails the step before the wrapped command runs. AWS credentials come from the AWS SDK default chain: run [`aws-actions/configure-aws-credentials`](https://github.com/aws-actions/configure-aws-credentials) with GitHub OIDC and an IAM role allowed `kms:Sign`, `kms:GetPublicKey` and `kms:DescribeKey` on the key. The Action reads no AWS secret itself, and `AWS_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_KMS`) points it at a VPC endpoint or LocalStack. With `enable-sigstore` left `true` the envelope carries a Fulcio signature as well; set it to `false` to sign with the KMS key alone. The policy functionary is the key's public key (`aws kms get-public-key`, as PEM).
+The key reference's scheme picks the provider. The Action links the AWS KMS and Vault Transit providers, so a `gcpkms://` or `azurekms://` reference fails the step before the wrapped command runs. AWS credentials come from the AWS SDK default chain: run [`aws-actions/configure-aws-credentials`](https://github.com/aws-actions/configure-aws-credentials) with GitHub OIDC and an IAM role allowed `kms:Sign`, `kms:GetPublicKey` and `kms:DescribeKey` on the key. The Action reads no AWS secret itself, and `AWS_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_KMS`) points it at a VPC endpoint or LocalStack. With `enable-sigstore` left `true` the envelope carries a Fulcio signature as well; set it to `false` to sign with the KMS key alone. The policy functionary is the key's public key (`aws kms get-public-key`, as PEM).
 
 | Input | Default | Description |
 |---|---|---|
 | `kms-ref` | (none) | Key reference, e.g. `awskms:///alias/my-key` or `awskms:///arn:aws:kms:…:key/…`. |
 | `kms-aws-profile` | (none) | AWS shared-config profile. Empty uses the SDK default chain. |
+
+### Vault Transit signer
+
+`kms-ref: hashivault://<key>` signs with a HashiCorp Vault Transit key; the private key never leaves Vault. A key the token cannot read fails the step before the wrapped command runs: the Action reads the key's public key while it builds the signer.
+
+The Action has no Vault login of its own and takes no token input. Log in first with [`hashicorp/vault-action`](https://github.com/hashicorp/vault-action) using `method: jwt` and `exportToken: true`: it exchanges the job's GitHub OIDC token for a Vault token and exports `VAULT_TOKEN`, which the signer reads. Bind the Vault JWT role to `bound_audiences` and to `bound_claims` on `repository` and `job_workflow_ref`, so only that workflow can sign, and give its policy `update` on `transit/sign/<key>/sha2-256` and `read` on `transit/keys/<key>` only (with `vault-transit-path` set, replace `transit` with that mount). The signer always posts its SHA-256 digest to the hash-suffixed path, and Vault's exact-path grant on `transit/sign/<key>` does not cover it: signing would fail with 403. With `enable-sigstore` left `true` the envelope carries a Fulcio signature as well; set it to `false` to sign with the Vault key alone. Each run signs with one key version, the latest when the step starts, and the policy functionary is that version's public key (`vault read transit/keys/<key>`, the version's `public_key`). After a key rotation, add the new version's public key to the policy. The `id-token: write` permission the login needs also lets the Action authenticate to the platform, which then requires a product binding; with no platform product, set `platform-binding: skip`.
+
+**Signature format.** Envelopes signed through `hashivault://` by earlier cilock releases carried Vault's own wire string (`vault:v1:...`) as the signature, which no public key verifies, so only a round trip to Vault's verify endpoint could check them. Signing now stores the raw DER signature, and `cilock verify` with the key's public key as functionary passes offline. Envelopes already signed in the old form still verify, through Vault. The break runs the other way: a verifier built before this change that checks a new envelope through Vault's verify endpoint sends the raw signature unwrapped and Vault rejects it. Upgrade verifiers that use the Vault round trip before the signers move to this release, or verify offline.
+
+| Input | Default | Description |
+|---|---|---|
+| `kms-ref` | (none) | `hashivault://<key>`, the Transit key name. |
+| `vault-url` | `VAULT_ADDR` | Vault address. Set without a `hashivault://` `kms-ref`, it is refused. |
+| `vault-transit-path` | `transit` | Mount path of the Transit secrets engine. Set without a `hashivault://` `kms-ref`, it is refused. |
+
+```yaml
+permissions:
+  id-token: write   # the GitHub OIDC token vault-action exchanges
+  contents: read
+steps:
+  - uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
+    with:
+      url: https://vault.example.com:8200
+      method: jwt
+      role: cilock-signing
+      jwtGithubAudience: https://vault.example.com
+      exportToken: true
+  - uses: aflock-ai/cilock-action@<40-hex commit>
+    with:
+      step: build
+      command: mvn -B clean install
+      kms-ref: hashivault://cilock-signing
+      vault-url: https://vault.example.com:8200
+      enable-sigstore: "false"
+      platform-binding: skip   # only when not attesting to a platform product
+```
 
 ### Timestamps
 
@@ -179,12 +215,12 @@ TSA URLs use HTTPS by default. `timestamp-allow-http: "true"` loosens the transp
 
 ### Declared but not supported
 
-The Action signs with Fulcio, a key file or AWS KMS, and it builds no binary. `action.yml` still declares the inputs below, so a value reaches the Action and is refused with an error naming the input. Releases before the refusal parsed them and silently ignored them.
+The Action signs with Fulcio, a key file, AWS KMS or Vault Transit, and it builds no binary. `action.yml` still declares the inputs below, so a value reaches the Action and is refused with an error naming the input and never its value. Releases before the refusal parsed them and silently ignored them.
 
 | Input | Use instead |
 |---|---|
+| `vault-token` | `hashicorp/vault-action` with `exportToken: true`; the signer reads `VAULT_TOKEN`. |
 | `kms-gcp-credentials-file` | The `cilock` CLI with a GCP KMS signer. |
-| `vault-url`, `vault-token` | The `cilock` CLI with a Vault signer. |
 | `attestor-sbom-export`, `attestor-slsa-export` (`true`) | The `cilock` CLI. Their `false` default is accepted. |
 | `builder-manifest`, `builder-preset` | Build a `cilock-action` binary with [rookery-builder](../ecosystem/rookery.md) and pass `cilock-binary-url`. |
 
