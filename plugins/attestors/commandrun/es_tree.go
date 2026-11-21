@@ -580,7 +580,7 @@ func (s *esState) recordExecHash(r *esRecord, job esHashJob, res esHashResult) {
 		// write-protected across the measurement.
 		downgrade = ExeDigestDowngradeUnprotected
 	}
-	r.info.setExeDigest(res.Digest, ExeDigestSourcePathHash, downgrade)
+	r.info.setExeDigest(res.Digest, ExeDigestSourcePathHash, downgrade, execImage{})
 }
 
 // readGap records a read the hasher could not bind to the bytes the event

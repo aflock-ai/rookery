@@ -2843,7 +2843,7 @@ func (p *ptraceContext) beginImageMeasurement(procInfo *ProcessInfo, program str
 	// this pid recorded describes an image that is gone. Drop it WITH its
 	// label before measuring the new one. The eBPF backend has always done
 	// this; the ptrace backend did not.
-	procInfo.setExeDigest(nil, "", "")
+	procInfo.setExeDigest(nil, "", "", execImage{})
 
 	// The program pair belongs to the previous exec for exactly the same
 	// reason, and it is reset UNCONDITIONALLY -- including when program is
@@ -2862,8 +2862,9 @@ func (p *ptraceContext) beginImageMeasurement(procInfo *ProcessInfo, program str
 // imageMeasurement is what hashing an exec'd image produced, before it is
 // written to a record.
 type imageMeasurement struct {
-	exe     cryptoutil.DigestSet // the mapped image, nil unless proven
-	program cryptoutil.DigestSet // the program path's bytes, nil if unreadable
+	exe      cryptoutil.DigestSet // the mapped image, nil unless proven
+	exeImage execImage            // the descriptor exe was hashed through: its fstat and its path
+	program  cryptoutil.DigestSet // the program path's bytes, nil if unreadable
 }
 
 // measureImage hashes the exec'd image and the program path. It reads no
@@ -2896,6 +2897,14 @@ func (p *ptraceContext) measureImage(pin *os.File, exeLocation, program string) 
 	} else if d, info, ok := p.provenMappedImageInfo(exeLocation, stillMapping(exeLocation)); ok {
 		m.exe, exeInfo = d, info
 	}
+	if m.exe != nil {
+		if id, ok := identityFromInfo(exeInfo); ok {
+			m.exeImage.id = id
+		}
+		if pin != nil {
+			m.exeImage.path = descriptorPath(pin)
+		}
+	}
 	if program == "" {
 		return m
 	}
@@ -2925,7 +2934,7 @@ func (p *ptraceContext) measureImage(pin *os.File, exeLocation, program string) 
 // applyImageMeasurement writes a measurement to the record, with the labels.
 func (p *ptraceContext) applyImageMeasurement(procInfo *ProcessInfo, program string, m imageMeasurement) {
 	if m.exe != nil {
-		procInfo.setExeDigest(m.exe, ExeDigestSourceMappedImage, "")
+		procInfo.setExeDigest(m.exe, ExeDigestSourceMappedImage, "", m.exeImage)
 	}
 	if program != "" {
 		procInfo.setProgram(program, m.program)
@@ -2937,7 +2946,7 @@ func (p *ptraceContext) applyImageMeasurement(procInfo *ProcessInfo, program str
 	// but the downgrade carries more: it tells a verifier the producer looked,
 	// could not prove the claim, and said so.
 	if procInfo.ExeDigest == nil && procInfo.ProgramDigest != nil {
-		procInfo.setExeDigest(procInfo.ProgramDigest, ExeDigestSourcePathHash, ExeDigestDowngradeUnprotected)
+		procInfo.setExeDigest(procInfo.ProgramDigest, ExeDigestSourcePathHash, ExeDigestDowngradeUnprotected, execImage{})
 	}
 }
 
@@ -5007,4 +5016,15 @@ func (p *ptraceContext) extractTLSSNI(pid int, bufPtr uintptr, bufLen int) strin
 	}
 
 	return ""
+}
+
+// descriptorPath is the path the kernel gives the file f holds open (its
+// /proc/self/fd link, every symlink resolved), "" when it has none: a read
+// error, a relative answer, or a file unlinked since.
+func descriptorPath(f *os.File) string {
+	p, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd()))
+	if err != nil || !strings.HasPrefix(p, "/") || strings.HasSuffix(p, " (deleted)") {
+		return ""
+	}
+	return p
 }

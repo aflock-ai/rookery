@@ -819,7 +819,7 @@ func TestMeasureExecutedImage_ASecondExecNeverInheritsTheFirstsDigest(t *testing
 	if !ok {
 		t.Fatal("setup: could not hash the first image")
 	}
-	procInfo.setExeDigest(firstDigest, ExeDigestSourceMappedImage, "")
+	procInfo.setExeDigest(firstDigest, ExeDigestSourceMappedImage, "", execImage{})
 	procInfo.setProgram(firstImage, firstDigest)
 
 	// Exec 2: a different program, and an exe path that cannot be measured.
@@ -947,7 +947,7 @@ func TestMeasureExecutedImage_UnreadableArgvNeverInheritsThePreviousProgram(t *t
 		t.Fatal("setup: could not hash the previous program")
 	}
 	procInfo.setProgram(previous, previousDigest)
-	procInfo.setExeDigest(previousDigest, ExeDigestSourceMappedImage, "")
+	procInfo.setExeDigest(previousDigest, ExeDigestSourceMappedImage, "", execImage{})
 
 	// The next exec: argv[0] could not be read (program ""), and the image
 	// cannot be measured either.

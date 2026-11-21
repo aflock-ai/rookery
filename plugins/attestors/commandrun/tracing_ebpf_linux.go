@@ -1468,6 +1468,10 @@ type execProgramHash struct {
 	// descriptor N) is not the program: kpath, checked against the same
 	// identity, names and hashes it instead.
 	kpath string
+	// imagePath is the kernel's d_path of the image at the exec, whatever
+	// name the caller used; "" when the event carries none or the image has
+	// no name. It goes with a mapped-image digest (execImage).
+	imagePath string
 }
 
 // digest is the digest the job records and the name it is recorded under:
@@ -1582,7 +1586,7 @@ func (j *execProgramHash) run(pctx *ptraceContext) {
 	//   filesystem is not one the kernel serves, or the kernel is 6.11/6.12.
 	if j.rec.ExeDigest == nil && d != nil {
 		src, reason := j.exeLabel(h, execRealtime(j.execMono, pctx.suspendBase))
-		j.rec.setExeDigest(d, src, reason)
+		j.rec.setExeDigest(d, src, reason, execImage{id: h.id, path: j.imagePath})
 	}
 }
 
@@ -1624,7 +1628,7 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 	// this pid recorded describe an image that is gone. Reset them, as the
 	// ptrace backend does per SYS_EXECVE, so a record describes the pid's
 	// latest exec rather than accumulating across execs.
-	procInfo.setExeDigest(nil, "", "")
+	procInfo.setExeDigest(nil, "", "", execImage{})
 	// Program and its digest are cleared as a PAIR. Clearing only the digest
 	// would leave the previous exec's pathname standing beside no digest, and
 	// then beside the next digest computed — the split this pairing exists to
@@ -1654,6 +1658,9 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 			named: ev.ImageNamed, execMono: ev.TimestampNs,
 			kernel: kernelImageState{valid: ev.ImageStateValid, dev: ev.ImageDev, ino: ev.ImageIno,
 				ctimeSec: ev.ImageCtimeSec, ctimeNsec: int64(ev.ImageCtimeNsec), size: ev.ImageSize}}
+		if strings.HasPrefix(ev.KPath, "/") && !strings.HasSuffix(ev.KPath, " (deleted)") {
+			job.imagePath = ev.KPath
+		}
 		if name == ev.Filename && ev.KPath != name && strings.HasPrefix(ev.KPath, "/") && !strings.HasSuffix(ev.KPath, " (deleted)") {
 			job.kpath = ev.KPath
 		}
@@ -1680,7 +1687,7 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 	// hashed it. That digest has no kernel identity to bind to either, so it
 	// is labelled a path hash that is not kernel-bound.
 	if procInfo.ExeDigest == nil && procInfo.ProgramDigest != nil {
-		procInfo.setExeDigest(procInfo.ProgramDigest, ExeDigestSourcePathHash, ExeDigestDowngradeNotKernelBound)
+		procInfo.setExeDigest(procInfo.ProgramDigest, ExeDigestSourcePathHash, ExeDigestDowngradeNotKernelBound, execImage{})
 	}
 	return job
 }

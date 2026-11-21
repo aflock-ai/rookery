@@ -1051,7 +1051,7 @@ func (pi *ProcessInfo) setProgram(path string, digest cryptoutil.DigestSet) {
 //
 // It is also the per-exec RESET. execve replaces the pid's image outright, so
 // digests an earlier exec on this pid recorded describe an image that no
-// longer exists; setExeDigest(nil, "", "") at the top of an exec handler
+// longer exists; setExeDigest(nil, "", "", execImage{}) at the top of an exec handler
 // drops them as a unit.
 //
 // That reset was missing on the ptrace backend, and the leak it left is the
@@ -1062,12 +1062,20 @@ func (pi *ProcessInfo) setProgram(path string, digest cryptoutil.DigestSet) {
 // strongest label the attestor has. Clearing three fields at three call sites
 // by hand is what let that happen, so they move through here instead.
 //
-// Every assignment to ExeDigest, ExeDigestSource or ExeDigestDowngradeReason
-// goes through here.
-func (pi *ProcessInfo) setExeDigest(digest cryptoutil.DigestSet, source, downgradeReason string) {
+// image is the image digest measures, kept only beside a mapped-image label
+// (exeImage) and zeroed with every other one, so a reset or a downgrade never
+// leaves an earlier exec's image on the record.
+//
+// Every assignment to ExeDigest, ExeDigestSource, ExeDigestDowngradeReason or
+// exeImage goes through here.
+func (pi *ProcessInfo) setExeDigest(digest cryptoutil.DigestSet, source, downgradeReason string, image execImage) {
 	pi.ExeDigest = digest
 	pi.ExeDigestSource = source
 	pi.ExeDigestDowngradeReason = downgradeReason
+	pi.exeImage = execImage{}
+	if source == ExeDigestSourceMappedImage {
+		pi.exeImage = image
+	}
 }
 
 // openOrder is one open as the eBPF tracer saw it (ProcessInfo.openOrder).
@@ -1196,6 +1204,11 @@ type ProcessInfo struct {
 	// attested; it says which probe produced this record, which the
 	// trace-wide execCmdlinesUnread cannot (#16847).
 	execFromEntry bool
+
+	// exeImage is the image a mapped-image ExeDigest measures, as the exec saw
+	// it (execImage). Zero beside any other label. Not signed: it lets this
+	// attestor bind a later decision to what ran (setExeDigest).
+	exeImage execImage
 	// writtenInodes are the files (st_dev, st_ino, i_generation) a write path
 	// called by this process returned > 0 on, as the kernel resolved them for
 	// that call (eBPF), or through a descriptor pinned across the call
@@ -6057,4 +6070,15 @@ func RejectNonTracerBackend(name string) error {
 		return fmt.Errorf("tracer backend %q is not a command-run tracer: use --test-cache", name)
 	}
 	return nil
+}
+
+// execImage is an exec'd image as the exec saw it: its identity (device,
+// inode, change time, size) and its path with every symlink resolved. On
+// eBPF both come from the kernel's exec record (the identity proven equal
+// to the hashed descriptor's by execImageBound, the path the kernel's
+// d_path); on ptrace from the descriptor the image was hashed through (its
+// fstat, and its /proc/self/fd link). path is "" when the exec gave none.
+type execImage struct {
+	id   fileIdentity
+	path string
 }
