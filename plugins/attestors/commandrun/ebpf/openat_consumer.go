@@ -52,7 +52,6 @@ import (
 	"github.com/cilium/ebpf/features"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
-	"github.com/cilium/ebpf/rlimit"
 	"golang.org/x/sys/unix"
 )
 
@@ -619,7 +618,7 @@ func Open() (*Consumer, error) {
 	// Without this the BPF program loader fails with "Operation not
 	// permitted" even when CAP_BPF is granted — the memlock rlimit
 	// defaults to a tiny value on most distros.
-	if err := rlimit.RemoveMemlock(); err != nil {
+	if err := removeMemlock(); err != nil {
 		return nil, fmt.Errorf("remove memlock: %w", err)
 	}
 	// /proc/kallsyms and the heavy programs' kernel BTF are read beside the load, not in line.

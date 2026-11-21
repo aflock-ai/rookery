@@ -103,15 +103,23 @@ type V02HostTracer struct {
 // (docs/design/planned/cilock-file-capabilities.md 2.5). Permitted is the set
 // the kernel gave cilock at exec; KeptPastSetup is what the drop before the
 // build kept, only to leave the build's mount namespace; Threads is how many
-// threads the last drop read back; Dropped is true only when the final drop
-// to nothing read back on every thread. Absent when cilock ran as root, under
-// sudo, or with no capabilities.
+// threads the last drop read back, each with nothing effective, inheritable
+// or ambient; Retained is the permitted set some of them still held then
+// (the drops are per thread, so cilock's other threads keep it, and nothing
+// raises it there after the first drop); ForkThreadDropped is true only when
+// the final drop to nothing read back on the thread the build forked from;
+// Dropped keeps its first meaning, true only when the final drop read back
+// every set empty (bounding included) and no_new_privs on every thread, so a
+// traced run whose other threads retain their permitted set records it
+// false. Absent when cilock ran as root, under sudo, or with no capabilities.
 type V02HostTracerPrivilege struct {
-	Source        string    `json:"source"`
-	Permitted     *[]string `json:"permitted,omitempty"`
-	KeptPastSetup *[]string `json:"keptPastSetup,omitempty"`
-	Threads       int       `json:"threads,omitempty"`
-	Dropped       bool      `json:"dropped"`
+	Source            string    `json:"source"`
+	Permitted         *[]string `json:"permitted,omitempty"`
+	KeptPastSetup     *[]string `json:"keptPastSetup,omitempty"`
+	Threads           int       `json:"threads,omitempty"`
+	Retained          *[]string `json:"retained,omitempty"`
+	ForkThreadDropped bool      `json:"forkThreadDropped"`
+	Dropped           bool      `json:"dropped"`
 }
 
 // Values of V02HostTracee.Drop.

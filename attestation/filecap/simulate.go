@@ -22,16 +22,22 @@ import (
 // Sim models a process exec'd from file capabilities, for tests in other
 // packages: AT_SECURE set, every thread starting with the given permitted
 // set, a full bounding set and nothing else. Threads are the goroutine ids a
-// test hands to Privileged by calling it; the all* calls apply to every
-// modelled thread, as AllThreadsSyscall does.
+// test hands to Privileged by calling it (OnThread); every call that changes
+// a set acts on the current one, as on Linux. exec models execve: the
+// process continues as one thread with the exec'ing thread's sets, after
+// the kernel's file-capability rules under no_new_privs.
 type Sim struct {
 	mu      sync.Mutex
 	threads map[int]*caps
 	cur     int
+	// file is the binary's file permitted set and fileEffective its
+	// effective bit, for exec.
+	file          uint64
+	fileEffective bool
 	// Setuid makes the simulated start setuid.
 	Setuid bool
-	// FailAllThreads makes every all-thread call fail, as under cgo.
-	FailAllThreads bool
+	// Execs records each exec's argv.
+	Execs [][]string
 	// FailLower makes every capset that empties the effective set fail, as
 	// a thread that can no longer be lowered.
 	FailLower bool
@@ -42,7 +48,7 @@ type Sim struct {
 // Simulate installs a Sim with threads modelled threads and returns it with
 // a restore func. Not safe for parallel tests.
 func Simulate(permitted uint64, effective bool, threads int) (*Sim, func()) {
-	s := &Sim{threads: map[int]*caps{}}
+	s := &Sim{threads: map[int]*caps{}, file: permitted, fileEffective: effective}
 	for i := 1; i <= threads; i++ {
 		c := &caps{prm: permitted, bnd: 1<<41 - 1}
 		if effective {
@@ -55,13 +61,13 @@ func Simulate(permitted uint64, effective bool, threads int) (*Sim, func()) {
 	prev := k
 	k = s
 	detected, active, initErr, report, parked = false, false, nil, Report{}, false
-	depth = map[int]int{}
+	depth, dropped = map[int]int{}, map[int]bool{}
 	mu.Unlock()
 	return s, func() {
 		mu.Lock()
 		k = prev
 		detected, active, initErr, report, parked = false, false, nil, Report{}, false
-		depth = map[int]int{}
+		depth, dropped = map[int]int{}, map[int]bool{}
 		mu.Unlock()
 	}
 }
@@ -136,26 +142,16 @@ func (s *Sim) setThread(prm, eff, inh uint64) error {
 	return capset(s.threads[s.cur], prm, eff, inh)
 }
 
-func (s *Sim) all(name string, f func(c *caps) error) error {
+// on applies f to the current thread.
+func (s *Sim) on(name string, f func(c *caps) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.event(name)
-	if s.FailAllThreads {
-		return errors.New("operation not supported")
-	}
-	for _, c := range s.threads {
-		if err := f(c); err != nil {
-			return err
-		}
-	}
-	return nil
+	return f(s.threads[s.cur])
 }
 
-func (s *Sim) allSet(prm, eff, inh uint64) error {
-	return s.all("all-set", func(c *caps) error { return capset(c, prm, eff, inh) })
-}
-func (s *Sim) allDropBounding(n int) error {
-	return s.all("all-bounding", func(c *caps) error {
+func (s *Sim) dropBounding(n int) error {
+	return s.on("bounding", func(c *caps) error {
 		if c.eff&Mask(CapSetpcap) == 0 {
 			return errSimEPERM
 		}
@@ -163,11 +159,36 @@ func (s *Sim) allDropBounding(n int) error {
 		return nil
 	})
 }
-func (s *Sim) allClearAmbient() error {
-	return s.all("all-ambient", func(c *caps) error { c.amb = 0; return nil })
+func (s *Sim) clearAmbient() error {
+	return s.on("ambient", func(c *caps) error { c.amb = 0; return nil })
 }
-func (s *Sim) allNoNewPrivs() error {
-	return s.all("all-nnp", func(c *caps) error { c.nnp = true; return nil })
+func (s *Sim) noNewPrivs() error {
+	return s.on("nnp", func(c *caps) error { c.nnp = true; return nil })
+}
+
+// exec leaves one thread, thread 1, with the exec'ing thread's sets as the
+// kernel recomputes them for this binary: its file permitted set masked by
+// the bounding set, and, under no_new_privs, intersected with what the
+// thread held. A file with the effective bit whose permitted set would not
+// be granted whole is refused (EPERM), as the kernel refuses it. Effective and inheritable start empty (=p, a caller with no
+// inheritable set); the ambient set is cleared.
+func (s *Sim) exec(argv, _ []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.event("exec")
+	s.Execs = append(s.Execs, append([]string(nil), argv...))
+	c := *s.threads[s.cur]
+	prm := s.file & c.bnd
+	if c.nnp {
+		prm &= c.prm
+	}
+	// A file with the effective bit must get its whole permitted set.
+	if s.fileEffective && prm != s.file {
+		return errSimEPERM
+	}
+	s.threads = map[int]*caps{1: {prm: prm, bnd: c.bnd, nnp: c.nnp}}
+	s.cur = 1
+	return nil
 }
 func (s *Sim) tasks() ([]caps, error) {
 	s.mu.Lock()

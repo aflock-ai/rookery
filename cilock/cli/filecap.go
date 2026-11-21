@@ -37,10 +37,11 @@ func (e fileCapEnvError) Is(t error) bool {
 
 // EnforceFileCaps is the first thing cilock's main does
 // (docs/design/planned/cilock-file-capabilities.md 2.2). When cilock was
-// exec'd from Linux file capabilities it drops every capability on every
-// thread, unless argv is a traced cilock run; then it refuses the knobs that
-// change what the tracer loads and clears the effective set on every thread,
-// keeping the permitted set for the tracer's setup. A setuid start is
+// exec'd from Linux file capabilities it drops every capability and runs
+// itself again with the same argv and environment (filecap.DropAndReexec),
+// unless argv is a traced cilock run; then it refuses the knobs that change
+// what the tracer loads and checks that no thread holds a capability
+// effective, keeping the permitted set for the tracer's setup. A setuid start is
 // refused. Off Linux, or without file capabilities, it does nothing.
 func EnforceFileCaps(argv []string) error {
 	if err := filecap.Init(); err != nil {
@@ -50,7 +51,7 @@ func EnforceFileCaps(argv []string) error {
 		return nil
 	}
 	if !isTracedRunArgv(argv) {
-		return filecap.DropAllBut(0)
+		return filecap.DropAndReexec(argv, os.Environ())
 	}
 	if err := commandrun.FileCapEnvError(os.LookupEnv); err != nil {
 		return fileCapEnvError{err}
@@ -90,10 +91,12 @@ func isTracedRunArgv(argv []string) bool {
 }
 
 // dropFileCapsUnlessTraced is cilock run's second look, after Cobra parsed
-// its flags: an untraced run holds nothing.
+// its flags: an untraced run holds nothing, so it runs itself again without
+// them. The new process has no capabilities, so it is not Active and runs
+// the same argv untraced.
 func dropFileCapsUnlessTraced(tracing bool) error {
 	if tracing {
 		return nil
 	}
-	return filecap.DropAllBut(0)
+	return filecap.DropAndReexec(os.Args, os.Environ())
 }

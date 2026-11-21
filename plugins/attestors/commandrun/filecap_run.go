@@ -27,7 +27,8 @@ import (
 // cilock-file-capabilities.md): the tracer's setup runs inside
 // filecap.Privileged, stage 1 drops everything but what leaving the build
 // mount namespace needs before any path the caller chose is read and before
-// the fork, and stage 2 drops the rest once the build has started.
+// the fork, and stage 2 drops the rest once the build has started. Both drop
+// the thread runCmd runs and forks on, and lock runCmd to it for good.
 
 func init() {
 	ebpf.Privileged = filecap.Privileged
@@ -69,11 +70,13 @@ func fileCapPrivilege() *V02HostTracerPrivilege {
 		return nil
 	}
 	return &V02HostTracerPrivilege{
-		Source:        r.Source,
-		Permitted:     capNameList(r.Permitted),
-		KeptPastSetup: capNameList(r.KeptPastSetup),
-		Threads:       r.Threads,
-		Dropped:       r.Dropped,
+		Source:            r.Source,
+		Permitted:         capNameList(r.Permitted),
+		KeptPastSetup:     capNameList(r.KeptPastSetup),
+		Threads:           r.Threads,
+		Retained:          capNameList(r.Retained),
+		ForkThreadDropped: r.ForkThreadDropped,
+		Dropped:           r.Dropped,
 	}
 }
 

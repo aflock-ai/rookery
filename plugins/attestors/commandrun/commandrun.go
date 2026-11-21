@@ -5164,6 +5164,13 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	// has dropped it already (stage 2 below) and reports a failure itself.
 	if filecap.Active() {
 		defer func() {
+			// A process that never parked was refused before the tracer
+			// loaded (fileCapEnvCheck, or the untraced drop below failed),
+			// and its other threads may hold the grant effective, which no
+			// drop here reaches.
+			if !filecap.Parked() {
+				return
+			}
 			if err := filecap.DropAllBut(0); err != nil {
 				panic(fmt.Sprintf("cilock could not drop its file capabilities: %v", err))
 			}
@@ -5261,9 +5268,10 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		}
 		// Stage 1 under file capabilities: the tracer is loaded and armed,
 		// and from here on cilock reads paths the caller chose (the fs-verity
-		// probe, the pre-walk, the exec target) and forks the build. Every
-		// thread drops every set; only leaving the build's mount namespace,
-		// on this thread after the fork, still needs two capabilities.
+		// probe, the pre-walk, the exec target) and forks the build. This
+		// thread, which the build forks from, drops every set but what
+		// leaving the build's mount namespace after the fork still needs;
+		// no thread holds anything effective (filecap.DropAllBut).
 		keep := uint64(0)
 		if fanSession != nil {
 			keep = fileCapNamespaceKeep

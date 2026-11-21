@@ -23,8 +23,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -82,50 +80,35 @@ func (linuxKernel) setThread(prm, eff, inh uint64) error {
 	return unix.Capset(hdr, &data[0])
 }
 
-// allThreads runs one syscall on every thread of the process
-// (syscall.AllThreadsSyscall6). It is unavailable when cgo is linked, and
-// then returns ENOTSUP: the caller's drop fails closed.
-// Arguments past those given are zero, as prctl requires of the unused ones.
-func allThreads(trap uintptr, args ...uintptr) error {
-	var a [6]uintptr
-	copy(a[:], args)
-	_, _, e := syscall.AllThreadsSyscall6(trap, a[0], a[1], a[2], a[3], a[4], a[5])
-	if e != 0 {
-		return e
-	}
-	return nil
-}
+// The prctl calls act on the calling thread only, as capset does: the
+// bounding set, the ambient set and no_new_privs are per thread
+// (prctl(2)). Unused arguments are zero, as prctl requires.
 
-func (linuxKernel) allSet(prm, eff, inh uint64) error {
-	hdr, data := capData(prm, eff, inh)
-	// The conversions stay in the syscall's own argument list, where the
-	// compiler keeps the referents alive and in place until it returns.
-	_, _, e := syscall.AllThreadsSyscall6(unix.SYS_CAPSET,
-		uintptr(unsafe.Pointer(hdr)), uintptr(unsafe.Pointer(&data[0])), 0, 0, 0, 0) //nolint:gosec // G103: capset(2) takes pointers
-	if e != 0 {
-		return e
-	}
-	return nil
-}
-
-func (linuxKernel) allDropBounding(c int) error {
-	err := allThreads(unix.SYS_PRCTL, unix.PR_CAPBSET_DROP, uintptr(c)) //nolint:gosec // G115: 0..63
+func (linuxKernel) dropBounding(c int) error {
+	err := unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(c), 0, 0, 0) //nolint:gosec // G115: 0..63
 	if errors.Is(err, unix.EINVAL) {
 		return nil // past this kernel's last capability
 	}
 	return err
 }
 
-func (linuxKernel) allClearAmbient() error {
-	err := allThreads(unix.SYS_PRCTL, unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL)
+func (linuxKernel) clearAmbient() error {
+	err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0)
 	if errors.Is(err, unix.EINVAL) {
 		return nil // a kernel before 4.3 has no ambient set
 	}
 	return err
 }
 
-func (linuxKernel) allNoNewPrivs() error {
-	return allThreads(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1)
+func (linuxKernel) noNewPrivs() error {
+	return unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+}
+
+// exec runs this same binary again from the calling thread. /proc/self/exe
+// is the file this process was exec'd from, even if its path was replaced
+// or unlinked since.
+func (linuxKernel) exec(argv, env []string) error {
+	return unix.Exec("/proc/self/exe", argv, env)
 }
 
 // tasks reads /proc/self/task/<tid>/status for every thread. A thread that

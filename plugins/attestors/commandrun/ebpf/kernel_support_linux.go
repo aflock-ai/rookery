@@ -43,7 +43,7 @@ func KernelLacks() (missing []string, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("load BPF spec: %w", err)
 	}
-	if err := rlimit.RemoveMemlock(); err != nil {
+	if err := removeMemlock(); err != nil {
 		return nil, fmt.Errorf("remove memlock: %w", err)
 	}
 	return kernelLacks(spec, features.HaveMapType, features.HaveProgramType)
@@ -79,4 +79,26 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// memcgAccountingKernel is the first kernel that charges BPF maps and
+// programs to the memory cgroup and no longer reads RLIMIT_MEMLOCK for them
+// (Linux 5.11, "bpf: eliminate rlimit-based memory accounting for bpf
+// progs/maps").
+var memcgAccountingKernel = kernelVersionCode(5, 11, 0)
+
+// removeMemlock is rlimit.RemoveMemlock where that can be right. cilium/ebpf
+// decides once, in a package init, whether the kernel charges BPF memory to
+// the memory cgroup, by creating a map. A cilock exec'd from file
+// capabilities (=p) runs every init with nothing effective, so that create
+// fails with EPERM, the package concludes the kernel has no memcg
+// accounting, and RemoveMemlock then raises RLIMIT_MEMLOCK's hard limit,
+// which needs CAP_SYS_RESOURCE: the load fails on a kernel that never reads
+// the limit (#21644). From 5.11 there is nothing to remove; before it, the
+// rlimit is still the accounting and RemoveMemlock does what it always did.
+func removeMemlock() error {
+	if v, err := unameKernelVersionCode(); err == nil && v >= memcgAccountingKernel {
+		return nil
+	}
+	return rlimit.RemoveMemlock()
 }

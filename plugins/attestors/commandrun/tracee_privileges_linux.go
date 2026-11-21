@@ -170,8 +170,8 @@ func dropTracedPrivilegesWith(c *exec.Cmd, h traceeHost) (*V02HostTracee, error)
 	}
 	if h.fileCaps && h.euid != 0 {
 		// The build keeps the invoking uid. Stage 1 already emptied the
-		// bounding, inheritable and ambient sets on every thread
-		// (fileCapDrop); the read-back here is of the thread it forks from.
+		// bounding, inheritable and ambient sets of the thread it forks
+		// from (fileCapDrop); the read-back here is of that thread.
 		return hardenedRecord(TraceeDropFileCap, uint32(h.uid), uint32(h.gid), h.harden) //nolint:gosec // G115: ids the kernel handed back
 	}
 	if h.euid != 0 {

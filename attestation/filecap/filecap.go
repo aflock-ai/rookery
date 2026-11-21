@@ -19,8 +19,9 @@
 // environment. The kernel marks it AT_SECURE and not dumpable, but nothing
 // stops cilock's own code from opening a path the caller chose while a
 // capability is effective. So: the effective set is empty except on a thread
-// inside Privileged, and DropAllBut empties every set on every thread and
-// reads every thread back.
+// inside Privileged; DropAndReexec empties every set and execs cilock again,
+// which ends every other thread; and DropAllBut empties every set but a kept
+// permitted one on the thread the build forks from.
 package filecap
 
 import (
@@ -51,14 +52,21 @@ func Mask(caps ...int) uint64 {
 
 // Report is what a verifier needs to tell a trace that ran from file
 // capabilities: the permitted set the kernel gave, what setup kept past the
-// first drop, how many threads the last drop read back, and whether the
-// final drop to nothing held.
+// first drop, how many threads the last drop read back, the permitted set
+// some thread still held then (Retained: no thread held anything effective,
+// inheritable or ambient, and only a dropped thread can raise), whether the
+// final drop to nothing held on the thread the build forked from
+// (ForkThreadDropped), and whether every thread then held nothing at all
+// (Dropped: every set empty, bounding included, and no_new_privs on every
+// thread, which a per-thread drop leaves false while Retained is not 0).
 type Report struct {
-	Source        string
-	Permitted     uint64
-	KeptPastSetup uint64
-	Threads       int
-	Dropped       bool
+	Source            string
+	Permitted         uint64
+	KeptPastSetup     uint64
+	Threads           int
+	Retained          uint64
+	ForkThreadDropped bool
+	Dropped           bool
 }
 
 // caps is one thread's read-back from /proc/<tid>/status.

@@ -147,3 +147,29 @@ func TestKernelLacksOnThisKernelAgreesWithTheLoad(t *testing.T) {
 	}
 	t.Logf("load error %v; probe: missing %q", lerr, missing)
 }
+
+// On a kernel that charges BPF memory to the memory cgroup, removeMemlock
+// changes nothing and cannot fail: a cilock run from file capabilities holds
+// no CAP_SYS_RESOURCE to raise the hard limit with (#21644).
+func TestRemoveMemlockLeavesTheLimitOnAMemcgKernel(t *testing.T) {
+	v, err := unameKernelVersionCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v < memcgAccountingKernel {
+		t.Skipf("kernel %#x predates memcg accounting for BPF", v)
+	}
+	var before, after unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_MEMLOCK, &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeMemlock(); err != nil {
+		t.Fatalf("removeMemlock on a memcg kernel: %v", err)
+	}
+	if err := unix.Getrlimit(unix.RLIMIT_MEMLOCK, &after); err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatalf("RLIMIT_MEMLOCK changed from %+v to %+v", before, after)
+	}
+}

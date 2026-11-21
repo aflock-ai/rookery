@@ -31,9 +31,9 @@ func (otherKernel) ids() (int, int, int, int)      { return 0, 0, 0, 0 }
 func (otherKernel) tid() int                       { return 0 }
 func (otherKernel) thread() (caps, error)          { return caps{}, errNotLinux }
 func (otherKernel) setThread(_, _, _ uint64) error { return errNotLinux }
-func (otherKernel) allSet(_, _, _ uint64) error    { return errNotLinux }
-func (otherKernel) allDropBounding(int) error      { return errNotLinux }
-func (otherKernel) allClearAmbient() error         { return errNotLinux }
-func (otherKernel) allNoNewPrivs() error           { return errNotLinux }
+func (otherKernel) dropBounding(int) error         { return errNotLinux }
+func (otherKernel) clearAmbient() error            { return errNotLinux }
+func (otherKernel) noNewPrivs() error              { return errNotLinux }
+func (otherKernel) exec(_, _ []string) error       { return errNotLinux }
 func (otherKernel) tasks() ([]caps, error)         { return nil, errNotLinux }
 func (otherKernel) lastCap() int                   { return 0 }

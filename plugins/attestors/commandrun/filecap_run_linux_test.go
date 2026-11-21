@@ -81,9 +81,10 @@ func TestFileCapTraceeDropIsHardened(t *testing.T) {
 
 // A traced run under simulated file capabilities: by the time cilock reads
 // a path the caller chose before the fork (the exec-target guard is the last
-// of them) every thread has dropped all but the namespace pair, nothing is
-// effective and the bounding set is empty; once the build has started,
-// nothing is left; and the predicate says so.
+// of them) the thread it forks from has dropped all but the namespace pair
+// and no thread holds anything effective; once the build has started, that
+// thread holds nothing; and the predicate says so, other threads' retained
+// permitted set included.
 func TestFileCapTracedRunDropsBeforeTheBuild(t *testing.T) {
 	withoutRefusedFileCapEnv(t)
 	s, restore := filecap.Simulate(fileCapGrant, false, 3)
@@ -115,14 +116,30 @@ func TestFileCapTracedRunDropsBeforeTheBuild(t *testing.T) {
 	if beforeExec == nil || afterStart == nil {
 		t.Fatal("the hooks did not run")
 	}
+	// Thread 1 is the one runCmd runs and forks on (the simulation's current
+	// thread). It holds only the namespace pair before the fork and nothing
+	// once the build started; every other thread holds nothing effective,
+	// inheritable or ambient at either point, and keeps its permitted set.
 	for i, c := range beforeExec {
-		if c.Effective != 0 || c.Bounding != 0 || c.Inheritable != 0 || c.Ambient != 0 || !c.NoNewPrivs ||
-			c.Permitted&^fileCapNamespaceKeep != 0 {
+		if i == 0 {
+			if c.Effective != 0 || c.Bounding != 0 || c.Inheritable != 0 || c.Ambient != 0 || !c.NoNewPrivs ||
+				c.Permitted&^fileCapNamespaceKeep != 0 {
+				t.Errorf("the forking thread before the fork: %+v", c)
+			}
+			continue
+		}
+		if c.Effective != 0 || c.Inheritable != 0 || c.Ambient != 0 {
 			t.Errorf("thread %d before the fork: %+v", i+1, c)
 		}
 	}
 	for i, c := range afterStart {
-		if c != (filecap.Sets{NoNewPrivs: true}) {
+		if i == 0 {
+			if c != (filecap.Sets{NoNewPrivs: true}) {
+				t.Errorf("the forking thread once the build started: %+v", c)
+			}
+			continue
+		}
+		if c.Effective != 0 || c.Inheritable != 0 || c.Ambient != 0 {
 			t.Errorf("thread %d once the build started: %+v", i+1, c)
 		}
 	}
@@ -130,7 +147,8 @@ func TestFileCapTracedRunDropsBeforeTheBuild(t *testing.T) {
 		t.Fatalf("no _meta.host.tracer.privilege: %+v", rc.host)
 	}
 	p := rc.host.Tracer.Privilege
-	if p.Source != filecap.SourceFileCap || !p.Dropped || p.Threads != 3 || len(*p.Permitted) != 6 {
+	if p.Source != filecap.SourceFileCap || !p.ForkThreadDropped || p.Dropped || p.Threads != 3 || len(*p.Permitted) != 6 ||
+		p.Retained == nil || len(*p.Retained) != 6 {
 		t.Errorf("privilege %+v", p)
 	}
 	if rc.tracee == nil || rc.tracee.Drop != TraceeDropFileCap {
@@ -161,7 +179,7 @@ func TestFileCapTracedRunRefusesAKnobSetLater(t *testing.T) {
 // does not trace with them.
 func TestFileCapRunRefusesWithoutTheStartDrop(t *testing.T) {
 	withoutRefusedFileCapEnv(t)
-	_, restore := filecap.Simulate(fileCapGrant, true, 2)
+	_, restore := filecap.Simulate(fileCapGrant, false, 2)
 	defer restore()
 	_, err := attestTraced(t, []string{"true"})
 	if err == nil || !strings.Contains(err.Error(), "did not clear them at process start") {

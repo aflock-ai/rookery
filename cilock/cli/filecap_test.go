@@ -92,7 +92,7 @@ func TestEveryCommandButATracedRunDropsAtStart(t *testing.T) {
 			if p[0] == "run" && (a[0] == "--trace" || a[0] == "-r") {
 				continue // the traced run, below
 			}
-			s, restore := filecap.Simulate(broadGrant, true, 3)
+			s, restore := filecap.Simulate(broadGrant, false, 3)
 			if err := EnforceFileCaps(argv); err != nil {
 				t.Errorf("%v: %v", argv, err)
 			}
@@ -133,7 +133,7 @@ func TestTracedRunArgvShapes(t *testing.T) {
 // A traced run keeps its permitted set for the setup and nothing effective.
 func TestTracedRunParksAtStart(t *testing.T) {
 	withoutRefusedFileCapEnv(t)
-	s, restore := filecap.Simulate(broadGrant, true, 3)
+	s, restore := filecap.Simulate(broadGrant, false, 3)
 	defer restore()
 	if err := EnforceFileCaps([]string{"cilock", "run", "--trace", "--", "true"}); err != nil {
 		t.Fatal(err)
@@ -142,6 +142,32 @@ func TestTracedRunParksAtStart(t *testing.T) {
 		if c.Permitted != broadGrant || c.Effective != 0 || c.Inheritable != 0 || c.Ambient != 0 {
 			t.Errorf("thread %d after the start of a traced run: %+v", i+1, c)
 		}
+	}
+}
+
+// A traced run cannot start from =ep: every thread began with the grant
+// effective and nothing reaches another thread to clear it.
+func TestTracedRunRefusesAnEffectiveStart(t *testing.T) {
+	withoutRefusedFileCapEnv(t)
+	_, restore := filecap.Simulate(broadGrant, true, 3)
+	defer restore()
+	err := EnforceFileCaps([]string{"cilock", "run", "--trace", "--", "true"})
+	if err == nil || FileCapExitCode(err) != 70 || !strings.Contains(err.Error(), "=p") {
+		t.Fatalf("traced start under =ep: %v (exit %d), want 70 naming =p", err, FileCapExitCode(err))
+	}
+}
+
+// Every command but a traced run runs itself again from a thread that holds
+// nothing, with the same argv.
+func TestUntracedStartRunsItselfAgain(t *testing.T) {
+	s, restore := filecap.Simulate(broadGrant, false, 3)
+	defer restore()
+	argv := []string{"cilock", "version"}
+	if err := EnforceFileCaps(argv); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Execs) != 1 || strings.Join(s.Execs[0], " ") != "cilock version" {
+		t.Fatalf("execs %v, want one of %v", s.Execs, argv)
 	}
 }
 
@@ -161,7 +187,7 @@ func TestTracedRunRefusesLoadKnobsAtStart(t *testing.T) {
 	} {
 		t.Run(kv[0], func(t *testing.T) {
 			t.Setenv(kv[0], kv[1])
-			_, restore := filecap.Simulate(broadGrant, true, 2)
+			_, restore := filecap.Simulate(broadGrant, false, 2)
 			defer restore()
 			err := EnforceFileCaps([]string{"cilock", "run", "--trace", "--", "true"})
 			if err == nil || !strings.Contains(err.Error(), kv[0]) || FileCapExitCode(err) != 64 {
@@ -185,7 +211,7 @@ func TestSetuidStartExits70(t *testing.T) {
 // flags are parsed and --trace is false.
 func TestUntracedRunDropsAfterParsing(t *testing.T) {
 	withoutRefusedFileCapEnv(t)
-	s, restore := filecap.Simulate(broadGrant, true, 2)
+	s, restore := filecap.Simulate(broadGrant, false, 2)
 	defer restore()
 	if err := EnforceFileCaps([]string{"cilock", "run", "--step", "-r", "--", "true"}); err != nil {
 		t.Fatal(err)
@@ -194,4 +220,19 @@ func TestUntracedRunDropsAfterParsing(t *testing.T) {
 		t.Fatal(err)
 	}
 	emptied(t, s, "untraced run after parsing")
+}
+
+// Every other command refuses =ep too, before any exec: the kernel would
+// refuse the re-exec of a file with the effective bit (EPERM), which no user
+// can read as "install =p".
+func TestUntracedEffectiveStartExits70(t *testing.T) {
+	s, restore := filecap.Simulate(broadGrant, true, 3)
+	defer restore()
+	err := EnforceFileCaps([]string{"cilock", "version"})
+	if err == nil || FileCapExitCode(err) != 70 || !strings.Contains(err.Error(), "=p") {
+		t.Fatalf("untraced start under =ep: %v (exit %d), want 70 naming =p", err, FileCapExitCode(err))
+	}
+	if len(s.Execs) != 0 {
+		t.Fatalf("exec'd under =ep: %v", s.Execs)
+	}
 }
