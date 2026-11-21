@@ -233,6 +233,14 @@ const (
 	// paths signs it under skeletonNext: the signed pointer cannot tell the two
 	// apart, and the shape is only ever compared, never trusted.
 	skeletonNextAttached
+	// skeletonCompatBefore20959 is skeletonCompat as it was signed until #20959:
+	// the fields added after 4.10.0 are left out, except the ptrace gap
+	// counters, endpointSecurity and capture.writers' flags, which stayed in. A
+	// producer never signs it now. A verifier tries it because captures taken
+	// by a cilock of that era (train-ebpf-6d, cilock 20d24184796) still sit in
+	// storage, and a skeleton is only ever compared with the rebuild, never
+	// trusted.
+	skeletonCompatBefore20959
 )
 
 // skeletonOf is the v0.3 skeleton of a v0.2 document whose companion predicate
@@ -262,7 +270,7 @@ func skeletonShapesFor(detached bool) []skeletonShape {
 	if detached {
 		return []skeletonShape{skeletonNext}
 	}
-	return []skeletonShape{skeletonCompat, skeletonNextAttached}
+	return []skeletonShape{skeletonCompat, skeletonNextAttached, skeletonCompatBefore20959}
 }
 
 // skeletonBuildCounted is skeletonBuild for a caller that counted the
@@ -283,7 +291,7 @@ func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []
 	if v02.Meta.Version == traceBodyVersionV02 {
 		skel.Meta.Trace.Type = attestation.TraceCompanionTypeV02
 	}
-	if shape == skeletonCompat {
+	if shape == skeletonCompat || shape == skeletonCompatBefore20959 {
 		skel.Meta.WriteSpanColumns = nil
 		skel.CloseWrites = nil
 		if skel.Summary != nil {
@@ -292,6 +300,12 @@ func skeletonBuildCounted(v02 *V02Predicate, processes, openedFiles int, body []
 			summary.Diagnostics.ProductsDeletedObserved = 0
 			summary.Diagnostics.ProductsDeletedPreexisting = 0
 			summary.Diagnostics.ProductsDeletedPaths = nil
+			skel.Summary = &summary
+		}
+	}
+	if shape == skeletonCompat {
+		if skel.Summary != nil {
+			summary := *skel.Summary
 			summary.Diagnostics.PtraceFilesReceived = 0
 			summary.Diagnostics.PtraceMemoryCrossProcess = 0
 			summary.Diagnostics.PtraceSetIDBrokered = 0
