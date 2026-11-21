@@ -19,6 +19,7 @@
 package commandrun
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -330,5 +331,44 @@ func TestParseThreadPrivs(t *testing.T) {
 	}
 	if _, err := parseThreadPrivs(strings.Replace(full, "CapBnd:\t0000000000000000", "CapBnd:\tzz", 1)); err == nil {
 		t.Error("a bad mask was accepted")
+	}
+}
+
+// TestAFailedTracedBuildStillRecordsItsTracee: a build that exits non-zero is
+// still a signed command-run (exitOutcome), so it carries _meta.host.tracer and
+// _meta.host.tracee as a passing one does. A verifier that proves who the build
+// ran as (vhcapture's per-build check) otherwise finds no record on exactly the
+// runs it cannot keep, and cannot tell a failed build from a cilock that never
+// dropped. Root and non-root alike: root records its drop, non-root "none".
+func TestAFailedTracedBuildStillRecordsItsTracee(t *testing.T) {
+	if testing.Short() {
+		t.Skip("e2e")
+	}
+	t.Setenv(EnvVarTraceMode, "ptrace")
+	t.Setenv(traceeUserEnv, "")
+	rc, err := attestTraced(t, []string{"/bin/sh", "-c", "exit 3"})
+	if err == nil || rc.ExitCode != 3 {
+		t.Fatalf("attest of a build that exits 3: err %v, exit %d", err, rc.ExitCode)
+	}
+	if rc.host == nil || rc.host.Tracer == nil || rc.host.Tracer.Backend == "" {
+		t.Fatalf("no _meta.host.tracer on a failed build: %+v", rc.host)
+	}
+	if rc.host.Tracee == nil || rc.host.Tracee.Drop == "" || rc.host.Tracee.Drop != rc.tracee.Drop {
+		t.Fatalf("no _meta.host.tracee on a failed build: %+v", rc.host.Tracee)
+	}
+	// What a verifier reads: the signed predicate, not the struct.
+	b, err := json.Marshal(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Meta struct {
+			Host struct {
+				Tracer, Tracee map[string]any
+			} `json:"host"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(b, &wire); err != nil || wire.Meta.Host.Tracer["backend"] == nil || wire.Meta.Host.Tracee["drop"] != rc.tracee.Drop {
+		t.Fatalf("the predicate of a failed build lacks _meta.host.tracer or .tracee (%v): %s", err, b)
 	}
 }

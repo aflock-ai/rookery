@@ -2994,9 +2994,10 @@ func (rc *CommandRun) Attest(ctx *attestation.AttestationContext) error {
 		rc.host = collectHost(osHostSource())
 	}
 
-	if err := rc.runCmd(ctx); err != nil {
-		return err
-	}
+	// The host record is written on every exit: a build that exits non-zero is
+	// still a signed command-run (exitOutcome), and a verifier proving who the
+	// build ran as needs _meta.host.tracee there as much as on a passing run.
+	runErr := rc.runCmd(ctx)
 	if rc.host != nil {
 		rc.host.Tracer = &V02HostTracer{Backend: rc.resolvedTraceBackend, Requested: traceModeRequested(), Reason: rc.traceBackendReason,
 			Privilege: fileCapPrivilege()}
@@ -3007,6 +3008,9 @@ func (rc *CommandRun) Attest(ctx *attestation.AttestationContext) error {
 			}
 			rc.host.Unreadable["tracee.exec"] = rc.traceeExecUnreadable
 		}
+	}
+	if runErr != nil {
+		return runErr
 	}
 
 	// Now that the command has run, the trace can say which of those captured
