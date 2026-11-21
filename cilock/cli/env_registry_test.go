@@ -103,3 +103,44 @@ func TestHelpEnvironmentListsTheRegistry(t *testing.T) {
 	}
 	require.Equal(t, names, listedEnv())
 }
+
+// attestationTuning are CILOCK_ variables read in the attestation module that
+// are deliberately not in envRegistry: registering one changes envListed in
+// cli_surface.json, the snapshot formal/cilock-cli proves, so it needs a formal
+// regeneration (#19992). Each is named with the one file that reads it and why
+// it is an internal tuning or debug switch, not an operator setting. The ring
+// cannot declare a read of the attestation tree, so the scan above skips it;
+// this list is the hand-kept record, and the test fails when a listed read
+// moves or goes, or when a name is registered and so no longer belongs here.
+var attestationTuning = map[string]struct{ file, why string }{
+	"CILOCK_REGO_MEMORY_BUDGET": {"attestation/policy/regomemory.go", "byte-count override of the live-heap growth a Rego evaluation may use (default 1 GiB); an invalid value is ignored"},
+	"CILOCK_PAGEFAULT_INPUT":    {"attestation/policy/lazyview_eval.go", "turns the page-fault input switch on for one process, for measurement until the EvalBackend router decides"},
+	"CILOCK_PAGEFAULT_DEBUG":    {"attestation/policy/lazyview_peak.go", "debug trace of the lazy input's peak and phase timings"},
+	"CILOCK_COMPILED_REGO":      {"attestation/policy/evalbackend_switch.go", "turns the compiled Rego backend on for one process, for measurement until a rollout decision"},
+}
+
+func TestAttestationTuningEnvIsAccountedFor(t *testing.T) {
+	listed := map[string]bool{}
+	for _, v := range envRegistry {
+		listed[v.Name] = true
+	}
+	files := map[string]bool{}
+	for name, a := range attestationTuning {
+		files[a.file] = true
+		require.NotEmpty(t, a.why, name)
+		require.False(t, listed[name], "%s is in envRegistry now: drop it from attestationTuning", name)
+		b, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(a.file))) //nolint:gosec // G304: this repository's own source
+		require.NoError(t, err, name)
+		require.Contains(t, string(b), `"`+name+`"`, "%s is no longer read in %s: drop or move it in attestationTuning", name, a.file)
+	}
+	// And the other way: a CILOCK_ name in one of these files that is neither
+	// registered nor listed above is a new unregistered read.
+	for file := range files {
+		b, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(file))) //nolint:gosec // G304: this repository's own source
+		require.NoError(t, err, file)
+		for _, m := range envName.FindAllStringSubmatch(string(b), -1) {
+			_, tuned := attestationTuning[m[1]]
+			require.True(t, tuned || listed[m[1]], "%s reads %s: register it, or list it in attestationTuning with why", file, m[1])
+		}
+	}
+}
