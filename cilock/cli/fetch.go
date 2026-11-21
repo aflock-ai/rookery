@@ -15,6 +15,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -265,9 +266,28 @@ func runFetch(ctx context.Context, o fetchOptions, out io.Writer) error {
 			}
 			continue
 		}
-		if _, err := out.Write(data); err != nil {
-			return fmt.Errorf("write attestation %s: %w", gid, err)
+		if err := printFetched(out, gid, data, projection); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// printFetched writes one fetched item to stdout. Several gitoids need
+// --outdir (refused above), so at most one item reaches stdout and a refusal
+// leaves it empty. A raw envelope must reproduce the gitoid it was fetched by
+// even when stdout is redirected to a file, so one the Actions escape would
+// change is refused rather than printed altered.
+func printFetched(out io.Writer, gid string, data []byte, projection fetchProjection) error {
+	shown, err := listingForStdout(data)
+	if err != nil {
+		return fmt.Errorf("print attestation %s: %w", gid, err)
+	}
+	if projection == fetchEnvelope && !bytes.Equal(shown, data) {
+		return fmt.Errorf("print attestation %s: the envelope holds the workflow-command marker and printing it under GitHub Actions would change its bytes; write it with --outfile or --outdir", gid)
+	}
+	if _, err := out.Write(shown); err != nil {
+		return fmt.Errorf("write attestation %s: %w", gid, err)
 	}
 	return nil
 }

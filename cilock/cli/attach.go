@@ -402,7 +402,11 @@ func writeEnvelopes(cmd *cobra.Command, envs []dsse.Envelope, outdir string) err
 			return err
 		}
 		if outdir == "" {
-			if _, err := fmt.Fprintln(cmd.OutOrStdout(), string(raw)); err != nil {
+			shown, err := listingForStdout(raw)
+			if err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), string(shown)); err != nil {
 				return err
 			}
 			continue

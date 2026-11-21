@@ -28,6 +28,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aflock-ai/rookery/attestation/dsse"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -430,4 +432,90 @@ func TestFetchWritesNothingToStdoutOnFailure(t *testing.T) {
 	cmd.SetErr(&bytes.Buffer{})
 	require.Error(t, cmd.Execute())
 	require.Empty(t, stdout.String())
+}
+
+// storedWithMarker is an envelope whose signer-chosen keyid and payloadType
+// carry the runner's workflow-command marker (testifysec/judge#21632).
+func storedWithMarker() []byte {
+	return []byte(`{"payloadType":"application/x##[error]y","payload":"e30=","signatures":[{"keyid":"k##[error]z","sig":"c2ln"}]}`)
+}
+
+func TestFetchStdoutRefusesARawEnvelopeTheEscapeWouldChange(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "true")
+	stored := storedWithMarker()
+	gid := bundleTestGitoid(stored)
+	srv := fetchTestServer(t, map[string][]byte{gid: stored})
+
+	stdout, _, err := executeCmdOutput(fetchArgs(srv.URL, gid)...)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "--outfile")
+	require.Empty(t, stdout, "a raw fetch prints the exact bytes or nothing")
+}
+
+func TestFetchStdoutRawEnvelopeReproducesTheGitoidUnderGitHubActions(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "true")
+	stored := []byte(`{"payloadType":"application/json","payload":"e30=","signatures":[{"keyid":"k","sig":"c2ln"}]}`)
+	gid := bundleTestGitoid(stored)
+	srv := fetchTestServer(t, map[string][]byte{gid: stored})
+
+	stdout, _, err := executeCmdOutput(fetchArgs(srv.URL, gid)...)
+	require.NoError(t, err)
+	require.Equal(t, gid, bundleTestGitoid([]byte(stdout)))
+}
+
+func TestFetchStdoutIsUntouchedOutsideGitHubActions(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "")
+	stored := storedWithMarker()
+	gid := bundleTestGitoid(stored)
+	srv := fetchTestServer(t, map[string][]byte{gid: stored})
+
+	stdout, _, err := executeCmdOutput(fetchArgs(srv.URL, gid)...)
+	require.NoError(t, err)
+	require.Equal(t, string(stored), stdout)
+}
+
+func TestListingForStdoutRefusesANonJSONMarker(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "true")
+	_, err := listingForStdout([]byte("not json ##[error]"))
+	require.Error(t, err)
+	out, err := listingForStdout([]byte("plain text"))
+	require.NoError(t, err)
+	require.Equal(t, "plain text", string(out))
+}
+
+func TestAttachListingEscapesTheMarkerUnderGitHubActions(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "true")
+	cmd := &cobra.Command{}
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	env := dsse.Envelope{PayloadType: "x##[error]y", Payload: []byte("{}"), Signatures: []dsse.Signature{{KeyID: "k##[error]z", Signature: []byte("s")}}}
+	require.NoError(t, writeEnvelopes(cmd, []dsse.Envelope{env}, ""))
+	require.NotContains(t, buf.String(), "##[")
+	var got dsse.Envelope
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &got))
+	require.Equal(t, env.PayloadType, got.PayloadType)
+	require.Equal(t, "k##[error]z", got.Signatures[0].KeyID)
+}
+
+func TestListingForStdoutRefusesAColonCommandLine(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "true")
+	_, err := listingForStdout([]byte("text\n::error::x"))
+	require.Error(t, err)
+}
+
+// The runner trims whitespace before it parses a workflow command, so an
+// indented or CR-prefixed `::` line is a command too. Non-JSON output holding
+// `::` anywhere is refused rather than modelled line by line.
+func TestListingForStdoutRefusesAnIndentedColonCommandLine(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "true")
+	for _, in := range []string{
+		"  ::notice::example",
+		"text\n\t::error::x",
+		"text\r::error::x",
+		"text\n\u00a0::warning::x",
+		"\ufeff::error::x",
+	} {
+		_, err := listingForStdout([]byte(in))
+		require.Error(t, err, "%q", in)
+	}
 }
