@@ -179,11 +179,12 @@ func (x *detector) goModule(dir string) {
 	out := ".cilock/out/" + name
 	build := "go -C " + shq(dir) + " build -o " + shq(relUp(dir)+out+"/") + " ./..."
 	cmd := []string{"go", "-C", dir, scriptBuild, "-o", relUp(dir) + out + "/", "./..."}
-	if goHasGenerate(x.root, dir, x.tree) {
-		// Generated code the build needs is not committed: generate first,
-		// inside the trace, so the generator's reads are inputs too.
+	if generates, genInputs := x.goGenerateInputs(dir); generates {
+		// Generate first, inside the trace, so the generators' reads are
+		// recorded, and cover what they read.
 		cmd = []string{"sh", "-c", "go -C " + shq(dir) + " generate ./... && " + build}
-		x.ask(name, "%s has //go:generate directives, so the command runs go generate first: add the generators' inputs (.proto files, templates) to inputs if they live outside %s", dir, dir)
+		inputs = append(inputs, genInputs...)
+		x.ask(name, "%s has //go:generate directives, so the command runs every one first (whether an output is committed is not guessed); the files the directives and generator sources name are inputs: add any a generator reads by a computed path, and install every generator binary the directives call on the build machine", dir)
 	}
 	x.add(Target{Name: name, Inputs: x.existing(inputs), Command: cmd, Product: out})
 	if x.has["Makefile"] || x.hasUnder("scripts", ".sh", ".py") || x.hasUnder("tools", ".sh", ".py") {
@@ -217,27 +218,6 @@ func (x *detector) hasUnder(dir string, exts ...string) bool {
 	}
 	for _, f := range x.tree {
 		if strings.HasPrefix(f.Path, prefix) && !dependencyDir(path.Dir(f.Path)) && slices.Contains(exts, path.Ext(f.Path)) {
-			return true
-		}
-	}
-	return false
-}
-
-var goGenerate = regexp.MustCompile(`(?m)^//go:generate `)
-
-// goHasGenerate reports whether a Go file under dir carries a go:generate
-// directive.
-func goHasGenerate(root, dir string, tree []TreeFile) bool {
-	prefix := ""
-	if dir != "." {
-		prefix = dir + "/"
-	}
-	for _, f := range tree {
-		if !strings.HasPrefix(f.Path, prefix) || !strings.HasSuffix(f.Path, ".go") || dependencyDir(path.Dir(f.Path)) {
-			continue
-		}
-		b, err := os.ReadFile(path.Join(root, f.Path)) //nolint:gosec // a tracked path of the repository being drafted
-		if err == nil && goGenerate.Match(b) {
 			return true
 		}
 	}
@@ -458,6 +438,13 @@ func (x *detector) jsInputs(dir, installDir, lock string) []string {
 	for _, d := range dedupe([]string{installDir, "."}) {
 		if x.has[under(d, ".yarnrc.yml")] {
 			in = append(in, under(d, ".yarn/**"))
+		}
+	}
+	// tsc reads what the package's tsconfig extends, includes and references.
+	// The package's own directory is already an input; keep what lies beyond it.
+	for _, p := range x.tsconfigInputs(dir) {
+		if dir != "." && !strings.HasPrefix(p, dir+"/") {
+			in = append(in, p)
 		}
 	}
 	return in
@@ -857,13 +844,12 @@ func (x *detector) cargo(dir, name string) {
 	default:
 		x.ask(name, "%s could not be read: name the binary that ships (target/release/<bin>) as the product, and clean its package before building (cargo clean --release -p <package>); clearing target/release throws away the dependency cache", manifest)
 	}
-	if x.hasUnder(dir, ".rs") && slices.ContainsFunc(x.tree, func(f TreeFile) bool {
-		return path.Base(f.Path) == "build.rs" && strings.HasPrefix(f.Path, under(dir, ""))
-	}) {
-		x.ask(name, "a build.rs runs inside the build and can read any file: add the files it reads (rerun-if-changed paths, schemas, VERSION) to inputs, or the first trace is inputs-too-narrow")
+	inputs := append(globs(dir, "**/*.rs", "**/Cargo.toml", "**/build.rs"), x.ownFiles(dir, "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/config.toml", ".gitignore")...)
+	if scripts := x.buildScriptInputs(dir); len(scripts) > 0 {
+		inputs = append(inputs, scripts...)
+		x.ask(name, "a build.rs runs inside the build: its rerun-if-changed paths and the tracked paths it names are inputs, and a build.rs that declares no rerun-if-changed makes its whole package an input; add anything it reads by a computed path")
 	}
-	x.add(Target{Name: name, Inputs: append(globs(dir, "**/*.rs", "**/Cargo.toml", "**/build.rs"), x.ownFiles(dir, "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/config.toml", ".gitignore")...),
-		Command: cmd, Product: product})
+	x.add(Target{Name: name, Inputs: inputs, Command: cmd, Product: product})
 }
 
 func (x *detector) fallback() {
