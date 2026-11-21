@@ -1,0 +1,17 @@
+# Installed on a DEDICATED, DISPOSABLE observer worker only (see ../OBSERVER-RUNBOOK.md). The unit runs one observed
+# build as an unprivileged user. Replace the ExecStart command with the build; the observer, not systemd, drops privilege.
+[Unit]
+Description=tracecheck observed build (dedicated observer worker)
+After=auditd.service
+Requires=auditd.service
+ConditionPathExists=/opt/tracecheck/observe_run.py
+
+[Service]
+Type=oneshot
+# -I: no PYTHONPATH, no user site, no script directory on sys.path. The observer refuses to start as root without it.
+ExecStart=/usr/bin/python3 -I /opt/tracecheck/observe_run.py run --build-user tcbuild -- /opt/tracecheck/build.sh
+Environment=
+UnsetEnvironment=PYTHONPATH PYTHONHOME PYTHONSTARTUP LD_LIBRARY_PATH LD_PRELOAD
+User=root
+WorkingDirectory=/
+PrivateTmp=no

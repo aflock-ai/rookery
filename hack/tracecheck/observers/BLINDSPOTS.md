@@ -35,6 +35,13 @@ and a file only one observer saw is evidence about the other observer, never a v
   "observer-only" files when symlinks are involved. [V] Inode+dev reconciliation is the fix; not done yet.
 - Docker containers share the host audit subsystem; records carry host pids and host-visible paths as the
   container named them (container-relative), so a containerised build needs the overlay mount prefix added. [I]
+- io_uring opens are audited by a separate filter these rules never install. `observe_run.py` refuses to run unless
+  `kernel.io_uring_disabled` shows the build cannot use io_uring (2, or 1 with no `io_uring_group`); a kernel without the
+  knob (before 6.6) is refused. Not verified on a real kernel.
+- Records auditd fails to write (audit log filesystem full) do not move the kernel's lost counter. The observer requires
+  1 GiB free on the log filesystem before and after the run, and `max_log_file_action`, `disk_full_action`,
+  `disk_error_action`, `space_left_action` and `admin_space_left_action` set to safe values, but a build that fills the
+  filesystem and frees it again between those two reads is not detected. Not closed.
 
 ## strace (`strace -f -ttt -y -e trace=%file,%process`)
 
@@ -50,3 +57,4 @@ and a file only one observer saw is evidence about the other observer, never a v
 - Userspace admission can reject events whose parent it never saw (`events-rejected-by-userspace`) (FOR-DESIGN §2).
 - Write-then-read in one process loses the read digest to `opens-unhashed` (FOR-DESIGN §3).
 - Records kernel-canonical paths; a name opened through a symlink appears as its target.
+- The observer's host assumptions (dedicated disposable worker, auditd retention, root-owned `python3 -I` launch) are in ../OBSERVER-RUNBOOK.md.
