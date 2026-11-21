@@ -463,3 +463,22 @@ func (e *NoProductBoundError) Error() string {
 
 // Is reports ErrNoProductBound.
 func (e *NoProductBoundError) Is(target error) bool { return target == ErrNoProductBound }
+
+// AgentTenantOnly reports whether err is the platform's tenant-only answer, the
+// one an enrolled agent accepts as its binding: a 200 naming a valid tenant and
+// exactly no product. An agent principal is tenant-scoped and carries no
+// product, so resolve-binding answers its upload token with the tenant alone.
+// Only an exactly-empty product counts: a non-UUID product the platform sent
+// stays an error.
+//
+// cilock's agent path (cilock/internal/options/run.go agentTenantOnlyBinding)
+// and the judge-api contract test (resolve-binding against this client) both
+// ask this one function, so a server change that stops producing this answer
+// fails that test instead of every agent run.
+func AgentTenantOnly(err error) (Binding, bool) {
+	var noProduct *NoProductBoundError
+	if !errors.As(err, &noProduct) || noProduct.ProductID != "" || !isValidUUID(noProduct.TenantID) {
+		return Binding{}, false
+	}
+	return Binding{TenantID: noProduct.TenantID}, true
+}

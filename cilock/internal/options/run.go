@@ -1196,13 +1196,16 @@ func (ro *RunOptions) bindingCredentials(platformURL string, pc platformconfig.P
 // the platform sent is still an error, and a human credential with no bound
 // product keeps failing closed.
 func (ro *RunOptions) agentTenantOnlyBinding(err error) (platformauth.Binding, bool) {
-	var noProduct *platformauth.NoProductBoundError
-	if ro.agentPrincipal == nil || !errors.As(err, &noProduct) || noProduct.ProductID != "" {
+	if ro.agentPrincipal == nil {
+		return platformauth.Binding{}, false
+	}
+	b, ok := platformauth.AgentTenantOnly(err)
+	if !ok {
 		return platformauth.Binding{}, false
 	}
 	log.Infof("platform binding: agent %s is bound to tenant %s with no product (agent principals carry none)",
-		ro.agentPrincipal.spiffeID, noProduct.TenantID)
-	return platformauth.Binding{TenantID: noProduct.TenantID}, true
+		ro.agentPrincipal.spiffeID, b.TenantID)
+	return b, true
 }
 
 // classifyBindingGateError decides whether a binding-exchange error hard-fails

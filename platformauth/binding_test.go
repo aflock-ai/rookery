@@ -8,6 +8,7 @@ package platformauth
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -214,6 +215,28 @@ func TestIsValidUUID(t *testing.T) {
 	for _, s := range invalid {
 		if isValidUUID(s) {
 			t.Errorf("isValidUUID(%q) = true, want false", s)
+		}
+	}
+}
+
+func TestAgentTenantOnly(t *testing.T) {
+	const tenant = "11111111-1111-4111-8111-111111111111"
+	b, ok := AgentTenantOnly(&NoProductBoundError{TenantID: tenant})
+	if !ok || b.TenantID != tenant || b.ProductID != "" {
+		t.Fatalf("tenant-only answer not accepted: %+v ok=%v", b, ok)
+	}
+	wrapped := fmt.Errorf("wrap: %w", &NoProductBoundError{TenantID: tenant})
+	if _, ok := AgentTenantOnly(wrapped); !ok {
+		t.Fatal("a wrapped tenant-only answer must be accepted")
+	}
+	for name, err := range map[string]error{
+		"nil":                nil,
+		"non-uuid product":   &NoProductBoundError{TenantID: tenant, ProductID: "widget"},
+		"empty tenant":       &NoProductBoundError{},
+		"untrusted identity": &IdentityNotTrustedError{Status: 403},
+	} {
+		if _, ok := AgentTenantOnly(err); ok {
+			t.Fatalf("%s must not be accepted", name)
 		}
 	}
 }
