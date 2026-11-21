@@ -1,0 +1,18 @@
+schema_version: "0.1"
+attestor: data-inventory
+description: "data-inventory over five real ent schema files copied from a production ent schema (User, ComplianceIntegration, ChatMessage, Product and ActiveMixin), with private module import paths rewritten to example.com/app. NO EXTERNAL TOOL: the attestor parses committed Go source in pure Go, so the schema files ARE the real artifact. Product's TenantMixin and MetaDataMixin are deliberately absent, so the fixture also proves an unresolved mixin is reported rather than dropped."
+setup:
+  mode: workdir
+  workdir:
+    - ent/schema/active_mixin.go
+    - ent/schema/chat_message.go
+    - ent/schema/compliance_integration.go
+    - ent/schema/product.go
+    - ent/schema/user.go
+expect:
+  predicate_type: https://aflock.ai/attestations/data-inventory/v0.2
+  run_type: prematerial
+  subjects:
+    match: prefix
+    keys:
+      - "data-store:"

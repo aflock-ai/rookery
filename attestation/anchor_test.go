@@ -997,6 +997,7 @@ var subjectKeyClasses = map[string]struct {
 	"buildpacks":          {"buildpacks", map[string]string{"imagedigest:": "vouches", "imagereference:": "vouches", "runimagedigest:": "input"}},
 	"commandrun":          {"command-run", map[string]string{"file:": "input", "command-run-trace": "lookup"}},
 	"dagger":              {"dagger", map[string]string{"dagger:": "lookup"}},
+	"data-inventory":      {"data-inventory", map[string]string{"data-store:": "lookup"}},
 	"change-approval":     {"change-approval", map[string]string{"commitsha:": "vouches", "changes:": "vouches"}},
 	"compliance-evidence": {"compliance-evidence", map[string]string{"compliance-control:": "lookup", "compliance-evidence:": "vouches", "audit:": "lookup", "attestation:": "lookup"}},
 	"docker":              {"docker", map[string]string{"imagedigest:": "vouches", "imagereference:": "vouches", "materialdigest:": "input", "materialuri:": "input"}},

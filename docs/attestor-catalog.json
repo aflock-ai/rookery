@@ -1,6 +1,6 @@
 {
   "generated_from": "registry+detector.yaml",
-  "attestor_count": 165,
+  "attestor_count": 166,
   "attestors": [
     {
       "name": "alps-evidence",
@@ -206,6 +206,38 @@
           "argv_prefix": [
             "dagger",
             "check"
+          ]
+        }
+      }
+    },
+    {
+      "name": "data-inventory",
+      "predicate_type": "https://aflock.ai/attestations/data-inventory/v0.2",
+      "run_type": "prematerial",
+      "category": [
+        "asset-inventory"
+      ],
+      "tier": "recommended",
+      "registered": true,
+      "subjects": [
+        {
+          "prefix": "data-store:",
+          "description": "one per store, keyed data-store:<framework>:<path>#<name>, digest sha256 of that identity string"
+        }
+      ],
+      "has_contract": true,
+      "applies_when": {
+        "pre": "any_of(file_glob:[ent/schema/*.go, **/ent/schema/*.go])"
+      },
+      "detection": {
+        "pre": {
+          "any_of": [
+            {
+              "file_glob": [
+                "ent/schema/*.go",
+                "**/ent/schema/*.go"
+              ]
+            }
           ]
         }
       }

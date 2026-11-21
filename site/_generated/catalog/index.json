@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 167,
-  "withDoc": 70,
+  "count": 168,
+  "withDoc": 71,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -713,6 +713,19 @@
       "description": "Record what a Dagger 1.0 `dagger check` run executed, read from Dagger's own OpenTelemetry trace, as a signed dagger/v0.1 attestation a Rego policy can read field by field.",
       "emitsFormats": [],
       "predicateType": "https://aflock.ai/attestations/dagger/v0.1",
+      "runType": "prematerial",
+      "hasDoc": true
+    },
+    {
+      "name": "data-inventory",
+      "source": "attestor-backed",
+      "categories": [
+        "asset-inventory"
+      ],
+      "primaryCategory": "asset-inventory",
+      "description": "The cilock data-inventory attestor signs the ent schema tables a repository declares with the fields it can read, each at its exact file and line, and lists per Go package what it saw and did not read.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/data-inventory/v0.2",
       "runType": "prematerial",
       "hasDoc": true
     },

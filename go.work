@@ -28,6 +28,7 @@ use (
 	./plugins/attestors/commandrun/ebpf
 	./plugins/attestors/configuration
 	./plugins/attestors/credential-use
+	./plugins/attestors/data-inventory
 	./plugins/attestors/docker
 	./plugins/attestors/dagger
 	./plugins/attestors/change-approval

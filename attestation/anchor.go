@@ -695,6 +695,7 @@ var lookupOnlySubjects = append([]SeedDenylistEntry{
 	{Attestor: traceCompanionSubject, Prefix: traceCompanionSubject, Note: "the sha256 a command-run/v0.3 skeleton names for its trace companion; it finds the companion and vouches for nothing"},
 	{Attestor: "command-run", Prefix: traceCompanionSubject, Note: "the same key, as the command-run plugin spells it: the companion is signed under its own type, never the collection's"},
 	{Attestor: "dagger", Prefix: "dagger:", Note: "a Dagger check's input content key; it finds earlier evidence for the same content and vouches for nothing"},
+	{Attestor: "data-inventory", Prefix: "data-store:", Note: "the sha256 of a declared data store's identity string; it joins the store across attestors and vouches for nothing"},
 	{Attestor: "editor-extensions", Prefix: "editor-extension:", Note: "an installed editor extension's tree digest; it finds every machine carrying that tree and vouches for nothing"},
 }, complianceEvidenceBindings()...)
 

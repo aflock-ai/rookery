@@ -1,0 +1,35 @@
+apiVersion: cilock.detection/v0.1
+name: data-inventory
+description: "Inventories the data stores a repository declares in ent schemas: every table and field at its exact file:line, with StorageKey and Sensitive() where the reader can follow them; per Go package it lists what it saw and did not read. It signs observations only: no complete or ok verdict. No classes; a deterministic recall check for agentic data discovery."
+
+category: [asset-inventory]
+
+# The pre-gate fires on the conventional ent schema directory. The walk itself
+# claims any Go file that imports an ent schema package, wherever it sits, so a
+# repository that keeps its schema elsewhere runs the attestor with -a.
+pre:
+  match:
+    any_of:
+      - file_glob:
+          - "ent/schema/*.go"
+          - "**/ent/schema/*.go"
+
+llm_hints:
+  on_match: "ent schema found. data-inventory signs the stores and fields it can read at their file:line and lists per package what it did not read, so an agent's data-source findings can be checked for recall against it."
+
+contract:
+  tier: recommended
+  predicate_type: https://aflock.ai/attestations/data-inventory/v0.2
+  run_type: prematerial
+  stability:
+    level: stable
+    notes: "Pure Go over the Go files in the working tree (it does not verify them against a commit: an untracked generated schema is read like any other). No timestamps, host or clock fields. Stores, fields, packages, unread entries and sources are sorted, so the predicate is reproducible for a given tree."
+    volatile_fields: []
+  subjects:
+    - prefix: "data-store:"
+      description: "one per store, keyed data-store:<framework>:<path>#<name>, digest sha256 of that identity string"
+  schema_required: true
+  credentials: []
+  fixtures:
+    - name: ent-schema
+      role: canonical

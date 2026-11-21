@@ -29,6 +29,7 @@ import (
 	_ "github.com/aflock-ai/rookery/plugins/attestors/configuration"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/credential-use"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/dagger"
+	_ "github.com/aflock-ai/rookery/plugins/attestors/data-inventory"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/docker"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/docker-bench"
 	_ "github.com/aflock-ai/rookery/plugins/attestors/editor-extensions"
