@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/aflock-ai/rookery/attestation"
+	"github.com/aflock-ai/rookery/attestation/redact"
 	"github.com/invopop/jsonschema"
 )
 
@@ -162,13 +163,17 @@ func isSensitiveFlag(name string) bool {
 	return false
 }
 
-// redactFlagValue returns the redaction placeholder for a sensitive flag,
-// otherwise the value unchanged.
+// redactFlagValue returns the redaction placeholder for a sensitive flag. Any
+// other value loses the credentials it carries by SHAPE, whatever the flag is
+// called: the userinfo of a URL (--archivista-server https://user:pw@host,
+// --platform-url, --timestamp-servers), the value of a credential-named query
+// parameter, an Authorization header token and a JWT. The flag name proves
+// nothing about its value, and the predicate is signed and published.
 func redactFlagValue(name, value string) string {
 	if isSensitiveFlag(name) {
 		return redactedFlagValue
 	}
-	return value
+	return redact.CredentialShapes(redact.URLQueryCredentials(redact.URLCredentials(value)))
 }
 
 // parseFlags extracts flag name/value pairs from CLI arguments.

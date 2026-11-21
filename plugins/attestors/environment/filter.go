@@ -16,9 +16,8 @@ package environment
 
 import (
 	"fmt"
-	"strings"
 
-	"github.com/aflock-ai/rookery/attestation/log"
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/gobwas/glob"
 )
 
@@ -37,57 +36,17 @@ func safeGlobMatch(g glob.Glob, s string) (matched bool, err error) {
 
 // FilterEnvironmentArray expects an array of strings representing environment variables.  Each element of the array is expected to be in the format of "KEY=VALUE".
 // blockList is the list of elements to filter from variables, and for each element of variables that does not appear in the blockList onAllowed will be called.
-func FilterEnvironmentArray(variables []string, blockList map[string]struct{}, excludeKeys map[string]struct{}, onAllowed func(key, val, orig string)) { //nolint:gocognit // environment filtering requires complex matching logic
-	filterGlobList := []glob.Glob{}
-
-	// Build a case-insensitive exact-match set from non-glob entries.
-	// Without this, exact entries like "AWS_ACCESS_KEY_ID" only match that
-	// exact casing — "aws_access_key_id" would slip through (R3-124).
-	blockListUpper := make(map[string]struct{}, len(blockList))
-	for k := range blockList {
-		if strings.Contains(k, "*") {
-			// Normalize glob patterns to uppercase for case-insensitive matching.
-			// The default sensitive list uses uppercase patterns like *TOKEN*, *SECRET*,
-			// but env var keys may be lowercase (e.g. my_token, aws_secret_key).
-			filterGlobCompiled, err := glob.Compile(strings.ToUpper(k))
-			if err != nil {
-				log.Errorf("filter glob pattern could not be interpreted: %v", err)
-				continue
-			}
-
-			filterGlobList = append(filterGlobList, filterGlobCompiled)
-		} else {
-			blockListUpper[strings.ToUpper(k)] = struct{}{}
-		}
-	}
+func FilterEnvironmentArray(variables []string, blockList map[string]struct{}, excludeKeys map[string]struct{}, onAllowed func(key, val, orig string)) {
+	// The same matcher and value scrub as ObfuscateEnvironmentArray.
+	matcher := attestation.NewSensitiveEnvMatcher(blockList, excludeKeys)
+	names := attestation.NewSecretNames(blockList, excludeKeys)
 
 	for _, v := range variables {
 		key, val := splitVariable(v)
-		filterOut := false
-
-		if _, inExcludKeys := excludeKeys[key]; !inExcludKeys {
-			// Case-insensitive exact match for non-glob entries.
-			if _, inBlockList := blockListUpper[strings.ToUpper(key)]; inBlockList {
-				filterOut = true
-			}
-
-			for _, g := range filterGlobList {
-				// Normalize key to uppercase to match the uppercased glob patterns.
-				matched, err := safeGlobMatch(g, strings.ToUpper(key))
-				if err != nil {
-					log.Debugf("glob match error for key %q: %v", key, err)
-					continue
-				}
-				if matched {
-					filterOut = true
-					break
-				}
-			}
+		if matcher.Match(key) {
+			continue
 		}
-
-		if !filterOut {
-			// Outside the exclude check on purpose: see redactValue.
-			onAllowed(key, redactValue(val), v)
-		}
+		// Outside the exclude check on purpose: see redactValue.
+		onAllowed(key, redactValue(val, names), v)
 	}
 }

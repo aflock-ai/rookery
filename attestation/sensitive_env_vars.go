@@ -33,6 +33,9 @@ func DefaultSensitiveEnvList() map[string]struct{} { //nolint:funlen
 		"*PASSWORD*":          {},
 		"*PASSWD*":            {},
 		"*PWD*":               {},
+		"*_PASS":              {}, // DB_PASS, SMTP_PASS (PASSWORD/PASSWD are matched above)
+		"PASS":                {},
+		"SSHPASS":             {},
 		"*PASSPHRASE*":        {},
 		"*JWT*":               {},
 		"*sshKey*":            {},

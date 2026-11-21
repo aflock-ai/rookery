@@ -15,11 +15,8 @@
 package environment
 
 import (
-	"strings"
-
-	"github.com/aflock-ai/rookery/attestation/log"
+	"github.com/aflock-ai/rookery/attestation"
 	"github.com/aflock-ai/rookery/attestation/redact"
-	"github.com/gobwas/glob"
 )
 
 // obfuscatedValue is what a value whose key matches the sensitive list
@@ -29,52 +26,22 @@ const obfuscatedValue = redact.Marker
 
 // ObfuscateEnvironmentArray expects an array of strings representing environment variables.  Each element of the array is expected to be in the format of "KEY=VALUE".
 // obfuscateList is the list of elements to obfuscate from variables, and for each element of variables that does not appear in the obfuscateList onAllowed will be called.
-func ObfuscateEnvironmentArray(variables []string, obfuscateList map[string]struct{}, excludeKeys map[string]struct{}, onAllowed func(key, val, orig string)) { //nolint:gocognit // environment obfuscation requires complex matching logic
-	obfuscateGlobList := []glob.Glob{}
-
-	// Build a case-insensitive exact-match set from non-glob entries.
-	// Without this, exact entries like "AWS_ACCESS_KEY_ID" only match that
-	// exact casing — "aws_access_key_id" would slip through (R3-124).
-	obfuscateListUpper := make(map[string]struct{}, len(obfuscateList))
-	for k := range obfuscateList {
-		if strings.Contains(k, "*") {
-			// Normalize glob patterns to uppercase for case-insensitive matching.
-			obfuscateGlobCompiled, err := glob.Compile(strings.ToUpper(k))
-			if err != nil {
-				log.Errorf("obfuscate glob pattern could not be interpreted: %v", err)
-				continue
-			}
-
-			obfuscateGlobList = append(obfuscateGlobList, obfuscateGlobCompiled)
-		} else {
-			obfuscateListUpper[strings.ToUpper(k)] = struct{}{}
-		}
-	}
+func ObfuscateEnvironmentArray(variables []string, obfuscateList map[string]struct{}, excludeKeys map[string]struct{}, onAllowed func(key, val, orig string)) {
+	// One matcher for the list, shared with the command-run attestor: exact
+	// entries match case-insensitively (R3-124), globs match the upper-cased
+	// key, excluded keys are never obfuscated.
+	matcher := attestation.NewSensitiveEnvMatcher(obfuscateList, excludeKeys)
+	names := attestation.NewSecretNames(obfuscateList, excludeKeys)
 
 	for _, v := range variables {
 		key, val := splitVariable(v)
 
-		if _, inExcludKeys := excludeKeys[key]; !inExcludKeys {
-			// Case-insensitive exact match for non-glob entries.
-			if _, inObfuscateList := obfuscateListUpper[strings.ToUpper(key)]; inObfuscateList {
-				val = obfuscatedValue
-			}
-
-			for _, g := range obfuscateGlobList {
-				// Normalize key to uppercase to match the uppercased glob patterns.
-				matched, err := safeGlobMatch(g, strings.ToUpper(key))
-				if err != nil {
-					log.Debugf("glob match error for key %q: %v", key, err)
-					continue
-				}
-				if matched {
-					val = obfuscatedValue
-				}
-			}
+		if matcher.Match(key) {
+			val = obfuscatedValue
 		}
 
 		// Outside the exclude check on purpose: see redactValue.
-		onAllowed(key, redactValue(val), v)
+		onAllowed(key, redactValue(val, names), v)
 	}
 }
 
@@ -85,6 +52,14 @@ func ObfuscateEnvironmentArray(variables []string, obfuscateList map[string]stru
 // whether or not the key list is enabled or the key is allowed by name:
 // allowing a key corrects a false positive of the name heuristic, and these
 // rules have no name to be wrong about.
-func redactValue(val string) string {
-	return redact.URLQueryCredentials(redact.URLCredentials(val))
+//
+// It also masks a secret INSIDE a value whose name says nothing, the way a
+// command line carries one: MAVEN_OPTS="-Dhttp.proxyPassword=x", the same
+// "-Dkey=value" and "--password x" reading the command-run attestor applies to
+// argv (redact.SecretKeyedWords), and the token of an Authorization header or a
+// JWT (redact.CredentialShapes).
+func redactValue(val string, names *attestation.SecretNames) string {
+	val = redact.URLQueryCredentials(redact.URLCredentials(val))
+	val = redact.SecretKeyedWords(val, names.IsSecretKeyName)
+	return redact.CredentialShapes(val)
 }
