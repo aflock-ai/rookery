@@ -501,6 +501,16 @@ if (got.status === 200) {
   die(`could not read ${MANIFEST_KEY} (HTTP ${got.status}); refusing to publish without the current latest`);
 }
 if (manifest.latest && compareSemver(manifest.latest, manifest.latest) === null) die(`manifest.latest ${JSON.stringify(manifest.latest)} is not semver; refusing to compare against it`);
+
+// A published version is immutable (#15333): customers pin the binary sha256.
+// Same version with the same file set and digests is a harmless re-run (it
+// converges a half-finished publish); anything else refuses BEFORE the
+// versioned objects below overwrite the bytes people pinned.
+const digestMap = (files) => JSON.stringify((Array.isArray(files) ? files : []).map((f) => [f?.name, f?.sha256]).sort());
+const existingVersion = Array.isArray(manifest.versions) ? manifest.versions.find((v) => v?.version === opts.version) : undefined;
+if (existingVersion && digestMap(existingVersion.files) !== digestMap(newVersion.files)) {
+  die(`${opts.version} is already published with different file digests; released versions are immutable (customers pin the sha256). Publish a new version (e.g. a new rc number) instead of rebuilding this one.`);
+}
 const promoteLatest = decideLatest(opts.version, opts.latest, manifest.latest);
 
 // 3b. versioned objects
@@ -516,6 +526,7 @@ if (manifest.schema !== 1) manifest.schema = 1;
 if (!Array.isArray(manifest.versions)) manifest.versions = [];
 
 // Replace any existing entry for this version, then put the new one at the front.
+if (existingVersion?.released) newVersion.released = existingVersion.released; // identical re-run keeps the original release time
 manifest.versions = manifest.versions.filter((v) => v.version !== opts.version);
 manifest.versions.unshift(newVersion);
 if (promoteLatest) manifest.latest = opts.version;

@@ -267,13 +267,13 @@ function bucketHarness(latest) {
   }
   // publish runs the real script as a child so this process stays free to
   // serve the fake S3 endpoint. s3 options go to fakeS3; env to the child.
-  const publish = async (version, extra = [], env = {}, s3opts = {}) => {
+  const publish = async (version, extra = [], env = {}, s3opts = {}, archive = 'archive') => {
     const dir = join(root, version);
     mkdirSync(dir, { recursive: true });
     const prefix = `cilock-${version.slice(1)}-linux-amd64`;
     writeFileSync(join(dir, 'release-policy.json'), `policy of ${version}`);
     writeFileSync(join(dir, 'install.sh'), `installer of ${version}`);
-    writeFileSync(join(dir, `${prefix}.tar.gz`), 'archive');
+    writeFileSync(join(dir, `${prefix}.tar.gz`), archive);
     for (const step of ['source-git', 'build']) {
       writeFileSync(join(dir, `${prefix}.${step}.att.json`), envelope({ predicate: { attestations: [] } }));
     }
@@ -360,8 +360,10 @@ test('a rehearsal publish lands under its prefix and touches nothing at the root
 });
 
 test('latest and the root files move only forward by semver', async () => {
-  const b = bucketHarness('v1.2.3');
+  const b = bucketHarness(null);
   try {
+    // A real publish, not a seeded one: re-driving a version needs its digests on record (#15333).
+    assert.equal((await b.publish('v1.2.3')).status, 0);
     for (const [older, extra] of [['v1.2.2', []], ['v0.9.9', []], ['v1.2.1', ['--latest']]]) {
       const r = await b.publish(older, extra);
       if (extra.length) assert.notEqual(r.status, 0, `--latest on lower ${older} must refuse`);
@@ -415,6 +417,27 @@ test('first publication into an empty bucket creates the manifest and root files
     assert.ok(rc.manifest().versions.some((v) => v.version === 'v1.0.0-rc.1'));
   } finally {
     rc.cleanup();
+  }
+});
+
+test('a published version is immutable: a different digest refuses before any upload, an identical re-run converges (#15333)', async () => {
+  const b = bucketHarness(null);
+  try {
+    assert.equal((await b.publish('v1.0.0-rc.2')).status, 0);
+    const before = b.read('manifest.json');
+    const binary = b.read('v1.0.0-rc.2/cilock-1.0.0-rc.2-linux-amd64.tar.gz');
+    const r = await b.publish('v1.0.0-rc.2', [], {}, {}, 'a rebuilt binary');
+    assert.notEqual(r.status, 0, 'publisher replaced a released version');
+    assert.match(r.stderr, /immutable/);
+    assert.equal(b.read('v1.0.0-rc.2/cilock-1.0.0-rc.2-linux-amd64.tar.gz'), binary, 'pinned bytes were overwritten');
+    assert.equal(b.read('manifest.json'), before, 'manifest rewritten');
+    const released = b.manifest().versions[0].released;
+    const again = await b.publish('v1.0.0-rc.2');
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(b.manifest().versions.length, 1);
+    assert.equal(b.manifest().versions[0].released, released);
+  } finally {
+    b.cleanup();
   }
 });
 
