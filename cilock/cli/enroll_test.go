@@ -120,20 +120,30 @@ func TestEnrollAgentDeviceFlowPrintsTheCodeAndWhoApproved(t *testing.T) {
 	assert.Contains(t, out.String(), "  approved by: human@example.com\n")
 }
 
-func TestEnrollAgentTenantNeedsTheDeviceFlowAndAUUID(t *testing.T) {
+// #15966: --tenant reaches the loopback ceremony, lower-cased, with no --device.
+func TestEnrollAgentLoopbackCarriesTheTenant(t *testing.T) {
+	isolateAgentConfig(t)
+	params := stubEnrollCeremony(t, &auth.AgentCredential{
+		PlatformURL: "https://platform.example.com", TenantID: "11111111-1111-1111-1111-11111111aaaa", AgentID: "a-1",
+	}, nil)
+	stubDeviceCeremony(t, nil, errors.New("the device flow must not run"))
+	stubActivation(t, nil)
+
+	cmd := EnrollAgentCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--platform-url", "https://platform.example.com", "--tenant", "11111111-1111-1111-1111-11111111AAAA"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "11111111-1111-1111-1111-11111111aaaa", params.Tenant)
+}
+
+func TestEnrollAgentTenantMustBeAUUID(t *testing.T) {
 	isolateAgentConfig(t)
 	stubEnrollCeremony(t, nil, errors.New("the loopback must not run"))
 	stubDeviceCeremony(t, nil, errors.New("the device flow must not run"))
 
 	cmd := EnrollAgentCmd()
-	cmd.SetArgs([]string{"--platform-url", "https://platform.example.com", "--tenant", "11111111-1111-1111-1111-111111111111"})
-	err := cmd.Execute()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "device flow only")
-
-	cmd = EnrollAgentCmd()
 	cmd.SetArgs([]string{"--platform-url", "https://platform.example.com", "--device", "--tenant", "acme"})
-	err = cmd.Execute()
+	err := cmd.Execute()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not a tenant UUID")
 }

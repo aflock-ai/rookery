@@ -267,7 +267,7 @@ func TestADeliveredEnrollFlowExaminesNothingFurther(t *testing.T) {
 		t.Fatal(err)
 	}
 	resultCh := make(chan enrollOutcome, 2)
-	h := enrollCallbackHandler(platform, testCeremonyState, seal, resultCh)
+	h := enrollCallbackHandler(platform, testCeremonyState, "", seal, resultCh)
 
 	genuine := newSealedForm(t, seal, testCeremonyState, "the-real-credential", "tenant-1", "agent-1")
 	if rec := postEnrollCallback(t, h, genuine); rec.Code != http.StatusOK {

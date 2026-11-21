@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -36,8 +37,10 @@ type EnrollParams struct {
 	// means "the page's default". A hint like the others: the human sees the
 	// choice and can change it, and the server clamps whatever arrives.
 	TTL time.Duration
-	// Tenant binds the organization on the device flow only: the platform
-	// refuses a delivery from any other tenant, and so does DeviceEnroll.
+	// Tenant binds the organization: on the device flow the platform refuses
+	// a delivery from any other tenant, and so does DeviceEnroll; on the
+	// loopback the approve page offers only this organization (the URL's
+	// tenant) and the callback refuses a credential from any other (#15966).
 	// Unlike the hints above it is a constraint, not a pre-fill.
 	Tenant string
 	// DeviceKey asks for a device-bound principal. Device flow only: the
@@ -95,7 +98,7 @@ func BrowserEnroll(judgeURL string, params EnrollParams) (*AgentCredential, erro
 	// stalls a POST mid-body must neither hold the handler nor hold the
 	// command after the genuine callback has delivered.
 	srv := newLoopbackServer(mux)
-	mux.HandleFunc("/callback", enrollCallbackHandler(judgeURL, state, seal, resultCh))
+	mux.HandleFunc("/callback", enrollCallbackHandler(judgeURL, state, params.Tenant, seal, resultCh))
 
 	go func() { _ = srv.Serve(listener) }()
 	defer shutdownLoopback(srv)
@@ -122,6 +125,21 @@ func BrowserEnroll(judgeURL string, params EnrollParams) (*AgentCredential, erro
 type enrollOutcome struct {
 	cred *AgentCredential
 	err  error
+}
+
+// refuseCallbackIdentity returns the status and message a callback naming
+// tenantID/agentID is refused with, or 0. With --tenant set, a credential
+// minted in another organization is refused and consumes nothing, like a
+// malformed one, so a local forger holding the printed state gets no veto
+// over the genuine delivery either (#15966).
+func refuseCallbackIdentity(tenantID, agentID, tenant string) (int, string) {
+	if tenantID == "" || agentID == "" {
+		return http.StatusBadRequest, "missing tenant_id or agent_id"
+	}
+	if tenant != "" && !strings.EqualFold(tenantID, tenant) {
+		return http.StatusForbidden, "the credential was minted in another organization than --tenant names"
+	}
+	return 0, ""
 }
 
 // enrollCallbackHandler is the loopback endpoint the platform POSTs the minted
@@ -157,7 +175,8 @@ type enrollOutcome struct {
 // even with the correct state, is refused — so a replayed or racing callback
 // cannot overwrite the credential just stored, and the verifier is good for
 // exactly one enrollment.
-func enrollCallbackHandler(judgeURL, state string, seal *enrollSealKey, resultCh chan<- enrollOutcome) http.HandlerFunc {
+// tenant, when set, is the one organization a delivery may name.
+func enrollCallbackHandler(judgeURL, state, tenant string, seal *enrollSealKey, resultCh chan<- enrollOutcome) http.HandlerFunc {
 	var consumed atomic.Bool
 	return func(w http.ResponseWriter, r *http.Request) {
 		// POST, and nothing else, BEFORE the form is read: ParseForm folds the
@@ -210,8 +229,8 @@ func enrollCallbackHandler(judgeURL, state string, seal *enrollSealKey, resultCh
 		// identity, and parses is the one that spends the state.
 		tenantID := r.FormValue("tenant_id")
 		agentID := r.FormValue("agent_id")
-		if tenantID == "" || agentID == "" {
-			http.Error(w, "missing tenant_id or agent_id", http.StatusBadRequest)
+		if code, msg := refuseCallbackIdentity(tenantID, agentID, tenant); code != 0 {
+			http.Error(w, msg, code)
 			return
 		}
 		// The credential arrives SEALED to this ceremony's ephemeral key. A
@@ -452,6 +471,9 @@ func agentEnrollURL(judgeURL, callbackURL, state, sealPub string, params EnrollP
 	}
 	if params.TTL > 0 {
 		q.Set("ttl", strconv.FormatInt(int64(params.TTL/time.Second), 10))
+	}
+	if params.Tenant != "" {
+		q.Set("tenant", params.Tenant)
 	}
 	return judgeURL + "/auth/agent-enroll?" + q.Encode()
 }

@@ -134,7 +134,7 @@ const enrollAgentLong = "Enroll an agent principal for this machine in one cerem
 	"cilock prints a short code and a URL, a person approves on any device, and cilock\n" +
 	"polls the platform for the sealed credential; nothing listens on a local port. It is\n" +
 	"chosen automatically over SSH, with BROWSER=none, or on Linux with no display.\n" +
-	"--tenant then refuses an approval into any other organization."
+	"--tenant refuses an approval into any other organization, on either flow."
 
 // EnrollAgentCmd runs the whole enrollment ceremony in one command: a browser
 // opens, a human signs in and approves at AAL2, the minted credential lands in
@@ -217,7 +217,7 @@ func EnrollAgentCmd() *cobra.Command {
 	cmd.Flags().StringVar(&repo, "repo", "", "Pre-select a repository scope on the approve page (owner/name)")
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "Pre-select the principal's lifetime on the approve page (15m to 168h; the platform defaults to 8h)")
 	cmd.Flags().BoolVar(&deviceFlag, "device", false, "Approve from another device: print a code instead of opening a local browser (default: on over SSH, with BROWSER=none, or with no display)")
-	cmd.Flags().StringVar(&tenant, "tenant", "", "Device flow only: refuse an approval into any organization but this tenant UUID")
+	cmd.Flags().StringVar(&tenant, "tenant", "", "Refuse an approval into any organization but this tenant UUID")
 	cmd.Flags().StringVar(&deviceKey, "device-key", "", "Device flow only: enroll a device-bound principal whose key is generated in this machine's TPM (\"tpm\"); --ttl may then be up to 8760h. Upgrade every cilock and jade on this machine first: the agent store moves to version 3, which older callers cannot read")
 	return cmd
 }
@@ -315,11 +315,8 @@ func writeEnrollApprover(out io.Writer, res *auth.DeviceEnrollResult) {
 }
 
 // runEnrollCeremony runs the device or the loopback ceremony and returns what
-// it delivered. --tenant is a device-flow constraint and must be a UUID.
+// it delivered. --tenant must be a UUID; both ceremonies enforce it.
 func runEnrollCeremony(cmd *cobra.Command, url string, params auth.EnrollParams, device bool) (*auth.DeviceEnrollResult, error) {
-	if params.Tenant != "" && !device {
-		return nil, fmt.Errorf("--tenant binds the organization on the device flow only; add --device")
-	}
 	if params.Tenant != "" && !uuidPattern.MatchString(params.Tenant) {
 		return nil, fmt.Errorf("--tenant %q is not a tenant UUID", params.Tenant)
 	}

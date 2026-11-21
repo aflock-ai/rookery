@@ -53,7 +53,7 @@ func TestAForgedCredentialUnderTheWrongStateIsRefusedAndNotStored(t *testing.T) 
 		t.Fatal(err)
 	}
 	resultCh := make(chan enrollOutcome, 1)
-	h := enrollCallbackHandler(platform, "the-real-state", seal, resultCh)
+	h := enrollCallbackHandler(platform, "the-real-state", "", seal, resultCh)
 
 	for name, state := range map[string]string{
 		"wrong state": "attacker-guess",
@@ -92,7 +92,7 @@ func TestACredentialWithNoIdentityIsRefusedAndNotStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	resultCh := make(chan enrollOutcome, 1)
-	h := enrollCallbackHandler(platform, "the-real-state", seal, resultCh)
+	h := enrollCallbackHandler(platform, "the-real-state", "", seal, resultCh)
 
 	form := newSealedForm(t, seal, "the-real-state", "s3cret", "", "")
 	// tenant_id and agent_id deliberately empty: a secret with no identity to
@@ -128,7 +128,7 @@ func TestAValidCallbackStoresTheSecretAndReturnsOnlyIdentifiers(t *testing.T) {
 		t.Fatal(err)
 	}
 	resultCh := make(chan enrollOutcome, 1)
-	h := enrollCallbackHandler(platform, "the-real-state", seal, resultCh)
+	h := enrollCallbackHandler(platform, "the-real-state", "", seal, resultCh)
 
 	form := newSealedForm(t, seal, "the-real-state", "the-minted-secret",
 		"11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222")
@@ -180,7 +180,7 @@ func TestTheSuccessPageEscapesACraftedDisplayName(t *testing.T) {
 		t.Fatal(err)
 	}
 	resultCh := make(chan enrollOutcome, 1)
-	h := enrollCallbackHandler("https://platform.example.com", "st", seal, resultCh)
+	h := enrollCallbackHandler("https://platform.example.com", "st", "", seal, resultCh)
 
 	form := newSealedForm(t, seal, "st", "s", "t", "a")
 	form.Set("display_name", `<script>alert(1)</script>`)
@@ -207,7 +207,7 @@ func TestACredentiallessRequestNeverLeaksTheState(t *testing.T) {
 		t.Fatal(err)
 	}
 	resultCh := make(chan enrollOutcome, 1)
-	h := enrollCallbackHandler("https://platform.example.com", state, seal, resultCh)
+	h := enrollCallbackHandler("https://platform.example.com", state, "", seal, resultCh)
 
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodHead} {
 		t.Run(method, func(t *testing.T) {
@@ -252,7 +252,7 @@ func TestTheStateIsConsumedAfterOneValidCallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	resultCh := make(chan enrollOutcome, 2)
-	h := enrollCallbackHandler(platform, state, seal, resultCh)
+	h := enrollCallbackHandler(platform, state, "", seal, resultCh)
 
 	first := postEnrollCallback(t, h, newSealedForm(t, seal, state, "real-secret", "t-real", "a-real"))
 	if first.Code != http.StatusOK {
@@ -292,7 +292,7 @@ func TestACredentialSealedToAnotherKeyIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	resultCh := make(chan enrollOutcome, 1)
-	h := enrollCallbackHandler(platform, state, mine, resultCh)
+	h := enrollCallbackHandler(platform, state, "", mine, resultCh)
 
 	// Sealed to THEIRS, delivered to a handler holding MINE.
 	rec := postEnrollCallback(t, h, newSealedForm(t, theirs, state, "secret", "t", "a"))
@@ -313,5 +313,45 @@ func TestACredentialSealedToAnotherKeyIsRefused(t *testing.T) {
 	case o := <-resultCh:
 		t.Fatalf("a foreign-sealed callback must not end the ceremony, but it produced %+v", o)
 	default:
+	}
+}
+
+// #15966: --tenant binds the loopback too. The page is told which organization
+// to offer, and a credential minted in any other is refused, stores nothing
+// and leaves the ceremony open for the genuine delivery.
+func TestLoopbackTenantIsCarriedAndAnotherTenantsCredentialRefused(t *testing.T) {
+	isolateConfig(t)
+	const platform = "https://platform.example.com"
+	const want = "11111111-1111-1111-1111-11111111abcd"
+	u, err := url.Parse(agentEnrollURL(platform, "http://localhost:1/callback", "s", "pub", EnrollParams{Tenant: want}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := u.Query().Get("tenant"); got != want {
+		t.Fatalf("enroll URL tenant = %q, want %q", got, want)
+	}
+	seal, err := newEnrollSealKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultCh := make(chan enrollOutcome, 1)
+	h := enrollCallbackHandler(platform, "the-real-state", want, seal, resultCh)
+
+	other := newSealedForm(t, seal, "the-real-state", "s3cret", "33333333-3333-3333-3333-333333333333", "22222222-2222-2222-2222-222222222222")
+	if rec := postEnrollCallback(t, h, other); rec.Code != http.StatusForbidden {
+		t.Fatalf("another tenant's credential: status = %d, want 403", rec.Code)
+	}
+	if cred, err := LookupAgent(platform); err != nil || cred != nil {
+		t.Fatalf("another tenant's credential was stored (%+v, %v)", cred, err)
+	}
+	select {
+	case o := <-resultCh:
+		t.Fatalf("a refused delivery ended the ceremony: %+v", o)
+	default:
+	}
+
+	mine := newSealedForm(t, seal, "the-real-state", "s3cret", strings.ToUpper(want), "22222222-2222-2222-2222-222222222222")
+	if rec := postEnrollCallback(t, h, mine); rec.Code != http.StatusOK {
+		t.Fatalf("the bound tenant's credential: status = %d, want 200: %s", rec.Code, rec.Body)
 	}
 }

@@ -43,7 +43,7 @@ func TestAValidCallbackStoresTheExpiryThePlatformAnswered(t *testing.T) {
 	seal, err := newEnrollSealKey()
 	require.NoError(t, err)
 	resultCh := make(chan enrollOutcome, 1)
-	h := enrollCallbackHandler(platform, "the-real-state", seal, resultCh)
+	h := enrollCallbackHandler(platform, "the-real-state", "", seal, resultCh)
 
 	expires := time.Now().Add(8 * time.Hour).UTC().Truncate(time.Second)
 	form := newSealedForm(t, seal, "the-real-state", "the-minted-secret",
@@ -67,7 +67,7 @@ func TestACallbackWithAnUnreadableExpiryIsRefusedAndNotStored(t *testing.T) {
 	seal, err := newEnrollSealKey()
 	require.NoError(t, err)
 	resultCh := make(chan enrollOutcome, 1)
-	h := enrollCallbackHandler(platform, "the-real-state", seal, resultCh)
+	h := enrollCallbackHandler(platform, "the-real-state", "", seal, resultCh)
 
 	form := newSealedForm(t, seal, "the-real-state", "the-minted-secret",
 		"11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222")
@@ -336,7 +336,7 @@ func TestAMalformedCallbackDoesNotConsumeTheCeremony(t *testing.T) {
 	seal, err := newEnrollSealKey()
 	require.NoError(t, err)
 	resultCh := make(chan enrollOutcome, 1)
-	h := enrollCallbackHandler(platform, "the-real-state", seal, resultCh)
+	h := enrollCallbackHandler(platform, "the-real-state", "", seal, resultCh)
 
 	// 1. Right state, no identity.
 	form := newSealedForm(t, seal, "the-real-state", "the-minted-secret", "", "")
@@ -416,7 +416,7 @@ func TestAGetCarryingEveryFieldIsNotADelivery(t *testing.T) {
 	seal, err := newEnrollSealKey()
 	require.NoError(t, err)
 	resultCh := make(chan enrollOutcome, 1)
-	h := enrollCallbackHandler(platform, "the-real-state", seal, resultCh)
+	h := enrollCallbackHandler(platform, "the-real-state", "", seal, resultCh)
 
 	form := newSealedForm(t, seal, "the-real-state", "the-minted-secret", "t-1", "a-1")
 	req := httptest.NewRequest(http.MethodGet, "/callback?"+form.Encode(), nil)
