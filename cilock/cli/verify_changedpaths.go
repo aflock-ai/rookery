@@ -97,6 +97,13 @@ func deriveChangedPaths(ctx context.Context, dir, baseRef string, subjects []str
 		return incomplete("no merge-base of HEAD and %q (shallow clone or unrelated history): %v", baseRef, err)
 	}
 	rep.Base = strings.TrimSpace(string(mb))
+	if rep.Base == rep.Head {
+		// HEAD is the base, or an ancestor of it: the diff of HEAD against
+		// itself is empty by construction, so an empty list would claim
+		// "nothing changed" about a base nobody checked (testifysec/judge#21674).
+		// Refuse it, so class-scoped steps run as if every class changed.
+		return incomplete("base ref %q resolves to HEAD or a descendant of it, so it says nothing about what HEAD changed (name the branch the change merges into)", baseRef)
+	}
 	raw, err := gitOut(ctx, dir, "diff", "--raw", "-z", "-M", "--no-relative", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv", "--no-color", rep.Base, rep.Head)
 	if err != nil {
 		return incomplete("git diff failed: %v", err)

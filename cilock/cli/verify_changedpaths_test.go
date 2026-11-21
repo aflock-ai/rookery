@@ -155,6 +155,16 @@ func TestDeriveChangedPathsIncomplete(t *testing.T) {
 		obs, _ := deriveChangedPaths(context.Background(), dir, "main", headSubject(t, dir))
 		require.False(t, obs.Complete)
 	})
+	t.Run("a base ref that resolves to HEAD is not a change list", func(t *testing.T) {
+		dir := changeRepo(t)
+		for _, base := range []string{"HEAD", "HEAD~0", "feature", gitT(t, dir, "rev-parse", "HEAD")} {
+			obs, rep := deriveChangedPaths(context.Background(), dir, base, headSubject(t, dir))
+			require.False(t, obs.Complete, base)
+			require.False(t, rep.Complete, base)
+			require.Contains(t, rep.Reason, "resolves to HEAD", base)
+			require.Empty(t, obs.Changes, base)
+		}
+	})
 	t.Run("a base ref that looks like a flag is refused as data", func(t *testing.T) {
 		dir := changeRepo(t)
 		obs, _ := deriveChangedPaths(context.Background(), dir, "--output=/tmp/pwned", headSubject(t, dir))
