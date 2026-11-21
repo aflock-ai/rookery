@@ -323,9 +323,30 @@ func peerFromProc(pid, fd int) (NetworkConnection, peerResult) {
 	if !isSocket || !closed {
 		return NetworkConnection{}, peerNone // not a socket: the send fails with ENOTSOCK
 	}
-	return peerFromTables(func(name string) ([]byte, error) {
+	return peerFromTablesRereading(func(name string) ([]byte, error) {
 		return os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", pid, name)) //nolint:gosec // G304: a tracee's /proc net table
 	}, inode, fd)
+}
+
+// procTableReads is how many times peerFromTablesRereading reads the tables
+// before it takes a socket found in none of them as unknown.
+const procTableReads = 8
+
+// peerFromTablesRereading is peerFromTables, read again when the socket was in
+// no table. A /proc/net table is no snapshot: each read() returns about a
+// page, and the next one restarts the walk by row count, so a socket that
+// closes in an earlier bucket between two reads shifts every later row back
+// one and the row at the seam is never returned. On a host with UDP sockets
+// opening and closing, a socket that is in the table can read as in no table,
+// and its send was recorded as unobservable. A socket of a family no table
+// lists is in none on every read, so it is still unknown, after the last.
+func peerFromTablesRereading(read func(name string) ([]byte, error), inode string, fd int) (NetworkConnection, peerResult) {
+	for i := 1; ; i++ {
+		conn, res := peerFromTables(read, inode, fd)
+		if res != peerUnknown || i == procTableReads {
+			return conn, res
+		}
+	}
 }
 
 // peerFromTables classifies socket inode by the procSockTables row that lists

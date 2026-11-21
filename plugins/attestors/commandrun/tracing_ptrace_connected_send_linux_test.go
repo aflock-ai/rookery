@@ -394,6 +394,39 @@ func TestPtraceConnectedSend_PacketIsNeverLocal(t *testing.T) {
 	})
 }
 
+// A /proc/net table read in pages can drop a row at a page seam when another
+// socket closes between two reads. The socket is still there; reading again
+// finds it. A socket in no table on every read stays unknown.
+func TestPtraceConnectedSend_ProcTableMissedRowIsReadAgain(t *testing.T) {
+	const inode = "434343"
+	udp := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+		"   1: 0100007F:A000 0100007F:270F 01 00000000:00000000 00:00000000 00000000  1000        0 " + inode + "\n"
+	udpReads := 0
+	read := func(name string) ([]byte, error) {
+		if name == "udp" {
+			udpReads++
+			if udpReads == 1 {
+				return []byte("header\n"), nil // the row fell in a page seam
+			}
+			return []byte(udp), nil
+		}
+		return []byte("header\n"), nil
+	}
+	conn, res := peerFromTablesRereading(read, inode, 3)
+	if res != peerIP || conn.Address != "127.0.0.1" || conn.Port != 9999 {
+		t.Fatalf("after one missed read: %+v, %v; want 127.0.0.1:9999 peerIP", conn, res)
+	}
+
+	reads := 0
+	absent := func(string) ([]byte, error) { reads++; return []byte("header\n"), nil }
+	if _, res := peerFromTablesRereading(absent, inode, 3); res != peerUnknown {
+		t.Fatalf("a socket in no table = %v, want peerUnknown", res)
+	}
+	if want := procTableReads * len(procSockTables); reads != want {
+		t.Errorf("read %d tables for a socket in none, want %d (%d passes)", reads, want, procTableReads)
+	}
+}
+
 // requireSocketCopy skips the "pidfd" mode where the host refuses
 // pidfd_getfd (Docker's default seccomp profile without CAP_SYS_PTRACE):
 // there every send would take the /proc path, which the "proc" mode already
