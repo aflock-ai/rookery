@@ -188,6 +188,7 @@ struct {
 #define EXEC_IMAGE_ID      16  // img_ino / img_dev identify the image the exec opened
 #define EXEC_IMAGE_STATE   32  // img_ctime_sec / img_ctime_nsec / img_size are the image inode's state at exec
 #define EXEC_IMAGE_NAMED   64  // img_ino / img_dev are the named file's own (bprm->interp == bprm->filename), not an interpreter exec's check
+#define EXEC_MNT_NS       128  // mnt_ns is the inode number of the new task's mount namespace at exec
 // The image's own name and identity (exec-indirect, 2026-10-30). An execveat
 // on a descriptor has no pathname: the kernel names it "/dev/fd/N" or
 // "/dev/fd/N/rel", which in cilock's process names cilock's descriptor, not the
@@ -215,7 +216,7 @@ struct execve_event {
     __u32 kpath_len;
     __u64 img_ctime_sec;
     __u32 img_ctime_nsec;
-    __u32 img_state_pad;
+    __u32 mnt_ns;        // EXEC_MNT_NS: task->nsproxy->mnt_ns->ns.inum at exec
     __u64 img_size;
     char kpath[EXEC_KPATH_LEN];
     char argv[EXEC_ARGV_MAX]; // NUL-separated, as /proc/<pid>/cmdline
@@ -2211,7 +2212,7 @@ emit_execve(const char *filename)
     ev->kpath_len = 0;
     ev->img_ctime_sec = 0;
     ev->img_ctime_nsec = 0;
-    ev->img_state_pad = 0;
+    ev->mnt_ns = 0;
     ev->img_size = 0;
     ev->kpath[0] = 0;
     fill_hdr(&ev->hdr, EVT_EXECVE, cur_pid, cur_tgid);
@@ -2230,6 +2231,45 @@ emit_execve(const char *filename)
 // second event. The ancestry filter is the same one every other event uses.
 // The two binprm fields the image capture reads, matched to the running
 // kernel by name (CO-RE); the reduced x86 header keeps only filename.
+// The mount namespace a task runs in, matched to the running kernel by name
+// (CO-RE); the reduced x86 header carries none of these types. Userspace
+// compares it with the build root's, so code a build bind-mounts over a
+// system path inside a namespace of its own is told from the host's.
+struct ns_common___mnt {
+    unsigned int inum;
+} __attribute__((preserve_access_index));
+struct mnt_namespace___mnt {
+    struct ns_common___mnt ns;
+} __attribute__((preserve_access_index));
+struct nsproxy___mnt {
+    struct mnt_namespace___mnt *mnt_ns;
+} __attribute__((preserve_access_index));
+struct task_struct___mnt {
+    struct nsproxy___mnt *nsproxy;
+} __attribute__((preserve_access_index));
+
+// exec_mnt_ns reads the mount namespace's inode number of task p into *out;
+// 0 (and nothing written) when the kernel has no such field or the read
+// finds no namespace.
+static __always_inline int
+exec_mnt_ns(struct task_struct *p, __u32 *out)
+{
+    struct task_struct___mnt *t = (void *)p;
+    if (!bpf_core_field_exists(t->nsproxy))
+        return 0;
+    struct nsproxy___mnt *np = BPF_CORE_READ(t, nsproxy);
+    if (!np)
+        return 0;
+    struct mnt_namespace___mnt *mn = BPF_CORE_READ(np, mnt_ns);
+    if (!mn || !bpf_core_field_exists(mn->ns.inum))
+        return 0;
+    __u32 inum = BPF_CORE_READ(mn, ns.inum);
+    if (!inum)
+        return 0;
+    *out = inum;
+    return 1;
+}
+
 struct linux_binprm___img {
     struct file *file;
     const char *interp;
@@ -2313,7 +2353,7 @@ exec_emit(struct linux_binprm *bprm)
     ev->kpath_len = 0;
     ev->img_ctime_sec = 0;
     ev->img_ctime_nsec = 0;
-    ev->img_state_pad = 0;
+    ev->mnt_ns = 0;
     ev->img_size = 0;
     ev->kpath[0] = 0;
     struct linux_binprm___img *b = (void *)bprm;
@@ -2375,6 +2415,8 @@ exec_emit(struct linux_binprm *bprm)
         if (v)
             bpf_map_delete_elem(&d_path_stash, &k);
     }
+    if (exec_mnt_ns(p, &ev->mnt_ns))
+        flags |= EXEC_MNT_NS;
     struct mm_struct *mm = BPF_CORE_READ(p, mm);
     __u64 start = 0, end = 0;
     if (mm) {

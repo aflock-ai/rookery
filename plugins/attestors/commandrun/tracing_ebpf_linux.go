@@ -1586,7 +1586,7 @@ func (j *execProgramHash) run(pctx *ptraceContext) {
 	//   filesystem is not one the kernel serves, or the kernel is 6.11/6.12.
 	if j.rec.ExeDigest == nil && d != nil {
 		src, reason := j.exeLabel(h, execRealtime(j.execMono, pctx.suspendBase))
-		j.rec.setExeDigest(d, src, reason, execImage{id: h.id, path: j.imagePath})
+		j.rec.setExeDigest(d, src, reason, execImage{id: h.id, path: j.imagePath, at: j.execMono})
 	}
 }
 
@@ -1611,6 +1611,7 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 	procInfo := pctx.recordForExec(processOf(ev.PID, ev.TGID))
 	procInfo.ParentPID = int(ev.PPID)
 	procInfo.execFromEntry = ev.FromEntry
+	procInfo.execMntNs = ev.MntNs
 	if ev.Comm != "" {
 		procInfo.Comm = ev.Comm
 	}

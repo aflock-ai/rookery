@@ -1209,6 +1209,13 @@ type ProcessInfo struct {
 	// it (execImage). Zero beside any other label. Not signed: it lets this
 	// attestor bind a later decision to what ran (setExeDigest).
 	exeImage execImage
+
+	// execMntNs is the inode number of the mount namespace the process ran in
+	// at its exec, from the eBPF exec record whatever the image's label (0 on
+	// ptrace, the syscall-entry fallback, or a kernel without the field), so a
+	// consumer can tell a namespace the build made for itself from the one it
+	// started in.
+	execMntNs uint32
 	// writtenInodes are the files (st_dev, st_ino, i_generation) a write path
 	// called by this process returned > 0 on, as the kernel resolved them for
 	// that call (eBPF), or through a descriptor pinned across the call
@@ -6078,7 +6085,12 @@ func RejectNonTracerBackend(name string) error {
 // to the hashed descriptor's by execImageBound, the path the kernel's
 // d_path); on ptrace from the descriptor the image was hashed through (its
 // fstat, and its /proc/self/fd link). path is "" when the exec gave none.
+// at is the exec's kernel time (bpf_ktime_get_ns, the clock an open's
+// openOrder.ts reads), so an open can be placed before or after the exec that
+// put this image in the process; 0 where the backend has no such stamp
+// (ptrace).
 type execImage struct {
 	id   fileIdentity
 	path string
+	at   uint64
 }

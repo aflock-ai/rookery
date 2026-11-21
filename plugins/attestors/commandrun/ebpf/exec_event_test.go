@@ -201,3 +201,25 @@ func TestExecEvent_ArgvLenIsBoundedByTheRecord(t *testing.T) {
 		t.Fatalf("a 20000-byte argv decoded as %d bytes (truncated=%v)", len(ev.Argv), ev.ArgvTruncated)
 	}
 }
+
+// The mount namespace decodes only under its own flag, from the word the
+// image state left as padding, and moves nothing after it.
+func TestExecEvent_DecodesTheMountNamespace(t *testing.T) {
+	const stateOff = cilockHdrSize + taskCommLen + 4 + 4 + maxPath + 16
+	build := func(flags uint32) []byte {
+		raw := withImageState(execEventBytesImage("tool", "/usr/bin/tool", "/usr/bin/tool", 77, 0x2a, []byte("x\x00"),
+			flags|execFlagKPath|execFlagImageID|execFlagImageState|execFlagImageNamed), 5, 6, 7)
+		binary.LittleEndian.PutUint32(raw[stateOff+12:], 4026531841)
+		return raw
+	}
+	ev, err := decodeExecveEvent(build(execFlagMntNs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ev.MntNsValid || ev.MntNs != 4026531841 || ev.ImageCtimeNsec != 6 || ev.ImageSize != 7 || ev.KPath != "/usr/bin/tool" || string(ev.Argv) != "x\x00" {
+		t.Fatalf("mount namespace decoded wrong or shifted a field: %+v", ev)
+	}
+	if ev, err = decodeExecveEvent(build(0)); err != nil || ev.MntNsValid || ev.MntNs != 0 {
+		t.Fatalf("mount namespace decoded without its flag: %+v %v", ev, err)
+	}
+}

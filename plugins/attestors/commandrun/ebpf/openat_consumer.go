@@ -132,7 +132,7 @@ const (
 	// bytes, then argv_len bytes of argv. The kernel emits the record at its
 	// actual length (#12594), so execveEventSize is the minimum, not the maximum.
 	execveEventSize = cilockHdrSize + taskCommLen + 4 + 4 + maxPath + 8 + 4 + 4 + execImageStateLen + execKPathLen
-	// execImageStateLen is img_ctime_sec(8) + img_ctime_nsec(4) + pad(4) + img_size(8).
+	// execImageStateLen is img_ctime_sec(8) + img_ctime_nsec(4) + mnt_ns(4) + img_size(8).
 	execImageStateLen = 24
 	// execKPathLen is the kernel-side d_path buffer (CLOSE_PATH_LEN).
 	execKPathLen = 256
@@ -140,13 +140,14 @@ const (
 	execArgvMax = 131072
 
 	// execve_event.flags (#12594).
-	execFlagArgvTruncated = 1  // argv longer than the buffer; what fits was copied
-	execFlagArgvUnread    = 2  // argv not delivered by the kernel; Argv is empty
-	execFlagFromEntry     = 4  // emitted by the syscall-entry kprobe fallback, not the tracepoint
-	execFlagKPath         = 8  // kpath is the kernel's d_path of the image the exec opened
-	execFlagImageID       = 16 // img_ino / img_dev identify the image the exec opened
-	execFlagImageState    = 32 // img_ctime_* / img_size are that image inode's state at exec
-	execFlagImageNamed    = 64 // img_ino / img_dev are the named file's own, not an interpreter exec's check
+	execFlagArgvTruncated = 1   // argv longer than the buffer; what fits was copied
+	execFlagArgvUnread    = 2   // argv not delivered by the kernel; Argv is empty
+	execFlagFromEntry     = 4   // emitted by the syscall-entry kprobe fallback, not the tracepoint
+	execFlagKPath         = 8   // kpath is the kernel's d_path of the image the exec opened
+	execFlagImageID       = 16  // img_ino / img_dev identify the image the exec opened
+	execFlagImageState    = 32  // img_ctime_* / img_size are that image inode's state at exec
+	execFlagImageNamed    = 64  // img_ino / img_dev are the named file's own, not an interpreter exec's check
+	execFlagMntNs         = 128 // mnt_ns is the task's mount namespace inode number at exec
 
 	// execTracepointProgram records execs at tp_btf/sched_process_exec,
 	// after the exec succeeded, with argv from the new mm. When it attaches,
@@ -407,6 +408,11 @@ type ExecveEvent struct {
 	ImageCtimeNsec  uint32
 	ImageSize       uint64
 	ImageStateValid bool
+	// MntNs is the inode number of the mount namespace the task ran in at
+	// the exec (MntNsValid), from the exec tracepoint's task; 0 on the
+	// syscall-entry fallback or a kernel without the field.
+	MntNs      uint32
+	MntNsValid bool
 }
 
 // FileOpEvent covers SYS_UNLINKAT, SYS_RENAMEAT2, SYS_FCHMODAT, SYS_LINKAT.
@@ -2595,6 +2601,10 @@ func decodeExecveEvent(raw []byte) (*ExecveEvent, error) {
 		ev.ImageDev = userDev(binary.LittleEndian.Uint32(raw[imgOff+8:]))
 		ev.ImageIDValid = true
 		ev.ImageNamed = flags&execFlagImageNamed != 0
+	}
+	if flags&execFlagMntNs != 0 {
+		ev.MntNs = binary.LittleEndian.Uint32(raw[stateOff+12:])
+		ev.MntNsValid = ev.MntNs != 0
 	}
 	if flags&execFlagImageState != 0 && ev.ImageIDValid { // the state describes the identified inode, never a bare one
 		ev.ImageCtimeSec = int64(binary.LittleEndian.Uint64(raw[stateOff:])) //nolint:gosec // the kernel's time64_t

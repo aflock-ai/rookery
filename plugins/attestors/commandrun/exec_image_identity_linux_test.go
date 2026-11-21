@@ -37,7 +37,7 @@ func wantImage(t *testing.T, got execImage, path string, st syscall.Stat_t) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := execImage{path: real, id: fileIdentity{dev: uint64(st.Dev), ino: st.Ino, ctimeSec: st.Ctim.Sec, ctimeNsec: st.Ctim.Nsec, size: st.Size}} //nolint:unconvert // Stat_t widths differ by GOARCH
+	want := execImage{path: real, id: fileIdentity{dev: uint64(st.Dev), ino: st.Ino, ctimeSec: int64(st.Ctim.Sec), ctimeNsec: int64(st.Ctim.Nsec), size: st.Size}} //nolint:unconvert // Stat_t widths differ by GOARCH
 	if got != want {
 		t.Fatalf("exeImage = %+v, want %+v", got, want)
 	}
@@ -48,10 +48,15 @@ func TestEBPFExecve_MappedImageRecordsItsIdentity(t *testing.T) {
 	img := stageImage(t, "#!/bin/sh\necho identity\n")
 	ev := img.event(t, reapedPID(t), 10*time.Second)
 	ev.KPath = img.path // the kernel names the image
+	ev.MntNs, ev.MntNsValid = 4026531841, true
 	pi := record(t, ev)
 	if pi.ExeDigestSource != ExeDigestSourceMappedImage {
 		t.Fatalf("label = %q, want %q", pi.ExeDigestSource, ExeDigestSourceMappedImage)
 	}
+	if pi.exeImage.at != ev.TimestampNs || pi.execMntNs != ev.MntNs {
+		t.Fatalf("exeImage.at %d, execMntNs %d, want the exec event's %d, %d", pi.exeImage.at, pi.execMntNs, ev.TimestampNs, ev.MntNs)
+	}
+	pi.exeImage.at = 0
 	wantImage(t, pi.exeImage, img.path, img.st)
 }
 
@@ -60,12 +65,16 @@ func TestEBPFExecve_DowngradedDigestRecordsNoIdentity(t *testing.T) {
 	img := stageImage(t, "#!/bin/sh\necho fresh\n")
 	ev := img.event(t, reapedPID(t), 0) // an image as new as its exec is not proven
 	ev.KPath = img.path
+	ev.MntNs, ev.MntNsValid = 4026531841, true
 	pi := record(t, ev)
 	if pi.ExeDigestSource == ExeDigestSourceMappedImage {
 		t.Fatalf("label = %q for an image changed at its exec", pi.ExeDigestSource)
 	}
 	if pi.exeImage != (execImage{}) {
 		t.Fatalf("exeImage = %+v beside a %q digest, want none", pi.exeImage, pi.ExeDigestSource)
+	}
+	if pi.execMntNs != ev.MntNs {
+		t.Fatalf("execMntNs = %d, want %d: the namespace is recorded whatever the image's label", pi.execMntNs, ev.MntNs)
 	}
 }
 
