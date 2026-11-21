@@ -187,6 +187,7 @@ func addSubcommands(cmd *cobra.Command, withDaemon bool) {
 	cmd.AddCommand(GetCmd())
 	cmd.AddCommand(GitCmd())
 	cmd.AddCommand(PushgateCmd())
+	cmd.AddCommand(BuildCmd())
 	// One `node` group: enroll and status always, plus the ALPS 2 Linux launcher
 	// commands when CILOCK_EXPERIMENTAL_NODE=1. os.Getenv is cilock's
 	// convention; the Viper-only rule is judge-api's (see attestation_size.go).

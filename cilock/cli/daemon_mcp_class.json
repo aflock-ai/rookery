@@ -63,6 +63,14 @@
       "args"
     ]
   },
+  "build init": {
+    "class": "deferred",
+    "reason": "reads the caller's git tree and writes .cilock/trace-policy.json in it (cli/build.go runBuildInit)"
+  },
+  "build plan": {
+    "class": "deferred",
+    "reason": "reads the caller's git tree and asks the platform with the caller's session token (cli/build.go evaluate)"
+  },
   "bundle create": {
     "class": "deferred",
     "reason": "fetches with the session bearer and writes --output (cli/bundle.go:137; cli/fetch.go:391)"

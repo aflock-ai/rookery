@@ -644,6 +644,29 @@ The default binary links no KMS backend, so it has no `--signer-kms-*` or `--ver
 
 For the full URI conventions, see [signing & identity](../concepts/signing-and-identity.md).
 
+## `cilock build init`
+
+> Not yet released. Draft a per-target trace policy (`.cilock/trace-policy.json`) from the repository's committed tree: one target per build root it recognises (Go module, npm/pnpm/yarn package with a `build` script, Cargo, Maven, Gradle, uv, CMake, Containerfile, Bazel, Makefile), each with input globs, a command and a product path, plus the questions it could not answer. A target is the step `push-build-<name>`.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--working-dir <path>` | `.` | Repository directory. |
+| `--policy <path>` | `.cilock/trace-policy.json` | Policy path, relative to the repository root. |
+| `--force` | `false` | Overwrite an existing policy. |
+| `--json` | `false` | Print the draft and its questions as JSON. |
+
+```bash
+cilock build init
+```
+
+## `cilock build plan`
+
+> Not yet released. Ask the platform which targets this commit still needs. The platform finds the registered repository by the `origin` URL and judges each target by its input digest (`cilock-build-inputs/v2`: the repository's platform id, the target, its globs, command and product, and the blob ids of the tracked files they cover, gitlinks included). A target with a traced build of the same digest is `traced` or `reused`; otherwise it is `missing`, or the reason a candidate was refused (`inputs-too-narrow`, `product-missing`, `not-traced`, `signer-out-of-scope`, `unreadable`). The answer is advisory and never admits a push. It asks as this machine's enrolled agent, which the platform answers only for the repositories the agent may build, or else with the logged-in person's session (`cilock login`). Takes `--working-dir`, `--policy`, `--platform-url` and `--json`.
+
+```bash
+cilock build plan
+```
+
 ## `cilock plan`
 
 > Dry-run of [`cilock run`](#cilock-run-cmd)'s pre-gate detection: prints which attestors **would fire** for a hypothetical command, which would be skipped (with reasons), and any warnings — **without executing** the command. Take the names from the `fire` list and pass them to `cilock run -a <attestor>,...` to run the planned set.
