@@ -49,11 +49,18 @@ strings on real builds where compile workers share long argument lists.
       "processid": 1234,
       "commId": 1,
       "cmdlineId": 0,
-      "openedFiles": [{ "pathId": 0, "digestId": 0 }]
+      "openedFiles": [{ "pathId": 0, "digestId": 0 }, { "pathId": 1, "digestId": 1, "dev": 64769, "ino": 282478 }]
     }
   ]
 }
 ```
+
+An `openedFiles` entry may carry `dev` and `ino`: the device and inode the
+digest was hashed from, as the tracer observed them. They come as a pair or
+not at all. Both are absent when the tracer saw no identity, and both are left
+off when either is 0 (absent on the wire) or above 2^53-1, which a reader decoding JSON numbers as
+float64 cannot hold exactly. The pair is an observation; whether a later write
+to that inode under another name matters is the policy's call.
 
 ### 2. _meta block first
 

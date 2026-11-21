@@ -30,6 +30,10 @@ contract:
       record with a field it does not know; this attestor's own decoder (and an
       older rookery) skips unknown fields, so a verifier that must see both
       versions needs a pushpolicy reader at schema 8 or later.
+      An openedFiles entry may carry dev and ino (additive on v0.2): the
+      device and inode its digest was hashed from, as a pair or not at all,
+      left off when either is 0 or above 2^53-1. pushpolicy's openedFiles
+      reader reads pathId and digestId only and ignores both.
       Every number in an entry is read the way a float64 JSON reader reads it
       (Cole, 2026-11-19): a JSON number that is whole after conversion,
       non-negative, within the field's width (ids 31 bits, gen 32) and at most

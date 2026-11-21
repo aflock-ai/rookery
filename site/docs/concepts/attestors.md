@@ -125,7 +125,7 @@ Process tracing is the third layer of CI/lock's defense model. It records the wr
 
 ### How it works
 
-When `--trace` is set, the `command-run` attestor enables tracing on the wrapped command. The predicate it signs is `https://aflock.ai/attestations/command-run/v0.2`, which interns repeated strings and digests into top-level tables. Each process lists its opened files as `openedFiles`, an array of `{pathId, digestId}` pairs that index `paths[]` and `digests[]`, and its syscall records inline:
+When `--trace` is set, the `command-run` attestor enables tracing on the wrapped command. The predicate it signs is `https://aflock.ai/attestations/command-run/v0.2`, which interns repeated strings and digests into top-level tables. Each process lists its opened files as `openedFiles`, an array of `{pathId, digestId}` entries that index `paths[]` and `digests[]` (an entry may also carry `dev` and `ino`, together, naming the inode its digest was hashed from), and its syscall records inline:
 
 ```go
 // v2_marshal.go

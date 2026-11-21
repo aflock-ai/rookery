@@ -181,9 +181,17 @@ type V02DigestEntry struct {
 // v0.1's `map[path]DigestSet` per-process which duplicated every glibc
 // header across hundreds of processes. Used for both OpenedFiles (reads)
 // and WrittenFiles (write-tap outputs).
+//
+// Dev and Ino, on an openedFiles entry only, are the file the digest was
+// hashed from (ProcessInfo.digestFrom): what a policy needs to tell a write
+// to that very inode, under another name, from a write to something else.
+// Absent when the tracer observed no identity. The tracer signs what it saw;
+// whether the read bytes still matter is the policy's to decide.
 type V02FileRef struct {
-	PathID   int `json:"pathId"`
-	DigestID int `json:"digestId"`
+	PathID   int    `json:"pathId"`
+	DigestID int    `json:"digestId"`
+	Dev      uint64 `json:"dev,omitempty"`
+	Ino      uint64 `json:"ino,omitempty"`
 }
 
 // V02FsVerity references an interned path plus the kernel fs-verity Merkle
@@ -696,6 +704,51 @@ func (in *v02Interner) fileRefs(m map[string]cryptoutil.DigestSet) []V02FileRef 
 	return out
 }
 
+// openedRefs is fileRefs for a process's OpenedFiles, each entry carrying the
+// dev and ino its digest was hashed from when digestFrom has them. A number a
+// float64 reader cannot hold is left off (representable), never rounded.
+func (in *v02Interner) openedRefs(m map[string]cryptoutil.DigestSet, from map[string]fileID) []V02FileRef {
+	refs := in.fileRefs(m)
+	for i := range refs {
+		if id, ok := from[in.p.Paths[refs[i].PathID]]; ok {
+			// A pair or nothing: a dev with no ino names no file, and an ino
+			// whose dev a reader cannot hold names the wrong one. Zero is
+			// "absent" on the wire (omitempty), so a zero dev is left off too
+			// rather than read back as an observed device 0.
+			if representable(id.dev) == id.dev && representable(id.ino) == id.ino && id.dev != 0 && id.ino != 0 {
+				refs[i].Dev, refs[i].Ino = id.dev, id.ino
+			}
+		}
+	}
+	return refs
+}
+
+// digestFromOf rebuilds ProcessInfo.digestFrom from the identities an
+// openedFiles list carries; nil when none does.
+func (d v02Deinterner) digestFromOf(refs []V02FileRef) map[string]fileID {
+	var out map[string]fileID
+	seen := map[string]int{}
+	for _, r := range refs {
+		seen[d.path(r.PathID)]++
+	}
+	for _, r := range refs {
+		// The encoder's rule, read back: a pair of nonzero numbers a float64
+		// reader holds exactly, or no identity. A path listed twice (the
+		// encoder writes one entry per path) gets none: which digest the
+		// identity belongs to is not known.
+		if r.Dev == 0 || r.Ino == 0 || representable(r.Dev) != r.Dev || representable(r.Ino) != r.Ino {
+			continue
+		}
+		if path := d.path(r.PathID); path != "" && seen[path] == 1 {
+			if out == nil {
+				out = map[string]fileID{}
+			}
+			out[path] = fileID{dev: r.Dev, ino: r.Ino}
+		}
+	}
+	return out
+}
+
 // ToV02 converts a v0.1 CommandRun into the v0.2 wire shape, losslessly.
 // Re-marshaling the result produces the v0.2 attestation body; FromV02
 // reverses it.
@@ -916,6 +969,7 @@ func FromV02(p *V02Predicate) *CommandRun {
 			ExeDigestSource:          vp.ExeDigestSource,
 			ExeDigestDowngradeReason: vp.ExeDigestDowngrade,
 			OpenedFiles:              de.fileMap(vp.OpenedFiles),
+			digestFrom:               de.digestFromOf(vp.OpenedFiles),
 			WrittenDigests:           de.fileMap(vp.WrittenFiles),
 			FsVerityDigests:          de.fsVerityMap(vp.FsVerity),
 			UnhashedOpens:            de.unhashedOpens(vp.UnhashedOpens),
@@ -1156,7 +1210,7 @@ func (in *v02Interner) process(p *ProcessInfo) V02Process {
 		ExeDigestID:        in.digest(p.ExeDigest),
 		ExeDigestSource:    p.ExeDigestSource,
 		ExeDigestDowngrade: p.ExeDigestDowngradeReason,
-		OpenedFiles:        in.fileRefs(p.OpenedFiles),
+		OpenedFiles:        in.openedRefs(p.OpenedFiles, p.digestFrom),
 		WrittenFiles:       in.fileRefs(p.WrittenDigests),
 		FsVerity:           in.fsVerity(p.FsVerityDigests),
 		UnhashedOpens:      in.unhashedOpens(p.UnhashedOpens),
