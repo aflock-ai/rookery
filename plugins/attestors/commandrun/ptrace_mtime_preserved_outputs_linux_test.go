@@ -55,9 +55,6 @@ const reuseTries = 4096
 // old is a time well before any trace: a NuGet package's dll from 2021.
 var mtimeKeepOld = time.Date(2021, 6, 7, 17, 47, 56, 0, time.UTC)
 
-// mtimeKeepAhead is a time after any trace, what `touch -d 2030-01-01` sets.
-var mtimeKeepAhead = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-
 func mtimeKeepTracee(mode string, args []string) int {
 	switch mode {
 	case "msbuild-copy":
@@ -246,44 +243,6 @@ func mtimeKeepTracee(mode string, args []string) int {
 		ts := []unix.Timespec{unix.NsecToTimespec(mtimeKeepOld.UnixNano()), unix.NsecToTimespec(mtimeKeepOld.UnixNano())}
 		if err := unix.UtimesNanoAt(unix.AT_FDCWD, args[0], ts, 0); err != nil {
 			return 4
-		}
-		return 0
-	case "read":
-		// args: path, flags ("ro" or "rw"), then what it does to the file's
-		// metadata: "" nothing, "touch" what `touch -d 2030-01-01` does (an
-		// open for write and futimens), "chmod" a chmod and a utimensat by
-		// path. None writes a byte.
-		flags := unix.O_RDONLY
-		if args[1] == "rw" {
-			flags = unix.O_RDWR
-		}
-		fd, err := unix.Open(args[0], flags|unix.O_CLOEXEC, 0)
-		if err != nil {
-			return 2
-		}
-		buf := make([]byte, 4096)
-		if _, err := unix.Read(fd, buf); err != nil {
-			return 3
-		}
-		_ = unix.Close(fd)
-		ahead := []unix.Timespec{unix.NsecToTimespec(mtimeKeepAhead.UnixNano()), unix.NsecToTimespec(mtimeKeepAhead.UnixNano())}
-		switch args[2] {
-		case "touch":
-			fd, err := unix.Open(args[0], unix.O_WRONLY|unix.O_CREAT|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o666)
-			if err != nil {
-				return 4
-			}
-			if err := futimens(fd, ahead); err != nil {
-				return 5
-			}
-			_ = unix.Close(fd)
-		case "chmod":
-			if err := unix.Chmod(args[0], 0o755); err != nil {
-				return 6
-			}
-			if err := unix.UtimesNanoAt(unix.AT_FDCWD, args[0], ahead, 0); err != nil {
-				return 7
-			}
 		}
 		return 0
 	}
@@ -519,28 +478,40 @@ func TestPtraceWrittenFileWithBackdatedMtimeIsAProduct(t *testing.T) {
 
 // The other direction: a file the command only read is never a product,
 // whatever its mtime says and however it was opened, and stays a material.
+//
+// The reader is /bin/sh and coreutils, not this Go test binary. The binary is
+// linked with cgo, and each thread the runtime starts makes glibc set up a
+// malloc arena, which opens and closes /sys/devices/system/cpu/online on that
+// thread (get_nprocs). Its close frees the descriptor number the read's open
+// is handed next; while that close is in flight the tracer cannot tell whose
+// file the number names, so it records no name for the open (openName, a
+// churned descriptor) and the file is no material. That is the tracer being
+// right about a race the test made: it failed the "not a material" check
+// once on a loaded ring (2026-11-21), and every time with a sibling held in a
+// lingering close. A single-threaded shell has no sibling sharing its
+// descriptor table, so its opens are never churned.
 func TestPtraceReadOnlyFileIsNotAProductWhateverItsMtime(t *testing.T) {
 	forceEBPFUnavailable(t)
 	t.Setenv(EnvVarTraceMode, "")
 	t.Setenv(EnvVarFanotify, "off")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// 2030-01-01T00:00:00Z, a time after any trace.
+	const ahead = "@1893456000"
 	future := time.Now().Add(time.Hour)
 	for _, tc := range []struct {
-		name  string
-		flags string
-		mtime time.Time
-		meta  string
+		name   string
+		script string // run as sh -c script sh path; none writes a byte
+		mtime  time.Time
+		meta   bool // it changes the file's metadata during the build
 	}{
-		{"O_RDONLY, mtime set into the future before the build", "ro", future, ""},
-		{"O_RDWR opened and only read, old mtime", "rw", mtimeKeepOld, ""},
-		{"O_RDWR opened and only read, mtime set into the future before the build", "rw", future, ""},
+		{"O_RDONLY, mtime set into the future before the build", `read -r l < "$1"`, future, false},
+		// <> opens O_RDWR|O_CREAT; the file exists and holds bytes, so the
+		// O_CREAT makes nothing and the open is an O_RDWR one that only reads.
+		{"O_RDWR opened and only read, old mtime", `read -r l <> "$1"`, mtimeKeepOld, false},
+		{"O_RDWR opened and only read, mtime set into the future before the build", `read -r l <> "$1"`, future, false},
 		// The build changes only metadata, so ctime moves into the trace:
 		// ctime says the inode changed, not that a byte did.
-		{"read, then touch -d 2030 during the build (open for write, futimens)", "ro", mtimeKeepOld, "touch"},
-		{"read, then chmod and utimensat to 2030 during the build", "ro", mtimeKeepOld, "chmod"},
+		{"read, then touch -d 2030 during the build (open for write, futimens)", `read -r l < "$1" && touch -d ` + ahead + ` "$1"`, mtimeKeepOld, true},
+		{"read, then chmod and utimensat to 2030 during the build", `read -r l < "$1" && chmod 755 "$1" && touch -h -d ` + ahead + ` "$1"`, mtimeKeepOld, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := realDir(t)
@@ -551,15 +522,22 @@ func TestPtraceReadOnlyFileIsNotAProductWhateverItsMtime(t *testing.T) {
 			if err := os.Chtimes(p, tc.mtime, tc.mtime); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv(mtimeKeepEnv, "read")
-			t.Setenv(mtimeKeepArgs, p+"|"+tc.flags+"|"+tc.meta)
-			rc, err := runAutoTraced(t, work, []string{self})
+			rc, err := runAutoTraced(t, work, []string{"/bin/sh", "-c", tc.script, "sh", p})
 			if err != nil {
 				t.Fatalf("traced run: %v", err)
 			}
+			if tc.meta {
+				info, err := os.Stat(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.ModTime().UTC().Year() != 2030 {
+					t.Fatalf("the build left %s's mtime at %v, not in 2030: the case does not test a metadata change", p, info.ModTime())
+				}
+			}
 			e, ok := rc.TraceOutputs()[p]
 			switch {
-			case ok && tc.meta == "":
+			case ok && !tc.meta:
 				t.Errorf("%s was only read but is a product (%v)", p, e)
 			case ok && !slices.Contains(rc.productsUnproven, p):
 				// Its ctime and mtime are in the trace, as a write's would
@@ -569,6 +547,7 @@ func TestPtraceReadOnlyFileIsNotAProductWhateverItsMtime(t *testing.T) {
 			}
 			if _, ok := rc.TraceInputs()[p]; !ok {
 				t.Errorf("%s was read but is not a material", p)
+				dumpNameEvents(t, rc)
 			}
 		})
 	}
