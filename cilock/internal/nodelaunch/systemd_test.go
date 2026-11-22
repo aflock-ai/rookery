@@ -599,6 +599,38 @@ func TestKillSurfacesBusErrors(t *testing.T) {
 	require.Equal(t, []any{unit1, "all", int32(9)}, b.calls[len(b.calls)-1].args)
 }
 
+// Hold takes a reference on the instance's own object so systemd keeps it,
+// and how its main process ended, loaded after it exits 0 (#15243). Release
+// drops it once, however often it is called. A refused Ref is an error and
+// leaves nothing to drop.
+func TestHoldRefsTheUnitAndReleaseUnrefsItOnce(t *testing.T) {
+	s, b := newFake(t)
+	ctx := timeout(t, 5*time.Second)
+	unitPath := dbus.ObjectPath("/org/freedesktop/systemd1/unit/cilock_2dagent_40agent1_2eservice")
+	release, err := s.Hold(ctx, "agent1")
+	require.NoError(t, err)
+	last := b.calls[len(b.calls)-1]
+	require.Equal(t, call{unitPath, sdUnit + ".Ref", nil}, last)
+	release()
+	release()
+	var unrefs int
+	for _, c := range b.calls {
+		if c.method == sdUnit+".Unref" {
+			require.Equal(t, unitPath, c.path)
+			unrefs++
+		}
+	}
+	require.Equal(t, 1, unrefs)
+
+	s, b = newFake(t)
+	b.script[sdUnit+".Ref"] = []step{{err: dbus.Error{Name: "org.freedesktop.DBus.Error.AccessDenied"}}}
+	release, err = s.Hold(ctx, "agent1")
+	require.Error(t, err)
+	require.Nil(t, release)
+	_, err = s.Hold(ctx, "../x")
+	require.Error(t, err)
+}
+
 func statusProps() map[string]any {
 	return map[string]any{
 		sdUnit + ".FragmentPath":      "/etc/systemd/system/cilock-agent@.service",

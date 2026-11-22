@@ -38,13 +38,15 @@ const PolkitRulePath = "/etc/polkit-1/rules.d/50-cilockd.rules"
 
 // PolkitRule authorises org.freedesktop.systemd1.manage-units for the
 // cilockd account on cilock-agent@<name>.service only. systemd passes "unit" and "verb"
-// for StartUnit, StopUnit, KillUnit and ResetFailedUnit (src/core/dbus-unit.c, dbus-util.c at
-// v255.4) and no details for StartTransientUnit on v255 and v256 (src/core/dbus.c,
+// for StartUnit, StopUnit, KillUnit, ResetFailedUnit and Unit.Ref (src/core/dbus-unit.c,
+// dbus-util.c at v255.4). Ref only keeps an instance loaded while the node's bus connection
+// holds it, so the exit of an agent that ended 0 can still be read (#15243); Unref needs no
+// authorisation and no details for StartTransientUnit on v255 and v256 (src/core/dbus.c,
 // details=NULL), so a transient unit never matches. From v257 a transient unit carries its
 // name; one named like an instance is refused because the template gives that name a
 // fragment, which is why install writes this rule last and uninstall removes it first, after
 // stopping the node. SetUnitProperties ("set-property") and restart are not among the verbs.
-const PolkitRule = `// cilock node: lets cilockd start, stop and kill cilock-agent@<name>.service
+const PolkitRule = `// cilock node: lets cilockd start, stop, kill and hold cilock-agent@<name>.service
 // instances and nothing else. Installed by "cilock node install"; do not edit.
 polkit.addRule(function(action, subject) {
     if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== "cilockd") {
@@ -53,7 +55,7 @@ polkit.addRule(function(action, subject) {
     var unit = action.lookup("unit");
     var verb = action.lookup("verb");
     if (typeof unit === "string" && /^cilock-agent@[a-z_][a-z0-9_-]{0,31}\.service$/.test(unit) &&
-        (verb === "start" || verb === "stop" || verb === "kill" || verb === "reset-failed")) {
+        (verb === "start" || verb === "stop" || verb === "kill" || verb === "reset-failed" || verb === "ref")) {
         return polkit.Result.YES;
     }
     return polkit.Result.NOT_HANDLED;

@@ -49,6 +49,10 @@ type fakeUnits struct {
 	runningErr      error
 	killedUsers     []string
 	killErr         map[string]error
+	holdErr         error
+	held, released  int
+	heldBeforeStart bool // Hold was called before Start
+	lastReadHeld    bool // the unit was held when State was last read
 }
 
 // endBus closes the watch channel, as the subscription ending does.
@@ -57,12 +61,29 @@ func (u *fakeUnits) endBus() { u.pokeClosed.Do(func() { close(u.poke) }) }
 func (u *fakeUnits) State(context.Context, string) (UnitState, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	u.lastReadHeld = u.held > u.released
 	st := u.states[0]
 	if len(u.states) > 1 {
 		u.states = u.states[1:]
 	}
 	return st, nil
 }
+func (u *fakeUnits) Hold(context.Context, string) (func(), error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.holdErr != nil {
+		return nil, u.holdErr
+	}
+	u.held++
+	u.heldBeforeStart = u.started == 0
+	return func() { u.mu.Lock(); u.released++; u.mu.Unlock() }, nil
+}
+func (u *fakeUnits) holds() (held, released int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.held, u.released
+}
+func (u *fakeUnits) readHeld() bool { u.mu.Lock(); defer u.mu.Unlock(); return u.lastReadHeld }
 func (u *fakeUnits) Start(context.Context, string) error {
 	u.started++
 	u.startAt = time.Now()
@@ -250,6 +271,35 @@ func TestHandleKillsOnAFreshContextWhenTheStartOutcomeIsUnknown(t *testing.T) {
 }
 
 // A request that names no workspace launches in the one the agent's drop-in names.
+// systemd unloads an instance that exits 0 as soon as nothing references it,
+// and a reload reads back no invocation and no exit (#15243). The node holds
+// the unit from before its start, so the exit outlives the process, and lets
+// go once nothing more will be read: on a refusal after the hold, at once.
+func TestHandleHoldsTheUnitFromBeforeItsStartAndReleasesItOnARefusal(t *testing.T) {
+	s, units, _, _ := newServer(t)
+	units.startErr = fmt.Errorf("start: %w: %w", ErrOutcomeUnknown, context.Canceled)
+	require.NotNil(t, s.Handle(context.Background(), PeerCred{}, request()).Refusal)
+	require.True(t, units.heldBeforeStart)
+	held, released := units.holds()
+	require.Equal(t, []int{1, 1}, []int{held, released}, "held, released")
+
+	s, units, _, _ = newServer(t)
+	units.startErr = fmt.Errorf("start: %w", ErrNotQueued)
+	require.NotNil(t, s.Handle(context.Background(), PeerCred{}, request()).Refusal)
+	held, released = units.holds()
+	require.Equal(t, []int{1, 1}, []int{held, released}, "held, released")
+}
+
+// A node whose polkit rule predates the ref verb cannot hold the unit. The
+// launch still runs; its end may then be unknown, as it was before.
+func TestHandleLaunchesWhenTheUnitCannotBeHeld(t *testing.T) {
+	s, units, _, _ := newServer(t)
+	units.holdErr = errors.New("access denied")
+	res := s.Handle(context.Background(), PeerCred{}, request())
+	require.Nil(t, res.Refusal)
+	require.Equal(t, 1, units.started)
+}
+
 func TestHandleTakesAnEmptyWorkspaceFromTheDropIn(t *testing.T) {
 	s, units, hs, _ := newServer(t)
 	req := request()

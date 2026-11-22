@@ -59,7 +59,7 @@ func shippedRule(t *testing.T) grant {
 	for _, v := range regexp.MustCompile(`verb === "([a-z-]+)"`).FindAllStringSubmatch(PolkitRule, -1) {
 		verbs[v[1]] = true
 	}
-	require.Len(t, verbs, 4)
+	require.Len(t, verbs, 5)
 	require.Contains(t, PolkitRule, `action.id !== "`+unitsAction+`"`)
 	return func(a, u, v string) bool { return a == unitsAction && unit.MatchString(u) && verbs[v] }
 }

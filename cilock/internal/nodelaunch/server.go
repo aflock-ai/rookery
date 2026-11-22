@@ -102,6 +102,13 @@ type unitManager interface {
 	Running(ctx context.Context) ([]string, error)
 }
 
+// unitHolder keeps an instance loaded after it ends, so how it ended can
+// still be read (Systemd.Hold, #15243). launchd keeps a job's last exit
+// status itself, so Launchd has no Hold.
+type unitHolder interface {
+	Hold(ctx context.Context, user string) (func(), error)
+}
+
 // Sweep stops every agent unit running when the node starts (Q3 in
 // alps2-node-signer.md section 13). Its session key was in the memory of a
 // node that has exited, so it can never sign again, and an agent that runs
@@ -160,6 +167,9 @@ type live struct {
 	Launch
 	done chan struct{}
 	end  *nodeevidence.LaunchEnded
+	// release drops the hold on the unit once its end has been read; nil
+	// when the unit could not be held.
+	release func()
 	// privilege is the gitoid of the statement that closed a Mac launch, or
 	// why none was uploaded; set before done closes.
 	privilege    string
@@ -207,10 +217,20 @@ func (s *Server) handle(ctx context.Context, peer PeerCred, req Request) (Result
 		}
 		l.observer = o
 	}
+	// Held before the start, so an agent that exits 0 at once still leaves
+	// its exit to read. A unit that cannot be held still launches; its end
+	// may then be unknown.
+	release := func() {}
+	if h, ok := s.Units.(unitHolder); ok {
+		if r, herr := h.Hold(ctx, req.User); herr == nil {
+			release = r
+		}
+	}
 	l.StartedAt, l.receipt = time.Now(), new(issued)
 	code, err := CodeStart, s.Units.Start(ctx, req.User)
 	if errors.Is(err, ErrNotQueued) {
 		l.observer.abandon()
+		release()
 		return refusal(code, err), nil
 	}
 	if err == nil {
@@ -227,6 +247,7 @@ func (s *Server) handle(ctx context.Context, peer PeerCred, req Request) (Result
 		if kerr := s.Units.Kill(kctx, req.User); kerr != nil {
 			err = fmt.Errorf("%w; and killing the unit failed: %v", err, kerr)
 		}
+		release()
 		return refusal(code, err), nil
 	}
 	if l.door != nil {
@@ -235,7 +256,7 @@ func (s *Server) handle(ctx context.Context, peer PeerCred, req Request) (Result
 			Principal: l.receipt.principal, SessionKey: l.receipt.sessionKey},
 			Backend: s.Signer.Backend, MaxStatementBytes: s.Signer.MaxStatementBytes})
 	}
-	e := s.register(ctx, l)
+	e := s.register(ctx, l, release)
 	return Result{Type: nodeevidence.MsgLaunchResult, LaunchID: l.ID, ReceiptGitoid: l.receipt.gitoid,
 		ReceiptDSSEB64:    base64.StdEncoding.EncodeToString(l.receipt.envelope),
 		NodeKeySPKIDERB64: base64.StdEncoding.EncodeToString(l.receipt.nodeKey)}, e
@@ -300,8 +321,8 @@ func (s *Server) observe(ctx context.Context, l *Launch) (string, error) {
 // register enters a launch the platform holds a receipt for into the
 // registry and starts its tracker. The tracker outlives the request; it ends
 // when the invocation does or the bus closes.
-func (s *Server) register(ctx context.Context, l Launch) *live {
-	e := &live{Launch: l, done: make(chan struct{})}
+func (s *Server) register(ctx context.Context, l Launch, release func()) *live {
+	e := &live{Launch: l, done: make(chan struct{}), release: release}
 	s.mu.Lock()
 	if s.live == nil {
 		s.live = map[string]*live{}
@@ -379,6 +400,9 @@ func (s *Server) registered(user string) *live {
 // drop removes e from the registry, unless a later launch already replaced
 // it, and releases anyone waiting on its end.
 func (s *Server) drop(e *live) {
+	if e.release != nil {
+		e.release() // the tracker has read its last state
+	}
 	s.mu.Lock()
 	if s.live[e.User] == e {
 		delete(s.live, e.User)

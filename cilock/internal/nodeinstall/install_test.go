@@ -210,14 +210,14 @@ func TestInstallRefusesNonRootContainersAndNoSystemd(t *testing.T) {
 	require.ErrorContains(t, Install(f.Host), "nss down")
 }
 
-// The rule names one action, one account, the template's instances and four verbs, no others.
+// The rule names one action, one account, the template's instances and five verbs, no others.
 func TestPolkitRuleIsScopedToTheTemplateAndTheNode(t *testing.T) {
 	for _, want := range []string{
 		`action.id !== "org.freedesktop.systemd1.manage-units"`,
 		`subject.user !== "cilockd"`,
 		`/^cilock-agent@[a-z_][a-z0-9_-]{0,31}\.service$/.test(unit)`,
 		`typeof unit === "string"`,
-		`verb === "start" || verb === "stop" || verb === "kill" || verb === "reset-failed"`,
+		`verb === "start" || verb === "stop" || verb === "kill" || verb === "reset-failed" || verb === "ref"`,
 	} {
 		require.Contains(t, PolkitRule, want)
 	}

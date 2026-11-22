@@ -97,6 +97,9 @@ func TestWaitCarriesTheEndOfTheReceiptsInvocation(t *testing.T) {
 		require.ErrorIs(t, err, io.EOF, "nothing follows launch.ended")
 		<-done
 		require.Nil(t, s.registered(spec.User), "the ended launch leaves the registry")
+		held, released := units.holds()
+		require.Equal(t, []int{1, 1}, []int{held, released}, "the unit is held until its end is read, then released")
+		require.True(t, units.readHeld(), "the end was read while the unit was still held")
 	}
 }
 
@@ -119,6 +122,8 @@ func TestAnEndTheNodeDidNotSeeSendsNothing(t *testing.T) {
 		require.ErrorIs(t, err, io.EOF, name)
 		<-done
 		require.Nil(t, s.registered(spec.User), name)
+		held, released := units.holds()
+		require.Equal(t, []int{1, 1}, []int{held, released}, name)
 	}
 	s, units, _, _ := newServer(t)
 	units.watchErr = errors.New("system bus closed")

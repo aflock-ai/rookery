@@ -65,8 +65,8 @@ type bus interface {
 
 // Systemd drives cilock-agent@ instances. It only ever names a unit built
 // by nodeunit.UnitName, and it never calls StartTransientUnit: the node's
-// polkit rule admits start, stop, kill and reset-failed on those instances
-// and nothing else (plan §5.2).
+// polkit rule admits start, stop, kill, reset-failed and ref on those
+// instances and nothing else (plan §5.2).
 type Systemd struct {
 	bus   bus
 	jobs  <-chan *dbus.Signal
@@ -199,6 +199,32 @@ func (s *Systemd) State(ctx context.Context, user string) (UnitState, error) {
 	}
 	st.InvocationID = hex.EncodeToString(invocation)
 	return st, nil
+}
+
+// Hold references user's instance for this bus connection (Unit.Ref), so
+// systemd keeps it loaded after it ends. Unreferenced, an instance whose main
+// process exited 0 is unloaded at once, and the reload a later State does
+// reads no invocation and no exit, so the end is unknown (#15243); an
+// instance that failed is kept anyway. release drops the reference
+// (Unit.Unref) at most once; the reference also ends with the connection.
+// Ref needs the polkit verb "ref" (systemd v255 src/core/dbus-unit.c);
+// a rule without it refuses, and the caller runs without the hold.
+func (s *Systemd) Hold(ctx context.Context, user string) (func(), error) {
+	path, err := s.load(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	unitCall := func(ctx context.Context, method string) error {
+		c, err := bounded(ctx, s.gone, func(ctx context.Context) *dbus.Call { return s.bus.Call(ctx, path, sdUnit+"."+method) })
+		if err == nil {
+			err = c.Err
+		}
+		return err
+	}
+	if err := unitCall(ctx, "Ref"); err != nil {
+		return nil, fmt.Errorf("%s.Ref %s: %w", sdUnit, path, err)
+	}
+	return sync.OnceFunc(func() { _ = unitCall(context.Background(), "Unref") }), nil
 }
 
 // Watch pokes the returned channel (capacity 1, so pokes coalesce) whenever
