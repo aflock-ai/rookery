@@ -64,6 +64,7 @@ type Attestor struct {
 	// policy's external). Without it the parent sees the verdict but not which checks decided it.
 	Steps              []slsa.VerificationStepResult `json:"stepResults,omitempty"`
 	stepResults        map[string]policy.StepResult
+	externalResults    map[string]policy.ExternalResult
 	policyEnvelope     dsse.Envelope
 	collectionSource   source.Sourcer
 	subjectDigestSets  []cryptoutil.DigestSet
@@ -317,6 +318,12 @@ func (a *Attestor) StepResults() map[string]policy.StepResult {
 	return a.stepResults
 }
 
+// ExternalResults are the policy's external attestations as the engine decided them: which envelopes
+// passed and which it refused, by external name.
+func (a *Attestor) ExternalResults() map[string]policy.ExternalResult {
+	return a.externalResults
+}
+
 func (a *Attestor) GetVerificationSummary() slsa.VerificationSummary {
 	return a.VerificationSummary
 }
@@ -474,6 +481,7 @@ func (a *Attestor) Attest(ctx *attestation.AttestationContext) error { //nolint:
 	}
 
 	a.stepResults = stepResults
+	a.externalResults = externalResults
 	logExternalRejections(policyErr, accepted, externalResults)
 
 	a.VerificationSummary, err = verificationSummaryFromResults(ctx, a.policyEnvelope, stepResults, accepted, a.subjectDigestSets)

@@ -46,3 +46,9 @@ func TestVSAInputAttestations_NameDecidingExternals(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, "external:estate", got[0].URI)
 }
+
+// workflow.verifyResultFromRun reads the engine's external results through exactly this method; a
+// rename would silently drop cilock verify's passedExternals.
+var _ interface {
+	ExternalResults() map[string]policy.ExternalResult
+} = (*Attestor)(nil)

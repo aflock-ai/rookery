@@ -673,6 +673,7 @@ func runVerify(ctx context.Context, vo options.VerifyOptions, verifiers []crypto
 		verdict.PlatformAnchor = anchorReport
 		verdict.PlatformSigner = signerReport
 		verdict.ChangeList = changeList
+		verdict.PassedExternals = passedExternalsReport(verifiedEvidence.ExternalResults)
 		if werr := writeVerifyVerdictJSON(os.Stdout, verdict); werr != nil {
 			log.Errorf("failed to emit JSON verify verdict: %v", werr)
 		}

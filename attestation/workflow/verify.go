@@ -242,6 +242,9 @@ type VerifyResult struct {
 	RunResult
 	VerificationSummary slsa.VerificationSummary
 	StepResults         map[string]policy.StepResult
+	// ExternalResults are the external attestations as the engine decided them, when the verifying
+	// attestor reports them (ExternalResults() on the policyverify attestor); nil otherwise.
+	ExternalResults map[string]policy.ExternalResult
 }
 
 // applyOptionalVerifyCapabilities configures the policy-engine knobs that are
@@ -384,6 +387,11 @@ func verifyResultFromRun(runResult RunResult, err error) (VerifyResult, error) {
 
 			vr.StepResults = result.StepResults()
 			vr.VerificationSummary = result.GetVerificationSummary()
+			if er, ok := att.Attestation.(interface {
+				ExternalResults() map[string]policy.ExternalResult
+			}); ok {
+				vr.ExternalResults = er.ExternalResults()
+			}
 			break
 		}
 	}

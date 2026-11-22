@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -273,6 +274,37 @@ type VerifyVerdict struct {
 	// when the caller supplied it with --unverified-changed-paths. Absent when
 	// no class map was given.
 	ChangeList *ChangeListReport `json:"changeList,omitempty"`
+	// PassedExternals names, on a passing verdict, each external attestation that passed and the
+	// references (an Archivista gitoid, or the file it was read from) of the envelopes that decided it.
+	// A caller that records which attestation stood for an artifact reads it here.
+	PassedExternals []PassedExternalReport `json:"passedExternals,omitempty"`
+}
+
+// PassedExternalReport is one passed external: its policy name and the sorted, distinct references of
+// its passing envelopes.
+type PassedExternalReport struct {
+	Name       string   `json:"name"`
+	References []string `json:"references"`
+}
+
+// passedExternalsReport lists every external with at least one passing envelope that names a
+// reference, by name. Rejected and superseded envelopes are not listed.
+func passedExternalsReport(results map[string]policy.ExternalResult) []PassedExternalReport {
+	var out []PassedExternalReport
+	for _, name := range slices.Sorted(maps.Keys(results)) {
+		var refs []string
+		for _, p := range results[name].Passed {
+			if p.Envelope.Reference != "" {
+				refs = append(refs, p.Envelope.Reference)
+			}
+		}
+		if len(refs) == 0 {
+			continue
+		}
+		slices.Sort(refs)
+		out = append(out, PassedExternalReport{Name: name, References: slices.Compact(refs)})
+	}
+	return out
 }
 
 // PlatformSignerReport names the signer source ("login-session",
