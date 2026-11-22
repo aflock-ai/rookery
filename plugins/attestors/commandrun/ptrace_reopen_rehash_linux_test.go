@@ -26,7 +26,6 @@ package commandrun
 import (
 	"crypto"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,30 +34,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// rereadEnv makes this test binary, run as a tracee, read the named file,
-// have a child process rewrite it with different bytes, then read it again.
-const rereadEnv = "COMMANDRUN_TEST_REREAD"
-
-func init() {
-	if path := os.Getenv(rereadEnv); path != "" {
-		os.Exit(readRewriteReread(path))
-	}
-}
-
-func readRewriteReread(path string) int {
-	if _, err := os.ReadFile(path); err != nil {
-		return 2
-	}
-	// Another process, so the first one never writes the file itself.
-	if err := exec.Command("sh", "-c", `printf 'swapped, and longer' > "$0"`, path).Run(); err != nil {
-		return 3
-	}
-	if _, err := os.ReadFile(path); err != nil {
-		return 4
-	}
-	return 0
-}
-
+// The reader is a shell, single-threaded, not this Go test binary. The binary
+// is linked with cgo, and each thread the runtime starts makes glibc set up a
+// malloc arena, which opens and closes /sys/devices/system/cpu/online on that
+// thread (get_nprocs). While that close is in flight the descriptor number it
+// frees is the next open's, and the tracer, which cannot tell whose file the
+// number then names, records no name for the open (openName: a churned
+// descriptor). The first read then has no digest and the test fails, though
+// the tracer was right: with a sibling held in a lingering close the Go
+// reader failed 15 runs of 15 (2026-11-22). A shell has no sibling sharing
+// its descriptor table.
 func TestPtraceRehashesAReopenedFileThatChanged(t *testing.T) {
 	forceEBPFUnavailable(t)
 	t.Setenv(EnvVarTraceMode, "")
@@ -69,12 +54,16 @@ func TestPtraceRehashesAReopenedFileThatChanged(t *testing.T) {
 	if err := os.WriteFile(src, []byte("clean"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(rereadEnv, src)
-	self, err := os.Executable()
-	if err != nil {
+	swapped := filepath.Join(t.TempDir(), "swapped")
+	if err := os.WriteFile(swapped, []byte("swapped, and longer"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rc, err := runAutoTraced(t, dir, []string{self})
+	// Read it, have another process (cp) rewrite it with different bytes,
+	// then read it again, so the reader never writes the file itself. The
+	// reads are builtins, in the shell's own process; neither file ends in a
+	// newline, so read's status is not checked, what it read is.
+	sh := copyExecutable(t, "sh", filepath.Join(dir, "bin"))
+	rc, err := runAutoTraced(t, dir, []string{sh, "-c", `read -r a < "$1"; cp "$2" "$1" || exit 3; read -r b < "$1"; [ "$a" = clean ] && [ "$b" = 'swapped, and longer' ]`, "sh", src, swapped})
 	if err != nil {
 		t.Fatalf("traced run: %v", err)
 	}
@@ -82,9 +71,9 @@ func TestPtraceRehashesAReopenedFileThatChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := findProgram(rc, filepath.Base(self))
+	p := findProgram(rc, "sh")
 	if p == nil {
-		t.Fatalf("no record for %s", self)
+		t.Fatalf("no record for %s", sh)
 	}
 	if p.OpenedFiles[realSrc] == nil {
 		t.Fatalf("first read of %s has no digest", realSrc)
