@@ -126,6 +126,13 @@ type agentEnrollApproval struct {
 	Host       string                     `json:"host"`
 	TenantID   string                     `json:"tenant_id,omitempty"`
 	DeviceKey  *agentEnrollApprovalDevice `json:"device_key,omitempty"`
+	// Workload carries the pod's projected token; the platform verifies it and
+	// stores the issuer, subject and ServiceAccount UID in its place.
+	Workload *agentEnrollApprovalWorkload `json:"workload,omitempty"`
+}
+
+type agentEnrollApprovalWorkload struct {
+	Token string `json:"token"`
 }
 
 // agentEnrollApprovalDevice is exactly what the platform admits: no
@@ -173,18 +180,9 @@ func DeviceEnroll(ctx context.Context, judgeURL string, params EnrollParams, pro
 		return nil, errors.New("device enrollment needs a prompt: a ceremony nobody is told about is a hang")
 	}
 	judgeURL = NormalizeURL(judgeURL)
-	// The device code and the ciphertext travel here; a cleartext platform
-	// URL would put both on the wire.
-	if err := config.RequireSecurePlatformURL(judgeURL); err != nil {
+	workloadToken, err := deviceEnrollPreflight(judgeURL, params)
+	if err != nil {
 		return nil, err
-	}
-	if err := AgentStoreAdmitsNewAgent(judgeURL); err != nil {
-		return nil, err
-	}
-	if params.DeviceKey != nil {
-		if err := AgentStoreAdmitsDeviceBound(); err != nil {
-			return nil, err
-		}
 	}
 	state, err := newState()
 	if err != nil {
@@ -194,7 +192,11 @@ func DeviceEnroll(ctx context.Context, judgeURL string, params EnrollParams, pro
 	if err != nil {
 		return nil, err
 	}
-	approval, thumbprint, err := signedDeviceEnrollApproval(deviceEnrollApproval(seal.PublicKeyB64(), state, params), params.DeviceKey)
+	a := deviceEnrollApproval(seal.PublicKeyB64(), state, params)
+	if workloadToken != "" {
+		a.Workload = &agentEnrollApprovalWorkload{Token: workloadToken}
+	}
+	approval, thumbprint, err := signedDeviceEnrollApproval(a, params.DeviceKey)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +215,7 @@ func DeviceEnroll(ctx context.Context, judgeURL string, params EnrollParams, pro
 	}
 	var result *DeviceEnrollResult
 	err = pollDevice(ctx, base, agentEnrollClientID, dc, timeout, func(raw []byte) error {
-		r, openErr := openDeviceDelivery(judgeURL, raw, state, seal, params.Tenant, thumbprint)
+		r, openErr := openDeviceDelivery(judgeURL, raw, state, seal, params.Tenant, thumbprint, params.WorkloadTokenFile)
 		result = r
 		return openErr
 	})
@@ -221,6 +223,28 @@ func DeviceEnroll(ctx context.Context, judgeURL string, params EnrollParams, pro
 		return nil, err
 	}
 	return result, nil
+}
+
+// deviceEnrollPreflight is everything that refuses before a request: a
+// cleartext platform (the device code and the ciphertext travel there), a
+// store that would refuse the principal, and the tier's own checks. It
+// answers the workload token, "" for any other tier.
+func deviceEnrollPreflight(judgeURL string, params EnrollParams) (string, error) {
+	if err := config.RequireSecurePlatformURL(judgeURL); err != nil {
+		return "", err
+	}
+	if err := AgentStoreAdmitsNewAgent(judgeURL); err != nil {
+		return "", err
+	}
+	if params.DeviceKey != nil {
+		if err := AgentStoreAdmitsDeviceBound(); err != nil {
+			return "", err
+		}
+	}
+	if params.WorkloadTokenFile == "" {
+		return "", nil
+	}
+	return workloadEnrollPreflight(params)
 }
 
 // deviceEnrollApproval builds what the human is shown. The name defaults to a
@@ -238,7 +262,7 @@ func deviceEnrollApproval(sealPub, state string, params EnrollParams) agentEnrol
 	ttl := params.TTL
 	if ttl <= 0 {
 		ttl = agentEnrollDefaultTTL
-		if params.DeviceKey != nil {
+		if params.DeviceKey != nil || params.WorkloadTokenFile != "" {
 			ttl = agentEnrollDefaultDeviceKeyTTL
 		}
 	}
@@ -319,7 +343,7 @@ func deviceAppAttest(dk *DeviceKey, sealPub, state string) (*agentEnrollApproval
 // an enrollment delivery naming an identity, in the bound tenant, that opens
 // under this ceremony's key and state. With a device key (thumbprint set) the
 // delivery must be of exactly that key and carry nothing to open.
-func openDeviceDelivery(judgeURL string, raw []byte, state string, seal *enrollSealKey, boundTenant, thumbprint string) (*DeviceEnrollResult, error) {
+func openDeviceDelivery(judgeURL string, raw []byte, state string, seal *enrollSealKey, boundTenant, thumbprint, workloadFile string) (*DeviceEnrollResult, error) {
 	var d agentEnrollDelivery
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return nil, fmt.Errorf("decode the enrollment delivery: %w", err)
@@ -339,7 +363,7 @@ func openDeviceDelivery(judgeURL string, raw []byte, state string, seal *enrollS
 		return nil, errors.New("the enrollment delivery carries an unreadable expires_at; nothing was stored")
 	}
 	cred := AgentCredential{PlatformURL: judgeURL, TenantID: d.TenantID, AgentID: d.AgentID, ExpiresAt: expiresAt}
-	if err := deliveredCredential(&cred, d, state, seal, thumbprint); err != nil {
+	if err := deliveredCredential(&cred, d, state, seal, thumbprint, workloadFile); err != nil {
 		return nil, err
 	}
 	// PENDING, beside whatever is active; ActivateEnrolledAgent promotes it
@@ -355,8 +379,18 @@ func openDeviceDelivery(judgeURL string, raw []byte, state string, seal *enrollS
 // ceremony asked for. With a device key (thumbprint set) the platform must have
 // registered exactly that key and delivered nothing to open; a bearer ceremony
 // refuses any other tier and opens the sealed credential.
-func deliveredCredential(cred *AgentCredential, d agentEnrollDelivery, state string, seal *enrollSealKey, thumbprint string) error {
+func deliveredCredential(cred *AgentCredential, d agentEnrollDelivery, state string, seal *enrollSealKey, thumbprint, workloadFile string) error {
 	switch {
+	case workloadFile != "":
+		// A workload principal: the pod's token is the credential, so nothing
+		// is delivered to open and no key was registered.
+		if d.CredentialKind != CredentialKindWorkload {
+			return fmt.Errorf("the platform delivered a %q principal, not the workload principal this command asked for; nothing was stored", d.CredentialKind)
+		}
+		if d.SealedCredential != "" || d.EphemeralPub != "" || d.DeviceKeyThumbprint != "" {
+			return errors.New("the platform delivered a credential or key for a workload principal, which has neither; nothing was stored")
+		}
+		cred.CredentialKind, cred.WorkloadTokenFile = CredentialKindWorkload, workloadFile
 	case thumbprint != "":
 		// The platform registered a key; it must be this one, and a device-bound
 		// principal has no credential to deliver.

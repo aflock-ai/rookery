@@ -57,6 +57,12 @@ type AgentCredential struct {
 	// platform echoed it at delivery. Set exactly when CredentialKind is
 	// CredentialKindDeviceKey. Not secret.
 	DeviceKeyThumbprint string `json:"device_key_thumbprint,omitempty"`
+	// WorkloadTokenFile is the absolute path of the projected workload-identity
+	// token a workload principal presents, re-read at every exchange because
+	// the kubelet rotates it. Set exactly when CredentialKind is
+	// CredentialKindWorkload. A path, not a secret: the token never enters
+	// the store.
+	WorkloadTokenFile string `json:"workload_token_file,omitempty"`
 	// TrustDomain is the SPIFFE authority this principal signs under — the
 	// remaining third of the identity, and the only part the operator does NOT
 	// supply at enrollment.
@@ -235,7 +241,7 @@ func ParseAgentStore(data []byte) ([]AgentCredential, error) {
 
 func decodeAgentStore(raw rawAgentStore) (*agentFileStore, error) {
 	var err error
-	if raw.Version < 0 || raw.Version > storeFormatDeviceKey {
+	if raw.Version < 0 || raw.Version > storeFormatWorkload {
 		return nil, fmt.Errorf("unsupported agent credential store version %d; upgrade all local Cilock callers", raw.Version)
 	}
 	s := agentFileStore{format: 1}
@@ -251,8 +257,11 @@ func decodeAgentStore(raw rawAgentStore) (*agentFileStore, error) {
 	// A device-bound entry is admitted only at the version that announces it.
 	for _, slot := range []map[string]AgentCredential{s.Agents, s.Pending} {
 		for _, c := range slot {
-			if c.IsDeviceBound() && s.format != storeFormatDeviceKey {
+			if c.IsDeviceBound() && s.format < storeFormatDeviceKey {
 				return nil, fmt.Errorf("invalid stored agent identity: agent %s is device-bound in a version %d store", c.AgentID, s.format)
+			}
+			if c.IsWorkload() && s.format != storeFormatWorkload {
+				return nil, fmt.Errorf("invalid stored agent identity: agent %s is a workload agent in a version %d store", c.AgentID, s.format)
 			}
 		}
 	}
@@ -376,6 +385,19 @@ const CredentialKindDeviceKey = "device_key"
 // says "upgrade all local Cilock callers" instead.
 const storeFormatDeviceKey = 3
 
+// CredentialKindWorkload marks a workload agent principal: its credential is
+// the projected workload-identity token in WorkloadTokenFile, read at every
+// exchange (judge docs/design/planned/agent-workload-identity.md §2.5).
+const CredentialKindWorkload = "workload"
+
+// storeFormatWorkload is the version a store is written at once it holds a
+// workload principal. A version 3 reader does not know the kind and would
+// refuse the entry, so the version moves and that reader says "upgrade".
+const storeFormatWorkload = 4
+
+// IsWorkload reports whether c is a workload principal.
+func (c AgentCredential) IsWorkload() bool { return c.CredentialKind == CredentialKindWorkload }
+
 // IsDeviceBound reports whether c is a device-bound principal.
 func (c AgentCredential) IsDeviceBound() bool { return c.CredentialKind == CredentialKindDeviceKey }
 
@@ -384,19 +406,30 @@ func normalizeStoredAgent(c AgentCredential) (AgentCredential, error) {
 	if c.PlatformURL == "" || c.TenantID == "" || c.AgentID == "" {
 		return c, fmt.Errorf("agent credential needs a platform URL, tenant id and agent id")
 	}
+	return c, checkStoredCredentialShape(c)
+}
+
+// checkStoredCredentialShape is one stored entry's credential, by kind: a
+// bearer holds a refresh credential, a device-bound one a thumbprint, a
+// workload one an absolute token file path, and none holds another's.
+func checkStoredCredentialShape(c AgentCredential) error {
 	switch c.CredentialKind {
 	case "":
-		if c.RefreshCredential == "" || c.DeviceKeyThumbprint != "" {
-			return c, fmt.Errorf("a bearer agent credential needs a refresh credential and no device key")
+		if c.RefreshCredential == "" || c.DeviceKeyThumbprint != "" || c.WorkloadTokenFile != "" {
+			return fmt.Errorf("a bearer agent credential needs a refresh credential and no device key")
 		}
 	case CredentialKindDeviceKey:
-		if c.RefreshCredential != "" || c.DeviceKeyThumbprint == "" {
-			return c, fmt.Errorf("a device-bound agent credential needs a device key thumbprint and no refresh credential")
+		if c.RefreshCredential != "" || c.DeviceKeyThumbprint == "" || c.WorkloadTokenFile != "" {
+			return fmt.Errorf("a device-bound agent credential needs a device key thumbprint and no refresh credential")
+		}
+	case CredentialKindWorkload:
+		if c.RefreshCredential != "" || c.DeviceKeyThumbprint != "" || !filepath.IsAbs(c.WorkloadTokenFile) {
+			return fmt.Errorf("a workload agent credential needs an absolute token file path and no refresh credential or device key")
 		}
 	default:
-		return c, fmt.Errorf("unknown agent credential kind %q", c.CredentialKind)
+		return fmt.Errorf("unknown agent credential kind %q", c.CredentialKind)
 	}
-	return c, nil
+	return nil
 }
 
 // admitDeviceBound is the format rule for a device-bound entry. The store is
@@ -405,14 +438,18 @@ func normalizeStoredAgent(c AgentCredential) (AgentCredential, error) {
 // and rewriting one cut them all off on 2026-09-30. An empty store has no
 // reader to cut off.
 func (s *agentFileStore) admitDeviceBound(c AgentCredential) error {
-	if !c.IsDeviceBound() {
+	if !c.IsDeviceBound() && !c.IsWorkload() {
 		return nil
 	}
 	if s.format < 2 && (len(s.Agents) > 0 || len(s.Pending) > 0) {
-		return fmt.Errorf("%w: a device-bound agent needs the version 2 store; run `cilock agent migrate` "+
+		return fmt.Errorf("%w: a device-bound or workload agent needs the version 2 store; run `cilock agent migrate` "+
 			"after upgrading every local cilock caller, then enroll again", ErrAgentStoreNeedsMigration)
 	}
-	s.format = storeFormatDeviceKey
+	if c.IsWorkload() {
+		s.format = storeFormatWorkload
+	} else if s.format < storeFormatDeviceKey {
+		s.format = storeFormatDeviceKey
+	}
 	return nil
 }
 
@@ -424,6 +461,15 @@ func AgentStoreAdmitsDeviceBound() error {
 		return err
 	}
 	return s.admitDeviceBound(AgentCredential{CredentialKind: CredentialKindDeviceKey})
+}
+
+// AgentStoreAdmitsWorkload is a workload enrollment's preflight.
+func AgentStoreAdmitsWorkload() error {
+	s, err := loadAgents()
+	if err != nil {
+		return err
+	}
+	return s.admitDeviceBound(AgentCredential{CredentialKind: CredentialKindWorkload})
 }
 
 // admitV1 makes room for c in a version 1 slot (one agent per platform). A
@@ -689,7 +735,8 @@ func LookupAgent(platformURL string) (*AgentCredential, error) {
 func (c AgentCredential) sameIdentity(o AgentCredential) bool {
 	return NormalizeURL(c.PlatformURL) == NormalizeURL(o.PlatformURL) &&
 		c.TenantID == o.TenantID && c.AgentID == o.AgentID && c.RefreshCredential == o.RefreshCredential &&
-		c.CredentialKind == o.CredentialKind && c.DeviceKeyThumbprint == o.DeviceKeyThumbprint
+		c.CredentialKind == o.CredentialKind && c.DeviceKeyThumbprint == o.DeviceKeyThumbprint &&
+		c.WorkloadTokenFile == o.WorkloadTokenFile
 }
 
 // ErrAgentCredentialReplaced is returned by the compare-and-swap mutators when

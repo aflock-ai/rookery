@@ -142,7 +142,7 @@ const enrollAgentLong = "Enroll an agent principal for this machine in one cerem
 // the agent store without ever being displayed, and the command REDEEMS it
 // with the platform before it reports success.
 func EnrollAgentCmd() *cobra.Command {
-	var platformURL, displayName, repo, tenant, deviceKey string
+	var platformURL, displayName, repo, tenant, deviceKey, workloadTokenFile string
 	var ttl time.Duration
 	var deviceFlag bool
 	cmd := &cobra.Command{
@@ -154,7 +154,9 @@ func EnrollAgentCmd() *cobra.Command {
 			"  # Pre-fill the label, repository scope and lifetime shown on the approve page\n" +
 			"  cilock enroll agent --name claude-on-coles-mbp --repo testifysec/judge --ttl 4h\n\n" +
 			"  # On a headless or SSH-reached mint worker: print a code, approve on your laptop\n" +
-			"  cilock enroll agent --device --tenant <tenant-uuid> --repo testifysec/judge",
+			"  cilock enroll agent --device --tenant <tenant-uuid> --repo testifysec/judge\n\n" +
+			"  # In a Kubernetes pod: the projected ServiceAccount token is the credential\n" +
+			"  cilock enroll agent --workload-token-file /var/run/secrets/platform/token --tenant <tenant-uuid>",
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -170,15 +172,20 @@ func EnrollAgentCmd() *cobra.Command {
 				return err
 			}
 			withKey := cmd.Flags().Changed("device-key")
-			if err := checkEnrollTTLAndKey(cmd, ttl, withKey, deviceKey, deviceFlag); err != nil {
+			withWorkload := cmd.Flags().Changed("workload-token-file")
+			if err := checkWorkloadFlags(withWorkload, withKey, workloadTokenFile, tenant, cmd.Flags().Changed("device"), deviceFlag); err != nil {
+				return err
+			}
+			if err := checkEnrollTTLAndKey(cmd, ttl, withKey, withWorkload, deviceKey, deviceFlag); err != nil {
 				return err
 			}
 			// The ceremony's callback stores the delivered credential PENDING,
 			// beside whatever this machine already signs with — never over it.
 			// A working identity is superseded only by one the platform has
 			// redeemed.
-			device := useDeviceFlow(enrollGetenv, enrollGOOS, cmd.Flags().Changed("device"), deviceFlag)
-			params := auth.EnrollParams{DisplayName: displayName, Repo: repo, TTL: ttl, Tenant: strings.ToLower(tenant)}
+			// A workload enrollment is always the device flow: a pod has no browser.
+			device := withWorkload || useDeviceFlow(enrollGetenv, enrollGOOS, cmd.Flags().Changed("device"), deviceFlag)
+			params := auth.EnrollParams{DisplayName: displayName, Repo: repo, TTL: ttl, Tenant: strings.ToLower(tenant), WorkloadTokenFile: workloadTokenFile}
 			custody := ""
 			if withKey {
 				custody = deviceKey
@@ -220,12 +227,13 @@ func EnrollAgentCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&deviceFlag, "device", false, "Approve from another device: print a code instead of opening a local browser (default: on over SSH, with BROWSER=none, or with no display)")
 	cmd.Flags().StringVar(&tenant, "tenant", "", "Refuse an approval into any organization but this tenant UUID")
 	cmd.Flags().StringVar(&deviceKey, "device-key", "", "Device flow only: enroll a device-bound principal whose key is generated in this machine's TPM (\"tpm\"); --ttl may then be up to 8760h. Upgrade every cilock and jade on this machine first: the agent store moves to version 3, which older callers cannot read")
+	cmd.Flags().StringVar(&workloadTokenFile, "workload-token-file", "", "Enroll a workload principal whose credential is the projected ServiceAccount token at this absolute path, re-read at every exchange (device flow; --tenant required; --ttl may be up to 8760h). The agent store moves to version 4, which older callers cannot read")
 	return cmd
 }
 
 // checkEnrollTTLAndKey admits --device-key and bounds --ttl by the tier it
 // selects: 15m to 168h, or to 8760h with a device key.
-func checkEnrollTTLAndKey(cmd *cobra.Command, ttl time.Duration, withKey bool, deviceKey string, deviceFlag bool) error {
+func checkEnrollTTLAndKey(cmd *cobra.Command, ttl time.Duration, withKey, withWorkload bool, deviceKey string, deviceFlag bool) error {
 	maxTTL := agentTTLMax
 	if withKey {
 		if err := checkDeviceKeyFlags(deviceKey, cmd.Flags().Changed("device"), deviceFlag); err != nil {
@@ -233,8 +241,35 @@ func checkEnrollTTLAndKey(cmd *cobra.Command, ttl time.Duration, withKey bool, d
 		}
 		maxTTL = agentTTLMaxDeviceKey
 	}
+	if withWorkload {
+		maxTTL = agentTTLMaxDeviceKey
+	}
 	if cmd.Flags().Changed("ttl") && (ttl < agentTTLMin || ttl > maxTTL) {
 		return fmt.Errorf("--ttl %s is outside what the platform accepts: between %s and %s", ttl, agentTTLMin, maxTTL)
+	}
+	return nil
+}
+
+// checkWorkloadFlags admits --workload-token-file: never with --device-key,
+// always with --tenant (the platform verifies the token against that
+// organization's issuer), and never with an explicit --device=false.
+func checkWorkloadFlags(withWorkload, withKey bool, tokenFile, tenant string, deviceChanged, deviceFlag bool) error {
+	if !withWorkload {
+		return nil
+	}
+	// An explicitly empty path (an unset variable) is a refusal, never a
+	// silent fall back to a bearer enrolment.
+	if strings.TrimSpace(tokenFile) == "" {
+		return errors.New("--workload-token-file is empty: name the projected token file, or drop the flag")
+	}
+	if withKey {
+		return errors.New("--workload-token-file and --device-key are two tiers; pass one")
+	}
+	if strings.TrimSpace(tenant) == "" {
+		return errors.New("--workload-token-file needs --tenant: the platform verifies the token against that organization's issuer")
+	}
+	if deviceChanged && !deviceFlag {
+		return errors.New("--workload-token-file enrolls over the device flow only; drop --device=false")
 	}
 	return nil
 }

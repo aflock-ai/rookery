@@ -100,7 +100,7 @@ func TestStoreRefusesAMixedUpCredentialShape(t *testing.T) {
 // A hand-edited store cannot slip a device-bound entry past a version that
 // does not announce it, and a version past this binary's is refused.
 func TestStoreReadRefusesADeviceBoundEntryUnderAnotherVersion(t *testing.T) {
-	for _, version := range []int{2, 4} {
+	for _, version := range []int{2, 5} {
 		isolateConfig(t)
 		path, err := AgentStorePath()
 		require.NoError(t, err)

@@ -47,6 +47,11 @@ type EnrollParams struct {
 	// loopback URL passes through a browser, which must never carry the key
 	// (device-key-enrollment-ceremony.md §3, decision 1).
 	DeviceKey *DeviceKey
+	// WorkloadTokenFile asks for a workload principal: the absolute path of the
+	// pod's projected ServiceAccount token, sent on the device-code request and
+	// re-read at every exchange (judge agent-workload-identity.md §2.4). Device
+	// flow only, a bound Tenant required, never with a DeviceKey.
+	WorkloadTokenFile string
 }
 
 // BrowserEnroll runs the agent-enrollment ceremony: it opens the platform's

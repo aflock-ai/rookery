@@ -433,7 +433,8 @@ func postAgentExchange(platformURL string, cred AgentCredential) (agentExchangeA
 	endpoint := strings.TrimRight(NormalizeURL(platformURL), "/") + agentExchangePath
 
 	fields := map[string]string{agentFieldTenantID: cred.TenantID, agentFieldAgentID: cred.AgentID}
-	if cred.IsDeviceBound() {
+	switch {
+	case cred.IsDeviceBound():
 		// ONE SHAPE PER REQUEST: the platform refuses a body carrying both a
 		// bearer and a proof, so the device path never sets refresh_credential.
 		nonce, proof, err := deviceExchangeProof(platformURL, endpoint, cred)
@@ -441,7 +442,14 @@ func postAgentExchange(platformURL string, cred AgentCredential) (agentExchangeA
 			return agentExchangeAnswer{}, err
 		}
 		fields["nonce"], fields["proof"] = nonce, proof
-	} else {
+	case cred.IsWorkload():
+		// Read on every exchange: the kubelet rotates the projected token.
+		token, err := ReadWorkloadToken(cred.WorkloadTokenFile)
+		if err != nil {
+			return agentExchangeAnswer{}, err
+		}
+		fields["workload_token"] = token
+	default:
 		fields["refresh_credential"] = cred.RefreshCredential
 	}
 	body, err := json.Marshal(fields)
