@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 
+	"github.com/aflock-ai/rookery/attestation/filecap"
 	"github.com/aflock-ai/rookery/plugins/attestors/commandrun/fanotify"
 	"golang.org/x/sys/unix"
 )
@@ -41,6 +43,19 @@ var enterMountNS = enterBuildMountNS
 // thread-group leader's view, which is still the host namespace.
 func enterBuildMountNS() (mounts []string, leave func() error, err error) {
 	runtime.LockOSThread()
+	// Probe the capabilities leave needs before unsharing: unshare needs only
+	// CAP_SYS_ADMIN, so without this a host holding that alone enters the
+	// namespace and cannot return, which stops the run (#18310).
+	eff, err := threadEffectiveCaps()
+	if err != nil {
+		runtime.UnlockOSThread()
+		return nil, nil, fmt.Errorf("read this thread's capabilities: %w", err)
+	}
+	if missing := missingRestoreCaps(eff); len(missing) > 0 {
+		runtime.UnlockOSThread()
+		return nil, nil, fmt.Errorf("leaving a private mount namespace needs CAP_SYS_ADMIN and CAP_SYS_CHROOT; missing %s",
+			strings.Join(missing, ", "))
+	}
 	orig, err := unix.Open("/proc/thread-self/ns/mnt", unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		runtime.UnlockOSThread()
@@ -156,4 +171,28 @@ func buildRootName() (string, error) {
 		return "", fmt.Errorf("name the build's root directory: %w", r.err)
 	}
 	return r.name, nil
+}
+
+// threadEffectiveCaps is the calling thread's effective capability set; a
+// variable so a test can stand in for a host without CAP_SYS_CHROOT.
+var threadEffectiveCaps = func() (uint64, error) {
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&hdr, &data[0]); err != nil {
+		return 0, err
+	}
+	return uint64(data[1].Effective)<<32 | uint64(data[0].Effective), nil
+}
+
+// missingRestoreCaps names the capabilities restoreThreadFS needs that eff
+// lacks: setns(CLONE_NEWNS) needs both, and chroot(".") needs CAP_SYS_CHROOT.
+func missingRestoreCaps(eff uint64) []string {
+	var missing []string
+	if eff&filecap.Mask(filecap.CapSysAdmin) == 0 {
+		missing = append(missing, "CAP_SYS_ADMIN")
+	}
+	if eff&filecap.Mask(filecap.CapSysChroot) == 0 {
+		missing = append(missing, "CAP_SYS_CHROOT")
+	}
+	return missing
 }
