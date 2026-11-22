@@ -126,10 +126,10 @@ Almost every production policy should constrain `functionaries` by identity. Com
 | Fulcio cert SAN URI = `https://github.com/<org>/<repo>/.github/workflows/<build>.yml@refs/heads/main` | `certConstraint.uris` in the policy step's `functionaries` | Build came from the canonical workflow file on `main`, not a fork or a copy of `build.yml`. This is the exact value the Fulcio cert encodes after a GitHub Actions OIDC exchange (verified by inspecting a real `aflock-ai/cilock-action` attestation). |
 | OIDC issuer = `https://token.actions.githubusercontent.com` | `certConstraint.extensions.Issuer` | Cert was issued in response to a GitHub Actions OIDC token, not some other issuer that happens to share a Fulcio CA. |
 | Source repository extension matches your repo | `certConstraint.extensions.SourceRepositoryURI` | Belt-and-braces with the SAN URI; some teams pin both. |
-
-Extension keys are the Go field names of Fulcio's `certificate.Extensions` (`Issuer`, `SourceRepositoryURI`, `BuildSignerURI`, `RunnerEnvironment`, and so on). Matching ignores case but not underscores, so `issuer` works and `source_repository_uri` does not. A v0.1 policy does not reject an unknown key: a misspelled one is dropped and that pin is not enforced, and `cilock policy validate` does not flag it today (#13103). Check every extension key against that field list.
 | SPIFFE URI = `spiffe://prod/builder` | `certConstraint.uris` (SPIFFE SVID) | Build ran in the production builder workload, not a dev one. |
 | KMS key id matches your release-signing key | `functionaries[].publickeyid` (KMS URI form) | Signed by a key only the release-engineering team controls. |
+
+Extension keys are the Go field names of Fulcio's `certificate.Extensions` (`Issuer`, `SourceRepositoryURI`, `BuildSignerURI`, `RunnerEnvironment`, and so on). Matching ignores case but not underscores, so `issuer` works and `source_repository_uri` does not. A v0.1 policy does not reject an unknown key: a misspelled one is dropped and that pin is not enforced, and `cilock policy validate` does not flag it today (#13103). Check every extension key against that field list.
 
 (Note: the raw GitHub Actions OIDC token's `sub` claim `repo:<org>/<repo>:ref:refs/heads/main` is a different format from the Fulcio cert URI. The token claim is what AWS/GCP/Azure trust policies for federated identity match against; the cert URI is what CI/lock's `certConstraint.uris` matches. They reference the same build, in two different shapes.)
 
