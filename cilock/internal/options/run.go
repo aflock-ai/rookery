@@ -327,6 +327,9 @@ type RunOptions struct {
 	// AutoAddedAttestations are the names auto-detection appended to
 	// Attestations: not named with -a and not a default. Set by run, not a flag.
 	AutoAddedAttestations []string
+	// AttestationsDefaulted is true when the operator passed no -a, so
+	// Attestations holds the default set. Set by run, not a flag.
+	AttestationsDefaulted bool
 	DirHashGlobs          []string
 	Hashes                []string
 	OutFilePath           string

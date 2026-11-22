@@ -55,6 +55,7 @@ import (
 	"github.com/aflock-ai/rookery/plugins/attestors/material"
 	"github.com/aflock-ai/rookery/plugins/attestors/product"
 	"github.com/aflock-ai/rookery/plugins/attestors/secretscan"
+	gogit "github.com/go-git/go-git/v5"
 	"github.com/gobwas/glob"
 	"github.com/spf13/cobra"
 )
@@ -800,6 +801,7 @@ Exit-code policy (finding #221):
 				cmd.Flags().Changed("workload"),
 				o.Workload,
 			)
+			o.AttestationsDefaulted = !cmd.Flags().Changed(flagAttestations)
 			var detectedNames []string
 			if autoDetect {
 				probed := detectCatalogAttestors(args, o.WorkingDir)
@@ -1217,6 +1219,7 @@ func runRunWith(ctx context.Context, ro options.RunOptions, args []string, userS
 
 	results, runErr := workflow.RunWithExports(ro.StepName, runOpts...)
 	runErr = softenAutoAddedLegs(runErr, ro.AutoAddedAttestations)
+	runErr = softenDefaultGitWithoutRepo(runErr, ro.AttestationsDefaulted)
 	// A statement over --max-attestation-bytes is the one error that must
 	// NOT fall through to the write-what-we-have path below: the refused
 	// statement was never signed, and any sibling envelope already signed in
@@ -2567,6 +2570,34 @@ func softenAutoAddedLegs(runErr error, autoAdded []string) error {
 		}
 		aggregate.Legs[i].Err = attestation.NewSoftError(fmt.Sprintf(
 			"%v (attached by auto-detection; pass -a %s to require it)", leg.Err, leg.Attestor))
+	}
+	return runErr
+}
+
+// softenDefaultGitWithoutRepo demotes the git attestor's "not a repository"
+// failure to a warning when git ran only because it is a default (the operator
+// passed no -a). A launch workspace or an unpacked tarball has no repository,
+// so there is nothing for git to observe, and the command it wrapped already
+// succeeded and was signed (#15244). No git attestation is recorded, so a
+// policy step that requires one still fails with a missing attestation: the
+// absence is the signal, and the policy decides whether it matters.
+//
+// It stays fatal when the operator named attestors (even git: that is a
+// request), and for every other git failure (a repository that exists but
+// cannot be read is a failed observation, not an absent one).
+func softenDefaultGitWithoutRepo(runErr error, attestationsDefaulted bool) error {
+	var aggregate *workflow.AttestorRunErrors
+	if !attestationsDefaulted || !errors.As(runErr, &aggregate) || aggregate == nil {
+		return runErr
+	}
+	for i, leg := range aggregate.Legs {
+		if leg.Attestor != attestorNameGit || attestation.IsSoftError(leg.Err) || !errors.Is(leg.Err, gogit.ErrRepositoryNotExists) {
+			continue
+		}
+		aggregate.Legs[i].Err = attestation.NewSoftError(
+			"git: the working directory is not a git repository, so no git attestation was recorded " +
+				"(git is a default attestor); a policy that requires git evidence will refuse this run. " +
+				"Pass -a git to make this fatal, or -a with the attestors you want to drop the default set")
 	}
 	return runErr
 }
