@@ -14,7 +14,15 @@
 
 package fulcio
 
-import "crypto/ecdsa"
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/sha256"
+	"io"
+
+	"github.com/aflock-ai/rookery/attestation/cryptoutil"
+)
 
 // WithSessionKey makes Signer request its leaf for the ALPS 2 session key
 // instead of a fresh key. The node holds that key in memory and requests the
@@ -23,4 +31,49 @@ func WithSessionKey(key *ecdsa.PrivateKey) Option {
 	return func(fsp *FulcioSignerProvider) {
 		fsp.SessionKey = key
 	}
+}
+
+// WithSigner makes Signer request its leaf for the key behind s, which never
+// leaves its holder: the node's TPM key signs through crypto.Signer and its
+// private half cannot be exported (alps2-node-spiffe.md N5). The leaf is
+// refused unless it certifies s, and s must be an ECDSA P-256 key, because the
+// proof of possession and the envelope signatures are ECDSA over SHA-256.
+func WithSigner(s crypto.Signer) Option {
+	return func(fsp *FulcioSignerProvider) {
+		fsp.Key, fsp.keyGiven = s, true
+	}
+}
+
+// proveSubject is Fulcio's proof of possession: the key's ECDSA signature over
+// the SHA-256 of the token's subject, made through crypto.Signer.
+func proveSubject(key crypto.Signer, subject string) ([]byte, error) {
+	digest := sha256.Sum256([]byte(subject))
+	return key.Sign(rand.Reader, digest[:], crypto.SHA256)
+}
+
+// cryptoSignerAdapter is a cryptoutil.Signer over a crypto.Signer, signing the
+// SHA-256 of the message. cryptoutil.ECDSASigner needs the private key itself.
+type cryptoSignerAdapter struct {
+	key crypto.Signer
+	pub *ecdsa.PublicKey
+}
+
+func newCryptoSignerAdapter(key crypto.Signer, pub *ecdsa.PublicKey) cryptoutil.Signer {
+	return cryptoSignerAdapter{key: key, pub: pub}
+}
+
+func (a cryptoSignerAdapter) KeyID() (string, error) {
+	return cryptoutil.GeneratePublicKeyID(a.pub, crypto.SHA256)
+}
+
+func (a cryptoSignerAdapter) Sign(r io.Reader) ([]byte, error) {
+	digest, err := cryptoutil.Digest(r, crypto.SHA256)
+	if err != nil {
+		return nil, err
+	}
+	return a.key.Sign(rand.Reader, digest, crypto.SHA256)
+}
+
+func (a cryptoSignerAdapter) Verifier() (cryptoutil.Verifier, error) {
+	return cryptoutil.NewECDSAVerifier(a.pub, crypto.SHA256), nil
 }

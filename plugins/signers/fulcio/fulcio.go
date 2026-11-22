@@ -43,8 +43,6 @@ import (
 	fulciopb "github.com/sigstore/fulcio/pkg/generated/protobuf"
 	"github.com/sigstore/sigstore/pkg/cryptoutils"
 	"github.com/sigstore/sigstore/pkg/oauthflow"
-	"github.com/sigstore/sigstore/pkg/signature"
-	sigo "github.com/sigstore/sigstore/pkg/signature/options"
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -257,6 +255,13 @@ type FulcioSignerProvider struct {
 	// SessionKey, when set, is the ALPS 2 session key the leaf must certify
 	// (WithSessionKey). Nil means a fresh ephemeral key.
 	SessionKey *ecdsa.PrivateKey
+	// Key, when set, is the key the leaf must certify (WithSigner), for a key
+	// that cannot be exported, such as the node's TPM key. It takes precedence
+	// over SessionKey. Its public key must be ECDSA P-256.
+	Key crypto.Signer
+	// keyGiven records that WithSigner was applied, so a nil signer is an
+	// error and never a quiet fall back to another key.
+	keyGiven bool
 }
 
 func WithTokenEnv(name string) Option {
@@ -361,12 +366,25 @@ func (fsp FulcioSignerProvider) Signer(ctx context.Context) (cryptoutil.Signer, 
 	// Make insecure true only if the scheme is HTTP
 	isInsecure := scheme == "http"
 
-	key := fsp.SessionKey
-	if key == nil {
-		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if fsp.keyGiven && fsp.Key == nil {
+		return nil, errors.New("fulcio: WithSigner was given no signer")
+	}
+	var key crypto.Signer
+	switch {
+	case fsp.Key != nil:
+		key = fsp.Key
+	case fsp.SessionKey != nil:
+		key = fsp.SessionKey
+	default:
+		ek, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			return nil, err
 		}
+		key = ek
+	}
+	keyPub, ok := key.Public().(*ecdsa.PublicKey)
+	if !ok || keyPub.Curve != elliptic.P256() {
+		return nil, errors.New("fulcio: the key to certify must be ECDSA P-256")
 	}
 
 	var raw string
@@ -493,16 +511,11 @@ func (fsp FulcioSignerProvider) Signer(ctx context.Context) (cryptoutil.Signer, 
 	if leafCert == nil {
 		return nil, errors.New("no leaf certificate found in Fulcio response")
 	}
-	if pub, ok := leafCert.PublicKey.(*ecdsa.PublicKey); fsp.SessionKey != nil && (!ok || !pub.Equal(&key.PublicKey)) {
+	if pub, ok := leafCert.PublicKey.(*ecdsa.PublicKey); (fsp.SessionKey != nil || fsp.Key != nil) && (!ok || !pub.Equal(keyPub)) {
 		return nil, errors.New("the Fulcio leaf does not certify the session key it was requested for")
 	}
 
-	ss := cryptoutil.NewECDSASigner(key, crypto.SHA256)
-	if ss == nil {
-		return nil, errors.New("failed to create ECDSA signer")
-	}
-
-	signer, err := cryptoutil.NewX509Signer(ss, leafCert, intermediateCerts, nil)
+	signer, err := cryptoutil.NewX509Signer(newCryptoSignerAdapter(key, keyPub), leafCert, intermediateCerts, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -517,7 +530,7 @@ func (fsp FulcioSignerProvider) Signer(ctx context.Context) (cryptoutil.Signer, 
 // keyless signing budget is an implementation detail, not a knob.
 var fulcioCertRequestTimeout = 30 * time.Second
 
-func getCert(ctx context.Context, key *ecdsa.PrivateKey, fc fulciopb.CAClient, token string) (*fulciopb.SigningCertificate, error) { //nolint:gocognit,gocyclo,funlen
+func getCert(ctx context.Context, key crypto.Signer, fc fulciopb.CAClient, token string) (*fulciopb.SigningCertificate, error) { //nolint:gocognit,gocyclo,funlen
 	// Validate token format before parsing
 	if token == "" {
 		return nil, errors.New("empty token provided to getCert")
@@ -566,19 +579,12 @@ func getCert(ctx context.Context, key *ecdsa.PrivateKey, fc fulciopb.CAClient, t
 		return nil, fmt.Errorf("no email or subject claim found in token. Claims: email=%q, subject=%q", claims.Email, claims.Subject)
 	}
 
-	msg := strings.NewReader(tok.Subject)
-
-	signer, err := signature.LoadSigner(key, crypto.SHA256)
+	proof, err := proveSubject(key, tok.Subject)
 	if err != nil {
 		return nil, err
 	}
 
-	proof, err := signer.SignMessage(msg, sigo.WithCryptoSignerOpts(crypto.SHA256))
-	if err != nil {
-		return nil, err
-	}
-
-	pubBytesPEM, err := cryptoutils.MarshalPublicKeyToPEM(&key.PublicKey)
+	pubBytesPEM, err := cryptoutils.MarshalPublicKeyToPEM(key.Public())
 	if err != nil {
 		return nil, err
 	}
@@ -724,7 +730,7 @@ func newClient(fulcioURL string, fulcioPort int, isInsecure bool) (*grpc.ClientC
 
 // getCertHTTP requests a signing certificate from Fulcio using the HTTP/REST API
 // instead of gRPC. This is useful in environments where gRPC is restricted.
-func getCertHTTP(ctx context.Context, key *ecdsa.PrivateKey, fulcioURL string, token string) (*fulciopb.SigningCertificate, error) { //nolint:funlen
+func getCertHTTP(ctx context.Context, key crypto.Signer, fulcioURL string, token string) (*fulciopb.SigningCertificate, error) { //nolint:funlen
 	t, err := jwt.ParseSigned(token)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse JWT token: %w", err)
@@ -749,18 +755,12 @@ func getCertHTTP(ctx context.Context, key *ecdsa.PrivateKey, fulcioURL string, t
 
 	log.Debugf("Signing subject: %s", subject)
 
-	msg := strings.NewReader(subject)
-	signer, err := signature.LoadSigner(key, crypto.SHA256)
+	proof, err := proveSubject(key, subject)
 	if err != nil {
 		return nil, err
 	}
 
-	proof, err := signer.SignMessage(msg, sigo.WithCryptoSignerOpts(crypto.SHA256))
-	if err != nil {
-		return nil, err
-	}
-
-	pubBytesPEM, err := cryptoutils.MarshalPublicKeyToPEM(&key.PublicKey)
+	pubBytesPEM, err := cryptoutils.MarshalPublicKeyToPEM(key.Public())
 	if err != nil {
 		return nil, err
 	}
