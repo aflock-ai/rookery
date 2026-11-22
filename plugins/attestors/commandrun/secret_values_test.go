@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math/rand"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -326,5 +327,135 @@ func TestSecretValuesBasicProperty(t *testing.T) {
 		if got := s.scrub(in); got != want {
 			t.Fatalf("seed %d user=%q pass=%q: scrub(%q)\n got %q\nwant %q", seed, user, pass, in, got, want)
 		}
+	}
+}
+
+// wrapAt breaks s into lines of width with nl, as base64(1) does (no break
+// after the last line).
+func wrapAt(s string, width int, nl string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i += width {
+		if i > 0 {
+			b.WriteString(nl)
+		}
+		b.WriteString(s[i:min(i+width, len(s))])
+	}
+	return b.String()
+}
+
+// TestSecretValuesWrappedBase64: a 106-byte secret is 144 base64 characters,
+// which base64(1) writes on two lines at 76 columns. The whole wrapped block
+// goes, line break included, and the text around it is unchanged.
+func TestSecretValuesWrappedBase64(t *testing.T) {
+	secret := strings.Repeat("k3y/ab+", 15) + "Z" // 106 bytes
+	if len(secret) != 106 {
+		t.Fatalf("fixture is %d bytes", len(secret))
+	}
+	s := newSecretValuesFromEnv([]string{"DEPLOY_KEY=" + secret}, nil, nil)
+	other := newSecretValuesFromEnv([]string{"DEPLOY_KEY=" + strings.Repeat("o", 106)}, nil, nil)
+	for name, enc := range map[string]*base64.Encoding{"std": base64.StdEncoding, "url": base64.URLEncoding, "raw": base64.RawStdEncoding} {
+		b := enc.EncodeToString([]byte(secret))
+		for _, c := range []struct {
+			width int
+			nl    string
+		}{{76, "\n"}, {64, "\n"}, {76, "\r\n"}, {20, "\n"}} {
+			in := "dump:\n" + wrapAt(b, c.width, c.nl) + "\nend\n"
+			if got, want := s.scrub(in), "dump:\n"+redactedOutputValue+"\nend\n"; got != want {
+				t.Errorf("%s width %d %q: got %q want %q", name, c.width, c.nl, got, want)
+			}
+			if got := other.scrub(in); got != in {
+				t.Errorf("%s width %d: another secret's scrub changed the text: %q", name, c.width, got)
+			}
+		}
+	}
+}
+
+// TestAttestScrubsWrappedBase64FromBase64Tool runs the real attestor over a
+// secret piped through base64(1), at its default width and at -w 64.
+func TestAttestScrubsWrappedBase64FromBase64Tool(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	if exec.Command("sh", "-c", "printf x | base64 -w 64").Run() != nil {
+		t.Skip("base64 here has no -w (GNU coreutils)")
+	}
+	secret := strings.Repeat("deploy-key/abc+", 7) + "Z" // 106 bytes
+	t.Setenv("DEPLOY_KEY", secret)
+	for _, cmd := range []string{`printf %s "$DEPLOY_KEY" | base64`, `printf %s "$DEPLOY_KEY" | base64 -w 64`} {
+		actx, err := attestation.NewContext("wrapped", []attestation.Attestor{}, attestation.WithWorkingDir(t.TempDir()))
+		if err != nil {
+			t.Fatalf("NewContext: %v", err)
+		}
+		rc := New(WithCommand([]string{"sh", "-c", "echo head; " + cmd + "; echo tail"}), WithSilent(true))
+		if err := rc.Attest(actx); err != nil {
+			t.Fatalf("Attest: %v", err)
+		}
+		if want := "head\n" + redactedOutputValue + "\ntail\n"; rc.Stdout != want {
+			t.Errorf("%s: Stdout = %q, want %q", cmd, rc.Stdout, want)
+		}
+	}
+}
+
+// TestSecretValuesWrappedProperty: random secrets of 20 to 200 bytes, base64 in
+// a random spelling wrapped at a random width with LF or CRLF, between filler
+// lines. The block is one replacement and every other byte is unchanged.
+func TestSecretValuesWrappedProperty(t *testing.T) {
+	const fillAlpha = " \n\x00\xff#|\t"
+	encs := []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding}
+	for seed := int64(0); seed < 300; seed++ {
+		rng := rand.New(rand.NewSource(seed))
+		sec := make([]byte, 20+rng.Intn(181))
+		for i := range sec {
+			sec[i] = byte('!' + rng.Intn(94))
+		}
+		filler := func() string {
+			f := make([]byte, rng.Intn(5))
+			for i := range f {
+				f[i] = fillAlpha[rng.Intn(len(fillAlpha))]
+			}
+			return string(f)
+		}
+		nl := []string{"\n", "\r\n"}[rng.Intn(2)]
+		block := wrapAt(encs[rng.Intn(len(encs))].EncodeToString(sec), 8+rng.Intn(90), nl)
+		pre, post := filler(), filler()
+		s := newSecretValuesFromEnv([]string{"W_TOKEN=" + string(sec)}, nil, nil)
+		in := pre + block + post
+		if got, want := s.scrub(in), pre+redactedOutputValue+post; got != want {
+			t.Fatalf("seed %d: scrub(%q)\n got %q\nwant %q", seed, in, got, want)
+		}
+	}
+}
+
+// scrubLargeLogAllocs scrubs a 50 MiB log of short lines with no secret in it
+// and returns the bytes allocated and the input size. Memory is allocated per
+// recorded byte on a build box, so the pass may not copy or index the text.
+func scrubLargeLogAllocs(tb testing.TB) (alloc uint64, input int) {
+	line := "2026-11-22T00:00:00Z step 41/99 compiling pkg/internal/thing (cached)\n"
+	log := strings.Repeat(line, 50<<20/len(line))
+	s := newSecretValuesFromEnv([]string{"DEPLOY_KEY=" + strings.Repeat("k3y/ab+", 15) + "Z", "API_TOKEN=abcdefghijkl"}, nil, nil)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if got := s.scrub(log); len(got) != len(log) {
+		tb.Fatalf("a log with no secret changed length: %d != %d", len(got), len(log))
+	}
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc, len(log)
+}
+
+func TestSecretValuesScrubLargeLogMemory(t *testing.T) {
+	if alloc, n := scrubLargeLogAllocs(t); alloc > 2*uint64(n) {
+		t.Fatalf("scrub of a %d byte log allocated %d bytes, over 2x", n, alloc)
+	}
+}
+
+func BenchmarkSecretValuesScrubLargeLog(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		alloc, n := scrubLargeLogAllocs(b)
+		if alloc > 2*uint64(n) {
+			b.Fatalf("scrub of a %d byte log allocated %d bytes, over 2x", n, alloc)
+		}
+		b.SetBytes(int64(n))
+		b.ReportMetric(float64(alloc)/float64(n), "alloc/input")
 	}
 }

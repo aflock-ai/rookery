@@ -48,7 +48,12 @@ const minSecretValueLen = minRedactableValueLen
 // matched: a value embedded in a longer base64 run, hex, or JSON escapes.
 // base64("user:"+value) is found only as the run after "Basic " (scrubBasic). A secret that is not in the environment is
 // not found here either; the scrubs that follow see it as they did.
-type secretValues struct{ m *matcher }
+type secretValues struct {
+	m *matcher
+	// w holds only the base64 forms, matched in the text with its line breaks
+	// removed (wrappedRanges).
+	w *matcher
+}
 
 // newSecretValues reads the run's secret values from the process environment,
 // using the sensitive-key policy the environment attestor uses: the default
@@ -72,7 +77,7 @@ func newSecretValuesFromEnv(environ, additional, exclude []string) *secretValues
 	// *PAT* from matching PATH and *KEY* MONKEY, which a scrub of text needs.
 	names := attestation.NewSecretNames(list, excluded)
 	seen := map[string]bool{}
-	var needles [][]byte
+	var needles, b64 [][]byte
 	for _, kv := range environ {
 		key, val, ok := strings.Cut(kv, "=")
 		if !ok || len(val) < minSecretValueLen || !names.IsSecretVar(key) || seen[val] {
@@ -80,20 +85,31 @@ func newSecretValuesFromEnv(environ, additional, exclude []string) *secretValues
 		}
 		seen[val] = true
 		needles = append(needles, secretForms(val)...)
+		for _, f := range base64Forms(val) {
+			b64 = append(b64, []byte(f))
+		}
 	}
 	if len(needles) == 0 {
 		return nil
 	}
-	return &secretValues{m: newMatcher(needles)}
+	return &secretValues{m: newMatcher(needles), w: newMatcher(b64)}
+}
+
+// base64Forms are the four base64 spellings of v: standard and URL-safe,
+// padded and not.
+func base64Forms(v string) []string {
+	out := make([]string, 0, 4)
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		out = append(out, enc.EncodeToString([]byte(v)))
+	}
+	return out
 }
 
 // secretForms are the spellings of v that scrub looks for.
 func secretForms(v string) [][]byte {
 	forms := make([]string, 0, 9)
 	forms = append(forms, v)
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-		forms = append(forms, enc.EncodeToString([]byte(v)))
-	}
+	forms = append(forms, base64Forms(v)...)
 	var strict strings.Builder
 	for i := 0; i < len(v); i++ {
 		c := v[i]
@@ -147,10 +163,67 @@ func (s *secretValues) basicRanges(text string) [][2]int {
 	return out
 }
 
+// pushRange adds [start,end) to ranges, whose ranges are ordered and apart,
+// merging every range it overlaps or touches. start may reach back over
+// several; end is not below the last end.
+func pushRange(ranges [][2]int, start, end int) [][2]int {
+	for n := len(ranges); n > 0 && start <= ranges[n-1][1]; n = len(ranges) {
+		start = min(start, ranges[n-1][0])
+		ranges = ranges[:n-1]
+	}
+	return append(ranges, [2]int{start, end})
+}
+
+// wrappedRanges finds the base64 forms of a secret in text read without its
+// line breaks ("\n" and "\r\n"), as base64(1) writes a long value wrapped at 76
+// columns (GNU's default) or at -w. A match is mapped back to the original
+// bytes, and its range covers the whole wrapped block, line breaks inside it
+// included. Only the base64 forms are looked for this way: any other form
+// would join unrelated lines into false matches. The text is read in place:
+// no stripped copy and no offset table, so a large log costs no memory here.
+func (s *secretValues) wrappedRanges(text string) [][2]int {
+	if s.w == nil || strings.IndexByte(text, '\n') < 0 {
+		return nil
+	}
+	var ranges [][2]int
+	s.w.findUnwrapped(text, func(start, end int) { ranges = pushRange(ranges, start, end) })
+	return ranges
+}
+
+// isLineBreak reports whether text[i] is a "\n", or the "\r" of a "\r\n".
+func isLineBreak(text string, i int) bool {
+	return text[i] == '\n' || text[i] == '\r' && i+1 < len(text) && text[i+1] == '\n'
+}
+
+// findUnwrapped is find over text with its line breaks skipped. hit gets
+// offsets in text: the matched needle's first byte, and the end of its last.
+func (m *matcher) findUnwrapped(text string, hit func(start, end int)) {
+	state := int32(0)
+	for i := 0; i < len(text); i++ {
+		if isLineBreak(text, i) {
+			continue
+		}
+		b := text[i]
+		for state != 0 && m.child(state, b) == 0 {
+			state = m.fail[state]
+		}
+		state = m.child(state, b)
+		if n := int(m.outLen[state]); n > 0 {
+			j := i + 1
+			for left := n; left > 0; {
+				if j--; !isLineBreak(text, j) {
+					left--
+				}
+			}
+			hit(j, i+1)
+		}
+	}
+}
+
 // holds reports whether text contains a secret value in any form.
 func (s *secretValues) holds(text string) bool {
 	found := false
-	s.m.find([]byte(text), func(int, int) { found = true })
+	s.m.find(text, func(int, int) { found = true })
 	return found
 }
 
@@ -167,15 +240,11 @@ func (s *secretValues) scrub(text string) string {
 	// merged as they arrive, so memory follows the replacements and not the
 	// matches (a value of eight identical bytes matches at every byte).
 	var ranges [][2]int
-	s.m.find([]byte(text), func(start, end int) {
-		for n := len(ranges); n > 0 && start <= ranges[n-1][1]; n = len(ranges) {
-			start = min(start, ranges[n-1][0])
-			ranges = ranges[:n-1]
-		}
-		ranges = append(ranges, [2]int{start, end})
-	})
-	if basic := s.basicRanges(text); len(basic) > 0 {
-		ranges = append(ranges, basic...)
+	s.m.find(text, func(start, end int) { ranges = pushRange(ranges, start, end) })
+	// The other detectors read the same original bytes. Their ranges and the
+	// matcher's are one union.
+	if more := append(s.basicRanges(text), s.wrappedRanges(text)...); len(more) > 0 {
+		ranges = append(ranges, more...)
 		sort.Slice(ranges, func(i, j int) bool { return ranges[i][0] < ranges[j][0] })
 		merged := ranges[:1]
 		for _, r := range ranges[1:] {
@@ -297,9 +366,10 @@ func (m *matcher) child(state int32, b byte) int32 {
 // find calls hit(start, end) for the longest needle ending at each position.
 // A shorter needle ending at the same place lies inside it, and the caller
 // unions the ranges, so it need not be reported.
-func (m *matcher) find(data []byte, hit func(start, end int)) {
+func (m *matcher) find(data string, hit func(start, end int)) {
 	state := int32(0)
-	for i, b := range data {
+	for i := 0; i < len(data); i++ {
+		b := data[i]
 		for state != 0 && m.child(state, b) == 0 {
 			state = m.fail[state]
 		}
