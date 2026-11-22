@@ -153,6 +153,16 @@ func recordedDeclarations(keepArgs []string) []string {
 // the command has run: cmd, with the keep-arg exemption, and every traced
 // cmdline, without it (v1 keeps cmdlines[] redacted; "Where it applies").
 func (r *CommandRun) redactRecordedCommand() {
+	// The env-value pass first, on each cmd element and each cmdline.
+	// Cmdline was already through procCmdline at trace time, a free function
+	// with no run to ask; that only removes bytes, so a spelling it left is
+	// still whole here.
+	for i := range r.Cmd {
+		r.Cmd[i] = r.secrets.scrub(r.Cmd[i])
+	}
+	for i := range r.Processes {
+		r.Processes[i].Cmdline = r.secrets.scrub(r.Processes[i].Cmdline)
+	}
 	r.argvKept = redactArgvKeeping(r.Cmd, r.keepArgs)
 	redactProcessCmdlines(r.Processes)
 }

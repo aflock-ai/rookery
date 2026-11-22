@@ -2527,6 +2527,10 @@ type CommandRun struct {
 	// childEnv0 is the environment the wrapped command was started with;
 	// tool_state.go places the toolchain's state directories from it.
 	childEnv0 []string
+
+	// secrets finds this run's secret environment values in recorded text
+	// (secret_values.go). Set by runCmd; nil is the identity.
+	secrets *secretValues
 	// inheritCIOIDC is WithInheritCIOIDCCredentials: the explicit opt-out.
 	inheritCIOIDC bool
 	// withholdSignerCreds is WithWithholdSignerCredentials.
@@ -5122,6 +5126,7 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 	// os/exec's PWD=<Dir> rewrite, which a hand-built Env would lose.
 	c.Env = r.childEnviron(c.Environ())
 	r.childEnv0 = c.Env
+	r.secrets = newSecretValues(ctx)
 	// Snapshot the dir the tracee will actually run in, before any
 	// post-exec cwd changes happen on the parent. Used by TraceOutputs
 	// to resolve relative paths in fileOps.Writes / Renames.
@@ -5662,8 +5667,9 @@ func (r *CommandRun) runCmd(ctx *attestation.AttestationContext) error {
 		}
 	}
 
-	r.Stdout = redactOutput(stdoutBuffer.String())
-	r.Stderr = redactOutput(stderrBuffer.String())
+	// The env-value pass runs first on every recorded string (secret_values.go).
+	r.Stdout = redactOutput(r.secrets.scrub(stdoutBuffer.String()))
+	r.Stderr = redactOutput(r.secrets.scrub(stderrBuffer.String()))
 	// Same leak via sibling SIGNED sinks. Two more env-derived string fields
 	// reach the v0.2 predicate (signed + uploaded to Archivista) verbatim:
 	//
