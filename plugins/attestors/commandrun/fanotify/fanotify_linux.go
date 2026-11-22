@@ -3429,13 +3429,26 @@ func procPPID(pid int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return parsePPID(pid, b)
+}
+
+// parsePPID reads the parent from a /proc/<pid>/stat line. The kernel fills
+// ppid only while it can lock the task's sighand, and release_task clears
+// that pointer after unhashing the pid: a read that raced a reap succeeds
+// with ppid 0 and pgid -1 (fs/proc/array.c do_task_stat). That pair is a
+// reaped task, reported as gone; a live pid 1 reads ppid 0 with its real pgid.
+func parsePPID(pid int, b []byte) (int, error) {
 	i := bytes.LastIndexByte(b, ')')
 	if i < 0 {
 		return 0, fmt.Errorf("/proc/%d/stat: no comm terminator", pid)
 	}
 	f := strings.Fields(string(b[i+1:]))
-	if len(f) < 2 {
+	if len(f) < 3 {
 		return 0, fmt.Errorf("/proc/%d/stat: short", pid)
 	}
-	return strconv.Atoi(f[1])
+	ppid, err := strconv.Atoi(f[1])
+	if err == nil && ppid == 0 && f[2] == "-1" {
+		return 0, fmt.Errorf("/proc/%d/stat: parent 0 and group -1, the task was reaped mid-read: %w", pid, os.ErrNotExist)
+	}
+	return ppid, err
 }

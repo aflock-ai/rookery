@@ -257,3 +257,43 @@ func TestPreStartCloseWhoseLeaderWasReapedIsHeld(t *testing.T) {
 		t.Fatal("the held close of the build's file is no unresolved product")
 	}
 }
+
+// A /proc/<pid>/stat read that races the reap of <pid> succeeds with ppid 0
+// and pgid -1: do_task_stat fills them only under lock_task_sighand, and
+// release_task has cleared sighand by then (Linux 6.1 fs/proc/array.c). The
+// shell's close-write read in that window was taken for a foreign sender's
+// (ppid != cilock) and dropped, neither hashed nor held (#22047: out17 of 20
+// on debian12-amd64). A reaped task's parent is no answer; it is gone.
+func TestParsePPIDOfATaskReapedMidRead(t *testing.T) {
+	reaped := []byte("4242 (sh) Z 0 -1 -1 0 -1 4210688 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n")
+	if _, err := parsePPID(4242, reaped); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("parent 0 read as %v, want a gone task (os.ErrNotExist)", err)
+	}
+	init1 := []byte("1 (init) S 0 1 1 0 -1 4210688\n")
+	if got, err := parsePPID(1, init1); err != nil || got != 0 {
+		t.Fatalf("a live pid 1 read as %d, %v; want its parent 0 kept", got, err)
+	}
+	live := []byte("4242 (s) h) S 77 4242 4242 0 -1 4210688\n")
+	if got, err := parsePPID(4242, live); err != nil || got != 77 {
+		t.Fatalf("live stat read as %d, %v; want parent 77", got, err)
+	}
+}
+
+func TestPreStartCloseWhoseStatReadRacedTheReapIsHeld(t *testing.T) {
+	h, ws := preStartHandler(t)
+	pid := startCilockChild(t)
+	h.getpgid = func(int) (int, error) { return pid, nil }
+	h.readPPID = func(p int) (int, error) {
+		return parsePPID(p, []byte("1 (sh) Z 0 -1 -1 0 -1 4210688\n"))
+	}
+	out := filepath.Join(ws, "out17")
+	writeFile(t, out, finalDigestV1)
+	deliverCloseWrite(t, h, out, pid)
+	build, _ := h.AttributeExitedClosers(func(c ExitedClose) bool { return c.Pid == pid })
+	if len(build) != 1 || build[0].Path != out {
+		t.Fatalf("held build closes %v; the close-write was dropped, neither hashed nor held", build)
+	}
+	if _, unresolved := h.FinalCloseWriteDigests(); !unresolved[out] {
+		t.Fatal("the held close of the build's file is no unresolved product")
+	}
+}
