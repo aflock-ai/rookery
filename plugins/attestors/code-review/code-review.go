@@ -53,8 +53,16 @@ import (
 var detectorYAML []byte
 
 const (
-	Name    = "code-review"
-	Type    = "https://aflock.ai/attestations/code-review/v0.1"
+	Name = "code-review"
+	Type = "https://aflock.ai/attestations/code-review/v0.1"
+	// TypeV02 is v0.1 plus the change's author set and the reviewer's
+	// needs-human flag (judge docs/design/planned/code-review-predicate-v02.md).
+	// A result is signed as v0.2 only when it carries them, so a gate bound to
+	// v0.1 keeps matching every result that does not. A gate sees one type: while
+	// a v0.1 gate is bound, a runner that signs v0.2 must sign the same review as
+	// v0.1 too (the result without the two fields), or a later v0.2 rejection
+	// would be invisible to that gate beside an earlier v0.1 approval.
+	TypeV02 = "https://aflock.ai/attestations/code-review/v0.2"
 	RunType = attestation.PreMaterialRunType
 
 	// ResultEnv names the runner's result file when no flag is given.
@@ -130,6 +138,29 @@ type Approval struct {
 	Reason string `json:"reason"`
 }
 
+// Author is one identity that authored a head of the change, in the form the
+// policy engine gives a signer: an agent's SPIFFE URI or a person's email SAN.
+// Source says where the runner read it (the requester, a push's evidence);
+// Commit is the head it authored, when known.
+type Author struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Source string `json:"source"`
+	Commit string `json:"commit,omitempty"`
+}
+
+const (
+	AuthorAgent = "agent"
+	AuthorHuman = "human"
+)
+
+// NeedsHuman is the reviewer asking for a person, with why. It never refuses a
+// push; the lander reads it to require a person's approval of the landing.
+type NeedsHuman struct {
+	Required bool   `json:"required"`
+	Reason   string `json:"reason"`
+}
+
 // approvalKey is the top-level member that marks a result as a person's approval.
 const approvalKey = "approval"
 
@@ -142,6 +173,7 @@ const (
 // copied field for field once validated.
 type Attestor struct {
 	resultFlag string
+	v02        bool
 
 	Head             string         `json:"head"`
 	Base             string         `json:"base"`
@@ -164,6 +196,10 @@ type Attestor struct {
 	// Approval is set only on a person's approval, which carries no worker
 	// configuration, execution or sessions.
 	Approval *Approval `json:"approval,omitempty"`
+	// Authors and NeedsHuman are v0.2's (TypeV02). A worker result carries both
+	// or neither; a person's approval may carry Authors, never NeedsHuman.
+	Authors    []Author    `json:"authors,omitempty"`
+	NeedsHuman *NeedsHuman `json:"needsHuman,omitempty"`
 	// TimeVerified is FinishedAt as RFC 3339: the signed time a gate orders
 	// attestations for one head by (the newest decides; attestation/policy
 	// external_latest.go reads predicate.timeVerified). It is derived from
@@ -172,6 +208,13 @@ type Attestor struct {
 }
 
 type Option func(*Attestor)
+
+// WithV02 lets a result carry v0.2's fields and be signed as TypeV02. Off by
+// default: a v0.2 statement is invisible to a gate bound to v0.1, so a later
+// v0.2 rejection could not override an earlier v0.1 approval there. Turn it on
+// only where the runner also signs the same review as v0.1, or once no v0.1
+// gate is bound (code-review-predicate-v02.md, rollout).
+func WithV02() Option { return func(a *Attestor) { a.v02 = true } }
 
 // WithResult names the runner's result JSON.
 func WithResult(path string) Option { return func(a *Attestor) { a.resultFlag = path } }
@@ -186,6 +229,7 @@ func New(opts ...Option) *Attestor {
 
 func init() {
 	detection.Register(Name, detectorYAML)
+	defer attestation.RegisterLegacyAlias(TypeV02, Type)
 	attestation.RegisterAttestation(Name, Type, RunType, func() attestation.Attestor {
 		return New()
 	},
@@ -202,11 +246,33 @@ func init() {
 				return att, nil
 			},
 		),
+		registry.BoolConfigOption(
+			"v02",
+			"Allow a result carrying predicate v0.2's authors and needsHuman, signed as "+TypeV02+". Only where the runner also signs the review as v0.1, or no v0.1 gate is bound.",
+			false,
+			func(a attestation.Attestor, val bool) (attestation.Attestor, error) {
+				att, ok := a.(*Attestor)
+				if !ok {
+					return a, fmt.Errorf("invalid attestor type: %T", a)
+				}
+				att.v02 = val
+				return att, nil
+			},
+		),
 	)
 }
 
-func (a *Attestor) Name() string                 { return Name }
-func (a *Attestor) Type() string                 { return Type }
+func (a *Attestor) Name() string { return Name }
+
+// Type is v0.2 for a result that carries v0.2's fields, v0.1 otherwise.
+func (a *Attestor) Type() string { return a.signedAs() }
+
+func (a *Attestor) signedAs() string {
+	if a.Authors != nil || a.NeedsHuman != nil {
+		return TypeV02
+	}
+	return Type
+}
 func (a *Attestor) RunType() attestation.RunType { return RunType }
 func (a *Attestor) Schema() *jsonschema.Schema   { return jsonschema.Reflect(&a) }
 
@@ -252,17 +318,20 @@ func (a *Attestor) Load(raw []byte) error {
 	if err := r.shape(); err != nil {
 		return err
 	}
+	if err := a.workerV02(raw, &r); err != nil {
+		return err
+	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag := a.resultFlag
+	flag, v02 := a.resultFlag, a.v02
 	*a = r
-	a.resultFlag = flag
+	a.resultFlag, a.v02 = flag, v02
 	return nil
 }
 
 // approvalFields are the top-level members a person's approval may carry.
 var approvalFields = map[string]bool{
 	"head": true, "base": true, "verdict": true, "severity": true, "scope": true,
-	approvalKey: true, "startedAt": true, "finishedAt": true,
+	approvalKey: true, "startedAt": true, "finishedAt": true, "authors": true,
 }
 
 // approvalRequiredFields are what a person's approval must state.
@@ -297,11 +366,37 @@ func (a *Attestor) loadApproval(raw []byte) error {
 	if err := r.approvalShape(); err != nil {
 		return err
 	}
+	if err := nullFields(raw, "authors"); err != nil {
+		return err
+	}
+	if !a.v02 && r.Authors != nil {
+		return errors.New("authors is a v0.2 field; v0.2 is not enabled (--attestor-code-review-v02)")
+	}
+	if err := r.v02Shape(); err != nil {
+		return err
+	}
 	r.TimeVerified = time.Unix(r.FinishedAt, 0).UTC().Format(time.RFC3339)
-	flag := a.resultFlag
+	flag, v02 := a.resultFlag, a.v02
 	*a = r
-	a.resultFlag = flag
+	a.resultFlag, a.v02 = flag, v02
 	return nil
+}
+
+// requireBool refuses a result whose member obj.key is not a JSON true or false.
+func requireBool(raw []byte, obj, key string) error {
+	var outer map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &outer); err != nil {
+		return fmt.Errorf("result is not an object: %w", err)
+	}
+	var inner map[string]json.RawMessage
+	if err := json.Unmarshal(outer[obj], &inner); err != nil || inner == nil {
+		return fmt.Errorf("%s is not an object", obj)
+	}
+	switch string(bytes.TrimSpace(inner[key])) {
+	case "true", "false":
+		return nil
+	}
+	return fmt.Errorf("%s.%s must be true or false, stated", obj, key)
 }
 
 // requirePath refuses a result whose member at path is absent or null.
@@ -348,6 +443,66 @@ func (r *Attestor) approvalShape() error {
 	return nil
 }
 
+// nullFields refuses a v0.2 member given as null: it would decode as absent
+// and select v0.1.
+func nullFields(raw []byte, keys ...string) error {
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return fmt.Errorf("result is not an object: %w", err)
+	}
+	for _, k := range keys {
+		if v, ok := probe[k]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return fmt.Errorf("%s is null: omit it for a v0.1 result", k)
+		}
+	}
+	return nil
+}
+
+// workerV02 is a worker result's v0.2 checks: no null fields, v0.2 enabled when
+// they are present, both or neither, a stated needsHuman.required, and the shape.
+func (a *Attestor) workerV02(raw []byte, r *Attestor) error {
+	if err := nullFields(raw, "authors", "needsHuman"); err != nil {
+		return err
+	}
+	if !a.v02 && (r.Authors != nil || r.NeedsHuman != nil) {
+		return errors.New("authors and needsHuman are v0.2 fields; v0.2 is not enabled (--attestor-code-review-v02)")
+	}
+	if (r.Authors == nil) != (r.NeedsHuman == nil) {
+		return errors.New("authors and needsHuman come together: a v0.2 result carries both, a v0.1 result neither")
+	}
+	if r.NeedsHuman != nil {
+		// An absent or null required would decode as false: a decision nobody made.
+		if err := requireBool(raw, "needsHuman", "required"); err != nil {
+			return err
+		}
+	}
+	return r.v02Shape()
+}
+
+// v02Shape checks v0.2's fields when present: a non-empty author set of known
+// kinds, each naming where it was read, and a needs-human flag that says why.
+func (r *Attestor) v02Shape() error {
+	if r.Authors != nil && len(r.Authors) == 0 {
+		return errors.New("authors is empty: the requester at least authored the head")
+	}
+	for i, au := range r.Authors {
+		switch {
+		case au.ID == "":
+			return fmt.Errorf("authors[%d].id is empty", i)
+		case au.Kind != AuthorAgent && au.Kind != AuthorHuman:
+			return fmt.Errorf("authors[%d].kind %q is not agent or human", i, au.Kind)
+		case au.Source == "":
+			return fmt.Errorf("authors[%d].source is empty", i)
+		case au.Commit != "" && !shaRe.MatchString(au.Commit):
+			return fmt.Errorf("authors[%d].commit is not a 40-hex commit", i)
+		}
+	}
+	if r.NeedsHuman != nil && r.NeedsHuman.Required && len(strings.TrimSpace(r.NeedsHuman.Reason)) < 10 {
+		return errors.New("needsHuman.required needs a reason of at least ten characters")
+	}
+	return nil
+}
+
 // shape is the first check a result fails, in the order the predicate is
 // read: the commits, the verdict, the configuration, the digests, the
 // session, the finish time.
@@ -386,9 +541,12 @@ func (r *Attestor) shape() error {
 // by predicate type and binds it by its commit subject.
 func (a *Attestor) Export() bool { return true }
 
-// HeadSubject is the one subject name: the predicate type, then
-// /commithash:<head>, the commitSubject prefix a policy external declares.
-func HeadSubject(head string) string { return Type + "/commithash:" + head }
+// HeadSubject is the one subject name of a v0.1 result: the predicate type,
+// then /commithash:<head>, the commitSubject prefix a policy external declares.
+func HeadSubject(head string) string { return headSubjectOf(Type, head) }
+
+// headSubjectOf is the subject name under the type the result is signed as.
+func headSubjectOf(typ, head string) string { return typ + "/commithash:" + head }
 
 // Subjects is the reviewed head alone, sha1=<head> (a git object id is its
 // own digest). Base and main are in the predicate, never subjects: a sha1
@@ -399,6 +557,6 @@ func (a *Attestor) Subjects() map[string]cryptoutil.DigestSet {
 		return map[string]cryptoutil.DigestSet{}
 	}
 	return map[string]cryptoutil.DigestSet{
-		HeadSubject(a.Head): {{Hash: crypto.SHA1, GitOID: false}: a.Head},
+		headSubjectOf(a.signedAs(), a.Head): {{Hash: crypto.SHA1, GitOID: false}: a.Head},
 	}
 }
