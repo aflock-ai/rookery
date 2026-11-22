@@ -63,7 +63,10 @@ const (
 )
 
 // Source hands out the node's leaf signer. It is safe for concurrent use; at
-// most one exchange is in flight, and callers that arrive meanwhile wait for it.
+// most one exchange is in flight, and callers that arrive meanwhile wait for
+// it as long as their own context allows. The first leaf fixes the identity
+// fields (the URLs, Node's public key, Tenant and RegistrationID); a call after
+// any of them changed is refused.
 type Source struct {
 	// BaseURL is the platform; FulcioURL is its Fulcio (from discovery).
 	BaseURL, FulcioURL string
@@ -74,10 +77,34 @@ type Source struct {
 	Tenant, RegistrationID string
 	Now                    func() time.Time
 
-	mu   sync.Mutex
-	leaf cryptoutil.Signer
-	from time.Time // the held leaf's NotBefore
-	exp  time.Time // and its NotAfter
+	once  sync.Once
+	turn  chan struct{} // one holder at a time; guards the fields below
+	fixed *identity     // set by the first leaf
+	leaf  cryptoutil.Signer
+	from  time.Time // the held leaf's NotBefore
+	exp   time.Time // and its NotAfter
+}
+
+// identity is what a Source's leaves are for.
+type identity struct {
+	base, fulcio, tenant, registration string
+	node                               interface{ Equal(crypto.PublicKey) bool }
+}
+
+func (s *Source) identity() (identity, error) {
+	if s.Node == nil {
+		return identity{}, errors.New("the node leaf source has no node key")
+	}
+	node, ok := s.Node.Public().(interface{ Equal(crypto.PublicKey) bool })
+	if !ok {
+		return identity{}, errors.New("the node key's public half cannot be compared")
+	}
+	return identity{base: s.BaseURL, fulcio: s.FulcioURL, tenant: s.Tenant, registration: s.RegistrationID, node: node}, nil
+}
+
+func (a identity) same(b identity) bool {
+	return a.base == b.base && a.fulcio == b.fulcio && a.tenant == b.tenant && a.registration == b.registration &&
+		a.node.Equal(b.node)
 }
 
 func (s *Source) now() time.Time {
@@ -105,20 +132,35 @@ func (s *Source) Leaf(ctx context.Context) (cryptoutil.Signer, error) {
 			return nil, err
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.once.Do(func() { s.turn = make(chan struct{}, 1) })
+	select {
+	case s.turn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-s.turn }()
+	id, err := s.identity()
+	if err != nil {
+		return nil, err
+	}
+	if s.fixed != nil && !s.fixed.same(id) {
+		return nil, errors.New("the node leaf source's platform, Fulcio, node key, tenant or registration changed after its first leaf")
+	}
 	if s.leaf != nil && validNow(s.now(), s.from, s.exp) {
 		return s.leaf, nil
 	}
 	s.leaf, s.from, s.exp = nil, time.Time{}, time.Time{}
 	base := strings.TrimRight(s.BaseURL, "/")
-	id, token, err := s.exchange(ctx, base)
+	spiffeID, token, err := s.exchange(ctx, base)
 	if err != nil {
 		return nil, err
 	}
-	leaf, err := fulcioLeaf(ctx, s, id, token)
+	leaf, err := fulcioLeaf(ctx, s, spiffeID, token)
 	if err != nil {
 		return nil, err
+	}
+	if s.fixed == nil {
+		s.fixed = &id
 	}
 	s.leaf, s.from, s.exp = leaf.signer, leaf.notBefore, leaf.notAfter
 	return s.leaf, nil

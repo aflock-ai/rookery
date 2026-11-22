@@ -135,16 +135,12 @@ func Build(device, platformURL string, st *nodeenroll.State, agent *NodeAgent) (
 		return fail(fmt.Errorf("systemd: %w", err))
 	}
 	closers = append(closers, func() { _ = closeBus() })
-	hc := &http.Client{Timeout: time.Minute}
-	receipts := &nodelaunch.Receipts{
-		Host: host, Signer: nodesign.DSSESigner{CS: cs}, TSA: tsa,
-		Upload: func(ctx context.Context, env []byte) (string, error) {
-			return nodereceipt.Upload(ctx, hc, platformURL, st.TenantID, env)
-		},
-		SameUID:   nodereadback.SameUIDOutsideUnit,
-		Principal: agent.Principal,
+	receipts := &nodelaunch.Receipts{Host: host, Signer: nodesign.DSSESigner{CS: cs}, TSA: tsa,
+		Upload: receiptUpload(platformURL, st.TenantID), SameUID: nodereadback.SameUIDOutsideUnit, Principal: agent.Principal}
+	identity, err := wireSPIFFE(receipts, platformURL, disc.Signing.FulcioURL, cs, st)
+	if err != nil {
+		return fail(err)
 	}
-	identity := wireSPIFFE(receipts, platformURL, disc.Signing.FulcioURL, cs, st)
 	// The launch's sign.sock signs as the same principal its receipt names,
 	// through Fulcio, the platform TSA and Archivista (alps2-node-signer.md 5.2).
 	signer := &nodelaunch.SignerDoor{
@@ -259,12 +255,23 @@ func newLaunchID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
+// receiptUpload stores a signed receipt with the platform for the tenant.
+func receiptUpload(platformURL, tenantID string) func(context.Context, []byte) (string, error) {
+	hc := &http.Client{Timeout: time.Minute}
+	return func(ctx context.Context, env []byte) (string, error) {
+		return nodereceipt.Upload(ctx, hc, platformURL, tenantID, env)
+	}
+}
+
 // wireSPIFFE gives receipts the node leaf's signer when the node uses node
 // SPIFFE (EnvNodeSPIFFE) and answers the pre-start check that refuses a launch
 // without one; both stay nil otherwise.
-func wireSPIFFE(r *nodelaunch.Receipts, platformURL, fulcioURL string, node crypto.Signer, st *nodeenroll.State) func(context.Context) error {
-	leaf, identity := SPIFFEWiring(os.Getenv, &nodeleaf.Source{BaseURL: platformURL, FulcioURL: fulcioURL,
+func wireSPIFFE(r *nodelaunch.Receipts, platformURL, fulcioURL string, node crypto.Signer, st *nodeenroll.State) (func(context.Context) error, error) {
+	leaf, identity, err := SPIFFEWiring(os.Getenv, &nodeleaf.Source{BaseURL: platformURL, FulcioURL: fulcioURL,
 		Node: node, Tenant: st.TenantID, RegistrationID: st.RegistrationID})
+	if err != nil {
+		return nil, err
+	}
 	r.Leaf = leaf
-	return identity
+	return identity, nil
 }

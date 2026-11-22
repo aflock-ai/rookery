@@ -16,6 +16,8 @@ package nodeserve
 
 import (
 	"context"
+	"errors"
+	"runtime"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeleaf"
@@ -32,13 +34,25 @@ const EnvNodeSPIFFE = "CILOCK_NODE_SPIFFE"
 // SPIFFEWiring answers what a Build with src wires: the receipt signer that
 // carries the leaf, and the check that refuses a launch before its unit starts.
 // Both are nil when the node does not use node SPIFFE, so it launches exactly
-// as it did before.
-func SPIFFEWiring(getenv func(string) string, src *nodeleaf.Source) (leaf func(context.Context) (cryptoutil.Signer, error), identity func(context.Context) error) {
-	if getenv(EnvNodeSPIFFE) != "1" || src == nil {
-		return nil, nil
+// as it did before. Set with no source, or on a node that is not Linux, is
+// refused: a node told to require a leaf never reads a missing source as "off",
+// and only a Linux TPM node has a node ID (a Mac registers with no EK).
+func SPIFFEWiring(getenv func(string) string, src *nodeleaf.Source) (leaf func(context.Context) (cryptoutil.Signer, error), identity func(context.Context) error, err error) {
+	return spiffeWiring(runtime.GOOS, getenv, src)
+}
+
+func spiffeWiring(goos string, getenv func(string) string, src *nodeleaf.Source) (leaf func(context.Context) (cryptoutil.Signer, error), identity func(context.Context) error, err error) {
+	if getenv(EnvNodeSPIFFE) != "1" {
+		return nil, nil, nil
+	}
+	if goos != "linux" {
+		return nil, nil, errors.New(EnvNodeSPIFFE + "=1 needs a Linux TPM node; this node has no node ID")
+	}
+	if src == nil {
+		return nil, nil, errors.New(EnvNodeSPIFFE + "=1 but the node has no node leaf source")
 	}
 	return src.Leaf, func(ctx context.Context) error {
 		_, err := src.Leaf(ctx)
 		return err
-	}
+	}, nil
 }

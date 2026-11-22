@@ -200,6 +200,17 @@ func TestWithSignerNilIsRefused(t *testing.T) {
 	require.Zero(t, *calls)
 }
 
+// A nil pointer behind the interface is as much "no signer" as a nil
+// interface; it is refused, never dereferenced.
+func TestWithSignerTypedNilIsRefused(t *testing.T) {
+	url, calls := cannedFulcio(t)
+	var k *ecdsa.PrivateKey
+	_, err := New(WithFulcioURL(url), WithToken(generateTestToken("a@b.c", "")), WithUseHTTP(true),
+		WithSigner(k)).Signer(context.Background())
+	require.ErrorContains(t, err, "no signer")
+	require.Zero(t, *calls)
+}
+
 // A P-384 key is refused locally, for a signer and for a session key alike:
 // the proof of possession and envelope signatures here are ECDSA P-256.
 func TestAKeyThatIsNotP256IsRefusedLocally(t *testing.T) {

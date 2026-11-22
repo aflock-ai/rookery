@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"io"
+	"reflect"
 
 	"github.com/aflock-ai/rookery/attestation/cryptoutil"
 )
@@ -41,6 +42,21 @@ func WithSessionKey(key *ecdsa.PrivateKey) Option {
 func WithSigner(s crypto.Signer) Option {
 	return func(fsp *FulcioSignerProvider) {
 		fsp.Key, fsp.keyGiven = s, true
+	}
+}
+
+// isNilSigner is whether s holds no signer: a nil interface, or a nil pointer
+// (or other nil-able value) behind one, whose methods would dereference nil.
+func isNilSigner(s crypto.Signer) bool {
+	if s == nil {
+		return true
+	}
+	v := reflect.ValueOf(s)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
 	}
 }
 

@@ -81,6 +81,9 @@ type rig struct {
 	refuse    bool
 	fulcioSAN string // "" certifies the token's subject
 	tokens    []string
+	// hold, when set, parks every nonce request until it is closed, after
+	// telling entered that one arrived.
+	hold, entered chan struct{}
 }
 
 func newRig(t *testing.T) *rig {
@@ -105,6 +108,10 @@ func (r *rig) nonce(w http.ResponseWriter, q *http.Request) {
 	if q.Method != http.MethodGet || q.URL.Query().Get("tenant_id") != tenant || q.URL.Query().Get("registration_id") != reg {
 		http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
 		return
+	}
+	if r.hold != nil {
+		r.entered <- struct{}{}
+		<-r.hold
 	}
 	r.mu.Lock()
 	n := "nonce-" + string(rune('a'+len(r.nonces)))
@@ -191,6 +198,7 @@ func (r *rig) signingCert(w http.ResponseWriter, q *http.Request) {
 			PublicKey struct {
 				Content string `json:"content"`
 			} `json:"publicKey"`
+			ProofOfPossession []byte `json:"proofOfPossession"`
 		} `json:"publicKeyRequest"`
 	}
 	if json.NewDecoder(q.Body).Decode(&body) != nil {
@@ -202,16 +210,24 @@ func (r *rig) signingCert(w http.ResponseWriter, q *http.Request) {
 	r.leaves++
 	san := r.fulcioSAN
 	r.mu.Unlock()
+	parts := strings.Split(body.Credentials.Token, ".")
+	raw, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	var c struct{ Sub string }
+	_ = json.Unmarshal(raw, &c)
 	if san == "" {
-		parts := strings.Split(body.Credentials.Token, ".")
-		raw, _ := base64.RawURLEncoding.DecodeString(parts[1])
-		var c struct{ Sub string }
-		_ = json.Unmarshal(raw, &c)
 		san = c.Sub
 	}
 	block, _ := pem.Decode([]byte(body.PublicKeyRequest.PublicKey.Content))
 	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
 	require.NoError(r.t, err)
+	// Fulcio's proof of possession: the key's signature over the SHA-256 of
+	// the token's subject. A leaf is issued only for a key that proved it.
+	ecPub, ok := pub.(*ecdsa.PublicKey)
+	sum := sha256.Sum256([]byte(c.Sub))
+	if !ok || !ecdsa.VerifyASN1(ecPub, sum[:], body.PublicKeyRequest.ProofOfPossession) {
+		http.Error(w, `{"message":"proof of possession"}`, http.StatusBadRequest)
+		return
+	}
 	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ca"}, NotBefore: r.clock().Add(-time.Hour),
 		NotAfter: r.clock().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
@@ -380,4 +396,68 @@ func TestALeafWithExactlyMinValidityLeftIsKept(t *testing.T) {
 	replaced, err := src.Leaf(context.Background())
 	require.NoError(t, err)
 	require.NotSame(t, first, replaced)
+}
+
+// A caller that arrives while another's exchange is in flight waits only as
+// long as its own context allows.
+func TestAWaitingCallerHonoursItsContext(t *testing.T) {
+	r := newRig(t)
+	r.hold, r.entered = make(chan struct{}), make(chan struct{}, 1)
+	src := r.source()
+	first := make(chan error, 1)
+	go func() {
+		_, err := src.Leaf(context.Background())
+		first <- err
+	}()
+	<-r.entered
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	s, err := src.Leaf(ctx)
+	require.Nil(t, s)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	close(r.hold)
+	require.NoError(t, <-first)
+	require.Equal(t, 1, r.exchanges)
+}
+
+// The first leaf fixes whose leaves the source hands out. A later change to
+// the platform, Fulcio, node key, tenant or registration is refused, whether
+// or not a leaf is still cached, rather than mixing two identities.
+func TestSourceIdentityIsFixedByTheFirstLeaf(t *testing.T) {
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	for name, change := range map[string]func(*Source){
+		"platform":     func(s *Source) { s.BaseURL += "/" },
+		"fulcio":       func(s *Source) { s.FulcioURL += "/" },
+		"node key":     func(s *Source) { s.Node = opaque{other} },
+		"tenant":       func(s *Source) { s.Tenant = "9a3d1e27-0000-4000-8000-000000000009" },
+		"registration": func(s *Source) { s.RegistrationID = "6e9a0c11-0000-4000-8000-000000000004" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			src := r.source()
+			_, err := src.Leaf(context.Background())
+			require.NoError(t, err)
+			change(src)
+			s, err := src.Leaf(context.Background())
+			require.Nil(t, s)
+			require.ErrorContains(t, err, "changed")
+			r.now.Add(int64(time.Hour / time.Second))
+			_, err = src.Leaf(context.Background())
+			require.ErrorContains(t, err, "changed")
+			require.Equal(t, 1, r.exchanges)
+		})
+	}
+}
+
+// The same key behind a new crypto.Signer value is the same identity.
+func TestTheSameNodeKeyAgainIsNotAChange(t *testing.T) {
+	r := newRig(t)
+	src := r.source()
+	first, err := src.Leaf(context.Background())
+	require.NoError(t, err)
+	src.Node = opaque{r.key.k}
+	again, err := src.Leaf(context.Background())
+	require.NoError(t, err)
+	require.Same(t, first, again)
 }

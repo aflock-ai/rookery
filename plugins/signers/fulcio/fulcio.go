@@ -366,7 +366,7 @@ func (fsp FulcioSignerProvider) Signer(ctx context.Context) (cryptoutil.Signer, 
 	// Make insecure true only if the scheme is HTTP
 	isInsecure := scheme == "http"
 
-	if fsp.keyGiven && fsp.Key == nil {
+	if (fsp.keyGiven || fsp.Key != nil) && isNilSigner(fsp.Key) {
 		return nil, errors.New("fulcio: WithSigner was given no signer")
 	}
 	var key crypto.Signer
