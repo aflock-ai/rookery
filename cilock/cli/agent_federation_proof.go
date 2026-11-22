@@ -56,7 +56,7 @@ func AgentFederationProofCmd() *cobra.Command {
 				return fmt.Errorf("cilock agent federation-proof: %w", err)
 			}
 			if cred == nil {
-				return fmt.Errorf("cilock agent federation-proof: no agent principal enrolled for %s; run `cilock enroll agent --device --platform-url %s`",
+				return fmt.Errorf("cilock agent federation-proof: no agent principal enrolled for %s; run `cilock enroll agent --device --device-key tpm|secure_enclave --platform-url %s`",
 					auth.NormalizeURL(url), auth.NormalizeURL(url))
 			}
 			if err := cred.CheckSigningEligibility(time.Now()); err != nil {
