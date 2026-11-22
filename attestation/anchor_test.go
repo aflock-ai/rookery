@@ -1021,6 +1021,7 @@ var subjectKeyClasses = map[string]struct {
 	"lockfiles":           {"lockfiles", map[string]string{"file:": "input"}},
 	"material":            {"material", map[string]string{"file:": "input", "tree:": "input"}},
 	"maven":               {"maven", map[string]string{"project:": "vouches", "dependency:": "input"}},
+	"network-flows":       {"network-flows", map[string]string{"network-flows:": "vouches"}},
 	"oci":                 {"oci", map[string]string{"manifestdigest:": "vouches", "tardigest:": "vouches", "imageid:": "vouches", "registrydigest:": "vouches", "imagetag:": "vouches", "layerdiffid": "input", "imagemanifest:": "lookup"}},
 	"pip-install":         {"pip-install", map[string]string{"pip:": "input", "pip-install": "vouches"}},
 	"platform":            {"platform", map[string]string{"testifysec-product:": "vouches", "testifysec-tenant:": "vouches"}},

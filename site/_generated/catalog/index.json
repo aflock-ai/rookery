@@ -1,7 +1,7 @@
 {
   "generatedFrom": "cilock tools show --format json",
-  "count": 168,
-  "withDoc": 71,
+  "count": 169,
+  "withDoc": 72,
   "emittedBy": {
     "sbom": [
       "apko",
@@ -1487,6 +1487,19 @@
       "predicateType": null,
       "runType": null,
       "hasDoc": false
+    },
+    {
+      "name": "network-flows",
+      "source": "attestor-backed",
+      "categories": [
+        "runtime-event"
+      ],
+      "primaryCategory": "runtime-event",
+      "description": "The cilock network-flows attestor reads a cloud flow log and signs its raw rows, with the digest of the pod snapshot supplied. It never joins a pod; that is policy's, and what it cannot classify is named, never guessed.",
+      "emitsFormats": [],
+      "predicateType": "https://aflock.ai/attestations/network-flows/v0.2",
+      "runType": "postproduct",
+      "hasDoc": true
     },
     {
       "name": "node-test",

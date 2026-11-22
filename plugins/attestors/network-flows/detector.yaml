@@ -1,0 +1,28 @@
+apiVersion: cilock.detection/v0.1
+name: network-flows
+description: "Records what a cluster's network interfaces logged, as raw flow log rows per capturing interface (source, destination, port, protocol, flows, packets, bytes, rejected), the digest of the pod snapshot supplied, raw coverage and loss counts (no verdict), and blind spots named rather than guessed. Pods are joined in policy, not here."
+
+category: [runtime-event]
+
+# Explicit only. The attestor needs a flow log and a pod snapshot the operator
+# names, so it is never auto-detected from the working tree.
+pre:
+  match:
+    env_set: CILOCK_NETWORK_FLOWS
+
+llm_hints:
+  on_match: "Network flows requested. Run: cilock attest --step network-flows -a network-flows --attestor-network-flows-flow-log-dir <dir> --attestor-network-flows-pods-file <pods.json> (hashed, never read) --attestor-network-flows-pods-taken-at <RFC3339> --attestor-network-flows-cluster-vpc-id <vpc-id>. The flow log needs vpc-id and interface-id (a log without either fails the run; every record must be of the cluster's VPC). For rows it needs pkt-srcaddr, pkt-dstaddr and flow-direction together (some but not all three fails the run); without all three it signs no rows and counts the records under unattributed.noPacketAddresses. It signs observations only: no status, ok or complete."
+
+contract:
+  tier: extended
+  predicate_type: https://aflock.ai/attestations/network-flows/v0.2
+  run_type: postproduct
+  stability:
+    level: best-effort
+    notes: "Rows depend on observed traffic and on the pod snapshot, so they vary per run. The shape, the blindSpots ids and the counts' accounting (buckets sum to recordsRead) are stable."
+    volatile_fields: ["window", "source.objects", "source.objectsSha256", "source.recordsRead", "podSnapshot", "rows", "observed", "unattributed", "source.files", "source.duplicateObjects"]
+  subjects:
+    - prefix: "network-flows://"
+      description: "network-flows://PROVIDER/LOG-ID/WINDOW-START/WINDOW-END with digest = sha256 of the bytes of a Go json.Marshal of the predicate's rows array"
+  schema_required: true
+  credentials: []

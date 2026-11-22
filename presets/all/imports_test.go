@@ -40,6 +40,7 @@ var notPresetAttestors = map[string]string{
 	"design-signoff": "in cilock since its first PR (#16593, design-signoff-attestation.md PR A); " +
 		"the follow-up that adds it to this preset with its catalog entries and output contract " +
 		"removes this line.",
+	"network-flows": "in cilock since its first PR (docs/design/planned/network-flows-attestor.md); the follow-up that adds it to this preset with its catalog entries and output contract removes this line.",
 	"platform": "a library, not a self-registering plugin: it has no init(). The cilock " +
 		"adapter (cilock/internal/attestors/platform) supplies the session binding and " +
 		"registers the name, and cilock/internal cannot be imported from here, so " +

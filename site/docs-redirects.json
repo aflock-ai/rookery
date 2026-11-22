@@ -40,6 +40,7 @@
   "/attestors/lockfiles": "/docs/cilock/attestors/lockfiles",
   "/attestors/material": "/docs/cilock/attestors/material",
   "/attestors/maven": "/docs/cilock/attestors/maven",
+  "/attestors/network-flows": "/docs/cilock/attestors/network-flows",
   "/attestors/oci": "/docs/cilock/attestors/oci",
   "/attestors/omnitrail": "/docs/cilock/attestors/omnitrail",
   "/attestors/oscap": "/docs/cilock/attestors/oscap",
