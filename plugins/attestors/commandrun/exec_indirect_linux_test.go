@@ -124,6 +124,52 @@ func TestEBPFExec_MemfdExecIsHashedThroughTheProcessImage(t *testing.T) {
 	}
 }
 
+// containers/storage's re-exec (pkg/unshare/unshare.c try_bindfd) bind-mounts
+// /proc/self/exe on a temp file, opens it O_PATH, detaches the mount and
+// fexecve()s the descriptor. The kernel's d_path of a file that is the root of
+// a detached mount is "/", which in cilock's root is a directory: hashed by that
+// name every buildah re-exec went execs-undigested (vhclimb smoke-arm-5, 9 per
+// container trace). "/" is never a regular file there, so it names no file and
+// the image is hashed through /proc/<pid>/exe, only while that file is the
+// inode the kernel exec'd.
+func TestEBPFExec_DetachedBindMountImageIsHashedThroughTheProcessImage(t *testing.T) {
+	self, err := os.ReadFile("/proc/self/exe")
+	if err != nil {
+		t.Skipf("cannot read /proc/self/exe: %v", err)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Stat("/proc/self/exe", &st); err != nil {
+		t.Fatal(err)
+	}
+	pid := os.Getpid()
+	pctx := newDigestTestContext(t)
+	ev := indirectExecEvent(pid, "/dev/fd/3", "/", st.Ino, st.Dev)
+	ev.ImageNamed = true
+	pi := runExec(pctx, ev)
+	if pi.Program != "/" {
+		t.Fatalf("Program = %q, want the kernel's name %q", pi.Program, "/")
+	}
+	if got, want := firstHex(pi.ProgramDigest), sha256Hex(t, self); got != want {
+		t.Fatalf("ProgramDigest = %s, want the exec'd image's %s", got, want)
+	}
+	if got, want := firstHex(pi.ExeDigest), sha256Hex(t, self); got != want {
+		t.Fatalf("ExeDigest = %s, want the exec'd image's %s", got, want)
+	}
+
+	// Another inode at /proc/<pid>/exe: no digest rather than other bytes,
+	// and the exec stays counted as undigested.
+	pctx = newDigestTestContext(t)
+	ev = indirectExecEvent(pid, "/dev/fd/3", "/", st.Ino+1, st.Dev)
+	ev.ImageNamed = true
+	pi = runExec(pctx, ev)
+	if pi.Program != "/" || pi.ProgramDigest != nil || pi.ExeDigest != nil {
+		t.Fatalf("an image of another inode was hashed: program=%q digest=%v exe=%v", pi.Program, pi.ProgramDigest, pi.ExeDigest)
+	}
+	if n := countExecsUndigested([]ProcessInfo{*pi}, 0); n != 1 {
+		t.Fatalf("execs undigested = %d, want 1", n)
+	}
+}
+
 // A file whose name ends " (deleted)" may exist and hold other bytes: a
 // kernel name of an unlinked image is never hashed by path.
 func TestEBPFExec_DeletedImageNameIsNeverHashedByPath(t *testing.T) {

@@ -1659,7 +1659,8 @@ func recordEBPFExecveRecord(pctx *ptraceContext, ev *ebpf.ExecveEvent) *execProg
 			named: ev.ImageNamed, execMono: ev.TimestampNs,
 			kernel: kernelImageState{valid: ev.ImageStateValid, dev: ev.ImageDev, ino: ev.ImageIno,
 				ctimeSec: ev.ImageCtimeSec, ctimeNsec: int64(ev.ImageCtimeNsec), size: ev.ImageSize}}
-		if strings.HasPrefix(ev.KPath, "/") && !strings.HasSuffix(ev.KPath, " (deleted)") {
+		// A detached mount's "/" names no file (execImageName): no image path.
+		if ev.KPath != "/" && strings.HasPrefix(ev.KPath, "/") && !strings.HasSuffix(ev.KPath, " (deleted)") {
 			job.imagePath = ev.KPath
 		}
 		if name == ev.Filename && ev.KPath != name && strings.HasPrefix(ev.KPath, "/") && !strings.HasSuffix(ev.KPath, " (deleted)") {
@@ -1778,8 +1779,12 @@ func execCwdCandidates(watched *watchedSet, ev *ebpf.ExecveEvent, rootCwd string
 // kernel's d_path of the image (KPath), and are not ok when the event carries
 // none. An ordinary file under /dev or /proc (a binary in /dev/shm) keeps its
 // name. image is true
-// when the kernel's name reaches no file by path (an unlinked image: d_path
-// appends " (deleted)"), so the image must be hashed through the process.
+// when the kernel's name reaches no file by path, so the image must be hashed
+// through the process: an unlinked image (d_path appends " (deleted)"), and an
+// image that is the root of a detached mount, whose d_path is exactly "/" (the
+// containers/storage re-exec fexecve()s an O_PATH descriptor of a file bind
+// mount it already detached). "/" is a directory in cilock's root, never the
+// exec'd regular file, so it is not hashed by path.
 func execImageName(ev *ebpf.ExecveEvent) (name string, image, ok bool) {
 	if ev.Filename == "" || !execMagicName(ev.Filename) {
 		return ev.Filename, false, true
@@ -1787,7 +1792,8 @@ func execImageName(ev *ebpf.ExecveEvent) (name string, image, ok bool) {
 	if ev.KPath == "" {
 		return "", false, false
 	}
-	return ev.KPath, !strings.HasPrefix(ev.KPath, "/") || strings.HasSuffix(ev.KPath, " (deleted)"), true
+	unreachable := ev.KPath == "/" || !strings.HasPrefix(ev.KPath, "/") || strings.HasSuffix(ev.KPath, " (deleted)")
+	return ev.KPath, unreachable, true
 }
 
 // pendingHash is one open travelling through the capture and hash pools.
