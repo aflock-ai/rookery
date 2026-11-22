@@ -66,7 +66,12 @@ func TestAgentFederationProofWritesOneJSONLine(t *testing.T) {
 	auth.AgentDeviceKeyOpener = func(auth.AgentCredential) (crypto.Signer, func(), error) { return k, nil, nil }
 	t.Cleanup(func() { auth.AgentDeviceKeyOpener = prev })
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/api/agent/exchange-nonce", r.URL.Path)
+		// No require here: FailNow must run on the test goroutine. A wrong
+		// path gets a 404 and cmd.Execute reports it below.
+		if r.URL.Path != "/api/agent/exchange-nonce" {
+			http.NotFound(w, r)
+			return
+		}
 		_, _ = w.Write([]byte(`{"nonce":"bm9uY2U"}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -90,4 +95,22 @@ func TestAgentFederationProofWritesOneJSONLine(t *testing.T) {
 	assert.Equal(t, "bm9uY2U", got["nonce"])
 	assert.Len(t, strings.Split(got["proof"], "."), 3)
 	assert.Len(t, got, 4)
+}
+
+// With no agent enrolled the error names one command a shell runs as is: a
+// `tpm|secure_enclave` choice inside it would be a pipeline, and
+// --platform-url would never reach cilock.
+func TestAgentFederationProofNoAgentHintIsOneCommand(t *testing.T) {
+	isolateAgentConfig(t)
+	var out bytes.Buffer
+	cmd := AgentCmd()
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"federation-proof", "--audience", "sts.amazonaws.com", "--platform-url", "https://p.example"})
+	err := cmd.Execute()
+	require.Error(t, err)
+	parts := strings.Split(err.Error(), "`")
+	require.Len(t, parts, 3, "one backquoted command in %q", err)
+	assert.Equal(t, "cilock enroll agent --device --device-key tpm --platform-url https://p.example", parts[1])
+	assert.Contains(t, parts[2], "secure_enclave")
 }
