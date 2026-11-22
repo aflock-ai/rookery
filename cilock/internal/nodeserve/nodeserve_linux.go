@@ -18,6 +18,7 @@ package nodeserve
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -39,6 +40,7 @@ import (
 	"github.com/aflock-ai/rookery/cilock/internal/nodectl"
 	"github.com/aflock-ai/rookery/cilock/internal/nodeenroll"
 	"github.com/aflock-ai/rookery/cilock/internal/nodelaunch"
+	"github.com/aflock-ai/rookery/cilock/internal/nodeleaf"
 	"github.com/aflock-ai/rookery/cilock/internal/nodereadback"
 	"github.com/aflock-ai/rookery/cilock/internal/nodereceipt"
 	"github.com/aflock-ai/rookery/cilock/internal/noderenew"
@@ -142,6 +144,7 @@ func Build(device, platformURL string, st *nodeenroll.State, agent *NodeAgent) (
 		SameUID:   nodereadback.SameUIDOutsideUnit,
 		Principal: agent.Principal,
 	}
+	identity := wireSPIFFE(receipts, platformURL, disc.Signing.FulcioURL, cs, st)
 	// The launch's sign.sock signs as the same principal its receipt names,
 	// through Fulcio, the platform TSA and Archivista (alps2-node-signer.md 5.2).
 	signer := &nodelaunch.SignerDoor{
@@ -164,6 +167,7 @@ func Build(device, platformURL string, st *nodeenroll.State, agent *NodeAgent) (
 		LookupUID: lookupUID,
 		NewID:     newLaunchID,
 		Signer:    signer,
+		Identity:  identity,
 	}, closeAll, nil
 }
 
@@ -253,4 +257,14 @@ func newLaunchID() string {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// wireSPIFFE gives receipts the node leaf's signer when the node uses node
+// SPIFFE (EnvNodeSPIFFE) and answers the pre-start check that refuses a launch
+// without one; both stay nil otherwise.
+func wireSPIFFE(r *nodelaunch.Receipts, platformURL, fulcioURL string, node crypto.Signer, st *nodeenroll.State) func(context.Context) error {
+	leaf, identity := SPIFFEWiring(os.Getenv, &nodeleaf.Source{BaseURL: platformURL, FulcioURL: fulcioURL,
+		Node: node, Tenant: st.TenantID, RegistrationID: st.RegistrationID})
+	r.Leaf = leaf
+	return identity
 }

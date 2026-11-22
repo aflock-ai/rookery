@@ -54,6 +54,10 @@ const (
 	CodeStart     = "start"     // systemd did not start the unit or report its main pid
 	CodeHandshake = "handshake" // the shim exchange failed
 	CodeReceipt   = "receipt"   // the read-back, receipt, signature or upload failed
+	// CodeNodeIdentity: the node holds no node SPIFFE leaf, so it launches
+	// nothing (alps2-node-spiffe.md 3.3). Refused before the unit starts; it is
+	// distinct from the node-signer-* codes, which are the agent's sign.sock.
+	CodeNodeIdentity = "node-identity"
 	// CodeAgentImage: after go, a Mac agent pid did not run the image its
 	// receipt names (ImageViolation); the box is killed.
 	CodeAgentImage = "agent_image"

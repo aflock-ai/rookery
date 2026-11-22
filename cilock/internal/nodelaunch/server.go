@@ -147,6 +147,10 @@ type Server struct {
 	Status nodeevidence.NodeStatus
 	// Signer opens each launch's sign.sock; nil launches without one.
 	Signer *SignerDoor
+	// Identity, when set, must succeed before a unit is started: the node
+	// holds a node SPIFFE leaf it can sign this launch's receipt with. A
+	// failure refuses the launch as CodeNodeIdentity. Nil requires none.
+	Identity func(ctx context.Context) error
 	// Observer serves a Mac box's report.sock and closes each launch with
 	// its launch-privilege statement; nil (Linux) serves none.
 	Observer *ObserverDoor
@@ -217,15 +221,14 @@ func (s *Server) handle(ctx context.Context, peer PeerCred, req Request) (Result
 		}
 		l.observer = o
 	}
-	// Held before the start, so an agent that exits 0 at once still leaves
-	// its exit to read. A unit that cannot be held still launches; its end
-	// may then be unknown.
-	release := func() {}
-	if h, ok := s.Units.(unitHolder); ok {
-		if r, herr := h.Hold(ctx, req.User); herr == nil {
-			release = r
+	// Before the hold and the start: a node with no leaf starts nothing.
+	if s.Identity != nil {
+		if ierr := s.Identity(ctx); ierr != nil {
+			l.observer.abandon()
+			return refusal(CodeNodeIdentity, fmt.Errorf("the node holds no node SPIFFE leaf: %w", ierr)), nil
 		}
 	}
+	release := s.hold(ctx, req.User)
 	l.StartedAt, l.receipt = time.Now(), new(issued)
 	code, err := CodeStart, s.Units.Start(ctx, req.User)
 	if errors.Is(err, ErrNotQueued) {
@@ -260,6 +263,18 @@ func (s *Server) handle(ctx context.Context, peer PeerCred, req Request) (Result
 	return Result{Type: nodeevidence.MsgLaunchResult, LaunchID: l.ID, ReceiptGitoid: l.receipt.gitoid,
 		ReceiptDSSEB64:    base64.StdEncoding.EncodeToString(l.receipt.envelope),
 		NodeKeySPKIDERB64: base64.StdEncoding.EncodeToString(l.receipt.nodeKey)}, e
+}
+
+// hold holds the unit before the start, so an agent that exits 0 at once still
+// leaves its exit to read. A unit that cannot be held still launches; its end
+// may then be unknown. The release it returns is never nil.
+func (s *Server) hold(ctx context.Context, user string) func() {
+	if h, ok := s.Units.(unitHolder); ok {
+		if r, err := h.Hold(ctx, user); err == nil {
+			return r
+		}
+	}
+	return func() {}
 }
 
 // prepare checks the agent's unit or box is idle and runs the published

@@ -69,6 +69,7 @@ var envRegistry = []envVar{
 	{"CILOCK_LOGIN_ID_TOKEN", "GitLab CI: the documented id_tokens name for the login audience. Any name works; this one wins a tie."},
 	{"CILOCK_MAX_ATTESTATION_BYTES", "Attestation size limit when the flag is not set; 0 turns the limit off."},
 	{"CILOCK_NODE_SIGN_SOCKET", `Set by the node shim inside a launch: run and attest sign through the node's socket; refused unless CILOCK_EXPERIMENTAL_NODE is "1".`},
+	{"CILOCK_NODE_SPIFFE", `Set to "1" on a node: sign launch receipts under the node's SPIFFE leaf and refuse a launch without one (node-identity). Off unless set.`},
 	{"CILOCK_NO_EMBEDDED_TRUST", "Any value ignores the policy trust built into this binary, as --no-embedded-trust does."},
 	{"CILOCK_NO_TELEMETRY", "1, true, yes or on turns usage telemetry off (DO_NOT_TRACK does too)."},
 	{"CILOCK_PIV_DEBUG", "Development only: PC/SC debug logging for the PIV signer on stderr."},

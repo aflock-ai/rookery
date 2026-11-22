@@ -17,6 +17,7 @@
 package nodelaunch
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -58,6 +59,11 @@ type Receipts struct {
 	Mac    nodeevidence.HostDarwin // darwin: macOS, kernel and launchd versions
 	Signer cryptoutil.Signer       // the node key; the receipt's node-key subject is its public key
 	TSA    timestamp.Timestamper
+	// Leaf, when set, answers the signer that signs the launch receipt: the
+	// node key under its node SPIFFE leaf (nodeleaf.Source.Leaf). The
+	// receipt's node-key subject is still Signer's key, and a leaf for any
+	// other key is refused. Nil signs with Signer alone.
+	Leaf func(ctx context.Context) (cryptoutil.Signer, error)
 	// Upload is nodereceipt.Upload bound to the node's platform URL and tenant.
 	Upload func(ctx context.Context, envelope []byte) (gitoid string, err error)
 	// StartSocket reads a Mac box's start socket; nil is launchdbox.ReadStartSocket.
@@ -104,7 +110,11 @@ func (r *Receipts) issue(ctx context.Context, l Launch, h nodectl.Hello) (issued
 	if err != nil {
 		return issued{}, err
 	}
-	env, err := nodereceipt.Sign(ctx, stmt, r.Signer, r.TSA)
+	signer, err := r.receiptSigner(ctx, pub)
+	if err != nil {
+		return issued{}, err
+	}
+	env, err := nodereceipt.Sign(ctx, stmt, signer, r.TSA)
 	if err != nil {
 		return issued{}, err
 	}
@@ -149,4 +159,29 @@ func (r *Receipts) principal(user string) (string, error) {
 		return "", fmt.Errorf("no agent principal enrolled for %s", user)
 	}
 	return p, nil
+}
+
+// receiptSigner is Signer, or the leaf signer when one is configured, and then
+// only when the leaf certifies nodePub: a receipt whose node-key subject is one
+// key and whose certificate is another's is refused here, not at the verifier.
+func (r *Receipts) receiptSigner(ctx context.Context, nodePub crypto.PublicKey) (cryptoutil.Signer, error) {
+	if r.Leaf == nil {
+		return r.Signer, nil
+	}
+	leaf, err := r.Leaf(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the node's SPIFFE leaf: %w", err)
+	}
+	tb, ok := leaf.(cryptoutil.TrustBundler)
+	if !ok || tb.Certificate() == nil {
+		return nil, errors.New("the node's SPIFFE leaf carries no certificate")
+	}
+	want, err := x509.MarshalPKIXPublicKey(nodePub)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(tb.Certificate().RawSubjectPublicKeyInfo, want) {
+		return nil, errors.New("the node's SPIFFE leaf does not certify the node key")
+	}
+	return leaf, nil
 }
