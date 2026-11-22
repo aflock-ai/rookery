@@ -15,7 +15,7 @@ import (
 
 // cliSurfaceProvedDigest is the FNV-1a 64 of the cli_surface.json that the Lean
 // theorem surface_conforms (formal/cilock-cli/CilockCli/Conform.lean) was proved over.
-const cliSurfaceProvedDigest = "2224428eb625aa8e"
+const cliSurfaceProvedDigest = "48ca8682443648f8"
 
 // cliSurfaceExceptions is every violation surface_conforms allows to stand, with its
 // reason. The proof shows these are exactly the live violations.

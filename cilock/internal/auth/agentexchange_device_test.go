@@ -276,7 +276,7 @@ func TestDeviceExchangeRefusesEveryFailure(t *testing.T) {
 // asserts: a proof minted for one platform cannot redeem at another.
 func TestDeviceExchangeProofNamesTheTargetPlatform(t *testing.T) {
 	key, _ := newTestDeviceKey(t)
-	proof, err := signAgentExchangeProof(key, "https://a.example"+agentExchangePath, "n", "agent", time.Unix(100, 0))
+	proof, err := signAgentExchangeProof(key, "https://a.example"+agentExchangePath, "n", "agent", "", time.Unix(100, 0))
 	require.NoError(t, err)
 	payload, err := base64.RawURLEncoding.DecodeString(strings.Split(proof, ".")[1])
 	require.NoError(t, err)

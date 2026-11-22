@@ -73,7 +73,7 @@ func deviceExchangeProof(platformURL, endpoint string, cred AgentCredential) (no
 	if nonce, err = fetchAgentExchangeNonce(platformURL, cred); err != nil {
 		return "", "", err
 	}
-	if proof, err = signAgentExchangeProof(signer, endpoint, nonce, cred.AgentID, time.Now()); err != nil {
+	if proof, err = signAgentExchangeProof(signer, endpoint, nonce, cred.AgentID, "", time.Now()); err != nil {
 		return "", "", err
 	}
 	return nonce, proof, nil
@@ -173,15 +173,17 @@ func wellFormedNonce(n string) bool {
 // URL this request goes to, iat now, and the principal's id. htu is the
 // endpoint the POST is actually sent to; the platform compares its scheme and
 // host with its own public base URL, so a proof for one platform never
-// redeems at another.
-func signAgentExchangeProof(signer crypto.Signer, htu, nonce, agentID string, now time.Time) (string, error) {
+// redeems at another. digest is set only for a door whose proof commits to
+// its body (the federation door); the exchange's proof carries none.
+func signAgentExchangeProof(signer crypto.Signer, htu, nonce, agentID, digest string, now time.Time) (string, error) {
 	payload, err := json.Marshal(struct {
 		Nonce   string `json:"nonce"`
 		Htm     string `json:"htm"`
 		Htu     string `json:"htu"`
 		Iat     int64  `json:"iat"`
 		AgentID string `json:"agent_id"`
-	}{nonce, http.MethodPost, htu, now.Unix(), agentID})
+		Digest  string `json:"digest,omitempty"`
+	}{nonce, http.MethodPost, htu, now.Unix(), agentID, digest})
 	if err != nil {
 		return "", fmt.Errorf("build agent exchange proof: %w", err)
 	}

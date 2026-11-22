@@ -287,6 +287,21 @@ Exchange this machine's enrolled agent credential and write the platform bearer 
 cilock agent bearer --platform-url https://platform.example.com | program-that-reads-it
 ```
 
+### `cilock agent federation-proof`
+
+> Not in CI/lock 4.10.0 or earlier.
+
+Sign a 60-second, single-use federation proof for one audience with this machine's agent **device key**, and write `{"tenant_id","agent_id","nonce","proof"}` as one JSON line to stdout, for a program reading the pipe (jade POSTs it to the platform's federation door). cilock never calls that door and never sees the federation token. The proof names the door and a digest over the tenant, the agent and the audience, so the key signs nothing else. It **refuses a terminal**, a bearer (non-device) principal, and an audience that is empty or spans lines, before any nonce is spent.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--audience <aud>` | (required) | The federation audience the proof is for. |
+| `--platform-url <url>` | `https://platform.testifysec.com` | Platform the agent is enrolled with. |
+
+```bash
+cilock agent federation-proof --audience sts.amazonaws.com | program-that-reads-it
+```
+
 ### `cilock trust`
 
 Register an OIDC **federated** identity the platform will trust for keyless attestation upload — the CI complement to [`cilock run`](#cilock-run-cmd). It creates an OIDC credential only; cilock never mints a long-lived API-token secret. Run it as a tenant admin after `cilock login --allow-trust` (the `oidc:write` scope is opt-in). The audience defaults to the same `${platform}/archivista` that `cilock run` uploads to, and the subject is templated from the provider's claim convention, so trust and run can't drift. Providers: `github`, `gitlab` (or `--issuer` + `--subject` for any other); on-prem GHES / self-hosted GitLab add `--host`.

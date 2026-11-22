@@ -48,6 +48,7 @@ func AgentCmd() *cobra.Command {
 	cmd.AddCommand(AgentListCmd())
 	cmd.AddCommand(AgentRemoveCmd())
 	cmd.AddCommand(AgentBearerCmd())
+	cmd.AddCommand(AgentFederationProofCmd())
 	return cmd
 }
 
