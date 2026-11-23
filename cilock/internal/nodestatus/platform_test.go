@@ -152,6 +152,39 @@ func TestPlatformFactReadsTheAnswer(t *testing.T) {
 	}
 }
 
+// A live answer's revocation epoch is shown as read: absent (an older
+// platform) is "not reported", never 0, and 0 is 0 (#15161). The fact's
+// state and the verdict do not depend on it.
+func TestPlatformFactShowsTheRevocationEpoch(t *testing.T) {
+	epoch := func(n int64) *int64 { return &n }
+	cases := map[string]struct {
+		epoch *int64
+		want  string
+	}{
+		"absent": {nil, "not reported"},
+		"zero":   {epoch(0), "0"},
+		"seven":  {epoch(7), "7"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tpm, k := signingTPM(t)
+			srv, _ := selfServer(t, k, answerJSON(nodeevidence.RegistrationSelf{State: nodeevidence.SelfLive,
+				TenantID: selfTenant, KeySHA256: selfKey, RegistrationGitoid: selfGitoid, RevocationEpoch: tc.epoch}))
+			f := askPlatform(context.Background(), srv.URL, tpm, selfState, loadedKey)
+			require.Equal(t, StateLive, f.State, f.Why)
+			require.Equal(t, tc.want, evidenceValue(f, itemEpoch))
+			require.Equal(t, "Ready to launch. The platform holds this registration live.", verdict([]Fact{f}))
+		})
+	}
+	// The decoder keeps absent apart from 0.
+	var got nodeevidence.RegistrationSelf
+	require.NoError(t, json.Unmarshal([]byte(`{"state":"live"}`), &got))
+	require.Nil(t, got.RevocationEpoch)
+	require.NoError(t, json.Unmarshal([]byte(`{"state":"live","revocation_epoch":0}`), &got))
+	require.NotNil(t, got.RevocationEpoch)
+	require.EqualValues(t, 0, *got.RevocationEpoch)
+}
+
 // Nothing is sent when the question cannot be asked honestly, and every such
 // case is unknown with its reason.
 func TestPlatformFactAsksNothingItCannotSign(t *testing.T) {

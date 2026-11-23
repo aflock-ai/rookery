@@ -27,6 +27,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +47,7 @@ const (
 
 	itemPlatform = IDPlatform // the evidence item naming the platform asked
 	itemGitoid   = "gitoid"
+	itemEpoch    = "revocation_epoch"
 
 	StateLive    = "live"
 	StateRevoked = "revoked"
@@ -112,7 +114,7 @@ func platformAnswer(code int, got nodeevidence.RegistrationSelf, err error, st *
 			f.Why = "node.json records registration " + st.RegistrationGitoid
 			return f
 		}
-		return describe(IDPlatform, StateLive, append(ev, Item{itemGitoid, got.RegistrationGitoid}, Item{"not_after", stamp(got.NotAfter)}))
+		return describe(IDPlatform, StateLive, append(ev, Item{itemGitoid, got.RegistrationGitoid}, Item{"not_after", stamp(got.NotAfter)}, Item{itemEpoch, epoch(got.RevocationEpoch)}))
 	case nodeevidence.SelfRevoked:
 		return describe(IDPlatform, StateRevoked, append(ev, Item{"revoked_at", stamp(got.RevokedAt)}))
 	case nodeevidence.SelfExpired:
@@ -128,6 +130,15 @@ func stamp(t *time.Time) string {
 		return "-"
 	}
 	return t.UTC().Format(time.RFC3339)
+}
+
+// epoch shows a revocation epoch as read: "not reported" when an older
+// platform sent none, never a false 0.
+func epoch(n *int64) string {
+	if n == nil {
+		return "not reported"
+	}
+	return strconv.FormatInt(*n, 10)
 }
 
 func evidenceValue(f Fact, key string) string {

@@ -145,6 +145,11 @@ type RegistrationSelf struct {
 	RegistrationGitoid string     `json:"registration_gitoid,omitempty"`
 	NotAfter           *time.Time `json:"not_after,omitempty"`
 	RevokedAt          *time.Time `json:"revoked_at,omitempty"`
+	// RevocationEpoch is the tenant's count of ended node approvals and
+	// registrations, read in the same snapshot as the row. Only a live
+	// answer carries it. A pointer, so 0 is told apart from a platform that
+	// does not report it (node-registration-self-read.md section 7, #15161).
+	RevocationEpoch *int64 `json:"revocation_epoch,omitempty"`
 }
 
 // ErrorResponse is every non-2xx body on the node endpoints.
