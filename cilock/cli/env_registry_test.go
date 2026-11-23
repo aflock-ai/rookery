@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -35,17 +36,43 @@ var notEnv = map[string]string{
 	"CILOCK_TESTHOME_ISOLATED":           "set and read by internal/testhome, which only tests import",
 }
 
+// detectionCodes are the warning codes attestation/detection/codes.go emits:
+// CILOCK_ strings, not variables anything reads. They are exempt in that file
+// only, so the same name read as a variable anywhere else must be registered.
+const detectionCodesFile = "attestation/detection/codes.go"
+
+var detectionCodes = []string{
+	"CILOCK_BINARY_UNKNOWN_DIGEST",
+	"CILOCK_CAPTURE_INCOMPLETE",
+	"CILOCK_DETECTION_DRIFT",
+	"CILOCK_MUTATION_CONFLICT",
+	"CILOCK_NO_ATTESTORS_FIRED",
+	"CILOCK_PROBE_TIMEOUT",
+	"CILOCK_SCHEMA_UNSUPPORTED",
+	"CILOCK_UNDETECTED_TOOL_INVOCATION",
+}
+
+// readInAttestation are the registered names the attestation module reads
+// (#19992). Each must still be found by the scan, so moving one is free but
+// dropping the last read fails here instead of leaving stale help.
+var readInAttestation = []string{
+	"CILOCK_COMPILED_REGO",
+	"CILOCK_PAGEFAULT_DEBUG",
+	"CILOCK_PAGEFAULT_INPUT",
+	"CILOCK_REGO_MEMORY_BUDGET",
+}
+
 // envName matches a variable name cilock owns, inside a Go string literal.
 var envName = regexp.MustCompile(`"((?:CILOCKD?|JUDGE)_[A-Z0-9_]+)"`)
 
 // TestEnvRegistryCoversEverySource scans the non-test Go source of the cilock
-// module and of platformauth for every CILOCK_, CILOCKD_ and JUDGE_ string
-// literal, and requires each to be in envRegistry or in notEnv with a reason
-// (design CLI-7, §5.2), so a new variable there cannot ship unlisted. The
-// attestation and plugins modules are not scanned: the ring cannot declare a
-// read of their whole trees (TestRepoScopeManifestSelectsEveryCrossTreeReader
-// refuses a rule that broad), so the names they read (CILOCK_DEV_BPF_*,
-// CILOCK_FANOTIFY*, CILOCK_HASH_WORKERS, ...) are listed by hand.
+// module, platformauth and the attestation module for every CILOCK_, CILOCKD_
+// and JUDGE_ string literal, and requires each to be in envRegistry or in
+// notEnv with a reason (design CLI-7, §5.2), so a new variable there cannot
+// ship unlisted (#19992: CILOCK_REGO_MEMORY_BUDGET and the page-fault switches
+// were read in attestation and missing). The plugins module is not scanned;
+// the names it reads (CILOCK_DEV_BPF_*, CILOCK_FANOTIFY*, CILOCK_HASH_WORKERS,
+// ...) are listed by hand.
 func TestEnvRegistryCoversEverySource(t *testing.T) {
 	listed := map[string]bool{}
 	for _, v := range envRegistry {
@@ -54,7 +81,8 @@ func TestEnvRegistryCoversEverySource(t *testing.T) {
 		require.NotEmpty(t, v.Purpose, v.Name)
 	}
 	found := map[string]string{}
-	for _, root := range []string{"..", filepath.Join("..", "..", "platformauth")} {
+	codes := map[string]bool{}
+	for _, root := range []string{"..", filepath.Join("..", "..", "platformauth"), filepath.Join("..", "..", "attestation")} {
 		require.NoError(t, filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -69,7 +97,12 @@ func TestEnvRegistryCoversEverySource(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			inCodes := strings.HasSuffix(filepath.ToSlash(p), "/"+detectionCodesFile)
 			for _, m := range envName.FindAllStringSubmatch(string(b), -1) {
+				if inCodes && slices.Contains(detectionCodes, m[1]) {
+					codes[m[1]] = true
+					continue
+				}
 				found[m[1]] = p
 			}
 			return nil
@@ -87,6 +120,13 @@ func TestEnvRegistryCoversEverySource(t *testing.T) {
 	for name := range notEnv {
 		require.Contains(t, found, name, "%s is no longer in the source: drop it from notEnv", name)
 	}
+	for _, name := range detectionCodes {
+		require.True(t, codes[name], "%s is no longer in %s: drop it from detectionCodes", name, detectionCodesFile)
+	}
+	for _, name := range readInAttestation {
+		require.True(t, listed[name], "%s: register it, or drop it from readInAttestation", name)
+		require.Contains(t, found, name, "%s is no longer read in the attestation module: drop it from envRegistry and readInAttestation", name)
+	}
 }
 
 // TestHelpEnvironmentListsTheRegistry: `cilock help environment` prints every
@@ -102,45 +142,4 @@ func TestHelpEnvironmentListsTheRegistry(t *testing.T) {
 		names = append(names, v.Name)
 	}
 	require.Equal(t, names, listedEnv())
-}
-
-// attestationTuning are CILOCK_ variables read in the attestation module that
-// are deliberately not in envRegistry: registering one changes envListed in
-// cli_surface.json, the snapshot formal/cilock-cli proves, so it needs a formal
-// regeneration (#19992). Each is named with the one file that reads it and why
-// it is an internal tuning or debug switch, not an operator setting. The ring
-// cannot declare a read of the attestation tree, so the scan above skips it;
-// this list is the hand-kept record, and the test fails when a listed read
-// moves or goes, or when a name is registered and so no longer belongs here.
-var attestationTuning = map[string]struct{ file, why string }{
-	"CILOCK_REGO_MEMORY_BUDGET": {"attestation/policy/regomemory.go", "byte-count override of the live-heap growth a Rego evaluation may use (default 1 GiB); an invalid value is ignored"},
-	"CILOCK_PAGEFAULT_INPUT":    {"attestation/policy/lazyview_eval.go", "turns the page-fault input switch on for one process, for measurement until the EvalBackend router decides"},
-	"CILOCK_PAGEFAULT_DEBUG":    {"attestation/policy/lazyview_peak.go", "debug trace of the lazy input's peak and phase timings"},
-	"CILOCK_COMPILED_REGO":      {"attestation/policy/evalbackend_switch.go", "turns the compiled Rego backend on for one process, for measurement until a rollout decision"},
-}
-
-func TestAttestationTuningEnvIsAccountedFor(t *testing.T) {
-	listed := map[string]bool{}
-	for _, v := range envRegistry {
-		listed[v.Name] = true
-	}
-	files := map[string]bool{}
-	for name, a := range attestationTuning {
-		files[a.file] = true
-		require.NotEmpty(t, a.why, name)
-		require.False(t, listed[name], "%s is in envRegistry now: drop it from attestationTuning", name)
-		b, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(a.file))) //nolint:gosec // G304: this repository's own source
-		require.NoError(t, err, name)
-		require.Contains(t, string(b), `"`+name+`"`, "%s is no longer read in %s: drop or move it in attestationTuning", name, a.file)
-	}
-	// And the other way: a CILOCK_ name in one of these files that is neither
-	// registered nor listed above is a new unregistered read.
-	for file := range files {
-		b, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(file))) //nolint:gosec // G304: this repository's own source
-		require.NoError(t, err, file)
-		for _, m := range envName.FindAllStringSubmatch(string(b), -1) {
-			_, tuned := attestationTuning[m[1]]
-			require.True(t, tuned || listed[m[1]], "%s reads %s: register it, or list it in attestationTuning with why", file, m[1])
-		}
-	}
 }

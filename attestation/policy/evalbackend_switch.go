@@ -28,8 +28,8 @@ import (
 var compiledEvalEnabled atomic.Bool
 
 // compiledEvalEnv turns the switch on for a process, for measurement until a
-// rollout decision replaces it. Unset means off. It is deliberately not an
-// env_registry entry, as lazyInputEnv (CILOCK_PAGEFAULT_INPUT) is not.
+// rollout decision replaces it. Unset means off. `cilock help environment`
+// lists it as development only (#19992).
 const compiledEvalEnv = "CILOCK_COMPILED_REGO"
 
 func init() {

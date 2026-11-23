@@ -31,9 +31,9 @@ type envVar struct {
 // envRegistry is every environment variable cilock defines or honours by
 // name (design CLI-7): its own CILOCK_, CILOCKD_ and JUDGE_ names, the legacy
 // witness and aflock names it still reads, and the conventions it follows.
-// TestEnvRegistryCoversEverySource fails when non-test code in cilock or
-// platformauth names a CILOCK_, CILOCKD_ or JUDGE_ variable that is not here;
-// the names attestation and plugins read are listed by hand. CI-provider
+// TestEnvRegistryCoversEverySource fails when non-test code in cilock,
+// platformauth or attestation names a CILOCK_, CILOCKD_ or JUDGE_ variable
+// that is not here; the names plugins read are listed by hand. CI-provider
 // variables (GITHUB_*, GITLAB_CI, CI_*, ...) are read
 // to detect the CI and recorded by attestors; the topic says so in one line
 // instead of listing each.
@@ -48,6 +48,7 @@ var envRegistry = []envVar{
 	{"CILOCK_BPF_REBUILD", "Deprecated: copied to CILOCK_DEV_BPF_REBUILD with a warning."},
 	{"CILOCK_BPF_SKIP_PROGRAMS", "Deprecated: copied to CILOCK_DEV_BPF_SKIP_PROGRAMS with a warning."},
 	{"CILOCK_COLLECTION_DIR", "Set by the node shim inside a launch: where a node-signed collection is written."},
+	{"CILOCK_COMPILED_REGO", `Development only: "1" evaluates policy Rego with the compiled backend where it supports the policy set, falling back to the interpreter, for measurement. Off unless set.`},
 	{"CILOCK_DEV_BPF_OBJECT_PATH", "Development only (Linux): load the eBPF object from this file instead of the embedded one."},
 	{"CILOCK_DEV_BPF_REBUILD", `Development only (Linux): "off" stops the rebuild of the eBPF object after a load failure.`},
 	{"CILOCK_DEV_BPF_SKIP_PROGRAMS", "Development only (Linux): comma-separated eBPF programs to leave out of the load."},
@@ -72,11 +73,14 @@ var envRegistry = []envVar{
 	{"CILOCK_NODE_SPIFFE", `Set to "1" on a node: sign launch receipts under the node's SPIFFE leaf and refuse a launch without one (node-identity). Off unless set.`},
 	{"CILOCK_NO_EMBEDDED_TRUST", "Any value ignores the policy trust built into this binary, as --no-embedded-trust does."},
 	{"CILOCK_NO_TELEMETRY", "1, true, yes or on turns usage telemetry off (DO_NOT_TRACK does too)."},
+	{"CILOCK_PAGEFAULT_DEBUG", `Development only: comma list of verify memory traces on stderr. "1" reports page-fault input placeholders and heap peaks; "phases" prints a memory line per verify stage and forces a collection at each, so timings change.`},
+	{"CILOCK_PAGEFAULT_INPUT", `Development only: "1" hydrates the traces verify reads as page-fault (lazy) input instead of typed structs, for measurement. Off unless set.`},
 	{"CILOCK_PIV_DEBUG", "Development only: PC/SC debug logging for the PIV signer on stderr."},
 	{"CILOCK_PLATFORM_URL", "Selects the platform among enrolled agents for git signing and verify; cilock also sets it for its own attestors."},
 	{"CILOCK_POLICY_HARDENING", "Policy-verification hardening when --policy-hardening is not given: enforce (default) or warn."},
 	{"CILOCK_PTRACE_ASYNC_HASH", `Tuning (Linux): "off" hashes on the ptrace tracer thread.`},
 	{"CILOCK_PTRACE_STATS", "Development only (Linux): file the ptrace tracer writes a JSON profile of its own work to."},
+	{"CILOCK_REGO_MEMORY_BUDGET", "Tuning: how far the live heap may grow during one policy Rego evaluation before it is cancelled (default 1 GiB). A byte count with an optional k, m or g suffix; zero or anything unparsable keeps the default."},
 	{"CILOCK_SESSION_KEY_FILE", "Path to an ALPS 2 session key used as the Fulcio signing key instead of an ephemeral one."},
 	{"CILOCK_SESSION_TTL", "Lifetime (a Go duration) for a stored session whose token has no expiry; default 720h."},
 	{"CILOCK_SETTLE_PROBE", `Tuning (Linux): "off" keeps the full settle window for every file.`},
