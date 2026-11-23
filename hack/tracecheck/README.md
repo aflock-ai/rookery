@@ -1,7 +1,7 @@
 # tracecheck: self-verifying correctness harness for cilock's eBPF tracer
 
-Design and contract: `vulnhash-exp/tracecomp/HARNESS-tbharn.md` (lane tbharn, 2026-10-29). This directory is the
-code; the sealed split lives only on hz-01.
+Design and contract: `vulnhash-exp/tracecomp/HARNESS-tbharn.md` (lane tbharn, 2026-10-29), which lives outside this
+repository. This directory is the code; the sealed split lives only on hz-01.
 
 ## The property
 
@@ -50,7 +50,7 @@ a zero table for those. musl builds add `-idirafter /usr/include` for the
 - The HMAC is applied by the runner after merging child fragments, not by the C program: the program proves it ran
   in this run by copying the nonce; the signature binds the merged document. Keeps sha256-of-content in C and
   HMAC in one place.
-- `fileOps.{writes,renames,deletes}` entries carry inline paths (`commandrun.go:665` FileWrite.Path), not interned
+- `fileOps.{writes,renames,deletes}` entries carry inline paths (`commandrun.go:749` FileWrite.Path), not interned
   ids; `openedFiles` use `pathId`/`digestId`. The oracle indexes both.
 - Path comparison is pinned to the tracer's wire form: `oracle.cilock_path` is a port of
   `subtrees/rookery/plugins/attestors/commandrun/path_encoding.go` `sanitizePath` (invalid bytes as `\xHH`,

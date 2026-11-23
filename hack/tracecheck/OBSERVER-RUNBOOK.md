@@ -32,5 +32,5 @@ In `/etc/audit/auditd.conf`:
 - The build user is in none of root, wheel, sudo, admin, adm, docker, disk, audit, shadow, lxd, kvm, libvirt.
 
 ## 4. Running it
-`tracecheck-observer.service` (this directory) is the unit. `systemctl start tracecheck-observer`, collect
+`deploy/tracecheck-observer.service` is the unit. `systemctl start tracecheck-observer`, collect
 `/run/tracecheck/<runid>/observer.json`, then discard the worker.

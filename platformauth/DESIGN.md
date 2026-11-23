@@ -7,7 +7,7 @@ you may not use this file except in compliance with the License.
 
 # `platformauth` — a shared, single-session login library for cilock + jctl
 
-**Status:** Proposed (design for review)
+**Status:** Partially implemented. Phase 3 shipped: this package exists and cilock imports it (`cilock/internal/auth/store.go`, `cilock/internal/options/run.go`). jctl reads the shared session through it (`judge-api/cmd/jctl/internal/config/shared_session.go`). Phase 5 has not landed: cilock still parses `~/.jctl/config.yaml` (`cilock/internal/auth/store.go`). The phase table in §5 is the original plan and its Status column was not kept current.
 **Scope:** `cilock` (rookery) and `jctl` (judge-api) authentication to the Judge platform
 **Audience:** cilock + jctl maintainers
 **Supersedes / unifies:** the dual credential model that produced GHSA #5988 (#6014) and the `~/.jctl` config-parsing coupling

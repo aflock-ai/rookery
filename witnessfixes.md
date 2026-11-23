@@ -11,16 +11,16 @@ repositories, open PRs/issues review, and the corresponding fixes applied to the
 
 | # | Finding | Upstream Location | Rookery Status |
 |---|---------|-------------------|----------------|
-| C1 | **Certificate chain corruption: intermediates assigned to roots** — `policyRoots = append(policyIntermediates, cert)` mixes intermediate certs into the root pool, weakening X.509 chain validation. | `witness-main/cmd/verify.go:146` | Already correct: `cilock/internal/cmd/verify.go:130` uses `policyIntermediates = append(policyIntermediates, cert)` |
+| C1 | **Certificate chain corruption: intermediates assigned to roots** — `policyRoots = append(policyIntermediates, cert)` mixes intermediate certs into the root pool, weakening X.509 chain validation. | `witness-main/cmd/verify.go:146` | Already correct: `cilock/cli/verify.go:1008` (`splitPEMCertsBySelfSigned`, called from `cilock/cli/verify_trust.go:185`) keeps only self-signed certs as roots and passes the rest as intermediates (`cilock/cli/verify.go:476`) |
 | C2 | **Self-referential no-op in trust bundle processing** — `intermediates = append(intermediates, intermediates...)` doubles the existing slice instead of appending from the trust bundle. | `go-witness/attestation/policyverify/policyverify.go:179` | Already correct: `plugins/attestors/policyverify/policyverify.go:178` uses `intermediates = append(intermediates, trustBundle.Intermediates...)` |
 
 ### HIGH — Fixed in This Changeset
 
 | # | Finding | File(s) Changed | Fix Description |
 |---|---------|-----------------|-----------------|
-| H1 | **Stdout file descriptor closed when no outfile specified** — `loadOutfile("")` returns `os.Stdout`, then callers close it, corrupting the process stdout. Subsequent writes could go to a re-opened fd, potentially leaking data. | `cilock/internal/cmd/root.go` | Added `closeOutfile()` helper that skips closing when file is `os.Stdout`. All callers updated to use it. |
-| H2 | **Input file never closed in sign command** — `os.Open(so.InFilePath)` without defer close leaks the file descriptor for the entire process lifetime. | `cilock/internal/cmd/sign.go` | Added `defer inFile.Close()` and switched to `defer closeOutfile(outFile)`. |
-| H3 | **Silent signer/verifier loading failures** — `loadSigners()` and `loadVerifiers()` logged errors and continued, allowing operations to proceed with fewer signers/verifiers than intended. An attacker could exploit this to bypass multi-signer requirements. | `cilock/internal/cmd/keyloader.go` | Changed both functions to return errors immediately on any failure, preventing partial trust decisions. |
+| H1 | **Stdout file descriptor closed when no outfile specified** — `loadOutfile("")` returns `os.Stdout`, then callers close it, corrupting the process stdout. Subsequent writes could go to a re-opened fd, potentially leaking data. | `cilock/cli/root.go` | Added `closeOutfile()` helper that skips closing when file is `os.Stdout`. All callers updated to use it. |
+| H2 | **Input file never closed in sign command** — `os.Open(so.InFilePath)` without defer close leaks the file descriptor for the entire process lifetime. | `cilock/cli/sign.go` | Added `defer inFile.Close()` and switched to `defer closeOutfile(outFile)`. |
+| H3 | **Silent signer/verifier loading failures** — `loadSigners()` and `loadVerifiers()` logged errors and continued, allowing operations to proceed with fewer signers/verifiers than intended. An attacker could exploit this to bypass multi-signer requirements. | `cilock/cli/keyloader.go` | Changed both functions to return errors immediately on any failure, preventing partial trust decisions. |
 | H4 | **Debug println leaking package listing to stdout** — `fmt.Println("gather RPM packages:", ...)` dumps all installed packages to stdout, potentially interfering with JSON output and leaking system info. | `plugins/attestors/system-packages/rpm.go` | Removed the debug `fmt.Println` statement. |
 
 ### MEDIUM — Fixed in This Changeset
@@ -29,7 +29,7 @@ repositories, open PRs/issues review, and the corresponding fixes applied to the
 |---|---------|-----------------|-----------------|
 | M1 | **Wildcard x.509 certificate constraints by default** — Policy cert constraint flags (`--policy-commonname`, `--policy-dns-names`, etc.) defaulted to `"*"`, silently accepting any certificate matching the CA chain and bypassing intended identity constraints. | `cilock/internal/options/verify.go` | Changed defaults from `"*"` to empty strings. Users must now explicitly specify constraints or wildcards. |
 | M2 | **No timestamp authority URL validation** — `TimestampWithUrl()` accepted any string including non-HTTPS URLs, enabling SSRF or plaintext HTTP timestamp requests that leak artifact hashes. | `attestation/timestamp/tsp.go` | Added `validateURL()` that enforces HTTPS scheme and valid host. Called before making HTTP requests. |
-| M3 | **Subject digest format not validated** — `--subjects` flag accepted arbitrary strings as digest values, which could cause false matches during policy verification. | `cilock/internal/cmd/verify.go` | Added `isValidHexDigest()` validation requiring hex-encoded hashes of at least 128 bits. |
+| M3 | **Subject digest format not validated** — `--subjects` flag accepted arbitrary strings as digest values, which could cause false matches during policy verification. | `cilock/cli/verify.go` | Added `isValidHexDigest()` validation requiring hex-encoded hashes of at least 128 bits. |
 | M4 | **Symlink path traversal in file attestor (GHSA-v6px-jqx8-8xwj)** — `filepath.EvalSymlinks()` followed symlinks outside the working directory, allowing attestations to include digests of arbitrary out-of-tree files (e.g. `/etc/shadow`). Three sub-gaps: (a) per-file escaping symlinks, (b) the dir-hash branch followed escaping symlinks with no boundary, (c) the recursive call re-anchored the boundary to the per-call basePath so chained in-tree symlinks could move it. | `attestation/file/file.go`, `attestation/cryptoutil/dirhash_root.go` | Fail-closed by default in `RecordArtifacts`: (a) per-file escapes skipped; (b) `CalculateDigestSetFromDirWithinRoot` confines every dir-hash open beneath the root via `os.Root` (race-free, byte-identical hash for an equivalent tree); (c) the original attestation root is threaded immutably through symlink recursion. Opt-in `RecordArtifactsFollowingSymlinks` deliberately follows out-of-tree symlinks for build-input fidelity in TRUSTED trees only. |
 | M5 | **Glob pattern recompilation on every call** — `isEnvironmentVariableSensitive()` compiled glob patterns from scratch on every environment variable check, causing unnecessary allocations. | `plugins/attestors/secretscan/envscan.go` | Added `compiledGlobCache` map to cache compiled patterns across calls. |
 | M6 | **Unqualified binary paths in system-packages attestor** — `rpm` and `dpkg-query` were invoked without absolute paths, vulnerable to PATH manipulation where a malicious binary could be executed instead. | `plugins/attestors/system-packages/rpm.go`, `debian.go` | Changed to `/usr/bin/rpm` and `/usr/bin/dpkg-query`. |
@@ -44,9 +44,9 @@ repositories, open PRs/issues review, and the corresponding fixes applied to the
 
 | Finding | Upstream Bug | Rookery Status |
 |---------|-------------|----------------|
-| Policy expiration treated as warning | `go-witness` logs warning but doesn't fail | `attestation/policy/policy.go:231-233` returns `ErrPolicyExpired` as a hard error |
+| Policy expiration treated as warning | `go-witness` logs warning but doesn't fail | `attestation/policy/policy.go:750` returns `ErrPolicyExpired` as a hard error |
 | Intermediate cert handling in policyverify | Self-referential append (C2 above) | Correct `trustBundle.Intermediates...` usage |
-| Certificate chain in verify CLI | Intermediates mixed with roots (C1 above) | Correct separate `policyRoots` and `policyIntermediates` handling |
+| Certificate chain in verify CLI | Intermediates mixed with roots (C1 above) | Roots and intermediates kept separate by `splitPEMCertsBySelfSigned` |
 
 ---
 
@@ -126,11 +126,11 @@ Dependency bumps (PRs #726, #725, #639, #636, #654), documentation (PR #613, Iss
 
 ```
 attestation/policy/policy.go         — P1: KMS offline verification fallback to embedded key
-cilock/internal/cmd/root.go          — H1: closeOutfile helper for stdout safety
-cilock/internal/cmd/sign.go          — H2: file descriptor leak fix
-cilock/internal/cmd/run.go           — H1: use closeOutfile instead of direct Close
-cilock/internal/cmd/keyloader.go     — H3: fail-fast on signer/verifier errors
-cilock/internal/cmd/verify.go        — M3: subject digest validation
+cilock/cli/root.go                   — H1: closeOutfile helper for stdout safety
+cilock/cli/sign.go                   — H2: file descriptor leak fix
+cilock/cli/run.go                    — H1: use closeOutfile instead of direct Close
+cilock/cli/keyloader.go              — H3: fail-fast on signer/verifier errors
+cilock/cli/verify.go                 — M3: subject digest validation
 cilock/internal/options/verify.go    — M1: remove wildcard cert constraint defaults
 attestation/timestamp/tsp.go         — M2: HTTPS URL validation for timestamp servers
 attestation/file/file.go             — M4: symlink path traversal boundary check

@@ -12,8 +12,8 @@ material supply-chain risk:
 
 - **`github.com/buger/jsonparser`** — single-author, last upstream commit
   August 2020, carries the unfixed **GHSA-6g7g-w4f8-9c9x / CVE-2026-32285**
-  denial-of-service in `Delete()`. We already maintain a tiny security
-  patch fork at `security-patches/buger-jsonparser/`, but
+  denial-of-service in `Delete()`. A tiny security patch fork at
+  `security-patches/buger-jsonparser/` was dropped in #6399;
   `wk8/go-ordered-map` is the actual chokepoint: through
   `invopop/jsonschema → wk8/go-ordered-map → buger/jsonparser`, it pulls
   `buger` into **every shipping binary** (`judge-api`, `jade`, `cilock`)
@@ -58,7 +58,7 @@ Each consumer module that links into a TestifySec shipping binary adds a
 `replace` directive pointing here, e.g. in `judge-api/go.mod`:
 
 ```
-replace github.com/wk8/go-ordered-map/v2 => ../security-patches/wk8-orderedmap/v2
+replace github.com/wk8/go-ordered-map/v2 => ../subtrees/rookery/security-patches/wk8-orderedmap/v2
 ```
 
 The module path stays the upstream path, so import statements throughout

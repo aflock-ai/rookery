@@ -31,17 +31,18 @@ the secretscan attestor).
 - `report/{csv,sarif,json,junit,template,report,constants}.go` — output emitters
 - All `*_test.go`, `testdata/`, `report_templates/`, `Dockerfile`, `Makefile`
 
-## Required code changes (still TODO — see issue #179)
+## Code changes (applied; originally tracked in issue #179)
 
-- `detect/utils.go` — strip `printFinding` (lipgloss) + `createScmLink` (sources)
-- `detect/reader.go` — strip `sources.Fragment`-using helpers
-- `detect/detect.go` — remove `createScmLink` callers, remove `printFinding` callers
+- `detect/utils.go` — `printFinding` (lipgloss) and `createScmLink` (sources) reduced to stubs
+- `detect/reader.go` — removed (its helpers used `sources.Fragment`)
+- `detect/detect.go` — keeps its `createScmLink` and `printFinding` calls, which now hit the stubs
 - `config/config.go` — strip the `viper` import; `ViperConfig.Translate()` doesn't
   actually use viper at runtime, the name is historical
 
 ## Wiring
 
-Once the trim compiles, the rookery `go.work` gets a single replace:
+The rookery `go.work` carries a single replace (cilock/go.mod and judge-api/go.mod carry the
+same replace with their own relative paths):
 
 ```
 replace github.com/zricethezav/gitleaks/v8 => ./security-patches/gitleaks-slim
