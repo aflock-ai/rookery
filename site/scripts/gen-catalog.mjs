@@ -134,7 +134,7 @@ function main() {
   writeFileSync(
     join(OUT_DIR, 'index.json'),
     JSON.stringify(
-      {generatedFrom: 'cilock tools show --format json', count: index.length, withDoc: index.filter((e) => e.hasDoc).length, emittedBy, tools: index},
+      {generatedFrom: 'cilock tools list, tools show <name> and tools test-plan (--format json)', count: index.length, withDoc: index.filter((e) => e.hasDoc).length, emittedBy, tools: index},
       null,
       2,
     ) + '\n',

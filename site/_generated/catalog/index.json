@@ -1,5 +1,5 @@
 {
-  "generatedFrom": "cilock tools show --format json",
+  "generatedFrom": "cilock tools list, tools show <name> and tools test-plan (--format json)",
   "count": 169,
   "withDoc": 72,
   "emittedBy": {

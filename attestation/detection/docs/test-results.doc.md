@@ -75,7 +75,7 @@ so what a policy receives is
 {"predicate": {"format": "junit-xml", "summary": {"total": 6, "passed": 3, "failed": 2, "skipped": 1}, "failedTests": [...], "reportFile": "junit.xml", "reportDigest": {...}}}
 ```
 
-Most attestors register a flat struct, which is why their policies read `input.exitcode` (command-run), `input.commithash` (git), or `input.findings` (secretscan). `test-results` is one of four that wrap the predicate: `test-results`, `steampipe`, `scubagoggles`, and `structured-data` all read as `input.predicate.<field>`. Neither convention is a bug; the shape is per-attestor, and the wrapper is part of the signed `v0.1` wire format, so it is not going to move without a new predicate type.
+Most attestors register a flat struct, which is why their policies read `input.exitcode` (command-run), `input.commithash` (git), or `input.findings` (cred-leak). `test-results` is one of four that wrap the predicate: `test-results`, `steampipe`, `scubagoggles`, and `structured-data` all read as `input.predicate.<field>`. Neither convention is a bug; the shape is per-attestor, and the wrapper is part of the signed `v0.1` wire format, so it is not going to move without a new predicate type.
 
 Copy this and start from it:
 

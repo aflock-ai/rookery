@@ -205,16 +205,19 @@ Use this for Kubernetes, or when your verifiers trust only the public Sigstore r
 | Kubernetes | a projected service-account token with `audience: sigstore`, read from its mount path | `https://kubernetes.io/namespaces/<namespace>/serviceaccounts/<name>` |
 
 ```bash
+tf="$(mktemp)"                       # 0600, removed when the shell exits
+trap 'rm -f "$tf"' EXIT
+printf %s "$SIGSTORE_ID_TOKEN" > "$tf" # the job's token, obtained as in the table
 cilock run --step build -a environment,git,slsa \
   --offline \
   --signer-fulcio-url https://fulcio.sigstore.dev \
   --signer-fulcio-use-http=false \
-  --signer-fulcio-token "$SIGSTORE_ID_TOKEN" \
+  --signer-fulcio-token-path "$tf" \
   --timestamp-servers https://timestamp.sigstore.dev/api/v1/timestamp \
   -o build.bundle.json -- go build -o myapp ./
 ```
 
-On Kubernetes, use `--signer-fulcio-token-path` with the token's mount path instead of `--signer-fulcio-token`. **Verify** with the public Sigstore roots in step 2, and pin the issuer as above (on Kubernetes, your cluster's issuer). Evidence signed this way is not under the TestifySec Platform CA, so it cannot reach ALPS 1. The Kubernetes Build L2 cell, once supported, also rests on interpretation I2.
+The token goes to cilock through a file so it never sits on the command line, where `ps` and shell history can read it; cilock deprecates the literal `--signer-fulcio-token` flag for that reason. On Kubernetes, point `--signer-fulcio-token-path` at the token's mount path instead of writing a file. **Verify** with the public Sigstore roots in step 2, and pin the issuer as above (on Kubernetes, your cluster's issuer). Evidence signed this way is not under the TestifySec Platform CA, so it cannot reach ALPS 1. The Kubernetes Build L2 cell, once supported, also rests on interpretation I2.
 
 ## Any CI with a signing key {#key-signed}
 

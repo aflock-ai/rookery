@@ -226,7 +226,7 @@ func EnrollAgentCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "Pre-select the principal's lifetime on the approve page (15m to 168h; the platform defaults to 8h)")
 	cmd.Flags().BoolVar(&deviceFlag, "device", false, "Approve from another device: print a code instead of opening a local browser (default: on over SSH, with BROWSER=none, or with no display)")
 	cmd.Flags().StringVar(&tenant, "tenant", "", "Refuse an approval into any organization but this tenant UUID")
-	cmd.Flags().StringVar(&deviceKey, "device-key", "", "Device flow only: enroll a device-bound principal whose key is generated in this machine's TPM (\"tpm\"); --ttl may then be up to 8760h. Upgrade every cilock and jade on this machine first: the agent store moves to version 3, which older callers cannot read")
+	cmd.Flags().StringVar(&deviceKey, "device-key", "", "Device flow only: enroll a device-bound principal whose key is generated in this machine's TPM (\"tpm\") or, on macOS with the cilock-enclave helper installed beside cilock, its Secure Enclave (\"secure_enclave\"); --ttl may then be up to 8760h. Upgrade every cilock and jade on this machine first: the agent store moves to version 3, which older callers cannot read")
 	cmd.Flags().StringVar(&workloadTokenFile, "workload-token-file", "", "Enroll a workload principal whose credential is the projected ServiceAccount token at this absolute path, re-read at every exchange (device flow; --tenant required; --ttl may be up to 8760h). The agent store moves to version 4, which older callers cannot read")
 	return cmd
 }

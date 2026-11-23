@@ -55,7 +55,7 @@ func start() Predicate {
 		Version: Version, RunID: "c51e0a61a40394b7", Phase: PhaseStart,
 		Host:      Host{Name: "mint-hz-01", Addr: "100.74.171.81", SSHHostKey: fp},
 		Action:    ActionRef{Name: "exec", TableDigest: hexOf("table"), DefinitionSHA256: hexOf("def")},
-		Operator:  Operator{User: "nkennedy", Machine: "laptop", AgentSession: true},
+		Operator:  Operator{User: "alice", Machine: "laptop", AgentSession: true},
 		Plan:      []PlanStep{{Phase: "do", Argv: argv, ArgvSHA256: ArgvSHA256(argv), ArgvBytes: ArgvBytes(argv)}},
 		Steps:     []Step{},
 		StartedAt: t0, Result: "starting",

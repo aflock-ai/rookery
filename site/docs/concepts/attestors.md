@@ -104,7 +104,7 @@ if currentDepth < a.maxDecodeLayers {
 }
 ```
 
-The three encoding scanners are `base64`, `hex`, and `url`, defined in `encoding.go`. Default `maxDecodeLayers = 3` (`constants.go`); raise via `--attestor-cred-leak-max-decode-layers <n>`. The upstream go-witness implementation is documented in detail at [go-witness/attestation/secretscan](https://github.com/in-toto/go-witness/tree/main/attestation/secretscan); CI/lock's rookery copy is functionally equivalent.
+The three encoding scanners are `base64`, `hex`, and `url`, defined in `encoding.go`. Default `maxDecodeLayers = 3` (`constants.go`); raise via `--attestor-cred-leak-max-decode-layers <n>`. The upstream go-witness implementation is documented in detail at [go-witness/attestation/secretscan](https://github.com/in-toto/go-witness/tree/main/attestation/secretscan); CI/lock's rookery copy started from it and has since diverged: it emits `https://aflock.ai/attestations/cred-leak/v0.2`.
 
 ### Fail-closed mode
 

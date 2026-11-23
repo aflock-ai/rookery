@@ -49,7 +49,7 @@ A 2–3 paragraph explanation or a contrast table comparing:
 
 Three properties must be called out:
 1. `command-run/v0.2` `cmd` records the real tool argv (not `bash`/`cp`).
-2. The ptrace spy traces the tool's syscalls because cilock is the tool's direct parent.
+2. With `--trace`, cilock's tracer follows the tool's own process tree because cilock is the tool's direct parent. Without `--trace` nothing is traced, so do not claim syscall capture on a page whose invocation omits the flag.
 3. `product/v0.3` captures the file the tool actually wrote, not a copy of one written outside cilock's view.
 
 For tools that genuinely need an `sh -c` wrapper (govulncheck and hadolint write SARIF to stdout, kubectl pipes manifests via redirect): explain that `sh -c '<tool> ... > out.sarif'` is a single-shell-redirect routing the tool's output to a file the product attestor can hash. The `command-run` attestor records the full `sh -c` argv — that's a tool-output limitation, NOT the cp antipattern. Document the upstream feature request if one exists.

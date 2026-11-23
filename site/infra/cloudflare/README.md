@@ -32,6 +32,11 @@ external IdP; add a Google Workspace / OIDC provider later if desired.
 > `cloudflare_access_application` (or temporarily widen `dash_hostname`).
 
 ## Token note for the deploy workflow
-`wrangler pages deploy` (CI) attaches the `wrangler.toml` bindings, so the
-`CLOUDFLARE_API_TOKEN` secret used by `site-deploy.yml` must include
-**D1:Edit** and **Account Analytics** in addition to **Cloudflare Pages:Edit**.
+`wrangler pages deploy` (CI, `jade site deploy` in `.github/workflows/site-deploy.yml`)
+attaches the `wrangler.toml` bindings. The workflow reads its `CLOUDFLARE_API_TOKEN`
+from the repository secret of that name, unless the `CF_BROKER_SITE_DEPLOY`
+variable is `enable`, in which case it uses a token minted by ci-cf-broker's
+`cilock-site-deploy` rule. The secret is documented as needing **D1:Edit** and
+**Account Analytics** in addition to **Cloudflare Pages:Edit**; the broker rule
+grants only **Pages Write** (`judge-api/pkg/cicfbroker/ruletable.go` in the judge
+repository), so check a broker-minted deploy against the bindings before relying on it.

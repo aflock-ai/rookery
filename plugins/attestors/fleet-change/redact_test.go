@@ -48,7 +48,7 @@ func TestRedactStripsTheCorpusShapes(t *testing.T) {
 		{"json member", `{"token": "tok-0123456789", "name": "x"}`, "tok-0123456789"},
 		{"env assignment in argv", "env GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789 gh api", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"},
 		{"aws access key id", "aws configure set aws_access_key_id AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"},
-		{"url userinfo", "git clone https://nkennedy:s3cr3tpw@github.com/x/y.git", "s3cr3tpw"},
+		{"url userinfo", "git clone https://alice:s3cr3tpw@github.com/x/y.git", "s3cr3tpw"},
 		{"pem block", "printf '%s' '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----' > /root/.ssh/id",
 			"b3BlbnNzaC1rZXktdjEAAAAA"},
 		{"jwt", "echo eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "eyJzdWIiOiIxMjM0In0"},

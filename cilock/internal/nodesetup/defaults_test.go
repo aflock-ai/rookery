@@ -30,7 +30,7 @@ var (
 
 func session(tenants ...Tenant) Inputs {
 	return Inputs{
-		SudoUser: "nkennedy",
+		SudoUser: "alice",
 		Session:  &Session{PlatformURL: "https://platform.example.com", Email: "nk@example.com"},
 		Tenants:  func() ([]Tenant, error) { return tenants, nil },
 	}
@@ -50,7 +50,7 @@ func TestResolveDefaultsFromTheLoginAndTheDedicatedAgent(t *testing.T) {
 
 // No login at all: the platform default is used and the tenant is a flag.
 func TestResolvePlatformDefaultsWithoutALogin(t *testing.T) {
-	d, err := Resolve(Inputs{SudoUser: "nkennedy", Tenant: acme.ID})
+	d, err := Resolve(Inputs{SudoUser: "alice", Tenant: acme.ID})
 	require.NoError(t, err)
 	require.Equal(t, Choice{DefaultPlatformURL, FromDefault}, d.Platform)
 	require.Equal(t, Choice{acme.ID, FromFlag}, d.Tenant)
@@ -85,9 +85,9 @@ func TestResolveRerunReusesWhatIsConfigured(t *testing.T) {
 }
 
 func TestResolveRefusesWithoutALoginOrATenant(t *testing.T) {
-	_, err := Resolve(Inputs{SudoUser: "nkennedy"})
+	_, err := Resolve(Inputs{SudoUser: "alice"})
 	require.ErrorIs(t, err, ErrNoTenant)
-	require.ErrorContains(t, err, "nkennedy has no cilock login")
+	require.ErrorContains(t, err, "alice has no cilock login")
 	require.ErrorContains(t, err, "cilock login")
 	require.ErrorContains(t, err, "--tenant")
 
@@ -137,7 +137,7 @@ func TestResolveRefusesWhenTheLoginCannotNameATenant(t *testing.T) {
 
 // The agent is never the person who ran sudo, root, or a system name.
 func TestResolveRefusesAHumanOrPrivilegedAgent(t *testing.T) {
-	for _, bad := range []string{"nkennedy", "root", "", "Bad Name", "../x", "cilock-node", "cilockd"} {
+	for _, bad := range []string{"alice", "root", "", "Bad Name", "../x", "cilock-node", "cilockd"} {
 		in := session(acme)
 		in.Agent = bad
 		if bad == "" {

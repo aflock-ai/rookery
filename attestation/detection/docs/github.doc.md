@@ -56,7 +56,7 @@ Audience is hard-coded to `witness`.
       "sha": "deadbeef...",
       "workflow": "release",
       "event_name": "push",
-      "actor": "colek42",
+      "actor": "octocat",
       "job_workflow_ref": "aflock-ai/rookery/.github/workflows/release.yml@refs/heads/main",
       "run_id": "1234567890",
       "runner_environment": "github-hosted"

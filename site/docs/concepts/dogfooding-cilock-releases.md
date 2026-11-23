@@ -81,7 +81,7 @@ Three signed boundaries, each binding the next:
           │ - Materials: every vendored file the compiler read          │
           │ - Products: cilock-bin-<platform>                           │
           │ - Inline predicates: env, git, github, command-run, product,│
-          │   sbom (SPDX), secretscan, govulncheck, slsa, inclusion-    │
+          │   sbom (SPDX), cred-leak, govulncheck, slsa, inclusion-     │
           │   proof — all in one DSSE envelope                          │
           │ - Signed by: same Fulcio keyless identity                   │
           └────────────────────────┬────────────────────────────────────┘
@@ -121,7 +121,7 @@ gates held.
 | **Build runs with `CGO_ENABLED=1`** | Link system libc, opening dynamic-library injection | Environment-hardening Rego: deny if `CGO_ENABLED != "0"` |
 | **Build runs without FIPS** | Ship a binary that fails FedRAMP 20x / CMMC checks | Environment-hardening Rego: deny if `GOFIPS140` unset, empty, or `"off"`. Binary metadata embeds `GOFIPS140=v1.0.0-c2097c7c` and `DefaultGODEBUG=fips140=on`. |
 | **Build runs without `-trimpath`** | Leak local filesystem paths into the binary, breaking reproducibility | Build-hygiene Rego: deny if argv lacks `-trimpath` |
-| **API token compiled into the release binary** | Embed a credential in the version-info ldflags or in a const | `secretscan` attestor (gitleaks) scans the built binary plus every prior envelope; deny on any finding not in the narrow FP allowlist (Go module pseudo-version SHAs in SBOM/govulncheck JSON) |
+| **API token compiled into the release binary** | Embed a credential in the version-info ldflags or in a const | `cred-leak` attestor (gitleaks, formerly `secretscan`) scans the built binary plus every prior envelope; deny on any finding not in the narrow FP allowlist (Go module pseudo-version SHAs in SBOM/govulncheck JSON) |
 | **Compromised maintainer pushes a dirty working tree** | Slip an uncommitted modification past tests | Source-integrity Rego: deny if `count(input.status) > 0` (any modified/staged/untracked file) |
 | **Single human approves + tags + publishes their own release** | Bypass the second-pair-of-eyes principle | Branch protection requires PR review by someone other than the author; tag protection blocks self-tagging from non-admin tokens |
 | **Mirror serves wrong binary bytes** | Substitute a malicious binary at the download server | sha256 checksums file (cosign-signed) + per-tarball cosign signature; user verifies before extracting |
