@@ -317,12 +317,14 @@ func checkWrittenStanding(t *testing.T, rc *CommandRun, p string) {
 	unproven := slices.Contains(rc.productsUnproven, p)
 	if _, err := inodeGeneration(p); err == nil {
 		if unproven {
+			// The reason names which binding failed, so a flake under ring
+			// load (#20501) carries its cause instead of needing a repro.
 			t.Errorf("%s, which the trace saw written on a filesystem with generations, is named unproven (%s)", p, rc.productsUnprovenReason[p])
 		}
 		return
 	}
 	if !unproven || len(rc.productsBirthBound) == 0 {
-		t.Errorf("%s was written on a filesystem without generations: want it unproven and birth-bound (unproven %v, birth-bound %v)", p, unproven, rc.productsBirthBound)
+		t.Errorf("%s was written on a filesystem without generations: want it unproven and birth-bound (unproven %v, reason %q, birth-bound %v)", p, unproven, rc.productsUnprovenReason[p], rc.productsBirthBound)
 	}
 }
 
