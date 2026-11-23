@@ -238,3 +238,9 @@ type WriterRaceEvent struct {
 	Gen    uint32 `json:"gen"`
 	Racers string `json:"racers"`
 }
+
+// maxWriterViewsPerPath bounds the UnhashedOpens one process keeps for one
+// path, one per file it reached that the born ledger may credit: past it, the
+// last entry stands for every further file, uncreditable. It bounds the files
+// of a read path's readFileSet the same way.
+const maxWriterViewsPerPath = 8

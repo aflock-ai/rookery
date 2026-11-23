@@ -125,6 +125,22 @@ func applyWriterVerdicts(procs map[int]*ProcessInfo, cap ebpf.WritersCapture,
 			w.credited, w.byNumber = true, byNumber
 			p.readWriters[path] = w
 		}
+		// Each file of a path that reached several, by its own verdict. A credit
+		// that stands on a number alone, or on a lifetime with no generation, could
+		// be another file of the number: not carried (creditedFiles).
+		for _, set := range p.readFiles {
+			for i := range set.views {
+				w := &set.views[i]
+				if set.unproven || !healthy || w.lifetime().gen == 0 {
+					continue
+				}
+				present, clean, err := lookup(w.id.dev, w.id.ino, w.id.gen)
+				covered, byNumber := written.covers(w.lifetime())
+				if err == nil && present && clean && covered && !byNumber {
+					w.credited = true
+				}
+			}
+		}
 	}
 	return d
 }

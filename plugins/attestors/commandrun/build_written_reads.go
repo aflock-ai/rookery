@@ -38,6 +38,7 @@ func (p *ProcessInfo) noteReadWriter(path string, v writerSnapshot) {
 		p.readWriters = make(map[string]writerSnapshot)
 	}
 	if old, ok := p.readWriters[path]; ok {
+		p.noteReadFile(path, old, v)
 		v = old.merge(v)
 	}
 	p.readWriters[path] = v
@@ -57,5 +58,47 @@ func finalizeBuildWrittenReads(processes []ProcessInfo) {
 		}
 		slices.Sort(out)
 		p.BuildWrittenReads = out
+	}
+}
+
+// readFileSet is the ledger's view of each file a process's reads of one path
+// reached, kept only for a path that reached more than one (a name made and
+// removed again, a file replaced by rename). readWriters keeps the weakest
+// view over all of them, so it proves nothing for such a path; the set keeps
+// each file's own, to be judged by its own verdict. views holds creditable
+// views only, one per file. unproven: some read of the path was not
+// creditable, or the files outnumber what the record keeps (maxWriterViewsPerPath),
+// so the set says nothing about the path.
+type readFileSet struct {
+	views    []writerSnapshot
+	unproven bool
+}
+
+// noteReadFile folds one more read's view v of path into its set. old is the
+// path's view so far (readWriters, before v is merged in).
+func (p *ProcessInfo) noteReadFile(path string, old, v writerSnapshot) {
+	set := p.readFiles[path]
+	if set == nil {
+		if !old.apart(v) {
+			return // one file so far, or a read the ledger cannot vouch for
+		}
+		if p.readFiles == nil {
+			p.readFiles = make(map[string]*readFileSet)
+		}
+		set = &readFileSet{views: []writerSnapshot{old}}
+		p.readFiles[path] = set
+	}
+	if set.unproven {
+		return
+	}
+	switch {
+	case !v.creditable():
+		set.unproven = true
+	case slices.ContainsFunc(set.views, func(w writerSnapshot) bool { return !w.apart(v) }):
+		// A view of a file already in the set.
+	case len(set.views) >= maxWriterViewsPerPath:
+		set.unproven = true
+	default:
+		set.views = append(set.views, v)
 	}
 }

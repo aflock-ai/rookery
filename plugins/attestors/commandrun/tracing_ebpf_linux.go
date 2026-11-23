@@ -1099,11 +1099,6 @@ func (pctx *ptraceContext) findUnhashed(rec *ProcessInfo, path string, match fun
 	return x.find(rec.UnhashedOpens, path, match)
 }
 
-// maxWriterViewsPerPath bounds the UnhashedOpens one process keeps for one
-// path, one per file it reached that the born ledger may credit: past it, the
-// last entry stands for every further file, uncreditable.
-const maxWriterViewsPerPath = 8
-
 func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashResult) recordOutcome {
 	pctx.mu.Lock()
 	defer pctx.mu.Unlock()
@@ -1178,11 +1173,26 @@ func recordEBPFOpenat(pctx *ptraceContext, ev *ebpf.OpenatEvent, res ebpf.HashRe
 				// The digest kept is of the first bytes; this read was of
 				// others. It is an unhashed open (counted), so the first
 				// digest never stands for both (tracecheck swap-identity).
-				if pctx.findUnhashed(procInfo, res.Path, func(u *UnhashedOpen) bool {
-					return strings.HasPrefix(u.Reason, reasonPathReplaced)
-				}) < 0 {
-					procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: res.Path,
-						Reason: reasonPathReplaced + ": another stable digest of this path in the same process; the recorded digest is of the first"})
+				// The entry names the file THIS open reached and carries the ledger's
+				// view of it, as an open that did not hash does: each file is judged by
+				// its own verdict, so a file the build wrote itself is accounted by its
+				// credit and any other stays a counted gap. Two files the ledger could
+				// credit are two entries (apart).
+				seen := 0
+				if i := pctx.findUnhashed(procInfo, res.Path, func(u *UnhashedOpen) bool {
+					if !strings.HasPrefix(u.Reason, reasonPathReplaced) {
+						return false
+					}
+					seen++
+					return !u.writer.apart(view) || seen >= maxWriterViewsPerPath
+				}); i >= 0 {
+					u := &procInfo.UnhashedOpens[i]
+					u.writer = u.writer.merge(view)
+					u.joinOpen(ev.Dev, ev.Ino, ev.Gen, ev.Created, ev.TimestampNs)
+				} else {
+					procInfo.UnhashedOpens = append(procInfo.UnhashedOpens, UnhashedOpen{Path: res.Path, writer: view,
+						Reason: reasonPathReplaced + ": another stable digest of this path in the same process; the recorded digest is of the first",
+						Dev:    ev.Dev, Ino: ev.Ino, Gen: ev.Gen, OpenNs: ev.TimestampNs, Created: ev.Created && ev.Ino != 0})
 				}
 			}
 			// Either equal (no-op) or different (kept first). Do not overwrite.

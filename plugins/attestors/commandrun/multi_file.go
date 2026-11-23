@@ -380,12 +380,21 @@ func markMultiFileReads(processes []ProcessInfo, multiFile map[string]bool, fan 
 			if why == "" {
 				continue
 			}
+			// A standing gap already stands for the path; a credited entry stands
+			// for its own file only, so it excuses nothing else the path reached.
 			if slices.ContainsFunc(p.UnhashedOpens, func(u UnhashedOpen) bool {
-				return u.Path == path && strings.HasPrefix(u.Reason, reasonPathReplaced)
+				return u.Path == path && strings.HasPrefix(u.Reason, reasonPathReplaced) && !u.writer.credited
 			}) {
 				continue
 			}
 			u := UnhashedOpen{Path: path, Reason: why}
+			if files := p.creditedFiles(path); len(files) > 0 {
+				for _, v := range files {
+					id := v.lifetime()
+					p.UnhashedOpens = append(p.UnhashedOpens, UnhashedOpen{Path: path, Reason: why, Dev: id.dev, Ino: id.ino, Gen: id.gen, writer: v})
+				}
+				continue
+			}
 			if v, id, ok := p.creditedReplacement(path); ok {
 				// The ledger's verdict on the file every read reached rides
 				// on the gap; markBuildWrittenOpens writes it into Reason
@@ -428,4 +437,48 @@ func (p *ProcessInfo) creditedReplacement(path string) (writerSnapshot, fileID, 
 		reads++
 	}
 	return v, id, reads > 0
+}
+
+// creditedFiles is the born ledger's verdict on each file p's reads of path
+// reached, when the path reached several and the ledger credited every one by
+// its own generation: the files the build made and wrote itself (a name made
+// and removed again, a file replaced by rename), whose bytes are accounted by
+// the credit and not by the path's one digest. Each is then recorded as its
+// own path-replaced open with its identity, as creditedReplacement records the
+// one file of a name that reached one. Nil, which leaves the path's single
+// gap, unless every read of the path (openOrder) reached a file in the set, the
+// set holds every file (no overflow, no read the ledger could not vouch for),
+// and each is credited by generation. The digest's own file, when known, and a
+// file a credited open of the path already records are left out: the digest or
+// that entry accounts for them. Left with none to record, nil too.
+func (p *ProcessInfo) creditedFiles(path string) []writerSnapshot {
+	set := p.readFiles[path]
+	if set == nil || set.unproven || len(set.views) < 2 {
+		return nil
+	}
+	reached := map[fileID]bool{}
+	for _, o := range p.openOrder[path] {
+		if o.read {
+			reached[o.id] = true
+		}
+	}
+	var out []writerSnapshot
+	for _, v := range set.views {
+		id := v.lifetime()
+		if !v.credited || v.byNumber || id.ino == 0 || id.gen == 0 {
+			return nil
+		}
+		delete(reached, id)
+		if from, known := p.digestFrom[path]; known && from.gen != 0 && id == from {
+			continue
+		}
+		if p.creditedFile(path, id, false) {
+			continue
+		}
+		out = append(out, v)
+	}
+	if len(reached) > 0 {
+		return nil // a read reached a file the set does not hold, or none identified
+	}
+	return out
 }

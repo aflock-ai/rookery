@@ -120,6 +120,59 @@ func TestBornLedger_OutsiderCannotInheritACleanEntry(t *testing.T) {
 	checkBornVerdicts(t, c, opens, build, verdicts)
 }
 
+// TestBornLedger_ATaintedNumberStaysTaintedForTheNextFileOfTheNumber: on an
+// ext2/3/4 key (device and inode number, no generation) one entry answers for
+// every file that ever bore the number, so what an outside writer did to the
+// first file of a number must still be on the entry when the number comes back
+// for a new file the build alone writes. The ledger cannot tell the two
+// lifetimes apart by its key, so it must credit neither: a reader of the
+// second file taking the first one's verdict as its own would credit bytes an
+// outsider may have written. The open's own i_generation does tell the files
+// apart, but it is not the key and must not make the entry forget. The control
+// is the same sequence with no outside write, which stays credited (precision,
+// not safety): a number that died clean and came back for the build's own file.
+func TestBornLedger_ATaintedNumberStaysTaintedForTheNextFileOfTheNumber(t *testing.T) {
+	if os.Getenv(bornReuseHelperEnv) != "" {
+		t.Skip("helper process")
+	}
+	dir, c, opens, build, outsider := startBornReuse(t)
+	var verdicts []bornVerdict
+
+	// reborn makes a file, lets taint run on it (outside writes it, or not),
+	// reads it, deletes it, and has the build make its own file under the same
+	// inode number. The first file is judged too.
+	reborn := func(name string, outsideWrites bool) {
+		d := mkSub(t, dir, name)
+		a := filepath.Join(d, "a")
+		build.do(t, "create", a)
+		ino, gen := build.stat(t, a)
+		if outsideWrites {
+			outsider.do(t, "write", a)
+		}
+		build.ask(t, "read", a)
+		build.do(t, "unlink", a)
+		reply := build.ask(t, "createreuse", d, strconv.FormatUint(ino, 10))
+		if !strings.HasPrefix(reply, "ok ") {
+			t.Fatalf("%s: the inode number %d did not come back: %s", name, ino, reply)
+		}
+		y := strings.TrimPrefix(reply, "ok ")
+		if yi, yg := build.stat(t, y); yi != ino {
+			t.Fatalf("%s: %s is inode %d, want the reused %d", name, y, yi, ino)
+		} else if yg == gen {
+			t.Logf("%s: the second file has the first one's generation %#x", name, gen)
+		}
+		build.ask(t, "read", y)
+		verdicts = append(verdicts,
+			bornVerdict{name + ": the first file, written by an outsider: " + strconv.FormatBool(outsideWrites), a, !outsideWrites},
+			bornVerdict{name + ": the build's new file on the number", y, !outsideWrites},
+		)
+	}
+	reborn("tainted", true)
+	reborn("clean", false)
+
+	checkBornVerdicts(t, c, opens, build, verdicts)
+}
+
 // TestBornLedger_InodeDeathRetiresTheEntry: a (dev, ino) entry outlives the
 // inode it was made for, so once the build's file is gone an outsider can
 // bring the inode number back without opening anything for writing (an empty

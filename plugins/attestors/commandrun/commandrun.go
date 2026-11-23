@@ -1164,6 +1164,9 @@ type ProcessInfo struct {
 	// weakest over its opens (noteReadWriter). Not attested: BuildWrittenReads
 	// is the verdict taken from it.
 	readWriters map[string]writerSnapshot
+	// readFiles is, for a path whose reads reached more than one file, the
+	// ledger's view of each of those files (noteReadFile). Not attested.
+	readFiles map[string]*readFileSet
 	// FsVerityDigests holds kernel-rooted Merkle root digests for
 	// product files where the kernel computed and stored a
 	// fs-verity hash. Keyed by absolute path, value is the
